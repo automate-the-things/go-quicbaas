@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"net/http"
@@ -24,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 
@@ -232,6 +234,12 @@ func TestSDLCFirstResponders_SweepEachTenantThroughTheTenantGuard(t *testing.T) 
 	}
 }
 
+// signalACI is the Signal account ID the tests give name, the same one on each
+// call. It hashes with SHA-256: FIPS 140-only mode refuses uuid.NewSHA1.
+func signalACI(name string) string {
+	return uuid.NewHash(sha256.New(), uuid.NameSpaceOID, []byte(name), 8).String()
+}
+
 // recordingSignal is a Signal sender that records each message it is asked
 // to send.
 type recordingSignal struct {
@@ -302,11 +310,11 @@ func TestNewSDLCFirstResponders_Refuses(t *testing.T) {
 		}
 	}
 	notifier, _ := openSignalOver(t, testReconcileServer(t), &recordingSignal{})
-	ops := withRecipient(config.SDLCFirstResponderSignalRecipient{ACI: "aci-ops", Subject: "ops"})
+	ops := withRecipient(config.SDLCFirstResponderSignalRecipient{ACI: signalACI("ops"), Subject: "ops"})
 	if _, err := newSDLCFirstResponders(ops(), sdlcFirstResponderDeps{Attention: inbox, Secrets: secrets, Signal: notifier}); err != nil {
 		t.Fatalf("a good Signal configuration was refused: %v", err)
 	}
-	noSubject := withRecipient(config.SDLCFirstResponderSignalRecipient{ACI: "aci-ops", Subject: " "})
+	noSubject := withRecipient(config.SDLCFirstResponderSignalRecipient{ACI: signalACI("ops"), Subject: " "})
 	if _, err := newSDLCFirstResponders(noSubject(), sdlcFirstResponderDeps{Attention: inbox, Secrets: secrets, Signal: notifier}); err == nil {
 		t.Fatal("built with a Signal recipient that has no subject, want a refusal")
 	}

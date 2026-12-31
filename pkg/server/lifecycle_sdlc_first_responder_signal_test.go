@@ -110,11 +110,11 @@ func TestSDLCFirstResponders_SignalReachesOnlyPermittedRecipients(t *testing.T) 
 		TenantID:           "acme",
 		SlackWebhookSecret: "notify/slack",
 		SignalRecipients: []config.SDLCFirstResponderSignalRecipient{
-			{ACI: "aci-operator", Subject: "operator"},
-			{ACI: "aci-operator-email", Subject: "operator@example.test"},
-			{ACI: "aci-viewer", Subject: "viewer"},
-			{ACI: "aci-held", Subject: "held"},
-			{ACI: "aci-ghost", Subject: "ghost"},
+			{ACI: signalACI("operator"), Subject: "operator"},
+			{ACI: signalACI("operator-email"), Subject: "operator@example.test"},
+			{ACI: signalACI("viewer"), Subject: "viewer"},
+			{ACI: signalACI("held"), Subject: "held"},
+			{ACI: signalACI("ghost"), Subject: "ghost"},
 		},
 	}}}
 	swept := make(chan sdlc.FirstResponderSweep, 1)
@@ -144,11 +144,11 @@ func TestSDLCFirstResponders_SignalReachesOnlyPermittedRecipients(t *testing.T) 
 	for _, msg := range signal.messages() {
 		got[msg.ConversationID] = msg.Body
 	}
-	if len(got) != 2 || got["aci-operator"] == "" || got["aci-operator-email"] == "" {
+	if len(got) != 2 || got[signalACI("operator")] == "" || got[signalACI("operator-email")] == "" {
 		t.Fatalf("Signal sent to %v, want only the operator's two ACIs", keysOf(got))
 	}
-	if !strings.Contains(got["aci-operator"], "the deploy needs a ruling") {
-		t.Fatalf("the operator's Signal message is %q, want the item's subject", got["aci-operator"])
+	if !strings.Contains(got[signalACI("operator")], "the deploy needs a ruling") {
+		t.Fatalf("the operator's Signal message is %q, want the item's subject", got[signalACI("operator")])
 	}
 	select {
 	case <-posts:
@@ -257,14 +257,14 @@ func addSDLCDeny(t *testing.T, f attributeDenyFixture, subjects iam.SubjectSelec
 }
 
 // sweepSignalOnce announces one item of "acme" over Signal to the subjects,
-// each at the ACI "aci-<subject>", and returns the ACIs that received it.
+// each at its signalACI, and returns the ACIs that received it.
 func sweepSignalOnce(t *testing.T, f attributeDenyFixture, subjects ...string) []string {
 	t.Helper()
 	signal := &recordingSignal{}
 	notifier, _ := openSignalOver(t, f.s, signal)
 	var recipients []config.SDLCFirstResponderSignalRecipient
 	for _, subject := range subjects {
-		recipients = append(recipients, config.SDLCFirstResponderSignalRecipient{ACI: "aci-" + subject, Subject: subject})
+		recipients = append(recipients, config.SDLCFirstResponderSignalRecipient{ACI: signalACI(subject), Subject: subject})
 	}
 	responders, err := newSDLCFirstResponders(
 		config.SDLCFirstResponder{Enabled: true, Interval: time.Hour, Tenants: []config.SDLCFirstResponderTenant{
@@ -298,7 +298,7 @@ func TestSDLCFirstResponders_AttributePolicyStopsSignal(t *testing.T) {
 	f := signalRecipientsFixture(t)
 	finID := createReader(t, f, "fin", map[string]string{"department": "finance"})
 	devID := createReader(t, f, "dev", map[string]string{"department": "eng"})
-	require.ElementsMatch(t, []string{"aci-fin", "aci-dev"}, sweepSignalOnce(t, f, "fin", "dev"),
+	require.ElementsMatch(t, []string{signalACI("fin"), signalACI("dev")}, sweepSignalOnce(t, f, "fin", "dev"),
 		"both hold sdlc:read before the policy")
 
 	addSDLCDeny(t, f, iam.SubjectSelector{Match: map[string]interface{}{"user_attrs.department": "finance"}})
@@ -306,7 +306,7 @@ func TestSDLCFirstResponders_AttributePolicyStopsSignal(t *testing.T) {
 	require.Error(t, err)
 	require.True(t, isQRDBDenial(err), "the inbox refuses fin with a denial: %v", err)
 	require.NoError(t, inboxCheck(f, "dev", devID))
-	require.Equal(t, []string{"aci-dev"}, sweepSignalOnce(t, f, "fin", "dev"))
+	require.Equal(t, []string{signalACI("dev")}, sweepSignalOnce(t, f, "fin", "dev"))
 }
 
 // TestSDLCFirstResponders_MissingAttributePolicyStopsSignal proves a policy
@@ -316,11 +316,11 @@ func TestSDLCFirstResponders_MissingAttributePolicyStopsSignal(t *testing.T) {
 	f := signalRecipientsFixture(t)
 	createReader(t, f, "blank", map[string]string{})
 	createReader(t, f, "cleared", map[string]string{"clearance": "ops"})
-	require.ElementsMatch(t, []string{"aci-blank", "aci-cleared"}, sweepSignalOnce(t, f, "blank", "cleared"),
+	require.ElementsMatch(t, []string{signalACI("blank"), signalACI("cleared")}, sweepSignalOnce(t, f, "blank", "cleared"),
 		"both hold sdlc:read before the policy")
 
 	addSDLCDeny(t, f, iam.SubjectSelector{Any: true}, iam.Condition{Expression: "subject.user_attrs.clearance notexists"})
-	require.Equal(t, []string{"aci-cleared"}, sweepSignalOnce(t, f, "blank", "cleared"))
+	require.Equal(t, []string{signalACI("cleared")}, sweepSignalOnce(t, f, "blank", "cleared"))
 
 	for name, want := range map[string]map[string]string{"blank": nil, "cleared": {"clearance": "ops"}} {
 		user, err := f.store.GetUserByUsername(context.Background(), "acme", name)
@@ -339,7 +339,7 @@ func TestStartSDLCFirstResponders_SignalWithoutAnAccountIsRefused(t *testing.T) 
 	s.config.SDLC.FirstResponder = config.SDLCFirstResponder{
 		Enabled: true,
 		Tenants: []config.SDLCFirstResponderTenant{{TenantID: "t1",
-			SignalRecipients: []config.SDLCFirstResponderSignalRecipient{{ACI: "aci-ops", Subject: "ops"}}}},
+			SignalRecipients: []config.SDLCFirstResponderSignalRecipient{{ACI: signalACI("ops"), Subject: "ops"}}}},
 		Signal: config.SDLCFirstResponderSignal{GoSignalURL: "https://signal.example", StatePath: t.TempDir()},
 	}
 	err := s.startSDLCFirstResponders(&responderInbox{})
@@ -357,7 +357,7 @@ func TestStartSDLCFirstResponders_SignalWithoutAnAccountIsRefused(t *testing.T) 
 func signalTenant() config.SDLCFirstResponder {
 	return config.SDLCFirstResponder{Enabled: true, Interval: time.Hour, Tenants: []config.SDLCFirstResponderTenant{{
 		TenantID:         "t1",
-		SignalRecipients: []config.SDLCFirstResponderSignalRecipient{{ACI: "aci-ops", Subject: "ops"}},
+		SignalRecipients: []config.SDLCFirstResponderSignalRecipient{{ACI: signalACI("ops"), Subject: "ops"}},
 	}}}
 }
 

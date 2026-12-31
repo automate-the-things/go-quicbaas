@@ -57,11 +57,14 @@ func TestValidateSDLCFirstResponder_AcceptsAConfiguredTenant(t *testing.T) {
 	}
 }
 
+// opsACI is a recipient's Signal account ID.
+const opsACI = "3f2b8c5e-9d41-4a77-b6e0-1c5d8a90ef12"
+
 // signalOnly makes the first tenant a Signal-only tenant with one recipient,
 // sent from a configured account.
 func signalOnly(f *SDLCFirstResponder) {
 	f.Tenants[0].SlackWebhookSecret = ""
-	f.Tenants[0].SignalRecipients = []SDLCFirstResponderSignalRecipient{{ACI: "aci-ops", Subject: "ops"}}
+	f.Tenants[0].SignalRecipients = []SDLCFirstResponderSignalRecipient{{ACI: opsACI, Subject: "ops"}}
 	f.Signal = SDLCFirstResponderSignal{GoSignalURL: "https://signal.example", StatePath: "/var/lib/quicbaas/signal"}
 }
 
@@ -77,6 +80,50 @@ func TestValidateSDLCFirstResponder_AcceptsSignalAloneAndBesideSlack(t *testing.
 		if err := v.Errors(); err != nil {
 			t.Fatalf("%s: refused: %v", name, err)
 		}
+	}
+}
+
+// TestValidateSDLCFirstResponder_ChecksTheACI proves a recipient's ACI must be
+// a UUID with hyphens, in either case, and that a refusal names the recipient
+// and not the value.
+func TestValidateSDLCFirstResponder_ChecksTheACI(t *testing.T) {
+	validate := func(aci string) error {
+		cfg := sdlcFirstResponderConfig()
+		signalOnly(&cfg.SDLC.FirstResponder)
+		cfg.SDLC.FirstResponder.Tenants[0].SignalRecipients = []SDLCFirstResponderSignalRecipient{
+			{ACI: opsACI, Subject: "ops"},
+			{ACI: aci, Subject: "second"},
+		}
+		v := NewValidator()
+		v.validateSDLC(&cfg.SDLC)
+		return v.Errors()
+	}
+	const key = "'sdlc.first_responder.tenants[0].signal_recipients[1].aci': "
+	for name, aci := range map[string]string{
+		"not a UUID":      "aci-ops",
+		"one digit short": opsACI[:len(opsACI)-1],
+		"not hexadecimal": "g" + opsACI[1:],
+		"PNI":             "PNI:" + opsACI,
+		"URN":             "urn:uuid:" + opsACI,
+		"braces":          "{" + opsACI + "}",
+		"without hyphens": strings.ReplaceAll(opsACI, "-", ""),
+		"spaces inside":   strings.ReplaceAll(opsACI, "-", " "),
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := validate(aci)
+			if err == nil || !strings.Contains(err.Error(), key+"must be a Signal account ID (a UUID with hyphens)") {
+				t.Fatalf("err = %v, want %s refused as no Signal account ID", err, key)
+			}
+			if strings.Contains(err.Error(), aci) {
+				t.Fatalf("err = %v repeats the value", err)
+			}
+		})
+	}
+	if err := validate(" "); err == nil || !strings.Contains(err.Error(), key+"is required") {
+		t.Fatalf("empty ACI: err = %v, want it required", err)
+	}
+	if err := validate(strings.ToUpper(opsACI)); err != nil {
+		t.Fatalf("an upper-case ACI was refused: %v", err)
 	}
 }
 
