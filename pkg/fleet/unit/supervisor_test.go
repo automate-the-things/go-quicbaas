@@ -50,6 +50,17 @@ func TestUnitHelperChild(t *testing.T) {
 	if err := Notify("READY=1"); err != nil {
 		os.Exit(3)
 	}
+	if mode == "crashlater" {
+		// The first launch crashes after reporting ready; the counter file
+		// marks that it happened, so the next launch keeps running.
+		marker := os.Getenv(unitHelperCounter)
+		if _, err := os.Stat(marker); err != nil {
+			_ = os.WriteFile(marker, []byte("crashed"), 0o600)
+			time.Sleep(100 * time.Millisecond)
+			os.Exit(1)
+		}
+		mode = "ready"
+	}
 	tickMS, _ := strconv.Atoi(os.Getenv(unitHelperTick))
 	var tick <-chan time.Time
 	if tickMS > 0 {
@@ -420,6 +431,32 @@ func TestStopThatTimesOut_ALaterStartLaunchesAFreshProcess(t *testing.T) {
 		return state == Stopped && pid == 0
 	}, 10*time.Second, 10*time.Millisecond)
 	assert.True(t, processGone(second))
+}
+
+
+// Readiness belongs to one launch: a Start while the unit waits out its
+// backoff after a crash does not fail on the crashed launch's old READY=1,
+// it waits for the next launch to report ready (#3689).
+func TestStartDuringBackoff_WaitsForTheNextLaunchToBeReady(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "crashed")
+	s := newSupervisor(t, Config{
+		Units:          []Definition{helperUnit("a", "crashlater", unitHelperCounter+"="+marker)},
+		RestartBackoff: 300 * time.Millisecond,
+	})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	first, _ := s.PID("a")
+	require.Eventually(t, func() bool {
+		state, _ := s.Status("a")
+		return state == Backoff
+	}, 10*time.Second, time.Millisecond)
+
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	state, err := s.Status("a")
+	require.NoError(t, err)
+	assert.Equal(t, Running, state)
+	second, _ := s.PID("a")
+	assert.NotZero(t, second)
+	assert.NotEqual(t, first, second)
 }
 
 func TestCrashedUnit_IsRestartedWithGrowingBackoff(t *testing.T) {
