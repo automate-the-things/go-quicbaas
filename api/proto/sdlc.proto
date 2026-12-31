@@ -13,6 +13,7 @@ option go_package = "github.com/jeremyhahn/go-quicbaas/api/proto;proto";
 
 import "pkg/api/grpc/proto/qrdbv1/authz.proto";
 import "api/proto/agents.proto";
+import "api/proto/facets.proto";
 
 // =============================================================================
 // SDLCService — forge bindings and deliveries
@@ -824,11 +825,6 @@ message ListAttentionRequest {
     string q          = 7;
 }
 
-// FacetCounts is how many records carry each value of one faceted field.
-message FacetCounts {
-    map<string, int32> counts = 1;
-}
-
 // ListAttentionResponse is one page of the inbox with the paging envelope.
 // next_offset is zero on the last page.
 message ListAttentionResponse {
@@ -837,7 +833,7 @@ message ListAttentionResponse {
     int32 limit                        = 3;
     int32 offset                       = 4;
     int32 next_offset                  = 5;
-    map<string, FacetCounts> facets    = 6;
+    map<string, quicbaas.common.v1.FacetCounts> facets = 6;
 }
 
 // ResolveAttentionRequest applies one decision to one parked task. answer is

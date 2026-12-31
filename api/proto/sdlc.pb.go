@@ -4869,51 +4869,6 @@ func (x *ListAttentionRequest) GetQ() string {
 	return ""
 }
 
-// FacetCounts is how many records carry each value of one faceted field.
-type FacetCounts struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Counts        map[string]int32       `protobuf:"bytes,1,rep,name=counts,proto3" json:"counts,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *FacetCounts) Reset() {
-	*x = FacetCounts{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[64]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *FacetCounts) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*FacetCounts) ProtoMessage() {}
-
-func (x *FacetCounts) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[64]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use FacetCounts.ProtoReflect.Descriptor instead.
-func (*FacetCounts) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{64}
-}
-
-func (x *FacetCounts) GetCounts() map[string]int32 {
-	if x != nil {
-		return x.Counts
-	}
-	return nil
-}
-
 // ListAttentionResponse is one page of the inbox with the paging envelope.
 // next_offset is zero on the last page.
 type ListAttentionResponse struct {
@@ -4930,7 +4885,7 @@ type ListAttentionResponse struct {
 
 func (x *ListAttentionResponse) Reset() {
 	*x = ListAttentionResponse{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[65]
+	mi := &file_api_proto_sdlc_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4942,7 +4897,7 @@ func (x *ListAttentionResponse) String() string {
 func (*ListAttentionResponse) ProtoMessage() {}
 
 func (x *ListAttentionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[65]
+	mi := &file_api_proto_sdlc_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4955,7 +4910,7 @@ func (x *ListAttentionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAttentionResponse.ProtoReflect.Descriptor instead.
 func (*ListAttentionResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{65}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *ListAttentionResponse) GetItems() []*AttentionItem {
@@ -5014,7 +4969,7 @@ type ResolveAttentionRequest struct {
 
 func (x *ResolveAttentionRequest) Reset() {
 	*x = ResolveAttentionRequest{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[66]
+	mi := &file_api_proto_sdlc_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5026,7 +4981,7 @@ func (x *ResolveAttentionRequest) String() string {
 func (*ResolveAttentionRequest) ProtoMessage() {}
 
 func (x *ResolveAttentionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[66]
+	mi := &file_api_proto_sdlc_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5039,7 +4994,7 @@ func (x *ResolveAttentionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveAttentionRequest.ProtoReflect.Descriptor instead.
 func (*ResolveAttentionRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{66}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *ResolveAttentionRequest) GetTenantId() string {
@@ -5080,7 +5035,7 @@ type ResolveAttentionResponse struct {
 
 func (x *ResolveAttentionResponse) Reset() {
 	*x = ResolveAttentionResponse{}
-	mi := &file_api_proto_sdlc_proto_msgTypes[67]
+	mi := &file_api_proto_sdlc_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5092,7 +5047,7 @@ func (x *ResolveAttentionResponse) String() string {
 func (*ResolveAttentionResponse) ProtoMessage() {}
 
 func (x *ResolveAttentionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_sdlc_proto_msgTypes[67]
+	mi := &file_api_proto_sdlc_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5105,7 +5060,7 @@ func (x *ResolveAttentionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveAttentionResponse.ProtoReflect.Descriptor instead.
 func (*ResolveAttentionResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{67}
+	return file_api_proto_sdlc_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *ResolveAttentionResponse) GetItem() *AttentionItem {
@@ -5119,7 +5074,7 @@ var File_api_proto_sdlc_proto protoreflect.FileDescriptor
 
 const file_api_proto_sdlc_proto_rawDesc = "" +
 	"\n" +
-	"\x14api/proto/sdlc.proto\x12\x10quicbaas.sdlc.v1\x1a%pkg/api/grpc/proto/qrdbv1/authz.proto\x1a\x16api/proto/agents.proto\"\x83\x03\n" +
+	"\x14api/proto/sdlc.proto\x12\x10quicbaas.sdlc.v1\x1a%pkg/api/grpc/proto/qrdbv1/authz.proto\x1a\x16api/proto/agents.proto\x1a\x16api/proto/facets.proto\"\x83\x03\n" +
 	"\vForgeConfig\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x12\x19\n" +
 	"\bbase_url\x18\x02 \x01(\tR\abaseUrl\x12\x14\n" +
@@ -5537,12 +5492,7 @@ const file_api_proto_sdlc_proto_rawDesc = "" +
 	"\x05limit\x18\x04 \x01(\x05R\x05limit\x12\x16\n" +
 	"\x06offset\x18\x05 \x01(\x05R\x06offset\x12\x12\n" +
 	"\x04sort\x18\x06 \x01(\tR\x04sort\x12\f\n" +
-	"\x01q\x18\a \x01(\tR\x01q\"\x8b\x01\n" +
-	"\vFacetCounts\x12A\n" +
-	"\x06counts\x18\x01 \x03(\v2).quicbaas.sdlc.v1.FacetCounts.CountsEntryR\x06counts\x1a9\n" +
-	"\vCountsEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\x05R\x05value:\x028\x01\"\xda\x02\n" +
+	"\x01q\x18\a \x01(\tR\x01q\"\xdc\x02\n" +
 	"\x15ListAttentionResponse\x125\n" +
 	"\x05items\x18\x01 \x03(\v2\x1f.quicbaas.sdlc.v1.AttentionItemR\x05items\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x05R\x05total\x12\x14\n" +
@@ -5550,10 +5500,10 @@ const file_api_proto_sdlc_proto_rawDesc = "" +
 	"\x06offset\x18\x04 \x01(\x05R\x06offset\x12\x1f\n" +
 	"\vnext_offset\x18\x05 \x01(\x05R\n" +
 	"nextOffset\x12K\n" +
-	"\x06facets\x18\x06 \x03(\v23.quicbaas.sdlc.v1.ListAttentionResponse.FacetsEntryR\x06facets\x1aX\n" +
+	"\x06facets\x18\x06 \x03(\v23.quicbaas.sdlc.v1.ListAttentionResponse.FacetsEntryR\x06facets\x1aZ\n" +
 	"\vFacetsEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x123\n" +
-	"\x05value\x18\x02 \x01(\v2\x1d.quicbaas.sdlc.v1.FacetCountsR\x05value:\x028\x01\"\x7f\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x125\n" +
+	"\x05value\x18\x02 \x01(\v2\x1f.quicbaas.common.v1.FacetCountsR\x05value:\x028\x01\"\x7f\n" +
 	"\x17ResolveAttentionRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x17\n" +
 	"\atask_id\x18\x02 \x01(\tR\x06taskId\x12\x16\n" +
@@ -5597,7 +5547,7 @@ func file_api_proto_sdlc_proto_rawDescGZIP() []byte {
 	return file_api_proto_sdlc_proto_rawDescData
 }
 
-var file_api_proto_sdlc_proto_msgTypes = make([]protoimpl.MessageInfo, 73)
+var file_api_proto_sdlc_proto_msgTypes = make([]protoimpl.MessageInfo, 71)
 var file_api_proto_sdlc_proto_goTypes = []any{
 	(*ForgeConfig)(nil),                  // 0: quicbaas.sdlc.v1.ForgeConfig
 	(*ReviewPolicy)(nil),                 // 1: quicbaas.sdlc.v1.ReviewPolicy
@@ -5663,28 +5613,27 @@ var file_api_proto_sdlc_proto_goTypes = []any{
 	(*AdoptIssueResponse)(nil),           // 61: quicbaas.sdlc.v1.AdoptIssueResponse
 	(*AttentionItem)(nil),                // 62: quicbaas.sdlc.v1.AttentionItem
 	(*ListAttentionRequest)(nil),         // 63: quicbaas.sdlc.v1.ListAttentionRequest
-	(*FacetCounts)(nil),                  // 64: quicbaas.sdlc.v1.FacetCounts
-	(*ListAttentionResponse)(nil),        // 65: quicbaas.sdlc.v1.ListAttentionResponse
-	(*ResolveAttentionRequest)(nil),      // 66: quicbaas.sdlc.v1.ResolveAttentionRequest
-	(*ResolveAttentionResponse)(nil),     // 67: quicbaas.sdlc.v1.ResolveAttentionResponse
-	nil,                                  // 68: quicbaas.sdlc.v1.ForgeConfig.LabelsEntry
-	nil,                                  // 69: quicbaas.sdlc.v1.ReviewPolicy.ReviewersEntry
-	nil,                                  // 70: quicbaas.sdlc.v1.OnboardingConfig.LabelColorsEntry
-	nil,                                  // 71: quicbaas.sdlc.v1.FacetCounts.CountsEntry
-	nil,                                  // 72: quicbaas.sdlc.v1.ListAttentionResponse.FacetsEntry
-	(*AgentRef)(nil),                     // 73: quicbaas.agents.v1.AgentRef
+	(*ListAttentionResponse)(nil),        // 64: quicbaas.sdlc.v1.ListAttentionResponse
+	(*ResolveAttentionRequest)(nil),      // 65: quicbaas.sdlc.v1.ResolveAttentionRequest
+	(*ResolveAttentionResponse)(nil),     // 66: quicbaas.sdlc.v1.ResolveAttentionResponse
+	nil,                                  // 67: quicbaas.sdlc.v1.ForgeConfig.LabelsEntry
+	nil,                                  // 68: quicbaas.sdlc.v1.ReviewPolicy.ReviewersEntry
+	nil,                                  // 69: quicbaas.sdlc.v1.OnboardingConfig.LabelColorsEntry
+	nil,                                  // 70: quicbaas.sdlc.v1.ListAttentionResponse.FacetsEntry
+	(*AgentRef)(nil),                     // 71: quicbaas.agents.v1.AgentRef
+	(*FacetCounts)(nil),                  // 72: quicbaas.common.v1.FacetCounts
 }
 var file_api_proto_sdlc_proto_depIdxs = []int32{
-	68, // 0: quicbaas.sdlc.v1.ForgeConfig.labels:type_name -> quicbaas.sdlc.v1.ForgeConfig.LabelsEntry
-	69, // 1: quicbaas.sdlc.v1.ReviewPolicy.reviewers:type_name -> quicbaas.sdlc.v1.ReviewPolicy.ReviewersEntry
-	70, // 2: quicbaas.sdlc.v1.OnboardingConfig.label_colors:type_name -> quicbaas.sdlc.v1.OnboardingConfig.LabelColorsEntry
+	67, // 0: quicbaas.sdlc.v1.ForgeConfig.labels:type_name -> quicbaas.sdlc.v1.ForgeConfig.LabelsEntry
+	68, // 1: quicbaas.sdlc.v1.ReviewPolicy.reviewers:type_name -> quicbaas.sdlc.v1.ReviewPolicy.ReviewersEntry
+	69, // 2: quicbaas.sdlc.v1.OnboardingConfig.label_colors:type_name -> quicbaas.sdlc.v1.OnboardingConfig.LabelColorsEntry
 	0,  // 3: quicbaas.sdlc.v1.ProjectBinding.forge:type_name -> quicbaas.sdlc.v1.ForgeConfig
-	73, // 4: quicbaas.sdlc.v1.ProjectBinding.worker:type_name -> quicbaas.agents.v1.AgentRef
+	71, // 4: quicbaas.sdlc.v1.ProjectBinding.worker:type_name -> quicbaas.agents.v1.AgentRef
 	1,  // 5: quicbaas.sdlc.v1.ProjectBinding.review:type_name -> quicbaas.sdlc.v1.ReviewPolicy
 	3,  // 6: quicbaas.sdlc.v1.ProjectBinding.ranking:type_name -> quicbaas.sdlc.v1.RankingPolicy
 	4,  // 7: quicbaas.sdlc.v1.ProjectBinding.onboarding:type_name -> quicbaas.sdlc.v1.OnboardingConfig
 	2,  // 8: quicbaas.sdlc.v1.ProjectBinding.reviewer:type_name -> quicbaas.sdlc.v1.ReviewerConfig
-	73, // 9: quicbaas.sdlc.v1.ProjectBinding.triage:type_name -> quicbaas.agents.v1.AgentRef
+	71, // 9: quicbaas.sdlc.v1.ProjectBinding.triage:type_name -> quicbaas.agents.v1.AgentRef
 	2,  // 10: quicbaas.sdlc.v1.ProjectBinding.reviewers:type_name -> quicbaas.sdlc.v1.ReviewerConfig
 	5,  // 11: quicbaas.sdlc.v1.ProjectBinding.clustering:type_name -> quicbaas.sdlc.v1.ClusteringPolicy
 	7,  // 12: quicbaas.sdlc.v1.Delivery.pull_request:type_name -> quicbaas.sdlc.v1.PullRequest
@@ -5718,54 +5667,53 @@ var file_api_proto_sdlc_proto_depIdxs = []int32{
 	56, // 40: quicbaas.sdlc.v1.WorkerImageReport.smokes:type_name -> quicbaas.sdlc.v1.WorkerImageCheck
 	58, // 41: quicbaas.sdlc.v1.WorkerImageReport.promotions:type_name -> quicbaas.sdlc.v1.WorkerImagePromotion
 	57, // 42: quicbaas.sdlc.v1.WorkerImageReport.bound:type_name -> quicbaas.sdlc.v1.WorkerImageBound
-	71, // 43: quicbaas.sdlc.v1.FacetCounts.counts:type_name -> quicbaas.sdlc.v1.FacetCounts.CountsEntry
-	62, // 44: quicbaas.sdlc.v1.ListAttentionResponse.items:type_name -> quicbaas.sdlc.v1.AttentionItem
-	72, // 45: quicbaas.sdlc.v1.ListAttentionResponse.facets:type_name -> quicbaas.sdlc.v1.ListAttentionResponse.FacetsEntry
-	62, // 46: quicbaas.sdlc.v1.ResolveAttentionResponse.item:type_name -> quicbaas.sdlc.v1.AttentionItem
-	64, // 47: quicbaas.sdlc.v1.ListAttentionResponse.FacetsEntry.value:type_name -> quicbaas.sdlc.v1.FacetCounts
-	12, // 48: quicbaas.sdlc.v1.SDLCService.BindProject:input_type -> quicbaas.sdlc.v1.BindProjectRequest
-	14, // 49: quicbaas.sdlc.v1.SDLCService.UnbindProject:input_type -> quicbaas.sdlc.v1.UnbindProjectRequest
-	16, // 50: quicbaas.sdlc.v1.SDLCService.GetBinding:input_type -> quicbaas.sdlc.v1.GetBindingRequest
-	18, // 51: quicbaas.sdlc.v1.SDLCService.GetDelivery:input_type -> quicbaas.sdlc.v1.GetDeliveryRequest
-	20, // 52: quicbaas.sdlc.v1.SDLCService.ListForges:input_type -> quicbaas.sdlc.v1.ListForgesRequest
-	22, // 53: quicbaas.sdlc.v1.SDLCService.Onboard:input_type -> quicbaas.sdlc.v1.OnboardRequest
-	24, // 54: quicbaas.sdlc.v1.SDLCService.OnboardRepo:input_type -> quicbaas.sdlc.v1.OnboardRepoRequest
-	28, // 55: quicbaas.sdlc.v1.SDLCService.GetConformance:input_type -> quicbaas.sdlc.v1.GetConformanceRequest
-	30, // 56: quicbaas.sdlc.v1.SDLCService.GetOpenWork:input_type -> quicbaas.sdlc.v1.GetOpenWorkRequest
-	35, // 57: quicbaas.sdlc.v1.SDLCService.GetReviewerSelection:input_type -> quicbaas.sdlc.v1.GetReviewerSelectionRequest
-	36, // 58: quicbaas.sdlc.v1.SDLCService.SetReviewerOverride:input_type -> quicbaas.sdlc.v1.SetReviewerOverrideRequest
-	37, // 59: quicbaas.sdlc.v1.SDLCService.ClearReviewerOverride:input_type -> quicbaas.sdlc.v1.ClearReviewerOverrideRequest
-	50, // 60: quicbaas.sdlc.v1.SDLCService.GetWorkerImageStatus:input_type -> quicbaas.sdlc.v1.GetWorkerImageStatusRequest
-	52, // 61: quicbaas.sdlc.v1.SDLCService.RefreshWorkerImage:input_type -> quicbaas.sdlc.v1.RefreshWorkerImageRequest
-	44, // 62: quicbaas.sdlc.v1.SDLCService.FileIssue:input_type -> quicbaas.sdlc.v1.FileIssueRequest
-	47, // 63: quicbaas.sdlc.v1.SDLCService.ListCollaborators:input_type -> quicbaas.sdlc.v1.ListCollaboratorsRequest
-	60, // 64: quicbaas.sdlc.v1.SDLCService.AdoptIssue:input_type -> quicbaas.sdlc.v1.AdoptIssueRequest
-	63, // 65: quicbaas.sdlc.v1.SDLCService.ListAttention:input_type -> quicbaas.sdlc.v1.ListAttentionRequest
-	66, // 66: quicbaas.sdlc.v1.SDLCService.ResolveAttention:input_type -> quicbaas.sdlc.v1.ResolveAttentionRequest
-	13, // 67: quicbaas.sdlc.v1.SDLCService.BindProject:output_type -> quicbaas.sdlc.v1.BindProjectResponse
-	15, // 68: quicbaas.sdlc.v1.SDLCService.UnbindProject:output_type -> quicbaas.sdlc.v1.UnbindProjectResponse
-	17, // 69: quicbaas.sdlc.v1.SDLCService.GetBinding:output_type -> quicbaas.sdlc.v1.GetBindingResponse
-	19, // 70: quicbaas.sdlc.v1.SDLCService.GetDelivery:output_type -> quicbaas.sdlc.v1.GetDeliveryResponse
-	21, // 71: quicbaas.sdlc.v1.SDLCService.ListForges:output_type -> quicbaas.sdlc.v1.ListForgesResponse
-	23, // 72: quicbaas.sdlc.v1.SDLCService.Onboard:output_type -> quicbaas.sdlc.v1.OnboardResponse
-	25, // 73: quicbaas.sdlc.v1.SDLCService.OnboardRepo:output_type -> quicbaas.sdlc.v1.OnboardRepoResponse
-	29, // 74: quicbaas.sdlc.v1.SDLCService.GetConformance:output_type -> quicbaas.sdlc.v1.GetConformanceResponse
-	31, // 75: quicbaas.sdlc.v1.SDLCService.GetOpenWork:output_type -> quicbaas.sdlc.v1.GetOpenWorkResponse
-	39, // 76: quicbaas.sdlc.v1.SDLCService.GetReviewerSelection:output_type -> quicbaas.sdlc.v1.ReviewerSelectionResponse
-	39, // 77: quicbaas.sdlc.v1.SDLCService.SetReviewerOverride:output_type -> quicbaas.sdlc.v1.ReviewerSelectionResponse
-	39, // 78: quicbaas.sdlc.v1.SDLCService.ClearReviewerOverride:output_type -> quicbaas.sdlc.v1.ReviewerSelectionResponse
-	51, // 79: quicbaas.sdlc.v1.SDLCService.GetWorkerImageStatus:output_type -> quicbaas.sdlc.v1.GetWorkerImageStatusResponse
-	53, // 80: quicbaas.sdlc.v1.SDLCService.RefreshWorkerImage:output_type -> quicbaas.sdlc.v1.RefreshWorkerImageResponse
-	46, // 81: quicbaas.sdlc.v1.SDLCService.FileIssue:output_type -> quicbaas.sdlc.v1.FileIssueResponse
-	49, // 82: quicbaas.sdlc.v1.SDLCService.ListCollaborators:output_type -> quicbaas.sdlc.v1.ListCollaboratorsResponse
-	61, // 83: quicbaas.sdlc.v1.SDLCService.AdoptIssue:output_type -> quicbaas.sdlc.v1.AdoptIssueResponse
-	65, // 84: quicbaas.sdlc.v1.SDLCService.ListAttention:output_type -> quicbaas.sdlc.v1.ListAttentionResponse
-	67, // 85: quicbaas.sdlc.v1.SDLCService.ResolveAttention:output_type -> quicbaas.sdlc.v1.ResolveAttentionResponse
-	67, // [67:86] is the sub-list for method output_type
-	48, // [48:67] is the sub-list for method input_type
-	48, // [48:48] is the sub-list for extension type_name
-	48, // [48:48] is the sub-list for extension extendee
-	0,  // [0:48] is the sub-list for field type_name
+	62, // 43: quicbaas.sdlc.v1.ListAttentionResponse.items:type_name -> quicbaas.sdlc.v1.AttentionItem
+	70, // 44: quicbaas.sdlc.v1.ListAttentionResponse.facets:type_name -> quicbaas.sdlc.v1.ListAttentionResponse.FacetsEntry
+	62, // 45: quicbaas.sdlc.v1.ResolveAttentionResponse.item:type_name -> quicbaas.sdlc.v1.AttentionItem
+	72, // 46: quicbaas.sdlc.v1.ListAttentionResponse.FacetsEntry.value:type_name -> quicbaas.common.v1.FacetCounts
+	12, // 47: quicbaas.sdlc.v1.SDLCService.BindProject:input_type -> quicbaas.sdlc.v1.BindProjectRequest
+	14, // 48: quicbaas.sdlc.v1.SDLCService.UnbindProject:input_type -> quicbaas.sdlc.v1.UnbindProjectRequest
+	16, // 49: quicbaas.sdlc.v1.SDLCService.GetBinding:input_type -> quicbaas.sdlc.v1.GetBindingRequest
+	18, // 50: quicbaas.sdlc.v1.SDLCService.GetDelivery:input_type -> quicbaas.sdlc.v1.GetDeliveryRequest
+	20, // 51: quicbaas.sdlc.v1.SDLCService.ListForges:input_type -> quicbaas.sdlc.v1.ListForgesRequest
+	22, // 52: quicbaas.sdlc.v1.SDLCService.Onboard:input_type -> quicbaas.sdlc.v1.OnboardRequest
+	24, // 53: quicbaas.sdlc.v1.SDLCService.OnboardRepo:input_type -> quicbaas.sdlc.v1.OnboardRepoRequest
+	28, // 54: quicbaas.sdlc.v1.SDLCService.GetConformance:input_type -> quicbaas.sdlc.v1.GetConformanceRequest
+	30, // 55: quicbaas.sdlc.v1.SDLCService.GetOpenWork:input_type -> quicbaas.sdlc.v1.GetOpenWorkRequest
+	35, // 56: quicbaas.sdlc.v1.SDLCService.GetReviewerSelection:input_type -> quicbaas.sdlc.v1.GetReviewerSelectionRequest
+	36, // 57: quicbaas.sdlc.v1.SDLCService.SetReviewerOverride:input_type -> quicbaas.sdlc.v1.SetReviewerOverrideRequest
+	37, // 58: quicbaas.sdlc.v1.SDLCService.ClearReviewerOverride:input_type -> quicbaas.sdlc.v1.ClearReviewerOverrideRequest
+	50, // 59: quicbaas.sdlc.v1.SDLCService.GetWorkerImageStatus:input_type -> quicbaas.sdlc.v1.GetWorkerImageStatusRequest
+	52, // 60: quicbaas.sdlc.v1.SDLCService.RefreshWorkerImage:input_type -> quicbaas.sdlc.v1.RefreshWorkerImageRequest
+	44, // 61: quicbaas.sdlc.v1.SDLCService.FileIssue:input_type -> quicbaas.sdlc.v1.FileIssueRequest
+	47, // 62: quicbaas.sdlc.v1.SDLCService.ListCollaborators:input_type -> quicbaas.sdlc.v1.ListCollaboratorsRequest
+	60, // 63: quicbaas.sdlc.v1.SDLCService.AdoptIssue:input_type -> quicbaas.sdlc.v1.AdoptIssueRequest
+	63, // 64: quicbaas.sdlc.v1.SDLCService.ListAttention:input_type -> quicbaas.sdlc.v1.ListAttentionRequest
+	65, // 65: quicbaas.sdlc.v1.SDLCService.ResolveAttention:input_type -> quicbaas.sdlc.v1.ResolveAttentionRequest
+	13, // 66: quicbaas.sdlc.v1.SDLCService.BindProject:output_type -> quicbaas.sdlc.v1.BindProjectResponse
+	15, // 67: quicbaas.sdlc.v1.SDLCService.UnbindProject:output_type -> quicbaas.sdlc.v1.UnbindProjectResponse
+	17, // 68: quicbaas.sdlc.v1.SDLCService.GetBinding:output_type -> quicbaas.sdlc.v1.GetBindingResponse
+	19, // 69: quicbaas.sdlc.v1.SDLCService.GetDelivery:output_type -> quicbaas.sdlc.v1.GetDeliveryResponse
+	21, // 70: quicbaas.sdlc.v1.SDLCService.ListForges:output_type -> quicbaas.sdlc.v1.ListForgesResponse
+	23, // 71: quicbaas.sdlc.v1.SDLCService.Onboard:output_type -> quicbaas.sdlc.v1.OnboardResponse
+	25, // 72: quicbaas.sdlc.v1.SDLCService.OnboardRepo:output_type -> quicbaas.sdlc.v1.OnboardRepoResponse
+	29, // 73: quicbaas.sdlc.v1.SDLCService.GetConformance:output_type -> quicbaas.sdlc.v1.GetConformanceResponse
+	31, // 74: quicbaas.sdlc.v1.SDLCService.GetOpenWork:output_type -> quicbaas.sdlc.v1.GetOpenWorkResponse
+	39, // 75: quicbaas.sdlc.v1.SDLCService.GetReviewerSelection:output_type -> quicbaas.sdlc.v1.ReviewerSelectionResponse
+	39, // 76: quicbaas.sdlc.v1.SDLCService.SetReviewerOverride:output_type -> quicbaas.sdlc.v1.ReviewerSelectionResponse
+	39, // 77: quicbaas.sdlc.v1.SDLCService.ClearReviewerOverride:output_type -> quicbaas.sdlc.v1.ReviewerSelectionResponse
+	51, // 78: quicbaas.sdlc.v1.SDLCService.GetWorkerImageStatus:output_type -> quicbaas.sdlc.v1.GetWorkerImageStatusResponse
+	53, // 79: quicbaas.sdlc.v1.SDLCService.RefreshWorkerImage:output_type -> quicbaas.sdlc.v1.RefreshWorkerImageResponse
+	46, // 80: quicbaas.sdlc.v1.SDLCService.FileIssue:output_type -> quicbaas.sdlc.v1.FileIssueResponse
+	49, // 81: quicbaas.sdlc.v1.SDLCService.ListCollaborators:output_type -> quicbaas.sdlc.v1.ListCollaboratorsResponse
+	61, // 82: quicbaas.sdlc.v1.SDLCService.AdoptIssue:output_type -> quicbaas.sdlc.v1.AdoptIssueResponse
+	64, // 83: quicbaas.sdlc.v1.SDLCService.ListAttention:output_type -> quicbaas.sdlc.v1.ListAttentionResponse
+	66, // 84: quicbaas.sdlc.v1.SDLCService.ResolveAttention:output_type -> quicbaas.sdlc.v1.ResolveAttentionResponse
+	66, // [66:85] is the sub-list for method output_type
+	47, // [47:66] is the sub-list for method input_type
+	47, // [47:47] is the sub-list for extension type_name
+	47, // [47:47] is the sub-list for extension extendee
+	0,  // [0:47] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_sdlc_proto_init() }
@@ -5774,6 +5722,7 @@ func file_api_proto_sdlc_proto_init() {
 		return
 	}
 	file_api_proto_agents_proto_init()
+	file_api_proto_facets_proto_init()
 	file_api_proto_sdlc_proto_msgTypes[2].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -5781,7 +5730,7 @@ func file_api_proto_sdlc_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_sdlc_proto_rawDesc), len(file_api_proto_sdlc_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   73,
+			NumMessages:   71,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
