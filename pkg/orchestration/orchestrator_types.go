@@ -934,8 +934,9 @@ type SpawnSessionRequest struct {
 
 	// prepareCandidate is applied to each Agent a reference resolves to,
 	// after the Agent's own settings: the job envelope's per-backend worker
-	// environment, which cannot be decided before the backend is known.
-	prepareCandidate func(*SpawnSessionRequest)
+	// environment, which cannot be decided before the backend is known. An
+	// error refuses the spawn.
+	prepareCandidate func(*SpawnSessionRequest) error
 
 	// resolvedAgentID is the tenant Agent this request spawns as, set by
 	// forAgent once a reference has resolved. Unexported: the Agent a session

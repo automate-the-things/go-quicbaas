@@ -29,6 +29,9 @@ const (
 	MaxManagedDenyRules = 256
 	// MaxManagedRuleBytes is the longest one deny rule may be.
 	MaxManagedRuleBytes = 1024
+	// MaxManagedSettingsBytes is the longest the rendered document may be:
+	// what a session can still be started with.
+	MaxManagedSettingsBytes = orchestration.MaxManagedSettingsBytes
 )
 
 // managedRuleTool is the tool part of a Claude Code permission rule: a tool
@@ -68,7 +71,9 @@ func (p ManagedSettingsPolicy) Enabled() bool {
 }
 
 // Validate refuses a rule that is not a Claude Code permission rule, a rule
-// stated twice, and more rules than MaxManagedDenyRules.
+// stated twice, more rules than MaxManagedDenyRules, and rules whose rendered
+// document is longer than MaxManagedSettingsBytes. The document is measured
+// as it is handed over, because escaping makes it longer than its rules.
 func (p ManagedSettingsPolicy) Validate() error {
 	if len(p.Deny) > MaxManagedDenyRules {
 		return &InvalidInputError{
@@ -87,6 +92,17 @@ func (p ManagedSettingsPolicy) Validate() error {
 			return &InvalidInputError{Field: field, Message: fmt.Sprintf("%q is stated twice", rule)}
 		}
 		seen[rule] = true
+	}
+	doc, err := RenderManagedSettings(p)
+	if err != nil {
+		return err
+	}
+	if len(doc) > MaxManagedSettingsBytes {
+		return &InvalidInputError{
+			Field: "managed_settings.deny",
+			Message: fmt.Sprintf("renders to %d bytes; a session starts with at most %d",
+				len(doc), MaxManagedSettingsBytes),
+		}
 	}
 	return nil
 }
