@@ -158,7 +158,7 @@ quicbaas iam tenant barrier officer status --tenant acme-corp
 (`--passphrase-stdin`, preferred), in `QUICBAAS_BARRIER_PASSPHRASE`, or on
 argv as `--passphrase`, in that precedence order. Prefer stdin: an argv
 passphrase is readable by every process on the host for the life of the
-call. See [barrier/cli.md §3a](../barrier/cli.md#3a-how-the-passphrase-gets-in).
+call. See [the barrier CLI](../barrier/cli.md#passphrase).
 
 ### Behaviours to know
 
