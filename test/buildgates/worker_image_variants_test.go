@@ -17,9 +17,11 @@ import (
 	"archive/tar"
 	"bytes"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -103,7 +105,9 @@ esac
 
 // fakeVariantTrivy stands in for trivy: FAKE_TRIVY=secret or vuln fails that
 // image scan, and FAKE_TRIVY=layer makes the layer scan report a finding the
-// real check-secret-findings.sh does not allow.
+// real check-secret-findings.sh does not allow. The layer scan logs each file
+// it is given and fails when a folder or a file cannot be read, as trivy fs
+// fails on a walk error.
 const fakeVariantTrivy = `#!/usr/bin/env bash
 set -eu
 echo "trivy $*" >> "$FAKE_LOG"
@@ -117,6 +121,11 @@ case "$1" in
     exit 0 ;;
   fs)
     out=""
+    dir="${!#}"
+    (cd "$dir" && find . -type f | sort | while IFS= read -r f; do echo "layer-file $f"; done) >> "$FAKE_LOG"
+    if ! (cd "$dir" && find . -type f -exec cat {} + > /dev/null); then
+      echo "fake trivy: cannot read every file under $dir" >&2; exit 3
+    fi
     while [ $# -gt 0 ]; do if [ "$1" = --output ]; then out="$2"; fi; shift; done
     if [ "${FAKE_TRIVY:-}" = layer ]; then
       printf '%s\n' '{"SchemaVersion":2,"Results":[{"Target":"1/leak.txt","Secrets":[{"RuleID":"aws-access-key-id"}]}]}' > "$out"
@@ -229,43 +238,82 @@ func checkVariantStepOrder(names []string) error {
 }
 
 // variantImageTar builds the tarball the fake `docker save` writes: a
-// manifest, a config and one layer holding a harmless file.
-func variantImageTar(t *testing.T) []byte {
+// manifest, a config and one layer holding a harmless file. With folderModes
+// two more layers follow, whose folders have the modes 0644 and 0555.
+func variantImageTar(t *testing.T, folderModes bool) []byte {
 	t.Helper()
-	pack := func(files map[string][]byte, order []string) []byte {
+	type entry struct {
+		name string // a folder when it ends in a slash
+		mode int64
+		body string
+	}
+	pack := func(entries ...entry) string {
 		var buf bytes.Buffer
 		w := tar.NewWriter(&buf)
-		for _, name := range order {
-			body := files[name]
-			if err := w.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+		for _, e := range entries {
+			h := &tar.Header{Name: e.name, Mode: e.mode, Size: int64(len(e.body)), Typeflag: tar.TypeReg}
+			if strings.HasSuffix(e.name, "/") {
+				h.Typeflag = tar.TypeDir
+			}
+			if err := w.WriteHeader(h); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := w.Write(body); err != nil {
+			if _, err := w.Write([]byte(e.body)); err != nil {
 				t.Fatal(err)
 			}
 		}
 		if err := w.Close(); err != nil {
 			t.Fatal(err)
 		}
-		return buf.Bytes()
+		return buf.String()
 	}
-	layer := pack(map[string][]byte{"hello.txt": []byte("hello\n")}, []string{"hello.txt"})
-	return pack(map[string][]byte{
-		"manifest.json": []byte(`[{"Config":"c.json","Layers":["l1.tar"]}]`),
-		"c.json":        []byte(`{}`),
-		"l1.tar":        layer,
-	}, []string{"manifest.json", "c.json", "l1.tar"})
+	manifest := `[{"Config":"c.json","Layers":["l1.tar"]}]`
+	layers := []entry{{"l1.tar", 0o644, pack(entry{"hello.txt", 0o644, "hello\n"})}}
+	if folderModes {
+		manifest = `[{"Config":"c.json","Layers":["l1.tar","l2.tar","l3.tar"]}]`
+		layers = append(layers,
+			entry{"l2.tar", 0o644, pack(
+				entry{"etc/", 0o755, ""}, entry{"etc/claude-code/", 0o644, ""}, entry{"etc/claude-code/managed", 0o644, "two\n"})},
+			entry{"l3.tar", 0o644, pack(
+				entry{"etc/", 0o755, ""}, entry{"etc/quicbaas/", 0o755, ""}, entry{"etc/quicbaas/hooks/", 0o555, ""}, entry{"etc/quicbaas/hooks/hook", 0o644, "three\n"})},
+		)
+	}
+	return []byte(pack(append([]entry{{"manifest.json", 0o644, manifest}, {"c.json", 0o644, `{}`}}, layers...)...))
+}
+
+// cleanWritable gives the owner back full access to every folder under dir
+// when the test ends, before t.TempDir removes dir: folders a failed step left
+// behind would otherwise add a removal error to the step's own failure. Call it
+// after t.TempDir.
+func cleanWritable(t *testing.T, dir string) {
+	t.Helper()
+	t.Cleanup(func() {
+		err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				return os.Chmod(p, 0o700)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Errorf("make %s writable again: %v", dir, err)
+		}
+	})
 }
 
 type variantCase struct {
 	name                                  string
 	tag, gh, trivy, push, resolve         string
+	folderModes                           bool
 	wantPass, wantBuild, wantPush         bool
 	wantFailStep, wantGhPath, wantCurrent string
 }
 
 type variantResult struct {
 	failedStep string
+	layersLeft bool // the layer scan's work folder is still there after the job
 	log        []string
 	output     string
 }
@@ -295,6 +343,7 @@ func runVariantJob(t *testing.T, c variantCase) variantResult {
 			t.Fatal(err)
 		}
 	}
+	cleanWritable(t, runner)
 	write := func(path string, body []byte, mode os.FileMode) {
 		if err := os.WriteFile(path, body, mode); err != nil {
 			t.Fatal(err)
@@ -304,7 +353,7 @@ func runVariantJob(t *testing.T, c variantCase) variantResult {
 	write(filepath.Join(bin, "trivy"), []byte(fakeVariantTrivy), 0o755)
 	write(filepath.Join(bin, "gh"), []byte(fakeVariantGh), 0o755)
 	imageTar, logPath, summary := filepath.Join(dir, "image.tar"), filepath.Join(dir, "calls.log"), filepath.Join(dir, "summary.md")
-	write(imageTar, variantImageTar(t), 0o644)
+	write(imageTar, variantImageTar(t, c.folderModes), 0o644)
 	write(logPath, nil, 0o644)
 	write(summary, nil, 0o644)
 
@@ -389,6 +438,9 @@ func runVariantJob(t *testing.T, c variantCase) variantResult {
 		}
 	}
 	res.output = out.String()
+	if _, err := os.Lstat(filepath.Join(runner, "image-layers")); !os.IsNotExist(err) {
+		res.layersLeft = true
+	}
 	raw, err := os.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)
@@ -410,6 +462,7 @@ func runVariantJob(t *testing.T, c variantCase) variantResult {
 func TestWorkerImageVariantsPublishPath(t *testing.T) {
 	cases := []variantCase{
 		{name: "new tag", tag: "absent", wantPass: true, wantBuild: true, wantPush: true, wantCurrent: variantPushedDigest},
+		{name: "new tag, layer folders of mode 0644 and 0555", tag: "absent", folderModes: true, wantPass: true, wantBuild: true, wantPush: true, wantCurrent: variantPushedDigest},
 		{name: "existing tag", tag: "present", wantPass: true, wantCurrent: variantExistingDigest},
 		{name: "denied, package 404", tag: "denied", gh: "404", wantPass: true, wantBuild: true, wantPush: true, wantGhPath: variantPkgPath, wantCurrent: variantPushedDigest},
 		{name: "denied, package exists", tag: "denied", gh: "200", wantFailStep: variantSteps[0], wantGhPath: variantPkgPath},
@@ -426,6 +479,16 @@ func TestWorkerImageVariantsPublishPath(t *testing.T) {
 			r := runVariantJob(t, c)
 			if c.wantPass != (r.failedStep == "") || (!c.wantPass && r.failedStep != c.wantFailStep) {
 				t.Fatalf("job failed at step %q, want failure at %q (pass=%v)\n%s", r.failedStep, c.wantFailStep, c.wantPass, r.output)
+			}
+			if r.layersLeft {
+				t.Errorf("$RUNNER_TEMP/image-layers is still there after the job\n%s", r.output)
+			}
+			if c.folderModes {
+				for _, want := range []string{"./1/hello.txt", "./2/etc/claude-code/managed", "./3/etc/quicbaas/hooks/hook", "./config/config.json"} {
+					if !slices.Contains(r.log, "layer-file "+want) {
+						t.Errorf("trivy was not given %s; the log is:\n%s", want, strings.Join(r.log, "\n"))
+					}
+				}
 			}
 			var builds, pushes, creates, ghCalls []string
 			for _, line := range r.log {
