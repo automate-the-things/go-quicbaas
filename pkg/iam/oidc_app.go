@@ -543,12 +543,44 @@ func (m *AppManager) RotateSecret(ctx context.Context, clientID string) (*Applic
 // (authorizeScopeGrant); otherwise the rotation is refused and the stored
 // secret stays valid.
 func (m *AppManager) RotateSecretInTenant(ctx context.Context, tenantID, clientID string) (*Application, error) {
+	return m.rotateSecret(ctx, tenantID, clientID, m.authorizeScopeGrant)
+}
+
+// RotateSecretEmbedded generates a new client secret for an application of
+// tenantID, for the in-process transport. That transport is not an
+// authorization boundary, so this method needs a caller identity, whatever
+// scopes the application holds, and a tenant, but asks for no permission.
+//
+// Only the in-process transport may call it: every transport a remote caller
+// reaches must use RotateSecretInTenant.
+func (m *AppManager) RotateSecretEmbedded(ctx context.Context, tenantID, clientID string) (*Application, error) {
+	if tenantID == "" {
+		return nil, &dberrors.QBError{
+			Code: dberrors.ErrInvalidInput,
+			Op:   "iam.app.rotate",
+			Err:  &IAMMessageError{Message: "tenant ID is required"},
+		}
+	}
+	return m.rotateSecret(ctx, tenantID, clientID, requireCallerIdentity)
+}
+
+// requireCallerIdentity refuses a call whose context names no caller.
+func requireCallerIdentity(ctx context.Context, _, clientID string, _ []string) error {
+	if grantorIdentity(ctx) == nil {
+		return &GrantorUnresolvedError{ClientID: clientID, Reason: "no caller identity"}
+	}
+	return nil
+}
+
+// rotateSecret replaces the client secret of an application once authorize,
+// called with the application's tenant, client ID and stored scopes, allows it.
+func (m *AppManager) rotateSecret(ctx context.Context, tenantID, clientID string, authorize func(ctx context.Context, tenantID, clientID string, scopes []string) error) (*Application, error) {
 	// Get existing application
 	app, err := m.resolveApp(ctx, tenantID, clientID)
 	if err != nil {
 		return nil, err
 	}
-	if err := m.authorizeScopeGrant(ctx, app.TenantID, app.ClientID, app.Scopes); err != nil {
+	if err := authorize(ctx, app.TenantID, app.ClientID, app.Scopes); err != nil {
 		return nil, err
 	}
 

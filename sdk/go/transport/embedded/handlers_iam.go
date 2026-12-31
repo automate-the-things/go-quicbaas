@@ -1553,7 +1553,7 @@ func handleIAMAppRotateSecret(ctx context.Context, svc service.QuicBaaS, req int
 	if err != nil {
 		return nil, err
 	}
-	a, err := mgr.RotateSecretInTenant(ctx, tenantID, clientID)
+	a, err := mgr.RotateSecretEmbedded(ctx, tenantID, clientID)
 	if err != nil {
 		return nil, err
 	}
