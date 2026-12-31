@@ -484,9 +484,9 @@ func TestClusterConfigEnablesFixturePIVLogin(t *testing.T) {
 
 // TestClusterConfigServesTheSealedWindowOnEveryInterface: a node starts sealed
 // and the deployment proof unseals it through its published port, so the
-// sealed window must listen beyond the container's loopback. The YAML file has
-// to say so: quicbaasd reads QUICBAAS_SERVER_SEALED_BIND_HOST only when the
-// file has the key.
+// sealed window must listen beyond the container's loopback. The YAML file
+// says so itself, so the nodes do not depend on
+// QUICBAAS_SERVER_SEALED_BIND_HOST, which overrides the key.
 func TestClusterConfigServesTheSealedWindowOnEveryInterface(t *testing.T) {
 	var config map[string]any
 	if err := yaml.Unmarshal([]byte(readRepoFile(t, "test", "integration", "quicbaas-cluster.yaml")), &config); err != nil {
