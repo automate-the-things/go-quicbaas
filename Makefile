@@ -2217,6 +2217,7 @@ FEATURE_PATHS_seal-hardware     := test/integration/seal/
 FEATURE_PATHS_secrets           := test/integration/secrets/
 FEATURE_PATHS_secrets-resolver  := test/integration/secrets-resolver/
 FEATURE_PATHS_server            := test/integration/server/
+FEATURE_PATHS_service-jobs      := test/integration/service-jobs/
 FEATURE_PATHS_services          := test/integration/services/
 FEATURE_PATHS_session-attach    := test/integration/session_attach/
 FEATURE_PATHS_signalbridge      := test/integration/signalbridge/ pkg/signalbridge/
@@ -5735,6 +5736,10 @@ integration-test-registry: ## Run service registry CLI integration tests (all tr
 .PHONY: integration-test-services
 integration-test-services: ## Run service plane integration tests (a real node started WithServicePlane, in the devcontainer)
 	@$(MAKE) integration-test QUICBAAS_TEST_FILTER="./test/integration/services/..."
+
+.PHONY: integration-test-service-jobs
+integration-test-service-jobs: ## Run service job integration tests (a real node driven by the CLI over each network transport, in the devcontainer)
+	@$(MAKE) integration-test QUICBAAS_TEST_FILTER="./test/integration/service-jobs/..."
 
 .PHONY: test-attestation
 test-attestation: ## Run attestation Verifier unit tests (service, every transport, SDK, CLI)
