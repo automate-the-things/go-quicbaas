@@ -617,7 +617,7 @@ func (s *Server) buildModuleShardRouter() (apimodule.ShardRouter, uint64, error)
 const defaultQRDBAuditRingCapacity = 1024
 
 // qrdbAuditLogSubdir is the subdirectory under Storage.DataDir holding the
-// node's HMAC-chained audit log, mirroring the "databases"/"barrier"
+// node's SHA-256 hash-chained audit log, mirroring the "databases"/"barrier"
 // subdirectory convention lifecycle.go/lifecycle_databases.go already use
 // and go-xkms's own Auth.Audit.Path pattern (a path under the existing
 // storage/data root, no new top-level config section).
@@ -628,9 +628,9 @@ const qrdbAuditLogSubdir = "audit"
 const qrdbAuditLogFile = "node-audit.log"
 
 // newQRDBAuditSink builds the ONE audit plane every module and quicbaas's
-// own audit emit sites (pkg/server/node_audit_logger.go's NodeAuditLogger)
+// own audit emit sites (pkg/iam/node_audit_logger.go's NodeAuditLogger)
 // write onto (P5.2 of the login-plane plan, qrdbsdk.WithAuditLogger below):
-// a durable, tamper-evident HMAC-chained file log under
+// a durable, tamper-evident SHA-256 hash-chained file log under
 // Storage.DataDir/audit/, mirroring go-xkms's own newQRDBAuditSink. An
 // in-memory ring buffer is used ONLY as a defensive fallback when
 // Storage.DataDir is empty or the file sink fails to open — logged loudly,
@@ -652,7 +652,7 @@ func (s *Server) newQRDBAuditSink() qrdbsdk.NodeAuditLogger {
 				s.logger.Error("qrdb node audit sink: failed to open chained file logger, falling back to in-memory ring buffer",
 					"path", path, "error", err)
 			} else {
-				s.logger.Info("qrdb node audit sink: HMAC-chained file logger", "path", path)
+				s.logger.Info("qrdb node audit sink: SHA-256 hash-chained file logger", "path", path)
 				return sink
 			}
 		}
