@@ -10,14 +10,12 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - [Transport parity](../../milestone/7) — target: every service from one proto and one implementation on all six transports — due 2027-03-17
 
 ## Complete
-- **credentials** — versioned named-credential rotation — release 0.8.0-alpha — done
 - **embeddings** — re-export of go-qrdb's embedding service (`EmbeddingClient`) through `sdk/go` — [#2506](../../pulls/2506) — done
 - **messaging** — channel pub/sub, delta publishing and deduplication — release 1.0.0 — done
 - **observability** — health, readiness, metrics, logging and tracing — release 0.8.0-alpha — done
 - **ollama** — the Ollama client and embedding provider — releases 0.13.0-alpha and 1.0.0 — done
 - **parameter-store** — tenanted configuration parameters — release 0.1.0-alpha — done
 - **service-registry** — lease-based service registry on every transport — [#1146](../../issues/1146), release 0.14.0-alpha — done
-- **signal-bridge** — the go-signal bridge — release 0.4.0-alpha — done
 - **peer-attestation-reexport** — go-xkms's attested-peer verifier re-exported by alias in `sdk/go/xkms` for go-trusted-platform — [#2611](../../issues/2611), release 0.7.0-alpha — done
 - **provider-accounts** — one default model-provider account per frontier provider (Anthropic and OpenAI now, more later), its credential set at first login and never shown again — [#2470](../../issues/2470) — done
 - **bootstrap** — go-qrdb's first-boot and ceremony services and go-xkms trust bootstrap re-exported; first-boot re-entry delivers the admin credential — [#1651](../../issues/1651) — done
@@ -30,7 +28,6 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **accounts** — pooled provider accounts, the spend cap checked per turn, cost enforcement and job admission — [#1678](../../issues/1678) — done
 - **kubernetes-build-tag** — the Kubernetes surface behind the shared `kubernetes` build tag, off by default — [#3545](../../issues/3545) — done
 - **mcp-kv-expected-version** — compare-and-set put and conditional delete on the MCP key-value tools — [#2715](../../issues/2715) — done
-- **sdlc-merge-queue-runs** — the SDLC engine never cancels a merge queue run — [#2982](../../issues/2982) — done
 - **scheduler-kms-tenant-guards** — a tenant can neither move the run time of its own KMS grace job nor trigger it early — [#3061](../../issues/3061) — done
 - **removed-config-env-refusal** — a removed configuration key is refused at load, from a file and from an environment variable — [#3158](../../issues/3158) — done
 - **scheduler-execution-result** — a job execution's text message and its output bytes are two separately named fields — [#3163](../../issues/3163) — done
@@ -41,6 +38,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **scheduler** — guarded (CAS) writes for abandoned-run recovery and triage release — [#1676](../../issues/1676) — open
 - **orchestration** — RPCs always authenticated and gated by the role matrix; the session log neither overwrites events nor strands a conclusion; a pending task is claimed once across nodes — [#1677](../../issues/1677), [docs/plans/1677.md](docs/plans/1677.md) — open
 - **agent-fleet** — agent images published to the registry — [#1680](../../issues/1680) — open
+- **sdlc-merge-queue-runs** — a merge queue run is never treated as superseded and never cancelled — [#4691](../../issues/4691) — open
 - **sdlc** — webhook reviews, one-verb onboarding, adoption mode, the e2e gate and transport parity — [#1688](../../issues/1688) — open
 - **mcp-server** — the public MCP tool set matches its specification and is guarded — [#1692](../../issues/1692) — open
 - **software-factory** — triage, workers, review and merge run on QuicBaaS; company agents as standing MCP principals; MCP signing replaces the signing socket — [#1694](../../issues/1694); parity: [#2358](../../issues/2358), [#2359](../../issues/2359), [#2360](../../issues/2360), [#2361](../../issues/2361), [#2362](../../issues/2362), [#2363](../../issues/2363), [#2364](../../issues/2364), [#2365](../../issues/2365), [#2366](../../issues/2366), [#2367](../../issues/2367), [#2368](../../issues/2368); exit gate: [#2369](../../issues/2369) — open
@@ -52,8 +50,9 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **composition** — the node starts through the go-xkms host entry point, with no node, seal, sealed window, cluster transport, CA or first boot built here; the module route-collision guard does not depend on registration order — DC: [#1648](../../issues/1648) — blocked: waits on go-xkms `host-node`
 - **oauth2-oidc** — `acr` / `amr` emitted as documented; an xkms-issued FIDO2 login token verifies against the published JWKS — DC: [#1665](../../issues/1665) — open
 - **object-storage** — object storage and dynamic secrets are tenant-isolated as the compliance model claims — DC: [#1673](../../issues/1673) — open
+- **credentials** — named credentials reach the one store only through the go-xkms SDK — DC: [#4695](../../issues/4695) — blocked: waits on go-xkms `platform-secrets`
 - **secrets** — rotation policies are performed, not only stored — DC: [#1655](../../issues/1655) — open
-- **security-hardening** — the scoped FIPS gate runs on push — DC: [#1660](../../issues/1660) — open
+- **security-hardening** — the scoped FIPS gate runs on push — DC: [#4278](../../issues/4278) — open
 - **release-readiness** — no private host, path or lab value in the published tree; docs meet the handbook rules; CI mounts no host Docker socket — DC: [#1697](../../issues/1697) — open
 - **maintenance** — the standing maintenance row: dependency updates and CI configuration, never gating a release date — [#2713](../../issues/2713) — open
 
@@ -82,6 +81,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **object-storage** — go-objstore's replication policies on every transport, in the CLI and in `sdk/go` — DC: [#4371](../../issues/4371) — open
 - **projects** — the project record serves the Software Factory on QuicBaaS — [#1679](../../issues/1679), [#4212](../../issues/4212) — open
 - **rag** — re-export go-qrdb's RAG service; document ingest and delete on a clustered node; the own pipeline is removed on approval — [#3447](../../issues/3447), [#3622](../../issues/3622) — open
+- **signal-bridge** — the go-signal bridge reads the messages the server delivers, sends to a contact without a session, and delivers a new session from its first event — DC: [#4214](../../issues/4214), [#4215](../../issues/4215), [#4216](../../issues/4216) — open
 - **ssh** — re-export the go-xkms SSH service; the own facade and key store are removed — [#1674](../../issues/1674) — blocked: see issue
 - **timeseries** — re-export go-qrdb's time-series service; write, query and retention — [#4194](../../issues/4194) — open
 - **vector** — re-export go-qrdb's vector service; the own service and local index are removed on approval — [#1670](../../issues/1670), [#2996](../../issues/2996) — open
@@ -115,9 +115,9 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **openapi-generated** — the OpenAPI document generated from the service descriptors and checked against them in CI — DC: [#3551](../../issues/3551) — open
 - **system-units** — every service outside the core as a system-tenant unit with a plugin manifest and its own principal; all-in-one, split and units modes from one manifest — DC: [#3552](../../issues/3552), [docs/plans/3552.md](docs/plans/3552.md) — open
 - **agent-handover** — the agent restarts, crashes and upgrades without stopping any unit; units and their restart counts are taken back from a record per unit — DC: [#3554](../../issues/3554), [docs/plans/3554.md](docs/plans/3554.md) — blocked: waits on `container-runtime`, `unit-supervision` and `unit-process-class`
-- **rest-reply-shapes** — snake_case object-storage replies, scheduler errors answered by type, and the JWKS URL in the identity-provider reply — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **rest-reply-shapes** — snake_case object-storage replies, scheduler errors answered by type, and the JWKS URL in the identity-provider reply — DC: [#4692](../../issues/4692) — open
 - **follower-write-latency** — a tenant provision or delete on a follower takes within 2x of its time on the leader — DC: [#3396](../../issues/3396) — open
-- **backup-store-format** — the backup store is go-qrdb's object-storage engine in layout version 2; a store without its format marker is refused — DC: [docs/SPEC.md](docs/SPEC.md) — blocked: waits on the pin move ([#3027](../../pulls/3027))
+- **backup-store-format** — the backup store is go-qrdb's object-storage engine in layout version 2; a store without its format marker is refused — DC: [#4693](../../issues/4693) — blocked: waits on the pin move ([#3027](../../pulls/3027))
 - **engine-profiles** — the engine carries profiles and the SDLC is the first; a server without it serves no SDLC surface — DC: [#2694](../../issues/2694) — open
 - **unit-supervision** — the node agent supervises every unit; each stops, starts and restarts alone, with one runtime contract (notify socket, identity files, host socket) — DC: [#3366](../../issues/3366) — open
 - **tenant-create-retry** — a tenant create that a leader election interrupts is retried with the same tenant ID — DC: [#3010](../../issues/3010) — open
@@ -130,7 +130,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **hardware-backend-composition** — device backend adapters registered in the composition, the trusted-firmware go-xkms adapter first — DC: [#1660](../../issues/1660) — open
 - **object-storage-s3** — go-objstore's S3 API served in front of a tenant's storage with tenant login; tenant backups through it — [#4185](../../issues/4185) — blocked: go-objstore#324 and go-qrdb#2745
 - **mcp-resources** — cluster, health, cache, backup, user, role and entity state read as MCP resources, each under the permission of its tool — DC: [#4337](../../issues/4337), [docs/plans/4337.md](docs/plans/4337.md) — blocked: waits on go-qrdb `module-mcp-resources`
-- **messaging-receive** — receive a subscription's messages on every transport, in the CLI and in `sdk/go`, with history on persistent channels — DC: [#4338](../../issues/4338), [docs/plans/4338.md](docs/plans/4338.md) — open
+- **messaging-receive** — receive a subscription's messages on every transport, in the CLI and in `sdk/go` — DC: [#4338](../../issues/4338), [docs/plans/4338.md](docs/plans/4338.md) — open
 - **orchestration-volumes** — go-blockstore volumes in container orchestration, with the NBD volume store behind them — DC: [#195](../../issues/195) — blocked: see issue
 - **file-service** — shares of files that several units use at once, sealed by the machine that uses them, with grants, quotas, a cut-off and audit — DC: [#4533](../../issues/4533) — blocked: go-qrdb `tenant-file-store`, go-xkms `shared-file-keys`, **volume-service**
 - **file-mount** — the node agent mounts a share for a unit through FUSE — DC: [#4534](../../issues/4534) — blocked: **file-service**, **container-runtime**, **unit-identity**
@@ -146,7 +146,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **cloud-accounts** — a record of each account at AWS, GCP or Azure a deployment or a tenant uses; backends name one; federation first, no static key — DC: [#4064](../../issues/4064), [docs/plans/4064.md](docs/plans/4064.md) — blocked: waits on go-xkms `provider-identity`, `iac-contract`, `writer-class`
 - **secure-storage-service** — a tenant's object dispersed in encrypted blocks with decoys over the lower layers' dispersal engine, read back only with its manifest — DC: [#3372](../../issues/3372) — blocked: waits on go-qrdb#2233, go-objstore#331 and go-xkms#2831
 - **provider-registry** — exported registration for every compiled-in provider class; one call lists every provider a deployment has — DC: [#4065](../../issues/4065), [docs/plans/4065.md](docs/plans/4065.md) — open: slice `architecture-test`; the rest waits on go-xkms `backend-registry`
-- **public-surface-stability** — every public surface listed with its version and guarded against incompatible change from the version 1 freeze; every extension contract stable at version 1 — DC: [#3527](../../issues/3527) — open
+- **public-surface-stability** — every public surface listed with its version and guarded against incompatible change from the production release of version 1; every extension contract stable at version 1 — DC: [#3527](../../issues/3527) — open
 - **unit-process-class** — a signed host binary as a unit, confined by its signed policy and measured — DC: [#3365](../../issues/3365), [docs/plans/3365.md](docs/plans/3365.md) — open: slice `policy-kind` after pull request [#3368](../../pulls/3368); the rest waits on `unit-supervision`, `native-descriptor`, `static-units` slice `set-source`, `measured-launch`
 - **static-units** — units started from a signed package manifest in the node package before the store is reachable — DC: [#3529](../../issues/3529), [docs/plans/3529.md](docs/plans/3529.md) — open: slice `set-source`; the rest waits on `plugin-manifest`, `native-descriptor`, `container-runtime`, `unit-supervision`, `unit-process-class`, `measured-launch`
 - **measurement-register** — the launch path on go-xkms's register, with its four backends (`tpm`, `svsm-vtpm`, `report-bound`, `tdx-rtmr`); evidence names the backend and its boundary — DC: [#3416](../../issues/3416), [docs/plans/3416.md](docs/plans/3416.md) — open: slice `identified-log-hash`; the rest waits on go-xkms `measurement-register`
