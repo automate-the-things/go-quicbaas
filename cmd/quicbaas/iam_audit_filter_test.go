@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	coreiam "github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
 
@@ -104,6 +105,45 @@ func TestIAMAuditQuery_EachFlagSetsItsOwnField(t *testing.T) {
 
 // TestIAMAuditQuery_RefusesUnknownEventType: a name that is no event type is
 // refused and names the valid ones, and no query is sent.
+// TestIAMAuditQuery_AcceptsEveryRecordedEventType: each event type the audit
+// service records is a valid --event-type and is sent under its own name.
+func TestIAMAuditQuery_AcceptsEveryRecordedEventType(t *testing.T) {
+	for _, recorded := range []coreiam.AuditEventType{
+		coreiam.AuditEventAuthentication,
+		coreiam.AuditEventAuthorization,
+		coreiam.AuditEventUserManagement,
+		coreiam.AuditEventRoleManagement,
+		coreiam.AuditEventPolicyChange,
+		coreiam.AuditEventMFAEvent,
+		coreiam.AuditEventSessionEvent,
+		coreiam.AuditEventTenantEvent,
+		coreiam.AuditEventAppEvent,
+		coreiam.AuditEventKeyUse,
+	} {
+		t.Run(string(recorded), func(t *testing.T) {
+			got, err := runAuditQueryArgs(t, "--event-type", string(recorded))
+			require.NoError(t, err)
+			require.NotNil(t, got, "the command must send a query")
+			require.Len(t, got.EventTypes, 1)
+			assert.Equal(t, string(recorded), got.EventTypes[0].String())
+		})
+	}
+}
+
+// TestIAMAuditQuery_RefusesEmptyFilter: a filter flag given with no value,
+// such as an unset shell variable, is refused like an unknown name. Sent
+// without the filter, the query would print every event.
+func TestIAMAuditQuery_RefusesEmptyFilter(t *testing.T) {
+	for _, flag := range []string{"event-type", "category", "outcome"} {
+		t.Run(flag, func(t *testing.T) {
+			got, err := runAuditQueryArgs(t, "--"+flag+"=")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "--"+flag+" must be one of")
+			assert.Nil(t, got, "no query may be sent")
+		})
+	}
+}
+
 func TestIAMAuditQuery_RefusesUnknownEventType(t *testing.T) {
 	got, err := runAuditQueryArgs(t, "--event-type", "user.login")
 	require.Error(t, err)

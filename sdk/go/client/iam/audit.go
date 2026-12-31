@@ -98,6 +98,8 @@ const (
 	AuditEventTypeTenant
 	// AuditEventTypeApplication is an application or OAuth client event.
 	AuditEventTypeApplication
+	// AuditEventTypeKeyUse is an event of a cryptographic key being used.
+	AuditEventTypeKeyUse
 )
 
 // String returns the string representation of the audit event type.
@@ -133,6 +135,8 @@ func (t AuditEventType) String() string {
 		return "tenant"
 	case AuditEventTypeApplication:
 		return "application"
+	case AuditEventTypeKeyUse:
+		return "key_use"
 	default:
 		return "unknown"
 	}
@@ -1331,6 +1335,8 @@ func ParseAuditEventType(s string) AuditEventType {
 		return AuditEventTypeTenant
 	case "application":
 		return AuditEventTypeApplication
+	case "key_use":
+		return AuditEventTypeKeyUse
 	default:
 		return AuditEventTypeSystem
 	}
