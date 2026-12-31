@@ -44,7 +44,7 @@ func createTestSessionServer(t *testing.T) (*SessionServer, *MemorySessionServic
 	require.NoError(t, err)
 
 	memService := NewMemorySessionService()
-	srv := NewSessionServer(memService, userIDCallerAccounts{}, log).WithCredentialRevoker(&recordingCredentialRevoker{})
+	srv := NewSessionServer(memService, userIDCallerAccounts{}, log).WithSessionEnder(memoryEnder(t, memService))
 	return srv, memService
 }
 
@@ -59,7 +59,7 @@ func TestNewSessionServer(t *testing.T) {
 	require.NoError(t, err)
 
 	memService := NewMemorySessionService()
-	srv := NewSessionServer(memService, userIDCallerAccounts{}, log).WithCredentialRevoker(&recordingCredentialRevoker{})
+	srv := NewSessionServer(memService, userIDCallerAccounts{}, log).WithSessionEnder(memoryEnder(t, memService))
 
 	assert.NotNil(t, srv)
 	assert.NotNil(t, srv.sessionService)
@@ -385,61 +385,6 @@ func TestMemorySessionService(t *testing.T) {
 		assert.Equal(t, 5, total)
 	})
 
-	t.Run("RevokeSession", func(t *testing.T) {
-		svc := NewMemorySessionService()
-		session := svc.CreateTestSession("rev-tenant", 50009)
-
-		err := svc.RevokeSession(ctx, session.ID)
-		require.NoError(t, err)
-
-		_, err = svc.GetSession(ctx, session.ID)
-		assert.Error(t, err)
-	})
-
-	t.Run("RevokeAllSessions", func(t *testing.T) {
-		svc := NewMemorySessionService()
-		svc.CreateTestSession("all-tenant", 50010)
-		svc.AddSession(&iam.Session{ID: "all-second", TenantID: "all-tenant", UserID: 50010})
-		svc.CreateTestSession("all-tenant", 50011)
-		svc.CreateTestSession("other-tenant", 50010)
-
-		// User 0 never reads as every user of the tenant (#1842)
-		_, err := svc.RevokeAllSessions(ctx, "all-tenant", 0)
-		require.ErrorIs(t, err, ErrSessionScopeRequired)
-
-		count, err := svc.RevokeAllSessions(ctx, "all-tenant", 50010)
-		require.NoError(t, err)
-		assert.Equal(t, 2, count)
-
-		// Another user's and another tenant's sessions remain
-		sessions, _, _ := svc.ListSessions(ctx, "all-tenant", 50011, 10, 0)
-		assert.Len(t, sessions, 1)
-		sessions, _, _ = svc.ListSessions(ctx, "other-tenant", 50010, 10, 0)
-		assert.Len(t, sessions, 1)
-	})
-
-	t.Run("RevokeOtherSessions", func(t *testing.T) {
-		svc := NewMemorySessionService()
-		keep := &iam.Session{ID: "keep-me", TenantID: "ro-tenant", UserID: 50013}
-		other1 := &iam.Session{ID: "revoke-1", TenantID: "ro-tenant", UserID: 50013}
-		other2 := &iam.Session{ID: "revoke-2", TenantID: "ro-tenant", UserID: 50013}
-
-		svc.AddSession(keep)
-		svc.AddSession(other1)
-		svc.AddSession(other2)
-
-		count, err := svc.RevokeOtherSessions(ctx, "ro-tenant", "keep-me")
-		require.NoError(t, err)
-		assert.Equal(t, 2, count)
-
-		// Verify kept session still exists
-		_, err = svc.GetSession(ctx, "keep-me")
-		assert.NoError(t, err)
-
-		// Verify others are gone
-		_, err = svc.GetSession(ctx, "revoke-1")
-		assert.Error(t, err)
-	})
 }
 
 // --- Merged from server_session_coverage_test.go ---
@@ -453,7 +398,7 @@ func newTestSessionServer(t *testing.T) (*SessionServer, *MemorySessionService) 
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stderr"})
 	require.NoError(t, err)
 	svc := NewMemorySessionService()
-	srv := NewSessionServer(svc, userIDCallerAccounts{}, log).WithCredentialRevoker(&recordingCredentialRevoker{})
+	srv := NewSessionServer(svc, userIDCallerAccounts{}, log).WithSessionEnder(memoryEnder(t, svc))
 	return srv, svc
 }
 
@@ -753,59 +698,6 @@ func TestMemorySessionService_ListSessions_WithPagination(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 5, total)
 	assert.Empty(t, sessions)
-}
-
-func TestMemorySessionService_RevokeSession(t *testing.T) {
-	svc := NewMemorySessionService()
-	sess := svc.CreateTestSession("tenant-1", 10001)
-
-	err := svc.RevokeSession(context.Background(), sess.ID)
-	require.NoError(t, err)
-
-	_, err = svc.GetSession(context.Background(), sess.ID)
-	require.Error(t, err)
-}
-
-func TestMemorySessionService_RevokeAllSessions(t *testing.T) {
-	svc := NewMemorySessionService()
-	svc.CreateTestSession("tenant-1", 10001)
-	svc.AddSession(&iam.Session{
-		ID: "extra-sess", UserID: 10001, TenantID: "tenant-1",
-		Created: time.Now(), Expires: time.Now().Add(time.Hour),
-	})
-	// Different tenant session should not be revoked
-	svc.CreateTestSession("tenant-2", 10001)
-
-	count, err := svc.RevokeAllSessions(context.Background(), "tenant-1", 10001)
-	require.NoError(t, err)
-	assert.Equal(t, 2, count)
-
-	// Verify tenant-2 session remains
-	sessions, _, err := svc.ListSessions(context.Background(), "tenant-2", 10001, 0, 0)
-	require.NoError(t, err)
-	assert.Len(t, sessions, 1)
-}
-
-func TestMemorySessionService_RevokeOtherSessions(t *testing.T) {
-	svc := NewMemorySessionService()
-	keepSess := svc.CreateTestSession("tenant-1", 10001)
-	svc.AddSession(&iam.Session{
-		ID: "other-1", UserID: 10001, TenantID: "tenant-1",
-		Created: time.Now(), Expires: time.Now().Add(time.Hour),
-	})
-	svc.AddSession(&iam.Session{
-		ID: "other-2", UserID: 10001, TenantID: "tenant-1",
-		Created: time.Now(), Expires: time.Now().Add(time.Hour),
-	})
-
-	count, err := svc.RevokeOtherSessions(context.Background(), "tenant-1", keepSess.ID)
-	require.NoError(t, err)
-	assert.Equal(t, 2, count)
-
-	// Verify kept session still exists
-	got, err := svc.GetSession(context.Background(), keepSess.ID)
-	require.NoError(t, err)
-	assert.Equal(t, keepSess.ID, got.ID)
 }
 
 func TestMemorySessionService_AddSession(t *testing.T) {

@@ -91,7 +91,7 @@ func sessionOwnershipFixture(t *testing.T) (*SessionServer, *iam.MemorySessionSt
 		require.NoError(t, storage.CreateSession(context.Background(), s))
 	}
 	callers := fakeCallerAccounts{"t1/alice": ownerUserID}
-	return NewSessionServer(NewSessionServiceAdapter(storage), callers, newTestSessionLogger()).WithCredentialRevoker(&recordingCredentialRevoker{}), storage
+	return NewSessionServer(NewSessionServiceAdapter(storage), callers, newTestSessionLogger()).WithSessionEnder(storageEnder(t, storage)), storage
 }
 
 // sessionCallerContext is what the authorization interceptor leaves for the
@@ -186,33 +186,17 @@ func TestSessionOwnership_RevokeOtherSessions(t *testing.T) {
 	requireSessionKept(t, storage, ownSessionID, otherUserSessionID, otherTenantSessionID)
 }
 
-// TestSessionOwnership_RevokeOtherSessions_KeepsUnstoredCurrentSession: login
-// mints the session ID into the token but stores no record for it, so a kept
-// ID with no record revokes every stored session of the caller and nobody
-// else's.
-// keptBearerRevoker records the kept session and revokes no bearer.
-type keptBearerRevoker struct{ keep string }
-
-func (k *keptBearerRevoker) RevokeOwnerBearers(_ context.Context, _ string, _ uint64, keepSessionID string) (int, error) {
-	k.keep = keepSessionID
-	return 0, nil
-}
-
-func TestSessionOwnership_RevokeOtherSessions_KeepsUnstoredCurrentSession(t *testing.T) {
+// TestSessionOwnership_RevokeOtherSessions_UnknownKeptIDNotFound: a kept id
+// that names neither a record nor a token of the caller is not found, and
+// nothing is revoked. A login stores no record, so the kept session of a
+// login is found by its token: TestSessionEnd_RevokeOtherSessionsKeepsTheKeptSession.
+func TestSessionOwnership_RevokeOtherSessions_UnknownKeptIDNotFound(t *testing.T) {
 	server, storage := sessionOwnershipFixture(t)
-	bearers := &keptBearerRevoker{}
-	server = server.WithBearerRevoker(bearers)
 	ctx := sessionCallerContext("t1", "alice")
 
-	resp, err := server.RevokeOtherSessions(ctx, &iampb.RevokeOtherSessionsRequest{TenantId: "t1", KeepSessionId: "token-sid-not-stored"})
-	require.NoError(t, err)
-	assert.Equal(t, int32(2), resp.RevokedCount)
-	assert.Equal(t, "token-sid-not-stored", bearers.keep)
-	for _, id := range []string{ownSessionID, ownSecondSessionID} {
-		_, err := storage.GetSession(context.Background(), id)
-		assert.Error(t, err, "session %s should be revoked", id)
-	}
-	requireSessionKept(t, storage, otherUserSessionID, otherTenantSessionID)
+	_, err := server.RevokeOtherSessions(ctx, &iampb.RevokeOtherSessionsRequest{TenantId: "t1", KeepSessionId: "token-sid-not-stored"})
+	require.Equal(t, codes.NotFound, status.Code(err), "err = %v", err)
+	requireSessionKept(t, storage, ownSessionID, ownSecondSessionID, otherUserSessionID, otherTenantSessionID)
 }
 
 func TestSessionOwnership_ListSessions(t *testing.T) {
@@ -267,7 +251,7 @@ func TestSessionOwnership_RevokeOtherSessions_TokenSID(t *testing.T) {
 		Created: now, LastActive: now, ExpiresAt: now.Add(time.Hour),
 	}))
 
-	server := NewSessionServer(NewSessionServiceAdapter(store), userIDCallerAccounts{}, newTestSessionLogger()).WithCredentialRevoker(&recordingCredentialRevoker{})
+	server := NewSessionServer(NewSessionServiceAdapter(store), userIDCallerAccounts{}, newTestSessionLogger()).WithSessionEnder(storageEnder(t, store))
 
 	resp, err := server.RevokeOtherSessions(ctx, &iampb.RevokeOtherSessionsRequest{TenantId: "acme", KeepSessionId: "0a1b2c3d"})
 	require.NoError(t, err)
@@ -298,7 +282,7 @@ func TestSessionOwnership_RevokeSession_TokenSID(t *testing.T) {
 		Created: now, LastActive: now, ExpiresAt: now.Add(time.Hour),
 	}))
 
-	server := NewSessionServer(NewSessionServiceAdapter(store), userIDCallerAccounts{}, newTestSessionLogger()).WithCredentialRevoker(&recordingCredentialRevoker{})
+	server := NewSessionServer(NewSessionServiceAdapter(store), userIDCallerAccounts{}, newTestSessionLogger()).WithSessionEnder(storageEnder(t, store))
 
 	resp, err := server.RevokeSession(ctx, &iampb.RevokeSessionRequest{SessionId: "0a1b2c3d"})
 	require.NoError(t, err)
