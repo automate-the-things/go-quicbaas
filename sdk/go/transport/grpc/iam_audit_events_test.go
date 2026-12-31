@@ -209,6 +209,7 @@ func TestAuditQueryFilters(t *testing.T) {
 		{"event_type", iam.AuditFilter{EventType: iam.AuditEventTypeSession}, &iampb.QueryAuditEventsRequest{EventTypes: []string{"session"}}},
 		{"event_types", iam.AuditFilter{EventTypes: []iam.AuditEventType{iam.AuditEventTypeAuthentication, iam.AuditEventTypeMFA}},
 			&iampb.QueryAuditEventsRequest{EventTypes: []string{"authentication", "mfa"}}},
+		{"categories", iam.AuditFilter{Categories: []string{"security"}}, &iampb.QueryAuditEventsRequest{Categories: []string{"security"}}},
 		{"outcome", iam.AuditFilter{Outcome: ptr(iam.AuditOutcomeSuccess)}, &iampb.QueryAuditEventsRequest{Outcomes: []string{"success"}}},
 		{"outcome", iam.AuditFilter{Outcome: ptr(iam.AuditOutcomeDenied)}, &iampb.QueryAuditEventsRequest{Outcomes: []string{"denied"}}},
 		{"start_time", iam.AuditFilter{StartTime: start}, &iampb.QueryAuditEventsRequest{StartTime: timestamppb.New(start)}},
