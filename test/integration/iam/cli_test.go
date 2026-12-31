@@ -1061,9 +1061,9 @@ func TestCLIAuditErrors(t *testing.T) {
 	})
 
 	t.Run("query-invalid-filter", func(t *testing.T) {
-		output, err := cli.run("iam", "audit", "query", "--tenant", "test-tenant", "--event-type", "invalid-type-xyz")
-		// May succeed with empty results or fail with invalid filter
-		t.Logf("Query with invalid filter result: err=%v, output=%s", err, output)
+		stderr, err := cli.runExpectError("iam", "audit", "query", "--tenant", "test-tenant", "--event-type", "invalid-type-xyz")
+		require.Error(t, err, "query should fail for an unknown event type")
+		assert.Contains(t, stderr, "invalid-type-xyz", "the refusal should name the value")
 	})
 }
 
