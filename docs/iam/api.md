@@ -431,8 +431,18 @@ it. A retry with any changed option, `settings` included, is refused with
 `409`, and so are a creation whose rollback has started and a second request
 sent while the first still runs. Any other failure of a create, once the engine
 tenant exists, rolls it back and retires the ID, as deleting a tenant does; a
-create that reuses a retired ID answers `409`. When a `DELETE` fails because
-the engine tenant could not be removed, send it again to finish the removal.
+create that reuses a retired ID answers `409`.
+
+**Engine tenants.** The engine tenant is created under a name that belongs to
+this creation alone, and it is given the requested name once the tenant
+record shows that it owns it. A create whose ID the engine already holds as
+another tenant answers `409`, and that engine tenant is left as it is. A
+`DELETE` of an ID that only the engine holds, with no tenant record, answers
+`404` and does not touch the engine. A `DELETE` first lists the tenant with
+`provisioning.state` `deleting` and removes the record last, so its engine
+tenant is never left without a record. When a `DELETE` fails because the
+engine tenant could not be removed, the tenant stays `deleting`: send the
+`DELETE` again to finish the removal.
 
 **Get Tenant**
 ```

@@ -38,6 +38,16 @@ import (
 // other failure is rolled back and retires the ID. The marked record has no
 // expiry: it stays until the request is repeated or the tenant is deleted.
 //
+// The record also proves which engine tenant is this tenant's. The engine
+// tenant is created under the creation's token name and renamed to the
+// requested name only after the record says EngineOwned. A tenant the engine
+// already holds under another name is someone else's: the creation answers
+// already exists and never touches it. An engine tenant is deleted only when
+// the record says EngineOwned or the live name is the token name, so an ID
+// that only the engine holds is not found to DeleteTenant. A deletion first
+// marks the record TenantProvisioningDeleting and removes it last, so a
+// deletion whose engine step failed can be sent again.
+//
 // A marked tenant is refused to every caller but its own creation:
 // GetTenant, CheckQuota (which every user, role and application create
 // passes), CheckPolicyQuota and the engine updates answer
