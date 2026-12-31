@@ -614,6 +614,15 @@ func (s *failingRecordStorage) GetSessionsByUser(ctx context.Context, tenantID s
 	return s.MemorySessionStorage.GetSessionsByUser(ctx, tenantID, uid)
 }
 
+// ListSessionIDsByUser fails like GetSessionsByUser: ending all sessions lists
+// the records with it, and the embedded storage would answer without the fault.
+func (s *failingRecordStorage) ListSessionIDsByUser(ctx context.Context, tenantID string, uid uint64) ([]string, error) {
+	if s.errList != nil {
+		return nil, s.errList
+	}
+	return s.MemorySessionStorage.ListSessionIDsByUser(ctx, tenantID, uid)
+}
+
 func (s *failingRecordStorage) DeleteSession(ctx context.Context, sessionID string) error {
 	if s.errDel != nil {
 		return s.errDel
