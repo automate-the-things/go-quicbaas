@@ -143,7 +143,7 @@ func credentialHelperArgs(repoURL string) []string {
 		return nil
 	}
 	helper := "!f(){ echo username=" + forgeTokenUsername + "; echo \"password=$(cat " +
-		orchestration.WorkspaceForgeCredentialFile + ")\"; }; f"
+		WorkspaceForgeCredentialFile + ")\"; }; f"
 	return []string{
 		"-c", "credential.helper=",
 		"-c", "credential.useHttpPath=true",

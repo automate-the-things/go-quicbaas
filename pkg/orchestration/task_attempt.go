@@ -188,19 +188,6 @@ const (
 	// never charged: nothing the work does makes a store read fail.
 	FaultSpendCheckUnavailable = "spend_check_unavailable"
 
-	// FaultForgeUnreachable is a forge that did not answer a call the job
-	// needed: no response inside the call's deadline, a dropped connection,
-	// or a gateway reporting the forge behind it unavailable, still so after
-	// the adapter's own bounded retry and state reconciliation.
-	//
-	// IT IS THE FORGE'S HOST, NOT THE WORK. A forge under load can miss the
-	// client deadline on a listing, a pull request read or a merge, answer
-	// normally moments later, and even have landed the merge it did not
-	// answer. Charging those attempts would spend the task's budget on the
-	// forge's load. It requeues, bounded like every other requeueing class,
-	// because a loaded forge recovers on its own.
-	FaultForgeUnreachable = "forge_unreachable"
-
 	// FaultAgentInterrupted is a worker turn the fleet node stopped serving
 	// while it was in flight: the agent shut down or restarted, or the
 	// transport to it was lost (go-quicbaas#1064).
@@ -218,13 +205,6 @@ const (
 	// class: the agent reports that as Internal, and it is charged.
 	FaultAgentInterrupted = "agent_interrupted"
 )
-
-// ErrForgeUnreachable reports a forge call the forge never answered.
-//
-// The forge adapters live above this package, so they cannot be named here;
-// their transport error unwraps to this sentinel instead, which is the one
-// fact classifyEnvironmentFault needs.
-var ErrForgeUnreachable = errors.New("orchestration: the forge did not answer")
 
 // =============================================================================
 // Operator faults — a factory that could not present the work
@@ -379,16 +359,26 @@ var resolverFaultClasses = map[string]bool{
 	FaultAccountBreakerTripped:    true,
 	FaultConsumptionPending:       true,
 	FaultSpendCheckUnavailable:    true,
-	FaultForgeUnreachable:         true,
 	FaultAgentInterrupted:         true,
 }
 
 // KnownFaultClass reports whether class is one this engine can actually
 // produce: a dispatch-path fault classifyEnvironmentFault names, an operator
-// fault a runner parks with, or an agent's own environmental terminal reason.
+// fault a runner parks with, an agent's own environmental terminal reason, or
+// a class a package above declared (see RegisterFaultClass).
 // The agent half is asked of the terminal-reason table rather than copied, so
 // the two cannot disagree.
 func KnownFaultClass(class string) bool {
+	if engineFaultClass(class) {
+		return true
+	}
+	_, declared := declaredFaultClass(class)
+	return declared
+}
+
+// engineFaultClass reports whether class is one of the engine's own, rather
+// than one a package above it declared (see RegisterFaultClass).
+func engineFaultClass(class string) bool {
 	return resolverFaultClasses[class] || operatorFaultClasses[class] ||
 		IsEnvironmentalTerminalReason(class)
 }
@@ -421,7 +411,6 @@ var faultClassMeanings = map[string]string{
 	FaultAccountBreakerTripped:    "the account's circuit breaker took it out of service after repeated failures",
 	FaultConsumptionPending:       "an earlier turn's token use could not yet be written to the spend ledger, so the cap could not be checked and no turn ran",
 	FaultSpendCheckUnavailable:    "the account or spend ledger could not be read before the turn, so the cap could not be checked and no turn ran",
-	FaultForgeUnreachable:         "the forge did not answer a call the job needed, even after bounded retries",
 	FaultAgentInterrupted:         "the fleet node stopped serving the worker's turn: it shut down, restarted or lost its connection",
 	FaultWorkspaceUnfit: "the workspace the work needed was not fit: no checkout, an empty one, " +
 		"or a declared context repository that is not there",
@@ -435,13 +424,16 @@ var faultClassMeanings = map[string]string{
 		"(orchestration.verification_commands) does not carry",
 }
 
-// FaultClassMeaning returns the one-clause explanation of a fault class, and
-// whether this package has one. An unknown class — an agent's own terminal
+// FaultClassMeaning returns the one-clause explanation of a fault class, the
+// engine's own or a declared one, and whether there is one. An unknown class — an agent's own terminal
 // reason, or one added and not explained — reports false rather than an
 // invented sentence.
 func FaultClassMeaning(class string) (string, bool) {
-	meaning, ok := faultClassMeanings[class]
-	return meaning, ok
+	if meaning, ok := faultClassMeanings[class]; ok {
+		return meaning, true
+	}
+	declared, ok := declaredFaultClass(class)
+	return declared.Meaning, ok
 }
 
 // faultsNeedingAHuman are the classes that park on their first occurrence.
@@ -472,6 +464,16 @@ var faultsNeverCharged = map[string]bool{
 	FaultAgentInterrupted:      true,
 	FaultConsumptionPending:    true,
 	FaultSpendCheckUnavailable: true,
+}
+
+// faultNeverCharged reports whether an attempt that ended on class is refunded
+// even at the bound.
+func faultNeverCharged(class string) bool {
+	if faultsNeverCharged[class] {
+		return true
+	}
+	declared, _ := declaredFaultClass(class)
+	return declared.NeverCharged
 }
 
 // faultRequeues reports whether a fault of this class puts the task back in
@@ -619,14 +621,10 @@ func classifyEnvironmentFault(err error) (EnvironmentFault, bool) {
 			RetryNotBefore: capacityRetryAt(err),
 		}, true
 
-	case errors.Is(err, ErrForgeUnreachable):
-		return EnvironmentFault{
-			Class: FaultForgeUnreachable,
-			Reason: "the forge did not answer a call this job needed — no response inside the call's " +
-				"deadline, a dropped connection, or a gateway reporting it unavailable — after the " +
-				"adapter's bounded retries and read-back reconciliation. That is the forge's host, not " +
-				"the work, so this attempt was not charged and the task was requeued.",
-		}, true
+	// A declared fault is asked for before a lost transport: its own error may
+	// wrap the network failure that caused it.
+	case isDeclaredFault(err):
+		return DeclaredFault(err)
 
 	case errors.Is(err, ErrAgentInterrupted), isContainerTransportLoss(err):
 		return EnvironmentFault{
@@ -1077,7 +1075,7 @@ func faultOutcomeFor(task *Task, fault EnvironmentFault) faultOutcome {
 	// bound means what it should: three holds waited OUT is a saturated pool
 	// a human should hear about. Patience is not punished; only futility is.
 	if task != nil && task.ConsecutiveEnvironmentFaults+1 >= MaxConsecutiveEnvironmentFaults {
-		return faultOutcome{bounded: true, refund: faultsNeverCharged[fault.Class]}
+		return faultOutcome{bounded: true, refund: faultNeverCharged(fault.Class)}
 	}
 	return faultOutcome{
 		refund: true, requeue: true, counts: true,
@@ -1112,7 +1110,7 @@ func boundedFaultReason(task *Task, fault EnvironmentFault) string {
 		reason += "\n\nThe last one: " + detail
 	}
 	charge := "this one IS charged"
-	if faultsNeverCharged[fault.Class] {
+	if faultNeverCharged(fault.Class) {
 		charge = "this one is not charged either"
 	}
 	return reason + "\n\nEach was a job the environment failed rather than the work, so none was charged " +

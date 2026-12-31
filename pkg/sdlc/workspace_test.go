@@ -142,8 +142,8 @@ func TestForgeAccess_AnHTTPSReaderIsGivenNoAgentAtAll(t *testing.T) {
 		t.Error("SSH_AUTH_SOCK was set for a container with no agent")
 	}
 	// The token still reaches the container, on its tmpfs credential tier.
-	if workspace.Spec.ForgeTokenFile != orchestration.WorkspaceForgeCredentialFile {
-		t.Errorf("forge token file = %q, want the credential tier's", workspace.Spec.ForgeTokenFile)
+	if !namesForgeCredential(workspace.Spec) {
+		t.Errorf("credential files = %+v, want the forge token on the credential tier", workspace.Spec.CredentialFiles)
 	}
 	if workspace.forgeCredential() == nil {
 		t.Error("the workspace holds no forge credential to deliver")
@@ -258,7 +258,7 @@ func TestForgeAccess_NamesTheWorkspaceAndPicksNoHostPath(t *testing.T) {
 			t.Fatalf("the spec directory is the executing host's to write and mount: %+v", mount)
 		}
 	}
-	if ws.Spec == nil || ws.Spec.Spec.ForgeTokenFile != orchestration.WorkspaceForgeCredentialFile {
+	if ws.Spec == nil || !namesForgeCredential(ws.Spec.Spec) {
 		t.Fatal("the spec must name the token file the checkout delivers to the credential tier")
 	}
 	if ws.Spec.Spec.KnownHostsFile != orchestration.WorkspaceKnownHostsFile ||
@@ -573,7 +573,7 @@ func TestForgeAccess_AMissingCredentialIsAWorkspaceFault(t *testing.T) {
 		}
 	}
 	var missing *orchestration.CheckoutCredentialMissingError
-	if !errors.As(err, &missing) || missing.Need != orchestration.CheckoutCredentialForgeToken {
+	if !errors.As(err, &missing) || missing.Need != orchestration.CheckoutCredentialHTTPS {
 		t.Fatalf("the cause does not name what was missing: %v", err)
 	}
 	var fault *WorkspaceCredentialError
@@ -585,8 +585,22 @@ func TestForgeAccess_AMissingCredentialIsAWorkspaceFault(t *testing.T) {
 	if composeErr != nil {
 		t.Fatalf("WorkspaceUnfitParkReason: %v", composeErr)
 	}
-	if !strings.Contains(reason, "no credential") {
+	if !strings.Contains(reason, "no credential") || !strings.Contains(reason, "forge token") {
 		t.Errorf("the park reason does not say what was wrong: %q", reason)
+	}
+}
+
+// TestWorkspaceCredentialError_NamesTheForgeTokenOnlyWhenItIsMissing: a missing
+// ssh agent is not reported as a forge token the operator should configure.
+func TestWorkspaceCredentialError_NamesTheForgeTokenOnlyWhenItIsMissing(t *testing.T) {
+	for need, want := range map[orchestration.CheckoutCredential]bool{
+		orchestration.CheckoutCredentialHTTPS:    true,
+		orchestration.CheckoutCredentialSSHAgent: false,
+	} {
+		err := &WorkspaceCredentialError{ProjectID: testProject, Cause: &orchestration.CheckoutCredentialMissingError{Repo: "api", Need: need}}
+		if got := strings.Contains(err.Error(), "forge token"); got != want {
+			t.Errorf("%v missing: names the forge token = %v, want %v: %q", need, got, want, err)
+		}
 	}
 }
 
