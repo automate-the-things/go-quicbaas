@@ -1431,6 +1431,7 @@ func (p *OIDCProvider) handleRefreshTokenGrant(ctx context.Context, req *TokenRe
 			Renewal:              true,
 			RefreshScopes:        token.Scopes,
 			RevocationGeneration: generation,
+			RenewalChain:         renewalChain(token),
 			mintedAccessJTI:      &accessJTI,
 		})
 	if err != nil {
@@ -1510,6 +1511,20 @@ func refreshedSessionID(token *Token) string {
 	return token.Session.SessionID
 }
 
+// renewalChain returns the chain a renewal of a refresh token's record stores
+// in the new tokens (see Token.RenewalChain): the record's own, or its JTI when
+// it is the first of the chain. A record with a session id has no chain, since
+// its renewals share that id.
+func renewalChain(token *Token) string {
+	if token == nil || refreshedSessionID(token) != "" {
+		return ""
+	}
+	if token.RenewalChain != "" {
+		return token.RenewalChain
+	}
+	return token.JTI
+}
+
 // defaultAudienceForClient resolves the configured default service audience for
 // the given OAuth client, returning "" when the client is unknown, has no
 // default configured, or the stored default fails validation. It is used by the
@@ -1576,6 +1591,10 @@ type grantSession struct {
 	// the current generation.
 	RevocationGeneration *uint64
 
+	// RenewalChain is stored in the records of both new tokens (see
+	// Token.RenewalChain). Empty for a grant that is no renewal.
+	RenewalChain string
+
 	// mintedAccessJTI, when set, receives the JTI of the access token this
 	// grant minted, so a caller that fails after minting can revoke it.
 	mintedAccessJTI *string
@@ -1634,6 +1653,7 @@ func (p *OIDCProvider) generateTokenResponseForSession(ctx context.Context, user
 		Confirmation: cnf,
 
 		RevocationGeneration: session.RevocationGeneration,
+		RenewalChain:         session.RenewalChain,
 	}
 
 	accessToken, err := p.tokenService.GenerateAccessToken(ctx, accessClaims)
@@ -1691,6 +1711,7 @@ func (p *OIDCProvider) generateTokenResponseForSession(ctx context.Context, user
 		Session:  refreshSession,
 
 		RevocationGeneration: session.RevocationGeneration,
+		RenewalChain:         session.RenewalChain,
 	})
 	if err != nil {
 		return nil, NewOAuthError(ErrOAuthServerError, "failed to generate refresh token")

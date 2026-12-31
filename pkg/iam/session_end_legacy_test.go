@@ -15,7 +15,9 @@ package iam
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -232,5 +234,326 @@ func TestEndSession_TenantPrefixAloneRefused(t *testing.T) {
 	requireLive(t, provider, "a refused call", access, refresh)
 	if _, err := provider.RefreshSession(ctx, SessionRefreshRequest{RefreshToken: nameless}); err != nil {
 		t.Errorf("a refused call ended a token without a session id: %v", err)
+	}
+}
+
+// legacyLogin is a login from before refresh records carried a session id,
+// with one way to renew it.
+type legacyLogin struct {
+	provider *OIDCProvider
+	storage  *MemoryStorage
+	root     *Token
+	value    string
+	renew    func(refresh string) (access, next string, err error)
+}
+
+// forEachLegacyLogin runs fn for a login renewed with RefreshSession and for
+// one renewed with the OAuth refresh grant.
+func forEachLegacyLogin(t *testing.T, fn func(t *testing.T, login *legacyLogin)) {
+	t.Helper()
+	logins := map[string]func(t *testing.T) *legacyLogin{
+		"session": func(t *testing.T) *legacyLogin {
+			provider, storage := newSessionRefreshProvider(t, 15*time.Minute, 7*24*time.Hour)
+			value, _, err := provider.IssueSessionRefresh(context.Background(), loginSession())
+			if err != nil {
+				t.Fatalf("IssueSessionRefresh: %v", err)
+			}
+			return &legacyLogin{provider: provider, storage: storage, value: value, renew: func(refresh string) (string, string, error) {
+				return renewSession(provider, refresh)
+			}}
+		},
+		"oauth": func(t *testing.T) *legacyLogin {
+			provider, storage, clientID, clientSecret, value := refreshScopeFixture(t)
+			return &legacyLogin{provider: provider, storage: storage, value: value, renew: func(refresh string) (string, string, error) {
+				tokens, err := provider.handleRefreshTokenGrant(context.Background(), &TokenRequest{
+					GrantType:    GrantTypeRefreshToken,
+					ClientID:     clientID,
+					ClientSecret: clientSecret,
+					RefreshToken: refresh,
+				})
+				if err != nil {
+					return "", "", err
+				}
+				return tokens.AccessToken, tokens.RefreshToken, nil
+			}}
+		},
+	}
+	for name, newLogin := range logins {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			login := newLogin(t)
+			root, err := login.storage.GetTokenByValue(context.Background(), login.value)
+			if err != nil {
+				t.Fatalf("GetTokenByValue: %v", err)
+			}
+			if sid := tokenSessionID(root); sid != "" {
+				t.Fatalf("the login's refresh record carries session id %q, want none", sid)
+			}
+			login.root = root
+			fn(t, login)
+		})
+	}
+}
+
+func renewSession(p *OIDCProvider, refresh string) (string, string, error) {
+	tokens, err := p.RefreshSession(context.Background(), SessionRefreshRequest{RefreshToken: refresh})
+	if err != nil {
+		return "", "", err
+	}
+	return tokens.AccessToken, tokens.RefreshToken, nil
+}
+
+// renewTimes renews the login n times and returns every access token and the
+// last refresh token.
+func (l *legacyLogin) renewTimes(t *testing.T, n int) ([]string, string) {
+	t.Helper()
+	refresh := l.value
+	accesses := make([]string, 0, n)
+	for i := range n {
+		access, next, err := l.renew(refresh)
+		if err != nil {
+			t.Fatalf("renewal %d: %v", i+1, err)
+		}
+		accesses = append(accesses, access)
+		refresh = next
+	}
+	return accesses, refresh
+}
+
+// otherLogin logs the same account in again, with a session id.
+func (l *legacyLogin) otherLogin(t *testing.T, sid string) (string, string) {
+	t.Helper()
+	opts := SessionRefreshOptions{Subject: l.root.Subject, TenantID: l.root.TenantID, Scopes: l.root.Scopes, Session: *l.root.Session}
+	opts.Session.SessionID = sid
+	value, _, err := l.provider.IssueSessionRefresh(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("IssueSessionRefresh: %v", err)
+	}
+	access, refresh, err := renewSession(l.provider, value)
+	if err != nil {
+		t.Fatalf("RefreshSession: %v", err)
+	}
+	return access, refresh
+}
+
+func (l *legacyLogin) requireAccess(t *testing.T, what, access string, want bool) {
+	t.Helper()
+	_, err := l.provider.ValidateAccessToken(context.Background(), access)
+	if live := err == nil; live != want {
+		t.Errorf("%s: access token live = %v, want %v (%v)", what, live, want, err)
+	}
+}
+
+func (l *legacyLogin) requireRenews(t *testing.T, what, refresh string, want bool) {
+	t.Helper()
+	_, _, err := l.renew(refresh)
+	if live := err == nil; live != want {
+		t.Errorf("%s: refresh token live = %v, want %v (%v)", what, live, want, err)
+	}
+}
+
+func (l *legacyLogin) ender() *SessionEnder {
+	return NewSessionEnder(l.provider, newFakeSessionRecords())
+}
+
+// forEachRenewalChoice runs fn after one renewal and after two, naming the
+// session by the first and by the latest access token.
+func forEachRenewalChoice(t *testing.T, fn func(t *testing.T, login *legacyLogin, renewals, pick int)) {
+	t.Helper()
+	for _, tc := range []struct {
+		name           string
+		renewals, pick int
+	}{
+		{"one renewal", 1, 0},
+		{"two renewals, the first id", 2, 0},
+		{"two renewals, the latest id", 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			forEachLegacyLogin(t, func(t *testing.T, login *legacyLogin) { fn(t, login, tc.renewals, tc.pick) })
+		})
+	}
+}
+
+func TestEndSession_LegacyRenewalChainEnds(t *testing.T) {
+	t.Parallel()
+	forEachRenewalChoice(t, func(t *testing.T, login *legacyLogin, renewals, pick int) {
+		accesses, refresh := login.renewTimes(t, renewals)
+		otherAccess, otherRefresh := login.otherLogin(t, "sid-b")
+
+		sid := sessionIDOf(t, login.provider, accesses[pick])
+		if err := login.ender().EndSession(context.Background(), login.root.TenantID, tokenOwner(login.root), sid); err != nil {
+			t.Fatalf("EndSession: %v", err)
+		}
+		for _, access := range accesses {
+			login.requireAccess(t, "the ended login", access, false)
+		}
+		login.requireRenews(t, "the ended login", refresh, false)
+		requireLive(t, login.provider, "another login of the account", otherAccess, otherRefresh)
+	})
+}
+
+func TestEndOtherSessions_KeepsLegacyRenewalChain(t *testing.T) {
+	t.Parallel()
+	forEachRenewalChoice(t, func(t *testing.T, login *legacyLogin, renewals, pick int) {
+		accesses, refresh := login.renewTimes(t, renewals)
+		otherAccess, otherRefresh := login.otherLogin(t, "sid-b")
+
+		sid := sessionIDOf(t, login.provider, accesses[pick])
+		if _, err := login.ender().EndOtherSessions(context.Background(), login.root.TenantID, tokenOwner(login.root), sid); err != nil {
+			t.Fatalf("EndOtherSessions: %v", err)
+		}
+		for _, access := range accesses {
+			login.requireAccess(t, "the kept login", access, true)
+		}
+		login.requireRenews(t, "the kept login", refresh, true)
+		requireEnded(t, login.provider, "another login of the account", otherAccess, otherRefresh)
+	})
+}
+
+// TestLegacyRenewalChain_IsNotShown: the renewals of a login without a
+// session id stay unlinked for whoever reads the tokens. Only the stored
+// records name the chain.
+func TestLegacyRenewalChain_IsNotShown(t *testing.T) {
+	t.Parallel()
+	forEachLegacyLogin(t, func(t *testing.T, login *legacyLogin) {
+		accesses, refresh := login.renewTimes(t, 2)
+		if first, second := sessionIDOf(t, login.provider, accesses[0]), sessionIDOf(t, login.provider, accesses[1]); first == second {
+			t.Errorf("both renewals show session id %q, want a new one each", first)
+		}
+		for i, access := range accesses {
+			parts := strings.Split(access, ".")
+			if len(parts) != 3 {
+				t.Fatalf("access token %d has %d parts, want 3", i+1, len(parts))
+			}
+			payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+			if err != nil {
+				t.Fatalf("decode access token %d: %v", i+1, err)
+			}
+			if strings.Contains(string(payload), login.root.JTI) || strings.Contains(string(payload), "chain") {
+				t.Errorf("access token %d shows the chain: %s", i+1, payload)
+			}
+		}
+		successor, err := login.storage.GetTokenByValue(context.Background(), refresh)
+		if err != nil {
+			t.Fatalf("GetTokenByValue: %v", err)
+		}
+		if successor.RenewalChain != login.root.JTI {
+			t.Errorf("the successor's chain = %q, want the first refresh token's %q", successor.RenewalChain, login.root.JTI)
+		}
+		if sid := tokenSessionID(successor); sid != "" {
+			t.Errorf("the successor carries session id %q, want none", sid)
+		}
+	})
+}
+
+// forgetChains rewrites the account's token records as a writer from before
+// the chain was stored left them.
+func (l *legacyLogin) forgetChains(t *testing.T) {
+	t.Helper()
+	ctx := withTokenTenant(context.Background(), l.root.TenantID)
+	tokens, err := l.storage.ListTokensByOwner(ctx, l.root.TenantID, tokenOwner(l.root))
+	if err != nil {
+		t.Fatalf("ListTokensByOwner: %v", err)
+	}
+	for _, token := range tokens {
+		old := *token
+		old.RenewalChain = ""
+		if err := l.storage.StoreToken(ctx, &old); err != nil {
+			t.Fatalf("StoreToken: %v", err)
+		}
+	}
+}
+
+// TestEndSession_AmbiguousLegacyLoginRefused: an access token renewed before
+// the chain was stored does not say which refresh token renews it. Ending it
+// alone would report a session ended that still renews, so nothing changes.
+func TestEndSession_AmbiguousLegacyLoginRefused(t *testing.T) {
+	t.Parallel()
+	forEachLegacyLogin(t, func(t *testing.T, login *legacyLogin) {
+		ctx := context.Background()
+		tenant, uid := login.root.TenantID, tokenOwner(login.root)
+		accesses, refresh := login.renewTimes(t, 1)
+		login.forgetChains(t)
+		otherAccess, otherRefresh := login.otherLogin(t, "sid-b")
+		sid := sessionIDOf(t, login.provider, accesses[0])
+
+		var ambiguous *SessionEndAmbiguousError
+		if err := login.ender().EndSession(ctx, tenant, uid, sid); !errors.As(err, &ambiguous) || ambiguous.SessionID != sid {
+			t.Errorf("EndSession: err = %v, want SessionEndAmbiguousError for %s", err, sid)
+		}
+		ambiguous = nil
+		if count, err := login.ender().EndOtherSessions(ctx, tenant, uid, sid); !errors.As(err, &ambiguous) || count != 0 {
+			t.Errorf("EndOtherSessions = %d, %v, want 0 and SessionEndAmbiguousError", count, err)
+		}
+		login.requireAccess(t, "after the refusals", accesses[0], true)
+		login.requireAccess(t, "after the refusals, the other login", otherAccess, true)
+
+		// The other login has its own session id, so it can still be ended.
+		if err := login.ender().EndSession(ctx, tenant, uid, "sid-b"); err != nil {
+			t.Fatalf("EndSession of the other login: %v", err)
+		}
+		requireEnded(t, login.provider, "the other login", otherAccess, otherRefresh)
+
+		// Ending every session is what the error advises.
+		if _, err := login.ender().EndUserSessions(ctx, tenant, uid); err != nil {
+			t.Fatalf("EndUserSessions: %v", err)
+		}
+		login.requireAccess(t, "after EndUserSessions", accesses[0], false)
+		login.requireRenews(t, "after EndUserSessions", refresh, false)
+	})
+}
+
+// TestEndSession_AmbiguousRefusalRevokesNothing: the refused calls leave the
+// refresh token of the unlinked login renewing.
+func TestEndSession_AmbiguousRefusalRevokesNothing(t *testing.T) {
+	t.Parallel()
+	forEachLegacyLogin(t, func(t *testing.T, login *legacyLogin) {
+		ctx := context.Background()
+		tenant, uid := login.root.TenantID, tokenOwner(login.root)
+		accesses, refresh := login.renewTimes(t, 1)
+		login.forgetChains(t)
+		sid := sessionIDOf(t, login.provider, accesses[0])
+		if err := login.ender().EndSession(ctx, tenant, uid, sid); err == nil {
+			t.Error("EndSession succeeded, want a refusal")
+		}
+		if _, err := login.ender().EndOtherSessions(ctx, tenant, uid, sid); err == nil {
+			t.Error("EndOtherSessions succeeded, want a refusal")
+		}
+		login.requireAccess(t, "after the refusals", accesses[0], true)
+		login.requireRenews(t, "after the refusals", refresh, true)
+	})
+}
+
+// TestEndSession_SpentLegacyLoginIsNotAmbiguous: a refresh token that no
+// longer renews cannot keep the session alive, so it does not block.
+func TestEndSession_SpentLegacyLoginIsNotAmbiguous(t *testing.T) {
+	t.Parallel()
+	for name, spend := range map[string]func(token *Token){
+		"revoked": func(token *Token) { token.Revoked = true },
+		"expired": func(token *Token) { token.Expires = time.Now().Add(-time.Minute) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			forEachLegacyLogin(t, func(t *testing.T, login *legacyLogin) {
+				ctx := withTokenTenant(context.Background(), login.root.TenantID)
+				accesses, refresh := login.renewTimes(t, 1)
+				login.forgetChains(t)
+				stored, err := login.storage.GetTokenByValue(ctx, refresh)
+				if err != nil {
+					t.Fatalf("GetTokenByValue: %v", err)
+				}
+				spent := *stored
+				spend(&spent)
+				if err := login.storage.StoreToken(ctx, &spent); err != nil {
+					t.Fatalf("StoreToken: %v", err)
+				}
+				sid := sessionIDOf(t, login.provider, accesses[0])
+				if err := login.ender().EndSession(ctx, login.root.TenantID, tokenOwner(login.root), sid); err != nil {
+					t.Fatalf("EndSession: %v", err)
+				}
+				login.requireAccess(t, "the ended login", accesses[0], false)
+			})
+		})
 	}
 }

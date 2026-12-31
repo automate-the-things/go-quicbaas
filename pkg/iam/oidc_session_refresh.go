@@ -94,6 +94,9 @@ type SessionRefreshOptions struct {
 	// passes the generation it checked the presented credential with; nil
 	// stamps the current one.
 	RevocationGeneration *uint64
+	// RenewalChain is stored in the record (see Token.RenewalChain). A renewal
+	// passes the presented record's chain; a login leaves it empty.
+	RenewalChain string
 }
 
 // SessionRefreshRequest is a renewal attempt.
@@ -402,6 +405,7 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 		AttestAAGUID:         session.AttestAAGUID,
 		Confirmation:         cnf,
 		RevocationGeneration: generation,
+		RenewalChain:         renewalChain(stored),
 	}
 	accessToken, err := p.tokenService.GenerateAccessToken(ctx, claims)
 	if err != nil {
@@ -416,6 +420,7 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 		Session:  session,
 
 		RevocationGeneration: generation,
+		RenewalChain:         renewalChain(stored),
 	}, stored.Expires)
 	if err != nil {
 		return nil, p.discardUnissuedRefresh(ctx, stored.TenantID, claims.JTI, "", err)
@@ -550,6 +555,7 @@ func (s *TokenService) prepareRefreshCredential(opts SessionRefreshOptions, abso
 		Session:   &session,
 
 		RevocationGeneration: opts.RevocationGeneration,
+		RenewalChain:         opts.RenewalChain,
 	}, nil
 }
 
