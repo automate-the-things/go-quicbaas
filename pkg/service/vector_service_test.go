@@ -11,6 +11,7 @@ package service
 import (
 	"context"
 	"errors"
+	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -2946,4 +2947,121 @@ func TestVectorIndexKey_SystemAndTenantNamespacesStayApart(t *testing.T) {
 	defer svc.indexMu.RUnlock()
 	assert.Same(t, sysIndex, svc.indexes[vectorIndexKey("", scoped)])
 	assert.Same(t, rebuilt, svc.indexes[vectorIndexKey("acme", scoped)])
+}
+
+// mapVectorIndex is a VectorIndex over a map: Search returns every held ID in
+// ascending order. insertHook, when set, runs before each Insert and may
+// reject it.
+type mapVectorIndex struct {
+	mu         sync.Mutex
+	ids        map[uint64][]float32
+	insertHook func(id uint64) error
+}
+
+func newMapVectorIndex() *mapVectorIndex {
+	return &mapVectorIndex{ids: make(map[uint64][]float32)}
+}
+
+func (m *mapVectorIndex) Insert(id uint64, vec []float32) error {
+	if m.insertHook != nil {
+		if err := m.insertHook(id); err != nil {
+			return err
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ids[id] = vec
+	return nil
+}
+
+func (m *mapVectorIndex) Delete(id uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.ids[id]; !ok {
+		return errors.New("not found")
+	}
+	delete(m.ids, id)
+	return nil
+}
+
+func (m *mapVectorIndex) Search(_ []float32, k int, _ *interfaces.SearchParams) ([]*interfaces.SearchResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ids := make([]uint64, 0, len(m.ids))
+	for id := range m.ids {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	out := make([]*interfaces.SearchResult, 0, len(ids))
+	for _, id := range ids {
+		if len(out) == k {
+			break
+		}
+		out = append(out, &interfaces.SearchResult{ID: id, Distance: 0.1})
+	}
+	return out, nil
+}
+
+func (m *mapVectorIndex) Count() int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return int64(len(m.ids))
+}
+func (m *mapVectorIndex) GetStats() *interfaces.IndexStats {
+	return &interfaces.IndexStats{NodeCount: m.Count()}
+}
+func (m *mapVectorIndex) IndexType() interfaces.IndexType { return interfaces.IndexTypeHNSW }
+func (m *mapVectorIndex) Train(_ [][]float32) error       { return nil }
+func (m *mapVectorIndex) IsTrained() bool                 { return true }
+func (m *mapVectorIndex) Close() error                    { return nil }
+
+func TestPerformIndexRebuild_WriteDuringRebuildIsKept(t *testing.T) {
+	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
+	storage.scanNamespaceFn = func(_ context.Context, _ string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+		if opts != nil && opts.Offset > 0 {
+			return nil, nil
+		}
+		return []*interfaces.VectorValue{{ID: 1, Embedding: []float32{1, 2, 3}}, {ID: 2, Embedding: []float32{4, 5, 6}}}, nil
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	replacement := newMapVectorIndex()
+	replacement.insertHook = func(uint64) error {
+		once.Do(func() {
+			close(started)
+			<-release
+		})
+		return nil
+	}
+	svc.indexFactory = &vecMockVectorIndexFactory{createFn: func(_ *interfaces.VectorIndexConfig) (interfaces.VectorIndex, error) {
+		return replacement, nil
+	}}
+	job := &RebuildJobState{JobID: "jw", Namespace: "test-ns", InProgress: true, TotalVectors: 2, StartedAt: time.Now()}
+	svc.jobMu.Lock()
+	svc.rebuildJobs["jw"] = job
+	svc.jobMu.Unlock()
+
+	ctx := tenantctx.WithSystem(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- svc.performIndexRebuild(ctx, "jw", "test-ns", nil) }()
+	<-started
+
+	_, err := svc.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "test-ns", ID: 3, Vector: []float32{7, 8, 9}})
+	require.NoError(t, err)
+	_, err = svc.DeleteVector(ctx, &DeleteVectorRequest{Namespace: "test-ns", ID: 2})
+	require.NoError(t, err)
+	close(release)
+	require.NoError(t, <-done)
+
+	resp, err := svc.SearchSimilar(ctx, &SearchSimilarRequest{Namespace: "test-ns", QueryVector: []float32{1, 2, 3}, K: 10})
+	require.NoError(t, err)
+	ids := make([]uint64, 0, len(resp.Results))
+	for _, r := range resp.Results {
+		ids = append(ids, r.ID)
+	}
+	assert.Equal(t, []uint64{1, 3}, ids)
+	svc.indexMu.RLock()
+	defer svc.indexMu.RUnlock()
+	assert.Empty(t, svc.rebuildLogs, "the rebuild deregisters its log")
 }
