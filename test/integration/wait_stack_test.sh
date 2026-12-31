@@ -68,10 +68,11 @@ EOF
 # The stub compose answers `exec -T NODE sh -c "nc -z localhost PORT"`,
 # `exec -T ollama ollama list` and `ps -q SERVICE`, and runs the curl stub for
 # `exec -T SERVICE curl ARGS...` as that service, its arguments recorded in
-# $STUB_EXECS. It answers no other command.
+# $STUB_EXECS. `ps -a` and `logs` print their arguments, and fail for the
+# service STUB_DOWN names. It answers no other command.
 cat >"$tmp/bin/compose" <<'EOF'
 #!/bin/sh
-while [ $# -gt 0 ] && [ "$1" != exec ] && [ "$1" != ps ]; do
+while [ $# -gt 0 ] && [ "$1" != exec ] && [ "$1" != ps ] && [ "$1" != logs ]; do
 	shift
 done
 case $1 in
@@ -92,7 +93,18 @@ exec)
 	fi
 	[ "$target" != "${STUB_DOWN:-}" ] || exit 1
 	;;
-ps) echo "id-$3" ;;
+ps)
+	if [ "$2" = -a ]; then
+		echo "stub $*"
+	else
+		echo "id-$3"
+	fi
+	;;
+logs)
+	for service; do :; done
+	[ "$service" != "${STUB_DOWN:-}" ] || exit 1
+	echo "stub $*"
+	;;
 *)
 	echo "compose stub: unexpected command" >&2
 	exit 1
@@ -565,6 +577,38 @@ grep -qF 'COMPOSE is not set' "$tmp/out" || fail "unseal-services without COMPOS
 status=0
 run_gate unseal-services "$ca_path" 6 || status=$?
 [ "$status" = 2 ] || fail "unseal-services without a service: exit $status, want 2"
+
+# (xi-d) With WAIT_STACK_DIAGNOSE set, a gate that times out prints the state of
+# every container and the last 60 log lines of each named service after its
+# timeout line, and still exits 1; a log that cannot be read does not hide the
+# others. A gate that passes prints none of it, nor does one without the list.
+diagnosis() {
+	grep -e '✗ Timeout' -e '^  ---' -e '^stub ' -e 'failed)$' "$tmp/out" | cut -d: -f1
+}
+STUB_DOWN=https://test-node4 WAIT_STACK_DIAGNOSE="quicbaas-node1 quicbaas-node4" expect_timeout "diagnosis" 1 \
+	"✗ Timeout after 3s waiting for node4" ready node4 3 https://test-node4:8080
+want="  ✗ Timeout after 3s waiting for node4 to report /api/v1/health/ready
+  --- container state
+stub ps -a
+  --- last 60 log lines of quicbaas-node1
+stub logs --no-color --tail 60 quicbaas-node1
+  --- last 60 log lines of quicbaas-node4
+stub logs --no-color --tail 60 quicbaas-node4"
+[ "$(diagnosis)" = "$want" ] || fail "diagnosis: got: $(diagnosis)"
+
+barrier_states open stuck open
+# shellcheck disable=SC2086
+STUB_DOWN=test-node1 WAIT_STACK_DIAGNOSE="$nodes" expect_timeout "diagnosis without a log" 1 \
+	"✗ Timeout after 3s" unseal-services "$ca_path" 3 $nodes
+grep -qF '(compose logs test-node1 failed)' "$tmp/out" || fail "diagnosis without a log: the failure is not named"
+grep -qF 'stub logs --no-color --tail 60 test-node3' "$tmp/out" || fail "diagnosis without a log: test-node3's log is missing"
+
+WAIT_STACK_DIAGNOSE=quicbaas-node4 expect_ready "no diagnosis on success" ready node4 3 https://test-node4:8080
+[ -z "$(diagnosis)" ] || fail "no diagnosis on success: got: $(diagnosis)"
+STUB_DOWN=https://test-node4 expect_timeout "no diagnosis without services" 1 \
+	"✗ Timeout after 3s" ready node4 3 https://test-node4:8080
+[ "$(diagnosis)" = "  ✗ Timeout after 3s waiting for node4 to report /api/v1/health/ready" ] ||
+	fail "no diagnosis without services: got: $(diagnosis)"
 
 # (xii) Every Makefile call stops its target when the gate times out: each is
 # followed by `|| exit 1` or is the condition of an `if !` that exits 1.
