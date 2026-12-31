@@ -1389,6 +1389,9 @@ func (s *Server) HandleCompactNamespace(w http.ResponseWriter, r *http.Request) 
 	// Parse request body
 	var reqBody struct {
 		Namespace string `json:"namespace"`
+		// Async starts the compaction and answers 202 at once; without it
+		// the answer waits until storage has finished (200).
+		Async bool `json:"async"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
 		RespondBadRequest(w, r, "invalid JSON body")
@@ -1411,14 +1414,18 @@ func (s *Server) HandleCompactNamespace(w http.ResponseWriter, r *http.Request) 
 	// The service records the operation, so its progress can be read back.
 	compacted, err := vectorService.CompactNamespace(r.Context(), &service.CompactNamespaceRequest{
 		Namespace: reqBody.Namespace,
-		Async:     true,
+		Async:     reqBody.Async,
 	})
 	if err != nil {
 		s.handleServiceError(w, r, err)
 		return
 	}
 
-	RespondJSON(w, r, http.StatusAccepted, &CompactNamespaceResponse{
+	status := http.StatusOK
+	if reqBody.Async {
+		status = http.StatusAccepted
+	}
+	RespondJSON(w, r, status, &CompactNamespaceResponse{
 		OperationID: compacted.OperationID,
 		Started:     timestampToTime(compacted.StartedAt),
 	})
