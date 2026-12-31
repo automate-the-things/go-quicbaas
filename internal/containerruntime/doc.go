@@ -12,8 +12,8 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package containerruntime is the stack's one container runtime: the
-// PodmanManager lifecycle model, attestor hooks, exec, attach and pty, and
-// per-container metrics.
+// PodmanManager lifecycle model, exec, attach and pty, and per-container
+// metrics. It measures no launch: the measured launch is pkg/orchestration's.
 //
 // It was moved here, with its history and tests, from go-trusted-platform
 // pkg/compute/podman.

@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"hash/fnv"
 	"math"
 	"reflect"
 	"slices"
@@ -142,6 +143,9 @@ type quicBaaS struct {
 	backupMgr    interfaces.BackupManager
 	logger       interfaces.Logger
 
+	// cacheWrites orders cache fills against the writes that overlap them.
+	cacheWrites cacheWriteCounters
+
 	// secretRegistry is the unified secret resolver registry built by the
 	// server; wired via SetSecretRegistry so embedded SDK clients can adopt it.
 	secretRegistry *qrdbsecret.ResolverRegistry
@@ -197,6 +201,7 @@ type quicBaaS struct {
 	accountService            AccountService
 	fleetAdminService         FleetAdminService
 	fleetPlacementService     FleetPlacementService
+	fleetNodeDeclarations     FleetNodeDeclarationService
 	agentService              orchestration.AgentService
 	sdlcService               *SDLCService
 	promptService             atomic.Pointer[PromptService]
@@ -485,6 +490,10 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 		// construction path: persisted key policies gate every key use.
 		kmsImpl := newKMSService(kmsManager, logger)
 		WithKMSAuthzEnabled(true)(kmsImpl)
+		WithKeyUseLogger(b.keyUseLogger)(kmsImpl)
+		if b.keyUseLogger == nil && logger != nil {
+			logger.Warn("no key use logger is configured: the use of KMS keys is not audited")
+		}
 		// The KMS service always gets the durable store: it holds the
 		// persisted key policies and replicated version status, whether or
 		// not the scheduler runs.
@@ -702,10 +711,13 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	attestationStore := NewQRDBAttestationStore(func() (*qrdbsdk.Client, error) {
 		return svc.qrdbForShard(attestationShardID)
 	})
+	launchStore := NewLaunchStore(func() (*qrdbsdk.Client, error) {
+		return svc.qrdbForShard(launchShardID)
+	})
 	if err := b.checkAttestationVerifierWiring(); err != nil {
 		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.newQuicBaaS", Err: err}
 	}
-	containerAttestor, measuredRuntime, attestorErr := b.resolveContainerAttestor(attestationStore, logger)
+	containerAttestor, measuredRuntime, attestorErr := b.resolveContainerAttestor(attestationStore, launchStore, logger)
 	if attestorErr != nil {
 		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.newQuicBaaS", Err: attestorErr}
 	}
@@ -866,6 +878,7 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	// which the server builds after the facade; it binds them then
 	// (FleetPlacementBinder). Until it does, every verb is unavailable.
 	svc.fleetPlacementService = NewFleetPlacementService(nil, nil)
+	svc.fleetNodeDeclarations = NewFleetNodeDeclarationService()
 	svc.wireProjectReferences()
 
 	// Pooled provider accounts. Metadata lives in the same orchestration KV
@@ -1029,6 +1042,91 @@ func kvCacheKey(shardID uint64, key []byte) string {
 	return strconv.FormatUint(shardID, 10) + "|" + string(key)
 }
 
+// cacheWriteCounters counts the writes of cached keys, so a value that was
+// taken from the store before a write is not cached after it. Keys share a
+// fixed number of counters: a write of another key on the same counter costs
+// at most one cache fill, never a wrong value. The zero value is ready to use.
+type cacheWriteCounters [256]cacheWriteCounter
+
+// cacheWriteCounter is held only around the cache calls, never over a store
+// call.
+type cacheWriteCounter struct {
+	mu     sync.Mutex
+	writes uint64
+}
+
+// of returns the counter of a cache key.
+func (c *cacheWriteCounters) of(cacheKey string) *cacheWriteCounter {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(cacheKey))
+	return &c[h.Sum32()%uint32(len(c))]
+}
+
+// cacheWritesSeen returns the write count of a key. A caller takes it before
+// its store call and hands it to fillCached or storeCached after it.
+func (d *quicBaaS) cacheWritesSeen(shardID uint64, key []byte) uint64 {
+	counter := d.cacheWrites.of(kvCacheKey(shardID, key))
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	return counter.writes
+}
+
+// fillCached caches a value read from the store, unless a write moved the
+// count since seen: the value may then be older than that write.
+func (d *quicBaaS) fillCached(shardID uint64, key, value []byte, seen uint64) {
+	if d.cacheManager == nil {
+		return
+	}
+	cacheKey := kvCacheKey(shardID, key)
+	counter := d.cacheWrites.of(cacheKey)
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	if counter.writes == seen {
+		_ = d.cacheManager.Set(context.Background(), cacheKey, value)
+	}
+}
+
+// storeCached caches a value that was just written to the store. When another
+// write moved the count since seen, the store may hold that write's value, so
+// the key is dropped instead.
+func (d *quicBaaS) storeCached(shardID uint64, key, value []byte, seen uint64) {
+	if d.cacheManager == nil {
+		return
+	}
+	cacheKey := kvCacheKey(shardID, key)
+	counter := d.cacheWrites.of(cacheKey)
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	if counter.writes == seen {
+		_ = d.cacheManager.Set(context.Background(), cacheKey, value)
+	} else {
+		_ = d.cacheManager.Delete(context.Background(), cacheKey)
+	}
+	counter.writes++
+}
+
+// dropCached removes the cached value of every key ops wrote on a shard, so
+// the next eventually consistent read takes the value from the store. It is
+// also called for a write that failed: the caller cannot tell whether that
+// write was committed, and dropping a value that is still current costs one
+// read.
+func (d *quicBaaS) dropCached(shardID uint64, ops []qrdbtransport.Op) {
+	if d.cacheManager == nil {
+		return
+	}
+	for _, op := range ops {
+		d.dropCachedKey(kvCacheKey(shardID, op.Key))
+	}
+}
+
+func (d *quicBaaS) dropCachedKey(cacheKey string) {
+	counter := d.cacheWrites.of(cacheKey)
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	counter.writes++
+	_ = d.cacheManager.Delete(context.Background(), cacheKey)
+}
+
 func (k *kvService) Put(ctx context.Context, req *PutRequest) (*PutResponse, error) {
 	start := time.Now()
 	if k.svc.metrics != nil {
@@ -1098,8 +1196,10 @@ func (k *kvService) Put(ctx context.Context, req *PutRequest) (*PutResponse, err
 	// put moved the key from *ExpectedVersion to the next version, which
 	// under the mvcc engine is exactly the new stored version.
 	version := uint64(1)
+	writesSeen := k.svc.cacheWritesSeen(shardID, key)
 	if req.ExpectedVersion == nil {
 		if err := client.KV().Put(ctx, string(key), req.Data); err != nil {
+			k.svc.dropCached(shardID, []qrdbtransport.Op{{Key: key}})
 			if k.svc.metrics != nil {
 				k.svc.metrics.requestsTotal.With("Put", "error").Inc()
 				k.svc.metrics.errorsByType.With("raft_error").Inc()
@@ -1113,6 +1213,7 @@ func (k *kvService) Put(ctx context.Context, req *PutRequest) (*PutResponse, err
 	} else {
 		op := qrdbtransport.Op{Type: qrdbtransport.OpPut, Key: []byte(key), Value: req.Data}
 		if err := conditionalWrite(ctx, client, []byte(key), compareVersion, op, conflict); err != nil {
+			k.svc.dropCached(shardID, []qrdbtransport.Op{op})
 			var vc *KVVersionConflictError
 			if stderrors.As(err, &vc) {
 				if k.svc.metrics != nil {
@@ -1148,9 +1249,7 @@ func (k *kvService) Put(ctx context.Context, req *PutRequest) (*PutResponse, err
 	}
 
 	// Update cache if available (use the same tenant-aware key)
-	if k.svc.cacheManager != nil {
-		_ = k.svc.cacheManager.Set(context.Background(), kvCacheKey(shardID, key), req.Data)
-	}
+	k.svc.storeCached(shardID, key, req.Data, writesSeen)
 
 	return resp, nil
 }
@@ -1275,6 +1374,7 @@ func (k *kvService) Get(ctx context.Context, req *GetRequest) (*GetResponse, err
 			Err:  err,
 		}
 	}
+	writesSeen := k.svc.cacheWritesSeen(shardID, key)
 	data, version, err := readKV(ctx, client, string(key), req.ReadVersion)
 	if err != nil {
 		// Key-not-found from the transport is not a Raft error; return the
@@ -1310,8 +1410,8 @@ func (k *kvService) Get(ctx context.Context, req *GetRequest) (*GetResponse, err
 		resp.Found = true
 
 		// Update cache (only for non-empty values to avoid cache pollution)
-		if k.svc.cacheManager != nil && len(data) > 0 {
-			_ = k.svc.cacheManager.Set(context.Background(), kvCacheKey(shardID, key), data)
+		if len(data) > 0 {
+			k.svc.fillCached(shardID, key, data, writesSeen)
 		}
 	}
 
@@ -1394,6 +1494,7 @@ func (k *kvService) Delete(ctx context.Context, req *DeleteRequest) (*DeleteResp
 	}
 	if req.ExpectedVersion == nil {
 		if err := client.KV().Delete(ctx, string(key)); err != nil {
+			k.svc.dropCached(shardID, []qrdbtransport.Op{{Key: key}})
 			if k.svc.metrics != nil {
 				k.svc.metrics.requestsTotal.With("Delete", "error").Inc()
 				k.svc.metrics.errorsByType.With("raft_error").Inc()
@@ -1407,6 +1508,7 @@ func (k *kvService) Delete(ctx context.Context, req *DeleteRequest) (*DeleteResp
 	} else {
 		op := qrdbtransport.Op{Type: qrdbtransport.OpDelete, Key: []byte(key)}
 		if err := conditionalWrite(ctx, client, []byte(key), compareVersion, op, conflict); err != nil {
+			k.svc.dropCached(shardID, []qrdbtransport.Op{op})
 			var vc *KVVersionConflictError
 			if stderrors.As(err, &vc) {
 				if k.svc.metrics != nil {
@@ -1427,9 +1529,7 @@ func (k *kvService) Delete(ctx context.Context, req *DeleteRequest) (*DeleteResp
 	}
 
 	// Invalidate cache (use the same tenant-aware key)
-	if k.svc.cacheManager != nil {
-		_ = k.svc.cacheManager.Delete(context.Background(), kvCacheKey(shardID, key))
-	}
+	k.svc.dropCached(shardID, []qrdbtransport.Op{{Key: key}})
 
 	resp := &DeleteResponse{
 		Deleted:   true,
@@ -1989,7 +2089,9 @@ func (b *batchService) BatchPut(ctx context.Context, req *BatchPutRequest) (*Bat
 	// Each size-bounded sub-batch is a single Raft consensus proposal
 	// instead of one proposal per operation.
 	for _, shardID := range shardOrder {
-		if _, err := b.executeShardBatch(ctx, shardID, shardOps[shardID], "service.BatchPut"); err != nil {
+		_, err := b.executeShardBatch(ctx, shardID, shardOps[shardID], "service.BatchPut")
+		b.svc.dropCached(shardID, shardOps[shardID])
+		if err != nil {
 			if b.svc.metrics != nil {
 				b.svc.metrics.requestsTotal.With("BatchPut", "error").Inc()
 				b.svc.metrics.errorsByType.With("raft_error").Inc()
@@ -2189,7 +2291,9 @@ func (b *batchService) BatchDelete(ctx context.Context, req *BatchDeleteRequest)
 	// Each size-bounded sub-batch is a single Raft consensus proposal
 	// instead of one proposal per operation.
 	for _, shardID := range shardOrder {
-		if _, err := b.executeShardBatch(ctx, shardID, shardOps[shardID], "service.BatchDelete"); err != nil {
+		_, err := b.executeShardBatch(ctx, shardID, shardOps[shardID], "service.BatchDelete")
+		b.svc.dropCached(shardID, shardOps[shardID])
+		if err != nil {
 			if b.svc.metrics != nil {
 				b.svc.metrics.requestsTotal.With("BatchDelete", "error").Inc()
 				b.svc.metrics.errorsByType.With("raft_error").Inc()
@@ -2248,16 +2352,9 @@ func (b *batchService) BatchExecute(ctx context.Context, req *BatchExecuteReques
 		return nil, b.batchExecuteFailure(err)
 	}
 	result, err := client.Batch().ExecuteBatch(ctx, ops)
+	b.svc.dropCached(shardID, ops)
 	if err != nil {
 		return nil, b.batchExecuteFailure(err)
-	}
-
-	// The batch committed atomically: drop every key it wrote or deleted
-	// from the cache, as kvService.Put and Delete do.
-	if b.svc.cacheManager != nil {
-		for _, op := range ops {
-			_ = b.svc.cacheManager.Delete(context.Background(), kvCacheKey(shardID, op.Key))
-		}
 	}
 
 	if b.svc.metrics != nil {
@@ -2403,6 +2500,9 @@ func (t *transactionService) Transaction(ctx context.Context, req *TransactionRe
 	}
 	result, err := client.Transaction().ExecuteTransaction(ctx, txReq)
 	if err != nil {
+		// Either branch may have been committed.
+		t.svc.dropCached(shardID, txReq.SuccessOps)
+		t.svc.dropCached(shardID, txReq.FailureOps)
 		if t.svc.metrics != nil {
 			t.svc.metrics.requestsTotal.With("Transaction", "error").Inc()
 		}
@@ -2413,6 +2513,7 @@ func (t *transactionService) Transaction(ctx context.Context, req *TransactionRe
 	if !result.Succeeded {
 		ops, qrdbOps = req.Failure, txReq.FailureOps
 	}
+	t.svc.dropCached(shardID, qrdbOps)
 	responses := transactionOpResponses(ctx, func() (qrdbtransport.MVCCClient, error) { return mvccClient(client) }, ops, qrdbOps, result)
 
 	resp := &TransactionResponse{
@@ -5547,6 +5648,13 @@ func (s *quicBaaS) FleetPlacement() FleetPlacementService {
 }
 
 var _ FleetPlacementProvider = (*quicBaaS)(nil)
+
+// FleetNodeDeclarations implements FleetNodeDeclarationProvider.
+func (s *quicBaaS) FleetNodeDeclarations() FleetNodeDeclarationService {
+	return s.fleetNodeDeclarations
+}
+
+var _ FleetNodeDeclarationProvider = (*quicBaaS)(nil)
 
 // Agent returns the Agent service (returns nil if not configured).
 // Agent provides AI agent orchestration across multiple backends.

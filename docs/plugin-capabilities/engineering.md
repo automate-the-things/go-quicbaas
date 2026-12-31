@@ -1,7 +1,7 @@
 # Capability grant
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-19
-> Conflicts with this document are defects. Fix them here first.
+> **Status: NORMATIVE** · Last verified: 2026-12-27
+> Planned: no plugin is granted anything on main yet. What the contract builds on is under [On main](#on-main).
 
 What a plugin may ask for, who approves it, how the approval is bound, and the
 isolation a publisher class needs. Rows `plugin-capabilities`,
@@ -13,7 +13,20 @@ Related contracts: the plugin manifest
 extension host and call context
 ([plugin-host/engineering.md](../plugin-host/engineering.md)); the policy
 model ([service-policy/engineering.md](../service-policy/engineering.md)); the
-cryptographic agility contract (go-xkms `docs/crypto-agility/engineering.md`).
+cryptographic agility contract (planned in [go-xkms](https://github.com/jeremyhahn/go-xkms)).
+
+## On main
+
+- `pkg/policy` stores and verifies signed policy documents, the kinds
+  `workload-network`, `mount` and `admission` of §4 among them. It has no kind
+  `plugin-admission`, `plugin-grant` or `inspection`.
+- `pkg/pluginingress/approval` opens a port on the host's listener only when a
+  signed `workload-network` document of the system tenant lists it. The server
+  does not use it yet.
+- `pkg/systemunits` derives the role `ext.quicbaas.<name>` of each first-party
+  unit and can store it. The server does not call it yet.
+- The container runtime of the `container` class exists
+  (`internal/containerruntime`) and starts no plugin.
 
 ## 1. Model
 
@@ -171,6 +184,7 @@ launch. Admission is the operator's act. Each refusal is typed.
 | inspection | Whether outbound traffic must be inspected for the deployment, and the operator's bypass list; a tenant's `inspection` document only tightens ([traffic inspection](../traffic-inspection/engineering.md) §2) |
 | conformance | Whose conformance results count, and which versions of the suite. By default: for a package of ours, the run in our release pipeline; for an outside publisher's, the operator's own run at install. A publisher's own result is its claim and never counts |
 | providers | A package that provides a provider point is admitted only from a verified publisher and with a counted result of that class's suite; a secret-store provider only with custody class `provider-envelope`; a key-store, seal-strategy, verifier-format or storage provider never (`plugin-providers`) |
+| telemetry | The telemetry an instance may send a second and the metric series it may hold; by default 1 MiB and 2000 (`plugin-observability`) |
 | attestation | Whether instances must run on an attested node; a tenant's policy may require it for every plugin it enables |
 | launch set | Optionally, the set of plugins that may have launched on a node since boot; a key-release policy may require it |
 
@@ -188,8 +202,10 @@ digest and the manifest digest (`measured-launch`).
 
 ## 8. Revocation
 
-- A signed deny list in the store names publisher certificates, package
-  digests and version ranges. A revoked publisher certificate refuses every
+- A signed deny list in the store, the policy kind `plugin-deny-list` of the
+  system tenant, names publisher certificates, package digests and version
+  ranges. An entry refuses every package it names, whenever it was signed,
+  and a document that drops a standing entry is refused. A revoked publisher certificate refuses every
   package it signed from that time (go-xkms `publisher-identity`).
 - The node agent refuses a denied launch, a running instance is stopped by
   policy, and the host stops serving its surface at once.
