@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -26,6 +27,7 @@ import (
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -42,13 +44,13 @@ func (seederFunc) DeleteBuiltInRoles(context.Context, string) error { return nil
 // TestCreateTenant_ResumeKeepsTheEngineKey runs creations on a real engine
 // whose tenant already has its data key and a value written under it. Neither
 // a retry of the same request nor another node that takes the creation over
-// replaces the key: the value stays readable.
+// once its lease has ended replaces the key: the value stays readable.
 func TestCreateTenant_ResumeKeepsTheEngineKey(t *testing.T) {
 	const tenant = "acme"
 	opts := iam.CreateTenantOptions{ID: tenant, Name: "Acme", IsolationType: qrdbsdk.TenantIsolationBarrier}
 	refused := errors.New("refused")
 
-	setup := func(t *testing.T) (first, second *iam.DefaultTenantManager, makeKey func(context.Context) error, requireKept func()) {
+	setup := func(t *testing.T) (first, second *iam.DefaultTenantManager, makeKey func(context.Context) error, requireKept, endLease func()) {
 		t.Helper()
 		s, node := newMigratableABACServer(t)
 		engine := node.Services().Tenant
@@ -77,11 +79,22 @@ func TestCreateTenant_ResumeKeepsTheEngineKey(t *testing.T) {
 			require.Equal(t, "kept", string(got))
 			require.ErrorIs(t, initKey(), seal.ErrAlreadyInitialized)
 		}
-		return manager(), manager(), makeKey, requireKept
+		// No storage method lets a caller change a lease, so the record is
+		// replaced with one whose lease has run out.
+		endLease = func() {
+			t.Helper()
+			rec, err := storage.GetTenant(context.Background(), tenant)
+			require.NoError(t, err)
+			require.NotNil(t, rec.Provisioning)
+			rec.Provisioning.LeaseUntil = time.Now().Add(-time.Minute)
+			require.NoError(t, storage.DeleteTenant(context.Background(), tenant))
+			require.NoError(t, storage.CreateTenant(context.Background(), rec))
+		}
+		return manager(), manager(), makeKey, requireKept, endLease
 	}
 
 	t.Run("retry", func(t *testing.T) {
-		first, _, makeKey, requireKept := setup(t)
+		first, _, makeKey, requireKept, _ := setup(t)
 		made, held := false, true
 		first.SetRoleSeeder(seederFunc(func(ctx context.Context, _ string) error {
 			if !made {
@@ -106,12 +119,17 @@ func TestCreateTenant_ResumeKeepsTheEngineKey(t *testing.T) {
 	})
 
 	t.Run("taken over while running", func(t *testing.T) {
-		first, second, makeKey, requireKept := setup(t)
+		first, second, makeKey, requireKept, endLease := setup(t)
 		first.SetRoleSeeder(seederFunc(func(ctx context.Context, _ string) error {
 			if err := makeKey(ctx); err != nil {
 				return err
 			}
 			_, err := second.CreateTenant(context.Background(), opts)
+			var running *dberrors.QBError
+			require.ErrorAs(t, err, &running)
+			require.Equal(t, dberrors.ErrConflict, running.Code, "CreateTenant under a running lease = %v, want a conflict", err)
+			endLease()
+			_, err = second.CreateTenant(context.Background(), opts)
 			require.NoError(t, err)
 			return refused
 		}))
