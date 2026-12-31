@@ -14,480 +14,213 @@
 package benchmark
 
 import (
-	"context"
 	"fmt"
-	"sync/atomic"
+	"math/rand"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cache"
 )
 
-// BenchmarkCacheHitRate measures cache hit rate under different workloads.
+// The cache benchmarks read with eventual consistency, the level at which the
+// server answers from its cache. Their hits, misses and evictions are the
+// counters of the server.
+const (
+	cacheValueSize = 1024
+	cacheSize      = 1000 // entries, unless the benchmark varies the size
+	cacheTTL       = 5 * time.Minute
+)
+
+// reportCacheUse reports what the cache of s counted since before.
+func reportCacheUse(b *testing.B, s *embeddedServer, before *cache.GetCacheStatsResponse) {
+	b.Helper()
+	after := s.cacheStats(b)
+	hits := after.Hits - before.Hits
+	misses := after.Misses - before.Misses
+	if hits+misses != uint64(b.N) {
+		b.Fatalf("the cache counted %d hits and %d misses for %d reads", hits, misses, b.N)
+	}
+	b.ReportMetric(float64(hits), "hits")
+	b.ReportMetric(float64(misses), "misses")
+	b.ReportMetric(float64(hits)/float64(b.N)*100, "hit-rate-%")
+}
+
+// BenchmarkCacheHitRate measures the hit rate of a cache of 1000 entries under
+// different access patterns, once the pattern has filled the cache.
 func BenchmarkCacheHitRate(b *testing.B) {
-	workloads := []struct {
-		name          string
-		dataSetSize   int
-		accessPattern string
-	}{
-		{"HotSpot-100", 100, "hotspot"},
-		{"HotSpot-1000", 1000, "hotspot"},
-		{"Uniform-100", 100, "uniform"},
-		{"Uniform-10000", 10000, "uniform"},
-		{"Zipfian-1000", 1000, "zipfian"},
+	const maxKeys = 10000
+	s := startEmbeddedServer(b)
+	s.setCache(b, cacheSize, cacheTTL)
+	s.populate(b, 0, maxKeys, generateTestData(cacheValueSize))
+
+	uniform := func(numKeys int) func(int) uint64 {
+		return func(i int) uint64 { return scatter(i, numKeys) }
 	}
-
-	for _, workload := range workloads {
-		b.Run(workload.name, func(b *testing.B) {
-			benchmarkCacheHitRate(b, workload.dataSetSize, workload.accessPattern)
-		})
-	}
-}
-
-func benchmarkCacheHitRate(b *testing.B, dataSetSize int, accessPattern string) {
-	_ = setupBenchmarkServer(b) // TODO: use server
-	// TODO: bs.Config.Cache.Enabled = true
-	// TODO: bs.Config.Cache.L1Size = 1000 // Fixed cache size
-
-	ctx := context.Background()
-
-	// Pre-populate database
-	testData := generateTestData(1024)
-	for i := 0; i < dataSetSize; i++ {
-		key := fmt.Sprintf("bench-cache-hit-%d", i)
-		// TODO: Implement Put operation
-		_ = key
-		_ = testData
-		_ = ctx
-	}
-
-	var hits, misses atomic.Int64
-
-	b.ResetTimer()
-
-	for i := 0; i < b.N; i++ {
-		var keyIdx int
-
-		// Determine key based on access pattern
-		switch accessPattern {
-		case "hotspot":
-			// 80% of accesses to 20% of keys
+	// 80% of the reads go to 20% of the keys.
+	hotspot := func(numKeys int) func(int) uint64 {
+		return func(i int) uint64 {
 			if i%100 < 80 {
-				keyIdx = i % (dataSetSize / 5)
-			} else {
-				keyIdx = i % dataSetSize
+				return scatter(i, numKeys/5)
 			}
-		case "uniform":
-			keyIdx = i % dataSetSize
-		case "zipfian":
-			// Simplified Zipfian distribution
-			// More frequent access to lower-numbered keys
-			x := i % dataSetSize
-			keyIdx = x * x / dataSetSize
-		default:
-			keyIdx = i % dataSetSize
-		}
-
-		key := fmt.Sprintf("bench-cache-hit-%d", keyIdx)
-
-		// TODO: Implement Get operation and track cache hits/misses
-		_ = key
-		_ = ctx
-
-		// Placeholder: simulate cache hit/miss tracking
-		if keyIdx < 100 {
-			hits.Add(1)
-		} else {
-			misses.Add(1)
+			return scatter(i, numKeys)
 		}
 	}
+	// The seed is fixed, so each run reads the same keys.
+	zipfian := func(numKeys int) func(int) uint64 {
+		zipf := rand.NewZipf(rand.New(rand.NewSource(1)), 1.1, 1, uint64(numKeys-1))
+		return func(int) uint64 { return zipf.Uint64() }
+	}
 
-	b.StopTimer()
+	for _, workload := range []struct {
+		name string
+		key  func(i int) uint64
+	}{
+		{"HotSpot-100", hotspot(100)},
+		{"HotSpot-10000", hotspot(maxKeys)},
+		{"Uniform-100", uniform(100)},
+		{"Uniform-10000", uniform(maxKeys)},
+		{"Zipfian-10000", zipfian(maxKeys)},
+	} {
+		b.Run(workload.name, func(b *testing.B) {
+			const fill = 5 * cacheSize
+			s.clearCache(b)
+			for i := range fill {
+				if _, err := s.getCached(b.Context(), workload.key(i)); err != nil {
+					b.Fatalf("fill the cache, read %d: %v", i, err)
+				}
+			}
+			before := s.cacheStats(b)
 
-	totalAccesses := hits.Load() + misses.Load()
-	hitRate := float64(hits.Load()) / float64(totalAccesses) * 100
-
-	b.ReportMetric(hitRate, "hit-rate-%")
-	b.ReportMetric(float64(hits.Load()), "hits")
-	b.ReportMetric(float64(misses.Load()), "misses")
-
-	b.Logf("Cache hit rate: %.2f%% (%d hits / %d total)",
-		hitRate, hits.Load(), totalAccesses)
-}
-
-// BenchmarkCacheLatencyImpact measures latency difference with/without cache.
-func BenchmarkCacheLatencyImpact(b *testing.B) {
-	cacheSettings := []bool{false, true}
-
-	for _, cacheEnabled := range cacheSettings {
-		name := "CacheDisabled"
-		if cacheEnabled {
-			name = "CacheEnabled"
-		}
-
-		b.Run(name, func(b *testing.B) {
-			benchmarkCacheLatencyImpact(b, cacheEnabled)
+			b.ResetTimer()
+			for i := range b.N {
+				if _, err := s.getCached(b.Context(), workload.key(fill+i)); err != nil {
+					b.Fatalf("read %d: %v", i, err)
+				}
+			}
+			b.StopTimer()
+			reportCacheUse(b, s, before)
 		})
 	}
 }
 
-func benchmarkCacheLatencyImpact(b *testing.B, cacheEnabled bool) {
-	_ = setupBenchmarkServer(b) // TODO: use server
-	// TODO: bs.Config.Cache.Enabled = cacheEnabled
-	// TODO: bs.Config.Cache.L1Size = 1000
-
-	ctx := context.Background()
-
-	// Pre-populate database
-	numKeys := 100 // Small enough to fit in cache
-	testData := generateTestData(1024)
-
-	for i := 0; i < numKeys; i++ {
-		key := fmt.Sprintf("bench-cache-latency-%d", i)
-		// TODO: Implement Put operation
-		_ = key
-		_ = testData
-		_ = ctx
-	}
-
-	// Warm up cache if enabled
-	if cacheEnabled {
-		for i := 0; i < numKeys; i++ {
-			key := fmt.Sprintf("bench-cache-latency-%d", i)
-			// TODO: Implement Get operation
-			_ = key
-			_ = ctx
-		}
-	}
-
-	tracker := NewLatencyTracker()
-
-	b.ResetTimer()
-
-	for i := 0; i < b.N; i++ {
-		keyIdx := i % numKeys
-		key := fmt.Sprintf("bench-cache-latency-%d", keyIdx)
-
-		start := time.Now()
-
-		// TODO: Implement Get operation
-		_ = key
-		_ = ctx
-
-		latency := time.Since(start)
-		tracker.Record(latency)
-	}
-
-	b.StopTimer()
-
-	stats := tracker.GetStats()
-	reportLatencyStats(b, stats)
-
-	if cacheEnabled {
-		b.Logf("Cached read P99: %v", stats.P99)
-	} else {
-		b.Logf("Uncached read P99: %v", stats.P99)
-	}
-}
-
-// BenchmarkCacheEviction measures cache eviction performance.
+// BenchmarkCacheEviction measures reads that each load a key into a full cache
+// and so evict another one, for various cache sizes.
 func BenchmarkCacheEviction(b *testing.B) {
-	cacheSizes := []int{100, 500, 1000, 5000}
+	sizes := []int{100, 500, 1000, 5000}
+	numKeys := 2 * sizes[len(sizes)-1]
+	s := startEmbeddedServer(b)
+	s.populate(b, 0, numKeys, generateTestData(cacheValueSize))
 
-	for _, cacheSize := range cacheSizes {
-		b.Run(fmt.Sprintf("CacheSize-%d", cacheSize), func(b *testing.B) {
-			benchmarkCacheEviction(b, cacheSize)
+	for _, size := range sizes {
+		b.Run(fmt.Sprintf("CacheSize-%d", size), func(b *testing.B) {
+			s.setCache(b, size, cacheTTL)
+			s.clearCache(b)
+			s.warm(b, size)
+			before := s.cacheStats(b)
+
+			// The keys are read in turn, so the next key is never in the cache.
+			run := runWorkers(b, 1, cacheValueSize, func(_, i int) error {
+				_, err := s.getCached(b.Context(), uint64((size+i)%numKeys))
+				return err
+			})
+			run.reportThroughput(b)
+			evictions := s.cacheStats(b).Evictions - before.Evictions
+			b.ReportMetric(float64(evictions), "evictions")
+			b.ReportMetric(float64(evictions)/float64(b.N)*100, "eviction-rate-%")
 		})
 	}
 }
 
-func benchmarkCacheEviction(b *testing.B, cacheSize int) {
-	_ = setupBenchmarkServer(b) // TODO: use server
-	// TODO: bs.Config.Cache.Enabled = true
-	// TODO: bs.Config.Cache.L1Size = cacheSize
-
-	ctx := context.Background()
-
-	// Pre-populate with more data than cache can hold
-	dataSetSize := cacheSize * 10
-	testData := generateTestData(1024)
-
-	for i := 0; i < dataSetSize; i++ {
-		key := fmt.Sprintf("bench-eviction-%d", i)
-		// TODO: Implement Put operation
-		_ = key
-		_ = testData
-		_ = ctx
-	}
-
-	tracker := NewThroughputTracker()
-	var evictions atomic.Int64
-
-	b.ResetTimer()
-
-	// Sequential access pattern causing evictions
-	for i := 0; i < b.N; i++ {
-		keyIdx := i % dataSetSize
-		key := fmt.Sprintf("bench-eviction-%d", keyIdx)
-
-		// TODO: Implement Get operation and track evictions
-		_ = key
-		_ = ctx
-
-		tracker.RecordOp(1024, true)
-
-		// Track evictions when new item pushes old one out
-		if i >= cacheSize {
-			evictions.Add(1)
-		}
-	}
-
-	b.StopTimer()
-
-	stats := tracker.GetStats()
-	reportThroughputStats(b, stats)
-
-	b.ReportMetric(float64(evictions.Load()), "evictions")
-	evictionRate := float64(evictions.Load()) / float64(b.N) * 100
-	b.ReportMetric(evictionRate, "eviction-rate-%")
-}
-
-// BenchmarkCacheTTL measures cache TTL expiration performance.
+// BenchmarkCacheTTL measures reads of 100 cached keys while their entries
+// expire. The keys fit in the cache, so each miss is an expired entry; a run
+// that is shorter than the TTL has none.
 func BenchmarkCacheTTL(b *testing.B) {
-	ttlDurations := []time.Duration{
-		1 * time.Second,
-		5 * time.Second,
-		30 * time.Second,
-		5 * time.Minute,
-	}
+	const numKeys = 100
+	s := startEmbeddedServer(b)
+	s.populate(b, 0, numKeys, generateTestData(cacheValueSize))
 
-	for _, ttl := range ttlDurations {
+	for _, ttl := range []time.Duration{10 * time.Millisecond, 100 * time.Millisecond, time.Second, cacheTTL} {
 		b.Run(fmt.Sprintf("TTL-%s", ttl), func(b *testing.B) {
-			benchmarkCacheTTL(b, ttl)
+			s.setCache(b, cacheSize, ttl)
+			s.clearCache(b)
+			s.warm(b, numKeys)
+			before := s.cacheStats(b)
+
+			measureLatency(b, func(i int) error {
+				_, err := s.getCached(b.Context(), uint64(i%numKeys))
+				return err
+			})
+			reportCacheUse(b, s, before)
 		})
 	}
 }
 
-func benchmarkCacheTTL(b *testing.B, ttl time.Duration) {
-	_ = setupBenchmarkServer(b) // TODO: use server
-	// TODO: bs.Config.Cache.Enabled = true
-	// TODO: bs.Config.Cache.L1TTL = ttl
-	// TODO: bs.Config.Cache.L1Size = 1000
-
-	ctx := context.Background()
-
-	// Pre-populate database
-	numKeys := 100
-	testData := generateTestData(1024)
-
-	for i := 0; i < numKeys; i++ {
-		key := fmt.Sprintf("bench-ttl-%d", i)
-		// TODO: Implement Put operation
-		_ = key
-		_ = testData
-		_ = ctx
-	}
-
-	// Initial cache population
-	for i := 0; i < numKeys; i++ {
-		key := fmt.Sprintf("bench-ttl-%d", i)
-		// TODO: Implement Get operation
-		_ = key
-		_ = ctx
-	}
-
-	// Wait for half TTL
-	time.Sleep(ttl / 2)
-
-	var hits, expirations atomic.Int64
-	tracker := NewLatencyTracker()
-
-	b.ResetTimer()
-
-	for i := 0; i < b.N; i++ {
-		keyIdx := i % numKeys
-		key := fmt.Sprintf("bench-ttl-%d", keyIdx)
-
-		start := time.Now()
-
-		// TODO: Implement Get operation
-		// Track cache hits vs expirations
-		_ = key
-		_ = ctx
-
-		latency := time.Since(start)
-		tracker.Record(latency)
-
-		hits.Add(1) // Placeholder
-	}
-
-	b.StopTimer()
-
-	stats := tracker.GetStats()
-	reportLatencyStats(b, stats)
-
-	totalAccesses := hits.Load() + expirations.Load()
-	expirationRate := float64(expirations.Load()) / float64(totalAccesses) * 100
-
-	b.ReportMetric(float64(hits.Load()), "hits")
-	b.ReportMetric(float64(expirations.Load()), "expirations")
-	b.ReportMetric(expirationRate, "expiration-rate-%")
-}
-
-// BenchmarkCacheWarmup measures cache warmup performance.
+// BenchmarkCacheWarmup measures how fast reads fill an empty cache. One
+// operation loads 10000 keys.
 func BenchmarkCacheWarmup(b *testing.B) {
-	_ = setupBenchmarkServer(b) // TODO: use server
-	// TODO: bs.Config.Cache.Enabled = true
-	// TODO: bs.Config.Cache.L1Size = 10000
-
-	ctx := context.Background()
-
-	// Pre-populate database
-	numKeys := 10000
-	testData := generateTestData(1024)
-
-	for i := 0; i < numKeys; i++ {
-		key := fmt.Sprintf("bench-warmup-%d", i)
-		// TODO: Implement Put operation
-		_ = key
-		_ = testData
-		_ = ctx
-	}
-
-	tracker := NewThroughputTracker()
+	const numKeys = 10000
+	s := startEmbeddedServer(b)
+	s.setCache(b, numKeys, cacheTTL)
+	s.populate(b, 0, numKeys, generateTestData(cacheValueSize))
 
 	b.ResetTimer()
-
-	// Warmup phase: load all keys into cache
-	for i := 0; i < numKeys; i++ {
-		key := fmt.Sprintf("bench-warmup-%d", i)
-
-		// TODO: Implement Get operation
-		_ = key
-		_ = ctx
-
-		tracker.RecordOp(1024, true)
+	for range b.N {
+		b.StopTimer()
+		s.clearCache(b)
+		b.StartTimer()
+		s.warm(b, numKeys)
 	}
-
 	b.StopTimer()
 
-	stats := tracker.GetStats()
-	reportThroughputStats(b, stats)
-
-	b.Logf("Cache warmup rate: %.2f keys/sec", stats.OpsPerSec)
+	if size := s.cacheStats(b).Size; size != numKeys {
+		b.Fatalf("the cache holds %d of %d keys after the warm-up", size, numKeys)
+	}
+	b.ReportMetric(float64(b.N*numKeys)/b.Elapsed().Seconds(), "keys/sec")
 }
 
-// BenchmarkCacheConcurrency measures cache performance under concurrent access.
+// BenchmarkCacheConcurrency measures clients that read cached keys at the same
+// time.
 func BenchmarkCacheConcurrency(b *testing.B) {
-	concurrencyLevels := []int{1, 10, 50, 100}
+	const numKeys = 100
+	s := startEmbeddedServer(b)
+	s.setCache(b, cacheSize, cacheTTL)
+	s.populate(b, 0, numKeys, generateTestData(cacheValueSize))
 
-	for _, concurrency := range concurrencyLevels {
+	for _, concurrency := range []int{1, 10, 50, 100} {
 		b.Run(fmt.Sprintf("Concurrency-%d", concurrency), func(b *testing.B) {
-			benchmarkCacheConcurrency(b, concurrency)
+			s.warm(b, numKeys)
+			before := s.cacheStats(b)
+			run := runWorkers(b, concurrency, cacheValueSize, func(_, i int) error {
+				_, err := s.getCached(b.Context(), uint64(i%numKeys))
+				return err
+			})
+			run.reportThroughput(b)
+			reportCacheUse(b, s, before)
 		})
 	}
 }
 
-func benchmarkCacheConcurrency(b *testing.B, concurrency int) {
-	_ = setupBenchmarkServer(b) // TODO: use server
-	// TODO: bs.Config.Cache.Enabled = true
-	// TODO: bs.Config.Cache.L1Size = 1000
-
-	ctx := context.Background()
-
-	// Pre-populate database
-	numKeys := 100
-	testData := generateTestData(1024)
-
-	for i := 0; i < numKeys; i++ {
-		key := fmt.Sprintf("bench-cache-concurrent-%d", i)
-		// TODO: Implement Put operation
-		_ = key
-		_ = testData
-		_ = ctx
-	}
-
-	// Warm up cache
-	for i := 0; i < numKeys; i++ {
-		key := fmt.Sprintf("bench-cache-concurrent-%d", i)
-		// TODO: Implement Get operation
-		_ = key
-		_ = ctx
-	}
-
-	runner := NewConcurrentRunner(concurrency, b.N/concurrency)
-	tracker := NewThroughputTracker()
-
-	b.ResetTimer()
-
-	err := runner.Run(func(workerID, iteration int) error {
-		keyIdx := (workerID*iteration + iteration) % numKeys
-		key := fmt.Sprintf("bench-cache-concurrent-%d", keyIdx)
-
-		// TODO: Implement Get operation
-		_ = key
-		_ = ctx
-
-		tracker.RecordOp(1024, true)
-		return nil
-	})
-
-	b.StopTimer()
-
-	if err != nil {
-		b.Fatalf("concurrent execution failed: %v", err)
-	}
-
-	stats := tracker.GetStats()
-	reportThroughputStats(b, stats)
-}
-
-// BenchmarkCacheInvalidation measures cache invalidation performance.
+// BenchmarkCacheInvalidation measures what a changed key costs its next
+// reader. One operation overwrites a cached key in an atomic batch, which drops
+// the key from the cache, and reads the key back, which loads it again.
 func BenchmarkCacheInvalidation(b *testing.B) {
-	_ = setupBenchmarkServer(b) // TODO: use server
-	// TODO: bs.Config.Cache.Enabled = true
-	// TODO: bs.Config.Cache.L1Size = 1000
+	const numKeys = 1000
+	s := startEmbeddedServer(b)
+	s.setCache(b, cacheSize, cacheTTL)
+	testData := generateTestData(cacheValueSize)
+	s.populate(b, 0, numKeys, testData)
+	s.warm(b, numKeys)
+	before := s.cacheStats(b)
 
-	ctx := context.Background()
-
-	// Pre-populate database and cache
-	numKeys := 1000
-	testData := generateTestData(1024)
-
-	for i := 0; i < numKeys; i++ {
-		key := fmt.Sprintf("bench-invalidation-%d", i)
-		// TODO: Implement Put operation
-		_ = key
-		_ = testData
-		_ = ctx
-
-		// TODO: Implement Get operation to populate cache
-		_ = key
-		_ = ctx
+	measureLatency(b, func(i int) error {
+		id := uint64(i % numKeys)
+		if err := s.replace(b.Context(), id, testData); err != nil {
+			return err
+		}
+		_, err := s.getCached(b.Context(), id)
+		return err
+	})
+	if misses := s.cacheStats(b).Misses - before.Misses; misses != uint64(b.N) {
+		b.Fatalf("%d of %d writes dropped their key from the cache", misses, b.N)
 	}
-
-	tracker := NewLatencyTracker()
-
-	b.ResetTimer()
-
-	// Update keys, causing cache invalidations
-	for i := 0; i < b.N; i++ {
-		keyIdx := i % numKeys
-		key := fmt.Sprintf("bench-invalidation-%d", keyIdx)
-
-		start := time.Now()
-
-		// TODO: Implement Put operation (triggers cache invalidation)
-		_ = key
-		_ = testData
-		_ = ctx
-
-		latency := time.Since(start)
-		tracker.Record(latency)
-	}
-
-	b.StopTimer()
-
-	stats := tracker.GetStats()
-	reportLatencyStats(b, stats)
-
-	b.Logf("Cache invalidation latency P99: %v", stats.P99)
 }

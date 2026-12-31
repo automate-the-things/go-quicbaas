@@ -87,6 +87,10 @@ type JobRunConfig struct {
 	// it from Agents (JobLifecyclePolicyProvider), the daemon that owns it.
 	Hooks     JobLifecycleHooks
 	HooksName string
+
+	// Relocations is where placement orders a session moved. Nil means the
+	// job's sessions are never moved.
+	Relocations *RelocationStore
 }
 
 // JobRun is one running job: the envelope the engine owns, and the handle a
@@ -282,6 +286,9 @@ type JobRun struct {
 	// reason agentID is.
 	workspacePin atomic.Pointer[WorkspacePlacement]
 
+	// relocations holds the placement orders RelocateSession carries out.
+	relocations *RelocationStore
+
 	// verifyMu guards the last validator pipeline's results, for the same
 	// reason stageMu guards the moments: the published status is immutable.
 	verifyMu     sync.Mutex
@@ -338,6 +345,7 @@ func newJobRun(cfg JobRunConfig) *JobRun {
 		hooks:        cfg.Hooks,
 		hooksName:    cfg.HooksName,
 		memory:       NewJobMemory(),
+		relocations:  cfg.Relocations,
 	}
 	if run.hooksName == "" && run.hooks != nil {
 		run.hooksName = "explicit"
@@ -801,11 +809,10 @@ const JobEventMetadataCoalesced = "coalesced_events"
 // A FULL STREAM COALESCES; IT DOES NOT DROP THE NEW EVENT. The oldest buffered
 // event makes room, and the event that displaced it carries the running count
 // under JobEventMetadataCoalesced, so a subscriber knows exactly how much of
-// the stream it missed and still reads the newest state. The old behaviour
-// kept the stale events and threw away the new one: a delivery looping on
-// its merge train logged "event channel full, dropping event" for every one
-// of seventy-three ejections, and every one was lost (X15, 2026-09-25). The
-// job's audit trail, not this stream, is the durable record.
+// the stream it missed and still reads the newest state. Keeping the stale
+// events and dropping the new one would hide the current state from a
+// subscriber for as long as the job keeps publishing. The job's audit trail,
+// not this stream, is the durable record.
 //
 // The first displacement in a run is logged; the count carries the rest.
 func (r *JobRun) publish(event JobEvent) {

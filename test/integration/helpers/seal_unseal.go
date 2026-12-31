@@ -31,9 +31,9 @@ import (
 
 // SealPassphraseEnv names the passphrase a Docker harness initialises and
 // unseals its nodes' system barriers with over the API. A node reads no seal
-// credential (docs/SPEC.md, node-package; ruling 2112): with no TPM it starts
-// sealed under seal.strategy auto, and the harness, acting as the operator,
-// supplies the passphrase over the API.
+// credential (docs/SPEC.md, node-package): with no TPM it starts sealed under
+// seal.strategy auto, and the harness, acting as the operator, supplies the
+// passphrase over the API.
 const SealPassphraseEnv = "QUICBAAS_TEST_SEAL_PASSPHRASE"
 
 // bootedPath is the route whose answer says a node is unsealed and booted in
@@ -59,9 +59,11 @@ func SealPassphrase() ([]byte, error) {
 // UnsealSystemBarrier brings the node at baseURL out of its sealed window over
 // REST, with go-qrdb's barrier client: a barrier that was never initialised is
 // initialised with passphrase (which unseals it), and an initialised, sealed
-// one is unsealed with it. Only a positive answer means unsealed: bootedPath
-// answered, or a barrier status that says so. A refusal is no such answer. It
-// retries until then or until ctx ends, and then returns the last failure.
+// one is unsealed with it. It retries until the node has booted in full, which
+// only a positive answer of bootedPath shows, or until ctx ends, and then
+// returns the last failure. A refusal is no such answer. Nor is a barrier
+// status that says unsealed: it comes from the sealed window, which serves
+// until the node hands over to the full server.
 func UnsealSystemBarrier(ctx context.Context, client *http.Client, baseURL string, passphrase []byte) error {
 	opts, err := barrierClientOptions(client, baseURL)
 	if err != nil {
@@ -72,10 +74,7 @@ func UnsealSystemBarrier(ctx context.Context, client *http.Client, baseURL strin
 		if booted == nil {
 			return nil
 		}
-		unsealed, err := unsealAttempt(ctx, opts, passphrase)
-		if unsealed {
-			return nil
-		}
+		err := unsealAttempt(ctx, opts, passphrase)
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("unseal %s over the API: %w (last: %v; %v)", baseURL, ctx.Err(), booted, err)
@@ -115,31 +114,35 @@ func nodeBooted(ctx context.Context, client *http.Client, baseURL string) error 
 	return nil
 }
 
+// errNotHandedOver reports a barrier that is unsealed on a node that has not
+// booted in full: the sealed window still answers until the node hands over to
+// the full server, whose surface is not there yet.
+var errNotHandedOver = errors.New("barrier unsealed; the node has not booted in full yet")
+
 // unsealAttempt asks the node for its barrier status once, and initialises or
-// unseals a sealed barrier. It reports true only for a status that says the
-// barrier is unsealed; what the initialise or unseal led to is for the next
-// attempt to see.
-func unsealAttempt(ctx context.Context, opts []qrdbtransport.Option, passphrase []byte) (bool, error) {
+// unseals a sealed barrier. What the initialise or unseal led to is for the
+// next attempt to see. A status that says unsealed is errNotHandedOver.
+func unsealAttempt(ctx context.Context, opts []qrdbtransport.Option, passphrase []byte) error {
 	barrier, err := qrdbrest.New(opts...)
 	if err != nil {
-		return false, fmt.Errorf("barrier client: %w", err)
+		return fmt.Errorf("barrier client: %w", err)
 	}
 	defer barrier.Close()
 	if err := barrier.Connect(ctx); err != nil {
-		return false, fmt.Errorf("barrier client: %w", err)
+		return fmt.Errorf("barrier client: %w", err)
 	}
 	st, err := barrier.BarrierStatus(ctx)
 	switch {
 	case err != nil:
-		return false, fmt.Errorf("barrier status: %w", err)
+		return fmt.Errorf("barrier status: %w", err)
 	case !st.Sealed:
-		return true, nil
+		return errNotHandedOver
 	case !barrierInitialized(*st):
-		return false, withoutAnswer("barrier initialize", barrier.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{
+		return withoutAnswer("barrier initialize", barrier.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{
 			Secret: passphrase, BarrierStrategy: "passphrase",
 		}))
 	default:
-		return false, withoutAnswer("barrier unseal", barrier.BarrierUnseal(ctx, &qrdbtransport.BarrierUnsealRequest{
+		return withoutAnswer("barrier unseal", barrier.BarrierUnseal(ctx, &qrdbtransport.BarrierUnsealRequest{
 			Secret: passphrase,
 		}))
 	}
