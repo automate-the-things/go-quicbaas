@@ -2126,6 +2126,10 @@ type WatchBridgeMappingConfig struct {
 	// ChannelPrefix is the channel to publish to. If empty, uses "watch:" + KeyPrefix.
 	ChannelPrefix string `mapstructure:"channel_prefix"`
 
+	// TenantID is the tenant that owns the channel. If empty, the system tenant
+	// owns it.
+	TenantID string `mapstructure:"tenant_id"`
+
 	// FilterPut disables bridging of PUT events.
 	FilterPut bool `mapstructure:"filter_put"`
 
