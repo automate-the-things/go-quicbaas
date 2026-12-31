@@ -25,3 +25,5 @@
   restart (#3010).
 - The default provider accounts of a tenant whose creation has not finished
   are created when it finishes, not when the server starts (#3010).
+- The `provisioning` state of an unfinished tenant is in the tenant lists of
+  gRPC, the Go SDK and the CLI too (#3010).

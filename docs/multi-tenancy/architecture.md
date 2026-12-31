@@ -41,9 +41,14 @@ The `multi-tenancy` row of the [SPEC](../SPEC.md) plans its removal.
 4. Seeds the built-in roles and the tenant's prompt set.
 5. Notifies its observers.
 
-A failure at any step rolls back the steps before it. go-qrdb retires the ID of
-a deleted tenant for good, so an ID whose creation was rolled back after step 2
-cannot be used again. The SPEC row `tenant-create-retry` plans the fix.
+A leader election that interrupts a create with a caller-supplied ID keeps the
+ID, and the same request sent again finishes the tenant. Every other failure
+rolls the create back. go-qrdb retires the ID of a deleted tenant for good, so
+an ID whose engine tenant was made and rolled back is retired; an ID whose
+engine tenant was never made stays free. Until the creation or a deletion has
+finished, every tenant list shows the tenant with its state. "Retrying a
+create" and "Engine tenants" under
+[Tenants](../iam/api.md#tenants) have the rules.
 
 ### Provision
 
