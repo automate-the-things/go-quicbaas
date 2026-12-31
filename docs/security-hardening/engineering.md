@@ -12,7 +12,7 @@ This guide provides actionable recommendations for hardening QuicBaaS deployment
 3. [Authorization Hardening](#authorization-hardening)
 4. [Encryption](#encryption)
 5. [Audit Logging](#audit-logging)
-6. [FIPS 140-3 Compliance](#fips-140-3-compliance)
+6. [FIPS 140-3 Mode](#fips-140-3-mode)
 7. [Operational Security](#operational-security)
 
 ---
@@ -584,14 +584,15 @@ SyslogIdentifier=quicbaas
 
 ---
 
-## FIPS 140-3 Compliance
+## FIPS 140-3 Mode
 
 ### Enabling FIPS Mode
 
-QuicBaaS uses Go's native FIPS 140-3 module.
+The FIPS artifacts (the `-fips` binaries and image, and the FIPS fleet agent):
+Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
 
 ```bash
-# Builds bin/quicbaasd-fips and bin/quicbaas-fips with GOFIPS140=latest
+# Builds bin/quicbaasd-fips and bin/quicbaas-fips with GOFIPS140=v1.26.0
 make build-fips
 ```
 
@@ -645,7 +646,7 @@ import "github.com/jeremyhahn/go-quicbaas/pkg/fips"
 
 // Check if FIPS mode is enabled
 if fips.Enabled() {
-    fmt.Println("Running in FIPS 140-3 compliant mode")
+    fmt.Println("Running in FIPS 140-3 mode")
 }
 
 // Get detailed status
@@ -714,7 +715,7 @@ the ring is created, not while it is serving.
 
 ### Conformance Pass
 
-`GOFIPS140=latest` activates the module; `GODEBUG=fips140=only` makes it
+`GOFIPS140=v1.26.0` selects the module; `GODEBUG=fips140=only` makes it
 **refuse** unapproved algorithms rather than merely deprioritize them. The
 second is what proves conformance, and it is what this target runs:
 
@@ -751,7 +752,9 @@ make test-fips-gate
 ```
 
 runs every package of the root module (`FIPS_PKGS`, untagged, `api/proto`
-included) under `GOFIPS140=latest GODEBUG=fips140=only`, minus `FIPS_EXCLUDE`.
+included) under `GOFIPS140=v1.26.0 GODEBUG=fips140=only`, minus `FIPS_EXCLUDE`.
+`FIPS_TEST_MODULE=latest` on any FIPS test target tests the module of the Go
+toolchain instead; the nightly run does both.
 Run it before a push that touches cryptography. A green run shows that the
 selected tests passed with Go's FIPS-only enforcement on: a test that reaches
 an operation the Go Cryptographic Module refuses fails it. It does not show
@@ -1028,7 +1031,7 @@ Use this checklist to verify your hardening implementation:
 - [ ] IAM audit trail readable by the auditors (`quicbaas iam audit query`)
 - [ ] Regular log reviews scheduled
 
-### FIPS Compliance (if required)
+### FIPS Mode (if required)
 - [ ] Binaries built with `make build-fips`
 - [ ] Kernel FIPS mode enabled
 - [ ] Kernel cmdline contains fips=1
@@ -1052,9 +1055,9 @@ Use this checklist to verify your hardening implementation:
 
 ---
 
-## FIPS 140-3 Compliance
+## FIPS 140-3 Mode Reference
 
-QuicBaaS supports FIPS 140-3 compliance mode for deployments requiring federal cryptographic standards. This document covers configuration, approved algorithms, and validation requirements.
+This section covers the configuration, the approved algorithms and the checks of FIPS 140-3 mode.
 
 ### Overview
 
@@ -1087,7 +1090,7 @@ import "github.com/jeremyhahn/go-quicbaas/pkg/fips"
 
 // Check if FIPS mode is enabled
 if fips.Enabled() {
-    fmt.Println("Running in FIPS 140-3 compliant mode")
+    fmt.Println("Running in FIPS 140-3 mode")
 }
 
 // Get detailed status for diagnostics
@@ -1274,7 +1277,7 @@ Go 1.24+ includes native FIPS 140-3 support. Build with GOFIPS140 to enable.
 
 ```bash
 # Requires Go 1.24+
-export GOFIPS140=latest
+export GOFIPS140=v1.26.0
 go build ./cmd/quicbaasd
 ```
 
@@ -1293,12 +1296,12 @@ if status.Enabled {
 }
 ```
 
-### Compliance Checklist
+### FIPS Mode Checklist
 
 #### Build Requirements
 
 - [ ] Go 1.24+
-- [ ] Built with GOFIPS140 environment variable
+- [ ] `sh scripts/check-fips-module.sh fips <binary>` passes: the binary records the pinned module
 
 #### Configuration
 

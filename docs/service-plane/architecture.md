@@ -122,7 +122,7 @@ and carries their connections (`unit-network`), is the project owner's decision
 built with cgo for libcontainer's `nsenter` init step. quicbaasd stays
 `CGO_ENABLED=0` and drives the agent over the platform transports with mTLS.
 The Go-native FIPS 140-3 module is pure Go, so the agent's cgo build does not
-affect it: a `CGO_ENABLED=1 GOFIPS140=latest` binary still reports
+affect it: a `CGO_ENABLED=1 GOFIPS140=v1.26.0` binary still reports
 `fips140.Enabled()`. `nsenter` links no crypto.
 
 ### Co-location
@@ -144,7 +144,7 @@ that host as a separate process. This includes a single-node deployment.
   container jobs go to the co-located agent. The embedded node keeps only
   backends that launch no container.
 - **Builds.** The agent needs a linux build target with `CGO_ENABLED=1`, plus a
-  twin with `GOFIPS140=latest`. That build is the `fleet deploy` default.
+  twin with `GOFIPS140=v1.26.0`. That build is the `fleet deploy` default.
 - **Local install and bind address.**
   - A co-located agent installs locally with the same unit and start script,
     and needs no sshd.

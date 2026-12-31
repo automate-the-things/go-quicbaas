@@ -33,7 +33,7 @@ A remote node runs `bin/quicbaas-agent` (`make build-agent`), the default
 libcontainer's `nsenter` init is C. It links statically (`-linkmode external
 -extldflags -static`, tags `netgo osusergo` so name and user lookup stay in Go
 and never load glibc NSS), so it runs on a host without matching shared
-libraries. `make build-agent-fips` is the `GOFIPS140=latest` twin
+libraries. `make build-agent-fips` is the `GOFIPS140=v1.26.0` twin
 (`bin/quicbaas-agent-fips`); cgo does not touch the Go FIPS module.
 `make check-agent-build` builds both and checks their build info.
 

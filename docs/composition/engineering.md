@@ -675,10 +675,10 @@ software AES-256-GCM for throughput (the envelope-encryption model).
 
 ### FIPS interaction
 
-Under `GOFIPS140=1` (Go 1.24+ native FIPS mode) the `software` backend uses
-FIPS-validated Go stdlib primitives. TPM/HSM operations are outside the Go FIPS
+In a FIPS build (`make build-fips`) the `software` backend uses the Go
+standard library, which the Go Cryptographic Module serves. TPM/HSM operations are outside the Go FIPS
 boundary and rely on the device's own validation. The `quantum` backend's
-ML-DSA/ML-KEM (cloudflare/circl) are **not** FIPS-140 validated — prefer an
+ML-DSA/ML-KEM (cloudflare/circl) are **outside** the module — prefer an
 explicit backend choice under FIPS. See FIPS 140-3.
 
 ### See also

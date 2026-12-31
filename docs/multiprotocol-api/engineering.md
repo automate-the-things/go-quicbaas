@@ -208,7 +208,7 @@ QuicBaaS uses Go build tags to choose the features of a binary. The Makefile set
 | `containers_image_openpgp` | agent only | Agent container runtime: OpenPGP signature checks in Go instead of gpgme |
 | `exclude_graphdriver_btrfs` | agent only | Agent container runtime: no btrfs graph driver |
 
-FIPS 140-3 mode is not a build tag. `make build-fips` sets `GOFIPS140=latest`
+FIPS 140-3 mode is not a build tag. `make build-fips` sets `GOFIPS140=v1.26.0`
 and adds no tag to the Makefile's `BUILD_TAGS`.
 
 #### KMS Backend Tags
@@ -308,7 +308,7 @@ make build-cluster   # All features, no cloud KMS
 make build-enterprise  # All features + cloud KMS
 make build-full      # build-enterprise + PKCS#11, quantum tag, Redis L2
 
-# FIPS 140-3 compliant build
+# FIPS 140-3 mode
 make build-fips
 ```
 
@@ -327,7 +327,7 @@ CGO_ENABLED=0 go build -tags "$(make -s print-BUILD_TAGS)" ./cmd/quicbaas
 CGO_ENABLED=0 go build -tags "$(make -s print-BUILD_TAGS WITH_TIMESERIES=0 WITH_AWS_KMS=1 WITH_GCP_KMS=1 WITH_AZURE_KV=1)" ./cmd/quicbaasd
 
 # With FIPS mode
-CGO_ENABLED=0 GOFIPS140=latest go build -tags "$(make -s print-BUILD_TAGS)" ./cmd/quicbaasd
+CGO_ENABLED=0 GOFIPS140=v1.26.0 go build -tags "$(make -s print-BUILD_TAGS)" ./cmd/quicbaasd
 ```
 
 ### Build Profiles Matrix

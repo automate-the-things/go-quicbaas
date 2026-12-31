@@ -11,7 +11,10 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package fips provides FIPS 140-3 compliance status reporting for QuicBaaS.
+// Package fips reports the FIPS 140-3 mode status for QuicBaaS.
+//
+// The FIPS artifacts of QuicBaaS:
+// Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
 //
 // This package leverages Go 1.24+'s native FIPS 140-3 support via the crypto/fips140
 // package. Algorithm validation is handled automatically by the Go runtime when
@@ -30,7 +33,7 @@
 //
 // To build with FIPS support:
 //
-//	GOFIPS140=v1.0.0 go build -o bin/quicbaas-fips ./cmd/quicbaas
+//	GOFIPS140=v1.26.0 go build -o bin/quicbaas-fips ./cmd/quicbaas
 //
 // Or use the Makefile target:
 //
@@ -38,7 +41,7 @@
 //
 // # Runtime Requirements
 //
-// For full FIPS compliance, the following should be configured:
+// To run in FIPS mode, configure the following:
 //
 //  1. Build with GOFIPS140 environment variable set
 //  2. Linux kernel FIPS mode enabled (/proc/sys/crypto/fips_enabled == 1)
@@ -79,7 +82,7 @@
 //	func main() {
 //		// Check if FIPS mode is enabled
 //		if fips.Enabled() {
-//			fmt.Println("Running in FIPS 140-3 compliant mode")
+//			fmt.Println("Running in FIPS 140-3 mode")
 //		}
 //
 //		// Get detailed status for diagnostics

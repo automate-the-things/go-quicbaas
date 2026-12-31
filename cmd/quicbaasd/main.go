@@ -103,7 +103,7 @@ Backend-as-a-Service:
   - Job scheduler, service discovery, and pub/sub messaging
 
 Security and Compliance:
-  - FIPS 140-3 compliance mode with per-tenant encryption
+  - FIPS 140-3 mode with per-tenant encryption
   - Field-level encryption with AES-128/256-GCM
   - TLS 1.3 with mutual authentication
 

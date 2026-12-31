@@ -87,7 +87,7 @@ func GetStatus() *FIPSStatus {
 	return status
 }
 
-// LogStatus logs the current FIPS status for diagnostics and compliance auditing.
+// LogStatus logs the current FIPS status for diagnostics and auditing.
 func LogStatus() {
 	status := GetStatus()
 	log.Printf("=== FIPS 140-3 Status ===")
