@@ -359,14 +359,14 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.v1.QuicBaaS/UpgradeNode":          {"admin", "drain"},
 	"/quicbaas.v1.QuicBaaS/GetUpgradeStatus":     {"admin", "status"},
 
-	// ---- quicbaas.v1.QuicBaaS: cache (admin capabilities) ----
+	// ---- quicbaas.v1.QuicBaaS: cache ----
 	"/quicbaas.v1.QuicBaaS/GetCacheStats":  {"admin", "status"},
 	"/quicbaas.v1.QuicBaaS/GetCacheConfig": {"admin", "status"},
-	// The cache is one store every tenant shares, so its flush is a
-	// cross-tenant operation on shared state: the Security Officer's alone
-	// (permission.SharedStateManage, #1656).
+	// The cache is one store every tenant shares, so its flush and its config
+	// update are cross-tenant operations on shared state: the Security
+	// Officer's alone (permission.SharedStateManage, #1656, #3156).
 	"/quicbaas.v1.QuicBaaS/ClearCache":        {"shared_state", "manage"},
-	"/quicbaas.v1.QuicBaaS/UpdateCacheConfig": {"admin", "capabilities"},
+	"/quicbaas.v1.QuicBaaS/UpdateCacheConfig": {"shared_state", "manage"},
 
 	// ---- quicbaas.v1.QuicBaaS: backup ----
 	"/quicbaas.v1.QuicBaaS/CreateBackup":  {"backup", "create"},
@@ -582,12 +582,12 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// An account link is a user credential (it lets an external identity log
 	// in as the user). Reading and removing a link take users:* grants
 	// (go-quicbaas#341), but creating one is a credential-administration act:
-	// it keeps the tenant-admin grant until the owner names a narrower one
-	// (owner ruling 361c), so a user-profile editor cannot attach a foreign
-	// credential to another account.
+	// it takes its own grant, which only administrators hold, so a
+	// user-profile editor cannot attach a foreign credential to an account
+	// (go-quicbaas#1665).
 	//
 	// POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/
-	"/quicbaas.iam.v1.FederationService/LinkAccount": {"tenants", "create"},
+	"/quicbaas.iam.v1.FederationService/LinkAccount": {"federation", "link"},
 	// GET /api/v1/tenants/{tenant_id}/users/{user_id}/links/
 	"/quicbaas.iam.v1.FederationService/GetUserLinks": {"users", "read"},
 	// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}
@@ -1144,8 +1144,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// ---- quicbaas.policydocs.v1.PolicyDocumentService ----
 	// A tenant's signed policy documents, mirroring the REST rules for
 	// /api/v1/policy-documents/{kind}/{name} and the MCP policy_documents tools.
-	"/quicbaas.policydocs.v1.PolicyDocumentService/PutPolicyDocument": {"policy_documents", "write"},
-	"/quicbaas.policydocs.v1.PolicyDocumentService/GetPolicyDocument": {"policy_documents", "read"},
+	"/quicbaas.policydocs.v1.PolicyDocumentService/PutPolicyDocument": {"policies", "write"},
+	"/quicbaas.policydocs.v1.PolicyDocumentService/GetPolicyDocument": {"policies", "read"},
 
 	// ---- quicbaas.sdlc.v1.SDLCService ----
 	// The SDLC module's verbs, mirroring the REST rules for the binding,
@@ -1297,12 +1297,14 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.rag.v1.RAGService/BuildContext": {"rag", "query"},
 
 	// ---- quicbaas.embedding.v1.EmbeddingService ----
+	// The cache flush and the default-provider change act on state every
+	// tenant shares: shared_state:manage, system tenant only (#3156).
 	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGenerate":           {"embedding", "embed"},
 	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingBatchGenerate":      {"embedding", "embed"},
-	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingClearCache":         {"admin", "capabilities"},
+	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingClearCache":         {"shared_state", "manage"},
 	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingListProviders":      {"embedding", "list_models"},
 	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGetProviderInfo":    {"embedding", "list_models"},
-	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingSetDefaultProvider": {"admin", "capabilities"},
+	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingSetDefaultProvider": {"shared_state", "manage"},
 	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGetCacheStats":      {"embedding", "list_models"},
 
 	// ==== qrdb.v1 composition surface ====
@@ -1323,8 +1325,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// user-auth-factor, timeseries, tenant DEK — plus Health (public, above), Status, and
 	// the audit query service registerQRDBService wires next to them.
 	// The KV, MVCC, batch, transaction, collection and index methods dispatch
-	// through the node's registry, and time-series through its scoped
-	// registry. Every other qrdb.v1 method (lease, lock, watch, vector, ...)
+	// through the node's registry, and time-series and vector through its
+	// scoped registry. Every other qrdb.v1 method (lease, lock, watch, ...)
 	// is refused server-side and stays default-denied here; the
 	// quicbaas-namespaced services are the canonical broker surface for those
 	// capabilities.
@@ -1371,6 +1373,30 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/TSGetRetention": {"timeseries", "get_retention"},
 	"/qrdb.v1.QRDBService/TSSetRetention": {"timeseries", "set_retention"},
 	"/qrdb.v1.QRDBService/TSListMetrics":  {"timeseries", "list_metrics"},
+
+	// ---- qrdb.v1.QRDBService: vector ----
+	// Each RPC carries the narrowest permission go-qrdb itself enforces, its
+	// (qrdb.v1.permission) method option in qrdbv1/qrdb.proto.
+	"/qrdb.v1.QRDBService/VectorCreateNamespace":       {"vector", "namespace_create"},
+	"/qrdb.v1.QRDBService/VectorDeleteNamespace":       {"vector", "namespace_delete"},
+	"/qrdb.v1.QRDBService/VectorListNamespaces":        {"vector", "namespace_list"},
+	"/qrdb.v1.QRDBService/VectorGetNamespaceInfo":      {"vector", "namespace_info"},
+	"/qrdb.v1.QRDBService/VectorUpsert":                {"vector", "upsert"},
+	"/qrdb.v1.QRDBService/VectorGet":                   {"vector", "get"},
+	"/qrdb.v1.QRDBService/VectorDelete":                {"vector", "delete"},
+	"/qrdb.v1.QRDBService/VectorBatchUpsert":           {"vector", "batch_upsert"},
+	"/qrdb.v1.QRDBService/VectorBatchDelete":           {"vector", "batch_delete"},
+	"/qrdb.v1.QRDBService/VectorList":                  {"vector", "list"},
+	"/qrdb.v1.QRDBService/VectorUpdateMetadata":        {"vector", "update_metadata"},
+	"/qrdb.v1.QRDBService/VectorSearchSimilar":         {"vector", "search_similar"},
+	"/qrdb.v1.QRDBService/VectorSearchByMetadata":      {"vector", "search_by_metadata"},
+	"/qrdb.v1.QRDBService/VectorHybridSearch":          {"vector", "hybrid_search"},
+	"/qrdb.v1.QRDBService/VectorSearchByID":            {"vector", "search_by_id"},
+	"/qrdb.v1.QRDBService/VectorRebuildIndex":          {"vector", "rebuild_index"},
+	"/qrdb.v1.QRDBService/VectorGetRebuildProgress":    {"vector", "get_rebuild_progress"},
+	"/qrdb.v1.QRDBService/VectorGetIndexStats":         {"vector", "get_index_stats"},
+	"/qrdb.v1.QRDBService/VectorCompactNamespace":      {"vector", "compact"},
+	"/qrdb.v1.QRDBService/VectorGetCompactionProgress": {"vector", "get_compaction_progress"},
 
 	// ---- qrdb.v1.QRDBService: tenant DEK keyring ----
 	// Each RPC carries the narrowest permission go-qrdb itself enforces, its

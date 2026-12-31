@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -59,6 +60,46 @@ func TestFieldValidators_ReturnCodedFieldErrors(t *testing.T) {
 			t.Parallel()
 			assertCodedFieldValidationError(t, tt.validate(), tt.field)
 		})
+	}
+}
+
+// TestRequireNamedRole proves a caller's create that names no role is refused
+// with one typed, coded error that says what follows from it, and that one
+// named role is enough.
+func TestRequireNamedRole(t *testing.T) {
+	t.Parallel()
+	refused := []struct {
+		name  string
+		roles []string
+	}{
+		{"absent list", nil},
+		{"empty list", []string{}},
+		{"empty name", []string{""}},
+		{"blank names", []string{" ", "\t", "\n"}},
+	}
+	for _, tt := range refused {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			err := RequireNamedRole(tt.roles)
+			var noRole *NoNamedRoleError
+			if !errors.As(err, &noRole) {
+				t.Fatalf("want a *NoNamedRoleError, got %T: %v", err, err)
+			}
+			var coded *dberrors.QBError
+			if !errors.As(err, &coded) || coded.Code != dberrors.ErrInvalidInput {
+				t.Errorf("want an ErrInvalidInput coded error, got %T: %v", err, err)
+			}
+			for _, want := range []string{"at least one role is required", "an account with no role is permitted nothing"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not say %q", err, want)
+				}
+			}
+		})
+	}
+	for _, roles := range [][]string{{"viewer"}, {"", "viewer"}} {
+		if err := RequireNamedRole(roles); err != nil {
+			t.Errorf("RequireNamedRole(%q) = %v, want nil", roles, err)
+		}
 	}
 }
 
