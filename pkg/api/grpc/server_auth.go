@@ -15,12 +15,14 @@ package grpc
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -38,6 +40,11 @@ func (s *Server) Logout(ctx context.Context, req *pb.LogoutRequest) (*pb.LogoutR
 	// Call service layer
 	serviceResp, err := s.service.Logout(ctx, serviceReq)
 	if err != nil {
+		var ambiguous *iam.SessionEndAmbiguousError
+		if errors.As(err, &ambiguous) {
+			return nil, status.Error(codes.FailedPrecondition,
+				"the session cannot be told apart from another login; ending all sessions ends it")
+		}
 		return nil, toProtoError(err)
 	}
 
