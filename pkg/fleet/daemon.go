@@ -96,6 +96,11 @@ type HeartbeatStatus struct {
 	// plane judges the node's health from it; a node that reports none is
 	// unmeasured and so unhealthy.
 	HostMetrics *fleetregistry.HostMetrics
+
+	// Units is the report of every unit the daemon supervises
+	// (UnitSupervisor.Reports), nil when it supervises none. The heartbeat
+	// carries as many as fit its bound, the ones that are down first.
+	Units []unitreport.Report
 }
 
 // SpawnServer exposes the FleetRuntime gRPC service on the daemon's bind
@@ -598,6 +603,9 @@ func (d *Daemon) sendHeartbeat(ctx context.Context) {
 	}
 	if d.hostMetrics != nil {
 		status.HostMetrics = d.hostMetrics.Sample(ctx)
+	}
+	if d.units != nil {
+		status.Units = d.units.Reports()
 	}
 	if err := d.heartbeat.SendHeartbeat(ctx, identity, status); err != nil {
 		d.logger.Warnf("fleet node daemon heartbeat (seq=%d): %v", status.SequenceNumber, err)

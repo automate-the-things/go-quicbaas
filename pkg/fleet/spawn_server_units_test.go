@@ -58,14 +58,19 @@ type procLauncher struct {
 	// holdStop, when set, holds every SIGTERM until it is closed.
 	holdStop chan struct{}
 	stopping chan struct{}
+	// crashes names the unit whose process exits with status 1 at once.
+	crashes string
 }
 
-func (l *procLauncher) Launch(context.Context, unit.Spec) (unit.Child, error) {
+func (l *procLauncher) Launch(_ context.Context, spec unit.Spec) (unit.Child, error) {
 	if l.holdLaunch != nil {
 		l.launching <- struct{}{}
 		<-l.holdLaunch
 	}
 	cmd := exec.Command("sleep", "600")
+	if spec.Definition.Name == l.crashes {
+		cmd = exec.Command("false")
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		return nil, err
@@ -74,7 +79,7 @@ func (l *procLauncher) Launch(context.Context, unit.Spec) (unit.Child, error) {
 }
 
 // newVerbUnits is a supervisor of the units db, web (after db) and cache,
-// none started.
+// none started. It restarts a unit once.
 func newVerbUnits(t *testing.T, launcher *procLauncher) *unit.Supervisor {
 	t.Helper()
 	launcher.launching, launcher.stopping = make(chan struct{}, 8), make(chan struct{}, 8)
@@ -88,9 +93,11 @@ func newVerbUnits(t *testing.T, launcher *procLauncher) *unit.Supervisor {
 			{Name: "web", Readiness: unit.ReadyOnStart, After: []string{"db"}},
 			{Name: "cache", Readiness: unit.ReadyOnStart},
 		},
-		Launcher:    launcher,
-		StopTimeout: time.Minute,
-		RuntimeDir:  dir,
+		Launcher:       launcher,
+		RestartBackoff: time.Millisecond,
+		RestartBudget:  1,
+		StopTimeout:    time.Minute,
+		RuntimeDir:     dir,
 	})
 	t.Cleanup(func() { assert.NoError(t, units.Shutdown(context.Background())) })
 	return units
