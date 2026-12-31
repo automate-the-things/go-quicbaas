@@ -214,10 +214,13 @@ func (c *silentConsole) Close() error {
 type fakeEngine struct {
 	mu sync.Mutex
 
-	createErr  error
-	startErr   error
-	execErr    error
-	destroyErr error
+	createErr error
+	// createBlocked, when set, fails Create for as long as it returns an
+	// error.
+	createBlocked func() error
+	startErr      error
+	execErr       error
+	destroyErr    error
 
 	// initResult, when set, makes the init process write its output and
 	// exit at once; otherwise it runs until signalled.
@@ -245,6 +248,10 @@ type fakeEngine struct {
 	// reclaimErr fails Reclaim; reclaimed records the containers reclaimed.
 	reclaimErr error
 	reclaimed  []string
+	// running names the leftover containers whose init is live; runningErr
+	// fails Running.
+	running    []string
+	runningErr error
 	// adopt, when set, is what Adopt does; otherwise Adopt returns a
 	// running fake process with the recorded pid. adopted records the
 	// containers adopted.
@@ -267,6 +274,11 @@ func (e *fakeEngine) Create(id string, config *ociConfig) error {
 	defer e.mu.Unlock()
 	if e.createErr != nil {
 		return e.createErr
+	}
+	if e.createBlocked != nil {
+		if err := e.createBlocked(); err != nil {
+			return err
+		}
 	}
 	if _, ok := e.created[id]; ok {
 		return ErrContainerAlreadyExists
@@ -376,6 +388,12 @@ func (e *fakeEngine) Reclaim(id string) error {
 	}
 	e.reclaimed = append(e.reclaimed, id)
 	return nil
+}
+
+func (e *fakeEngine) Running(id string) (bool, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Contains(e.running, id), e.runningErr
 }
 
 func (e *fakeEngine) Adopt(id string, pid int, startTime uint64) (containerProcess, error) {

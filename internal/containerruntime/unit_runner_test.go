@@ -422,6 +422,81 @@ func TestUnitRunner_ARefusedUnitGetsNoVolume(t *testing.T) {
 	}
 }
 
+// TestUnitRunner_LeftoverInTheWay launches a unit whose container an earlier
+// process of the agent left behind.
+func TestUnitRunner_LeftoverInTheWay(t *testing.T) {
+	// setup leaves the container named left behind and returns its ID and the
+	// restarted agent's runner, whose creates fail until that ID is reclaimed.
+	setup := func(t *testing.T, left string) (string, *UnitRunner, *fakeEngine) {
+		t.Helper()
+		jobs, doubles := newTestJobRuntime(t)
+		spec := confinedSpec()
+		spec.Name = left
+		id, err := jobs.Run(t.Context(), spec)
+		require.NoError(t, err)
+		restarted, engine := restartedJobRuntime(t, jobs, doubles)
+		engine.createBlocked = func() error {
+			if slices.Contains(engine.reclaimed, id) {
+				return nil
+			}
+			return ErrContainerAlreadyExists
+		}
+		return id, NewUnitRunner(restarted, func(context.Context, string) (*orchestration.ContainerSpec, error) {
+			return confinedSpec(), nil
+		}), engine
+	}
+
+	t.Run("ADeadOneIsReclaimed", func(t *testing.T) {
+		id, runner, engine := setup(t, "svc")
+		child, err := runner.Launch(t.Context(), unitSpec())
+		require.NoError(t, err)
+		assert.Equal(t, []string{id}, engine.reclaimed)
+		engine.lastProcess().exit(0)
+		require.NoError(t, child.Wait())
+	})
+
+	for name, tc := range map[string]struct {
+		left string
+		arm  func(e *fakeEngine, id string)
+		want error
+	}{
+		"ALiveOneIsNeverKilled": {"svc", func(e *fakeEngine, id string) { e.running = []string{id} }, ErrContainerAlreadyExists},
+		"OneOfUnknownStateIsKept": {
+			"svc", func(e *fakeEngine, _ string) { e.runningErr = errTestBackend }, errTestBackend,
+		},
+		"AnotherUnitsIsKept": {"other", func(*fakeEngine, string) {}, ErrContainerAlreadyExists},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id, runner, engine := setup(t, tc.left)
+			tc.arm(engine, id)
+			_, err := runner.Launch(t.Context(), unitSpec())
+			require.ErrorIs(t, err, tc.want)
+			assert.Empty(t, engine.reclaimed)
+			assert.Empty(t, engine.starts)
+		})
+	}
+
+	t.Run("AFailedReclaimIsReported", func(t *testing.T) {
+		_, runner, engine := setup(t, "svc")
+		engine.reclaimErr = errTestBackend
+		_, err := runner.Launch(t.Context(), unitSpec())
+		require.ErrorIs(t, err, errTestBackend)
+		assert.Empty(t, engine.starts)
+	})
+
+	t.Run("TriedOnceMoreOnly", func(t *testing.T) {
+		_, runner, engine := setup(t, "svc")
+		creates := 0
+		engine.createBlocked = func() error {
+			creates++
+			return ErrContainerAlreadyExists
+		}
+		_, err := runner.Launch(t.Context(), unitSpec())
+		require.ErrorIs(t, err, ErrContainerAlreadyExists)
+		assert.Equal(t, 2, creates)
+	})
+}
+
 // devNull is an open descriptor that is not on a cgroup directory.
 func devNull(t *testing.T) int {
 	t.Helper()

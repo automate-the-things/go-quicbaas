@@ -24,6 +24,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -85,13 +86,33 @@ func (e *libcontainerEngine) Create(id string, oci *ociConfig) error {
 		if errors.Is(err, libcontainer.ErrExist) {
 			return errors.Join(ErrContainerAlreadyExists, err)
 		}
-		return err
+		return occupiedCgroupError(oci, err)
 	}
 
 	e.mu.Lock()
 	e.containers[id] = container
 	e.mu.Unlock()
 	return nil
+}
+
+// occupiedCgroupError marks err, why a create failed, as
+// ErrContainerAlreadyExists when processes run in the cgroup the configuration
+// names: libcontainer refuses that cgroup with an error of no type of its own.
+func occupiedCgroupError(oci *ociConfig, err error) error {
+	if oci.Linux == nil || oci.Linux.CgroupsPath == "" {
+		return err
+	}
+	events, readErr := os.ReadFile(filepath.Join(cgroupRoot, oci.Linux.CgroupsPath, "cgroup.events")) // #nosec G304 -- path is under the cgroup hierarchy.
+	if errors.Is(readErr, os.ErrNotExist) {
+		return err
+	}
+	if readErr != nil {
+		return errors.Join(err, readErr)
+	}
+	if !slices.Contains(strings.Split(string(events), "\n"), "populated 1") {
+		return err
+	}
+	return errors.Join(ErrContainerAlreadyExists, err)
 }
 
 // libcontainerConfig converts the OCI configuration of the container id to
@@ -219,6 +240,23 @@ func (e *libcontainerEngine) Reclaim(id string) error {
 		time.Sleep(reclaimPoll)
 	}
 	return container.Destroy()
+}
+
+// Running reports whether a container an earlier process left in the state
+// directory has a live init. One without engine state never started.
+func (e *libcontainerEngine) Running(id string) (bool, error) {
+	container, err := libcontainer.Load(e.root, id)
+	if errors.Is(err, libcontainer.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	status, err := container.Status()
+	if err != nil {
+		return false, err
+	}
+	return status != libcontainer.Stopped, nil
 }
 
 // Adopt loads a container an earlier process left in the state directory

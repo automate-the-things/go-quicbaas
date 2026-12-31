@@ -74,7 +74,8 @@ type containerProcess interface {
 // containerEngine creates, runs and destroys containers.
 type containerEngine interface {
 	// Create registers a container from its OCI configuration. Nothing runs
-	// until Start.
+	// until Start. A container that already exists under id, or that still
+	// has processes in the cgroup spec names, is ErrContainerAlreadyExists.
 	Create(id string, spec *ociConfig) error
 
 	// Start runs the container's init process.
@@ -91,6 +92,10 @@ type containerEngine interface {
 	// Nothing of it is registered in this process. A container the engine
 	// no longer knows is already reclaimed.
 	Reclaim(id string) error
+
+	// Running reports whether a container that an earlier process of the
+	// runtime left has a live init. Reclaim would kill it.
+	Running(id string) (bool, error)
 
 	// Adopt takes back a running container that an earlier process of the
 	// runtime created under the same state directory: the init recorded
