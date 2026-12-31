@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/unitreport"
 )
 
 // UnknownUnitError names a unit the supervisor does not know.
@@ -14,6 +16,9 @@ type UnknownUnitError struct {
 func (e *UnknownUnitError) Error() string {
 	return fmt.Sprintf("unit: unknown unit %q", e.Unit)
 }
+
+// Is reports the error's class, unitreport.ErrUnknownUnit.
+func (e *UnknownUnitError) Is(target error) bool { return target == unitreport.ErrUnknownUnit }
 
 // UnitTeardownError is a unit whose processes could not all be ended: a
 // process outlived SIGKILL of its group, or its cgroup leaf would not empty
@@ -48,6 +53,9 @@ func (e *DependencyNotReadyError) Error() string {
 }
 
 func (e *DependencyNotReadyError) Unwrap() error { return e.Cause }
+
+// Is reports the error's class, unitreport.ErrRefused.
+func (e *DependencyNotReadyError) Is(target error) bool { return target == unitreport.ErrRefused }
 
 // InvalidUnitNameError is a unit name that cannot name the unit's own notify
 // socket and cgroup leaf, or that another unit of the node already uses.
@@ -169,10 +177,16 @@ func (e *RestartBudgetExhaustedError) Error() string {
 
 func (e *RestartBudgetExhaustedError) Unwrap() error { return e.Last }
 
+// Is reports the error's class, unitreport.ErrRefused.
+func (e *RestartBudgetExhaustedError) Is(target error) bool { return target == unitreport.ErrRefused }
+
 // SupervisorStoppedError is a request made after Shutdown.
 type SupervisorStoppedError struct{}
 
 func (e *SupervisorStoppedError) Error() string { return "unit: supervisor is stopped" }
+
+// Is reports the error's class, unitreport.ErrRefused.
+func (e *SupervisorStoppedError) Is(target error) bool { return target == unitreport.ErrRefused }
 
 // DependencyCycleError is a set of units whose supervision.after lists form a
 // cycle; Units names the units in the cycle, in order.
@@ -183,6 +197,9 @@ type DependencyCycleError struct {
 func (e *DependencyCycleError) Error() string {
 	return fmt.Sprintf("unit: dependency cycle: %s", strings.Join(e.Units, " -> "))
 }
+
+// Is reports the error's class, unitreport.ErrRefused.
+func (e *DependencyCycleError) Is(target error) bool { return target == unitreport.ErrRefused }
 
 // CgroupError is a failed operation on a unit's cgroup.
 type CgroupError struct {
