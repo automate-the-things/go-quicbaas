@@ -162,6 +162,34 @@ line. `--spec node.yaml --max-concurrent-jobs 2` deploys the spec with a
 capacity of 2; a flag left at its default never overrides the spec. The
 same rule applies to `fleet serve --config`.
 
+## Declaring a node
+
+A tenant's API client declares the fleet nodes that may exist (SPEC row
+`fleet-node-enrolment`). Declaring is the first step of that row. It is served
+over REST, QUIC, MCP and the embedded transport. The CLI
+(`quicbaas fleet declared-node`, [cli.md](cli.md#fleet-declared-node)) uses it
+over the first three. gRPC and the Unix socket do not serve it yet. A machine
+cannot join by its declaration yet: joining comes with go-xkms's ACME, and
+until then a node enrolls as described above.
+
+| Request | Permission | Answer |
+|---|---|---|
+| `POST /api/v1/fleet/declared-nodes` with `{"name": "<label>", "dns_names": [...]}` | `orchestrator:agent_register` | `201` with the declaration: `id`, `tenant_id`, `name`, `dns_names`, `created_at` |
+| `GET /api/v1/fleet/declared-nodes` | `orchestrator:status` | `declarations`, sorted by name; with `?name=<label>` the one of that name, or `404` |
+| `GET /api/v1/fleet/declared-nodes/{id}` | `orchestrator:status` | the declaration |
+| `DELETE /api/v1/fleet/declared-nodes/{id}` | `orchestrator:agent_remove` | `204`; the names are free again |
+
+Of go-qrdb's built-in roles, `admin` and `operator` may declare and delete a
+node; `user` and `auditor` may only read the declarations.
+
+`name` is a lower-case DNS label. It and up to 16 `dns_names` are reserved
+together in the tenant when the node is declared: a name another declaration
+holds is `409`, and nothing of the refused request is kept. No field can be
+changed; delete the declaration and declare the node again. The new one gets a
+new `id`, and an `id` is never reused. A tenant can declare 2048 nodes. A
+declaration holds no credential, and deleting it does not revoke a node's
+certificate.
+
 ## The address the control plane dials
 
 The control plane reaches a node at one address: the dispatcher dials it for
