@@ -15,14 +15,14 @@ import (
 // the exit status, never the credential.
 const auditForgeCredential = "forge_credential" //nolint:gosec // G101: an audit event name, not a credential
 
-// forgeCredentialFileName is the forge token's name on the credential tier.
-const forgeCredentialFileName = "forge-token" //nolint:gosec // G101: a file name, not a credential
+// forgeFileName is the name of the forge token's file on the credential tier.
+const forgeFileName = "forge-token"
 
 // WorkspaceForgeCredentialFile is the forge token's path in the container, on
 // the engine's credential tier. The runner writes it through an exec once the
 // container exists, the token on the exec's stdin, and git's credential helper
 // reads it at the moment git asks.
-const WorkspaceForgeCredentialFile = orchestration.WorkspaceCredentialDir + "/" + forgeCredentialFileName
+const WorkspaceForgeCredentialFile = orchestration.WorkspaceCredentialDir + "/" + forgeFileName
 
 // forgeCredentialFiles declares to the engine the credential file a spawn
 // holding token will have, and none when there is no token.
@@ -30,7 +30,7 @@ func forgeCredentialFiles(token []byte) []orchestration.WorkspaceCredentialFile 
 	if len(token) == 0 {
 		return nil
 	}
-	return []orchestration.WorkspaceCredentialFile{{Name: forgeCredentialFileName, HTTPS: true}}
+	return []orchestration.WorkspaceCredentialFile{{Name: forgeFileName, HTTPS: true}}
 }
 
 // deliverForgeCredentialScript writes standard input to the file named by $1
