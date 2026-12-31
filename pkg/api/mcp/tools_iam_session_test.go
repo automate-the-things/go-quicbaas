@@ -280,22 +280,24 @@ func noCallerContexts() map[string]context.Context {
 // Self-service grants
 // =============================================================================
 
-// TestSelfServiceSessionTools_DeclareAuthSessionGrant pins the four
-// self-service tools to the grant the embedded transport's quicbaas.Auth
-// session verbs declare (sdk/go/transport/embedded/authorize.go): one
-// authorization semantics per operation on every transport.
-func TestSelfServiceSessionTools_DeclareAuthSessionGrant(t *testing.T) {
+// TestSelfServiceSessionTools_AreCallerOwned pins the self-service tools and
+// the sign-out to the caller-owned class, as their gRPC methods
+// (callerOwnedMethods) and their REST routes (RouteAuthSession): an
+// authenticated caller needs no permission, and no permission is mapped.
+func TestSelfServiceSessionTools_AreCallerOwned(t *testing.T) {
 	tools := []string{
 		"quicbaas_iam_session_get",
 		"quicbaas_iam_session_list",
 		"quicbaas_iam_session_revoke",
 		"quicbaas_iam_session_revoke_all",
 		"quicbaas_iam_session_revoke_others",
+		"quicbaas_logout",
 	}
 	for _, tool := range tools {
+		assert.True(t, IsCallerOwnedTool(tool), "%s is not caller-owned", tool)
+		assert.False(t, IsPublicTool(tool), "%s must require authentication", tool)
 		resource, action, ok := getToolQRDBPermission(tool)
-		require.True(t, ok, "%s is unmapped", tool)
-		assert.Equal(t, "user_authfactors:login", resource+":"+action, tool)
+		assert.False(t, ok, "%s must have no mapping, has %s:%s", tool, resource, action)
 	}
 }
 

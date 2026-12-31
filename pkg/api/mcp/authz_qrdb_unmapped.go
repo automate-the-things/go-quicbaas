@@ -25,9 +25,10 @@ package mcp
 // certificate tools stayed invisible.
 //
 // TestMCPPermissions_EveryToolMappedOrPublic walks every registered tool and
-// requires it to be in exactly one of three buckets: public (publicTools),
-// mapped (qrdbToolExactMapping / qrdbToolPrefixMapping), or listed HERE with a
-// reason. A newly registered tool matches none of the three and fails the
+// requires it to be in exactly one of four buckets: public (publicTools),
+// caller-owned (callerOwnedTools), mapped (qrdbToolExactMapping /
+// qrdbToolPrefixMapping), or listed HERE with a reason. A newly registered
+// tool matches none of the four and fails the
 // build, which is the point: shipping a tool dead must be an explicit,
 // reviewed decision, never an accident.
 //

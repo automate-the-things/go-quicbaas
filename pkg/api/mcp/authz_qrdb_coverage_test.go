@@ -67,11 +67,12 @@ func registeredToolNames(t *testing.T) []string {
 // get_tls_config) stayed invisible while the three certificate EXTENSION tools
 // added beside them worked.
 //
-// Every registered tool must therefore be in exactly one of three buckets:
+// Every registered tool must therefore be in exactly one of four buckets:
 //
 //  1. public — publicTools; no token, no permission;
-//  2. mapped — getToolQRDBPermission resolves a qrdb permission;
-//  3. declared dead — listed in unmappedToolGroups with a reason and a
+//  2. caller-owned — callerOwnedTools; an authenticated caller, no permission;
+//  3. mapped — getToolQRDBPermission resolves a qrdb permission;
+//  4. declared dead — listed in unmappedToolGroups with a reason and a
 //     resolution (authz_qrdb_unmapped.go).
 //
 // A newly registered tool lands in none of them and fails here.
@@ -81,11 +82,13 @@ func TestMCPPermissions_EveryToolMappedOrPublic(t *testing.T) {
 	for _, name := range registeredToolNames(t) {
 		_, _, mapped := getToolQRDBPermission(name)
 		public := IsPublicTool(name)
+		callerOwned := IsCallerOwnedTool(name)
 		declaredDead := isDeclaredUnmappedTool(name)
 
-		if !mapped && !public && !declaredDead {
+		if !mapped && !public && !callerOwned && !declaredDead {
 			t.Errorf("MCP tool %q is neither mapped in qrdbToolExactMapping/"+
 				"qrdbToolPrefixMapping, nor declared public in publicTools, nor "+
+				"caller-owned in callerOwnedTools, nor "+
 				"declared deliberately dead in unmappedToolGroups. The authz gate is "+
 				"default-deny, so as registered it is invisible in tools/list: add a "+
 				"permission mapping (matching the REST and gRPC rules for the same "+
@@ -104,8 +107,15 @@ func TestMCPPermissions_BucketsAreDisjoint(t *testing.T) {
 	for _, name := range registeredToolNames(t) {
 		_, _, mapped := getToolQRDBPermission(name)
 		public := IsPublicTool(name)
+		callerOwned := IsCallerOwnedTool(name)
 		declaredDead := isDeclaredUnmappedTool(name)
 
+		assert.Falsef(t, callerOwned && public,
+			"tool %q is caller-owned AND public; a caller-owned tool requires authentication", name)
+		assert.Falsef(t, callerOwned && mapped,
+			"tool %q is caller-owned AND mapped; the mapping is never enforced", name)
+		assert.Falsef(t, callerOwned && declaredDead,
+			"tool %q is caller-owned AND declared dead; it is reachable, so remove it from unmappedToolGroups", name)
 		assert.Falsef(t, public && mapped,
 			"tool %q is public AND mapped; the mapping is never enforced", name)
 		assert.Falsef(t, public && declaredDead,
@@ -157,6 +167,36 @@ func TestMCPPermissions_PublicToolsExist(t *testing.T) {
 			"publicTools declares %q public but no such tool is registered; "+
 				"remove the stale entry or fix the name", name)
 	}
+}
+
+// TestMCPPermissions_CallerOwnedToolsExist is the reverse guard for the
+// caller-owned bucket, and pins its members: every name must belong to a
+// registered tool, and a new member is an access-control decision.
+func TestMCPPermissions_CallerOwnedToolsExist(t *testing.T) {
+	t.Parallel()
+
+	registered := make(map[string]struct{})
+	for _, name := range registeredToolNames(t) {
+		registered[name] = struct{}{}
+	}
+
+	members := make([]string, 0, len(callerOwnedTools))
+	for name, member := range callerOwnedTools {
+		assert.Truef(t, member, "callerOwnedTools entry %q is false; delete it instead", name)
+		_, ok := registered[name]
+		assert.Truef(t, ok,
+			"callerOwnedTools declares %q caller-owned but no such tool is registered; "+
+				"remove the stale entry or fix the name", name)
+		members = append(members, name)
+	}
+	assert.ElementsMatch(t, []string{
+		"quicbaas_iam_session_get",
+		"quicbaas_iam_session_list",
+		"quicbaas_iam_session_revoke",
+		"quicbaas_iam_session_revoke_all",
+		"quicbaas_iam_session_revoke_others",
+		"quicbaas_logout",
+	}, members)
 }
 
 // TestMCPPermissions_EveryMappingIsRegistered asserts every permission the
