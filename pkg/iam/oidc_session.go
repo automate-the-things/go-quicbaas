@@ -327,27 +327,6 @@ func (p *OIDCProvider) RevokeSessionRefreshForBearer(ctx context.Context, refres
 	return nil
 }
 
-// RevokeOwnerBearers revokes the live access and refresh tokens owned by
-// account uid in tenantID, except those minted for keepSessionID (none kept
-// when it is empty), and returns how many it revoked. Tokens are matched on
-// their recorded owner (see tokenOwner), never on the subject string, which
-// differs by login method and can name another account or principal. It
-// works in the passes of endSessionTokens, so a successor that a refresh in
-// flight stores after a listing is found, and it tries every token and joins
-// every error.
-func (p *OIDCProvider) RevokeOwnerBearers(ctx context.Context, tenantID string, uid uint64, keepSessionID string) (int, error) {
-	if tenantID == "" || uid == 0 {
-		return 0, errors.New("iam.OIDCProvider.RevokeOwnerBearers: tenant and account are required")
-	}
-	if p.tokenService == nil || p.tokenService.storage == nil {
-		return 0, &SessionRefreshUnavailableError{}
-	}
-	keep := rawSessionID(tenantID, keepSessionID)
-	return endSessionTokens(withTokenTenant(ctx, tenantID), p.tokenService.storage, tenantID, uid, func(sid string) bool {
-		return keepSessionID == "" || rawSessionID(tenantID, sid) != keep
-	})
-}
-
 // bindSessionDPoP verifies a DPoP proof presented with a factor login and
 // returns the cnf claim binding the session bearer to the proof key. It returns
 // (nil, nil) when no proof was presented.
