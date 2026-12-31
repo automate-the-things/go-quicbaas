@@ -154,9 +154,9 @@ func TestAppRegistration(t *testing.T) {
 }
 
 // TestAppSecretRotation tests rotating application client secrets. Rotation
-// takes tenants:create, which only the system tenant holds: a tenant's
-// administrator is refused it, and the system admin, who acts in no other
-// tenant, rotates the secret of an app in the system tenant.
+// takes tenants:update: a tenant's administrator rotates the secret of its own
+// tenant's app, and the system admin is refused in another tenant and rotates
+// the secret of an app in the system tenant.
 func TestAppSecretRotation(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
