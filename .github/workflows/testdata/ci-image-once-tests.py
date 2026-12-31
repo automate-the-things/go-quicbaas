@@ -606,11 +606,13 @@ NO_IMAGE_TARGETS = re.compile(r"(cluster-down-integration|it-fixtures|-s it-fixt
                               r"|test-fips-shard|check-worker-toolchain-currency"
                               r"|integration-test-kubernetes-cri|-s (--no-print-directory )?print-[A-Z_]+)(?=[\s)\";|]|$)")
 
-# Compose test targets that build their own images, each in a nightly job
+# Test targets that build their own images, each in a nightly job
 # that runs on a GitHub-hosted runner alone (o21 checks the runs-on).
 HOSTED_TEST_TARGETS = {("nightly.yml", "tenantbarrier-integration"): "integration-test-tenantbarrier",
                        ("nightly.yml", "sdk-go-integration"): "integration-test-sdk-go",
-                       ("nightly.yml", "deployment-proof"): "integration-test-cluster-failover"}
+                       ("nightly.yml", "deployment-proof"): "integration-test-cluster-failover",
+                       ("nightly.yml", "state-backend-integration"): "integration-test-state-backend",
+                       ("nightly.yml", "node-package-integration"): "integration-test-node-package"}
 
 
 def prerequisite_problems(name, text):
