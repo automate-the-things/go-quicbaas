@@ -508,7 +508,9 @@ func (s *Supervisor) startable(name string) (*supervised, error) {
 }
 
 // StartAll starts every unit of the node in dependency order: the node's
-// orchestration, and the only call that starts more than one unit.
+// orchestration, and the only call that starts more than one unit. A unit
+// that does not start fails the units that depend on it and no other; the
+// failures are returned together.
 func (s *Supervisor) StartAll(ctx context.Context) error {
 	s.mu.Lock()
 	order, err := s.order, s.orderErr
@@ -516,12 +518,16 @@ func (s *Supervisor) StartAll(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, name := range order {
 		if err := s.Start(ctx, name); err != nil {
-			return err
+			errs = append(errs, err)
+		}
+		if ctx.Err() != nil {
+			break
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // activeRun returns a unit and the done channel of its current run, nil when

@@ -114,6 +114,16 @@ type ListenerBinder interface {
 	Bind(ctx context.Context) error
 }
 
+// UnitSupervisor runs the node's units; *unit.Supervisor is the
+// implementation. It is an interface because units are supervised on Linux
+// only and the daemon builds elsewhere too.
+type UnitSupervisor interface {
+	// StartAll starts every unit in dependency order.
+	StartAll(ctx context.Context) error
+	// Shutdown stops every unit in reverse order and refuses later starts.
+	Shutdown(ctx context.Context) error
+}
+
 // Daemon is the top-level lifecycle manager for the agent runtime. It owns
 // the config, the Runtime, identity, and background loops.
 type Daemon struct {
@@ -122,6 +132,7 @@ type Daemon struct {
 	enroller    Enroller
 	heartbeat   HeartbeatSender
 	spawnServer SpawnServer
+	units       UnitSupervisor
 	devices     DeviceSampler
 	hostMetrics HostMetricsSampler
 	logger      interfaces.Logger
@@ -181,6 +192,11 @@ type DaemonDeps struct {
 	SpawnServer SpawnServer
 	Logger      interfaces.Logger
 
+	// Units supervises the node's units. The daemon owns it: Start starts
+	// its units ahead of the spawn server, and Stop shuts it down after the
+	// spawn server. Optional: nil runs no units.
+	Units UnitSupervisor
+
 	// Devices samples the host's accelerators on each heartbeat. Optional:
 	// nil sends no device telemetry, and the control plane estimates this
 	// host's local turns from configured draws.
@@ -218,6 +234,7 @@ func NewDaemon(cfg *Config, deps DaemonDeps) (*Daemon, error) {
 		enroller:    deps.Enroller,
 		heartbeat:   deps.Heartbeat,
 		spawnServer: deps.SpawnServer,
+		units:       deps.Units,
 		devices:     deps.Devices,
 		hostMetrics: deps.HostMetrics,
 		logger:      deps.Logger,
@@ -311,10 +328,17 @@ func (d *Daemon) Start(ctx context.Context) error {
 			d.logger.Infof("fleet node daemon: swept %d orphaned signing relay socket(s) under %s", len(relays.Removed), relays.Root)
 		}
 
+		if d.units != nil {
+			d.wg.Add(1)
+			go d.startUnits()
+		}
+
 		if err := d.spawnServer.Start(ctx); err != nil {
 			d.state.Store(int32(stateFailed))
 			d.recordRunErr(&OpError{Op: "spawn server", Cause: err})
-			startErr = err
+			// The units would outlive a daemon that never ran. ctx may be
+			// what ended the start, so it does not bound their stop.
+			startErr = errors.Join(err, d.stopUnits(context.WithoutCancel(ctx)))
 			return
 		}
 
@@ -339,6 +363,42 @@ func (d *Daemon) Start(ctx context.Context) error {
 		}
 	})
 	return startErr
+}
+
+// startUnits starts the node's units in dependency order. The spawn server
+// and the heartbeat do not wait for it: a unit that crashes through its
+// restart budget would otherwise keep the whole node unreachable meanwhile. A
+// unit that does not start is logged and stays with the supervisor.
+func (d *Daemon) startUnits() {
+	defer d.wg.Done()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-d.stopCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	if err := d.units.StartAll(ctx); err != nil && ctx.Err() == nil {
+		d.logger.Errorf("fleet node daemon: start units: %v", err)
+	}
+}
+
+// stopUnits stops every unit, dependents before their dependencies, and
+// refuses any later start. It has a shutdown grace of its own, so a spawn
+// server that used all of its grace leaves the units theirs.
+func (d *Daemon) stopUnits(ctx context.Context) error {
+	if d.units == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, d.cfg.EffectiveShutdownGrace())
+	defer cancel()
+	if err := d.units.Shutdown(ctx); err != nil {
+		d.logger.Errorf("fleet node daemon: stop units: %v", err)
+		return &OpError{Op: "stop units", Cause: err}
+	}
+	return nil
 }
 
 // containerReapLoop runs the container reaper on its interval until Stop.
@@ -451,6 +511,9 @@ func (d *Daemon) Stop(ctx context.Context) error {
 			d.logger.Warnf("fleet node daemon spawn server stop: %v", err)
 			stopErr = err
 		}
+		// After the spawn server, so no request reaches a node whose units
+		// are going away.
+		stopErr = errors.Join(stopErr, d.stopUnits(ctx))
 
 		d.wg.Wait()
 		d.state.Store(int32(stateStopped))
