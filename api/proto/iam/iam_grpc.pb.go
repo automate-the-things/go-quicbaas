@@ -3822,7 +3822,9 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// Session Service for managing user sessions
+// Session Service for managing the caller's own sessions. Every method needs
+// an authenticated caller and no permission: the handler refuses a session of
+// another account.
 type SessionServiceClient interface {
 	// List sessions for a tenant/user
 	ListSessions(ctx context.Context, in *ListSessionsRequest, opts ...grpc.CallOption) (*ListSessionsResponse, error)
@@ -3898,7 +3900,9 @@ func (c *sessionServiceClient) RevokeOtherSessions(ctx context.Context, in *Revo
 // All implementations should embed UnimplementedSessionServiceServer
 // for forward compatibility.
 //
-// Session Service for managing user sessions
+// Session Service for managing the caller's own sessions. Every method needs
+// an authenticated caller and no permission: the handler refuses a session of
+// another account.
 type SessionServiceServer interface {
 	// List sessions for a tenant/user
 	ListSessions(context.Context, *ListSessionsRequest) (*ListSessionsResponse, error)

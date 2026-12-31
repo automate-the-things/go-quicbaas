@@ -31,8 +31,9 @@ import (
 )
 
 // federationSessionGrants is the grant REST requires for the route each
-// FederationService and SessionService RPC mirrors
-// (pkg/api/rest/routes_permissions_generated.go). gRPC must take the same
+// FederationService RPC mirrors
+// (pkg/api/rest/routes_permissions_generated.go); SessionService takes no
+// grant (TestCallerOwnedMethods_AdmitWithoutAPermission). gRPC must take the same
 // grant: an authenticated caller holding it is admitted, one without it is
 // refused, whichever transport carried the call (go-quicbaas#1624).
 var federationSessionGrants = map[string]methodPermission{
@@ -56,16 +57,6 @@ var federationSessionGrants = map[string]methodPermission{
 	// link and admits the verified owner; gRPC has no verified-self
 	// exemption, so it asks tenants:delete always.
 	"/quicbaas.iam.v1.FederationService/UnlinkAccount": {"tenants", "delete"},
-	// GET /api/v1/iam/sessions
-	"/quicbaas.iam.v1.SessionService/ListSessions": {"users", "read"},
-	// GET /api/v1/iam/sessions/{id}
-	"/quicbaas.iam.v1.SessionService/GetSession": {"users", "read"},
-	// DELETE /api/v1/iam/sessions/{id}
-	"/quicbaas.iam.v1.SessionService/RevokeSession": {"users", "update"},
-	// DELETE /api/v1/iam/sessions
-	"/quicbaas.iam.v1.SessionService/RevokeAllSessions": {"users", "update"},
-	// POST /api/v1/iam/sessions/revoke-others
-	"/quicbaas.iam.v1.SessionService/RevokeOtherSessions": {"users", "update"},
 }
 
 func TestFederationSessionGRPCResourceAndAction(t *testing.T) {
