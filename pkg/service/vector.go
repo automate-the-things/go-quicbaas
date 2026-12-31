@@ -179,6 +179,13 @@ type RebuildJobState struct {
 // "tenant/acme/docs" and tenant acme's "docs" scope to the same string while
 // storage keeps them apart. The key therefore joins the tenant (the system
 // tenant as "") and the scoped namespace with "\x00", which neither contains.
+// Progress answers report these stable texts for a failed job; the cause is
+// logged with the job and namespace, never sent to the caller.
+const (
+	vectorRebuildFailedMessage    = "index rebuild failed"
+	vectorCompactionFailedMessage = "compaction failed"
+)
+
 func vectorIndexKey(tenantID, scopedNamespace string) string {
 	if qrdbsdk.IsSystemTenant(tenantID) {
 		tenantID = ""
@@ -1780,9 +1787,11 @@ func (v *vectorService) GetRebuildProgress(ctx context.Context, req *GetRebuildP
 	}
 
 	// Format error message
+	// The cause is logged when the rebuild fails; it may name storage paths
+	// or internals, so the caller gets a stable text.
 	var errMsg string
 	if job.Error != nil {
-		errMsg = job.Error.Error()
+		errMsg = vectorRebuildFailedMessage
 	}
 
 	// Get completed timestamp
@@ -1825,7 +1834,16 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 		job.InProgress = false
 		now := time.Now()
 		job.CompletedAt = &now
+		jobErr := job.Error
 		job.mu.Unlock()
+		// The cause stays in the log; progress answers report a stable text.
+		if jobErr != nil {
+			v.logger.WithFields(map[string]interface{}{
+				"job_id":    jobID,
+				"namespace": namespace,
+				"error":     jobErr,
+			}).Warn("index rebuild failed")
+		}
 	}()
 
 	// If no factory is available, we cannot rebuild
@@ -2588,6 +2606,11 @@ func (v *vectorService) performCompaction(ctx context.Context, operationID, name
 		job.mu.Lock()
 		job.Error = err
 		job.mu.Unlock()
+		v.logger.WithFields(map[string]interface{}{
+			"operation_id": operationID,
+			"namespace":    namespace,
+			"error":        err,
+		}).Warn("compaction failed")
 		return &qbErrors.QBError{
 			Code: qbErrors.ErrStorage,
 			Op:   "vector.performCompaction",
@@ -2693,7 +2716,7 @@ func (v *vectorService) GetCompactionProgress(ctx context.Context, req *GetCompa
 
 		var errMsg string
 		if job.Error != nil {
-			errMsg = job.Error.Error()
+			errMsg = vectorCompactionFailedMessage
 		}
 
 		percentComplete := 0.0
@@ -2748,7 +2771,7 @@ func (v *vectorService) GetCompactionProgress(ctx context.Context, req *GetCompa
 
 	var errMsg string
 	if latestJob.Error != nil {
-		errMsg = latestJob.Error.Error()
+		errMsg = vectorCompactionFailedMessage
 	}
 
 	percentComplete := 0.0
