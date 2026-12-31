@@ -301,6 +301,46 @@ func (e *SessionEnder) EndSession(ctx context.Context, tenantID string, uid uint
 	return nil
 }
 
+// EndBearerSession signs out the login behind bearer, an access token: it ends
+// the bearer's session with every access and refresh token minted for it. The
+// tenant, the account and the session come from the bearer's verified claims
+// only. A bearer that names no account or no session, such as a service token,
+// has no session, and only the token itself is revoked.
+//
+// When the session cannot be told apart from another login of the account, the
+// bearer is revoked and SessionEndAmbiguousError is returned all the same: a
+// refresh token of the login may still work. A bearer that does not validate
+// and a failing store are returned as errors, and an ender that can end nothing
+// refuses with SessionEndUnavailableError before it revokes the bearer.
+func (e *SessionEnder) EndBearerSession(ctx context.Context, bearer string) error {
+	if _, err := e.tokenStorage(); err != nil {
+		return err
+	}
+	claims, err := e.provider.ValidateAccessToken(ctx, bearer)
+	if err != nil {
+		return err
+	}
+	if claims.TenantID != "" {
+		ctx = withTokenTenant(ctx, claims.TenantID)
+	}
+	if claims.UserID == 0 || claims.SessionID == "" {
+		return e.revokeBearer(ctx, bearer, claims)
+	}
+	err = e.EndSession(ctx, claims.TenantID, claims.UserID, claims.SessionID)
+	var ambiguous *SessionEndAmbiguousError
+	if errors.As(err, &ambiguous) {
+		return errors.Join(err, e.revokeBearer(ctx, bearer, claims))
+	}
+	return err
+}
+
+func (e *SessionEnder) revokeBearer(ctx context.Context, bearer string, claims *Claims) error {
+	if err := e.provider.RevokeSessionToken(ctx, bearer); err != nil {
+		return &SessionEndError{Op: "revoke", ID: claims.JTI, Cause: err}
+	}
+	return nil
+}
+
 // EndUserSessions ends every session of account uid in tenantID: all its
 // tokens through RevokeSubjectCredentials, whose generation fence refuses a
 // refresh in flight, then all its records. It returns how many tokens and
@@ -438,6 +478,10 @@ func (e *SessionEnder) deleteRecord(ctx context.Context, id string) error {
 // one still under the retired global key; no refresh can spend such a record
 // either, so RevokeToken ends it.
 //
+// A pass ends its refresh tokens before its access tokens. A sign-out is
+// authorized by an access token of the session it ends, so one that stops in
+// between leaves that token valid and can be repeated with it.
+//
 // The listing may go on showing a token as not revoked after it was: the row
 // under the retired global key stays as it was written. So a token the store
 // calls revoked is not live, whatever the listing shows. The first time a
@@ -463,7 +507,7 @@ func endSessionTokens(ctx context.Context, storage TokenStorage, session *sessio
 		session.collect(tokens)
 		again := false
 		var errs []error
-		for _, token := range tokens {
+		for _, token := range refreshTokensFirst(tokens) {
 			if !tokenOwnedBy(token, session.tenantID, session.uid) || token.Revoked || !match(token) {
 				continue
 			}
@@ -494,6 +538,20 @@ func endSessionTokens(ctx context.Context, storage TokenStorage, session *sessio
 		}
 	}
 	return count, &SessionEndError{Op: "passes", Cause: fmt.Errorf("tokens still live after %d passes", sessionEndMaxPasses)}
+}
+
+// refreshTokensFirst returns tokens with the refresh tokens in front, each kind
+// in the order it was listed.
+func refreshTokensFirst(tokens []*Token) []*Token {
+	ordered := make([]*Token, 0, len(tokens))
+	for _, wantRefresh := range []bool{true, false} {
+		for _, token := range tokens {
+			if token != nil && (token.TokenType == TokenTypeRefresh) == wantRefresh {
+				ordered = append(ordered, token)
+			}
+		}
+	}
+	return ordered
 }
 
 // tokenEndOutcome is what endToken found.
@@ -591,11 +649,26 @@ func (r sessionManagerRecords) DeleteSession(ctx context.Context, sessionID stri
 	return r.m.Revoke(ctx, sessionID)
 }
 
+// sessionIDLister is a SessionStorage that lists the ids of every stored
+// session record of an account, expired ones too, which GetSessionsByUser
+// leaves out.
+type sessionIDLister interface {
+	ListSessionIDsByUser(ctx context.Context, tenantID string, userID uint64) ([]string, error)
+}
+
+var (
+	_ sessionIDLister = (*MemorySessionStorage)(nil)
+	_ sessionIDLister = (*BackendSessionStorage)(nil)
+)
+
 // sessionStorageRecords reads and deletes session records in a
 // SessionStorage.
 type sessionStorageRecords struct{ s SessionStorage }
 
-// SessionStorageRecords returns the SessionRecords of a SessionStorage.
+// SessionStorageRecords returns the SessionRecords of a SessionStorage. The
+// records of an account are listed with ListSessionIDsByUser when the store has
+// it, as both stores of this package do. Another store falls back to
+// GetSessionsByUser, which may leave out expired records; those then stay.
 func SessionStorageRecords(s SessionStorage) SessionRecords {
 	if s == nil {
 		return nil
@@ -617,6 +690,9 @@ func (r sessionStorageRecords) FindSession(ctx context.Context, sessionID string
 }
 
 func (r sessionStorageRecords) ListSessionIDs(ctx context.Context, tenantID string, uid uint64) ([]string, error) {
+	if lister, ok := r.s.(sessionIDLister); ok {
+		return lister.ListSessionIDsByUser(ctx, tenantID, uid)
+	}
 	sessions, err := r.s.GetSessionsByUser(ctx, tenantID, uid)
 	if err != nil {
 		return nil, err

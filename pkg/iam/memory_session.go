@@ -101,6 +101,22 @@ func (s *MemorySessionStorage) GetSessionsByUser(ctx context.Context, tenantID s
 	return sessions, nil
 }
 
+// ListSessionIDsByUser returns the ids of every stored session of a user,
+// expired ones too.
+func (s *MemorySessionStorage) ListSessionIDsByUser(_ context.Context, tenantID string, userID uint64) ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	indexed := s.userSessions[s.userKey(tenantID, userID)]
+	ids := make([]string, 0, len(indexed))
+	for _, sessionID := range indexed {
+		if _, exists := s.sessions[sessionID]; exists {
+			ids = append(ids, sessionID)
+		}
+	}
+	return ids, nil
+}
+
 // UpdateSession updates an existing session.
 func (s *MemorySessionStorage) UpdateSession(ctx context.Context, session *Session) error {
 	s.mu.Lock()
