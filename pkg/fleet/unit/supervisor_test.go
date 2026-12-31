@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -143,10 +144,20 @@ func (c *recordingClock) delaysUpTo(limit time.Duration) []time.Duration {
 	return out
 }
 
-// manualClock is a clock the test moves by hand.
+// manualClock is a clock the test moves by hand; a timer fires when the
+// clock is moved to or past it.
 type manualClock struct {
-	mu  sync.Mutex
-	now time.Time
+	mu     sync.Mutex
+	now    time.Time
+	timers []manualTimer
+	// added is closed and replaced when a timer is set.
+	added chan struct{}
+}
+
+type manualTimer struct {
+	d  time.Duration
+	at time.Time
+	c  chan time.Time
 }
 
 func (c *manualClock) Now() time.Time {
@@ -155,12 +166,55 @@ func (c *manualClock) Now() time.Time {
 	return c.now
 }
 
-func (c *manualClock) After(time.Duration) <-chan time.Time { return make(chan time.Time) }
+func (c *manualClock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	timer := manualTimer{d: d, at: c.now.Add(d), c: make(chan time.Time, 1)}
+	c.timers = append(c.timers, timer)
+	if c.added != nil {
+		close(c.added)
+		c.added = nil
+	}
+	return timer.c
+}
 
 func (c *manualClock) advance(d time.Duration) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.now = c.now.Add(d)
-	c.mu.Unlock()
+	var pending []manualTimer
+	for _, timer := range c.timers {
+		if timer.at.After(c.now) {
+			pending = append(pending, timer)
+			continue
+		}
+		timer.c <- c.now
+	}
+	c.timers = pending
+}
+
+// fire waits until a timer of exactly d is set and moves the clock by d.
+func (c *manualClock) fire(t *testing.T, d time.Duration) {
+	t.Helper()
+	timeout := time.After(30 * time.Second)
+	for {
+		c.mu.Lock()
+		set := slices.ContainsFunc(c.timers, func(timer manualTimer) bool { return timer.d == d })
+		if c.added == nil {
+			c.added = make(chan struct{})
+		}
+		added := c.added
+		c.mu.Unlock()
+		if set {
+			c.advance(d)
+			return
+		}
+		select {
+		case <-added:
+		case <-timeout:
+			t.Fatalf("no timer of %s was set", d)
+		}
+	}
 }
 
 // syncBuffer is a log sink that is safe to write from the supervisor while
@@ -290,7 +344,6 @@ func TestSupervisor_ADependencyCycleRefusesEveryStart(t *testing.T) {
 	var cycle *DependencyCycleError
 	require.ErrorAs(t, s.Start(testCtx(t), "a"), &cycle)
 }
-
 
 // Every unit name is one path component of its own, used as is for its
 // notify socket and its cgroup leaf, so two units never share either: a name
@@ -427,7 +480,6 @@ func TestStopUnit_KillsAChildThatIgnoresTheGracefulStop(t *testing.T) {
 	assert.True(t, processGone(pid), "the unit that ignored SIGTERM was not killed")
 }
 
-
 // A Stop whose caller gives up during the graceful teardown still ends the
 // run: the run itself publishes the end, so the unit is Stopped once its
 // process is gone, and a later Start launches a new process rather than
@@ -466,7 +518,6 @@ func TestStopThatTimesOut_ALaterStartLaunchesAFreshProcess(t *testing.T) {
 	assert.True(t, processGone(second))
 }
 
-
 // Readiness belongs to one launch: a Start while the unit waits out its
 // backoff after a crash does not fail on the crashed launch's old READY=1,
 // it waits for the next launch to report ready (#3689).
@@ -491,7 +542,6 @@ func TestStartDuringBackoff_WaitsForTheNextLaunchToBeReady(t *testing.T) {
 	assert.NotZero(t, second)
 	assert.NotEqual(t, first, second)
 }
-
 
 // descendantPid reads the pid a fork-mode helper wrote.
 func descendantPid(t *testing.T, path string) int {
@@ -548,7 +598,6 @@ func TestCrashedLeader_DescendantsAreGoneBeforeTheRelaunch(t *testing.T) {
 	assert.True(t, processDead(first), "the crashed leader's descendant outlived it into the backoff")
 }
 
-
 // noCgroupLauncher launches without the leaf descriptor, so a fake cgroup
 // tree can stand in for the kernel's.
 type noCgroupLauncher struct{ ExecLauncher }
@@ -583,6 +632,42 @@ func TestStop_ReportsALeafThatNeverEmpties(t *testing.T) {
 	require.NoError(t, s.Start(testCtx(t), "a"))
 }
 
+// A crashed unit is torn down before its next launch, which can take
+// StopTimeout; in that time it is Starting, and a Start waits instead of
+// reporting a unit that is gone as running.
+func TestCrashedUnit_IsNotRunningWhileItIsTornDown(t *testing.T) {
+	root := t.TempDir()
+	s := newSupervisor(t, Config{
+		Units:       []Definition{helperUnit("a", "ready")},
+		Launcher:    &noCgroupLauncher{},
+		Cgroups:     &CgroupManager{Root: root, Parent: "units"},
+		StopTimeout: 2 * time.Second,
+	})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	writeLeafFile(t, filepath.Join(root, "units", "a"), "cgroup.events", "populated 1\nfrozen 0\n")
+	pid, err := s.PID("a")
+	require.NoError(t, err)
+	require.NoError(t, syscall.Kill(pid, syscall.SIGKILL))
+
+	for {
+		pid, err = s.PID("a")
+		require.NoError(t, err)
+		if pid == 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	state, _ := s.Status("a")
+	require.Equal(t, Starting, state)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, s.Start(ctx, "a"), context.DeadlineExceeded)
+
+	require.Eventually(t, func() bool {
+		state, _ := s.Status("a")
+		return state == Failed
+	}, 10*time.Second, 10*time.Millisecond)
+}
 
 // identityLauncher records the notify socket a unit with its own identity
 // is given, then launches it as the test's own user.
@@ -692,6 +777,20 @@ func TestSupervisor_ReportBudgetExhausted(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	assert.Equal(t, 1, strings.Count(logs.String(), "level=ERROR"), logs.String())
 	assert.Equal(t, 1, strings.Count(logs.String(), "restart budget exhausted"))
+}
+
+func TestSupervisor_LogExitLogsOnlyAnError(t *testing.T) {
+	logs := &syncBuffer{}
+	s := newSupervisor(t, Config{
+		Units:  []Definition{helperUnit("a", "ready")},
+		Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	})
+	s.logExit(nil)
+	assert.Empty(t, logs.String())
+	s.logExit(errors.New("signal: killed"))
+	assert.Equal(t, 1, strings.Count(logs.String(), "\n"), logs.String())
+	assert.Contains(t, logs.String(), "level=DEBUG")
+	assert.Contains(t, logs.String(), "signal: killed")
 }
 
 func TestCrashLoop_ExhaustedBudgetClosesTheNotifySocket(t *testing.T) {

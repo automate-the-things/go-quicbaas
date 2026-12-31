@@ -66,6 +66,56 @@ func TestIntegrationComposeRunsOneTaggedTestImage(t *testing.T) {
 	}
 }
 
+// TestIntegrationRunnerCarriesNodePackageBinaries keeps the binaries the
+// node-package tests start (#3522) in the test-runner image: the shard that
+// runs every unnamed package runs test/integration/node-package, which needs
+// the daemon, the daemon built with the TPM simulator, and the CLI.
+func TestIntegrationRunnerCarriesNodePackageBinaries(t *testing.T) {
+	var doc struct {
+		Services map[string]struct {
+			Environment []string `yaml:"environment"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, "test", "integration", "docker-compose.integration.yml")), &doc); err != nil {
+		t.Fatalf("parse docker-compose.integration.yml: %v", err)
+	}
+	runner, ok := doc.Services["integration-test"]
+	if !ok {
+		t.Fatal("docker-compose.integration.yml has no integration-test service")
+	}
+	for _, want := range []string{
+		"QUICBAASD_BINARY=/usr/local/bin/quicbaasd",
+		"QUICBAASD_TPMSIM_BINARY=/usr/local/bin/quicbaasd-tpmsim",
+		"QUICBAAS_BINARY=/workspace/go-quicbaas/bin/quicbaas",
+	} {
+		if !containsString(runner.Environment, want) {
+			t.Errorf("integration-test does not set %s, which the node-package tests start", want)
+		}
+	}
+
+	src := readRepoFile(t, "test", "integration", "Dockerfile")
+	built := false
+	for _, run := range dockerfileRuns(src) {
+		if strings.Contains(run, "CGO_ENABLED=1") && strings.Contains(run, "tpm_simulator") &&
+			strings.Contains(run, "-o bin/quicbaasd-tpmsim ./cmd/quicbaasd") {
+			built = true
+		}
+	}
+	if !built {
+		t.Error("test/integration/Dockerfile has no CGO_ENABLED=1 build of ./cmd/quicbaasd with tag tpm_simulator into bin/quicbaasd-tpmsim")
+	}
+	copyLine := "COPY --from=builder /workspace/go-quicbaas/bin/quicbaasd-tpmsim /usr/local/bin/quicbaasd-tpmsim"
+	copied := false
+	for _, line := range strings.Split(src, "\n") {
+		if strings.TrimSpace(line) == copyLine {
+			copied = true
+		}
+	}
+	if !copied {
+		t.Errorf("test/integration/Dockerfile does not %s", copyLine)
+	}
+}
+
 // TestIntegrationDockerfilePrebuildsTestBinaries proves the test-runner image
 // compiles the integration test binaries into /go-build-cache without running
 // them, and that the server and CLI builds use a BuildKit Go build-cache mount.
@@ -147,11 +197,13 @@ func TestIntegrationTestPrebuiltBuildsNothing(t *testing.T) {
 // checks both jobs.
 func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 	const (
-		uploadPin   = "actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f"
-		downloadPin = "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131"
+		uploadPin   = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
+		downloadPin = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
 		artifact    = "integration-test-image-${{ github.run_attempt }}"
-		hosted      = "runner.environment == 'github-hosted'"
-		shardMake   = `make integration-test IT_PREBUILT="${IT_PREBUILT:-0}"`
+		// A shard downloads the name the producer wrote to its outputs (#4677).
+		downloadName = "${{ needs.integration-test-image.outputs.artifact }}"
+		hosted       = "runner.environment == 'github-hosted'"
+		shardMake    = `make integration-test IT_PREBUILT="${IT_PREBUILT:-0}"`
 	)
 	type step struct {
 		Name string         `yaml:"name"`
@@ -247,14 +299,53 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 	if !uploads {
 		t.Errorf("integration-test-image does not upload artifact %q with %s", artifact, uploadPin)
 	}
-	makeImages := 0
-	for _, j := range wf.Jobs {
+	// make integration-images runs in two forms, each exactly once. On a
+	// hosted runner integration-test-image runs it bare and hands the image
+	// over. On a self-hosted runner the job integration runs it as the
+	// command of scripts/ci-image-once.sh, which builds it once per run and
+	// host, with the run's tag as IT_TEST_IMAGE on the make command line.
+	const selfHosted = "${{ runner.environment == 'self-hosted' }}"
+	onceCall := regexp.MustCompile(`^scripts/ci-image-once\.sh build "\$(\w+)" -- make integration-images `)
+	type imagesCall struct{ job, step, ifc, tagVar, line, run string }
+	var bare, once []imagesCall
+	for name, j := range wf.Jobs {
 		for _, s := range j.Steps {
-			makeImages += strings.Count(s.Run, "make integration-images")
+			for _, l := range shellLogicalLines(s.Run) {
+				n := strings.Count(l, "make integration-images")
+				if n == 0 {
+					continue
+				}
+				c := imagesCall{job: name, step: s.Name, ifc: s.If, line: l, run: s.Run}
+				if m := onceCall.FindStringSubmatch(l); m != nil {
+					c.tagVar = m[1]
+					once = append(once, c)
+					n--
+				}
+				for ; n > 0; n-- {
+					bare = append(bare, c)
+				}
+			}
 		}
 	}
-	if makeImages != 1 {
-		t.Errorf("ci.yml runs make integration-images %d times; want once, in integration-test-image", makeImages)
+	where := func(cs []imagesCall) []string {
+		var out []string
+		for _, c := range cs {
+			out = append(out, c.job+"/"+c.step+" (if: "+c.ifc+")")
+		}
+		return out
+	}
+	if len(bare) != 1 || bare[0].job != "integration-test-image" || !strings.Contains(bare[0].ifc, hosted) {
+		t.Errorf("ci.yml runs make integration-images outside scripts/ci-image-once.sh in %v; want exactly once, in integration-test-image, in a step for hosted runners (if: %s)", where(bare), hosted)
+	}
+	if len(once) != 1 || once[0].job != "integration" || once[0].ifc != selfHosted {
+		t.Errorf("ci.yml runs make integration-images through scripts/ci-image-once.sh in %v; want exactly once, in integration, in a step whose if is exactly %s", where(once), selfHosted)
+	} else {
+		c := once[0]
+		named := regexp.MustCompile(`\sIT_TEST_IMAGE="\$` + c.tagVar + `"(\s|$)`)
+		tagged := regexp.MustCompile(`(?m)^\s*` + c.tagVar + `=\$\(scripts/ci-image-once\.sh tag `)
+		if !named.MatchString(c.line) || !tagged.MatchString(c.run) {
+			t.Errorf("integration step %q builds the test-runner image through scripts/ci-image-once.sh as $%s; the make command line must name IT_TEST_IMAGE=\"$%s\", set from scripts/ci-image-once.sh tag (the run's tag)", c.step, c.tagVar, c.tagVar)
+		}
 	}
 
 	// Each hosted shard downloads that artifact, loads and tags it, and runs
@@ -274,7 +365,7 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 	}
 	download, load, run := -1, -1, -1
 	for i, s := range shard.Steps {
-		if strings.HasPrefix(s.Uses, downloadPin) && s.With["name"] == artifact && strings.Contains(s.If, hosted) {
+		if strings.HasPrefix(s.Uses, downloadPin) && s.With["name"] == downloadName && strings.Contains(s.If, hosted) {
 			download = i
 		}
 		if strings.Contains(s.Run, "it-test.tar.gz") && strings.Contains(s.Run, "docker load") &&
@@ -285,12 +376,12 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		if strings.Contains(s.Run, shardMake) && strings.Contains(s.Run, `IT_TEST_IMAGE="$IT_TEST_IMAGE"`) {
 			run = i
 		}
-		if strings.Contains(s.Run, "make integration-images") {
-			t.Errorf("integration step %q runs make integration-images; a shard loads the test-runner image, it does not build it", s.Name)
+		if strings.Contains(s.Run, "make integration-images") && s.If != selfHosted {
+			t.Errorf("integration step %q runs make integration-images on a hosted runner (if: %q); a hosted shard loads the test-runner image, it does not build it", s.Name, s.If)
 		}
 	}
 	if download < 0 {
-		t.Errorf("integration does not download artifact %q with %s on a hosted runner", artifact, downloadPin)
+		t.Errorf("integration does not download artifact %q with %s on a hosted runner", downloadName, downloadPin)
 	}
 	if load < 0 {
 		t.Error("integration does not load it-test.tar.gz, tag it as $IT_TEST_IMAGE and set IT_PREBUILT=1 on a hosted runner")
@@ -331,6 +422,30 @@ func containsString(list []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// shellLogicalLines splits a run script into its logical lines: a line that
+// ends in a backslash continues on the next, and runs of blanks collapse to
+// one space.
+func shellLogicalLines(run string) []string {
+	var out []string
+	cur := ""
+	for _, l := range strings.Split(run, "\n") {
+		l = strings.TrimRight(l, " \t")
+		cont := strings.HasSuffix(l, "\\")
+		cur += " " + strings.TrimSuffix(l, "\\")
+		if cont {
+			continue
+		}
+		if f := strings.Fields(cur); len(f) > 0 {
+			out = append(out, strings.Join(f, " "))
+		}
+		cur = ""
+	}
+	if f := strings.Fields(cur); len(f) > 0 {
+		out = append(out, strings.Join(f, " "))
+	}
+	return out
 }
 
 func lastLine(s string) string {
@@ -432,13 +547,8 @@ func TestIntegrationImagesShareShardTagSet(t *testing.T) {
 		Run  string `yaml:"run"`
 	}
 	type job struct {
-		Env      map[string]string `yaml:"env"`
-		Strategy struct {
-			Matrix struct {
-				Include []map[string]any `yaml:"include"`
-			} `yaml:"matrix"`
-		} `yaml:"strategy"`
-		Steps []step `yaml:"steps"`
+		Env   map[string]string `yaml:"env"`
+		Steps []step            `yaml:"steps"`
 	}
 	var wf struct {
 		Env  map[string]string `yaml:"env"`
@@ -473,14 +583,14 @@ func TestIntegrationImagesShareShardTagSet(t *testing.T) {
 		}
 	}
 
+	// #3518: the matrix is the integration-shards job's IT_SHARDS table.
+	table, _ := integrationShards(t)
 	var shards []string
-	for _, inc := range shard.Strategy.Matrix.Include {
-		if s, ok := inc["shard"].(string); ok {
-			shards = append(shards, s)
-		}
+	for _, e := range table {
+		shards = append(shards, e.Shard)
 	}
 	if len(shards) == 0 {
-		t.Fatal("the integration job's matrix lists no shard")
+		t.Fatal("the integration-shards job's IT_SHARDS lists no shard")
 	}
 	want, _ := integrationImagesBuild(t)
 	for _, s := range shards {

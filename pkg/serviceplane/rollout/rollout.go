@@ -27,6 +27,8 @@ import (
 	"sync"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
+	"github.com/jeremyhahn/go-quicbaas/pkg/transparency"
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // Sentinels for errors.Is.
@@ -143,6 +145,25 @@ type Slots struct {
 	Releases map[Slot]serviceplane.Release `json:"releases,omitempty"`
 	// Rollout is the latest rollout; a non-terminal one holds the service.
 	Rollout *Rollout `json:"rollout,omitempty"`
+	// Writer is the record's manager: class controller, owned by the
+	// service (OwnerKind, Service). The controller stamps it on every
+	// write and refuses a record another writer holds; deleting the
+	// service deletes the record (Controller.DeleteOwned).
+	Writer writerclass.Record `json:"writer"`
+}
+
+// OwnerKind is the owner kind a slot record names: the service it holds
+// the slots of.
+const OwnerKind = "service"
+
+// ownerOf is the writer record of the controller writing the slots of
+// tenant's service: class controller, owned by the service. The record
+// lives under the tenant's key, so the owner names the service alone.
+func ownerOf(service string) writerclass.Record {
+	return writerclass.Record{
+		Class: writerclass.ClassController,
+		Owner: writerclass.OwnerReference{Kind: OwnerKind, Name: service},
+	}
 }
 
 // Current answers the release the active slot serves, or nil.
@@ -272,6 +293,13 @@ func (e *StepError) Error() string {
 // Unwrap returns the cause.
 func (e *StepError) Unwrap() error { return e.Cause }
 
+// Admission admits a verified release before a rollout of it is planned.
+// PlaneSlots is one: it runs the plane's class, scale and rollout
+// admission.
+type Admission interface {
+	AdmitRelease(tenant string, rel *serviceplane.Release) error
+}
+
 // ABSwitch fills the inactive slot, appraises it and switches the name to
 // it. The previous slot keeps its release, so the next rollout fills it.
 type ABSwitch struct {
@@ -286,75 +314,36 @@ type ABSwitch struct {
 	// architecture.md, "Transparency-log records"). Appends fail closed:
 	// a nil Log, a failed append or an empty receipt refuses the switch
 	// and the previous route stays active.
-	Log TransparencyLog
-}
-
-// ErrNoReceipt marks a slot switch refused because the transparency log
-// returned no append receipt.
-var ErrNoReceipt = errors.New("rollout: no transparency-log receipt")
-
-// RecordKind names a transparency-log record the rollout appends.
-type RecordKind string
-
-const (
-	// RecordDeployment records the release a service is moving to.
-	RecordDeployment RecordKind = "deployment"
-	// RecordSlotSwitch records the name moving to the target slot.
-	RecordSlotSwitch RecordKind = "slot_switch"
-)
-
-// Record is one transparency-log entry for a rollout.
-type Record struct {
-	Kind       RecordKind `json:"kind"`
-	Tenant     string     `json:"tenant"`
-	Service    string     `json:"service"`
-	Generation string     `json:"generation,omitempty"`
-	Epoch      uint64     `json:"epoch"`
-	From       Slot       `json:"from,omitempty"`
-	To         Slot       `json:"to"`
-	// Version, Image (the image digest) and KeyID identify the release
-	// the record is for.
-	Version string `json:"version"`
-	Image   string `json:"image"`
-	KeyID   string `json:"key_id,omitempty"`
-}
-
-// Receipt is the log's proof that it accepted an append.
-type Receipt struct {
-	// ID identifies the appended entry; an empty ID is no receipt.
-	ID string
-}
-
-// TransparencyLog appends records and answers a receipt for each.
-type TransparencyLog interface {
-	Append(ctx context.Context, rec Record) (Receipt, error)
+	Log transparency.Log
 }
 
 // appendRecords appends the deployment and slot-switch records for r and
 // fails unless each append returns a receipt.
 func (s ABSwitch) appendRecords(ctx context.Context, r *Rollout) error {
 	if s.Log == nil {
-		return fmt.Errorf("%w: no transparency log is configured", ErrNoReceipt)
+		return fmt.Errorf("%w: no transparency log is configured", transparency.ErrNoReceipt)
 	}
-	base := Record{
-		Tenant: r.Tenant, Service: r.Service, Generation: r.Generation, Epoch: r.Epoch,
-		From: r.From, To: r.To, Version: r.Target.Version, Image: r.Target.Manifest.Image.Digest,
+	main, ok := r.Target.Manifest.MainContainer()
+	if !ok {
+		return fmt.Errorf("rollout: %s/%s: the release's manifest has no main container to record", r.Tenant, r.Service)
 	}
-	if r.Target.Signed != nil {
-		base.KeyID = r.Target.Signed.KeyID
+	deployment := transparency.Deployment{
+		Kind: transparency.KindRelease, Service: r.Service, Generation: r.Generation, Epoch: r.Epoch,
+		From: string(r.From), To: string(r.To), Version: r.Target.Version, Image: main.Image.Digest,
 	}
-	for _, kind := range []RecordKind{RecordDeployment, RecordSlotSwitch} {
-		rec := base
-		rec.Kind = kind
-		receipt, err := s.Log.Append(ctx, rec)
-		if err != nil {
-			return fmt.Errorf("%w: append %s record: %w", ErrNoReceipt, kind, err)
-		}
-		if receipt.ID == "" {
-			return fmt.Errorf("%w: append %s record returned an empty receipt", ErrNoReceipt, kind)
-		}
+	if signed := r.Target.Signed; signed != nil {
+		deployment.Digest = transparency.DigestOf(signed.Payload)
+		deployment.KeyID = signed.KeyID
 	}
-	return nil
+	if _, err := transparency.Append(ctx, s.Log, r.Tenant, transparency.EventDeployment, deployment); err != nil {
+		return err
+	}
+	_, err := transparency.Append(ctx, s.Log, r.Tenant, transparency.EventSlotSwitch, transparency.SlotSwitch{
+		Service: deployment.Service, Generation: deployment.Generation, Epoch: deployment.Epoch,
+		From: deployment.From, To: deployment.To, Version: deployment.Version,
+		Image: deployment.Image, KeyID: deployment.KeyID,
+	})
+	return err
 }
 
 // Name answers "ab-switch".
@@ -367,6 +356,14 @@ func (s ABSwitch) Generations() Generations { return s.Services }
 func (s ABSwitch) Plan(slots *Slots, target *serviceplane.Release) (*Rollout, error) {
 	if s.Slots == nil || s.Appraiser == nil || s.Names == nil {
 		return nil, fmt.Errorf("%w: ABSwitch needs slots, an appraiser and a name switch", ErrConfig)
+	}
+	// Slots that admit releases (the plane's) refuse one here, before the
+	// rollout is recorded or any slot filled: a fill refused later would
+	// roll back by draining the inactive slot and the release it holds.
+	if a, ok := s.Slots.(Admission); ok {
+		if err := a.AdmitRelease(slots.Tenant, target); err != nil {
+			return nil, err
+		}
 	}
 	return &Rollout{
 		Tenant:   slots.Tenant,

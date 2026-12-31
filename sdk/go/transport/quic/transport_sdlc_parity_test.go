@@ -15,10 +15,12 @@ package quic
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -83,5 +85,100 @@ func TestQUICSDLCParity(t *testing.T) {
 	}
 	if got := hits.Load(); got != 3 {
 		t.Fatalf("sdlc.NoSuchVerb reached the server: %d requests", got)
+	}
+}
+
+// bindingStore is a server that holds the binding it was last sent, reached
+// through this transport: bind and read are its two verbs.
+func bindingStore(t *testing.T) (bind func(sdlcclient.ProjectBinding) *sdlcclient.ProjectBinding, read func() *sdlcclient.ProjectBinding) {
+	t.Helper()
+	var mu sync.Mutex
+	var held []byte
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodPut {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			held = body
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(held)
+	})
+	addr, shutdown := startTestHTTP3Server(t, handler)
+	t.Cleanup(shutdown)
+	tr, err := New(testTransportConfig(t, addr))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	ctx := context.Background()
+	bind = func(binding sdlcclient.ProjectBinding) *sdlcclient.ProjectBinding {
+		t.Helper()
+		bound, err := tr.Request(ctx, "quicbaas.SDLC", "Bind", &sdlcclient.BindRequest{TenantID: "t", ProjectID: "p1", Binding: binding})
+		if err != nil {
+			t.Fatalf("Bind: %v", err)
+		}
+		return bound.(*sdlcclient.ProjectBinding)
+	}
+	read = func() *sdlcclient.ProjectBinding {
+		t.Helper()
+		binding, err := tr.Request(ctx, "quicbaas.SDLC", "Binding", &sdlcclient.GetBindingRequest{TenantID: "t", ProjectID: "p1"})
+		if err != nil {
+			t.Fatalf("Binding: %v", err)
+		}
+		return binding.(*sdlcclient.ProjectBinding)
+	}
+	return bind, read
+}
+
+// TestSDLCParity_BindingHooksRoundTrip drives bind, read and rebind over
+// HTTP/3: the hook settings survive, and a bind without them clears them.
+func TestSDLCParity_BindingHooksRoundTrip(t *testing.T) {
+	bind, read := bindingStore(t)
+	want := sdlcclient.HookConfig{
+		Format:    []string{"make fmt", "gofmt -l ."},
+		Lint:      []string{"make vet", "make lint"},
+		BugLabels: []string{"type:defect", "bug"},
+		TestPaths: []string{"test/", "pkg/sdlc/testdata/"},
+	}
+
+	bind(sdlcclient.ProjectBinding{ProjectID: "p1", OpenPRCap: 3, Hooks: want})
+	first := read()
+	if !reflect.DeepEqual(first.Hooks, want) {
+		t.Fatalf("read back: %+v, want %+v", first.Hooks, want)
+	}
+	if got := bind(*first); !reflect.DeepEqual(got.Hooks, want) {
+		t.Fatalf("the rebind answered %+v, want %+v", got.Hooks, want)
+	}
+	if got := read(); !reflect.DeepEqual(got.Hooks, want) {
+		t.Fatalf("after a rebind: %+v, want %+v", got.Hooks, want)
+	}
+
+	bind(sdlcclient.ProjectBinding{ProjectID: "p1", OpenPRCap: 3})
+	if got := read(); !reflect.DeepEqual(got.Hooks, sdlcclient.HookConfig{}) {
+		t.Fatalf("after a bind without hooks: %+v, want none", got.Hooks)
+	}
+}
+
+// TestSDLCParity_BindingAutonomyRoundTrips: each tier survives a bind, a read
+// and a rebind of what was read, and a bind without one clears it.
+func TestSDLCParity_BindingAutonomyRoundTrips(t *testing.T) {
+	bind, read := bindingStore(t)
+	for _, tier := range []string{"review", "merge", "production", ""} {
+		if got := bind(sdlcclient.ProjectBinding{ProjectID: "p1", OpenPRCap: 3, Autonomy: tier}); got.Autonomy != tier {
+			t.Fatalf("the bind answered %q, want %q", got.Autonomy, tier)
+		}
+		first := read()
+		if first.Autonomy != tier {
+			t.Fatalf("read back: %q, want %q", first.Autonomy, tier)
+		}
+		bind(*first)
+		if got := read(); got.Autonomy != tier {
+			t.Fatalf("after a rebind: %q, want %q", got.Autonomy, tier)
+		}
 	}
 }

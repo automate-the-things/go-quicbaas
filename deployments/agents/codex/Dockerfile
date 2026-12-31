@@ -19,7 +19,11 @@ RUN apk add --no-cache \
     && npm --version
 
 # Codex CLI, installed globally.
-RUN npm install -g @openai/codex@latest \
+# The npm cache, when the build passes it as the devcache_npm_registry secret (go-quicbaas#3162).
+RUN --mount=type=secret,id=devcache_npm_registry \
+    set -e; \
+    if [ -s /run/secrets/devcache_npm_registry ]; then npm_config_registry="$(cat /run/secrets/devcache_npm_registry)"; export npm_config_registry; fi; \
+    npm install -g @openai/codex@latest \
     && codex --version
 
 # Install Serena MCP server for semantic code navigation via LSP
@@ -59,4 +63,4 @@ ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 LABEL org.opencontainers.image.title="QuicBaaS Codex Agent" \
       org.opencontainers.image.description="OpenAI Codex AI agent container for QuicBaaS integration testing" \
       org.opencontainers.image.vendor="QuicBaaS" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.licenses="AGPL-3.0-only"

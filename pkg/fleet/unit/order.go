@@ -1,10 +1,5 @@
 package unit
 
-// Order returns the names of defs in an order that starts every unit after
-// the units its After names: a stable topological order, in which units
-// that do not depend on each other keep their order in defs. A name in After
-// that no definition carries is UnknownUnitError, and dependencies that form a
-// cycle are DependencyCycleError naming the units in it.
 // maxNameLen bounds a unit name so its notify socket path stays well inside
 // the kernel's sun_path limit.
 const maxNameLen = 64
@@ -46,6 +41,11 @@ func validateUnits(defs []Definition) error {
 	return nil
 }
 
+// Order returns the names of defs in an order that starts every unit after
+// the units its After names: a stable topological order, in which units
+// that do not depend on each other keep their order in defs. A name in After
+// that no definition carries is UnknownUnitError, and dependencies that form a
+// cycle are DependencyCycleError naming the units in it.
 func Order(defs []Definition) ([]string, error) {
 	index := make(map[string]int, len(defs))
 	for i, def := range defs {

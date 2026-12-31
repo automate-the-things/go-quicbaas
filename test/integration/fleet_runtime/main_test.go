@@ -147,7 +147,7 @@ func centralHTTPClient(caFile string) (*http.Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = &tls.Config{
 		RootCAs:    pool,
-		MinVersion: tls.VersionTLS12,
+		MinVersion: tls.VersionTLS13,
 	}
 	return &http.Client{Timeout: 5 * time.Second, Transport: transport}, nil
 }

@@ -58,13 +58,14 @@ func (f *failingInviteStore) Create(context.Context, string, uint64, time.Durati
 func TestGRPC_CreateUserReturnsARedeemableInvite(t *testing.T) {
 	invites := iamtest.NewMemoryInviteStore()
 	srv, _ := newInviteGRPCStack(t, invites)
-	ctx := callerContext("acme")
+	ctx := authenticatedCallerContext("acme")
 
 	created, err := srv.CreateUser(ctx, &iampb.CreateUserRequest{
 		TenantId:          "acme",
 		Email:             "pat@acme.test",
 		Username:          "pat",
 		InviteExpiryHours: 48,
+		Roles:             []string{"member"},
 	})
 	require.NoError(t, err)
 
@@ -84,10 +85,11 @@ func TestGRPC_CreateUserReturnsARedeemableInvite(t *testing.T) {
 func TestGRPC_CreateActiveUserCarriesNoInvite(t *testing.T) {
 	srv, _ := newInviteGRPCStack(t, iamtest.NewMemoryInviteStore())
 
-	created, err := srv.CreateUser(callerContext("acme"), &iampb.CreateUserRequest{
+	created, err := srv.CreateUser(authenticatedCallerContext("acme"), &iampb.CreateUserRequest{
 		TenantId:  "acme",
 		Email:     "quinn@acme.test",
 		Lifecycle: string(iam.LifecycleActive),
+		Roles:     []string{"member"},
 	})
 	require.NoError(t, err)
 	assert.Empty(t, created.InviteToken)
@@ -99,9 +101,9 @@ func TestGRPC_CreateActiveUserCarriesNoInvite(t *testing.T) {
 // cannot be issued fails and leaves no unactivatable pending user behind.
 func TestGRPC_CreateUserInviteFailureLeavesNoUser(t *testing.T) {
 	srv, mem := newInviteGRPCStack(t, &failingInviteStore{err: stderrors.New("invite store unreachable")})
-	ctx := callerContext("acme")
+	ctx := authenticatedCallerContext("acme")
 
-	_, err := srv.CreateUser(ctx, &iampb.CreateUserRequest{TenantId: "acme", Email: "rae@acme.test"})
+	_, err := srv.CreateUser(ctx, &iampb.CreateUserRequest{TenantId: "acme", Email: "rae@acme.test", Roles: []string{"member"}})
 	require.Error(t, err)
 
 	_, getErr := mem.GetUserByEmail(ctx, "acme", "rae@acme.test")
@@ -112,9 +114,9 @@ func TestGRPC_CreateUserInviteFailureLeavesNoUser(t *testing.T) {
 // invite store refuses a pending create as Unavailable, before writing.
 func TestGRPC_CreateUserWithoutInviteStoreIsUnavailable(t *testing.T) {
 	srv, mem := newRealIAMGRPCStack(t)
-	ctx := callerContext("acme")
+	ctx := authenticatedCallerContext("acme")
 
-	_, err := srv.CreateUser(ctx, &iampb.CreateUserRequest{TenantId: "acme", Email: "sam@acme.test"})
+	_, err := srv.CreateUser(ctx, &iampb.CreateUserRequest{TenantId: "acme", Email: "sam@acme.test", Roles: []string{"member"}})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 
 	_, getErr := mem.GetUserByEmail(ctx, "acme", "sam@acme.test")

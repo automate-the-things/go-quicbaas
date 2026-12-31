@@ -18,6 +18,10 @@ import (
 type Definition struct {
 	// Name identifies the unit on its node.
 	Name string
+	// Class is the unit's class, which chooses the launcher that starts it
+	// (Config.Launchers). Empty means the supervisor's default launcher,
+	// Config.Launcher.
+	Class string
 	// Command is the executable; Args and Env are its arguments and the
 	// variables added to the launcher's environment.
 	Command string
@@ -43,15 +47,30 @@ type Definition struct {
 	// Watchdog is the interval within which the unit must send WATCHDOG=1
 	// (supervision.watchdogSeconds); zero disables it.
 	Watchdog time.Duration
+	// Readiness is how the supervisor learns that the unit is ready; the
+	// zero value waits for READY=1.
+	Readiness Readiness
 }
 
-// Spec is one unit launch: the unit's definition, with the supervisor's
-// defaults applied, and what the supervisor prepared for it.
+// Readiness is how the supervisor learns that a launched unit is ready.
+type Readiness int
+
+const (
+	// ReadyOnNotify is a unit that sends READY=1 on its notify socket.
+	ReadyOnNotify Readiness = iota
+	// ReadyOnStart is a unit that does not notify: it is ready as soon as
+	// its process runs, and Config.WatchdogInterval does not apply to it.
+	// A Watchdog set in its own Definition does.
+	ReadyOnStart
+)
+
 // Identity is a unit's user and group ids.
 type Identity struct {
 	UID, GID uint32
 }
 
+// Spec is one unit launch: the unit's definition, with the supervisor's
+// defaults applied, and what the supervisor prepared for it.
 type Spec struct {
 	// Definition is the unit being launched.
 	Definition Definition
@@ -85,15 +104,23 @@ func childEnv(base []string, notify string) []string {
 // in microseconds, as sd_watchdog_enabled(3) reads it.
 const WatchdogUsecEnv = "WATCHDOG_USEC"
 
+// watchdogPidEnv is the variable that names the process a watchdog interval
+// is meant for. sd_watchdog_enabled(3) treats the watchdog as not enabled
+// when it names another process, and ignores it when it is absent.
+const watchdogPidEnv = "WATCHDOG_PID"
+
 // launchEnv is the unit's environment: base with the unit's own
 // NOTIFY_SOCKET (childEnv), and WATCHDOG_USEC set to the unit's watchdog
 // interval in place of any inherited one, or absent when the interval is
-// zero.
+// zero. An inherited WATCHDOG_PID is dropped and none is set: it names the
+// supervisor, so a unit that saw it would send no keep-alive, and the unit's
+// own pid is not known before the start. WATCHDOG_USEC alone enables the
+// watchdog.
 func launchEnv(base []string, spec Spec) []string {
 	inherited := childEnv(base, spec.NotifySocket)
 	env := make([]string, 0, len(inherited)+1)
 	for _, kv := range inherited {
-		if strings.HasPrefix(kv, WatchdogUsecEnv+"=") {
+		if strings.HasPrefix(kv, WatchdogUsecEnv+"=") || strings.HasPrefix(kv, watchdogPidEnv+"=") {
 			continue
 		}
 		env = append(env, kv)
@@ -113,12 +140,17 @@ type Child interface {
 	Wait() error
 	// Signal sends a signal to every process of the unit (for ExecLauncher,
 	// its process group), also after the leader is reaped; signal 0 probes
-	// whether any is left. os.ErrProcessDone means none is.
+	// whether any is left. os.ErrProcessDone means none is; a zombie, dead
+	// but not reaped, does not count as left.
 	Signal(sig os.Signal) error
 }
 
 // Launcher starts unit processes. ExecLauncher is the plain one; a unit
-// class that needs more (a privilege drop, a sandbox) implements its own.
+// class that needs more (a privilege drop, a sandbox) implements its own and
+// is given to the supervisor in Config.Launchers.
+//
+// The ctx of Launch bounds the start only: once a Child is returned, a
+// cancellation of ctx does not touch it, and the supervisor alone signals it.
 type Launcher interface {
 	Launch(ctx context.Context, spec Spec) (Child, error)
 }
@@ -134,13 +166,17 @@ type ExecLauncher struct {
 	Stdout, Stderr *os.File
 }
 
-// Launch implements Launcher.
+// Launch implements Launcher. ctx bounds the start only: a ctx that has ended
+// starts nothing, and one that ends later leaves the started unit alone.
 func (l *ExecLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 	def := spec.Definition
 	if def.Command == "" {
 		return nil, &UnitLaunchError{Unit: def.Name, Cause: errors.New("no command")}
 	}
-	cmd := exec.CommandContext(ctx, def.Command, def.Args...) // #nosec G204 -- the command is the unit's definition
+	if err := ctx.Err(); err != nil {
+		return nil, &UnitLaunchError{Unit: def.Name, Cause: err}
+	}
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), def.Command, def.Args...) // #nosec G204 -- the command is the unit's definition
 	base := l.Env
 	if base == nil {
 		base = os.Environ()
@@ -156,15 +192,8 @@ func (l *ExecLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 		cmd.Stderr = l.Stderr
 	}
 	cmd.SysProcAttr = sysProcAttr(spec)
-	// exec.CommandContext's default cancellation is Process.Kill. A unit is
-	// asked to stop instead, so it can run its own stop path; escalating to
-	// SIGKILL is the supervisor's job, bounded by StopTimeout.
-	cmd.Cancel = func() error {
-		if err := signalGroup(cmd.Process.Pid, syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			return err
-		}
-		return nil
-	}
+	// A later cancellation of ctx does not signal the unit: the supervisor
+	// sends SIGTERM once and escalates to SIGKILL after StopTimeout.
 	if err := cmd.Start(); err != nil {
 		return nil, &UnitLaunchError{Unit: def.Name, Cause: err}
 	}
@@ -210,7 +239,54 @@ func (c *execChild) Signal(sig os.Signal) error {
 	if !ok {
 		return errors.New("unit: unsupported signal " + sig.String())
 	}
-	return signalGroup(c.cmd.Process.Pid, s)
+	pgid := c.cmd.Process.Pid
+	err := signalGroup(pgid, s)
+	if s == 0 && err == nil && onlyZombies(pgid) {
+		// Where process 1 reaps no orphans, a killed descendant stays a
+		// zombie, which the kernel still answers for.
+		return os.ErrProcessDone
+	}
+	return err
+}
+
+// onlyZombies reports whether every process of the group pgid that /proc
+// shows is dead (state Z or X) and at least one is shown. A process whose
+// stat cannot be read or parsed is skipped; when none of the group is seen,
+// or /proc cannot be read, it reports false, so a doubt never counts as
+// the group having ended.
+func onlyZombies(pgid int) bool {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return false
+	}
+	seen := false
+	for _, entry := range entries {
+		if _, err := strconv.Atoi(entry.Name()); err != nil {
+			continue
+		}
+		stat, err := os.ReadFile("/proc/" + entry.Name() + "/stat") // #nosec G304 -- a numeric /proc entry
+		if err != nil {
+			continue
+		}
+		end := strings.LastIndexByte(string(stat), ')')
+		if end < 0 {
+			continue
+		}
+		// After the command: state, parent pid, process group.
+		fields := strings.Fields(string(stat[end+1:]))
+		if len(fields) < 3 {
+			continue
+		}
+		group, err := strconv.Atoi(fields[2])
+		if err != nil || group != pgid {
+			continue
+		}
+		seen = true
+		if fields[0] != "Z" && fields[0] != "X" {
+			return false
+		}
+	}
+	return seen
 }
 
 // signalGroup sends sig to the process group pgid.

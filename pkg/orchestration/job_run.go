@@ -82,8 +82,15 @@ type JobRunConfig struct {
 	// PersistFn, which reports nothing.
 	StoreFn func(status *JobStatus) error
 
+	// Hooks is the lifecycle hook set the envelope resolved for the job. The
+	// operator's lifecycle policy is not configured here: the run resolves
+	// it from Agents (JobLifecyclePolicyProvider), the daemon that owns it.
 	Hooks     JobLifecycleHooks
 	HooksName string
+
+	// Relocations is where placement orders a session moved. Nil means the
+	// job's sessions are never moved.
+	Relocations *RelocationStore
 }
 
 // JobRun is one running job: the envelope the engine owns, and the handle a
@@ -279,6 +286,9 @@ type JobRun struct {
 	// reason agentID is.
 	workspacePin atomic.Pointer[WorkspacePlacement]
 
+	// relocations holds the placement orders RelocateSession carries out.
+	relocations *RelocationStore
+
 	// verifyMu guards the last validator pipeline's results, for the same
 	// reason stageMu guards the moments: the published status is immutable.
 	verifyMu     sync.Mutex
@@ -335,6 +345,7 @@ func newJobRun(cfg JobRunConfig) *JobRun {
 		hooks:        cfg.Hooks,
 		hooksName:    cfg.HooksName,
 		memory:       NewJobMemory(),
+		relocations:  cfg.Relocations,
 	}
 	if run.hooksName == "" && run.hooks != nil {
 		run.hooksName = "explicit"
@@ -498,8 +509,8 @@ func (r *JobRun) verificationResults() []ValidationResult {
 	return append([]ValidationResult(nil), r.verification...)
 }
 
-// Validators is the registry criteria are judged through: the one a test
-// injected, or the engine's.
+// Validators is the registry criteria are judged through: the engine's,
+// unless a test set the run's own.
 func (r *JobRun) Validators() *ValidatorRegistry {
 	if r.validatorRegistry != nil {
 		return r.validatorRegistry
@@ -508,8 +519,9 @@ func (r *JobRun) Validators() *ValidatorRegistry {
 }
 
 // Policy is the operator's command allowlist and per-stage bounds, resolved
-// from the agent service on first use so a run built directly by a test
-// still has one.
+// from the agent service on first use — the only source — with every stage
+// bound the operator left unset at its default. A service that carries no
+// policy yields the zero policy: the everything-refusing guard.
 func (r *JobRun) Policy() *JobLifecyclePolicy {
 	if r.policy != nil {
 		return r.policy
@@ -547,6 +559,10 @@ func (r *JobRun) Context() *JobContext {
 	ctx.Container = r.container
 	ctx.Agents = r.Agents
 	ctx.Guard = r.Guard()
+	ctx.TenantCommands = nil
+	if provider, ok := r.Agents.(TenantCommandLookupProvider); ok {
+		ctx.TenantCommands = provider.TenantCommandLookup()
+	}
 	if r.Config != nil {
 		ctx.ProjectID = r.Config.ProjectID
 		ctx.TaskID = r.Config.TaskID
@@ -793,11 +809,10 @@ const JobEventMetadataCoalesced = "coalesced_events"
 // A FULL STREAM COALESCES; IT DOES NOT DROP THE NEW EVENT. The oldest buffered
 // event makes room, and the event that displaced it carries the running count
 // under JobEventMetadataCoalesced, so a subscriber knows exactly how much of
-// the stream it missed and still reads the newest state. The old behaviour
-// kept the stale events and threw away the new one: a delivery looping on
-// its merge train logged "event channel full, dropping event" for every one
-// of seventy-three ejections, and every one was lost (X15, 2026-09-25). The
-// job's audit trail, not this stream, is the durable record.
+// the stream it missed and still reads the newest state. Keeping the stale
+// events and dropping the new one would hide the current state from a
+// subscriber for as long as the job keeps publishing. The job's audit trail,
+// not this stream, is the durable record.
 //
 // The first displacement in a run is logged; the count carries the rest.
 func (r *JobRun) publish(event JobEvent) {

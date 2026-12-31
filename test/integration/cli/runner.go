@@ -160,6 +160,15 @@ type TestRunner struct {
 	// tenantAdmin, once ActAsTenantAdmin has run, carries the tenant admin's
 	// credentials every tenant-scoped command runs under.
 	tenantAdmin *tenantAdminSession
+
+	// tenantAdminForAll, set inside AsTenantAdminOnly, sends even a
+	// system-admin command with the tenant admin's credentials.
+	tenantAdminForAll bool
+
+	// dataPlaneHome, once ActAsDataPlane has run, is the session home of the
+	// data-plane principal every command that is not a system-admin command
+	// runs as. It takes precedence over tenantAdmin.
+	dataPlaneHome string
 }
 
 // NewTestRunner creates a new test runner.
@@ -213,7 +222,7 @@ func NewTestRunner(t *testing.T, transport Transport, address string) *TestRunne
 //
 // The system admin is the suite's interim principal: one credential that
 // holds on every transport, so that the suite's outcome does not depend on a
-// token file an earlier test left behind. Narrower sessions chosen per
+// session an earlier test left stored. Narrower sessions chosen per
 // command group (tenant operator, data plane, tenant admin) are planned and
 // replace it family by family; ActAsTenantAdmin is the first of them.
 //
@@ -244,7 +253,7 @@ func (e *MCPAuthEnvError) Error() string {
 }
 
 // systemAdminSession is the system admin's session home for this test
-// process. The CLI has one bearer source, the session file at
+// process. The CLI has one bearer source, the token store directory at
 // $HOME/.quicbaas/token (loadStoredAuthToken in cmd/quicbaas/client.go), so a
 // session of its own means a HOME of its own. It replaces the shared
 // ~/.quicbaas/token, which every test package wrote and read.
@@ -288,12 +297,42 @@ func systemAdminSessionEnv() ([]string, error) {
 
 	tokenPath := filepath.Join(systemAdminSession.home, ".quicbaas", "token")
 	// Concurrent tests share this HOME, so CLI processes may be reading the
-	// token while it is replaced; SaveToken renames a complete file over it.
+	// token while it is replaced; SaveToken renames a complete record over it.
 	if err := quicli.SaveToken(tokenPath, &quicli.TokenData{AccessToken: bearer, ExpiresAt: expiresAt, TokenType: "Bearer"}); err != nil {
 		return nil, err
 	}
 
 	return append(os.Environ(), "HOME="+systemAdminSession.home), nil
+}
+
+// ActAsDataPlane makes the runner act as the data-plane principal
+// (helpers.AuthDataPlane, role integration-data-plane), as suites that read
+// or write entities do (docs/testing/multiprotocol-test-guide.md). Every
+// command but a system-admin command (systemAdminCommands) then runs under
+// the principal's bearer and tenant on whichever transport the runner drives.
+// Only tests that opt in call it.
+func (r *TestRunner) ActAsDataPlane() {
+	r.t.Helper()
+	r.dataPlaneHome = r.t.TempDir()
+}
+
+// dataPlaneSession writes the data-plane principal's current bearer to the
+// runner's data-plane session home and returns the CLI arguments and the
+// environment a command runs under as that principal. The bearer is fetched
+// per command, so one the registry renewed is picked up.
+func (r *TestRunner) dataPlaneSession() (args, env []string) {
+	r.t.Helper()
+	restEndpoints := helpers.GetRESTEndpoints()
+	if len(restEndpoints) == 0 {
+		r.t.Fatalf("[%s] data-plane principal: no REST endpoints configured", r.transport)
+	}
+	bearer := helpers.AuthDataPlane(r.t, restEndpoints[0])
+	tenantID := helpers.DataPlaneTenantID(r.t, restEndpoints[0])
+	tokenPath := filepath.Join(r.dataPlaneHome, ".quicbaas", "token")
+	if err := quicli.SaveToken(tokenPath, &quicli.TokenData{AccessToken: bearer, ExpiresAt: time.Now().Add(5 * time.Minute), TokenType: "Bearer"}); err != nil {
+		r.t.Fatalf("[%s] data-plane session token: %v", r.transport, err)
+	}
+	return []string{"--tenant", tenantID}, append(os.Environ(), "HOME="+r.dataPlaneHome)
 }
 
 // IsSkipped returns true if the command should be skipped for this transport.
@@ -326,8 +365,11 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 		}
 	}
 
-	actsAsTenantAdmin := r.tenantAdmin != nil && !isSystemAdminCommand(cmd.Args)
-	if r.tenantAdmin != nil {
+	// AsTenantAdminOnly sends every command with the tenant admin's
+	// credentials, so it also takes precedence over the data-plane principal.
+	actsAsDataPlane := r.dataPlaneHome != "" && !r.tenantAdminForAll && !isSystemAdminCommand(cmd.Args)
+	actsAsTenantAdmin := !actsAsDataPlane && r.tenantAdmin != nil && (r.tenantAdminForAll || !isSystemAdminCommand(cmd.Args))
+	if r.tenantAdmin != nil && (r.dataPlaneHome == "" || r.tenantAdminForAll) {
 		if err := r.tenantAdmin.prepare(r.t); err != nil {
 			r.t.Fatalf("[%s] %v", r.transport, err)
 		}
@@ -337,7 +379,7 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 	// admin, the suite's interim principal (see Authenticate). A login that
 	// fails is fatal: the command must not go out with no credential.
 	var systemAdminEnv []string
-	if r.systemAdmin && !actsAsTenantAdmin {
+	if r.systemAdmin && !actsAsTenantAdmin && !actsAsDataPlane {
 		env, err := systemAdminSessionEnv()
 		if err != nil {
 			r.t.Fatalf("[%s] system admin session: %v", r.transport, err)
@@ -361,13 +403,21 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 	// backing array is never mutated across table-driven invocations.
 	args := append([]string{}, r.baseArgs...)
 	args = append(args, "--timeout", timeout.String())
+	var dataPlaneEnv []string
+	if actsAsDataPlane {
+		var dataPlaneArgs []string
+		dataPlaneArgs, dataPlaneEnv = r.dataPlaneSession()
+		args = append(args, dataPlaneArgs...)
+	}
 	if actsAsTenantAdmin {
 		args = append(args, r.tenantAdmin.args()...)
 	}
 	args = append(args, cmd.Args...)
 
 	var env []string
-	if actsAsTenantAdmin {
+	if actsAsDataPlane {
+		env = dataPlaneEnv
+	} else if actsAsTenantAdmin {
 		env = r.tenantAdmin.env()
 	} else if systemAdminEnv != nil {
 		env = systemAdminEnv
@@ -386,7 +436,11 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 
 	r.t.Logf("[%s] %s %s", r.transport, r.binary, strings.Join(args, " "))
 	if stdout != "" {
-		r.t.Logf("[%s] stdout: %s", r.transport, stdout)
+		if cmd.RedactStdout {
+			r.t.Logf("[%s] stdout: <redacted, %d bytes>", r.transport, len(stdout))
+		} else {
+			r.t.Logf("[%s] stdout: %s", r.transport, stdout)
+		}
 	}
 	if stderr != "" {
 		r.t.Logf("[%s] stderr: %s", r.transport, stderr)
@@ -572,7 +626,7 @@ func RunForTransports(t *testing.T, name string, excludeTransports []Transport, 
 			// Every transport presents the system admin, the suite's interim
 			// principal; narrower sessions per command group are planned (see
 			// Authenticate). Before, only MCP logged in and the other
-			// transports were authenticated by the token file it left behind.
+			// transports were authenticated by the stored session it left behind.
 			if err := runner.Authenticate(); err != nil {
 				t.Fatalf("[%s] system admin authentication failed: %v", cfg.Transport, err)
 			}

@@ -893,6 +893,12 @@ func (m *BackupManager) ApplyRetentionPolicy(ctx context.Context) error {
 		}
 	}
 
+	// listBackups orders by id, a random UUID: order by age, newest first, so
+	// that the backups beyond MaxBackups are the oldest ones.
+	sort.SliceStable(backups.Backups, func(i, j int) bool {
+		return backups.Backups[i].Timestamp.After(backups.Backups[j].Timestamp)
+	})
+
 	deletedCount := 0
 
 	// Apply max backups limit

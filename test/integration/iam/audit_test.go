@@ -213,6 +213,7 @@ func TestAuditEventQueryWithFilters(t *testing.T) {
 	createUserReq := map[string]interface{}{
 		"email":    email,
 		"username": generateUniqueUsername(),
+		"roles":    fixtureRoles(tenantID),
 		"name":     "Audit Filter Test User",
 	}
 	var user struct {
@@ -279,6 +280,7 @@ func TestAuditEventQueryPagination(t *testing.T) {
 		createUserReq := map[string]interface{}{
 			"email":    email,
 			"username": generateUniqueUsername(),
+			"roles":    fixtureRoles(tenantID),
 			"name":     fmt.Sprintf("Pagination Test User %d", i),
 		}
 		// The user create acts in the test's tenant as the system admin
@@ -330,6 +332,7 @@ func TestAuditEventQueryTimeRange(t *testing.T) {
 	createUserReq := map[string]interface{}{
 		"email":    email,
 		"username": generateUniqueUsername(),
+		"roles":    fixtureRoles(tenantID),
 		"name":     "Time Range Test User",
 	}
 	// The user create acts in the test's tenant as the system admin
@@ -440,6 +443,7 @@ func TestAuditEventDelete(t *testing.T) {
 		createUserReq := map[string]interface{}{
 			"email":    email,
 			"username": generateUniqueUsername(),
+			"roles":    fixtureRoles(tenantID),
 			"name":     fmt.Sprintf("Delete Test User %d", i),
 		}
 		// The user create acts in the test's tenant as the system admin
@@ -576,6 +580,7 @@ func TestAuditEventTenantIsolation(t *testing.T) {
 	createUserReq := map[string]interface{}{
 		"email":    email,
 		"username": generateUniqueUsername(),
+		"roles":    fixtureRoles(tenant1ID),
 		"name":     "Tenant 1 User",
 	}
 	var user1 struct {
@@ -647,6 +652,7 @@ func TestAuditEventGeneration(t *testing.T) {
 				createUserReq := map[string]interface{}{
 					"email":    email,
 					"username": generateUniqueUsername(),
+					"roles":    fixtureRoles(tenantID),
 					"name":     "Event Gen Test User",
 				}
 				// The user create acts in the test's tenant as the system admin
@@ -731,15 +737,17 @@ func TestAuditEventInvalidTimeFormat(t *testing.T) {
 	tenantID, auditor := sharedTenantForAuditTests(t, cluster)
 	defer cleanupAuditTests(cluster, tenantID)
 
-	// The handler should gracefully handle invalid time formats by ignoring
-	// them: the query must still succeed and return the tenant-creation
-	// event. The audit write is async (LogAsync), so poll until visible.
-	resp := waitForAuditEvents(t, auditor,
-		fmt.Sprintf("/api/v1/iam/audit?tenant_id=%s&start_time=invalid-time", tenantID), 1)
-	assert.Greater(t, resp.Total, 0, "Should still return events")
+	for _, param := range []string{"start_time", "end_time"} {
+		var resp AuditQueryResponse
+		err := auditor.getJSON(
+			fmt.Sprintf("/api/v1/iam/audit?tenant_id=%s&%s=invalid-time", tenantID, param), &resp)
+		require.Error(t, err, "Should refuse a %s that is not RFC 3339", param)
+		assert.Contains(t, err.Error(), "HTTP 400", "Should return 400 Bad Request")
+		assert.Contains(t, err.Error(), param, "Should name the parameter")
+	}
 }
 
-// TestAuditEventLargeLimit tests that limit parameter is capped at maximum.
+// TestAuditEventLargeLimit tests that a limit above the maximum is refused.
 func TestAuditEventLargeLimit(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
@@ -750,9 +758,12 @@ func TestAuditEventLargeLimit(t *testing.T) {
 	// Try to query with a very large limit
 	var resp AuditQueryResponse
 	err := auditor.getJSON(fmt.Sprintf("/api/v1/iam/audit?tenant_id=%s&limit=999999", tenantID), &resp)
-	require.NoError(t, err, "Should query with large limit")
+	require.Error(t, err, "Should refuse a limit above the maximum")
+	assert.Contains(t, err.Error(), "HTTP 400", "Should return 400 Bad Request")
+	assert.Contains(t, err.Error(), "limit must be a number from 1 to 1000", "Should name the parameter")
 
-	// Limit should be capped at maximum (1000)
-	assert.LessOrEqual(t, resp.Limit, 1000, "Limit should be capped at maximum")
-	assert.LessOrEqual(t, len(resp.Events), 1000, "Should not return more than max limit")
+	// The maximum itself is answered.
+	err = auditor.getJSON(fmt.Sprintf("/api/v1/iam/audit?tenant_id=%s&limit=1000", tenantID), &resp)
+	require.NoError(t, err, "Should query with the maximum limit")
+	assert.Equal(t, 1000, resp.Limit, "Should use the limit asked for")
 }
