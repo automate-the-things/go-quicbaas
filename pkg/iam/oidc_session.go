@@ -266,7 +266,9 @@ func isPrincipalLookupMiss(err error) bool {
 // RevokeSessionToken revokes a session bearer previously issued by
 // IssueSessionToken. Unlike Revoke (the RFC 7009 OAuth2 endpoint, which
 // authenticates an OAuth client), this is the internal logout path for a
-// ceremony-issued session token: it revokes by token value directly.
+// ceremony-issued session token: it revokes by token value directly. It ends
+// this one token and nothing else; a login's refresh token goes on renewing. A
+// sign-out goes through SessionEnder.EndBearerSession, which ends both.
 func (p *OIDCProvider) RevokeSessionToken(ctx context.Context, token string) error {
 	return p.tokenService.RevokeToken(ctx, token)
 }
