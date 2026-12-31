@@ -1848,8 +1848,10 @@ test-fips: ## Run tests in FIPS mode
 
 # FIPS_ONLY_ENV activates the Go Cryptographic Module and puts it in the mode
 # that REFUSES every unapproved algorithm instead of merely preferring approved
-# ones. A package listed under test-fips-conformance passes here only if every
-# primitive it reaches is FIPS 140-3 approved.
+# ones. A package listed under test-fips-conformance passes here only if none
+# of the Go Cryptographic Module's operations it reaches is refused. An
+# algorithm outside that module (BLAKE2b in pkg/util/hash) is not checked, so a
+# pass is no proof that every primitive the tests exercise is approved.
 FIPS_ONLY_ENV = GOFIPS140=latest GODEBUG=fips140=only
 
 # FIPS_LOGIN_TESTS are the client-secret login paths (PBKDF2-HMAC-SHA256
@@ -1872,42 +1874,43 @@ test-fips-conformance: ## Run the FIPS conformance pass (GODEBUG=fips140=only)
 	@echo "$(YELLOW)Envelope DEK algorithm gate: $(FIPS_DEK_TESTS)$(NC)"
 	$(FIPS_ONLY_ENV) $(GOTEST) -run '$(FIPS_DEK_TESTS)' ./pkg/service/
 	@echo "$(GREEN)FIPS conformance pass complete$(NC)"
-	@echo "$(YELLOW)NOT covered: ./pkg/security (keyring at-rest encryption).$(NC)"
-	@echo "$(YELLOW)  Its AEAD comes from go-xkms pkg/crypto/aead.NewGCM, which builds$(NC)"
-	@echo "$(YELLOW)  cipher.NewGCM with a caller-supplied IV and is refused under$(NC)"
-	@echo "$(YELLOW)  fips140=only. The fix is upstream; adding the package here would$(NC)"
-	@echo "$(YELLOW)  report a go-xkms defect as a quicbaas one.$(NC)"
+	@echo "$(YELLOW)This is the curated subset. make test-fips-gate runs every package, pkg/security included (#3037),$(NC)"
+	@echo "$(YELLOW)  under fips140=only; it is not a required check and no push runs it yet (a ci.yml fips-gate job waits on #2846): nightly test-fips-shard is the full run.$(NC)"
 
-# FIPS_PKGS is the scope of the full fips140=only unit run (nightly.yml): the
-# whole root module, untagged. It is not test-fips-conformance's curated
-# subset: packages that reach an unapproved algorithm fail here.
+# FIPS_PKGS is the scope of the full fips140=only unit runs (test-fips-shard in
+# nightly.yml, test-fips-gate, for ci.yml's planned fips-gate job, #2846): the whole root
+# module, untagged, api/proto included. It is not test-fips-conformance's
+# curated subset: a test that reaches an operation the Go Cryptographic Module
+# refuses under fips140=only fails here.
 FIPS_PKGS ?= ./...
+
+# fips_packages is a recipe fragment: it sets pkgs to every package of
+# FIPS_PKGS, with no implicit filter (go_packages drops /proto$$, and
+# api/proto has handwritten tests), and exits 1, naming the target, when go
+# list fails or finds nothing.
+fips_packages = pkgs=$$(go list $(FIPS_PKGS)) || { echo "$(RED)$@: go list failed, so there is nothing to test$(NC)"; exit 1; }; \
+	if [ -z "$$pkgs" ]; then echo "$(RED)$@: go list found no package in $(FIPS_PKGS)$(NC)"; exit 1; fi
 FIPS_TIMEOUT := 15m
 
 .PHONY: test-fips-shard
 test-fips-shard: ## Run shard SHARD of SHARDS of the full unit suite under GODEBUG=fips140=only
-	@$(call go_packages,$(FIPS_PKGS),/proto$$); \
+	@$(fips_packages); \
 	$(call shard_packages,); \
 	printf "$(BLUE)FIPS shard $(SHARD) of $(SHARDS): %s packages$(NC)\n" "$$(printf '%s\n' "$$pkgs" | wc -l)"; \
 	$(FIPS_ONLY_ENV) $(GOTEST) -count=1 -timeout=$(FIPS_TIMEOUT) $$pkgs
 
 # FIPS_EXCLUDE is what test-fips-gate leaves out of FIPS_PKGS: the packages
-# that refuse under fips140=only today. One `FIPS_EXCLUDE +=` line per package,
-# with its remediation issue in the comment. The list may only shrink: an entry
-# is removed when its fix lands. test-fips-gate fails on an entry that names no
-# package, and test/buildgates checks every entry.
+# that refuse under fips140=only. It is empty: the 11 packages #3229 listed
+# had been remediated on main before it landed (#2710, #2939, #2940, #3036,
+# #3037, #3063, #3239; docs/security-hardening/engineering.md maps each), and
+# the gate passes over the whole module (#1660). One
+# `FIPS_EXCLUDE +=` line per package, with its remediation issue in the
+# comment. The list may only shrink: an entry is removed when its fix lands,
+# and adding one means a change made a compliant package refuse, so fix the
+# change instead. test-fips-gate fails on an entry that names no package, and
+# test/buildgates checks that Make evaluates the list empty and that every
+# assignment to it, in any spelling (`FIPS_EXCLUDE+=` too), cites an issue.
 FIPS_EXCLUDE :=
-FIPS_EXCLUDE += ./pkg/api/grpc            # test CSRs use RSA keys under 2048 bits (#2846)
-FIPS_EXCLUDE += ./pkg/backup              # AES-GCM with caller-chosen nonces (#2846)
-FIPS_EXCLUDE += ./pkg/catalog             # AES-GCM with caller-chosen nonces (#2846)
-FIPS_EXCLUDE += ./pkg/iam                 # TOTP HMAC-SHA1 (#1660)
-FIPS_EXCLUDE += ./pkg/sdlc                # ed25519 test keys from a non-crypto/rand reader (#1660)
-FIPS_EXCLUDE += ./pkg/secrets             # AES-GCM with caller-chosen nonces, ChaCha20-Poly1305 (#2846)
-FIPS_EXCLUDE += ./pkg/security            # go-xkms symmetric AEAD with a caller-supplied nonce (#2846)
-FIPS_EXCLUDE += ./pkg/server              # AES-GCM with caller-chosen nonces; test RSA keys under 2048 bits (#2846)
-FIPS_EXCLUDE += ./pkg/service             # go-xkms symmetric AEAD; test RSA keys under 2048 bits (#2846)
-FIPS_EXCLUDE += ./pkg/signalbridge        # X25519 and SHA-1 (Signal primitives) (#1660)
-FIPS_EXCLUDE += ./pkg/xkms                # X25519 ECDH-ES (#1660)
 
 .PHONY: test-fips-gate
 test-fips-gate: ## Run the scoped FIPS gate: FIPS_PKGS minus FIPS_EXCLUDE under GODEBUG=fips140=only
@@ -1915,7 +1918,7 @@ test-fips-gate: ## Run the scoped FIPS gate: FIPS_PKGS minus FIPS_EXCLUDE under 
 	if [ -n "$(strip $(FIPS_EXCLUDE))" ]; then \
 		excl=$$(go list $(FIPS_EXCLUDE)) || { echo "$(RED)$@: a FIPS_EXCLUDE entry names no package; remove or fix it$(NC)"; exit 1; }; \
 	fi; \
-	$(call go_packages,$(FIPS_PKGS),/proto$$); \
+	$(fips_packages); \
 	if [ -n "$$excl" ]; then pkgs=$$(printf '%s\n' "$$pkgs" | grep -vxF -e "$$excl"); fi; \
 	if [ -z "$$pkgs" ]; then echo "$(RED)$@: FIPS_EXCLUDE leaves no package to test$(NC)"; exit 1; fi; \
 	$(call shard_packages,); \
