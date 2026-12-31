@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,22 +44,26 @@ const (
 	// v1.54's balanced selector picks them), and the forge label bigdisk
 	// elsewhere.
 	overflowRunnerDocker = `${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}`
-	// overflowRunnerGate is the runs-on ci-template v1.48 gave CI Gate: the
-	// preflight `runner` output on github.com, and ci-gate elsewhere. Since
-	// v1.90.0 it is only the fallback of lightRunnerGate; the mutation tests
-	// put the bare expression back to show it is caught.
+	// overflowRunnerGate is the runs-on ci-template v1.48 gave CI Gate, and
+	// has again since v1.95.0: the preflight `runner` output on github.com, and
+	// ci-gate elsewhere.
 	overflowRunnerGate = `${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}`
-	// lightRunnerTest opens the runs-on of the four light jobs (ci-template
-	// v1.90.0): a self-hosted unit that also carries pr-tier, when
-	// CI_RUNNER_POOL is balanced and CI_LIGHT_RUNNER is one of three pool
-	// labels, for a push to main, a merge_group run and a pull request of
-	// this repository. Each job's own fallback follows it.
-	lightRunnerTest = `${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && (github.event_name == 'merge_group' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || `
-	// lightRunnerHosted is the runs-on of preflight, gitleaks and
-	// queue-sweep: their fallback is hostedRunner on every server.
+	// lightRunnerTest opens preflight's runs-on (ci-template v1.95.0): a
+	// self-hosted unit that also carries pr-tier, when CI_RUNNER_POOL is
+	// balanced and CI_LIGHT_RUNNER is one of three pool labels, for the first
+	// attempt of a pull request of this repository. The fallback follows it.
+	lightRunnerTest = `${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.run_attempt == 1 && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || `
+	// lightRunnerHosted is the runs-on of preflight: hostedRunner is its
+	// fallback on every server.
 	lightRunnerHosted = lightRunnerTest + `'ubuntu-latest' }}`
-	// lightRunnerGate is the runs-on of CI Gate.
-	lightRunnerGate = lightRunnerTest + `github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}`
+	// lightRunnerTestV190 is the v1.90.0 test v1.95.0 withdrew (#4790): it
+	// also took a push to main, a merge_group run and every attempt, and four
+	// jobs opened with it. The mutation tests put it back to show it is caught.
+	lightRunnerTestV190 = `${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && (github.event_name == 'merge_group' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || `
+	// lightRunnerHostedV190 was the runs-on of preflight, gitleaks and
+	// queue-sweep, and lightRunnerGateV190 that of CI Gate.
+	lightRunnerHostedV190 = lightRunnerTestV190 + `'ubuntu-latest' }}`
+	lightRunnerGateV190   = lightRunnerTestV190 + `github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}`
 	// queueFirstRunner is the v1.89.0 expression v1.89.1 withdrew (#4318)
 	// from preflight, gitleaks and queue-sweep: a merge queue runner in a
 	// merge_group run whose CI_QUEUE_RUNNER_LABEL is merge-queue, else
@@ -214,8 +219,8 @@ func reviewLabelProblems(body []byte) []string {
 // rule, given the workflow's text: a job runs on hostedRunner, on exactly
 // overflowRunnerDocker (the pool the balanced selector picks), or on a
 // self-hosted label with a categorised waiver, and never on
-// any other expression, which can pick a self-hosted label. The lightJobs
-// run on exactly their own expression, with no waiver, and no other job does.
+// any other expression, which can pick a self-hosted label. The exactRunners
+// jobs run on exactly their own value, with no waiver.
 func runnerProblems(body []byte) []string {
 	jobs, problem := runnerJobs(body)
 	if problem != "" {
@@ -237,9 +242,9 @@ func runnerProblems(body []byte) []string {
 			if p := waiverProblem(j.runsOn.LineComment); p != "" {
 				problems = append(problems, where+" "+p)
 			}
-		case lightJobs[j.name] != "":
-			if j.runsOn.Value != lightJobs[j.name] {
-				problems = append(problems, where+" runs on "+strconv.Quote(j.runsOn.Value)+"; "+j.name+" runs on its light job expression (ci-template v1.90.0)")
+		case exactRunners[j.name] != "":
+			if j.runsOn.Value != exactRunners[j.name] {
+				problems = append(problems, where+" runs on "+strconv.Quote(j.runsOn.Value)+"; "+j.name+" runs on exactly its own runs-on (ci-template v1.95.0)")
 			}
 		case j.runsOn.Value == overflowRunnerDocker:
 		case strings.Contains(j.runsOn.Value, "${{"):
@@ -253,13 +258,14 @@ func runnerProblems(body []byte) []string {
 	return problems
 }
 
-// lightJobs are the ci.yml jobs that take the units CI_LIGHT_RUNNER names,
-// each with its exact runs-on (ci-template v1.90.0).
-var lightJobs = map[string]string{
+// exactRunners are the ci.yml jobs that never take a waiver, each with its
+// exact runs-on. preflight alone can take the units CI_LIGHT_RUNNER names
+// (ci-template v1.95.0).
+var exactRunners = map[string]string{
 	"preflight":   lightRunnerHosted,
-	"gitleaks":    lightRunnerHosted,
-	"ci-gate":     lightRunnerGate,
-	"queue-sweep": lightRunnerHosted,
+	"gitleaks":    hostedRunner,
+	"ci-gate":     overflowRunnerGate,
+	"queue-sweep": hostedRunner,
 }
 
 // mapValue returns the value of key in the mapping n, or nil.
@@ -293,7 +299,7 @@ func readCI(t *testing.T) []byte {
 
 // TestCIRunsHostedFirst holds the runner rule on ci.yml, and that no job
 // carries a self-hosted waiver today: every job runs on hostedRunner, on
-// overflowRunnerDocker or, for a light job, on its own expression.
+// overflowRunnerDocker or, for an exactRunners job, on its own value.
 func TestCIRunsHostedFirst(t *testing.T) {
 	body := readCI(t)
 	for _, p := range runnerProblems(body) {
@@ -304,7 +310,7 @@ func TestCIRunsHostedFirst(t *testing.T) {
 		t.Fatal(problem)
 	}
 	for _, j := range jobs {
-		if j.runsOn != nil && j.runsOn.Value != hostedRunner && j.runsOn.Value != overflowRunnerDocker && j.runsOn.Value != lightJobs[j.name] {
+		if j.runsOn != nil && j.runsOn.Value != hostedRunner && j.runsOn.Value != overflowRunnerDocker && j.runsOn.Value != exactRunners[j.name] {
 			t.Errorf("job %s runs on %q; no ci.yml job is waived off %s today", j.name, j.runsOn.Value, hostedRunner)
 		}
 	}
@@ -338,48 +344,57 @@ func TestRunnerProblems_Mutations(t *testing.T) {
 		{"preflight's v1.63 runs-on on another job", coverage(preflightRunnerV163), "job coverage runs on an expression"},
 		{"preflight's v1.63 runs-on put back", func(b string) string {
 			return replaceJobRunner(t, b, "preflight", preflightRunnerV163)
-		}, "; preflight runs on its light job expression"},
+		}, "; preflight runs on exactly its own runs-on"},
 		{"preflight's v1.66 runs-on put back", func(b string) string {
 			return replaceJobRunner(t, b, "preflight", preflightRunnerV166)
-		}, "; preflight runs on its light job expression"},
+		}, "; preflight runs on exactly its own runs-on"},
 		{"preflight on a waived self-hosted label", func(b string) string {
 			return replaceJobRunner(t, b, "preflight", "bigdisk  "+selfHostedWaiver+"oversize: measured 40 GB of disk")
-		}, "job preflight runs on \"bigdisk\"; preflight runs on its light job expression"},
+		}, "job preflight runs on \"bigdisk\"; preflight runs on exactly its own runs-on"},
 		{"preflight's queue label test dropped", func(b string) string {
 			return replaceJobRunner(t, b, "preflight", strings.Replace(queueFirstRunner, "vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && ", "", 1))
-		}, "; preflight runs on its light job expression"},
+		}, "; preflight runs on exactly its own runs-on"},
 		{"gitleaks on the queue runners of every event", func(b string) string {
 			return replaceJobRunner(t, b, "gitleaks", strings.Replace(queueFirstRunner, "github.event_name == 'merge_group' && ", "", 1))
-		}, "; gitleaks runs on its light job expression"},
+		}, "; gitleaks runs on exactly its own runs-on"},
 		{"queue-sweep on a waived self-hosted label", func(b string) string {
 			return replaceJobRunner(t, b, "queue-sweep", "bigdisk  "+selfHostedWaiver+"oversize: measured 40 GB of disk")
-		}, "job queue-sweep runs on \"bigdisk\"; queue-sweep runs on its light job expression"},
+		}, "job queue-sweep runs on \"bigdisk\"; queue-sweep runs on exactly its own runs-on"},
 		{"preflight's v1.89.0 runs-on put back", func(b string) string {
 			return replaceJobRunner(t, b, "preflight", queueFirstRunner)
-		}, "; preflight runs on its light job expression"},
+		}, "; preflight runs on exactly its own runs-on"},
 		{"gitleaks' v1.89.0 runs-on put back", func(b string) string {
 			return replaceJobRunner(t, b, "gitleaks", queueFirstRunner)
-		}, "; gitleaks runs on its light job expression"},
+		}, "; gitleaks runs on exactly its own runs-on"},
 		{"queue-sweep's v1.89.0 runs-on put back", func(b string) string {
 			return replaceJobRunner(t, b, "queue-sweep", queueFirstRunner)
-		}, "; queue-sweep runs on its light job expression"},
+		}, "; queue-sweep runs on exactly its own runs-on"},
 		{"the queue runners' runs-on on another job", coverage(queueFirstRunner), "job coverage runs on an expression"},
 		{"the queue runners' runs-on on a hosted job", func(b string) string {
 			return replaceJobRunner(t, b, "publish-images", queueFirstRunner)
 		}, "job publish-images runs on an expression"},
 		{"preflight's v1.89.1 runs-on put back", func(b string) string {
 			return replaceJobRunner(t, b, "preflight", hostedRunner)
-		}, "; preflight runs on its light job expression"},
-		{"CI Gate's v1.48 runs-on put back", func(b string) string {
-			return replaceJobRunner(t, b, "ci-gate", overflowRunnerGate)
-		}, "; ci-gate runs on its light job expression"},
+		}, "; preflight runs on exactly its own runs-on"},
+		{"preflight's v1.90.0 runs-on put back", func(b string) string {
+			return replaceJobRunner(t, b, "preflight", lightRunnerHostedV190)
+		}, "; preflight runs on exactly its own runs-on"},
+		{"gitleaks' v1.90.0 runs-on put back", func(b string) string {
+			return replaceJobRunner(t, b, "gitleaks", lightRunnerHostedV190)
+		}, "; gitleaks runs on exactly its own runs-on"},
+		{"queue-sweep's v1.90.0 runs-on put back", func(b string) string {
+			return replaceJobRunner(t, b, "queue-sweep", lightRunnerHostedV190)
+		}, "; queue-sweep runs on exactly its own runs-on"},
+		{"CI Gate's v1.90.0 runs-on put back", func(b string) string {
+			return replaceJobRunner(t, b, "ci-gate", lightRunnerGateV190)
+		}, "; ci-gate runs on exactly its own runs-on"},
 		{"CI Gate's v1.48 runs-on on another job", coverage(overflowRunnerGate), "job coverage runs on an expression"},
 		{"gitleaks with a batch fallback off github.com", func(b string) string {
 			return replaceJobRunner(t, b, "gitleaks", lightRunnerTest+`github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}`)
-		}, "; gitleaks runs on its light job expression"},
+		}, "; gitleaks runs on exactly its own runs-on"},
 		{"preflight's light expression on another job", coverage(lightRunnerHosted), "job coverage runs on an expression"},
-		{"CI Gate's light expression on another job", coverage(lightRunnerGate), "job coverage runs on an expression"},
-		{"gitleaks' light expression on a hosted job", func(b string) string {
+		{"CI Gate's v1.90.0 expression on another job", coverage(lightRunnerGateV190), "job coverage runs on an expression"},
+		{"preflight's light expression on a hosted job", func(b string) string {
 			return replaceJobRunner(t, b, "publish-images", lightRunnerHosted)
 		}, "job publish-images runs on an expression"},
 		{"the light expression on the template tests", func(b string) string {
@@ -418,29 +433,138 @@ func TestRunnerProblems_Mutations(t *testing.T) {
 	}
 }
 
-// TestRunnerProblems_LightExpressionIsExact: the light expression with one
-// character changed is refused, in each light job.
+// TestRunnerProblems_LightExpressionIsExact: preflight's light expression
+// with one part changed or dropped is refused, and so is the expression
+// itself in every other job.
 func TestRunnerProblems_LightExpressionIsExact(t *testing.T) {
 	body := string(readCI(t))
-	for _, job := range slices.Sorted(maps.Keys(lightJobs)) {
-		for _, c := range []struct{ name, from, to string }{
-			{"the pool test negated", "vars.CI_RUNNER_POOL == 'balanced'", "vars.CI_RUNNER_POOL != 'balanced'"},
-			{"the repository test negated", "full_name == github.repository", "full_name != github.repository"},
-			{"another ref", "'refs/heads/main'", "'refs/heads/maim'"},
-			{"another pool label", `"light",`, `"right",`},
-			{"another tier label", `"pr-tier"`, `"pr-tien"`},
-			{"another variable", "vars.CI_LIGHT_RUNNER)) ||", "vars.CI_LIGHT_RUNNEX)) ||"},
-			{"a blank more at the end", " }}", "  }}"},
-		} {
-			runsOn := strings.Replace(lightJobs[job], c.from, c.to, 1)
-			if runsOn == lightJobs[job] {
-				t.Fatalf("%s, %s: the mutation changed nothing", job, c.name)
+	const labels = `["self-hosted","linux","x64","{0}","pr-tier"]`
+	for _, c := range []struct{ name, from, to string }{
+		{"the pool test negated", "vars.CI_RUNNER_POOL == 'balanced'", "vars.CI_RUNNER_POOL != 'balanced'"},
+		{"the pool test dropped", "vars.CI_RUNNER_POOL == 'balanced' && ", ""},
+		{"the repository test negated", "full_name == github.repository", "full_name != github.repository"},
+		{"the repository test dropped", "github.event.pull_request.head.repo.full_name == github.repository && ", ""},
+		{"every event", "github.event_name == 'pull_request' && ", ""},
+		{"another event", "github.event_name == 'pull_request'", "github.event_name == 'merge_group'"},
+		{"every attempt", "github.run_attempt == 1 && ", ""},
+		{"another attempt", "github.run_attempt == 1", "github.run_attempt == 2"},
+		{"the label test negated", "&& contains(", "&& !contains("},
+		{"another pool label", `"light",`, `"right",`},
+		{"a pool label more", `"bigdisk-docker"]`, `"bigdisk-docker","batch"]`},
+		{"another tier label", `"pr-tier"`, `"pr-tien"`},
+		{"no tier label", `,"pr-tier"`, ""},
+		{"another variable", "vars.CI_LIGHT_RUNNER)) ||", "vars.CI_LIGHT_RUNNEX)) ||"},
+		{"the light list twice", "|| 'ubuntu-latest'", "|| fromJSON(format('" + labels + "', vars.CI_LIGHT_RUNNER)) || 'ubuntu-latest'"},
+		{"a self-hosted fallback", "|| 'ubuntu-latest'", "|| 'bigdisk'"},
+		{"a blank more at the end", " }}", "  }}"},
+	} {
+		runsOn := strings.Replace(lightRunnerHosted, c.from, c.to, 1)
+		if runsOn == lightRunnerHosted {
+			t.Fatalf("%s: the mutation changed nothing", c.name)
+		}
+		const want = "; preflight runs on exactly its own runs-on"
+		p := runnerProblems([]byte(replaceJobRunner(t, body, "preflight", runsOn)))
+		if !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, want) }) {
+			t.Errorf("%s: want a problem containing %q, got %v", c.name, want, p)
+		}
+	}
+	jobs, problem := runnerJobs([]byte(body))
+	if problem != "" {
+		t.Fatal(problem)
+	}
+	for _, j := range jobs {
+		if j.name == "preflight" {
+			continue
+		}
+		p := runnerProblems([]byte(replaceJobRunner(t, body, j.name, lightRunnerHosted)))
+		if !slices.ContainsFunc(p, func(s string) bool { return strings.HasPrefix(s, "job "+j.name+" runs on ") }) {
+			t.Errorf("the light expression on %s: want a problem of that job, got %v", j.name, p)
+		}
+	}
+}
+
+// mergeGroupRunnerProblems lists every ci.yml job that could take a
+// self-hosted runner in a merge_group run (ci-template v1.94.0): a job runs
+// on hostedRunner, reads one of preflight's two runner outputs, which such a
+// run sets to hostedRunner, or is preflight with its own expression. A job
+// whose condition keeps it out of a merge_group run is held to it too.
+func mergeGroupRunnerProblems(body []byte) []string {
+	jobs, problem := runnerJobs(body)
+	if problem != "" {
+		return []string{problem}
+	}
+	var problems []string
+	for _, j := range jobs {
+		switch {
+		case j.runsOn == nil:
+			problems = append(problems, "job "+j.name+" has no runs-on")
+		case j.runsOn.Kind != yaml.ScalarNode:
+			problems = append(problems, "job "+j.name+" runs on a label list in a merge_group run")
+		case j.runsOn.Value == hostedRunner, j.runsOn.Value == overflowRunnerDocker, j.runsOn.Value == overflowRunnerGate:
+		case j.name == "preflight" && j.runsOn.Value == lightRunnerHosted:
+		default:
+			problems = append(problems, "job "+j.name+" can take a self-hosted runner in a merge_group run: "+strconv.Quote(j.runsOn.Value))
+		}
+	}
+	return problems
+}
+
+// TestCIMergeGroupRunsHosted: no ci.yml job can take a self-hosted runner in
+// a merge_group run. Each runs-on is one of the allowed forms, and gives
+// hostedRunner with the outputs preflight has in such a run
+// (TestRunnerSelect) under every value of the runner variables.
+func TestCIMergeGroupRunsHosted(t *testing.T) {
+	body := readCI(t)
+	for _, p := range mergeGroupRunnerProblems(body) {
+		t.Error(p)
+	}
+	jobs, problem := runnerJobs(body)
+	if problem != "" {
+		t.Fatal(problem)
+	}
+	for _, j := range jobs {
+		if j.runsOn == nil || j.runsOn.Kind != yaml.ScalarNode {
+			continue // reported above
+		}
+		for _, pool := range []any{"hosted", "self-hosted", "balanced", nil, "", "Balanced"} {
+			for _, label := range []any{nil, "", "light", "bigdisk", "bigdisk-docker", "merge-queue"} {
+				ctx := ghContext(githubCom, "merge_group", "refs/heads/gh-readonly-queue/main/pr-1-0", "")
+				ctx["vars"] = map[string]any{
+					"CI_RUNNER_POOL": pool, "CI_LIGHT_RUNNER": label, "CI_QUEUE_RUNNER_LABEL": label,
+					"CI_PR_RUNNER_LABEL": label, "CI_MAIN_RUNNER_LABEL": label, "CI_MAIN_RUNNER_LABEL_DOCKER": label,
+				}
+				ctx["needs"] = map[string]any{"preflight": map[string]any{"outputs": map[string]any{
+					"runner": `"ubuntu-latest"`, "runner_docker": `"ubuntu-latest"`,
+				}}}
+				got, err := ghEval(j.runsOn.Value, ctx)
+				if err != nil {
+					t.Fatalf("job %s: %v", j.name, err)
+				}
+				if got != hostedRunner {
+					t.Errorf("job %s, pool %v, labels %v: a merge_group run takes %v, want %s", j.name, pool, label, got, hostedRunner)
+				}
 			}
-			want := "; " + job + " runs on its light job expression"
-			p := runnerProblems([]byte(replaceJobRunner(t, body, job, runsOn)))
-			if !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, want) }) {
-				t.Errorf("%s, %s: want a problem containing %q, got %v", job, c.name, want, p)
-			}
+		}
+	}
+}
+
+// TestCIMergeGroupRunsHosted_Mutations: the check catches each runs-on that
+// gave a merge_group run a self-hosted runner before, and a plain label.
+func TestCIMergeGroupRunsHosted_Mutations(t *testing.T) {
+	body := string(readCI(t))
+	for _, c := range []struct{ name, job, runsOn string }{
+		{"a waived self-hosted label", "lint", "bigdisk  " + selfHostedWaiver + "oversize: measured 40 GB of disk"},
+		{"a label list", "image", "[self-hosted, linux, x64, bigdisk]"},
+		{"the v1.89.0 queue runner on preflight", "preflight", queueFirstRunner},
+		{"the v1.90.0 light expression on preflight", "preflight", lightRunnerHostedV190},
+		{"the v1.90.0 light expression on gitleaks", "gitleaks", lightRunnerHostedV190},
+		{"the v1.90.0 light expression on queue-sweep", "queue-sweep", lightRunnerHostedV190},
+		{"the v1.90.0 light expression on CI Gate", "ci-gate", lightRunnerGateV190},
+		{"preflight's expression on gitleaks", "gitleaks", lightRunnerHosted},
+	} {
+		p := mergeGroupRunnerProblems([]byte(replaceJobRunner(t, body, c.job, c.runsOn)))
+		if len(p) != 1 || !strings.HasPrefix(p[0], "job "+c.job+" ") {
+			t.Errorf("%s: want one problem of job %s, got %v", c.name, c.job, p)
 		}
 	}
 }
@@ -532,7 +656,8 @@ func replaceJobRunner(t *testing.T, body, job, runsOn string) string {
 
 // jobRunners is every ci.yml job's exact runs-on: the hosted-only jobs
 // (publish-images, the template tests that need PyYAML, the unit-passes
-// aggregator and the privileged runtime harness), the light jobs, and the
+// aggregator, gitleaks, queue-sweep and the privileged runtime harness),
+// preflight, CI Gate, and the
 // other jobs that build or run images (the Docker overflow class; since #2427 the unit shards, coverage and
 // the unit-pass legs too).
 var jobRunners = map[string]string{
@@ -554,9 +679,9 @@ var jobRunners = map[string]string{
 	"integration-shards":           overflowRunnerDocker, // #3518: go list in the toolchain image
 	"integration":                  overflowRunnerDocker,
 	"containerruntime-integration": hostedRunner, // privileged harness on an isolated VM
-	"gitleaks":                     lightRunnerHosted,
-	"ci-gate":                      lightRunnerGate,
-	"queue-sweep":                  lightRunnerHosted, // API calls only
+	"gitleaks":                     hostedRunner,
+	"ci-gate":                      overflowRunnerGate,
+	"queue-sweep":                  hostedRunner, // API calls only
 }
 
 // jobRunnerProblems lists each ci.yml job whose runs-on is not its jobRunners
@@ -604,11 +729,13 @@ func TestCIJobRunners_Mutations(t *testing.T) {
 		{"lint", hostedRunner, "job lint runs on \"ubuntu-latest\""},
 		{"image", overflowRunnerGate, "job image runs on"},
 		{"ci-gate", overflowRunnerDocker, "job ci-gate runs on"},
-		{"ci-gate", overflowRunnerGate, "job ci-gate runs on"},
-		{"gitleaks", hostedRunner, "job gitleaks runs on \"ubuntu-latest\""},
-		{"queue-sweep", hostedRunner, "job queue-sweep runs on \"ubuntu-latest\""},
+		{"preflight", hostedRunner, "job preflight runs on \"ubuntu-latest\""},
+		{"preflight", lightRunnerHostedV190, "job preflight runs on \"${{"},
+		{"ci-gate", lightRunnerGateV190, "job ci-gate runs on"},
+		{"gitleaks", lightRunnerHosted, "job gitleaks runs on \"${{"},
+		{"queue-sweep", lightRunnerHosted, "job queue-sweep runs on \"${{"},
 		{"template-tests", lightRunnerHosted, "job template-tests runs on \"${{"},
-		{"unit-passes", lightRunnerGate, "job unit-passes runs on \"${{"},
+		{"unit-passes", lightRunnerGateV190, "job unit-passes runs on \"${{"},
 		{"coverage", hostedRunner, "job coverage runs on \"ubuntu-latest\""},
 		{"unit-passes", overflowRunnerGate, "job unit-passes runs on"},
 		{"unit-pass", hostedRunner, "job unit-pass runs on \"ubuntu-latest\""},
@@ -1026,6 +1153,13 @@ func (p *ghParser) primary(eval bool) (any, error) {
 		case "null":
 			return nil, nil
 		}
+		if t.text[0] >= '0' && t.text[0] <= '9' {
+			n, err := strconv.ParseFloat(t.text, 64)
+			if err != nil {
+				return nil, fmt.Errorf("bad number %q", t.text)
+			}
+			return n, nil
+		}
 		var v any = p.ctx
 		for _, k := range strings.Split(t.text, ".") {
 			m, ok := v.(map[string]any)
@@ -1098,21 +1232,42 @@ func ghTruthy(v any) bool {
 	return true
 }
 
-// ghEqual is GitHub's ==: strings compare ignoring case, and null equals
-// only null.
+// ghEqual is GitHub's ==: strings compare ignoring case, a string is cast to
+// a number when the other side is one (github.run_attempt is a string), and
+// null equals only null.
 func ghEqual(a, b any) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
 	if as, ok := a.(string); ok {
+		if bn, ok := b.(float64); ok {
+			return ghNumber(as) == bn
+		}
 		bs, ok := b.(string)
 		return ok && strings.EqualFold(as, bs)
+	}
+	if bs, ok := b.(string); ok {
+		an, ok := a.(float64)
+		return ok && an == ghNumber(bs)
 	}
 	switch a.(type) {
 	case bool, float64:
 		return a == b
 	}
 	return false
+}
+
+// ghNumber casts a string to a number: "" is 0, and a string that is no
+// number is NaN, which equals nothing.
+func ghNumber(s string) float64 {
+	if s = strings.TrimSpace(s); s == "" {
+		return 0
+	}
+	n, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return math.NaN()
+	}
+	return n
 }
 
 // ghEval evaluates a workflow value: a `${{ }}` expression against ctx, or
@@ -1151,6 +1306,14 @@ func TestGHEval(t *testing.T) {
 		{"${{ !a.b }}", "false", nil},
 		{"${{ a.c && fromJSON('bad') || 'z' }}", `"z"`, nil},
 		{"${{ fromJSON('[1, \"it''s\"]') }}", `[1,"it's"]`, nil},
+		{"${{ n == 1 }}", "true", map[string]any{"n": "1"}},
+		{"${{ 1 == n }}", "true", map[string]any{"n": "1"}},
+		{"${{ n == 1 }}", "false", map[string]any{"n": "2"}},
+		{"${{ n == 1 }}", "false", map[string]any{"n": "11"}},
+		{"${{ n == 1 }}", "false", map[string]any{"n": "x"}},
+		{"${{ n == 1 }}", "false", nil},
+		{"${{ e == 0 }}", "true", nil},
+		{"${{ n != 1 }}", "true", map[string]any{"n": "2"}},
 		{"plain", `"plain"`, nil},
 		{"${{ startsWith('pull_request_target', 'pull_request') }}", "true", nil},
 		{"${{ startsWith('Pull_Request', 'pull_') }}", "true", nil},
@@ -1201,9 +1364,10 @@ func TestGHEval(t *testing.T) {
 
 // ghContext is the expression context of one ci.yml run. repository is
 // o/r; for a pull request (pull_request or pull_request_target), head is the head repository's full name, and
-// "" a head repository that is gone (null). vars starts empty.
+// "" a head repository that is gone (null). vars starts empty, and the run is
+// on its first attempt.
 func ghContext(server, event, ref, head string) map[string]any {
-	gh := map[string]any{"server_url": server, "event_name": event, "ref": ref, "repository": "o/r"}
+	gh := map[string]any{"server_url": server, "event_name": event, "ref": ref, "repository": "o/r", "run_attempt": "1"}
 	if strings.HasPrefix(event, "pull_request") {
 		var repo any
 		if head != "" {
@@ -1222,11 +1386,11 @@ const (
 	prRef       = "refs/pull/1/merge"
 )
 
-// TestCIPreflightRunsOn: preflight and the other light jobs take the units
-// CI_LIGHT_RUNNER names (ci-template v1.90.0) under CI_RUNNER_POOL=balanced,
-// for a push to main, a merge_group run and a pull request of this
-// repository. The variable unset, empty or unknown, another pool, another
-// event or a fork gives each job its fallback, never a self-hosted list, and
+// TestCIPreflightRunsOn: preflight takes the unit CI_LIGHT_RUNNER names
+// (ci-template v1.95.0) under CI_RUNNER_POOL=balanced, for the first attempt
+// of a pull request of this repository. The variable unset, empty or unknown,
+// another pool, another event, a later attempt or a fork gives it the hosted
+// runner. gitleaks, ci-gate and queue-sweep never take the unit, and
 // CI_PREFLIGHT_RUNS_ON and the main and queue runner labels change nothing.
 func TestCIPreflightRunsOn(t *testing.T) {
 	const (
@@ -1248,12 +1412,12 @@ func TestCIPreflightRunsOn(t *testing.T) {
 	}
 	events := []struct {
 		name, event, ref, head string
-		light                  bool // the event may take a light unit
+		light                  bool // the event may take a light unit on attempt 1
 	}{
-		{"push to main", "push", mainRef, "", true},
+		{"push to main", "push", mainRef, "", false},
 		{"push to another branch", "push", "refs/heads/feature", "", false},
 		{"push of a tag", "push", "refs/tags/v1.0.0", "", false},
-		{"merge_group", "merge_group", queueRef, "", true},
+		{"merge_group", "merge_group", queueRef, "", false},
 		{"pull request of this repository", "pull_request", prRef, "o/r", true},
 		{"fork pull request", "pull_request", prRef, "fork/r", false},
 		{"deleted fork's pull request", "pull_request", prRef, "", false},
@@ -1273,51 +1437,55 @@ func TestCIPreflightRunsOn(t *testing.T) {
 		{"bigdisk", `["self-hosted","linux","x64","bigdisk","pr-tier"]`},
 		{"bigdisk-docker", `["self-hosted","linux","x64","bigdisk-docker","pr-tier"]`},
 	}
-	for _, job := range slices.Sorted(maps.Keys(lightJobs)) {
+	comments := map[string]string{"preflight": "v1.95.0", "gitleaks": "v1.89.1", "ci-gate": "v1.48", "queue-sweep": "v1.89.1"}
+	for _, job := range slices.Sorted(maps.Keys(exactRunners)) {
 		runsOn := mapValue(ciJobNode(body, job), "runs-on")
 		if runsOn == nil || runsOn.Kind != yaml.ScalarNode {
 			t.Fatalf("ci.yml's %s job has no scalar runs-on", job)
 		}
-		if !strings.Contains(runsOn.LineComment, "v1.90.0") {
-			t.Errorf("%s's runs-on comment is %q; want it to name v1.90.0", job, runsOn.LineComment)
+		if !strings.Contains(runsOn.LineComment, comments[job]) || comments[job] == "" {
+			t.Errorf("%s's runs-on comment is %q; want it to name %q", job, runsOn.LineComment, comments[job])
 		}
-		if runsOn.Value != lightJobs[job] {
-			t.Errorf("%s runs on %q, want %q (ci-template v1.90.0)", job, runsOn.Value, lightJobs[job])
+		if runsOn.Value != exactRunners[job] {
+			t.Errorf("%s runs on %q, want %q (ci-template v1.95.0)", job, runsOn.Value, exactRunners[job])
 		}
 		for _, pool := range []any{"balanced", "hosted", "self-hosted", nil} {
 			for _, e := range events {
 				for _, l := range values {
-					want := hostedJSON
-					if e.light && pool == "balanced" && l.list != "" {
-						want = l.list
-					}
-					// CI_QUEUE_RUNNER_LABEL, unset, empty or any label, never
-					// moves a light job (v1.89.1, #4318).
-					for _, queue := range []any{"merge-queue", nil, "", "other"} {
-						ctx := ghContext(githubCom, e.event, e.ref, e.head)
-						vars := map[string]any{
-							"CI_PREFLIGHT_RUNS_ON": bigdiskJSON,
-							"CI_MAIN_RUNNER_LABEL": "main-l", "CI_MAIN_RUNNER_LABEL_DOCKER": "main-ld",
+					for _, attempt := range []string{"1", "2", "11"} {
+						want := hostedJSON
+						if job == "preflight" && e.light && attempt == "1" && pool == "balanced" && l.list != "" {
+							want = l.list
 						}
-						if pool != nil {
-							vars["CI_RUNNER_POOL"] = pool
-						}
-						if l.value != nil {
-							vars["CI_LIGHT_RUNNER"] = l.value
-						}
-						if queue != nil {
-							vars["CI_QUEUE_RUNNER_LABEL"] = queue
-						}
-						ctx["vars"] = vars
-						if got := eval(runsOn.Value, ctx); got != want {
-							t.Errorf("%s, %s, pool %v, CI_LIGHT_RUNNER %v, CI_QUEUE_RUNNER_LABEL %v: runs on %s, want %s", job, e.name, pool, l.value, queue, got, want)
+						// CI_QUEUE_RUNNER_LABEL, unset, empty or any label,
+						// never moves these jobs (v1.89.1, #4318).
+						for _, queue := range []any{"merge-queue", nil, "", "other"} {
+							ctx := ghContext(githubCom, e.event, e.ref, e.head)
+							ctx["github"].(map[string]any)["run_attempt"] = attempt
+							vars := map[string]any{
+								"CI_PREFLIGHT_RUNS_ON": bigdiskJSON,
+								"CI_MAIN_RUNNER_LABEL": "main-l", "CI_MAIN_RUNNER_LABEL_DOCKER": "main-ld",
+							}
+							if pool != nil {
+								vars["CI_RUNNER_POOL"] = pool
+							}
+							if l.value != nil {
+								vars["CI_LIGHT_RUNNER"] = l.value
+							}
+							if queue != nil {
+								vars["CI_QUEUE_RUNNER_LABEL"] = queue
+							}
+							ctx["vars"] = vars
+							if got := eval(runsOn.Value, ctx); got != want {
+								t.Errorf("%s, %s, attempt %s, pool %v, CI_LIGHT_RUNNER %v, CI_QUEUE_RUNNER_LABEL %v: runs on %s, want %s", job, e.name, attempt, pool, l.value, queue, got, want)
+							}
 						}
 					}
 				}
 			}
 		}
 		// Off github.com the variable is not read: each job's own fallback.
-		ctx := ghContext(forge, "push", mainRef, "")
+		ctx := ghContext(forge, "pull_request", prRef, "o/r")
 		ctx["vars"] = map[string]any{"CI_RUNNER_POOL": "balanced", "CI_LIGHT_RUNNER": "light"}
 		want := hostedJSON
 		if job == "ci-gate" {
@@ -1327,16 +1495,14 @@ func TestCIPreflightRunsOn(t *testing.T) {
 			t.Errorf("%s off github.com: runs on %s, want %s", job, got, want)
 		}
 	}
-	// CI Gate falls back to the preflight output, which the variable precedes.
-	for _, c := range []struct{ light, want string }{
-		{"", bigdiskJSON},
-		{"light", `["self-hosted","linux","x64","light","pr-tier"]`},
-	} {
-		ctx := ghContext(githubCom, "push", mainRef, "")
-		ctx["vars"] = map[string]any{"CI_RUNNER_POOL": "balanced", "CI_LIGHT_RUNNER": c.light}
+	// CI Gate takes the preflight output, whatever CI_LIGHT_RUNNER holds.
+	gate := mapValue(ciJobNode(body, "ci-gate"), "runs-on").Value
+	for _, light := range []string{"", "light"} {
+		ctx := ghContext(githubCom, "pull_request", prRef, "o/r")
+		ctx["vars"] = map[string]any{"CI_RUNNER_POOL": "balanced", "CI_LIGHT_RUNNER": light}
 		ctx["needs"] = map[string]any{"preflight": map[string]any{"outputs": map[string]any{"runner": bigdiskJSON}}}
-		if got := eval(lightRunnerGate, ctx); got != c.want {
-			t.Errorf("ci-gate, a self-hosted preflight output, CI_LIGHT_RUNNER %q: runs on %s, want %s", c.light, got, c.want)
+		if got := eval(gate, ctx); got != bigdiskJSON {
+			t.Errorf("ci-gate, a self-hosted preflight output, CI_LIGHT_RUNNER %q: runs on %s, want %s", light, got, bigdiskJSON)
 		}
 	}
 }
@@ -1758,7 +1924,6 @@ func TestRunnerSelect(t *testing.T) {
 	)
 	hostedOut := "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\n"
 	overflowOut := "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\n"
-	queueOut := strings.ReplaceAll(overflowOut, "]", ",\"merge-queue\"]")
 	bigdisk := []string{"self-hosted", "linux", "x64", "bigdisk"}
 	bigdiskDocker := []string{"self-hosted", "linux", "x64", "bigdisk-docker"}
 	// h, s1, s2: n jobs with status st on hosted (run 1), bigdisk (run 2)
@@ -1775,13 +1940,11 @@ func TestRunnerSelect(t *testing.T) {
 		"EVENT": "push", "REF": "refs/heads/main", "REPO": "o/r", "HEAD_REPO": "",
 		// A repository that is not public goes hosted only below its share;
 		// the cases of the shorter wait set PRIVATE=false.
-		"PRIVATE": "true", "OW": "90",
+		"PRIVATE": "true",
 		// v1.63: with neither main-only label set, a push to main keeps the
-		// v1.62 choice. v1.67: with CI_QUEUE_RUNNER_LABEL (QL) unset, no
-		// self-hosted list takes a queue label; runner-select-tests.py part Q
-		// holds every case that sets it. v1.88.0: CI_PR_RUNNER_LABEL (PL) is
-		// unset too; part R holds the cases that set it.
-		"ML": "", "MLD": "", "QL": "", "PL": "",
+		// v1.62 choice. v1.88.0: CI_PR_RUNNER_LABEL (PL) is unset too;
+		// runner-select-tests.py part R holds the cases that set it.
+		"ML": "", "MLD": "", "PL": "",
 		// v1.64: only CI_RUNNER_POOL=balanced selects; the cases below run
 		// under it unless they say otherwise.
 		"POOL": "balanced",
@@ -1802,8 +1965,9 @@ func TestRunnerSelect(t *testing.T) {
 	)
 	// #2427: the notice of an event the Dells' runner image refuses.
 	const refused = "which the Dells' runner image refuses"
-	// #4279: a merge queue run without its runners' label stays hosted.
-	const noQueueLabel = "a merge_group event without a valid CI_QUEUE_RUNNER_LABEL, " + refused
+	// v1.94.0 (#4790): the notice of a merge queue run, hosted under every
+	// value of CI_RUNNER_POOL.
+	const queueHosted = "a merge_group run; every job of this run takes the GitHub-hosted default"
 	const (
 		toDells  = "this run's jobs run on the Dells"
 		toHosted = "this run's jobs take the GitHub-hosted default"
@@ -1868,7 +2032,6 @@ func TestRunnerSelect(t *testing.T) {
 		env      map[string]string
 		fix      apiFixture
 		overflow bool   // the Dells' labels; false for the hosted default
-		queue    bool   // the Dells' labels, each with the merge-queue label
 		warning  string // a ::warning:: line contains it; "" for no warning
 		warning2 string // a ::warning:: line contains it too
 		notice   string // a ::notice:: line contains it
@@ -1924,8 +2087,8 @@ func TestRunnerSelect(t *testing.T) {
 		{name: "a same-repository pull request with the hosted pool full", env: map[string]string{"EVENT": "pull_request", "HEAD_REPO": "o/r"}, fix: hostedFull, overflow: true},
 		{name: "a fork's pull_request_target with the hosted pool full", env: map[string]string{"EVENT": "pull_request_target", "HEAD_REPO": "someone/r"}, fix: hostedFull, notice: "head repository is not this repository (a fork)", noCall: true},
 		{name: "a deleted fork's pull_request_target with the hosted pool full", env: map[string]string{"EVENT": "pull_request_target", "HEAD_REPO": ""}, fix: hostedFull, notice: "head repository is not this repository (a fork)", noCall: true},
-		// #2427: only a push to main, a same-repository pull_request and a
-		// merge queue run on its own runners (#4279) reach the Dells; every
+		// #2427: only a push to main and a same-repository pull_request
+		// reach the Dells; every
 		// other event goes hosted, with a notice and no call.
 		{name: "a same-repository pull_request_target with the hosted pool full", env: map[string]string{"EVENT": "pull_request_target", "HEAD_REPO": "o/r"}, fix: hostedFull, notice: "a pull_request_target event, " + refused, noCall: true},
 		{name: "a workflow_dispatch with the hosted pool full", env: map[string]string{"EVENT": "workflow_dispatch"}, fix: hostedFull, notice: "a workflow_dispatch event, " + refused, noCall: true},
@@ -1933,7 +2096,7 @@ func TestRunnerSelect(t *testing.T) {
 		{name: "a push to another branch with the hosted pool full", env: map[string]string{"REF": "refs/heads/feature"}, fix: hostedFull, notice: "a push to refs/heads/feature, not to refs/heads/main, " + refused, noCall: true},
 		{name: "a push of a tag with the hosted pool full", env: map[string]string{"REF": "refs/tags/v1.0.0"}, fix: hostedFull, notice: "a push to refs/tags/v1.0.0, not to refs/heads/main", noCall: true},
 		{name: "a push to main with the hosted pool full", fix: hostedFull, overflow: true, notice: toDells},
-		{name: "a merge_group without CI_QUEUE_RUNNER_LABEL, the hosted pool full", env: map[string]string{"EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc"}, fix: hostedFull, notice: noQueueLabel, noCall: true},
+		{name: "a merge_group without CI_QUEUE_RUNNER_LABEL, the hosted pool full: hosted", env: map[string]string{"EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc"}, fix: hostedFull, notice: queueHosted, noCall: true},
 		// v1.86.1 (owner order 12-11, ruling 1959): CI_RUNNER_POOL is hosted,
 		// self-hosted or balanced; any other value, unset or empty included,
 		// fails preflight with an ::error:: and no call (v1.64 made it hosted).
@@ -1949,20 +2112,23 @@ func TestRunnerSelect(t *testing.T) {
 		{name: "CI_RUNNER_POOL self-hosted, a push to main where balanced would pick hosted: the Dells, no call", env: map[string]string{"POOL": "self-hosted"}, fix: load(s1(1, "queued")), overflow: true, notice: poolSelf, noCall: true},
 		{name: "CI_RUNNER_POOL self-hosted, a same-repository pull request, caps unset: the Dells, no call", env: map[string]string{"POOL": "self-hosted", "EVENT": "pull_request", "HEAD_REPO": "o/r", "C1": "", "C2": "", "HS": ""}, fix: load(), overflow: true, notice: poolSelf, noCall: true},
 		{name: "CI_RUNNER_POOL self-hosted, a fork's pull request: hosted", env: map[string]string{"POOL": "self-hosted", "EVENT": "pull_request", "HEAD_REPO": "someone/r"}, fix: load(), notice: "head repository is not this repository (a fork)", noCall: true},
-		{name: "CI_RUNNER_POOL self-hosted, a merge_group without CI_QUEUE_RUNNER_LABEL: hosted", env: map[string]string{"POOL": "self-hosted", "EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc"}, fix: load(), notice: noQueueLabel, noCall: true},
-		// v1.82, #4279: CI_QUEUE_RUNNER_LABEL is appended beside the pool
-		// label on a merge_group run only; a pull request and a push to main
-		// never take it. v1.89.0: under balanced such a run takes the queue
-		// runners first, and hosted is the overflow: a job that asks for the
-		// queue label waited past OW and longer than the oldest hosted one.
+		{name: "CI_RUNNER_POOL self-hosted, a merge_group without CI_QUEUE_RUNNER_LABEL: hosted", env: map[string]string{"POOL": "self-hosted", "EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc"}, fix: load(), notice: queueHosted, noCall: true},
+		// v1.94.0 (#4790): CI_QUEUE_RUNNER_LABEL is no longer read (v1.67 to
+		// v1.89.0 appended it to a merge_group run's pool label): such a run
+		// is hosted, and no other run changes.
 		{name: "a same-repository pull request with CI_QUEUE_RUNNER_LABEL set", env: map[string]string{"EVENT": "pull_request", "HEAD_REPO": "o/r", "QL": "merge-queue"}, fix: hostedFull, overflow: true, notice: toDells},
-		{name: "a merge_group with CI_QUEUE_RUNNER_LABEL set, the hosted pool full: the queue runners", env: map[string]string{"EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "merge-queue"}, fix: hostedFull, queue: true, notice: toDells, notice2: "the queue runner label merge-queue from CI_QUEUE_RUNNER_LABEL"},
-		{name: "a merge_group with CI_QUEUE_RUNNER_LABEL set, hosted below its share: the queue runners", env: map[string]string{"EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "merge-queue"}, fix: load(h(1, "in_progress"), s1(1, "in_progress")), queue: true, notice: "merge queue units first (v1.89.0)", notice2: toDells},
-		{name: "a merge_group with CI_QUEUE_RUNNER_LABEL set, a queue job waiting past the limit and no hosted one: hosted", env: map[string]string{"EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "merge-queue"}, fix: load(repeatJob(1, selJob(3, "queued", 2*time.Minute, append(slices.Clone(bigdiskDocker), "merge-queue")...))), notice: "merge queue overflow (v1.89.0)", notice2: toHosted},
-		{name: "CI_RUNNER_POOL self-hosted, a merge_group with CI_QUEUE_RUNNER_LABEL set: the queue runners, no call", env: map[string]string{"POOL": "self-hosted", "EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "merge-queue"}, fix: load(), queue: true, notice: poolSelf, noCall: true},
-		{name: "CI_RUNNER_POOL hosted, a merge_group with CI_QUEUE_RUNNER_LABEL set: hosted", env: map[string]string{"POOL": "hosted", "EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "merge-queue"}, fix: hostedFull, notice: poolHosted, noCall: true},
-		{name: "CI_RUNNER_POOL self-hosted, a merge_group with an invalid CI_QUEUE_RUNNER_LABEL: hosted", env: map[string]string{"POOL": "self-hosted", "EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "Bad"}, fix: load(), notice: noQueueLabel, warning: "CI_QUEUE_RUNNER_LABEL='Bad' is not a runner label", noCall: true},
-		{name: "CI_RUNNER_POOL self-hosted, a merge_group on refs/heads/main with CI_QUEUE_RUNNER_LABEL set: hosted", env: map[string]string{"POOL": "self-hosted", "EVENT": "merge_group", "QL": "merge-queue"}, fix: load(), notice: "a merge_group event on refs/heads/main, " + refused, noCall: true},
+		{name: "a merge_group with CI_QUEUE_RUNNER_LABEL set, the hosted pool full: hosted", env: map[string]string{"EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "merge-queue"}, fix: hostedFull, notice: queueHosted, noCall: true},
+		{name: "a merge_group with CI_QUEUE_RUNNER_LABEL set, hosted below its share: hosted", env: map[string]string{"EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "merge-queue"}, fix: load(h(1, "in_progress"), s1(1, "in_progress")), notice: queueHosted, noCall: true},
+		{name: "a merge_group with CI_QUEUE_RUNNER_LABEL set, a queue job waiting and no hosted one: hosted", env: map[string]string{"EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "merge-queue"}, fix: load(repeatJob(1, selJob(3, "queued", 2*time.Minute, append(slices.Clone(bigdiskDocker), "merge-queue")...))), notice: queueHosted, noCall: true},
+		{name: "CI_RUNNER_POOL self-hosted, a merge_group with CI_QUEUE_RUNNER_LABEL set: hosted", env: map[string]string{"POOL": "self-hosted", "EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "merge-queue"}, fix: load(), notice: queueHosted, noCall: true},
+		{name: "CI_RUNNER_POOL hosted, a merge_group with CI_QUEUE_RUNNER_LABEL set: hosted", env: map[string]string{"POOL": "hosted", "EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "merge-queue"}, fix: hostedFull, notice: queueHosted, noCall: true},
+		{name: "CI_RUNNER_POOL self-hosted, a merge_group with an invalid CI_QUEUE_RUNNER_LABEL: hosted, no warning", env: map[string]string{"POOL": "self-hosted", "EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "Bad"}, fix: load(), notice: queueHosted, noCall: true},
+		{name: "CI_RUNNER_POOL self-hosted, a merge_group on refs/heads/main with CI_QUEUE_RUNNER_LABEL set: hosted", env: map[string]string{"POOL": "self-hosted", "EVENT": "merge_group", "QL": "merge-queue"}, fix: load(), notice: queueHosted, noCall: true},
+		{name: "a merge_group, CI_RUNNER_POOL unset: hosted, preflight does not fail", env: map[string]string{"POOL": "", "EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc"}, fix: load(), notice: queueHosted, noCall: true},
+		{name: "a merge_group, CI_RUNNER_POOL unset, CI_QUEUE_RUNNER_LABEL set: hosted", env: map[string]string{"POOL": "", "EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "merge-queue"}, fix: load(), notice: queueHosted, noCall: true},
+		{name: "a merge_group, CI_RUNNER_POOL invalid: hosted, preflight does not fail", env: map[string]string{"POOL": "Balanced", "EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc"}, fix: load(), notice: queueHosted, noCall: true},
+		{name: "a merge_group, CI_RUNNER_POOL invalid, CI_QUEUE_RUNNER_LABEL set: hosted", env: map[string]string{"POOL": "Balanced", "EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "merge-queue"}, fix: load(), notice: queueHosted, noCall: true},
+		{name: "CI_RUNNER_POOL hosted, a merge_group without CI_QUEUE_RUNNER_LABEL: hosted", env: map[string]string{"POOL": "hosted", "EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc"}, fix: load(), notice: queueHosted, noCall: true},
 		{name: "CI_RUNNER_POOL self-hosted, a workflow_dispatch with CI_QUEUE_RUNNER_LABEL set: hosted", env: map[string]string{"POOL": "self-hosted", "EVENT": "workflow_dispatch", "QL": "merge-queue"}, fix: load(), notice: "a workflow_dispatch event, " + refused, noCall: true},
 		{name: "a push to main hosted by the balance with CI_QUEUE_RUNNER_LABEL set", env: map[string]string{"QL": "merge-queue"}, fix: load(h(1, "in_progress"), s1(1, "queued")), notice: toHosted},
 	} {
@@ -1973,9 +2139,6 @@ func TestRunnerSelect(t *testing.T) {
 			want := hostedOut
 			if c.overflow {
 				want = overflowOut
-			}
-			if c.queue {
-				want = queueOut
 			}
 			if c.fail != "" {
 				want = ""
@@ -2076,39 +2239,34 @@ func TestRunnerSelect_LimitVars(t *testing.T) {
 }
 
 // TestRunnerSelect_RuleVars: the selector reads its ci-template v1.62 to
-// v1.86.1 inputs from the event and the repository variables: the
-// repository's visibility, the merge queue's 90 s overflow wait (OW), the
-// main-only runner labels (v1.63), the pool switch (v1.64), the queue runner label
-// (v1.67) and the pull request runner label (v1.88.0). The behavioural cases
-// set these env names themselves, so only this test pins their sources.
+// v1.88.0 inputs from the event and the repository variables: the
+// repository's visibility, the main-only runner labels (v1.63), the pool
+// switch (v1.64) and the pull request runner label (v1.88.0). The behavioural
+// cases set these env names themselves, so only this test pins their sources.
+// Since v1.94.0 (#4790) it reads neither the queue runner label nor a merge
+// queue overflow wait.
 func TestRunnerSelect_RuleVars(t *testing.T) {
-	env, _ := selectorStep(t)
+	env, run := selectorStep(t)
 	for k, want := range map[string]string{
 		"PRIVATE": "${{ github.event.repository.private }}",
-		"OW":      "90",
 		"ML":      "${{ vars.CI_MAIN_RUNNER_LABEL }}",
 		"MLD":     "${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}",
 		"POOL":    "${{ vars.CI_RUNNER_POOL }}",
-		"QL":      "${{ vars.CI_QUEUE_RUNNER_LABEL }}",
 		"PL":      "${{ vars.CI_PR_RUNNER_LABEL }}",
 	} {
 		if env[k] != want {
 			t.Errorf("step %q env %s = %q; want %q", selectorStepName, k, env[k], want)
 		}
 	}
-}
-
-// TestRunnerSelect_OverflowWaitIsStrict: a merge queue run overflows only on
-// a wait past OW (90 s); a wait at OW is no overflow. The behavioural cases
-// cannot hit the exact second, so the comparison is pinned here.
-func TestRunnerSelect_OverflowWaitIsStrict(t *testing.T) {
-	_, run := selectorStep(t)
-	const want = `if [ "$QW" -gt "$OW" ] && [ "$HW" -lt "$QW" ]; then`
-	if strings.Count(run, want) != 1 {
-		t.Errorf("step %q does not test exactly once %s (a wait at OW is no overflow)", selectorStepName, want)
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		if k == "QL" || k == "OW" || strings.Contains(env[k], "CI_QUEUE_RUNNER_LABEL") {
+			t.Errorf("step %q still sets env %s = %q (removed in ci-template v1.94.0)", selectorStepName, k, env[k])
+		}
 	}
-	if strings.Contains(run, `-ge "$OW"`) {
-		t.Errorf("step %q compares a wait with -ge; a wait at OW must be no overflow", selectorStepName)
+	for _, gone := range []string{"CI_QUEUE_RUNNER_LABEL", "$QL", "${QL", "$OW", "$QW"} {
+		if strings.Contains(run, gone) {
+			t.Errorf("step %q still reads %s (removed in ci-template v1.94.0)", selectorStepName, gone)
+		}
 	}
 }
 
@@ -2119,7 +2277,7 @@ func TestRunnerSelect_OverflowWaitIsStrict(t *testing.T) {
 func TestRunnerSelect_MeasuredChoice(t *testing.T) {
 	env, run := selectorStep(t)
 	for _, want := range []string{
-		`elif [ "$SQ" -eq 0 ]; then`,
+		"\n" + `if [ "$SQ" -eq 0 ]; then`,
 		`elif [ "$HQ" -eq 0 ] && { [ "${PRIVATE:-}" = false ] || [ "$H" -lt "$HS" ]; }; then`,
 		`elif [ "${PRIVATE:-}" != false ] && [ "$H" -ge "$HS" ]; then`,
 		`[ "$OQ" -gt "$HW" ] || pick=self`,
@@ -2139,12 +2297,17 @@ func TestRunnerSelect_MeasuredChoice(t *testing.T) {
 }
 
 // TestCIHeaderNamesTemplateVersion: ci.yml's first line names the
-// ci-template version its rules follow, v1.90.0.
+// ci-template versions its rules follow, v1.95.0 first.
 func TestCIHeaderNamesTemplateVersion(t *testing.T) {
 	first, _, _ := strings.Cut(string(readCI(t)), "\n")
-	const want = "# ci-template: v1.90.0 rules ("
-	if !strings.HasPrefix(first, want) || !strings.Contains(first, ") + v1.89.1 rules (") {
-		t.Errorf("ci.yml's first line is %q; want it to start %q and to go on with v1.89.1's rules", first, want)
+	const want = "# ci-template: v1.95.0 rules ("
+	if !strings.HasPrefix(first, want) {
+		t.Errorf("ci.yml's first line is %q; want it to start %q", first, want)
+	}
+	for _, older := range []string{") + v1.94.0 rules (", ") + v1.90.0 rules (", ") + v1.89.1 rules ("} {
+		if !strings.Contains(first, older) {
+			t.Errorf("ci.yml's first line is %q; want it to go on with %q", first, older)
+		}
 	}
 }
 
