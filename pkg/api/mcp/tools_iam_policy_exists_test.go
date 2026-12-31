@@ -16,13 +16,16 @@ import (
 )
 
 // policyEngineComponents serves one in-memory policy engine; the IAM
-// policy verbs read nothing else from IAMComponents.
+// policy verbs read nothing else from IAMComponents. It has no tenant
+// manager, and says so when the service asks for one.
 type policyEngineComponents struct {
 	service.IAMComponents
 	engine *iam.PolicyEngine
 }
 
 func (c *policyEngineComponents) GetPolicyEngine() *iam.PolicyEngine { return c.engine }
+
+func (c *policyEngineComponents) GetTenantManager() iam.TenantManager { return nil }
 
 // unusedRaftNode satisfies the builder's raft node requirement; the IAM
 // policy verbs never reach it.
