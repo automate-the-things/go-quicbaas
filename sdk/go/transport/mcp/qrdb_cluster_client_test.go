@@ -18,7 +18,9 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"net/http"
+	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,8 +54,7 @@ var clusterTools = []string{
 }
 
 // newClusterMCPServer serves the cluster tools with reply and records each
-// call with its Authorization header. A quicbaas_login tool answers
-// tok-login for alice.
+// call with its Authorization header.
 func newClusterMCPServer(t *testing.T, reply func(tool string) *mcpgo.CallToolResult) (string, func() []clusterToolCall) {
 	t.Helper()
 	var (
@@ -61,13 +62,6 @@ func newClusterMCPServer(t *testing.T, reply func(tool string) *mcpgo.CallToolRe
 		calls []clusterToolCall
 	)
 	srv := mcpserver.NewMCPServer("qrdb-cluster", "1.0.0")
-	srv.AddTool(mcpgo.NewTool("quicbaas_login"), func(_ context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
-		args := req.GetArguments()
-		if args["username"] != "alice" || args["password"] != "s3cr3t" {
-			return mcpgo.NewToolResultError("bad login"), nil
-		}
-		return mcpgo.NewToolResultText(`{"access_token":"tok-login"}`), nil
-	})
 	for _, name := range clusterTools {
 		srv.AddTool(mcpgo.NewTool(name), func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 			auth, _ := ctx.Value(clusterAuthKey{}).(string)
@@ -123,14 +117,27 @@ func TestQRDBClusterClient_MCP_MembersReturnsTheShardAskedForWithTheToken(t *tes
 	assert.Equal(t, "Bearer "+clusterTestToken, got[0].auth)
 }
 
-func TestQRDBClusterClient_MCP_UsernameLoginCarriesItsToken(t *testing.T) {
-	url, calls := newClusterMCPServer(t, textReply(mcpPeersJSON))
-	c := newClusterMCPClient(t, url, WithCredentials("alice", "s3cr3t"))
-	_, err := c.Members(context.Background(), 1)
-	require.NoError(t, err)
-	got := calls()
-	require.Len(t, got, 1)
-	assert.Equal(t, "Bearer tok-login", got[0].auth)
+// TestQRDBClusterClient_MCP_PasswordLoginIsRefusedAndNothingIsSent pins that
+// a cluster client whose transport has only a user name and password is
+// refused before anything is sent: MCP has no password login.
+func TestQRDBClusterClient_MCP_PasswordLoginIsRefusedAndNothingIsSent(t *testing.T) {
+	const password = "s3cr3t"
+	for name, call := range clusterClientCalls() {
+		t.Run(name, func(t *testing.T) {
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			t.Cleanup(srv.Close)
+
+			err := call(newClusterMCPClient(t, srv.URL, WithCredentials("alice", password)))
+			require.True(t, sdkerrors.IsPasswordLoginUnsupported(err), "%s: got %v, want a PasswordLoginUnsupportedError", name, err)
+			assert.True(t, sdkerrors.IsUnimplemented(err), "%s: code = %v, want Unimplemented", name, sdkerrors.Code(err))
+			assert.NotContains(t, err.Error(), password, "%s: the error text contains the password", name)
+			assert.Zero(t, requests.Load(), "%s: the server received a request", name)
+		})
+	}
 }
 
 func TestQRDBClusterClient_MCP_MembersOfAMissingShardIsShardNotFound(t *testing.T) {
@@ -150,8 +157,10 @@ func TestQRDBClusterClient_MCP_LeaderDecodesAnIDAbove2To53(t *testing.T) {
 	assert.Equal(t, map[string]any{"shard_id": "9007199254740993"}, calls()[0].args)
 }
 
-func TestQRDBClusterClient_MCP_EmptyOrUnreadableReplyIsAnError(t *testing.T) {
-	calls := map[string]func(*QRDBClusterClient) error{
+// clusterClientCalls calls each of the eight methods of the cluster client
+// once, by method name.
+func clusterClientCalls() map[string]func(*QRDBClusterClient) error {
+	return map[string]func(*QRDBClusterClient) error{
 		"Members":            func(c *QRDBClusterClient) error { _, err := c.Members(context.Background(), 1); return err },
 		"Leader":             func(c *QRDBClusterClient) error { _, _, err := c.Leader(context.Background(), 1); return err },
 		"AddReplica":         func(c *QRDBClusterClient) error { return c.AddReplica(context.Background(), 1, 4, "n4:7000", "") },
@@ -167,8 +176,11 @@ func TestQRDBClusterClient_MCP_EmptyOrUnreadableReplyIsAnError(t *testing.T) {
 			return err
 		},
 	}
+}
+
+func TestQRDBClusterClient_MCP_EmptyOrUnreadableReplyIsAnError(t *testing.T) {
 	for _, text := range []string{"", "null", "{not json"} {
-		for name, call := range calls {
+		for name, call := range clusterClientCalls() {
 			t.Run(name+"/"+text, func(t *testing.T) {
 				url, got := newClusterMCPServer(t, textReply(text))
 				require.Error(t, call(newClusterMCPClient(t, url)), "%s accepted the reply %q", name, text)
