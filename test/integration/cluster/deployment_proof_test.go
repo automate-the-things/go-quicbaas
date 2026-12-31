@@ -70,6 +70,11 @@ const (
 	deploymentProofKeyAdminKey     = "DEPLOYMENT_PROOF_ADMIN_KEY"
 
 	deploymentProofRequestTimeout = 30 * time.Second
+
+	// deploymentProofLoginTimeout bounds how long the survivors may take to
+	// accept the tenant operator's login after the leader stopped: an election
+	// and the user lookup that needs the new leader.
+	deploymentProofLoginTimeout = 90 * time.Second
 )
 
 // dpState is what the formation run hands to the leader-stop run. It is
@@ -217,6 +222,7 @@ func TestDeploymentProof_AfterLeaderStop(t *testing.T) {
 	keyPEM, err := os.ReadFile(state.operatorKeyPath)
 	require.NoError(t, err, "read %s", state.operatorKeyPath)
 	helpers.AdoptTenantOperator(survivors[0], state.tenantID, certPEM, keyPEM)
+	dpWaitForLogin(t, survivors[0])
 	adminCertPEM, err := os.ReadFile(state.adminCertPath)
 	require.NoError(t, err, "read %s", state.adminCertPath)
 	adminKeyPEM, err := os.ReadFile(state.adminKeyPath)
@@ -341,6 +347,22 @@ func dpVersion(ctx context.Context, url string) (*dpVersionView, error) {
 		return nil, err
 	}
 	return &v, nil
+}
+
+// dpWaitForLogin repeats the adopted tenant operator's login at url until the
+// node accepts it. A node without a leader cannot look the user up and refuses
+// the certificate as unknown, so the login is what waits for the election;
+// dpWaitForLeader then reads the leader as the adopted tenant admin. A
+// certificate the cluster does not know is refused every time, and the test
+// fails with the node's last answer once deploymentProofLoginTimeout elapses.
+func dpWaitForLogin(t *testing.T, url string) {
+	t.Helper()
+	pollUntil(t, deploymentProofLoginTimeout, "tenant operator login at "+url,
+		func(ctx context.Context) (bool, error) {
+			// The registry keeps the bearer, so later clients reuse this login.
+			_, err := helpers.TenantOperatorHTTPClient(ctx, deploymentProofRequestTimeout)
+			return err == nil, err
+		})
 }
 
 // dpWaitForLeader waits until every node names the same platform-shard leader,

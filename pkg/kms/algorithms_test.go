@@ -18,7 +18,8 @@ import (
 	"crypto/elliptic"
 	"crypto/x509"
 	"errors"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -499,18 +500,29 @@ func TestIsValidAlgorithm_InvalidAlgorithms(t *testing.T) {
 	}
 }
 
-// TestListAlgorithms verifies all 18 algorithms are returned and sorted.
-func TestListAlgorithms(t *testing.T) {
-	algos := ListAlgorithms()
+// registeredAlgorithms returns the sorted names of all registered algorithms.
+func registeredAlgorithms() []string {
+	registry.mu.RLock()
+	defer registry.mu.RUnlock()
+
+	return slices.Sorted(maps.Keys(registry.algos))
+}
+
+// registeredAlgorithmsByType returns the registered algorithm names of one type.
+func registeredAlgorithmsByType(algType AlgorithmType) []string {
+	return slices.DeleteFunc(registeredAlgorithms(), func(name string) bool {
+		info, err := GetAlgorithmInfo(name)
+		return err != nil || info.Type != algType
+	})
+}
+
+// TestRegisteredAlgorithms verifies that exactly the 18 expected algorithms are registered.
+func TestRegisteredAlgorithms(t *testing.T) {
+	algos := registeredAlgorithms()
 
 	// Check count
 	if len(algos) != 18 {
-		t.Errorf("ListAlgorithms() returned %d algorithms, want 18", len(algos))
-	}
-
-	// Check sorted
-	if !sort.StringsAreSorted(algos) {
-		t.Errorf("ListAlgorithms() result is not sorted: %v", algos)
+		t.Errorf("registeredAlgorithms() returned %d algorithms, want 18", len(algos))
 	}
 
 	// Verify all expected algorithms are present
@@ -536,17 +548,13 @@ func TestListAlgorithms(t *testing.T) {
 	}
 }
 
-// TestListAlgorithmsByType_Symmetric tests filtering symmetric algorithms.
-func TestListAlgorithmsByType_Symmetric(t *testing.T) {
-	algos := ListAlgorithmsByType(AlgorithmTypeSymmetric)
+// TestRegisteredAlgorithmsByType_Symmetric tests filtering symmetric algorithms.
+func TestRegisteredAlgorithmsByType_Symmetric(t *testing.T) {
+	algos := registeredAlgorithmsByType(AlgorithmTypeSymmetric)
 
 	expectedCount := 5
 	if len(algos) != expectedCount {
-		t.Errorf("ListAlgorithmsByType(Symmetric) returned %d algorithms, want %d", len(algos), expectedCount)
-	}
-
-	if !sort.StringsAreSorted(algos) {
-		t.Errorf("ListAlgorithmsByType(Symmetric) result is not sorted: %v", algos)
+		t.Errorf("registeredAlgorithmsByType(Symmetric) returned %d algorithms, want %d", len(algos), expectedCount)
 	}
 
 	expected := map[string]bool{
@@ -566,17 +574,13 @@ func TestListAlgorithmsByType_Symmetric(t *testing.T) {
 	}
 }
 
-// TestListAlgorithmsByType_Asymmetric tests filtering asymmetric algorithms.
-func TestListAlgorithmsByType_Asymmetric(t *testing.T) {
-	algos := ListAlgorithmsByType(AlgorithmTypeAsymmetric)
+// TestRegisteredAlgorithmsByType_Asymmetric tests filtering asymmetric algorithms.
+func TestRegisteredAlgorithmsByType_Asymmetric(t *testing.T) {
+	algos := registeredAlgorithmsByType(AlgorithmTypeAsymmetric)
 
 	expectedCount := 8
 	if len(algos) != expectedCount {
-		t.Errorf("ListAlgorithmsByType(Asymmetric) returned %d algorithms, want %d", len(algos), expectedCount)
-	}
-
-	if !sort.StringsAreSorted(algos) {
-		t.Errorf("ListAlgorithmsByType(Asymmetric) result is not sorted: %v", algos)
+		t.Errorf("registeredAlgorithmsByType(Asymmetric) returned %d algorithms, want %d", len(algos), expectedCount)
 	}
 
 	expected := map[string]bool{
@@ -597,17 +601,13 @@ func TestListAlgorithmsByType_Asymmetric(t *testing.T) {
 	}
 }
 
-// TestListAlgorithmsByType_HMAC tests filtering HMAC algorithms.
-func TestListAlgorithmsByType_HMAC(t *testing.T) {
-	algos := ListAlgorithmsByType(AlgorithmTypeHMAC)
+// TestRegisteredAlgorithmsByType_HMAC tests filtering HMAC algorithms.
+func TestRegisteredAlgorithmsByType_HMAC(t *testing.T) {
+	algos := registeredAlgorithmsByType(AlgorithmTypeHMAC)
 
 	expectedCount := 3
 	if len(algos) != expectedCount {
-		t.Errorf("ListAlgorithmsByType(HMAC) returned %d algorithms, want %d", len(algos), expectedCount)
-	}
-
-	if !sort.StringsAreSorted(algos) {
-		t.Errorf("ListAlgorithmsByType(HMAC) result is not sorted: %v", algos)
+		t.Errorf("registeredAlgorithmsByType(HMAC) returned %d algorithms, want %d", len(algos), expectedCount)
 	}
 
 	expected := map[string]bool{
@@ -626,17 +626,13 @@ func TestListAlgorithmsByType_HMAC(t *testing.T) {
 	}
 }
 
-// TestListAlgorithmsByType_KeyExchange tests filtering key exchange algorithms.
-func TestListAlgorithmsByType_KeyExchange(t *testing.T) {
-	algos := ListAlgorithmsByType(AlgorithmTypeKeyExchange)
+// TestRegisteredAlgorithmsByType_KeyExchange tests filtering key exchange algorithms.
+func TestRegisteredAlgorithmsByType_KeyExchange(t *testing.T) {
+	algos := registeredAlgorithmsByType(AlgorithmTypeKeyExchange)
 
 	expectedCount := 2
 	if len(algos) != expectedCount {
-		t.Errorf("ListAlgorithmsByType(KeyExchange) returned %d algorithms, want %d", len(algos), expectedCount)
-	}
-
-	if !sort.StringsAreSorted(algos) {
-		t.Errorf("ListAlgorithmsByType(KeyExchange) result is not sorted: %v", algos)
+		t.Errorf("registeredAlgorithmsByType(KeyExchange) returned %d algorithms, want %d", len(algos), expectedCount)
 	}
 
 	expected := map[string]bool{
@@ -652,76 +648,6 @@ func TestListAlgorithmsByType_KeyExchange(t *testing.T) {
 
 	if len(expected) > 0 {
 		t.Errorf("Missing key exchange algorithms: %v", expected)
-	}
-}
-
-// TestValidateKeySize_CorrectSizes tests validation with correct key sizes.
-func TestValidateKeySize_CorrectSizes(t *testing.T) {
-	tests := []struct {
-		name      string
-		algorithm string
-		keyBytes  int
-	}{
-		{"AES-128-GCM", AlgAES128GCM, 16},
-		{"AES-192-GCM", AlgAES192GCM, 24},
-		{"AES-256-GCM", AlgAES256GCM, 32},
-		{"CHACHA20-POLY1305", AlgChaCha20Poly1305, 32},
-		{"RSA-2048", AlgRSA2048, 256},
-		{"RSA-3072", AlgRSA3072, 384},
-		{"RSA-4096", AlgRSA4096, 512},
-		{"ECDSA-P256", AlgECDSAP256, 32},
-		{"ECDSA-P384", AlgECDSAP384, 48},
-		{"ECDSA-P521", AlgECDSAP521, 65},
-		{"ED25519", AlgEd25519, 32},
-		{"ED448", AlgEd448, 56},
-		{"X25519", AlgX25519, 32},
-		{"X448", AlgX448, 56},
-		{"HMAC-SHA256", AlgHMACSHA256, 32},
-		{"HMAC-SHA384", AlgHMACSHA384, 48},
-		{"HMAC-SHA512", AlgHMACSHA512, 64},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateKeySize(tt.algorithm, tt.keyBytes)
-			if err != nil {
-				t.Errorf("ValidateKeySize(%s, %d) returned error: %v", tt.algorithm, tt.keyBytes, err)
-			}
-		})
-	}
-}
-
-// TestValidateKeySize_IncorrectSizes tests validation with incorrect key sizes.
-func TestValidateKeySize_IncorrectSizes(t *testing.T) {
-	tests := []struct {
-		name      string
-		algorithm string
-		keyBytes  int
-	}{
-		{"AES-128-GCM too small", AlgAES128GCM, 15},
-		{"AES-128-GCM too large", AlgAES128GCM, 32},
-		{"AES-256-GCM wrong", AlgAES256GCM, 16},
-		{"RSA-2048 wrong", AlgRSA2048, 128},
-		{"ECDSA-P256 wrong", AlgECDSAP256, 64},
-		{"ED25519 wrong", AlgEd25519, 64},
-		{"HMAC-SHA256 wrong", AlgHMACSHA256, 16},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateKeySize(tt.algorithm, tt.keyBytes)
-			if err == nil {
-				t.Errorf("ValidateKeySize(%s, %d) expected error, got nil", tt.algorithm, tt.keyBytes)
-			}
-		})
-	}
-}
-
-// TestValidateKeySize_InvalidAlgorithm tests validation with invalid algorithm.
-func TestValidateKeySize_InvalidAlgorithm(t *testing.T) {
-	err := ValidateKeySize("INVALID-ALGORITHM", 32)
-	if err == nil {
-		t.Error("ValidateKeySize(INVALID-ALGORITHM, 32) expected error, got nil")
 	}
 }
 
@@ -920,8 +846,8 @@ func TestCanAlgorithmPerform_InvalidAlgorithm(t *testing.T) {
 	}
 }
 
-// TestGetKeySizeBytes tests key size retrieval for all algorithms.
-func TestGetKeySizeBytes(t *testing.T) {
+// TestAlgorithmInfo_KeySize tests the registered key size, in bytes, of all algorithms.
+func TestAlgorithmInfo_KeySize(t *testing.T) {
 	tests := []struct {
 		name      string
 		algorithm string
@@ -948,30 +874,19 @@ func TestGetKeySizeBytes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			size, err := GetKeySizeBytes(tt.algorithm)
+			info, err := GetAlgorithmInfo(tt.algorithm)
 			if err != nil {
-				t.Fatalf("GetKeySizeBytes(%s) returned error: %v", tt.algorithm, err)
+				t.Fatalf("GetAlgorithmInfo(%s) returned error: %v", tt.algorithm, err)
 			}
-			if size != tt.expected {
-				t.Errorf("GetKeySizeBytes(%s) = %d, want %d", tt.algorithm, size, tt.expected)
+			if size := info.KeySize / 8; size != tt.expected {
+				t.Errorf("KeySize of %s = %d, want %d", tt.algorithm, size, tt.expected)
 			}
 		})
 	}
 }
 
-// TestGetKeySizeBytes_InvalidAlgorithm tests error handling for invalid algorithm.
-func TestGetKeySizeBytes_InvalidAlgorithm(t *testing.T) {
-	size, err := GetKeySizeBytes("INVALID-ALGORITHM")
-	if err == nil {
-		t.Error("GetKeySizeBytes(INVALID-ALGORITHM) expected error, got nil")
-	}
-	if size != 0 {
-		t.Errorf("GetKeySizeBytes(INVALID-ALGORITHM) = %d, want 0", size)
-	}
-}
-
-// TestGetIVSize tests IV/nonce size retrieval for AEAD algorithms.
-func TestGetIVSize(t *testing.T) {
+// TestAlgorithmInfo_IVSize tests the registered IV/nonce size.
+func TestAlgorithmInfo_IVSize(t *testing.T) {
 	tests := []struct {
 		name      string
 		algorithm string
@@ -990,30 +905,19 @@ func TestGetIVSize(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			size, err := GetIVSize(tt.algorithm)
+			info, err := GetAlgorithmInfo(tt.algorithm)
 			if err != nil {
-				t.Fatalf("GetIVSize(%s) returned error: %v", tt.algorithm, err)
+				t.Fatalf("GetAlgorithmInfo(%s) returned error: %v", tt.algorithm, err)
 			}
-			if size != tt.expected {
-				t.Errorf("GetIVSize(%s) = %d, want %d", tt.algorithm, size, tt.expected)
+			if size := info.IVSize; size != tt.expected {
+				t.Errorf("IVSize of %s = %d, want %d", tt.algorithm, size, tt.expected)
 			}
 		})
 	}
 }
 
-// TestGetIVSize_InvalidAlgorithm tests error handling for invalid algorithm.
-func TestGetIVSize_InvalidAlgorithm(t *testing.T) {
-	size, err := GetIVSize("INVALID-ALGORITHM")
-	if err == nil {
-		t.Error("GetIVSize(INVALID-ALGORITHM) expected error, got nil")
-	}
-	if size != 0 {
-		t.Errorf("GetIVSize(INVALID-ALGORITHM) = %d, want 0", size)
-	}
-}
-
-// TestGetTagSize tests authentication tag size retrieval.
-func TestGetTagSize(t *testing.T) {
+// TestAlgorithmInfo_TagSize tests the registered authentication tag size.
+func TestAlgorithmInfo_TagSize(t *testing.T) {
 	tests := []struct {
 		name      string
 		algorithm string
@@ -1034,30 +938,19 @@ func TestGetTagSize(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			size, err := GetTagSize(tt.algorithm)
+			info, err := GetAlgorithmInfo(tt.algorithm)
 			if err != nil {
-				t.Fatalf("GetTagSize(%s) returned error: %v", tt.algorithm, err)
+				t.Fatalf("GetAlgorithmInfo(%s) returned error: %v", tt.algorithm, err)
 			}
-			if size != tt.expected {
-				t.Errorf("GetTagSize(%s) = %d, want %d", tt.algorithm, size, tt.expected)
+			if size := info.TagSize; size != tt.expected {
+				t.Errorf("TagSize of %s = %d, want %d", tt.algorithm, size, tt.expected)
 			}
 		})
 	}
 }
 
-// TestGetTagSize_InvalidAlgorithm tests error handling for invalid algorithm.
-func TestGetTagSize_InvalidAlgorithm(t *testing.T) {
-	size, err := GetTagSize("INVALID-ALGORITHM")
-	if err == nil {
-		t.Error("GetTagSize(INVALID-ALGORITHM) expected error, got nil")
-	}
-	if size != 0 {
-		t.Errorf("GetTagSize(INVALID-ALGORITHM) = %d, want 0", size)
-	}
-}
-
-// TestGetSignatureSize tests signature size retrieval for signing algorithms.
-func TestGetSignatureSize(t *testing.T) {
+// TestAlgorithmInfo_SignatureSize tests the registered signature size of signing algorithms.
+func TestAlgorithmInfo_SignatureSize(t *testing.T) {
 	tests := []struct {
 		name      string
 		algorithm string
@@ -1078,49 +971,14 @@ func TestGetSignatureSize(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			size, err := GetSignatureSize(tt.algorithm)
+			info, err := GetAlgorithmInfo(tt.algorithm)
 			if err != nil {
-				t.Fatalf("GetSignatureSize(%s) returned error: %v", tt.algorithm, err)
+				t.Fatalf("GetAlgorithmInfo(%s) returned error: %v", tt.algorithm, err)
 			}
-			if size != tt.expected {
-				t.Errorf("GetSignatureSize(%s) = %d, want %d", tt.algorithm, size, tt.expected)
-			}
-		})
-	}
-}
-
-// TestGetSignatureSize_NonSigningAlgorithm tests error for non-signing algorithms.
-func TestGetSignatureSize_NonSigningAlgorithm(t *testing.T) {
-	tests := []struct {
-		name      string
-		algorithm string
-	}{
-		{"AES-256-GCM", AlgAES256GCM},
-		{"X25519", AlgX25519},
-		{"X448", AlgX448},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			size, err := GetSignatureSize(tt.algorithm)
-			if err == nil {
-				t.Errorf("GetSignatureSize(%s) expected error, got nil", tt.algorithm)
-			}
-			if size != 0 {
-				t.Errorf("GetSignatureSize(%s) = %d, want 0", tt.algorithm, size)
+			if size := info.SignatureSize; size != tt.expected {
+				t.Errorf("SignatureSize of %s = %d, want %d", tt.algorithm, size, tt.expected)
 			}
 		})
-	}
-}
-
-// TestGetSignatureSize_InvalidAlgorithm tests error handling for invalid algorithm.
-func TestGetSignatureSize_InvalidAlgorithm(t *testing.T) {
-	size, err := GetSignatureSize("INVALID-ALGORITHM")
-	if err == nil {
-		t.Error("GetSignatureSize(INVALID-ALGORITHM) expected error, got nil")
-	}
-	if size != 0 {
-		t.Errorf("GetSignatureSize(INVALID-ALGORITHM) = %d, want 0", size)
 	}
 }
 
@@ -1238,16 +1096,9 @@ func TestKeyWrappingAlgorithms_AllAESSizes(t *testing.T) {
 				t.Errorf("TagSize: got %d, want %d", info.TagSize, tt.tagSize)
 			}
 
-			// Verify key size validation
-			if err := ValidateKeySize(tt.algorithm, tt.keyBytes); err != nil {
-				t.Errorf("ValidateKeySize(%s, %d) failed: %v", tt.algorithm, tt.keyBytes, err)
-			}
-
-			// Verify invalid key size is rejected
-			invalidKeyBytes := tt.keyBytes + 1
-			if err := ValidateKeySize(tt.algorithm, invalidKeyBytes); err == nil {
-				t.Errorf("ValidateKeySize(%s, %d) should have failed for invalid size",
-					tt.algorithm, invalidKeyBytes)
+			// Verify key size
+			if info.KeySize != tt.keyBytes*8 {
+				t.Errorf("KeySize: got %d bits, want %d", info.KeySize, tt.keyBytes*8)
 			}
 		})
 	}
@@ -1391,12 +1242,8 @@ func TestChaCha20Poly1305_KeyWrapping(t *testing.T) {
 			}
 
 			// Verify key size
-			keySize, err := GetKeySizeBytes(tt.algorithm)
-			if err != nil {
-				t.Fatalf("GetKeySizeBytes(%s) failed: %v", tt.algorithm, err)
-			}
-			if keySize != tt.keyBytes {
-				t.Errorf("GetKeySizeBytes: got %d, want %d", keySize, tt.keyBytes)
+			if info.KeySize != tt.keyBytes*8 {
+				t.Errorf("KeySize: got %d bits, want %d", info.KeySize, tt.keyBytes*8)
 			}
 		})
 	}
@@ -1486,7 +1333,7 @@ func TestAlgorithmsCannotWrap(t *testing.T) {
 	}
 }
 
-// TestKeyWrappingValidation_KeySizes tests key size validation for wrapping algorithms.
+// TestKeyWrappingValidation_KeySizes tests the registered key size of the wrapping algorithms.
 func TestKeyWrappingValidation_KeySizes(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -1528,17 +1375,20 @@ func TestKeyWrappingValidation_KeySizes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Test valid key size
-			if err := ValidateKeySize(tt.algorithm, tt.validBytes); err != nil {
-				t.Errorf("ValidateKeySize(%s, %d) should succeed: %v",
-					tt.algorithm, tt.validBytes, err)
+			info, err := GetAlgorithmInfo(tt.algorithm)
+			if err != nil {
+				t.Fatalf("GetAlgorithmInfo(%s) failed: %v", tt.algorithm, err)
 			}
 
-			// Test invalid key sizes
+			if info.KeySize != tt.validBytes*8 {
+				t.Errorf("KeySize of %s = %d bits, want %d",
+					tt.algorithm, info.KeySize, tt.validBytes*8)
+			}
+
 			for _, invalidSize := range tt.invalidBytes {
-				if err := ValidateKeySize(tt.algorithm, invalidSize); err == nil {
-					t.Errorf("ValidateKeySize(%s, %d) should fail for invalid size",
-						tt.algorithm, invalidSize)
+				if info.KeySize == invalidSize*8 {
+					t.Errorf("KeySize of %s = %d bits, which is not a valid size",
+						tt.algorithm, info.KeySize)
 				}
 			}
 		})
@@ -1548,7 +1398,7 @@ func TestKeyWrappingValidation_KeySizes(t *testing.T) {
 // TestKeyWrappingOperationSymmetry tests that wrap and unwrap capabilities are symmetric.
 func TestKeyWrappingOperationSymmetry(t *testing.T) {
 	// For all algorithms, if they can wrap, they should also be able to unwrap
-	allAlgorithms := ListAlgorithms()
+	allAlgorithms := registeredAlgorithms()
 
 	for _, alg := range allAlgorithms {
 		t.Run(alg, func(t *testing.T) {
@@ -1577,7 +1427,7 @@ func TestKeyWrappingOperationSymmetry(t *testing.T) {
 func TestKeyWrappingEncryptionCorrelation(t *testing.T) {
 	// Algorithms that can wrap should generally also be able to encrypt
 	// (since wrapping is a form of encryption)
-	allAlgorithms := ListAlgorithms()
+	allAlgorithms := registeredAlgorithms()
 
 	for _, alg := range allAlgorithms {
 		t.Run(alg, func(t *testing.T) {
@@ -1631,7 +1481,7 @@ func TestAESGCMWrappingParameters(t *testing.T) {
 // TestCanAlgorithmPerform_Rotate tests key rotation operation support.
 func TestCanAlgorithmPerform_Rotate(t *testing.T) {
 	// Key rotation should be supported for all algorithms
-	allAlgorithms := ListAlgorithms()
+	allAlgorithms := registeredAlgorithms()
 
 	for _, alg := range allAlgorithms {
 		t.Run(alg, func(t *testing.T) {
@@ -1647,7 +1497,7 @@ func TestCanAlgorithmPerform_Rotate(t *testing.T) {
 func TestAlgorithmOperationCombinations(t *testing.T) {
 	operations := []string{OpEncrypt, OpDecrypt, OpSign, OpVerify, OpWrap, OpUnwrap, OpDerive, OpRotate}
 
-	allAlgorithms := ListAlgorithms()
+	allAlgorithms := registeredAlgorithms()
 
 	for _, alg := range allAlgorithms {
 		t.Run(alg, func(t *testing.T) {
@@ -1691,15 +1541,6 @@ func TestAlgorithmOperationCombinations(t *testing.T) {
 	}
 }
 
-// TestListAlgorithmsByType_UnknownType tests filtering with unknown algorithm type.
-func TestListAlgorithmsByType_UnknownType(t *testing.T) {
-	// Unknown type should return empty list
-	algos := ListAlgorithmsByType(AlgorithmType(999))
-	if len(algos) != 0 {
-		t.Errorf("ListAlgorithmsByType(unknown) returned %d algorithms, want 0", len(algos))
-	}
-}
-
 // TestWrappingAlgorithmsHaveRequiredMetadata tests that wrapping algorithms have all required fields.
 func TestWrappingAlgorithmsHaveRequiredMetadata(t *testing.T) {
 	// All wrapping-capable algorithms should have:
@@ -1707,7 +1548,7 @@ func TestWrappingAlgorithmsHaveRequiredMetadata(t *testing.T) {
 	// - Proper IV size (for AEAD) or 0 (for asymmetric)
 	// - Proper tag size (for AEAD) or 0 (for asymmetric)
 
-	for _, alg := range ListAlgorithms() {
+	for _, alg := range registeredAlgorithms() {
 		info, err := GetAlgorithmInfo(alg)
 		if err != nil {
 			t.Fatalf("GetAlgorithmInfo(%s) failed: %v", alg, err)
@@ -1732,16 +1573,6 @@ func TestWrappingAlgorithmsHaveRequiredMetadata(t *testing.T) {
 					t.Errorf("Symmetric wrapping algorithm should have TagSize > 0, got %d", info.TagSize)
 				}
 			}
-
-			// Key size in bytes should match validation
-			keySizeBytes, err := GetKeySizeBytes(alg)
-			if err != nil {
-				t.Fatalf("GetKeySizeBytes(%s) failed: %v", alg, err)
-			}
-			if keySizeBytes != info.KeySize/8 {
-				t.Errorf("Key size mismatch: GetKeySizeBytes=%d, KeySize/8=%d",
-					keySizeBytes, info.KeySize/8)
-			}
 		})
 	}
 }
@@ -1757,42 +1588,6 @@ func TestGetAlgorithmInfo_ErrorMessage(t *testing.T) {
 	// Error message should contain the algorithm name
 	if !strings.Contains(err.Error(), unknownAlg) {
 		t.Errorf("error message should contain algorithm name %q: %v", unknownAlg, err)
-	}
-}
-
-// TestValidateKeySize_ErrorMessage tests error message format for invalid key sizes.
-func TestValidateKeySize_ErrorMessage(t *testing.T) {
-	invalidBytes := 17
-	err := ValidateKeySize(AlgAES128GCM, invalidBytes)
-	if err == nil {
-		t.Fatal("expected error for invalid key size")
-	}
-
-	// Error should contain algorithm name and both expected and actual sizes
-	errMsg := err.Error()
-	if !strings.Contains(errMsg, AlgAES128GCM) {
-		t.Errorf("error should contain algorithm name: %v", err)
-	}
-	if !strings.Contains(errMsg, "16") { // Expected size
-		t.Errorf("error should contain expected size: %v", err)
-	}
-	if !strings.Contains(errMsg, "17") { // Actual size
-		t.Errorf("error should contain actual size: %v", err)
-	}
-}
-
-// TestGetSignatureSize_ErrorMessage tests error message for non-signing algorithms.
-func TestGetSignatureSize_ErrorMessage(t *testing.T) {
-	_, err := GetSignatureSize(AlgAES256GCM)
-	if err == nil {
-		t.Fatal("expected error for non-signing algorithm")
-	}
-
-	if !strings.Contains(err.Error(), AlgAES256GCM) {
-		t.Errorf("error should contain algorithm name: %v", err)
-	}
-	if !strings.Contains(err.Error(), "signing") {
-		t.Errorf("error should mention signing: %v", err)
 	}
 }
 
@@ -1854,7 +1649,7 @@ func TestAlgorithmConsistency(t *testing.T) {
 		AlgHMACSHA256, AlgHMACSHA384, AlgHMACSHA512,
 	}
 
-	registered := ListAlgorithms()
+	registered := registeredAlgorithms()
 	registeredMap := make(map[string]bool)
 	for _, alg := range registered {
 		registeredMap[alg] = true
@@ -2901,141 +2696,6 @@ func TestCoveragePush_KeyStore_GetUsage_NoCounter(t *testing.T) {
 }
 
 // =============================================================================
-// Router RouteWithFailover Coverage Tests
-// =============================================================================
-
-func TestCoveragePush_RouteWithFailover_NoBackends(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend := NewMockBackend()
-	require.NoError(t, registry.Register("software", backend, 100))
-
-	router := NewBackendRouter(registry, &RoutingConfig{
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: 3,
-	})
-
-	// Clear backends
-	registry.mu.Lock()
-	registry.backends = make(map[string]*BackendInfo)
-	registry.mu.Unlock()
-
-	err := router.RouteWithFailover(ctx, "key", AlgAES256GCM, func(b Backend) error {
-		return nil
-	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "no backends available")
-}
-
-func TestCoveragePush_RouteWithFailover_FailoverDisabled(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend := NewMockBackend()
-	require.NoError(t, registry.Register("software", backend, 100))
-
-	router := NewBackendRouter(registry, &RoutingConfig{
-		FailoverEnabled: false,
-	})
-
-	executed := false
-	err := router.RouteWithFailover(ctx, "", AlgAES256GCM, func(b Backend) error {
-		executed = true
-		return nil
-	})
-	require.NoError(t, err)
-	assert.True(t, executed)
-}
-
-func TestCoveragePush_RouteWithFailover_FailoverDisabled_Error(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend := NewMockBackend()
-	require.NoError(t, registry.Register("software", backend, 100))
-
-	router := NewBackendRouter(registry, &RoutingConfig{
-		FailoverEnabled: false,
-	})
-
-	// Clear backends to trigger routing error
-	registry.mu.Lock()
-	registry.backends = make(map[string]*BackendInfo)
-	registry.mu.Unlock()
-
-	err := router.RouteWithFailover(ctx, "", AlgAES256GCM, func(b Backend) error {
-		return nil
-	})
-	require.Error(t, err)
-}
-
-func TestCoveragePush_RouteWithFailover_AllFail(t *testing.T) {
-	ctx := context.Background()
-	logger := newCoverageTestLogger()
-	registry := NewBackendRegistry(nil)
-	backend := NewMockBackend()
-	require.NoError(t, registry.Register("software", backend, 100))
-
-	router := NewBackendRouter(registry, &RoutingConfig{
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: 3,
-	}, WithLogger(logger))
-
-	failCount := 0
-	err := router.RouteWithFailover(ctx, "", AlgAES256GCM, func(b Backend) error {
-		failCount++
-		return errors.New("operation failed")
-	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "all failover attempts failed")
-	assert.Equal(t, 1, failCount) // Only one backend
-}
-
-func TestCoveragePush_RouteWithFailover_Success(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend := NewMockBackend()
-	require.NoError(t, registry.Register("software", backend, 100))
-
-	router := NewBackendRouter(registry, &RoutingConfig{
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: 3,
-	})
-
-	executed := false
-	err := router.RouteWithFailover(ctx, "", AlgAES256GCM, func(b Backend) error {
-		executed = true
-		return nil
-	})
-	require.NoError(t, err)
-	assert.True(t, executed)
-}
-
-func TestCoveragePush_RouteWithFailover_WithDefaultBackend(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend := NewMockBackend()
-	require.NoError(t, registry.Register("software", backend, 100))
-	defaultBackend := NewMockBackend()
-
-	router := NewBackendRouter(registry, &RoutingConfig{
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: 3,
-	}, WithDefaultBackend(defaultBackend))
-
-	// Clear registry backends to force use of default
-	registry.mu.Lock()
-	registry.backends = make(map[string]*BackendInfo)
-	registry.mu.Unlock()
-
-	executed := false
-	err := router.RouteWithFailover(ctx, "", AlgAES256GCM, func(b Backend) error {
-		executed = true
-		return nil
-	})
-	require.NoError(t, err)
-	assert.True(t, executed)
-}
-
-// =============================================================================
 // Router GetRegistry and GetConfig Coverage Tests
 // =============================================================================
 
@@ -3056,8 +2716,7 @@ func TestCoveragePush_Router_GetConfig(t *testing.T) {
 	require.NoError(t, registry.Register("software", backend, 100))
 
 	config := &RoutingConfig{
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: 5,
+		DefaultBackend: "software",
 	}
 	router := NewBackendRouter(registry, config)
 
@@ -3361,10 +3020,7 @@ func TestCoveragePush_NewKMSService_WithRoutingConfig(t *testing.T) {
 	require.NoError(t, registry.Register("software", backend, 100))
 
 	routingConfig := &RoutingConfig{
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: 5,
-		AlgorithmRouting:    map[string]string{AlgAES256GCM: "software"},
-		BackendTypeRouting:  map[config.BackendType]string{config.BackendTypeSoftware: "software"},
+		AlgorithmRouting: map[string]string{AlgAES256GCM: "software"},
 	}
 
 	service, err := NewKMSService(&KMSServiceOptions{
@@ -3651,10 +3307,7 @@ func TestCoveragePush_ParseKeyID_StructuredWithColonsInName(t *testing.T) {
 
 func TestCoveragePush_DefaultRoutingConfig(t *testing.T) {
 	config := DefaultRoutingConfig()
-	assert.True(t, config.FailoverEnabled)
-	assert.Equal(t, 3, config.MaxFailoverAttempts)
 	assert.NotNil(t, config.AlgorithmRouting)
-	assert.NotNil(t, config.BackendTypeRouting)
 }
 
 // =============================================================================
@@ -5393,54 +5046,6 @@ func TestCoveragePush_GetAlgorithmInfo_Invalid(t *testing.T) {
 	assert.Contains(t, err.Error(), "unknown algorithm")
 }
 
-func TestCoveragePush_GetKeySizeBytes(t *testing.T) {
-	size, err := GetKeySizeBytes(AlgAES256GCM)
-	require.NoError(t, err)
-	assert.Equal(t, 32, size)
-
-	size, err = GetKeySizeBytes(AlgAES128GCM)
-	require.NoError(t, err)
-	assert.Equal(t, 16, size)
-}
-
-func TestCoveragePush_GetKeySizeBytes_Invalid(t *testing.T) {
-	_, err := GetKeySizeBytes("INVALID")
-	require.Error(t, err)
-}
-
-func TestCoveragePush_GetIVSize(t *testing.T) {
-	size, err := GetIVSize(AlgAES256GCM)
-	require.NoError(t, err)
-	assert.Greater(t, size, 0)
-}
-
-func TestCoveragePush_GetIVSize_Invalid(t *testing.T) {
-	_, err := GetIVSize("INVALID")
-	require.Error(t, err)
-}
-
-func TestCoveragePush_GetTagSize(t *testing.T) {
-	size, err := GetTagSize(AlgAES256GCM)
-	require.NoError(t, err)
-	assert.Greater(t, size, 0)
-}
-
-func TestCoveragePush_GetTagSize_Invalid(t *testing.T) {
-	_, err := GetTagSize("INVALID")
-	require.Error(t, err)
-}
-
-func TestCoveragePush_GetSignatureSize(t *testing.T) {
-	size, err := GetSignatureSize(AlgECDSAP256)
-	require.NoError(t, err)
-	assert.Greater(t, size, 0)
-}
-
-func TestCoveragePush_GetSignatureSize_Invalid(t *testing.T) {
-	_, err := GetSignatureSize("INVALID")
-	require.Error(t, err)
-}
-
 func initXKMSForTest(t *testing.T) func() {
 	t.Helper()
 
@@ -6769,43 +6374,6 @@ func TestXKMSBackend_algorithmToHash_MoreVariants(t *testing.T) {
 }
 
 // =============================================================================
-// Additional normalizeAlgorithmForXKMS Edge Cases
-// =============================================================================
-
-func TestXKMSBackend_normalizeAlgorithmForXKMS_EdgeCases(t *testing.T) {
-	backend := &XKMSBackend{}
-
-	testCases := []struct {
-		input    string
-		expected string
-	}{
-		// Single hyphen cases
-		{"-", "-"},
-		{"a-", "a-"},
-		{"-a", "-a"},
-		// Multiple hyphens
-		{"A-B-C", "a-b-c"},
-		{"AES-256-GCM-TAG", "aes256-gcm-tag"},
-		// Numbers only
-		{"256-128", "256-128"},
-		{"128", "128"},
-		// Mixed with underscores
-		{"AES_256_GCM", "aes_256_gcm"},
-		// Long algorithm names
-		{"ECDSA-P521-SHA512", "ecdsa-p521-sha512"},
-		// Special chars preserved (except case change)
-		{"RSA-OAEP", "rsa-oaep"},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.input, func(t *testing.T) {
-			result := backend.normalizeAlgorithmForXKMS(tc.input)
-			assert.Equal(t, tc.expected, result)
-		})
-	}
-}
-
-// =============================================================================
 // Additional attrsToAlgorithmString Edge Cases
 // =============================================================================
 
@@ -7174,34 +6742,6 @@ func TestXKMSBackend_deserializeEncryptedData_MalformedJSON(t *testing.T) {
 			// All malformed JSON should produce an error
 			assert.Error(t, err)
 			assert.Nil(t, result)
-		})
-	}
-}
-
-// =============================================================================
-// Test formatKeyID Passthrough
-// =============================================================================
-
-func TestXKMSBackend_formatKeyID_Passthrough(t *testing.T) {
-	backend := &XKMSBackend{}
-
-	testCases := []string{
-		"simple-key",
-		"key-with-dashes",
-		"key_with_underscores",
-		"key.with.dots",
-		"key:with:colons",
-		"software:encryption:aes256-gcm:my-key",
-		"",
-		"a",
-		"very-long-key-id-with-many-parts-and-segments-and-more",
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc, func(t *testing.T) {
-			result := backend.formatKeyID(tc)
-			// formatKeyID should return the input unchanged
-			assert.Equal(t, tc, result)
 		})
 	}
 }

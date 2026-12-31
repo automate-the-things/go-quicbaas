@@ -38,9 +38,28 @@ probe_limit() {
     echo "$left"
 }
 
+# diagnose prints the state of every container of the stack and the last 60 log
+# lines of each service in WAIT_STACK_DIAGNOSE, for a target whose clean-up
+# removes the containers as soon as it fails. It does nothing when that list is
+# empty, and a compose call that fails or hangs is named, not fatal: the gate's
+# own failure is what the caller reports.
+diagnose() {
+    local service
+
+    [ -n "${WAIT_STACK_DIAGNOSE:-}" ] || return 0
+    echo "  --- container state"
+    # shellcheck disable=SC2086 # COMPOSE is a command with its flags.
+    timeout 30 $COMPOSE ps -a 2>&1 || echo "  (compose ps failed)"
+    for service in $WAIT_STACK_DIAGNOSE; do
+        echo "  --- last 60 log lines of ${service}"
+        # shellcheck disable=SC2086
+        timeout 30 $COMPOSE logs --no-color --tail 60 "$service" 2>&1 || echo "  (compose logs ${service} failed)"
+    done
+}
+
 # wait_for NAME TIMEOUT STEP PROBE [ARGS...] runs PROBE every STEP seconds until
 # it succeeds, and exits 1 naming NAME once TIMEOUT seconds of wall-clock time
-# pass first. The time spent probing counts against TIMEOUT, a probe that
+# pass first, after diagnose. The time spent probing counts against TIMEOUT, a probe that
 # succeeds only after the deadline is a timeout, and no sleep runs past it.
 wait_for() {
     local name=$1
@@ -71,6 +90,7 @@ wait_for() {
     done
 
     echo "  ✗ Timeout after ${timeout}s waiting for ${name}: ${PROGRESS}"
+    diagnose
     exit 1
 }
 

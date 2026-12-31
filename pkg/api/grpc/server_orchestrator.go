@@ -943,7 +943,7 @@ func (s *OrchestratorServer) ListJobs(ctx context.Context, req *pb.OrchestratorL
 	}
 	states, err := orchestration.JobStatesFrom("statuses", req.GetStatuses())
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+		return nil, convertListError(err, convertOrchestratorError)
 	}
 
 	result, err := s.agentSvc.ListJobsPage(tenantCtx, tenantID, &orchestration.JobFilter{
