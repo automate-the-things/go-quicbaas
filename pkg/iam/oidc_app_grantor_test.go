@@ -1071,3 +1071,96 @@ func TestUpdateAppEmbedded_NeedsIdentityAndTenantOnly(t *testing.T) {
 		assertAppUnchanged(t, mgr, app.ClientID, "svc", []string{"x:read"})
 	})
 }
+
+// denyPolicy returns a policy of tenant with one rule of effect for the
+// actions on the resources.
+func denyPolicy(tenant string, effect qrdbsdk.ABACEffect, actions, resources []string) *qrdbsdk.ABACPolicy {
+	return &qrdbsdk.ABACPolicy{
+		Metadata: qrdbsdk.ABACPolicyMetadata{Name: "p", Tenant: tenant},
+		Spec:     qrdbsdk.ABACPolicySpec{Rules: []qrdbsdk.ABACRule{{Name: "r", Effect: effect, Actions: actions, Resources: resources}}},
+	}
+}
+
+// TestDenyRuleSet_DeniesUnregistered covers every form of action and resource
+// a rule can have, against a wildcard on either side of the scope.
+func TestDenyRuleSet_DeniesUnregistered(t *testing.T) {
+	t.Parallel()
+	registered := []qrdbsdk.Permission{"orders:read", "orders:list", "kv:read", "stock:*"}
+	list := func(names ...string) []string { return names }
+	tests := map[string]struct {
+		scope     string
+		actions   []string
+		resources []string
+		want      bool
+	}{
+		"literal unregistered pair":                {"orders:*", list("refund"), list("orders"), true},
+		"literal unregistered pair, every scope":   {"*:*", list("refund"), list("orders"), true},
+		"literal unregistered pair, action scope":  {"*:refund", list("refund"), list("orders"), true},
+		"literal registered pair":                  {"orders:*", list("read"), list("orders"), false},
+		"literal registered pair, every scope":     {"*:*", list("read"), list("orders"), false},
+		"literal registered pair, action scope":    {"*:read", list("read"), list("orders"), false},
+		"registered pairs only":                    {"orders:*", list("read", "list"), list("orders"), false},
+		"one pair of the product is unregistered":  {"*:*", list("read", "list"), list("orders", "kv"), true},
+		"unregistered pair of another resource":    {"orders:*", list("refund"), list("kv"), false},
+		"unregistered pair of another action":      {"*:read", list("refund"), list("orders"), false},
+		"any action":                               {"orders:*", list("*"), list("orders"), true},
+		"any action, action scope, registered":     {"*:read", list("*"), list("orders"), true},
+		"any action of another resource":           {"orders:*", list("*"), list("kv"), false},
+		"action prefix":                            {"orders:*", list("ref*"), list("orders"), true},
+		"action prefix covers the scope's action":  {"*:refund", list("ref*"), list("kv"), true},
+		"action prefix misses the scope's action":  {"*:read", list("ref*"), list("kv"), false},
+		"star inside an action is a literal":       {"*:read", list("r*d"), list("orders"), false},
+		"any resource":                             {"orders:*", list("refund"), list("*"), true},
+		"any path":                                 {"orders:*", list("read"), list("**"), true},
+		"resource glob counts as every resource":   {"orders:*", list("read"), list("kv/*"), true},
+		"resource variable":                        {"orders:*", list("read"), list("${tenant}"), true},
+		"resource variable in braces":              {"orders:*", list("read"), list("{name}"), true},
+		"resource variable after a colon":          {"orders:*", list("read"), list(":name"), true},
+		"resource variable in a later segment":     {"orders:*", list("read"), list("kv/:name"), true},
+		"any resource, another action":             {"*:read", list("refund"), list("**"), false},
+		"literal path below the resource":          {"orders:*", list("refund"), list("orders/eu"), false},
+		"literal resource with outer slashes":      {"orders:*", list("refund"), list("/orders/"), true},
+		"registered resource with outer slashes":   {"orders:*", list("read"), list("/orders/"), false},
+		"registered wildcard is no concrete match": {"stock:*", list("*"), list("stock"), true},
+		"no resource matches nothing":              {"*:*", list("*"), nil, false},
+		"no action matches nothing":                {"*:*", nil, list("**"), false},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			set := NewDenyRuleSet([]*qrdbsdk.ABACPolicy{denyPolicy("tenant-1", qrdbsdk.ABACEffectDeny, tc.actions, tc.resources)})
+			if got := set.deniesUnregistered("tenant-1", tc.scope, registered); got != tc.want {
+				t.Fatalf("deny %v on %v against %s = %v, want %v", tc.actions, tc.resources, tc.scope, got, tc.want)
+			}
+			allow := NewDenyRuleSet([]*qrdbsdk.ABACPolicy{nil, denyPolicy("tenant-1", qrdbsdk.ABACEffectAllow, tc.actions, tc.resources)})
+			if allow.deniesUnregistered("tenant-1", tc.scope, registered) {
+				t.Fatal("an allow rule counted as a deny")
+			}
+		})
+	}
+}
+
+// TestDenyRuleSet_Tenants pins whose policies count: those of the app's tenant
+// and of the system tenant, and a policy that names no tenant.
+func TestDenyRuleSet_Tenants(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		policyTenant, tenantID string
+		want                   bool
+	}{
+		"own tenant":                       {"tenant-1", "tenant-1", true},
+		"system tenant":                    {qrdbsdk.SystemTenantID, "tenant-1", true},
+		"another tenant":                   {"tenant-2", "tenant-1", false},
+		"no tenant":                        {"", "tenant-1", true},
+		"system app, system policy":        {qrdbsdk.SystemTenantID, "", true},
+		"system app, policy of one tenant": {"tenant-1", qrdbsdk.SystemTenantID, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			set := NewDenyRuleSet([]*qrdbsdk.ABACPolicy{denyPolicy(tc.policyTenant, qrdbsdk.ABACEffectDeny, []string{"refund"}, []string{"orders"})})
+			if got := set.deniesUnregistered(tc.tenantID, "orders:*", nil); got != tc.want {
+				t.Fatalf("policy of %q in %q = %v, want %v", tc.policyTenant, tc.tenantID, got, tc.want)
+			}
+		})
+	}
+}
