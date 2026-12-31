@@ -170,6 +170,10 @@ func (s *Server) AppraiseQuote(ctx context.Context, req *pb.AppraiseQuoteRequest
 	if err != nil {
 		return nil, err
 	}
+	launchLog, err := measurementLogFromProto(req.LaunchLog)
+	if err != nil {
+		return nil, err
+	}
 	result, err := svc.AppraiseQuote(ctx, &service.AppraiseQuoteRequest{
 		AKCertificatePEM: req.AkCertificatePem,
 		Quote:            req.Quote,
@@ -178,6 +182,8 @@ func (s *Server) AppraiseQuote(ctx context.Context, req *pb.AppraiseQuoteRequest
 		PCRs:             req.Pcrs,
 		EventLog:         req.EventLog,
 		ReferenceValues:  req.ReferenceValues,
+		PCRBank:          req.PcrBank,
+		LaunchLog:        launchLog,
 	})
 	if err != nil {
 		return nil, toProtoError(err)

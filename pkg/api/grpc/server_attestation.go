@@ -204,6 +204,40 @@ func measurementLogToProto(log []orchestration.MeasurementLogEntry) []*pb.Measur
 	return out
 }
 
+// measurementLogFromProto is the inverse of measurementLogToProto. An empty
+// log maps to nil, which the Verifier reads as evidence without a log.
+func measurementLogFromProto(log []*pb.MeasurementLogEntry) ([]orchestration.MeasurementLogEntry, error) {
+	if len(log) == 0 {
+		return nil, nil
+	}
+	out := make([]orchestration.MeasurementLogEntry, 0, len(log))
+	for i, e := range log {
+		entry := orchestration.MeasurementLogEntry{
+			Sequence:      e.GetSequence(),
+			Kind:          e.GetKind(),
+			Base:          e.GetBase(),
+			Image:         e.GetImage(),
+			ImageDigest:   e.GetImageDigest(),
+			ConfigDigest:  e.GetConfigDigest(),
+			PolicyDigest:  e.GetPolicyDigest(),
+			TrustLabel:    e.GetTrustLabel(),
+			AllowUnsigned: e.GetAllowUnsigned(),
+			PCR:           int(e.GetPcr()),
+			Bank:          e.GetBank(),
+			Measurement:   e.GetMeasurement(),
+			Chain:         e.GetChain(),
+		}
+		if at := e.GetRecordedAt(); at != nil {
+			if err := at.CheckValid(); err != nil {
+				return nil, status.Errorf(codes.InvalidArgument, "launch_log entry %d: recorded_at: %v", i, err)
+			}
+			entry.RecordedAt = at.AsTime()
+		}
+		out = append(out, entry)
+	}
+	return out, nil
+}
+
 // attestationOptionsFromProto converts proto verify options into the
 // service-layer form. A nil input stays nil so the service applies the xkms
 // secure defaults rather than an all-false struct.

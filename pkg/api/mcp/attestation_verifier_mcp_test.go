@@ -19,12 +19,14 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/measurementlogtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -116,4 +118,62 @@ func TestAttestationVerifierTools_Errors(t *testing.T) {
 	}
 	assert.True(t, isAttestationTool("quicbaas_attestation_appraise_quote"))
 	assert.False(t, isAttestationTool("quicbaas_attestation_nope"))
+}
+
+// TestAttestationVerifierTools_LaunchLog proves the launch log and PCR bank
+// arguments reach the Verifier, in the keys attest_container emits and after
+// a JSON round trip.
+func TestAttestationVerifierTools_LaunchLog(t *testing.T) {
+	reg := newAttestationRegistry(t, service.NewAttestationService(nil, nil, service.WithAttestationStore(attestationtest.NewMemoryStore())))
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	exec := func(tool string, args map[string]interface{}) map[string]interface{} {
+		t.Helper()
+		out, err := reg.executeAttestationTool(ctx, tool, args)
+		require.NoError(t, err, tool)
+		return out.(map[string]interface{})
+	}
+	b64 := base64.StdEncoding.EncodeToString
+
+	akCA, err := attestationtest.NewAuthority("AK CA")
+	require.NoError(t, err)
+	signer, err := attestationtest.NewAuthority("pinned signer")
+	require.NoError(t, err)
+	pub, err := signer.PublicKeyPEM()
+	require.NoError(t, err)
+	ak, err := attestationtest.IssueAttestationKey(akCA, true)
+	require.NoError(t, err)
+	log, approved, quoted, err := measurementlogtest.RepeatedLaunch()
+	require.NoError(t, err)
+	corim, err := attestationtest.SignCoRIM(map[uint32][]byte{measurementlogtest.LaunchPCR: approved}, signer.Key, nil)
+	require.NoError(t, err)
+	exec("quicbaas_attestation_put_endorsement", map[string]interface{}{"name": "ak-ca", "kind": "ak-root", "certificate_pem": string(akCA.CertificatePEM())})
+	exec("quicbaas_attestation_put_endorsement", map[string]interface{}{"name": "signer", "kind": "reference-signer", "public_key_pem": string(pub)})
+	exec("quicbaas_attestation_put_reference_values", map[string]interface{}{"name": "golden", "signed_corim": b64(corim)})
+	quote, err := attestationtest.SignQuote(ak, map[uint32][]byte{measurementlogtest.LaunchPCR: quoted}, []byte("n"))
+	require.NoError(t, err)
+
+	wire, err := json.Marshal(measurementLogToMCP(log))
+	require.NoError(t, err)
+	var entries []interface{}
+	require.NoError(t, json.Unmarshal(wire, &entries))
+	args := func(launchLog interface{}) map[string]interface{} {
+		return map[string]interface{}{
+			"ak_certificate_pem": string(ak.CertificatePEM()), "quote": b64(quote.Attest), "signature": b64(quote.Signature),
+			"nonce": b64([]byte("n")), "pcrs": map[string]interface{}{intToDecimal(measurementlogtest.LaunchPCR): b64(quoted)},
+			"reference_values": "golden", "pcr_bank": measurementlogtest.LaunchBank, "launch_log": launchLog,
+		}
+	}
+	assert.Equal(t, true, exec("quicbaas_attestation_appraise_quote", args(entries))["verified"])
+	for name, none := range map[string]interface{}{"null": nil, "empty": []interface{}{}} {
+		assert.Equal(t, false, exec("quicbaas_attestation_appraise_quote", args(none))["verified"], name)
+	}
+	for name, bad := range map[string]interface{}{
+		"not an array": "log",
+		"bad time":     []interface{}{map[string]interface{}{"recorded_at": "yesterday"}},
+		"bad base64":   []interface{}{map[string]interface{}{"measurement": "!!"}},
+		"unencodable":  func() {},
+	} {
+		_, err := reg.executeAttestationTool(ctx, "quicbaas_attestation_appraise_quote", args(bad))
+		assert.ErrorContains(t, err, "launch_log", name)
+	}
 }

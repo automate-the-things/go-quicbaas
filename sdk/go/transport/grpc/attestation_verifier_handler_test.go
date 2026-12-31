@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -173,6 +174,52 @@ func TestAttestationVerifierGRPC_RoundTrip(t *testing.T) {
 	}
 	if !result.Verified || result.Checks[0].Outcome != "pass" || result.AppraisedAt == "" {
 		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestAttestationVerifierGRPC_LaunchLog(t *testing.T) {
+	srv := &recordingVerifierServer{received: map[string]interface{}{}}
+	client := verifierClient(t, srv)
+	appraise := func(log ...attestationclient.MeasurementLogEntry) error {
+		_, err := attestationVerifierHandlers["AppraiseQuote"](context.Background(), client,
+			&attestationclient.AppraiseQuoteRequest{PCRBank: "sha256", LaunchLog: log})
+		return err
+	}
+	if err := appraise(
+		attestationclient.MeasurementLogEntry{Kind: "anchor", Base: []byte{0}, PCR: 16, Bank: "sha256", Chain: "c0"},
+		attestationclient.MeasurementLogEntry{
+			Sequence: 1, Kind: "launch", Image: "alpine", ImageDigest: "id", ConfigDigest: "cd", PolicyDigest: "pd",
+			TrustLabel: "tl", AllowUnsigned: "grant", PCR: 16, Bank: "sha256", Measurement: []byte{1},
+			RecordedAt: "2026-10-01T14:00:00+02:00", Chain: "c1",
+		},
+	); err != nil {
+		t.Fatal(err)
+	}
+	got := srv.received["AppraiseQuote"].(*pb.AppraiseQuoteRequest)
+	want := &pb.AppraiseQuoteRequest{PcrBank: "sha256", LaunchLog: []*pb.MeasurementLogEntry{
+		{Kind: "anchor", Base: []byte{0}, Pcr: 16, Bank: "sha256", Chain: "c0"},
+		{
+			Sequence: 1, Kind: "launch", Image: "alpine", ImageDigest: "id", ConfigDigest: "cd", PolicyDigest: "pd",
+			TrustLabel: "tl", AllowUnsigned: "grant", Pcr: 16, Bank: "sha256", Measurement: []byte{1},
+			RecordedAt: verifierStamp, Chain: "c1",
+		},
+	}}
+	if !proto.Equal(got, want) {
+		t.Fatalf("server received %v, want %v", got, want)
+	}
+
+	delete(srv.received, "AppraiseQuote")
+	for name, entry := range map[string]attestationclient.MeasurementLogEntry{
+		"negative PCR":   {PCR: -1},
+		"PCR over int32": {PCR: 1<<31 + 16},
+		"malformed time": {RecordedAt: "yesterday"},
+	} {
+		if err := appraise(entry); !sdkerrors.IsInvalidInput(err) {
+			t.Fatalf("%s = %v, want invalid input", name, err)
+		}
+	}
+	if srv.received["AppraiseQuote"] != nil {
+		t.Fatal("a refused log reached the server")
 	}
 }
 

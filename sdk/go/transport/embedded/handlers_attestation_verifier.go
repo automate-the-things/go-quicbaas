@@ -15,10 +15,13 @@ package embedded
 
 import (
 	"context"
+	"strconv"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	attestationclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/attestation"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // The attestation Verifier on the in-process embedded transport: the handlers
@@ -155,9 +158,14 @@ func handleAttestationAppraiseQuote(ctx context.Context, svc service.QuicBaaS, r
 	if !ok || r == nil {
 		return nil, NewInvalidRequestTypeError(attestationService, "AppraiseQuote", "*attestation.AppraiseQuoteRequest", typeNameOf(req))
 	}
+	launchLog, err := serviceMeasurementLog(r.LaunchLog)
+	if err != nil {
+		return nil, err
+	}
 	result, err := a.AppraiseQuote(ctx, &service.AppraiseQuoteRequest{
 		AKCertificatePEM: r.AKCertificatePEM, Quote: r.Quote, Signature: r.Signature, Nonce: r.Nonce,
 		PCRs: r.PCRs, EventLog: r.EventLog, ReferenceValues: r.ReferenceValues,
+		PCRBank: r.PCRBank, LaunchLog: launchLog,
 	})
 	if err != nil {
 		return nil, err
@@ -174,6 +182,43 @@ func handleAttestationAppraiseQuote(ctx context.Context, svc service.QuicBaaS, r
 	}
 	for _, check := range result.Checks {
 		out.Checks = append(out.Checks, attestationclient.AppraisalCheck{Name: check.Name, Outcome: string(check.Outcome), Reason: check.Reason})
+	}
+	return out, nil
+}
+
+// serviceMeasurementLog converts the leaf log to the service's. An empty log
+// maps to nil, as on every wire transport.
+func serviceMeasurementLog(log []attestationclient.MeasurementLogEntry) ([]orchestration.MeasurementLogEntry, error) {
+	if len(log) == 0 {
+		return nil, nil
+	}
+	out := make([]orchestration.MeasurementLogEntry, 0, len(log))
+	for i := range log {
+		e := &log[i]
+		entry := orchestration.MeasurementLogEntry{
+			Sequence:      e.Sequence,
+			Kind:          e.Kind,
+			Base:          e.Base,
+			Image:         e.Image,
+			ImageDigest:   e.ImageDigest,
+			ConfigDigest:  e.ConfigDigest,
+			PolicyDigest:  e.PolicyDigest,
+			TrustLabel:    e.TrustLabel,
+			AllowUnsigned: e.AllowUnsigned,
+			PCR:           e.PCR,
+			Bank:          e.Bank,
+			Measurement:   e.Measurement,
+			Chain:         e.Chain,
+		}
+		if e.RecordedAt != "" {
+			at, err := time.Parse(time.RFC3339Nano, e.RecordedAt)
+			if err != nil {
+				return nil, errors.NewInvalidInput(attestationService+".AppraiseQuote",
+					"launch_log entry "+strconv.Itoa(i)+": recorded_at is not RFC 3339: "+err.Error())
+			}
+			entry.RecordedAt = at
+		}
+		out = append(out, entry)
 	}
 	return out, nil
 }

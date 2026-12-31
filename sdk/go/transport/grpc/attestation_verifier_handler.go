@@ -15,6 +15,8 @@ package grpc
 
 import (
 	"context"
+	"math"
+	"strconv"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -135,6 +137,10 @@ func verifierAppraiseQuote(ctx context.Context, client pb.AttestationServiceClie
 	if !ok || r == nil {
 		return nil, invalidVerifierRequest("AppraiseQuote", "*attestation.AppraiseQuoteRequest")
 	}
+	launchLog, err := measurementLogToProto(r.LaunchLog)
+	if err != nil {
+		return nil, err
+	}
 	result, err := client.AppraiseQuote(ctx, &pb.AppraiseQuoteRequest{
 		AkCertificatePem: r.AKCertificatePEM,
 		Quote:            r.Quote,
@@ -143,6 +149,8 @@ func verifierAppraiseQuote(ctx context.Context, client pb.AttestationServiceClie
 		Pcrs:             r.PCRs,
 		EventLog:         r.EventLog,
 		ReferenceValues:  r.ReferenceValues,
+		PcrBank:          r.PCRBank,
+		LaunchLog:        launchLog,
 	})
 	if err != nil {
 		return nil, convertGRPCError(err, "attestationHandler.AppraiseQuote")
@@ -159,6 +167,43 @@ func verifierAppraiseQuote(ctx context.Context, client pb.AttestationServiceClie
 	}
 	for _, check := range result.Checks {
 		out.Checks = append(out.Checks, attestationclient.AppraisalCheck{Name: check.Name, Outcome: check.Outcome, Reason: check.Reason})
+	}
+	return out, nil
+}
+
+// measurementLogToProto converts the leaf log to its proto form. A PCR the
+// wire cannot carry and a malformed time are refused, never altered.
+func measurementLogToProto(log []attestationclient.MeasurementLogEntry) ([]*pb.MeasurementLogEntry, error) {
+	const op = "attestationHandler.AppraiseQuote"
+	out := make([]*pb.MeasurementLogEntry, 0, len(log))
+	for i := range log {
+		e := &log[i]
+		if e.PCR < 0 || e.PCR > math.MaxInt32 {
+			return nil, errors.NewInvalidInput(op, "launch_log entry "+strconv.Itoa(i)+": pcr is out of range")
+		}
+		entry := &pb.MeasurementLogEntry{
+			Sequence:      e.Sequence,
+			Kind:          e.Kind,
+			Base:          e.Base,
+			Image:         e.Image,
+			ImageDigest:   e.ImageDigest,
+			ConfigDigest:  e.ConfigDigest,
+			PolicyDigest:  e.PolicyDigest,
+			TrustLabel:    e.TrustLabel,
+			AllowUnsigned: e.AllowUnsigned,
+			Pcr:           int32(e.PCR), // #nosec G115 -- range checked above
+			Bank:          e.Bank,
+			Measurement:   e.Measurement,
+			Chain:         e.Chain,
+		}
+		if e.RecordedAt != "" {
+			at, err := time.Parse(time.RFC3339Nano, e.RecordedAt)
+			if err != nil {
+				return nil, errors.NewInvalidInput(op, "launch_log entry "+strconv.Itoa(i)+": recorded_at is not RFC 3339: "+err.Error())
+			}
+			entry.RecordedAt = timestamppb.New(at)
+		}
+		out = append(out, entry)
 	}
 	return out, nil
 }

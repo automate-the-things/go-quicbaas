@@ -164,7 +164,7 @@ type MeasurementLogEntry struct {
 	PCR           int    `json:"pcr"`
 	Bank          string `json:"bank"`
 	Measurement   []byte `json:"measurement"`
-	RecordedAt    string `json:"recorded_at"`
+	RecordedAt    string `json:"recorded_at,omitempty"`
 	Chain         string `json:"chain"`
 }
 
@@ -181,6 +181,12 @@ const (
 
 	// EndorsementAKRoot anchors attestation-key certificates.
 	EndorsementAKRoot = "ak-root"
+
+	// EndorsementImageSigner anchors container image signatures.
+	EndorsementImageSigner = "image-signer"
+
+	// EndorsementManifestSigner anchors signed workload manifests.
+	EndorsementManifestSigner = "manifest-signer"
 )
 
 // Appraisal outcomes.
@@ -243,6 +249,15 @@ type AppraiseQuoteRequest struct {
 	PCRs             map[uint32][]byte `json:"pcrs"`
 	EventLog         []byte            `json:"event_log,omitempty"`
 	ReferenceValues  string            `json:"reference_values"`
+
+	// PCRBank names the bank PCRs were quoted in, as
+	// AttestContainerResponse.PCRBank reports it. It is read with LaunchLog.
+	PCRBank string `json:"pcr_bank,omitempty"`
+
+	// LaunchLog is the node measurement log, as
+	// AttestContainerResponse.MeasurementLog carries it. The Verifier judges
+	// the launch registers it logs by replaying it. Empty means no log.
+	LaunchLog []MeasurementLogEntry `json:"launch_log,omitempty"`
 }
 
 // AppraisalCheck is one check of an appraisal.

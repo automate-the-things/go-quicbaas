@@ -101,11 +101,26 @@ func TestAttestationVerifierREST_Routes(t *testing.T) {
 			}},
 		{"ListReferenceValues", nil, `{"reference_values":[{"name":"golden"}]}`, http.MethodGet, "/api/v1/attestation/reference-values", "", nil},
 		{"DeleteReferenceValues", &attestationclient.NameRequest{Name: "golden"}, ``, http.MethodDelete, "/api/v1/attestation/reference-values/golden", "", nil},
-		{"AppraiseQuote", &attestationclient.AppraiseQuoteRequest{Quote: []byte("q"), PCRs: map[uint32][]byte{7: {1}}, ReferenceValues: "golden"},
+		{"AppraiseQuote", &attestationclient.AppraiseQuoteRequest{Quote: []byte("q"), PCRs: map[uint32][]byte{7: {1}}, ReferenceValues: "golden",
+			PCRBank: "sha256", LaunchLog: []attestationclient.MeasurementLogEntry{
+				{Kind: "anchor", PCR: 16, Bank: "sha256", Chain: "c0"},
+				{Sequence: 1, Kind: "launch", PCR: 16, Bank: "sha256", Measurement: []byte{1}, RecordedAt: "2026-10-01T12:00:00Z", Chain: "c1"},
+			}},
 			`{"verified":true,"checks":[{"name":"quote","outcome":"pass"}],"baseline_source":"signed"}`, http.MethodPost, "/api/v1/attestation/appraise-quote", "",
 			func(t *testing.T, out interface{}, body map[string]interface{}) {
 				if body["quote"] != "cQ==" || body["reference_values"] != "golden" || body["pcrs"].(map[string]interface{})["7"] != "AQ==" {
 					t.Fatalf("server received %v", body)
+				}
+				log, _ := body["launch_log"].([]interface{})
+				if body["pcr_bank"] != "sha256" || len(log) != 2 {
+					t.Fatalf("server received %v", body)
+				}
+				// The server decodes recorded_at as a time: an empty string would be refused.
+				if _, present := log[0].(map[string]interface{})["recorded_at"]; present {
+					t.Fatalf("anchor = %v, want no recorded_at", log[0])
+				}
+				if launch := log[1].(map[string]interface{}); launch["measurement"] != "AQ==" || launch["recorded_at"] != "2026-10-01T12:00:00Z" {
+					t.Fatalf("launch = %v", launch)
 				}
 				if r := out.(*attestationclient.AttestationResult); !r.Verified || r.Checks[0].Outcome != "pass" {
 					t.Fatalf("out = %+v", r)

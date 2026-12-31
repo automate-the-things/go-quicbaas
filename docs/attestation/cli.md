@@ -10,14 +10,14 @@ selects `table` (default), `json` or `yaml`.
 
 | Command | Flags |
 |---|---|
-| `attestation endorsement put <name>` | `--kind ak-root\|reference-signer`, `--certificate FILE` or `--public-key FILE` |
+| `attestation endorsement put <name>` | `--kind ak-root\|reference-signer\|image-signer\|manifest-signer`, `--certificate FILE` or `--public-key FILE` |
 | `attestation endorsement list` | `--kind` |
 | `attestation endorsement delete <name>` | — |
 | `attestation reference-values put <name>` | `--corim FILE` (COSE_Sign1 signed CoRIM) |
 | `attestation reference-values get <name>` | `--corim-out FILE` |
 | `attestation reference-values list` | — |
 | `attestation reference-values delete <name>` | — |
-| `attestation appraise-quote` | `--ak-cert FILE --quote FILE --signature FILE --nonce HEX --pcr IDX=HEX… [--event-log FILE] --reference-values NAME` |
+| `attestation appraise-quote` | `--ak-cert FILE --quote FILE --signature FILE --nonce HEX --pcr IDX=HEX… [--event-log FILE] [--launch-log FILE --pcr-bank BANK] --reference-values NAME` |
 
 ```bash
 quicbaas attestation endorsement put ak-ca --kind ak-root --certificate ak-ca.pem
@@ -33,6 +33,8 @@ The CLI rejects these locally and exits non-zero without contacting the server:
 
 - `reference-values put` without `--corim`; `appraise-quote` without
   `--ak-cert`, `--quote` or `--signature`; any named file that cannot be read.
+- `--launch-log` that is not a JSON array of measurement log entries (the
+  `measurement_log` of an `AttestContainer` response), or holds none.
 - `--nonce` that is not hex.
 - `--pcr` that is not `IDX=HEX` with a decimal index.
 

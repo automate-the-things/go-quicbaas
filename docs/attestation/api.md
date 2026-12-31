@@ -38,7 +38,8 @@ REST and the embedded transport use JSON with byte fields base64-encoded:
 {"signed_corim": "<base64 COSE_Sign1>"}
 // POST /api/v1/attestation/appraise-quote
 {"ak_certificate_pem": "…", "quote": "…", "signature": "…", "nonce": "…",
- "pcrs": {"0": "…", "7": "…"}, "event_log": "…", "reference_values": "golden"}
+ "pcrs": {"0": "…", "7": "…"}, "event_log": "…", "reference_values": "golden",
+ "pcr_bank": "sha256", "launch_log": [{"sequence": 0, "kind": "anchor", "…": "…"}]}
 // → AttestationResult
 {"verified": true, "cryptographic_failure": false, "baseline_source": "signed",
  "reference_values": "golden", "manifest_id": "corim-1", "signer": "…",
@@ -53,6 +54,17 @@ MCP carries PEM as text and binaries as base64; `pcrs` is an object of index
 result says `verified: false`; errors are reserved for unusable requests
 (400 / `INVALID_ARGUMENT`), missing records (404 / `NOT_FOUND`) and an
 unreachable store (503 / `UNAVAILABLE`).
+
+### `launch_log` on `AppraiseQuote`
+
+`launch_log` is optional and carries the node measurement log, as
+`AttestContainer` returns it in `measurement_log`; `pcr_bank` names the bank
+the PCRs were quoted in and is read with it. Send both to appraise a node that
+launched more than one container: the launch registers the log records are then
+judged by replaying it (check `launch-log`) instead of against one fixed
+cumulative digest. Every transport and the SDK carry both fields. An empty
+array over gRPC, MCP or the SDK is the same as no log. A malformed
+`recorded_at` is refused.
 
 ### `reference_values` on container specs
 
@@ -83,8 +95,13 @@ att.PutEndorsement(ctx, &quicbaas.AttestationPutEndorsementRequest{Name: "rvp", 
 att.PutReferenceValues(ctx, "golden", signedCoRIM)
 result, err := att.AppraiseQuote(ctx, &quicbaas.AttestationAppraiseQuoteRequest{
     AKCertificatePEM: akPEM, Quote: attest, Signature: sig, Nonce: nonce, PCRs: pcrs, ReferenceValues: "golden",
+    PCRBank: evidence.PCRBank, LaunchLog: evidence.MeasurementLog, // from AttestContainer; optional
 })
 ```
+
+Endorsement kinds: `AttestationEndorsementAKRoot`,
+`AttestationEndorsementReferenceSigner`, `AttestationEndorsementImageSigner`
+and `AttestationEndorsementManifestSigner`.
 
 Types: `sdk/go/client/attestation` (`Endorsement`, `ReferenceValues`,
 `AppraiseQuoteRequest`, `AttestationResult`, …), aliased in the root package as

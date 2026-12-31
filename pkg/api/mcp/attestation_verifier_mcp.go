@@ -18,10 +18,12 @@ package mcp
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"strconv"
 	"time"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -126,6 +128,8 @@ var (
 				"pcrs":               {Type: "object", Description: "Quoted PCR values: PCR index -> base64 digest"},
 				"event_log":          {Type: "string", Description: "Base64-encoded TCG event log (optional)"},
 				"reference_values":   {Type: "string", Description: "Name of the stored reference values"},
+				"pcr_bank":           {Type: "string", Description: "Bank the PCRs were quoted in, such as sha256 (read with launch_log)"},
+				"launch_log":         {Type: "array", Description: "Node measurement log entries, as attest_container returns them in measurement_log (optional); the launch registers it logs are judged by replaying it"},
 			},
 			Required: []string{"ak_certificate_pem", "quote", "signature", "nonce", "pcrs", "reference_values"},
 		},
@@ -238,6 +242,7 @@ func (r *ToolRegistry) handleAttestationAppraiseQuote(ctx context.Context, svc s
 	req := &service.AppraiseQuoteRequest{
 		AKCertificatePEM: optionalBytes(getString(args, "ak_certificate_pem")),
 		ReferenceValues:  getString(args, "reference_values"),
+		PCRBank:          getString(args, "pcr_bank"),
 	}
 	for field, dst := range map[string]*[]byte{"quote": &req.Quote, "signature": &req.Signature, "nonce": &req.Nonce, "event_log": &req.EventLog} {
 		decoded, err := decodeBase64Arg(args, field)
@@ -251,6 +256,9 @@ func (r *ToolRegistry) handleAttestationAppraiseQuote(ctx context.Context, svc s
 		return nil, err
 	}
 	req.PCRs = pcrs
+	if req.LaunchLog, err = decodeMeasurementLogArg(args, "launch_log"); err != nil {
+		return nil, err
+	}
 	result, err := svc.AppraiseQuote(ctx, req)
 	if err != nil {
 		return nil, api.NewOperationFailedError("attestation appraise quote", err)
@@ -287,6 +295,28 @@ func decodePCRArg(args map[string]interface{}, key string) (map[uint32][]byte, e
 		out[uint32(idx)] = digest
 	}
 	return out, nil
+}
+
+// decodeMeasurementLogArg decodes an array of node measurement log entries,
+// keyed as measurementLogToMCP emits them. An absent or empty array is nil,
+// which the Verifier reads as evidence without a log.
+func decodeMeasurementLogArg(args map[string]interface{}, key string) ([]orchestration.MeasurementLogEntry, error) {
+	raw, ok := args[key]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return nil, api.NewInvalidFormatError(key, err)
+	}
+	var log []orchestration.MeasurementLogEntry
+	if err := json.Unmarshal(data, &log); err != nil {
+		return nil, api.NewInvalidFormatError(key, err)
+	}
+	if len(log) == 0 {
+		return nil, nil
+	}
+	return log, nil
 }
 
 // optionalBytes keeps an absent string argument absent rather than empty.
