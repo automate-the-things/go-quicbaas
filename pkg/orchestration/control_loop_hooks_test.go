@@ -946,7 +946,7 @@ func TestLifecycle_PrepareWorkDirReachesEverySpawn(t *testing.T) {
 	config.LeadBackend = "claude"
 	run, err := runLaunch(t, jobLaunch{
 		Config: config, Agents: svc, Hooks: hooks,
-		// A REVIEWER IS NOT OPTIONAL ANY MORE. With none, handleReview falls
+		// A REVIEWER IS NOT OPTIONAL. With none, handleReview falls
 		// back to the lead's backend, and a claude lead reviewing is refused —
 		// claude reviews nothing in this fleet. The reviewer is on codex, which
 		// is also what makes this test cover all three spawn sites.
@@ -1185,8 +1185,8 @@ func TestLifecycle_PolicyFromTheAgentService(t *testing.T) {
 // policy and validator registry are not configuration — JobRunConfig has no
 // Policy or Validators field — and the policy the agent service carries is
 // the run's, with every stage bound the operator left unset at its default
-// (the explicit config branch skipped WithDefaults, so a policy setting one
-// bound ran every other stage at zero).
+// (without the defaults, a policy that sets one bound would run every other
+// stage at zero).
 func TestJobRunConfig_PolicyOnlyFromTheAgentService(t *testing.T) {
 	t.Parallel()
 	cfgType := reflect.TypeOf(JobRunConfig{})
@@ -1212,9 +1212,8 @@ func TestJobRunConfig_PolicyOnlyFromTheAgentService(t *testing.T) {
 // TestJobRunConfig_TheOperatorPolicyHasOneSource: the operator's policy and
 // the validator registry are properties of the daemon, so a run reads them
 // from its agent service and the engine, never from its config. A config
-// field for either was written only by tests, and a policy supplied that way
-// skipped the stage-timeout defaults the agent-service path applies
-// (go-quicbaas#724).
+// field for either would be a second source, and a policy supplied that way
+// would skip the stage-timeout defaults the agent-service path applies.
 func TestJobRunConfig_TheOperatorPolicyHasOneSource(t *testing.T) {
 	t.Parallel()
 	config := reflect.TypeOf(JobRunConfig{})
@@ -1268,11 +1267,11 @@ func TestControlLoop_HookSetFromTheEnvelopeAndTheOperatorPolicy(t *testing.T) {
 // pooledAndUnpooledBackends is a backend list with two persistent backends:
 // one the server pools accounts for and one it does not.
 //
-// THE UNPOOLED ONE IS "ollama", NOT "codex". codex became a pooled backend on
-// 2026-09-13: its credential is a ChatGPT subscription in a file, and an
-// unresolved account meant the reviewer spawned with none and died before its
-// first turn. ollama is local inference with no provider account to pool, so it
-// is the honest example of a backend the engine leaves alone.
+// THE UNPOOLED ONE IS "ollama", NOT "codex". codex is a pooled
+// backend: its credential is a ChatGPT subscription in a file, and a reviewer
+// spawned with no resolved account dies before its first turn. ollama is local
+// inference with no provider account to pool, so it is the honest example of a
+// backend the engine leaves alone.
 func pooledAndUnpooledBackends() []*AgentBackendInfo {
 	return []*AgentBackendInfo{
 		{Name: "claude", Type: "acp", Capabilities: BackendCapabilities{PersistentSessions: true, ToolUse: true}},
@@ -1284,15 +1283,14 @@ func pooledAndUnpooledBackends() []*AgentBackendInfo {
 	}
 }
 
-// threeRoleWorkflow spawns a lead, a reviewer and a worker on backend.
 // threeRoleWorkflow builds a lead/reviewer/worker workflow on one backend, with
 // the REVIEWER moved off any Claude Code backend.
 //
-// Claude reviews nothing in this fleet (owner ruling 2026-09-13), so handleReview
-// refuses a review that would land on claude — and a fixture that put all three
-// roles there was testing a topology the engine will not run. The lead and worker
-// stay on the named backend, which is what these tests are about; only the
-// reviewer moves, and it moves to what the fleet actually reviews with.
+// Claude reviews nothing, so handleReview refuses a review that would land on
+// claude — and a fixture that put all three roles there would test a topology
+// the engine will not run. The lead and worker stay on the named backend, which
+// is what these tests are about; only the reviewer moves, to a backend that may
+// review.
 func threeRoleWorkflow(backend string) *WorkflowDefinition {
 	return &WorkflowDefinition{
 		Name: "three", Mode: WorkflowModeConstrained,
@@ -1353,7 +1351,7 @@ func TestSpawn_EverySiteBindsAPooledAccount(t *testing.T) {
 		req := spawns[i]
 		// THE SUBJECT OF THIS TEST: every site names a pooled account. It holds
 		// for the codex reviewer too, because codex is pooled — its credential
-		// is a subscription file (go-quicbaas#945's sibling fix).
+		// is a subscription file.
 		if !req.AccountAuto {
 			t.Errorf("%s spawn names no account: %+v", site, req)
 		}
@@ -1417,8 +1415,8 @@ func TestSpawn_RefusingServiceRefusesAnUnboundAccount(t *testing.T) {
 	if _, err := svc.SpawnSession(context.Background(), &SpawnSessionRequest{Backend: "claude", AccountAuto: true}); err != nil {
 		t.Fatalf("a bound spawn must pass: %v", err)
 	}
-	// ollama, not codex: codex is pooled now (its credential is a subscription
-	// file), so it is no longer an example of a backend that needs no account.
+	// ollama, not codex: codex is pooled (its credential is a subscription
+	// file), so it is not an example of a backend that needs no account.
 	if _, err := svc.SpawnSession(context.Background(), &SpawnSessionRequest{Backend: "ollama"}); err != nil {
 		t.Fatalf("an unpooled backend needs no account: %v", err)
 	}

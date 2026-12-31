@@ -99,9 +99,8 @@ func TestBuildSecretRegistry_WithNode_SealDisabled_SkipsCredentialResolver(t *te
 	require.NotNil(t, srv.qrdbNode, "precondition: qrdbNode must be non-nil")
 
 	// Confirm the precondition that makes this branch exercisable.
-	svcs := srv.qrdbNode.Services()
-	if svcs != nil && svcs.Credential != nil {
-		t.Skip("seal is enabled in this build; test requires seal-disabled credential == nil")
+	if svcs := srv.qrdbNode.Services(); svcs != nil {
+		require.Nil(t, svcs.Credential, "a node with the seal disabled must have no Credential service")
 	}
 
 	reg := srv.buildSecretRegistry()

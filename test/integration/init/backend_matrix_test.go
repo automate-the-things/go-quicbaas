@@ -182,9 +182,9 @@ func startDaemonOnBackend(
 // The data plane is fail-closed by default: every transport gates on a
 // platform token whose scp claim carries the required resource:action, so a
 // client certificate alone is not enough, and the MCP server refuses an
-// uncredentialed initialize (CA ruling 571). The CLI caches the session under
-// HOME, which the harness points at this cell's data dir, so each cell's
-// session stays isolated; the token is also handed back for SDK clients.
+// uncredentialed initialize. The CLI caches the session under HOME, which the
+// harness points at this cell's data dir, so each cell's session stays
+// isolated; the token is also handed back for SDK clients.
 func loginFirstBootAdmin(
 	ctx context.Context,
 	t *testing.T,

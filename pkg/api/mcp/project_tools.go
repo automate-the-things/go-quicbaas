@@ -245,7 +245,11 @@ func (r *ToolRegistry) registerProjectTools() {
 				},
 				"description": map[string]interface{}{
 					"type":        "string",
-					"description": "Updated description (optional)",
+					"description": "Updated description (optional); an empty one leaves it unchanged, clear_description removes it",
+				},
+				"clear_description": map[string]interface{}{
+					"type":        "boolean",
+					"description": "Remove the project description; refused together with a description",
 				},
 				"workspace_agent_id": map[string]interface{}{
 					"type":        "string",
@@ -539,6 +543,15 @@ func (r *ToolRegistry) executeProjectUpdate(ctx context.Context, args map[string
 		return nil, err
 	}
 
+	description := getString(args, "description")
+	clearDescription := getBool(args, "clear_description")
+	if clearDescription && description != "" {
+		return nil, &service.ProjectInvalidError{
+			Field:   "clear_description",
+			Message: "a description cannot be set and cleared in one update",
+		}
+	}
+
 	contextRepos, err := getContextRepos(args, "context_repos")
 	if err != nil {
 		return nil, err
@@ -559,7 +572,8 @@ func (r *ToolRegistry) executeProjectUpdate(ctx context.Context, args map[string
 		TenantID:             getString(args, "tenant_id"),
 		ProjectID:            getString(args, "project_id"),
 		Name:                 getString(args, "name"),
-		Description:          getString(args, "description"),
+		Description:          description,
+		ClearDescription:     clearDescription,
 		WorkspaceFleetNodeID: getString(args, "workspace_agent_id"),
 		WorkspacePath:        getString(args, "workspace_path"),
 		HostAffinity:         getString(args, "host_affinity"),
