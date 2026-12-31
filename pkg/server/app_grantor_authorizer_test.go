@@ -60,7 +60,8 @@ func newAppRotationFixture(t *testing.T) appRotationFixture {
 	apps := iam.NewAppManager(iam.NewMemoryStorage(), nil,
 		iam.WithGrantorPermissions(&serverPermissionResolver{server: f.s}),
 		iam.WithGrantorUsers(f.store),
-		iam.WithGrantorAuthorizer(f.s.storedUserNodeAuthorizer))
+		iam.WithGrantorAuthorizer(f.s.storedUserNodeAuthorizer),
+		iam.WithGrantorDenyRules(f.s.liveDenyRules))
 	r := appRotationFixture{attributeDenyFixture: f, apps: apps}
 	r.app = r.registerApp(t, "reader", "kv:get")
 	return r
