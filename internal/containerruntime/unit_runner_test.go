@@ -19,6 +19,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -54,6 +55,62 @@ func newTestUnitRunner(t *testing.T, container *orchestration.ContainerSpec) (*U
 		assert.Equal(t, "svc", name)
 		return container, nil
 	}), doubles
+}
+
+// fakeUnitVolumes mounts each claimed volume from /staging and records what it
+// was asked for.
+type fakeUnitVolumes struct {
+	launchErr  error
+	releaseErr error
+	// onRelease, when set, runs at each release.
+	onRelease func()
+
+	// startID and startErr are what the last start returned.
+	startID  string
+	startErr error
+	released [][]string
+}
+
+func (v *fakeUnitVolumes) Launch(ctx context.Context, spec *orchestration.ContainerSpec,
+	start func(context.Context, *orchestration.ContainerSpec) (string, error),
+) (string, error) {
+	if v.launchErr != nil {
+		return "", v.launchErr
+	}
+	resolved := *spec
+	resolved.Volumes = nil
+	resolved.Mounts = slices.Clone(spec.Mounts)
+	for _, claim := range spec.Volumes {
+		if claim.FSType == "" {
+			resolved.Devices = append(resolved.Devices, orchestration.ContainerDevice{
+				HostPath: os.DevNull, ContainerPath: claim.Target, Permissions: "rw",
+			})
+			continue
+		}
+		resolved.Mounts = append(resolved.Mounts, orchestration.ContainerMount{
+			Source: "/staging/" + claim.Name, Target: claim.Target, Type: orchestration.MountTypeBind,
+		})
+	}
+	v.startID, v.startErr = start(ctx, &resolved)
+	return v.startID, v.startErr
+}
+
+func (v *fakeUnitVolumes) ReleaseContainer(_ context.Context, keys ...string) error {
+	if v.onRelease != nil {
+		v.onRelease()
+	}
+	v.released = append(v.released, keys)
+	return v.releaseErr
+}
+
+// newTestVolumeRunner is a runner whose unit claims one volume at /data.
+func newTestVolumeRunner(t *testing.T, volumes *fakeUnitVolumes) (*UnitRunner, *testBackends) {
+	t.Helper()
+	container := confinedSpec()
+	container.Volumes = []orchestration.VolumeClaim{{Name: "data", SizeBytes: 1 << 30, FSType: "ext4", Target: "/data"}}
+	runner, doubles := newTestUnitRunner(t, container)
+	WithUnitVolumes(volumes)(runner)
+	return runner, doubles
 }
 
 func unitSpec() unit.Spec {
@@ -255,6 +312,87 @@ func devNull(t *testing.T) int {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, f.Close()) })
 	return int(f.Fd())
+}
+
+func TestUnitRunner_Volumes(t *testing.T) {
+	t.Run("RefusedWithoutASeam", func(t *testing.T) {
+		runner, doubles := newTestVolumeRunner(t, nil)
+		runner.volumes = nil
+		_, err := runner.Launch(t.Context(), unitSpec())
+		require.ErrorIs(t, err, orchestration.ErrVolumeUnsupported)
+		assert.Empty(t, doubles.images.pulls, "refused before the image is pulled")
+		assert.Empty(t, doubles.engine.created)
+	})
+
+	t.Run("MountedAndReleasedAfterTheRemoval", func(t *testing.T) {
+		volumes := &fakeUnitVolumes{}
+		runner, doubles := newTestVolumeRunner(t, volumes)
+		child, err := runner.Launch(t.Context(), unitSpec())
+		require.NoError(t, err)
+		assert.Contains(t, doubles.engine.startConfigs[0].Mounts, ociMount{
+			Destination: "/data", Type: "bind", Source: "/staging/data", Options: []string{"rbind"},
+		})
+		assert.Empty(t, volumes.released, "the container still runs")
+
+		volumes.onRelease = func() {
+			assert.Equal(t, []string{volumes.startID}, doubles.engine.destroyed, "the container is removed first")
+		}
+		doubles.engine.lastProcess().exit(0)
+		require.NoError(t, child.Wait())
+		assert.Equal(t, [][]string{{volumes.startID, "svc"}}, volumes.released)
+	})
+
+	t.Run("AFailedReleaseIsReportedWithTheExit", func(t *testing.T) {
+		runner, doubles := newTestVolumeRunner(t, &fakeUnitVolumes{releaseErr: errTestBackend})
+		child, err := runner.Launch(t.Context(), unitSpec())
+		require.NoError(t, err)
+		doubles.engine.lastProcess().exit(3)
+		err = child.Wait()
+		require.ErrorIs(t, err, errTestBackend)
+		var exit *UnitExitError
+		require.ErrorAs(t, err, &exit)
+	})
+
+	t.Run("KeptWhenTheRemovalFails", func(t *testing.T) {
+		volumes := &fakeUnitVolumes{}
+		runner, doubles := newTestVolumeRunner(t, volumes)
+		child, err := runner.Launch(t.Context(), unitSpec())
+		require.NoError(t, err)
+		doubles.engine.destroyErr = errTestBackend
+		doubles.engine.lastProcess().exit(0)
+		require.ErrorIs(t, child.Wait(), errTestBackend)
+		assert.Empty(t, volumes.released, "the container may still use them")
+		doubles.engine.destroyErr = nil
+	})
+
+	t.Run("AFailedLaunchLeavesNoContainerForTheRelease", func(t *testing.T) {
+		volumes := &fakeUnitVolumes{}
+		runner, doubles := newTestVolumeRunner(t, volumes)
+		doubles.engine.startErr = errTestBackend
+		_, err := runner.Launch(t.Context(), unitSpec())
+		require.ErrorIs(t, err, errTestBackend)
+		require.ErrorIs(t, volumes.startErr, errTestBackend, "the seam releases on this error")
+		assert.Empty(t, volumes.startID)
+		assert.Empty(t, doubles.engine.created)
+	})
+
+	t.Run("AFailedLaunchNamesTheContainerItCouldNotRemove", func(t *testing.T) {
+		volumes := &fakeUnitVolumes{}
+		runner, doubles := newTestVolumeRunner(t, volumes)
+		doubles.engine.startErr = errTestBackend
+		doubles.engine.destroyErr = errTestBackend
+		_, err := runner.Launch(t.Context(), unitSpec())
+		require.ErrorIs(t, err, errTestBackend)
+		assert.Contains(t, doubles.engine.created, volumes.startID)
+		doubles.engine.destroyErr = nil
+	})
+
+	t.Run("AFailedAttachStartsNothing", func(t *testing.T) {
+		runner, doubles := newTestVolumeRunner(t, &fakeUnitVolumes{launchErr: errTestBackend})
+		_, err := runner.Launch(t.Context(), unitSpec())
+		require.ErrorIs(t, err, errTestBackend)
+		assert.Empty(t, doubles.engine.created)
+	})
 }
 
 // TestUnitRunner_UnderTheSupervisor runs a container unit under the

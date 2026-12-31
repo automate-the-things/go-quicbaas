@@ -90,7 +90,8 @@ func keepAfterExit(config *ContainerConfig) { config.AutoRemove = false }
 // launch creates the container spec describes, pulling its image when the
 // store lacks it, and runs start on it. adjust, when set, changes the
 // configuration made from spec before the container is created. A container
-// whose start fails is removed.
+// whose start fails is removed; its ID is returned with the error only when
+// that removal failed, so the caller knows the container may still exist.
 func (j *JobRuntime) launch(ctx context.Context, spec *orchestration.ContainerSpec, adjust func(*ContainerConfig), start func(id string) error) (string, error) {
 	config, err := jobContainerConfig(spec)
 	if err != nil {
@@ -108,10 +109,12 @@ func (j *JobRuntime) launch(ctx context.Context, spec *orchestration.ContainerSp
 		return "", &orchestration.ContainerStartError{Image: spec.Image, Cause: err}
 	}
 	if err := start(state.ID); err != nil {
+		left := ""
 		if rmErr := j.runtime.RemoveContainer(context.WithoutCancel(ctx), state.ID, true); rmErr != nil {
 			err = errors.Join(err, rmErr)
+			left = state.ID
 		}
-		return "", &orchestration.ContainerStartError{Image: spec.Image, Cause: err}
+		return left, &orchestration.ContainerStartError{Image: spec.Image, Cause: err}
 	}
 	return state.ID, nil
 }

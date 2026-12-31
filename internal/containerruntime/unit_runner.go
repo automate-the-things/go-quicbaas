@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/unit"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -37,6 +38,10 @@ const unitNotifySocketPath = "/run/quicbaas/notify.sock"
 // watchdogPIDEnv names the process a watchdog interval is meant for. It is
 // never passed on: the pid it would name is not the unit's.
 const watchdogPIDEnv = "WATCHDOG_PID"
+
+// unitVolumeReleaseTimeout bounds the release of an ended unit's volumes, so a
+// storage backend that does not answer cannot hold the unit's relaunch forever.
+const unitVolumeReleaseTimeout = time.Minute
 
 // ErrUnitUnconfined refuses a container unit whose spec lacks a constraint
 // every unit's container runs under.
@@ -58,6 +63,30 @@ func (e *UnitExitError) Error() string {
 // launch, so a relaunch runs the unit's present container.
 type UnitContainers func(ctx context.Context, unitName string) (*orchestration.ContainerSpec, error)
 
+// UnitVolumes attaches the volumes a unit's container claims and releases them
+// once the container is gone. orchestration.VolumeRuntime implements it.
+type UnitVolumes interface {
+	// Launch attaches spec's volumes and calls start with the spec that
+	// mounts them. When start fails it releases them, unless start returned
+	// the ID of a container that cannot be removed.
+	Launch(ctx context.Context, spec *orchestration.ContainerSpec,
+		start func(ctx context.Context, resolved *orchestration.ContainerSpec) (string, error)) (string, error)
+	// ReleaseContainer releases the volumes held for the removed container
+	// that any of keys, its ID and its name, names.
+	ReleaseContainer(ctx context.Context, keys ...string) error
+}
+
+var _ UnitVolumes = (*orchestration.VolumeRuntime)(nil)
+
+// UnitRunnerOption configures a UnitRunner.
+type UnitRunnerOption func(*UnitRunner)
+
+// WithUnitVolumes gives the runner what attaches its units' volumes. Without
+// it a unit whose container claims a volume is refused.
+func WithUnitVolumes(volumes UnitVolumes) UnitRunnerOption {
+	return func(r *UnitRunner) { r.volumes = volumes }
+}
+
 // UnitRunner starts container units: it is the unit.Launcher over a
 // JobRuntime. The container's cgroup is made inside the unit's leaf, so the
 // leaf's limits and its kill cover every process of the container.
@@ -67,18 +96,25 @@ type UnitContainers func(ctx context.Context, unitName string) (*orchestration.C
 // a spec without one of these is refused with ErrUnitUnconfined. Only the
 // broker class may use the host network or add capabilities. What the runtime
 // itself cannot honour, it refuses (ErrJobSpecUnsupported,
-// ErrNetworkUnsupported).
+// ErrNetworkUnsupported). A container that claims volumes gets them attached
+// before it is created and released after it is removed; without
+// WithUnitVolumes it is refused with orchestration.ErrVolumeUnsupported.
 type UnitRunner struct {
 	jobs       *JobRuntime
 	containers UnitContainers
+	volumes    UnitVolumes
 }
 
 var _ unit.Launcher = (*UnitRunner)(nil)
 
 // NewUnitRunner returns a UnitRunner that starts the containers that
 // containers names on jobs.
-func NewUnitRunner(jobs *JobRuntime, containers UnitContainers) *UnitRunner {
-	return &UnitRunner{jobs: jobs, containers: containers}
+func NewUnitRunner(jobs *JobRuntime, containers UnitContainers, opts ...UnitRunnerOption) *UnitRunner {
+	r := &UnitRunner{jobs: jobs, containers: containers}
+	for _, opt := range opts {
+		opt(r)
+	}
+	return r
 }
 
 // Launch implements unit.Launcher. It pulls the image if the store lacks it,
@@ -111,17 +147,50 @@ func (r *UnitRunner) launch(ctx context.Context, spec unit.Spec) (*unitContainer
 		return nil, err
 	}
 
+	if len(container.Volumes) == 0 {
+		child, _, err := r.start(ctx, container, parent)
+		return child, err
+	}
+	if r.volumes == nil {
+		return nil, fmt.Errorf("%w: the unit claims %d volume(s) and this node attaches none to units",
+			orchestration.ErrVolumeUnsupported, len(container.Volumes))
+	}
+	var child *unitContainer
+	if _, err := r.volumes.Launch(ctx, container, func(ctx context.Context, resolved *orchestration.ContainerSpec) (string, error) {
+		var id string
+		var err error
+		child, id, err = r.start(ctx, resolved, parent)
+		return id, err
+	}); err != nil {
+		return nil, err
+	}
+	child.release = func(ctx context.Context) error {
+		return r.volumes.ReleaseContainer(ctx, child.id, container.Name)
+	}
+	return child, nil
+}
+
+// start creates container, whose volumes are attached, inside the cgroup
+// parent and starts it. With an error it returns an ID only for a container
+// that may still exist.
+func (r *UnitRunner) start(ctx context.Context, container *orchestration.ContainerSpec, parent string) (*unitContainer, string, error) {
+	var child *unitContainer
 	id, err := r.jobs.launch(ctx, container, func(config *ContainerConfig) {
 		keepAfterExit(config)
 		config.AllowNewPrivileges = false
 		config.CgroupParent = parent
 	}, func(id string) error {
-		return r.jobs.runtime.StartContainer(ctx, id)
+		if err := r.jobs.runtime.StartContainer(ctx, id); err != nil {
+			return err
+		}
+		var err error
+		child, err = newUnitContainer(r.jobs.runtime, id)
+		return err
 	})
 	if err != nil {
-		return nil, err
+		return nil, id, err
 	}
-	return newUnitContainer(r.jobs.runtime, id)
+	return child, id, nil
 }
 
 // checkContainerDefinition refuses the fields of a definition that only a
@@ -230,6 +299,9 @@ type unitContainer struct {
 	pid     int
 	process containerProcess
 	exited  <-chan struct{}
+
+	// release releases the container's volumes; nil when it has none.
+	release func(ctx context.Context) error
 }
 
 // newUnitContainer holds the started container id. It keeps the main process
@@ -258,7 +330,8 @@ func (c *unitContainer) PID() int { return c.pid }
 // Wait blocks until the container's main process exits, removes the
 // container, and returns a UnitExitError unless the code is zero. The
 // container is removed first because its cgroup is inside the unit's leaf,
-// which the supervisor removes next.
+// which the supervisor removes next. Its volumes are released after that, and
+// stay attached when the removal fails: the container may still use them.
 func (c *unitContainer) Wait() error {
 	background := context.Background()
 	code, err := c.runtime.WaitContainer(background, c.id)
@@ -266,7 +339,15 @@ func (c *unitContainer) Wait() error {
 		err = &UnitExitError{ContainerID: c.id, Code: int(code)}
 	}
 	if rmErr := c.runtime.RemoveContainer(background, c.id, true); rmErr != nil {
-		err = errors.Join(err, fmt.Errorf("remove the unit's container: %w", rmErr))
+		return errors.Join(err, fmt.Errorf("remove the unit's container: %w", rmErr))
+	}
+	if c.release == nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(background, unitVolumeReleaseTimeout)
+	defer cancel()
+	if relErr := c.release(ctx); relErr != nil {
+		err = errors.Join(err, fmt.Errorf("release the unit's volumes: %w", relErr))
 	}
 	return err
 }
