@@ -401,6 +401,10 @@ type Server struct {
 	// XKMS service. Each publisher reads the CA under it, so of two rotations
 	// at once the last one to publish hands on the CA current by then.
 	caPublishMu sync.Mutex
+	// xkmsCABound is true while the XKMS service holds a CA this server bound.
+	// The service is shared by every server in the process, so a server clears
+	// only the binding it made itself. Guarded by caPublishMu.
+	xkmsCABound bool
 	// serviceGrantIssuers keeps, by issuer ID, every CA the service plane's
 	// grants signed with, so a revoke after UpdateCA reaches the issuer.
 	serviceGrantIssuers     *serviceGrantIssuers
