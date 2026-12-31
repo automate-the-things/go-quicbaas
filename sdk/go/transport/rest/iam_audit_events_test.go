@@ -194,6 +194,7 @@ func TestAuditQueryFilters(t *testing.T) {
 		{"resource_id", iam.AuditFilter{ResourceID: "r%1"}, url.Values{"resource_id": {"r%1"}}},
 		{"event_type", iam.AuditFilter{EventType: iam.AuditEventTypeSession}, url.Values{"event_type": {"session"}}},
 		{"event_types", iam.AuditFilter{EventTypes: []iam.AuditEventType{iam.AuditEventTypeAuthentication}}, url.Values{"event_type": {"authentication"}}},
+		{"categories", iam.AuditFilter{Categories: []string{"security"}}, url.Values{"category": {"security"}}},
 		{"outcome", iam.AuditFilter{Outcome: ptr(iam.AuditOutcomeSuccess)}, url.Values{"outcome": {"success"}}},
 		{"outcome", iam.AuditFilter{Outcome: ptr(iam.AuditOutcomeDenied)}, url.Values{"outcome": {"denied"}}},
 		{"start_time", iam.AuditFilter{StartTime: start}, url.Values{"start_time": {"2026-03-04T03:06:07.089Z"}}},
