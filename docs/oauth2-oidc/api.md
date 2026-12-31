@@ -41,7 +41,7 @@ Paths under `/api/v1/tenants/{tenant_id}` are written `…/`. `IAM()` is
 | Register a client | `POST …/apps/` | `IAMService/RegisterApp` | `quicbaas_iam_app_register` | `IAM().App().Register` | `apps:create` |
 | Read a client | `GET …/apps/{client_id}` | `IAMService/GetApp` | `quicbaas_iam_app_get` | `IAM().App().Get` | `apps:read` |
 | List clients | `GET …/apps/` | `IAMService/ListApps` | `quicbaas_iam_app_list` | `IAM().App().List` | `apps:list` |
-| Update a client | `PUT …/apps/{client_id}` | `IAMService/UpdateApp` | `quicbaas_iam_app_update` | `IAM().App().Update` | `apps:update` |
+| Update a client | `PUT …/apps/{client_id}` | `IAMService/UpdateApp` | `quicbaas_iam_app_update` | `IAM().App().Update` | `apps:update`; changing `token_endpoint_auth_method` or the certificate thumbprint also needs `tenants:update`, and the caller must be able to grant every scope the client holds |
 | Rotate a client secret | `POST …/apps/{client_id}/rotate-secret` | `IAMService/RotateAppSecret` | `quicbaas_iam_app_rotate_secret` | `IAM().App().RotateSecret` | `tenants:update`, and the caller must be able to grant every scope the client holds |
 | Delete a client | `DELETE …/apps/{client_id}` | `IAMService/DeleteApp` | `quicbaas_iam_app_delete` | `IAM().App().Delete` | `apps:delete` |
 | Create a provider | `POST …/providers/` | `FederationService/CreateProvider` | `MISSING` | `IAM().CreateProvider` | `identity_providers:create` |

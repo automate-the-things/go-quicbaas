@@ -870,7 +870,7 @@ func (m *DefaultFederationManager) HandleCallback(ctx context.Context, stateToke
 	}
 
 	// Exchange code for tokens
-	token, err := oauthConfig.Exchange(ctx, authCode)
+	token, err := oauthConfig.Exchange(context.WithValue(ctx, oauth2.HTTPClient, m.httpClient), authCode)
 	if err != nil {
 		m.logAuthEvent(ctx, state.TenantID, nil, provider, "callback", false,
 			map[string]interface{}{"error": err.Error()})

@@ -2150,6 +2150,8 @@ func TestMFAVerifyCommand_FactoryError(t *testing.T) {
 	}
 
 	cmd := newMFAVerifyCommand()
+	mfaUserID = "user_001"
+	globalTenantID = "tenant_test"
 	mfaCode = "123456"
 
 	err := runMFAVerifyCommand(cmd, []string{"enroll_test123"})
@@ -6657,16 +6659,46 @@ func TestMFAEnroll_SuccessJSON(t *testing.T) {
 }
 
 func TestMFAVerify_Success(t *testing.T) {
-	_, cleanup := setupIAMMock(t)
+	mock, cleanup := setupIAMMock(t)
 	defer cleanup()
 	cleanupLog := testInitLogger(t)
 	defer cleanupLog()
 
+	var got []string
+	mock.CompleteMFAEnrollmentFunc = func(_ context.Context, tenantID, userID, enrollmentID, code string) error {
+		got = []string{tenantID, userID, enrollmentID, code}
+		return nil
+	}
+
 	cmd := newMFAVerifyCommand()
+	mfaUserID = "user_001"
+	globalTenantID = "tenant_test"
 	mfaCode = "123456"
 
 	err := runMFAVerifyCommand(cmd, []string{"enroll_001"})
 	assert.NoError(t, err)
+	assert.Equal(t, []string{"tenant_test", "user_001", "enroll_001", "123456"}, got)
+}
+
+func TestMFAVerify_RequiresTenantAndUser(t *testing.T) {
+	mock, cleanup := setupIAMMock(t)
+	defer cleanup()
+	cleanupLog := testInitLogger(t)
+	defer cleanupLog()
+	mock.CompleteMFAEnrollmentFunc = func(context.Context, string, string, string, string) error {
+		t.Error("the enrollment was completed without its tenant and user")
+		return nil
+	}
+
+	for _, tc := range []struct{ tenant, user, flag string }{
+		{tenant: "", user: "user_001", flag: "--tenant"},
+		{tenant: "tenant_test", user: "", flag: "--user"},
+	} {
+		cmd := newMFAVerifyCommand()
+		globalTenantID, mfaUserID, mfaCode = tc.tenant, tc.user, "123456"
+		err := runMFAVerifyCommand(cmd, []string{"enroll_001"})
+		assert.ErrorContains(t, err, tc.flag+" flag is required")
+	}
 }
 
 func TestMFADisable_Success(t *testing.T) {

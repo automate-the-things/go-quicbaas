@@ -186,3 +186,97 @@ func TestInviteActivationServicePIVWaitsForTheOwnerClaim(t *testing.T) {
 		t.Errorf("user lifecycle = %v after activation, want active", got)
 	}
 }
+
+// failingPIVActivator fails an activation with errPIVActivation, before or
+// after it redeems the invite.
+type failingPIVActivator struct {
+	invites iam.InviteStore
+	redeem  bool
+}
+
+var errPIVActivation = errors.New("certificate enrollment failed")
+
+func (a *failingPIVActivator) ActivateUser(ctx context.Context, tenantID, token string, _ []byte) (uint64, error) {
+	if a.redeem {
+		if _, err := a.invites.Redeem(ctx, tenantID, token); err != nil {
+			return 0, err
+		}
+	}
+	return 0, errPIVActivation
+}
+
+// TestInviteActivationServicePIVFailureKeepsTheClaimWithAUsableInvite holds
+// the first-owner claim of an invite, which the invitee keeps for as long as
+// the invite lives, through a failed activation: a spent invite can never use
+// the claim again, so it is freed, and an invite that can be retried keeps it.
+func TestInviteActivationServicePIVFailureKeepsTheClaimWithAUsableInvite(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		redeem bool
+	}{
+		{name: "failed after redemption frees the tenant", redeem: true},
+		{name: "failed before redemption leaves the claim with the invitee", redeem: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newOwnerClaimFixture(t)
+			if _, err := f.identity.ClaimTenantOwner(ctx, ownerClaimTenant, iam.TenantOwnerInviteHolder(f.userID), time.Hour); err != nil {
+				t.Fatalf("hand the claim to the invitee: %v", err)
+			}
+			svc, ok := NewInviteActivationService(&inviteTestSource{invites: f.invites, identity: f.identity}).(*inviteActivationService)
+			if !ok {
+				t.Fatal("NewInviteActivationService did not return *inviteActivationService")
+			}
+
+			_, err := svc.activatePIV(ctx, &failingPIVActivator{invites: f.invites, redeem: tc.redeem},
+				ownerClaimTenant, f.token, []byte("pem"))
+			if !errors.Is(err, errPIVActivation) {
+				t.Fatalf("activatePIV: err = %v, want the activator's failure", err)
+			}
+
+			_, err = f.identity.ClaimTenantOwner(ctx, ownerClaimTenant, "provision:next", time.Minute)
+			if tc.redeem && err != nil {
+				t.Fatalf("the spent invite still blocks the tenant: %v", err)
+			}
+			if !tc.redeem && !errors.Is(err, iam.ErrTenantOwnerClaimed) {
+				t.Fatalf("err = %v, want ErrTenantOwnerClaimed: the invite can still be used", err)
+			}
+		})
+	}
+}
+
+// TestInviteActivationServiceRefusesASecondFirstOwner refuses an outstanding
+// first-owner invite, over PIV and WebAuthn, once the tenant has an active
+// owner, before the credential step runs.
+func TestInviteActivationServiceRefusesASecondFirstOwner(t *testing.T) {
+	ctx := context.Background()
+	f := newOwnerClaimFixture(t)
+	pending, err := f.identity.GetUser(ctx, ownerClaimTenant, f.userID)
+	if err != nil {
+		t.Fatalf("GetUser: %v", err)
+	}
+	if _, err := f.identity.CreateUser(ctx, ownerClaimTenant, iam.CreateUserOptions{
+		Email: "owner@example.com", Username: "owner", Roles: pending.Roles, Lifecycle: iam.LifecycleActive,
+	}); err != nil {
+		t.Fatalf("CreateUser(owner): %v", err)
+	}
+	manager := &recordingWebAuthnManager{}
+	svc, ok := NewInviteActivationService(&inviteTestSource{invites: f.invites, identity: f.identity, manager: manager}).(*inviteActivationService)
+	if !ok {
+		t.Fatal("NewInviteActivationService did not return *inviteActivationService")
+	}
+
+	activator := &pivActivatingStore{identity: f.identity, invites: f.invites}
+	if _, err := svc.activatePIV(ctx, activator, ownerClaimTenant, f.token, []byte("pem")); !errors.Is(err, iam.ErrTenantHasActiveOwner) {
+		t.Errorf("PIV: err = %v, want ErrTenantHasActiveOwner", err)
+	}
+	if _, err := svc.ActivateFIDO2Finish(ctx, ownerClaimTenant, f.token, map[string]interface{}{"id": "x"}); !errors.Is(err, iam.ErrTenantHasActiveOwner) {
+		t.Errorf("WebAuthn: err = %v, want ErrTenantHasActiveOwner", err)
+	}
+	if activator.calls != 0 || manager.finishEmail != "" {
+		t.Errorf("a refused activation reached the credential step (PIV %d, WebAuthn %q)", activator.calls, manager.finishEmail)
+	}
+	if got := f.lifecycle(t); got != iam.LifecyclePending {
+		t.Errorf("user lifecycle = %v after the refusals, want pending", got)
+	}
+}

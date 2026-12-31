@@ -99,13 +99,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   delete and quotas remain.
 - REST tenant IAM routes require the same resource permission as their gRPC
   twins, from one shared table; tenant-level permissions remain on tenant
-  lifecycle routes and on these exceptions: app secret rotation and manual
-  account-link creation need tenants:create, and GDPR export status and
-  download need tenants:read. Outside the tenant routes, OAuth client
+  lifecycle routes and on these exceptions: app secret rotation needs
+  tenants:update, manual account-link creation needs federation:link, and GDPR
+  export status and download need tenants:read. Changing an OAuth client's
+  token endpoint auth method or certificate thumbprint needs tenants:update
+  besides apps:update, and every scope the client holds. Outside the tenant routes, OAuth client
   validation (POST /api/v1/iam/validate-client) keeps tenants:read and OAuth
   dynamic client registration (POST /oauth2/register/) keeps tenants:create.
-  The MCP policy and identity-provider tools take the same policies:* and
-  identity_providers:* grants from that table.
+  The MCP policy and identity-provider tools take the same iam_policies:* and
+  identity_providers:* grants from that table; policies:* names signed policy
+  documents.
+- An administrator invite is activated only while the tenant has no other
+  active owner, unless the tenant itself issued it. Invites issued before this
+  release record no issuer: in a tenant that has an owner, issue them again.
+- `quicbaas iam mfa verify` and the SDK's `CompleteMFAEnrollment` take the
+  tenant and the user of the enrollment (`--tenant`, `--user`).
 
 ## [0.16.0-alpha] - 2026-10-18
 

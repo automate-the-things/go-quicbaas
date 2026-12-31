@@ -15,7 +15,7 @@ package iam
 
 import (
 	"context"
-	stderrors "errors"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -27,16 +27,14 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
-// tenantOwnerPageSize is how many users HasActiveOwner reads per page.
-const tenantOwnerPageSize = 100
+// tenantOwnerListLimit is the window HasActiveOwner lists: one page that holds
+// every user of the tenant, so the backend answers from one read of the
+// tenant's membership.
+const tenantOwnerListLimit = math.MaxInt32
 
-// tenantOwnerScanAttempts bounds how many full scans HasActiveOwner makes
-// while users are being deleted under it before it reports an error.
+// tenantOwnerScanAttempts bounds how many times HasActiveOwner lists the
+// tenant while users are being deleted under it before it reports an error.
 const tenantOwnerScanAttempts = 5
-
-// errTenantOwnerScanUnsettled reports an owner scan whose user list never
-// held still for two consecutive scans.
-var errTenantOwnerScanUnsettled = stderrors.New("the tenant's users changed during every scan")
 
 // tenantOwnerRoleNames are the names a tenant's administrator role carries:
 // tenant_admin, and the built-in Admin role a self-registrant and an accepted
@@ -90,57 +88,31 @@ func (s *IdentityStore) hasActiveOwner(ctx context.Context, tenantID string, exc
 	if err != nil {
 		return false, err
 	}
-	// Offset pages are not a snapshot: a user deleted from a page already
-	// read shifts every later user down one place, so the user at the next
-	// page boundary is never read. A scan that finds an owner has seen one;
-	// "no owner" is answered only when two consecutive scans list the same
-	// users. A deletion during a scan removes a user the scan listed, so the
-	// next scan's list differs, and a scan that skipped nobody lists every
-	// user the tenant held throughout it.
-	var previous []uint64
+	// The whole tenant is listed in one window. Offset pages are not a
+	// snapshot: users added and removed between two pages move an owner that
+	// was active throughout across a page boundary unread, on every scan. A
+	// backend that lists the membership and then reads each user reports a
+	// user deleted in between as not found; the list is then taken again,
+	// and one that never settles is an error, never "no owner".
+	var users []*User
 	for range tenantOwnerScanAttempts {
-		owned, listed, err := s.scanForActiveOwner(ctx, tenantID, ownerRoleIDs, exclude, excluding)
-		if err != nil || owned {
-			return owned, err
-		}
-		if previous != nil && slices.Equal(previous, listed) {
-			return false, nil
-		}
-		previous = listed
-	}
-	return false, api.NewOperationFailedError("scan tenant owners",
-		errTenantOwnerScanUnsettled)
-}
-
-// scanForActiveOwner reads tenantID's users page by page. It reports whether
-// one is an active owner and, when none is, the IDs of every user it listed,
-// in the order listed.
-func (s *IdentityStore) scanForActiveOwner(ctx context.Context, tenantID string, ownerRoleIDs []string,
-	exclude uint64, excluding bool) (bool, []uint64, error) {
-	listed := []uint64{}
-	for offset := 0; ; offset += tenantOwnerPageSize {
-		users, err := s.ListUsers(ctx, tenantID, ListOptions{Limit: tenantOwnerPageSize, Offset: offset})
-		if err != nil {
-			return false, nil, err
-		}
-		for _, user := range users {
-			listed = append(listed, user.ID)
-			if excluding && user.ID == exclude {
-				continue
-			}
-			if !user.CanAuthenticate() {
-				continue
-			}
-			for _, roleID := range EffectiveRoleIDs(user) {
-				if slices.Contains(ownerRoleIDs, roleID) {
-					return true, nil, nil
-				}
-			}
-		}
-		if len(users) < tenantOwnerPageSize {
-			return false, listed, nil
+		users, err = s.ListUsers(ctx, tenantID, ListOptions{Limit: tenantOwnerListLimit})
+		if err == nil || !dberrors.IsNotFound(err) {
+			break
 		}
 	}
+	if err != nil {
+		return false, api.NewOperationFailedError("scan tenant owners", err)
+	}
+	for _, user := range users {
+		if excluding && user.ID == exclude || !user.CanAuthenticate() {
+			continue
+		}
+		if slices.ContainsFunc(EffectiveRoleIDs(user), func(id string) bool { return slices.Contains(ownerRoleIDs, id) }) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // CreateFirstOwnerInvite creates a pending user and its one-time invite for a
@@ -181,7 +153,7 @@ func (s *IdentityStore) CreateFirstOwnerInvite(ctx context.Context, tenantID str
 		return nil, "", nil, ErrTenantHasActiveOwner
 	}
 
-	user, token, record, err := s.CreateInvitedUser(ctx, tenantID, opts, invites, ttl)
+	user, token, record, err := s.createInvitedUser(ctx, tenantID, opts, invites, ttl, false)
 	if err != nil {
 		return nil, "", nil, err
 	}

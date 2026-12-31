@@ -19,6 +19,8 @@ import (
 	"slices"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	pkgerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -45,7 +47,9 @@ func newAppUpdateRotateFixture(t *testing.T) (context.Context, *mockQuicBaaSForA
 	if err != nil {
 		t.Fatalf("RegisterApp: %v", err)
 	}
-	return tenantctx.WithTenant(context.Background(), "tenant-a"), &mockQuicBaaSForApps{apps: apps}, app
+	ctx := qrdbsdk.WithIdentity(tenantctx.WithTenant(context.Background(), "tenant-a"),
+		&qrdbsdk.Identity{Subject: "alice", TenantID: "tenant-a"})
+	return ctx, &mockQuicBaaSForApps{apps: apps}, app
 }
 
 func TestIAMAppUpdateAndRotateSecret_Registered(t *testing.T) {
@@ -137,6 +141,47 @@ func TestHandleIAMAppRotateSecret_ReplacesTheSecret(t *testing.T) {
 		t.Error("the old secret still validates after rotation")
 	}
 	if _, err := svc.apps.ValidateClient(context.Background(), app.ClientID, rotated.ClientSecret); err != nil {
+		t.Errorf("the new secret does not validate: %v", err)
+	}
+}
+
+// TestHandleIAMAppRotateSecret_NeedsAnIdentityAndNoPermission rotates the
+// secret of a client whose scope the caller does not hold: linking the SDK is
+// the grant. A call with no identity is refused and changes nothing.
+func TestHandleIAMAppRotateSecret_NeedsAnIdentityAndNoPermission(t *testing.T) {
+	t.Parallel()
+	ctx, _, _ := newAppUpdateRotateFixture(t)
+	storage := iam.NewMemoryStorage()
+	apps := iam.NewAppManager(storage, nil)
+	svc := &mockQuicBaaSForApps{apps: apps}
+	app, err := apps.RegisterApp(context.Background(), "tenant-a", iam.RegisterAppOptions{
+		Name: "Scoped", GrantTypes: []string{iam.GrantTypeClientCredentials},
+	})
+	if err != nil {
+		t.Fatalf("RegisterApp: %v", err)
+	}
+	stored, err := storage.GetAppByTenant(context.Background(), "tenant-a", app.ClientID)
+	if err != nil {
+		t.Fatalf("GetAppByTenant: %v", err)
+	}
+	stored.Scopes = []string{"secrets:write"}
+	if err := storage.UpdateApp(context.Background(), stored); err != nil {
+		t.Fatalf("UpdateApp: %v", err)
+	}
+
+	req := &embeddedAppRequest{TenantID: "tenant-a", ClientID: app.ClientID}
+	var unresolved *iam.GrantorUnresolvedError
+	if _, err := handleIAMAppRotateSecret(tenantctx.WithTenant(context.Background(), "tenant-a"), svc, req); !errors.As(err, &unresolved) {
+		t.Fatalf("rotate with no identity: err = %v, want *iam.GrantorUnresolvedError", err)
+	}
+	if _, err := apps.ValidateClient(context.Background(), app.ClientID, app.ClientSecret); err != nil {
+		t.Fatalf("a refused rotation changed the secret: %v", err)
+	}
+	resp, err := handleIAMAppRotateSecret(ctx, svc, req)
+	if err != nil {
+		t.Fatalf("rotate: %v", err)
+	}
+	if _, err := apps.ValidateClient(context.Background(), app.ClientID, resp.(*iamsdk.RotateSecretResponse).ClientSecret); err != nil {
 		t.Errorf("the new secret does not validate: %v", err)
 	}
 }

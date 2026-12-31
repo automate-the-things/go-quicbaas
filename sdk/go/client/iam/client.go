@@ -136,8 +136,9 @@ type Client interface {
 	// BeginMFAEnrollment starts the MFA enrollment process for a user.
 	BeginMFAEnrollment(ctx context.Context, tenantID, userID, method string) (*cli.MFAEnrollment, error)
 
-	// CompleteMFAEnrollment completes MFA enrollment by verifying a code.
-	CompleteMFAEnrollment(ctx context.Context, enrollmentID, code string) error
+	// CompleteMFAEnrollment completes the MFA enrollment of a tenant's user by
+	// verifying a code.
+	CompleteMFAEnrollment(ctx context.Context, tenantID, userID, enrollmentID, code string) error
 
 	// DisableMFA disables MFA for a user.
 	DisableMFA(ctx context.Context, tenantID, userID string) error
@@ -545,6 +546,8 @@ type beginMFAEnrollmentRequest struct {
 
 // completeMFAEnrollmentRequest is the request for CompleteMFAEnrollment.
 type completeMFAEnrollmentRequest struct {
+	TenantID     string `json:"tenant_id"`
+	UserID       string `json:"user_id"`
 	EnrollmentID string `json:"enrollment_id"`
 	Code         string `json:"code"`
 }
@@ -602,8 +605,15 @@ func (c *client) BeginMFAEnrollment(ctx context.Context, tenantID, userID, metho
 	return convertMapResponse[cli.MFAEnrollment](resp, "iam.mfa.BeginMFAEnrollment")
 }
 
-// CompleteMFAEnrollment completes MFA enrollment by verifying a code.
-func (c *client) CompleteMFAEnrollment(ctx context.Context, enrollmentID, code string) error {
+// CompleteMFAEnrollment completes the MFA enrollment of a tenant's user by
+// verifying a code.
+func (c *client) CompleteMFAEnrollment(ctx context.Context, tenantID, userID, enrollmentID, code string) error {
+	if tenantID == "" {
+		return errors.NewInvalidInput("iam.mfa.CompleteMFAEnrollment", "tenant ID is required")
+	}
+	if userID == "" {
+		return errors.NewInvalidInput("iam.mfa.CompleteMFAEnrollment", "user ID is required")
+	}
 	if enrollmentID == "" {
 		return errors.NewInvalidInput("iam.mfa.CompleteMFAEnrollment", "enrollment ID is required")
 	}
@@ -612,6 +622,8 @@ func (c *client) CompleteMFAEnrollment(ctx context.Context, enrollmentID, code s
 	}
 
 	_, err := c.transport.Request(ctx, mfaServiceName, "CompleteMFAEnrollment", &completeMFAEnrollmentRequest{
+		TenantID:     tenantID,
+		UserID:       userID,
 		EnrollmentID: enrollmentID,
 		Code:         code,
 	})

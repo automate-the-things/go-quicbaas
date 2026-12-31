@@ -247,6 +247,15 @@ func TestFederationManager_RefusesDiscoveredEndpointsOnReservedAddress(t *testin
 		assert.ErrorIs(t, err, ErrFederationDestinationRefused)
 	})
 
+	t.Run("token endpoint at the login callback", func(t *testing.T) {
+		login, err := manager.BeginLogin(ctx, "tenant1", provider.Name, "https://app.example.com/callback")
+		require.NoError(t, err)
+		_, err = manager.HandleCallback(ctx, login.State, "any-code")
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrFederationDestinationRefused)
+		assert.Zero(t, internalHits.Load(), "the refused token endpoint receives no request")
+	})
+
 	t.Run("userinfo endpoint", func(t *testing.T) {
 		_, err := manager.extractClaims(ctx, stored, &oauth2.Token{AccessToken: "at"}, nil)
 		require.Error(t, err)

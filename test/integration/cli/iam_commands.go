@@ -659,10 +659,10 @@ func IAMMFAEnrollCommand(tenantID, userID string) CommandDef {
 
 // IAMMFAVerifyCommand returns a command to verify an MFA enrollment with a TOTP code.
 // IAM operations are supported via gRPC, REST, Unix, and MCP transports.
-func IAMMFAVerifyCommand(enrollmentID, code string) CommandDef {
+func IAMMFAVerifyCommand(tenantID, userID, enrollmentID, code string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("iam mfa verify %s", enrollmentID),
-		Args:           []string{"iam", "mfa", "verify", enrollmentID, "--code", code},
+		Args:           []string{"iam", "mfa", "verify", enrollmentID, "--tenant", tenantID, "--user", userID, "--code", code},
 		ExpectSuccess:  true,
 		ExpectOutput:   []string{enrollmentID},
 		Timeout:        10 * time.Second,

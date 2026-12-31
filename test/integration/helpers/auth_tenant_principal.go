@@ -81,6 +81,19 @@ func NewTenantHTTPClient(t *testing.T, timeout time.Duration) *http.Client {
 	return tenantPrincipalAuth.httpClient(t, timeout)
 }
 
+// TenantRegistrar returns the tenant of the tenant principal of the cluster at
+// baseURL and an HTTP client that sends that principal's bearer. Both come
+// from the one principal, so a request the client sends to baseURL may name
+// the tenant whichever REST endpoint is the suite's first.
+func TenantRegistrar(t *testing.T, baseURL string, timeout time.Duration) (tenantID string, client *http.Client) {
+	t.Helper()
+	client, err := tenantPrincipalAuth.newHTTPClientAt(context.Background(), baseURL, timeout)
+	if err != nil {
+		t.Fatalf("tenant principal HTTP client for %q: %v", baseURL, err)
+	}
+	return tenantPrincipalAuth.tenantID(baseURL), client
+}
+
 // TenantHTTPClient is NewTenantHTTPClient for code with no test to fail, such
 // as TestMain setup that must act inside the tenant principal's tenant.
 func TenantHTTPClient(ctx context.Context, timeout time.Duration) (*http.Client, error) {

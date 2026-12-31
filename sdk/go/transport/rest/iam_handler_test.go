@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
@@ -802,5 +803,21 @@ func TestIAMHandlerPolicyValidateOmitsEmptyName(t *testing.T) {
 	want := "/api/v1/tenants/t1/policies/validate"
 	if rec.gotRawPath != want {
 		t.Fatalf("request URI = %s, want %s (no name query)", rec.gotRawPath, want)
+	}
+}
+
+// TestIAMCompleteMFAEnrollmentReachesTheUserRoute drives the SDK client over
+// REST: the request must carry the tenant and user the route is built from.
+func TestIAMCompleteMFAEnrollmentReachesTheUserRoute(t *testing.T) {
+	rec := newIAMRecorder(t)
+	client := iam.NewClient(newTestTransport(t, rec.server))
+	if err := client.CompleteMFAEnrollment(context.Background(), "t1", "42", "e1", "123456"); err != nil {
+		t.Fatalf("CompleteMFAEnrollment: %v", err)
+	}
+	if rec.gotMethod != http.MethodPost || rec.gotPath != "/api/v1/tenants/t1/users/42/mfa/verify" {
+		t.Errorf("request = %s %s, want POST /api/v1/tenants/t1/users/42/mfa/verify", rec.gotMethod, rec.gotPath)
+	}
+	if body := string(rec.gotBody); !strings.Contains(body, `"enrollment_id":"e1"`) || !strings.Contains(body, `"code":"123456"`) {
+		t.Errorf("body = %s, want the enrollment and the code", body)
 	}
 }

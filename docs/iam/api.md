@@ -730,6 +730,12 @@ scope the client holds; otherwise the rotation is refused with 403 and the
 old secret stays valid. A system principal that names another tenant is
 refused.
 
+Changing a client's `token_endpoint_auth_method` or its certificate
+thumbprint replaces its credential too, so `PUT …/apps/{client_id}` with such
+a change needs the same `tenants:update` grant and scope check besides
+`apps:update`, on REST, gRPC and MCP. On the embedded SDK both operations
+need a caller identity and no permission.
+
 ---
 
 ## Policy API

@@ -89,12 +89,76 @@ func TestUpdateAppGrantorGate_CredentialChangeChecksStoredScopes(t *testing.T) {
 		assertCredentialUnchanged(t, mgr, app.ClientID, before.TokenEndpointAuthMethod, before.MTLSCertThumbprint)
 	})
 
+	t.Run("a caller covering the scopes without the credential grant is refused", func(t *testing.T) {
+		t.Parallel()
+		for _, scoped := range []bool{true, false} {
+			mgr, app := newCredentialGateApp(t)
+			if !scoped {
+				none := []string{}
+				if _, err := mgr.UpdateAppInTenant(grantorContext("x-admin"), "tenant-1", app.ClientID, UpdateAppOptions{Scopes: &none}); err != nil {
+					t.Fatalf("clear scopes: %v", err)
+				}
+			}
+			before, err := mgr.GetAppInTenant(context.Background(), "tenant-1", app.ClientID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			method := AuthMethodSelfSignedTLSClientAuth
+			pin := testThumbprint("app-editor")
+			_, err = mgr.UpdateAppInTenant(grantorContext("x-admin"), "tenant-1", app.ClientID,
+				UpdateAppOptions{TokenEndpointAuthMethod: &method, MTLSCertThumbprint: &pin})
+			var refused *AppCredentialGrantError
+			if !errors.As(err, &refused) || refused.Permission != "tenants:update" || refused.ClientID != app.ClientID {
+				t.Fatalf("scoped %v: err = %v, want *AppCredentialGrantError for tenants:update", scoped, err)
+			}
+			assertForbidden(t, err)
+			assertCredentialUnchanged(t, mgr, app.ClientID, before.TokenEndpointAuthMethod, before.MTLSCertThumbprint)
+		}
+	})
+
+	t.Run("a client managing its own registration needs its scopes only", func(t *testing.T) {
+		t.Parallel()
+		mgr, app := newCredentialGateApp(t)
+		method := AuthMethodSelfSignedTLSClientAuth
+		pin := testThumbprint("client")
+		opts := UpdateAppOptions{TokenEndpointAuthMethod: &method, MTLSCertThumbprint: &pin}
+		var notGrantable *ScopeNotGrantableError
+		if _, err := mgr.UpdateRegisteredClient(grantorContext("reader"), "tenant-1", app.ClientID, opts); !errors.As(err, &notGrantable) {
+			t.Fatalf("below the scopes: err = %v, want *ScopeNotGrantableError", err)
+		}
+		if _, err := mgr.UpdateRegisteredClient(grantorContext("x-admin"), "tenant-1", app.ClientID, opts); err != nil {
+			t.Fatalf("UpdateRegisteredClient: %v", err)
+		}
+		assertCredentialUnchanged(t, mgr, app.ClientID, method, pin)
+	})
+
+	t.Run("an embedded caller needs an identity and no permission", func(t *testing.T) {
+		t.Parallel()
+		mgr, app := newCredentialGateApp(t)
+		before, err := mgr.GetAppInTenant(context.Background(), "tenant-1", app.ClientID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		method := AuthMethodSelfSignedTLSClientAuth
+		pin := testThumbprint("embedded")
+		opts := UpdateAppOptions{TokenEndpointAuthMethod: &method, MTLSCertThumbprint: &pin}
+		var unresolved *GrantorUnresolvedError
+		if _, err := mgr.UpdateAppEmbedded(context.Background(), "tenant-1", app.ClientID, opts); !errors.As(err, &unresolved) {
+			t.Fatalf("no identity: err = %v, want *GrantorUnresolvedError", err)
+		}
+		assertCredentialUnchanged(t, mgr, app.ClientID, before.TokenEndpointAuthMethod, before.MTLSCertThumbprint)
+		if _, err := mgr.UpdateAppEmbedded(grantorContext(), "tenant-1", app.ClientID, opts); err != nil {
+			t.Fatalf("UpdateAppEmbedded: %v", err)
+		}
+		assertCredentialUnchanged(t, mgr, app.ClientID, method, pin)
+	})
+
 	t.Run("a caller covering the client's scopes changes the credential", func(t *testing.T) {
 		t.Parallel()
 		mgr, app := newCredentialGateApp(t)
 		method := AuthMethodSelfSignedTLSClientAuth
 		pin := testThumbprint("owner")
-		if _, err := mgr.UpdateAppInTenant(grantorContext("x-admin"), "tenant-1", app.ClientID,
+		if _, err := mgr.UpdateAppInTenant(grantorContext("x-admin", "credential-admin"), "tenant-1", app.ClientID,
 			UpdateAppOptions{TokenEndpointAuthMethod: &method, MTLSCertThumbprint: &pin}); err != nil {
 			t.Fatalf("UpdateAppInTenant: %v", err)
 		}
@@ -153,6 +217,22 @@ func TestRotateSecretGrantorGate_ChecksStoredScopes(t *testing.T) {
 			t.Fatalf("a refused rotation returned an application: %+v", rotated)
 		}
 		assertSecretValidates(t, mgr, app.ClientID, app.ClientSecret, true)
+	})
+
+	t.Run("an embedded caller needs an identity and no permission", func(t *testing.T) {
+		t.Parallel()
+		mgr, app := newCredentialGateApp(t)
+		var unresolved *GrantorUnresolvedError
+		if _, err := mgr.RotateSecretEmbedded(context.Background(), "tenant-1", app.ClientID); !errors.As(err, &unresolved) {
+			t.Fatalf("no identity: err = %v, want *GrantorUnresolvedError", err)
+		}
+		assertSecretValidates(t, mgr, app.ClientID, app.ClientSecret, true)
+		rotated, err := mgr.RotateSecretEmbedded(grantorContext("reader"), "tenant-1", app.ClientID)
+		if err != nil {
+			t.Fatalf("RotateSecretEmbedded: %v", err)
+		}
+		assertSecretValidates(t, mgr, app.ClientID, rotated.ClientSecret, true)
+		assertSecretValidates(t, mgr, app.ClientID, app.ClientSecret, false)
 	})
 
 	t.Run("a caller covering the client's scopes rotates the secret", func(t *testing.T) {

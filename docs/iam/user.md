@@ -78,7 +78,7 @@ iam:
 | Ask whether a subject may act | `quicbaas iam pep check --tenant acme-corp --subject '{"id":"u1"}' --action read --resource orders/1` |
 | Grant a role | `quicbaas iam role assign <user-id> <role-id> --tenant acme-corp` |
 | Approve or reject a self-registered user | `quicbaas iam user approve <user-id>`, `quicbaas iam user reject <user-id> --reason "..."` |
-| Enroll TOTP MFA | `quicbaas iam mfa enroll --user <user-id>`, then `quicbaas iam mfa verify <enrollment-id> --user <user-id> --code <code>` |
+| Enroll TOTP MFA | `quicbaas iam mfa enroll --user <user-id>`, then `quicbaas iam mfa verify <enrollment-id> --tenant <tenant-id> --user <user-id> --code <code>` |
 | Remove a lost passkey | `quicbaas iam webauthn delete --user <user-id> --credential <id>` |
 | Sign a user out everywhere | `quicbaas iam session revoke-all --user <user-id>` |
 | Add an outside identity provider | `quicbaas iam provider create --provider okta --domain acme --client-id <id> --client-secret <secret>` |

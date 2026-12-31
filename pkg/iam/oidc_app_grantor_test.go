@@ -37,6 +37,7 @@ func newGrantorRBAC() *fakeRBACClient {
 	return &fakeRBACClient{permsByRole: map[string][]string{
 		"reader":             {"x:read"},
 		"x-admin":            {"x:*"},
+		"credential-admin":   {AppCredentialPermission},
 		"orchestrator-admin": {"orchestrator:agent_heartbeat"},
 	}}
 }

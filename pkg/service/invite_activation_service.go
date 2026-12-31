@@ -335,7 +335,13 @@ func (s *inviteActivationService) activatePIV(ctx context.Context, activator piv
 		return nil, err
 	}
 	activated := false
-	defer func() { iam.EndTenantOwnerClaim(ctx, claim, activated) }()
+	defer func() {
+		// The activator redeems the invite before it enrolls the
+		// certificate. After a failure the invitee gets its claim back only
+		// while its invite is still usable: a spent one can never activate,
+		// so its claim would block a replacement for nothing.
+		iam.EndTenantOwnerClaim(ctx, claim, activated || (claim != nil && inviteSpent(ctx, inviteStore, tenantID, token)))
+	}()
 
 	// PIVActivator resolves the invite before it parses the certificate and
 	// consumes it last, so the lookup, validation and redeem are its own. The
@@ -347,6 +353,24 @@ func (s *inviteActivationService) activatePIV(ctx context.Context, activator piv
 	}
 	activated = true
 	return &InviteActivation{UserID: userID}, nil
+}
+
+// inviteReadTimeout bounds the detached read of an invite after a failed
+// activation.
+const inviteReadTimeout = 10 * time.Second
+
+// inviteSpent reports whether the invite can no longer be used: it was
+// redeemed, it expired, or it is gone. The read is detached from ctx, whose
+// cancellation may be what failed the activation. A read that fails for any
+// other reason answers false, so a usable invite keeps its claim.
+func inviteSpent(ctx context.Context, store iam.InviteStore, tenantID, token string) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inviteReadTimeout)
+	defer cancel()
+	record, err := store.Lookup(ctx, tenantID, token)
+	if err != nil {
+		return iam.IsInviteUnusable(err)
+	}
+	return record.Used || time.Now().After(record.ExpiresAt)
 }
 
 // holdOwnerActivation takes the tenant's first-owner claim for the activation

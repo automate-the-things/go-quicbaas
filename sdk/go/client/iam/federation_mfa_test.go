@@ -419,25 +419,37 @@ func TestClient_CompleteMFAEnrollment(t *testing.T) {
 	ctx := context.Background()
 	t.Run("missing enrollment", func(t *testing.T) {
 		c := newFedClient(okFn(nil))
-		if err := c.CompleteMFAEnrollment(ctx, "", "123456"); err == nil {
+		if err := c.CompleteMFAEnrollment(ctx, "t1", "u1", "", "123456"); err == nil {
+			t.Error("expected error")
+		}
+	})
+	t.Run("missing tenant", func(t *testing.T) {
+		c := newFedClient(okFn(nil))
+		if err := c.CompleteMFAEnrollment(ctx, "", "u1", "e1", "123456"); err == nil {
+			t.Error("expected error")
+		}
+	})
+	t.Run("missing user", func(t *testing.T) {
+		c := newFedClient(okFn(nil))
+		if err := c.CompleteMFAEnrollment(ctx, "t1", "", "e1", "123456"); err == nil {
 			t.Error("expected error")
 		}
 	})
 	t.Run("missing code", func(t *testing.T) {
 		c := newFedClient(okFn(nil))
-		if err := c.CompleteMFAEnrollment(ctx, "e1", ""); err == nil {
+		if err := c.CompleteMFAEnrollment(ctx, "t1", "u1", "e1", ""); err == nil {
 			t.Error("expected error")
 		}
 	})
 	t.Run("transport error", func(t *testing.T) {
 		c := newFedClient(errFn(errors.NewConnection("op", "boom")))
-		if err := c.CompleteMFAEnrollment(ctx, "e1", "123456"); err == nil {
+		if err := c.CompleteMFAEnrollment(ctx, "t1", "u1", "e1", "123456"); err == nil {
 			t.Error("expected error")
 		}
 	})
 	t.Run("success", func(t *testing.T) {
 		c := newFedClient(okFn(nil))
-		if err := c.CompleteMFAEnrollment(ctx, "e1", "123456"); err != nil {
+		if err := c.CompleteMFAEnrollment(ctx, "t1", "u1", "e1", "123456"); err != nil {
 			t.Errorf("unexpected error: %v", err)
 		}
 	})
