@@ -475,8 +475,9 @@ func (h *IAMHandler) GetSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get session
-	session, err := mgr.Get(ctx, sessionID)
+	// Lookup only reads. Get also deletes an expired record, and at this
+	// point nobody has checked whose record it is.
+	session, err := mgr.Lookup(ctx, sessionID)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
@@ -486,6 +487,10 @@ func (h *IAMHandler) GetSession(w http.ResponseWriter, r *http.Request) {
 	if session.UserID != callerID || session.TenantID != subject.TenantID {
 		RespondIAMError(w, r, http.StatusForbidden,
 			NewIAMAPIError(ErrForbidden, "access denied"))
+		return
+	}
+	if session.IsExpired() {
+		h.server.handleServiceError(w, r, iam.ErrSessionNotFound)
 		return
 	}
 
