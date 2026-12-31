@@ -27,9 +27,9 @@ import (
 // needs the narrower question: which of MY containers does no live session of
 // mine hold? A container can come loose from its session while the daemon
 // keeps running — a Close whose removal failed, a spawn torn down after its
-// container started, a session the backend forgot — and on 2026-09-24 the
-// burn-in node's disk filled with sandbox containers of 10-15 GB each. The
-// reaper is the backstop for all of those.
+// container started, a session the backend forgot — and a loose sandbox
+// container keeps its whole writable layer, gigabytes of it, so a few of them
+// fill a node's disk. The reaper is the backstop for all of those.
 //
 // WHAT MAKES IT SAFE IS THE SESSION LABEL. Every sandbox container carries the
 // session ID it was launched for (ContainerSessionLabel), assigned BEFORE the
@@ -119,7 +119,7 @@ type ContainerRemoval struct {
 // well defined across a restart and across co-tenancy. A restarted daemon has
 // the same work directory and so recognises its predecessor's containers; two
 // daemons on one host have different ones — sharing a work directory would
-// already mean sharing credentials.json and the session records under it, and
+// already mean sharing the enrollment credentials and the session records under it, and
 // is not a supported configuration. This is the invariant the sweep rests on,
 // and it is why the label is not simply "quicbaas".
 
