@@ -106,51 +106,65 @@ func (s *Server) buildSessionServer(getter iamComponentsGetter) iampb.SessionSer
 		s.logger.Warn("QuicBaaS service does not resolve caller accounts; gRPC session RPCs will refuse every caller")
 	}
 	return grpcapi.NewSessionServer(grpcapi.NewSessionServiceAdapter(sessionStorage), callers, s.logger).
-		WithBearerRevoker(oidcBearerRevoker{s: s}).
-		WithCredentialRevoker(oidcBearerRevoker{s: s})
+		WithSessionEnder(oidcSessionEnder{s: s, storage: sessionStorage})
 }
 
-// oidcBearerRevoker resolves the OIDC provider on each call, because the
-// session server is built before IAM initialisation completes.
-type oidcBearerRevoker struct{ s *Server }
+// oidcSessionEnder ends sessions through the OIDC provider's token store and
+// the session storage the session server reads. It resolves the provider on
+// each call, because the session server is built before IAM initialisation
+// completes.
+type oidcSessionEnder struct {
+	s       *Server
+	storage iam.SessionStorage
+}
 
-var _ grpcapi.CredentialRevoker = oidcBearerRevoker{}
+var _ grpcapi.SessionEnder = oidcSessionEnder{}
 
-// provider resolves the OIDC provider for one revocation call.
-func (r oidcBearerRevoker) provider(ctx context.Context) (*iam.OIDCProvider, error) {
-	getter, ok := r.s.quicBaaSServiceRef().(interface {
+// ender resolves the OIDC provider for one call and builds the session ender
+// over it and the session storage.
+func (e oidcSessionEnder) ender(ctx context.Context) (*iam.SessionEnder, error) {
+	getter, ok := e.s.quicBaaSServiceRef().(interface {
 		GetOIDCProvider(context.Context) (*iam.OIDCProvider, error)
 	})
 	if !ok {
-		return nil, status.Error(codes.Unavailable, "login bearer revocation not available: no OIDC provider")
+		return nil, status.Error(codes.Unavailable, "session ending not available: no OIDC provider")
 	}
 	provider, err := getter.GetOIDCProvider(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if provider == nil {
-		return nil, status.Error(codes.Unavailable, "login bearer revocation not available: no OIDC provider")
+		return nil, status.Error(codes.Unavailable, "session ending not available: no OIDC provider")
 	}
-	return provider, nil
+	return iam.NewSessionEnder(provider, iam.SessionStorageRecords(e.storage)), nil
 }
 
-// RevokeOwnerBearers ends the login bearers owned by account uid in tenantID,
-// except those of keepSessionID.
-func (r oidcBearerRevoker) RevokeOwnerBearers(ctx context.Context, tenantID string, uid uint64, keepSessionID string) (int, error) {
-	provider, err := r.provider(ctx)
+// EndSession ends one session of account uid in tenantID.
+func (e oidcSessionEnder) EndSession(ctx context.Context, tenantID string, uid uint64, sessionID string) error {
+	ender, err := e.ender(ctx)
+	if err != nil {
+		return err
+	}
+	return ender.EndSession(ctx, tenantID, uid, sessionID)
+}
+
+// EndUserSessions ends every session of account uid in tenantID.
+func (e oidcSessionEnder) EndUserSessions(ctx context.Context, tenantID string, uid uint64) (int, error) {
+	ender, err := e.ender(ctx)
 	if err != nil {
 		return 0, err
 	}
-	return provider.RevokeOwnerBearers(ctx, tenantID, uid, keepSessionID)
+	return ender.EndUserSessions(ctx, tenantID, uid)
 }
 
-// RevokeSubjectCredentials ends the subject's login credentials in tenantID.
-func (r oidcBearerRevoker) RevokeSubjectCredentials(ctx context.Context, tenantID string, uid uint64) (int, error) {
-	provider, err := r.provider(ctx)
+// EndOtherSessions ends every session of account uid in tenantID except
+// keepSessionID.
+func (e oidcSessionEnder) EndOtherSessions(ctx context.Context, tenantID string, uid uint64, keepSessionID string) (int, error) {
+	ender, err := e.ender(ctx)
 	if err != nil {
 		return 0, err
 	}
-	return provider.RevokeSubjectCredentials(ctx, tenantID, uid)
+	return ender.EndOtherSessions(ctx, tenantID, uid, keepSessionID)
 }
 
 // buildAuditServer builds the AuditService server over the IAM audit logger.
@@ -180,6 +194,3 @@ func (s *Server) buildPEPServer(getter iamComponentsGetter) iampb.PEPServiceServ
 	}
 	return grpcapi.NewPEPServer(grpcapi.NewPEPServiceAdapter(engine), s.logger)
 }
-
-// The OIDC provider is what ends a caller's credentials on gRPC logout-all.
-var _ grpcapi.CredentialRevoker = (*iam.OIDCProvider)(nil)
