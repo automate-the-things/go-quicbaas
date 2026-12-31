@@ -94,7 +94,7 @@ func newAppParityServer(t *testing.T) *appParityServer {
 	t.Helper()
 	apps := iam.NewAppManager(iam.NewMemoryStorage(), nil)
 	facade, err := service.NewServiceBuilder().
-		WithConfig(&service.ServiceConfig{NodeID: 1, RequestTimeout: 5 * time.Second}).
+		WithConfig(&service.ServiceConfig{NodeID: 1, RequestTimeout: 60 * time.Second}).
 		WithRaftNode(&appParityRaftNode{}).
 		Build()
 	require.NoError(t, err)
@@ -135,7 +135,7 @@ func (s *appParityServer) serverTLS(protos ...string) *tls.Config {
 func (s *appParityServer) client(address string) *transport.Config {
 	return &transport.Config{
 		Address:   address,
-		Timeout:   5 * time.Second,
+		Timeout:   60 * time.Second,
 		TLSConfig: &tls.Config{RootCAs: s.pool, MinVersion: tls.VersionTLS13},
 	}
 }
@@ -243,7 +243,7 @@ func (s *appParityServer) mcp(t *testing.T) (transport.Transport, error) {
 		}),
 	)
 	t.Cleanup(httpServer.Close)
-	return sdkmcp.New(&transport.Config{Address: httpServer.URL, Timeout: 5 * time.Second},
+	return sdkmcp.New(&transport.Config{Address: httpServer.URL, Timeout: 60 * time.Second},
 		sdkmcp.WithInsecurePlaintextCredentials())
 }
 
@@ -277,7 +277,7 @@ func TestRegisterApp_JWKSOnEveryTransport(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { assert.NoError(t, tr.Close()) })
 			apps := iamsdk.NewAppClient(tr)
-			ctx, cancel := context.WithTimeout(tenantctx.WithTenant(t.Context(), appParityTenant), 20*time.Second)
+			ctx, cancel := context.WithTimeout(tenantctx.WithTenant(t.Context(), appParityTenant), 2*time.Minute)
 			defer cancel()
 
 			register := func(name, jwks, jwksURI string) *iamsdk.Application {

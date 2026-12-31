@@ -37,6 +37,13 @@
   digest of the whole address, never its query. Two concurrent updates of one
   client no longer overwrite each other; after a few conflicts an update is
   refused with a conflict error. (#1665)
+- The MCP tool `quicbaas_iam_app_update` takes `tenants:create`, as REST, gRPC
+  and the secret rotation do; before, `tenants:update` was enough. (#1665)
+- A client registered with a certificate can no longer switch itself to
+  `client_secret_basic` or `client_secret_post` with its dynamic client
+  registration `PUT`, which would have locked it out: the change is refused with
+  `invalid_client_metadata`. A lost concurrent update of that `PUT` answers
+  `409`. (#1665)
 
 ### Breaking
 
