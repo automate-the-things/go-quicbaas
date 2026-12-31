@@ -1,0 +1,5 @@
+### Fixed
+
+- **A project binding keeps `telemetry`, `managed_settings` and `security_scan` on every path (#2463).** gRPC, the SDK, the embedded transport and the CLI's binding file dropped the three without a word, and a binding read over one of them and bound again cleared what was stored over REST. All of them now carry the three, the MCP bind tool names them, and `quicbaas sdlc` prints them.
+- **Session telemetry switches content off (#2463).** `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_TOOL_CONTENT` and `OTEL_LOG_RAW_API_BODIES` are stated as `0` for a session that exports, so a value it would inherit no longer puts prompts, tool data or API bodies in the events.
+- **A `managed_settings.deny` list too long to start a session is refused (#2463).** The rendered document is one argument of the session's command, and Linux refuses one over 128 KiB. A binding whose rules render to more than 131071 bytes is refused at bind, and a longer one stored earlier is refused before the process is started.

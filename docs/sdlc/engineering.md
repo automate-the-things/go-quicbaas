@@ -301,9 +301,11 @@ relayed through the daemon.
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | `protocol`: `grpc`, `http/protobuf` (the default) or `http/json` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `endpoint` |
 | `OTEL_RESOURCE_ATTRIBUTES` | `quicbaas.project_id`, `quicbaas.session_role` (`coding`, `review`, `triage`) and `quicbaas.tenant_id`, percent-encoded |
+| `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_TOOL_CONTENT`, `OTEL_LOG_RAW_API_BODIES` | `0` |
 
-Prompt text and tool input stay out: `OTEL_LOG_USER_PROMPTS` and
-`OTEL_LOG_TOOL_DETAILS` are never set. The endpoint must be an https URL
+Prompt text, tool input, tool output and API bodies stay out: the four
+switches that would export them are stated as `0`, so a value the session
+would inherit does not turn one on. The endpoint must be an https URL
 with no credentials, query or fragment, because the spawn environment is
 recorded with the session; a collector that needs authentication is reached
 over the network (a private address, an mTLS sidecar). Preflight
@@ -354,7 +356,12 @@ narrows the grant the engine states per isolation and never widens it.
 A rule is `Tool` or `Tool(specifier)`: a tool name (`Bash`, `Read`,
 `WebFetch`, `mcp__server__tool`) and an optional non-empty specifier. A
 project states at most 256 rules, each at most 1024 bytes and each once; a
-binding with a malformed rule is refused. Only the backends that run Claude
+binding with a malformed rule is refused. The rendered document is one
+argument of the session's command, which Linux limits to 128 KiB, so a
+binding whose rules render to more than 131071 bytes is refused on
+`managed_settings.deny`. The size is that of the JSON, where `<`, `>` and `&`
+take six bytes each and a quote or a backslash two. A binding stored with a
+longer list is refused when a Claude Code session would start. Only the backends that run Claude
 Code (`claude`, `claude-code`) are handed the document: another CLI does not
 take `--settings` and would fail at exec, so a project relying on these
 rules runs its seats on Claude Code. An empty policy adds nothing.
