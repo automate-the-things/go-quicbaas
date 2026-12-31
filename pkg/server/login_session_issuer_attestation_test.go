@@ -136,7 +136,7 @@ func passkeyUsernameIdentity(factorID string) *qrdbauth.Identity {
 
 // Issue copies the user go-qrdb bound to the verified factor into the session
 // identity, so a username-subject passkey login resolves to that user — even
-// when the factor record carries no attestation metadata (ruling 254 option 1).
+// when the factor record carries no attestation metadata.
 func TestOIDCSessionIssuer_PasskeyLoginResolvesTheFactorOwner(t *testing.T) {
 	provider, users := newTestOIDCProviderWithUsers(t)
 	seedSessionUser(t, users, "acme", "user-42", []string{"admin"})

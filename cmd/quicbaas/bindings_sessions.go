@@ -27,10 +27,9 @@ import (
 )
 
 // SessionMeta is the Wails-facing summary of an orchestrator session. It
-// mirrors the shape the Svelte frontend expects (see
-// frontend/src/stores/orchestrator.svelte.ts → SessionInfo). The Go struct
-// is explicit so Wails' TypeScript generator emits a stable type rather
-// than an opaque `Record<string, any>`.
+// mirrors the type `SessionInfo` of the web console, which lives in the
+// quicbaas-console repository. The Go struct is explicit so Wails' TypeScript
+// generator emits a stable type rather than an opaque `Record<string, any>`.
 type SessionMeta struct {
 	SessionID   string `json:"session_id"`
 	TenantID    string `json:"tenant_id,omitempty"`

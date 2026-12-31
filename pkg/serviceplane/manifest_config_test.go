@@ -175,7 +175,7 @@ func TestManifest_ConfigRefsSignedRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		sig := ed25519.Sign(key, append([]byte(manifestDomain), payload...))
+		sig := ed25519.Sign(key, append([]byte(ManifestDomain), payload...))
 		_, err = ring.Verify(&SignedManifest{Payload: payload, KeyID: "k", Signature: sig})
 		var ce *ConfigRefError
 		if !errors.As(err, &ce) || ce.Field != "env[2].valueFrom" {
