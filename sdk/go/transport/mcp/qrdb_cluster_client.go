@@ -31,7 +31,9 @@ const qrdbClusterComponent = "mcp.QRDBClusterClient"
 
 // QRDBClusterClient is go-qrdb's cluster membership and rebalance surface
 // over this transport's MCP session. Calls go through callQRDBTool, so they
-// carry the transport's MCP token or log in with its username first. Tool
+// carry the transport's token (WithMCPAuthToken, or WithAuthToken); a
+// transport with only a user name and password is refused before anything
+// is sent, as MCP has no password login. Tool
 // names follow go-qrdb's own MCP transport: qrdb_peers, qrdb_shard_state,
 // qrdb_add_member, qrdb_remove_member and qrdb_rebalance_*. Shard and
 // replica IDs are sent as decimal strings, so an ID above 2^53 reaches the
