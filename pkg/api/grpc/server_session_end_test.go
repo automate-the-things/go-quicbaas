@@ -18,6 +18,7 @@ import (
 	cryptorand "crypto/rand"
 	"crypto/rsa"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -477,7 +478,11 @@ func TestSessionEnd_ErrorMapping(t *testing.T) {
 		{"refused", &iam.SessionEndRefusedError{SessionID: "secret-sid"}, codes.PermissionDenied},
 		{"not found", &iam.SessionEndNotFoundError{SessionID: "secret-sid"}, codes.NotFound},
 		{"unavailable", &iam.SessionEndUnavailableError{}, codes.FailedPrecondition},
+		{"ambiguous", fmt.Errorf("secret-sid: %w", &iam.SessionEndAmbiguousError{SessionID: "secret-sid"}), codes.FailedPrecondition},
 		{"status kept", status.Error(codes.Unavailable, "no provider"), codes.Unavailable},
+		{"bare status", status.Error(codes.Unavailable, "disk on fire"), codes.Unavailable},
+		{"wrapped status", &iam.SessionEndError{Op: "delete", ID: "secret-sid", Cause: status.Error(codes.Unavailable, "disk on fire")}, codes.Unavailable},
+		{"plain", errors.New("disk on fire"), codes.Internal},
 		{"other", &iam.SessionEndError{Op: "delete", ID: "secret-sid", Cause: errors.New("disk on fire")}, codes.Internal},
 	}
 	for _, tc := range cases {
@@ -495,6 +500,28 @@ func TestSessionEnd_ErrorMapping(t *testing.T) {
 				require.NotContains(t, status.Convert(err).Message(), "disk on fire", verb)
 			}
 			require.Len(t, ender.calls, 3)
+		})
+	}
+}
+
+// The client gets a fixed text: the advice for a session that cannot be told
+// apart from another login, and one sentence for every failure of the server.
+func TestSessionEnd_ErrorTexts(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		text string
+	}{
+		"ambiguous": {&iam.SessionEndAmbiguousError{SessionID: "secret-sid"},
+			"the session cannot be told apart from another login; ending all sessions ends it"},
+		"bare status":    {status.Error(codes.Unavailable, "disk on fire"), "failed to end session"},
+		"wrapped status": {fmt.Errorf("shard 9: %w", status.Error(codes.Unavailable, "disk on fire")), "failed to end session"},
+		"plain":          {errors.New("disk on fire"), "failed to end session"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := NewSessionServer(NewMemorySessionService(), userIDCallerAccounts{}, newTestSessionLogger()).
+				WithSessionEnder(&recordingSessionEnder{err: tc.err})
+			_, err := server.RevokeSession(sessionOwnerContext("t1", 30001), &iampb.RevokeSessionRequest{SessionId: "s1"})
+			require.Equal(t, tc.text, status.Convert(err).Message())
 		})
 	}
 }
