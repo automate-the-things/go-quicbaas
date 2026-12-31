@@ -178,7 +178,8 @@ type QuicBaaSClient interface {
 	VerifyBackup(ctx context.Context, in *VerifyBackupRequest, opts ...grpc.CallOption) (*VerifyBackupResponse, error)
 	// Login authenticates a user and returns access tokens.
 	Login(ctx context.Context, in *LoginRequest, opts ...grpc.CallOption) (*LoginResponse, error)
-	// Logout revokes user tokens.
+	// Logout revokes user tokens. It needs an authenticated caller and no
+	// permission: it ends only the login of the token it is given.
 	Logout(ctx context.Context, in *LogoutRequest, opts ...grpc.CallOption) (*LogoutResponse, error)
 	// RefreshToken generates a new access token from a refresh token.
 	RefreshToken(ctx context.Context, in *RefreshTokenRequest, opts ...grpc.CallOption) (*RefreshTokenResponse, error)
@@ -923,7 +924,8 @@ type QuicBaaSServer interface {
 	VerifyBackup(context.Context, *VerifyBackupRequest) (*VerifyBackupResponse, error)
 	// Login authenticates a user and returns access tokens.
 	Login(context.Context, *LoginRequest) (*LoginResponse, error)
-	// Logout revokes user tokens.
+	// Logout revokes user tokens. It needs an authenticated caller and no
+	// permission: it ends only the login of the token it is given.
 	Logout(context.Context, *LogoutRequest) (*LogoutResponse, error)
 	// RefreshToken generates a new access token from a refresh token.
 	RefreshToken(context.Context, *RefreshTokenRequest) (*RefreshTokenResponse, error)

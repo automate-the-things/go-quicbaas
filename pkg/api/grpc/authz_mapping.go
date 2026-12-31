@@ -280,6 +280,26 @@ var qrdbIdentityGatedMethods = map[string]bool{
 	"/qrdb.v1.QRDBService/BarrierRecoveryShareClaimComplete": true,
 }
 
+// callerOwnedMethods are the methods that act on the caller's own sessions
+// and on nothing else. The interceptors treat them as an identity-gated
+// method: the token is fully validated, liveness included, and no permission
+// is asked. The handler is the authorization: it takes account and tenant
+// from the validated caller and refuses every other account's session, and
+// Logout ends only the login of the token it is given. A method that can
+// reach another account does not belong here.
+//
+// The set is apart from qrdbIdentityGatedMethods, which mirrors go-qrdb's own
+// list. A method is in exactly one of publicGRPCMethods,
+// qrdbIdentityGatedMethods, callerOwnedMethods and grpcMethodPermissions.
+var callerOwnedMethods = map[string]bool{
+	"/quicbaas.iam.v1.SessionService/ListSessions":        true,
+	"/quicbaas.iam.v1.SessionService/GetSession":          true,
+	"/quicbaas.iam.v1.SessionService/RevokeSession":       true,
+	"/quicbaas.iam.v1.SessionService/RevokeAllSessions":   true,
+	"/quicbaas.iam.v1.SessionService/RevokeOtherSessions": true,
+	"/quicbaas.v1.QuicBaaS/Logout":                        true,
+}
+
 // providerSettingsPermissions is the further grant a federation provider
 // create or update takes for its provisioning, account-linking and
 // default-role settings: roles:assign when any of them is set, none
@@ -598,20 +618,7 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// fields), so the method asks tenants:delete outright.
 	"/quicbaas.iam.v1.FederationService/UnlinkAccount": {"tenants", "delete"},
 
-	// ---- quicbaas.iam.v1.SessionService ----
-	//
-	// Each RPC takes the grant its REST twin requires (go-quicbaas#1624).
-	//
-	// GET /api/v1/iam/sessions
-	"/quicbaas.iam.v1.SessionService/ListSessions": {"users", "read"},
-	// GET /api/v1/iam/sessions/{id}
-	"/quicbaas.iam.v1.SessionService/GetSession": {"users", "read"},
-	// DELETE /api/v1/iam/sessions/{id}
-	"/quicbaas.iam.v1.SessionService/RevokeSession": {"users", "update"},
-	// DELETE /api/v1/iam/sessions
-	"/quicbaas.iam.v1.SessionService/RevokeAllSessions": {"users", "update"},
-	// POST /api/v1/iam/sessions/revoke-others
-	"/quicbaas.iam.v1.SessionService/RevokeOtherSessions": {"users", "update"},
+	// quicbaas.iam.v1.SessionService takes no permission: callerOwnedMethods.
 
 	// ---- quicbaas.iam.v1.PEPService ----
 	//
@@ -624,7 +631,7 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.iam.v1.PEPService/CheckBatch": {"permissions", "resolve"},
 
 	// ---- quicbaas.v1.QuicBaaS: auth (token lifecycle) ----
-	"/quicbaas.v1.QuicBaaS/Logout":        {"user_authfactors", "login"},
+	// Logout takes no permission: callerOwnedMethods.
 	"/quicbaas.v1.QuicBaaS/RefreshToken":  {"user_authfactors", "login"},
 	"/quicbaas.v1.QuicBaaS/ValidateToken": {"user_authfactors", "login"},
 	// IntrospectToken is RFC 7662 introspection for a resource server. REST's
