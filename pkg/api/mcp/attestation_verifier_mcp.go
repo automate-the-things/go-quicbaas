@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -128,8 +129,8 @@ var (
 				"pcrs":               {Type: "object", Description: "Quoted PCR values: PCR index -> base64 digest"},
 				"event_log":          {Type: "string", Description: "Base64-encoded TCG event log (optional)"},
 				"reference_values":   {Type: "string", Description: "Name of the stored reference values"},
-				"pcr_bank":           {Type: "string", Description: "Bank the PCRs were quoted in, such as sha256 (read with launch_log)"},
-				"launch_log":         {Type: "array", Description: "Node measurement log entries, as attest_container returns them in measurement_log (optional); the launch registers it logs are judged by replaying it"},
+				"pcr_bank":           {Type: "string", Description: "Bank the PCRs were quoted in, e.g. sha256 (optional, read with launch_log)"},
+				"launch_log":         {Type: "array", Description: "Node measurement log of a measured launch (optional): the measurement_log entries an attest-container result returned, sent back unchanged, with the same JSON keys; base and measurement are base64"},
 			},
 			Required: []string{"ak_certificate_pem", "quote", "signature", "nonce", "pcrs", "reference_values"},
 		},
@@ -242,7 +243,6 @@ func (r *ToolRegistry) handleAttestationAppraiseQuote(ctx context.Context, svc s
 	req := &service.AppraiseQuoteRequest{
 		AKCertificatePEM: optionalBytes(getString(args, "ak_certificate_pem")),
 		ReferenceValues:  getString(args, "reference_values"),
-		PCRBank:          getString(args, "pcr_bank"),
 	}
 	for field, dst := range map[string]*[]byte{"quote": &req.Quote, "signature": &req.Signature, "nonce": &req.Nonce, "event_log": &req.EventLog} {
 		decoded, err := decodeBase64Arg(args, field)
@@ -256,9 +256,12 @@ func (r *ToolRegistry) handleAttestationAppraiseQuote(ctx context.Context, svc s
 		return nil, err
 	}
 	req.PCRs = pcrs
-	if req.LaunchLog, err = decodeMeasurementLogArg(args, "launch_log"); err != nil {
+	req.PCRBank = getString(args, "pcr_bank")
+	launchLog, err := decodeLaunchLogArg(args)
+	if err != nil {
 		return nil, err
 	}
+	req.LaunchLog = launchLog
 	result, err := svc.AppraiseQuote(ctx, req)
 	if err != nil {
 		return nil, api.NewOperationFailedError("attestation appraise quote", err)
@@ -297,26 +300,29 @@ func decodePCRArg(args map[string]interface{}, key string) (map[uint32][]byte, e
 	return out, nil
 }
 
-// decodeMeasurementLogArg decodes an array of node measurement log entries,
-// keyed as measurementLogToMCP emits them. An absent or empty array is nil,
-// which the Verifier reads as evidence without a log.
-func decodeMeasurementLogArg(args map[string]interface{}, key string) ([]orchestration.MeasurementLogEntry, error) {
+// decodeLaunchLogArg decodes the optional launch_log argument. Absent, null
+// or empty is nil; a value that is not an array of entries is an error.
+func decodeLaunchLogArg(args map[string]interface{}) ([]orchestration.MeasurementLogEntry, error) {
+	const key = "launch_log"
 	raw, ok := args[key]
 	if !ok || raw == nil {
 		return nil, nil
 	}
-	data, err := json.Marshal(raw)
+	if _, isArray := raw.([]interface{}); !isArray {
+		return nil, api.NewInvalidFormatError(key, fmt.Errorf("must be an array, got %T", raw))
+	}
+	encoded, err := json.Marshal(raw)
 	if err != nil {
 		return nil, api.NewInvalidFormatError(key, err)
 	}
-	var log []orchestration.MeasurementLogEntry
-	if err := json.Unmarshal(data, &log); err != nil {
+	var out []orchestration.MeasurementLogEntry
+	if err := json.Unmarshal(encoded, &out); err != nil {
 		return nil, api.NewInvalidFormatError(key, err)
 	}
-	if len(log) == 0 {
+	if len(out) == 0 {
 		return nil, nil
 	}
-	return log, nil
+	return out, nil
 }
 
 // optionalBytes keeps an absent string argument absent rather than empty.

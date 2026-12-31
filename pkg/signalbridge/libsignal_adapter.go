@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-libsignal/pkg/state/store"
 	"github.com/jeremyhahn/go-libsignal/pkg/util/keyhelper"
 	"github.com/jeremyhahn/go-libsignal/pkg/util/optional"
+	"github.com/jeremyhahn/go-signal/pkg/messages"
 )
 
 // LibSignalAdapter is the production ProtocolAdapter. It wraps
@@ -327,6 +328,17 @@ func (a *LibSignalAdapter) Encrypt(ctx context.Context, account SignalAccount, m
 	}}, nil
 }
 
+// djbPublicBytes returns the 32 key bytes of a serialized elliptic-curve
+// public key: the type byte ecc.DjbType and the key. ok is false for any
+// other form.
+func djbPublicBytes(b []byte) (key [32]byte, ok bool) {
+	if len(b) != 33 || b[0] != ecc.DjbType {
+		return key, false
+	}
+	copy(key[:], b[1:])
+	return key, true
+}
+
 // buildOutgoingSession processes a fetched bundle to seed a new session.
 func (a *LibSignalAdapter) buildOutgoingSession(addr *protocol.SignalAddress, bundle PreKeyBundleFetch) error {
 	const op = "signalbridge.LibSignalAdapter.buildOutgoingSession"
@@ -340,18 +352,16 @@ func (a *LibSignalAdapter) buildOutgoingSession(addr *protocol.SignalAddress, bu
 		a.serializer,
 	)
 
-	if len(bundle.IdentityKey) != 32 {
-		return newError(op, ErrKindProtocol, "bundle identity key must be 32 bytes")
+	idkBytes, ok := djbPublicBytes(bundle.IdentityKey)
+	if !ok {
+		return newError(op, ErrKindProtocol, "bundle identity key must be 33 bytes with the type byte")
 	}
-	var idkBytes [32]byte
-	copy(idkBytes[:], bundle.IdentityKey)
 	theirIdentity := identity.NewKeyFromBytes(idkBytes, 0)
 
-	if len(bundle.SignedPreKeyPub) != 32 {
-		return newError(op, ErrKindProtocol, "signed prekey public must be 32 bytes")
+	spkBytes, ok := djbPublicBytes(bundle.SignedPreKeyPub)
+	if !ok {
+		return newError(op, ErrKindProtocol, "signed prekey public must be 33 bytes with the type byte")
 	}
-	var spkBytes [32]byte
-	copy(spkBytes[:], bundle.SignedPreKeyPub)
 	theirSigned := ecc.NewDjbECPublicKey(spkBytes)
 
 	var spkSig [64]byte
@@ -362,9 +372,11 @@ func (a *LibSignalAdapter) buildOutgoingSession(addr *protocol.SignalAddress, bu
 
 	var preKeyID *optional.Uint32
 	var theirOneTime ecc.ECPublicKeyable
-	if len(bundle.PreKeyPub) == 32 {
-		var otBytes [32]byte
-		copy(otBytes[:], bundle.PreKeyPub)
+	if len(bundle.PreKeyPub) > 0 {
+		otBytes, ok := djbPublicBytes(bundle.PreKeyPub)
+		if !ok {
+			return newError(op, ErrKindProtocol, "one-time prekey public must be 33 bytes with the type byte")
+		}
 		theirOneTime = ecc.NewDjbECPublicKey(otBytes)
 		preKeyID = &optional.Uint32{Value: bundle.PreKeyID}
 	}
@@ -457,7 +469,9 @@ func (a *LibSignalAdapter) Decrypt(ctx context.Context, account SignalAccount, e
 			return InboundMessage{}, wrapError(op, ErrKindProtocol, err, "decrypt prekey message")
 		}
 		plaintext = pt
-	case int32(protocol.WHISPER_TYPE):
+	// The server's envelope numbers a session message differently from the
+	// library, and Encrypt sends the library's number.
+	case int32(messages.EnvelopeTypeCiphertext), int32(protocol.WHISPER_TYPE):
 		msg, err := protocol.NewSignalMessageFromBytes(env.Content, a.serializer.SignalMessage)
 		if err != nil {
 			return InboundMessage{}, wrapError(op, ErrKindProtocol, err, "decode signal message")

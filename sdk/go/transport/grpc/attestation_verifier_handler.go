@@ -15,8 +15,6 @@ package grpc
 
 import (
 	"context"
-	"math"
-	"strconv"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -137,7 +135,7 @@ func verifierAppraiseQuote(ctx context.Context, client pb.AttestationServiceClie
 	if !ok || r == nil {
 		return nil, invalidVerifierRequest("AppraiseQuote", "*attestation.AppraiseQuoteRequest")
 	}
-	launchLog, err := measurementLogToProto(r.LaunchLog)
+	launchLog, err := launchLogToProto(r.LaunchLog)
 	if err != nil {
 		return nil, err
 	}
@@ -171,16 +169,16 @@ func verifierAppraiseQuote(ctx context.Context, client pb.AttestationServiceClie
 	return out, nil
 }
 
-// measurementLogToProto converts the leaf log to its proto form. A PCR the
-// wire cannot carry and a malformed time are refused, never altered.
-func measurementLogToProto(log []attestationclient.MeasurementLogEntry) ([]*pb.MeasurementLogEntry, error) {
-	const op = "attestationHandler.AppraiseQuote"
+// launchLogToProto is the inverse of the measurement-log conversion of
+// AttestContainer. An empty RecordedAt leaves the timestamp nil; any other
+// must be RFC 3339.
+func launchLogToProto(log []attestationclient.MeasurementLogEntry) ([]*pb.MeasurementLogEntry, error) {
+	if len(log) == 0 {
+		return nil, nil
+	}
 	out := make([]*pb.MeasurementLogEntry, 0, len(log))
 	for i := range log {
 		e := &log[i]
-		if e.PCR < 0 || e.PCR > math.MaxInt32 {
-			return nil, errors.NewInvalidInput(op, "launch_log entry "+strconv.Itoa(i)+": pcr is out of range")
-		}
 		entry := &pb.MeasurementLogEntry{
 			Sequence:      e.Sequence,
 			Kind:          e.Kind,
@@ -191,7 +189,7 @@ func measurementLogToProto(log []attestationclient.MeasurementLogEntry) ([]*pb.M
 			PolicyDigest:  e.PolicyDigest,
 			TrustLabel:    e.TrustLabel,
 			AllowUnsigned: e.AllowUnsigned,
-			Pcr:           int32(e.PCR), // #nosec G115 -- range checked above
+			Pcr:           int32(e.PCR),
 			Bank:          e.Bank,
 			Measurement:   e.Measurement,
 			Chain:         e.Chain,
@@ -199,7 +197,7 @@ func measurementLogToProto(log []attestationclient.MeasurementLogEntry) ([]*pb.M
 		if e.RecordedAt != "" {
 			at, err := time.Parse(time.RFC3339Nano, e.RecordedAt)
 			if err != nil {
-				return nil, errors.NewInvalidInput(op, "launch_log entry "+strconv.Itoa(i)+": recorded_at is not RFC 3339: "+err.Error())
+				return nil, errors.NewInvalidInput("attestationHandler.AppraiseQuote", "launch_log recorded_at is not RFC 3339: "+err.Error())
 			}
 			entry.RecordedAt = timestamppb.New(at)
 		}

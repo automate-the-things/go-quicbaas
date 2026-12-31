@@ -25,7 +25,7 @@ func TestRecover_SurfacesAFailedScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.plane.store = store
-	got, err := f.plane.Recover(context.Background())
+	got, err := f.plane.Recover(apiCtx())
 	if !errors.Is(err, boom) || got != nil {
 		t.Fatalf("Recover = %v, %v; want the scan failure", got, err)
 	}
@@ -35,7 +35,7 @@ func TestRecover_SurfacesAFailedScan(t *testing.T) {
 // record is gone, or changed since the scan, is not halted.
 func TestHaltExited_RefusesAMissingOrChangedRecord(t *testing.T) {
 	f, _ := checkingFixture(t)
-	ctx := context.Background()
+	ctx := apiCtx()
 	if _, err := f.plane.haltExited(ctx, &Service{Tenant: "acme", Name: "missing"}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("haltExited(missing) = %v, want ErrNotFound", err)
 	}

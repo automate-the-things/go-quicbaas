@@ -159,7 +159,7 @@ func TestTransformClusterResponse_UnknownMethod(t *testing.T) {
 			"status":     "healthy",
 		}
 
-		result, err := transformClusterResponse("Status", data)
+		result, err := transformClusterResponse("GetLeader", data)
 		require.NoError(t, err)
 
 		// Should return the original data as-is

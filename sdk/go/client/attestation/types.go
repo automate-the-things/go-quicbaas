@@ -185,7 +185,7 @@ const (
 	// EndorsementImageSigner anchors container image signatures.
 	EndorsementImageSigner = "image-signer"
 
-	// EndorsementManifestSigner anchors signed workload manifests.
+	// EndorsementManifestSigner anchors signed cluster manifests.
 	EndorsementManifestSigner = "manifest-signer"
 )
 
@@ -250,13 +250,14 @@ type AppraiseQuoteRequest struct {
 	EventLog         []byte            `json:"event_log,omitempty"`
 	ReferenceValues  string            `json:"reference_values"`
 
-	// PCRBank names the bank PCRs were quoted in, as
-	// AttestContainerResponse.PCRBank reports it. It is read with LaunchLog.
+	// PCRBank names the bank PCRs were quoted in ("sha256", ...). It is
+	// read with LaunchLog.
 	PCRBank string `json:"pcr_bank,omitempty"`
 
-	// LaunchLog is the node measurement log, as
-	// AttestContainerResponse.MeasurementLog carries it. The Verifier judges
-	// the launch registers it logs by replaying it. Empty means no log.
+	// LaunchLog is the node measurement log of a measured launch (the
+	// MeasurementLog an attested launch returned, sent back unchanged).
+	// The registers it logs launches on must replay from it, and the
+	// reference values judge the launches it records. Optional.
 	LaunchLog []MeasurementLogEntry `json:"launch_log,omitempty"`
 }
 

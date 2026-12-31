@@ -271,6 +271,7 @@ type giteaContent struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
 	Type string `json:"type"`
+	SHA  string `json:"sha"`
 }
 
 // RepoFiles implements ForgeOnboarding.
@@ -324,6 +325,7 @@ func (g *GiteaBackend) RepoFiles(ctx context.Context, repo RepoRef, ref, dir str
 			Path:  entry.Path,
 			Name:  entry.Name,
 			IsDir: entry.Type == "dir",
+			ID:    entry.SHA,
 		})
 	}
 	return files, nil
@@ -357,6 +359,11 @@ type giteaBranchProtection struct {
 	RuleName            string   `json:"rule_name"`
 	EnableStatusCheck   bool     `json:"enable_status_check"`
 	StatusCheckContexts []string `json:"status_check_contexts"`
+
+	// RequiredApprovals and DismissStaleApprovals are what ArmMerge's
+	// stale-approval guard reads.
+	RequiredApprovals     int  `json:"required_approvals"`
+	DismissStaleApprovals bool `json:"dismiss_stale_approvals"`
 }
 
 // BranchProtection implements ForgeOnboarding. An unprotected branch is nil

@@ -76,7 +76,8 @@ func sharedTenantFor(t *testing.T, baseURL, name string, create func(t *testing.
 
 // provisionSharedTenant returns the shared tenant named name, provisioned
 // with its admin on first use the way helpers.TenantAdmin provisions a fresh
-// one (helpers.ProvisionTenant as the system admin), but without the
+// one (helpers.ProvisionTenantLogged, which logs each step's time and every
+// 503 retried), but without the
 // per-test delete: the tenant is deleted after m.Run.
 func provisionSharedTenant(t *testing.T, baseURL, name string, newID func() string) *sharedTenant {
 	t.Helper()
@@ -85,9 +86,7 @@ func provisionSharedTenant(t *testing.T, baseURL, name string, newID func() stri
 		tenantID := newID()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		systemBearer, err := helpers.AuthSystemAdminContext(ctx, baseURL)
-		require.NoError(t, err, "system admin login for shared tenant %q", name)
-		tenant, err := helpers.ProvisionTenant(ctx, baseURL, tenantID, systemBearer)
+		tenant, err := helpers.ProvisionTenantLogged(ctx, baseURL, tenantID, t.Logf)
 		require.NoError(t, err, "provision shared tenant %q", name)
 		return &sharedTenant{
 			id:      tenantID,

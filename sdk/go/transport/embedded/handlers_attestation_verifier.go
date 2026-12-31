@@ -15,7 +15,6 @@ package embedded
 
 import (
 	"context"
-	"strconv"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -158,15 +157,11 @@ func handleAttestationAppraiseQuote(ctx context.Context, svc service.QuicBaaS, r
 	if !ok || r == nil {
 		return nil, NewInvalidRequestTypeError(attestationService, "AppraiseQuote", "*attestation.AppraiseQuoteRequest", typeNameOf(req))
 	}
-	launchLog, err := serviceMeasurementLog(r.LaunchLog)
+	svcReq, err := appraiseQuoteServiceRequest(r)
 	if err != nil {
 		return nil, err
 	}
-	result, err := a.AppraiseQuote(ctx, &service.AppraiseQuoteRequest{
-		AKCertificatePEM: r.AKCertificatePEM, Quote: r.Quote, Signature: r.Signature, Nonce: r.Nonce,
-		PCRs: r.PCRs, EventLog: r.EventLog, ReferenceValues: r.ReferenceValues,
-		PCRBank: r.PCRBank, LaunchLog: launchLog,
-	})
+	result, err := a.AppraiseQuote(ctx, svcReq)
 	if err != nil {
 		return nil, err
 	}
@@ -186,15 +181,21 @@ func handleAttestationAppraiseQuote(ctx context.Context, svc service.QuicBaaS, r
 	return out, nil
 }
 
-// serviceMeasurementLog converts the leaf log to the service's. An empty log
-// maps to nil, as on every wire transport.
-func serviceMeasurementLog(log []attestationclient.MeasurementLogEntry) ([]orchestration.MeasurementLogEntry, error) {
-	if len(log) == 0 {
-		return nil, nil
+// appraiseQuoteServiceRequest builds the service request of AppraiseQuote.
+// An empty launch log is nil; an empty RecordedAt is the zero time, and any
+// other must be RFC 3339.
+func appraiseQuoteServiceRequest(r *attestationclient.AppraiseQuoteRequest) (*service.AppraiseQuoteRequest, error) {
+	out := &service.AppraiseQuoteRequest{
+		AKCertificatePEM: r.AKCertificatePEM, Quote: r.Quote, Signature: r.Signature, Nonce: r.Nonce,
+		PCRs: r.PCRs, EventLog: r.EventLog, ReferenceValues: r.ReferenceValues,
+		PCRBank: r.PCRBank,
 	}
-	out := make([]orchestration.MeasurementLogEntry, 0, len(log))
-	for i := range log {
-		e := &log[i]
+	if len(r.LaunchLog) == 0 {
+		return out, nil
+	}
+	out.LaunchLog = make([]orchestration.MeasurementLogEntry, 0, len(r.LaunchLog))
+	for i := range r.LaunchLog {
+		e := &r.LaunchLog[i]
 		entry := orchestration.MeasurementLogEntry{
 			Sequence:      e.Sequence,
 			Kind:          e.Kind,
@@ -213,12 +214,11 @@ func serviceMeasurementLog(log []attestationclient.MeasurementLogEntry) ([]orche
 		if e.RecordedAt != "" {
 			at, err := time.Parse(time.RFC3339Nano, e.RecordedAt)
 			if err != nil {
-				return nil, errors.NewInvalidInput(attestationService+".AppraiseQuote",
-					"launch_log entry "+strconv.Itoa(i)+": recorded_at is not RFC 3339: "+err.Error())
+				return nil, errors.NewInvalidInput("embedded.AppraiseQuote", "launch_log recorded_at is not RFC 3339: "+err.Error())
 			}
 			entry.RecordedAt = at
 		}
-		out = append(out, entry)
+		out.LaunchLog = append(out.LaunchLog, entry)
 	}
 	return out, nil
 }

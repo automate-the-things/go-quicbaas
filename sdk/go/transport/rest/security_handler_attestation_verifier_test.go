@@ -19,6 +19,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	attestationclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/attestation"
@@ -53,6 +54,16 @@ func verifierServer(t *testing.T, got *verifierExchange, status int, reply strin
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// restLaunchLog is an anchor with no time and a launch with every field set.
+var restLaunchLog = []attestationclient.MeasurementLogEntry{
+	{Sequence: 1, Kind: "anchor", Base: []byte("base-1"), PCR: 23, Bank: "sha256", Measurement: []byte("m-1"), Chain: "chain-1"},
+	{
+		Sequence: 2, Kind: "launch", Base: []byte("base-2"), Image: "img", ImageDigest: "sha256:img",
+		ConfigDigest: "sha256:cfg", PolicyDigest: "sha256:pol", TrustLabel: "trusted", AllowUnsigned: "no",
+		PCR: 16, Bank: "sha384", Measurement: []byte("m-2"), RecordedAt: "2026-12-23T10:11:12.000000345Z", Chain: "chain-2",
+	},
 }
 
 func TestAttestationVerifierREST_Routes(t *testing.T) {
@@ -101,26 +112,32 @@ func TestAttestationVerifierREST_Routes(t *testing.T) {
 			}},
 		{"ListReferenceValues", nil, `{"reference_values":[{"name":"golden"}]}`, http.MethodGet, "/api/v1/attestation/reference-values", "", nil},
 		{"DeleteReferenceValues", &attestationclient.NameRequest{Name: "golden"}, ``, http.MethodDelete, "/api/v1/attestation/reference-values/golden", "", nil},
-		{"AppraiseQuote", &attestationclient.AppraiseQuoteRequest{Quote: []byte("q"), PCRs: map[uint32][]byte{7: {1}}, ReferenceValues: "golden",
-			PCRBank: "sha256", LaunchLog: []attestationclient.MeasurementLogEntry{
-				{Kind: "anchor", PCR: 16, Bank: "sha256", Chain: "c0"},
-				{Sequence: 1, Kind: "launch", PCR: 16, Bank: "sha256", Measurement: []byte{1}, RecordedAt: "2026-10-01T12:00:00Z", Chain: "c1"},
-			}},
+		{"AppraiseQuote", &attestationclient.AppraiseQuoteRequest{Quote: []byte("q"), PCRs: map[uint32][]byte{7: {1}}, ReferenceValues: "golden", PCRBank: "sha256", LaunchLog: restLaunchLog},
 			`{"verified":true,"checks":[{"name":"quote","outcome":"pass"}],"baseline_source":"signed"}`, http.MethodPost, "/api/v1/attestation/appraise-quote", "",
 			func(t *testing.T, out interface{}, body map[string]interface{}) {
 				if body["quote"] != "cQ==" || body["reference_values"] != "golden" || body["pcrs"].(map[string]interface{})["7"] != "AQ==" {
 					t.Fatalf("server received %v", body)
 				}
-				log, _ := body["launch_log"].([]interface{})
-				if body["pcr_bank"] != "sha256" || len(log) != 2 {
-					t.Fatalf("server received %v", body)
+				if body["pcr_bank"] != "sha256" {
+					t.Fatalf("pcr_bank = %v", body["pcr_bank"])
 				}
-				// The server decodes recorded_at as a time: an empty string would be refused.
-				if _, present := log[0].(map[string]interface{})["recorded_at"]; present {
-					t.Fatalf("anchor = %v, want no recorded_at", log[0])
+				entries, _ := body["launch_log"].([]interface{})
+				if len(entries) != 2 {
+					t.Fatalf("launch_log = %v", body["launch_log"])
 				}
-				if launch := log[1].(map[string]interface{}); launch["measurement"] != "AQ==" || launch["recorded_at"] != "2026-10-01T12:00:00Z" {
-					t.Fatalf("launch = %v", launch)
+				if _, has := entries[0].(map[string]interface{})["recorded_at"]; has {
+					t.Fatalf("anchor carries recorded_at: %v", entries[0])
+				}
+				raw, err := json.Marshal(body["launch_log"])
+				if err != nil {
+					t.Fatal(err)
+				}
+				var sent []attestationclient.MeasurementLogEntry
+				if err := json.Unmarshal(raw, &sent); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(sent, restLaunchLog) {
+					t.Fatalf("launch_log = %+v, want %+v", sent, restLaunchLog)
 				}
 				if r := out.(*attestationclient.AttestationResult); !r.Verified || r.Checks[0].Outcome != "pass" {
 					t.Fatalf("out = %+v", r)

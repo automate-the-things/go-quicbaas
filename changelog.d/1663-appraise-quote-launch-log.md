@@ -1,8 +1,7 @@
-### Fixed
+### Added
 
-- **`AppraiseQuote` carries the launch log on every transport.** `pcr_bank`
-  and `launch_log` could be sent only over REST and QUIC, so a node that had
-  launched more than one container could not be appraised over gRPC, Unix, MCP,
-  the Go SDK or the CLI. All of them now carry both fields; the CLI flags are
-  `--pcr-bank` and `--launch-log`. The Go SDK also gains the `image-signer`
-  and `manifest-signer` endorsement-kind constants (#1663)
+- **`quicbaas attestation appraise-quote` sends a launch log.** `--launch-log`
+  takes the node measurement log of a measured launch as a JSON array, and
+  `--pcr-bank` names the bank its PCRs were quoted in. A file with no entries is
+  refused. The Go SDK gains the `image-signer` and `manifest-signer`
+  endorsement-kind constants (#1663)

@@ -17,6 +17,7 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -39,7 +40,6 @@ import (
 //   qrdb_barrier_initialize
 //   qrdb_barrier_unseal
 //   qrdb_barrier_seal
-//   qrdb_barrier_shamir_initialize
 //   qrdb_barrier_shamir_unseal_share
 //   qrdb_barrier_shamir_unseal_shares
 //   qrdb_barrier_rekey
@@ -129,7 +129,7 @@ func (e *BarrierThresholdInvalidError) Error() string {
 }
 
 // BarrierTargetStrategyRequiredError is returned when enable-encryption is
-// called without the required strategy argument (or its target_strategy alias).
+// called without the required strategy argument.
 type BarrierTargetStrategyRequiredError struct{}
 
 // Error implements the error interface.
@@ -225,33 +225,6 @@ func (r *ToolRegistry) registerBarrierTools() {
 					"description": "Security Officer PIN. Required when a PIN backend with an SO PIN is configured.",
 				},
 			},
-		},
-	})
-
-	r.addTool(ToolDefinition{
-		Name:        "qrdb_barrier_shamir_initialize",
-		Description: "Initialise the barrier with Shamir secret sharing. Share material is never returned (qrdb share-free contract); officers claim their shares through the identity-gated claim endpoints.",
-		InputSchema: map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"secret": map[string]interface{}{
-					"type":        "string",
-					"description": "Optional master passphrase. Most strategies generate one when omitted.",
-				},
-				"threshold": map[string]interface{}{
-					"type":        "integer",
-					"description": "Minimum number of shares required to reconstruct the root key.",
-					"minimum":     1,
-				},
-				"total_shares": map[string]interface{}{
-					"type":        "integer",
-					"description": "Total number of Shamir shares to generate.",
-					"minimum":     1,
-				},
-				"so_pin":   barrierSOPinSchema,
-				"user_pin": barrierUserPinSchema,
-			},
-			"required": []string{"threshold", "total_shares"},
 		},
 	})
 
@@ -394,18 +367,8 @@ func (r *ToolRegistry) registerBarrierTools() {
 					"type":        "string",
 					"description": "Target sealing strategy: passphrase or shamir.",
 				},
-				"target_strategy": map[string]interface{}{
-					"type":        "string",
-					"description": "Deprecated alias for strategy; used only when strategy is not set.",
-				},
-				"mechanism": map[string]interface{}{
-					"type":        "string",
-					"description": "Migration mechanism: swap (default) or copy.",
-				},
-				"availability": map[string]interface{}{
-					"type":        "string",
-					"description": "Migration availability: online (default) or offline.",
-				},
+				"mechanism":    barrierMigrationMechanismProperty(),
+				"availability": barrierMigrationAvailabilityProperty(),
 				"passphrase": map[string]interface{}{
 					"type":        "string",
 					"description": "Passphrase for the passphrase strategy. Required when strategy is passphrase.",
@@ -439,18 +402,8 @@ func (r *ToolRegistry) registerBarrierTools() {
 					"type":        "string",
 					"description": "Target sealing strategy: passphrase or shamir.",
 				},
-				"target_strategy": map[string]interface{}{
-					"type":        "string",
-					"description": "Deprecated alias for strategy; used only when strategy is not set.",
-				},
-				"mechanism": map[string]interface{}{
-					"type":        "string",
-					"description": "Migration mechanism: swap (default) or copy.",
-				},
-				"availability": map[string]interface{}{
-					"type":        "string",
-					"description": "Migration availability: online (default) or offline.",
-				},
+				"mechanism":    barrierMigrationMechanismProperty(),
+				"availability": barrierMigrationAvailabilityProperty(),
 				"passphrase": map[string]interface{}{
 					"type":        "string",
 					"description": "Passphrase for the passphrase strategy. Required when strategy is passphrase.",
@@ -600,7 +553,6 @@ var barrierToolNames = map[string]struct{}{
 	"qrdb_barrier_initialize":               {},
 	"qrdb_barrier_unseal":                   {},
 	"qrdb_barrier_seal":                     {},
-	"qrdb_barrier_shamir_initialize":        {},
 	"qrdb_barrier_shamir_unseal_share":      {},
 	"qrdb_barrier_shamir_unseal_shares":     {},
 	"qrdb_barrier_rekey":                    {},
@@ -646,7 +598,6 @@ var barrierExecutors = map[string]barrierExecutor{
 	"qrdb_barrier_initialize":               executeBarrierInitialize,
 	"qrdb_barrier_unseal":                   executeBarrierUnseal,
 	"qrdb_barrier_seal":                     executeBarrierSeal,
-	"qrdb_barrier_shamir_initialize":        executeBarrierShamirInitialize,
 	"qrdb_barrier_shamir_unseal_share":      executeBarrierShamirUnsealShare,
 	"qrdb_barrier_shamir_unseal_shares":     executeBarrierShamirUnsealShares,
 	"qrdb_barrier_rekey":                    executeBarrierRekey,
@@ -749,29 +700,6 @@ func executeBarrierSeal(ctx context.Context, svc service.BarrierServicer, args m
 		return nil, err
 	}
 	return map[string]interface{}{"status": "sealed"}, nil
-}
-
-// executeBarrierShamirInitialize implements qrdb_barrier_shamir_initialize.
-func executeBarrierShamirInitialize(ctx context.Context, svc service.BarrierServicer, args map[string]interface{}) (interface{}, error) {
-	secret := credentialArg(args, "secret")
-	defer secure.Wipe(secret)
-	threshold := getInt(args, "threshold")
-	total := getInt(args, "total_shares")
-	if err := validateBarrierThreshold(threshold, total); err != nil {
-		return nil, err
-	}
-	info, err := svc.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
-		Secret:      secret,
-		Threshold:   threshold,
-		TotalShares: total,
-		//secure:unwiped injected-interface an MCP argument is a JSON string by protocol and the go-qrdb sdk/go transport request PIN fields are strings, so this PIN is unwipeable (see credentialArg).
-		SOPin:   getString(args, "so_pin"),
-		UserPin: getString(args, "user_pin"),
-	})
-	if err != nil {
-		return nil, err
-	}
-	return info, nil
 }
 
 // executeBarrierShamirUnsealShare implements qrdb_barrier_shamir_unseal_share.
@@ -888,8 +816,8 @@ func executeBarrierRootToken(ctx context.Context, svc service.BarrierServicer, a
 // migration_started once the acceptance window passes; poll
 // qrdb_barrier_status for completion.
 func executeBarrierEnableEncryption(ctx context.Context, svc service.BarrierServicer, args map[string]interface{}) (interface{}, error) {
-	// strategy is go-qrdb's native argument name (what the SDK sends); target_strategy is the older alias.
-	targetStrategy := getStringAlt(args, "strategy", "target_strategy")
+	// strategy is go-qrdb's native argument name and the only one taken (#1465).
+	targetStrategy := getString(args, "strategy")
 	if targetStrategy == "" {
 		return nil, &BarrierTargetStrategyRequiredError{}
 	}
@@ -913,8 +841,8 @@ func executeBarrierTenantEnableEncryption(ctx context.Context, svc service.Barri
 	if tenantID == "" {
 		return nil, &BarrierTenantIDRequiredError{}
 	}
-	// strategy is go-qrdb's native argument name (what the SDK sends); target_strategy is the older alias.
-	targetStrategy := getStringAlt(args, "strategy", "target_strategy")
+	// strategy is go-qrdb's native argument name and the only one taken (#1465).
+	targetStrategy := getString(args, "strategy")
 	if targetStrategy == "" {
 		return nil, &BarrierTargetStrategyRequiredError{}
 	}
@@ -969,6 +897,30 @@ func startBarrierEnableEncryption(ctx context.Context, svc service.BarrierServic
 		"scope":     "tenant",
 		"tenant_id": tenantID,
 	}, nil
+}
+
+// barrierMigrationMechanismProperty is the schema of the mechanism argument of
+// the enable-encryption tools. Its values are go-qrdb's own constants; the
+// default is the one buildMigrationOptions applies.
+func barrierMigrationMechanismProperty() map[string]interface{} {
+	return map[string]interface{}{
+		"type": "string",
+		"description": fmt.Sprintf("Migration mechanism: %s (default) or %s.",
+			qrdbsdk.MechanismSwap, qrdbsdk.MechanismInPlace),
+		"enum": []string{string(qrdbsdk.MechanismSwap), string(qrdbsdk.MechanismInPlace)},
+	}
+}
+
+// barrierMigrationAvailabilityProperty is the schema of the availability
+// argument of the enable-encryption tools. Its values are go-qrdb's own
+// constants; the default is the one buildMigrationOptions applies.
+func barrierMigrationAvailabilityProperty() map[string]interface{} {
+	return map[string]interface{}{
+		"type": "string",
+		"description": fmt.Sprintf("Migration availability: %s (default) or %s.",
+			qrdbsdk.AvailabilityOnline, qrdbsdk.AvailabilityQuiesced),
+		"enum": []string{string(qrdbsdk.AvailabilityOnline), string(qrdbsdk.AvailabilityQuiesced)},
+	}
 }
 
 // buildMigrationOptions constructs a qrdbsdk.MigrationOptions from the tool

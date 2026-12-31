@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1344,10 +1345,10 @@ func TestBuildDecompositionPrompt(t *testing.T) {
 		if prompt == "" {
 			t.Fatal("expected non-empty prompt")
 		}
-		if !containsStr(prompt, "build API") {
+		if !strings.Contains(prompt, "build API") {
 			t.Error("expected prompt to contain task description")
 		}
-		if !containsStr(prompt, "proj-1") {
+		if !strings.Contains(prompt, "proj-1") {
 			t.Error("expected prompt to contain project IDs")
 		}
 	})
@@ -1357,7 +1358,7 @@ func TestBuildDecompositionPrompt(t *testing.T) {
 		if prompt == "" {
 			t.Fatal("expected non-empty prompt")
 		}
-		if containsStr(prompt, "Target projects") {
+		if strings.Contains(prompt, "Target projects") {
 			t.Error("expected prompt to not contain target projects section")
 		}
 	})
@@ -1535,21 +1536,6 @@ func TestStartJobCancelJobExplicitly(t *testing.T) {
 
 	// Unblock the backend to allow the goroutine to exit cleanly.
 	close(blockCh)
-}
-
-// containsStr is a helper to check if a string contains a substring.
-func containsStr(s, substr string) bool {
-	return len(s) >= len(substr) && searchStr(s, substr)
-}
-
-// searchStr checks if s contains substr.
-func searchStr(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
-		}
-	}
-	return false
 }
 
 // =============================================================================
@@ -2025,6 +2011,57 @@ func TestBackendDispatcher_LocalLookupWithoutRemoteMatch(t *testing.T) {
 			var nfe *BackendNotFoundError
 			if !errors.As(err, &nfe) {
 				t.Fatalf("expected *BackendNotFoundError, got %T: %v", err, err)
+			}
+		})
+	}
+}
+
+// TestInfer_UnusableRemoteNodeNeverFallsBackToLocal proves that a fleet node
+// the resolver selected but could not use fails Infer: the configured local
+// backend never answers in its place, with or without host affinity or a GPU
+// requirement.
+func TestInfer_UnusableRemoteNodeNeverFallsBackToLocal(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name string
+		req  *InferRequest
+	}{
+		{name: "plain", req: &InferRequest{Backend: "ollama", Prompt: "hi"}},
+		{name: "host affinity", req: &InferRequest{Backend: "ollama", Prompt: "hi", HostAffinity: "gpu-1"}},
+		{name: "gpu required", req: &InferRequest{Backend: "ollama", Prompt: "hi", GpuRequired: true}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var prompts atomic.Int32
+			local := &mockAgentBackend{backendType: "ollama", promptFn: func(context.Context, *PromptRequest) (*PromptResponse, error) {
+				prompts.Add(1)
+				return &PromptResponse{}, nil
+			}}
+			svc, err := NewAgentService(NewInMemoryAgentStore(), map[string]AgentBackend{
+				"ollama": local,
+			}, &agentTestLogger{})
+			if err != nil {
+				t.Fatalf("NewAgentService: %v", err)
+			}
+			impl := svc.(*agentServiceImpl)
+			impl.SetRemoteBackendResolver(func(ctx context.Context, name, _ string) (AgentBackend, bool) {
+				StashResolveError(ctx, &RemoteNodeUnusableError{
+					NodeID: "node-1", Host: "gpu-1", Backend: name, Cause: errors.New("tls config"),
+				})
+				return nil, false
+			})
+
+			ch, err := impl.Infer(context.Background(), tt.req)
+			var unusable *RemoteNodeUnusableError
+			if !errors.As(err, &unusable) {
+				t.Fatalf("Infer err = %v (ch=%v), want *RemoteNodeUnusableError", err, ch)
+			}
+			if unusable.NodeID != "node-1" {
+				t.Fatalf("NodeID = %q, want node-1", unusable.NodeID)
+			}
+			if n := prompts.Load(); n != 0 {
+				t.Fatalf("local backend prompted %d times, want 0", n)
 			}
 		})
 	}

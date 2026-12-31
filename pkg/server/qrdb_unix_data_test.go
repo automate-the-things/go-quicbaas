@@ -90,10 +90,18 @@ func QRDBGRPCDataNode(t *testing.T) (context.Context, *qrdbsdk.Client, string, *
 // after the node has handled it, such as holding its reply.
 func QRDBGRPCDataNodeWith(t *testing.T, outer ggrpc.UnaryServerInterceptor) (context.Context, *qrdbsdk.Client, string, *tls.Config) {
 	t.Helper()
+	ctx, _, emb, addr, clientTLS := QRDBGRPCDataNodeServerWith(t, outer)
+	return ctx, emb, addr, clientTLS
+}
+
+// QRDBGRPCDataNodeServerWith is QRDBGRPCDataNodeWith that also returns the
+// server, so a test can wire the SDK's embedded client to its servicers.
+func QRDBGRPCDataNodeServerWith(t *testing.T, outer ggrpc.UnaryServerInterceptor) (context.Context, *Server, *qrdbsdk.Client, string, *tls.Config) {
+	t.Helper()
 	serverTLS, clientTLS := loopbackTLSConfigs(t)
 	srv, ctx, _, addr := qrdbUnixDataServerAt(t, true, serverTLS, true, outer)
 	emb, _ := qrdbEmbeddedDataClient(t, srv)
-	return ctx, emb, addr, clientTLS
+	return ctx, srv, emb, addr, clientTLS
 }
 
 // QRDBUnixTLSDataNode is QRDBGRPCDataNode on a Unix socket: the node's qrdb
@@ -561,10 +569,6 @@ func TestQRDBDataRegistryProxy_RefusesOutOfRowServices(t *testing.T) {
 	var unavailable *QRDBUserServiceUnavailableError
 	require.True(t, errors.As(err, &unavailable), "time-series: %v", err)
 
-	vec, err := p.VectorService("system", "system")
-	require.Nil(t, vec)
-	require.True(t, errors.As(err, &unsupported), "vector: %v", err)
-
 	table, err := p.TableService("system", "system")
 	require.Nil(t, table)
 	require.True(t, errors.As(err, &unsupported), "table: %v", err)
@@ -576,6 +580,16 @@ func TestQRDBDataRegistryProxy_RefusesOutOfRowServices(t *testing.T) {
 	privilege, err := p.PrivilegeService("system", "system")
 	require.Nil(t, privilege)
 	require.True(t, errors.As(err, &unsupported), "privilege: %v", err)
+}
+
+// TestQRDBDataRegistryProxy_VectorFailsClosedWithoutNode proves the vector
+// service is refused, naming its own surface, while the node is absent.
+func TestQRDBDataRegistryProxy_VectorFailsClosedWithoutNode(t *testing.T) {
+	vec, err := newQRDBDataRegistryProxy(&Server{}).VectorService("acme", tenant.DefaultDatabase)
+	require.Nil(t, vec)
+	var unavailable *QRDBUserServiceUnavailableError
+	require.True(t, errors.As(err, &unavailable), "vector: %v", err)
+	require.Equal(t, qrdbVectorSurface, unavailable.Surface)
 }
 
 // TestQRDBDataRegistryProxy_ColdCacheBuildsOneRegistry pins that concurrent

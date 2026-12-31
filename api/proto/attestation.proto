@@ -92,8 +92,7 @@ service AttestationService {
 // Endorsement is a Verifier trust anchor.
 message Endorsement {
   string name = 1;
-  // Kind is "reference-signer", "ak-root", "image-signer" or
-  // "manifest-signer".
+  // Kind is "reference-signer" or "ak-root".
   string kind = 2;
   bytes certificate_pem = 3;
   bytes public_key_pem = 4;
@@ -165,11 +164,13 @@ message AppraiseQuoteRequest {
   map<uint32, bytes> pcrs = 5;
   bytes event_log = 6;
   string reference_values = 7;
-  // PcrBank names the bank the pcrs were quoted in ("sha256", ...). It is
+  // PcrBank names the bank PCRs were quoted in ("sha256", ...). It is
   // read with launch_log.
   string pcr_bank = 8;
-  // LaunchLog is the node measurement log an AttestContainerResponse carries.
-  // With it, the launch registers it logs are judged by replaying it.
+  // LaunchLog is the node measurement log of a measured launch. When it is
+  // set the quoted registers it logs launches on are launch registers: the
+  // log must replay to each of them, and the reference values judge the
+  // launches it records. Optional.
   repeated MeasurementLogEntry launch_log = 9;
 }
 

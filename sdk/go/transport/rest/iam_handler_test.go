@@ -13,6 +13,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // iamRecorder is a test server that records the last method/path/body it saw
@@ -184,7 +186,10 @@ func TestIAMHandlerHappyPaths(t *testing.T) {
 			map[string]interface{}{"tenant_id": "t1", "user_id": "u1"},
 			http.MethodDelete, "/api/v1/tenants/t1/users/u1/sessions"},
 		{"SessionRevokeOther", iamSessionServicePrefix, "RevokeOther",
-			map[string]interface{}{},
+			map[string]interface{}{"keep_session_id": "s1"},
+			http.MethodPost, "/api/v1/iam/sessions/revoke-others"},
+		{"SessionRevokeOthers", iamSessionServicePrefix, "RevokeOthers",
+			map[string]interface{}{"tenant_id": "t1", "keep_session_id": "s1"},
 			http.MethodPost, "/api/v1/iam/sessions/revoke-others"},
 
 		// Audit
@@ -330,21 +335,22 @@ func TestIAMHandlerHappyPaths(t *testing.T) {
 	}
 }
 
-// TestIAMHandlerLinkIdentitySendsAuthCodeAsAccessToken checks that the CLI's
-// auth code reaches the REST link endpoint as the access token, as gRPC and the
-// embedded transport pass it as the external token.
-func TestIAMHandlerLinkIdentitySendsAuthCodeAsAccessToken(t *testing.T) {
+// TestIAMHandlerLinkIdentitySendsAuthCodeForExchange checks that the CLI's
+// auth code reaches the REST link endpoint as auth_code, for the server to
+// exchange, and never as the access token the provider's userinfo takes.
+func TestIAMHandlerLinkIdentitySendsAuthCodeForExchange(t *testing.T) {
 	cases := []struct {
-		name string
-		req  map[string]interface{}
-		want string
+		name      string
+		req       map[string]interface{}
+		wantToken interface{}
+		wantCode  interface{}
 	}{
 		{"auth code only", map[string]interface{}{
 			"tenant_id": "t1", "user_id": "u1", "provider_id": "p1", "auth_code": "code-1",
-		}, "code-1"},
+		}, nil, "code-1"},
 		{"access token wins", map[string]interface{}{
 			"tenant_id": "t1", "user_id": "u1", "provider_id": "p1", "auth_code": "code-1", "access_token": "tok",
-		}, "tok"},
+		}, "tok", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -357,8 +363,11 @@ func TestIAMHandlerLinkIdentitySendsAuthCodeAsAccessToken(t *testing.T) {
 			if err := json.Unmarshal(rec.gotBody, &body); err != nil {
 				t.Fatalf("unmarshal body %q: %v", rec.gotBody, err)
 			}
-			if got := body["access_token"]; got != tc.want {
-				t.Fatalf("access_token = %v, want %q", got, tc.want)
+			if got := body["access_token"]; got != tc.wantToken {
+				t.Fatalf("access_token = %v, want %v", got, tc.wantToken)
+			}
+			if got := body["auth_code"]; got != tc.wantCode {
+				t.Fatalf("auth_code = %v, want %v", got, tc.wantCode)
 			}
 		})
 	}
@@ -677,6 +686,48 @@ func TestIAMSessionParameterizedContract(t *testing.T) {
 			t.Errorf("unexpected error: %v", err)
 		}
 	})
+}
+
+// TestIAMSessionRevokeOthers_SendsKeepSessionID verifies both method names post
+// the session to keep, and nothing else, to the revoke-others route.
+func TestIAMSessionRevokeOthers_SendsKeepSessionID(t *testing.T) {
+	for _, method := range []string{"RevokeOther", "RevokeOthers"} {
+		t.Run(method, func(t *testing.T) {
+			rec := newIAMRecorder(t)
+			tr := newTestTransport(t, rec.server)
+			_, err := tr.Request(context.Background(), iamSessionServicePrefix, method,
+				map[string]interface{}{"tenant_id": "t1", "keep_session_id": "s1"})
+			if err != nil {
+				t.Fatalf("%s() = %v, want nil", method, err)
+			}
+			var body map[string]interface{}
+			if err := json.Unmarshal(rec.gotBody, &body); err != nil {
+				t.Fatalf("decode body %q: %v", rec.gotBody, err)
+			}
+			if len(body) != 1 || body["keep_session_id"] != "s1" {
+				t.Fatalf("body = %s, want {\"keep_session_id\":\"s1\"}", rec.gotBody)
+			}
+		})
+	}
+}
+
+// TestIAMSessionRevokeOthers_RequiresKeepSessionID verifies both method names
+// refuse a request that names no session to keep, before anything is sent.
+func TestIAMSessionRevokeOthers_RequiresKeepSessionID(t *testing.T) {
+	for _, method := range []string{"RevokeOther", "RevokeOthers"} {
+		t.Run(method, func(t *testing.T) {
+			rec := newIAMRecorder(t)
+			tr := newTestTransport(t, rec.server)
+			_, err := tr.Request(context.Background(), iamSessionServicePrefix, method,
+				map[string]interface{}{"tenant_id": "t1"})
+			if !errors.IsInvalidInput(err) {
+				t.Errorf("%s() = %v, want invalid input", method, err)
+			}
+			if rec.gotMethod != "" {
+				t.Errorf("server received %s %s, want no request", rec.gotMethod, rec.gotPath)
+			}
+		})
+	}
 }
 
 // TestIAMHandlerRefusesTheGroupService pins that quicbaas keeps no groups: the

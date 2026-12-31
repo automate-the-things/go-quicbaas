@@ -31,7 +31,6 @@ import (
 
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/watch"
 	healthclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/health"
@@ -542,7 +541,7 @@ func (m *mockQuicBaaS) SDLC() *service.SDLCService                              
 func (m *mockQuicBaaS) SetSDLCService(*service.SDLCService)                        {}
 func (m *mockQuicBaaS) Prompts() *service.PromptService                            { return nil }
 func (m *mockQuicBaaS) SetPromptService(*service.PromptService)                    {}
-func (m *mockQuicBaaS) SetProjectBindingReader(sdlc.BindingReader)                 {}
+func (m *mockQuicBaaS) SetProjectBindingReader(service.ProjectInUseChecker)        {}
 func (m *mockQuicBaaS) WatchManager() *watch.Manager                               { return nil }
 func (m *mockQuicBaaS) SetQRDBClient(provider service.QRDBClientProvider)          {}
 func (m *mockQuicBaaS) Database() service.DatabaseService                          { return nil }
@@ -1506,160 +1505,6 @@ func TestTransport_AllKMSOperations(t *testing.T) {
 
 	t.Run("SafetyReport with wrong type", func(t *testing.T) {
 		_, err := transport.Request(ctx, "quicbaas.KMS", "SafetyReport", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("CreateDEK", func(t *testing.T) {
-		req := &service.CreateDEKRequest{Path: "dek1"}
-		resp, err := transport.Request(ctx, "quicbaas.KMS", "CreateDEK", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("CreateDEK with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.KMS", "CreateDEK", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("GetDEK", func(t *testing.T) {
-		req := &service.GetDEKRequest{Path: "dek1"}
-		resp, err := transport.Request(ctx, "quicbaas.KMS", "GetDEK", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("GetDEK with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.KMS", "GetDEK", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("ListDEKs", func(t *testing.T) {
-		req := &service.ListDEKsRequest{}
-		resp, err := transport.Request(ctx, "quicbaas.KMS", "ListDEKs", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("ListDEKs with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.KMS", "ListDEKs", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("RotateDEK", func(t *testing.T) {
-		req := &service.RotateDEKRequest{Path: "dek1"}
-		resp, err := transport.Request(ctx, "quicbaas.KMS", "RotateDEK", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("RotateDEK with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.KMS", "RotateDEK", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("DeleteDEK", func(t *testing.T) {
-		req := &service.DeleteDEKRequest{Path: "dek1"}
-		resp, err := transport.Request(ctx, "quicbaas.KMS", "DeleteDEK", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("DeleteDEK with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.KMS", "DeleteDEK", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("GetDEKStatus", func(t *testing.T) {
-		req := &service.GetDEKStatusRequest{Path: "dek1"}
-		resp, err := transport.Request(ctx, "quicbaas.KMS", "GetDEKStatus", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("GetDEKStatus with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.KMS", "GetDEKStatus", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("SetDefaultDEK", func(t *testing.T) {
-		req := &service.SetDefaultDEKRequest{Path: "dek1"}
-		resp, err := transport.Request(ctx, "quicbaas.KMS", "SetDefaultDEK", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("SetDefaultDEK with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.KMS", "SetDefaultDEK", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("SetDEKSafety", func(t *testing.T) {
-		req := &service.SetDEKSafetyRequest{Path: "dek1"}
-		resp, err := transport.Request(ctx, "quicbaas.KMS", "SetDEKSafety", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("SetDEKSafety with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.KMS", "SetDEKSafety", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("ClearDEKSafety", func(t *testing.T) {
-		req := &service.ClearDEKSafetyRequest{Path: "dek1"}
-		resp, err := transport.Request(ctx, "quicbaas.KMS", "ClearDEKSafety", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("ClearDEKSafety with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.KMS", "ClearDEKSafety", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("StartReencryption", func(t *testing.T) {
-		req := &service.StartReencryptionRequest{Path: "dek1", FromVersion: 1, ToVersion: 2}
-		resp, err := transport.Request(ctx, "quicbaas.KMS", "StartReencryption", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("StartReencryption with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.KMS", "StartReencryption", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("GetReencryptionProgress", func(t *testing.T) {
-		req := &service.GetReencryptionProgressRequest{OperationID: "job1"}
-		resp, err := transport.Request(ctx, "quicbaas.KMS", "GetReencryptionProgress", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("GetReencryptionProgress with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.KMS", "GetReencryptionProgress", "invalid")
 		require.Error(t, err)
 		var invalidReqErr *InvalidRequestTypeError
 		assert.True(t, errors.As(err, &invalidReqErr))

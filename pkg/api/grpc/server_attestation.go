@@ -205,13 +205,13 @@ func measurementLogToProto(log []orchestration.MeasurementLogEntry) []*pb.Measur
 }
 
 // measurementLogFromProto is the inverse of measurementLogToProto. An empty
-// log maps to nil, which the Verifier reads as evidence without a log.
-func measurementLogFromProto(log []*pb.MeasurementLogEntry) ([]orchestration.MeasurementLogEntry, error) {
+// list is nil; a nil timestamp leaves RecordedAt zero.
+func measurementLogFromProto(log []*pb.MeasurementLogEntry) []orchestration.MeasurementLogEntry {
 	if len(log) == 0 {
-		return nil, nil
+		return nil
 	}
 	out := make([]orchestration.MeasurementLogEntry, 0, len(log))
-	for i, e := range log {
+	for _, e := range log {
 		entry := orchestration.MeasurementLogEntry{
 			Sequence:      e.GetSequence(),
 			Kind:          e.GetKind(),
@@ -227,15 +227,12 @@ func measurementLogFromProto(log []*pb.MeasurementLogEntry) ([]orchestration.Mea
 			Measurement:   e.GetMeasurement(),
 			Chain:         e.GetChain(),
 		}
-		if at := e.GetRecordedAt(); at != nil {
-			if err := at.CheckValid(); err != nil {
-				return nil, status.Errorf(codes.InvalidArgument, "launch_log entry %d: recorded_at: %v", i, err)
-			}
-			entry.RecordedAt = at.AsTime()
+		if ts := e.GetRecordedAt(); ts != nil {
+			entry.RecordedAt = ts.AsTime()
 		}
 		out = append(out, entry)
 	}
-	return out, nil
+	return out
 }
 
 // attestationOptionsFromProto converts proto verify options into the

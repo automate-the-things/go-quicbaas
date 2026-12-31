@@ -38,6 +38,11 @@ const (
 	fixtureTopologyPath  = "../certfixture/topology.json"
 	fixtureNodeCertName  = "node1"
 	fixtureAdminCertName = "admin"
+
+	// barrierPassphrase is what the harness, acting as the operator,
+	// initialises and unseals each daemon's system barrier with. The daemon
+	// reads no seal credential.
+	barrierPassphrase = "multiprotocol-integration-test-passphrase" // #nosec G101 -- throwaway test daemon
 )
 
 // packageDaemon is the quicbaasd TestMain started; nil before it starts.
@@ -55,6 +60,10 @@ type daemon struct {
 	mcpPort  int
 	socket   string
 	certsDir string
+
+	// extraConfig is appended to the rendered configuration: top-level YAML
+	// blocks a test's own daemon adds to the package daemon's settings.
+	extraConfig string
 }
 
 // TestMain starts the package daemon, runs the tests and stops it.
@@ -70,7 +79,7 @@ func runWithDaemon(m *testing.M) int {
 	}
 	defer os.RemoveAll(root)
 
-	d, err := startDaemon(root)
+	d, err := startDaemon(root, filepath.Join(root, "certs"), "")
 	if d != nil {
 		defer func() {
 			if stopErr := d.stop(); stopErr != nil {
@@ -99,19 +108,19 @@ func runWithDaemon(m *testing.M) int {
 	return code
 }
 
-// startDaemon writes the fixture certificates and starts quicbaasd with every
-// transport on, on a fresh data dir. No `quicbaasd init` runs: first boot
+// startDaemon writes the fixture certificates to certsDir (or adopts the set
+// already there) and starts quicbaasd with every transport on, on a fresh data
+// dir under root, with extraConfig appended to its configuration. No `quicbaasd init` runs: first boot
 // happens in start, which binds the fixture admin certificate through the
 // config's auth.bootstrap_admin_piv_cert_path, as the docker stack does. A non-nil daemon is returned
 // whenever the process was started, so the caller can stop it and print its
 // log even when readiness failed.
-func startDaemon(root string) (*daemon, error) {
+func startDaemon(root, certsDir, extraConfig string) (*daemon, error) {
 	binary, err := resolveDaemonBinary()
 	if err != nil {
 		return nil, err
 	}
 
-	certsDir := filepath.Join(root, "certs")
 	topo, err := certfixture.LoadTopology(fixtureTopologyPath)
 	if err != nil {
 		return nil, fmt.Errorf("load fixture topology: %w", err)
@@ -139,10 +148,11 @@ func startDaemon(root string) (*daemon, error) {
 		mcpPort:  ports[2],
 		// Under root (a short os.MkdirTemp path) so the socket path stays
 		// well inside the Unix socket path limit.
-		socket:   filepath.Join(root, "qb.sock"),
-		certsDir: certsDir,
-		logPath:  filepath.Join(root, "quicbaasd.log"),
-		done:     make(chan struct{}),
+		socket:      filepath.Join(root, "qb.sock"),
+		certsDir:    certsDir,
+		extraConfig: extraConfig,
+		logPath:     filepath.Join(root, "quicbaasd.log"),
+		done:        make(chan struct{}),
 	}
 
 	cfgPath := filepath.Join(root, "quicbaas.yaml")
@@ -181,17 +191,22 @@ func startDaemon(root string) (*daemon, error) {
 
 	readyCtx, readyCancel := context.WithTimeout(context.Background(), daemonStartTimeout)
 	defer readyCancel()
+	if err := d.unsealBarrier(readyCtx); err != nil {
+		return d, err
+	}
 	if err := d.waitReady(readyCtx); err != nil {
 		return d, err
 	}
 	return d, nil
 }
 
-// renderConfig is the daemon's configuration: every transport on, the
-// fixture CA for TLS and PIV login, and the IAM trust domain and bootstrap
-// admin as test/integration/quicbaas.yaml sets them for the docker stack.
+// renderConfig is the daemon's configuration: every transport on, PIV login
+// on, and the IAM trust domain and bootstrap admin as
+// test/integration/quicbaas.yaml sets them for the docker stack, followed by
+// the daemon's extraConfig. The fixture CA reaches TLS and PIV login through
+// security.tls_ca_file (daemonEnv's QUICBAAS_SECURITY_TLS_CA_FILE), the one
+// client trust-anchor set.
 func renderConfig(d *daemon) string {
-	ca := certfixture.CACertPath(d.certsDir)
 	admin := filepath.Join(d.certsDir, fixtureAdminCertName+".crt")
 	return fmt.Sprintf(`server:
   grpc:
@@ -225,17 +240,20 @@ kms:
 secrets:
   enabled: true
 
+# The OCI registry at /v2 runs over the node's object-storage service.
+object_storage:
+  enabled: true
+
 iam:
   enabled: true
   mode: primary
   spiffe_trust_domain: %s
   piv_login:
     enabled: true
-    ca_file: %q
     allow_unattested: true
   tenants:
     isolation: strict
-`, d.grpcPort, d.restPort, d.mcpPort, d.socket, admin, helpers.IntegrationTrustDomain, ca)
+`, d.grpcPort, d.restPort, d.mcpPort, d.socket, admin, helpers.IntegrationTrustDomain) + d.extraConfig
 }
 
 // daemonEnv is the daemon's environment: loopback only, no discovery, the
@@ -261,7 +279,6 @@ func daemonEnv(d *daemon, dataDir string) []string {
 		"QUICBAAS_SECURITY_TLS_KEY_FILE=" + nodeKey,
 		"QUICBAAS_SECURITY_TLS_CA_FILE=" + ca,
 		"QUICBAAS_IAM_PIV_LOGIN_ENABLED=true",
-		"QUICBAAS_IAM_PIV_LOGIN_CA_FILE=" + ca,
 		"QUICBAAS_IAM_PIV_LOGIN_ALLOW_UNATTESTED=true",
 		"QUICBAAS_AUTH_ENABLED=true",
 		"QUICBAAS_AUTH_BOOTSTRAP_ADMIN=true",
@@ -269,6 +286,12 @@ func daemonEnv(d *daemon, dataDir string) []string {
 		"QUICBAAS_KMS_ENABLED=true",
 		"QUICBAAS_KMS_BACKEND=software",
 		"QUICBAAS_SECRETS_ENABLED=true",
+		// A node refuses every secret read and write without a seal, and
+		// this package's secrets calls need one: the MCP probe and the
+		// cross-tenant refusal test store and read secrets on this daemon.
+		// Without a TPM the daemon starts sealed and startDaemon unseals it.
+		"QUICBAAS_SEAL_ENABLED=true",
+		"QUICBAAS_SEAL_STRATEGY=auto",
 	}
 }
 
@@ -305,18 +328,11 @@ func exportEnvironment(d *daemon) error {
 // waitReady polls REST readiness with the fixture CA, then the gRPC port and
 // the Unix socket, until all answer or ctx ends.
 func (d *daemon) waitReady(ctx context.Context) error {
-	pool, err := fixtureCAPool(certfixture.CACertPath(d.certsDir))
+	client, err := d.httpClient()
 	if err != nil {
 		return err
 	}
-	client := &http.Client{
-		Timeout: 2 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig:   &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13},
-			DisableKeepAlives: true,
-		},
-	}
-	url := fmt.Sprintf("https://127.0.0.1:%d/api/v1/health/ready", d.restPort)
+	url := d.baseURL() + "/api/v1/health/ready"
 	ticker := time.NewTicker(daemonPollInterval)
 	defer ticker.Stop()
 	var last error
@@ -325,7 +341,7 @@ func (d *daemon) waitReady(ctx context.Context) error {
 		case <-ctx.Done():
 			return fmt.Errorf("daemon not ready within %s: %w (last: %v)", daemonStartTimeout, ctx.Err(), last)
 		case <-d.done:
-			return fmt.Errorf("daemon exited before ready: %v", d.waitErr)
+			return d.exitedError()
 		case <-ticker.C:
 		}
 		if last = probeHTTPS(ctx, client, url); last != nil {
@@ -342,6 +358,61 @@ func (d *daemon) waitReady(ctx context.Context) error {
 		}
 		return nil
 	}
+}
+
+// unsealBarrier initialises and unseals the daemon's system barrier over the
+// API, as an operator does for a node without a TPM: until then the daemon
+// serves only the barrier surface and is not ready. It stops at once when the
+// daemon exits.
+func (d *daemon) unsealBarrier(ctx context.Context) error {
+	client, err := d.httpClient()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-d.done:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	if err := helpers.UnsealSystemBarrier(ctx, client, d.baseURL(), []byte(barrierPassphrase)); err != nil {
+		select {
+		case <-d.done:
+			return d.exitedError()
+		default:
+			return fmt.Errorf("unseal the daemon: %w", err)
+		}
+	}
+	return nil
+}
+
+// exitedError is the error for a daemon that exited before it was ready. Call
+// it only after d.done is closed.
+func (d *daemon) exitedError() error {
+	return fmt.Errorf("daemon exited before ready: %v", d.waitErr)
+}
+
+// baseURL is the daemon's REST base URL.
+func (d *daemon) baseURL() string {
+	return fmt.Sprintf("https://127.0.0.1:%d", d.restPort)
+}
+
+// httpClient returns a client that verifies the daemon against the fixture CA.
+func (d *daemon) httpClient() (*http.Client, error) {
+	pool, err := fixtureCAPool(certfixture.CACertPath(d.certsDir))
+	if err != nil {
+		return nil, err
+	}
+	return &http.Client{
+		Timeout: 2 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig:   &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13},
+			DisableKeepAlives: true,
+		},
+	}, nil
 }
 
 func fixtureCAPool(caPath string) (*x509.CertPool, error) {

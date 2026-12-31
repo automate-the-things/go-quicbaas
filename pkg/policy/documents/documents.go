@@ -4,11 +4,9 @@
 package documents
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 )
@@ -95,15 +93,7 @@ func (s *Service) Put(ctx context.Context, tenant string, doc policy.Document) (
 // anything is signed: a null spec would decode into a zero-valued policy
 // that meters or restricts nothing.
 func checkSpecObject(spec json.RawMessage) error {
-	var obj map[string]json.RawMessage
-	trimmed := bytes.TrimSpace(spec)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return fmt.Errorf("%w: spec must be a JSON object", policy.ErrInvalidDoc)
-	}
-	if err := json.Unmarshal(trimmed, &obj); err != nil {
-		return fmt.Errorf("%w: spec must be a JSON object: %w", policy.ErrInvalidDoc, err)
-	}
-	return nil
+	return policy.CheckSpecObject(spec)
 }
 
 // Get reads tenant's document kind/name, verified by the store.

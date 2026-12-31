@@ -43,7 +43,7 @@ import (
 //
 //	orchestration:
 //	  pricing:
-//	    version: "2026-09-23"
+//	    version: "v1"
 //	    models:
 //	      - model: claude-opus-4-5-20251101
 //	        aliases: [claude-opus-4-5]
@@ -233,7 +233,7 @@ func (v *Validator) validateElectricity(section string, pricePerKWh *float64, en
 }
 
 // engineDeviceKinds is the set of device classes an engine may be bound to. It
-// mirrors orchestration.DeviceKind, which this package cannot import.
+// mirrors fleetregistry.DeviceKind.
 var engineDeviceKinds = map[string]struct{}{
 	"gpu": {},
 	"npu": {},

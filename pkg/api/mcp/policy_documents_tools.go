@@ -16,12 +16,15 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
+
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
@@ -80,6 +83,25 @@ func (r *ToolRegistry) registerPolicyDocumentTools() {
 
 func isPolicyDocumentTool(name string) bool {
 	return name == policyDocumentsPutTool || name == policyDocumentsGetTool
+}
+
+// ToolArguments answers a tool call's arguments for the registry. A policy
+// document tool's arguments are decoded again from the wire bytes with every
+// number kept as the literal sent (json.Number): mcp-go decodes them through
+// float64, where 1.0000000000000001 already reads as 1 and passes any range
+// check, so the version and spec are validated and signed from the original
+// tokens. Other tools, and a call built in-process (no wire bytes), keep
+// mcp-go's decoding.
+func ToolArguments(name string, req mcpgo.CallToolRequest) map[string]interface{} {
+	if isPolicyDocumentTool(name) && len(req.Params.RawArguments) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(req.Params.RawArguments))
+		dec.UseNumber()
+		var args map[string]interface{}
+		if err := dec.Decode(&args); err == nil && args != nil {
+			return args
+		}
+	}
+	return req.GetArguments()
 }
 
 // SetPolicyDocumentService wires the signed policy documents service. Passing
@@ -172,9 +194,10 @@ func policyDocumentVersion(v interface{}) (uint64, error) {
 	case nil:
 		return 0, nil
 	case float64:
-		// A float64 is exact only up to 2^53; a larger version must come as a
-		// decimal string or a json.Number.
-		if n < 0 || n != math.Trunc(n) || n > 1<<53 {
+		// A float64 is exact only below 2^53: 2^53 itself is also what
+		// 2^53+1 rounds to, so it is as ambiguous as any larger value. Such a
+		// version must come as a decimal string or a json.Number.
+		if n < 0 || n != math.Trunc(n) || n >= maxExactFloatInteger {
 			return 0, errPolicyDocumentVersion
 		}
 		return uint64(n), nil
@@ -210,7 +233,8 @@ func parsePolicyDocumentVersion(s string) (uint64, error) {
 
 // policyDocumentSpec answers the spec argument's JSON text. A string holds
 // the spec's JSON text as sent, so its integer tokens are kept exact; an
-// object is re-encoded (its numbers have already passed through float64).
+// object is re-encoded: its json.Number literals (the wire form, see
+// ToolArguments) are written as sent, and a float64 is checked below.
 // Either must be a JSON object.
 func policyDocumentSpec(v interface{}) (json.RawMessage, error) {
 	switch spec := v.(type) {
@@ -221,6 +245,13 @@ func policyDocumentSpec(v interface{}) (json.RawMessage, error) {
 		}
 		return json.RawMessage(trimmed), nil
 	case map[string]interface{}:
+		// The object form's numbers were decoded as float64 before they got
+		// here: an integer at or beyond 2^53 may already be another integer
+		// (9007199254740993 arrives as 9007199254740992), so it is refused
+		// rather than signed. Such a spec must come as JSON text.
+		if err := checkExactSpecNumbers(spec); err != nil {
+			return nil, err
+		}
 		raw, err := json.Marshal(spec)
 		if err != nil {
 			return nil, errPolicyDocumentSpec
@@ -229,4 +260,34 @@ func policyDocumentSpec(v interface{}) (json.RawMessage, error) {
 	default:
 		return nil, errPolicyDocumentSpec
 	}
+}
+
+// maxExactFloatInteger is 2^53: the first integer a float64 cannot tell from
+// its neighbour (2^53+1 rounds to it).
+const maxExactFloatInteger = 1 << 53
+
+// checkExactSpecNumbers walks a decoded spec, nested objects and arrays
+// included, and refuses any float64 integer whose magnitude is 2^53 or more:
+// the value the caller sent cannot be known, so it is never signed. A
+// json.Number keeps its literal and passes.
+func checkExactSpecNumbers(v interface{}) error {
+	switch n := v.(type) {
+	case float64:
+		if n == math.Trunc(n) && math.Abs(n) >= maxExactFloatInteger {
+			return fmt.Errorf("%w: the integer %s is beyond the exact range of a JSON number in the object form; send spec as JSON text", errPolicyDocumentSpec, strconv.FormatFloat(n, 'f', -1, 64))
+		}
+	case map[string]interface{}:
+		for _, e := range n {
+			if err := checkExactSpecNumbers(e); err != nil {
+				return err
+			}
+		}
+	case []interface{}:
+		for _, e := range n {
+			if err := checkExactSpecNumbers(e); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

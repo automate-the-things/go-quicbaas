@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"reflect"
 	"strings"
+	"unicode"
 
 	qkvstore "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -69,6 +72,14 @@ func (s *Store) Put(ctx context.Context, tenant string, sd SignedDocument) error
 	if err := checkName(d.Kind, d.Name); err != nil {
 		return err
 	}
+	// A read-only kind (the admission kind intake documents were stored
+	// under before intake had its own) keeps verifying what is stored, but
+	// a new write under it is refused: it goes in as its own kind.
+	if ev, err := s.engine.evaluator(d.Kind); err != nil {
+		return err
+	} else if ro, ok := ev.(ReadOnlyEvaluator); ok && ro.ReadOnly() {
+		return fmt.Errorf("%w: %s/%s", ErrReadOnlyKind, d.Kind, d.Name)
+	}
 	kv, err := s.resolver.Resolve(ctx, tenant)
 	if err != nil {
 		return fmt.Errorf("policy: resolve store for %q: %w", tenant, err)
@@ -101,7 +112,10 @@ func (s *Store) Put(ctx context.Context, tenant string, sd SignedDocument) error
 	// or verify is left intact and the write refused: replacing it would
 	// drop its version protection (a peer with another key, or a transient
 	// verifier failure, could otherwise overwrite a newer policy).
-	cur, lerr := s.decode(ctx, tenant, d.Kind, d.Name, raw)
+	// Only the envelope is verified here (signature, tenant, identity and
+	// revision): a stored spec that a tightened validator now refuses for
+	// serving can still be replaced by its correctly signed next revision.
+	cur, lerr := s.decodeEnvelope(ctx, tenant, d.Kind, d.Name, raw)
 	if lerr != nil {
 		return fmt.Errorf("policy: stored %s/%s does not verify, so it is kept: %w", d.Kind, d.Name, lerr)
 	}
@@ -142,15 +156,114 @@ func (s *Store) Put(ctx context.Context, tenant string, sd SignedDocument) error
 // contents, comparing their canonical JSON (the signature is excluded: a
 // re-signed identical document is the same decision).
 func sameContents(a, b Document) (bool, error) {
-	ra, err := json.Marshal(a)
+	if a.Kind != b.Kind || a.Name != b.Name || a.Tenant != b.Tenant || a.Version != b.Version {
+		return false, nil
+	}
+	ca, err := canonicalSpec(a.Spec)
 	if err != nil {
 		return false, err
 	}
-	rb, err := json.Marshal(b)
+	cb, err := canonicalSpec(b.Spec)
 	if err != nil {
 		return false, err
 	}
-	return bytes.Equal(ra, rb), nil
+	return reflect.DeepEqual(ca, cb), nil
+}
+
+// canonicalSpec decodes a spec for comparison: object member order and
+// whitespace do not count, and every number stays the literal it was written
+// as (json.Number), so no two distinct integers compare equal by rounding. A
+// spec read back through a transport that re-encodes objects (MCP's maps sort
+// their keys) is the same contents as the bytes that were signed.
+//
+// A spec whose object repeats a member name, exactly or under case folding,
+// is refused: an evaluator decodes into a Go struct, which matches names
+// case-insensitively and keeps the last match, so reordering such members
+// changes the decision while the decoded maps can still compare equal.
+func canonicalSpec(spec json.RawMessage) (any, error) {
+	if err := checkUnambiguousNames(spec); err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(spec))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidSpec, err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%w: trailing data after the spec", ErrInvalidSpec)
+	}
+	return v, nil
+}
+
+// checkUnambiguousNames refuses a JSON value holding an object, at any depth,
+// whose member names repeat exactly or under case folding (ErrInvalidSpec).
+func checkUnambiguousNames(spec json.RawMessage) error {
+	dec := json.NewDecoder(bytes.NewReader(spec))
+	dec.UseNumber()
+	if err := walkNames(dec); err != nil {
+		if errors.Is(err, ErrInvalidSpec) {
+			return err
+		}
+		return fmt.Errorf("%w: %w", ErrInvalidSpec, err)
+	}
+	return nil
+}
+
+// walkNames consumes one JSON value from dec, checking every object in it.
+func walkNames(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := map[string]string{}
+		for dec.More() {
+			nt, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			name, _ := nt.(string)
+			folded := foldName(name)
+			if prev, dup := seen[folded]; dup {
+				return fmt.Errorf("%w: member names %q and %q are ambiguous", ErrInvalidSpec, prev, name)
+			}
+			seen[folded] = name
+			if err := walkNames(dec); err != nil {
+				return err
+			}
+		}
+	case '[':
+		for dec.More() {
+			if err := walkNames(dec); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = dec.Token() // the closing delimiter
+	return err
+}
+
+// foldName maps name to a key equal for every name strings.EqualFold (and so
+// encoding/json's field matching) treats as the same: each rune becomes the
+// smallest rune of its simple case-folding orbit.
+func foldName(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < least {
+				least = f
+			}
+		}
+		b.WriteRune(least)
+	}
+	return b.String()
 }
 
 // Get reads, verifies and returns tenant's document kind/name. An absent
@@ -231,11 +344,23 @@ func (s *Store) checkRead(tenant string, kind Kind) error {
 // is the one the key names, so a valid document copied under another key is
 // refused.
 func (s *Store) decode(ctx context.Context, tenant string, kind Kind, name string, raw []byte) (*Loaded, error) {
+	return s.decodeWith(ctx, tenant, kind, name, raw, s.engine.Load)
+}
+
+// decodeEnvelope is decode without the spec checks (Engine.loadEnvelope):
+// it establishes the stored revision a put replaces, and its result is never
+// served.
+func (s *Store) decodeEnvelope(ctx context.Context, tenant string, kind Kind, name string, raw []byte) (*Loaded, error) {
+	return s.decodeWith(ctx, tenant, kind, name, raw, s.engine.loadEnvelope)
+}
+
+func (s *Store) decodeWith(ctx context.Context, tenant string, kind Kind, name string, raw []byte,
+	load func(context.Context, string, SignedDocument) (*Loaded, error)) (*Loaded, error) {
 	var sd SignedDocument
 	if err := json.Unmarshal(raw, &sd); err != nil {
 		return nil, fmt.Errorf("%w: stored %s/%s: %w", ErrInvalidDoc, kind, name, err)
 	}
-	l, err := s.engine.Load(ctx, tenant, sd)
+	l, err := load(ctx, tenant, sd)
 	if err != nil {
 		return nil, err
 	}

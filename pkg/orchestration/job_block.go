@@ -22,11 +22,10 @@ import (
 // A block ends the job it interrupts
 // =============================================================================
 //
-// A BLOCK THAT LEAVES ITS JOB RUNNING IS NOT A BLOCK. The verb used to write
-// the task and nothing else, so the attempt it was meant to stop carried on:
-// on 2026-09-22 a task blocked at 23:11 had its job open a duplicate pull
-// request at 23:34, spending a worker session and a review on a change the
-// operator had already stopped (go-quicbaas#1054).
+// A BLOCK THAT LEAVES ITS JOB RUNNING IS NOT A BLOCK. Writing the task alone
+// does not stop the attempt: its job carries on and can still open a pull
+// request, spending a worker session and a review on a change the operator has
+// already stopped (go-quicbaas#1054).
 //
 // THE JOB IS ENDED THE WAY THE STALL DETECTOR ENDS ONE: JobRun.Abort. The run's
 // context is cancelled, the runner unwinds through its own teardown (which

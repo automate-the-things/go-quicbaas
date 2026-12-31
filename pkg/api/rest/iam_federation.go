@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -159,6 +160,9 @@ type LinkAccountOptions struct {
 	ProviderID  string `json:"provider_id"`
 	ExternalID  string `json:"external_id"`
 	AccessToken string `json:"access_token,omitempty"`
+	// AuthCode is the authorization code of the provider's OAuth callback.
+	// The server exchanges it for an access token before fetching claims.
+	AuthCode string `json:"auth_code,omitempty"`
 }
 
 // AccountLink represents a link between a user and an external identity.
@@ -270,6 +274,10 @@ func (h *IAMHandler) RegisterProvider(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "client_id is required"))
 		return
 	}
+	if !validProviderJWKSURL(req.JWKSURL) {
+		RespondIAMError(w, r, http.StatusBadRequest, NewIAMAPIError(ErrBadRequest, "jwks_url must be an absolute https URL without user information or a fragment"))
+		return
+	}
 
 	// Get federation manager using iam.FederationManager interface
 	mgr, err := h.getIAMFederationManager(ctx)
@@ -291,6 +299,7 @@ func (h *IAMHandler) RegisterProvider(w http.ResponseWriter, r *http.Request) {
 		AuthURL:      req.AuthURL,
 		TokenURL:     req.TokenURL,
 		UserInfoURL:  req.UserInfoURL,
+		JWKSURL:      req.JWKSURL,
 		Scopes:       req.Scopes,
 		Created:      time.Now(),
 		Updated:      time.Now(),
@@ -451,6 +460,10 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "invalid JSON body"))
 		return
 	}
+	if req.JWKSURL != nil && !validProviderJWKSURL(*req.JWKSURL) {
+		RespondIAMError(w, r, http.StatusBadRequest, NewIAMAPIError(ErrBadRequest, "jwks_url must be an absolute https URL without user information or a fragment"))
+		return
+	}
 
 	// Get federation manager using iam.FederationManager interface
 	mgr, err := h.getIAMFederationManager(ctx)
@@ -505,6 +518,9 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.UserInfoURL != nil {
 		updated.UserInfoURL = *req.UserInfoURL
+	}
+	if req.JWKSURL != nil {
+		updated.JWKSURL = *req.JWKSURL
 	}
 	if req.Scopes != nil {
 		updated.Scopes = *req.Scopes
@@ -793,7 +809,7 @@ func (h *IAMHandler) LinkAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The manager derives the external ID from the token's claims, so a request carrying the token needs no external_id.
-	if req.ExternalID == "" && req.AccessToken == "" {
+	if req.ExternalID == "" && req.AccessToken == "" && req.AuthCode == "" {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, "external_id is required"))
 		return
@@ -806,10 +822,31 @@ func (h *IAMHandler) LinkAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Link account - iam.FederationManager.LinkAccount takes (ctx, userID, tenantID, providerID, externalToken)
-	if err := mgr.LinkAccount(ctx, userID, tenantID, req.ProviderID, req.AccessToken); err != nil {
+	// An access token links directly; a callback code is exchanged for one by
+	// the manager first, since the provider's userinfo endpoint takes only
+	// the issued token.
+	if req.AccessToken == "" && req.AuthCode != "" {
+		codeLinker, ok := mgr.(iam.FederationCodeLinker)
+		if !ok {
+			RespondIAMError(w, r, http.StatusNotImplemented,
+				NewIAMAPIError(ErrNotImplemented, "linking with an auth code is not supported by this server"))
+			return
+		}
+		if err := codeLinker.LinkAccountWithCode(ctx, userID, tenantID, req.ProviderID, req.AuthCode); err != nil {
+			h.server.handleServiceError(w, r, err)
+			return
+		}
+	} else if err := mgr.LinkAccount(ctx, userID, tenantID, req.ProviderID, req.AccessToken); err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
+	}
+
+	// The manager derives the external ID from the provider's claims and
+	// persists it, so the answer and the audit event name that identity, not
+	// the request's external_id (empty for a token-only link).
+	link := linkedAccount(ctx, mgr, userID, tenantID, req.ProviderID)
+	if link.ExternalID == "" {
+		link.ExternalID = req.ExternalID
 	}
 
 	// Log audit event
@@ -821,20 +858,45 @@ func (h *IAMHandler) LinkAccount(w http.ResponseWriter, r *http.Request) {
 		&iam.AuditResource{Type: "user", ID: strconv.FormatUint(userID, 10)},
 		map[string]interface{}{
 			"provider_id": req.ProviderID,
-			"external_id": req.ExternalID,
+			"external_id": link.ExternalID,
 		},
 	)
 
-	// Build response
-	link := &AccountLink{
-		UserID:     userID,
-		ProviderID: req.ProviderID,
-		ExternalID: req.ExternalID,
-		CreatedAt:  time.Now(),
-		UpdatedAt:  time.Now(),
-	}
-
 	RespondJSON(w, r, http.StatusCreated, link)
+}
+
+// linkedAccount answers the link the manager persisted for userID and
+// providerID. When the lookup fails or finds no link, it answers the request's
+// identifiers with the current time: the link itself has been created.
+func linkedAccount(ctx context.Context, mgr iam.FederationManager, userID uint64, tenantID, providerID string) *AccountLink {
+	now := time.Now()
+	link := &AccountLink{UserID: userID, ProviderID: providerID, CreatedAt: now, UpdatedAt: now}
+	identities, err := mgr.GetUserLinks(ctx, userID, tenantID)
+	if err != nil {
+		return link
+	}
+	var found *iam.FederatedIdentity
+	for _, identity := range identities {
+		if identity == nil || identity.ProviderID != providerID {
+			continue
+		}
+		if found == nil || identity.Created.After(found.Created) {
+			found = identity
+		}
+	}
+	if found == nil {
+		return link
+	}
+	link.ID = found.ID
+	link.ExternalID = found.ExternalID
+	link.Email = found.ExternalEmail
+	if !found.Created.IsZero() {
+		link.CreatedAt = found.Created
+	}
+	if !found.Updated.IsZero() {
+		link.UpdatedAt = found.Updated
+	}
+	return link
 }
 
 // UnlinkAccount handles DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id} - Unlink an account.
@@ -960,4 +1022,20 @@ func isValidProviderType(t ProviderType) bool {
 	default:
 		return false
 	}
+}
+
+// validProviderJWKSURL reports whether raw may be stored as a provider's
+// pinned JWKS URL. The server fetches signing keys from that URL, so a
+// non-empty value must be an absolute https URL with a host, no user
+// information and no fragment. The empty string is valid: it leaves the key
+// set to issuer discovery.
+func validProviderJWKSURL(raw string) bool {
+	if raw == "" {
+		return true
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	return u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == ""
 }
