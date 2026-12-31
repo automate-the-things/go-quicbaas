@@ -1,6 +1,6 @@
 # State backend engineering
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-26
+> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 
 ## Parts
@@ -18,7 +18,7 @@ go-qrdb's unified REST server authenticates the client and authorizes the route'
 
 The state `{name}` is the object `_tfstate:{name}` of its tenant. The object-storage service refuses every write to that keyspace that does not come from the state backend; reads stay open to callers with `objstore:get`.
 
-At-rest protection is the object store's. Its algorithms are identified parameters per the cryptographic agility contract (go-xkms `docs/crypto-agility/engineering.md`); the endpoint adds none and fixes none.
+The endpoint encrypts nothing and fixes no algorithm. Object storage writes the state as it receives it, so the state is protected at rest only if the configured backend encrypts it.
 
 ## The lock
 

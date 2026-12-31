@@ -17,6 +17,7 @@ import (
 
 // newTenantBackedIAMService routes tenant get/update to a real in-memory
 // tenant manager holding the tenant "acme", the way the service layer does.
+// The count is the number of updates the manager applied.
 func newTenantBackedIAMService(t *testing.T) (*mockIAMService, *int) {
 	t.Helper()
 	tenants := iam.NewDefaultTenantManager(iam.NewMemoryStorage())
@@ -37,17 +38,12 @@ func newTenantBackedIAMService(t *testing.T) (*mockIAMService, *int) {
 			}
 			return &service.GetTenantResponse{Tenant: tenant, Timestamp: time.Now()}, nil
 		},
-		updateTenantFunc: func(ctx context.Context, req *service.UpdateTenantRequest) (*service.UpdateTenantResponse, error) {
-			updates++
-			tenant, updateErr := tenants.UpdateTenant(ctx, req.ID, iam.UpdateTenantOptions{
-				Name:     req.Name,
-				Settings: req.Settings,
-				Quotas:   req.Quotas,
-			})
-			if updateErr != nil {
-				return nil, updateErr
+		updateTenantFunc: func(ctx context.Context, id string, opts iam.UpdateTenantOptions) (*iam.Tenant, error) {
+			tenant, updateErr := tenants.UpdateTenant(ctx, id, opts)
+			if updateErr == nil {
+				updates++
 			}
-			return &service.UpdateTenantResponse{Tenant: tenant, Timestamp: time.Now()}, nil
+			return tenant, updateErr
 		},
 	}
 	return svc, &updates
@@ -86,5 +82,5 @@ func TestExecuteIAMTenantUpdate_DisplayNameOfUnknownTenantIsNotFound(t *testing.
 	})
 	require.Error(t, err)
 	assert.Equal(t, wantErr.Error(), err.Error())
-	assert.Zero(t, *updates, "UpdateTenant must not run when the tenant is missing")
+	assert.Zero(t, *updates, "no update is applied when the tenant is missing")
 }
