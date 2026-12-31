@@ -35,6 +35,54 @@ const (
 	ProfileAINative SDLCProfile = "ai-native"
 )
 
+// AutonomyTier names how far the pipeline takes a project's reviewed change on
+// its own. A tier only narrows: none lets the pipeline do more than a binding
+// without one.
+type AutonomyTier string
+
+const (
+	// AutonomyReview stops at the reviewed pull request, which is left open
+	// for a person to merge. Every change goes through a pull request: a
+	// strategy's direct-push carve-out does not apply.
+	AutonomyReview AutonomyTier = "review"
+
+	// AutonomyMerge merges the reviewed pull request, as a binding without a
+	// tier does.
+	AutonomyMerge AutonomyTier = "merge"
+
+	// AutonomyProduction merges, then waits for a ruler to authorize the
+	// merged commit for production (StepProduction). Every change goes
+	// through a pull request, so there is a merged commit to authorize.
+	AutonomyProduction AutonomyTier = "production"
+)
+
+// Validate refuses a tier that is not a defined one. The empty tier is valid
+// and behaves as AutonomyMerge.
+func (t AutonomyTier) Validate() error {
+	switch t {
+	case "", AutonomyReview, AutonomyMerge, AutonomyProduction:
+		return nil
+	}
+	return &InvalidInputError{
+		Field:   "autonomy",
+		Message: "unknown autonomy tier " + strconv.Quote(string(t)) + "; the known tiers are \"review\", \"merge\" and \"production\", and empty merges",
+	}
+}
+
+// merges reports whether the pipeline merges the reviewed pull request. Only
+// the empty tier and the two that name the merge do: an unknown tier, which
+// Validate refuses, merges nothing.
+func (t AutonomyTier) merges() bool {
+	return t == "" || t == AutonomyMerge || t == AutonomyProduction
+}
+
+// requiresPullRequest reports whether the tier takes a strategy's direct-push
+// carve-out away: review would otherwise land a change nobody merged, and
+// production would have no merged commit to authorize.
+func (t AutonomyTier) requiresPullRequest() bool {
+	return !t.merges() || t == AutonomyProduction
+}
+
 // ArtifactStage names one link of the factory's artifact chain.
 type ArtifactStage string
 
@@ -121,9 +169,13 @@ var aiNativeRules = []profileRule{
 	{StageIssue, "readiness.skip_dependencies", "false", func(b *ProjectBinding) bool { return !b.Readiness.SkipDependencies }},
 }
 
-// validateProfile refuses an unknown profile, and a binding whose settings
-// leave a link of its profile's artifact chain off.
+// validateProfile refuses an unknown autonomy tier or profile, and a binding
+// whose settings leave a link of its profile's artifact chain off. The tier is
+// checked first, because every profile carries one.
 func (b *ProjectBinding) validateProfile() error {
+	if err := b.Autonomy.Validate(); err != nil {
+		return err
+	}
 	switch b.Profile {
 	case ProfileStandard:
 		return nil

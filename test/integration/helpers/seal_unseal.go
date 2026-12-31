@@ -31,9 +31,9 @@ import (
 
 // SealPassphraseEnv names the passphrase a Docker harness initialises and
 // unseals its nodes' system barriers with over the API. A node reads no seal
-// credential (docs/SPEC.md, node-package; ruling 2112): with no TPM it starts
-// sealed under seal.strategy auto, and the harness, acting as the operator,
-// supplies the passphrase over the API.
+// credential (docs/SPEC.md, node-package): with no TPM it starts sealed under
+// seal.strategy auto, and the harness, acting as the operator, supplies the
+// passphrase over the API.
 const SealPassphraseEnv = "QUICBAAS_TEST_SEAL_PASSPHRASE"
 
 // errBarrierBooted reports that /api/v1/barrier/status asked for a
@@ -58,9 +58,10 @@ func SealPassphrase() ([]byte, error) {
 // UnsealSystemBarrier brings the node at baseURL out of its sealed window over
 // REST: a barrier that was never initialised is initialised with passphrase
 // (which unseals it), and an initialised, sealed one is unsealed with it. It
-// retries until the node reports its barrier unsealed (or, booted in full,
-// asks for a credential on the status route) or ctx ends, and then returns the
-// last failure.
+// retries until the node has booted in full, which it shows by asking for a
+// credential on the status route, or ctx ends, and then returns the last
+// failure. An unsealed answer is not enough: it comes from the sealed window,
+// which serves until the node hands over to the full server.
 func UnsealSystemBarrier(ctx context.Context, client *http.Client, baseURL string, passphrase []byte) error {
 	var last error
 	for {
@@ -71,7 +72,9 @@ func UnsealSystemBarrier(ctx context.Context, client *http.Client, baseURL strin
 		case err != nil:
 			last = err
 		case !st.Sealed:
-			return nil
+			// The sealed window still answers until the node hands over
+			// to the full server; its surface is not there yet.
+			last = errors.New("barrier unsealed; the node has not booted in full yet")
 		case !barrierInitialized(st):
 			last = postBarrier(ctx, client, baseURL+"/api/v1/barrier/initialize", qrdbtransport.BarrierInitializeRequest{
 				Secret: passphrase, BarrierStrategy: "passphrase",
