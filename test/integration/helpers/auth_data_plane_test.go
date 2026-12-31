@@ -182,7 +182,7 @@ func TestEnsureDataPlaneRoleConflictReusesMatchingRole(t *testing.T) {
 			require.Equal(t, []string{roleTestTenant + "/" + dataplane.TenantRoleID(roleTestTenant)}, f.lookups)
 			require.Empty(t, f.stranger)
 			require.Equal(t, []string{"Bearer " + roleTestBearer, "Bearer " + roleTestTenantAdminBearer}, f.bearers,
-				"the create goes as the system admin and the lookup as the tenant's admin")
+				"the create goes as the security officer and the lookup as the tenant's admin")
 		})
 	}
 }

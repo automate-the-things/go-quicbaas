@@ -127,8 +127,8 @@ const (
 //   - users, roles, sessions, WebAuthn credentials and account links act on
 //     a user or a role, so they take qrdb's users:* and roles:* (the values
 //     gRPC IAMService and QuicBaaS role RPCs already required);
-//   - MFA acts on a user's authentication factors, so it takes qrdb's
-//     authfactor:* (enroll, verify, challenge, list, revoke);
+//   - MFA routes act on a user's authentication factors under the user, so
+//     they take qrdb's users:* (read, update, delete);
 //   - consents and GDPR deletion requests act on a user's data, so they take
 //     qrdb's users:* (read, update, delete);
 //   - apps, IAM policies and identity providers have no qrdb resource, so
@@ -167,8 +167,8 @@ var operations = map[Operation]Permission{
 	AppList:   {"apps", "list"},
 	AppUpdate: {"apps", "update"},
 	AppDelete: {"apps", "delete"},
-	// App secret rotation keeps tenants:create (main's #2865); REST and gRPC
-	// pin it in their own tables, so it has no entry here.
+	// App secret rotation takes tenants:update (#2865, #2890); REST, gRPC and
+	// MCP pin it in their own tables, so it has no entry here.
 
 	PolicyCreate:               {"iam_policies", "create"},
 	PolicyRead:                 {"iam_policies", "read"},
