@@ -197,11 +197,11 @@ func TestUpdateApp_SwitchToCertificateMethodLeavesNoResponseTypes(t *testing.T) 
 	}
 }
 
-// RefuseSecretMethodSwitch refuses, on the record the update replaces, the
-// switch of a certificate client to a method that needs a secret, and writes
-// nothing. The switch between the certificate methods stays possible, and an
-// update without the option (an administrator's) may still switch.
-func TestUpdateApp_RefuseSecretMethodSwitch(t *testing.T) {
+// UpdateAppByClient refuses, on the record the update replaces, the switch of
+// a certificate client to a method that needs a secret, and writes nothing.
+// The switch between the certificate methods stays possible, and an
+// administrator's update (UpdateAppInTenant) may still switch.
+func TestUpdateAppByClient_RefusesSecretMethodSwitch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	mgr := NewAppManager(NewMemoryStorage(), nil)
@@ -211,7 +211,7 @@ func TestUpdateApp_RefuseSecretMethodSwitch(t *testing.T) {
 	}
 	for _, method := range []string{AuthMethodClientSecretBasic, AuthMethodClientSecretPost} {
 		m := method
-		_, err := mgr.UpdateAppInTenant(ctx, "tenant-1", app.ClientID, UpdateAppOptions{TokenEndpointAuthMethod: &m, RefuseSecretMethodSwitch: true})
+		_, err := mgr.UpdateAppByClient(ctx, "tenant-1", app.ClientID, UpdateAppOptions{TokenEndpointAuthMethod: &m})
 		var metadata *AppMetadataError
 		var refused *CertificateClientSecretMethodError
 		if !errors.As(err, &metadata) || !errors.As(err, &refused) || refused.From != AuthMethodTLSClientAuth || refused.To != method {
@@ -228,12 +228,12 @@ func TestUpdateApp_RefuseSecretMethodSwitch(t *testing.T) {
 
 	selfSigned := AuthMethodSelfSignedTLSClientAuth
 	jwks := jwksOf(t, validClientCert(t, "svc"))
-	if _, err := mgr.UpdateAppInTenant(ctx, "tenant-1", app.ClientID, UpdateAppOptions{TokenEndpointAuthMethod: &selfSigned, JWKS: &jwks, RefuseSecretMethodSwitch: true}); err != nil {
+	if _, err := mgr.UpdateAppByClient(ctx, "tenant-1", app.ClientID, UpdateAppOptions{TokenEndpointAuthMethod: &selfSigned, JWKS: &jwks}); err != nil {
 		t.Fatalf("switch between the certificate methods: %v", err)
 	}
 
 	basic := AuthMethodClientSecretBasic
 	if _, err := mgr.UpdateAppInTenant(ctx, "tenant-1", app.ClientID, UpdateAppOptions{TokenEndpointAuthMethod: &basic}); err != nil {
-		t.Fatalf("switch without the option: %v", err)
+		t.Fatalf("administrator's switch: %v", err)
 	}
 }

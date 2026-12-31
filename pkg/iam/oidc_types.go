@@ -741,15 +741,6 @@ type UpdateAppOptions struct {
 	// JWKSURI replaces the registered address of the JWK Set in the same way.
 	JWKSURI *string
 
-	// RefuseSecretMethodSwitch refuses an update that switches a record of a
-	// certificate method to a method that needs a client secret, with
-	// *AppMetadataError wrapping *CertificateClientSecretMethodError. A
-	// certificate client holds no secret, so the switch would lock it out.
-	// The check runs on the record the guarded write replaces. The client's
-	// own RFC 7592 update sets it; an administrator, who can rotate the secret
-	// after the switch, does not.
-	RefuseSecretMethodSwitch bool
-
 	// The fields below are carried by the SDK's UpdateAppRequest but have no
 	// place in Application. An update that sets any of them is refused with
 	// AppFieldNotStoredError rather than silently dropping the value.

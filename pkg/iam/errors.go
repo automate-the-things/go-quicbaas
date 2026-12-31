@@ -65,9 +65,8 @@ func (e *CertificateClientGrantError) Error() string {
 		GrantTypeClientCredentials + ", not " + e.GrantType
 }
 
-// CertificateClientSecretMethodError is returned when an update that sets
-// UpdateAppOptions.RefuseSecretMethodSwitch would switch a client of a
-// certificate method to a method that needs a client secret. Such a client
+// CertificateClientSecretMethodError is returned when a client's own update,
+// AppManager.UpdateAppByClient, would switch a client of a certificate method to a method that needs a client secret. Such a client
 // was never issued a secret it holds, so it would be locked out. Nothing was
 // written.
 type CertificateClientSecretMethodError struct {
