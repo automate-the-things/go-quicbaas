@@ -123,7 +123,7 @@ func installStubEngine(dir string) (*stubEngine, error) {
 		}
 	}
 	script := strings.ReplaceAll(engineScript, "@STATE@", e.state)
-	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o700); err != nil { //nolint:gosec // the node executes it
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o700); err != nil {
 		return nil, err
 	}
 	return e, os.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
