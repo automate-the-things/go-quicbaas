@@ -57,6 +57,10 @@ client that `Client.TenantMgmt()` returns.
 The verbs that change a tenant barrier accept only a principal of that tenant.
 A system principal is refused with 403 and may read the status only.
 
+A successful `POST /barrier/init` with strategy `passphrase` leaves the barrier
+initialized and unsealed: `GET /barrier/status` then reports `sealed: false`,
+`initialized: true` and strategy `passphrase`.
+
 `GET` and `PUT /api/v1/tenants/{tenant}/quotas`, and
 `GET /api/v1/tenants/{tenant}/usage`, are object storage quotas and usage, not
 engine quotas.

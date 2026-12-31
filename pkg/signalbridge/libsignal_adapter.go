@@ -328,6 +328,17 @@ func (a *LibSignalAdapter) Encrypt(ctx context.Context, account SignalAccount, m
 	}}, nil
 }
 
+// djbPublicBytes returns the 32 key bytes of a serialized elliptic-curve
+// public key: the type byte ecc.DjbType and the key. ok is false for any
+// other form.
+func djbPublicBytes(b []byte) (key [32]byte, ok bool) {
+	if len(b) != ecc.KeySize || b[0] != ecc.DjbType {
+		return key, false
+	}
+	copy(key[:], b[1:])
+	return key, true
+}
+
 // buildOutgoingSession processes a fetched bundle to seed a new session.
 func (a *LibSignalAdapter) buildOutgoingSession(addr *protocol.SignalAddress, bundle PreKeyBundleFetch) error {
 	const op = "signalbridge.LibSignalAdapter.buildOutgoingSession"
@@ -341,11 +352,11 @@ func (a *LibSignalAdapter) buildOutgoingSession(addr *protocol.SignalAddress, bu
 		a.serializer,
 	)
 
-	theirIdentity, err := decodePublicKey(op, "identity key", bundle.IdentityKey)
+	theirIdentity, err := decodePublicKey(op, "bundle identity key", bundle.IdentityKey)
 	if err != nil {
 		return err
 	}
-	theirSigned, err := decodePublicKey(op, "signed prekey", bundle.SignedPreKeyPub)
+	theirSigned, err := decodePublicKey(op, "signed prekey public", bundle.SignedPreKeyPub)
 	if err != nil {
 		return err
 	}
@@ -360,7 +371,7 @@ func (a *LibSignalAdapter) buildOutgoingSession(addr *protocol.SignalAddress, bu
 	var theirOneTime ecc.ECPublicKeyable
 	// A recipient that has run out of one-time pre-keys sends none.
 	if len(bundle.PreKeyPub) > 0 {
-		theirOneTime, err = decodePublicKey(op, "one-time prekey", bundle.PreKeyPub)
+		theirOneTime, err = decodePublicKey(op, "one-time prekey public", bundle.PreKeyPub)
 		if err != nil {
 			return err
 		}
@@ -401,15 +412,11 @@ func (a *LibSignalAdapter) buildOutgoingSession(addr *protocol.SignalAddress, bu
 // decodePublicKey decodes a serialized Curve25519 public key: the type byte
 // (ecc.DjbType) and the 32 key bytes. name is the key's name in the error.
 func decodePublicKey(op, name string, serialized []byte) (ecc.ECPublicKeyable, error) {
-	// ecc.DecodePoint ignores bytes after the key, so the length is checked here.
-	if len(serialized) != ecc.KeySize {
-		return nil, newError(op, ErrKindProtocol, fmt.Sprintf("%s must be %d bytes, got %d", name, ecc.KeySize, len(serialized)))
+	key, ok := djbPublicBytes(serialized)
+	if !ok {
+		return nil, newError(op, ErrKindProtocol, fmt.Sprintf("%s must be %d bytes with the type byte, got %d bytes", name, ecc.KeySize, len(serialized)))
 	}
-	key, err := ecc.DecodePoint(serialized, 0)
-	if err != nil {
-		return nil, wrapError(op, ErrKindProtocol, err, "decode "+name)
-	}
-	return key, nil
+	return ecc.NewDjbECPublicKey(key), nil
 }
 
 // Decrypt implements ProtocolAdapter.
