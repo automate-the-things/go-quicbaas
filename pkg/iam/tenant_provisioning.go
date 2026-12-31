@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -57,6 +58,19 @@ type TenantProvisioning struct {
 	// manager returns as TenantProvisioningUnfinished, and as
 	// TenantProvisioningRollingBack once its rollback has started.
 	State string `json:"state,omitempty"`
+	// Engine is the token of the engine tenant's creation, stored only. It is
+	// made once for a creation and kept when a retry takes it over: the
+	// engine tenant is created under the name engineCreationName(Engine), so
+	// a live engine tenant with that exact name is this creation's own.
+	Engine string `json:"engine,omitempty"`
+	// EngineOwned is set, stored only, once the engine tenant is proven to be
+	// this creation's (or, while a deletion runs, this tenant's).
+	EngineOwned bool `json:"engine_owned,omitempty"`
+}
+
+// engineCreationName is the engine tenant's name while its creation runs.
+func engineCreationName(token string) string {
+	return "creating:" + token
 }
 
 // The states of an unfinished creation.
@@ -162,12 +176,16 @@ func (m *DefaultTenantManager) loadTenant(ctx context.Context, id string) (*Tena
 }
 
 // QRDBTenantProber is an optional interface of a QRDBTenantProvisioner. A
-// creation can be resumed only when the provisioner implements it: it is how
-// CreateTenant tells its own unfinished engine tenant from one that an
-// earlier, failed deletion left behind, which must never be adopted.
+// creation can be resumed only when the provisioner implements it. It is how
+// CreateTenant and DeleteTenant tell an engine tenant that a creation made
+// from one that anybody else made: the creation names its engine tenant with
+// its own token and renames it once the catalog record says it owns it.
 type QRDBTenantProber interface {
-	// EngineTenantExists reports whether the engine holds a live tenant id.
-	EngineTenantExists(ctx context.Context, id string) (bool, error)
+	// EngineTenant reports whether the engine holds a live tenant id, and
+	// under which name.
+	EngineTenant(ctx context.Context, id string) (name string, live bool, err error)
+	// RenameEngineTenant gives the live engine tenant id the name name.
+	RenameEngineTenant(ctx context.Context, id, name string) error
 }
 
 // resumableCreateStorage is the storage half of a resumable creation.
@@ -249,6 +267,18 @@ func (c *tenantCreation) run(ctx context.Context, exists bool) (*Tenant, error) 
 	if err := c.createEngineTenant(ctx, exists); err != nil {
 		return nil, err
 	}
+	if err := c.renameEngineTenant(ctx); err != nil {
+		mapped := mapQRDBTenantError("iam.CreateTenant.rename", err)
+		// A resumed creation keeps its record, as on a refused engine create.
+		if interrupted(ctx, err) || exists {
+			return nil, mapped
+		}
+		marker, owned := c.rollBack(ctx, err, nil)
+		if !owned {
+			return nil, c.lost(ctx)
+		}
+		return nil, joinIntoQBError(mapped, marker)
+	}
 	if op, err := c.m.configureEngineTenant(ctx, id, c.opts); err != nil {
 		if interrupted(ctx, err) {
 			return nil, mapQRDBTenantError(op, err)
@@ -317,10 +347,15 @@ func (c *tenantCreation) mark() error {
 	if err != nil {
 		return dberrors.Wrapf(err, dberrors.ErrInternal, "iam.CreateTenant", "failed to encode the creation request")
 	}
+	engine, err := xkms.Rand(16)
+	if err != nil {
+		return dberrors.Wrapf(err, dberrors.ErrInternal, "iam.CreateTenant", "failed to generate the engine tenant's token")
+	}
 	digest := sha256.Sum256(request)
 	c.tenant.Provisioning = &TenantProvisioning{
 		Attempt: hex.EncodeToString(attempt),
 		Request: hex.EncodeToString(digest[:]),
+		Engine:  hex.EncodeToString(engine),
 	}
 	return nil
 }
@@ -331,7 +366,7 @@ func (c *tenantCreation) start(ctx context.Context) error {
 	id := c.tenant.ID
 	var live bool
 	err := c.m.seedWithLeaderRetry(ctx, func(ctx context.Context) (err error) {
-		live, err = c.prober.EngineTenantExists(ctx, id)
+		_, live, err = c.prober.EngineTenant(ctx, id)
 		return err
 	})
 	if err != nil {
@@ -388,7 +423,15 @@ func (c *tenantCreation) takeOver(ctx context.Context) error {
 		}
 		return nil
 	}
-	err := c.swap(ctx, check, func(Tenant) Tenant { return *c.tenant })
+	// The engine token is the creation's, not the attempt's: the engine tenant
+	// an earlier attempt made carries it.
+	err := c.swap(ctx, check, func(t Tenant) Tenant {
+		if t.Provisioning.Engine != "" {
+			c.tenant.Provisioning.Engine = t.Provisioning.Engine
+			c.tenant.Provisioning.EngineOwned = t.Provisioning.EngineOwned
+		}
+		return *c.tenant
+	})
 	if err == nil {
 		return nil
 	}
@@ -415,15 +458,35 @@ func unfinishedCreationError(id, reason string) error {
 	}
 }
 
-// createEngineTenant creates the engine tenant. One that exists is this
-// creation's own: start found none before it wrote the record.
+// createEngineTenant creates the engine tenant under the creation's token
+// name and records that the creation owns it. The probe in start and this
+// create are two steps, so an engine tenant that exists is this creation's
+// only when it carries the token name: the engine stores a tenant with its
+// name in one step. Any other is someone else's, and the ID is refused
+// without touching it. A record that already owns its engine tenant skips
+// the create.
 func (c *tenantCreation) createEngineTenant(ctx context.Context, resumed bool) error {
 	id := c.tenant.ID
-	err := c.m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
-		return c.m.qrdbProvisioner.CreateTenant(ctx, id, c.opts.Name, string(c.opts.IsolationType))
-	})
-	if err == nil || errors.Is(err, qrdbsdk.ErrTenantExists) {
+	if c.tenant.Provisioning.EngineOwned {
 		return nil
+	}
+	want := engineCreationName(c.tenant.Provisioning.Engine)
+	err := c.m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
+		return c.m.qrdbProvisioner.CreateTenant(ctx, id, want, string(c.opts.IsolationType))
+	})
+	if errors.Is(err, qrdbsdk.ErrTenantExists) {
+		var ours bool
+		err = c.m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
+			name, live, err := c.prober.EngineTenant(ctx, id)
+			ours = live && name == want
+			return err
+		})
+		if err == nil && !ours {
+			return c.foreign(ctx)
+		}
+	}
+	if err == nil {
+		return c.ownEngineTenant(ctx)
 	}
 	mapped := mapQRDBTenantError("iam.CreateTenant.provision", err)
 	if interrupted(ctx, err) {
@@ -452,6 +515,53 @@ func (c *tenantCreation) createEngineTenant(ctx context.Context, resumed bool) e
 	return mapped
 }
 
+// ownEngineTenant records that the engine tenant is this creation's. Until it
+// is stored, the token name is the only proof, so a failure keeps the record
+// for a retry.
+func (c *tenantCreation) ownEngineTenant(ctx context.Context) error {
+	err := c.swapOwned(ctx, func(t Tenant) Tenant {
+		p := *t.Provisioning
+		p.EngineOwned = true
+		t.Provisioning = &p
+		return t
+	})
+	if errors.Is(err, errCreationNotOwned) {
+		return c.lost(ctx)
+	}
+	if err != nil {
+		return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.CreateTenant", "failed to record the engine tenant's owner")
+	}
+	c.tenant.Provisioning.EngineOwned = true
+	return nil
+}
+
+// renameEngineTenant gives the owned engine tenant the requested name. It is
+// repeated by a resumed creation, which cannot know whether it landed.
+func (c *tenantCreation) renameEngineTenant(ctx context.Context) error {
+	return c.m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
+		return c.prober.RenameEngineTenant(ctx, c.tenant.ID, c.opts.Name)
+	})
+}
+
+// foreign answers for an ID whose engine tenant another caller made: only
+// this creation's record goes, and the engine tenant is never touched.
+func (c *tenantCreation) foreign(ctx context.Context) error {
+	id := c.tenant.ID
+	rbCtx, cancel := rollbackContext(ctx)
+	defer cancel()
+	rollback := c.beginRollback(rbCtx)
+	if errors.Is(rollback, errCreationNotOwned) {
+		return c.lost(ctx)
+	}
+	if rollback == nil {
+		rollback = c.m.deleteTenantRecord(rbCtx, id)
+	}
+	if rollback != nil {
+		return joinIntoQBError(tenantAlreadyExistsError(id), &TenantRollbackError{TenantID: id, Err: rollback})
+	}
+	return tenantAlreadyExistsError(id)
+}
+
 // rollBack undoes the creation after cause and returns the marker its error
 // must carry. owned is false when a retry took the creation over: everything
 // it made is then the retry's, and nothing was undone.
@@ -465,7 +575,52 @@ func (c *tenantCreation) rollBack(ctx context.Context, cause error, undo []undoS
 		}
 		return &TenantRollbackError{TenantID: id, Err: err}, true
 	}
-	return c.m.createRollbackMarker(id, false, cause, c.m.undoCreate(rbCtx, id, undo)), true
+	return c.m.createRollbackMarker(id, false, cause, c.undo(rbCtx, undo)), true
+}
+
+// undo undoes a creation whose rollback has begun, innermost step first: the
+// undo steps, the engine tenant when the creation owns it, then the record.
+// The record is kept when the engine tenant could not be deleted, so that
+// DeleteTenant can finish the removal. A step that finds nothing to remove
+// is done: a resumed creation undoes contents that may never have been made.
+func (c *tenantCreation) undo(ctx context.Context, undo []undoStep) error {
+	id := c.tenant.ID
+	var errs []error
+	for _, step := range slices.Backward(undo) {
+		errs = append(errs, unlessGone(step(ctx)))
+	}
+	if err := c.m.deleteOwnedEngineTenant(ctx, id, c.tenant.Provisioning); err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	errs = append(errs, unlessGone(c.m.deleteTenantRecord(ctx, id)))
+	return errors.Join(errs...)
+}
+
+// deleteOwnedEngineTenant deletes the engine tenant of id only when p proves
+// it is the tenant's: p says so, or the live engine tenant carries p's token
+// name. Any other engine tenant is left, and one that is gone is done.
+func (m *DefaultTenantManager) deleteOwnedEngineTenant(ctx context.Context, id string, p *TenantProvisioning) error {
+	if m.qrdbProvisioner == nil {
+		return nil
+	}
+	if !p.EngineOwned {
+		prober, ok := m.qrdbProvisioner.(QRDBTenantProber)
+		if !ok || p.Engine == "" {
+			return nil
+		}
+		var name string
+		var live bool
+		if err := m.seedWithLeaderRetry(ctx, func(ctx context.Context) (err error) {
+			name, live, err = prober.EngineTenant(ctx, id)
+			return err
+		}); err != nil {
+			return err
+		}
+		if !live || name != engineCreationName(p.Engine) {
+			return nil
+		}
+	}
+	return unlessGone(m.deleteEngineTenantWithLeaderRetry(ctx, id))
 }
 
 // beginRollback records that the creation is being undone, so that no retry
