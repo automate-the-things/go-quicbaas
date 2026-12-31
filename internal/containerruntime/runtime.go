@@ -684,7 +684,7 @@ func (r *Runtime) generateOCIConfig(config *ContainerConfig, rootfsPath string) 
 	}
 
 	if config.CgroupParent != "" {
-		oci.Linux.CgroupsPath = filepath.Join("/", config.CgroupParent, containerCgroupName)
+		oci.Linux.CgroupsPath = filepath.Clean("/" + config.CgroupParent + "/" + containerCgroupName)
 	}
 
 	// Add default mounts
