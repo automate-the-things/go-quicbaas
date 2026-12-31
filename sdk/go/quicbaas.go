@@ -1227,6 +1227,8 @@ type (
 	SignedServiceManifest = servicesclient.SignedManifest
 	SignedServiceRelease  = servicesclient.SignedRelease
 	ServiceRecord         = servicesclient.Record
+	SignedServiceJob      = servicesclient.SignedJob
+	ServiceJobRecord      = servicesclient.JobRecord
 )
 
 // Service registry request, response and event aliases, so consumers never

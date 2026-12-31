@@ -37,7 +37,9 @@ type fakeServicesClient struct {
 	calls   []string
 	signed  *servicesSDK.SignedManifest
 	release *servicesSDK.SignedRelease
-	err     error
+	// signedJob is the job DeployJob received.
+	signedJob *servicesSDK.SignedJob
+	err       error
 }
 
 func (f *fakeServicesClient) rec(verb, name string) (*servicesSDK.Record, error) {
@@ -76,6 +78,35 @@ func (f *fakeServicesClient) Resume(_ context.Context, n string) (*servicesSDK.R
 }
 func (f *fakeServicesClient) Restart(_ context.Context, n string) (*servicesSDK.Record, error) {
 	return f.rec("restart", n)
+}
+
+func (f *fakeServicesClient) job(verb, name string) (*servicesSDK.JobRecord, error) {
+	f.calls = append(f.calls, verb+" "+name)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &servicesSDK.JobRecord{Tenant: "acme", Name: name, Generation: "g1", Runs: 4, SchedulerJob: 9007199254740993,
+		KeyID: "k", Grants: map[string]string{"rbac": "rbac:acme/" + name, "certificate": "certificate:acme/" + name},
+		Manifest: json.RawMessage(`{"name":"` + name + `","completions":3}`)}, nil
+}
+
+func (f *fakeServicesClient) DeployJob(_ context.Context, j *servicesSDK.SignedJob) (*servicesSDK.JobRecord, error) {
+	f.signedJob = j
+	return f.job("deploy job", "report")
+}
+func (f *fakeServicesClient) UndeployJob(_ context.Context, n string) error {
+	_, err := f.job("undeploy job", n)
+	return err
+}
+func (f *fakeServicesClient) GetJob(_ context.Context, n string) (*servicesSDK.JobRecord, error) {
+	return f.job("get job", n)
+}
+func (f *fakeServicesClient) ListJobs(context.Context) ([]*servicesSDK.JobRecord, error) {
+	rec, err := f.job("list jobs", "report")
+	if err != nil {
+		return nil, err
+	}
+	return []*servicesSDK.JobRecord{rec}, nil
 }
 
 func withFakeServices(t *testing.T, fake *fakeServicesClient) {

@@ -109,9 +109,9 @@ argv-building tests leave with the old exec core: `TestExecContainerRuntime_Buil
   - `TestExecContainerRuntime_Exec_*` and `TestExecContainerRuntime_RunInteractive_*`;
   - `TestSweepOwned_*`, `TestInspectImage_*` and `TestRunImage_*`.
 
-Two pieces are removed by the row `exec-runtime-removal`, once the agent
-runs units and sessions on this runtime and carries their connections
-(`unit-network`):
+Whether two pieces end, once the agent runs units and sessions on this runtime
+and carries their connections (`unit-network`), is the project owner's decision
+(row `exec-runtime-removal`):
 
 - `ExecContainerRuntime`: `pkg/orchestration/container_runtime*.go`,
   `container_exec.go`, `container_sweep.go`, `container_reaper.go`, and the
@@ -194,8 +194,10 @@ on REST, gRPC, QUIC, MCP, Unix and embedded, and in the SDK as
 
 **Job verbs.** The same service has `DeployJob`, `UndeployJob`, `GetJob` and
 `ListJobs` for a tenant's signed jobs. They are served on REST (under
-`/api/v1/services/jobs`), gRPC and MCP so far. Deploy and undeploy take
-`services:deploy`; get and list take `services:control`.
+`/api/v1/services/jobs`), gRPC, MCP and embedded, in the SDK by the same
+client, and by the CLI as `quicbaas services job deploy|undeploy|get|list`.
+Deploy and undeploy take `services:deploy`; get and list take
+`services:control`.
 
 **Built: the core.** `pkg/serviceplane` holds the model and the rules the
 service serves: the `Manifest` and its validation (the role is a go-qrdb

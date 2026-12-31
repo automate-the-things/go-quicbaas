@@ -45,6 +45,10 @@ where the row names another.
 | `GET /api/v1/fleet/placement-consents` | `placement:read` | list per-move consent requests (`tenant_id`, `state`) |
 | `POST /api/v1/fleet/placement-consents/{id}/answer` | `placement:consent` | grant or refuse a pending consent request |
 | `GET /api/v1/fleet/placement-actuations` | `placement:read` | list the actuation ledger (`tenant_id`, `spec`, `limit`, `offset`, `sort`, `q`) |
+| `POST /api/v1/fleet/declared-nodes` | `orchestrator:agent_register` | declare a fleet node and reserve its names (`name`, `dns_names`; `tenant_id` in the query); 201 ([Declaring a node](user.md#declaring-a-node)) |
+| `GET /api/v1/fleet/declared-nodes` | `orchestrator:status` | list the declared nodes (`tenant_id`, `name`) |
+| `GET /api/v1/fleet/declared-nodes/{id}` | `orchestrator:status` | get one declaration |
+| `DELETE /api/v1/fleet/declared-nodes/{id}` | `orchestrator:agent_remove` | delete a declaration and free its names; 204 |
 
 ### List
 
@@ -209,6 +213,14 @@ see [The worker image refresh](engineering.md#the-worker-image-refresh).
 | `quicbaas_fleet_placement_consent_list` | `placement:read` |
 | `quicbaas_fleet_placement_consent_answer` | `placement:consent` |
 | `quicbaas_fleet_placement_actuation_list` | `placement:read` |
+| `quicbaas_fleet_node_declare` | `orchestrator:agent_register` |
+| `quicbaas_fleet_node_declaration_get` | `orchestrator:status` |
+| `quicbaas_fleet_node_declaration_list` | `orchestrator:status` |
+| `quicbaas_fleet_node_declaration_delete` | `orchestrator:agent_remove` |
+
+The declaration tools take `tenant_id` (optional) and answer in the REST
+routes' JSON. Declare takes `name` and `dns_names`, get and delete `id`, and
+list an optional `name`. Delete answers `{"id": ..., "deleted": true}`.
 
 The placement tools other than declare take `tenant_id` (optional, as on
 REST) and `name`. Declare takes `tenant_id` and `spec`, the REST body, which
@@ -234,6 +246,7 @@ REST routes' permissions. A stale generation and a second answer are
 `ALREADY_EXISTS`, an incomplete report `FAILED_PRECONDITION`, and a server
 without the service `UNAVAILABLE`. `ProjectService`
 (`api/proto/project.proto`): `GrantFleetNodeRole`, `RevokeFleetNodeRole`.
+Declared nodes are not served over gRPC yet.
 
 The node's own service, `quicbaas.fleet.runtime.v1.FleetRuntime`
 (`api/proto/fleet_runtime.proto`), is served on `--bind` and called by the
