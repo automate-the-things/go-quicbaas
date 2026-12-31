@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -118,6 +119,33 @@ func TestLibcontainerConfig_CarriesTheCgroupPath(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, config.Cgroups)
 	assert.Equal(t, "/quicbaas/units/registry/container", config.Cgroups.Path)
+}
+
+// TestLibcontainerConfig_CarriesTheDevices checks that a device reaches the
+// engine as a node and one rule, added to the engine's own defaults only.
+func TestLibcontainerConfig_CarriesTheDevices(t *testing.T) {
+	configured := func(devices ...Device) *configs.Config {
+		config, err := libcontainerConfig("devices", newTestRuntime(t).generateOCIConfig(&ContainerConfig{
+			Image:   "registry.example/unit",
+			Command: []string{"/bin/true"},
+			Devices: devices,
+		}, t.TempDir()))
+		require.NoError(t, err)
+		return config
+	}
+	without := configured()
+	with := configured(Device{Path: "/dev/disk", Type: "b", Major: 43, Minor: 7, Access: "rw"})
+
+	rules := with.Cgroups.Resources.Devices
+	require.Len(t, rules, len(without.Cgroups.Resources.Devices)+1)
+	assert.Equal(t, "b 43:7 rw", rules[0].CgroupString())
+	assert.True(t, rules[0].Allow)
+	assert.Equal(t, without.Cgroups.Resources.Devices, rules[1:])
+
+	require.Len(t, with.Devices, len(without.Devices)+1)
+	node := with.Devices[len(with.Devices)-1]
+	assert.Equal(t, "/dev/disk", node.Path)
+	assert.Equal(t, "b 43:7", string(node.Type)+" "+strconv.FormatInt(node.Major, 10)+":"+strconv.FormatInt(node.Minor, 10))
 }
 
 func TestLibcontainerEngine_CreateRejectsAConfigWithoutRoot(t *testing.T) {

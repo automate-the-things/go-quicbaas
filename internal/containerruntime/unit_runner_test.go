@@ -184,7 +184,9 @@ func TestUnitRunner_AppliesTheServiceConstraints(t *testing.T) {
 
 	container := confinedSpec()
 	container.Env = map[string]string{"A": "1", "WATCHDOG_PID": "7", "NOTIFY_SOCKET": "/elsewhere"}
+	container.Volumes = []orchestration.VolumeClaim{{Name: "data", SizeBytes: 1 << 30, FSType: "ext4", Target: "/data"}}
 	runner, doubles := newTestUnitRunner(t, container)
+	WithUnitVolumes(&fakeUnitVolumes{})(runner)
 	spec := unitSpec()
 	spec.CgroupFD = int(leaf.Fd())
 	spec.NotifySocket = "/run/agent/svc.sock"
@@ -204,6 +206,15 @@ func TestUnitRunner_AppliesTheServiceConstraints(t *testing.T) {
 		assert.Equal(t, int64(64), oci.Linux.Resources.Pids.Limit)
 		assert.Equal(t, int64(50_000), *oci.Linux.Resources.CPU.Quota)
 		assert.Equal(t, int64(32<<20), *oci.Linux.Resources.Memory.Limit)
+	})
+	t.Run("Volume", func(t *testing.T) {
+		assert.Contains(t, oci.Mounts, ociMount{
+			Destination: "/data", Type: "bind", Source: "/staging/data", Options: []string{"rbind"},
+		})
+	})
+	t.Run("NoDevices", func(t *testing.T) {
+		assert.Empty(t, oci.Linux.Devices)
+		assert.Empty(t, oci.Linux.Resources.Devices)
 	})
 	t.Run("OwnNetwork", func(t *testing.T) {
 		assert.Contains(t, oci.Linux.Namespaces, ociNamespace{Type: "network"})
@@ -256,10 +267,18 @@ func TestUnitRunner_UnenforceableConstraintRefused(t *testing.T) {
 		"HostNetwork":        {func(c *orchestration.ContainerSpec, _ *unit.Spec) { c.Network = "host" }, ErrUnitUnconfined},
 		"ProcessesUnbounded": {func(c *orchestration.ContainerSpec, _ *unit.Spec) { c.PidsLimit = 0 }, ErrUnitUnconfined},
 		"CPUUnbounded":       {func(c *orchestration.ContainerSpec, _ *unit.Spec) { c.MilliCPU = 0 }, ErrUnitUnconfined},
-		"BridgeNetwork":      {func(c *orchestration.ContainerSpec, _ *unit.Spec) { c.Network = "bridge" }, ErrNetworkUnsupported},
-		"PublishedPort":      {func(c *orchestration.ContainerSpec, _ *unit.Spec) { c.Ports = []string{"0:80"} }, ErrNetworkUnsupported},
-		"DefinitionCommand":  {func(_ *orchestration.ContainerSpec, s *unit.Spec) { s.Definition.Command = "/bin/x" }, ErrJobSpecUnsupported},
-		"DefinitionSeccomp":  {func(_ *orchestration.ContainerSpec, s *unit.Spec) { s.Definition.Seccomp = &specs.LinuxSeccomp{} }, ErrJobSpecUnsupported},
+		"WritableRoot":       {func(c *orchestration.ContainerSpec, _ *unit.Spec) { c.ReadOnlyRootfs = false }, ErrUnitUnconfined},
+		"WritableRootOfABroker": {func(c *orchestration.ContainerSpec, _ *unit.Spec) {
+			c.PrivilegeClass = orchestration.PrivilegeClassBroker
+			c.ReadOnlyRootfs = false
+		}, ErrUnitUnconfined},
+		"DeviceOutsideTheBrokerClass": {func(c *orchestration.ContainerSpec, _ *unit.Spec) {
+			c.Devices = []orchestration.ContainerDevice{{HostPath: os.DevNull}}
+		}, orchestration.ErrDevicePassthroughDenied},
+		"BridgeNetwork":     {func(c *orchestration.ContainerSpec, _ *unit.Spec) { c.Network = "bridge" }, ErrNetworkUnsupported},
+		"PublishedPort":     {func(c *orchestration.ContainerSpec, _ *unit.Spec) { c.Ports = []string{"0:80"} }, ErrNetworkUnsupported},
+		"DefinitionCommand": {func(_ *orchestration.ContainerSpec, s *unit.Spec) { s.Definition.Command = "/bin/x" }, ErrJobSpecUnsupported},
+		"DefinitionSeccomp": {func(_ *orchestration.ContainerSpec, s *unit.Spec) { s.Definition.Seccomp = &specs.LinuxSeccomp{} }, ErrJobSpecUnsupported},
 		"AnotherUser": {func(c *orchestration.ContainerSpec, s *unit.Spec) {
 			c.User = "5:5"
 			s.Definition.User = &unit.Identity{UID: 6, GID: 6}
@@ -303,6 +322,104 @@ func TestUnitRunner_UnenforceableConstraintRefused(t *testing.T) {
 		require.ErrorIs(t, err, context.Canceled)
 		assert.Empty(t, doubles.engine.created)
 	})
+}
+
+// TestUnitRunner_BrokerDevices checks that a broker gets exactly the devices
+// it names, and that what is no device is refused.
+func TestUnitRunner_BrokerDevices(t *testing.T) {
+	broker := func(devices ...orchestration.ContainerDevice) *orchestration.ContainerSpec {
+		container := confinedSpec()
+		container.PrivilegeClass = orchestration.PrivilegeClassBroker
+		container.Devices = devices
+		return container
+	}
+
+	t.Run("NodeAndRuleOfEachDevice", func(t *testing.T) {
+		runner, doubles := newTestUnitRunner(t, broker(
+			orchestration.ContainerDevice{HostPath: "/dev/zero", ContainerPath: "/dev/disk", Permissions: "r"},
+			orchestration.ContainerDevice{HostPath: "/dev/full"},
+		))
+		_, err := runner.Launch(t.Context(), unitSpec())
+		require.NoError(t, err)
+		linux := doubles.engine.startConfigs[0].Linux
+		assert.Equal(t, []ociLinuxDevice{
+			{Path: "/dev/disk", Type: "c", Major: 1, Minor: 5},
+			{Path: "/dev/full", Type: "c", Major: 1, Minor: 7},
+		}, linux.Devices)
+		assert.Equal(t, []ociDeviceRule{
+			{Allow: true, Type: "c", Major: 1, Minor: 5, Access: "r"},
+			{Allow: true, Type: "c", Major: 1, Minor: 7, Access: "rwm"},
+		}, linux.Resources.Devices)
+	})
+
+	t.Run("NoneAskedForNoneGiven", func(t *testing.T) {
+		runner, doubles := newTestUnitRunner(t, broker())
+		_, err := runner.Launch(t.Context(), unitSpec())
+		require.NoError(t, err)
+		linux := doubles.engine.startConfigs[0].Linux
+		assert.Empty(t, linux.Devices)
+		assert.Empty(t, linux.Resources.Devices)
+	})
+
+	t.Run("RawVolume", func(t *testing.T) {
+		container := broker()
+		container.Volumes = []orchestration.VolumeClaim{{Name: "raw", SizeBytes: 1 << 30, Target: "/dev/raw"}}
+		runner, doubles := newTestUnitRunner(t, container)
+		WithUnitVolumes(&fakeUnitVolumes{})(runner)
+		_, err := runner.Launch(t.Context(), unitSpec())
+		require.NoError(t, err)
+		assert.Equal(t, []ociDeviceRule{{Allow: true, Type: "c", Major: 1, Minor: 3, Access: "rw"}},
+			doubles.engine.startConfigs[0].Linux.Resources.Devices)
+	})
+
+	dir := t.TempDir()
+	link := filepath.Join(dir, "link")
+	require.NoError(t, os.Symlink(os.DevNull, link))
+	file := filepath.Join(dir, "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	for name, devices := range map[string][]orchestration.ContainerDevice{
+		"RegularFile":  {{HostPath: file}},
+		"Directory":    {{HostPath: dir}},
+		"SymbolicLink": {{HostPath: link}},
+		"Missing":      {{HostPath: filepath.Join(dir, "missing")}},
+		"RelativePath": {{HostPath: "dev/null"}},
+		"BadAccess":    {{HostPath: os.DevNull, Permissions: "x"}},
+		"SamePath":     {{HostPath: os.DevNull}, {HostPath: "/dev/zero", ContainerPath: os.DevNull}},
+	} {
+		t.Run(name+"Refused", func(t *testing.T) {
+			runner, doubles := newTestUnitRunner(t, broker(devices...))
+			_, err := runner.Launch(t.Context(), unitSpec())
+			var invalid *orchestration.InputValidationError
+			require.ErrorAs(t, err, &invalid)
+			assert.Empty(t, doubles.engine.created)
+		})
+	}
+}
+
+// TestUnitRunner_ARefusedUnitGetsNoVolume checks that a constraint the node
+// cannot enforce is refused before the unit's volume is provisioned.
+func TestUnitRunner_ARefusedUnitGetsNoVolume(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(c *orchestration.ContainerSpec)
+		want   error
+	}{
+		"Network": {func(c *orchestration.ContainerSpec) { c.Network = "bridge" }, ErrNetworkUnsupported},
+		"Port":    {func(c *orchestration.ContainerSpec) { c.Ports = []string{"0:80"} }, ErrNetworkUnsupported},
+		"Device": {func(c *orchestration.ContainerSpec) {
+			c.Devices = []orchestration.ContainerDevice{{HostPath: os.DevNull}}
+		}, orchestration.ErrDevicePassthroughDenied},
+	} {
+		t.Run(name, func(t *testing.T) {
+			container := confinedSpec()
+			container.Volumes = []orchestration.VolumeClaim{{Name: "data", SizeBytes: 1 << 30, FSType: "ext4", Target: "/data"}}
+			tc.change(container)
+			runner, _ := newTestUnitRunner(t, container)
+			WithUnitVolumes(&fakeUnitVolumes{launchErr: errTestBackend})(runner)
+			_, err := runner.Launch(t.Context(), unitSpec())
+			require.ErrorIs(t, err, tc.want)
+			require.NotErrorIs(t, err, errTestBackend, "the volume was asked for")
+		})
+	}
 }
 
 // devNull is an open descriptor that is not on a cgroup directory.
