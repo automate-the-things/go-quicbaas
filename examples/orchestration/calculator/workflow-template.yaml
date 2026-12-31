@@ -1,4 +1,4 @@
-name: calculator-{{PROFILE}}
+name: {{WORKFLOW_NAME}}
 description: "Calculator app development ({{PROFILE_DESC}})"
 mode: constrained
 agents:

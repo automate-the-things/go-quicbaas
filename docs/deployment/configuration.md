@@ -652,6 +652,8 @@ The loader reads these keys and `quicbaasd` does not pass them on, so setting th
 
 ### sdlc
 
+`sdlc.worker_image.npm_registry_url` must be an absolute `https` URL; any other value is refused at load.
+
 | Key | Type | Default | Environment |
 |---|---|---|---|
 | `sdlc.enabled` | `bool` | `false` | `QUICBAAS_SDLC_ENABLED` |

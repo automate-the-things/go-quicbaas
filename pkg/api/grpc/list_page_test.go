@@ -15,6 +15,8 @@ package grpc
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -309,4 +311,46 @@ func TestPageInt32Saturates(t *testing.T) {
 	assert.Equal(t, int32(0), pageInt32(-5))
 	assert.Equal(t, int32(42), pageInt32(42))
 	assert.Equal(t, int32(2147483647), pageInt32(1<<40))
+}
+
+// TestConvertListError proves every refused list parameter — a page value, a
+// sort field or a filter value, bare or wrapped by the service — answers
+// InvalidArgument, and any other error is left to the service's converter.
+func TestConvertListError(t *testing.T) {
+	_, filterErr := orchestration.JobStatesFrom("statuses", []string{"executng"})
+	require.Error(t, filterErr)
+	_, pageErr := orchestration.ParsePage("-1", "", "", "")
+	require.Error(t, pageErr)
+
+	convert := func(err error) error { return status.Error(codes.Internal, err.Error()) }
+
+	tests := []struct {
+		name string
+		err  error
+		want codes.Code
+	}{
+		{"a refused filter", filterErr, codes.InvalidArgument},
+		{"a wrapped refused filter", fmt.Errorf("list jobs: %w", filterErr), codes.InvalidArgument},
+		{"a refused page value", pageErr, codes.InvalidArgument},
+		{"an unknown sort field", &orchestration.UnknownSortFieldError{Field: "nope"}, codes.InvalidArgument},
+		{"an unrelated error", errors.New("store is closed"), codes.Internal},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := convertListError(tt.err, convert)
+			assert.Equal(t, tt.want, status.Code(got))
+			assert.Equal(t, tt.err.Error(), status.Convert(got).Message())
+		})
+	}
+}
+
+// TestListJobs_RefusesAnUnknownState proves the jobs listing answers a state
+// this engine does not have as the caller's mistake, naming the value.
+func TestListJobs_RefusesAnUnknownState(t *testing.T) {
+	srv := NewOrchestratorServer(&grpcTestAgentService{}, createOrchestratorGRPCTestLogger())
+	_, err := srv.ListJobs(tenantctx.WithTenant(context.Background(), "t1"),
+		&pb.OrchestratorListJobsRequest{TenantId: "t1", Statuses: []string{"executng"}})
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	assert.Contains(t, status.Convert(err).Message(), "executng")
 }

@@ -18,6 +18,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"strconv"
 	"testing"
 )
 
@@ -289,6 +290,70 @@ func TestGitHubRepoFiles_ListsADirectory(t *testing.T) {
 	}
 	if query := stub.requests("GET /repos/acme/widgets/contents/docs/adr")[0].Query; query != "ref=main" {
 		t.Fatalf("query = %q, want ref=main", query)
+	}
+}
+
+func TestGitHubRepoFiles_CarryTheObjectID(t *testing.T) {
+	backend, stub := newGitHubStub(t)
+	stub.json("GET /repos/acme/widgets/contents/docs", http.StatusOK, []map[string]string{
+		{"name": "a.md", "path": "docs/a.md", "type": "file", "sha": "b10b"},
+		{"name": "adr", "path": "docs/adr", "type": "dir", "sha": "73ee"},
+	})
+	stub.json("GET /repos/acme/widgets/contents/README.md", http.StatusOK,
+		map[string]string{"name": "README.md", "path": "README.md", "type": "file", "sha": "f11e"})
+
+	files, err := backend.RepoFiles(context.Background(), githubRepo, "main", "docs")
+	if err != nil {
+		t.Fatalf("RepoFiles: %v", err)
+	}
+	want := []ForgeFile{
+		{Path: "docs/a.md", Name: "a.md", ID: "b10b"},
+		{Path: "docs/adr", Name: "adr", IsDir: true, ID: "73ee"},
+	}
+	if !reflect.DeepEqual(files, want) {
+		t.Errorf("files = %+v, want %+v", files, want)
+	}
+
+	single, err := backend.RepoFiles(context.Background(), githubRepo, "main", "README.md")
+	if err != nil {
+		t.Fatalf("RepoFiles of a file: %v", err)
+	}
+	if len(single) != 1 || single[0].ID != "f11e" {
+		t.Errorf("files = %+v, want README.md with ID f11e", single)
+	}
+}
+
+// TestGitHubRepoFiles_AListingAtTheCapIsAnError: GitHub stops a directory
+// listing at its cap without saying so.
+func TestGitHubRepoFiles_AListingAtTheCapIsAnError(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		entries int
+		wantErr bool
+	}{
+		{"below the cap", githubMaxDirEntries - 1, false},
+		{"at the cap", githubMaxDirEntries, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend, stub := newGitHubStub(t)
+			listing := make([]map[string]string, tc.entries)
+			for i := range listing {
+				name := "f" + strconv.Itoa(i)
+				listing[i] = map[string]string{"name": name, "path": "big/" + name, "type": "file", "sha": "b10b"}
+			}
+			stub.json("GET /repos/acme/widgets/contents/big", http.StatusOK, listing)
+
+			files, err := backend.RepoFiles(context.Background(), githubRepo, "main", "big")
+			if tc.wantErr {
+				if !errors.Is(err, ErrIncompleteResponse) || files != nil {
+					t.Fatalf("RepoFiles = %d files, %v, want ErrIncompleteResponse", len(files), err)
+				}
+				return
+			}
+			if err != nil || len(files) != tc.entries {
+				t.Fatalf("RepoFiles = %d files, %v, want %d", len(files), err, tc.entries)
+			}
+		})
 	}
 }
 
