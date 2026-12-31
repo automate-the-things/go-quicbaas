@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/spf13/viper"
@@ -243,4 +244,53 @@ func TestEmbeddedDataDir_RefusalKeepsMode(t *testing.T) {
 			assert.FileExists(t, filepath.Join(dir, embeddedDataDirMarker))
 		}
 	})
+}
+
+// TestEmbeddedDataDir_OwnerCannotUse proves a directory its owner cannot write
+// to is refused with the command that repairs it, whether it was there before
+// or the umask narrowed the one the CLI made. It is not parallel: the umask is
+// the whole process's, and a parallel test waits until this one has ended.
+func TestEmbeddedDataDir_OwnerCannotUse(t *testing.T) {
+	t.Cleanup(releaseEmbeddedDataDir)
+	requireRefused := func(t *testing.T, dir string) {
+		t.Helper()
+		// Writable again, so the temporary directory can be removed.
+		t.Cleanup(func() { assert.NoError(t, os.Chmod(dir, 0o700)) })
+		_, _, err := embeddedDataDirFrom(dir)
+		var refused *EmbeddedDataDirRefusedError
+		require.ErrorAs(t, err, &refused)
+		assert.Equal(t, "its mode is 0500, so its owner cannot use it; run: chmod 700 '"+dir+"'", refused.Reason)
+		info, err := os.Stat(dir)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o500), info.Mode().Perm(), "a refused directory keeps its mode")
+		assert.NoFileExists(t, filepath.Join(dir, embeddedDataDirMarker))
+	}
+	t.Run("existing", func(t *testing.T) {
+		dir := ownerOnlyDir(t)
+		require.NoError(t, os.Chmod(dir, 0o500))
+		requireRefused(t, dir)
+	})
+	t.Run("new, narrowed by the umask", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "store")
+		old := syscall.Umask(0o200)
+		t.Cleanup(func() { syscall.Umask(old) })
+		requireRefused(t, dir)
+	})
+}
+
+// TestEmbeddedDataDir_DashPath proves the command a refusal names works for a
+// relative path that starts with a dash, which chmod would read as an option.
+func TestEmbeddedDataDir_DashPath(t *testing.T) {
+	t.Cleanup(releaseEmbeddedDataDir)
+	t.Chdir(t.TempDir())
+	const dir = "-store"
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	require.NoError(t, os.Chmod(dir, 0o755))
+
+	_, _, err := embeddedDataDirFrom(dir)
+
+	var refused *EmbeddedDataDirRefusedError
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, "its mode is 0755, so group or others can reach it; run: chmod 700 './-store'", refused.Reason)
+	assert.Equal(t, dir, refused.Dir, "the error names the directory as given")
 }
