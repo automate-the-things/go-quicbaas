@@ -98,11 +98,40 @@ var qrdbTenantDEKMethods = map[string]bool{
 	"/qrdb.v1.QRDBService/TenantDEKRewrap":  true,
 }
 
+// qrdbVectorDataMethods is the set of qrdb.v1.QRDBService vector methods the
+// server serves on the Unix socket through the scoped registry. go-qrdb's
+// vector handlers read an absent binding as the system tenant, so these
+// methods need a bound tenant before they dispatch: a caller with no tenant
+// would otherwise read, write or delete the system tenant's namespaces. An
+// explicit system binding (tenantctx.WithSystem) still passes.
+var qrdbVectorDataMethods = map[string]bool{
+	"/qrdb.v1.QRDBService/VectorCreateNamespace":       true,
+	"/qrdb.v1.QRDBService/VectorDeleteNamespace":       true,
+	"/qrdb.v1.QRDBService/VectorListNamespaces":        true,
+	"/qrdb.v1.QRDBService/VectorGetNamespaceInfo":      true,
+	"/qrdb.v1.QRDBService/VectorUpsert":                true,
+	"/qrdb.v1.QRDBService/VectorGet":                   true,
+	"/qrdb.v1.QRDBService/VectorDelete":                true,
+	"/qrdb.v1.QRDBService/VectorBatchUpsert":           true,
+	"/qrdb.v1.QRDBService/VectorBatchDelete":           true,
+	"/qrdb.v1.QRDBService/VectorList":                  true,
+	"/qrdb.v1.QRDBService/VectorUpdateMetadata":        true,
+	"/qrdb.v1.QRDBService/VectorSearchSimilar":         true,
+	"/qrdb.v1.QRDBService/VectorSearchByMetadata":      true,
+	"/qrdb.v1.QRDBService/VectorHybridSearch":          true,
+	"/qrdb.v1.QRDBService/VectorSearchByID":            true,
+	"/qrdb.v1.QRDBService/VectorRebuildIndex":          true,
+	"/qrdb.v1.QRDBService/VectorGetRebuildProgress":    true,
+	"/qrdb.v1.QRDBService/VectorGetIndexStats":         true,
+	"/qrdb.v1.QRDBService/VectorCompactNamespace":      true,
+	"/qrdb.v1.QRDBService/VectorGetCompactionProgress": true,
+}
+
 // qrdbDataTenantCheck returns the PermissionDenied status for a registry-backed
-// data method or a tenant DEK method whose context has no bound tenant, and
+// data method, a vector method or a tenant DEK method whose context has no bound tenant, and
 // nil otherwise.
 func qrdbDataTenantCheck(ctx context.Context, method string) error {
-	if !qrdbRegistryDataMethods[method] && !qrdbTenantDEKMethods[method] {
+	if !qrdbRegistryDataMethods[method] && !qrdbTenantDEKMethods[method] && !qrdbVectorDataMethods[method] {
 		return nil
 	}
 	if _, err := tenantctx.FromContext(ctx, method); err != nil {
