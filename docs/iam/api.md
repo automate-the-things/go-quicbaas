@@ -441,7 +441,8 @@ and so is a creation whose rollback has started. Any other failure of a create
 rolls it back. When the engine tenant had been made, the rollback deletes it
 and the ID is retired, as deleting a tenant does; a create that reuses a
 retired ID answers `409`. When the engine refused to create it, the ID stays
-free.
+free. If a leader election interrupted an earlier try of the same create, the
+refusal is answered but the ID is kept, as after an interrupted create.
 
 **Engine tenants.** The engine tenant is created under a name that belongs to
 this creation alone, and it is given the requested name once the tenant

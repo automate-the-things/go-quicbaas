@@ -561,17 +561,28 @@ func unfinishedCreationError(id, reason string) error {
 // ends with the creation only; the caller's context is checked afterwards.
 // When the creation's own end cuts the create off, its outcome is unknown
 // and the record stays, as after a leader loss. The create may then still
-// commit, so release keeps the lease for tenantLateWriteGrace.
+// commit, so release keeps the lease for tenantLateWriteGrace. One call may
+// send the create more than once, and a lost try may still commit after a
+// later one was refused: a refusal rolls the creation back only when no
+// earlier try was lost. A try that finds the engine tenant existing settles
+// the lost ones, since the token name then proves whose it is.
 func (c *tenantCreation) createEngineTenant(caller, ctx, engineCtx context.Context) error {
 	id := c.tenant.ID
 	if c.tenant.Provisioning.EngineOwned {
 		return nil
 	}
 	want := engineCreationName(c.tenant.Provisioning.Engine)
+	unknown := func(err error) bool {
+		return interrupted(err) || (engineCtx.Err() != nil && endedContext(err))
+	}
+	var lostTry bool
 	err := c.m.seedWithLeaderRetry(engineCtx, func(ctx context.Context) error {
-		return c.m.qrdbProvisioner.CreateTenant(ctx, id, want, string(c.opts.IsolationType))
+		err := c.m.qrdbProvisioner.CreateTenant(ctx, id, want, string(c.opts.IsolationType))
+		lostTry = lostTry || unknown(err)
+		return err
 	})
 	if errors.Is(err, qrdbsdk.ErrTenantExists) {
+		lostTry = false
 		var ours bool
 		err = c.m.seedWithLeaderRetry(engineCtx, func(ctx context.Context) error {
 			name, live, err := c.prober.EngineTenant(ctx, id)
@@ -594,7 +605,7 @@ func (c *tenantCreation) createEngineTenant(caller, ctx, engineCtx context.Conte
 		return c.ownEngineTenant(ctx)
 	}
 	mapped := mapQRDBTenantError("iam.CreateTenant.provision", err)
-	if interrupted(err) || (engineCtx.Err() != nil && endedContext(err)) {
+	if lostTry || unknown(err) {
 		c.kept = true
 		c.engineUnknown = true
 		return mapped

@@ -17,7 +17,8 @@
   last up to five minutes. After a leader election interrupted the engine's own
   create, both answer `409` for up to one minute, so that a `DELETE` cannot miss
   an engine tenant that is made late. Only a leader election keeps the ID: a cancelled
-  create is rolled back, and a create the engine refuses leaves the ID free.
+  create is rolled back, and a create the engine refuses leaves the ID free,
+  unless a leader election interrupted an earlier try of the same create.
   A create whose last write landed although a leader election hid the answer
   returns the tenant (#3010).
 - Creating a project in a tenant whose creation has not finished answers `409`
