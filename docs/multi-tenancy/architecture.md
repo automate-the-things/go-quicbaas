@@ -42,7 +42,9 @@ The `multi-tenancy` row of the [SPEC](../SPEC.md) plans its removal.
 5. Notifies its observers.
 
 A leader election that interrupts a create with a caller-supplied ID keeps the
-ID, and the same request sent again finishes the tenant. Every other failure
+ID, and the same request sent again finishes the tenant. When the election
+interrupted the engine create, that request and a deletion are refused for up to
+one minute first, because the engine may still make the tenant. Every other failure
 rolls the create back. go-qrdb retires the ID of a deleted tenant for good, so
 an ID whose engine tenant was made and rolled back is retired; an ID whose
 engine tenant was never made stays free. Until the creation or a deletion has

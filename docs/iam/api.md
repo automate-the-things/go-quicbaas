@@ -423,15 +423,19 @@ invalid-input error on every other transport, and the error names the fields.
 
 **Retrying a create.** A create with a caller-supplied `id` that a leader
 election interrupts answers `503`, and the ID is kept: send the same request
-again and it finishes the tenant. Until then the tenant is listed with
+again, after a minute if it answers `409`, and it finishes the tenant. Until then the tenant is listed with
 `provisioning.state` `unfinished` (or `rolling-back`, once its rollback has
 started), and reading it, updating it or creating anything in it answers `409`.
 It stays until the request is repeated or `DELETE` removes it. Only a leader
 election keeps the ID: a create that its caller cancels, or whose deadline
 passes, is rolled back like any other failure. While another request is still
 creating the tenant, on any node, a repeated create and a `DELETE` both answer
-`409`; send them again later. A request holds its creation for at most five
-minutes, so after the node that ran it was lost the `409` can last that long.
+`409`; send them again later. They answer the same `409` for up to one minute
+after a create that a leader election interrupted while the engine tenant was
+being made: the engine may still make it, and after that minute the same
+request finishes the tenant and a `DELETE` removes it. A request holds its
+creation for at most five minutes, so after the node that ran it was lost the
+`409` can last that long.
 A retry with any changed option, `settings` included, is refused with `409`,
 and so is a creation whose rollback has started. Any other failure of a create
 rolls it back. When the engine tenant had been made, the rollback deletes it
