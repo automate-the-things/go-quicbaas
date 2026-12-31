@@ -107,6 +107,16 @@ func convertTenantToProto(t *iam.Tenant) (*iampb.Tenant, error) {
 	pb.CreatedAt = timestamppb.New(t.Created)
 	pb.UpdatedAt = timestamppb.New(t.Updated)
 
+	// An unfinished tenant shows its state only: the rest of the record stays
+	// on the server.
+	if t.Provisioning != nil {
+		state := t.Provisioning.State
+		if state == "" {
+			state = iam.TenantProvisioningUnfinished
+		}
+		pb.Provisioning = &iampb.TenantProvisioning{State: state}
+	}
+
 	return pb, nil
 }
 
