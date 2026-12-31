@@ -45,7 +45,9 @@
 //
 // # Storage Layout
 //
-// The catalog uses PebbleDB with the following key prefixes:
+// The catalog stores its entries and indexes through the KV interface: an
+// in-memory store (NewMemoryKV) or go-qrdb (NewQRDBKV). It uses the following
+// key prefixes:
 //
 //	cat:{key}                    - Primary catalog entry
 //	idx:store:{store}:{key}      - Index by backend
@@ -53,20 +55,18 @@
 //	idx:checksum:{hex}:{key}     - Index by checksum (dedup)
 //	idx:status:{status}:{key}    - Index by status
 //	idx:tag:{tag}:{value}:{key}  - Index by tag
-//	queue:replicate:...          - Replication queue
-//	queue:archive:...            - Archive queue
-//	stats:tenant:{tenant}        - Tenant usage stats
+//	idx:encryption:{keyid}:{key} - Index by encryption key
+//	pend:{hash}                  - Backend object whose deletion is pending
 //
 // # Usage
 //
 // Create a catalog manager:
 //
-//	config := &CatalogManagerConfig{
-//	    StorageConfig: &StorageConfig{
-//	        Path: "/var/lib/quicbaas/catalog",
-//	    },
+//	storage, err := NewKVStorage(NewMemoryKV())
+//	if err != nil {
+//	    log.Fatal(err)
 //	}
-//	mgr, err := NewCatalogManager(config)
+//	mgr, err := NewCatalogManager(&ManagerConfig{Storage: storage})
 //	if err != nil {
 //	    log.Fatal(err)
 //	}
@@ -75,13 +75,13 @@
 // Store an object entry:
 //
 //	entry := NewCatalogEntry("tenant-acme:docs/report.pdf", 1024, checksum)
-//	entry.PrimaryStore = StoreLocation{Store: "s3-primary", ObjectRef: "obj/123"}
+//	entry.PrimaryStore = *NewStoreLocation("s3-primary", "obj/123")
 //	entry.TenantID = "tenant-acme"
 //	err := mgr.Put(ctx, entry)
 //
 // Query objects:
 //
-//	entries, err := mgr.ListByTenant(ctx, "tenant-acme", &ListOptions{Limit: 100})
+//	result, err := mgr.ListByTenant(ctx, "tenant-acme", &ListOptions{Limit: 100})
 //
 // # Background Operations
 //
