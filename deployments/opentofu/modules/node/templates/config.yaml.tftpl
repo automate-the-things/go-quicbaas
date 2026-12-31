@@ -1,0 +1,33 @@
+# Rendered by the OpenTofu module deployments/opentofu/modules/node.
+# The image sets the data directory and the Unix socket.
+server:
+  host: ${jsonencode(host)}
+  sealed_bind_host: ${jsonencode(sealed_bind_host)}
+  rest:
+    enabled: true
+    port: ${rest_port}
+  grpc:
+    enabled: true
+    port: ${grpc_port}
+  unix:
+    enabled: true
+  mcp:
+    enabled: true
+    port: ${mcp_port}
+storage:
+  backend: pebble
+seal:
+  enabled: true
+  strategy: auto
+iam:
+  spiffe_trust_domain: ${jsonencode(trust_domain)}
+%{ if tls_supplied ~}
+security:
+  tls_cert_file: ${jsonencode(certificate_path)}
+  tls_key_file: ${jsonencode(private_key_path)}
+%{ if ca_supplied ~}
+  tls_ca_file: ${jsonencode(ca_path)}
+%{ endif ~}
+%{ endif ~}
+logging:
+  level: ${jsonencode(log_level)}

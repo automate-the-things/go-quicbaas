@@ -389,7 +389,7 @@ func (r *Runtime) releaseSigningRelay(sessionID string) {
 
 // SigningRelayEnabled reports whether this runtime can serve relayed signing
 // sockets — whether it has a sockets root — which is what the daemon
-// advertises as orchestration.FleetNodeTraitSigningRelay.
+// advertises as fleetregistry.FleetNodeTraitSigningRelay.
 func (r *Runtime) SigningRelayEnabled() bool { return r.socketsRoot != "" }
 
 // PrepareSigningRelayRoot prepares this runtime's sockets root and sweeps the

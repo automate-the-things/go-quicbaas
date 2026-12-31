@@ -113,7 +113,39 @@ func TestNewKMSService_WithKeyCache(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, manager)
 	assert.True(t, manager.cacheKeyMaterial)
-	assert.NotNil(t, manager.cache)
+	require.NotNil(t, manager.cache)
+	assert.Equal(t, KeyCacheOptions{
+		DefaultTTL:      DefaultCacheTTL,
+		MaxTTL:          DefaultMaxTTL,
+		MaxEntries:      DefaultMaxEntries,
+		CleanupInterval: DefaultCleanupInterval,
+		MaxKeySize:      1024 * 1024,
+	}, manager.cache.opts)
+}
+
+// TestKMSService_KeyCacheStaysEmpty tests that no key operation puts key
+// material in the key cache or looks for it there.
+func TestKMSService_KeyCacheStaysEmpty(t *testing.T) {
+	manager, err := NewKMSService(&KMSServiceOptions{
+		Registry:         registryWithBackend(NewMockBackend()),
+		CacheKeyMaterial: true,
+	})
+	require.NoError(t, err)
+	defer manager.Close()
+
+	ctx := context.Background()
+	const keyID = "uncached-key"
+	_, err = manager.GenerateKey(ctx, testKeyAttrs(keyID, AlgAES256GCM))
+	require.NoError(t, err)
+
+	encrypted, err := manager.Encrypt(ctx, keyID, []byte("plaintext"), nil)
+	require.NoError(t, err)
+	require.NotNil(t, encrypted)
+
+	_, err = manager.GetKey(ctx, keyID)
+	require.NoError(t, err)
+
+	assert.Equal(t, CacheStats{}, manager.cache.Stats())
 }
 
 // TestNewKMSService_WithCustomKeyStore tests manager with custom key store.
@@ -5481,10 +5513,8 @@ func TestNewKMSService_MultiBackendWithCustomRoutingConfig(t *testing.T) {
 	require.NoError(t, err)
 
 	routingConfig := &RoutingConfig{
-		DefaultBackend:      "primary",
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: 5,
-		AlgorithmRouting:    map[string]string{AlgAES256GCM: "primary"},
+		DefaultBackend:   "primary",
+		AlgorithmRouting: map[string]string{AlgAES256GCM: "primary"},
 	}
 
 	manager, err := NewKMSService(&KMSServiceOptions{
@@ -6292,7 +6322,6 @@ func TestKMSService_Coverage_MultiBackend_RoutingWithPrefix(t *testing.T) {
 
 	routingConfig := &RoutingConfig{
 		DefaultBackend:   "backend1",
-		FailoverEnabled:  true,
 		AlgorithmRouting: map[string]string{"AES-256-GCM": "backend2"},
 	}
 
