@@ -32,6 +32,7 @@ import (
 var (
 	// Audit command flags.
 	iamAuditEventType string
+	iamAuditCategory  string
 	iamAuditOutcome   string
 	iamAuditActor     string
 	iamAuditResource  string
@@ -61,6 +62,22 @@ var iamAuditOutcomes = []iam.AuditOutcome{
 	iam.AuditOutcomeFailure,
 	iam.AuditOutcomeDenied,
 	iam.AuditOutcomePending,
+}
+
+// auditCategory is a category name of the audit service. The SDK's
+// AuditCategory names others (management, data_access) the service never
+// records, so the command keeps its own list.
+type auditCategory string
+
+// String returns the category's name.
+func (c auditCategory) String() string { return string(c) }
+
+// iamAuditCategories are the categories the audit service records.
+var iamAuditCategories = []auditCategory{
+	"authentication",
+	"authorization",
+	"administration",
+	"security",
 }
 
 // parseAuditFlag returns the value whose name is raw. Any other raw is
@@ -115,8 +132,8 @@ func newIAMAuditQueryCommand() *cobra.Command {
 		Short: "Query audit events with filters",
 		Long: `Query audit log events with optional filters.
 
-Filter options allow narrowing results by event type, outcome, actor,
-resource, and time range.
+Filter options allow narrowing results by event type, category, outcome,
+actor, resource, and time range.
 
 Examples:
   # Query all events for a tenant
@@ -124,6 +141,9 @@ Examples:
 
   # Filter by event type
   quicbaas iam audit query --tenant acme-corp --event-type authentication
+
+  # Filter by category
+  quicbaas iam audit query --tenant acme-corp --category security
 
   # Filter by outcome
   quicbaas iam audit query --tenant acme-corp --outcome denied
@@ -139,6 +159,7 @@ Examples:
   # Combine multiple filters
   quicbaas iam audit query --tenant acme-corp \
     --event-type authentication \
+    --category authentication \
     --outcome failure \
     --limit 50
 
@@ -148,6 +169,7 @@ Examples:
 	}
 
 	cmd.Flags().StringVar(&iamAuditEventType, "event-type", "", "Filter by event type ("+auditFlagNames(iamAuditEventTypes)+")")
+	cmd.Flags().StringVar(&iamAuditCategory, "category", "", "Filter by category ("+auditFlagNames(iamAuditCategories)+")")
 	cmd.Flags().StringVar(&iamAuditOutcome, "outcome", "", "Filter by outcome ("+auditFlagNames(iamAuditOutcomes)+")")
 	cmd.Flags().StringVar(&iamAuditActor, "actor", "", "Filter by actor ID")
 	cmd.Flags().StringVar(&iamAuditResource, "resource", "", "Filter by resource ID")
@@ -191,6 +213,15 @@ func runIAMAuditQueryCommand(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		filter.EventTypes = []iam.AuditEventType{eventType}
+	}
+
+	// Add category filter
+	if iamAuditCategory != "" {
+		category, err := parseAuditFlag("category", iamAuditCategory, iamAuditCategories)
+		if err != nil {
+			return err
+		}
+		filter.Categories = []string{category.String()}
 	}
 
 	// Add outcome filter
