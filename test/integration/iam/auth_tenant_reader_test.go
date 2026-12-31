@@ -31,9 +31,9 @@ var tenantReaders = struct {
 
 // inTenant returns a view of tc that acts inside tenantID as a user of that
 // tenant bound to its built-in Admin role (asResolver). A test reads a
-// tenant's records through it: the system admin may administer another
-// tenant through the tenant lift but never reads its data
-// (pkg/api/rest/tenant_target.go, readsTenantData), so a GET under
+// tenant's records through it: the system admin's reach into another
+// tenant (pkg/tenantctx/system_reach.go, SystemReach) covers no read of the
+// tenant's data, so a GET of a tenant's records under
 // /api/v1/tenants/{id}/ by the system admin answers 403. The first call for
 // a tenant enrolls the user; later calls return the same view.
 func (tc *testCluster) inTenant(t *testing.T, tenantID string) *testCluster {

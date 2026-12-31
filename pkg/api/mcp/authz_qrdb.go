@@ -829,7 +829,7 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	//   users / roles / tenants CRUD  -> the same qrdb family REST assigns to
 	//                                    /api/v1/users, /roles and /tenants;
 	//   OAuth2 apps                   -> apps:*, secret rotation excepted
-	//                                    (tenants:create);
+	//                                    (tenants:update);
 	//   login sessions                -> users:read / users:update (no
 	//                                    session:* family is registered);
 	//   impersonation                 -> users:read / users:update (no
