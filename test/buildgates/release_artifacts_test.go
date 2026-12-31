@@ -137,11 +137,13 @@ const (
 	releaseTools = "tools"
 	// failingGo has only a go whose build fails.
 	failingGo = "failing-go"
+	// ignoringGo has only a go that builds without the module GOFIPS140 names.
+	ignoringGo = "ignoring-go"
 )
 
 // runBuildStep runs the leg's "Build binaries" step as the runner does, with
 // the stand-ins of toolDirs first on PATH, in that order, and returns the
-// directory it ran in.
+// directory it ran in. The container's files are in ../state/src from there.
 func runBuildStep(t *testing.T, jobs map[string]artifactJob, leg releaseLeg, version string, toolDirs ...string) (string, error) {
 	t.Helper()
 	st := artifactStepNamed(t, jobs, leg.Job, "Build binaries")
@@ -159,23 +161,24 @@ func runBuildStep(t *testing.T, jobs map[string]artifactJob, leg releaseLeg, ver
 	path = append(path, os.Getenv("PATH"))
 	// The step's script lies beside its working directory, not in it, so the
 	// step does not copy it and it is no build result.
-	root, state := t.TempDir(), t.TempDir()
+	root := t.TempDir()
+	state := filepath.Join(root, "state")
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(root, "step.sh"), []byte(st.Run), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	work := filepath.Join(root, "work")
 	// The checkout's VERSION file is not the released version: the step has to
 	// pass its own.
-	if err := os.MkdirAll(filepath.Join(work, "scripts"), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	for name, content := range map[string]string{
 		"VERSION":                  "0.0.1-checkout\n",
-		"scripts/release-build.sh": readFile(t, filepath.Join(repoRoot, "scripts", "release-build.sh")),
+		releaseBuildScript:         readFile(t, filepath.Join(repoRoot, filepath.FromSlash(releaseBuildScript))),
+		fipsCheckScript:            readFile(t, filepath.Join(repoRoot, filepath.FromSlash(fipsCheckScript))),
+		"pkg/version/toolchain.mk": fipsToolchain(t),
 	} {
-		if err := os.WriteFile(filepath.Join(work, name), []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeFIPSFile(t, filepath.Join(work, filepath.FromSlash(name)), content, 0o600)
 	}
 	image := parseReleaseRuns(t, readRelease(t)).Env["GO_TOOLCHAIN_IMAGE"]
 
@@ -218,7 +221,7 @@ func TestReleaseBuildStepsMakeTheUploadedFiles(t *testing.T) {
 			}
 			fips := "off"
 			if leg.Variant == "fips" {
-				fips = "v1.0.0"
+				fips = fipsModulePin(t)
 			}
 			const stamp = " -X github.com/jeremyhahn/go-quicbaas/pkg/version."
 			files := leg.uploads(t, jobs, version)
@@ -260,6 +263,38 @@ func TestReleaseBuildStepsMakeTheUploadedFiles(t *testing.T) {
 			} else if !strings.Contains(err.Error(), "go: build failed") {
 				t.Errorf("job %s: the build step failed before go did: %v", leg.Job, err)
 			}
+		}
+	})
+	t.Run("go ignores GOFIPS140", func(t *testing.T) {
+		tried := 0
+		for _, leg := range legs {
+			if leg.Variant != "fips" {
+				continue
+			}
+			tried++
+			work, err := runBuildStep(t, jobs, leg, version, ignoringGo, releaseTools)
+			if err == nil {
+				t.Errorf("%s: the build step passed with a FIPS binary that records no module", leg.Platform)
+			} else if !strings.Contains(err.Error(), "records no GOFIPS140") {
+				t.Errorf("%s: the build step failed for another reason: %v", leg.Platform, err)
+			}
+			binary := leg.uploads(t, jobs, version)[0]
+			dist := os.DirFS(filepath.Join(filepath.Dir(work), "state", "src", "dist"))
+			if _, err := fs.Stat(dist, binary); err != nil {
+				t.Errorf("%s: the refused binary was not built: %v", leg.Platform, err)
+			}
+			for _, dir := range []fs.FS{dist, os.DirFS(work)} {
+				sums, err := fs.Glob(dir, "*.sha256")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(sums) != 0 {
+					t.Errorf("%s: checksums were written for a refused binary: %v", leg.Platform, sums)
+				}
+			}
+		}
+		if tried != 2 {
+			t.Errorf("the release has %d FIPS legs, want 2", tried)
 		}
 	})
 }

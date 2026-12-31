@@ -1,5 +1,25 @@
 #!/bin/sh
-# Stand-in for go: it writes how it was called into the file named by -o.
+# Stand-in for go: a build writes how it was called into the file named by -o,
+# and `go version -m <file>` prints the build settings such a file records.
+if [ "${1:-} ${2:-}" = "version -m" ]; then
+  module= pin= record=
+  while IFS= read -r line; do
+    case $line in GOFIPS140=*) module=${line#GOFIPS140=} ;; esac
+  done < "${3:?}"
+  while read -r name _ value; do
+    case $name in
+      FIPS_MODULE) pin=$value ;;
+      FIPS_MODULE_RECORD) record=$value ;;
+    esac
+  done < pkg/version/toolchain.mk
+  printf '%s: go0.0.0\n\tbuild\tCGO_ENABLED=0\n' "$3"
+  case $module in
+    off) exit 0 ;;
+    "$pin") module=$record ;;
+  esac
+  printf '\tbuild\tDefaultGODEBUG=fips140=on\n\tbuild\tGOFIPS140=%s\n' "$module"
+  exit 0
+fi
 out= prev=
 for arg in "$@"; do
   [ "$prev" != -o ] || out=$arg
