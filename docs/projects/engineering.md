@@ -132,7 +132,7 @@ Reference checks are shared with other services; their two failure modes
 | `service.ProjectBindingCheckError` | wraps the store error | service | delete refused: the binding store could not be read, or the delete fence could not be written |
 | `service.ProjectDeleteUnsettledError` | — | service | the project was deleted but its delete tombstone could not be written; a late bind still withdraws on its project re-read |
 | `sdlc.ProjectDeletingError` | `sdlc.ErrVersionConflict` | SDLC bind | a fresh bind found a delete's fence after writing its binding; the binding was withdrawn, retry |
-| `sdlc.DeleteInProgressError` | `sdlc.ErrVersionConflict` | project delete | another delete of the project holds its fence; retry once it settles |
+| `service.ProjectDeleteInProgressError` (`orchestration.ProjectDeleteInProgressError`) | `sdlc.ErrVersionConflict` when the SDLC fence raises it | project delete, project update | another delete of the project holds its fence; retry once it settles |
 | `sdlc.BindInProgressError` | `sdlc.ErrVersionConflict` | SDLC bind, unbind, onboard | another bind, unbind or onboard holds the project's bind lease; retry once it settles |
 | `sdlc.BindWithdrawError` | wraps its cause | SDLC bind | a bind that had to withdraw its binding could not finish the withdrawal |
 | `service.ProjectInvalidError` | `orchestration.ErrProjectInvalid` | service | a field failed validation |

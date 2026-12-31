@@ -217,7 +217,7 @@ func domainErrorClass(err error) (qberrors.ErrorCode, bool) {
 		unresolved     *service.ProjectUnresolvedError
 		alreadyExists  *service.ProjectAlreadyExistsError
 		bound          *service.ProjectBoundError
-		deleting       *sdlc.DeleteInProgressError
+		deleting       *service.ProjectDeleteInProgressError
 		binding        *sdlc.BindInProgressError
 		invalid        *service.ProjectInvalidError
 		roleInvalid    *service.ProjectRoleInvalidError
