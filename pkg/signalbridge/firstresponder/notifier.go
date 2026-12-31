@@ -28,7 +28,6 @@ import (
 	"crypto/x509"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -38,10 +37,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/notify"
 	"github.com/jeremyhahn/go-quicbaas/pkg/signalbridge"
 )
-
-// stateFile is the file `quicbaas signalbridge register` writes in its state
-// directory.
-const stateFile = "state.json"
 
 // Notifier builds the tenants' Signal channels over one sender. Every channel
 // asks the notifier's recipient authorizer before each delivery.
@@ -121,8 +116,8 @@ func (n *Notifier) Close() error {
 // Login loads the account's identity and opens no inbound stream: the first
 // responder only sends. Close the client when done.
 func newClient(ctx context.Context, cfg config.SDLCFirstResponderSignal, log interfaces.Logger) (*signalbridge.SignalClient, error) {
-	statePath := filepath.Join(strings.TrimSpace(cfg.StatePath), stateFile)
-	store, err := signalbridge.NewFileStateStore(statePath, false)
+	statePath := strings.TrimSpace(cfg.StatePath)
+	store, err := signalbridge.NewFileStateStore(statePath)
 	if err != nil {
 		return nil, fmt.Errorf("signal account state %s: %w", statePath, err)
 	}
