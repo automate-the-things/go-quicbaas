@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -140,11 +141,14 @@ func TestMigrateProjectLeads_ReachesATenantSealedAtBoot(t *testing.T) {
 
 // memoryTenantResolver gives each tenant its own in-memory store.
 type memoryTenantResolver struct {
+	mu     sync.Mutex
 	stores map[string]qrdbsdk.KVStore
 	err    error
 }
 
 func (r *memoryTenantResolver) Resolve(_ context.Context, tenantID string) (qrdbsdk.KVStore, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.err != nil {
 		return nil, r.err
 	}

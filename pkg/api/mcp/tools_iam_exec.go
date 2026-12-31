@@ -87,11 +87,33 @@ func scopeIAMTenant(ctx context.Context, name string, args map[string]interface{
 	return scopedArgs, nil
 }
 
+// iamTenantByIDTools name a tenant by its "id" argument rather than
+// "tenant_id", so scopeIAMTenant does not cover them.
+var iamTenantByIDTools = map[string]struct{}{
+	"quicbaas_iam_tenant_get":    {},
+	"quicbaas_iam_tenant_update": {},
+	"quicbaas_iam_tenant_delete": {},
+}
+
+// checkIAMTenantByID refuses a tenant caller that names another tenant by id;
+// a system caller names any tenant. The tenant record is read from the system
+// catalog, so this check is what keeps a tenant's admin to its own tenant.
+func checkIAMTenantByID(ctx context.Context, name string, args map[string]interface{}) error {
+	if _, byID := iamTenantByIDTools[name]; !byID {
+		return nil
+	}
+	_, _, err := tenantctx.AdminTarget(ctx, "mcp.iam.tenant", getString(args, "id"))
+	return err
+}
+
 // executeIAMTool routes IAM tool execution to the appropriate handler.
 // This is called from the main ExecuteTool switch statement.
 func (r *ToolRegistry) executeIAMTool(ctx context.Context, name string, args map[string]interface{}) (interface{}, error) {
 	args, err := scopeIAMTenant(ctx, name, args)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkIAMTenantByID(ctx, name, args); err != nil {
 		return nil, err
 	}
 	switch name {

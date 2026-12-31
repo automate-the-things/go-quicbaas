@@ -216,10 +216,12 @@ func TestAES256GCMEncryptor_EncryptErrors(t *testing.T) {
 	encryptor, err := NewAES256GCMEncryptor(key)
 	require.NoError(t, err)
 
-	// Test with error writer
+	// Test with error writer: the nonce is written with the ciphertext and
+	// tag at Close, so the failing write surfaces there.
 	errWriter := &errorWriter{}
-	_, err = encryptor.Encrypt(errWriter)
-	assert.Error(t, err)
+	w, err := encryptor.Encrypt(errWriter)
+	require.NoError(t, err)
+	assert.Error(t, w.Close())
 }
 
 func TestAES256GCMEncryptor_DecryptErrors(t *testing.T) {
