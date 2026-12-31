@@ -388,8 +388,28 @@ func (m *AppManager) UpdateApp(ctx context.Context, clientID string, opts Update
 }
 
 // UpdateAppInTenant updates an application, requiring it to belong to tenantID.
-// An empty tenantID falls back to the unscoped lookup.
+// An empty tenantID falls back to the unscoped lookup. It is the update of an
+// administrator, who may switch a certificate client to a method that needs a
+// secret and then rotate the secret.
 func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions) (*Application, error) {
+	return m.updateApp(ctx, tenantID, clientID, opts, false)
+}
+
+// UpdateAppByClient is the update a client makes of its own registration
+// (RFC 7592), requiring it to belong to tenantID. It is UpdateAppInTenant,
+// except that it refuses an update that switches a record of a certificate
+// method to a method that needs a client secret, with *AppMetadataError
+// wrapping *CertificateClientSecretMethodError. A certificate client holds no
+// secret, so its own switch would lock it out. The check runs on the record
+// the guarded write replaces, before any field is applied, so a method changed
+// meanwhile is the one decided on.
+func (m *AppManager) UpdateAppByClient(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions) (*Application, error) {
+	return m.updateApp(ctx, tenantID, clientID, opts, true)
+}
+
+// updateApp is the body of UpdateAppInTenant and UpdateAppByClient; byClient
+// marks the client's own update.
+func (m *AppManager) updateApp(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions, byClient bool) (*Application, error) {
 	// A field Application cannot store is refused, never dropped.
 	if fields := opts.unstoredFields(); len(fields) > 0 {
 		return nil, &AppMetadataError{Cause: &AppFieldNotStoredError{Fields: fields}}
@@ -415,7 +435,7 @@ func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID s
 			}
 			authorized = true
 		}
-		if err := applyAppUpdate(app, opts); err != nil {
+		if err := applyAppUpdate(app, opts, byClient); err != nil {
 			return false, err
 		}
 		app.Updated = time.Now()
@@ -505,11 +525,12 @@ const appUpdateTries = 4
 
 // applyAppUpdate applies the requested fields of opts to app. A refused field
 // returns an error with app possibly part-changed: the caller then writes
-// nothing.
-func applyAppUpdate(app *Application, opts UpdateAppOptions) error {
+// nothing. byClient marks the client's own update, which may not switch a
+// certificate method to a method that needs a secret.
+func applyAppUpdate(app *Application, opts UpdateAppOptions, byClient bool) error {
 	// app is the record the guarded write replaces, so the method it holds
 	// now is the one the switch is decided on.
-	if opts.RefuseSecretMethodSwitch && opts.TokenEndpointAuthMethod != nil &&
+	if byClient && opts.TokenEndpointAuthMethod != nil &&
 		!methodAcceptsSecret(app.TokenEndpointAuthMethod) && methodNeedsSecret(*opts.TokenEndpointAuthMethod) {
 		return &AppMetadataError{Cause: &CertificateClientSecretMethodError{
 			From: app.TokenEndpointAuthMethod, To: *opts.TokenEndpointAuthMethod,
