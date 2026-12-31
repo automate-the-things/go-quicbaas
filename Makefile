@@ -2929,6 +2929,12 @@ integration-test-tenantbarrier: ## Run per-tenant barrier integration tests agai
 	echo "$(YELLOW)Running per-tenant barrier integration tests...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE run --rm -T tenantbarrier-test; \
 	RESULT=$$?; \
+	if [ $$RESULT -ne 0 ]; then \
+		echo "$(YELLOW)tenantbarrier stack state:$(NC)"; \
+		$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE ps -a || true; \
+		echo "$(YELLOW)Last 60 log lines of tenantbarrier-node:$(NC)"; \
+		$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE logs --no-color --tail 60 tenantbarrier-node || true; \
+	fi; \
 	echo "$(BLUE)Stopping tenantbarrier stack...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local; \
 	if [ $$RESULT -eq 0 ]; then \
@@ -5384,6 +5390,12 @@ integration-test-fleet-enrollment: ## Run the fleet enrollment E2E (register -> 
 	@echo "$(BLUE)Running fleet enrollment E2E...$(NC)"
 	@go test -v -count=1 -timeout 5m -tags 'integration $(strip $(INTEGRATION_BUILD_TAGS)) rest' ./test/integration/fleet_enrollment/...
 	@echo "$(GREEN)Fleet enrollment E2E passed$(NC)"
+
+.PHONY: integration-test-fleet-node-enrolment
+integration-test-fleet-node-enrolment: ## Run the declared fleet node enrolment E2E (declare -> names reserved -> read, list -> delete over the REST router; SPEC row fleet-node-enrolment)
+	@echo "$(BLUE)Running declared fleet node enrolment E2E...$(NC)"
+	@go test -v -count=1 -timeout 5m -tags 'integration $(strip $(INTEGRATION_BUILD_TAGS)) rest' -run 'TestE2E_FleetNodeEnrolment_' ./test/integration/fleet_enrollment/...
+	@echo "$(GREEN)Declared fleet node enrolment E2E passed$(NC)"
 
 .PHONY: integration-test-init
 integration-test-init: build-daemon ## Run canonical init/start/transport matrix (13 software-only cells + negative)
