@@ -1,0 +1,3 @@
+### Fixed
+
+- **Ending a session now ends its access and refresh tokens.** The verbs that revoke one session, all sessions or all other sessions deleted only session records, so the tokens of an ended session went on working and a session without a record could not be ended. Over REST, gRPC, MCP and the embedded SDK transport they now end the session's tokens and its record, only for the caller's own account, and the kept session goes on. Without an OIDC provider they refuse and end nothing. An embedded host that binds a subject itself must set `UserID` or `IDKind` on it for these verbs (#1665).

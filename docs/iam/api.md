@@ -903,6 +903,19 @@ DELETE /api/v1/iam/sessions/{session_id}
 Authorization: Bearer <access_token>
 ```
 
+Ends one session of the caller together with every access and refresh token
+issued for it. A login stores no session record; such a session is ended by the
+session id its tokens carry. The caller ends only their own sessions.
+
+| Status | Meaning |
+|--------|---------|
+| `204` | The session is ended |
+| `400` | The caller belongs to no tenant |
+| `403` | The session record belongs to another account or tenant, or the caller is not a user |
+| `404` | The id names no session of the caller |
+| `500` | The session could not be ended; the call can be repeated |
+| `503` | No OIDC provider is available; nothing is ended |
+
 ### Revoke All Sessions
 
 ```
@@ -915,6 +928,20 @@ Query Parameters:
 |-----------|-------------|
 | `except` | Session ID to keep active (optional) |
 
+Ends every session of the caller together with their access and refresh tokens.
+With `except`, the named session and its tokens go on; it must be the caller's
+own. The caller ends only their own sessions: a `user_id` or `tenant_id`
+parameter that names anyone else is refused.
+
+| Status | Meaning |
+|--------|---------|
+| `204` | The sessions are ended |
+| `400` | The caller belongs to no tenant |
+| `403` | `user_id` or `tenant_id` is not the caller's, the record of the `except` session belongs to another account or tenant, or the caller is not a user |
+| `404` | Only with `except`: the id names no session of the caller; nothing is ended |
+| `500` | Not every session could be ended; the call can be repeated |
+| `503` | No OIDC provider is available; nothing is ended |
+
 ### Revoke Other Sessions
 
 ```
@@ -926,6 +953,19 @@ Content-Type: application/json
   "keep_session_id": "sess_current123"
 }
 ```
+
+Ends every session of the caller except `keep_session_id`, together with their
+access and refresh tokens. The kept session and its tokens go on. The caller
+ends only their own sessions, and the kept session must be one of them.
+
+| Status | Meaning |
+|--------|---------|
+| `200` | The other sessions are ended; the body names `kept_session_id` |
+| `400` | `keep_session_id` is missing, or the caller belongs to no tenant |
+| `403` | The record of the kept session belongs to another account or tenant, or the caller is not a user |
+| `404` | `keep_session_id` names no session of the caller; nothing is ended |
+| `500` | Not every session could be ended; the call can be repeated |
+| `503` | No OIDC provider is available; nothing is ended |
 
 ---
 

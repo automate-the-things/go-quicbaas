@@ -125,7 +125,7 @@ gRPC is refused here too.
 Transport-level gating is a different question. A network transport's
 middleware authenticates the caller and puts a `Subject` on the context; the
 embedded transport has no middleware, because its caller is the host process
-itself. Two consequences:
+itself. Three consequences:
 
 - **`IAM.Session` is self-scoped whenever a `Subject` is present.** The
   handlers apply the REST ownership rule exactly (see
@@ -134,7 +134,19 @@ itself. Two consequences:
   `*embedded.PermissionDeniedError`. So putting the SDK behind an
   authenticated surface (propagate the subject with
   `auth.SubjectIntoContext`) does not turn the embedded transport into a way
-  to read or revoke a third party's sessions.
+  to read or revoke a third party's sessions. `Get`, `List` and `Touch`
+  compare the session with the subject's `ID` and `TenantID`.
+- **The verbs that end a session resolve the caller's account.**
+  `IAM.Session` `Revoke`, `RevokeAll` and `RevokeOthers`, and `Auth`
+  `RevokeSession` and `RevokeAllSessions`, end a session together with its
+  access and refresh tokens. They ask the service which account the subject
+  is, so a host that binds a subject itself must set `UserID`, or `IDKind` to
+  say how `ID` names the account; a subject that names no account gets a
+  `*embedded.PermissionDeniedError`. They need a configured OIDC provider:
+  without one they fail and end nothing. Without a `Subject`, `Revoke`,
+  `RevokeOthers` and `Auth.RevokeSession` act for the owner in the session's
+  record, `RevokeAll` requires both the user and the tenant, and
+  `Auth.RevokeAllSessions` is denied.
 - **`IAM.Admin` evaluates the route-equivalent permission when a `Subject` is
   present.** Delegated administration is permission-gated over REST by the
   route table (`pkg/api/rest/routes_permissions_generated.go`), e.g.
