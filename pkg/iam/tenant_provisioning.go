@@ -25,7 +25,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/tenantcleanup"
 	"github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
 
@@ -301,7 +301,7 @@ func (c *tenantCreation) run(ctx context.Context, exists bool) (*Tenant, error) 
 	// leave what a failed step made to this call: a seeder of an overtaken
 	// attempt must not remove what the retry already relies on.
 	ctx = context.WithValue(ctx, creationKey{}, creationOwner{tenantID: c.tenant.ID, attempt: c.tenant.Provisioning.Attempt})
-	ctx = tenantctx.WithCallerCleanup(ctx)
+	ctx = tenantcleanup.WithCallerCleanup(ctx)
 	end := start.Add(tenantCreationTimeout)
 	stepCtx, cancel := context.WithDeadline(ctx, end)
 	defer cancel()
