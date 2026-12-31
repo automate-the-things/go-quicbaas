@@ -426,8 +426,12 @@ sdlc:
     tenants:                        # file-only; one notifier per tenant
       - tenant_id: example-tenant   # each tenant needs Slack, Signal, or both
         slack_webhook_secret: notify/slack   # a tenant secret holding the https webhook URL
-        signal_recipients:          # preferred: end-to-end encrypted, so it alone gets details
-          - aci: 00000000-0000-0000-0000-000000000000  # the recipient's Signal ACI
+        signal_recipients:          # preferred: end-to-end encrypted, so it alone gets details.
+                                    # Needs a quicbaasd built with -tags quicbaas_signal: any
+                                    # other refuses to start the module while a tenant lists
+                                    # recipients. Slack works in every build
+          - aci: 00000000-0000-0000-0000-000000000000  # the recipient's Signal ACI: a UUID
+                                    # with hyphens. Any other form, or a PNI, is refused
             subject: alice          # their QuicBaaS username or login email; sent only
                                     # while their stored roles grant sdlc:read in the tenant
                                     # and no attribute policy denies it to them
