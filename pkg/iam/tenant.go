@@ -1458,7 +1458,7 @@ func (m *DefaultTenantManager) deprovisionTenantWith(ctx context.Context, id str
 
 	// The residue check of a discard ran before its deleting mark was
 	// written, and the mark refuses every new user, role and application.
-	if opts.beforeDestroy != nil && !(unfinished && mark.State == TenantProvisioningDeleting) {
+	if opts.beforeDestroy != nil && (!unfinished || mark.State != TenantProvisioningDeleting) {
 		if err := opts.beforeDestroy(); err != nil {
 			return err
 		}
@@ -1556,8 +1556,12 @@ func (m *DefaultTenantManager) markDeleting(ctx context.Context, id string, fenc
 		t.Provisioning = &mark
 		return t
 	}
+	fencer, ok := m.storage.(selfRegistrationFenceStorage)
+	if !ok {
+		return nil, &SelfRegistrationClaimError{TenantID: id, Reason: SelfRegistrationClaimUnsupported}
+	}
 	err := m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
-		_, err := m.storage.(selfRegistrationFenceStorage).swapSelfRegistration(ctx, id, check, next)
+		_, err := fencer.swapSelfRegistration(ctx, id, check, next)
 		return err
 	})
 	var claim *SelfRegistrationClaimError
