@@ -346,6 +346,28 @@ registers. If the extend fails, the container does not start. The Verifier
 (`AppraiseQuote`, `pkg/service/attestation_verifier.go`) replays the log
 against the quoted PCR and checks the reference-values store.
 
+One check of an entry (`checkLaunchEntry`) runs before the extend and again in
+every replay. An image digest and a configuration digest have one spelling,
+`<algorithm>:<lowercase hex>` with `sha256`, `sha384` or `sha512` and exactly its
+length, and a trust label has no control character. The measurement joins its
+fields with zero bytes, so without this rule two different launches could have
+the same measurement. A refused entry extends nothing, logs nothing and starts
+nothing.
+
+**Launch store.** The record of launches is go-quicbaas's own data and has its
+own store, `service.LaunchStore`: the measurement log and the launch bindings of
+each node, and the signed cluster manifests. It is on the platform shard, and a
+manifest is replaced only by a conditional write. It holds no endorsement,
+reference value or attestation result; those are the Verifier's. Its records keep
+the keys they had before the store was separate, so a node keeps its log and its
+bindings over an upgrade:
+
+| Record | Key |
+| --- | --- |
+| Measurement log | `__sys:attest/measurement-log/{node}` |
+| Launch bindings | `__sys:attest/measurement-log/{node}/launch-bindings` |
+| Cluster manifest | `__sys:attest-t/{tenant}/manifest/current` (`__sys:attest/manifest/current` for the system tenant) |
+
 `HostTPM` (`Quote`, `ReadPCRs`, `ExtendPCR`) is the contract with
 go-trusted-platform, which implements it on its nodes.
 
@@ -354,7 +376,9 @@ signed CoRIM reference values. Attestation results are kept in go-qrdb
 (`NewQRDBAttestationStore`).
 
 **Cluster manifest.** A signed list of the releases a tenant may run, one current
-list per tenant, held in the attestation store (`service.ClusterManifests`).
+list per tenant, held in the launch store (`service.ClusterManifests`). Its
+signer is checked against the `manifest-signer` endorsements of the Verifier's
+store.
 
 **Provenance.** The software factory signs SLSA provenance and stores it as a
 DSSE referrer of the image (`pkg/provenance`, `sdlc.PublishImageProvenance`). A
