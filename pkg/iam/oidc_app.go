@@ -154,26 +154,28 @@ func (m *AppManager) RegisterAgentAppRecorded(ctx context.Context, tenantID, com
 // heartbeat (go-quicbaas#653); and a build that narrows the agent grant would
 // leave every existing daemon holding the wider one.
 func (m *AppManager) rotateAgentCredential(ctx context.Context, clientID string, scopes []string, beforeWrite func(*Application)) (*Application, error) {
-	app, err := m.storage.GetApp(ctx, clientID)
-	if err != nil {
-		return nil, err
-	}
-
+	// One secret per call: a try that loses its write sets the same one on
+	// the record it reads again.
 	clientSecret, hashedSecret, err := generateClientSecret()
 	if err != nil {
 		return nil, &IAMContextError{Message: "failed to generate client secret", Cause: err}
 	}
 
-	app.ClientSecret = hashedSecret
-	app.Scopes = scopes
-	app.Updated = time.Now()
-
-	if beforeWrite != nil {
-		stored := *app
-		beforeWrite(&stored)
-	}
-	if err := m.storage.UpdateApp(ctx, app); err != nil {
-		return nil, &IAMContextError{Message: "failed to update application", Cause: err}
+	app, err := m.replaceAppGuarded(ctx, clientID, func() (*Application, error) {
+		return m.storage.GetApp(ctx, clientID)
+	}, func(app *Application) (bool, error) {
+		app.ClientSecret = hashedSecret
+		app.Scopes = scopes
+		app.Updated = time.Now()
+		// beforeWrite sees the record this try writes, on every try.
+		if beforeWrite != nil {
+			stored := *app
+			beforeWrite(&stored)
+		}
+		return true, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	result := *app
@@ -353,17 +355,17 @@ func redactAppSecrets(app *Application) *Application {
 // a caller may grant only permissions its own qrdb identity holds, so "update
 // my app" never becomes "grant my app any permission I can name".
 func (m *AppManager) GrantScopes(ctx context.Context, tenantID, clientID string, scopes []string) (*Application, error) {
-	app, err := m.resolveApp(ctx, tenantID, clientID)
+	app, err := m.replaceAppGuarded(ctx, clientID, func() (*Application, error) {
+		return m.resolveApp(ctx, tenantID, clientID)
+	}, func(app *Application) (bool, error) {
+		if !applyScopeGrant(app, scopes) {
+			return false, nil
+		}
+		app.Updated = time.Now()
+		return true, nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	if !applyScopeGrant(app, scopes) {
-		return redactAppSecrets(app), nil
-	}
-
-	app.Updated = time.Now()
-	if err := m.storage.UpdateApp(ctx, app); err != nil {
-		return nil, &IAMContextError{Message: "failed to update application", Cause: err}
 	}
 	return redactAppSecrets(app), nil
 }
@@ -401,48 +403,66 @@ func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID s
 		}
 	}
 
-	// The whole record is written, so the write is guarded: a store without
-	// a conditional replace is refused, never written over.
+	authorized := false
+	app, err := m.replaceAppGuarded(ctx, clientID, func() (*Application, error) {
+		return m.resolveApp(ctx, tenantID, clientID)
+	}, func(app *Application) (bool, error) {
+		// The grantor gate runs before any field is applied: a submitted
+		// scope the caller cannot grant refuses the whole update.
+		if opts.Scopes != nil && !authorized {
+			if err := m.authorizeScopeGrant(ctx, app.TenantID, app.ClientID, *opts.Scopes); err != nil {
+				return false, err
+			}
+			authorized = true
+		}
+		if err := applyAppUpdate(app, opts); err != nil {
+			return false, err
+		}
+		app.Updated = time.Now()
+		return true, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return redactAppSecrets(app), nil
+}
+
+// replaceAppGuarded is the one writer of a stored application record after
+// its registration. Each try reads the record with lookup, lets change edit a
+// copy of it, and writes that copy under the record's own tenant with
+// ReplaceAppIf, which lands only while the store still holds the record this
+// try read. A try that loses its write to another writer reads again and
+// changes that record, so a change committed meanwhile (a certificate
+// rotation) is kept. change reports whether the copy is to be written; a copy
+// it leaves unchanged is returned unwritten. The whole record is written, so a
+// store without a conditional replace is refused, never written over.
+func (m *AppManager) replaceAppGuarded(ctx context.Context, clientID string, lookup func() (*Application, error), change func(*Application) (bool, error)) (*Application, error) {
 	guarded, ok := m.storage.(ConditionalAppStorage)
 	if !ok {
 		return nil, &IAMContextError{Message: "failed to update application", Cause: &guardedDeleteUnsupportedError{op: "iam.app.update"}}
 	}
 
-	authorized := false
 	for try := 0; try < appUpdateTries; try++ {
-		// Get the current application. A try that lost its write to another
-		// writer reads again and applies the requested fields to that record,
-		// so a change committed meanwhile (a certificate rotation) is kept.
-		stored, err := m.resolveApp(ctx, tenantID, clientID)
+		stored, err := lookup()
 		if err != nil {
 			return nil, err
 		}
-		// Fields are applied to a copy, so a store that hands out its own
+		// Fields are changed on a copy, so a store that hands out its own
 		// record is not changed before the guarded write decides.
 		app := cloneApplication(stored)
-
-		// The grantor gate runs before any field is applied: a submitted
-		// scope the caller cannot grant refuses the whole update.
-		if opts.Scopes != nil && !authorized {
-			if err := m.authorizeScopeGrant(ctx, app.TenantID, app.ClientID, *opts.Scopes); err != nil {
-				return nil, err
-			}
-			authorized = true
-		}
-
 		read, err := json.Marshal(app)
 		if err != nil {
 			return nil, &IAMContextError{Message: "failed to update application", Cause: err}
 		}
 		certificatesBefore := clientCertificatesOf(app)
-		if err := applyAppUpdate(app, opts); err != nil {
+		write, err := change(app)
+		if err != nil {
 			return nil, err
 		}
-		app.Updated = time.Now()
+		if !write {
+			return app, nil
+		}
 
-		// Every field is applied to this in-memory copy and committed by
-		// this single write, which lands only while the store still holds
-		// the record this try read.
 		unchanged := func(current *Application) bool {
 			raw, err := json.Marshal(current)
 			return err == nil && bytes.Equal(raw, read)
@@ -462,7 +482,7 @@ func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID s
 			m.recordClientCertificatesNotApplied(ctx, event, "another change of the application came first")
 			continue
 		}
-		return redactAppSecrets(app), nil
+		return app, nil
 	}
 	return nil, &AppUpdateConflictError{ClientID: clientID, Tries: appUpdateTries}
 }
@@ -650,24 +670,22 @@ func (m *AppManager) RotateSecret(ctx context.Context, clientID string) (*Applic
 // requiring it to belong to tenantID. An empty tenantID falls back to the
 // unscoped lookup.
 func (m *AppManager) RotateSecretInTenant(ctx context.Context, tenantID, clientID string) (*Application, error) {
-	// Get existing application
-	app, err := m.resolveApp(ctx, tenantID, clientID)
-	if err != nil {
-		return nil, err
-	}
-
-	// Generate new secret
+	// One secret per call: a try that loses its write sets the same one on
+	// the record it reads again.
 	clientSecret, hashedSecret, err := generateClientSecret()
 	if err != nil {
 		return nil, &IAMContextError{Message: "failed to generate client secret", Cause: err}
 	}
 
-	// Update application
-	app.ClientSecret = hashedSecret
-	app.Updated = time.Now()
-
-	if err := m.storage.UpdateApp(ctx, app); err != nil {
-		return nil, &IAMContextError{Message: "failed to update application", Cause: err}
+	app, err := m.replaceAppGuarded(ctx, clientID, func() (*Application, error) {
+		return m.resolveApp(ctx, tenantID, clientID)
+	}, func(app *Application) (bool, error) {
+		app.ClientSecret = hashedSecret
+		app.Updated = time.Now()
+		return true, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	// Return application with plaintext secret (only time it's visible)
