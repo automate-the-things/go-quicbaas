@@ -15,6 +15,8 @@
   `--outcome`. It ran the query without that filter (#1659).
 - The gRPC audit query answers `InvalidArgument` for an offset below zero, a
   limit below zero and a limit above 1000 (#1659).
+- An audit event recorded through the Go SDK over REST or gRPC carries its
+  category (#1659).
 
 ### Added
 

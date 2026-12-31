@@ -90,9 +90,13 @@ an `AuditEvent`, and the total of a query.
   its ID. REST, QUIC and MCP also give its type and name.
 - An outcome that is absent or unknown to the SDK is `AuditOutcomeUnknown` (-1),
   never a success.
-- An event without a resource has nil in `Resource`. An event without an actor
-  has nil in `Actor`, unless it records an IP address or user agent: `Actor` then
-  holds those and an empty ID.
+- An event without a resource has nil in `Resource`.
+- An event recorded without an actor still has an `Actor` over gRPC, the Unix
+  socket, REST, QUIC and MCP: its ID is empty, its type is `user`, and it holds
+  the IP address and user agent if the event records them.
+- Over the embedded transport `Actor` is nil for such an event, unless it records
+  an IP address or user agent: `Actor` then holds those, with an empty ID and
+  type.
 
 ### Errors
 
