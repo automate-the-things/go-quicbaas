@@ -221,7 +221,7 @@ type IAMServiceClient interface {
 	// GDPR Data Export
 	// RequestExport carries no permission option: it starts export generation in the background with no further check, so it stays default-denied.
 	RequestExport(ctx context.Context, in *RequestExportRequest, opts ...grpc.CallOption) (*DataExportRequest, error)
-	// GetExportStatus mirrors REST GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id}, whose handler asks tenants:read for another user's export. gRPC has no exemption for the account's owner, so the method always takes tenants:read. The GDPR manager finds only records of the caller's tenant.
+	// GetExportStatus mirrors REST GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id} and takes its users:read grant; the server also asks tenants:read for every request, because the REST handler asks it for another user's export and gRPC has no exemption for the account's owner. The GDPR manager finds only records of the caller's tenant.
 	GetExportStatus(ctx context.Context, in *GetExportStatusRequest, opts ...grpc.CallOption) (*DataExportRequest, error)
 	GenerateExport(ctx context.Context, in *GenerateExportRequest, opts ...grpc.CallOption) (*UserDataExport, error)
 	// GDPR Data Deletion
@@ -1018,7 +1018,7 @@ type IAMServiceServer interface {
 	// GDPR Data Export
 	// RequestExport carries no permission option: it starts export generation in the background with no further check, so it stays default-denied.
 	RequestExport(context.Context, *RequestExportRequest) (*DataExportRequest, error)
-	// GetExportStatus mirrors REST GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id}, whose handler asks tenants:read for another user's export. gRPC has no exemption for the account's owner, so the method always takes tenants:read. The GDPR manager finds only records of the caller's tenant.
+	// GetExportStatus mirrors REST GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id} and takes its users:read grant; the server also asks tenants:read for every request, because the REST handler asks it for another user's export and gRPC has no exemption for the account's owner. The GDPR manager finds only records of the caller's tenant.
 	GetExportStatus(context.Context, *GetExportStatusRequest) (*DataExportRequest, error)
 	GenerateExport(context.Context, *GenerateExportRequest) (*UserDataExport, error)
 	// GDPR Data Deletion

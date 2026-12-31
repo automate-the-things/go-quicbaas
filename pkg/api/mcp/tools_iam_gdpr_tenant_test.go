@@ -75,6 +75,7 @@ func TestExecuteIAMGDPRByID_OtherTenantNotFound(t *testing.T) {
 
 	t.Run("export status", func(t *testing.T) {
 		f := setup(t)
+		f.reg.SetRoleAssignmentAuthorizer(resolveTo(&grantAuthorizer{grants: map[string]bool{"tenants:read": true}}))
 		_, unknownErr := f.reg.executeIAMGDPRExportStatus(other, map[string]interface{}{"export_id": "nonexistent"})
 		_, err := f.reg.executeIAMGDPRExportStatus(other, map[string]interface{}{"export_id": f.exportID})
 		requireLikeUnknown(t, err, unknownErr)

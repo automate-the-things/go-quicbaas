@@ -549,17 +549,19 @@ func (h *IAMHandler) DownloadExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// An export past its stored deadline is gone, whatever its status says:
+	// nothing rewrites a completed record when the deadline passes.
+	if exportReq.Status == iam.DataExportStatusExpired ||
+		(exportReq.ExpiresAt != nil && !time.Now().Before(*exportReq.ExpiresAt)) {
+		RespondIAMError(w, r, http.StatusGone,
+			NewIAMAPIError(ErrNotFound, "export has expired"))
+		return
+	}
+
 	// Check if export is completed
 	if exportReq.Status != iam.DataExportStatusCompleted {
 		RespondIAMError(w, r, http.StatusConflict,
 			NewIAMAPIError(ErrConflict, "export is not ready for download"))
-		return
-	}
-
-	// Check if export has expired
-	if exportReq.Status == iam.DataExportStatusExpired {
-		RespondIAMError(w, r, http.StatusGone,
-			NewIAMAPIError(ErrNotFound, "export has expired"))
 		return
 	}
 

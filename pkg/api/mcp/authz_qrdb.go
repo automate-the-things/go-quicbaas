@@ -892,9 +892,9 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// generation tools stay dead (authz_qrdb_unmapped.go). The gdpr
 	// export-status, deletion-cancel and deletion-status tools take a record
 	// ID and no tenant, and the GDPR manager finds only records of the
-	// caller's tenant. The export-status tool takes tenants:read, which the
-	// REST handler asks for another user's export: MCP has no exemption for
-	// the account's owner. The provider create and
+	// caller's tenant. The export-status handler also asks tenants:read on
+	// every call, which the REST handler asks for another user's export: MCP
+	// has no exemption for the account's owner. The provider create and
 	// update tools stay dead as well: they accept provider settings the REST
 	// route never sets (#2863).
 	"quicbaas_iam_federation_getprovider":    {"tenants", "read"},
@@ -908,7 +908,7 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_iam_gdpr_consent_get":          {"users", "read"},
 	"quicbaas_iam_gdpr_consent_list":         {"users", "read"},
 	"quicbaas_iam_gdpr_deletion_request":     {"users", "delete"},
-	"quicbaas_iam_gdpr_export_status":        {"tenants", "read"},
+	"quicbaas_iam_gdpr_export_status":        {"users", "read"},
 	"quicbaas_iam_gdpr_deletion_cancel":      {"users", "delete"},
 	"quicbaas_iam_gdpr_deletion_status":      {"users", "read"},
 	"quicbaas_iam_policy_create":             toolPerm(qrdbsdk.PermissionTenantsCreate),

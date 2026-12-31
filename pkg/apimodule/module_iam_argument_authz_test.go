@@ -31,6 +31,12 @@ import (
 type argumentIAM struct {
 	grpcapi.IAMService
 	updated bool
+	exports int
+}
+
+func (s *argumentIAM) GetExportStatus(_ context.Context, exportID string) (*iam.DataExportRequest, error) {
+	s.exports++
+	return &iam.DataExportRequest{ID: exportID, TenantID: "tenant-a"}, nil
 }
 
 func (s *argumentIAM) UpdateUser(_ context.Context, user *iam.User) (*iam.User, error) {
@@ -119,6 +125,27 @@ func TestModule_IAMUpdateUserWithRolesNeedsRolesAssignAndUnassign(t *testing.T) 
 	require.Error(t, err)
 	assert.Equal(t, codes.PermissionDenied, status.Code(err), "got %v", err)
 	assert.False(t, narrowFake.updated, "the service must not run when the scope lacks roles:unassign")
+}
+
+// TestModule_GetExportStatusAlwaysAsksTenantsRead drives the unified listener:
+// past the method's users:read, every export-status read is also asked
+// tenants:read, and a refused one never reaches the service.
+func TestModule_GetExportStatusAlwaysAsksTenantsRead(t *testing.T) {
+	fake := &argumentIAM{}
+	grants := grantAuthorizer{"users:read": true}
+	client := iampb.NewIAMServiceClient(startScopedModule(t, argumentModule(t, fake, grants), "tenant-a",
+		"users:read", "tenants:read"))
+	req := &iampb.GetExportStatusRequest{ExportId: "exp-1"}
+
+	_, err := client.GetExportStatus(context.Background(), req)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "got %v", err)
+	assert.Zero(t, fake.exports, "the service must not run without tenants:read")
+
+	grants["tenants:read"] = true
+	got, err := client.GetExportStatus(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, "exp-1", got.GetId())
+	assert.Equal(t, 1, fake.exports)
 }
 
 // argumentModule builds a unified module whose IAM server is backed by fake and

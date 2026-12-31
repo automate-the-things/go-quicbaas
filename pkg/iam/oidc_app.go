@@ -33,13 +33,14 @@ type AppManager struct {
 	storage AppStorage
 	tenants TenantManager
 	// grantor resolves the calling identity's qrdb effective permissions for
-	// the grantor gate on application updates (authorizeScopeGrant). When
-	// nil, an update that submits permission scopes is refused.
+	// the grantor gate on application updates and secret rotations
+	// (authorizeScopeGrant). When nil, an update that submits permission
+	// scopes, or a rotation for an application that holds any, is refused.
 	grantor PermissionResolver
 	// grantorUsers looks up a bearer-token caller's stored user, so the
 	// grantor gate resolves that user's current roles (the token's identity
-	// carries none). When nil, a bearer-token caller's update that submits
-	// permission scopes is refused.
+	// carries none). When nil, a bearer-token caller's update or rotation
+	// that involves permission scopes is refused.
 	grantorUsers GrantorUserLookup
 }
 
@@ -528,10 +529,18 @@ func (m *AppManager) RotateSecret(ctx context.Context, clientID string) (*Applic
 // RotateSecretInTenant generates a new client secret for an application,
 // requiring it to belong to tenantID. An empty tenantID falls back to the
 // unscoped lookup.
+//
+// The new secret authenticates as the application, so whoever receives it can
+// use every permission scope the application holds. The caller must therefore
+// hold each of those scopes itself (authorizeScopeGrant); otherwise the
+// rotation is refused and the stored secret stays valid.
 func (m *AppManager) RotateSecretInTenant(ctx context.Context, tenantID, clientID string) (*Application, error) {
 	// Get existing application
 	app, err := m.resolveApp(ctx, tenantID, clientID)
 	if err != nil {
+		return nil, err
+	}
+	if err := m.authorizeScopeGrant(ctx, app.TenantID, app.ClientID, app.Scopes); err != nil {
 		return nil, err
 	}
 

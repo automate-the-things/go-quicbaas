@@ -42,14 +42,14 @@ Paths under `/api/v1/tenants/{tenant_id}` are written `…/`. `IAM()` is
 | Read a client | `GET …/apps/{client_id}` | `IAMService/GetApp` | `quicbaas_iam_app_get` | `IAM().App().Get` | `tenants:read` |
 | List clients | `GET …/apps/` | `IAMService/ListApps` | `quicbaas_iam_app_list` | `IAM().App().List` | `tenants:read`; MCP `tenants:list` |
 | Update a client | `PUT …/apps/{client_id}` | `IAMService/UpdateApp` | `quicbaas_iam_app_update` | `IAM().App().Update` | `tenants:create`; MCP `tenants:update` |
-| Rotate a client secret | `POST …/apps/{client_id}/rotate-secret` | `IAMService/RotateAppSecret` | `quicbaas_iam_app_rotate_secret` | `IAM().App().RotateSecret` | `tenants:update` |
+| Rotate a client secret | `POST …/apps/{client_id}/rotate-secret` | `IAMService/RotateAppSecret` | `quicbaas_iam_app_rotate_secret` | `IAM().App().RotateSecret` | `tenants:update`, plus every permission the client's scopes grant |
 | Delete a client | `DELETE …/apps/{client_id}` | `IAMService/DeleteApp` | `quicbaas_iam_app_delete` | `IAM().App().Delete` | `tenants:delete` |
 | Create a provider | `POST …/providers/` | `FederationService/CreateProvider` | `MISSING` | `IAM().CreateProvider` | `tenants:create` |
 | Read a provider | `GET …/providers/{provider_id}` | `FederationService/GetProvider` | `quicbaas_iam_federation_getprovider` | `IAM().GetProvider` | `tenants:read` |
 | List providers | `GET …/providers/` | `FederationService/ListProviders` | `quicbaas_iam_federation_listproviders` | `IAM().ListProviders` | `tenants:read` |
 | Update a provider | `PUT …/providers/{provider_id}` | `FederationService/UpdateProvider` | `MISSING` | `IAM().UpdateProvider` | `tenants:create` |
 | Delete a provider | `DELETE …/providers/{provider_id}` | `FederationService/DeleteProvider` | `quicbaas_iam_federation_deleteprovider` | `IAM().DeleteProvider` | `tenants:delete` |
-| Link an identity | `POST …/users/{user_id}/links/` | `FederationService/LinkAccount` | `quicbaas_iam_federation_linkaccount` | `IAM().LinkIdentity` | `tenants:create` |
+| Link an identity | `POST …/users/{user_id}/links/` | `FederationService/LinkAccount` | `quicbaas_iam_federation_linkaccount` | `IAM().LinkIdentity` | `federation:link` |
 | List linked identities | `GET …/users/{user_id}/links/` | `FederationService/GetUserLinks` | `quicbaas_iam_federation_getuserlinks` | `IAM().ListUserIdentities` | `users:read` |
 | Unlink an identity | `DELETE …/users/{user_id}/links/{provider_id}` | `FederationService/UnlinkAccount` | `quicbaas_iam_federation_unlinkaccount` | `IAM().UnlinkIdentity` | `users:update`, plus `tenants:delete` for another user's account; gRPC and MCP always ask both |
 | Start a federated login | `GET /api/v1/auth/providers/{tenant_id}/{provider_name}/login` | `FederationService/BeginFederatedLogin` | `MISSING` | see the next table | public |

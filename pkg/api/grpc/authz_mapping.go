@@ -542,11 +542,12 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// Mirrors REST POST .../users/{user_id}/gdpr/deletion (users:delete).
 	"/quicbaas.iam.v1.IAMService/RequestDeletion": {"users", "delete"},
 
-	// REST GET .../users/{user_id}/gdpr/export/{export_id} takes users:read;
-	// its handler admits the verified account owner and asks tenants:read for
-	// another user's export. gRPC has no verified-self exemption, so the
-	// method asks tenants:read outright.
-	"/quicbaas.iam.v1.IAMService/GetExportStatus": {"tenants", "read"},
+	// Mirrors REST GET .../users/{user_id}/gdpr/export/{export_id}
+	// (users:read). The REST handler admits the verified account owner and
+	// asks tenants:read for another user's export; gRPC has no verified-self
+	// exemption, so every request is also asked tenants:read
+	// (grpcArgumentPermissions).
+	"/quicbaas.iam.v1.IAMService/GetExportStatus": {"users", "read"},
 
 	// Mirrors REST DELETE .../users/{user_id}/gdpr/deletion/{deletion_id} (users:delete).
 	"/quicbaas.iam.v1.IAMService/CancelDeletion": {"users", "delete"},

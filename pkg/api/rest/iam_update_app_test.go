@@ -282,5 +282,42 @@ func TestUpdateApp_UngrantableScopeRefusalNamesTheScope(t *testing.T) {
 		"scopes": []string{"kv:read", "kv:write"},
 	}, appsKVReaderRole)
 	require.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
-	assert.Contains(t, w.Body.String(), "application update grants a scope the caller does not hold: kv:write")
+	assert.Contains(t, w.Body.String(), "the application would hold a scope the caller does not hold: kv:write")
+}
+
+// TestRotateAppSecret_NeedsTheAppScopes proves a caller cannot obtain the
+// secret of an application holding a permission it lacks: the rotation answers
+// 403 without a secret and the old secret stays valid.
+func TestRotateAppSecret_NeedsTheAppScopes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		appScope string
+		want     int
+	}{
+		"scope the caller lacks": {"kv:write", http.StatusForbidden},
+		"scope the caller holds": {"kv:read", http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler, cleanup := setupAppHandler(t)
+			t.Cleanup(cleanup)
+			clientID := registerUpdateTarget(t, handler)
+			mgr := handler.server.service.(*appMockService).manager
+			_, err := mgr.GrantScopes(context.Background(), appsTenant, clientID, []string{tc.appScope})
+			require.NoError(t, err)
+
+			req := appRequest(t, http.MethodPost, nil, map[string]string{"tenant_id": appsTenant, "client_id": clientID})
+			req = req.WithContext(rbactest.CallerContext(req.Context(), "alice", appsTenant, appsKVReaderRole))
+			w := httptest.NewRecorder()
+			handler.RotateSecret(w, req)
+			require.Equal(t, tc.want, w.Code, "body: %s", w.Body.String())
+
+			var body map[string]interface{}
+			require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
+			if tc.want != http.StatusOK {
+				assert.NotContains(t, body, "client_secret")
+				return
+			}
+			_, err = mgr.ValidateClient(context.Background(), clientID, body["client_secret"].(string))
+			assert.NoError(t, err, "the returned secret must be valid")
+		})
+	}
 }

@@ -2446,11 +2446,13 @@ func TestCLIAppRotateSecret(t *testing.T) {
 
 	t.Run("rotate-secret", func(t *testing.T) {
 		// Rotating a secret takes tenants:update, which a tenant session holds,
-		// so the call is not refused: it finds no app of that name.
+		// so the call passes the grant and reaches the app lookup, which finds
+		// no app of that name: the server's NotFound, as the SDK prints it.
 		stderr, err := cli.runExpectError("iam", "app", "rotate-secret", appID,
 			"--tenant", tenantID)
-		assert.Error(t, err, "a refused register must leave no app to rotate")
-		assert.NotContains(t, stderr, crossScopeRefusal)
+		require.Error(t, err, "a refused register must leave no app to rotate")
+		assert.Contains(t, stderr, "NOT_FOUND: handleRotateAppSecret:",
+			"the rotation must reach the app lookup and find no app")
 	})
 }
 

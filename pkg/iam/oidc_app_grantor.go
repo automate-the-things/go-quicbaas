@@ -25,30 +25,33 @@ import (
 
 var (
 	// ErrScopeNotGrantable is the coded sentinel ScopeNotGrantableError
-	// unwraps to: the caller asked to grant a permission it does not hold.
+	// unwraps to: the caller asked to grant a permission it does not hold, or
+	// to rotate the secret of an application that holds one.
 	ErrScopeNotGrantable = &dberrors.QBError{
 		Code: dberrors.ErrForbidden,
-		Op:   "iam.app.update",
-		Err:  &IAMMessageError{Message: "application update grants a scope the caller does not hold"},
+		Op:   "iam.app.grantor",
+		Err:  &IAMMessageError{Message: "the application would hold a scope the caller does not hold"},
 	}
 
 	// ErrGrantorUnresolved is the coded sentinel GrantorUnresolvedError
 	// unwraps to: the caller's permissions could not be resolved, so no
-	// permission scope may be granted.
+	// permission scope may be granted and no scoped application's secret
+	// rotated.
 	ErrGrantorUnresolved = &dberrors.QBError{
 		Code: dberrors.ErrForbidden,
-		Op:   "iam.app.update",
-		Err:  &IAMMessageError{Message: "application update grants scopes but the caller's permissions cannot be resolved"},
+		Op:   "iam.app.grantor",
+		Err:  &IAMMessageError{Message: "the application holds scopes but the caller's permissions cannot be resolved"},
 	}
 )
 
-// ScopeNotGrantableError reports that an application update submitted a
-// permission scope the calling identity's qrdb effective permissions do not
-// cover. The whole update is refused and the application is unchanged.
+// ScopeNotGrantableError reports that an application update submitted, or the
+// target of a secret rotation holds, a permission scope the calling identity's
+// qrdb effective permissions do not cover. The whole request is refused and
+// the application is unchanged.
 type ScopeNotGrantableError struct {
-	// ClientID is the application the update targeted.
+	// ClientID is the application the request targeted.
 	ClientID string
-	// Scope is the first submitted permission scope the caller does not hold.
+	// Scope is the first such permission scope the caller does not hold.
 	Scope string
 }
 
@@ -62,14 +65,14 @@ func (e *ScopeNotGrantableError) Unwrap() error {
 	return ErrScopeNotGrantable
 }
 
-// GrantorUnresolvedError reports that an application update carried
-// permission scopes but the caller's authority could not be resolved: no
+// GrantorUnresolvedError reports that an application update carried, or the
+// target of a secret rotation holds, permission scopes but the caller's authority could not be resolved: no
 // identity in the context, no qrdb RBAC client, an RBAC error, or, for a
 // bearer-token caller, no verified user ID, no user lookup, a lookup error or
-// no stored user. The gate fails closed, so the update is refused and the
+// no stored user. The gate fails closed, so the request is refused and the
 // application is unchanged.
 type GrantorUnresolvedError struct {
-	// ClientID is the application the update targeted.
+	// ClientID is the application the request targeted.
 	ClientID string
 	// Reason says which part of the resolution was missing.
 	Reason string
@@ -107,7 +110,8 @@ type GrantorUserLookup interface {
 
 // WithGrantorUsers sets the user lookup the grantor gate resolves a
 // bearer-token caller's stored roles through. Without it, an application
-// update by a bearer-token caller that submits permission scopes is refused.
+// update by a bearer-token caller that submits permission scopes, or its
+// secret rotation for an application that holds any, is refused.
 func WithGrantorUsers(users GrantorUserLookup) AppManagerOption {
 	return func(m *AppManager) {
 		m.grantorUsers = users
@@ -116,17 +120,19 @@ func WithGrantorUsers(users GrantorUserLookup) AppManagerOption {
 
 // WithGrantorPermissions sets the qrdb RBAC resolver the grantor gate reads
 // the calling identity's effective permissions from. Without it, an
-// application update that submits permission scopes is refused.
+// application update that submits permission scopes, or a secret rotation for
+// an application that holds any, is refused.
 func WithGrantorPermissions(resolver PermissionResolver) AppManagerOption {
 	return func(m *AppManager) {
 		m.grantor = resolver
 	}
 }
 
-// authorizeScopeGrant is the grantor gate for application updates. Every
-// permission scope in scopes, including any the application already holds,
-// must be covered by the calling identity's qrdb effective permissions in
-// tenantID; the first one that is not refuses the update. OIDC protocol
+// authorizeScopeGrant is the grantor gate for application updates and secret
+// rotations: scopes is the submitted set for an update and the stored set for
+// a rotation. Every permission scope in it, including any the application
+// already holds, must be covered by the calling identity's qrdb effective
+// permissions in tenantID; the first one that is not refuses the request. OIDC protocol
 // scopes confer no authority and pass, as they do in ResolveGrantedScopes.
 //
 // A bearer-token caller (auth.IsTokenSubject) carries no roles, so the gate
@@ -137,7 +143,7 @@ func WithGrantorPermissions(resolver PermissionResolver) AppManagerOption {
 // token bounds the stored roles. Neither set stands in for the other.
 //
 // The gate fails closed: no identity, no RBAC client or an RBAC error refuses
-// any update that carries a permission scope, as does, for a bearer-token
+// any request that involves a permission scope, as does, for a bearer-token
 // caller, a zero user ID, no user lookup, a lookup error or no stored user.
 func (m *AppManager) authorizeScopeGrant(ctx context.Context, tenantID, clientID string, scopes []string) error {
 	wanted := PermissionScopes(scopes)
