@@ -17,11 +17,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
+	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -224,6 +228,9 @@ func (a *SchedulerAdapter) DeleteJob(ctx context.Context, req *DeleteSchedulerJo
 	if err != nil {
 		return nil, err
 	}
+	if err := a.refuseTenantInternalJob(ctx, "DeleteJob", req.JobID, tenantID); err != nil {
+		return nil, err
+	}
 
 	if err := a.scheduler.DeleteJob(ctx, req.JobID, tenantID, req.Force); err != nil {
 		return nil, err
@@ -352,6 +359,9 @@ func (a *SchedulerAdapter) PauseJob(ctx context.Context, req *PauseSchedulerJobR
 	if err != nil {
 		return nil, err
 	}
+	if err := a.refuseTenantInternalJob(ctx, "PauseJob", req.JobID, tenantID); err != nil {
+		return nil, err
+	}
 
 	oldStatus, err := a.scheduler.PauseJobWithStatus(ctx, req.JobID, tenantID)
 	if err != nil {
@@ -372,6 +382,9 @@ func (a *SchedulerAdapter) ResumeJob(ctx context.Context, req *ResumeSchedulerJo
 	if err != nil {
 		return nil, err
 	}
+	if err := a.refuseTenantInternalJob(ctx, "ResumeJob", req.JobID, tenantID); err != nil {
+		return nil, err
+	}
 
 	oldStatus, err := a.scheduler.ResumeJobWithStatus(ctx, req.JobID, tenantID)
 	if err != nil {
@@ -387,9 +400,19 @@ func (a *SchedulerAdapter) ResumeJob(ctx context.Context, req *ResumeSchedulerJo
 }
 
 // CancelJob cancels a scheduled job.
+//
+// Exception to the reserved-handler rule: a tenant cancels its OWN
+// kms.grace_period job. KMSService.RotateKey returns that job's id as
+// GracePeriodJobID so the tenant can call the grace period off and keep the
+// old key version enabled. Only cancel opens, and only for that handler: the
+// service-job and every platform handler stay refused, and a job of another
+// tenant is still not found.
 func (a *SchedulerAdapter) CancelJob(ctx context.Context, req *CancelSchedulerJobRequest) (*CancelSchedulerJobResponse, error) {
 	tenantID, err := schedulerTenantResolveID(ctx, "CancelJob", req.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if err := a.refuseTenantReservedJob(ctx, "CancelJob", req.JobID, tenantID, schedulerServiceInternalHandler); err != nil {
 		return nil, err
 	}
 
@@ -418,7 +441,7 @@ func (a *SchedulerAdapter) GetJobHistory(ctx context.Context, req *GetSchedulerJ
 		limit = 100
 	}
 
-	executions, err := a.scheduler.GetJobHistory(ctx, req.JobID, tenantID, limit)
+	executions, err := a.jobHistoryPage(ctx, req.JobID, tenantID, req.Cursor, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -439,15 +462,11 @@ func (a *SchedulerAdapter) GetJobHistory(ctx context.Context, req *GetSchedulerJ
 		}
 	}
 
-	// Generate cursor for pagination if we hit the limit
+	// A full page may have a next one; its cursor is the last execution ID.
 	var nextCursor string
-	hasMore := false
-	if len(serviceExecs) >= limit {
-		hasMore = true
-		if len(serviceExecs) > 0 {
-			lastExec := serviceExecs[len(serviceExecs)-1]
-			nextCursor = string(rune(lastExec.ID))
-		}
+	hasMore := len(serviceExecs) >= limit
+	if hasMore {
+		nextCursor = strconv.FormatUint(serviceExecs[len(serviceExecs)-1].ID, 10)
 	}
 
 	return &GetSchedulerJobHistoryResponse{
@@ -456,6 +475,49 @@ func (a *SchedulerAdapter) GetJobHistory(ctx context.Context, req *GetSchedulerJ
 		HasMore:    hasMore,
 		Timestamp:  time.Now(),
 	}, nil
+}
+
+// jobHistoryPage reads up to limit executions of a job, those after the
+// execution the cursor names, in the order the storage gives them. An empty
+// cursor reads the first page.
+//
+// The storage takes no cursor, and its order is that of its keys' text, not of
+// the IDs' values. So a later page reads from the start with a limit that
+// doubles until the page is full or the history ends, and drops everything up
+// to the cursor's execution.
+func (a *SchedulerAdapter) jobHistoryPage(ctx context.Context, jobID uint64, tenantID, cursor string, limit int) ([]*scheduler.JobExecution, error) {
+	if cursor == "" {
+		return a.scheduler.GetJobHistory(ctx, jobID, tenantID, limit)
+	}
+	last, err := strconv.ParseUint(cursor, 10, 64)
+	if err != nil {
+		return nil, WrapError(err, errors.ErrInvalidInput, "scheduler.GetJobHistory",
+			"the cursor is not one a history page returned")
+	}
+
+	for read := limit; ; {
+		if read > math.MaxInt/2 {
+			read = math.MaxInt
+		} else {
+			read *= 2
+		}
+		executions, err := a.scheduler.GetJobHistory(ctx, jobID, tenantID, read)
+		if err != nil {
+			return nil, err
+		}
+		at := slices.IndexFunc(executions, func(exec *scheduler.JobExecution) bool { return exec.ID == last })
+		page := executions[at+1:]
+		if at >= 0 && len(page) >= limit {
+			return page[:limit], nil
+		}
+		if len(executions) < read {
+			if at < 0 {
+				return nil, NewError(errors.ErrInvalidInput, "scheduler.GetJobHistory",
+					"the cursor names no execution of the job")
+			}
+			return page, nil
+		}
+	}
 }
 
 // GetStatus returns scheduler status and statistics.
@@ -547,21 +609,56 @@ type gracePeriodPayload struct {
 
 // schedulerServiceInternalHandler is the handler whose jobs only its owning
 // service writes (KMSService.RotateKey files kms.grace_period through
-// ScheduleJob). Its jobs are tenant-owned and run bound to that tenant.
+// ScheduleJob). Its jobs are tenant-owned and run bound to that tenant; the
+// tenant may cancel its own (see CancelJob) and makes no other write.
 const schedulerServiceInternalHandler = "kms.grace_period"
 
 // schedulerRefuseReservedHandler refuses a scheduler API write that names, or
 // would edit a job of, a reserved handler: a platform-owned handler
 // (scheduler.IsPlatformHandler), which acts across every tenant and is
-// scheduled only by its owning service's internal registration, or the
-// service-internal kms.grace_period. It applies to every caller, the system
-// tenant included.
+// scheduled only by its owning service's internal registration, the
+// service-internal kms.grace_period, or the service plane's service-job,
+// whose jobs DeployJob files from a signed manifest. It applies to every caller, the system
+// tenant included. CancelJob alone lets a tenant cancel its own
+// kms.grace_period job (see CancelJob).
 func schedulerRefuseReservedHandler(operation, handler string) error {
-	if handler != schedulerServiceInternalHandler && !scheduler.IsPlatformHandler(handler) {
+	if handler != schedulerServiceInternalHandler && handler != serviceplane.ServiceJobHandler &&
+		!scheduler.IsPlatformHandler(handler) {
 		return nil
 	}
 	return NewError(errors.ErrForbidden, "scheduler."+operation,
 		"jobs of handler "+handler+" are written only by the service that owns it")
+}
+
+// refuseTenantInternalJob refuses a tenant caller a change of a job run by a
+// reserved handler (see schedulerRefuseReservedHandler): the service that
+// filed the job in the tenant's namespace is the only one that pauses,
+// resumes or deletes it, and it does so on the engine. The one exception, a
+// tenant's cancel of its own kms.grace_period job, is granted by CancelJob
+// through refuseTenantReservedJob. The system caller (an empty tenantID)
+// operates the platform's jobs and passes.
+func (a *SchedulerAdapter) refuseTenantInternalJob(ctx context.Context, operation string, jobID uint64, tenantID string) error {
+	return a.refuseTenantReservedJob(ctx, operation, jobID, tenantID, "")
+}
+
+// refuseTenantReservedJob is refuseTenantInternalJob with one reserved handler,
+// tenantMay, that the tenant may write on its own job (empty for none). The
+// tenant check runs first, so a job of another tenant is not found either way.
+func (a *SchedulerAdapter) refuseTenantReservedJob(ctx context.Context, operation string, jobID uint64, tenantID, tenantMay string) error {
+	if tenantID == "" {
+		return nil
+	}
+	job, err := a.scheduler.GetJobWithTenant(ctx, jobID, tenantID)
+	if err != nil {
+		return err
+	}
+	if err := schedulerTenantEnforceAccess(tenantID, job.TargetTenantID, operation); err != nil {
+		return err
+	}
+	if tenantMay != "" && job.Handler == tenantMay {
+		return nil
+	}
+	return schedulerRefuseReservedHandler(operation, job.Handler)
 }
 
 // maxGracePeriodVersionPages bounds the pages GetCompletedGracePeriodVersions

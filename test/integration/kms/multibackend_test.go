@@ -77,13 +77,9 @@ func TestRESTBackendStatus(t *testing.T) {
 		require.NotNil(t, resp.Capabilities)
 
 		// Common capabilities that all backends should report
-		expectedCapabilities := []string{"encrypt", "decrypt", "generate_key"}
-		for _, cap := range expectedCapabilities {
-			if _, exists := resp.Capabilities[cap]; exists {
-				t.Logf("Capability '%s': %v", cap, resp.Capabilities[cap])
-			} else {
-				t.Logf("Capability '%s': not reported", cap)
-			}
+		expectedCapabilities := []string{"encrypt", "decrypt", "generate"}
+		for _, name := range expectedCapabilities {
+			assert.True(t, resp.Capabilities[name], "backend must report capability %q as true", name)
 		}
 	})
 }
@@ -393,14 +389,15 @@ func TestBackendCapabilities(t *testing.T) {
 		}
 
 		genResp, err := keyClient.GenerateKey(ctx, genReq)
-		if err == nil {
-			t.Log("Generate key capability verified")
-			// Cleanup
-			deleteReq := &service.DeleteKeyRequest{KeyID: genResp.Key.KeyID, Force: true}
+		require.NoError(t, err, "key generation must succeed when capability is reported")
+		require.NotNil(t, genResp)
+		require.NotNil(t, genResp.Key)
+		keyID := genResp.Key.KeyID
+
+		defer func() {
+			deleteReq := &service.DeleteKeyRequest{KeyID: keyID, Force: true}
 			_, _ = keyClient.DeleteKey(ctx, deleteReq)
-		} else {
-			t.Logf("Generate key capability reported but operation failed: %v", err)
-		}
+		}()
 	})
 }
 

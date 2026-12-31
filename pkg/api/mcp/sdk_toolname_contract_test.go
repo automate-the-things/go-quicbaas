@@ -111,11 +111,6 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 	{"quicbaas.Query", "Execute"}:       gapNameDrift + "quicbaas_query",
 	{"quicbaas.Transaction", "Execute"}: gapNameDrift + "quicbaas_transaction",
 
-	// --- Cache -------------------------------------------------------------
-	{"quicbaas.Cache", "GetCacheConfig"}:    gapNameDrift + "quicbaas_cache_config_get",
-	{"quicbaas.Cache", "GetCacheStats"}:     gapNameDrift + "quicbaas_cache_stats",
-	{"quicbaas.Cache", "UpdateCacheConfig"}: gapNameDrift + "quicbaas_cache_config_update",
-
 	// --- Certificate -------------------------------------------------------
 	{"quicbaas.Certificate", "CAInfo"}:           gapNoTool,
 	{"quicbaas.Certificate", "IsInitialized"}:    gapNoTool,
@@ -123,12 +118,6 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 	{"quicbaas.Certificate", "ListCertificates"}: gapNoTool,
 	{"quicbaas.Certificate", "GenerateCRL"}:      gapAmbiguous + "xkms.ca.generateCRL",
 	{"quicbaas.Certificate", "GetCABundle"}:      gapAmbiguous + "quicbaas_certificate_chain",
-
-	// --- Crypto ------------------------------------------------------------
-	{"quicbaas.Crypto", "GenerateDataKey"}:        gapNameDrift + "quicbaas_crypto_datakey",
-	{"quicbaas.Crypto", "GenerateWrappedDataKey"}: gapNameDrift + "quicbaas_crypto_datakey_wrapped",
-	{"quicbaas.Crypto", "GenerateHMAC"}:           gapNameDrift + "quicbaas_crypto_hmac",
-	{"quicbaas.Crypto", "GenerateRandom"}:         gapNameDrift + "quicbaas_crypto_random",
 
 	// --- DEK ---------------------------------------------------------------
 	// The path-addressed DEK verbs are retired (owner decision 2026-12-09,
@@ -167,11 +156,6 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 
 	{"quicbaas.IAM.Policy", "GetEffectivePermissions"}: gapNoTool,
 
-	// --- Object storage ----------------------------------------------------
-	// The whole admin surface is registered under quicbaas_object_admin_*; the
-	// SDK collapses ObjectStorageAdmin to the quicbaas_object_ prefix.
-	{"quicbaas.ObjectTransfer", "FetchObject"}: gapNameDrift + "quicbaas_object_transfer_fetch",
-
 	// --- OCI registry --------------------------------------------------------
 	// The /v2 distribution exchange carries raw blob and manifest bytes. It is
 	// served over REST, QUIC and gRPC (and Unix through gRPC); MCP tool results
@@ -189,9 +173,8 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 	{"quicbaas.Operations", "GetUpgradeStatus"}:     gapNoTool,
 
 	// --- Secrets -----------------------------------------------------------
-	{"quicbaas.Secrets", "ListVersions"}: gapNameDrift + "quicbaas_secrets_versions",
-	{"quicbaas.Secrets", "GetVersion"}:   gapNoTool,
-	{"quicbaas.Secrets", "GetData"}:      gapRefusedOverMCP,
+	{"quicbaas.Secrets", "GetVersion"}: gapNoTool,
+	{"quicbaas.Secrets", "GetData"}:    gapRefusedOverMCP,
 
 	// --- Vector ------------------------------------------------------------
 	{"quicbaas.Vector", "Compact"}:               gapNameDrift + "quicbaas_vector_admin_compact_namespace",

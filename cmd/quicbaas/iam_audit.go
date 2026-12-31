@@ -108,7 +108,7 @@ Examples:
 
 	cmd.Flags().StringVar(&iamAuditEventType, "event-type", "", "Filter by event type (e.g., user.login, policy.created)")
 	cmd.Flags().StringVar(&iamAuditCategory, "category", "", "Filter by category (e.g., authentication, authorization, management)")
-	cmd.Flags().StringVar(&iamAuditOutcome, "outcome", "", "Filter by outcome (success, failure)")
+	cmd.Flags().StringVar(&iamAuditOutcome, "outcome", "", "Filter by outcome (success, failure, pending)")
 	cmd.Flags().StringVar(&iamAuditActor, "actor", "", "Filter by actor ID")
 	cmd.Flags().StringVar(&iamAuditResource, "resource", "", "Filter by resource ID")
 	cmd.Flags().StringVar(&iamAuditStartTime, "start-time", "", "Filter events after this time (RFC3339 format)")
@@ -150,14 +150,16 @@ func runIAMAuditQueryCommand(cmd *cobra.Command, args []string) error {
 
 	// Add outcome filter
 	if iamAuditOutcome != "" {
-		if iamAuditOutcome != "success" && iamAuditOutcome != "failure" {
-			return errors.Newf(errors.ErrInvalidInput, "iam.audit.query", "--outcome must be 'success' or 'failure'")
-		}
 		var outcome iam.AuditOutcome
-		if iamAuditOutcome == "success" {
+		switch iamAuditOutcome {
+		case "success":
 			outcome = iam.AuditOutcomeSuccess
-		} else {
+		case "failure":
 			outcome = iam.AuditOutcomeFailure
+		case "pending":
+			outcome = iam.AuditOutcomePending
+		default:
+			return errors.Newf(errors.ErrInvalidInput, "iam.audit.query", "--outcome must be 'success' or 'failure', or 'pending' for an unresolved attempt")
 		}
 		filter.Outcome = &outcome
 	}
@@ -337,13 +339,15 @@ func runIAMAuditGetCommand(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// truncateString truncates a string to the specified length, adding ellipsis if needed.
+// truncateString shortens s to at most maxLen characters, never cutting one in
+// half; a shortened text ends in "..." when maxLen leaves room for it.
 func truncateString(s string, maxLen int) string {
-	if len(s) <= maxLen {
+	runes := []rune(s)
+	if len(runes) <= maxLen {
 		return s
 	}
 	if maxLen <= 3 {
-		return s[:maxLen]
+		return string(runes[:maxLen])
 	}
-	return s[:maxLen-3] + "..."
+	return string(runes[:maxLen-3]) + "..."
 }

@@ -17,6 +17,7 @@ package init
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/pem"
 	"io"
 	"net"
@@ -56,6 +57,14 @@ func sealedMCPStub(t *testing.T, handler http.HandlerFunc) (PortBundle, string) 
 	srv := httptest.NewTLSServer(handler)
 	t.Cleanup(srv.Close)
 
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+	return PortBundle{MCP: port}, dataDirTrusting(t, srv)
+}
+
+// dataDirTrusting returns a daemon data directory whose CA chain trusts srv's
+// certificate.
+func dataDirTrusting(t *testing.T, srv *httptest.Server) string {
+	t.Helper()
 	dataDir := t.TempDir()
 	certsDir := filepath.Join(dataDir, "certs")
 	if err := os.MkdirAll(certsDir, 0o700); err != nil {
@@ -65,8 +74,48 @@ func sealedMCPStub(t *testing.T, handler http.HandlerFunc) (PortBundle, string) 
 	if err := os.WriteFile(filepath.Join(certsDir, "ca-chain.crt"), caPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	port := srv.Listener.Addr().(*net.TCPAddr).Port
-	return PortBundle{MCP: port}, dataDir
+	return dataDir
+}
+
+// TestLoadDaemonCATLSConfig_TLS13Only proves the init helper's client reaches
+// a daemon that speaks TLS 1.3 and refuses one that stops at TLS 1.2.
+func TestLoadDaemonCATLSConfig_TLS13Only(t *testing.T) {
+	handshake := func(t *testing.T, maxVersion uint16) (uint16, error) {
+		t.Helper()
+		srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+		srv.TLS = &tls.Config{MaxVersion: maxVersion}
+		srv.StartTLS()
+		t.Cleanup(srv.Close)
+
+		tlsCfg, err := loadDaemonCATLSConfig(dataDirTrusting(t, srv))
+		if err != nil {
+			t.Fatalf("loadDaemonCATLSConfig: %v", err)
+		}
+		conn, err := tls.Dial("tcp", srv.Listener.Addr().String(), tlsCfg)
+		if err != nil {
+			return 0, err
+		}
+		defer func() { _ = conn.Close() }()
+		return conn.ConnectionState().Version, nil
+	}
+	t.Run("TLS 1.3 daemon is reached", func(t *testing.T) {
+		version, err := handshake(t, tls.VersionTLS13)
+		if err != nil {
+			t.Fatalf("handshake: %v", err)
+		}
+		if version != tls.VersionTLS13 {
+			t.Fatalf("negotiated %s, want TLS 1.3", tls.VersionName(version))
+		}
+	})
+	t.Run("TLS 1.2 daemon is refused", func(t *testing.T) {
+		_, err := handshake(t, tls.VersionTLS12)
+		if err == nil {
+			t.Fatal("a daemon that stops at TLS 1.2 was accepted")
+		}
+		if !strings.Contains(err.Error(), "protocol version") {
+			t.Fatalf("refused for another reason than the protocol version: %v", err)
+		}
+	})
 }
 
 // TestCheckSealedMCPWindow proves the check probes initialize alone: a

@@ -90,47 +90,48 @@ func BackupCreateIncrementalCommand(backupName string) CommandDef {
 	}
 }
 
-// BackupCreateWithCompressionCommand returns a command to create a backup with specific compression.
+// BackupCreateWithCompressionCommand returns a command that asks for a
+// compression. It is refused: the node uses its own setting.
 func BackupCreateWithCompressionCommand(backupName, compression string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("backup create %s with %s compression", backupName, compression),
 		Args:           []string{"backup", "create", backupName, "--compression", compression},
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{backupName},
-		Timeout:        60 * time.Second,
-		RequiresUnseal: true,
+		ExpectSuccess:  false,
+		ExpectError:    []string{createCompressionRefusal},
+		Timeout:        10 * time.Second,
 		SkipTransports: backupTransportsToSkip,
 	}
 }
 
-// BackupCreateWithEncryptionCommand returns a command to create an encrypted backup.
-func BackupCreateWithEncryptionCommand(backupName, encryption, encryptKey string) CommandDef {
+// BackupCreateWithEncryptionCommand returns a command that asks for an
+// encryption. It is refused: the node's own settings decide.
+func BackupCreateWithEncryptionCommand(backupName, encryption string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("backup create encrypted %s", backupName),
-		Args:           []string{"backup", "create", backupName, "--encryption", encryption, "--encrypt-key", encryptKey},
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{backupName},
-		Timeout:        60 * time.Second,
-		RequiresUnseal: true,
+		Args:           []string{"backup", "create", backupName, "--encryption", encryption},
+		ExpectSuccess:  false,
+		ExpectError:    []string{createEncryptionRefusal},
+		Timeout:        10 * time.Second,
 		SkipTransports: backupTransportsToSkip,
 	}
 }
 
-// BackupCreateWithStoragePathCommand returns a command to create a backup to specific path.
+// BackupCreateWithStoragePathCommand returns a command that names a storage
+// path. It is refused: the node uses its own configured storage.
 func BackupCreateWithStoragePathCommand(backupName, storagePath string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("backup create %s to %s", backupName, storagePath),
 		Args:           []string{"backup", "create", backupName, "--storage-path", storagePath},
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{backupName},
-		Timeout:        60 * time.Second,
-		RequiresUnseal: true,
+		ExpectSuccess:  false,
+		ExpectError:    []string{storagePathRefusal},
+		Timeout:        10 * time.Second,
 		SkipTransports: backupTransportsToSkip,
 	}
 }
 
-// BackupCreateWithAllOptionsCommand returns a command to create a backup with all options.
-func BackupCreateWithAllOptionsCommand(backupName string, incremental bool, compression, encryption, encryptKey, storagePath string) CommandDef {
+// BackupCreateWithAllOptionsCommand returns a create command with every
+// option given. It is refused at the first option the node does not carry out.
+func BackupCreateWithAllOptionsCommand(backupName string, incremental bool, compression, encryption, storagePath string) CommandDef {
 	args := []string{"backup", "create", backupName}
 	if incremental {
 		args = append(args, "--incremental")
@@ -141,19 +142,15 @@ func BackupCreateWithAllOptionsCommand(backupName string, incremental bool, comp
 	if encryption != "" {
 		args = append(args, "--encryption", encryption)
 	}
-	if encryptKey != "" {
-		args = append(args, "--encrypt-key", encryptKey)
-	}
 	if storagePath != "" {
 		args = append(args, "--storage-path", storagePath)
 	}
 	return CommandDef{
 		Name:           fmt.Sprintf("backup create %s with all options", backupName),
 		Args:           args,
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{backupName},
-		Timeout:        60 * time.Second,
-		RequiresUnseal: true,
+		ExpectSuccess:  false,
+		ExpectError:    []string{createCompressionRefusal},
+		Timeout:        10 * time.Second,
 		SkipTransports: backupTransportsToSkip,
 	}
 }
@@ -182,25 +179,29 @@ func BackupCreateErrorInvalidEncryptionCommand(backupName string) CommandDef {
 	}
 }
 
-// BackupCreateErrorEncryptionWithoutKeyCommand returns a backup create command with encryption but no key.
-func BackupCreateErrorEncryptionWithoutKeyCommand(backupName string) CommandDef {
+// BackupCreateEncryptionWithoutKeyCommand returns a backup create command with
+// encryption and no key. It is refused, so no unencrypted backup is reported
+// as encrypted.
+func BackupCreateEncryptionWithoutKeyCommand(backupName string) CommandDef {
 	return CommandDef{
 		Name:           "backup create encryption without key",
 		Args:           []string{"backup", "create", backupName, "--encryption", "aes256"},
 		ExpectSuccess:  false,
-		ExpectError:    []string{"encryption key is required"},
+		ExpectError:    []string{createEncryptionRefusal},
 		Timeout:        10 * time.Second,
 		SkipTransports: backupTransportsToSkip,
 	}
 }
 
-// BackupCreateErrorEncryptionInvalidKeyLengthCommand returns a backup create with wrong key length.
+// BackupCreateErrorEncryptionInvalidKeyLengthCommand returns a backup create
+// command that passes --encrypt-key. The command refuses any key, whatever
+// its length, and sends nothing to the node.
 func BackupCreateErrorEncryptionInvalidKeyLengthCommand(backupName string) CommandDef {
 	return CommandDef{
 		Name:           "backup create encryption invalid key length",
 		Args:           []string{"backup", "create", backupName, "--encryption", "aes256", "--encrypt-key", "short"},
 		ExpectSuccess:  false,
-		ExpectError:    []string{"32 bytes"},
+		ExpectError:    []string{"--encrypt-key is not supported"},
 		Timeout:        10 * time.Second,
 		SkipTransports: backupTransportsToSkip,
 	}
@@ -230,12 +231,14 @@ func BackupListWithLimitCommand(limit int) CommandDef {
 	}
 }
 
-// BackupListWithStoragePathCommand returns a command to list backups from specific path.
+// BackupListWithStoragePathCommand returns a list that names a storage path,
+// which the command refuses.
 func BackupListWithStoragePathCommand(storagePath string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("backup list from %s", storagePath),
 		Args:           []string{"backup", "list", "--storage-path", storagePath},
-		ExpectSuccess:  true,
+		ExpectSuccess:  false,
+		ExpectError:    []string{storagePathRefusal},
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: backupTransportsToSkip,
@@ -279,13 +282,14 @@ func BackupStatusGeneralCommand() CommandDef {
 	}
 }
 
-// BackupStatusWithStoragePathCommand returns a command to get backup status with storage path.
+// BackupStatusWithStoragePathCommand returns a status that names a storage
+// path, which the command refuses.
 func BackupStatusWithStoragePathCommand(backupID, storagePath string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("backup status %s from %s", backupID, storagePath),
 		Args:           []string{"backup", "status", backupID, "--storage-path", storagePath},
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{backupID},
+		ExpectSuccess:  false,
+		ExpectError:    []string{storagePathRefusal},
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: backupTransportsToSkip,
@@ -324,37 +328,60 @@ func BackupRestoreWithVerifyCommand(backupID string, verify bool) CommandDef {
 	}
 }
 
-// BackupRestoreWithSkipExistingCommand returns a command to restore with skip-existing option.
+// BackupRestoreWithSkipExistingCommand returns a command to restore with the
+// skip-existing option. With skip-existing the command is refused and
+// nothing is restored, because the node cannot skip existing keys.
 func BackupRestoreWithSkipExistingCommand(backupID string, skipExisting bool) CommandDef {
 	args := []string{"backup", "restore", backupID}
 	if skipExisting {
 		args = append(args, "--skip-existing")
 	}
-	return CommandDef{
+	return restoreExpectation(CommandDef{
 		Name:           fmt.Sprintf("backup restore %s skip-existing=%v", backupID, skipExisting),
 		Args:           args,
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{backupID},
 		Timeout:        120 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: backupTransportsToSkip,
-	}
+	}, backupID, skipExisting)
 }
 
-// BackupRestoreWithStoragePathCommand returns a command to restore from specific storage path.
+// The texts the create and restore commands fail with when they are given an
+// option the node does not carry out.
+const (
+	createCompressionRefusal   = "--compression is not supported"
+	createEncryptionRefusal    = "--encryption is not supported"
+	storagePathRefusal         = "--storage-path is not supported"
+	restoreSkipExistingRefusal = "--skip-existing is not supported"
+)
+
+// restoreExpectation sets what a restore definition expects: the refusal
+// when skip-existing is given, otherwise a restore that names the backup.
+func restoreExpectation(def CommandDef, backupID string, skipExisting bool) CommandDef {
+	if skipExisting {
+		def.ExpectSuccess = false
+		def.ExpectError = []string{restoreSkipExistingRefusal}
+		return def
+	}
+	def.ExpectSuccess = true
+	def.ExpectOutput = []string{backupID}
+	return def
+}
+
+// BackupRestoreWithStoragePathCommand returns a command that names a storage
+// path. It is refused: the node uses its own configured storage.
 func BackupRestoreWithStoragePathCommand(backupID, storagePath string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("backup restore %s from %s", backupID, storagePath),
 		Args:           []string{"backup", "restore", backupID, "--storage-path", storagePath},
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{backupID},
-		Timeout:        120 * time.Second,
-		RequiresUnseal: true,
+		ExpectSuccess:  false,
+		ExpectError:    []string{storagePathRefusal},
+		Timeout:        10 * time.Second,
 		SkipTransports: backupTransportsToSkip,
 	}
 }
 
-// BackupRestoreWithAllOptionsCommand returns a command to restore with all options.
+// BackupRestoreWithAllOptionsCommand returns a command to restore with all
+// options. It is refused when it names a storage path or skips existing keys.
 func BackupRestoreWithAllOptionsCommand(backupID, storagePath string, verify, skipExisting bool) CommandDef {
 	args := []string{"backup", "restore", backupID}
 	if storagePath != "" {
@@ -368,15 +395,19 @@ func BackupRestoreWithAllOptionsCommand(backupID, storagePath string, verify, sk
 	if skipExisting {
 		args = append(args, "--skip-existing")
 	}
-	return CommandDef{
+	def := restoreExpectation(CommandDef{
 		Name:           fmt.Sprintf("backup restore %s with all options", backupID),
 		Args:           args,
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{backupID},
 		Timeout:        120 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: backupTransportsToSkip,
+	}, backupID, skipExisting)
+	if storagePath != "" && !skipExisting {
+		def.ExpectSuccess = false
+		def.ExpectOutput = nil
+		def.ExpectError = []string{storagePathRefusal}
 	}
+	return def
 }
 
 // BackupRestoreErrorInvalidPointInTimeCommand returns a restore command with invalid point-in-time.
@@ -420,7 +451,8 @@ func BackupDeleteInvalidIDCommand(backupID string) CommandDef {
 	}
 }
 
-// BackupDeleteWithStoragePathCommand returns a command to delete from specific path.
+// BackupDeleteWithStoragePathCommand returns a delete that names a storage
+// path, which the command refuses; nothing is deleted.
 func BackupDeleteWithStoragePathCommand(backupID, storagePath string, force bool) CommandDef {
 	args := []string{"backup", "delete", backupID, "--storage-path", storagePath}
 	if force {
@@ -429,8 +461,8 @@ func BackupDeleteWithStoragePathCommand(backupID, storagePath string, force bool
 	return CommandDef{
 		Name:           fmt.Sprintf("backup delete %s from %s", backupID, storagePath),
 		Args:           args,
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{backupID},
+		ExpectSuccess:  false,
+		ExpectError:    []string{storagePathRefusal},
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: backupTransportsToSkip,
@@ -467,26 +499,28 @@ func BackupVerifyCommand(backupID string) CommandDef {
 	}
 }
 
-// BackupVerifyWithStoragePathCommand returns a command to verify from specific path.
+// BackupVerifyWithStoragePathCommand returns a verify that names a storage
+// path, which the command refuses.
 func BackupVerifyWithStoragePathCommand(backupID, storagePath string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("backup verify %s from %s", backupID, storagePath),
 		Args:           []string{"backup", "verify", backupID, "--storage-path", storagePath},
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{backupID},
+		ExpectSuccess:  false,
+		ExpectError:    []string{storagePathRefusal},
 		Timeout:        60 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: backupTransportsToSkip,
 	}
 }
 
-// BackupVerifyWithEncryptKeyCommand returns a command to verify encrypted backup.
+// BackupVerifyWithEncryptKeyCommand returns a verify that passes a key, which
+// the command refuses.
 func BackupVerifyWithEncryptKeyCommand(backupID, encryptKey string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("backup verify encrypted %s", backupID),
 		Args:           []string{"backup", "verify", backupID, "--encrypt-key", encryptKey},
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{backupID},
+		ExpectSuccess:  false,
+		ExpectError:    []string{"--encrypt-key is not supported"},
 		Timeout:        60 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: backupTransportsToSkip,
@@ -617,7 +651,6 @@ func BackupErrorSuite(backupName string) []CommandDef {
 	return []CommandDef{
 		BackupCreateErrorInvalidCompressionCommand(backupName),
 		BackupCreateErrorInvalidEncryptionCommand(backupName),
-		BackupCreateErrorEncryptionWithoutKeyCommand(backupName),
 		BackupCreateErrorEncryptionInvalidKeyLengthCommand(backupName),
 		BackupRestoreErrorInvalidPointInTimeCommand(backupName),
 	}
