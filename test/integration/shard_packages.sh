@@ -96,7 +96,7 @@ cli_files() {
 			iam_mfa_test.go iam_policy_test.go runner_tenant_admin_test.go
 		;;
 	cli-2)
-		echo account_test.go ceremony_test.go kms_test.go \
+		echo account_test.go ceremony_test.go kms_tenant_test.go kms_test.go \
 			orchestrator_test.go scheduler_test.go vector_test.go
 		;;
 	cli-3)
@@ -128,7 +128,8 @@ cli_files() {
 	cli-7)
 		echo agent_catalog_test.go crypto_test.go data_crosstransport_test.go \
 			data_test.go dynamic_secrets_test.go rag_test.go \
-			transaction_test.go xkms_login_exchange_test.go
+			secrets_seal_test.go transaction_test.go \
+			xkms_login_exchange_test.go
 		;;
 	esac
 }
@@ -142,7 +143,7 @@ iam_files() {
 			fixture_roles_test.go pep_batch_mixed_test.go piv_invite_test.go user_suspend_test.go \
 			iam_register_self_test.go identity_test.go mfa_test.go \
 			pep_test.go policy_test.go session_refresh_test.go \
-			session_test.go
+			session_test.go user_uniqueness_test.go
 		;;
 	iam-2)
 		echo admin_test.go app_test.go audit_test.go \

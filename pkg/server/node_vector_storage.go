@@ -1120,7 +1120,11 @@ func scanCursorOffset(cursor string) (int, bool) {
 
 // ScanByMultipleFilters scans vectors matching multiple metadata filters via the node transport.
 // Filters are converted to a combined metadata-filter map and dispatched as SearchByMetadata.
+// Without filters it reads ordered pages of the namespace.
 func (n *nodeVectorStorage) ScanByMultipleFilters(ctx context.Context, namespace string, filters []interfaces.VectorMetadataFilter, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+	if len(filters) == 0 {
+		return n.scanUnfiltered(ctx, namespace, opts)
+	}
 	combined := make(map[string]interface{}, len(filters))
 	for _, f := range filters {
 		combined[f.Field] = f.Value
@@ -1140,6 +1144,29 @@ func (n *nodeVectorStorage) ScanByMultipleFilters(ctx context.Context, namespace
 		return nil, err
 	}
 	return nodeVectorDataToInterface(resp.Results), nil
+}
+
+// scanUnfiltered reads a page of a whole namespace through ScanNamespace,
+// whose offset pages are ordered by ID and end. The node's metadata search
+// answers an unfiltered page in no fixed order and starts again at the first
+// page when the offset reaches the end. A namespace that does not exist has
+// no vectors to match, so it gives an empty result.
+func (n *nodeVectorStorage) scanUnfiltered(ctx context.Context, namespace string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+	var page *interfaces.VectorScanOptions
+	if opts != nil {
+		page = &interfaces.VectorScanOptions{
+			Limit:           opts.Limit,
+			Offset:          opts.Offset,
+			IncludeVectors:  true,
+			IncludeMetadata: true,
+		}
+	}
+	vectors, err := n.ScanNamespace(ctx, namespace, page)
+	var missing *qrdbtransport.NamespaceNotFoundError
+	if errors.As(err, &missing) {
+		return nil, nil
+	}
+	return vectors, err
 }
 
 // GetStats returns storage statistics for a namespace via the node transport.
