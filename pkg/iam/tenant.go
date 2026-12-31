@@ -28,7 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/database"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/tenantcleanup"
 	"github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
 
@@ -87,7 +87,7 @@ type QRDBTenantProvisioner interface {
 type TenantRoleSeeder interface {
 	// SeedBuiltInRoles creates the built-in roles in tenantID. A seed that
 	// fails removes the roles it created, and returns a *RoleSeedCleanupError
-	// when it could not remove them all; under tenantctx.CallerCleansUp it
+	// when it could not remove them all; under tenantcleanup.CallerCleansUp it
 	// leaves them to CreateTenant.
 	SeedBuiltInRoles(ctx context.Context, tenantID string) error
 
@@ -126,7 +126,7 @@ func (e *RoleSeedCleanupError) Unwrap() error { return e.Seed }
 // Implementations must be idempotent and safe to run on two nodes at once,
 // must leave the system tenant alone (the boot reconcile owns its set), and on
 // failure must delete every record they wrote before returning. Under
-// tenantctx.CallerCleansUp they leave those records instead, and CreateTenant
+// tenantcleanup.CallerCleansUp they leave those records instead, and CreateTenant
 // removes them through TenantPromptPurger.
 type TenantPromptSeeder interface {
 	// SeedTenant copies the system prompt set into tenantID.
@@ -1044,7 +1044,7 @@ func (m *DefaultTenantManager) provisionTenantContents(ctx context.Context, tena
 	}
 	// A seeder of a resumable creation leaves what a failed seed wrote.
 	partial := func(n int) {
-		if tenantctx.CallerCleansUp(ctx) {
+		if tenantcleanup.CallerCleansUp(ctx) {
 			made(n)
 		}
 	}

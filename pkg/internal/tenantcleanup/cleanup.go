@@ -11,7 +11,9 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package tenantctx
+// Package tenantcleanup says who removes what a failed step of a tenant
+// creation wrote: the seeder that wrote it, or the creation that called it.
+package tenantcleanup
 
 import "context"
 
