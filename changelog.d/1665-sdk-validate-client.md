@@ -23,8 +23,10 @@
   answered `200` before. To check one, send its tenant in `tenant_id`; the
   caller needs `tenants:read` in that tenant.
 - **A check that could not be made is a server error (go-quicbaas#1665).** A
-  store outage, for example, answers `5xx`, where it answered the `401` of a
-  pair that is not valid before.
+  store outage or a failed key derivation, for example, answers `5xx`, where it
+  answered the `401` of a pair that is not valid before. The OAuth2 token
+  endpoint answers a failed key derivation with `server_error`, not
+  `invalid_client`.
 - **The refusal carries the error code `invalid_client` (go-quicbaas#1665).**
   The `401` for a pair that is not valid carried `unauthorized`, the code of a
   caller the server cannot authenticate; it now carries `invalid_client`, so a
