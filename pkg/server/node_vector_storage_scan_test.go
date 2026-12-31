@@ -216,7 +216,9 @@ func TestNodeVectorStorage_ScanAllVectors(t *testing.T) {
 		require.NoError(t, vs.BatchUpsertVectors(ctx, ns, batch))
 	}
 
-	full, ok := vs.(interfaces.VectorFullScanner)
+	full, ok := vs.(interface {
+		ScanAllVectors(context.Context, string, *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error)
+	})
 	require.True(t, ok, "the node vector storage is a full scanner")
 	all, err := full.ScanAllVectors(ctx, ns, &interfaces.VectorScanOptions{IncludeVectors: true})
 	require.NoError(t, err)
@@ -262,7 +264,9 @@ func TestNodeVectorStorage_ScanAllVectors_Reupserted(t *testing.T) {
 		}))
 	}
 
-	full, ok := vs.(interfaces.VectorFullScanner)
+	full, ok := vs.(interface {
+		ScanAllVectors(context.Context, string, *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error)
+	})
 	require.True(t, ok, "the node vector storage is a full scanner")
 	all, err := full.ScanAllVectors(ctx, ns, &interfaces.VectorScanOptions{IncludeVectors: true})
 	require.NoError(t, err)

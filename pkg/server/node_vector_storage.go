@@ -258,11 +258,6 @@ func (n *nodeVectorStorage) ScanNamespace(ctx context.Context, namespace string,
 	return nodeVectorDataToInterface(all), nil
 }
 
-var _ interfaces.VectorFullScanner = (*nodeVectorStorage)(nil)
-var _ interfaces.VectorScanInvalidator = (*nodeVectorStorage)(nil)
-
-var _ interfaces.VectorWriteTracker = (*nodeVectorStorage)(nil)
-
 // InvalidateScan records a write of namespace that already ended, for a
 // caller that wrote the namespace through another client of the node: the
 // namespace's write revision changes and its scan snapshots are dropped.
