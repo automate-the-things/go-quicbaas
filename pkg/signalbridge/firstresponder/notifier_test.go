@@ -15,6 +15,7 @@ package firstresponder
 
 import (
 	"context"
+	"crypto/fips140"
 	"os"
 	"path/filepath"
 	"strings"
@@ -65,11 +66,18 @@ func testLogger(t *testing.T) interfaces.Logger {
 }
 
 // writeSignalAccount registers a Signal account in dir as `quicbaas
-// signalbridge register` leaves it.
+// signalbridge register` leaves it. FIPS 140-only mode refuses to make the
+// account's key; the account then holds a stand-in, as one registered outside
+// that mode would hold its key, and openedOrFIPSRefused expects its refusal.
 func writeSignalAccount(t *testing.T, dir string) {
 	t.Helper()
 	keys, err := signalbridge.NewLibSignalAdapter().GenerateIdentityKeyPair()
-	require.NoError(t, err)
+	if fips140.Enforced() {
+		requireFIPSOnlyRefusal(t, err)
+		keys = signalbridge.IdentityKeyPairMaterial{Serialized: []byte("a key made outside FIPS 140-only mode")}
+	} else {
+		require.NoError(t, err)
+	}
 	store, err := signalbridge.NewFileStateStore(dir)
 	require.NoError(t, err)
 	require.NoError(t, store.SaveAccount(&signalbridge.SignalAccount{
@@ -77,6 +85,26 @@ func writeSignalAccount(t *testing.T, dir string) {
 		IdentityKeyPairSerialized: keys.Serialized, Password: "pw",
 	}))
 	require.NoError(t, store.Close())
+}
+
+// requireFIPSOnlyRefusal fails the test unless err is the Signal bridge's typed
+// refusal of FIPS 140-only mode.
+func requireFIPSOnlyRefusal(t *testing.T, err error) {
+	t.Helper()
+	require.Truef(t, signalbridge.IsKind(err, signalbridge.ErrKindUnavailableInFIPSOnlyMode),
+		"err = %v, want %s", err, signalbridge.ErrKindUnavailableInFIPSOnlyMode)
+}
+
+// openedOrFIPSRefused reports whether opening the registered account gave a
+// client. In FIPS 140-only mode it must not: err must be the typed refusal.
+func openedOrFIPSRefused(t *testing.T, err error) bool {
+	t.Helper()
+	if fips140.Enforced() {
+		requireFIPSOnlyRefusal(t, err)
+		return false
+	}
+	require.NoError(t, err)
+	return true
 }
 
 func TestNewSDLCSignalClient(t *testing.T) {
@@ -91,11 +119,12 @@ func TestNewSDLCSignalClient(t *testing.T) {
 
 	writeSignalAccount(t, dir)
 	client, err := newClient(ctx, cfg, log)
-	require.NoError(t, err)
-	if client.Account().ACI != "aci-first-responder" {
-		t.Fatalf("logged in as %q, want the registered account", client.Account().ACI)
+	if openedOrFIPSRefused(t, err) {
+		if client.Account().ACI != "aci-first-responder" {
+			t.Fatalf("logged in as %q, want the registered account", client.Account().ACI)
+		}
+		require.NoError(t, client.Close())
 	}
-	require.NoError(t, client.Close())
 
 	bad := filepath.Join(t.TempDir(), "ca.pem")
 	require.NoError(t, os.WriteFile(bad, []byte("not a certificate"), 0o600))
@@ -120,7 +149,10 @@ func TestOpen(t *testing.T) {
 	require.Error(t, err, "opened without a role resolver")
 
 	notifier, err := Open(ctx, cfg, allowAll{}, storedRoles{}, log)
-	require.NoError(t, err)
+	if !openedOrFIPSRefused(t, err) {
+		require.Nil(t, notifier, "a notifier beside the refusal")
+		return
+	}
 	channel, err := notifier.Channel([]config.SDLCFirstResponderSignalRecipient{{ACI: opsACI, Subject: "ops"}})
 	require.NoError(t, err)
 	require.True(t, channel.Secure(), "Signal is end-to-end encrypted")
