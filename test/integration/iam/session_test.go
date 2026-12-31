@@ -17,14 +17,19 @@
 package iam_test
 
 import (
+	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -442,6 +447,96 @@ func TestSessionRevokeOtherSessions(t *testing.T) {
 	} else {
 		t.Logf("Revoke other sessions endpoint not fully implemented: %v", err)
 	}
+}
+
+// loginSessionID returns the session id (the sid claim) of the login whose
+// bearer self sends. The login stores no session record, so no list names it.
+func loginSessionID(t *testing.T, self *testCluster) string {
+	t.Helper()
+	bearer, err := self.bearer(context.Background())
+	require.NoError(t, err)
+	parts := strings.Split(bearer, ".")
+	require.Len(t, parts, 3, "the bearer is a JWT")
+	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	require.NoError(t, err, "decode the bearer's claims")
+	var claims struct {
+		SessionID string `json:"sid"`
+	}
+	require.NoError(t, json.Unmarshal(payload, &claims), "parse the bearer's claims")
+	require.NotEmpty(t, claims.SessionID, "the bearer carries its session id")
+	return claims.SessionID
+}
+
+// TestSessionOwnVerbsNeedNoPermission has a user who holds only the built-in
+// role user, which grants no permission on users or sessions, list, get and
+// end their own sessions over REST.
+func TestSessionOwnVerbsNeedNoPermission(t *testing.T) {
+	for _, perm := range []qrdbsdk.Permission{"users:read", "users:update", "user_authfactors:login"} {
+		require.False(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleUser, perm),
+			"the built-in role user holds %s, so this test would prove nothing", perm)
+	}
+
+	cluster := setupTestCluster(t)
+	defer cluster.Close()
+
+	tenantID := sharedSessionTenantID(t, cluster)
+	user := enrollPIVUser(t, cluster, tenantID, "own-sessions-"+generateUniqueUsername(),
+		builtInRoleID(t, tenantID, qrdbsdk.RoleNameUser))
+	self := pivUserView(t, cluster, user)
+
+	// listed returns the ids of the user's session records that view reads at path.
+	listed := func(view *testCluster, path string) []string {
+		t.Helper()
+		var response SessionListResponse
+		require.NoError(t, view.getJSON(path, &response), "GET %s", path)
+		ids := make([]string, 0, len(response.Sessions))
+		for _, session := range response.Sessions {
+			id, _ := session["id"].(string)
+			ids = append(ids, id)
+		}
+		return ids
+	}
+	const ownPath = "/api/v1/iam/sessions"
+
+	// The user is refused the verb that reads any user's sessions.
+	userPath := fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, user.id)
+	refused := self.getJSON(userPath, &SessionListResponse{})
+	require.Error(t, refused, "the administrator's list needs a permission")
+	require.Contains(t, refused.Error(), "HTTP 403")
+
+	first := createMockSession(t, cluster, tenantID, user.id)
+	second := createMockSession(t, cluster, tenantID, user.id)
+	third := createMockSession(t, cluster, tenantID, user.id)
+	require.ElementsMatch(t, []string{first.ID, second.ID, third.ID}, listed(self, ownPath))
+
+	var got SessionResponse
+	require.NoError(t, self.getJSON(ownPath+"/"+first.ID, &got), "the user gets their own session")
+	require.Equal(t, first.ID, got.ID)
+
+	require.NoError(t, self.deleteJSON(ownPath+"/"+first.ID), "the user ends their own session")
+	gone := self.getJSON(ownPath+"/"+first.ID, &SessionResponse{})
+	require.Error(t, gone, "an ended session is not found")
+	require.Contains(t, gone.Error(), "HTTP 404")
+	require.ElementsMatch(t, []string{second.ID, third.ID}, listed(self, ownPath))
+
+	// Keeping the login's own session leaves the bearer working.
+	current := loginSessionID(t, self)
+	var kept map[string]interface{}
+	require.NoError(t, self.postJSON(ownPath+"/revoke-others", map[string]interface{}{
+		"keep_session_id": current,
+	}, &kept), "the user ends all their other sessions")
+	require.Equal(t, current, kept["kept_session_id"])
+	require.Empty(t, listed(self, ownPath))
+
+	// Ending all sessions ends the login too, so the tenant's admin reads the
+	// records afterwards.
+	last := createMockSession(t, cluster, tenantID, user.id)
+	require.Equal(t, []string{last.ID}, listed(self, ownPath))
+	require.NoError(t, self.deleteJSON(ownPath), "the user ends all their own sessions")
+	require.Empty(t, listed(cluster.asTenantAdmin(t, tenantID), userPath))
+	ended := self.getJSON(ownPath, &SessionListResponse{})
+	require.Error(t, ended, "the bearer ends with its session")
+	require.Contains(t, ended.Error(), "HTTP 401")
 }
 
 // TestSessionExpiration tests session expiration handling.
