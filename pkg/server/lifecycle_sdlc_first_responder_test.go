@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/notify"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
@@ -126,6 +127,101 @@ func TestSDLCFirstResponders_NotifyEachTenantOverItsOwnSlack(t *testing.T) {
 	case body := <-postsB:
 		t.Fatalf("tenant-b, with an empty inbox, was sent %q", body)
 	default:
+	}
+}
+
+// guardedTaskInbox is the attention inbox over the real task service, with its
+// task store and its tenant guard set as the server sets them. It holds one
+// parked task per tenant, whose subject is subjects[tenant].
+func guardedTaskInbox(t *testing.T, subjects map[string]string) *sdlc.AttentionService {
+	t.Helper()
+	log := logger.NewAdapter(newDrainTestLogger(t))
+	tasks, err := orchestration.NewAgentService(orchestration.NewInMemoryAgentStore(), nil, log)
+	if err != nil {
+		t.Fatalf("NewAgentService: %v", err)
+	}
+	wirer, ok := tasks.(interface {
+		SetTaskStore(store orchestration.TaskStore)
+		SetTenantGuard(guard *orchestration.TenantGuard)
+	})
+	if !ok {
+		t.Fatal("the task service no longer accepts a task store and a tenant guard")
+	}
+	wirer.SetTaskStore(orchestration.NewTaskStore(orchestration.NewMemoryTaskKV(), orchestration.NewProcessClaimArbiter()))
+	wirer.SetTenantGuard(orchestration.NewTenantGuard(log))
+	for tenantID, subject := range subjects {
+		ctx := orchestration.ContextWithTenant(context.Background(), tenantID)
+		if _, err := tasks.CreateTask(ctx, &orchestration.CreateTaskRequest{TenantID: tenantID, Subject: subject,
+			Park: &orchestration.BlockReason{Kind: orchestration.TaskBlockKindNeedsInfo, Message: "an operator must decide"},
+		}); err != nil {
+			t.Fatalf("CreateTask in %s: %v", tenantID, err)
+		}
+	}
+	inbox, err := sdlc.NewAttentionService(sdlc.AttentionServiceConfig{
+		Tasks: tasks, Bindings: stubSDLCPorts{}, Forges: stubSDLCPorts{}, Projects: stubSDLCPorts{},
+	})
+	if err != nil {
+		t.Fatalf("NewAttentionService: %v", err)
+	}
+	return inbox
+}
+
+// TestSDLCFirstResponders_SweepEachTenantThroughTheTenantGuard proves each
+// sweep runs in its own tenant: the task service refuses a call whose context
+// names no tenant, and each tenant's webhook gets that tenant's parked task
+// and not the other's.
+func TestSDLCFirstResponders_SweepEachTenantThroughTheTenantGuard(t *testing.T) {
+	subjects := map[string]string{"tenant-a": "the deploy needs a ruling", "tenant-b": "the schema needs an owner"}
+	hookA, postsA := slackWebhook(t)
+	hookB, postsB := slackWebhook(t)
+	cfg := config.SDLCFirstResponder{Enabled: true, Interval: time.Hour, Tenants: []config.SDLCFirstResponderTenant{
+		{TenantID: "tenant-a", SlackWebhookSecret: "notify/slack"},
+		{TenantID: "tenant-b", SlackWebhookSecret: "notify/slack"},
+	}}
+	type sweep struct {
+		tenantID string
+		result   sdlc.FirstResponderSweep
+		err      error
+	}
+	swept := make(chan sweep, 2)
+	responders, err := newSDLCFirstResponders(cfg, sdlcFirstResponderDeps{
+		Attention: guardedTaskInbox(t, subjects),
+		Secrets: responderSecrets{
+			"tenant-a/notify/slack": hookA.URL + "/hook",
+			"tenant-b/notify/slack": hookB.URL + "/hook",
+		},
+		SlackClient: hookA.Client(),
+		OnSweep: func(tenantID string, result sdlc.FirstResponderSweep, err error) {
+			swept <- sweep{tenantID: tenantID, result: result, err: err}
+		},
+	})
+	if err != nil {
+		t.Fatalf("newSDLCFirstResponders: %v", err)
+	}
+
+	s := testReconcileServer(t)
+	s.runSDLCFirstResponders(responders)
+	t.Cleanup(s.stopSDLCFirstResponders)
+	for range responders {
+		select {
+		case got := <-swept:
+			if got.err != nil || got.result.Notified != 1 {
+				t.Errorf("sweep of %s = %+v, err %v; want its one task notified", got.tenantID, got.result, got.err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("a tenant was never swept")
+		}
+	}
+	s.stopSDLCFirstResponders()
+
+	for tenantID, posts := range map[string]chan string{"tenant-a": postsA, "tenant-b": postsB} {
+		if len(posts) != 1 {
+			t.Errorf("%s's Slack got %d post(s), want one", tenantID, len(posts))
+			continue
+		}
+		if body := <-posts; !strings.Contains(body, subjects[tenantID]) {
+			t.Errorf("%s's Slack got %q, want its own task %q", tenantID, body, subjects[tenantID])
+		}
 	}
 }
 
