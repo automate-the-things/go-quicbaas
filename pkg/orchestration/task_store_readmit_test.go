@@ -19,10 +19,9 @@ import (
 )
 
 // TestTaskTransitions_FailedIsReadmissible is the regression guard for
-// go-quicbaas#945. `failed` was a terminal sink with NO outgoing transitions,
-// so ReadmitTask — the only recovery verb — could never move a failed task and
-// answered a bare 500. Nine tasks on the burn-in node died permanently from
-// container and daemon faults during a deploy window because of it.
+// go-quicbaas#945. If `failed` had no outgoing transition, ReadmitTask — the only
+// recovery verb — could never move a failed task, and a task that failed from a
+// container or daemon fault would be lost for good.
 func TestTaskTransitions_FailedIsReadmissible(t *testing.T) {
 	t.Parallel()
 	if !taskTransitionAllowed(TaskStatusFailed, TaskStatusPending) {
@@ -61,8 +60,7 @@ func TestTaskTransitions_CompletedStaysTerminal(t *testing.T) {
 // TestReadmitTask_GrantsAnAllowanceToAnExhaustedTask is the other half of
 // go-quicbaas#945. Moving a task to pending restores its state; the dispatcher
 // then refuses it with "attempt budget exhausted" unless readmission also grants
-// an allowance. Measured on the burn-in node: twelve readmitted tasks sat at
-// pending=12 dispatched=0 until this existed.
+// an allowance.
 func TestReadmitTask_GrantsAnAllowanceToAnExhaustedTask(t *testing.T) {
 	t.Parallel()
 	store := NewInMemoryTaskStore()
@@ -131,13 +129,12 @@ func TestReadmitTask_LeavesAHealthyBudgetAlone(t *testing.T) {
 // TestReadmitTask_ReturnsTheTaskToTheDISPATCHER is the third and last half of
 // go-quicbaas#945, and the only one whose failure is silent.
 //
-// Readmission cleared the block, the claim, the retry hold and the budget, but
-// left SpawnedJobID naming the dead job. partitionDispatchCandidates reads that
-// field as "this task has a live attempt" and skips it with a bare `continue` —
-// so the task is not dispatched AND not refused, meaning no reason is ever
-// written to it and no line ever appears in the log. Measured on the burn-in
-// node: pending=5 inflight=1 slots=0 dispatched=0, five readmitted tasks, and
-// not one refusal naming any of them.
+// Clearing the block, the claim, the retry hold and the budget is not enough: a
+// SpawnedJobID left naming the dead job strands the task.
+// partitionDispatchCandidates reads that field as "this task has a live attempt"
+// and skips it with a bare `continue` — so the task is not dispatched AND not
+// refused, meaning no reason is ever written to it and no line ever appears in
+// the log.
 //
 // The assertion is deliberately made through the dispatcher's own predicate
 // rather than on the field: the field is the mechanism, but "a readmitted task

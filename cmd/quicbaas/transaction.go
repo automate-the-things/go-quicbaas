@@ -17,7 +17,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -30,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // defaultTransactionRESTAddress is the --rest default: the daemon's
@@ -425,14 +425,11 @@ func runTxnExecuteCommand(cmd *cobra.Command, args []string) error {
 
 	// Create HTTP client. QuicBaaS bans insecure TLS — when HTTPS is in use,
 	// trust the CA via --tls-ca.
-	client := &http.Client{
-		Timeout: globalTimeout,
-	}
+	client := sdktransport.NewTLS13Client(globalTimeout)
 	if tlsCfg, tlsErr := buildTLSConfig(); tlsErr != nil {
 		return errors.Wrapf(tlsErr, errors.ErrConfiguration, "txn execute", "failed to build TLS config")
 	} else if tlsCfg != nil {
-		tlsCfg.MinVersion = tls.VersionTLS13
-		client.Transport = &http.Transport{TLSClientConfig: tlsCfg}
+		client.Transport = sdktransport.RefuseBelowTLS13(&http.Transport{TLSClientConfig: sdktransport.TLS13ClientConfig(tlsCfg)})
 	}
 
 	// Create request
