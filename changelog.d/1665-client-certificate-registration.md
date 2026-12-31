@@ -26,6 +26,8 @@
   secret at registration, and a secret is refused from it on every grant, at
   introspection and at revocation. A record that stores no method keeps its
   secret. (#1665)
+- A `tls_client_auth` or `self_signed_tls_client_auth` client gets only the grant
+  `client_credentials` by default, and any other grant is refused. (#1665)
 - A dynamic client registration `PUT` replaces the client's certificates: a
   `jwks` or `jwks_uri` that the body leaves out is removed, and a
   `self_signed_tls_client_auth` body with neither is refused. (#1665)

@@ -49,6 +49,22 @@ func (e *IAMContextError) Unwrap() error {
 	return e.Cause
 }
 
+// CertificateClientGrantError is returned when a client of a certificate
+// method (tls_client_auth, self_signed_tls_client_auth) is registered or
+// updated with a grant type other than client_credentials. Such a client has
+// no secret, and the token endpoint grants it client_credentials alone, so any
+// other grant would register a client that can never get a token.
+type CertificateClientGrantError struct {
+	Method    string
+	GrantType string
+}
+
+// Error implements the error interface.
+func (e *CertificateClientGrantError) Error() string {
+	return "a client of token endpoint auth method " + e.Method + " may use only the grant type " +
+		GrantTypeClientCredentials + ", not " + e.GrantType
+}
+
 // AppFieldNotStoredError is returned when an application update carries
 // fields that Application has no place for. The update is refused whole:
 // a field the service cannot apply is never silently dropped.
