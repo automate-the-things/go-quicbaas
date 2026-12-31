@@ -150,17 +150,17 @@ func newQRDBTimeSeriesServicerProxy(s *Server) *qrdbTimeSeriesServicerProxy {
 }
 
 func (p *qrdbTimeSeriesServicerProxy) servicer(ctx context.Context) (context.Context, timeseries.TimeSeriesServicer, error) {
-	ctx = qrdbTimeSeriesCallContext(ctx)
+	ctx = qrdbScopedCallContext(ctx)
 	svc, err := p.registry.timeSeriesService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 	return ctx, svc, err
 }
 
-// qrdbTimeSeriesCallContext binds the tenant an in-process SDK caller named
+// qrdbScopedCallContext binds the tenant an in-process SDK caller named
 // with transport.ContextWithTenant under go-qrdb's central key, as the SDK's
 // embedded transport does for its own services. A tenant already bound
 // under the central key is kept. With neither, ctx is returned unchanged
 // and the scope resolves as before.
-func qrdbTimeSeriesCallContext(ctx context.Context) context.Context {
+func qrdbScopedCallContext(ctx context.Context) context.Context {
 	if _, ok := tenantctx.Lookup(ctx); ok {
 		return ctx
 	}
