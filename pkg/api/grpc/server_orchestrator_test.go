@@ -210,10 +210,6 @@ func (*grpcTestAgentService) CloseBlockedTask(_ context.Context, _, _ string, _ 
 	return nil
 }
 
-func (m *grpcTestAgentService) BumpTaskReviewRoundBudget(_ context.Context, _, _ string) (int, error) {
-	return 0, nil
-}
-
 func (m *grpcTestAgentService) DeleteTask(ctx context.Context, tenantID, taskID string) error {
 	if m.deleteTaskFunc != nil {
 		return m.deleteTaskFunc(ctx, tenantID, taskID)

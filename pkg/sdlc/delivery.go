@@ -298,6 +298,16 @@ type Delivery struct {
 	// changed a file is not something to warn the next worker about.
 	LastTurn *AgentTurn `json:"last_turn,omitempty"`
 
+	// ReviewRoundBonus extends the binding's review rounds by this many for
+	// THIS task only: the rounds a person granted from the attention inbox
+	// after a review that did not converge (ExtendReviewRounds).
+	//
+	// BOUNDED (see MaxReviewRoundBonus) and ADDITIVE: it is never decreased,
+	// so a task granted a round by two escalations keeps both. It belongs to
+	// the task rather than the attempt, so PutDelivery carries it into the
+	// next attempt's record.
+	ReviewRoundBonus int `json:"review_round_bonus,omitempty"`
+
 	// Production is the authorization the production tier waits for, and the
 	// ruler's answer once there is one. It is on the record so the wait
 	// survives a restart without asking twice.

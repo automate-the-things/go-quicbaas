@@ -177,66 +177,6 @@ func TestAgentService_ReadmitTask_Errors(t *testing.T) {
 	})
 }
 
-func TestAgentService_BumpTaskReviewRoundBudget_CallsStore(t *testing.T) {
-	t.Parallel()
-
-	store := &mockTaskStore{bumpBonus: 2}
-	svc, _ := newTaskServiceWithStore(t, store)
-
-	bonus, err := svc.BumpTaskReviewRoundBudget(context.Background(), "tenant-1", "task-1")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if bonus != 2 {
-		t.Fatalf("bonus = %d, want 2", bonus)
-	}
-
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	if len(store.bumpCalls) != 1 {
-		t.Fatalf("expected 1 BumpReviewRoundBudget call, got %d", len(store.bumpCalls))
-	}
-	if call := store.bumpCalls[0]; call.TenantID != "tenant-1" || call.TaskID != "task-1" {
-		t.Fatalf("store received %+v", call)
-	}
-}
-
-func TestAgentService_BumpTaskReviewRoundBudget_Errors(t *testing.T) {
-	t.Parallel()
-
-	t.Run("no task store", func(t *testing.T) {
-		t.Parallel()
-		svc, _ := newTaskServiceWithStore(t, nil)
-		if _, err := svc.BumpTaskReviewRoundBudget(context.Background(), "tenant-1", "task-1"); !errors.Is(err, ErrTaskStoreRequired) {
-			t.Fatalf("expected ErrTaskStoreRequired, got %v", err)
-		}
-	})
-	t.Run("missing tenant", func(t *testing.T) {
-		t.Parallel()
-		svc, _ := newTaskServiceWithStore(t, &mockTaskStore{})
-		if _, err := svc.BumpTaskReviewRoundBudget(context.Background(), "", "task-1"); !errors.Is(err, ErrTenantIDRequired) {
-			t.Fatalf("expected ErrTenantIDRequired, got %v", err)
-		}
-	})
-	t.Run("missing task id", func(t *testing.T) {
-		t.Parallel()
-		svc, _ := newTaskServiceWithStore(t, &mockTaskStore{})
-		if _, err := svc.BumpTaskReviewRoundBudget(context.Background(), "tenant-1", ""); !errors.Is(err, ErrTaskIDRequired) {
-			t.Fatalf("expected ErrTaskIDRequired, got %v", err)
-		}
-	})
-	t.Run("store error propagates", func(t *testing.T) {
-		t.Parallel()
-		store := &mockTaskStore{bumpErr: &ReviewRoundBudgetExhaustedError{TaskID: "task-1", Max: MaxReviewRoundBonus}}
-		svc, _ := newTaskServiceWithStore(t, store)
-		_, err := svc.BumpTaskReviewRoundBudget(context.Background(), "tenant-1", "task-1")
-		var exhausted *ReviewRoundBudgetExhaustedError
-		if !errors.As(err, &exhausted) {
-			t.Fatalf("expected ReviewRoundBudgetExhaustedError, got %v", err)
-		}
-	})
-}
-
 func TestAgentService_BlockThenReadmit_EndToEnd(t *testing.T) {
 	t.Parallel()
 

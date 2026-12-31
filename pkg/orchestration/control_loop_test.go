@@ -249,10 +249,6 @@ func (*controlLoopMockService) CloseBlockedTask(_ context.Context, _, _ string, 
 	return nil
 }
 
-func (m *controlLoopMockService) BumpTaskReviewRoundBudget(_ context.Context, _, _ string) (int, error) {
-	return 0, nil
-}
-
 func (m *controlLoopMockService) DeleteTask(_ context.Context, _, _ string) error {
 	return nil
 }

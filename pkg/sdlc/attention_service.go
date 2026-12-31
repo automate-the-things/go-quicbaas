@@ -34,14 +34,13 @@ import (
 const attentionRulingActor = "Owner ruling (via QuicBaaS)"
 
 // AttentionTaskService is the attention inbox's whole view of the task
-// engine: it pages blocked tasks and drives the three verbs a resolution may
+// engine: it pages blocked tasks and drives the two verbs a resolution may
 // call. orchestration.AgentService satisfies it.
 type AttentionTaskService interface {
 	GetTask(ctx context.Context, tenantID, taskID string) (*orchestration.Task, error)
 	ListTasksPage(ctx context.Context, tenantID string, filter *orchestration.TaskFilter, page *orchestration.Page) (*orchestration.PageResult[*orchestration.Task], error)
 	ReadmitTask(ctx context.Context, tenantID, taskID string) error
 	CloseBlockedTask(ctx context.Context, tenantID, taskID string, result *orchestration.TaskResult) error
-	BumpTaskReviewRoundBudget(ctx context.Context, tenantID, taskID string) (int, error)
 }
 
 var _ AttentionTaskService = (orchestration.AgentService)(nil)
@@ -84,8 +83,11 @@ type AttentionBarrierReader interface {
 
 // AttentionServiceConfig wires the attention inbox.
 type AttentionServiceConfig struct {
-	// Tasks pages blocked tasks and drives readmit/complete/bump. Required.
+	// Tasks pages blocked tasks and drives readmit/complete. Required.
 	Tasks AttentionTaskService
+
+	// Deliveries holds the review rounds granted to a task. Required.
+	Deliveries DeliveryStore
 
 	// Bindings resolves the forge a project's tasks are commented on.
 	// Required.
@@ -122,23 +124,26 @@ type AttentionServiceConfig struct {
 // AttentionService lists everything only an operator can clear and drives
 // the resolutions the inbox offers.
 type AttentionService struct {
-	tasks    AttentionTaskService
-	bindings BindingReader
-	forges   ForgeResolver
-	projects ProjectReader
-	fleet    AttentionFleetReader
-	accounts AttentionAccountReader
-	barrier  AttentionBarrierReader
-	now      func() time.Time
-	rulers   RulerPolicy
+	tasks      AttentionTaskService
+	deliveries DeliveryStore
+	bindings   BindingReader
+	forges     ForgeResolver
+	projects   ProjectReader
+	fleet      AttentionFleetReader
+	accounts   AttentionAccountReader
+	barrier    AttentionBarrierReader
+	now        func() time.Time
+	rulers     RulerPolicy
 }
 
-// NewAttentionService wires the service; Tasks, Bindings, Forges and
-// Projects are required, the alert sources are not.
+// NewAttentionService wires the service; Tasks, Deliveries, Bindings, Forges
+// and Projects are required, the alert sources are not.
 func NewAttentionService(cfg AttentionServiceConfig) (*AttentionService, error) {
 	switch {
 	case cfg.Tasks == nil:
 		return nil, &InvalidInputError{Field: "tasks", Message: "the inbox lists blocked tasks and drives their resolution through the engine's own verbs"}
+	case cfg.Deliveries == nil:
+		return nil, &InvalidInputError{Field: "deliveries", Message: "the review rounds granted to a task live on its delivery"}
 	case cfg.Bindings == nil:
 		return nil, &InvalidInputError{Field: "bindings", Message: "the forge a ruling is posted to lives on the project's binding"}
 	case cfg.Forges == nil:
@@ -154,7 +159,7 @@ func NewAttentionService(cfg AttentionServiceConfig) (*AttentionService, error) 
 		now = time.Now
 	}
 	return &AttentionService{
-		tasks: cfg.Tasks, bindings: cfg.Bindings, forges: cfg.Forges, projects: cfg.Projects,
+		tasks: cfg.Tasks, deliveries: cfg.Deliveries, bindings: cfg.Bindings, forges: cfg.Forges, projects: cfg.Projects,
 		fleet: cfg.Fleet, accounts: cfg.Accounts, barrier: cfg.Barrier, now: now,
 		rulers: cfg.Rulers,
 	}, nil
@@ -575,6 +580,14 @@ func (s *AttentionService) Resolve(ctx context.Context, tenantID, taskID string,
 		return nil, &orchestration.TaskInvalidStateError{TaskID: taskID, CurrentState: task.Status, TargetState: orchestration.TaskStatusBlocked}
 	}
 
+	// A round that cannot be granted is refused before the ruling announces
+	// it on the issue.
+	if resolution.Action == AttentionAllowAnotherRound {
+		if _, err := extendableDelivery(ctx, s.deliveries, tenantID, taskID); err != nil {
+			return nil, err
+		}
+	}
+
 	names := map[string]string{}
 	item := s.taskItem(ctx, tenantID, task, names)
 
@@ -637,8 +650,19 @@ func (s *AttentionService) readmit(ctx context.Context, tenantID string, task *o
 
 // allowAnotherRound raises the task's review-round budget by one, then
 // readmits it.
+//
+// THE TASK IS READ AGAIN FIRST. Posting the ruling took forge round trips, and
+// a task another caller settled meanwhile must not be granted a round nobody
+// is waiting to spend.
 func (s *AttentionService) allowAnotherRound(ctx context.Context, tenantID string, task *orchestration.Task, item *AttentionItem, resolution AttentionResolution) error {
-	if _, err := s.tasks.BumpTaskReviewRoundBudget(ctx, tenantID, task.ID); err != nil {
+	current, err := s.tasks.GetTask(ctx, tenantID, task.ID)
+	if err != nil {
+		return err
+	}
+	if current.Status != orchestration.TaskStatusBlocked {
+		return &orchestration.TaskInvalidStateError{TaskID: task.ID, CurrentState: current.Status, TargetState: orchestration.TaskStatusBlocked}
+	}
+	if _, err := ExtendReviewRounds(ctx, s.deliveries, tenantID, task.ID); err != nil {
 		return err
 	}
 	return s.readmit(ctx, tenantID, task, item, resolution)

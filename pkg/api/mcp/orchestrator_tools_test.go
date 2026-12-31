@@ -388,10 +388,6 @@ func (*mockAgentService) CloseBlockedTask(_ context.Context, _, _ string, _ *orc
 	return nil
 }
 
-func (m *mockAgentService) BumpTaskReviewRoundBudget(_ context.Context, _, _ string) (int, error) {
-	return 0, nil
-}
-
 func (m *mockAgentService) DeleteTask(ctx context.Context, tenantID, taskID string) error {
 	if m.deleteTaskFn != nil {
 		return m.deleteTaskFn(ctx, tenantID, taskID)

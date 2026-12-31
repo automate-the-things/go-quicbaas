@@ -168,7 +168,7 @@ func TestNewUnblockSweeper_RefusesAMalformedRulerPolicy(t *testing.T) {
 
 func TestNewAttentionService_RefusesAMalformedRulerPolicy(t *testing.T) {
 	_, err := NewAttentionService(AttentionServiceConfig{
-		Tasks: newFakeAttentionTasks(), Bindings: &fakeBindings{}, Forges: &fakeForges{},
+		Tasks: newFakeAttentionTasks(), Deliveries: newTestStore(t), Bindings: &fakeBindings{}, Forges: &fakeForges{},
 		Projects: &fakeProjects{projects: map[string]*orchestration.Project{}},
 		Rulers:   RulerPolicy{Tenants: map[string][]string{"": {"ops"}}},
 	})

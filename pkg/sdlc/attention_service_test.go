@@ -34,9 +34,11 @@ type fakeAttentionTasks struct {
 	tasks map[string]*orchestration.Task
 	calls []string
 
-	bumpErr     error
 	readmitErr  error
 	completeErr error
+
+	// onReadmit, when set, observes the world at the moment of a readmit.
+	onReadmit func(taskID string)
 }
 
 func newFakeAttentionTasks(tasks ...*orchestration.Task) *fakeAttentionTasks {
@@ -77,6 +79,9 @@ func (f *fakeAttentionTasks) ReadmitTask(_ context.Context, _, taskID string) er
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "readmit:"+taskID)
+	if f.onReadmit != nil {
+		f.onReadmit(taskID)
+	}
 	if f.readmitErr != nil {
 		return f.readmitErr
 	}
@@ -104,18 +109,6 @@ func (f *fakeAttentionTasks) CloseBlockedTask(_ context.Context, _, taskID strin
 	return nil
 }
 
-func (f *fakeAttentionTasks) BumpTaskReviewRoundBudget(_ context.Context, _, taskID string) (int, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls = append(f.calls, "bump:"+taskID)
-	if f.bumpErr != nil {
-		return 0, f.bumpErr
-	}
-	task := f.tasks[taskID]
-	task.ReviewRoundBonus++
-	return task.ReviewRoundBonus, nil
-}
-
 func (f *fakeAttentionTasks) callLog() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -136,24 +129,36 @@ func blockedFixtureTask(reason string, kind orchestration.TaskBlockKind) *orches
 // attentionFixture wires an AttentionService with fakes an individual test
 // can inspect and mutate.
 type attentionFixture struct {
-	service  *AttentionService
-	tasks    *fakeAttentionTasks
-	forge    *fakeForge
-	bindings *fakeBindings
-	projects *fakeProjects
+	service    *AttentionService
+	tasks      *fakeAttentionTasks
+	deliveries *Store
+	forge      *fakeForge
+	bindings   *fakeBindings
+	projects   *fakeProjects
+}
+
+// roundBonus reads the review rounds granted to taskID.
+func (f *attentionFixture) roundBonus(t *testing.T, taskID string) int {
+	t.Helper()
+	delivery, err := f.deliveries.GetDelivery(context.Background(), testTenant, taskID)
+	if err != nil {
+		t.Fatalf("GetDelivery: %v", err)
+	}
+	return delivery.ReviewRoundBonus
 }
 
 func newAttentionFixture(t *testing.T, tasks ...*orchestration.Task) *attentionFixture {
 	t.Helper()
 	f := &attentionFixture{
-		tasks:    newFakeAttentionTasks(tasks...),
-		forge:    newFakeForge(),
-		bindings: &fakeBindings{binding: testBinding()},
-		projects: &fakeProjects{projects: map[string]*orchestration.Project{testProject: testOrchProject()}},
+		tasks:      newFakeAttentionTasks(tasks...),
+		deliveries: newTestStore(t),
+		forge:      newFakeForge(),
+		bindings:   &fakeBindings{binding: testBinding()},
+		projects:   &fakeProjects{projects: map[string]*orchestration.Project{testProject: testOrchProject()}},
 	}
 	f.forge.putIssue(77, "the parked issue")
 	svc, err := NewAttentionService(AttentionServiceConfig{
-		Tasks: f.tasks, Bindings: f.bindings, Forges: &fakeForges{forge: f.forge},
+		Tasks: f.tasks, Deliveries: f.deliveries, Bindings: f.bindings, Forges: &fakeForges{forge: f.forge},
 		Projects: f.projects,
 	})
 	if err != nil {
@@ -169,7 +174,7 @@ func newAttentionFixture(t *testing.T, tasks ...*orchestration.Task) *attentionF
 
 func TestNewAttentionService_RefusesEachMissingCollaborator(t *testing.T) {
 	full := AttentionServiceConfig{
-		Tasks: newFakeAttentionTasks(), Bindings: &fakeBindings{}, Forges: &fakeForges{},
+		Tasks: newFakeAttentionTasks(), Deliveries: newTestStore(t), Bindings: &fakeBindings{}, Forges: &fakeForges{},
 		Projects: &fakeProjects{projects: map[string]*orchestration.Project{}},
 	}
 	cases := []struct {
@@ -177,6 +182,7 @@ func TestNewAttentionService_RefusesEachMissingCollaborator(t *testing.T) {
 		mutate func(*AttentionServiceConfig)
 	}{
 		{"tasks", func(c *AttentionServiceConfig) { c.Tasks = nil }},
+		{"deliveries", func(c *AttentionServiceConfig) { c.Deliveries = nil }},
 		{"bindings", func(c *AttentionServiceConfig) { c.Bindings = nil }},
 		{"forges", func(c *AttentionServiceConfig) { c.Forges = nil }},
 		{"projects", func(c *AttentionServiceConfig) { c.Projects = nil }},
@@ -194,7 +200,7 @@ func TestNewAttentionService_RefusesEachMissingCollaborator(t *testing.T) {
 
 func TestNewAttentionService_ValidConfigSucceeds(t *testing.T) {
 	svc, err := NewAttentionService(AttentionServiceConfig{
-		Tasks: newFakeAttentionTasks(), Bindings: &fakeBindings{}, Forges: &fakeForges{},
+		Tasks: newFakeAttentionTasks(), Deliveries: newTestStore(t), Bindings: &fakeBindings{}, Forges: &fakeForges{},
 		Projects: &fakeProjects{projects: map[string]*orchestration.Project{}},
 	})
 	if err != nil {
@@ -418,7 +424,7 @@ func TestAttentionService_Resolve_CloseAsDoneOnTheRealEngine(t *testing.T) {
 	task := rig.park(t, "the owner must decide whether this is still wanted")
 
 	svc, err := NewAttentionService(AttentionServiceConfig{
-		Tasks: rig.svc, Bindings: rig.hooks.store, Forges: &fakeForges{forge: rig.hooks.forge},
+		Tasks: rig.svc, Deliveries: rig.hooks.store, Bindings: rig.hooks.store, Forges: &fakeForges{forge: rig.hooks.forge},
 		Projects: &fakeProjects{projects: map[string]*orchestration.Project{testProject: testOrchProject()}},
 	})
 	if err != nil {
@@ -440,26 +446,85 @@ func TestAttentionService_Resolve_CloseAsDoneOnTheRealEngine(t *testing.T) {
 	}
 }
 
-func TestAttentionService_Resolve_AllowAnotherRoundBumpsBeforeReadmitting(t *testing.T) {
+func TestAttentionService_Resolve_AllowAnotherRoundGrantsBeforeReadmitting(t *testing.T) {
 	task := blockedFixtureTask(fixtureReviewRoundsExhausted, orchestration.TaskBlockKindEscalated)
 	f := newAttentionFixture(t, task)
+	putTestDelivery(t, f.deliveries, task.ID, 0)
+	atReadmit := -1
+	f.tasks.onReadmit = func(taskID string) { atReadmit = f.roundBonus(t, taskID) }
 
 	if _, err := f.service.Resolve(context.Background(), testTenant, task.ID, AttentionResolution{Action: AttentionAllowAnotherRound}); err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
 
-	wantOrder := []string{"bump:" + task.ID, "readmit:" + task.ID}
-	if calls := f.tasks.callLog(); !equalStrings(calls, wantOrder) {
-		t.Fatalf("call log = %v, want %v (bump BEFORE readmit)", calls, wantOrder)
+	if calls := f.tasks.callLog(); !equalStrings(calls, []string{"readmit:" + task.ID}) {
+		t.Fatalf("call log = %v, want one readmit", calls)
 	}
-	if task.ReviewRoundBonus != 1 {
-		t.Errorf("ReviewRoundBonus = %d, want 1", task.ReviewRoundBonus)
+	if atReadmit != 1 {
+		t.Errorf("ReviewRoundBonus when the task was readmitted = %d, want 1 (granted BEFORE the readmit)", atReadmit)
+	}
+}
+
+// A round that cannot be granted is refused with nothing posted and nothing
+// moved: a ruling on the issue announcing a round the task never got would be
+// read as granted.
+func TestAttentionService_Resolve_AllowAnotherRoundRefusedPostsNothing(t *testing.T) {
+	unreadable := errors.New("the store is unreachable")
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, f *attentionFixture, taskID string)
+		want  error
+	}{
+		{"no delivery", func(*testing.T, *attentionFixture, string) {}, ErrInvalidInput},
+		{"at the maximum", func(t *testing.T, f *attentionFixture, taskID string) {
+			putTestDelivery(t, f.deliveries, taskID, MaxReviewRoundBonus)
+		}, ErrInvalidInput},
+		{"unreadable delivery", func(_ *testing.T, f *attentionFixture, _ string) {
+			f.service.deliveries = &unreadableDeliveries{Store: f.deliveries, err: unreadable}
+		}, unreadable},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			task := blockedFixtureTask(fixtureReviewRoundsExhausted, orchestration.TaskBlockKindEscalated)
+			f := newAttentionFixture(t, task)
+			c.setup(t, f, task.ID)
+
+			_, err := f.service.Resolve(context.Background(), testTenant, task.ID, AttentionResolution{Action: AttentionAllowAnotherRound})
+			if !errors.Is(err, c.want) {
+				t.Fatalf("Resolve = %v, want %v", err, c.want)
+			}
+			if comments := f.forge.commentsOn(77); len(comments) != 0 {
+				t.Errorf("a refused round was announced on the issue: %+v", comments)
+			}
+			if calls := f.tasks.callLog(); len(calls) != 0 {
+				t.Errorf("call log = %v, want the task untouched", calls)
+			}
+		})
+	}
+}
+
+// A task another caller settled while the ruling was being posted is granted
+// nothing.
+func TestAttentionService_AllowAnotherRoundRefusesATaskNoLongerParked(t *testing.T) {
+	task := blockedFixtureTask(fixtureReviewRoundsExhausted, orchestration.TaskBlockKindEscalated)
+	f := newAttentionFixture(t, task)
+	putTestDelivery(t, f.deliveries, task.ID, 0)
+	read := *task
+	task.Status = orchestration.TaskStatusPending
+
+	err := f.service.allowAnotherRound(context.Background(), testTenant, &read, &AttentionItem{}, AttentionResolution{Action: AttentionAllowAnotherRound})
+	if !errors.Is(err, orchestration.ErrTaskInvalidState) {
+		t.Fatalf("allowAnotherRound = %v, want ErrTaskInvalidState", err)
+	}
+	if bonus := f.roundBonus(t, task.ID); bonus != 0 {
+		t.Errorf("ReviewRoundBonus = %d, want 0", bonus)
 	}
 }
 
 func TestAttentionService_Resolve_AllowAnotherRoundPostsTheOperatorsScopeInOneComment(t *testing.T) {
 	task := blockedFixtureTask(fixtureReviewRoundsExhausted, orchestration.TaskBlockKindEscalated)
 	f := newAttentionFixture(t, task)
+	putTestDelivery(t, f.deliveries, task.ID, 0)
 
 	scope := "Fix only the ext2 comment at filesystem.go:21; scope is frozen."
 	if _, err := f.service.Resolve(context.Background(), testTenant, task.ID, AttentionResolution{Action: AttentionAllowAnotherRound, Answer: scope}); err != nil {
@@ -480,14 +545,15 @@ func TestAttentionService_Resolve_AllowAnotherRoundPostsTheOperatorsScopeInOneCo
 	if strings.Index(body, scope) > strings.Index(body, "One more review round is granted") {
 		t.Errorf("comment body = %q, want the scope ahead of the grant", body)
 	}
-	if task.ReviewRoundBonus != 1 {
-		t.Errorf("ReviewRoundBonus = %d, want 1", task.ReviewRoundBonus)
+	if bonus := f.roundBonus(t, task.ID); bonus != 1 {
+		t.Errorf("ReviewRoundBonus = %d, want 1", bonus)
 	}
 }
 
 func TestAttentionService_Resolve_AllowAnotherRoundWithBlankTextPostsOnlyTheGrant(t *testing.T) {
 	task := blockedFixtureTask(fixtureReviewRoundsExhausted, orchestration.TaskBlockKindEscalated)
 	f := newAttentionFixture(t, task)
+	putTestDelivery(t, f.deliveries, task.ID, 0)
 
 	if _, err := f.service.Resolve(context.Background(), testTenant, task.ID, AttentionResolution{Action: AttentionAllowAnotherRound, Answer: "  \n\t "}); err != nil {
 		t.Fatalf("Resolve: %v", err)
