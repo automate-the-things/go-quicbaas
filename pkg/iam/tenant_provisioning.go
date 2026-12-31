@@ -454,11 +454,14 @@ func (c *tenantCreation) start(ctx context.Context) error {
 	if errors.As(err, &qe) && qe.Code == dberrors.ErrAlreadyExists {
 		return c.taken(ctx)
 	}
+	failed := dberrors.Wrapf(err, dberrors.ErrStorage, "iam.CreateTenant", "failed to create tenant")
 	// A write that the caller's end cut off may still have landed.
 	if !interrupted(err) && ctx.Err() != nil {
-		c.rollBack(ctx, err, nil)
+		if marker, owned := c.rollBack(ctx, err, nil); owned {
+			return joinIntoQBError(failed, marker)
+		}
 	}
-	return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.CreateTenant", "failed to create tenant")
+	return failed
 }
 
 // taken answers for an ID that start found in use: nil when the record is this
