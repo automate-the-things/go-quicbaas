@@ -3,6 +3,7 @@
 # reproducible-builds, docs/plans/3809.md slice 1).
 #
 # - Bad arguments and bad stamps are refused (exit 2) before anything builds.
+# - The script holds no literal FIPS module version; it reads the pin.
 # - One linux leg of the host's architecture is built twice from this
 #   checkout: the second run differs in output path, working directory, time
 #   zone, umask, locale and an inherited GOFLAGS, and every file of the two
@@ -47,6 +48,13 @@ GIT_COMMIT=$(printf 'G%.0s' $(seq 40)) refuses "full commit hash" "$work/x" linu
 SOURCE_DATE_EPOCH=2026-12-22 refuses "Unix seconds" "$work/x" linux amd64
 VERSION='1.0 beta' refuses "VERSION must be" "$work/x" linux amd64
 RELEASE_BUILD_CMDS=quicbaas-agent refuses "unknown command" "$work/x" linux amd64
+
+# The fips module comes from pkg/version/toolchain.mk, through
+# scripts/check-fips-module.sh: the script names no module version itself.
+if grep -nE 'v[0-9]+\.[0-9]+\.[0-9]+|GOFIPS140="?(latest|certified|inprocess)' "$script" >&2; then
+  bad "release-build.sh holds a literal module version"
+fi
+grep -qF 'check-fips-module.sh --pin' "$script" || bad "release-build.sh does not read the FIPS module pin"
 
 # holds_checkout_path <file>: prints the first checkout source path <file>
 # holds and succeeds, or fails when it holds none. A build without -trimpath
