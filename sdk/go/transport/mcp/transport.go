@@ -1375,26 +1375,30 @@ func mapEmbeddingMethodToTool(method string) string {
 // methods (HybridSearch, SearchByMetadata, GetStats, etc.) keep the
 // quicbaas_vector_ prefix.
 func mapVectorMethodToTool(method string) string {
+	// Every quicbaas.Vector method goes to quicbaas's quicbaas_vector_<verb>
+	// tools, which take string vector ids. The composed server leaves the
+	// qrdb_vector_<verb> names to go-qrdb's native tools (uint64 ids, a
+	// different result shape), so the SDK never calls them.
 	vectorToolMap := map[string]string{
-		"CreateNamespace":  "qrdb_vector_create_namespace",
-		"DeleteNamespace":  "qrdb_vector_delete_namespace",
-		"ListNamespaces":   "qrdb_vector_list_namespaces",
-		"GetNamespaceInfo": "qrdb_vector_get_namespace_info",
-		"Upsert":           "qrdb_vector_upsert",
-		"Get":              "qrdb_vector_get",
-		"Delete":           "qrdb_vector_delete",
-		"BatchUpsert":      "qrdb_vector_batch_upsert",
-		"BatchDelete":      "qrdb_vector_batch_delete",
-		"SearchSimilar":    "qrdb_vector_search_similar",
-		"SearchByID":       "qrdb_vector_search_by_id",
-		"RebuildIndex":     "qrdb_vector_rebuild_index",
-		"List":             "qrdb_vector_list",
-		"UpdateMetadata":   "qrdb_vector_update_metadata",
+		"CreateNamespace":  "quicbaas_vector_create_namespace",
+		"DeleteNamespace":  "quicbaas_vector_delete_namespace",
+		"ListNamespaces":   "quicbaas_vector_list_namespaces",
+		"GetNamespaceInfo": "quicbaas_vector_get_namespace_info",
+		"Upsert":           "quicbaas_vector_upsert",
+		"Get":              "quicbaas_vector_get",
+		"Delete":           "quicbaas_vector_delete",
+		"BatchUpsert":      "quicbaas_vector_batch_upsert",
+		"BatchDelete":      "quicbaas_vector_batch_delete",
+		"SearchSimilar":    "quicbaas_vector_search_similar",
+		"SearchByID":       "quicbaas_vector_search_by_id",
+		"RebuildIndex":     "quicbaas_vector_rebuild_index",
+		"List":             "quicbaas_vector_list",
+		"UpdateMetadata":   "quicbaas_vector_update_metadata",
 	}
 	if toolName, ok := vectorToolMap[method]; ok {
 		return toolName
 	}
-	// Quicbaas-specific vector methods fall through to the legacy prefix.
+	// Other quicbaas vector methods use the same prefix.
 	return "quicbaas_vector_" + camelToSnake(method)
 }
 

@@ -716,7 +716,7 @@ func (h *IAMHandler) LinkAccount(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -801,7 +801,7 @@ func (h *IAMHandler) UnlinkAccount(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -852,7 +852,7 @@ func (h *IAMHandler) GetUserLinks(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}

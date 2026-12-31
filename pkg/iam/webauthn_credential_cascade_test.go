@@ -799,11 +799,9 @@ func newGDPRTestManagerWithReaper(t *testing.T, reaper WebAuthnCredentialReaper)
 // newDueDeletionRequest files a deletion request that this test will process
 // itself, with nothing racing it.
 //
-// RequestDeletion(gracePeriodDays=0) spawns a background processor, so a test
-// that then calls ProcessDeletion has two goroutines contending for the same
-// row and the outcome depends on which wins. Filing with a grace period takes
-// that branch out entirely, and moving GracePeriodEndsAt into the past then
-// satisfies the grace check for the manual call.
+// RequestDeletion always files the request with a grace period and never
+// processes it, so moving GracePeriodEndsAt into the past is what satisfies
+// the grace check for the manual ProcessDeletion call.
 func newDueDeletionRequest(t *testing.T, mgr *GDPRManager, tenantID string, userID uint64,
 	deleteCategories, preserveCategories []string) *DataDeletionRequest {
 	t.Helper()

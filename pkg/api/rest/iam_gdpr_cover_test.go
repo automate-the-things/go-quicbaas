@@ -187,8 +187,8 @@ func TestGDPRDeletionLifecycle(t *testing.T) {
 
 	// Request deletion -> 202
 	w := httptest.NewRecorder()
-	handler.RequestDeletion(w, gdprRequest(t, http.MethodPost,
-		map[string]interface{}{"reason": "user request", "grace_period_days": 30}, userParams))
+	handler.RequestDeletion(w, gdprCallerRequest(t, http.MethodPost,
+		map[string]interface{}{"reason": "user request", "grace_period_days": 30}, userParams, gdprCallerID))
 	require.Equal(t, http.StatusAccepted, w.Code, "body: %s", w.Body.String())
 	var del map[string]interface{}
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&del))
@@ -204,7 +204,7 @@ func TestGDPRDeletionLifecycle(t *testing.T) {
 
 	// Cancel -> 200
 	w = httptest.NewRecorder()
-	handler.CancelDeletion(w, gdprRequest(t, http.MethodDelete, nil, delParams))
+	handler.CancelDeletion(w, gdprCallerRequest(t, http.MethodDelete, nil, delParams, gdprCallerID))
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 }
 

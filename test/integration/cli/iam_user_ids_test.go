@@ -18,7 +18,6 @@ package cli
 import (
 	"encoding/json"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -78,13 +77,16 @@ func createImpersonationTarget(t *testing.T, runner *TestRunner, prefix string) 
 	return tenantID, createTenantUserID(t, runner, tenantID, prefix+"-target")
 }
 
-// tenantAdminUsernamePrefix starts the username helpers.TenantAdmin gives the
-// admin user it provisions in each test tenant ("tenant-admin-<tenant>").
-const tenantAdminUsernamePrefix = "tenant-admin-"
+// tenantBootstrapAdminUsername is the username of the administrator the server
+// creates when helpers.ProvisionTenant provisions a tenant with
+// admin_enrollment "cert". ActAsTenantAdmin logs in with that administrator's
+// certificate, so it is the user the runner acts as in each test tenant.
+const tenantBootstrapAdminUsername = "admin"
 
-// tenantAdminUserID returns the numeric user ID of the tenant admin the runner
-// acts as after ActAsTenantAdmin(tenantID), read from `iam user list` by its
-// username. The session commands name their user by this ID: the API refuses
+// tenantAdminUserID returns the numeric user ID of the tenant's bootstrap
+// administrator, the user the runner acts as after ActAsTenantAdmin(tenantID),
+// read from `iam user list` by its exact username. Exactly one user must carry
+// that name. The session commands name their user by this ID: the API refuses
 // a username such as "admin" because it is not a decimal uint64.
 //
 // On a transport the user-list command skips, it returns "" and the caller's
@@ -107,18 +109,19 @@ func tenantAdminUserID(t *testing.T, runner *TestRunner, tenantID string) string
 
 	var users []map[string]interface{}
 	require.NoError(t, json.Unmarshal([]byte(stdout), &users), "user list JSON output should parse: %s", stdout)
+	var ids []string
 	for _, user := range users {
 		username, ok := user["username"].(string)
-		if !ok || !strings.HasPrefix(username, tenantAdminUsernamePrefix) {
+		if !ok || username != tenantBootstrapAdminUsername {
 			continue
 		}
 		id, ok := user["id"].(string)
 		require.True(t, ok, "tenant admin %q should carry a string id: %v", username, user)
 		_, err = strconv.ParseUint(id, 10, 64)
 		require.NoError(t, err, "tenant admin id %q should be a decimal uint64", id)
-		return id
+		ids = append(ids, id)
 	}
-	require.Failf(t, "tenant admin not listed", "no user named %s* in tenant %s: %s",
-		tenantAdminUsernamePrefix, tenantID, stdout)
-	return ""
+	require.Lenf(t, ids, 1, "tenant %s should list exactly one user named %q: %s",
+		tenantID, tenantBootstrapAdminUsername, stdout)
+	return ids[0]
 }

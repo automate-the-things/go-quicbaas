@@ -98,8 +98,11 @@ func OrchestratorInferenceStreamCommand(backend, model, prompt string) CommandDe
 // to model version or sampling randomness.
 //
 // Transport coverage: all 6 transports — REST, gRPC, QUIC, Unix, MCP, embedded.
+//
+// Inference is tenant-only (the system tenant is refused it), so each
+// transport subtest acts as the admin of a tenant of its own.
 func TestOrchestratorInference_Stateless_Ollama(t *testing.T) {
-	RunForAllTransports(t, "Inference_Ollama", func(t *testing.T, runner *TestRunner) {
+	RunForAllTransportsAsTenantAdmin(t, "Inference_Ollama", "infer-ollama", func(t *testing.T, runner *TestRunner) {
 		model := testInferenceModel()
 		cmd := OrchestratorInferenceCommand("ollama", model, "respond with the single word: pong")
 
@@ -114,7 +117,7 @@ func TestOrchestratorInference_Stateless_Ollama(t *testing.T) {
 	})
 
 	// JSON output format: verify the envelope structure, not the model text.
-	RunForAllTransports(t, "Inference_Ollama_JSON", func(t *testing.T, runner *TestRunner) {
+	RunForAllTransportsAsTenantAdmin(t, "Inference_Ollama_JSON", "infer-ollama-json", func(t *testing.T, runner *TestRunner) {
 		model := testInferenceModel()
 		cmd := OrchestratorInferenceCommand("ollama", model, "respond with the single word: pong", "--output", "json")
 
@@ -142,7 +145,7 @@ func TestOrchestratorInference_Stateless_Ollama(t *testing.T) {
 //
 // Transport coverage: all 6 transports.
 func TestOrchestratorInference_StreamMode(t *testing.T) {
-	RunForAllTransports(t, "StreamMode_TextOutput", func(t *testing.T, runner *TestRunner) {
+	RunForAllTransportsAsTenantAdmin(t, "StreamMode_TextOutput", "infer-stream", func(t *testing.T, runner *TestRunner) {
 		model := testInferenceModel()
 		cmd := OrchestratorInferenceStreamCommand("ollama", model, "respond with the single word: pong")
 		if runner.IsSkipped(cmd) {
@@ -162,7 +165,7 @@ func TestOrchestratorInference_StreamMode(t *testing.T) {
 
 	// JSON stream mode: every stdout line must be a valid JSON object.
 	// Streaming requires bidirectional transport — skip REST/MCP/QUIC.
-	RunForAllTransports(t, "StreamMode_JSONOutput", func(t *testing.T, runner *TestRunner) {
+	RunForAllTransportsAsTenantAdmin(t, "StreamMode_JSONOutput", "infer-stream-json", func(t *testing.T, runner *TestRunner) {
 		model := testInferenceModel()
 		cmd := CommandDef{
 			Name: "orchestrator inference --stream --output json",

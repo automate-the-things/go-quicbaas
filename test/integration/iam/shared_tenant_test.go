@@ -112,6 +112,20 @@ func sharedTenantWith(t *testing.T, name string, create func(t *testing.T) *shar
 	return s
 }
 
+// sharedTenantAdmin returns the package-owned admin session of the shared
+// tenant with this ID, or nil when the ID is not a shared tenant's (or the
+// shared tenant was created without a session).
+func sharedTenantAdmin(tenantID string) *helpers.TenantAdminSession {
+	sharedTenants.Lock()
+	defer sharedTenants.Unlock()
+	for _, s := range sharedTenants.byName {
+		if s.id == tenantID && s.admin != nil {
+			return s.admin
+		}
+	}
+	return nil
+}
+
 // isSharedTenant reports whether tenantID is a shared tenant, which a test's
 // own cleanup must leave for TestMain to delete.
 func isSharedTenant(tenantID string) bool {

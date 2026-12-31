@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	qrdbrole "github.com/jeremyhahn/go-qrdb/pkg/role"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -132,4 +133,13 @@ func TestMapQRDBRoleError_UnknownErrorsStayInternal(t *testing.T) {
 	assert.Equal(t, dberrors.ErrInternal, qbErr.Code)
 	assert.Equal(t, "iam.role.qrdb.create", qbErr.Op)
 	assert.ErrorIs(t, err, assert.AnError, "the original error must stay in the chain")
+}
+
+// TestMapQRDBRoleError_DeletedTenantIsNotFound: a role lookup routed to a
+// deleted tenant is answered not-found, not reported as a server fault.
+func TestMapQRDBRoleError_DeletedTenantIsNotFound(t *testing.T) {
+	err := mapQRDBRoleError("get", &qrdbsdk.TenantDeletedError{TenantID: "acme"})
+
+	assert.ErrorIs(t, err, ErrTenantNotFound)
+	assert.True(t, dberrors.IsNotFound(err), "want a not-found error, got %v", err)
 }

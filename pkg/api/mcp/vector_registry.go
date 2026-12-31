@@ -33,11 +33,16 @@ import (
 func (r *ToolRegistry) registerVectorTools() {
 	vectorTools := getAllVectorTools()
 	for _, tool := range vectorTools {
-		r.addTool(ToolDefinition{
+		def := ToolDefinition{
 			Name:        tool.Name,
 			Description: tool.Description,
 			InputSchema: convertInputSchema(tool.InputSchema),
-		})
+		}
+		r.addTool(def)
+		if twin, ok := quicbaasVectorTwinName(tool.Name); ok {
+			def.Name = twin
+			r.addTool(def)
+		}
 	}
 
 	// Also register the simplified search alias for compatibility
@@ -70,11 +75,81 @@ func isVectorTool(name string) bool {
 	return strings.HasPrefix(name, "quicbaas_vector_") || strings.HasPrefix(name, "qrdb_vector_")
 }
 
+// quicbaasVectorTwinVerbs are the vector tools quicbaas registers as
+// qrdb_vector_<verb> AND as quicbaas_vector_<verb>, with the same schema and
+// handler (string vector ids). On a full node go-qrdb owns qrdb_vector_<verb>
+// natively (qrdbNativeDuplicateTools), with uint64 ids and its own result
+// shape, so the SDK's MCP transport sends quicbaas.Vector to the
+// quicbaas_vector_<verb> twin, which every surface serves (the same split as
+// the quicbaas_kv_<verb> twins, kvEntityToolPrefix).
+var quicbaasVectorTwinVerbs = map[string]struct{}{
+	"create_namespace":   {},
+	"delete_namespace":   {},
+	"list_namespaces":    {},
+	"get_namespace_info": {},
+	"upsert":             {},
+	"batch_upsert":       {},
+	"get":                {},
+	"delete":             {},
+	"update_metadata":    {},
+	"batch_delete":       {},
+	"list":               {},
+	"search_similar":     {},
+	"search_by_id":       {},
+	"rebuild_index":      {},
+}
+
+const (
+	qrdbVectorToolPrefix     = "qrdb_vector_"
+	quicbaasVectorToolPrefix = "quicbaas_vector_"
+)
+
+// quicbaasVectorTwinName returns the quicbaas_vector_<verb> twin of a
+// qrdb_vector_<verb> tool, if it has one.
+func quicbaasVectorTwinName(qrdbName string) (string, bool) {
+	verb, ok := strings.CutPrefix(qrdbName, qrdbVectorToolPrefix)
+	if !ok {
+		return "", false
+	}
+	if _, twin := quicbaasVectorTwinVerbs[verb]; !twin {
+		return "", false
+	}
+	return quicbaasVectorToolPrefix + verb, true
+}
+
+// qrdbVectorNameForTwin returns the qrdb_vector_<verb> tool a
+// quicbaas_vector_<verb> twin dispatches as, if name is a twin.
+func qrdbVectorNameForTwin(name string) (string, bool) {
+	verb, ok := strings.CutPrefix(name, quicbaasVectorToolPrefix)
+	if !ok {
+		return "", false
+	}
+	if _, twin := quicbaasVectorTwinVerbs[verb]; !twin {
+		return "", false
+	}
+	return qrdbVectorToolPrefix + verb, true
+}
+
+// vectorTimestampRFC3339 renders a vector service timestamp (unix
+// nanoseconds) as RFC 3339, the form the SDK's MCP transport decodes. Zero
+// reads as now, as the REST surface reports it.
+func vectorTimestampRFC3339(ts int64) string {
+	t := time.Now()
+	if ts != 0 {
+		t = time.Unix(0, ts)
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
 // executeVectorTool executes a vector database tool and returns the result.
 func (r *ToolRegistry) executeVectorTool(ctx context.Context, name string, args map[string]interface{}) (interface{}, error) {
 	vectorService := r.service.Vector()
 	if vectorService == nil {
 		return nil, api.NewServiceUnavailableError("vector")
+	}
+
+	if qrdbName, ok := qrdbVectorNameForTwin(name); ok {
+		name = qrdbName
 	}
 
 	switch name {
@@ -149,7 +224,15 @@ func (r *ToolRegistry) handleVectorCreateNamespace(ctx context.Context, svc serv
 	}
 
 	ints := newIntArgReader(args)
-	dimensionsArg := ints.Int("dimensions")
+	// The tool schema names it "dimensions"; the SDK's MCP transport sends
+	// "dimension".
+	dimensionsKey := "dimensions"
+	if _, ok := args[dimensionsKey]; !ok {
+		if _, alt := args["dimension"]; alt {
+			dimensionsKey = "dimension"
+		}
+	}
+	dimensionsArg := ints.Int(dimensionsKey)
 	if err := ints.Err(); err != nil {
 		return nil, err
 	}
@@ -172,11 +255,37 @@ func (r *ToolRegistry) handleVectorCreateNamespace(ctx context.Context, svc serv
 		indexType = "HNSW" // Default
 	}
 
+	// index_config carries the index's tuning parameters (HNSW, IVF) as an
+	// object of strings; the SDK's MCP transport sends NamespaceConfig's
+	// IndexParams here. A non-string value is formatted with %v.
+	var indexConfig map[string]string
+	if raw, ok := args["index_config"]; ok && raw != nil {
+		switch m := raw.(type) {
+		case map[string]interface{}:
+			indexConfig = make(map[string]string, len(m))
+			for k, v := range m {
+				if s, isString := v.(string); isString {
+					indexConfig[k] = s
+				} else {
+					indexConfig[k] = fmt.Sprintf("%v", v)
+				}
+			}
+		case map[string]string:
+			indexConfig = make(map[string]string, len(m))
+			for k, v := range m {
+				indexConfig[k] = v
+			}
+		default:
+			return nil, api.NewInvalidTypeError("index_config", "object")
+		}
+	}
+
 	req := &service.CreateNamespaceRequest{
 		Namespace:      namespace,
 		Dimension:      dimensions,
 		DistanceMetric: distanceMetric,
 		IndexType:      indexType,
+		IndexConfig:    indexConfig,
 	}
 
 	resp, err := svc.CreateNamespace(ctx, req)
@@ -187,7 +296,7 @@ func (r *ToolRegistry) handleVectorCreateNamespace(ctx context.Context, svc serv
 	return map[string]interface{}{
 		"namespace":  resp.Namespace,
 		"dimensions": resp.Dimension,
-		"timestamp":  resp.Timestamp,
+		"timestamp":  vectorTimestampRFC3339(resp.Timestamp),
 		"success":    resp.Success,
 		"message":    "Namespace created successfully",
 	}, nil
@@ -394,19 +503,43 @@ func (r *ToolRegistry) handleVectorUpsert(ctx context.Context, svc service.Vecto
 
 // handleVectorBatchUpsert batch upserts multiple vectors.
 func (r *ToolRegistry) handleVectorBatchUpsert(ctx context.Context, svc service.VectorService, args map[string]interface{}) (interface{}, error) {
-	namespace := getString(args, "namespace")
-	if namespace == "" {
-		return nil, api.NewRequiredFieldError("namespace")
-	}
-
-	vectorsStr, ok := args["vectors"].(string)
-	if !ok {
+	// vectors is a JSON string (the tool schema) or an array of objects
+	// (the SDK's MCP transport).
+	var vectorsRaw []map[string]interface{}
+	switch v := args["vectors"].(type) {
+	case string:
+		if err := json.Unmarshal([]byte(v), &vectorsRaw); err != nil {
+			return nil, api.NewInvalidFormatError("vectors", err)
+		}
+	case []interface{}:
+		for _, item := range v {
+			m, ok := item.(map[string]interface{})
+			if !ok {
+				return nil, api.NewInvalidTypeError("vectors", "array of objects")
+			}
+			vectorsRaw = append(vectorsRaw, m)
+		}
+	case []map[string]interface{}:
+		vectorsRaw = v
+	default:
 		return nil, api.NewRequiredFieldError("vectors")
 	}
 
-	var vectorsRaw []map[string]interface{}
-	if err := json.Unmarshal([]byte(vectorsStr), &vectorsRaw); err != nil {
-		return nil, api.NewInvalidFormatError("vectors", err)
+	// The SDK names the namespace on each vector; a batch has one namespace.
+	namespace := getString(args, "namespace")
+	if namespace == "" && len(vectorsRaw) > 0 {
+		namespace = getString(vectorsRaw[0], "namespace")
+	}
+	if namespace == "" {
+		return nil, api.NewRequiredFieldError("namespace")
+	}
+	// Every item must name the batch namespace (or none): a batch that mixes
+	// namespaces is rejected whole, before anything is written.
+	for i, v := range vectorsRaw {
+		if itemNS := getString(v, "namespace"); itemNS != "" && itemNS != namespace {
+			return nil, api.NewValidationError(fmt.Sprintf("vectors[%d].namespace", i),
+				fmt.Sprintf("namespace %q differs from the batch namespace %q; a batch has one namespace", itemNS, namespace))
+		}
 	}
 
 	vectors := make([]*service.VectorData, 0, len(vectorsRaw))
@@ -652,15 +785,23 @@ func (r *ToolRegistry) handleVectorBatchDelete(ctx context.Context, svc service.
 		return nil, api.NewInvalidFormatError("ids", err)
 	}
 
-	// Delete each vector individually (batch delete not directly supported)
+	// Delete each vector individually (batch delete not directly supported).
+	// The first failure ends the batch and is reported, with the vectors
+	// already deleted, so a partial batch never reads as success.
 	deletedCount := 0
 	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("batch delete in namespace %q stopped before vector %q after %d deleted: %w", namespace, id, deletedCount, err)
+		}
 		req := &service.DeleteVectorRequest{
 			Namespace: namespace,
 			ID:        hashStringToID(id),
 		}
 		resp, err := svc.DeleteVector(ctx, req)
-		if err == nil && resp.Success {
+		if err != nil {
+			return nil, fmt.Errorf("batch delete in namespace %q failed on vector %q after %d deleted: %w", namespace, id, deletedCount, err)
+		}
+		if resp != nil && resp.Success {
 			deletedCount++
 		}
 	}
@@ -681,20 +822,56 @@ func (r *ToolRegistry) handleVectorList(ctx context.Context, svc service.VectorS
 		return nil, api.NewRequiredFieldError("namespace")
 	}
 
-	// Get namespace info to retrieve vectors
-	req := &service.GetNamespaceInfoRequest{
-		Namespace: namespace,
-	}
-
-	resp, err := svc.GetNamespaceInfo(ctx, req)
+	// Metadata is always fetched: it carries the original string ID, the
+	// only ID the get and delete tools resolve to this vector. It is
+	// returned only when the request asks for it.
+	includeMetadata := getBool(args, "include_metadata")
+	resp, err := svc.ListVectors(ctx, &service.ListVectorsRequest{
+		Namespace:       namespace,
+		Limit:           getInt(args, "page_size"),
+		Cursor:          getString(args, "page_token"),
+		IncludeVectors:  getBool(args, "include_vectors"),
+		IncludeMetadata: true,
+	})
 	if err != nil {
 		return nil, err
 	}
 
+	vectors := make([]map[string]interface{}, 0, len(resp.Vectors))
+	for _, v := range resp.Vectors {
+		if v == nil {
+			continue
+		}
+		// Use the original string ID from metadata if available, otherwise
+		// the numeric ID; internal metadata fields are not returned.
+		entryID := fmt.Sprintf("%d", v.ID)
+		var metadata map[string]string
+		if v.Metadata != nil {
+			if origID, ok := v.Metadata["_original_id"]; ok {
+				entryID = fmt.Sprintf("%v", origID)
+			}
+		}
+		if includeMetadata && v.Metadata != nil {
+			metadata = make(map[string]string)
+			for k, val := range v.Metadata {
+				if k == "_original_id" {
+					continue
+				}
+				metadata[k] = fmt.Sprintf("%v", val)
+			}
+		}
+		vectors = append(vectors, map[string]interface{}{
+			"id":        entryID,
+			"namespace": namespace,
+			"vector":    v.Vector,
+			"metadata":  metadata,
+		})
+	}
+
 	return map[string]interface{}{
-		"namespace":    namespace,
-		"vector_count": resp.VectorCount,
-		"message":      "Vector list retrieved successfully",
+		"vectors":         vectors,
+		"total_count":     resp.TotalCount,
+		"next_page_token": resp.NextCursor,
 	}, nil
 }
 

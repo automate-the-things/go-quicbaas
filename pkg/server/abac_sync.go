@@ -87,7 +87,17 @@ func (a *qrdbABACSync) Sync(ctx context.Context) error {
 		converted = append(converted, sealedTenantDenyPolicy(tenantID))
 	}
 
-	return reloader.Reload(converted)
+	// The live set and its attribution are published together: a PEP
+	// decision and its attribution (AuthorizeAttributed) hold the read lock,
+	// so neither sees one set's decision with another set's attribution.
+	attribution := newABACAllowAttribution(converted)
+	a.server.abacPolicyMu.Lock()
+	defer a.server.abacPolicyMu.Unlock()
+	if err := reloader.Reload(converted); err != nil {
+		return err
+	}
+	a.server.abacAllowAttribution.Store(attribution)
+	return nil
 }
 
 // policiesToABAC converts the stored policies for qrdb's ABAC engine. A

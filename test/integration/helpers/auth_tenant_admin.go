@@ -117,14 +117,19 @@ func provisionTestTenant(t *testing.T, baseURL, tenantID string) (*ProvisionedTe
 	ctx, cancel := context.WithTimeout(context.Background(), tenantSetupTimeout)
 	defer cancel()
 
+	start := time.Now()
 	systemBearer, err := AuthSystemAdminContext(ctx, baseURL)
 	if err != nil {
 		return nil, &TenantProvisionError{Step: "system admin login", TenantID: tenantID, Cause: err}
 	}
+	t.Logf("tenant %s: system admin login took %s", tenantID, time.Since(start))
+
+	start = time.Now()
 	tenant, err := ProvisionTenant(ctx, baseURL, tenantID, systemBearer)
 	if err != nil {
 		return nil, err
 	}
+	t.Logf("tenant %s: provision and first admin login took %s", tenantID, time.Since(start))
 	t.Cleanup(func() { deleteTestTenant(t, baseURL, tenantID) })
 	return tenant, nil
 }
@@ -136,9 +141,11 @@ func deleteTestTenant(t *testing.T, baseURL, tenantID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), tenantSetupTimeout)
 	defer cancel()
 
+	start := time.Now()
 	if err := deleteTenantAsSystemAdmin(ctx, baseURL, tenantID); err != nil {
 		t.Errorf("delete fixture tenant %q: %v", tenantID, err)
 	}
+	t.Logf("tenant %s: delete took %s", tenantID, time.Since(start))
 }
 
 // deleteTenantAsSystemAdmin logs in as the system admin and deletes

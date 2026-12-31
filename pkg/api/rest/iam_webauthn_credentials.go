@@ -149,7 +149,7 @@ func (h *IAMHandler) resolveWebAuthnCredentialSubject(
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return nil, "", 0, nil, false
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return nil, "", 0, nil, false
 	}
