@@ -436,6 +436,12 @@ COMPOSE_PROJECT_INTEGRATION := $(or $(IT_PROJECT),$(COMPOSE_PROJECT)-integration
 # under this tag and certs-init runs it. CI's integration-image job builds it
 # once (make integration-images) and each shard loads it (IT_PREBUILT=1).
 IT_TEST_IMAGE ?= $(COMPOSE_PROJECT_INTEGRATION)-test:local
+# The teardown of integration-test removes the test-runner image, except an
+# image of the CI run: on a self-hosted host the run's shards share one, under
+# the tag <image>-r<run id>-<attempt> of scripts/ci-image-once.sh, and the
+# first shard to finish must not remove it under the others. The reaper
+# removes such an image once no job of the run uses it.
+IT_TEST_IMAGE_RM = case "$(IT_TEST_IMAGE)" in *-r$${GITHUB_RUN_ID:-}-$${GITHUB_RUN_ATTEMPT:-}) ;; *) $(DOCKER) image rm "$(IT_TEST_IMAGE)" >/dev/null 2>&1 || true ;; esac
 # The stack's fixture images (#3463). The compose file pins each by digest
 # behind an IT_<SERVICE>_IMAGE variable. integration-images pulls each pinned
 # ref once and tags it quicbaas-it-fixture-<service>:handover; CI saves those
@@ -1650,6 +1656,7 @@ check-ci-image-cache: ## Prove ci-image-cache.sh v9's ghcr.io pull/publish and f
 	@bash scripts/devcontainer-build_test.sh
 	@bash scripts/push-worker-image_test.sh
 	@bash scripts/reap-stale-ci-stacks_test.sh
+	@python3 -I .github/workflows/testdata/ci-image-once-tests.py
 	@bash scripts/ci-buildx-builder_test.sh
 	@bash scripts/ci-image-history_test.sh
 	@bash scripts/ci-image-history.sh --tree .
@@ -2655,6 +2662,8 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	NODE_URLS="https://localhost:$$NODE1_HTTP_PORT https://localhost:$$NODE2_HTTP_PORT https://localhost:$$NODE3_HTTP_PORT"; \
 	WAIT_STACK_CA="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; export WAIT_STACK_CA; \
 	WAIT_STACK_SEAL_PASSPHRASE=cluster-integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
+	export COMPOSE="$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"; \
+	export WAIT_STACK_DIAGNOSE="quicbaas-node1 quicbaas-node2 quicbaas-node3"; \
 	bash test/integration/wait_stack.sh unseal "cluster nodes 1-3" 120 $$NODE_URLS || exit 1; \
 	bash test/integration/wait_stack.sh ready "cluster nodes 1-3" 120 $$NODE_URLS || exit 1; \
 	echo "$(YELLOW)Granting host read access to node data dirs (test runner needs to walk SST files)...$(NC)"; \
@@ -2669,6 +2678,7 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	if [ -z "$$NODE4_GRPC_PORT" ]; then \
 		echo "$(RED)Error: node4 published no gRPC port$(NC)"; exit 1; \
 	fi; \
+	export WAIT_STACK_DIAGNOSE="quicbaas-node1 quicbaas-node2 quicbaas-node3 quicbaas-node4"; \
 	bash test/integration/wait_stack.sh unseal node4 90 https://localhost:$$NODE4_HTTP_PORT || exit 1; \
 	echo "$(YELLOW)Adding node4 to the Raft cluster via REST AddNode API (trying all nodes to find the leader)...$(NC)"; \
 	NODE4_IDENTITY=spki:$$(openssl x509 -in $$CLUSTER_DIR/cluster-certs/node4.crt -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1); \
@@ -2678,7 +2688,6 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	bash test/integration/wait_stack.sh add-node 45 $$NODE_URLS || exit 1; \
 	echo "$(YELLOW)Waiting for node4 to become ready (up to 90s)...$(NC)"; \
 	if ! bash test/integration/wait_stack.sh ready node4 90 https://localhost:$$NODE4_HTTP_PORT; then \
-		$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE logs quicbaas-node4 --tail=50; \
 		exit 1; \
 	fi; \
 	echo "$(YELLOW)Granting host read access to all node data dirs (including node4, for at-rest test)...$(NC)"; \
@@ -2748,6 +2757,14 @@ integration-test-cluster-failover: ## Prove one build, formation, smoke and lead
 	echo "$(YELLOW)Cleaning up any previous cluster-test containers and bind-mount data dirs...$(NC)"; \
 	cleanup; \
 	trap cleanup EXIT; \
+	node_logs() { \
+		echo "$(RED)The containers and the last 200 log lines of each node, before the cleanup removes them:$(NC)"; \
+		$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE ps -a 2>&1 || true; \
+		for N in quicbaas-node1 quicbaas-node2 quicbaas-node3; do \
+			echo "$(YELLOW)--- $$N$(NC)"; \
+			$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE logs --no-color --tail=200 $$N 2>&1 || true; \
+		done; \
+	}; \
 	for N in node1 node2 node3; do \
 		mkdir -p $$CLUSTER_DIR/cluster-data/$$N $$CLUSTER_DIR/cluster-logs/$$N; \
 		chmod 0777 $$CLUSTER_DIR/cluster-data/$$N $$CLUSTER_DIR/cluster-logs/$$N; \
@@ -2757,6 +2774,7 @@ integration-test-cluster-failover: ## Prove one build, formation, smoke and lead
 	echo "$(YELLOW)Generating the cluster's fixture certificates...$(NC)"; \
 	$(GOCMD) run ./test/integration/certfixture/cmd test/integration/cluster-certs || exit 1; \
 	echo "$(YELLOW)Starting 3-node quicbaas cluster on that one image...$(NC)"; \
+	trap 'RC=$$?; [ $$RC -eq 0 ] || node_logs; cleanup; exit $$RC' EXIT; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d quicbaas-node1 quicbaas-node2 quicbaas-node3 || exit 1; \
 	NODE1_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node1 8080); \
 	NODE2_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node2 8080); \
@@ -2771,6 +2789,8 @@ integration-test-cluster-failover: ## Prove one build, formation, smoke and lead
 	export QUICBAAS_TEST_CERTS_DIR="$$ABS_CLUSTER_DIR/cluster-certs"; \
 	export QUICBAAS_DEPLOYMENT_PROOF_STATE="$$STATE_FILE"; \
 	export WAIT_STACK_SEAL_PASSPHRASE=cluster-integration-test-passphrase QUICBAAS_TEST_SEAL_PASSPHRASE=cluster-integration-test-passphrase; \
+	export COMPOSE="$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"; \
+	export WAIT_STACK_DIAGNOSE="quicbaas-node1 quicbaas-node2 quicbaas-node3"; \
 	bash test/integration/wait_stack.sh unseal "cluster nodes 1-3" 120 $$QUICBAAS_NODE1_URL $$QUICBAAS_NODE2_URL $$QUICBAAS_NODE3_URL || exit 1; \
 	export QUICBAAS_EXPECTED_VERSION="$(VERSION)"; \
 	export QUICBAAS_EXPECTED_COMMIT="$(GIT_COMMIT)"; \
@@ -2847,6 +2867,8 @@ integration-test-cluster-scheduler: ## #105: Prove leader-gated scheduler firing
 	export QUICBAAS_TEST_CERTS_DIR="$$ABS_CLUSTER_DIR/cluster-certs"; \
 	export QUICBAAS_SCHEDULER_PROOF_STATE="$$STATE_FILE"; \
 	export WAIT_STACK_SEAL_PASSPHRASE=cluster-integration-test-passphrase QUICBAAS_TEST_SEAL_PASSPHRASE=cluster-integration-test-passphrase; \
+	export COMPOSE="$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"; \
+	export WAIT_STACK_DIAGNOSE="quicbaas-node1 quicbaas-node2 quicbaas-node3"; \
 	bash test/integration/wait_stack.sh unseal "cluster nodes 1-3" 120 $$QUICBAAS_NODE1_URL $$QUICBAAS_NODE2_URL $$QUICBAAS_NODE3_URL || exit 1; \
 	echo "$(YELLOW)Control: a job pinned to one follower runs only there...$(NC)"; \
 	$(GOTEST) -v -tags 'integration scheduler_proof' -timeout 300s -run '^TestSchedulerLeaderFiring_NodeAffinity$$' ./test/integration/cluster/ || exit $$?; \
@@ -2920,6 +2942,12 @@ integration-test-tenantbarrier: ## Run per-tenant barrier integration tests agai
 	echo "$(YELLOW)Running per-tenant barrier integration tests...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE run --rm -T tenantbarrier-test; \
 	RESULT=$$?; \
+	if [ $$RESULT -ne 0 ]; then \
+		echo "$(YELLOW)tenantbarrier stack state:$(NC)"; \
+		$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE ps -a || true; \
+		echo "$(YELLOW)Last 60 log lines of tenantbarrier-node:$(NC)"; \
+		$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE logs --no-color --tail 60 tenantbarrier-node || true; \
+	fi; \
 	echo "$(BLUE)Stopping tenantbarrier stack...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local; \
 	if [ $$RESULT -eq 0 ]; then \
@@ -3247,7 +3275,7 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	echo "$(BLUE)  Ollama mode: enabled=$$OLLAMA_ENABLED gpu=$$TEST_GPU local-container=$$START_LOCAL_OLLAMA url=$$OLLAMA_URL$(NC)"; \
 	TORN_DOWN=0; \
 	PREBUILD_PID=; \
-	trap '[ -z "$$PREBUILD_PID" ] || kill $$PREBUILD_PID 2>/dev/null; $(GOMODAUTH_CLEAR); if [ $$TORN_DOWN -eq 0 ]; then echo "$(YELLOW)Tearing down the integration stack...$(NC)"; $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true; $(DOCKER) image rm "$(IT_TEST_IMAGE)" >/dev/null 2>&1 || true; fi' EXIT; \
+	trap '[ -z "$$PREBUILD_PID" ] || kill $$PREBUILD_PID 2>/dev/null; $(GOMODAUTH_CLEAR); if [ $$TORN_DOWN -eq 0 ]; then echo "$(YELLOW)Tearing down the integration stack...$(NC)"; $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true; $(IT_TEST_IMAGE_RM); fi' EXIT; \
 	cp go.mod "$(GOMOD_BACKUP)"; \
 	cp sdk/go/go.mod "$(SDK_GOMOD_BACKUP)"; \
 	echo "$(YELLOW)CLI binary and mTLS certificates are produced inside the stack$(NC)"; \
@@ -3395,7 +3423,7 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	NO_LEADER_LINES=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE logs --no-color test-node1 test-node2 test-node3 2>&1 | grep -ciE 'no leader|not leader' || true); \
 	echo "$(BLUE)Stopping integration test cluster...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local; \
-	$(DOCKER) image rm "$(IT_TEST_IMAGE)" >/dev/null 2>&1 || true; \
+	$(IT_TEST_IMAGE_RM); \
 	TORN_DOWN=1; \
 	echo "$(YELLOW)Restoring go.mod files (if modified by container)...$(NC)"; \
 	if [ -f "$(GOMOD_BACKUP)" ]; then cp "$(GOMOD_BACKUP)" go.mod; fi; \
@@ -5376,6 +5404,12 @@ integration-test-fleet-enrollment: ## Run the fleet enrollment E2E (register -> 
 	@go test -v -count=1 -timeout 5m -tags 'integration $(strip $(INTEGRATION_BUILD_TAGS)) rest' ./test/integration/fleet_enrollment/...
 	@echo "$(GREEN)Fleet enrollment E2E passed$(NC)"
 
+.PHONY: integration-test-fleet-node-enrolment
+integration-test-fleet-node-enrolment: ## Run the declared fleet node enrolment E2E (declare -> names reserved -> read, list -> delete over the REST router; SPEC row fleet-node-enrolment)
+	@echo "$(BLUE)Running declared fleet node enrolment E2E...$(NC)"
+	@go test -v -count=1 -timeout 5m -tags 'integration $(strip $(INTEGRATION_BUILD_TAGS)) rest' -run 'TestE2E_FleetNodeEnrolment_' ./test/integration/fleet_enrollment/...
+	@echo "$(GREEN)Declared fleet node enrolment E2E passed$(NC)"
+
 .PHONY: integration-test-init
 integration-test-init: build-daemon ## Run canonical init/start/transport matrix (13 software-only cells + negative)
 	@echo "$(BLUE)Running canonical init matrix integration tests...$(NC)"
@@ -6546,18 +6580,26 @@ integration-images: ## Build the integration node image and the test-runner imag
 ifneq ($(IT_NODE_IMAGE),skip)
 	@$(MAKE) --no-print-directory docker-build-integration-image
 endif
+	@$(MAKE) --no-print-directory it-fixtures
 	@$(MAKE) --no-print-directory stage-gomodauth
 	@set -o pipefail; \
 	trap '$(GOMODAUTH_CLEAR)' EXIT; \
+	echo "$(YELLOW)Building $(IT_TEST_IMAGE) (build tags: $(INTEGRATION_BUILD_TAGS))...$(NC)"; \
+	$(DOCKER_COMPOSE) -p $(COMPOSE_PROJECT_INTEGRATION) -f test/integration/docker-compose.integration.yml build --build-arg BUILD_TAGS="$(strip $(INTEGRATION_BUILD_TAGS))" $(IT_BUILD_SERVICES)
+
+# The fixture images under their handover tags (#3463), as integration-images
+# leaves them. A self-hosted CI shard that takes the run's test-runner image
+# from another shard on its host pulls the ones the host lacks.
+.PHONY: it-fixtures
+it-fixtures: ## Pull the fixture images and tag them with their handover tags
+	@set -o pipefail; \
 	for svc in $(IT_FIXTURE_SERVICES); do \
 		ref=$$($(DOCKER_COMPOSE) -p $(COMPOSE_PROJECT_INTEGRATION) -f test/integration/docker-compose.integration.yml config --images $$svc) || exit 1; \
 		[ -n "$$ref" ] || { echo "$(RED)no image for fixture service $$svc in the compose file$(NC)" >&2; exit 1; }; \
 		echo "$(YELLOW)Pulling fixture $$ref as $(call it_fixture_tag,$$svc)...$(NC)"; \
 		$(DOCKER) pull -q "$$ref" >/dev/null || exit 1; \
 		$(DOCKER) tag "$$ref" "$(call it_fixture_tag,$$svc)" || exit 1; \
-	done; \
-	echo "$(YELLOW)Building $(IT_TEST_IMAGE) (build tags: $(INTEGRATION_BUILD_TAGS))...$(NC)"; \
-	$(DOCKER_COMPOSE) -p $(COMPOSE_PROJECT_INTEGRATION) -f test/integration/docker-compose.integration.yml build --build-arg BUILD_TAGS="$(strip $(INTEGRATION_BUILD_TAGS))" $(IT_BUILD_SERVICES)
+	done
 
 .PHONY: docker-run
 docker-run: ## Run CMD in the toolchain compose service (e.g. CMD='make test'), building the image when it is missing

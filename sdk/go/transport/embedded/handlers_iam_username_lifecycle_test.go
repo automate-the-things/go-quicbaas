@@ -15,6 +15,7 @@ package embedded
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"testing"
 
@@ -44,6 +45,7 @@ func TestEmbedded_CreateUserKeepsUsernameAndDisplayNameApart(t *testing.T) {
 			Username:    "karl",
 			DisplayName: "Karl Marx",
 			Lifecycle:   string(iam.LifecycleActive),
+			Roles:       memberRoles(t, store),
 		},
 	})
 	if err != nil {
@@ -69,6 +71,40 @@ func TestEmbedded_CreateUserKeepsUsernameAndDisplayNameApart(t *testing.T) {
 	}
 	if _, err := store.GetUserByUsername(ctx, "t-1", "Karl Marx"); err == nil {
 		t.Fatal("the display name resolved as a username")
+	}
+}
+
+// TestCreateUser_NoRoleRefused proves the in-process transport refuses a create
+// that names no role with the typed error every transport uses, and writes no
+// user.
+func TestCreateUser_NoRoleRefused(t *testing.T) {
+	for name, roles := range map[string][]string{
+		"absent list": nil,
+		"empty list":  {},
+		"empty name":  {""},
+		"blank names": {" ", "\t"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, store := newIAMTestService()
+			ctx := context.Background()
+
+			_, err := handleIAMUserCreate(ctx, svc, &embeddedCreateUserEnvelope{
+				TenantID: "t-1",
+				Request: &iamsdk.CreateUserRequest{
+					Email:     "norole@acme.test",
+					Username:  "norole",
+					Lifecycle: string(iam.LifecycleActive),
+					Roles:     roles,
+				},
+			})
+			var noRole *iam.NoNamedRoleError
+			if !errors.As(err, &noRole) {
+				t.Fatalf("want a *iam.NoNamedRoleError, got %T: %v", err, err)
+			}
+			if _, err := store.GetUserByEmail(ctx, "t-1", "norole@acme.test"); err == nil {
+				t.Error("a refused create must write no user")
+			}
+		})
 	}
 }
 
