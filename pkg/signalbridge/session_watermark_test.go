@@ -16,6 +16,7 @@ package signalbridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -223,6 +224,14 @@ func TestBot_ReattachedSessionRepeatsNothing(t *testing.T) {
 	w.requireOnce(t, "a", 6)
 }
 
+// failingSaveStore is a StateStore whose conversation saves fail with err.
+type failingSaveStore struct {
+	StateStore
+	err error
+}
+
+func (s *failingSaveStore) SaveConversation(*ConversationState) error { return s.err }
+
 // TestSessionManager_WatermarkBelongsToSession covers the pair of session id
 // and sequence on the manager alone.
 func TestSessionManager_WatermarkBelongsToSession(t *testing.T) {
@@ -310,6 +319,23 @@ func TestSessionManager_WatermarkBelongsToSession(t *testing.T) {
 		detach(t, m)
 		attach(t, m, "sess-A")
 		want(t, m, 6)
+	})
+
+	t.Run("late advance reports a failed save", func(t *testing.T) {
+		m := newManager(t)
+		attach(t, m, "sess-A")
+		advance(t, m, 5)
+		detach(t, m)
+		attach(t, m, "sess-B")
+		errSave := errors.New("disk full")
+		m.store = &failingSaveStore{StateStore: m.store, err: errSave}
+		if err := m.advanceSessionWatermark("c", "sess-A", 6); !errors.Is(err, errSave) {
+			t.Fatalf("late advance: got %v, want %v", err, errSave)
+		}
+		// A sequence at or below the kept one has nothing to save.
+		if err := m.advanceSessionWatermark("c", "sess-A", 5); err != nil {
+			t.Fatalf("old sequence: %v", err)
+		}
 	})
 
 	t.Run("a restart keeps the sequence of each session", func(t *testing.T) {
