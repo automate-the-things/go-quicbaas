@@ -436,6 +436,12 @@ COMPOSE_PROJECT_INTEGRATION := $(or $(IT_PROJECT),$(COMPOSE_PROJECT)-integration
 # under this tag and certs-init runs it. CI's integration-image job builds it
 # once (make integration-images) and each shard loads it (IT_PREBUILT=1).
 IT_TEST_IMAGE ?= $(COMPOSE_PROJECT_INTEGRATION)-test:local
+# The teardown of integration-test removes the test-runner image, except an
+# image of the CI run: on a self-hosted host the run's shards share one, under
+# the tag <image>-r<run id>-<attempt> of scripts/ci-image-once.sh, and the
+# first shard to finish must not remove it under the others. The reaper
+# removes such an image once no job of the run uses it.
+IT_TEST_IMAGE_RM = case "$(IT_TEST_IMAGE)" in *-r$${GITHUB_RUN_ID:-}-$${GITHUB_RUN_ATTEMPT:-}) ;; *) $(DOCKER) image rm "$(IT_TEST_IMAGE)" >/dev/null 2>&1 || true ;; esac
 # The stack's fixture images (#3463). The compose file pins each by digest
 # behind an IT_<SERVICE>_IMAGE variable. integration-images pulls each pinned
 # ref once and tags it quicbaas-it-fixture-<service>:handover; CI saves those
@@ -1650,6 +1656,7 @@ check-ci-image-cache: ## Prove ci-image-cache.sh v9's ghcr.io pull/publish and f
 	@bash scripts/devcontainer-build_test.sh
 	@bash scripts/push-worker-image_test.sh
 	@bash scripts/reap-stale-ci-stacks_test.sh
+	@python3 -I .github/workflows/testdata/ci-image-once-tests.py
 	@bash scripts/ci-buildx-builder_test.sh
 	@bash scripts/ci-image-history_test.sh
 	@bash scripts/ci-image-history.sh --tree .
@@ -3262,7 +3269,7 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	echo "$(BLUE)  Ollama mode: enabled=$$OLLAMA_ENABLED gpu=$$TEST_GPU local-container=$$START_LOCAL_OLLAMA url=$$OLLAMA_URL$(NC)"; \
 	TORN_DOWN=0; \
 	PREBUILD_PID=; \
-	trap '[ -z "$$PREBUILD_PID" ] || kill $$PREBUILD_PID 2>/dev/null; $(GOMODAUTH_CLEAR); if [ $$TORN_DOWN -eq 0 ]; then echo "$(YELLOW)Tearing down the integration stack...$(NC)"; $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true; $(DOCKER) image rm "$(IT_TEST_IMAGE)" >/dev/null 2>&1 || true; fi' EXIT; \
+	trap '[ -z "$$PREBUILD_PID" ] || kill $$PREBUILD_PID 2>/dev/null; $(GOMODAUTH_CLEAR); if [ $$TORN_DOWN -eq 0 ]; then echo "$(YELLOW)Tearing down the integration stack...$(NC)"; $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true; $(IT_TEST_IMAGE_RM); fi' EXIT; \
 	cp go.mod "$(GOMOD_BACKUP)"; \
 	cp sdk/go/go.mod "$(SDK_GOMOD_BACKUP)"; \
 	echo "$(YELLOW)CLI binary and mTLS certificates are produced inside the stack$(NC)"; \
@@ -3410,7 +3417,7 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	NO_LEADER_LINES=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE logs --no-color test-node1 test-node2 test-node3 2>&1 | grep -ciE 'no leader|not leader' || true); \
 	echo "$(BLUE)Stopping integration test cluster...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local; \
-	$(DOCKER) image rm "$(IT_TEST_IMAGE)" >/dev/null 2>&1 || true; \
+	$(IT_TEST_IMAGE_RM); \
 	TORN_DOWN=1; \
 	echo "$(YELLOW)Restoring go.mod files (if modified by container)...$(NC)"; \
 	if [ -f "$(GOMOD_BACKUP)" ]; then cp "$(GOMOD_BACKUP)" go.mod; fi; \
@@ -6567,18 +6574,26 @@ integration-images: ## Build the integration node image and the test-runner imag
 ifneq ($(IT_NODE_IMAGE),skip)
 	@$(MAKE) --no-print-directory docker-build-integration-image
 endif
+	@$(MAKE) --no-print-directory it-fixtures
 	@$(MAKE) --no-print-directory stage-gomodauth
 	@set -o pipefail; \
 	trap '$(GOMODAUTH_CLEAR)' EXIT; \
+	echo "$(YELLOW)Building $(IT_TEST_IMAGE) (build tags: $(INTEGRATION_BUILD_TAGS))...$(NC)"; \
+	$(DOCKER_COMPOSE) -p $(COMPOSE_PROJECT_INTEGRATION) -f test/integration/docker-compose.integration.yml build --build-arg BUILD_TAGS="$(strip $(INTEGRATION_BUILD_TAGS))" $(IT_BUILD_SERVICES)
+
+# The fixture images under their handover tags (#3463), as integration-images
+# leaves them. A self-hosted CI shard that takes the run's test-runner image
+# from another shard on its host pulls the ones the host lacks.
+.PHONY: it-fixtures
+it-fixtures: ## Pull the fixture images and tag them with their handover tags
+	@set -o pipefail; \
 	for svc in $(IT_FIXTURE_SERVICES); do \
 		ref=$$($(DOCKER_COMPOSE) -p $(COMPOSE_PROJECT_INTEGRATION) -f test/integration/docker-compose.integration.yml config --images $$svc) || exit 1; \
 		[ -n "$$ref" ] || { echo "$(RED)no image for fixture service $$svc in the compose file$(NC)" >&2; exit 1; }; \
 		echo "$(YELLOW)Pulling fixture $$ref as $(call it_fixture_tag,$$svc)...$(NC)"; \
 		$(DOCKER) pull -q "$$ref" >/dev/null || exit 1; \
 		$(DOCKER) tag "$$ref" "$(call it_fixture_tag,$$svc)" || exit 1; \
-	done; \
-	echo "$(YELLOW)Building $(IT_TEST_IMAGE) (build tags: $(INTEGRATION_BUILD_TAGS))...$(NC)"; \
-	$(DOCKER_COMPOSE) -p $(COMPOSE_PROJECT_INTEGRATION) -f test/integration/docker-compose.integration.yml build --build-arg BUILD_TAGS="$(strip $(INTEGRATION_BUILD_TAGS))" $(IT_BUILD_SERVICES)
+	done
 
 .PHONY: docker-run
 docker-run: ## Run CMD in the toolchain compose service (e.g. CMD='make test'), building the image when it is missing
