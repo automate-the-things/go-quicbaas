@@ -450,14 +450,25 @@ func (r *VolumeRuntime) Attacher() *VolumeAttacher { return r.attacher }
 
 // Run attaches the spec's volumes and runs the container with them mounted.
 func (r *VolumeRuntime) Run(ctx context.Context, spec *ContainerSpec) (string, error) {
+	return r.Launch(ctx, spec, r.ContainerRuntime.Run)
+}
+
+// Launch attaches the spec's volumes and calls start with the spec that
+// mounts them, for a caller that starts the container itself. start returns
+// the container's id, and returns it with its error too when the container
+// may still exist: Launch then removes that container before it releases the
+// volumes. After a start that succeeds the volumes are held under the
+// container's id and the spec's name until ReleaseContainer, Stop or Remove.
+// A spec without volumes is passed to start as it is.
+func (r *VolumeRuntime) Launch(ctx context.Context, spec *ContainerSpec, start func(ctx context.Context, resolved *ContainerSpec) (id string, err error)) (string, error) {
 	if spec == nil || len(spec.Volumes) == 0 {
-		return r.ContainerRuntime.Run(ctx, spec)
+		return start(ctx, spec)
 	}
 	resolved, vols, err := r.attach(ctx, spec)
 	if err != nil {
 		return "", err
 	}
-	id, err := r.ContainerRuntime.Run(ctx, resolved)
+	id, err := start(ctx, resolved)
 	if err != nil {
 		if id == "" {
 			id = launchedContainerID(err)

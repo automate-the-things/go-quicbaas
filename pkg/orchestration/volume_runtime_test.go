@@ -269,6 +269,83 @@ func TestVolumeRuntimeRunRemovesAPartlyStartedContainer(t *testing.T) {
 	}
 }
 
+// TestVolumeRuntimeLaunchByACaller: a caller that starts the container itself
+// gets the volumes, the tracking and the clean-up that Run gives.
+func TestVolumeRuntimeLaunchByACaller(t *testing.T) {
+	ctx := context.Background()
+	cause := errors.New("start refused")
+
+	t.Run("mounted then held until released", func(t *testing.T) {
+		vr, inner, prov, staging := newTestVolumeRuntime(t)
+		var got *ContainerSpec
+		id, err := vr.Launch(ctx, volumeSpec(), func(_ context.Context, resolved *ContainerSpec) (string, error) {
+			got = resolved
+			return "own-1", nil
+		})
+		if err != nil || id != "own-1" {
+			t.Fatalf("Launch = %q, %v", id, err)
+		}
+		if len(got.Volumes) != 0 || len(got.Mounts) != 3 || got.Mounts[1].Source != staging+"/data" {
+			t.Errorf("start got volumes %v and mounts %+v", got.Volumes, got.Mounts)
+		}
+		if len(inner.specs) != 0 {
+			t.Errorf("the inner runtime ran %d containers, want 0", len(inner.specs))
+		}
+		if n := len(vr.Attached("own-1")); n != 2 {
+			t.Errorf("Attached = %d volumes, want 2", n)
+		}
+		if err := vr.ReleaseContainer(ctx, "own-1"); err != nil {
+			t.Fatalf("ReleaseContainer: %v", err)
+		}
+		if n := countCalls(prov.calls, "detach "); n != 2 {
+			t.Errorf("detaches = %d, want 2", n)
+		}
+	})
+
+	t.Run("failed with a container: removed then released", func(t *testing.T) {
+		vr, inner, prov, _ := newTestVolumeRuntime(t)
+		id, err := vr.Launch(ctx, volumeSpec(), func(context.Context, *ContainerSpec) (string, error) {
+			return "own-1", cause
+		})
+		if !errors.Is(err, cause) || id != "" {
+			t.Fatalf("Launch = %q, %v; want no id and %v", id, err, cause)
+		}
+		if want := []string{"own-1"}; !reflect.DeepEqual(inner.removed, want) {
+			t.Errorf("removed %v, want %v", inner.removed, want)
+		}
+		if n := countCalls(prov.calls, "detach "); n != 2 {
+			t.Errorf("detaches = %d, want 2", n)
+		}
+	})
+
+	t.Run("failed without a container: released", func(t *testing.T) {
+		vr, inner, prov, _ := newTestVolumeRuntime(t)
+		_, err := vr.Launch(ctx, volumeSpec(), func(context.Context, *ContainerSpec) (string, error) {
+			return "", cause
+		})
+		if !errors.Is(err, cause) {
+			t.Fatalf("Launch = %v, want %v", err, cause)
+		}
+		if n := countCalls(prov.calls, "detach "); n != 2 || len(inner.removed) != 0 {
+			t.Errorf("detaches = %d, removed %v; want 2 and none", n, inner.removed)
+		}
+	})
+
+	t.Run("no volumes: the spec is passed as it is", func(t *testing.T) {
+		vr, _, prov, _ := newTestVolumeRuntime(t)
+		spec := &ContainerSpec{Name: "svc"}
+		id, err := vr.Launch(ctx, spec, func(_ context.Context, resolved *ContainerSpec) (string, error) {
+			if resolved != spec {
+				t.Errorf("start got another spec: %+v", resolved)
+			}
+			return "own-1", nil
+		})
+		if err != nil || id != "own-1" || len(prov.calls) != 0 {
+			t.Errorf("Launch = %q, %v (provider calls %v)", id, err, prov.calls)
+		}
+	})
+}
+
 func TestVolumeRuntimeReleasesOnStopAndRemove(t *testing.T) {
 	vr, inner, prov, _ := newTestVolumeRuntime(t)
 	ctx := context.Background()
