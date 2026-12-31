@@ -128,6 +128,116 @@ func TestCreateTenant_SeedLeaderLossExhaustedRollsBack(t *testing.T) {
 	}
 }
 
+// scriptedTenantStorage fails CreateTenant with its queued errors one call at
+// a time, then writes through to the mock storage.
+type scriptedTenantStorage struct {
+	*mockTenantStorage
+	errs  []error
+	calls int
+}
+
+func (s *scriptedTenantStorage) CreateTenant(ctx context.Context, tenant *Tenant) error {
+	s.calls++
+	if len(s.errs) > 0 {
+		err := s.errs[0]
+		s.errs = s.errs[1:]
+		return err
+	}
+	return s.mockTenantStorage.CreateTenant(ctx, tenant)
+}
+
+// scriptedDeleteEngine fails DeleteTenant with its queued errors one call at
+// a time, then succeeds.
+type scriptedDeleteEngine struct {
+	*faultyEngine
+	errs    []error
+	deletes int
+}
+
+func (e *scriptedDeleteEngine) DeleteTenant(ctx context.Context, id string) error {
+	e.deletes++
+	e.deleted = true
+	if len(e.errs) > 0 {
+		err := e.errs[0]
+		e.errs = e.errs[1:]
+		return err
+	}
+	return nil
+}
+
+func recordLeaderLoss() error {
+	return dberrors.Wrapf(&qrdbservice.NotLeaderError{ShardID: 1}, dberrors.ErrStorage, "storage.CreateTenant", "failed to create tenant")
+}
+
+func TestCreateTenant_RecordWriteLeaderLossIsRetried(t *testing.T) {
+	mgr, engine, waits := newSeedRetryManager()
+	store := &scriptedTenantStorage{mockTenantStorage: mgr.storage.(*mockTenantStorage), errs: []error{recordLeaderLoss()}}
+	mgr.storage = store
+
+	if _, err := mgr.CreateTenant(context.Background(), CreateTenantOptions{ID: "recordretry", Name: "Record retry"}); err != nil {
+		t.Fatalf("CreateTenant error = %v, want nil", err)
+	}
+	if store.calls != 2 {
+		t.Errorf("record writes = %d, want 2", store.calls)
+	}
+	if *waits != 1 {
+		t.Errorf("waits = %d, want 1", *waits)
+	}
+	if engine.deleted {
+		t.Error("engine tenant deleted, want it kept")
+	}
+}
+
+func TestCreateTenant_RecordWriteLeaderLossExhaustedRollsBack(t *testing.T) {
+	mgr, engine, _ := newSeedRetryManager()
+	errs := make([]error, tenantSeedAttempts+1)
+	for i := range errs {
+		errs[i] = recordLeaderLoss()
+	}
+	store := &scriptedTenantStorage{mockTenantStorage: mgr.storage.(*mockTenantStorage), errs: errs}
+	mgr.storage = store
+
+	_, err := mgr.CreateTenant(context.Background(), CreateTenantOptions{ID: "recordretry", Name: "Record retry"})
+	if err == nil {
+		t.Fatal("CreateTenant error = nil, want the record write failure")
+	}
+	if !IsLeaderLoss(err) {
+		t.Errorf("IsLeaderLoss(%v) = false, want true", err)
+	}
+	if store.calls != tenantSeedAttempts {
+		t.Errorf("record writes = %d, want %d", store.calls, tenantSeedAttempts)
+	}
+	if !engine.deleted {
+		t.Error("engine tenant not deleted, want the rollback")
+	}
+}
+
+func TestCreateTenant_RollbackLeaderLossIsRetried(t *testing.T) {
+	mgr, base, waits := newSeedRetryManager()
+	engine := &scriptedDeleteEngine{faultyEngine: base, errs: []error{recordLeaderLoss()}}
+	mgr.SetQRDBTenantProvisioner(engine)
+	store := &scriptedTenantStorage{mockTenantStorage: mgr.storage.(*mockTenantStorage), errs: []error{errors.New("disk full")}}
+	mgr.storage = store
+
+	_, err := mgr.CreateTenant(context.Background(), CreateTenantOptions{ID: "rollbackretry", Name: "Rollback retry"})
+	if err == nil {
+		t.Fatal("CreateTenant error = nil, want the record write failure")
+	}
+	if store.calls != 1 {
+		t.Errorf("record writes = %d, want 1 (a plain error is not retried)", store.calls)
+	}
+	if engine.deletes != 2 {
+		t.Errorf("engine deletes = %d, want 2", engine.deletes)
+	}
+	if *waits != 1 {
+		t.Errorf("waits = %d, want 1", *waits)
+	}
+	var rbErr *TenantRollbackError
+	if errors.As(err, &rbErr) {
+		t.Errorf("error %v is a *TenantRollbackError, want the rollback to have succeeded", err)
+	}
+}
+
 func TestCreateTenant_SeedLeaderLossOtherErrorNotRetried(t *testing.T) {
 	mgr, engine, waits := newSeedRetryManager()
 	seeder := &scriptedSeeder{errs: []error{errors.New("role store refused")}}

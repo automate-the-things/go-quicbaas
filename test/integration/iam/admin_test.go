@@ -226,12 +226,7 @@ func createFreshTenant(t *testing.T, cluster *testCluster, name string) string {
 			})
 			return tenantID
 		case http.StatusServiceUnavailable:
-			var failure struct {
-				Code      string `json:"code"`
-				Retryable bool   `json:"retryable"`
-			}
-			if json.Unmarshal(respBody, &failure) == nil &&
-				failure.Code == "leader_not_available" && failure.Retryable {
+			if isLeaderNotAvailable(resp.StatusCode, respBody) {
 				lastStatus, lastBody = resp.StatusCode, string(respBody)
 				continue
 			}

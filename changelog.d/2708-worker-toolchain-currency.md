@@ -1,0 +1,5 @@
+### Changed
+
+- The worker image's toolchain moves to its upstreams' latest releases: Claude Code 2.1.332, Codex 0.172.0, golangci-lint v2.14.0 and gosec v2.29.0 (each held below a release that breaks the lint run: golangci-lint v2.15.0, gosec v2.30.0), govulncheck v1.10.0, gopls v0.24.0, serena v2.1.0, trivy v0.77.0, opencode v2.4.4, Node v26.14.0, uv 0.13.12, typescript-language-server 6.1.0, yaml-language-server 2.0.0, rust-analyzer 2026-11-30, and the Go tool dependency floors to x/mod v0.43.0, x/net v0.63.0, x/text v0.44.0, x/tools v0.53.0 and grpc v1.85.0; serena's dependency floors keep only filelock (#2708).
+- The worker toolchain currency check skips Node pre-releases, taking the newest stable release, and checks trivy's pin against its GitHub releases (#2708).
+- The code the new golangci-lint and gosec releases flagged now passes them: the channel server logs the exit error of the loop that finishes second, and the intended 0660 unix socket and 0700 workspace directory chmods carry a gosec justification (#2708).

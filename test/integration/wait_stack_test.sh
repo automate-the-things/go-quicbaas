@@ -102,6 +102,7 @@ EOF
 # URL under STUB_DOWN or while the stub clock is before STUB_UP_AT, else 200.
 cat >"$tmp/bin/curl" <<'EOF'
 #!/bin/sh
+[ -z "${STUB_CURL_ARGS:-}" ] || echo "$*" >>"$STUB_CURL_ARGS"
 limit=
 prev=
 for url; do
@@ -274,6 +275,21 @@ run_gate bogus || status=$?
 status=0
 run_gate ready node4 || status=$?
 [ "$status" = 2 ] || fail "ready without URLs: exit $status, want 2"
+
+# (xi-b) A TLS stack publishes its CA in QUICBAAS_INTEGRATION_CA_FILE: every
+# HTTP probe verifies the nodes against it with --cacert.
+: >"$tmp/curl-args"
+status=0
+QUICBAAS_INTEGRATION_CA_FILE="$tmp/ca.crt" STUB_CURL_ARGS="$tmp/curl-args" \
+	run_gate ready "cluster nodes 1-3" 6 $urls || status=$?
+[ "$status" = 0 ] || fail "TLS ready: exit $status, want 0; output: $(tail -n 2 "$tmp/out")"
+[ -s "$tmp/curl-args" ] || fail "TLS ready: curl never ran"
+while IFS= read -r args; do
+	case $args in
+	*"--cacert $tmp/ca.crt"*) ;;
+	*) fail "TLS ready: curl ran without --cacert: $args" ;;
+	esac
+done <"$tmp/curl-args"
 
 # (xii) Every Makefile call stops its target when the gate times out: each is
 # followed by `|| exit 1` or is the condition of an `if !` that exits 1.

@@ -312,6 +312,13 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
+      # go-quicbaas: on a self-hosted runner the stack's image builds run in a docker-container builder created under ci.slice, as every CI container is; scripts/ci-buildx-builder.sh says why. A GitHub-hosted runner keeps the default builder.
+      - name: Create the ci.slice image builder (self-hosted)
+        if: runner.environment == 'self-hosted'
+        env:
+          BUILDER_INDEX: ${{ strategy.job-index }}
+        run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
+
       # Every service runs in a container with its binary baked in, so this step needs only a Docker daemon.
       - name: Run integration tests
         timeout-minutes: 90
@@ -327,3 +334,7 @@ jobs:
             *.out
             *.log
           retention-days: 7
+
+      - name: Remove the ci.slice image builder (self-hosted)
+        if: always() && runner.environment == 'self-hosted'
+        run: scripts/ci-buildx-builder.sh rm

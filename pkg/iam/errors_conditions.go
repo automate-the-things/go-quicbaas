@@ -62,6 +62,26 @@ func IsUserNotFound(err error) bool {
 	return errors.As(err, &target)
 }
 
+// TenantAbsentError reports that a tenant is absent. It is the inner error of
+// ErrTenantNotFound, so it identifies that sentinel specifically rather than
+// every not-found the identity path can raise.
+type TenantAbsentError struct{}
+
+// Error implements the error interface.
+func (e *TenantAbsentError) Error() string { return "tenant not found" }
+
+// IsTenantNotFound reports whether err is (or wraps) ErrTenantNotFound or a
+// *TenantNotFoundError -- the tenant is absent, for example deleted -- as
+// opposed to any other not-found the lookup can raise.
+func IsTenantNotFound(err error) bool {
+	var absent *TenantAbsentError
+	if errors.As(err, &absent) {
+		return true
+	}
+	var typed *TenantNotFoundError
+	return errors.As(err, &typed)
+}
+
 // RoleNotFoundError reports that a role record is absent. It is the inner
 // error of ErrRoleNotFound.
 type RoleNotFoundError struct{}

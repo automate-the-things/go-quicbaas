@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -401,7 +402,8 @@ type moduleRoute struct {
 // moduleRoutes is what a dry run of one module's RegisterHTTP produced.
 // declared routes went through the permission-recording Handle/HandlePublic;
 // bypassed routes were put straight onto the embedded chi.Router and carry no
-// permission declaration at all.
+// permission declaration at all. bypassed is sorted by (pattern, method), so
+// the route a refusal names does not depend on chi's walk order.
 type moduleRoutes struct {
 	declared []moduleRoute
 	bypassed []moduleRoute
@@ -488,6 +490,16 @@ func captureModuleRoutes(m qrdbsdk.ServiceModule, routesAlreadyMounted bool) (ou
 	if walkErr != nil {
 		return moduleRoutes{}, &HostModuleRouterInspectionError{Module: name, Cause: walkErr}
 	}
+	// chi.Walk visits a node's methods in map order, so two methods put
+	// directly on one path come back in either order. Sort by (pattern,
+	// method) so the first bypass route, which names the refusal, is stable.
+	sort.Slice(out.bypassed, func(i, j int) bool {
+		a, b := out.bypassed[i], out.bypassed[j]
+		if a.pattern != b.pattern {
+			return a.pattern < b.pattern
+		}
+		return a.method < b.method
+	})
 	return out, nil
 }
 
@@ -566,15 +578,42 @@ func (c *routeClaims) insert(module string, r moduleRoute) (err error) {
 
 // seed records a route already mounted on the node. Overlap between the
 // modules quicbaas itself composes predates the host seam and is go-qrdb's to
-// police, so a seeded route never fails: the FIRST claimant keeps ownership
-// and later ones are silently absorbed.
+// police, so a seeded overlap never fails: the claimant first in claim
+// precedence (inClaimPrecedence) keeps ownership, also when chi folds a
+// renamed parameter into its shape, and later ones are silently absorbed.
 func (c *routeClaims) seed(module string, r moduleRoute) error {
+	before, err := c.routeSet()
+	if err != nil {
+		return &HostModuleRouterInspectionError{Module: module, Cause: err}
+	}
 	if err := c.insert(module, r); err != nil {
 		return err
 	}
+	after, err := c.routeSet()
+	if err != nil {
+		return &HostModuleRouterInspectionError{Module: module, Cause: err}
+	}
+
 	key := r.method + " " + r.pattern
-	if _, taken := c.owners[key]; !taken {
+	if len(after) > len(before) {
 		c.owners[key] = moduleClaim{module: module, pattern: r.pattern}
+		return nil
+	}
+
+	// chi folded this registration into a shape the shadow already held
+	// (e.g. /devices/{name} onto /devices/{id}) and kept this spelling. The
+	// earlier module still owns the shape: carry its claim from the key
+	// that vanished over to the surviving key. An identical spelling
+	// vanishes nothing and keeps its owner as is.
+	for k := range before {
+		if _, survived := after[k]; survived {
+			continue
+		}
+		if prior, ok := c.owners[k]; ok {
+			delete(c.owners, k)
+			c.owners[key] = prior
+		}
+		break
 	}
 	return nil
 }
@@ -642,6 +681,8 @@ func (c *routeClaims) claim(module string, r moduleRoute) error {
 // composition that boots today, and it is never something a downstream host
 // can act on. The mounted modules therefore seed the claim set first-wins, and
 // only host registrations are checked — against them and against each other.
+// Both sets are claimed in inClaimPrecedence order, so the outcome does not
+// depend on the order the composition declared its modules in.
 // The whole check runs ONLY when a host module is present, so the default
 // composition keeps precisely the behavior it has today.
 //
@@ -667,10 +708,7 @@ func (c *routeClaims) claim(module string, r moduleRoute) error {
 func assertNoHostModuleRouteConflicts(mounted, hosts []qrdbsdk.ServiceModule) error {
 	claims := newRouteClaims()
 
-	for _, m := range mounted {
-		if isNilModule(m) {
-			continue
-		}
+	for _, m := range inClaimPrecedence(mounted) {
 		name := m.Name()
 		routes, err := captureModuleRoutes(m, false)
 		if err != nil {
@@ -686,10 +724,7 @@ func assertNoHostModuleRouteConflicts(mounted, hosts []qrdbsdk.ServiceModule) er
 		}
 	}
 
-	for _, m := range hosts {
-		if isNilModule(m) {
-			continue
-		}
+	for _, m := range inClaimPrecedence(hosts) {
 		name := m.Name()
 		routes, err := captureModuleRoutes(m, true)
 		if err != nil {
@@ -714,4 +749,24 @@ func assertNoHostModuleRouteConflicts(mounted, hosts []qrdbsdk.ServiceModule) er
 		}
 	}
 	return nil
+}
+
+// inClaimPrecedence returns the non-nil modules of mods ordered by module
+// name. The route guard claims routes in this order, so its verdict, the
+// owner and the offender a conflict names, and which of several faults it
+// reports first are a function of the module set, never of the order the
+// composition declared the modules in. Module names are unique by the time
+// the guard runs (validateHostModules rejects a duplicate at NewServer), so
+// the order is total. The stated precedence is: mounted modules before host
+// modules, and within each set the module whose name sorts first owns a
+// contested route.
+func inClaimPrecedence(mods []qrdbsdk.ServiceModule) []qrdbsdk.ServiceModule {
+	out := make([]qrdbsdk.ServiceModule, 0, len(mods))
+	for _, m := range mods {
+		if !isNilModule(m) {
+			out = append(out, m)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Name() < out[j].Name() })
+	return out
 }

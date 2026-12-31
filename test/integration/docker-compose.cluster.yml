@@ -1,20 +1,23 @@
 # QuicBaaS reusable 3-node Raft cluster, plus an optional fourth joiner.
+# quicbaas-node1 builds the image once and nodes 2-4 run the same tag (QUICBAAS_CLUSTER_IMAGE); run docker compose build before up.
 
 services:
   # Node 1 - Initial leader
   quicbaas-node1:
+    image: ${QUICBAAS_CLUSTER_IMAGE:-quicbaas-cluster-node:local}
     build:
       context: ../..
       additional_contexts:
         workspace: ../../..
       dockerfile: test/integration/Dockerfile.node
+      args:
+        QUICBAAS_VERSION: ${QUICBAAS_VERSION:-dev}
+        GIT_COMMIT: ${GIT_COMMIT:-unknown}
     hostname: quicbaas-node1
     environment:
       - CGO_ENABLED=0
       # WriteTimeout above RequestTimeout (25s), so the server can send the 503 after a Raft proposal times out.
       - QUICBAAS_SERVER_WRITE_TIMEOUT=45s
-      # No PebbleDB fsync in the MVCC state machine; overlay2 fsync latency causes proposal timeouts.
-      - QRDB_NOSYNC_WRITES=1
       - QUICBAAS_RAFT_NODE_ID=1
       - QUICBAAS_RAFT_DEPLOYMENT_ID=42
       - QUICBAAS_RAFT_RAFT_ADDRESS=quicbaas-node1:63001
@@ -24,6 +27,11 @@ services:
       - QUICBAAS_RAFT_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt
       - QUICBAAS_RAFT_TLS_CERT_FILE=/etc/quicbaas/certs/node1.crt
       - QUICBAAS_RAFT_TLS_KEY_FILE=/etc/quicbaas/certs/node1.key
+      - QUICBAAS_SECURITY_TLS_CERT_FILE=/etc/quicbaas/certs/node1.crt
+      - QUICBAAS_SECURITY_TLS_KEY_FILE=/etc/quicbaas/certs/node1.key
+      - QUICBAAS_SECURITY_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt
+      # One SPIFFE trust domain on every node, the fixture CA's (certfixture/topology.json): first-boot IAM bootstrap needs it under TLS.
+      - QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN=quicbaas.integration
       - QUICBAAS_LOGGING_LEVEL=info
       - QUICBAAS_LOGGING_FORMAT=json
       - QUICBAAS_STORAGE_DATA_DIR=/data
@@ -53,7 +61,7 @@ services:
         aliases:
           - node1
     healthcheck:
-      test: ["CMD", "curl", "-sf", "http://localhost:8080/api/v1/health/live"]
+      test: ["CMD", "curl", "-sf", "--cacert", "/etc/quicbaas/certs/ca.crt", "https://localhost:8080/api/v1/health/live"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -63,16 +71,12 @@ services:
 
   # Node 2
   quicbaas-node2:
-    build:
-      context: ../..
-      additional_contexts:
-        workspace: ../../..
-      dockerfile: test/integration/Dockerfile.node
+    image: ${QUICBAAS_CLUSTER_IMAGE:-quicbaas-cluster-node:local}
+    pull_policy: never
     hostname: quicbaas-node2
     environment:
       - CGO_ENABLED=0
       - QUICBAAS_SERVER_WRITE_TIMEOUT=45s
-      - QRDB_NOSYNC_WRITES=1
       - QUICBAAS_RAFT_NODE_ID=2
       - QUICBAAS_RAFT_DEPLOYMENT_ID=42
       - QUICBAAS_RAFT_RAFT_ADDRESS=quicbaas-node2:63002
@@ -80,6 +84,11 @@ services:
       - QUICBAAS_RAFT_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt
       - QUICBAAS_RAFT_TLS_CERT_FILE=/etc/quicbaas/certs/node2.crt
       - QUICBAAS_RAFT_TLS_KEY_FILE=/etc/quicbaas/certs/node2.key
+      - QUICBAAS_SECURITY_TLS_CERT_FILE=/etc/quicbaas/certs/node2.crt
+      - QUICBAAS_SECURITY_TLS_KEY_FILE=/etc/quicbaas/certs/node2.key
+      - QUICBAAS_SECURITY_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt
+      # One SPIFFE trust domain on every node, the fixture CA's (certfixture/topology.json): first-boot IAM bootstrap needs it under TLS.
+      - QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN=quicbaas.integration
       - QUICBAAS_LOGGING_LEVEL=info
       - QUICBAAS_LOGGING_FORMAT=json
       - QUICBAAS_STORAGE_DATA_DIR=/data
@@ -110,7 +119,7 @@ services:
       quicbaas-node1:
         condition: service_started
     healthcheck:
-      test: ["CMD", "curl", "-sf", "http://localhost:8080/api/v1/health/live"]
+      test: ["CMD", "curl", "-sf", "--cacert", "/etc/quicbaas/certs/ca.crt", "https://localhost:8080/api/v1/health/live"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -120,16 +129,12 @@ services:
 
   # Node 3
   quicbaas-node3:
-    build:
-      context: ../..
-      additional_contexts:
-        workspace: ../../..
-      dockerfile: test/integration/Dockerfile.node
+    image: ${QUICBAAS_CLUSTER_IMAGE:-quicbaas-cluster-node:local}
+    pull_policy: never
     hostname: quicbaas-node3
     environment:
       - CGO_ENABLED=0
       - QUICBAAS_SERVER_WRITE_TIMEOUT=45s
-      - QRDB_NOSYNC_WRITES=1
       - QUICBAAS_RAFT_NODE_ID=3
       - QUICBAAS_RAFT_DEPLOYMENT_ID=42
       - QUICBAAS_RAFT_RAFT_ADDRESS=quicbaas-node3:63003
@@ -137,6 +142,11 @@ services:
       - QUICBAAS_RAFT_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt
       - QUICBAAS_RAFT_TLS_CERT_FILE=/etc/quicbaas/certs/node3.crt
       - QUICBAAS_RAFT_TLS_KEY_FILE=/etc/quicbaas/certs/node3.key
+      - QUICBAAS_SECURITY_TLS_CERT_FILE=/etc/quicbaas/certs/node3.crt
+      - QUICBAAS_SECURITY_TLS_KEY_FILE=/etc/quicbaas/certs/node3.key
+      - QUICBAAS_SECURITY_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt
+      # One SPIFFE trust domain on every node, the fixture CA's (certfixture/topology.json): first-boot IAM bootstrap needs it under TLS.
+      - QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN=quicbaas.integration
       - QUICBAAS_LOGGING_LEVEL=info
       - QUICBAAS_LOGGING_FORMAT=json
       - QUICBAAS_STORAGE_DATA_DIR=/data
@@ -169,7 +179,7 @@ services:
       quicbaas-node2:
         condition: service_started
     healthcheck:
-      test: ["CMD", "curl", "-sf", "http://localhost:8080/api/v1/health/live"]
+      test: ["CMD", "curl", "-sf", "--cacert", "/etc/quicbaas/certs/ca.crt", "https://localhost:8080/api/v1/health/live"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -179,16 +189,12 @@ services:
 
   # Node 4: dynamic membership joiner.
   quicbaas-node4:
-    build:
-      context: ../..
-      additional_contexts:
-        workspace: ../../..
-      dockerfile: test/integration/Dockerfile.node
+    image: ${QUICBAAS_CLUSTER_IMAGE:-quicbaas-cluster-node:local}
+    pull_policy: never
     hostname: quicbaas-node4
     environment:
       - CGO_ENABLED=0
       - QUICBAAS_SERVER_WRITE_TIMEOUT=45s
-      - QRDB_NOSYNC_WRITES=1
       - QUICBAAS_RAFT_NODE_ID=4
       - QUICBAAS_RAFT_DEPLOYMENT_ID=42
       - QUICBAAS_RAFT_RAFT_ADDRESS=quicbaas-node4:63004
@@ -199,6 +205,11 @@ services:
       - QUICBAAS_RAFT_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt
       - QUICBAAS_RAFT_TLS_CERT_FILE=/etc/quicbaas/certs/node4.crt
       - QUICBAAS_RAFT_TLS_KEY_FILE=/etc/quicbaas/certs/node4.key
+      - QUICBAAS_SECURITY_TLS_CERT_FILE=/etc/quicbaas/certs/node4.crt
+      - QUICBAAS_SECURITY_TLS_KEY_FILE=/etc/quicbaas/certs/node4.key
+      - QUICBAAS_SECURITY_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt
+      # One SPIFFE trust domain on every node, the fixture CA's (certfixture/topology.json): first-boot IAM bootstrap needs it under TLS.
+      - QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN=quicbaas.integration
       - QUICBAAS_LOGGING_LEVEL=info
       - QUICBAAS_LOGGING_FORMAT=json
       - QUICBAAS_STORAGE_DATA_DIR=/data
@@ -234,7 +245,7 @@ services:
       quicbaas-node3:
         condition: service_started
     healthcheck:
-      test: ["CMD", "curl", "-sf", "http://localhost:8080/api/v1/health/live"]
+      test: ["CMD", "curl", "-sf", "--cacert", "/etc/quicbaas/certs/ca.crt", "https://localhost:8080/api/v1/health/live"]
       interval: 5s
       timeout: 3s
       retries: 20

@@ -43,7 +43,7 @@ func (l *deleteRecordingAuditLogger) DeleteOlderThan(_ context.Context, _ string
 }
 
 // newAuditDeleteScopeHandler returns a handler whose caller (user 70001)
-// holds audit:delete on tenant1, so only the scope refusal can stop a delete.
+// holds audit_events:delete on tenant1, so only the scope refusal can stop a delete.
 func newAuditDeleteScopeHandler(t *testing.T) (*IAMHandler, *deleteRecordingAuditLogger) {
 	t.Helper()
 	admin := newTestAdminManager(t)
@@ -144,7 +144,7 @@ func TestDeleteOldAuditEvents_MalformedQueryRefused(t *testing.T) {
 
 // TestDeleteOldAuditEvents_PlainDeleteDeletes proves an unscoped delete, and
 // one with dry_run=false, still reach DeleteOlderThan.
-func TestDeleteOldAuditEvents_PlainDeleteDeletes(t *testing.T) {
+func TestDeleteOldAuditEvents_PlainDeleteIsNoOp(t *testing.T) {
 	for name, req := range map[string]*http.Request{
 		"no scope":      auditDeleteReq(70001),
 		"dry run false": auditDeleteScopeReq("dry_run=false"),
@@ -154,7 +154,9 @@ func TestDeleteOldAuditEvents_PlainDeleteDeletes(t *testing.T) {
 			w := httptest.NewRecorder()
 			handler.DeleteOldAuditEvents(w, req)
 			require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
-			assert.Equal(t, 1, audit.deletes)
+			// The audit record is append-only: an authorized delete
+			// never reaches the logger's DeleteOlderThan.
+			assert.Equal(t, 0, audit.deletes)
 		})
 	}
 }

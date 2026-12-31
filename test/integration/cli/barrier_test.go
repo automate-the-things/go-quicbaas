@@ -488,6 +488,7 @@ func spawnFreshBarrierDaemon(t *testing.T, opts barrierDaemonOptions) (*barrierD
 	initCtx, cancelInit := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancelInit()
 	initCmd := exec.CommandContext(initCtx, binary, initArgs...) // #nosec G204 - args produced by test
+	initCmd.WaitDelay = callWaitDelay
 	initCmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dataDir}
 	initOut, initErr := initCmd.CombinedOutput()
 	if initErr != nil {
@@ -558,6 +559,7 @@ func sealBarrierDaemon(t *testing.T, d *barrierDaemon) {
 		"barrier", "seal", "-y",
 	}
 	cmd := exec.CommandContext(ctx, binary, args...) // #nosec G204 - args produced by the test
+	cmd.WaitDelay = callWaitDelay
 	// A network seal is authenticated by the SO PIN that init provisioned;
 	// the env var keeps it off argv.
 	cmd.Env = commandEnv(nil, barrierSealSOPinEnv())
@@ -1119,22 +1121,14 @@ var barrierValidationDaemonOpts = barrierDaemonOptions{Strategy: "none"}
 func runBarrierCommandWithStdin(t *testing.T, runner *TestRunner, cmd CommandDef, stdin string) (string, string, error) {
 	t.Helper()
 	args := append(runner.baseArgs, cmd.Args...)
-	timeout := cmd.Timeout
-	if timeout == 0 {
-		timeout = 30 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout+5*time.Second)
-	defer cancel()
-	execCmd := exec.CommandContext(ctx, runner.binary, args...) // #nosec G204
-	execCmd.Env = commandEnv(nil, cmd.Env)
-	execCmd.Stdin = strings.NewReader(stdin)
-	var outBuf, errBuf bytes.Buffer
-	execCmd.Stdout = &outBuf
-	execCmd.Stderr = &errBuf
-	err := execCmd.Run()
+	stdout, stderr, _, err := runWithDeadline(cmd.Timeout, runner.binary, args, commandEnv(nil, cmd.Env), strings.NewReader(stdin))
 	t.Logf("[%s/stdin] %s %s -> err=%v\nstdout=%s\nstderr=%s",
-		runner.transport, runner.binary, strings.Join(args, " "), err, outBuf.String(), errBuf.String())
-	return outBuf.String(), errBuf.String(), err
+		runner.transport, runner.binary, strings.Join(args, " "), err, stdout, stderr)
+	var cte *CallTimeoutError
+	if errors.As(err, &cte) {
+		t.Fatalf("[%s/stdin] %s: %v", runner.transport, cmd.Name, err)
+	}
+	return stdout, stderr, err
 }
 
 // =============================================================================

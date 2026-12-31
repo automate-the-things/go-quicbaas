@@ -30,20 +30,29 @@ security:
 
 ### Log Signing (Tamper-Proof Logging)
 
-Enable HMAC signatures to detect log tampering:
+HMAC signatures detect log tampering. Signing is an option of the
+programmatic `pkg/security.AuditLogger`: set `AuditConfig.SignLogs` and
+`AuditConfig.SignKey` when calling `security.NewAuditLogger`. The daemon does
+not read them: `pkg/config.SecurityConfig` has no audit section, so there is
+no `security.audit` YAML key that turns signing on for the server.
 
-```yaml
-security:
-  audit:
-    enabled: true
-    sign_logs: true
-    sign_key: "${AUDIT_SIGN_KEY}"  # HMAC-SHA256 key (environment variable)
-```
+`AuditConfig.SignKey` is a `*secret.SecretValue`
+(`sdk/go/secret`), never a string. The logger seals its own copy of it,
+opens the key into mlocked memory only to compute an HMAC, and destroys it
+on `Close`. The key is never held as a Go `string` or a heap `[]byte`
+(#23). A reference that was never resolved is rejected with
+`AUDIT_SIGN_KEY_REQUIRED`.
 
-`sign_key` must be at least 14 bytes (112 bits) — the HMAC key minimum in
+The key must be at least 14 bytes (112 bits) — the HMAC key minimum in
 FIPS 140-3 (SP 800-107). Shorter keys are rejected at startup with
-`AUDIT_SIGN_KEY_TOO_SHORT`; an empty key with `sign_logs: true` is rejected
+`AUDIT_SIGN_KEY_TOO_SHORT`; an empty key with `SignLogs` set is rejected
 with `AUDIT_SIGN_KEY_REQUIRED`. Use a random 32-byte key.
+
+The HMAC-SHA256 covers every persisted field of the event except
+`signature` (timestamp, event ID, user ID, username, action, resource,
+result, IP address, node ID, shard ID, error message and every detail, in
+sorted key order), each length-prefixed after a version tag, so changing any
+field or shifting text across a field boundary fails `VerifySignature`.
 
 Signed log entries include:
 
@@ -343,8 +352,6 @@ SIEM events include signature IDs for correlation:
 
 ```go
 import (
-    "os"
-
     "github.com/jeremyhahn/go-quicbaas/pkg/security"
 )
 
@@ -353,9 +360,10 @@ cfg := &security.AuditConfig{
     Enabled:          true,
     File:             "/var/log/quicbaas/audit.log",
     SignLogs:         true,
-    // At least 14 bytes (112 bits). Generate with `openssl rand -base64 32`
-    // and load it from protected configuration rather than hardcoding it.
-    SignKey:          os.Getenv("AUDIT_SIGN_KEY"),
+    // At least 14 bytes (112 bits), sealed in an enclave. signKey is a
+    // *secret.SecretValue the config secrets processor resolved from a
+    // kms:// or credential:// reference; never build it from a string.
+    SignKey:          signKey,
     Compress:         true,
     CompressionLevel: security.CompressionLevelDefault,
     SyslogEnabled:    true,
@@ -418,15 +426,17 @@ if logger.VerifySignature(event) {
 }
 ```
 
-Verification fails closed. With `sign_logs` off, every event verifies:
-there is nothing to check. With `sign_logs` on, an event verifies only when
-its `signature` is present and equals the HMAC-SHA256 of its canonical fields
-(timestamp, username, action, resource, result, IP address), compared in
-constant time. An event with an empty signature reports unverified, so
+Verification fails closed. With `SignLogs` off, every event verifies:
+there is nothing to check. With `SignLogs` on, an event verifies only when
+its `signature` is present and equals the HMAC-SHA256 of its canonical
+encoding (every persisted field but `signature`, see Log Signing above),
+compared in constant time. An event with an empty signature reports unverified, so
 stripping the signature cannot hide a tampered field.
 
-Records written before `sign_logs` was enabled carry no signature, so they
-also report unverified once signing is on. Treat them as unverified, not as
+Records written before `SignLogs` was enabled carry no signature, and
+records signed with the earlier six-field encoding carry a signature the
+current encoding does not reproduce, so both report unverified once signing
+is on. Treat them as unverified, not as
 an error: they are still readable, and the query path does not filter on
 verification.
 

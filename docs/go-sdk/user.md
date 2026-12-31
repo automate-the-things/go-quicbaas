@@ -1528,10 +1528,10 @@ func main() {
             fmt.Println("Connection error - server may be unavailable")
         } else {
             // Get detailed error information
-            if dragonErr, ok := err.(*errors.Error); ok {
-                fmt.Printf("Error code: %d\n", dragonErr.Code)
-                fmt.Printf("Operation: %s\n", dragonErr.Operation)
-                fmt.Printf("Message: %s\n", dragonErr.Message)
+            if qbErr, ok := err.(*errors.Error); ok {
+                fmt.Printf("Error code: %d\n", qbErr.Code)
+                fmt.Printf("Operation: %s\n", qbErr.Operation)
+                fmt.Printf("Message: %s\n", qbErr.Message)
             }
         }
     }

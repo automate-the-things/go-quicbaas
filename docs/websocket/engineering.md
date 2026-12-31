@@ -76,7 +76,7 @@ func (h *EchoHandler) HandleConnection(ctx context.Context, conn *websocket.Conn
 **Build Tag:** `quicbaas_mqtt`
 
 ```bash
-go build -tags quicbaas_mqtt ./cmd/dragond
+go build -tags quicbaas_mqtt ./cmd/quicbaasd
 ```
 
 ### Protocol Support
@@ -182,7 +182,7 @@ type mqttClientState struct {
 **Build Tag:** `quicbaas_amqp`
 
 ```bash
-go build -tags quicbaas_amqp ./cmd/dragond
+go build -tags quicbaas_amqp ./cmd/quicbaasd
 ```
 
 ### Protocol Support
@@ -305,7 +305,7 @@ type amqpChannelState struct {
 **Build Tag:** `quicbaas_stomp`
 
 ```bash
-go build -tags quicbaas_stomp ./cmd/dragond
+go build -tags quicbaas_stomp ./cmd/quicbaasd
 ```
 
 ### Protocol Support

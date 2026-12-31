@@ -127,6 +127,14 @@ func (s *FederationServer) UpdateProvider(ctx context.Context, req *iampb.Update
 
 	provider := mergeProtoUpdateToExternalProvider(req, existing)
 
+	// On a link-enabled provider the identity source decides which accounts
+	// can be linked. Changing it needs the linking permission, which the
+	// interceptor demands only of a request that sets allow_linking.
+	if existing.AllowLinking && !req.AllowLinking && iam.IdentitySourceChanged(existing, provider) {
+		return nil, status.Error(codes.PermissionDenied,
+			"changing the identity source of a link-enabled provider requires allow_linking and the federation linking permission")
+	}
+
 	if err := s.federationManager.UpdateProvider(ctx, provider); err != nil {
 		return nil, convertFederationError(err)
 	}

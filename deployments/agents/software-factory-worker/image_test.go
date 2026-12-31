@@ -381,6 +381,13 @@ func TestProbes_ToolchainProbeAssertsTheAutoupdaterIsDisabled(t *testing.T) {
 	}
 }
 
+func TestProbes_ToolchainProbeAcceptsTheOpencodePrefixedVersion(t *testing.T) {
+	want := `sed -e 's/^opencode //' -e 's/^v//')" = "$EXPECTED_OPENCODE_VERSION" ]`
+	if !strings.Contains(toolchainProbe, want) {
+		t.Errorf("the toolchain probe does not normalise the opencode version with %s", want)
+	}
+}
+
 func TestToolchainPins_AreTheRepositorysPins(t *testing.T) {
 	pins, err := ToolchainPins()
 	if err != nil {
