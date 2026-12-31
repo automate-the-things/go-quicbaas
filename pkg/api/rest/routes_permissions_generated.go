@@ -98,7 +98,8 @@ import (
 // frozenRoutePermissions is the one-time codegen snapshot of every raw
 // route's deriveClassification result (routes.go), keyed by "METHOD
 // PATTERN". Routes() (routes.go applyFrozenPermissions) reads this table
-// instead of calling the PEP mapper live. 583 entries.
+// instead of calling the PEP mapper live. The literal below has 611
+// entries.
 //
 // In-tenant IAM routes (users, roles, apps, policies, providers, gdpr, mfa,
 // sessions) are not in this literal: withSharedIAMPermissions adds them from
@@ -134,6 +135,7 @@ var frozenRoutePermissions = withSharedIAMPermissions(map[string]frozenPermissio
 	"DELETE /api/v1/messaging/channels/{name}":                                         {auth: RouteAuthPermission, resource: "messaging", action: "channel_delete"},
 	"DELETE /api/v1/messaging/subscribe/{id}":                                          {auth: RouteAuthPermission, resource: "messaging", action: "unsubscribe"},
 	"DELETE /api/v1/objects/*":                                                         {auth: RouteAuthPermission, resource: "objstore", action: "delete"},
+	"DELETE /api/v1/fleet/declared-nodes/{id}":                                         {auth: RouteAuthPermission, resource: "orchestrator", action: "agent_remove"},
 	"DELETE /api/v1/state/{name}":                                                      {auth: RouteAuthPermission, resource: "objstore", action: "delete"},
 	"DELETE /api/v1/fleet/placements/{name}":                                           permEntry(quicbaaspermission.PlacementManage),
 	"DELETE /api/v1/fleet/{nodeID}":                                                    {auth: RouteAuthPermission, resource: "orchestrator", action: "close"},
@@ -248,6 +250,8 @@ var frozenRoutePermissions = withSharedIAMPermissions(map[string]frozenPermissio
 	"GET /api/v1/fleet/placement-actuations":                                           permEntry(quicbaaspermission.PlacementRead),
 	"GET /api/v1/fleet/placement-consents":                                             permEntry(quicbaaspermission.PlacementRead),
 	"GET /api/v1/fleet/placements":                                                     permEntry(quicbaaspermission.PlacementRead),
+	"GET /api/v1/fleet/declared-nodes":                                                 {auth: RouteAuthPermission, resource: "orchestrator", action: "status"},
+	"GET /api/v1/fleet/declared-nodes/{id}":                                            {auth: RouteAuthPermission, resource: "orchestrator", action: "status"},
 	"GET /api/v1/fleet/placements/{name}":                                              permEntry(quicbaaspermission.PlacementRead),
 	"GET /api/v1/fleet/placements/{name}/drift":                                        permEntry(quicbaaspermission.PlacementRead),
 	"GET /api/v1/fleet/{nodeID}":                                                       {auth: RouteAuthPermission, resource: "orchestrator", action: "status"},
@@ -541,6 +545,7 @@ var frozenRoutePermissions = withSharedIAMPermissions(map[string]frozenPermissio
 	"POST /api/v1/objects/batch/get":                                     {auth: RouteAuthPermission, resource: "objstore", action: "batch"},
 	"POST /api/v1/ollama/embed":                                          {auth: RouteAuthPermission, resource: "ollama", action: "embed"},
 	"POST /api/v1/ollama/embed/batch":                                    {auth: RouteAuthPermission, resource: "ollama", action: "embed"},
+	"POST /api/v1/fleet/declared-nodes":                                  {auth: RouteAuthPermission, resource: "orchestrator", action: "agent_register"},
 	"POST /api/v1/fleet":                                                 {auth: RouteAuthPermission, resource: "orchestrator", action: "agent_register"},
 	"POST /api/v1/fleet/placement-consents/{id}/answer":                  permEntry(quicbaaspermission.PlacementConsent),
 	"POST /api/v1/fleet/{nodeID}/disable":                                {auth: RouteAuthPermission, resource: "orchestrator", action: "agent_remove"},

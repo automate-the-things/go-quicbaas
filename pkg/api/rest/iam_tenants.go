@@ -382,10 +382,10 @@ func (h *IAMHandler) UpdateTenant(w http.ResponseWriter, r *http.Request) {
 
 	// Parse request
 	var req struct {
-		Name        *string             `json:"name,omitempty"`
-		DisplayName *string             `json:"display_name,omitempty"`
-		Settings    *iam.TenantSettings `json:"settings,omitempty"`
-		Quotas      *iam.TenantQuotas   `json:"quotas,omitempty"`
+		Name        *string                   `json:"name,omitempty"`
+		DisplayName *string                   `json:"display_name,omitempty"`
+		Settings    *iam.TenantSettingsUpdate `json:"settings,omitempty"`
+		Quotas      *iam.TenantQuotas         `json:"quotas,omitempty"`
 		// Description, Metadata and Status are not stored yet: they are
 		// parsed only so an update that sets one is refused (#1518).
 		Description string                 `json:"description,omitempty"`
@@ -424,27 +424,20 @@ func (h *IAMHandler) UpdateTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// display_name lives in the tenant settings, which UpdateTenant replaces
-	// whole: apply it over the supplied settings, or over the stored ones
-	// when none are supplied, so no other setting is lost (#1518).
+	// display_name lives in the tenant settings. The settings the request does
+	// not name keep their stored values (#1518).
 	if req.DisplayName != nil {
 		if req.Settings == nil {
-			current, err := mgr.GetTenant(ctx, tenantID)
-			if err != nil {
-				h.server.handleServiceError(w, r, err)
-				return
-			}
-			settings := current.Settings
-			req.Settings = &settings
+			req.Settings = &iam.TenantSettingsUpdate{}
 		}
-		req.Settings.DisplayName = *req.DisplayName
+		req.Settings.DisplayName = req.DisplayName
 	}
 
 	// Update tenant
 	opts := iam.UpdateTenantOptions{
-		Name:     req.Name,
-		Settings: req.Settings,
-		Quotas:   req.Quotas,
+		Name:           req.Name,
+		SettingsUpdate: req.Settings,
+		Quotas:         req.Quotas,
 	}
 
 	tenant, err := mgr.UpdateTenant(ctx, tenantID, opts)
