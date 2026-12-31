@@ -59,15 +59,26 @@ func newIAMTestService() (*mockQuicBaaSForIAM, *iam.IdentityStore) {
 	return &mockQuicBaaSForIAM{store: store, invites: iamtest.NewMemoryInviteStore()}, store
 }
 
+// memberRoles creates a role in t-1 and returns the roles of a create that
+// names it: a create that names no role is refused.
+func memberRoles(t *testing.T, store *iam.IdentityStore) []string {
+	t.Helper()
+	role, err := store.CreateRole(context.Background(), "t-1", iam.CreateRoleOptions{Name: "member"})
+	if err != nil {
+		t.Fatalf("CreateRole failed: %v", err)
+	}
+	return []string{role.ID}
+}
+
 // TestHandleIAMUserCreate_ReturnsTheInvite proves the embedded transport hands
 // a pending user's activation token back, as the wire transports do.
 func TestHandleIAMUserCreate_ReturnsTheInvite(t *testing.T) {
-	svc, _ := newIAMTestService()
+	svc, store := newIAMTestService()
 	ctx := context.Background()
 
 	out, err := handleIAMUserCreate(ctx, svc, &embeddedCreateUserEnvelope{
 		TenantID: "t-1",
-		Request:  &iamsdk.CreateUserRequest{Username: "pat", Email: "pat@example.com", InviteExpiryHours: 48},
+		Request:  &iamsdk.CreateUserRequest{Username: "pat", Email: "pat@example.com", Roles: memberRoles(t, store), InviteExpiryHours: 48},
 	})
 	if err != nil {
 		t.Fatalf("handleIAMUserCreate failed: %v", err)
@@ -102,7 +113,7 @@ func TestHandleIAMUserCreate_NoInviteStoreRefusesPending(t *testing.T) {
 
 	_, err := handleIAMUserCreate(ctx, svc, &embeddedCreateUserEnvelope{
 		TenantID: "t-1",
-		Request:  &iamsdk.CreateUserRequest{Username: "sam", Email: "sam@example.com"},
+		Request:  &iamsdk.CreateUserRequest{Username: "sam", Email: "sam@example.com", Roles: memberRoles(t, store)},
 	})
 	if !errors.Is(err, iam.ErrInviteStoreUnavailable) {
 		t.Fatalf("err = %v, want ErrInviteStoreUnavailable", err)
