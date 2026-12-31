@@ -13,7 +13,8 @@
 
 // Package services is the service plane client. A service is a signed
 // manifest; the client drives it through the seven lifecycle verbs (deploy,
-// redeploy, undeploy, start, stop, resume, restart) and reads it back, on
+// redeploy, undeploy, start, stop, resume, restart). A job is a signed job
+// manifest the client deploys, undeploys, gets and lists. Every call works on
 // every transport, scoped to the caller's authenticated tenant.
 //
 //	compute := sdk.(quicbaas.ComputeProvider).Compute()
