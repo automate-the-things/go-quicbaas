@@ -110,19 +110,25 @@ func (r *ToolRegistry) sessionOwner(ctx context.Context, args map[string]interfa
 }
 
 // callerSession loads sessionID and refuses it unless the caller's resolved
-// account owns it, as
-// the embedded transport's requireSessionOwner does.
+// account owns it, as the embedded transport's requireSessionOwner does. The
+// caller's own expired session is not found. The order and the answers are
+// those of the REST GetSession handler.
 func (r *ToolRegistry) callerSession(ctx context.Context, sessionMgr service.SessionManager, sessionID, op string) (*iam.SessionExt, error) {
 	userID, tenantID, err := r.callerAccount(ctx, op)
 	if err != nil {
 		return nil, err
 	}
-	session, err := sessionMgr.Get(ctx, sessionID)
+	// Lookup only reads. Get also deletes an expired record, and at this
+	// point nobody has checked whose record it is.
+	session, err := sessionMgr.Lookup(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
 	if !session.OwnedBy(strconv.FormatUint(userID, 10), tenantID) {
 		return nil, api.NewInsufficientPermissionsError(op)
+	}
+	if session.IsExpired() {
+		return nil, iam.ErrSessionNotFound
 	}
 	return session, nil
 }
@@ -421,8 +427,9 @@ func (r *ToolRegistry) executeIAMSessionTouch(ctx context.Context, args map[stri
 		return nil, err
 	}
 
-	// UpdateActivity stamps server time; it refuses and removes an expired
-	// session, and its error is returned unchanged.
+	// UpdateActivity stamps server time; it refuses and removes the caller's
+	// session when it expired since the check, and its error is returned
+	// unchanged.
 	if err := sessionMgr.UpdateActivity(ctx, session.ID); err != nil {
 		return nil, err
 	}
