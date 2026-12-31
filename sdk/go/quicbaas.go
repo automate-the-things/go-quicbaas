@@ -1073,7 +1073,6 @@ const (
 	AdminBackendTypeS3          = objectstorageadmin.BackendTypeS3
 	AdminBackendTypeGCS         = objectstorageadmin.BackendTypeGCS
 	AdminBackendTypeAzure       = objectstorageadmin.BackendTypeAzure
-	AdminBackendTypeMinio       = objectstorageadmin.BackendTypeMinio
 	AdminBackendTypePebble      = objectstorageadmin.BackendTypePebble
 	AdminBackendTypeRaft        = objectstorageadmin.BackendTypeRaft
 )
@@ -1192,6 +1191,8 @@ type (
 	SignedServiceManifest = servicesclient.SignedManifest
 	SignedServiceRelease  = servicesclient.SignedRelease
 	ServiceRecord         = servicesclient.Record
+	SignedServiceJob      = servicesclient.SignedJob
+	ServiceJobRecord      = servicesclient.JobRecord
 )
 
 // Service registry request, response and event aliases, so consumers never

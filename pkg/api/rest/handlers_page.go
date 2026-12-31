@@ -16,7 +16,6 @@
 package rest
 
 import (
-	stderrors "errors"
 	"net/http"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -46,14 +45,4 @@ func pageFromRequest(r *http.Request) (*orchestration.Page, error) {
 		query.Get("sort"),
 		query.Get("q"),
 	)
-}
-
-// isPageInputError reports whether err is a refused list parameter — an
-// unreadable limit or offset, a sort field the endpoint does not order by, or
-// a filter value of the wrong type. Each is the caller's mistake and answers
-// 400 naming the parameter.
-func isPageInputError(err error) bool {
-	return stderrors.Is(err, orchestration.ErrPageParamInvalid) ||
-		stderrors.Is(err, orchestration.ErrPageSortFieldUnknown) ||
-		stderrors.Is(err, orchestration.ErrFilterParamInvalid)
 }

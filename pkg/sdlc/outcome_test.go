@@ -480,12 +480,11 @@ func TestHooks_TaskConcluded_ReadmitClearsTheTerminalLabel(t *testing.T) {
 	}
 }
 
-// TestHooks_TaskConcluded_ReadmitKeepsTheTriggerAHandBackApplied is X11
-// (go-luks2#211 and five more, 2026-09-25): a Needs-you ruling handed the
-// issue back — trigger on, park label off — and the readmission comment
-// posted the same second said "`task:ready` removed" and removed it, leaving
-// a pending task's issue with no state label at all. The readmission must
-// leave the trigger exactly where the hand-back put it.
+// TestHooks_TaskConcluded_ReadmitKeepsTheTriggerAHandBackApplied: a Needs-you
+// ruling hands an issue back with its trigger on and its park label off, and
+// the readmission that follows must leave the trigger exactly where the
+// hand-back put it. Removing it would leave a pending task's issue with no
+// state label at all.
 func TestHooks_TaskConcluded_ReadmitKeepsTheTriggerAHandBackApplied(t *testing.T) {
 	rig := concludedRig(t)
 	rig.forge.putIssue(25, "Fix the thing", "task:ready", "bug")
@@ -579,8 +578,8 @@ func TestHooks_TaskConcluded_RefusesWhatItCannotRender(t *testing.T) {
 }
 
 // TestHooks_TaskConcluded_UnrenderableReasonIsAnError proves that a reason the
-// ENGINE names and this table does not is reported rather than ignored — the
-// silence go-quicbaas#788 measured, refused at the source.
+// ENGINE names and this table does not is reported rather than ignored: a
+// conclusion nobody is told about looks the same as one that never happened.
 //
 // The row is removed for the duration of the test and put back, because that
 // is exactly the state the guard exists for: an engine that grows a reason and
