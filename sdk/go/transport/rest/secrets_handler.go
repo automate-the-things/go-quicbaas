@@ -228,31 +228,41 @@ func wipeBytes(b []byte) {
 	runtime.KeepAlive(b)
 }
 
+// handleList returns every secret path under the prefix. The route pages, and
+// the SDK response has no cursor, so the pages are walked here.
 func (h *secretsRESTHandler) handleList(ctx context.Context, req interface{}) (interface{}, error) {
-	endpoint := "/api/v1/secrets"
 	q := url.Values{}
 	if prefix, ok := extractStringField(req, "Prefix"); ok && prefix != "" {
 		q.Set("prefix", prefix)
 	}
-	if encoded := q.Encode(); encoded != "" {
-		endpoint += "?" + encoded
-	}
-	var resp service.ListSecretsResponse
-	if err := h.doJSON(ctx, http.MethodGet, endpoint, nil, &resp); err != nil {
-		return nil, err
-	}
-	paths := make([]string, 0, len(resp.Secrets))
-	for _, s := range resp.Secrets {
-		if s == nil {
-			continue
+	paths := []string{}
+	for {
+		endpoint := "/api/v1/secrets"
+		if encoded := q.Encode(); encoded != "" {
+			endpoint += "?" + encoded
 		}
-		if s.Name != "" {
-			paths = append(paths, s.Name)
-		} else {
-			paths = append(paths, s.SecretID)
+		var resp service.ListSecretsResponse
+		if err := h.doJSON(ctx, http.MethodGet, endpoint, nil, &resp); err != nil {
+			return nil, err
 		}
+		for _, s := range resp.Secrets {
+			if s == nil {
+				continue
+			}
+			if s.Name != "" {
+				paths = append(paths, s.Name)
+			} else {
+				paths = append(paths, s.SecretID)
+			}
+		}
+		if resp.NextCursor == "" {
+			return &secretsclient.ListSecretsResponse{Paths: paths}, nil
+		}
+		if resp.NextCursor == q.Get("cursor") {
+			return nil, errors.NewInternal("rest.secrets.List", "the server returned the same page cursor twice")
+		}
+		q.Set("cursor", resp.NextCursor)
 	}
-	return &secretsclient.ListSecretsResponse{Paths: paths}, nil
 }
 
 func (h *secretsRESTHandler) handleDelete(ctx context.Context, req interface{}) (interface{}, error) {

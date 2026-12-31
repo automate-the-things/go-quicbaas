@@ -572,9 +572,9 @@ func TestKVBackend_DestroySparesSiblingPaths(t *testing.T) {
 // key is deleted — the seam the two-backend destroy race needs.
 // hookedKV exposes ONLY the base verbs (explicit forwards, no embedding —
 // embedding *inMemKV would silently PROMOTE its guarded verbs and change
-// which code path the backend takes; measured on this very file). The
-// backend therefore treats it as a capability-ABSENT store, which is what
-// the stripe-serialization and GC-bound tests are about.
+// which code path the backend takes). The backend therefore treats it as a
+// capability-ABSENT store, which is what the stripe-serialization and
+// GC-bound tests are about.
 type hookedKV struct {
 	base     *inMemKV
 	onDelete func(key string)
@@ -781,18 +781,17 @@ func TestKVBackend_DestroyGCIsBoundedToThePreEnumeratedSet(t *testing.T) {
 }
 
 // =============================================================================
-// Version allocation: numbers are NEVER REUSED while evidence of them remains
-// (ruled 2026-08-23). Deriving the next version from the pointer alone let a
-// writer that observed a destroy's deleted pointer restart at version 1 — a
-// number inside that destroy's pre-enumerated delete set, so the acknowledged
-// write was swept and the fresh pointer referenced nothing. Allocation now
-// derives from the version KEYSPACE joined with the pointer's count; see
-// nextVersionNumber.
+// Version allocation: numbers are NEVER REUSED while evidence of them remains.
+// Deriving the next version from the pointer alone would let a writer that
+// observed a destroy's deleted pointer restart at version 1 — a number inside
+// that destroy's pre-enumerated delete set, so the acknowledged write is swept
+// and the fresh pointer references nothing. Allocation derives from the version
+// KEYSPACE joined with the pointer's count; see nextVersionNumber.
 // =============================================================================
 
-// TestKVBackend_StoreAllocatesPastOrphanedVersions is the ruled fix's core
-// property: after a destroy that crashed between the pointer delete and the
-// version sweep, a new Store must NOT re-issue the orphans' numbers.
+// TestKVBackend_StoreAllocatesPastOrphanedVersions is the core property of
+// version allocation: after a destroy that crashed between the pointer delete
+// and the version sweep, a new Store must NOT re-issue the orphans' numbers.
 func TestKVBackend_StoreAllocatesPastOrphanedVersions(t *testing.T) {
 	kv := newInMemKV()
 	b := NewKVBackend(kv)
@@ -937,10 +936,10 @@ func TestKVBackend_AllocationRefusesToWrap(t *testing.T) {
 }
 
 // =============================================================================
-// Storage-arbitrated pointer writes (go-quicbaas#120, owner-ruled): with a
-// guarded store, the cross-process interleavings reviews 957/975/980 named
-// resolve cleanly — the acknowledged Store survives, or the Destroy loses
-// closed. Without the capability, the documented fallback behaves as before.
+// Storage-arbitrated pointer writes (go-quicbaas#120): with a guarded store,
+// the cross-process interleavings resolve cleanly — the acknowledged Store
+// survives, or the Destroy loses closed. Without the capability, the documented
+// fallback applies.
 // =============================================================================
 
 // TestKVBackend_GuardedDestroyLosesCleanlyToAConcurrentRepublish is review
@@ -1010,14 +1009,13 @@ func TestKVBackend_GuardedFirstPublishRefusesTheRaceLoser(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []byte("winner"), data["k"], "the winner's acknowledged write must stand")
 
-	// THE LOSER LEFT NOTHING BEHIND (review 995): its reserved version
-	// entry — credential material — was unreserved on the failed
-	// publication, not stranded durable for a later sweep to find. The
-	// WHOLE keyspace is enumerated rather than a guessed version range: a
-	// range derived from the test author's mental replay of allocation is
-	// a yardstick that moves with the code under test (measured — the
-	// first version of this check scanned v2..v3 while the loser strands
-	// at v8, and the unwind-dropped mutant walked straight past it).
+	// THE LOSER LEFT NOTHING BEHIND: its reserved version entry —
+	// credential material — was unreserved on the failed publication, not
+	// stranded durable for a later sweep to find. The WHOLE keyspace is
+	// enumerated rather than a guessed version range: a range derived from
+	// the test author's mental replay of allocation is a yardstick that
+	// moves with the code under test, and a stranded entry outside it goes
+	// unseen.
 	require.NoError(t, base.Scan(ctx, kvBackendKeyPrefix+"app/secret/v/", func(key string, raw []byte) error {
 		var entry kvEntry
 		if json.Unmarshal(raw, &entry) == nil {

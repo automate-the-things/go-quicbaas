@@ -125,7 +125,7 @@ func (startingRuntime) IsRunning(context.Context, string) (bool, error) {
 
 // TestMeasuredLaunchRuntime_PersistsTheLog proves the measured-launch
 // runtime writes the node measurement log, the audited allow-unsigned grant
-// included, to the Verifier's go-qrdb store and restores it on restart.
+// included, to the launch store and restores it on restart.
 func TestMeasuredLaunchRuntime_PersistsTheLog(t *testing.T) {
 	ctx := tenantctx.WithTenant(context.Background(), "acme")
 	store := attestationtest.NewMemoryStore()
@@ -171,7 +171,7 @@ func TestMeasuredLaunchRuntime_PersistsTheLog(t *testing.T) {
 	}
 	trustHost(t, ctx, store, akRoot, launches)
 
-	rt, err := NewMeasuredLaunchRuntime(store, cfg, quietLogger{})
+	rt, err := NewMeasuredLaunchRuntime(store, newLaunchStore(store), cfg, quietLogger{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestMeasuredLaunchRuntime_PersistsTheLog(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	logs, err := NewMeasurementLogStore(store, "node-a")
+	logs, err := NewMeasurementLogStore(newLaunchStore(store), "node-a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestMeasuredLaunchRuntime_PersistsTheLog(t *testing.T) {
 		t.Fatalf("the stored log must verify after the round trip: %v", err)
 	}
 
-	restarted, err := NewMeasuredLaunchRuntime(store, cfg, quietLogger{})
+	restarted, err := NewMeasuredLaunchRuntime(store, newLaunchStore(store), cfg, quietLogger{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestMeasuredLaunchRuntime_PersistsTheLog(t *testing.T) {
 	if stored, _ = logs.LoadMeasurementLog(ctx); len(stored) != 3 {
 		t.Fatalf("a restart on the same boot continues the log; stored %d entries", len(stored))
 	}
-	other, _ := NewMeasurementLogStore(store, "node-b")
+	other, _ := NewMeasurementLogStore(newLaunchStore(store), "node-b")
 	if entries, err := other.LoadMeasurementLog(ctx); err != nil || entries != nil {
 		t.Fatalf("each node has its own record: %v, %v", entries, err)
 	}
@@ -253,7 +253,7 @@ func TestRuntimeContainerAttestor_AttestsALaunchWithConfiguration(t *testing.T) 
 	}
 	trustHost(t, ctx, store, akRoot, [][]byte{scratch.value(orchestration.MeasurementPCRDefault)})
 
-	rt, err := NewMeasuredLaunchRuntime(store, cfg, quietLogger{})
+	rt, err := NewMeasuredLaunchRuntime(store, newLaunchStore(store), cfg, quietLogger{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +285,7 @@ func TestNewMeasurementLogStore_Config(t *testing.T) {
 	if _, err := NewMeasurementLogStore(nil, "n"); err != ErrMeasurementLogStoreConfig {
 		t.Fatalf("nil store: %v", err)
 	}
-	if _, err := NewMeasurementLogStore(attestationtest.NewMemoryStore(), ""); err != ErrMeasurementLogStoreConfig {
+	if _, err := NewMeasurementLogStore(newLaunchStore(attestationtest.NewMemoryStore()), ""); err != ErrMeasurementLogStoreConfig {
 		t.Fatalf("no node: %v", err)
 	}
 }
@@ -295,7 +295,7 @@ func TestNewMeasurementLogStore_Config(t *testing.T) {
 func TestMeasurementLogStore_LaunchBindingsRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	store := attestationtest.NewMemoryStore()
-	logs, err := NewMeasurementLogStore(store, "node-a")
+	logs, err := NewMeasurementLogStore(newLaunchStore(store), "node-a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +313,7 @@ func TestMeasurementLogStore_LaunchBindingsRoundTrip(t *testing.T) {
 	if entries, err := logs.LoadMeasurementLog(ctx); err != nil || entries != nil {
 		t.Fatalf("the bindings must not overwrite the log record: %v, %v", entries, err)
 	}
-	other, _ := NewMeasurementLogStore(store, "node-b")
+	other, _ := NewMeasurementLogStore(newLaunchStore(store), "node-b")
 	if got, err := other.LoadLaunchBindings(ctx); err != nil || got != nil {
 		t.Fatalf("each node has its own bindings: %v, %v", got, err)
 	}
