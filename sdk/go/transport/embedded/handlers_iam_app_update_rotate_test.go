@@ -40,8 +40,8 @@ func embeddedCallerContext(tenantID string) context.Context {
 }
 
 // newAppUpdateRotateFixture returns a tenant-a bound context whose caller
-// holds no permission, the service exposing a real AppManager, and one app registered in tenant-a with its
-// plaintext secret.
+// holds no permission, the service exposing a real AppManager, and one app
+// registered in tenant-a with its plaintext secret.
 func newAppUpdateRotateFixture(t *testing.T) (context.Context, *mockQuicBaaSForApps, *iam.Application) {
 	t.Helper()
 	apps := iam.NewAppManager(iam.NewMemoryStorage(), nil)

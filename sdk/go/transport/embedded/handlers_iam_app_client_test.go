@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/rbactest"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
@@ -38,7 +39,8 @@ func newEmbeddedAppClient(t *testing.T) (iamsdk.AppClient, *iam.AppManager) {
 // TestEmbeddedAppClient_RoundTrip checks that the SDK app client over the
 // embedded transport registers, reads, updates, rotates and deletes an app in
 // the caller's tenant, and that register keeps the resource prefix and grant
-// types and returns the one-time client secret.
+// types and returns the one-time client secret. A rotation needs a caller
+// identity, also for an app without scopes.
 func TestEmbeddedAppClient_RoundTrip(t *testing.T) {
 	t.Parallel()
 	client, apps := newEmbeddedAppClient(t)
@@ -115,7 +117,14 @@ func TestEmbeddedAppClient_RoundTrip(t *testing.T) {
 		t.Errorf("stored name = %q, want %q", stored.Name, "Client RT renamed")
 	}
 
-	rot, err := client.RotateSecret(ctx, "tenant-a", app.ClientID)
+	if _, err := client.RotateSecret(ctx, "tenant-a", app.ClientID); err == nil {
+		t.Error("rotate without a caller identity succeeded, want an error")
+	}
+	if _, err := apps.ValidateClient(context.Background(), app.ClientID, app.ClientSecret); err != nil {
+		t.Errorf("the secret no longer validates after the refused rotation: %v", err)
+	}
+	callerCtx := rbactest.CallerContext(ctx, "alice", "tenant-a")
+	rot, err := client.RotateSecret(callerCtx, "tenant-a", app.ClientID)
 	if err != nil {
 		t.Fatalf("RotateSecret: %v", err)
 	}
