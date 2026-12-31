@@ -149,6 +149,9 @@ type fakeTaskSpawner struct {
 	spawned []string
 	err     error
 
+	// errFor, when set, answers a per-task error (nil spawns).
+	errFor func(task *Task) error
+
 	// onSpawn runs before the answer, so a test can take the lease the
 	// dispatched job would have taken.
 	onSpawn func(task *Task)
@@ -159,6 +162,11 @@ func (f *fakeTaskSpawner) SpawnTask(_ context.Context, task *Task) (string, erro
 	defer f.mu.Unlock()
 	if f.err != nil {
 		return "", f.err
+	}
+	if f.errFor != nil {
+		if err := f.errFor(task); err != nil {
+			return "", err
+		}
 	}
 	if f.onSpawn != nil {
 		f.onSpawn(task)
@@ -201,7 +209,7 @@ func newDispatcherFixture(t *testing.T, limit int, tasks ...*Task) *dispatcherFi
 		},
 		{ID: dispatchManualProj, TenantID: dispatchTenant, Name: "operator-driven"},
 	} {
-		if err := projects.Create(ctx, p); err != nil {
+		if err := projects.Create(asAPIWriter(ctx), p); err != nil {
 			t.Fatalf("create project %s: %v", p.ID, err)
 		}
 	}
@@ -248,6 +256,39 @@ func pendingTask(id string, priority int, createdAt int64) *Task {
 		Priority: priority, CreatedAt: createdAt, Version: 1,
 	}
 }
+
+// TestTaskDispatcher_AnIntakeRefusalSpendsNoSlot: a project closed by its
+// intake policy rather than Parked refuses an unstarted task inside
+// SpawnTask. With one slot, the higher-ranked refused task must not starve
+// the started task the policy lets finish: the slot goes to the next one.
+func TestTaskDispatcher_AnIntakeRefusalSpendsNoSlot(t *testing.T) {
+	t.Parallel()
+	started := pendingTask("t-started", 0, 200)
+	started.Attempts = 1
+	f := newDispatcherFixture(t, 1, pendingTask("t-new", 10, 100), started)
+	f.spawner.errFor = func(task *Task) error {
+		if task.ID == "t-new" {
+			return &wrappedParkedError{msg: "intake policy closed"}
+		}
+		return nil
+	}
+	if err := f.dispatcher.Sweep(context.Background()); err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+	if got := f.spawner.dispatched(); len(got) != 1 || got[0] != "t-started" {
+		t.Fatalf("the slot must go to the started task, got %v", got)
+	}
+	if reason := f.tasks.reason("t-new"); !strings.Contains(reason, "intake policy closed") {
+		t.Fatalf("the refused task must carry the refusal: %q", reason)
+	}
+}
+
+// wrappedParkedError is an intake refusal as the policy gate answers it: it
+// unwraps to ErrProjectParked.
+type wrappedParkedError struct{ msg string }
+
+func (e *wrappedParkedError) Error() string { return e.msg }
+func (e *wrappedParkedError) Unwrap() error { return ErrProjectParked }
 
 // =============================================================================
 // Construction
@@ -501,11 +542,10 @@ func TestTaskDispatcher_NeverDispatchesForANonAutonomousProject(t *testing.T) {
 	}
 }
 
-// TestTaskDispatcher_ExplainsAutonomyOffOnceOnTheWaitingTask is the silent
-// skip on the burn-in node (go-objstore 54cf680b, 2026-09-28): a task
-// readmitted in a project whose autonomy is off sat pending with no
-// dispatch_reason, so nothing said why it never ran. The sweep now says so on
-// the task, written once and warned once, exactly as a park refusal is.
+// TestTaskDispatcher_ExplainsAutonomyOffOnceOnTheWaitingTask: a task readmitted
+// in a project whose autonomy is off waits, and without a dispatch_reason nothing
+// says why it never runs. The sweep says so on the task, written once and warned
+// once, exactly as a park refusal is.
 func TestTaskDispatcher_ExplainsAutonomyOffOnceOnTheWaitingTask(t *testing.T) {
 	t.Parallel()
 	waiting := &Task{
@@ -872,7 +912,7 @@ func TestTaskDispatcher_OverTheRealTaskStore(t *testing.T) {
 	t.Parallel()
 	projects := NewInMemoryProjectStore()
 	ctx := ContextWithTenant(context.Background(), dispatchTenant)
-	if err := projects.Create(ctx, &Project{
+	if err := projects.Create(asAPIWriter(ctx), &Project{
 		ID: dispatchProject, TenantID: dispatchTenant, Name: "autonomous", Autonomous: true,
 		Quotas: ProjectQuotas{MaxConcurrency: 1},
 	}); err != nil {
@@ -926,7 +966,7 @@ func TestTaskDispatcher_LeaseCountFailureSkipsTheProject(t *testing.T) {
 	t.Parallel()
 	projects := NewInMemoryProjectStore()
 	ctx := context.Background()
-	if err := projects.Create(ctx, &Project{
+	if err := projects.Create(asAPIWriter(ctx), &Project{
 		ID: dispatchProject, TenantID: dispatchTenant, Name: "autonomous", Autonomous: true,
 	}); err != nil {
 		t.Fatalf("create project: %v", err)
@@ -1231,10 +1271,10 @@ func TestSetTaskDispatchReason_Rules(t *testing.T) {
 	})
 }
 
-// TestTaskDispatcher_DispatchesSystemTenantTask locks the owner ruling
-// (2026-09-09, issue #658): the system tenant has parity with regular tenants,
-// so a system-tenant project's pending task must adopt and dispatch through the
-// exact same sweep path — the dispatcher must NOT refuse the system tenant.
+// TestTaskDispatcher_DispatchesSystemTenantTask: the system tenant has parity
+// with regular tenants (issue #658), so a system-tenant project's pending task
+// must adopt and dispatch through the exact same sweep path — the dispatcher
+// must NOT refuse the system tenant.
 // The spawner is mocked (the forge/worker is out of scope here); this proves
 // the dispatch stage carries the system tenant end to end as far as the sweep.
 func TestTaskDispatcher_DispatchesSystemTenantTask(t *testing.T) {
@@ -1244,7 +1284,7 @@ func TestTaskDispatcher_DispatchesSystemTenantTask(t *testing.T) {
 		ID: "proj-sys-auto", TenantID: SystemTenantID, Name: "system-autonomous",
 		Autonomous: true, Quotas: ProjectQuotas{MaxConcurrency: 0},
 	}
-	if err := projects.Create(ctx, project); err != nil {
+	if err := projects.Create(asAPIWriter(ctx), project); err != nil {
 		t.Fatalf("create system-tenant project: %v", err)
 	}
 	task := &Task{

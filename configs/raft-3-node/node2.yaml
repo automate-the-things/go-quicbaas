@@ -37,19 +37,11 @@ server:
 # Raft consensus configuration
 raft:
   node_id: 2
-  election_rtt: 10
-  heartbeat_rtt: 1
   snapshot_entries: 10000
   compaction_overhead: 5000
-  request_timeout: 5s
-  rtt_millisecond: 200
   raft_address: "node2:63000"
   listen_address: "0.0.0.0:63000"
-  mutual_tls: false
   max_in_mem_log_size: 67108864  # 64MB
-  max_send_queue_size: 1024
-  max_receive_queue_size: 1024
-  enable_metrics: true
 
 # Static peer discovery
 discovery:
@@ -117,6 +109,11 @@ kms:
   auto_generate_key: true
   raft:
     shard_id: 1000
+
+# Secrets require a seal. A node without a TPM starts sealed: unseal it with `quicbaas barrier init` the first time and `quicbaas barrier unseal` after each restart.
+seal:
+  enabled: true
+  strategy: auto
 
 secrets:
   enabled: true

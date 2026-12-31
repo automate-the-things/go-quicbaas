@@ -266,7 +266,8 @@ func JobHistoryResponseFromService(jobID uint64, resp *service.GetSchedulerJobHi
 			CompletedAt: exec.EndedAt,
 			Duration:    exec.Duration,
 			Error:       exec.Error,
-			Result:      []byte(exec.Output),
+			Message:     exec.Output,
+			Result:      exec.Result,
 		})
 	}
 	out.TotalCount = len(out.Executions)

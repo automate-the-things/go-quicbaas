@@ -50,7 +50,7 @@ func newPreflightRig(t *testing.T, verification ...string) *preflightRig {
 	store := newTestStore(t)
 	binding := testBinding()
 	binding.Verification = verification
-	if err := store.PutBinding(context.Background(), testTenant, binding); err != nil {
+	if _, err := store.PutBinding(context.Background(), testTenant, binding); err != nil {
 		t.Fatalf("put binding: %v", err)
 	}
 	container := &fakeContainer{checkout: filepath.Join(orchestration.WorkspaceCheckoutRoot, testOrchProject().Name)}
@@ -84,15 +84,15 @@ func (r *preflightRig) run() error {
 	}
 	project := testOrchProject()
 	project.Workspace = orchestration.ProjectWorkspace{Path: r.root}
+	r.agents.admit(r.guard)
 	job := orchestration.NewJobRun(orchestration.JobRunConfig{
 		JobID:      "job-preflight-1",
 		Runner:     PreflightRunnerName,
 		Config:     &orchestration.JobConfig{TenantID: testTenant, ProjectID: testProject, Attempt: 1},
 		Project:    project,
 		StartState: orchestration.JobStateInitializing,
-		Agents:     r.agents,
+		Agents:     withLifecyclePolicy(r.agents, r.guard),
 		Logger:     logger.NewAdapter(base),
-		Policy:     &orchestration.JobLifecyclePolicy{Guard: r.guard},
 		AuditFn: func(eventType, details string) {
 			r.auditMu.Lock()
 			r.audits = append(r.audits, orchestration.JobAuditEvent{Type: eventType, Details: details})

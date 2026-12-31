@@ -34,7 +34,7 @@ func (r *dispatchRig) selectBackupSeat(t *testing.T) {
 	}
 	binding.Reviewers = []ReviewerConfig{{Name: "backup", Agent: testBackupReviewerAgent, Login: "backup-bot",
 		TokenSecretRef: "backup-tok", CountsTowardMerge: boolPtr(true)}}
-	if err := r.store.PutBinding(ctx, testTenant, binding); err != nil {
+	if _, err := r.store.PutBinding(ctx, testTenant, binding); err != nil {
 		t.Fatal(err)
 	}
 	override := &ReviewerOverride{ProjectID: testProject, PullRequest: 41, Profile: "backup", BindingEpoch: binding.Epoch}
@@ -66,10 +66,10 @@ func TestReviewDispatcher_RedispatchReviewStartsTheSelectedSeat(t *testing.T) {
 	}
 }
 
-// TestReviewDispatcher_RedispatchReviewNeverDisplacesARunningReview is owner
-// ruling 2026-09-25: switching reviewer cancels nothing. A review holding the
-// pull request's lease runs on; the switch answers "not started" rather than
-// an error, and the next dispatch is by the new seat.
+// TestReviewDispatcher_RedispatchReviewNeverDisplacesARunningReview: switching
+// reviewer cancels nothing. A review holding the pull request's lease runs on;
+// the switch answers "not started" rather than an error, and the next dispatch
+// is by the new seat.
 func TestReviewDispatcher_RedispatchReviewNeverDisplacesARunningReview(t *testing.T) {
 	rig := newDispatchRig(t)
 	rig.ungate(t)

@@ -22,12 +22,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -39,7 +40,7 @@ type adminMockBackendManager struct {
 	mu       sync.RWMutex
 	backends map[string]*adminMockBackendEntry
 
-	getBackendFn        func(name string) (common.Storage, error)
+	getBackendFn        func(name string) (objectstore.Store, error)
 	getBackendConfigFn  func(name string) (*catalog.BackendConfig, error)
 	checkHealthFn       func(ctx context.Context, name string) (*catalog.BackendHealth, error)
 	registerBackendFn   func(name string, cfg *catalog.BackendConfig) error
@@ -47,7 +48,7 @@ type adminMockBackendManager struct {
 }
 
 type adminMockBackendEntry struct {
-	storage common.Storage
+	storage objectstore.Store
 	config  *catalog.BackendConfig
 }
 
@@ -57,13 +58,13 @@ func newAdminMockBackendManager() *adminMockBackendManager {
 	}
 }
 
-func (m *adminMockBackendManager) AddBackend(name string, storage common.Storage, cfg *catalog.BackendConfig) {
+func (m *adminMockBackendManager) AddBackend(name string, storage objectstore.Store, cfg *catalog.BackendConfig) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.backends[name] = &adminMockBackendEntry{storage: storage, config: cfg}
 }
 
-func (m *adminMockBackendManager) GetBackend(name string) (common.Storage, error) {
+func (m *adminMockBackendManager) GetBackend(name string) (objectstore.Store, error) {
 	if m.getBackendFn != nil {
 		return m.getBackendFn(name)
 	}
@@ -109,6 +110,23 @@ func (m *adminMockBackendManager) RegisterBackend(name string, cfg *catalog.Back
 	return nil
 }
 
+func (m *adminMockBackendManager) ReplaceBackend(name string, cfg *catalog.BackendConfig) error {
+	return m.RegisterBackend(name, cfg)
+}
+
+func (m *adminMockBackendManager) SetBackendAttributes(name string, enabled bool, tier catalog.StorageTier) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	entry, ok := m.backends[name]
+	if !ok {
+		return errors.New("backend not found: " + name)
+	}
+	next := entry.config.Clone()
+	next.Enabled, next.Tier = enabled, tier
+	entry.config = next
+	return nil
+}
+
 func (m *adminMockBackendManager) UnregisterBackend(name string) error {
 	if m.unregisterBackendFn != nil {
 		return m.unregisterBackendFn(name)
@@ -119,7 +137,7 @@ func (m *adminMockBackendManager) UnregisterBackend(name string) error {
 	return nil
 }
 
-func (m *adminMockBackendManager) SelectBackend(criteria *catalog.SelectionCriteria) (string, common.Storage, error) {
+func (m *adminMockBackendManager) SelectBackend(criteria *catalog.SelectionCriteria) (string, objectstore.Store, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for name, entry := range m.backends {
@@ -176,6 +194,8 @@ type adminMockCatalogManager struct {
 
 	getFn           func(ctx context.Context, key string) (*catalog.CatalogEntry, error)
 	getStoreUsageFn func(ctx context.Context, store string) (*catalog.StoreUsage, error)
+	listByStoreFn   func(ctx context.Context, store string, opts *catalog.ListOptions) (*catalog.ListResult, error)
+	listByPrefixFn  func(ctx context.Context, prefix string, opts *catalog.ListOptions) (*catalog.ListResult, error)
 }
 
 func newAdminMockCatalogManager() *adminMockCatalogManager {
@@ -249,6 +269,9 @@ func (m *adminMockCatalogManager) UpdateLocationStatus(ctx context.Context, key,
 }
 
 func (m *adminMockCatalogManager) ListByStore(ctx context.Context, store string, opts *catalog.ListOptions) (*catalog.ListResult, error) {
+	if m.listByStoreFn != nil {
+		return m.listByStoreFn(ctx, store, opts)
+	}
 	return &catalog.ListResult{Keys: []string{}}, nil
 }
 
@@ -257,6 +280,9 @@ func (m *adminMockCatalogManager) ListByTenant(ctx context.Context, tenant strin
 }
 
 func (m *adminMockCatalogManager) ListByPrefix(ctx context.Context, prefix string, opts *catalog.ListOptions) (*catalog.ListResult, error) {
+	if m.listByPrefixFn != nil {
+		return m.listByPrefixFn(ctx, prefix, opts)
+	}
 	return &catalog.ListResult{Keys: []string{}}, nil
 }
 
@@ -535,7 +561,7 @@ func TestUpdateBackend_Success(t *testing.T) {
 
 	req := &UpdateBackendRequest{
 		Name:   "test-backend",
-		Config: map[string]string{"new-setting": "value"},
+		Config: map[string]string{"path": "/tmp/updated"},
 		Tier:   StorageTierWarm,
 	}
 
@@ -544,6 +570,10 @@ func TestUpdateBackend_Success(t *testing.T) {
 	assert.NotNil(t, resp)
 	assert.Equal(t, "test-backend", resp.Name)
 	assert.NotZero(t, resp.UpdatedAt)
+
+	stored, err := backendMgr.GetBackendConfig("test-backend")
+	require.NoError(t, err)
+	assert.Equal(t, "/tmp/updated", stored.Settings["path"])
 }
 
 func TestUpdateBackend_ValidationError_NilRequest(t *testing.T) {
@@ -713,11 +743,12 @@ func TestDeleteBackend_WithMigration(t *testing.T) {
 	}
 
 	resp, err := svc.DeleteBackend(ctx, req)
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
-	assert.Equal(t, "source-backend", resp.Name)
-	assert.True(t, resp.Deleted)
-	assert.Equal(t, int64(50), resp.MigratedObjects)
+	assert.Nil(t, resp)
+	var unsupported *api.BackendMigrationUnsupportedError
+	require.ErrorAs(t, err, &unsupported)
+	assert.Equal(t, "source-backend", unsupported.Backend)
+	assert.Equal(t, "target-backend", unsupported.Target)
+	assert.Contains(t, backendMgr.ListBackends(), "source-backend")
 }
 
 func TestDeleteBackend_MigrationTargetNotFound(t *testing.T) {
@@ -935,7 +966,7 @@ func TestRunGarbageCollection_Success(t *testing.T) {
 
 	req := &RunGarbageCollectionRequest{
 		Backends:   []string{"test-backend"},
-		DryRun:     false,
+		DryRun:     true,
 		Aggressive: true,
 	}
 
@@ -1002,6 +1033,7 @@ func TestGetGarbageCollectionProgress_Success(t *testing.T) {
 	// Start a GC operation
 	gcReq := &RunGarbageCollectionRequest{
 		Backends: []string{"test-backend"},
+		DryRun:   true,
 	}
 
 	gcResp, err := svc.RunGarbageCollection(ctx, gcReq)
@@ -1228,6 +1260,51 @@ func TestRepairObject_ServiceClosed(t *testing.T) {
 	assert.Nil(t, resp)
 }
 
+func TestRepairObject_OtherTenantObjectIsNotFound(t *testing.T) {
+	svc, catalogMgr, backendMgr := createTestAdminService(t)
+
+	// Different bytes, so a repair would overwrite the replica.
+	storage1 := newObjstoreMockStorage()
+	storage1.objects["obj-ref-1"] = []byte("good")
+
+	storage2 := newObjstoreMockStorage()
+	storage2.objects["obj-ref-2"] = []byte("stale")
+
+	backendMgr.AddBackend("primary", storage1, &catalog.BackendConfig{Type: "local", Enabled: true})
+	backendMgr.AddBackend("replica", storage2, &catalog.BackendConfig{Type: "local", Enabled: true})
+
+	catalogMgr.entries["tenant/tenant-b/shared-key"] = &catalog.CatalogEntry{
+		Key:      "tenant/tenant-b/shared-key",
+		TenantID: "tenant-b",
+		PrimaryStore: catalog.StoreLocation{
+			Store:     "primary",
+			ObjectRef: "obj-ref-1",
+		},
+		Replicas: []catalog.StoreLocation{
+			{Store: "replica", ObjectRef: "obj-ref-2"},
+		},
+	}
+
+	ctxA := tenantctx.WithTenant(context.Background(), "tenant-a")
+	for _, key := range []string{"tenant/tenant-b/shared-key", "shared-key"} {
+		resp, err := svc.RepairObject(ctxA, &RepairObjectRequest{Key: key})
+		require.Error(t, err, key)
+		assert.Nil(t, resp, key)
+		var qbErr *dberrors.QBError
+		require.ErrorAs(t, err, &qbErr, key)
+		assert.Equal(t, dberrors.ErrNotFound, qbErr.Code, key)
+	}
+	assert.Equal(t, []byte("stale"), storage2.objects["obj-ref-2"])
+
+	ctxB := tenantctx.WithTenant(context.Background(), "tenant-b")
+	resp, err := svc.RepairObject(ctxB, &RepairObjectRequest{Key: "shared-key"})
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.True(t, resp.Success)
+	assert.Equal(t, "shared-key", resp.Key)
+	assert.Contains(t, resp.RepairedLocations, "replica")
+}
+
 // =============================================================================
 // CompactBackend Tests
 // =============================================================================
@@ -1244,12 +1321,12 @@ func TestCompactBackend_Success(t *testing.T) {
 		Aggressive: false,
 	}
 
+	// No backend has a compaction verb: the request is refused, not faked.
 	resp, err := svc.CompactBackend(ctx, req)
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
-	assert.Equal(t, "test-backend", resp.Name)
-	assert.NotEmpty(t, resp.OperationID)
-	assert.NotZero(t, resp.StartedAt)
+	var qbErr *dberrors.QBError
+	require.ErrorAs(t, err, &qbErr)
+	assert.Equal(t, dberrors.ErrUnimplemented, qbErr.Code)
+	assert.Nil(t, resp)
 }
 
 func TestCompactBackend_Aggressive(t *testing.T) {
@@ -1264,9 +1341,10 @@ func TestCompactBackend_Aggressive(t *testing.T) {
 	}
 
 	resp, err := svc.CompactBackend(ctx, req)
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
-	assert.NotEmpty(t, resp.OperationID)
+	var qbErr *dberrors.QBError
+	require.ErrorAs(t, err, &qbErr)
+	assert.Equal(t, dberrors.ErrUnimplemented, qbErr.Code)
+	assert.Nil(t, resp)
 }
 
 func TestCompactBackend_ValidationError_NilRequest(t *testing.T) {

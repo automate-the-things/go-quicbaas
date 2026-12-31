@@ -41,7 +41,8 @@ Base URL in examples: `https://quicbaas.example.com`. Every route except
 Every git, workspace, quota, storage and permission field is a top-level key —
 `git_repo_url`, `workspace_path`, `gpu_minutes`, `agent_roles` — on reads and
 writes alike. There is no nested `git`, `workspace`, `quotas` or `permissions`
-member. `ProjectRESTResponse` is the read shape on every transport.
+member. `ProjectRESTResponse` is the read shape on every transport, except
+`writer`, which not every transport carries (see below the table).
 
 | Group | Keys |
 | --- | --- |
@@ -54,6 +55,14 @@ member. `ProjectRESTResponse` is the read shape on every transport.
 | Limits | `agent_roles` (`{node_id: role}`), `spend` (`{"windows": [...]}`), `gpu_minutes`, `max_concurrency` |
 | Storage | `workspace_tier`, `workspace_tmpfs_mb`, `container_memory_mb` |
 | Sessions | `session_rotation` |
+| Writer class | `writer` (read): `{"class": …, "owner": {"kind": …, "name": …}}`, without `owner` when there is none |
+
+`writer` names the class that manages the project. The server sets it from the
+code path that wrote the project: `seed`, `api`, `descriptor` or `controller`.
+A create over the API records `api`. `owner` names the controller's own record.
+A `writer` in a request is ignored, and the key is absent for a project without
+a record. REST and the MCP tools return it; the gRPC message, and so the unix
+socket, the Go SDK and the CLI, does not carry it yet.
 
 ### Create
 
@@ -135,7 +144,10 @@ Content-Type: application/json
 
 `DELETE /api/v1/projects/{id}?tenant_id=acme` → `200` with
 `{project_id, deleted, timestamp}`. A project with an SDLC binding is
-refused with `409`; the message names `unbind` as the remedy.
+refused with `409`; the message names `unbind` as the remedy. A bind that
+lands while a delete of the same project is in flight is refused with `409`
+and withdrawn, so no binding is left on a deleted project. A second delete
+while one is in flight is refused with `409`; retry it once the first settles.
 
 ### Grant and revoke
 
@@ -155,9 +167,10 @@ with `{project_id, node_id, timestamp}`; it stores `denied`.
 `api/proto/project.proto`, service `ProjectService`: `CreateProject`,
 `GetProject`, `GetProjectByName`, `UpdateProject`, `DeleteProject`,
 `ListProjects`, `GrantFleetNodeRole`, `RevokeFleetNodeRole`. Fields mirror the
-flat REST keys. `tenant_id` is required on every request; `project_id`,
-`name`, `node_id` and `role` where the operation needs them
-(`InvalidArgument` otherwise). The authorization map is
+flat REST keys, except `writer`, which the message does not carry yet.
+`tenant_id` is required on every request; `project_id`, `name`, `node_id` and
+`role` where the operation needs them (`InvalidArgument` otherwise). The
+authorization map is
 `pkg/api/grpc/authz_mapping.go`.
 
 ## MCP
@@ -167,14 +180,14 @@ flat REST keys. `tenant_id` is required on every request; `project_id`,
 | `project_create` | `tenant_id`, `name` | the flat create keys except `agent_roles` and `metadata`; grant roles with `project_grant_fleet_node` |
 | `project_get` | `tenant_id`, `project_id` | |
 | `project_list` | `tenant_id` | `limit` (default 25, max 100), `offset`, `sort`, `q` (matches id and name); newest first |
-| `project_update` | `tenant_id`, `project_id` | the flat update keys, including `parked` and the retirement keys |
+| `project_update` | `tenant_id`, `project_id` | the flat update keys, including `parked`, the `clear_*` flags and the retirement keys; a non-empty `description` together with `clear_description` is refused |
 | `project_delete` | `tenant_id`, `project_id` | |
 | `project_grant_fleet_node` | `tenant_id`, `project_id`, `node_id`, `role` | `role` ∈ `lead`, `worker`, `observer`, `denied` |
 | `project_revoke_fleet_node` | `tenant_id`, `project_id`, `node_id` | sets `denied` |
 
-The update handler reads more keys than its input schema advertises (for
-example `gpu_minutes`, `max_concurrency`, `spend`, `host_affinity`,
-`agent_roles`); a client driven by the schema alone will not offer them.
+The input schema of `project_update` advertises every key of the REST update
+body. An empty `description` leaves the stored one; `clear_description`
+removes it.
 There is no get-by-name tool, and the SDK's MCP transport answers
 `GetByName` with `Unimplemented`.
 
@@ -187,6 +200,9 @@ There is no get-by-name tool, and the SDK's MCP transport answers
 | `ProjectNotFoundError` | `404` | `NotFound` |
 | `ProjectAlreadyExistsError` (name taken) | `409` | `AlreadyExists` |
 | `ProjectBoundError` (delete of a bound project) | `409` | `FailedPrecondition` |
+| `service.ProjectDeleteInProgressError` (another delete of the project is in flight) | `409` | `FailedPrecondition` |
+| `writerclass.RefusedError` (another writer class manages the project: update, delete, grant, revoke) | `409` | `AlreadyExists` |
+| `ProjectDeleteUnsettledError` (the project is deleted, but its tombstone could not be written) | `500` | `Internal` |
 | `ProjectInvalidError` | `400` | `InvalidArgument` |
 | `ProjectAccessDeniedError` | `403` | `Internal` (gap) |
 | `ProjectUnresolvedError` | `403` | `Internal` (gap) |

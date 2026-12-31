@@ -35,12 +35,8 @@ import (
 // lifecycle.go — startService
 //
 // startService composes the QuicBaaS facade via the builder pattern.
-// The qrdb node must be initialised before startService (Phase E: the
-// legacy raftNode-only path is removed). These tests exercise the node
-// path by calling initStandaloneQRDBNode first.
-//
-// TODO Phase F: replace with real-engine integration tests that exercise
-// the full lifecycle (node init → startService → BaaS CRUD round-trip).
+// The qrdb node must be initialised before startService, so these tests
+// call initStandaloneQRDBNode first.
 // =============================================================================
 
 func TestServer_StartService_HappyPath(t *testing.T) {
@@ -57,7 +53,6 @@ func TestServer_StartService_WithKMSAndSecrets(t *testing.T) {
 	srv.config.KMS.Enabled = true
 	srv.config.KMS.Backend = config.BackendTypeSoftware
 	require.NoError(t, srv.startKMS())
-	require.NoError(t, srv.startSecrets())
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
 
@@ -186,7 +181,6 @@ func TestServer_Shutdown_DrivesCleanupBranches(t *testing.T) {
 	srv.config.KMS.Enabled = true
 	srv.config.KMS.Backend = config.BackendTypeSoftware
 	require.NoError(t, srv.startKMS())
-	require.NoError(t, srv.startSecrets())
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
 	require.NoError(t, srv.startService())
 
@@ -195,30 +189,6 @@ func TestServer_Shutdown_DrivesCleanupBranches(t *testing.T) {
 
 	require.NoError(t, srv.Shutdown(ctx))
 	assert.True(t, srv.IsClosed())
-}
-
-// =============================================================================
-// lifecycle.go — initBarrier seal-enabled with in-memory backend
-// =============================================================================
-
-func TestServer_InitBarrier_SealEnabledBuildsManager(t *testing.T) {
-	srv := withTempServer(t)
-	srv.config.Seal.Enabled = true
-	srv.config.Seal.Mode = "software"
-	srv.config.Seal.Threshold = 1
-	srv.config.Seal.TotalShares = 1
-
-	// The defaultNewBarrierManager seam handles the persistent-vs-memory
-	// fall-back internally. Either branch satisfies the contract:
-	// initBarrier returns nil and srv.barrierManager is non-nil.
-	err := srv.initBarrier()
-	if err != nil {
-		// Some seal configurations fail validation under the test config;
-		// the failure path is also a documented branch and the function
-		// returned the operation-failed error wrap correctly.
-		return
-	}
-	require.NotNil(t, srv.barrierManager)
 }
 
 func TestServer_Shutdown_TraversesMessagingBranch(t *testing.T) {
@@ -233,17 +203,15 @@ func TestServer_Shutdown_TraversesMessagingBranch(t *testing.T) {
 
 func TestServer_Shutdown_TraversesQRDBClient(t *testing.T) {
 	srv := withTempServer(t)
-	srv.qrdbClient = NewShardedClient(nil)
+	srv.qrdbClient = newDetachedShardedClient()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	require.NoError(t, srv.Shutdown(ctx))
 }
 
-// TestServer_Shutdown_TraversesRaftNode exercises the raftNode != nil
-// shutdown branch. The legacy standaloneRaftNode no longer exists; set
-// qrdbNode instead which triggers the node-close path.
-// TODO Phase F: exercise with a real running node.
+// TestServer_Shutdown_TraversesRaftNode shuts down a server whose qrdb node is
+// running, which takes the node-close path.
 func TestServer_Shutdown_TraversesRaftNode(t *testing.T) {
 	srv := withTempServer(t)
 	// qrdbNode is set and then shutdown via stopQRDBNode in the Shutdown path.
@@ -261,36 +229,6 @@ func TestServer_Shutdown_TraversesEmbeddedDialerRegistry(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	require.NoError(t, srv.Shutdown(ctx))
-}
-
-// =============================================================================
-// transport_factory.go — createNetworkClient validation branches
-// =============================================================================
-
-func TestShardedClient_ForShard_GRPCMissingAddressReturnsTypedError(t *testing.T) {
-	sc := NewShardedClient(nil, WithTransportConfig(&config.QRDBConfig{
-		Transport: "grpc",
-		Address:   "", // explicitly empty to drive the validation error
-	}))
-	t.Cleanup(func() { _ = sc.Close() })
-
-	_, err := sc.ForShard(1)
-	require.Error(t, err)
-	var typedErr *NetworkTransportMissingAddressError
-	assert.ErrorAs(t, err, &typedErr)
-}
-
-func TestShardedClient_ForShard_UnixMissingSocketReturnsTypedError(t *testing.T) {
-	sc := NewShardedClient(nil, WithTransportConfig(&config.QRDBConfig{
-		Transport:      "unix",
-		UnixSocketPath: "",
-	}))
-	t.Cleanup(func() { _ = sc.Close() })
-
-	_, err := sc.ForShard(1)
-	require.Error(t, err)
-	var typedErr *UnixTransportMissingSocketError
-	assert.ErrorAs(t, err, &typedErr)
 }
 
 // =============================================================================

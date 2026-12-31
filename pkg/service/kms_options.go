@@ -136,6 +136,12 @@ func (k *kmsServiceImpl) ExportKey(ctx context.Context, req *ExportKeyRequest) (
 	}
 	scopedKeyID := tenantScopedKeyID(tenantID, req.KeyID)
 	scopedWrappingKeyID := tenantScopedKeyID(tenantID, req.WrappingKeyID)
+	for _, id := range []string{scopedKeyID, scopedWrappingKeyID} {
+		if err := refusePolicySigningKey(id, "kms.ExportKey"); err != nil {
+			k.logAuditExport(ctx, req.KeyID, "", req.WrappingKeyID, req.WrappingAlgorithm, false)
+			return nil, err
+		}
+	}
 
 	// Get source key metadata to verify it exists and is exportable
 	keyMeta, err := k.kmsManager.GetKey(ctx, scopedKeyID)
@@ -171,6 +177,22 @@ func (k *kmsServiceImpl) ExportKey(ctx context.Context, req *ExportKeyRequest) (
 		// Unknown type - for security, reject the export
 		k.logAuditExport(ctx, req.KeyID, "", req.WrappingKeyID, req.WrappingAlgorithm, false)
 		return nil, NewError(errors.ErrInternal, "kms.ExportKey", "unable to verify key exportability: unknown metadata type")
+	}
+
+	// The key's own backend record decides export when the manager can read
+	// it (XKMSBackend keeps its own exportability record, written when the
+	// key is generated or imported).
+	// The metadata copy above can be stale or rebuilt without the flag, so it
+	// is overwritten here; a record that cannot be read refuses the export.
+	if src, ok := k.kmsManager.(interface {
+		KeyExportable(context.Context, string) (bool, error)
+	}); ok {
+		recorded, recErr := src.KeyExportable(ctx, scopedKeyID)
+		if recErr != nil {
+			k.logAuditExport(ctx, req.KeyID, algorithm, req.WrappingKeyID, req.WrappingAlgorithm, false)
+			return nil, NewError(errors.ErrForbidden, "kms.ExportKey", "unable to verify key exportability")
+		}
+		exportable = recorded
 	}
 
 	// Check exportable flag
@@ -294,6 +316,12 @@ func (k *kmsServiceImpl) UnwrapKey(ctx context.Context, req *UnwrapKeyRequest) (
 	}
 	scopedKeyID := tenantScopedKeyID(tenantID, req.KeyID)
 	scopedWrappingKeyID := tenantScopedKeyID(tenantID, req.WrappingKeyID)
+	for _, id := range []string{scopedKeyID, scopedWrappingKeyID} {
+		if err := refusePolicySigningKey(id, "kms.UnwrapKey"); err != nil {
+			k.logAuditImport(ctx, req.KeyID, req.Name, req.Algorithm, false)
+			return nil, err
+		}
+	}
 
 	// Check if target key ID already exists
 	_, err = k.kmsManager.GetKey(ctx, scopedKeyID)
@@ -342,7 +370,8 @@ func (k *kmsServiceImpl) UnwrapKey(ctx context.Context, req *UnwrapKeyRequest) (
 	}
 
 	// Import the unwrapped key into the KMS
-	_, err = k.kmsManager.ImportKey(ctx, scopedKeyID, unwrappedKeyMaterial, req.Algorithm)
+	exportable := req.KeyAttributes != nil && req.KeyAttributes.Exportable
+	_, err = k.kmsManager.ImportKey(ctx, scopedKeyID, unwrappedKeyMaterial, req.Algorithm, exportable)
 	if err != nil {
 		k.logAuditImport(ctx, req.KeyID, req.Name, req.Algorithm, false)
 		return nil, WrapError(err, errors.ErrInternal, "kms.UnwrapKey", "failed to import unwrapped key")

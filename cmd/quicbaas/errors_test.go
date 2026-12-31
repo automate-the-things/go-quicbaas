@@ -14,14 +14,18 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"os/exec"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 func TestUnsupportedAlgorithmError(t *testing.T) {
@@ -150,104 +154,6 @@ func TestNewUnsupportedOutputFormatError(t *testing.T) {
 	t.Run("InvalidFormat", func(t *testing.T) {
 		de := NewUnsupportedOutputFormatError("test", "binary")
 		assert.Contains(t, de.Error(), "binary")
-	})
-}
-
-func TestNoActiveMigrationError(t *testing.T) {
-	t.Run("ErrorMessage", func(t *testing.T) {
-		err := &NoActiveMigrationError{}
-		assert.Equal(t, "no active migration found", err.Error())
-	})
-}
-
-func TestNewNoActiveMigrationError(t *testing.T) {
-	t.Run("CreatesQBError", func(t *testing.T) {
-		de := NewNoActiveMigrationError("migrate.status")
-		require.NotNil(t, de)
-		assert.Equal(t, qberrors.ErrNotFound, de.Code)
-		assert.Equal(t, "migrate.status", de.Op)
-	})
-
-	t.Run("ErrorStringContainsMessage", func(t *testing.T) {
-		de := NewNoActiveMigrationError("test")
-		assert.Contains(t, de.Error(), "no active migration found")
-	})
-}
-
-func TestInvalidStorageURLError(t *testing.T) {
-	t.Run("ErrorMessage", func(t *testing.T) {
-		err := &InvalidStorageURLError{URL: "bad://url"}
-		assert.Contains(t, err.Error(), "bad://url")
-		assert.Contains(t, err.Error(), "expected scheme://path")
-	})
-
-	t.Run("EmptyURL", func(t *testing.T) {
-		err := &InvalidStorageURLError{URL: ""}
-		assert.Contains(t, err.Error(), "invalid storage URL format")
-	})
-}
-
-func TestNewInvalidStorageURLError(t *testing.T) {
-	t.Run("CreatesQBError", func(t *testing.T) {
-		de := NewInvalidStorageURLError("storage.parse", "invalid-url")
-		require.NotNil(t, de)
-		assert.Equal(t, qberrors.ErrInvalidInput, de.Code)
-	})
-
-	t.Run("InvalidURL", func(t *testing.T) {
-		de := NewInvalidStorageURLError("test", "ftp://bad")
-		assert.Contains(t, de.Error(), "ftp://bad")
-	})
-}
-
-func TestUnsupportedStorageSchemeError(t *testing.T) {
-	t.Run("ErrorMessage", func(t *testing.T) {
-		err := &UnsupportedStorageSchemeError{Scheme: "ftp"}
-		assert.Contains(t, err.Error(), "ftp")
-		assert.Contains(t, err.Error(), "supported: pebble, memory, file")
-	})
-
-	t.Run("EmptyScheme", func(t *testing.T) {
-		err := &UnsupportedStorageSchemeError{Scheme: ""}
-		assert.Contains(t, err.Error(), "unsupported storage scheme")
-	})
-}
-
-func TestNewUnsupportedStorageSchemeError(t *testing.T) {
-	t.Run("CreatesQBError", func(t *testing.T) {
-		de := NewUnsupportedStorageSchemeError("storage", "nfs")
-		require.NotNil(t, de)
-		assert.Equal(t, qberrors.ErrInvalidInput, de.Code)
-	})
-
-	t.Run("InvalidScheme", func(t *testing.T) {
-		de := NewUnsupportedStorageSchemeError("test", "s3")
-		assert.Contains(t, de.Error(), "s3")
-	})
-}
-
-func TestMigrationPartialFailureError(t *testing.T) {
-	t.Run("ErrorMessage", func(t *testing.T) {
-		err := &MigrationPartialFailureError{FailedKeys: 42}
-		assert.Equal(t, "migration completed with 42 failed keys", err.Error())
-	})
-
-	t.Run("ZeroFailedKeys", func(t *testing.T) {
-		err := &MigrationPartialFailureError{FailedKeys: 0}
-		assert.Equal(t, "migration completed with 0 failed keys", err.Error())
-	})
-}
-
-func TestNewMigrationPartialFailureError(t *testing.T) {
-	t.Run("CreatesQBError", func(t *testing.T) {
-		de := NewMigrationPartialFailureError("migrate.run", 100)
-		require.NotNil(t, de)
-		assert.Equal(t, qberrors.ErrInternal, de.Code)
-	})
-
-	t.Run("FailedKeysInMessage", func(t *testing.T) {
-		de := NewMigrationPartialFailureError("test", 55)
-		assert.Contains(t, de.Error(), "55")
 	})
 }
 
@@ -559,4 +465,63 @@ func TestJobFailedError(t *testing.T) {
 		require.NotNil(t, qbErr)
 		assert.Contains(t, qbErr.Error(), "job job_empty failed")
 	})
+}
+
+func TestPrintCommandError(t *testing.T) {
+	grpcNotFound := &qberrors.QBError{
+		Code: qberrors.ErrNotFound,
+		Op:   "grpc",
+		Err:  errors.New("key k not found"),
+	}
+	sdkNotFound := sdkerrors.NewNotFound("kms.GetKey", "key k not found")
+
+	tests := []struct {
+		name       string
+		err        error
+		want       string
+		wantPrefix string
+	}{
+		{
+			name: "CodeCarryingErrorPrintsUpperCaseCodeFirst",
+			err:  grpcNotFound,
+			want: "Error: NOT_FOUND: grpc: not_found: key k not found\n",
+		},
+		{
+			name:       "WrappedCodeCarryingErrorPrintsUpperCaseCodeFirst",
+			err:        fmt.Errorf("get: %w", grpcNotFound),
+			wantPrefix: "Error: NOT_FOUND: ",
+		},
+		{
+			name: "SDKErrorPrintsUnchanged",
+			err:  sdkNotFound,
+			want: "Error: " + sdkNotFound.Error() + "\n",
+		},
+		{
+			name: "PlainErrorPrintsUnchanged",
+			err:  errors.New("boom"),
+			want: "Error: boom\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			printCommandError(&buf, tt.err)
+			if tt.wantPrefix != "" {
+				assert.True(t, strings.HasPrefix(buf.String(), tt.wantPrefix), "got %q", buf.String())
+				return
+			}
+			assert.Equal(t, tt.want, buf.String())
+		})
+	}
+}
+
+// rootCmd is silent about errors, so runCLI is the one place that prints a
+// failed command's error: once, and with a non-zero exit code.
+func TestRunCLI_PrintsCommandErrorOnce(t *testing.T) {
+	out, err := runCLIProcess(t, "no-such-command")
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr, out)
+	assert.Equal(t, 1, exitErr.ExitCode())
+	assert.Equal(t, 1, strings.Count(out, `Error: unknown command "no-such-command" for "quicbaas"`), out)
 }

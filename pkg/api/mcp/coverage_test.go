@@ -60,6 +60,7 @@ func TestExecuteRAGIndexFile_Success(t *testing.T) {
 	require.NoError(t, os.WriteFile(file, []byte("package main\n\nfunc main() {}\n"), 0o644))
 
 	reg := newRAGIndexFullRegistry(t, &mockEmbeddingService{}, &mockVectorService{})
+	reg.SetRAGIngestRoot(dir)
 	result, err := reg.executeRAGIndexFile(context.Background(), map[string]interface{}{
 		"file_path": file,
 		"namespace": "ns",
@@ -69,9 +70,11 @@ func TestExecuteRAGIndexFile_Success(t *testing.T) {
 }
 
 func TestExecuteRAGIndexFile_ReadError(t *testing.T) {
+	dir := t.TempDir()
 	reg := newRAGIndexFullRegistry(t, &mockEmbeddingService{}, &mockVectorService{})
+	reg.SetRAGIngestRoot(dir)
 	_, err := reg.executeRAGIndexFile(context.Background(), map[string]interface{}{
-		"file_path": filepath.Join(t.TempDir(), "does-not-exist.go"),
+		"file_path": filepath.Join(dir, "does-not-exist.go"),
 		"namespace": "ns",
 	})
 	require.Error(t, err)
@@ -90,6 +93,7 @@ func TestExecuteRAGIndexFile_EmbeddingError(t *testing.T) {
 		},
 	}
 	reg := newRAGIndexFullRegistry(t, emb, &mockVectorService{})
+	reg.SetRAGIngestRoot(dir)
 	_, err := reg.executeRAGIndexFile(context.Background(), map[string]interface{}{
 		"file_path": file,
 		"namespace": "ns",
@@ -110,6 +114,7 @@ func TestExecuteRAGIndexFile_UpsertError(t *testing.T) {
 		},
 	}
 	reg := newRAGIndexFullRegistry(t, &mockEmbeddingService{}, vec)
+	reg.SetRAGIngestRoot(dir)
 	_, err := reg.executeRAGIndexFile(context.Background(), map[string]interface{}{
 		"file_path": file,
 		"namespace": "ns",
@@ -125,6 +130,7 @@ func TestExecuteRAGIndexFile_VectorUnavailable(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "sample.go")
 	require.NoError(t, os.WriteFile(file, []byte("package main\n"), 0o644))
+	reg.SetRAGIngestRoot(dir)
 
 	_, err := reg.executeRAGIndexFile(context.Background(), map[string]interface{}{
 		"file_path": file,
@@ -134,9 +140,13 @@ func TestExecuteRAGIndexFile_VectorUnavailable(t *testing.T) {
 }
 
 func TestExecuteRAGIndexFile_EmbeddingUnavailable(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "whatever.go")
+	require.NoError(t, os.WriteFile(file, []byte("package main\n"), 0o644))
 	reg := newRAGIndexFullRegistry(t, nil, &mockVectorService{})
+	reg.SetRAGIngestRoot(dir)
 	_, err := reg.executeRAGIndexFile(context.Background(), map[string]interface{}{
-		"file_path": "/tmp/whatever.go",
+		"file_path": file,
 		"namespace": "ns",
 	})
 	require.Error(t, err)
@@ -152,6 +162,7 @@ func TestExecuteRAGIndexProject_Success(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "b.go"), []byte("package main\n\nvar x = 1\n"), 0o644))
 
 	reg := newRAGIndexFullRegistry(t, &mockEmbeddingService{}, &mockVectorService{})
+	reg.SetRAGIngestRoot(dir)
 	result, err := reg.executeRAGIndexProject(context.Background(), map[string]interface{}{
 		"project_path": dir,
 		"namespace":    "ns",
@@ -173,6 +184,7 @@ func TestExecuteRAGIndexProject_DefaultPatternAndTolerantErrors(t *testing.T) {
 		},
 	}
 	reg := newRAGIndexFullRegistry(t, emb, &mockVectorService{})
+	reg.SetRAGIngestRoot(dir)
 	result, err := reg.executeRAGIndexProject(context.Background(), map[string]interface{}{
 		"project_path": dir,
 		"namespace":    "ns",
@@ -183,9 +195,11 @@ func TestExecuteRAGIndexProject_DefaultPatternAndTolerantErrors(t *testing.T) {
 }
 
 func TestExecuteRAGIndexProject_VectorUnavailable(t *testing.T) {
+	dir := t.TempDir()
 	reg := newRAGIndexFullRegistry(t, &mockEmbeddingService{}, nil)
+	reg.SetRAGIngestRoot(dir)
 	_, err := reg.executeRAGIndexProject(context.Background(), map[string]interface{}{
-		"project_path": t.TempDir(),
+		"project_path": dir,
 		"namespace":    "ns",
 	})
 	require.Error(t, err)

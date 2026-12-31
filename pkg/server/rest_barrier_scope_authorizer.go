@@ -17,6 +17,7 @@ package server
 
 import (
 	"context"
+	"errors"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -36,7 +37,9 @@ import (
 //
 // The authorizer is resolved per call because the node is built later in the
 // lifecycle than the REST server. Until it exists the decision fails closed
-// with restapi.BarrierScopeAuthorizerUnavailableError (503).
+// with restapi.BarrierScopeAuthorizerUnavailableError (503). An identity-store
+// outage during the stored-user recheck is reported the same way (503), never
+// as a permission denial, and the call stays refused.
 type restBarrierScopeAuthorizer struct {
 	server *Server
 }
@@ -51,5 +54,13 @@ func (a *restBarrierScopeAuthorizer) Authorize(ctx context.Context, identity *qr
 	if authz == nil {
 		return &restapi.BarrierScopeAuthorizerUnavailableError{Reason: "qrdb node authorizer is not yet available"}
 	}
-	return authz.Authorize(ctx, identity, resource, action)
+	err := a.server.authorizeTokenAndStoredUser(ctx, authz, identity, resource, action)
+	// The stored-user recheck could not read the identity store: that is an
+	// outage, not a denial. REST answers 503 and the write stays blocked; the
+	// cause is not echoed to the client. Any other error passes through.
+	var storeDown *GRPCUserAttributesUnavailableError
+	if errors.As(err, &storeDown) {
+		return &restapi.BarrierScopeAuthorizerUnavailableError{Reason: "identity store unavailable"}
+	}
+	return err
 }

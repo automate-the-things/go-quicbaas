@@ -17,6 +17,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/page"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
@@ -147,6 +148,46 @@ type ListFleetPlacementConsentsResponse struct {
 	Count    int                             `json:"count"`
 }
 
+// FleetPlacementActuation is the actuator's record of one move it ordered.
+// Outcome is relocated, admission_refused or failed; Detail is the refusal
+// or the error, empty for a relocation.
+type FleetPlacementActuation struct {
+	ID             string    `json:"id"`
+	TenantID       string    `json:"tenant_id"`
+	SpecName       string    `json:"spec_name"`
+	SpecGeneration uint64    `json:"spec_generation"`
+	Role           string    `json:"role"`
+	WorkID         string    `json:"work_id"`
+	FromHost       string    `json:"from_host"`
+	ToHost         string    `json:"to_host"`
+	FindingKind    string    `json:"finding_kind"`
+	Outcome        string    `json:"outcome"`
+	Detail         string    `json:"detail,omitempty"`
+	OrderedAt      time.Time `json:"ordered_at"`
+}
+
+// ListFleetPlacementActuationsRequest lists one page of a tenant's
+// actuation records, optionally only one spec's.
+type ListFleetPlacementActuationsRequest struct {
+	TenantID string `json:"tenant_id,omitempty"`
+	Spec     string `json:"spec,omitempty"`
+
+	// Params pages, orders ("id" or "ordered_at") and searches the listing.
+	// The zero value takes the server's default page; see package page.
+	page.Params
+}
+
+// ListFleetPlacementActuationsResponse holds one page of a tenant's
+// actuation records.
+type ListFleetPlacementActuationsResponse struct {
+	Actuations []*FleetPlacementActuation `json:"actuations"`
+	Count      int                        `json:"count"`
+
+	// Envelope carries how many records matched and where the next page
+	// starts; see package page.
+	page.Envelope
+}
+
 // AnswerFleetPlacementConsentRequest grants or refuses a pending consent
 // request. It names no answerer: the answer is the authenticated caller's.
 type AnswerFleetPlacementConsentRequest struct {
@@ -210,6 +251,14 @@ func (c *client) ListFleetPlacementConsents(ctx context.Context, req *ListFleetP
 		req = &ListFleetPlacementConsentsRequest{}
 	}
 	return fleetPlacementCall[ListFleetPlacementConsentsResponse](ctx, c, "ListFleetPlacementConsents", req)
+}
+
+// ListFleetPlacementActuations lists a tenant's actuation records.
+func (c *client) ListFleetPlacementActuations(ctx context.Context, req *ListFleetPlacementActuationsRequest) (*ListFleetPlacementActuationsResponse, error) {
+	if req == nil {
+		req = &ListFleetPlacementActuationsRequest{}
+	}
+	return fleetPlacementCall[ListFleetPlacementActuationsResponse](ctx, c, "ListFleetPlacementActuations", req)
 }
 
 // AnswerFleetPlacementConsent grants or refuses a pending consent request.

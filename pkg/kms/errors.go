@@ -23,6 +23,9 @@ var (
 	// ErrKeyIDEmpty indicates a keyID parameter is empty.
 	ErrKeyIDEmpty = errors.New("keyID cannot be empty")
 
+	// ErrInvalidKeyID is returned when a key ID cannot be mapped to a backend key name.
+	ErrInvalidKeyID = errors.New("invalid key ID")
+
 	// ErrKeyAttributesNil indicates key attributes are nil.
 	ErrKeyAttributesNil = errors.New("key attributes cannot be nil")
 
@@ -51,10 +54,10 @@ var (
 	ErrConfigNil = errors.New("config cannot be nil")
 
 	// ErrRegistryRequired indicates a registry is required.
-	ErrRegistryRequired = errors.New("Registry is required; use BackendFactory to create and populate the registry")
+	ErrRegistryRequired = errors.New("registry is required; use BackendFactory to create and populate the registry")
 
 	// ErrRegistryEmpty indicates the registry must contain at least one backend.
-	ErrRegistryEmpty = errors.New("Registry must contain at least one backend")
+	ErrRegistryEmpty = errors.New("registry must contain at least one backend")
 
 	// ErrRegistryUnavailable indicates the registry is not available.
 	ErrRegistryUnavailable = errors.New("registry not available")
@@ -74,9 +77,49 @@ var (
 	// ErrDigestEmpty indicates digest is empty.
 	ErrDigestEmpty = errors.New("digest cannot be empty")
 
+	// ErrPSSNotSupported indicates the backend or key cannot produce an RSA-PSS signature.
+	ErrPSSNotSupported = errors.New("RSA-PSS signing is not supported")
+
+	// ErrPSSSaltLength indicates an RSA-PSS salt length that is neither 0,
+	// positive nor -1 (automatic).
+	ErrPSSSaltLength = errors.New("invalid RSA-PSS salt length")
+
+	// ErrPSSDigestLength indicates an RSA-PSS digest whose length is not the
+	// size of the named hash.
+	ErrPSSDigestLength = errors.New("RSA-PSS digest length does not match the hash")
+
+	// ErrPSSHash indicates an RSA-PSS hash other than SHA-256, SHA-384 or
+	// SHA-512.
+	ErrPSSHash = errors.New("unsupported RSA-PSS hash")
+
 	// ErrSignatureEmpty indicates signature is empty.
 	ErrSignatureEmpty = errors.New("signature cannot be empty")
 
 	// ErrKeyBytesPositive indicates keyBytes must be positive.
 	ErrKeyBytesPositive = errors.New("keyBytes must be positive")
+
+	// ErrInvalidCiphertextKeyVersion indicates a ciphertext's key version metadata is not a positive integer.
+	ErrInvalidCiphertextKeyVersion = errors.New("ciphertext key version is invalid")
+
+	// ErrVersionNameTaken indicates the name of a key's next version is taken by another key.
+	ErrVersionNameTaken = errors.New("key version name is taken by another key")
 )
+
+// UnsupportedSignerOptionsError indicates that the options or the digest
+// passed to a KMS signer ask for a signature the signer does not make.
+type UnsupportedSignerOptionsError struct {
+	// Requested describes what the caller asked for.
+	Requested string
+
+	// Supported describes the signature the key's signer makes. It is empty
+	// when the signer's own algorithm is unknown.
+	Supported string
+}
+
+// Error implements the error interface.
+func (e *UnsupportedSignerOptionsError) Error() string {
+	if e.Supported == "" {
+		return "kms signer does not support " + e.Requested
+	}
+	return "kms signer does not support " + e.Requested + ": this key signs " + e.Supported
+}

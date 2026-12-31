@@ -27,10 +27,9 @@ import (
 )
 
 // SessionMeta is the Wails-facing summary of an orchestrator session. It
-// mirrors the shape the Svelte frontend expects (see
-// frontend/src/stores/orchestrator.svelte.ts → SessionInfo). The Go struct
-// is explicit so Wails' TypeScript generator emits a stable type rather
-// than an opaque `Record<string, any>`.
+// mirrors the type `SessionInfo` of the web console, which lives in the
+// quicbaas-console repository. The Go struct is explicit so Wails' TypeScript
+// generator emits a stable type rather than an opaque `Record<string, any>`.
 type SessionMeta struct {
 	SessionID   string `json:"session_id"`
 	TenantID    string `json:"tenant_id,omitempty"`
@@ -343,6 +342,9 @@ func (b *SessionBinding) releaseSubscription(sessionID string, sub *sessionSubsc
 	sub.cancel()
 }
 
+// emitGUIEvent is wailsRuntime.EventsEmit; tests replace it.
+var emitGUIEvent = wailsRuntime.EventsEmit
+
 // forwardEvents drains the SDK event channel and republishes each event
 // to the Wails frontend. When the channel closes or ctx fires, the
 // subscription is removed from the registry — but only if the registry
@@ -360,7 +362,11 @@ func (b *SessionBinding) forwardEvents(ctx context.Context, sessionID string, su
 			if env == nil {
 				continue
 			}
-			wailsRuntime.EventsEmit(b.ctx, topic, env)
+			if env.Err != nil {
+				emitGUIEvent(b.ctx, topic+":error", map[string]string{"session_id": sessionID, "error": env.Err.Error()})
+				return
+			}
+			emitGUIEvent(b.ctx, topic, env)
 		}
 	}
 }

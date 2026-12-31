@@ -2390,13 +2390,12 @@ func TestInitConfig_ConfigFileParseError(t *testing.T) {
 	viper.SetConfigType("yaml")
 	viper.AddConfigPath(tempDir)
 
-	// This should trigger the parse error path, but since it doesn't call os.Exit
-	// directly (the error is just logged), initConfig will continue.
-	// Actually, looking at the code more carefully, the parse error branch just
-	// logs and continues - it doesn't exit.
-	assert.NotPanics(t, func() {
-		initConfig()
-	})
+	// A file found by its default name that does not parse refuses the
+	// boot (initConfig exits): its settings are not replaced by defaults
+	// (#3739). The search initConfig runs returns the parse error.
+	found, err := discoverConfigFile(viper.GetViper(), []string{"quicbaas", "config"})
+	require.Error(t, err)
+	assert.False(t, found)
 }
 
 // TestPrepareDaemon_ServerCreationLogging tests that prepareDaemon exercises
@@ -2801,6 +2800,39 @@ func TestRunNode_DirectCall_StaticDiscoveryWithJoinAddresses(t *testing.T) {
 
 // TestRunNode_DirectCall_ExplicitDiscovery calls runNode with an explicitly
 // changed discovery flag to cover the "discovery changed" branch (line 468).
+// TestRunNode_DiscoveryTypeOrder proves the order for discovery.type: the
+// flag, then the configuration, then multicast.
+func TestRunNode_DiscoveryTypeOrder(t *testing.T) {
+	tests := []struct {
+		name, flag, configured, want string
+	}{
+		{"flag wins over configuration", "dns", "static", "dns"},
+		{"flag equal to its default wins", "multicast", "static", "multicast"},
+		{"configuration wins over the default", "", "static", "static"},
+		{"default when nothing is set", "", "", "multicast"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			log = createTestLogger(t)
+			cfg = config.Default()
+			cfg.Storage.DataDir = t.TempDir()
+			cfg.Server.Shards = []uint64{1, 2}
+			cfg.Server.EntityShardPins = map[string]uint64{"user": 99}
+			cfg.Server.Unix.Enabled = false
+			cfg.Discovery.Type = tt.configured
+			raftAddress = ""
+
+			cmd := newTestCmdWithDiscoveryFlags()
+			if tt.flag != "" {
+				require.NoError(t, cmd.Flags().Set("discovery", tt.flag))
+			}
+
+			require.ErrorContains(t, runNode(cmd, nil), "invalid routing config")
+			assert.Equal(t, tt.want, cfg.Discovery.Type)
+		})
+	}
+}
+
 func TestRunNode_DirectCall_ExplicitDiscovery(t *testing.T) {
 	testLog := createTestLogger(t)
 	log = testLog

@@ -16,14 +16,16 @@ package service
 import (
 	"context"
 	stderrors "errors"
+	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
-	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // =============================================================================
@@ -61,7 +63,7 @@ type ProjectService interface {
 
 	// AuthorizeFleetNode verifies that agentID holds at least requiredRole in projectID.
 	// Returns ProjectAccessDeniedError if the agent lacks the required role.
-	// Returns nil when the project has no role matrix (legacy unscoped behaviour).
+	// A project with no role matrix admits no agent.
 	AuthorizeFleetNode(ctx context.Context, req *AuthorizeFleetNodeRequest) error
 
 	// GrantFleetNodeRole sets or updates the role for agentID in projectID.
@@ -443,6 +445,26 @@ func (e *ProjectBindingCheckError) Unwrap() error {
 	return e.Cause
 }
 
+// ProjectDeleteUnsettledError is returned when a delete removed the
+// project but could not turn its delete fence into a tombstone. The
+// project is gone; the delete is reported as failed so the caller does not
+// take it as settled. A bind that lands after the fence goes stale re-reads
+// the project and withdraws, so no binding is left on the deleted project.
+// It has no Unwrap on purpose: every transport answers it as an internal
+// fault, not as the cause's class (a version conflict would read as "retry",
+// and a retry finds the project gone).
+type ProjectDeleteUnsettledError struct {
+	TenantID  string
+	ProjectID string
+	Cause     error
+}
+
+// Error implements the error interface.
+func (e *ProjectDeleteUnsettledError) Error() string {
+	return "project " + e.ProjectID + " was deleted but its delete tombstone could not be written: tenant=" +
+		e.TenantID + ": " + e.Cause.Error()
+}
+
 // ProjectInvalidError is returned when a project request fails validation.
 type ProjectInvalidError struct {
 	Field   string
@@ -541,8 +563,17 @@ type projectServiceImpl struct {
 	fleet   orchestration.FleetNodeLister
 	agents  AgentRefChecker
 
-	// bindings is read by DeleteProject: a bound project is refused.
-	bindings sdlc.BindingReader
+	// inUse is read by DeleteProject: a project an engine profile still uses
+	// is refused.
+	inUse ProjectInUseChecker
+
+	// fenceRenewTicks is a test seam: the ticks a delete renews its fence
+	// on. Nil means a ticker every deleteFenceRenewEvery.
+	fenceRenewTicks <-chan time.Time
+
+	// fenceRenewed is a test seam: when set, the heartbeat sends the result
+	// of each tick's fence renewal on it once that renewal has finished.
+	fenceRenewed chan<- error
 }
 
 // projectStoreContext binds the request's tenant to the context the project
@@ -567,6 +598,14 @@ func projectStoreContext(ctx context.Context, tenantID string) context.Context {
 		return ctx
 	}
 	return orchestration.ContextWithTenant(ctx, tenantID)
+}
+
+// projectWriteContext is projectStoreContext for the project verbs that
+// write: ctx also carries the writer class api, what an
+// infrastructure-as-code client manages. The class is set here, by the code
+// path, never read from the request.
+func projectWriteContext(ctx context.Context, tenantID string) context.Context {
+	return writerclass.WithWriter(projectStoreContext(ctx, tenantID), apiWriter)
 }
 
 // NewProjectService creates a new ProjectService backed by the given store.
@@ -637,30 +676,236 @@ func (s *projectServiceImpl) SetAgentRefChecker(checker AgentRefChecker) {
 	s.agents = checker
 }
 
-// SetBindingReader wires the SDLC binding store DeleteProject consults. The
-// server binds it on every node whose qrdb node has a tenant store resolver,
-// whether or not the SDLC module runs there, because bindings persist in the
-// tenant keyspace either way. A node with no resolver has no binding store,
-// so no binding can exist; without a reader a delete proceeds.
-func (s *projectServiceImpl) SetBindingReader(bindings sdlc.BindingReader) {
-	s.bindings = bindings
+// SetInUseChecker wires the checker DeleteProject consults: a project an
+// engine profile still uses is refused. The server binds the SDLC's binding
+// store on every node whose qrdb node has a tenant store resolver, whether or
+// not the SDLC module runs there, because bindings persist in the tenant
+// keyspace either way. A node with no resolver has no binding store, so no
+// binding can exist; without a checker a delete proceeds.
+func (s *projectServiceImpl) SetInUseChecker(checker ProjectInUseChecker) {
+	s.inUse = checker
 }
 
-// refuseBound returns a *ProjectBoundError when the project has an SDLC
-// binding, and the read error when the binding store cannot be read: a store
-// that cannot answer does not prove the project is unbound.
+// refuseBound returns a *ProjectBoundError when an engine profile still uses
+// the project, and the read error when the checker cannot answer: a store
+// that cannot answer does not prove the project unused.
 func (s *projectServiceImpl) refuseBound(ctx context.Context, tenantID, projectID string) error {
-	if s.bindings == nil {
+	if s.inUse == nil {
 		return nil
 	}
-	_, err := s.bindings.GetBinding(ctx, tenantID, projectID)
-	if err == nil {
+	inUse, err := s.inUse.ProjectInUse(ctx, tenantID, projectID)
+	if err != nil {
+		return &ProjectBindingCheckError{TenantID: tenantID, ProjectID: projectID, Cause: err}
+	}
+	if inUse {
 		return &ProjectBoundError{TenantID: tenantID, ProjectID: projectID}
 	}
-	if stderrors.Is(err, sdlc.ErrNotFound) {
+	return nil
+}
+
+// sealBindings seals projectID's use slot under the delete fence: a use
+// found there refuses the delete with *ProjectBoundError, and a seal that
+// fails refuses it as an unreadable checker does.
+func (s *projectServiceImpl) sealBindings(ctx context.Context, tenantID, projectID string) error {
+	sealer, ok := s.inUse.(ProjectInUseSealer)
+	if !ok || sealer == nil {
 		return nil
 	}
-	return &ProjectBindingCheckError{TenantID: tenantID, ProjectID: projectID, Cause: err}
+	inUse, err := sealer.SealProjectInUse(ctx, tenantID, projectID)
+	if err != nil {
+		return &ProjectBindingCheckError{TenantID: tenantID, ProjectID: projectID, Cause: err}
+	}
+	if inUse {
+		return &ProjectBoundError{TenantID: tenantID, ProjectID: projectID}
+	}
+	return nil
+}
+
+// fenceSettleTimeout bounds the detached write that settles a delete's fence.
+const fenceSettleTimeout = 30 * time.Second
+
+// fenceDelete places the delete fence and returns what settles it, by
+// fenceOutcome: fenceDeleted once the project is gone turns the fence into a
+// tombstone (a bind whose fence read lands after the delete still sees it);
+// fenceCleared, after a refusal or a failed delete that left the project in
+// place before the fence was marked unsettled, clears it; fenceReleased, after
+// a failed record delete the store settled in place, releases it;
+// fenceLeftHeld leaves it held. A fence that
+// cannot be placed refuses the delete, as an unreadable binding store does;
+// another delete in flight refuses it with *ProjectDeleteInProgressError. The
+// settle runs detached from the request's cancellation: a fence left behind
+// blocks binds of the project until it goes stale, and a tombstone not written
+// would let a late bind stand on the deleted project. settle reports a
+// tombstone it could not write; every other outcome settles to nil.
+//
+// The fence is renewed while the delete works, every deleteFenceRenewEvery,
+// and check confirms it is still this delete's before a destructive step: a
+// fence that went stale may have let a bind through, and is never renewed.
+// pend confirms it the same way and marks it unsettled, right before the
+// record delete: from then on the fence never goes stale, and holds until a
+// tombstone or a release after the store settled the record.
+func (s *projectServiceImpl) fenceDelete(ctx context.Context, tenantID, projectID string) (settle func(fenceOutcome) error, check, pend func() error, err error) {
+	fence, ok := s.inUse.(ProjectDeleteFence)
+	if !ok || fence == nil {
+		noop := func() error { return nil }
+		return func(fenceOutcome) error { return nil }, noop, noop, nil
+	}
+	token, err := fence.FenceProjectDelete(ctx, tenantID, projectID)
+	if err != nil {
+		var inProgress *ProjectDeleteInProgressError
+		switch {
+		case stderrors.As(err, &inProgress):
+			return nil, nil, nil, err
+		case stderrors.Is(err, orchestration.ErrProjectNotFound):
+			// A tombstone: the project was deleted under this request.
+			return nil, nil, nil, &ProjectNotFoundError{TenantID: tenantID, ProjectID: projectID}
+		}
+		return nil, nil, nil, &ProjectBindingCheckError{TenantID: tenantID, ProjectID: projectID, Cause: err}
+	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticks := s.fenceRenewTicks
+		renewed := s.fenceRenewed
+		if ticks == nil {
+			ticker := time.NewTicker(deleteFenceRenewEvery)
+			defer ticker.Stop()
+			ticks = ticker.C
+		}
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticks:
+				err := fence.RenewProjectDeleteFence(ctx, tenantID, projectID, token)
+				if renewed != nil {
+					renewed <- err
+				}
+				if err != nil {
+					slog.Default().Warn("project: a delete could not renew its fence; it stops before its next step",
+						"tenant_id", tenantID, "project_id", projectID, "error", err)
+					return
+				}
+			}
+		}
+	}()
+	check = func() error {
+		if err := fence.RenewProjectDeleteFence(ctx, tenantID, projectID, token); err != nil {
+			return &ProjectBindingCheckError{TenantID: tenantID, ProjectID: projectID, Cause: err}
+		}
+		return nil
+	}
+	pend = func() error {
+		if err := fence.PendProjectDelete(ctx, tenantID, projectID, token); err != nil {
+			return &ProjectBindingCheckError{TenantID: tenantID, ProjectID: projectID, Cause: err}
+		}
+		return nil
+	}
+	return func(outcome fenceOutcome) error {
+		close(stop)
+		<-done
+		settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fenceSettleTimeout)
+		defer cancel()
+		switch outcome {
+		case fenceLeftHeld:
+			slog.Default().Warn("project: a failed delete could not be settled; its delete fence stays held until a retried delete settles it",
+				"tenant_id", tenantID, "project_id", projectID)
+		case fenceCleared:
+			_ = fence.ClearProjectDeleteFence(settleCtx, tenantID, projectID, token)
+		case fenceReleased:
+			_ = fence.ReleaseProjectDeleteFence(settleCtx, tenantID, projectID, token)
+		case fenceDeleted:
+			if err := fence.MarkProjectDeleted(settleCtx, tenantID, projectID, token); err != nil {
+				slog.Default().Error("project: the delete fence could not be turned into a tombstone; a bind racing the delete may stand on the deleted project",
+					"tenant_id", tenantID, "project_id", projectID, "error", err)
+				return err
+			}
+		}
+		return nil
+	}, check, pend, nil
+}
+
+// fenceOutcome is how a delete settles its fence.
+type fenceOutcome int
+
+const (
+	// fenceCleared removes the fence: the delete was refused, or failed
+	// with the project still in place.
+	fenceCleared fenceOutcome = iota
+	// fenceDeleted turns the fence into the project's tombstone.
+	fenceDeleted
+	// fenceLeftHeld leaves the fence as it is: whether the project is gone
+	// cannot be told, so it neither clears (a bind could then land on a
+	// deleted project) nor tombstones (a live project could never be bound
+	// again). The fence was marked unsettled before the record delete, so it
+	// never goes stale: it keeps binds out until a retried delete settles it.
+	fenceLeftHeld
+	// fenceReleased removes the unsettled fence: the record delete failed and
+	// the store re-stamped the project in place, so the pending delete can no
+	// longer apply.
+	fenceReleased
+)
+
+// deleteRecord deletes the project record guarded on readAt, the version
+// DeleteProject read before placing its fence, so a delete whose fence was
+// taken over while it stalled, and whose record the taker settled in place,
+// cannot remove it (go-quicbaas#1679 review). A store without a versioned
+// delete keeps the plain delete.
+func (s *projectServiceImpl) deleteRecord(ctx context.Context, tenantID, projectID string, readAt time.Time) error {
+	if deleter, ok := s.store.(orchestration.ProjectVersionedDeleter); ok {
+		return deleter.DeleteIfUnchanged(ctx, tenantID, projectID, readAt)
+	}
+	return s.store.Delete(ctx, tenantID, projectID)
+}
+
+// markDeleting moves a managed project into the deleting state while it
+// still carries the version readAt, and returns the version it carries
+// after. A store that cannot mark a record keeps readAt, as before.
+func (s *projectServiceImpl) markDeleting(ctx context.Context, tenantID, projectID string, readAt time.Time) (time.Time, error) {
+	if marker, ok := s.store.(orchestration.ProjectDeletingMarker); ok {
+		return marker.MarkDeleting(ctx, tenantID, projectID, readAt)
+	}
+	return readAt, nil
+}
+
+// settleFailedDelete decides a failed delete's fence outcome from what the
+// store now holds, detached from the request. A store delete can fail after
+// removing the record (a failed name release, say), or with an unknown
+// outcome that may still apply later. A store that can settle the delete
+// does so: gone settles a tombstone, and a project it re-stamped (so the
+// pending delete can never apply) releases the fence. A store that cannot
+// settle is only read: gone settles a tombstone, and a present project leaves
+// the unsettled fence held, because a snapshot read cannot rule out a pending
+// delete. Any failure leaves the unsettled fence held.
+func (s *projectServiceImpl) settleFailedDelete(ctx context.Context, tenantID, projectID string) fenceOutcome {
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fenceSettleTimeout)
+	defer cancel()
+	if settler, ok := s.store.(orchestration.ProjectDeleteSettler); ok {
+		gone, err := settler.SettleDelete(readCtx, tenantID, projectID)
+		switch {
+		case err != nil:
+			slog.Default().Error("project: a failed delete could not be settled",
+				"tenant_id", tenantID, "project_id", projectID, "error", err)
+			return fenceLeftHeld
+		case gone:
+			return fenceDeleted
+		default:
+			return fenceReleased
+		}
+	}
+	_, err := s.store.Get(readCtx, tenantID, projectID)
+	if err == nil {
+		// Present, but a delete still pending may apply later.
+		return fenceLeftHeld
+	}
+	var notFound *ProjectNotFoundError
+	if stderrors.As(s.convertStoreError(err), &notFound) {
+		return fenceDeleted
+	}
+	slog.Default().Error("project: a failed delete could not re-read the project",
+		"tenant_id", tenantID, "project_id", projectID, "error", err)
+	return fenceLeftHeld
 }
 
 // validateDefaultLead refuses a default lead the tenant does not define, or
@@ -827,7 +1072,7 @@ func (s *projectServiceImpl) CreateProject(ctx context.Context, req *CreateProje
 	if req.Name == "" {
 		return nil, &ProjectInvalidError{Field: "name", Message: "project name is required"}
 	}
-	ctx = projectStoreContext(ctx, req.TenantID)
+	ctx = projectWriteContext(ctx, req.TenantID)
 
 	if err := s.validateWorkspaceRequest(req); err != nil {
 		return nil, err
@@ -1052,7 +1297,7 @@ func (s *projectServiceImpl) UpdateProject(ctx context.Context, req *UpdateProje
 		return nil, &ProjectInvalidError{Field: "project_id", Message: "project ID is required"}
 	}
 
-	ctx = projectStoreContext(ctx, req.TenantID)
+	ctx = projectWriteContext(ctx, req.TenantID)
 
 	// Load the existing project.
 	existing, err := s.store.Get(ctx, req.TenantID, req.ProjectID)
@@ -1236,11 +1481,32 @@ func (s *projectServiceImpl) DeleteProject(ctx context.Context, req *DeleteProje
 		return nil, &ProjectInvalidError{Field: "project_id", Message: "project ID is required"}
 	}
 
-	ctx = projectStoreContext(ctx, req.TenantID)
+	ctx = projectWriteContext(ctx, req.TenantID)
 
 	project, err := s.store.Get(ctx, req.TenantID, req.ProjectID)
 	if err != nil {
 		return nil, s.convertStoreError(err)
+	}
+
+	// Fenced BEFORE the binding check, so a bind that commits after the check
+	// sees the fence and withdraws (go-quicbaas#1303).
+	settle, check, pend, err := s.fenceDelete(ctx, req.TenantID, req.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	outcome := fenceCleared
+	settled := false
+	defer func() {
+		if !settled {
+			_ = settle(outcome)
+		}
+	}()
+
+	// The slot is sealed under the fence, so a binding write still pending
+	// from an abandoned bind cannot land after this delete
+	// (go-quicbaas#1303).
+	if err := s.sealBindings(ctx, req.TenantID, req.ProjectID); err != nil {
+		return nil, err
 	}
 
 	// Refused before the teardown, so a refused delete leaves the managed
@@ -1249,19 +1515,54 @@ func (s *projectServiceImpl) DeleteProject(ctx context.Context, req *DeleteProje
 		return nil, err
 	}
 
+	// A delete whose fence went stale may have let a bind through, so it
+	// stops before it destroys anything. The outcome stays fenceCleared.
+	if err := check(); err != nil {
+		return nil, err
+	}
+	// The version every guarded write below is checked against: the one
+	// read before the fence, then the one the deleting mark stamped.
+	readAt := project.UpdatedAt
 	if project.Provisioning.Managed {
 		if s.provisioner == nil {
 			return nil, &ProjectProvisioningUnavailableError{
 				Reason: "cannot tear down managed workspace: workspace provisioning is not wired on this server",
 			}
 		}
+		// Marked deleting before the teardown, on the version read above:
+		// a project changed since is refused here with its workspace
+		// intact, and from here no update lands on it, so the record
+		// delete below cannot be refused by a change made during the
+		// teardown and leave a live project with no workspace
+		// (go-quicbaas#1679). A refused mark leaves the fence cleared.
+		marked, err := s.markDeleting(ctx, req.TenantID, req.ProjectID, readAt)
+		if err != nil {
+			return nil, s.convertStoreError(err)
+		}
+		readAt = marked
 		if tdErr := s.provisioner.Teardown(req.TenantID, req.ProjectID); tdErr != nil {
 			return nil, tdErr
 		}
 	}
 
-	if err := s.store.Delete(ctx, req.TenantID, req.ProjectID); err != nil {
+	// The teardown may have outlasted the fence, so it is confirmed this
+	// delete's and marked unsettled before the record goes; from here only a
+	// tombstone or a settled release removes it. The record delete is
+	// guarded on the version read before the fence was placed.
+	if err := pend(); err != nil {
+		return nil, err
+	}
+	if err := s.deleteRecord(ctx, req.TenantID, req.ProjectID, readAt); err != nil {
+		// The delete may have removed the record before it failed: settle
+		// on what the store now holds, not on the error.
+		outcome = s.settleFailedDelete(ctx, req.TenantID, req.ProjectID)
 		return nil, s.convertStoreError(err)
+	}
+	// The project is gone: the fence becomes its tombstone. A tombstone that
+	// cannot be written is reported, not swallowed.
+	settled = true
+	if err := settle(fenceDeleted); err != nil {
+		return nil, &ProjectDeleteUnsettledError{TenantID: req.TenantID, ProjectID: req.ProjectID, Cause: err}
 	}
 
 	return &DeleteProjectResponse{
@@ -1312,8 +1613,19 @@ func (s *projectServiceImpl) convertStoreError(err error) error {
 		notFound      *orchestration.ProjectNotFoundError
 		alreadyExists *orchestration.ProjectAlreadyExistsError
 		invalid       *orchestration.ProjectInvalidError
+		deleting      *orchestration.ProjectDeletingError
 	)
+	// A write the project's writer class refuses is the typed refusal on
+	// every transport.
+	var refused *writerclass.RefusedError
+	if stderrors.As(err, &refused) {
+		return api.NewWriterClassRefusedError("ProjectService", refused)
+	}
 	switch {
+	case stderrors.As(err, &deleting):
+		// A delete is tearing the project down: a version conflict the
+		// transports already answer as one (go-quicbaas#1679).
+		return &ProjectDeleteInProgressError{TenantID: deleting.TenantID, ProjectID: deleting.ProjectID}
 	case stderrors.As(err, &storeNotFound):
 		return &ProjectNotFoundError{
 			TenantID:  storeNotFound.TenantID,
@@ -1402,7 +1714,7 @@ func (s *projectServiceImpl) GrantFleetNodeRole(ctx context.Context, req *GrantF
 		return nil, &ProjectInvalidError{Field: "agent_id", Message: "agent ID is required"}
 	}
 
-	ctx = projectStoreContext(ctx, req.TenantID)
+	ctx = projectWriteContext(ctx, req.TenantID)
 
 	project, err := s.store.Get(ctx, req.TenantID, req.ProjectID)
 	if err != nil {

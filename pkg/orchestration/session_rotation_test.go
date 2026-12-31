@@ -21,9 +21,8 @@ import (
 	"time"
 )
 
-// TestSessionRotationPolicy_UnsetResumes: the owner's ruling (2026-09-24) is
-// that a project which never chose a policy resumes. Every known policy
-// validates; an explicit one is kept as it is.
+// TestSessionRotationPolicy_UnsetResumes: a project which never chose a policy
+// resumes. Every known policy validates; an explicit one is kept as it is.
 func TestSessionRotationPolicy_UnsetResumes(t *testing.T) {
 	cases := []struct {
 		policy SessionRotationPolicy

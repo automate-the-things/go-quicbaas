@@ -10,7 +10,7 @@ services:
       dockerfile: test/integration/Dockerfile.dev
     hostname: quicbaas-node1
     # Run production binary with node command for multi-node cluster
-    command: ["/usr/local/bin/quicbaasd", "node", "--discovery=static", "--grpc-port=50051"]
+    command: ["/usr/local/bin/quicbaasd", "node", "--discovery=static", "--grpc-port=50051", "--http-port=8080"]
     ports:
       - "8080"   # REST API
       - "9090"   # Metrics
@@ -31,6 +31,9 @@ services:
       - QUICBAAS_KMS_ENABLED=true
       - QUICBAAS_KMS_BACKEND=software
       - QUICBAAS_SECRETS_ENABLED=true
+      # Secrets require a seal. A node without a TPM starts sealed: unseal it with `quicbaas barrier init` the first time and `quicbaas barrier unseal` after each restart.
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=auto
       # Passwordless auth: WebAuthn, OIDC or mTLS.
       - QUICBAAS_AUTH_ENABLED=true
       - QUICBAAS_AUTH_JWT_SECRET=test-jwt-secret-for-integration-tests-only
@@ -53,7 +56,7 @@ services:
       dockerfile: test/integration/Dockerfile.dev
     hostname: quicbaas-node2
     # Run production binary with node command for multi-node cluster
-    command: ["/usr/local/bin/quicbaasd", "node", "--discovery=static", "--grpc-port=50051"]
+    command: ["/usr/local/bin/quicbaasd", "node", "--discovery=static", "--grpc-port=50051", "--http-port=8080"]
     ports:
       - "8080"   # REST API
       - "9090"   # Metrics
@@ -74,6 +77,8 @@ services:
       - QUICBAAS_KMS_ENABLED=true
       - QUICBAAS_KMS_BACKEND=software
       - QUICBAAS_SECRETS_ENABLED=true
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=auto
       # Passwordless auth: WebAuthn, OIDC or mTLS.
       - QUICBAAS_AUTH_ENABLED=true
       - QUICBAAS_AUTH_JWT_SECRET=test-jwt-secret-for-integration-tests-only
@@ -98,7 +103,7 @@ services:
       dockerfile: test/integration/Dockerfile.dev
     hostname: quicbaas-node3
     # Run production binary with node command for multi-node cluster
-    command: ["/usr/local/bin/quicbaasd", "node", "--discovery=static", "--grpc-port=50051"]
+    command: ["/usr/local/bin/quicbaasd", "node", "--discovery=static", "--grpc-port=50051", "--http-port=8080"]
     ports:
       - "8080"   # REST API
       - "9090"   # Metrics
@@ -119,6 +124,8 @@ services:
       - QUICBAAS_KMS_ENABLED=true
       - QUICBAAS_KMS_BACKEND=software
       - QUICBAAS_SECRETS_ENABLED=true
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=auto
       # Passwordless auth: WebAuthn, OIDC or mTLS.
       - QUICBAAS_AUTH_ENABLED=true
       - QUICBAAS_AUTH_JWT_SECRET=test-jwt-secret-for-integration-tests-only

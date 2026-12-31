@@ -19,18 +19,70 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
-// fleetPlacementSessionRole names the placement role of a session. A
-// SessionRecord carries no role yet (open question 2 of
-// docs/agent-fleet/placement.md), so the one classification the record
-// supports is used: a local session (BackendLocal) ran on the control plane,
-// which no placement spec governs, and a remote session is agent work, with
-// or without a recorded host. A remote session with no recorded host is then
-// refused by the drift report as unnameable, not dropped from it.
+// The placement roles the session store records.
+const (
+	fleetPlacementRoleAgent  = "agent"
+	fleetPlacementRoleReview = "review"
+)
+
+// fleetPlacementSessionRole names the placement role of a session. A local
+// session (BackendLocal) ran on the control plane, which no placement spec
+// governs. A remote session spawned as a reviewer is review work and any
+// other is agent work, including a record written before sessions kept their
+// role: agent work is never moved without consent. A remote session with no
+// recorded host keeps its role, so the drift report refuses it as unnameable
+// instead of dropping it.
 func fleetPlacementSessionRole(record *orchestration.SessionRecord) string {
-	if record.BackendLocal {
+	switch {
+	case record.BackendLocal:
 		return ""
+	case record.Role == orchestration.AgentRoleReview:
+		return fleetPlacementRoleReview
+	default:
+		return fleetPlacementRoleAgent
 	}
-	return "agent"
+}
+
+// fleetPlacementParts are the stores and the drift reporter that both the
+// facade and the placement sweep read.
+type fleetPlacementParts struct {
+	specs      orchestration.PlacementStore
+	drift      *orchestration.DriftReporter
+	consents   orchestration.ConsentLedger
+	actuations orchestration.ActuationLedger
+}
+
+// newFleetPlacementParts builds the stores over kv and the drift reporter
+// over the fleet registry and the session store.
+func newFleetPlacementParts(kv interfaces.KVStore, registry orchestration.FleetRegistry, sessions orchestration.AgentStore) (*fleetPlacementParts, error) {
+	specs, err := orchestration.NewPlacementStore(kv)
+	if err != nil {
+		return nil, err
+	}
+	inventory, err := orchestration.NewFleetInventory(registry)
+	if err != nil {
+		return nil, err
+	}
+	// No session is recorded as any other role (ci among them), so a report
+	// for one is refused rather than reported clean.
+	work, err := orchestration.NewSessionWorkSourceForRoles(sessions, fleetPlacementSessionRole,
+		fleetPlacementRoleAgent, fleetPlacementRoleReview)
+	if err != nil {
+		return nil, err
+	}
+	drift, err := orchestration.NewDriftReporter(specs, inventory, work)
+	if err != nil {
+		return nil, err
+	}
+	consents, err := orchestration.NewConsentLedger(kv)
+	if err != nil {
+		return nil, err
+	}
+	actuations, err := orchestration.NewActuationLedger(kv)
+	if err != nil {
+		return nil, err
+	}
+	return &fleetPlacementParts{specs: specs, drift: drift, consents: consents, actuations: actuations}, nil
 }
 
 // bindFleetPlacement binds the facade's fleet placement service to a spec
@@ -45,31 +97,16 @@ func bindFleetPlacement(svc any, kv interfaces.KVStore, registry orchestration.F
 	if !ok {
 		return nil
 	}
-	specs, err := orchestration.NewPlacementStore(kv)
+	parts, err := newFleetPlacementParts(kv, registry, sessions)
 	if err != nil {
 		return err
 	}
-	inventory, err := orchestration.NewFleetInventory(registry)
-	if err != nil {
-		return err
-	}
-	// Sessions carry no role, so only agent work is observed: a report for
-	// any other role is refused rather than reported clean.
-	work, err := orchestration.NewSessionWorkSourceForRoles(sessions, fleetPlacementSessionRole, "agent")
-	if err != nil {
-		return err
-	}
-	drift, err := orchestration.NewDriftReporter(specs, inventory, work)
-	if err != nil {
-		return err
-	}
-	consents, err := orchestration.NewConsentLedger(kv)
-	if err != nil {
-		return err
-	}
-	binder.BindFleetPlacement(specs, drift)
+	binder.BindFleetPlacement(parts.specs, parts.drift)
 	if consentBinder, ok := provider.FleetPlacement().(service.FleetPlacementConsentBinder); ok {
-		consentBinder.BindFleetPlacementConsent(consents)
+		consentBinder.BindFleetPlacementConsent(parts.consents)
+	}
+	if actuationBinder, ok := provider.FleetPlacement().(service.FleetPlacementActuationBinder); ok {
+		actuationBinder.BindFleetPlacementActuations(parts.actuations)
 	}
 	return nil
 }

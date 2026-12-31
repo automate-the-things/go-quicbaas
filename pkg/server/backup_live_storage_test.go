@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -113,6 +114,52 @@ func TestServerBackup_BackupSurvivesManagerRestart(t *testing.T) {
 		ids = append(ids, item.ID)
 	}
 	assert.Contains(t, ids, b.ID)
+
+	require.NoError(t, kv.Put(ctx, "backup-test/k1", []byte("v2")))
+	require.NoError(t, srv.backupManager.RestoreBackup(ctx, b.ID, nil))
+	got, err := kv.Get(ctx, "backup-test/k1")
+	require.NoError(t, err)
+	assert.Equal(t, "v1", string(got))
+}
+
+// TestServerBackup_WorkDirLayoutSurvivesUpgrade: earlier releases kept local
+// backups under backup.work_dir (prefix "backups"); after an upgrade the
+// server must still list and restore them.
+func TestServerBackup_WorkDirLayoutSurvivesUpgrade(t *testing.T) {
+	srv := newBackupTestServer(t)
+	workDir := filepath.Join(t.TempDir(), "backup-work")
+	srv.config.Backup.WorkDir = workDir
+	startBackupTestNode(t, srv)
+
+	ctx := context.Background()
+	kv := srv.GetKVStore(qbshards.PlatformShardID)
+	require.NoError(t, kv.Put(ctx, "backup-test/k1", []byte("v1")))
+
+	// Seed the old layout: storage path = work dir.
+	oldStore := newBackupLiveStorage(srv.backupLiveStore)
+	oldMgr, err := backup.NewBackupManager(&backup.Config{
+		StorageBackend:     "local",
+		StorageConfig:      map[string]string{"path": workDir, "prefix": "backups"},
+		DefaultCompression: backup.CompressionNone,
+		DefaultEncryption:  backup.EncryptionNone,
+		WorkDir:            workDir,
+	}, oldStore, srv.raftNode, srv.logger)
+	require.NoError(t, err)
+	b, err := oldMgr.CreateBackup(ctx, backup.BackupTypeFull)
+	require.NoError(t, err)
+	require.NoError(t, oldMgr.Close())
+	require.NoError(t, oldStore.Close())
+
+	require.NoError(t, srv.startBackupManager())
+	t.Cleanup(func() { _ = srv.stopBackupManager() })
+
+	list, err := srv.backupManager.ListBackups(ctx, 0)
+	require.NoError(t, err)
+	ids := make([]string, 0, len(list.Backups))
+	for _, item := range list.Backups {
+		ids = append(ids, item.ID)
+	}
+	require.Contains(t, ids, b.ID, "a backup kept under backup.work_dir is still listed")
 
 	require.NoError(t, kv.Put(ctx, "backup-test/k1", []byte("v2")))
 	require.NoError(t, srv.backupManager.RestoreBackup(ctx, b.ID, nil))

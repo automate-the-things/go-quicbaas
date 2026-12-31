@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -21,9 +22,9 @@ func reachedTenantService(reached *bool) *mockIAMService {
 			*reached = true
 			return &service.GetTenantResponse{}, nil
 		},
-		updateTenantFunc: func(_ context.Context, req *service.UpdateTenantRequest) (*service.UpdateTenantResponse, error) {
+		updateTenantFunc: func(context.Context, string, iam.UpdateTenantOptions) (*iam.Tenant, error) {
 			*reached = true
-			return &service.UpdateTenantResponse{}, nil
+			return &iam.Tenant{}, nil
 		},
 		deleteTenantFunc: func(_ context.Context, req *service.DeleteTenantRequest) (*service.DeleteTenantResponse, error) {
 			*reached = true

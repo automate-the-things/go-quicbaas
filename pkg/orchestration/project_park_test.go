@@ -16,6 +16,7 @@ package orchestration
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -190,7 +191,7 @@ func newParkedSpawnerService(t *testing.T, tenantID, projectID string) (*agentSe
 	t.Helper()
 	impl, tasks := newSpawnerService(t, tenantID)
 	projects := NewInMemoryProjectStore()
-	if err := projects.Create(ContextWithTenant(context.Background(), tenantID), parkedProject(tenantID, projectID)); err != nil {
+	if err := projects.Create(asAPIWriter(ContextWithTenant(context.Background(), tenantID)), parkedProject(tenantID, projectID)); err != nil {
 		t.Fatalf("create project: %v", err)
 	}
 	impl.SetProjectStore(projects)
@@ -352,7 +353,7 @@ func TestTaskDispatcher_ParkedProjectDispatchesOnlyStartedTasks(t *testing.T) {
 		t.Fatalf("get project: %v", err)
 	}
 	project.Park("ops", parkClock)
-	if err := f.projects.Update(ctx, project); err != nil {
+	if err := f.projects.Update(asAPIWriter(ctx), project); err != nil {
 		t.Fatalf("park project: %v", err)
 	}
 
@@ -372,7 +373,7 @@ func TestTaskDispatcher_ParkedProjectDispatchesOnlyStartedTasks(t *testing.T) {
 		t.Fatalf("get project: %v", err)
 	}
 	project.Resume()
-	if err := f.projects.Update(ctx, project); err != nil {
+	if err := f.projects.Update(asAPIWriter(ctx), project); err != nil {
 		t.Fatalf("resume project: %v", err)
 	}
 	if err := f.dispatcher.Sweep(context.Background()); err != nil {
@@ -380,7 +381,7 @@ func TestTaskDispatcher_ParkedProjectDispatchesOnlyStartedTasks(t *testing.T) {
 	}
 	// The fake spawner writes nothing back, so the started task is offered
 	// again too; what matters is that the queued one is now taken up.
-	if got := f.spawner.dispatched(); !containsString(got[1:], "t-new") {
+	if got := f.spawner.dispatched(); !slices.Contains(got[1:], "t-new") {
 		t.Fatalf("dispatched after resume = %v, want the queued task picked up", got)
 	}
 }
@@ -398,7 +399,7 @@ func TestTaskSourcePoller_ParkedProjectAdoptsNothing(t *testing.T) {
 		t.Fatalf("get project: %v", err)
 	}
 	project.Park("ops", parkClock)
-	if err := f.projects.Update(ctx, project); err != nil {
+	if err := f.projects.Update(asAPIWriter(ctx), project); err != nil {
 		t.Fatalf("park project: %v", err)
 	}
 

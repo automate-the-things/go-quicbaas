@@ -20,6 +20,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcp-go/server/servertest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -46,7 +47,7 @@ func TestQRDBEmbeddingClient_SendsGoQRDBArgsAndDecodesResults(t *testing.T) {
 		`{"Embeddings":[[1],[2]],"Model":"b","TotalUsage":{"PromptTokens":3,"TotalTokens":4}}`))
 	srv.AddTool(mcpgo.NewTool("qrdb_list_embedding_models"), record("qrdb_list_embedding_models",
 		`{"Models":[{"Name":"x","Dimensions":3,"MaxTokens":9}]}`))
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 	t.Cleanup(httpSrv.Close)
 
 	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})

@@ -16,12 +16,12 @@
 package service
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"hash/fnv"
 	"math"
 	"reflect"
 	"slices"
@@ -47,13 +47,14 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/registry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	schedulerhandlers "github.com/jeremyhahn/go-quicbaas/pkg/scheduler/handlers"
-	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/metrics"
 	"github.com/jeremyhahn/go-quicbaas/pkg/watch"
@@ -139,6 +140,9 @@ type quicBaaS struct {
 	backupMgr    interfaces.BackupManager
 	logger       interfaces.Logger
 
+	// cacheWrites orders cache fills against the writes that overlap them.
+	cacheWrites cacheWriteCounters
+
 	// secretRegistry is the unified secret resolver registry built by the
 	// server; wired via SetSecretRegistry so embedded SDK clients can adopt it.
 	secretRegistry *qrdbsecret.ResolverRegistry
@@ -175,7 +179,9 @@ type quicBaaS struct {
 	certificateService        CertificateService
 	trustService              TrustService
 	attestationService        AttestationService
+	measuredLaunchRuntime     *orchestration.TPMAttestingRuntime
 	registryService           RegistryService
+	servicesService           ServicesService
 	pivService                PIVService
 	fido2Service              FIDO2Service
 	webauthnCredentialService WebAuthnCredentialService
@@ -192,9 +198,11 @@ type quicBaaS struct {
 	accountService            AccountService
 	fleetAdminService         FleetAdminService
 	fleetPlacementService     FleetPlacementService
+	fleetNodeDeclarations     FleetNodeDeclarationService
 	agentService              orchestration.AgentService
 	sdlcService               *SDLCService
 	promptService             atomic.Pointer[PromptService]
+	policyDocumentService     atomic.Pointer[policyDocumentsHolder]
 	messagingService          messaging.Service
 	databaseService           DatabaseService
 	schedulerEngine           interfaces.SchedulerEngine
@@ -268,6 +276,24 @@ func isNilInterface(v interface{}) bool {
 		return rv.IsNil()
 	}
 	return false
+}
+
+// ErrMeasuredLaunchWithVerifier is returned when a service is built with
+// both WithMeasuredLaunch and WithAttestationVerifier. The measured-launch
+// runtime admits launches through the in-tree host appraiser, which reads
+// the in-tree AttestationStore, while the public Verifier verbs write to
+// the injected verifier: a revocation made through the verifier would not
+// be honoured at admission, so the combination is refused.
+var ErrMeasuredLaunchWithVerifier = stderrors.New("measured launch and an injected attestation verifier are exclusive: launch admission reads the in-tree attestation store")
+
+// checkAttestationVerifierWiring refuses a builder whose launch admission
+// and public Verifier verbs would use different trust stores. A typed-nil
+// verifier counts as none.
+func (b *serviceBuilder) checkAttestationVerifierWiring() error {
+	if b.measuredLaunch != nil && !isNilInterface(b.attestationVerifier) {
+		return ErrMeasuredLaunchWithVerifier
+	}
+	return nil
 }
 
 // newQuicBaaS creates a new QuicBaaS service from the builder.
@@ -461,6 +487,10 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 		// construction path: persisted key policies gate every key use.
 		kmsImpl := newKMSService(kmsManager, logger)
 		WithKMSAuthzEnabled(true)(kmsImpl)
+		WithKeyUseLogger(b.keyUseLogger)(kmsImpl)
+		if b.keyUseLogger == nil && logger != nil {
+			logger.Warn("no key use logger is configured: the use of KMS keys is not audited")
+		}
 		// The KMS service always gets the durable store: it holds the
 		// persisted key policies and replicated version status, whether or
 		// not the scheduler runs.
@@ -468,7 +498,19 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 			kmsImpl.SetKVStore(svc.kvStoreProvider(1))
 		}
 		svc.kmsService = kmsImpl
+		// Versioned signing (policy documents) honours a generation that
+		// UpdateKeyStatus disabled while the key as a whole stays enabled.
+		if guarded, ok := kmsManager.(interface {
+			SetVersionStatusGuard(kms.VersionStatusGuard)
+		}); ok {
+			guarded.SetVersionStatusGuard(kmsImpl.signingVersionGuard)
+		}
 	}
+
+	// schedulerStarted is true only once SchedulerEngine.Start has
+	// succeeded: an engine that failed to start runs no job, so nothing may
+	// rely on it to perform a deadline.
+	schedulerStarted := false
 
 	// Initialize Scheduler if enabled
 	if b.config.EnableScheduler && svc.kvStoreProvider != nil {
@@ -541,6 +583,14 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 				}
 			}
 
+			// The embedding node's handlers, before the engine starts: a due
+			// job whose handler is missing is failed for good.
+			for _, h := range b.schedulerHandlers {
+				if err := svc.schedulerEngine.RegisterHandler(h.name, h.handler); err != nil {
+					return nil, fmt.Errorf("register scheduler handler %q: %w", h.name, err)
+				}
+			}
+
 			// Start the scheduler synchronously. SchedulerEngine.Start does
 			// not block -- it launches its own poll loop and returns -- so
 			// there is nothing to gain from deferring it to a goroutine, and
@@ -556,10 +606,21 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 			// The error stays non-fatal, as it was when this ran in a
 			// goroutine: a scheduler that will not start must not fail the
 			// construction of every other service on the facade.
+			// The secrets rotation job is registered after the scheduler
+			// starts; its interval is refused here, before the engine runs,
+			// so a bad value leaves no running scheduler behind a failed
+			// construction.
+			if b.secretsManager != nil {
+				if _, err := schedulerhandlers.SecretsRotationJob(b.secretsRotationScanInterval); err != nil {
+					return nil, err
+				}
+			}
 			if err := svc.schedulerEngine.Start(context.Background()); err != nil {
 				if logger != nil {
 					logger.Errorf("Scheduler failed to start: %v", err)
 				}
+			} else {
+				schedulerStarted = true
 			}
 
 			if logger != nil {
@@ -586,13 +647,34 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 		if kmsImpl, ok := svc.kmsService.(*kmsServiceImpl); ok {
 			crypto.kmsSvc = kmsImpl
 			crypto.authzEnabled = true
+			// The AEAD limits SetKeySafety configures live in the KMS
+			// service's tracker; Crypto must count against the same one.
+			crypto.safetyTracker = kmsImpl.GetSafetyTracker()
 		}
 	}
 
 	// Initialize Secrets service if secrets manager is provided
 	if b.secretsManager != nil {
 		if secretsMgr, ok := b.secretsManager.(interfaces.SecretsManager); ok {
-			svc.secretsService = newSecretsService(secretsMgr, logger)
+			secretsImpl := newSecretsService(secretsMgr, logger)
+			svc.secretsService = secretsImpl
+			// Rotation policies are performed by a scheduler system job,
+			// so a cluster rotates each due secret exactly once.
+			if engine, ok := svc.schedulerEngine.(*scheduler.SchedulerEngine); ok && engine != nil && schedulerStarted {
+				if err := registerSecretsRotation(engine, secretsImpl, b.secretsRotationScanInterval); err != nil {
+					// The scheduler is already running and Build returns no
+					// handle to close: stop it here, or its polling goroutine
+					// and persisted jobs outlive the failed construction.
+					stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					if stopErr := svc.schedulerEngine.Stop(stopCtx); stopErr != nil {
+						return nil, stderrors.Join(err, fmt.Errorf("stop scheduler after failed construction: %w", stopErr))
+					}
+					return nil, err
+				}
+			} else {
+				secretsImpl.rotationUnscheduled = true
+			}
 		}
 	}
 
@@ -617,10 +699,25 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	// application registers a ContainerAttestor. Constructing it
 	// unconditionally means Security().Attestation() never returns nil and
 	// every transport can route to it.
-	svc.attestationService = NewAttestationService(b.attestationTrustAnchors, b.containerAttestor,
-		WithAttestationStore(NewQRDBAttestationStore(func() (*qrdbsdk.Client, error) {
-			return svc.qrdbForShard(attestationShardID)
-		})))
+	attestationStore := NewQRDBAttestationStore(func() (*qrdbsdk.Client, error) {
+		return svc.qrdbForShard(attestationShardID)
+	})
+	launchStore := NewLaunchStore(func() (*qrdbsdk.Client, error) {
+		return svc.qrdbForShard(launchShardID)
+	})
+	if err := b.checkAttestationVerifierWiring(); err != nil {
+		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.newQuicBaaS", Err: err}
+	}
+	containerAttestor, measuredRuntime, attestorErr := b.resolveContainerAttestor(attestationStore, launchStore, logger)
+	if attestorErr != nil {
+		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.newQuicBaaS", Err: attestorErr}
+	}
+	// Kept so the co-located fleet node launches through this same
+	// instance: AttestContainer reads the launch bindings it records.
+	svc.measuredLaunchRuntime = measuredRuntime
+	svc.attestationService = NewAttestationService(b.attestationTrustAnchors, containerAttestor,
+		WithAttestationStore(attestationStore),
+		WithAttestationVerifier(b.attestationVerifier))
 
 	// The service registry is always wired. It resolves the platform shard's
 	// qrdb client per call, so a server whose store is not up yet answers
@@ -632,6 +729,10 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 		}
 		return registry.NewFromClient(ctx, client)
 	})
+
+	// The service plane is always wired; its resolver comes from the node,
+	// and without one every verb answers ErrServicePlaneNotConfigured.
+	svc.servicesService = NewServicesService(b.servicePlane)
 
 	// The PIV and FIDO2 services are always wired. PIV is a stateless
 	// delegate to the composed go-xkms service singleton (typed
@@ -687,11 +788,12 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	}
 	// Initialize Object Storage Admin service if all dependencies are provided
 	if b.catalogManager != nil && b.backendManager != nil && b.objectStoreConfigResolver != nil {
-		objStorageAdminSvc, err := NewObjectStorageAdminService(
+		objStorageAdminSvc, err := newObjectStorageAdminService(
 			b.catalogManager,
 			b.backendManager,
 			b.objectStoreConfigResolver,
 			logger,
+			backendSecrets{service: svc.secretsService, authz: b.secretReadAuthorizer},
 		)
 		if err != nil {
 			if logger != nil {
@@ -767,6 +869,7 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	// which the server builds after the facade; it binds them then
 	// (FleetPlacementBinder). Until it does, every verb is unavailable.
 	svc.fleetPlacementService = NewFleetPlacementService(nil, nil)
+	svc.fleetNodeDeclarations = NewFleetNodeDeclarationService()
 	svc.wireProjectReferences()
 
 	// Pooled provider accounts. Metadata lives in the same orchestration KV
@@ -885,6 +988,136 @@ func contextError(ctx context.Context, op string) error {
 	return &errors.QBError{Code: code, Op: op, Err: err}
 }
 
+// expectedVersionCompare converts an expected key version to the int64 a
+// go-qrdb version compare takes. A value above math.MaxInt64 cannot match
+// any stored version, so it is refused as the conflict, before the store
+// is reached and without the conversion wrapping.
+func expectedVersionCompare(op string, expected uint64, conflict *KVVersionConflictError) (int64, error) {
+	if expected > math.MaxInt64 {
+		return 0, &errors.QBError{Code: errors.ErrConflict, Op: op, Err: conflict}
+	}
+	return int64(expected), nil
+}
+
+// conditionalWrite applies op to key only if the key's stored version
+// equals expected (an absent key has version 0), as one go-qrdb
+// transaction. A failed compare is a *KVVersionConflictError, and
+// nothing is applied.
+func conditionalWrite(ctx context.Context, client *qrdbsdk.Client, key []byte, expected int64, op qrdbtransport.Op, conflict *KVVersionConflictError) error {
+	resp, err := client.Transaction().ExecuteTransaction(ctx, &qrdbtransport.TransactionRequest{
+		Compares: []qrdbtransport.Compare{{
+			Key:     key,
+			Target:  qrdbtransport.CompareVersion,
+			Result:  qrdbtransport.CompareEqual,
+			Version: expected,
+		}},
+		SuccessOps: []qrdbtransport.Op{op},
+	})
+	var failed *qrdbtransport.TransactionFailedError
+	if stderrors.As(err, &failed) {
+		return conflict
+	}
+	if err != nil {
+		return err
+	}
+	if resp == nil || !resp.Succeeded {
+		return conflict
+	}
+	return nil
+}
+
+// kvCacheKey is the cache key of a tenant key on a shard. The same tenant key
+// on two shards is two values, so the shard is part of the key: a cache read,
+// write or invalidation on one shard never touches another shard's entry.
+func kvCacheKey(shardID uint64, key []byte) string {
+	return strconv.FormatUint(shardID, 10) + "|" + string(key)
+}
+
+// cacheWriteCounters counts the writes of cached keys, so a value that was
+// taken from the store before a write is not cached after it. Keys share a
+// fixed number of counters: a write of another key on the same counter costs
+// at most one cache fill, never a wrong value. The zero value is ready to use.
+type cacheWriteCounters [256]cacheWriteCounter
+
+// cacheWriteCounter is held only around the cache calls, never over a store
+// call.
+type cacheWriteCounter struct {
+	mu     sync.Mutex
+	writes uint64
+}
+
+// of returns the counter of a cache key.
+func (c *cacheWriteCounters) of(cacheKey string) *cacheWriteCounter {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(cacheKey))
+	return &c[h.Sum32()%uint32(len(c))]
+}
+
+// cacheWritesSeen returns the write count of a key. A caller takes it before
+// its store call and hands it to fillCached or storeCached after it.
+func (d *quicBaaS) cacheWritesSeen(shardID uint64, key []byte) uint64 {
+	counter := d.cacheWrites.of(kvCacheKey(shardID, key))
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	return counter.writes
+}
+
+// fillCached caches a value read from the store, unless a write moved the
+// count since seen: the value may then be older than that write.
+func (d *quicBaaS) fillCached(shardID uint64, key, value []byte, seen uint64) {
+	if d.cacheManager == nil {
+		return
+	}
+	cacheKey := kvCacheKey(shardID, key)
+	counter := d.cacheWrites.of(cacheKey)
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	if counter.writes == seen {
+		_ = d.cacheManager.Set(context.Background(), cacheKey, value)
+	}
+}
+
+// storeCached caches a value that was just written to the store. When another
+// write moved the count since seen, the store may hold that write's value, so
+// the key is dropped instead.
+func (d *quicBaaS) storeCached(shardID uint64, key, value []byte, seen uint64) {
+	if d.cacheManager == nil {
+		return
+	}
+	cacheKey := kvCacheKey(shardID, key)
+	counter := d.cacheWrites.of(cacheKey)
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	if counter.writes == seen {
+		_ = d.cacheManager.Set(context.Background(), cacheKey, value)
+	} else {
+		_ = d.cacheManager.Delete(context.Background(), cacheKey)
+	}
+	counter.writes++
+}
+
+// dropCached removes the cached value of every key ops wrote on a shard, so
+// the next eventually consistent read takes the value from the store. It is
+// also called for a write that failed: the caller cannot tell whether that
+// write was committed, and dropping a value that is still current costs one
+// read.
+func (d *quicBaaS) dropCached(shardID uint64, ops []qrdbtransport.Op) {
+	if d.cacheManager == nil {
+		return
+	}
+	for _, op := range ops {
+		d.dropCachedKey(kvCacheKey(shardID, op.Key))
+	}
+}
+
+func (d *quicBaaS) dropCachedKey(cacheKey string) {
+	counter := d.cacheWrites.of(cacheKey)
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	counter.writes++
+	_ = d.cacheManager.Delete(context.Background(), cacheKey)
+}
+
 func (k *kvService) Put(ctx context.Context, req *PutRequest) (*PutResponse, error) {
 	start := time.Now()
 	if k.svc.metrics != nil {
@@ -925,6 +1158,17 @@ func (k *kvService) Put(ctx context.Context, req *PutRequest) (*PutResponse, err
 		}
 		return nil, err
 	}
+	var conflict *KVVersionConflictError
+	var compareVersion int64
+	if req.ExpectedVersion != nil {
+		conflict = &KVVersionConflictError{EntityType: req.EntityType, ID: req.ID, Expected: *req.ExpectedVersion}
+		if compareVersion, err = expectedVersionCompare("service.Put", *req.ExpectedVersion, conflict); err != nil {
+			if k.svc.metrics != nil {
+				k.svc.metrics.requestsTotal.With("Put", "conflict").Inc()
+			}
+			return nil, err
+		}
+	}
 	// Propose to Raft via qrdb SDK
 	client, err := k.svc.qrdbForShard(shardID)
 	if err != nil {
@@ -938,16 +1182,47 @@ func (k *kvService) Put(ctx context.Context, req *PutRequest) (*PutResponse, err
 			Err:  err,
 		}
 	}
-	if err := client.KV().Put(ctx, string(key), req.Data); err != nil {
-		if k.svc.metrics != nil {
-			k.svc.metrics.requestsTotal.With("Put", "error").Inc()
-			k.svc.metrics.errorsByType.With("raft_error").Inc()
+	// Version 1 is a placeholder on the unconditional path (MVCC revision
+	// tracking requires state machine changes). A successful conditional
+	// put moved the key from *ExpectedVersion to the next version, which
+	// under the mvcc engine is exactly the new stored version.
+	version := uint64(1)
+	writesSeen := k.svc.cacheWritesSeen(shardID, key)
+	if req.ExpectedVersion == nil {
+		if err := client.KV().Put(ctx, string(key), req.Data); err != nil {
+			k.svc.dropCached(shardID, []qrdbtransport.Op{{Key: key}})
+			if k.svc.metrics != nil {
+				k.svc.metrics.requestsTotal.With("Put", "error").Inc()
+				k.svc.metrics.errorsByType.With("raft_error").Inc()
+			}
+			return nil, &errors.QBError{
+				Code: errors.ErrRaft,
+				Op:   "service.Put",
+				Err:  err,
+			}
 		}
-		return nil, &errors.QBError{
-			Code: errors.ErrRaft,
-			Op:   "service.Put",
-			Err:  err,
+	} else {
+		op := qrdbtransport.Op{Type: qrdbtransport.OpPut, Key: []byte(key), Value: req.Data}
+		if err := conditionalWrite(ctx, client, []byte(key), compareVersion, op, conflict); err != nil {
+			k.svc.dropCached(shardID, []qrdbtransport.Op{op})
+			var vc *KVVersionConflictError
+			if stderrors.As(err, &vc) {
+				if k.svc.metrics != nil {
+					k.svc.metrics.requestsTotal.With("Put", "conflict").Inc()
+				}
+				return nil, &errors.QBError{Code: errors.ErrConflict, Op: "service.Put", Err: err}
+			}
+			if k.svc.metrics != nil {
+				k.svc.metrics.requestsTotal.With("Put", "error").Inc()
+				k.svc.metrics.errorsByType.With("raft_error").Inc()
+			}
+			return nil, &errors.QBError{
+				Code: errors.ErrRaft,
+				Op:   "service.Put",
+				Err:  err,
+			}
 		}
+		version = *req.ExpectedVersion + 1
 	}
 
 	// Get leader ID via SDK
@@ -955,7 +1230,7 @@ func (k *kvService) Put(ctx context.Context, req *PutRequest) (*PutResponse, err
 
 	resp := &PutResponse{
 		ID:        req.ID,
-		Version:   1, // Initial version (MVCC revision tracking requires state machine changes)
+		Version:   version,
 		Timestamp: time.Now().UnixNano(),
 		LeaderID:  leaderID,
 	}
@@ -965,11 +1240,47 @@ func (k *kvService) Put(ctx context.Context, req *PutRequest) (*PutResponse, err
 	}
 
 	// Update cache if available (use the same tenant-aware key)
-	if k.svc.cacheManager != nil {
-		_ = k.svc.cacheManager.Set(context.Background(), string(key), req.Data)
-	}
+	k.svc.storeCached(shardID, key, req.Data, writesSeen)
 
 	return resp, nil
+}
+
+// readKV reads key from client. When readVersion is false it is a plain
+// key-value read and the version is the placeholder 1. When readVersion is
+// set, the value and the key's stored per-key version come from one MVCC
+// read, so they are always from the same revision; the version is the one a
+// conditional put or delete compares against. A missing key is either a
+// *qrdbtransport.KeyNotFoundError or a nil value with no error.
+func readKV(ctx context.Context, client *qrdbsdk.Client, key string, readVersion bool) ([]byte, uint64, error) {
+	if !readVersion {
+		data, err := client.KV().Get(ctx, key)
+		return data, 1, err
+	}
+	kv, err := client.MVCC().GetRevision(ctx, key)
+	if err != nil {
+		return nil, 0, err
+	}
+	if kv == nil {
+		return nil, 0, nil
+	}
+	version, err := storedKeyVersion(kv.Version)
+	if err != nil {
+		return nil, 0, err
+	}
+	return kv.Value, version, nil
+}
+
+// storedKeyVersion converts the store's per-key version to the uint64 the
+// API reports, refusing a negative version.
+func storedKeyVersion(v int64) (uint64, error) {
+	if v < 0 {
+		return 0, &errors.QBError{
+			Code: errors.ErrRaft,
+			Op:   "service.Get",
+			Err:  fmt.Errorf("store returned negative key version %d", v),
+		}
+	}
+	return uint64(v), nil
 }
 
 func (k *kvService) Get(ctx context.Context, req *GetRequest) (*GetResponse, error) {
@@ -1007,9 +1318,16 @@ func (k *kvService) Get(ctx context.Context, req *GetRequest) (*GetResponse, err
 		return nil, err
 	}
 
-	// Check cache first (if consistency allows)
-	if req.Consistency == ConsistencyLevelEventual && k.svc.cacheManager != nil {
-		if data, err := k.svc.cacheManager.Get(context.Background(), string(key)); err == nil && len(data) > 0 {
+	// Determine shard ID (the cache read below keys on it)
+	shardID := req.ShardID
+	if shardID == 0 {
+		shardID = 1
+	}
+
+	// Check cache first (if consistency allows). A cached value carries no
+	// version, so a request for the stored version always reads the store.
+	if !req.ReadVersion && req.Consistency == ConsistencyLevelEventual && k.svc.cacheManager != nil {
+		if data, err := k.svc.cacheManager.Get(context.Background(), kvCacheKey(shardID, key)); err == nil && len(data) > 0 {
 			return &GetResponse{
 				ID:        req.ID,
 				Data:      data,
@@ -1018,12 +1336,6 @@ func (k *kvService) Get(ctx context.Context, req *GetRequest) (*GetResponse, err
 				Found:     true,
 			}, nil
 		}
-	}
-
-	// Determine shard ID
-	shardID := req.ShardID
-	if shardID == 0 {
-		shardID = 1
 	}
 
 	// Build read options from request
@@ -1036,18 +1348,9 @@ func (k *kvService) Get(ctx context.Context, req *GetRequest) (*GetResponse, err
 	}
 
 	// Use the shorter of: parent context deadline, or per-read timeout
-	if deadline, hasDeadline := ctx.Deadline(); hasDeadline {
-		remaining := time.Until(deadline)
-		if readTimeout < remaining {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, readTimeout)
-			defer cancel()
-		}
-	} else {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, readTimeout)
-		defer cancel()
-	}
+	var cancel context.CancelFunc
+	ctx, cancel = withReadTimeout(ctx, readTimeout)
+	defer cancel()
 
 	// Read via qrdb SDK
 	client, err := k.svc.qrdbForShard(shardID)
@@ -1062,7 +1365,8 @@ func (k *kvService) Get(ctx context.Context, req *GetRequest) (*GetResponse, err
 			Err:  err,
 		}
 	}
-	data, err := client.KV().Get(ctx, string(key))
+	writesSeen := k.svc.cacheWritesSeen(shardID, key)
+	data, version, err := readKV(ctx, client, string(key), req.ReadVersion)
 	if err != nil {
 		// Key-not-found from the transport is not a Raft error; return the
 		// not-found sentinel so the handler maps it to HTTP 404.
@@ -1081,17 +1385,13 @@ func (k *kvService) Get(ctx context.Context, req *GetRequest) (*GetResponse, err
 			k.svc.metrics.requestsTotal.With("Get", "error").Inc()
 			k.svc.metrics.errorsByType.With("raft_error").Inc()
 		}
-		return nil, &errors.QBError{
-			Code: errors.ErrRaft,
-			Op:   "service.Get",
-			Err:  err,
-		}
+		return nil, qrdbFailure("service.Get", err)
 	}
 
 	// Parse result
 	resp := &GetResponse{
 		ID:        req.ID,
-		Version:   1,
+		Version:   version,
 		Timestamp: time.Now().UnixNano(),
 		Found:     false,
 	}
@@ -1101,8 +1401,8 @@ func (k *kvService) Get(ctx context.Context, req *GetRequest) (*GetResponse, err
 		resp.Found = true
 
 		// Update cache (only for non-empty values to avoid cache pollution)
-		if k.svc.cacheManager != nil && len(data) > 0 {
-			_ = k.svc.cacheManager.Set(context.Background(), string(key), data)
+		if len(data) > 0 {
+			k.svc.fillCached(shardID, key, data, writesSeen)
 		}
 	}
 
@@ -1159,6 +1459,17 @@ func (k *kvService) Delete(ctx context.Context, req *DeleteRequest) (*DeleteResp
 		}
 		return nil, err
 	}
+	var conflict *KVVersionConflictError
+	var compareVersion int64
+	if req.ExpectedVersion != nil {
+		conflict = &KVVersionConflictError{EntityType: req.EntityType, ID: req.ID, Expected: *req.ExpectedVersion}
+		if compareVersion, err = expectedVersionCompare("service.Delete", *req.ExpectedVersion, conflict); err != nil {
+			if k.svc.metrics != nil {
+				k.svc.metrics.requestsTotal.With("Delete", "conflict").Inc()
+			}
+			return nil, err
+		}
+	}
 	// Delete via qrdb SDK
 	client, err := k.svc.qrdbForShard(shardID)
 	if err != nil {
@@ -1172,22 +1483,44 @@ func (k *kvService) Delete(ctx context.Context, req *DeleteRequest) (*DeleteResp
 			Err:  err,
 		}
 	}
-	if err := client.KV().Delete(ctx, string(key)); err != nil {
-		if k.svc.metrics != nil {
-			k.svc.metrics.requestsTotal.With("Delete", "error").Inc()
-			k.svc.metrics.errorsByType.With("raft_error").Inc()
+	if req.ExpectedVersion == nil {
+		if err := client.KV().Delete(ctx, string(key)); err != nil {
+			k.svc.dropCached(shardID, []qrdbtransport.Op{{Key: key}})
+			if k.svc.metrics != nil {
+				k.svc.metrics.requestsTotal.With("Delete", "error").Inc()
+				k.svc.metrics.errorsByType.With("raft_error").Inc()
+			}
+			return nil, &errors.QBError{
+				Code: errors.ErrRaft,
+				Op:   "service.Delete",
+				Err:  err,
+			}
 		}
-		return nil, &errors.QBError{
-			Code: errors.ErrRaft,
-			Op:   "service.Delete",
-			Err:  err,
+	} else {
+		op := qrdbtransport.Op{Type: qrdbtransport.OpDelete, Key: []byte(key)}
+		if err := conditionalWrite(ctx, client, []byte(key), compareVersion, op, conflict); err != nil {
+			k.svc.dropCached(shardID, []qrdbtransport.Op{op})
+			var vc *KVVersionConflictError
+			if stderrors.As(err, &vc) {
+				if k.svc.metrics != nil {
+					k.svc.metrics.requestsTotal.With("Delete", "conflict").Inc()
+				}
+				return nil, &errors.QBError{Code: errors.ErrConflict, Op: "service.Delete", Err: err}
+			}
+			if k.svc.metrics != nil {
+				k.svc.metrics.requestsTotal.With("Delete", "error").Inc()
+				k.svc.metrics.errorsByType.With("raft_error").Inc()
+			}
+			return nil, &errors.QBError{
+				Code: errors.ErrRaft,
+				Op:   "service.Delete",
+				Err:  err,
+			}
 		}
 	}
 
 	// Invalidate cache (use the same tenant-aware key)
-	if k.svc.cacheManager != nil {
-		_ = k.svc.cacheManager.Delete(context.Background(), string(key))
-	}
+	k.svc.dropCached(shardID, []qrdbtransport.Op{{Key: key}})
 
 	resp := &DeleteResponse{
 		Deleted:   true,
@@ -1406,20 +1739,26 @@ func (k *kvService) Watch(ctx context.Context, req *WatchRequest, stream chan<- 
 		for {
 			select {
 			case <-ctx.Done():
-				// Send canceled response
-				stream <- &WatchResponse{
+				// Send canceled response; never block on a reader that left.
+				select {
+				case stream <- &WatchResponse{
 					WatchID:      watchID,
 					Canceled:     true,
 					CancelReason: ctx.Err().Error(),
+				}:
+				default:
 				}
 				return
 			case event, ok := <-eventCh:
 				if !ok {
 					// Channel closed, watch ended
-					stream <- &WatchResponse{
+					select {
+					case stream <- &WatchResponse{
 						WatchID:      watchID,
 						Canceled:     true,
 						CancelReason: "watch closed",
+					}:
+					default:
 					}
 					return
 				}
@@ -1628,15 +1967,12 @@ func batchOpSize(op qrdbtransport.Op) int {
 // atomic batch API. Operations are split into size-bounded sub-batches so
 // that each Raft proposal stays under the QuicRaft entry limit; every
 // sub-batch is committed as one atomic consensus proposal, in input order.
-func (b *batchService) executeShardBatch(ctx context.Context, shardID uint64, ops []qrdbtransport.Op, op string) error {
+func (b *batchService) executeShardBatch(ctx context.Context, shardID uint64, ops []qrdbtransport.Op, op string) ([]qrdbtransport.OpResponse, error) {
 	client, err := b.svc.qrdbForShard(shardID)
 	if err != nil {
-		return &errors.QBError{
-			Code: errors.ErrRaft,
-			Op:   op,
-			Err:  err,
-		}
+		return nil, qrdbFailure(op, err)
 	}
+	responses := make([]qrdbtransport.OpResponse, 0, len(ops))
 	for start := 0; start < len(ops); {
 		size := batchOpSize(ops[start])
 		end := start + 1
@@ -1644,16 +1980,16 @@ func (b *batchService) executeShardBatch(ctx context.Context, shardID uint64, op
 			size += batchOpSize(ops[end])
 			end++
 		}
-		if _, err := client.Batch().ExecuteBatch(ctx, ops[start:end]); err != nil {
-			return &errors.QBError{
-				Code: errors.ErrRaft,
-				Op:   op,
-				Err:  err,
-			}
+		result, err := client.Batch().ExecuteBatch(ctx, ops[start:end])
+		if err != nil {
+			return nil, qrdbFailure(op, err)
+		}
+		if result != nil {
+			responses = append(responses, result.Responses...)
 		}
 		start = end
 	}
-	return nil
+	return responses, nil
 }
 
 // batchKeyError reports a batch item whose storage key could not be built.
@@ -1744,7 +2080,9 @@ func (b *batchService) BatchPut(ctx context.Context, req *BatchPutRequest) (*Bat
 	// Each size-bounded sub-batch is a single Raft consensus proposal
 	// instead of one proposal per operation.
 	for _, shardID := range shardOrder {
-		if err := b.executeShardBatch(ctx, shardID, shardOps[shardID], "service.BatchPut"); err != nil {
+		_, err := b.executeShardBatch(ctx, shardID, shardOps[shardID], "service.BatchPut")
+		b.svc.dropCached(shardID, shardOps[shardID])
+		if err != nil {
 			if b.svc.metrics != nil {
 				b.svc.metrics.requestsTotal.With("BatchPut", "error").Inc()
 				b.svc.metrics.errorsByType.With("raft_error").Inc()
@@ -1798,19 +2136,69 @@ func (b *batchService) BatchGet(ctx context.Context, req *BatchGetRequest) (*Bat
 		}
 	}
 
-	// Process each get request
-	responses := make([]*GetResponse, 0, len(req.Requests))
-	for _, getReq := range req.Requests {
-		resp, err := b.svc.kvService.Get(ctx, getReq)
-		if err != nil {
-			// For batch operations, collect errors but continue
-			responses = append(responses, &GetResponse{
-				ID:    getReq.ID,
-				Found: false,
-			})
-			continue
+	// Validate every entry and build every key before any read.
+	keys := make([][]byte, len(req.Requests))
+	timeouts := make([]time.Duration, len(req.Requests))
+	for i, getReq := range req.Requests {
+		if getReq == nil {
+			if b.svc.metrics != nil {
+				b.svc.metrics.requestsTotal.With("BatchGet", "invalid").Inc()
+			}
+			return nil, &errors.QBError{
+				Code: errors.ErrInvalidInput,
+				Op:   "service.BatchGet",
+				Err:  &api.NilInputError{Name: "get request"},
+			}
 		}
-		responses = append(responses, resp)
+		key, err := b.svc.keyspaceResolver.BuildKey(ctx, getReq.EntityType, getReq.ID)
+		if err != nil {
+			if b.svc.metrics != nil {
+				b.svc.metrics.requestsTotal.With("BatchGet", "invalid").Inc()
+			}
+			return nil, batchKeyError("service.BatchGet", getReq.EntityType, err)
+		}
+		keys[i] = key
+		timeouts[i], err = readTimeoutDuration(getReq.TimeoutMs)
+		if err != nil {
+			if b.svc.metrics != nil {
+				b.svc.metrics.requestsTotal.With("BatchGet", "invalid").Inc()
+			}
+			return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.BatchGet", Err: err}
+		}
+	}
+
+	// Each key is read with go-qrdb's KV Get, which go-qrdb authorizes as
+	// kv:get, so every storage engine serves it. Each read is bounded by its
+	// item's timeout (default five seconds) or the parent deadline, whichever
+	// is sooner. A refusal or any other read failure fails the whole call;
+	// only an absent key is Found:false.
+	timestamp := time.Now().UnixNano()
+	responses := make([]*GetResponse, len(req.Requests))
+	for i, getReq := range req.Requests {
+		shardID := getReq.ShardID
+		if shardID == 0 {
+			shardID = 1
+		}
+		client, err := b.svc.qrdbForShard(shardID)
+		if err == nil {
+			var data []byte
+			readCtx, cancel := withReadTimeout(ctx, timeouts[i])
+			data, err = client.KV().Get(readCtx, string(keys[i]))
+			cancel()
+			var notFound *qrdbtransport.KeyNotFoundError
+			if stderrors.As(err, &notFound) || (err == nil && data == nil) {
+				responses[i] = &GetResponse{ID: getReq.ID, Timestamp: timestamp}
+				continue
+			}
+			if err == nil {
+				responses[i] = &GetResponse{ID: getReq.ID, Data: data, Version: 1, Found: true, Timestamp: timestamp}
+				continue
+			}
+		}
+		if b.svc.metrics != nil {
+			b.svc.metrics.requestsTotal.With("BatchGet", "error").Inc()
+		}
+		return nil, qrdbFailure("service.BatchGet", err)
 	}
 
 	resp := &BatchGetResponse{
@@ -1824,6 +2212,7 @@ func (b *batchService) BatchGet(ctx context.Context, req *BatchGetRequest) (*Bat
 	return resp, nil
 }
 
+// BatchDelete deletes each requested key.
 func (b *batchService) BatchDelete(ctx context.Context, req *BatchDeleteRequest) (*BatchDeleteResponse, error) {
 	start := time.Now()
 	if b.svc.metrics != nil {
@@ -1893,7 +2282,9 @@ func (b *batchService) BatchDelete(ctx context.Context, req *BatchDeleteRequest)
 	// Each size-bounded sub-batch is a single Raft consensus proposal
 	// instead of one proposal per operation.
 	for _, shardID := range shardOrder {
-		if err := b.executeShardBatch(ctx, shardID, shardOps[shardID], "service.BatchDelete"); err != nil {
+		_, err := b.executeShardBatch(ctx, shardID, shardOps[shardID], "service.BatchDelete")
+		b.svc.dropCached(shardID, shardOps[shardID])
+		if err != nil {
 			if b.svc.metrics != nil {
 				b.svc.metrics.requestsTotal.With("BatchDelete", "error").Inc()
 				b.svc.metrics.errorsByType.With("raft_error").Inc()
@@ -1914,6 +2305,137 @@ func (b *batchService) BatchDelete(ctx context.Context, req *BatchDeleteRequest)
 	return resp, nil
 }
 
+// batchExecuteOpTypes maps a BatchExecuteOpType to the qrdb operation it
+// commits as.
+var batchExecuteOpTypes = map[BatchExecuteOpType]qrdbtransport.OpType{
+	BatchExecutePut:    qrdbtransport.OpPut,
+	BatchExecuteDelete: qrdbtransport.OpDelete,
+}
+
+// BatchExecute commits a mixed batch of puts and deletes as one qrdb atomic
+// batch, so every operation lands at a single revision. Unlike
+// BatchPut and BatchDelete the batch is never split into sub-batches: a
+// split would commit at several revisions and break all-or-nothing.
+func (b *batchService) BatchExecute(ctx context.Context, req *BatchExecuteRequest) (*BatchExecuteResponse, error) {
+	start := time.Now()
+	if b.svc.metrics != nil {
+		b.svc.metrics.activeRequests.Inc()
+		defer func() {
+			b.svc.metrics.activeRequests.Dec()
+			b.svc.metrics.requestDuration.With("BatchExecute").Observe(time.Since(start).Seconds())
+		}()
+	}
+
+	ops, err := b.batchExecuteOps(ctx, req)
+	if err != nil {
+		if b.svc.metrics != nil {
+			b.svc.metrics.requestsTotal.With("BatchExecute", "invalid").Inc()
+		}
+		return nil, err
+	}
+
+	shardID := req.ShardID
+	if shardID == 0 {
+		shardID = 1
+	}
+	client, err := b.svc.qrdbForShard(shardID)
+	if err != nil {
+		return nil, b.batchExecuteFailure(err)
+	}
+	result, err := client.Batch().ExecuteBatch(ctx, ops)
+	b.svc.dropCached(shardID, ops)
+	if err != nil {
+		return nil, b.batchExecuteFailure(err)
+	}
+
+	if b.svc.metrics != nil {
+		b.svc.metrics.requestsTotal.With("BatchExecute", "success").Inc()
+	}
+	return batchExecuteResponse(result, len(ops)), nil
+}
+
+// batchExecuteFailure counts and wraps a BatchExecute commit failure.
+func (b *batchService) batchExecuteFailure(err error) error {
+	if b.svc.metrics != nil {
+		b.svc.metrics.requestsTotal.With("BatchExecute", "error").Inc()
+		b.svc.metrics.errorsByType.With("raft_error").Inc()
+	}
+	return &errors.QBError{
+		Code: errors.ErrRaft,
+		Op:   "service.BatchExecute",
+		Err:  err,
+	}
+}
+
+// batchExecuteOps validates a BatchExecuteRequest and builds its qrdb
+// operations, each key placed in its entity type's keyspace.
+func (b *batchService) batchExecuteOps(ctx context.Context, req *BatchExecuteRequest) ([]qrdbtransport.Op, error) {
+	if req == nil {
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "service.BatchExecute",
+			Err:  &api.NilInputError{Name: "request"},
+		}
+	}
+	if len(req.Operations) == 0 {
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "service.BatchExecute",
+			Err:  &api.EmptyCollectionError{Field: "batch"},
+		}
+	}
+
+	ops := make([]qrdbtransport.Op, len(req.Operations))
+	for i, op := range req.Operations {
+		if op == nil {
+			return nil, batchExecuteItemError(i, "operation is required")
+		}
+		opType, ok := batchExecuteOpTypes[op.Type]
+		if !ok {
+			return nil, batchExecuteItemError(i, "unknown operation type")
+		}
+		if op.Key == "" {
+			return nil, batchExecuteItemError(i, "key is required")
+		}
+		prefix, err := b.svc.keyspaceResolver.BuildPrefix(ctx, op.EntityType)
+		if err != nil {
+			return nil, &errors.QBError{
+				Code: errors.ErrInvalidInput,
+				Op:   "service.BatchExecute",
+				Err:  &api.OperationFailedError{Operation: "validate entity type " + op.EntityType, Cause: err},
+			}
+		}
+		ops[i] = qrdbtransport.Op{
+			Type: opType,
+			Key:  append(prefix, op.Key...),
+		}
+		if opType == qrdbtransport.OpPut {
+			ops[i].Value = op.Value
+		}
+	}
+	return ops, nil
+}
+
+// batchExecuteItemError refuses the operation at index of a BatchExecute.
+func batchExecuteItemError(index int, message string) error {
+	return &errors.QBError{
+		Code: errors.ErrInvalidInput,
+		Op:   "service.BatchExecute",
+		Err:  &api.BatchItemValidationError{Index: index, Message: message},
+	}
+}
+
+// batchExecuteResponse converts the qrdb batch result into one result per
+// requested operation.
+func batchExecuteResponse(result *qrdbtransport.BatchResponse, count int) *BatchExecuteResponse {
+	resp := &BatchExecuteResponse{Results: make([]*BatchExecuteResult, count)}
+	for i := range resp.Results {
+		succeeded := result != nil && i < len(result.Responses) && result.Responses[i].Succeeded
+		resp.Results[i] = &BatchExecuteResult{Succeeded: succeeded}
+	}
+	return resp
+}
+
 // =============================================================================
 // Transaction Service Implementation
 // =============================================================================
@@ -1922,6 +2444,13 @@ type transactionService struct {
 	svc *quicBaaS
 }
 
+// Transaction runs the compares and the selected branch as one qrdb
+// ExecuteTransaction, the verb that carries the entry point's declared
+// transaction:execute permission. qrdb evaluates the compares and applies the
+// branch atomically, so the caller needs no kv:get or batch:execute grant, and
+// a refusal is returned as an error instead of steering the branch. The reply
+// carries qrdb's commit revision and, for each committed put, the key's stored
+// version read at that revision (see transactionOpResponses).
 func (t *transactionService) Transaction(ctx context.Context, req *TransactionRequest) (*TransactionResponse, error) {
 	start := time.Now()
 	if t.svc.metrics != nil {
@@ -1939,6 +2468,13 @@ func (t *transactionService) Transaction(ctx context.Context, req *TransactionRe
 		}
 		return nil, err
 	}
+	txReq, err := buildQRDBTransaction(req, t.keyBuilder(ctx))
+	if err != nil {
+		if t.svc.metrics != nil {
+			t.svc.metrics.requestsTotal.With("Transaction", "invalid").Inc()
+		}
+		return nil, err
+	}
 
 	// Determine shard ID
 	shardID := req.ShardID
@@ -1946,45 +2482,37 @@ func (t *transactionService) Transaction(ctx context.Context, req *TransactionRe
 		shardID = 1
 	}
 
-	// Evaluate comparison conditions
-	succeeded := true
-	for _, cmp := range req.Compare {
-		result, err := t.evaluateCompare(ctx, shardID, cmp)
-		if err != nil {
-			if t.svc.metrics != nil {
-				t.svc.metrics.requestsTotal.With("Transaction", "error").Inc()
-			}
-			return nil, err
-		}
-		if !result {
-			succeeded = false
-			break
-		}
-	}
-
-	// Select operations based on comparison result
-	var ops []*TransactionOp
-	if succeeded {
-		ops = req.Success
-	} else {
-		ops = req.Failure
-	}
-
-	// Execute operations
-	responses, err := t.executeTransactionOps(ctx, shardID, ops)
+	client, err := t.svc.qrdbForShard(shardID)
 	if err != nil {
 		if t.svc.metrics != nil {
 			t.svc.metrics.requestsTotal.With("Transaction", "error").Inc()
 		}
-		return nil, err
+		return nil, qrdbFailure("service.Transaction", err)
+	}
+	result, err := client.Transaction().ExecuteTransaction(ctx, txReq)
+	if err != nil {
+		// Either branch may have been committed.
+		t.svc.dropCached(shardID, txReq.SuccessOps)
+		t.svc.dropCached(shardID, txReq.FailureOps)
+		if t.svc.metrics != nil {
+			t.svc.metrics.requestsTotal.With("Transaction", "error").Inc()
+		}
+		return nil, qrdbFailure("service.Transaction", err)
 	}
 
+	ops, qrdbOps := req.Success, txReq.SuccessOps
+	if !result.Succeeded {
+		ops, qrdbOps = req.Failure, txReq.FailureOps
+	}
+	t.svc.dropCached(shardID, qrdbOps)
+	responses := transactionOpResponses(ctx, func() (qrdbtransport.MVCCClient, error) { return mvccClient(client) }, ops, qrdbOps, result)
+
 	resp := &TransactionResponse{
-		Succeeded: succeeded,
+		Succeeded: result.Succeeded,
 		Responses: responses,
 		Timestamp: time.Now().UnixNano(),
 		Message:   fmt.Sprintf("Transaction completed: %d operations executed", len(responses)),
-		Revision:  0, // Revision 0 indicates no revision tracking in current transaction
+		Revision:  uint64(max(result.Revision, 0)),
 	}
 
 	if t.svc.metrics != nil {
@@ -1994,195 +2522,263 @@ func (t *transactionService) Transaction(ctx context.Context, req *TransactionRe
 	return resp, nil
 }
 
-func (t *transactionService) evaluateCompare(ctx context.Context, shardID uint64, cmp *CompareCondition) (bool, error) {
-	key, err := t.svc.keyspaceResolver.BuildKey(ctx, cmp.EntityType, cmp.ID)
-	if err != nil {
-		return false, err
+// qrdbFailure wraps an error from a qrdb SDK verb. A qrdb authorization
+// refusal stays a permission error, so no caller can read it as absence or as
+// a transport fault; every other failure is a Raft error.
+func qrdbFailure(op string, err error) *errors.QBError {
+	code := errors.ErrRaft
+	var denied *qrdbsdk.PermissionDeniedError
+	var abacDenied *qrdbsdk.ABACPolicyDeniedError
+	if stderrors.As(err, &denied) || stderrors.As(err, &abacDenied) {
+		code = errors.ErrForbidden
 	}
-
-	// Read via qrdb SDK
-	client, err := t.svc.qrdbForShard(shardID)
-	if err != nil {
-		return false, err
-	}
-	data, err := client.KV().Get(ctx, string(key))
-
-	// Check if entity exists: error OR nil data means not found
-	entityExists := err == nil && data != nil
-
-	if !entityExists {
-		if cmp.Target == CompareTargetExists {
-			// Entity not found: Equal operator fails (exists != true), NotEqual succeeds (exists == false)
-			return cmp.Operator == CompareOperatorNotEqual, nil
-		}
-		return false, nil
-	}
-
-	if cmp.Target == CompareTargetExists {
-		// Entity found: Equal operator succeeds (exists == true), NotEqual fails
-		return cmp.Operator == CompareOperatorEqual, nil
-	}
-
-	switch cmp.Target {
-	case CompareTargetVersion:
-		return t.compareVersion(1, cmp.Version, cmp.Operator), nil
-	case CompareTargetValue:
-		return t.compareValue(data, cmp.Value, cmp.Operator), nil
-	default:
-		return false, &api.InvalidInputError{Message: "unsupported compare target"}
-	}
+	return &errors.QBError{Code: code, Op: op, Err: err}
 }
 
-func (t *transactionService) compareVersion(actual, expected uint64, op CompareOperator) bool {
-	switch op {
-	case CompareOperatorEqual:
-		return actual == expected
-	case CompareOperatorNotEqual:
-		return actual != expected
-	case CompareOperatorGreater:
-		return actual > expected
-	case CompareOperatorLess:
-		return actual < expected
-	case CompareOperatorGreaterEqual:
-		return actual >= expected
-	case CompareOperatorLessEqual:
-		return actual <= expected
-	default:
-		return false
-	}
-}
+// keyBuilder returns the qrdb key of the entity a compare or operation names.
+// Keys go through the keyspace resolver, as the KV and batch verbs' keys do,
+// so a transaction reaches only its caller's tenant keyspace.
+type keyBuilder func(entityType string, id uint64) ([]byte, error)
 
-func (t *transactionService) compareValue(actual, expected []byte, op CompareOperator) bool {
-	switch op {
-	case CompareOperatorEqual:
-		return bytes.Equal(actual, expected)
-	case CompareOperatorNotEqual:
-		return !bytes.Equal(actual, expected)
-	default:
-		return false
-	}
-}
-
-func (t *transactionService) executeTransactionOps(ctx context.Context, shardID uint64, ops []*TransactionOp) ([]*TransactionOpResponse, error) {
-	if len(ops) == 0 {
-		return []*TransactionOpResponse{}, nil
-	}
-
-	// Separate write and read operations
-	var batchOps []qrdbtransport.Op
-	var writeOpsMetadata []*TransactionOp
-	var responses []*TransactionOpResponse
-
-	// Process operations
-	for _, op := range ops {
-		switch op.OpType {
-		case TransactionOpTypeGet:
-			resp, err := t.executeGetOp(ctx, shardID, op)
-			if err != nil {
-				responses = append(responses, &TransactionOpResponse{
-					OpType:     op.OpType,
-					EntityType: op.EntityType,
-					ID:         op.ID,
-					Success:    false,
-					Error:      err.Error(),
-				})
-			} else {
-				responses = append(responses, resp)
-			}
-
-		case TransactionOpTypePut:
-			key, err := t.svc.keyspaceResolver.BuildKey(ctx, op.EntityType, op.ID)
-			if err != nil {
-				return nil, err
-			}
-			batchOps = append(batchOps, qrdbtransport.Op{
-				Type:  qrdbtransport.OpPut,
-				Key:   key,
-				Value: op.Data,
-			})
-			writeOpsMetadata = append(writeOpsMetadata, op)
-
-		case TransactionOpTypeDelete:
-			key, err := t.svc.keyspaceResolver.BuildKey(ctx, op.EntityType, op.ID)
-			if err != nil {
-				return nil, err
-			}
-			batchOps = append(batchOps, qrdbtransport.Op{
-				Type: qrdbtransport.OpDelete,
-				Key:  key,
-			})
-			writeOpsMetadata = append(writeOpsMetadata, op)
-		}
-	}
-
-	// Execute all write operations in a single batch via qrdb SDK
-	if len(batchOps) > 0 {
-		client, err := t.svc.qrdbForShard(shardID)
+func (t *transactionService) keyBuilder(ctx context.Context) keyBuilder {
+	return func(entityType string, id uint64) ([]byte, error) {
+		key, err := t.svc.keyspaceResolver.BuildKey(ctx, entityType, id)
 		if err != nil {
-			for _, op := range writeOpsMetadata {
-				responses = append(responses, &TransactionOpResponse{
-					OpType:     op.OpType,
-					EntityType: op.EntityType,
-					ID:         op.ID,
-					Success:    false,
-					Error:      err.Error(),
-				})
-			}
-			return responses, err
+			return nil, batchKeyError("service.Transaction", entityType, err)
 		}
-		if _, err := client.Batch().ExecuteBatch(ctx, batchOps); err != nil {
-			for _, op := range writeOpsMetadata {
-				responses = append(responses, &TransactionOpResponse{
-					OpType:     op.OpType,
-					EntityType: op.EntityType,
-					ID:         op.ID,
-					Success:    false,
-					Error:      err.Error(),
-				})
-			}
-			return responses, err
-		}
-
-		timestamp := time.Now().UnixNano()
-		for _, op := range writeOpsMetadata {
-			responses = append(responses, &TransactionOpResponse{
-				OpType:     op.OpType,
-				EntityType: op.EntityType,
-				ID:         op.ID,
-				Success:    true,
-				Timestamp:  timestamp,
-			})
-		}
+		return key, nil
 	}
-
-	return responses, nil
 }
 
-func (t *transactionService) executeGetOp(ctx context.Context, shardID uint64, op *TransactionOp) (*TransactionOpResponse, error) {
-	key, err := t.svc.keyspaceResolver.BuildKey(ctx, op.EntityType, op.ID)
-	if err != nil {
-		return nil, err
+// buildQRDBTransaction translates a service transaction into qrdb's
+// ExecuteTransaction request.
+func buildQRDBTransaction(req *TransactionRequest, keyOf keyBuilder) (*qrdbtransport.TransactionRequest, error) {
+	compares := make([]qrdbtransport.Compare, 0, len(req.Compare))
+	for _, cmp := range req.Compare {
+		compare, err := qrdbCompare(cmp, keyOf)
+		if err != nil {
+			return nil, invalidTransaction(err)
+		}
+		compares = append(compares, compare)
+		// qrdb ANDs Compares: a version or value compare also needs the key
+		// to exist, so on an absent key it takes the failure branch.
+		if cmp.Target == CompareTargetVersion || cmp.Target == CompareTargetValue {
+			compares = append(compares, existenceGuard(compare.Key))
+		}
 	}
+	success, err := qrdbTransactionOps(req.Success, keyOf)
+	if err != nil {
+		return nil, invalidTransaction(err)
+	}
+	failure, err := qrdbTransactionOps(req.Failure, keyOf)
+	if err != nil {
+		return nil, invalidTransaction(err)
+	}
+	return &qrdbtransport.TransactionRequest{Compares: compares, SuccessOps: success, FailureOps: failure}, nil
+}
 
-	// Read via qrdb SDK
-	client, err := t.svc.qrdbForShard(shardID)
-	if err != nil {
-		return nil, err
-	}
-	data, err := client.KV().Get(ctx, string(key))
-	if err != nil {
-		return nil, err
-	}
+// existenceGuard is the compare that holds only when key exists: qrdb gives
+// an absent key version 0.
+func existenceGuard(key []byte) qrdbtransport.Compare {
+	return qrdbtransport.Compare{Key: key, Target: qrdbtransport.CompareVersion, Result: qrdbtransport.CompareGreater, Version: 0}
+}
 
-	return &TransactionOpResponse{
-		OpType:     op.OpType,
-		EntityType: op.EntityType,
-		ID:         op.ID,
-		Data:       data,
-		Success:    true,
-		Version:    1,
-		Timestamp:  time.Now().UnixNano(),
-	}, nil
+// invalidTransaction wraps a translation failure as invalid input, keeping
+// the code of an error that already carries one.
+func invalidTransaction(err error) error {
+	var qbErr *errors.QBError
+	if stderrors.As(err, &qbErr) {
+		return err
+	}
+	return &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.Transaction", Err: err}
+}
+
+// compareResults maps the operators qrdb compares natively.
+var compareResults = map[CompareOperator]qrdbtransport.CompareResult{
+	CompareOperatorEqual:    qrdbtransport.CompareEqual,
+	CompareOperatorNotEqual: qrdbtransport.CompareNotEqual,
+	CompareOperatorGreater:  qrdbtransport.CompareGreater,
+	CompareOperatorLess:     qrdbtransport.CompareLess,
+}
+
+// qrdbCompare translates one compare condition. qrdb gives a present key
+// version 1 and an absent key version 0, so "exists" is a version compare
+// against 0, and the inclusive version operators shift the bound by one.
+// A version or value compare alone could hold on an absent key (version 0
+// satisfies "version <= 1"), where every such compare used to evaluate
+// false: buildQRDBTransaction pairs each with existenceGuard.
+func qrdbCompare(cmp *CompareCondition, keyOf keyBuilder) (qrdbtransport.Compare, error) {
+	if cmp == nil {
+		return qrdbtransport.Compare{}, &api.NilInputError{Name: "compare"}
+	}
+	key, err := keyOf(cmp.EntityType, cmp.ID)
+	if err != nil {
+		return qrdbtransport.Compare{}, err
+	}
+	compare := qrdbtransport.Compare{Key: key}
+	switch cmp.Target {
+	case CompareTargetExists:
+		compare.Target = qrdbtransport.CompareVersion
+		switch cmp.Operator {
+		case CompareOperatorEqual:
+			compare.Result = qrdbtransport.CompareGreater
+		case CompareOperatorNotEqual:
+			compare.Result = qrdbtransport.CompareEqual
+		default:
+			return qrdbtransport.Compare{}, &api.InvalidInputError{Message: "unsupported operator for exists compare"}
+		}
+		return compare, nil
+	case CompareTargetVersion:
+		// A version above MaxInt64 is not representable in qrdb's int64
+		// version; MaxInt64 itself is, for every operator.
+		if cmp.Version > math.MaxInt64 {
+			return qrdbtransport.Compare{}, &api.InvalidInputError{Message: "compare version out of range"}
+		}
+		compare.Target = qrdbtransport.CompareVersion
+		compare.Version = int64(cmp.Version)
+		switch cmp.Operator {
+		case CompareOperatorGreaterEqual:
+			compare.Result = qrdbtransport.CompareGreater
+			compare.Version--
+			return compare, nil
+		case CompareOperatorLessEqual:
+			if compare.Version == math.MaxInt64 {
+				// Every present key's version is <= MaxInt64, so the
+				// compare means "the key exists": version > 0.
+				compare.Result = qrdbtransport.CompareGreater
+				compare.Version = 0
+				return compare, nil
+			}
+			compare.Result = qrdbtransport.CompareLess
+			compare.Version++
+			return compare, nil
+		}
+	case CompareTargetValue:
+		compare.Target = qrdbtransport.CompareValue
+		compare.Value = cmp.Value
+	default:
+		return qrdbtransport.Compare{}, &api.InvalidInputError{Message: "unsupported compare target"}
+	}
+	result, ok := compareResults[cmp.Operator]
+	if !ok {
+		return qrdbtransport.Compare{}, &api.InvalidInputError{Message: "unsupported compare operator"}
+	}
+	compare.Result = result
+	return compare, nil
+}
+
+// transactionOpTypes maps service operation types to qrdb operation types.
+var transactionOpTypes = map[TransactionOpType]qrdbtransport.OpType{
+	TransactionOpTypePut:    qrdbtransport.OpPut,
+	TransactionOpTypeDelete: qrdbtransport.OpDelete,
+}
+
+// qrdbTransactionOps translates the puts and deletes of one branch of a
+// transaction into qrdb ops. A Get is refused with invalid input: qrdb's
+// transaction carries no read, and a read answered outside it would see the
+// branch's own writes and could fail after they committed. buildQRDBTransaction
+// translates both branches before dispatch, so the refusal comes before any
+// write.
+func qrdbTransactionOps(ops []*TransactionOp, keyOf keyBuilder) ([]qrdbtransport.Op, error) {
+	out := make([]qrdbtransport.Op, 0, len(ops))
+	for _, op := range ops {
+		if op == nil {
+			return nil, &api.NilInputError{Name: "transaction operation"}
+		}
+		if op.OpType == TransactionOpTypeGet {
+			return nil, &api.InvalidInputError{Message: "a transaction does not read a key; use the KV client's Get"}
+		}
+		opType, ok := transactionOpTypes[op.OpType]
+		if !ok {
+			return nil, &api.InvalidInputError{Message: "unsupported transaction operation type"}
+		}
+		key, err := keyOf(op.EntityType, op.ID)
+		if err != nil {
+			return nil, err
+		}
+		qrdbOp := qrdbtransport.Op{Type: opType, Key: key}
+		if opType == qrdbtransport.OpPut {
+			qrdbOp.Value = op.Data
+		}
+		out = append(out, qrdbOp)
+	}
+	return out, nil
+}
+
+// transactionOpResponses pairs the executed branch with qrdb's per-operation
+// results, which arrive in the branch's order, and reports each key's real
+// version. qrdb's transaction reply carries the commit revision but no
+// per-key version, so the version of each key a committed put wrote is read
+// at that revision: the read sees exactly the state this transaction
+// committed, whatever writes followed it. A deleted key reports version 0.
+// The writes have committed by then, so a failed version read does not fail
+// the transaction: that operation reports version 0 and the read's error.
+func transactionOpResponses(ctx context.Context, mvccOf func() (qrdbtransport.MVCCClient, error), ops []*TransactionOp, qrdbOps []qrdbtransport.Op, result *qrdbtransport.TransactionResponse) []*TransactionOpResponse {
+	var mvcc qrdbtransport.MVCCClient
+	var mvccErr error
+	resolved := false
+	timestamp := time.Now().UnixNano()
+	responses := make([]*TransactionOpResponse, 0, len(ops))
+	for i, op := range ops {
+		resp := &TransactionOpResponse{
+			OpType:     op.OpType,
+			EntityType: op.EntityType,
+			ID:         op.ID,
+			Success:    i < len(result.Responses) && result.Responses[i].Succeeded,
+			Timestamp:  timestamp,
+		}
+		if resp.Success && op.OpType == TransactionOpTypePut && i < len(qrdbOps) {
+			if !resolved {
+				mvcc, mvccErr = mvccOf()
+				resolved = true
+			}
+			version, err := uint64(0), mvccErr
+			if err == nil {
+				version, err = committedKeyVersion(ctx, mvcc, qrdbOps[i].Key, result.Revision)
+			}
+			if err != nil {
+				resp.Error = fmt.Sprintf("read version of %s %d at revision %d: %v", op.EntityType, op.ID, result.Revision, err)
+			}
+			resp.Version = version
+		}
+		responses = append(responses, resp)
+	}
+	return responses
+}
+
+// mvccClient returns client's MVCC client. qrdb's Client.MVCC panics when the
+// transport does not implement MVCC; that is returned as an error, so the
+// transaction that has already committed is not lost to a panic.
+func mvccClient(client *qrdbsdk.Client) (mvcc qrdbtransport.MVCCClient, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			mvcc, err = nil, fmt.Errorf("qrdb transport offers no MVCC reads: %v", r)
+		}
+	}()
+	return client.MVCC(), nil
+}
+
+// committedKeyVersion reads key's per-key version at the transaction's commit
+// revision. A revision that is not positive, or a read that finds no key,
+// is an error: a committed put always leaves its key at its revision. The
+// read runs on the node's own in-process client, which authorizes no caller,
+// so it needs no permission beyond the transaction:execute already checked at
+// the entry point.
+func committedKeyVersion(ctx context.Context, mvcc qrdbtransport.MVCCClient, key []byte, revision int64) (uint64, error) {
+	if revision <= 0 {
+		return 0, fmt.Errorf("transaction reply carries no commit revision (%d)", revision)
+	}
+	kv, err := mvcc.GetAtRevision(ctx, string(key), revision)
+	if err != nil {
+		return 0, err
+	}
+	if kv == nil {
+		return 0, fmt.Errorf("key absent at revision %d", revision)
+	}
+	if kv.Version < 0 {
+		return 0, fmt.Errorf("store returned negative key version %d", kv.Version)
+	}
+	return uint64(kv.Version), nil
 }
 
 func (t *transactionService) validateTransactionRequest(req *TransactionRequest) error {
@@ -2232,8 +2828,17 @@ func (q *queryService) Query(ctx context.Context, req *QueryRequest, stream chan
 		shardID = 1
 	}
 
-	// Scan via qrdb SDK for prefix scan
-	prefix := req.EntityType + ":"
+	// Scan the caller's tenant keyspace: writes store a non-system tenant's
+	// records under __t:<tenant>:<entity>:<id> (keyspaceResolver.BuildKey),
+	// so the scan prefix comes from the same resolver.
+	prefixBytes, err := q.svc.keyspaceResolver.BuildPrefix(ctx, req.EntityType)
+	if err != nil {
+		if q.svc.metrics != nil {
+			q.svc.metrics.requestsTotal.With("Query", "invalid").Inc()
+		}
+		return err
+	}
+	prefix := string(prefixBytes)
 	client, err := q.svc.qrdbForShard(shardID)
 	if err != nil {
 		if q.svc.metrics != nil {
@@ -2785,6 +3390,10 @@ func (b *backupService) RestoreBackup(ctx context.Context, req *RestoreBackupReq
 	// Restore backup using backup manager
 	err := b.svc.backupMgr.RestoreBackup(ctx, req.BackupID, opts)
 	if err != nil {
+		var invalidID *backup.InvalidBackupIDError
+		if stderrors.As(err, &invalidID) {
+			return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.RestoreBackup", Err: err}
+		}
 		return nil, &errors.QBError{
 			Code: errors.ErrInternal,
 			Op:   "service.RestoreBackup",
@@ -2815,6 +3424,10 @@ func (b *backupService) DeleteBackup(ctx context.Context, req *DeleteBackupReque
 	// Delete backup using backup manager
 	err := b.svc.backupMgr.DeleteBackup(ctx, req.BackupID)
 	if err != nil {
+		var invalidID *backup.InvalidBackupIDError
+		if stderrors.As(err, &invalidID) {
+			return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.DeleteBackup", Err: err}
+		}
 		return nil, &errors.QBError{
 			Code: errors.ErrInternal,
 			Op:   "service.DeleteBackup",
@@ -2844,6 +3457,10 @@ func (b *backupService) VerifyBackup(ctx context.Context, req *VerifyBackupReque
 	// Verify backup using backup manager
 	resultRaw, err := b.svc.backupMgr.VerifyBackup(ctx, req.BackupID)
 	if err != nil {
+		var invalidID *backup.InvalidBackupIDError
+		if stderrors.As(err, &invalidID) {
+			return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.VerifyBackup", Err: err}
+		}
 		return nil, &errors.QBError{
 			Code: errors.ErrInternal,
 			Op:   "service.VerifyBackup",
@@ -4619,6 +5236,11 @@ func (s *quicBaaS) BatchDelete(ctx context.Context, req *BatchDeleteRequest) (*B
 	return s.batchService.BatchDelete(ctx, req)
 }
 
+// BatchExecute delegates to the batch service.
+func (s *quicBaaS) BatchExecute(ctx context.Context, req *BatchExecuteRequest) (*BatchExecuteResponse, error) {
+	return s.batchService.BatchExecute(ctx, req)
+}
+
 func (s *quicBaaS) Transaction(ctx context.Context, req *TransactionRequest) (*TransactionResponse, error) {
 	return s.transactionService.Transaction(ctx, req)
 }
@@ -4870,6 +5492,11 @@ func (s *quicBaaS) Registry() RegistryService {
 	return s.registryService
 }
 
+// Services returns the service plane. It is always non-nil.
+func (s *quicBaaS) Services() ServicesService {
+	return s.servicesService
+}
+
 // PIV returns the backend-scoped PIV composition service surfaced under
 // Security().Auth().PIV(). It is always non-nil: every verb delegates to
 // the composed go-xkms service, whose typed errors report the
@@ -5013,6 +5640,13 @@ func (s *quicBaaS) FleetPlacement() FleetPlacementService {
 
 var _ FleetPlacementProvider = (*quicBaaS)(nil)
 
+// FleetNodeDeclarations implements FleetNodeDeclarationProvider.
+func (s *quicBaaS) FleetNodeDeclarations() FleetNodeDeclarationService {
+	return s.fleetNodeDeclarations
+}
+
+var _ FleetNodeDeclarationProvider = (*quicBaaS)(nil)
+
 // Agent returns the Agent service (returns nil if not configured).
 // Agent provides AI agent orchestration across multiple backends.
 func (s *quicBaaS) Agent() orchestration.AgentService {
@@ -5047,15 +5681,36 @@ func (s *quicBaaS) SetPromptService(svc *PromptService) {
 	s.promptService.Store(svc)
 }
 
-// SetProjectBindingReader wires the SDLC binding store project deletes are
-// checked against, so a bound project is refused rather than deleted out
-// from under its binding.
-func (s *quicBaaS) SetProjectBindingReader(bindings sdlc.BindingReader) {
+// policyDocumentsHolder boxes the documents Servicer so an interface value
+// can sit behind an atomic.Pointer.
+type policyDocumentsHolder struct {
+	servicer documents.Servicer
+}
+
+// PolicyDocuments returns the signed policy documents service, or nil when
+// none is mounted. It is not on the QuicBaaS interface: the embedded SDK
+// transport reaches it through an optional interface on the facade.
+func (s *quicBaaS) PolicyDocuments() documents.Servicer {
+	if holder := s.policyDocumentService.Load(); holder != nil {
+		return holder.servicer
+	}
+	return nil
+}
+
+// SetPolicyDocumentService mounts the signed policy documents service.
+func (s *quicBaaS) SetPolicyDocumentService(svc documents.Servicer) {
+	s.policyDocumentService.Store(&policyDocumentsHolder{servicer: svc})
+}
+
+// SetProjectBindingReader wires the project-in-use checker project deletes
+// are checked against (the SDLC's binding store on a node today), so a
+// project in use is refused rather than deleted out from under its use.
+func (s *quicBaaS) SetProjectBindingReader(checker ProjectInUseChecker) {
 	projects, ok := s.projectService.(*projectServiceImpl)
 	if !ok {
 		return
 	}
-	projects.SetBindingReader(bindings)
+	projects.SetInUseChecker(checker)
 }
 
 // Messaging returns the Messaging notification service (returns nil if not configured).
@@ -5421,6 +6076,16 @@ func readTimeoutDuration(timeoutMs uint64) (time.Duration, error) {
 		}
 	}
 	return time.Duration(ms) * time.Millisecond, nil
+}
+
+// withReadTimeout bounds ctx by readTimeout unless the parent deadline is
+// sooner, in which case ctx is returned unchanged. The caller always calls the
+// returned cancel.
+func withReadTimeout(ctx context.Context, readTimeout time.Duration) (context.Context, context.CancelFunc) {
+	if deadline, hasDeadline := ctx.Deadline(); hasDeadline && time.Until(deadline) <= readTimeout {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, readTimeout)
 }
 
 func (k *kvService) validateDeleteRequest(req *DeleteRequest) error {

@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -72,6 +74,12 @@ func (r *ToolRegistry) gdprCallerAccountID(ctx context.Context, op string) (uint
 	subject, ok := auth.SubjectFromContext(ctx)
 	if !ok || !subject.Authenticated || subject.ID == "" {
 		return 0, api.NewTokenRequiredError(op)
+	}
+	// A service token names no account: its subject may equal a username or
+	// email in the tenant, and resolving it would record that user as the
+	// actor of what the service did.
+	if auth.IsUnboundTokenSubject(qrdbsdk.IdentityFromContext(ctx)) {
+		return 0, api.NewInsufficientPermissionsError(op)
 	}
 	resolver, ok := r.service.(service.CallerAccountResolver)
 	if !ok {
@@ -535,7 +543,13 @@ func (r *ToolRegistry) executeIAMGDPRExportRequest(ctx context.Context, args map
 	if err != nil {
 		return nil, err
 	}
-	requestedBy, err := getUserIDArg(args, "requested_by")
+	// A requested_by argument is not the requester: that is the
+	// authenticated caller, recorded as the actor of the export's audit
+	// events whatever the arguments name. The argument must still be a user id.
+	if _, err := getUserIDArg(args, "requested_by"); err != nil {
+		return nil, err
+	}
+	requestedBy, err := r.gdprCallerAccountID(ctx, "mcp.iam.gdpr.export_request")
 	if err != nil {
 		return nil, err
 	}
@@ -585,8 +599,9 @@ func (r *ToolRegistry) executeIAMGDPRExportGenerate(ctx context.Context, args ma
 
 // deletionGracePeriodDaysArg reads grace_period_days for a deletion request
 // as the gRPC handler does: a negative value is refused as invalid input,
-// and an omitted or explicit 0 takes iam.DefaultGracePeriodDays, so a
-// request never schedules the erasure to run at once.
+// and an omitted or explicit 0 is returned as 0, so the GDPR manager applies
+// its configured default grace period and a request never schedules the
+// erasure to run at once.
 func deletionGracePeriodDaysArg(args map[string]interface{}) (int, error) {
 	switch v := args["grace_period_days"].(type) {
 	case float64:
@@ -607,14 +622,15 @@ func deletionGracePeriodDaysArg(args map[string]interface{}) (int, error) {
 	if err := ints.Err(); err != nil {
 		return 0, err
 	}
-	if days == 0 {
-		days = iam.DefaultGracePeriodDays
+	if days < 0 {
+		return 0, api.NewInvalidInputError("grace_period_days must not be negative")
 	}
 	return days, nil
 }
 
 // executeIAMGDPRDeletionRequest files a deletion request. grace_period_days
-// is read by deletionGracePeriodDaysArg, and the GDPR manager refuses a
+// is read by deletionGracePeriodDaysArg (0 takes the GDPR manager's
+// configured default), and the GDPR manager refuses a
 // value above iam.MaxGracePeriodDays. requested_by is still parsed, but the
 // request is always recorded under the authenticated caller's own account.
 func (r *ToolRegistry) executeIAMGDPRDeletionRequest(ctx context.Context, args map[string]interface{}) (interface{}, error) {
@@ -661,6 +677,10 @@ func (r *ToolRegistry) executeIAMGDPRDeletionRequest(ctx context.Context, args m
 	if err != nil {
 		return nil, err
 	}
+	// The GDPR manager decides tenants:delete itself for an erasure of any
+	// account but the caller's own, in the request's tenant, with the
+	// decider bound here.
+	ctx = iam.WithCallerGrantDecider(ctx, r.tenantGrantDecider(getString(args, "tenant_id")))
 	deletionReq, err := gdprMgr.RequestDeletion(ctx,
 		getString(args, "tenant_id"),
 		userID,

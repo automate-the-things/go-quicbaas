@@ -13,6 +13,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
 
 // TestIAMMappersAppRegisterGrantTypes exercises mapAppRegisterRequest and
@@ -166,6 +168,55 @@ func TestIAMMappersAdminCreateAssignment(t *testing.T) {
 	}
 }
 
+func TestIAMMappersAdminAssignmentTenantIDsFromSDKRequest(t *testing.T) {
+	var body map[string]interface{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body = nil
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"assignment_id":"a1"}`))
+	}))
+	defer server.Close()
+
+	tr := newTestTransport(t, server)
+
+	assertTenantIDs := func(t *testing.T, want string) {
+		t.Helper()
+		got, ok := body["tenant_ids"].([]interface{})
+		if !ok || len(got) != 1 || got[0] != want {
+			t.Fatalf("expected body tenant_ids [%s], got %v", want, body["tenant_ids"])
+		}
+	}
+
+	_, err := tr.Request(context.Background(), iamAdminServicePrefix, "CreateAssignment",
+		&iam.CreateAdminAssignmentRequest{
+			AdminID:   "u1",
+			RoleID:    "tenant_admin",
+			GrantedBy: "admin",
+			TenantID:  "ctx",
+			TenantIDs: []string{"t1"},
+		})
+	if err != nil {
+		t.Fatalf("create: unexpected error: %v", err)
+	}
+	assertTenantIDs(t, "t1")
+
+	// The SDK admin client sends a struct envelope; mirror its JSON shape.
+	_, err = tr.Request(context.Background(), iamAdminServicePrefix, "UpdateAssignment",
+		&struct {
+			AssignmentID string                            `json:"assignment_id"`
+			Update       *iam.UpdateAdminAssignmentRequest `json:"update"`
+		}{
+			AssignmentID: "a1",
+			Update:       &iam.UpdateAdminAssignmentRequest{TenantIDs: []string{"t2"}},
+		})
+	if err != nil {
+		t.Fatalf("update: unexpected error: %v", err)
+	}
+	assertTenantIDs(t, "t2")
+}
+
 // TestIAMMappersPolicyServerFormat exercises mapServerPolicyToSDK,
 // transformServerRulesToSDK and mapServerPolicyListToSDK by returning a
 // server-format policy from Create and List.
@@ -210,7 +261,7 @@ func TestIAMMappersPolicyServerFormat(t *testing.T) {
 		if !ok {
 			t.Fatalf("expected mapped policy, got %T", resp)
 		}
-		if m["name"] != "p1" || m["tenant_id"] != "t1" || m["effect"] != "allow" {
+		if m["name"] != "p1" || m["tenant_id"] != "t1" || m["effect"] != 1 { // the SDK's EffectAllow
 			t.Errorf("unexpected mapped policy: %v", m)
 		}
 		rules, ok := m["rules"].([]interface{})
