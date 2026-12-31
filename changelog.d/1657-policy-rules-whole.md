@@ -8,3 +8,4 @@
 
 - A structured policy rule whose condition cannot be stored is refused over gRPC, MCP and embedded, and nothing is stored; before, gRPC and embedded had no field for a condition (#1657).
 - A gRPC policy create with `enabled` set to false is refused, because a stored policy is always in force; an absent `enabled` still creates the policy (#1657).
+- Lists read from the tenant store, among them the policy list, page in a stable order; before, a walk by offset could repeat an entry and miss another (#1657).

@@ -14,11 +14,13 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	qrdbkvstore "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -310,22 +312,52 @@ func (s *tenantRoutingKVStore) Delete(ctx context.Context, key string) error {
 	return store.Delete(ctx, key)
 }
 
-// Scan routes the prefix scan to the context tenant's store.
+// Scan routes the prefix scan to the context tenant's store and calls fn in
+// key order. A resolved store may hand its pairs back in any order (the
+// engine's store ranges over a map, so each call has another order), and the
+// paged lists cut their pages out of what the scan returned, so an unstable
+// order would repeat one entry across pages and miss another. The pairs are
+// therefore collected first, each value copied because a store may reuse its
+// buffer, and sorted by key. An error of the store is returned before fn
+// runs; an error of fn ends the walk and is returned unchanged.
 func (s *tenantRoutingKVStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
 	store, err := s.resolve(ctx)
 	if err != nil {
 		return err
 	}
-	return store.Scan(ctx, prefix, fn)
+	type pair struct {
+		key   string
+		value []byte
+	}
+	var pairs []pair
+	if err := store.Scan(ctx, prefix, func(key string, value []byte) error {
+		pairs = append(pairs, pair{key: key, value: bytes.Clone(value)})
+		return nil
+	}); err != nil {
+		return err
+	}
+	slices.SortFunc(pairs, func(a, b pair) int { return strings.Compare(a.key, b.key) })
+	for _, p := range pairs {
+		if err := fn(p.key, p.value); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// List routes the prefix listing to the context tenant's store.
+// List routes the prefix listing to the context tenant's store and returns
+// the keys sorted, for the same reason Scan calls back in key order.
 func (s *tenantRoutingKVStore) List(ctx context.Context, prefix string) ([]string, error) {
 	store, err := s.resolve(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return store.List(ctx, prefix)
+	keys, err := store.List(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(keys)
+	return keys, nil
 }
 
 // Exists routes the existence check to the context tenant's store.
