@@ -80,6 +80,9 @@ const (
 	// TenantProvisioningRollingBack: its rollback has started, so it can no
 	// longer be resumed.
 	TenantProvisioningRollingBack = "rolling-back"
+	// TenantProvisioningDeleting: a DELETE has started to destroy the tenant;
+	// repeating the DELETE finishes it.
+	TenantProvisioningDeleting = "deleting"
 )
 
 // TenantUnfinishedError refuses the use of a tenant whose creation has not
@@ -414,6 +417,8 @@ func (c *tenantCreation) takeOver(ctx context.Context) error {
 		switch {
 		case t.Provisioning == nil:
 			return tenantAlreadyExistsError(id)
+		case t.Provisioning.State == TenantProvisioningDeleting:
+			return unfinishedCreationError(id, "it is being deleted; repeat the delete")
 		case t.Provisioning.State != "":
 			return unfinishedCreationError(id, "its rollback has started; delete the tenant")
 		case t.SelfRegistration != nil && t.SelfRegistration.State != "":

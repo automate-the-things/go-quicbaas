@@ -18,6 +18,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
@@ -178,4 +179,180 @@ func TestCreateTenant_RenameRefusedRollsBack(t *testing.T) {
 	if _, ok := store.tenants["keepid"]; ok {
 		t.Fatal("the record of a rolled-back creation is left")
 	}
+}
+
+// An ID that only the engine holds, such as a tenant made through the
+// engine's own tenant API, has no IAM tenant: DELETE answers not found and
+// leaves the engine tenant.
+func TestDeleteTenant_EngineOnlyIDNotFound(t *testing.T) {
+	mgr, engine, _ := newResumableManager()
+	engine.foreign("keepid")
+	if err := mgr.DeleteTenant(context.Background(), "keepid"); !dberrors.IsNotFound(err) {
+		t.Fatalf("DeleteTenant error = %v, want not found", err)
+	}
+	if !engine.live["keepid"] || engine.deletes != 0 {
+		t.Fatal("the engine tenant of an ID without a record was deleted")
+	}
+}
+
+// DELETE of an unfinished creation whose ID another caller took in the
+// engine removes the record and leaves the foreign engine tenant.
+func TestDeleteTenant_UnfinishedLeavesForeignEngineTenant(t *testing.T) {
+	mgr, engine, store := interruptedBeforeEngine(t)
+	if err := mgr.DeleteTenant(context.Background(), "keepid"); err != nil {
+		t.Fatalf("DeleteTenant error = %v", err)
+	}
+	requireForeignUntouched(t, engine, store, nil)
+}
+
+// goneUserStorage is a routed user store whose tenant is retired.
+type goneUserStorage struct{ UserStorage }
+
+func (goneUserStorage) ListUsers(_ context.Context, tenantID string, _ ListOptions) ([]*User, error) {
+	return nil, NewTenantNotFoundError(tenantID)
+}
+
+// A DELETE whose engine deletion failed keeps a deleting record, which
+// refuses the tenant to everyone, and a second DELETE finishes it.
+func TestDeleteTenant_FailedEngineDeletionKeepsDeletingRecord(t *testing.T) {
+	ctx := context.Background()
+	mgr, engine, store := newResumableManager()
+	if _, err := mgr.CreateTenant(ctx, keepOpts()); err != nil {
+		t.Fatal(err)
+	}
+	engine.errs["delete"] = []error{errors.New("store down")}
+	var cleanup *TenantEngineCleanupError
+	if err := mgr.DeleteTenant(ctx, "keepid"); !errors.As(err, &cleanup) {
+		t.Fatalf("DeleteTenant error = %v, want *TenantEngineCleanupError", err)
+	}
+	if !engine.live["keepid"] {
+		t.Fatal("the engine tenant is gone although its deletion failed")
+	}
+	_, err := mgr.GetTenant(ctx, "keepid")
+	requireUnfinishedTenant(t, err)
+	record, err := TenantRecord(ctx, mgr, "keepid")
+	if err != nil || record.Provisioning == nil || record.Provisioning.State != TenantProvisioningDeleting {
+		t.Fatalf("TenantRecord = %+v (%v), want the state %s", record, err, TenantProvisioningDeleting)
+	}
+	if p := store.tenants["keepid"].Provisioning; !p.EngineOwned || p.Attempt != "" {
+		t.Fatalf("stored mark = %+v, want the engine tenant owned and no attempt", p)
+	}
+	_, err = mgr.CreateTenant(ctx, keepOpts())
+	requireUnfinishedCreation(t, err)
+	if engine.creates != 1 {
+		t.Fatal("a create of a deleting tenant reached the engine")
+	}
+
+	// The repeated DELETE goes on although the user store has let the
+	// tenant go.
+	mgr.SetUserStorage(goneUserStorage{})
+	if err := mgr.DeleteTenant(ctx, "keepid"); err != nil {
+		t.Fatalf("repeated DeleteTenant error = %v", err)
+	}
+	if engine.live["keepid"] || !engine.retired["keepid"] {
+		t.Fatal("the engine tenant was not deleted")
+	}
+	if err := mgr.DeleteTenant(ctx, "keepid"); !dberrors.IsNotFound(err) {
+		t.Fatalf("DeleteTenant of a removed tenant error = %v, want not found", err)
+	}
+}
+
+// A rolling-back record whose engine tenant is already retired, under a user
+// store that answers not found for the retired tenant, goes in one DELETE.
+// A finished tenant's first DELETE stays fail-closed on the same answer.
+func TestDeleteTenant_RollingBackRecordOfRetiredEngineTenant(t *testing.T) {
+	ctx := context.Background()
+	mgr, engine, store := interruptedTenant(t)
+	store.tenants["keepid"].Provisioning.State = TenantProvisioningRollingBack
+	if err := engine.DeleteTenant(ctx, "keepid"); err != nil {
+		t.Fatal(err)
+	}
+	mgr.SetUserStorage(goneUserStorage{})
+	if err := mgr.DeleteTenant(ctx, "keepid"); err != nil {
+		t.Fatalf("DeleteTenant error = %v, want the record removed", err)
+	}
+	if _, ok := store.tenants["keepid"]; ok {
+		t.Fatal("the rolling-back record is left")
+	}
+
+	finished := keepOpts()
+	finished.ID = "other"
+	mgr.SetUserStorage(nil)
+	if _, err := mgr.CreateTenant(ctx, finished); err != nil {
+		t.Fatal(err)
+	}
+	mgr.SetUserStorage(goneUserStorage{})
+	if err := mgr.DeleteTenant(ctx, "other"); err == nil {
+		t.Fatal("a finished tenant's DELETE passed over a failed user listing")
+	}
+	if _, err := mgr.GetTenant(ctx, "other"); err != nil || !engine.live["other"] {
+		t.Fatalf("GetTenant error = %v, engine live %v, want the tenant untouched", err, engine.live["other"])
+	}
+}
+
+// The rollback of a creation whose engine deletion failed keeps its record,
+// and DELETE finishes the removal.
+func TestCreateTenant_RollbackKeepsRecordWhenEngineDeletionFails(t *testing.T) {
+	ctx := context.Background()
+	mgr, engine, store := newResumableManager()
+	engine.errs["quotas"] = []error{errors.New("engine refused")}
+	engine.errs["delete"] = []error{errors.New("store down")}
+	var rollback *TenantRollbackError
+	if _, err := mgr.CreateTenant(ctx, keepOpts()); !errors.As(err, &rollback) {
+		t.Fatalf("CreateTenant error = %v, want a failed rollback", err)
+	}
+	if p := store.tenants["keepid"].Provisioning; p == nil || p.State != TenantProvisioningRollingBack || !engine.live["keepid"] {
+		t.Fatalf("record = %+v, engine live %v, want a rolling-back record and its engine tenant", p, engine.live["keepid"])
+	}
+	if err := mgr.DeleteTenant(ctx, "keepid"); err != nil {
+		t.Fatalf("DeleteTenant error = %v", err)
+	}
+	if engine.live["keepid"] || !engine.retired["keepid"] {
+		t.Fatal("the engine tenant was not deleted")
+	}
+	if _, ok := store.tenants["keepid"]; ok {
+		t.Fatal("the record is left")
+	}
+}
+
+// A self-registration discard whose engine step failed is finished by the
+// same discard repeated, and its fence still holds on the deleting record.
+func TestDiscardSelfRegistration_RepeatsAfterEngineFailure(t *testing.T) {
+	forEachClaimStore(t, func(t *testing.T, s selfRegistrationClaimTestStorage) {
+		ctx := context.Background()
+		seedSelfRegTenant(t, s, true)
+		mgr := NewDefaultTenantManager(s)
+		engine := newTombstoneEngine()
+		engine.live[selfRegClaimTenant] = true
+		mgr.SetQRDBTenantProvisioner(engine)
+		mgr.seedRetryWait = func(context.Context, time.Duration) error { return nil }
+		engine.errs["delete"] = []error{errors.New("store down")}
+
+		fence := claimAt(t, mgr, SelfRegistrationDiscarding, "discard-a", time.Now())
+		var cleanup *TenantEngineCleanupError
+		if err := mgr.DiscardSelfRegistration(ctx, selfRegClaimTenant, fence); !errors.As(err, &cleanup) {
+			t.Fatalf("discard error = %v, want *TenantEngineCleanupError", err)
+		}
+		if _, err := s.GetTenant(ctx, selfRegClaimTenant); err != nil {
+			t.Fatalf("the record is gone before its engine tenant: %v", err)
+		}
+
+		stale := fence
+		stale.Holder = "discard-b"
+		err := mgr.DiscardSelfRegistration(ctx, selfRegClaimTenant, stale)
+		requireClaimReason(t, err, SelfRegistrationClaimLost)
+		if !engine.live[selfRegClaimTenant] {
+			t.Fatal("a discard without the fence deleted the engine tenant")
+		}
+
+		if err := mgr.DiscardSelfRegistration(ctx, selfRegClaimTenant, fence); err != nil {
+			t.Fatalf("repeated discard error = %v", err)
+		}
+		if engine.live[selfRegClaimTenant] {
+			t.Fatal("the engine tenant is still live")
+		}
+		if _, err := s.GetTenant(ctx, selfRegClaimTenant); err == nil {
+			t.Fatal("the record is left")
+		}
+	})
 }
