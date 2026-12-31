@@ -164,3 +164,76 @@ func TestUpdateApp_SwitchToCertificateMethodChecksGrants(t *testing.T) {
 		t.Fatalf("switch with client_credentials: %v", err)
 	}
 }
+
+// An update that switches a record to a certificate method and names no
+// response types leaves none behind: such a client is granted
+// client_credentials alone, so a response type it kept could never be used.
+func TestUpdateApp_SwitchToCertificateMethodLeavesNoResponseTypes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	mgr := NewAppManager(NewMemoryStorage(), nil)
+	app, err := mgr.RegisterApp(ctx, "tenant-1", RegisterAppOptions{Name: "web", RedirectURIs: []string{"https://client.example/callback"}})
+	if err != nil {
+		t.Fatalf("RegisterApp: %v", err)
+	}
+	if len(app.ResponseTypes) == 0 {
+		t.Fatal("the secret client was registered without a response type")
+	}
+	method := AuthMethodTLSClientAuth
+	cc := []string{GrantTypeClientCredentials}
+	updated, err := mgr.UpdateAppInTenant(ctx, "tenant-1", app.ClientID, UpdateAppOptions{TokenEndpointAuthMethod: &method, GrantTypes: &cc})
+	if err != nil {
+		t.Fatalf("switch to %s: %v", method, err)
+	}
+	if len(updated.ResponseTypes) != 0 {
+		t.Fatalf("response types after the switch = %v, want none", updated.ResponseTypes)
+	}
+	stored, err := mgr.GetAppInTenant(ctx, "tenant-1", app.ClientID)
+	if err != nil {
+		t.Fatalf("GetAppInTenant: %v", err)
+	}
+	if len(stored.ResponseTypes) != 0 {
+		t.Fatalf("stored response types after the switch = %v, want none", stored.ResponseTypes)
+	}
+}
+
+// RefuseSecretMethodSwitch refuses, on the record the update replaces, the
+// switch of a certificate client to a method that needs a secret, and writes
+// nothing. The switch between the certificate methods stays possible, and an
+// update without the option (an administrator's) may still switch.
+func TestUpdateApp_RefuseSecretMethodSwitch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	mgr := NewAppManager(NewMemoryStorage(), nil)
+	app, err := mgr.RegisterApp(ctx, "tenant-1", certificateClientOptions(t, AuthMethodTLSClientAuth, nil))
+	if err != nil {
+		t.Fatalf("RegisterApp: %v", err)
+	}
+	for _, method := range []string{AuthMethodClientSecretBasic, AuthMethodClientSecretPost} {
+		m := method
+		_, err := mgr.UpdateAppInTenant(ctx, "tenant-1", app.ClientID, UpdateAppOptions{TokenEndpointAuthMethod: &m, RefuseSecretMethodSwitch: true})
+		var metadata *AppMetadataError
+		var refused *CertificateClientSecretMethodError
+		if !errors.As(err, &metadata) || !errors.As(err, &refused) || refused.From != AuthMethodTLSClientAuth || refused.To != method {
+			t.Fatalf("switch to %s: err = %v, want the metadata refusal of the switch", method, err)
+		}
+		stored, err := mgr.GetAppInTenant(ctx, "tenant-1", app.ClientID)
+		if err != nil {
+			t.Fatalf("GetAppInTenant: %v", err)
+		}
+		if stored.TokenEndpointAuthMethod != AuthMethodTLSClientAuth {
+			t.Fatalf("refused switch to %s wrote the method %s", method, stored.TokenEndpointAuthMethod)
+		}
+	}
+
+	selfSigned := AuthMethodSelfSignedTLSClientAuth
+	jwks := jwksOf(t, validClientCert(t, "svc"))
+	if _, err := mgr.UpdateAppInTenant(ctx, "tenant-1", app.ClientID, UpdateAppOptions{TokenEndpointAuthMethod: &selfSigned, JWKS: &jwks, RefuseSecretMethodSwitch: true}); err != nil {
+		t.Fatalf("switch between the certificate methods: %v", err)
+	}
+
+	basic := AuthMethodClientSecretBasic
+	if _, err := mgr.UpdateAppInTenant(ctx, "tenant-1", app.ClientID, UpdateAppOptions{TokenEndpointAuthMethod: &basic}); err != nil {
+		t.Fatalf("switch without the option: %v", err)
+	}
+}

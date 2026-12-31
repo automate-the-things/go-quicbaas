@@ -65,6 +65,22 @@ func (e *CertificateClientGrantError) Error() string {
 		GrantTypeClientCredentials + ", not " + e.GrantType
 }
 
+// CertificateClientSecretMethodError is returned when an update that sets
+// UpdateAppOptions.RefuseSecretMethodSwitch would switch a client of a
+// certificate method to a method that needs a client secret. Such a client
+// was never issued a secret it holds, so it would be locked out. Nothing was
+// written.
+type CertificateClientSecretMethodError struct {
+	From string
+	To   string
+}
+
+// Error implements the error interface.
+func (e *CertificateClientSecretMethodError) Error() string {
+	return "a client of token endpoint auth method " + e.From + " holds no client secret and may not switch itself to " +
+		e.To + "; an administrator can change the method and then rotate the secret"
+}
+
 // AppFieldNotStoredError is returned when an application update carries
 // fields that Application has no place for. The update is refused whole:
 // a field the service cannot apply is never silently dropped.

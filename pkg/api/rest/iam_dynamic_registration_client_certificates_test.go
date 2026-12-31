@@ -15,6 +15,7 @@
 package rest
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -59,14 +60,15 @@ func dcrKeySet(t *testing.T) json.RawMessage {
 }
 
 // dcrSelfSignedBody is a self_signed_tls_client_auth registration that also
-// carries the members of extra.
+// carries the members of extra. A certificate client is granted
+// client_credentials alone, so it names no redirect address and no response
+// type; a test that sends a secret method through extra gives the grants it
+// needs.
 func dcrSelfSignedBody(t *testing.T, extra map[string]any) []byte {
 	t.Helper()
 	members := map[string]any{
 		"client_name":                "Certificate Client",
-		"redirect_uris":              []string{"https://client.example/cb"},
-		"grant_types":                []string{"authorization_code"},
-		"response_types":             []string{"code"},
+		"grant_types":                []string{iam.GrantTypeClientCredentials},
 		"token_endpoint_auth_method": iam.AuthMethodSelfSignedTLSClientAuth,
 	}
 	for name, value := range extra {
@@ -146,15 +148,94 @@ func TestUpdateDynamicClient_OmittedCertificatesAreReplaced(t *testing.T) {
 	require.Len(t, apps, 1)
 	assert.JSONEq(t, string(first), apps[0].JWKS)
 
-	// Moving to a secret method without the certificates removes them.
+	// The client holds no secret, so its own switch to a secret method is
+	// refused and its certificates stay.
 	w = httptest.NewRecorder()
 	handler.UpdateDynamicClient(w, dcrManagementRequest(http.MethodPut, created.ClientID, created.RegistrationAccessToken,
 		dcrSelfSignedBody(t, map[string]any{"token_endpoint_auth_method": iam.AuthMethodClientSecretBasic})))
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "invalid_client_metadata")
 	apps = dcrStoredApps(t, handler)
 	require.Len(t, apps, 1)
-	assert.Empty(t, apps[0].JWKS)
-	assert.Empty(t, apps[0].JWKSURI)
+	assert.Equal(t, iam.AuthMethodSelfSignedTLSClientAuth, apps[0].TokenEndpointAuthMethod)
+	assert.JSONEq(t, string(first), apps[0].JWKS)
+}
+
+// TestUpdateDynamicClient_CertificateClientKeepsItsMethod: a client registered
+// with a certificate holds no secret, so its own PUT may not switch it to
+// either secret method; the answer says how an administrator can, and nothing
+// is written. Its switch between the certificate methods stays possible.
+func TestUpdateDynamicClient_CertificateClientKeepsItsMethod(t *testing.T) {
+	handler, cleanup := setupDCRLifecycleHandler(t)
+	defer cleanup()
+	first := dcrKeySet(t)
+
+	w := httptest.NewRecorder()
+	handler.RegisterDynamicClient(w, dcrRegisterRequest(string(dcrSelfSignedBody(t, map[string]any{"jwks": first}))))
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	var created DynamicClientResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
+	require.Empty(t, created.ClientSecret)
+
+	for _, method := range []string{iam.AuthMethodClientSecretBasic, iam.AuthMethodClientSecretPost} {
+		w := httptest.NewRecorder()
+		handler.UpdateDynamicClient(w, dcrManagementRequest(http.MethodPut, created.ClientID, created.RegistrationAccessToken,
+			dcrSelfSignedBody(t, map[string]any{"token_endpoint_auth_method": method})))
+		require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+		var refused DCRError
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &refused))
+		assert.Equal(t, DCRErrorInvalidClientMetadata, refused.Error)
+		assert.Contains(t, refused.ErrorDescription, "an administrator can change the method and then rotate the secret")
+		apps := dcrStoredApps(t, handler)
+		require.Len(t, apps, 1)
+		assert.Equal(t, iam.AuthMethodSelfSignedTLSClientAuth, apps[0].TokenEndpointAuthMethod, method)
+		assert.JSONEq(t, string(first), apps[0].JWKS, method)
+	}
+
+	w = httptest.NewRecorder()
+	handler.UpdateDynamicClient(w, dcrManagementRequest(http.MethodPut, created.ClientID, created.RegistrationAccessToken,
+		dcrSelfSignedBody(t, map[string]any{"token_endpoint_auth_method": iam.AuthMethodTLSClientAuth})))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	apps := dcrStoredApps(t, handler)
+	require.Len(t, apps, 1)
+	assert.Equal(t, iam.AuthMethodTLSClientAuth, apps[0].TokenEndpointAuthMethod)
+}
+
+// losingReplaceStorage is an application store whose conditional replace
+// always loses to another writer.
+type losingReplaceStorage struct {
+	*iam.BackendStorage
+}
+
+func (s *losingReplaceStorage) ReplaceAppIf(context.Context, string, string, func(*iam.Application) bool, *iam.Application) (bool, error) {
+	return false, nil
+}
+
+// TestUpdateDynamicClient_LostUpdateIsAConflict: an update that loses its
+// guarded write on every try answers 409 with a description that names no
+// storage detail.
+func TestUpdateDynamicClient_LostUpdateIsAConflict(t *testing.T) {
+	handler, cleanup := setupDCRLifecycleHandler(t)
+	defer cleanup()
+	svc, ok := handler.server.service.(*appMockService)
+	require.True(t, ok)
+	svc.manager = iam.NewAppManager(&losingReplaceStorage{BackendStorage: iam.NewBackendStorage(newIntrospectMemKV())}, nil)
+
+	w := httptest.NewRecorder()
+	handler.RegisterDynamicClient(w, dcrRegisterRequest(string(dcrSelfSignedBody(t, map[string]any{"jwks": dcrKeySet(t)}))))
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	var created DynamicClientResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
+
+	w = httptest.NewRecorder()
+	handler.UpdateDynamicClient(w, dcrManagementRequest(http.MethodPut, created.ClientID, created.RegistrationAccessToken,
+		dcrSelfSignedBody(t, map[string]any{"jwks": dcrKeySet(t), "client_name": "Renamed"})))
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	var conflict DCRError
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &conflict))
+	assert.Equal(t, dcrConflictDescription, conflict.ErrorDescription)
+	assert.NotContains(t, w.Body.String(), created.ClientID)
+	assert.NotContains(t, w.Body.String(), "tries")
 }
 
 // TestRegisterDynamicClient_KeySetRefusals: metadata the registration rules
