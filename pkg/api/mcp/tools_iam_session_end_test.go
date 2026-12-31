@@ -101,7 +101,7 @@ type mcpEndFixture struct {
 var (
 	mcpEndKeyOnce sync.Once
 	mcpEndKey     *rsa.PrivateKey
-	mcpEndKeyErr  error
+	errMCPEndKey  error
 )
 
 // newMCPEndProvider builds a real OIDC provider over a memory token store
@@ -111,9 +111,9 @@ func newMCPEndProvider(t *testing.T) (*iam.OIDCProvider, *mcpEndTokenStorage) {
 	t.Helper()
 	ctx := context.Background()
 	mcpEndKeyOnce.Do(func() {
-		mcpEndKey, mcpEndKeyErr = rsa.GenerateKey(cryptorand.Reader, 2048)
+		mcpEndKey, errMCPEndKey = rsa.GenerateKey(cryptorand.Reader, 2048)
 	})
-	require.NoError(t, mcpEndKeyErr)
+	require.NoError(t, errMCPEndKey)
 	keys, err := iam.NewSigningKeyManagerFromSigner(mcpEndKey, "RS256")
 	require.NoError(t, err)
 
