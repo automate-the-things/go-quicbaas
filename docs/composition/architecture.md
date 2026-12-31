@@ -387,6 +387,7 @@ and clustered), creates a `nodeBackedShardedClient`, and populates
 | `cfg.Raft.ListenAddress` | `qcfg.Raft.ListenAddress` | Bind address |
 | `cfg.Raft.NodeID` | `qcfg.Raft.ReplicaID` + `DeploymentID` | ReplicaID = NodeID; DeploymentID = NodeID (min 1) |
 | `cfg.Raft.JoinAddresses` (id= prefix) | `qcfg.Raft.Peers` | Comma-separated `id=addr` peer list |
+| `cfg.Raft.SnapshotEntries` / `CompactionOverhead` / `MaxInMemLogSize` | `qcfg.Raft`, same names | Entries, entries and bytes; 0 keeps the node's default |
 | `cfg.Discovery.Type` | `qcfg.Discovery.Method` | `static`/`multicast`/`dns`/`token`; k8s/consul → `static` |
 | `cfg.Discovery.Multicast.ClusterSecret` | `qcfg.Discovery.MulticastSecret` | HMAC secret for multicast |
 | `cfg.Raft.TLSCertFile` / `TLSKeyFile` / `TLSCAFile` | `quicraftconfig.MTLSConfig` | Loaded and passed via `WithRaftMTLS` |
@@ -709,10 +710,10 @@ same operation, on gRPC, unix and QUIC alike:
 |---|---|---|---|
 | `EmbeddingGenerate` | `POST /api/v1/embedding/generate` | `quicbaas_embedding_generate` | `embedding:embed` |
 | `EmbeddingBatchGenerate` | `POST /api/v1/embedding/batch` | `quicbaas_embedding_batch` | `embedding:embed` |
-| `EmbeddingClearCache` | `DELETE /api/v1/embedding/cache` | `quicbaas_embedding_cache_clear` | `embedding:embed` |
+| `EmbeddingClearCache` | `DELETE /api/v1/embedding/cache` | `quicbaas_embedding_cache_clear` | `shared_state:manage` |
 | `EmbeddingListProviders` | `GET /api/v1/embedding/providers` | `quicbaas_embedding_list_providers` | `embedding:list_models` |
 | `EmbeddingGetProviderInfo` | `GET /api/v1/embedding/providers/{provider}` | `quicbaas_embedding_get_provider` | `embedding:list_models` |
-| `EmbeddingSetDefaultProvider` | `PUT /api/v1/embedding/providers/default` | `quicbaas_embedding_set_default` | `embedding:list_models` |
+| `EmbeddingSetDefaultProvider` | `PUT /api/v1/embedding/providers/default` | `quicbaas_embedding_set_default` | `shared_state:manage` |
 | `EmbeddingGetCacheStats` | `GET /api/v1/embedding/cache/stats` | `quicbaas_embedding_cache_stats` | `embedding:list_models` |
 
 Per service:
@@ -751,7 +752,7 @@ the exact call sequence and the SDK types a host implements against.
   end users hit on top of the composed server.
 - `docs/architecture/barrier.md` — the
   StorageBarrier contract that the composed `StrategyRegistry` serves.
-- [`docs/testing/phase-f-integration-guide.md`](../testing/phase-f-integration-guide.md) —
+- [`docs/testing/engineering.md`](../testing/engineering.md#phase-f-integration-tests-standalone--cluster--sealhardware) —
   Phase F end-to-end integration test guide (standalone, cluster, seal/hardware).
 - Locked architecture spec
   §4 — "Composition over inheritance" rule.
