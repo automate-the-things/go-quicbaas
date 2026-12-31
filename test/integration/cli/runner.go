@@ -17,8 +17,8 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,11 +29,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	quicli "github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
 // clusterOpsTransportsToSkip defines which transports to skip for cluster operations
-// that still hardcode gRPC client usage (node, migrate, upgrade).
+// that still hardcode gRPC client usage (node, upgrade).
 // Rebalance commands now use the SDK transport layer and work with all transports.
 var clusterOpsTransportsToSkip = []Transport{TransportREST, TransportMCP, TransportQUIC, TransportUnix}
 
@@ -159,6 +160,15 @@ type TestRunner struct {
 	// tenantAdmin, once ActAsTenantAdmin has run, carries the tenant admin's
 	// credentials every tenant-scoped command runs under.
 	tenantAdmin *tenantAdminSession
+
+	// tenantAdminForAll, set inside AsTenantAdminOnly, sends even a
+	// system-admin command with the tenant admin's credentials.
+	tenantAdminForAll bool
+
+	// dataPlaneHome, once ActAsDataPlane has run, is the session home of the
+	// data-plane principal every command that is not a system-admin command
+	// runs as. It takes precedence over tenantAdmin.
+	dataPlaneHome string
 }
 
 // NewTestRunner creates a new test runner.
@@ -286,34 +296,43 @@ func systemAdminSessionEnv() ([]string, error) {
 	}
 
 	tokenPath := filepath.Join(systemAdminSession.home, ".quicbaas", "token")
-	if err := writeSessionToken(tokenPath, bearer, expiresAt); err != nil {
+	// Concurrent tests share this HOME, so CLI processes may be reading the
+	// token while it is replaced; SaveToken renames a complete file over it.
+	if err := quicli.SaveToken(tokenPath, &quicli.TokenData{AccessToken: bearer, ExpiresAt: expiresAt, TokenType: "Bearer"}); err != nil {
 		return nil, err
 	}
 
 	return append(os.Environ(), "HOME="+systemAdminSession.home), nil
 }
 
-// writeSessionToken writes bearer at path in the session-envelope format the
-// CLI's token manager reads.
-func writeSessionToken(path, bearer string, expiresAt time.Time) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+// ActAsDataPlane makes the runner act as the data-plane principal
+// (helpers.AuthDataPlane, role integration-data-plane), as suites that read
+// or write entities do (docs/testing/multiprotocol-test-guide.md). Every
+// command but a system-admin command (systemAdminCommands) then runs under
+// the principal's bearer and tenant on whichever transport the runner drives.
+// Only tests that opt in call it.
+func (r *TestRunner) ActAsDataPlane() {
+	r.t.Helper()
+	r.dataPlaneHome = r.t.TempDir()
+}
+
+// dataPlaneSession writes the data-plane principal's current bearer to the
+// runner's data-plane session home and returns the CLI arguments and the
+// environment a command runs under as that principal. The bearer is fetched
+// per command, so one the registry renewed is picked up.
+func (r *TestRunner) dataPlaneSession() (args, env []string) {
+	r.t.Helper()
+	restEndpoints := helpers.GetRESTEndpoints()
+	if len(restEndpoints) == 0 {
+		r.t.Fatalf("[%s] data-plane principal: no REST endpoints configured", r.transport)
 	}
-	payload := struct {
-		AccessToken  string    `json:"access_token"`
-		RefreshToken string    `json:"refresh_token"`
-		ExpiresAt    time.Time `json:"expires_at"`
-		TokenType    string    `json:"token_type"`
-	}{
-		AccessToken: bearer,
-		ExpiresAt:   expiresAt,
-		TokenType:   "Bearer",
+	bearer := helpers.AuthDataPlane(r.t, restEndpoints[0])
+	tenantID := helpers.DataPlaneTenantID(r.t, restEndpoints[0])
+	tokenPath := filepath.Join(r.dataPlaneHome, ".quicbaas", "token")
+	if err := quicli.SaveToken(tokenPath, &quicli.TokenData{AccessToken: bearer, ExpiresAt: time.Now().Add(5 * time.Minute), TokenType: "Bearer"}); err != nil {
+		r.t.Fatalf("[%s] data-plane session token: %v", r.transport, err)
 	}
-	data, err := json.Marshal(&payload)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, data, 0o600)
+	return []string{"--tenant", tenantID}, append(os.Environ(), "HOME="+r.dataPlaneHome)
 }
 
 // IsSkipped returns true if the command should be skipped for this transport.
@@ -346,8 +365,11 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 		}
 	}
 
-	actsAsTenantAdmin := r.tenantAdmin != nil && !isSystemAdminCommand(cmd.Args)
-	if r.tenantAdmin != nil {
+	// AsTenantAdminOnly sends every command with the tenant admin's
+	// credentials, so it also takes precedence over the data-plane principal.
+	actsAsDataPlane := r.dataPlaneHome != "" && !r.tenantAdminForAll && !isSystemAdminCommand(cmd.Args)
+	actsAsTenantAdmin := !actsAsDataPlane && r.tenantAdmin != nil && (r.tenantAdminForAll || !isSystemAdminCommand(cmd.Args))
+	if r.tenantAdmin != nil && (r.dataPlaneHome == "" || r.tenantAdminForAll) {
 		if err := r.tenantAdmin.prepare(r.t); err != nil {
 			r.t.Fatalf("[%s] %v", r.transport, err)
 		}
@@ -357,7 +379,7 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 	// admin, the suite's interim principal (see Authenticate). A login that
 	// fails is fatal: the command must not go out with no credential.
 	var systemAdminEnv []string
-	if r.systemAdmin && !actsAsTenantAdmin {
+	if r.systemAdmin && !actsAsTenantAdmin && !actsAsDataPlane {
 		env, err := systemAdminSessionEnv()
 		if err != nil {
 			r.t.Fatalf("[%s] system admin session: %v", r.transport, err)
@@ -381,13 +403,21 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 	// backing array is never mutated across table-driven invocations.
 	args := append([]string{}, r.baseArgs...)
 	args = append(args, "--timeout", timeout.String())
+	var dataPlaneEnv []string
+	if actsAsDataPlane {
+		var dataPlaneArgs []string
+		dataPlaneArgs, dataPlaneEnv = r.dataPlaneSession()
+		args = append(args, dataPlaneArgs...)
+	}
 	if actsAsTenantAdmin {
 		args = append(args, r.tenantAdmin.args()...)
 	}
 	args = append(args, cmd.Args...)
 
 	var env []string
-	if actsAsTenantAdmin {
+	if actsAsDataPlane {
+		env = dataPlaneEnv
+	} else if actsAsTenantAdmin {
 		env = r.tenantAdmin.env()
 	} else if systemAdminEnv != nil {
 		env = systemAdminEnv
@@ -398,11 +428,19 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 	// CLI gets the chance to emit a clean timeout error, and bounds the wait
 	// for its output pipes. A call that runs past its deadline fails the test
 	// below, naming the command and the elapsed time.
-	stdout, stderr, _, err = runWithDeadline(timeout, r.binary, args, env, nil)
+	var stdin io.Reader
+	if cmd.Stdin != "" {
+		stdin = strings.NewReader(cmd.Stdin)
+	}
+	stdout, stderr, _, err = runWithDeadline(timeout, r.binary, args, env, stdin)
 
 	r.t.Logf("[%s] %s %s", r.transport, r.binary, strings.Join(args, " "))
 	if stdout != "" {
-		r.t.Logf("[%s] stdout: %s", r.transport, stdout)
+		if cmd.RedactStdout {
+			r.t.Logf("[%s] stdout: <redacted, %d bytes>", r.transport, len(stdout))
+		} else {
+			r.t.Logf("[%s] stdout: %s", r.transport, stdout)
+		}
 	}
 	if stderr != "" {
 		r.t.Logf("[%s] stderr: %s", r.transport, stderr)
@@ -681,7 +719,7 @@ func (r *TestRunner) RequireBackupAvailable() {
 }
 
 // RequireClusterOpsAvailable probes the server to verify that cluster management
-// operations (node add/remove, rebalance, migrate, upgrade) are available.
+// operations (node add/remove, rebalance, upgrade) are available.
 // If the server returns timeouts or "not implemented" errors for a basic node
 // list command, the test is skipped with a clear message.
 // This should be called at the start of any test that performs cluster

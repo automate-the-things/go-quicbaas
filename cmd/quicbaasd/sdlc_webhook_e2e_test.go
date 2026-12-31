@@ -69,9 +69,10 @@ func bindGiteaProject(t *testing.T, srv *server.Server, repo string) string {
 			TriggerLabel:     "task:ready",
 			WebhookSecretRef: e2eWebhookRef, TokenSecretRef: e2eTokenRef,
 		},
-		Strategy: sdlc.GitHubFlowName,
-		Worker:   orchestration.AgentRefTo(loopE2EWorkerAgent),
-		Review:   sdlc.ReviewPolicy{RequiredApprovals: 1},
+		Strategy:  sdlc.GitHubFlowName,
+		Worker:    orchestration.AgentRefTo(loopE2EWorkerAgent),
+		Review:    sdlc.ReviewPolicy{RequiredApprovals: 1},
+		OpenPRCap: 3,
 	}, service.BindOptions{})
 	require.NoError(t, err)
 

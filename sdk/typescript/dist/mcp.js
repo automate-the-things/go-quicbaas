@@ -629,37 +629,32 @@ export class McpBarrierClient {
         requireTLSForSOPIN('mcp', this.session.endpoint, req?.so_pin);
         await this.session.callTool('qrdb_barrier_seal', req?.so_pin ? { so_pin: req.so_pin } : {});
     }
-    // The MCP tool never returns share material (officers claim shares through
-    // the qrdb share-claim flow), so shares is empty unless the server sends it.
-    async initializeShamir(req) {
-        const reply = await this.session.callTool('qrdb_barrier_shamir_initialize', {
-            secret: secretArg(req.secret),
-            threshold: req.threshold,
-            total_shares: req.total_shares,
-        });
-        return { shares: reply.shares ?? [], threshold: reply.threshold ?? 0, total_shares: reply.total_shares ?? 0 };
-    }
     async unsealWithShare(req) {
         return this.session.callTool('qrdb_barrier_shamir_unseal_share', { share: req.share });
     }
     async unsealWithShares(req) {
         await this.session.callTool('qrdb_barrier_shamir_unseal_shares', { shares: req.shares });
     }
-    // Like initializeShamir, the rekey tool reports the new quorum but no shares.
+    // The rekey tool reports the new quorum but never returns share material:
+    // officers claim shares through the qrdb share-claim flow.
     async rekey(req) {
+        requireTLSForSOPIN('mcp', this.session.endpoint, req.so_pin);
         const reply = await this.session.callTool('qrdb_barrier_rekey', {
             threshold: req.threshold,
             total: req.total,
+            ...(req.so_pin ? { so_pin: req.so_pin } : {}),
         });
-        return { shares: reply.shares ?? [], threshold: reply.threshold ?? 0, total_shares: reply.total_shares ?? 0 };
+        return { threshold: reply.threshold ?? 0, total_shares: reply.total_shares ?? 0, share_count: reply.share_count ?? 0 };
     }
     // The recovery tool reports the quorum but never the recovery keys.
     async generateRecoveryKeys(req) {
+        requireTLSForSOPIN('mcp', this.session.endpoint, req.so_pin);
         const reply = await this.session.callTool('qrdb_barrier_recovery_generate', {
             threshold: req.threshold,
             total: req.total,
+            ...(req.so_pin ? { so_pin: req.so_pin } : {}),
         });
-        return { keys: reply.keys ?? [], threshold: reply.threshold ?? 0, total: reply.total ?? 0 };
+        return { threshold: reply.threshold ?? 0, total: reply.total ?? 0, share_count: reply.share_count ?? 0 };
     }
     async recoverWithKeys(req) {
         await this.session.callTool('qrdb_barrier_recovery_recover', { keys: req.keys });
@@ -681,7 +676,7 @@ export class McpBarrierClient {
     // the scope, so it is the scope of the tool that was called.
     async enableEncryption(req) {
         const args = {
-            target_strategy: req.strategy,
+            strategy: req.strategy,
             mechanism: req.mechanism ?? '',
             availability: req.availability ?? '',
             passphrase: req.passphrase === undefined ? '' : secretArg(req.passphrase),
@@ -1025,13 +1020,25 @@ export class McpClient {
     trust = unsupportedClient('mcp', 'trust', mcpUnsupported);
     crypto = unsupportedClient('mcp', 'crypto', mcpUnsupported);
     dek = unsupportedClient('mcp', 'dek', mcpUnsupported);
+    entities = unsupportedClient('mcp', 'entities', mcpUnsupported);
+    attestation = unsupportedClient('mcp', 'attestation', mcpUnsupported);
+    xkmsKeys = unsupportedClient('mcp', 'xkmsKeys', mcpUnsupported);
+    piv = unsupportedClient('mcp', 'piv', mcpUnsupported);
+    xkms = unsupportedClient('mcp', 'xkms', mcpUnsupported);
+    clusterNodes = unsupportedClient('mcp', 'clusterNodes', mcpUnsupported);
+    kmsAdmin = unsupportedClient('mcp', 'kmsAdmin', mcpUnsupported);
+    objectStorageAdmin = unsupportedClient('mcp', 'objectStorageAdmin', mcpUnsupported);
+    parameters = unsupportedClient('mcp', 'parameters', mcpUnsupported);
+    vectorAdmin = unsupportedClient('mcp', 'vectorAdmin', mcpUnsupported);
+    xkmsFido2 = unsupportedClient('mcp', 'xkmsFido2', mcpUnsupported);
+    registry = unsupportedClient('mcp', 'registry', mcpUnsupported);
+    cache = unsupportedClient('mcp', 'cache', mcpUnsupported);
     dynamicSecrets = unsupportedClient('mcp', 'dynamicSecrets', mcpUnsupported);
     barrier;
     tenantBarrier = unsupportedClient('mcp', 'tenantBarrier', mcpUnsupported);
     ceremony;
     cluster = unsupportedClient('mcp', 'cluster', mcpUnsupported);
     backups = unsupportedClient('mcp', 'backups', mcpUnsupported);
-    seal = unsupportedClient('mcp', 'seal', mcpUnsupported);
     sshKeys = unsupportedClient('mcp', 'sshKeys', mcpUnsupported);
     ssh = {
         keys: this.sshKeys,

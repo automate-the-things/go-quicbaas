@@ -213,6 +213,11 @@ type Agent struct {
 	// Description says what the Agent is for.
 	Description string `json:"description,omitempty"`
 
+	// ProjectID, when set, makes this a project-specific Agent: it was
+	// defined when that project was created and serves only that project's
+	// work (UsableByProject). Empty is a tenant Agent any project may reuse.
+	ProjectID string `json:"project_id,omitempty"`
+
 	// Roles are the kinds of work this Agent may be bound to. At least one.
 	Roles []AgentRole `json:"roles"`
 

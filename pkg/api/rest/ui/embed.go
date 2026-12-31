@@ -28,6 +28,8 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/api/rest/internal/stdmethod"
 )
 
 //go:embed dist
@@ -37,7 +39,7 @@ var bundleFS embed.FS
 // The default file is index.html; unknown-path requests fall through to
 // index.html so client-side routing works.
 func RegisterUI(r chi.Router) {
-	r.Handle("/ui/*", Handler())
+	stdmethod.Handle(r, "/ui/*", Handler())
 	r.Get("/ui", func(w http.ResponseWriter, req *http.Request) {
 		http.Redirect(w, req, "/ui/", http.StatusFound)
 	})

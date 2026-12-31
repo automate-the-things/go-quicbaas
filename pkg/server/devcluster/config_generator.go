@@ -21,6 +21,10 @@ import (
 	"path/filepath"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+
+	"github.com/jeremyhahn/go-quicbaas/internal/seedguard"
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
@@ -99,6 +103,27 @@ func (g *ConfigGenerator) GenerateConfigFiles(outputDir string) error {
 			Code: qberrors.ErrInternal,
 			Op:   "devcluster.GenerateConfigFiles",
 			Err:  &DevClusterMessageError{Message: "devcluster manager not started: no nodes configured"},
+		}
+	}
+
+	// Every pin is checked before the output directory or the first node
+	// file is written. A node file is 0640, one per node: a private key
+	// supplied as the pin by mistake would be copied into each of them
+	// before any startup guard refused it.
+	for _, node := range nodes {
+		// A node without a Config carries no pin: its file is written
+		// from the node's ports, address and data directory.
+		if node.Config == nil {
+			continue
+		}
+		if trust := node.Config.Bootstrap.SeedTrust; trust != nil {
+			if _, err := seedguard.TrustKey(*trust); err != nil {
+				return &qberrors.QBError{
+					Code: qberrors.ErrValidation,
+					Op:   "devcluster.GenerateConfigFiles",
+					Err:  &ConfigGenNodeError{NodeID: node.NodeID, Cause: err},
+				}
+			}
 		}
 	}
 
@@ -187,7 +212,35 @@ func (g *ConfigGenerator) generateYAMLContent(node *NodeInstance) string {
 		sb.WriteString(fmt.Sprintf("  wal_dir: %s\n", node.Config.Storage.WALDir))
 	}
 
+	// Bootstrap section. The node's configuration carries the base
+	// configuration's seed and pin, and a node started from this file must
+	// meet the same seed refusal (docs/SPEC.md, seed) as one started from
+	// the configuration in memory: dropping the block would let it
+	// initialize an unseeded cluster.
+	if node.Config != nil {
+		sb.WriteString(bootstrapYAML(node.Config.Bootstrap))
+	}
+
 	return sb.String()
+}
+
+// bootstrapYAML renders b as the top-level `bootstrap` block, or nothing when
+// neither key is set. A key that is set is kept as written, an empty or
+// blank value included, so the loader refuses it as it refuses the value in
+// memory. The marshal of two strings cannot fail; were it to, the block is
+// rendered with a blank seed, which every start refuses, rather than
+// dropped.
+func bootstrapYAML(b config.BootstrapConfig) string {
+	if b.Seed == nil && b.SeedTrust == nil {
+		return ""
+	}
+	out, err := yaml.Marshal(struct {
+		Bootstrap config.BootstrapConfig `yaml:"bootstrap"`
+	}{Bootstrap: b})
+	if err != nil {
+		return "\nbootstrap:\n  seed: \"\"\n"
+	}
+	return "\n" + string(out)
 }
 
 // ClusterInfo returns a human-readable summary string of the devcluster.

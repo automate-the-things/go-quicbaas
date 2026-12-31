@@ -15,6 +15,7 @@ package grpc
 
 import (
 	"context"
+	"crypto/tls"
 	"strings"
 
 	xkmsv1 "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -277,10 +278,10 @@ func (h *certificateHandler) handleGetCACertificate(ctx context.Context, client 
 }
 
 // handleGetTLSConfig calls the gRPC CertificateService GetTLSConfig RPC.
-// The tls.Config is constructed client-side from the configuration; the
-// gRPC response carries only the echoed configuration parameters, so the
-// SDK response Config remains nil here (matching the server contract that
-// does not serialize a tls.Config over the wire).
+// The server does not serialize a tls.Config over the wire: the gRPC response
+// carries only the echoed configuration parameters. The SDK response Config
+// is built client-side from the request, as the REST handler builds it, and is
+// TLS 1.3 only.
 func (h *certificateHandler) handleGetTLSConfig(ctx context.Context, client pb.CertificateServiceClient, req interface{}) (interface{}, error) {
 	sdkReq, ok := req.(*certificate.GetTLSConfigRequest)
 	if !ok {
@@ -292,14 +293,20 @@ func (h *certificateHandler) handleGetTLSConfig(ctx context.Context, client pb.C
 		ServerName:        sdkReq.ServerName,
 		RequireClientCert: sdkReq.RequireClientCert,
 		IsServer:          sdkReq.IsServer,
-		MinVersion:        tlsVersionToProto(sdkReq.MinVersion),
 	}
 
 	if _, err := client.GetTLSConfig(ctx, pbReq); err != nil {
 		return nil, convertGRPCError(err, "certificateHandler.handleGetTLSConfig")
 	}
 
-	return &certificate.GetTLSConfigResponse{}, nil
+	cfg := &tls.Config{
+		ServerName: sdkReq.ServerName,
+		MinVersion: tls.VersionTLS13,
+	}
+	if sdkReq.IsServer && sdkReq.RequireClientCert {
+		cfg.ClientAuth = tls.RequireAndVerifyClientCert
+	}
+	return &certificate.GetTLSConfigResponse{Config: cfg}, nil
 }
 
 // =============================================================================
@@ -329,17 +336,5 @@ func certKeyAlgToProto(alg string) pb.CertKeyAlgorithm {
 		return pb.CertKeyAlgorithm_CERT_KEY_ALG_RSA
 	default:
 		return pb.CertKeyAlgorithm_CERT_KEY_ALG_UNSPECIFIED
-	}
-}
-
-// tlsVersionToProto converts the SDK TLS-version string to the proto enum.
-func tlsVersionToProto(version string) pb.TLSVersion {
-	switch version {
-	case "1.2":
-		return pb.TLSVersion_TLS_VERSION_1_2
-	case "1.3":
-		return pb.TLSVersion_TLS_VERSION_1_3
-	default:
-		return pb.TLSVersion_TLS_VERSION_UNSPECIFIED
 	}
 }

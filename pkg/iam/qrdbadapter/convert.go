@@ -59,6 +59,7 @@ func ToIAMUser(core qrdbsdk.User) *iam.User {
 		LastAuth:     core.LastAuth,
 		Attributes:   cloneAttributes(core.Attributes),
 		CertBindings: cloneCertBindings(core.CertBindings),
+		RoleBindings: cloneRoleBindings(core.RoleBindings),
 		Created:      core.CreatedAt,
 		Updated:      core.UpdatedAt,
 	}
@@ -91,6 +92,7 @@ func FromIAMUser(u *iam.User) (qrdbsdk.User, error) {
 		LastAuth:     u.LastAuth,
 		Attributes:   cloneAttributes(u.Attributes),
 		CertBindings: cloneCertBindings(u.CertBindings),
+		RoleBindings: cloneRoleBindings(u.RoleBindings),
 		CreatedAt:    u.Created,
 		UpdatedAt:    u.Updated,
 	}, nil
@@ -207,6 +209,17 @@ func cloneCertBindings(in []qrdbsdk.CertBinding) []qrdbsdk.CertBinding {
 		return nil
 	}
 	out := make([]qrdbsdk.CertBinding, len(in))
+	copy(out, in)
+	return out
+}
+
+// cloneRoleBindings returns a copy of in so the projection and the store record
+// never share a backing array; an empty input projects to nil.
+func cloneRoleBindings(in []qrdbsdk.RoleBinding) []qrdbsdk.RoleBinding {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]qrdbsdk.RoleBinding, len(in))
 	copy(out, in)
 	return out
 }

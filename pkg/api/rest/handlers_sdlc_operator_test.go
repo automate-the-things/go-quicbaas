@@ -153,10 +153,6 @@ func TestSDLCBinding_ProfileSurvivesARebindAndIsChecked(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &bound))
 	assert.Equal(t, sdlc.ProfileAINative, bound.Profile)
 
-	binding.MergeTrain.Disabled = true
-	rec = sdlcCall(t, server, "tenant-a", http.MethodPut, "/api/v1/sdlc/projects/p1/binding", binding)
-	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
-	binding.MergeTrain.Disabled = false
 	binding.Profile = "yolo"
 	rec = sdlcCall(t, server, "tenant-a", http.MethodPut, "/api/v1/sdlc/projects/p1/binding", binding)
 	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())

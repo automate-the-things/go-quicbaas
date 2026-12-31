@@ -23,6 +23,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcp-go/server/servertest"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -77,8 +78,10 @@ func registryMCPTransport(t *testing.T, reg *ToolRegistry, onCall func(tool stri
 		})
 	}
 
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
-	tr, err := sdkmcp.New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
+	// The test server is plain http and some tools' arguments carry a secret (#3153).
+	tr, err := sdkmcp.New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second},
+		sdkmcp.WithInsecurePlaintextCredentials())
 	if err != nil {
 		httpSrv.Close()
 		t.Fatalf("failed to create MCP transport: %v", err)

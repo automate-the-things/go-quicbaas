@@ -15,10 +15,33 @@
 package main
 
 import (
+	stderrors "errors"
 	"fmt"
+	"io"
+	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
+
+// printCommandError writes a command's error as the CLI's top-level error
+// line. An error carrying an error code reads the same on every transport:
+// the SDK's error already renders its upper-case code first, and the gRPC
+// client's error renders its code after the operation in lower case, so the
+// upper-case code is printed in front of it.
+func printCommandError(w io.Writer, err error) {
+	var sdkErr *sdkerrors.QBError
+	if stderrors.As(err, &sdkErr) {
+		fmt.Fprintf(w, "Error: %v\n", err)
+		return
+	}
+	var qb *errors.QBError
+	if stderrors.As(err, &qb) {
+		fmt.Fprintf(w, "Error: %s: %v\n", strings.ToUpper(qb.Code.String()), err)
+		return
+	}
+	fmt.Fprintf(w, "Error: %v\n", err)
+}
 
 // UnsupportedAlgorithmError indicates an unsupported cryptographic algorithm.
 type UnsupportedAlgorithmError struct {
@@ -112,80 +135,6 @@ func NewUnsupportedOutputFormatError(op, format string) *errors.QBError {
 		Code: errors.ErrInvalidInput,
 		Op:   op,
 		Err:  &UnsupportedOutputFormatError{Format: format},
-	}
-}
-
-// NoActiveMigrationError indicates no active migration was found.
-type NoActiveMigrationError struct{}
-
-// Error implements the error interface.
-func (e *NoActiveMigrationError) Error() string {
-	return "no active migration found"
-}
-
-// NewNoActiveMigrationError creates a QBError for a missing active migration.
-func NewNoActiveMigrationError(op string) *errors.QBError {
-	return &errors.QBError{
-		Code: errors.ErrNotFound,
-		Op:   op,
-		Err:  &NoActiveMigrationError{},
-	}
-}
-
-// InvalidStorageURLError indicates an invalid storage URL format.
-type InvalidStorageURLError struct {
-	URL string
-}
-
-// Error implements the error interface.
-func (e *InvalidStorageURLError) Error() string {
-	return fmt.Sprintf("invalid storage URL format: %s (expected scheme://path)", e.URL)
-}
-
-// NewInvalidStorageURLError creates a QBError for an invalid storage URL.
-func NewInvalidStorageURLError(op, url string) *errors.QBError {
-	return &errors.QBError{
-		Code: errors.ErrInvalidInput,
-		Op:   op,
-		Err:  &InvalidStorageURLError{URL: url},
-	}
-}
-
-// UnsupportedStorageSchemeError indicates an unsupported storage scheme.
-type UnsupportedStorageSchemeError struct {
-	Scheme string
-}
-
-// Error implements the error interface.
-func (e *UnsupportedStorageSchemeError) Error() string {
-	return fmt.Sprintf("unsupported storage scheme: %s (supported: pebble, memory, file)", e.Scheme)
-}
-
-// NewUnsupportedStorageSchemeError creates a QBError for an unsupported storage scheme.
-func NewUnsupportedStorageSchemeError(op, scheme string) *errors.QBError {
-	return &errors.QBError{
-		Code: errors.ErrInvalidInput,
-		Op:   op,
-		Err:  &UnsupportedStorageSchemeError{Scheme: scheme},
-	}
-}
-
-// MigrationPartialFailureError indicates a migration completed with failed keys.
-type MigrationPartialFailureError struct {
-	FailedKeys int64
-}
-
-// Error implements the error interface.
-func (e *MigrationPartialFailureError) Error() string {
-	return fmt.Sprintf("migration completed with %d failed keys", e.FailedKeys)
-}
-
-// NewMigrationPartialFailureError creates a QBError for a partial migration failure.
-func NewMigrationPartialFailureError(op string, failedKeys int64) *errors.QBError {
-	return &errors.QBError{
-		Code: errors.ErrInternal,
-		Op:   op,
-		Err:  &MigrationPartialFailureError{FailedKeys: failedKeys},
 	}
 }
 

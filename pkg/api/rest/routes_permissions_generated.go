@@ -28,7 +28,7 @@
 // gone) testdata/route_permissions.golden and testdata/route_surface.golden.
 // Write an entry whose pair is a registered permission constant as
 // permEntry(<constant>); a pair with no constant stays a resource and action
-// literal.
+// literal and is listed in the seam block above the table.
 //
 // The /api/v1/secrets/* family carries go-qrdb's secrets:read / secrets:write
 // / secrets:delete / secrets:list (pkg/permission/broker_scope.go), NOT
@@ -59,6 +59,42 @@ import (
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
 )
 
+// seam: permissions go-qrdb defines and sdk/go exports no constant for.
+//   acme: write
+//   admin: capabilities, health
+//   audit: query, read
+//   backends: list, read
+//   batch: execute
+//   ceremony: claim_cert, claim_share_begin, claim_share_complete, status
+//   certs: generate, list, read, revoke
+//   dynamic_secrets: generate, lease_list, lease_renew, lease_revoke, role_create, role_delete, role_list, role_read
+//   embedding: embed, list_models
+//   index: scan
+//   keys: create, decrypt, delete, encrypt, get, import, list, rotate, sign, verify
+//   kv: delete, get, list, put, range
+//   messaging: channel_create, channel_delete, channel_list, channel_read, publish, stats, subscribe, unsubscribe, watch
+//   objstore: batch, delete, get, head, list, put, read_backend
+//   ollama: embed, health, model_info, model_list
+//   orchestrator: agent_heartbeat, agent_register, agent_remove, artifact_read, artifact_submit, backend_list, close, discover, health, hook, inference, job_start, list, prompt, spawn, status, task_block, task_claim, task_complete, task_create, task_decompose, task_readmit, workflow_read, workflow_write
+//   parameters: delete, list, read, search, write
+//   permissions: resolve
+//   pin: read, write
+//   piv: delete, read, use, write
+//   project: create, delete, grant, list, read, revoke, update
+//   rag: delete_document, ingest, list_documents, query
+//   roles: assign, list, read, unassign
+//   scheduler: cancel, create, delete, history, list, pause, read, resume, status, trigger, update
+//   seal: status
+//   secrets: delete, list, read, write
+//   tenant_barrier: enable_encryption, init, seal, status, unseal
+//   tenants: delete, list, read
+//   timeseries: delete_series, query, write
+//   transaction: execute
+//   trust: read, write
+//   user_authfactors: add, get
+//   users: create, delete, disable, enable, list, read, update
+//   vector: batch_delete, batch_upsert, compact, delete, get, get_compaction_progress, get_index_stats, get_rebuild_progress, hybrid_search, list, namespace_create, namespace_delete, namespace_info, namespace_list, rebuild_index, search_by_id, search_by_metadata, search_similar, update_metadata, upsert
+
 // frozenRoutePermissions is the one-time codegen snapshot of every raw
 // route's deriveClassification result (routes.go), keyed by "METHOD
 // PATTERN". Routes() (routes.go applyFrozenPermissions) reads this table
@@ -74,10 +110,9 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"DELETE /api/v1/cluster/nodes/{nodeId}":                                                   permEntry(qrdbsdk.PermissionAdminRemoveMember),
 	"DELETE /api/v1/embedding/cache":                                                          {auth: RouteAuthPermission, resource: "admin", action: "capabilities"},
 	"DELETE /api/v1/entities/{type}/{id}":                                                     {auth: RouteAuthPermission, resource: "kv", action: "delete"},
-	"DELETE /api/v1/iam/audit":                                                                {auth: RouteAuthPermission, resource: "audit_events", action: "delete"},
+	"DELETE /api/v1/iam/audit":                                                                permEntry(quicbaaspermission.AuditDelete),
 	"DELETE /api/v1/iam/sessions":                                                             {auth: RouteAuthPermission, resource: "users", action: "update"},
 	"DELETE /api/v1/iam/sessions/{id}":                                                        {auth: RouteAuthPermission, resource: "users", action: "update"},
-	"DELETE /api/v1/kms/deks/*":                                                               {auth: RouteAuthPermission, resource: "keys", action: "delete"},
 	"DELETE /api/v1/kms/keys/{name}":                                                          {auth: RouteAuthPermission, resource: "keys", action: "delete"},
 	"DELETE /api/v1/kms/keys/{name}/rotation-policy":                                          {auth: RouteAuthPermission, resource: "keys", action: "delete"},
 	"DELETE /api/v1/kms/keys/{name}/safety":                                                   {auth: RouteAuthPermission, resource: "keys", action: "delete"},
@@ -85,6 +120,7 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"DELETE /api/v1/messaging/channels/{name}":                                                {auth: RouteAuthPermission, resource: "messaging", action: "channel_delete"},
 	"DELETE /api/v1/messaging/subscribe/{id}":                                                 {auth: RouteAuthPermission, resource: "messaging", action: "unsubscribe"},
 	"DELETE /api/v1/objects/*":                                                                {auth: RouteAuthPermission, resource: "objstore", action: "delete"},
+	"DELETE /api/v1/state/{name}":                                                             {auth: RouteAuthPermission, resource: "objstore", action: "delete"},
 	"DELETE /api/v1/fleet/placements/{name}":                                                  permEntry(quicbaaspermission.PlacementManage),
 	"DELETE /api/v1/fleet/{nodeID}":                                                           {auth: RouteAuthPermission, resource: "orchestrator", action: "close"},
 	"DELETE /api/v1/orchestrator/jobs/{jobID}":                                                {auth: RouteAuthPermission, resource: "orchestrator", action: "close"},
@@ -114,6 +150,7 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}":                  {auth: RouteAuthPermission, resource: "users", action: "update"},
 	"DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/":                                 {auth: RouteAuthPermission, resource: "users", action: "delete"},
 	"DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/enroll/{enrollment_id}":           {auth: RouteAuthPermission, resource: "users", action: "delete"},
+	"DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/role-bindings/{role}":                 {auth: RouteAuthPermission, resource: "roles", action: "unassign"},
 	"DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/roles/{role}":                         {auth: RouteAuthPermission, resource: "roles", action: "unassign"},
 	"DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/sessions/":                            {auth: RouteAuthPermission, resource: "users", action: "update"},
 	"DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/webauthn/credentials/":                {auth: RouteAuthPermission, resource: "users", action: "delete"},
@@ -180,8 +217,6 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"GET /api/v1/init/status":                                                                 {auth: RouteAuthPermission, resource: "ceremony", action: "status"},
 	"GET /api/v1/kms/algorithms":                                                              {auth: RouteAuthPermission, resource: "keys", action: "list"},
 	"GET /api/v1/kms/backend/status":                                                          {auth: RouteAuthPermission, resource: "keys", action: "get"},
-	"GET /api/v1/kms/deks/":                                                                   {auth: RouteAuthPermission, resource: "keys", action: "get"},
-	"GET /api/v1/kms/deks/*":                                                                  {auth: RouteAuthPermission, resource: "keys", action: "get"},
 	"GET /api/v1/kms/keys":                                                                    {auth: RouteAuthPermission, resource: "keys", action: "get"},
 	"GET /api/v1/kms/keys/{name}":                                                             {auth: RouteAuthPermission, resource: "keys", action: "get"},
 	"GET /api/v1/kms/keys/{name}/metadata":                                                    {auth: RouteAuthPermission, resource: "keys", action: "get"},
@@ -204,12 +239,14 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"GET /api/v1/object-backends/{name}/health":                                               {auth: RouteAuthPermission, resource: "objstore", action: "read_backend"},
 	"GET /api/v1/objects/":                                                                    {auth: RouteAuthPermission, resource: "objstore", action: "list"},
 	"GET /api/v1/objects/*":                                                                   {auth: RouteAuthPermission, resource: "objstore", action: "get"},
+	"GET /api/v1/state/{name}":                                                                {auth: RouteAuthPermission, resource: "objstore", action: "get"},
 	"GET /api/v1/objects/by-tag":                                                              {auth: RouteAuthPermission, resource: "objstore", action: "get"},
 	"GET /api/v1/objects/by-tenant/{tenant}":                                                  {auth: RouteAuthPermission, resource: "objstore", action: "get"},
 	"GET /api/v1/ollama/health":                                                               {auth: RouteAuthPermission, resource: "ollama", action: "health"},
 	"GET /api/v1/ollama/models":                                                               {auth: RouteAuthPermission, resource: "ollama", action: "model_list"},
 	"GET /api/v1/ollama/models/{model}":                                                       {auth: RouteAuthPermission, resource: "ollama", action: "model_info"},
 	"GET /api/v1/fleet":                                                                       {auth: RouteAuthPermission, resource: "orchestrator", action: "status"},
+	"GET /api/v1/fleet/placement-actuations":                                                  permEntry(quicbaaspermission.PlacementRead),
 	"GET /api/v1/fleet/placement-consents":                                                    permEntry(quicbaaspermission.PlacementRead),
 	"GET /api/v1/fleet/placements":                                                            permEntry(quicbaaspermission.PlacementRead),
 	"GET /api/v1/fleet/placements/{name}":                                                     permEntry(quicbaaspermission.PlacementRead),
@@ -235,6 +272,8 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"PUT /api/v1/agent-pools/{poolID}":                                                        permEntry(quicbaaspermission.AgentsWrite),
 	"DELETE /api/v1/agent-pools/{poolID}":                                                     permEntry(quicbaaspermission.AgentsWrite),
 	"GET /api/v1/agent-pools/{poolID}/used-by":                                                permEntry(quicbaaspermission.AgentsRead),
+	"PUT /api/v1/policy-documents/{kind}/{name}":                                              permEntry(quicbaaspermission.PolicyDocumentsWrite),
+	"GET /api/v1/policy-documents/{kind}/{name}":                                              permEntry(quicbaaspermission.PolicyDocumentsRead),
 	"GET /api/v1/orchestrator/health":                                                         {auth: RouteAuthPermission, resource: "orchestrator", action: "health"},
 	"GET /api/v1/orchestrator/jobs":                                                           {auth: RouteAuthPermission, resource: "orchestrator", action: "status"},
 	"GET /api/v1/orchestrator/jobs/{jobID}":                                                   {auth: RouteAuthPermission, resource: "orchestrator", action: "status"},
@@ -272,6 +311,13 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"DELETE /api/v1/registry/leases/{lease_id}":                                        permEntry(quicbaaspermission.ServiceRegistryRegister),
 	"GET /api/v1/registry/services/{service}":                                          permEntry(quicbaaspermission.ServiceRegistryRead),
 	"GET /api/v1/registry/services/{service}/watch":                                    permEntry(quicbaaspermission.ServiceRegistryRead),
+	"POST /api/v1/services":                                                            permEntry(quicbaaspermission.ServicesDeploy),
+	"PUT /api/v1/services":                                                             permEntry(quicbaaspermission.ServicesDeploy),
+	"DELETE /api/v1/services/{name}":                                                   permEntry(quicbaaspermission.ServicesDeploy),
+	"POST /api/v1/services/{name}/start":                                               permEntry(quicbaaspermission.ServicesControl),
+	"POST /api/v1/services/{name}/stop":                                                permEntry(quicbaaspermission.ServicesControl),
+	"POST /api/v1/services/{name}/resume":                                              permEntry(quicbaaspermission.ServicesControl),
+	"POST /api/v1/services/{name}/restart":                                             permEntry(quicbaaspermission.ServicesControl),
 	"GET /api/v1/query/{type}/{index}":                                                 {auth: RouteAuthPermission, resource: "kv", action: "range"},
 	"GET /api/v1/rag/documents":                                                        {auth: RouteAuthPermission, resource: "rag", action: "list_documents"},
 	"GET /api/v1/rag/documents/{id}":                                                   {auth: RouteAuthPermission, resource: "rag", action: "list_documents"},
@@ -329,6 +375,7 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"GET /api/v1/tenants/{tenant_id}/users/{user_id}/links/":                           {auth: RouteAuthPermission, resource: "users", action: "read"},
 	"GET /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/":                             {auth: RouteAuthPermission, resource: "users", action: "read"},
 	"GET /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes":                 {auth: RouteAuthPermission, resource: "users", action: "read"},
+	"GET /api/v1/tenants/{tenant_id}/users/{user_id}/role-bindings":                    {auth: RouteAuthPermission, resource: "users", action: "read"},
 	"GET /api/v1/tenants/{tenant_id}/users/{user_id}/sessions/":                        {auth: RouteAuthPermission, resource: "users", action: "read"},
 	"GET /api/v1/tenants/{tenant_id}/users/{user_id}/webauthn/credentials/":            {auth: RouteAuthPermission, resource: "users", action: "read"},
 	"GET /api/v1/tenants/{tenant}/quotas":                                              {auth: RouteAuthPermission, resource: "tenants", action: "read"},
@@ -352,6 +399,7 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"GET /api/v1/xkms/backends/{id}":                                                   {auth: RouteAuthPermission, resource: "backends", action: "read"},
 	"GET /api/v1/xkms/ca/bundle":                                                       permEntry(qrdbsdk.PermissionCARead),
 	"GET /api/v1/xkms/ca/cert":                                                         permEntry(qrdbsdk.PermissionCARead),
+	"GET /api/v1/xkms/ca/node-link-trust":                                              permEntry(qrdbsdk.PermissionCARead),
 	"GET /api/v1/xkms/ca/revoked/{serial}":                                             {auth: RouteAuthPermission, resource: "certs", action: "read"},
 	"GET /api/v1/xkms/certs":                                                           {auth: RouteAuthPermission, resource: "certs", action: "list"},
 	"GET /api/v1/xkms/certs/{id}":                                                      {auth: RouteAuthPermission, resource: "certs", action: "read"},
@@ -418,7 +466,6 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"POST /api/v1/barrier/rekey":                                                       permEntry(qrdbsdk.PermissionSealRekey),
 	"POST /api/v1/barrier/root-token":                                                  permEntry(qrdbsdk.PermissionSealBootstrap),
 	"POST /api/v1/barrier/seal":                                                        {auth: RouteAuthPermission, resource: "tenant_barrier", action: "seal"},
-	"POST /api/v1/barrier/shamir/initialize":                                           permEntry(qrdbsdk.PermissionSealInitializeShamir),
 	"POST /api/v1/barrier/shamir/unseal-share":                                         permEntry(qrdbsdk.PermissionBarrierUnsealShare),
 	"POST /api/v1/barrier/shamir/unseal-shares":                                        permEntry(qrdbsdk.PermissionBarrierUnsealShare),
 	"POST /api/v1/barrier/unseal":                                                      {auth: RouteAuthPermission, resource: "tenant_barrier", action: "unseal"},
@@ -430,7 +477,7 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"POST /api/v1/bootstrap/dane":                                                      {auth: RouteAuthPermission, resource: "trust", action: "write"},
 	"POST /api/v1/bootstrap/noise":                                                     {auth: RouteAuthPermission, resource: "trust", action: "write"},
 	"POST /api/v1/bootstrap/spki":                                                      {auth: RouteAuthPermission, resource: "trust", action: "write"},
-	"POST /api/v1/cache/clear":                                                         {auth: RouteAuthPermission, resource: "admin", action: "capabilities"},
+	"POST /api/v1/cache/clear":                                                         permEntry(quicbaaspermission.SharedStateManage),
 	"POST /api/v1/certificate/chain":                                                   {auth: RouteAuthPermission, resource: "certs", action: "generate"},
 	"POST /api/v1/certificate/cross-sign":                                              permEntry(qrdbsdk.PermissionCACreate),
 	"POST /api/v1/certificate/device-identity":                                         {auth: RouteAuthPermission, resource: "certs", action: "generate"},
@@ -488,8 +535,6 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"POST /api/v1/init/sign-csr":                                                       permEntry(qrdbsdk.PermissionCeremonySignCSR),
 	"POST /api/v1/kms/backend/test":                                                    {auth: RouteAuthPermission, resource: "keys", action: "create"},
 	"POST /api/v1/kms/decrypt/{name}":                                                  {auth: RouteAuthPermission, resource: "keys", action: "create"},
-	"POST /api/v1/kms/deks/":                                                           {auth: RouteAuthPermission, resource: "keys", action: "create"},
-	"POST /api/v1/kms/deks/*":                                                          {auth: RouteAuthPermission, resource: "keys", action: "create"},
 	"POST /api/v1/kms/encrypt/{name}":                                                  {auth: RouteAuthPermission, resource: "keys", action: "create"},
 	"POST /api/v1/kms/keys":                                                            {auth: RouteAuthPermission, resource: "keys", action: "create"},
 	"POST /api/v1/kms/keys/import":                                                     {auth: RouteAuthPermission, resource: "keys", action: "create"},
@@ -506,6 +551,9 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"POST /api/v1/object-transfer/fetch":                                               {auth: RouteAuthPermission, resource: "objstore", action: "get"},
 	"POST /api/v1/object-transfer/stream-fetch":                                        {auth: RouteAuthPermission, resource: "objstore", action: "get"},
 	"POST /api/v1/objects/*":                                                           {auth: RouteAuthPermission, resource: "objstore", action: "put"},
+	"POST /api/v1/state/{name}":                                                        {auth: RouteAuthPermission, resource: "objstore", action: "put"},
+	"LOCK /api/v1/state/{name}":                                                        {auth: RouteAuthPermission, resource: "objstore", action: "put"},
+	"UNLOCK /api/v1/state/{name}":                                                      {auth: RouteAuthPermission, resource: "objstore", action: "put"},
 	"POST /api/v1/objects/batch":                                                       {auth: RouteAuthPermission, resource: "objstore", action: "batch"},
 	"POST /api/v1/objects/batch/delete":                                                {auth: RouteAuthPermission, resource: "objstore", action: "batch"},
 	"POST /api/v1/objects/batch/get":                                                   {auth: RouteAuthPermission, resource: "objstore", action: "batch"},
@@ -621,13 +669,14 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"POST /api/v1/tenants/{tenant_id}/users/":                                         {auth: RouteAuthPermission, resource: "users", action: "create"},
 	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent":                   {auth: RouteAuthPermission, resource: "users", action: "update"},
 	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion":                  {auth: RouteAuthPermission, resource: "users", action: "delete"},
-	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export":                    {auth: RouteAuthPermission, resource: "tenants", action: "create"},
-	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/":                         {auth: RouteAuthPermission, resource: "tenants", action: "create"},
-	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes":               {auth: RouteAuthPermission, resource: "tenants", action: "create"},
+	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export":                    {auth: RouteAuthPermission, resource: "users", action: "read"},
+	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/":                         permEntry(qrdbsdk.PermissionTenantsCreate),
+	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes":               {auth: RouteAuthPermission, resource: "users", action: "update"},
 	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/challenge":                  {auth: RouteAuthPermission, resource: "users", action: "update"},
 	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/enroll":                     {auth: RouteAuthPermission, resource: "users", action: "update"},
 	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/verify":                     {auth: RouteAuthPermission, resource: "users", action: "update"},
 	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/verify-challenge":           {auth: RouteAuthPermission, resource: "users", action: "update"},
+	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/role-bindings":                  {auth: RouteAuthPermission, resource: "roles", action: "assign"},
 	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/roles":                          {auth: RouteAuthPermission, resource: "roles", action: "assign"},
 	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/sessions/":                      {auth: RouteAuthPermission, resource: "users", action: "update"},
 	"POST /api/v1/timeseries/query":                                                   {auth: RouteAuthPermission, resource: "timeseries", action: "write"},
@@ -694,7 +743,6 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"POST /v1/barrier/rekey":                                                          permEntry(qrdbsdk.PermissionSealRekey),
 	"POST /v1/barrier/root-token":                                                     permEntry(qrdbsdk.PermissionSealBootstrap),
 	"POST /v1/barrier/seal":                                                           {auth: RouteAuthPermission, resource: "tenant_barrier", action: "seal"},
-	"POST /v1/barrier/shamir/initialize":                                              permEntry(qrdbsdk.PermissionSealInitializeShamir),
 	"POST /v1/barrier/shamir/unseal-share":                                            permEntry(qrdbsdk.PermissionBarrierUnsealShare),
 	"POST /v1/barrier/shamir/unseal-shares":                                           permEntry(qrdbsdk.PermissionBarrierUnsealShare),
 	"POST /v1/barrier/unseal":                                                         {auth: RouteAuthPermission, resource: "tenant_barrier", action: "unseal"},
@@ -715,8 +763,6 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"PUT /api/v1/embedding/providers/{name}/status":                                   {auth: RouteAuthPermission, resource: "admin", action: "capabilities"},
 	"PUT /api/v1/entities/{type}/{id}":                                                {auth: RouteAuthPermission, resource: "kv", action: "put"},
 	"PUT /api/v1/fleet/placements/{name}":                                             permEntry(quicbaaspermission.PlacementManage),
-	"PUT /api/v1/kms/deks/*":                                                          {auth: RouteAuthPermission, resource: "keys", action: "create"},
-	"PUT /api/v1/kms/deks/default":                                                    {auth: RouteAuthPermission, resource: "keys", action: "create"},
 	"PUT /api/v1/kms/keys/{name}/default":                                             {auth: RouteAuthPermission, resource: "keys", action: "create"},
 	"PUT /api/v1/kms/keys/{name}/metadata":                                            {auth: RouteAuthPermission, resource: "keys", action: "rotate"},
 	"PUT /api/v1/kms/keys/{name}/policy":                                              {auth: RouteAuthPermission, resource: "keys", action: "create"},

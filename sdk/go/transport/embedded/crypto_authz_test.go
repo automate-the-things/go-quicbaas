@@ -2,6 +2,7 @@ package embedded
 
 import (
 	"context"
+	"encoding/json"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -102,9 +103,17 @@ func TestTransport_CryptoAuthzAllowsInProcessCaller(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tr, cryptoMgr := newCryptoAuthzTransport(t, tc.allowed)
 
+			// countingCryptoManager echoes its input, so the plaintext is an
+			// encoded EncryptedData carrying its key version: the ciphertext
+			// Encrypt returns decodes for the Decrypt below.
+			payload, err := json.Marshal(xkmssdk.EncryptedData{
+				Ciphertext: []byte("payload"),
+				Metadata:   map[string][]byte{"kv": []byte("1")},
+			})
+			require.NoError(t, err)
 			resp, err := tr.Request(tc.ctx, "quicbaas.Crypto", "Encrypt", &service.EncryptRequest{
 				KeyID:     kmstenant.KeyName,
-				Plaintext: []byte("payload"),
+				Plaintext: payload,
 			})
 			require.NoError(t, err)
 			encrypted, ok := resp.(*service.EncryptResponse)
@@ -113,6 +122,7 @@ func TestTransport_CryptoAuthzAllowsInProcessCaller(t *testing.T) {
 			_, err = tr.Request(tc.ctx, "quicbaas.Crypto", "Decrypt", &service.DecryptRequest{
 				KeyID:      kmstenant.KeyName,
 				Ciphertext: encrypted.Ciphertext,
+				KeyVersion: encrypted.KeyVersion,
 			})
 			require.NoError(t, err)
 			require.Equal(t, int32(2), cryptoMgr.calls.Load())

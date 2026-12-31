@@ -76,10 +76,6 @@ const (
 	// one pull request covers both, and the issue it names in its comment
 	// carries the work.
 	LabelClustered = "clustered"
-
-	// LabelTrainEjected marks a pull request the merge train ejected: its
-	// change failed on top of the target, or no longer merged into it.
-	LabelTrainEjected = "train_ejected"
 )
 
 // ForgeConfig names the repository a project delivers to and how the module
@@ -258,7 +254,7 @@ type ReviewPolicy struct {
 // ReviewerModelFamily returns the model family recorded for a reviewer login.
 //
 // FORGE LOGINS ARE CASE-INSENSITIVE, so the lookup is too: a binding naming
-// "CODEX" and a forge reporting "codex" are one account, and an exact-match
+// "Reviewer-Bot" and a forge reporting "reviewer-bot" are one account, and an exact-match
 // miss would leave that account's approval with no family — never counted,
 // holding the independence gate shut for good.
 func (p ReviewPolicy) ReviewerModelFamily(login string) string {
@@ -337,6 +333,31 @@ func (p RankingPolicy) Validate() error {
 // (handbook conventions/sdlc.md): past it the change needs a human, not
 // another round.
 const DefaultMaxReviewRounds = 3
+
+// HookConfig is what a project's worker hooks need to know about it. Every
+// field is optional: Validate never refuses a missing one, and conformance
+// reports an ai-native binding that leaves one unset.
+//
+// The validating phase enforces them on every attempt before review: see
+// guardLockedTests, checkFormat and checkLint. An unset field runs nothing.
+type HookConfig struct {
+	// Format is the project's format commands, in order. A blank entry is
+	// refused.
+	Format []string `json:"format,omitempty"`
+
+	// Lint is the project's lint commands, in order. A blank entry is
+	// refused.
+	Lint []string `json:"lint,omitempty"`
+
+	// BugLabels are the forge labels that mark an issue as a bug, matched on
+	// the task's own issue without regard to case.
+	BugLabels []string `json:"bug_labels,omitempty"`
+
+	// TestPaths are the paths of the repository that hold its tests, which a
+	// bug fix may add to and not change. An entry ending in "/" covers
+	// everything under it, and any other entry is one exact path.
+	TestPaths []string `json:"test_paths,omitempty"`
+}
 
 // ProjectBinding attaches a forge repository and its delivery policy to an
 // orchestration Project.
@@ -456,11 +477,6 @@ type ProjectBinding struct {
 	// a caller is ignored.
 	ProvisionedWebhookURL string `json:"provisioned_webhook_url,omitempty"`
 
-	// MergeTrain decides whether approved pull requests land through the
-	// project's merge train rather than one at a time. The zero value is ON
-	// with DefaultMergeTrainMaxSize; see MergeTrainPolicy and TrainEnabled.
-	MergeTrain MergeTrainPolicy `json:"merge_train,omitempty"`
-
 	// Clustering decides whether triage adopts related ready issues as one
 	// task and one pull request. The zero value is ON with
 	// DefaultClusterMaxSize; see ClusteringPolicy.
@@ -480,6 +496,25 @@ type ProjectBinding struct {
 	// every transport carries this field: one that dropped it would drop the
 	// profile on a rebind.
 	Profile SDLCProfile `json:"profile,omitempty"`
+
+	// OpenPRCap is the largest number of open, non-draft pull requests the
+	// repository may hold (SF-TR-01): a pull request opened or marked ready
+	// at the cap stays draft, and verified work waits in its branch. See
+	// OpenPRCapPolicy.
+	//
+	// REQUIRED, AND THERE IS NO DEFAULT. The number is the repository's own
+	// decision, so Validate refuses a binding without a positive cap rather
+	// than guessing one, and a binding stored before the field existed is
+	// refused on its next write until it names its cap.
+	OpenPRCap int `json:"open_pr_cap"`
+
+	// Hooks are the settings of the project's worker hooks: its format and
+	// lint commands, its bug labels and its test paths. See HookConfig.
+	//
+	// ENFORCED BEFORE REVIEW, by the daemon and not by the worker image. A
+	// bind replaces the whole record, so a bind without hooks clears them, and
+	// every transport carries this field.
+	Hooks HookConfig `json:"hooks,omitempty"`
 
 	// Epoch identifies this binding of the project: the store draws it at
 	// random when the project is bound, keeps it across updates, and draws a
@@ -542,6 +577,9 @@ func (b *ProjectBinding) Validate() error {
 	if err := b.validateVerification(); err != nil {
 		return err
 	}
+	if err := b.validateHooks(); err != nil {
+		return err
+	}
 	if err := b.Review.Validate(); err != nil {
 		return err
 	}
@@ -572,10 +610,10 @@ func (b *ProjectBinding) Validate() error {
 	if err := b.Onboarding.Validate(); err != nil {
 		return err
 	}
-	if err := b.MergeTrain.Validate(); err != nil {
+	if err := b.Clustering.Validate(); err != nil {
 		return err
 	}
-	if err := b.Clustering.Validate(); err != nil {
+	if err := b.OpenPRCapPolicy().Validate(); err != nil {
 		return err
 	}
 	if err := validateRulerList("rulers", b.Rulers); err != nil {
@@ -610,6 +648,29 @@ func (b *ProjectBinding) validateVerification() error {
 	return nil
 }
 
+// validateHooks refuses a blank format or lint command, as
+// validateVerification refuses a blank step. A missing hook is never refused,
+// under any profile: conformance reports it instead.
+func (b *ProjectBinding) validateHooks() error {
+	for _, hook := range []struct {
+		field    string
+		commands []string
+	}{
+		{"hooks.format", b.Hooks.Format},
+		{"hooks.lint", b.Hooks.Lint},
+	} {
+		for i, command := range hook.commands {
+			if strings.TrimSpace(command) == "" {
+				return &InvalidInputError{
+					Field:   hook.field + "[" + strconv.Itoa(i) + "]",
+					Message: "must be a command; a blank hook would pass without running anything",
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // CheckVerification refuses a binding whose verification names a command the
 // operator's allowlist does not carry, naming the first such command.
 //
@@ -625,6 +686,52 @@ func (b *ProjectBinding) CheckVerification(guard orchestration.ExecutionGuard) e
 		trimmed := strings.TrimSpace(command)
 		if err := guard.CheckCommand(trimmed, trimmed); err != nil {
 			return &VerificationCommandRefusedError{Index: i, Command: trimmed}
+		}
+	}
+	return nil
+}
+
+// hookCommandRefusedError reports a hook command the operator's allowlist
+// (orchestration.verification_commands) does not carry.
+type hookCommandRefusedError struct {
+	// Field is the hook list, hooks.format or hooks.lint.
+	Field string
+
+	// Index is the command's position in that list.
+	Index int
+
+	// Command is the refused command, trimmed.
+	Command string
+}
+
+// Error implements the error interface.
+func (e *hookCommandRefusedError) Error() string {
+	return "sdlc: " + e.Field + "[" + strconv.Itoa(e.Index) + "] " + strconv.Quote(e.Command) +
+		" is not in the operator allowlist (orchestration.verification_commands)"
+}
+
+// Unwrap returns both sentinels, as VerificationCommandRefusedError does.
+func (e *hookCommandRefusedError) Unwrap() []error {
+	return []error{ErrInvalidInput, orchestration.ErrCommandRefused}
+}
+
+// checkHookCommands refuses a binding whose format or lint hooks name a
+// command the operator's allowlist does not carry, naming the first such
+// command. It is checked where the binding's work starts and not where the
+// binding is saved: a bind is not refused for it.
+func (b *ProjectBinding) checkHookCommands(guard orchestration.ExecutionGuard) error {
+	for _, hook := range []struct {
+		field    string
+		commands []string
+	}{
+		{"hooks.format", b.Hooks.Format},
+		{"hooks.lint", b.Hooks.Lint},
+	} {
+		for i, command := range hook.commands {
+			trimmed := strings.TrimSpace(command)
+			if err := guard.CheckCommand(trimmed, trimmed); err != nil {
+				return &hookCommandRefusedError{Field: hook.field, Index: i, Command: trimmed}
+			}
 		}
 	}
 	return nil

@@ -38,6 +38,7 @@ import (
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcp-go/server/servertest"
 	"github.com/quic-go/quic-go/http3"
 	grpclib "google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -67,6 +68,9 @@ type adminFactorServer struct {
 	log    *logger.Logger
 	tls    adminFactorTLS
 	calls  atomic.Int64
+	// plaintextCredentials gives the plain http REST and MCP transports the
+	// opt-in for a test whose calls carry a secret in the body (#3153).
+	plaintextCredentials bool
 }
 
 func newAdminFactorServer(t *testing.T, fido2 service.FIDO2Service, cert service.CertificateService) *adminFactorServer {
@@ -176,7 +180,11 @@ func restAdminFactors(t *testing.T, s *adminFactorServer) transport.Transport {
 	server := httptest.NewServer(s.httpHandler(t))
 	t.Cleanup(server.Close)
 
-	tr, err := rest.New(&transport.Config{Address: server.URL, Timeout: 5 * time.Second}, rest.WithDefaultTenant(passkeyTenant))
+	opts := []rest.Option{rest.WithDefaultTenant(passkeyTenant)}
+	if s.plaintextCredentials {
+		opts = append(opts, rest.WithInsecurePlaintextCredentials())
+	}
+	tr, err := rest.New(&transport.Config{Address: server.URL, Timeout: 5 * time.Second}, opts...)
 	if err != nil {
 		t.Fatalf("rest.New: %v", err)
 	}
@@ -347,14 +355,18 @@ func mcpAdminFactors(t *testing.T, s *adminFactorServer) transport.Transport {
 			return mcpgo.NewToolResultText(string(out)), nil
 		})
 	}
-	httpServer := mcpserver.NewTestStreamableHTTPServer(server,
+	httpServer := servertest.NewTestStreamableHTTPServer(server,
 		mcpserver.WithHTTPContextFunc(func(ctx context.Context, _ *http.Request) context.Context {
 			return s.caller(ctx)
 		}),
 	)
 	t.Cleanup(httpServer.Close)
 
-	tr, err := sdkmcp.New(&transport.Config{Address: httpServer.URL, Timeout: 5 * time.Second})
+	var opts []sdkmcp.Option
+	if s.plaintextCredentials {
+		opts = append(opts, sdkmcp.WithInsecurePlaintextCredentials())
+	}
+	tr, err := sdkmcp.New(&transport.Config{Address: httpServer.URL, Timeout: 5 * time.Second}, opts...)
 	if err != nil {
 		t.Fatalf("mcp.New: %v", err)
 	}

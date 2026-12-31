@@ -40,6 +40,7 @@ import (
 	xkmsfido2 "github.com/jeremyhahn/go-xkms/sdk/go/fido2"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // canonicalFactorTypeFIDO2 is the factor type whose enrollment is performed by
@@ -408,12 +409,13 @@ func runCanonicalAuthFactorAdd(ctx context.Context, f *canonicalAuthFactorAddFla
 	// "registration_disabled" — an error that means "unknown email", which sent
 	// the reader looking for a policy switch rather than a wrong tenant.
 	//
-	// The flag the operator actually typed wins for both.
-	if f.tenant != "" {
-		globalTenantID = f.tenant
+	// The flag the operator actually typed wins for both
+	// (applyCommandTenant).
+	if err := applyCommandTenant("auth factor add", f); err != nil {
+		return err
 	}
 	if f.factorType == canonicalFactorTypeFIDO2 {
-		credentialID, err := canonicalFIDO2EnrollFunc(ctx, f)
+		credentialID, err := canonicalFIDO2EnrollFunc(fido2RouteTenantContext(ctx), f)
 		if err != nil {
 			return err
 		}
@@ -445,6 +447,21 @@ func runCanonicalAuthFactorAdd(ctx context.Context, f *canonicalAuthFactorAddFla
 func printCanonicalFIDO2Enrollment(out io.Writer, credentialID string) {
 	fmt.Fprintf(out, "Credential ID: %s\n", credentialID)
 	fmt.Fprintf(out, "Type:          %s\n", canonicalFactorTypeFIDO2)
+}
+
+// applyCommandTenant makes the factor command's own --tenant, when typed,
+// the CLI's tenant for the whole command: the client, the FIDO2 ceremony's
+// route tenant (fido2RouteTenantContext) and the request. It is set through
+// the root flag so the CLI treats it as named (namedTenantID), even when it
+// names the system tenant. An untyped --tenant leaves the global flag alone.
+func applyCommandTenant(op string, f *canonicalAuthFactorAddFlags) error {
+	if f.tenant == "" {
+		return nil
+	}
+	if err := rootCmd.PersistentFlags().Set("tenant", f.tenant); err != nil {
+		return fmt.Errorf("%s: set --tenant %q: %w", op, f.tenant, err)
+	}
+	return nil
 }
 
 // runCanonicalAuthFactorRemove removes an enrolled factor.
@@ -479,6 +496,11 @@ func runCanonicalAuthFactorRotate(ctx context.Context, oldID string, f *canonica
 	if err := validateCanonicalEnrollFlags(f); err != nil {
 		return err
 	}
+	// Rotate's --tenant shadows the global one as add's does; it must reach
+	// the client and the FIDO2 ceremony, built next, not only the request.
+	if err := applyCommandTenant("auth factor rotate", f); err != nil {
+		return err
+	}
 	factors, err := canonicalAuthFactors("auth factor rotate")
 	if err != nil {
 		return err
@@ -486,7 +508,7 @@ func runCanonicalAuthFactorRotate(ctx context.Context, oldID string, f *canonica
 	out := os.Stdout
 
 	if f.factorType == canonicalFactorTypeFIDO2 {
-		credentialID, cerr := canonicalFIDO2EnrollFunc(ctx, f)
+		credentialID, cerr := canonicalFIDO2EnrollFunc(fido2RouteTenantContext(ctx), f)
 		if cerr != nil {
 			return cerr
 		}
@@ -760,6 +782,17 @@ type canonicalFIDO2Registerer func(ctx context.Context, optionsJSON []byte, devi
 // without faking the entire SDK Security() surface; production callers use the
 // default (canonicalFIDO2Enroll), which resolves live transport-backed clients.
 var canonicalFIDO2EnrollFunc = canonicalFIDO2Enroll
+
+// fido2RouteTenantContext binds --tenant as the route tenant of the FIDO2
+// ceremony on ctx. The ceremony's per-tenant routes need a tenant even when
+// --tenant is left at its system default, which names no tenant on data calls
+// (namedTenantID), so every enrollment caller, add and rotate, binds it here.
+func fido2RouteTenantContext(ctx context.Context) context.Context {
+	if globalTenantID == "" {
+		return ctx
+	}
+	return sdktransport.ContextWithTenant(ctx, globalTenantID)
+}
 
 // canonicalFIDO2Enroll is the production implementation behind
 // canonicalFIDO2EnrollFunc. It resolves the FIDO2 ceremony client (the

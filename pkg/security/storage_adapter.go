@@ -20,33 +20,35 @@ import (
 	"io"
 	"sync"
 
-	"github.com/jeremyhahn/go-objstore/pkg/common"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 )
 
-// ObjStoreAdapter adapts go-objstore's common.Storage to go-xkms's storage.Backend.
-// This allows QuicBaaS to use any go-objstore backend (S3, GCS, Azure, local, etc.)
-// as storage for go-xkms encryption keys.
+// ObjStoreAdapter adapts an objectstore.Store to go-xkms's storage.Backend.
+// This lets QuicBaaS keep go-xkms encryption keys in any object store that
+// go-qrdb's object-storage engine serves (local and memory always; S3, GCS,
+// Azure and MinIO when built with their tags).
 type ObjStoreAdapter struct {
-	objstore common.Storage
+	objstore objectstore.Store
 
 	// putIfAbsentMu serializes the Exists+Put performed by PutIfAbsent within
-	// this process. go-objstore exposes no conditional-put primitive, so this
-	// guarantees uniqueness for single-process access; true cross-node atomicity
-	// is not available through the object-store abstraction.
+	// this process. objectstore.Store exposes no conditional-put primitive, so
+	// this guarantees uniqueness for single-process access; true cross-node
+	// atomicity is not available through the object-store abstraction.
 	putIfAbsentMu sync.Mutex
 }
 
-// NewObjStoreAdapter creates a new adapter that wraps a go-objstore Storage backend.
-func NewObjStoreAdapter(objstore common.Storage) xkms.StorageBackend {
+// NewObjStoreAdapter creates a new adapter that wraps an objectstore.Store.
+func NewObjStoreAdapter(objstore objectstore.Store) xkms.StorageBackend {
 	return &ObjStoreAdapter{objstore: objstore}
 }
 
 // Get retrieves the value for the given key.
-func (a *ObjStoreAdapter) Get(_ context.Context, key string) ([]byte, error) {
-	reader, err := a.objstore.Get(key)
+func (a *ObjStoreAdapter) Get(ctx context.Context, key string) ([]byte, error) {
+	reader, err := a.objstore.GetWithContext(ctx, key)
 	if err != nil {
 		return nil, err
 	}
@@ -60,14 +62,13 @@ func (a *ObjStoreAdapter) Get(_ context.Context, key string) ([]byte, error) {
 }
 
 // Put stores the value for the given key.
-func (a *ObjStoreAdapter) Put(_ context.Context, key string, value []byte) error {
-	reader := bytes.NewReader(value)
-	return a.objstore.Put(key, reader)
+func (a *ObjStoreAdapter) Put(ctx context.Context, key string, value []byte) error {
+	return a.objstore.PutWithContext(ctx, key, bytes.NewReader(value))
 }
 
 // Delete removes the key and its value from storage.
-func (a *ObjStoreAdapter) Delete(_ context.Context, key string) error {
-	return a.objstore.Delete(key)
+func (a *ObjStoreAdapter) Delete(ctx context.Context, key string) error {
+	return a.objstore.DeleteWithContext(ctx, key)
 }
 
 // PutIfAbsent atomically stores value at key only if key does not already
@@ -92,14 +93,14 @@ func (a *ObjStoreAdapter) PutIfAbsent(ctx context.Context, key string, value []b
 }
 
 // List returns all keys with the given prefix.
-func (a *ObjStoreAdapter) List(_ context.Context, prefix string) ([]string, error) {
-	return a.objstore.List(prefix)
+func (a *ObjStoreAdapter) List(ctx context.Context, prefix string) ([]string, error) {
+	return a.objstore.ListWithContext(ctx, prefix)
 }
 
 // Scan iterates over all key-value pairs matching the given prefix,
 // invoking fn for each entry. Iteration stops early if fn returns an error.
 func (a *ObjStoreAdapter) Scan(ctx context.Context, prefix string, fn func(string, []byte) error) error {
-	keys, err := a.objstore.List(prefix)
+	keys, err := a.objstore.ListWithContext(ctx, prefix)
 	if err != nil {
 		return err
 	}
@@ -115,13 +116,22 @@ func (a *ObjStoreAdapter) Scan(ctx context.Context, prefix string, fn func(strin
 	return nil
 }
 
-// Exists checks if a key exists in storage.
+// Exists checks if a key exists in storage. objectstore.Store has no Exists,
+// so this reads the key: a not-found error answers false.
 func (a *ObjStoreAdapter) Exists(ctx context.Context, key string) (bool, error) {
-	return a.objstore.Exists(ctx, key)
+	reader, err := a.objstore.GetWithContext(ctx, key)
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	_ = reader.Close()
+	return true, nil
 }
 
 // Close releases any resources held by the backend.
-// Note: go-objstore's common.Storage doesn't have a Close method, so we check
+// Note: objectstore.Store has no Close method, so we check
 // if the underlying storage implements io.Closer.
 func (a *ObjStoreAdapter) Close() error {
 	if closer, ok := a.objstore.(interface{ Close() error }); ok {

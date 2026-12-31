@@ -37,7 +37,8 @@ func (b *failingSecretBackend) Get(ctx context.Context, path string) (map[string
 func newAccountSecretStoreWithBackendError(t *testing.T, getErr error) *AccountSecretStore {
 	t.Helper()
 	mgr, err := secrets.NewManager(&secrets.ManagerOptions{
-		Backend: &failingSecretBackend{Backend: secrets.NewMemoryBackend(), getErr: getErr},
+		AtRestEncrypted: true,
+		Backend:         &failingSecretBackend{Backend: secrets.NewMemoryBackend(), getErr: getErr},
 	})
 	if err != nil {
 		t.Fatalf("secrets.NewManager() error = %v", err)
@@ -47,7 +48,7 @@ func newAccountSecretStoreWithBackendError(t *testing.T, getErr error) *AccountS
 
 func newTestAccountSecretStore(t *testing.T) *AccountSecretStore {
 	t.Helper()
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewMemoryBackend()})
 	if err != nil {
 		t.Fatalf("secrets.NewManager() error = %v", err)
 	}
