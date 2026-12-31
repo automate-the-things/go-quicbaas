@@ -80,7 +80,7 @@ iam:
 | Approve or reject a self-registered user | `quicbaas iam user approve <user-id>`, `quicbaas iam user reject <user-id> --reason "..."` |
 | Enroll TOTP MFA | `quicbaas iam mfa enroll --user <user-id>`, then `quicbaas iam mfa verify <enrollment-id> --user <user-id> --code <code>` |
 | Remove a lost passkey | `quicbaas iam webauthn delete --user <user-id> --credential <id>` |
-| Sign a user out everywhere | `quicbaas iam session revoke-all --user <user-id>` |
+| Sign out everywhere | `quicbaas iam session revoke-all --tenant acme-corp` |
 | Add an outside identity provider | `quicbaas iam provider create --provider okta --domain acme --client-id <id> --client-secret <secret>` |
 | Give an admin rights in other tenants | `quicbaas iam admin assignment create --user <user-id> --role <role> --tenant-ids t1,t2 --granted-by <admin-user-id>` |
 | Record a consent or an erasure request | `quicbaas iam gdpr consent grant --user-id <id> --purpose <p> --version <v>`, `quicbaas iam gdpr deletion request --user-id <id>` |
@@ -93,7 +93,7 @@ Every verb and flag is in the [CLI reference](cli.md); every route and RPC is in
 | Symptom | Cause and fix |
 |---------|---------------|
 | A new user cannot sign in | The user is `pending` until they enroll a passkey, security key or PIV card. |
-| `user suspend` fails with `UserSuspensionUnsupportedError` | Suspension is not served yet; the command changes nothing. Revoke the user's sessions or delete the user instead. |
+| `user suspend` fails with `UserSuspensionUnsupportedError` | Suspension is not served yet; the command changes nothing. Delete the user instead. |
 | The authorize request fails with `invalid_request` | `code_challenge` and `code_challenge_method=S256` are required, and `redirect_uri` must equal a registered URI exactly. Only loopback `http://127.0.0.1` and `http://[::1]` URIs may use any port. |
 | `redirect_uri` omitted and the request is refused | Omitting it works only when the application registered exactly one redirect URI. |
 | The token request fails with `invalid_client` | Send `client_id` and `client_secret` in the form body or with HTTP Basic; the URL query is not read. |
