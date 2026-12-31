@@ -54,6 +54,12 @@ var iamAuditEventTypes = []iam.AuditEventType{
 	iam.AuditEventTypeSystem,
 	iam.AuditEventTypeGDPR,
 	iam.AuditEventTypeAdmin,
+	iam.AuditEventTypePolicyChange,
+	iam.AuditEventTypeMFA,
+	iam.AuditEventTypeSession,
+	iam.AuditEventTypeTenant,
+	iam.AuditEventTypeApplication,
+	iam.AuditEventTypeKeyUse,
 }
 
 // iamAuditOutcomes are the outcomes the server records.
@@ -205,9 +211,15 @@ func runIAMAuditQueryCommand(cmd *cobra.Command, args []string) error {
 		filter.ResourceID = iamAuditResource
 	}
 
+	// A flag given with an empty value, such as an unset shell variable, is
+	// validated too: skipping it would send the query without that filter.
+	given := func(flag, value string) bool {
+		return cmd.Flags().Changed(flag) || value != ""
+	}
+
 	// Add event type filter. The list field is used because the zero value of
 	// the single one cannot be told from "authentication".
-	if iamAuditEventType != "" {
+	if given("event-type", iamAuditEventType) {
 		eventType, err := parseAuditFlag("event-type", iamAuditEventType, iamAuditEventTypes)
 		if err != nil {
 			return err
@@ -216,7 +228,7 @@ func runIAMAuditQueryCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Add category filter
-	if iamAuditCategory != "" {
+	if given("category", iamAuditCategory) {
 		category, err := parseAuditFlag("category", iamAuditCategory, iamAuditCategories)
 		if err != nil {
 			return err
@@ -225,7 +237,7 @@ func runIAMAuditQueryCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Add outcome filter
-	if iamAuditOutcome != "" {
+	if given("outcome", iamAuditOutcome) {
 		outcome, err := parseAuditFlag("outcome", iamAuditOutcome, iamAuditOutcomes)
 		if err != nil {
 			return err

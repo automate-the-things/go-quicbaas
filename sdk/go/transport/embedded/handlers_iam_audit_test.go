@@ -380,6 +380,33 @@ func TestIAMAuditQuery_UnknownCategoryRefused(t *testing.T) {
 	}
 }
 
+// TestIAMAuditQuery_FiltersByKeyUse logs a key_use event and another one into
+// a real node audit chain: the query by key_use returns only the first.
+func TestIAMAuditQuery_FiltersByKeyUse(t *testing.T) {
+	logger := iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(16))
+	for _, eventType := range []iam.AuditEventType{iam.AuditEventKeyUse, iam.AuditEventAppEvent} {
+		if err := logger.Log(context.Background(), &iam.AuditEvent{
+			TenantID: auditTenant, EventType: eventType, Category: iam.AuditCategorySecurity,
+			Action: "action-" + string(eventType), Outcome: iam.AuditOutcomeSuccess,
+		}); err != nil {
+			t.Fatalf("Log(%s): %v", eventType, err)
+		}
+	}
+	client := newAuditClient(t, &mockQuicBaaSWithAudit{logger: logger})
+	keyUse := iamsdk.ParseAuditEventType(string(iam.AuditEventKeyUse))
+	resp, err := client.Query(auditCtx(), &iamsdk.AuditFilter{EventTypes: []iamsdk.AuditEventType{keyUse}})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(resp.Events) != 1 || resp.Events[0].Action != "action-key_use" || resp.TotalCount != 1 {
+		t.Fatalf("Query(key_use) returned %d of %d events %+v, want only action-key_use",
+			len(resp.Events), resp.TotalCount, resp.Events)
+	}
+	if got := resp.Events[0].EventType.String(); got != "key_use" {
+		t.Fatalf("event type = %s, want key_use", got)
+	}
+}
+
 func TestIAMAuditGet(t *testing.T) {
 	_, svc := newAuditFixture(t)
 	event, err := newAuditClient(t, svc).Get(auditCtx(), auditTenant, "evt-1")
