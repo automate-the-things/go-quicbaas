@@ -24,6 +24,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,6 +61,7 @@ func withServeGlobals(t *testing.T) {
 		SandboxCapAdd []string
 		SandboxPids   int64
 		SandboxUlim   []string
+		CRIEndpoint   string
 	}{
 		ServerAddr:    serveServerAddr,
 		TenantID:      serveTenantID,
@@ -82,6 +84,7 @@ func withServeGlobals(t *testing.T) {
 		SandboxCapAdd: serveSandboxCapAdd,
 		SandboxPids:   serveSandboxPidsLimit,
 		SandboxUlim:   serveSandboxUlimits,
+		CRIEndpoint:   serveCRIEndpoint,
 	}
 	t.Cleanup(func() {
 		serveServerAddr = origs.ServerAddr
@@ -105,6 +108,7 @@ func withServeGlobals(t *testing.T) {
 		serveSandboxCapAdd = origs.SandboxCapAdd
 		serveSandboxPidsLimit = origs.SandboxPids
 		serveSandboxUlimits = origs.SandboxUlim
+		serveCRIEndpoint = origs.CRIEndpoint
 	})
 	// Reset to safe defaults so tests don't inherit residue from prior runs.
 	serveServerAddr = ""
@@ -128,6 +132,7 @@ func withServeGlobals(t *testing.T) {
 	serveSandboxCapAdd = nil
 	serveSandboxPidsLimit = 0
 	serveSandboxUlimits = nil
+	serveCRIEndpoint = ""
 	serveMaxJobs = 0
 }
 
@@ -394,8 +399,9 @@ func TestStartEventForwarder_UnusableTLSFileRefusesStart(t *testing.T) {
 			t.Cleanup(cancel)
 
 			logger := newCaptureLogger()
-			err = startEventForwarder(ctx, enroller, cfg, rt, &noopTokenSource{}, logger)
+			stop, err := startEventForwarder(ctx, enroller, cfg, rt, &noopTokenSource{}, logger)
 			require.Error(t, err)
+			assert.Nil(t, stop, "a stop function was returned alongside an error")
 			assert.Contains(t, err.Error(), tc.want)
 			for _, line := range *logger.infos.Load() {
 				assert.NotContains(t, line, "event forwarder started")
@@ -579,6 +585,101 @@ func TestAgentServe_ProjectsRoot(t *testing.T) {
 	_, err = buildFleetRuntime(relative, map[string]orchestration.AgentBackend{"stub": &serveStubBackend{}}, newCaptureLogger())
 	var rootErr *orchestration.WorkspaceRootError
 	require.ErrorAs(t, err, &rootErr, "a relative projects root must refuse the daemon at start")
+}
+
+// TestFleetServeHelp_AllowedMountRoot holds the help of --allowed-mount-root to
+// the mount policy the daemon builds without the flag: the requesting tenant's
+// own workspaces under the projects root are admitted, every other directory
+// is refused.
+func TestFleetServeHelp_AllowedMountRoot(t *testing.T) {
+	withServeGlobals(t)
+	flag := newFleetServeCommand().Flags().Lookup("allowed-mount-root")
+	require.NotNil(t, flag, "flag --allowed-mount-root must be registered")
+
+	serveServerAddr = "https://x:8443"
+	serveTenantID = "t1"
+	serveWorkDir = t.TempDir()
+	cfg, err := buildServeConfig()
+	require.NoError(t, err)
+	require.Empty(t, cfg.AllowedMountRoots)
+
+	workspace := filepath.Join(cfg.EffectiveProjectsRoot(), "t1", "p1", "workspace", "k1")
+	require.NoError(t, os.MkdirAll(workspace, 0o700))
+	foreign := filepath.Join(cfg.EffectiveProjectsRoot(), "t2", "p1", "workspace", "k1")
+	require.NoError(t, os.MkdirAll(foreign, 0o700))
+
+	policy := cfg.MountPolicy()
+	require.NoError(t, policy.AuthorizeSource("t1", orchestration.MountFieldWorkDir, workspace))
+	for _, refused := range []string{t.TempDir(), foreign} {
+		var notAllowed *orchestration.MountNotAllowedError
+		require.ErrorAs(t, policy.AuthorizeSource("t1", orchestration.MountFieldWorkDir, refused), &notAllowed)
+	}
+
+	assert.NotContains(t, flag.Usage, "denies all host mounts")
+	assert.Contains(t, flag.Usage, "Without the flag only the requesting tenant's own workspaces under the projects root (--projects-root)")
+	assert.Contains(t, flag.Usage, "every other host directory is refused")
+}
+
+// TestFleetServeHelp_BackendURLs holds the help of the model server URLs to the
+// backend selection: a URL alone selects no backend, --backends does.
+func TestFleetServeHelp_BackendURLs(t *testing.T) {
+	withServeGlobals(t)
+	flags := newFleetServeCommand().Flags()
+	for name, kind := range map[string]fleet.BackendKind{
+		"openvino-url": fleet.BackendOpenVINO,
+		"vllm-url":     fleet.BackendVLLM,
+	} {
+		cfg := &fleet.Config{OpenVINOBaseURL: "http://inference.example:9000", VLLMBaseURL: "http://inference.example:11435"}
+		cfg.Backends = []fleet.BackendKind{fleet.BackendOllama}
+		assert.False(t, cfg.Serves(kind), "%s: the URL alone selects no backend", name)
+		cfg.Backends = []fleet.BackendKind{fleet.BackendACP}
+		assert.True(t, cfg.Serves(kind), "%s: acp includes the backend when its URL is set", name)
+		cfg.OpenVINOBaseURL, cfg.VLLMBaseURL = "", ""
+		assert.False(t, cfg.Serves(kind), "%s: acp leaves the backend out without its URL", name)
+
+		usage := flags.Lookup(name).Usage
+		assert.NotContains(t, usage, "Registers the", name)
+		assert.Contains(t, usage, "served when --backends names it or acp", name)
+	}
+	assert.Contains(t, flags.Lookup("ollama-url").Usage, `the "ollama" and "ollama-agent" backends use`)
+}
+
+// TestFleetServeHelp_Images holds the help of the image flags to how a node
+// picks an image: the map is keyed by the name of a served backend, and the
+// registry prefixes only a map image that has no slash.
+func TestFleetServeHelp_Images(t *testing.T) {
+	withServeGlobals(t)
+	flags := newFleetServeCommand().Flags()
+
+	mapUsage := flags.Lookup("image-map").Usage
+	_, example, found := strings.Cut(mapUsage, "e.g., ")
+	require.True(t, found, "the help of --image-map gives an example")
+	serveServerAddr = "https://x:8443"
+	serveTenantID = "t1"
+	serveBackendsCSV = "acp,ollama"
+	serveImageMapCSV = strings.TrimSuffix(example, ")")
+	cfg, err := buildServeConfig()
+	require.NoError(t, err)
+	require.Len(t, cfg.ImageMap, 1)
+	for backend := range cfg.ImageMap {
+		assert.True(t, cfg.Serves(fleet.BackendKind(backend)), "the example maps %q, which no node serves", backend)
+	}
+
+	runtime, err := fleet.NewRuntime(fleet.RuntimeConfig{
+		Backends:      map[string]orchestration.AgentBackend{"stub": &serveStubBackend{}},
+		SandboxPolicy: orchestration.SandboxPolicyOptIn,
+		ImageMap:      map[string]string{"claude": "claude-code:v1", "codex": "quicbaas/codex:v1"},
+		ImageRegistry: "registry.example",
+		Logger:        newCaptureLogger(),
+	})
+	require.NoError(t, err)
+	prefixed, _ := runtime.ImageFor("claude")
+	assert.Equal(t, "registry.example/claude-code:v1", prefixed)
+	kept, _ := runtime.ImageFor("codex")
+	assert.Equal(t, "quicbaas/codex:v1", kept)
+	assert.Contains(t, flags.Lookup("image-registry").Usage, "--image-map images that contain no slash")
+
+	assert.Contains(t, flags.Lookup("auto-pull").Usage, "Pull every --image-map image at startup")
 }
 
 // TestBuildServeConfig_JobCapFlag: the declared job count reaches the config

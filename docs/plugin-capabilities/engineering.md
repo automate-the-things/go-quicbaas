@@ -60,7 +60,9 @@ The manifest's `permissions`, `egress`, `secrets`, `requests`, `isolation`,
 Each enable writes one grant record: by the tenant administrator for scope
 `tenant`, by the operator for scope `system`. The record is a policy document
 of kind `plugin-grant` ([policy model](../service-policy/engineering.md) §1,
-§2): stored, signed and audited, and verified on load like every other.
+§2): stored, signed and audited, and verified on load like every other. Only
+an enable writes one: the policy document verbs read a grant and refuse to
+write it.
 
 | Field | Holds |
 |---|---|
@@ -97,8 +99,10 @@ of kind `plugin-grant` ([policy model](../service-policy/engineering.md) §1,
 | Egress, the ports the host listens on, mounts, devices, isolation class | Signed policy documents of the kinds `workload-network`, `mount` and `admission`, and the unit template's isolation class; default deny | the policy engine (`service-policy`), at its enforcement points |
 
 - A plugin has no call that writes a role, a grant or a delegation.
-- The plugin's permissions are ordinary permissions with the ordinary rate
-  limits and audit. Platform authorization is not a policy kind, and there is
+- The plugin's permissions are decided and audited as every other permission
+  is, with the ordinary rate limits. A role holds one only by a grant that
+  names its resource; a wildcard over every resource does not cover it
+  (go-qrdb `permission-namespaces`). Platform authorization is not a policy kind, and there is
   no second authorization engine.
 - An in-process plugin calls under its own service principal and is held to
   its grant in the same way.

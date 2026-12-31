@@ -112,7 +112,7 @@ Examples:
 	declare.Flags().StringSliceVar(&placementHosts, "hosts", nil, "Named hosts that carry the role")
 	declare.Flags().IntVar(&placementHostCount, "host-count", 0, "How many admissible hosts carry the role (instead of --hosts)")
 	declare.Flags().StringSliceVar(&placementCapabilities, "capability", nil, "Capability every host must have (repeatable)")
-	declare.Flags().BoolVar(&placementActuate, "actuate", false, "Let the actuator move work (reported only until it exists)")
+	declare.Flags().BoolVar(&placementActuate, "actuate", false, "Permit the actuator to move the role's work; the drift report then gives the role's disposition instead of forbidden. The server does not run the actuator, so no work moves")
 	declare.Flags().Uint64Var(&placementGeneration, "generation", 0, "Generation read; 0 creates")
 	declare.Flags().StringVar(&placementFile, "file", "", "Read the spec from a JSON or YAML file; flags given override it")
 

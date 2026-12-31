@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/inference"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // Defaults for the NPU embedding provider. The dimensionality and token limit
@@ -208,7 +209,7 @@ func NewNPUProvider(ctx context.Context, config NPUConfig) (*NPUProvider, error)
 
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: cfg.Timeout}
+		client = sdktransport.NewTLS13Client(cfg.Timeout)
 	}
 
 	p := &NPUProvider{config: cfg, client: client, apiKey: apiKey}

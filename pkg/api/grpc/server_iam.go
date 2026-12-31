@@ -1713,6 +1713,10 @@ func (s *IAMServer) CreateAdminAssignment(ctx context.Context, req *iampb.Create
 		Metadata:          req.Metadata,
 	}
 
+	if err := iam.AuthorizeAdminAssignmentTenants(ctx, "grpc.IAM.CreateAdminAssignment", opts.TenantIDs); err != nil {
+		return nil, convertIAMError(err)
+	}
+
 	assignment, err := s.iamService.CreateAdminAssignment(ctx, opts)
 	if err != nil {
 		return nil, convertIAMError(err)
@@ -1733,6 +1737,9 @@ func (s *IAMServer) GetAdminAssignment(ctx context.Context, req *iampb.GetAdminA
 	if err != nil {
 		return nil, convertIAMError(err)
 	}
+	if err := iam.AuthorizeAdminAssignment(ctx, "grpc.IAM.GetAdminAssignment", assignment); err != nil {
+		return nil, convertIAMError(err)
+	}
 
 	return convertAdminAssignmentToProto(assignment), nil
 }
@@ -1748,6 +1755,15 @@ func (s *IAMServer) UpdateAdminAssignment(ctx context.Context, req *iampb.Update
 	opts, err := adminAssignmentUpdateFromProto(req)
 	if err != nil {
 		return nil, err
+	}
+
+	if err := s.authorizeAdminAssignmentByID(ctx, "grpc.IAM.UpdateAdminAssignment", req.Id); err != nil {
+		return nil, err
+	}
+	if opts.TenantIDs != nil {
+		if err := iam.AuthorizeAdminAssignmentTenants(ctx, "grpc.IAM.UpdateAdminAssignment", opts.TenantIDs); err != nil {
+			return nil, convertIAMError(err)
+		}
 	}
 
 	assignment, err := s.iamService.UpdateAdminAssignment(ctx, req.Id, opts)
@@ -1877,12 +1893,30 @@ func (s *IAMServer) DeleteAdminAssignment(ctx context.Context, req *iampb.Delete
 		return nil, status.Error(codes.InvalidArgument, "id is required")
 	}
 
+	if err := s.authorizeAdminAssignmentByID(ctx, "grpc.IAM.DeleteAdminAssignment", req.Id); err != nil {
+		return nil, err
+	}
+
 	err := s.iamService.DeleteAdminAssignment(ctx, req.Id)
 	if err != nil {
 		return nil, convertIAMError(err)
 	}
 
 	return &iampb.DeleteAdminAssignmentResponse{Success: true}, nil
+}
+
+// authorizeAdminAssignmentByID loads an admin assignment and refuses it
+// unless it lies wholly in the caller's tenant; a system caller reaches
+// every assignment (#2745).
+func (s *IAMServer) authorizeAdminAssignmentByID(ctx context.Context, op, id string) error {
+	assignment, err := s.iamService.GetAdminAssignment(ctx, id)
+	if err != nil {
+		return convertIAMError(err)
+	}
+	if err := iam.AuthorizeAdminAssignment(ctx, op, assignment); err != nil {
+		return convertIAMError(err)
+	}
+	return nil
 }
 
 // ListAdminAssignments lists admin assignments with filters.
@@ -1906,7 +1940,16 @@ func (s *IAMServer) ListAdminAssignments(ctx context.Context, req *iampb.ListAdm
 		opts.Limit = 100
 	}
 
+	opts, err = iam.ScopeAdminAssignmentList(ctx, "grpc.IAM.ListAdminAssignments", opts)
+	if err != nil {
+		return nil, convertIAMError(err)
+	}
+
 	assignments, err := s.iamService.ListAdminAssignments(ctx, opts)
+	if err != nil {
+		return nil, convertIAMError(err)
+	}
+	assignments, err = iam.FilterAdminAssignments(ctx, "grpc.IAM.ListAdminAssignments", assignments)
 	if err != nil {
 		return nil, convertIAMError(err)
 	}
@@ -1945,10 +1988,14 @@ func (s *IAMServer) CheckAdminPermission(ctx context.Context, req *iampb.CheckAd
 	if err != nil {
 		return nil, err
 	}
+	checkTenant, err := iam.ScopeAdminTenant(ctx, "grpc.IAM.CheckAdminPermission", req.TenantId)
+	if err != nil {
+		return nil, convertIAMError(err)
+	}
 	checkReq := &iam.AdminCheckRequest{
 		UserID:       userID,
 		Permission:   iam.AdminPermission(req.Permission),
-		TenantID:     req.TenantId,
+		TenantID:     checkTenant,
 		ResourceType: req.ResourceType,
 		ResourceID:   req.ResourceId,
 	}
@@ -2042,6 +2089,10 @@ func (s *IAMServer) GetActiveImpersonations(ctx context.Context, req *iampb.GetA
 		return nil, err
 	}
 	sessions, err := s.iamService.GetActiveImpersonations(ctx, adminUserID)
+	if err != nil {
+		return nil, convertIAMError(err)
+	}
+	sessions, err = iam.FilterImpersonationSessions(ctx, "grpc.IAM.GetActiveImpersonations", sessions)
 	if err != nil {
 		return nil, convertIAMError(err)
 	}

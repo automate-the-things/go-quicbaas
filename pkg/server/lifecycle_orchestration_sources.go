@@ -333,6 +333,20 @@ func awaitDispatchGate(ctx context.Context, gate <-chan struct{}, log *logger.Lo
 	}
 }
 
+// dispatchGateOpen reports, without waiting, whether every resumed job has
+// settled its lease. A nil gate is open.
+func dispatchGateOpen(gate <-chan struct{}) bool {
+	if gate == nil {
+		return true
+	}
+	select {
+	case <-gate:
+		return true
+	default:
+		return false
+	}
+}
+
 // stopTaskDispatcher ends the dispatcher and waits for it to return.
 func (s *Server) stopTaskDispatcher() {
 	if s.taskDispatcherStop == nil {
@@ -357,6 +371,9 @@ func (s *Server) stopTaskDispatcher() {
 //
 // A parked project answers *orchestration.ProjectParkedError once its queue
 // has been swept: its intake is closed, its work in flight is not.
+//
+// Until every resumed job has settled its lease, a nudge polls only. The
+// dispatcher's first sweep, which starts when the gate opens, takes the queue.
 func (s *Server) NudgeProject(ctx context.Context, tenantID, projectID string) error {
 	poller := s.taskSourcePoller
 	if poller == nil {
@@ -371,6 +388,10 @@ func (s *Server) NudgeProject(ctx context.Context, tenantID, projectID string) e
 		return adoptErr
 	}
 	if dispatcher := s.taskDispatcher; dispatcher != nil {
+		if !dispatchGateOpen(s.dispatchGate) {
+			s.logger.Info("Project nudge polled only: resumed jobs have not all taken their leases yet")
+			return adoptErr
+		}
 		if err := dispatcher.SweepProject(ctx, tenantID, projectID); err != nil {
 			return err
 		}
