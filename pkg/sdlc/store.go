@@ -402,7 +402,8 @@ func (s *Store) GetDelivery(ctx context.Context, tenantID, taskID string) (*Deli
 
 // PutDelivery creates or replaces the delivery for its task. It is what
 // Prepare writes at the start of an attempt; every later change goes through
-// UpdateDelivery so a concurrent writer is refused rather than erased.
+// UpdateDelivery so a concurrent writer is refused rather than erased. The
+// review rounds granted to the task survive the replacement.
 func (s *Store) PutDelivery(ctx context.Context, tenantID string, delivery *Delivery) error {
 	if err := delivery.Validate(); err != nil {
 		return err
@@ -420,6 +421,9 @@ func (s *Store) PutDelivery(ctx context.Context, tenantID string, delivery *Deli
 		if held != nil && held.TaskID == delivery.TaskID {
 			delivery.CreatedAt = held.CreatedAt
 			delivery.Version = held.Version + 1
+			// Read here and not by the caller, so a round granted between
+			// the caller's read and this write is not lost.
+			delivery.ReviewRoundBonus = max(delivery.ReviewRoundBonus, held.ReviewRoundBonus)
 		}
 		return delivery
 	})

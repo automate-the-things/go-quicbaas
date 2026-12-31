@@ -1658,37 +1658,6 @@ func (s *taskStore) closeBlocked(ctx context.Context, tenantID, taskID string, r
 	})
 }
 
-// BumpReviewRoundBudget raises a blocked task's ReviewRoundBonus by one,
-// bounded by MaxReviewRoundBonus.
-func (s *taskStore) BumpReviewRoundBudget(ctx context.Context, tenantID, taskID string) (int, error) {
-	ctx = taskTenantContext(ctx, tenantID)
-	bonus, err := s.bumpReviewRoundBudget(ctx, tenantID, taskID)
-	s.audit(ctx, AuditActionUpdate, tenantID, taskID, err)
-	return bonus, err
-}
-
-func (s *taskStore) bumpReviewRoundBudget(ctx context.Context, tenantID, taskID string) (int, error) {
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-	var bonus int
-	err := s.mutate(ctx, tenantID, taskID, func(current *Task, now int64) (*Task, error) {
-		if current.Status != TaskStatusBlocked {
-			return nil, &TaskInvalidStateError{TaskID: taskID, CurrentState: current.Status, TargetState: TaskStatusBlocked}
-		}
-		if current.ReviewRoundBonus >= MaxReviewRoundBonus {
-			return nil, &ReviewRoundBudgetExhaustedError{TaskID: taskID, Max: MaxReviewRoundBonus}
-		}
-		current.ReviewRoundBonus++
-		bonus = current.ReviewRoundBonus
-		return current, nil
-	})
-	if err != nil {
-		return 0, err
-	}
-	return bonus, nil
-}
-
 // checkDependenciesResolved verifies every dependency task is completed. A
 // dependency that cannot be read is treated as unresolved: a task must never
 // start on the strength of a dependency this store could not confirm.

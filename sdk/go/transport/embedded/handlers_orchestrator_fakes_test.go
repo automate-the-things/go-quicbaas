@@ -33,8 +33,6 @@ type fakeAgentService struct {
 	blockCalls   []blockCall
 	readmitCalls []blockCall
 	deleteCalls  []blockCall
-	bumpCalls    []blockCall
-	bumpBonus    int
 
 	// listJobsFilter records the narrowing the last ListJobs carried, so a
 	// transport that drops the caller's filter is caught rather than
@@ -249,14 +247,6 @@ func (f *fakeAgentService) ReadmitTask(ctx context.Context, tenantID, taskID str
 
 func (*fakeAgentService) CloseBlockedTask(_ context.Context, _, _ string, _ *orchestration.TaskResult) error {
 	return nil
-}
-
-func (f *fakeAgentService) BumpTaskReviewRoundBudget(ctx context.Context, tenantID, taskID string) (int, error) {
-	if err := f.err(); err != nil {
-		return 0, err
-	}
-	f.bumpCalls = append(f.bumpCalls, blockCall{TenantID: tenantID, TaskID: taskID})
-	return f.bumpBonus, nil
 }
 
 func (f *fakeAgentService) DeleteTask(ctx context.Context, tenantID, taskID string) error {
