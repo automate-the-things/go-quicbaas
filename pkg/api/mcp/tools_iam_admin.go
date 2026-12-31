@@ -440,6 +440,10 @@ func (r *ToolRegistry) executeIAMAdminAssignmentCreate(ctx context.Context, args
 		}
 	}
 
+	if err := iam.AuthorizeAdminAssignmentTenants(ctx, "mcp.IAM.AdminAssignmentCreate", opts.TenantIDs); err != nil {
+		return nil, err
+	}
+
 	assignment, err := adminMgr.CreateAssignmentForCaller(ctx, opts)
 	if err != nil {
 		return nil, err
@@ -552,6 +556,14 @@ func (r *ToolRegistry) executeIAMAdminAssignmentUpdate(ctx context.Context, args
 		opts.Metadata = meta
 	}
 
+	// New tenants, when given, may name only the caller's own (#2745), as
+	// on REST and gRPC.
+	if opts.TenantIDs != nil {
+		if err := iam.AuthorizeAdminAssignmentTenants(ctx, "mcp.IAM.AdminAssignmentUpdate", opts.TenantIDs); err != nil {
+			return nil, err
+		}
+	}
+
 	assignment, err := adminMgr.UpdateAssignmentForCaller(ctx, assignmentID, opts)
 	if err != nil {
 		return nil, err
@@ -607,6 +619,11 @@ func (r *ToolRegistry) executeIAMAdminAssignmentList(ctx context.Context, args m
 		Offset:     offset,
 	}
 
+	opts, err = iam.ScopeAdminAssignmentList(ctx, "mcp.IAM.AdminAssignmentList", opts)
+	if err != nil {
+		return nil, err
+	}
+
 	assignments, err := adminMgr.ListAssignmentsForCaller(ctx, opts)
 	if err != nil {
 		return nil, err
@@ -629,10 +646,15 @@ func (r *ToolRegistry) executeIAMAdminCheckPermission(ctx context.Context, args 
 		return nil, err
 	}
 
+	checkTenant, err := iam.ScopeAdminTenant(ctx, "mcp.IAM.AdminCheckPermission", getString(args, "tenant_id"))
+	if err != nil {
+		return nil, err
+	}
+
 	req := &iam.AdminCheckRequest{
 		UserID:       userID,
 		Permission:   iam.AdminPermission(getString(args, "permission")),
-		TenantID:     getString(args, "tenant_id"),
+		TenantID:     checkTenant,
 		ResourceType: getString(args, "resource_type"),
 		ResourceID:   getString(args, "resource_id"),
 	}
@@ -667,9 +689,20 @@ func (r *ToolRegistry) executeIAMImpersonationStart(ctx context.Context, args ma
 		return nil, err
 	}
 
+	// tenant_id is required, as the tool schema, REST and gRPC require it: a
+	// session names the tenant it acts in, for a system caller too (#2745).
+	requestedTenant := getString(args, "tenant_id")
+	if requestedTenant == "" {
+		return nil, api.NewRequiredFieldError("tenant_id")
+	}
+	tenantID, err := iam.ScopeAdminTenant(ctx, "mcp.IAM.ImpersonationStart", requestedTenant)
+	if err != nil {
+		return nil, err
+	}
+
 	opts := &iam.StartImpersonationOptions{
 		TargetUserID: targetUserID,
-		TenantID:     getString(args, "tenant_id"),
+		TenantID:     tenantID,
 		Reason:       getString(args, "reason"),
 		Duration:     time.Duration(durationMinutes) * time.Minute,
 	}
@@ -687,6 +720,8 @@ func (r *ToolRegistry) executeIAMImpersonationEnd(ctx context.Context, args map[
 		return nil, err
 	}
 
+	// EndImpersonation answers not-found for a session in another tenant,
+	// checked under the manager lock with the end itself (#2745).
 	err = adminMgr.EndImpersonation(ctx, getString(args, "session_id"))
 	if err != nil {
 		return nil, err
@@ -709,6 +744,10 @@ func (r *ToolRegistry) executeIAMImpersonationList(ctx context.Context, args map
 	}
 
 	sessions, err := adminMgr.GetActiveImpersonations(ctx, adminUserID)
+	if err != nil {
+		return nil, err
+	}
+	sessions, err = iam.FilterImpersonationSessions(ctx, "mcp.IAM.ImpersonationList", sessions)
 	if err != nil {
 		return nil, err
 	}

@@ -187,3 +187,60 @@ func TestEmbeddedDataDir_Refusals(t *testing.T) {
 	require.ErrorAs(t, err, &refused, "a store of another trust domain is refused")
 	assert.Contains(t, refused.Reason, "example.org")
 }
+
+// TestEmbeddedDataDir_RefusalKeepsMode proves a refused directory is left as
+// it was, and that its mode is judged before anything in it is read: open to
+// group or others, a directory is refused for its mode and not for what it
+// holds.
+func TestEmbeddedDataDir_RefusalKeepsMode(t *testing.T) {
+	t.Cleanup(releaseEmbeddedDataDir)
+	mode := func(t *testing.T, dir string) os.FileMode {
+		t.Helper()
+		info, err := os.Stat(dir)
+		require.NoError(t, err)
+		return info.Mode().Perm()
+	}
+	for name, tc := range map[string]struct{ file, content, reason string }{
+		"foreign file":         {"server.db", "a server's data", "not an embedded CLI store"},
+		"another trust domain": {embeddedDataDirMarker, "other.example", "other.example"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := ownerOnlyDir(t)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.content), 0o600))
+			var refused *EmbeddedDataDirRefusedError
+
+			require.NoError(t, os.Chmod(dir, 0o755))
+			_, _, err := embeddedDataDirFrom(dir)
+			require.ErrorAs(t, err, &refused)
+			assert.Contains(t, refused.Reason, "0755")
+			assert.Contains(t, refused.Reason, "chmod 700")
+			assert.NotContains(t, refused.Reason, tc.reason, "the mode is checked before the directory is read")
+			assert.Equal(t, os.FileMode(0o755), mode(t, dir), "a refused directory keeps its mode")
+
+			require.NoError(t, os.Chmod(dir, 0o700))
+			_, _, err = embeddedDataDirFrom(dir)
+			require.ErrorAs(t, err, &refused)
+			assert.Contains(t, refused.Reason, tc.reason)
+			assert.Equal(t, os.FileMode(0o700), mode(t, dir), "a refused directory keeps its mode")
+		})
+	}
+	t.Run("empty, then the CLI's own", func(t *testing.T) {
+		dir := ownerOnlyDir(t)
+		require.NoError(t, os.Chmod(dir, 0o755))
+		_, _, err := embeddedDataDirFrom(dir)
+		var refused *EmbeddedDataDirRefusedError
+		require.ErrorAs(t, err, &refused)
+		assert.Contains(t, refused.Reason, "chmod 700")
+		assert.Equal(t, os.FileMode(0o755), mode(t, dir), "a refused directory keeps its mode")
+		assert.NoFileExists(t, filepath.Join(dir, embeddedDataDirMarker))
+
+		require.NoError(t, os.Chmod(dir, 0o700))
+		for range 2 {
+			_, _, err := embeddedDataDirFrom(dir)
+			require.NoError(t, err)
+			releaseEmbeddedDataDir()
+			assert.Equal(t, os.FileMode(0o700), mode(t, dir))
+			assert.FileExists(t, filepath.Join(dir, embeddedDataDirMarker))
+		}
+	})
+}

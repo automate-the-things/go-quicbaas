@@ -15,8 +15,7 @@
 package main
 
 import (
-	"fmt"
-
+	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 )
@@ -47,16 +46,7 @@ func asInterfaceLogger(l *logger.Logger) interfaces.Logger {
 	return &loggerAdapter{Logger: l}
 }
 
-// formatBytes formats a byte count as a human-readable string.
+// formatBytes formats an unsigned byte count as a human-readable string.
 func formatBytes(bytes uint64) string {
-	const unit = 1024
-	if bytes < unit {
-		return fmt.Sprintf("%d B", bytes)
-	}
-	div, exp := uint64(unit), 0
-	for n := bytes / unit; n >= unit; n /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %cB", float64(bytes)/float64(div), "KMGTPE"[exp])
+	return cli.FormatBytes(bytes)
 }
