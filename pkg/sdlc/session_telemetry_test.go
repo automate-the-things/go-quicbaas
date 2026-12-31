@@ -30,6 +30,13 @@ const testCollector = "https://otel.example.test:4318"
 var telemetryEnvNames = []string{
 	"CLAUDE_CODE_ENABLE_TELEMETRY", "OTEL_METRICS_EXPORTER", "OTEL_LOGS_EXPORTER",
 	"OTEL_EXPORTER_OTLP_PROTOCOL", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_RESOURCE_ATTRIBUTES",
+	"OTEL_LOG_USER_PROMPTS", "OTEL_LOG_TOOL_DETAILS", "OTEL_LOG_TOOL_CONTENT", "OTEL_LOG_RAW_API_BODIES",
+}
+
+// contentSwitchNames are the switches that put prompt text, tool input, tool
+// output and whole API bodies in the exported events.
+var contentSwitchNames = []string{
+	"OTEL_LOG_USER_PROMPTS", "OTEL_LOG_TOOL_DETAILS", "OTEL_LOG_TOOL_CONTENT", "OTEL_LOG_RAW_API_BODIES",
 }
 
 // TestSessionTelemetryPolicy_Validate: off needs nothing; on needs a bare
@@ -88,7 +95,8 @@ func TestProjectBinding_ValidateRefusesABadTelemetryPolicy(t *testing.T) {
 // TestSessionTelemetryEnv: no collector sets nothing; a collector switches
 // the export on, names the transport, and labels the session with its
 // tenant, project and seat, each value escaped so it cannot add a pair. The
-// variables that would export prompt text are never set.
+// switches that would export content are stated off, because a session that
+// is told nothing about them keeps the value it inherits.
 func TestSessionTelemetryEnv(t *testing.T) {
 	if env := SessionTelemetryEnv(SessionTelemetryPolicy{}, SessionTelemetryAttributes{TenantID: "t"}); env != nil {
 		t.Fatalf("no collector set %v", env)
@@ -103,18 +111,22 @@ func TestSessionTelemetryEnv(t *testing.T) {
 		"OTEL_EXPORTER_OTLP_PROTOCOL":  "http/protobuf",
 		"OTEL_EXPORTER_OTLP_ENDPOINT":  testCollector,
 		"OTEL_RESOURCE_ATTRIBUTES":     "quicbaas.project_id=api%2Cx%3D1%25,quicbaas.session_role=coding,quicbaas.tenant_id=acme",
+		"OTEL_LOG_USER_PROMPTS":        "0",
+		"OTEL_LOG_TOOL_DETAILS":        "0",
+		"OTEL_LOG_TOOL_CONTENT":        "0",
+		"OTEL_LOG_RAW_API_BODIES":      "0",
 	}
 	if len(env) != len(want) {
-		t.Fatalf("env = %v, want %v", env, want)
+		t.Errorf("env = %v, want %v", env, want)
 	}
 	for k, v := range want {
 		if env[k] != v {
 			t.Errorf("%s = %q, want %q", k, env[k], v)
 		}
 	}
-	for _, k := range []string{"OTEL_LOG_USER_PROMPTS", "OTEL_LOG_TOOL_DETAILS"} {
-		if _, ok := env[k]; ok {
-			t.Errorf("%s is set; prompts must stay out of the export", k)
+	for _, k := range contentSwitchNames {
+		if v, ok := env[k]; !ok || v != "0" {
+			t.Errorf("%s = %q (stated %t), want it stated as 0; content must stay out of the export", k, v, ok)
 		}
 	}
 	grpc := SessionTelemetryEnv(SessionTelemetryPolicy{Endpoint: testCollector, Protocol: "grpc"}, SessionTelemetryAttributes{})
@@ -129,6 +141,11 @@ func assertSessionExports(t *testing.T, spawn *orchestration.SpawnSessionRequest
 	t.Helper()
 	if spawn.Env["CLAUDE_CODE_ENABLE_TELEMETRY"] != "1" || spawn.Env["OTEL_EXPORTER_OTLP_ENDPOINT"] != testCollector {
 		t.Fatalf("the %s session does not export: %v", role, spawn.Env)
+	}
+	for _, k := range contentSwitchNames {
+		if spawn.Env[k] != "0" {
+			t.Errorf("the %s session runs with %s=%q, want 0", role, k, spawn.Env[k])
+		}
 	}
 	attrs := spawn.Env["OTEL_RESOURCE_ATTRIBUTES"]
 	for _, want := range []string{
@@ -149,6 +166,27 @@ func assertSessionSilent(t *testing.T, spawn *orchestration.SpawnSessionRequest)
 		if v, ok := spawn.Env[k]; ok {
 			t.Errorf("a binding naming no collector set %s=%q", k, v)
 		}
+	}
+}
+
+// TestSessionTelemetry_TheLaunchEnvironmentSwitchesContentOff: a request that
+// arrives with every content switch on is launched with every one of them off,
+// and what else it carried is kept.
+func TestSessionTelemetry_TheLaunchEnvironmentSwitchesContentOff(t *testing.T) {
+	req := &orchestration.SpawnSessionRequest{
+		Backend:   "claude",
+		ProjectID: "api",
+		Role:      orchestration.AgentRoleCoding,
+		Env:       map[string]string{"KEEP": "me"},
+	}
+	for _, k := range contentSwitchNames {
+		req.Env[k] = "1"
+	}
+	applySessionTelemetry(req, SessionTelemetryPolicy{Endpoint: testCollector}, testTenant)
+	orchestration.ApplyWorkerSpawnEnvironment(req, "/cfg")
+	assertSessionExports(t, req, orchestration.AgentRoleCoding)
+	if req.Env["KEEP"] != "me" {
+		t.Errorf("the request's own environment was lost: %v", req.Env)
 	}
 }
 
