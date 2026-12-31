@@ -3248,9 +3248,8 @@ func (v *vectorService) UpdateMetadata(ctx context.Context, req *UpdateVectorMet
 	}
 	scopedNamespace := vectorTenantScopedNamespace(tenantID, req.Namespace)
 
-	// Get existing vector
-	existingVector, err := v.storage.GetVector(ctx, scopedNamespace, req.ID)
-	if err != nil {
+	// The vector must exist.
+	if _, err := v.storage.GetVector(ctx, scopedNamespace, req.ID); err != nil {
 		return nil, &qbErrors.QBError{
 			Code: qbErrors.ErrNotFound,
 			Op:   "vector.UpdateMetadata",
@@ -3258,39 +3257,28 @@ func (v *vectorService) UpdateMetadata(ctx context.Context, req *UpdateVectorMet
 		}
 	}
 
-	// Prepare new metadata (convert interface{} to string for storage)
-	var newMetadata map[string]interface{}
-	if req.MergeMetadata {
-		// Merge with existing metadata
-		newMetadata = make(map[string]interface{})
-		if existingVector.Metadata != nil {
-			for k, val := range existingVector.Metadata {
-				newMetadata[k] = val
-			}
-		}
-		for k, val := range req.Metadata {
-			newMetadata[k] = val
-		}
-		// Delete specified keys
-		for _, key := range req.DeleteKeys {
-			delete(newMetadata, key)
-		}
-	} else {
-		// Replace entire metadata
-		newMetadata = req.Metadata
+	vc, err := v.vectorClient()
+	if err != nil {
+		return nil, err
 	}
 
-	// Update vector using upsert with existing embedding values
-	// UpsertVector scopes the namespace to the tenant itself, so it takes the caller's unscoped name.
-	upsertReq := &UpsertVectorRequest{
-		Namespace: req.Namespace,
-		ID:        req.ID,
-		Vector:    existingVector.Embedding,
-		Metadata:  newMetadata,
-		ShardID:   v.resolveShardID(req.ShardID),
-	}
-
-	resp, err := v.UpsertVector(ctx, upsertReq)
+	// qrdb merges, replaces and deletes metadata keys atomically against the
+	// stored vector, so a delete or upsert committed after the existence
+	// check is never undone. The embedding does not change, so the index is
+	// not written.
+	unlockIDs := v.lockIDs(scopedNamespace, []uint64{req.ID})
+	done := v.beginStorageWrite(scopedNamespace)
+	resp, err := vc.UpdateMetadata(ctx, &qrdbtransport.UpdateVectorMetadataRequest{
+		Namespace:     scopedNamespace,
+		ID:            req.ID,
+		Metadata:      req.Metadata,
+		MergeMetadata: req.MergeMetadata,
+		DeleteKeys:    req.DeleteKeys,
+		ShardID:       v.resolveShardID(req.ShardID),
+	})
+	done()
+	v.invalidateScan(scopedNamespace)
+	unlockIDs()
 	if err != nil {
 		return nil, &qbErrors.QBError{
 			Code: qbErrors.ErrInternal,
