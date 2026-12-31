@@ -80,6 +80,21 @@ is the document name and its `spec` holds `kind`, `version` and `spec`.
 | `inspection` | Whether a workload's outbound TLS is inspected: the switch, its scope, the bypass list, the detection engines and the budgets ([traffic inspection](../traffic-inspection/engineering.md) §2). Off when no document exists | workloads, by plugin id or selector | whoever carries the workload's outbound connection: the host's egress path, or the network under the node |
 | `plugin-grant` | The capabilities an installer granted a plugin, as the [capability grant](../plugin-capabilities/engineering.md) records them | a plugin instance | the extension host; its egress, mount and isolation parts through the kinds above |
 
+A kind is registered by its evaluator: `kinds.Evaluators` lists one for each
+kind, and the engine takes no second one. The evaluator also states the kind's
+own rules, by implementing a further interface of `pkg/policy` beside
+`Evaluator`. No list of kinds stands anywhere else.
+
+| Interface | Rule |
+|---|---|
+| none | The document verbs write the kind, for any tenant |
+| `OwnedEvaluator` | One component writes the kind, the one `Owner()` names. The document verbs refuse to write it (`ErrOwnedKind`). The owner writes with `documents.Service.PutOwned`, which no transport reaches. An evaluator whose owner is empty is not registered (`ErrOwnerRequired`) |
+| `SystemEvaluator` | When `SystemOnly()` is true, only the system tenant holds the kind. A write for another tenant is refused (`ErrSystemKind`), the owner's too |
+
+A kind may have both rules. A write is refused before a key is made or anything
+is signed. Reading does not change: a document of such a kind is served,
+verified and evaluated as any other. `Engine.Rules` answers a kind's rules.
+
 `sandbox-network` and `workload-network` are different kinds: the first picks
 a network mode for a sandbox, the second is traffic policy between units.
 
@@ -217,6 +232,9 @@ name:
 | `ErrWrongTenant`, `ErrTenantRequired` | The document belongs to another tenant, or names none |
 | `ErrUnknownKind` | No evaluator is registered for the kind |
 | `ErrIAMKind` | The kind names an IAM decision |
+| `ErrOwnedKind` | A write of an owned kind by anyone but its owner (§2). Forbidden on every transport, like `ErrWrongTenant` |
+| `ErrSystemKind` | A write of a kind only the system tenant holds, for another tenant (§2). Forbidden on every transport |
+| `ErrOwnerRequired` | An evaluator of an owned kind names no owner; it is not registered |
 | `ErrInvalidDoc`, `ErrInvalidSpec` | The envelope or the spec fails validation |
 | `ErrNotLoaded` | A document is evaluated without `Engine.Load` |
 | `ErrNoVerifier`, `ErrNoSigner` | The engine or the caller has no go-xkms verifier or signer |
