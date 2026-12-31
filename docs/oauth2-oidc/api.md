@@ -178,7 +178,10 @@ The body also takes `jwks`, here as a JSON object, or `jwks_uri`: see
 certificate, or its issuer, before the token endpoint sees it. A `PUT` to the
 registration client URI replaces the registration: a `jwks` or `jwks_uri` that the
 body leaves out is removed, and a `self_signed_tls_client_auth` body with neither is
-refused with `invalid_client_metadata`. The management API keeps partial updates.
+refused with `invalid_client_metadata`. A client registered with a certificate holds
+no secret, so its own `PUT` to `client_secret_basic` or `client_secret_post` is
+refused with `invalid_client_metadata` and changes nothing; an administrator can
+change the method and then rotate the secret. The management API keeps partial updates.
 
 A requested `scope` is returned in the response but is not granted. The errors are
 `invalid_redirect_uri`, `invalid_client_metadata`, `invalid_token` and
