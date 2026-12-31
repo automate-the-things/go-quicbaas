@@ -24,7 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// benchmarkSetup creates a temporary PebbleDB storage for benchmarks.
+// benchmarkSetup creates a storage over an in-memory KV for benchmarks.
 func benchmarkSetup(b *testing.B) (Storage, func()) {
 	b.Helper()
 

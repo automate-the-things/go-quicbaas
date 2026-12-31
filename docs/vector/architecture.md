@@ -11,6 +11,11 @@ namespace in memory. See
 [go-qrdb's documentation](https://github.com/automate-the-things/go-qrdb/blob/main/docs/README.md)
 for the engine.
 
+The Go SDK also hands out go-qrdb's own vector client,
+`Search().QRDBVector()`, which bypasses this service: go-qrdb serves its calls
+and holds their index. Its tenant, refusals and transports are on
+[the API page](api.md). The rest of this page describes this project's service.
+
 ## Data flow
 
 | Operation | Path |
@@ -63,7 +68,7 @@ when the node does not have it.
 | System tenant | `{namespace}` |
 | Any other tenant | `tenant/{tenantID}/{namespace}` |
 
-The tenant always comes from the authenticated call. go-qrdb scopes the name by
+The tenant of this service always comes from the authenticated call. go-qrdb scopes the name by
 that tenant once more in its own storage. Lists return only the
 caller's namespaces, without the prefix. Rebuild and compaction jobs belong to
 the tenant that started them.

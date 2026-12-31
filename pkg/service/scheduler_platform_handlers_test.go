@@ -131,6 +131,7 @@ func TestSchedulerPlatformHandlers_PinsHandlerNames(t *testing.T) {
 		sdlc.RotationHandlerName,
 		schedulerhandlers.HandlerAuditCleanup,
 		schedulerhandlers.HandlerDBCompaction,
+		schedulerhandlers.HandlerSecretsRotation,
 	}
 	got := scheduler.PlatformHandlers()
 	assert.ElementsMatch(t, want, got)
