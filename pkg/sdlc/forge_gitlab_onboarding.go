@@ -158,6 +158,7 @@ type gitlabTreeEntry struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
 	Type string `json:"type"`
+	ID   string `json:"id"`
 }
 
 // RepoFiles lists the entries directly under dir at ref. An absent directory
@@ -187,6 +188,7 @@ func (g *GitLabBackend) RepoFiles(ctx context.Context, repo RepoRef, ref, dir st
 				Path:  entry.Path,
 				Name:  entry.Name,
 				IsDir: entry.Type == "tree",
+				ID:    entry.ID,
 			})
 		}
 		return true

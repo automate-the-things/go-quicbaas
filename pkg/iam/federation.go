@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // FederationManager orchestrates external IdP authentication.
@@ -281,7 +282,7 @@ func WithFederationBootstrapGate(gate AdminPresenceChecker) FederationManagerOpt
 // NewFederationManager creates a new federation manager.
 func NewFederationManager(opts ...FederationManagerOption) (*DefaultFederationManager, error) {
 	m := &DefaultFederationManager{
-		httpClient:        http.DefaultClient,
+		httpClient:        sdktransport.NewTLS13Client(0),
 		clientCache:       make(map[string]*oauthClientCacheEntry),
 		idTokenValidators: make(map[string]*idTokenValidatorEntry),
 		cacheTTL:          1 * time.Hour,
@@ -472,7 +473,14 @@ func (m *DefaultFederationManager) UpdateProvider(ctx context.Context, provider 
 	} else {
 		werr = m.providerStorage.UpdateProvider(ctx, provider)
 	}
+
+	// Invalidate cache, whether or not the write returned an error: a rename
+	// can land and still return one, when its old name is not released.
+	m.invalidateClientCache(provider.TenantID, provider.ID)
+
 	if err := werr; err != nil {
+		m.logProviderEvent(ctx, provider, "update", false,
+			map[string]interface{}{"error": err.Error()})
 		var changed *ProviderChangedError
 		if errors.As(err, &changed) {
 			return err
@@ -480,9 +488,6 @@ func (m *DefaultFederationManager) UpdateProvider(ctx context.Context, provider 
 		return NewIAMError(ErrProviderInvalid, "iam.federation.update",
 			"failed to update provider", err)
 	}
-
-	// Invalidate cache
-	m.invalidateClientCache(provider.TenantID, provider.ID)
 
 	// Log audit event
 	m.logProviderEvent(ctx, provider, "update", true, nil)

@@ -23,8 +23,8 @@ import (
 // Fleet capacity — how many worker slots the deployment actually has
 // =============================================================================
 //
-// NOTHING USED TO KNOW THIS NUMBER, which is why N projects each inside their
-// own Quotas.MaxConcurrency oversubscribed the fleet on 2026-09-12. Admission's
+// A PROJECT'S OWN QUOTA DOES NOT BOUND THE FLEET: N projects, each inside its
+// own Quotas.MaxConcurrency, can together oversubscribe it. So admission's
 // second input is the deployment-wide slot count, and it has TWO possible
 // sources that this file reduces to ONE answer:
 //
@@ -58,7 +58,7 @@ type FleetCapacitySource string
 
 const (
 	// FleetCapacityUndeclared means no source could answer: the fleet axis is
-	// left out of admission entirely, exactly as it was before this existed.
+	// left out of admission entirely.
 	FleetCapacityUndeclared FleetCapacitySource = "undeclared"
 
 	// FleetCapacityOperator means the count came from

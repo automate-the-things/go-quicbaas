@@ -203,7 +203,20 @@ func writeUnitState(bundleDir string, state *unitState) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(bundleDir, "."+unitStateFile+".*")
+	if err := replaceBundleFile(bundleDir, unitStateFile, data); err != nil {
+		return err
+	}
+	if err := syncUnitStateDir(bundleDir); err != nil {
+		return errors.Join(err, withdrawUnitState(filepath.Join(bundleDir, unitStateFile)))
+	}
+	return nil
+}
+
+// replaceBundleFile writes data to the file name in bundleDir atomically: a
+// reader finds the previous file or the whole new one, never a part. The
+// caller syncs the directory, which makes the replacement durable.
+func replaceBundleFile(bundleDir, name string, data []byte) error {
+	tmp, err := os.CreateTemp(bundleDir, "."+name+".*")
 	if err != nil {
 		return err
 	}
@@ -219,12 +232,8 @@ func writeUnitState(bundleDir string, state *unitState) error {
 	if err := tmp.Close(); err != nil {
 		return errors.Join(err, os.Remove(tmp.Name()))
 	}
-	path := filepath.Join(bundleDir, unitStateFile)
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := os.Rename(tmp.Name(), filepath.Join(bundleDir, name)); err != nil {
 		return errors.Join(err, os.Remove(tmp.Name()))
-	}
-	if err := syncUnitStateDir(bundleDir); err != nil {
-		return errors.Join(err, withdrawUnitState(path))
 	}
 	return nil
 }
@@ -243,8 +252,9 @@ func withdrawUnitState(path string) error {
 	return fmt.Errorf("unit state %s emptied, not removed: %w", path, err)
 }
 
-// syncUnitStateDir makes a rename in the bundle directory durable. Tests
-// replace it to fail the step after the rename.
+// syncUnitStateDir makes a rename in the bundle directory durable, that of
+// the unit state file and that of the container record. Tests replace it to
+// fail the step after the rename.
 var syncUnitStateDir = func(bundleDir string) error {
 	dir, err := os.Open(bundleDir) // #nosec G304 -- the runtime's own bundle directory.
 	if err != nil {

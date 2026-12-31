@@ -51,7 +51,7 @@ func clientMethods() []string {
 var notCarriedOverREST = map[string]bool{"InferenceStream": true, "SubscribeJobEvents": true}
 
 func orchestratorReachCases() map[string]reachCase {
-	def := &orchestratorclient.WorkflowDefinition{Name: "w1", Mode: orchestratorclient.WorkflowModeCanned}
+	def := &orchestratorclient.WorkflowDefinition{Name: "w1", Mode: orchestratorclient.WorkflowModeConstrained}
 	return map[string]reachCase{
 		"AttentionList":          {req: &orchestratorclient.AttentionListRequest{}, route: "GET /api/v1/orchestrator/attention"},
 		"AttentionResolve":       {req: &orchestratorclient.AttentionResolveRequest{TaskID: "t1"}, route: "POST /api/v1/orchestrator/attention/t1/resolve"},
@@ -114,6 +114,11 @@ func orchestratorReachCases() map[string]reachCase {
 		"ListFleetPlacementConsents":   {req: &orchestratorclient.ListFleetPlacementConsentsRequest{}, route: "GET /api/v1/fleet/placement-consents"},
 		"AnswerFleetPlacementConsent":  {req: &orchestratorclient.AnswerFleetPlacementConsentRequest{ID: "c1", State: "granted"}, route: "POST /api/v1/fleet/placement-consents/c1/answer"},
 		"ListFleetPlacementActuations": {req: &orchestratorclient.ListFleetPlacementActuationsRequest{}, route: "GET /api/v1/fleet/placement-actuations"},
+
+		"DeclareFleetNode":           {req: &orchestratorclient.DeclareFleetNodeRequest{Name: "n1"}, route: "POST /api/v1/fleet/declared-nodes"},
+		"GetFleetNodeDeclaration":    {req: &orchestratorclient.GetFleetNodeDeclarationRequest{ID: "d1"}, route: "GET /api/v1/fleet/declared-nodes/d1"},
+		"ListFleetNodeDeclarations":  {req: &orchestratorclient.ListFleetNodeDeclarationsRequest{}, route: "GET /api/v1/fleet/declared-nodes"},
+		"DeleteFleetNodeDeclaration": {req: &orchestratorclient.DeleteFleetNodeDeclarationRequest{ID: "d1"}, route: "DELETE /api/v1/fleet/declared-nodes/d1"},
 	}
 }
 
