@@ -16,6 +16,7 @@
 package containerruntime
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -27,6 +28,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/unit"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -92,9 +95,11 @@ func WithUnitVolumes(volumes UnitVolumes) UnitRunnerOption {
 // leaf's limits and its kill cover every process of the container.
 //
 // A unit's container always runs with no-new-privileges, from an image pinned
-// by digest, with every capability dropped and its processes and CPU bounded;
-// a spec without one of these is refused with ErrUnitUnconfined. Only the
-// broker class may use the host network or add capabilities. What the runtime
+// by digest, on a read-only root, with every capability dropped and its
+// processes and CPU bounded; a spec without one of these is refused with
+// ErrUnitUnconfined. Only the broker class may use the host network, add
+// capabilities or have host devices, of which it gets exactly those its spec
+// names. What the runtime
 // itself cannot honour, it refuses (ErrJobSpecUnsupported,
 // ErrNetworkUnsupported). A container that claims volumes gets them attached
 // before it is created and released after it is removed; without
@@ -155,6 +160,9 @@ func (r *UnitRunner) launch(ctx context.Context, spec unit.Spec) (*unitContainer
 		return nil, fmt.Errorf("%w: the unit claims %d volume(s) and this node attaches none to units",
 			orchestration.ErrVolumeUnsupported, len(container.Volumes))
 	}
+	if err := checkRunnable(container); err != nil {
+		return nil, err
+	}
 	var child *unitContainer
 	if _, err := r.volumes.Launch(ctx, container, func(ctx context.Context, resolved *orchestration.ContainerSpec) (string, error) {
 		var id string
@@ -174,9 +182,14 @@ func (r *UnitRunner) launch(ctx context.Context, spec unit.Spec) (*unitContainer
 // parent and starts it. With an error it returns an ID only for a container
 // that may still exist.
 func (r *UnitRunner) start(ctx context.Context, container *orchestration.ContainerSpec, parent string) (*unitContainer, string, error) {
+	container, devices, err := splitDevices(container)
+	if err != nil {
+		return nil, "", err
+	}
 	var child *unitContainer
 	id, err := r.jobs.launch(ctx, container, func(config *ContainerConfig) {
 		keepAfterExit(config)
+		config.Devices = devices
 		config.AllowNewPrivileges = false
 		config.CgroupParent = parent
 	}, func(id string) error {
@@ -191,6 +204,80 @@ func (r *UnitRunner) start(ctx context.Context, container *orchestration.Contain
 		return nil, id, err
 	}
 	return child, id, nil
+}
+
+// checkRunnable refuses a container the runtime would refuse once its volumes
+// are attached, so that none is provisioned for it.
+func checkRunnable(container *orchestration.ContainerSpec) error {
+	withoutVolumes := *container
+	withoutVolumes.Volumes = nil
+	spec, _, err := splitDevices(&withoutVolumes)
+	if err != nil {
+		return err
+	}
+	_, err = jobContainerConfig(spec)
+	return err
+}
+
+// splitDevices returns spec without its devices, and those devices as the
+// container gets them. Only a broker may have any.
+func splitDevices(spec *orchestration.ContainerSpec) (*orchestration.ContainerSpec, []Device, error) {
+	if len(spec.Devices) == 0 {
+		return spec, nil, nil
+	}
+	if err := checkDeviceClass(spec); err != nil {
+		return nil, nil, err
+	}
+	devices := make([]Device, 0, len(spec.Devices))
+	for i, d := range spec.Devices {
+		device, err := hostDevice(d)
+		if err == nil && slices.ContainsFunc(devices, func(other Device) bool { return other.Path == device.Path }) {
+			err = fmt.Errorf("another device is already at %q", device.Path)
+		}
+		if err != nil {
+			return nil, nil, &orchestration.InputValidationError{Field: "devices[" + strconv.Itoa(i) + "]", Message: err.Error()}
+		}
+		devices = append(devices, device)
+	}
+	without := *spec
+	without.Devices = nil
+	return &without, devices, nil
+}
+
+// checkDeviceClass refuses host devices outside the broker class.
+func checkDeviceClass(spec *orchestration.ContainerSpec) error {
+	if len(spec.Devices) > 0 && spec.PrivilegeClass != orchestration.PrivilegeClassBroker {
+		return fmt.Errorf("%w: %d device(s) requested in class %q",
+			orchestration.ErrDevicePassthroughDenied, len(spec.Devices), spec.PrivilegeClass)
+	}
+	return nil
+}
+
+// hostDevice reads d's type and numbers from its node on the host. A symbolic
+// link is refused, not followed: what it names could change.
+func hostDevice(d orchestration.ContainerDevice) (Device, error) {
+	if err := d.Validate(); err != nil {
+		return Device{}, err
+	}
+	var st unix.Stat_t
+	if err := unix.Lstat(d.HostPath, &st); err != nil {
+		return Device{}, fmt.Errorf("read device %q: %w", d.HostPath, err)
+	}
+	device := Device{
+		Path:   cmp.Or(d.ContainerPath, d.HostPath),
+		Major:  int64(unix.Major(st.Rdev)),
+		Minor:  int64(unix.Minor(st.Rdev)),
+		Access: cmp.Or(d.Permissions, "rwm"),
+	}
+	switch st.Mode & unix.S_IFMT {
+	case unix.S_IFCHR:
+		device.Type = "c"
+	case unix.S_IFBLK:
+		device.Type = "b"
+	default:
+		return Device{}, fmt.Errorf("%q is not a device node", d.HostPath)
+	}
+	return device, nil
 }
 
 // checkContainerDefinition refuses the fields of a definition that only a
@@ -248,6 +335,9 @@ func checkUnitConfinement(spec *orchestration.ContainerSpec) error {
 	if spec == nil {
 		return fmt.Errorf("%w: the unit has no container", ErrUnitUnconfined)
 	}
+	if err := checkDeviceClass(spec); err != nil {
+		return err
+	}
 	broker := spec.PrivilegeClass == orchestration.PrivilegeClassBroker
 	var missing string
 	switch {
@@ -257,6 +347,8 @@ func checkUnitConfinement(spec *orchestration.ContainerSpec) error {
 		missing = "it is privileged"
 	case !slices.ContainsFunc(spec.CapDrop, func(c string) bool { return strings.EqualFold(c, "ALL") }):
 		missing = "it does not drop every capability"
+	case !spec.ReadOnlyRootfs:
+		missing = "its root filesystem is writable"
 	case len(spec.CapAdd) > 0 && !broker:
 		missing = "it adds capabilities outside the broker class"
 	case spec.Network == orchestration.SandboxNetworkHost.String() && !broker:

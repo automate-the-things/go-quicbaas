@@ -563,9 +563,20 @@ type ociNamespace struct {
 }
 
 type ociResources struct {
-	Memory *ociMemory `json:"memory,omitempty"`
-	CPU    *ociCPU    `json:"cpu,omitempty"`
-	Pids   *ociPids   `json:"pids,omitempty"`
+	Devices []ociDeviceRule `json:"devices,omitempty"`
+	Memory  *ociMemory      `json:"memory,omitempty"`
+	CPU     *ociCPU         `json:"cpu,omitempty"`
+	Pids    *ociPids        `json:"pids,omitempty"`
+}
+
+// ociDeviceRule is one device cgroup rule. The cgroup denies what no rule
+// allows.
+type ociDeviceRule struct {
+	Allow  bool   `json:"allow"`
+	Type   string `json:"type"`
+	Major  int64  `json:"major"`
+	Minor  int64  `json:"minor"`
+	Access string `json:"access"`
 }
 
 type ociMemory struct {
@@ -775,6 +786,18 @@ func (r *Runtime) generateOCIConfig(config *ContainerConfig, rootfsPath string) 
 				Limit: config.Resources.PidsLimit,
 			}
 		}
+	}
+
+	// A device needs both its node and a cgroup rule: the node alone cannot
+	// be opened.
+	for _, d := range config.Devices {
+		if oci.Linux.Resources == nil {
+			oci.Linux.Resources = &ociResources{}
+		}
+		oci.Linux.Devices = append(oci.Linux.Devices, ociLinuxDevice{Path: d.Path, Type: d.Type, Major: d.Major, Minor: d.Minor})
+		oci.Linux.Resources.Devices = append(oci.Linux.Resources.Devices, ociDeviceRule{
+			Allow: true, Type: d.Type, Major: d.Major, Minor: d.Minor, Access: d.Access,
+		})
 	}
 
 	// Handle capabilities
