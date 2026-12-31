@@ -39,9 +39,6 @@ var (
 	// ErrCacheClosed is returned when operating on a closed cache.
 	ErrCacheClosed = errors.New("key cache is closed")
 
-	// ErrCacheFull is returned when cache has reached max entries.
-	ErrCacheFull = errors.New("key cache is full")
-
 	// ErrTTLTooLarge is returned when TTL exceeds MaxTTL.
 	ErrTTLTooLarge = errors.New("TTL exceeds maximum allowed")
 
@@ -147,7 +144,7 @@ type CacheStats struct {
 
 // KeyCache provides secure, time-limited caching of key material.
 // Keys are automatically evicted after their TTL expires.
-// This is used to reduce calls to the underlying KMS backend.
+// KMSService only invalidates and closes a KeyCache; it does not fill one.
 type KeyCache struct {
 	mu      sync.RWMutex
 	entries map[string]*cacheEntry

@@ -53,6 +53,9 @@ type fakeOrchestrator struct {
 	// dropAck, when set, suppresses acks so alreadyAcked never short
 	// circuits.
 	dropAck bool
+	// ackFn, when set, builds the ack for each request in place of the
+	// default "ok". A nil result sends no ack. dropAck wins over it.
+	ackFn func(*pb.PushEventRequest) *pb.PushEventAck
 }
 
 func newFakeOrchestrator() *fakeOrchestrator {
@@ -81,11 +84,20 @@ func (s *fakeOrchestrator) PushEvents(stream pb.OrchestratorService_PushEventsSe
 		case s.gotEvent <- struct{}{}:
 		default:
 		}
-		if !s.dropAck {
-			_ = stream.Send(&pb.PushEventAck{
-				SessionId: req.SessionId,
-				Sequence:  req.Sequence,
-			})
+		if s.dropAck {
+			continue
+		}
+		ack := &pb.PushEventAck{
+			SessionId:   req.SessionId,
+			Sequence:    req.Sequence,
+			Status:      "ok",
+			AcceptedSeq: req.Sequence,
+		}
+		if s.ackFn != nil {
+			ack = s.ackFn(req)
+		}
+		if ack != nil {
+			_ = stream.Send(ack)
 		}
 	}
 }

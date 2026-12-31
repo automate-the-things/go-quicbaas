@@ -15,10 +15,13 @@ package buildgates
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/version"
 )
 
 // floorLoop opens the recipes' loop over GO_TOOL_DEPENDENCY_FLOORS.
@@ -71,10 +74,11 @@ func TestFloorBuilds_ResolveTheToolAgain(t *testing.T) {
 	const (
 		gosec = "github.com/securego/gosec/v2/cmd/gosec"
 		trivy = "github.com/aquasecurity/trivy/cmd/trivy"
+		buf   = "github.com/bufbuild/buf/cmd/buf"
 	)
 	for file, tools := range map[string][]string{
 		"Makefile":                             {gosec},
-		"build/docker/devcontainer/Dockerfile": {gosec, trivy},
+		"build/docker/devcontainer/Dockerfile": {gosec, trivy, buf},
 		// build_with_floors takes the tool's package as its second argument.
 		"deployments/agents/software-factory-worker/Dockerfile":                           {`go get "$2`},
 		"deployments/agents/software-factory-worker/variants/trusted-firmware.Dockerfile": {trivy},
@@ -88,6 +92,66 @@ func TestFloorBuilds_ResolveTheToolAgain(t *testing.T) {
 				t.Errorf("%s: %s", file, problem)
 			}
 		})
+	}
+}
+
+// TestToolchainImage_BufFloorsOnlyRaise runs the image's floor loop for buf
+// with a stand-in for `go list -m`: a floor below what buf resolves to is not
+// applied, because lowering a module lowers buf with it.
+func TestToolchainImage_BufFloorsOnlyRaise(t *testing.T) {
+	recipe := readFile(t, filepath.Join(repoRoot, "build", "docker", "devcontainer", "Dockerfile"))
+	_, rest, ok := strings.Cut(recipe, "github.com/bufbuild/buf/cmd/buf@")
+	if !ok {
+		t.Fatal("the toolchain image does not build buf")
+	}
+	_, rest, ok = strings.Cut(rest, floorLoop)
+	if !ok {
+		t.Fatal("buf is built with no floors")
+	}
+	body, _, ok := strings.Cut(rest, "done;")
+	if !ok {
+		t.Fatal("buf's floor loop does not end")
+	}
+	script := `set -eu
+pin() { printf '%s' 'm.test/older@v0.54.0 m.test/newer@v0.54.0 m.test/same@v0.54.0 m.test/pseudo@v0.54.0 m.test/absent@v0.54.0'; }
+go() {
+    for module in "$@"; do :; done
+    case "$module" in
+        m.test/older) echo v0.9.0 ;;
+        m.test/newer) echo v0.55.0 ;;
+        m.test/same) echo v0.54.0 ;;
+        m.test/pseudo) echo v0.53.1-0.20261126161324-9b1bd87ef490 ;;
+        *) return 1 ;;
+    esac
+}
+floors=""
+` + floorLoop + body + `done
+printf '%s' "$floors"
+`
+	cmd := exec.CommandContext(t.Context(), "sh")
+	cmd.Stdin = strings.NewReader(script)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("buf's floor loop: %v\n%s", err, out)
+	}
+	if got, want := strings.TrimSpace(string(out)), "m.test/older@v0.54.0 m.test/pseudo@v0.54.0"; got != want {
+		t.Errorf("floors applied to buf = %q, want %q", got, want)
+	}
+}
+
+// TestInstallBuf_InstallsThePinnedVersion checks that a developer's buf is the
+// image's: `make install-buf` installs BUF_VERSION, whatever buf is on PATH.
+func TestInstallBuf_InstallsThePinnedVersion(t *testing.T) {
+	pins, err := version.Toolchain()
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipe := repoMakeDryRun(t, "install-buf")
+	if want := "install github.com/bufbuild/buf/cmd/buf@" + pins["BUF_VERSION"]; !strings.Contains(recipe, want) {
+		t.Errorf("make -n install-buf does not run %q:\n%s", want, recipe)
+	}
+	if strings.Contains(recipe, "command -v buf") {
+		t.Errorf("make -n install-buf keeps a buf of another version:\n%s", recipe)
 	}
 }
 
@@ -117,12 +181,16 @@ func TestFloorBuildProblems_NamesEachBrokenRecipe(t *testing.T) {
 }
 
 // openTofuBuildSteps are the steps of the toolchain image's OpenTofu build, in
-// their order: the pinned commit, checked, then the floors applied together,
-// the tool resolved again, and the release build's flags (#4663).
+// their order: the pinned commit, checked and tagged with its release, then the
+// floors applied together, the tool resolved again, and the release build's
+// flags. Without the tag Go stamps the binary v0.0.0, which the image scan
+// reports for every advisory OpenTofu ever fixed (#4663).
 var openTofuBuildSteps = []string{
 	`tofu_commit="$(pin OPENTOFU_COMMIT)"`,
 	`git fetch -q --depth 1 https://github.com/opentofu/opentofu.git "${tofu_commit}";`,
 	`[ "$(git rev-parse HEAD)" = "${tofu_commit}" ] || {`,
+	`[ "$(cat version/VERSION)" = "${tofu_version#v}" ] || {`,
+	`git tag "${tofu_version}";`,
 	floorLoop,
 	`go get $floors;`,
 	`go get ./cmd/tofu;`,
@@ -177,12 +245,14 @@ func TestToolchainImage_BuildsOpenTofuFromSource(t *testing.T) {
 func TestOpenTofuBuildProblems_NamesEachBrokenRecipe(t *testing.T) {
 	good := strings.Join(openTofuBuildSteps, " ")
 	for name, tc := range map[string]struct{ recipe, want string }{
-		"good":            {good, ""},
-		"release binary":  {good + " curl https://github.com/opentofu/opentofu/releases/download/v1/tofu.tar.gz", "release binary"},
-		"no commit check": {strings.Replace(good, openTofuBuildSteps[2], "", 1), "git rev-parse HEAD"},
-		"not again":       {strings.Replace(good, openTofuBuildSteps[5], "", 1), "go get ./cmd/tofu"},
-		"again too late":  {strings.Replace(good, openTofuBuildSteps[5], "", 1) + " " + openTofuBuildSteps[5], "go build"},
-		"no sum database": {good + " GOSUMDB=off", "GOSUMDB"},
+		"good":             {good, ""},
+		"release binary":   {good + " curl https://github.com/opentofu/opentofu/releases/download/v1/tofu.tar.gz", "release binary"},
+		"no commit check":  {strings.Replace(good, openTofuBuildSteps[2], "", 1), "git rev-parse HEAD"},
+		"no version check": {strings.Replace(good, openTofuBuildSteps[3], "", 1), "version/VERSION"},
+		"no release tag":   {strings.Replace(good, openTofuBuildSteps[4], "", 1), "git tag"},
+		"not again":        {strings.Replace(good, openTofuBuildSteps[7], "", 1), "go get ./cmd/tofu"},
+		"again too late":   {strings.Replace(good, openTofuBuildSteps[7], "", 1) + " " + openTofuBuildSteps[7], "go build"},
+		"no sum database":  {good + " GOSUMDB=off", "GOSUMDB"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := strings.Join(openTofuBuildProblems(tc.recipe), "\n")
