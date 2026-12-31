@@ -10,6 +10,7 @@ func TestErrors_WrappingErrorsUnwrapToTheirCause(t *testing.T) {
 	cause := fs.ErrNotExist
 	for _, err := range []error{
 		&UnitLaunchError{Unit: "a", Cause: cause},
+		&ChildStepError{Step: "a", Cause: cause},
 		&ExitHookError{Unit: "a", Cause: cause},
 		&UnitExitedError{Unit: "a", Cause: cause},
 		&RestartBudgetExhaustedError{Unit: "a", Last: cause},

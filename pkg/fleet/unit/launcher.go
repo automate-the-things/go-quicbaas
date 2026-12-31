@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
 
 // Definition is one unit as the supervisor runs it: what to execute, its
@@ -34,6 +36,9 @@ type Definition struct {
 	// unit that is not the supervisor's user can still report readiness and
 	// keep-alives. Nil runs the unit as the supervisor's own user.
 	User *Identity
+	// Seccomp, when set, is the profile of the system calls the unit may
+	// make. ExecLauncher refuses the unit when this build cannot install it.
+	Seccomp *specs.LinuxSeccomp
 	// After names the units that must be ready before this one starts
 	// (supervision.after).
 	After []string
@@ -155,8 +160,10 @@ type Launcher interface {
 	Launch(ctx context.Context, spec Spec) (Child, error)
 }
 
-// ExecLauncher runs a unit's Command as a plain child of this process, born
-// into the unit's cgroup leaf.
+// ExecLauncher runs a unit's Command as a child of this process, born into the
+// unit's cgroup leaf, with no-new-privileges and the unit's seccomp profile
+// set before the command is executed. The program must call RunChild first
+// thing in main; Launch refuses every unit in one that does not.
 type ExecLauncher struct {
 	// Env is the base environment; nil means this process's environment.
 	// The unit's own Env is appended to it.
@@ -166,7 +173,8 @@ type ExecLauncher struct {
 	Stdout, Stderr *os.File
 }
 
-// Launch implements Launcher. ctx bounds the start only: a ctx that has ended
+// Launch implements Launcher. It returns once the unit's command is executed;
+// a step before that which fails starts nothing. ctx bounds the start only: a ctx that has ended
 // starts nothing, and one that ends later leaves the started unit alone.
 func (l *ExecLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 	def := spec.Definition
@@ -194,7 +202,7 @@ func (l *ExecLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 	cmd.SysProcAttr = sysProcAttr(spec)
 	// A later cancellation of ctx does not signal the unit: the supervisor
 	// sends SIGTERM once and escalates to SIGKILL after StopTimeout.
-	if err := cmd.Start(); err != nil {
+	if err := startChild(ctx, cmd, def.Seccomp); err != nil {
 		return nil, &UnitLaunchError{Unit: def.Name, Cause: err}
 	}
 	return &execChild{cmd: cmd}, nil
