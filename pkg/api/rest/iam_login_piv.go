@@ -140,12 +140,18 @@ func (h *IAMHandler) PIVLogin(w http.ResponseWriter, r *http.Request) {
 	ctx = loginContextWithTenant(ctx, tenantID)
 
 	// SPKI first, then legacy hex digest. Either resolves the same user through
-	// qrdb's cert-thumbprint index; an unknown thumbprint fails closed.
-	user, err := store.GetUserByPIVThumbprint(ctx, spkiThumbprint)
-	if err != nil || user == nil {
-		user, err = store.GetUserByPIVThumbprint(ctx, legacyThumbprint)
+	// qrdb's cert-thumbprint index; an unknown thumbprint fails closed. A lookup
+	// that failed is an outage, not a bad credential, and is answered as one;
+	// its cause goes to the audit record only.
+	user, err := lookupPIVUser(ctx, store, spkiThumbprint, legacyThumbprint)
+	if err != nil {
+		h.logPIVLoginFailureAudit(ctx, "", thumbprint, ErrTemporarilyUnavailable,
+			"user lookup failed: "+err.Error(), r)
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
+			NewIAMAPIError(ErrTemporarilyUnavailable, "user lookup is temporarily unavailable"))
+		return
 	}
-	if err != nil || user == nil {
+	if user == nil {
 		h.logPIVLoginFailureAudit(ctx, "", thumbprint, ErrUnauthorized,
 			"no user found for the presented certificate", r)
 		RespondIAMError(w, r, http.StatusUnauthorized,
@@ -258,6 +264,25 @@ func (h *IAMHandler) PIVLogin(w http.ResponseWriter, r *http.Request) {
 		"token_type":    tokens.TokenType,
 		"expires_in":    tokens.ExpiresIn,
 	})
+}
+
+// lookupPIVUser resolves the user bound to a certificate: the SPKI thumbprint
+// first, then the legacy digest. It returns (nil, nil) when neither names a
+// user. A lookup that failed for another reason is returned as an error unless
+// the other lookup found the user, so an outage is not read as an unknown
+// certificate.
+func lookupPIVUser(ctx context.Context, store *iam.IdentityStore, thumbprints ...string) (*iam.User, error) {
+	var failures []error
+	for _, thumbprint := range thumbprints {
+		user, err := store.GetUserByPIVThumbprint(ctx, thumbprint)
+		if err == nil && user != nil {
+			return user, nil
+		}
+		if err != nil && !livenessCauseIsNotFound(err) {
+			failures = append(failures, err)
+		}
+	}
+	return nil, errors.Join(failures...)
 }
 
 // verifyPIVAttestation establishes what the presented certificate chain proves
