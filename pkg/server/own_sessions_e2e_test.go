@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -38,6 +40,7 @@ const (
 	ownOK              = "ok"
 	ownForbidden       = "forbidden"
 	ownUnauthenticated = "unauthenticated"
+	ownNotFound        = "not found"
 )
 
 // ownTenant is the tenant whose accounts call.
@@ -72,7 +75,23 @@ type ownTransport func(t *testing.T, req ownRequest) (outcome, body string)
 // ownSession is one login of an account: its session ID and its tokens.
 type ownSession struct{ sid, access, refresh string }
 
-func (s ownSession) recordID() string { return ownTenant + "." + s.sid }
+// ownListedID matches the ID of a session in the answer of any transport; the
+// MCP answer holds the sessions as an escaped text.
+var ownListedID = regexp.MustCompile(`"id\\?":\s*\\?"([^"\\]+)`)
+
+// ownListed answers the IDs of the sessions a caller is shown, each once.
+func ownListed(t *testing.T, call ownTransport, bearer string) []string {
+	t.Helper()
+	outcome, body := call(t, ownRequest{verb: ownList, bearer: bearer})
+	require.Equal(t, ownOK, outcome, body)
+	var ids []string
+	for _, match := range ownListedID.FindAllStringSubmatch(body, -1) {
+		if !slices.Contains(ids, match[1]) {
+			ids = append(ids, match[1])
+		}
+	}
+	return ids
+}
 
 // ownSessionsNode is a booted node that enforces authorization and serves
 // every transport.
@@ -155,7 +174,8 @@ func (n *ownSessionsNode) userIn(t *testing.T, tenant, name string) *iam.User {
 	return user
 }
 
-// login mints the tokens of a new session of user and stores its record.
+// login mints the tokens of a new session of user, as a login does: no session
+// record is stored.
 func (n *ownSessionsNode) login(t *testing.T, user *iam.User, sid string) ownSession {
 	t.Helper()
 	return n.loginWithKey(t, user, sid, nil)
@@ -183,15 +203,7 @@ func (n *ownSessionsNode) loginWithKey(t *testing.T, user *iam.User, sid string,
 	account, err := n.identities.GetUser(ctx, user.TenantID, user.ID)
 	require.NoError(t, err)
 	n.callers[renewed.AccessToken] = &qrdbsdk.Identity{Subject: account.Username, TenantID: user.TenantID, Roles: account.Roles}
-	session := ownSession{sid: sid, access: renewed.AccessToken, refresh: renewed.RefreshToken}
-	require.NoError(t, n.srv.iamComponents.GetSessionManager().Create(ctx, &iam.SessionExt{
-		ID:        session.recordID(),
-		TenantID:  user.TenantID,
-		UserID:    user.ID,
-		TokenHash: "hash-" + sid,
-		ExpiresAt: time.Now().Add(time.Hour),
-	}))
-	return session
+	return ownSession{sid: sid, access: renewed.AccessToken, refresh: renewed.RefreshToken}
 }
 
 func (n *ownSessionsNode) requireEnded(t *testing.T, what string, session ownSession) {
@@ -202,14 +214,23 @@ func (n *ownSessionsNode) requireEnded(t *testing.T, what string, session ownSes
 	require.Error(t, err, "%s: the refresh token of %s still renews", what, session.sid)
 }
 
-// requireStands checks the access token and the record; a refresh token is
-// spent by renewing it, so it is not tried.
+// requireStands checks that the access token validates and that the refresh
+// token is stored and live; renewing would spend it, so that is not tried.
 func (n *ownSessionsNode) requireStands(t *testing.T, what string, session ownSession) {
 	t.Helper()
 	_, err := n.provider.ValidateAccessToken(n.ctx(t), session.access)
 	require.NoError(t, err, "%s: the access token of %s ended", what, session.sid)
-	_, err = n.srv.iamComponents.GetSessionManager().Get(n.ctx(t), session.recordID())
-	require.NoError(t, err, "%s: the record of %s is gone", what, session.sid)
+	components, ok := n.srv.iamComponents.(*iamComponents)
+	require.True(t, ok, "the node's own IAM components")
+	tokens, ok := components.appStorage.(iam.TokenStorage)
+	require.True(t, ok, "the provider's token store")
+	refresh, err := tokens.GetTokenByValue(n.ctx(t), session.refresh)
+	require.NoError(t, err, "%s: the refresh token of %s is gone", what, session.sid)
+	require.Equal(t, iam.TokenTypeRefresh, refresh.TokenType)
+	require.True(t, refresh.Expires.After(time.Now()), "%s: the refresh token of %s expired", what, session.sid)
+	revoked, err := tokens.IsTokenRevoked(n.ctx(t), refresh.JTI)
+	require.NoError(t, err)
+	require.False(t, revoked, "%s: the refresh token of %s ended", what, session.sid)
 }
 
 // TestOwnSessions_BuiltInUserRoleEndsThem: over every network transport of a
@@ -226,7 +247,17 @@ func TestOwnSessions_BuiltInUserRoleEndsThem(t *testing.T) {
 			prefix := "own-" + strings.ToLower(name)
 			user := n.user(t, prefix)
 			current := n.login(t, user, prefix+"-current")
-			a, b, c := n.login(t, user, prefix+"-a"), n.login(t, user, prefix+"-b"), n.login(t, user, prefix+"-c")
+			own := ownListed(t, call, current.access)
+			require.Len(t, own, 1, "the list shows the login it is asked with")
+			currentID := own[0]
+			a := n.login(t, user, prefix+"-a")
+			own = ownListed(t, call, current.access)
+			require.Len(t, own, 2, "the list shows a new login")
+			aID := own[0]
+			if aID == currentID {
+				aID = own[1]
+			}
+			b, c := n.login(t, user, prefix+"-b"), n.login(t, user, prefix+"-c")
 			must := func(req ownRequest) string {
 				t.Helper()
 				outcome, body := call(t, req)
@@ -234,20 +265,22 @@ func TestOwnSessions_BuiltInUserRoleEndsThem(t *testing.T) {
 				return body
 			}
 
-			listed := must(ownRequest{verb: ownList, bearer: current.access})
-			for _, session := range []ownSession{current, a, b, c} {
-				assert.Contains(t, listed, session.recordID())
-			}
-			assert.Contains(t, must(ownRequest{verb: ownGet, bearer: current.access, session: a.recordID()}), a.recordID())
+			assert.Len(t, ownListed(t, call, current.access), 4)
+			assert.Contains(t, must(ownRequest{verb: ownGet, bearer: current.access, session: aID}), aID)
 
-			must(ownRequest{verb: ownRevoke, bearer: current.access, session: a.sid})
+			must(ownRequest{verb: ownRevoke, bearer: current.access, session: aID})
 			n.requireEnded(t, "revoke", a)
 			n.requireStands(t, "revoke", b)
+			n.requireStands(t, "revoke", current)
+			own = ownListed(t, call, current.access)
+			assert.Len(t, own, 3)
+			assert.NotContains(t, own, aID, "an ended session is listed")
 
-			must(ownRequest{verb: ownRevokeOthers, bearer: current.access, session: current.sid})
+			must(ownRequest{verb: ownRevokeOthers, bearer: current.access, session: currentID})
 			n.requireEnded(t, "revoke others", b)
 			n.requireEnded(t, "revoke others", c)
 			n.requireStands(t, "revoke others", current)
+			assert.Equal(t, []string{currentID}, ownListed(t, call, current.access))
 
 			must(ownRequest{verb: ownRevokeAll, bearer: current.access})
 			n.requireEnded(t, "revoke all", current)
@@ -261,9 +294,9 @@ func TestOwnSessions_BuiltInUserRoleEndsThem(t *testing.T) {
 }
 
 // TestOwnSessions_AnotherAccountRefused: over every network transport, the
-// same kind of account is refused another account's session by each verb, and
-// a call without a bearer is refused as unauthenticated. The other account's
-// session stands.
+// same kind of account is refused the list and the end of another account, and
+// does not find a session of it by the ID its owner is shown. A call without a
+// bearer is refused as unauthenticated. The other account's session stands.
 func TestOwnSessions_AnotherAccountRefused(t *testing.T) {
 	n := newOwnSessionsNode(t)
 	for name, call := range n.transports {
@@ -273,32 +306,44 @@ func TestOwnSessions_AnotherAccountRefused(t *testing.T) {
 			mine, theirs := n.login(t, caller, prefix+"-mine"), n.login(t, owner, prefix+"-theirs")
 			account := strconv.FormatUint(owner.ID, 10)
 
-			for _, req := range []ownRequest{
-				{verb: ownList, account: account},
-				{verb: ownGet, session: theirs.recordID()},
-				{verb: ownRevoke, session: theirs.sid},
-				{verb: ownRevokeOthers, session: theirs.sid},
-				{verb: ownRevokeAll, account: account},
+			shown := ownListed(t, call, theirs.access)
+			require.Len(t, shown, 1)
+			theirID := shown[0]
+
+			for _, tc := range []struct {
+				req  ownRequest
+				want string
+			}{
+				{ownRequest{verb: ownList, account: account}, ownForbidden},
+				{ownRequest{verb: ownGet, session: theirID}, ownNotFound},
+				{ownRequest{verb: ownRevoke, session: theirID}, ownNotFound},
+				{ownRequest{verb: ownRevokeOthers, session: theirID}, ownNotFound},
+				{ownRequest{verb: ownRevokeAll, account: account}, ownForbidden},
 			} {
+				req := tc.req
 				req.bearer = mine.access
 				outcome, body := call(t, req)
-				assert.Equal(t, ownForbidden, outcome, "%s: %s", req.verb, body)
-				assert.NotContains(t, body, theirs.recordID(), "%s", req.verb)
+				assert.Equal(t, tc.want, outcome, "%s: %s", req.verb, body)
+				assert.NotContains(t, body, ownTenant+"."+theirs.sid, "%s", req.verb)
+				assert.NotContains(t, body, owner.Username, "%s", req.verb)
+				if req.session == "" { // an answer may repeat the ID it was asked for
+					assert.NotContains(t, body, theirID, "%s", req.verb)
+				}
 				n.requireStands(t, string(req.verb), theirs)
 				n.requireStands(t, string(req.verb), mine)
 			}
 
-			outcome, body := call(t, ownRequest{verb: ownList, bearer: mine.access})
-			require.Equal(t, ownOK, outcome, body)
-			assert.NotContains(t, body, theirs.recordID(), "a list holds only the caller's own sessions")
+			own := ownListed(t, call, mine.access)
+			assert.Len(t, own, 1)
+			assert.NotContains(t, own, theirID, "a list holds only the caller's own sessions")
 
 			for _, verb := range []ownVerb{ownList, ownGet, ownRevoke, ownRevokeOthers, ownRevokeAll, ownLogout} {
-				outcome, body := call(t, ownRequest{verb: verb, session: theirs.recordID(), token: theirs.access})
+				outcome, body := call(t, ownRequest{verb: verb, session: theirID, token: theirs.access})
 				assert.Equal(t, ownUnauthenticated, outcome, "%s without a bearer: %s", verb, body)
 			}
 			n.requireStands(t, "no bearer", theirs)
 
-			outcome, body = call(t, ownRequest{verb: ownRevokeAll, bearer: mine.access})
+			outcome, body := call(t, ownRequest{verb: ownRevokeAll, bearer: mine.access})
 			require.Equal(t, ownOK, outcome, body)
 			n.requireStands(t, "the caller ends all of its own", theirs)
 		})
@@ -440,6 +485,8 @@ func ownOverREST(client *http.Client, base string) ownTransport {
 			return ownForbidden, answer
 		case code == http.StatusUnauthorized:
 			return ownUnauthenticated, answer
+		case code == http.StatusNotFound:
+			return ownNotFound, answer
 		}
 		return "other", answer
 	}
@@ -478,6 +525,8 @@ func ownOverGRPC(conn ggrpc.ClientConnInterface) ownTransport {
 			return ownForbidden, err.Error()
 		case codes.Unauthenticated:
 			return ownUnauthenticated, err.Error()
+		case codes.NotFound:
+			return ownNotFound, err.Error()
 		default:
 			return "other", err.Error()
 		}
@@ -544,6 +593,8 @@ func ownOverMCP(client *http.Client, url string) ownTransport {
 			return ownUnauthenticated, body
 		case strings.Contains(lower, "forbidden"), strings.Contains(lower, "permission denied"):
 			return ownForbidden, body
+		case strings.Contains(lower, "not found"):
+			return ownNotFound, body
 		}
 		return "other", body
 	}
