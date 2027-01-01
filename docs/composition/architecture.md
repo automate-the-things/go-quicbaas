@@ -73,7 +73,7 @@ All storage, users, tenants and API servers use that node.
 |---|---|
 | `storage.data_dir` | Data directory. `seal.barrier_dir` is used when it is empty |
 | `storage.backend` | `memory`, `file` or `pebble`. An empty or unknown value gives `memory`. `quicbaasd` always sets `pebble` when it starts a server |
-| `seal.enabled`, `seal.strategy`, `seal.threshold`, `seal.total_shares` | The barrier seal. A `seal.strategy` set in the config file or the environment wins; else the strategy recorded by `quicbaasd init`, which also turns the seal on; else `passphrase` |
+| `seal.enabled`, `seal.strategy`, `seal.threshold`, `seal.total_shares` | The barrier seal. A `seal.strategy` other than `auto`, set in the config file or the environment, wins; else the strategy recorded by `quicbaasd init`, which also turns the seal on. With none recorded, `auto` chooses one and an unset key gives `passphrase` |
 | `security.require_authz` | Turns authorization on |
 | `iam.spiffe_trust_domain` | SPIFFE trust domain |
 | `server.*` | Listen address and ports of the REST, gRPC and MCP servers, and the Unix socket. The network servers share one bind address; different `bind_address` values are refused with a `ValidationError` |
@@ -115,6 +115,8 @@ The backend that stores keys is chosen by the `crypto:` block. See
 `vault` each need the build tag of the same name. A strategy that is not
 compiled in stops the start with `StrategyNotCompiledError`; one that cannot be
 opened stops it with `StrategyBuildError`. There is no fallback to software.
+With `seal.strategy: auto`, a node whose recorded hardware strategy is not
+available stays sealed and logs an error that names it.
 
 ### Device backends
 
