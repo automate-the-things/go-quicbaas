@@ -550,8 +550,8 @@ type denyRule struct {
 	tenant    string
 	actions   []string
 	resources []string
-	// conditional is set for a rule with a condition that reads the resource
-	// or the action, and so can decide two permissions differently.
+	// conditional is set for a rule with a condition that can decide two
+	// permissions differently (readsPermission).
 	conditional bool
 	// open asks go-qrdb whether the rule selects a caller (openRulePolicy).
 	open *qrdbsdk.ABACPolicy
@@ -581,11 +581,18 @@ func NewDenyRuleSet(policies []*qrdbsdk.ABACPolicy) *DenyRuleSet {
 	return set
 }
 
-// readsPermission reports whether condition can read the resource or the action
-// it is evaluated for. The name anywhere in the text counts, also inside a
-// literal, so the answer is never false for a condition that does.
+// readsPermission reports whether condition can read more than the caller and
+// the time: the resource or the action it is evaluated for, the request's
+// context, or a variable of the policy, whose definition is not looked at. The
+// roots of go-qrdb's policy language are subject, resource, request and time,
+// so a condition that is not counted here reads the caller, the time and
+// literals only. The text counts anywhere, also inside a literal. A condition
+// counted without need refuses a wildcard scope to more callers; it never
+// grants more.
 func readsPermission(condition qrdbsdk.ABACCondition) bool {
-	return strings.Contains(condition.Expression, "resource") || strings.Contains(condition.Expression, "action")
+	return slices.ContainsFunc([]string{"resource", "action", "request", "${"}, func(name string) bool {
+		return strings.Contains(condition.Expression, name)
+	})
 }
 
 // openRulePolicy returns a policy with the subjects of policy and, as its one
@@ -622,8 +629,8 @@ func openRulePolicy(policy *qrdbsdk.ABACPolicy, rule qrdbsdk.ABACRule) *qrdbsdk.
 // before the wildcard scope is granted in tenantID, once it allowed every
 // permission in registered that the scope covers. open holds a policy
 // (openRulePolicy) for each rule that no finite list answers: one with a
-// condition on the resource or the action, or with a glob or variable in its
-// resource, matches any number of permissions under the scope and need not
+// condition that can read the permission (readsPermission), or with a glob or
+// variable in its resource, matches any number of permissions under the scope and need not
 // decide all of them alike.
 func (s *DenyRuleSet) unregistered(tenantID, scope string, registered []qrdbsdk.Permission) (pairs []permissionPair, open []*qrdbsdk.ABACPolicy) {
 	tenantID = qrdbsdk.NormalizeTenantID(tenantID)
