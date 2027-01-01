@@ -207,6 +207,88 @@ func TestLoadWithoutVerifierRefuses(t *testing.T) {
 	}
 }
 
+// ownedEval, systemEval and ownedSystemEval are limitEval with a rule about
+// the kind's writer.
+type ownedEval struct {
+	limitEval
+	owner string
+}
+
+func (o ownedEval) Owner() string { return o.owner }
+
+type systemEval struct {
+	limitEval
+	only bool
+}
+
+func (s systemEval) SystemOnly() bool { return s.only }
+
+type ownedSystemEval struct{ ownedEval }
+
+func (ownedSystemEval) SystemOnly() bool { return true }
+
+// changingOwner names an owner until it is cleared.
+type changingOwner struct {
+	limitEval
+	owner string
+}
+
+func (c *changingOwner) Owner() string { return c.owner }
+
+func TestRules_AnsweredByTheRegisteredEvaluator(t *testing.T) {
+	changing := &changingOwner{limitEval{"changing"}, "grants"}
+	e, err := NewEngine(keys,
+		limitEval{"plain"},
+		ownedEval{limitEval{"owned"}, "grants"},
+		systemEval{limitEval{"system"}, true},
+		systemEval{limitEval{"not-system"}, false},
+		ownedSystemEval{ownedEval{limitEval{"both"}, "grants"}},
+		changing,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := NewStore(newMemResolver(), e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for kind, want := range map[Kind]KindRules{
+		"plain":      {},
+		"owned":      {Owner: "grants"},
+		"system":     {SystemOnly: true},
+		"not-system": {},
+		"both":       {Owner: "grants", SystemOnly: true},
+		"changing":   {Owner: "grants"},
+	} {
+		if got, err := e.Rules(kind); err != nil || got != want {
+			t.Errorf("Engine.Rules(%q) = %+v, %v; want %+v", kind, got, err, want)
+		}
+		if got, err := st.Rules(kind); err != nil || got != want {
+			t.Errorf("Store.Rules(%q) = %+v, %v; want %+v", kind, got, err, want)
+		}
+	}
+	for kind, want := range map[Kind]error{"absent": ErrUnknownKind, "": ErrUnknownKind, "iam": ErrIAMKind} {
+		if _, err := st.Rules(kind); !errors.Is(err, want) {
+			t.Errorf("Rules(%q) err = %v, want %v", kind, err, want)
+		}
+	}
+	// An owner that goes away does not open the kind to every writer.
+	changing.owner = ""
+	if _, err := e.Rules("changing"); !errors.Is(err, ErrOwnerRequired) {
+		t.Errorf("Rules without an owner err = %v, want ErrOwnerRequired", err)
+	}
+}
+
+// The document may be right, only the writer is not, so no transport may read
+// these refusals as an invalid document.
+func TestWriterErrorsAreNotInvalidDocuments(t *testing.T) {
+	for _, err := range []error{ErrOwnedKind, ErrSystemKind} {
+		if errors.Is(err, ErrInvalidDoc) {
+			t.Errorf("%v is an ErrInvalidDoc", err)
+		}
+	}
+}
+
 func TestRegisterRefuses(t *testing.T) {
 	e := newEngine(t)
 	for name, tc := range map[string]struct {
@@ -218,6 +300,7 @@ func TestRegisterRefuses(t *testing.T) {
 		"iam any case":  {limitEval{"AuthZ"}, ErrIAMKind},
 		"empty kind":    {limitEval{""}, ErrEmptyKind},
 		"nil evaluator": {nil, ErrNilEvaluator},
+		"no owner":      {ownedEval{limitEval{KindLifecycle}, ""}, ErrOwnerRequired},
 	} {
 		if err := e.Register(tc.ev); !errors.Is(err, tc.want) {
 			t.Errorf("%s: Register err = %v, want %v", name, err, tc.want)

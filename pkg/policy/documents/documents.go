@@ -7,6 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 )
@@ -61,8 +64,32 @@ func New(store *policy.Store, signer policy.Signer, keys KeyProvisioner) (*Servi
 }
 
 // Put signs doc with tenant's key and stores it. A document naming another
-// tenant is refused: a caller writes only its own tenant's documents.
+// tenant is refused: a caller writes only its own tenant's documents. A kind
+// that a component owns is refused (policy.ErrOwnedKind), and so is, outside
+// the system tenant, a kind only that tenant holds (policy.ErrSystemKind).
 func (s *Service) Put(ctx context.Context, tenant string, doc policy.Document) (policy.SignedDocument, error) {
+	return s.put(ctx, "", tenant, doc)
+}
+
+// PutOwned is Put for the component that owns doc's kind, which names itself
+// as owner. Any other owner, an empty one and a kind nobody owns are
+// policy.ErrOwnedKind; a system kind is refused outside the system tenant as
+// in Put.
+//
+// The owner is the calling component's own word and proves nothing about a
+// remote caller, so no transport may reach PutOwned: it is not in Servicer,
+// and must not be added to it.
+func (s *Service) PutOwned(ctx context.Context, owner, tenant string, doc policy.Document) (policy.SignedDocument, error) {
+	if owner == "" {
+		return policy.SignedDocument{}, fmt.Errorf("%w: %s/%s", policy.ErrOwnedKind, doc.Kind, doc.Name)
+	}
+	return s.put(ctx, owner, tenant, doc)
+}
+
+// put checks doc and its kind's rules, then signs and stores it. The writer
+// is the component that writes, empty for the document verbs. Every refusal
+// comes before the key is made or anything is signed.
+func (s *Service) put(ctx context.Context, writer, tenant string, doc policy.Document) (policy.SignedDocument, error) {
 	if tenant == "" {
 		return policy.SignedDocument{}, policy.ErrTenantRequired
 	}
@@ -73,6 +100,9 @@ func (s *Service) Put(ctx context.Context, tenant string, doc policy.Document) (
 		return policy.SignedDocument{}, policy.ErrWrongTenant
 	}
 	if err := checkSpecObject(doc.Spec); err != nil {
+		return policy.SignedDocument{}, err
+	}
+	if err := s.checkWriter(writer, doc); err != nil {
 		return policy.SignedDocument{}, err
 	}
 	if err := s.keys.EnsureKey(ctx, tenant); err != nil {
@@ -86,6 +116,27 @@ func (s *Service) Put(ctx context.Context, tenant string, doc policy.Document) (
 		return policy.SignedDocument{}, err
 	}
 	return sd, nil
+}
+
+// checkWriter holds writer and the document's tenant to the rules the kind's
+// evaluator states.
+func (s *Service) checkWriter(writer string, doc policy.Document) error {
+	rules, err := s.store.Rules(doc.Kind)
+	if err != nil {
+		// A document without a kind or with an invalid name is reported as
+		// an invalid document, before its kind is said to be unknown.
+		if _, perr := doc.Payload(); perr != nil {
+			return perr
+		}
+		return err
+	}
+	if rules.Owner != writer {
+		return fmt.Errorf("%w: %s/%s", policy.ErrOwnedKind, doc.Kind, doc.Name)
+	}
+	if rules.SystemOnly && !qrdbsdk.IsSystemTenant(doc.Tenant) {
+		return fmt.Errorf("%w: %s/%s", policy.ErrSystemKind, doc.Kind, doc.Name)
+	}
+	return nil
 }
 
 // checkSpecObject refuses a spec whose top level is not a JSON object (null,

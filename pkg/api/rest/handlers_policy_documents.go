@@ -149,6 +149,8 @@ var policyDocumentStatuses = []struct {
 	{policy.ErrNotFound, http.StatusNotFound},
 	{policy.ErrStaleVersion, http.StatusPreconditionFailed},
 	{policy.ErrWrongTenant, http.StatusForbidden},
+	{policy.ErrOwnedKind, http.StatusForbidden},
+	{policy.ErrSystemKind, http.StatusForbidden},
 	{policy.ErrTenantRequired, http.StatusBadRequest},
 	{policy.ErrUnknownKind, http.StatusBadRequest},
 	{policy.ErrIAMKind, http.StatusBadRequest},

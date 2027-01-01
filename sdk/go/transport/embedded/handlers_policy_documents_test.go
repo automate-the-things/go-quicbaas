@@ -141,6 +141,8 @@ func TestPolicyDocumentsEmbedded_MapsErrors(t *testing.T) {
 		{policy.ErrNotFound, sdkerrors.CodeNotFound},
 		{policy.ErrStaleVersion, sdkerrors.CodePreconditionFailed},
 		{policy.ErrWrongTenant, sdkerrors.CodeForbidden},
+		{policy.ErrOwnedKind, sdkerrors.CodeForbidden},
+		{policy.ErrSystemKind, sdkerrors.CodeForbidden},
 		{policy.ErrTenantRequired, sdkerrors.CodeInvalidInput},
 		{policy.ErrUnknownKind, sdkerrors.CodeInvalidInput},
 		{policy.ErrIAMKind, sdkerrors.CodeInvalidInput},

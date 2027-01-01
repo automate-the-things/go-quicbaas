@@ -54,6 +54,11 @@ func NewStore(resolver qrdbsdk.TenantStoreResolver, e *Engine) (*Store, error) {
 	return &Store{resolver: resolver, engine: e}, nil
 }
 
+// Rules returns the kind's rules from the store's engine (Engine.Rules).
+func (s *Store) Rules(kind Kind) (KindRules, error) {
+	return s.engine.Rules(kind)
+}
+
 // Put verifies sd for tenant and stores it under policy/<kind>/<name>. A
 // document that does not verify is refused and nothing is written. The
 // version must rise with every change: a lower version, or the stored version

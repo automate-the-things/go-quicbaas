@@ -116,6 +116,8 @@ var policyDocumentCodes = []struct {
 	{policy.ErrNotFound, codes.NotFound},
 	{policy.ErrStaleVersion, codes.FailedPrecondition},
 	{policy.ErrWrongTenant, codes.PermissionDenied},
+	{policy.ErrOwnedKind, codes.PermissionDenied},
+	{policy.ErrSystemKind, codes.PermissionDenied},
 	{policy.ErrTenantRequired, codes.InvalidArgument},
 	{policy.ErrUnknownKind, codes.InvalidArgument},
 	{policy.ErrIAMKind, codes.InvalidArgument},

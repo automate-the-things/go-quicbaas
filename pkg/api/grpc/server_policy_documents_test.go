@@ -93,6 +93,8 @@ func TestPolicyDocumentServer_StatusMapping(t *testing.T) {
 		{fmt.Errorf("%w: admission/x", policy.ErrNotFound), codes.NotFound},
 		{policy.ErrStaleVersion, codes.FailedPrecondition},
 		{policy.ErrWrongTenant, codes.PermissionDenied},
+		{fmt.Errorf("%w: test/x", policy.ErrOwnedKind), codes.PermissionDenied},
+		{fmt.Errorf("%w: test/x", policy.ErrSystemKind), codes.PermissionDenied},
 		{policy.ErrTenantRequired, codes.InvalidArgument},
 		{policy.ErrUnknownKind, codes.InvalidArgument},
 		{policy.ErrIAMKind, codes.InvalidArgument},

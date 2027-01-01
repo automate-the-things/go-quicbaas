@@ -97,6 +97,21 @@ configured rules and does not read the document.
 Image admission at launch is configured in code, not by a document
 ([Measured launch](../service-plane/architecture.md#measured-launch)).
 
+A kind is registered by its evaluator: `kinds.Evaluators` lists one for each
+kind the engine knows, and the engine takes no second one. The evaluator also
+states who writes the kind, by implementing a further interface of `pkg/policy`
+beside `Evaluator`. No other list registers a kind.
+
+| Interface | Rule |
+|---|---|
+| none | The document verbs write the kind, for any tenant whose document the kind accepts. Every kind on main is of this sort: `process-unit` refuses another tenant's document when its spec is validated (`ErrInvalidSpec`), and `admission` accepts no new document (`ErrReadOnlyKind`) |
+| `OwnedEvaluator` | One component writes the kind, the one `Owner()` names. The document verbs refuse to write it (`ErrOwnedKind`). The owner writes with `documents.Service.PutOwned`, which no transport reaches. An evaluator whose owner is empty is not registered (`ErrOwnerRequired`) |
+| `SystemEvaluator` | When `SystemOnly()` is true, only the system tenant holds the kind. A write for another tenant is refused (`ErrSystemKind`), the owner's too |
+
+A kind may have both rules. A write these rules refuse is refused before a key is
+made or anything is signed. Reading does not change: a document of such a kind is served,
+verified and evaluated as any other. `Engine.Rules` answers a kind's rules.
+
 `sandbox-network` and `workload-network` are different kinds: the first limits
 the networks a sandbox may join, the second is traffic policy between units.
 
@@ -265,6 +280,9 @@ wrapped with its kind and name:
 | `ErrWrongTenant`, `ErrTenantRequired` | The document belongs to another tenant, or names none |
 | `ErrUnknownKind` | No evaluator is registered for the kind |
 | `ErrIAMKind` | The kind names an IAM decision |
+| `ErrOwnedKind` | A write of an owned kind by anyone but its owner (§2). Forbidden on every transport, like `ErrWrongTenant` |
+| `ErrSystemKind` | A write of a kind only the system tenant holds, for another tenant (§2). Forbidden on every transport |
+| `ErrOwnerRequired` | An evaluator of an owned kind names no owner; it is not registered |
 | `ErrInvalidDoc`, `ErrInvalidSpec` | The envelope or the spec fails validation |
 | `ErrReadOnlyKind` | A put names `admission`, which accepts no new documents. It is an `ErrInvalidDoc` |
 | `ErrNotLoaded` | A document is evaluated without `Engine.Load` |
