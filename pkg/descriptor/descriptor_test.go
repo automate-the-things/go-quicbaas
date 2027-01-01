@@ -49,7 +49,7 @@ type fixture struct {
 	t      *testing.T
 	keys   map[string]crypto.Signer // tenant -> signer, key id = tenant
 	ring   *Keyring
-	shard  *fakeShard
+	stores *tenantStores
 	store  *KVStore
 	reg    *Registry
 	app    *Applier
@@ -63,9 +63,12 @@ func newFixture(t *testing.T, tenants ...string) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{t: t, keys: map[string]crypto.Signer{}, ring: &Keyring{}, shard: &fakeShard{data: map[string][]byte{}}, reg: reg,
+	f := &fixture{t: t, keys: map[string]crypto.Signer{}, ring: &Keyring{}, stores: &tenantStores{}, reg: reg,
 		ctx: context.Background(), scheme: DefaultScheme}
-	f.store = f.shard.store(t)
+	f.store, err = NewKVStore(f.stores)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tn := range tenants {
 		// local-keygen-ok: stands in for the tenant's go-xkms release signing key.
 		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -99,15 +102,13 @@ func widget(name string, size int) string {
 // put stores an object another writer class made.
 func (f *fixture) put(tenant string, o *Object) {
 	f.t.Helper()
-	key, err := objectKey(tenant, o.Ref)
-	if err != nil {
-		f.t.Fatal(err)
-	}
 	raw, err := json.Marshal(o)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	f.shard.data[key] = raw
+	if err := f.stores.mem(f.t, tenant).MemoryKVStore.Put(f.ctx, objectKey(o.Ref), raw); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 func ops(p *Plan) string {
@@ -425,7 +426,7 @@ func TestDuplicateInSetRefused(t *testing.T) {
 
 func TestStoreFailureWrapped(t *testing.T) {
 	f := newFixture(t, "t1")
-	f.shard.getErr = errors.New("disk on fire")
+	f.stores.mem(t, "t1").getErr = errors.New("disk on fire")
 	_, err := f.app.Apply(f.ctx, "t1", "", []*provenance.Envelope{f.sign("t1", svc("a", "x"))}, false)
 	if !errors.Is(err, ErrStore) || !strings.Contains(err.Error(), "disk on fire") {
 		t.Fatalf("store failure: %v", err)

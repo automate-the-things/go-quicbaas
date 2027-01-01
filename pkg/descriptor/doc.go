@@ -21,5 +21,14 @@
 // class is refused with a WriterClassError, and one of another set with an
 // OtherSetError. A pruned object is marked deleting and its record stays.
 //
+// The records rest in the store of the tenant that declares them, which a
+// go-qrdb tenant store resolver answers on every call: an object under
+// descriptor/objects/ and a set under descriptor/sets/, the tenant named by its
+// store and not by its keys. An apply is one guarded batch of that store
+// (PutAllIfAllUnchanged); a store that cannot commit one is refused with
+// ErrNotAtomic and is never written key by key. A store that cannot be
+// resolved, a sealed tenant's above all, is an error: it is never read as a
+// tenant that declares nothing.
+//
 // The package links no Kubernetes code.
 package descriptor

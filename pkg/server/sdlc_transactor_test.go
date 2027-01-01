@@ -11,7 +11,6 @@ import (
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/cas"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/descriptor"
 	"github.com/jeremyhahn/go-quicbaas/pkg/provenance"
@@ -95,45 +94,66 @@ func (plainVerifier) Verify(_ context.Context, _ string, env *provenance.Envelop
 	return env.Payload, nil
 }
 
-// TestDescriptorSet_StandaloneStoresTheSet: a descriptor set applied through
-// the server's arbiter on a real standalone node is stored, read back,
-// changed and pruned.
+// TestDescriptorSet_StandaloneStoresTheSet: a descriptor set applied on a
+// real standalone node, memory and Pebble, rests in the tenant's own store,
+// written through go-qrdb's guarded batch: it is stored, read back, changed and
+// pruned, another tenant lists none of it, and the platform shard holds no key
+// of it.
 func TestDescriptorSet_StandaloneStoresTheSet(t *testing.T) {
-	node := buildMemoryStandaloneNode(t)
-	t.Cleanup(func() { closeBindingTestNode(t, node) })
-	tx, err := standaloneServer(t, node, config.ServerModeStandalone).sdlcTransactor(node.Client())
-	if err != nil {
-		t.Fatalf("sdlcTransactor() error = %v", err)
-	}
-	guard, err := cas.NewWriter(tx, node.Client().KV(), nil)
-	if err != nil {
-		t.Fatalf("NewWriter() error = %v", err)
-	}
-	store, err := descriptor.NewKVStore(guard, serviceplane.QRDBReader(node.Client().KV()))
-	if err != nil {
-		t.Fatalf("NewKVStore() error = %v", err)
-	}
-	reg, err := descriptor.NewRegistry(&descriptor.TypedKind[struct {
-		Size int `json:"size"`
-	}]{Version: "test.example/v1", KindName: "Widget", WriterClass: descriptor.ClassDescriptor})
-	if err != nil {
-		t.Fatalf("NewRegistry() error = %v", err)
-	}
-	app := &descriptor.Applier{Registry: reg, Store: store, Verifier: plainVerifier{}}
-	widget := func(name, size string) *provenance.Envelope {
-		return &provenance.Envelope{Payload: []byte(`{"apiVersion":"test.example/v1","kind":"Widget","metadata":{"name":"` + name + `"},"spec":{"size":` + size + `}}`)}
-	}
-	ctx := context.Background()
-	for _, docs := range [][]*provenance.Envelope{{widget("a", "1"), widget("b", "1")}, {widget("a", "2")}} {
-		if _, err := app.Apply(ctx, "t1", "", docs, true); err != nil {
-			t.Fatalf("Apply() error = %v", err)
-		}
-	}
-	objs, err := store.List(ctx, "t1")
-	if err != nil || len(objs) != 2 {
-		t.Fatalf("List() = %d objects, %v; want 2", len(objs), err)
-	}
-	if a, b := objs[0], objs[1]; a.Deleting || !strings.Contains(string(a.Document), `"size":2`) || !b.Deleting || b.Generation != 2 {
-		t.Fatalf("stored a = %+v, b = %+v; want a changed and b marked deleting at generation 2", a, b)
+	for name, build := range map[string]func(*testing.T) *qrdbnode.Node{
+		"memory": func(t *testing.T) *qrdbnode.Node { return buildMemoryStandaloneNode(t) },
+		"pebble": buildPebbleStandaloneNode,
+	} {
+		t.Run(name, func(t *testing.T) {
+			node := build(t)
+			t.Cleanup(func() { closeBindingTestNode(t, node) })
+			svcs := node.Services()
+			if svcs == nil || svcs.StoreResolver == nil {
+				t.Fatal("the standalone node exposes no tenant store resolver")
+			}
+			store, err := descriptor.NewKVStore(svcs.StoreResolver)
+			if err != nil {
+				t.Fatalf("NewKVStore() error = %v", err)
+			}
+			reg, err := descriptor.NewRegistry(&descriptor.TypedKind[struct {
+				Size int `json:"size"`
+			}]{Version: "test.example/v1", KindName: "Widget", WriterClass: descriptor.ClassDescriptor})
+			if err != nil {
+				t.Fatalf("NewRegistry() error = %v", err)
+			}
+			app := &descriptor.Applier{Registry: reg, Store: store, Verifier: plainVerifier{}}
+			widget := func(name, size string) *provenance.Envelope {
+				return &provenance.Envelope{Payload: []byte(`{"apiVersion":"test.example/v1","kind":"Widget","metadata":{"name":"` + name + `"},"spec":{"size":` + size + `}}`)}
+			}
+			ctx := context.Background()
+			for _, docs := range [][]*provenance.Envelope{{widget("a", "1"), widget("b", "1")}, {widget("a", "2")}} {
+				if _, err := app.Apply(ctx, "t1", "", docs, true); err != nil {
+					t.Fatalf("Apply() error = %v", err)
+				}
+			}
+			objs, err := store.List(ctx, "t1")
+			if err != nil || len(objs) != 2 {
+				t.Fatalf("List() = %d objects, %v; want 2", len(objs), err)
+			}
+			if a, b := objs[0], objs[1]; a.Deleting || !strings.Contains(string(a.Document), `"size":2`) || !b.Deleting || b.Generation != 2 {
+				t.Fatalf("stored a = %+v, b = %+v; want a changed and b marked deleting at generation 2", a, b)
+			}
+			if other, err := store.List(ctx, "t2"); err != nil || len(other) != 0 {
+				t.Fatalf("List() of a second tenant = %d objects, %v; want none", len(other), err)
+			}
+			if _, err := store.Get(ctx, "t2", objs[0].Ref); !errors.Is(err, descriptor.ErrNotFound) {
+				t.Fatalf("Get() of the first tenant's ref by a second tenant: error = %v, want ErrNotFound", err)
+			}
+			var onShard []string
+			if err := serviceplane.QRDBReader(node.Client().KV()).Scan(ctx, "__sys:descriptor/", func(key string, _ []byte) error {
+				onShard = append(onShard, key)
+				return nil
+			}); err != nil {
+				t.Fatalf("Scan() of the platform shard error = %v", err)
+			}
+			if len(onShard) != 0 {
+				t.Fatalf("the platform shard holds %v, want no descriptor key", onShard)
+			}
+		})
 	}
 }
