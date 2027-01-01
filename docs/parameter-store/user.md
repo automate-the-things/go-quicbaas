@@ -74,6 +74,38 @@ curl -s -X POST "$BASE/search" \
 
 A parameter must carry every tag you name.
 
+### Set several at once
+
+```bash
+curl -s -X POST "$BASE/batch/set" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"parameters": [
+        {"path": "/app/database/host", "value": "ZGIuZXhhbXBsZS5jb20="},
+        {"path": "/app/database/port", "value": "NTQzMg==", "type": "number"},
+        {"path": "/app/database/name", "value": "bXlhcHA="}]}'
+```
+
+A batch set is not atomic: the parameters are stored one after the other and
+the first failure stops the batch. If the first parameter fails, nothing is
+stored and the answer is an error. If a later one fails, the answer is
+`200 OK` and the parameters before it stay stored, so read `success` of each
+result:
+
+```json
+{
+  "results": [
+    {"path": "/app/database/host", "created": true, "success": true},
+    {"path": "/app/database/port", "created": false, "success": false,
+     "error": "the request could not be completed"},
+    {"path": "/app/database/name", "created": false, "success": false,
+     "error": "not tried: an earlier parameter of the batch failed"}
+  ],
+  "timestamp": "2024-01-15T12:00:00Z"
+}
+```
+
+Send the parameters that were not stored again once the failure is resolved.
+
 ### Delete
 
 ```bash
@@ -88,6 +120,6 @@ curl -X DELETE "$BASE/app/prod/db/host" -H "Authorization: Bearer $TOKEN"
 | `404` for a parameter that is in the list | It has expired |
 | A list shows only paths | Add `with_values=true` |
 | `403` | The token lacks the permission in [api.md](api.md) |
-| Part of a batch set is missing | A write failed part way and the ones after it were not made. Send the batch again |
+| Part of a batch set is missing | A write failed part way and the ones after it were not made. Read `success` of each result, and send the ones that were not stored again |
 | A value set through MCP reads back as base64 | MCP stores the text as sent; do not encode it |
 | A gRPC list shows only the first level | `recursive` is false when it is absent; set it |

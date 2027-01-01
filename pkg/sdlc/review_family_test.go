@@ -15,8 +15,8 @@ package sdlc
 
 import "testing"
 
-// TestReviewerFamily_ClaudeIsRefusedRegardlessOfPolicy pins the owner ruling of
-// 2026-09-13 at the SDLC seam: claude reviews nothing in this fleet.
+// TestReviewerFamily_ClaudeIsRefusedRegardlessOfPolicy pins the rule at the
+// SDLC seam: claude reviews nothing.
 //
 // The point is the word REGARDLESS. ReviewerNotIndependentError compares the
 // reviewer against the worker and is gated on

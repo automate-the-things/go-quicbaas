@@ -105,14 +105,38 @@ are in no fixed order, and expired ones are left out.
 | Route | Body | Answer |
 |---|---|---|
 | `batch/get` | `paths`, `with_decryption` | `parameters`, and `errors`: a message for each path that was not read |
-| `batch/set` | `parameters`, each with `path` and the body fields of a set except `overwrite` | One result for each parameter, `created` always `true` |
+| `batch/set` | `parameters`, each with `path` and the body fields of a set except `overwrite` | One result for each parameter: `path`, `created`, `success`, and `error` when it was not stored |
 | `batch/delete` | `paths` | `results` and `deleted_count` |
 | `search` | `tags` (required), `prefix`, `with_values`, `with_decryption`, `limit` (100), `cursor` | `parameters`, `next_cursor`, `has_more` |
 
 - `batch/set` always overwrites and is not atomic. It checks every entry before
   it writes the first, then writes one after another and stops at the first
-  failure; the ones already written stay, and the answer is the error alone.
+  failure; the ones already written stay.
+- When the first parameter of a `batch/set` fails, nothing is stored and the
+  answer is an error, with the status code of that failure.
+- When a later one fails, the answer is `200` with the result of each path, in
+  the order of the request. Read `success` of each result: a `200` does not
+  mean every parameter was stored. gRPC and MCP answer the same results.
+- `created` is `true` for every parameter that was stored, a replaced one
+  included, and `false` for one that was not.
+- `error` names the path as the caller sent it. A failure of the server, not of
+  the request, gives the same stable sentence a single set answers.
 - `search` returns the parameters that carry every tag named.
+
+A partly stored `batch/set`:
+
+```json
+{
+  "results": [
+    {"path": "/app/database/host", "created": true, "success": true},
+    {"path": "/app/database/port", "created": false, "success": false,
+     "error": "the request could not be completed"},
+    {"path": "/app/database/name", "created": false, "success": false,
+     "error": "not tried: an earlier parameter of the batch failed"}
+  ],
+  "timestamp": "2024-01-15T12:00:00Z"
+}
+```
 
 ### Errors
 

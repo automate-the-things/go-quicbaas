@@ -20,6 +20,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
 
@@ -45,7 +46,7 @@ type embeddedUpdateTenantEnvelope struct {
 // DisplayName lands in the tenant's display name, leaves its Name alone and
 // keeps every other setting (#1518).
 func TestHandleIAMTenantUpdate_StoresDisplayName(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	mgr := iam.NewDefaultTenantManager(iam.NewMemoryStorage())
 	if _, err := mgr.CreateTenant(ctx, iam.CreateTenantOptions{
 		ID:       "acme",
@@ -88,7 +89,7 @@ func TestHandleIAMTenantUpdate_StoresDisplayName(t *testing.T) {
 func TestHandleIAMTenantUpdate_UnknownTenant(t *testing.T) {
 	svc := &mockQuicBaaSForTenants{tenants: iam.NewDefaultTenantManager(iam.NewMemoryStorage())}
 
-	_, err := handleIAMTenantUpdate(context.Background(), svc, &embeddedUpdateTenantEnvelope{
+	_, err := handleIAMTenantUpdate(tenantctx.WithSystem(context.Background()), svc, &embeddedUpdateTenantEnvelope{
 		TenantID: "missing",
 		Request:  &iamsdk.UpdateTenantRequest{DisplayName: "Nobody"},
 	})

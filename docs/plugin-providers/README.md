@@ -29,7 +29,7 @@ A DNS provider plugin implements go-xkms's provider contract for record sets (go
 
 Mail is a notification provider. `quicbaas.smtp` sends, from the tenant's mail sender address (`trusted-domains`), and is compiled in, because it must reach any mail server; `quicbaas.smtpd` receives as a sandboxed plugin, and its port is the host's listener (`plugin-ingress`)
 
-Notification is one provider point. Its contract and its exported suite are the point's. Slack and a signed webhook are built-in providers; `quicbaas.smtp` and `quicbaas.signal` are plugins of ours. A channel is chosen by configuration by its name or plugin id, and there is no second registry of channels. No cloud SDK is linked for notification: a cloud's messaging service is reached by SMTP or a webhook
+Notification is one provider point. Its contract and its exported suite are the point's. Slack and a signed webhook are built-in providers; `quicbaas.smtp` and `quicbaas.signal` are plugins of ours. A channel is chosen by its name or plugin id. A tenant's channels are the tenant's own setting, written by its administrator, with their credentials in the tenant's own secret store; the operator's configuration file sets the system tenant's channels and the default offered to a new tenant, which its administrator accepts or not. There is no second registry of channels. No cloud SDK is linked for notification: a cloud's messaging service is reached by SMTP or a webhook
 
 Seam: go-xkms's DNS-01 provider suite, re-exported through `sdk/go`
 

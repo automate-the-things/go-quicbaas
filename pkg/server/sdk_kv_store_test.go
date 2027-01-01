@@ -33,9 +33,6 @@ import (
 // standalone node (memory backend) for unit testing. This exercises the
 // real sdkKVStore code path through the qrdb SDK without requiring a
 // running networked server.
-//
-// TODO Phase F: consolidate with the real-engine integration tests once the
-// Phase F test harness is in place.
 func createTestSDKKVStore(t *testing.T) interfaces.KVStore {
 	t.Helper()
 
