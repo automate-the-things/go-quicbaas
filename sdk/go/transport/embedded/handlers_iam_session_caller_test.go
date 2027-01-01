@@ -49,6 +49,10 @@ type callerVerb struct {
 
 func (v callerVerb) name() string { return v.service + "/" + v.method }
 
+// endsSessions reports a verb that ends sessions. RevokeOthers keeps the one
+// it names, so ends is false for it.
+func (v callerVerb) endsSessions() bool { return v.ends || v.method == "RevokeOthers" }
+
 func bySessionID(sessionID, _ string) interface{} {
 	return &embeddedSessionIDEnvelope{SessionID: sessionID}
 }
@@ -206,30 +210,26 @@ func TestSessionCaller_DisagreeingCarriersRefused(t *testing.T) {
 	}
 }
 
-// The host process, with neither an identity nor a subject, still acts on the
-// session or the account it names. The "current user" verbs have no user then.
-func TestSessionCaller_HostStillWorks(t *testing.T) {
+// The host process, with neither an identity nor a subject, still reads and
+// touches the session or the account it names. The "current user" verbs have no
+// user then, and a verb that ends sessions is refused: no token and no record
+// of any account changes.
+func TestSessionCaller_HostReadsAndEndsNothing(t *testing.T) {
 	for _, v := range callerVerbs() {
 		t.Run(v.name(), func(t *testing.T) {
 			c := newCallerFixture(t)
 			_, err := c.call(context.Background(), v, callerForeignID, "10002")
-			if v.selfOnly {
-				requireDenied(t, err)
-				c.requireUntouched()
-				return
-			}
-			require.NoError(t, err)
-			if v.ends {
-				c.requireEnded("foreign", c.foreign)
+			if v.selfOnly || v.endsSessions() {
+				requireSessionDenied(t, err, "no authenticated subject")
 			} else {
-				c.requireLive("foreign", c.foreign)
+				require.NoError(t, err)
 			}
-			c.requireLive("own", c.own)
+			c.requireUntouched()
 		})
 	}
 }
 
-// A refused caller, and a host whose call fails, leave an expired record
+// A refused caller, and an owner whose call fails, leave an expired record
 // where it is: the owner is read without deleting it.
 func TestSessionCaller_ReadingTheOwnerKeepsAnExpiredRecord(t *testing.T) {
 	const expiredID = "t-1.sid-expired"
@@ -257,10 +257,10 @@ func TestSessionCaller_ReadingTheOwnerKeepsAnExpiredRecord(t *testing.T) {
 				return
 			}
 			c.tokens.setFail(true)
-			_, err = c.call(host, v, expiredID, "")
+			_, err = c.call(subjectCtx("10002", endTenant), v, expiredID, "")
 			require.ErrorIs(t, err, errEndTokenStore)
 			_, err = c.mgr.Lookup(host, expiredID)
-			require.NoError(t, err, "the failed host call deleted the record")
+			require.NoError(t, err, "the failed call deleted the record")
 		})
 	}
 }
