@@ -91,6 +91,11 @@ variable "tls_certificate_pem" {
     condition     = var.tls_certificate_pem == null || can(regex("-----BEGIN CERTIFICATE-----", var.tls_certificate_pem))
     error_message = "tls_certificate_pem must hold a PEM certificate."
   }
+
+  validation {
+    condition     = !can(regex("PRIVATE KEY", var.tls_certificate_pem))
+    error_message = "tls_certificate_pem must hold no private key, because the user data carries it; give the key with tls_private_key_pem or tls_private_key_path."
+  }
 }
 
 variable "tls_certificate_path" {
@@ -99,8 +104,8 @@ variable "tls_certificate_path" {
   default     = null
 
   validation {
-    condition     = var.tls_certificate_path == null || can(regex("^/", var.tls_certificate_path))
-    error_message = "tls_certificate_path must be an absolute path on the node."
+    condition     = var.tls_certificate_path == null || can(regex("^/[^[:space:]:]+$", var.tls_certificate_path))
+    error_message = "tls_certificate_path must be an absolute path on the node with no white space and no colon: the unit's arguments are split at both."
   }
 }
 
@@ -122,8 +127,8 @@ variable "tls_private_key_path" {
   default     = null
 
   validation {
-    condition     = var.tls_private_key_path == null || can(regex("^/", var.tls_private_key_path))
-    error_message = "tls_private_key_path must be an absolute path on the node."
+    condition     = var.tls_private_key_path == null || can(regex("^/[^[:space:]:]+$", var.tls_private_key_path))
+    error_message = "tls_private_key_path must be an absolute path on the node with no white space and no colon: the unit's arguments are split at both."
   }
 }
 
@@ -136,6 +141,11 @@ variable "tls_ca_pem" {
     condition     = var.tls_ca_pem == null || can(regex("-----BEGIN CERTIFICATE-----", var.tls_ca_pem))
     error_message = "tls_ca_pem must hold a PEM certificate."
   }
+
+  validation {
+    condition     = !can(regex("PRIVATE KEY", var.tls_ca_pem))
+    error_message = "tls_ca_pem must hold no private key, because the user data carries it; give the key with tls_private_key_pem or tls_private_key_path."
+  }
 }
 
 variable "tls_ca_path" {
@@ -144,8 +154,8 @@ variable "tls_ca_path" {
   default     = null
 
   validation {
-    condition     = var.tls_ca_path == null || can(regex("^/", var.tls_ca_path))
-    error_message = "tls_ca_path must be an absolute path on the node."
+    condition     = var.tls_ca_path == null || can(regex("^/[^[:space:]:]+$", var.tls_ca_path))
+    error_message = "tls_ca_path must be an absolute path on the node with no white space and no colon: the unit's arguments are split at both."
   }
 }
 
