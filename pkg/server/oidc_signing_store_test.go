@@ -19,6 +19,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/sha256"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -194,6 +196,53 @@ func TestOIDCSigningStore_PeerNodesShareOneKey(t *testing.T) {
 			require.True(t, ok)
 			require.True(t, ecdsa.VerifyASN1(ecPub, digest[:], sig))
 		})
+	}
+}
+
+// TestOIDCSigningStore_RacingNodesCreateOneKey proves nodes that create the
+// first signing key at the same time over one shared store, each through its
+// own backend instance, all hold the one key the store keeps.
+func TestOIDCSigningStore_RacingNodesCreateOneKey(t *testing.T) {
+	t.Cleanup(dbxkms.Reset)
+	const nodes, rounds = 5, 50
+
+	kv, tx := oidcReplicatedKV(t)
+	initOIDCSigningDefault(t)
+	// The last instance takes no part in the race: it reads what is stored.
+	names := make([]string, nodes+1)
+	for i := range names {
+		names[i] = fmt.Sprintf("%s-%d", oidcSigningBackendName, i)
+		backend, err := newOIDCSigningServiceBackend(kv, tx)
+		require.NoError(t, err)
+		require.NoError(t, dbxkms.RegisterBackend(names[i], backend))
+	}
+
+	for round := range rounds {
+		cn := fmt.Sprintf("%s-round-%d", iam.OIDCSigningKeyCN, round)
+		start := make(chan struct{})
+		managers := make([]*iam.SigningKeyManager, nodes)
+		errs := make([]error, nodes)
+		var wg sync.WaitGroup
+		for i := range nodes {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				managers[i], errs[i] = iam.NewSigningKeyManagerFromXKMSBackend(cn, "", names[i])
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		stored, err := iam.NewSigningKeyManagerFromXKMSBackend(cn, "", names[nodes])
+		require.NoError(t, err)
+		storedKID, _, _ := stored.Current()
+		for i := range nodes {
+			require.NoError(t, errs[i], "round %d node %d", round, i)
+			kid, _, _ := managers[i].Current()
+			require.Equal(t, storedKID, kid, "round %d node %d", round, i)
+			require.Len(t, managers[i].JWKS().Keys, 1, "round %d node %d held another key first", round, i)
+		}
 	}
 }
 

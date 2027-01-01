@@ -39,8 +39,8 @@ func TestChannelNotFoundError(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected non-nil error")
 		}
-		if err.Code != ErrCodePushChannelNotFound {
-			t.Errorf("expected code %v, got %v", ErrCodePushChannelNotFound, err.Code)
+		if err.Code != dberrors.ErrNotFound {
+			t.Errorf("expected code %v, got %v", dberrors.ErrNotFound, err.Code)
 		}
 		if err.Op != "test.op" {
 			t.Errorf("expected op %q, got %q", "test.op", err.Op)

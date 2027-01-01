@@ -52,8 +52,7 @@ func (e *TenantTargetDeniedError) Unwrap() error { return orchestration.ErrAccou
 //     system (go-quicbaas#1150);
 //   - anyone else, the system tenant included, is refused with
 //     TenantTargetDeniedError. A request field is not an authorization, so the
-//     system tenant gets no cross-tenant lift through it (go-quicbaas#1150,
-//     the 2026-10-02 no-lift ruling).
+//     system tenant gets no cross-tenant lift through it (go-quicbaas#1150).
 func targetTenantContext(ctx context.Context, target string) (context.Context, error) {
 	tenantID, err := tenantctx.Target(ctx, "service.targetTenant", target)
 	if err != nil {
