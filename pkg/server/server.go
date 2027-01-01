@@ -2606,7 +2606,7 @@ func validateFIPSMode(log *logger.Logger) error {
 	// Check if Go FIPS mode is enabled (via crypto/fips140.Enabled())
 	if !fips.Enabled() {
 		log.Warn("FIPS mode requested but not enabled in this build")
-		log.Warn("Build with GOFIPS140=v1.0.0 environment variable to enable FIPS mode")
+		log.Warn("Use a -fips release binary, or build with make build-fips, to enable FIPS mode")
 		log.Warnf("Current status - Kernel FIPS: %v, Kernel cmdline fips=1: %v",
 			status.KernelFIPSMode, status.KernelCmdline)
 		// Don't fail - allow running without FIPS for development

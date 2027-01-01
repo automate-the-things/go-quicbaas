@@ -143,7 +143,7 @@
 //   - Pre-allocate buffers for high-throughput scenarios
 //   - Consider caching parsed encryption metadata
 //
-// # FIPS 140-3 Compliance
+// # FIPS 140-3 Mode
 //
 // When built with FIPS mode enabled, this package uses FIPS-approved algorithms:
 //   - AES encryption (FIPS 197)
@@ -152,7 +152,7 @@
 //
 // Build with FIPS support:
 //
-//	go build -tags=fips
+//	make build-fips
 //
 // # Metrics
 //

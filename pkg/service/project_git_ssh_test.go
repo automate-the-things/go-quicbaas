@@ -95,6 +95,11 @@ func newGitSSHTestServer(t *testing.T, repoDir string, allowed ssh.PublicKey) *g
 			return nil, errors.New("unknown key")
 		},
 	}
+	// The module refuses x/crypto/ssh's first choices under fips140=only, so
+	// the server offers approved algorithms, which every OpenSSH client offers.
+	srv.config.KeyExchanges = []string{ssh.KeyExchangeECDHP256}
+	srv.config.Ciphers = []string{ssh.CipherAES256CTR}
+	srv.config.MACs = []string{ssh.HMACSHA256ETM}
 	srv.config.AddHostKey(newGitSSHTestSigner(t))
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

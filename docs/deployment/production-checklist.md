@@ -164,7 +164,7 @@ openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out s
 
 ### 2.3 FIPS Mode Considerations
 
-For deployments requiring FIPS 140-3 compliance:
+For deployments that must run in FIPS 140-3 mode:
 
 - [ ] Build QuicBaaS in FIPS mode (`make build-fips`), or use the `-fips` release image or binary
 - [ ] Use FIPS-approved cryptographic algorithms only
@@ -178,7 +178,7 @@ security:
 - [ ] The start-up log says `FIPS 140-3 mode validation successful`. `fips_mode` on a build without FIPS logs `FIPS mode requested but not enabled in this build` and starts anyway
 - [ ] Verify AES-256-GCM used for encryption
 - [ ] Verify SHA-256 or higher used for hashing
-- [ ] Document FIPS compliance boundaries
+- [ ] Document the FIPS boundary: which operations the Go Cryptographic Module serves and which run outside it
 
 ### 2.4 Authentication Setup
 

@@ -132,9 +132,9 @@ means a provisioned TPM when one responds, else `passphrase`. See
 
 ### FIPS
 
-In FIPS mode the `software` backend uses Go's FIPS module. TPM, HSM and cloud
-operations run outside it and depend on the validation of the device or service.
-`quantum` is not FIPS validated.
+In a FIPS build (`make build-fips`) the `software` backend uses the Go standard
+library, which the Go Cryptographic Module serves. TPM, HSM and cloud operations
+run outside the module and depend on the validation of the device or service.
 
 ## Where the code is
 

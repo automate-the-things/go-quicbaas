@@ -58,9 +58,11 @@ make build-standard    # No vector, RAG or MCP
 make build-cluster     # Same as make build
 make build-enterprise  # Adds AWS, GCP, Azure and Vault KMS and storage
 make build-full        # build-enterprise plus PKCS#11, quantum and Redis L2 cache
-make build-fips        # bin/quicbaasd-fips and bin/quicbaas-fips, built with GOFIPS140=latest
+make build-fips        # bin/quicbaasd-fips and bin/quicbaas-fips (FIPS 140-3 mode)
 make build-static      # Static quicbaasd and quicbaas binaries for containers
 ```
+
+The FIPS artifacts (the `-fips` binaries and image): Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
 
 ### Build switches
 
