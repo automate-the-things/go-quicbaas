@@ -65,6 +65,17 @@ func (m *mockKVStore) CompareAndDelete(_ context.Context, key string, expected [
 	return true, nil
 }
 
+// CompareAndSwap is the guarded replace the server's stores have: it replaces
+// the value of key only while it holds expected.
+func (m *mockKVStore) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	cur, ok := m.data[key]
+	if !ok || !bytes.Equal(cur, expected) {
+		return false, nil
+	}
+	m.data[key] = bytes.Clone(next)
+	return true, nil
+}
+
 func (m *mockKVStore) Scan(_ context.Context, prefix string, fn func(key string, value []byte) error) error {
 	for k, v := range m.data {
 		if strings.HasPrefix(k, prefix) {
