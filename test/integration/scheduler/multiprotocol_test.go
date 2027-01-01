@@ -1247,7 +1247,8 @@ func (c *embeddedProtocolClient) GetJobHistory(ctx context.Context, req *service
 	}
 
 	sdkOpts := &quicbaas.SchedulerHistoryOptions{
-		Limit: req.Limit,
+		Limit:  req.Limit,
+		Cursor: req.Cursor,
 	}
 
 	sdkResp, err := c.client.Scheduler().GetJobHistory(ctx, req.JobID, sdkOpts)
@@ -1273,6 +1274,7 @@ func (c *embeddedProtocolClient) GetJobHistory(ctx context.Context, req *service
 	return &service.GetSchedulerJobHistoryResponse{
 		Executions: executions,
 		HasMore:    sdkResp.HasMore,
+		NextCursor: sdkResp.NextCursor,
 	}, nil
 }
 
