@@ -245,6 +245,9 @@ func (p *Policy) validate(field string) (string, error) {
 	if doc.Metadata.Tenant != p.TenantID {
 		return "", &InvalidError{Field: field + "/policy/metadata/tenant", Reason: "it names another tenant than tenant_id"}
 	}
+	if err := iam.CheckPolicyAPIVersion(doc.APIVersion); err != nil {
+		return "", &InvalidError{Field: field + "/policy/apiVersion", Reason: err.Error(), Cause: err}
+	}
 	if err := doc.Validate(); err != nil {
 		return "", &InvalidError{Field: field + "/policy", Reason: err.Error(), Cause: err}
 	}

@@ -22,6 +22,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -184,6 +185,53 @@ func TestRegistryPush_StripsForgedSignatureAnnotations(t *testing.T) {
 			t.Fatal("the registry's signature does not verify")
 		}
 	})
+}
+
+// TestRegistryPush_StripsBothSignatureNameSets pushes a manifest that carries
+// the signature annotations under the names an earlier registry wrote and
+// under the names of today, and finds neither of the caller's in the stored
+// manifest. The names are literals: they are what is on the wire.
+func TestRegistryPush_StripsBothSignatureNameSets(t *testing.T) {
+	const (
+		oldPrefix = "org.letstrust.registry."
+		newPrefix = "com.automatethethings.quicbaas.registry."
+		forged    = "forged-by-the-caller"
+	)
+	names := []string{"signed", "signing-key-id", "signature-algorithm", "signature"}
+
+	for _, sign := range []bool{false, true} {
+		t.Run(fmt.Sprintf("sign=%v", sign), func(t *testing.T) {
+			reg, sdkKMS := newSigningTestRegistry(t)
+			ctx := context.Background()
+			annotations := map[string]string{"org.example.owner": "web-team"}
+			for _, name := range names {
+				annotations[oldPrefix+name] = forged
+				annotations[newPrefix+name] = forged
+			}
+			if err := reg.Push(ctx, "apps/web:v1", signTestImage(annotations, []byte("layer")), PushOptions{SignImage: sign}); err != nil {
+				t.Fatalf("Push: %v", err)
+			}
+			stored, err := reg.storage.GetManifest(ctx, "apps/web:v1")
+			if err != nil {
+				t.Fatalf("GetManifest: %v", err)
+			}
+			for _, name := range names {
+				if v, ok := stored.Annotations[oldPrefix+name]; ok {
+					t.Errorf("annotation %s = %q was stored", oldPrefix+name, v)
+				}
+				v, ok := stored.Annotations[newPrefix+name]
+				if ok != sign || v == forged {
+					t.Errorf("annotation %s = %q (present %v), want present %v and never the caller's", newPrefix+name, v, ok, sign)
+				}
+			}
+			if got := stored.Annotations["org.example.owner"]; got != "web-team" {
+				t.Errorf("caller annotation = %q, want web-team", got)
+			}
+			if sign && !manifestSignatureVerifies(t, sdkKMS, "apps/web:v1", stored) {
+				t.Error("the registry's signature does not verify")
+			}
+		})
+	}
 }
 
 // failingSigner is a SigningKMSClient whose KMS refuses every signature.

@@ -20,7 +20,7 @@ import (
 // version leaves the key out.
 func policyVersionArgs(topLevel, nested interface{}) map[string]interface{} {
 	policy := map[string]interface{}{
-		"apiVersion": "iam.quicbaas.io/v1",
+		"apiVersion": "iam.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata":   map[string]interface{}{"name": "p1", "tenant": "t1"},
 	}

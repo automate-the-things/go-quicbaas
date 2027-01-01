@@ -2823,7 +2823,7 @@ func TestIAMPolicyApply_Success(t *testing.T) {
 
 	tmpDir := t.TempDir()
 	policyPath := filepath.Join(tmpDir, "policy.yaml")
-	policyYAML := `apiVersion: abac.quicbaas.io/v1
+	policyYAML := `apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: test-policy
@@ -2857,7 +2857,7 @@ func TestIAMPolicyApply_SuccessJSON(t *testing.T) {
 
 	tmpDir := t.TempDir()
 	policyPath := filepath.Join(tmpDir, "policy.yaml")
-	policyYAML := `apiVersion: abac.quicbaas.io/v1
+	policyYAML := `apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: json-policy
@@ -2980,7 +2980,7 @@ func TestIAMPolicyValidate_Success(t *testing.T) {
 
 	tmpDir := t.TempDir()
 	policyPath := filepath.Join(tmpDir, "valid-policy.yaml")
-	policyYAML := `apiVersion: abac.quicbaas.io/v1
+	policyYAML := `apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: valid-policy

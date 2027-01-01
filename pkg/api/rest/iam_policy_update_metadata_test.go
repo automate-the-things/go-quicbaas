@@ -94,7 +94,7 @@ func TestUpdatePolicy_SDKSpecYAMLKeepsMetadata(t *testing.T) {
 // over the document.
 func TestUpdatePolicy_SDKDocumentMetadataBeatsStored(t *testing.T) {
 	handler, engine, _ := setupStoredPolicy(t)
-	document := `apiVersion: iam.quicbaas.io/v1
+	document := `apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: p1
@@ -138,7 +138,7 @@ func TestUpdatePolicy_SDKMetadataOnlyKeepsSpec(t *testing.T) {
 // labels and priority 0 the body sends are stored as such, with and
 // without a spec_yaml whose document sets them.
 func TestUpdatePolicy_SDKExplicitEmptyClears(t *testing.T) {
-	document := `apiVersion: iam.quicbaas.io/v1
+	document := `apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: p1

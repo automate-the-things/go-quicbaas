@@ -105,7 +105,7 @@ func TestHandleIAMPolicyCreate_SpecYAMLFlatConditionStored(t *testing.T) {
 // matching document and a bare spec are stored under the request's name.
 func TestHandleIAMPolicyCreate_SpecYAMLDocumentName(t *testing.T) {
 	fullDocument := func(name string) []byte {
-		return []byte(`apiVersion: iam.quicbaas.io/v1
+		return []byte(`apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: ` + name + `

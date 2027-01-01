@@ -55,7 +55,7 @@ func TestIAMHandler_TransformRequest_PolicyUpdateShape(t *testing.T) {
 
 	description := "updated"
 	priority := 7
-	spec := "apiVersion: quicbaas.io/v1\nkind: Policy\n"
+	spec := "apiVersion: iam.quicbaas.automatethethings.com/v1\nkind: Policy\n"
 
 	tests := []struct {
 		name       string

@@ -144,7 +144,7 @@ func TestExecuteIAMPolicyUpdate_SDKFormatReplacesSpec(t *testing.T) {
 // naming another policy and the store is left unchanged.
 func TestExecuteIAMPolicyUpdate_SDKFormatDocumentName(t *testing.T) {
 	document := func(name string) string {
-		return `apiVersion: iam.quicbaas.io/v1
+		return `apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: ` + name + `
@@ -207,7 +207,7 @@ spec:
 // under the body's name.
 func TestExecuteIAMPolicyCreate_SDKFormatDocumentName(t *testing.T) {
 	document := func(name string) string {
-		return `apiVersion: iam.quicbaas.io/v1
+		return `apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: ` + name + `

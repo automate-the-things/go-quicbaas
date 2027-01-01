@@ -51,7 +51,7 @@ iam:
 4. Apply a policy:
 
    ```yaml
-   apiVersion: iam.quicbaas.io/v1
+   apiVersion: iam.quicbaas.automatethethings.com/v1
    kind: Policy
    metadata:
      name: basic-access
@@ -70,6 +70,8 @@ iam:
    ```bash
    quicbaas iam policy apply -f basic-access.yaml --tenant acme-corp
    ```
+
+   The `apiVersion` may also be `abac.quicbaas.automatethethings.com/v1`. Both names are accepted and mean the same; any other is refused.
 
 ## Common tasks
 

@@ -314,7 +314,7 @@ func TestBatchProcessor_ImportPolicies(t *testing.T) {
 	items := []PolicyImportItem{
 		{
 			Policy: &Policy{
-				APIVersion: "v1",
+				APIVersion: PolicyYAMLAPIVersion,
 				Kind:       "Policy",
 				Metadata: PolicyMetadata{
 					Name:   "test-policy",
@@ -1214,7 +1214,7 @@ func TestBatchProcessor_ImportPolicies_SaveOperationError(t *testing.T) {
 		{
 			Name: "test-policy",
 			Policy: &Policy{
-				APIVersion: "v1",
+				APIVersion: PolicyYAMLAPIVersion,
 				Kind:       "Policy",
 				Metadata:   PolicyMetadata{Name: "test-policy", Tenant: "test-tenant"},
 				Spec:       PolicySpec{Rules: []Rule{{Name: "r1", Effect: EffectAllow, Actions: []string{"read"}, Resources: []string{"*"}}}},
@@ -1587,7 +1587,7 @@ func TestBatchProcessor_ProcessPolicies_WithActualCreation(t *testing.T) {
 	items := []PolicyImportItem{
 		{
 			Policy: &Policy{
-				APIVersion: "v1",
+				APIVersion: PolicyYAMLAPIVersion,
 				Kind:       "Policy",
 				Metadata: PolicyMetadata{
 					Name:   "allow-read",
@@ -1698,7 +1698,7 @@ func TestBatchProcessor_ImportFromJSON_Policies(t *testing.T) {
 	items := []PolicyImportItem{
 		{
 			Policy: &Policy{
-				APIVersion: "v1",
+				APIVersion: PolicyYAMLAPIVersion,
 				Kind:       "Policy",
 				Metadata: PolicyMetadata{
 					Name:   "test-policy",
@@ -2061,7 +2061,7 @@ func TestPolicyImportItem_Validation(t *testing.T) {
 	t.Run("valid with policy", func(t *testing.T) {
 		item := PolicyImportItem{
 			Policy: &Policy{
-				APIVersion: "v1",
+				APIVersion: PolicyYAMLAPIVersion,
 				Kind:       "Policy",
 				Metadata:   PolicyMetadata{Name: "test"},
 				Spec: PolicySpec{
@@ -2216,7 +2216,7 @@ func TestBatchProcessor_ProcessPolicies_CreateError(t *testing.T) {
 	items := []PolicyImportItem{
 		{
 			Policy: &Policy{
-				APIVersion: "v1",
+				APIVersion: PolicyYAMLAPIVersion,
 				Kind:       "Policy",
 				Metadata:   PolicyMetadata{Name: "test", Tenant: tenantID},
 				Spec:       PolicySpec{Rules: []Rule{{Name: "r", Effect: EffectAllow, Actions: []string{"read"}, Resources: []string{"*"}}}},

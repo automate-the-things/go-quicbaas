@@ -44,7 +44,7 @@ func TestPolicyCRUD(t *testing.T) {
 	// Create policy
 	t.Run("Create", func(t *testing.T) {
 		policy := map[string]interface{}{
-			"apiVersion": "abac.quicbaas.io/v1",
+			"apiVersion": "iam.quicbaas.automatethethings.com/v1",
 			"kind":       "Policy",
 			"metadata": map[string]interface{}{
 				"name":        policyName,
@@ -109,7 +109,7 @@ func TestPolicyCRUD(t *testing.T) {
 	// Update policy
 	t.Run("Update", func(t *testing.T) {
 		updateReq := map[string]interface{}{
-			"apiVersion": "abac.quicbaas.io/v1",
+			"apiVersion": "iam.quicbaas.automatethethings.com/v1",
 			"kind":       "Policy",
 			"metadata": map[string]interface{}{
 				"name":        policyName,
@@ -179,7 +179,7 @@ func TestPolicyValidation(t *testing.T) {
 		{
 			name: "Valid policy",
 			policy: map[string]interface{}{
-				"apiVersion": "abac.quicbaas.io/v1",
+				"apiVersion": "iam.quicbaas.automatethethings.com/v1",
 				"kind":       "Policy",
 				"metadata": map[string]interface{}{
 					"name":   "valid-policy",
@@ -225,7 +225,7 @@ func TestPolicyValidation(t *testing.T) {
 		{
 			name: "Wrong kind",
 			policy: map[string]interface{}{
-				"apiVersion": "abac.quicbaas.io/v1",
+				"apiVersion": "iam.quicbaas.automatethethings.com/v1",
 				"kind":       "WrongKind",
 				"metadata": map[string]interface{}{
 					"name":   "invalid-policy-2",
@@ -247,7 +247,7 @@ func TestPolicyValidation(t *testing.T) {
 		{
 			name: "No rules",
 			policy: map[string]interface{}{
-				"apiVersion": "abac.quicbaas.io/v1",
+				"apiVersion": "iam.quicbaas.automatethethings.com/v1",
 				"kind":       "Policy",
 				"metadata": map[string]interface{}{
 					"name":   "invalid-policy-3",
@@ -262,7 +262,7 @@ func TestPolicyValidation(t *testing.T) {
 		{
 			name: "Invalid effect",
 			policy: map[string]interface{}{
-				"apiVersion": "abac.quicbaas.io/v1",
+				"apiVersion": "iam.quicbaas.automatethethings.com/v1",
 				"kind":       "Policy",
 				"metadata": map[string]interface{}{
 					"name":   "invalid-policy-4",
@@ -318,7 +318,7 @@ func TestPolicyEvaluation(t *testing.T) {
 
 	// Create a policy
 	policy := map[string]interface{}{
-		"apiVersion": "abac.quicbaas.io/v1",
+		"apiVersion": "iam.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]interface{}{
 			"name":   "eval-test-policy",
@@ -385,7 +385,7 @@ func TestPolicyPriority(t *testing.T) {
 
 	// Create high-priority deny policy
 	denyPolicy := map[string]interface{}{
-		"apiVersion": "abac.quicbaas.io/v1",
+		"apiVersion": "iam.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]interface{}{
 			"name":     "deny-all",
@@ -412,7 +412,7 @@ func TestPolicyPriority(t *testing.T) {
 
 	// Create lower-priority allow policy
 	allowPolicy := map[string]interface{}{
-		"apiVersion": "abac.quicbaas.io/v1",
+		"apiVersion": "iam.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]interface{}{
 			"name":     "allow-read",
@@ -472,7 +472,7 @@ func TestPolicyConditions(t *testing.T) {
 
 	t.Run("AttributeCondition", func(t *testing.T) {
 		policy := map[string]interface{}{
-			"apiVersion": "abac.quicbaas.io/v1",
+			"apiVersion": "iam.quicbaas.automatethethings.com/v1",
 			"kind":       "Policy",
 			"metadata": map[string]interface{}{
 				"name":   "department-access",
@@ -546,7 +546,7 @@ func TestPolicyResourcePatterns(t *testing.T) {
 	resolver := base.asResolver(t, tenantID)
 
 	policy := map[string]interface{}{
-		"apiVersion": "abac.quicbaas.io/v1",
+		"apiVersion": "iam.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]interface{}{
 			"name":   "pattern-test",
@@ -622,7 +622,7 @@ func TestPolicyTimeConditions(t *testing.T) {
 	defer deleteTenantUnlessShared(cluster, tenantID)
 
 	policy := map[string]interface{}{
-		"apiVersion": "abac.quicbaas.io/v1",
+		"apiVersion": "iam.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]interface{}{
 			"name":   "business-hours-only",
@@ -684,7 +684,7 @@ func TestPolicyNetworkConditions(t *testing.T) {
 
 	// Create policy with network condition
 	policy := map[string]interface{}{
-		"apiVersion": "abac.quicbaas.io/v1",
+		"apiVersion": "iam.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]interface{}{
 			"name":   "office-network-only",

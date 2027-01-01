@@ -533,7 +533,7 @@ func TestNewOAuthErrorFactory(t *testing.T) {
 			require.NotNil(t, err)
 			assert.Equal(t, tt.code, err.Code)
 			assert.Equal(t, tt.description, err.ErrorDescription)
-			assert.Contains(t, err.ErrorURI, "https://docs.quicbaas.io/iam/errors#")
+			assert.Contains(t, err.ErrorURI, "https://docs.quicbaas.automatethethings.com/iam/errors#")
 			assert.Contains(t, err.ErrorURI, tt.code)
 		})
 	}
@@ -801,7 +801,7 @@ func TestNewIAMAPIErrorFactory(t *testing.T) {
 			require.NotNil(t, err)
 			assert.Equal(t, tt.code, err.Error)
 			assert.Equal(t, tt.description, err.ErrorDescription)
-			assert.Contains(t, err.ErrorURI, "https://docs.quicbaas.io/iam/errors#")
+			assert.Contains(t, err.ErrorURI, "https://docs.quicbaas.automatethethings.com/iam/errors#")
 			assert.Contains(t, err.ErrorURI, tt.code)
 		})
 	}

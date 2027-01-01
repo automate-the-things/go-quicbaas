@@ -118,6 +118,9 @@ func parsePolicyFromBody(body []byte, tenantID string) (*iam.Policy, error) {
 	// First, try to parse as a full policy document
 	var policy iam.Policy
 	if err := json.Unmarshal(body, &policy); err == nil && policy.APIVersion != "" {
+		if err := iam.CheckPolicyAPIVersion(policy.APIVersion); err != nil {
+			return nil, &PolicyParseError{Reason: "invalid policy document", Cause: err}
+		}
 		policy.Metadata.Tenant = tenantID
 		return &policy, nil
 	}
@@ -978,6 +981,11 @@ func (h *IAMHandler) SimulatePolicy(w http.ResponseWriter, r *http.Request) {
 	if simReq.Policy == nil {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, "policy is required"))
+		return
+	}
+	if err := iam.CheckPolicyAPIVersion(simReq.Policy.APIVersion); err != nil {
+		RespondIAMError(w, r, http.StatusBadRequest,
+			NewIAMAPIError(ErrBadRequest, err.Error()))
 		return
 	}
 	if simReq.CheckRequest == nil {

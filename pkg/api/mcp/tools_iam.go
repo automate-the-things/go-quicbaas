@@ -2230,6 +2230,21 @@ func (r *ToolRegistry) executeIAMRoleReconcile(ctx context.Context, args map[str
 // Execution Handlers - Policies
 // =============================================================================
 
+// decodePolicyDocument decodes the policy argument of a policy tool as a
+// policy document (apiVersion, kind, metadata, spec) and refuses one with
+// another apiVersion. The apiVersion of the result is empty for the SDK
+// format, which the caller translates.
+func decodePolicyDocument(raw map[string]interface{}) (*iam.Policy, error) {
+	policy := &iam.Policy{}
+	if err := parseJSONObject(raw, policy); err != nil {
+		return nil, api.NewInvalidFormatError("policy", err)
+	}
+	if err := iam.CheckPolicyAPIVersion(policy.APIVersion); err != nil {
+		return nil, api.NewInvalidFormatError("policy", err)
+	}
+	return policy, nil
+}
+
 func (r *ToolRegistry) executeIAMPolicyCreate(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	iamSvc, err := r.getIAMService()
 	if err != nil {
@@ -2249,9 +2264,9 @@ func (r *ToolRegistry) executeIAMPolicyCreate(ctx context.Context, args map[stri
 	tenantID := getString(args, "tenant_id")
 
 	// Try direct parse as server-format policy first (has apiVersion, kind, metadata, spec)
-	policy := &iam.Policy{}
-	if err := parseJSONObject(policyRaw, policy); err != nil {
-		return nil, api.NewInvalidFormatError("policy", err)
+	policy, err := decodePolicyDocument(policyRaw)
+	if err != nil {
+		return nil, err
 	}
 
 	// If the policy doesn't have apiVersion, try parsing from SDK format with spec_yaml
@@ -2496,9 +2511,9 @@ func (r *ToolRegistry) executeIAMPolicyUpdate(ctx context.Context, args map[stri
 	tenantID := getString(args, "tenant_id")
 	name := getString(args, "name")
 
-	policy := &iam.Policy{}
-	if err := parseJSONObject(policyRaw, policy); err != nil {
-		return nil, api.NewInvalidFormatError("policy", err)
+	policy, err := decodePolicyDocument(policyRaw)
+	if err != nil {
+		return nil, err
 	}
 
 	// Without apiVersion the policy is in SDK format: translate it rather
@@ -2607,9 +2622,9 @@ func (r *ToolRegistry) executeIAMPolicyTest(ctx context.Context, args map[string
 		return nil, api.NewInvalidTypeError("policy", "an object")
 	}
 
-	policy := &iam.Policy{}
-	if err := parseJSONObject(policyRaw, policy); err != nil {
-		return nil, api.NewInvalidFormatError("policy", err)
+	policy, err := decodePolicyDocument(policyRaw)
+	if err != nil {
+		return nil, err
 	}
 
 	checkRaw, ok := args["check"].(map[string]interface{})
@@ -2894,9 +2909,9 @@ func (r *ToolRegistry) executeIAMPolicyValidate(ctx context.Context, args map[st
 	tenantID := getString(args, "tenant_id")
 
 	// Try direct parse as server-format policy first
-	policy := &iam.Policy{}
-	if parseErr := parseJSONObject(policyRaw, policy); parseErr != nil {
-		return nil, api.NewInvalidFormatError("policy", parseErr)
+	policy, err := decodePolicyDocument(policyRaw)
+	if err != nil {
+		return nil, err
 	}
 
 	// If the policy doesn't have apiVersion, try parsing from SDK format

@@ -303,7 +303,7 @@ func TestBackendStorage_PolicyCRUD(t *testing.T) {
 	storage := NewBackendStorage(kv)
 
 	policy := &Policy{
-		APIVersion: "quicbaas.io/v1",
+		APIVersion: "iam.quicbaas.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: PolicyMetadata{
 			Name:        "test-policy",
@@ -584,7 +584,7 @@ func TestBatchProcessor_ProcessPolicies_DryRunValidation(t *testing.T) {
 	items := []PolicyImportItem{
 		{
 			Policy: &Policy{
-				APIVersion: "v1",
+				APIVersion: PolicyYAMLAPIVersion,
 				Kind:       "Policy",
 				Metadata:   PolicyMetadata{Name: "dry-run-test", Tenant: tenantID},
 				Spec: PolicySpec{
@@ -621,7 +621,7 @@ func TestBatchProcessor_ProcessPolicies_ValidateOnlyMode(t *testing.T) {
 	items := []PolicyImportItem{
 		{
 			Policy: &Policy{
-				APIVersion: "v1",
+				APIVersion: PolicyYAMLAPIVersion,
 				Kind:       "Policy",
 				Metadata:   PolicyMetadata{Name: "validate-only-test", Tenant: tenantID},
 				Spec: PolicySpec{

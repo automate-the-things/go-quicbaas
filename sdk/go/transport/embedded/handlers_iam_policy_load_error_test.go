@@ -27,12 +27,12 @@ import (
 
 // flaggedEmbeddedRecord is a stored policy whose rule carries a key the
 // strict decoder refuses, so the engine lists and gets it as a flagged entry.
-const flaggedEmbeddedRecord = `{"apiVersion":"iam.quicbaas.io/v1","kind":"Policy",` +
+const flaggedEmbeddedRecord = `{"apiVersion":"iam.quicbaas.automatethethings.com/v1","kind":"Policy",` +
 	`"metadata":{"name":"flagged","tenant":"t1"},` +
 	`"spec":{"rules":[{"name":"allow-read","effect":"allow","actions":["read"],` +
 	`"resources":["/test/*"],"bogus":"secret-value"}]}}`
 
-const healthyEmbeddedRecord = `{"apiVersion":"iam.quicbaas.io/v1","kind":"Policy",` +
+const healthyEmbeddedRecord = `{"apiVersion":"iam.quicbaas.automatethethings.com/v1","kind":"Policy",` +
 	`"metadata":{"name":"healthy","tenant":"t1"},` +
 	`"spec":{"rules":[{"name":"allow-read","effect":"allow","actions":["read"],` +
 	`"resources":["/test/*"]}]}}`

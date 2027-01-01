@@ -606,30 +606,43 @@ func (r *Registry) verifyManifest(ctx context.Context, ref string, m *ImageManif
 const (
 	// ManifestAnnotationSigned is "true" on a manifest the registry signed
 	// on push.
-	ManifestAnnotationSigned = "org.letstrust.registry.signed"
+	ManifestAnnotationSigned = "com.automatethethings.quicbaas.registry.signed"
 	// ManifestAnnotationSigningKeyID names the key the manifest was signed
 	// with.
-	ManifestAnnotationSigningKeyID = "org.letstrust.registry.signing-key-id"
+	ManifestAnnotationSigningKeyID = "com.automatethethings.quicbaas.registry.signing-key-id"
 	// ManifestAnnotationSignatureAlgorithm names the signature algorithm.
-	ManifestAnnotationSignatureAlgorithm = "org.letstrust.registry.signature-algorithm"
+	ManifestAnnotationSignatureAlgorithm = "com.automatethethings.quicbaas.registry.signature-algorithm"
 	// ManifestAnnotationSignature is the base64 (standard encoding)
 	// signature over the manifest's signing payload.
-	ManifestAnnotationSignature = "org.letstrust.registry.signature"
+	ManifestAnnotationSignature = "com.automatethethings.quicbaas.registry.signature"
 )
+
+// legacyAnnotationPrefix starts every annotation name an earlier registry
+// wrote. Nothing is written under it. It is kept to recognise those names in
+// a manifest: the encrypted one, which Pull must refuse, and the signature
+// ones, which Push strips.
+const legacyAnnotationPrefix = "org.letstrust.registry."
 
 // legacyAnnotationEncrypted is "true" on a manifest an earlier registry
 // pushed encrypted at rest; Pull refuses such an image with
-// SealedImageError.
-const legacyAnnotationEncrypted = "org.letstrust.registry.encrypted"
+// SealedImageError. It keeps the name that registry wrote, because under any
+// other the stored envelopes would be served as image layers.
+const legacyAnnotationEncrypted = legacyAnnotationPrefix + "encrypted"
 
 // signatureAnnotations are the annotations only the registry's signer may
 // set: Push strips them from every incoming manifest, so a caller cannot
-// present an unsigned image as signed.
+// present an unsigned image as signed. The names an earlier registry signed
+// under are stripped too, so no caller presents one to a reader of those.
 var signatureAnnotations = map[string]struct{}{
 	ManifestAnnotationSigned:             {},
 	ManifestAnnotationSigningKeyID:       {},
 	ManifestAnnotationSignatureAlgorithm: {},
 	ManifestAnnotationSignature:          {},
+
+	legacyAnnotationPrefix + "signed":              {},
+	legacyAnnotationPrefix + "signing-key-id":      {},
+	legacyAnnotationPrefix + "signature-algorithm": {},
+	legacyAnnotationPrefix + "signature":           {},
 }
 
 // Pull retrieves a container image from the registry. The manifest is

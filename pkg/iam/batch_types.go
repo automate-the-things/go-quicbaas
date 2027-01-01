@@ -328,13 +328,17 @@ type PolicyImportItem struct {
 	Variables map[string]string `json:"variables,omitempty" yaml:"variables,omitempty"`
 }
 
-// Validate validates the policy import item.
+// Validate validates the policy import item. A full policy is a submitted
+// document, so its apiVersion is checked by CheckPolicyAPIVersion.
 func (p *PolicyImportItem) Validate() error {
 	if p.Policy == nil && p.Name == "" {
 		return fieldValidationError("policy/name", "policy or name is required")
 	}
 	rules := p.Rules
 	if p.Policy != nil {
+		if err := CheckPolicyAPIVersion(p.Policy.APIVersion); err != nil {
+			return err
+		}
 		rules = p.Policy.Spec.Rules
 	}
 	for _, r := range rules {

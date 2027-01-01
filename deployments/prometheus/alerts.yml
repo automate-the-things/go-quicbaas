@@ -17,7 +17,7 @@ groups:
         annotations:
           summary: "QuicBaaS node {{ $labels.instance }} is down"
           description: "QuicBaaS node {{ $labels.instance }} has been down for more than 1 minute."
-          runbook_url: "https://docs.quicbaas.io/runbooks/node-down"
+          runbook_url: "https://docs.quicbaas.automatethethings.com/runbooks/node-down"
 
       - alert: RaftOperationsFailing
         expr: sum by (instance) (rate(quicbaas_service_errors_total{job="quicbaas",error_type="raft_error"}[1m])) > 0
@@ -38,7 +38,7 @@ groups:
         annotations:
           summary: "QuicBaaS cluster has lost quorum"
           description: "Only {{ $value }} nodes are healthy, fewer than a majority. The cluster cannot commit writes."
-          runbook_url: "https://docs.quicbaas.io/runbooks/quorum-lost"
+          runbook_url: "https://docs.quicbaas.automatethethings.com/runbooks/quorum-lost"
 
   - name: quicbaas_performance
     interval: 1m
@@ -52,7 +52,7 @@ groups:
         annotations:
           summary: "High read latency detected"
           description: "P99 read latency is {{ $value | humanizeDuration }} (above 100ms threshold) for the last 5 minutes."
-          runbook_url: "https://docs.quicbaas.io/runbooks/high-latency"
+          runbook_url: "https://docs.quicbaas.automatethethings.com/runbooks/high-latency"
 
       - alert: HighWriteLatency
         expr: histogram_quantile(0.99, sum by (instance, le) (rate(quicbaas_service_request_duration_seconds_bucket{operation="Put"}[5m]))) > 0.25
@@ -63,7 +63,7 @@ groups:
         annotations:
           summary: "High write latency detected"
           description: "P99 write latency is {{ $value | humanizeDuration }} (above 250ms threshold) for the last 5 minutes."
-          runbook_url: "https://docs.quicbaas.io/runbooks/high-latency"
+          runbook_url: "https://docs.quicbaas.automatethethings.com/runbooks/high-latency"
 
       - alert: HighErrorRate
         expr: (sum by (instance) (rate(quicbaas_service_requests_total{status="error"}[5m])) / sum by (instance) (rate(quicbaas_service_requests_total[5m]))) > 0.05
@@ -74,7 +74,7 @@ groups:
         annotations:
           summary: "High error rate detected"
           description: "Error rate is {{ $value | humanizePercentage }} (above 5% threshold) for the last 5 minutes."
-          runbook_url: "https://docs.quicbaas.io/runbooks/high-error-rate"
+          runbook_url: "https://docs.quicbaas.automatethethings.com/runbooks/high-error-rate"
 
       - alert: LowThroughput
         expr: sum(rate(quicbaas_service_requests_total[5m])) < 10
@@ -98,7 +98,7 @@ groups:
         annotations:
           summary: "High memory usage on {{ $labels.instance }}"
           description: "Memory usage is {{ $value | humanizePercentage }} (above 90% threshold) for the last 5 minutes."
-          runbook_url: "https://docs.quicbaas.io/runbooks/high-memory"
+          runbook_url: "https://docs.quicbaas.automatethethings.com/runbooks/high-memory"
 
       - alert: HighCPUUsage
         expr: rate(process_cpu_seconds_total{job="quicbaas"}[5m]) / go_sched_gomaxprocs_threads{job="quicbaas"} > 0.8
@@ -109,7 +109,7 @@ groups:
         annotations:
           summary: "High CPU usage on {{ $labels.instance }}"
           description: "CPU usage is {{ $value | humanizePercentage }} (above 80% threshold) for the last 10 minutes."
-          runbook_url: "https://docs.quicbaas.io/runbooks/high-cpu"
+          runbook_url: "https://docs.quicbaas.automatethethings.com/runbooks/high-cpu"
 
       - alert: HighDiskUsage
         expr: (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}) < 0.1
@@ -120,7 +120,7 @@ groups:
         annotations:
           summary: "Low disk space on {{ $labels.instance }} at {{ $labels.mountpoint }}"
           description: "Disk space available is {{ $value | humanizePercentage }} (below 10% threshold)."
-          runbook_url: "https://docs.quicbaas.io/runbooks/low-disk-space"
+          runbook_url: "https://docs.quicbaas.automatethethings.com/runbooks/low-disk-space"
 
       - alert: HighGoRoutines
         expr: go_goroutines{job="quicbaas"} > 10000
@@ -131,7 +131,7 @@ groups:
         annotations:
           summary: "High number of goroutines on {{ $labels.instance }}"
           description: "Goroutine count is {{ $value }} (above 10000 threshold), possible goroutine leak."
-          runbook_url: "https://docs.quicbaas.io/runbooks/goroutine-leak"
+          runbook_url: "https://docs.quicbaas.automatethethings.com/runbooks/goroutine-leak"
 
   - name: quicbaas_backup
     interval: 1m
@@ -145,7 +145,7 @@ groups:
         annotations:
           summary: "Backup failures detected on {{ $labels.instance }}"
           description: "{{ $value }} backup failures in the last hour."
-          runbook_url: "https://docs.quicbaas.io/runbooks/backup-failure"
+          runbook_url: "https://docs.quicbaas.automatethethings.com/runbooks/backup-failure"
 
       # A backup is taken on one node, and the gauge restarts at 0 with the
       # daemon, so the newest value of any node over two days counts.
@@ -158,4 +158,4 @@ groups:
         annotations:
           summary: "The cluster's last backup is too old"
           description: "Last successful backup was {{ $value | humanizeDuration }} ago (over 24 hours)."
-          runbook_url: "https://docs.quicbaas.io/runbooks/backup-too-old"
+          runbook_url: "https://docs.quicbaas.automatethethings.com/runbooks/backup-too-old"

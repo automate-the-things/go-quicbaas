@@ -159,7 +159,7 @@ func NewOAuthError(code, description string) *OAuthError {
 	return &OAuthError{
 		Code:             code,
 		ErrorDescription: description,
-		ErrorURI:         fmt.Sprintf("https://docs.quicbaas.io/iam/errors#%s", code),
+		ErrorURI:         fmt.Sprintf("https://docs.quicbaas.automatethethings.com/iam/errors#%s", code),
 	}
 }
 
@@ -237,7 +237,7 @@ func NewIAMAPIError(code, description string) *IAMAPIError {
 	return &IAMAPIError{
 		Error:            code,
 		ErrorDescription: description,
-		ErrorURI:         fmt.Sprintf("https://docs.quicbaas.io/iam/errors#%s", code),
+		ErrorURI:         fmt.Sprintf("https://docs.quicbaas.automatethethings.com/iam/errors#%s", code),
 	}
 }
 

@@ -13,7 +13,7 @@ import (
 // encoding of a Policy, put straight into the KV store at policyKey. It was
 // never through ParsePolicyYAML's strict decode.
 const storedPolicyJSON = `{
-  "apiVersion": "iam.quicbaas.io/v1",
+  "apiVersion": "iam.quicbaas.automatethethings.com/v1",
   "kind": "Policy",
   "metadata": {
     "name": "stored-eng",
@@ -50,7 +50,7 @@ const storedPolicyJSON = `{
 // storedPolicyUnknownKeysJSON carries keys ParsePolicyYAML refuses: a
 // rule-level "subjects" and a condition-level "none".
 const storedPolicyUnknownKeysJSON = `{
-  "apiVersion": "iam.quicbaas.io/v1",
+  "apiVersion": "iam.quicbaas.automatethethings.com/v1",
   "kind": "Policy",
   "metadata": {"name": "stored-unknown", "tenant": "t-stored"},
   "spec": {
@@ -70,7 +70,7 @@ const storedPolicyUnknownKeysJSON = `{
 
 func wantStoredPolicy() *Policy {
 	return &Policy{
-		APIVersion: "iam.quicbaas.io/v1",
+		APIVersion: "iam.quicbaas.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: PolicyMetadata{
 			Name:        "stored-eng",

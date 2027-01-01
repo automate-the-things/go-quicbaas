@@ -1706,7 +1706,7 @@ func TestPolicyEngine_SimulatePolicy_SuccessFinal(t *testing.T) {
 	})
 
 	policy := &Policy{
-		APIVersion: "iam.quicbaas.io/v1",
+		APIVersion: "iam.quicbaas.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: PolicyMetadata{
 			Name:        "test-sim-policy",
@@ -1786,7 +1786,7 @@ func TestPolicyEngine_SimulatePolicy_NilCheckRequestFinal(t *testing.T) {
 	})
 
 	policy := &Policy{
-		APIVersion: "iam.quicbaas.io/v1",
+		APIVersion: "iam.quicbaas.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: PolicyMetadata{
 			Name:   "test-nil-check-policy",
@@ -1813,7 +1813,7 @@ func TestPolicyEngine_SimulatePolicy_DenyEffectFinal(t *testing.T) {
 	})
 
 	policy := &Policy{
-		APIVersion: "iam.quicbaas.io/v1",
+		APIVersion: "iam.quicbaas.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: PolicyMetadata{
 			Name:        "deny-policy-final",
@@ -1866,7 +1866,7 @@ func TestPolicyEngine_GetEffectivePermissions_SuccessFinal(t *testing.T) {
 
 	// Create a policy
 	policy := &Policy{
-		APIVersion: "iam.quicbaas.io/v1",
+		APIVersion: "iam.quicbaas.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: PolicyMetadata{
 			Name:   "resource-policy-final",
@@ -2292,7 +2292,7 @@ func TestBackendStorage_ListPoliciesFinal(t *testing.T) {
 	// Create policies
 	for i := 0; i < 4; i++ {
 		policy := &Policy{
-			APIVersion: "iam.quicbaas.io/v1",
+			APIVersion: "iam.quicbaas.automatethethings.com/v1",
 			Kind:       "Policy",
 			Metadata: PolicyMetadata{
 				Name:   "policy-final-" + uuid.New().String()[:8],
@@ -2668,7 +2668,7 @@ func TestMemoryStorage_PolicyCRUD(t *testing.T) {
 
 	tenantID := "tenant-policy"
 	policy := &Policy{
-		APIVersion: "abac.quicbaas.io/v1",
+		APIVersion: "iam.quicbaas.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: PolicyMetadata{
 			Name:   "test-policy",
