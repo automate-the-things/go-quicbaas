@@ -136,7 +136,7 @@ func (e *Engine) Start() error {
 			ErrorLog:          slog.NewLogLogger(e.deps.Logger.Handler(), slog.LevelError),
 		}
 		if e.deps.ServerTLS != nil {
-			srv.TLSConfig = listenerTLS(e.deps.ServerTLS)
+			srv.TLSConfig = e.serverTLS()
 		}
 		runtimes = append(runtimes, &listenerRuntime{cfg: lc, server: srv, ln: ln})
 	}
