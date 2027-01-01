@@ -102,7 +102,8 @@ func occupiedCgroupError(oci *ociConfig, err error) error {
 	if oci.Linux == nil || oci.Linux.CgroupsPath == "" {
 		return err
 	}
-	events, readErr := os.ReadFile(filepath.Join(cgroupRoot, oci.Linux.CgroupsPath, "cgroup.events")) // #nosec G304 -- path is under the cgroup hierarchy.
+	// The path is under the cgroup hierarchy.
+	events, readErr := os.ReadFile(filepath.Join(cgroupRoot, oci.Linux.CgroupsPath, "cgroup.events"))
 	if errors.Is(readErr, os.ErrNotExist) {
 		return err
 	}
