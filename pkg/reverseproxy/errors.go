@@ -29,6 +29,14 @@ var (
 	// tenant.
 	ErrMeterRequired = errors.New("reverseproxy: a tenant is named but no traffic meter is configured")
 
+	// ErrMeterRefusedConn refuses a handshake for a host of a tenant when the
+	// meter returned an error, which is wrapped beside it.
+	ErrMeterRefusedConn = errors.New("reverseproxy: traffic meter refused the connection")
+
+	// ErrMeterNoConn refuses a handshake for a host of a tenant when the meter
+	// returned neither a connection nor an error.
+	ErrMeterNoConn = errors.New("reverseproxy: traffic meter returned no connection")
+
 	// ErrMeterNoListener is returned by Start when the meter returns neither a
 	// listener nor an error. It counts as a refusal.
 	ErrMeterNoListener = errors.New("reverseproxy: traffic meter returned no listener")

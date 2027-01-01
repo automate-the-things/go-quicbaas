@@ -128,9 +128,14 @@ func (e *Engine) Start() error {
 				return &ListenerError{ID: lc.ID, Err: merr}
 			}
 			ln = metered
+		} else if e.deps.Meter != nil && e.deps.Certificates != nil {
+			// Without either no route can name a tenant, and nothing would
+			// ever take what the connection keeps.
+			ln = &entryListener{Listener: ln, id: lc.ID}
 		}
 		srv := &http.Server{
 			Handler:           e,
+			ConnContext:       withConnOwner(lc.Tenant),
 			ReadHeaderTimeout: defaultReadHeaderTimeout,
 			Protocols:         serverProtocols(lc.Protocols),
 			ErrorLog:          slog.NewLogLogger(e.deps.Logger.Handler(), slog.LevelError),

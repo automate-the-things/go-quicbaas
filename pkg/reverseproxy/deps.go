@@ -86,12 +86,21 @@ type AuditSink interface {
 	Record(ctx context.Context, ev AuditEvent)
 }
 
-// Meter counts the traffic of the listeners that name a tenant.
+// Meter counts the traffic of a tenant: of each listener that names it, and of
+// each connection to one of its hosts on a listener that names none. No
+// connection is given to both methods.
 type Meter interface {
 	// Listener returns ln with every connection it accepts counted for tenant
 	// at the listener named listenerID. An error keeps the engine from
 	// starting: a tenant's traffic is never served uncounted.
 	Listener(ln net.Listener, tenant, listenerID string) (net.Listener, error)
+	// Conn returns conn with its traffic counted for tenant, accepted at the
+	// listener named listenerID. The engine asks once the handshake has named
+	// a host of the tenant. What the client sent until then is read from conn
+	// again, so it is counted; what the engine sent until then, at most a
+	// request for another client hello, is not. The engine closes what Conn
+	// returns once, and that closes conn. An error refuses the handshake.
+	Conn(conn net.Conn, tenant, listenerID string) (net.Conn, error)
 }
 
 // DialFunc opens a connection to address in the network of tenant, which is
@@ -114,8 +123,8 @@ type Deps struct {
 	// name. ServerTLS then carries none of its own, and may be nil when it has
 	// nothing else to say; its client authentication settings stay in force.
 	Certificates CertificateSource
-	// Meter counts the traffic of every listener that names a tenant
-	// (ListenerConfig.Tenant). Required when any listener names one.
+	// Meter counts the traffic of every listener and every route that names a
+	// tenant. Required when any does.
 	Meter Meter
 	// Dial opens every connection to a backend. Without it the engine dials
 	// from its own network. Required when any pool names a tenant.
