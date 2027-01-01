@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
@@ -212,6 +212,100 @@ func TestDeleteTenant_OwnershipProbeFailureChangesNothing(t *testing.T) {
 	}
 }
 
+// Without an engine that can say whose tenant the ID names, a DELETE of an
+// unfinished creation fails and changes nothing.
+func TestDeleteTenant_NoProberChangesNothing(t *testing.T) {
+	for name, provisioner := range map[string]func(*tombstoneEngine) QRDBTenantProvisioner{
+		"no_engine": func(*tombstoneEngine) QRDBTenantProvisioner { return nil },
+		"no_prober": func(e *tombstoneEngine) QRDBTenantProvisioner { return struct{ QRDBTenantProvisioner }{e} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			mgr, engine, store := interruptedBeforeEngine(t)
+			contents := logContents(mgr, store)
+			mgr.qrdbProvisioner = provisioner(engine)
+			seedContents(t, store)
+			seedTenantUsers(t, store, "keepid", 3)
+
+			if err := mgr.DeleteTenant(ctx, "keepid"); !errors.Is(err, errEngineOwnerUnknown) {
+				t.Fatalf("DeleteTenant error = %v, want errEngineOwnerUnknown", err)
+			}
+			if got := requireStoredState(t, store, ""); got.Provisioning.EngineOwned {
+				t.Fatal("the record claims an engine tenant that nothing proved")
+			}
+			requireContents(t, store, true)
+			users, err := store.ListUsers(ctx, "keepid", ListOptions{})
+			if err != nil || len(users) != 3 || len(contents.steps) != 0 || engine.deletes != 0 {
+				t.Fatalf("users = %d (%v), steps = %q, want nothing removed", len(users), err, contents.steps)
+			}
+		})
+	}
+}
+
+// The tenant's own store refuses every access once the engine tenant is
+// retired, so a DELETE and a rollback empty it before that.
+func TestTenantRemoval_StoreRefusesAfterRetirement(t *testing.T) {
+	ctx := context.Background()
+	seedFails := errors.New("seed refused")
+	for name, rollback := range map[string]bool{"delete": false, "rollback": true} {
+		t.Run(name, func(t *testing.T) {
+			kv := newRoutingTestKV()
+			own := kv.barrierTenant("keepid")
+			store := NewBackendStorage(kv)
+			mgr := NewDefaultTenantManager(store)
+			contents := &loggedContents{on: map[string]func() error{}}
+			contents.on["engine"] = func() error { kv.sealTenant("keepid"); return nil }
+			mgr.SetPromptSeeder(contents)
+			mgr.SetQRDBTenantProvisioner(&loggedEngine{tombstoneEngine: newTombstoneEngine(), contents: contents})
+			if rollback {
+				contents.on["seed"] = func() error { seedContents(t, store); return seedFails }
+			}
+			_, err := mgr.CreateTenant(ctx, keepOpts())
+			if rollback {
+				var failed *TenantRollbackError
+				if !errors.Is(err, seedFails) || errors.As(err, &failed) {
+					t.Fatalf("CreateTenant error = %v, want the seed's with a complete rollback", err)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				seedContents(t, store)
+				if err := mgr.DeleteTenant(ctx, "keepid"); err != nil {
+					t.Fatalf("DeleteTenant error = %v", err)
+				}
+			}
+			// The policies apply until the engine tenant takes them with it.
+			if n := own.keyCount(); n != 1 {
+				t.Fatalf("keys left in the tenant's store = %d, want the policy alone", n)
+			}
+			if _, err := mgr.TenantRecord(ctx, "keepid"); !dberrors.IsNotFound(err) {
+				t.Fatalf("record lookup error = %v, want not found", err)
+			}
+		})
+	}
+}
+
+// Taking back a creation that owned no engine tenant leaves no quota behind,
+// and leaves one that the ID already had.
+func TestCreateTenant_RecordOnlyRollbackQuota(t *testing.T) {
+	for name, foreign := range map[string]*TenantQuota{"none": nil, "foreign": {MaxApps: 7}} {
+		t.Run(name, func(t *testing.T) {
+			mgr, engine, store := newResumableManager()
+			engine.errs["create"] = []error{errors.New("engine refused")}
+			if foreign != nil {
+				store.tenantQuotas["keepid"] = foreign
+			}
+			if _, err := mgr.CreateTenant(context.Background(), keepOpts()); err == nil {
+				t.Fatal("CreateTenant error = nil, want the refusal")
+			}
+			if got := store.tenantQuotas["keepid"]; got != foreign {
+				t.Fatalf("quota = %+v, want %+v", got, foreign)
+			}
+		})
+	}
+}
+
 // finishedTenant is a finished keepid with three users and logged contents.
 func finishedTenant(t *testing.T) (*DefaultTenantManager, *tombstoneEngine, *scriptedMemoryStorage, *loggedContents) {
 	t.Helper()
@@ -325,8 +419,11 @@ func TestDeleteTenant_SlowerDeleteSparesALaterCreation(t *testing.T) {
 	if _, err := mgr.CreateTenant(ctx, CreateTenantOptions{ID: "keepid", Name: "first"}); err != nil {
 		t.Fatal(err)
 	}
+	now := time.Now()
+	mgr.now = func() time.Time { return now }
 	contents.on["prompts"] = func() error {
 		contents.on = nil
+		now = now.Add(tenantCreationLease + time.Second)
 		if err := mgr.DeleteTenant(ctx, "keepid"); err != nil {
 			t.Errorf("faster DeleteTenant error = %v", err)
 		}
@@ -355,7 +452,12 @@ func TestDeleteTenant_TwoDeletes(t *testing.T) {
 	t.Run("taken_over", func(t *testing.T) {
 		mgr, engine, store, contents := finishedTenant(t)
 		down := errors.New("dek store down")
+		now := time.Now()
+		mgr.now = func() time.Time { return now }
 		contents.on["prompts"] = func() error {
+			// While the first DELETE holds the record, another is refused.
+			requireTakenOver(t, mgr.DeleteTenant(ctx, "keepid"))
+			now = now.Add(tenantCreationLease + time.Second)
 			contents.on = map[string]func() error{"dek": func() error { return down }}
 			if err := mgr.DeleteTenant(ctx, "keepid"); !errors.Is(err, down) {
 				t.Errorf("second DeleteTenant error = %v, want the DEK step's", err)
@@ -372,8 +474,11 @@ func TestDeleteTenant_TwoDeletes(t *testing.T) {
 	})
 	t.Run("finished_by_the_other", func(t *testing.T) {
 		mgr, engine, store, contents := finishedTenant(t)
+		now := time.Now()
+		mgr.now = func() time.Time { return now }
 		contents.on["prompts"] = func() error {
 			contents.on = nil
+			now = now.Add(tenantCreationLease + time.Second)
 			return mgr.DeleteTenant(ctx, "keepid")
 		}
 		if err := mgr.DeleteTenant(ctx, "keepid"); err != nil {
@@ -431,7 +536,7 @@ func loseOnce() func() error {
 			return nil
 		}
 		lost = true
-		return seedLeaderLoss(&qrdbservice.NotLeaderError{ShardID: 1})
+		return seedLeaderLoss(&qrdbsdk.NotLeaderError{ShardID: 1})
 	}
 }
 

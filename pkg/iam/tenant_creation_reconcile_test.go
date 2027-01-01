@@ -155,12 +155,14 @@ func TestCreateTenant_CancelledFinishOfALostCreation(t *testing.T) {
 	}
 }
 
-// A rollback that cannot remove one content attempts the others, and leaves
-// the engine tenant and the record for a DELETE, which finishes the removal.
+// A rollback that cannot remove one content stops there: the later steps
+// remove the key and the database that the failed one needs. The engine tenant
+// and the record stay for a DELETE, which finishes the removal.
 func TestCreateTenant_FailedUndoStepKeepsTheRecord(t *testing.T) {
 	ctx := context.Background()
 	refused, down := errors.New("seed refused"), errors.New("store down")
-	for _, failing := range []string{"prompts", "roles", "dek", "database"} {
+	steps := []string{"prompts", "roles", "dek", "database"}
+	for i, failing := range steps {
 		t.Run(failing, func(t *testing.T) {
 			mgr, engine, store := newResumableManager()
 			contents := logContents(mgr, store)
@@ -172,7 +174,7 @@ func TestCreateTenant_FailedUndoStepKeepsTheRecord(t *testing.T) {
 			if !errors.Is(err, refused) || !errors.Is(err, down) || !errors.As(err, &rollback) {
 				t.Fatalf("CreateTenant error = %v, want the seed's with a *TenantRollbackError", err)
 			}
-			if want := []string{"prompts", "roles", "dek", "database"}; !slices.Equal(contents.steps, want) {
+			if want := steps[:i+1]; !slices.Equal(contents.steps, want) {
 				t.Fatalf("rollback steps = %q, want %q", contents.steps, want)
 			}
 			stored := requireStoredState(t, store, TenantProvisioningRollingBack)
@@ -180,7 +182,12 @@ func TestCreateTenant_FailedUndoStepKeepsTheRecord(t *testing.T) {
 				t.Fatalf("mark = %+v, engine live = %v; want the engine tenant kept and the lease given up", stored.Provisioning, engine.live["keepid"])
 			}
 
-			contents.on = nil
+			contents.on = map[string]func() error{failing: func() error {
+				if i < 2 && slices.Contains(contents.steps, "dek") {
+					return errors.New("the store cannot be read without its key")
+				}
+				return nil
+			}}
 			if err := mgr.DeleteTenant(ctx, "keepid"); err != nil {
 				t.Fatalf("DeleteTenant error = %v", err)
 			}

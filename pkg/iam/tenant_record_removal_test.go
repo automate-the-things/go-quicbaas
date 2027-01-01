@@ -142,8 +142,10 @@ func TestCascadeTenant_LeavesTheRecord(t *testing.T) {
 			t.Fatal(err)
 		}
 		seedContents(t, s)
-		if err := s.cascadeTenant(ctx, "keepid"); err != nil {
-			t.Fatal(err)
+		for _, part := range []cascadePart{cascadeTenantStore, cascadeTenantPolicies, cascadeCatalog} {
+			if err := s.cascadeTenant(ctx, "keepid", part, nil); err != nil {
+				t.Fatal(err)
+			}
 		}
 		requireContents(t, s, false)
 		if _, err := s.GetTenant(ctx, "keepid"); err != nil {
@@ -245,5 +247,28 @@ func TestRemoveTenantRecord_Unsupported(t *testing.T) {
 	requireClaimReason(t, err, SelfRegistrationClaimUnsupported)
 	if _, err := s.GetTenant(ctx, "keepid"); err != nil {
 		t.Fatalf("the record is gone: %v", err)
+	}
+
+	// The public calls refuse too, before they change anything.
+	seedContents(t, s)
+	mgr := NewDefaultTenantManager(s)
+	users := NewMemoryStorage()
+	contents := logContents(mgr, users)
+	seedTenantUsers(t, users, "keepid", 3)
+	if err := mgr.DeleteTenant(ctx, "keepid"); !errors.Is(err, errTenantSwapUnsupported) {
+		t.Fatalf("DeleteTenant error = %v, want errTenantSwapUnsupported", err)
+	}
+	requireContents(t, s, true)
+	left, err := users.ListUsers(ctx, "keepid", ListOptions{})
+	if err != nil || len(left) != 3 || len(contents.steps) != 0 {
+		t.Fatalf("users = %d (%v), steps = %q, want nothing removed", len(left), err, contents.steps)
+	}
+	engine := newTombstoneEngine()
+	mgr.SetQRDBTenantProvisioner(engine)
+	if _, err := mgr.CreateTenant(ctx, CreateTenantOptions{ID: "newid", Name: "new"}); !errors.Is(err, errTenantSwapUnsupported) {
+		t.Fatalf("CreateTenant error = %v, want errTenantSwapUnsupported", err)
+	}
+	if _, err := s.GetTenant(ctx, "newid"); !dberrors.IsNotFound(err) || engine.live["newid"] {
+		t.Fatalf("record lookup error = %v, want no record and no engine tenant", err)
 	}
 }

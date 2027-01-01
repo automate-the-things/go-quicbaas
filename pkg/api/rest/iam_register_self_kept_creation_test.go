@@ -25,7 +25,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
-	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -98,7 +97,7 @@ type leaderLossSeeder struct {
 
 func (s *leaderLossSeeder) SeedBuiltInRoles(ctx context.Context, tenantID string) error {
 	if s.lost {
-		return &qrdbservice.NotLeaderError{ShardID: 1}
+		return &qrdbsdk.NotLeaderError{ShardID: 1}
 	}
 	return s.TenantRoleSeeder.SeedBuiltInRoles(ctx, tenantID)
 }
@@ -280,7 +279,7 @@ func TestProvisionRegistration_ArmsForWhatACreateMayLeave(t *testing.T) {
 func TestProvisionRegistration_ArmsForItsOwnRecord(t *testing.T) {
 	t.Run("lost answer, then refused", func(t *testing.T) {
 		k := newKeptCreation(t)
-		k.engine.answers = []error{&qrdbservice.NotLeaderError{ShardID: 1}, qrdbsdk.ErrMigrationInProgress}
+		k.engine.answers = []error{&qrdbsdk.NotLeaderError{ShardID: 1}, qrdbsdk.ErrMigrationInProgress}
 
 		sess, err := k.register()
 
@@ -317,7 +316,7 @@ func TestProvisionRegistration_ArmsForARecordItMovesOnFrom(t *testing.T) {
 	k := newKeptCreation(t)
 	k.seeder.lost = false
 	k.engine.deleted["acme-inc"] = true
-	k.engine.answers = []error{&qrdbservice.NotLeaderError{ShardID: 1}}
+	k.engine.answers = []error{&qrdbsdk.NotLeaderError{ShardID: 1}}
 
 	sess, err := k.register()
 
