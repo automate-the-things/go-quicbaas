@@ -30,11 +30,8 @@ import (
 
 // mockSessionService implements SessionService for testing error paths.
 type mockSessionService struct {
-	listSessionsFunc  func(ctx context.Context, tenantID string, userID uint64, limit, offset int) ([]*iam.Session, int, error)
-	getSessionFunc    func(ctx context.Context, sessionID string) (*iam.Session, error)
-	revokeSessionFunc func(ctx context.Context, sessionID string) error
-	revokeAllFunc     func(ctx context.Context, tenantID string, userID uint64) (int, error)
-	revokeOtherFunc   func(ctx context.Context, tenantID, keepSessionID string) (int, error)
+	listSessionsFunc func(ctx context.Context, tenantID string, userID uint64, limit, offset int) ([]*iam.Session, int, error)
+	getSessionFunc   func(ctx context.Context, sessionID string) (*iam.Session, error)
 }
 
 func (m *mockSessionService) ListSessions(ctx context.Context, tenantID string, userID uint64, limit, offset int) ([]*iam.Session, int, error) {
@@ -51,32 +48,11 @@ func (m *mockSessionService) GetSession(ctx context.Context, sessionID string) (
 	return nil, errors.New("not found")
 }
 
-func (m *mockSessionService) RevokeSession(ctx context.Context, sessionID string) error {
-	if m.revokeSessionFunc != nil {
-		return m.revokeSessionFunc(ctx, sessionID)
-	}
-	return nil
-}
-
-func (m *mockSessionService) RevokeAllSessions(ctx context.Context, tenantID string, userID uint64) (int, error) {
-	if m.revokeAllFunc != nil {
-		return m.revokeAllFunc(ctx, tenantID, userID)
-	}
-	return 0, nil
-}
-
-func (m *mockSessionService) RevokeOtherSessions(ctx context.Context, tenantID, keepSessionID string) (int, error) {
-	if m.revokeOtherFunc != nil {
-		return m.revokeOtherFunc(ctx, tenantID, keepSessionID)
-	}
-	return 0, nil
-}
-
 func newMockSessionServer(t *testing.T, svc SessionService) *SessionServer {
 	t.Helper()
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stderr"})
 	require.NoError(t, err)
-	return NewSessionServer(svc, userIDCallerAccounts{}, log).WithCredentialRevoker(&recordingCredentialRevoker{})
+	return NewSessionServer(svc, userIDCallerAccounts{}, log).WithSessionEnder(&recordingSessionEnder{})
 }
 
 // sessionOwnedBy answers GetSession with a session of the given owner, so a
@@ -102,14 +78,15 @@ func TestSessionServerErrors_ListSessions_ServiceError(t *testing.T) {
 	assert.Equal(t, codes.Internal, status.Code(err))
 }
 
+// newFailingEnderServer is a SessionServer whose session ender fails with err.
+func newFailingEnderServer(t *testing.T, svc SessionService, err error) *SessionServer {
+	t.Helper()
+	return newMockSessionServer(t, svc).WithSessionEnder(&recordingSessionEnder{err: err})
+}
+
 func TestSessionServerErrors_RevokeSession_ServiceError(t *testing.T) {
-	svc := &mockSessionService{
-		getSessionFunc: sessionOwnedBy("tenant-1", 10001),
-		revokeSessionFunc: func(_ context.Context, _ string) error {
-			return errors.New("revoke failed")
-		},
-	}
-	srv := newMockSessionServer(t, svc)
+	svc := &mockSessionService{getSessionFunc: sessionOwnedBy("tenant-1", 10001)}
+	srv := newFailingEnderServer(t, svc, errors.New("revoke failed"))
 
 	_, err := srv.RevokeSession(sessionOwnerContext("tenant-1", 10001), &iampb.RevokeSessionRequest{
 		SessionId: "sess-1",
@@ -119,12 +96,7 @@ func TestSessionServerErrors_RevokeSession_ServiceError(t *testing.T) {
 }
 
 func TestSessionServerErrors_RevokeAllSessions_ServiceError(t *testing.T) {
-	svc := &mockSessionService{
-		revokeAllFunc: func(_ context.Context, _ string, _ uint64) (int, error) {
-			return 0, errors.New("revoke all failed")
-		},
-	}
-	srv := newMockSessionServer(t, svc)
+	srv := newFailingEnderServer(t, &mockSessionService{}, errors.New("revoke all failed"))
 
 	_, err := srv.RevokeAllSessions(sessionOwnerContext("tenant-1", 10001), &iampb.RevokeAllSessionsRequest{
 		TenantId: "tenant-1",
@@ -135,13 +107,8 @@ func TestSessionServerErrors_RevokeAllSessions_ServiceError(t *testing.T) {
 }
 
 func TestSessionServerErrors_RevokeOtherSessions_ServiceError(t *testing.T) {
-	svc := &mockSessionService{
-		getSessionFunc: sessionOwnedBy("tenant-1", 10001),
-		revokeOtherFunc: func(_ context.Context, _, _ string) (int, error) {
-			return 0, errors.New("revoke other failed")
-		},
-	}
-	srv := newMockSessionServer(t, svc)
+	svc := &mockSessionService{getSessionFunc: sessionOwnedBy("tenant-1", 10001)}
+	srv := newFailingEnderServer(t, svc, errors.New("revoke other failed"))
 
 	_, err := srv.RevokeOtherSessions(sessionOwnerContext("tenant-1", 10001), &iampb.RevokeOtherSessionsRequest{
 		TenantId:      "tenant-1",
