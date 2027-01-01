@@ -597,6 +597,7 @@ func (h *IAMHandler) respondSessionEndError(w http.ResponseWriter, r *http.Reque
 		refused     *iam.SessionEndRefusedError
 		notFound    *iam.SessionEndNotFoundError
 		unavailable *iam.SessionEndUnavailableError
+		ambiguous   *iam.SessionEndAmbiguousError
 	)
 	switch {
 	case errors.As(err, &input):
@@ -611,6 +612,9 @@ func (h *IAMHandler) respondSessionEndError(w http.ResponseWriter, r *http.Reque
 	case errors.As(err, &unavailable):
 		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrTemporarilyUnavailable, "credential revocation not available"))
+	case errors.As(err, &ambiguous):
+		RespondIAMError(w, r, http.StatusConflict,
+			NewIAMAPIError(ErrConflict, "the session cannot be told apart from another login; ending all sessions ends it"))
 	default:
 		h.server.logger.WithError(err).Error("iam.sessions: failed to end session")
 		RespondIAMError(w, r, http.StatusInternalServerError,

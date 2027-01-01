@@ -334,6 +334,31 @@ func TestRESTSessionEnd_FailingTokenStoreFails(t *testing.T) {
 	f.requireRecordKept(logoutTenant + ".sid-a")
 }
 
+// A session that cannot be told apart from another login is a conflict with
+// the advice, and no other failure shows its cause.
+func TestRESTSessionEnd_AmbiguousSessionConflicts(t *testing.T) {
+	f := newSessionEndFixture(t)
+	ambiguous := &iam.SessionEndAmbiguousError{SessionID: "secret-sid"}
+	const advice = "the session cannot be told apart from another login; ending all sessions ends it"
+	for name, tc := range map[string]struct {
+		err  error
+		code int
+		text string
+	}{
+		"bare":    {ambiguous, http.StatusConflict, advice},
+		"wrapped": {stderrors.Join(stderrors.New("shard-9"), ambiguous), http.StatusConflict, advice},
+		"plain":   {stderrors.New("shard-9"), http.StatusInternalServerError, "failed to end session"},
+	} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodDelete, "/api/v1/iam/sessions/sid-a", nil)
+		f.handler.respondSessionEndError(w, r, tc.err)
+		assert.Equal(t, tc.code, w.Code, "%s: %s", name, w.Body.String())
+		assert.Contains(t, w.Body.String(), tc.text, name)
+		assert.NotContains(t, w.Body.String(), "secret-sid", name)
+		assert.NotContains(t, w.Body.String(), "shard-9", name)
+	}
+}
+
 // Without an OIDC provider no verb can end a token, so each refuses and ends
 // nothing.
 func TestRESTSessionEnd_NoProviderRefuses(t *testing.T) {

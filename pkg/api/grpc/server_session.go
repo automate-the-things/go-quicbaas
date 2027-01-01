@@ -27,6 +27,7 @@ import (
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -74,6 +75,7 @@ func (s *SessionServer) sessionEndError(err error, msg string) error {
 		refused     *iam.SessionEndRefusedError
 		notFound    *iam.SessionEndNotFoundError
 		unavailable *iam.SessionEndUnavailableError
+		ambiguous   *iam.SessionEndAmbiguousError
 	)
 	switch {
 	case errors.As(err, &input):
@@ -84,12 +86,23 @@ func (s *SessionServer) sessionEndError(err error, msg string) error {
 		return status.Error(codes.NotFound, "session not found")
 	case errors.As(err, &unavailable):
 		return status.Error(codes.FailedPrecondition, "session ending is not available")
+	case errors.As(err, &ambiguous):
+		return status.Error(codes.FailedPrecondition, "the session cannot be told apart from another login; ending all sessions ends it")
 	}
-	s.logger.WithError(err).Error(msg)
-	if st, ok := status.FromError(err); ok {
-		return st.Err()
+	return s.hiddenCauseError(err, msg, "failed to end session")
+}
+
+// hiddenCauseError logs err under logMsg and answers clientMsg. A cause that
+// carries a gRPC status keeps its code, never its text: the text names
+// internals. A cause without one is Internal.
+func (s *SessionServer) hiddenCauseError(err error, logMsg, clientMsg string) error {
+	s.logger.WithError(err).Error(logMsg)
+	code := codes.Internal
+	// status.Error answers nil for OK, which would report a success.
+	if st, ok := status.FromError(err); ok && st.Code() != codes.OK {
+		code = st.Code()
 	}
-	return status.Error(codes.Internal, "failed to end session")
+	return status.Error(code, clientMsg)
 }
 
 // SessionService defines the interface for session operations.
@@ -130,7 +143,12 @@ func (s *SessionServer) sessionCaller(ctx context.Context) (string, uint64, erro
 		if service.IsCallerAccountRefused(err) {
 			return "", 0, status.Error(codes.PermissionDenied, "caller is not a user")
 		}
-		return "", 0, toProtoError(err)
+		s.logger.WithError(err).Error("Failed to resolve the caller")
+		code := status.Code(toProtoError(err))
+		if code == codes.OK {
+			code = codes.Internal
+		}
+		return "", 0, status.Error(code, "failed to resolve the caller")
 	}
 	return subject.TenantID, userID, nil
 }
@@ -190,7 +208,9 @@ func callerUserID(requested string, callerID uint64) (uint64, error) {
 }
 
 // ownedSession fetches a session and refuses it unless it belongs to the
-// caller, in the caller's tenant.
+// caller, in the caller's tenant. Only an absent session is not found: a store
+// that fails is Internal, so a client does not take an outage for a session
+// that ended.
 func (s *SessionServer) ownedSession(ctx context.Context, sessionID string) (*iam.Session, error) {
 	tenantID, callerID, err := s.sessionCaller(ctx)
 	if err != nil {
@@ -198,8 +218,11 @@ func (s *SessionServer) ownedSession(ctx context.Context, sessionID string) (*ia
 	}
 	session, err := s.sessionService.GetSession(ctx, sessionID)
 	if err != nil {
+		if qberrors.IsNotFound(err) || status.Code(err) == codes.NotFound {
+			return nil, status.Error(codes.NotFound, "session not found")
+		}
 		s.logger.WithError(err).Error("Failed to get session")
-		return nil, status.Errorf(codes.NotFound, "session not found: %v", err)
+		return nil, status.Error(codes.Internal, "failed to get session")
 	}
 	if session.UserID != callerID || session.TenantID != tenantID {
 		return nil, status.Error(codes.PermissionDenied, "access denied")
@@ -217,7 +240,7 @@ func (s *SessionServer) ListSessions(ctx context.Context, req *iampb.ListSession
 	sessions, total, err := s.sessionService.ListSessions(ctx, tenantID, userID, int(req.Limit), int(req.Offset))
 	if err != nil {
 		s.logger.WithError(err).Error("Failed to list sessions")
-		return nil, status.Errorf(codes.Internal, "failed to list sessions: %v", err)
+		return nil, status.Error(codes.Internal, "failed to list sessions")
 	}
 
 	pbSessions := make([]*iampb.Session, len(sessions))

@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 const (
@@ -646,6 +647,25 @@ func TestSessionEnd_FailingTokenStoreFails(t *testing.T) {
 			require.ErrorIs(t, verb(subjectCtx("10001", endTenant), f.svc, "sid-a"), errEndTokenStore)
 			f.requireRecordKept("t-1.sid-a")
 			f.requireRecordKept("t-1.sid-b")
+		})
+	}
+}
+
+// A session that cannot be told apart from another login reads as a conflict,
+// and the caller can still test for the ender's error.
+func TestSessionEnd_AmbiguousSessionConflicts(t *testing.T) {
+	cause := &iam.SessionEndAmbiguousError{SessionID: "sid-a"}
+	for name, err := range map[string]error{
+		"bare":    cause,
+		"wrapped": errors.Join(errEndTokenStore, cause),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := classifyServiceError(sessionServiceName, "Revoke", sessionEndError(err, sessionServiceName, "Revoke"))
+			assert.True(t, sdkerrors.IsConflict(got), "err = %v", got)
+			assert.Equal(t, "the session cannot be told apart from another login; ending all sessions ends it", sdkerrors.Message(got))
+			var ambiguous *iam.SessionEndAmbiguousError
+			require.ErrorAs(t, got, &ambiguous)
+			assert.Equal(t, "sid-a", ambiguous.SessionID)
 		})
 	}
 }
