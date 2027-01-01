@@ -148,6 +148,42 @@ func TestContainerLauncher_RestartsOneContainer(t *testing.T) {
 		}
 	})
 
+	t.Run("the stop fails", func(t *testing.T) {
+		l, engine, svc := launchedUnit(t, &healthPlane{})
+		monitor := monitorOf(l.health, svc)
+		engine.stopErr = errors.New("the engine is away")
+		err := l.RestartContainer(ctx, svc, "web")
+		if !errors.Is(err, engine.stopErr) || !strings.Contains(err.Error(), `restart container "web" of acme/web: stop it`) {
+			t.Fatalf("RestartContainer = %v, want the stop's error and what it was for", err)
+		}
+		if engine.index("remove web") >= 0 || engine.index("run web") >= 0 || monitorOf(l.health, svc) != monitor {
+			t.Fatalf("events %v; want the container and its probes left as they were", engine.events)
+		}
+	})
+
+	t.Run("the removal fails", func(t *testing.T) {
+		l, engine, svc := launchedUnit(t, &healthPlane{})
+		engine.removeErr = errors.New("the engine is away")
+		err := l.RestartContainer(ctx, svc, "web")
+		if !errors.Is(err, engine.removeErr) || !strings.Contains(err.Error(), `restart container "web" of acme/web: remove it`) {
+			t.Fatalf("RestartContainer = %v, want the removal's error and what it was for", err)
+		}
+		if engine.index("run web") >= 0 || monitorOf(l.health, svc) != nil {
+			t.Fatalf("events %v; want nothing run over the stopped container, and no probe of it", engine.events)
+		}
+	})
+
+	t.Run("the stop fails, alone on its engine", func(t *testing.T) {
+		engine := &failingStop{}
+		err := testLauncher(t, engine).RestartContainer(ctx, oneContainerService(testServiceNode), "web")
+		if err == nil || !strings.Contains(err.Error(), `restart container "web" of acme/web: stop it: engine down`) {
+			t.Fatalf("RestartContainer = %v, want the stop's error and what it was for", err)
+		}
+		if len(engine.pulled) != 0 || len(engine.runs) != 0 {
+			t.Fatalf("pulled %v, ran %d; want nothing launched beside the old container", engine.pulled, len(engine.runs))
+		}
+	})
+
 	t.Run("refused", func(t *testing.T) {
 		l, engine, svc := launchedUnit(t, &healthPlane{})
 		for _, name := range []string{"migrate", "nobody"} {

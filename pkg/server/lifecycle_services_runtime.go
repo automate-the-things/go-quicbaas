@@ -880,7 +880,7 @@ func (l *containerLauncher) RestartContainer(ctx context.Context, svc *servicepl
 	if !sandboxed {
 		// The instance's host port is free again only once it has stopped.
 		if err := ignoreContainerNotFound(engine.Stop(ctx, unitContainerName(svc, container, false))); err != nil {
-			return failed(err)
+			return failed(fmt.Errorf("stop it: %w", err))
 		}
 		return l.Launch(ctx, svc)
 	}
@@ -910,12 +910,12 @@ func (l *containerLauncher) RestartContainer(ctx context.Context, svc *servicepl
 	}
 	name := unitContainerName(svc, container, true)
 	if err := ignoreContainerNotFound(engine.Stop(ctx, name)); err != nil {
-		return failed(err)
+		return failed(fmt.Errorf("stop it: %w", err))
 	}
 	// Until here the container may still run, and its probes report again.
 	l.health.stop(serviceInstanceName(svc))
 	if err := ignoreContainerNotFound(engine.Remove(ctx, name)); err != nil {
-		return failed(err)
+		return failed(fmt.Errorf("remove it: %w", err))
 	}
 	spec := sandboxedSpec(base, svc, running[at])
 	id, err := sandboxes.RunInSandbox(ctx, serviceInstanceName(svc), spec)
