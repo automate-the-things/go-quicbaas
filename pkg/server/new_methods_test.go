@@ -169,7 +169,7 @@ func TestInitializeCA_InitError_NotAlreadyInitialized(t *testing.T) {
 	origFn := newCAFn
 	newCAFn = func(_ *xkmsca.Params) (xkmsca.TrustedCA, error) {
 		return &mockCertificateAuthority{
-			loadErr: &dberrors.MessageError{Message: "load failed"},
+			loadErr: xkmsca.ErrCertificateNotFound, // an empty store: Init runs
 			initErr: &dberrors.MessageError{Message: "some other init error"},
 		}, nil
 	}
@@ -197,7 +197,7 @@ func TestInitializeCA_LoadError_InitAlsoFails(t *testing.T) {
 	origFn := newCAFn
 	newCAFn = func(_ *xkmsca.Params) (xkmsca.TrustedCA, error) {
 		return &mockCertificateAuthority{
-			loadErr: &dberrors.MessageError{Message: "load failed"},
+			loadErr: xkmsca.ErrCertificateNotFound, // an empty store: Init runs
 			initErr: &dberrors.MessageError{Message: "init also failed"},
 		}, nil
 	}
@@ -242,14 +242,16 @@ func TestInitializeCA_IssueCertificateError(t *testing.T) {
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 
-	mockCA := &mockCertificateAuthority{
-		issueCertErr: &dberrors.MessageError{Message: "cert issuance failed"},
-	}
-
+	// The real CA over the server's stores, so start-up loads it, whose
+	// certificate issuance fails.
 	seamMu.Lock()
 	origFn := newCAFn
-	newCAFn = func(_ *xkmsca.Params) (xkmsca.TrustedCA, error) {
-		return mockCA, nil
+	newCAFn = func(p *xkmsca.Params) (xkmsca.TrustedCA, error) {
+		inner, err := origFn(p)
+		if err != nil {
+			return nil, err
+		}
+		return issueFailingCA{TrustedCA: inner, err: &dberrors.MessageError{Message: "cert issuance failed"}}, nil
 	}
 	seamMu.Unlock()
 	defer func() {
@@ -261,6 +263,16 @@ func TestInitializeCA_IssueCertificateError(t *testing.T) {
 	err = srv.initializeCA()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "issue server TLS certificate")
+}
+
+// issueFailingCA is a CA whose certificate issuance fails.
+type issueFailingCA struct {
+	xkmsca.TrustedCA
+	err error
+}
+
+func (c issueFailingCA) IssueCertificate(context.Context, *xkmsca.CertificateRequest) (*xkmsca.IssuedCertificate, error) {
+	return nil, c.err
 }
 
 func TestInitializeCA_CustomKeysDir(t *testing.T) {

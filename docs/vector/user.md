@@ -70,6 +70,40 @@ quicbaas vector namespace delete demo
 
 All commands and flags are on [the CLI page](cli.md).
 
+## From Go
+
+The Go SDK has two vector clients, and they do not share namespaces.
+`Search().Vector()` is the service this guide describes, with text IDs.
+`Search().QRDBVector()` is go-qrdb's own vector service, with `uint64` IDs, on
+REST, gRPC, QUIC, MCP, the Unix socket and the embedded node:
+
+```go
+vectors, err := client.Search().QRDBVector()
+if err != nil {
+    return err
+}
+_, err = vectors.UpsertVector(ctx, &quicbaas.QRDBUpsertVectorRequest{
+    Namespace: "docs", ID: 1, Vector: []float32{1, 0, 0},
+})
+```
+
+- Each call needs its own permission, for example `vector:upsert`, and carries
+  the credentials of the SDK client. Over gRPC and the Unix socket it sends only
+  the client's own bearer.
+- An embedded client has no login. A call acts for the tenant its context names
+  with `transport.ContextWithTenant(ctx, tenantID)` or the tenant of the
+  authenticated user on the context, else for the client's `WithTenant` tenant.
+  Two different tenants on one context, or an authenticated user without a
+  tenant, are refused as forbidden; a call with no tenant as invalid input.
+- A namespace of another tenant is reported as not found, never as forbidden.
+- Over MCP an option the tool cannot carry is refused as invalid input, never
+  dropped; [the API page](api.md) says which.
+- While the server is sealed every call is refused, also on a client taken
+  before the seal; after unseal it works again. After `client.Close()` every
+  call returns a closed-client error.
+- A client built with `NewClientWithTransport` gets a vector client only from a
+  REST, QUIC or MCP transport.
+
 ## Troubleshooting
 
 | What you see | What to do |

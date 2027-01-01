@@ -34,11 +34,13 @@ quicbaas iam tenant provision acme-corp --isolation-type prefix --admin-enrollme
 
 A new user is `pending` until they enroll a hardware authenticator (passkey, security key or PIV card); there is no password.
 
+A user create names at least one role on every transport. An account with no role is permitted nothing, so the server refuses a create that names none, and no user is written.
+
 | Verb | Flags |
 |------|-------|
-| `user create <email>` | `--name` (required), `--roles a,b`, `--role` (one role, instead of `--roles`) |
+| `user create <email>` | `--name` (required), and at least one role: `--roles a,b` or `--role` (one role, instead of `--roles`) |
 | `user get <user-id>` | |
-| `user update <user-id>` | `--name`, `--roles`; at least one is required |
+| `user update <user-id>` | `--name`, `--roles a,b` (replaces the user's roles); at least one is required |
 | `user delete <user-id>` | |
 | `user list` | `--role` (filter) |
 | `user approve <user-id>` | Approve a pending self-registered user |
@@ -52,6 +54,11 @@ A new user is `pending` until they enroll a hardware authenticator (passkey, sec
 quicbaas iam user create alice@acme.com --tenant acme-corp --name "Alice" --roles admin,developer
 quicbaas iam user reject user_abc123 --tenant acme-corp --reason "Policy violation"
 ```
+
+`user update --roles` replaces the user's roles; roles not listed are revoked. A
+listed role the user does not have is assigned, and missing roles are assigned
+before any role is revoked. An empty list or a blank entry is refused before
+anything is changed: use `quicbaas iam user role revoke` to remove a role.
 
 Users, roles and role bindings are go-qrdb's; see the
 [go-qrdb identity and RBAC CLI](https://github.com/automate-the-things/go-qrdb/blob/main/docs/identity-rbac/cli.md)
