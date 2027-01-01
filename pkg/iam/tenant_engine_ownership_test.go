@@ -236,8 +236,8 @@ func TestDeleteTenant_FailedEngineDeletionKeepsDeletingRecord(t *testing.T) {
 	if err != nil || record.Provisioning == nil || record.Provisioning.State != TenantProvisioningDeleting {
 		t.Fatalf("TenantRecord = %+v (%v), want the state %s", record, err, TenantProvisioningDeleting)
 	}
-	if p := store.tenants["keepid"].Provisioning; !p.EngineOwned || p.Attempt != "" {
-		t.Fatalf("stored mark = %+v, want the engine tenant owned and no attempt", p)
+	if p := store.tenants["keepid"].Provisioning; !p.EngineOwned || p.Attempt == "" {
+		t.Fatalf("stored mark = %+v, want the engine tenant owned and the DELETE's token", p)
 	}
 	_, err = mgr.CreateTenant(ctx, keepOpts())
 	requireUnfinishedCreation(t, err)

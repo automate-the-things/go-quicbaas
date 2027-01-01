@@ -70,7 +70,9 @@ import (
 type TenantProvisioning struct {
 	// Attempt names the one CreateTenant call that owns the creation. It is
 	// random; a retry replaces it, which ends the earlier call's ownership.
-	// It is stored only: no tenant the manager returns carries it.
+	// A deleting mark carries the token of the DELETE that removes the tenant
+	// instead, which a repeated DELETE replaces in the same way. It is stored
+	// only: no tenant the manager returns carries it.
 	Attempt string `json:"attempt,omitempty"`
 	// Request is a digest of what the creation asked for, stored only like
 	// Attempt. Only the same request may resume it, because the first
@@ -636,7 +638,7 @@ func (c *tenantCreation) refused(ctx context.Context, mapped, cause error) error
 	if rollback == nil {
 		deleted, rollback = c.m.deleteOwnedEngineTenant(rbCtx, id, c.tenant.Provisioning)
 		if rollback == nil {
-			rollback = c.m.deleteTenantRecord(rbCtx, id)
+			rollback = c.removeRecord(rbCtx)
 		}
 	}
 	if rollback != nil {
@@ -688,6 +690,23 @@ func (c *tenantCreation) renameEngineTenant(ctx context.Context) error {
 	})
 }
 
+// removeRecord removes this creation's record, and nothing else that the ID
+// holds. A record that is gone or that a DELETE has taken over is done: this
+// creation no longer has one.
+func (c *tenantCreation) removeRecord(ctx context.Context) error {
+	attempt := c.tenant.Provisioning.Attempt
+	err := c.m.removeRecordWithLeaderRetry(ctx, c.tenant.ID, func(t *Tenant) error {
+		if t.Provisioning == nil || t.Provisioning.Attempt != attempt {
+			return errCreationNotOwned
+		}
+		return nil
+	})
+	if errors.Is(err, errCreationNotOwned) {
+		return nil
+	}
+	return unlessGone(err)
+}
+
 // foreign answers for an ID whose engine tenant another caller made: only
 // this creation's record goes, and the engine tenant is never touched.
 func (c *tenantCreation) foreign(ctx context.Context) error {
@@ -699,7 +718,7 @@ func (c *tenantCreation) foreign(ctx context.Context) error {
 		return c.lost(ctx)
 	}
 	if rollback == nil {
-		rollback = c.m.deleteTenantRecord(rbCtx, id)
+		rollback = c.removeRecord(rbCtx)
 	}
 	if rollback != nil {
 		c.release(ctx)
@@ -731,47 +750,74 @@ func (c *tenantCreation) rollBack(ctx context.Context, cause error, undo []undoS
 }
 
 // undo undoes a creation whose rollback has begun, innermost step first: the
-// undo steps, the engine tenant when the creation owns it, then the record.
-// The record is kept when the engine tenant could not be deleted, so that
-// DeleteTenant can finish the removal. A step that finds nothing to remove
-// is done: a resumed creation undoes contents that may never have been made.
+// undo steps, the engine tenant, what the catalog holds of the ID, then the
+// record. A creation that owns no engine tenant made no contents: what the ID
+// holds is someone else's, and only the record goes. The record is kept when
+// the engine tenant could not be deleted, so that DeleteTenant can finish the
+// removal. A step that finds nothing to remove is done: a resumed creation
+// undoes contents that may never have been made.
 func (c *tenantCreation) undo(ctx context.Context, undo []undoStep) error {
 	id := c.tenant.ID
+	owned, err := c.m.ownsEngineTenant(ctx, id, c.tenant.Provisioning)
+	if err != nil {
+		return err
+	}
+	if !owned {
+		return c.removeRecord(ctx)
+	}
 	var errs []error
 	for _, step := range slices.Backward(undo) {
 		errs = append(errs, unlessGone(step(ctx)))
 	}
-	if _, err := c.m.deleteOwnedEngineTenant(ctx, id, c.tenant.Provisioning); err != nil {
+	if _, err := c.m.deleteOwnedEngineTenant(ctx, id, &TenantProvisioning{EngineOwned: true}); err != nil {
 		return errors.Join(append(errs, err)...)
 	}
-	errs = append(errs, unlessGone(c.m.deleteTenantRecord(ctx, id)))
+	if err := c.storage.cascadeTenant(ctx, id); err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	errs = append(errs, c.removeRecord(ctx))
 	return errors.Join(errs...)
 }
 
+// ownsContents reports whether what the ID of the tenant t holds is t's own. A
+// finished tenant owns it, and so does any tenant of a manager without an
+// engine. An unfinished creation owns it only with the engine tenant, since it
+// makes no contents before its record says that it owns that.
+func (m *DefaultTenantManager) ownsContents(ctx context.Context, t *Tenant) (bool, error) {
+	if t.Provisioning == nil || m.qrdbProvisioner == nil {
+		return true, nil
+	}
+	return m.ownsEngineTenant(ctx, t.ID, t.Provisioning)
+}
+
+// ownsEngineTenant reports whether p proves that the engine tenant id is the
+// tenant's: p says so, or the live engine tenant carries p's token name.
+func (m *DefaultTenantManager) ownsEngineTenant(ctx context.Context, id string, p *TenantProvisioning) (bool, error) {
+	if p.EngineOwned {
+		return true, nil
+	}
+	prober, ok := m.qrdbProvisioner.(QRDBTenantProber)
+	if !ok || p.Engine == "" {
+		return false, nil
+	}
+	var name string
+	var live bool
+	err := m.seedWithLeaderRetry(ctx, func(ctx context.Context) (err error) {
+		name, live, err = prober.EngineTenant(ctx, id)
+		return err
+	})
+	return err == nil && live && name == engineCreationName(p.Engine), err
+}
+
 // deleteOwnedEngineTenant deletes the engine tenant of id only when p proves
-// it is the tenant's: p says so, or the live engine tenant carries p's token
-// name. Any other engine tenant is left, and one that is gone is done.
-// deleted reports whether this call deleted one.
+// it is the tenant's (ownsEngineTenant). Any other engine tenant is left, and
+// one that is gone is done. deleted reports whether this call deleted one.
 func (m *DefaultTenantManager) deleteOwnedEngineTenant(ctx context.Context, id string, p *TenantProvisioning) (deleted bool, err error) {
 	if m.qrdbProvisioner == nil {
 		return false, nil
 	}
-	if !p.EngineOwned {
-		prober, ok := m.qrdbProvisioner.(QRDBTenantProber)
-		if !ok || p.Engine == "" {
-			return false, nil
-		}
-		var name string
-		var live bool
-		if err := m.seedWithLeaderRetry(ctx, func(ctx context.Context) (err error) {
-			name, live, err = prober.EngineTenant(ctx, id)
-			return err
-		}); err != nil {
-			return false, err
-		}
-		if !live || name != engineCreationName(p.Engine) {
-			return false, nil
-		}
+	if owned, err := m.ownsEngineTenant(ctx, id, p); err != nil || !owned {
+		return false, err
 	}
 	if err := m.deleteEngineTenantWithLeaderRetry(ctx, id); err != nil {
 		return false, unlessGone(err)

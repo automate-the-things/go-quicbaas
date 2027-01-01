@@ -1432,12 +1432,13 @@ func (m *DefaultTenantManager) UpdateTenant(ctx context.Context, id string, opts
 
 // DeleteTenant removes a tenant, finished or not. An ID without a catalog
 // record is not found, even when the engine holds it. Before anything is
-// destroyed the record is marked TenantProvisioningDeleting, and it goes last,
-// after the engine tenant: a DELETE that failed part way, for example in its
-// engine cleanup (*TenantEngineCleanupError), can be repeated until nothing
-// is left. An engine tenant is deleted only when the record proves it is the
-// tenant's. A store that cannot swap a record keeps the older order: the
-// record, then the engine tenant.
+// touched the record must prove that the engine tenant is the tenant's: an
+// unfinished creation that never owned one leaves only its record, and only
+// that goes. Otherwise the record is marked TenantProvisioningDeleting first
+// and goes last: a DELETE that failed part way, for example in its engine
+// cleanup (*TenantEngineCleanupError), can be repeated until nothing is left.
+// A store that cannot swap a record keeps the older order: the record, then
+// the engine tenant.
 func (m *DefaultTenantManager) DeleteTenant(ctx context.Context, id string) error {
 	if err := validateTenantIDPattern(id); err != nil {
 		return err
@@ -1446,9 +1447,8 @@ func (m *DefaultTenantManager) DeleteTenant(ctx context.Context, id string) erro
 	return m.deprovisionTenant(ctx, id)
 }
 
-// deprovisionTenant removes the tenant's users, marks the record deleting,
-// then removes its prompts, DEK, database, engine-side tenant and record, in
-// that order. DeleteTenant and the fenced DiscardSelfRegistration share it.
+// deprovisionTenant removes the tenant with its users. DeleteTenant and the
+// fenced DiscardSelfRegistration share deprovisionTenantWith.
 func (m *DefaultTenantManager) deprovisionTenant(ctx context.Context, id string) error {
 	return m.deprovisionTenantWith(ctx, id, deprovisionOptions{sweepUsers: true})
 }
@@ -1459,14 +1459,18 @@ type deprovisionOptions struct {
 	// self-registration discard leaves it off: it removed its one account
 	// itself and must never remove anyone else's.
 	sweepUsers bool
-	// beforeDestroy, when set, runs after the users step and before the
-	// first destructive step; an error stops the removal unchanged. A
-	// repeated removal, whose record is already marked deleting, skips it.
+	// beforeDestroy, when set, runs before the record is marked deleting; an
+	// error stops the removal with nothing changed. A repeated removal, whose
+	// record is already marked deleting, skips it.
 	beforeDestroy func() error
 	// fence, when set, must accept the record when it is marked deleting.
 	fence func(*Tenant) error
 }
 
+// deprovisionTenantWith removes the tenant id: it proves what the tenant owns,
+// checks what can refuse the removal, marks the record deleting, and then
+// removes the users, prompts, built-in roles of an unfinished creation, DEK,
+// database, engine tenant, what the catalog holds of it, and the record.
 func (m *DefaultTenantManager) deprovisionTenantWith(ctx context.Context, id string, opts deprovisionOptions) error {
 	// An ID without a catalog record is not found, even when the engine holds
 	// it: a tenant made through the engine's own tenant API is not IAM's.
@@ -1478,136 +1482,127 @@ func (m *DefaultTenantManager) deprovisionTenantWith(ctx context.Context, id str
 	if err := m.refuseRunningCreation(record); err != nil {
 		return err
 	}
-	mark := record.Provisioning
-	unfinished := mark != nil
-	// A DELETE that already started, and a creation's rollback, may have
-	// removed any step's object, so a step that finds nothing is done. A
-	// finished tenant's first DELETE stays fail-closed.
-	repeated := unfinished && (mark.State == TenantProvisioningDeleting || mark.State == TenantProvisioningRollingBack)
-	gone := func(err error) error {
-		if repeated {
-			return unlessGone(err)
-		}
-		return err
+	if !m.swapsTenants() {
+		return m.deprovisionUnmarked(ctx, record, opts)
 	}
 
-	// Deprovision the tenant's users through the routed (qrdb-backed) user
-	// store so each user's broker profile and IDMap
-	// records are purged — state the legacy BackendStorage cascade no longer
-	// reaches post-C1. Page until the listing is drained (a partial page or an
-	// empty page signals the end) rather than assuming a single page. Fail the
-	// tenant delete on any per-user deprovision error (fail-closed, consistent
-	// with the DEK / database / engine steps below).
+	owned, err := m.ownsContents(ctx, record)
+	if err != nil {
+		return dberrors.Wrapf(err, dberrors.ErrInternal, "iam.DeleteTenant", "failed to check whose engine tenant the ID names")
+	}
+	if !owned {
+		// The creation made no contents: it makes them only after its record
+		// says that it owns the engine tenant.
+		return m.removeUnownedRecord(ctx, record, opts.fence)
+	}
+
+	d := &tenantDeletion{m: m, id: id}
+	if p := record.Provisioning; p != nil {
+		d.tolerant = p.State == TenantProvisioningDeleting || p.State == TenantProvisioningRollingBack
+	}
+	// Whatever can refuse the removal without changing anything does so
+	// before the mark. Each part of the sweep lists again, under the mark.
 	if opts.sweepUsers && m.userStorage != nil {
-		const userPage = 1000
-		for {
-			users, listErr := m.userStorage.ListUsers(ctx, id, ListOptions{Limit: userPage})
-			if listErr != nil {
-				if gone(listErr) == nil {
-					break
-				}
-				return dberrors.Wrapf(listErr, dberrors.ErrStorage, "iam.DeleteTenant", "failed to list tenant users for deprovision")
-			}
-			if len(users) == 0 {
-				break
-			}
-			if err := m.deprovisionTenantUsers(ctx, id, users); err != nil {
-				return err
-			}
-			// DeleteUser removes the listed records, so the next page reads
-			// the new head of the list (Offset stays 0). A page shorter than
-			// the limit means no more users remain.
-			if len(users) < userPage {
-				break
-			}
+		if _, err := d.listUsers(ctx); err != nil {
+			return err
 		}
 	}
-
-	// The residue check of a discard ran before its deleting mark was
-	// written, and the mark refuses every new user, role and application.
-	if opts.beforeDestroy != nil && (!unfinished || mark.State != TenantProvisioningDeleting) {
+	if opts.beforeDestroy != nil && (record.Provisioning == nil || record.Provisioning.State != TenantProvisioningDeleting) {
 		if err := opts.beforeDestroy(); err != nil {
 			return err
 		}
 	}
+	if err := d.mark(ctx, record, opts.fence); err != nil {
+		return err
+	}
+	return d.run(ctx, opts.sweepUsers)
+}
 
-	// A store that can swap the record marks it deleting before anything is
-	// destroyed, so that a failed DELETE can be repeated until nothing is
-	// left; the record then goes last. A finished tenant's catalog record
-	// proved its engine tenant, so the mark says it owns it.
-	marking := m.swapsTenants()
-	if marking {
-		marked, err := m.markDeleting(ctx, id, opts.fence)
-		if err != nil {
+// deprovisionUnmarked removes a tenant from a store that cannot mark its
+// record: the contents, the record, then the engine tenant LAST so the
+// per-tenant barrier and DEK are destroyed after BaaS-layer state is gone.
+func (m *DefaultTenantManager) deprovisionUnmarked(ctx context.Context, record *Tenant, opts deprovisionOptions) error {
+	id, mark := record.ID, record.Provisioning
+	unfinished := mark != nil
+	deleting := unfinished && mark.State == TenantProvisioningDeleting
+	// A DELETE that already started, and a creation's rollback, may have
+	// removed any step's object, so a step that finds nothing is done. A
+	// finished tenant's first DELETE stays fail-closed.
+	d := &tenantDeletion{m: m, id: id, tolerant: deleting || (unfinished && mark.State == TenantProvisioningRollingBack)}
+	if opts.sweepUsers {
+		if err := d.sweepUsers(ctx); err != nil {
 			return err
 		}
-		mark = marked
 	}
-
-	// Remove the tenant's prompt records before the DEK so the tenant's store
-	// still resolves; the engine reclaim would delete them one key per proposal.
-	if purger, ok := m.promptSeeder.(TenantPromptPurger); ok {
-		if err := gone(purger.PurgeTenant(ctx, id)); err != nil {
-			return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.DeleteTenant", "failed to purge tenant prompts")
+	if opts.beforeDestroy != nil && !deleting {
+		if err := opts.beforeDestroy(); err != nil {
+			return err
 		}
 	}
-
-	// Deprovision tenant DEK if a DEK provisioner is configured.
-	if m.dekProvisioner != nil {
-		err := m.dekProvisioner.DeprovisionDEK(ctx, id)
-		if unfinished {
-			err = unlessGone(err) // the creation may have stopped before it
-		}
-		if err != nil {
-			return dberrors.Wrapf(err, dberrors.ErrInternal, "iam.DeleteTenant", "failed to deprovision tenant DEK")
-		}
+	if err := d.purgePrompts(ctx); err != nil {
+		return err
 	}
-
-	// Deprovision tenant database infrastructure if a provisioner is configured.
-	if m.provisioner != nil {
-		err := m.provisioner.DeprovisionTenant(ctx, id)
-		if unfinished {
-			err = unlessGone(err)
-		}
-		if err != nil {
-			return dberrors.Wrapf(err, dberrors.ErrInternal, "iam.DeleteTenant", "failed to deprovision tenant database")
-		}
+	d.tolerant = unfinished // the creation may have stopped before the rest
+	if err := d.deleteDEK(ctx); err != nil {
+		return err
 	}
-
-	if marking {
-		// The engine tenant goes only when the mark proves it is the
-		// tenant's; the record goes last.
-		if _, err := m.deleteOwnedEngineTenant(ctx, id, mark); err != nil {
-			return dberrors.Wrapf(&TenantEngineCleanupError{TenantID: id, Err: err},
-				dberrors.ErrInternal, "iam.DeleteTenant", "qrdb engine tenant deletion failed")
-		}
-		return m.deleteRecord(ctx, id)
+	if err := d.deleteDatabase(ctx); err != nil {
+		return err
 	}
-
-	// Without a mark: the record, then the engine tenant LAST so the
-	// per-tenant barrier and DEK are destroyed after BaaS-layer state is gone.
 	if err := m.deleteRecord(ctx, id); err != nil {
 		return err
 	}
 	if m.qrdbProvisioner != nil {
-		err := m.qrdbProvisioner.DeleteTenant(ctx, id)
-		if unfinished {
-			err = unlessGone(err) // the creation stopped before its engine tenant was made
-		}
-		if err != nil {
-			return dberrors.Wrapf(&TenantEngineCleanupError{TenantID: id, Err: err},
-				dberrors.ErrInternal, "iam.DeleteTenant", "qrdb engine tenant deletion failed")
+		if err := d.gone(m.qrdbProvisioner.DeleteTenant(ctx, id)); err != nil {
+			return engineCleanupFailed(id, err)
 		}
 	}
-
 	return nil
 }
 
-// markDeleting swaps the record of id to the deleting mark, while fence, when
-// set, still accepts it. A finished tenant's mark owns its engine tenant; an
-// unfinished one keeps its creation's token and proof. The mark carries no
-// attempt, so no creation can write into the record again.
-func (m *DefaultTenantManager) markDeleting(ctx context.Context, id string, fence func(*Tenant) error) (*TenantProvisioning, error) {
+// engineCleanupFailed is the answer of a DELETE whose engine step failed.
+func engineCleanupFailed(id string, err error) error {
+	return dberrors.Wrapf(&TenantEngineCleanupError{TenantID: id, Err: err},
+		dberrors.ErrInternal, "iam.DeleteTenant", "qrdb engine tenant deletion failed")
+}
+
+// errTenantRemoved says that another DELETE finished a removal.
+var errTenantRemoved = errors.New("iam: the tenant's record is gone")
+
+// tenantDeletion is one call's removal of the tenant id.
+type tenantDeletion struct {
+	m  *DefaultTenantManager
+	id string
+	// token is this call's own, carried by the record's deleting mark as its
+	// Attempt. It is empty for a store that cannot mark a record.
+	token string
+	// tolerant takes a step that finds nothing to remove for done.
+	tolerant bool
+	// repeated is set when the record already had a mark: an unfinished
+	// creation, or an earlier DELETE.
+	repeated bool
+}
+
+// gone returns err, or nil when d accepts that the object was not there.
+func (d *tenantDeletion) gone(err error) error {
+	if d.tolerant {
+		return unlessGone(err)
+	}
+	return err
+}
+
+// mark swaps the record to the deleting mark with this call's own token, while
+// fence, when set, still accepts it and it is still the tenant that loaded
+// was read from. The token ends the ownership of every earlier DELETE, and no
+// creation can write into the record again. The engine tenant is the tenant's:
+// that was proven before.
+func (d *tenantDeletion) mark(ctx context.Context, loaded *Tenant, fence func(*Tenant) error) error {
+	m, id := d.m, d.id
+	token, err := xkms.Rand(16)
+	if err != nil {
+		return dberrors.Wrapf(err, dberrors.ErrInternal, "iam.DeleteTenant", "failed to generate the deletion token")
+	}
+	d.token = hex.EncodeToString(token)
 	// The lease is checked again here: this is the check that counts, since a
 	// retry may have taken the creation over since the record was read.
 	check := func(t *Tenant) error {
@@ -1616,38 +1611,299 @@ func (m *DefaultTenantManager) markDeleting(ctx context.Context, id string, fenc
 				return err
 			}
 		}
-		return m.refuseRunningCreation(t)
+		if err := m.refuseRunningCreation(t); err != nil {
+			return err
+		}
+		if !sameTenantRecord(loaded, t) {
+			return deletionTakenOver(id)
+		}
+		return nil
 	}
-	var mark TenantProvisioning
 	next := func(t Tenant) Tenant {
-		mark = TenantProvisioning{State: TenantProvisioningDeleting, EngineOwned: true}
-		if t.Provisioning != nil {
-			mark.Engine, mark.EngineOwned = t.Provisioning.Engine, t.Provisioning.EngineOwned
+		mark := TenantProvisioning{State: TenantProvisioningDeleting, Attempt: d.token, EngineOwned: true}
+		if p := t.Provisioning; p != nil {
+			mark.Engine = p.Engine
+			// A swap that landed and lost its answer meets its own mark.
+			d.repeated = d.repeated || p.Attempt != d.token
 		}
 		t.Provisioning = &mark
 		return t
 	}
 	fencer, ok := m.storage.(selfRegistrationFenceStorage)
 	if !ok {
-		return nil, &SelfRegistrationClaimError{TenantID: id, Reason: SelfRegistrationClaimUnsupported}
+		return &SelfRegistrationClaimError{TenantID: id, Reason: SelfRegistrationClaimUnsupported}
 	}
-	err := m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
+	err = m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
 		_, err := fencer.swapSelfRegistration(ctx, id, check, next)
 		return err
 	})
 	var claim *SelfRegistrationClaimError
-	var running *tenantCreationRunningError
 	switch {
 	case err == nil:
-		return &mark, nil
+		d.tolerant = d.repeated
+		return nil
 	case fence == nil && errors.As(err, &claim) && claim.Reason == SelfRegistrationClaimFinished:
-		return nil, NewTenantNotFoundError(id) // the record is gone
-	case errors.As(err, &claim):
-		return nil, err
-	case errors.As(err, &running):
-		return nil, err
+		return NewTenantNotFoundError(id) // the record is gone
+	case errors.As(err, &claim), isDeletionRefusal(err):
+		return err
 	}
-	return nil, dberrors.Wrapf(err, dberrors.ErrStorage, "iam.DeleteTenant", "failed to mark the tenant deleting")
+	return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.DeleteTenant", "failed to mark the tenant deleting")
+}
+
+// run removes the marked tenant. Each step starts only while the record still
+// carries this call's token: another DELETE that took the removal over may
+// have finished it, and the ID may be a new tenant's. Everything after the
+// users reads what the record names, so the record goes last.
+func (d *tenantDeletion) run(ctx context.Context, sweepUsers bool) error {
+	var steps []func(context.Context) error
+	if sweepUsers {
+		steps = append(steps, d.sweepUsers)
+	}
+	steps = append(steps, d.purgePrompts)
+	if d.repeated {
+		steps = append(steps, d.deleteBuiltInRoles)
+	}
+	steps = append(steps, d.deleteDEK, d.deleteDatabase, d.deleteEngineTenant, d.cascade, d.removeRecord)
+	for _, step := range steps {
+		err := d.held(ctx)
+		if err == nil {
+			if err = step(ctx); err == nil {
+				continue
+			}
+			// A step can fail because another DELETE took this one over.
+			if heldErr := d.held(ctx); errors.Is(heldErr, errTenantRemoved) || isDeletionRefusal(heldErr) {
+				err = heldErr
+			}
+		}
+		if errors.Is(err, errTenantRemoved) {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// held returns nil while the record carries this call's token, a conflict when
+// another request has the record, and errTenantRemoved when it is gone.
+func (d *tenantDeletion) held(ctx context.Context) error {
+	if d.token == "" {
+		return nil
+	}
+	err := d.m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
+		t, err := d.m.loadTenant(ctx, d.id)
+		if err != nil {
+			return err
+		}
+		return d.holds(t)
+	})
+	if dberrors.IsNotFound(err) {
+		return errTenantRemoved
+	}
+	return err
+}
+
+// holds refuses a record that does not carry this call's token.
+func (d *tenantDeletion) holds(t *Tenant) error {
+	if t.Provisioning == nil || t.Provisioning.Attempt != d.token {
+		return deletionTakenOver(d.id)
+	}
+	return nil
+}
+
+// tenantUserPage is how many users of a tenant a removal lists at once.
+const tenantUserPage = 1000
+
+// listUsers returns the first page of the tenant's users.
+func (d *tenantDeletion) listUsers(ctx context.Context) ([]*User, error) {
+	users, err := d.m.userStorage.ListUsers(ctx, d.id, ListOptions{Limit: tenantUserPage})
+	if err = d.gone(err); err != nil {
+		return nil, dberrors.Wrapf(err, dberrors.ErrStorage, "iam.DeleteTenant", "failed to list tenant users for deprovision")
+	}
+	return users, nil
+}
+
+// sweepUsers deprovisions the tenant's users through the routed (qrdb-backed)
+// user store so each user's broker profile and IDMap records are purged, state
+// that the storage cascade does not reach. It pages until the listing is
+// drained and fails the removal on any per-user error (fail-closed, like the
+// DEK, database and engine steps).
+func (d *tenantDeletion) sweepUsers(ctx context.Context) error {
+	if d.m.userStorage == nil {
+		return nil
+	}
+	for {
+		users, err := d.listUsers(ctx)
+		if err != nil || len(users) == 0 {
+			return err
+		}
+		if err := d.m.deprovisionTenantUsers(ctx, d.id, users, d.gone); err != nil {
+			return err
+		}
+		// DeleteUser removes the listed records, so the next page reads the
+		// new head of the list (Offset stays 0). A page shorter than the
+		// limit means no more users remain.
+		if len(users) < tenantUserPage {
+			return nil
+		}
+		if err := d.held(ctx); err != nil {
+			return err
+		}
+	}
+}
+
+// purgePrompts removes the tenant's prompt records, before the DEK so the
+// tenant's store still resolves; the engine reclaim would delete them one key
+// per proposal.
+func (d *tenantDeletion) purgePrompts(ctx context.Context) error {
+	purger, ok := d.m.promptSeeder.(TenantPromptPurger)
+	if !ok {
+		return nil
+	}
+	if err := d.gone(purger.PurgeTenant(ctx, d.id)); err != nil {
+		return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.DeleteTenant", "failed to purge tenant prompts")
+	}
+	return nil
+}
+
+// deleteBuiltInRoles removes the roles that an interrupted creation seeded,
+// while the engine tenant still takes the write.
+func (d *tenantDeletion) deleteBuiltInRoles(ctx context.Context) error {
+	if d.m.roleSeeder == nil {
+		return nil
+	}
+	if err := d.gone(d.m.roleSeeder.DeleteBuiltInRoles(ctx, d.id)); err != nil {
+		return dberrors.Wrapf(err, dberrors.ErrInternal, "iam.DeleteTenant", "failed to delete the tenant's built-in roles")
+	}
+	return nil
+}
+
+// deleteDEK deprovisions the tenant DEK if a DEK provisioner is configured.
+func (d *tenantDeletion) deleteDEK(ctx context.Context) error {
+	if d.m.dekProvisioner == nil {
+		return nil
+	}
+	if err := d.gone(d.m.dekProvisioner.DeprovisionDEK(ctx, d.id)); err != nil {
+		return dberrors.Wrapf(err, dberrors.ErrInternal, "iam.DeleteTenant", "failed to deprovision tenant DEK")
+	}
+	return nil
+}
+
+// deleteDatabase deprovisions the tenant database infrastructure if a
+// provisioner is configured.
+func (d *tenantDeletion) deleteDatabase(ctx context.Context) error {
+	if d.m.provisioner == nil {
+		return nil
+	}
+	if err := d.gone(d.m.provisioner.DeprovisionTenant(ctx, d.id)); err != nil {
+		return dberrors.Wrapf(err, dberrors.ErrInternal, "iam.DeleteTenant", "failed to deprovision tenant database")
+	}
+	return nil
+}
+
+// deleteEngineTenant deletes the engine tenant, which the mark says is the
+// tenant's.
+func (d *tenantDeletion) deleteEngineTenant(ctx context.Context) error {
+	if _, err := d.m.deleteOwnedEngineTenant(ctx, d.id, &TenantProvisioning{EngineOwned: true}); err != nil {
+		return engineCleanupFailed(d.id, err)
+	}
+	return nil
+}
+
+// cascade removes what the catalog holds of the tenant beside its record.
+func (d *tenantDeletion) cascade(ctx context.Context) error {
+	storage, err := d.m.recordStorage(d.id)
+	if err != nil {
+		return err
+	}
+	if err := storage.cascadeTenant(ctx, d.id); err != nil {
+		return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.DeleteTenant", "failed to delete tenant")
+	}
+	return nil
+}
+
+// removeRecord removes the record while it carries this call's token.
+func (d *tenantDeletion) removeRecord(ctx context.Context) error {
+	err := unlessGone(d.m.removeRecordWithLeaderRetry(ctx, d.id, d.holds))
+	if err == nil || isDeletionRefusal(err) {
+		return err
+	}
+	return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.DeleteTenant", "failed to delete tenant")
+}
+
+// recordStorage returns the store's conditional record operations.
+func (m *DefaultTenantManager) recordStorage(id string) (resumableCreateStorage, error) {
+	storage, ok := m.storage.(resumableCreateStorage)
+	if !ok {
+		return nil, &SelfRegistrationClaimError{TenantID: id, Reason: SelfRegistrationClaimUnsupported}
+	}
+	return storage, nil
+}
+
+// removeRecordWithLeaderRetry removes the record of id, and nothing else,
+// while check accepts it, retrying a leader loss as
+// deleteEngineTenantWithLeaderRetry does.
+func (m *DefaultTenantManager) removeRecordWithLeaderRetry(ctx context.Context, id string, check func(*Tenant) error) error {
+	storage, err := m.recordStorage(id)
+	if err != nil {
+		return err
+	}
+	return m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
+		return storage.removeTenantRecord(ctx, id, check)
+	})
+}
+
+// removeUnownedRecord removes the record of a creation that owns no engine
+// tenant, and nothing else, while it is still the record that was read: what
+// the ID holds beside it was made by someone else.
+func (m *DefaultTenantManager) removeUnownedRecord(ctx context.Context, loaded *Tenant, fence func(*Tenant) error) error {
+	id := loaded.ID
+	accepted := false
+	err := m.removeRecordWithLeaderRetry(ctx, id, func(t *Tenant) error {
+		if fence != nil {
+			if err := fence(t); err != nil {
+				return err
+			}
+		}
+		if err := m.refuseRunningCreation(t); err != nil {
+			return err
+		}
+		p := t.Provisioning
+		if p == nil || p.Attempt != loaded.Provisioning.Attempt || p.State != loaded.Provisioning.State || p.EngineOwned {
+			return deletionTakenOver(id)
+		}
+		accepted = true
+		return nil
+	})
+	var claim *SelfRegistrationClaimError
+	switch {
+	case err == nil:
+		return nil
+	case dberrors.IsNotFound(err):
+		if accepted {
+			return nil // removed by this call, whose answer was lost, or meanwhile
+		}
+		return NewTenantNotFoundError(id)
+	case errors.As(err, &claim), isDeletionRefusal(err):
+		return err
+	}
+	return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.DeleteTenant", "failed to delete tenant")
+}
+
+// sameTenantRecord reports whether now is still the tenant that was read as
+// loaded, so that what was proven of loaded holds for it. A creation is known
+// by its engine token, which a retry keeps, and any other tenant by when it
+// was created.
+func sameTenantRecord(loaded, now *Tenant) bool {
+	was, is := loaded.Provisioning, now.Provisioning
+	switch {
+	case was == nil && is != nil && is.State != TenantProvisioningDeleting:
+		return false // a new creation
+	case was != nil && is == nil:
+		return false // finished meanwhile
+	case was != nil && was.Engine != "":
+		return was.Engine == is.Engine
+	}
+	return loaded.Created.Equal(now.Created)
 }
 
 // tenantCreationRunningError refuses to delete a tenant whose creation a
@@ -1659,6 +1915,36 @@ type tenantCreationRunningError struct {
 // Error implements error.
 func (e *tenantCreationRunningError) Error() string {
 	return "tenant " + e.tenantID + " has an unfinished creation: a request is still working on it; send the delete again later"
+}
+
+// tenantDeletionTakenOverError reports that the record of a tenant no longer
+// belongs to the DELETE that answers with it: another request has it. It is
+// carried by a QBError with ErrConflict.
+type tenantDeletionTakenOverError struct {
+	tenantID string
+}
+
+// Error implements error.
+func (e *tenantDeletionTakenOverError) Error() string {
+	return "tenant " + e.tenantID + " is being deleted or was replaced by another request; read it again before repeating the delete"
+}
+
+// deletionTakenOver is the conflict of a DELETE that no longer has the record.
+func deletionTakenOver(id string) error {
+	return &dberrors.QBError{
+		Code:    dberrors.ErrConflict,
+		Op:      "iam.DeleteTenant",
+		Err:     &tenantDeletionTakenOverError{tenantID: id},
+		Context: map[string]interface{}{"tenant_id": id},
+	}
+}
+
+// isDeletionRefusal reports whether err is a conflict that a DELETE answers
+// as it is.
+func isDeletionRefusal(err error) bool {
+	var running *tenantCreationRunningError
+	var taken *tenantDeletionTakenOverError
+	return errors.As(err, &running) || errors.As(err, &taken)
 }
 
 // refuseRunningCreation refuses the removal of t while a creation holds its
@@ -1721,8 +2007,9 @@ const tenantUserDeprovisionWorkers = 64
 // deprovisionTenantUsers revokes each listed user's WebAuthn credentials and
 // deletes the user, a bounded number of users at a time. It is fail-closed:
 // once any user fails, no further user is started, and the first error is
-// returned after the in-flight ones finish.
-func (m *DefaultTenantManager) deprovisionTenantUsers(ctx context.Context, id string, users []*User) error {
+// returned after the in-flight ones finish. gone maps each store's error: a
+// repeated removal passes over what is no longer there.
+func (m *DefaultTenantManager) deprovisionTenantUsers(ctx context.Context, id string, users []*User, gone func(error) error) error {
 	var (
 		wg       sync.WaitGroup
 		mu       sync.Mutex
@@ -1743,7 +2030,7 @@ func (m *DefaultTenantManager) deprovisionTenantUsers(ctx context.Context, id st
 		go func(u *User) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			if err := m.deprovisionTenantUser(ctx, id, u); err != nil {
+			if err := m.deprovisionTenantUser(ctx, id, u, gone); err != nil {
 				mu.Lock()
 				if firstErr == nil {
 					firstErr = err
@@ -1761,13 +2048,14 @@ func (m *DefaultTenantManager) deprovisionTenantUsers(ctx context.Context, id st
 // IdentityStore.DeleteUser revokes them first: the credential store is keyed
 // by (tenant, email), so once the user record is gone the address that names
 // its credentials is gone too.
-func (m *DefaultTenantManager) deprovisionTenantUser(ctx context.Context, id string, u *User) error {
+func (m *DefaultTenantManager) deprovisionTenantUser(ctx context.Context, id string, u *User, gone func(error) error) error {
 	if m.webauthnCredentials != nil && u.Email != "" {
-		if _, rErr := m.webauthnCredentials.DeleteCredentials(ctx, id, u.Email); rErr != nil {
+		_, rErr := m.webauthnCredentials.DeleteCredentials(ctx, id, u.Email)
+		if rErr = gone(rErr); rErr != nil {
 			return dberrors.Wrapf(rErr, dberrors.ErrStorage, "iam.DeleteTenant", "failed to revoke tenant user webauthn credentials")
 		}
 	}
-	if delErr := m.userStorage.DeleteUser(ctx, id, u.ID); delErr != nil {
+	if delErr := gone(m.userStorage.DeleteUser(ctx, id, u.ID)); delErr != nil {
 		return dberrors.Wrapf(delErr, dberrors.ErrStorage, "iam.DeleteTenant", "failed to deprovision tenant user")
 	}
 	return nil
