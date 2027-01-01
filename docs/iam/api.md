@@ -862,6 +862,10 @@ per user (`pkg/api/rest/routes_iam.go`; also over gRPC, MCP and Unix), under
 
 ## Session Management API
 
+Any signed-in user may call these verbs, over every transport, without a
+permission; they reach only the caller's own sessions. A call without an
+authenticated caller is answered `401`.
+
 ### List Sessions
 
 ```
@@ -896,6 +900,18 @@ GET /api/v1/iam/sessions/{session_id}
 Authorization: Bearer <access_token>
 ```
 
+Returns one session record of the caller. A login stores no session record, so
+its session id is not found here.
+
+| Status | Meaning |
+|--------|---------|
+| `200` | The session |
+| `400` | The caller belongs to no tenant |
+| `403` | The session record belongs to another account or tenant, or the caller is not a user |
+| `404` | The id names no session record, or the caller's own session is expired |
+| `500` | The session could not be read |
+| `503` | The store has no leader at the moment; the call can be repeated |
+
 ### Revoke Session
 
 ```
@@ -913,6 +929,7 @@ session id its tokens carry. The caller ends only their own sessions.
 | `400` | The caller belongs to no tenant |
 | `403` | The session record belongs to another account or tenant, or the caller is not a user |
 | `404` | The id names no session of the caller |
+| `409` | The session cannot be told apart from another login, and nothing is ended; ending all sessions ends it |
 | `500` | The session could not be ended; the call can be repeated |
 | `503` | No OIDC provider is available; nothing is ended |
 
@@ -939,6 +956,7 @@ parameter that names anyone else is refused.
 | `400` | The caller belongs to no tenant |
 | `403` | `user_id` or `tenant_id` is not the caller's, the record of the `except` session belongs to another account or tenant, or the caller is not a user |
 | `404` | Only with `except`: the id names no session of the caller; nothing is ended |
+| `409` | Only with `except`: the kept session cannot be told apart from another login; nothing is ended |
 | `500` | Not every session could be ended; the call can be repeated |
 | `503` | No OIDC provider is available; nothing is ended |
 
@@ -964,6 +982,7 @@ ends only their own sessions, and the kept session must be one of them.
 | `400` | `keep_session_id` is missing, or the caller belongs to no tenant |
 | `403` | The record of the kept session belongs to another account or tenant, or the caller is not a user |
 | `404` | `keep_session_id` names no session of the caller; nothing is ended |
+| `409` | The kept session cannot be told apart from another login; nothing is ended |
 | `500` | Not every session could be ended; the call can be repeated |
 | `503` | No OIDC provider is available; nothing is ended |
 
