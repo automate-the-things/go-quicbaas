@@ -1608,9 +1608,8 @@ type OrchestrationConfig struct {
 	// tenant-writable — is accepted, matched exactly, and re-checked where
 	// it would execute.
 	//
-	// Default: the standard verification shapes (make test / make build /
-	// make lint / make security). An empty list configured explicitly
-	// refuses every command.
+	// Default: empty, so every command is refused until the operator names
+	// it (owner decision F7).
 	VerificationCommands []string `mapstructure:"verification_commands"`
 
 	// AgentShellAllow is the shell command prefixes a Claude Code worker

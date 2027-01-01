@@ -39,6 +39,7 @@ declare -A SOURCES=(
 	[SHELLCHECK_VERSION]="github:koalaman/shellcheck"
 	[OPENCODE_VERSION]="github:anomalyco/opencode"
 	[GH_VERSION]="github:cli/cli"
+	[GITLEAKS_VERSION]="github:gitleaks/gitleaks"
 	[PROTOC_VERSION]="github:protocolbuffers/protobuf"
 	[UV_VERSION]="github:astral-sh/uv"
 	[CLANGD_VERSION]="github:clangd/clangd"

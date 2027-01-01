@@ -33,6 +33,9 @@ exit 0
 EOF
 chmod +x "$bin/docker"
 : > "$work/gomodauth.env"
+# The caller's own cache variables must not stand in for what a case sets.
+mapfile -t devcache_vars < <(compgen -v DEVCACHE_ || :)
+unset "${devcache_vars[@]}" GO_BUILD_PROXY 2>/dev/null || :
 
 fails=0
 fail() { echo "FAIL: $*" >&2; fails=$((fails + 1)); }
@@ -91,6 +94,25 @@ gp=${b#*--secret id=goproxy,src=}
 gp=${gp%% *}
 [ -n "$gp" ] && [ ! -e "$gp" ] || fail "(2) the goproxy secret file '$gp' outlived the build"
 [ -z "$(lines 'compose * build*')" ] || fail "(2) compose build ran"
+
+# (2c) compose missing, a module cache set: it reaches the build only as the
+# goproxy secret file written from DEVCACHE_GOPROXY, and its value appears in
+# neither the docker command line nor make's output.
+newcase plain-cache
+DEVCACHE_GOPROXY=sentinel-not-an-address build docker-build-toolchain-image
+[ "$rc" = 0 ] || fail "(2c) make exited $rc: $(tail -n 3 "$work/out")"
+b=$(lines 'build *')
+case $b in
+  *'--secret id=goproxy,src='*) ;;
+  *) fail "(2c) docker build lacks the goproxy secret: '$b'" ;;
+esac
+case $b in *GO_BUILD_PROXY*) fail "(2c) docker build names GO_BUILD_PROXY: '$b'" ;; esac
+if [[ "$(< "$STUB_LOG")" == *sentinel-not-an-address* ]]; then
+  fail "(2c) the cache value reached the docker command line"
+fi
+if [[ "$(< "$work/out")" == *sentinel-not-an-address* ]]; then
+  fail "(2c) the cache value reached make's output"
+fi
 
 # (2b) compose missing, both images: the integration build gets its target
 # and BUILD_TAGS.
