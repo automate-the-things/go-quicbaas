@@ -998,10 +998,12 @@ type SDLCConfig struct {
 
 	// SecurityScanSweepInterval is how often the weekly security scan pass
 	// visits every project whose binding opts in and files the week's scan
-	// issue where the repository has none. It files at most once per project
-	// per ISO week; the interval bounds how late in the week that comes.
+	// issue unless the project's filing record says it is filed. The record is
+	// shared by every node, so a project gets one issue per ISO week; the
+	// interval bounds how late in the week that comes.
 	//
-	// Default: sdlc.DefaultSecurityScanSweepInterval (1h). Zero takes the default.
+	// Default: sdlc.DefaultSecurityScanSweepInterval (1h). Zero or less takes
+	// the default. More than 24h is refused.
 	SecurityScanSweepInterval time.Duration `mapstructure:"security_scan_sweep_interval"`
 
 	// WorkerImage configures the scheduled, gated refresh of the Software
