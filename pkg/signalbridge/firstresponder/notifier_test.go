@@ -189,6 +189,35 @@ func TestChannels(t *testing.T) {
 	require.NoError(t, notifier.Close(), "closing leaves the caller's sender alone")
 }
 
+// TestChannels_Names proves a single recipient's channel is named "signal" and
+// several are numbered by position, and that no name holds a subject or an ACI:
+// the dispatcher writes the names into the Slack text.
+func TestChannels_Names(t *testing.T) {
+	notifier, err := New(&recordingSender{}, allowAll{}, storedRoles{})
+	require.NoError(t, err)
+	all := []config.SDLCFirstResponderSignalRecipient{
+		{ACI: opsACI, Subject: "ops"},
+		{ACI: ghostACI, Subject: "ghost"},
+		{ACI: "7e1d0c9b-3a52-4b68-9f17-d2c6a4508e3b", Subject: "carol@example.test"},
+	}
+	for count, want := range map[int][]string{
+		1: {"signal"},
+		3: {"signal-1", "signal-2", "signal-3"},
+	} {
+		channels, err := notifier.Channels(all[:count])
+		require.NoError(t, err)
+		var names []string
+		for _, channel := range channels {
+			names = append(names, channel.Name())
+			for _, recipient := range all {
+				require.NotContains(t, channel.Name(), recipient.Subject)
+				require.NotContains(t, channel.Name(), recipient.ACI)
+			}
+		}
+		require.Equal(t, want, names)
+	}
+}
+
 // TestChannels_ParsesTheACI proves a recipient whose ACI is not a Signal account
 // ID is refused as the channel is built, by its index and without its value,
 // and that an upper-case ACI is sent to in its canonical form.

@@ -37,11 +37,11 @@ import (
 // an item's details (the dispatcher keeps a sensitive body off Slack). Each of
 // a tenant's signal_recipients becomes one channel, sent from the one account
 // in sdlc.first_responder.signal, so a recipient whose delivery failed is
-// retried alone. Every delivery asks the permission system
-// first: a recipient's QuicBaaS subject must hold sdlc:read in the tenant on
-// the roles and attributes stored on its user record now, and its account must
-// be one that may log in, so a revoked role, an attribute policy that denies it
-// or a suspended account stops the messages without a config change.
+// retried alone. Every delivery asks the permission system first: a
+// recipient's QuicBaaS subject must hold sdlc:read in the tenant on the roles
+// and attributes stored on its user record now, and its account must be one
+// that may log in, so a revoked role, an attribute policy that denies it or a
+// suspended account stops the messages without a config change.
 //
 // The Signal client is composed by the daemon, not here: pkg/server is linked
 // into the QuicBaaS SDK (its embedded server), and the SDK's consumers must
