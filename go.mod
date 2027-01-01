@@ -28,19 +28,19 @@ require (
 	github.com/gorilla/mux v1.8.1
 	github.com/hashicorp/go-msgpack/v2 v2.1.5
 	github.com/hashicorp/vault/api v1.23.0
-	github.com/jeremyhahn/go-auth v0.4.0-alpha // held: #1389, the go-qrdb/go-xkms stack pin bump
-	github.com/jeremyhahn/go-blockstore v0.4.0-alpha // held: #1389, the go-qrdb/go-xkms stack pin bump
+	github.com/jeremyhahn/go-auth v0.4.0-alpha // held: #1389; v0.5.3-alpha raises go-enclave to v0.12.0-alpha, where IAM MFA's enclave.NewMemoryEnclaveFromString is gone.
+	github.com/jeremyhahn/go-blockstore v0.4.0-alpha // held: #1389; v0.6.0-alpha raises go-enclave to v0.12.0-alpha, where IAM MFA's enclave.NewMemoryEnclaveFromString is gone.
 	github.com/jeremyhahn/go-codec v1.5.1-alpha
-	github.com/jeremyhahn/go-enclave v0.6.1-alpha // held: #1389, the go-qrdb/go-xkms stack pin bump
-	github.com/jeremyhahn/go-libsignal v0.3.1-alpha // held: #1389, the go-qrdb/go-xkms stack pin bump
-	github.com/jeremyhahn/go-objstore v0.3.0-alpha // held: #1389, the go-qrdb/go-xkms stack pin bump
-	github.com/jeremyhahn/go-qrdb v0.30.1-alpha // held: #1389, the go-qrdb/go-xkms stack pin bump
-	github.com/jeremyhahn/go-qrdb/sdk/go v0.30.1-alpha // held: #1389, the go-qrdb/go-xkms stack pin bump
+	github.com/jeremyhahn/go-enclave v0.6.1-alpha // held: #1389; v0.13.0-alpha removes enclave.NewMemoryEnclaveFromString, which IAM MFA uses.
+	github.com/jeremyhahn/go-libsignal v0.3.1-alpha // held: #1389; v0.3.2-alpha raises go-enclave to v0.11.1-alpha, where IAM MFA's enclave.NewMemoryEnclaveFromString is gone.
+	github.com/jeremyhahn/go-objstore v0.3.0-alpha // held: #1389; v0.9.2-alpha raises go-enclave to v0.11.1-alpha, where IAM MFA's enclave.NewMemoryEnclaveFromString is gone.
+	github.com/jeremyhahn/go-qrdb v0.30.1-alpha // held: #1389; v0.58.7-alpha raises go-enclave to v0.12.0-alpha, where IAM MFA's enclave.NewMemoryEnclaveFromString is gone.
+	github.com/jeremyhahn/go-qrdb/sdk/go v0.30.1-alpha // held: #1389; v0.58.7-alpha replaces the CLI's single-call BarrierUnseal transport with begin/submit quorum calls.
 	github.com/jeremyhahn/go-quicbaas/sdk/go v0.16.0-alpha
-	github.com/jeremyhahn/go-signal v0.2.0-alpha // held: #1389, the go-qrdb/go-xkms stack pin bump
-	github.com/jeremyhahn/go-xkms v0.49.1-alpha // held: #1389, the go-qrdb/go-xkms stack pin bump
-	github.com/jeremyhahn/go-xkms/sdk/go v0.49.1-alpha // held: #1389, the go-qrdb/go-xkms stack pin bump
-	github.com/jeremyhahn/trusted-firmware/sdk/go v0.3.0-alpha // held: #1389, the go-qrdb/go-xkms stack pin bump
+	github.com/jeremyhahn/go-signal v0.2.0-alpha // held: #1389; v0.2.3-alpha raises go-qrdb to v0.47.0-alpha and go-enclave to v0.8.0-alpha, where go-libsignal v0.3.1-alpha's MemoryEnclave.Open is gone.
+	github.com/jeremyhahn/go-xkms v0.49.1-alpha // held: #1389; v0.66.0-alpha removes the SSH migration's ssh.NewFileStorage and EmbeddedOptions.Backend in favor of DAO-backed stores.
+	github.com/jeremyhahn/go-xkms/sdk/go v0.49.1-alpha // held: #1389; v0.66.0-alpha takes a DAO factory in NewKeyVersionStore, where the in-memory crypto manager passes a storage backend.
+	github.com/jeremyhahn/trusted-firmware/sdk/go v0.5.2-alpha
 	github.com/klauspost/compress v1.21.0
 	github.com/lestrrat-go/jwx/v2 v2.1.7
 	github.com/mark3labs/mcp-go v1.6.0 // held: v1.10.0 answers a request without a session ID with 400, not the session-terminated 404 the MCP SDK transport maps (sdk/go/transport/mcp IsSessionTerminated)
@@ -223,10 +223,10 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0 // indirect
 	github.com/jchv/go-winloader v0.0.0-20250406163304-c1995be93bd1 // indirect
 	github.com/jeremyhahn/go-frost v0.3.1-alpha // indirect
-	github.com/jeremyhahn/go-luks2 v0.2.0-alpha // indirect
-	github.com/jeremyhahn/go-quicraft v0.15.0-alpha // indirect; hold lifted: go-qrdb v0.25.1-alpha declares the at-rest choice for in-process nodes (database.NewRaftWAL: barrier, or WithoutEncryption when seal is off), go-qrdb#566 — the real-node tests in pkg/scheduler/placement start a clustered in-process node on quicraft v0.15.0-alpha.
-	github.com/jeremyhahn/go-truststrap v0.4.0-alpha // indirect
-	github.com/jeremyhahn/go-xkms/xkey v0.49.1-alpha // indirect
+	github.com/jeremyhahn/go-luks2 v0.2.0-alpha // indirect; held: #1389; v1.0.3-rc.1 raises go-enclave to v0.12.0-alpha, where IAM MFA's enclave.NewMemoryEnclaveFromString is gone.
+	github.com/jeremyhahn/go-quicraft v0.15.0-alpha // indirect; held: #1389; v0.24.3-alpha raises go-enclave to v0.10.0-alpha, where go-libsignal v0.3.1-alpha's MemoryEnclave.Open is gone.
+	github.com/jeremyhahn/go-truststrap v0.4.0-alpha // indirect; held: #1389; v0.7.1-alpha raises go-enclave to v0.10.0-alpha, where go-libsignal v0.3.1-alpha's MemoryEnclave.Open is gone.
+	github.com/jeremyhahn/go-xkms/xkey v0.49.1-alpha // indirect; held: #1389; v0.65.0-alpha raises go-enclave to v0.8.0-alpha, where go-libsignal v0.3.1-alpha's MemoryEnclave.Open is gone.
 	github.com/jeroenrinzema/psql-wire v0.20.0 // indirect
 	github.com/jmespath/go-jmespath v0.4.0 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
