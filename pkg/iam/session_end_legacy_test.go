@@ -531,6 +531,44 @@ func TestEndSession_AmbiguousRefusalRevokesNothing(t *testing.T) {
 	})
 }
 
+// TestEndSession_LegacyLoginRenewedSinceRefused: the refresh token of a login
+// from before the chain was stored is renewed afterwards. Its live successor
+// names a chain that the older access token does not, so that session is still
+// refused, and the login goes on.
+func TestEndSession_LegacyLoginRenewedSinceRefused(t *testing.T) {
+	t.Parallel()
+	forEachLegacyLogin(t, func(t *testing.T, login *legacyLogin) {
+		ctx := context.Background()
+		tenant, uid := login.root.TenantID, tokenOwner(login.root)
+		accesses, refresh := login.renewTimes(t, 1)
+		login.forgetChains(t)
+		access, successor, err := login.renew(refresh)
+		if err != nil {
+			t.Fatalf("renewal after the chains are stored: %v", err)
+		}
+		stored, err := login.storage.GetTokenByValue(ctx, successor)
+		if err != nil {
+			t.Fatalf("GetTokenByValue: %v", err)
+		}
+		if stored.RenewalChain == "" {
+			t.Fatal("the successor names no chain")
+		}
+		sid := sessionIDOf(t, login.provider, accesses[0])
+
+		var ambiguous *SessionEndAmbiguousError
+		if err := login.ender().EndSession(ctx, tenant, uid, sid); !errors.As(err, &ambiguous) || ambiguous.SessionID != sid {
+			t.Errorf("EndSession: err = %v, want SessionEndAmbiguousError for %s", err, sid)
+		}
+		ambiguous = nil
+		if count, err := login.ender().EndOtherSessions(ctx, tenant, uid, sid); !errors.As(err, &ambiguous) || count != 0 {
+			t.Errorf("EndOtherSessions = %d, %v, want 0 and SessionEndAmbiguousError", count, err)
+		}
+		login.requireAccess(t, "after the refusals, the older access token", accesses[0], true)
+		login.requireAccess(t, "after the refusals, the newest access token", access, true)
+		login.requireRenews(t, "after the refusals", successor, true)
+	})
+}
+
 // TestEndSession_SpentLegacyLoginIsNotAmbiguous: a refresh token that no
 // longer renews cannot keep the session alive, so it does not block.
 func TestEndSession_SpentLegacyLoginIsNotAmbiguous(t *testing.T) {
