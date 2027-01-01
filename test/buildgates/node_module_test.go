@@ -215,6 +215,48 @@ func TestNodeUnitNamesNoSealVariable(t *testing.T) {
 // of the node come back in either order. Every root of the node-package tests
 // that publishes module.node.ports through a docker_container ignores that
 // order and is replaced through a terraform_data that holds the module's ports.
+// TestNodePackageGuestTestsCarryTheKVMTag: the standard integration shard runs
+// test/integration/node-package with the tag integration in a container that
+// has no /dev/kvm. So every test file there that calls requireKVM builds only
+// with the tag node_kvm as well, and make integration-test-node-package, which
+// runs those tests, sets both.
+func TestNodePackageGuestTestsCarryTheKVMTag(t *testing.T) {
+	const pkg = "test/integration/node-package"
+	files, err := filepath.Glob(filepath.Join(repoRoot, filepath.FromSlash(pkg), "*_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	callRe := regexp.MustCompile(`(?m)^\s+requireKVM\(`)
+	found := 0
+	for _, file := range files {
+		if !callRe.MatchString(readFile(t, file)) {
+			continue
+		}
+		found++
+		rel := pkg + "/" + filepath.Base(file)
+		expr := buildConstraint(t, rel)
+		if expr == nil || expr.Eval(func(tag string) bool { return tag != "node_kvm" }) {
+			t.Errorf("%s boots a guest and builds without the tag node_kvm", rel)
+			continue
+		}
+		if !expr.Eval(func(tag string) bool { return tag == "integration" || tag == "node_kvm" }) {
+			t.Errorf("%s does not build with the tags integration and node_kvm", rel)
+		}
+	}
+	if found == 0 {
+		t.Fatalf("no test file of %s calls requireKVM", pkg)
+	}
+
+	recipe := regexp.MustCompile(`(?m)^integration-test-node-package:.*\n((?:\t.*\n)+)`).
+		FindStringSubmatch(readFile(t, filepath.Join(repoRoot, "Makefile")))
+	if recipe == nil {
+		t.Fatal("the Makefile has no recipe integration-test-node-package")
+	}
+	if !regexp.MustCompile(`go test [^\n]*-tags 'integration node_kvm' [^\n]*\./` + pkg + `/`).MatchString(recipe[1]) {
+		t.Errorf("make integration-test-node-package does not run ./%s with -tags 'integration node_kvm'", pkg)
+	}
+}
+
 func TestNodeModuleDockerRootsIgnorePortOrder(t *testing.T) {
 	dir := filepath.Join(repoRoot, "test", "integration", "node-package", "testdata")
 	containerRe := regexp.MustCompile(`(?m)^resource\s+"docker_container"\s+"(\w+)"\s*\{`)
