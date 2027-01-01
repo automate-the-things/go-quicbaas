@@ -57,8 +57,8 @@ production.
 
 ## Persistence
 
-Cluster state is in go-qrdb. Migrate, replace and upgrade jobs of the
-`Operations` service are in process memory and are lost on restart.
+Cluster state is in go-qrdb. The `Operations` service stores nothing: migrate,
+replace and upgrade are refused as not implemented, and no job is recorded.
 
 ## Observability
 

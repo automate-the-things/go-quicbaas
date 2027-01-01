@@ -98,7 +98,7 @@ The Go SDK groups the services by area. IAM, for example, is reached with `Ident
 
 ## Call the services from an AI assistant
 
-The MCP server offers operations as tools. Each call is authorized against the permission of its tool, and a tool without a permission mapping is refused. See [connecting an assistant](../mcp-server/user.md#connecting-an-assistant) and the [tool list by category](../mcp-server/api.md#available-tools).
+The MCP server offers operations as tools. Each call is authorized against the permission of its tool, and a tool without a permission mapping is refused. See [connecting an assistant](../mcp-server/user.md#connect-an-assistant) and the [tool list by category](../mcp-server/api.md#available-tools).
 
 ## Source files
 
