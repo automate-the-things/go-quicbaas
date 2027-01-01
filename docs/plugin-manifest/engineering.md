@@ -136,6 +136,7 @@ published the package: the publisher is read from the signature (§5).
 | `configuration` | go-quicbaas | A schema for the configuration document | Closed; secrets only by handle |
 | `data` | go-quicbaas | The retention after a tenant removes the plugin; optionally an export of the plugin's own, its format and its job; `returnable`, `true` by default, `false` when the earlier version cannot read what this one writes | Read by `plugin-lifecycle`. An upgrade to a version with `returnable: false` needs the installer's confirmation. The host's own export needs no declaration ([extension host](../plugin-host/engineering.md) §12) |
 | `metering` | go-quicbaas | The usage dimensions reported | An undeclared one is refused (`plugin-metering`) |
+| `metrics` | go-quicbaas | The names of the series the daemon's metrics route shows | A series of another name goes to the tenant alone (`plugin-observability`) |
 
 - The `units` field is a list of paths to service descriptors in the
   package. The slices that build placement per unit are in the plan of row
@@ -229,6 +230,7 @@ verifies no package signature, certificate or log proof itself.
 |---|---|
 | Schema | Structural and closed: every field typed, an unknown field refused; `spec` and `status`; generation and observed generation; conditions; finalizers |
 | Schema language | A fixed, closed subset of JSON Schema 2020-12: the types; `properties` and `required`; `enum` and `const`; bounds on numbers, lengths and item counts; `pattern` in RE2 syntax, which matches in linear time; `format`, one of `date-time`, `date`, `duration`, `email`, `hostname`, `ipv4`, `ipv6`, `uri` and `uuid`; `items`; a map with typed values; `description` and `default`. Every object is closed and its schema says so: `additionalProperties` is `false`, or the schema of a map's values. No reference outside the document and no `anyOf`, `oneOf`, `not` or `if`. A keyword outside the subset refuses the package, naming it |
+| Replace-only fields | `replaceOnly`: the fields of `spec`, as JSON Pointers, that an update may not change. The host refuses the change with a typed error that names the field. A path that is no field of the schema refuses the package |
 | Writer class | Declared per kind: `descriptor` (declared state, signed, applied and pruned) or `api` (an object an API client manages). Objects a reconciler creates are `controller` with an owner reference |
 | Versions | One stored version per kind. A new version is added beside the old one and the plugin migrates its objects as a job at upgrade, once the tenant has moved and the new version is healthy; an object of class `descriptor` moves when its writer applies it at the new version. Within a version a schema may only add: a new optional field is allowed, and every other change is refused at upgrade by comparing the two schemas |
 | Serving | The host serves the kind; the plugin reconciles. No conversion and no admission code of the plugin is called |
