@@ -1560,7 +1560,7 @@ func TestRunQueryCommand(t *testing.T) {
 					assert.Equal(t, "user", req.EntityType)
 					assert.Equal(t, "email", req.Index)
 					assert.Equal(t, "john@example.com", req.Value)
-					assert.Equal(t, 100, req.Limit)
+					assert.Zero(t, req.Limit)
 					return &query.QueryResponse{
 						Results: []query.QueryResult{
 							{
@@ -1705,7 +1705,7 @@ func TestRunQueryCommand(t *testing.T) {
 			}
 
 			// Set flags
-			queryLimit = 100 // default
+			queryLimit = 0 // default
 			if tt.flags != nil {
 				for key, value := range tt.flags {
 					switch key {
@@ -1724,7 +1724,7 @@ func TestRunQueryCommand(t *testing.T) {
 			defer func() {
 				queryIndex = ""
 				queryValue = ""
-				queryLimit = 100
+				queryLimit = 0
 				outputFormat = "table"
 			}()
 

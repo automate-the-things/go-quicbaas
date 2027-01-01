@@ -682,23 +682,10 @@ func runIAMPolicyTestCommand(cmd *cobra.Command, args []string) error {
 		return errors.Newf(errors.ErrInvalidInput, "iam.policy.test", "--tenant flag is required")
 	}
 
-	// Parse subject JSON
-	var subjectMap map[string]interface{}
-	if err := json.Unmarshal([]byte(iamPolicySubject), &subjectMap); err != nil {
-		return errors.Wrapf(err, errors.ErrInvalidInput, "iam.policy.test", "failed to parse subject JSON")
-	}
-
-	// Build subject from map
-	subject := iam.Subject{}
-	if id, ok := subjectMap["id"].(string); ok {
-		subject.ID = id
-	}
-	if rolesRaw, ok := subjectMap["roles"].([]interface{}); ok {
-		for _, r := range rolesRaw {
-			if role, ok := r.(string); ok {
-				subject.Roles = append(subject.Roles, role)
-			}
-		}
+	// Hand on the whole subject
+	subject, err := parsePolicyTestSubject(iamPolicySubject, globalTenantID)
+	if err != nil {
+		return err
 	}
 
 	// Create IAM client with token
