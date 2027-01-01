@@ -750,19 +750,26 @@ const issueClosedMarker = "quicbaas-sdlc:issue-closed"
 // IDEMPOTENT: a closed issue is skipped, and the comment is posted once per
 // pull request, so a retried Complete neither comments nor closes twice.
 func (h *Hooks) confirmClosed(ctx context.Context, a *attempt, pr int, mergeSHA string) error {
+	return confirmIssuesClosed(ctx, a.forge, a.repo, a.closes(), pr, mergeSHA)
+}
+
+// confirmIssuesClosed is confirmClosed on the issues of numbers, for the task
+// runner and for the step after a merge (MergeAfterStep). It stops at the
+// first issue it cannot settle.
+func confirmIssuesClosed(ctx context.Context, forge ForgeBackend, repo RepoRef, numbers []int, pr int, mergeSHA string) error {
 	marker := issueClosedMarker + " pr=" + strconv.Itoa(pr)
-	for _, number := range a.closes() {
-		issue, err := a.forge.GetIssue(ctx, a.repo, number)
+	for _, number := range numbers {
+		issue, err := forge.GetIssue(ctx, repo, number)
 		if err != nil {
 			return err
 		}
 		if issue == nil {
-			return &NotFoundError{Entity: "issue", ID: IssueRefString(a.repo, number)}
+			return &NotFoundError{Entity: "issue", ID: IssueRefString(repo, number)}
 		}
 		if strings.EqualFold(issue.State, "closed") {
 			continue
 		}
-		comments, err := a.forge.ListIssueComments(ctx, a.repo, number)
+		comments, err := forge.ListIssueComments(ctx, repo, number)
 		if err != nil {
 			return err
 		}
@@ -774,11 +781,11 @@ func (h *Hooks) confirmClosed(ctx context.Context, a *attempt, pr int, mergeSHA 
 			}
 		}
 		if !posted {
-			if _, err := a.forge.CommentOnIssue(ctx, a.repo, number, issueClosedComment(pr, mergeSHA)); err != nil {
+			if _, err := forge.CommentOnIssue(ctx, repo, number, issueClosedComment(pr, mergeSHA)); err != nil {
 				return err
 			}
 		}
-		if err := a.forge.CloseIssue(ctx, a.repo, number); err != nil {
+		if err := forge.CloseIssue(ctx, repo, number); err != nil {
 			return err
 		}
 	}
@@ -1002,11 +1009,18 @@ func (h *Hooks) moveLabels(ctx context.Context, a *attempt, key string) error {
 // moveLabelsOn is moveLabels on an issue the caller already read, so a hook
 // that needed the issue for its own decision does not fetch it twice.
 func (h *Hooks) moveLabelsOn(ctx context.Context, a *attempt, issue *ForgeIssue, key string) error {
-	owned := a.binding.Forge.OwnedLabels()
+	return moveIssueLabels(ctx, a.forge, a.repo, a.binding, issue, key)
+}
+
+// moveIssueLabels makes issue display exactly one of the labels binding's
+// module owns, the one for key. The task runner and the step after a merge
+// (MergeAfterStep) move labels with it.
+func moveIssueLabels(ctx context.Context, forge ForgeBackend, repo RepoRef, binding *ProjectBinding, issue *ForgeIssue, key string) error {
+	owned := binding.Forge.OwnedLabels()
 	if len(owned) == 0 {
 		return nil
 	}
-	desired := a.binding.Forge.Label(key)
+	desired := binding.Forge.Label(key)
 	present := false
 	stale := make([]string, 0, len(issue.Labels))
 	for _, label := range issue.Labels {
@@ -1036,12 +1050,12 @@ func (h *Hooks) moveLabelsOn(ctx context.Context, a *attempt, issue *ForgeIssue,
 	// which is what labelsAgree is for. Over-labelled is recoverable;
 	// unlabelled is not.
 	if desired != "" && !present {
-		if err := a.forge.AddIssueLabels(ctx, a.repo, issue.Number, []string{desired}); err != nil {
+		if err := forge.AddIssueLabels(ctx, repo, issue.Number, []string{desired}); err != nil {
 			return err
 		}
 	}
 	for _, label := range stale {
-		if err := a.forge.RemoveIssueLabel(ctx, a.repo, issue.Number, label); err != nil {
+		if err := forge.RemoveIssueLabel(ctx, repo, issue.Number, label); err != nil {
 			return err
 		}
 	}
