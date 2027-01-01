@@ -25,6 +25,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -101,6 +102,33 @@ func newAttributeDenyFixture(t *testing.T) attributeDenyFixture {
 	}
 	require.NoError(t, node.ABACPolicyReloader().Reload(policies))
 	return f
+}
+
+// revokedRoleWriter is the role carol's token was minted with. The fixture
+// node defines it with kv:put; her stored record no longer holds it.
+const revokedRoleWriter = "kv-writer"
+
+// revokedRoleToken returns carol's token, minted with the kv-writer role and
+// kv:put before the role was revoked: her stored record holds no role, while
+// the node still defines the role the token names.
+func revokedRoleToken(t *testing.T, f attributeDenyFixture) *qrdbsdk.Identity {
+	t.Helper()
+	ctx := context.Background()
+	roles := iam.NewIdentityStore(iam.IdentityStoreOptions{
+		UserStorage: iam.NewMemoryStorage(),
+		RoleStorage: iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(newNodeBackedShardedClient(f.s.qrdbNode))),
+	})
+	_, err := roles.CreateRole(ctx, "acme", iam.CreateRoleOptions{
+		ID: revokedRoleWriter, Name: revokedRoleWriter, Permissions: []string{"kv:put"},
+	})
+	require.NoError(t, err)
+	carol, err := f.store.CreateUser(ctx, "acme", iam.CreateUserOptions{
+		Username: "carol", Name: "carol", Email: "carol@example.test",
+		Lifecycle: iam.LifecycleActive,
+	})
+	require.NoError(t, err)
+	return auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "carol", TenantID: "acme",
+		Roles: []string{revokedRoleWriter}, ScopePermissions: []string{"kv:put"}}, carol.ID)
 }
 
 func isQRDBDenial(err error) bool {
