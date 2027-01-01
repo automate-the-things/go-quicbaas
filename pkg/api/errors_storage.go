@@ -612,6 +612,28 @@ func NewGarbageCollectionDeleteUnsupportedError(op string) *dberrors.QBError {
 	}
 }
 
+// GarbageCollectionAgeUnsupportedError indicates a garbage collection run
+// reached a backend that reports no object modification time, so no
+// orphan's age can be checked against the grace window.
+type GarbageCollectionAgeUnsupportedError struct {
+	Backend string
+}
+
+// Error implements the error interface.
+func (e *GarbageCollectionAgeUnsupportedError) Error() string {
+	return "garbage collection cannot read object ages on backend " + e.Backend + ": the object store reports no modification time"
+}
+
+// NewGarbageCollectionAgeUnsupportedError creates a QBError for a garbage
+// collection run on a backend that reports no object ages.
+func NewGarbageCollectionAgeUnsupportedError(op, backend string) *dberrors.QBError {
+	return &dberrors.QBError{
+		Code: dberrors.ErrUnimplemented,
+		Op:   op,
+		Err:  &GarbageCollectionAgeUnsupportedError{Backend: backend},
+	}
+}
+
 // EmptyPasswordError indicates an empty password was provided for key derivation.
 type EmptyPasswordError struct{}
 
