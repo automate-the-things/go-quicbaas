@@ -154,6 +154,12 @@ type SessionManager interface {
 	List(ctx context.Context, userID uint64, tenantID string) ([]*iam.SessionExt, error)
 	// Get retrieves a session by ID
 	Get(ctx context.Context, sessionID string) (*iam.SessionExt, error)
+	// Lookup returns the stored record of a session as it is, an expired one
+	// too. Unlike Get it never writes or deletes.
+	Lookup(ctx context.Context, sessionID string) (*iam.SessionExt, error)
+	// ListAll lists every stored record of a user in a tenant, idle and
+	// expired ones too
+	ListAll(ctx context.Context, userID uint64, tenantID string) ([]*iam.SessionExt, error)
 	// Revoke revokes a specific session
 	Revoke(ctx context.Context, sessionID string) error
 	// UpdateActivity stamps the session's last-active time with the server
