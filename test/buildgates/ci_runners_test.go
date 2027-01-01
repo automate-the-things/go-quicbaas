@@ -1446,8 +1446,18 @@ func TestCIPreflightRunsOn(t *testing.T) {
 		{"bigdisk", `["self-hosted","linux","x64","bigdisk","pr-tier"]`},
 		{"bigdisk-docker", `["self-hosted","linux","x64","bigdisk-docker","pr-tier"]`},
 	}
-	comments := map[string]string{"preflight": "v1.95.0", "gitleaks": "v1.89.1", "ci-gate": "v1.48", "queue-sweep": "v1.89.1"}
+	comments := map[string]string{
+		"preflight":       "v1.95.0",
+		"gitleaks":        "v1.89.1",
+		"ci-gate":         "v1.48",
+		"queue-sweep":     "v1.89.1",
+		arm64NodeRolesJob: "native ARM64",
+	}
 	for _, job := range slices.Sorted(maps.Keys(exactRunners)) {
+		wantHosted := hostedJSON
+		if job == arm64NodeRolesJob {
+			wantHosted = strconv.Quote(arm64HostedRunner)
+		}
 		runsOn := mapValue(ciJobNode(body, job), "runs-on")
 		if runsOn == nil || runsOn.Kind != yaml.ScalarNode {
 			t.Fatalf("ci.yml's %s job has no scalar runs-on", job)
@@ -1462,7 +1472,7 @@ func TestCIPreflightRunsOn(t *testing.T) {
 			for _, e := range events {
 				for _, l := range values {
 					for _, attempt := range []string{"1", "2", "11"} {
-						want := hostedJSON
+						want := wantHosted
 						if job == "preflight" && e.light && attempt == "1" && pool == "balanced" && l.list != "" {
 							want = l.list
 						}
@@ -1496,7 +1506,7 @@ func TestCIPreflightRunsOn(t *testing.T) {
 		// Off github.com the variable is not read: each job's own fallback.
 		ctx := ghContext(forge, "pull_request", prRef, "o/r")
 		ctx["vars"] = map[string]any{"CI_RUNNER_POOL": "balanced", "CI_LIGHT_RUNNER": "light"}
-		want := hostedJSON
+		want := wantHosted
 		if job == "ci-gate" {
 			want = `"ci-gate"`
 		}
