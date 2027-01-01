@@ -106,7 +106,8 @@ func runChildSteps() (string, error) {
 			return "install the seccomp filter", err
 		}
 	}
-	return "execute the command", syscall.Exec(spec.Path, spec.Args, os.Environ()) // #nosec G204 -- the command is the unit's definition
+	// The command is the unit's definition.
+	return "execute the command", syscall.Exec(spec.Path, spec.Args, os.Environ())
 }
 
 // startChild starts cmd through the child step and returns once cmd's command
