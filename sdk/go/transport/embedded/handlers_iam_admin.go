@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
@@ -174,6 +176,36 @@ func requireSubjectPermission(ctx context.Context, svc service.QuicBaaS, service
 	if resp == nil || !resp.Allowed {
 		return NewPermissionDeniedError(serviceName, method,
 			"subject lacks "+resource+":"+action)
+	}
+	return nil
+}
+
+// requireCallerPermission is requireSubjectPermission for a handler that also
+// serves callers known by their verified identity alone. A bound subject
+// decides, whatever identity stands beside it. Without one, the identity is
+// asked as it stands, in tenantID when that is not empty; one that names no
+// subject is a caller still, and is refused. A call with neither is the
+// program that embeds the server. Every failure to decide is a refusal, whose
+// text does not carry the cause.
+func requireCallerPermission(ctx context.Context, svc service.QuicBaaS, tenantID, serviceName, method, resource, action string) error {
+	if _, bound := auth.SubjectFromContext(ctx); bound {
+		return requireSubjectPermission(ctx, svc, serviceName, method, resource, action)
+	}
+	identity := qrdbsdk.IdentityFromContext(ctx)
+	if identity == nil {
+		return nil
+	}
+	engine, err := policyEngineFor(ctx, svc)
+	if err != nil {
+		return NewPermissionDeniedError(serviceName, method,
+			"no policy engine is configured to authorize "+resource+":"+action)
+	}
+	if tenantID != "" {
+		ctx = qrdbsdk.ContextWithTenant(ctx, tenantID)
+	}
+	if err := engine.AuthorizeIdentity(ctx, identity, resource, action); err != nil {
+		return NewPermissionDeniedError(serviceName, method,
+			"identity lacks "+resource+":"+action)
 	}
 	return nil
 }

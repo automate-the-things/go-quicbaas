@@ -63,6 +63,35 @@ type AttributedAuthorizer interface {
 	AuthorizeAttributed(ctx context.Context, subject *Subject, resource, action string) (policy, rule string, err error)
 }
 
+// IdentityAuthorizer is implemented by an RBACAuthorizer that decides for a
+// verified identity as it stands, with the attributes and scope permissions a
+// Subject does not carry. PolicyEngine.AuthorizeIdentity asks it.
+type IdentityAuthorizer interface {
+	// AuthorizeIdentity returns nil when identity may perform action on
+	// resource in the tenant bound to ctx, and the denial or the failure to
+	// decide otherwise.
+	AuthorizeIdentity(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error
+}
+
+// IdentityAuthorizerUnavailableError is returned by AuthorizeIdentity when
+// the engine has no RBACAuthorizer, or one that cannot decide for an
+// identity. The caller is refused.
+type IdentityAuthorizerUnavailableError struct{}
+
+// Error implements the error interface.
+func (e *IdentityAuthorizerUnavailableError) Error() string {
+	return "iam: no authorizer can decide for an identity"
+}
+
+// IdentityRequiredError is returned by AuthorizeIdentity for an identity that
+// is nil or names no subject: nobody can be granted anything.
+type IdentityRequiredError struct{}
+
+// Error implements the error interface.
+func (e *IdentityRequiredError) Error() string {
+	return "iam: an identity with a subject is required"
+}
+
 // ABACSync is the seam PolicyEngine drives after every policy CRUD mutation
 // (Create/Update/Delete), and once at startup, to keep qrdb's live-reloaded
 // ABAC decorator synchronized with the FULL current policy store across
@@ -128,6 +157,24 @@ func NewPolicyEngine(opts PolicyEngineOptions) *PolicyEngine {
 		cache:   opts.Cache,
 		opts:    opts,
 	}
+}
+
+// AuthorizeIdentity asks the engine's RBACAuthorizer whether identity may
+// perform action on resource in the tenant bound to ctx. It returns nil on an
+// allow only: an engine that cannot decide for an identity refuses with
+// IdentityAuthorizerUnavailableError, and never falls back to a Subject, which
+// would drop what the identity carries.
+func (e *PolicyEngine) AuthorizeIdentity(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	if identity == nil || identity.Subject == "" {
+		return &IdentityRequiredError{}
+	}
+	e.mu.RLock()
+	authorizer, ok := e.opts.RBACAuthorizer.(IdentityAuthorizer)
+	e.mu.RUnlock()
+	if !ok {
+		return &IdentityAuthorizerUnavailableError{}
+	}
+	return authorizer.AuthorizeIdentity(ctx, identity, resource, action)
 }
 
 // CreatePolicy creates a new policy, then synchronizes qrdb's live ABAC

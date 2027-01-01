@@ -26,7 +26,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/tenantsettings"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -1579,14 +1578,8 @@ func handleIAMAppValidateCredentials(ctx context.Context, svc service.QuicBaaS, 
 	if err != nil {
 		return nil, err
 	}
-	// A caller that carries only a verified identity is a principal too: it is
-	// asked for the permission as the subject its identity stands for. A call
-	// with neither is the program that embeds the server.
-	if _, bound := auth.SubjectFromContext(ctx); !bound {
-		ctx = auth.ContextWithIdentitySubject(ctx)
-	}
 	// The permission of the REST route POST /api/v1/iam/validate-client.
-	if err := requireSubjectPermission(ctx, svc, "quicbaas.IAM.App", "ValidateCredentials", "tenants", "read"); err != nil {
+	if err := requireCallerPermission(ctx, svc, tenantID, "quicbaas.IAM.App", "ValidateCredentials", "tenants", "read"); err != nil {
 		return nil, err
 	}
 	valid, err := mgr.ValidateClientCredentialsInTenant(ctx, tenantID, clientID, clientSecret)
