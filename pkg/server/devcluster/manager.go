@@ -261,7 +261,6 @@ func (m *Manager) generateNodeConfig(nodeIndex int) *config.Config {
 
 	// Enable bootstrap on the first node only.
 	cfg.Raft.EnableBootstrap = (nodeIndex == 0)
-	cfg.Raft.MinNodes = m.cfg.NodeCount
 
 	return cfg
 }

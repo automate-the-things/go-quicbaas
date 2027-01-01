@@ -274,18 +274,15 @@ func TestSDLCBindingConverters_CarryTheOnboardingBlock(t *testing.T) {
 	}
 }
 
-// TestSDLCConverters_ReviewerSurvivesTheWire is the regression test for a
-// binding field that had no wire representation at all.
+// TestSDLCConverters_ReviewerSurvivesTheWire proves ProjectBinding.proto
+// carries the reviewer and the discovery mode both ways.
 //
-// WHAT THE GAP COST, MEASURED ON THE BURN-IN FLEET (2026-09-14): ReviewerConfig
-// existed in pkg/sdlc and in the REST body, but not in ProjectBinding.proto. So
-// a reviewer could be configured over REST and nowhere else; `sdlc binding`
-// reported "reviewer: null" whether one was set or not; and because Bind
-// REPLACES the whole record, a rebind through gRPC silently erased the reviewer
-// a project already had. A project with no reviewer is skipped by BOTH dispatch
-// paths — TriggerReview and ReviewSweeper.sweepBinding each return (false, nil)
-// on !Reviewer.Configured() — so the symptom was finished, green pull requests
-// sitting unreviewed with nothing logged anywhere.
+// Bind REPLACES the whole record, so a field the wire does not carry is erased
+// by a rebind through gRPC, silently. A project with no reviewer is skipped by
+// BOTH dispatch paths — TriggerReview and ReviewSweeper.sweepBinding each
+// return (false, nil) on !Reviewer.Configured() — so the only symptom of a lost
+// reviewer is finished, green pull requests that sit unreviewed with nothing
+// logged anywhere.
 //
 // ASSERTED FIELD BY FIELD RATHER THAN AS A STRUCT so that a field added to
 // ReviewerConfig and forgotten in the mappers fails here by name.
@@ -363,11 +360,10 @@ func profiledProtoBinding() *sdlc.ProjectBinding {
 	}
 }
 
-// TestSDLCConverters_ReviewerProfilesSurviveARebind is the regression test the
-// reviewer_not_on_the_wire incident asks of every binding-writing transport: a
-// bind REPLACES the record, so a mapper that dropped the alternates — or the
-// presence of counts_toward_merge, or reasoning_effort — would erase them on
-// the next rebind through gRPC, silently.
+// TestSDLCConverters_ReviewerProfilesSurviveARebind proves the alternates
+// survive the wire: a bind REPLACES the record, so a mapper that dropped them —
+// or the presence of counts_toward_merge, or reasoning_effort — would erase
+// them on the next rebind through gRPC, silently.
 func TestSDLCConverters_ReviewerProfilesSurviveARebind(t *testing.T) {
 	binding := profiledProtoBinding()
 	back := bindingFromProto(bindingToProto(binding))
