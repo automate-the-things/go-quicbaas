@@ -21,7 +21,7 @@ A plugin's host API call outside its grant is refused; a grant is the role `ext.
 
 Install and enable are separate. An operator installs a package into the deployment (`plugin-admission`); a tenant administrator enables it for their tenant and approves its permission list, and can disable it for that tenant at any time. A system-wide plugin is granted by the operator and acts inside a tenant only on that tenant's delegation, which the tenant can narrow and revoke
 
-One instance serves one enabling tenant: it is started for that tenant on first use and stopped when idle. A plugin that declares `tenancy: shared` runs one instance for several tenants only where the operator's policy allows it, and never for a tenant whose policy refuses sharing
+One instance serves one enabling tenant: it is started for that tenant on first use and stopped when idle. A plugin that declares `tenancy: shared` runs one instance for several tenants only where the operator's policy allows it, and serves a tenant with it only on that tenant's own consent: it is asked by name at enable, is no unless given, is recorded in the grant and in the tenant's audit trail, and can be withdrawn at any time. Every other tenant gets an instance of its own. A tenant whose placement requires a dedicated node, a container or a confidential machine is never served by a shared one
 
 A plugin's permissions are ordinary permissions under `ext.<id>.`, registered at install and removed at uninstall and decided by go-qrdb's decision point, with the ordinary rate limits and audit; there is no second authorization engine. An in-process plugin is held to its grant in the same way
 
