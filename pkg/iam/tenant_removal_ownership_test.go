@@ -52,7 +52,12 @@ func (c *loggedContents) SeedBuiltInRoles(context.Context, string) error  { retu
 func (c *loggedContents) DeleteBuiltInRoles(context.Context, string) error {
 	return c.step("roles")
 }
-func (c *loggedContents) SeedTenant(context.Context, string) error  { return nil }
+func (c *loggedContents) SeedTenant(context.Context, string) error {
+	if hook := c.on["seed"]; hook != nil {
+		return hook()
+	}
+	return nil
+}
 func (c *loggedContents) PurgeTenant(context.Context, string) error { return c.step("prompts") }
 func (c *loggedContents) DeleteCredentials(context.Context, string, string) (int, error) {
 	return 0, c.step("credentials")
