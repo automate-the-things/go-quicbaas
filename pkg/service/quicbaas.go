@@ -3524,25 +3524,90 @@ func (a *authService) sessionAuthority(ctx context.Context) (*iam.OIDCProvider, 
 	return provider, nil
 }
 
+// Logout signs out the login behind the access token: it ends the session's
+// refresh token with the access token. Without a session record store it is
+// refused as unavailable and revokes nothing.
 func (a *authService) Logout(ctx context.Context, req *LogoutRequest) (*LogoutResponse, error) {
 	provider, err := a.sessionAuthority(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := provider.RevokeSessionToken(ctx, req.AccessToken); err != nil {
-		return &LogoutResponse{
-			Success: false,
-			Message: "failed to revoke token",
-		}, &errors.QBError{
-			Code: errors.ErrUnauthorized,
-			Op:   "service.Logout",
-			Err:  err,
-		}
+	sessions, err := a.svc.GetSessionManager(ctx)
+	if err != nil {
+		return a.logoutFailed(errors.ErrUnavailable, logoutUnavailableMessage, err)
+	}
+	ender := iam.NewSessionEnder(provider, iam.SessionManagerRecords(sessions))
+	if err := ender.EndBearerSession(ctx, req.AccessToken); err != nil {
+		return a.logoutRefused(err)
 	}
 	return &LogoutResponse{
 		Success: true,
 		Message: "Successfully logged out",
 	}, nil
+}
+
+const logoutUnavailableMessage = "session ending is not available"
+
+// logoutFailedError is a sign-out failure that is not the bearer's fault. Its
+// text is fixed, because transports show it; the cause is only unwrapped.
+type logoutFailedError struct {
+	message string
+	cause   error
+}
+
+func (e *logoutFailedError) Error() string { return e.message }
+
+func (e *logoutFailedError) Unwrap() error { return e.cause }
+
+// logoutRefused maps an error of iam.SessionEnder.EndBearerSession to the
+// answer of a sign-out. Only a bearer that does not validate is unauthorized.
+func (a *authService) logoutRefused(err error) (*LogoutResponse, error) {
+	var (
+		ambiguous   *iam.SessionEndAmbiguousError
+		unavailable *iam.SessionEndUnavailableError
+		signingKey  *iam.SigningKeyRefreshTimeoutError
+		unknownKID  *iam.UnknownKIDRefreshTimeoutError
+		input       *iam.SessionEndInputError
+		refused     *iam.SessionEndRefusedError
+		notFound    *iam.SessionEndNotFoundError
+		store       *iam.SessionEndError
+		check       *iam.TokenRevocationCheckError
+	)
+	switch {
+	case stderrors.As(err, &ambiguous):
+		return a.logoutFailed(errors.ErrConflict,
+			"the session cannot be told apart from another login; ending all sessions ends it", err)
+	case stderrors.As(err, &unavailable), stderrors.As(err, &signingKey), stderrors.As(err, &unknownKID):
+		return a.logoutFailed(errors.ErrUnavailable, logoutUnavailableMessage, err)
+	case stderrors.As(err, &input):
+		return a.logoutFailed(errors.ErrInvalidInput, "the access token names no tenant", err)
+	case stderrors.As(err, &refused):
+		return a.logoutFailed(errors.ErrForbidden, "the session belongs to another account", err)
+	case stderrors.As(err, &notFound):
+		return a.logoutFailed(errors.ErrNotFound, "session not found", err)
+	case stderrors.As(err, &store), stderrors.As(err, &check):
+		return a.logoutFailed(errors.ErrStorage, "failed to end the session", err)
+	}
+	return &LogoutResponse{
+		Success: false,
+		Message: "failed to revoke token",
+	}, &errors.QBError{
+		Code: errors.ErrUnauthorized,
+		Op:   "service.Logout",
+		Err:  err,
+	}
+}
+
+// logoutFailed logs cause and answers with the fixed message.
+func (a *authService) logoutFailed(code errors.ErrorCode, message string, cause error) (*LogoutResponse, error) {
+	a.svc.logger.WithFields(map[string]interface{}{
+		"error": cause.Error(),
+	}).Error("auth: sign-out failed")
+	return &LogoutResponse{Success: false, Message: message}, &errors.QBError{
+		Code: code,
+		Op:   "service.Logout",
+		Err:  &logoutFailedError{message: message, cause: cause},
+	}
 }
 
 func (a *authService) RefreshToken(ctx context.Context, req *RefreshTokenRequest) (*RefreshTokenResponse, error) {

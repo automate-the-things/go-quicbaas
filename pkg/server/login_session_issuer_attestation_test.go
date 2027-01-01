@@ -101,7 +101,7 @@ func TestOIDCSessionIssuer_WebAuthnLoginReplaysEnrolledAttestation(t *testing.T)
 	}
 
 	issuer := newOIDCSessionIssuer()
-	issuer.SetProvider(provider)
+	issuer.SetProvider(provider, newTestSessionRecords(t))
 	issuer.SetAuthFactorClient(factors)
 
 	ctx := context.Background()
@@ -147,7 +147,7 @@ func TestOIDCSessionIssuer_PasskeyLoginResolvesTheFactorOwner(t *testing.T) {
 	}
 
 	issuer := newOIDCSessionIssuer()
-	issuer.SetProvider(provider)
+	issuer.SetProvider(provider, newTestSessionRecords(t))
 	issuer.SetAuthFactorClient(&enrolledFactorClient{wantFactorID: "factor-1", userID: owner.ID})
 
 	token, _, err := issuer.Issue(ctx, passkeyUsernameIdentity("factor-1"))
@@ -170,7 +170,7 @@ func TestOIDCSessionIssuer_PasskeyLoginWithUnreadableFactorIsRefused(t *testing.
 	seedSessionUser(t, users, "acme", "user-42", []string{"admin"})
 
 	issuer := newOIDCSessionIssuer()
-	issuer.SetProvider(provider)
+	issuer.SetProvider(provider, newTestSessionRecords(t))
 	issuer.SetAuthFactorClient(&enrolledFactorClient{wantFactorID: "another-factor"})
 
 	if _, _, err := issuer.Issue(context.Background(), passkeyUsernameIdentity("factor-1")); err == nil {
@@ -190,7 +190,7 @@ func TestOIDCSessionIssuer_PasskeyLoginReadsTheFactorInItsTenant(t *testing.T) {
 	}
 
 	issuer := newOIDCSessionIssuer()
-	issuer.SetProvider(provider)
+	issuer.SetProvider(provider, newTestSessionRecords(t))
 	issuer.SetAuthFactorClient(&enrolledFactorClient{
 		wantFactorID: "factor-1", tenantID: "acme", userID: owner.ID,
 	})
@@ -220,7 +220,7 @@ func TestOIDCSessionIssuer_PasskeyOfAnotherTenantIsNotFound(t *testing.T) {
 	}
 
 	issuer := newOIDCSessionIssuer()
-	issuer.SetProvider(provider)
+	issuer.SetProvider(provider, newTestSessionRecords(t))
 	issuer.SetAuthFactorClient(&enrolledFactorClient{
 		wantFactorID: "factor-1", tenantID: "globex", userID: owner.ID,
 	})
@@ -260,7 +260,7 @@ func TestOIDCSessionIssuer_ReplaysWhateverWasEnrolled(t *testing.T) {
 			seedSessionUser(t, users, "acme", "user-42", []string{"admin"})
 
 			issuer := newOIDCSessionIssuer()
-			issuer.SetProvider(provider)
+			issuer.SetProvider(provider, newTestSessionRecords(t))
 			ctx := context.Background()
 			owner, err := users.GetUserByUsername(ctx, "acme", "user-42")
 			if err != nil {
@@ -300,7 +300,7 @@ func TestOIDCSessionIssuer_FactorOwnerUnresolvedRefusesTheLogin(t *testing.T) {
 			seedSessionUser(t, users, "acme", "user-42", []string{"admin"})
 
 			issuer := newOIDCSessionIssuer()
-			issuer.SetProvider(provider)
+			issuer.SetProvider(provider, newTestSessionRecords(t))
 			issuer.SetAuthFactorClient(factors)
 
 			_, _, err := issuer.Issue(context.Background(), webauthnLoginIdentity("factor-1"))
@@ -349,7 +349,7 @@ func TestOIDCSessionIssuer_AttestationFailuresUnderstateNeverOverstate(t *testin
 			seedSessionUser(t, users, "acme", "user-42", []string{"admin"})
 
 			issuer := newOIDCSessionIssuer()
-			issuer.SetProvider(provider)
+			issuer.SetProvider(provider, newTestSessionRecords(t))
 			if tc.wire {
 				issuer.SetAuthFactorClient(tc.factors)
 			}
@@ -378,7 +378,7 @@ func TestOIDCSessionIssuer_SetAuthFactorClientNilDetaches(t *testing.T) {
 	seedSessionUser(t, users, "acme", "user-42", []string{"admin"})
 
 	issuer := newOIDCSessionIssuer()
-	issuer.SetProvider(provider)
+	issuer.SetProvider(provider, newTestSessionRecords(t))
 	issuer.SetAuthFactorClient(&enrolledFactorClient{
 		wantFactorID: "factor-1",
 		metadata:     map[string]string{iam.AuthFactorMetadataAttestLevel: string(iam.AttestLevelHardware)},
