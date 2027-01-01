@@ -73,7 +73,7 @@ func TestKMSService_ExportKey_KeyNotExportable(t *testing.T) {
 				Status:     KeyStatusEnabled,
 			}, nil
 		}
-		return nil, errors.New("key not found")
+		return nil, kms.ErrKeyNotFound
 	}
 
 	resp, err := svc.ExportKey(systemTenantCtx(), &ExportKeyRequest{
@@ -102,7 +102,7 @@ func TestKMSService_ExportKey_KeyNotEnabled(t *testing.T) {
 				Status:     KeyStatusDisabled,
 			}, nil
 		}
-		return nil, errors.New("key not found")
+		return nil, kms.ErrKeyNotFound
 	}
 
 	resp, err := svc.ExportKey(systemTenantCtx(), &ExportKeyRequest{
@@ -131,7 +131,7 @@ func TestKMSService_ExportKey_WrappingKeyNotFound(t *testing.T) {
 				Status:     KeyStatusEnabled,
 			}, nil
 		}
-		return nil, errors.New("key not found")
+		return nil, kms.ErrKeyNotFound
 	}
 
 	resp, err := svc.ExportKey(systemTenantCtx(), &ExportKeyRequest{
@@ -166,7 +166,7 @@ func TestKMSService_ExportKey_WrappingKeyNotEnabled(t *testing.T) {
 				Status: KeyStatusDisabled,
 			}, nil
 		}
-		return nil, errors.New("key not found")
+		return nil, kms.ErrKeyNotFound
 	}
 
 	resp, err := svc.ExportKey(systemTenantCtx(), &ExportKeyRequest{
@@ -224,7 +224,7 @@ func TestKMSService_ExportKey_WithKMSKeyMetadata(t *testing.T) {
 				State: kms.KeyStateEnabled,
 			}, nil
 		}
-		return nil, errors.New("key not found")
+		return nil, kms.ErrKeyNotFound
 	}
 
 	mockMgr.generateDataKeyFn = func(ctx context.Context, attrs *xkmssdk.KeyAttributes, keyBytes int) ([]byte, []byte, error) {
@@ -273,7 +273,7 @@ func TestKMSService_ExportKey_WithServiceKeyMetadata(t *testing.T) {
 				Status: KeyStatusEnabled,
 			}, nil
 		}
-		return nil, errors.New("key not found")
+		return nil, kms.ErrKeyNotFound
 	}
 
 	mockMgr.generateDataKeyFn = func(ctx context.Context, attrs *xkmssdk.KeyAttributes, keyBytes int) ([]byte, []byte, error) {
@@ -461,7 +461,7 @@ func TestKMSService_UnwrapKey_WrappingKeyNotFound(t *testing.T) {
 	svc := newKMSService(mockMgr, logger)
 
 	mockMgr.getKeyFn = func(ctx context.Context, keyID string) (interface{}, error) {
-		return nil, errors.New("key not found")
+		return nil, kms.ErrKeyNotFound
 	}
 
 	resp, err := svc.UnwrapKey(systemTenantCtx(), &UnwrapKeyRequest{
@@ -486,7 +486,7 @@ func TestKMSService_UnwrapKey_WrappingKeyDisabled(t *testing.T) {
 	mockMgr.getKeyFn = func(ctx context.Context, keyID string) (interface{}, error) {
 		callCount++
 		if callCount == 1 {
-			return nil, errors.New("not found")
+			return nil, kms.ErrKeyNotFound
 		}
 		return &KeyMetadata{
 			KeyID:  keyID,
@@ -516,7 +516,7 @@ func TestKMSService_UnwrapKey_DecryptError(t *testing.T) {
 	mockMgr.getKeyFn = func(ctx context.Context, keyID string) (interface{}, error) {
 		callCount++
 		if callCount == 1 {
-			return nil, errors.New("not found")
+			return nil, kms.ErrKeyNotFound
 		}
 		return &KeyMetadata{
 			KeyID:  keyID,
@@ -550,7 +550,7 @@ func TestKMSService_UnwrapKey_InvalidKeySize(t *testing.T) {
 	mockMgr.getKeyFn = func(ctx context.Context, keyID string) (interface{}, error) {
 		callCount++
 		if callCount == 1 {
-			return nil, errors.New("not found")
+			return nil, kms.ErrKeyNotFound
 		}
 		return &KeyMetadata{
 			KeyID:  keyID,
@@ -584,7 +584,7 @@ func TestKMSService_UnwrapKey_Success(t *testing.T) {
 	mockMgr.getKeyFn = func(ctx context.Context, keyID string) (interface{}, error) {
 		callCount++
 		if callCount == 1 {
-			return nil, errors.New("not found")
+			return nil, kms.ErrKeyNotFound
 		}
 		return &KeyMetadata{
 			KeyID:  keyID,
@@ -631,7 +631,7 @@ func TestKMSService_UnwrapKey_WithSourceKeyIDAndVersion(t *testing.T) {
 	mockMgr.getKeyFn = func(ctx context.Context, keyID string) (interface{}, error) {
 		callCount++
 		if callCount == 1 {
-			return nil, errors.New("not found")
+			return nil, kms.ErrKeyNotFound
 		}
 		return &KeyMetadata{KeyID: keyID, Status: KeyStatusEnabled}, nil
 	}
@@ -668,7 +668,7 @@ func TestKMSService_UnwrapKey_ImportError(t *testing.T) {
 	mockMgr.getKeyFn = func(ctx context.Context, keyID string) (interface{}, error) {
 		callCount++
 		if callCount == 1 {
-			return nil, errors.New("not found")
+			return nil, kms.ErrKeyNotFound
 		}
 		return &KeyMetadata{KeyID: keyID, Status: KeyStatusEnabled}, nil
 	}
@@ -705,7 +705,7 @@ func TestKMSService_UnwrapKey_WithAuditLogger(t *testing.T) {
 	mockMgr.getKeyFn = func(ctx context.Context, keyID string) (interface{}, error) {
 		callCount++
 		if callCount == 1 {
-			return nil, errors.New("not found")
+			return nil, kms.ErrKeyNotFound
 		}
 		return &KeyMetadata{KeyID: keyID, Status: KeyStatusEnabled}, nil
 	}
