@@ -25,8 +25,6 @@ crypto:
       key_ref: ""
     pin:
       backend: ""
-    barrier_aead:
-      backend: ""
 ```
 
 ### Backends
@@ -58,7 +56,8 @@ resource name, or an Azure or Vault key name. Empty means the backend's default.
 | `kms` | Keys of the KMS service | any |
 | `ca` | The CA signing key. The TLS server key always stays in software | `software`, `tpm2`, `pkcs11` |
 | `pin` | The PINs that protect the barrier | `software`, `tpm2` |
-| `barrier_aead` | Not used: the barrier always encrypts data in software. The config check only refuses an unknown name | any, without effect |
+
+The barrier encrypts data in software and has no backend key.
 
 ### Which value wins
 

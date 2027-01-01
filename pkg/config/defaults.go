@@ -328,15 +328,10 @@ func DefaultMessagingConfig() MessagingConfig {
 // DefaultSealConfig returns the default seal/unseal configuration.
 func DefaultSealConfig() SealConfig {
 	return SealConfig{
-		Enabled:           false,
-		Strategy:          "passphrase",
-		Mode:              "manual",
-		Threshold:         2,
-		TotalShares:       3,
-		PreferenceOrder:   []string{"passphrase"},
-		RecoveryEnabled:   true,
-		RecoveryThreshold: 3,
-		RecoveryTotal:     5,
+		Enabled:     false,
+		Strategy:    "passphrase",
+		Threshold:   2,
+		TotalShares: 3,
 		TPM2: TPM2SealConfig{
 			Device:  "/dev/tpmrm0",
 			PCRBank: "SHA256",

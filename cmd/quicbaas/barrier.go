@@ -130,6 +130,14 @@ type BarrierClient interface {
 	BarrierGenerateRecoveryKeys(ctx context.Context, req *qrdbtransport.BarrierGenerateRecoveryKeysRequest) (*qrdbtransport.BarrierRecoveryKeysResponse, error)
 	BarrierRecoverWithKeys(ctx context.Context, req *qrdbtransport.BarrierRecoverWithKeysRequest) error
 
+	// BarrierHasRecoveryKeys reports whether recovery keys exist. It never
+	// returns key material.
+	BarrierHasRecoveryKeys(ctx context.Context) (*qrdbtransport.BarrierHasRecoveryKeysResponse, error)
+
+	// BarrierDeleteRecoveryKeys removes the recovery keys: the keys the
+	// officers hold can no longer recover the barrier.
+	BarrierDeleteRecoveryKeys(ctx context.Context) error
+
 	// BarrierGenerateRootToken mints a root token from a Shamir quorum. The
 	// token is a break-glass credential: it is returned exactly once and is
 	// never recoverable from the server afterwards.
@@ -764,14 +772,19 @@ func newBarrierRecoveryCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "recovery",
 		Short: "Recovery key management",
-		Long: `Generate and use recovery keys for disaster recovery scenarios.
+		Long: `Generate, check, use and delete recovery keys for disaster recovery
+scenarios.
 
 Canonical surface:
   recovery generate   Generate M-of-N recovery keys
-  recovery recover    Restore the barrier from recovery keys`,
+  recovery status     Report whether recovery keys exist
+  recovery recover    Restore the barrier from recovery keys
+  recovery delete     Delete the recovery keys`,
 	}
 	cmd.AddCommand(newBarrierRecoveryGenerateCommand())
+	cmd.AddCommand(newBarrierRecoveryStatusCommand())
 	cmd.AddCommand(newBarrierRecoveryRecoverCommand())
+	cmd.AddCommand(newBarrierRecoveryDeleteCommand())
 	return cmd
 }
 
@@ -885,6 +898,92 @@ func runBarrierRecoveryRecoverCommand(_ *cobra.Command, _ []string) error {
 	}))
 }
 
+// newBarrierRecoveryStatusCommand builds 'barrier recovery status'.
+func newBarrierRecoveryStatusCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "status",
+		Short: "Report whether recovery keys exist",
+		Long: `Report whether recovery keys have been generated for the barrier.
+
+The answer is yes or no: no key material is returned.
+
+Example:
+  quicbaas barrier recovery status`,
+		Args: cobra.NoArgs,
+		RunE: runBarrierRecoveryStatusCommand,
+	}
+}
+
+// runBarrierRecoveryStatusCommand executes 'barrier recovery status'.
+func runBarrierRecoveryStatusCommand(cmd *cobra.Command, _ []string) error {
+	client, err := barrierClientFactory()
+	if err != nil {
+		return formatError(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
+	defer cancel()
+
+	resp, err := client.BarrierHasRecoveryKeys(ctx)
+	if err != nil {
+		return formatError(err)
+	}
+	return formatBarrierRecoveryStatus(resp, barrierOutputFmt, cmd.OutOrStdout())
+}
+
+// newBarrierRecoveryDeleteCommand builds 'barrier recovery delete'.
+func newBarrierRecoveryDeleteCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "delete",
+		Short: "Delete the barrier's recovery keys",
+		Long: `Delete the barrier's recovery keys.
+
+The keys the recovery officers hold can no longer recover the barrier.
+Generate a new set with 'barrier recovery generate'. By default the command
+prompts for confirmation; pass --assume-yes to skip the prompt (e.g. in
+scripted runbooks).
+
+Examples:
+  quicbaas barrier recovery delete
+  quicbaas barrier recovery delete -y`,
+		Args: cobra.NoArgs,
+		RunE: runBarrierRecoveryDeleteCommand,
+	}
+	cmd.Flags().BoolVarP(&barrierAssumeYes, "assume-yes", "y", false,
+		"Skip the interactive confirmation prompt")
+	return cmd
+}
+
+// runBarrierRecoveryDeleteCommand executes 'barrier recovery delete'.
+func runBarrierRecoveryDeleteCommand(cmd *cobra.Command, _ []string) error {
+	if !barrierAssumeYes {
+		fmt.Fprint(cmd.OutOrStdout(), "Are you sure you want to delete the recovery keys? (yes/no): ")
+		response, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+		if err != nil {
+			return errors.Wrapf(err, errors.ErrInvalidInput,
+				"barrier.recovery.delete", "failed to read confirmation")
+		}
+		if strings.TrimSpace(strings.ToLower(response)) != "yes" {
+			fmt.Fprintln(cmd.OutOrStdout(), "Delete cancelled")
+			return nil
+		}
+	}
+
+	client, err := barrierClientFactory()
+	if err != nil {
+		return formatError(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
+	defer cancel()
+
+	if err := client.BarrierDeleteRecoveryKeys(ctx); err != nil {
+		return formatError(err)
+	}
+	fmt.Fprintln(cmd.OutOrStdout(), "Recovery keys deleted")
+	return nil
+}
+
 // =============================================================================
 // Output formatting
 // =============================================================================
@@ -992,6 +1091,35 @@ func formatBarrierRecoveryKeys(resp *qrdbtransport.BarrierRecoveryKeysResponse, 
 	default:
 		fmt.Fprintf(w, "Threshold: %d of %d\n", resp.Threshold, resp.Total)
 		fmt.Fprintf(w, "Keys sealed to officers: %d\n", resp.ShareCount)
+		return nil
+	}
+}
+
+// formatBarrierRecoveryStatus renders whether the barrier has recovery keys.
+func formatBarrierRecoveryStatus(resp *qrdbtransport.BarrierHasRecoveryKeysResponse, format string, w io.Writer) error {
+	if resp == nil {
+		return errors.Newf(errors.ErrInternal, "barrier.recovery.status", "empty response")
+	}
+	outputFormat, err := cli.ParseOutputFormat(format)
+	if err != nil {
+		return err
+	}
+
+	switch outputFormat {
+	case cli.OutputFormatJSON:
+		encoder := json.NewEncoder(w)
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(map[string]interface{}{
+			"has_recovery_keys": resp.HasKeys,
+		})
+	case cli.OutputFormatTable:
+		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		fmt.Fprintf(tw, "BARRIER RECOVERY KEYS\n")
+		fmt.Fprintf(tw, "%s\n", strings.Repeat("=", 60))
+		fmt.Fprintf(tw, "Recovery Keys Exist:\t%t\n", resp.HasKeys)
+		return tw.Flush()
+	default:
+		fmt.Fprintf(w, "Recovery Keys Exist: %t\n", resp.HasKeys)
 		return nil
 	}
 }

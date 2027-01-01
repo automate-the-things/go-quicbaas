@@ -28,6 +28,20 @@ fields are in the [go-qrdb ceremony API](https://github.com/automate-the-things/
 Officer registration is a barrier operation; see
 [the barrier API](../barrier/api.md).
 
+### The officer list
+
+All forms of the list return the officers enrolled into the ceremony:
+
+```json
+{"officers": [{"username": "alice", "auth_factor": "mtls", "share_index": 1}]}
+```
+
+The list is empty before any officer is enrolled. A server with no officer
+roster to read answers `503`, never an empty list.
+
+The officers are named people, so the list needs an authenticated caller with
+`ceremony:status`, and a sealed server refuses it on every transport.
+
 ## Trust bootstrap
 
 | Capability | REST | gRPC | MCP | Unix socket | Embedded SDK | Permission |
@@ -65,12 +79,12 @@ These operations answer while the barrier is sealed:
 - barrier status, initialize, unseal and the two Shamir unseal operations;
 - recovery with recovery shares, and the root token;
 - officer registration, officer claims and claim status;
-- ceremony status, ceremony officer list, certificate claim and share claim;
+- ceremony status, certificate claim and share claim;
 - `/api/v1/bootstrap/` and `/api/v1/cluster/secret`, on REST only.
 
 Officer registration, ceremony status, and the ceremony's certificate and share
-claims need no login only until the ceremony is finished. The barrier's officer
-list is not in the window; use the claim status or the ceremony officer list.
+claims need no login only until the ceremony is finished. Neither the barrier's
+officer list nor the ceremony's is in the window; use the claim status.
 
 **Ceremony `initialize`, `sign-csr` and `enroll-external-officer` are not in the
 window.** While the server is sealed they are refused on every transport (`503`

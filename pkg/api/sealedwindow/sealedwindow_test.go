@@ -27,8 +27,8 @@ import (
 
 // TestTable_EveryVerbPresent asserts every canonical verb has a Table entry
 // and the verb count is go-qrdb's canonical 27-verb table (v0.25) plus
-// quicbaas's two documented divergences: the ceremony officer list (a
-// quicbaas extra) and the strictly excluded external officer enrollment.
+// quicbaas's two documented divergences, both strictly excluded: the ceremony
+// officer list and the external officer enrollment.
 func TestTable_EveryVerbPresent(t *testing.T) {
 	require.Len(t, Verbs, 29, "verb set must be qrdb's 27-verb table plus quicbaas's two documented divergences")
 	seen := make(map[Verb]struct{}, len(Verbs))
@@ -114,8 +114,7 @@ func TestRESTAllowlist_Deduplicated(t *testing.T) {
 
 // TestGRPCAllowlist_NoDriftFromQRDB asserts every method tail in qrdb's
 // canonical gRPC sealed-window allowlist is present in the quicbaas
-// derivation, and the quicbaas extra is exactly the one documented
-// quicbaas-only mirror surface (CeremonyListOfficers on quicbaas.ceremony.v1).
+// derivation, and that quicbaas adds no tail of its own.
 //
 // qrdb's re-exported allowlist is service-qualified
 // ("/qrdb.v1.QRDBService/BarrierUnseal"); the tail is the unit both canonical
@@ -147,15 +146,9 @@ func TestGRPCAllowlist_NoDriftFromQRDB(t *testing.T) {
 		assert.True(t, ok, "qrdb canonical gRPC allowlist tail %q (from %q) missing from quicbaas derivation", tail, m)
 	}
 
-	extras := map[string]struct{}{
-		"CeremonyListOfficers": {},
-	}
 	for m := range ours {
-		if _, ok := canonical[m]; ok {
-			continue
-		}
-		_, allowed := extras[m]
-		assert.True(t, allowed, "unexpected quicbaas-only gRPC allowlist tail %q (extend the documented extras deliberately)", m)
+		_, ok := canonical[m]
+		assert.True(t, ok, "unexpected quicbaas-only gRPC allowlist tail %q", m)
 	}
 }
 
@@ -191,12 +184,12 @@ func TestGRPCFullMethodAllowlist_ServicePinned(t *testing.T) {
 	}
 
 	// 2. The quicbaas mirror surfaces are qualified onto their own services,
-	// including the two documented quicbaas-only extras. The ceremony verbs
-	// that mint or sign credential material are absent by design.
+	// including its own Health. The strictly excluded ceremony verbs are
+	// absent by design.
 	for _, m := range []string{
 		"/quicbaas.barrier.v1.Barrier/BarrierUnseal",
 		"/quicbaas.barrier.v1.Barrier/BarrierStatus",
-		"/quicbaas.ceremony.v1.Ceremony/CeremonyListOfficers",
+		"/quicbaas.ceremony.v1.Ceremony/CeremonyStatus",
 		"/quicbaas.v1.QuicBaaS/Health",
 	} {
 		_, ok := set[m]
@@ -210,6 +203,7 @@ func TestGRPCFullMethodAllowlist_ServicePinned(t *testing.T) {
 		"/quicbaas.ceremony.v1.Ceremony/CeremonyInitialize",
 		"/quicbaas.ceremony.v1.Ceremony/CeremonySignCSR",
 		"/quicbaas.ceremony.v1.Ceremony/CeremonyEnrollExternalOfficer",
+		"/quicbaas.ceremony.v1.Ceremony/CeremonyListOfficers",
 	} {
 		_, ok := set[m]
 		assert.False(t, ok, "strictly excluded ceremony mirror %q must NOT be reachable through the sealed window", m)
@@ -288,8 +282,8 @@ func TestQRDBQUICAllowlist_NoDriftFromQRDB(t *testing.T) {
 }
 
 // TestMCPAllowlist_NoDriftFromQRDB asserts every tool in qrdb's canonical MCP
-// sealed-window allowlist has its quicbaas counterpart, and the quicbaas
-// extras are exactly the documented quicbaas-native tool names.
+// sealed-window allowlist has its quicbaas counterpart, and that quicbaas adds
+// no tool of its own.
 func TestMCPAllowlist_NoDriftFromQRDB(t *testing.T) {
 	ours := MCPAllowlist()
 	canonical := qrdbsdk.MCPSealedWindowAllowlist
@@ -319,15 +313,9 @@ func TestMCPAllowlist_NoDriftFromQRDB(t *testing.T) {
 		assert.True(t, ok, "qrdb canonical MCP tool %q missing from quicbaas derivation", tool)
 	}
 
-	extras := map[string]struct{}{
-		"quicbaas_ceremony_list_officers": {},
-	}
 	for tool := range ours {
-		if _, ok := canonical[tool]; ok {
-			continue
-		}
-		_, allowed := extras[tool]
-		assert.True(t, allowed, "unexpected quicbaas-only MCP allowlist tool %q", tool)
+		_, ok := canonical[tool]
+		assert.True(t, ok, "unexpected quicbaas-only MCP allowlist tool %q", tool)
 	}
 }
 
@@ -438,8 +426,6 @@ func TestRESTAllowlist_ExactSet(t *testing.T) {
 
 		// Officer / custodian registries.
 		"POST /v1/barrier/officers",
-		"/v1/ceremony/officers",
-		"/api/v1/init/officers",
 		"/v1/barrier/officers/claim-status",
 		"/v1/barrier/officers/",
 		"POST /v1/barrier/recovery/officers",

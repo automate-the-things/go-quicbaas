@@ -14,9 +14,11 @@
 package server
 
 import (
+	"context"
 	"log/slog"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	qrdbembedded "github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 )
 
@@ -136,6 +138,33 @@ func buildBootstrapCeremonyServices(logger *slog.Logger, dataDir string) (*Cerem
 		Ceremony:   qrdbsdk.NewServiceCeremonyService(ceremonyCore),
 		Core:       ceremonyCore,
 	}, nil
+}
+
+// bootstrapOfficerRoster reads the officers enrolled into the bootstrap
+// ceremony. It implements service.CeremonyOfficerRoster.
+type bootstrapOfficerRoster struct {
+	core *qrdbsdk.CeremonyService
+}
+
+// OfficerList returns the officers the bootstrap ceremony holds as enrolled.
+func (r *bootstrapOfficerRoster) OfficerList(ctx context.Context) ([]*qrdbtransport.OfficerStatus, error) {
+	enrolled, err := r.core.OfficerClaimStatus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	officers := make([]*qrdbtransport.OfficerStatus, 0, len(enrolled))
+	for _, o := range enrolled {
+		officers = append(officers, &qrdbtransport.OfficerStatus{
+			Username:       o.Username,
+			CertThumbprint: o.CertThumbprint,
+			ShareIndex:     o.ShareIndex,
+			AuthFactor:     o.AuthFactor,
+			EnrolledAt:     o.EnrolledAt,
+			ClaimedAt:      o.ClaimedAt,
+			SharePending:   o.SharePending,
+		})
+	}
+	return officers, nil
 }
 
 // newBootstrapCeremonyClient builds the in-process qrdb SDK client that

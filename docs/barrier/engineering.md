@@ -54,8 +54,10 @@ handling and storage encryption are in go-qrdb's
 | `seal.awskms`, `seal.gcpkms`, `seal.azurekv`, `seal.vault`, `seal.tpm2`, `seal.pkcs11` | | Settings of one backend (`pkg/config/seal_backends.go`) |
 | `server.sealed_bind_host` | `127.0.0.1` | Address of the listeners while sealed |
 
-`seal.mode`, `seal.preference_order` and the `seal.recovery_*` keys are accepted
-and have no effect. So has `crypto.subsystems.barrier_aead`.
+`seal.mode`, `seal.preference_order`, the `seal.recovery_*` keys and
+`crypto.subsystems.barrier_aead` were removed (#1650). A file that still sets one
+loads, and the setting has no effect. The threshold and the total of the recovery
+keys are given to `quicbaas barrier recovery generate`.
 
 | Variable | Sets |
 |---|---|
@@ -132,7 +134,7 @@ and an error on MCP. After an unseal the boot completes. A seal later narrows
 every transport to the same allowlist, without a restart.
 
 Never served while sealed: seal, rekey, enable-encryption, recovery generate,
-delete and status, and the tenant barrier.
+delete and status, the ceremony officer list, and the tenant barrier.
 
 - The listeners bind `server.sealed_bind_host`, not `server.host`. Set it to a
   routable address only when officers must unseal from another host.
@@ -157,7 +159,9 @@ them from one derivation:
    The exclusion is applied to qrdb's own `qrdb.v1.QRDBService` allowlist too,
    so the verbs cannot be reached on the co-registered qrdb service either.
    The same table withholds `shamir-initialize`: go-quicbaas serves no
-   `init-shamir` verb on any transport (#1830). An operator chooses the split with
+   `init-shamir` verb on any transport (#1830). It also withholds the ceremony
+   officer list, which names who holds the quorum (#1650): the list needs an
+   authenticated caller with `ceremony:status` and an unsealed node. An operator chooses the split with
    `quicbaasd init --barrier-strategy shamir --shares 5 --threshold 3`, which
    records it for the next start.
 
@@ -165,8 +169,8 @@ them from one derivation:
    still SERVED while sealed, but their AUTHENTICATION EXEMPTION is scoped:
 
    - `ScopeAlways` — barrier status/initialize/unseal, the Shamir and recovery
-     unseal flow, root-token, officer claim-status and share claims, the
-     ceremony officer list (quicbaas's own), submit-unseal-share and health. Exempt in EVERY ceremony state. A daemon restarted after a
+     unseal flow, root-token, officer claim-status and share claims,
+     submit-unseal-share and health. Exempt in EVERY ceremony state. A daemon restarted after a
      completed ceremony is operational AND sealed, and these verbs are the
      only way back to a usable data plane, so they must never depend on
      ceremony state.

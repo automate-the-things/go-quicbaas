@@ -163,7 +163,32 @@ func TestRunInitInitialize_SendsThePlanToTheServer(t *testing.T) {
 	got := out.String()
 	assert.Contains(t, got, "enrolling")
 	assert.Contains(t, got, "3 generated")
-	assert.Contains(t, got, "claim-share")
+	assertHintFlagsExist(t, got, "init claim-cert", newInitClaimCertCommand())
+	assertHintFlagsExist(t, got, "init claim-share", newInitClaimShareCommand())
+}
+
+// assertHintFlagsExist fails when the printed hint for verb names a flag the
+// command does not define: an operator who copies the line gets a refusal.
+func assertHintFlagsExist(t *testing.T, output, verb string, cmd *cobra.Command) {
+	t.Helper()
+	for _, line := range strings.Split(output, "\n") {
+		_, args, found := strings.Cut(line, "quicbaas "+verb+" ")
+		if !found {
+			continue
+		}
+		flags := 0
+		for _, word := range strings.Fields(args) {
+			name, isFlag := strings.CutPrefix(word, "--")
+			if !isFlag {
+				continue
+			}
+			flags++
+			assert.NotNil(t, cmd.Flags().Lookup(name), "the hint for `%s` names --%s, which the verb does not define", verb, name)
+		}
+		assert.NotZero(t, flags, "the hint for `%s` names no flag", verb)
+		return
+	}
+	t.Errorf("no hint for `%s` in: %s", verb, output)
 }
 
 // TestRunInitInitialize_RequiresPINs verifies both PINs are mandatory: the

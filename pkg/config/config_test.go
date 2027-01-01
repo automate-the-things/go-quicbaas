@@ -16,6 +16,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -576,14 +577,9 @@ func TestDefaultSealConfig(t *testing.T) {
 
 		assert.False(t, cfg.Enabled)
 		assert.Equal(t, "passphrase", cfg.Strategy)
-		assert.Equal(t, "manual", cfg.Mode)
 		assert.Equal(t, 2, cfg.Threshold)
 		assert.Equal(t, 3, cfg.TotalShares)
 		assert.Empty(t, cfg.BarrierDir)
-		assert.Equal(t, []string{"passphrase"}, cfg.PreferenceOrder)
-		assert.True(t, cfg.RecoveryEnabled)
-		assert.Equal(t, 3, cfg.RecoveryThreshold)
-		assert.Equal(t, 5, cfg.RecoveryTotal)
 		assert.Equal(t, "/dev/tpmrm0", cfg.TPM2.Device)
 		assert.Equal(t, "SHA256", cfg.TPM2.PCRBank)
 		assert.False(t, cfg.TPM2.UseSimulator)
@@ -628,13 +624,8 @@ func TestDefaultConfig_IncludesSealAndCA(t *testing.T) {
 
 	// Seal defaults should be populated
 	assert.False(t, cfg.Seal.Enabled)
-	assert.Equal(t, "manual", cfg.Seal.Mode)
 	assert.Equal(t, 2, cfg.Seal.Threshold)
 	assert.Equal(t, 3, cfg.Seal.TotalShares)
-	assert.Equal(t, []string{"passphrase"}, cfg.Seal.PreferenceOrder)
-	assert.True(t, cfg.Seal.RecoveryEnabled)
-	assert.Equal(t, 3, cfg.Seal.RecoveryThreshold)
-	assert.Equal(t, 5, cfg.Seal.RecoveryTotal)
 
 	// CA defaults should be populated
 	assert.Equal(t, "QuicBaaS Root CA", cfg.CA.RootCommonName)
@@ -662,11 +653,10 @@ func TestConfig_Clone_SealAndCA(t *testing.T) {
 	t.Run("seal and CA fields are cloned", func(t *testing.T) {
 		original := Default()
 		original.Seal.Enabled = true
-		original.Seal.Mode = "auto"
+		original.Seal.Strategy = "shamir"
 		original.Seal.Threshold = 3
 		original.Seal.TotalShares = 5
 		original.Seal.BarrierDir = "/custom/barrier"
-		original.Seal.PreferenceOrder = []string{"tpm2", "software"}
 		original.CA.RootCommonName = "Custom Root CA"
 		original.CA.RootValidYears = 20
 		original.CA.KeysDir = "/custom/keys"
@@ -675,11 +665,10 @@ func TestConfig_Clone_SealAndCA(t *testing.T) {
 
 		// Verify seal fields are copied
 		assert.True(t, cloned.Seal.Enabled)
-		assert.Equal(t, "auto", cloned.Seal.Mode)
+		assert.Equal(t, "shamir", cloned.Seal.Strategy)
 		assert.Equal(t, 3, cloned.Seal.Threshold)
 		assert.Equal(t, 5, cloned.Seal.TotalShares)
 		assert.Equal(t, "/custom/barrier", cloned.Seal.BarrierDir)
-		assert.Equal(t, []string{"tpm2", "software"}, cloned.Seal.PreferenceOrder)
 
 		// Verify CA fields are copied
 		assert.Equal(t, "Custom Root CA", cloned.CA.RootCommonName)
@@ -689,28 +678,15 @@ func TestConfig_Clone_SealAndCA(t *testing.T) {
 
 	t.Run("modifying cloned seal does not affect original", func(t *testing.T) {
 		original := Default()
-		original.Seal.Mode = "manual"
+		original.Seal.Strategy = "passphrase"
 		original.Seal.Threshold = 2
-		original.Seal.PreferenceOrder = []string{"software", "tpm2"}
 
 		cloned := original.Clone()
-		cloned.Seal.Mode = "auto"
+		cloned.Seal.Strategy = "shamir"
 		cloned.Seal.Threshold = 5
 
-		assert.Equal(t, "manual", original.Seal.Mode)
+		assert.Equal(t, "passphrase", original.Seal.Strategy)
 		assert.Equal(t, 2, original.Seal.Threshold)
-	})
-
-	t.Run("PreferenceOrder slice is deep copied", func(t *testing.T) {
-		original := Default()
-		original.Seal.PreferenceOrder = []string{"software", "tpm2", "pkcs11"}
-
-		cloned := original.Clone()
-		cloned.Seal.PreferenceOrder[0] = "awskms"
-
-		// Original should be unchanged
-		assert.Equal(t, "software", original.Seal.PreferenceOrder[0])
-		assert.Equal(t, "awskms", cloned.Seal.PreferenceOrder[0])
 	})
 
 	t.Run("modifying cloned CA does not affect original", func(t *testing.T) {
@@ -734,16 +710,10 @@ func TestSealConfig_LoadFromYAML(t *testing.T) {
 	yamlContent := `
 seal:
   enabled: true
-  mode: "auto"
+  strategy: "shamir"
   threshold: 3
   total_shares: 5
   barrier_dir: "/data/barrier"
-  preference_order:
-    - "tpm2"
-    - "software"
-  recovery_enabled: true
-  recovery_threshold: 4
-  recovery_total: 7
 `
 	err := os.WriteFile(configFile, []byte(yamlContent), 0o644)
 	require.NoError(t, err)
@@ -752,14 +722,36 @@ seal:
 	require.NoError(t, err)
 
 	assert.True(t, cfg.Seal.Enabled)
-	assert.Equal(t, "auto", cfg.Seal.Mode)
+	assert.Equal(t, "shamir", cfg.Seal.Strategy)
 	assert.Equal(t, 3, cfg.Seal.Threshold)
 	assert.Equal(t, 5, cfg.Seal.TotalShares)
 	assert.Equal(t, "/data/barrier", cfg.Seal.BarrierDir)
-	assert.Equal(t, []string{"tpm2", "software"}, cfg.Seal.PreferenceOrder)
-	assert.True(t, cfg.Seal.RecoveryEnabled)
-	assert.Equal(t, 4, cfg.Seal.RecoveryThreshold)
-	assert.Equal(t, 7, cfg.Seal.RecoveryTotal)
+}
+
+// TestBarrierConfig_NoUnreadKeys pins the removal of the barrier keys that were
+// accepted and never read (#1650). An operator who set one believed the barrier
+// used it.
+func TestBarrierConfig_NoUnreadKeys(t *testing.T) {
+	keys := func(typ reflect.Type) map[string]bool {
+		out := make(map[string]bool, typ.NumField())
+		for i := 0; i < typ.NumField(); i++ {
+			out[typ.Field(i).Tag.Get("mapstructure")] = true
+		}
+		return out
+	}
+
+	seal := keys(reflect.TypeOf(SealConfig{}))
+	require.True(t, seal["strategy"], "the seal section still carries its strategy")
+	for _, key := range []string{
+		"mode", "preference_order", "recovery_enabled", "recovery_threshold", "recovery_total",
+	} {
+		assert.Falsef(t, seal[key], "seal.%s is accepted, and nothing reads it", key)
+	}
+
+	subsystems := keys(reflect.TypeOf(CryptoSubsystemsConfig{}))
+	require.True(t, subsystems["kms"], "the subsystems section still carries kms")
+	assert.False(t, subsystems["barrier_aead"],
+		"crypto.subsystems.barrier_aead is accepted, and nothing reads it")
 }
 
 func TestCAConfig_LoadFromYAML(t *testing.T) {

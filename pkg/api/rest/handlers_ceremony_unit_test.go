@@ -41,6 +41,14 @@ type fakeCeremonyService struct {
 	completeShareFn  func(ctx context.Context, username, nonceHex string, signature []byte) (*service.CeremonyClaimShareResult, error)
 	signCSRFn        func(ctx context.Context, username, soPin, csrPEM, role string) (*service.CeremonySignCSRResult, error)
 	enrollExternalFn func(ctx context.Context, req *service.CeremonyEnrollExternalOfficerRequest) (*service.CeremonyEnrollExternalOfficerResponse, error)
+	listOfficersFn   func(ctx context.Context) ([]service.CeremonyOfficerInfo, error)
+}
+
+func (f *fakeCeremonyService) CeremonyListOfficers(ctx context.Context) ([]service.CeremonyOfficerInfo, error) {
+	if f.listOfficersFn != nil {
+		return f.listOfficersFn(ctx)
+	}
+	return nil, nil
 }
 
 func (f *fakeCeremonyService) CeremonyInitialize(ctx context.Context, req *service.CeremonyInitRequest) (*service.CeremonyInitInfo, error) {
@@ -467,7 +475,7 @@ func TestHandleCeremonySignCSR_Validation(t *testing.T) {
 }
 
 // =============================================================================
-// List officers (always empty roster)
+// List officers
 // =============================================================================
 
 func TestHandleCeremonyListOfficers_EmptyRoster(t *testing.T) {
@@ -482,6 +490,44 @@ func TestHandleCeremonyListOfficers_EmptyRoster(t *testing.T) {
 	officers, ok := resp["officers"].([]interface{})
 	if !ok || len(officers) != 0 {
 		t.Fatalf("expected empty officers array, got %v", resp)
+	}
+}
+
+func TestHandleCeremonyListOfficers_ReturnsEnrolledOfficers(t *testing.T) {
+	svc := &fakeCeremonyService{
+		listOfficersFn: func(context.Context) ([]service.CeremonyOfficerInfo, error) {
+			return []service.CeremonyOfficerInfo{{Username: "alice", AuthFactor: "piv", ShareIndex: 2}}, nil
+		},
+	}
+	for _, path := range []string{"/api/v1/init/officers", "/v1/ceremony/officers"} {
+		w := doCeremonyReq(t, ceremonyServer(t, svc), http.MethodGet, path, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: expected 200, got %d", path, w.Code)
+		}
+		want := `{"officers":[{"username":"alice","auth_factor":"piv","share_index":2}]}`
+		if got := strings.TrimSpace(w.Body.String()); got != want {
+			t.Fatalf("%s: got %s, want %s", path, got, want)
+		}
+	}
+}
+
+func TestHandleCeremonyListOfficers_ErrorIsNotAnEmptyRoster(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want int
+	}{
+		"roster not wired": {&service.CeremonyServiceMissingError{}, http.StatusServiceUnavailable},
+		"roster failure":   {errCeremonyBoom, http.StatusInternalServerError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := &fakeCeremonyService{
+				listOfficersFn: func(context.Context) ([]service.CeremonyOfficerInfo, error) { return nil, tc.err },
+			}
+			w := doCeremonyReq(t, ceremonyServer(t, svc), http.MethodGet, "/api/v1/init/officers", "")
+			if w.Code != tc.want {
+				t.Fatalf("expected %d, got %d (body=%s)", tc.want, w.Code, w.Body.String())
+			}
+		})
 	}
 }
 

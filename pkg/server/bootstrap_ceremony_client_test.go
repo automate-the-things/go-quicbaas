@@ -9,13 +9,21 @@ package server
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"log/slog"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
 // buildBootstrapClientFixture assembles the seal-disabled wiring exactly as
@@ -103,6 +111,38 @@ func TestBuildBarrierCeremonyServices_BootstrapClient(t *testing.T) {
 	info, err := barrierSvc.BarrierStatus(context.Background())
 	require.NoError(t, err, "facade barrier status must reach the bootstrap barrier")
 	require.NotNil(t, info)
+}
+
+// An officer enrolled through the ceremony facade must be on the list the same
+// facade returns.
+func TestBuildBarrierCeremonyServices_ListsTheEnrolledOfficer(t *testing.T) {
+	s := buildBootstrapClientFixture(t)
+	ctx := context.Background()
+
+	barrierSvc, ceremonySvc := s.buildBarrierCeremonyServices()
+	officers, err := ceremonySvc.CeremonyListOfficers(ctx)
+	require.NoError(t, err)
+	require.Empty(t, officers)
+
+	require.NoError(t, barrierSvc.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{
+		Secret: []byte("correct horse battery staple"),
+	}))
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	require.NoError(t, err)
+	_, err = ceremonySvc.CeremonyEnrollExternalOfficer(ctx, &service.CeremonyEnrollExternalOfficerRequest{
+		Username:   "alice",
+		PubKeyPEM:  string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})),
+		ShareIndex: 2,
+		AuthFactor: "piv",
+	})
+	require.NoError(t, err)
+
+	officers, err = ceremonySvc.CeremonyListOfficers(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []service.CeremonyOfficerInfo{{Username: "alice", AuthFactor: "piv", ShareIndex: 2}}, officers)
 }
 
 // The seal-disabled wiring must serve barrier verbs from the PERSISTENT

@@ -31,8 +31,7 @@ func TestCryptoConfig_ZeroValueIsSoftware(t *testing.T) {
 	}
 	if !IsAutoBackend(c.Subsystems.KMS.Backend) ||
 		!IsAutoBackend(c.Subsystems.CA.Backend) ||
-		!IsAutoBackend(c.Subsystems.PIN.Backend) ||
-		!IsAutoBackend(c.Subsystems.BarrierAEAD.Backend) {
+		!IsAutoBackend(c.Subsystems.PIN.Backend) {
 		t.Fatal("zero CryptoConfig subsystems should all inherit (empty backend)")
 	}
 }
@@ -83,7 +82,6 @@ func TestCryptoConfig_UnknownSubsystemBackendRejected(t *testing.T) {
 		{"kms", CryptoConfig{Subsystems: CryptoSubsystemsConfig{KMS: BackendSpec{Backend: "x"}}}, "crypto.subsystems.kms.backend"},
 		{"ca", CryptoConfig{Subsystems: CryptoSubsystemsConfig{CA: BackendSpec{Backend: "x"}}}, "crypto.subsystems.ca.backend"},
 		{"pin", CryptoConfig{Subsystems: CryptoSubsystemsConfig{PIN: BackendSpec{Backend: "x"}}}, "crypto.subsystems.pin.backend"},
-		{"barrier_aead", CryptoConfig{Subsystems: CryptoSubsystemsConfig{BarrierAEAD: BackendSpec{Backend: "x"}}}, "crypto.subsystems.barrier_aead.backend"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

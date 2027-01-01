@@ -129,7 +129,7 @@ no permission check; the allowlist of the sealed window is the control.
   the code owns the bytes. go-qrdb's PIN check takes a string, which cannot be
   wiped.
 - Hardware protects the root key only. The bulk encryption of data is AES-256-GCM
-  in software.
+  in software, and no configuration key moves it to hardware.
 - `quicbaasd init` accepts only `none`, `passphrase` and `shamir`. A hardware
   strategy is refused there with `UnsupportedBarrierStrategyError`.
 

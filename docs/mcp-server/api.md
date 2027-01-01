@@ -327,7 +327,8 @@ base64 `value`. They have no `entityType`, `id` or `expectedVersion`.
 - `qrdb_barrier_*` — barrier status, seal, unseal, Shamir shares, rekey and
   recovery, served by go-qrdb
 - `qrdb_ceremony_*` — key ceremonies and officer enrolment
-- `quicbaas_ceremony_list_officers` — list ceremony officers
+- `quicbaas_ceremony_list_officers` — list the officers enrolled into the
+  ceremony; needs an authenticated caller and an unsealed barrier
 
 ### Keys, secrets and certificates
 

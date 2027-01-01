@@ -97,6 +97,8 @@ func TestRESTSealedWindowGate_SealedAdmitDenyTable(t *testing.T) {
 		{"ceremony sign-csr (strict exclusion)", http.MethodPost, "/v1/ceremony/sign-csr", true},
 		{"init enroll-external-officer (strict exclusion)", http.MethodPost, "/v1/init/enroll-external-officer", true},
 		{"init enroll-external-officer api mirror (strict exclusion)", http.MethodPost, "/api/v1/init/enroll-external-officer", true},
+		{"ceremony officer list (strict exclusion)", http.MethodGet, "/v1/ceremony/officers", true},
+		{"ceremony officer list api mirror (strict exclusion)", http.MethodGet, "/api/v1/init/officers", true},
 	}
 
 	for _, tc := range cases {

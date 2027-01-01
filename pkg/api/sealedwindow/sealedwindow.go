@@ -255,7 +255,8 @@ var Verbs = []Verb{
 // ceremony initialize and sign-csr (it withdrew external officer enrollment
 // itself in v0.25); quicbaas withholds all three (owner decision — adopt go-xkms's strict
 // model). It also withholds the system init-shamir verb, which go-quicbaas
-// removed from every transport (#1830).
+// removed from every transport (#1830), and the ceremony officer list, which
+// discloses who holds the quorum (#1650).
 //
 // The verbs keep their full entries in Table so the quicbaas table still
 // diffs mechanically against qrdb's, and every derivation below skips them,
@@ -277,6 +278,9 @@ var StrictCeremonyExclusions = map[Verb]string{
 	VerbShamirInitialize: "initialises the system barrier with Shamir custody; go-quicbaas serves no " +
 		"init-shamir verb (#1830). Shamir initialisation runs in-process " +
 		"during `quicbaasd init --barrier-strategy shamir`.",
+	VerbOfficerList: "names every enrolled officer, their auth factor and their share index; " +
+		"an unauthenticated caller would learn who holds the quorum. go-qrdb withdrew its own " +
+		"officer list from the sealed window for the same reason.",
 }
 
 // Excluded reports whether v is withheld from the quicbaas sealed window by
@@ -394,9 +398,10 @@ var Table = map[Verb]Names{
 		MCP:                []string{"qrdb_barrier_officer_register"},
 		PreOperationalOnly: true,
 	},
-	// The ceremony officer list is quicbaas's own (CeremonyListOfficers); go-qrdb
-	// v0.25 withdrew its barrier officer list from the sealed window, so only
-	// the ceremony names remain here.
+	// EXCLUDED by StrictCeremonyExclusions (#1650). The ceremony officer list
+	// is quicbaas's own (CeremonyListOfficers); go-qrdb v0.25 withdrew its
+	// barrier officer list from the sealed window, so only the ceremony names
+	// are listed here.
 	VerbOfficerList: {
 		REST: []string{"/v1/ceremony/officers", "/api/v1/init/officers"},
 		GRPC: []string{"CeremonyListOfficers"},

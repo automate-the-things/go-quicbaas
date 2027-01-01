@@ -21,8 +21,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
 // TestCeremonyRoutesAreRegistered guards against the regression where the
@@ -134,12 +132,7 @@ func TestCeremonyListOfficersReturnsEmptyRosterWhenWired(t *testing.T) {
 	server, _, cleanup := setupMockServer(t)
 	defer cleanup()
 
-	// Wire a non-nil ceremony service so requireCeremonyService passes
-	// through to the empty-roster branch. The CeremonyService struct's
-	// methods short-circuit when client is nil, but ListOfficers does
-	// not delegate to the SDK transport — the empty roster is returned
-	// directly. Any non-nil value is sufficient here.
-	server.SetCeremonyService(&service.CeremonyService{})
+	server.SetCeremonyService(&fakeCeremonyService{})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/init/officers", nil)
 	w := httptest.NewRecorder()

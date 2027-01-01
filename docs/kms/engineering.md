@@ -118,7 +118,6 @@ resolver that maps a `config.BackendSpec` onto a go-xkms backend.
 | `ServiceBackend(spec)` | `ServiceBackendWithStore` over a fresh in-memory key store |
 | `ServiceBackendWithStore(spec, store)` | resolves, then calls the registered factory; a nil store means in-memory |
 | `StoreType(spec)` | `software`, `tpm2` or `pkcs11` store type; any other backend is `*StoreTypeUnsupportedError` |
-| `AEADProvider(spec)` | `nil, nil` for `software` and `tpm2` (go-qrdb's software AEAD); any other backend is `*AEADUnsupportedError` |
 
 A factory failure is returned as `*BackendConstructError`, which unwraps to the
 go-xkms error.
@@ -159,8 +158,6 @@ Outside the resolver:
 
 ### Known gaps
 
-- `crypto.subsystems.barrier_aead` is validated but never read, and
-  `AEADProvider` has no production caller.
 - Direct go-xkms constructions bypass the resolver:
   `NewSoftwareBackend` in `lifecycle.go`, `oidc_signing_store.go` and
   `pkg/crypto/memory_manager.go`,

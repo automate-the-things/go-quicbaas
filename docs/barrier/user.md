@@ -87,10 +87,18 @@ schedule and after any event that may have exposed a share.
 quicbaas barrier recovery generate --threshold 2 --total 3 --so-pin-file /run/secrets/so-pin
 ```
 
-Do this before you need it. To use the keys:
+Do this before you need it. `quicbaas barrier recovery status` says whether
+recovery keys exist. To use the keys:
 
 ```bash
 quicbaas barrier recovery recover --shares-file /run/secrets/recovery-keys
+```
+
+If a recovery key is lost or an officer leaves, delete the set and generate a new
+one. The deleted keys can no longer recover the barrier:
+
+```bash
+quicbaas barrier recovery delete
 ```
 
 ### Issue a root token

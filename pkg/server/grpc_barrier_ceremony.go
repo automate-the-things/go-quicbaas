@@ -86,6 +86,9 @@ func (s *Server) buildBarrierCeremonyServices() (service.BarrierServicer, servic
 		ceremonySvc = service.NewCeremonyService(nil)
 	)
 
+	// Each case wires the officer roster of the ceremony its CeremonyClient
+	// enrols into, so the officer list names the officers that were enrolled.
+
 	switch {
 	case s.sealedWindowClient != nil:
 		// Sealed-window boot phase: the node is sealed and its own SDK
@@ -95,9 +98,15 @@ func (s *Server) buildBarrierCeremonyServices() (service.BarrierServicer, servic
 		// serves ONE barrier with no split-brain state during the window.
 		barrierSvc = service.NewBarrierService(s.sealedWindowClient.Barrier())
 		ceremonySvc = service.NewCeremonyService(s.sealedWindowClient.Ceremony())
+		ceremonySvc.SetOfficerRoster(s.sealedWindowClient.Barrier())
 	case s.bootstrapCeremonyClient != nil:
 		barrierSvc = service.NewBarrierService(s.bootstrapCeremonyClient.Barrier())
 		ceremonySvc = service.NewCeremonyService(s.bootstrapCeremonyClient.Ceremony())
+		// The barrier here is the data plane's, with a ceremony of its own;
+		// officers enrol into the bootstrap ceremony, so read that one.
+		if s.ceremonyServices != nil && s.ceremonyServices.Core != nil {
+			ceremonySvc.SetOfficerRoster(&bootstrapOfficerRoster{core: s.ceremonyServices.Core})
+		}
 	case s.qrdbClient != nil:
 		platformClient, err := s.qrdbClient.ForShard(qbshards.PlatformShardID)
 		if err != nil {
@@ -105,6 +114,7 @@ func (s *Server) buildBarrierCeremonyServices() (service.BarrierServicer, servic
 		} else if platformClient != nil {
 			barrierSvc = service.NewBarrierService(platformClient.Barrier())
 			ceremonySvc = service.NewCeremonyService(platformClient.Ceremony())
+			ceremonySvc.SetOfficerRoster(platformClient.Barrier())
 		}
 	}
 

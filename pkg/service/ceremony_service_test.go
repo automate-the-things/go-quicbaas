@@ -151,6 +151,55 @@ func TestCeremonyService_NilClient_ReturnsMissingError(t *testing.T) {
 
 	_, err = svc.CeremonyEnrollExternalOfficer(ctx, &service.CeremonyEnrollExternalOfficerRequest{})
 	assertMissing(err)
+
+	_, err = svc.CeremonyListOfficers(ctx)
+	assertMissing(err)
+}
+
+// =============================================================================
+// CeremonyListOfficers
+// =============================================================================
+
+// fakeOfficerRoster is a scripted service.CeremonyOfficerRoster.
+type fakeOfficerRoster struct {
+	officers []*transport.OfficerStatus
+	err      error
+}
+
+func (f *fakeOfficerRoster) OfficerList(context.Context) ([]*transport.OfficerStatus, error) {
+	return f.officers, f.err
+}
+
+func TestCeremonyService_CeremonyListOfficers_ReturnsTheRoster(t *testing.T) {
+	svc := service.NewCeremonyService(&mockCeremonyClient{})
+	svc.SetOfficerRoster(&fakeOfficerRoster{officers: []*transport.OfficerStatus{
+		{Username: "alice", AuthFactor: "piv", ShareIndex: 1, CertThumbprint: "ab"},
+		{Username: "bob", AuthFactor: "webauthn", ShareIndex: 2},
+	}})
+
+	got, err := svc.CeremonyListOfficers(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, []service.CeremonyOfficerInfo{
+		{Username: "alice", AuthFactor: "piv", ShareIndex: 1},
+		{Username: "bob", AuthFactor: "webauthn", ShareIndex: 2},
+	}, got)
+}
+
+func TestCeremonyService_CeremonyListOfficers_RosterErrorIsReturned(t *testing.T) {
+	svc := service.NewCeremonyService(&mockCeremonyClient{})
+	svc.SetOfficerRoster(&fakeOfficerRoster{err: errCeremonyBackend})
+
+	got, err := svc.CeremonyListOfficers(context.Background())
+	require.ErrorIs(t, err, errCeremonyBackend)
+	assert.Nil(t, got)
+}
+
+func TestCeremonyService_CeremonyListOfficers_NoRosterIsNotAnEmptyList(t *testing.T) {
+	svc := service.NewCeremonyService(&mockCeremonyClient{})
+
+	_, err := svc.CeremonyListOfficers(context.Background())
+	var missing *service.CeremonyServiceMissingError
+	require.ErrorAs(t, err, &missing)
 }
 
 // =============================================================================

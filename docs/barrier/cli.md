@@ -18,7 +18,7 @@ its own group, `quicbaas iam tenant barrier`; see
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--output` | string | `table` | `table`, `json` or `yaml`. For `yaml`, `status`, `rekey` and `recovery generate` print plain text, and `root-token` and `enable-encryption` print the table |
+| `--output` | string | `table` | `table`, `json` or `yaml`. For `yaml`, `status`, `rekey`, `recovery generate` and `recovery status` print plain text, and `root-token` and `enable-encryption` print the table |
 | `--transport` | string | `unix` | `unix`, `grpc`, `rest`, `mcp`, `quic` or `embedded` |
 | `--address` | string | per transport | Server address |
 | `--timeout` | duration | `30s` | Also bounds the wait for a passphrase on standard input |
@@ -180,8 +180,28 @@ printed.
 quicbaas barrier recovery recover --shares-file /run/secrets/recovery-keys
 ```
 
-There is no verb for the recovery status or for deleting recovery keys; use the
-API ([api.md](api.md)).
+### recovery status
+
+```bash
+quicbaas barrier recovery status
+quicbaas barrier recovery status --output json    # {"has_recovery_keys": true}
+```
+
+It says whether recovery keys exist and returns no key material. The barrier
+must be unsealed.
+
+### recovery delete
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-y`, `--assume-yes` | `false` | Do not ask for confirmation |
+
+```bash
+quicbaas barrier recovery delete
+```
+
+The keys the recovery officers hold can then no longer recover the barrier. The
+barrier must be unsealed.
 
 ### root-token
 
