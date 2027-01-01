@@ -6122,8 +6122,8 @@ jobs:
   arm64-node-roles:
     name: ARM64 node roles
     needs: [preflight]
-    runs-on: ubuntu-24.04-arm
-    # Native ARM64 is a GitHub-hosted runner. Run the suite in the full CI tier.
+    runs-on: ubuntu-24.04-arm  # native ARM64 for the Pi profiles
+    # Run on GitHub in the full CI tier.
     if: ${{ !cancelled() && github.server_url == 'https://github.com' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && needs.preflight.outputs.go_paths != 'false' && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
     timeout-minutes: 30
     permissions:
