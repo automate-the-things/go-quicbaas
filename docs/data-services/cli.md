@@ -33,7 +33,7 @@ Flags of every `data` verb:
 |---|---|---|
 | `--output` | `table` | `json`, `yaml`, `table` or `raw` |
 | `--consistency` | `linearizable` | `strong`, `linearizable`, `eventual` or `local` (`local` and `stale` are read as `eventual`) |
-| `--max-retries` | `3` | Retries after a retryable error, such as an unavailable server. `grpc`, `unix` and `mcp` retry every verb; `rest` retries `data query` only, which it does not reach (see below); `quic` and `embedded` do not retry. Over `rest` and `mcp`, `0` means the default of 3. A negative value is refused. |
+| `--max-retries` | `3` | Retries after a retryable error, such as an unavailable server. `grpc`, `unix` and `mcp` retry every verb; `rest` and `quic` retry `data query` only; `embedded` does not retry. Over `rest`, `quic` and `mcp`, `0` means the default of 3. A negative value is refused. |
 | `--retry-backoff` | `100ms` | Wait before the first retry; it doubles with each further retry, up to 5s |
 
 A `<key>` that is a decimal number is the entity ID. Any other key is
@@ -95,9 +95,9 @@ It reads every entity of the type; no index has to exist.
 quicbaas data query user --index email --value "john@example.com"
 ```
 
-`data query` uses the Query service, which the `rest`, `quic` and `mcp`
-transports do not reach (see [API](api.md#quicbaasquery-sdk-package-sdkgoclientquery)).
-Use the default `unix` transport, `grpc` or `embedded`.
+`data query` uses the Query service, which the `mcp` transport does not reach
+(see [API](api.md#quicbaasquery-sdk-package-sdkgoclientquery)). Use the
+default `unix` transport, `grpc`, `rest`, `quic` or `embedded`.
 
 ## `quicbaas txn`
 
@@ -117,7 +117,7 @@ global `--tls-ca`, `--tls-cert` and `--tls-key` apply to the request. The
 | `compare` | `<entity-type> <id> <target> <operator> [value]` | Checks a condition and adds it to the transaction of this process. `target` is `version`, `value` or `exists`; `operator` is `equal`, `not_equal`, `greater`, `less`, `greater_equal` or `less_equal`. A `version` value is an integer, a `value` value is JSON; `exists` takes no value. `id` must be a number. |
 | `success` | `<operation> <entity-type> <id> [data]` | Checks an operation and adds it to the transaction of this process, to run when every condition holds. `operation` is `put` (JSON `data` required), `delete` or `get`. |
 | `failure` | `<operation> <entity-type> <id> [data]` | Checks an operation and adds it to the transaction of this process, to run when a condition fails. |
-| `execute` | — | Sends the transaction of this process to `POST <rest>/api/v1/transaction`, without a bearer token, and prints whether it succeeded. Refused when there is no success or failure operation, with an error that names that route. |
+| `execute` | — | Sends the transaction of this process to `POST <rest>/api/v1/transaction` with the stored session as the bearer token, and prints whether it succeeded. The token goes over `https` only: with a stored session, an `http` address and a redirect to another host are refused. Refused when there is no success or failure operation, with an error that names that route. |
 | `reset` | — | Clears the conditions and operations. |
 | `show` | — | Prints the conditions and operations. |
 
