@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,13 +50,23 @@ func (f *fakeListRecords) SessionByID(_ context.Context, id string) (*SessionExt
 	return nil, f.err
 }
 
-// listFaultStorage fails the listing or the revocation check, or lists every
+// listFaultStorage fails the listing, the revocation check or the read of the
+// account's generation, which it counts, or lists every
 // token as not revoked, with the foreign tokens among them.
 type listFaultStorage struct {
 	*MemoryStorage
-	listErr, checkErr error
-	stale             bool
-	foreign           []*Token
+	listErr, checkErr, generationErr error
+	generationReads                  atomic.Int32
+	stale                            bool
+	foreign                          []*Token
+}
+
+func (s *listFaultStorage) AccountRevocationGeneration(ctx context.Context, tenantID string, uid uint64) (uint64, error) {
+	s.generationReads.Add(1)
+	if s.generationErr != nil {
+		return 0, s.generationErr
+	}
+	return s.MemoryStorage.AccountRevocationGeneration(ctx, tenantID, uid)
 }
 
 func (s *listFaultStorage) ListTokensByOwner(ctx context.Context, tenantID string, uid uint64) ([]*Token, error) {
@@ -215,6 +226,45 @@ func TestListSessions_RevokedExpiredAndForeignAbsent(t *testing.T) {
 	require.ErrorAs(t, err, &refused)
 }
 
+// TestListSessions_OlderGenerationAbsent: a login whose tokens carry a
+// generation from before the account's last logout-all is not shown, although
+// nothing revoked them. One of the current generation is, and a session record
+// is listed whatever its tokens are.
+func TestListSessions_OlderGenerationAbsent(t *testing.T) {
+	t.Parallel()
+	provider, memory := newSessionRefreshProvider(t, 15*time.Minute, 7*24*time.Hour)
+	ctx, now := context.Background(), time.Now()
+	acme := withTokenTenant(ctx, "acme")
+	older, err := memory.BumpAccountRevocationGeneration(acme, "acme", refreshUserID)
+	require.NoError(t, err)
+	current, err := memory.BumpAccountRevocationGeneration(acme, "acme", refreshUserID)
+	require.NoError(t, err)
+	for sid, generation := range map[string]*uint64{"older": &older, "none": nil, "current": &current, "recorded": &older} {
+		for _, kind := range []string{TokenTypeAccess, TokenTypeRefresh} {
+			storeListToken(t, memory, Token{JTI: sid + kind, TokenType: kind, TenantID: "acme", UserID: refreshUserID, SessionID: sid,
+				RevocationGeneration: generation, Issued: now, Expires: now.Add(time.Hour)})
+		}
+	}
+	storage := &listFaultStorage{MemoryStorage: memory}
+	provider.tokenService.storage = storage
+	lister := NewSessionLister(provider, &fakeListRecords{sessions: []*SessionExt{
+		{ID: "acme.recorded", TenantID: "acme", UserID: refreshUserID, Created: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour)},
+	}})
+
+	assert.Equal(t, []string{"current", "acme.recorded"}, listedSessionIDs(t, lister))
+	assert.Equal(t, int32(1), storage.generationReads.Load(), "the generation is read once for a list")
+	for _, id := range []string{"current", "recorded"} {
+		_, err = lister.GetSession(ctx, "acme", refreshUserID, id)
+		require.NoError(t, err, id)
+	}
+	assert.Equal(t, int32(2), storage.generationReads.Load(), "and once for a single read of a login")
+	var notFound *SessionEndNotFoundError
+	for _, id := range []string{"older", "none"} {
+		_, err = lister.GetSession(ctx, "acme", refreshUserID, id)
+		require.ErrorAs(t, err, &notFound, id)
+	}
+}
+
 // A record is found by its ID as given and by the ID without the tenant; one
 // of another account under the ID as given does not hide the caller's own.
 func TestListSessions_RecordIsFoundByEitherID(t *testing.T) {
@@ -245,11 +295,12 @@ func TestListSessions_StoreErrorIsReturned(t *testing.T) {
 	down := errors.New("store down")
 	for name, tc := range map[string]struct {
 		records *fakeListRecords
-		tokens  listFaultStorage
+		tokens  *listFaultStorage
 	}{
-		"records":          {records: &fakeListRecords{err: down}},
-		"token listing":    {records: &fakeListRecords{}, tokens: listFaultStorage{listErr: down}},
-		"revocation check": {records: &fakeListRecords{}, tokens: listFaultStorage{checkErr: down}},
+		"records":          {records: &fakeListRecords{err: down}, tokens: &listFaultStorage{}},
+		"token listing":    {records: &fakeListRecords{}, tokens: &listFaultStorage{listErr: down}},
+		"revocation check": {records: &fakeListRecords{}, tokens: &listFaultStorage{checkErr: down}},
+		"generation":       {records: &fakeListRecords{}, tokens: &listFaultStorage{generationErr: down}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -257,11 +308,13 @@ func TestListSessions_StoreErrorIsReturned(t *testing.T) {
 			endLogin(t, provider, "sid-a")
 			storage := tc.tokens
 			storage.MemoryStorage = memory
-			provider.tokenService.storage = &storage
+			provider.tokenService.storage = storage
 			lister := NewSessionLister(provider, tc.records)
 
 			sessions, err := lister.ListSessions(context.Background(), "acme", refreshUserID)
 			require.ErrorIs(t, err, down)
+			var failed *SessionListError
+			require.ErrorAs(t, err, &failed)
 			assert.Nil(t, sessions)
 			_, err = lister.GetSession(context.Background(), "acme", refreshUserID, "sid-a")
 			require.ErrorIs(t, err, down)

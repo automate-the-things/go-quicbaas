@@ -962,7 +962,7 @@ func (p *OIDCProvider) checkAccessTokenGeneration(ctx context.Context, claims *C
 	if err != nil {
 		return &TokenRevocationCheckError{Cause: err}
 	}
-	if current == nil || *current == 0 {
+	if !accountHasGeneration(current) {
 		return nil
 	}
 	// The token record is keyed by its tenant, so it is read in the tenant
@@ -972,10 +972,23 @@ func (p *OIDCProvider) checkAccessTokenGeneration(ctx context.Context, claims *C
 	if err != nil && !dberrors.IsNotFound(err) {
 		return &TokenRevocationCheckError{Cause: err}
 	}
-	if record == nil || record.TenantID != claims.TenantID || tokenGeneration(record) < *current {
+	if record == nil || record.TenantID != claims.TenantID || olderGeneration(record, current) {
 		return &TokenRevokedError{}
 	}
 	return nil
+}
+
+// accountHasGeneration reports whether current, as currentRevocationGeneration
+// answers it, can refuse a token. A store without generations and an account
+// that never logged out everywhere have none.
+func accountHasGeneration(current *uint64) bool {
+	return current != nil && *current != 0
+}
+
+// olderGeneration reports whether record was stamped with a revocation
+// generation older than the account's current one, so the token is refused.
+func olderGeneration(record *Token, current *uint64) bool {
+	return accountHasGeneration(current) && tokenGeneration(record) < *current
 }
 
 // ValidateAccessTokenWithDPoP validates an access token (signature, issuer
