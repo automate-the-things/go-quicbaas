@@ -142,6 +142,13 @@ type ReadVersion struct {
 	absent bool
 }
 
+// RollbackVersioner is a Backend whose rollback reports the version it stored.
+type RollbackVersioner interface {
+	// RollbackVersion stores the data and metadata of a previous version as a
+	// new version and returns the version the backend assigned to it.
+	RollbackVersion(ctx context.Context, path string, version int) (int, error)
+}
+
 // AbsentConditionalBackend is a backend whose first write can be made
 // conditional on the path's absence, so two writers that both observed an
 // absent path (concurrent first-time ensures on different nodes) cannot
@@ -376,6 +383,9 @@ var (
 
 	// ErrCloseBackendFailed indicates closing the backend failed.
 	ErrCloseBackendFailed = errors.New("secrets: failed to close backend")
+
+	// ErrAtRestEncryptionRequired indicates secrets cannot be written or read because no seal is configured.
+	ErrAtRestEncryptionRequired = errors.New("secrets: secrets require a configured seal: set seal.enabled to true with a seal.strategy other than none")
 )
 
 // SecretsSentinelCauseError wraps a sentinel error with a cause using multi-unwrap.

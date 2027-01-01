@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -87,13 +88,13 @@ type HeartbeatStatus struct {
 	// Devices is the host's accelerator telemetry at this heartbeat
 	// (DeviceSampler), nil when the daemon samples none. The control plane
 	// files it per node and costs local turns from it.
-	Devices []orchestration.DeviceSample
+	Devices []fleetregistry.DeviceSample
 
 	// HostMetrics is the host's CPU, load, memory and disk at this heartbeat
 	// (HostMetricsSampler), nil when the daemon samples none. The control
 	// plane judges the node's health from it; a node that reports none is
 	// unmeasured and so unhealthy.
-	HostMetrics *orchestration.HostMetrics
+	HostMetrics *fleetregistry.HostMetrics
 }
 
 // SpawnServer exposes the FleetRuntime gRPC service on the daemon's bind
@@ -308,6 +309,18 @@ func (d *Daemon) Start(ctx context.Context) error {
 		}
 		if len(relays.Removed) > 0 {
 			d.logger.Infof("fleet node daemon: swept %d orphaned signing relay socket(s) under %s", len(relays.Removed), relays.Root)
+		}
+
+		// WHAT IS LEFT OF THE PREVIOUS RUN'S SESSIONS IS THEIR RECORDS. They are
+		// read before the spawn server accepts anything and reported once the
+		// connection to the control plane is up. A record that cannot be read
+		// costs its own report, not the start.
+		lost, lostErr := d.runtime.FindSessionsLostToRestart(ctx)
+		if lostErr != nil {
+			d.logger.Errorf("fleet node daemon: some session records could not be read: %v", lostErr)
+		}
+		if lost > 0 {
+			d.logger.Infof("fleet node daemon: %d session(s) of a previous run lost their process", lost)
 		}
 
 		if err := d.spawnServer.Start(ctx); err != nil {

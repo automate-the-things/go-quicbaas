@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +26,7 @@ import (
 
 var kubernetesDir = filepath.Join(repoRoot, "deployments", "kubernetes")
 
-const quicbaasdImage = "ghcr.io/jeremyhahn/quicbaasd"
+const quicbaasdImage = "ghcr.io/automate-the-things/go-quicbaas/quicbaasd"
 
 // testTrustDomain stands in for the operator's SPIFFE trust domain.
 const testTrustDomain = "quicbaas.example.test"
@@ -504,14 +506,140 @@ func TestKubernetesPortsMatchTheNodeConfig(t *testing.T) {
 		}
 	}
 
-	for _, probe := range []string{"startupProbe", "livenessProbe", "readinessProbe"} {
-		if dig(c, probe, "httpGet", "port") != "rest" {
-			t.Errorf("%s does not probe the rest port", probe)
+	// The node always serves REST over TLS (config.Loader forces
+	// security.TLSEnabled), so a plain HTTP probe would fail every pod.
+	if dig(c, "readinessProbe", "httpGet", "port") != "rest" {
+		t.Error("readinessProbe does not probe the rest port")
+	}
+	if dig(c, "readinessProbe", "httpGet", "scheme") != "HTTPS" {
+		t.Error("readinessProbe probes over HTTP, but the node serves TLS")
+	}
+	for _, probe := range []string{"startupProbe", "livenessProbe"} {
+		target := probeCommandURL(t, c, probe)
+		if target.Port() != strconv.Itoa(want["rest"]) {
+			t.Errorf("%s asks port %q, want the rest port %d", probe, target.Port(), want["rest"])
 		}
-		// The node always serves REST over TLS (config.Loader forces
-		// security.TLSEnabled), so a plain HTTP probe would fail every pod.
-		if dig(c, probe, "httpGet", "scheme") != "HTTPS" {
-			t.Errorf("%s probes over HTTP, but the node serves TLS", probe)
+		if target.Scheme != "https" {
+			t.Errorf("%s probes over %q, but the node serves TLS", probe, target.Scheme)
+		}
+	}
+}
+
+// probeCommand returns the command the kubelet runs in the container for probe.
+func probeCommand(t *testing.T, c map[string]any, probe string) []string {
+	t.Helper()
+	raw, _ := dig(c, probe, "exec", "command").([]any)
+	if len(raw) == 0 {
+		t.Fatalf("%s runs no command inside the pod: %v", probe, dig(c, probe))
+	}
+	command := make([]string, 0, len(raw))
+	for _, a := range raw {
+		arg, ok := a.(string)
+		if !ok {
+			t.Fatalf("%s: command argument %v is a %T; the API server takes strings alone", probe, a, a)
+		}
+		command = append(command, arg)
+	}
+	return command
+}
+
+// probeCommandURL returns the URL that probe's command asks, its last argument.
+func probeCommandURL(t *testing.T, c map[string]any, probe string) *url.URL {
+	t.Helper()
+	command := probeCommand(t, c, probe)
+	target, err := url.Parse(command[len(command)-1])
+	if err != nil {
+		t.Fatalf("%s: the last argument is not a URL: %v", probe, err)
+	}
+	return target
+}
+
+// TestKubernetesProbesReachASealedPod holds that a pod waiting for its operator
+// is not restarted. A sealed node listens on its loopback address only, which
+// the kubelet cannot reach, so the startup and liveness probes run inside the
+// pod. Readiness stays with the kubelet: a sealed pod gets no clients.
+func TestKubernetesProbesReachASealedPod(t *testing.T) {
+	_, objs := kubernetesManifests(t)
+	sts := findObject(t, objs, "StatefulSet", "quicbaas")
+	c := quicbaasdContainer(t, sts)
+	cfg := nodeConfig(t, objs)
+
+	budgets := map[string]time.Duration{}
+	for _, probe := range []string{"startupProbe", "livenessProbe"} {
+		t.Run(probe, func(t *testing.T) {
+			command := probeCommand(t, c, probe)
+			for _, other := range []string{"httpGet", "tcpSocket", "grpc"} {
+				if dig(c, probe, other) != nil {
+					t.Errorf("the kubelet asks %s over the pod's address, where a sealed node does not listen", other)
+				}
+			}
+
+			// Not localhost: it can resolve to ::1, where nothing listens.
+			target := probeCommandURL(t, c, probe)
+			if target.Hostname() != "127.0.0.1" || target.Path != "/api/v1/health/live" {
+				t.Errorf("asks %s, want /api/v1/health/live on 127.0.0.1", target)
+			}
+
+			// The CA is the one the pod mounts for the node, and nothing turns
+			// the check of the server's certificate off.
+			ca, _ := dig(cfg, "raft", "tls_ca_file").(string)
+			if ca == "" || !slices.Contains(command, "SSL_CERT_FILE="+ca) {
+				t.Errorf("command %q does not verify the server against the mounted CA %q", command, ca)
+			}
+			if !slices.Contains(command, "wget") {
+				t.Errorf("command %q does not run wget, the HTTPS client the released image holds", command)
+			}
+			for _, arg := range command {
+				if strings.Contains(arg, "no-check-certificate") {
+					t.Errorf("command %q does not verify the server's certificate", command)
+				}
+			}
+
+			// The command gives up by itself before the kubelet cuts it.
+			i := slices.Index(command, "-T")
+			if i < 0 || i+1 >= len(command) {
+				t.Fatalf("command %q sets no time limit with -T", command)
+			}
+			limit, err := strconv.Atoi(command[i+1])
+			if err != nil {
+				t.Fatalf("command %q: -T: %v", command, err)
+			}
+			timeout, _ := dig(c, probe, "timeoutSeconds").(int)
+			if limit < 1 || timeout <= limit {
+				t.Errorf("timeoutSeconds = %d, want more than the command's own limit of %d s", timeout, limit)
+			}
+
+			period, _ := dig(c, probe, "periodSeconds").(int)
+			failures, _ := dig(c, probe, "failureThreshold").(int)
+			budgets[probe] = time.Duration(period*failures) * time.Second
+		})
+	}
+
+	// The startup probe passes while the node is sealed, so it no longer covers
+	// the full boot that follows the unseal, and nothing listens until that
+	// boot is complete. The liveness probe allows for it.
+	if boot := 5 * time.Minute; budgets["startupProbe"] < boot || budgets["livenessProbe"] < boot {
+		t.Errorf("the probes allow %v without an answer, want at least %v each for the boot", budgets, boot)
+	}
+
+	// Each wget leaves its TLS helper process to PID 1, and quicbaasd reaps no
+	// process it did not start. The pod's own init does.
+	if dig(sts, "spec", "template", "spec", "shareProcessNamespace") != true {
+		t.Error("the pod does not set shareProcessNamespace: every probe leaves a zombie under quicbaasd")
+	}
+
+	if dig(c, "readinessProbe", "httpGet", "path") != "/api/v1/health/ready" {
+		t.Errorf("readinessProbe = %v, want the kubelet to ask /api/v1/health/ready", dig(c, "readinessProbe"))
+	}
+
+	// The unseal calls stay off the pod network.
+	if host := dig(cfg, "server", "sealed_bind_host"); host != nil {
+		t.Errorf("ConfigMap sets server.sealed_bind_host to %v; the sealed window stays on loopback", host)
+	}
+	env, _ := dig(c, "env").([]any)
+	for _, e := range env {
+		if dig(e, "name") == "QUICBAAS_SERVER_SEALED_BIND_HOST" {
+			t.Error("the container sets QUICBAAS_SERVER_SEALED_BIND_HOST; the sealed window stays on loopback")
 		}
 	}
 }

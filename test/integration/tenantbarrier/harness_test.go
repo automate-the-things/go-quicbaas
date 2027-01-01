@@ -54,12 +54,13 @@
 // located by QUICBAAS_BINARY) through the cli package's runner.
 //
 // Identity model (owner decision): the system-admin bearer (helpers.AuthPIV)
-// is a CONTROL-PLANE identity — it provisions tenants and may READ any
-// tenant barrier's status, but it is DENIED every tenant-barrier mutation
-// (init/unseal/unseal-share/seal). All barrier lifecycle writes are performed
-// under a tenant-admin bearer minted via helpers.AuthTenantAdmin, matching
-// the locked architecture where tenant admins self-bootstrap their own
-// barriers.
+// is a CONTROL-PLANE identity — it provisions tenants, and it is DENIED
+// every tenant-barrier mutation (init/unseal/unseal-share/seal). With
+// authorization on, the node refuses it a tenant barrier's status as well:
+// go-qrdb registers the tenant_barrier permissions tenant-only. All barrier
+// lifecycle writes, and the status reads, are performed under a tenant-admin
+// bearer minted via helpers.AuthTenantAdmin, matching the locked architecture
+// where tenant admins self-bootstrap their own barriers.
 //
 // Volume-pool availability is detected at runtime by attempting a passphrase
 // init against a probe tenant and checking for the canonical "volume pool not
@@ -163,6 +164,7 @@ func adminBearer(t *testing.T) string {
 // provisioning and the system-admin posture checks.
 func tenantAdminBearer(t *testing.T, tenantID string) string {
 	t.Helper()
+	unsealSystemBarrier(t)
 	token := helpers.AuthTenantAdmin(t, restBaseURL(), tenantID)
 	require.NotEmptyf(t, token, "tenant-admin bearer for %s must not be empty", tenantID)
 	return token
@@ -220,8 +222,10 @@ func barrierPath(tenantID, verb string) string {
 
 // tenantBarrierInitReq is the wire body for POST .../barrier/init.
 type tenantBarrierInitReq struct {
-	Strategy   string `json:"strategy,omitempty"`
-	Passphrase string `json:"passphrase,omitempty"`
+	Strategy string `json:"strategy,omitempty"`
+	// Passphrase is bytes, base64-encoded by encoding/json, as the node's
+	// init body and tenantBarrierUnsealReq.Key are.
+	Passphrase []byte `json:"passphrase,omitempty"`
 	Threshold  int    `json:"threshold,omitempty"`
 	Shares     int    `json:"shares,omitempty"`
 }
@@ -364,7 +368,7 @@ func volumePoolAvailable(t *testing.T) bool {
 
 	status, _, body, err := initTenantBarrier(ctx, probeTenantID, probeBearer, tenantBarrierInitReq{
 		Strategy:   "passphrase",
-		Passphrase: "probe-passphrase",
+		Passphrase: []byte("probe-passphrase"),
 	})
 	if err != nil {
 		t.Logf("volumePoolAvailable: probe init network error (treating as absent): %v", err)

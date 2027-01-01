@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/graceperiod"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/iamlist"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/policyloaderror"
 )
 
@@ -173,8 +174,19 @@ func (h *iamRESTHandler) handleUserRequest(ctx context.Context, method string, r
 		return h.doRequest(ctx, http.MethodDelete, "/api/v1/tenants/"+tenantID+"/users/"+userID, nil)
 
 	case "List":
-		// GET /api/v1/tenants/{tenant_id}/users
-		return h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/users", nil)
+		// GET /api/v1/tenants/{tenant_id}/users?limit=&offset=
+		page, pageErr := iamlist.FromRequest("iamRESTHandler.handleUserRequest", getMap(reqMap, "request"))
+		if pageErr != nil {
+			return nil, pageErr
+		}
+		query := url.Values{}
+		query.Set("limit", strconv.Itoa(page.Limit()))
+		query.Set("offset", strconv.Itoa(page.Offset))
+		resp, listErr := h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/users?"+query.Encode(), nil)
+		if listErr != nil {
+			return nil, listErr
+		}
+		return page.Trim(resp, "users"), nil
 
 	case "AssignRole":
 		// POST /api/v1/tenants/{tenant_id}/users/{user_id}/roles
@@ -320,8 +332,19 @@ func (h *iamRESTHandler) handleTenantRequest(ctx context.Context, method string,
 		return h.doRequest(ctx, http.MethodDelete, "/api/v1/tenants/"+tenantID, nil)
 
 	case "List":
-		// GET /api/v1/tenants
-		return h.doRequest(ctx, http.MethodGet, "/api/v1/tenants", nil)
+		// GET /api/v1/tenants?limit=&offset=
+		page, pageErr := iamlist.FromRequest("iamRESTHandler.handleTenantRequest", reqMap)
+		if pageErr != nil {
+			return nil, pageErr
+		}
+		query := url.Values{}
+		query.Set("limit", strconv.Itoa(page.Limit()))
+		query.Set("offset", strconv.Itoa(page.Offset))
+		resp, listErr := h.doRequest(ctx, http.MethodGet, "/api/v1/tenants?"+query.Encode(), nil)
+		if listErr != nil {
+			return nil, listErr
+		}
+		return page.Trim(resp, "tenants"), nil
 
 	case "Provision":
 		// POST /api/v1/tenants/{tenant_id}/provision
@@ -380,8 +403,19 @@ func (h *iamRESTHandler) handleRoleRequest(ctx context.Context, method string, r
 		return h.doRequest(ctx, http.MethodDelete, "/api/v1/tenants/"+tenantID+"/roles/"+roleID, nil)
 
 	case "List":
-		// GET /api/v1/tenants/{tenant_id}/roles
-		return h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/roles", nil)
+		// GET /api/v1/tenants/{tenant_id}/roles?limit=&offset=
+		page, pageErr := iamlist.FromRequest("iamRESTHandler.handleRoleRequest", getMap(reqMap, "request"))
+		if pageErr != nil {
+			return nil, pageErr
+		}
+		query := url.Values{}
+		query.Set("limit", strconv.Itoa(page.Limit()))
+		query.Set("offset", strconv.Itoa(page.Offset))
+		resp, listErr := h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/roles?"+query.Encode(), nil)
+		if listErr != nil {
+			return nil, listErr
+		}
+		return page.Trim(resp, "roles"), nil
 
 	case "Reconcile":
 		// POST /api/v1/tenants/{tenant_id}/roles/reconcile
@@ -662,8 +696,8 @@ func (h *iamRESTHandler) handleAppRequest(ctx context.Context, method string, re
 		return h.doRequest(ctx, http.MethodDelete, "/api/v1/tenants/"+tenantID+"/apps/"+clientID, nil)
 
 	case "List":
-		// GET /api/v1/tenants/{tenant_id}/apps
-		return h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/apps", nil)
+		// GET /api/v1/tenants/{tenant_id}/apps?limit=&offset=
+		return h.listAllApps(ctx, tenantID)
 
 	case "RotateSecret":
 		// POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret
@@ -678,6 +712,62 @@ func (h *iamRESTHandler) handleAppRequest(ctx context.Context, method string, re
 	}
 }
 
+// appListPageSize is the page size listAllApps requests: the largest limit
+// the server's ListApps handler accepts.
+const appListPageSize = 1000
+
+// listAllApps reads every page of a tenant's application list. The SDK's
+// App().List has no paging parameter and promises the whole list, while the
+// server returns 100 applications to a request without a limit. The reply
+// carries no total, so the walk ends at a page that is not full or that
+// repeats only applications already read.
+func (h *iamRESTHandler) listAllApps(ctx context.Context, tenantID string) (interface{}, error) {
+	var first map[string]interface{}
+	apps := []interface{}{}
+	seen := map[string]bool{}
+	for offset := 0; ; {
+		query := url.Values{}
+		query.Set("limit", strconv.Itoa(appListPageSize))
+		query.Set("offset", strconv.Itoa(offset))
+		resp, err := h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/apps?"+query.Encode(), nil)
+		if err != nil {
+			return nil, err
+		}
+		reply, _ := resp.(map[string]interface{})
+		page, isList := reply["applications"].([]interface{})
+		if first == nil {
+			if !isList {
+				return resp, nil
+			}
+			first = reply
+		}
+
+		foundNew := false
+		for _, entry := range page {
+			app, _ := entry.(map[string]interface{})
+			if clientID := getString(app, "client_id"); clientID != "" {
+				if seen[clientID] {
+					continue
+				}
+				seen[clientID] = true
+				foundNew = true
+			}
+			apps = append(apps, entry)
+		}
+		offset += len(page)
+		if len(page) < appListPageSize || !foundNew {
+			break
+		}
+	}
+
+	first["applications"] = apps
+	first["total_count"] = len(apps)
+	delete(first, "apps")
+	delete(first, "limit")
+	delete(first, "offset")
+	return first, nil
+}
+
 // handleSessionRequest handles Session service requests.
 //
 // List and RevokeAll are parameterized (tenant_id + user_id) operations: the
@@ -687,7 +777,9 @@ func (h *iamRESTHandler) handleAppRequest(ctx context.Context, method string, re
 // /api/v1/tenants/{tenant_id}/users/{user_id}/sessions — NOT the self-scoped
 // /api/v1/iam/sessions surface, which derives identity exclusively from the
 // authenticated Subject and rejects user_id / tenant_id parameters that name
-// anyone else. Get / Revoke / RevokeOther remain self-scoped.
+// anyone else. Get / Revoke / RevokeOthers (also accepted as RevokeOther)
+// remain self-scoped; RevokeOthers sends only keep_session_id, because the
+// route takes the tenant from the authenticated caller.
 func (h *iamRESTHandler) handleSessionRequest(ctx context.Context, method string, req interface{}) (interface{}, error) {
 	reqMap, _ := toMap(req)
 
@@ -740,9 +832,14 @@ func (h *iamRESTHandler) handleSessionRequest(ctx context.Context, method string
 		}
 		return h.doRequest(ctx, http.MethodDelete, "/api/v1/tenants/"+tenantID+"/users/"+userID+"/sessions", nil)
 
-	case "RevokeOther":
+	case "RevokeOther", "RevokeOthers":
 		// POST /api/v1/iam/sessions/revoke-others
-		return h.doRequest(ctx, http.MethodPost, "/api/v1/iam/sessions/revoke-others", nil)
+		keepSessionID := getString(reqMap, "keep_session_id")
+		if keepSessionID == "" {
+			return nil, errors.NewInvalidInput("iamRESTHandler.handleSessionRequest", "keep_session_id is required")
+		}
+		return h.doRequest(ctx, http.MethodPost, "/api/v1/iam/sessions/revoke-others",
+			map[string]interface{}{"keep_session_id": keepSessionID})
 
 	default:
 		return nil, errors.NewUnimplemented("iamRESTHandler.handleSessionRequest", "unsupported method: "+method)
@@ -842,9 +939,45 @@ func sdkAuditEventToServerWire(e *iam.AuditEvent) map[string]interface{} {
 	return wire
 }
 
+// auditQueryParams returns the query parameters GET /api/v1/iam/audit reads.
+// The route takes one event type, one category and one outcome.
+func auditQueryParams(q *iam.AuditQuery) (url.Values, error) {
+	eventType, category, outcome, err := q.Single()
+	if err != nil {
+		return nil, err
+	}
+	params := url.Values{}
+	for name, v := range map[string]string{
+		"tenant_id":   q.TenantID,
+		"event_type":  eventType,
+		"category":    category,
+		"outcome":     outcome,
+		"actor_id":    q.ActorID,
+		"resource_id": q.ResourceID,
+	} {
+		if v != "" {
+			params.Set(name, v)
+		}
+	}
+	for name, t := range map[string]*time.Time{"start_time": q.StartTime, "end_time": q.EndTime} {
+		if t != nil {
+			params.Set(name, t.Format(time.RFC3339Nano))
+		}
+	}
+	for name, n := range map[string]int{"limit": q.Limit, "offset": q.Offset} {
+		if n > 0 {
+			params.Set(name, strconv.Itoa(n))
+		}
+	}
+	return params, nil
+}
+
 // handleAuditRequest handles Audit service requests.
 func (h *iamRESTHandler) handleAuditRequest(ctx context.Context, method string, req interface{}) (interface{}, error) {
-	reqMap, _ := toMap(req)
+	reqMap, err := toMap(req)
+	if err != nil {
+		return nil, errors.NewInvalidInput("iamRESTHandler.handleAuditRequest", "invalid request type")
+	}
 
 	switch method {
 	case "Query":
@@ -855,18 +988,16 @@ func (h *iamRESTHandler) handleAuditRequest(ctx context.Context, method string, 
 		if filterMap == nil {
 			filterMap = reqMap
 		}
-		queryParams := []string{}
-		if tenantID := getString(filterMap, "tenant_id"); tenantID != "" {
-			queryParams = append(queryParams, "tenant_id="+tenantID)
+		query, err := iam.NewAuditQuery("REST", filterMap)
+		if err != nil {
+			return nil, err
 		}
-		if actorID := getString(filterMap, "actor_id"); actorID != "" {
-			queryParams = append(queryParams, "actor_id="+actorID)
+		params, err := auditQueryParams(query)
+		if err != nil {
+			return nil, err
 		}
-		if outcome := getString(filterMap, "outcome"); outcome != "" {
-			queryParams = append(queryParams, "outcome="+outcome)
-		}
-		if len(queryParams) > 0 {
-			auditPath += "?" + strings.Join(queryParams, "&")
+		if len(params) > 0 {
+			auditPath += "?" + params.Encode()
 		}
 		return h.doRequest(ctx, http.MethodGet, auditPath, nil)
 
@@ -876,9 +1007,9 @@ func (h *iamRESTHandler) handleAuditRequest(ctx context.Context, method string, 
 		if eventID == "" {
 			return nil, errors.NewInvalidInput("iamRESTHandler.handleAuditRequest", "event_id is required")
 		}
-		auditGetPath := "/api/v1/iam/audit/" + eventID
+		auditGetPath := "/api/v1/iam/audit/" + url.PathEscape(eventID)
 		if tenantID := getString(reqMap, "tenant_id"); tenantID != "" {
-			auditGetPath += "?tenant_id=" + tenantID
+			auditGetPath += "?" + url.Values{"tenant_id": {tenantID}}.Encode()
 		}
 		return h.doRequest(ctx, http.MethodGet, auditGetPath, nil)
 

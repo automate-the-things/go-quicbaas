@@ -75,6 +75,9 @@ func createSDKClient() (quicbaas.Client, error) {
 		return nil, err
 	}
 
+	// --max-retries and --retry-backoff. The SDK refuses negative values.
+	opts = append(opts, quicbaas.WithRetry(maxRetries, retryBackoff))
+
 	// Create the SDK client
 	client, err := quicbaas.NewClient(address, opts...)
 	if err != nil {
@@ -216,6 +219,9 @@ func buildSDKClientOptionsWithToken(authToken string) ([]quicbaas.Option, error)
 // buildTLSConfig creates a TLS configuration from CLI flags.
 // If no explicit CA cert is provided, it attempts to auto-discover the CA
 // certificate from the server's data directory (data-dir/certs/ca-chain.crt).
+// A client certificate pair (--tls-cert/--tls-key) is loaded with or without
+// a CA file; without one, RootCAs stays nil and the system roots verify the
+// server.
 func buildTLSConfig() (*tls.Config, error) {
 	caFile := tlsCA
 

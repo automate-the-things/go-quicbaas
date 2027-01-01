@@ -43,7 +43,7 @@ type SecretsDEKProvider interface {
 
 // secretsEncryptor implements the interfaces.SecretsEncryptor interface.
 // It routes encryption operations based on key identifier prefix:
-//   - "dek:*" -> Use SecretsDEK for managed DEK operations
+//   - "dek:*" -> Use SecretsDEKProvider for managed DEK operations
 //   - Otherwise -> Use KMSManager for direct KMS encryption
 type secretsEncryptor struct {
 	dek    SecretsDEKProvider    // For managed DEK encryption
@@ -457,18 +457,6 @@ func getKeySizeForAlgorithm(algorithm string) int {
 		return 16 // 128 bits
 	case interfaces.AlgorithmChaCha20Poly1305:
 		return 32 // 256 bits
-	default:
-		return 0
-	}
-}
-
-// getNonceSizeForAlgorithm returns the required nonce size in bytes for an algorithm.
-func getNonceSizeForAlgorithm(algorithm string) int {
-	switch algorithm {
-	case interfaces.AlgorithmAES256GCM, interfaces.AlgorithmAES128GCM:
-		return 12 // 96 bits (standard for GCM)
-	case interfaces.AlgorithmChaCha20Poly1305:
-		return 12 // 96 bits (standard ChaCha20-Poly1305)
 	default:
 		return 0
 	}

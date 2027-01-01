@@ -262,3 +262,30 @@ func TestRuntimeBackends_ReportsOnlyWhatConstructed(t *testing.T) {
 
 	require.Equal(t, []string{"ollama"}, rt.Backends())
 }
+
+// TestEnroll_ReportsTheSandboxNetwork pins that a daemon registers the network
+// its sandboxed containers join, resolved from its own configuration: the
+// control plane decides a fleet spawn's network against the tenant's policy on
+// that value, because this host launches the container.
+func TestEnroll_ReportsTheSandboxNetwork(t *testing.T) {
+	withProbe(t, &stubDetector{})
+
+	for configured, want := range map[string]string{"": "bridge", "host": "host"} {
+		capture := &registerPayloadCapture{t: t}
+		srv := httptest.NewTLSServer(capture.handler())
+		t.Cleanup(srv.Close)
+
+		cfg := newEnrollerConfig(t, srv.URL)
+		cfg.SandboxNetwork = configured
+		require.NoError(t, os.MkdirAll(cfg.WorkDir, 0o700))
+
+		enroller := NewProductionEnroller(ProductionEnrollerDeps{HTTPClient: srv.Client(), Logger: &testLogger{t: t}})
+		_, err := enroller.Enroll(context.Background(), cfg)
+		require.NoError(t, err)
+
+		metadata, ok := capture.body["metadata"].(map[string]any)
+		require.True(t, ok, "register payload carries a metadata object")
+		require.Equal(t, want, metadata[orchestration.FleetNodeSandboxNetworkMetadataKey],
+			"configured sandbox_network %q", configured)
+	}
+}

@@ -42,7 +42,3 @@ func TestUpdateCANotReadyError_FormatAndUnwrap(t *testing.T) {
 	assert.Contains(t, e.Error(), "CA adapter not ready")
 	assert.True(t, errors.Is(e, ErrUpdateCANotReady))
 }
-
-// TODO Phase F: Add integration test that asserts node ForShard returns the
-// same node-backed client across shard IDs (the ShardedClientNotEmbeddedError
-// guard was removed with EmbeddedTransportForShard in Phase E).

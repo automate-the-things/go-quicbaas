@@ -45,10 +45,10 @@ import (
 // WorkItem.BlockedReason, so the unsanitised form is never written to the
 // store, never reserved onto a Surfacing record, and never rendered.
 //
-// SUBPROCESS OUTPUT IS NO LONGER PUBLISHED AT ALL (#213, ruling 189). Pattern
-// redaction cannot be complete: a secret printed in a shape no pattern knows
-// passes through, so redacting output and then posting it fails open. A failed
-// check now reaches a forge issue only as the structured summary below
+// SUBPROCESS OUTPUT IS NO LONGER PUBLISHED AT ALL (#213). Pattern redaction
+// cannot be complete: a secret printed in a shape no pattern knows passes
+// through, so redacting output and then posting it fails open. A failed check
+// now reaches a forge issue only as the structured summary below
 // (publicCheckSummary), and its output stays in the job's audit record. What
 // publicOutput still bounds is AUTHORED text: the worker's own words, a
 // readiness assessment, a forge adapter's error. For that text the patterns
@@ -207,7 +207,7 @@ func publicOutput(raw string) string {
 // Public check summary
 // =============================================================================
 //
-// A FAILED CHECK IS PUBLISHED AS FIELDS, NEVER AS ITS OUTPUT (#213, ruling 189).
+// A FAILED CHECK IS PUBLISHED AS FIELDS, NEVER AS ITS OUTPUT (#213).
 //
 // A check's output is written by a process the module does not control, and
 // redaction only removes the secret shapes it knows about. A bare database
@@ -217,11 +217,16 @@ func publicOutput(raw string) string {
 // forge issue carries for a failed check holds only fields the output never
 // supplies:
 //
-//   - the command, which is the operator's configuration (the binding's
-//     verification list), not the subprocess's output;
+//   - the check's number, which is its place among the failed commands of the
+//     verification;
 //   - the exit status, an integer;
 //   - how many bytes of output were withheld, an integer;
-//   - the job whose audit record holds the failing lines.
+//   - the job whose audit record holds the command and its failing lines.
+//
+// THE PROGRAM IS NOT ONE OF THEM. The comment is read outside the tenant, and
+// what a tenant's checks run says how it builds. The audit record lists the
+// failed commands in the order the numbers count them, so check n is the nth
+// failed command of that verification there.
 //
 // THE OUTPUT IS NOT LOST; IT IS KEPT WHERE IT IS NOT PUBLISHED. The job's
 // `sdlc:verification` audit record carries each failed command's failing
@@ -235,10 +240,11 @@ func publicOutput(raw string) string {
 
 // publicCheckSummary is the publishable account of one failed check.
 type publicCheckSummary struct {
-	// Program is the verification command's program base name (checkProgram),
-	// never the full command: its arguments, environment assignments and
-	// paths can name private values.
-	Program string
+	// Index is the check's place, from one, among the failed commands of the
+	// verification: the order the job's audit record holds them in, and the
+	// index of the run summary's checks. The command and its program are in
+	// that record and never here.
+	Index int
 	// ExitCode is the status the command exited with; zero for a command
 	// that failed without running to an exit status.
 	ExitCode int
@@ -260,26 +266,24 @@ func withheldOutputBytes(result orchestration.ValidationResult) int {
 	return len(result.Message) + len(result.Details)
 }
 
-// newPublicCheckSummary takes only the fields of result that its output does
-// not supply. Message and Details are read for their length only.
-func newPublicCheckSummary(result orchestration.ValidationResult) publicCheckSummary {
+// newPublicCheckSummary summarizes the failed check at index. It takes only
+// the fields of result that neither its command nor its output supplies:
+// Message and Details are read for their length only.
+func newPublicCheckSummary(index int, result orchestration.ValidationResult) publicCheckSummary {
 	return publicCheckSummary{
-		Program:       checkProgram(result.Name),
+		Index:         index,
 		ExitCode:      result.ExitCode,
 		WithheldBytes: withheldOutputBytes(result),
 	}
 }
 
 // String renders the summary as one line of an issue comment.
-//
-// A backtick in the command would close the code span early and let the rest
-// render as markdown, so it is replaced.
 func (s publicCheckSummary) String() string {
 	verdict := "failed"
 	if s.ExitCode != 0 {
 		verdict = "exited " + strconv.Itoa(s.ExitCode)
 	}
-	return "- `" + strings.ReplaceAll(s.Program, "`", "'") + "` " + verdict +
+	return "- check " + strconv.Itoa(s.Index) + " " + verdict +
 		"; " + strconv.Itoa(s.WithheldBytes) + " bytes of output withheld from publication"
 }
 
@@ -302,7 +306,7 @@ func publicVerificationSummary(jobID string, failed []orchestration.ValidationRe
 	used := len(pointer)
 	var lines []string
 	for i, result := range failed {
-		line := newPublicCheckSummary(result).String()
+		line := newPublicCheckSummary(i+1, result).String()
 		remaining := len(failed) - i - 1
 		// Room for this line, and for the count of any that would follow it.
 		reserve := 0

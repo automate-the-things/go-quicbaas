@@ -1,257 +1,156 @@
 # Cluster — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Task-oriented usage, in the order tasks are done. Feature folder: `docs/cluster/`.
 
-QuicBaaS clusters use multi-Raft consensus for strong consistency, automatic failover, and horizontal scalability. Cluster formation and Raft membership are owned by go-qrdb (`pkg/cluster`); QuicBaaS consumes a qrdb cluster and adds application-level **service discovery** on top of qrdb's lease + watch + KV primitives.
+A cluster keeps every write on a majority of its nodes, so it goes on working
+when a minority fails.
 
-## Architecture
+## Before you start
 
-```
-┌──────────────────────────────────────────────────────┐
-│                    QuicBaaS Cluster                  │
-│                                                      │
-│  ┌──────────┐      ┌──────────┐      ┌──────────┐    │
-│  │  Node 1  │──────│  Node 2  │──────│  Node 3  │    │
-│  │ (Leader) │      │(Follower)│      │(Follower)│    │
-│  └────┬─────┘      └────┬─────┘      └────┬─────┘    │
-│       │                 │                 │          │
-│  ┌────┴─────────────────┴─────────────────┴─────┐    │
-│  │         Multi-Raft Consensus Layer           │    │
-│  │  • Shard 1  • Shard 2  • Shard N             │    │
-│  └───────────────────────┬──────────────────────┘    │
-│                          │                           │
-│  ┌───────────────────────┴────────────────────────┐  │
-│  │   Cluster formation + membership: go-qrdb        │  │
-│  │   Service discovery (lease+watch+KV): QuicBaaS   │  │
-│  └────────────────────────────────────────────────┘  │
-└──────────────────────────────────────────────────────┘
-```
+- Choose an odd number of nodes. A cluster of N nodes survives the loss of
+  `(N-1)/2`: three nodes survive one loss, five survive two.
+- Each node needs a stable host name, its own data directory, and a Raft port
+  (default `63000`) the other nodes can reach.
+- Each node needs a certificate, a key and a CA file for node-to-node traffic.
 
-## Cluster Topology
+## Start a cluster
 
-### Sizing Guidelines
+1. Get the identity of every node from its certificate:
 
-Choose cluster size based on fault tolerance requirements:
+   ```bash
+   qrdbd node-identity --cert node2.crt
+   ```
 
-| Size | Tolerates | Use Case |
-|------|-----------|----------|
-| 3 nodes | 1 failure | Minimum production, testing |
-| 5 nodes | 2 failures | Recommended production |
-| 7 nodes | 3 failures | High availability, critical systems |
+2. Write the `raft` section on each node. Only `node_id`, `raft_address`, the
+   certificate files and the identities of the other nodes differ:
 
-Formula: Tolerates `(N-1)/2` simultaneous failures. Always use odd number of nodes for proper Raft quorum.
+   ```yaml
+   raft:
+     node_id: 1
+     deployment_id: 42
+     raft_address: "node1.example.com:63000"
+     join_addresses:
+       - "1=node1.example.com:63000"
+       - "2=node2.example.com:63000"
+       - "3=node3.example.com:63000"
+     member_identities:
+       - "2=spki:<sha256-hex>"
+       - "3=spki:<sha256-hex>"
+     tls_cert_file: /etc/quicbaas/raft/node.crt
+     tls_key_file: /etc/quicbaas/raft/node.key
+     tls_ca_file: /etc/quicbaas/raft/ca.crt
+   ```
 
-### Node States
+3. Start every node:
 
-- **Healthy** - Operational and participating in consensus
-- **Degraded** - Experiencing issues but functional
-- **Failed** - Not responding to health checks
-- **Evacuating** - Data being drained before removal
-- **Removed** - No longer part of cluster
+   ```bash
+   quicbaasd node --config /etc/quicbaas/config.yaml
+   ```
 
-## Discovery
+4. Check the members and the leader:
 
-There are two distinct concerns, with distinct homes:
+   ```bash
+   quicbaas cluster status --address node1.example.com:9443
+   ```
 
-- **Peer discovery** — finding Raft peers to form or join a cluster
-  (static / multicast / DNS SRV / token). This lives in **go-qrdb**
-  (`pkg/discovery` + `pkg/cluster`), the layer that owns the cluster. QuicBaaS
-  embeds the go-qrdb node and does not perform peer discovery itself. See go-qrdb's
-  `docs/discovery.md` and `docs/12-configuration.md` for configuration.
-- **Service discovery** — registering service instances and resolving them by
-  name at runtime. QuicBaaS provides this via the registry, built on qrdb's
-  lease + watch + KV primitives. See [the service registry](../service-registry/user.md).
+List the peers in `join_addresses`. A node without that list starts alone, also
+when `--discovery` is given.
 
-## Cluster Membership
+For one development node, run `quicbaasd cluster`.
 
-Raft cluster formation and membership (peer discovery, quorum validation,
-joining the Raft group, and lease-driven dynamic add/remove) are owned by
-**go-qrdb** (`pkg/cluster`). QuicBaaS consumes a qrdb cluster rather than
-forming one. For peer discovery, bootstrap, and the opt-in dynamic membership
-manager, see go-qrdb's `docs/discovery.md`.
+## Settings
 
-For application-level **service** membership (instances of a named service
-joining and leaving at runtime), use the QuicBaaS [service registry](../service-registry/user.md),
-which is lease-based: each instance holds a lease and is removed automatically
-when its lease expires.
+### Discovery type
 
-## Core Operations
+A cluster node takes its discovery type from the `--discovery` flag, then from
+`discovery.type` in the configuration, then the default, `multicast`.
 
-View cluster status:
+### Raft TLS paths
 
-```bash
-quicbaas cluster status
-quicbaas node list
-```
+`raft.tls_ca_file`, `raft.tls_cert_file` and `raft.tls_key_file` belong
+together. With all three set, a cluster node uses them for the Raft transport.
+With none set, it provisions its own material. With only one or two set, the
+node does not start, and the error names the keys that are missing.
 
-Add a node:
+### Raft log settings
 
-```bash
-quicbaas node add node-4 10.0.0.4:50051
-```
+| Key | Unit | Default |
+|-----|------|---------|
+| `raft.snapshot_entries` | log entries between two automatic snapshots | 10000 |
+| `raft.compaction_overhead` | log entries kept after a snapshot, from which a follower that is behind catches up | 5000 |
+| `raft.max_in_mem_log_size` | bytes of log one shard may hold in memory | 67108864 (64 MiB) |
 
-Remove a node:
+### Keys without effect
 
-```bash
-quicbaas node remove node-3
-```
+The node has no setting for the keys below. A cluster node with one of them set
+to something other than its default does not start, and the error names every
+such key; remove them from the configuration.
 
-Replace a failed node:
+- Timing: `raft.election_rtt`, `raft.heartbeat_rtt`, `raft.rtt_millisecond`,
+  `raft.request_timeout`, `raft.bootstrap_timeout`, `raft.leader_wait_timeout`,
+  `raft.join_timeout`
+- Queues and bandwidth: `raft.max_send_queue_size`,
+  `raft.max_receive_queue_size`, `raft.max_snapshot_send_bps`,
+  `raft.max_snapshot_recv_bps`
+- Writes: `raft.write_mode`, `raft.batch_max_size`,
+  `raft.batch_flush_interval`, `raft.notify_commit`
+- Others: `raft.mutual_tls` (a multi-node Raft transport always uses mutual
+  TLS), `raft.enable_metrics`, `raft.min_nodes`
+- Discovery: `discovery.namespace`, `discovery.label_selector`,
+  `discovery.update_interval`, `discovery.kube_config`,
+  `discovery.consul_token`, `discovery.dns_interval`
+- Multicast discovery: `discovery.multicast.group` (default `239.255.77.77`),
+  `discovery.multicast.port` (63777), `discovery.multicast.interface`,
+  `discovery.multicast.broadcast_interval` (2s), `discovery.multicast.peer_ttl`
+  (10s)
 
-```bash
-quicbaas node replace node-2 node-5 10.0.0.5:50051
-```
+`raft.enable_bootstrap` has no effect either, but is accepted with any value.
 
-Rebalance data across shards:
+## Add a node
 
-```bash
-quicbaas rebalance start
-quicbaas rebalance status
-```
-
-Upgrading a node is done by replacing its binary or image and restarting it.
-`quicbaas upgrade start` only records an upgrade job on the server and does
-not touch any node; see [cli.md](cli.md#quicbaas-upgrade).
-
-See [Operations Guide](engineering.md) for detailed procedures.
-
-## Quick Start
-
-QuicBaaS provides ready-to-use configurations in the `configs/` directory. Choose based on your needs:
-
-| Configuration | Use Case |
-|---------------|----------|
-| `configs/memory.yaml` | Testing, ephemeral data |
-| `configs/pebble-local.yaml` | Single-node with persistence |
-| `configs/raft-single-node.yaml` | Raft testing, CI/CD |
-| `configs/raft-3-node/` | Production HA cluster |
-
-### Single-Node Development
-
-For local development with persistence:
+Tell the running cluster about the node, once for each shard, then start the new
+node with `raft.join: true`. `$TOKEN` holds your bearer token.
 
 ```bash
-# Native
-quicbaasd --config configs/pebble-local.yaml
-
-# Docker
-docker compose -f configs/docker/docker-compose.pebble-local.yaml up
+curl -X POST https://kms.example.com:8443/api/v1/cluster/nodes/ \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"shard_id":1,"node_id":4,"address":"node4.example.com:63000","identity":"spki:<sha256-hex>"}'
 ```
 
-### 3-Node Cluster
-
-The fastest way to start a 3-node cluster is with Docker Compose:
+## Remove a node
 
 ```bash
-docker compose -f configs/docker/docker-compose.raft-3-node.yaml up
+curl -X DELETE "https://kms.example.com:8443/api/v1/cluster/nodes/4?shard_id=1" \
+  -H "Authorization: Bearer $TOKEN"
 ```
 
-This starts three nodes with static peer discovery:
-- **Node 1**: REST http://localhost:8081, gRPC localhost:9091
-- **Node 2**: REST http://localhost:8082, gRPC localhost:9092
-- **Node 3**: REST http://localhost:8083, gRPC localhost:9093
+Do not remove nodes until fewer than a majority are left.
 
-To run natively, start each node with its configuration:
+## Replace a failed node
+
+This adds the new node and removes the old one on every shard the old one held:
 
 ```bash
-# Terminal 1
-quicbaasd --config configs/raft-3-node/node1.yaml
-
-# Terminal 2
-quicbaasd --config configs/raft-3-node/node2.yaml
-
-# Terminal 3
-quicbaasd --config configs/raft-3-node/node3.yaml
+curl -X PUT https://kms.example.com:8443/api/v1/cluster/nodes/2/replace \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"replacement_node_id":5,"replacement_address":"node5.example.com:63000","replacement_identity":"spki:<sha256-hex>"}'
 ```
 
-Verify cluster formation:
+## Not available yet
 
-```bash
-curl http://localhost:8081/v1/cluster/members
-quicbaas cluster status
-```
-
-See [configs/README.md](../../configs/README.md) for all available configurations.
-
-## Best Practices
-
-### Production Deployment
-
-1. Use odd number of nodes (3, 5, 7) for Raft quorum
-2. Enable DNS discovery for dynamic environments
-3. Configure health checks and monitoring
-4. Use persistent storage (StatefulSet volumes)
-5. Set resource limits to prevent exhaustion
-6. Enable TLS for all cluster communication
-7. Implement regular backup snapshots
-
-### Network Requirements
-
-Required ports:
-
-- Raft: 63000 (default; see [Raft Addresses](architecture.md#raft-addresses))
-- gRPC: 50051 (default, configurable)
-- HTTP: 18080 (default, configurable)
-- Metrics: 9090+ (per node)
-
-### Performance Tuning
-
-Low latency networks:
-
-```yaml
-cluster:
-  election_timeout: 500ms
-  heartbeat_interval: 50ms
-```
-
-Large clusters:
-
-```yaml
-membership:
-  keep_alive_interval: 10s
-  health_check_interval: 30s
-```
-
-High write throughput:
-
-```yaml
-cluster:
-  batch_size: 1000
-  batch_timeout: 10ms
-```
-
-## Monitoring
-
-Key metrics to monitor:
-
-- Cluster health status
-- Leader stability
-- Node availability
-- Raft replication lag
-- Data distribution balance
-- Network latency
-- Disk usage
+`quicbaas node add`, `remove`, `replace` and `list` do not reach a server.
+Rebalance calls are accepted and do no work. Data migration and node upgrade
+calls answer not implemented, and `quicbaas upgrade` exits non-zero. To upgrade a
+node, replace its binary or image and restart it.
+See [cli.md](cli.md) and [api.md](api.md).
 
 ## Troubleshooting
 
-Common issues and solutions:
-
-- **Nodes not discovering** - Verify network connectivity, DNS records, or static peer configuration
-- **Quorum not reached** - Ensure minimum healthy nodes exist, check connection logs
-- **Split-brain** - Check for network partitions, verify single leader
-- **Slow elections** - Reduce election timeout, check network latency
-- **High memory** - Tune PebbleDB cache and Raft snapshot settings
-
-## See Also
-
-- [Operations Guide](engineering.md) - Day-to-day cluster operations
-- [Discovery Configuration](architecture.md) - Discovery methods and PSK authentication
-- CLI Reference - cluster - Cluster commands
-- [CLI Reference - node](cli.md) - Node management
-- [CLI Reference - rebalance](cli.md) - Rebalancing operations
-
----
-
-**Last Updated:** 2026-01-14
-**Version:** 0.3.0
+| Symptom | Check |
+|---|---|
+| The node runs alone | `raft.join_addresses` entries have the form `<node ID>=<host:port>`. |
+| The node refuses to start and names the Raft address | `raft.raft_address` has a host that other nodes can dial. |
+| Nodes do not connect | The same `raft.deployment_id` and CA on every node, and the right identity for each peer. |
+| Writes fail | A majority of the nodes is running and can reach each other. |
+| Remove is refused | `shard_id` is in the request and is not zero. |

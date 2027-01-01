@@ -15,6 +15,7 @@ package orchestration
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"sync"
@@ -24,7 +25,9 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -69,10 +72,12 @@ type fakeDaemonServer struct {
 	inferErr    error
 	inferCalls  atomic.Int32
 
-	spawnResp      *proto.SpawnSessionResponse
-	spawnErr       error
-	promptResp     *proto.PromptSessionResponse
-	promptErr      error
+	spawnResp  *proto.SpawnSessionResponse
+	spawnErr   error
+	promptResp *proto.PromptSessionResponse
+	promptErr  error
+	// promptHeader is sent as the header of a Prompt answer.
+	promptHeader   metadata.MD
 	statusResp     *proto.SessionStatusResponse
 	statusErr      error
 	closeResp      *proto.CloseSessionResponse
@@ -116,6 +121,11 @@ func (f *fakeDaemonServer) Prompt(req *proto.PromptSessionRequest, stream grpc.S
 			Model:      req.GetModel(),
 			StopReason: "end_turn",
 			Timestamp:  timestamppb.Now(),
+		}
+	}
+	if f.promptHeader != nil {
+		if err := stream.SetHeader(f.promptHeader); err != nil {
+			return err
 		}
 	}
 	return stream.Send(resp)
@@ -229,6 +239,9 @@ type bufconnDaemon struct {
 	lis    *bufconn.Listener
 	server *grpc.Server
 	svc    *fakeDaemonServer
+	// clientTLS is set when the daemon serves TLS (startTLSBufconnDaemon):
+	// dialer() then verifies it instead of dialing plaintext.
+	clientTLS *tls.Config
 }
 
 func startBufconnDaemon(t *testing.T, svc *fakeDaemonServer) *bufconnDaemon {
@@ -247,10 +260,14 @@ func startBufconnDaemon(t *testing.T, svc *fakeDaemonServer) *bufconnDaemon {
 }
 
 func (d *bufconnDaemon) dialer() func(ctx context.Context, target string) (*grpc.ClientConn, error) {
+	creds := insecure.NewCredentials()
+	if d.clientTLS != nil {
+		creds = credentials.NewTLS(d.clientTLS)
+	}
 	return func(ctx context.Context, target string) (*grpc.ClientConn, error) {
 		return grpc.NewClient(
 			"passthrough:///"+target,
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
+			grpc.WithTransportCredentials(creds),
 			grpc.WithContextDialer(func(_ context.Context, _ string) (net.Conn, error) {
 				return d.lis.Dial()
 			}),
@@ -326,6 +343,7 @@ func TestNewRemoteACPBackend_AcceptsEmbeddedKind(t *testing.T) {
 		Registration: reg,
 		Backend:      "acp",
 		Logger:       &agentTestLogger{},
+		TokenSource:  &stubTokenSource{},
 		ConnDialer:   constructionOnlyDialer,
 	})
 	if err != nil {
@@ -341,10 +359,10 @@ func TestRemoteACPBackend_SpawnRoundTrip(t *testing.T) {
 	t.Parallel()
 	daemon := startBufconnDaemon(t, nil)
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -377,10 +395,10 @@ func TestRemoteACPBackend_SpawnCarriesPersistentTrue(t *testing.T) {
 	t.Parallel()
 	daemon := startBufconnDaemon(t, nil)
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -420,10 +438,10 @@ func TestRemoteACPBackend_SpawnCarriesExtraArgs(t *testing.T) {
 	t.Parallel()
 	daemon := startBufconnDaemon(t, nil)
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -456,10 +474,10 @@ func TestRemoteACPBackend_SpawnWithNoExtraArgsSendsNone(t *testing.T) {
 	t.Parallel()
 	daemon := startBufconnDaemon(t, nil)
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -491,10 +509,10 @@ func TestRemoteACPBackend_SpawnCarriesPersistentFalse(t *testing.T) {
 	t.Parallel()
 	daemon := startBufconnDaemon(t, nil)
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -531,10 +549,10 @@ func TestRemoteACPBackend_PromptAccumulatesStream(t *testing.T) {
 		},
 	})
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -559,6 +577,48 @@ func TestRemoteACPBackend_PromptAccumulatesStream(t *testing.T) {
 	}
 }
 
+// TestRemoteACPBackend_PromptEmitsTextTheNodeDidNotForward: the text of the
+// answer is an event of the turn only when the node did not say that its own
+// events carried it. The answer itself holds the text either way.
+func TestRemoteACPBackend_PromptEmitsTextTheNodeDidNotForward(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		header metadata.MD
+		chunks int
+	}{
+		"the node says nothing":   {chunks: 1},
+		"the node forwarded text": {header: AssistantTextForwardedHeader(), chunks: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			daemon := startBufconnDaemon(t, &fakeDaemonServer{promptHeader: tc.header})
+			backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
+				Registration:      newDaemonRegistration(),
+				Backend:           "acp",
+				Logger:            &agentTestLogger{},
+				InProcessListener: daemon.lis,
+			})
+			if err != nil {
+				t.Fatalf("NewRemoteACPBackend: %v", err)
+			}
+			t.Cleanup(func() { _ = backend.CloseAll() })
+
+			chunks := 0
+			resp, err := backend.Prompt(context.Background(), &PromptRequest{
+				SessionID: "sess-1", Prompt: "hi", EventCallback: func(*SessionEvent) { chunks++ }})
+			if err != nil {
+				t.Fatalf("Prompt: %v", err)
+			}
+			if chunks != tc.chunks || resp.TextForwarded != (tc.chunks == 0) {
+				t.Errorf("%d chunks, forwarded %t; want %d chunks", chunks, resp.TextForwarded, tc.chunks)
+			}
+			if len(resp.Content) != 1 || resp.Content[0].Text != "hello from daemon" {
+				t.Errorf("the answer is %+v", resp.Content)
+			}
+		})
+	}
+}
+
 func TestRemoteACPBackend_PromptEmptyStreamFails(t *testing.T) {
 	t.Parallel()
 	daemon := startBufconnDaemon(t, &fakeDaemonServer{
@@ -568,25 +628,14 @@ func TestRemoteACPBackend_PromptEmptyStreamFails(t *testing.T) {
 	// sends nothing and returns nil. Replace promptErr with a nil-returning
 	// override via an emptyPromptServer.
 	daemon.server.Stop()
-	lis := bufconn.Listen(remoteBackendBufSize)
-	server := grpc.NewServer()
-	proto.RegisterFleetRuntimeServer(server, &emptyPromptServer{})
-	go func() { _ = server.Serve(lis) }()
-	t.Cleanup(func() { server.Stop() })
+	empty := startTLSBufconnDaemon(t, &emptyPromptServer{})
 
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
 		Registration: newDaemonRegistration(),
 		Backend:      "acp",
 		Logger:       &agentTestLogger{},
-		ConnDialer: func(ctx context.Context, target string) (*grpc.ClientConn, error) {
-			return grpc.NewClient(
-				"passthrough:///"+target,
-				grpc.WithTransportCredentials(insecure.NewCredentials()),
-				grpc.WithContextDialer(func(_ context.Context, _ string) (net.Conn, error) {
-					return lis.Dial()
-				}),
-			)
-		},
+		TokenSource:  testBearerTokenSource(),
+		ConnDialer:   empty.dialer(),
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -613,10 +662,10 @@ func TestRemoteACPBackend_StatusRoundTrip(t *testing.T) {
 	t.Parallel()
 	daemon := startBufconnDaemon(t, nil)
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -639,10 +688,10 @@ func TestRemoteACPBackend_CloseRoundTrip(t *testing.T) {
 	t.Parallel()
 	daemon := startBufconnDaemon(t, nil)
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -663,7 +712,7 @@ func TestRemoteACPBackend_CloseRoundTrip(t *testing.T) {
 
 func TestRemoteACPBackend_ReusesConnectionAcrossCalls(t *testing.T) {
 	t.Parallel()
-	daemon := startBufconnDaemon(t, nil)
+	daemon := startTLSBufconnDaemon(t, nil)
 
 	var dialCalls atomic.Int32
 	reuseDialer := func(ctx context.Context, target string) (*grpc.ClientConn, error) {
@@ -675,6 +724,7 @@ func TestRemoteACPBackend_ReusesConnectionAcrossCalls(t *testing.T) {
 		Registration: newDaemonRegistration(),
 		Backend:      "acp",
 		Logger:       &agentTestLogger{},
+		TokenSource:  testBearerTokenSource(),
 		ConnDialer:   reuseDialer,
 	})
 	if err != nil {
@@ -700,10 +750,10 @@ func TestRemoteACPBackend_HandlesDaemonDisconnect(t *testing.T) {
 	t.Parallel()
 	daemon := startBufconnDaemon(t, nil)
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -740,10 +790,10 @@ func TestRemoteACPBackend_SpawnNilRequest(t *testing.T) {
 	t.Parallel()
 	daemon := startBufconnDaemon(t, nil)
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -761,10 +811,10 @@ func TestRemoteACPBackend_PromptNilRequest(t *testing.T) {
 	t.Parallel()
 	daemon := startBufconnDaemon(t, nil)
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -786,10 +836,10 @@ func TestRemoteACPBackend_CapabilitiesAndType(t *testing.T) {
 	t.Parallel()
 	daemon := startBufconnDaemon(t, nil)
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -833,10 +883,10 @@ func TestRemoteACPBackend_ListModels_ProxiesToDaemon(t *testing.T) {
 	reg := newDaemonRegistration()
 	reg.Backend = "ollama"
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: reg,
-		Backend:      "ollama",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      reg,
+		Backend:           "ollama",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -873,10 +923,10 @@ func TestRemoteACPBackend_ListModels_DaemonError(t *testing.T) {
 	reg := newDaemonRegistration()
 	reg.Backend = "ollama"
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: reg,
-		Backend:      "ollama",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      reg,
+		Backend:           "ollama",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -912,10 +962,10 @@ func TestRemoteACPBackend_StatusTranslatesNotFoundToSessionNotFound(t *testing.T
 		statusErr: status.Error(codes.NotFound, `orchestration: session not found: sess-dead`),
 	})
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -945,10 +995,10 @@ func TestRemoteACPBackend_StatusKeepsEveryOtherFailureAsAnRPCError(t *testing.T)
 		statusErr: status.Error(codes.Unavailable, "daemon restarting"),
 	})
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)

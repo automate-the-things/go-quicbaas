@@ -401,6 +401,8 @@ func TestIAMGDPRExportRequestCSV(t *testing.T) {
 				runner.transport, stdout, stderr)
 			assert.NotContains(t, stdout+stderr, "FORBIDDEN",
 				"the tenant admin passes the grant, so the refusal is the format's, not the caller's")
+			assert.Contains(t, stdout+stderr, `unsupported data export format "csv"`,
+				"[%s] the refusal names the unsupported format", runner.transport)
 		}
 	})
 }

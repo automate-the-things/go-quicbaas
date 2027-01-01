@@ -362,7 +362,7 @@ func loadDaemonCATLSConfig(dataDir string) (*tls.Config, error) {
 		return nil, fmt.Errorf("loadDaemonCATLSConfig: %s: no certificates parsed", caPath)
 	}
 	return &tls.Config{
-		MinVersion: tls.VersionTLS12,
+		MinVersion: tls.VersionTLS13,
 		RootCAs:    pool,
 		ServerName: "127.0.0.1",
 	}, nil

@@ -27,11 +27,21 @@ import (
 // A ciphertext without that entry, or with one that does not parse, is refused
 // with ErrInvalidCiphertextKeyVersion, as XKMSBackend.Decrypt refuses it.
 func CiphertextKeyVersion(ciphertext []byte) (uint64, error) {
-	var encrypted kctypes.EncryptedData
-	if err := json.Unmarshal(ciphertext, &encrypted); err != nil {
+	encrypted, err := decodeEncryptedData(ciphertext)
+	if err != nil {
 		return 0, err
 	}
-	return encryptedKeyVersion(&encrypted)
+	return encryptedKeyVersion(encrypted)
+}
+
+// decodeEncryptedData decodes a ciphertext XKMSBackend.Encrypt produced. It is
+// the one decoder of that format.
+func decodeEncryptedData(data []byte) (*kctypes.EncryptedData, error) {
+	var encrypted kctypes.EncryptedData
+	if err := json.Unmarshal(data, &encrypted); err != nil {
+		return nil, err
+	}
+	return &encrypted, nil
 }
 
 // encryptedKeyVersion returns the key version recorded in encrypted's metadata.

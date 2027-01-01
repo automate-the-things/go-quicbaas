@@ -14,7 +14,7 @@
 package config
 
 import (
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/inference"
+	"github.com/jeremyhahn/go-quicbaas/pkg/inference"
 )
 
 // InferenceConfig configures the daemon's API-based inference providers
