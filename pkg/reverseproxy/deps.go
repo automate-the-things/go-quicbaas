@@ -121,8 +121,17 @@ func (d Deps) withDefaults() Deps {
 	return d
 }
 
+// checkServerTLS refuses a server TLS configuration no listener could serve.
+func checkServerTLS(deps Deps) error {
+	if deps.ServerTLS == nil {
+		return nil
+	}
+	return checkTLSVersion(deps.ServerTLS)
+}
+
 // checkFailClosed enforces the fail-closed composition rules of New and
 // Reload against an already validated configuration.
+
 func checkFailClosed(cfg *Config, deps Deps) error {
 	needsAuth := false
 	for i := range cfg.Routes {

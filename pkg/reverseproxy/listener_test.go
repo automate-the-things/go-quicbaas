@@ -162,6 +162,93 @@ func TestEngineTLSListenerH1Only(t *testing.T) {
 	}
 }
 
+// TestListener_RefusesTLS12 checks that no TLS listener serves a version below
+// 1.3, whatever the host's own configuration allows.
+func TestListener_RefusesTLS12(t *testing.T) {
+	backend := okBackend(t)
+	cert, roots := genTestCert(t)
+	older := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	tests := []struct {
+		name      string
+		serverTLS *tls.Config
+	}{
+		{"lowest version 1.2", older},
+		{"no lowest version", &tls.Config{Certificates: []tls.Certificate{cert}}},
+		{"configuration chosen for each client", &tls.Config{
+			GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) { return older, nil },
+		}},
+		{"no configuration chosen for a client", &tls.Config{
+			Certificates:       []tls.Certificate{cert},
+			GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) { return nil, nil },
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e, err := New(publicConfig(backend.URL), Deps{Logger: testLogger(), ServerTLS: tt.serverTLS})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			if err := e.Start(); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			t.Cleanup(func() {
+				if err := e.Stop(context.Background()); err != nil {
+					t.Errorf("Stop: %v", err)
+				}
+			})
+			addr := e.Status().Listeners[0].BoundAddress
+			conn, err := tls.Dial("tcp", addr, &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12})
+			if err == nil {
+				_ = conn.Close()
+				t.Error("a TLS 1.2 client completed the handshake")
+			}
+			conn, err = tls.Dial("tcp", addr, &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13})
+			if err != nil {
+				t.Fatalf("TLS 1.3 client: %v", err)
+			}
+			if err := conn.Close(); err != nil {
+				t.Errorf("close: %v", err)
+			}
+		})
+	}
+}
+
+// TestListener_ConfigForClientBelowTLS13 checks that a configuration chosen for
+// one client is refused in the handshake when it cannot serve TLS 1.3, and that
+// the host's own error is kept.
+func TestListener_ConfigForClientBelowTLS13(t *testing.T) {
+	chosen := errors.New("no configuration for this client")
+	tests := []struct {
+		name string
+		cfg  *tls.Config
+		err  error
+		want error
+	}{
+		{"highest version 1.2", &tls.Config{MaxVersion: tls.VersionTLS12}, nil, ErrTLSVersionTooLow},
+		{"host's error", nil, chosen, chosen},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := listenerTLS(&tls.Config{
+				GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) { return tt.cfg, tt.err },
+			})
+			if _, err := c.GetConfigForClient(&tls.ClientHelloInfo{}); !errors.Is(err, tt.want) {
+				t.Fatalf("GetConfigForClient = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+// TestNew_RefusesServerTLSBelowTLS13 checks that a configuration that could
+// complete no handshake is refused before a listener is bound.
+func TestNew_RefusesServerTLSBelowTLS13(t *testing.T) {
+	backend := okBackend(t)
+	_, err := New(publicConfig(backend.URL), Deps{Logger: testLogger(), ServerTLS: &tls.Config{MaxVersion: tls.VersionTLS12}})
+	if !errors.Is(err, ErrTLSVersionTooLow) {
+		t.Fatalf("New = %v, want ErrTLSVersionTooLow", err)
+	}
+}
+
 func TestEngineStopNotStarted(t *testing.T) {
 	backend := okBackend(t)
 	e, _ := newPublicEngine(t, backend.URL)

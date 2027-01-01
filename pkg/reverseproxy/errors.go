@@ -100,6 +100,11 @@ var (
 	// listeners are permitted only when every route is public.
 	ErrTLSRequiredForAuth = errors.New("reverseproxy: server tls required for non-public routes")
 
+	// ErrTLSVersionTooLow is returned by New when the highest version of the
+	// server TLS configuration is below TLS 1.3, the lowest one a listener
+	// serves. A configuration chosen for one client is refused in the handshake.
+	ErrTLSVersionTooLow = errors.New("reverseproxy: server tls must allow tls 1.3")
+
 	// ErrEngineStarted is returned by Start when the engine is already running.
 	ErrEngineStarted = errors.New("reverseproxy: engine already started")
 )

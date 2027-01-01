@@ -137,6 +137,7 @@ var (
 	ErrTrustResolverRequired        = reverseproxy.ErrTrustResolverRequired
 	ErrTrustNotResolved             = reverseproxy.ErrTrustNotResolved
 	ErrTLSRequiredForAuth           = reverseproxy.ErrTLSRequiredForAuth
+	ErrTLSVersionTooLow             = reverseproxy.ErrTLSVersionTooLow
 	ErrEngineStarted                = reverseproxy.ErrEngineStarted
 	ErrMTLSAuthNotConfigured        = reverseproxy.ErrMTLSAuthNotConfigured
 	ErrTokenAuthNotConfigured       = reverseproxy.ErrTokenAuthNotConfigured
