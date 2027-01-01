@@ -1,0 +1,445 @@
+//go:build !integration && raft && local && quic && rest && mcp && vector && timeseries && rag
+
+package server
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	ggrpc "google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+)
+
+// The outcomes a transport's answer is reduced to.
+const (
+	ownOK              = "ok"
+	ownForbidden       = "forbidden"
+	ownUnauthenticated = "unauthenticated"
+)
+
+// ownTenant is the tenant whose accounts call.
+const ownTenant = "acme"
+
+// ownVerb is a session verb or the sign-out.
+type ownVerb string
+
+const (
+	ownList         ownVerb = "list"
+	ownGet          ownVerb = "get"
+	ownRevoke       ownVerb = "revoke"
+	ownRevokeOthers ownVerb = "revoke others"
+	ownRevokeAll    ownVerb = "revoke all"
+	ownLogout       ownVerb = "logout"
+)
+
+// ownRequest is one call. session is the session read, ended or kept; account
+// is the account a list or a revoke-all names, empty for the caller's own;
+// token is the access token a sign-out names, where the transport has one.
+type ownRequest struct {
+	verb    ownVerb
+	bearer  string
+	token   string
+	session string
+	account string
+}
+
+// ownTransport sends a call and answers its outcome and its body or error.
+type ownTransport func(t *testing.T, req ownRequest) (outcome, body string)
+
+// ownSession is one login of an account: its session ID and its tokens.
+type ownSession struct{ sid, access, refresh string }
+
+func (s ownSession) recordID() string { return ownTenant + "." + s.sid }
+
+// ownSessionsNode is a booted node that enforces authorization and serves
+// every transport.
+type ownSessionsNode struct {
+	srv        *Server
+	provider   *iam.OIDCProvider
+	identities *iam.IdentityStore
+	transports map[string]ownTransport
+}
+
+func newOwnSessionsNode(t *testing.T) *ownSessionsNode {
+	t.Helper()
+	socket := shortTTUnixSocketPath(t)
+	ports := getFreePorts(t, 3)
+	srv := startTTNetworkNodeUnix(t, socket, withRequireAuthz, func(s *Server) {
+		s.config.Server.REST.Enabled, s.config.Server.REST.Port = true, ports[0]
+		s.config.Server.MCP.Enabled, s.config.Server.MCP.Port = true, ports[1]
+		s.config.Server.GRPC.Enabled, s.config.Server.GRPC.Port = true, ports[2]
+	})
+	getter, ok := srv.quicBaaSService.(grpcOIDCProviderGetter)
+	require.True(t, ok, "the service facade exposes the OIDC provider")
+	provider, err := getter.GetOIDCProvider(t.Context())
+	require.NoError(t, err)
+	stores, ok := srv.quicBaaSService.(interface {
+		GetIdentityStore(ctx context.Context) (*iam.IdentityStore, error)
+	})
+	require.True(t, ok, "the service facade exposes the identity store")
+	identities, err := stores.GetIdentityStore(t.Context())
+	require.NoError(t, err)
+
+	provisionCertModeTenant(t, srv.iamComponents, ownTenant)
+
+	bundle, err := srv.xkmsCA.CABundle()
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	require.True(t, roots.AppendCertsFromPEM(bundle))
+	clientTLS := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, ServerName: "localhost"}
+	tcp, err := ggrpc.NewClient(fmt.Sprintf("127.0.0.1:%d", ports[2]),
+		ggrpc.WithTransportCredentials(credentials.NewTLS(clientTLS)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tcp.Close() })
+	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: clientTLS}}
+	t.Cleanup(client.CloseIdleConnections)
+
+	return &ownSessionsNode{srv: srv, provider: provider, identities: identities, transports: map[string]ownTransport{
+		"REST": ownOverREST(client, fmt.Sprintf("https://127.0.0.1:%d", ports[0])),
+		"gRPC": ownOverGRPC(tcp),
+		"Unix": ownOverGRPC(dialTTNodeUnix(t, srv, socket)),
+		"MCP":  ownOverMCP(client, fmt.Sprintf("https://127.0.0.1:%d/mcp", ports[1])),
+	}}
+}
+
+// ctx is the test's context bound to the accounts' tenant.
+func (n *ownSessionsNode) ctx(t *testing.T) context.Context {
+	return qrdbsdk.ContextWithTenant(t.Context(), ownTenant)
+}
+
+// user creates an active account whose only role is the built-in role user.
+func (n *ownSessionsNode) user(t *testing.T, name string) *iam.User {
+	t.Helper()
+	role, err := n.identities.GetRoleByName(n.ctx(t), ownTenant, string(qrdbsdk.PermissionRoleUser))
+	require.NoError(t, err, "the node seeds the built-in role")
+	user, err := n.identities.CreateUser(n.ctx(t), ownTenant, iam.CreateUserOptions{
+		Email: name + "@example.com", Username: name, Lifecycle: iam.LifecycleActive,
+	})
+	require.NoError(t, err)
+	require.NoError(t, n.identities.AssignRole(n.ctx(t), ownTenant, user.ID, role.ID))
+	return user
+}
+
+// login mints the tokens of a new session of user and stores its record.
+func (n *ownSessionsNode) login(t *testing.T, user *iam.User, sid string) ownSession {
+	t.Helper()
+	refresh, _, err := n.provider.IssueSessionRefresh(n.ctx(t), iam.SessionRefreshOptions{
+		Subject:  user.Username,
+		TenantID: ownTenant,
+		Scopes:   []string{"openid"},
+		Session: iam.TokenSessionContext{
+			UserID:     user.ID,
+			Audience:   iam.BuildAudience(n.provider.Issuer(), ""),
+			AuthMethod: "fido2",
+			SessionID:  sid,
+		},
+	})
+	require.NoError(t, err)
+	renewed, err := n.provider.RefreshSession(n.ctx(t), iam.SessionRefreshRequest{RefreshToken: refresh})
+	require.NoError(t, err)
+	session := ownSession{sid: sid, access: renewed.AccessToken, refresh: renewed.RefreshToken}
+	require.NoError(t, n.srv.iamComponents.GetSessionManager().Create(n.ctx(t), &iam.SessionExt{
+		ID:        session.recordID(),
+		TenantID:  ownTenant,
+		UserID:    user.ID,
+		TokenHash: "hash-" + sid,
+		ExpiresAt: time.Now().Add(time.Hour),
+	}))
+	return session
+}
+
+func (n *ownSessionsNode) requireEnded(t *testing.T, what string, session ownSession) {
+	t.Helper()
+	_, err := n.provider.ValidateAccessToken(n.ctx(t), session.access)
+	require.Error(t, err, "%s: the access token of %s still validates", what, session.sid)
+	_, err = n.provider.RefreshSession(n.ctx(t), iam.SessionRefreshRequest{RefreshToken: session.refresh})
+	require.Error(t, err, "%s: the refresh token of %s still renews", what, session.sid)
+}
+
+// requireStands checks the access token and the record; a refresh token is
+// spent by renewing it, so it is not tried.
+func (n *ownSessionsNode) requireStands(t *testing.T, what string, session ownSession) {
+	t.Helper()
+	_, err := n.provider.ValidateAccessToken(n.ctx(t), session.access)
+	require.NoError(t, err, "%s: the access token of %s ended", what, session.sid)
+	_, err = n.srv.iamComponents.GetSessionManager().Get(n.ctx(t), session.recordID())
+	require.NoError(t, err, "%s: the record of %s is gone", what, session.sid)
+}
+
+// TestOwnSessions_BuiltInUserRoleEndsThem: over every network transport of a
+// booted node, an account that holds only the built-in role user lists and
+// reads its sessions, ends one, all others and all, and signs out.
+func TestOwnSessions_BuiltInUserRoleEndsThem(t *testing.T) {
+	for _, perm := range []qrdbsdk.Permission{"users:read", "users:update", "user_authfactors:login"} {
+		require.False(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleUser, perm),
+			"the built-in role user holds %s, so this test would prove nothing", perm)
+	}
+	n := newOwnSessionsNode(t)
+	for name, call := range n.transports {
+		t.Run(name, func(t *testing.T) {
+			prefix := "own-" + strings.ToLower(name)
+			user := n.user(t, prefix)
+			current := n.login(t, user, prefix+"-current")
+			a, b, c := n.login(t, user, prefix+"-a"), n.login(t, user, prefix+"-b"), n.login(t, user, prefix+"-c")
+			must := func(req ownRequest) string {
+				t.Helper()
+				outcome, body := call(t, req)
+				require.Equal(t, ownOK, outcome, "%s: %s", req.verb, body)
+				return body
+			}
+
+			listed := must(ownRequest{verb: ownList, bearer: current.access})
+			for _, session := range []ownSession{current, a, b, c} {
+				assert.Contains(t, listed, session.recordID())
+			}
+			assert.Contains(t, must(ownRequest{verb: ownGet, bearer: current.access, session: a.recordID()}), a.recordID())
+
+			must(ownRequest{verb: ownRevoke, bearer: current.access, session: a.sid})
+			n.requireEnded(t, "revoke", a)
+			n.requireStands(t, "revoke", b)
+
+			must(ownRequest{verb: ownRevokeOthers, bearer: current.access, session: current.sid})
+			n.requireEnded(t, "revoke others", b)
+			n.requireEnded(t, "revoke others", c)
+			n.requireStands(t, "revoke others", current)
+
+			must(ownRequest{verb: ownRevokeAll, bearer: current.access})
+			n.requireEnded(t, "revoke all", current)
+
+			last := n.login(t, user, prefix+"-last")
+			must(ownRequest{verb: ownLogout, bearer: last.access, token: last.access})
+			_, err := n.provider.ValidateAccessToken(n.ctx(t), last.access)
+			require.Error(t, err, "the access token still validates after the sign-out")
+		})
+	}
+}
+
+// TestOwnSessions_AnotherAccountRefused: over every network transport, the
+// same kind of account is refused another account's session by each verb, and
+// a call without a bearer is refused as unauthenticated. The other account's
+// session stands.
+func TestOwnSessions_AnotherAccountRefused(t *testing.T) {
+	n := newOwnSessionsNode(t)
+	for name, call := range n.transports {
+		t.Run(name, func(t *testing.T) {
+			prefix := "other-" + strings.ToLower(name)
+			caller, owner := n.user(t, prefix+"-caller"), n.user(t, prefix+"-owner")
+			mine, theirs := n.login(t, caller, prefix+"-mine"), n.login(t, owner, prefix+"-theirs")
+			account := strconv.FormatUint(owner.ID, 10)
+
+			for _, req := range []ownRequest{
+				{verb: ownList, account: account},
+				{verb: ownGet, session: theirs.recordID()},
+				{verb: ownRevoke, session: theirs.sid},
+				{verb: ownRevokeOthers, session: theirs.sid},
+				{verb: ownRevokeAll, account: account},
+			} {
+				req.bearer = mine.access
+				outcome, body := call(t, req)
+				assert.Equal(t, ownForbidden, outcome, "%s: %s", req.verb, body)
+				assert.NotContains(t, body, theirs.recordID(), "%s", req.verb)
+				n.requireStands(t, string(req.verb), theirs)
+				n.requireStands(t, string(req.verb), mine)
+			}
+
+			outcome, body := call(t, ownRequest{verb: ownList, bearer: mine.access})
+			require.Equal(t, ownOK, outcome, body)
+			assert.NotContains(t, body, theirs.recordID(), "a list holds only the caller's own sessions")
+
+			for _, verb := range []ownVerb{ownList, ownGet, ownRevoke, ownRevokeOthers, ownRevokeAll, ownLogout} {
+				outcome, body := call(t, ownRequest{verb: verb, session: theirs.recordID(), token: theirs.access})
+				assert.Equal(t, ownUnauthenticated, outcome, "%s without a bearer: %s", verb, body)
+			}
+			n.requireStands(t, "no bearer", theirs)
+
+			outcome, body = call(t, ownRequest{verb: ownRevokeAll, bearer: mine.access})
+			require.Equal(t, ownOK, outcome, body)
+			n.requireStands(t, "the caller ends all of its own", theirs)
+		})
+	}
+}
+
+// ownHTTP sends an HTTP request and answers its status and body.
+func ownHTTP(t *testing.T, client *http.Client, method, url, bearer, body string) (int, string) {
+	t.Helper()
+	code, answer, _ := ownHTTPSession(t, client, method, url, bearer, "", body)
+	return code, answer
+}
+
+// ownHTTPSession is ownHTTP within an MCP session, empty for none; it also
+// answers the MCP session the server opened.
+func ownHTTPSession(t *testing.T, client *http.Client, method, url, bearer, session, body string) (int, string, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if session != "" {
+		req.Header.Set("Mcp-Session-Id", session)
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	answer, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, string(answer), resp.Header.Get("Mcp-Session-Id")
+}
+
+func ownOverREST(client *http.Client, base string) ownTransport {
+	return func(t *testing.T, req ownRequest) (string, string) {
+		t.Helper()
+		const sessions = "/api/v1/iam/sessions"
+		query := ""
+		if req.account != "" {
+			query = "?user_id=" + req.account
+		}
+		call := map[ownVerb]struct{ method, path, body string }{
+			ownList:         {http.MethodGet, sessions + query, ""},
+			ownGet:          {http.MethodGet, sessions + "/" + req.session, ""},
+			ownRevoke:       {http.MethodDelete, sessions + "/" + req.session, ""},
+			ownRevokeOthers: {http.MethodPost, sessions + "/revoke-others", `{"keep_session_id":"` + req.session + `"}`},
+			ownRevokeAll:    {http.MethodDelete, sessions + query, ""},
+			ownLogout:       {http.MethodPost, "/api/v1/iam/logout", ""},
+		}[req.verb]
+		code, body := ownHTTP(t, client, call.method, base+call.path, req.bearer, call.body)
+		answer := strconv.Itoa(code) + " " + body
+		switch {
+		case code >= http.StatusOK && code < http.StatusMultipleChoices:
+			return ownOK, answer
+		case code == http.StatusForbidden:
+			return ownForbidden, answer
+		case code == http.StatusUnauthorized:
+			return ownUnauthenticated, answer
+		}
+		return "other", answer
+	}
+}
+
+func ownOverGRPC(conn *ggrpc.ClientConn) ownTransport {
+	sessions, core := iampb.NewSessionServiceClient(conn), pb.NewQuicBaaSClient(conn)
+	return func(t *testing.T, req ownRequest) (string, string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		if req.bearer != "" {
+			ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+req.bearer)
+		}
+		const tenant = ownTenant
+		var resp proto.Message
+		var err error
+		switch req.verb {
+		case ownList:
+			resp, err = sessions.ListSessions(ctx, &iampb.ListSessionsRequest{TenantId: tenant, UserId: req.account})
+		case ownGet:
+			resp, err = sessions.GetSession(ctx, &iampb.GetSessionRequest{SessionId: req.session})
+		case ownRevoke:
+			resp, err = sessions.RevokeSession(ctx, &iampb.RevokeSessionRequest{SessionId: req.session})
+		case ownRevokeOthers:
+			resp, err = sessions.RevokeOtherSessions(ctx, &iampb.RevokeOtherSessionsRequest{TenantId: tenant, KeepSessionId: req.session})
+		case ownRevokeAll:
+			resp, err = sessions.RevokeAllSessions(ctx, &iampb.RevokeAllSessionsRequest{TenantId: tenant, UserId: req.account})
+		case ownLogout:
+			resp, err = core.Logout(ctx, &pb.LogoutRequest{AccessToken: req.token})
+		}
+		switch status.Code(err) {
+		case codes.OK:
+			return ownOK, protojson.Format(resp)
+		case codes.PermissionDenied:
+			return ownForbidden, err.Error()
+		case codes.Unauthenticated:
+			return ownUnauthenticated, err.Error()
+		default:
+			return "other", err.Error()
+		}
+	}
+}
+
+func ownOverMCP(client *http.Client, url string) ownTransport {
+	tools := map[ownVerb]string{
+		ownList:         "quicbaas_iam_session_list",
+		ownGet:          "quicbaas_iam_session_get",
+		ownRevoke:       "quicbaas_iam_session_revoke",
+		ownRevokeOthers: "quicbaas_iam_session_revoke_others",
+		ownRevokeAll:    "quicbaas_iam_session_revoke_all",
+		ownLogout:       "quicbaas_logout",
+	}
+	return func(t *testing.T, req ownRequest) (string, string) {
+		t.Helper()
+		args := map[string]any{}
+		switch req.verb {
+		case ownGet, ownRevoke:
+			args["session_id"] = req.session
+		case ownRevokeOthers:
+			args["keep_session_id"] = req.session
+		case ownLogout:
+			args["accessToken"] = req.token
+		case ownList, ownRevokeAll:
+			if req.account != "" {
+				args["user_id"] = req.account
+			}
+		}
+		call, err := json.Marshal(map[string]any{
+			"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+			"params": map[string]any{"name": tools[req.verb], "arguments": args},
+		})
+		require.NoError(t, err)
+		const hello = `{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-03-26",` +
+			`"capabilities":{},"clientInfo":{"name":"own-sessions-test","version":"1"}}}`
+		code, body, session := ownHTTPSession(t, client, http.MethodPost, url, req.bearer, "", hello)
+		if code == http.StatusOK {
+			code, body, _ = ownHTTPSession(t, client, http.MethodPost, url, req.bearer, session, string(call))
+		}
+		if code == http.StatusUnauthorized {
+			return ownUnauthenticated, body
+		}
+		require.Equal(t, http.StatusOK, code, body)
+		var answer struct {
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+			Result struct {
+				IsError bool `json:"isError"`
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"result"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(body), &answer), body)
+		if answer.Error == nil && !answer.Result.IsError {
+			return ownOK, body
+		}
+		lower := strings.ToLower(body)
+		switch {
+		case strings.Contains(lower, "unauthenticated"):
+			return ownUnauthenticated, body
+		case strings.Contains(lower, "forbidden"), strings.Contains(lower, "permission denied"):
+			return ownForbidden, body
+		}
+		return "other", body
+	}
+}
