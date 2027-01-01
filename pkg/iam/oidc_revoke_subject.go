@@ -33,7 +33,8 @@ func (e *CredentialRevocationInputError) Error() string {
 // CredentialRevocationError reports a stored credential that could not be
 // listed or revoked while ending a subject's login credentials.
 type CredentialRevocationError struct {
-	// Op is the step that failed: "list" or "revoke".
+	// Op is the step that failed: "fence", "list" or "revoke". After a failed
+	// "list" or "revoke" the account's earlier tokens are refused all the same.
 	Op string
 	// JTI names the token a failed "revoke" was for.
 	JTI string
@@ -66,6 +67,11 @@ func (e *CredentialRevocationError) Unwrap() error {
 // logout-all. Each token is revoked under its own tenant. It returns how many
 // tokens it revoked, and every failure joined: a logout that could not
 // revoke a credential must not report success.
+//
+// The account's revocation generation moves on first. When a later step fails,
+// every token the account got before the call is already refused, the one that
+// authorized the call too. The caller then signs in again and repeats the call
+// with the new login, and the repeated call ends what was left.
 func (p *OIDCProvider) RevokeSubjectCredentials(ctx context.Context, tenantID string, uid uint64) (int, error) {
 	if tenantID == "" {
 		return 0, &CredentialRevocationInputError{Field: "tenant_id"}

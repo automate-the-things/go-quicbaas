@@ -98,4 +98,5 @@ Every verb and flag is in the [CLI reference](cli.md); every route and RPC is in
 | The authorize request fails with `invalid_request` | `code_challenge` and `code_challenge_method=S256` are required, and `redirect_uri` must equal a registered URI exactly. Only loopback `http://127.0.0.1` and `http://[::1]` URIs may use any port. |
 | `redirect_uri` omitted and the request is refused | Omitting it works only when the application registered exactly one redirect URI. |
 | The token request fails with `invalid_client` | Send `client_id` and `client_secret` in the form body or with HTTP Basic; the URL query is not read. |
+| `session revoke-all` fails and the next call is refused as not signed in | Your earlier logins are already refused. Sign in again and repeat the command; it ends what was left. |
 | A refresh token is rejected after one use | Every refresh returns a new refresh token and revokes the one presented; store the new one. |
