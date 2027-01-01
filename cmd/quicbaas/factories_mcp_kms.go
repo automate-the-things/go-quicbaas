@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -84,7 +85,7 @@ func (c *mcpKMSClient) KMSGenerateKey(ctx context.Context, req *service.Generate
 // KMSImportKey imports an existing key.
 func (c *mcpKMSClient) KMSImportKey(ctx context.Context, req *service.ImportKeyRequest) (*service.ImportKeyResponse, error) {
 	args := map[string]interface{}{
-		"key_material": string(req.KeyMaterial),
+		"key_material": base64.StdEncoding.EncodeToString(req.KeyMaterial),
 	}
 	if req.WrappingKeyID != "" {
 		args["wrapping_key_id"] = req.WrappingKeyID
@@ -250,7 +251,7 @@ func (c *mcpKMSClient) KMSExportKey(ctx context.Context, req *service.ExportKeyR
 func (c *mcpKMSClient) KMSUnwrapKey(ctx context.Context, req *service.UnwrapKeyRequest) (*service.UnwrapKeyResponse, error) {
 	args := map[string]interface{}{
 		"key_id":             req.KeyID,
-		"wrapped_key":        string(req.WrappedKey),
+		"wrapped_key":        base64.StdEncoding.EncodeToString(req.WrappedKey),
 		"wrapping_key_id":    req.WrappingKeyID,
 		"wrapping_algorithm": req.WrappingAlgorithm,
 		"algorithm":          req.Algorithm,
@@ -317,7 +318,7 @@ func (c *mcpKMSClient) KMSClearKeySafety(ctx context.Context, req *service.Clear
 func (c *mcpKMSClient) KMSEncrypt(ctx context.Context, req *service.EncryptRequest) (*service.EncryptResponse, error) {
 	args := map[string]interface{}{
 		"key_id":    req.KeyID,
-		"plaintext": string(req.Plaintext),
+		"plaintext": base64.StdEncoding.EncodeToString(req.Plaintext),
 	}
 	if len(req.Context) > 0 {
 		args["context"] = req.Context
@@ -335,7 +336,7 @@ func (c *mcpKMSClient) KMSEncrypt(ctx context.Context, req *service.EncryptReque
 func (c *mcpKMSClient) KMSDecrypt(ctx context.Context, req *service.DecryptRequest) (*service.DecryptResponse, error) {
 	args := map[string]interface{}{
 		"key_id":     req.KeyID,
-		"ciphertext": string(req.Ciphertext),
+		"ciphertext": base64.StdEncoding.EncodeToString(req.Ciphertext),
 	}
 	if len(req.Context) > 0 {
 		args["context"] = req.Context
@@ -662,10 +663,15 @@ func parseKMSEncryptResponse(result interface{}) (*service.EncryptResponse, erro
 		return nil, err
 	}
 
+	ciphertext, err := getB64Bytes(data, "ciphertext")
+	if err != nil {
+		return nil, err
+	}
+
 	resp := &service.EncryptResponse{
 		KeyID:      getString(data, "key_id"),
 		KeyVersion: uint64(getInt64(data, "key_version")),
-		Ciphertext: getBytes(data, "ciphertext"),
+		Ciphertext: ciphertext,
 	}
 	return resp, nil
 }
@@ -677,10 +683,15 @@ func parseKMSDecryptResponse(result interface{}) (*service.DecryptResponse, erro
 		return nil, err
 	}
 
+	plaintext, err := getB64Bytes(data, "plaintext")
+	if err != nil {
+		return nil, err
+	}
+
 	resp := &service.DecryptResponse{
 		KeyID:      getString(data, "key_id"),
 		KeyVersion: uint64(getInt64(data, "key_version")),
-		Plaintext:  getBytes(data, "plaintext"),
+		Plaintext:  plaintext,
 	}
 	return resp, nil
 }
@@ -692,10 +703,15 @@ func parseKMSExportKeyResponse(result interface{}) (*service.ExportKeyResponse, 
 		return nil, err
 	}
 
+	wrappedKey, err := getB64Bytes(data, "wrapped_key")
+	if err != nil {
+		return nil, err
+	}
+
 	resp := &service.ExportKeyResponse{
 		KeyID:             getString(data, "key_id"),
 		Version:           uint64(getInt64(data, "version")),
-		WrappedKey:        getBytes(data, "wrapped_key"),
+		WrappedKey:        wrappedKey,
 		WrappingKeyID:     getString(data, "wrapping_key_id"),
 		WrappingAlgorithm: getString(data, "wrapping_algorithm"),
 		Format:            getString(data, "format"),

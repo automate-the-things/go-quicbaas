@@ -607,6 +607,15 @@ func (k *kmsServiceImpl) GenerateKey(ctx context.Context, req *GenerateKeyReques
 		Timestamp: time.Now(),
 	}
 
+	if req.DeletionProtection {
+		if protectErr := k.protectCreatedKey(ctx, keyID, "kms.GenerateKey"); protectErr != nil {
+			if k.metrics != nil {
+				k.metrics.errorsByType.With("kms_error", "generate_key").Inc()
+			}
+			return nil, protectErr
+		}
+	}
+
 	// Persist application-level metadata (description, exportable, tags, owner,
 	// and optional rotation policy) that the crypto backend does not store natively.
 	if kmsMeta, ok := keyMetadata.(*kms.KeyMetadata); ok {
@@ -640,10 +649,10 @@ func (k *kmsServiceImpl) GenerateKey(ctx context.Context, req *GenerateKeyReques
 		}
 
 		// A key without its metadata must not exist: delete the key this
-		// call created (the name check above refused an existing one) and
-		// the rotation policy it persisted, then fail, so the caller can
-		// retry the same name and the retry never inherits this attempt's
-		// policy. A cleanup that fails is carried in the returned error.
+		// call created (the name check above refused an existing one), the
+		// rotation policy and the deletion protection it persisted, then
+		// fail, so the caller can retry the same name and the retry never
+		// inherits this attempt's policy or protection. A cleanup that fails is carried in the returned error.
 		if storeErr := k.kmsManager.UpdateStoredMetadata(kmsMeta); storeErr != nil {
 			if k.metrics != nil {
 				k.metrics.errorsByType.With("kms_error", "generate_key").Inc()
@@ -655,6 +664,11 @@ func (k *kmsServiceImpl) GenerateKey(ctx context.Context, req *GenerateKeyReques
 			if policyPersisted {
 				if policyErr := k.persistRotationPolicy(ctx, keyID, nil); policyErr != nil {
 					cause = stderrors.Join(cause, policyErr)
+				}
+			}
+			if req.DeletionProtection {
+				if protectErr := k.removeDeletionProtection(ctx, keyID); protectErr != nil {
+					cause = stderrors.Join(cause, protectErr)
 				}
 			}
 			return nil, WrapError(cause, errors.ErrInternal, "kms.GenerateKey", "failed to store key metadata")
@@ -724,6 +738,15 @@ func (k *kmsServiceImpl) ImportKey(ctx context.Context, req *ImportKeyRequest) (
 			k.metrics.errorsByType.With("kms_error", "import_key").Inc()
 		}
 		return nil, WrapError(err, importKeyErrorCode(err), "kms.ImportKey", "failed to import key")
+	}
+
+	if req.DeletionProtection {
+		if protectErr := k.protectCreatedKey(ctx, keyID, "kms.ImportKey"); protectErr != nil {
+			if k.metrics != nil {
+				k.metrics.errorsByType.With("kms_error", "import_key").Inc()
+			}
+			return nil, protectErr
+		}
 	}
 
 	// Convert manager response to service response
@@ -1478,6 +1501,20 @@ func (k *kmsServiceImpl) DeleteKey(ctx context.Context, req *DeleteKeyRequest) (
 		return nil, err
 	}
 
+	// A key with deletion protection is deleted only with force.
+	if !req.Force {
+		protected, protectErr := k.deletionProtected(ctx, scopedKeyID)
+		if protectErr != nil {
+			return nil, protectErr
+		}
+		if protected {
+			if k.metrics != nil {
+				k.metrics.errorsByType.With("precondition_failed", "delete_key").Inc()
+			}
+			return nil, NewError(errors.ErrPreconditionFailed, "kms.DeleteKey", "key has deletion protection; set force to delete it")
+		}
+	}
+
 	// Call KMS manager to delete key
 	err = k.kmsManager.DeleteKey(ctx, scopedKeyID)
 	if err != nil {
@@ -1497,6 +1534,17 @@ func (k *kmsServiceImpl) DeleteKey(ctx context.Context, req *DeleteKeyRequest) (
 	// Release the name in the caller's tenant only; another tenant's key of
 	// the same name keeps its entry.
 	k.keyNames.Delete(scopedKeyID)
+
+	// The key is gone, so a record that cannot be removed does not fail the
+	// delete: it only keeps protection on for a later key of this name.
+	if req.Force {
+		if removeErr := k.removeDeletionProtection(ctx, scopedKeyID); removeErr != nil && k.logger != nil {
+			k.logger.WithFields(map[string]interface{}{
+				"key_id": req.KeyID,
+				"error":  removeErr.Error(),
+			}).Warn("DeleteKey: failed to remove the deletion protection record")
+		}
+	}
 
 	// Calculate deletion date based on pending window
 	pendingDays := req.PendingWindowDays
