@@ -56,6 +56,9 @@ type keyEntry struct {
 	// until is when an adopted key stops verifying; zero for the keys of
 	// the manager's own version record.
 	until time.Time
+	// heldAt is the version a displaced key was held in place of; zero for
+	// every other key.
+	heldAt uint32
 }
 
 // keySnapshot is an immutable view of the active key set. Reads load it
@@ -66,10 +69,11 @@ type keySnapshot struct {
 	// previous holds the superseded versions of the version record that
 	// still verify, rotationOverlap of them.
 	previous []keyEntry
-	// displaced holds the key this node held in place of the stored one
-	// until a re-read replaced it, at most displacedOverlap of them. It only
-	// verifies, sits outside the rotation overlap so it takes no version's
-	// place there, and leaves at the next version of the key.
+	// displaced holds the keys this node held by itself in place of a
+	// stored version (keyEntry.heldAt), at most displacedOverlap of them.
+	// They only verify, sit outside the rotation overlap so they take no
+	// version's place there, and leave when the version whose place they
+	// held leaves the overlap.
 	displaced []keyEntry
 	// adopted holds the keys adopted from another backend (the pre-upgrade
 	// key AdoptPreviousFromXKMSBackend keeps). They only verify: they are
@@ -88,8 +92,11 @@ type keySnapshot struct {
 // the current and previous public keys.
 const rotationOverlap = 1
 
-// displacedOverlap is the number of keys a node keeps verifiable after the
-// stored key took their place.
+// firstKeyVersion is the version of a key that was never rotated.
+const firstKeyVersion = 1
+
+// displacedOverlap is the number of keys a node keeps verifiable after a
+// stored version took their place.
 const displacedOverlap = 1
 
 // SigningKeyManager owns the OIDC token signing key material backed by xkms
@@ -867,11 +874,15 @@ func (m *SigningKeyManager) refreshLocked(ctx context.Context, reread bool) erro
 	if err != nil {
 		return err
 	}
+	attrs := es256KeyAttributes(m.cn, m.tenantID, m.storeType)
 	store := svc.KeyVersionStore()
 	if store == nil {
-		return nil
+		// No record names a version: the stored key itself is the only one.
+		if !reread {
+			return nil
+		}
+		return m.rereadLocked(ctx, attrs, prev, firstKeyVersion)
 	}
-	attrs := es256KeyAttributes(m.cn, m.tenantID, m.storeType)
 	rec, found, err := store.Load(ctx, attrs.TenantID, attrs.Backend, attrs.CN)
 	if err != nil {
 		return err
@@ -881,16 +892,15 @@ func (m *SigningKeyManager) refreshLocked(ctx context.Context, reread bool) erro
 		recorded = rec.Current
 	}
 	m.recordVersion.Store(recorded)
+	if !found && prev.version > firstKeyVersion {
+		return &SigningKeyRecordMissingError{CN: m.cn, Version: prev.version}
+	}
 	if !found || rec.Current == prev.version {
 		if !reread {
 			return nil
 		}
 		// Without a record the key is its own first version.
-		version := uint32(1)
-		if found {
-			version = max(version, rec.Current)
-		}
-		return m.rereadLocked(ctx, attrs, prev, version)
+		return m.rereadLocked(ctx, attrs, prev, max(recorded, firstKeyVersion))
 	}
 	current, err := versionEntry(ctx, attrs, rec.Current)
 	if err != nil {
