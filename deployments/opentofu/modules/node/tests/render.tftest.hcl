@@ -124,3 +124,167 @@ run "refuses_a_certificate_without_its_key" {
 
   expect_failures = [output.config_yaml]
 }
+
+run "refuses_a_certificate_path_with_a_space" {
+  command = plan
+
+  variables {
+    tls_certificate_path = "/run/my certs/node.crt"
+    tls_private_key_path = "/run/certs/node.key"
+  }
+
+  expect_failures = [var.tls_certificate_path]
+}
+
+run "refuses_a_private_key_path_with_a_colon" {
+  command = plan
+
+  variables {
+    tls_certificate_path = "/run/certs/node.crt"
+    tls_private_key_path = "/run/certs:old/node.key"
+  }
+
+  expect_failures = [var.tls_private_key_path]
+}
+
+run "refuses_a_ca_path_with_a_space" {
+  command = plan
+
+  variables {
+    tls_certificate_path = "/run/certs/node.crt"
+    tls_private_key_path = "/run/certs/node.key"
+    tls_ca_path          = "/run/my certs/ca.crt"
+  }
+
+  expect_failures = [var.tls_ca_path]
+}
+
+run "refuses_a_certificate_with_a_key_behind_it" {
+  command = plan
+
+  variables {
+    tls_certificate_pem  = "-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----\nPRIVATE KEY placeholder\n"
+    tls_private_key_path = "/run/certs/node.key"
+  }
+
+  expect_failures = [var.tls_certificate_pem]
+}
+
+run "refuses_a_ca_text_with_a_key_behind_it" {
+  command = plan
+
+  variables {
+    tls_certificate_path = "/run/certs/node.crt"
+    tls_private_key_path = "/run/certs/node.key"
+    tls_ca_pem           = "-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----\nPRIVATE KEY placeholder\n"
+  }
+
+  expect_failures = [var.tls_ca_pem]
+}
+
+# The cloud-init user data and the host's unit.
+
+run "cloud_init_user_data_defaults" {
+  command = plan
+
+  assert {
+    condition     = output.cloud_init_user_data == file("./tests/testdata/cloud-init.yaml")
+    error_message = "The defaults do not render tests/testdata/cloud-init.yaml."
+  }
+
+  assert {
+    condition = alltrue(concat(
+      [for m in output.mounts : strcontains(output.cloud_init_user_data, "--volume quicbaas-${m.name}:${m.target} ")],
+      [for p in output.ports : strcontains(output.cloud_init_user_data, "--publish ${p.port}:${p.port}/${p.protocol}")],
+    ))
+    error_message = "The unit's arguments do not carry every mount and port of the module."
+  }
+
+  assert {
+    condition     = !strcontains(output.cloud_init_user_data, "--device")
+    error_message = "A device is passed though tpm_device is not set."
+  }
+}
+
+run "cloud_init_passes_the_named_tpm_device" {
+  command = plan
+
+  variables {
+    tpm_device = "/dev/tpmrm0"
+  }
+
+  assert {
+    condition     = strcontains(output.cloud_init_user_data, " --device /dev/tpmrm0\n")
+    error_message = "The TPM device named by tpm_device is not passed into the container."
+  }
+}
+
+run "cloud_init_installs_no_package_for_an_empty_list" {
+  command = plan
+
+  variables {
+    container_engine_packages = []
+  }
+
+  assert {
+    condition     = !strcontains(output.cloud_init_user_data, "packages:")
+    error_message = "An empty container_engine_packages still installs packages."
+  }
+}
+
+run "cloud_init_mounts_a_key_given_by_path" {
+  command = plan
+
+  variables {
+    tls_certificate_pem  = "-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----\n"
+    tls_private_key_path = "/run/certs/node.key"
+  }
+
+  assert {
+    condition     = strcontains(output.cloud_init_user_data, "--volume /run/certs/node.key:/run/certs/node.key:ro") && !strcontains(output.cloud_init_user_data, "server.key")
+    error_message = "A key given by path is not mounted, or the user data names a placed key."
+  }
+}
+
+run "cloud_init_user_data_is_null_with_a_key_by_contents" {
+  command = plan
+
+  variables {
+    tls_certificate_pem = "-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----\n"
+    tls_private_key_pem = "-----BEGIN PLACEHOLDER-----\nno key\n-----END PLACEHOLDER-----\n"
+  }
+
+  assert {
+    condition     = output.cloud_init_user_data == null
+    error_message = "With tls_private_key_pem set the user data is rendered, and the host would start with a certificate and no key."
+  }
+
+  assert {
+    condition     = !issensitive(output.cloud_init_user_data)
+    error_message = "With tls_private_key_pem set the user data output is sensitive."
+  }
+
+  assert {
+    condition     = output.secret_files["/etc/quicbaas/server.key"].mode == "0600"
+    error_message = "The other outputs of a call that sets tls_private_key_pem are not rendered."
+  }
+}
+
+run "cloud_init_user_data_with_a_key_by_path" {
+  command = plan
+
+  variables {
+    tls_certificate_pem  = "-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----\n"
+    tls_private_key_path = "/run/certs/node.key"
+  }
+
+  assert {
+    condition     = output.cloud_init_user_data != null && strcontains(output.cloud_init_user_data, "/etc/quicbaas/server.crt")
+    error_message = "With the key given by path the user data is not rendered."
+  }
+
+  assert {
+    condition     = !issensitive(output.cloud_init_user_data)
+    error_message = "With the key given by path the user data output is sensitive."
+  }
+}

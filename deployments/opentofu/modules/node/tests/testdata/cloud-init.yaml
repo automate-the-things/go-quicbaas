@@ -1,0 +1,45 @@
+#cloud-config
+# User data of a go-quicbaas node, one rendering for every host. It can be
+# read through the cloud's metadata service, so it holds no private key.
+package_update: true
+packages:
+  - "docker.io"
+write_files:
+  - path: "/etc/quicbaas/config.yaml"
+    encoding: b64
+    content: IyBSZW5kZXJlZCBieSB0aGUgT3BlblRvZnUgbW9kdWxlIGRlcGxveW1lbnRzL29wZW50b2Z1L21vZHVsZXMvbm9kZS4KIyBUaGUgaW1hZ2Ugc2V0cyB0aGUgZGF0YSBkaXJlY3RvcnkgYW5kIHRoZSBVbml4IHNvY2tldC4Kc2VydmVyOgogIGhvc3Q6ICIwLjAuMC4wIgogIHNlYWxlZF9iaW5kX2hvc3Q6ICIxMjcuMC4wLjEiCiAgcmVzdDoKICAgIGVuYWJsZWQ6IHRydWUKICAgIHBvcnQ6IDgwODAKICBncnBjOgogICAgZW5hYmxlZDogdHJ1ZQogICAgcG9ydDogOTA5MAogIHVuaXg6CiAgICBlbmFibGVkOiB0cnVlCiAgbWNwOgogICAgZW5hYmxlZDogdHJ1ZQogICAgcG9ydDogODg4OApzdG9yYWdlOgogIGJhY2tlbmQ6IHBlYmJsZQpzZWFsOgogIGVuYWJsZWQ6IHRydWUKICBzdHJhdGVneTogYXV0bwppYW06CiAgc3BpZmZlX3RydXN0X2RvbWFpbjogImV4YW1wbGUub3JnIgpsb2dnaW5nOgogIGxldmVsOiAiaW5mbyIK
+    permissions: "0644"
+  - path: /etc/quicbaas/node.env
+    permissions: "0644"
+    content: |
+      QUICBAAS_IMAGE=registry.example/quicbaasd:v0
+      QUICBAAS_RUN_ARGS=--volume quicbaas-data:/data --volume /etc/quicbaas:/etc/quicbaas:ro --publish 8080:8080/tcp --publish 8080:8080/udp --publish 8888:8888/tcp --publish 9090:9090/tcp
+  - path: /etc/systemd/system/quicbaasd.service
+    permissions: "0644"
+    content: |
+      # A go-quicbaas node: the released quicbaasd image, started by the host's
+      # container engine. /etc/quicbaas/node.env names the image (by digest or tag)
+      # and the engine's arguments for the node's mounts, ports and devices; the
+      # OpenTofu module deployments/opentofu/modules/node renders it.
+      [Unit]
+      Description=go-quicbaas node
+      Wants=network-online.target
+      After=network-online.target docker.service
+      Requires=docker.service
+
+      [Service]
+      Type=exec
+      EnvironmentFile=/etc/quicbaas/node.env
+      ExecStartPre=-/usr/bin/docker rm --force quicbaasd
+      ExecStart=/usr/bin/docker run --rm --name quicbaasd $QUICBAAS_RUN_ARGS $QUICBAAS_IMAGE
+      ExecStop=-/usr/bin/docker stop --time 30 quicbaasd
+      TimeoutStopSec=45
+      Restart=on-failure
+      RestartSec=5
+
+      [Install]
+      WantedBy=multi-user.target
+runcmd:
+  - ["chown","1000:1000","/etc/quicbaas/config.yaml"]
+  - [systemctl, daemon-reload]
+  - [systemctl, enable, --now, quicbaasd.service]

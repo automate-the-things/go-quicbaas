@@ -1,0 +1,51 @@
+#cloud-config
+# User data of a go-quicbaas node, one rendering for every host. It can be
+# read through the cloud's metadata service, so it holds no private key.
+%{ if length(packages) > 0 ~}
+package_update: true
+packages:
+%{ for package in packages ~}
+  - ${jsonencode(package)}
+%{ endfor ~}
+%{ endif ~}
+write_files:
+%{ for path, content in files ~}
+  - path: ${jsonencode(path)}
+    encoding: b64
+    content: ${content}
+    permissions: "0644"
+%{ endfor ~}
+  - path: /etc/quicbaas/node.env
+    permissions: "0644"
+    content: |
+      QUICBAAS_IMAGE=${image}
+      QUICBAAS_RUN_ARGS=${run_args}
+  - path: /etc/systemd/system/quicbaasd.service
+    permissions: "0644"
+    content: |
+      # A go-quicbaas node: the released quicbaasd image, started by the host's
+      # container engine. /etc/quicbaas/node.env names the image (by digest or tag)
+      # and the engine's arguments for the node's mounts, ports and devices; the
+      # OpenTofu module deployments/opentofu/modules/node renders it.
+      [Unit]
+      Description=go-quicbaas node
+      Wants=network-online.target
+      After=network-online.target docker.service
+      Requires=docker.service
+
+      [Service]
+      Type=exec
+      EnvironmentFile=/etc/quicbaas/node.env
+      ExecStartPre=-/usr/bin/docker rm --force quicbaasd
+      ExecStart=/usr/bin/docker run --rm --name quicbaasd $QUICBAAS_RUN_ARGS $QUICBAAS_IMAGE
+      ExecStop=-/usr/bin/docker stop --time 30 quicbaasd
+      TimeoutStopSec=45
+      Restart=on-failure
+      RestartSec=5
+
+      [Install]
+      WantedBy=multi-user.target
+runcmd:
+  - ${jsonencode(concat(["chown", "${uid}:${gid}"], keys(files)))}
+  - [systemctl, daemon-reload]
+  - [systemctl, enable, --now, quicbaasd.service]
