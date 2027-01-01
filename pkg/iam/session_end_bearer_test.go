@@ -171,9 +171,9 @@ func TestEndBearerSession_UnavailableAndInvalidRefused(t *testing.T) {
 	requireLive(t, provider, "after the refusals", access, refresh)
 }
 
-// A login that cannot be told apart from another one is reported, never read
-// as signed out, but the presented bearer stops working.
-func TestEndBearerSession_AmbiguousRevokesTheBearer(t *testing.T) {
+// A login that cannot be told apart from another one is reported and nothing of
+// it ends, so the client can end all sessions with the same bearer.
+func TestEndBearerSession_AmbiguousRevokesNothing(t *testing.T) {
 	t.Parallel()
 	forEachLegacyLogin(t, func(t *testing.T, login *legacyLogin) {
 		accesses, refresh := login.renewTimes(t, 1)
@@ -184,8 +184,17 @@ func TestEndBearerSession_AmbiguousRevokesTheBearer(t *testing.T) {
 		if err := login.ender().EndBearerSession(context.Background(), login.caller(), accesses[0]); !errors.As(err, &ambiguous) || ambiguous.SessionID != sid {
 			t.Fatalf("err = %v, want SessionEndAmbiguousError for %s", err, sid)
 		}
-		login.requireAccess(t, "after the sign-out", accesses[0], false)
-		login.requireRenews(t, "after the sign-out", refresh, true)
+		login.requireAccess(t, "after the refused sign-out", accesses[0], true)
+		renewed, next, err := login.renew(refresh)
+		if err != nil {
+			t.Fatalf("the refresh token after the refused sign-out: %v", err)
+		}
+		if _, err := login.ender().EndUserSessions(context.Background(), login.root.TenantID, login.root.UserID); err != nil {
+			t.Fatalf("EndUserSessions: %v", err)
+		}
+		login.requireAccess(t, "after ending all sessions", accesses[0], false)
+		login.requireAccess(t, "the renewed one after ending all sessions", renewed, false)
+		login.requireRenews(t, "after ending all sessions", next, false)
 	})
 }
 

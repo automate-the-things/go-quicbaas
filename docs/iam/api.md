@@ -1040,7 +1040,7 @@ nothing.
 | `200` | The login is ended |
 | `400` | No access token is given |
 | `403` | The access token belongs to another account or tenant; nothing is ended |
-| `409` | The login cannot be told apart from another one; ending all sessions ends it |
+| `409` | The login cannot be told apart from another one, and nothing is ended; the access token still works, and ending all sessions with it ends the login |
 | `500` | The login could not be ended; the call can be repeated |
 | `503` | Credential revocation is not available |
 
