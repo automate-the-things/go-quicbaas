@@ -1,6 +1,6 @@
 # Reverse proxy
 
-> **Status: NORMATIVE** · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Last verified: 2027-01-01
 > In progress. Only the part under [On main](#on-main) exists. Plan: [4334](../plans/4334.md).
 
 ## Scope
@@ -9,7 +9,8 @@ One reverse proxy for the HTTP routes a service declares, with a certificate for
 
 ## On main
 
-- The engine. It matches a request by exact host and then by the longest path prefix (a path with a `.` or `..` segment has no route), balances over the backends of a pool in turn, and serves HTTP/1.1 and HTTP/2 over the TLS configuration it is given.
+- The engine. It matches a request by exact host and then by the longest path prefix (a path with a `.` or `..` segment has no route), balances over the backends of a pool in turn, and serves HTTP/1.1 and HTTP/2. A listener with TLS serves TLS 1.3 only.
+- A certificate for each host. It is chosen by the server name of the handshake, and a name no route serves is refused there. See [user.md](user.md).
 - `Reload` replaces the routes and pools while it runs. A pool that did not change keeps its open connections; a refused configuration changes nothing. A changed listener takes effect at the next start.
 - No node runs the engine yet, so a declared route is not served.
 
@@ -21,7 +22,8 @@ The engine imports no other package of this repository or of the platform. A hos
 |---|---|---|
 | `Auth` | Checks the caller of a route whose `auth.mode` is not `public`. It may report the checks it can make (`CapabilityReporter`) | A configuration with such a route is refused; so is a route that asks for a check the chain does not report, and a public route that asks for any |
 | `Trust` | Supplies the TLS configuration for the backends of a pool that names a trust class | A configuration with such a pool is refused, also when `Trust` returns no TLS configuration for the class |
-| `ServerTLS` | Ends TLS on the listeners | Only public routes are accepted, and they are served without TLS |
+| `ServerTLS` | Ends TLS on the listeners. One whose highest version is below TLS 1.3 is refused | Without `Certificates` too, only public routes are accepted, and they are served without TLS |
+| `Certificates` | Supplies the certificate for the server name of each handshake, with a signer for its key | `ServerTLS` chooses the certificate, and the engine refuses no name |
 | `Meter` | Counts the traffic of a listener that names a tenant | A configuration with such a listener is refused |
 | `Audit` | Receives an event for each refusal, each error, each request with no route, and each caller that passed its check | Events are dropped |
 | `Logger` | Receives log lines | The process's default logger is used |
