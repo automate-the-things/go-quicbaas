@@ -207,6 +207,10 @@ type AppStorage interface {
 	// DeleteApp removes an application.
 	DeleteApp(ctx context.Context, clientID string) error
 
+	// DeleteAppByTenant removes the application tenantID holds under clientID
+	// and nothing of another tenant. It is not found when tenantID holds none.
+	DeleteAppByTenant(ctx context.Context, tenantID, clientID string) error
+
 	// ListApps retrieves applications for a tenant.
 	ListApps(ctx context.Context, tenantID string, opts ListOptions) ([]*Application, error)
 

@@ -490,15 +490,20 @@ func (m *AppManager) DeleteApp(ctx context.Context, clientID string) error {
 	return m.DeleteAppInTenant(ctx, "", clientID)
 }
 
-// DeleteAppInTenant deletes an application, requiring it to belong to tenantID.
-// An empty tenantID falls back to the unscoped delete.
+// DeleteAppInTenant deletes the application tenantID holds under clientID. An
+// application of another tenant is not found, also when it has the same client
+// ID. An empty tenantID falls back to the unscoped delete.
 func (m *AppManager) DeleteAppInTenant(ctx context.Context, tenantID, clientID string) error {
+	var err error
 	if tenantID != "" {
-		if _, err := m.storage.GetAppByTenant(ctx, tenantID, clientID); err != nil {
+		err = m.storage.DeleteAppByTenant(ctx, tenantID, clientID)
+		if dberrors.IsNotFound(err) {
 			return err
 		}
+	} else {
+		err = m.storage.DeleteApp(ctx, clientID)
 	}
-	if err := m.storage.DeleteApp(ctx, clientID); err != nil {
+	if err != nil {
 		return &IAMContextError{Message: "failed to delete application", Cause: err}
 	}
 	return nil
