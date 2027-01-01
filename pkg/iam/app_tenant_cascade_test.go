@@ -261,6 +261,85 @@ func TestDeleteTenant_RefusesAStoreWithoutGuardedWrites(t *testing.T) {
 	}
 }
 
+// TestTenantManager_RefusesAStoreWithoutGuardedWrites proves the manager asks
+// the storage whether it can delete a tenant before it removes the first user,
+// the prompts, the key or the database of the tenant.
+func TestTenantManager_RefusesAStoreWithoutGuardedWrites(t *testing.T) {
+	const tenantID = "tenant-kept"
+	ctx := context.Background()
+	kv := newMockKVStore()
+	createTenants(t, NewBackendStorage(kv), tenantID)
+	seedScopedApp(t, kv, tenantID, "app_kept")
+	before := maps.Clone(kv.(*mockKVStore).data)
+
+	users := NewMemoryStorage()
+	userIDs := seedTenantUsers(t, users, tenantID, 2)
+	prompts := &purgingPromptSeeder{}
+	keys := newMockDEKProvisioner()
+	if err := keys.ProvisionDEK(ctx, tenantID); err != nil {
+		t.Fatalf("ProvisionDEK: %v", err)
+	}
+	databases := &residueProvisioner{}
+	mgr := NewDefaultTenantManager(NewBackendStorage(&unguardedKVStore{KVStore: kv}))
+	mgr.SetUserStorage(users)
+	mgr.SetPromptSeeder(prompts)
+	mgr.SetDEKProvisioner(keys)
+	mgr.SetProvisioner(databases)
+
+	err := mgr.DeleteTenant(ctx, tenantID)
+	if err == nil || !strings.Contains(err.Error(), "guarded writes") {
+		t.Errorf("DeleteTenant = %v, want a refusal", err)
+	}
+	for _, id := range userIDs {
+		if _, err := users.GetUser(ctx, tenantID, id); err != nil {
+			t.Errorf("user %d after the refusal: %v", id, err)
+		}
+	}
+	if len(prompts.purged) != 0 {
+		t.Errorf("the prompts of %v were purged", prompts.purged)
+	}
+	if !keys.isProvisioned(tenantID) {
+		t.Error("the key of the tenant is gone")
+	}
+	if databases.deprovisioned {
+		t.Error("the database of the tenant is gone")
+	}
+	if !maps.EqualFunc(before, kv.(*mockKVStore).data, bytes.Equal) {
+		t.Error("the refused deletion changed the store")
+	}
+}
+
+// TestTenantManager_DeleteKeepsTheCodeOfAConflict proves the caller of the
+// manager is told of a conflict, and of no other failure as one.
+func TestTenantManager_DeleteKeepsTheCodeOfAConflict(t *testing.T) {
+	const tenantID, clientID = "tenant-busy", "app_busy"
+	for name, tc := range map[string]struct {
+		wrap func(guardedStoreKV) interfaces.KVStore
+		want dberrors.ErrorCode
+	}{
+		"conflict": {
+			wrap: func(kv guardedStoreKV) interfaces.KVStore {
+				return &contendedKV{guardedStoreKV: kv, key: legacyAppKey(clientID)}
+			},
+			want: dberrors.ErrConflict,
+		},
+		"store fault": {
+			wrap: func(kv guardedStoreKV) interfaces.KVStore {
+				return &deleteFaultKV{guardedStoreKV: kv, key: appKey(tenantID, clientID)}
+			},
+			want: dberrors.ErrStorage,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			kv := newMockKVStore()
+			createTenants(t, NewBackendStorage(kv), tenantID)
+			putApp(t, kv, tenantID, legacyAppKey(clientID), seedScopedApp(t, kv, tenantID, clientID))
+			mgr := NewDefaultTenantManager(NewBackendStorage(tc.wrap(guardedStore(t, kv))))
+			requireCode(t, mgr.DeleteTenant(context.Background(), tenantID), tc.want)
+		})
+	}
+}
+
 // writeFaultKV fails every write of one key and serves everything else.
 type writeFaultKV struct {
 	guardedStoreKV
@@ -508,15 +587,7 @@ func TestAppWrites_LostEveryRoundIsAConflict(t *testing.T) {
 				seedTenantWithApp(t, kv, clientID)
 				contended := &contendedKV{guardedStoreKV: guardedStore(t, kv), key: key}
 				err := write(NewBackendStorage(contended))
-				var conflict *dberrors.QBError
-				for e := err; e != nil; e = errors.Unwrap(e) {
-					if qe, ok := e.(*dberrors.QBError); ok {
-						conflict = qe
-					}
-				}
-				if conflict == nil || conflict.Code != dberrors.ErrConflict {
-					t.Errorf("write = %v, want a conflict", err)
-				}
+				requireCode(t, err, dberrors.ErrConflict)
 				if contended.reads != reads {
 					t.Errorf("%d reads, want %d", contended.reads, reads)
 				}

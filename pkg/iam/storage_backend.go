@@ -589,7 +589,7 @@ func (s *BackendStorage) DeleteTenant(ctx context.Context, id string) error {
 	// 3. Delete apps and their indexes
 	if err := s.deleteTenantApps(ctx, id); err != nil {
 		return &dberrors.QBError{
-			Code: dberrors.ErrInternal,
+			Code: conflictOr(err, dberrors.ErrInternal),
 			Op:   "iam.tenant.delete.apps",
 			Err:  err,
 		}
@@ -1615,6 +1615,17 @@ func (s *BackendStorage) dropLeftAppIndex(ctx context.Context, op, tenantID, cli
 // guardedAppRounds bounds the rounds of a conditional application change
 // that lose their compare-and-swap to another writer.
 const guardedAppRounds = 4
+
+// conflictOr returns the code an error that wraps err answers with: a lost
+// conditional write stays a conflict, which the caller may repeat, and every
+// other failure has the given code.
+func conflictOr(err error, code dberrors.ErrorCode) dberrors.ErrorCode {
+	var coded *dberrors.QBError
+	if errors.As(err, &coded) && coded.Code == dberrors.ErrConflict {
+		return dberrors.ErrConflict
+	}
+	return code
+}
 
 // requireGuardedWrites refuses, before anything is written, a change that
 // needs the store's guarded create, replace and delete when one is missing.
