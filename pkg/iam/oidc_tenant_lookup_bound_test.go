@@ -112,13 +112,16 @@ func TestResolver_DedicatedRefreshAnswersWhileGlobalStalls(t *testing.T) {
 	require.NoError(t, res.err)
 	require.Equal(t, rotated.pub, res.pub)
 	require.Less(t, took, 2*lookupBound)
+	wait := time.Duration(tenantB.lastUnknownKIDRefresh.Load() - b.global.lastUnknownKIDRefresh.Load())
+	require.Less(t, wait, lookupBound/2, "the dedicated refresh started after the wait for the global one")
 	b.global.unknownKIDMu.Lock()
 	defer b.global.unknownKIDMu.Unlock()
 	require.NotNil(t, b.global.unknownKIDFlight, "the global refresh ended, it was to stall")
 }
 
 // TestResolver_ConcurrentLookupsStartOneWorkerPerManager proves lookups
-// arriving together share each manager's refresh.
+// arriving while the refreshes run share each manager's refresh, also those
+// that arrive once the interval of the refresh has passed.
 func TestResolver_ConcurrentLookupsStartOneWorkerPerManager(t *testing.T) {
 	var started atomic.Int64
 	prev := unknownKIDWorkerHook
@@ -133,7 +136,10 @@ func TestResolver_ConcurrentLookupsStartOneWorkerPerManager(t *testing.T) {
 
 	const lookups = 8
 	results := make(chan lookupResult, lookups)
-	for range lookups {
+	for i := range lookups {
+		if i == lookups/2 {
+			time.Sleep(2 * unknownKIDRefreshInterval)
+		}
 		go func() {
 			res, _ := resolve(context.Background(), n, "never-issued-kid")
 			results <- res
