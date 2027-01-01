@@ -598,6 +598,56 @@ func (s *BackendStorage) swapSelfRegistration(ctx context.Context, tenantID stri
 	return nil, &SelfRegistrationClaimError{TenantID: tenantID, Reason: SelfRegistrationClaimLost}
 }
 
+// removeTenantRecord removes the record of tenantID, and nothing else, while
+// check accepts it. Both run under the storage lock.
+func (m *MemoryStorage) removeTenantRecord(_ context.Context, tenantID string, check func(*Tenant) error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	cur, exists := m.tenants[tenantID]
+	if !exists {
+		return NewTenantNotFoundError(tenantID)
+	}
+	if err := check(copySelfRegTenant(cur)); err != nil {
+		return err
+	}
+	delete(m.tenants, tenantID)
+	return nil
+}
+
+// removeTenantRecord removes the record of tenantID, and no other key, while
+// check accepts it. The delete is conditional on the stored bytes, so a record
+// that changed between the read and the delete is read and checked again. A
+// store without a conditional delete refuses; there is no plain delete.
+func (s *BackendStorage) removeTenantRecord(ctx context.Context, tenantID string, check func(*Tenant) error) error {
+	if s.deleter == nil {
+		return &SelfRegistrationClaimError{TenantID: tenantID, Reason: SelfRegistrationClaimUnsupported}
+	}
+	key := tenantKey(tenantID)
+	ctx = tenantCatalogContext(ctx)
+	for range selfRegistrationClaimAttempts {
+		raw, err := s.get(ctx, key)
+		if err != nil {
+			return err
+		}
+		var cur Tenant
+		if err := json.Unmarshal(raw, &cur); err != nil {
+			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.tenant.remove_record", Err: err}
+		}
+		if err := check(&cur); err != nil {
+			return err
+		}
+		deleted, err := s.deleter.CompareAndDelete(ctx, key, raw)
+		if err != nil {
+			return err
+		}
+		if deleted {
+			return nil
+		}
+	}
+	return &SelfRegistrationClaimError{TenantID: tenantID, Reason: SelfRegistrationClaimLost}
+}
+
 func (m *DefaultTenantManager) selfRegistrationFencer(tenantID string) (selfRegistrationFenceStorage, error) {
 	if err := validateTenantIDPattern(tenantID); err != nil {
 		return nil, err

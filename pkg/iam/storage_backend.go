@@ -523,7 +523,17 @@ func (s *BackendStorage) DeleteTenant(ctx context.Context, id string) error {
 		return err
 	}
 
-	// Cascade delete all tenant data
+	if err := s.cascadeTenant(ctx, id); err != nil {
+		return err
+	}
+
+	// Finally delete the tenant record
+	return s.delete(cctx, key)
+}
+
+// cascadeTenant removes the data this storage holds of tenant id, all but the
+// tenant record: roles, policies, apps, sessions, settings and quotas.
+func (s *BackendStorage) cascadeTenant(ctx context.Context, id string) error {
 	tenantPrefix := KeyPrefixTenant + id
 
 	// 1. Delete roles, and the name index that points at them — an index entry
@@ -580,8 +590,7 @@ func (s *BackendStorage) DeleteTenant(ctx context.Context, id string) error {
 	// 6. Delete tenant quota (ignore not found)
 	_ = s.delete(ctx, tenantQuotaKey(id))
 
-	// 7. Finally delete the tenant record
-	return s.delete(cctx, key)
+	return nil
 }
 
 // ListTenants retrieves tenants with pagination.
