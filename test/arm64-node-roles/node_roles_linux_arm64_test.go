@@ -19,8 +19,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -34,43 +36,59 @@ func TestPiNodeRoles(t *testing.T) {
 	// roles the same QuicBaaS profile: embedded, file storage, no Raft.
 	for _, role := range []string{"control-plane", "compute", "gateway"} {
 		t.Run(role, func(t *testing.T) {
-			dir := t.TempDir()
-			cfg := config.EmbeddedConfig()
-			cfg.Server.Mode = config.ServerModeStandalone
-			cfg.Storage.Backend = config.StorageBackendFile
-			cfg.Storage.DataDir = dir
-			cfg.Storage.WALDir = filepath.Join(dir, "wal")
-			cfg.Storage.CacheSize = 64 << 20
-			cfg.Raft.NodeID = 1
-			cfg.Raft.RequestTimeout = 30 * time.Second
-			cfg.IAM.SPIFFETrustDomain = "example.internal"
-			cfg.Logging.Level = "warn"
-
-			srv, err := server.NewServer(cfg)
-			if err != nil {
-				t.Fatalf("construct embedded node: %v", err)
-			}
-			t.Cleanup(func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				defer cancel()
-				if err := srv.Shutdown(ctx); err != nil {
-					t.Errorf("shut down embedded node: %v", err)
-				}
-			})
-			if err := srv.Start(); err != nil {
-				t.Fatalf("start embedded node: %v", err)
-			}
-
-			svc := srv.Service()
-			if !srv.IsStarted() || svc == nil || srv.GetQRDBNodeClient() == nil {
-				t.Fatal("embedded node did not expose its service and datastore after startup")
-			}
-			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-			defer cancel()
-			if err := checkReadiness(ctx, svc.Readiness); err != nil {
+			if err := startPiNode(t, t.TempDir()); err != nil {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func startPiNode(t *testing.T, dir string) error {
+	t.Helper()
+	cfg := config.EmbeddedConfig()
+	cfg.Server.Mode = config.ServerModeStandalone
+	cfg.Storage.Backend = config.StorageBackendFile
+	cfg.Storage.DataDir = dir
+	cfg.Storage.WALDir = filepath.Join(dir, "wal")
+	cfg.Storage.CacheSize = 64 << 20
+	cfg.Raft.NodeID = 1
+	cfg.Raft.RequestTimeout = 30 * time.Second
+	cfg.IAM.SPIFFETrustDomain = "example.internal"
+	cfg.Logging.Level = "warn"
+
+	srv, err := server.NewServer(cfg)
+	if err != nil {
+		return fmt.Errorf("construct embedded node: %w", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(ctx); err != nil {
+			t.Errorf("shut down embedded node: %v", err)
+		}
+	})
+	if err := srv.Start(); err != nil {
+		return fmt.Errorf("start embedded node: %w", err)
+	}
+
+	svc := srv.Service()
+	if !srv.IsStarted() || svc == nil || srv.GetQRDBNodeClient() == nil {
+		return errors.New("embedded node did not expose its service and datastore after startup")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	return checkReadiness(ctx, svc.Readiness)
+}
+
+func TestPiNodeRejectsBlockedDataDirectory(t *testing.T) {
+	blocked := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatalf("create file to block the data directory: %v", err)
+	}
+
+	err := startPiNode(t, filepath.Join(blocked, "data"))
+	if !errors.Is(err, syscall.ENOTDIR) {
+		t.Fatalf("start node with a blocked data directory: got %v, want ENOTDIR", err)
 	}
 }
 
