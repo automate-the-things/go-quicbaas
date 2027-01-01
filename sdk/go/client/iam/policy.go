@@ -19,6 +19,7 @@ package iam
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"strconv"
 	"strings"
@@ -958,6 +959,16 @@ func convertToPolicy(resp interface{}) (*Policy, bool) {
 	} else if v, ok := respMap["updated"].(string); ok {
 		if t, err := time.Parse(time.RFC3339, v); err == nil {
 			policy.UpdatedAt = t
+		}
+	}
+
+	// Handle the policy document: []byte, or its base64 form from JSON.
+	switch v := respMap["spec_yaml"].(type) {
+	case []byte:
+		policy.SpecYAML = v
+	case string:
+		if specYAML, err := base64.StdEncoding.DecodeString(v); err == nil {
+			policy.SpecYAML = specYAML
 		}
 	}
 

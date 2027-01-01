@@ -25,10 +25,46 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
+
+// PolicyDocumentEncodeError reports a stored policy that does not encode as
+// the spec_yaml document of a read.
+type PolicyDocumentEncodeError struct {
+	Name  string
+	Cause error
+}
+
+// Error implements the error interface.
+func (e *PolicyDocumentEncodeError) Error() string {
+	return "iam.policy.encode: spec_yaml of policy " + e.Name + ": " + e.Cause.Error()
+}
+
+// Unwrap returns the YAML encoder's error.
+func (e *PolicyDocumentEncodeError) Unwrap() error { return e.Cause }
+
+// policyReadView is the answer of a policy read, and of a create or update,
+// which answer with the read-back policy: the policy view plus spec_yaml, the complete stored policy as gRPC and the embedded transport
+// return it, in the encoding the create and update bodies take. A client
+// edits that document and stores it again.
+type policyReadView struct {
+	iam.PolicyView
+	SpecYAML []byte `json:"spec_yaml"`
+}
+
+// newPolicyReadView wraps a policy for a read. A record that failed to load
+// is encoded too: its document holds what the strict load kept, never the
+// refused values.
+func newPolicyReadView(policy *iam.Policy) (policyReadView, error) {
+	specYAML, err := yaml.Marshal(policy)
+	if err != nil {
+		return policyReadView{}, &PolicyDocumentEncodeError{Name: policy.Metadata.Name, Cause: err}
+	}
+	return policyReadView{PolicyView: iam.NewPolicyView(policy), SpecYAML: specYAML}, nil
+}
 
 // ListPolicies handles GET /api/v1/tenants/{tenant_id}/policies - List policies in a tenant.
 func (h *IAMHandler) ListPolicies(w http.ResponseWriter, r *http.Request) {
@@ -92,8 +128,15 @@ func (h *IAMHandler) ListPolicies(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Build response
+	views := make([]policyReadView, len(policies))
+	for i, policy := range policies {
+		if views[i], err = newPolicyReadView(policy); err != nil {
+			h.server.handleServiceError(w, r, err)
+			return
+		}
+	}
 	resp := map[string]interface{}{
-		"policies": iam.NewPolicyViews(policies),
+		"policies": views,
 		"limit":    limit,
 		"offset":   offset,
 	}
@@ -416,7 +459,13 @@ func (h *IAMHandler) CreatePolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	RespondJSON(w, r, http.StatusCreated, created)
+	view, err := newPolicyReadView(created)
+	if err != nil {
+		h.server.handleServiceError(w, r, iam.MarkReplayUnsafe(err))
+		return
+	}
+
+	RespondJSON(w, r, http.StatusCreated, view)
 }
 
 // GetPolicy handles GET /api/v1/tenants/{tenant_id}/policies/{policy_name} - Get a specific policy.
@@ -467,7 +516,13 @@ func (h *IAMHandler) GetPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	RespondJSON(w, r, http.StatusOK, iam.NewPolicyView(policy))
+	view, err := newPolicyReadView(policy)
+	if err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+
+	RespondJSON(w, r, http.StatusOK, view)
 }
 
 // UpdatePolicy handles PUT /api/v1/tenants/{tenant_id}/policies/{policy_name} - Update a policy.
@@ -573,7 +628,13 @@ func (h *IAMHandler) UpdatePolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	RespondJSON(w, r, http.StatusOK, updated)
+	view, err := newPolicyReadView(updated)
+	if err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+
+	RespondJSON(w, r, http.StatusOK, view)
 }
 
 // policyEngine returns the service's policy engine, or answers the request
