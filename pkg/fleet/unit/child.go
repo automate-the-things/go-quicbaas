@@ -149,7 +149,7 @@ func startProgram(st *childState) error {
 	for i, ins := range st.cfg.Filter.Program {
 		filter[i] = unix.SockFilter{Code: ins.Op, Jt: ins.Jt, Jf: ins.Jf, K: ins.K}
 	}
-	prog := unix.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]} // #nosec G115 -- at most maxFilterLen
+	prog := unix.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]} // at most maxFilterLen
 	// The error number takes the place of the blanks.
 	failed := []byte(`{"Step":"start the program","Errno":    }`)
 	digits := failed[len(failed)-5 : len(failed)-1]

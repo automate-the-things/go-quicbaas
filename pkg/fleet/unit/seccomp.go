@@ -169,7 +169,7 @@ func seccompReturn(action specs.LinuxSeccompAction, errno *uint) (uint32, error)
 			if *errno > maxErrno {
 				return 0, badProfile("errno %d is above %d", *errno, maxErrno)
 			}
-			code = uint32(*errno) // #nosec G115 -- at most maxErrno
+			code = uint32(*errno)
 		}
 		return unix.SECCOMP_RET_ERRNO | code, nil
 	}
@@ -199,7 +199,7 @@ func runsCall(ret uint32) bool {
 // strictness orders filter returns from the most restrictive (lowest) up, as
 // the kernel does between filters: by the action part as a signed number.
 func strictness(ret uint32) int32 {
-	return int32(ret & unix.SECCOMP_RET_ACTION_FULL) // #nosec G115 -- the kernel's own reading
+	return int32(ret & unix.SECCOMP_RET_ACTION_FULL)
 }
 
 // seccompRules resolves the calls of a profile, the most restrictive first.
@@ -300,8 +300,9 @@ func assembleRules(rules []seccompRule, def uint32, arch *seccompArch) []bpf.Ins
 	}
 	for _, r := range rules {
 		conds := conditions(r.args)
-		// A call that is not this rule's skips the conditions and the return.
-		skip := uint8(len(conds) + 1) // #nosec G115 -- at most six conditions of six instructions
+		// A call that is not this rule's skips the conditions and the return:
+		// at most six conditions of six instructions, and one.
+		skip := uint8(len(conds) + 1)
 		out = append(out, bpf.JumpIf{Cond: bpf.JumpEqual, Val: r.nr, SkipFalse: skip})
 		out = append(out, conds...)
 		out = append(out, bpf.RetConstant{Val: r.ret})
@@ -330,7 +331,7 @@ func conditions(args []specs.LinuxSeccompArg) []bpf.Instruction {
 		if !ok {
 			continue
 		}
-		past := uint8(len(out) - i) // #nosec G115 -- at most 36: past the rest and the return
+		past := uint8(len(out) - i) // at most 36: past the rest and the return
 		if jump.SkipTrue == failSkip {
 			jump.SkipTrue = past
 		}
@@ -345,10 +346,10 @@ func conditions(args []specs.LinuxSeccompArg) []bpf.Instruction {
 // condition compiles one condition on a 64-bit argument, compared as two
 // words.
 func condition(arg specs.LinuxSeccompArg) []bpf.Instruction {
-	off := seccompArgsOffset + 8*uint32(arg.Index) // #nosec G115 -- the index is at most 5
+	off := seccompArgsOffset + 8*uint32(arg.Index) // the index is at most 5
 	loadLo := bpf.LoadAbsolute{Off: off, Size: 4}
 	loadHi := bpf.LoadAbsolute{Off: off + 4, Size: 4}
-	hi, lo := uint32(arg.Value>>32), uint32(arg.Value&math.MaxUint32) // #nosec G115 -- the two words
+	hi, lo := uint32(arg.Value>>32), uint32(arg.Value&math.MaxUint32)
 	switch arg.Op {
 	case specs.OpNotEqual:
 		return []bpf.Instruction{
@@ -378,7 +379,7 @@ func condition(arg specs.LinuxSeccompArg) []bpf.Instruction {
 			loadLo, bpf.JumpIf{Cond: last, Val: lo, SkipTrue: failSkip},
 		}
 	case specs.OpMaskedEqual:
-		wantHi, wantLo := uint32(arg.ValueTwo>>32), uint32(arg.ValueTwo&math.MaxUint32) // #nosec G115 -- the two words
+		wantHi, wantLo := uint32(arg.ValueTwo>>32), uint32(arg.ValueTwo&math.MaxUint32)
 		return []bpf.Instruction{
 			loadHi, bpf.ALUOpConstant{Op: bpf.ALUOpAnd, Val: hi},
 			bpf.JumpIf{Cond: bpf.JumpEqual, Val: wantHi, SkipFalse: failSkip},
