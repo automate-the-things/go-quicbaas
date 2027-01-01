@@ -27,13 +27,10 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -70,8 +67,6 @@ func remoteDaemonReg(id, host string, backends ...string) *orchestration.FleetNo
 func cachePool(regs ...*orchestration.FleetNode) *remoteBackendPool {
 	return &remoteBackendPool{
 		registry:    &strictMockRegistry{agents: regs},
-		centralCred: &OrchestratorDaemonClient{ClientID: "id", ClientSecret: "sec"},
-		tokenURL:    "https://127.0.0.1:19999/oauth2/token",
 		logger:      strictNoopLogger{},
 		entries:     map[string]*pooledDaemon{},
 		nodeLinkTLS: constructionNodeLinkTLS,
@@ -133,47 +128,40 @@ func TestBackendFor_CacheHit(t *testing.T) {
 	}
 }
 
-// authWitnessDaemon is a daemon that records the authorization metadata its
-// ListModels RPC arrives with.
+// authWitnessDaemon is a daemon that records the metadata its ListModels RPC
+// arrives with.
 type authWitnessDaemon struct {
 	proto.UnimplementedFleetRuntimeServer
 
-	mu   sync.Mutex
-	auth []string
+	mu sync.Mutex
+	md metadata.MD
 }
 
 func (d *authWitnessDaemon) ListModels(ctx context.Context, req *proto.ListModelsRequest) (*proto.ListModelsResponse, error) {
 	md, _ := metadata.FromIncomingContext(ctx)
 	d.mu.Lock()
-	d.auth = append([]string(nil), md.Get("authorization")...)
+	d.md = md
 	d.mu.Unlock()
 	return &proto.ListModelsResponse{Backend: req.GetBackend(), Models: []string{"m"}}, nil
 }
 
-func (d *authWitnessDaemon) authorization() []string {
+func (d *authWitnessDaemon) received() metadata.MD {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.auth
+	return d.md
 }
 
-// TestRemoteBackendPool_NetworkBackendSendsTheBearerToken: no RPC goes out
-// unauthenticated. A daemon reached over the network (no embedded listener)
-// receives the central's bearer token on the RPC itself.
-func TestRemoteBackendPool_NetworkBackendSendsTheBearerTokenOnlyOverVerifiedTLS(t *testing.T) {
+// TestRemoteBackendPool_NetworkBackendCallsOnlyOverVerifiedTLS: a daemon
+// reached over the network (no embedded listener) is called only over TLS that
+// verifies it, and the call carries no bearer token: the control plane's client
+// certificate authenticates it.
+func TestRemoteBackendPool_NetworkBackendCallsOnlyOverVerifiedTLS(t *testing.T) {
 	t.Parallel()
 
-	tokenSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"access_token":"central.jwt","token_type":"Bearer","expires_in":3600}`))
-	}))
-	t.Cleanup(tokenSrv.Close)
-	// The CA chain the pool trusts holds the certificate the TLS daemon below
-	// serves (httptest's, valid for 127.0.0.1).
-	caPath := filepath.Join(t.TempDir(), "ca-chain.crt")
-	if err := os.WriteFile(caPath,
-		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tokenSrv.Certificate().Raw}), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// certSrv supplies the certificate the TLS daemon below serves (httptest's,
+	// valid for 127.0.0.1).
+	certSrv := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(certSrv.Close)
 
 	serve := func(opts ...grpc.ServerOption) (*authWitnessDaemon, string) {
 		lis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -190,14 +178,12 @@ func TestRemoteBackendPool_NetworkBackendSendsTheBearerTokenOnlyOverVerifiedTLS(
 	call := func(addr string) error {
 		reg := remoteDaemonReg("daemon-"+addr, addr)
 		pool := cachePool(reg)
-		pool.tokenURL = tokenSrv.URL + "/oauth2/token"
-		pool.caCertPath = caPath
-		// The node link verifies the daemon against the same CA and presents
+		// The node link verifies the daemon against that certificate and presents
 		// the control plane's certificate (mutual TLS).
 		roots := x509.NewCertPool()
-		roots.AddCert(tokenSrv.Certificate())
+		roots.AddCert(certSrv.Certificate())
 		pool.nodeLinkTLS = func() *tls.Config {
-			return &tls.Config{Certificates: tokenSrv.TLS.Certificates, RootCAs: roots, MinVersion: tls.VersionTLS12}
+			return &tls.Config{Certificates: certSrv.TLS.Certificates, RootCAs: roots, MinVersion: tls.VersionTLS12}
 		}
 		remote := remoteBackendOrFail(t, pool, reg, "ollama")
 		t.Cleanup(func() { _ = remote.CloseAll() })
@@ -205,26 +191,29 @@ func TestRemoteBackendPool_NetworkBackendSendsTheBearerTokenOnlyOverVerifiedTLS(
 		return err
 	}
 
-	// A plaintext daemon never sees the central bearer token: the pool dials
-	// TLS, so the handshake fails before any request is written.
+	// A plaintext daemon never receives a call: the pool dials TLS, so the handshake fails before any request is written.
 	plain, plainAddr := serve()
 	if err := call(plainAddr); err == nil {
 		t.Fatal("a remote backend completed an RPC against a plaintext daemon")
 	}
-	if got := plain.authorization(); len(got) != 0 {
-		t.Fatalf("the plaintext daemon received authorization %q", got)
+	if got := plain.received(); got != nil {
+		t.Fatalf("the plaintext daemon received a call with metadata %v", got)
 	}
 
-	// A daemon whose certificate verifies against the CA chain receives it.
+	// A daemon whose certificate verifies receives the call, with no bearer token.
 	secure, secureAddr := serve(grpc.Creds(credentials.NewTLS(&tls.Config{
-		Certificates: tokenSrv.TLS.Certificates,
+		Certificates: certSrv.TLS.Certificates,
 		MinVersion:   tls.VersionTLS12,
 	})))
 	if err := call(secureAddr); err != nil {
 		t.Fatalf("ListModels over verified TLS: %v", err)
 	}
-	if got := secure.authorization(); len(got) != 1 || got[0] != "Bearer central.jwt" {
-		t.Fatalf("the daemon RPC must carry the central bearer token, got authorization %q", got)
+	got := secure.received()
+	if got == nil {
+		t.Fatal("the verified daemon did not receive the call")
+	}
+	if auth := got.Get("authorization"); len(auth) != 0 {
+		t.Fatalf("the daemon RPC carries authorization %q, want none", auth)
 	}
 }
 
@@ -475,7 +464,6 @@ func newPooledRemoteBackend(
 		Registration:    reg,
 		Backend:         backend,
 		Logger:          strictNoopLogger{},
-		TokenSource:     cachePool().newTokenSource(),
 		ClientTLSConfig: constructionNodeLinkTLS(),
 	})
 	if err != nil {
