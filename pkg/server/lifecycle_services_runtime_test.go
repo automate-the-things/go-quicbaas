@@ -8,7 +8,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -162,6 +161,7 @@ func TestComposedServicePlaneRuntime_FillsTheNodeLauncherAndAnswersServices(t *t
 func TestContainerLauncher_MapsSpecAndToleratesNotFound(t *testing.T) {
 	fake := &fakeServiceContainers{missing: true}
 	l := testLauncher(t, fake)
+	l.freePort = newPortBook().free
 	svc := &serviceplane.Service{Tenant: "acme", Name: "web", Slot: "b"}
 	svc.Manifest.Containers = []serviceplane.Container{{Name: "web", Image: serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}}}
 	svc.Manifest.Ports = []serviceplane.Port{{Name: "http", Port: 8080, Protocol: "tcp"}, {Name: "dns", Port: 53, Protocol: "UDP"}}
@@ -184,22 +184,8 @@ func TestContainerLauncher_MapsSpecAndToleratesNotFound(t *testing.T) {
 	}
 	// Each container port is published at a host port of the instance's own
 	// (F9), never port:port.
-	if len(spec.Ports) != 2 {
-		t.Fatalf("ports %v, want one mapping each for 8080 and 53/udp", spec.Ports)
-	}
-	published := map[string]string{}
-	for _, p := range spec.Ports {
-		host, container, ok := strings.Cut(p, ":")
-		if !ok {
-			t.Fatalf("port mapping %q has no host part", p)
-		}
-		if n, err := strconv.Atoi(host); err != nil || n <= 0 || n > 65535 {
-			t.Fatalf("port mapping %q has no valid host port", p)
-		}
-		published[container] = host
-	}
-	if published["8080"] == "" || published["53/udp"] == "" || published["8080"] == published["53/udp"] {
-		t.Fatalf("ports %v, want distinct host ports for 8080 and 53/udp", spec.Ports)
+	if want := []string{"41000:8080", "41001:53/udp"}; !reflect.DeepEqual(spec.Ports, want) {
+		t.Fatalf("ports %v, want %v", spec.Ports, want)
 	}
 	if spec.MemoryBytes != 64<<20 {
 		t.Fatalf("memory %d", spec.MemoryBytes)
