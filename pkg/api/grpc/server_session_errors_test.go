@@ -66,6 +66,40 @@ func sessionOwnedBy(tenantID string, userID uint64) func(context.Context, string
 	}
 }
 
+// A negative limit or offset is an invalid argument, and the service is not
+// asked.
+func TestSessionServerErrors_ListSessions_NegativePage(t *testing.T) {
+	srv := newMockSessionServer(t, &mockSessionService{
+		listSessionsFunc: func(_ context.Context, _ string, _ uint64, _, _ int) ([]*iam.Session, int, error) {
+			t.Error("the service was asked for a negative page")
+			return nil, 0, nil
+		},
+	})
+	for field, req := range map[string]*iampb.ListSessionsRequest{
+		"limit":  {Limit: -1},
+		"offset": {Limit: 10, Offset: -1},
+	} {
+		_, err := srv.ListSessions(sessionOwnerContext("tenant-1", 10001), req)
+		assert.Equal(t, codes.InvalidArgument, status.Code(err), "%s: %v", field, err)
+		assert.ErrorContains(t, err, field+" must not be negative")
+	}
+}
+
+// Both session services refuse a negative page with a typed error.
+func TestSessionServices_NegativePage(t *testing.T) {
+	for name, svc := range map[string]SessionService{
+		"adapter": NewSessionServiceAdapter(iam.NewMemorySessionStorage()),
+		"memory":  NewMemorySessionService(),
+	} {
+		for field, page := range map[string][2]int{"limit": {-1, 0}, "offset": {0, -1}} {
+			_, _, err := svc.ListSessions(context.Background(), "tenant-1", 10001, page[0], page[1])
+			var pageErr *SessionPageError
+			require.ErrorAs(t, err, &pageErr, "%s %s", name, field)
+			assert.Equal(t, field, pageErr.Field, name)
+		}
+	}
+}
+
 func TestSessionServerErrors_ListSessions_ServiceError(t *testing.T) {
 	svc := &mockSessionService{
 		listSessionsFunc: func(_ context.Context, _ string, _ uint64, _, _ int) ([]*iam.Session, int, error) {

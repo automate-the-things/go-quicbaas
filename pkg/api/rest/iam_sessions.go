@@ -399,7 +399,7 @@ func (h *IAMHandler) ListSessions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !queryIdentityMatches(w, r, subject, resolvedCallerAccount(callerID)) {
+	if !sessionQueryMatches(w, r, subject, callerID) {
 		return
 	}
 	limit, ok := sessionListLimit(w, r)
@@ -679,7 +679,7 @@ func (h *IAMHandler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !queryIdentityMatches(w, r, subject, resolvedCallerAccount(callerID)) {
+	if !sessionQueryMatches(w, r, subject, callerID) {
 		return
 	}
 
@@ -707,7 +707,9 @@ func (h *IAMHandler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) {
 
 // RevokeOtherSessions handles POST /api/v1/iam/sessions/revoke-others -
 // Revoke all of the authenticated caller's sessions except the one named in
-// the request body.
+// the request body. The body may name the tenant too: one that is not the
+// caller's is refused, because the caller's own sessions would be another
+// answer than the one asked for.
 func (h *IAMHandler) RevokeOtherSessions(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -729,15 +731,22 @@ func (h *IAMHandler) RevokeOtherSessions(w http.ResponseWriter, r *http.Request)
 	}
 	defer r.Body.Close()
 
-	var currentSessionID string
+	var currentSessionID, tenantID string
 	if len(body) > 0 {
 		var req struct {
 			KeepSessionID string `json:"keep_session_id,omitempty"`
+			TenantID      string `json:"tenant_id,omitempty"`
 		}
 
 		if err := json.Unmarshal(body, &req); err == nil {
 			currentSessionID = req.KeepSessionID
+			tenantID = req.TenantID
 		}
+	}
+	if tenantID != "" && tenantID != subject.TenantID {
+		RespondIAMError(w, r, http.StatusForbidden,
+			NewIAMAPIError(ErrForbidden, "tenant_id does not match authenticated tenant"))
+		return
 	}
 	if currentSessionID == "" {
 		RespondIAMError(w, r, http.StatusBadRequest,

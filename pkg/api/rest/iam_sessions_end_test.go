@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
@@ -197,8 +198,18 @@ func (f *sessionEndFixture) revoke(sessionID string) *httptest.ResponseRecorder 
 
 func (f *sessionEndFixture) revokeOthers(keep string) *httptest.ResponseRecorder {
 	f.t.Helper()
+	return f.postRevokeOthers(`{"keep_session_id":"` + keep + `"}`)
+}
+
+func (f *sessionEndFixture) revokeOthersIn(tenantID, keep string) *httptest.ResponseRecorder {
+	f.t.Helper()
+	return f.postRevokeOthers(`{"tenant_id":"` + tenantID + `","keep_session_id":"` + keep + `"}`)
+}
+
+func (f *sessionEndFixture) postRevokeOthers(body string) *httptest.ResponseRecorder {
+	f.t.Helper()
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/iam/sessions/revoke-others",
-		strings.NewReader(`{"keep_session_id":"`+keep+`"}`)).WithContext(sessionEndCaller())
+		strings.NewReader(body)).WithContext(sessionEndCaller())
 	w := httptest.NewRecorder()
 	f.handler.RevokeOtherSessions(w, r)
 	return w
@@ -310,6 +321,66 @@ func TestRESTSessionEnd_AnotherAccountOrTenantRefused(t *testing.T) {
 	f.requireRecordKept("sid-t")
 	f.requireLive("another account's session", accessO, refreshO)
 	f.requireLive("the caller's own session", accessMine, refreshMine)
+}
+
+// numericNameService resolves a caller whose username is the digits of
+// another account's ID to the caller's own account.
+type numericNameService struct {
+	*mockServiceWithSessions
+}
+
+func (s *numericNameService) ResolveCallerAccount(ctx context.Context, subject interfaces.Subject) (uint64, error) {
+	if subject.ID == sessionEndOtherSubject {
+		return logoutUserID, nil
+	}
+	return s.mockServiceWithSessions.ResolveCallerAccount(ctx, subject)
+}
+
+// A user_id of digits names an account: a caller whose username is the digits
+// of another account's ID is refused for that number, lists nothing and ends
+// nothing, and is answered for the number of their own account.
+func TestRESTSessionEnd_NumericUserIDIsAnAccount(t *testing.T) {
+	f := newSessionEndFixture(t)
+	f.handler.server.service = &numericNameService{mockServiceWithSessions: f.svc}
+	access, refresh := f.login(sessionEndOtherSubject, logoutUserID, "sid-mine")
+	caller := ctxWithTestSubject(context.Background(), sessionEndOtherSubject, logoutTenant)
+	call := func(method, userID string, verb http.HandlerFunc) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		verb(w, httptest.NewRequest(method, "/api/v1/iam/sessions?user_id="+userID, nil).WithContext(caller))
+		return w
+	}
+
+	w := call(http.MethodGet, sessionEndOtherSubject, f.handler.ListSessions)
+	assert.Equal(t, http.StatusForbidden, w.Code, "list: %s", w.Body.String())
+	w = call(http.MethodDelete, sessionEndOtherSubject, f.handler.RevokeAllSessions)
+	assert.Equal(t, http.StatusForbidden, w.Code, "revoke all: %s", w.Body.String())
+	refresh = f.requireLive("the caller's session", access, refresh)
+
+	w = call(http.MethodGet, logoutSubject, f.handler.ListSessions)
+	assert.Equal(t, http.StatusOK, w.Code, "list: %s", w.Body.String())
+	w = call(http.MethodDelete, logoutSubject, f.handler.RevokeAllSessions)
+	assert.Equal(t, http.StatusNoContent, w.Code, "revoke all: %s", w.Body.String())
+	f.requireEnded("the caller's session", access, refresh)
+}
+
+// RevokeOtherSessions refuses a tenant that is not the caller's and ends
+// nothing; the caller's own tenant and no tenant are the same call.
+func TestRESTSessionEnd_RevokeOthersChecksTheTenant(t *testing.T) {
+	f := newSessionEndFixture(t)
+	accessKeep, refreshKeep := f.login(logoutSubject, logoutUserID, "sid-keep")
+	accessB, refreshB := f.login(logoutSubject, logoutUserID, "sid-b")
+	f.record(logoutTenant+".sid-b", logoutTenant, logoutUserID)
+
+	w := f.revokeOthersIn(sessionEndOtherTenant, "sid-keep")
+	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "tenant_id does not match authenticated tenant")
+	f.requireRecordKept(logoutTenant + ".sid-b")
+	refreshB = f.requireLive("other session", accessB, refreshB)
+
+	w = f.revokeOthersIn(logoutTenant, "sid-keep")
+	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	f.requireEnded("other session", accessB, refreshB)
+	f.requireLive("kept session", accessKeep, refreshKeep)
 }
 
 // A token store that fails fails every verb with no cause in the answer, and

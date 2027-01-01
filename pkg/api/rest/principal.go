@@ -139,12 +139,6 @@ func (s *Server) resolveCallerAccount(w http.ResponseWriter, r *http.Request, su
 // On failure it has already written the response and returns false.
 type callerAccountFunc func() (uint64, bool)
 
-// resolvedCallerAccount wraps an account ID the route has already resolved,
-// so the user_id check reuses it instead of resolving the caller again.
-func resolvedCallerAccount(userID uint64) callerAccountFunc {
-	return func() (uint64, bool) { return userID, true }
-}
-
 // lazyCallerAccount resolves the caller's account only when asked, for
 // routes that otherwise act on the subject alone (an agent caller has no
 // user account, and must not be refused for lacking one unless it names a
@@ -180,6 +174,34 @@ func queryIdentityMatches(w http.ResponseWriter, r *http.Request, subject interf
 		}
 	}
 	if tenantID := r.URL.Query().Get("tenant_id"); tenantID != "" && tenantID != subject.TenantID {
+		RespondIAMError(w, r, http.StatusForbidden,
+			NewIAMAPIError(ErrForbidden, "tenant_id parameter does not match authenticated tenant"))
+		return false
+	}
+	return true
+}
+
+// sessionQueryMatches is the identity check of the caller's own session routes,
+// GET and DELETE /api/v1/iam/sessions. Their user_id is an account ID whenever
+// it parses as one, and is then compared with the caller's account callerID
+// alone: a subject or a username may be the digits of another account's ID.
+// Any other user_id is compared with the subject and the username. Writes a
+// 403 response and returns false on mismatch.
+func sessionQueryMatches(w http.ResponseWriter, r *http.Request, subject interfaces.Subject, callerID uint64) bool {
+	query := r.URL.Query()
+	if userID := query.Get("user_id"); userID != "" {
+		queried, err := parseUserIDParam(userID)
+		matched := queried == callerID
+		if err != nil {
+			matched = subjectUserMatches(subject, userID)
+		}
+		if !matched {
+			RespondIAMError(w, r, http.StatusForbidden,
+				NewIAMAPIError(ErrForbidden, "user_id parameter does not match authenticated user"))
+			return false
+		}
+	}
+	if tenantID := query.Get("tenant_id"); tenantID != "" && tenantID != subject.TenantID {
 		RespondIAMError(w, r, http.StatusForbidden,
 			NewIAMAPIError(ErrForbidden, "tenant_id parameter does not match authenticated tenant"))
 		return false
