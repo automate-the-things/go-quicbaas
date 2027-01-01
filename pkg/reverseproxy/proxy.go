@@ -25,14 +25,16 @@ type compiledState struct {
 // swap configuration with Reload, and shut it down with Stop. The Engine is
 // itself the shared http.Handler served by every listener.
 type Engine struct {
-	deps      Deps
-	state     atomic.Pointer[compiledState]
-	notFound  atomic.Uint64
-	reloads   atomic.Uint64
-	started   atomic.Bool
-	mu        sync.Mutex // guards control-plane state: listeners, Start/Stop/Reload orchestration
-	listeners []*listenerRuntime
-	wg        sync.WaitGroup
+	deps  Deps
+	state atomic.Pointer[compiledState]
+	// certificates holds the source in use, read at each handshake.
+	certificates atomic.Pointer[certificateHolder]
+	notFound     atomic.Uint64
+	reloads      atomic.Uint64
+	started      atomic.Bool
+	mu           sync.Mutex // guards control-plane state: listeners, Start/Stop/Reload orchestration
+	listeners    []*listenerRuntime
+	wg           sync.WaitGroup
 }
 
 // Status reports the engine's compiled configuration and listener state.
@@ -45,12 +47,16 @@ type Status struct {
 
 // New validates and compiles the configuration and returns a ready Engine.
 // Composition is fail-closed: any non-public route requires deps.Auth and
-// deps.ServerTLS, and any pool with a TLS trust class requires deps.Trust.
+// deps.ServerTLS or deps.Certificates, and any pool with a TLS trust class
+// requires deps.Trust.
 func New(cfg Config, deps Deps) (*Engine, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	deps = deps.withDefaults()
+	if err := checkServerTLS(deps); err != nil {
+		return nil, err
+	}
 	if err := checkFailClosed(&cfg, deps); err != nil {
 		return nil, err
 	}
@@ -60,6 +66,7 @@ func New(cfg Config, deps Deps) (*Engine, error) {
 	}
 	closeRetired(retired)
 	e := &Engine{deps: deps}
+	e.certificates.Store(&certificateHolder{source: deps.Certificates})
 	e.state.Store(st)
 	return e, nil
 }

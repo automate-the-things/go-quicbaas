@@ -2,6 +2,7 @@ package reverseproxy
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net"
@@ -36,6 +37,43 @@ func serverProtocols(names []string) *http.Protocols {
 	return p
 }
 
+// listenerTLS returns the configuration a listener serves: a copy of base with
+// TLS 1.3 as its lowest version. A configuration base chooses for one client is
+// held to the same version.
+func listenerTLS(base *tls.Config) *tls.Config {
+	c := atLeastTLS13(base)
+	choose := c.GetConfigForClient
+	if choose == nil {
+		return c
+	}
+	c.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		chosen, err := choose(hello)
+		if err != nil || chosen == nil {
+			return nil, err
+		}
+		if err := checkTLSVersion(chosen); err != nil {
+			return nil, err
+		}
+		return atLeastTLS13(chosen), nil
+	}
+	return c
+}
+
+// atLeastTLS13 returns a copy of c with TLS 1.3 as its lowest version.
+func atLeastTLS13(c *tls.Config) *tls.Config {
+	c = c.Clone()
+	c.MinVersion = max(c.MinVersion, tls.VersionTLS13)
+	return c
+}
+
+// checkTLSVersion refuses a configuration that does not allow TLS 1.3.
+func checkTLSVersion(c *tls.Config) error {
+	if c.MaxVersion != 0 && c.MaxVersion < tls.VersionTLS13 {
+		return ErrTLSVersionTooLow
+	}
+	return nil
+}
+
 // listenerRuntime is one bound listener with its serving http.Server.
 type listenerRuntime struct {
 	cfg    ListenerConfig
@@ -56,7 +94,7 @@ type ListenerStatus struct {
 // Start binds every configured listener and begins serving the shared
 // handler. Listeners are bound synchronously, so the bound addresses in
 // Status are valid as soon as Start returns. TLS is taken from
-// Deps.ServerTLS; plain listeners are permitted only when every route is
+// Deps.ServerTLS, with TLS 1.3 as the lowest version; plain listeners are permitted only when every route is
 // public (enforced by New and Reload).
 func (e *Engine) Start() error {
 	if !e.started.CompareAndSwap(false, true) {
@@ -98,7 +136,7 @@ func (e *Engine) Start() error {
 			ErrorLog:          slog.NewLogLogger(e.deps.Logger.Handler(), slog.LevelError),
 		}
 		if e.deps.ServerTLS != nil {
-			srv.TLSConfig = e.deps.ServerTLS.Clone()
+			srv.TLSConfig = e.serverTLS()
 		}
 		runtimes = append(runtimes, &listenerRuntime{cfg: lc, server: srv, ln: ln})
 	}

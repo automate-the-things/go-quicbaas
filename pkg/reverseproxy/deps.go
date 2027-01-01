@@ -96,7 +96,8 @@ type Meter interface {
 
 // Deps carries the injected collaborators for an Engine. Auth is required
 // whenever any route is non-public; Trust is required whenever any pool sets
-// a TLS trust class; ServerTLS is required whenever any route is non-public.
+// a TLS trust class; ServerTLS or Certificates is required whenever any route is
+// non-public.
 // A nil Audit is replaced with a no-op sink and a nil Logger with
 // slog.Default().
 type Deps struct {
@@ -105,6 +106,10 @@ type Deps struct {
 	Audit     AuditSink
 	ServerTLS *tls.Config
 	Logger    *slog.Logger
+	// Certificates supplies the certificate of each handshake by its server
+	// name. ServerTLS then carries none of its own, and may be nil when it has
+	// nothing else to say; its client authentication settings stay in force.
+	Certificates CertificateSource
 	// Meter counts the traffic of every listener that names a tenant
 	// (ListenerConfig.Tenant). Required when any listener names one.
 	Meter Meter
@@ -118,11 +123,29 @@ func (d Deps) withDefaults() Deps {
 	if d.Logger == nil {
 		d.Logger = slog.Default()
 	}
+	if d.Certificates != nil && d.ServerTLS == nil {
+		d.ServerTLS = &tls.Config{MinVersion: tls.VersionTLS13}
+	}
 	return d
+}
+
+// checkServerTLS refuses a server TLS configuration no listener could serve,
+// and one that chooses a certificate beside the certificate source.
+func checkServerTLS(deps Deps) error {
+	c := deps.ServerTLS
+	if c == nil {
+		return nil
+	}
+	if deps.Certificates != nil &&
+		(len(c.Certificates) > 0 || c.GetCertificate != nil || c.GetConfigForClient != nil) {
+		return ErrServerTLSChoosesCertificate
+	}
+	return checkTLSVersion(c)
 }
 
 // checkFailClosed enforces the fail-closed composition rules of New and
 // Reload against an already validated configuration.
+
 func checkFailClosed(cfg *Config, deps Deps) error {
 	needsAuth := false
 	for i := range cfg.Routes {
