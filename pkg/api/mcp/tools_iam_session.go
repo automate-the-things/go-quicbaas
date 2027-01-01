@@ -17,6 +17,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -279,20 +281,20 @@ func (r *ToolRegistry) executeIAMSessionList(ctx context.Context, args map[strin
 }
 
 func (r *ToolRegistry) executeIAMSessionRevoke(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	sessionMgr, err := r.getSessionManager(ctx)
+	const op = "mcp.iam.session.revoke"
+	// The caller is resolved before the session manager is asked: a refused
+	// caller must not be able to end a session it was never allowed to see.
+	userID, tenantID, err := r.callerAccount(ctx, op)
 	if err != nil {
 		return nil, err
 	}
-
-	// Ownership is checked before the revoke: a refused caller must not be
-	// able to destroy a session it was never allowed to see.
-	session, err := r.callerSession(ctx, sessionMgr, getString(args, "session_id"), "mcp.iam.session.revoke")
+	sessionID := getString(args, "session_id")
+	ender, err := r.sessionEnder(ctx)
 	if err != nil {
 		return nil, err
 	}
-
-	if err := sessionMgr.Revoke(ctx, session.ID); err != nil {
-		return nil, err
+	if err := ender.EndSession(ctx, tenantID, userID, sessionID); err != nil {
+		return nil, r.sessionEndError(err, op, sessionID)
 	}
 	return marshalResult(map[string]interface{}{
 		"revoked":   true,
@@ -301,17 +303,17 @@ func (r *ToolRegistry) executeIAMSessionRevoke(ctx context.Context, args map[str
 }
 
 func (r *ToolRegistry) executeIAMSessionRevokeAll(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	userID, tenantID, err := r.sessionOwner(ctx, args, "mcp.iam.session.revoke_all")
+	const op = "mcp.iam.session.revoke_all"
+	userID, tenantID, err := r.sessionOwner(ctx, args, op)
 	if err != nil {
 		return nil, err
 	}
-	sessionMgr, err := r.getSessionManager(ctx)
+	ender, err := r.sessionEnder(ctx)
 	if err != nil {
 		return nil, err
 	}
-
-	if err := sessionMgr.RevokeAllForUser(ctx, userID, tenantID); err != nil {
-		return nil, err
+	if _, err := ender.EndUserSessions(ctx, tenantID, userID); err != nil {
+		return nil, r.sessionEndError(err, op, "")
 	}
 	return marshalResult(map[string]interface{}{
 		"revoked":   true,
@@ -325,21 +327,76 @@ func (r *ToolRegistry) executeIAMSessionRevokeOthers(ctx context.Context, args m
 	if err != nil {
 		return nil, err
 	}
-	sessionMgr, err := r.getSessionManager(ctx)
+	keepID := getString(args, "keep_session_id")
+	ender, err := r.sessionEnder(ctx)
 	if err != nil {
 		return nil, err
 	}
-	session, err := r.callerSession(ctx, sessionMgr, getString(args, "keep_session_id"), op)
-	if err != nil {
-		return nil, err
-	}
-	if err := sessionMgr.RevokeAllExcept(ctx, userID, tenantID, session.ID); err != nil {
-		return nil, err
+	if _, err := ender.EndOtherSessions(ctx, tenantID, userID, keepID); err != nil {
+		return nil, r.sessionEndError(err, op, keepID)
 	}
 	return marshalResult(map[string]interface{}{
 		"revoked":   true,
 		"timestamp": time.Now(),
 	})
+}
+
+// oidcProviderAccessor provides the OIDC provider that issued the caller's
+// tokens.
+type oidcProviderAccessor interface {
+	GetOIDCProvider(ctx context.Context) (*iam.OIDCProvider, error)
+}
+
+// sessionEnder builds the iam.SessionEnder over the OIDC provider and the
+// session manager's records. Without either, no session can be ended with
+// its tokens, so the session service is unavailable.
+func (r *ToolRegistry) sessionEnder(ctx context.Context) (*iam.SessionEnder, error) {
+	mgr, err := r.getSessionManager(ctx)
+	if err != nil {
+		return nil, err
+	}
+	accessor, ok := r.service.(oidcProviderAccessor)
+	if !ok {
+		return nil, api.NewServiceUnavailableError("session")
+	}
+	provider, err := accessor.GetOIDCProvider(ctx)
+	if err != nil || provider == nil {
+		return nil, api.NewServiceUnavailableError("session")
+	}
+	return iam.NewSessionEnder(provider, iam.SessionManagerRecords(mgr)), nil
+}
+
+// sessionEndFailedError is the error a client is given when ending a session
+// failed for a reason of the server. Its text is fixed: the cause is logged,
+// never returned.
+type sessionEndFailedError struct{}
+
+func (e *sessionEndFailedError) Error() string {
+	return "failed to end session"
+}
+
+// sessionEndError maps an error of the iam.SessionEnder to the error of a
+// tool. A missing input names its argument (session_id, keep_session_id).
+func (r *ToolRegistry) sessionEndError(err error, op, sessionID string) error {
+	var inputErr *iam.SessionEndInputError
+	var refusedErr *iam.SessionEndRefusedError
+	var notFoundErr *iam.SessionEndNotFoundError
+	var unavailableErr *iam.SessionEndUnavailableError
+	switch {
+	case errors.As(err, &inputErr):
+		return api.NewRequiredFieldError(inputErr.Field)
+	case errors.As(err, &refusedErr):
+		return api.NewInsufficientPermissionsError(op)
+	case errors.As(err, &notFoundErr):
+		return api.NewNotFoundError("session", sessionID)
+	case errors.As(err, &unavailableErr):
+		return api.NewServiceUnavailableError("session")
+	}
+	r.logger.WithFields(map[string]interface{}{
+		"op":    op,
+		"error": err.Error(),
+	}).Error("failed to end session")
+	return &qberrors.QBError{Code: qberrors.ErrInternal, Op: op, Err: &sessionEndFailedError{}}
 }
 
 func (r *ToolRegistry) executeIAMSessionTouch(ctx context.Context, args map[string]interface{}) (interface{}, error) {
