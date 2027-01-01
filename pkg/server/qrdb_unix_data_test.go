@@ -455,8 +455,8 @@ func qrdbUnixAuthedDataSocket(t *testing.T, tokens grpcapi.GRPCValidatorAuthoriz
 // production Unix chain: identical keys and collection names never read or
 // overwrite the other tenant's records.
 func TestServer_QRDBServiceOnUnixSocket_IsolatesAuthenticatedTenants(t *testing.T) {
-	tokens := qrdbTenantTokenAuthorizer{"tok-acme": "row1652-acme", "tok-globex": "row1652-globex", "tok-notenant": ""}
-	ctx, cl := qrdbUnixAuthedDataServer(t, tokens, "row1652-acme", "row1652-globex")
+	tokens := qrdbTenantTokenAuthorizer{"tok-acme": "acme", "tok-globex": "globex", "tok-notenant": ""}
+	ctx, cl := qrdbUnixAuthedDataServer(t, tokens, "acme", "globex")
 	as := func(tok string) context.Context {
 		return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+tok)
 	}
