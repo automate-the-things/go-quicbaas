@@ -1272,6 +1272,10 @@ jobs:
           # This workflow's own file: the route counts its runs only.
           RUNS_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}/actions/workflows/ci.yml/runs
           REPO_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+          # v1.72 (#3212): github.com's REST API, for the merge_group proof
+          # of a push to main.
+          GH_RUNS_API: ${{ github.api_url }}/repos/${{ github.repository }}/actions/workflows/ci.yml/runs
+          GH_REPO_API: ${{ github.api_url }}/repos/${{ github.repository }}
           JOB_TOKEN: ${{ github.token }}
           # v1.30: a push to main reads the tree proof with it as well.
           # v1.49: off github.com only. On github.com the guard never reads it
@@ -1332,6 +1336,30 @@ jobs:
             done < <(jq -r '.workflow_runs[]? | "\(.id) \(.head_sha)"' "$RUNNER_TEMP/ok.json")
             echo "tree $tree: no green full-tier run among the last 20 successful runs"
           }
+          # v1.72 (#3212): mgproof <token>, on github.com: sets PROOF to the
+          # id of the newest successful merge_group run of this workflow on
+          # this very commit whose CI Gate and Integration jobs all succeeded
+          # (at least one of each). The merge queue moves main to the commit
+          # its merge_group run tested, so a push run's SHA is that run's
+          # head_sha. It returns 1 when a reply is not 200 or has no run
+          # list, and 0 with PROOF empty when no run proves the commit.
+          mgproof() {
+            local id
+            PROOF=
+            get "$1" "$GH_RUNS_API?event=merge_group&head_sha=$SHA&status=success&per_page=20" "$RUNNER_TEMP/mg.json" || return 1
+            jq -e '.workflow_runs | type == "array"' "$RUNNER_TEMP/mg.json" >/dev/null || return 1
+            while read -r id; do
+              get "$1" "$GH_REPO_API/actions/runs/$id/jobs?per_page=100" "$RUNNER_TEMP/j.json" || return 1
+              if jq -e '(.jobs | map(select(.name == "CI Gate")) | length > 0 and all(.conclusion == "success"))
+                        and (.jobs | map(select(.name | startswith("Integration"))) | length > 0 and all(.conclusion == "success"))' \
+                   "$RUNNER_TEMP/j.json" >/dev/null; then
+                PROOF=$id
+                echo "commit $SHA: merge_group run $id has a green CI Gate and full tier"
+                return 0
+              fi
+            done < <(jq -r '[.workflow_runs[] | select(.event == "merge_group" and .head_sha == env.SHA and .conclusion == "success") | .id] | sort | reverse | .[]' "$RUNNER_TEMP/mg.json")
+            echo "commit $SHA: no successful merge_group run with a green CI Gate and full tier"
+          }
           verdict=run N=0 PROOF=
           # v1.30 (fixes 3 and 5): the refusals come first.
           if [ "$EVENT" = workflow_dispatch ] && [ "$REF" != refs/heads/main ]; then
@@ -1363,14 +1391,25 @@ jobs:
             verdict=busy
             echo "::notice::$N push run(s) of this workflow on main in flight: this schedule run skips its bigdisk jobs, and CI Gate posts skipped"
           fi
-          # v1.30 (fix 2): the tree proof, on a push to main on the forge only.
-          if [ "$verdict" = run ] && [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ] && [ "$SERVER" != https://github.com ]; then
-            if { [ -n "$JOB_TOKEN" ] && proof "$JOB_TOKEN"; } || { [ -n "$BOT" ] && proof "$BOT"; }; then
+          # v1.30 (fix 2): the tree proof, on a push to main on the forge.
+          # v1.72 (#3212): on github.com too, where the proof is a green
+          # merge_group run on the same commit (mgproof). A proof that cannot
+          # be read leaves `run`: the full tier runs. A schedule run (the
+          # nightly full run) is never proven.
+          if [ "$verdict" = run ] && [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ]; then
+            read_ok=no
+            if [ "$SERVER" = https://github.com ]; then
+              [ -n "$JOB_TOKEN" ] && mgproof "$JOB_TOKEN" && read_ok=yes
+            else
+              { { [ -n "$JOB_TOKEN" ] && proof "$JOB_TOKEN"; } || { [ -n "$BOT" ] && proof "$BOT"; }; } && read_ok=yes
+            fi
+            if [ "$read_ok" = yes ]; then
               if [ -n "$PROOF" ]; then
                 verdict=proven
-                echo "::notice::this tree already has a green full tier in run $PROOF: the bigdisk jobs skip, and CI Gate passes on it"
+                echo "::notice::this commit already has a green full tier in run $PROOF: the test jobs skip, and CI Gate passes on it"
               fi
             else
+              PROOF=
               echo "::warning::the tree proof could not be read: the full tier runs"
             fi
           fi
@@ -1980,6 +2019,10 @@ jobs:
       - name: Merge queue proof tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/merge-queue-proof-tests.py
+      # The guard's main-push proof on github.com (mgproof), run under bash (#3212).
+      - name: Main push proof tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/main-push-proof-tests.py
       # The CODE_PATTERN and WEB_PATTERN scopes and CI Gate's code skips, run under bash (ci-template v1.84.0).
       - name: Code path scope tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -2490,7 +2533,8 @@ jobs:
         run: scripts/ci-buildx-builder.sh rm
 
   # CUSTOMIZE (#3000): the secure-analyzer passes and their self-test, split
-  # out of make lint, one matrix leg each, in parallel beside the lint job.
+  # out of make lint, one matrix leg each (the self-test as three legs, one
+  # per stage), in parallel beside the lint job.
   # CI Gate needs this job; with lint and lint-vet it runs all of make lint.
   lint-secure-analyzer:
     name: Lint secure-analyzer (${{ matrix.pass }})
@@ -2510,12 +2554,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pass: [maximal, standard, lean, minimal, desktop, integration, self-test]   # CUSTOMIZE (#3000): make secure-analyzer-<pass>
+        pass: [maximal, standard, lean, minimal, desktop, integration, self-test-planted, self-test-hardware, self-test-clean]   # CUSTOMIZE (#3000): make secure-analyzer-<pass>
         # #3215: a pull_request run runs two passes, maximal and minimal; a
-        # merge_group, push, schedule or dispatch run runs all seven, so the
+        # merge_group, push, schedule or dispatch run runs all nine, so the
         # merge queue checks every pass before main moves. CI Gate reads only
         # this job's aggregate result, so the gate does not change.
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pass":"standard"},{"pass":"lean"},{"pass":"desktop"},{"pass":"integration"},{"pass":"self-test"}]' || '[]') }}
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pass":"standard"},{"pass":"lean"},{"pass":"desktop"},{"pass":"integration"},{"pass":"self-test-planted"},{"pass":"self-test-hardware"},{"pass":"self-test-clean"}]' || '[]') }}
     steps:
       # No credential reaches a job. A runner that injects a git credential
       # through GIT_CONFIG_* stops the job here, before any later step can

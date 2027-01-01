@@ -640,8 +640,8 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_crypto_datakey_wrapped": {"keys", "wrap"},
 	"quicbaas_crypto_random":          {"keys", "derive"},
 
-	// Per-path DEK management -> keys, taken from the
-	// quicbaas.kms.v1.DEKManagement gRPC block verbatim.
+	// Per-path DEK management -> keys. The tools stay served while the REST
+	// "/api/v1/kms/deks/" routes (pkg/api/rest/routes.go) do.
 	"quicbaas_dek_create":                    {"keys", "create"},
 	"quicbaas_dek_get":                       {"keys", "get"},
 	"quicbaas_dek_status":                    {"keys", "get"},

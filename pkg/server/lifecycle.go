@@ -2561,12 +2561,6 @@ func (s *Server) startGRPCServer() error {
 		kmsServer := grpcapi.NewKMSServerWithService(kmsMgr, kmsSvc, s.logger)
 		pb.RegisterKeyManagementServer(grpcServer, kmsServer)
 		s.logger.Info("Registered KMS gRPC service with service layer support")
-
-		if kmsSvc != nil {
-			dekServer := grpcapi.NewDEKServer(kmsSvc, s.logger)
-			pb.RegisterDEKManagementServer(grpcServer, dekServer)
-			s.logger.Info("Registered DEKManagement gRPC service")
-		}
 	}
 
 	// Register Secrets service (if enabled)

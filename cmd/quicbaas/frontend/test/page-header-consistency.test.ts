@@ -61,7 +61,6 @@ const views: ViewEntry[] = [
   { name: 'BackupView',            path: 'src/views/cluster/BackupView.svelte',                    title: 'Backup' },
   { name: 'TrustView',             path: 'src/views/security/TrustView.svelte',                    title: 'Trust' },
   { name: 'CryptoView',            path: 'src/views/security/CryptoView.svelte',                   title: 'Crypto' },
-  { name: 'DEKView',               path: 'src/views/security/DEKView.svelte',                      title: 'DEK' },
   { name: 'DynamicSecretsView',    path: 'src/views/security/DynamicSecretsView.svelte',           title: 'Dynamic Secrets' },
   { name: 'BarrierView',           path: 'src/views/security/BarrierView.svelte',                  title: 'Barrier' },
   { name: 'CeremonyView',          path: 'src/views/security/CeremonyView.svelte',                 title: 'Ceremony' },

@@ -21,7 +21,6 @@ import (
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
-	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
 	kmsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	secretsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
 )
@@ -169,39 +168,6 @@ func TestKMSHandler_UnimplementedMethod(t *testing.T) {
 func TestNewKMSHandler_NilConn(t *testing.T) {
 	if _, err := newKMSHandler(nil); err == nil {
 		t.Fatal("expected error wrapping a nil connection")
-	}
-}
-
-// fakeDEKManagementServer implements the DEKManagement proto service.
-type fakeDEKManagementServer struct {
-	pb.UnimplementedDEKManagementServer
-	lastPath string
-}
-
-func (f *fakeDEKManagementServer) CreateDEK(_ context.Context, req *pb.CreateDEKRequest) (*pb.CreateDEKResponse, error) {
-	f.lastPath = req.Path
-	return &pb.CreateDEKResponse{
-		Dek:       &pb.DEKMetadata{Path: req.Path, Version: 1},
-		Timestamp: 1,
-	}, nil
-}
-
-func TestKMSHandler_CreateDEK_Success_ViaDEKService(t *testing.T) {
-	fake := &fakeDEKManagementServer{}
-	srv := newHandlerServer(t, func(s *grpc.Server) {
-		pb.RegisterDEKManagementServer(s, fake)
-	})
-	h, err := newKMSHandler(srv.dial(t))
-	if err != nil {
-		t.Fatalf("newKMSHandler: %v", err)
-	}
-
-	if _, err := h.handleRequest(context.Background(), "quicbaas.DEK", "CreateDEK",
-		&dekclient.CreateDEKRequest{Path: "/dek/a", Algorithm: "AES-256-GCM"}); err != nil {
-		t.Fatalf("CreateDEK: unexpected error: %v", err)
-	}
-	if fake.lastPath != "/dek/a" {
-		t.Errorf("server saw path %q, want %q", fake.lastPath, "/dek/a")
 	}
 }
 

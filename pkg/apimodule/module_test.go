@@ -44,9 +44,8 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/shards"
 )
 
-// stubKMSManager is a minimal interfaces.KMSManager implementation used only
-// to prove KeyManagement's nil-gate reacts to KMSManager() being configured
-// (TestModule_DEKManagement_NilGatedOnKMSServiceEvenWithManager). Every method
+// stubKMSManager is a minimal interfaces.KMSManager implementation for tests
+// that need KMSManager() configured so KeyManagement's nil-gate opens. Every method
 // beyond GetSupportedAlgorithms is a trivial zero-value stub: no test in this
 // package exercises them.
 type stubKMSManager struct{}
@@ -155,9 +154,8 @@ func TestModule_LifecycleNoOps(t *testing.T) {
 // all seven broker capability services, the five quicbaas-native broker
 // data-plane services (ParameterStore, DynamicSecretsService,
 // ObjectStorageService, ObjectStorageAdmin, OllamaService), PromptService,
-// SecretsManagement, KeyManagement, DEKManagement and Crypto
-// (quicbaas-native because the pinned go-xkms serves no DEK surface and no
-// quicbaas.kms.v1 name), and AttestationService (quicbaas-native because the
+// SecretsManagement, KeyManagement and Crypto (quicbaas-native because the
+// pinned go-xkms serves no quicbaas.kms.v1 name; DEKManagement is retired), and AttestationService (quicbaas-native because the
 // pinned go-xkms serves no Verifier RPCs), plus CertificateService/
 // TrustService/PIVService served to Unix-socket peers only (see module.go's
 // package doc and TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly),
@@ -192,7 +190,6 @@ func TestModule_RegisterGRPC_RegistersFullGRPCSurface(t *testing.T) {
 		&pb.OllamaService_ServiceDesc,
 		&pb.SecretsManagement_ServiceDesc,
 		&pb.KeyManagement_ServiceDesc,
-		&pb.DEKManagement_ServiceDesc,
 		&pb.Crypto_ServiceDesc,
 		&pb.AttestationService_ServiceDesc,
 		&pb.VectorDB_ServiceDesc,
@@ -211,7 +208,7 @@ func TestModule_RegisterGRPC_RegistersFullGRPCSurface(t *testing.T) {
 		&pb.PIVService_ServiceDesc,
 	}
 	info := server.GetServiceInfo()
-	require.Len(t, info, len(generated), "exactly the thirty-one quicbaas-native and broker services and the three Unix-only legacy xkms wrappers must be registered")
+	require.Len(t, info, len(generated), "exactly the thirty quicbaas-native and broker services and the three Unix-only legacy xkms wrappers must be registered")
 
 	for _, desc := range generated {
 		svcInfo, ok := info[desc.ServiceName]
@@ -234,6 +231,23 @@ func TestModule_RegisterGRPC_RegistersFullGRPCSurface(t *testing.T) {
 				desc.ServiceName, sd.StreamName)
 		}
 	}
+}
+
+// TestModule_RegisterGRPC_DEKManagementRetired pins that the module no longer
+// mounts the path-addressed DEKManagement service: per-tenant DEKs live in the
+// go-qrdb tenant keyring, so the node answers "unknown service" for it.
+func TestModule_RegisterGRPC_DEKManagementRetired(t *testing.T) {
+	m, err := NewModule(func() service.QuicBaaS { return nil }, testLogger(t))
+	require.NoError(t, err)
+
+	server := grpc.NewServer()
+	m.RegisterGRPC(server)
+
+	info := server.GetServiceInfo()
+	_, registered := info["quicbaas.kms.v1.DEKManagement"]
+	assert.False(t, registered, "DEKManagement is retired and must not be registered")
+	_, kmRegistered := info[pb.KeyManagement_ServiceDesc.ServiceName]
+	assert.True(t, kmRegistered, "KeyManagement must stay registered")
 }
 
 // TestModule_RegisterGRPC_ExcludesProxyPlanes proves the qrdb-proxy planes
