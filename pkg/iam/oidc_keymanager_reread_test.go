@@ -27,15 +27,21 @@ const (
 var errRereadStorage = errors.New("key storage is down")
 
 // rereadStorage counts the reads of key material and fails them while down.
+// While a gate is set it holds each read until the gate is closed.
 type rereadStorage struct {
 	xkmssdk.StorageBackend
 	gets atomic.Int64
 	down atomic.Bool
+	gate atomic.Pointer[chan struct{}]
 }
 
-// Get counts the read and delegates it, or fails while the store is down.
+// Get counts the read, waits on any gate, and delegates it, or fails while
+// the store is down.
 func (s *rereadStorage) Get(ctx context.Context, key string) ([]byte, error) {
 	s.gets.Add(1)
+	if gate := s.gate.Load(); gate != nil {
+		<-*gate
+	}
 	if s.down.Load() {
 		return nil, errRereadStorage
 	}

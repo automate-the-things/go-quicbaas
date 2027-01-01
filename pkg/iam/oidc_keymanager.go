@@ -1105,10 +1105,17 @@ func (m *SigningKeyManager) PublicForKID(ctx context.Context, kid string) (crypt
 		if err := m.refreshForUnknownKID(ctx); err != nil {
 			return nil, err
 		}
-		pub, err = m.publicForKID(kid)
-		if m.versioned() && errors.As(err, new(*UnknownKeyIDError)) {
-			m.warnRefusedKID(ctx, kid)
-		}
+		return m.rereadPublicForKID(ctx, kid)
+	}
+	return pub, err
+}
+
+// rereadPublicForKID looks kid up after an unknown-kid refresh that read the
+// stored keys, and logs the refusal of a kid they do not have.
+func (m *SigningKeyManager) rereadPublicForKID(ctx context.Context, kid string) (crypto.PublicKey, error) {
+	pub, err := m.publicForKID(kid)
+	if m.versioned() && errors.As(err, new(*UnknownKeyIDError)) {
+		m.warnRefusedKID(ctx, kid)
 	}
 	return pub, err
 }
@@ -1144,35 +1151,60 @@ func (m *SigningKeyManager) refreshedPublicForKID(ctx context.Context, kid strin
 // stays in flight until its worker exits, so however long a stalled store
 // keeps the worker, no second worker starts beside it.
 func (m *SigningKeyManager) refreshForUnknownKID(ctx context.Context) error {
-	if !m.versioned() {
-		return nil
-	}
 	bound := unknownKIDRefreshBound
-	m.unknownKIDMu.Lock()
-	flight := m.unknownKIDFlight
+	flight, err := m.startUnknownKIDRefresh(ctx, bound)
 	if flight == nil {
-		now := time.Now().UnixNano()
-		if time.Duration(now-m.lastUnknownKIDRefresh.Load()) < unknownKIDRefreshInterval {
-			// The last refresh answers for the interval, failed or not.
-			err := m.unknownKIDErr
-			m.unknownKIDMu.Unlock()
-			return err
-		}
-		m.lastUnknownKIDRefresh.Store(now)
-		flight = &unknownKIDFlight{done: make(chan struct{})}
-		m.unknownKIDFlight = flight
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), bound)
-		go m.runUnknownKIDRefresh(rctx, cancel, bound, flight)
+		return err
 	}
-	m.unknownKIDMu.Unlock()
-	timer := time.NewTimer(bound)
-	defer timer.Stop()
+	waitCtx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	return m.awaitUnknownKIDRefresh(ctx, waitCtx.Done(), bound, flight)
+}
+
+// startUnknownKIDRefresh is the start of refreshForUnknownKID. It returns the
+// refresh in flight, starting one that runs under bound when none is and one
+// is due, or no flight and the answer of the last refresh when none is due.
+// It does not wait for the refresh.
+func (m *SigningKeyManager) startUnknownKIDRefresh(ctx context.Context, bound time.Duration) (*unknownKIDFlight, error) {
+	if !m.versioned() {
+		return nil, nil
+	}
+	m.unknownKIDMu.Lock()
+	defer m.unknownKIDMu.Unlock()
+	if m.unknownKIDFlight != nil {
+		return m.unknownKIDFlight, nil
+	}
+	now := time.Now().UnixNano()
+	if time.Duration(now-m.lastUnknownKIDRefresh.Load()) < unknownKIDRefreshInterval {
+		// The last refresh answers for the interval, failed or not.
+		return nil, m.unknownKIDErr
+	}
+	m.lastUnknownKIDRefresh.Store(now)
+	flight := &unknownKIDFlight{done: make(chan struct{})}
+	m.unknownKIDFlight = flight
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), bound)
+	go m.runUnknownKIDRefresh(rctx, cancel, bound, flight)
+	return flight, nil
+}
+
+// awaitUnknownKIDRefresh is the wait of refreshForUnknownKID. It waits for
+// flight until expired is closed, which the end of ctx must close too, and
+// returns the flight's outcome, ctx's error when ctx ended first, or
+// *UnknownKIDRefreshTimeoutError with bound. A flight that has ended answers
+// also when expired is already closed.
+func (m *SigningKeyManager) awaitUnknownKIDRefresh(ctx context.Context, expired <-chan struct{}, bound time.Duration, flight *unknownKIDFlight) error {
 	select {
 	case <-flight.done:
 		return flight.err
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
+	case <-expired:
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case <-flight.done:
+		return flight.err
+	default:
 		return &UnknownKIDRefreshTimeoutError{CN: m.cn, Timeout: bound}
 	}
 }
