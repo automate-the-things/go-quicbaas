@@ -71,9 +71,7 @@ func TestResources_EveryAddressNamesATool(t *testing.T) {
 	specs, err := ModuleResources()
 	require.NoError(t, err)
 
-	addresses := make([]string, 0, len(specs))
 	for _, spec := range specs {
-		addresses = append(addresses, spec.Address)
 		assert.Contains(t, registry, spec.Tool, spec.Address)
 		assert.NotEmpty(t, spec.Name, spec.Address)
 		assert.NotEmpty(t, spec.Description, spec.Address)
@@ -91,17 +89,6 @@ func TestResources_EveryAddressNamesATool(t *testing.T) {
 		assert.Equal(t, resource, spec.Resource, spec.Address)
 		assert.Equal(t, action, spec.Action, spec.Address)
 	}
-	assert.ElementsMatch(t, []string{
-		"quicbaas://cluster/status",
-		"quicbaas://cache/stats",
-		"quicbaas://health",
-		"quicbaas://backups",
-		"quicbaas://users",
-		"quicbaas://roles",
-		"quicbaas://entities/{type}",
-		"quicbaas://entities/{type}/{id}",
-	}, addresses)
-
 	_, err = resourceSpecs([]resourceEntry{{address: "quicbaas://x", tool: "no_such_tool"}})
 	var missing *resourcePermissionError
 	require.ErrorAs(t, err, &missing)
@@ -130,7 +117,14 @@ func TestResources_ReadReturnsWhatTheToolReturns(t *testing.T) {
 		{"quicbaas://entities/order", "quicbaas_kv_list", map[string]interface{}{"entityType": "order"}},
 		{"quicbaas://entities/order/42", "quicbaas_kv_get", map[string]interface{}{"entityType": "order", "id": "42"}},
 	}
-	require.Len(t, tests, len(resourceTable))
+	// The addresses with a view are read in tests of their own.
+	views := 0
+	for _, entry := range resourceTable {
+		if entry.view != nil {
+			views++
+		}
+	}
+	require.Len(t, tests, len(resourceTable)-views)
 	for _, tc := range tests {
 		want, err := srv.InvokeTool(ctx, tc.tool, tc.args)
 		require.NoError(t, err, tc.address)
@@ -278,5 +272,169 @@ func TestResources_HandlerGetsTheCallersContext(t *testing.T) {
 		var unbound *tenantctx.MissingTenantError
 		require.ErrorAs(t, err, &unbound)
 		assert.Equal(t, 3, calls)
+	}
+}
+
+// TestResources_TableHoldsTheElevenAddresses: the table is the eleven
+// addresses of the SPEC row and no other.
+func TestResources_TableHoldsTheElevenAddresses(t *testing.T) {
+	t.Parallel()
+	specs, err := ModuleResources()
+	require.NoError(t, err)
+
+	addresses := make([]string, 0, len(specs))
+	for _, spec := range specs {
+		addresses = append(addresses, spec.Address)
+	}
+	assert.ElementsMatch(t, []string{
+		"quicbaas://cluster/status",
+		"quicbaas://cluster/nodes",
+		"quicbaas://cluster/shards",
+		"quicbaas://metrics/summary",
+		"quicbaas://cache/stats",
+		"quicbaas://health",
+		"quicbaas://backups",
+		"quicbaas://users",
+		"quicbaas://roles",
+		"quicbaas://entities/{type}",
+		"quicbaas://entities/{type}/{id}",
+	}, addresses)
+}
+
+// TestResources_NodesAndShardsAreThoseOfTheClusterStatus: each address gives
+// its part of the cluster status and nothing else of it, a cluster without
+// shards has an empty part, and the tool's error is returned as it is.
+func TestResources_NodesAndShardsAreThoseOfTheClusterStatus(t *testing.T) {
+	t.Parallel()
+	srv, svc, _ := newResourceTestServer(t)
+	status := &service.ClusterStatusResponse{
+		ClusterID: "c1",
+		Nodes:     []*service.NodeInfo{{NodeID: 7, Address: "n7"}, {NodeID: 9007199254740993}},
+		Shards:    []*service.ShardInfo{{ShardID: 3, LeaderID: 7}},
+	}
+	svc.clusterStatusFunc = func(context.Context, *service.ClusterStatusRequest) (*service.ClusterStatusResponse, error) {
+		return status, nil
+	}
+	whole, err := srv.InvokeTool(context.Background(), "quicbaas_cluster_status", nil)
+	require.NoError(t, err)
+	fields, ok := whole.(map[string]interface{})
+	require.True(t, ok)
+	require.Len(t, fields["nodes"], 2)
+	require.Len(t, fields["shards"], 1)
+
+	for address, part := range map[string]string{
+		"quicbaas://cluster/nodes":  "nodes",
+		"quicbaas://cluster/shards": "shards",
+	} {
+		got, err := srv.ReadResource(context.Background(), address)
+
+		require.NoError(t, err, address)
+		assert.Equal(t, &ResourceContent{
+			Address:  address,
+			MIMEType: "application/json",
+			Result:   map[string]interface{}{part: fields[part]},
+		}, got)
+	}
+
+	status = &service.ClusterStatusResponse{ClusterID: "c1"}
+	got, err := srv.ReadResource(context.Background(), "quicbaas://cluster/shards")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]interface{}{"shards": []interface{}{}}, got.Result)
+
+	svc.clusterStatusFunc = func(context.Context, *service.ClusterStatusRequest) (*service.ClusterStatusResponse, error) {
+		return nil, assert.AnError
+	}
+	for _, address := range []string{"quicbaas://cluster/nodes", "quicbaas://cluster/shards"} {
+		got, err := srv.ReadResource(context.Background(), address)
+		require.ErrorIs(t, err, assert.AnError, address)
+		assert.Nil(t, got, address)
+	}
+}
+
+// TestResources_ViewRefusesAnUnexpectedResult: a tool result without the part
+// asked for is an error, never an empty answer.
+func TestResources_ViewRefusesAnUnexpectedResult(t *testing.T) {
+	t.Parallel()
+	for _, result := range []interface{}{nil, "text", map[string]interface{}{"shards": nil}} {
+		got, err := clusterStatusPart("nodes")(context.Background(), nil, result)
+
+		var missing *resourcePartError
+		require.ErrorAs(t, err, &missing)
+		assert.Contains(t, err.Error(), "nodes")
+		assert.Nil(t, got)
+	}
+}
+
+// TestResources_MetricsSummary: the summary is what the cache statistics and
+// the health tools return, and the error of either is returned as it is.
+func TestResources_MetricsSummary(t *testing.T) {
+	t.Parallel()
+	const address = "quicbaas://metrics/summary"
+	srv, svc, _ := newResourceTestServer(t)
+	svc.getCacheStatsFunc = func(context.Context, *service.GetCacheStatsRequest) (*service.GetCacheStatsResponse, error) {
+		return &service.GetCacheStatsResponse{Hits: 11, Misses: 4}, nil
+	}
+	svc.healthFunc = func(context.Context, *service.HealthRequest) (*service.HealthResponse, error) {
+		return &service.HealthResponse{NodeID: 7, Version: "v1"}, nil
+	}
+	cache, err := srv.InvokeTool(context.Background(), "quicbaas_cache_stats", nil)
+	require.NoError(t, err)
+	health, err := srv.InvokeTool(context.Background(), "qrdb_health", nil)
+	require.NoError(t, err)
+
+	got, err := srv.ReadResource(context.Background(), address)
+
+	require.NoError(t, err)
+	assert.Equal(t, &ResourceContent{
+		Address:  address,
+		MIMEType: "application/json",
+		Result:   map[string]interface{}{"cache": cache, "health": health},
+	}, got)
+
+	svc.healthFunc = func(context.Context, *service.HealthRequest) (*service.HealthResponse, error) {
+		return nil, assert.AnError
+	}
+	got, err = srv.ReadResource(context.Background(), address)
+	require.ErrorIs(t, err, assert.AnError)
+	assert.Nil(t, got)
+
+	svc.getCacheStatsFunc = func(context.Context, *service.GetCacheStatsRequest) (*service.GetCacheStatsResponse, error) {
+		return nil, assert.AnError
+	}
+	svc.healthFunc = func(context.Context, *service.HealthRequest) (*service.HealthResponse, error) {
+		t.Error("the health was read after the cache statistics were refused")
+		return nil, nil
+	}
+	got, err = srv.ReadResource(context.Background(), address)
+	require.ErrorIs(t, err, assert.AnError)
+	assert.Nil(t, got)
+}
+
+// TestResources_NodesShardsAndMetricsNeedTheirPermission: the three addresses
+// carry the permission of the tool that reads the object, and none is public,
+// although the metrics summary holds the public health.
+func TestResources_NodesShardsAndMetricsNeedTheirPermission(t *testing.T) {
+	t.Parallel()
+	specs, err := ModuleResources()
+	require.NoError(t, err)
+	byAddress := make(map[string]ResourceSpec, len(specs))
+	for _, spec := range specs {
+		byAddress[spec.Address] = spec
+	}
+
+	for address, tool := range map[string]string{
+		"quicbaas://cluster/nodes":   "quicbaas_cluster_status",
+		"quicbaas://cluster/shards":  "quicbaas_cluster_status",
+		"quicbaas://metrics/summary": "quicbaas_cache_stats",
+	} {
+		spec, ok := byAddress[address]
+		require.True(t, ok, address)
+		resource, action, ok := getToolQRDBPermission(tool)
+		require.True(t, ok, tool)
+		assert.Equal(t, tool, spec.Tool, address)
+		assert.Equal(t, resource, spec.Resource, address)
+		assert.Equal(t, action, spec.Action, address)
+		assert.False(t, spec.Public, address)
+		assert.False(t, spec.Template, address)
 	}
 }
