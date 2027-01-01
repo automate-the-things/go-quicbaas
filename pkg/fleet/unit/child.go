@@ -167,6 +167,8 @@ func startProgram(st *childState) error {
 	prog := unix.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]} // at most maxFilterLen
 	// A childStatus without its error number, and room for the longest one.
 	failed := append(make([]byte, 0, 64), `{"Step":"start the program","Errno":`...)
+	// The error number that goes there, made here as well.
+	var errno syscall.Errno
 	// This waits for a collection that runs and starts no other.
 	debug.SetGCPercent(-1)
 	// Nothing of the supervisor's stays open in the program.
@@ -183,7 +185,7 @@ func startProgram(st *childState) error {
 	}
 	// Exec returns only an error, and that is an error number: what it
 	// refuses by itself was refused above.
-	errno, _ := unix.Exec(st.cfg.Command, st.cfg.Args, st.cfg.Env).(syscall.Errno)
+	_ = errors.As(unix.Exec(st.cfg.Command, st.cfg.Args, st.cfg.Env), &errno)
 	failed = append(strconv.AppendUint(failed, uint64(errno), 10), '}')
 	_, _ = unix.Write(childStatusFD, failed)
 	for {
