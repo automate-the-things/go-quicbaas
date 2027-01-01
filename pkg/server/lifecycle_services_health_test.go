@@ -425,6 +425,25 @@ func TestServiceHealth_Grace(t *testing.T) {
 	})
 }
 
+// TestServiceHealth_AResumedMonitorCorrectsTheRecord: a monitor started over
+// a running instance whose readiness probe fails reports it not ready at the
+// probe's failure threshold, long before its grace ends, so a record that
+// says ready is corrected.
+func TestServiceHealth_AResumedMonitorCorrectsTheRecord(t *testing.T) {
+	svc := probedUnit()
+	engine := newProbedEngine(svc)
+	engine.answer(unitContainerName(svc, "web", true), 1)
+	plane := &healthPlane{}
+	l := probingLauncher(t, engine, plane)
+	if l.health.start(svc, engine, time.Hour) == nil {
+		t.Fatal("no monitor started")
+	}
+	eventually(t, "a report", func() bool { return len(plane.taken()) > 0 })
+	if r := plane.taken()[0]; r.ready || !strings.Contains(r.reason, `"web": `) || strings.Contains(r.reason, "waiting") {
+		t.Fatalf("first report %+v, want web not ready with its probe's error", r)
+	}
+}
+
 // TestServiceProbeAddress: a probe over the network reaches the endpoint the
 // plane records, which is the first port's.
 func TestServiceProbeAddress(t *testing.T) {
@@ -467,6 +486,41 @@ func TestServicePlaneRecovery_ProbesTheNodesInstances(t *testing.T) {
 	srv.stopServicePlaneRecovery()
 	if !ended(monitor) || monitorOf(srv.serviceHealth, svc) != nil {
 		t.Fatal("the monitor outlived the recovery")
+	}
+}
+
+// TestServiceHealth_ResumeProbesAFilledSlot: a resume probes the instance of
+// a filled slot the service does not run yet, and reports it for that slot,
+// which a switch waits for; one whose slot was drained meanwhile is not.
+func TestServiceHealth_ResumeProbesAFilledSlot(t *testing.T) {
+	svc := probedUnit()
+	svc.Slot = "b"
+	engine := newProbedEngine(svc)
+	plane := &healthPlane{}
+	l := probingLauncher(t, engine, plane)
+	svc.State, svc.Node = serviceplane.StateRunning, l.node
+	stored := *svc
+	stored.Slot, stored.Slots = "", map[string]serviceplane.Release{"b": {Manifest: svc.Manifest}}
+	plane.running, plane.stored = []*serviceplane.Service{svc}, &stored
+	if err := l.health.resume(context.Background(), l); err != nil {
+		t.Fatal(err)
+	}
+	if monitorOf(l.health, svc) == nil {
+		t.Fatal("the filled slot's instance is not probed")
+	}
+	eventually(t, "a report", func() bool { return len(plane.taken()) > 0 })
+	if r := plane.taken()[0]; r.slot != "b" {
+		t.Fatalf("report %+v, want one for slot b", r)
+	}
+	l.health.stopAll()
+	drained := stored
+	drained.Slots = nil
+	plane.stored = &drained
+	if err := l.health.resume(context.Background(), l); err != nil {
+		t.Fatal(err)
+	}
+	if monitorOf(l.health, svc) != nil {
+		t.Fatal("a drained slot's instance is probed")
 	}
 }
 

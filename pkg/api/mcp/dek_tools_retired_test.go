@@ -26,8 +26,8 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 )
 
-// retiredDEKTools are the eleven path-addressed DEK tools the server served
-// before row #1653 retired them (R4, owner decision 2026-12-09).
+// retiredDEKTools are the eleven path-addressed DEK tools. They are retired
+// (#1653): the server must not serve them.
 var retiredDEKTools = []string{
 	"quicbaas_dek_create",
 	"quicbaas_dek_get",
