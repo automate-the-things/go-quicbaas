@@ -24,9 +24,10 @@ var (
 	// blank or carries leading or trailing spaces.
 	ErrListenerTenantInvalid = errors.New("reverseproxy: listener tenant is invalid")
 
-	// ErrMeterRequired is returned when a listener names a tenant and no
-	// traffic meter is wired: its traffic could not be charged to the tenant.
-	ErrMeterRequired = errors.New("reverseproxy: listener names a tenant but no traffic meter is configured")
+	// ErrMeterRequired is returned when a listener or a route names a tenant
+	// and no traffic meter is wired: its traffic could not be charged to the
+	// tenant.
+	ErrMeterRequired = errors.New("reverseproxy: a tenant is named but no traffic meter is configured")
 
 	// ErrMeterNoListener is returned by Start when the meter returns neither a
 	// listener nor an error. It counts as a refusal.
@@ -119,6 +120,43 @@ var (
 
 	// ErrEngineStarted is returned by Start when the engine is already running.
 	ErrEngineStarted = errors.New("reverseproxy: engine already started")
+)
+
+// Sentinel errors of the tenant and the client ranges of a route or a pool.
+var (
+	// ErrTenantInvalid is returned for a tenant of a route or a pool that is
+	// blank or carries leading or trailing spaces.
+	ErrTenantInvalid = errors.New("reverseproxy: tenant is invalid")
+
+	// ErrTenantMismatch is returned when a route and its pool do not name the
+	// same tenant.
+	ErrTenantMismatch = errors.New("reverseproxy: route and pool name different tenants")
+
+	// ErrTenantHostRequired is returned when a route with a tenant lists no
+	// host, an empty one or the wildcard.
+	ErrTenantHostRequired = errors.New("reverseproxy: a route with a tenant must list exact hosts")
+
+	// ErrHostOfTwoTenants is returned when two routes share a host and do not
+	// name the same tenant.
+	ErrHostOfTwoTenants = errors.New("reverseproxy: routes of one host name different tenants")
+
+	// ErrInvalidClientRange is returned for a client range that is not an
+	// address prefix, or is an IPv4-mapped IPv6 one.
+	ErrInvalidClientRange = errors.New("reverseproxy: invalid client range")
+
+	// ErrClientRangesEmpty is returned when a route without a tenant has a list
+	// of client ranges with nothing in it. It could be read as open or as shut.
+	ErrClientRangesEmpty = errors.New("reverseproxy: list of client ranges is empty")
+
+	// ErrDialRequired is returned by New or Reload when a pool names a tenant
+	// and no dial function is set: the engine cannot tell two tenants' networks
+	// apart.
+	ErrDialRequired = errors.New("reverseproxy: pool names a tenant but no dial function is configured")
+
+	// ErrTenantCertificatesRequired is returned by New or Reload when a route
+	// names a tenant and no certificate source is set: a connection would not
+	// be bound to a host, and so not to a tenant.
+	ErrTenantCertificatesRequired = errors.New("reverseproxy: route names a tenant but no certificate source is configured")
 )
 
 // ConfigError wraps a sentinel validation error with the kind ("listener",

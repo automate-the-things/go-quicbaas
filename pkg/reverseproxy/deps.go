@@ -94,6 +94,10 @@ type Meter interface {
 	Listener(ln net.Listener, tenant, listenerID string) (net.Listener, error)
 }
 
+// DialFunc opens a connection to address in the network of tenant, which is
+// empty for a pool without one. ctx carries the deadline of the dial.
+type DialFunc func(ctx context.Context, tenant, network, address string) (net.Conn, error)
+
 // Deps carries the injected collaborators for an Engine. Auth is required
 // whenever any route is non-public; Trust is required whenever any pool sets
 // a TLS trust class; ServerTLS or Certificates is required whenever any route is
@@ -113,6 +117,9 @@ type Deps struct {
 	// Meter counts the traffic of every listener that names a tenant
 	// (ListenerConfig.Tenant). Required when any listener names one.
 	Meter Meter
+	// Dial opens every connection to a backend. Without it the engine dials
+	// from its own network. Required when any pool names a tenant.
+	Dial DialFunc
 }
 
 // withDefaults fills the optional collaborators that have safe defaults.
@@ -170,7 +177,21 @@ func checkFailClosed(cfg *Config, deps Deps) error {
 			return &ConfigError{Kind: "listener", ID: cfg.Listeners[i].ID, Err: ErrMeterRequired}
 		}
 	}
+	for i := range cfg.Routes {
+		if cfg.Routes[i].Tenant == "" {
+			continue
+		}
+		if deps.Meter == nil {
+			return &ConfigError{Kind: "route", ID: cfg.Routes[i].ID, Err: ErrMeterRequired}
+		}
+		if deps.Certificates == nil {
+			return &ConfigError{Kind: "route", ID: cfg.Routes[i].ID, Err: ErrTenantCertificatesRequired}
+		}
+	}
 	for i := range cfg.Pools {
+		if cfg.Pools[i].Tenant != "" && deps.Dial == nil {
+			return &ConfigError{Kind: "pool", ID: cfg.Pools[i].ID, Err: ErrDialRequired}
+		}
 		if cfg.Pools[i].TLS.TrustClass != "" && deps.Trust == nil {
 			return ErrTrustResolverRequired
 		}
