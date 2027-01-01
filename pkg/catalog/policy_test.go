@@ -15,6 +15,7 @@ package catalog
 
 import (
 	"errors"
+	"math"
 	"testing"
 	"time"
 )
@@ -551,7 +552,7 @@ func TestArchivePolicy_ShouldArchive(t *testing.T) {
 		{
 			name:         "nil policy",
 			policy:       nil,
-			lastAccessAt: now.Unix(),
+			lastAccessAt: now.UnixNano(),
 			want:         false,
 		},
 		{
@@ -560,7 +561,7 @@ func TestArchivePolicy_ShouldArchive(t *testing.T) {
 				Enabled:          false,
 				ArchiveAfterDays: 30,
 			},
-			lastAccessAt: now.Add(-60 * 24 * time.Hour).Unix(),
+			lastAccessAt: now.Add(-60 * 24 * time.Hour).UnixNano(),
 			want:         false,
 		},
 		{
@@ -569,7 +570,7 @@ func TestArchivePolicy_ShouldArchive(t *testing.T) {
 				Enabled:          true,
 				ArchiveAfterDays: 0,
 			},
-			lastAccessAt: now.Unix(),
+			lastAccessAt: now.UnixNano(),
 			want:         true,
 		},
 		{
@@ -587,7 +588,7 @@ func TestArchivePolicy_ShouldArchive(t *testing.T) {
 				Enabled:          true,
 				ArchiveAfterDays: 30,
 			},
-			lastAccessAt: now.Add(-10 * 24 * time.Hour).Unix(),
+			lastAccessAt: now.Add(-10 * 24 * time.Hour).UnixNano(),
 			want:         false,
 		},
 		{
@@ -596,7 +597,7 @@ func TestArchivePolicy_ShouldArchive(t *testing.T) {
 				Enabled:          true,
 				ArchiveAfterDays: 30,
 			},
-			lastAccessAt: now.Add(-60 * 24 * time.Hour).Unix(),
+			lastAccessAt: now.Add(-60 * 24 * time.Hour).UnixNano(),
 			want:         true,
 		},
 		{
@@ -605,7 +606,7 @@ func TestArchivePolicy_ShouldArchive(t *testing.T) {
 				Enabled:          true,
 				ArchiveAfterDays: 30,
 			},
-			lastAccessAt: now.Add(-30 * 24 * time.Hour).Unix(),
+			lastAccessAt: now.Add(-30 * 24 * time.Hour).UnixNano(),
 			want:         true,
 		},
 		{
@@ -614,7 +615,7 @@ func TestArchivePolicy_ShouldArchive(t *testing.T) {
 				Enabled:          true,
 				ArchiveAfterDays: 30,
 			},
-			lastAccessAt: now.Add(-29 * 24 * time.Hour).Unix(),
+			lastAccessAt: now.Add(-29 * 24 * time.Hour).UnixNano(),
 			want:         false,
 		},
 	}
@@ -622,6 +623,33 @@ func TestArchivePolicy_ShouldArchive(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := tt.policy.ShouldArchive(tt.lastAccessAt); got != tt.want {
+				t.Errorf("ShouldArchive() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestArchivePolicy_ShouldArchive_UnixNano(t *testing.T) {
+	const day = 24 * time.Hour
+	now := time.Now()
+
+	tests := []struct {
+		name         string
+		archiveDays  int
+		lastAccessAt int64
+		want         bool
+	}{
+		{"60 days ago, 30 day period", 30, now.Add(-60 * day).UnixNano(), true},
+		{"exactly 30 days ago, 30 day period", 30, now.Add(-30 * day).UnixNano(), true},
+		{"10 days ago, 30 day period", 30, now.Add(-10 * day).UnixNano(), false},
+		{"1 day ago, 110000 day period", 110_000, now.Add(-day).UnixNano(), false},
+		{"1 day ago, largest 32-bit period", math.MaxInt32, now.Add(-day).UnixNano(), false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			policy := &ArchivePolicy{Enabled: true, ArchiveAfterDays: tt.archiveDays}
+			if got := policy.ShouldArchive(tt.lastAccessAt); got != tt.want {
 				t.Errorf("ShouldArchive() = %v, want %v", got, tt.want)
 			}
 		})
@@ -793,7 +821,7 @@ func TestRetentionPolicy_ShouldDelete(t *testing.T) {
 		{
 			name:      "nil policy",
 			policy:    nil,
-			createdAt: now.Unix(),
+			createdAt: now.UnixNano(),
 			want:      false,
 		},
 		{
@@ -802,7 +830,7 @@ func TestRetentionPolicy_ShouldDelete(t *testing.T) {
 				Enabled:       false,
 				RetentionDays: 30,
 			},
-			createdAt: now.Add(-60 * 24 * time.Hour).Unix(),
+			createdAt: now.Add(-60 * 24 * time.Hour).UnixNano(),
 			want:      false,
 		},
 		{
@@ -811,7 +839,7 @@ func TestRetentionPolicy_ShouldDelete(t *testing.T) {
 				Enabled:     true,
 				DeleteAfter: now.Add(-1 * time.Hour).Unix(),
 			},
-			createdAt: now.Unix(),
+			createdAt: now.UnixNano(),
 			want:      true,
 		},
 		{
@@ -820,7 +848,7 @@ func TestRetentionPolicy_ShouldDelete(t *testing.T) {
 				Enabled:     true,
 				DeleteAfter: now.Add(1 * time.Hour).Unix(),
 			},
-			createdAt: now.Unix(),
+			createdAt: now.UnixNano(),
 			want:      false,
 		},
 		{
@@ -829,7 +857,7 @@ func TestRetentionPolicy_ShouldDelete(t *testing.T) {
 				Enabled:       true,
 				RetentionDays: 0,
 			},
-			createdAt: now.Add(-365 * 24 * time.Hour).Unix(),
+			createdAt: now.Add(-365 * 24 * time.Hour).UnixNano(),
 			want:      false,
 		},
 		{
@@ -847,7 +875,7 @@ func TestRetentionPolicy_ShouldDelete(t *testing.T) {
 				Enabled:       true,
 				RetentionDays: 30,
 			},
-			createdAt: now.Add(-10 * 24 * time.Hour).Unix(),
+			createdAt: now.Add(-10 * 24 * time.Hour).UnixNano(),
 			want:      false,
 		},
 		{
@@ -856,7 +884,7 @@ func TestRetentionPolicy_ShouldDelete(t *testing.T) {
 				Enabled:       true,
 				RetentionDays: 30,
 			},
-			createdAt: now.Add(-60 * 24 * time.Hour).Unix(),
+			createdAt: now.Add(-60 * 24 * time.Hour).UnixNano(),
 			want:      true,
 		},
 		{
@@ -865,7 +893,7 @@ func TestRetentionPolicy_ShouldDelete(t *testing.T) {
 				Enabled:       true,
 				RetentionDays: 30,
 			},
-			createdAt: now.Add(-30 * 24 * time.Hour).Unix(),
+			createdAt: now.Add(-30 * 24 * time.Hour).UnixNano(),
 			want:      true,
 		},
 		{
@@ -874,7 +902,7 @@ func TestRetentionPolicy_ShouldDelete(t *testing.T) {
 				Enabled:       true,
 				RetentionDays: 30,
 			},
-			createdAt: now.Add(-29 * 24 * time.Hour).Unix(),
+			createdAt: now.Add(-29 * 24 * time.Hour).UnixNano(),
 			want:      false,
 		},
 	}
@@ -883,6 +911,36 @@ func TestRetentionPolicy_ShouldDelete(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := tt.policy.ShouldDelete(tt.createdAt); got != tt.want {
 				t.Errorf("ShouldDelete() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRetentionPolicy_ShouldDelete_UnixNano(t *testing.T) {
+	const day = 24 * time.Hour
+	now := time.Now()
+
+	tests := []struct {
+		name          string
+		retentionDays int
+		createdAt     int64
+		want          bool
+	}{
+		{"60 days ago, 30 day period", 30, now.Add(-60 * day).UnixNano(), true},
+		{"exactly 30 days ago, 30 day period", 30, now.Add(-30 * day).UnixNano(), true},
+		{"10 days ago, 30 day period", 30, now.Add(-10 * day).UnixNano(), false},
+		{"1 day ago, 110000 day period", 110_000, now.Add(-day).UnixNano(), false},
+		{"1 day ago, largest 32-bit period", math.MaxInt32, now.Add(-day).UnixNano(), false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			policy := &RetentionPolicy{Enabled: true, RetentionDays: tt.retentionDays}
+			if got := policy.ShouldDelete(tt.createdAt); got != tt.want {
+				t.Errorf("ShouldDelete() = %v, want %v", got, tt.want)
+			}
+			if got := policy.IsExpired(tt.createdAt); got != tt.want {
+				t.Errorf("IsExpired() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -897,7 +955,7 @@ func TestRetentionPolicy_IsExpired(t *testing.T) {
 			RetentionDays: 30,
 		}
 
-		createdAt := now.Add(-60 * 24 * time.Hour).Unix()
+		createdAt := now.Add(-60 * 24 * time.Hour).UnixNano()
 
 		shouldDelete := policy.ShouldDelete(createdAt)
 		isExpired := policy.IsExpired(createdAt)
@@ -909,7 +967,7 @@ func TestRetentionPolicy_IsExpired(t *testing.T) {
 
 	t.Run("nil policy returns false", func(t *testing.T) {
 		var p *RetentionPolicy
-		if p.IsExpired(now.Unix()) {
+		if p.IsExpired(now.UnixNano()) {
 			t.Error("IsExpired on nil policy should return false")
 		}
 	})
