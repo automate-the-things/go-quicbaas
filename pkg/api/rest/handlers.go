@@ -130,9 +130,9 @@ func (s *Server) HandleBatchPut(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Build response
-	responses := make([]BatchPutItemResponse, 0, len(serviceResp.Responses))
+	responses := make([]PutResponse, 0, len(serviceResp.Responses))
 	for i, resp := range serviceResp.Responses {
-		responses = append(responses, BatchPutItemResponse{
+		responses = append(responses, PutResponse{
 			ID:         resp.ID,
 			EntityType: batchReq.Operations[i].EntityType,
 			Timestamp:  time.Unix(0, resp.Timestamp),
@@ -956,13 +956,20 @@ func (s *Server) HandleRangeQuery(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Query using service scan
+	if req.Limit < 0 {
+		RespondError(w, r, http.StatusBadRequest, &ValidationError{
+			Message: "limit cannot be negative",
+		})
+		return
+	}
+
+	// Query using service scan; limit 0 takes the service's default
 	serviceReq := &service.ScanRequest{
 		EntityType: req.EntityType,
 		IndexName:  req.Index,
 		StartKey:   interfaceToBytes(req.Start),
 		EndKey:     interfaceToBytes(req.End),
-		Limit:      100,
+		Limit:      uint64(req.Limit),
 	}
 
 	// Create channel for streaming results
@@ -986,7 +993,7 @@ func (s *Server) HandleRangeQuery(w http.ResponseWriter, r *http.Request) {
 	// precedence (go-quicbaas#1326): a page already received wins, then a
 	// service error, then a timeout. Only a call still running at expiry,
 	// or one that returned nothing after it, is a timeout.
-	var allEntities []EntityItem
+	allEntities := []EntityItem{}
 	received := false
 	for {
 		var scanResp *service.ScanResponse

@@ -122,6 +122,35 @@ func TestHandleRangeQuery_ServiceErrorSurvivesAClosedStream(t *testing.T) {
 	})
 }
 
+// TestHandleRangeQuery_Limit: the scan used to run with a fixed limit of 100
+// whatever the body said. An empty result is an empty list, not null.
+func TestHandleRangeQuery_Limit(t *testing.T) {
+	for limit, wantStatus := range map[int]int{0: http.StatusOK, 7: http.StatusOK, -1: http.StatusBadRequest} {
+		server, mockService, cleanup := setupMockServerWithFuncMock(t)
+		defer cleanup()
+		var got *service.ScanRequest
+		mockService.ScanIndexFunc = func(_ context.Context, req *service.ScanRequest, stream chan<- *service.ScanResponse) error {
+			got = req
+			close(stream)
+			return nil
+		}
+		body, err := json.Marshal(RangeQueryRequest{EntityType: "users", Index: "age", Start: 20, End: 30, Limit: limit})
+		require.NoError(t, err)
+
+		w := httptest.NewRecorder()
+		server.HandleRangeQuery(w, httptest.NewRequest(http.MethodPost, "/api/v1/query/range", bytes.NewReader(body)))
+
+		require.Equal(t, wantStatus, w.Code, "limit %d", limit)
+		if wantStatus != http.StatusOK {
+			require.Nil(t, got, "a refused request reaches no scan")
+			continue
+		}
+		require.NotNil(t, got)
+		require.Equal(t, uint64(limit), got.Limit)
+		require.Contains(t, w.Body.String(), `"results":[]`)
+	}
+}
+
 // TestHandleRangeQuery_AnswersOnceTheDoubleClosesStream pins the ScanIndex
 // contract on the func-based double: the call closes stream before it
 // returns, and HandleRangeQuery answers with the call's verdict. The request

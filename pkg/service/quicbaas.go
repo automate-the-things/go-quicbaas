@@ -2929,16 +2929,6 @@ func matchesIndexValue(data []byte, indexName string, value []byte) bool {
 	return fieldStr == valueStr
 }
 
-func (q *queryService) ScanIndex(ctx context.Context, req *ScanRequest, stream chan<- *ScanResponse) error {
-	defer close(stream)
-	// ScanIndex is not yet implemented - returns NotImplemented error
-	return &errors.QBError{
-		Code: errors.ErrNotImplemented,
-		Op:   "service.ScanIndex",
-		Err:  &api.NotImplementedError{Feature: "scan index"},
-	}
-}
-
 type clusterService struct{ svc *quicBaaS }
 
 func (c *clusterService) ClusterStatus(ctx context.Context, req *ClusterStatusRequest) (*ClusterStatusResponse, error) {

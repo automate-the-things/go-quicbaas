@@ -174,6 +174,15 @@ func TestValidateScanRequest(t *testing.T) {
 			expectError: true,
 		},
 		{
+			name: "page token",
+			req: &pb.ScanRequest{
+				EntityType: "user",
+				IndexName:  "email",
+				PageToken:  "next",
+			},
+			expectError: true,
+		},
+		{
 			name: "valid request",
 			req: &pb.ScanRequest{
 				EntityType: "user",

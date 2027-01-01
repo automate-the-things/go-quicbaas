@@ -62,6 +62,81 @@ func TestHandleKVPut_BodyNotJSONAnswers400(t *testing.T) {
 // TestHandleBatchPut_ReplyDoesNotClaimCreated puts one entity the store
 // already holds and one it does not. The store does not report which of them
 // is new, so no item of the reply carries the created field.
+// TestHandleKVPut_EmptyBodyAnswers400 sends no body at all: the put names no
+// value, so it is refused and the stored value stays. A JSON null is a value
+// and is stored.
+func TestHandleKVPut_EmptyBodyAnswers400(t *testing.T) {
+	server, mockService, cleanup := setupMockServerWithFuncMock(t)
+	defer cleanup()
+	var stored []string
+	mockService.PutFunc = func(_ context.Context, req *service.PutRequest) (*service.PutResponse, error) {
+		stored = append(stored, string(req.Data))
+		return &service.PutResponse{ID: req.ID, Version: 1}, nil
+	}
+	put := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		server.GetRouter().ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/kv/users/alice", strings.NewReader(body)))
+		return rec
+	}
+
+	rec := put("")
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "body is required")
+	assert.Empty(t, stored, "an empty body reached the store")
+
+	rec = put("null")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Len(t, stored, 1)
+	assert.JSONEq(t, `{"_key":"alice","_value":null}`, stored[0])
+}
+
+// TestHandleKVPut_InvalidUTF8Answers400 sends JSON whose string holds a byte
+// that is not UTF-8. encoding/json accepts it, so the handler refuses it.
+func TestHandleKVPut_InvalidUTF8Answers400(t *testing.T) {
+	for name, body := range map[string]string{
+		"value member": "{\"value\":\"a\xffb\"}",
+		"whole body":   "\"a\xffb\"",
+		"object name":  "{\"a\xff\":1}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, mockService, cleanup := setupMockServerWithFuncMock(t)
+			defer cleanup()
+			puts := 0
+			mockService.PutFunc = func(_ context.Context, req *service.PutRequest) (*service.PutResponse, error) {
+				puts++
+				return &service.PutResponse{ID: req.ID, Version: 1}, nil
+			}
+
+			rec := httptest.NewRecorder()
+			server.GetRouter().ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/kv/users/alice", strings.NewReader(body)))
+
+			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			assert.Contains(t, rec.Body.String(), "body is not valid UTF-8")
+			assert.Zero(t, puts, "a refused body reached the store")
+		})
+	}
+}
+
+// TestBatchPutResponse_ItemsArePutResponses pins the exported Go type of the
+// batch reply's items: a program that builds or reads []PutResponse compiles,
+// and the JSON of the reply still makes no claim about created.
+func TestBatchPutResponse_ItemsArePutResponses(t *testing.T) {
+	at := time.Unix(0, 42).UTC()
+	resp := BatchPutResponse{Success: true, Timestamp: 42, Responses: []PutResponse{{ID: 1, EntityType: "users", Timestamp: at}}}
+
+	for name, v := range map[string]any{"value": resp, "pointer": &resp} {
+		t.Run(name, func(t *testing.T) {
+			raw, err := json.Marshal(v)
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"success":true,"timestamp":42,"responses":[{"id":1,"entity_type":"users","timestamp":"1970-01-01T00:00:00.000000042Z"}]}`, string(raw))
+
+			var back BatchPutResponse
+			require.NoError(t, json.Unmarshal(raw, &back))
+			assert.Equal(t, resp, back)
+		})
+	}
+}
+
 func TestHandleBatchPut_ReplyDoesNotClaimCreated(t *testing.T) {
 	server, mockService, cleanup := setupMockServerWithFuncMock(t)
 	defer cleanup()

@@ -24,7 +24,7 @@ and [Clustering](https://github.com/automate-the-things/go-qrdb/blob/main/docs/c
 | `Client.DataStore()`, `NewDAO` | `sdk/go` | A go-qrdb key-value store and go-qrdb's typed entity DAO over it. |
 | REST handlers | `pkg/api/rest` | `/api/v1/kv`, `/api/v1/entities`, `/api/v1/batch`, `/api/v1/query`, `/api/v1/transaction`. |
 | gRPC service `quicbaas.v1.QuicBaaS` | `api/proto/quicbaas.proto` | `Put`, `Get`, `Delete`, `List`, `Watch`, `Query`, `ScanIndex`, `BatchPut`, `BatchGet`, `BatchDelete`, `BatchExecute`, `StreamBatchPut`, `Transaction` and others. The Unix socket serves the same methods. |
-| MCP tools | server MCP registry | `quicbaas_kv_*`, `quicbaas_batch_*`, `quicbaas_query`, `quicbaas_scan_index` (answers not implemented), `quicbaas_transaction`. |
+| MCP tools | server MCP registry | `quicbaas_kv_*`, `quicbaas_batch_*`, `quicbaas_query`, `quicbaas_scan_index`, `quicbaas_transaction`. |
 | Service layer | `pkg/service` (`service.QuicBaaS`) | The one interface every transport handler calls. It stores through go-qrdb. |
 | Tenant databases | `pkg/server` (`startDatabases`) | Opens go-qrdb's database manager and wraps its database service for the service layer. |
 

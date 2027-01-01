@@ -34,6 +34,8 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
+	sdkrest "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/rest"
 )
 
 // TestNewTransactionCommand tests the transaction command group.
@@ -290,6 +292,7 @@ func TestTransactionStateManagement(t *testing.T) {
 
 	t.Run("reset command clears state", func(t *testing.T) {
 		cmd := newTxnResetCommand()
+		cmd.SetArgs([]string{})
 		var buf bytes.Buffer
 		cmd.SetOut(&buf)
 		cmd.SetErr(&buf)
@@ -330,6 +333,7 @@ func TestShowCommandOutput(t *testing.T) {
 	}
 
 	cmd := newTxnShowCommand()
+	cmd.SetArgs([]string{})
 	var buf bytes.Buffer
 	cmd.SetOut(&buf)
 	cmd.SetErr(&buf)
@@ -856,6 +860,7 @@ func TestFailureCommandValidation(t *testing.T) {
 // Test execute command with mock REST API.
 func TestExecuteCommandWithMockServer(t *testing.T) {
 	resetTxnState()
+	storeTxnSession(t, "") // plain http carries no session
 
 	// Create mock REST API server
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -927,6 +932,89 @@ func TestExecuteCommandWithMockServer(t *testing.T) {
 }
 
 // Test execute command with no operations.
+// storeTxnSession stores a session with the given access token, or none when
+// it is empty, and points the command's globals at it.
+func storeTxnSession(t *testing.T, accessToken string) {
+	t.Helper()
+	origTokenFile, origCA, origTLS, origREST, origTimeout := authTokenFile, tlsCA, tlsEnabled, restAddress, globalTimeout
+	t.Cleanup(func() {
+		authTokenFile, tlsCA, tlsEnabled, restAddress, globalTimeout = origTokenFile, origCA, origTLS, origREST, origTimeout
+		resetTxnState()
+	})
+	globalTimeout = 10 * time.Second
+	authTokenFile = filepath.Join(t.TempDir(), "session.json")
+	if accessToken != "" {
+		_, err := writeCanonicalSessionToken(authTokenFile, accessToken, "refresh", time.Now().Add(time.Hour))
+		require.NoError(t, err)
+	}
+}
+
+// runTxnExecute sends a one-operation transaction to restURL.
+func runTxnExecute(restURL string) error {
+	txnSuccess = []rest.TransactionOp{{Type: rest.TxnOpGet, EntityType: "user", ID: 1}}
+	cmd := newTransactionCommand()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"--rest", restURL, "execute"})
+	return cmd.Execute()
+}
+
+// The route needs a bearer: the stored session's access token is sent over
+// https, and no header is sent without a session.
+func TestExecuteCommand_SendsTheStoredSession(t *testing.T) {
+	for name, tt := range map[string]struct{ token, want string }{
+		"session":    {"access-token", "Bearer access-token"},
+		"no session": {"", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storeTxnSession(t, tt.token)
+			var got atomic.Value
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got.Store(r.Header.Get("Authorization"))
+				_, _ = w.Write([]byte(`{"succeeded":true}`))
+			}))
+			defer server.Close()
+			tlsCA = filepath.Join(t.TempDir(), "ca.pem")
+			require.NoError(t, os.WriteFile(tlsCA, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
+
+			require.NoError(t, runTxnExecute(server.URL))
+			assert.Equal(t, tt.want, got.Load())
+		})
+	}
+}
+
+// The stored session never leaves over plain http, and a redirect does not
+// take it to another host.
+func TestExecuteCommand_KeepsTheSessionOffUnsafeHops(t *testing.T) {
+	storeTxnSession(t, "access-token")
+	var reached atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached.Add(1)
+		_, _ = w.Write([]byte(`{"succeeded":true}`))
+	}))
+	defer other.Close()
+
+	err := runTxnExecute(other.URL)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, sdkrest.ErrPlaintextBearer)
+	assert.NotContains(t, err.Error(), "access-token")
+	assert.Zero(t, reached.Load(), "the session was sent over plain http")
+
+	otherTLS := httptest.NewTLSServer(other.Config.Handler)
+	defer otherTLS.Close()
+	redirecting := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, otherTLS.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer redirecting.Close()
+	tlsCA = filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(tlsCA, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: redirecting.Certificate().Raw}), 0o600))
+
+	err = runTxnExecute(redirecting.URL)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, sdktransport.ErrInsecureRedirect)
+	assert.Zero(t, reached.Load(), "the redirect was followed to another host")
+}
+
 func TestExecuteCommandNoOperations(t *testing.T) {
 	resetTxnState()
 
@@ -934,6 +1022,8 @@ func TestExecuteCommandNoOperations(t *testing.T) {
 	var buf bytes.Buffer
 	cmd.SetOut(&buf)
 	cmd.SetErr(&buf)
+	// Without this, cobra reads the flags of the test binary.
+	cmd.SetArgs([]string{})
 
 	err := cmd.Execute()
 	assert.Error(t, err)
@@ -972,6 +1062,7 @@ func TestTransactionCommands_SayNothingIsKept(t *testing.T) {
 	cmd := newTxnExecuteCommand()
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{})
 	err := cmd.Execute()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "transaction has no operations")
@@ -1043,6 +1134,7 @@ func TestTransactionBuilderWorkflow(t *testing.T) {
 		showCmd := newTxnShowCommand()
 		var buf4 bytes.Buffer
 		showCmd.SetOut(&buf4)
+		showCmd.SetArgs([]string{})
 		err = showCmd.Execute()
 		require.NoError(t, err)
 
@@ -1055,6 +1147,7 @@ func TestTransactionBuilderWorkflow(t *testing.T) {
 		resetCmd := newTxnResetCommand()
 		var buf5 bytes.Buffer
 		resetCmd.SetOut(&buf5)
+		resetCmd.SetArgs([]string{})
 		err = resetCmd.Execute()
 		require.NoError(t, err)
 
@@ -1157,7 +1250,9 @@ func BenchmarkTransactionBuilderWorkflow(b *testing.B) {
 		successCmd.SetArgs([]string{"put", "user", "123", `{"name":"test"}`})
 		_ = successCmd.Execute()
 
+		showCmd.SetArgs([]string{})
 		_ = showCmd.Execute()
+		resetCmd.SetArgs([]string{})
 		_ = resetCmd.Execute()
 	}
 }

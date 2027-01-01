@@ -357,19 +357,14 @@ func TestHandleKVPutErrorHandling(t *testing.T) {
 			expectedStatus: http.StatusInternalServerError,
 		},
 		{
-			name:   "empty value is allowed",
+			name:   "empty body is refused",
 			method: http.MethodPut,
 			path:   "/api/v1/kv/test_entity/empty-key",
 			body:   nil,
 			setupMock: func(m *testutil.MockQuicBaaS) {
 				m.ExpectedCalls = nil
-				m.On("Put", mock.Anything, mock.Anything).Return(&service.PutResponse{
-					ID:        12345,
-					Version:   1,
-					Timestamp: 12345,
-				}, nil).Once()
 			},
-			expectedStatus: http.StatusOK,
+			expectedStatus: http.StatusBadRequest,
 		},
 	}
 
