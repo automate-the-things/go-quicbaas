@@ -353,6 +353,11 @@ func (l *legacyLogin) requireRenews(t *testing.T, what, refresh string, want boo
 	}
 }
 
+// caller is the account of the login.
+func (l *legacyLogin) caller() SessionCaller {
+	return SessionCaller{TenantID: l.root.TenantID, UserID: l.root.UserID}
+}
+
 func (l *legacyLogin) ender() *SessionEnder {
 	return NewSessionEnder(l.provider, newFakeSessionRecords())
 }
