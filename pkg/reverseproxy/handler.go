@@ -31,8 +31,8 @@ type errorResponse struct {
 
 // ServeHTTP implements http.Handler. It is the single shared handler for all
 // listeners: strip inbound identity headers, refuse a request for another host
-// than its handshake named, match route, refuse a client outside the route's
-// ranges, authenticate (fail closed), and forward through the route's shared reverse proxy.
+// than its handshake named, match route, refuse a connection of another
+// tenant and a client outside the route's ranges, authenticate (fail closed), and forward through the route's shared reverse proxy.
 func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	st := e.state.Load()
 	stripIdentityHeaders(r.Header)
@@ -50,6 +50,15 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	route.metrics.requests.Add(1)
+	if !mayServe(r.Context(), route.cfg.Tenant) {
+		const reason = "the connection does not belong to the tenant of the route"
+		route.metrics.denied.Add(1)
+		e.deps.Audit.Record(r.Context(), auditEvent(r, route.cfg.ID, DecisionDeny, reason, nil))
+		// The client reaches the route on a new connection only.
+		w.Header().Set("Connection", "close")
+		writeJSONError(w, e.deps.Logger, http.StatusMisdirectedRequest, "misdirected request", reason)
+		return
+	}
 	if !route.admits(r.RemoteAddr) {
 		const reason = "the client address is not allowed"
 		route.metrics.denied.Add(1)

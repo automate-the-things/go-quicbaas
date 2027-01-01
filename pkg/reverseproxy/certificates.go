@@ -51,13 +51,15 @@ func (e *Engine) serverTLS() *tls.Config {
 
 // certificateFor chooses the certificate of a handshake by its server name. A
 // name without a route is refused before the source is asked. No other
-// certificate takes the place of one that is refused.
+// certificate takes the place of one that is refused. The connection is then
+// given to the tenant of the name's routes, if they have one.
 func (e *Engine) certificateFor(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	name := strings.TrimSuffix(strings.ToLower(hello.ServerName), ".")
 	if name == "" {
 		return nil, &CertificateError{Err: ErrServerNameRequired}
 	}
-	if !e.state.Load().table.serves(name) {
+	table := e.state.Load().table
+	if !table.serves(name) {
 		return nil, &CertificateError{ServerName: name, Err: ErrServerNameNotServed}
 	}
 	cert, err := e.certificates.Load().source.Certificate(hello.Context(), name)
@@ -69,6 +71,13 @@ func (e *Engine) certificateFor(hello *tls.ClientHelloInfo) (*tls.Certificate, e
 	}
 	if _, ok := cert.PrivateKey.(crypto.Signer); !ok {
 		return nil, &CertificateError{ServerName: name, Err: ErrCertificateNoSigner}
+	}
+	// A connection of a listener that names a tenant is no entryConn: the
+	// listener counts it already.
+	if conn, ok := hello.Conn.(*entryConn); ok {
+		if err := conn.take(e.deps.Meter, table.tenantOf(name)); err != nil {
+			return nil, &CertificateError{ServerName: name, Err: err}
+		}
 	}
 	return cert, nil
 }
@@ -89,4 +98,13 @@ func (e *Engine) misdirected(r *http.Request) bool {
 // final dot. A route without a host serves every one.
 func (t *routeTable) serves(host string) bool {
 	return t.wildcard != nil || t.hosts[host] != nil
+}
+
+// tenantOf returns the tenant the routes of host name, or "". host is in the
+// form serves takes.
+func (t *routeTable) tenantOf(host string) string {
+	if hr := t.hosts[host]; hr != nil {
+		return hr.tenant
+	}
+	return ""
 }
