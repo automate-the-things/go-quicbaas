@@ -171,12 +171,11 @@ func TestIAMHandlerHappyPaths(t *testing.T) {
 			map[string]interface{}{"tenant_id": "t1", "client_id": "c1"},
 			http.MethodPost, "/api/v1/tenants/t1/apps/c1/rotate-secret"},
 
-		// Session. List maps to the path-scoped
-		// /api/v1/tenants/{t}/users/{u}/sessions surface; every other verb maps
-		// to the self-scoped /api/v1/iam/sessions surface.
+		// Session. Every verb maps to the self-scoped /api/v1/iam/sessions
+		// surface. List calls the path-scoped surface only after a refusal.
 		{"SessionList", iamSessionServicePrefix, "List",
 			map[string]interface{}{"request": map[string]interface{}{"tenant_id": "t1", "user_id": "u1", "limit": float64(5)}},
-			http.MethodGet, "/api/v1/tenants/t1/users/u1/sessions"},
+			http.MethodGet, "/api/v1/iam/sessions"},
 		{"SessionGet", iamSessionServicePrefix, "Get",
 			map[string]interface{}{"session_id": "s1"},
 			http.MethodGet, "/api/v1/iam/sessions/s1"},
@@ -575,29 +574,26 @@ func TestIAMHandlerClosedTransport(t *testing.T) {
 }
 
 // TestIAMSessionParameterizedContract pins the transport contract for the
-// parameterized Session verbs, which both require a tenant and a user. List
-// names them in the path /api/v1/tenants/{t}/users/{u}/sessions. RevokeAll
-// calls DELETE /api/v1/iam/sessions, the route that ends the tokens, and names
-// them as escaped query parameters: without them the server would end the
-// sessions of the caller when the request names somebody else.
+// parameterized Session verbs, which both require a tenant and a user. Both
+// call /api/v1/iam/sessions, List with GET and RevokeAll with DELETE, the
+// route that ends the tokens, and name them as escaped query parameters:
+// without them the server would list or end the sessions of the caller when
+// the request names somebody else.
 func TestIAMSessionParameterizedContract(t *testing.T) {
 	rec := newIAMRecorder(t)
 	tr := newTestTransport(t, rec.server)
 	ctx := context.Background()
 
-	t.Run("ListEmitsLimitQueryOnly", func(t *testing.T) {
+	t.Run("ListNamesTheUserAndTheLimit", func(t *testing.T) {
 		_, err := tr.Request(ctx, iamSessionServicePrefix, "List", map[string]interface{}{
 			"request": map[string]interface{}{"tenant_id": "t1", "user_id": "u1", "limit": float64(5)},
 		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		want := "/api/v1/tenants/t1/users/u1/sessions?limit=5"
+		want := "/api/v1/iam/sessions?limit=5&tenant_id=t1&user_id=u1"
 		if rec.gotRawPath != want {
 			t.Errorf("raw path: want %s, got %s", want, rec.gotRawPath)
-		}
-		if strings.Contains(rec.gotRawPath, "user_id=") || strings.Contains(rec.gotRawPath, "tenant_id=") {
-			t.Errorf("identity must be path-scoped, not query parameters: %s", rec.gotRawPath)
 		}
 	})
 
@@ -608,7 +604,7 @@ func TestIAMSessionParameterizedContract(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		want := "/api/v1/tenants/t1/users/u1/sessions?limit=7"
+		want := "/api/v1/iam/sessions?limit=7&tenant_id=t1&user_id=u1"
 		if rec.gotRawPath != want {
 			t.Errorf("raw path: want %s, got %s", want, rec.gotRawPath)
 		}
@@ -621,7 +617,7 @@ func TestIAMSessionParameterizedContract(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		want := "/api/v1/tenants/t1/users/u1/sessions"
+		want := "/api/v1/iam/sessions?tenant_id=t1&user_id=u1"
 		if rec.gotRawPath != want {
 			t.Errorf("raw path: want %s, got %s", want, rec.gotRawPath)
 		}
