@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"maps"
@@ -97,7 +98,7 @@ func (v *Validator) AuthorizeRequest(r *http.Request, permission string) (*Autho
 	if err != nil {
 		return nil, err
 	}
-	if err := requireCertificateBinding(r, ac.Confirmation); err != nil {
+	if err := RequireCertificateBinding(r.TLS, ac.Confirmation); err != nil {
 		return nil, err
 	}
 	if permission != "" {
@@ -236,16 +237,19 @@ func requestHTU(r *http.Request) string {
 	return scheme + "://" + r.Host + r.URL.EscapedPath()
 }
 
-// requireCertificateBinding enforces an RFC 8705 x5t#S256 binding against the
-// request's TLS client certificate. A token without one passes.
-func requireCertificateBinding(r *http.Request, cnf *Confirmation) error {
+// RequireCertificateBinding enforces an RFC 8705 x5t#S256 binding against the
+// client certificate of the connection whose TLS state is given: a bound token
+// needs the certificate its thumbprint names, and a nil state carries none. A
+// token without a binding passes. The state must come from the connection
+// itself, never from a header or from metadata.
+func RequireCertificateBinding(state *tls.ConnectionState, cnf *Confirmation) error {
 	if cnf == nil || cnf.X5TS256 == "" {
 		return nil
 	}
-	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+	if state == nil || len(state.PeerCertificates) == 0 {
 		return &CertificateBindingError{Detail: "token is bound to a client certificate and the request presented none"}
 	}
-	sum := sha256.Sum256(r.TLS.PeerCertificates[0].Raw)
+	sum := sha256.Sum256(state.PeerCertificates[0].Raw)
 	got := base64.RawURLEncoding.EncodeToString(sum[:])
 	if subtle.ConstantTimeCompare([]byte(got), []byte(cnf.X5TS256)) != 1 {
 		return &CertificateBindingError{Detail: "client certificate does not match the token's x5t#S256 binding"}

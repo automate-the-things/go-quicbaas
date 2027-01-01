@@ -283,7 +283,9 @@ var qrdbIdentityGatedMethods = map[string]bool{
 // callerOwnedMethods are the methods that act on the caller's own sessions
 // and on nothing else. The interceptors treat them as an identity-gated
 // method: the token is fully validated, liveness included, and no permission
-// is asked. The handler is the authorization: it takes account and tenant
+// is asked. A token bound to a client certificate is admitted only on a
+// connection whose verified client certificate is that one, so never over the
+// Unix socket. The handler is the authorization: it takes account and tenant
 // from the validated caller and refuses every other account's session, and
 // Logout ends only the login of the token it is given. A method that can
 // reach another account does not belong here.
