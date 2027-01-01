@@ -75,6 +75,9 @@ func createSDKClient() (quicbaas.Client, error) {
 		return nil, err
 	}
 
+	// --max-retries and --retry-backoff. The SDK refuses negative values.
+	opts = append(opts, quicbaas.WithRetry(maxRetries, retryBackoff))
+
 	// Create the SDK client
 	client, err := quicbaas.NewClient(address, opts...)
 	if err != nil {
