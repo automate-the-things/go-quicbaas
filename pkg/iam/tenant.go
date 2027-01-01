@@ -1854,7 +1854,7 @@ func (d *tenantDeletion) sweepUsers(ctx context.Context) error {
 			if err != nil || len(users) == 0 {
 				return err
 			}
-			return d.m.deprovisionTenantUsers(ctx, d.id, users, d.gone)
+			return d.deprovisionUsers(ctx, users)
 		}); err != nil {
 			return err
 		}
@@ -2129,12 +2129,12 @@ func unlessGone(err error) error {
 // request-scoped deadline.
 const tenantUserDeprovisionWorkers = 64
 
-// deprovisionTenantUsers revokes each listed user's WebAuthn credentials and
+// deprovisionUsers revokes each listed user's WebAuthn credentials and
 // deletes the user, a bounded number of users at a time. It is fail-closed:
 // once any user fails, no further user is started, and the first error is
 // returned after the in-flight ones finish. gone maps each store's error: a
 // repeated removal passes over what is no longer there.
-func (m *DefaultTenantManager) deprovisionTenantUsers(ctx context.Context, id string, users []*User, gone func(error) error) error {
+func (d *tenantDeletion) deprovisionUsers(ctx context.Context, users []*User) error {
 	var (
 		wg       sync.WaitGroup
 		mu       sync.Mutex
@@ -2155,7 +2155,7 @@ func (m *DefaultTenantManager) deprovisionTenantUsers(ctx context.Context, id st
 		go func(u *User) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			if err := m.deprovisionTenantUser(ctx, id, u, gone); err != nil {
+			if err := d.deprovisionUser(ctx, u); err != nil {
 				mu.Lock()
 				if firstErr == nil {
 					firstErr = err
@@ -2168,19 +2168,27 @@ func (m *DefaultTenantManager) deprovisionTenantUsers(ctx context.Context, id st
 	return firstErr
 }
 
-// deprovisionTenantUser revokes one user's WebAuthn credentials and deletes
-// the user. The credentials go first, for the same reason
+// deprovisionUser revokes one user's WebAuthn credentials and deletes the user,
+// each while the record carries this call's token: a later tenant's user can
+// have the same address. The credentials go first, for the same reason
 // IdentityStore.DeleteUser revokes them first: the credential store is keyed
 // by (tenant, email), so once the user record is gone the address that names
 // its credentials is gone too.
-func (m *DefaultTenantManager) deprovisionTenantUser(ctx context.Context, id string, u *User, gone func(error) error) error {
+func (d *tenantDeletion) deprovisionUser(ctx context.Context, u *User) error {
+	m, id := d.m, d.id
 	if m.webauthnCredentials != nil && u.Email != "" {
+		if err := d.held(ctx); err != nil {
+			return err
+		}
 		_, rErr := m.webauthnCredentials.DeleteCredentials(ctx, id, u.Email)
-		if rErr = gone(rErr); rErr != nil {
+		if rErr = d.gone(rErr); rErr != nil {
 			return dberrors.Wrapf(rErr, dberrors.ErrStorage, "iam.DeleteTenant", "failed to revoke tenant user webauthn credentials")
 		}
 	}
-	if delErr := gone(m.userStorage.DeleteUser(ctx, id, u.ID)); delErr != nil {
+	if err := d.held(ctx); err != nil {
+		return err
+	}
+	if delErr := d.gone(m.userStorage.DeleteUser(ctx, id, u.ID)); delErr != nil {
 		return dberrors.Wrapf(delErr, dberrors.ErrStorage, "iam.DeleteTenant", "failed to deprovision tenant user")
 	}
 	return nil
