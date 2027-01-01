@@ -136,7 +136,8 @@ func authorizeGRPCRequest(ctx context.Context, fullMethod string, authorizer GRP
 	// without the authenticated seam denies these verbs outright, and every
 	// validation failure denies via validatorGRPCStatus like any other
 	// decision. The caller-owned methods take the same path; their handlers
-	// refuse every account but the caller's.
+	// refuse every account but the caller's, and a token bound to a client
+	// certificate (cnf x5t#S256) needs that certificate on this connection.
 	if qrdbIdentityGatedMethods[fullMethod] || callerOwnedMethods[fullMethod] {
 		authenticator, ok := authorizer.(GRPCValidatorAuthenticator)
 		if !ok {
@@ -150,6 +151,11 @@ func authorizeGRPCRequest(ctx context.Context, fullMethod string, authorizer GRP
 		// subject, and binding a nil context would dereference it.
 		if authzCtx == nil {
 			return ctx, status.Error(codes.PermissionDenied, "permission denied")
+		}
+		if callerOwnedMethods[fullMethod] {
+			if err := platformtoken.RequireCertificateBinding(verifiedTLSStateFromGRPC(ctx), authzCtx.Confirmation); err != nil {
+				return ctx, validatorGRPCStatus(err)
+			}
 		}
 		return contextWithAuthorizedSubject(ctx, authzCtx), nil
 	}
