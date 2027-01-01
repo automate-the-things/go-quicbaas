@@ -45,7 +45,9 @@ import (
 // read or revoke a third party's sessions. The caller is the context's go-qrdb
 // identity or its Subject; see sessionCaller. A context with neither is the
 // host process calling its own service before any transport has run — the
-// pre-existing contract for every embedded IAM handler — and is unrestricted.
+// pre-existing contract for every embedded IAM handler. It may read and touch
+// any session, and it may end none: the verbs that end one refuse a call
+// without a caller; see endingSessionCaller.
 //
 // Every verb resolves the caller to its account through the service. The verbs
 // that end a session (Revoke, RevokeAll, RevokeOthers and the quicbaas.Auth
@@ -212,10 +214,24 @@ func requireOwnSession(ctx context.Context, svc service.QuicBaaS, mgr service.Se
 	return nil
 }
 
-// namedSessionOwner returns the account a verb that names one session acts
-// for: the caller's, which the ender then requires to own the session. The
-// host process has none, so the owner is read from the session's record, with
-// Lookup: Get deletes an expired record.
+// endingSessionCaller returns the caller of a verb that ends sessions. A call
+// without one is refused: nobody then answers for the sign-out, and the account
+// it would sign out is only the one that the request or a record names.
+func endingSessionCaller(ctx context.Context, serviceName, method string) (interfaces.Subject, error) {
+	subject, bound, err := sessionCaller(ctx, serviceName, method)
+	if err != nil {
+		return interfaces.Subject{}, err
+	}
+	if !bound {
+		return interfaces.Subject{}, NewPermissionDeniedError(serviceName, method, "no authenticated subject")
+	}
+	return subject, nil
+}
+
+// namedSessionOwner returns the account Get reads the named session for: the
+// caller's, which the lister then requires to own the session. The host process
+// has none, so the owner is read from the session's record, with Lookup:
+// SessionManager.Get deletes an expired record.
 func namedSessionOwner(ctx context.Context, svc service.QuicBaaS, mgr service.SessionManager, sessionID, serviceName, method string) (sessionOwner, error) {
 	owner, bound, err := callerSessionOwner(ctx, svc, serviceName, method)
 	if err != nil || bound {
@@ -228,13 +244,18 @@ func namedSessionOwner(ctx context.Context, svc service.QuicBaaS, mgr service.Se
 	return sessionOwner{userID: record.UserID, tenantID: record.TenantID}, nil
 }
 
-// endOneSession ends the named session with its access and refresh tokens.
+// endOneSession ends the caller's named session with its access and refresh
+// tokens. The ender requires the caller's account to own the session.
 func endOneSession(ctx context.Context, svc service.QuicBaaS, sessionID, serviceName, method string) error {
-	ender, mgr, err := sessionEnderFor(ctx, svc)
+	subject, err := endingSessionCaller(ctx, serviceName, method)
 	if err != nil {
 		return err
 	}
-	owner, err := namedSessionOwner(ctx, svc, mgr, sessionID, serviceName, method)
+	ender, _, err := sessionEnderFor(ctx, svc)
+	if err != nil {
+		return err
+	}
+	owner, err := subjectSessionOwner(ctx, svc, subject, serviceName, method)
 	if err != nil {
 		return err
 	}
@@ -262,7 +283,7 @@ func sessionEndError(err error, serviceName, method string) error {
 }
 
 // handleIAMSessionGet reads one session. The host process has no account, so it
-// reads a session by its record, as it ends one; see namedSessionOwner.
+// reads a session by its record; see namedSessionOwner.
 func handleIAMSessionGet(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
 	lister, mgr, err := sessionListerFor(ctx, svc)
 	if err != nil {
@@ -387,6 +408,9 @@ func handleIAMSessionRevokeAll(ctx context.Context, svc service.QuicBaaS, req in
 		return nil, NewInvalidRequestTypeError(sessionServiceName, "RevokeAll",
 			"struct with TenantID and UserID fields", typeNameOf(req))
 	}
+	if _, err := endingSessionCaller(ctx, sessionServiceName, "RevokeAll"); err != nil {
+		return nil, err
+	}
 	ender, _, err := sessionEnderFor(ctx, svc)
 	if err != nil {
 		return nil, err
@@ -400,8 +424,9 @@ func handleIAMSessionRevokeAll(ctx context.Context, svc service.QuicBaaS, req in
 }
 
 // requestedSessionOwner returns the account a verb over all sessions of an
-// account acts on: the caller's own, or the one the host names. A host that
-// names no user or no tenant is refused by the ender. An explicit user or
+// account acts on: the caller's own, or the one the host names, which only List
+// lets through. A host that names no user or no tenant is refused by the
+// lister. An explicit user or
 // tenant that is not the caller's is refused, because substituting the caller's
 // own would answer another question than the one asked. A user that parses as an
 // account id is compared with the caller's account alone, because a subject may
@@ -449,25 +474,21 @@ func handleIAMSessionRevokeOthers(ctx context.Context, svc service.QuicBaaS, req
 	}
 	// A request type without the field names no tenant, as an empty one does.
 	tenantID, _ := iamRequestField(req, "TenantID")
-	subject, bound, err := sessionCaller(ctx, sessionServiceName, "RevokeOthers")
+	subject, err := endingSessionCaller(ctx, sessionServiceName, "RevokeOthers")
 	if err != nil {
 		return nil, err
 	}
-	if bound && tenantID != "" && tenantID != subject.TenantID {
+	if tenantID != "" && tenantID != subject.TenantID {
 		return nil, NewPermissionDeniedError(sessionServiceName, "RevokeOthers",
 			"requested identity does not match the authenticated subject")
 	}
-	ender, mgr, err := sessionEnderFor(ctx, svc)
+	ender, _, err := sessionEnderFor(ctx, svc)
 	if err != nil {
 		return nil, err
 	}
-	owner, err := namedSessionOwner(ctx, svc, mgr, keepID, sessionServiceName, "RevokeOthers")
+	owner, err := subjectSessionOwner(ctx, svc, subject, sessionServiceName, "RevokeOthers")
 	if err != nil {
 		return nil, err
-	}
-	// Without a subject the owner is the one in the kept session's record.
-	if tenantID != "" && tenantID != owner.tenantID {
-		return nil, NewPermissionDeniedError(sessionServiceName, "RevokeOthers", "access denied")
 	}
 	_, err = ender.EndOtherSessions(ctx, owner.tenantID, owner.userID, keepID)
 	return nil, sessionEndError(err, sessionServiceName, "RevokeOthers")

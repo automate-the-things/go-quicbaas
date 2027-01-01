@@ -575,15 +575,16 @@ func TestSessionEnd_ServiceTokenEndsNothing(t *testing.T) {
 
 // RevokeOthers accepts the caller's own tenant, an empty one and a request
 // that has no tenant field, and refuses any other without ending anything.
-// Without a subject the tenant must be the one of the kept session's record.
+// Without a subject every request is refused.
 func TestSessionEnd_RevokeOthersRequestedTenant(t *testing.T) {
 	const keep = "t-1.sid-keep"
 	type callerCase struct {
 		ctx    context.Context
 		reason string
+		denied bool
 	}
 	callers := map[string]callerCase{
-		"no subject": {ctx: context.Background(), reason: "access denied"},
+		"no subject": {ctx: context.Background(), reason: "no authenticated subject", denied: true},
 	}
 	for subjectName, subject := range endSubjects {
 		callers[subjectName] = callerCase{
@@ -611,7 +612,7 @@ func TestSessionEnd_RevokeOthersRequestedTenant(t *testing.T) {
 				f.record("t-1.sid-b", endTenant, endUserID)
 
 				err := dispatchSessionVerb(caller.ctx, f.svc, "quicbaas.IAM.Session/RevokeOthers", tt.req)
-				if tt.denied {
+				if tt.denied || caller.denied {
 					requireSessionDenied(t, err, caller.reason)
 					f.requireRecordKept("t-1.sid-b")
 					f.requireLive("other session", other)
@@ -706,11 +707,11 @@ func TestSessionEnd_NoProviderOrResolverRefuses(t *testing.T) {
 		}
 	}
 
-	t.Run("host call without a provider", func(t *testing.T) {
+	t.Run("stored session id without a provider", func(t *testing.T) {
 		f := newSessionEndFixture(t)
 		f.svc.oidc = nil
 		f.record("t-1.sid-a", endTenant, endUserID)
-		requireNotConfigured(t, revokeSessionVerb(context.Background(), f.svc, "t-1.sid-a"))
+		requireNotConfigured(t, revokeSessionVerb(subjectCtx("10001", endTenant), f.svc, "t-1.sid-a"))
 		f.requireRecordKept("t-1.sid-a")
 	})
 
@@ -723,24 +724,26 @@ func TestSessionEnd_NoProviderOrResolverRefuses(t *testing.T) {
 	})
 }
 
-// Without a subject the host process calls its own service: the owner is read
-// from the session's record, and the session ends with its tokens.
-func TestSessionEnd_HostCallEndsTheTokens(t *testing.T) {
+// The id of a stored record, with its tenant prefix, names the session as the
+// id its tokens carry does: the session ends, or is kept, with its tokens.
+func TestSessionEnd_StoredIDEndsTheTokens(t *testing.T) {
+	ctx := subjectCtx("10001", endTenant)
 	for verbName, verb := range endOneVerbs {
 		t.Run(verbName, func(t *testing.T) {
 			f := newSessionEndFixture(t)
 			tokens := f.login(endUserID, "sid-a")
 			f.record("t-1.sid-a", endTenant, endUserID)
 			other := f.login(endUserID, "sid-b")
+			foreign := f.login(endOtherUserID, "sid-o")
 
-			require.NoError(t, verb(context.Background(), f.svc, "t-1.sid-a"))
+			require.NoError(t, verb(ctx, f.svc, "t-1.sid-a"))
 			f.requireEnded("ended session", tokens)
 			f.requireRecordGone("t-1.sid-a")
 			f.requireLive("other session", other)
 
-			// No record names the owner of this session.
-			require.ErrorIs(t, verb(context.Background(), f.svc, "sid-b"), iam.ErrSessionNotFound)
-			f.requireLive("session without a record", other)
+			// No record names the owner of this session of another account.
+			require.ErrorIs(t, verb(ctx, f.svc, "sid-o"), iam.ErrSessionNotFound)
+			f.requireLive("session without a record", foreign)
 		})
 	}
 
@@ -751,7 +754,7 @@ func TestSessionEnd_HostCallEndsTheTokens(t *testing.T) {
 		other := f.login(endUserID, "sid-b")
 		foreign := f.login(endOtherUserID, "sid-o")
 
-		require.NoError(t, revokeOthersVerb(context.Background(), f.svc, "t-1.sid-keep"))
+		require.NoError(t, revokeOthersVerb(ctx, f.svc, "t-1.sid-keep"))
 		f.requireEnded("other session", other)
 		f.requireLive("kept session", kept)
 		f.requireRecordKept("t-1.sid-keep")
@@ -763,31 +766,40 @@ func TestSessionEnd_HostCallEndsTheTokens(t *testing.T) {
 		tokens := f.login(endUserID, "sid-a")
 		foreign := f.login(endOtherUserID, "sid-o")
 
-		require.NoError(t, dispatchSessionVerb(context.Background(), f.svc, "quicbaas.IAM.Session/RevokeAll",
+		require.NoError(t, dispatchSessionVerb(ctx, f.svc, "quicbaas.IAM.Session/RevokeAll",
 			&embeddedRevokeAllEnvelope{TenantID: endTenant, UserID: "10001"}))
 		f.requireEnded("the named account's session", tokens)
 		f.requireLive("another account's session", foreign)
 	})
 }
 
-// A host call that names no user or no tenant is refused and ends nothing,
-// and Auth.RevokeAllSessions has no user to act for without a subject.
-func TestSessionEnd_HostCallWithoutIdentityRefused(t *testing.T) {
+// A call without a caller is refused whatever account it names, before a
+// store is asked, and ends nothing.
+func TestSessionEnd_CallWithoutIdentityRefused(t *testing.T) {
 	f := newSessionEndFixture(t)
 	tokens := f.login(endUserID, "sid-a")
 	f.record("t-1.sid-a", endTenant, endUserID)
 
+	f.tokens.setFail(true)
+	f.tokens.listErr = errEndTokenStore
+
 	for name, req := range map[string]*embeddedRevokeAllEnvelope{
+		"both":      {TenantID: endTenant, UserID: "10001"},
 		"no user":   {TenantID: endTenant},
 		"no tenant": {UserID: "10001"},
 		"neither":   {},
 	} {
 		err := dispatchSessionVerb(context.Background(), f.svc, "quicbaas.IAM.Session/RevokeAll", req)
-		var input *iam.SessionEndInputError
-		require.ErrorAs(t, err, &input, name)
+		t.Run(name, func(t *testing.T) { requireSessionDenied(t, err, "no authenticated subject") })
 	}
-	requireSessionDenied(t, authRevokeAllVerb(context.Background(), f.svc, ""), "no authenticated subject")
+	for name, verb := range endVerbs {
+		t.Run(name, func(t *testing.T) {
+			requireSessionDenied(t, verb(context.Background(), f.svc, "t-1.sid-a"), "no authenticated subject")
+		})
+	}
 
+	f.tokens.setFail(false)
+	f.tokens.listErr = nil
 	f.requireRecordKept("t-1.sid-a")
 	f.requireLive("session a", tokens)
 }
