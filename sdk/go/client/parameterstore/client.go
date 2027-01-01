@@ -39,7 +39,11 @@ type Client interface {
 	// GetParameters retrieves multiple parameters by paths (batch get).
 	GetParameters(ctx context.Context, req *GetParametersRequest) (*GetParametersResponse, error)
 
-	// SetParameters creates or updates multiple parameters (batch set).
+	// SetParameters creates or updates multiple parameters (batch set). The
+	// batch is not atomic: it stops at the first failure. When nothing was
+	// stored it returns the error; when some parameters were stored before a
+	// failure it returns no error, and Success of each result says whether
+	// its path was stored.
 	SetParameters(ctx context.Context, req *SetParametersRequest) (*SetParametersResponse, error)
 
 	// DeleteParameters removes multiple parameters (batch delete).
@@ -174,10 +178,11 @@ type SetParameterResult struct {
 	// Created indicates if a new parameter was created.
 	Created bool
 
-	// Success indicates if the operation succeeded.
+	// Success reports whether this parameter was stored.
 	Success bool
 
-	// Error contains the error message if failed.
+	// Error says why the parameter was not stored: the reason it failed, or
+	// that it was not tried because an earlier parameter of the batch failed.
 	Error string
 }
 
@@ -439,7 +444,8 @@ func (c *client) GetParameters(ctx context.Context, req *GetParametersRequest) (
 	return getResp, nil
 }
 
-// SetParameters creates or updates multiple parameters (batch set).
+// SetParameters creates or updates multiple parameters (batch set). A caller
+// must read Success of each result: see Client.SetParameters.
 func (c *client) SetParameters(ctx context.Context, req *SetParametersRequest) (*SetParametersResponse, error) {
 	if err := validateSetParametersRequest(req); err != nil {
 		return nil, err

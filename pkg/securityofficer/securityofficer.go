@@ -59,6 +59,11 @@ func (e *RoleUnresolvedError) Error() string {
 
 func (e *RoleUnresolvedError) Unwrap() error { return e.Cause }
 
+// ErrNoAccountLookup is the cause of the RoleUnresolvedError Require returns
+// for an identity that names an account when the role store cannot read the
+// roles an account holds (it does not implement StoredRoles).
+var ErrNoAccountLookup = errors.New("the role store cannot read an account's roles")
+
 // RoleWithoutIDError reports that the role store answered the Security
 // Officer's name with a role that carries no identifier.
 type RoleWithoutIDError struct {
@@ -71,9 +76,11 @@ func (e *RoleWithoutIDError) Error() string {
 }
 
 // StoredRoles is the part of a role store that reads the role identifiers an
-// account in tenantID holds now. A RoleNameResolver that also implements it
-// lets Require decide a platform bearer, which carries the scopes its
-// account's roles granted at issuance but no role identifiers.
+// account in tenantID holds now. Require decides an identity that names an
+// account (a platform bearer, which carries the scopes its account's roles
+// granted at issuance but no role identifiers) only through it: a
+// RoleNameResolver that does not implement it leaves such an identity
+// undecided (RoleUnresolvedError).
 type StoredRoles interface {
 	StoredRoleIDs(ctx context.Context, tenantID string, userID uint64) ([]string, error)
 }
@@ -89,7 +96,11 @@ func Reserved(resource, action string) bool {
 // compares only that stored identifier: on a cluster seeded before system
 // role identifiers moved, the identifier derived from the name may belong to
 // another role, since the role store accepts caller-supplied identifiers
-// (#3453). A nil roles, or a store that cannot answer, fails closed with
+// (#3453). A token that names no account (auth.IsUnboundTokenSubject) is
+// denied whatever roles it presents. An identity that names an account is
+// decided by the roles the account holds now, which roles must read through
+// StoredRoles. A nil roles, a store without StoredRoles for such an
+// identity, or a store that cannot answer, fails closed with
 // RoleUnresolvedError; a system tenant with no Security Officer role denies.
 func Require(ctx context.Context, identity *qrdbsdk.Identity, resource, action string, roles qrdbsdk.RoleNameResolver) error {
 	deny := func(subject, reason string) error {
@@ -115,6 +126,11 @@ func Require(ctx context.Context, identity *qrdbsdk.Identity, resource, action s
 		}
 		return &RoleUnresolvedError{Cause: err}
 	}
+	if auth.IsUnboundTokenSubject(identity) {
+		// A token that carried no verified uid names no account: whatever
+		// role identifiers it presents, no account stands behind them.
+		return deny(identity.Subject, ReasonRoleMissing)
+	}
 	userID := auth.SubjectFromIdentity(identity).UserID
 	if userID == 0 {
 		// The identity names no account to read, so the roles its
@@ -130,7 +146,9 @@ func Require(ctx context.Context, identity *qrdbsdk.Identity, resource, action s
 	// Security Officer is refused at once.
 	stored, ok := roles.(StoredRoles)
 	if !ok {
-		return deny(identity.Subject, ReasonRoleMissing)
+		// Nothing was looked up, so nothing is known about the account:
+		// the request fails closed as undecided, not as denied.
+		return &RoleUnresolvedError{Cause: ErrNoAccountLookup}
 	}
 	held, err := stored.StoredRoleIDs(lookupCtx, qrdbsdk.SystemTenantID, userID)
 	if err != nil {

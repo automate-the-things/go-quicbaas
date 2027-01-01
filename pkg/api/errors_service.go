@@ -46,6 +46,17 @@ func NewServiceClosedError(op, service string) *dberrors.QBError {
 	}
 }
 
+// NewUnimplementedOperationError creates a QBError for an operation this build
+// accepts but has no implementation of. The operation is named so the caller
+// learns which request did no work.
+func NewUnimplementedOperationError(op, operation string) *dberrors.QBError {
+	return &dberrors.QBError{
+		Code: dberrors.ErrUnimplemented,
+		Op:   op,
+		Err:  &NotImplementedError{Feature: operation},
+	}
+}
+
 // CrossTenantAccessError indicates an attempt to access a resource belonging to another tenant.
 type CrossTenantAccessError struct{}
 
