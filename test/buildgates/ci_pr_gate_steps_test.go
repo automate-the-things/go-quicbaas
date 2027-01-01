@@ -186,8 +186,37 @@ func TestCIGateShortRunPathReasons(t *testing.T) {
 // job fails CI Gate, unless one of the older reasons applies.
 func TestARM64NodeRolesGate(t *testing.T) {
 	step := ciStepNode(t, arm64NodeRolesJob, "Start the Pi node roles and check readiness")
-	if got := strings.TrimSpace(scalar(step, "run")); got != "make integration-test-arm64-node-roles" {
-		t.Errorf("%s readiness step runs %q", arm64NodeRolesJob, got)
+	if mapValue(step, "continue-on-error") != nil {
+		t.Errorf("%s readiness step carries continue-on-error", arm64NodeRolesJob)
+	}
+	run := strings.TrimSpace(scalar(step, "run"))
+	lines := strings.Split(run, "\n")
+	for i := range lines {
+		lines[i] = strings.TrimSpace(lines[i])
+	}
+	if lines[0] != "set -euo pipefail" {
+		t.Errorf("%s readiness step starts with %q, not with set -euo pipefail", arm64NodeRolesJob, lines[0])
+	}
+	// The image call is the step's last line, so nothing after it hides its exit status.
+	const imageCall = `IN_IMAGE_NETWORK=bridge scripts/in-toolchain-image.sh "$image" "make integration-test-arm64-node-roles"`
+	for _, want := range []string{
+		`version=$(make -s --no-print-directory print-GO_VERSION)`,
+		`digest=$(make -s --no-print-directory print-GO_IMAGE_DIGEST)`,
+		`image="golang:${version}-trixie@${digest}"`,
+		imageCall,
+	} {
+		n := 0
+		for _, line := range lines {
+			if line == want {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("%s readiness step has the line %q %d times, want once:\n%s", arm64NodeRolesJob, want, n, run)
+		}
+	}
+	if last := lines[len(lines)-1]; last != imageCall {
+		t.Errorf("%s readiness step ends with %q, want %q", arm64NodeRolesJob, last, imageCall)
 	}
 	out, ok := gateRun(t, fullRun, map[string]string{arm64NodeRolesJob: "failure"})
 	wantGateFail(t, "ARM64 startup or readiness failure", arm64NodeRolesJob, out, ok)
