@@ -13,8 +13,8 @@ DELETE /api/v1/cluster/nodes/{nodeId} permission admin:remove_member
 DELETE /api/v1/embedding/cache permission shared_state:manage
 DELETE /api/v1/entities/{type}/{id} permission kv:delete
 DELETE /api/v1/iam/audit permission audit_events:delete
-DELETE /api/v1/iam/sessions permission users:update
-DELETE /api/v1/iam/sessions/{id} permission users:update
+DELETE /api/v1/iam/sessions session -:-
+DELETE /api/v1/iam/sessions/{id} session -:-
 DELETE /api/v1/kms/keys/{name} permission keys:delete
 DELETE /api/v1/kms/keys/{name}/rotation-policy permission keys:delete
 DELETE /api/v1/kms/keys/{name}/safety permission keys:delete
@@ -135,8 +135,8 @@ GET /api/v1/health/live public -:-
 GET /api/v1/health/ready public -:-
 GET /api/v1/iam/audit permission audit:query
 GET /api/v1/iam/audit/{id} permission audit:read
-GET /api/v1/iam/sessions permission users:read
-GET /api/v1/iam/sessions/{id} permission users:read
+GET /api/v1/iam/sessions session -:-
+GET /api/v1/iam/sessions/{id} session -:-
 GET /api/v1/iam/{tenant_id}/invites/{token} public -:-
 GET /api/v1/iam/{tenant_id}/webauthn/registration/status permission user_authfactors:get
 GET /api/v1/init/officers permission ceremony:status
@@ -430,7 +430,7 @@ POST /api/v1/iam/check/batch permission permissions:resolve
 POST /api/v1/iam/login/piv public -:-
 POST /api/v1/iam/logout session -:-
 POST /api/v1/iam/refresh public -:-
-POST /api/v1/iam/sessions/revoke-others permission users:update
+POST /api/v1/iam/sessions/revoke-others session -:-
 POST /api/v1/iam/users/{user_id}/approve permission users:enable
 POST /api/v1/iam/users/{user_id}/reject permission users:disable
 POST /api/v1/iam/validate session -:-
