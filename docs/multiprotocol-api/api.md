@@ -225,8 +225,8 @@ curl -X POST https://localhost:8443/api/v1/query/range \
   -d '{"entity_type": "user", "index": "age", "start": 18, "end": 65}'
 ```
 
-The response has the shape of QUERY. The scan runs with a fixed limit of 100;
-the body's `limit` field is not read.
+The response has the shape of QUERY, ordered by the field. `start` is included
+and `end` is not. `limit` defaults to 100 and is at most 10000.
 
 ## Batch Operations
 
@@ -1353,7 +1353,9 @@ for {
 - `consistency` (ConsistencyLevel) - Consistency level
 
 Query is an equality lookup: the range and paging fields do not narrow it.
-`ScanIndex` walks an index with a fixed limit of 100.
+`ScanIndex` returns the entities that have the field `index_name`, ordered by
+it. `page_size` limits them (default 100, at most 10000), `total_count` counts
+every match, and a `page_token` is refused.
 
 **Response Fields:**
 - `entities` ([]Entity) - Matching entities

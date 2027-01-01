@@ -816,9 +816,8 @@ func (s *Server) ScanIndex(req *pb.ScanRequest, stream pb.QuicBaaS_ScanIndexServ
 	serviceReq := &service.ScanRequest{
 		EntityType: req.EntityType,
 		IndexName:  req.IndexName,
-		// Proto ScanRequest doesnt have StartKey/EndKey/Limit - use defaults
-		// EndKey not in proto
-		Limit: 100, // Default limit
+		// The proto has no bounds; page_size 0 takes the service's default.
+		Limit: uint64(req.PageSize),
 	}
 
 	// Call the service; its error is read once the results are drained.

@@ -454,8 +454,10 @@ type QueryService interface {
 	//   - error: ErrInvalidInput, ErrTimeout, ErrRaft
 	Query(ctx context.Context, req *QueryRequest, stream chan<- *QueryResponse) error
 
-	// ScanIndex performs a full index scan.
-	// This is a streaming operation that sends results in batches.
+	// ScanIndex returns the entities whose top-level JSON field IndexName has
+	// a value in [StartKey, EndKey), ordered by that value; an empty bound is
+	// open. Limit 0 means DefaultScanLimit and a limit above MaxScanLimit is
+	// refused. TotalCount counts every match, returned or not.
 	// Parameters:
 	//   - ctx: Request context with timeout and metadata
 	//   - req: Scan request with entity type and index name

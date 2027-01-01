@@ -93,8 +93,15 @@ all matches at once, without paging. An empty `value` is refused with 400;
 in `_key` and `_value`, so its own fields are not found this way.
 
 `POST /api/v1/query/range` takes `entity_type`, `index`, `start`, `end`,
-`limit` and `consistency_level`, and answers with a not-implemented error:
-the service has no index scan.
+`limit` and `consistency_level`. It returns the entities of the type, in the
+caller's tenant, whose top-level field `{index}` is at least `start` and less
+than `end`, ordered by that field and then by ID. A bound that is left out is
+open. A JSON number is compared as a number and a JSON string as text: a bound
+that is not a number matches no number, and a field of another JSON type is
+returned only when both bounds are open. `limit` defaults to 100; a negative
+one, or one above 10000, is refused with 400. There is no next page: when
+`count` equals the limit, narrow the range to see the rest. Like the lookup, it
+scans every entity of the type.
 
 ## Related
 

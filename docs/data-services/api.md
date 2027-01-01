@@ -148,10 +148,12 @@ The REST, QUIC, gRPC, Unix and embedded transports refuse a query that sets
 matches one value and serves no paging. REST and QUIC also refuse an empty
 value, which the route does not take.
 
-Index scans are routed but not implemented: `POST /api/v1/query/range`,
-`QuicBaaS.ScanIndex`, the MCP tool `quicbaas_scan_index` (`index:scan`)
-and the embedded stream `quicbaas.Query/ScanIndex` all answer with a
-not-implemented error. The embedded transport also serves the stream
+`POST /api/v1/query/range`, `QuicBaaS.ScanIndex`, the MCP tool
+`quicbaas_scan_index` (`index:scan`) and the embedded stream
+`quicbaas.Query/ScanIndex` serve the range query
+([engineering.md](engineering.md#query)). gRPC takes no bounds, so it scans
+every value of the field; its `page_size` is the limit, and a `page_token` is
+refused. The embedded transport also serves the stream
 `quicbaas.Query/Query`.
 
 ## REST replies of the KV routes
@@ -167,8 +169,7 @@ not-implemented error. The embedded transport also serves the stream
   /api/v1/query/{type}/{index}` has `id`, `entity_type` and `data`. Its
   `timestamp`, the time of the last change, is absent where the store reports
   no such time, which is the case for both routes today. `POST
-  /api/v1/query/range` builds its items the same way, but today answers with
-  the not-implemented error above and returns none.
+  /api/v1/query/range` builds its items the same way.
 
 ## Related
 
