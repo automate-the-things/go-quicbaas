@@ -491,14 +491,20 @@ func sessionRefreshAudience(session TokenSessionContext, issuer string) []string
 // skipped), and returns cause joined with any revocation failure, so neither
 // is dropped.
 func (p *OIDCProvider) discardUnissuedRefresh(ctx context.Context, tenantID, accessJTI, refreshJTI string, cause error) error {
+	return p.tokenService.discardUnissued(ctx, tenantID, "RefreshSession", []string{accessJTI, refreshJTI}, cause)
+}
+
+// discardUnissued revokes the tokens that op stored but never returned (an
+// empty JTI is skipped), and returns cause joined with any revocation failure.
+func (s *TokenService) discardUnissued(ctx context.Context, tenantID, op string, jtis []string, cause error) error {
 	errs := []error{cause}
 	scoped := withTokenTenant(ctx, tenantID)
-	for _, jti := range []string{accessJTI, refreshJTI} {
+	for _, jti := range jtis {
 		if jti == "" {
 			continue
 		}
-		if err := p.tokenService.storage.RevokeToken(scoped, jti); err != nil && !dberrors.IsNotFound(err) {
-			errs = append(errs, fmt.Errorf("iam.OIDCProvider.RefreshSession: revoke unissued token %s: %w", jti, err))
+		if err := s.storage.RevokeToken(scoped, jti); err != nil && !dberrors.IsNotFound(err) {
+			errs = append(errs, fmt.Errorf("iam: %s: revoke unissued token %s: %w", op, jti, err))
 		}
 	}
 	return errors.Join(errs...)
