@@ -80,6 +80,7 @@ iam:
 | Approve or reject a self-registered user | `quicbaas iam user approve <user-id>`, `quicbaas iam user reject <user-id> --reason "..."` |
 | Enroll TOTP MFA | `quicbaas iam mfa enroll --user <user-id>`, then `quicbaas iam mfa verify <enrollment-id> --user <user-id> --code <code>` |
 | Remove a lost passkey | `quicbaas iam webauthn delete --user <user-id> --credential <id>` |
+| See where you are signed in | `quicbaas iam session list --tenant acme-corp` |
 | Sign out everywhere | `quicbaas iam session revoke-all --tenant acme-corp` |
 | Add an outside identity provider | `quicbaas iam provider create --provider okta --domain acme --client-id <id> --client-secret <secret>` |
 | Give an admin rights in other tenants | `quicbaas iam admin assignment create --user <user-id> --role <role> --tenant-ids t1,t2 --granted-by <admin-user-id>` |
