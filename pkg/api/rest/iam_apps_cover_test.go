@@ -77,6 +77,8 @@ func setupAppHandler(t *testing.T) (*IAMHandler, func()) {
 	return handler, func() { server.Close() }
 }
 
+// appRequest returns a request for an app handler. A PUT carries the permission
+// of the update route, as BindRoute sets it.
 func appRequest(t *testing.T, method string, body interface{}, params map[string]string) *http.Request {
 	t.Helper()
 	var buf bytes.Buffer
@@ -84,6 +86,11 @@ func appRequest(t *testing.T, method string, body interface{}, params map[string
 		require.NoError(t, json.NewEncoder(&buf).Encode(body))
 	}
 	req := httptest.NewRequest(method, "/x", &buf)
+	if method == http.MethodPut {
+		perm, ok := frozenRoutePermissions["PUT /api/v1/tenants/{tenant_id}/apps/{client_id}"]
+		require.True(t, ok)
+		req = req.WithContext(withRoutePermission(req.Context(), perm.resource, perm.action))
+	}
 	return withChiParams(req, params)
 }
 

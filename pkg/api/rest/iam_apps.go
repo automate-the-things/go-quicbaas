@@ -301,11 +301,15 @@ func (h *IAMHandler) UpdateApp(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The manager asks for the route's permission again, together with the
-	// scopes the request submits.
-	var route qrdbsdk.Permission
-	if perm, ok := routePermissionFromContext(ctx); ok {
-		route = qrdbsdk.Permission(perm.resource + ":" + perm.action)
+	// scopes the request submits. Without one it would ask nothing about the
+	// route, so the request is refused.
+	perm, ok := routePermissionFromContext(ctx)
+	if !ok {
+		RespondIAMError(w, r, http.StatusInternalServerError,
+			NewIAMAPIError(ErrInternalError, "route permission not available"))
+		return
 	}
+	route := qrdbsdk.Permission(perm.resource + ":" + perm.action)
 
 	// Update app
 	app, err := mgr.UpdateAppForRoute(ctx, callerTenant, clientID, route, req.Options())

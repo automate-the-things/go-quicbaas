@@ -22,8 +22,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -145,6 +147,72 @@ func TestUpdateApp_RoutePermissionIsAskedAgain(t *testing.T) {
 			assert.Equal(t, want == http.StatusOK, len(app.Scopes) == 1, "scopes %v", app.Scopes)
 		})
 	}
+}
+
+// TestUpdateApp_WithoutRoutePermissionIsRefused proves an update that carries
+// no route permission is refused and leaves the app unchanged, for a caller
+// whose update is accepted with one.
+func TestUpdateApp_WithoutRoutePermissionIsRefused(t *testing.T) {
+	handler, cleanup := setupAppHandler(t)
+	defer cleanup()
+	clientID := registerUpdateTarget(t, handler)
+	mgr := handler.server.service.(*appMockService).manager
+	before, err := mgr.GetAppInTenant(context.Background(), appsTenant, clientID)
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodPut, "/x", strings.NewReader(`{"name":"Renamed","scopes":["kv:read"]}`))
+	req = withChiParams(req, map[string]string{"tenant_id": appsTenant, "client_id": clientID})
+	req = req.WithContext(rbactest.CallerContext(req.Context(), "alice", appsTenant, appsKVReaderRole))
+	w := httptest.NewRecorder()
+	handler.UpdateApp(w, req)
+	require.Equal(t, http.StatusInternalServerError, w.Code, "body: %s", w.Body.String())
+	assert.Contains(t, w.Body.String(), "route permission not available")
+
+	after, err := mgr.GetAppInTenant(context.Background(), appsTenant, clientID)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
+// permissionRecorder allows every decision and records what it was asked for.
+type permissionRecorder struct{ asked []string }
+
+func (p *permissionRecorder) Authorize(_ context.Context, _ *qrdbsdk.Identity, resource, action string) error {
+	p.asked = append(p.asked, resource+":"+action)
+	return nil
+}
+
+// TestUpdateApp_RealRouteCarriesItsPermission mounts the update route of the
+// production table as the unified server does and proves the app manager asks
+// for the permission that route is registered with, tenants:create.
+func TestUpdateApp_RealRouteCarriesItsPermission(t *testing.T) {
+	handler, cleanup := setupAppHandler(t)
+	defer cleanup()
+	clientID := registerUpdateTarget(t, handler)
+	mgr := handler.server.service.(*appMockService).manager
+	recorder := &permissionRecorder{}
+	iam.WithGrantorAuthorizer(func() qrdbsdk.Authorizer { return recorder })(mgr)
+
+	router := chi.NewRouter()
+	mounted := 0
+	for _, spec := range Routes() {
+		if spec.Method == http.MethodPut && spec.Pattern == "/api/v1/tenants/{tenant_id}/apps/{client_id}" {
+			router.Method(spec.Method, spec.Pattern, handler.server.BindRoute(spec))
+			mounted++
+		}
+	}
+	require.Equal(t, 1, mounted, "the update route in the production table")
+
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/"+appsTenant+"/apps/"+clientID,
+		strings.NewReader(`{"scopes":["kv:read"]}`))
+	req = req.WithContext(rbactest.CallerContext(req.Context(), "alice", appsTenant, appsKVReaderRole))
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	assert.Contains(t, recorder.asked, "tenants:create")
+
+	app, err := mgr.GetAppInTenant(context.Background(), appsTenant, clientID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"kv:read"}, app.Scopes)
 }
 
 // TestUpdateApp_UnstoredFieldIsRefused proves a field the app cannot store is
