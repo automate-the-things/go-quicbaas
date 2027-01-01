@@ -58,6 +58,7 @@ func EpicPR(ctx context.Context, forge ForgeBackend, repo RepoRef, in EpicPRInpu
 	if strings.TrimSpace(repo.Owner) == "" || strings.TrimSpace(repo.Repo) == "" {
 		return nil, &InvalidInputError{Field: "repo", Message: "an epic pull request needs its repository"}
 	}
+	in.Forge = forge.Type()
 	spec, err := EpicPullRequestSpec(in)
 	if err != nil {
 		return nil, err

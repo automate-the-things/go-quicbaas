@@ -120,6 +120,10 @@ func buildEmbeddedQRDBServicers(es *embeddedServer) (quicbaas.QRDBEmbeddedServic
 	// as nil here.
 	servicers.TimeSeries = es.server.QRDBTimeSeriesServicer()
 
+	// Wire the vector service behind Search().QRDBVector(), through the same
+	// kind of per-call proxy.
+	servicers.Vector = es.server.QRDBVectorServicer()
+
 	// Wire the node's rebalance service behind QRDBRebalance(), and its
 	// lease, watch and MVCC services, which QRDBMembership()'s manager,
 	// store and advertiser use. Each is nil while the node is sealed, and

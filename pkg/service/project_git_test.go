@@ -362,12 +362,13 @@ func TestParseGitSSHEndpoint(t *testing.T) {
 func TestBuildGitSSHCommand(t *testing.T) {
 	t.Parallel()
 
-	cmd := buildGitSSHCommand("/tmp/xkey-ssh-1/known_hosts")
+	cmd := buildGitSSHCommand("/tmp/xkey-ssh-1/known_hosts", "/tmp/xkey-ssh-1/identity.pub")
 	for _, want := range []string{
 		"BatchMode=yes",
 		"IdentitiesOnly=yes",
 		"StrictHostKeyChecking=accept-new",
 		"UserKnownHostsFile='/tmp/xkey-ssh-1/known_hosts'",
+		"-i '/tmp/xkey-ssh-1/identity.pub'",
 	} {
 		if !strings.Contains(cmd, want) {
 			t.Errorf("GIT_SSH_COMMAND %q missing %q", cmd, want)
