@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	mcptransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 )
 
 // =============================================================================
@@ -590,6 +591,64 @@ func TestSessionEndError_AmbiguousSessionConflicts(t *testing.T) {
 			requireErrorCode(t, err, qberrors.ErrConflict)
 			text := toolErrorMessage(reg.logger, "quicbaas_iam_session_revoke", err)
 			assert.Contains(t, text, "the session cannot be told apart from another login; ending all sessions ends it")
+			assert.NotContains(t, text, "secret-sid")
+			assert.NotContains(t, text, "shard-9")
+		})
+	}
+}
+
+// signOutFailure has a fixed text over a hidden cause, as the error the
+// sign-out of the service answers with.
+type signOutFailure struct {
+	message string
+	cause   error
+}
+
+func (e *signOutFailure) Error() string { return e.message }
+
+func (e *signOutFailure) Unwrap() error { return e.cause }
+
+// TestExecuteLogout_SessionEndFailures: the sign-out tool answers each failure
+// of the session ender under its own code and never names the cause.
+func TestExecuteLogout_SessionEndFailures(t *testing.T) {
+	const advice = "the session cannot be told apart from another login; ending all sessions ends it"
+	for name, tc := range map[string]struct {
+		code     qberrors.ErrorCode
+		toolCode int
+		message  string
+		cause    error
+		want     string
+	}{
+		"unavailable ender": {
+			code: qberrors.ErrUnavailable, toolCode: mcptransport.MCPServiceUnavailable,
+			message: "session ending is not available", cause: &iam.SessionEndUnavailableError{},
+			want: qberrors.ServerFailureMessage,
+		},
+		"ambiguous session": {
+			code: qberrors.ErrConflict, toolCode: mcptransport.MCPResourceConflict,
+			message: advice, cause: &iam.SessionEndAmbiguousError{SessionID: "secret-sid"},
+			want: advice,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got string
+			mock := &mockService{logoutFunc: func(_ context.Context, req *service.LogoutRequest) (*service.LogoutResponse, error) {
+				got = req.AccessToken
+				return &service.LogoutResponse{Success: false, Message: tc.message}, &qberrors.QBError{
+					Code: tc.code, Op: "service.Logout",
+					Err: &signOutFailure{message: tc.message, cause: errors.Join(errors.New("shard-9"), tc.cause)},
+				}
+			}}
+			reg := NewToolRegistry(mock, newTestLogger(t))
+
+			result, err := reg.executeLogout(context.Background(), map[string]interface{}{"accessToken": "bearer-1"})
+			require.Nil(t, result, "a failed sign-out must not answer a result")
+			requireErrorCode(t, err, tc.code)
+			assert.Equal(t, "bearer-1", got)
+			assert.Equal(t, tc.toolCode, toolErrorCode(err))
+
+			text := toolErrorMessage(reg.logger, "quicbaas_logout", err)
+			assert.Contains(t, text, tc.want)
 			assert.NotContains(t, text, "secret-sid")
 			assert.NotContains(t, text, "shard-9")
 		})
