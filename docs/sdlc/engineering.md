@@ -329,10 +329,27 @@ naming the forge's `trigger_label` hands the scan straight to a worker. A
 binding with an empty or repeated label, or with labels but no `weekly`, is
 refused. Off by default.
 
-The pass runs every `sdlc.security_scan_sweep_interval` (1h) and files only
-when no issue with the week's title has been updated since Monday 00:00 UTC.
-When the forge's issues cannot be listed it files nothing and tries again on
-the next pass.
+The pass runs on every node each `sdlc.security_scan_sweep_interval` (1h; more
+than 24h is refused at start), over the projects of every tenant, the system
+tenant included. One record per project, in the tenant's SDLC store and shared
+by all nodes, decides whether a week is filed:
+
+- **Claim.** A node claims the week in the record before it files. Only one
+  node can hold the claim; the others do nothing.
+- **Filed.** The node then writes the new issue's number into the record. The
+  week counts as filed while the forge still has that issue, open or closed.
+  If the issue was deleted, the scan is filed again. An issue that only has the
+  same title does not count, because anybody may open one.
+- **Takeover.** A node that stops between the claim and the number, or gets no
+  answer from the forge, leaves its claim. After 10 minutes another pass takes
+  over. The body of each scan issue ends with an HTML comment that names its
+  claim. The pass looks for that comment in the issues updated since Monday
+  00:00 UTC: it records the issue that has it, and files a new one only when
+  none has.
+
+When the forge cannot list its issues, or cannot say whether the recorded issue
+exists, the pass files nothing, logs the failure and tries again next time.
+Unbinding the project removes the record.
 
 ### `managed_settings` — what agent sessions may never do
 
@@ -406,7 +423,7 @@ sdlc:
   triage_sweep_interval: 15m        # re-triage every bound project
   review_sweep_interval: 5m         # review green, unjudged pull requests
   unblock_sweep_interval: 10m       # readmit blocked tasks whose condition cleared
-  security_scan_sweep_interval: 1h  # file the week's scan issue where a binding opts in
+  security_scan_sweep_interval: 1h  # file the week's scan issue where a binding opts in; at most 24h
   worker_image:                     # the scheduled, gated refresh; see "The worker image"
     enabled: true
     repository: quicbaas-software-factory-worker
