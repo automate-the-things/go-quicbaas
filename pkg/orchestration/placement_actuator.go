@@ -32,17 +32,17 @@ func (m PlacementMove) String() string {
 }
 
 // Relocator moves one piece of work. It is a port: how a session leaves a
-// host (strict affinity, drain, custody) is the wiring's concern (open
-// questions 2 and 3). It returns nil only when the work has moved. It does
+// host is the implementation's concern (OrderRelocator). It returns nil only when the work has moved. It does
 // not record anything; the actuator records every move it orders.
 type Relocator interface {
 	Relocate(ctx context.Context, move PlacementMove) error
 }
 
-// PlacementAdmission checks a destination before a move is ordered. A nil
-// error admits; any error is a refusal, and its text is recorded.
+// PlacementAdmission checks a destination before a move is ordered, for work
+// of the given resource profile (nil is the fleet's default). A nil error
+// admits; any error is a refusal, and its text is recorded.
 type PlacementAdmission interface {
-	AdmitPlacement(ctx context.Context, tenantID, host string) error
+	AdmitPlacement(ctx context.Context, tenantID, host string, profile *FleetJobProfile) error
 }
 
 // ActuationResult is what one Actuate call did with a report.
@@ -63,6 +63,11 @@ type ActuationResult struct {
 	// Unactionable are findings with nothing to move: no candidate host, an
 	// operator decision, or a relocation that names no work.
 	Unactionable []DriftFinding `json:"unactionable,omitempty"`
+	// Causes holds, by record id, the raw error behind each Failed and
+	// AdmissionRefused record, for the in-process caller to log. It is never
+	// stored or served: a record's Detail carries only actuationDetail's
+	// tenant-safe reason.
+	Causes map[string]error `json:"-"`
 }
 
 // PlacementActuator turns a drift report into moves. It consumes the report
@@ -161,7 +166,7 @@ func (a *PlacementActuator) Actuate(ctx context.Context, report *DriftReport) (*
 			TenantID: report.TenantID, SpecName: report.Spec, SpecGeneration: report.Generation,
 			Role: report.Role, WorkID: finding.WorkID, FromHost: from, ToHost: finding.Remedy.Destinations[0],
 		}
-		if err := a.order(ctx, result, move, finding.Kind); err != nil {
+		if err := a.order(ctx, result, move, finding.Kind, report.Profile); err != nil {
 			return nil, err
 		}
 	}
@@ -170,22 +175,30 @@ func (a *PlacementActuator) Actuate(ctx context.Context, report *DriftReport) (*
 
 // order admission-checks move, relocates it when admitted, and records the
 // outcome either way.
-func (a *PlacementActuator) order(ctx context.Context, result *ActuationResult, move PlacementMove, kind DriftFindingKind) error {
+func (a *PlacementActuator) order(ctx context.Context, result *ActuationResult, move PlacementMove, kind DriftFindingKind, profile *FleetJobProfile) error {
 	rec := ActuationRecord{
 		TenantID: move.TenantID, SpecName: move.SpecName, SpecGeneration: move.SpecGeneration,
 		Role: move.Role, WorkID: move.WorkID, FromHost: move.FromHost, ToHost: move.ToHost,
 		FindingKind: kind, OrderedAt: a.now(),
 	}
-	if err := a.admission.AdmitPlacement(ctx, move.TenantID, move.ToHost); err != nil {
-		rec.Outcome, rec.Detail = ActuationAdmissionRefused, err.Error()
+	var cause error
+	if err := a.admission.AdmitPlacement(ctx, move.TenantID, move.ToHost, profile); err != nil {
+		rec.Outcome, cause = ActuationAdmissionRefused, err
 	} else if err := a.relocator.Relocate(ctx, move); err != nil {
-		rec.Outcome, rec.Detail = ActuationFailed, err.Error()
+		rec.Outcome, cause = ActuationFailed, err
 	} else {
 		rec.Outcome = ActuationRelocated
 	}
+	rec.Detail = actuationDetail(rec.Outcome, cause)
 	stored, _, err := a.ledger.Record(ctx, rec)
 	if err != nil {
-		return fmt.Errorf("placement actuation: move %s was %s but its record was not written: %w", move, rec.Outcome, err)
+		return fmt.Errorf("placement actuation: move %s was %s but its record was not written: %w", move, rec.Outcome, errors.Join(err, cause))
+	}
+	if cause != nil {
+		if result.Causes == nil {
+			result.Causes = make(map[string]error)
+		}
+		result.Causes[stored.ID] = cause
 	}
 	switch stored.Outcome {
 	case ActuationRelocated:
@@ -196,4 +209,26 @@ func (a *PlacementActuator) order(ctx context.Context, result *ActuationResult, 
 		result.AdmissionRefused = append(result.AdmissionRefused, stored)
 	}
 	return nil
+}
+
+// actuationDetail is the Detail stored for a move's outcome. It is served to
+// every placement:read caller of the tenant, so it never carries raw error
+// text, which can name internal hosts, keys or paths: an admission refusal
+// keeps the destination's own refusal reasons (its nodes and their limits,
+// never the registry's cause), and any other failure is a fixed reason. The
+// raw error stays in ActuationResult.Causes.
+func actuationDetail(outcome ActuationOutcome, cause error) string {
+	if cause == nil {
+		return ""
+	}
+	if outcome == ActuationAdmissionRefused {
+		var refused *PlacementAdmissionRefusedError
+		if errors.As(cause, &refused) {
+			public := *refused
+			public.Cause = nil
+			return public.Error()
+		}
+		return "placement admission refused the destination"
+	}
+	return "relocation failed"
 }

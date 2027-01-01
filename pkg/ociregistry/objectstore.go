@@ -16,6 +16,7 @@ package ociregistry
 import (
 	"context"
 	"errors"
+	"io"
 	"strconv"
 	"strings"
 	"time"
@@ -202,6 +203,40 @@ func (c *ObjectStoreClient) Put(ctx context.Context, entityType, key string, val
 		req.Tags[objectExpiresTag] = strconv.FormatInt(time.Now().Add(ttl).UnixNano(), 10)
 	}
 	_, err := c.objects.PutObject(c.ctx(ctx), req)
+	return err
+}
+
+// PutStream stores size bytes read from r under key without holding the
+// value in memory when the object service streams; otherwise it reads the
+// value and stores it with Put. A body that is not exactly size bytes, or
+// that verify (when set) refuses once it is read, is never stored under
+// key.
+func (c *ObjectStoreClient) PutStream(ctx context.Context, entityType, key string, r io.Reader, size int64, verify func() error) error {
+	streamer, ok := c.objects.(service.PutObjectStreamer)
+	if !ok || size <= 0 {
+		value, err := io.ReadAll(io.LimitReader(r, size+1))
+		if err != nil {
+			return err
+		}
+		if int64(len(value)) != size {
+			return &service.StreamSizeMismatchError{Declared: size, Read: int64(len(value))}
+		}
+		if verify != nil {
+			if err := verify(); err != nil {
+				return err
+			}
+		}
+		return c.Put(ctx, entityType, key, value, 0)
+	}
+	_, err := streamer.PutObjectStream(c.ctx(ctx), &service.PutObjectStreamRequest{
+		PutObjectRequest: service.PutObjectRequest{
+			Key:         objectKey(entityType, key),
+			ContentType: objectContentType,
+		},
+		Body:   r,
+		Size:   size,
+		Verify: verify,
+	})
 	return err
 }
 

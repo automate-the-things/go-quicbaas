@@ -31,30 +31,9 @@ import (
 // writeAtomic / writeCredentials error paths
 // -----------------------------------------------------------------------------
 
-// TestWriteAtomic_TempCreateError covers the temp-create branch of writeAtomic:
-// when the target directory does not exist, os.CreateTemp fails and the call
-// returns a typed PersistSessionIOError with Op="temp-create".
-func TestWriteAtomic_TempCreateError(t *testing.T) {
-	t.Parallel()
-	// Directory component does not exist, so CreateTemp(dir, ...) fails.
-	path := filepath.Join(t.TempDir(), "missing-subdir", "session.json")
-
-	err := writeAtomic(path, []byte(`{"x":1}`))
-	if err == nil {
-		t.Fatal("expected error when temp dir does not exist")
-	}
-	var ioErr *PersistSessionIOError
-	if !errors.As(err, &ioErr) {
-		t.Fatalf("want *PersistSessionIOError, got %T: %v", err, err)
-	}
-	if ioErr.Op != "temp-create" {
-		t.Fatalf("want Op=temp-create, got %q", ioErr.Op)
-	}
-}
-
-// TestWriteCredentials_MkdirError covers the MkdirAll error branch of
+// TestWriteCredentials_MkdirError covers the open error branch of
 // writeCredentials: when a regular file occupies the path where a parent
-// directory must be created, MkdirAll fails and a typed
+// directory must be created, the store cannot open and a typed
 // EnrollmentCredentialsSaveError is returned.
 func TestWriteCredentials_MkdirError(t *testing.T) {
 	t.Parallel()
@@ -65,9 +44,9 @@ func TestWriteCredentials_MkdirError(t *testing.T) {
 	if err := os.WriteFile(fileAsDir, []byte("x"), 0o600); err != nil {
 		t.Fatalf("seed file: %v", err)
 	}
-	path := filepath.Join(fileAsDir, "nested", "credentials.json")
+	path := filepath.Join(fileAsDir, "nested", CredentialsDirName)
 
-	err := writeCredentials(path, &persistedCredentials{ClientID: "c"})
+	err := writeCredentials(context.Background(), path, &persistedCredentials{ClientID: "c"})
 	if err == nil {
 		t.Fatal("expected error when parent path is a file")
 	}
@@ -82,16 +61,16 @@ func TestWriteCredentials_MkdirError(t *testing.T) {
 // -----------------------------------------------------------------------------
 
 // TestRefreshTokenFn_ReadCredentialsError covers the branch where the
-// credentials file exists but is corrupt: readCredentials returns an error
+// credentials record exists but is corrupt: readCredentials returns an error
 // that RefreshTokenFn surfaces unchanged (not ErrEnrollmentMissingCredentials).
 func TestRefreshTokenFn_ReadCredentialsError(t *testing.T) {
 	t.Parallel()
 	cfg := newEnrollerConfig(t, "https://unused.test")
-	if err := os.MkdirAll(cfg.WorkDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
+	// Damage the stored record so the DAO cannot decode it.
+	if err := writeCredentials(context.Background(), credentialsPath(cfg), testCredentials("c")); err != nil {
+		t.Fatalf("seed creds: %v", err)
 	}
-	// Write a corrupt credentials file so readCredentials fails to unmarshal.
-	if err := os.WriteFile(credentialsPath(cfg), []byte("{not-json"), 0o600); err != nil {
+	if err := os.WriteFile(recordFile(t, credentialsPath(cfg)), []byte("{not-json"), 0o600); err != nil {
 		t.Fatalf("seed corrupt creds: %v", err)
 	}
 
@@ -141,7 +120,7 @@ func TestRefreshTokenFn_ZeroExpiresInDefaults(t *testing.T) {
 			orchestration.AgentScopeRuntimeStatus,
 		},
 	}
-	if err := writeCredentials(credentialsPath(cfg), creds); err != nil {
+	if err := writeCredentials(context.Background(), credentialsPath(cfg), creds); err != nil {
 		t.Fatalf("seed creds: %v", err)
 	}
 
@@ -192,7 +171,7 @@ func TestHandleNotFound_RetryFailsUnderBudget(t *testing.T) {
 		TenantID:     "tenant-a",
 		HTTPClient:   tlsClientFromServer(srv),
 		Tokens:       tokens,
-		Logger:       &testLogger{t: t},
+		Logger:       newTestLogger(t),
 		Reregisterer: rereg,
 	})
 	if err != nil {
@@ -230,7 +209,7 @@ func TestBuildEndpoint_ParseError(t *testing.T) {
 		TenantID:   "tenant-a",
 		HTTPClient: http.DefaultClient,
 		Tokens:     &staticToken{tokens: []string{"tok"}},
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewHTTPHeartbeatSender: %v", err)
@@ -243,37 +222,5 @@ func TestBuildEndpoint_ParseError(t *testing.T) {
 	var se *HeartbeatSendError
 	if !errors.As(bErr, &se) || se.Op != "parse control plane addr" {
 		t.Fatalf("want HeartbeatSendError(parse control plane addr), got %v", bErr)
-	}
-}
-
-// TestWriteAtomic_RenameError covers the rename failure branch of writeAtomic:
-// when the destination path is an existing directory, os.Rename(file, dir)
-// fails and a typed PersistSessionIOError with Op="rename" is returned.
-func TestWriteAtomic_RenameError(t *testing.T) {
-	t.Parallel()
-	base := t.TempDir()
-	// Make the target path a directory; renaming a temp file onto it must fail.
-	dirAsTarget := filepath.Join(base, "session.json")
-	if err := os.Mkdir(dirAsTarget, 0o700); err != nil {
-		t.Fatalf("mkdir target: %v", err)
-	}
-
-	err := writeAtomic(dirAsTarget, []byte(`{"x":1}`))
-	if err == nil {
-		t.Fatal("expected rename error when target is a directory")
-	}
-	var ioErr *PersistSessionIOError
-	if !errors.As(err, &ioErr) {
-		t.Fatalf("want *PersistSessionIOError, got %T: %v", err, err)
-	}
-	if ioErr.Op != "rename" {
-		t.Fatalf("want Op=rename, got %q", ioErr.Op)
-	}
-	// The temp file must have been cleaned up on the error path.
-	entries, _ := os.ReadDir(base)
-	for _, e := range entries {
-		if e.Name() != "session.json" {
-			t.Fatalf("temp file not cleaned up: %s", e.Name())
-		}
 	}
 }

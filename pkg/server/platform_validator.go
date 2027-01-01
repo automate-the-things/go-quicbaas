@@ -128,6 +128,14 @@ func (a *platformBearerAuthenticator) authenticateAuthorization(ctx context.Cont
 	if platformBearerHasPeerCertificate(ctx) {
 		return nil, nil
 	}
+	return a.authenticateBearer(ctx, authorization)
+}
+
+// authenticateBearer validates a platform bearer whether or not the request
+// carries a peer certificate; a certificate-bound token is still checked
+// against that certificate. Callers that must not shadow qrdb mTLS go
+// through authenticateAuthorization, which declines on a peer certificate.
+func (a *platformBearerAuthenticator) authenticateBearer(ctx context.Context, authorization string) (*qrdbsdk.Identity, error) {
 	raw := strings.TrimSpace(authorization)
 	if raw == "" {
 		return nil, &PlatformBearerMissingError{}

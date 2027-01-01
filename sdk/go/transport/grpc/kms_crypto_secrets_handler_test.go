@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	kmsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	secretsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // =============================================================================
@@ -316,8 +317,9 @@ func TestSecretsHandler_Store_InvalidRequestType(t *testing.T) {
 
 func TestSecretsHandler_UnimplementedMethod(t *testing.T) {
 	h, _ := newSecretsHandlerWithServer(t, false)
-	if _, err := h.handleRequest(context.Background(), "quicbaas.Secrets", "GetVersion", nil); err == nil {
-		t.Fatal("expected unimplemented error for GetVersion")
+	_, err := h.handleRequest(context.Background(), "quicbaas.Secrets", "NoSuchVerb", nil)
+	if !errors.IsUnimplemented(err) {
+		t.Fatalf("unknown verb error = %v, want Unimplemented", err)
 	}
 }
 

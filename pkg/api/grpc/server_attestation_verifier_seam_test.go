@@ -22,13 +22,16 @@ import (
 	"encoding/pem"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -40,6 +43,8 @@ type grpcSeamVerifier struct {
 	verbs   []string
 	tenants []string
 	names   []string
+	// appraised is the last AppraiseQuote request the verifier was given.
+	appraised *service.AppraiseQuoteRequest
 }
 
 var _ service.AttestationVerifier = (*grpcSeamVerifier)(nil)
@@ -92,6 +97,9 @@ func (f *grpcSeamVerifier) DeleteReferenceValues(ctx context.Context, req *servi
 
 func (f *grpcSeamVerifier) AppraiseQuote(ctx context.Context, req *service.AppraiseQuoteRequest) (*service.AttestationResult, error) {
 	f.record(ctx, "AppraiseQuote", req.ReferenceValues)
+	f.mu.Lock()
+	f.appraised = req
+	f.mu.Unlock()
 	return &service.AttestationResult{Verified: true, ReferenceValues: req.ReferenceValues, Signer: "injected-signer"}, nil
 }
 
@@ -135,4 +143,49 @@ func TestServer_AttestationVerifierInjected(t *testing.T) {
 	assert.Equal(t, []string{"AppraiseQuote", "PutEndorsement", "ListReferenceValues"}, fake.verbs)
 	assert.Equal(t, []string{"acme", "acme", "acme"}, fake.tenants)
 	assert.Equal(t, []string{"golden", "anchor", ""}, fake.names)
+}
+
+// TestServer_AttestationAppraiseQuoteLaunchLog proves AppraiseQuote hands
+// pcr_bank and every field of launch_log to the verifier, and that an empty
+// log arrives as nil.
+func TestServer_AttestationAppraiseQuoteLaunchLog(t *testing.T) {
+	srv, mockSvc := createTestServerWithMockService(t)
+	fake := &grpcSeamVerifier{}
+	mockSvc.AttestationSvc = service.NewAttestationService(nil, nil, service.WithAttestationVerifier(fake))
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	at := time.Date(2026, 12, 23, 10, 11, 12, 345, time.UTC)
+
+	_, err := srv.AppraiseQuote(ctx, &pb.AppraiseQuoteRequest{
+		AkCertificatePem: []byte("x"), ReferenceValues: "golden", PcrBank: "sha256",
+		LaunchLog: []*pb.MeasurementLogEntry{
+			{Sequence: 1, Kind: "anchor", Base: []byte("base-1"), Pcr: 23, Bank: "sha256", Measurement: []byte("m-1"), Chain: "chain-1"},
+			{
+				Sequence: 2, Kind: "launch", Base: []byte("base-2"), Image: "img", ImageDigest: "sha256:img",
+				ConfigDigest: "sha256:cfg", PolicyDigest: "sha256:pol", TrustLabel: "trusted", AllowUnsigned: "no",
+				Pcr: 16, Bank: "sha384", Measurement: []byte("m-2"), RecordedAt: timestamppb.New(at), Chain: "chain-2",
+			},
+		},
+	})
+	require.NoError(t, err)
+	fake.mu.Lock()
+	got := fake.appraised
+	fake.mu.Unlock()
+	require.NotNil(t, got)
+	assert.Equal(t, "sha256", got.PCRBank)
+	assert.Equal(t, []orchestration.MeasurementLogEntry{
+		{Sequence: 1, Kind: "anchor", Base: []byte("base-1"), PCR: 23, Bank: "sha256", Measurement: []byte("m-1"), Chain: "chain-1"},
+		{
+			Sequence: 2, Kind: "launch", Base: []byte("base-2"), Image: "img", ImageDigest: "sha256:img",
+			ConfigDigest: "sha256:cfg", PolicyDigest: "sha256:pol", TrustLabel: "trusted", AllowUnsigned: "no",
+			PCR: 16, Bank: "sha384", Measurement: []byte("m-2"), RecordedAt: at, Chain: "chain-2",
+		},
+	}, got.LaunchLog)
+
+	_, err = srv.AppraiseQuote(ctx, &pb.AppraiseQuoteRequest{AkCertificatePem: []byte("x"), ReferenceValues: "golden", LaunchLog: []*pb.MeasurementLogEntry{}})
+	require.NoError(t, err)
+	fake.mu.Lock()
+	got = fake.appraised
+	fake.mu.Unlock()
+	assert.Nil(t, got.LaunchLog)
+	assert.Empty(t, got.PCRBank)
 }

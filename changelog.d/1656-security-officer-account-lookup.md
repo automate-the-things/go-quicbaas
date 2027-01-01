@@ -1,0 +1,3 @@
+### Security
+
+- The Security Officer check of the response-cache flush (`shared_state:manage`) refuses a token that names no account, whatever role identifiers it presents. A role store passed to the API module that cannot read an account's roles now leaves a bearer that names an account undecided (gRPC `Unavailable`, REST 503) instead of deciding it on the roles the token presents; a host gives the store the account lookup named by `apimodule.SecurityOfficerAccountRoles` (`sdk/go`: `ServiceModuleAccountRoles`). The integration suite's cache flushes run as the Security Officer fixture on every CLI transport, and its system Admin-only fixture reads the Admin role's stored ID and deletes its user at suite end (#1656).

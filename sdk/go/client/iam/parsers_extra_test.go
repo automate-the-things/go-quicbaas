@@ -7,6 +7,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 func TestParseTenantResponse(t *testing.T) {
@@ -339,8 +341,8 @@ func TestParseAuditEventTypeFromString(t *testing.T) {
 		"unknown":           AuditEventTypeSystem,
 	}
 	for in, want := range cases {
-		if got := parseAuditEventTypeFromString(in); got != want {
-			t.Errorf("parseAuditEventTypeFromString(%q) = %v, want %v", in, got, want)
+		if got := ParseAuditEventType(in); got != want {
+			t.Errorf("ParseAuditEventType(%q) = %v, want %v", in, got, want)
 		}
 	}
 }
@@ -351,11 +353,13 @@ func TestParseAuditOutcomeFromString(t *testing.T) {
 		"failure": AuditOutcomeFailure,
 		"denied":  AuditOutcomeDenied,
 		"error":   AuditOutcomeError,
-		"other":   AuditOutcomeSuccess,
+		"pending": AuditOutcomePending,
+		"other":   AuditOutcomeUnknown,
+		"":        AuditOutcomeUnknown,
 	}
 	for in, want := range cases {
-		if got := parseAuditOutcomeFromString(in); got != want {
-			t.Errorf("parseAuditOutcomeFromString(%q) = %v, want %v", in, got, want)
+		if got := ParseAuditOutcome(in); got != want {
+			t.Errorf("ParseAuditOutcome(%q) = %v, want %v", in, got, want)
 		}
 	}
 }
@@ -580,18 +584,16 @@ func TestParseCheckBatchResponse(t *testing.T) {
 		}
 	})
 	t.Run("results bool map", func(t *testing.T) {
+		// A map of results has no order, so it cannot be matched to the requests.
 		resp := map[string]interface{}{
 			"results": map[string]bool{"a": true, "b": false},
 		}
 		got, err := parseCheckBatchResponse(resp)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
+		if sdkerrors.Code(err) != sdkerrors.CodeInternal {
+			t.Fatalf("got %v, want an internal error", err)
 		}
-		if len(got.Results) != 2 || got.AllowedCount != 1 || got.DeniedCount != 1 {
-			t.Errorf("got %+v", got)
-		}
-		if got.AllAllowed {
-			t.Error("should not be all allowed")
+		if got != nil {
+			t.Errorf("got %+v, want nil", got)
 		}
 	})
 	t.Run("results iface slice", func(t *testing.T) {

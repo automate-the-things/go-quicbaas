@@ -174,6 +174,11 @@ type JobContext struct {
 
 	// Guard is the operator's command allowlist.
 	Guard ExecutionGuard
+
+	// TenantCommands decides a criterion command against the tenant's
+	// signed lifecycle policy after Guard accepted it; nil when the agent
+	// service carries no tenant policy provider that can.
+	TenantCommands TenantCommandLookup
 }
 
 // JobLifecycleHooks is the set of five moments a module attaches to.

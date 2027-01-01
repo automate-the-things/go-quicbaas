@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -40,6 +42,7 @@ var (
 	secretsVersion     uint64
 	secretsPrefix      string
 	secretsLimit       int
+	secretsCursor      string
 	secretsOutputFmt   string
 	secretsPermanent   bool
 	secretsAllVersions bool
@@ -264,6 +267,7 @@ Examples:
 
 	cmd.Flags().StringVar(&secretsPrefix, "prefix", "", "Filter by path prefix")
 	cmd.Flags().IntVar(&secretsLimit, "limit", 100, "Maximum number of secrets to return")
+	cmd.Flags().StringVar(&secretsCursor, "cursor", "", "Continue after the page that returned this cursor")
 
 	return cmd
 }
@@ -279,14 +283,10 @@ func runSecretsListCommand(cmd *cobra.Command, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
 
-	filter := make(map[string]string)
-	if secretsPrefix != "" {
-		filter["prefix"] = secretsPrefix
-	}
-
 	req := &service.ListSecretsRequest{
+		Prefix: secretsPrefix,
 		Limit:  secretsLimit,
-		Filter: filter,
+		Cursor: secretsCursor,
 	}
 
 	resp, err := executeSecretsList(ctx, client, req)
@@ -569,6 +569,9 @@ func formatSecretsRotateResponse(resp *service.RotateSecretResponse, format stri
 	}
 
 	switch outputFormat {
+	case cli.OutputFormatYAML:
+		return writeSecretsYAML(w, resp)
+
 	case cli.OutputFormatJSON:
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
@@ -640,6 +643,9 @@ func formatSecretsStoreResponse(resp *service.StoreSecretResponse, format string
 	}
 
 	switch outputFormat {
+	case cli.OutputFormatYAML:
+		return writeSecretsYAML(w, resp)
+
 	case cli.OutputFormatJSON:
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
@@ -658,6 +664,12 @@ func formatSecretsStoreResponse(resp *service.StoreSecretResponse, format string
 	}
 }
 
+// formatSecretsGetResponse writes a secret in the requested format. A payload
+// that decodes into a non-nil JSON object is written as that object. Any other
+// payload, including null, a JSON array, a JSON string and an empty one, is a
+// raw value: JSON and YAML give its bytes as a base64 string in "data", the
+// table prints it as text when it is valid UTF-8 and as base64 otherwise, and
+// the raw format writes the bytes unchanged.
 func formatSecretsGetResponse(resp *service.GetSecretResponse, format string, w io.Writer) error {
 	outputFormat, err := cli.ParseOutputFormat(format)
 	if err != nil {
@@ -665,17 +677,21 @@ func formatSecretsGetResponse(resp *service.GetSecretResponse, format string, w 
 	}
 
 	var dataMap map[string]interface{}
-	if err := json.Unmarshal(resp.Data, &dataMap); err != nil {
-		return errors.Wrapf(err, errors.ErrInternal, "secrets.get", "failed to unmarshal secret data")
-	}
+	isObject := json.Unmarshal(resp.Data, &dataMap) == nil && dataMap != nil
 
 	switch outputFormat {
-	case cli.OutputFormatJSON:
+	case cli.OutputFormatYAML, cli.OutputFormatJSON:
 		output := map[string]interface{}{
 			"secret_id": resp.SecretID,
 			"version":   resp.Version,
 			"data":      dataMap,
 			"created":   resp.CreatedAt.Format(time.RFC3339),
+		}
+		if !isObject {
+			output["data"] = base64.StdEncoding.EncodeToString(resp.Data)
+		}
+		if outputFormat == cli.OutputFormatYAML {
+			return writeSecretsYAML(w, output)
 		}
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
@@ -687,12 +703,28 @@ func formatSecretsGetResponse(resp *service.GetSecretResponse, format string, w 
 		fmt.Fprintf(tw, "Version:\t%d\n", resp.Version)
 		fmt.Fprintf(tw, "Created:\t%s\n", resp.CreatedAt.Format(time.RFC3339))
 		fmt.Fprintf(tw, "\nData:\n")
+		if !isObject {
+			// The value goes past the tabwriter, which would rewrite its tabs.
+			if err := tw.Flush(); err != nil {
+				return err
+			}
+			value := string(resp.Data)
+			if !utf8.Valid(resp.Data) {
+				value = base64.StdEncoding.EncodeToString(resp.Data)
+			}
+			_, err := fmt.Fprintf(w, "  %s\n", value)
+			return err
+		}
 		for k, v := range dataMap {
 			fmt.Fprintf(tw, "  %s:\t%v\n", k, v)
 		}
 		return tw.Flush()
 
 	default:
+		if !isObject {
+			_, err := w.Write(resp.Data)
+			return err
+		}
 		for k, v := range dataMap {
 			fmt.Fprintf(w, "%s=%v\n", k, v)
 		}
@@ -707,6 +739,9 @@ func formatSecretsListResponse(resp *service.ListSecretsResponse, format string,
 	}
 
 	switch outputFormat {
+	case cli.OutputFormatYAML:
+		return writeSecretsYAML(w, resp)
+
 	case cli.OutputFormatJSON:
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
@@ -728,6 +763,9 @@ func formatSecretsListResponse(resp *service.ListSecretsResponse, format string,
 				secret.UpdatedAt.Format(time.RFC3339))
 		}
 		fmt.Fprintf(tw, "\nTotal: %d secrets\n", len(resp.Secrets))
+		if resp.HasMore {
+			fmt.Fprintf(tw, "More results available (use --cursor %s)\n", resp.NextCursor)
+		}
 		return tw.Flush()
 
 	default:
@@ -735,6 +773,9 @@ func formatSecretsListResponse(resp *service.ListSecretsResponse, format string,
 			fmt.Fprintf(w, "%s (v%d)\n", secret.SecretID, secret.CurrentVersion)
 		}
 		fmt.Fprintf(w, "\nTotal: %d secrets\n", len(resp.Secrets))
+		if resp.HasMore {
+			fmt.Fprintf(w, "More results available (use --cursor %s)\n", resp.NextCursor)
+		}
 		return nil
 	}
 }
@@ -746,6 +787,9 @@ func formatSecretsDeleteResponse(resp *service.DeleteSecretResponse, format stri
 	}
 
 	switch outputFormat {
+	case cli.OutputFormatYAML:
+		return writeSecretsYAML(w, resp)
+
 	case cli.OutputFormatJSON:
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
@@ -775,6 +819,9 @@ func formatSecretsVersionsResponse(resp *service.ListSecretVersionsResponse, for
 	}
 
 	switch outputFormat {
+	case cli.OutputFormatYAML:
+		return writeSecretsYAML(w, resp)
+
 	case cli.OutputFormatJSON:
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
@@ -822,6 +869,9 @@ func formatSecretsRollbackResponse(resp *service.RollbackSecretResponse, format 
 	}
 
 	switch outputFormat {
+	case cli.OutputFormatYAML:
+		return writeSecretsYAML(w, resp)
+
 	case cli.OutputFormatJSON:
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
@@ -935,6 +985,9 @@ func formatSecretsStatusResponse(resp *service.UpdateSecretStatusResponse, forma
 	}
 
 	switch outputFormat {
+	case cli.OutputFormatYAML:
+		return writeSecretsYAML(w, resp)
+
 	case cli.OutputFormatJSON:
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
@@ -982,6 +1035,7 @@ Examples:
 
 	cmd.Flags().BoolVar(&secretsIncludeData, "include-data", true, "Include secret data in response")
 	cmd.Flags().IntVar(&secretsLimit, "limit", 100, "Maximum number of secrets to return")
+	cmd.Flags().StringVar(&secretsCursor, "cursor", "", "Continue after the page that returned this cursor")
 
 	return cmd
 }
@@ -1003,6 +1057,7 @@ func runSecretsGetPrefixCommand(cmd *cobra.Command, args []string) error {
 		Prefix:      prefix,
 		IncludeData: secretsIncludeData,
 		Limit:       secretsLimit,
+		Cursor:      secretsCursor,
 	}
 
 	resp, err := executeSecretsGetByPrefix(ctx, client, req)
@@ -1122,7 +1177,7 @@ func formatSecretsGetPrefixResponse(resp *service.GetSecretsByPrefixResponse, fo
 	}
 
 	switch outputFormat {
-	case cli.OutputFormatJSON:
+	case cli.OutputFormatYAML, cli.OutputFormatJSON:
 		output := map[string]interface{}{
 			"secrets":     resp.Secrets,
 			"metadata":    resp.Metadata,
@@ -1131,6 +1186,9 @@ func formatSecretsGetPrefixResponse(resp *service.GetSecretsByPrefixResponse, fo
 			"has_more":    resp.HasMore,
 			"total_count": resp.TotalCount,
 			"timestamp":   resp.Timestamp.Format(time.RFC3339),
+		}
+		if outputFormat == cli.OutputFormatYAML {
+			return writeSecretsYAML(w, output)
 		}
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
@@ -1151,7 +1209,7 @@ func formatSecretsGetPrefixResponse(resp *service.GetSecretsByPrefixResponse, fo
 		}
 		fmt.Fprintf(tw, "\nTotal: %d secrets\n", resp.TotalCount)
 		if resp.HasMore {
-			fmt.Fprintf(tw, "More results available (use --cursor)\n")
+			fmt.Fprintf(tw, "More results available (use --cursor %s)\n", resp.NextCursor)
 		}
 		return tw.Flush()
 
@@ -1160,6 +1218,9 @@ func formatSecretsGetPrefixResponse(resp *service.GetSecretsByPrefixResponse, fo
 			fmt.Fprintf(w, "%s\n", path)
 		}
 		fmt.Fprintf(w, "\nTotal: %d secrets\n", resp.TotalCount)
+		if resp.HasMore {
+			fmt.Fprintf(w, "More results available (use --cursor %s)\n", resp.NextCursor)
+		}
 		return nil
 	}
 }
@@ -1171,7 +1232,7 @@ func formatSecretsWatchChange(change *service.SecretChange, format string, w io.
 	}
 
 	switch outputFormat {
-	case cli.OutputFormatJSON:
+	case cli.OutputFormatYAML, cli.OutputFormatJSON:
 		output := map[string]interface{}{
 			"path":        change.Path,
 			"change_type": string(change.ChangeType),
@@ -1183,6 +1244,13 @@ func formatSecretsWatchChange(change *service.SecretChange, format string, w io.
 		}
 		if len(change.Metadata) > 0 {
 			output["metadata"] = change.Metadata
+		}
+		if outputFormat == cli.OutputFormatYAML {
+			// Each change is one document of the stream.
+			if _, err := fmt.Fprintln(w, "---"); err != nil {
+				return err
+			}
+			return writeSecretsYAML(w, output)
 		}
 		encoder := json.NewEncoder(w)
 		return encoder.Encode(output)
@@ -1360,6 +1428,9 @@ func formatFetchResult(result *clisecrets.FetchResult, format string, w io.Write
 	}
 
 	switch outputFormat {
+	case cli.OutputFormatYAML:
+		return writeSecretsYAML(w, result)
+
 	case cli.OutputFormatJSON:
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")

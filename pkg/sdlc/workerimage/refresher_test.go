@@ -101,6 +101,25 @@ func TestRefresh_SmokesEveryAgentThePromotionWouldRunPlusTheDefaultModel(t *test
 	}
 }
 
+// The default smoke's backend is the configuration's: the refresh names none
+// of its own, so a fleet that configures another backend smokes on it first.
+func TestRefresh_TheDefaultSmokeRunsOnTheConfiguredBackend(t *testing.T) {
+	cfg := testConfig()
+	cfg.SmokeBackend, cfg.SmokeModel = "lab-cli", "lab-model"
+	h := newHarness(t, cfg)
+
+	report := h.r.Refresh(t.Context(), TriggerManual)
+
+	var got []string
+	for _, req := range h.smoker.requests {
+		got = append(got, req.Backend+"/"+req.Model)
+	}
+	want := []string{"lab-cli/lab-model", "claude/claude-opus-5-5", "codex/gpt-5.5"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("smokes = %v, want %v (outcome %s: %s)", got, want, report.Outcome, report.Error)
+	}
+}
+
 // smokerFunc adapts a function to Smoker.
 type smokerFunc func(ctx context.Context, req SmokeRequest) (string, error)
 
@@ -261,6 +280,38 @@ func TestRefresh_ReusesACorrectlyLabelledCandidate(t *testing.T) {
 	}
 }
 
+// A held candidate of the wanted agent versions whose label does not declare
+// every profile hook was built before the hooks, so it is built again.
+func TestRefresh_BuildsAHeldCandidateWithoutTheHooksAgain(t *testing.T) {
+	for name, label := range map[string]string{"no label": "", "a hook is missing": "protected-paths credentials format-lint"} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, testConfig())
+			labels := labelsFor("2.1.280", "0.156.0")
+			labels[softwarefactoryworker.LabelHooks] = label
+			h.engine.hold(candidateTag, "sha256:earlier-build", labels)
+
+			report := h.r.Refresh(t.Context(), TriggerManual)
+
+			if len(h.engine.builds) != 1 || report.ImageID != builtCandidateID {
+				t.Fatalf("builds=%d id=%q, want the candidate built again", len(h.engine.builds), report.ImageID)
+			}
+			if report.Outcome != OutcomePromoted {
+				t.Fatalf("outcome = %s (%s)", report.Outcome, report.Error)
+			}
+		})
+	}
+}
+
+func TestMissingHooks_NamesEachHookTheLabelLacks(t *testing.T) {
+	missing := missingHooks(map[string]string{softwarefactoryworker.LabelHooks: "tests-locked protected-paths other"})
+	if len(missing) != 2 || !strings.HasSuffix(missing[0], " credentials") || !strings.HasSuffix(missing[1], " format-lint") {
+		t.Fatalf("missing = %q, want credentials and format-lint", missing)
+	}
+	if missing := missingHooks(labelsFor("2.1.280", "0.156.0")); len(missing) != 0 {
+		t.Fatalf("missing = %q, want none for a full label", missing)
+	}
+}
+
 // builtCandidateID is the ID the fake engine gives the candidate a pass builds.
 const builtCandidateID = "sha256:built-" + candidateTag
 
@@ -333,6 +384,10 @@ func TestRefresh_FailuresLeaveBindingsAlone(t *testing.T) {
 		"no languages label": {setup: func(h *harness) {
 			h.engine.builtLabels = labelsFor("2.1.280", "0.156.0")
 			delete(h.engine.builtLabels, softwarefactoryworker.LabelLanguages)
+		}, want: ErrGate, released: []string{builtCandidateID}},
+		"no hooks label": {setup: func(h *harness) {
+			h.engine.builtLabels = labelsFor("2.1.280", "0.156.0")
+			delete(h.engine.builtLabels, softwarefactoryworker.LabelHooks)
 		}, want: ErrGate, released: []string{builtCandidateID}},
 		"inspect is broken":     {setup: func(h *harness) { h.engine.inspectFn = brokenInspect }, want: errFake},
 		"push fails":            {cfg: withRegistry, setup: func(h *harness) { h.engine.pushErr = errFake }, want: errFake},
@@ -698,6 +753,7 @@ func TestNewRefresher_RefusesAnIncompleteConfiguration(t *testing.T) {
 		"digest repository":     func(c *Config) { c.Repository = "worker@" + testDigest },
 		"registry without path": func(c *Config) { c.Registry = "registry" },
 		"tagged registry":       func(c *Config) { c.Registry = "reg.example:3000/o/w:1" },
+		"no smoke backend":      func(c *Config) { c.SmokeBackend = " " },
 		"no smoke model":        func(c *Config) { c.SmokeModel = " " },
 		"negative uid":          func(c *Config) { c.UID = -1 },
 		"bad base":              func(c *Config) { c.Base = "1.0+x" },

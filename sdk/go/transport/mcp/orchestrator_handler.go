@@ -93,13 +93,19 @@ var orchestratorMethodTools = map[string]string{
 	"SetCostSettings": "quicbaas_orchestrator_cost_settings_set",
 
 	// Fleet placement specs (go-quicbaas#1681).
-	"DeclareFleetPlacementSpec":   "quicbaas_fleet_placement_declare",
-	"GetFleetPlacementSpec":       "quicbaas_fleet_placement_get",
-	"ListFleetPlacementSpecs":     "quicbaas_fleet_placement_list",
-	"WithdrawFleetPlacementSpec":  "quicbaas_fleet_placement_withdraw",
-	"GetFleetPlacementDrift":      "quicbaas_fleet_placement_drift",
-	"ListFleetPlacementConsents":  "quicbaas_fleet_placement_consent_list",
-	"AnswerFleetPlacementConsent": "quicbaas_fleet_placement_consent_answer",
+	"DeclareFleetPlacementSpec":    "quicbaas_fleet_placement_declare",
+	"GetFleetPlacementSpec":        "quicbaas_fleet_placement_get",
+	"ListFleetPlacementSpecs":      "quicbaas_fleet_placement_list",
+	"WithdrawFleetPlacementSpec":   "quicbaas_fleet_placement_withdraw",
+	"GetFleetPlacementDrift":       "quicbaas_fleet_placement_drift",
+	"ListFleetPlacementConsents":   "quicbaas_fleet_placement_consent_list",
+	"AnswerFleetPlacementConsent":  "quicbaas_fleet_placement_consent_answer",
+	"ListFleetPlacementActuations": "quicbaas_fleet_placement_actuation_list",
+
+	"DeclareFleetNode":           "quicbaas_fleet_node_declare",
+	"GetFleetNodeDeclaration":    "quicbaas_fleet_node_declaration_get",
+	"ListFleetNodeDeclarations":  "quicbaas_fleet_node_declaration_list",
+	"DeleteFleetNodeDeclaration": "quicbaas_fleet_node_declaration_delete",
 
 	// The heartbeat tool is named after the fleet, not the RPC.
 	"FleetNodeHeartbeat": "quicbaas_fleet_heartbeat",
@@ -143,13 +149,19 @@ var orchestratorMCPTransforms = map[string]orchestratorMCPTransform{
 	"GetCostSettings": decodeMCPCostSettings,
 	"SetCostSettings": decodeMCPCostSettings,
 
-	"DeclareFleetPlacementSpec":   decodeMCPPlacement[orchestrator.FleetPlacementSpec],
-	"GetFleetPlacementSpec":       decodeMCPPlacement[orchestrator.FleetPlacementSpec],
-	"ListFleetPlacementSpecs":     decodeMCPPlacement[orchestrator.ListFleetPlacementSpecsResponse],
-	"WithdrawFleetPlacementSpec":  decodeMCPPlacement[orchestrator.WithdrawFleetPlacementSpecResponse],
-	"GetFleetPlacementDrift":      decodeMCPPlacement[orchestrator.FleetPlacementDrift],
-	"ListFleetPlacementConsents":  decodeMCPPlacement[orchestrator.ListFleetPlacementConsentsResponse],
-	"AnswerFleetPlacementConsent": decodeMCPPlacement[orchestrator.FleetPlacementConsentRequest],
+	"DeclareFleetPlacementSpec":    decodeMCPPlacement[orchestrator.FleetPlacementSpec],
+	"GetFleetPlacementSpec":        decodeMCPPlacement[orchestrator.FleetPlacementSpec],
+	"ListFleetPlacementSpecs":      decodeMCPPlacement[orchestrator.ListFleetPlacementSpecsResponse],
+	"WithdrawFleetPlacementSpec":   decodeMCPPlacement[orchestrator.WithdrawFleetPlacementSpecResponse],
+	"GetFleetPlacementDrift":       decodeMCPPlacement[orchestrator.FleetPlacementDrift],
+	"ListFleetPlacementConsents":   decodeMCPPlacement[orchestrator.ListFleetPlacementConsentsResponse],
+	"AnswerFleetPlacementConsent":  decodeMCPPlacement[orchestrator.FleetPlacementConsentRequest],
+	"ListFleetPlacementActuations": decodeMCPPlacement[orchestrator.ListFleetPlacementActuationsResponse],
+
+	"DeclareFleetNode":           decodeMCPFleetNodeDeclaration[orchestrator.FleetNodeDeclaration],
+	"GetFleetNodeDeclaration":    decodeMCPFleetNodeDeclaration[orchestrator.FleetNodeDeclaration],
+	"ListFleetNodeDeclarations":  decodeMCPFleetNodeDeclaration[orchestrator.ListFleetNodeDeclarationsResponse],
+	"DeleteFleetNodeDeclaration": decodeMCPFleetNodeDeclaration[orchestrator.DeleteFleetNodeDeclarationResponse],
 
 	"FleetNodeHeartbeat": decodeMCPFleetNodeHeartbeat,
 	"GetFleetNode":       decodeMCPGetFleetNode,
@@ -846,6 +858,17 @@ func decodeMCPPlacement[T any](raw []byte) (interface{}, error) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, errors.Wrap(err, errors.CodeInternal,
 			"mcp.orchestrator.decode", "failed to decode MCP fleet placement result")
+	}
+	return &out, nil
+}
+
+// decodeMCPFleetNodeDeclaration decodes a fleet node declaration tool's
+// result into a T; the JSON names match the server's (go-quicbaas#3550).
+func decodeMCPFleetNodeDeclaration[T any](raw []byte) (interface{}, error) {
+	var out T
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, errors.Wrap(err, errors.CodeInternal,
+			"mcp.orchestrator.decode", "failed to decode MCP fleet node declaration result")
 	}
 	return &out, nil
 }

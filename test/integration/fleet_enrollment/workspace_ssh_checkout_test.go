@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -94,18 +95,25 @@ touch /tmp/forge-ready
 exec /usr/sbin/sshd -D -e
 `
 
-// sshCheckoutDockerfile is the fixture forge's image: an sshd, a git and the
-// ssh client, on the same base the Software Factory worker image pins.
+// sshForgeImageEnv names the image the fixture forge runs on. In the
+// integration stack it is the test-runner image's own tag (compose sets it):
+// that image is built before any test starts and carries sshd, ssh and git, so
+// no package is fetched while the test runs and a package-mirror error cannot
+// fail it (#3575).
+const sshForgeImageEnv = "QUICBAAS_SSH_FORGE_IMAGE"
+
+// sshCheckoutDockerfile is the fixture forge's image OUTSIDE the integration
+// stack only: a developer's `make integration-test-fleet-enrollment` on a host
+// that names no image in QUICBAAS_SSH_FORGE_IMAGE builds it. Inside the
+// integration image (QUICBAAS_TEST_MODE=integration) the test refuses to build
+// it, so a package fetch never runs there.
 //
-// IT IS NOT THE WORKER IMAGE. The worker image's own guarantee — that `ssh`
+// Neither is the worker image. The worker image's own guarantee — that `ssh`
 // and `git` exist and run as the spawn's uid — is asserted by a build-time
 // smoke check in its Dockerfile and by `make test-worker-image`; building it
 // here would mean installing the agent from npm on every run.
 const sshCheckoutDockerfile = `FROM alpine:3.21
 RUN apk add --no-cache openssh openssh-client git
-COPY entrypoint /usr/local/bin/entrypoint
-RUN chmod 0755 /usr/local/bin/entrypoint
-CMD ["/usr/local/bin/entrypoint"]
 `
 
 // sshCheckoutRepoURL is what the project's Git.RepoURL is for this scenario.
@@ -120,29 +128,20 @@ type sshForge struct {
 	container string
 }
 
-// startSSHForge builds the fixture image, starts it and waits for sshd.
+// startSSHForge starts the fixture forge on sshForgeImage and waits for sshd.
+// The entrypoint is passed to the container's shell, so the image needs no
+// fixture-specific layer.
 func startSSHForge(t *testing.T) *sshForge {
 	t.Helper()
 
-	ctxDir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(ctxDir, "entrypoint"), []byte(sshCheckoutEntrypoint), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(ctxDir, "Dockerfile"), []byte(sshCheckoutDockerfile), 0o644))
-
-	tag := "quicbaas-ssh-forge-test:" + strings.ToLower(strings.NewReplacer("/", "-", "_", "-").Replace(t.Name()))
-	buildCtx, cancelBuild := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancelBuild()
-	out, err := exec.CommandContext(buildCtx, "docker", "build", "-t", tag, ctxDir).CombinedOutput()
-	require.NoError(t, err, "docker build failed: %s", out)
-	t.Cleanup(func() {
-		rmCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		_ = exec.CommandContext(rmCtx, "docker", "rmi", "-f", tag).Run()
-	})
-
+	image := sshForgeImage(t)
 	runCtx, cancelRun := context.WithTimeout(context.Background(), time.Minute)
 	defer cancelRun()
-	idOut, err := exec.CommandContext(runCtx, "docker", "run", "-d", "--rm", tag).CombinedOutput()
-	require.NoError(t, err, "docker run failed: %s", idOut)
+	// --pull=never: were the image gone by now, docker's default policy would
+	// ask a registry for it.
+	idOut, err := exec.CommandContext(runCtx, "docker", "run", "-d", "--rm", "--pull=never",
+		"--user", "0:0", "--entrypoint", "/bin/sh", image, "-c", sshCheckoutEntrypoint).CombinedOutput()
+	require.NoError(t, err, "docker run of the fixture forge image %s failed: %s", image, idOut)
 	forge := &sshForge{container: strings.TrimSpace(string(idOut))}
 	require.NotEmpty(t, forge.container)
 	t.Cleanup(func() {
@@ -156,6 +155,60 @@ func startSSHForge(t *testing.T) *sshForge {
 		return execErr == nil
 	}, 2*time.Minute, 500*time.Millisecond, "the fixture forge's sshd never came up")
 	return forge
+}
+
+// sshForgeImage returns the ID of the image the fixture forge runs on, never
+// its tag: a tag can be moved or removed between this check and the run, and
+// the fixture must run the image that was checked. A tag named in
+// QUICBAAS_SSH_FORGE_IMAGE must already be present on the docker daemon: the
+// test never pulls or builds it. With none named, the integration image
+// refuses (its compose service always names one, and a build would fetch
+// packages mid-run), and only a developer host builds sshCheckoutDockerfile.
+func sshForgeImage(t *testing.T) string {
+	t.Helper()
+
+	if image := strings.TrimSpace(os.Getenv(sshForgeImageEnv)); image != "" {
+		id, err := dockerImageID(image)
+		require.NoError(t, err, "the fixture forge image %s=%s is not on the docker daemon; it is built before the tests run, never during them", sshForgeImageEnv, image)
+		return id
+	}
+	require.NotEqual(t, "integration", os.Getenv("QUICBAAS_TEST_MODE"),
+		"%s is unset in the integration image: the fixture forge would be built, fetching packages while the test runs", sshForgeImageEnv)
+
+	ctxDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(ctxDir, "Dockerfile"), []byte(sshCheckoutDockerfile), 0o644))
+	tag := "quicbaas-ssh-forge-test:" + strings.ToLower(strings.NewReplacer("/", "-", "_", "-").Replace(t.Name()))
+	buildCtx, cancelBuild := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancelBuild()
+	out, err := exec.CommandContext(buildCtx, "docker", "build", "-t", tag, ctxDir).CombinedOutput()
+	require.NoError(t, err, "docker build of the developer-host fixture forge image failed: %s", out)
+	t.Cleanup(func() {
+		rmCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		_ = exec.CommandContext(rmCtx, "docker", "rmi", "-f", tag).Run()
+	})
+	id, err := dockerImageID(tag)
+	require.NoError(t, err, "the developer-host fixture forge image %s is gone right after its build", tag)
+	return id
+}
+
+// dockerImageID returns the ID of an image already on the docker daemon. Only
+// stdout is the ID; what docker says on stderr goes into the error.
+func dockerImageID(image string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	var stderr strings.Builder
+	cmd := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", image)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("docker image inspect %s: %w: %s", image, err, strings.TrimSpace(stderr.String()))
+	}
+	id := strings.TrimSpace(string(out))
+	if id == "" {
+		return "", fmt.Errorf("docker image inspect %s returned no image ID", image)
+	}
+	return id, nil
 }
 
 // exec runs one command inside the fixture container with env applied, and
@@ -306,6 +359,58 @@ func TestE2E_SSHCheckout_ClonesWithThePinnedHostKeyAndRefusesAWrongOne(t *testin
 		_, gitErr := forge.exec(t, nil, "test", "-d", "/tmp/clone-wrong/.git")
 		require.Error(t, gitErr, "the refused clone left a repository behind")
 	})
+}
+
+// fakeDockerImageID is the ID fakeDockerScript reports for every image.
+const fakeDockerImageID = "sha256:749f00d"
+
+// fakeDockerScript stands in for the docker CLI and records the arguments of
+// `docker run`, one per line, in $FAKE_DOCKER_RUN_ARGS. Every other command
+// succeeds; inspect also warns on stderr, which must not end up in the ID.
+const fakeDockerScript = `#!/bin/sh
+case "$1" in
+image)
+	echo "WARNING: a docker CLI warning" >&2
+	echo "` + fakeDockerImageID + `"
+	;;
+run)
+	printf '%s\n' "$@" > "$FAKE_DOCKER_RUN_ARGS"
+	echo fake-container
+	;;
+esac
+`
+
+// TestSSHForge_RunsTheInspectedImageAndNeverPulls pins how the fixture starts:
+// the run names the image ID the check returned, not the tag, and forbids a
+// pull, so a tag removed between the two calls cannot send docker to a
+// registry (#3598). The docker CLI is a stub: no daemon can be made to lose a
+// tag at exactly that point.
+func TestSSHForge_RunsTheInspectedImageAndNeverPulls(t *testing.T) {
+	for name, image := range map[string]string{
+		"image named by the stack":        "quicbaas-integration-test:local",
+		"image built on a developer host": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			binDir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(binDir, "docker"), []byte(fakeDockerScript), 0o755))
+			argsFile := filepath.Join(t.TempDir(), "run-args")
+			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("FAKE_DOCKER_RUN_ARGS", argsFile)
+			t.Setenv("QUICBAAS_TEST_MODE", "")
+			t.Setenv(sshForgeImageEnv, image)
+
+			forge := startSSHForge(t)
+			require.Equal(t, "fake-container", forge.container)
+
+			recorded, err := os.ReadFile(argsFile)
+			require.NoError(t, err)
+			options, _, found := strings.Cut(string(recorded), "\n-c\n")
+			require.True(t, found, "the fixture's entrypoint is not passed to the shell: %s", recorded)
+			args := strings.Split(options, "\n")
+			require.Contains(t, args, "--pull=never", "docker may pull the fixture image while the test runs")
+			require.Equal(t, fakeDockerImageID, args[len(args)-1], "the fixture does not run the image it inspected")
+		})
+	}
 }
 
 // TestE2E_SSHCheckout_AnUnpinnedForgeIsRefusedBeforeAnythingRuns is the other

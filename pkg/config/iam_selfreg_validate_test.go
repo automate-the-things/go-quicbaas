@@ -78,6 +78,32 @@ iam:
 		"expected the error to name the tenant_barrier_volume_pool field, got: %v", err)
 }
 
+// Registration begin is anonymous and provisions the tenant before the
+// ceremony, so the isolation modes that provision dedicated storage or a
+// dedicated raft group are refused at boot, naming the key.
+func TestValidator_SelfServiceRegistration_VolumeAndRaftRefused(t *testing.T) {
+	for _, mode := range []string{TenantIsolationVolume, TenantIsolationRaft} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := loadSelfRegYAML(t, `
+iam:
+  self_service_registration:
+    enabled: true
+    allowed_isolation_modes: [keyspace, `+mode+`]
+`)
+			v := NewValidator()
+			v.validateIAM(&cfg.IAM)
+			err := v.Errors()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "iam.self_service_registration.allowed_isolation_modes")
+			assert.Contains(t, err.Error(), mode)
+		})
+	}
+	assert.True(t, SelfRegistrationIsolationModeOffered(TenantIsolationKeyspace))
+	assert.True(t, SelfRegistrationIsolationModeOffered(TenantIsolationBarrier))
+	assert.False(t, SelfRegistrationIsolationModeOffered(TenantIsolationVolume))
+	assert.False(t, SelfRegistrationIsolationModeOffered(TenantIsolationRaft))
+}
+
 func TestValidator_AddSectionError_FilesForeignErrorsUnderTheSection(t *testing.T) {
 	v := NewValidator()
 	v.addSectionError(nil, "iam.self_service_registration")

@@ -24,6 +24,11 @@ type RAGConfig struct {
 	Enabled   bool   `yaml:"enabled" json:"enabled" mapstructure:"enabled"`
 	IndexPath string `yaml:"index_path" json:"index_path" mapstructure:"index_path"`
 
+	// IngestRoot is the directory the RAG index tools may read below. Every
+	// path they are given must resolve inside it. Empty (the default) means
+	// the tools refuse every path.
+	IngestRoot string `yaml:"ingest_root" json:"ingest_root" mapstructure:"ingest_root"`
+
 	Embedding EmbeddingConfig `yaml:"embedding" json:"embedding" mapstructure:"embedding"`
 	Vector    RAGVectorConfig `yaml:"vector" json:"vector" mapstructure:"vector"`
 	Query     RAGQueryConfig  `yaml:"query" json:"query" mapstructure:"query"`
@@ -49,7 +54,8 @@ type EmbeddingConfig struct {
 	// closed allowlist of its four built-in providers, so a provider it does not
 	// know -- "npu", served by the OpenVINO sidecar -- cannot be named as
 	// Provider at all. Listing it here is how it gets registered and becomes
-	// usable. See docs/embeddings/npu.md and go-qrdb#528.
+	// usable. See docs/embeddings/engineering.md#pointing-a-tenant-at-it
+	// and go-qrdb#528.
 	//
 	// Entries are flat: an Additional entry of its own is rejected by Validate.
 	Additional []EmbeddingConfig `yaml:"additional" json:"additional,omitempty" mapstructure:"additional"`
@@ -370,6 +376,10 @@ func (c *RankingConfig) Validate() error {
 
 	if c.KeywordWeight < 0 || c.KeywordWeight > 1 {
 		return api.NewFloatRangeError("config.RankingConfig.Validate", "keyword_weight", 0, 1)
+	}
+
+	if c.RRFK < 0 {
+		return api.NewPositiveValueRequiredError("config.RankingConfig.Validate", "rrf_k")
 	}
 
 	return nil

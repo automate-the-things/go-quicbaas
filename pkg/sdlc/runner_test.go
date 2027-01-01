@@ -145,6 +145,9 @@ type fakeAgents struct {
 	// review seat's Agent unavailable and watch the run fail over.
 	spawnErrFor map[string]error
 
+	// refuseHost refuses a spawn that names this host.
+	refuseHost string
+
 	// promptErrFn fails a prompt by turn number starting at one, so a test
 	// can make one turn fail the way a CLI reports it and let the next
 	// succeed. Consulted when promptErr is nil.
@@ -209,6 +212,41 @@ type fakeAgents struct {
 	// host is where the sessions run: it provisions each spawn's named
 	// workspace and reports where (go-quicbaas#981).
 	host executingHost
+
+	// policy is the operator's lifecycle policy this service carries, as the
+	// daemon's agent service does: a job run resolves its guard from it
+	// (orchestration.JobLifecyclePolicyProvider, go-quicbaas#727).
+	policy orchestration.JobLifecyclePolicy
+}
+
+// JobLifecyclePolicy implements orchestration.JobLifecyclePolicyProvider.
+func (f *fakeAgents) JobLifecyclePolicy() orchestration.JobLifecyclePolicy {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.policy
+}
+
+func (f *fakeAgents) setLifecyclePolicy(p orchestration.JobLifecyclePolicy) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.policy = p
+}
+
+// lifecyclePolicyCarrier is a test agent service that carries the operator's
+// lifecycle policy. A job run reads its guard from the agent service and from
+// no config field (go-quicbaas#727), so a rig hands the guard over here.
+type lifecyclePolicyCarrier interface {
+	setLifecyclePolicy(orchestration.JobLifecyclePolicy)
+}
+
+// withLifecyclePolicy hands agents the policy guard admits. An agent service
+// that carries no policy is a test's own choice: its run is guarded by the
+// zero policy, which refuses every command.
+func withLifecyclePolicy(agents orchestration.AgentService, guard orchestration.ExecutionGuard) orchestration.AgentService {
+	if carrier, ok := agents.(lifecyclePolicyCarrier); ok {
+		carrier.setLifecyclePolicy(orchestration.JobLifecyclePolicy{Guard: guard})
+	}
+	return agents
 }
 
 func (f *fakeAgents) SpawnSession(_ context.Context, req *orchestration.SpawnSessionRequest) (*orchestration.SpawnSessionResponse, error) {
@@ -220,6 +258,11 @@ func (f *fakeAgents) SpawnSession(_ context.Context, req *orchestration.SpawnSes
 	if err := f.spawnErrFor[req.AgentID]; err != nil {
 		f.spawns = append(f.spawns, req)
 		return nil, err
+	}
+	if f.refuseHost != "" && req.HostAffinity == f.refuseHost {
+		f.spawns = append(f.spawns, req)
+		f.closedAtSpawn = append(f.closedAtSpawn, len(f.closed))
+		return nil, errors.New("host " + req.HostAffinity + " has no room")
 	}
 	sessionID := "session-" + itoa(f.seq+1)
 	placement, err := f.host.provision(sessionID, req)
@@ -714,7 +757,7 @@ func (r *runnerRig) buildJob(t *testing.T, resumed *orchestration.JobStatus, sta
 		Workflow:   r.workflow,
 		StartState: start,
 		Resumed:    resumed,
-		Agents:     agents,
+		Agents:     withLifecyclePolicy(agents, guard),
 		Logger:     logger.NewAdapter(base),
 		AuditFn: func(eventType, details string) {
 			r.auditMu.Lock()
@@ -984,6 +1027,8 @@ func TestRunner_ResumeState(t *testing.T) {
 		orchestration.JobStateReviewing: orchestration.JobStateReviewing,
 		// Head-bound and idempotent.
 		orchestration.JobStateCompleting: orchestration.JobStateCompleting,
+		// The request is recorded; the wait goes on for the same answer.
+		JobStateProduction: JobStateProduction,
 		// The merge and the post-merge steps are done; teardown needs no
 		// session.
 		orchestration.JobStateCleanup: orchestration.JobStateCleanup,
@@ -1024,6 +1069,7 @@ func TestRunner_OnlyTheWorkerBearingStatesSpendTheProjectBudget(t *testing.T) {
 		orchestration.JobStateReviewing:    true,
 		orchestration.JobStateRedelegating: false,
 		orchestration.JobStateCompleting:   false,
+		JobStateProduction:                 true,
 		orchestration.JobStateCleanup:      true,
 		orchestration.JobStateEscalating:   true,
 	}
@@ -1997,14 +2043,17 @@ func TestRunner_AFailedVerificationRecordsAndEscalatesItsFailingLines(t *testing
 			t.Errorf("the record carries the harmless first line:\n%s", audit)
 		}
 	}
-	// The escalation is the structured summary (#213): the command, how it
-	// exited, and where its failing lines are. The lines themselves stay in
-	// the record above.
-	for _, want := range []string{"verification failed after 1 review round(s)", "- `make` exited 2; ",
+	// The escalation is the structured summary (#213): the check's number,
+	// how it exited, and where its failing lines are. The command and the
+	// lines themselves stay in the record above.
+	for _, want := range []string{"verification failed after 1 review round(s)", "- check 1 exited 2; ",
 		" bytes of output withheld from publication", "`" + auditVerification + "` audit record of job "} {
 		if !strings.Contains(escalated.Reason, want) {
 			t.Errorf("the escalation lacks %q:\n%s", want, escalated.Reason)
 		}
+	}
+	if strings.Contains(escalated.Reason, "make") {
+		t.Errorf("the escalation names the check's program:\n%s", escalated.Reason)
 	}
 	for _, output := range []string{noise, "make: *** [Makefile:12: test] Error 1", "--- FAIL: TestOpenVolume", "checksum mismatch"} {
 		if strings.Contains(escalated.Reason, output) {
@@ -2061,7 +2110,7 @@ func TestRunner_AFailedVerificationRecordsARunSummary(t *testing.T) {
 	if summary.Outcome != RunOutcomeParked || summary.Stage != StageVerification {
 		t.Fatalf("summary = %+v, want a park at verification", summary)
 	}
-	if len(summary.Checks) == 0 || summary.Checks[0].Program != checkProgram("make test") || summary.Checks[0].ExitCode != 2 {
+	if len(summary.Checks) == 0 || summary.Checks[0].ExitCode != 2 {
 		t.Fatalf("checks = %+v, want the failing command", summary.Checks)
 	}
 	if summary.AuditRecord != auditVerification {
@@ -2203,11 +2252,14 @@ func TestRunner_ThePostedEscalationCarriesNoSubprocessOutput(t *testing.T) {
 		t.Fatalf("park comments = %d, want exactly one", len(parks))
 	}
 	body := parks[0].Body
-	for _, want := range []string{"verification failed after 1 review round(s)", "- `make` exited 2; ",
+	for _, want := range []string{"verification failed after 1 review round(s)", "- check 1 exited 2; ",
 		"`" + auditVerification + "` audit record of job "} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the posted escalation lacks %q:\n%s", want, body)
 		}
+	}
+	if strings.Contains(body, "make") {
+		t.Errorf("the posted escalation names the check's program:\n%s", body)
 	}
 	if strings.Contains(body, "more bytes withheld") {
 		t.Errorf("the evidence overran the publication budget and was cut:\n%s", body)
@@ -2475,6 +2527,34 @@ func TestRunner_GitflowHotfixBackMergesAfterTheMerge(t *testing.T) {
 	}
 	if len(rig.forge.merges) != 2 {
 		t.Fatalf("merges = %d, want the hotfix and its back-merge", len(rig.forge.merges))
+	}
+}
+
+// TestRunner_ReviewTierEndsAtTheReviewedPullRequest: the whole run under a
+// tier below merge. The job completes, nothing is merged, and a gitflow hotfix
+// opens no back-merge for a merge that did not happen.
+func TestRunner_ReviewTierEndsAtTheReviewedPullRequest(t *testing.T) {
+	rig := newRunnerRig(t)
+	if err := rig.rebind(context.Background(), func(b *ProjectBinding) {
+		b.Strategy = GitFlowName
+		b.Verification = []string{"true"}
+		b.Autonomy = AutonomyReview
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rig.forge.putIssue(25, "Fix the thing", "task:ready", "hotfix")
+	rig.workerWrote()
+	rig.verdictOnPublish("APPROVED", "lgtm")
+
+	if err := rig.runner.Run(context.Background(), rig.job(t)); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	pulls := rig.forge.pullRequests()
+	if len(pulls) != 1 || pulls[0].Merged || pulls[0].State != "open" {
+		t.Fatalf("pull requests = %+v, want the reviewed one, open", pulls)
+	}
+	if len(rig.forge.merges) != 0 {
+		t.Fatalf("merges = %+v, want none", rig.forge.merges)
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -91,9 +92,37 @@ func withAppArmorProfile(profile string) func(*containerruntime.RuntimeConfig) {
 
 // assertConfined checks a probe's output: the process ran under the test
 // profile in enforce mode and the profile denied creating /forbidden.
+// AppArmor may stack the test profile with the runner's own label.
+var appArmorEnforcedLabel = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(appArmorTestProfile) + `(//&[^ \t\r\n]+)* \(enforce\)$`)
+
+func TestAppArmorEnforcedLabel(t *testing.T) {
+	tests := []struct {
+		name  string
+		label string
+		want  bool
+	}{
+		{"plain enforce", appArmorTestProfile + " (enforce)", true},
+		{"stacked enforce", appArmorTestProfile + "//&unconfined (enforce)", true},
+		{"multiple stacked enforce", appArmorTestProfile + "//&unconfined//&runner (enforce)", true},
+		{"unconfined", "unconfined", false},
+		{"complain", appArmorTestProfile + " (complain)", false},
+		{"stacked complain", appArmorTestProfile + "//&unconfined (complain)", false},
+		{"longer profile name", appArmorTestProfile + "-other (enforce)", false},
+		{"different leading profile", "other//&" + appArmorTestProfile + " (enforce)", false},
+		{"empty stacked label", appArmorTestProfile + "//& (enforce)", false},
+		{"missing label", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stdout := tt.label + "\ntouch-rc=1\n"
+			assert.Equal(t, tt.want, appArmorEnforcedLabel.MatchString(stdout))
+		})
+	}
+}
+
 func assertConfined(t *testing.T, stdout, stderr string) {
 	t.Helper()
-	assert.Contains(t, stdout, appArmorTestProfile+" (enforce)")
+	assert.Regexp(t, appArmorEnforcedLabel, stdout)
 	assert.Regexp(t, `touch-rc=[1-9]`, stdout)
 	assert.NotContains(t, stdout, "touch-rc=0")
 	assert.Contains(t, stderr, "Permission denied", "the profile denies the write")

@@ -6,6 +6,8 @@ import (
 	"net/http"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 )
 
 // CeremonyClient serves the qrdb ceremony verbs over the SDK's own REST
@@ -158,6 +160,7 @@ func (c *CeremonyClient) CeremonyClaimShareBegin(ctx context.Context, req *qrdbt
 // CeremonyClaimShareComplete verifies the factor response. Maps to
 // POST /v1/ceremony/claim-share/complete.
 func (c *CeremonyClient) CeremonyClaimShareComplete(ctx context.Context, req *qrdbtransport.CeremonyClaimShareCompleteRequest) (*qrdbtransport.CeremonyCustodianInfo, error) {
+	ctx = bodysecret.With(ctx)
 	var resp qrdbtransport.CeremonyCustodianInfo
 	if err := c.doJSONResult(ctx, http.MethodPost, "/v1/ceremony/claim-share/complete", req, &resp); err != nil {
 		return nil, err
@@ -179,6 +182,7 @@ func (c *CeremonyClient) CeremonySubmitUnsealShare(ctx context.Context, req *qrd
 // CeremonyEnrollExternalOfficer enrols an officer whose key material lives
 // outside go-qrdb. Maps to POST /v1/init/enroll-external-officer.
 func (c *CeremonyClient) CeremonyEnrollExternalOfficer(ctx context.Context, req *qrdbtransport.EnrollExternalOfficerRequest) (*qrdbtransport.EnrollExternalOfficerResponse, error) {
+	ctx = bodysecret.With(ctx)
 	var resp qrdbtransport.EnrollExternalOfficerResponse
 	if err := c.doJSONResult(ctx, http.MethodPost, "/v1/init/enroll-external-officer", req, &resp); err != nil {
 		return nil, err

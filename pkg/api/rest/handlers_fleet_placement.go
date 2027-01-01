@@ -198,3 +198,39 @@ func (s *Server) HandleAnswerFleetPlacementConsent(w http.ResponseWriter, r *htt
 	}
 	RespondJSON(w, r, http.StatusOK, answered)
 }
+
+// ListFleetPlacementActuationsRESTResponse is the body of GET
+// /api/v1/fleet/placement-actuations.
+type ListFleetPlacementActuationsRESTResponse struct {
+	Actuations []*orchestration.ActuationRecord `json:"actuations"`
+	// Count is the records on this page; Total the records that matched.
+	Count      int `json:"count"`
+	Total      int `json:"total"`
+	Limit      int `json:"limit"`
+	Offset     int `json:"offset"`
+	NextOffset int `json:"next_offset"`
+}
+
+// HandleListFleetPlacementActuations lists one page of the tenant's
+// actuation records, of one spec when the query names it.
+func (s *Server) HandleListFleetPlacementActuations(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.fleetPlacementSvc(w, r)
+	if !ok {
+		return
+	}
+	page, err := pageFromRequest(r)
+	if err != nil {
+		RespondBadRequest(w, r, err.Error())
+		return
+	}
+	query := r.URL.Query()
+	result, err := svc.ListActuationsPage(r.Context(), query.Get("tenant_id"), query.Get("spec"), page)
+	if err != nil {
+		s.respondPlacementError(w, r, err)
+		return
+	}
+	RespondJSON(w, r, http.StatusOK, ListFleetPlacementActuationsRESTResponse{
+		Actuations: result.Items, Count: len(result.Items),
+		Total: result.Total, Limit: result.Limit, Offset: result.Offset, NextOffset: result.NextOffset,
+	})
+}

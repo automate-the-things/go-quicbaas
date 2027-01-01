@@ -214,25 +214,9 @@ func (e *ProjectDeletingError) Error() string {
 // Unwrap returns the sentinel for errors.Is support.
 func (e *ProjectDeletingError) Unwrap() error { return ErrVersionConflict }
 
-// DeleteInProgressError refuses a project delete while another delete of the
-// same project holds a live fence (go-quicbaas#1303). It is a version
-// conflict: the caller retries once the other delete settles, and then finds
-// the project gone or deletes it.
-type DeleteInProgressError struct {
-	TenantID  string
-	ProjectID string
-}
-
-// Error implements the error interface.
-func (e *DeleteInProgressError) Error() string {
-	return "sdlc: project " + e.ProjectID + " is already being deleted; retry once that delete settles"
-}
-
-// Unwrap returns the sentinel for errors.Is support.
-func (e *DeleteInProgressError) Unwrap() error { return ErrVersionConflict }
-
-// BindInProgressError refuses a bind or unbind while another bind or unbind
-// of the same project holds a live bind lease (go-quicbaas#1679). It is a
+// BindInProgressError refuses a bind, unbind or onboard while another bind,
+// unbind or onboard of the same project holds a live bind lease
+// (go-quicbaas#1679, #3146). It is a
 // version conflict: the caller retries once the other settles.
 type BindInProgressError struct {
 	TenantID  string
@@ -315,6 +299,27 @@ func (e *ProfileStrategyRefusedError) Error() string {
 
 // Unwrap returns the sentinel for errors.Is support.
 func (e *ProfileStrategyRefusedError) Unwrap() error { return ErrInvalidInput }
+
+// PlanNotFirstError reports an epic branch whose first commit past its base
+// does not carry the epic's plan. It is the worker's to fix while that commit
+// is not pushed, and a person's after that.
+type PlanNotFirstError struct {
+	// Epic is the epic's issue number.
+	Epic int
+	// Path is the plan the first commit must add or change.
+	Path string
+	// Commit is the branch's first commit, empty when it has none.
+	Commit string
+}
+
+// Error implements the error interface.
+func (e *PlanNotFirstError) Error() string {
+	msg := "sdlc: the branch of epic #" + strconv.Itoa(e.Epic) + " must carry " + e.Path + " in its first commit"
+	if e.Commit == "" {
+		return msg + "; it has no commit past its base"
+	}
+	return msg + "; " + e.Commit + " does not"
+}
 
 // RepoURLRefusedError reports a repository URL outside the operator's
 // allowlist of forge hosts.

@@ -1,10 +1,12 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -52,6 +54,17 @@ func (m *mockKVStore) Delete(_ context.Context, key string) error {
 	return nil
 }
 
+// CompareAndDelete is the guarded delete the server's stores have: it removes
+// key only while it holds expected.
+func (m *mockKVStore) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
+	cur, ok := m.data[key]
+	if !ok || !bytes.Equal(cur, expected) {
+		return false, nil
+	}
+	delete(m.data, key)
+	return true, nil
+}
+
 func (m *mockKVStore) Scan(_ context.Context, prefix string, fn func(key string, value []byte) error) error {
 	for k, v := range m.data {
 		if strings.HasPrefix(k, prefix) {
@@ -78,12 +91,24 @@ func (m *mockKVStore) Exists(_ context.Context, key string) (bool, error) {
 	return ok, nil
 }
 
+func (m *mockKVStore) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	if _, ok := m.data[key]; ok {
+		return false, nil
+	}
+	valueCopy := make([]byte, len(value))
+	copy(valueCopy, value)
+	m.data[key] = valueCopy
+	return true, nil
+}
+
 // Compile-time check
 var _ interfaces.KVStore = (*mockKVStore)(nil)
 
 func TestBackendStorage_TenantCRUD(t *testing.T) {
 	ctx := context.Background()
-	kv := newMockKVStore()
+	// UpdateTenant swaps the record under CompareAndSwap, which the plain
+	// mock leaves out.
+	kv := newHRDStore()
 	storage := NewBackendStorage(kv)
 
 	tenant := &Tenant{
@@ -261,18 +286,15 @@ func TestBackendStorage_AuthCodeOperations(t *testing.T) {
 	err := storage.StoreAuthCode(ctx, authCode)
 	require.NoError(t, err)
 
-	// Get
-	retrieved, err := storage.GetAuthCode(ctx, authCode.Code)
+	// Take
+	retrieved, err := storage.TakeAuthCode(ctx, authCode.Code)
 	require.NoError(t, err)
 	assert.Equal(t, authCode.Code, retrieved.Code)
 	assert.Equal(t, authCode.ClientID, retrieved.ClientID)
 
-	// Delete
-	err = storage.DeleteAuthCode(ctx, authCode.Code)
-	require.NoError(t, err)
-
-	_, err = storage.GetAuthCode(ctx, authCode.Code)
-	assert.Error(t, err)
+	// The take consumed it
+	_, err = storage.TakeAuthCode(ctx, authCode.Code)
+	assert.True(t, dberrors.IsNotFound(err), "second take: got %v, want a not-found error", err)
 }
 
 func TestBackendStorage_PolicyCRUD(t *testing.T) {
@@ -439,10 +461,9 @@ func TestBackendStorage_KeyPrefixes(t *testing.T) {
 	assert.Equal(t, "__iam:app:tenant-1:client-123", key)
 	assert.Equal(t, "__iam:app:client-123", legacyAppKey("client-123"))
 
-	// Test token key (tenant-scoped) + legacy variant
+	// Test token key (tenant-scoped; there is no global copy)
 	key = tokenKey("tenant-1", "jti-123")
 	assert.Equal(t, "__iam:token:tenant-1:jti-123", key)
-	assert.Equal(t, "__iam:token:jti-123", legacyTokenKey("jti-123"))
 
 	// Test session key
 	key = sessionKey("tenant-1", "session-123")
@@ -580,11 +601,12 @@ func TestBatchProcessor_ProcessPolicies_DryRunValidation(t *testing.T) {
 		t.Fatalf("ImportPolicies failed: %v", err)
 	}
 
-	time.Sleep(200 * time.Millisecond)
-
-	saved, _ := storage.GetOperation(ctx, op.ID)
+	saved := waitBatchDone(t, storage, op.ID)
 	if saved.Progress.Succeeded != 1 {
 		t.Errorf("expected 1 success in dry run, got %d", saved.Progress.Succeeded)
+	}
+	if _, err := tenantMgr.GetPolicy(ctx, tenantID, "dry-run-test"); !errors.Is(err, ErrPolicyNotFound) {
+		t.Errorf("a no-write import must not create the policy, got %v", err)
 	}
 }
 
@@ -616,11 +638,12 @@ func TestBatchProcessor_ProcessPolicies_ValidateOnlyMode(t *testing.T) {
 		t.Fatalf("ImportPolicies failed: %v", err)
 	}
 
-	time.Sleep(200 * time.Millisecond)
-
-	saved, _ := storage.GetOperation(ctx, op.ID)
+	saved := waitBatchDone(t, storage, op.ID)
 	if saved.Progress.Succeeded != 1 {
 		t.Errorf("expected 1 success in validate-only mode, got %d", saved.Progress.Succeeded)
+	}
+	if _, err := tenantMgr.GetPolicy(ctx, tenantID, "validate-only-test"); !errors.Is(err, ErrPolicyNotFound) {
+		t.Errorf("a no-write import must not create the policy, got %v", err)
 	}
 }
 
@@ -1251,9 +1274,9 @@ func TestFederationManager_BeginLogin_BackendStateRoundTrip(t *testing.T) {
 	if got := parsed.Query().Get("state"); got != redirect.State {
 		t.Fatalf("AuthURL state = %q, want %q", got, redirect.State)
 	}
-	state, err := stateStorage.GetState(context.Background(), redirect.State)
+	state, err := stateStorage.TakeState(context.Background(), redirect.State)
 	if err != nil {
-		t.Fatalf("GetState(redirect.State) failed: %v", err)
+		t.Fatalf("TakeState(redirect.State) failed: %v", err)
 	}
 	if state.ProviderID != provider.ID {
 		t.Fatalf("state ProviderID = %q, want %q", state.ProviderID, provider.ID)
@@ -1394,9 +1417,30 @@ func (m *mockKVStore91) Get(_ context.Context, key string) ([]byte, error) {
 	return valueCopy, nil
 }
 
+// CompareAndSwap replaces key's value only while it still holds expected.
+func (m *mockKVStore91) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	cur, ok := m.data[key]
+	if !ok || string(cur) != string(expected) {
+		return false, nil
+	}
+	m.data[key] = append([]byte(nil), next...)
+	return true, nil
+}
+
 func (m *mockKVStore91) Delete(_ context.Context, key string) error {
 	delete(m.data, key)
 	return nil
+}
+
+// CompareAndDelete is the guarded delete the server's stores have: it removes
+// key only while it holds expected.
+func (m *mockKVStore91) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
+	cur, ok := m.data[key]
+	if !ok || !bytes.Equal(cur, expected) {
+		return false, nil
+	}
+	delete(m.data, key)
+	return true, nil
 }
 
 func (m *mockKVStore91) Scan(_ context.Context, prefix string, fn func(key string, value []byte) error) error {
@@ -1423,6 +1467,16 @@ func (m *mockKVStore91) List(_ context.Context, prefix string) ([]string, error)
 func (m *mockKVStore91) Exists(_ context.Context, key string) (bool, error) {
 	_, ok := m.data[key]
 	return ok, nil
+}
+
+func (m *mockKVStore91) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	if _, ok := m.data[key]; ok {
+		return false, nil
+	}
+	valueCopy := make([]byte, len(value))
+	copy(valueCopy, value)
+	m.data[key] = valueCopy
+	return true, nil
 }
 
 func TestBackendStorage_IncrementQuotaUsage_AllResources(t *testing.T) {
@@ -2262,7 +2316,7 @@ func TestBackendStorage_ValidateClientSecret(t *testing.T) {
 }
 
 // =============================================================================
-// Storage Backend - StoreAuthCode and GetAuthCode
+// Storage Backend - StoreAuthCode and TakeAuthCode
 // =============================================================================
 
 func TestBackendStorage_AuthCodeOps_Boost(t *testing.T) {
@@ -2286,10 +2340,10 @@ func TestBackendStorage_AuthCodeOps_Boost(t *testing.T) {
 		t.Fatalf("StoreAuthCode failed: %v", err)
 	}
 
-	// Get auth code
-	retrieved, err := storage.GetAuthCode(ctx, code.Code)
+	// Take auth code
+	retrieved, err := storage.TakeAuthCode(ctx, code.Code)
 	if err != nil {
-		t.Fatalf("GetAuthCode failed: %v", err)
+		t.Fatalf("TakeAuthCode failed: %v", err)
 	}
 
 	if retrieved.Code != code.Code {
@@ -2443,10 +2497,10 @@ func TestBackendStorage_UpdateTenant_NotFound(t *testing.T) {
 // BackendStorage no longer persists users (qrdb owns the user record).
 
 // =============================================================================
-// Storage Backend - DeleteAuthCode
+// Storage Backend - TakeAuthCode consumes the code
 // =============================================================================
 
-func TestBackendStorage_DeleteAuthCode(t *testing.T) {
+func TestBackendStorage_TakeAuthCode_Consumes(t *testing.T) {
 	ctx := context.Background()
 	kv := newMockKVStore91()
 	storage := NewBackendStorage(kv)
@@ -2463,15 +2517,19 @@ func TestBackendStorage_DeleteAuthCode(t *testing.T) {
 		t.Fatalf("StoreAuthCode failed: %v", err)
 	}
 
-	// Delete auth code
-	if err := storage.DeleteAuthCode(ctx, code.Code); err != nil {
-		t.Fatalf("DeleteAuthCode failed: %v", err)
+	// Take auth code
+	retrieved, err := storage.TakeAuthCode(ctx, code.Code)
+	if err != nil {
+		t.Fatalf("TakeAuthCode failed: %v", err)
+	}
+	if retrieved.Code != code.Code {
+		t.Errorf("expected code %s, got %s", code.Code, retrieved.Code)
 	}
 
-	// Verify deleted
-	_, err := storage.GetAuthCode(ctx, code.Code)
-	if err == nil {
-		t.Error("expected error for deleted auth code")
+	// The take consumed it
+	_, err = storage.TakeAuthCode(ctx, code.Code)
+	if !dberrors.IsNotFound(err) {
+		t.Errorf("second TakeAuthCode error = %v, want a not-found error", err)
 	}
 }
 
@@ -3152,6 +3210,32 @@ func TestBackendStorage_CreateTenant_AlreadyExists(t *testing.T) {
 	}
 }
 
+// kvWithoutPutIfAbsent exposes only the KVStore interface of the store it
+// wraps, hiding PutIfAbsent.
+type kvWithoutPutIfAbsent struct {
+	interfaces.KVStore
+}
+
+// TestBackendStorage_CreateTenant_RefusesKVWithoutPutIfAbsent pins that
+// CreateTenant never falls back to a racy get-then-put: a kv without
+// PutIfAbsent is refused and nothing is written, and on a kv with it a second
+// create of one ID answers ErrAlreadyExists.
+func TestBackendStorage_CreateTenant_RefusesKVWithoutPutIfAbsent(t *testing.T) {
+	ctx := context.Background()
+	inner := newMockKVStore()
+	storage := NewBackendStorage(kvWithoutPutIfAbsent{KVStore: inner})
+
+	err := storage.CreateTenant(ctx, &Tenant{ID: "acme", Name: "Acme"})
+	require.Error(t, err)
+	require.ErrorIs(t, err, errTenantCreateUnsupported)
+	assert.Empty(t, inner.(*mockKVStore).data, "a refused create wrote nothing")
+
+	atomic := NewBackendStorage(inner)
+	require.NoError(t, atomic.CreateTenant(ctx, &Tenant{ID: "acme", Name: "Acme"}))
+	err = atomic.CreateTenant(ctx, &Tenant{ID: "acme", Name: "Acme again"})
+	require.ErrorIs(t, err, ErrAlreadyExists)
+}
+
 // Test CreateRole already exists
 func TestBackendStorage_CreateRole_AlreadyExists(t *testing.T) {
 	ctx := context.Background()
@@ -3217,6 +3301,89 @@ func TestBackendStorage_RevokeToken_NotFound(t *testing.T) {
 	if err == nil {
 		t.Error("expected error for non-existent token")
 	}
+}
+
+// failPutKV is a mockKVStore whose Put fails for one key.
+type failPutKV struct {
+	*mockKVStore
+	failKey string
+	err     error
+}
+
+func (f *failPutKV) Put(ctx context.Context, key string, value []byte) error {
+	if key == f.failKey {
+		return f.err
+	}
+	return f.mockKVStore.Put(ctx, key, value)
+}
+
+// CompareAndSwap is the guarded swap BackendStorage needs to consume a
+// refresh token; mockKVStore leaves it out, so failPutKV takes hrdTestStore's.
+func (f *failPutKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return (&hrdTestStore{mockKVStore: f.mockKVStore}).CompareAndSwap(ctx, key, expected, next)
+}
+
+// TestBackendStorage_StoreToken_WritesNoGlobalCopy pins that a token lives
+// only under its tenant-scoped key (no "__iam:token:<jti>" copy), and that
+// RevokeToken and RevokeTokenIfLive return the error of the scoped write
+// rather than dropping it.
+func TestBackendStorage_StoreToken_WritesNoGlobalCopy(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	newToken := func(jti, typ string) *Token {
+		return &Token{
+			JTI: jti, Subject: "user-1", TenantID: "acme", UserID: 1,
+			TokenType: typ, Issued: now, Expires: now.Add(time.Hour),
+		}
+	}
+
+	t.Run("no global copy", func(t *testing.T) {
+		kv := newMockKVStore().(*mockKVStore)
+		storage := NewBackendStorage(kv)
+		require.NoError(t, storage.StoreToken(withTokenTenant(ctx, "acme"), newToken("jti-store", TokenTypeAccess)))
+		assert.Contains(t, kv.data, tokenKey("acme", "jti-store"))
+		assert.NotContains(t, kv.data, KeyPrefixIAM+"token:jti-store")
+	})
+
+	t.Run("revoke returns the scoped write error", func(t *testing.T) {
+		errPut := fmt.Errorf("scoped put failed")
+		kv := &failPutKV{mockKVStore: newMockKVStore().(*mockKVStore), err: errPut}
+		storage := NewBackendStorage(kv)
+		tctx := withTokenTenant(ctx, "acme")
+		require.NoError(t, storage.StoreToken(tctx, newToken("jti-revoke", TokenTypeAccess)))
+		kv.failKey = tokenKey("acme", "jti-revoke")
+		require.ErrorIs(t, storage.RevokeToken(tctx, "jti-revoke"), errPut)
+	})
+
+	t.Run("consume returns the scoped write error", func(t *testing.T) {
+		errPut := fmt.Errorf("scoped put failed")
+		inner := newMockKVStore().(*mockKVStore)
+		kv := &failPutKV{mockKVStore: inner, failKey: tokenKey("acme", "jti-refresh"), err: errPut}
+		storage := NewBackendStorage(kv)
+		// The record sits under the context tenant's key ("") but names
+		// tenant acme, so after the swap its own scoped key is written too.
+		data, err := json.Marshal(newToken("jti-refresh", TokenTypeRefresh))
+		require.NoError(t, err)
+		inner.data[tokenKey("", "jti-refresh")] = data
+		consumed, err := storage.RevokeTokenIfLive(ctx, "jti-refresh")
+		require.ErrorIs(t, err, errPut)
+		assert.False(t, consumed)
+	})
+
+	// A refresh token stored only under the retired global key has no record
+	// under its tenant's key to swap, so it is not consumed and no error is
+	// returned: the refresh is refused as an invalid grant, not a server error.
+	t.Run("legacy-only credential is not consumed and is no error", func(t *testing.T) {
+		inner := newMockKVStore().(*mockKVStore)
+		storage := NewBackendStorage(&failPutKV{mockKVStore: inner})
+		data, err := json.Marshal(newToken("jti-legacy", TokenTypeRefresh))
+		require.NoError(t, err)
+		inner.data[legacyTokenKey("jti-legacy")] = data
+		consumed, err := storage.RevokeTokenIfLive(withTokenTenant(ctx, "acme"), "jti-legacy")
+		require.NoError(t, err)
+		assert.False(t, consumed)
+		assert.Equal(t, data, inner.data[legacyTokenKey("jti-legacy")], "the legacy record must be left as it was")
+	})
 }
 
 // Test GetToken not found
@@ -3507,15 +3674,15 @@ func TestBackendStorage_UpdateQuota_Update(t *testing.T) {
 	}
 }
 
-// Test GetAuthCode not found
-func TestBackendStorage_GetAuthCode_NotFound(t *testing.T) {
+// Test TakeAuthCode not found
+func TestBackendStorage_TakeAuthCode_NotFound(t *testing.T) {
 	ctx := context.Background()
 	kv := newMockKVStore91()
 	storage := NewBackendStorage(kv)
 
-	_, err := storage.GetAuthCode(ctx, "non-existent-code")
-	if err == nil {
-		t.Error("expected error for non-existent auth code")
+	_, err := storage.TakeAuthCode(ctx, "non-existent-code")
+	if !dberrors.IsNotFound(err) {
+		t.Errorf("TakeAuthCode error = %v, want a not-found error", err)
 	}
 }
 
@@ -3609,7 +3776,7 @@ func TestBackendStorage_DeleteExpiredTokens_NoExpired(t *testing.T) {
 	}
 }
 
-// Test StoreAuthCode and DeleteAuthCode roundtrip
+// Test StoreAuthCode and TakeAuthCode roundtrip
 func TestBackendStorage_AuthCode_Roundtrip(t *testing.T) {
 	ctx := context.Background()
 	kv := newMockKVStore91()
@@ -3629,24 +3796,19 @@ func TestBackendStorage_AuthCode_Roundtrip(t *testing.T) {
 		t.Fatalf("StoreAuthCode failed: %v", err)
 	}
 
-	// Get
-	retrieved, err := storage.GetAuthCode(ctx, code.Code)
+	// Take
+	retrieved, err := storage.TakeAuthCode(ctx, code.Code)
 	if err != nil {
-		t.Fatalf("GetAuthCode failed: %v", err)
+		t.Fatalf("TakeAuthCode failed: %v", err)
 	}
 	if retrieved.Code != code.Code {
 		t.Errorf("expected code %s, got %s", code.Code, retrieved.Code)
 	}
 
-	// Delete
-	if err := storage.DeleteAuthCode(ctx, code.Code); err != nil {
-		t.Fatalf("DeleteAuthCode failed: %v", err)
-	}
-
-	// Verify deleted
-	_, err = storage.GetAuthCode(ctx, code.Code)
-	if err == nil {
-		t.Error("expected error for deleted auth code")
+	// The take consumed it
+	_, err = storage.TakeAuthCode(ctx, code.Code)
+	if !dberrors.IsNotFound(err) {
+		t.Errorf("second TakeAuthCode error = %v, want a not-found error", err)
 	}
 }
 
@@ -3867,6 +4029,118 @@ func TestBackendStorage_ListTokensByUser_MixedUsers(t *testing.T) {
 	}
 }
 
+// logoutAllOwner and logoutAllOther are the two accounts of the logout-all
+// ownership table; logoutAllTenant is the tenant both log in to.
+const (
+	logoutAllTenant = "acme"
+	logoutAllOwner  = uint64(4101)
+	logoutAllOther  = uint64(4102)
+)
+
+// logoutAllTable is the token set logout-all must sort: the owner's two
+// acme tokens (with and without a sid), the other account's token, a
+// service-account token stored as IssueServiceAccountTokens stores it (no
+// UserID, no SessionID, no Session), an ownerless token with an unrecorded
+// sid, a token whose only owner record is Session.UserID, and the owner's
+// token in another tenant.
+func logoutAllTable() []*Token {
+	now := time.Now()
+	tok := func(jti, tenantID string, uid uint64, sid string) *Token {
+		return &Token{
+			JTI: jti, Subject: "ceremony-subject", TenantID: tenantID, UserID: uid,
+			SessionID: sid, TokenType: TokenTypeAccess, Issued: now, Expires: now.Add(time.Hour),
+		}
+	}
+	svcAccount := &Token{
+		JTI: "svc-account", Subject: "svc-client", ClientID: "svc-client",
+		TenantID: logoutAllTenant, TokenType: TokenTypeAccess, Issued: now, Expires: now.Add(time.Hour),
+	}
+	sessionOnly := tok("session-only", logoutAllTenant, 0, "")
+	sessionOnly.Session = &TokenSessionContext{UserID: logoutAllOwner}
+	return []*Token{
+		tok("owner-sid", logoutAllTenant, logoutAllOwner, "sid-owner"),
+		tok("owner-nosid", logoutAllTenant, logoutAllOwner, ""),
+		tok("other", logoutAllTenant, logoutAllOther, "sid-other"),
+		svcAccount,
+		tok("unrecorded-sid", logoutAllTenant, 0, "sid-none"),
+		sessionOnly,
+		tok("owner-elsewhere", "globex", logoutAllOwner, "sid-elsewhere"),
+	}
+}
+
+// requireOwnerListing checks that logout-all lists exactly the owner's two
+// acme tokens.
+func requireOwnerListing(t *testing.T, tokens []*Token) {
+	t.Helper()
+	got := make(map[string]bool, len(tokens))
+	for _, tok := range tokens {
+		got[tok.JTI] = true
+	}
+	want := map[string]bool{"owner-sid": true, "owner-nosid": true}
+	if len(got) != len(want) || len(tokens) != len(want) {
+		t.Fatalf("ListTokensByOwner listed %v, want exactly %v", got, want)
+	}
+	for jti := range want {
+		if !got[jti] {
+			t.Fatalf("ListTokensByOwner listed %v, missing %s", got, jti)
+		}
+	}
+}
+
+// TestLogoutAllSparesServiceAccountAndOtherAccountTokens pins that logout-all
+// matches on Token.UserID alone: a service-account token, an ownerless token,
+// a token whose owner sits only in its frozen Session, another account's
+// token and the account's token in another tenant are never listed.
+func TestLogoutAllSparesServiceAccountAndOtherAccountTokens(t *testing.T) {
+	ctx := context.Background()
+	kv := newMockKVStore91()
+	storage := NewBackendStorage(kv)
+	sessions := NewBackendSessionStorage(kv, nil)
+	for _, s := range []*Session{
+		{ID: "sid-owner", UserID: logoutAllOwner, TenantID: logoutAllTenant},
+		{ID: "sid-other", UserID: logoutAllOther, TenantID: logoutAllTenant},
+	} {
+		s.Created = time.Now()
+		s.Expires = time.Now().Add(time.Hour)
+		s.LastActivity = time.Now()
+		if err := sessions.CreateSession(ctx, s); err != nil {
+			t.Fatalf("CreateSession %s: %v", s.ID, err)
+		}
+	}
+	for _, tok := range logoutAllTable() {
+		if err := storage.StoreToken(withTokenTenant(ctx, tok.TenantID), tok); err != nil {
+			t.Fatalf("StoreToken %s: %v", tok.JTI, err)
+		}
+	}
+	tokens, err := storage.ListTokensByOwner(withTokenTenant(ctx, logoutAllTenant), logoutAllTenant, logoutAllOwner)
+	if err != nil {
+		t.Fatalf("ListTokensByOwner: %v", err)
+	}
+	requireOwnerListing(t, tokens)
+}
+
+// The same table over MemoryStorage.
+func TestLogoutAllSparesServiceAccountAndOtherAccountTokens_Memory(t *testing.T) {
+	ctx := context.Background()
+	storage := NewMemoryStorage()
+	for _, s := range []*Session{
+		{ID: "sid-owner", UserID: logoutAllOwner, TenantID: logoutAllTenant},
+		{ID: "sid-other", UserID: logoutAllOther, TenantID: logoutAllTenant},
+	} {
+		storage.sessions[s.ID] = s
+	}
+	for _, tok := range logoutAllTable() {
+		if err := storage.StoreToken(ctx, tok); err != nil {
+			t.Fatalf("StoreToken %s: %v", tok.JTI, err)
+		}
+	}
+	tokens, err := storage.ListTokensByOwner(ctx, logoutAllTenant, logoutAllOwner)
+	if err != nil {
+		t.Fatalf("ListTokensByOwner: %v", err)
+	}
+	requireOwnerListing(t, tokens)
+}
+
 // Test DeleteTenant cascade with sessions
 func TestBackendStorage_DeleteTenant_WithSessions(t *testing.T) {
 	ctx := context.Background()
@@ -4038,9 +4312,9 @@ func TestBackendStorage_StoreAuthCode_Roundtrip91(t *testing.T) {
 	}
 
 	// Retrieve
-	retrieved, err := storage.GetAuthCode(ctx, code.Code)
+	retrieved, err := storage.TakeAuthCode(ctx, code.Code)
 	if err != nil {
-		t.Fatalf("GetAuthCode failed: %v", err)
+		t.Fatalf("TakeAuthCode failed: %v", err)
 	}
 
 	if retrieved.Code != code.Code {
