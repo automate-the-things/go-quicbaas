@@ -1107,9 +1107,10 @@ func TestHandleBatchPut(t *testing.T) {
 		assert.Len(t, resp.Responses, 2)
 		assert.Equal(t, uint64(1), resp.Responses[0].ID)
 		assert.Equal(t, "user", resp.Responses[0].EntityType)
-		assert.True(t, resp.Responses[0].Created)
+		assert.Equal(t, int64(12345), resp.Responses[0].Timestamp.UnixNano())
 		assert.Equal(t, uint64(2), resp.Responses[1].ID)
-		assert.True(t, resp.Responses[1].Created)
+		assert.Equal(t, "user", resp.Responses[1].EntityType)
+		assert.Equal(t, int64(12346), resp.Responses[1].Timestamp.UnixNano())
 	})
 
 	t.Run("empty operations", func(t *testing.T) {

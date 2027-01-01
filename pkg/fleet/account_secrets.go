@@ -230,20 +230,18 @@ type accountCredentialCache struct {
 // go through the entry's copyOut, which does.
 //
 // A STALE ENTRY IS EVICTED HERE, NOT LEFT TO SIT. "Ages out" has to mean the
-// entry is gone, because a copy that has stopped being served while still
-// CARRYING its delivery grant is what made a revoked grant unrecoverable: the
-// next release presented that dead id, the control plane refused it, and
-// nothing ever removed the entry, so every spawn from then on failed until the
-// process restarted. A routine session teardown revokes the grant, so one
-// teardown was enough to stop the daemon for good.
+// entry is gone. A copy that is no longer served but still CARRIES its delivery
+// grant makes a revoked grant unrecoverable: the next release presents that
+// dead id, the control plane refuses it, and nothing ever removes the entry, so
+// every spawn from then on fails until the process restarts. A routine session
+// teardown revokes the grant, so one teardown would stop the daemon for good.
 //
-// Owner decision, 2026-09-14. It is a real trade and worth naming: while the
-// copy is fresh, revocation still cannot reach it (it is served from memory and
-// no release is attempted), but once the window closes the daemon asks again
-// with no grant and the control plane decides afresh. Revocation of a single
-// delivery therefore stops that delivery rather than the host; cutting a host
-// off is done by disabling or fencing the ACCOUNT, which GrantDelivery re-checks
-// on every first release.
+// It is a real trade and worth naming: while the copy is fresh, revocation
+// cannot reach it (it is served from memory and no release is attempted), but
+// once the window closes the daemon asks again with no grant and the control
+// plane decides afresh. Revocation of a single delivery therefore stops that
+// delivery rather than the host; cutting a host off is done by disabling or
+// fencing the ACCOUNT, which GrantDelivery re-checks on every first release.
 func (c *accountCredentialCache) lookup(accountID string, now time.Time) (*cachedAccountCredential, bool) {
 	value, ok := c.entries.Load(accountID)
 	if !ok {

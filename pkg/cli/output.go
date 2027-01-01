@@ -657,18 +657,25 @@ func (f *DefaultFormatter) FormatBackupStatusResponse(resp *BackupStatusResponse
 	)
 }
 
-// formatBytes formats bytes into human-readable format.
-func formatBytes(bytes int64) string {
+// FormatBytes formats a byte count as a human-readable string, in units of 1024
+// with one decimal. It takes the signed counts of the API's responses and the
+// unsigned counts of the storage layer.
+func FormatBytes[T int64 | uint64](bytes T) string {
 	const unit = 1024
 	if bytes < unit {
 		return fmt.Sprintf("%d B", bytes)
 	}
-	div, exp := int64(unit), 0
+	div, exp := T(unit), 0
 	for n := bytes / unit; n >= unit; n /= unit {
 		div *= unit
 		exp++
 	}
 	return fmt.Sprintf("%.1f %cB", float64(bytes)/float64(div), "KMGTPE"[exp])
+}
+
+// formatBytes is FormatBytes for the signed counts this package prints.
+func formatBytes(bytes int64) string {
+	return FormatBytes(bytes)
 }
 
 // FormatCacheStatsResponse formats cache statistics for a single entity.

@@ -16,12 +16,19 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -71,8 +78,51 @@ func TestTransactionCommandFlags(t *testing.T) {
 	require.NotNil(t, rootTimeout)
 	assert.Equal(t, "30s", rootTimeout.DefValue)
 
-	tlsFlag := flags.Lookup("tls")
-	require.NotNil(t, tlsFlag)
+	// --tls is the root's persistent flag too.
+	assert.Nil(t, flags.Lookup("tls"),
+		"the transaction group must not shadow the root --tls")
+	require.NotNil(t, rootCmd.PersistentFlags().Lookup("tls"))
+}
+
+// The global --tls selects https for a --rest given as host:port, before or
+// after the group's name.
+func TestExecuteCommand_GlobalTLSFlagSelectsHTTPS(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		assert.Equal(t, "/api/v1/transaction", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"succeeded":true,"timestamp":"2006-01-02T15:04:05Z","message":"done"}`))
+	}))
+	defer server.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
+
+	origTLS, origCA, origREST, origTimeout := tlsEnabled, tlsCA, restAddress, globalTimeout
+	t.Cleanup(func() {
+		tlsEnabled, tlsCA, restAddress, globalTimeout = origTLS, origCA, origREST, origTimeout
+		resetTxnState()
+	})
+	globalTimeout = 10 * time.Second
+	hostPort := server.Listener.Addr().String()
+
+	run := func(args ...string) error {
+		root := &cobra.Command{Use: "cli", SilenceUsage: true, SilenceErrors: true}
+		// The global flags as main registers them.
+		root.PersistentFlags().AddFlag(rootCmd.PersistentFlags().Lookup("tls"))
+		root.AddCommand(newTransactionCommand())
+		tlsEnabled, tlsCA = false, ca
+		txnSuccess = []rest.TransactionOp{{Type: rest.TxnOpGet, EntityType: "user", ID: 1}}
+		root.SetArgs(args)
+		return root.Execute()
+	}
+
+	require.NoError(t, run("--tls", "txn", "--rest", hostPort, "execute"))
+	require.NoError(t, run("txn", "execute", "--rest", hostPort, "--tls"))
+	assert.Equal(t, int32(2), requests.Load())
+
+	require.Error(t, run("txn", "--rest", hostPort, "execute"), "without --tls a host:port is plain http")
+	assert.Equal(t, int32(2), requests.Load())
 }
 
 // TestCompareCommand tests the compare subcommand.
@@ -810,7 +860,7 @@ func TestExecuteCommandWithMockServer(t *testing.T) {
 	// Create mock REST API server
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Verify request
-		assert.Equal(t, "/v1/transaction", r.URL.Path)
+		assert.Equal(t, "/api/v1/transaction", r.URL.Path)
 		assert.Equal(t, "POST", r.Method)
 		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
 
@@ -890,6 +940,60 @@ func TestExecuteCommandNoOperations(t *testing.T) {
 	assert.Contains(t, err.Error(), "no operations")
 
 	resetTxnState()
+}
+
+// The help of the group and of each command, and the error of an execute with
+// no operations, say that nothing is kept between two shell commands and name
+// the route that runs a transaction.
+func TestTransactionCommands_SayNothingIsKept(t *testing.T) {
+	resetTxnState()
+	t.Cleanup(resetTxnState)
+
+	help := func(t *testing.T, args ...string) string {
+		t.Helper()
+		var buf bytes.Buffer
+		cmd := newTransactionCommand()
+		cmd.SetOut(&buf)
+		cmd.SetArgs(append(args, "--help"))
+		require.NoError(t, cmd.Execute())
+		return buf.String()
+	}
+
+	for _, args := range [][]string{
+		{}, {"compare"}, {"success"}, {"failure"}, {"execute"}, {"reset"}, {"show"},
+	} {
+		t.Run(fmt.Sprint(args), func(t *testing.T) {
+			output := help(t, args...)
+			assert.Contains(t, output, "Nothing is kept between two shell commands")
+			assert.Contains(t, output, "POST /api/v1/transaction")
+		})
+	}
+
+	cmd := newTxnExecuteCommand()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	err := cmd.Execute()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "transaction has no operations")
+	assert.Contains(t, err.Error(), "nothing is kept between two shell commands")
+	assert.Contains(t, err.Error(), "POST /api/v1/transaction")
+}
+
+// The request body in the group's help is one the route accepts.
+func TestTransactionCommandHelp_ExampleRequestIsValid(t *testing.T) {
+	long := newTransactionCommand().Long
+	start := strings.Index(long, `{"compare"`)
+	require.GreaterOrEqual(t, start, 0)
+	body := strings.TrimSuffix(long[start:], "'")
+
+	dec := json.NewDecoder(strings.NewReader(body))
+	dec.DisallowUnknownFields()
+	var req rest.TransactionRequest
+	require.NoError(t, dec.Decode(&req))
+	require.NoError(t, req.Validate())
+	assert.Len(t, req.Compare, 1)
+	assert.Len(t, req.Success, 1)
+	assert.Len(t, req.Failure, 1)
 }
 
 // Test transaction builder workflow.

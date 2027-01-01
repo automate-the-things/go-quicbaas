@@ -24,10 +24,9 @@ import (
 )
 
 // TestMain runs the package's tests, then deletes the shared fixture tenants
-// they provisioned, once, at package end, and releases the Security Officer
-// the cache-clear tests run as (ActAsSecurityOfficer). A failed deletion
-// fails a run whose tests passed; so does a failed release, which leaves a
-// privileged account on the shared cluster.
+// they provisioned and the Security Officer fixture the cache-clear cases
+// enrolled, once, at package end. A failed deletion fails a run whose tests
+// passed.
 func TestMain(m *testing.M) {
 	code := m.Run()
 	if err := DeleteFixtureTenants(); err != nil {
@@ -38,7 +37,7 @@ func TestMain(m *testing.M) {
 	}
 	soErr := helpers.ReleaseSecurityOfficer()
 	if soErr != nil {
-		fmt.Fprintf(os.Stderr, "release security officer: %v\n", soErr)
+		fmt.Fprintln(os.Stderr, soErr)
 	}
 	os.Exit(helpers.ExitCodeAfterSecurityOfficerRelease(code, soErr))
 }

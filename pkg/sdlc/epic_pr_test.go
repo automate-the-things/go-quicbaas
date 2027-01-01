@@ -14,6 +14,7 @@
 package sdlc
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"strings"
@@ -109,6 +110,104 @@ func TestSF_TR_05_EpicPRBody(t *testing.T) {
 		"None.\n"
 	if got := RenderEpicPRBody(empty); got != wantEmpty {
 		t.Fatalf("RenderEpicPRBody(empty) =\n%s\nwant\n%s", got, wantEmpty)
+	}
+}
+
+// epicPlanInput is an ai-native epic whose plan can be linked.
+func epicPlanInput() EpicPRInput {
+	in := epicBodyInput()
+	in.Profile, in.Forge, in.RepoURL = ProfileAINative, ForgeGitHub, "https://github.com/acme/widgets"
+	in.Base = "main"
+	in.HeadSHA = "0123456789abcdef0123456789abcdef01234567"
+	in.BackupSHA = in.HeadSHA
+	return in
+}
+
+// Under ai-native the body links the epic's plan at the head commit by its
+// absolute address, in the form the forge serves a file.
+func TestRenderEpicPRBody_LinksThePlan(t *testing.T) {
+	in := epicPlanInput()
+	const file = "0123456789abcdef0123456789abcdef01234567/docs/plans/2362.md"
+	for _, tc := range []struct {
+		forge      ForgeType
+		repo, link string
+	}{
+		{ForgeGitHub, "https://github.com/acme/widgets/", "https://github.com/acme/widgets/blob/"},
+		{ForgeGitea, "http://gitea.test:3000/acme/widgets", "http://gitea.test:3000/acme/widgets/src/commit/"},
+		{ForgeGitLab, "https://gitlab.test/acme/widgets/-", "https://gitlab.test/acme/widgets/-/blob/"},
+		{ForgeGitLab, "https://gitlab.test/acme/widgets", "https://gitlab.test/acme/widgets/-/blob/"},
+	} {
+		in.Forge, in.RepoURL = tc.forge, tc.repo
+		want := "\n## Plan\n\n[docs/plans/2362.md](" + tc.link + file + ")\n\n## Docs changed\n"
+		if got := RenderEpicPRBody(in); !strings.Contains(got, want) {
+			t.Errorf("%s: RenderEpicPRBody =\n%s\nwant it to hold\n%s", tc.forge, got, want)
+		}
+	}
+	in.Epic.Number = 0
+	if got := RenderEpicPRBody(in); !strings.Contains(got, "\n## Plan\n\nNone.\n") {
+		t.Fatalf("RenderEpicPRBody without an epic number =\n%s\nwant no plan", got)
+	}
+}
+
+// The standard profile asks for no plan, so its body has no plan section.
+func TestRenderEpicPRBody_StandardProfileHasNoPlanSection(t *testing.T) {
+	for _, profile := range []SDLCProfile{"", ProfileStandard} {
+		in := epicPlanInput()
+		in.Profile = profile
+		if got := RenderEpicPRBody(in); strings.Contains(got, "## Plan") {
+			t.Errorf("profile %q: RenderEpicPRBody =\n%s\nwant no plan section", profile, got)
+		}
+	}
+}
+
+// What cannot be a link target makes no link, and the spec refuses it.
+func TestEpicPullRequestSpec_RefusesAnUnlinkablePlan(t *testing.T) {
+	if _, err := EpicPullRequestSpec(epicPlanInput()); err != nil {
+		t.Fatalf("EpicPullRequestSpec(valid): %v", err)
+	}
+	head := func(sha string) func(*EpicPRInput) {
+		return func(in *EpicPRInput) { in.HeadSHA, in.BackupSHA = sha, sha }
+	}
+	repo := func(address string) func(*EpicPRInput) {
+		return func(in *EpicPRInput) { in.RepoURL = address }
+	}
+	for _, tc := range []struct {
+		name, field string
+		edit        func(*EpicPRInput)
+	}{
+		{"head breaks out of the link", "head_sha", head("a) [x](https://evil.test")},
+		{"head is a ref", "head_sha", head("main")},
+		{"head is short", "head_sha", head("a1b2c3")},
+		{"no repository address", "repo_url", repo("")},
+		{"relative address", "repo_url", repo("../acme/widgets")},
+		{"another scheme", "repo_url", repo("javascript://x/y")},
+		{"credential in the address", "repo_url", repo("https://user:pw@github.com/acme/widgets")},
+		{"address breaks out of the link", "repo_url", repo("https://github.com/a)b")},
+		{"unknown forge", "forge", func(in *EpicPRInput) { in.Forge = "" }},
+	} {
+		in := epicPlanInput()
+		tc.edit(&in)
+		_, err := EpicPullRequestSpec(in)
+		var invalid *InvalidInputError
+		if !errors.As(err, &invalid) || invalid.Field != tc.field {
+			t.Errorf("%s: err = %v, want InvalidInputError on %s", tc.name, err, tc.field)
+		}
+		if got := RenderEpicPRBody(in); !strings.Contains(got, "\n## Plan\n\ndocs/plans/2362.md\n") {
+			t.Errorf("%s: RenderEpicPRBody =\n%s\nwant the bare path", tc.name, got)
+		}
+	}
+}
+
+// EpicPR takes the forge's kind from the forge itself.
+func TestEpicPR_LinksThePlanForItsForge(t *testing.T) {
+	in := epicPlanInput()
+	in.Forge = ""
+	forge := &epicForge{}
+	if _, err := EpicPR(context.Background(), forge, epicRepo, in); err != nil {
+		t.Fatalf("EpicPR: %v", err)
+	}
+	if body := forge.created[0].Body; !strings.Contains(body, "](https://github.com/acme/widgets/blob/"+in.HeadSHA+"/docs/plans/2362.md)") {
+		t.Errorf("body =\n%s\nwant the plan linked", body)
 	}
 }
 
