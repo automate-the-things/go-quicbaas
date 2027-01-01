@@ -3779,8 +3779,9 @@ benchmark-fips: ## Run benchmarks in FIPS mode
 # fleet_runtime gates only test/integration/fleet_runtime, which runs from its
 # own compose stack (integration-test-fleet-runtime) and so is in no other tag
 # set; without it here nothing typechecked the suite and it rotted unseen
-# (go-quicbaas#733).
-INTEGRATION_VET_TAGS := integration fleet_runtime $(strip $(INTEGRATION_BUILD_TAGS)) $(TEST_EXTRA_TAGS)
+# (go-quicbaas#733). node_kvm gates the cloud-init tests of
+# test/integration/node-package, which only integration-test-node-package runs.
+INTEGRATION_VET_TAGS := integration fleet_runtime node_kvm $(strip $(INTEGRATION_BUILD_TAGS)) $(TEST_EXTRA_TAGS)
 
 # The scan that finds every package carrying an integration-tagged file. It is
 # a text scan of the tracked files (milliseconds, no build, no network), the
@@ -5430,19 +5431,35 @@ integration-test-init: build-daemon ## Run canonical init/start/transport matrix
 # runtime stage of ./Dockerfile around these binaries and run it, so the target
 # needs a docker engine with buildx. The module tests start that image from the
 # OpenTofu node module, so the target also needs the tofu program, and network
-# access for `tofu init` to install the docker provider.
+# access for `tofu init` to install the docker provider. The cloud-init tests
+# boot the released cloud image pinned in pkg/version/toolchain.mk under
+# QEMU/KVM, so the target fails where /dev/kvm is missing. They carry the
+# node_kvm build tag, so only this target compiles and runs them.
 NODE_PACKAGE_BIN_DIR := $(BIN_DIR)/node-package
+NODE_CLOUD_IMAGE_ARCH := $(if $(filter aarch64 arm64,$(shell uname -m)),arm64,amd64)
+NODE_CLOUD_IMAGE_SHA256 := $(if $(filter arm64,$(NODE_CLOUD_IMAGE_ARCH)),$(NODE_CLOUD_IMAGE_SHA256_AARCH64),$(NODE_CLOUD_IMAGE_SHA256_X86_64))
+NODE_CLOUD_IMAGE_FILE := $(NODE_PACKAGE_BIN_DIR)/$(NODE_CLOUD_IMAGE_NAME)-$(NODE_CLOUD_IMAGE_ARCH)-$(notdir $(NODE_CLOUD_IMAGE_RELEASE)).img
+NODE_CLOUD_IMAGE_URL := https://cloud-images.ubuntu.com/releases/$(NODE_CLOUD_IMAGE_RELEASE)/$(NODE_CLOUD_IMAGE_NAME)-$(NODE_CLOUD_IMAGE_ARCH).img
 .PHONY: integration-test-node-package
-integration-test-node-package: build-daemon ## Run the node-package first-start tests (virtual TPM, no hardware, released image, OpenTofu node module, mTLS; all five transports; needs docker and tofu)
+integration-test-node-package: build-daemon ## Run the node-package first-start tests (virtual TPM, no hardware, released image, OpenTofu node module, mTLS; all five transports; needs docker, tofu and KVM)
 	@echo "$(BLUE)Running node-package first-start integration tests...$(NC)"
 	@mkdir -p $(NODE_PACKAGE_BIN_DIR)
 	CGO_ENABLED=1 $(GOBUILD) -tags '$(strip $(BUILD_TAGS)) tpm_simulator' -ldflags "$(LDFLAGS)" -o $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME)d-tpmsim ./$(DAEMON_CMD_DIR)
 	CGO_ENABLED=0 $(GOBUILD) $(BUILD_TAGS_ARG) -ldflags "$(LDFLAGS)" -o $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME) ./$(CMD_DIR)
+	@test -c /dev/kvm || { echo "$(RED)integration-test-node-package boots a cloud image under KVM, and /dev/kvm is missing$(NC)" >&2; exit 1; }
+	@f="$(NODE_CLOUD_IMAGE_FILE)"; \
+	if ! echo "$(NODE_CLOUD_IMAGE_SHA256)  $${f:?}" | sha256sum -c --status - 2>/dev/null; then \
+		curl -fsSL --retry 3 -o "$${f:?}.part" "$(NODE_CLOUD_IMAGE_URL)" && \
+		echo "$(NODE_CLOUD_IMAGE_SHA256)  $${f:?}.part" | sha256sum -c - && \
+		mv "$${f:?}.part" "$${f:?}"; \
+	fi
 	@INTEGRATION_TEST=1 \
 		QUICBAASD_BINARY="$(abspath $(BIN_DIR)/$(APP_NAME)d)" \
 		QUICBAASD_TPMSIM_BINARY="$(abspath $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME)d-tpmsim)" \
 		QUICBAAS_BINARY="$(abspath $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME))" \
-		go test -v -tags integration -timeout 30m -count 1 ./test/integration/node-package/...
+		NODE_CLOUD_IMAGE="$(abspath $(NODE_CLOUD_IMAGE_FILE))" \
+		NODE_CLOUD_IMAGE_SHA256="$(NODE_CLOUD_IMAGE_SHA256)" \
+		go test -v -tags 'integration node_kvm' -timeout 60m -count 1 ./test/integration/node-package/...
 
 .PHONY: integration-test-agent
 integration-test-agent: ## Run agent orchestration integration tests (requires Docker + Ollama)

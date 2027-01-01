@@ -81,3 +81,12 @@ output "ports" {
     }
   ]
 }
+
+# User data never carries a private key, so a call that gives the key by its
+# contents gets null and no host starts with a certificate and no key. A
+# precondition cannot refuse it: OpenTofu evaluates every output, read or not.
+# Only whether the key is set is unmarked; the key never reaches this output.
+output "cloud_init_user_data" {
+  description = "Cloud-init user data, one rendering for every host: it places the files, /etc/quicbaas/node.env and the unit quicbaasd.service, installs container_engine_packages and starts the unit. It holds no private key, and it is null when tls_private_key_pem is set."
+  value       = nonsensitive(var.tls_private_key_pem != null) ? null : local.cloud_init_user_data
+}

@@ -13,12 +13,15 @@
 package buildgates
 
 import (
+	"encoding/base64"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 )
@@ -92,11 +95,168 @@ func TestOpenTofuPinsAgree(t *testing.T) {
 	}
 }
 
+// The cloud-init user data and the host's unit.
+
+// cloudInitFile is one entry of write_files in the module's user data.
+type cloudInitFile struct {
+	Path     string `yaml:"path"`
+	Encoding string `yaml:"encoding"`
+	Content  string `yaml:"content"`
+}
+
+// cloudInitFiles returns the files a user data text places, decoded.
+func cloudInitFiles(userData string) ([]cloudInitFile, error) {
+	var doc struct {
+		WriteFiles []cloudInitFile `yaml:"write_files"`
+	}
+	if err := yaml.Unmarshal([]byte(userData), &doc); err != nil {
+		return nil, err
+	}
+	for i, f := range doc.WriteFiles {
+		if f.Encoding == "b64" {
+			raw, err := base64.StdEncoding.DecodeString(f.Content)
+			if err != nil {
+				return nil, err
+			}
+			doc.WriteFiles[i].Content = string(raw)
+		}
+	}
+	return doc.WriteFiles, nil
+}
+
+// cloudInitPrivateKeyFindings lists what puts a private key in user data: a
+// placed file with PEM key text, or the template or its arguments naming the
+// key input or the secret files.
+func cloudInitPrivateKeyFindings(template, arguments, userData string) []string {
+	var findings []string
+	for what, text := range map[string]string{"the template": template, "the template's arguments": arguments} {
+		if m := regexp.MustCompile(`private_key_pem|secret_`).FindString(text); m != "" {
+			findings = append(findings, what+" names "+m)
+		}
+	}
+	files, err := cloudInitFiles(userData)
+	if err != nil {
+		return append(findings, "the user data does not parse: "+err.Error())
+	}
+	for _, f := range files {
+		if strings.Contains(f.Content, "PRIVATE KEY") || strings.HasSuffix(f.Path, ".key") {
+			findings = append(findings, "the user data places a private key at "+f.Path)
+		}
+	}
+	return findings
+}
+
+// TestNodeModuleUserDataHoldsNoPrivateKey: user data can be read through a
+// cloud's metadata service, so the node module's cloud_init_user_data never
+// carries a private key: its template and the values main.tf hands it name no
+// key, and the rendered golden files place none.
+func TestNodeModuleUserDataHoldsNoPrivateKey(t *testing.T) {
+	module := filepath.Join(repoRoot, "deployments", "opentofu", "modules", "node")
+	template := readFile(t, filepath.Join(module, "templates", "cloud-init.yaml.tftpl"))
+	m := regexp.MustCompile(`(?s)cloud_init_user_data = templatefile\((.*?)\n  \}\)`).FindStringSubmatch(readFile(t, filepath.Join(module, "main.tf")))
+	if m == nil {
+		t.Fatal("main.tf renders no cloud_init_user_data with templatefile")
+	}
+	goldens, err := filepath.Glob(filepath.Join(module, "tests", "testdata", "cloud-init*.yaml"))
+	if err != nil || len(goldens) == 0 {
+		t.Fatalf("no golden user data in tests/testdata: %v", err)
+	}
+	for _, golden := range goldens {
+		for _, finding := range cloudInitPrivateKeyFindings(template, m[1], readFile(t, golden)) {
+			t.Errorf("%s: %s", filepath.Base(golden), finding)
+		}
+	}
+}
+
+// unitSealFindings lists the lines of a unit or environment file that name
+// a seal variable.
+func unitSealFindings(text string) []string {
+	var findings []string
+	for _, line := range strings.Split(text, "\n") {
+		if regexp.MustCompile(`(?i)seal`).MatchString(line) {
+			findings = append(findings, line)
+		}
+	}
+	return findings
+}
+
+// TestNodeUnitNamesNoSealVariable: the host's unit starts the node with no
+// seal credential. Neither deployments/node/quicbaasd.service nor the
+// node.env the module renders names a seal variable, and the unit the user
+// data places is that file byte for byte.
+func TestNodeUnitNamesNoSealVariable(t *testing.T) {
+	unit := readFile(t, filepath.Join(repoRoot, "deployments", "node", "quicbaasd.service"))
+	for _, line := range unitSealFindings(unit) {
+		t.Errorf("quicbaasd.service names a seal variable: %q", line)
+	}
+	golden := filepath.Join(repoRoot, "deployments", "opentofu", "modules", "node", "tests", "testdata", "cloud-init.yaml")
+	files, err := cloudInitFiles(readFile(t, golden))
+	if err != nil {
+		t.Fatalf("parse %s: %v", golden, err)
+	}
+	placed := map[string]string{}
+	for _, f := range files {
+		placed[f.Path] = f.Content
+	}
+	if got, ok := placed["/etc/systemd/system/quicbaasd.service"]; !ok || got != unit {
+		t.Errorf("the user data places a unit other than deployments/node/quicbaasd.service (placed: %v)", ok)
+	}
+	env, ok := placed["/etc/quicbaas/node.env"]
+	if !ok || !strings.Contains(env, "QUICBAAS_IMAGE=") {
+		t.Fatal("the user data places no node.env that names the image")
+	}
+	for _, line := range unitSealFindings(env) {
+		t.Errorf("node.env names a seal variable: %q", line)
+	}
+}
+
 // TestNodeModuleDockerRootsIgnorePortOrder: the docker provider reads a
 // container's ports back sorted by port number only, so 8080/tcp and 8080/udp
 // of the node come back in either order. Every root of the node-package tests
 // that publishes module.node.ports through a docker_container ignores that
 // order and is replaced through a terraform_data that holds the module's ports.
+// TestNodePackageGuestTestsCarryTheKVMTag: the standard integration shard runs
+// test/integration/node-package with the tag integration in a container that
+// has no /dev/kvm. So every test file there that calls requireKVM builds only
+// with the tag node_kvm as well, and make integration-test-node-package, which
+// runs those tests, sets both.
+func TestNodePackageGuestTestsCarryTheKVMTag(t *testing.T) {
+	const pkg = "test/integration/node-package"
+	files, err := filepath.Glob(filepath.Join(repoRoot, filepath.FromSlash(pkg), "*_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	callRe := regexp.MustCompile(`(?m)^\s+requireKVM\(`)
+	found := 0
+	for _, file := range files {
+		if !callRe.MatchString(readFile(t, file)) {
+			continue
+		}
+		found++
+		rel := pkg + "/" + filepath.Base(file)
+		expr := buildConstraint(t, rel)
+		if expr == nil || expr.Eval(func(tag string) bool { return tag != "node_kvm" }) {
+			t.Errorf("%s boots a guest and builds without the tag node_kvm", rel)
+			continue
+		}
+		if !expr.Eval(func(tag string) bool { return tag == "integration" || tag == "node_kvm" }) {
+			t.Errorf("%s does not build with the tags integration and node_kvm", rel)
+		}
+	}
+	if found == 0 {
+		t.Fatalf("no test file of %s calls requireKVM", pkg)
+	}
+
+	recipe := regexp.MustCompile(`(?m)^integration-test-node-package:.*\n((?:\t.*\n)+)`).
+		FindStringSubmatch(readFile(t, filepath.Join(repoRoot, "Makefile")))
+	if recipe == nil {
+		t.Fatal("the Makefile has no recipe integration-test-node-package")
+	}
+	if !regexp.MustCompile(`go test [^\n]*-tags 'integration node_kvm' [^\n]*\./` + pkg + `/`).MatchString(recipe[1]) {
+		t.Errorf("make integration-test-node-package does not run ./%s with -tags 'integration node_kvm'", pkg)
+	}
+}
+
 func TestNodeModuleDockerRootsIgnorePortOrder(t *testing.T) {
 	dir := filepath.Join(repoRoot, "test", "integration", "node-package", "testdata")
 	containerRe := regexp.MustCompile(`(?m)^resource\s+"docker_container"\s+"(\w+)"\s*\{`)
