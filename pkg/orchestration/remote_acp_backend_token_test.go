@@ -15,102 +15,27 @@ package orchestration
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"testing"
+	"time"
 
-	"golang.org/x/oauth2"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"google.golang.org/grpc/metadata"
+
+	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 )
 
-// stubTokenSource answers every Token call with token and err.
-type stubTokenSource struct {
-	token *oauth2.Token
-	err   error
-}
-
-func (s *stubTokenSource) Token(context.Context) (*oauth2.Token, error) {
-	return s.token, s.err
-}
-
-// testBearerTokenSource is the token source of a test backend that dials
-// through its own ConnDialer: only an InProcessListener backend may omit one.
-func testBearerTokenSource() RemoteTokenSource {
-	return &stubTokenSource{token: &oauth2.Token{AccessToken: "test-bearer"}}
-}
-
-// wedgedTokenSource is a token endpoint that never answers: Token returns only
-// when its caller's context ends.
-type wedgedTokenSource struct{}
-
-func (wedgedTokenSource) Token(ctx context.Context) (*oauth2.Token, error) {
-	<-ctx.Done()
-	return nil, ctx.Err()
-}
-
-// newTokenTestBackend builds a backend whose connection is never dialled: an
-// RPC sent on it fails as a *RemoteBackendRPCError, which tells a test apart
-// from one refused before sending.
-func newTokenTestBackend(t *testing.T, ts RemoteTokenSource) *RemoteACPBackend {
-	t.Helper()
-	b, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: &FleetNode{
-			ID:       "token-agent",
-			TenantID: "token-tenant",
-			Name:     "token-agent",
-			Host:     "daemon.invalid:9443",
-			Backend:  "acp",
-			Kind:     FleetNodeKindDaemon,
-		},
-		Backend:     "acp",
-		Logger:      &peerTestLogger{},
-		TokenSource: ts,
-		ConnDialer: func(_ context.Context, _ string) (*grpc.ClientConn, error) {
-			return grpc.NewClient("passthrough:///daemon.invalid:9443",
-				grpc.WithTransportCredentials(credentials.NewTLS(testDaemonTLS(t))))
-		},
-	})
-	if err != nil {
-		t.Fatalf("NewRemoteACPBackend: %v", err)
-	}
-	t.Cleanup(func() {
-		if closeErr := b.CloseAll(); closeErr != nil {
-			t.Errorf("CloseAll: %v", closeErr)
-		}
-	})
-	return b
-}
-
-func TestRemoteACPBackend_AuthCtx_SetsBearerAndTenantMetadata(t *testing.T) {
-	t.Parallel()
-	b := newTokenTestBackend(t, &stubTokenSource{token: &oauth2.Token{AccessToken: "bearer-1"}})
-
-	ctx, err := b.authCtx(context.Background())
-	if err != nil {
-		t.Fatalf("authCtx: %v", err)
-	}
-	md, ok := metadata.FromOutgoingContext(ctx)
-	if !ok {
-		t.Fatal("authCtx attached no outgoing metadata")
-	}
-	if got := md.Get("authorization"); len(got) != 1 || got[0] != "Bearer bearer-1" {
-		t.Errorf("authorization = %v, want [Bearer bearer-1]", got)
-	}
-	if got := md.Get("x-quicbaas-tenant"); len(got) != 1 || got[0] != "token-tenant" {
-		t.Errorf("x-quicbaas-tenant = %v, want [token-tenant]", got)
-	}
-}
-
-// TestRemoteACPBackend_AuthCtx_NoTokenSourceSendsNoBearer pins the one shape
-// that may omit a token source: an InProcessListener backend (the in-process
-// bufconn path of embedded agents). Any other backend without a token source
-// cannot be built (TestNewRemoteACPBackend_RefusesNetworkDialWithoutTokenSource).
-func TestRemoteACPBackend_AuthCtx_NoTokenSourceSendsNoBearer(t *testing.T) {
+// TestRemoteACPBackend_AuthCtx_InProcessSendsTenantAndNoBearer: a backend on
+// an InProcessListener (the in-process bufconn path of embedded agents) names
+// the tenant and the agent of its calls and attaches no credential.
+func TestRemoteACPBackend_AuthCtx_InProcessSendsTenantAndNoBearer(t *testing.T) {
 	t.Parallel()
 	daemon := startBufconnDaemon(t, &fakeDaemonServer{})
+	reg := newDaemonRegistration()
 	b, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration:      newDaemonRegistration(),
+		Registration:      reg,
 		Backend:           "acp",
 		Logger:            &peerTestLogger{},
 		InProcessListener: daemon.lis,
@@ -124,156 +49,199 @@ func TestRemoteACPBackend_AuthCtx_NoTokenSourceSendsNoBearer(t *testing.T) {
 		}
 	})
 
-	ctx, err := b.authCtx(context.Background())
-	if err != nil {
-		t.Fatalf("authCtx: %v", err)
-	}
-	md, ok := metadata.FromOutgoingContext(ctx)
+	md, ok := metadata.FromOutgoingContext(b.authCtx(context.Background()))
 	if !ok {
 		t.Fatal("authCtx attached no outgoing metadata")
 	}
 	if got := md.Get("authorization"); len(got) != 0 {
 		t.Errorf("authorization = %v, want none", got)
 	}
+	if got := md.Get("x-quicbaas-tenant"); len(got) != 1 || got[0] != reg.TenantID {
+		t.Errorf("x-quicbaas-tenant = %v, want [%s]", got, reg.TenantID)
+	}
+	if got := md.Get("x-quicbaas-agent-id"); len(got) != 1 || got[0] != reg.ID {
+		t.Errorf("x-quicbaas-agent-id = %v, want [%s]", got, reg.ID)
+	}
 }
 
-// TestNewRemoteACPBackend_RefusesNetworkDialWithoutTokenSource: no RPC goes
-// out unauthenticated. A backend that dials the network and
-// carries no token source would send every daemon RPC without a bearer, so the
-// constructor refuses it with a typed error; with a token source it builds.
-func TestNewRemoteACPBackend_RefusesNetworkDialWithoutTokenSource(t *testing.T) {
+// TestRemoteACPBackend_OutgoingCallsCarryNoBearer reads the metadata a fleet
+// node receives with the backend's unary and streaming calls: the tenant and
+// the agent, and no authorization. The node authenticates the control plane by
+// the client certificate of the connection.
+func TestRemoteACPBackend_OutgoingCallsCarryNoBearer(t *testing.T) {
 	t.Parallel()
-	deps := func(ts RemoteTokenSource) RemoteACPBackendDeps {
-		return RemoteACPBackendDeps{
-			Registration: &FleetNode{
-				ID:       "token-agent",
-				TenantID: "token-tenant",
-				Name:     "token-agent",
-				Host:     "daemon.invalid:9443",
-				Backend:  "acp",
-				Kind:     FleetNodeKindDaemon,
+	ca, caKey, pool := mintLinkCA(t)
+	controlPlane := mintLinkLeaf(t, ca, caKey, "control-plane.quicbaas.test", x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
+	served := mintLinkLeaf(t, ca, caKey, "node-a", x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
+	node, addr := serveRecordingNode(t, served, pool)
+
+	b, err := NewRemoteACPBackend(RemoteACPBackendDeps{
+		Registration: &FleetNode{
+			ID:       "agent-a",
+			TenantID: "tenant-a",
+			Name:     "node-a",
+			Host:     addr,
+			Backend:  "acp",
+			Kind:     FleetNodeKindDaemon,
+			Metadata: map[string]string{
+				FleetNodePrincipalMetadataKey:    "node-a",
+				FleetNodePrincipalKeyMetadataKey: qrdbsdk.ComputeSPKIThumbprint(served.Leaf),
 			},
-			Backend:         "acp",
-			Logger:          &peerTestLogger{},
-			TokenSource:     ts,
-			ClientTLSConfig: testDaemonTLS(t),
+		},
+		Backend: "acp",
+		Logger:  &peerTestLogger{},
+		ClientTLSConfig: &tls.Config{
+			MinVersion:   tls.VersionTLS13,
+			Certificates: []tls.Certificate{controlPlane},
+			RootCAs:      pool,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRemoteACPBackend: %v", err)
+	}
+	t.Cleanup(func() { _ = b.CloseAll() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	// The recording node implements little of the service, so most calls end
+	// in an error; what matters is the metadata each arrived with.
+	_, _ = b.Spawn(ctx, &SpawnRequest{ProjectID: "project-1"})
+	_, _ = b.Status(ctx, "session-1")
+	_, _ = b.ListModels(ctx)
+	_ = b.Close(ctx, "session-1")
+	_, _ = b.Prompt(ctx, &PromptRequest{SessionID: "session-1", Prompt: "hi"})
+	if chunks, inferErr := b.Infer(ctx, &InferRequest{Backend: "acp", Prompt: "hi"}); inferErr == nil {
+		for chunk := range chunks {
+			_ = chunk
 		}
 	}
+	client, err := b.client(ctx)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	if relayErr := b.openSigningRelay(ctx, client, "session-1", "unused.sock", nil); relayErr == nil {
+		t.Fatal("the recording node attached a signing relay it does not implement")
+	}
 
-	b, err := NewRemoteACPBackend(deps(nil))
-	if !errors.Is(err, ErrRemoteBackendNoTokenSource) {
-		t.Fatalf("error = %v, want ErrRemoteBackendNoTokenSource", err)
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	for _, method := range []string{
+		// Unary calls.
+		proto.FleetRuntime_Spawn_FullMethodName,
+		proto.FleetRuntime_Status_FullMethodName,
+		proto.FleetRuntime_ListModels_FullMethodName,
+		proto.FleetRuntime_Close_FullMethodName,
+		// Streaming calls.
+		proto.FleetRuntime_Prompt_FullMethodName,
+		proto.FleetRuntime_Infer_FullMethodName,
+		proto.FleetRuntime_SigningRelay_FullMethodName,
+	} {
+		md, ok := node.md[method]
+		if !ok {
+			t.Errorf("%s did not reach the node", method)
+			continue
+		}
+		if got := md.Get("authorization"); len(got) != 0 {
+			t.Errorf("%s carried authorization %v, want none", method, got)
+		}
+		if got := md.Get("x-quicbaas-tenant"); len(got) != 1 || got[0] != "tenant-a" {
+			t.Errorf("%s: x-quicbaas-tenant = %v, want [tenant-a]", method, got)
+		}
+		if got := md.Get("x-quicbaas-agent-id"); len(got) != 1 || got[0] != "agent-a" {
+			t.Errorf("%s: x-quicbaas-agent-id = %v, want [agent-a]", method, got)
+		}
+	}
+	if len(node.auth) != 0 {
+		t.Errorf("authorization values received = %v, want none", node.auth)
+	}
+}
+
+// requireNoClientCertificateRefusal fails unless a construction was refused
+// for a missing control-plane certificate and returned no backend.
+func requireNoClientCertificateRefusal(t *testing.T, what string, b *RemoteACPBackend, err error) {
+	t.Helper()
+	var required *RemoteBackendTLSRequiredError
+	if !errors.As(err, &required) || !errors.Is(err, ErrRemoteBackendInsecureTransport) {
+		t.Fatalf("%s: error = %v, want *RemoteBackendTLSRequiredError", what, err)
 	}
 	if b != nil {
-		t.Fatal("no backend may be returned alongside an error")
+		t.Fatalf("%s: no backend may be returned alongside an error", what)
+	}
+}
+
+// withoutClientCertificate is the link's TLS without the control plane's
+// certificate.
+func withoutClientCertificate(t *testing.T) *tls.Config {
+	cfg := testDaemonTLS(t)
+	cfg.Certificates = nil
+	return cfg
+}
+
+// TestNewRemoteACPBackend_RefusesNetworkDialWithoutClientCertificate: the node
+// authenticates the control plane by its client certificate, so a backend that
+// dials the network without one is refused with a typed error; with one it
+// builds.
+func TestNewRemoteACPBackend_RefusesNetworkDialWithoutClientCertificate(t *testing.T) {
+	t.Parallel()
+	build := func(cfg *tls.Config) (*RemoteACPBackend, error) {
+		return NewRemoteACPBackend(RemoteACPBackendDeps{
+			Registration:    newDaemonRegistration(),
+			Backend:         "acp",
+			Logger:          &peerTestLogger{},
+			ClientTLSConfig: cfg,
+		})
 	}
 
-	b, err = NewRemoteACPBackend(deps(&stubTokenSource{token: &oauth2.Token{AccessToken: "t"}}))
+	b, err := build(nil)
+	requireNoClientCertificateRefusal(t, "no TLS configuration", b, err)
+	b, err = build(withoutClientCertificate(t))
+	requireNoClientCertificateRefusal(t, "no client certificate", b, err)
+
+	b, err = build(testDaemonTLS(t))
 	if err != nil {
-		t.Fatalf("with a token source: %v", err)
-	}
-	if b.tokenSource == nil {
-		t.Fatal("backend dropped its token source")
+		t.Fatalf("with a client certificate: %v", err)
 	}
 	if closeErr := b.CloseAll(); closeErr != nil {
 		t.Errorf("CloseAll: %v", closeErr)
 	}
 }
 
-// TestNewRemoteACPBackend_ACustomDialerIsNoTokenExemption: a ConnDialer can
-// return a connection to any address, so a backend built on one still needs a
-// token source; only an InProcessListener may omit it, and the two together
-// are refused because the backend could not say which one its RPCs use.
-func TestNewRemoteACPBackend_ACustomDialerIsNoTokenExemption(t *testing.T) {
+// TestNewRemoteACPBackend_ACustomDialerIsNoCertificateExemption: a ConnDialer
+// can return a connection to any address, so a backend built on one still
+// needs the link's client certificate; only an InProcessListener may omit it,
+// and the two together are refused because the backend could not say which one
+// its RPCs use.
+func TestNewRemoteACPBackend_ACustomDialerIsNoCertificateExemption(t *testing.T) {
 	t.Parallel()
 	daemon := startBufconnDaemon(t, &fakeDaemonServer{})
+	build := func(cfg *tls.Config) (*RemoteACPBackend, error) {
+		return NewRemoteACPBackend(RemoteACPBackendDeps{
+			Registration:    newDaemonRegistration(),
+			Backend:         "acp",
+			Logger:          &peerTestLogger{},
+			ClientTLSConfig: cfg,
+			ConnDialer:      daemon.dialer(),
+		})
+	}
 
-	b, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &peerTestLogger{},
-		ConnDialer:   daemon.dialer(),
-	})
-	if !errors.Is(err, ErrRemoteBackendNoTokenSource) || b != nil {
-		t.Fatalf("ConnDialer without a token source: backend %v, error %v; want nil, ErrRemoteBackendNoTokenSource", b, err)
+	b, err := build(nil)
+	requireNoClientCertificateRefusal(t, "ConnDialer without a TLS configuration", b, err)
+	b, err = build(withoutClientCertificate(t))
+	requireNoClientCertificateRefusal(t, "ConnDialer without a client certificate", b, err)
+	b, err = build(unverifiedTLS())
+	if !errors.Is(err, ErrRemoteBackendInsecureTransport) || b != nil {
+		t.Fatalf("ConnDialer with verification off: backend %v, error %v; want nil, ErrRemoteBackendInsecureTransport", b, err)
 	}
 
 	b, err = NewRemoteACPBackend(RemoteACPBackendDeps{
 		Registration:      newDaemonRegistration(),
 		Backend:           "acp",
 		Logger:            &peerTestLogger{},
-		TokenSource:       testBearerTokenSource(),
+		ClientTLSConfig:   testDaemonTLS(t),
 		ConnDialer:        daemon.dialer(),
 		InProcessListener: daemon.lis,
 	})
 	if !errors.Is(err, ErrRemoteBackendDialerConflict) || b != nil {
 		t.Fatalf("InProcessListener with ConnDialer: backend %v, error %v; want nil, ErrRemoteBackendDialerConflict", b, err)
-	}
-}
-
-func TestRemoteACPBackend_AuthCtx_TokenFailureIsTypedError(t *testing.T) {
-	t.Parallel()
-	errEndpoint := errors.New("token endpoint refused")
-	cases := []struct {
-		name  string
-		ts    RemoteTokenSource
-		cause error
-	}{
-		{"source error", &stubTokenSource{err: errEndpoint}, errEndpoint},
-		{"nil token", &stubTokenSource{}, ErrRemoteBackendEmptyToken},
-		{"empty access token", &stubTokenSource{token: &oauth2.Token{}}, ErrRemoteBackendEmptyToken},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			b := newTokenTestBackend(t, tc.ts)
-
-			_, err := b.authCtx(context.Background())
-			var tokenErr *RemoteBackendTokenError
-			if !errors.As(err, &tokenErr) {
-				t.Fatalf("authCtx error = %v, want *RemoteBackendTokenError", err)
-			}
-			if tokenErr.Host != "daemon.invalid:9443" {
-				t.Errorf("Host = %q, want daemon.invalid:9443", tokenErr.Host)
-			}
-			if !errors.Is(err, ErrRemoteBackendToken) || !errors.Is(err, tc.cause) {
-				t.Errorf("error %v does not match ErrRemoteBackendToken and %v", err, tc.cause)
-			}
-		})
-	}
-}
-
-// A caller whose context ends while the token endpoint is wedged gets the
-// typed token error back, and the RPC is never sent (go-quicbaas#193).
-func TestRemoteACPBackend_CallerContextBoundsWedgedTokenFetch(t *testing.T) {
-	t.Parallel()
-	b := newTokenTestBackend(t, wedgedTokenSource{})
-
-	calls := map[string]func(ctx context.Context) error{
-		"Spawn": func(ctx context.Context) error {
-			_, err := b.Spawn(ctx, &SpawnRequest{ProjectID: "p"})
-			return err
-		},
-		"Prompt": func(ctx context.Context) error {
-			_, err := b.Prompt(ctx, &PromptRequest{SessionID: "s", Prompt: "hi"})
-			return err
-		},
-		"Status": func(ctx context.Context) error {
-			_, err := b.Status(ctx, "s")
-			return err
-		},
-		"Close": func(ctx context.Context) error { return b.Close(ctx, "s") },
-	}
-	for name, call := range calls {
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		err := call(ctx)
-		var rpcErr *RemoteBackendRPCError
-		if errors.As(err, &rpcErr) {
-			t.Errorf("%s sent the RPC without a token: %v", name, err)
-		}
-		if !errors.Is(err, ErrRemoteBackendToken) || !errors.Is(err, context.Canceled) {
-			t.Errorf("%s error = %v, want ErrRemoteBackendToken wrapping context.Canceled", name, err)
-		}
 	}
 }

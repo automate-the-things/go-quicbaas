@@ -340,11 +340,11 @@ func TestNewRemoteACPBackend_AcceptsEmbeddedKind(t *testing.T) {
 	reg := newDaemonRegistration()
 	reg.Kind = FleetNodeKindEmbedded
 	_, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: reg,
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		TokenSource:  &stubTokenSource{},
-		ConnDialer:   constructionOnlyDialer,
+		Registration:    reg,
+		Backend:         "acp",
+		Logger:          &agentTestLogger{},
+		ClientTLSConfig: testDaemonTLS(t),
+		ConnDialer:      constructionOnlyDialer,
 	})
 	if err != nil {
 		t.Fatalf("expected FleetNodeKindEmbedded to be accepted by NewRemoteACPBackend, got: %v", err)
@@ -631,11 +631,11 @@ func TestRemoteACPBackend_PromptEmptyStreamFails(t *testing.T) {
 	empty := startTLSBufconnDaemon(t, &emptyPromptServer{})
 
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		TokenSource:  testBearerTokenSource(),
-		ConnDialer:   empty.dialer(),
+		Registration:    newDaemonRegistration(),
+		Backend:         "acp",
+		Logger:          &agentTestLogger{},
+		ClientTLSConfig: testDaemonTLS(t),
+		ConnDialer:      empty.dialer(),
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -721,11 +721,11 @@ func TestRemoteACPBackend_ReusesConnectionAcrossCalls(t *testing.T) {
 	}
 
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		TokenSource:  testBearerTokenSource(),
-		ConnDialer:   reuseDialer,
+		Registration:    newDaemonRegistration(),
+		Backend:         "acp",
+		Logger:          &agentTestLogger{},
+		ClientTLSConfig: testDaemonTLS(t),
+		ConnDialer:      reuseDialer,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)

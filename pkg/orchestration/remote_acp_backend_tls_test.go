@@ -29,7 +29,6 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/oauth2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
@@ -93,7 +92,7 @@ func bufTLS(t *testing.T) (server, client *tls.Config) {
 	return bufTLSServer, bufTLSClient.Clone()
 }
 
-// startTLSBufconnDaemon is startBufconnDaemon serving TLS: a token-carrying
+// startTLSBufconnDaemon is startBufconnDaemon serving TLS: a network-dialing
 // backend sends its RPCs only over a secure transport, so a test backend with
 // its own ConnDialer dials this daemon through dialer().
 func startTLSBufconnDaemon(t *testing.T, svc proto.FleetRuntimeServer) *bufconnDaemon {
@@ -114,14 +113,14 @@ func startTLSBufconnDaemon(t *testing.T, svc proto.FleetRuntimeServer) *bufconnD
 	return d
 }
 
-// bearerRecorder records the authorization header of every ListModels call.
-type bearerRecorder struct {
+// callRecorder records the authorization header of every ListModels call.
+type callRecorder struct {
 	proto.UnimplementedFleetRuntimeServer
 	calls atomic.Int32
 	seen  atomic.Value // string
 }
 
-func (r *bearerRecorder) ListModels(ctx context.Context, _ *proto.ListModelsRequest) (*proto.ListModelsResponse, error) {
+func (r *callRecorder) ListModels(ctx context.Context, _ *proto.ListModelsRequest) (*proto.ListModelsResponse, error) {
 	r.calls.Add(1)
 	if md, ok := metadata.FromIncomingContext(ctx); ok {
 		if v := md.Get("authorization"); len(v) > 0 {
@@ -131,16 +130,16 @@ func (r *bearerRecorder) ListModels(ctx context.Context, _ *proto.ListModelsRequ
 	return &proto.ListModelsResponse{}, nil
 }
 
-// A token-carrying backend never writes its bearer to a plaintext
-// connection: one a ConnDialer built without TLS is refused by gRPC before
-// the request leaves, so the plaintext daemon never sees the call, while the
-// same backend over a verified TLS connection reaches the daemon with its
-// bearer. One that would dial the daemon itself is refused at construction
-// unless its ClientTLSConfig verifies the daemon.
-func TestRemoteACPBackend_BearerTokenNeverCrossesPlaintext(t *testing.T) {
+// A network-dialing backend never writes a call to a plaintext connection: one
+// a ConnDialer built without TLS is refused by gRPC before the request leaves,
+// so the plaintext daemon never sees the call, while the same backend over a
+// verified TLS connection reaches the daemon. One that would dial the daemon
+// itself is refused at construction unless its ClientTLSConfig verifies the
+// daemon.
+func TestRemoteACPBackend_CallNeverCrossesPlaintext(t *testing.T) {
 	t.Parallel()
 
-	plain := &bearerRecorder{}
+	plain := &callRecorder{}
 	lis := bufconn.Listen(remoteBackendBufSize)
 	server := grpc.NewServer()
 	proto.RegisterFleetRuntimeServer(server, plain)
@@ -148,10 +147,10 @@ func TestRemoteACPBackend_BearerTokenNeverCrossesPlaintext(t *testing.T) {
 	t.Cleanup(server.Stop)
 
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		TokenSource:  &stubTokenSource{token: &oauth2.Token{AccessToken: "secret-bearer"}},
+		Registration:    newDaemonRegistration(),
+		Backend:         "acp",
+		Logger:          &agentTestLogger{},
+		ClientTLSConfig: testDaemonTLS(t),
 		ConnDialer: func(_ context.Context, target string) (*grpc.ClientConn, error) {
 			return grpc.NewClient("passthrough:///"+target,
 				grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -163,7 +162,7 @@ func TestRemoteACPBackend_BearerTokenNeverCrossesPlaintext(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = backend.CloseAll() })
 	if _, err := backend.ListModels(context.Background()); err == nil {
-		t.Fatal("a token-carrying backend sent an RPC over plaintext")
+		t.Fatal("a network-dialing backend sent an RPC over plaintext")
 	}
 	if n := plain.calls.Load(); n != 0 {
 		t.Fatalf("the plaintext daemon received %d call(s), want 0", n)
@@ -172,14 +171,14 @@ func TestRemoteACPBackend_BearerTokenNeverCrossesPlaintext(t *testing.T) {
 		t.Fatalf("the plaintext daemon received the bearer %q", v)
 	}
 
-	secure := &bearerRecorder{}
+	secure := &callRecorder{}
 	daemon := startTLSBufconnDaemon(t, secure)
 	tlsBackend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		TokenSource:  &stubTokenSource{token: &oauth2.Token{AccessToken: "secret-bearer"}},
-		ConnDialer:   daemon.dialer(),
+		Registration:    newDaemonRegistration(),
+		Backend:         "acp",
+		Logger:          &agentTestLogger{},
+		ClientTLSConfig: testDaemonTLS(t),
+		ConnDialer:      daemon.dialer(),
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend over TLS: %v", err)
@@ -188,8 +187,11 @@ func TestRemoteACPBackend_BearerTokenNeverCrossesPlaintext(t *testing.T) {
 	if _, err := tlsBackend.ListModels(context.Background()); err != nil {
 		t.Fatalf("ListModels over TLS: %v", err)
 	}
-	if v, _ := secure.seen.Load().(string); v != "Bearer secret-bearer" {
-		t.Fatalf("the TLS daemon saw authorization %q, want the bearer", v)
+	if n := secure.calls.Load(); n != 1 {
+		t.Fatalf("the TLS daemon received %d call(s), want 1", n)
+	}
+	if v := secure.seen.Load(); v != nil {
+		t.Fatalf("the TLS daemon saw authorization %q, want none", v)
 	}
 
 	for name, cfg := range map[string]*tls.Config{
@@ -200,7 +202,6 @@ func TestRemoteACPBackend_BearerTokenNeverCrossesPlaintext(t *testing.T) {
 			Registration:    newDaemonRegistration(),
 			Backend:         "acp",
 			Logger:          &agentTestLogger{},
-			TokenSource:     testBearerTokenSource(),
 			ClientTLSConfig: cfg,
 		})
 		if !errors.Is(err, ErrRemoteBackendInsecureTransport) || b != nil {
@@ -212,7 +213,6 @@ func TestRemoteACPBackend_BearerTokenNeverCrossesPlaintext(t *testing.T) {
 		Registration:    newDaemonRegistration(),
 		Backend:         "acp",
 		Logger:          &agentTestLogger{},
-		TokenSource:     testBearerTokenSource(),
 		ClientTLSConfig: clientTLS,
 	})
 	if err != nil {
@@ -222,7 +222,7 @@ func TestRemoteACPBackend_BearerTokenNeverCrossesPlaintext(t *testing.T) {
 }
 
 // unverifiedTLS is a client TLS config that skips verification of the
-// daemon's certificate: the shape a token-carrying backend must refuse.
+// daemon's certificate: the shape a network-dialing backend must refuse.
 func unverifiedTLS() *tls.Config {
 	c := &tls.Config{MinVersion: tls.VersionTLS12}
 	c.InsecureSkipVerify = true
@@ -230,28 +230,28 @@ func unverifiedTLS() *tls.Config {
 }
 
 // A custom ConnDialer that builds TLS with verification switched off still
-// reports a secure transport, so the bearer would reach a peer nobody
-// verified. The backend refuses every RPC on such a connection before the
-// token is written.
-func TestRemoteACPBackend_CustomDialerUnverifiedTLSNeverCarriesTheBearer(t *testing.T) {
+// reports a secure transport, so the call would reach a peer nobody
+// verified. The backend refuses every RPC on such a connection before it is
+// written.
+func TestRemoteACPBackend_CustomDialerUnverifiedTLSNeverCarriesACall(t *testing.T) {
 	t.Parallel()
 
-	rec := &bearerRecorder{}
+	rec := &callRecorder{}
 	daemon := startTLSBufconnDaemon(t, rec)
 	daemon.clientTLS = unverifiedTLS()
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		TokenSource:  &stubTokenSource{token: &oauth2.Token{AccessToken: "secret-bearer"}},
-		ConnDialer:   daemon.dialer(),
+		Registration:    newDaemonRegistration(),
+		Backend:         "acp",
+		Logger:          &agentTestLogger{},
+		ClientTLSConfig: testDaemonTLS(t),
+		ConnDialer:      daemon.dialer(),
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
 	}
 	t.Cleanup(func() { _ = backend.CloseAll() })
 	if _, err := backend.ListModels(context.Background()); err == nil {
-		t.Fatal("a token-carrying backend sent an RPC to an unverified TLS peer")
+		t.Fatal("a network-dialing backend sent an RPC to an unverified TLS peer")
 	}
 	if n := rec.calls.Load(); n != 0 {
 		t.Fatalf("the unverified peer received %d call(s), want 0", n)

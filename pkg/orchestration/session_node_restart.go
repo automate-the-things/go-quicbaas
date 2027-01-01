@@ -640,10 +640,7 @@ func (b *RemoteACPBackend) heldResume(ctx context.Context, sessionID string) (st
 	if err != nil {
 		return "", false, err
 	}
-	rpcCtx, err := b.authCtx(ctx)
-	if err != nil {
-		return "", false, err
-	}
+	rpcCtx := b.authCtx(ctx)
 	_, rpcErr := client.ResumeSession(rpcCtx, &proto.ResumeSessionRequest{
 		SessionId: sessionID,
 		Spawn:     b.spawnRequestToProto(&SpawnRequest{Persistent: true}, nil, nil),

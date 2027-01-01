@@ -51,14 +51,8 @@ func (b *RemoteACPBackend) openSigningRelay(
 	sessionID, socket string,
 	keys [][]byte,
 ) error {
-	// The token is fetched within the spawn's context; only the stream it
-	// opens outlives it.
-	md, err := b.authMetadata(ctx)
-	if err != nil {
-		return err
-	}
 	relayCtx, cancel := context.WithCancel(context.Background())
-	stream, err := client.SigningRelay(metadata.NewOutgoingContext(relayCtx, md))
+	stream, err := client.SigningRelay(metadata.NewOutgoingContext(relayCtx, b.authMetadata()))
 	if err != nil {
 		cancel()
 		return &SigningRelayOpenError{SessionID: sessionID, Reason: "the relay stream could not be opened", Cause: err}

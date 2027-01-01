@@ -67,11 +67,11 @@ func newInferBackend(t *testing.T, dialer func(ctx context.Context, target strin
 		Status:   FleetNodeStatusRunning,
 	}
 	b, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: reg,
-		Backend:      "ollama",
-		ConnDialer:   dialer,
-		TokenSource:  testBearerTokenSource(),
-		Logger:       &agentTestLogger{},
+		Registration:    reg,
+		Backend:         "ollama",
+		ConnDialer:      dialer,
+		ClientTLSConfig: testDaemonTLS(t),
+		Logger:          &agentTestLogger{},
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
