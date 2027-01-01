@@ -450,7 +450,9 @@ func TestSessionRevokeOtherSessions(t *testing.T) {
 }
 
 // loginSessionID returns the session id (the sid claim) of the login whose
-// bearer self sends. The login stores no session record, so no list names it.
+// bearer self sends. The login stores no session record: the user's own list
+// shows it under this id, and the administrator's list, which reads the session
+// records, does not.
 func loginSessionID(t *testing.T, self *testCluster) string {
 	t.Helper()
 	bearer, err := self.bearer(context.Background())
@@ -484,7 +486,7 @@ func TestSessionOwnVerbsNeedNoPermission(t *testing.T) {
 		builtInRoleID(t, tenantID, qrdbsdk.RoleNameUser))
 	self := pivUserView(t, cluster, user)
 
-	// listed returns the ids of the user's session records that view reads at path.
+	// listed returns the ids of the user's sessions that view reads at path.
 	listed := func(view *testCluster, path string) []string {
 		t.Helper()
 		var response SessionListResponse
@@ -504,10 +506,15 @@ func TestSessionOwnVerbsNeedNoPermission(t *testing.T) {
 	require.Error(t, refused, "the administrator's list needs a permission")
 	require.Contains(t, refused.Error(), "HTTP 403")
 
+	// The user's own list also shows the login the bearer came from, which
+	// keeps no record, by the session id the bearer carries.
+	current := loginSessionID(t, self)
+	require.Equal(t, []string{current}, listed(self, ownPath))
+
 	first := createMockSession(t, cluster, tenantID, user.id)
 	second := createMockSession(t, cluster, tenantID, user.id)
 	third := createMockSession(t, cluster, tenantID, user.id)
-	require.ElementsMatch(t, []string{first.ID, second.ID, third.ID}, listed(self, ownPath))
+	require.ElementsMatch(t, []string{current, first.ID, second.ID, third.ID}, listed(self, ownPath))
 
 	var got SessionResponse
 	require.NoError(t, self.getJSON(ownPath+"/"+first.ID, &got), "the user gets their own session")
@@ -517,21 +524,21 @@ func TestSessionOwnVerbsNeedNoPermission(t *testing.T) {
 	gone := self.getJSON(ownPath+"/"+first.ID, &SessionResponse{})
 	require.Error(t, gone, "an ended session is not found")
 	require.Contains(t, gone.Error(), "HTTP 404")
-	require.ElementsMatch(t, []string{second.ID, third.ID}, listed(self, ownPath))
+	require.ElementsMatch(t, []string{current, second.ID, third.ID}, listed(self, ownPath))
 
-	// Keeping the login's own session leaves the bearer working.
-	current := loginSessionID(t, self)
+	// Keeping the login's own session leaves the bearer working, and the login
+	// is all the list still shows.
 	var kept map[string]interface{}
 	require.NoError(t, self.postJSON(ownPath+"/revoke-others", map[string]interface{}{
 		"keep_session_id": current,
 	}, &kept), "the user ends all their other sessions")
 	require.Equal(t, current, kept["kept_session_id"])
-	require.Empty(t, listed(self, ownPath))
+	require.Equal(t, []string{current}, listed(self, ownPath))
 
 	// Ending all sessions ends the login too, so the tenant's admin reads the
 	// records afterwards.
 	last := createMockSession(t, cluster, tenantID, user.id)
-	require.Equal(t, []string{last.ID}, listed(self, ownPath))
+	require.ElementsMatch(t, []string{current, last.ID}, listed(self, ownPath))
 	require.NoError(t, self.deleteJSON(ownPath), "the user ends all their own sessions")
 	require.Empty(t, listed(cluster.asTenantAdmin(t, tenantID), userPath))
 	ended := self.getJSON(ownPath, &SessionListResponse{})
