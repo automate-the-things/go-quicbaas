@@ -47,6 +47,8 @@ type endTokenStorage struct {
 	*iam.MemoryStorage
 	mu   sync.Mutex
 	fail bool
+	// listErr, when set, fails every listing of an account's tokens.
+	listErr error
 }
 
 func (s *endTokenStorage) failing() bool {
@@ -128,7 +130,8 @@ func newEndFixture(t *testing.T) *endFixture {
 		endTenant + "/" + endOtherSubject: endOtherUserID,
 	}
 	server := NewSessionServer(NewSessionServiceAdapter(records), callers, newTestSessionLogger()).
-		WithSessionEnder(iam.NewSessionEnder(provider, iam.SessionStorageRecords(records)))
+		WithSessionEnder(iam.NewSessionEnder(provider, iam.SessionStorageRecords(records))).
+		WithSessionLister(iam.NewSessionLister(provider, iam.SessionStorageListRecords(records)))
 	return &endFixture{t: t, provider: provider, tokens: tokens, records: records, server: server}
 }
 

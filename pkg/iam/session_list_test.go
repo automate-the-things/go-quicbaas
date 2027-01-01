@@ -50,11 +50,12 @@ func (f *fakeListRecords) SessionByID(_ context.Context, id string) (*SessionExt
 }
 
 // listFaultStorage fails the listing or the revocation check, or lists every
-// token as not revoked.
+// token as not revoked, with the foreign tokens among them.
 type listFaultStorage struct {
 	*MemoryStorage
 	listErr, checkErr error
 	stale             bool
+	foreign           []*Token
 }
 
 func (s *listFaultStorage) ListTokensByOwner(ctx context.Context, tenantID string, uid uint64) ([]*Token, error) {
@@ -71,7 +72,7 @@ func (s *listFaultStorage) ListTokensByOwner(ctx context.Context, tenantID strin
 		old.Revoked = false
 		shown = append(shown, &old)
 	}
-	return shown, err
+	return append(shown, s.foreign...), err
 }
 
 func (s *listFaultStorage) IsTokenRevoked(ctx context.Context, jti string) (bool, error) {
@@ -186,6 +187,7 @@ func TestListSessions_RevokedExpiredAndForeignAbsent(t *testing.T) {
 	endLogin(t, provider, "sid-revoked")
 	require.NoError(t, NewSessionEnder(provider, newFakeSessionRecords()).EndSession(context.Background(), "acme", refreshUserID, "sid-revoked"))
 	now := time.Now()
+	var foreign []*Token
 	for _, token := range []Token{
 		{JTI: "other-account", SessionID: "sid-account", TenantID: "acme", UserID: refreshUserID + 1, Expires: now.Add(time.Hour)},
 		{JTI: "other-tenant", SessionID: "sid-tenant", TenantID: "other", UserID: refreshUserID, Expires: now.Add(time.Hour)},
@@ -193,10 +195,13 @@ func TestListSessions_RevokedExpiredAndForeignAbsent(t *testing.T) {
 	} {
 		token.TokenType, token.Issued = TokenTypeAccess, now.Add(-time.Hour)
 		storeListToken(t, memory, token)
+		if token.TenantID != "acme" || token.UserID != refreshUserID {
+			foreign = append(foreign, &token)
+		}
 	}
 	records := &fakeListRecords{sessions: []*SessionExt{{ID: "acme.sid-theirs", TenantID: "acme", UserID: refreshUserID + 1, ExpiresAt: now.Add(time.Hour)}}}
 	// The listing shows the revoked tokens as not revoked.
-	provider.tokenService.storage = &listFaultStorage{MemoryStorage: memory, stale: true}
+	provider.tokenService.storage = &listFaultStorage{MemoryStorage: memory, stale: true, foreign: foreign}
 	lister := NewSessionLister(provider, records)
 
 	assert.Equal(t, []string{"sid-live"}, listedSessionIDs(t, lister))
@@ -207,6 +212,31 @@ func TestListSessions_RevokedExpiredAndForeignAbsent(t *testing.T) {
 	}
 	var refused *SessionEndRefusedError
 	_, err := lister.GetSession(context.Background(), "acme", refreshUserID, "sid-theirs")
+	require.ErrorAs(t, err, &refused)
+}
+
+// A record is found by its ID as given and by the ID without the tenant; one
+// of another account under the ID as given does not hide the caller's own.
+func TestListSessions_RecordIsFoundByEitherID(t *testing.T) {
+	t.Parallel()
+	provider, _ := newSessionRefreshProvider(t, 15*time.Minute, 7*24*time.Hour)
+	expires := time.Now().Add(time.Hour)
+	lister := NewSessionLister(provider, &fakeListRecords{sessions: []*SessionExt{
+		{ID: "plain", TenantID: "acme", UserID: refreshUserID, ExpiresAt: expires},
+		{ID: "acme.sid-a", TenantID: "acme", UserID: refreshUserID, ExpiresAt: expires},
+		{ID: "sid-b", TenantID: "other", UserID: refreshUserID, ExpiresAt: expires},
+		{ID: "acme.sid-b", TenantID: "acme", UserID: refreshUserID, ExpiresAt: expires},
+		{ID: "ownerless"},
+	}})
+	for id, want := range map[string]string{
+		"plain": "plain", "sid-a": "acme.sid-a", "acme.sid-a": "acme.sid-a", "sid-b": "acme.sid-b",
+	} {
+		got, err := lister.GetSession(context.Background(), "acme", refreshUserID, id)
+		require.NoError(t, err, id)
+		assert.Equal(t, want, got.ID, id)
+	}
+	var refused *SessionEndRefusedError
+	_, err := lister.GetSession(context.Background(), "acme", refreshUserID, "ownerless")
 	require.ErrorAs(t, err, &refused)
 }
 
