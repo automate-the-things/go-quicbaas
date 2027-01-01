@@ -3741,8 +3741,9 @@ benchmark-fips: ## Run benchmarks in FIPS mode
 # fleet_runtime gates only test/integration/fleet_runtime, which runs from its
 # own compose stack (integration-test-fleet-runtime) and so is in no other tag
 # set; without it here nothing typechecked the suite and it rotted unseen
-# (go-quicbaas#733).
-INTEGRATION_VET_TAGS := integration fleet_runtime $(strip $(INTEGRATION_BUILD_TAGS)) $(TEST_EXTRA_TAGS)
+# (go-quicbaas#733). node_kvm gates the cloud-init tests of
+# test/integration/node-package, which only integration-test-node-package runs.
+INTEGRATION_VET_TAGS := integration fleet_runtime node_kvm $(strip $(INTEGRATION_BUILD_TAGS)) $(TEST_EXTRA_TAGS)
 
 # The scan that finds every package carrying an integration-tagged file. It is
 # a text scan of the tracked files (milliseconds, no build, no network), the
@@ -5392,7 +5393,8 @@ integration-test-init: build-daemon ## Run canonical init/start/transport matrix
 # OpenTofu node module, so the target also needs the tofu program, and network
 # access for `tofu init` to install the docker provider. The cloud-init tests
 # boot the released cloud image pinned in pkg/version/toolchain.mk under
-# QEMU/KVM, so the target fails where /dev/kvm is missing.
+# QEMU/KVM, so the target fails where /dev/kvm is missing. They carry the
+# node_kvm build tag, so only this target compiles and runs them.
 NODE_PACKAGE_BIN_DIR := $(BIN_DIR)/node-package
 NODE_CLOUD_IMAGE_ARCH := $(if $(filter aarch64 arm64,$(shell uname -m)),arm64,amd64)
 NODE_CLOUD_IMAGE_SHA256 := $(if $(filter arm64,$(NODE_CLOUD_IMAGE_ARCH)),$(NODE_CLOUD_IMAGE_SHA256_AARCH64),$(NODE_CLOUD_IMAGE_SHA256_X86_64))
@@ -5417,7 +5419,7 @@ integration-test-node-package: build-daemon ## Run the node-package first-start 
 		QUICBAAS_BINARY="$(abspath $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME))" \
 		NODE_CLOUD_IMAGE="$(abspath $(NODE_CLOUD_IMAGE_FILE))" \
 		NODE_CLOUD_IMAGE_SHA256="$(NODE_CLOUD_IMAGE_SHA256)" \
-		go test -v -tags integration -timeout 60m -count 1 ./test/integration/node-package/...
+		go test -v -tags 'integration node_kvm' -timeout 60m -count 1 ./test/integration/node-package/...
 
 .PHONY: integration-test-agent
 integration-test-agent: ## Run agent orchestration integration tests (requires Docker + Ollama)
