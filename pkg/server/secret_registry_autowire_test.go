@@ -1,4 +1,4 @@
-package quicbaas_test
+package server_test
 
 import (
 	"testing"
