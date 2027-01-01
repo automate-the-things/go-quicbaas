@@ -451,7 +451,9 @@ sdlc:
                                     # with hyphens. Any other form, or a PNI, is refused
             subject: alice          # their QuicBaaS username or login email; sent only
                                     # while their stored roles grant sdlc:read in the tenant
-                                    # and no attribute policy denies it to them
+                                    # and no attribute policy denies it to them. Each
+                                    # recipient is retried alone until they have the item;
+                                    # one the check refuses is asked again on each sweep
     signal:                         # the account Signal is sent from; needed with signal_recipients
       go_signal_url: https://signal.example.test   # https only
       state_path: /var/lib/quicbaas/first-responder-signal  # from `quicbaas signalbridge register`
