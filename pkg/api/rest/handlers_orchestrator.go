@@ -1882,7 +1882,7 @@ func isGRPCNotFound(err error) bool {
 // constraint set on this specific request.
 func isOrchInvalidInputError(err error) bool {
 	var noMatch *orchestration.NoMatchingFleetNodeError
-	return isPageInputError(err) ||
+	return orchestration.IsListParamError(err) ||
 		stderrors.Is(err, orchestration.ErrInvalidInput) ||
 		stderrors.Is(err, orchestration.ErrWorkflowValidation) ||
 		stderrors.Is(err, orchestration.ErrWorkflowRetiredField) ||
@@ -1944,7 +1944,12 @@ func isOrchConflictError(err error) bool {
 		stderrors.As(err, &agentAlreadyExists) ||
 		stderrors.As(err, &workflowAlreadyExists) ||
 		stderrors.Is(err, orchestration.ErrSessionNotRotatable) ||
-		stderrors.As(err, &notRotatable)
+		stderrors.As(err, &notRotatable) ||
+		// The session is known; its node restarted and it has no process now,
+		// or it was closed.
+		stderrors.Is(err, orchestration.ErrSessionProcessGone) ||
+		stderrors.Is(err, orchestration.ErrSessionClosed) ||
+		stderrors.Is(err, orchestration.ErrSessionResumeUnsupported)
 }
 
 // =============================================================================

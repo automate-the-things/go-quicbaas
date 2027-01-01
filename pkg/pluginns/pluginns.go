@@ -18,6 +18,7 @@ package pluginns
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -156,28 +157,202 @@ func hasPrefixOrBase(name, prefix string) bool {
 }
 
 // restInPrefix reports whether a route pattern can serve a path under prefix.
-// A chi parameter ({id}) or catch-all (*) segment matches any literal, so a
-// pattern such as /api/v1/{kind}/x would capture /api/v1/ext/x and counts as
-// inside.
+// It reads the pattern as chi does: a parameter ({id}, {id:regexp}) may stand
+// anywhere in a segment and a catch-all (*) at the end of one, so
+// /api/v1/{kind}/x and /api/v1/e{rest}/x both serve /api/v1/ext/x and count
+// as inside. A regular expression is not evaluated: it counts as any text, so
+// a pattern may be refused that chi would never match, never the reverse. A
+// pattern it cannot read, such as one with a "{" that no "}" closes, counts as
+// inside too. chi routes on the escaped path when a request has one, so a
+// pattern is read both as written and with its escapes decoded: /api/v1%2Fext
+// serves a path whose decoded form lies under /api/v1/ext/. Each reading is
+// tried once more with its empty, "." and ".." segments resolved, as a client
+// or proxy that cleans the path would send it: /api//v1/ext and
+// /api/v1/x/../ext count as inside.
 func restInPrefix(pattern, prefix string) bool {
+	if unclosedParam(pattern) {
+		return true
+	}
+	decoded, ok := unescapeLiterals(pattern)
+	if !ok {
+		return true
+	}
 	want := strings.Split(strings.Trim(prefix, "/"), "/")
-	got := strings.Split(strings.TrimPrefix(pattern, "/"), "/")
+	for _, p := range []string{pattern, decoded} {
+		got := splitPattern(strings.TrimPrefix(p, "/"))
+		if segmentsInPrefix(got, want) || segmentsInPrefix(cleanSegments(got), want) {
+			return true
+		}
+	}
+	return false
+}
+
+// cleanSegments resolves the empty, "." and ".." segments of a split pattern
+// as path.Clean would; a ".." at the root is dropped.
+func cleanSegments(segments []string) []string {
+	clean := make([]string, 0, len(segments))
+	for _, seg := range segments {
+		switch seg {
+		case "", ".":
+		case "..":
+			if len(clean) > 0 {
+				clean = clean[:len(clean)-1]
+			}
+		default:
+			clean = append(clean, seg)
+		}
+	}
+	return clean
+}
+
+// unescapeLiterals decodes the percent escapes of pattern outside its
+// parameters, whose regular expressions are kept as written. ok is false when
+// an escape is malformed.
+func unescapeLiterals(pattern string) (decoded string, ok bool) {
+	var b strings.Builder
+	start := 0
+	flush := func(end int) bool {
+		text, err := url.PathUnescape(pattern[start:end])
+		b.WriteString(text)
+		return err == nil
+	}
+	for i := 0; i < len(pattern); i++ {
+		end := paramEnd(pattern, i)
+		if end < 0 {
+			continue
+		}
+		if !flush(i) {
+			return "", false
+		}
+		b.WriteString(pattern[i : end+1])
+		start, i = end+1, end
+	}
+	if !flush(len(pattern)) {
+		return "", false
+	}
+	return b.String(), true
+}
+
+// segmentsInPrefix reports whether the pattern segments got can serve a path
+// that begins with the segments want. A segment that can take the rest of the
+// path (see segmentPieces) decides at once, and one that begins with "{" and
+// ends with "}" matches any segment.
+func segmentsInPrefix(got, want []string) bool {
 	for i, w := range want {
 		if i >= len(got) {
 			return false
 		}
 		g := got[i]
-		if g == "*" {
-			return true
-		}
-		if strings.HasPrefix(g, "{") && strings.HasSuffix(g, "}") {
+		pieces, open := segmentPieces(g)
+		if piecesMatch(pieces, w) {
+			if open {
+				return true
+			}
 			continue
 		}
-		if g != w {
+		if !strings.HasPrefix(g, "{") || !strings.HasSuffix(g, "}") {
 			return false
 		}
 	}
 	return true
+}
+
+// unclosedParam reports whether pattern holds a "{" that no "}" closes. chi
+// refuses such a pattern; the check does not guess where its parameter ends.
+func unclosedParam(pattern string) bool {
+	for i := 0; i < len(pattern); i++ {
+		if pattern[i] != '{' {
+			continue
+		}
+		end := paramEnd(pattern, i)
+		if end < 0 {
+			return true
+		}
+		i = end
+	}
+	return false
+}
+
+// splitPattern splits a route pattern on each "/" outside a parameter: the
+// regular expression of a parameter may hold one.
+func splitPattern(pattern string) []string {
+	var segments []string
+	start := 0
+	for i := 0; i < len(pattern); i++ {
+		if end := paramEnd(pattern, i); end >= 0 {
+			i = end
+			continue
+		}
+		if pattern[i] == '/' {
+			segments = append(segments, pattern[start:i])
+			start = i + 1
+		}
+	}
+	return append(segments, pattern[start:])
+}
+
+// segmentPieces returns the literal pieces of a pattern segment, any text
+// (empty included) standing between two of them. open reports that the segment
+// can take the rest of the path: it ends in a catch-all, or it holds a regexp
+// parameter followed by more text, whose value runs to that text and may cross
+// a "/". An open segment is cut there, and what is cut reads as any text.
+func segmentPieces(segment string) (pieces []string, open bool) {
+	start := 0
+	for i := 0; i < len(segment); i++ {
+		end := paramEnd(segment, i)
+		if end < 0 {
+			if segment[i] == '*' && i == len(segment)-1 {
+				return append(pieces, segment[start:i], ""), true
+			}
+			continue
+		}
+		pieces = append(pieces, segment[start:i])
+		if end < len(segment)-1 && strings.Contains(segment[i:end], ":") {
+			return append(pieces, ""), true
+		}
+		start, i = end+1, end
+	}
+	return append(pieces, segment[start:]), false
+}
+
+// paramEnd returns the index of the "}" that closes a parameter opened at i,
+// braces counted, or -1 when none opens there. An unclosed "{" is literal.
+func paramEnd(s string, i int) int {
+	if s[i] != '{' {
+		return -1
+	}
+	depth := 0
+	for j := i; j < len(s); j++ {
+		switch s[j] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return j
+			}
+		}
+	}
+	return -1
+}
+
+// piecesMatch reports whether text is the pieces in order, with any text
+// between two of them. A single piece has no gap and must equal text.
+func piecesMatch(pieces []string, text string) bool {
+	if len(pieces) == 1 {
+		return pieces[0] == text
+	}
+	rest, ok := strings.CutPrefix(text, pieces[0])
+	if !ok {
+		return false
+	}
+	last := len(pieces) - 1
+	for _, piece := range pieces[1:last] {
+		if _, rest, ok = strings.Cut(rest, piece); !ok {
+			return false
+		}
+	}
+	return strings.HasSuffix(rest, pieces[last])
 }
 
 // Publisher is the class of a plugin's publisher, read by the caller from the

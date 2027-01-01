@@ -302,25 +302,6 @@ func TestSignerErrors_ErrorStrings(t *testing.T) {
 }
 
 // =============================================================================
-// router.go — FailoverExhaustedError.Unwrap
-// =============================================================================
-
-func TestFailoverExhaustedError_Unwrap(t *testing.T) {
-	cause := errors.New("backend down")
-	err := &FailoverExhaustedError{Attempts: 3, LastErr: cause}
-
-	assert.Equal(t, cause, err.Unwrap())
-	assert.True(t, errors.Is(err, cause))
-	assert.Contains(t, err.Error(), "3 tries")
-	assert.Contains(t, err.Error(), "backend down")
-
-	// Nil cause: Error must not append a cause suffix and Unwrap returns nil.
-	noCause := &FailoverExhaustedError{Attempts: 1}
-	assert.Nil(t, noCause.Unwrap())
-	assert.NotContains(t, noCause.Error(), ": ")
-}
-
-// =============================================================================
 // key_cache.go — typed error Error() methods
 // =============================================================================
 

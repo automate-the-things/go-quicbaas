@@ -24,9 +24,9 @@ import (
 )
 
 // FleetNodeStatus is the Wails-facing snapshot of a fleet node's lifecycle state.
-// It mirrors the Svelte type `FleetNodeStatus` (see
-// frontend/src/stores/orchestrator.svelte.ts) and the extended status
-// fields the UI renders on the fleet nodes dashboard.
+// It mirrors the type `FleetNodeStatus` of the web console, which lives in the
+// quicbaas-console repository, and the extended status fields the UI renders on
+// the fleet nodes dashboard.
 type FleetNodeStatus struct {
 	AgentID  string `json:"agent_id"`
 	TenantID string `json:"tenant_id,omitempty"`

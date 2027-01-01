@@ -19,7 +19,7 @@ import "context"
 // Signal Protocol primitives. The production implementation lives in
 // libsignal_adapter.go and wraps go-libsignal types (IdentityKeyPair,
 // session.Builder, session.Cipher, PreKeyBundle). Tests substitute a
-// FakeProtocolAdapter that records calls and returns deterministic
+// fakeProtocolAdapter that records calls and returns deterministic
 // envelopes so the bot pipeline can be exercised without real crypto.
 //
 // Keeping this interface narrow insulates the rest of the package from
