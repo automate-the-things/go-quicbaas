@@ -16,6 +16,7 @@ package reverseproxy
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -156,4 +157,50 @@ func TestConfig_JSONRoundTrip(t *testing.T) {
 	var out RouteConfig
 	require.NoError(t, json.Unmarshal(raw, &out))
 	assert.Equal(t, in, out)
+}
+
+// TestConfig_TenantNames pins the names of the tenant and client range fields
+// in each encoding.
+func TestConfig_TenantNames(t *testing.T) {
+	route := RouteConfig{Tenant: "tenant-a", ClientRanges: []string{"192.0.2.0/24"}}
+	pool := BackendPoolConfig{Tenant: "tenant-a"}
+
+	raw, err := json.Marshal(route)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"tenant":"tenant-a"`)
+	assert.Contains(t, string(raw), `"client_ranges":["192.0.2.0/24"]`)
+	raw, err = json.Marshal(pool)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"tenant":"tenant-a"`)
+
+	var fromYAML RouteConfig
+	require.NoError(t, yaml.Unmarshal([]byte("tenant: tenant-a\nclient-ranges: [192.0.2.0/24]\n"), &fromYAML))
+	assert.Equal(t, route, fromYAML)
+	var poolFromYAML BackendPoolConfig
+	require.NoError(t, yaml.Unmarshal([]byte("tenant: tenant-a\n"), &poolFromYAML))
+	assert.Equal(t, pool, poolFromYAML)
+
+	for _, tt := range []struct {
+		of         any
+		field, tag string
+	}{
+		{route, "Tenant", "tenant"},
+		{route, "ClientRanges", "client-ranges"},
+		{pool, "Tenant", "tenant"},
+	} {
+		f, ok := reflect.TypeOf(tt.of).FieldByName(tt.field)
+		require.True(t, ok)
+		assert.Equal(t, tt.tag, f.Tag.Get("mapstructure"), "%T.%s", tt.of, tt.field)
+	}
+
+	for _, empty := range []any{RouteConfig{}, BackendPoolConfig{}} {
+		raw, err := json.Marshal(empty)
+		require.NoError(t, err)
+		assert.NotContains(t, string(raw), "tenant")
+		assert.NotContains(t, string(raw), "client_ranges")
+		raw, err = yaml.Marshal(empty)
+		require.NoError(t, err)
+		assert.NotContains(t, string(raw), "tenant")
+		assert.NotContains(t, string(raw), "client-ranges")
+	}
 }

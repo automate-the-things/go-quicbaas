@@ -105,6 +105,14 @@ type RouteConfig struct {
 	StripPrefix    bool             `yaml:"strip-prefix,omitempty" json:"strip_prefix,omitempty" mapstructure:"strip-prefix"`
 	PreserveHost   bool             `yaml:"preserve-host,omitempty" json:"preserve_host,omitempty" mapstructure:"preserve-host"`
 	PassthroughTCP bool             `yaml:"passthrough-tcp,omitempty" json:"passthrough_tcp,omitempty" mapstructure:"passthrough-tcp"` // must be false; validated with ErrTCPPassthroughUnsupported
+	// Tenant, when set, names the tenant the route belongs to. Its pool names
+	// the same one, and its hosts are exact and serve no other tenant. Its
+	// connections are counted through Deps.Meter.
+	Tenant string `yaml:"tenant,omitempty" json:"tenant,omitempty" mapstructure:"tenant"`
+	// ClientRanges lists the address ranges the route is open to, such as
+	// "192.0.2.0/24". A route with a tenant that lists none admits nobody. A
+	// route without a tenant that lists none is open to every address.
+	ClientRanges []string `yaml:"client-ranges,omitempty" json:"client_ranges,omitempty" mapstructure:"client-ranges"`
 }
 
 // AuthRequirements declares what the auth chain must enforce for a
@@ -152,6 +160,9 @@ type BackendPoolConfig struct {
 	TLS                 BackendTLSConfig `yaml:"tls,omitempty" json:"tls,omitempty" mapstructure:"tls"`
 	MaxIdleConnsPerHost int              `yaml:"max-idle-conns-per-host,omitempty" json:"max_idle_conns_per_host,omitempty" mapstructure:"max-idle-conns-per-host"`
 	IdleConnTimeout     time.Duration    `yaml:"idle-conn-timeout,omitempty" json:"idle_conn_timeout,omitempty" mapstructure:"idle-conn-timeout"`
+	// Tenant, when set, names the tenant whose network holds the backends. It
+	// is given to Deps.Dial for each connection to them.
+	Tenant string `yaml:"tenant,omitempty" json:"tenant,omitempty" mapstructure:"tenant"`
 }
 
 // BackendConfig describes a single backend endpoint.
@@ -182,11 +193,14 @@ func (c *Config) Validate() error {
 	if err := validateListeners(c.Listeners); err != nil {
 		return err
 	}
-	poolIDs, err := validatePools(c.Pools)
+	poolTenants, err := validatePools(c.Pools)
 	if err != nil {
 		return err
 	}
-	return validateRoutes(c.Routes, poolIDs)
+	if err := validateRoutes(c.Routes, poolTenants); err != nil {
+		return err
+	}
+	return validateTenants(c.Routes, poolTenants)
 }
 
 func validateListeners(listeners []ListenerConfig) error {
@@ -215,17 +229,21 @@ func validateListeners(listeners []ListenerConfig) error {
 	return nil
 }
 
-func validatePools(pools []BackendPoolConfig) (map[string]struct{}, error) {
-	ids := make(map[string]struct{}, len(pools))
+// validatePools returns the tenant of each pool by the pool's ID.
+func validatePools(pools []BackendPoolConfig) (map[string]string, error) {
+	tenants := make(map[string]string, len(pools))
 	for i := range pools {
 		p := &pools[i]
 		if p.ID == "" {
 			return nil, &ConfigError{Kind: "pool", Err: ErrPoolIDRequired}
 		}
-		if _, dup := ids[p.ID]; dup {
+		if _, dup := tenants[p.ID]; dup {
 			return nil, &ConfigError{Kind: "pool", ID: p.ID, Err: ErrDuplicatePoolID}
 		}
-		ids[p.ID] = struct{}{}
+		tenants[p.ID] = p.Tenant
+		if p.Tenant != strings.TrimSpace(p.Tenant) {
+			return nil, &ConfigError{Kind: "pool", ID: p.ID, Err: ErrTenantInvalid}
+		}
 		if len(p.Backends) == 0 {
 			return nil, &ConfigError{Kind: "pool", ID: p.ID, Err: ErrNoBackends}
 		}
@@ -245,10 +263,46 @@ func validatePools(pools []BackendPoolConfig) (map[string]struct{}, error) {
 			return nil, &ConfigError{Kind: "pool", ID: p.ID, Err: err}
 		}
 	}
-	return ids, nil
+	return tenants, nil
 }
 
-func validateRoutes(routes []RouteConfig, poolIDs map[string]struct{}) error {
+// validateTenants checks that no route mixes two tenants, and the client
+// ranges of each. poolTenants holds the tenant of each pool by its ID.
+func validateTenants(routes []RouteConfig, poolTenants map[string]string) error {
+	hosts := make(map[string]string)
+	for i := range routes {
+		r := &routes[i]
+		refuse := func(err error) error { return &ConfigError{Kind: "route", ID: r.ID, Err: err} }
+		if r.Tenant != strings.TrimSpace(r.Tenant) {
+			return refuse(ErrTenantInvalid)
+		}
+		if r.Tenant != poolTenants[r.PoolID] {
+			return refuse(ErrTenantMismatch)
+		}
+		if r.Tenant != "" && len(r.Hosts) == 0 {
+			return refuse(ErrTenantHostRequired)
+		}
+		for _, h := range r.Hosts {
+			h = routeHost(h)
+			if r.Tenant != "" && (h == "" || h == WildcardHost) {
+				return refuse(ErrTenantHostRequired)
+			}
+			if tenant, shared := hosts[h]; shared && tenant != r.Tenant {
+				return refuse(ErrHostOfTwoTenants)
+			}
+			hosts[h] = r.Tenant
+		}
+		if r.Tenant == "" && r.ClientRanges != nil && len(r.ClientRanges) == 0 {
+			return refuse(ErrClientRangesEmpty)
+		}
+		if _, err := parseClientRanges(r.ClientRanges); err != nil {
+			return refuse(err)
+		}
+	}
+	return nil
+}
+
+func validateRoutes(routes []RouteConfig, poolTenants map[string]string) error {
 	seen := make(map[string]struct{}, len(routes))
 	for i := range routes {
 		r := &routes[i]
@@ -274,7 +328,7 @@ func validateRoutes(routes []RouteConfig, poolIDs map[string]struct{}) error {
 		if r.PoolID == "" {
 			return &ConfigError{Kind: "route", ID: r.ID, Err: ErrRoutePoolRequired}
 		}
-		if _, ok := poolIDs[r.PoolID]; !ok {
+		if _, ok := poolTenants[r.PoolID]; !ok {
 			return &ConfigError{Kind: "route", ID: r.ID, Err: ErrUnknownPoolID}
 		}
 		hasTokenPath := r.Auth.Mode == AuthModeToken || r.Auth.Mode == AuthModeMTLSOrToken
