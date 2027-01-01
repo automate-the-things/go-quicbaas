@@ -24,6 +24,8 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -92,6 +94,27 @@ func TestServer_Logout(t *testing.T) {
 				}
 			}
 			mockSvc.AssertExpectations(t)
+		})
+	}
+}
+
+// The codes the service gives a failed sign-out, as a gRPC client sees them.
+func TestServer_LogoutServiceCodes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  *qberrors.QBError
+		want codes.Code
+	}{
+		"ambiguous": {&qberrors.QBError{Code: qberrors.ErrConflict, Op: "service.Logout",
+			Err: &iam.SessionEndAmbiguousError{SessionID: "secret-session"}}, codes.FailedPrecondition},
+		"unavailable": {qberrors.New(qberrors.ErrUnavailable, "service.Logout", "unavailable"), codes.Unavailable},
+		"store":       {qberrors.New(qberrors.ErrStorage, "service.Logout", "failed"), codes.Internal},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, mockSvc := createTestServerWithMockService(t)
+			mockSvc.On("Logout", mock.Anything, mock.Anything).Return(nil, tc.err).Once()
+			_, err := srv.Logout(context.Background(), &pb.LogoutRequest{AccessToken: "tok"})
+			assert.Equal(t, tc.want, status.Code(err))
+			assert.NotContains(t, err.Error(), "secret-session")
 		})
 	}
 }

@@ -763,6 +763,74 @@ func TestXKMSLoginPlatformToken_PasskeyLoginLogoutRevokesThePlatformSession(t *t
 	assert.Error(t, err, "logout revokes the platform access token")
 }
 
+// TestXKMSLoginPlatformToken_LogoutWithoutABodyEndsTheRefreshToken proves a
+// logout that names no refresh credential still ends the session's own, and
+// leaves another login of the account alone.
+func TestXKMSLoginPlatformToken_LogoutWithoutABodyEndsTheRefreshToken(t *testing.T) {
+	srv, components, user := newActivePasskeyLoginNode(t)
+	router := lifecycleRouter(t, srv, newLifecycleStub(user.ID))
+	login := passkeyLoginTokens(t, router)
+	other := passkeyLoginTokens(t, router)
+
+	rec := postLifecycleRoute(router, "/api/v1/auth/logout", login.AccessToken, "{}")
+
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	_, err := components.GetOIDCProvider().ValidateAccessToken(context.Background(), login.AccessToken)
+	assert.Error(t, err, "logout revokes the platform access token")
+	refresh := postLifecycleRoute(router, "/api/v1/auth/refresh", "", refreshBody(login.RefreshToken))
+	assert.Equal(t, http.StatusUnauthorized, refresh.Code, refresh.Body.String())
+	_, err = components.GetOIDCProvider().ValidateAccessToken(context.Background(), other.AccessToken)
+	assert.NoError(t, err, "the other login's bearer stays live")
+	renewed := postLifecycleRoute(router, "/api/v1/auth/refresh", "", refreshBody(other.RefreshToken))
+	assert.Equal(t, http.StatusOK, renewed.Code, renewed.Body.String())
+}
+
+// TestXKMSLoginPlatformToken_LogoutWithoutRecordsIsUnavailable proves a node
+// with no session records refuses the logout and leaves the bearer live.
+func TestXKMSLoginPlatformToken_LogoutWithoutRecordsIsUnavailable(t *testing.T) {
+	srv, components, user := newActivePasskeyLoginNode(t)
+	router := lifecycleRouter(t, srv, newLifecycleStub(user.ID))
+	login := passkeyLoginTokens(t, router)
+	concrete, ok := components.(*iamComponents)
+	require.True(t, ok, "components are %T", components)
+	concrete.sessionManager = nil
+
+	rec := postLifecycleRoute(router, "/api/v1/auth/logout", login.AccessToken, "{}")
+
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	_, err := components.GetOIDCProvider().ValidateAccessToken(context.Background(), login.AccessToken)
+	assert.NoError(t, err, "a refused logout leaves the bearer live")
+}
+
+// TestXKMSLoginPlatformToken_LogoutErrorCodes proves which code each failure
+// to end the session answers with, and that the cause is not shown.
+func TestXKMSLoginPlatformToken_LogoutErrorCodes(t *testing.T) {
+	srv, _, user := newActivePasskeyLoginNode(t)
+	hosted, err := newXKMSLoginPlatformTokenModule(srv, newLifecycleStub(user.ID), []string{platformTokenLoginRoute}, xkmsPasskeyLoginRoutes)
+	require.NoError(t, err)
+	acceptPasskeyLoginFactors(t, hosted)
+	module, ok := hosted.(*xkmsLoginPlatformTokenModule)
+	require.True(t, ok, "hosted module is %T", hosted)
+	router := moduleRouter(hosted)
+	login := passkeyLoginTokens(t, router)
+
+	cause := errors.New("secret-cause")
+	for name, tc := range map[string]struct {
+		err  error
+		code int
+	}{
+		"ambiguous":      {errors.Join(&iam.SessionEndAmbiguousError{SessionID: "secret-cause"}, cause), http.StatusConflict},
+		"unavailable":    {&iam.SessionEndUnavailableError{}, http.StatusServiceUnavailable},
+		"liveness store": {&platformtoken.LivenessCheckError{Cause: cause}, http.StatusServiceUnavailable},
+		"other":          {&iam.SessionEndError{Op: "revoke", Cause: cause}, http.StatusInternalServerError},
+	} {
+		module.revokeToken = func(context.Context, *iam.OIDCProvider, string) error { return tc.err }
+		rec := postLifecycleRoute(router, "/api/v1/auth/logout", login.AccessToken, "{}")
+		assert.Equal(t, tc.code, rec.Code, name)
+		assert.NotContains(t, rec.Body.String(), "secret-cause", name)
+	}
+}
+
 // TestXKMSLoginPlatformToken_LogoutRefusesAnotherSessionsToken proves a
 // logout revokes nothing when its body names a token outside the bearer's
 // session: another session's access token, another session's refresh
