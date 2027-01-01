@@ -17,7 +17,6 @@ import (
 	"context"
 	"crypto"
 	"crypto/x509"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -759,19 +758,6 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// success. By the time we reach this point it is guaranteed to exist, so
 	// quicbaas must NOT attempt to create it (and must never re-create the
 	// retired "default" tenant, which qrdb permanently reserves and rejects).
-	// The orchestrator daemon-client bootstrap below registers its OAuth2 app
-	// under qrdbsdk.SystemTenantID, which already has its tenant row in place.
-
-	// Bootstrap the orchestrator's own OAuth2 client for outbound daemon
-	// RPCs. The orchestrator presents a JWT minted from these credentials
-	// to every daemon it dispatches work to. Stored on the Server so the
-	// orchestration lifecycle can wire it into the RemoteBackendResolver.
-	orchClient, orchErr := s.ensureOrchestratorDaemonClient(context.Background(), appManager)
-	if orchErr != nil {
-		s.logger.WithError(orchErr).Warn("Failed to bootstrap orchestrator daemon client — remote daemon dispatch will be disabled until this succeeds")
-	} else {
-		s.orchestratorDaemonClient = orchClient
-	}
 
 	// InviteStore must be persistent: an operator may redeem the first-boot
 	// activation URL minutes or hours after the daemon starts, possibly across
@@ -851,9 +837,6 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		components.firstBootClaims = claims
 	}
 	components.provisioner = s.newTenantProvisioner(components)
-
-	// (Default tenant was created earlier, before the orchestrator
-	// daemon-client bootstrap that depends on it.)
 
 	// First-boot bootstrap: when no admin assignments exist, create a
 	// pending admin user and print an activation invite so the operator
@@ -2247,108 +2230,6 @@ func (s *Server) buildIAMServer(getter iamComponentsGetter) iampb.IAMServiceServ
 	return iamServer
 }
 
-// OrchestratorDaemonClientAppName is the fixed OAuth2 application name the
-// central uses for its own outbound calls to remote fleet node daemons. The name
-// is stable across restarts so the app is created once per data directory.
-const OrchestratorDaemonClientAppName = "quicbaas-orchestrator-daemon-client"
-
-// ensureOrchestratorDaemonClient ensures the central's well-known OAuth2
-// application for daemon dispatch exists. Idempotent across restarts: on
-// the first start it creates the app via AppManager.RegisterApp and caches
-// the plaintext client_secret to disk under the data directory; on
-// subsequent starts the cached credentials are returned without creating a
-// duplicate app.
-//
-// Storing the client_secret on the local filesystem is acceptable here
-// because (a) it lives alongside the CA root key which is at least as
-// sensitive, (b) the permissions are 0600, and (c) it never transits the
-// network — the central uses it to sign requests to daemons, which the
-// daemons validate against their own knowledge of the central's OIDC issuer.
-func (s *Server) ensureOrchestratorDaemonClient(ctx context.Context, appManager *iam.AppManager) (*OrchestratorDaemonClient, error) {
-	path := filepath.Join(s.config.Storage.DataDir, "orchestrator_daemon_client.json")
-
-	// The dispatch client's grant: the three service-surface scopes a remote
-	// daemon's gRPC spawn server checks on every inbound RPC. It is a grant,
-	// not a label — the token the central presents carries exactly what this
-	// application record holds (go-quicbaas#653) — and it is the whole of the
-	// central's authority AS A CLIENT of its own fleet. It confers nothing on
-	// the control plane, where the central acts under its own identity.
-	scopes := iam.DefaultFleetRuntimeScopes()
-
-	// Fast path: credentials already cached on disk. Trust the cache — on a
-	// corrupted file we re-bootstrap which is cheap. The cache short-circuits
-	// creation, so converge the grant here too: an application registered by a
-	// build that had no grants would otherwise keep its cached secret forever
-	// and never acquire one, leaving the fleet undispatchable after upgrade.
-	if existing, err := readOrchestratorDaemonClient(path); err == nil && existing != nil {
-		if appManager != nil {
-			if _, grantErr := appManager.GrantScopes(ctx, existing.TenantID, existing.ClientID, scopes); grantErr != nil {
-				return nil, &ServerCauseError{Message: "ensureOrchestratorDaemonClient: converge grant", Cause: grantErr}
-			}
-		}
-		return existing, nil
-	}
-
-	// The orchestrator client is provisioned under the control-plane system
-	// tenant (qrdbsdk.SystemTenantID), which qrdb's first-boot always
-	// provisions. Dispatching to daemons in other tenants requires a
-	// per-tenant client app; see ensureOrchestratorDaemonClientForTenant for
-	// that path. The system tenant hosts the orchestrator so the first-start
-	// flow works without explicit tenant management; other tenants are
-	// created on first dispatch.
-	systemTenant := qrdbsdk.SystemTenantID
-	app, err := appManager.RegisterApp(ctx, systemTenant, iam.RegisterAppOptions{
-		Name:           OrchestratorDaemonClientAppName,
-		GrantTypes:     []string{iam.GrantTypeClientCredentials},
-		ResponseTypes:  []string{},
-		ResourcePrefix: "orchestrator",
-		Scopes:         scopes,
-	})
-	if err != nil {
-		// If the app already exists from a prior run but the cache file is
-		// gone, we can't recover the plaintext secret (AppManager never
-		// stores it). Rotate the secret to get a fresh plaintext.
-		if strings.Contains(err.Error(), "already") {
-			return nil, &ServerCauseError{Message: fmt.Sprintf("ensureOrchestratorDaemonClient: app %q exists but cache %q is missing — delete the app via `quicbaas iam app delete` and restart to re-bootstrap", OrchestratorDaemonClientAppName, path), Cause: err}
-		}
-		return nil, &ServerCauseError{Message: "ensureOrchestratorDaemonClient: register app", Cause: err}
-	}
-
-	client := &OrchestratorDaemonClient{
-		ClientID:     app.ClientID,
-		ClientSecret: app.ClientSecret, // plaintext — only visible here
-		Scopes:       append([]string(nil), scopes...),
-		TenantID:     systemTenant,
-	}
-	if err := writeOrchestratorDaemonClient(path, client); err != nil {
-		return nil, &ServerCauseError{Message: "ensureOrchestratorDaemonClient: persist cache", Cause: err}
-	}
-	s.logger.Infof("Bootstrapped orchestrator daemon client (app=%q, client_id=%s) — credentials cached at %s",
-		OrchestratorDaemonClientAppName, client.ClientID, path)
-	return client, nil
-}
-
-// readOrchestratorDaemonClient loads cached credentials from disk. Returns
-// (nil, nil) when the file is missing; any other read/unmarshal error is
-// returned so the caller can log and re-bootstrap.
-func readOrchestratorDaemonClient(path string) (*OrchestratorDaemonClient, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	var c OrchestratorDaemonClient
-	if err := json.Unmarshal(raw, &c); err != nil {
-		return nil, err
-	}
-	if c.ClientID == "" || c.ClientSecret == "" {
-		return nil, errors.New("orchestrator daemon client cache missing required fields")
-	}
-	return &c, nil
-}
-
 // AdminTenantID is the tenant that owns the canonical admin role and the
 // bootstrap admin user. qrdb's first-boot seeds the built-in roles and the
 // admin user in the system tenant; the broker reconciles against that single
@@ -2399,23 +2280,6 @@ func reconcileAdminRole(ctx context.Context, identityStore *iam.IdentityStore) e
 	// surface it verbatim so the caller does not mistake it for a
 	// reconciliation gap.
 	return err
-}
-
-// writeOrchestratorDaemonClient persists the central's daemon-dispatch
-// credentials with 0600 permissions via atomic rename.
-func writeOrchestratorDaemonClient(path string, c *OrchestratorDaemonClient) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	raw, err := json.MarshalIndent(c, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }
 
 // oidcRotationOp names the hosted OIDC signing key rotation in tenant-binding

@@ -32,7 +32,6 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	"golang.org/x/oauth2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
@@ -150,12 +149,6 @@ func serveRecoverLinkNode(t *testing.T, cert tls.Certificate, clientCAs *x509.Ce
 	return node, lis.Addr().String()
 }
 
-type recoverLinkToken struct{}
-
-func (recoverLinkToken) Token(context.Context) (*oauth2.Token, error) {
-	return &oauth2.Token{AccessToken: "node-link-bearer"}, nil
-}
-
 // statusThroughRecoveredRecord dials the node at addr as the recovered
 // registration describes it and asks it for a session's status.
 func statusThroughRecoveredRecord(t *testing.T, got *iam.FleetRegistrarRequest, addr string, ca *recoverLinkCA) error {
@@ -175,9 +168,8 @@ func statusThroughRecoveredRecord(t *testing.T, got *iam.FleetRegistrarRequest, 
 			Kind:     orchestration.FleetNodeKindDaemon,
 			Metadata: got.Metadata,
 		},
-		Backend:     "acp",
-		Logger:      logger.NewAdapter(log),
-		TokenSource: recoverLinkToken{},
+		Backend: "acp",
+		Logger:  logger.NewAdapter(log),
 		ClientTLSConfig: &tls.Config{
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{controlPlane},

@@ -42,7 +42,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"golang.org/x/oauth2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
@@ -352,13 +351,6 @@ func startFleetNodeProcess(t *testing.T, files nodeLinkFiles) string {
 	}
 }
 
-// nodeLinkBearer is the control plane's bearer token source for the node.
-type nodeLinkBearer struct{}
-
-func (nodeLinkBearer) Token(context.Context) (*oauth2.Token, error) {
-	return &oauth2.Token{AccessToken: "node-link-bearer"}, nil
-}
-
 // remoteBackend is the control plane's backend for the node, registered as
 // principal and dialed with the control plane's certificate.
 func (n *nodeLinkNode) remoteBackend(t *testing.T, principal, keyPin string) *orchestration.RemoteACPBackend {
@@ -376,9 +368,8 @@ func (n *nodeLinkNode) remoteBackend(t *testing.T, principal, keyPin string) *or
 				orchestration.FleetNodePrincipalKeyMetadataKey: keyPin,
 			},
 		},
-		Backend:     nodeLinkBackend,
-		Logger:      newTestLogger(t),
-		TokenSource: nodeLinkBearer{},
+		Backend: nodeLinkBackend,
+		Logger:  newTestLogger(t),
 		ClientTLSConfig: &tls.Config{
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{n.controlPlane},
@@ -660,7 +651,6 @@ func TestNodeLinkMTLS_EnrolThroughTheIssuerAndSpawn(t *testing.T) {
 		Registration: registration,
 		Backend:      nodeLinkBackend,
 		Logger:       newTestLogger(t),
-		TokenSource:  nodeLinkBearer{},
 		ClientTLSConfig: &tls.Config{
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{nodeLinkCredential(t, ca)},
