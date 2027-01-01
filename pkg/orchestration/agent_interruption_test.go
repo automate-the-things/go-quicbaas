@@ -245,11 +245,11 @@ func TestAgentTransportLoss_MidPromptIsAnInterruption(t *testing.T) {
 	server := daemon.server
 
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		TokenSource:  testBearerTokenSource(),
-		ConnDialer:   daemon.dialer(),
+		Registration:    newDaemonRegistration(),
+		Backend:         "acp",
+		Logger:          &agentTestLogger{},
+		ClientTLSConfig: testDaemonTLS(t),
+		ConnDialer:      daemon.dialer(),
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
