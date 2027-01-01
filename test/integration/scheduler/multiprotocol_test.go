@@ -549,16 +549,91 @@ func testJobHistory(t *testing.T, ctx context.Context, protocol schedulerProtoco
 	})
 
 	t.Run("get history with pagination", func(t *testing.T) {
-		req := &service.GetSchedulerJobHistoryRequest{
-			JobID: jobID,
-			Limit: 5,
-		}
-		resp, err := protocol.GetJobHistory(ctx, req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-		t.Logf("[%s] Paginated history: %d executions, hasMore=%v",
-			protocol.Name(), len(resp.Executions), resp.HasMore)
+		testJobHistoryPages(t, ctx, protocol, prefix)
 	})
+}
+
+// testJobHistoryPages runs a job often enough for two pages of history and
+// reads the second page with the cursor the first one returned.
+func testJobHistoryPages(t *testing.T, ctx context.Context, protocol schedulerProtocol, prefix string) {
+	t.Helper()
+
+	const (
+		pageSize = 5
+		runs     = pageSize + 2
+	)
+
+	// A recurring job is pending again after each run, so it can be triggered
+	// repeatedly. Its own schedule is a year away, and its handler is one the
+	// server registers: a job without a handler fails before it runs and
+	// records no execution.
+	createResp, err := protocol.CreateJob(ctx, &service.CreateSchedulerJobRequest{
+		Name:     fmt.Sprintf("%s-pages", prefix),
+		Type:     service.SchedulerJobTypeRecurring,
+		Handler:  "noop",
+		Schedule: "0 0 1 1 *",
+		Priority: 10,
+		Timeout:  1 * time.Minute,
+	})
+	require.NoError(t, err, "CreateJob failed for %s", protocol.Name())
+	jobID := createResp.Job.ID
+	defer func() {
+		_, _ = protocol.DeleteJob(ctx, &service.DeleteSchedulerJobRequest{JobID: jobID, Force: true})
+	}()
+
+	// Each run is recorded before the next trigger, which only a pending job
+	// accepts.
+	var all []*service.SchedulerJobExecution
+	for run := 1; run <= runs; run++ {
+		_, err := protocol.TriggerJob(ctx, &service.TriggerSchedulerJobRequest{JobID: jobID})
+		require.NoError(t, err, "trigger %d failed for %s", run, protocol.Name())
+
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			resp, err := protocol.GetJobHistory(ctx, &service.GetSchedulerJobHistoryRequest{JobID: jobID, Limit: 100})
+			require.NoError(t, err, "GetJobHistory failed for %s", protocol.Name())
+			all = resp.Executions
+			if len(all) >= run {
+				break
+			}
+			require.True(t, time.Now().Before(deadline),
+				"%s: run %d was not recorded, the history holds %d", protocol.Name(), run, len(all))
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	require.Len(t, all, runs, "%s: one execution per trigger", protocol.Name())
+
+	first, err := protocol.GetJobHistory(ctx, &service.GetSchedulerJobHistoryRequest{JobID: jobID, Limit: pageSize})
+	require.NoError(t, err, "first page failed for %s", protocol.Name())
+	require.Len(t, first.Executions, pageSize, "%s: the first page is full", protocol.Name())
+	require.True(t, first.HasMore, "%s: the first page announces another", protocol.Name())
+	require.NotEmpty(t, first.NextCursor, "%s: the first page returns a cursor", protocol.Name())
+
+	second, err := protocol.GetJobHistory(ctx, &service.GetSchedulerJobHistoryRequest{
+		JobID:  jobID,
+		Limit:  pageSize,
+		Cursor: first.NextCursor,
+	})
+	require.NoError(t, err, "second page failed for %s", protocol.Name())
+	require.Len(t, second.Executions, runs-pageSize, "%s: the second page holds the rest", protocol.Name())
+	assert.False(t, second.HasMore, "%s: the second page is the last", protocol.Name())
+	assert.Empty(t, second.NextCursor, "%s: the last page returns no cursor", protocol.Name())
+
+	onFirst := make(map[uint64]bool, pageSize)
+	paged := make([]uint64, 0, runs)
+	for _, exec := range first.Executions {
+		onFirst[exec.ID] = true
+		paged = append(paged, exec.ID)
+	}
+	for _, exec := range second.Executions {
+		assert.False(t, onFirst[exec.ID], "%s: execution %d is on both pages", protocol.Name(), exec.ID)
+		paged = append(paged, exec.ID)
+	}
+	recorded := make([]uint64, 0, runs)
+	for _, exec := range all {
+		recorded = append(recorded, exec.ID)
+	}
+	assert.ElementsMatch(t, recorded, paged, "%s: the two pages together hold every execution", protocol.Name())
 }
 
 func testSchedulerStatus(t *testing.T, ctx context.Context, protocol schedulerProtocol) {
@@ -1047,6 +1122,7 @@ func (c *embeddedProtocolClient) CreateJob(ctx context.Context, req *service.Cre
 		Name:        req.Name,
 		Description: req.Description,
 		JobType:     convertServiceJobTypeToSDK(req.Type),
+		Handler:     req.Handler,
 		Schedule:    req.Schedule,
 		Delay:       req.Delay,
 		Payload:     req.Payload,
