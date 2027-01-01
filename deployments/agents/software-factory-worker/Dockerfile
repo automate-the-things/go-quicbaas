@@ -154,7 +154,13 @@ ARG PROTOC_GEN_GO_GRPC_VERSION
 # by this toolchain, at the pin CI's own gopls would be.
 ARG GOPLS_VERSION
 
-# The dependency floors gopls and gosec are built with (toolchain.mk's
+# gitleaks, the credential scanner the ai-native diff guard runs (installed in
+# the runtime stage below). Its release binaries are linked with a Go and
+# dependencies that carry fixed CVEs, so it is built here from its module at
+# this pin, the version CI runs, like gosec and gopls.
+ARG GITLEAKS_VERSION
+
+# The dependency floors gopls, gosec and gitleaks are built with (toolchain.mk's
 # GO_TOOL_DEPENDENCY_FLOORS, which says which CVEs they close). Space-separated
 # module@version pairs; no default, for the same reason as the pins above.
 ARG GO_TOOL_DEPENDENCY_FLOORS
@@ -171,8 +177,8 @@ ENV CGO_ENABLED=0 GOBIN=/toolchain/bin
 
 RUN --mount=type=secret,id=devcache_goproxy \
     set -eux; \
-    if [ -z "${GOLANGCI_VERSION:-}" ] || [ -z "${GOSEC_VERSION:-}" ] || [ -z "${GOVULNCHECK_VERSION:-}" ] || [ -z "${ACTIONLINT_VERSION:-}" ] || [ -z "${GOPLS_VERSION:-}" ] || [ -z "${GO_TOOL_DEPENDENCY_FLOORS:-}" ] || [ -z "${PROTOC_GEN_GO_VERSION:-}" ] || [ -z "${PROTOC_GEN_GO_GRPC_VERSION:-}" ]; then \
-        echo "GOLANGCI_VERSION, GOSEC_VERSION, GOVULNCHECK_VERSION, ACTIONLINT_VERSION, GOPLS_VERSION, GO_TOOL_DEPENDENCY_FLOORS, PROTOC_GEN_GO_VERSION and PROTOC_GEN_GO_GRPC_VERSION are required build arguments." >&2; \
+    if [ -z "${GOLANGCI_VERSION:-}" ] || [ -z "${GOSEC_VERSION:-}" ] || [ -z "${GOVULNCHECK_VERSION:-}" ] || [ -z "${ACTIONLINT_VERSION:-}" ] || [ -z "${GOPLS_VERSION:-}" ] || [ -z "${GITLEAKS_VERSION:-}" ] || [ -z "${GO_TOOL_DEPENDENCY_FLOORS:-}" ] || [ -z "${PROTOC_GEN_GO_VERSION:-}" ] || [ -z "${PROTOC_GEN_GO_GRPC_VERSION:-}" ]; then \
+        echo "GOLANGCI_VERSION, GOSEC_VERSION, GOVULNCHECK_VERSION, ACTIONLINT_VERSION, GOPLS_VERSION, GITLEAKS_VERSION, GO_TOOL_DEPENDENCY_FLOORS, PROTOC_GEN_GO_VERSION and PROTOC_GEN_GO_GRPC_VERSION are required build arguments." >&2; \
         echo "Build with 'make build-worker-image', which passes the Makefile's pins." >&2; \
         exit 1; \
     fi; \
@@ -187,7 +193,7 @@ RUN --mount=type=secret,id=devcache_goproxy \
     go install "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"; \
     go install "google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOC_GEN_GO_VERSION}"; \
     go install "google.golang.org/grpc/cmd/protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION}"; \
-    # gopls and gosec are the two tools this image ships whose own newest
+    # gopls, gosec and gitleaks are the tools this image ships whose own newest
     # releases carry vulnerable dependencies, and `go install tool@version`
     # cannot change a dependency. So each is built from a throwaway module:
     # require the tool at its pin, raise every floor the tool already depends
@@ -216,7 +222,7 @@ RUN --mount=type=secret,id=devcache_goproxy \
         done; \
         if [ -n "$floors" ]; then go get $floors; fi; \
         if [ -n "$5" ]; then go mod edit -replace "$5=$5@$held"; fi; \
-        go build -ldflags "$4" -o "${GOBIN}/$1" "$2"; \
+        go build -trimpath -ldflags "$4" -o "${GOBIN}/$1" "$2"; \
         cd /; \
         rm -rf "$dir"; \
     }; \
@@ -230,8 +236,17 @@ RUN --mount=type=secret,id=devcache_goproxy \
     # golang.org/x/mod requires a newer x/tools -- for x/mod's own tests, not
     # its code. So x/tools is held at gopls's version while x/mod is raised.
     build_with_floors gopls "golang.org/x/tools/gopls" "${GOPLS_VERSION}" "" "golang.org/x/tools"; \
+    # gitleaks stamps its version as its release build does (goreleaser's
+    # -X version.Version, without the v); a bare build reports "version is
+    # set by build process". It is moved out of GOBIN, which the runtime
+    # stage copies to GOPATH/bin, because the runtime stage installs it in
+    # /usr/local/bin, where the diff guard and the toolchain probe run it.
+    build_with_floors gitleaks "github.com/zricethezav/gitleaks/v8" "${GITLEAKS_VERSION}" "-X github.com/zricethezav/gitleaks/v8/version.Version=${GITLEAKS_VERSION#v}" ""; \
+    mkdir -p /toolchain/gitleaks; \
+    mv "${GOBIN}/gitleaks" /toolchain/gitleaks/gitleaks; \
     "${GOBIN}/gopls" version; \
-    "${GOBIN}/gosec" -version
+    "${GOBIN}/gosec" -version; \
+    /toolchain/gitleaks/gitleaks version
 
 FROM debian:trixie-slim
 
@@ -929,33 +944,20 @@ RUN set -eux; \
 
 # GITLEAKS, the credential scanner the ai-native diff guard runs on every pushed
 # diff inside this image (pkg/sdlc/diff_guard.go; a missing scanner parks the
-# task). FROM THE RELEASE TARBALL, as gh above: the version and each
-# architecture's SHA-256 are the repository's pins (pkg/version/toolchain.mk:
-# GITLEAKS_VERSION, GITLEAKS_SHA256_*), the version CI runs, taken from the
-# release's gitleaks_<version>_checksums.txt and passed in with no default
-# here. The digest is CHECKED.
+# task). BUILT FROM SOURCE in the toolchain stage at the repository's pin
+# (pkg/version/toolchain.mk GITLEAKS_VERSION, the version CI runs) with this
+# image's Go and the GO_TOOL_DEPENDENCY_FLOORS, every module verified against
+# the checksum database: the release binaries are linked with a Go and
+# dependencies that carry fixed CVEs, which the trivy gate refuses. Only the
+# binary is copied here; the build proves it reports the pinned version.
 ARG GITLEAKS_VERSION
-ARG GITLEAKS_SHA256_X86_64
-ARG GITLEAKS_SHA256_AARCH64
+COPY --from=toolchain --chown=root:root --chmod=0755 /toolchain/gitleaks/gitleaks /usr/local/bin/gitleaks
 RUN set -eux; \
-    if [ -z "${GITLEAKS_VERSION:-}" ] || [ -z "${GITLEAKS_SHA256_X86_64:-}" ] || [ -z "${GITLEAKS_SHA256_AARCH64:-}" ]; then \
-        echo "GITLEAKS_VERSION, GITLEAKS_SHA256_X86_64 and GITLEAKS_SHA256_AARCH64 are required build arguments." >&2; \
+    if [ -z "${GITLEAKS_VERSION:-}" ]; then \
+        echo "GITLEAKS_VERSION is a required build argument." >&2; \
         echo "Build with 'make build-worker-image', which passes the repository's pins." >&2; \
         exit 1; \
     fi; \
-    arch="$(uname -m)"; \
-    case "$arch" in \
-        x86_64) platform="linux_x64"; sum="$GITLEAKS_SHA256_X86_64" ;; \
-        aarch64) platform="linux_arm64"; sum="$GITLEAKS_SHA256_AARCH64" ;; \
-        *) echo "no pinned gitleaks release for $arch" >&2; exit 1 ;; \
-    esac; \
-    tarball="gitleaks_${GITLEAKS_VERSION#v}_${platform}.tar.gz"; \
-    curl -fsSL -o "/tmp/$tarball" "https://github.com/gitleaks/gitleaks/releases/download/${GITLEAKS_VERSION}/$tarball"; \
-    mkdir -p /tmp/gitleaks; \
-    echo "$sum  /tmp/$tarball" | sha256sum -c -; \
-    tar -xzf "/tmp/$tarball" -C "/tmp/gitleaks" gitleaks; \
-    install -m 0755 /tmp/gitleaks/gitleaks /usr/local/bin/gitleaks; \
-    rm -rf "/tmp/$tarball" /tmp/gitleaks; \
     test "$(gitleaks version | sed -e 's/^v//')" = "${GITLEAKS_VERSION#v}"
 
 # THE GUARD'S OWN GITLEAKS CONFIG (image.go GitleaksGuardDir). The pushed-diff

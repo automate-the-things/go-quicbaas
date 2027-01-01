@@ -25,7 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcp-go/server/servertest"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -72,7 +72,7 @@ func TestBarrierEnableEncryptionNative_TenantMigrationOutlivesRequest(t *testing
 	releaseMigration := func() { releaseOnce.Do(func() { close(mig.release) }) }
 
 	native := qrdbapimcp.NewServer(nil, nil, "", qrdbapimcp.WithEncryptionMigrator(mig))
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(native.MCPServer())
+	httpSrv := servertest.NewTestStreamableHTTPServer(native.MCPServer())
 	tr, err := sdkmcp.New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
 	if err != nil {
 		httpSrv.Close()
