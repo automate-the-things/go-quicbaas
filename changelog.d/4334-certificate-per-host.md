@@ -4,6 +4,7 @@
   handshake** (#4334). `Deps.Certificates` takes a source that returns the
   certificate of a host with a `crypto.Signer`, so the private key can stay in
   a key service. A name no route serves is refused in the handshake.
+  A request for another host than its handshake named is answered 421.
   `Engine.SetCertificates` replaces the source without a restart. Disabling a
   key stops new connections to its host only.
 
