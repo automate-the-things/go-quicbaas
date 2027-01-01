@@ -16,7 +16,9 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -36,6 +38,32 @@ func checkShippedSeal(cfg *Config) error {
 	return nil
 }
 
+// exampleServerConfigs returns every YAML file under examples/ that is a server
+// configuration: all of them, except the workflow definitions and the
+// config.yaml that an orchestration run.sh writes when it runs.
+func exampleServerConfigs(t *testing.T) []string {
+	t.Helper()
+	var paths []string
+	err := filepath.WalkDir("../../examples", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		if ext := filepath.Ext(path); ext != ".yaml" && ext != ".yml" {
+			return nil
+		}
+		if strings.HasPrefix(entry.Name(), "workflow") {
+			return nil
+		}
+		if ok, _ := filepath.Match("../../examples/orchestration/*/config.yaml", path); ok {
+			return nil
+		}
+		paths = append(paths, path)
+		return nil
+	})
+	require.NoError(t, err)
+	return paths
+}
+
 // TestShippedConfigs_SecretsRequireSeal fails when a shipped configuration has
 // no seal: such a node would refuse every secret.
 func TestShippedConfigs_SecretsRequireSeal(t *testing.T) {
@@ -45,6 +73,7 @@ func TestShippedConfigs_SecretsRequireSeal(t *testing.T) {
 		require.NoError(t, err)
 		paths = append(paths, found...)
 	}
+	paths = append(paths, exampleServerConfigs(t)...)
 	assert.Subset(t, paths, []string{
 		"../../.quicbaas.example.yaml",
 		"../../configs/file-local.yaml",
@@ -54,6 +83,7 @@ func TestShippedConfigs_SecretsRequireSeal(t *testing.T) {
 		"../../configs/raft-3-node/node1.yaml",
 		"../../configs/raft-3-node/node2.yaml",
 		"../../configs/raft-3-node/node3.yaml",
+		"../../examples/cluster-multicast-psk.yaml",
 	}, "the shipped configurations")
 
 	for _, p := range paths {
