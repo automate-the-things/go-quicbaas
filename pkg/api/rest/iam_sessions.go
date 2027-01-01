@@ -27,6 +27,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -379,6 +381,20 @@ func (h *IAMHandler) ListSessions(w http.ResponseWriter, r *http.Request) {
 	// listing is the admin surface: ListUserSessions. The Go SDK REST
 	// transport names the requested identity here first, and calls the admin
 	// surface only when this route refuses it with 403.
+	//
+	// This route serves no session to a system-tenant caller. One that names
+	// an identity is refused as forbidden, so that the SDK goes on to the
+	// admin surface, which decides with users:read.
+	subject, ok := requireSubject(w, r)
+	if !ok {
+		return
+	}
+	query := r.URL.Query()
+	if qrdbsdk.IsSystemTenant(subject.TenantID) && (query.Get("tenant_id") != "" || query.Get("user_id") != "") {
+		RespondIAMError(w, r, http.StatusForbidden,
+			NewIAMAPIError(ErrForbidden, "this route lists only the sessions of a tenant's own user"))
+		return
+	}
 	subject, callerID, ok := h.server.requireTenantUserSubject(w, r)
 	if !ok {
 		return
