@@ -88,6 +88,8 @@ type (
 	ControlPlaneConfig = reverseproxy.ControlPlaneConfig
 	// Deps is what the host supplies to an Engine.
 	Deps = reverseproxy.Deps
+	// DialFunc opens a connection to a backend in the network of a tenant.
+	DialFunc = reverseproxy.DialFunc
 	// Engine is the reverse proxy.
 	Engine = reverseproxy.Engine
 	// ListenerConfig is one address the engine listens on.
@@ -96,7 +98,7 @@ type (
 	ListenerError = reverseproxy.ListenerError
 	// ListenerStatus is one listener's configuration and bound address.
 	ListenerStatus = reverseproxy.ListenerStatus
-	// Meter counts the traffic of listeners that name a tenant.
+	// Meter counts the traffic of each tenant.
 	Meter = reverseproxy.Meter
 	// MetricsSnapshot is the engine's counters at one moment.
 	MetricsSnapshot = reverseproxy.MetricsSnapshot
@@ -158,6 +160,17 @@ var (
 	ErrTokenModeRequired              = reverseproxy.ErrTokenModeRequired
 	ErrPublicRouteChecks              = reverseproxy.ErrPublicRouteChecks
 	ErrIDevIDRequiresMTLS             = reverseproxy.ErrIDevIDRequiresMTLS
+	ErrTenantInvalid                  = reverseproxy.ErrTenantInvalid
+	ErrTenantMismatch                 = reverseproxy.ErrTenantMismatch
+	ErrTenantHostRequired             = reverseproxy.ErrTenantHostRequired
+	ErrHostOfTwoTenants               = reverseproxy.ErrHostOfTwoTenants
+	ErrInvalidClientRange             = reverseproxy.ErrInvalidClientRange
+	ErrClientRangesEmpty              = reverseproxy.ErrClientRangesEmpty
+	ErrDialRequired                   = reverseproxy.ErrDialRequired
+	ErrDialNoConnection               = reverseproxy.ErrDialNoConnection
+	ErrTenantCertificatesRequired     = reverseproxy.ErrTenantCertificatesRequired
+	ErrMeterRefusedConn               = reverseproxy.ErrMeterRefusedConn
+	ErrMeterNoConn                    = reverseproxy.ErrMeterNoConn
 )
 
 // New validates the configuration and returns an Engine that is ready to start.
