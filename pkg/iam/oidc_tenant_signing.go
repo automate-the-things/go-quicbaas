@@ -317,8 +317,11 @@ func (r *TenantSigningKeyResolver) heldPublicForKID(ctx context.Context, kid str
 // (the global key and every dedicated tenant key). A kid none of them
 // publishes may name a key a peer sharing the backend has just rotated in,
 // so each manager is then asked through its refresh-aware lookup, which
-// re-reads its version record at most once per unknownKIDRefreshInterval;
-// only then is the kid an UnknownKeyIDError.
+// re-reads its version record at most once per unknownKIDRefreshInterval,
+// and the first that holds the kid answers. When none does, the first error
+// of a manager that could not read its stored keys is returned, since the
+// kid may be one of those keys; the kid is an UnknownKeyIDError only when
+// every manager read its keys. The end of ctx ends the lookup with its error.
 func (r *TenantSigningKeyResolver) PublicForKID(ctx context.Context, kid string) (crypto.PublicKey, error) {
 	if pub := publicForKIDInJWKS(r.JWKS(ctx), kid); pub != nil {
 		return pub, nil
@@ -330,14 +333,21 @@ func (r *TenantSigningKeyResolver) PublicForKID(ctx context.Context, kid string)
 		}
 		return true
 	})
+	var readErr error
 	for _, mgr := range managers {
 		pub, err := mgr.PublicForKID(ctx, kid)
 		if err == nil {
 			return pub, nil
 		}
-		if !errors.As(err, new(*UnknownKeyIDError)) {
-			return nil, err
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
 		}
+		if readErr == nil && !errors.As(err, new(*UnknownKeyIDError)) {
+			readErr = err
+		}
+	}
+	if readErr != nil {
+		return nil, readErr
 	}
 	return nil, &UnknownKeyIDError{KID: kid}
 }
