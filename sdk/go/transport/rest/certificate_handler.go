@@ -267,7 +267,7 @@ func (h *certificateRESTHandler) handleIsRevoked(ctx context.Context, req interf
 		return nil, errors.NewInvalidInput("rest.certificate.IsRevoked", "serial number is required")
 	}
 	var wire isRevokedWire
-	endpoint := "/api/v1/certificate/revoked/" + url.PathEscape(r.SerialNumber)
+	endpoint := "/api/v1/xkms/ca/revoked/" + url.PathEscape(r.SerialNumber)
 	if err := h.transport.doJSONRequest(ctx, http.MethodGet, endpoint, nil, &wire); err != nil {
 		return nil, err
 	}
