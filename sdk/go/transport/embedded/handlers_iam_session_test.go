@@ -422,6 +422,8 @@ func subjectCtx(userID, tenantID string) context.Context {
 	return auth.SubjectIntoContext(context.Background(), interfaces.Subject{
 		ID:       userID,
 		TenantID: tenantID,
+
+		Authenticated: true,
 	})
 }
 

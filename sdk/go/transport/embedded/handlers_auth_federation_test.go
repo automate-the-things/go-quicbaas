@@ -291,13 +291,13 @@ func TestEmbeddedAuth_TypedNilRequest(t *testing.T) {
 }
 
 func subjectContext(userID, tenantID string) context.Context {
-	return auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: userID, TenantID: tenantID})
+	return auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: userID, TenantID: tenantID, Authenticated: true})
 }
 
 func TestEmbeddedAuth_GetSession(t *testing.T) {
 	svc, mgr := newSessionTestService(t)
 	seedSession(t, mgr, "sess-1", 10001, "t-1")
-	client := newAuthClient(t, &authTestService{sessions: svc.sessions})
+	client := newAuthClient(t, &authTestService{sessions: svc.sessions, sessionAccounts: svc.sessionAccounts})
 
 	s, err := client.GetSession(subjectContext("10001", "t-1"), "sess-1")
 	require.NoError(t, err)
@@ -310,7 +310,7 @@ func TestEmbeddedAuth_GetSession(t *testing.T) {
 func TestEmbeddedAuth_GetSession_Errors(t *testing.T) {
 	svc, mgr := newSessionTestService(t)
 	seedSession(t, mgr, "sess-1", 10001, "t-1")
-	client := newAuthClient(t, &authTestService{sessions: svc.sessions})
+	client := newAuthClient(t, &authTestService{sessions: svc.sessions, sessionAccounts: svc.sessionAccounts})
 
 	_, err := client.GetSession(context.Background(), "missing")
 	require.Error(t, err)
@@ -328,7 +328,7 @@ func TestEmbeddedAuth_ListSessions(t *testing.T) {
 	svc, mgr := newSessionTestService(t)
 	seedSession(t, mgr, "sess-1", 10001, "t-1")
 	seedSession(t, mgr, "sess-2", 20002, "t-1")
-	client := newAuthClient(t, &authTestService{sessions: svc.sessions})
+	client := newAuthClient(t, &authTestService{sessions: svc.sessions, sessionAccounts: svc.sessionAccounts})
 
 	resp, err := client.ListSessions(subjectContext("10001", "t-1"))
 	require.NoError(t, err)
@@ -338,7 +338,7 @@ func TestEmbeddedAuth_ListSessions(t *testing.T) {
 
 func TestEmbeddedAuth_ListSessions_Errors(t *testing.T) {
 	svc, _ := newSessionTestService(t)
-	client := newAuthClient(t, &authTestService{sessions: svc.sessions})
+	client := newAuthClient(t, &authTestService{sessions: svc.sessions, sessionAccounts: svc.sessionAccounts})
 
 	// Without a subject there is no current user to list for.
 	_, err := client.ListSessions(context.Background())

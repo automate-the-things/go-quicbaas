@@ -324,8 +324,8 @@ var (
 
 // endSubjects are the ways the caller, account endUserID, may be named.
 var endSubjects = map[string]interfaces.Subject{
-	"account id": {ID: "10001", TenantID: endTenant, IDKind: interfaces.SubjectIDUserID},
-	"username":   {ID: "alice", TenantID: endTenant, IDKind: interfaces.SubjectIDUsername},
+	"account id": {ID: "10001", TenantID: endTenant, IDKind: interfaces.SubjectIDUserID, Authenticated: true},
+	"username":   {ID: "alice", TenantID: endTenant, IDKind: interfaces.SubjectIDUsername, Authenticated: true},
 }
 
 func requireSessionDenied(t *testing.T, err error, reason string) {
@@ -421,7 +421,7 @@ func TestSessionEnd_DigitUsernameIsNotAnAccountID(t *testing.T) {
 			f := newSessionEndFixture(t)
 			f.svc.accounts = map[string]uint64{"20002": endUserID}
 			ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{
-				ID: "20002", TenantID: endTenant, IDKind: interfaces.SubjectIDUsername,
+				ID: "20002", TenantID: endTenant, IDKind: interfaces.SubjectIDUsername, Authenticated: true,
 			})
 			mine := f.login(endUserID, "sid-mine")
 			foreign := f.login(endOtherUserID, "sid-o")
