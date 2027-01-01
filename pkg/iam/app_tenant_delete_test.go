@@ -296,6 +296,33 @@ func TestDeleteAppInTenant_IncompleteDeleteIsAnError(t *testing.T) {
 	}
 }
 
+// unscopedAppStorage is an application store with the methods AppStorage
+// names and no others.
+type unscopedAppStorage struct{ AppStorage }
+
+// TestDeleteAppInTenant_StoreWithoutTenantDeleteIsRefused proves a store that
+// cannot delete within a tenant is refused, and that the delete which looks a
+// client up by its ID alone does not take its place.
+func TestDeleteAppInTenant_StoreWithoutTenantDeleteIsRefused(t *testing.T) {
+	ctx := context.Background()
+	storage := NewMemoryStorage()
+	if err := storage.CreateApp(ctx, &Application{ClientID: "c1", TenantID: "t1", Name: "app"}); err != nil {
+		t.Fatalf("CreateApp: %v", err)
+	}
+
+	err := NewAppManager(unscopedAppStorage{storage}, nil).DeleteAppInTenant(ctx, "t1", "c1")
+	var refusal *tenantDeleteUnsupportedError
+	if !errors.As(err, &refusal) {
+		t.Fatalf("DeleteAppInTenant = %v, want *tenantDeleteUnsupportedError", err)
+	}
+	if dberrors.IsNotFound(err) {
+		t.Errorf("the refusal reads as not found: %v", err)
+	}
+	if _, err := storage.GetAppByTenant(ctx, "t1", "c1"); err != nil {
+		t.Errorf("the application is gone: %v", err)
+	}
+}
+
 // TestDeleteApp_LeavesAnotherTenantsLegacyCopy proves the unscoped delete
 // removes the legacy copy of the record it found and no other one.
 func TestDeleteApp_LeavesAnotherTenantsLegacyCopy(t *testing.T) {

@@ -492,11 +492,12 @@ func (m *AppManager) DeleteApp(ctx context.Context, clientID string) error {
 
 // DeleteAppInTenant deletes the application tenantID holds under clientID. An
 // application of another tenant is not found, also when it has the same client
-// ID. An empty tenantID falls back to the unscoped delete.
+// ID. A store that cannot delete within a tenant is refused. An empty tenantID
+// falls back to the unscoped delete.
 func (m *AppManager) DeleteAppInTenant(ctx context.Context, tenantID, clientID string) error {
 	var err error
 	if tenantID != "" {
-		err = m.storage.DeleteAppByTenant(ctx, tenantID, clientID)
+		err = m.deleteAppInTenant(ctx, tenantID, clientID)
 		if dberrors.IsNotFound(err) {
 			return err
 		}
@@ -507,6 +508,15 @@ func (m *AppManager) DeleteAppInTenant(ctx context.Context, tenantID, clientID s
 		return &IAMContextError{Message: "failed to delete application", Cause: err}
 	}
 	return nil
+}
+
+// deleteAppInTenant asks the store for its tenant-scoped delete.
+func (m *AppManager) deleteAppInTenant(ctx context.Context, tenantID, clientID string) error {
+	deleter, ok := m.storage.(tenantAppDeleter)
+	if !ok {
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.app.delete", Err: &tenantDeleteUnsupportedError{}}
+	}
+	return deleter.DeleteAppByTenant(ctx, tenantID, clientID)
 }
 
 // ListApps lists applications for a tenant.

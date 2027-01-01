@@ -73,13 +73,6 @@ func (m *mockAppStorage) DeleteApp(ctx context.Context, clientID string) error {
 	return nil
 }
 
-func (m *mockAppStorage) DeleteAppByTenant(ctx context.Context, tenantID, clientID string) error {
-	if _, err := m.GetAppByTenant(ctx, tenantID, clientID); err != nil {
-		return err
-	}
-	return m.DeleteApp(ctx, clientID)
-}
-
 func (m *mockAppStorage) ListApps(ctx context.Context, tenantID string, opts ListOptions) ([]*Application, error) {
 	var result []*Application
 	for _, app := range m.apps {

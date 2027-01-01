@@ -265,12 +265,6 @@ func (s *testMemAppStorage) DeleteApp(_ context.Context, clientID string) error 
 	delete(s.apps, clientID)
 	return nil
 }
-func (s *testMemAppStorage) DeleteAppByTenant(ctx context.Context, tenantID, clientID string) error {
-	if app, ok := s.apps[clientID]; !ok || app.TenantID != tenantID {
-		return iam.ErrMTLSClientNotFound
-	}
-	return s.DeleteApp(ctx, clientID)
-}
 func (s *testMemAppStorage) ListApps(_ context.Context, _ string, _ iam.ListOptions) ([]*iam.Application, error) {
 	var out []*iam.Application
 	for _, a := range s.apps {
