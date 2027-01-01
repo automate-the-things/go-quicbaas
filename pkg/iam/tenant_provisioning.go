@@ -99,6 +99,11 @@ type TenantProvisioning struct {
 	// to be resumed gives it up, or shortens it when its engine create may
 	// still commit; the lease of a call that was lost runs out.
 	LeaseUntil time.Time `json:"lease_until,omitzero"`
+	// Emptied is set, stored only, once a deletion has removed the tenant's
+	// users and prompts and what its own store holds beside its policies. A
+	// repeated DELETE then starts at the key, since that store may not open
+	// any more.
+	Emptied bool `json:"emptied,omitempty"`
 }
 
 // engineCreationName is the engine tenant's name while its creation runs.
@@ -194,6 +199,31 @@ func TenantRecord(ctx context.Context, tenants TenantManager, id string) (*Tenan
 func (m *DefaultTenantManager) TenantRecord(ctx context.Context, id string) (*Tenant, error) {
 	t, err := m.loadTenant(ctx, id)
 	return redactProvisioning(t), err
+}
+
+// TenantEmptiedReader is an optional interface of a TenantManager. It is for
+// the policy sync of the server alone: no API shows what it reads.
+type TenantEmptiedReader interface {
+	// TenantEmptied reports whether a running deletion of the tenant id has
+	// already emptied the tenant's own store.
+	TenantEmptied(ctx context.Context, id string) (bool, error)
+}
+
+var _ TenantEmptiedReader = (*DefaultTenantManager)(nil)
+
+// TenantEmptied implements TenantEmptiedReader.
+func (m *DefaultTenantManager) TenantEmptied(ctx context.Context, id string) (bool, error) {
+	t, err := m.loadTenant(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	return emptied(t), nil
+}
+
+// emptied reports whether a deletion has emptied the own store of t.
+func emptied(t *Tenant) bool {
+	p := t.Provisioning
+	return p != nil && p.State == TenantProvisioningDeleting && p.Emptied
 }
 
 // loadTenant reads the stored record of id.

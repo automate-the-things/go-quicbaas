@@ -592,3 +592,265 @@ func TestDeleteTenant_RecordReplacedBeforeTheMark(t *testing.T) {
 		t.Fatalf("GetTenant = %+v (%v), steps %q, want the other tenant untouched", got, err, contents.steps)
 	}
 }
+
+// closingKV is a routed store that refuses every access to keepid's own store
+// once closed returns an error, as the engine does after the key or the
+// tenant is gone.
+type closingKV struct {
+	*routingTestKV
+	closed func() error
+}
+
+func (k *closingKV) open(ctx context.Context) error {
+	if contextTenant(ctx) == "keepid" {
+		return k.closed()
+	}
+	return nil
+}
+
+func (k *closingKV) Put(ctx context.Context, key string, value []byte) error {
+	if err := k.open(ctx); err != nil {
+		return err
+	}
+	return k.routingTestKV.Put(ctx, key, value)
+}
+
+func (k *closingKV) Get(ctx context.Context, key string) ([]byte, error) {
+	if err := k.open(ctx); err != nil {
+		return nil, err
+	}
+	return k.routingTestKV.Get(ctx, key)
+}
+
+func (k *closingKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if err := k.open(ctx); err != nil {
+		return false, err
+	}
+	return k.routingTestKV.PutIfAbsent(ctx, key, value)
+}
+
+func (k *closingKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if err := k.open(ctx); err != nil {
+		return false, err
+	}
+	return k.routingTestKV.CompareAndSwap(ctx, key, expected, next)
+}
+
+func (k *closingKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if err := k.open(ctx); err != nil {
+		return false, err
+	}
+	return k.routingTestKV.CompareAndDelete(ctx, key, expected)
+}
+
+func (k *closingKV) Delete(ctx context.Context, key string) error {
+	if err := k.open(ctx); err != nil {
+		return err
+	}
+	return k.routingTestKV.Delete(ctx, key)
+}
+
+func (k *closingKV) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
+	if err := k.open(ctx); err != nil {
+		return err
+	}
+	return k.routingTestKV.Scan(ctx, prefix, fn)
+}
+
+func (k *closingKV) List(ctx context.Context, prefix string) ([]string, error) {
+	if err := k.open(ctx); err != nil {
+		return nil, err
+	}
+	return k.routingTestKV.List(ctx, prefix)
+}
+
+func (k *closingKV) Exists(ctx context.Context, key string) (bool, error) {
+	if err := k.open(ctx); err != nil {
+		return false, err
+	}
+	return k.routingTestKV.Exists(ctx, key)
+}
+
+// closingUsers are users that the tenant's own store holds.
+type closingUsers struct {
+	*MemoryStorage
+	closed func() error
+	lists  int
+}
+
+func (s *closingUsers) ListUsers(ctx context.Context, tenantID string, opts ListOptions) ([]*User, error) {
+	s.lists++
+	if err := s.closed(); err != nil {
+		return nil, err
+	}
+	return s.MemoryStorage.ListUsers(ctx, tenantID, opts)
+}
+
+func (s *closingUsers) DeleteUser(ctx context.Context, tenantID string, userID uint64) error {
+	if err := s.closed(); err != nil {
+		return err
+	}
+	return s.MemoryStorage.DeleteUser(ctx, tenantID, userID)
+}
+
+// cutStorage runs cut after each landed write of a removal. Its error
+// replaces the answer.
+type cutStorage struct {
+	*BackendStorage
+	cut func(step string) error
+}
+
+func (s *cutStorage) swapSelfRegistration(ctx context.Context, id string, check func(*Tenant) error, next func(Tenant) Tenant) (*Tenant, error) {
+	stored, err := s.BackendStorage.swapSelfRegistration(ctx, id, check, next)
+	if err != nil || stored.Provisioning == nil || stored.Provisioning.State != TenantProvisioningDeleting {
+		return stored, err
+	}
+	step := "mark"
+	if stored.Provisioning.Emptied {
+		step = "emptied"
+	}
+	if err := s.cut(step); err != nil {
+		return nil, err
+	}
+	return stored, nil
+}
+
+func (s *cutStorage) cascadeTenant(ctx context.Context, id string, part cascadePart, check func(*Tenant) error) error {
+	if err := s.BackendStorage.cascadeTenant(ctx, id, part, check); err != nil {
+		return err
+	}
+	return s.cut(map[cascadePart]string{cascadeTenantStore: "store", cascadeTenantPolicies: "policies", cascadeCatalog: "catalog"}[part])
+}
+
+// A DELETE that was cut off after any of its steps is finished by the next
+// one, although the tenant's own store does not open without its key. Once the
+// record says that the store is emptied, the next DELETE does not ask it.
+func TestDeleteTenant_CutOffAfterEachStep(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		step string
+		// rest are the steps of the repeated DELETE.
+		rest []string
+	}{
+		{"mark", []string{"prompts", "roles", "dek", "database", "engine"}},
+		{"credentials", []string{"prompts", "roles", "dek", "database", "engine"}},
+		{"prompts", []string{"prompts", "roles", "dek", "database", "engine"}},
+		{"store", []string{"prompts", "roles", "dek", "database", "engine"}},
+		{"emptied", []string{"dek", "database", "engine"}},
+		{"dek", []string{"dek", "database", "engine"}},
+		{"database", []string{"dek", "database", "engine"}},
+		{"engine", []string{"dek", "database", "engine"}},
+		{"catalog", []string{"dek", "database", "engine"}},
+	} {
+		t.Run(tc.step, func(t *testing.T) {
+			kv := newRoutingTestKV()
+			own := kv.barrierTenant("keepid")
+			engine := newTombstoneEngine()
+			keyGone := false
+			closed := func() error {
+				switch {
+				case engine.retired["keepid"]:
+					return &qrdbsdk.TenantDeletedError{}
+				case keyGone:
+					return errTenantSealedTest
+				}
+				return nil
+			}
+			cutOff := errors.New("cut off")
+			cutStep := ""
+			cut := func(step string) error {
+				if step != cutStep {
+					return nil
+				}
+				cutStep = ""
+				return cutOff
+			}
+			store := &cutStorage{BackendStorage: NewBackendStorage(&closingKV{routingTestKV: kv, closed: closed}), cut: cut}
+			users := &closingUsers{MemoryStorage: NewMemoryStorage(), closed: closed}
+			mgr := NewDefaultTenantManager(store)
+			mgr.SetQRDBTenantProvisioner(engine)
+			contents := logContents(mgr, users)
+			inStore := func(step string) func() error {
+				return func() error {
+					if err := closed(); err != nil {
+						return err
+					}
+					return cut(step)
+				}
+			}
+			contents.on["credentials"] = inStore("credentials")
+			contents.on["prompts"] = inStore("prompts")
+			contents.on["roles"] = inStore("roles")
+			contents.on["database"] = func() error { return cut("database") }
+			contents.on["dek"] = func() error {
+				if keyGone {
+					return &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "dek"}
+				}
+				keyGone = true
+				return cut("dek")
+			}
+			mgr.SetQRDBTenantProvisioner(&cutEngine{loggedEngine: &loggedEngine{tombstoneEngine: engine, contents: contents}, cut: cut})
+			if _, err := mgr.CreateTenant(ctx, keepOpts()); err != nil {
+				t.Fatal(err)
+			}
+			seedContents(t, store)
+			seedTenantUsers(t, users, "keepid", 1)
+
+			cutStep = tc.step
+			if err := mgr.DeleteTenant(ctx, "keepid"); !errors.Is(err, cutOff) {
+				t.Fatalf("DeleteTenant error = %v, want it cut off", err)
+			}
+			requireStoredState(t, store, TenantProvisioningDeleting)
+			requireEmptiedNotShown(t, mgr)
+			contents.steps, users.lists = nil, 0
+			// A DELETE cut off in its mark could not give its lease up.
+			setLeaseClock(mgr, func() time.Time { return time.Now().Add(tenantCreationLease + time.Second) })
+			if err := mgr.DeleteTenant(ctx, "keepid"); err != nil {
+				t.Fatalf("repeated DeleteTenant error = %v", err)
+			}
+			if got := slices.DeleteFunc(contents.steps, func(s string) bool { return s == "credentials" }); !slices.Equal(got, tc.rest) {
+				t.Errorf("steps of the repeated DELETE = %q, want %q", got, tc.rest)
+			}
+			if asked := users.lists > 0; asked != (len(tc.rest) == 5) {
+				t.Errorf("user listings of the repeated DELETE = %d", users.lists)
+			}
+			requireNothingLeft(t, store, engine)
+			// The policies apply until the engine tenant takes them with it.
+			if n := own.keyCount(); n != 1 {
+				t.Errorf("keys left in the tenant's store = %d, want the policy alone", n)
+			}
+		})
+	}
+}
+
+// cutEngine runs cut after the engine tenant is deleted.
+type cutEngine struct {
+	*loggedEngine
+	cut func(step string) error
+}
+
+func (e *cutEngine) DeleteTenant(ctx context.Context, id string) error {
+	if err := e.loggedEngine.DeleteTenant(ctx, id); err != nil {
+		return err
+	}
+	return e.cut("engine")
+}
+
+// requireEmptiedNotShown wants no read of the manager to show the mark.
+func requireEmptiedNotShown(t *testing.T, mgr *DefaultTenantManager) {
+	t.Helper()
+	ctx := context.Background()
+	record, err := mgr.TenantRecord(ctx, "keepid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := mgr.ListTenants(ctx, ListOptions{})
+	if err != nil || len(list) != 1 {
+		t.Fatalf("ListTenants = %d tenants (%v), want keepid alone", len(list), err)
+	}
+	for _, shown := range append(list, record) {
+		if *shown.Provisioning != (TenantProvisioning{State: TenantProvisioningDeleting}) {
+			t.Errorf("shown mark = %+v, want its state alone", *shown.Provisioning)
+		}
+	}
+}
