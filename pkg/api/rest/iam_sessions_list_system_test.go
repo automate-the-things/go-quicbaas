@@ -62,7 +62,7 @@ func TestListSessions_SystemTenantCaller(t *testing.T) {
 			t.Run(tenant.name+"/"+tc.name, func(t *testing.T) {
 				mgr := &mockSessionManager{sessions: []*iam.SessionExt{{ID: "s1", UserID: 30001, TenantID: "t1"}}}
 				handler, cleanup := setupHandlerWithService(t,
-					&mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr})
+					&mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())})
 				defer cleanup()
 				req := httptest.NewRequest(http.MethodGet, "/api/v1/iam/sessions"+tc.query, nil).
 					WithContext(ctxWithTestSubject(tenantctx.WithSystem(context.Background()), "10123", tenant.id))
@@ -83,7 +83,7 @@ func TestListSessions_SystemTenantCaller(t *testing.T) {
 func TestListSessions_UnauthenticatedCallerNamingAnIdentity(t *testing.T) {
 	mgr := &mockSessionManager{}
 	handler, cleanup := setupHandlerWithService(t,
-		&mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr})
+		&mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())})
 	defer cleanup()
 	w := httptest.NewRecorder()
 
@@ -113,7 +113,7 @@ func TestSessionListRoutes_SystemTenantCaller(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mgr := &mockSessionManager{sessions: []*iam.SessionExt{{ID: "s1", UserID: 30001, TenantID: tc.tenant}}}
 			handler, cleanup := setupHandlerWithService(t,
-				&mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr})
+				&mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())})
 			defer cleanup()
 			authz := &fixedGrantAuthorizer{granted: tc.granted}
 			router := chi.NewRouter()

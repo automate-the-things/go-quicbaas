@@ -106,7 +106,63 @@ func (s *Server) buildSessionServer(getter iamComponentsGetter) iampb.SessionSer
 		s.logger.Warn("QuicBaaS service does not resolve caller accounts; gRPC session RPCs will refuse every caller")
 	}
 	return grpcapi.NewSessionServer(grpcapi.NewSessionServiceAdapter(sessionStorage), callers, s.logger).
-		WithSessionEnder(oidcSessionEnder{s: s, storage: sessionStorage})
+		WithSessionEnder(oidcSessionEnder{s: s, storage: sessionStorage}).
+		WithSessionLister(oidcSessionLister{s: s, storage: sessionStorage})
+}
+
+// sessionOIDCProvider resolves the OIDC provider for one call of a session
+// verb. unavailable is the text of the Unavailable status when there is none.
+func (s *Server) sessionOIDCProvider(ctx context.Context, unavailable string) (*iam.OIDCProvider, error) {
+	getter, ok := s.quicBaaSServiceRef().(interface {
+		GetOIDCProvider(context.Context) (*iam.OIDCProvider, error)
+	})
+	if !ok {
+		return nil, status.Error(codes.Unavailable, unavailable)
+	}
+	provider, err := getter.GetOIDCProvider(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if provider == nil {
+		return nil, status.Error(codes.Unavailable, unavailable)
+	}
+	return provider, nil
+}
+
+// oidcSessionLister reads sessions from the OIDC provider's token store and the
+// session storage. It resolves the provider on each call, as oidcSessionEnder
+// does.
+type oidcSessionLister struct {
+	s       *Server
+	storage iam.SessionStorage
+}
+
+var _ grpcapi.SessionLister = oidcSessionLister{}
+
+func (l oidcSessionLister) lister(ctx context.Context) (*iam.SessionLister, error) {
+	provider, err := l.s.sessionOIDCProvider(ctx, "session listing not available: no OIDC provider")
+	if err != nil {
+		return nil, err
+	}
+	return iam.NewSessionLister(provider, iam.SessionStorageListRecords(l.storage)), nil
+}
+
+// ListSessions returns the sessions of account uid in tenantID.
+func (l oidcSessionLister) ListSessions(ctx context.Context, tenantID string, uid uint64) ([]*iam.SessionExt, error) {
+	lister, err := l.lister(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return lister.ListSessions(ctx, tenantID, uid)
+}
+
+// GetSession returns one session of account uid in tenantID.
+func (l oidcSessionLister) GetSession(ctx context.Context, tenantID string, uid uint64, sessionID string) (*iam.SessionExt, error) {
+	lister, err := l.lister(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return lister.GetSession(ctx, tenantID, uid, sessionID)
 }
 
 // oidcSessionEnder ends sessions through the OIDC provider's token store and
@@ -123,18 +179,9 @@ var _ grpcapi.SessionEnder = oidcSessionEnder{}
 // ender resolves the OIDC provider for one call and builds the session ender
 // over it and the session storage.
 func (e oidcSessionEnder) ender(ctx context.Context) (*iam.SessionEnder, error) {
-	getter, ok := e.s.quicBaaSServiceRef().(interface {
-		GetOIDCProvider(context.Context) (*iam.OIDCProvider, error)
-	})
-	if !ok {
-		return nil, status.Error(codes.Unavailable, "session ending not available: no OIDC provider")
-	}
-	provider, err := getter.GetOIDCProvider(ctx)
+	provider, err := e.s.sessionOIDCProvider(ctx, "session ending not available: no OIDC provider")
 	if err != nil {
 		return nil, err
-	}
-	if provider == nil {
-		return nil, status.Error(codes.Unavailable, "session ending not available: no OIDC provider")
 	}
 	return iam.NewSessionEnder(provider, iam.SessionStorageRecords(e.storage)), nil
 }

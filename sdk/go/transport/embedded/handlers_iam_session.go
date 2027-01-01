@@ -49,7 +49,8 @@ import (
 //
 // Every verb resolves the caller to its account through the service. The verbs
 // that end a session (Revoke, RevokeAll, RevokeOthers and the quicbaas.Auth
-// pair) end it with its access and refresh tokens; see sessionEnderFor.
+// pair) end it with its access and refresh tokens; see sessionEnderFor. List and
+// Get show the logins too, which keep no record; see sessionListerFor.
 
 const sessionServiceName = "quicbaas.IAM.Session"
 
@@ -111,6 +112,25 @@ type sessionOwner struct {
 // deleting records alone would leave the tokens working. Without an OIDC
 // provider no token can be ended, and the call is refused.
 func sessionEnderFor(ctx context.Context, svc service.QuicBaaS) (*iam.SessionEnder, service.SessionManager, error) {
+	mgr, provider, err := sessionStoresFor(ctx, svc)
+	if err != nil {
+		return nil, nil, err
+	}
+	return iam.NewSessionEnder(provider, iam.SessionManagerRecords(mgr)), mgr, nil
+}
+
+// sessionListerFor builds the iam.SessionLister that List and Get read: the
+// session records, and the logins, which keep none. Without an OIDC provider a
+// list would be short, and the call is refused.
+func sessionListerFor(ctx context.Context, svc service.QuicBaaS) (*iam.SessionLister, service.SessionManager, error) {
+	mgr, provider, err := sessionStoresFor(ctx, svc)
+	if err != nil {
+		return nil, nil, err
+	}
+	return iam.NewSessionLister(provider, iam.SessionManagerListRecords(mgr)), mgr, nil
+}
+
+func sessionStoresFor(ctx context.Context, svc service.QuicBaaS) (service.SessionManager, *iam.OIDCProvider, error) {
 	mgr, err := sessionManagerFor(ctx, svc)
 	if err != nil {
 		return nil, nil, err
@@ -119,7 +139,22 @@ func sessionEnderFor(ctx context.Context, svc service.QuicBaaS) (*iam.SessionEnd
 	if err != nil {
 		return nil, nil, err
 	}
-	return iam.NewSessionEnder(provider, iam.SessionManagerRecords(mgr)), mgr, nil
+	return mgr, provider, nil
+}
+
+// sessionListError maps an error of the iam.SessionLister to the transport's
+// typed errors. Every other error keeps its type, so a caller can still test
+// for iam.ErrSessionNotFound.
+func sessionListError(err error, method string) error {
+	var refused *iam.SessionEndRefusedError
+	var unavailable *iam.SessionListUnavailableError
+	switch {
+	case errors.As(err, &refused):
+		return NewPermissionDeniedError(sessionServiceName, method, "access denied")
+	case errors.As(err, &unavailable):
+		return NewServiceNotConfiguredError("IAM.Session")
+	}
+	return err
 }
 
 // subjectSessionOwner resolves the authenticated subject to its account
@@ -226,8 +261,10 @@ func sessionEndError(err error, serviceName, method string) error {
 	return err
 }
 
+// handleIAMSessionGet reads one session. The host process has no account, so it
+// reads a session by its record, as it ends one; see namedSessionOwner.
 func handleIAMSessionGet(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
-	mgr, err := sessionManagerFor(ctx, svc)
+	lister, mgr, err := sessionListerFor(ctx, svc)
 	if err != nil {
 		return nil, err
 	}
@@ -236,18 +273,19 @@ func handleIAMSessionGet(ctx context.Context, svc service.QuicBaaS, req interfac
 		return nil, NewInvalidRequestTypeError("quicbaas.IAM.Session", "Get",
 			"struct with SessionID field", typeNameOf(req))
 	}
-	if err := requireOwnSession(ctx, svc, mgr, id, sessionServiceName, "Get"); err != nil {
-		return nil, err
-	}
-	s, err := mgr.Get(ctx, id)
+	owner, err := namedSessionOwner(ctx, svc, mgr, id, sessionServiceName, "Get")
 	if err != nil {
 		return nil, err
+	}
+	s, err := lister.GetSession(ctx, owner.tenantID, owner.userID, id)
+	if err != nil {
+		return nil, sessionListError(err, "Get")
 	}
 	return sessionToSDK(s), nil
 }
 
 func handleIAMSessionList(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
-	mgr, err := sessionManagerFor(ctx, svc)
+	lister, _, err := sessionListerFor(ctx, svc)
 	if err != nil {
 		return nil, err
 	}
@@ -268,14 +306,11 @@ func handleIAMSessionList(ctx context.Context, svc service.QuicBaaS, req interfa
 		return nil, sdkerrors.NewInvalidInput(sessionServiceName+"/List", "offset must not be negative")
 	}
 
-	// SessionManager.List returns active sessions only — expired rows never
-	// leave storage through this seam — so IncludeExpired cannot widen the
-	// result here any more than it can over REST or gRPC. Honoring it would
-	// require a manager operation that does not exist, and pretending to
-	// honor it would be worse than leaving the shared behavior identical.
-	sessions, err := mgr.List(ctx, owner.userID, owner.tenantID)
+	// The lister returns active sessions only, so IncludeExpired cannot widen
+	// the result here any more than it can over REST or gRPC.
+	sessions, err := lister.ListSessions(ctx, owner.tenantID, owner.userID)
 	if err != nil {
-		return nil, err
+		return nil, sessionListError(err, "List")
 	}
 
 	out := make([]iamsdk.Session, 0, len(sessions))
