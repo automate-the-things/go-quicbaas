@@ -345,8 +345,8 @@ func TestDeleteApp_LeavesAnotherTenantsLegacyCopy(t *testing.T) {
 }
 
 // TestAppWrites_LeaveAnotherTenantsLegacyCopy proves a create, an update and a
-// secret rotation in t1 keep the legacy copy of t2, and write it when it is
-// absent or their own.
+// secret rotation in t1 keep the legacy copy of t2. A create writes its owner
+// entry when the key is empty or its own; the other two never write the key.
 func TestAppWrites_LeaveAnotherTenantsLegacyCopy(t *testing.T) {
 	ctx := context.Background()
 	app := &Application{ClientID: sharedClientID, TenantID: "t1", Name: "written"}
@@ -368,40 +368,48 @@ func TestAppWrites_LeaveAnotherTenantsLegacyCopy(t *testing.T) {
 				if owner != "" {
 					putApp(t, kv, "t1", legacyAppKey(sharedClientID), &Application{ClientID: sharedClientID, TenantID: owner})
 				}
+				before := bytes.Clone(kv.(*mockKVStore).data[legacyAppKey(sharedClientID)])
 				if err := write(NewBackendStorage(kv)); err != nil {
 					t.Fatalf("write: %v", err)
+				}
+				if name != "create" {
+					want = owner
 				}
 				if got := legacyOwner(t, kv, "t1", sharedClientID); got != want {
 					t.Errorf("the legacy copy belongs to %q, want %q", got, want)
 				}
-				scoped, err := kv.Get(ctx, appKey("t1", sharedClientID))
-				if err != nil {
-					t.Fatalf("Get scoped record: %v", err)
+				legacy := kv.(*mockKVStore).data[legacyAppKey(sharedClientID)]
+				if name != "create" {
+					if !bytes.Equal(legacy, before) {
+						t.Errorf("the legacy key changed from %q to %q", before, legacy)
+					}
+					return
 				}
-				legacy, err := kv.Get(ctx, legacyAppKey(sharedClientID))
+				entry, err := appStub{TenantID: "t1", ClientID: sharedClientID, OwnerEntry: true}.encode("test")
 				if err != nil {
-					t.Fatalf("Get legacy copy: %v", err)
+					t.Fatalf("encode: %v", err)
 				}
-				if bytes.Equal(scoped, legacy) != (want == "t1") {
-					t.Errorf("the legacy copy equals the written record: %v, want %v", !(want == "t1"), want == "t1")
+				if bytes.Equal(entry, legacy) != (want == "t1") {
+					t.Errorf("the legacy key holds the owner entry of t1: %v, want %v", !(want == "t1"), want == "t1")
 				}
 			})
 		}
 	}
 }
 
-// TestAppWrites_LegacyReadFaultWritesNothing proves a create and an update
-// that cannot tell whose the legacy copy is fail before their first write, so
-// no copy with an older secret is left behind by a write that succeeded.
+// TestAppWrites_LegacyReadFaultWritesNothing proves a create and a delete that
+// cannot tell whose the legacy value is fail before their first write.
 func TestAppWrites_LegacyReadFaultWritesNothing(t *testing.T) {
 	const clientID = "app_t1_kept"
 	for name, write := range map[string]func(*BackendStorage, *Application) error{
 		"create": func(s *BackendStorage, app *Application) error { return s.CreateApp(context.Background(), app) },
-		"update": func(s *BackendStorage, app *Application) error { return s.UpdateApp(context.Background(), app) },
+		"delete": func(s *BackendStorage, app *Application) error {
+			return s.DeleteAppByTenant(context.Background(), app.TenantID, app.ClientID)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			kv := newMockKVStore()
-			if name == "update" {
+			if name == "delete" {
 				seedScopedApp(t, kv, "t1", clientID)
 			}
 			before := maps.Clone(kv.(*mockKVStore).data)
