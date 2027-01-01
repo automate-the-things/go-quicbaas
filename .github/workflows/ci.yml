@@ -6139,12 +6139,22 @@ jobs:
           CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
         run: scripts/ci-mask-lan.sh
 
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-
+      # The toolchain image is amd64 only, so this job runs in the multi-arch Go image it is built from.
       - name: Start the Pi node roles and check readiness
-        run: make integration-test-arm64-node-roles
+        run: |
+          set -euo pipefail
+          version=$(make -s --no-print-directory print-GO_VERSION)
+          digest=$(make -s --no-print-directory print-GO_IMAGE_DIGEST)
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::GO_VERSION in pkg/version/toolchain.mk is not a Go version: $version"
+            exit 1
+          fi
+          if ! [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::GO_IMAGE_DIGEST in pkg/version/toolchain.mk is not a sha256 digest: $digest"
+            exit 1
+          fi
+          image="golang:${version}-trixie@${digest}"
+          IN_IMAGE_NETWORK=bridge scripts/in-toolchain-image.sh "$image" "make integration-test-arm64-node-roles"
 
   # The in-process runtime harness needs its own privileged container and
   # registry. Run it on an isolated hosted VM for every Go code change,
