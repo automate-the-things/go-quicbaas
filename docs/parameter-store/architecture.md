@@ -45,16 +45,26 @@ path in the record it found.
 
 ## Tenant isolation
 
-The tenant comes from the authenticated caller, never from the path.
+The tenant comes from the authenticated caller, never from the path. On the
+embedded client it comes from the context of the call or the client's default
+tenant; a call that names no tenant and no caller acts as the system tenant.
 
 | Caller | Stored path for `/app/x` | What a list covers |
 |---|---|---|
 | A tenant | `tenant/{tenantID}//app/x` | That tenant's parameters |
 | The system tenant | `/app/x` | Every parameter when no prefix is given; with a prefix such as `/app`, its own |
 
-Permissions are the `parameters:*` strings in [api.md](api.md), checked by the
-transport before the service is called. See
-[authorization](../authorization/architecture.md). There are no permissions on
+Permissions are the `parameters:*` strings in [api.md](api.md). The service does
+not check them. They are enforced before it is called:
+
+- **REST, QUIC and MCP**: the route or the tool names the permission, and
+  go-qrdb's authorizer decides.
+- **gRPC and Unix**: the authorization interceptor maps the method to the
+  permission, checks the scope of the token, and then asks go-qrdb's authorizer.
+- **Embedded client**: no permission is checked. The call passes no network
+  transport, and the program that links the SDK is trusted.
+
+See [authorization](../authorization/architecture.md). On a network transport there are no permissions on
 single paths: a caller with `parameters:read` reads every parameter of its
 tenant.
 
