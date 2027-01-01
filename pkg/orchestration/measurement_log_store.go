@@ -12,7 +12,8 @@ import (
 
 // MeasurementLogStore persists a node's measurement log so that a restarted
 // node agent keeps the launches it measured before the restart. go-quicbaas
-// keeps it in the Verifier's go-qrdb store (service.NewMeasurementLogStore).
+// keeps it in the node's launch store, apart from the Verifier's records
+// (service.NewMeasurementLogStore).
 type MeasurementLogStore interface {
 	// LoadMeasurementLog returns the stored log, or nil when none is stored.
 	LoadMeasurementLog(ctx context.Context) ([]MeasurementLogEntry, error)
