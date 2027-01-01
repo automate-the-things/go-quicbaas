@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/tls"
+	"net/http"
 	"strings"
 )
 
@@ -70,6 +71,18 @@ func (e *Engine) certificateFor(hello *tls.ClientHelloInfo) (*tls.Certificate, e
 		return nil, &CertificateError{ServerName: name, Err: ErrCertificateNoSigner}
 	}
 	return cert, nil
+}
+
+// misdirected reports whether r is for another host than the one its handshake
+// named, or for none. Such a request would be answered under the certificate of
+// a host it does not name. Without a certificate source no host has one of its
+// own, and no request is misdirected.
+func (e *Engine) misdirected(r *http.Request) bool {
+	if e.deps.Certificates == nil || r.TLS == nil {
+		return false
+	}
+	host := normalizeHost(r.Host)
+	return host == "" || host != normalizeHost(r.TLS.ServerName)
 }
 
 // serves reports whether a route serves host, which is lower case and has no
