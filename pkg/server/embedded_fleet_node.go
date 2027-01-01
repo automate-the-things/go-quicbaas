@@ -35,6 +35,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -592,6 +593,28 @@ func embeddedFleetNodeID(hostname string) string {
 	return fmt.Sprintf("embedded-%s", hostname)
 }
 
+// fleetNodeMCPEndpoint returns the node's own MCP endpoint for a listener
+// bound on host. A wildcard bind is reached on the loopback of its own
+// address family, and an IPv6 host is bracketed.
+func fleetNodeMCPEndpoint(host string, port int) string {
+	host = strings.TrimSpace(host)
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	return "https://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/mcp"
+}
+
+// embeddedFleetNodeMCPEndpoint returns the embedded fleet node's MCP
+// endpoint on the MCP listener's host: server.mcp.bind_address, or
+// server.host when it is unset.
+func embeddedFleetNodeMCPEndpoint(sc *config.ServerConfig) string {
+	return fleetNodeMCPEndpoint(sc.ResolveBindHost(strings.TrimSpace(sc.MCP.BindAddress)), sc.MCP.Port)
+}
+
 // buildEmbeddedFleetNodeMCPResolver constructs the QuicBaaS MCP preset resolver for
 // the embedded fleet node, or returns nil when MCP resolution is not available (MCP
 // disabled in config, the CA is down so no cert can be issued, or no SPIFFE
@@ -613,15 +636,7 @@ func (s *Server) buildEmbeddedFleetNodeMCPResolver(hostname string, log interfac
 		return nil
 	}
 
-	host := strings.TrimSpace(s.config.Server.MCP.BindAddress)
-	if host == "" {
-		host = strings.TrimSpace(s.config.Server.Host)
-	}
-	switch host {
-	case "", "0.0.0.0", "::", "[::]":
-		host = "127.0.0.1"
-	}
-	endpoint := fmt.Sprintf("https://%s:%d/mcp", host, s.config.Server.MCP.Port)
+	endpoint := embeddedFleetNodeMCPEndpoint(&s.config.Server)
 
 	issuer, err := service.NewXKMSFleetNodeCertIssuer(s.xkmsCA)
 	if err != nil {

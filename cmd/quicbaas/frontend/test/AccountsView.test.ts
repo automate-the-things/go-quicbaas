@@ -381,3 +381,64 @@ describe('AccountsView — actions', () => {
     expect(screen.getByTestId('account-edit-dialog')).toBeTruthy();
   });
 });
+
+
+describe('AccountsView — first-login setup', () => {
+  const awaitingClaude = () =>
+    account({ id: 'acct-claude', display_name: 'anthropic-default', default: true, status: 'awaiting_credential', refresh_policy: 'static_token' });
+  const awaitingCodex = () =>
+    account({ id: 'acct-codex', provider: 'codex', display_name: 'openai-default', default: true, status: 'awaiting_credential', refresh_policy: 'static_token' });
+
+  it('lists every account awaiting its credential and asks for each', async () => {
+    mockClient([awaitingClaude(), awaitingCodex(), account({ id: 'acct-live' })]);
+    render(AccountsView);
+    const setup = await screen.findByTestId('accounts-setup');
+    expect(setup.querySelectorAll('[data-testid="accounts-setup-row"]')).toHaveLength(2);
+    expect(screen.getByLabelText('Credential for anthropic-default')).toHaveAttribute('type', 'password');
+    expect(screen.getByLabelText('Credential for openai-default')).toHaveAttribute('type', 'password');
+  });
+
+  it('shows no setup step once every account has its credential', async () => {
+    mockClient([account()]);
+    render(AccountsView);
+    await waitFor(() => expect(screen.getByTestId('accounts-count')).toBeInTheDocument());
+    expect(screen.queryByTestId('accounts-setup')).toBeNull();
+  });
+
+  it('sends the credential for one account, clears the field and reloads', async () => {
+    mockClient([awaitingClaude(), awaitingCodex()]);
+    render(AccountsView);
+    const input = (await screen.findByLabelText('Credential for anthropic-default')) as HTMLInputElement;
+    await fireEvent.input(input, { target: { value: '  sk-ant-long-lived  ' } });
+    mockClient([account({ id: 'acct-claude', display_name: 'anthropic-default', default: true }), awaitingCodex()]);
+    await fireEvent.click(screen.getByRole('button', { name: 'Save credential for anthropic-default' }));
+
+    await waitFor(() => expect(mockRotateAccountCredential).toHaveBeenCalledTimes(1));
+    expect(mockRotateAccountCredential).toHaveBeenCalledWith({
+      tenant_id: 'default',
+      account_id: 'acct-claude',
+      credential: { access_token: 'sk-ant-long-lived' },
+    });
+    await waitFor(() => expect(screen.queryByLabelText('Credential for anthropic-default')).toBeNull());
+    expect(screen.getByLabelText('Credential for openai-default')).toHaveValue('');
+  });
+
+  it('refuses an empty credential without calling the server', async () => {
+    mockClient([awaitingClaude()]);
+    render(AccountsView);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Save credential for anthropic-default' }));
+    expect(await screen.findByText(/Enter the credential/)).toBeInTheDocument();
+    expect(mockRotateAccountCredential).not.toHaveBeenCalled();
+  });
+
+  it('keeps the account in the step and says why when the server refuses', async () => {
+    mockClient([awaitingClaude()]);
+    mockRotateAccountCredential.mockRejectedValueOnce(new Error('invalid credential'));
+    render(AccountsView);
+    const input = await screen.findByLabelText('Credential for anthropic-default');
+    await fireEvent.input(input, { target: { value: 'bad' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save credential for anthropic-default' }));
+    expect(await screen.findByText(/Saving the credential failed: invalid credential/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Credential for anthropic-default')).toBeInTheDocument();
+  });
+});

@@ -705,7 +705,7 @@ func (a *IAMServiceAdapter) ListAdminAssignments(ctx context.Context, opts iam.L
 	if a.adminManager == nil {
 		return nil, api.NewServiceNotConfiguredError("admin manager")
 	}
-	return a.adminManager.ListAssignments(ctx, opts)
+	return a.adminManager.ListAssignmentsForCaller(ctx, opts)
 }
 
 // CheckAdminPermission checks if an admin has a specific permission.
