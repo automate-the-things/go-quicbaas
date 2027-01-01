@@ -455,8 +455,8 @@ type nilStatsMessagingService struct {
 	mockMessagingService
 }
 
-func (m *nilStatsMessagingService) GetStats() *messaging.Stats {
-	return nil
+func (m *nilStatsMessagingService) GetStats(_ context.Context) (*messaging.Stats, error) {
+	return nil, nil
 }
 
 // =============================================================================

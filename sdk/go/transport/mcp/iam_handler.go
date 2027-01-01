@@ -23,6 +23,7 @@ import (
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/adminlimits"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/graceperiod"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/iamlist"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/policyfields"
@@ -291,6 +292,11 @@ func (h *iamHandler) transformRequest(service, method string, reqBody interface{
 				return nil, err
 			}
 		}
+		if toolName == "quicbaas_iam_admin_assignment_create" || toolName == "quicbaas_iam_admin_assignment_update" {
+			if err := adminlimits.Apply("mcp.iam."+method, flatArgs); err != nil {
+				return nil, err
+			}
+		}
 		if toolName == "quicbaas_iam_audit_query" {
 			return auditQueryArguments(flatArgs)
 		}
@@ -372,8 +378,19 @@ func (h *iamHandler) transformResponse(service, method string, resp interface{})
 	case "App.List":
 		return mapAppListResponse(respMap), nil
 
-	// Admin operations: server uses admin_role but SDK expects role_name.
+	// Admin operations: the server returns the stored limits as
+	// denied_permissions and resource_scopes, which the SDK reads from
+	// constraints.
+	case "Admin.CreateAssignment", "Admin.GetAssignment", "Admin.UpdateAssignment":
+		if err := adminlimits.Restore("mcp.iam."+method, respMap); err != nil {
+			return nil, err
+		}
+		return respMap, nil
+	// The list also uses admin_role where the SDK expects role_name.
 	case "Admin.ListAssignments":
+		if err := adminlimits.Restore("mcp.iam."+method, respMap); err != nil {
+			return nil, err
+		}
 		return mapAdminAssignmentsResponse(respMap), nil
 
 	// GDPR consent list: server may return {consents: [...]} wrapped.

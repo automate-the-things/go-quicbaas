@@ -16,12 +16,15 @@ package embedded
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strconv"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/adminlimits"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -337,19 +340,15 @@ func handleIAMAdminCreateAssignment(ctx context.Context, svc service.QuicBaaS, r
 		TenantIDs:   tenantIDs,
 		Permissions: adminPermissions(r.Permissions),
 		GrantedBy:   grantedBy,
-		Metadata:    r.Metadata,
+		Metadata:    maps.Clone(r.Metadata),
 	}
 	if !r.ExpiresAt.IsZero() {
 		expiresAt := r.ExpiresAt
 		opts.ExpiresAt = &expiresAt
 	}
-	if r.Constraints != nil {
-		opts.DeniedPermissions = adminPermissions(r.Constraints.DeniedOperations)
-		scopes, scopeErr := resourceScopesFromFilters("CreateAssignment", r.Constraints.ResourceFilters)
-		if scopeErr != nil {
-			return nil, scopeErr
-		}
-		opts.ResourceScopes = scopes
+	opts.DeniedPermissions, opts.ResourceScopes, err = adminLimits("CreateAssignment", r.Constraints)
+	if err != nil {
+		return nil, err
 	}
 
 	mctx, err := adminManagerContext(ctx, "CreateAssignment")
@@ -406,17 +405,18 @@ func handleIAMAdminUpdateAssignment(ctx context.Context, svc service.QuicBaaS, r
 		Permissions: adminPermissions(r.Permissions),
 		Metadata:    r.Metadata,
 	}
+	// An empty list leaves the tenants unchanged, as on every other transport:
+	// the manager would read it as a request for the system scope.
+	if len(r.TenantIDs) > 0 {
+		opts.TenantIDs = slices.Clone(r.TenantIDs)
+	}
 	if !r.ExpiresAt.IsZero() {
 		expiresAt := r.ExpiresAt
 		opts.ExpiresAt = &expiresAt
 	}
-	if r.Constraints != nil {
-		opts.DeniedPermissions = adminPermissions(r.Constraints.DeniedOperations)
-		scopes, scopeErr := resourceScopesFromFilters("UpdateAssignment", r.Constraints.ResourceFilters)
-		if scopeErr != nil {
-			return nil, scopeErr
-		}
-		opts.ResourceScopes = scopes
+	opts.DeniedPermissions, opts.ResourceScopes, err = adminLimits("UpdateAssignment", r.Constraints)
+	if err != nil {
+		return nil, err
 	}
 	// The SDK models assignment lifecycle as a status enum while the domain
 	// stores a single Active flag: only the active status maps to true, every
@@ -778,11 +778,14 @@ func handleIAMAdminListActiveImpersonations(ctx context.Context, svc service.Qui
 // Conversions
 // =============================================================================
 
-// adminTenantIDs resolves the tenant an assignment applies to. The SDK request
-// can name a tenant twice — once in TenantID and once in a tenant-scoped
-// ScopeID — and the two disagreeing is an ambiguous grant, not a request for
-// both: taking the union would hand the admin a tenant the caller never
-// deliberately named. An ambiguous request is refused instead.
+// adminTenantIDs resolves the tenants an assignment applies to. TenantIDs names
+// them; TenantID is then only the request's tenant context. Without TenantIDs
+// the assignment applies to TenantID.
+//
+// A tenant-scoped ScopeID names a tenant too, and disagreeing with the others
+// is an ambiguous grant, not a request for both: taking the union would hand
+// the admin a tenant the caller never deliberately named. An ambiguous request
+// is refused instead.
 //
 // A group- or project-scoped ScopeID is not a tenant id at all and is ignored,
 // because adding it to TenantIDs would scope the grant to a tenant that does
@@ -794,6 +797,12 @@ func adminTenantIDs(r *iamsdk.CreateAdminAssignmentRequest) ([]string, error) {
 	}
 
 	switch {
+	case len(r.TenantIDs) > 0:
+		if scopeID != "" && (len(r.TenantIDs) != 1 || r.TenantIDs[0] != scopeID) {
+			return nil, NewPermissionDeniedError("quicbaas.IAM.Admin", "CreateAssignment",
+				"ambiguous tenant scope: tenant_ids and the tenant-scoped scope_id name different tenants")
+		}
+		return slices.Clone(r.TenantIDs), nil
 	case r.TenantID != "" && scopeID != "" && r.TenantID != scopeID:
 		return nil, NewPermissionDeniedError("quicbaas.IAM.Admin", "CreateAssignment",
 			"ambiguous tenant scope: tenant_id and the tenant-scoped scope_id name different tenants")
@@ -826,29 +835,42 @@ func adminPermissions(in []string) []iam.AdminPermission {
 	return out
 }
 
-// resourceScopesFromFilters converts the SDK's resource filters to the
-// domain's resource scopes. ResourceScope carries a type and a pattern only:
-// the filter's Tags have no domain counterpart, and encoding them into the
-// pattern would change what the pattern matches. Accepting Tags and dropping
-// them would store a constraint weaker than the one the caller asked for, so a
-// filter that carries Tags is refused rather than silently widened.
-func resourceScopesFromFilters(method string, filters []iamsdk.ResourceFilter) ([]iam.ResourceScope, error) {
-	if len(filters) == 0 {
-		return nil, nil
+// adminConstraintsToSDK returns the stored limits of a as SDK constraints, nil
+// when it has none.
+func adminConstraintsToSDK(a *iam.AdminAssignment) *iamsdk.AdminConstraints {
+	if len(a.DeniedPermissions) == 0 && len(a.ResourceScopes) == 0 {
+		return nil
 	}
-	out := make([]iam.ResourceScope, 0, len(filters))
-	for _, f := range filters {
-		if len(f.Tags) > 0 {
-			return nil, NewInvalidRequestTypeError("quicbaas.IAM.Admin", method,
-				"resource filter without Tags (tag constraints are not enforceable)",
-				"resource filter with "+strconv.Itoa(len(f.Tags))+" tag(s)")
-		}
-		out = append(out, iam.ResourceScope{
-			ResourceType:    f.Type,
-			ResourcePattern: f.Pattern,
+	constraints := &iamsdk.AdminConstraints{DeniedOperations: permissionStrings(a.DeniedPermissions)}
+	for _, scope := range a.ResourceScopes {
+		constraints.ResourceFilters = append(constraints.ResourceFilters, iamsdk.ResourceFilter{
+			Type:    scope.ResourceType,
+			Pattern: scope.ResourcePattern,
 		})
 	}
-	return out, nil
+	return constraints
+}
+
+// adminLimits converts the SDK's constraints to the denied permissions and
+// resource scopes of the domain. A constraint the domain has no field for, such
+// as the tags of a resource filter, is refused: dropping it would store a
+// limit weaker than the one the caller asked for.
+func adminLimits(method string, c *iamsdk.AdminConstraints) ([]iam.AdminPermission, []iam.ResourceScope, error) {
+	limits, err := adminlimits.Decode("quicbaas.IAM.Admin."+method, c)
+	if err != nil {
+		refusal := NewInvalidRequestTypeError("quicbaas.IAM.Admin", method,
+			"constraints the server stores", err.Error())
+		refusal.cause = err
+		return nil, nil, refusal
+	}
+	var scopes []iam.ResourceScope
+	for _, scope := range limits.ResourceScopes {
+		scopes = append(scopes, iam.ResourceScope{
+			ResourceType:    scope.ResourceType,
+			ResourcePattern: scope.ResourcePattern,
+		})
+	}
+	return adminPermissions(limits.DeniedPermissions), scopes, nil
 }
 
 // adminAssignmentToSDK converts a domain admin assignment to the SDK type.
@@ -862,10 +884,7 @@ func resourceScopesFromFilters(method string, filters []iamsdk.ResourceFilter) (
 // which reads as strictly more privilege than the assignment actually carries.
 //
 // The SDK type holds a single TenantID, so an assignment spanning several
-// tenants reports its first; the full list is not representable here. Every
-// assignment this transport creates is single-tenant (see adminTenantIDs),
-// so the truncation can only surface for a multi-tenant grant written through
-// another surface.
+// tenants reports its first; the full list is not representable here.
 func adminAssignmentToSDK(a *iam.AdminAssignment) *iamsdk.AdminAssignment {
 	if a == nil {
 		return nil
@@ -884,6 +903,7 @@ func adminAssignmentToSDK(a *iam.AdminAssignment) *iamsdk.AdminAssignment {
 		UpdatedAt:     a.GrantedAt,
 		Metadata:      a.Metadata,
 		Justification: a.Metadata["justification"],
+		Constraints:   adminConstraintsToSDK(a),
 	}
 	if len(a.TenantIDs) > 0 {
 		out.Scope = iamsdk.AdminScopeTenant
