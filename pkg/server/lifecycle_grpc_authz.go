@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	ggrpc "google.golang.org/grpc"
 
@@ -232,7 +233,8 @@ var errGRPCIdentityStoreUnavailable = errors.New("identity store unavailable")
 // additive grants, so a user identity carries none: the validator already
 // enforces scp as the ceiling, and go-qrdb decides on the current roles, so a
 // role revoked, or a binding removed, after issuance no longer authorizes. A token with no uid
-// (a service or app token) keeps its roles and scope grants. Every token's
+// (a service or app token) keeps its scope grants; the node's authorizer
+// (tokenAttributesAuthorizer) ignores any role it carries. Every token's
 // identity carries auth.WithTokenAttributes' constant entry, so a policy that
 // denies on a missing attribute refuses a user without attributes and a
 // service. An identity no token authenticated is returned as is. A
@@ -302,6 +304,24 @@ type storedUserAuthorizer struct {
 func (a *storedUserAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
 	return a.server.authorizeTokenAndStoredUser(ctx, a.node, identity, resource, action)
 }
+
+// storedUserDenyAuthorizer returns an authorizer that denies exactly the
+// callers policy denies, and allows every other one. The caller reaches policy
+// as it reaches the node's own policies: with the stored-user re-check and the
+// token attributes. A policy go-qrdb does not accept is an error.
+func (s *Server) storedUserDenyAuthorizer(policy *qrdbsdk.ABACPolicy) (qrdbsdk.Authorizer, error) {
+	decorated, err := abac.Decorate(allowUndenied{}, abac.WithPolicies([]*qrdbsdk.ABACPolicy{policy}))
+	if err != nil {
+		return nil, &GRPCAuthzError{Op: "compile deny rule", Cause: err}
+	}
+	return &storedUserAuthorizer{server: s, node: &tokenAttributesAuthorizer{inner: decorated}}, nil
+}
+
+// allowUndenied allows every call. storedUserDenyAuthorizer puts one deny rule
+// in front of it, so that only the rule can refuse.
+type allowUndenied struct{}
+
+func (allowUndenied) Authorize(context.Context, *qrdbsdk.Identity, string, string) error { return nil }
 
 // storedUserNodeAuthorizer resolves the authorizer the MCP handlers and the
 // unified server's request-field check decide their further permissions with:

@@ -53,6 +53,10 @@ type AppManager struct {
 	// wildcard scope against. When it is nil or returns nil, an update or
 	// rotation that involves a wildcard scope is refused.
 	grantorDenyRules func() *DenyRuleSet
+	// grantorDenyRuleAuthorizer builds the authorizer that applies one deny
+	// rule to a caller. When it is nil, a deny rule that no list of
+	// permissions answers refuses a wildcard scope for every caller.
+	grantorDenyRuleAuthorizer func(policy *qrdbsdk.ABACPolicy) (qrdbsdk.Authorizer, error)
 }
 
 // NewAppManager creates a new application manager.
@@ -381,7 +385,7 @@ func (m *AppManager) UpdateApp(ctx context.Context, clientID string, opts Update
 // An empty tenantID falls back to the unscoped lookup. Submitted scopes must
 // pass authorizeScopeGrant for the caller.
 func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions) (*Application, error) {
-	return m.updateApp(ctx, tenantID, clientID, opts, m.authorizeScopeGrant)
+	return m.updateApp(ctx, tenantID, clientID, opts, m.scopeGrantAuthorizer(opts.RoutePermission))
 }
 
 // UpdateAppEmbedded updates an application of tenantID for the in-process
@@ -572,9 +576,10 @@ func (m *AppManager) RotateSecret(ctx context.Context, clientID string) (*Applic
 // use every permission scope the application holds. The caller must therefore
 // hold each of those scopes itself, and no policy may deny it one
 // (authorizeScopeGrant); otherwise the rotation is refused and the stored
-// secret stays valid.
+// secret stays valid. The same decision asks again for RotateSecretPermission,
+// which the transport already asked for.
 func (m *AppManager) RotateSecretInTenant(ctx context.Context, tenantID, clientID string) (*Application, error) {
-	return m.rotateSecret(ctx, tenantID, clientID, m.authorizeScopeGrant)
+	return m.rotateSecret(ctx, tenantID, clientID, m.scopeGrantAuthorizer(RotateSecretPermission))
 }
 
 // RotateSecretEmbedded generates a new client secret for an application of

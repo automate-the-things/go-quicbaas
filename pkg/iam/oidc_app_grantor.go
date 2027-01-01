@@ -45,7 +45,50 @@ var (
 		Op:   "iam.app.grantor",
 		Err:  &IAMMessageError{Message: "the application holds scopes but the caller's permissions cannot be resolved"},
 	}
+
+	// ErrRoutePermissionDenied is the coded sentinel
+	// RoutePermissionDeniedError unwraps to.
+	ErrRoutePermissionDenied = &dberrors.QBError{
+		Code: dberrors.ErrForbidden,
+		Op:   "iam.app.grantor",
+		Err:  &IAMMessageError{Message: "the caller may not use the permission of the request"},
+	}
 )
+
+// RotateSecretPermission is the permission every transport authorizes the
+// rotation of an application's secret with.
+const RotateSecretPermission qrdbsdk.Permission = "tenants:update"
+
+// RoutePermissionDeniedError reports that the caller may no longer use the
+// permission its request was routed with: the policies or roles changed after
+// the transport asked for it. The request is refused and the application is
+// unchanged.
+type RoutePermissionDeniedError struct {
+	// ClientID is the application the request targeted.
+	ClientID string
+	// Permission is the permission of the request.
+	Permission qrdbsdk.Permission
+	// Cause is the authorizer's denial.
+	Cause error
+}
+
+// Error implements error.
+func (e *RoutePermissionDeniedError) Error() string {
+	msg := "iam: caller may not use " + string(e.Permission) + " for client " + e.ClientID
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Unwrap returns ErrRoutePermissionDenied, so the refusal is coded permission
+// denied, followed by the cause when there was one.
+func (e *RoutePermissionDeniedError) Unwrap() []error {
+	if e.Cause == nil {
+		return []error{ErrRoutePermissionDenied}
+	}
+	return []error{ErrRoutePermissionDenied, e.Cause}
+}
 
 // ScopeNotGrantableError reports that an application update submitted, or the
 // target of a secret rotation holds, a permission scope the caller does not
@@ -163,9 +206,30 @@ func WithGrantorDenyRules(resolve func() *DenyRuleSet) AppManagerOption {
 	}
 }
 
+// WithGrantorDenyRuleAuthorizer sets how the grantor gate asks go-qrdb whether
+// one deny rule selects the caller. build returns an authorizer that applies
+// the policy it is given, and no other, to the identity as the authorizer of
+// WithGrantorAuthorizer sees it, and allows everything the policy does not
+// deny. The gate needs it for the rules whose effect on a wildcard scope no
+// list of permissions shows (DenyRuleSet.unregistered). Without it such a rule
+// refuses the scope for every caller.
+func WithGrantorDenyRuleAuthorizer(build func(policy *qrdbsdk.ABACPolicy) (qrdbsdk.Authorizer, error)) AppManagerOption {
+	return func(m *AppManager) {
+		m.grantorDenyRuleAuthorizer = build
+	}
+}
+
 // maxGrantDecisions bounds how often authorizeScopeGrant decides one request
 // again because the policies changed meanwhile.
 const maxGrantDecisions = 3
+
+// scopeGrantAuthorizer returns authorizeScopeGrant for a request that was
+// routed with the permission route, or with none when route is empty.
+func (m *AppManager) scopeGrantAuthorizer(route qrdbsdk.Permission) appAuthorizer {
+	return func(ctx context.Context, tenantID, clientID string, scopes []string) error {
+		return m.authorizeScopeGrant(ctx, tenantID, clientID, route, scopes)
+	}
+}
 
 // authorizeScopeGrant is the grantor gate for application updates and secret
 // rotations: scopes is the submitted set for an update and the stored set for
@@ -194,18 +258,21 @@ const maxGrantDecisions = 3
 // for a user's token, and no application with the client_credentials grant for
 // a service token.
 //
-// One decision asks the authorizer several times. It admits only when the
-// policies did not change between the first question and the last; otherwise
-// the whole decision is made again, and after maxGrantDecisions the request is
-// refused.
-func (m *AppManager) authorizeScopeGrant(ctx context.Context, tenantID, clientID string, scopes []string) error {
+// One decision asks the authorizer several times: for route, the permission the
+// transport already authorized the request with, and for the scopes. It admits
+// only when the policies did not change between the first question and the
+// last; otherwise the whole decision is made again, and after
+// maxGrantDecisions the request is refused. One set of policies thus allows
+// both the request and the scopes. A request without permission scopes has the
+// transport's decision alone.
+func (m *AppManager) authorizeScopeGrant(ctx context.Context, tenantID, clientID string, route qrdbsdk.Permission, scopes []string) error {
 	wanted := PermissionScopes(trimScopes(scopes))
 	if len(wanted) == 0 {
 		return nil
 	}
 	for range maxGrantDecisions {
 		rules := m.liveGrantorDenyRules()
-		if err := m.decideScopeGrant(ctx, tenantID, clientID, wanted, rules); err != nil {
+		if err := m.decideScopeGrant(ctx, tenantID, clientID, route, wanted, rules); err != nil {
 			return err
 		}
 		if m.liveGrantorDenyRules() == rules {
@@ -226,7 +293,7 @@ func (m *AppManager) liveGrantorDenyRules() *DenyRuleSet {
 
 // decideScopeGrant makes one decision of authorizeScopeGrant, under the policy
 // revision rules names.
-func (m *AppManager) decideScopeGrant(ctx context.Context, tenantID, clientID string, wanted []string, rules *DenyRuleSet) error {
+func (m *AppManager) decideScopeGrant(ctx context.Context, tenantID, clientID string, route qrdbsdk.Permission, wanted []string, rules *DenyRuleSet) error {
 	identity := grantorIdentity(ctx)
 	if identity == nil {
 		return &GrantorUnresolvedError{ClientID: clientID, Reason: "no caller identity"}
@@ -236,7 +303,7 @@ func (m *AppManager) decideScopeGrant(ctx context.Context, tenantID, clientID st
 		if err := m.authorizeServiceScopes(ctx, clientID, bearer, wanted); err != nil {
 			return err
 		}
-		return m.authorizeScopeUse(ctx, tenantID, clientID, wanted, rules)
+		return m.authorizeScopeUse(ctx, tenantID, clientID, route, wanted, rules)
 	}
 	if m.grantor == nil {
 		return &GrantorUnresolvedError{ClientID: clientID, Reason: "no permission resolver"}
@@ -277,7 +344,7 @@ func (m *AppManager) decideScopeGrant(ctx context.Context, tenantID, clientID st
 			return &ScopeNotGrantableError{ClientID: clientID, Scope: want}
 		}
 	}
-	return m.authorizeScopeUse(ctx, tenantID, clientID, wanted, rules)
+	return m.authorizeScopeUse(ctx, tenantID, clientID, route, wanted, rules)
 }
 
 // authorizeServiceScopes refuses unless the service the token names may pass on
@@ -333,21 +400,22 @@ func verbatimSet(scopes []string) map[string]struct{} {
 	return set
 }
 
-// authorizeScopeUse asks the authorizer whether the caller may use each wanted
-// scope in tenantID. The permission lists name what roles and tokens grant;
+// authorizeScopeUse asks the authorizer whether the caller may use route
+// (authorizeRoute) and each wanted scope in tenantID. The permission lists name what roles and tokens grant;
 // only the authorizer also applies the policies that deny a permission. A
 // wildcard scope is asked as every registered permission it stands for, so one
 // denied member refuses it. It also covers permissions that are not registered,
 // so the authorizer is then asked for those that rules name
-// (DenyRuleSet.unregistered), and a wildcard scope with no known rules is
-// unresolved.
+// (DenyRuleSet.unregistered), a rule that no such list answers refuses the
+// scope for the callers it selects (authorizeOpenRules), and a wildcard scope
+// with no known rules is unresolved.
 //
 // The authorizer gets the identity as the transport bound it, with its own
 // roles and scope grants, not the copy whose roles authorizeScopeGrant
 // replaced. A denial is a ScopeNotGrantableError that names the stored scope;
 // any other error means the authorizer could not decide, and is a
 // GrantorUnresolvedError.
-func (m *AppManager) authorizeScopeUse(ctx context.Context, tenantID, clientID string, wanted []string, rules *DenyRuleSet) error {
+func (m *AppManager) authorizeScopeUse(ctx context.Context, tenantID, clientID string, route qrdbsdk.Permission, wanted []string, rules *DenyRuleSet) error {
 	var authorizer qrdbsdk.Authorizer
 	if m.grantorAuthorizer != nil {
 		authorizer = m.grantorAuthorizer()
@@ -368,6 +436,9 @@ func (m *AppManager) authorizeScopeUse(ctx context.Context, tenantID, clientID s
 			Metadata: projected.Metadata,
 		}
 	}
+	if err := authorizeRoute(ctx, authorizer, identity, tenantID, clientID, route); err != nil {
+		return err
+	}
 	authzCtx := qrdbsdk.ContextWithTenant(ctx, tenantID)
 	registered := qrdbsdk.AllPermissions()
 	for _, scope := range wanted {
@@ -383,9 +454,9 @@ func (m *AppManager) authorizeScopeUse(ctx context.Context, tenantID, clientID s
 			asked = append(asked, pairOf(scope))
 		}
 		if wildcard {
-			pairs, bounded := rules.unregistered(tenantID, scope, registered)
-			if !bounded {
-				return &ScopeNotGrantableError{ClientID: clientID, Scope: scope}
+			pairs, open := rules.unregistered(tenantID, scope, registered)
+			if err := m.authorizeOpenRules(authzCtx, identity, clientID, scope, open); err != nil {
+				return err
 			}
 			asked = append(asked, pairs...)
 		}
@@ -399,6 +470,58 @@ func (m *AppManager) authorizeScopeUse(ctx context.Context, tenantID, clientID s
 			}
 			return &GrantorUnresolvedError{ClientID: clientID, Reason: "authorization failed", Cause: err}
 		}
+	}
+	return nil
+}
+
+// authorizeRoute asks the authorizer once more for the permission the request
+// was routed with, in each tenant the transport asked in: the caller's own and,
+// when that is another one, the application's. An empty route asks nothing.
+func authorizeRoute(ctx context.Context, authorizer qrdbsdk.Authorizer, identity *qrdbsdk.Identity, tenantID, clientID string, route qrdbsdk.Permission) error {
+	if route == "" {
+		return nil
+	}
+	tenants := []string{tenantID}
+	if qrdbsdk.NormalizeTenantID(identity.TenantID) != qrdbsdk.NormalizeTenantID(tenantID) {
+		tenants = append(tenants, identity.TenantID)
+	}
+	pair := pairOf(string(route))
+	for _, tenant := range tenants {
+		err := authorizer.Authorize(qrdbsdk.ContextWithTenant(ctx, tenant), identity, pair.resource, pair.action)
+		if err == nil {
+			continue
+		}
+		if isAuthorizerDenial(err) {
+			return &RoutePermissionDeniedError{ClientID: clientID, Permission: route, Cause: err}
+		}
+		return &GrantorUnresolvedError{ClientID: clientID, Reason: "authorization failed", Cause: err}
+	}
+	return nil
+}
+
+// authorizeOpenRules refuses scope when one of the open deny rules selects the
+// caller. go-qrdb decides that; each policy in open holds one rule, widened to
+// every permission (openRulePolicy).
+func (m *AppManager) authorizeOpenRules(ctx context.Context, identity *qrdbsdk.Identity, clientID, scope string, open []*qrdbsdk.ABACPolicy) error {
+	pair := pairOf(scope)
+	for _, policy := range open {
+		if m.grantorDenyRuleAuthorizer == nil {
+			return &ScopeNotGrantableError{ClientID: clientID, Scope: scope}
+		}
+		rule, err := m.grantorDenyRuleAuthorizer(policy)
+		if err == nil && rule == nil {
+			return &GrantorUnresolvedError{ClientID: clientID, Reason: "no deny rule authorizer"}
+		}
+		if err == nil {
+			err = rule.Authorize(ctx, identity, pair.resource, pair.action)
+		}
+		if err == nil {
+			continue
+		}
+		if isAuthorizerDenial(err) {
+			return &ScopeNotGrantableError{ClientID: clientID, Scope: scope}
+		}
+		return &GrantorUnresolvedError{ClientID: clientID, Reason: "deny rule evaluation failed", Cause: err}
 	}
 	return nil
 }
@@ -421,15 +544,17 @@ type DenyRuleSet struct {
 	rules []denyRule
 }
 
-// denyRule is what one deny rule selects. Its subjects are left out: the
-// authorizer applies them.
+// denyRule is what one deny rule selects. Its subjects are not compared here:
+// go-qrdb applies them.
 type denyRule struct {
 	tenant    string
 	actions   []string
 	resources []string
-	// conditional is set for a rule with conditions, which can read the
-	// resource and the action.
+	// conditional is set for a rule with a condition that reads the resource
+	// or the action, and so can decide two permissions differently.
 	conditional bool
+	// open asks go-qrdb whether the rule selects a caller (openRulePolicy).
+	open *qrdbsdk.ABACPolicy
 }
 
 // NewDenyRuleSet returns the deny rules of policies, the set the node's
@@ -448,20 +573,59 @@ func NewDenyRuleSet(policies []*qrdbsdk.ABACPolicy) *DenyRuleSet {
 				tenant:      policy.Metadata.Tenant,
 				actions:     slices.Clone(rule.Actions),
 				resources:   slices.Clone(rule.Resources),
-				conditional: len(rule.When)+len(rule.Unless) > 0,
+				conditional: slices.ContainsFunc(slices.Concat(rule.When, rule.Unless), readsPermission),
+				open:        openRulePolicy(policy, rule),
 			})
 		}
 	}
 	return set
 }
 
+// readsPermission reports whether condition can read the resource or the action
+// it is evaluated for. The name anywhere in the text counts, also inside a
+// literal, so the answer is never false for a condition that does.
+func readsPermission(condition qrdbsdk.ABACCondition) bool {
+	return strings.Contains(condition.Expression, "resource") || strings.Contains(condition.Expression, "action")
+}
+
+// openRulePolicy returns a policy with the subjects of policy and, as its one
+// rule, rule widened to every permission: any action, any resource, and none of
+// the conditions that read them. All conditions of a rule must agree before it
+// denies, so leaving some out only adds callers. A caller this policy does not
+// deny is therefore one that rule denies nothing.
+func openRulePolicy(policy *qrdbsdk.ABACPolicy, rule qrdbsdk.ABACRule) *qrdbsdk.ABACPolicy {
+	const name = "open-deny-rule"
+	tenant := policy.Metadata.Tenant
+	if qrdbsdk.IsSystemTenant(tenant) {
+		tenant = qrdbsdk.SystemTenantID
+	}
+	return &qrdbsdk.ABACPolicy{
+		APIVersion: PolicyYAMLAPIVersion,
+		Kind:       "Policy",
+		Metadata:   qrdbsdk.ABACPolicyMetadata{Name: name, Tenant: tenant},
+		Spec: qrdbsdk.ABACPolicySpec{
+			Subjects:  policy.Spec.Subjects,
+			Variables: policy.Spec.Variables,
+			Rules: []qrdbsdk.ABACRule{{
+				Name:      name,
+				Effect:    qrdbsdk.ABACEffectDeny,
+				Actions:   []string{"*"},
+				Resources: []string{"**"},
+				When:      slices.DeleteFunc(slices.Clone(rule.When), readsPermission),
+				Unless:    slices.DeleteFunc(slices.Clone(rule.Unless), readsPermission),
+			}},
+		},
+	}
+}
+
 // unregistered returns the permissions the authorizer must still be asked for
 // before the wildcard scope is granted in tenantID, once it allowed every
-// permission in registered that the scope covers. bounded is false when no
-// finite list shows what the rules deny: a rule with conditions, or with a
-// glob or variable in its resource, matches any number of permissions under
-// the scope and need not decide all of them alike.
-func (s *DenyRuleSet) unregistered(tenantID, scope string, registered []qrdbsdk.Permission) (pairs []permissionPair, bounded bool) {
+// permission in registered that the scope covers. open holds a policy
+// (openRulePolicy) for each rule that no finite list answers: one with a
+// condition on the resource or the action, or with a glob or variable in its
+// resource, matches any number of permissions under the scope and need not
+// decide all of them alike.
+func (s *DenyRuleSet) unregistered(tenantID, scope string, registered []qrdbsdk.Permission) (pairs []permissionPair, open []*qrdbsdk.ABACPolicy) {
 	tenantID = qrdbsdk.NormalizeTenantID(tenantID)
 	for _, rule := range s.rules {
 		// A tenant's requests meet its own policies and the system tenant's.
@@ -473,15 +637,15 @@ func (s *DenyRuleSet) unregistered(tenantID, scope string, registered []qrdbsdk.
 			for _, resource := range rule.resources {
 				pair, state := rule.overlap(pairOf(scope), resource, action, registered)
 				switch {
-				case state == overlapUnbounded:
-					return nil, false
+				case state == overlapUnbounded && !slices.Contains(open, rule.open):
+					open = append(open, rule.open)
 				case state == overlapAsk && !slices.Contains(pairs, pair):
 					pairs = append(pairs, pair)
 				}
 			}
 		}
 	}
-	return pairs, true
+	return pairs, open
 }
 
 // overlapState says what the authorizer must be asked about the permissions
@@ -507,7 +671,8 @@ const anyName = "any"
 //
 // A side that the scope or the rule names is known. When both are, the overlap
 // is that one permission. Otherwise it holds any number of permissions, and a
-// rule without conditions decides them alike, so one of them stands for all.
+// rule whose conditions read neither side decides them alike, so one of them
+// stands for all.
 func (r *denyRule) overlap(scope permissionPair, ruleResource, ruleAction string, registered []qrdbsdk.Permission) (permissionPair, overlapState) {
 	pair := scope
 	prefix, actionPattern := strings.CutSuffix(ruleAction, "*")

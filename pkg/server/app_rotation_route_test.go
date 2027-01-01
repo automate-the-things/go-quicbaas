@@ -100,6 +100,98 @@ func rotationRoute(t *testing.T, authorizer qrdbsdk.Authorizer, server *rest.Ser
 	).RESTMiddleware(routes, router)
 }
 
+// rotationRouteFixture is the application rotation fixture behind the
+// registered REST route, with a platform-token issuer the route trusts.
+type rotationRouteFixture struct {
+	appRotationFixture
+	server *rest.Server
+	issuer *platformBearerTestIssuer
+	users  *storedUsers
+	now    time.Time
+}
+
+func newRotationRouteFixture(t *testing.T) rotationRouteFixture {
+	t.Helper()
+	f := rotationRouteFixture{
+		appRotationFixture: newAppRotationFixture(t),
+		issuer:             newPlatformBearerTestIssuer(t, "platform-kid"),
+		users:              &storedUsers{byName: map[string]*user.User{}},
+		now:                time.Unix(1_700_000_000, 0),
+	}
+	validator, err := platformtoken.NewValidator(platformtoken.Options{
+		Issuer:       "https://issuer.example",
+		Audience:     "https://quicbaas.example",
+		JWKS:         f.issuer.jwks(),
+		Clock:        func() time.Time { return f.now },
+		ModeResolver: func(string) platformtoken.AuthzMode { return platformtoken.AuthzModeOffline },
+	})
+	require.NoError(t, err)
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	f.server, err = rest.NewServer(
+		&appManagerService{QuicBaaS: testutil.NewMockQuicBaaS(), apps: f.apps}, rest.DefaultConfig(), log)
+	require.NoError(t, err)
+	f.server.SetModuleTokenAuthorizer(validator)
+	return f
+}
+
+// storeUser creates a user with the role that grants kv:get and the rotation,
+// for the identity store and for the middleware alike.
+func (f rotationRouteFixture) storeUser(t *testing.T, name string, attributes map[string]string) uint64 {
+	t.Helper()
+	id := f.createReader(t, name, attributes)
+	f.users.byName[name] = &user.User{
+		ID: id, Username: name, TenantID: "acme", Attributes: attributes, Lifecycle: user.LifecycleActive,
+	}
+	return id
+}
+
+// rotate asks route to rotate the secret of a new application that holds
+// scope, with a signed bearer of subject that carries scopes, and fails unless
+// the answer is want and only a 200 replaced the secret.
+func (f rotationRouteFixture) rotate(t *testing.T, route http.Handler, subject string, userID uint64, scopes []string, scope string, want int) {
+	t.Helper()
+	claims := platformBearerTestClaims{
+		issuer:   "https://issuer.example",
+		audience: []string{"https://quicbaas.example"},
+		subject:  subject,
+		tenant:   "acme",
+		scopes:   scopes,
+		expires:  f.now.Add(10 * time.Minute),
+		issued:   f.now,
+	}
+	if userID != 0 {
+		claims.userID = strconv.FormatUint(userID, 10)
+	}
+	app := f.registerApp(t, "target", scope)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/acme/apps/"+app.ClientID+"/rotate-secret", nil)
+	req.Header.Set("Authorization", "Bearer "+f.issuer.sign(t, claims))
+	rec := httptest.NewRecorder()
+	route.ServeHTTP(rec, req)
+
+	require.Equal(t, want, rec.Code, rec.Body.String())
+	_, err := f.apps.ValidateClient(context.Background(), app.ClientID, app.ClientSecret)
+	if want != http.StatusOK {
+		require.NoError(t, err, "a refused rotation keeps the secret")
+		return
+	}
+	require.Error(t, err, "a rotation replaces the secret")
+	var rotated struct {
+		ClientSecret string `json:"client_secret"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &rotated))
+	_, err = f.apps.ValidateClient(context.Background(), app.ClientID, rotated.ClientSecret)
+	require.NoError(t, err)
+}
+
+// denyWithoutClearance denies subject the permissions of resource while the
+// stored user attribute clearance does not exist.
+func denyWithoutClearance(subject, resource string) *iam.Policy {
+	deny := abacTestPolicy("deny-no-clearance", "acme", subject, resource, iam.EffectDeny)
+	deny.Spec.Rules[0].When = []iam.Condition{{Expression: "subject.user_attrs.clearance notexists"}}
+	return deny
+}
+
 // TestAppRotationRoute_MissingAttributeDeny proves the permission of the
 // registered REST rotation route is decided with the caller's missing user
 // attributes: a policy that denies the route's permission, and not the
@@ -108,34 +200,9 @@ func rotationRoute(t *testing.T, authorizer qrdbsdk.Authorizer, server *rest.Ser
 // permission. A user who has the attribute, and a service the policy does not
 // deny, rotate.
 func TestAppRotationRoute_MissingAttributeDeny(t *testing.T) {
-	f := newAppRotationFixture(t)
-	now := time.Unix(1_700_000_000, 0)
-	issuer := newPlatformBearerTestIssuer(t, "platform-kid")
-	validator, err := platformtoken.NewValidator(platformtoken.Options{
-		Issuer:       "https://issuer.example",
-		Audience:     "https://quicbaas.example",
-		JWKS:         issuer.jwks(),
-		Clock:        func() time.Time { return now },
-		ModeResolver: func(string) platformtoken.AuthzMode { return platformtoken.AuthzModeOffline },
-	})
-	require.NoError(t, err)
-	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
-	require.NoError(t, err)
-	server, err := rest.NewServer(
-		&appManagerService{QuicBaaS: testutil.NewMockQuicBaaS(), apps: f.apps}, rest.DefaultConfig(), log)
-	require.NoError(t, err)
-	server.SetModuleTokenAuthorizer(validator)
-
-	users := &storedUsers{byName: map[string]*user.User{}}
-	storeUser := func(name string, attributes map[string]string) uint64 {
-		id := f.createReader(t, name, attributes)
-		users.byName[name] = &user.User{
-			ID: id, Username: name, TenantID: "acme", Attributes: attributes, Lifecycle: user.LifecycleActive,
-		}
-		return id
-	}
+	f := newRotationRouteFixture(t)
 	serviceID := f.registerApp(t, "service", "kv:get").ClientID
-	route := rotationRoute(t, f.s.capturedNodeAuthorizer(), server, users)
+	route := rotationRoute(t, f.s.capturedNodeAuthorizer(), f.server, f.users)
 
 	for _, tc := range []struct {
 		name, subject string
@@ -144,56 +211,81 @@ func TestAppRotationRoute_MissingAttributeDeny(t *testing.T) {
 		want          int
 	}{
 		{"service token", serviceID, 0, true, http.StatusForbidden},
-		{"user without attributes", "dora", storeUser("dora", nil), true, http.StatusForbidden},
-		{"user with the attribute", "erin", storeUser("erin", map[string]string{"clearance": "high"}), true, http.StatusOK},
+		{"user without attributes", "dora", f.storeUser(t, "dora", nil), true, http.StatusForbidden},
+		{"user with the attribute", "erin", f.storeUser(t, "erin", map[string]string{"clearance": "high"}), true, http.StatusOK},
 		{"service token without the deny", serviceID, 0, false, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			policies := []*iam.Policy{abacTestPolicy("allow-caller", "acme", tc.subject, "**", iam.EffectAllow)}
 			if tc.deny {
-				deny := abacTestPolicy("deny-no-clearance", "acme", tc.subject, "tenants", iam.EffectDeny)
-				deny.Spec.Rules[0].When = []iam.Condition{{Expression: "subject.user_attrs.clearance notexists"}}
-				policies = append(policies, deny)
+				policies = append(policies, denyWithoutClearance(tc.subject, "tenants"))
 			}
-			var live []*qrdbsdk.ABACPolicy
-			for _, policy := range policies {
-				converted, err := policyToABAC(policy)
-				require.NoError(t, err)
-				live = append(live, converted)
-			}
-			require.NoError(t, f.s.qrdbNode.ABACPolicyReloader().Reload(live))
+			f.publishPolicies(t, policies...)
+			f.rotate(t, route, tc.subject, tc.userID, kvTokenScopes, "kv:get", tc.want)
+		})
+	}
+}
 
-			claims := platformBearerTestClaims{
-				issuer:   "https://issuer.example",
-				audience: []string{"https://quicbaas.example"},
-				subject:  tc.subject,
-				tenant:   "acme",
-				scopes:   []string{"tenants:update", "kv:get"},
-				expires:  now.Add(10 * time.Minute),
-				issued:   now,
-			}
-			if tc.userID != 0 {
-				claims.userID = strconv.FormatUint(tc.userID, 10)
-			}
-			app := f.registerApp(t, "target", "kv:get")
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/acme/apps/"+app.ClientID+"/rotate-secret", nil)
-			req.Header.Set("Authorization", "Bearer "+issuer.sign(t, claims))
-			rec := httptest.NewRecorder()
-			route.ServeHTTP(rec, req)
+// TestAppRotationRoute_ServiceTokenOfSameNamedUser proves a service token gets
+// nothing from a user whose username is the service's client ID. The
+// middleware loads that user's record by name, but neither the attribute that
+// a deny asks for, nor the role that grants the route, nor the role that
+// exempts from a deny counts for the service.
+func TestAppRotationRoute_ServiceTokenOfSameNamedUser(t *testing.T) {
+	f := newRotationRouteFixture(t)
+	serviceID := f.registerApp(t, "service", "kv:get").ClientID
+	f.storeUser(t, serviceID, map[string]string{"clearance": "high"})
+	f.users.byName[serviceID].RoleIDs = []string{"kv-reader"}
+	route := rotationRoute(t, f.s.capturedNodeAuthorizer(), f.server, f.users)
+	allow := abacTestPolicy("allow-caller", "acme", serviceID, "**", iam.EffectAllow)
+	exceptReaders := abacTestPolicy("deny-others", "acme", serviceID, "tenants", iam.EffectDeny)
+	exceptReaders.Spec.Rules[0].Unless = []iam.Condition{{Expression: "subject.roles contains 'kv-reader'"}}
 
-			require.Equal(t, tc.want, rec.Code, rec.Body.String())
-			_, err := f.apps.ValidateClient(context.Background(), app.ClientID, app.ClientSecret)
-			if tc.want != http.StatusOK {
-				require.NoError(t, err, "a refused rotation keeps the secret")
-				return
-			}
-			require.Error(t, err, "a rotation replaces the secret")
-			var rotated struct {
-				ClientSecret string `json:"client_secret"`
-			}
-			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &rotated))
-			_, err = f.apps.ValidateClient(context.Background(), app.ClientID, rotated.ClientSecret)
-			require.NoError(t, err)
+	for _, tc := range []struct {
+		name     string
+		policies []*iam.Policy
+		scopes   []string
+		want     int
+	}{
+		{"attribute, deny on the route", []*iam.Policy{allow, denyWithoutClearance(serviceID, "tenants")}, kvTokenScopes, http.StatusForbidden},
+		{"attribute, deny on the scope", []*iam.Policy{allow, denyWithoutClearance(serviceID, "kv")}, kvTokenScopes, http.StatusForbidden},
+		{"role that exempts from a deny", []*iam.Policy{allow, exceptReaders}, kvTokenScopes, http.StatusForbidden},
+		{"role that grants the route", nil, []string{"kv:get"}, http.StatusForbidden},
+		{"the token's own scopes", nil, kvTokenScopes, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.publishPolicies(t, tc.policies...)
+			f.rotate(t, route, serviceID, 0, tc.scopes, "kv:get", tc.want)
+		})
+	}
+}
+
+// TestAppRotationRoute_ReloadAfterTheRoute proves the route's permission and
+// the application's scopes are decided under one set of policies: a reload
+// that moves the caller's deny from the scope to the route's permission, after
+// the middleware allowed the route and before the manager decides, refuses the
+// rotation, although each permission was allowed at the moment it was asked.
+func TestAppRotationRoute_ReloadAfterTheRoute(t *testing.T) {
+	for _, scope := range []string{"kv:get", "kv:*"} {
+		t.Run(scope, func(t *testing.T) {
+			f := newRotationRouteFixture(t)
+			serviceID := f.registerApp(t, "service", scope).ClientID
+			allow := abacTestPolicy("allow-caller", "acme", serviceID, "**", iam.EffectAllow)
+			denyScope := abacTestPolicy("deny", "acme", serviceID, "kv", iam.EffectDeny)
+			denyRoute := abacTestPolicy("deny", "acme", serviceID, "tenants", iam.EffectDeny)
+			scopes := []string{"tenants:update", scope}
+
+			reloaded := false
+			authorizer := &syncingAuthorizer{Authorizer: f.s.capturedNodeAuthorizer(), after: "tenants:update", sync: func() {
+				f.publishPolicies(t, allow, denyRoute)
+				reloaded = true
+			}}
+			f.publishPolicies(t, allow, denyScope)
+			f.rotate(t, rotationRoute(t, authorizer, f.server, f.users), serviceID, 0, scopes, scope, http.StatusForbidden)
+			require.True(t, reloaded, "the policies must change after the route was allowed")
+
+			f.publishPolicies(t, allow)
+			f.rotate(t, rotationRoute(t, f.s.capturedNodeAuthorizer(), f.server, f.users), serviceID, 0, scopes, scope, http.StatusOK)
 		})
 	}
 }

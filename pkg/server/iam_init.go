@@ -411,12 +411,14 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// token issuance uses, and asks the node's authorizer, so that policies
 	// that deny a permission count. The live deny rules cover what the
 	// authorizer cannot be asked: a permission nobody registered that a
-	// wildcard scope stands for.
+	// wildcard scope stands for. A deny rule that no list of permissions
+	// answers is put to go-qrdb on its own.
 	appManager := iam.NewAppManager(backendStorage, tenantManager,
 		iam.WithGrantorPermissions(&serverPermissionResolver{server: s}),
 		iam.WithGrantorUsers(identityStore),
 		iam.WithGrantorAuthorizer(s.storedUserNodeAuthorizer),
-		iam.WithGrantorDenyRules(s.liveDenyRules))
+		iam.WithGrantorDenyRules(s.liveDenyRules),
+		iam.WithGrantorDenyRuleAuthorizer(s.storedUserDenyAuthorizer))
 
 	// Create the audit logger backed by the embedded qrdb node's audit chain
 	// (node_audit_logger.go) — the ONE audit plane every subsystem emits
