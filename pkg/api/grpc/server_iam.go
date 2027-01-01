@@ -458,11 +458,36 @@ func (s *IAMServer) UpdateTenant(ctx context.Context, req *iampb.UpdateTenantReq
 		return nil, convertIAMError(err)
 	}
 
-	// UpdateTenant replaces the name and settings whole: start from the
-	// stored tenant so a field the request leaves unset is not lost (#1518).
-	current, err := s.iamService.GetTenant(ctx, req.Id)
+	updated, err := s.updateTenantFields(ctx, req)
 	if err != nil {
 		return nil, convertIAMError(err)
+	}
+
+	return convertTenantToProto(updated)
+}
+
+// tenantPatcher is the capability of an IAMService that changes the fields of
+// a tenant that opts sets and keeps the others, in one atomic step.
+type tenantPatcher interface {
+	patchTenant(ctx context.Context, id string, opts iam.UpdateTenantOptions) (*iam.Tenant, error)
+}
+
+// updateTenantFields changes the fields of a tenant that req sets and keeps
+// the others (#1518).
+func (s *IAMServer) updateTenantFields(ctx context.Context, req *iampb.UpdateTenantRequest) (*iam.Tenant, error) {
+	if patcher, ok := s.iamService.(tenantPatcher); ok {
+		opts := iam.UpdateTenantOptions{SettingsUpdate: tenantSettingsUpdateFromProto(req.Settings)}
+		if req.Name != "" {
+			opts.Name = &req.Name
+		}
+		return patcher.patchTenant(ctx, req.Id, opts)
+	}
+
+	// IAMService.UpdateTenant replaces the name and settings whole: start from
+	// the stored tenant so a field the request leaves unset is not lost.
+	current, err := s.iamService.GetTenant(ctx, req.Id)
+	if err != nil {
+		return nil, err
 	}
 	tenant := *current
 	if req.Name != "" {
@@ -471,13 +496,7 @@ func (s *IAMServer) UpdateTenant(ctx context.Context, req *iampb.UpdateTenantReq
 	if req.Settings != nil {
 		tenant.Settings = applyTenantSettingsUpdate(tenant.Settings, req.Settings)
 	}
-
-	updated, err := s.iamService.UpdateTenant(ctx, &tenant)
-	if err != nil {
-		return nil, convertIAMError(err)
-	}
-
-	return convertTenantToProto(updated)
+	return s.iamService.UpdateTenant(ctx, &tenant)
 }
 
 // applyTenantSettingsUpdate applies the set fields of an update's settings
@@ -505,6 +524,31 @@ func applyTenantSettingsUpdate(stored iam.TenantSettings, update *iampb.TenantSe
 	}
 	if update.DisplayName != nil {
 		settings.DisplayName = update.GetDisplayName()
+	}
+	return settings
+}
+
+// tenantSettingsUpdateFromProto converts the settings of an update. The
+// scalars are optional: a present one is applied, including false and 0, and
+// an absent one keeps the stored setting. So does an empty network map, which
+// the wire cannot tell from an absent one.
+func tenantSettingsUpdateFromProto(update *iampb.TenantSettings) *iam.TenantSettingsUpdate {
+	if update == nil {
+		return nil
+	}
+	settings := &iam.TenantSettingsUpdate{
+		MFARequired: update.MfaRequired,
+		DisplayName: update.DisplayName,
+	}
+	if update.MaxUsers != nil {
+		maxUsers := int(update.GetMaxUsers())
+		settings.MaxUsers = &maxUsers
+	}
+	if len(update.NamedNetworks) > 0 {
+		settings.NamedNetworks = make(map[string][]string, len(update.NamedNetworks))
+		for name, cidr := range update.NamedNetworks {
+			settings.NamedNetworks[name] = []string{cidr}
+		}
 	}
 	return settings
 }
@@ -585,6 +629,9 @@ func (s *IAMServer) CreateUser(ctx context.Context, req *iampb.CreateUserRequest
 	}
 	if req.Email == "" {
 		return nil, status.Error(codes.InvalidArgument, "email is required")
+	}
+	if err := iam.RequireNamedRole(req.Roles); err != nil {
+		return nil, convertIAMError(err)
 	}
 
 	user := &iam.User{
