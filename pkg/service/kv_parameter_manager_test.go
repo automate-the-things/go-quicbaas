@@ -14,6 +14,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -38,12 +39,36 @@ import (
 var errParamStorage = errors.New("raft unavailable")
 
 // paramTransport is a client transport over go-qrdb's in-memory store. fail,
-// when set, may refuse a call by its verb. Parameters declare no index, so the
-// index client is nil.
+// when set, may refuse a call by its verb; refuse, when set, may refuse a
+// write by the value written. Parameters declare no index, so the index client
+// is nil.
 type paramTransport struct {
 	qrdbtransport.IndexClient
-	mem  *qkvstore.MemoryKVStore
-	fail func(verb string) error
+	mem    *qkvstore.MemoryKVStore
+	fail   func(verb string) error
+	refuse func(value []byte) error
+}
+
+// checkWrite applies fail to the verb and refuse to the value of a write.
+func (p *paramTransport) checkWrite(verb string, value []byte) error {
+	if err := p.check(verb); err != nil {
+		return err
+	}
+	if p.refuse == nil {
+		return nil
+	}
+	return p.refuse(value)
+}
+
+// refuseParam refuses every write of the record of the parameter at path.
+func refuseParam(path string) func([]byte) error {
+	marker := []byte(`"path":"` + path + `"`)
+	return func(value []byte) error {
+		if bytes.Contains(value, marker) {
+			return errParamStorage
+		}
+		return nil
+	}
 }
 
 func (p *paramTransport) check(verb string) error {
@@ -70,7 +95,7 @@ func (p *paramTransport) Get(ctx context.Context, key string, _ ...qrdbtransport
 }
 
 func (p *paramTransport) Put(ctx context.Context, key string, value []byte, _ ...qrdbtransport.WriteOption) error {
-	if err := p.check("put"); err != nil {
+	if err := p.checkWrite("put", value); err != nil {
 		return err
 	}
 	return p.mem.Put(ctx, key, value)
@@ -104,7 +129,7 @@ func (p *paramTransport) Exists(ctx context.Context, key string, _ ...qrdbtransp
 }
 
 func (p *paramTransport) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	if err := p.check("putIfAbsent"); err != nil {
+	if err := p.checkWrite("putIfAbsent", value); err != nil {
 		return false, err
 	}
 	return p.mem.PutIfAbsent(ctx, key, value)
@@ -444,7 +469,9 @@ func TestKVParameterManager_Batches(t *testing.T) {
 		{Path: "/a", Value: []byte("1")},
 		{Path: "/b", Value: []byte("2")},
 	}
-	require.NoError(t, pm.StoreBatch(ctx, entries, false, nil))
+	outcomes, err := pm.StoreBatch(ctx, entries, false, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []interfaces.StoreBatchOutcome{{Status: interfaces.StoreBatchStored}, {Status: interfaces.StoreBatchStored}}, outcomes)
 
 	results, errs, err := pm.GetBatch(ctx, []string{"/a", "/b", "/missing"}, false)
 	require.NoError(t, err)
@@ -459,7 +486,55 @@ func TestKVParameterManager_Batches(t *testing.T) {
 	assert.Len(t, errs, 1)
 
 	tr.fail = failOn("putIfAbsent")
-	require.ErrorIs(t, pm.StoreBatch(ctx, entries, false, nil), errParamStorage)
+	_, err = pm.StoreBatch(ctx, entries, false, nil)
+	require.ErrorIs(t, err, errParamStorage)
+}
+
+// A batch whose second parameter the store refuses stores the first, reports
+// the second failed and the third not tried, and leaves both unstored.
+func TestKVParameterManager_StoreBatchStopsAtFirstFailure(t *testing.T) {
+	pm, tr := openParams(t)
+	ctx := context.Background()
+	tr.refuse = refuseParam("/b")
+	entries := []*interfaces.ParameterEntry{
+		{Path: "/a", Value: []byte("1")},
+		{Path: "/b", Value: []byte("2")},
+		{Path: "/c", Value: []byte("3")},
+	}
+
+	outcomes, err := pm.StoreBatch(ctx, entries, true, nil)
+	require.ErrorIs(t, err, errParamStorage)
+	require.Len(t, outcomes, 3)
+	assert.Equal(t, interfaces.StoreBatchStored, outcomes[0].Status)
+	assert.NoError(t, outcomes[0].Err)
+	assert.Equal(t, interfaces.StoreBatchFailed, outcomes[1].Status)
+	assert.ErrorIs(t, outcomes[1].Err, errParamStorage)
+	assert.Equal(t, interfaces.StoreBatchOutcome{Status: interfaces.StoreBatchNotTried}, outcomes[2])
+
+	value, _, err := pm.Get(ctx, "/a", false)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("1"), value)
+	for _, path := range []string{"/b", "/c"} {
+		_, _, err := pm.Get(ctx, path, false)
+		requireParamCode(t, err, dberrors.ErrNotFound)
+	}
+}
+
+// A path that occurs twice in one batch has an outcome at each position.
+func TestKVParameterManager_StoreBatchSamePathTwice(t *testing.T) {
+	pm, _ := openParams(t)
+	ctx := context.Background()
+	entries := []*interfaces.ParameterEntry{
+		{Path: "/a", Value: []byte("first")},
+		{Path: "/a", Value: []byte("second")},
+	}
+
+	outcomes, err := pm.StoreBatch(ctx, entries, true, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []interfaces.StoreBatchOutcome{{Status: interfaces.StoreBatchStored}, {Status: interfaces.StoreBatchStored}}, outcomes)
+	value, _, err := pm.Get(ctx, "/a", false)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("second"), value)
 }
 
 func TestKVParameterManager_SearchByTags(t *testing.T) {

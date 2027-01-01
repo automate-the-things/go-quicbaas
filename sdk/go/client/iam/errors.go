@@ -17,6 +17,7 @@ import (
 	"strconv"
 
 	iamcore "github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/adminlimits"
 )
 
 // TenantFieldNotStoredError is returned by TenantClient.Update, before any
@@ -28,6 +29,16 @@ type TenantFieldNotStoredError = iamcore.TenantFieldNotStoredError
 // ErrTenantFieldNotStored is the coded sentinel TenantFieldNotStoredError
 // unwraps to; match it with errors.Is.
 var ErrTenantFieldNotStored = iamcore.ErrTenantFieldNotStored
+
+// AdminAssignmentFieldNotStoredError is returned by AdminClient.CreateAssignment
+// and AdminClient.UpdateAssignment, before any transport call, when the request
+// sets a limit no server stores or enforces. Fields names the set ones.
+type AdminAssignmentFieldNotStoredError = adminlimits.FieldNotStoredError
+
+// ErrAdminAssignmentFieldNotStored is the sentinel
+// AdminAssignmentFieldNotStoredError unwraps to; match it with errors.Is. It is
+// an invalid-input error, and no other invalid-input error matches it.
+var ErrAdminAssignmentFieldNotStored = adminlimits.ErrFieldNotStored
 
 // UnknownEnumValueError is returned by an enum UnmarshalJSON when a string
 // value is not one of the enum's recognized names.

@@ -275,7 +275,7 @@ func (r *ToolRegistry) registerUserTools() {
 				},
 				"roles": map[string]interface{}{
 					"type":        "array",
-					"description": "List of role IDs to assign",
+					"description": "Role IDs to assign; at least one. An account with no role is permitted nothing, so a create that names none is refused.",
 					"items": map[string]interface{}{
 						"type": "string",
 					},
@@ -300,7 +300,7 @@ func (r *ToolRegistry) registerUserTools() {
 					"description": "Lifetime of a pending user's activation invite in hours. Defaults to 24; capped at 168.",
 				},
 			},
-			"required": []string{"tenant_id", "email", "name"},
+			"required": []string{"tenant_id", "email", "name", "roles"},
 		},
 	})
 
@@ -1705,6 +1705,10 @@ func (r *ToolRegistry) executeIAMUserCreate(ctx context.Context, args map[string
 		if err := r.authorizeRoleAssignment(ctx, req.TenantID); err != nil {
 			return nil, err
 		}
+	}
+
+	if err := iam.RequireNamedRole(req.Roles); err != nil {
+		return nil, err
 	}
 
 	resp, err := iamSvc.CreateUser(ctx, req)
