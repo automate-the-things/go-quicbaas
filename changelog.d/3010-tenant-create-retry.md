@@ -35,10 +35,15 @@
   returns the tenant (#3010).
 - Creating a project in a tenant whose creation has not finished answers `409`
   and makes nothing (#3010).
-- A self-registration that a leader election interrupts while its tenant is
-  created frees the tenant ID when the registration expires, not at the next
+- A self-registration whose tenant creation fails and leaves an unfinished
+  tenant removes that tenant when the registration expires, not at the next
   restart (#3010).
+- A name whose tenant was deleted can be used for a self-registration again.
+  The ID of the deleted tenant stays retired, so the new tenant gets the next
+  free ID, such as `acme-inc-2` (#3010).
 - The default provider accounts of a tenant whose creation has not finished
-  are created when it finishes, not when the server starts (#3010).
+  are created when it finishes, not when the server starts or when the
+  tenant's barrier is initialized or unsealed. When a tenant's record cannot
+  be read, its accounts are skipped and a warning names the tenant (#3010).
 - The `provisioning` state of an unfinished tenant is in the tenant lists of
   gRPC, the Go SDK and the CLI too (#3010).

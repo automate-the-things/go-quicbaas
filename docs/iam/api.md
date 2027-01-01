@@ -443,6 +443,9 @@ and the ID is retired, as deleting a tenant does; a create that reuses a
 retired ID answers `409`. When the engine refused to create it, the ID stays
 free. If a leader election interrupted an earlier try of the same create, the
 refusal is answered but the ID is kept, as after an interrupted create.
+`POST /api/v1/auth/register/begin` takes no ID: it makes one from `tenant_name`
+and adds `-2`, `-3` and so on when that ID is taken or retired. After ten
+retired IDs it uses a random one.
 
 **Engine tenants.** The engine tenant is created under a name that belongs to
 this creation alone, and it is given the requested name once the tenant
