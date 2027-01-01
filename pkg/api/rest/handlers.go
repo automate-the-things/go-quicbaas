@@ -130,9 +130,9 @@ func (s *Server) HandleBatchPut(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Build response
-	responses := make([]BatchPutItemResponse, 0, len(serviceResp.Responses))
+	responses := make([]PutResponse, 0, len(serviceResp.Responses))
 	for i, resp := range serviceResp.Responses {
-		responses = append(responses, BatchPutItemResponse{
+		responses = append(responses, PutResponse{
 			ID:         resp.ID,
 			EntityType: batchReq.Operations[i].EntityType,
 			Timestamp:  time.Unix(0, resp.Timestamp),

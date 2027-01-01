@@ -141,11 +141,12 @@ use them.
 
 | SDK method | REST | QUIC | gRPC (`QuicBaaS`) | Unix | MCP tool | Embedded | Permission |
 |---|---|---|---|---|---|---|---|
-| `Execute` | MISSING: the SDK sends `POST /api/v1/query/execute`; the server serves `GET /api/v1/query/{type}/{index}` and `POST /api/v1/query/range` | as REST | `Query` | as gRPC | MISSING: the server's tool is `quicbaas_query`, which the SDK does not call | yes | REST `kv:range` (`GET /api/v1/query/{type}/{index}`), `index:scan` (`POST /api/v1/query/range`); gRPC and MCP `kv:range` |
+| `Execute` | `GET /api/v1/query/{type}/{index}` | as REST | `Query` | as gRPC | MISSING: the server's tool is `quicbaas_query`, which the SDK does not call | yes | REST `kv:range` (`GET /api/v1/query/{type}/{index}`), `index:scan` (`POST /api/v1/query/range`); gRPC and MCP `kv:range` |
 
-The REST, gRPC, Unix and embedded transports refuse a query that sets
-`Limit` or `Cursor`: the query service serves no paging. gRPC, Unix and
-embedded also refuse every operator but equality.
+The REST, QUIC, gRPC, Unix and embedded transports refuse a query that sets
+`Limit` or `Cursor`, and every operator but equality: the query service
+matches one value and serves no paging. REST and QUIC also refuse an empty
+value, which the route does not take.
 
 Index scans are routed but not implemented: `POST /api/v1/query/range`,
 `QuicBaaS.ScanIndex`, the MCP tool `quicbaas_scan_index` (`index:scan`)
@@ -156,8 +157,9 @@ not-implemented error. The embedded transport also serves the stream
 ## REST replies of the KV routes
 
 - `PUT` and `POST /api/v1/kv/{type}/{key}` take a JSON body: an object with a
-  `value` field, or the value itself. A body that is not JSON is answered 400
-  with the reason, and nothing is stored.
+  `value` field, or the value itself. An empty body, a body that is not JSON
+  and a body that is not valid UTF-8 are answered 400 with the reason, and
+  nothing is stored. To store a null, send the JSON `null`.
 - `POST /api/v1/batch/put` answers `success` once every entity is stored, and
   one item per entity with `id`, `entity_type` and `timestamp`. An item has no
   `created` field: the store does not report whether the entity was new.

@@ -440,24 +440,34 @@ type BatchPutResponse struct {
 	// Success indicates if the batch operation succeeded
 	Success bool `json:"success"`
 
-	// Responses is the list of individual operation responses
-	Responses []BatchPutItemResponse `json:"responses"`
+	// Responses is the list of individual operation responses. Created is
+	// never set on them, and the JSON of the reply leaves it out.
+	Responses []PutResponse `json:"responses"`
 
 	// Timestamp is when the operation completed
 	Timestamp int64 `json:"timestamp"`
 }
 
-// BatchPutItemResponse represents one stored entity of a batch put. The store
-// does not report whether the entity was new, so the item does not say so.
-type BatchPutItemResponse struct {
-	// ID is the entity ID
-	ID uint64 `json:"id"`
+// batchPutItem is the JSON of one item of a batch put reply: a PutResponse
+// without its created field. The store does not report whether the entity was
+// new, so the reply does not say so.
+type batchPutItem struct {
+	ID         uint64    `json:"id"`
+	EntityType string    `json:"entity_type"`
+	Timestamp  time.Time `json:"timestamp"`
+}
 
-	// EntityType is the type of the entity
-	EntityType string `json:"entity_type"`
-
-	// Timestamp is when the operation completed
-	Timestamp time.Time `json:"timestamp"`
+// MarshalJSON encodes the reply with no created field on its items.
+func (r BatchPutResponse) MarshalJSON() ([]byte, error) {
+	items := make([]batchPutItem, 0, len(r.Responses))
+	for _, item := range r.Responses {
+		items = append(items, batchPutItem{ID: item.ID, EntityType: item.EntityType, Timestamp: item.Timestamp})
+	}
+	return json.Marshal(struct {
+		Success   bool           `json:"success"`
+		Responses []batchPutItem `json:"responses"`
+		Timestamp int64          `json:"timestamp"`
+	}{r.Success, items, r.Timestamp})
 }
 
 // BatchGetRequest represents a request to retrieve multiple entities in a single request.

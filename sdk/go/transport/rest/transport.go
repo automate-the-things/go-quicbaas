@@ -29,7 +29,6 @@ import (
 	"time"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/query"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 
@@ -550,8 +549,10 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 		return handler(t, ctx, req)
 	}
 
-	if err := refuseQueryPaging(service, method, req); err != nil {
-		return nil, err
+	// A Query Execute goes to the index route, whose path carries the entity
+	// type and the index.
+	if service == queryServiceName && method == "Execute" {
+		return t.handleQueryExecute(ctx, req)
 	}
 
 	return t.requestWithRetry(ctx, service, method, req)
@@ -569,6 +570,14 @@ func isKVService(service string) bool {
 
 // requestWithRetry executes a request with retry logic.
 func (t *Transport) requestWithRetry(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+	return t.retry(ctx, func() (interface{}, error) {
+		return t.doRequest(ctx, service, method, req)
+	})
+}
+
+// retry calls attempt until it succeeds, fails with an error that is not
+// retryable, or the configured retries are used up.
+func (t *Transport) retry(ctx context.Context, attempt func() (interface{}, error)) (interface{}, error) {
 	var lastErr error
 	backoff := t.cfg.RetryBackoff
 	if backoff == 0 {
@@ -580,8 +589,8 @@ func (t *Transport) requestWithRetry(ctx context.Context, service, method string
 		maxRetries = 3
 	}
 
-	for attempt := 0; attempt <= maxRetries; attempt++ {
-		if attempt > 0 {
+	for try := 0; try <= maxRetries; try++ {
+		if try > 0 {
 			select {
 			case <-ctx.Done():
 				// Name the attempt that led to this wait: without it the
@@ -593,7 +602,7 @@ func (t *Transport) requestWithRetry(ctx context.Context, service, method string
 			}
 		}
 
-		resp, err := t.doRequest(ctx, service, method, req)
+		resp, err := attempt()
 		if err == nil {
 			return resp, nil
 		}
@@ -944,21 +953,6 @@ func (t *Transport) mapQueryMethod(method string) (string, string) {
 	default:
 		return "/api/v1/query/" + strings.ToLower(method), http.MethodPost
 	}
-}
-
-// refuseQueryPaging refuses a Query Execute that asks for a page. The REST
-// server's query routes serve no page size or continuation token, so sending
-// Limit or Cursor would drop them and report a single page as complete.
-func refuseQueryPaging(service, method string, req interface{}) error {
-	r, ok := req.(*query.QueryRequest)
-	if !ok || service != "quicbaas.Query" || method != "Execute" {
-		return nil
-	}
-	if r.Limit != 0 || r.Cursor != "" {
-		return errors.NewUnimplemented("rest.Query.Execute",
-			"the REST query routes serve no paging: Limit and Cursor are not supported")
-	}
-	return nil
 }
 
 // mapCapabilitiesMethod maps Capabilities service methods to REST endpoints.
