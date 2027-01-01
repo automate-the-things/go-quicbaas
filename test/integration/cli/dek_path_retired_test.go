@@ -31,8 +31,8 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
-// retiredDEKRequest is one request of the path-addressed DEK REST surface
-// that row #1653 retired (R4, owner decision 2026-12-09).
+// retiredDEKRequest is one request of the path-addressed DEK REST surface,
+// which is retired (#1653).
 type retiredDEKRequest struct {
 	method string
 	path   string
@@ -40,9 +40,9 @@ type retiredDEKRequest struct {
 }
 
 // retiredDEKRequests covers every route the /api/v1/kms/deks table served,
-// each verb's suffix included. Before the retirement the list answered 200
-// and the create and set-default bodies 400, so the test fails on a server
-// that still serves the routes.
+// each verb's suffix included. A server that still serves the routes answers
+// the list with 200 and the create and set-default bodies with 400, so the
+// test fails on it.
 var retiredDEKRequests = []retiredDEKRequest{
 	{http.MethodGet, "/api/v1/kms/deks/", ""},
 	{http.MethodPost, "/api/v1/kms/deks/", "{}"},

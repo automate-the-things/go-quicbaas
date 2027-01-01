@@ -127,7 +127,8 @@ These are accepted, and some are returned, but nothing acts on them:
 
 The bridge listens to the server's `watch.Manager` for the configured key
 prefixes and publishes each event as JSON with `type`, `key`, `value`,
-`revision`, `version` and `timestamp`.
+`revision`, `version` and `timestamp`. The channels of a mapping belong to the
+tenant in its `tenant_id`, or to the system tenant when it names none.
 
 **It delivers nothing in the server.** No server code reports a key change to
 that `watch.Manager`, so the bridge starts and stays silent. The same holds for

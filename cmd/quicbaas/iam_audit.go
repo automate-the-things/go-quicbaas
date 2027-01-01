@@ -339,13 +339,15 @@ func runIAMAuditGetCommand(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// truncateString truncates a string to the specified length, adding ellipsis if needed.
+// truncateString shortens s to at most maxLen characters, never cutting one in
+// half; a shortened text ends in "..." when maxLen leaves room for it.
 func truncateString(s string, maxLen int) string {
-	if len(s) <= maxLen {
+	runes := []rune(s)
+	if len(runes) <= maxLen {
 		return s
 	}
 	if maxLen <= 3 {
-		return s[:maxLen]
+		return string(runes[:maxLen])
 	}
-	return s[:maxLen-3] + "..."
+	return string(runes[:maxLen-3]) + "..."
 }

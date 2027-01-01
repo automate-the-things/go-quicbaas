@@ -88,9 +88,18 @@ func (m *SessionManager) getLocked(conversationID string, kind ConversationKind)
 	return &cp
 }
 
+// watermarkSession returns the session that rec's watermark belongs to.
+func watermarkSession(rec *ConversationState) string {
+	if rec.LastDeliveredSessionID != "" {
+		return rec.LastDeliveredSessionID
+	}
+	return rec.AttachedSessionID
+}
+
 // Attach records that conversationID is now driving sessionID. Returns
 // an ErrKindConflict error when a different session is already
-// attached.
+// attached. The watermark is kept when it belongs to sessionID and
+// starts at 0 otherwise.
 func (m *SessionManager) Attach(conversationID, sessionID string, kind ConversationKind, operator OperatorIdentity) error {
 	const op = "signalbridge.SessionManager.Attach"
 	if sessionID == "" {
@@ -102,6 +111,10 @@ func (m *SessionManager) Attach(conversationID, sessionID string, kind Conversat
 	if rec.AttachedSessionID != "" && rec.AttachedSessionID != sessionID {
 		return &Error{Op: op, Kind: ErrKindConflict, Msg: "conversation already attached to session " + rec.AttachedSessionID}
 	}
+	if watermarkSession(rec) != sessionID {
+		rec.LastDeliveredSeq = 0
+	}
+	rec.LastDeliveredSessionID = sessionID
 	rec.AttachedSessionID = sessionID
 	rec.OperatorSubject = operator.SubjectID
 	rec.OperatorTenant = operator.TenantID
@@ -111,7 +124,8 @@ func (m *SessionManager) Attach(conversationID, sessionID string, kind Conversat
 }
 
 // Detach clears the attachment and resets the rolling message marker.
-// Verbosity preferences are retained.
+// Verbosity preferences are retained, and so is the watermark with its
+// session: attaching that session again goes on after it.
 func (m *SessionManager) Detach(conversationID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -119,6 +133,7 @@ func (m *SessionManager) Detach(conversationID string) error {
 	if !ok {
 		return nil
 	}
+	rec.LastDeliveredSessionID = watermarkSession(rec)
 	rec.AttachedSessionID = ""
 	rec.RollingMsgTimestamp = 0
 	rec.InvocationTimestamps = make(map[string]int64)
@@ -187,6 +202,26 @@ func (m *SessionManager) AdvanceWatermark(conversationID string, seq uint64) err
 	if !ok {
 		return nil
 	}
+	return m.advanceLocked(rec, seq)
+}
+
+// advanceSessionWatermark is AdvanceWatermark for an event of sessionID.
+// It changes nothing when the watermark belongs to another session, so an
+// event whose delivery ends after a switch does not move the watermark of
+// the new session.
+func (m *SessionManager) advanceSessionWatermark(conversationID, sessionID string, seq uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.cache[conversationID]
+	if !ok || watermarkSession(rec) != sessionID {
+		return nil
+	}
+	return m.advanceLocked(rec, seq)
+}
+
+// advanceLocked raises rec's watermark to seq and saves the record. The
+// caller holds m.mu.
+func (m *SessionManager) advanceLocked(rec *ConversationState, seq uint64) error {
 	if seq <= rec.LastDeliveredSeq {
 		return nil
 	}
