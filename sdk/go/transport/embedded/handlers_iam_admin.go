@@ -23,7 +23,6 @@ import (
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 
-	"github.com/jeremyhahn/go-quicbaas/internal/identityauthz"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -202,7 +201,7 @@ func requireCallerPermission(ctx context.Context, svc service.QuicBaaS, tenantID
 	if tenantID != "" {
 		ctx = qrdbsdk.ContextWithTenant(ctx, tenantID)
 	}
-	err := identityauthz.Ask(ctx, svc, identity, resource, action)
+	err := askAboutIdentity(ctx, svc, identity, resource, action)
 	if err == nil {
 		return nil
 	}
@@ -216,13 +215,35 @@ func requireCallerPermission(ctx context.Context, svc service.QuicBaaS, tenantID
 	return &authorizationUnavailableError{service: serviceName, method: method}
 }
 
+// identityDecider is the capability of a service that decides for a verified
+// identity with everything it carries. It is asserted by its method alone, so
+// this module needs no package of the server for it.
+type identityDecider interface {
+	AuthorizeIdentity(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error
+}
+
+// askAboutIdentity returns nil when next decides that identity may perform
+// action on resource in the tenant bound to ctx. An identity that is nil or
+// names no subject is refused and next is not asked. A next that cannot decide
+// for an identity makes the decision unavailable.
+func askAboutIdentity(ctx context.Context, next any, identity *qrdbsdk.Identity, resource, action string) error {
+	if identity == nil || identity.Subject == "" {
+		return &identityRequiredError{}
+	}
+	authorizer, ok := next.(identityDecider)
+	if !ok {
+		return &identityDeciderMissingError{}
+	}
+	return authorizer.AuthorizeIdentity(ctx, identity, resource, action)
+}
+
 // isIdentityDenial reports whether err is the decision that an identity may
 // not act, as opposed to a decision that was not made.
 func isIdentityDenial(err error) bool {
 	var (
 		role     *qrdbsdk.PermissionDeniedError
 		policy   *qrdbsdk.ABACPolicyDeniedError
-		required *identityauthz.RequiredError
+		required *identityRequiredError
 	)
 	return errors.As(err, &role) || errors.As(err, &policy) || errors.As(err, &required)
 }

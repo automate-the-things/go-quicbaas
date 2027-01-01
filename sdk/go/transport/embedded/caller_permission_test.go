@@ -22,7 +22,6 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
-	"github.com/jeremyhahn/go-quicbaas/internal/identityauthz"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
@@ -81,14 +80,34 @@ func TestRequireCallerPermission_Allow(t *testing.T) {
 
 func TestRequireCallerPermission_Denial(t *testing.T) {
 	for name, denial := range map[string]error{
-		"role":       failedDecision(&qrdbsdk.PermissionDeniedError{}),
-		"policy":     failedDecision(&qrdbsdk.ABACPolicyDeniedError{}),
-		"no subject": &identityauthz.RequiredError{},
+		"role":   failedDecision(&qrdbsdk.PermissionDeniedError{}),
+		"policy": failedDecision(&qrdbsdk.ABACPolicyDeniedError{}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			svc := &answeringService{answer: func(context.Context) error { return denial }}
 			requireRefusalClass(t, callerPermission(context.Background(), svc), sdkerrors.CodeForbidden)
 		})
+	}
+}
+
+// TestRequireCallerPermission_NoSubject proves an identity that is nil or
+// names no subject is denied by the transport itself: the service, which would
+// allow it, is not asked.
+func TestRequireCallerPermission_NoSubject(t *testing.T) {
+	asked := false
+	svc := &answeringService{answer: func(context.Context) error {
+		asked = true
+		return nil
+	}}
+	ctx := qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{TenantID: "t1"})
+	err := classifyServiceError("quicbaas.IAM.App", "ValidateCredentials",
+		requireCallerPermission(ctx, svc, "t1", "quicbaas.IAM.App", "ValidateCredentials", "tenants", "read"))
+	requireRefusalClass(t, err, sdkerrors.CodeForbidden)
+	if err := askAboutIdentity(context.Background(), svc, nil, "tenants", "read"); !isIdentityDenial(err) {
+		t.Errorf("no identity: got %v, want a denial", err)
+	}
+	if asked {
+		t.Error("the service was asked about an identity without a subject")
 	}
 }
 
@@ -126,7 +145,7 @@ func TestRequireCallerPermission_NoDecision(t *testing.T) {
 	for name, svc := range map[string]service.QuicBaaS{
 		"store failure":                answers(errors.New(callerPermissionCause)),
 		"the store's own timeout":      answers(failedDecision(context.DeadlineExceeded)),
-		"no authorizer":                answers(&identityauthz.UnavailableError{}),
+		"no authorizer":                answers(&identityDeciderMissingError{}),
 		"service that cannot be asked": &mockQuicBaaSForApps{},
 	} {
 		t.Run(name, func(t *testing.T) {
