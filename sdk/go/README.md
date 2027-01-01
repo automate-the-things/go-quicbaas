@@ -286,4 +286,4 @@ ServiceModule*.
 
 ## License
 
-Dual-licensed under AGPL-3.0 and commercial license. See LICENSE file for details.
+Dual-licensed: the GNU Affero General Public License, version 3 only (`AGPL-3.0-only`), or a commercial license. See LICENSE file for details.

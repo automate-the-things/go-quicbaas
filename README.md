@@ -4,7 +4,7 @@
 
 ![QuicBaaS Logo](assets/logo.svg)
 
-[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
+[![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 [![Go Version](https://img.shields.io/badge/Go-1.27.5-00ADD8?logo=go)](https://go.dev/)
 
 **QuicBaaS** is a multi-model database and Backend-as-a-Service. One server
@@ -454,7 +454,7 @@ Runnable examples are in [examples/](examples/README.md).
 
 QuicBaaS is dual-licensed:
 
-1. **GNU Affero General Public License v3.0 (AGPL-3.0)**: [LICENSE](LICENSE)
+1. **GNU Affero General Public License, version 3 only (`AGPL-3.0-only`)**: [LICENSE](LICENSE). No later version applies.
 2. **Commercial License**: contact licensing@automatethethings.com
 
 ## Acknowledgments

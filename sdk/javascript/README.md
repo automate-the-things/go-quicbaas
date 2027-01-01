@@ -182,6 +182,6 @@ The clients are in [src/clients](./src/clients).
 
 ## License
 
-AGPL-3.0-or-later
+`AGPL-3.0-only` (version 3 only), or a commercial license.
 
 Copyright (c) 2025 Jeremy Hahn, Automate The Things, LLC
