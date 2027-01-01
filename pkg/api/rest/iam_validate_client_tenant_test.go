@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -150,6 +151,59 @@ func TestValidateClient_SystemCaller(t *testing.T) {
 
 	code, _ = check(map[string]string{"tenant_id": appsTenant, "client_id": clientID, "client_secret": secret})
 	assert.Equal(t, http.StatusForbidden, code, "a named tenant that denies the caller")
+}
+
+// tenantsReadRecorder is a node authorizer double: it records the decision it
+// was asked for and answers with err.
+type tenantsReadRecorder struct {
+	asked []string
+	err   error
+}
+
+func (a *tenantsReadRecorder) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	tenant, _ := qrdbsdk.TenantFromContext(ctx)
+	a.asked = append(a.asked, identity.Subject+" "+resource+":"+action+" in "+tenant)
+	return a.err
+}
+
+// TestValidateClient_SystemCallerIsAuthorizedInTheNamedTenant proves a system
+// caller that names a tenant is asked for the route's permission in that
+// tenant: a denial is the answer, whatever the pair, and an allow gives the
+// verdict on that tenant's client.
+func TestValidateClient_SystemCallerIsAuthorizedInTheNamedTenant(t *testing.T) {
+	handler, cleanup := setupAppHandler(t)
+	defer cleanup()
+	clientID, secret := registerAppIn(t, handler, appsTenant)
+	foreignID, foreignSecret := registerAppIn(t, handler, otherAppsTenant)
+
+	for name, tt := range map[string]struct {
+		clientID, secret string
+		decision         error
+		want             int
+	}{
+		"allowed, right secret":             {clientID, secret, nil, http.StatusOK},
+		"allowed, wrong secret":             {clientID, "sk_guess", nil, http.StatusUnauthorized},
+		"allowed, client of another tenant": {foreignID, foreignSecret, nil, http.StatusUnauthorized},
+		"denied, right secret":              {clientID, secret, &ForbiddenError{Reason: "denied"}, http.StatusForbidden},
+		"denied, wrong secret":              {clientID, "sk_guess", &ForbiddenError{Reason: "denied"}, http.StatusForbidden},
+	} {
+		t.Run(name, func(t *testing.T) {
+			authorizer := &tenantsReadRecorder{err: tt.decision}
+			handler.server.barrierScopeAuthz = authorizer
+			raw, err := json.Marshal(map[string]string{"tenant_id": appsTenant, "client_id": tt.clientID, "client_secret": tt.secret})
+			require.NoError(t, err)
+			r := systemRequest(http.MethodPost, "/x", bytes.NewReader(raw))
+			ctx := qrdbsdk.WithIdentity(r.Context(), &qrdbsdk.Identity{Subject: "operator", TenantID: qrdbsdk.SystemTenantID})
+			w := httptest.NewRecorder()
+			handler.ValidateClient(w, r.WithContext(withRoutePermission(ctx, "tenants", "read")))
+
+			assert.Equal(t, tt.want, w.Code, "body: %s", w.Body.String())
+			assert.Equal(t, []string{"operator tenants:read in " + appsTenant}, authorizer.asked)
+			if tt.want == http.StatusOK {
+				assert.JSONEq(t, `{"valid":true}`, w.Body.String())
+			}
+		})
+	}
 }
 
 // outageMemKV answers every read with a backend failure.
