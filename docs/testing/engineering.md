@@ -226,7 +226,7 @@ See also the [integration test overview](../../test/integration/README.md).
 
 ## ARM64 node roles
 
-The `arm64-node-roles` job in `ci.yml` runs the Raspberry Pi control-plane,
+The `arm-node-roles` job in `ci.yml` runs the Raspberry Pi control-plane,
 compute, and gateway cases on native Linux ARM64. It starts a fresh embedded
 QuicBaaS node for each role using the file-backed standalone profile shared by
 the Pi templates. Each node must start, expose its datastore, and pass the

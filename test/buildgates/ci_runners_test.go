@@ -39,7 +39,7 @@ const (
 	// pool.
 	hostedRunner      = "ubuntu-latest"
 	arm64HostedRunner = "ubuntu-24.04-arm"
-	arm64NodeRolesJob = "arm64-node-roles"
+	arm64NodeRolesJob = "arm-node-roles"
 	// overflowRunnerDocker is ci-template v1.48's runs-on for a job that
 	// builds or runs images: the preflight `runner_docker` output on
 	// github.com ("ubuntu-latest", or the Dells' bigdisk-docker labels when
@@ -757,7 +757,7 @@ func TestCIJobRunners_Mutations(t *testing.T) {
 		{"toolchain", queueFirstRunner, "job toolchain runs on \"${{"},
 		{"unit-passes", queueFirstRunner, "job unit-passes runs on \"${{"},
 		{"containerruntime-integration", queueFirstRunner, "job containerruntime-integration runs on \"${{"},
-		{arm64NodeRolesJob, hostedRunner, "job arm64-node-roles runs on \"ubuntu-latest\""},
+		{arm64NodeRolesJob, hostedRunner, "job arm-node-roles runs on \"ubuntu-latest\""},
 		// The bare v1.63 expression and the v1.66 one v1.76 withdrew are
 		// regressions of preflight's runs-on.
 		{"preflight", preflightRunnerV163, "job preflight runs on \"${{"},

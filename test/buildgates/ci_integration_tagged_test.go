@@ -47,7 +47,7 @@ var integrationTaggedOutsideLeg = map[string]string{
 	"pkg/storage/memory": "",
 	"pkg/watch":          "",
 	"test/benchmark":     "",
-	// The arm64-node-roles job runs this test on Linux ARM64.
+	// The arm-node-roles job runs this test on Linux ARM64.
 	"test/arm64-node-roles": "",
 }
 
