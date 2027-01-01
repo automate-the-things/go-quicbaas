@@ -3,6 +3,7 @@ package reverseproxy
 import (
 	"net"
 	"net/http/httputil"
+	"net/netip"
 	"sort"
 	"strings"
 )
@@ -16,6 +17,8 @@ type CompiledRoute struct {
 	pool    *compiledPool
 	rp      *httputil.ReverseProxy
 	metrics *routeMetrics
+	// clientRanges is cfg.ClientRanges, parsed.
+	clientRanges []netip.Prefix
 }
 
 // Config returns a copy of the route configuration with auth defaults merged.

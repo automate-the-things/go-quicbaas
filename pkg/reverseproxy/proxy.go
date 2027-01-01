@@ -148,7 +148,11 @@ func compile(cfg *Config, deps Deps, prev *compiledState) (*compiledState, []*ht
 			m = &routeMetrics{}
 		}
 		metrics[rc.ID] = m
-		cr := &CompiledRoute{cfg: rc, pool: pools[rc.PoolID], metrics: m}
+		ranges, err := parseClientRanges(rc.ClientRanges)
+		if err != nil {
+			return nil, nil, &ConfigError{Kind: "route", ID: rc.ID, Err: err}
+		}
+		cr := &CompiledRoute{cfg: rc, pool: pools[rc.PoolID], metrics: m, clientRanges: ranges}
 		cr.rp = newReverseProxy(&cr.cfg, cr.pool, m, deps)
 		compiled = append(compiled, cr)
 	}
