@@ -124,8 +124,9 @@ gRPC is refused here too.
 
 Over REST, `IAM.Session` `List` first calls `GET /api/v1/iam/sessions`, which
 needs no permission and serves only the caller's own sessions. When the server
-refuses that call with 403, because the request names another user, `List`
-calls `GET /api/v1/tenants/{tenant_id}/users/{user_id}/sessions`, which needs
+refuses that call with 403, because the request names another user or the caller
+belongs to the system tenant, `List` calls
+`GET /api/v1/tenants/{tenant_id}/users/{user_id}/sessions`, which needs
 `users:read`, and returns its answer. Every other error is returned at once.
 
 Transport-level gating is a different question. A network transport's

@@ -886,7 +886,7 @@ of them.
 |--------|---------|
 | `200` | The sessions |
 | `400` | `limit` is negative or not a number, or the caller belongs to no tenant |
-| `403` | `user_id` or `tenant_id` is not the caller's, or the caller is not a user |
+| `403` | `user_id` or `tenant_id` is not the caller's, the caller is not a user, or a caller of the system tenant gives either parameter |
 
 Response:
 ```json
