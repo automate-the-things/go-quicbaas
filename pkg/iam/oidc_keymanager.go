@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"sync"
@@ -907,6 +908,8 @@ func (m *SigningKeyManager) refreshLocked(ctx context.Context, reread bool) erro
 		return err
 	}
 	candidates := make([]keyEntry, 0, rotationOverlap+1+len(prev.previous))
+	// stored holds the versions read from the store by number.
+	stored := map[uint32]keyEntry{rec.Current: current}
 	for _, n := range rec.Enabled() {
 		if len(candidates) == rotationOverlap {
 			break
@@ -919,28 +922,78 @@ func (m *SigningKeyManager) refreshLocked(ctx context.Context, reread bool) erro
 			return err
 		}
 		candidates = append(candidates, e)
+		stored[n] = e
 	}
-	candidates = append(candidates, prev.current)
+	// The key held until now is a version of the record, unless the version
+	// it was held as is another key.
+	displaced := prev.displaced
+	heldAt := max(prev.version, firstKeyVersion)
+	if e, read := stored[heldAt]; read && !holdsKID(slices.Collect(maps.Values(stored)), prev.current.kid) {
+		displaced = displacedBy(prev, heldAt)
+		m.warnDisplaced(ctx, prev.current.kid, e.kid, heldAt)
+	} else {
+		candidates = append(candidates, prev.current)
+	}
 	candidates = append(candidates, prev.previous...)
 	previous := make([]keyEntry, 0, rotationOverlap)
 	for _, e := range candidates {
 		if len(previous) == rotationOverlap {
 			break
 		}
-		if e.kid == current.kid || slices.ContainsFunc(previous, func(p keyEntry) bool { return p.kid == e.kid }) {
+		if e.kid == current.kid || holdsKID(previous, e.kid) {
 			continue
 		}
 		previous = append(previous, e)
 	}
-	m.snap.Store(&keySnapshot{current: current, previous: previous, adopted: prev.adopted, version: rec.Current})
+	// A displaced key verifies as long as the version it was held in place
+	// of would.
+	displaced = slices.DeleteFunc(slices.Clone(displaced), func(e keyEntry) bool {
+		return rec.Current > e.heldAt+rotationOverlap || e.kid == current.kid || holdsKID(previous, e.kid)
+	})
+	m.snap.Store(&keySnapshot{
+		current:   current,
+		previous:  previous,
+		displaced: displaced,
+		adopted:   prev.adopted,
+		version:   rec.Current,
+	})
 	return nil
+}
+
+// holdsKID reports whether an entry of entries has the key ID kid.
+func holdsKID(entries []keyEntry, kid string) bool {
+	return slices.ContainsFunc(entries, func(e keyEntry) bool { return e.kid == kid })
+}
+
+// displacedBy returns the displaced keys of prev once the stored version
+// heldAt takes the place of prev's current key, newest first.
+func displacedBy(prev *keySnapshot, heldAt uint32) []keyEntry {
+	local := prev.current
+	local.heldAt = heldAt
+	displaced := make([]keyEntry, 0, 1+len(prev.displaced))
+	displaced = append(displaced, local)
+	for _, e := range prev.displaced {
+		if e.kid != local.kid {
+			displaced = append(displaced, e)
+		}
+	}
+	return displaced[:min(len(displaced), displacedOverlap)]
+}
+
+// warnDisplaced logs that the stored key took the place of the key heldKID
+// this node held by itself as version.
+func (m *SigningKeyManager) warnDisplaced(ctx context.Context, heldKID, storedKID string, version uint32) {
+	m.log().WarnContext(ctx, "iam: this node held another signing key than the stored one and now uses the stored one",
+		"cn", m.cn, "tenant", m.tenantID, "backend", m.storeType,
+		"held_kid", heldKID, "stored_kid", storedKID, "version", version)
 }
 
 // rereadLocked reads version of the key attrs name from the store, with
 // rotateMu held, and makes it current when prev holds another key in its
-// place. The key held until now moves into the verification overlap, so the
-// tokens this node signed with it still verify here. It never creates a key:
-// one the store does not hold is an error that leaves the snapshot.
+// place. The key held until now becomes a displaced key, so the tokens this
+// node signed with it still verify here and every version of the overlap
+// keeps its place. It never creates a key: one the store does not hold is an
+// error that leaves the snapshot.
 func (m *SigningKeyManager) rereadLocked(ctx context.Context, attrs *xkmssdk.KeyAttributes, prev *keySnapshot, version uint32) error {
 	m.lastReread.Store(refreshNow().UnixNano())
 	stored, err := versionEntry(ctx, attrs, version)
@@ -950,18 +1003,13 @@ func (m *SigningKeyManager) rereadLocked(ctx context.Context, attrs *xkmssdk.Key
 	if stored.kid == prev.current.kid {
 		return nil
 	}
-	previous := make([]keyEntry, 0, 1+len(prev.previous))
-	previous = append(previous, prev.current)
-	for _, e := range prev.previous {
-		if e.kid != stored.kid && e.kid != prev.current.kid {
-			previous = append(previous, e)
-		}
-	}
-	previous = previous[:min(len(previous), rotationOverlap)]
-	m.snap.Store(&keySnapshot{current: stored, previous: previous, adopted: prev.adopted, version: prev.version})
-	m.log().WarnContext(ctx, "iam: this node held another signing key than the stored one and now uses the stored one",
-		"cn", m.cn, "tenant", m.tenantID, "backend", m.storeType,
-		"held_kid", prev.current.kid, "stored_kid", stored.kid, "version", version)
+	isStored := func(e keyEntry) bool { return e.kid == stored.kid }
+	next := *prev
+	next.current = stored
+	next.previous = slices.DeleteFunc(slices.Clone(prev.previous), isStored)
+	next.displaced = slices.DeleteFunc(displacedBy(prev, version), isStored)
+	m.snap.Store(&next)
+	m.warnDisplaced(ctx, prev.current.kid, stored.kid, version)
 	return nil
 }
 
@@ -1036,9 +1084,9 @@ func (m *SigningKeyManager) SignerForKID(kid string) (crypto.Signer, error) {
 	if snap.current.kid == kid {
 		return snap.current.signer, nil
 	}
-	for i := range snap.previous {
-		if snap.previous[i].kid == kid {
-			return snap.previous[i].signer, nil
+	for _, e := range slices.Concat(snap.previous, snap.displaced) {
+		if e.kid == kid {
+			return e.signer, nil
 		}
 	}
 	return nil, &UnknownKeyIDError{KID: kid}
@@ -1170,12 +1218,7 @@ func (m *SigningKeyManager) publicForKID(kid string) (crypto.PublicKey, error) {
 	if snap.current.kid == kid {
 		return snap.current.pub, nil
 	}
-	for i := range snap.previous {
-		if snap.previous[i].kid == kid {
-			return snap.previous[i].pub, nil
-		}
-	}
-	for _, e := range m.liveAdopted(snap.adopted) {
+	for _, e := range slices.Concat(snap.previous, snap.displaced, m.liveAdopted(snap.adopted)) {
 		if e.kid == kid {
 			return e.pub, nil
 		}
@@ -1215,14 +1258,14 @@ func (m *SigningKeyManager) JWKS() *jose.JSONWebKeySet {
 		return &jose.JSONWebKeySet{}
 	}
 
-	keys := make([]jose.JSONWebKey, 0, 1+len(snap.previous)+len(snap.adopted))
+	keys := make([]jose.JSONWebKey, 0, 1+len(snap.previous)+len(snap.displaced)+len(snap.adopted))
 	keys = append(keys, jose.JSONWebKey{
 		Key:       snap.current.pub,
 		KeyID:     snap.current.kid,
 		Algorithm: snap.current.alg,
 		Use:       "sig",
 	})
-	for _, e := range slices.Concat(snap.previous, m.liveAdopted(snap.adopted)) {
+	for _, e := range slices.Concat(snap.previous, snap.displaced, m.liveAdopted(snap.adopted)) {
 		keys = append(keys, jose.JSONWebKey{
 			Key:       e.pub,
 			KeyID:     e.kid,
@@ -1434,8 +1477,7 @@ func (m *SigningKeyManager) AdoptPreviousFromXKMSBackend(storeType string) (bool
 	if entry.kid == prev.current.kid {
 		return false, nil
 	}
-	sameKID := func(p keyEntry) bool { return p.kid == entry.kid }
-	if slices.ContainsFunc(prev.previous, sameKID) || slices.ContainsFunc(prev.adopted, sameKID) {
+	if holdsKID(slices.Concat(prev.previous, prev.displaced, prev.adopted), entry.kid) {
 		return false, nil
 	}
 	// The adopted key verifies only until the cluster's cutoff for it: a
@@ -1456,8 +1498,9 @@ func (m *SigningKeyManager) AdoptPreviousFromXKMSBackend(storeType string) (bool
 	// it: the versions the record keeps stay in the overlap, and the
 	// snapshot's version is unchanged, so a later refresh still rebuilds
 	// the overlap from the record.
-	adopted := append(slices.Clone(prev.adopted), entry)
-	m.snap.Store(&keySnapshot{current: prev.current, previous: prev.previous, adopted: adopted, version: prev.version})
+	next := *prev
+	next.adopted = append(slices.Clone(prev.adopted), entry)
+	m.snap.Store(&next)
 	return true, nil
 }
 
