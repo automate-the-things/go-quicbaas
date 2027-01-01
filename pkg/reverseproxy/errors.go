@@ -105,6 +105,18 @@ var (
 	// serves. A configuration chosen for one client is refused in the handshake.
 	ErrTLSVersionTooLow = errors.New("reverseproxy: server tls must allow tls 1.3")
 
+	// ErrServerTLSChoosesCertificate is returned by New when a certificate
+	// source is set and the server TLS configuration carries certificates,
+	// GetCertificate or GetConfigForClient: one choice would hide the other.
+	ErrServerTLSChoosesCertificate = errors.New("reverseproxy: server tls must not choose a certificate beside the certificate source")
+
+	// ErrCertificateSourceRequired is returned by SetCertificates for a nil source.
+	ErrCertificateSourceRequired = errors.New("reverseproxy: certificate source is required")
+
+	// ErrCertificateSourceNotConfigured is returned by SetCertificates when the
+	// engine was built without a certificate source.
+	ErrCertificateSourceNotConfigured = errors.New("reverseproxy: engine was built without a certificate source")
+
 	// ErrEngineStarted is returned by Start when the engine is already running.
 	ErrEngineStarted = errors.New("reverseproxy: engine already started")
 )
@@ -154,6 +166,38 @@ func (e *TrustResolveError) Error() string {
 
 // Unwrap returns the wrapped error.
 func (e *TrustResolveError) Unwrap() error { return e.Err }
+
+// Sentinel errors of a handshake whose certificate is refused, wrapped in a
+// CertificateError.
+var (
+	// ErrServerNameRequired refuses a handshake that names no server.
+	ErrServerNameRequired = errors.New("reverseproxy: handshake names no server")
+
+	// ErrServerNameNotServed refuses a server name no route serves.
+	ErrServerNameNotServed = errors.New("reverseproxy: no route serves the server name")
+
+	// ErrNoCertificate refuses a handshake for which the certificate source
+	// returned neither a certificate nor an error.
+	ErrNoCertificate = errors.New("reverseproxy: certificate source returned no certificate")
+
+	// ErrCertificateNoSigner refuses a certificate whose private key cannot sign.
+	ErrCertificateNoSigner = errors.New("reverseproxy: certificate has no signer")
+)
+
+// CertificateError wraps the refusal of a handshake with the server name it was
+// for. The name is empty when the client sent none.
+type CertificateError struct {
+	ServerName string
+	Err        error
+}
+
+// Error implements the error interface.
+func (e *CertificateError) Error() string {
+	return fmt.Sprintf("reverseproxy: certificate for %q: %v", e.ServerName, e.Err)
+}
+
+// Unwrap returns the wrapped error.
+func (e *CertificateError) Unwrap() error { return e.Err }
 
 // Sentinel errors of a route that asks for a check the injected AuthChain does
 // not report.
