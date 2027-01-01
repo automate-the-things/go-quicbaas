@@ -53,6 +53,29 @@ func TestQRDBPEPRBACAuthorizer_Authorize_NoNode(t *testing.T) {
 	assert.Equal(t, "pep: qrdb node client is not yet available (server still composing)", err.Error())
 }
 
+// TestQRDBPEPRBACAuthorizer_AuthorizeIdentity proves the decision for an
+// identity is the one gRPC makes: a service token stands on its scope, a user
+// token is asked again with the roles its stored record holds now, and a
+// server without a node refuses.
+func TestQRDBPEPRBACAuthorizer_AuthorizeIdentity(t *testing.T) {
+	f := newAttributeDenyFixture(t)
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), "acme")
+	pep := newQRDBPEPRBACAuthorizer(f.s)
+
+	service := &qrdbsdk.Identity{Subject: "svc", TenantID: "acme", ScopePermissions: []string{"kv:put"}}
+	require.NoError(t, pep.AuthorizeIdentity(ctx, service, "kv", "put"), "a service token by scope alone")
+	assert.True(t, isQRDBDenial(pep.AuthorizeIdentity(ctx, service, "kv", "delete")), "an action outside the scope")
+
+	user := revokedRoleToken(t, f)
+	require.NoError(t, f.s.capturedNodeAuthorizer().Authorize(ctx, user, "kv", "put"),
+		"the token as presented still carries the grant")
+	err := pep.AuthorizeIdentity(ctx, user, "kv", "put")
+	assert.True(t, isQRDBDenial(err), "the stored record no longer holds the role: %v", err)
+
+	var unavailable *QRDBNodeClientUnavailableError
+	require.ErrorAs(t, newQRDBPEPRBACAuthorizer(&Server{}).AuthorizeIdentity(ctx, service, "kv", "put"), &unavailable)
+}
+
 func TestQRDBPEPRBACAuthorizer_ConstructorLeavesNoHook(t *testing.T) {
 	// The test seam is the RBAC client double; production leaves it nil.
 	assert.Nil(t, newQRDBPEPRBACAuthorizer(&Server{}).rbac)

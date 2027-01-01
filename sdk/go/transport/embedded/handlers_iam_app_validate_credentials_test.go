@@ -16,6 +16,7 @@ package embedded
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -53,6 +54,11 @@ func (tenantsReadAuthorizer) Authorize(_ context.Context, subject *iam.Subject, 
 		return errTenantsReadNotGranted
 	}
 	return nil
+}
+
+// AuthorizeIdentity answers as Authorize does for the identity's subject.
+func (a tenantsReadAuthorizer) AuthorizeIdentity(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	return a.Authorize(ctx, &iam.Subject{ID: identity.Subject}, resource, action)
 }
 
 // mockQuicBaaSForAppsWithPolicy adds a policy engine to the app test service.
@@ -145,6 +151,86 @@ func TestEmbeddedAppClient_ValidateCredentialsIdentityOnlyCaller(t *testing.T) {
 				if valid || !errors.As(err, &denied) {
 					t.Errorf("got %v, %v, want false and a permission refusal", valid, err)
 				}
+			}
+		})
+	}
+}
+
+// identityAuthorizer decides as the composed node does for the cases below:
+// the scope permission grants tenants:read, a suspended caller is denied
+// whatever it was granted, and only the fixture's tenant is known.
+type identityAuthorizer struct {
+	tenantsReadAuthorizer
+}
+
+func (identityAuthorizer) AuthorizeIdentity(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	tenant, _ := qrdbsdk.TenantFromContext(ctx)
+	if tenant != appcredstest.Tenant || identity.Attributes["status"] == "suspended" ||
+		!slices.Contains(identity.ScopePermissions, resource+":"+action) {
+		return errTenantsReadNotGranted
+	}
+	return nil
+}
+
+// subjectOnlyAuthorizer allows every subject and cannot decide for an identity.
+type subjectOnlyAuthorizer struct{}
+
+func (subjectOnlyAuthorizer) Authorize(context.Context, *iam.Subject, string, string) error {
+	return nil
+}
+
+// TestEmbeddedAppClient_ValidateCredentialsAsksWithTheWholeIdentity proves the
+// decision for a caller known by its identity alone sees the attributes and the
+// scope permissions, in the tenant of the client, and that a caller nobody can
+// decide for is refused. A refusal does not tell its cause.
+func TestEmbeddedAppClient_ValidateCredentialsAsksWithTheWholeIdentity(t *testing.T) {
+	t.Parallel()
+	fixture := appcredstest.New(t)
+	scope := []string{"tenants:read"}
+
+	for _, tt := range []struct {
+		name       string
+		authorizer iam.RBACAuthorizer
+		identity   *qrdbsdk.Identity
+		served     bool
+	}{
+		{"scope permission", identityAuthorizer{},
+			&qrdbsdk.Identity{Subject: "svc", TenantID: appcredstest.Tenant, ScopePermissions: scope}, true},
+		{"no scope permission", identityAuthorizer{},
+			&qrdbsdk.Identity{Subject: "svc", TenantID: appcredstest.Tenant}, false},
+		{"denied by an attribute", identityAuthorizer{},
+			&qrdbsdk.Identity{Subject: "svc", TenantID: appcredstest.Tenant, ScopePermissions: scope,
+				Attributes: map[string]string{"status": "suspended"}}, false},
+		{"empty subject", identityAuthorizer{},
+			&qrdbsdk.Identity{TenantID: appcredstest.Tenant, ScopePermissions: scope}, false},
+		{"authorizer that cannot decide for an identity", subjectOnlyAuthorizer{},
+			&qrdbsdk.Identity{Subject: "svc", TenantID: appcredstest.Tenant, ScopePermissions: scope}, false},
+		{"no authorizer", nil,
+			&qrdbsdk.Identity{Subject: "svc", TenantID: appcredstest.Tenant, ScopePermissions: scope}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tr, err := New(&mockQuicBaaSForAppsWithPolicy{
+				mockQuicBaaSForApps: &mockQuicBaaSForApps{apps: fixture.Apps},
+				policy:              iam.NewPolicyEngine(iam.PolicyEngineOptions{RBACAuthorizer: tt.authorizer}),
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			ctx := qrdbsdk.WithIdentity(transport.ContextWithTenant(context.Background(), appcredstest.Tenant), tt.identity)
+			valid, err := iamsdk.NewAppClient(tr).ValidateCredentials(ctx, appcredstest.Tenant, fixture.ClientID(), fixture.ClientSecret())
+			if tt.served {
+				if err != nil || !valid {
+					t.Fatalf("got %v, %v, want true, nil", valid, err)
+				}
+				return
+			}
+			var denied *PermissionDeniedError
+			if valid || !errors.As(err, &denied) {
+				t.Fatalf("got %v, %v, want false and a permission refusal", valid, err)
+			}
+			if denied.Reason != "identity lacks tenants:read" {
+				t.Errorf("the refusal says %q, want only the missing permission", denied.Reason)
 			}
 		})
 	}
