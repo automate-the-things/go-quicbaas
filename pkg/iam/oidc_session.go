@@ -327,40 +327,25 @@ func (p *OIDCProvider) RevokeSessionRefreshForBearer(ctx context.Context, refres
 	return nil
 }
 
-// RevokeOwnerBearers revokes the unrevoked access and refresh tokens owned by
+// RevokeOwnerBearers revokes the live access and refresh tokens owned by
 // account uid in tenantID, except those minted for keepSessionID (none kept
 // when it is empty), and returns how many it revoked. Tokens are matched on
 // their recorded owner (see tokenOwner), never on the subject string, which
-// differs by login method and can name another account or principal. The
-// first revoke error is returned.
+// differs by login method and can name another account or principal. It
+// works in the passes of endSessionTokens, so a successor that a refresh in
+// flight stores after a listing is found, and it tries every token and joins
+// every error.
 func (p *OIDCProvider) RevokeOwnerBearers(ctx context.Context, tenantID string, uid uint64, keepSessionID string) (int, error) {
 	if tenantID == "" || uid == 0 {
 		return 0, errors.New("iam.OIDCProvider.RevokeOwnerBearers: tenant and account are required")
 	}
-	ctx = withTokenTenant(ctx, tenantID)
-	storage := p.tokenService.storage
-	tokens, err := storage.ListTokensByOwner(ctx, tenantID, uid)
-	if err != nil {
-		return 0, err
+	if p.tokenService == nil || p.tokenService.storage == nil {
+		return 0, &SessionRefreshUnavailableError{}
 	}
-	revoked := 0
-	for _, token := range tokens {
-		if token == nil || token.Revoked || !tokenOwnedBy(token, tenantID, uid) {
-			continue
-		}
-		sid := token.SessionID
-		if sid == "" && token.Session != nil {
-			sid = token.Session.SessionID
-		}
-		if keepSessionID != "" && sid == keepSessionID {
-			continue
-		}
-		if err := storage.RevokeToken(ctx, token.JTI); err != nil {
-			return revoked, err
-		}
-		revoked++
-	}
-	return revoked, nil
+	keep := rawSessionID(tenantID, keepSessionID)
+	return endSessionTokens(withTokenTenant(ctx, tenantID), p.tokenService.storage, tenantID, uid, func(sid string) bool {
+		return keepSessionID == "" || rawSessionID(tenantID, sid) != keep
+	})
 }
 
 // bindSessionDPoP verifies a DPoP proof presented with a factor login and
