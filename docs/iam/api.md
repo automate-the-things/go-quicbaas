@@ -736,18 +736,22 @@ application's granted scopes: otherwise the call is refused 403
   not registered, such as `orders:refund`. go-qrdb is asked for each of them
   that a deny rule of the tenant or of the platform names, so a rule that
   denies another caller refuses nothing. Under a wildcard some rules cannot be
-  put to go-qrdb as a list of permissions: a rule with conditions that matches
-  every action or resource the wildcard leaves open, and a rule whose resource
-  is a path glob or variable while the scope names no resource. Such a rule
-  refuses the scope for every caller. Until the policies are first loaded, a
+  put to go-qrdb as a list of permissions: a rule with a condition on the
+  resource or the action that matches every action or resource the wildcard
+  leaves open, and a rule whose resource is a path glob or variable while the
+  scope names no resource. go-qrdb then decides whether the rule selects the
+  caller, by its subjects and its other conditions: it refuses the scope for
+  the callers it selects, and for nobody else. Until the policies are first loaded, a
   scope with a wildcard is refused. Store concrete scopes instead: none of this
   applies to them.
-- One set of policies decides the whole request. When the policies change
+- One set of policies decides the whole request: the permission of the call and
+  the scopes. When the policies change
   meanwhile, it is decided again, and refused if they keep changing.
 - A policy can select on a user attribute the caller does not have
   (`subject.user_attrs.<name> notexists`). It then applies to a user without
   attributes and to a service token, for the permission of the call and for
-  those of the scopes.
+  those of the scopes. A service token has no user attributes or roles, also
+  when a user's name equals its client ID.
 - A policy can select on the login claims of the token: `auth_method`,
   `attest_method`, `attest_level`, `attest_aaguid` and `amr`, as
   `subject.attrs.<claim>`.
