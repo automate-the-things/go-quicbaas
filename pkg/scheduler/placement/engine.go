@@ -14,6 +14,7 @@
 package placement
 
 import (
+	"slices"
 	"sort"
 	"strconv"
 )
@@ -82,10 +83,10 @@ func filterSchedulable(_ *PlacementRequest, node candidate, _ groupCounts) strin
 // operatorMatch evaluates a constraint operator against a node label.
 var operatorMatch = map[Operator]func(value string, present bool, values []string) bool{
 	OperatorIn: func(value string, present bool, values []string) bool {
-		return present && contains(values, value)
+		return present && slices.Contains(values, value)
 	},
 	OperatorNotIn: func(value string, present bool, values []string) bool {
-		return !present || !contains(values, value)
+		return !present || !slices.Contains(values, value)
 	},
 	OperatorExists: func(_ string, present bool, _ []string) bool {
 		return present
@@ -93,16 +94,6 @@ var operatorMatch = map[Operator]func(value string, present bool, values []strin
 	OperatorDoesNotExist: func(_ string, present bool, _ []string) bool {
 		return !present
 	},
-}
-
-// contains reports whether values holds v.
-func contains(values []string, v string) bool {
-	for _, candidate := range values {
-		if candidate == v {
-			return true
-		}
-	}
-	return false
 }
 
 // filterConstraints rejects a node whose labels fail any constraint.

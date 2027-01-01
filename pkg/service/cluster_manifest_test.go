@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/provenance"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
@@ -52,7 +54,7 @@ func TestClusterManifests(t *testing.T) {
 	if _, err := svc.PutEndorsement(ctx, &PutEndorsementRequest{Name: "images", Kind: EndorsementImageSigner, CertificatePEM: imageCA.CertificatePEM()}); err != nil {
 		t.Fatalf("PutEndorsement: %v", err)
 	}
-	manifests, err := NewClusterManifests(store)
+	manifests, err := NewClusterManifests(store, newLaunchStore(store))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,8 +164,11 @@ func TestClusterManifests(t *testing.T) {
 	})
 
 	t.Run("NeedsStore", func(t *testing.T) {
-		if _, err := NewClusterManifests(nil); err != ErrClusterManifestConfig {
-			t.Fatalf("nil store: %v", err)
+		if _, err := NewClusterManifests(nil, newLaunchStore(attestationtest.NewMemoryStore())); err != ErrClusterManifestConfig {
+			t.Fatalf("nil endorsement store: %v", err)
+		}
+		if _, err := NewClusterManifests(store, nil); err != ErrClusterManifestConfig {
+			t.Fatalf("nil launch store: %v", err)
 		}
 	})
 }
@@ -186,7 +191,7 @@ func TestClusterManifests_SignerRotation(t *testing.T) {
 	if _, err := svc.PutEndorsement(ctx, &PutEndorsementRequest{Name: "manifests", Kind: EndorsementManifestSigner, CertificatePEM: manifestCA.CertificatePEM()}); err != nil {
 		t.Fatalf("PutEndorsement: %v", err)
 	}
-	manifests, err := NewClusterManifests(store)
+	manifests, err := NewClusterManifests(store, newLaunchStore(store))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +245,7 @@ func TestClusterManifests_DSSESigningAlgorithm(t *testing.T) {
 	if _, err := svc.PutEndorsement(ctx, &PutEndorsementRequest{Name: "manifests", Kind: EndorsementManifestSigner, CertificatePEM: ca.CertificatePEM()}); err != nil {
 		t.Fatalf("PutEndorsement: %v", err)
 	}
-	manifests, err := NewClusterManifests(store)
+	manifests, err := NewClusterManifests(store, newLaunchStore(store))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,9 +288,6 @@ func TestClusterManifests_DSSESigningAlgorithm(t *testing.T) {
 	})
 }
 
-// plainStore is an AttestationStore without the conditional writes.
-type plainStore struct{ AttestationStore }
-
 // losingStore is an atomic store whose conditional writes always lose, as
 // if a concurrent writer replaced the record each time.
 type losingStore struct {
@@ -323,7 +325,7 @@ func TestClusterManifests_CompareAndSwap(t *testing.T) {
 	t.Run("ConcurrentPutsNeverRollBack", func(t *testing.T) {
 		store := attestationtest.NewMemoryStore()
 		endorse(t, store)
-		manifests, err := NewClusterManifests(store)
+		manifests, err := NewClusterManifests(store, newLaunchStore(store))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -359,7 +361,7 @@ func TestClusterManifests_CompareAndSwap(t *testing.T) {
 	t.Run("LostConditionalWritesFailAfterTheBound", func(t *testing.T) {
 		store := &losingStore{MemoryStore: attestationtest.NewMemoryStore()}
 		endorse(t, store)
-		manifests, err := NewClusterManifests(store)
+		manifests, err := NewClusterManifests(store, newLaunchStore(store))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -375,9 +377,23 @@ func TestClusterManifests_CompareAndSwap(t *testing.T) {
 		}
 	})
 
-	t.Run("NeedsAnAtomicStore", func(t *testing.T) {
-		if _, err := NewClusterManifests(plainStore{attestationtest.NewMemoryStore()}); err != ErrClusterManifestConfig {
+	t.Run("NeedsConditionalWrites", func(t *testing.T) {
+		endorsements := attestationtest.NewMemoryStore()
+		endorse(t, endorsements)
+		plain := &memoryTransport{svcBoostMockTransport: &svcBoostMockTransport{}, records: attestationtest.NewMemoryStore()}
+		client, err := qrdbsdk.NewClient(plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		manifests, err := NewClusterManifests(endorsements, NewLaunchStore(func() (*qrdbsdk.Client, error) { return client, nil }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := manifests.Put(ctx, signManifest(t, manifestCA, 1, app)); !stderrors.Is(err, ErrLaunchStoreNoConditionalWrites) {
 			t.Fatalf("a store without conditional writes: %v", err)
+		}
+		if keys := storedKeys(t, plain.records); len(keys) != 0 {
+			t.Fatalf("a manifest was stored without a conditional write: %q", keys)
 		}
 	})
 }

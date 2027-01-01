@@ -33,6 +33,9 @@ func isServicesService(service string) bool {
 	return strings.HasPrefix(service, servicesclient.ServiceName)
 }
 
+// servicesJobsPath is the mount of the job verbs.
+const servicesJobsPath = "/api/v1/services/jobs"
+
 // servicesNamedRoutes maps the verbs that address a service by name to their
 // HTTP method and the path suffix after /api/v1/services/{name}.
 var servicesNamedRoutes = map[string]struct{ method, suffix string }{
@@ -64,6 +67,36 @@ func (t *Transport) handleServicesRequest(ctx context.Context, method string, re
 		}
 		var rec servicesclient.Record
 		if err := t.doJSONRequest(ctx, http.MethodPut, "/api/v1/services", r, &rec); err != nil {
+			return nil, err
+		}
+		return &rec, nil
+	case "DeployJob":
+		r, ok := req.(*servicesclient.DeployJobRequest)
+		if !ok || r == nil || r.Job == nil {
+			return nil, errors.NewInvalidInput(op, "invalid request type, expected *services.DeployJobRequest with a job")
+		}
+		var rec servicesclient.JobRecord
+		if err := t.doJSONRequest(ctx, http.MethodPost, servicesJobsPath, r, &rec); err != nil {
+			return nil, err
+		}
+		return &rec, nil
+	case "ListJobs":
+		jobs := []*servicesclient.JobRecord{}
+		if err := t.doJSONRequest(ctx, http.MethodGet, servicesJobsPath, nil, &jobs); err != nil {
+			return nil, err
+		}
+		return jobs, nil
+	case "GetJob", "UndeployJob":
+		r, ok := req.(*servicesclient.NameRequest)
+		if !ok || r == nil {
+			return nil, errors.NewInvalidInput(op, "invalid request type, expected *services.NameRequest")
+		}
+		path := servicesJobsPath + "/" + url.PathEscape(r.Name)
+		if method == "UndeployJob" {
+			return nil, t.doJSONRequest(ctx, http.MethodDelete, path, nil, nil)
+		}
+		var rec servicesclient.JobRecord
+		if err := t.doJSONRequest(ctx, http.MethodGet, path, nil, &rec); err != nil {
 			return nil, err
 		}
 		return &rec, nil

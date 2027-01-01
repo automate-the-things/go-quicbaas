@@ -15,10 +15,8 @@ package kms
 
 import (
 	"context"
-	"strconv"
 	"strings"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
@@ -33,30 +31,15 @@ type RoutingConfig struct {
 	// If empty, the highest priority healthy backend is used.
 	DefaultBackend string
 
-	// FailoverEnabled enables automatic failover to backup backends on failure.
-	// Default: true
-	FailoverEnabled bool
-
-	// MaxFailoverAttempts limits failover attempts before returning an error.
-	// Default: 3
-	MaxFailoverAttempts int
-
 	// AlgorithmRouting maps algorithms to preferred backend names.
 	// Example: {"CHACHA20-POLY1305": "software", "RSA-4096": "hsm"}
 	AlgorithmRouting map[string]string
-
-	// BackendTypeRouting maps backend types to preferred backend names.
-	// Example: {BackendTypePKCS11: "hsm-primary"}
-	BackendTypeRouting map[config.BackendType]string
 }
 
 // DefaultRoutingConfig returns the default routing configuration.
 func DefaultRoutingConfig() *RoutingConfig {
 	return &RoutingConfig{
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: 3,
-		AlgorithmRouting:    make(map[string]string),
-		BackendTypeRouting:  make(map[config.BackendType]string),
+		AlgorithmRouting: make(map[string]string),
 	}
 }
 
@@ -117,32 +100,11 @@ func ParseKeyID(keyID string) *ParsedKeyID {
 // Backend Router
 // =============================================================================
 
-// FailoverExhaustedError is returned when all failover attempts have been exhausted.
-type FailoverExhaustedError struct {
-	Attempts int
-	LastErr  error
-}
-
-// Error implements the error interface.
-func (e *FailoverExhaustedError) Error() string {
-	msg := "all failover attempts failed after " + strconv.Itoa(e.Attempts) + " tries"
-	if e.LastErr != nil {
-		msg += ": " + e.LastErr.Error()
-	}
-	return msg
-}
-
-// Unwrap returns the last error encountered during failover.
-func (e *FailoverExhaustedError) Unwrap() error {
-	return e.LastErr
-}
-
 // BackendRouter routes KMS operations to appropriate backends.
 // It supports:
 //   - Key ID prefix routing (structured key IDs)
 //   - Algorithm-based routing
-//   - Priority-based selection
-//   - Automatic failover on backend failures
+//   - Priority-based selection among the backends not marked unhealthy
 type BackendRouter struct {
 	registry       *BackendRegistry
 	config         *RoutingConfig
@@ -271,114 +233,12 @@ func (r *BackendRouter) RouteByAlgorithm(ctx context.Context, algorithm string) 
 	return r.Route(ctx, "", algorithm)
 }
 
-// RouteWithFailover routes with automatic failover on failure.
-// If the primary backend fails, it tries alternative backends.
-func (r *BackendRouter) RouteWithFailover(ctx context.Context, keyID, algorithm string, operation func(Backend) error) error {
-	if !r.config.FailoverEnabled {
-		// No failover, just route and execute
-		backend, err := r.Route(ctx, keyID, algorithm)
-		if err != nil {
-			return err
-		}
-		return operation(backend)
-	}
-
-	// Get all eligible backends for failover
-	backends := r.getFailoverCandidates(ctx, algorithm)
-	if len(backends) == 0 {
-		return &errors.QBError{
-			Code: errors.ErrUnavailable,
-			Op:   "kms.BackendRouter.RouteWithFailover",
-			Err:  ErrNoFailoverBackends,
-		}
-	}
-
-	var lastErr error
-	attempts := 0
-	maxAttempts := r.config.MaxFailoverAttempts
-	if maxAttempts <= 0 {
-		maxAttempts = len(backends)
-	}
-
-	for _, backend := range backends {
-		if attempts >= maxAttempts {
-			break
-		}
-		attempts++
-
-		err := operation(backend)
-		if err == nil {
-			return nil
-		}
-
-		lastErr = err
-		if r.logger != nil {
-			r.logger.WithFields(map[string]interface{}{
-				"backend": backend.Type(),
-				"attempt": attempts,
-				"error":   err.Error(),
-			}).Warn("Backend operation failed, trying failover")
-		}
-	}
-
-	return &errors.QBError{
-		Code: errors.ErrUnavailable,
-		Op:   "kms.BackendRouter.RouteWithFailover",
-		Err:  &FailoverExhaustedError{Attempts: attempts, LastErr: lastErr},
-	}
-}
-
 // routeByBackendName gets a backend by name from the registry.
 func (r *BackendRouter) routeByBackendName(ctx context.Context, name string) (Backend, error) {
 	if r.registry == nil {
 		return nil, ErrRegistryUnavailable
 	}
 	return r.registry.Get(name)
-}
-
-// getFailoverCandidates returns backends suitable for failover, sorted by priority.
-func (r *BackendRouter) getFailoverCandidates(ctx context.Context, algorithm string) []Backend {
-	if r.registry == nil {
-		if r.defaultBackend != nil {
-			return []Backend{r.defaultBackend}
-		}
-		return nil
-	}
-
-	// Get all enabled and healthy backends (with backend references)
-	infos := r.registry.ListWithBackends()
-	var candidates []Backend
-
-	for _, info := range infos {
-		if !info.Enabled || info.Backend == nil {
-			continue
-		}
-		// Accept healthy, degraded, or unknown (newly registered) backends
-		if info.Health.Status == HealthStatusUnhealthy {
-			continue
-		}
-		// If algorithm specified, filter by support
-		if algorithm != "" && !containsAlgorithm(info.Algorithms, algorithm) {
-			continue
-		}
-		candidates = append(candidates, info.Backend)
-	}
-
-	// Add default backend as last resort if not already included
-	if r.defaultBackend != nil {
-		found := false
-		for _, b := range candidates {
-			if b == r.defaultBackend {
-				found = true
-				break
-			}
-		}
-		if !found {
-			candidates = append(candidates, r.defaultBackend)
-		}
-	}
-
-	return candidates
 }
 
 // GetRegistry returns the underlying backend registry.

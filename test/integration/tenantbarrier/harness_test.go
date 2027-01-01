@@ -164,6 +164,7 @@ func adminBearer(t *testing.T) string {
 // provisioning and the system-admin posture checks.
 func tenantAdminBearer(t *testing.T, tenantID string) string {
 	t.Helper()
+	unsealSystemBarrier(t)
 	token := helpers.AuthTenantAdmin(t, restBaseURL(), tenantID)
 	require.NotEmptyf(t, token, "tenant-admin bearer for %s must not be empty", tenantID)
 	return token
@@ -221,8 +222,10 @@ func barrierPath(tenantID, verb string) string {
 
 // tenantBarrierInitReq is the wire body for POST .../barrier/init.
 type tenantBarrierInitReq struct {
-	Strategy   string `json:"strategy,omitempty"`
-	Passphrase string `json:"passphrase,omitempty"`
+	Strategy string `json:"strategy,omitempty"`
+	// Passphrase is bytes, base64-encoded by encoding/json, as the node's
+	// init body and tenantBarrierUnsealReq.Key are.
+	Passphrase []byte `json:"passphrase,omitempty"`
 	Threshold  int    `json:"threshold,omitempty"`
 	Shares     int    `json:"shares,omitempty"`
 }
@@ -365,7 +368,7 @@ func volumePoolAvailable(t *testing.T) bool {
 
 	status, _, body, err := initTenantBarrier(ctx, probeTenantID, probeBearer, tenantBarrierInitReq{
 		Strategy:   "passphrase",
-		Passphrase: "probe-passphrase",
+		Passphrase: []byte("probe-passphrase"),
 	})
 	if err != nil {
 		t.Logf("volumePoolAvailable: probe init network error (treating as absent): %v", err)
