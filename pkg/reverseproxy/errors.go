@@ -153,6 +153,10 @@ var (
 	// apart.
 	ErrDialRequired = errors.New("reverseproxy: pool names a tenant but no dial function is configured")
 
+	// ErrDialNoConnection fails a request whose dial function returned neither
+	// a connection nor an error.
+	ErrDialNoConnection = errors.New("reverseproxy: dial function returned no connection")
+
 	// ErrTenantCertificatesRequired is returned by New or Reload when a route
 	// names a tenant and no certificate source is set: a connection would not
 	// be bound to a host, and so not to a tenant.
