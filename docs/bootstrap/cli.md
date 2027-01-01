@@ -43,12 +43,19 @@ authenticate under another.
 | `--hostname` | `QUICBAAS_HOSTNAME` | — | Server host name for this run, also recorded in the marker |
 | `--sans` | `QUICBAAS_SANS` | — | Accepted, but has no effect |
 | `--credential-strategy` | — | `barrier` | `manual` or `barrier` |
-| `--admin-factor` | — | — | Extra administrator factor: `mtls`, `fido2` or `piv`; repeatable. `mtls` is always enrolled |
-| `--passkey-device` | — | — | FIDO2 device for the administrator |
+| `--admin-factor` | — | `auth.admin_factors` | Extra administrator factor: `mtls`, `fido2` or `piv`; repeatable. Given, it replaces the configured list. `mtls` is always enrolled |
+| `--passkey-device` | — | `auth.passkey_device` | FIDO2 device for the administrator |
 | `--init-data-dir` | — | — | Data directory for this run |
 
 The data directory is `--init-data-dir`, else the global `--data-dir` when it is
 given, else `storage.data_dir`, else `./data`.
+
+Init also reads `auth.bootstrap_admin_csr_path` and
+`auth.bootstrap_admin_piv_cert_path` from the configuration file; with the
+second, its first boot binds the certificate of the administrator's PIV key. See
+[Enrollment paths](engineering.md#enrollment-paths). With `shamir` init runs no
+first boot: the daemon runs it after the unseal and takes these settings from its
+configuration file, and `--admin-factor` and `--passkey-device` have no effect.
 
 ### Barrier strategies
 
@@ -105,7 +112,7 @@ quicbaasd init --config test.yaml --init-data-dir ./test-data \
 | `PINsNotAllowedError` | PINs given with `none` or `disabled` |
 | `UnsupportedBarrierStrategyError` | A hardware or cloud strategy |
 | `ErrInvalidCredentialStrategy` | `--credential-strategy` is not `manual` or `barrier` |
-| `InvalidAdminFactorError` | Unknown `--admin-factor` |
+| `InvalidAdminFactorError` | Unknown factor in `--admin-factor` or `auth.admin_factors` |
 | `InitAlreadyDoneError` | The directory already has a marker |
 | `ErrSeedBlank` | `bootstrap.seed` is present but blank |
 | `ErrSeedWithoutTrust` | `bootstrap.seed` is set without `bootstrap.seed_trust` |
@@ -121,6 +128,11 @@ quicbaasd init --config /etc/quicbaas/config.yaml --data-dir /var/lib/quicbaas \
   --so-pin "$SO_PIN" --user-pin "$USER_PIN"
 quicbaasd start --config /etc/quicbaas/config.yaml --data-dir /var/lib/quicbaas
 ```
+
+Init ends by printing the next steps, each a command the CLI accepts:
+`quicbaasd start`, `quicbaas init officer register`, `quicbaas init initialize`,
+`quicbaas init claim-cert`, `quicbaas init claim-share` and
+`quicbaas barrier unseal-shares --shares-file`.
 
 The `barrier init-shamir` verb, which then split the key between the registered
 officers, was removed (#1830), and a sealed server refuses
