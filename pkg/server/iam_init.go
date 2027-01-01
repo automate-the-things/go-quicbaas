@@ -36,6 +36,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	"github.com/jeremyhahn/go-quicbaas/internal/identityauthz"
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fips"
@@ -68,6 +69,10 @@ type iamComponents struct {
 	pivActivator      *iam.PIVActivator
 	provisioner       *tenantProvisioner
 
+	// identityAuthorizer is the policy engine's authorizer. It decides for a
+	// caller known by its verified identity alone.
+	identityAuthorizer *qrdbPEPRBACAuthorizer
+
 	// certLoginFactors enrolls the mtls auth factor that makes an admin
 	// certificate binding resolvable by the unified login ceremony. Without it
 	// a bound certificate authenticates the TLS handshake but fails
@@ -80,8 +85,21 @@ type iamComponents struct {
 	firstBootClaims firstBootClaimStore
 }
 
-// Compile-time check that iamComponents implements service.IAMComponents.
-var _ service.IAMComponents = (*iamComponents)(nil)
+// Compile-time interface checks.
+var (
+	_ service.IAMComponents    = (*iamComponents)(nil)
+	_ identityauthz.Authorizer = (*iamComponents)(nil)
+)
+
+// AuthorizeIdentity returns the authorizer's decision whether identity may
+// perform action on resource in the tenant bound to ctx. Components without an
+// authorizer refuse.
+func (c *iamComponents) AuthorizeIdentity(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	if c == nil || c.identityAuthorizer == nil {
+		return identityauthz.Ask(ctx, nil, identity, resource, action)
+	}
+	return identityauthz.Ask(ctx, c.identityAuthorizer, identity, resource, action)
+}
 
 // GetTenantManager returns the tenant manager.
 func (c *iamComponents) GetTenantManager() iam.TenantManager {
@@ -384,10 +402,11 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// (GetQRDBNodeClient().RBAC()). ABACSync/Simulator keep that live
 	// decorator synchronized with the policy store on every CRUD mutation
 	// and back SimulatePolicy's isolated draft-policy dry run, respectively.
+	authorizer := newQRDBPEPRBACAuthorizer(s)
 	policyEngine := iam.NewPolicyEngine(iam.PolicyEngineOptions{
 		Storage:        backendStorage,
 		Cache:          policyCache,
-		RBACAuthorizer: newQRDBPEPRBACAuthorizer(s),
+		RBACAuthorizer: authorizer,
 		ABACSync:       newQRDBABACSync(s, tenantManager, backendStorage),
 		Simulator:      newQRDBPolicySimulator(),
 		Quota:          tenantManager,
@@ -844,6 +863,8 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		inviteStore:       inviteStore,
 		pivActivator:      pivActivator,
 		certLoginFactors:  certLoginFactors,
+
+		identityAuthorizer: authorizer,
 	}
 	// Only a node that actually has to bootstrap refuses a store without
 	// guarded writes, so a missing claim store is not an init failure here.

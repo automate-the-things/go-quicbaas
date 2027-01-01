@@ -26,6 +26,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/identityauthz"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	sdktenantctx "github.com/jeremyhahn/go-quicbaas/sdk/go/tenantctx"
 )
@@ -74,6 +75,24 @@ func TestQRDBPEPRBACAuthorizer_AuthorizeIdentity(t *testing.T) {
 
 	var unavailable *QRDBNodeClientUnavailableError
 	require.ErrorAs(t, newQRDBPEPRBACAuthorizer(&Server{}).AuthorizeIdentity(ctx, service, "kv", "put"), &unavailable)
+}
+
+// TestIAMComponents_AuthorizeIdentity proves the server's IAM components give
+// the decision of the authorizer they were built with, and refuse when they
+// hold none or the identity names nobody.
+func TestIAMComponents_AuthorizeIdentity(t *testing.T) {
+	f := newAttributeDenyFixture(t)
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), "acme")
+	components := &iamComponents{identityAuthorizer: newQRDBPEPRBACAuthorizer(f.s)}
+
+	service := &qrdbsdk.Identity{Subject: "svc", TenantID: "acme", ScopePermissions: []string{"kv:put"}}
+	require.NoError(t, components.AuthorizeIdentity(ctx, service, "kv", "put"), "an action in the scope")
+	assert.True(t, isQRDBDenial(components.AuthorizeIdentity(ctx, service, "kv", "delete")), "an action outside the scope")
+
+	var unavailable *identityauthz.UnavailableError
+	require.ErrorAs(t, (&iamComponents{}).AuthorizeIdentity(ctx, service, "kv", "put"), &unavailable)
+	var required *identityauthz.RequiredError
+	require.ErrorAs(t, components.AuthorizeIdentity(ctx, nil, "kv", "put"), &required)
 }
 
 func TestQRDBPEPRBACAuthorizer_ConstructorLeavesNoHook(t *testing.T) {

@@ -16,6 +16,9 @@ package service
 import (
 	"context"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/internal/identityauthz"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
@@ -35,6 +38,16 @@ func (s *quicBaaS) getIAMProvider() IAMServiceProvider {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.iamProvider
+}
+
+var _ identityauthz.Authorizer = (*quicBaaS)(nil)
+
+// AuthorizeIdentity asks the IAM provider whether identity may perform action
+// on resource in the tenant bound to ctx. The embedded SDK transport reaches
+// it through identityauthz.Authorizer; no exported interface names it. A
+// service whose provider cannot decide for an identity refuses.
+func (s *quicBaaS) AuthorizeIdentity(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	return identityauthz.Ask(ctx, s.getIAMProvider(), identity, resource, action)
 }
 
 // GetTenantManager returns the tenant manager from IAM components.
