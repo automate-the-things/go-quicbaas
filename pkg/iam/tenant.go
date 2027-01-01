@@ -1538,8 +1538,9 @@ func (m *DefaultTenantManager) deprovisionTenantWith(ctx context.Context, id str
 		d.tolerant = p.State == TenantProvisioningDeleting || p.State == TenantProvisioningRollingBack
 	}
 	// Whatever can refuse the removal without changing anything does so
-	// before the mark. Each part of the sweep lists again, under the mark.
-	if opts.sweepUsers && m.userStorage != nil {
+	// before the mark. Each part of the sweep lists again, under the mark. An
+	// emptied tenant has no user left, and its store may not open any more.
+	if opts.sweepUsers && m.userStorage != nil && !emptied(record) {
 		if _, err := d.listUsers(ctx); err != nil {
 			return err
 		}
@@ -1619,6 +1620,8 @@ type tenantDeletion struct {
 	// repeated is set when the record already had a mark: an unfinished
 	// creation, or an earlier DELETE.
 	repeated bool
+	// emptied is set when an earlier DELETE emptied the tenant's own store.
+	emptied bool
 }
 
 // gone returns err, or nil when d accepts that the object was not there.
@@ -1667,9 +1670,11 @@ func (d *tenantDeletion) mark(ctx context.Context, loaded *Tenant, fence func(*T
 		}
 		if p := t.Provisioning; p != nil {
 			mark.Engine = p.Engine
+			mark.Emptied = emptied(&t)
 			// A swap that landed and lost its answer meets its own mark.
 			d.repeated = d.repeated || p.Attempt != d.token
 		}
+		d.emptied = mark.Emptied
 		t.Provisioning = &mark
 		return t
 	}
@@ -1702,17 +1707,21 @@ func (d *tenantDeletion) mark(ctx context.Context, loaded *Tenant, fence func(*T
 // goes last. A failed step gives the lease up, so the DELETE can be repeated.
 func (d *tenantDeletion) run(ctx context.Context, sweepUsers bool) error {
 	var steps []func(context.Context) error
-	if sweepUsers {
-		steps = append(steps, d.sweepUsers)
-	}
 	add := func(step func(context.Context) error) {
 		steps = append(steps, func(ctx context.Context) error { return d.bounded(ctx, step) })
 	}
-	add(d.purgePrompts)
-	if d.repeated {
-		add(d.deleteBuiltInRoles)
+	// The store of an emptied tenant may not open any more.
+	if !d.emptied {
+		if sweepUsers {
+			steps = append(steps, d.sweepUsers)
+		}
+		add(d.purgePrompts)
+		if d.repeated {
+			add(d.deleteBuiltInRoles)
+		}
+		add(d.cascade(cascadeTenantStore))
+		add(d.markEmptied)
 	}
-	add(d.cascade(cascadeTenantStore))
 	add(d.deleteDEK)
 	add(d.deleteDatabase)
 	add(d.deleteEngineTenant)
@@ -1757,6 +1766,17 @@ func (d *tenantDeletion) bounded(ctx context.Context, step func(context.Context)
 
 // lease moves the end of this call's lease, while the record carries its token.
 func (d *tenantDeletion) lease(ctx context.Context, until func(time.Time) time.Time) error {
+	return d.update(ctx, func(p *TenantProvisioning) { p.LeaseUntil = until(p.LeaseUntil) })
+}
+
+// markEmptied records that the tenant's own store is emptied, while the record
+// carries this call's token.
+func (d *tenantDeletion) markEmptied(ctx context.Context) error {
+	return d.update(ctx, func(p *TenantProvisioning) { p.Emptied = true })
+}
+
+// update changes the deleting mark, while the record carries this call's token.
+func (d *tenantDeletion) update(ctx context.Context, change func(*TenantProvisioning)) error {
 	storage, err := d.m.recordStorage(d.id)
 	if err != nil {
 		return err
@@ -1764,7 +1784,7 @@ func (d *tenantDeletion) lease(ctx context.Context, until func(time.Time) time.T
 	err = d.m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
 		_, err := storage.swapSelfRegistration(ctx, d.id, d.holds, func(t Tenant) Tenant {
 			p := *t.Provisioning
-			p.LeaseUntil = until(p.LeaseUntil)
+			change(&p)
 			t.Provisioning = &p
 			return t
 		})

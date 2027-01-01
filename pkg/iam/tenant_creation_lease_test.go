@@ -504,7 +504,7 @@ func TestCreationLease_DeleteRacingATakeOver(t *testing.T) {
 	requireFinished(t, tenant, err)
 }
 
-// The lease is stored only.
+// The lease and the emptied mark are stored only.
 func TestCreationLease_NotShown(t *testing.T) {
 	n := newNodes()
 	a, _ := n.node()
@@ -512,12 +512,17 @@ func TestCreationLease_NotShown(t *testing.T) {
 	finish := startPaused(t, a)
 	defer func() { _, _ = finish(nil) }()
 
-	stored, err := n.store.GetTenant(context.Background(), "keepid")
-	if err != nil || stored.Provisioning == nil || leaseOf(stored.Provisioning).IsZero() {
-		t.Fatalf("stored = %+v (%v), want a lease", stored, err)
+	stored, err := n.store.swapSelfRegistration(context.Background(), "keepid", func(*Tenant) error { return nil }, func(cur Tenant) Tenant {
+		p := *cur.Provisioning
+		p.Emptied = true
+		cur.Provisioning = &p
+		return cur
+	})
+	if err != nil || stored.Provisioning == nil || leaseOf(stored.Provisioning).IsZero() || !stored.Provisioning.Emptied {
+		t.Fatalf("stored = %+v (%v), want a lease and the emptied mark", stored, err)
 	}
 	record, err := b.TenantRecord(context.Background(), "keepid")
-	if err != nil || record.Provisioning == nil || !leaseOf(record.Provisioning).IsZero() {
+	if err != nil || record.Provisioning == nil || !leaseOf(record.Provisioning).IsZero() || record.Provisioning.Emptied {
 		t.Fatalf("TenantRecord = %+v (%v), want the state without the lease", record, err)
 	}
 	list, err := b.ListTenants(context.Background(), ListOptions{})
@@ -525,8 +530,8 @@ func TestCreationLease_NotShown(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tenant := range list {
-		if tenant.Provisioning != nil && !leaseOf(tenant.Provisioning).IsZero() {
-			t.Fatalf("ListTenants shows the lease of %s", tenant.ID)
+		if tenant.Provisioning != nil && (!leaseOf(tenant.Provisioning).IsZero() || tenant.Provisioning.Emptied) {
+			t.Fatalf("ListTenants shows the lease or the emptied mark of %s", tenant.ID)
 		}
 	}
 }
