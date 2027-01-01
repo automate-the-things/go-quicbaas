@@ -35,8 +35,8 @@ const (
 // A signed-in user reaches only their own sessions. The server refuses a
 // session, a user or a tenant that is not the caller's.
 type SessionClient interface {
-	// Get retrieves one of the caller's own sessions by ID. An unknown or
-	// expired session is not found.
+	// Get retrieves one of the caller's own sessions by ID. An unknown
+	// session is not found, and an expired one is refused as expired.
 	Get(ctx context.Context, sessionID string) (*Session, error)
 
 	// List lists the caller's own active sessions. req names the caller's own

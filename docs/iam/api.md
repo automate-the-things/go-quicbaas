@@ -873,7 +873,20 @@ GET /api/v1/iam/sessions
 Authorization: Bearer <access_token>
 ```
 
-Returns all active sessions for the authenticated user.
+Query Parameters:
+| Parameter | Description |
+|-----------|-------------|
+| `limit` | Maximum number of sessions to return; `0` or absent is unlimited (optional) |
+| `tenant_id`, `user_id` | Must name the caller when given (optional) |
+
+Returns all active sessions for the authenticated user, or the first `limit`
+of them.
+
+| Status | Meaning |
+|--------|---------|
+| `200` | The sessions |
+| `400` | `limit` is negative or not a number, or the caller belongs to no tenant |
+| `403` | `user_id` or `tenant_id` is not the caller's, or the caller is not a user |
 
 Response:
 ```json
@@ -907,8 +920,8 @@ its session id is not found here.
 |--------|---------|
 | `200` | The session |
 | `400` | The caller belongs to no tenant |
-| `403` | The session record belongs to another account or tenant, or the caller is not a user |
-| `404` | The id names no session record, or the caller's own session is expired |
+| `403` | The caller's own session is expired (`session expired`), the session record belongs to another account or tenant, or the caller is not a user |
+| `404` | The id names no session record |
 | `500` | The session could not be read |
 | `503` | The store has no leader at the moment; the call can be repeated |
 
