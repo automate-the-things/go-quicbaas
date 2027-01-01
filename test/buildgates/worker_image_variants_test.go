@@ -149,6 +149,14 @@ case "${FAKE_GH:-}" in
 esac
 `
 
+// fakeVariantChmod stands in for chmod when a case sets failChmod: it logs the
+// call and fails, and leaves the modes as they are.
+const fakeVariantChmod = `#!/usr/bin/env bash
+echo "chmod $*" >> "$FAKE_LOG"
+echo "chmod: Operation not permitted" >&2
+exit 1
+`
+
 type variantStepDef struct {
 	name, ifExpr, run string
 	env               map[string]string
@@ -309,6 +317,7 @@ type variantCase struct {
 	name                                  string
 	tag, gh, trivy, push, resolve         string
 	folderModes                           bool
+	failChmod                             bool // chmod fails, on a layer that is readable without it
 	wantPass, wantBuild, wantPush         bool
 	wantFailStep, wantGhPath, wantCurrent string
 }
@@ -354,6 +363,9 @@ func runVariantJob(t *testing.T, c variantCase) variantResult {
 	write(filepath.Join(bin, "docker"), []byte(fakeVariantDocker), 0o755)
 	write(filepath.Join(bin, "trivy"), []byte(fakeVariantTrivy), 0o755)
 	write(filepath.Join(bin, "gh"), []byte(fakeVariantGh), 0o755)
+	if c.failChmod {
+		write(filepath.Join(bin, "chmod"), []byte(fakeVariantChmod), 0o755)
+	}
 	imageTar, logPath, summary := filepath.Join(dir, "image.tar"), filepath.Join(dir, "calls.log"), filepath.Join(dir, "summary.md")
 	write(imageTar, variantImageTar(t, c.folderModes), 0o644)
 	write(logPath, nil, 0o644)
@@ -472,6 +484,7 @@ func TestWorkerImageVariantsPublishPath(t *testing.T) {
 		{name: "other lookup error", tag: "other", wantFailStep: variantSteps[0]},
 		{name: "image secret scan fails", tag: "absent", trivy: "secret", wantBuild: true, wantFailStep: variantSteps[2]},
 		{name: "layer secret scan fails", tag: "absent", trivy: "layer", wantBuild: true, wantFailStep: variantSteps[3]},
+		{name: "opening a layer's folders fails", tag: "absent", failChmod: true, wantBuild: true, wantFailStep: variantSteps[3]},
 		{name: "vulnerability scan fails", tag: "absent", trivy: "vuln", wantBuild: true, wantFailStep: variantSteps[4]},
 		{name: "push fails", tag: "absent", push: "fail", wantBuild: true, wantPush: true, wantFailStep: variantSteps[5]},
 		{name: "pushed digest does not resolve", tag: "absent", resolve: "bad", wantBuild: true, wantPush: true, wantFailStep: variantSteps[5]},
@@ -490,6 +503,19 @@ func TestWorkerImageVariantsPublishPath(t *testing.T) {
 					if !slices.Contains(r.log, "layer-file "+want) {
 						t.Errorf("trivy was not given %s; the log is:\n%s", want, strings.Join(r.log, "\n"))
 					}
+				}
+			}
+			if c.failChmod {
+				// The step must fail at the chmod itself: it was called, and the
+				// scan after it was not.
+				called := func(prefix string) bool {
+					return slices.ContainsFunc(r.log, func(line string) bool { return strings.HasPrefix(line, prefix) })
+				}
+				if !called("chmod ") {
+					t.Errorf("the layer scan did not call chmod; the log is:\n%s", strings.Join(r.log, "\n"))
+				}
+				if called("trivy fs ") {
+					t.Errorf("trivy fs ran after chmod failed; the log is:\n%s", strings.Join(r.log, "\n"))
 				}
 			}
 			var builds, pushes, creates, ghCalls []string
