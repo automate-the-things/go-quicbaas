@@ -20,10 +20,12 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"sync"
@@ -335,11 +337,53 @@ func TestHTTPTransport_UploadPreKeys_Error(t *testing.T) {
 	tr, _ := newTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no", http.StatusBadRequest)
 	}))
-	// UploadPreKeys returns the do() error directly; assert it is non-nil
-	// so a server failure is not silently swallowed.
-	if err := tr.UploadPreKeys(context.Background(), SignalAccount{ACI: "a"}, PreKeyBundleUpload{}); err == nil {
+	err := tr.UploadPreKeys(context.Background(), SignalAccount{ACI: "a"}, PreKeyBundleUpload{})
+	if err == nil {
 		t.Fatalf("expected error on 400")
 	}
+	requireTyped(t, err, "signalbridge.HTTPTransport.UploadPreKeys", ErrKindTransport)
+}
+
+// requireTyped fails unless err itself, not only something it wraps, is an
+// *Error with the given op and kind.
+func requireTyped(t *testing.T, err error, op string, kind ErrKind) {
+	t.Helper()
+	typed, ok := err.(*Error)
+	if !ok {
+		t.Fatalf("error is a %T, want an *Error: %v", err, err)
+	}
+	if typed.Op != op || typed.Kind != kind {
+		t.Fatalf("error has op %q and kind %q, want %q and %q", typed.Op, typed.Kind, op, kind)
+	}
+}
+
+// TestHTTPTransport_UploadPreKeys_Unreachable returns a typed error when the
+// server cannot be reached at all.
+func TestHTTPTransport_UploadPreKeys_Unreachable(t *testing.T) {
+	tr, srv := newTransport(t, http.NotFoundHandler())
+	srv.Close()
+	err := tr.UploadPreKeys(context.Background(), SignalAccount{ACI: "a"}, PreKeyBundleUpload{})
+	requireTyped(t, err, "signalbridge.HTTPTransport.UploadPreKeys", ErrKindTransport)
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		t.Fatalf("the cause is lost: %v", err)
+	}
+}
+
+// TestHTTPTransport_Do_TypedErrors covers each way a request can fail before,
+// during and after the exchange.
+func TestHTTPTransport_Do_TypedErrors(t *testing.T) {
+	const op = "signalbridge.HTTPTransport.do"
+	ctx := context.Background()
+	tr, srv := newTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("not json"))
+	}))
+	requireTyped(t, tr.do(ctx, http.MethodPost, "/", nil, make(chan int), nil), op, ErrKindInvalidInput)
+	requireTyped(t, tr.do(ctx, "bad method", "/", nil, nil, nil), op, ErrKindInvalidInput)
+	var out map[string]any
+	requireTyped(t, tr.do(ctx, http.MethodGet, "/", nil, nil, &out), op, ErrKindTransport)
+	srv.Close()
+	requireTyped(t, tr.do(ctx, http.MethodGet, "/", nil, nil, nil), op, ErrKindTransport)
 }
 
 // TestHTTPTransport_PreKeyCount reads the server's remaining count.
