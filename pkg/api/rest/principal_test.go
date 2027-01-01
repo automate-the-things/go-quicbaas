@@ -262,6 +262,11 @@ func unusedCallerAccount(t *testing.T) callerAccountFunc {
 	}
 }
 
+// resolvedCallerAccount is a caller whose account is known.
+func resolvedCallerAccount(userID uint64) callerAccountFunc {
+	return func() (uint64, bool) { return userID, true }
+}
+
 // A username login carries the name in the subject; the caller's own
 // numeric account ID must still be accepted as their user_id.
 func TestQueryIdentityMatches_OwnAccountIDUnderUsernameLogin(t *testing.T) {
@@ -310,6 +315,40 @@ func TestQueryIdentityMatches_OwnAccountIDWithForeignTenant(t *testing.T) {
 		resolvedCallerAccount(30001)))
 	assert.Equal(t, http.StatusForbidden, w.Code)
 	assert.Contains(t, w.Body.String(), "tenant_id parameter does not match")
+}
+
+// On the session routes a user_id of digits is an account ID and nothing else;
+// any other value is the subject or the username.
+func TestSessionQueryMatches(t *testing.T) {
+	const callerID = uint64(30001)
+	named := interfaces.Subject{ID: "30002", Username: "30002", TenantID: "t1", Authenticated: true}
+	alice := interfaces.Subject{ID: "uuid-1", Username: "alice", TenantID: "t1", Authenticated: true}
+	for name, tc := range map[string]struct {
+		subject interfaces.Subject
+		query   string
+		refused string
+	}{
+		"no query":                            {subject: alice},
+		"own account":                         {subject: alice, query: "?user_id=30001"},
+		"own account of a numeric username":   {subject: named, query: "?user_id=30001"},
+		"numeric username of another account": {subject: named, query: "?user_id=30002", refused: "user_id parameter does not match"},
+		"another account":                     {subject: alice, query: "?user_id=30002", refused: "user_id parameter does not match"},
+		"own subject":                         {subject: alice, query: "?user_id=uuid-1"},
+		"own username":                        {subject: alice, query: "?user_id=alice"},
+		"another username":                    {subject: alice, query: "?user_id=bob", refused: "user_id parameter does not match"},
+		"own tenant":                          {subject: alice, query: "?user_id=30001&tenant_id=t1"},
+		"another tenant":                      {subject: alice, query: "?user_id=30001&tenant_id=t2", refused: "tenant_id parameter does not match"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodGet, "/x"+tc.query, nil)
+			assert.Equal(t, tc.refused == "", sessionQueryMatches(w, r, tc.subject, callerID))
+			if tc.refused != "" {
+				assert.Equal(t, http.StatusForbidden, w.Code)
+				assert.Contains(t, w.Body.String(), tc.refused)
+			}
+		})
+	}
 }
 
 func TestCallerAccountMatches(t *testing.T) {

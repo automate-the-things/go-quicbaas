@@ -261,6 +261,12 @@ func handleIAMSessionList(ctx context.Context, svc service.QuicBaaS, req interfa
 	if err != nil {
 		return nil, err
 	}
+	if r.Limit < 0 {
+		return nil, sdkerrors.NewInvalidInput(sessionServiceName+"/List", "limit must not be negative")
+	}
+	if r.Offset < 0 {
+		return nil, sdkerrors.NewInvalidInput(sessionServiceName+"/List", "offset must not be negative")
+	}
 
 	// SessionManager.List returns active sessions only — expired rows never
 	// leave storage through this seam — so IncludeExpired cannot widen the
@@ -362,8 +368,9 @@ func handleIAMSessionRevokeAll(ctx context.Context, svc service.QuicBaaS, req in
 // account acts on: the caller's own, or the one the host names. A host that
 // names no user or no tenant is refused by the ender. An explicit user or
 // tenant that is not the caller's is refused, because substituting the caller's
-// own would answer another question than the one asked; the user may be named
-// as the subject is or by its account id.
+// own would answer another question than the one asked. A user that parses as an
+// account id is compared with the caller's account alone, because a subject may
+// be the digits of another account's id; any other is compared with the subject.
 func requestedSessionOwner(ctx context.Context, svc service.QuicBaaS, userID, tenantID, method string) (sessionOwner, error) {
 	subject, bound, err := sessionCaller(ctx, sessionServiceName, method)
 	if err != nil {
@@ -386,7 +393,14 @@ func requestedSessionOwner(ctx context.Context, svc service.QuicBaaS, userID, te
 	if err != nil {
 		return sessionOwner{}, err
 	}
-	if userID != "" && userID != subject.ID && userID != strconv.FormatUint(owner.userID, 10) {
+	if userID == "" {
+		return owner, nil
+	}
+	matched := userID == subject.ID
+	if accountID, err := strconv.ParseUint(userID, 10, 64); err == nil && accountID != 0 {
+		matched = accountID == owner.userID
+	}
+	if !matched {
 		return sessionOwner{}, mismatch
 	}
 	return owner, nil
