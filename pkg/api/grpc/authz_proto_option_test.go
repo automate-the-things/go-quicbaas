@@ -25,6 +25,7 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 
 	qrdbv1 "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	// Registers every api/proto file descriptor (all quicbaas.* services)
 	// into protoregistry.GlobalFiles so the guards below can enumerate them.
@@ -108,6 +109,16 @@ func TestGRPCPermissions_ProtoOptionMatchesAuthzMapping(t *testing.T) {
 	quicbaasMethodDescriptors(t, func(full string, m protoreflect.MethodDescriptor) {
 		perm, hasOption := protoPermissionOption(t, m)
 		want, mapped := grpcMethodPermissions[full]
+		if callerOwnedMethods[full] {
+			// go-qrdb's sentinel: an authenticated caller, no permission.
+			assert.Equal(t, string(qrdbsdk.PermissionIdentityGated), perm,
+				"caller-owned method %q must carry the identity-gated option", full)
+			assert.False(t, mapped, "caller-owned method %q must not be mapped", full)
+			assert.False(t, publicGRPCMethods[full], "caller-owned method %q must not be public", full)
+			return
+		}
+		assert.NotEqual(t, string(qrdbsdk.PermissionIdentityGated), perm,
+			"method %q asks no permission but is not in callerOwnedMethods", full)
 		if hasOption {
 			annotated++
 			require.True(t, mapped,

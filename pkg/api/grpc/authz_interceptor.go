@@ -135,8 +135,9 @@ func authorizeGRPCRequest(ctx context.Context, fullMethod string, authorizer GRP
 	// qrdb's permission.IdentityGated sentinel. Fail closed: an authorizer
 	// without the authenticated seam denies these verbs outright, and every
 	// validation failure denies via validatorGRPCStatus like any other
-	// decision.
-	if qrdbIdentityGatedMethods[fullMethod] {
+	// decision. The caller-owned methods take the same path; their handlers
+	// refuse every account but the caller's.
+	if qrdbIdentityGatedMethods[fullMethod] || callerOwnedMethods[fullMethod] {
 		authenticator, ok := authorizer.(GRPCValidatorAuthenticator)
 		if !ok {
 			return ctx, status.Error(codes.PermissionDenied, "permission denied")
