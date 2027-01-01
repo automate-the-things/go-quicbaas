@@ -34,6 +34,7 @@ import (
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/signalbridge"
 	"github.com/jeremyhahn/go-quicbaas/pkg/signalbridge/firstresponder"
 )
 
@@ -155,6 +156,122 @@ func TestSDLCFirstResponders_SignalReachesOnlyPermittedRecipients(t *testing.T) 
 	case <-posts:
 	default:
 		t.Fatal("Slack, configured beside Signal, was not posted")
+	}
+}
+
+// flakySignal is a Signal sender whose sends to an ACI fail as many times as
+// failures says, and are recorded after that. attempts counts every send.
+type flakySignal struct {
+	recordingSignal
+	failures map[string]int
+	attempts map[string]int
+}
+
+func (f *flakySignal) Send(ctx context.Context, msg signalbridge.OutboundMessage) error {
+	if f.attempts == nil {
+		f.attempts = map[string]int{}
+	}
+	f.attempts[msg.ConversationID]++
+	if f.failures[msg.ConversationID] > 0 {
+		f.failures[msg.ConversationID]--
+		return errors.New("go-signal did not answer")
+	}
+	return f.recordingSignal.Send(ctx, msg)
+}
+
+// received is how many messages each ACI got.
+func (f *flakySignal) received() map[string]int {
+	got := map[string]int{}
+	for _, msg := range f.messages() {
+		got[msg.ConversationID]++
+	}
+	return got
+}
+
+// signalAndSlackResponder is the first responder of "acme" with one open item,
+// notified over Signal to the subjects, each at its signalACI, and over Slack.
+func signalAndSlackResponder(t *testing.T, f attributeDenyFixture, signal signalbridge.NotifySender, subjects ...string) (*sdlc.FirstResponder, chan string) {
+	t.Helper()
+	notifier, _ := openSignalOver(t, f.s, signal)
+	hook, posts := slackWebhook(t)
+	var recipients []config.SDLCFirstResponderSignalRecipient
+	for _, subject := range subjects {
+		recipients = append(recipients, config.SDLCFirstResponderSignalRecipient{ACI: signalACI(subject), Subject: subject})
+	}
+	responders, err := newSDLCFirstResponders(
+		config.SDLCFirstResponder{Enabled: true, Interval: time.Hour, Tenants: []config.SDLCFirstResponderTenant{
+			{TenantID: "acme", SlackWebhookSecret: "notify/slack", SignalRecipients: recipients},
+		}},
+		sdlcFirstResponderDeps{
+			Signal:      notifier,
+			Secrets:     responderSecrets{"acme/notify/slack": hook.URL + "/hook"},
+			SlackClient: hook.Client(),
+			Attention: &responderInbox{items: map[string][]*sdlc.AttentionItem{
+				"acme": {parkedItem("task-1", "the deploy needs a ruling")},
+			}},
+		})
+	require.NoError(t, err)
+	return responders["acme"], posts
+}
+
+// TestSDLCFirstResponders_AFailedSignalRecipientIsRetriedAlone proves a
+// recipient whose send failed gets the notification on the next sweep, and the
+// recipient and the Slack channel that have it are not sent to again.
+func TestSDLCFirstResponders_AFailedSignalRecipientIsRetriedAlone(t *testing.T) {
+	f := signalRecipientsFixture(t)
+	createReader(t, f, "second", nil)
+	signal := &flakySignal{failures: map[string]int{signalACI("second"): 1}}
+	responder, posts := signalAndSlackResponder(t, f, signal, "operator", "second")
+	ctx := context.Background()
+
+	first, err := responder.Sweep(ctx, "acme")
+	require.NoError(t, err)
+	require.Equal(t, 1, signal.attempts[signalACI("second")], "the second recipient was sent to")
+	require.Equal(t, map[string]int{signalACI("operator"): 1}, signal.received())
+	require.Len(t, posts, 1, "Slack posts after the first sweep")
+
+	_, err = responder.Sweep(ctx, "acme")
+	require.NoError(t, err)
+	both := map[string]int{signalACI("operator"): 1, signalACI("second"): 1}
+	require.Equal(t, both, signal.received(), "the failed recipient is retried, and it alone")
+	require.Len(t, posts, 1, "Slack has the item already")
+	require.Equal(t, 1, first.Failed, "the first sweep owes a delivery")
+
+	result, err := responder.Sweep(ctx, "acme")
+	require.NoError(t, err)
+	require.Zero(t, result.Failed)
+	require.Equal(t, both, signal.received(), "nothing is owed after the retry")
+	require.Len(t, posts, 1)
+}
+
+// TestSDLCFirstResponders_ARefusedSignalRecipientIsAskedAgain proves a
+// recipient the permission check refuses stays owed while the others get the
+// notification once, and gets the item that is still open once its role
+// allows it.
+func TestSDLCFirstResponders_ARefusedSignalRecipientIsAskedAgain(t *testing.T) {
+	f := signalRecipientsFixture(t)
+	signal := &flakySignal{}
+	responder, posts := signalAndSlackResponder(t, f, signal, "viewer", "operator")
+	ctx := context.Background()
+
+	for range 2 {
+		result, err := responder.Sweep(ctx, "acme")
+		require.NoError(t, err)
+		require.Equal(t, map[string]int{signalACI("operator"): 1}, signal.received())
+		require.Zero(t, signal.attempts[signalACI("viewer")], "sent to a recipient without sdlc:read")
+		require.Len(t, posts, 1)
+		require.Equal(t, 1, result.Failed, "the refused recipient is owed the item")
+	}
+
+	viewer, err := f.store.GetUserByUsername(ctx, "acme", "viewer")
+	require.NoError(t, err)
+	require.NoError(t, f.store.AssignRole(ctx, "acme", viewer.ID, sdlcReaderRole))
+	for range 2 {
+		result, err := responder.Sweep(ctx, "acme")
+		require.NoError(t, err)
+		require.Zero(t, result.Failed)
+		require.Equal(t, map[string]int{signalACI("operator"): 1, signalACI("viewer"): 1}, signal.received())
+		require.Len(t, posts, 1)
 	}
 }
 
