@@ -619,6 +619,11 @@ func (m *AppManager) ValidateClientCredentialsInTenant(ctx context.Context, tena
 	// The secret is compared with the record this read returned: a second read
 	// by client ID could find another tenant's record, or a newer one.
 	app, err := m.storage.GetAppByTenant(ctx, tenantID, clientID)
+	// A caller that left during the read must not buy a derivation, whatever
+	// the read returned: the derivation cannot be cancelled.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return false, clientCheckError(clientID, ctxErr)
+	}
 	valid, reason, err := checkRecordSecret(app, err, clientID, clientSecret)
 	if !valid {
 		if l, ok := m.storage.(clientAuthRefusalLogger); ok {
