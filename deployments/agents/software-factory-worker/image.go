@@ -356,6 +356,53 @@ const DevcacheEnvSHA256 = "54ebcd1955daa328f31ebe8c93b50b71fcb9489a4a45a0a2986c5
 // read. The Dockerfile writes both files; it builds from an empty context.
 const GitleaksGuardDir = "/etc/quicbaas/gitleaks"
 
+// HooksDir is the root-owned directory of the image's profile hooks. The
+// image's git does not read it by itself: the runner names it as core.hooksPath
+// in the environment of an ai-native worker (pkg/sdlc/worker_hooks_env.go). The
+// Dockerfile writes it from hooks/ beside this file, which is the source.
+const HooksDir = "/etc/quicbaas/hooks"
+
+// RepositoryHooks are the git hooks HooksDir hands on to the repository's own
+// hook of the same name, which core.hooksPath hides. Each is a link to
+// pre-commit, which does the same after the profile hooks. push-to-checkout and
+// proc-receive are not here: git acts differently when it finds one.
+var RepositoryHooks = []string{
+	"applypatch-msg", "pre-applypatch", "post-applypatch", "pre-merge-commit", "prepare-commit-msg",
+	"commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge",
+	"post-rewrite", "pre-push", "pre-auto-gc", "reference-transaction", "post-index-change",
+	"pre-receive", "update", "post-receive", "post-update", "sendemail-validate",
+}
+
+// ClaudeManagedSettings is the root-owned settings file Claude Code reads. It
+// holds the edit hooks and nothing else.
+const ClaudeManagedSettings = "/etc/claude-code/managed-settings.json"
+
+// Hooks names the profile hooks, each of which is <HooksDir>/<name>.sh.
+var Hooks = []string{"protected-paths", "credentials", "format-lint", "tests-locked"}
+
+// LabelHooks names, space-separated, the profile hooks the image carries. An
+// image without it was built before the hooks existed.
+const LabelHooks = "io.quicbaas.worker.hooks"
+
+// HooksFromLabels reads the profile hooks an image's labels declare. An image
+// built before the label existed declares none.
+func HooksFromLabels(labels map[string]string) []string {
+	return strings.Fields(labels[LabelHooks])
+}
+
+// The environment a task's settings reach the hooks in. A list is a JSON array
+// of strings on one line. A hook whose setting is unset or empty does nothing.
+const (
+	EnvHookProtectedPaths = "QUICBAAS_HOOK_PROTECTED_PATHS"
+	EnvHookFormat         = "QUICBAAS_HOOK_FORMAT"
+	EnvHookLint           = "QUICBAAS_HOOK_LINT"
+	EnvHookTestPaths      = "QUICBAAS_HOOK_TEST_PATHS"
+	EnvHookBaseBranch     = "QUICBAAS_HOOK_BASE_BRANCH"
+	// EnvHookBugFix is HookBugFix for a bug fix and unset for any other task.
+	EnvHookBugFix = "QUICBAAS_HOOK_BUG_FIX"
+	HookBugFix    = "1"
+)
+
 // Agents are the npm-installed agent-CLI versions an image carries. Gemini is
 // installed for operators to use by hand; it is not in the content tag (Tag).
 type Agents struct {

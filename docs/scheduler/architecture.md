@@ -113,6 +113,15 @@ is not retried: it becomes `failed` before a run starts, a recurring job too.
 
 Each run ends at the job's timeout (server default 30 seconds).
 
+A single-node engine finds abandoned runs itself. Its store is open in one
+process at a time, so a run recorded as `running` that the engine did not start
+was left by a process that ended without concluding it. The engine ends each
+such run as a failed run when it starts, and again on each tick until one pass
+has settled them all. It never ends a run it started itself this way, however
+long the run takes. A clustered engine does not do this: a job does not record
+which node holds its run, and its engine holds no lease that ends when the node
+dies.
+
 ## Runs interrupted by shutdown
 
 A run the engine's own shutdown cuts short — the engine context is cancelled
@@ -376,7 +385,7 @@ An operator declares a placement spec that maps workload roles (`ci`,
 compares the spec against where work actually runs, reports drift, and records
 every move it decides as an actuation. A `ci` or `review` move needs no
 consent; an `agent` move raises a consent request and stays report-only until
-per-host custody exists. The server does not run the comparison on its own yet:
+per-host custody exists. The scheduler leader runs the comparison:
 see [placement, drift and actuation](../agent-fleet/placement.md),
 the [placement API](../agent-fleet/api.md#placement-specs) and
 [`quicbaas fleet placement`](../agent-fleet/cli.md#fleet-placement).

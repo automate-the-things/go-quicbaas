@@ -147,9 +147,13 @@ func TestTenantBarrier_CLIStatusRefusedEveryTransport(t *testing.T) {
 }
 
 // enabledCLITransports returns the CLI suite's transport configurations by
-// transport, after requiring each of cliTransports to be present and enabled.
+// transport, after unsealing the node (once per run) and requiring each of
+// cliTransports to be present and enabled.
 func enabledCLITransports(t *testing.T) map[cli.Transport]cli.TransportConfig {
 	t.Helper()
+	// The CLI runner logs in at once: the node must have left its sealed
+	// window first, whichever test runs first.
+	unsealSystemBarrier(t)
 	byTransport := map[cli.Transport]cli.TransportConfig{}
 	for _, cfg := range cli.GetTransportConfigs() {
 		byTransport[cfg.Transport] = cfg

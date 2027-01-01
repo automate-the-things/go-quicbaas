@@ -22,14 +22,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/google/uuid"
 
 	signalapi "github.com/jeremyhahn/go-signal/pkg/api/rest"
+	"github.com/jeremyhahn/go-signal/pkg/messages"
 	signalws "github.com/jeremyhahn/go-signal/pkg/websocket"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -188,6 +191,7 @@ func (h *HTTPTransport) CompleteRegistration(ctx context.Context, req Registrati
 
 // UploadPreKeys implements ServerTransport.
 func (h *HTTPTransport) UploadPreKeys(ctx context.Context, account SignalAccount, bundle PreKeyBundleUpload) error {
+	const op = "signalbridge.HTTPTransport.UploadPreKeys"
 	body := map[string]any{
 		"identityKey": base64.StdEncoding.EncodeToString(bundle.IdentityKey),
 		"signedPreKey": map[string]any{
@@ -198,7 +202,10 @@ func (h *HTTPTransport) UploadPreKeys(ctx context.Context, account SignalAccount
 		"preKeys":      encodePreKeys(bundle.OneTimePreKeys),
 		"kyberPreKeys": encodeKyberPreKeys(bundle.KyberPreKeys),
 	}
-	return h.do(ctx, http.MethodPut, "/v2/keys", h.authHeaders(account), body, nil)
+	if err := h.do(ctx, http.MethodPut, "/v2/keys", h.authHeaders(account), body, nil); err != nil {
+		return wrapError(op, ErrKindTransport, err, "upload pre-keys")
+	}
+	return nil
 }
 
 // PreKeyCount implements ServerTransport.
@@ -253,9 +260,16 @@ func (h *HTTPTransport) FetchPreKeyBundle(ctx context.Context, account SignalAcc
 		}
 		if dev.PreKey != nil {
 			bundle.PreKeyID = uint32(dev.PreKey.KeyId)
-			if pk, err := base64.StdEncoding.DecodeString(dev.PreKey.PublicKey); err == nil {
-				bundle.PreKeyPub = pk
+			// An empty PreKeyPub means the recipient has no one-time pre-key,
+			// so one that was sent but cannot be read must not become empty.
+			pk, err := base64.StdEncoding.DecodeString(dev.PreKey.PublicKey)
+			if err != nil {
+				return PreKeyBundleFetch{}, wrapError(op, ErrKindProtocol, err, "decode one-time prekey")
 			}
+			if len(pk) == 0 {
+				return PreKeyBundleFetch{}, newError(op, ErrKindProtocol, "one-time prekey is empty")
+			}
+			bundle.PreKeyPub = pk
 		}
 		if dev.PqPreKey != nil {
 			bundle.KyberPreKeyID = uint32(dev.PqPreKey.KeyId)
@@ -358,10 +372,13 @@ func (h *HTTPTransport) drainInbound(ctx context.Context, conn *websocket.Conn, 
 				continue
 			}
 		}
-		// Only relay request frames targeting /api/v1/message — those carry
+		// Only relay request frames targeting inboundMessagePath — those carry
 		// inbound user-to-user messages. Response/other frames pass through
 		// the manager layer in go-signal and are irrelevant to the bot.
-		env, ok := envelopeFromWSFrame(msg)
+		env, ok, err := envelopeFromWSFrame(msg)
+		if err != nil {
+			h.logger.WithError(err).Warn("signalbridge: inbound message not delivered", "request_id", msg.Request.ID)
+		}
 		if !ok {
 			continue
 		}
@@ -373,37 +390,73 @@ func (h *HTTPTransport) drainInbound(ctx context.Context, conn *websocket.Conn, 
 	}
 }
 
-// envelopeFromWSFrame projects a go-signal WebSocketMessage into our
-// lightweight InboundEnvelope. Returns false when the frame isn't an
-// inbound message delivery (e.g. pings, responses, admin frames).
-func envelopeFromWSFrame(msg *signalws.WebSocketMessage) (InboundEnvelope, bool) {
+// inboundMessagePath is where the server PUTs an inbound envelope (see
+// go-signal's buildDeliveryMessage).
+const inboundMessagePath = "/api/v1/message"
+
+// envelopeFromWSFrame decodes the envelope an inbound message delivery
+// carries: the server sends it as base64 encoded JSON. The result is false
+// when the frame isn't a delivery (e.g. pings, responses, admin frames), and
+// false with an error when its body is not a complete envelope. The error
+// never carries any of the body.
+func envelopeFromWSFrame(msg *signalws.WebSocketMessage) (InboundEnvelope, bool, error) {
+	const op = "signalbridge.HTTPTransport.envelopeFromWSFrame"
 	if msg == nil || msg.Request == nil {
-		return InboundEnvelope{}, false
+		return InboundEnvelope{}, false, nil
 	}
-	// Signal-Server delivers inbound envelopes via PUT /api/v1/message
-	// (see go-signal's WebSocketConnection.Send handler). We only care
-	// about those; everything else (ping, keep-alive, delivery receipts)
-	// is protocol overhead handled by the client/server themselves.
-	if msg.Request.Verb != "PUT" {
-		return InboundEnvelope{}, false
+	// We only care about message deliveries; everything else (ping,
+	// keep-alive, call signals) is not for the bot.
+	if msg.Request.Verb != http.MethodPut || msg.Request.Path != inboundMessagePath {
+		return InboundEnvelope{}, false, nil
 	}
-	content, err := base64.StdEncoding.DecodeString(msg.Request.Body)
+	// UnmarshalFrame gives the body as base64 for both frame formats.
+	body, err := base64.StdEncoding.DecodeString(msg.Request.Body)
 	if err != nil {
-		// Some protobuf clients send already-decoded binary in the body
-		// field; fall back to treating it as raw bytes.
-		content = []byte(msg.Request.Body)
+		return InboundEnvelope{}, false, newError(op, ErrKindProtocol, "body is not base64")
+	}
+	var env messages.Envelope
+	if err := json.Unmarshal(body, &env); err != nil {
+		return InboundEnvelope{}, false, newError(op, ErrKindProtocol, "body is not a JSON envelope")
+	}
+	if env.Type == 0 {
+		return InboundEnvelope{}, false, newError(op, ErrKindProtocol, "envelope has no type")
+	}
+	if !isServerGUID(env.ServerGUID) {
+		return InboundEnvelope{}, false, newError(op, ErrKindProtocol, "envelope has no valid server GUID")
+	}
+	if env.DestinationDevice > math.MaxUint32 || env.Timestamp > math.MaxInt64 || env.ServerTimestamp > math.MaxInt64 {
+		return InboundEnvelope{}, false, newError(op, ErrKindProtocol, "envelope has a number out of range")
 	}
 	return InboundEnvelope{
-		ID:      msg.Request.ID,
-		Content: content,
-	}, true
+		ID:                msg.Request.ID,
+		Type:              int32(env.Type),
+		SourceACI:         env.SourceUUID,
+		SourceDeviceID:    env.SourceDevice,
+		DestinationACI:    env.DestinationUUID,
+		DestinationDevice: uint32(env.DestinationDevice),
+		Timestamp:         int64(env.Timestamp),
+		ServerTimestamp:   int64(env.ServerTimestamp),
+		Content:           env.Content,
+		ServerGUID:        env.ServerGUID,
+		Urgent:            env.Urgent,
+		Story:             env.Story,
+	}, true, nil
+}
+
+// isServerGUID reports whether guid is a UUID in the hyphenated form the
+// server writes.
+func isServerGUID(guid string) bool {
+	const hyphenatedLen = 36
+	return len(guid) == hyphenatedLen && uuid.Validate(guid) == nil
 }
 
 // AckInbound implements ServerTransport.
-func (h *HTTPTransport) AckInbound(ctx context.Context, account SignalAccount, envelopeID uint64) error {
+func (h *HTTPTransport) AckInbound(ctx context.Context, account SignalAccount, serverGUID string) error {
 	const op = "signalbridge.HTTPTransport.AckInbound"
-	path := fmt.Sprintf("/v1/messages/uuid/%d", envelopeID)
-	if err := h.do(ctx, http.MethodDelete, path, h.authHeaders(account), nil, nil); err != nil {
+	if !isServerGUID(serverGUID) {
+		return newError(op, ErrKindInvalidInput, "server GUID is empty or malformed")
+	}
+	if err := h.do(ctx, http.MethodDelete, "/v1/messages/uuid/"+url.PathEscape(serverGUID), h.authHeaders(account), nil, nil); err != nil {
 		return wrapError(op, ErrKindTransport, err, "ack inbound")
 	}
 	return nil
@@ -414,13 +467,14 @@ func (h *HTTPTransport) AckInbound(ctx context.Context, account SignalAccount, e
 // =============================================================================
 
 // do executes a JSON HTTP request against baseURL+path and decodes the
-// response body into out when non-nil.
+// response body into out when non-nil. Every failure is an *Error.
 func (h *HTTPTransport) do(ctx context.Context, method, path string, headers map[string]string, body any, out any) error {
+	const op = "signalbridge.HTTPTransport.do"
 	var reader io.Reader
 	if body != nil {
 		buf, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return wrapError(op, ErrKindInvalidInput, err, "encode request body")
 		}
 		reader = bytes.NewReader(buf)
 	}
@@ -428,7 +482,7 @@ func (h *HTTPTransport) do(ctx context.Context, method, path string, headers map
 	u.Path = strings.TrimSuffix(u.Path, "/") + path
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), reader)
 	if err != nil {
-		return err
+		return wrapError(op, ErrKindInvalidInput, err, "build request")
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -439,20 +493,23 @@ func (h *HTTPTransport) do(ctx context.Context, method, path string, headers map
 	}
 	resp, err := h.httpClient.Do(req)
 	if err != nil {
-		return err
+		return wrapError(op, ErrKindTransport, err, "send request")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests {
-		return &Error{Op: "signalbridge.HTTPTransport.do", Kind: ErrKindRateLimited, Msg: resp.Status}
+		return &Error{Op: op, Kind: ErrKindRateLimited, Msg: resp.Status}
 	}
 	if resp.StatusCode >= 400 {
 		respBytes, _ := io.ReadAll(resp.Body)
-		return &Error{Op: "signalbridge.HTTPTransport.do", Kind: ErrKindTransport, Msg: fmt.Sprintf("http %s: %s", resp.Status, string(respBytes))}
+		return &Error{Op: op, Kind: ErrKindTransport, Msg: fmt.Sprintf("http %s: %s", resp.Status, string(respBytes))}
 	}
 	if out == nil {
 		return nil
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return wrapError(op, ErrKindTransport, err, "decode response body")
+	}
+	return nil
 }
 
 // authHeaders returns the HTTP Basic Authorization header for account.

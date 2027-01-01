@@ -136,7 +136,7 @@ The commands act in the tenant that `--tenant` names (default `system`);
 | `create` flag | Description |
 |---|---|
 | `--provider <preset>` | `google`, `microsoft`, `azure`, `okta`, `auth0`, `github`, `gitlab` or `keycloak`; fills in the type, issuer and scopes |
-| `--domain <domain>` | Provider domain; required for `okta`, `auth0`, `azure` and `keycloak` |
+| `--domain <domain>` | Provider domain; required for `okta`, `auth0`, `azure` and `keycloak`. `keycloak` takes the server alone (`keycloak.example.com`, realm `master`) or with a realm (`keycloak.example.com/realms/myrealm`) |
 | `--provider-id <id>`, `--name <name>` | Identifier and display name |
 | `--type <type>` | `oidc` or `oauth2`, without a preset |
 | `--client-id <id>`, `--client-secret <secret>` | Credentials from the provider; the id is required |
@@ -151,7 +151,7 @@ that list, and REST cannot store it, so these two flags work only with
 
 ```bash
 quicbaas iam provider create --tenant acme \
-  --provider okta --domain example.okta.com \
+  --provider okta --domain example \
   --client-id "$OKTA_CLIENT_ID" --client-secret "$OKTA_CLIENT_SECRET" \
   --auto-provision --default-roles <role>
 ```

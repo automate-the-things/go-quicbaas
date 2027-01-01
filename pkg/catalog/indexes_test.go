@@ -20,7 +20,7 @@ import (
 	"testing"
 )
 
-// testPebbleDB creates a temporary PebbleDB for testing.
+// testPebbleDB creates an in-memory KV for testing.
 func testPebbleDB(t *testing.T) (KV, func()) {
 	t.Helper()
 

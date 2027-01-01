@@ -1,4 +1,4 @@
-# scans-template: v1.1.1 (customized: the per-run integration image, no apk-index-sum.sh or it-image, a deps-bump step that skips with no Makefile target) — the scheduled scans on main, their ONE fix PR and
+# scans-template: v1.1.2 (customized: the per-run integration image, no apk-index-sum.sh or it-image, a deps-bump step that skips with no Makefile target) — the scheduled scans on main, their ONE fix PR and
 # the nightly security scan.
 # v1.1.1 (2026-12-04, ci-template v1.81, review of the template): the
 # reusable workflow's output `issue` is the scan issue and the `security`
@@ -129,6 +129,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  CI_IMAGE_RUN_TAG: "1"       # a run's images carry its own tag on a self-hosted host
   BRANCH: ci/deps-bump
   PR_TITLE: 'deps: scheduled scan fixes, bump dependencies to latest (ruling 742)'
   GO_BUILD_TAGS: ""   # CUSTOMIZE: ci.yml's GO_BUILD_TAGS
@@ -214,15 +215,22 @@ jobs:
           # CUSTOMIZE (go-quicbaas): the integration image is Debian-based, so
           # there is no apk index sum and no `make it-image`; the image is
           # named per run, as ci.yml's image job names it.
-          it="${{ github.event.repository.name }}-ci-it:${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}"
+          # Each image is built through scripts/ci-image-once.sh and named on
+          # the make command line: on a self-hosted host under the run's tag,
+          # once; on a GitHub-hosted runner under the name it has always had.
+          tc=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")
+          it=$(scripts/ci-image-once.sh tag "${{ github.event.repository.name }}-ci-it:${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}")
           echo "IT_IMAGE=$it" >> "$GITHUB_ENV"
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
             for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
               if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
             done )
-          make docker-build MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$it"
+          scripts/ci-image-once.sh build --own "$tc" -- \
+            make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IMAGE="$tc"
+          scripts/ci-image-once.sh build --own "$it" -- \
+            make docker-build-integration-image MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$it"
           rm -f "$RUNNER_TEMP/gomodauth.env"
-          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          echo "TOOLCHAIN_IMAGE=$tc" >> "$GITHUB_ENV"
 
       # in-toolchain-image.sh runs on a copy of the checkout, so the bump and
       # the build run in one container, their output on stderr, and the
@@ -436,15 +444,22 @@ jobs:
           # CUSTOMIZE (go-quicbaas): the integration image is Debian-based, so
           # there is no apk index sum and no `make it-image`; the image is
           # named per run, as ci.yml's image job names it.
-          it="${{ github.event.repository.name }}-ci-it:${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}"
+          # Each image is built through scripts/ci-image-once.sh and named on
+          # the make command line: on a self-hosted host under the run's tag,
+          # once; on a GitHub-hosted runner under the name it has always had.
+          tc=$(scripts/ci-image-once.sh tag "$(make -s toolchain-image)")
+          it=$(scripts/ci-image-once.sh tag "${{ github.event.repository.name }}-ci-it:${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}")
           echo "IT_IMAGE=$it" >> "$GITHUB_ENV"
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
             for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
               if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
             done )
-          make docker-build MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$it"
+          scripts/ci-image-once.sh build --own "$tc" -- \
+            make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" TOOLCHAIN_IMAGE="$tc"
+          scripts/ci-image-once.sh build --own "$it" -- \
+            make docker-build-integration-image MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$it"
           rm -f "$RUNNER_TEMP/gomodauth.env"
-          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          echo "TOOLCHAIN_IMAGE=$tc" >> "$GITHUB_ENV"
 
       # make security is gosec, govulncheck, go mod verify and trivy fs
       # (devops.md §8); trivy image takes ci.yml v1.41's flags, unchanged.

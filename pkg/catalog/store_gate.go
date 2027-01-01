@@ -18,11 +18,11 @@ import (
 	"sync/atomic"
 )
 
-// storeGate coordinates the operations that read or write a PebbleDB instance
-// with the close of that instance.
+// storeGate coordinates the operations that read or write a KV with the close
+// of that KV.
 //
-// PebbleDB panics rather than returning an error when a closed database is
-// used, so a plain "is it closed?" flag is not enough: the flag can read open
+// A KV may panic rather than return an error when it is used after its close,
+// so a plain "is it closed?" flag is not enough: the flag can read open
 // and the database can close before the operation issues its first call. A
 // background scan that loses that race takes the whole process down.
 //
