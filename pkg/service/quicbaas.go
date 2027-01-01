@@ -4654,8 +4654,8 @@ func (o *operationsService) ReplaceNode(_ context.Context, req *ReplaceNodeReque
 		}
 	}
 
-	return nil, NewError(errors.ErrUnimplemented, "service.ReplaceNode",
-		"node replacement is not implemented and the membership was not changed; on every shard the old node holds, add the new member and then remove the old one with the membership calls")
+	return nil, api.NewUnimplementedOperationError("service.ReplaceNode",
+		"ReplaceNode (the membership was not changed; on every shard the old node holds, add the new member and then remove the old one with the membership calls)")
 }
 
 // UpgradeNode refuses with ErrUnimplemented.

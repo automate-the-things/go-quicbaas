@@ -394,7 +394,7 @@ func TestHandleReplaceNode(t *testing.T) {
 			Success *bool  `json:"success"`
 		}
 		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
-		assert.Equal(t, errors.ErrNotImplemented.String(), resp.Code)
+		assert.Equal(t, errors.ErrUnimplemented.String(), resp.Code)
 		assert.Nil(t, resp.Success, "a refusal carries no success field")
 		mockService.AssertExpectations(t)
 	})

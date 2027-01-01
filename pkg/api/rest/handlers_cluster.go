@@ -24,7 +24,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
-	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/shards"
 )
@@ -109,8 +108,8 @@ func (s *Server) HandleReplaceNode(w http.ResponseWriter, r *http.Request) {
 		Identity:   req.ReplacementIdentity,
 	})
 	if err == nil {
-		err = service.NewError(errors.ErrNotImplemented, "rest.ReplaceNode",
-			"node replacement is not implemented and the membership was not changed")
+		err = api.NewUnimplementedOperationError("rest.HandleReplaceNode",
+			"node replacement (the membership was not changed)")
 	}
 	s.handleServiceError(w, r, err)
 }
