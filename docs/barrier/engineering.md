@@ -213,7 +213,7 @@ boot is refused with a typed `EmbeddedSealedBootError`; supply
 
 It moves a barrier from `none` to a keyed strategy. The facade passes the call to
 the embedded node, for the system barrier or for one tenant's. `mechanism` is
-`swap` (default) or `inplace`; `availability` is `online` (default) or
+`swap` (default) or `in-place`; `availability` is `online` (default) or
 `quiesced`. The routes and their permissions are in [api.md](api.md).
 
 ## Lost shares

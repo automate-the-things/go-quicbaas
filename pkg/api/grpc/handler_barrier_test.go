@@ -1124,3 +1124,65 @@ func TestBarrierEnableEncryption_NonUTF8PassphraseReachesServiceIntact(t *testin
 		t.Fatal("the service did not receive the passphrase bytes the client sent")
 	}
 }
+
+// TestBarrierEnableEncryption_MigrationValues sends the mechanism and the
+// availability of a migration through both enable-encryption calls to a
+// service that checks them as go-qrdb does: the library's own values start
+// the migration, any other value is refused.
+func TestBarrierEnableEncryption_MigrationValues(t *testing.T) {
+	values := []struct {
+		mechanism    string
+		availability string
+		accepted     bool
+	}{
+		{string(qrdbsdk.MechanismSwap), string(qrdbsdk.AvailabilityOnline), true},
+		{string(qrdbsdk.MechanismInPlace), string(qrdbsdk.AvailabilityQuiesced), true},
+		{"copy", string(qrdbsdk.AvailabilityOnline), false},
+		{"inplace", string(qrdbsdk.AvailabilityOnline), false},
+		{string(qrdbsdk.MechanismSwap), "offline", false},
+	}
+	for _, v := range values {
+		started := false
+		mock := &mockBarrierService{
+			enableEncryptionFn: func(_ context.Context, _ string, opts qrdbsdk.MigrationOptions) error {
+				if err := opts.Validate(); err != nil {
+					return err
+				}
+				started = true
+				return nil
+			},
+		}
+		tenantSrv := NewTenantBarrierGRPCServer(&fakeTenantBarrierServicer{}, nil)
+		tenantSrv.SetBarrierService(mock)
+		calls := map[string]func() error{
+			"system": func() error {
+				_, err := newTestBarrierServer(mock).BarrierEnableEncryption(context.Background(),
+					&pb.BarrierEnableEncryptionRequest{
+						TargetStrategy: "passphrase", Passphrase: []byte("x"),
+						Mechanism: v.mechanism, Availability: v.availability,
+					})
+				return err
+			},
+			"tenant": func() error {
+				_, err := tenantSrv.EnableEncryption(context.Background(),
+					&pb.TenantBarrierEnableEncryptionRequest{
+						TenantId: "t1", TargetStrategy: "passphrase", Passphrase: []byte("x"),
+						Mechanism: v.mechanism, Availability: v.availability,
+					})
+				return err
+			},
+		}
+		for scope, call := range calls {
+			t.Run(scope+"/"+v.mechanism+"/"+v.availability, func(t *testing.T) {
+				started = false
+				err := call()
+				if (err == nil) != v.accepted {
+					t.Errorf("error = %v, want accepted = %v", err, v.accepted)
+				}
+				if started != v.accepted {
+					t.Errorf("migration started = %v, want %v", started, v.accepted)
+				}
+			})
+		}
+	}
+}
