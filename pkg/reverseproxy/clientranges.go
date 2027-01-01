@@ -16,3 +16,25 @@ func parseClientRanges(ranges []string) ([]netip.Prefix, error) {
 	}
 	return prefixes, nil
 }
+
+// admits reports whether the route is open to the client at remoteAddr, an
+// address with a port. A route with a tenant and no ranges is open to nobody;
+// one without either is open to everybody. An address that cannot be parsed is
+// in no range.
+func (cr *CompiledRoute) admits(remoteAddr string) bool {
+	if cr.cfg.Tenant == "" && len(cr.clientRanges) == 0 {
+		return true
+	}
+	client, err := netip.ParseAddrPort(remoteAddr)
+	if err != nil {
+		return false
+	}
+	// A prefix holds no address with a zone.
+	addr := client.Addr().Unmap().WithZone("")
+	for _, p := range cr.clientRanges {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
