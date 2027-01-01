@@ -26,6 +26,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
@@ -107,4 +108,63 @@ func TestNewServiceModule_SecurityOfficerRolesOption(t *testing.T) {
 	wired.RegisterGRPC(reg)
 	require.NoError(t, reg.clearCache(t, officer))
 	assert.Equal(t, 1, flushes)
+}
+
+// officerAccountStore is officerRoleStore plus the account lookup, written
+// against the SDK's re-exported contract.
+type officerAccountStore struct {
+	officerRoleStore
+	officer uint64
+}
+
+// Compile-time interface check.
+var _ quicbaas.ServiceModuleAccountRoles = officerAccountStore{}
+
+func (s officerAccountStore) StoredRoleIDs(_ context.Context, tenantID string, userID uint64) ([]string, error) {
+	if tenantID == quicbaas.SystemTenantID && userID == s.officer {
+		return []string{officerRoleID}, nil
+	}
+	return nil, nil
+}
+
+// A caller whose bearer token names an account is decided by the roles the
+// account holds, read through ServiceModuleAccountRoles: a store that
+// implements it serves the Security Officer's bearer, and one that does not
+// answers Unavailable.
+func TestNewServiceModule_OfficerBearerNeedsTheAccountLookup(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	flushes := 0
+	facade := &mocks.MockQuicBaaS{
+		ClearCacheFunc: func(context.Context, *service.ClearCacheRequest) (*service.ClearCacheResponse, error) {
+			flushes++
+			return &service.ClearCacheResponse{}, nil
+		},
+	}
+	resolver := func() service.QuicBaaS { return facade }
+	const officer = uint64(42)
+	bearer := qrdbsdk.WithIdentity(context.Background(), auth.MarkTokenSubject(&qrdbsdk.Identity{
+		Subject: "officer", TenantID: quicbaas.SystemTenantID,
+	}, officer))
+
+	for name, tc := range map[string]struct {
+		store quicbaas.ServiceModuleRoleNameResolver
+		code  codes.Code
+		want  int
+	}{
+		"with the account lookup":    {store: officerAccountStore{officer: officer}, code: codes.OK, want: 1},
+		"without the account lookup": {store: officerRoleStore{}, code: codes.Unavailable, want: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			flushes = 0
+			store := tc.store
+			m, err := quicbaas.NewServiceModule(resolver, log, quicbaas.WithServiceModuleSecurityOfficerRoles(
+				func() quicbaas.ServiceModuleRoleNameResolver { return store }))
+			require.NoError(t, err)
+			reg := &recordingRegistrar{}
+			m.RegisterGRPC(reg)
+			assert.Equal(t, tc.code, status.Code(reg.clearCache(t, bearer)))
+			assert.Equal(t, tc.want, flushes)
+		})
+	}
 }
