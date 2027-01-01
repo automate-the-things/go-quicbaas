@@ -21,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -134,7 +133,7 @@ func (e *tombstoneEngine) UpdateEntitlements(context.Context, string, qrdbsdk.En
 func electionErrs() []error {
 	errs := make([]error, tenantSeedAttempts)
 	for i := range errs {
-		errs[i] = seedLeaderLoss(&qrdbservice.NotLeaderError{ShardID: 1})
+		errs[i] = seedLeaderLoss(&qrdbsdk.NotLeaderError{ShardID: 1})
 	}
 	return errs
 }
@@ -270,7 +269,7 @@ func TestCreateTenant_CanceledDuringElection_KeepsID(t *testing.T) {
 			return nil
 		}
 		cancel()
-		return seedLeaderLoss(&qrdbservice.NotLeaderError{ShardID: 1})
+		return seedLeaderLoss(&qrdbsdk.NotLeaderError{ShardID: 1})
 	}})
 	if _, err := mgr.CreateTenant(ctx, keepOpts()); !IsLeaderLoss(err) {
 		t.Fatalf("CreateTenant error = %v, want the leader loss", err)

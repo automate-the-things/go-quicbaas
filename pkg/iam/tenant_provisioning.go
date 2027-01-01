@@ -233,10 +233,29 @@ type resumableCreateStorage interface {
 	// removeTenantRecord removes the record of tenantID, and nothing else,
 	// while check accepts it. A record that is not there is not found.
 	removeTenantRecord(ctx context.Context, tenantID string, check func(*Tenant) error) error
-	// cascadeTenant removes what the storage holds of the tenant id, all but
-	// its record.
-	cascadeTenant(ctx context.Context, id string) error
+	// cascadeTenant removes part of what the storage holds of the tenant id,
+	// never its record. Nothing is removed once check refuses the stored
+	// record or ctx has ended. A nil check accepts every record.
+	cascadeTenant(ctx context.Context, id string, part cascadePart, check func(*Tenant) error) error
 }
+
+// cascadePart names a part of what a storage holds of a tenant. The tenant's
+// own store refuses every access once its engine tenant is retired, so a
+// removal empties it before that, and the system catalog after it.
+type cascadePart int
+
+const (
+	// cascadeTenantStore is what the tenant's own store holds, except its
+	// access policies: they apply until the engine tenant is gone.
+	cascadeTenantStore cascadePart = iota
+	// cascadeTenantPolicies is the access policies in the tenant's own store.
+	// Only a manager without an engine removes them: an engine removes them
+	// with its tenant.
+	cascadeTenantPolicies
+	// cascadeCatalog is everything that is held outside the tenant's own
+	// store.
+	cascadeCatalog
+)
 
 var (
 	_ resumableCreateStorage = (*MemoryStorage)(nil)
@@ -248,6 +267,26 @@ func (m *MemoryStorage) swapsTenants() bool { return true }
 func (s *BackendStorage) swapsTenants() bool {
 	_, ok := s.kv.(compareAndSwapKV)
 	return ok && s.creator != nil && s.deleter != nil
+}
+
+// errTenantSwapUnsupported refuses a tenant create or delete on a store that
+// cannot hold a tenant record for one request.
+var errTenantSwapUnsupported = errors.New("iam: tenant storage cannot swap and conditionally delete a tenant record")
+
+// refuseUnguardedStore refuses op, before it changes anything, on a store that
+// knows conditional record writes but whose backend lacks one of them: without
+// it a create cannot keep its ID and a delete cannot mark its record.
+func (m *DefaultTenantManager) refuseUnguardedStore(op, id string) error {
+	storage, ok := m.storage.(resumableCreateStorage)
+	if !ok || storage.swapsTenants() {
+		return nil
+	}
+	return &dberrors.QBError{
+		Code:    dberrors.ErrInternal,
+		Op:      op,
+		Err:     errTenantSwapUnsupported,
+		Context: map[string]interface{}{"tenant_id": id},
+	}
 }
 
 // errCreationNotOwned reports that the record no longer carries this call's
@@ -766,13 +805,15 @@ func (c *tenantCreation) rollBack(ctx context.Context, cause error, undo []undoS
 	return c.m.createRollbackMarker(id, false, cause, rollback), true
 }
 
-// undo undoes a creation whose rollback has begun, innermost step first: the
-// undo steps, the engine tenant, what the catalog holds of the ID, then the
-// record. A creation that owns no engine tenant made no contents: what the ID
-// holds is someone else's, and only the record goes. Every undo step is
-// attempted. When one fails, the engine tenant and the record stay, so that
-// DeleteTenant can finish the removal, as they do after a later failure. A step that finds nothing to remove is done: a resumed creation
-// undoes contents that may never have been made.
+// undo undoes a creation whose rollback has begun: what the tenant's own store
+// holds, the undo steps, innermost first, the engine tenant, what the catalog
+// holds of the ID, then the record. A creation that owns no engine tenant made
+// no contents: what the ID holds is someone else's, and only the record goes.
+// It stops at the first step that fails, since a later step removes what the
+// failed one needs to run again: the key and the database that a store is read
+// with, and the engine tenant. DeleteTenant then finishes the removal. A step
+// that finds nothing to remove is done: a resumed creation undoes contents
+// that may never have been made.
 func (c *tenantCreation) undo(ctx context.Context, undo []undoStep) error {
 	id := c.tenant.ID
 	owned, err := c.m.ownsEngineTenant(ctx, id, c.tenant.Provisioning)
@@ -782,42 +823,59 @@ func (c *tenantCreation) undo(ctx context.Context, undo []undoStep) error {
 	if !owned {
 		return c.removeRecord(ctx)
 	}
-	var errs []error
-	for _, step := range slices.Backward(undo) {
-		errs = append(errs, unlessGone(step(ctx)))
+	attempt := c.tenant.Provisioning.Attempt
+	check := func(t *Tenant) error {
+		if t.Provisioning == nil || t.Provisioning.Attempt != attempt {
+			return errCreationNotOwned
+		}
+		return nil
 	}
-	if err := errors.Join(errs...); err != nil {
+	if err := unlessGone(c.storage.cascadeTenant(ctx, id, cascadeTenantStore, check)); err != nil {
 		return err
+	}
+	for _, step := range slices.Backward(undo) {
+		if err := unlessGone(step(ctx)); err != nil {
+			return err
+		}
 	}
 	if _, err := c.m.deleteOwnedEngineTenant(ctx, id, &TenantProvisioning{EngineOwned: true}); err != nil {
 		return err
 	}
-	if err := c.storage.cascadeTenant(ctx, id); err != nil {
+	if err := c.storage.cascadeTenant(ctx, id, cascadeCatalog, check); err != nil {
 		return err
 	}
 	return c.removeRecord(ctx)
 }
 
 // ownsContents reports whether what the ID of the tenant t holds is t's own. A
-// finished tenant owns it, and so does any tenant of a manager without an
+// finished tenant owns it, and so does a tenant that was never made for an
 // engine. An unfinished creation owns it only with the engine tenant, since it
 // makes no contents before its record says that it owns that.
 func (m *DefaultTenantManager) ownsContents(ctx context.Context, t *Tenant) (bool, error) {
-	if t.Provisioning == nil || m.qrdbProvisioner == nil {
+	if t.Provisioning == nil || (m.qrdbProvisioner == nil && t.Provisioning.Engine == "") {
 		return true, nil
 	}
 	return m.ownsEngineTenant(ctx, t.ID, t.Provisioning)
 }
 
+// errEngineOwnerUnknown says that no engine can be asked whose tenant an
+// unfinished creation's ID names.
+var errEngineOwnerUnknown = errors.New("iam: no engine can tell whose tenant the ID names")
+
 // ownsEngineTenant reports whether p proves that the engine tenant id is the
-// tenant's: p says so, or the live engine tenant carries p's token name.
+// tenant's: p says so, or the live engine tenant carries p's token name. When
+// p names an engine tenant that the manager cannot ask for, it is an error:
+// nothing says whose the tenant is.
 func (m *DefaultTenantManager) ownsEngineTenant(ctx context.Context, id string, p *TenantProvisioning) (bool, error) {
 	if p.EngineOwned {
 		return true, nil
 	}
-	prober, ok := m.qrdbProvisioner.(QRDBTenantProber)
-	if !ok || p.Engine == "" {
+	if p.Engine == "" {
 		return false, nil
+	}
+	prober, ok := m.qrdbProvisioner.(QRDBTenantProber)
+	if !ok {
+		return false, errEngineOwnerUnknown
 	}
 	var name string
 	var live bool

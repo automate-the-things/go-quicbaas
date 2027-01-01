@@ -21,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -544,7 +543,7 @@ func (s *lossyFinishStorage) swapSelfRegistration(ctx context.Context, id string
 	if s.losses > 0 {
 		if stored, getErr := s.MemoryStorage.GetTenant(ctx, id); getErr == nil && stored.Provisioning == nil {
 			s.losses--
-			return nil, seedLeaderLoss(&qrdbservice.NotLeaderError{ShardID: 1})
+			return nil, seedLeaderLoss(&qrdbsdk.NotLeaderError{ShardID: 1})
 		}
 	}
 	return tenant, err

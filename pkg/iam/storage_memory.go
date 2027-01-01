@@ -136,15 +136,24 @@ func (m *MemoryStorage) CreateTenant(ctx context.Context, tenant *Tenant) error 
 	// caller cannot change the stored registration claim outside the lock.
 	m.tenants[tenant.ID] = copySelfRegTenant(tenant)
 
-	// Initialize BaaS-layer IAM quotas (0 means unlimited).
-	// Engine-level quotas (users, roles, storage) are owned by qrdb TenantServicer.
-	quota := &TenantQuota{
+	// A creation that does not own its engine tenant yet may still find that
+	// the ID is someone else's. Its quota is made when the record says that it
+	// owns it (swapSelfRegistration), so taking the record back is enough.
+	if !ownsNoContents(tenant) {
+		m.tenantQuotas[tenant.ID] = initialQuota(tenant)
+	}
+
+	return nil
+}
+
+// initialQuota is the BaaS-layer IAM quota of a new tenant (0 means
+// unlimited). Engine-level quotas (users, roles, storage) are owned by qrdb
+// TenantServicer.
+func initialQuota(tenant *Tenant) *TenantQuota {
+	return &TenantQuota{
 		MaxPolicies: int64(tenant.Quotas.MaxPolicies),
 		MaxApps:     int64(tenant.Quotas.MaxApps),
 	}
-	m.tenantQuotas[tenant.ID] = quota
-
-	return nil
 }
 
 func (m *MemoryStorage) GetTenant(ctx context.Context, id string) (*Tenant, error) {
@@ -218,11 +227,27 @@ func (m *MemoryStorage) DeleteTenant(ctx context.Context, id string) error {
 }
 
 // cascadeTenant removes what this storage holds of tenant id, all but the
-// tenant record.
-func (m *MemoryStorage) cascadeTenant(_ context.Context, id string) error {
+// tenant record, while check accepts that record. Both run under the storage
+// lock. A tenant has no store of its own here, so everything goes with the
+// catalog's part.
+func (m *MemoryStorage) cascadeTenant(ctx context.Context, id string, part cascadePart, check func(*Tenant) error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.cascadeTenantLocked(id)
+	if check != nil {
+		cur, exists := m.tenants[id]
+		if !exists {
+			return NewTenantNotFoundError(id)
+		}
+		if err := check(copySelfRegTenant(cur)); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if part == cascadeCatalog {
+		m.cascadeTenantLocked(id)
+	}
 	return nil
 }
 
