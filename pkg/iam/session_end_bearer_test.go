@@ -203,6 +203,138 @@ func TestEndBearerSession_StoppedInBetweenCanBeRepeated(t *testing.T) {
 	requireEnded(t, provider, "the repeated sign-out", access, refresh)
 }
 
+// failOnceStorage lists access tokens first and fails the first revocation of
+// the token fail names.
+type failOnceStorage struct {
+	*revokeOrderStorage
+	fail string
+}
+
+var errRevokeOnce = errors.New("token store down once")
+
+func (s *failOnceStorage) failNow(jti string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fail == "" || s.fail != jti {
+		return false
+	}
+	s.fail = ""
+	return true
+}
+
+func (s *failOnceStorage) RevokeToken(ctx context.Context, jti string) error {
+	if s.failNow(jti) {
+		return errRevokeOnce
+	}
+	return s.revokeOrderStorage.RevokeToken(ctx, jti)
+}
+
+func (s *failOnceStorage) RevokeTokenIfLive(ctx context.Context, jti string) (bool, error) {
+	if s.failNow(jti) {
+		return false, errRevokeOnce
+	}
+	return s.revokeOrderStorage.RevokeTokenIfLive(ctx, jti)
+}
+
+// A sign-out that could not end another token of the session, its refresh token
+// or an older access token, leaves the bearer valid, and the same bearer ends
+// all of them on the second call.
+func TestEndBearerSession_FailedOtherTokenKeepsTheBearer(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{TokenTypeRefresh, TokenTypeAccess} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			provider, memory := newSessionRefreshProvider(t, 15*time.Minute, 7*24*time.Hour)
+			older, renewable := endLogin(t, provider, "sid-a")
+			tokens, err := provider.RefreshSession(ctx, SessionRefreshRequest{RefreshToken: renewable})
+			if err != nil {
+				t.Fatalf("RefreshSession: %v", err)
+			}
+			bearer, refresh := tokens.AccessToken, tokens.RefreshToken
+
+			failing := ""
+			if kind == TokenTypeAccess {
+				claims, err := provider.ValidateAccessToken(ctx, older)
+				if err != nil {
+					t.Fatalf("ValidateAccessToken: %v", err)
+				}
+				failing = claims.JTI
+			} else {
+				stored, err := memory.GetTokenByValue(ctx, refresh)
+				if err != nil {
+					t.Fatalf("GetTokenByValue: %v", err)
+				}
+				failing = stored.JTI
+			}
+			provider.tokenService.storage = &failOnceStorage{
+				revokeOrderStorage: &revokeOrderStorage{MemoryStorage: memory}, fail: failing,
+			}
+			ender := NewSessionEnder(provider, newFakeSessionRecords())
+
+			if err := ender.EndBearerSession(ctx, bearer); !errors.Is(err, errRevokeOnce) {
+				t.Fatalf("err = %v, want the failed revocation", err)
+			}
+			if _, err := provider.ValidateAccessToken(ctx, bearer); err != nil {
+				t.Fatalf("the bearer of the failed sign-out no longer validates: %v", err)
+			}
+			if err := ender.EndBearerSession(ctx, bearer); err != nil {
+				t.Fatalf("the repeated sign-out: %v", err)
+			}
+			requireEnded(t, provider, "the bearer after the repeated sign-out", bearer, refresh)
+			requireEnded(t, provider, "the older access token after the repeated sign-out", older, "")
+		})
+	}
+}
+
+// EndSession has no bearer, so it tries every token of a pass although one
+// failed.
+func TestEndSession_FailedRefreshStillEndsTheAccessToken(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	provider, memory := newSessionRefreshProvider(t, 15*time.Minute, 7*24*time.Hour)
+	access, refresh := endLogin(t, provider, "sid-a")
+	stored, err := memory.GetTokenByValue(ctx, refresh)
+	if err != nil {
+		t.Fatalf("GetTokenByValue: %v", err)
+	}
+	provider.tokenService.storage = &failOnceStorage{
+		revokeOrderStorage: &revokeOrderStorage{MemoryStorage: memory}, fail: stored.JTI,
+	}
+
+	err = NewSessionEnder(provider, newFakeSessionRecords()).EndSession(ctx, "acme", refreshUserID, "sid-a")
+	if !errors.Is(err, errRevokeOnce) {
+		t.Fatalf("err = %v, want the failed revocation", err)
+	}
+	requireEnded(t, provider, "the access token", access, "")
+}
+
+// A bearer with an account and a session but no tenant is revoked, and the call
+// still fails: its session could not be looked up.
+func TestEndBearerSession_NoTenantRevokesTheBearer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	provider, _ := newSessionRefreshProvider(t, 15*time.Minute, 7*24*time.Hour)
+	access, refresh := endLogin(t, provider, "sid-a")
+	bearer, err := provider.tokenService.GenerateAccessToken(ctx, &Claims{
+		JTI: "no-tenant-jti", Subject: strconv.Itoa(refreshUserID), UserID: refreshUserID, SessionID: "sid-a",
+		IssuedAt: NewUnixTime(time.Now()), ExpiresAt: NewUnixTime(time.Now().Add(time.Hour)),
+	})
+	if err != nil {
+		t.Fatalf("GenerateAccessToken: %v", err)
+	}
+	if _, err := provider.ValidateAccessToken(ctx, bearer); err != nil {
+		t.Fatalf("the bearer does not validate before the sign-out: %v", err)
+	}
+
+	var input *SessionEndInputError
+	if err := NewSessionEnder(provider, newFakeSessionRecords()).EndBearerSession(ctx, bearer); !errors.As(err, &input) || input.Field != "tenant_id" {
+		t.Fatalf("err = %v, want SessionEndInputError for tenant_id", err)
+	}
+	requireEnded(t, provider, "the bearer without a tenant", bearer, "")
+	requireLive(t, provider, "a login of the tenant", access, refresh)
+}
+
 // Ending all or all other sessions over a SessionStorage deletes the expired
 // records too, and leaves another account's.
 func TestSessionStorageRecords_ExpiredRecordsAreDeleted(t *testing.T) {
