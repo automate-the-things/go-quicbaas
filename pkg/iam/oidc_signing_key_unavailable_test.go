@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
 
@@ -155,4 +157,99 @@ func refusalLines(logs *bytes.Buffer) []string {
 		}
 	}
 	return lines
+}
+
+// TestOIDCProvider_AbsentRecordAfterRotationIsUnavailable proves a node that
+// holds a rotated version and finds no version record takes that for a failed
+// read: it keeps its keys, answers an unknown key ID as unavailable, and
+// verifies again once the record is there.
+func TestOIDCProvider_AbsentRecordAfterRotationIsUnavailable(t *testing.T) {
+	_, records := setupRereadStores(t)
+	a := newSigningNodeOn(t, "", rereadSigningBackend)
+	b := newSigningNodeOn(t, "", rereadSigningBackend)
+	rotate := func() {
+		t.Helper()
+		if err := a.global.Rotate(); err != nil {
+			t.Fatalf("A rotate: %v", err)
+		}
+	}
+	rotate()
+	rotate()
+	if err := b.global.Refresh(); err != nil {
+		t.Fatalf("B refresh: %v", err)
+	}
+	held := b.global.load()
+	rotate()
+	tok := a.mint(t, "ordinary-tenant")
+
+	saved := map[string][]byte{}
+	if err := records.Scan(context.Background(), "", func(key string, value []byte) error {
+		saved[key] = bytes.Clone(value)
+		return nil
+	}); err != nil || len(saved) == 0 {
+		t.Fatalf("read %d records: %v", len(saved), err)
+	}
+	for key := range saved {
+		if err := records.Delete(context.Background(), key); err != nil {
+			t.Fatalf("delete the record: %v", err)
+		}
+	}
+
+	err := verifyOn(b, tok)
+	var missing *SigningKeyRecordMissingError
+	if !errors.As(err, new(*UnknownKIDRefreshError)) || !errors.As(err, &missing) {
+		t.Fatalf("B without a version record: %v, want UnknownKIDRefreshError for the missing record", err)
+	}
+	if missing.CN != OIDCSigningKeyCN || missing.Version != held.version {
+		t.Fatalf("the error names %q version %d, want version %d", missing.CN, missing.Version, held.version)
+	}
+	if err := b.global.Refresh(); !errors.As(err, new(*SigningKeyRecordMissingError)) {
+		t.Fatalf("refresh without a version record: %v, want SigningKeyRecordMissingError", err)
+	}
+	if b.global.load() != held {
+		t.Fatal("an absent version record replaced the keys B holds")
+	}
+
+	for key, value := range saved {
+		if err := records.Put(context.Background(), key, value); err != nil {
+			t.Fatalf("restore the record: %v", err)
+		}
+	}
+	if err := verifyOn(b, tok); err != nil {
+		t.Fatalf("B once the record is back: %v", err)
+	}
+}
+
+// TestSigningKeyManager_NoVersionStoreReadsStoredKeyAgain proves a manager on
+// a service without a version store, where no record can be absent, reads the
+// stored key itself again and takes it in place of another it holds.
+func TestSigningKeyManager_NoVersionStoreReadsStoredKeyAgain(t *testing.T) {
+	keys := setupRereadBackend(t)
+	svc, err := xkmssdk.Get()
+	if err != nil {
+		t.Fatalf("xkms: %v", err)
+	}
+	m := newRereadManager(t, rereadSigningBackend)
+	storedKID := m.load().current.kid
+	foreignKID := holdForeignKey(t, m)
+	svc.SetKeyVersionStore(nil)
+	if svc.KeyVersionStore() != nil {
+		t.Fatal("the service still has a version store")
+	}
+
+	keys.down.Store(true)
+	if _, err := m.PublicForKID(context.Background(), storedKID); !errors.As(err, new(*UnknownKIDRefreshError)) {
+		t.Fatalf("lookup while the store is down: %v, want UnknownKIDRefreshError", err)
+	}
+	keys.down.Store(false)
+	m.lastUnknownKIDRefresh.Store(0)
+	if _, err := m.PublicForKID(context.Background(), storedKID); err != nil {
+		t.Fatalf("lookup of the stored key: %v", err)
+	}
+	if kid, _, _ := m.Current(); kid != storedKID {
+		t.Fatalf("current kid %q, want the stored %q", kid, storedKID)
+	}
+	if _, err := m.PublicForKID(context.Background(), foreignKID); err != nil {
+		t.Fatalf("lookup of the key held before: %v", err)
+	}
 }
