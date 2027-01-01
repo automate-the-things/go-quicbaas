@@ -122,6 +122,7 @@ func TestEmbedded_PEPCheck_AssignedRoleReachesCheck(t *testing.T) {
 	user, err := users.Create(f.ctx, f.tenantID, &iamsdk.CreateUserRequest{
 		Username: name,
 		Email:    name + "@example.com",
+		Roles:    []string{f.otherID},
 	})
 	require.NoError(t, err, "User().Create")
 	require.NotEmpty(t, user.ID)

@@ -93,7 +93,7 @@ its own slice of the row, in this order:
 | 1. Sessions | `session.go`, `session_types.go`, `session_storage.go`, `session_storage_backend.go`, `session_storage_basic.go`, `memory_session.go` | go-qrdb's `Session` and session lifecycle |
 | 2. Login and tokens | The bearer and refresh minting behind `/api/v1/auth/login/{begin,finish}` and `/api/v1/iam/{refresh,validate,logout}` (`oidc_session.go`, `oidc_session_refresh.go`); `oidc_tokens.go` stays (see [What each slice keeps](#what-each-slice-keeps)) | go-qrdb's `LoginResolver`, session token minting and refresh |
 | 3. Factors | `mfa.go`, `mfa_storage.go`, `mfa_storage_backend.go`, `mfa_types.go`; `cert_login_factor.go` and `piv.go` stay until slice 5 (see [What each slice keeps](#what-each-slice-keeps)) | go-qrdb's `FactorStore`, with go-xkms's `auth.Factor` adapters for hardware factors |
-| 4. Users and roles | `identity.go`, `identity_role_bindings.go` except `CheckRoleBindingTenant`; `qrdb_role_storage.go` already delegates to go-qrdb's `sdk/go` and stays as that adapter (see [What each slice keeps](#what-each-slice-keeps)) | go-qrdb's `Identity`, `UserLookup` and RBAC engine |
+| 4. Users and roles | `identity.go`, `identity_role_bindings.go`; `qrdb_role_storage.go` already delegates to go-qrdb's `sdk/go` and stays as that adapter (see [What each slice keeps](#what-each-slice-keeps)) | go-qrdb's `Identity`, `UserLookup` and RBAC engine |
 | 5. Registration | `invite.go`, `user_invite.go`, `user_activation_claim.go`, then the PIV invite activator `piv.go` with `cert_login_factor.go` once the replacement keeps its guarantees | go-qrdb's self-service registration primitive |
 
 Each slice holds to these rules:
@@ -148,24 +148,14 @@ with the tests that pin it, which pass before and after the slice.
   of those guarantees. Pinned by `TestPIVActivator_PermitsMTLSBesidePIV`,
   `TestPIVActivator_FailedActivationPermitsNothing` (`pkg/iam`) and
   `TestPIVInvite_ActivatedCertLogsInThroughXKMS` (`pkg/server`).
-- **Slice 4 keeps the role-binding tenant check.** `CheckRoleBindingTenant`
-  (today in `identity_role_bindings.go`) refuses, with
-  `ErrRoleBindingCrossTenant`, a role binding whose tenant is neither blank
-  nor the user's own. The IAM admin surface calls it on every
-  transport: REST (`pkg/api/rest/iam_user_role_bindings.go`), gRPC
-  (`pkg/api/grpc/server_iam_role_bindings.go`) and MCP
-  (`pkg/api/mcp/tools_iam_user_role_bindings.go`), each before it rechecks the
-  caller's grant in the user's tenant.
-  go-qrdb's `Identity`, `UserLookup` and RBAC engine do not scope a binding to
-  the request's tenant, so the check is go-quicbaas's IAM admin surface and
-  stays in `pkg/iam`: before slice 4 removes `identity_role_bindings.go`, the
-  check moves to a file of its own in `pkg/iam` (`role_binding_tenant.go`),
-  with the same signature and error, and the three transports keep calling it
-  there, in front of the go-qrdb binding write. `qrdb_role_storage.go` is
-  already the layering the slice asks for, an adapter over go-qrdb's
-  `sdk/go` role client, and is not removed. Pinned through the cutover by
-  `TestIAMUserRoleBindings_CrossTenantBindingRefused` (`pkg/api/rest`) and
-  `TestCheckRoleBindingTenant` (`pkg/iam`).
+- **Slice 4 keeps no role bindings.** A user's roles are the role IDs on its
+  go-qrdb record. The role-binding verbs, `CheckRoleBindingTenant` and
+  `identity_role_bindings.go` are deleted on every transport by row `iam`
+  ([plans/1657.md](../plans/1657.md), slice `role-binding-verbs-removed`).
+  go-qrdb refuses a role of another tenant when it is assigned.
+  `qrdb_role_storage.go` is already the layering the slice asks for, an
+  adapter over go-qrdb's `sdk/go` role client, and is not removed. Pinned by
+  `TestCLIRoleAdministration` (`test/integration/iam`).
 
 ## Authentication on UI routes
 

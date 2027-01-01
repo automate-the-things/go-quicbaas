@@ -120,6 +120,27 @@ curl -X POST "http://localhost:8080/api/v1/parameters/batch/set" \
   }'
 ```
 
+A batch set is not atomic: the parameters are stored one after the other and
+the first failure stops the batch. If the first parameter fails, nothing is
+stored and the answer is an error. If a later one fails, the answer is
+`200 OK` and the parameters before it stay stored, so read `success` of each
+result:
+
+```json
+{
+  "results": [
+    {"path": "/app/database/host", "created": true, "success": true},
+    {"path": "/app/database/port", "created": false, "success": false,
+     "error": "the request could not be completed"},
+    {"path": "/app/database/name", "created": false, "success": false,
+     "error": "not tried: an earlier parameter of the batch failed"}
+  ],
+  "timestamp": "2024-01-15T12:00:00Z"
+}
+```
+
+Send the parameters that were not stored again once the failure is resolved.
+
 ### Batch Delete
 
 ```bash
