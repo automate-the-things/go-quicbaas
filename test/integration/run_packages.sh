@@ -124,6 +124,15 @@ TEST_WATCH_POLL_SECONDS=${TEST_WATCH_POLL_SECONDS:-15}
 # The kill limit stays one minute above it.
 CLUSTER_PACKAGE_TIMEOUT=${CLUSTER_PACKAGE_TIMEOUT:-30m}
 CLUSTER_PACKAGE_KILL_TIMEOUT=${CLUSTER_PACKAGE_KILL_TIMEOUT:-31m}
+# NODE_PACKAGE_TIMEOUT is the node-package package's own limit. Its length is
+# legitimate, not a hang: in run 53131305023 every test before the 10m limit
+# passed (ImageFirstStart 140 s, ImageRestartKeepsState 85 s,
+# ImageAnswersTheProbeWhileSealed 70 s, ModuleDocker 158 s), and
+# ModuleCreatesNothingInPlatform was 102 s in, still building its image.
+# 30m is the limit of the package's own make target,
+# integration-test-node-package. The kill limit stays one minute above it.
+NODE_PACKAGE_TIMEOUT=${NODE_PACKAGE_TIMEOUT:-30m}
+NODE_PACKAGE_KILL_TIMEOUT=${NODE_PACKAGE_KILL_TIMEOUT:-31m}
 # HEALTH_PROBE_TIMEOUT bounds the cluster probe after a failed package: a node
 # that accepts connections but never answers would otherwise hang the runner.
 HEALTH_PROBE_TIMEOUT=${HEALTH_PROBE_TIMEOUT:-120s}
@@ -229,6 +238,10 @@ for pkg in "$@"; do
 	*/integration/cluster | */integration/cluster/ | */integration/cluster/...)
 		pkg_timeout=$CLUSTER_PACKAGE_TIMEOUT
 		pkg_kill_timeout=$CLUSTER_PACKAGE_KILL_TIMEOUT
+		;;
+	*/integration/node-package | */integration/node-package/ | */integration/node-package/...)
+		pkg_timeout=$NODE_PACKAGE_TIMEOUT
+		pkg_kill_timeout=$NODE_PACKAGE_KILL_TIMEOUT
 		;;
 	esac
 	# A file-split shard (cli-N, iam-N, secrets-N) runs only the Test funcs

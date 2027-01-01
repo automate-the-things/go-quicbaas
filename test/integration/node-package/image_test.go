@@ -16,6 +16,7 @@ package nodepackage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -23,6 +24,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -77,30 +79,124 @@ func tryDocker(timeout time.Duration, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// buildReleasedImage builds the image the release publishes, from the
-// repository's Dockerfile. Its runtime stage, which is the image, is built as
-// written; the builder stage is replaced by a directory that holds the two
-// binaries the target already compiled, so nothing is compiled a second time.
+// imageOnce holds the result of the one image build of this process.
+type imageOnce struct {
+	mu   sync.Mutex
+	done bool
+	tag  string
+	err  error
+}
+
+// releasedImage is the released image every test of the package shares.
+var releasedImage imageOnce
+
+// get returns the tag of the first build that ran to its end, or its error. A
+// build that stops its test before that leaves nothing behind, so the next
+// call builds.
+func (i *imageOnce) get(build func() (string, error)) (string, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if !i.done {
+		i.tag, i.err = build()
+		i.done = true
+	}
+	return i.tag, i.err
+}
+
+// remove removes the image if one was built.
+func (i *imageOnce) remove(rmi func(tag string) error) error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if !i.done || i.err != nil {
+		return nil
+	}
+	return rmi(i.tag)
+}
+
+// TestMain removes the shared image after the last test. A failed removal is
+// printed and leaves the exit code as the tests set it.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	err := releasedImage.remove(func(tag string) error {
+		if out, err := tryDocker(dockerTimeout, "rmi", "-f", tag); err != nil {
+			return fmt.Errorf("remove image %s: %w: %s", tag, err, out)
+		}
+		return nil
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
+	os.Exit(code)
+}
+
+// buildReleasedImage returns the image the release publishes, built from the
+// repository's Dockerfile by the first call; later calls return the same image,
+// or fail with the same message if its build failed. Its runtime stage, which
+// is the image, is built as written; the builder stage is replaced by a
+// directory that holds the two binaries the target already compiled, so nothing
+// is compiled a second time.
 func buildReleasedImage(t *testing.T) string {
 	t.Helper()
-	builder := t.TempDir()
-	if err := os.Mkdir(filepath.Join(builder, "build"), 0o755); err != nil { // #nosec G301 - a build context
-		t.Fatalf("make the builder context: %v", err)
-	}
-	copyBinary(t, requireBinary(t, "QUICBAASD_BINARY"), filepath.Join(builder, "build", "quicbaasd"))
-	copyBinary(t, requireBinary(t, "QUICBAAS_BINARY"), filepath.Join(builder, "build", "quicbaas"))
-
-	tag := "quicbaas-node-package-test:" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	docker(t, imageBuildTimeout, "buildx", "build", "--load",
-		"--build-context", "builder="+builder,
-		"--file", filepath.Join("..", "..", "..", "Dockerfile"),
-		"--tag", tag, t.TempDir())
-	t.Cleanup(func() {
-		if out, err := tryDocker(dockerTimeout, "rmi", "-f", tag); err != nil {
-			t.Logf("remove image %s: %v: %s", tag, err, out)
+	tag, err := releasedImage.get(func() (string, error) {
+		builder := t.TempDir()
+		if err := os.Mkdir(filepath.Join(builder, "build"), 0o755); err != nil { // #nosec G301 - a build context
+			t.Fatalf("make the builder context: %v", err)
 		}
+		copyBinary(t, requireBinary(t, "QUICBAASD_BINARY"), filepath.Join(builder, "build", "quicbaasd"))
+		copyBinary(t, requireBinary(t, "QUICBAAS_BINARY"), filepath.Join(builder, "build", "quicbaas"))
+
+		tag := "quicbaas-node-package-test:" + strconv.FormatInt(time.Now().UnixNano(), 36)
+		out, err := tryDocker(imageBuildTimeout, "buildx", "build", "--load",
+			"--build-context", "builder="+builder,
+			"--file", filepath.Join("..", "..", "..", "Dockerfile"),
+			"--tag", tag, t.TempDir())
+		if err != nil {
+			return "", fmt.Errorf("docker buildx: %w\noutput:\n%s", err, out)
+		}
+		return tag, nil
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	return tag
+}
+
+// TestImageOnce: one process builds the image once and removes it once, and a
+// failed build is remembered with its message and leaves nothing to remove. It
+// needs no docker.
+func TestImageOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		removed int
+	}{
+		{name: "built", removed: 1},
+		{name: "failed", err: errors.New("docker buildx: exit status 1")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var image imageOnce
+			builds, removed := 0, 0
+			rmi := func(string) error { removed++; return nil }
+			if err := image.remove(rmi); err != nil || removed != 0 {
+				t.Fatalf("remove before a build: err = %v, %d removals, want none", err, removed)
+			}
+			for range 3 {
+				tag, err := image.get(func() (string, error) {
+					builds++
+					return "tag-" + strconv.Itoa(builds), tc.err
+				})
+				if tag != "tag-1" || !errors.Is(err, tc.err) {
+					t.Errorf("get = %q, %v, want the first build's tag-1, %v", tag, err, tc.err)
+				}
+			}
+			if err := image.remove(rmi); err != nil {
+				t.Errorf("remove: %v", err)
+			}
+			if builds != 1 || removed != tc.removed {
+				t.Errorf("%d builds and %d removals, want 1 and %d", builds, removed, tc.removed)
+			}
+		})
+	}
 }
 
 func copyBinary(t *testing.T, from, to string) {

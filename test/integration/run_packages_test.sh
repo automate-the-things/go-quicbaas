@@ -4,8 +4,8 @@
 # line, a failed package with a healthy cluster lets the rest run, a failed
 # package with a dead cluster stops the suite, exit 124 reads as timeout,
 # --filter splits go test flags from packages, and a probe that never answers
-# is cut off at HEALTH_PROBE_TIMEOUT, the iam, cli and cluster packages get
-# their own go test -timeout, and no package's go test is given -failfast.
+# is cut off at HEALTH_PROBE_TIMEOUT, the iam, cli, cluster and node-package
+# packages get their own go test -timeout, and no package's go test is given -failfast.
 # The untimed pre-build runs once, before the first package, over every
 # package with -exec /bin/true; it logs the binaries it built, and when it
 # fails the run exits 1 but every package still runs. With
@@ -229,6 +229,14 @@ grep -q -- ' -timeout 30m .*\./test/integration/cluster$' "$tmp/ran.args" ||
 	fail "cluster limit: ran '$(cat "$tmp/ran.args")', want -timeout 30m"
 grep -q -- '^--kill-after=30s 31m go test .*\./test/integration/cluster$' "$tmp/ran.timeout" ||
 	fail "cluster limit: timeout ran '$(cat "$tmp/ran.timeout")', want 31m"
+
+# (xii-b) The node-package package runs with its own limit,
+# NODE_PACKAGE_TIMEOUT (30m).
+run_filter "./test/integration/node-package" || fail "node-package limit: exit $?, want 0"
+grep -q -- ' -timeout 30m .*\./test/integration/node-package$' "$tmp/ran.args" ||
+	fail "node-package limit: ran '$(cat "$tmp/ran.args")', want -timeout 30m"
+grep -q -- '^--kill-after=30s 31m go test .*\./test/integration/node-package$' "$tmp/ran.timeout" ||
+	fail "node-package limit: timeout ran '$(cat "$tmp/ran.timeout")', want 31m"
 
 # (xiii) Every other package keeps PACKAGE_TIMEOUT (10m).
 run_filter "./test/integration/login" || fail "other limit: exit $?, want 0"
