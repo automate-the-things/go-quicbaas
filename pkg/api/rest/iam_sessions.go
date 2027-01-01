@@ -208,6 +208,24 @@ func (h *IAMHandler) CreateSession(w http.ResponseWriter, r *http.Request) {
 	RespondJSON(w, r, http.StatusCreated, response)
 }
 
+// sessionListLimit reads the optional limit query parameter of the session
+// lists, in parity with the gRPC ListSessions verb, whose request carries a
+// limit. Zero or absent means unlimited. A non-numeric or negative value is a
+// client error: it writes the 400 response and returns false.
+func sessionListLimit(w http.ResponseWriter, r *http.Request) (int, bool) {
+	rawLimit := r.URL.Query().Get("limit")
+	if rawLimit == "" {
+		return 0, true
+	}
+	limit, err := strconv.Atoi(rawLimit)
+	if err != nil || limit < 0 {
+		RespondIAMError(w, r, http.StatusBadRequest,
+			NewIAMAPIError(ErrBadRequest, "invalid limit parameter"))
+		return 0, false
+	}
+	return limit, true
+}
+
 // ListUserSessions handles GET /api/v1/tenants/{tenant_id}/users/{user_id}/sessions - List sessions for a user.
 func (h *IAMHandler) ListUserSessions(w http.ResponseWriter, r *http.Request) {
 	tenantID := chi.URLParam(r, "tenant_id")
@@ -226,18 +244,9 @@ func (h *IAMHandler) ListUserSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Optional limit query parameter — parity with the parameterized gRPC
-	// ListSessions verb, whose request carries a limit. Zero or absent means
-	// unlimited; a non-numeric or negative value is a client error.
-	limit := 0
-	if rawLimit := r.URL.Query().Get("limit"); rawLimit != "" {
-		parsed, parseErr := strconv.Atoi(rawLimit)
-		if parseErr != nil || parsed < 0 {
-			RespondIAMError(w, r, http.StatusBadRequest,
-				NewIAMAPIError(ErrBadRequest, "invalid limit parameter"))
-			return
-		}
-		limit = parsed
+	limit, ok := sessionListLimit(w, r)
+	if !ok {
+		return
 	}
 
 	// Get session manager from service
@@ -368,13 +377,17 @@ func (h *IAMHandler) ListSessions(w http.ResponseWriter, r *http.Request) {
 	// been removed; explicit user_id / tenant_id parameters from direct HTTP
 	// callers are validated against the principal instead. Cross-user
 	// listing is the admin surface: ListUserSessions. The Go SDK REST
-	// transport routes its parameterized Session/List verb there and emits
-	// no identity parameters here.
+	// transport names the requested identity here first, and calls the admin
+	// surface only when this route refuses it with 403.
 	subject, callerID, ok := h.server.requireTenantUserSubject(w, r)
 	if !ok {
 		return
 	}
 	if !queryIdentityMatches(w, r, subject, resolvedCallerAccount(callerID)) {
+		return
+	}
+	limit, ok := sessionListLimit(w, r)
+	if !ok {
 		return
 	}
 
@@ -404,6 +417,9 @@ func (h *IAMHandler) ListSessions(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
+	}
+	if limit > 0 && len(sessions) > limit {
+		sessions = sessions[:limit]
 	}
 
 	// Sanitize sessions (remove sensitive data)
