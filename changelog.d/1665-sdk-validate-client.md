@@ -41,13 +41,26 @@
   application list and its record from an older release. A delete that cannot
   be completed answers an error, where it could answer success before; repeat
   it once the store is healthy. An update or a registration is refused with the
-  store's error when the older record cannot be read.
+  store's error when the older record cannot be read or written, and with a
+  conflict when other writes keep changing the application meanwhile.
+- **Deleting a tenant deletes its own applications only (go-quicbaas#1665).**
+  An application of another tenant with the same client ID stays and still
+  authenticates. A delete that the store could not complete answers its error;
+  repeat it once the store is healthy.
+- **A tenant's application list shows its own applications
+  (go-quicbaas#1665).** This holds also when another tenant has an application
+  with the same client ID.
 - **The embedded client secret check uses the caller's whole identity
   (go-quicbaas#1665).** An embedded caller known by its verified identity is
   decided with its attributes, its scope permissions and, for a user, the roles
   it holds now, as over gRPC. A service token with `tenants:read` in its scope
-  is served. A host whose policy engine has an authorizer of its own implements
-  `iam.IdentityAuthorizer` on it; without that, such a caller is refused.
+  is served. An embedding program needs no code for this: the service of a
+  running server decides. A service of the program's own that cannot decide
+  about an identity refuses such a caller with the code `UNAVAILABLE`.
+- **Only a denial reads as forbidden (go-quicbaas#1665).** When the permission
+  of such a caller cannot be decided, the embedded client secret check answers
+  `UNAVAILABLE`; a cancelled call and one that ran out of time keep the codes
+  `CANCELED` and `TIMEOUT`. Each of them refuses the call.
 - **A client secret check ends with its request (go-quicbaas#1665).** When the
   caller has gone before the secret is compared, the server does no key
   derivation for it.
