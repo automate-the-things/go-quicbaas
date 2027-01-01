@@ -267,3 +267,27 @@ func TestAuthorizeTokenAndStoredUser_Identities(t *testing.T) {
 	assert.Same(t, certificate, recorder.asked[0])
 	assert.Nil(t, certificate.Attributes)
 }
+
+// TestNodeAuthorizer_TokenAttributes proves the node's authorizer gives every
+// platform token an attribute map, keeps the stored attributes, and passes any
+// other identity on unchanged.
+func TestNodeAuthorizer_TokenAttributes(t *testing.T) {
+	ctx := context.Background()
+	recorder := &identityRecorder{}
+	authorizer := &tokenAttributesAuthorizer{inner: recorder}
+
+	token := qrdbsdk.IdentityFromContext(kvTokenContext("service", 0))
+	require.NoError(t, authorizer.Authorize(ctx, token, "kv", "get"))
+	assert.NotEmpty(t, recorder.asked[0].Attributes)
+	assert.Nil(t, token.Attributes, "the caller's identity is not changed")
+
+	token.Attributes = map[string]string{"department": "eng"}
+	require.NoError(t, authorizer.Authorize(ctx, token, "kv", "get"))
+	assert.Equal(t, auth.WithTokenAttributes(token, token.Attributes).Attributes, recorder.asked[1].Attributes)
+
+	certificate := &qrdbsdk.Identity{Subject: "admin", TenantID: "acme"}
+	require.NoError(t, authorizer.Authorize(ctx, certificate, "kv", "get"))
+	assert.Same(t, certificate, recorder.asked[2])
+	require.NoError(t, authorizer.Authorize(ctx, nil, "kv", "get"))
+	assert.Nil(t, recorder.asked[3])
+}

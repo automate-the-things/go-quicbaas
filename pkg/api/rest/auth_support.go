@@ -274,11 +274,13 @@ func (s *Server) AuthenticateHTTP(r *http.Request) (*qrdbsdk.Identity, error) {
 	}
 	// sub is the login name; the account is the verified uid claim. The login
 	// claims travel along for the policies that select on them.
-	return auth.MarkTokenIdentity(&qrdbsdk.Identity{
+	// The attribute map is never empty, so a policy on a missing user attribute
+	// applies to a caller without attributes.
+	return auth.WithTokenAttributes(auth.MarkTokenIdentity(&qrdbsdk.Identity{
 		Subject:          ac.Subject,
 		TenantID:         ac.TenantID,
 		ScopePermissions: ac.Scopes,
-	}, ac.UserID, ac.AuthAttributes), nil
+	}, ac.UserID, ac.AuthAttributes), nil), nil
 }
 
 // MissingAuthHeaderError is returned when Authorization header is missing.
