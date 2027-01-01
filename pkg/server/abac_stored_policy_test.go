@@ -222,14 +222,6 @@ func TestStoredPolicy_UndecodableRecordGetsFlaggedEntry(t *testing.T) {
 	}
 }
 
-// allowAllAuthorizer stands in for an RBAC fallback that admits every
-// request, so a test sees whether the ABAC layer itself denies.
-type allowAllAuthorizer struct{}
-
-func (allowAllAuthorizer) Authorize(_ context.Context, _ *qrdbsdk.Identity, _, _ string) error {
-	return nil
-}
-
 // TestStoredPolicy_FlaggedRecordDeniesItsTenant pins that a stored record
 // that does not decode is never skipped: its rules are unknown and may have
 // been denies, so every request in its tenant is denied, even next to an
