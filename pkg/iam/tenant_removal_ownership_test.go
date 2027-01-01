@@ -22,6 +22,7 @@ import (
 	"time"
 
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
