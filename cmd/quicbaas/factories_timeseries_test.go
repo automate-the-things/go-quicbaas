@@ -16,10 +16,55 @@
 package main
 
 import (
+	"io"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+// TestTimeSeriesCommands_RetryFlagsReachTheGRPCClient runs a time-series
+// command against a server that stays unavailable: --max-retries bounds the
+// attempts and --retry-backoff is the wait before the first retry.
+func TestTimeSeriesCommands_RetryFlagsReachTheGRPCClient(t *testing.T) {
+	var attempts atomic.Int32
+	origTransport, origAddress, origTimeout := transport, address, globalTimeout
+	origRetries, origBackoff, origTokenFile := maxRetries, retryBackoff, authTokenFile
+	origCert, origKey, origTLS, origOutput := tlsCert, tlsKey, tlsEnabled, outputFormat
+	t.Cleanup(func() {
+		transport, address, globalTimeout = origTransport, origAddress, origTimeout
+		maxRetries, retryBackoff, authTokenFile = origRetries, origBackoff, origTokenFile
+		tlsCert, tlsKey, tlsEnabled, outputFormat = origCert, origKey, origTLS, origOutput
+	})
+	transport, address, globalTimeout = "grpc", unavailableGRPC(t, &attempts), 30*time.Second
+	authTokenFile = filepath.Join(t.TempDir(), "no-session.json")
+	ca := tlsCA
+	run := func(flags ...string) error {
+		attempts.Store(0)
+		cmd := newTimeSeriesCommands()
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs(append([]string{"list-metrics", "--tls-ca", ca}, flags...))
+		return cmd.Execute()
+	}
+
+	require.Error(t, run("--max-retries", "0", "--retry-backoff", "1ms"))
+	assert.Equal(t, int32(1), attempts.Load(), "one attempt and no retry")
+
+	require.Error(t, run("--max-retries", "5", "--retry-backoff", "1ms"))
+	assert.Equal(t, int32(6), attempts.Load(), "one attempt and five retries")
+
+	const backoff = 700 * time.Millisecond // well over the 100ms default
+	start := time.Now()
+	require.Error(t, run("--max-retries", "1", "--retry-backoff", backoff.String()))
+	assert.GreaterOrEqual(t, time.Since(start), backoff)
+
+	require.Error(t, run("--max-retries", "-1"))
+	assert.Zero(t, attempts.Load(), "a negative retry count is refused before any call")
+}
 
 func TestCreateTimeSeriesRESTClient(t *testing.T) {
 	client, err := createTimeSeriesRESTClient()

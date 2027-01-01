@@ -165,14 +165,17 @@ func unavailableGRPC(t *testing.T, attempts *atomic.Int32) string {
 	return lis.Addr().String()
 }
 
-// unavailableREST serves HTTP that answers every request with 503 and counts
-// the requests.
+// unavailableREST serves the daemon's query route only, answers it with 503
+// and counts the requests. Any other path is answered 404, as by the daemon,
+// and is not counted.
 func unavailableREST(t *testing.T, attempts *atomic.Int32) string {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/query/{type}/{index}", func(w http.ResponseWriter, _ *http.Request) {
 		attempts.Add(1)
 		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
+	})
+	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv.URL
 }

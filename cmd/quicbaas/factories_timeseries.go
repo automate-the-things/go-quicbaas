@@ -31,7 +31,13 @@ var timeSeriesClientFactory TimeSeriesClientFactory = createTimeSeriesClient
 func createTimeSeriesClient() (TimeSeriesClient, error) {
 	switch transport {
 	case "grpc", "":
-		return createGRPCClient()
+		// --max-retries and --retry-backoff. The client refuses a negative
+		// retry count and a backoff that is not positive.
+		client, err := createGRPCClient(grpc.WithRetry(maxRetries, retryBackoff))
+		if err != nil {
+			return nil, err
+		}
+		return client, nil
 	case "rest":
 		return createTimeSeriesRESTClient()
 	case "mcp":

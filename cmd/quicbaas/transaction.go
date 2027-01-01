@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
+	sdkrest "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/rest"
 )
 
 // defaultTransactionRESTAddress is the --rest default: the daemon's
@@ -432,6 +433,10 @@ func runTxnExecuteCommand(cmd *cobra.Command, args []string) error {
 	} else if tlsCfg != nil {
 		client.Transport = sdktransport.RefuseBelowTLS13(&http.Transport{TLSClientConfig: sdktransport.TLS13ClientConfig(tlsCfg)})
 	}
+	// The SDK's rules for a request with a credential: never over plain http,
+	// and no redirect to http or to another host.
+	client.Transport = sdktransport.PlaintextCredentialGuard(client.Transport, sdkrest.ErrPlaintextBearer)
+	client.CheckRedirect = sdktransport.CredentialRedirectPolicy(client.CheckRedirect)
 
 	// Create request
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
@@ -442,6 +447,9 @@ func runTxnExecuteCommand(cmd *cobra.Command, args []string) error {
 		return errors.Wrapf(err, errors.ErrInternal, "txn execute", "failed to create request")
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if token := loadStoredAuthToken(); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 
 	// Execute request
 	resp, err := client.Do(req)
