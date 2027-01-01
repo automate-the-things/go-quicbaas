@@ -61,15 +61,17 @@ import (
 // unfamiliar predicate as "true" would silently admit a write nobody guarded.
 var ErrLocalTransactorUnsupported = errors.New("cas: local transactor cannot decide this transaction")
 
-// LocalWritableKV is the store a LocalTransactor reads and writes.
-//
-// go-qrdb's transport.KVClient satisfies it. Declared narrowly so the arbiter
-// is testable without a node and cannot reach operations it has no business
-// performing.
-type LocalWritableKV interface {
+// LocalReader reads the keys a transaction compares. go-qrdb's
+// transport.KVClient satisfies it.
+type LocalReader interface {
 	Get(ctx context.Context, key string, opts ...transport.ReadOption) ([]byte, error)
-	Put(ctx context.Context, key string, value []byte, opts ...transport.WriteOption) error
-	Delete(ctx context.Context, key string, opts ...transport.WriteOption) error
+}
+
+// LocalBatch applies a list of puts and deletes all together or not at all.
+// go-qrdb's transport.BatchClient satisfies it, in standalone and embedded
+// modes too: a batch is one proposal, committed as one storage batch.
+type LocalBatch interface {
+	ExecuteBatch(ctx context.Context, ops []transport.Op, opts ...transport.WriteOption) (*transport.BatchResponse, error)
 }
 
 // LocalTransactor decides guarded writes in one process.
@@ -84,19 +86,24 @@ type LocalTransactor struct {
 	// so the contention this gives up is not worth the second mechanism a
 	// keyed lock would introduce, and a single lock is obviously correct where
 	// a keyed one has to be argued.
-	mu sync.Mutex
-	kv LocalWritableKV
+	mu    sync.Mutex
+	kv    LocalReader
+	batch LocalBatch
 }
 
 // Compile-time proof that the substitution is exact.
 var _ Transactor = (*LocalTransactor)(nil)
 
-// NewLocalTransactor returns an arbiter over kv.
-func NewLocalTransactor(kv LocalWritableKV) (*LocalTransactor, error) {
-	if kv == nil {
-		return nil, errors.New("cas: local transactor requires a store")
+// NewLocalTransactor returns an arbiter that reads kv and commits through
+// batch, which must write the store kv reads.
+//
+// Every guarded writer of one store must share one arbiter: two arbiters
+// hold two mutexes, and each would decide a contested write on its own.
+func NewLocalTransactor(kv LocalReader, batch LocalBatch) (*LocalTransactor, error) {
+	if kv == nil || batch == nil {
+		return nil, errors.New("cas: local transactor requires a store and its batch plane")
 	}
-	return &LocalTransactor{kv: kv}, nil
+	return &LocalTransactor{kv: kv, batch: batch}, nil
 }
 
 // ExecuteTransaction evaluates the compares and applies the matching branch.
@@ -105,10 +112,14 @@ func NewLocalTransactor(kv LocalWritableKV) (*LocalTransactor, error) {
 // entire point: a read followed by an unguarded write under no lock is the
 // defect this package removes, and doing it here would reintroduce it beneath
 // every guarded primitive at once.
+//
+// The branch commits as ONE batch: a transaction that fails, a crash
+// part-way included, leaves all of its writes or none, and a reader never
+// sees part of one.
 func (t *LocalTransactor) ExecuteTransaction(
 	ctx context.Context,
 	req *transport.TransactionRequest,
-	_ ...transport.WriteOption,
+	opts ...transport.WriteOption,
 ) (*transport.TransactionResponse, error) {
 	if req == nil {
 		return nil, fmt.Errorf("%w: nil request", ErrLocalTransactorUnsupported)
@@ -129,7 +140,7 @@ func (t *LocalTransactor) ExecuteTransaction(
 	if !satisfied {
 		ops = req.FailureOps
 	}
-	if err := t.apply(ctx, ops); err != nil {
+	if err := t.apply(ctx, ops, opts...); err != nil {
 		return nil, err
 	}
 	return &transport.TransactionResponse{Succeeded: satisfied}, nil
@@ -178,21 +189,17 @@ func (t *LocalTransactor) evaluate(ctx context.Context, compares []transport.Com
 	return true, nil
 }
 
-// apply performs the branch's operations.
-func (t *LocalTransactor) apply(ctx context.Context, ops []transport.Op) error {
+// apply commits the branch's operations as one batch. An operation other
+// than a put or a delete is refused before anything is written.
+func (t *LocalTransactor) apply(ctx context.Context, ops []transport.Op, opts ...transport.WriteOption) error {
 	for _, op := range ops {
-		switch op.Type {
-		case transport.OpPut:
-			if err := t.kv.Put(ctx, string(op.Key), op.Value); err != nil {
-				return err
-			}
-		case transport.OpDelete:
-			if err := t.kv.Delete(ctx, string(op.Key)); err != nil {
-				return err
-			}
-		default:
+		if op.Type != transport.OpPut && op.Type != transport.OpDelete {
 			return fmt.Errorf("%w: op type %v", ErrLocalTransactorUnsupported, op.Type)
 		}
 	}
-	return nil
+	if len(ops) == 0 {
+		return nil
+	}
+	_, err := t.batch.ExecuteBatch(ctx, ops, opts...)
+	return err
 }
