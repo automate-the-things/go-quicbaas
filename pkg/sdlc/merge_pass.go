@@ -27,7 +27,8 @@ import (
 //
 // Review carries the binding's Policy, the Reviews, AuthorModelFamilies,
 // AuthorLogin and Advisory. Its HeadSHA, Draft, PullRequestState and Checks
-// are ignored: the gate takes them from Pull and Checks.
+// are ignored: the gate takes them from Pull and Checks. No approval by
+// Pull.Author counts, whatever AuthorLogin records.
 type MergeCandidate struct {
 	Repo       RepoRef
 	MainBranch string
@@ -45,7 +46,14 @@ type MergeCandidate struct {
 	// current approval on the head (SF-MR-01, SF-D-33); every pull request,
 	// on the path or not, is held while a REQUEST_CHANGES stands on its head.
 	CodeReview bool
-	Review     GateInput
+
+	// ReviewContext is the project's required review status context
+	// (ProjectBinding.RequiredReviewContext); empty takes
+	// DefaultReviewStatusContext. See
+	// MergeGateDecision.PublishReviewNotRequired.
+	ReviewContext string
+
+	Review GateInput
 }
 
 // MergeGateReason names one ground on which the merge gate refuses a
@@ -81,7 +89,7 @@ const (
 	// MergeBlockedChangesRequested is a REQUEST_CHANGES standing on the head.
 	MergeBlockedChangesRequested MergeGateReason = "changes_requested"
 	// MergeBlockedApprovalNotOnHead is a head without the approvals the
-	// review policy requires on it.
+	// review policy requires on it, or with a review that errored.
 	MergeBlockedApprovalNotOnHead MergeGateReason = "approval_not_on_head"
 )
 
@@ -97,6 +105,16 @@ type MergeGateRefusal struct {
 type MergeGateDecision struct {
 	HeadSHA  string
 	Refusals []MergeGateRefusal
+
+	// PublishReviewNotRequired is the required review context the merge pass
+	// publishes green on HeadSHA, as "no review required", before it arms the
+	// pull request; empty when there is none to publish. It is set only on a
+	// clear decision for a pull request off the code-review path whose head
+	// has no run of that context: nobody requests a review there (SF-RV-01),
+	// so the context would never report. Any run on the head, a skipped one
+	// included, is judged like every other required check and is never
+	// overwritten.
+	PublishReviewNotRequired string
 }
 
 // Clear reports that nothing refuses the candidate.
@@ -119,7 +137,9 @@ func (d MergeGateDecision) Reasons() []MergeGateReason {
 // candidate (SF-MR-01, SF-D-33; plan #2364 S1): the pull request is open, not
 // a draft, mergeable and based on main; every required context is green on
 // its head; the approval is current on that head and no REQUEST_CHANGES
-// stands. It never clears on a red, pending or missing check.
+// stands. It never clears on a red, pending or missing check; the one context
+// it does not wait for is the required review context of a pull request off
+// the code-review path, which it names in PublishReviewNotRequired.
 //
 // Every refusal is returned, not only the first, in the declaration order of
 // the MergeGateReason constants. The function is pure: no forge, store or
@@ -153,6 +173,11 @@ func EvaluateMergeGate(c MergeCandidate) MergeGateDecision {
 	}
 
 	missing, pending, red, anyRequired := judgeRequiredChecks(c.RequiredContexts, c.Checks, head)
+	publish := ""
+	if !c.CodeReview && head != "" {
+		missing, publish = setAsideUnrequestedReview(missing, c.Checks, head,
+			cmp.Or(strings.TrimSpace(c.ReviewContext), DefaultReviewStatusContext))
+	}
 	if !anyRequired {
 		refuse(MergeBlockedNoRequiredChecks, "the branch protection requires no check, so nothing protects the head")
 	}
@@ -176,24 +201,79 @@ func EvaluateMergeGate(c MergeCandidate) MergeGateDecision {
 		}
 	}
 	if head != "" && c.CodeReview {
-		// The pull-request state, draft and checks are judged above, so the
-		// review gate sees them as passing and reports the review half alone.
-		in := c.Review
-		in.HeadSHA = head
-		in.Draft = false
-		in.PullRequestState = PullRequestOpen
-		in.Checks = nil
-		in.Policy.RequireGreenChecks = false
-		review := EvaluateReviewGate(in)
-		switch {
-		case review.Reason.Clear():
-		case review.Reason == GateBlockedChangesRequested:
-			refuse(MergeBlockedChangesRequested, review.Detail)
-		default:
-			refuse(MergeBlockedApprovalNotOnHead, string(review.Reason)+": "+review.Detail)
+		for _, r := range reviewRefusals(c.Review, head, c.Pull.Author) {
+			refuse(r.Reason, r.Detail)
 		}
 	}
+	if decision.Clear() {
+		decision.PublishReviewNotRequired = publish
+	}
 	return decision
+}
+
+// reviewRefusals judges the review half of a code-review pull request on
+// head: every standing request for changes, then every errored review, then
+// the review gate's answer on the approvals of the other reviewers. The first
+// two are collected here because the review gate stops at the first it meets.
+//
+// author is the opener the forge reports, and approvals are judged against
+// it. An opener recorded in the review input that differs can only add a
+// refusal, never lift one.
+func reviewRefusals(in GateInput, head, author string) []MergeGateRefusal {
+	var changes, errored []MergeGateRefusal
+	refused := map[string]bool{}
+	for _, review := range latestVerdictsForHead(in.Advisory.Binding(in.Reviews), head) {
+		switch review.Verdict {
+		case VerdictRequestChanges:
+			changes = append(changes, MergeGateRefusal{
+				Reason: MergeBlockedChangesRequested, Detail: review.Reviewer + " requested changes",
+			})
+		case VerdictError:
+			errored = append(errored, MergeGateRefusal{
+				Reason: MergeBlockedApprovalNotOnHead,
+				Detail: string(GateBlockedReviewErrored) + ": review by " + review.Reviewer +
+					" could not be produced for this head",
+			})
+		default:
+			continue
+		}
+		refused[review.Reviewer] = true
+	}
+	refusals := slices.Concat(changes, errored)
+
+	// The pull-request state, draft and checks are judged by the merge gate,
+	// so the review gate sees them as passing and reports the approvals alone.
+	in.Reviews = slices.DeleteFunc(slices.Clone(in.Reviews), func(r ReviewRecord) bool { return refused[r.Reviewer] })
+	in.HeadSHA = head
+	in.Draft = false
+	in.PullRequestState = PullRequestOpen
+	in.Checks = nil
+	in.Policy.RequireGreenChecks = false
+	decision := EvaluateReviewGate(in)
+	if decision.Reason.Clear() && strings.TrimSpace(author) != "" {
+		in.AuthorLogin = author
+		decision = EvaluateReviewGate(in)
+	}
+	if !decision.Reason.Clear() {
+		refusals = append(refusals, MergeGateRefusal{
+			Reason: MergeBlockedApprovalNotOnHead, Detail: string(decision.Reason) + ": " + decision.Detail,
+		})
+	}
+	return refusals
+}
+
+// setAsideUnrequestedReview takes the review context out of the missing
+// contexts when it has no run at all on head, and returns it as the context to
+// publish. A skipped run is a run: it verified nothing, so the context stays
+// missing and is never published.
+func setAsideUnrequestedReview(missing []string, checks []CheckRecord, head, reviewContext string) (rest []string, publish string) {
+	i := slices.IndexFunc(missing, func(name string) bool { return strings.EqualFold(name, reviewContext) })
+	if i < 0 || slices.ContainsFunc(checks, func(check CheckRecord) bool {
+		return check.HeadSHA == head && strings.EqualFold(strings.TrimSpace(check.Name), reviewContext)
+	}) {
+		return missing, ""
+	}
+	return slices.Delete(slices.Clone(missing), i, i+1), missing[i]
 }
 
 // OrderForQueue returns the merge candidates in the order they enter the

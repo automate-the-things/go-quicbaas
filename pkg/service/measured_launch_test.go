@@ -59,6 +59,7 @@ func (u unstartedRuntime) Run(context.Context, *orchestration.ContainerSpec) (st
 func TestNewMeasuredLaunchRuntime(t *testing.T) {
 	ctx := tenantctx.WithTenant(context.Background(), "acme")
 	store := attestationtest.NewMemoryStore()
+	launches := newLaunchStore(store)
 	imageCA, err := attestationtest.NewAuthority("Image Signing CA")
 	if err != nil {
 		t.Fatal(err)
@@ -82,19 +83,22 @@ func TestNewMeasuredLaunchRuntime(t *testing.T) {
 	}
 
 	t.Run("NeedsTPMStoreAndLogger", func(t *testing.T) {
-		if _, err := NewMeasuredLaunchRuntime(store, MeasuredLaunchConfig{Runtime: cfg.Runtime}, quietLogger{}); err != ErrMeasuredLaunchConfig {
+		if _, err := NewMeasuredLaunchRuntime(store, launches, MeasuredLaunchConfig{Runtime: cfg.Runtime}, quietLogger{}); err != ErrMeasuredLaunchConfig {
 			t.Fatalf("nil TPM: %v", err)
 		}
-		if _, err := NewMeasuredLaunchRuntime(nil, cfg, quietLogger{}); err != ErrMeasuredLaunchConfig {
-			t.Fatalf("nil store: %v", err)
+		if _, err := NewMeasuredLaunchRuntime(nil, launches, cfg, quietLogger{}); err != ErrMeasuredLaunchConfig {
+			t.Fatalf("nil attestation store: %v", err)
 		}
-		if _, err := NewMeasuredLaunchRuntime(store, cfg, nil); err != ErrMeasuredLaunchConfig {
+		if _, err := NewMeasuredLaunchRuntime(store, nil, cfg, quietLogger{}); err != ErrMeasuredLaunchConfig {
+			t.Fatalf("nil launch store: %v", err)
+		}
+		if _, err := NewMeasuredLaunchRuntime(store, launches, cfg, nil); err != ErrMeasuredLaunchConfig {
 			t.Fatalf("nil logger: %v", err)
 		}
 	})
 
 	t.Run("UnsignedIsRefusedByDefault", func(t *testing.T) {
-		rt, err := NewMeasuredLaunchRuntime(store, cfg, quietLogger{})
+		rt, err := NewMeasuredLaunchRuntime(store, launches, cfg, quietLogger{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -104,7 +108,7 @@ func TestNewMeasuredLaunchRuntime(t *testing.T) {
 	})
 
 	t.Run("ImageVerifierIsWired", func(t *testing.T) {
-		rt, err := NewMeasuredLaunchRuntime(store, cfg, quietLogger{})
+		rt, err := NewMeasuredLaunchRuntime(store, launches, cfg, quietLogger{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -124,7 +128,7 @@ func TestNewMeasuredLaunchRuntime(t *testing.T) {
 		}}
 		withProv := cfg
 		withProv.Provenance = source
-		rt, err := NewMeasuredLaunchRuntime(store, withProv, quietLogger{})
+		rt, err := NewMeasuredLaunchRuntime(store, launches, withProv, quietLogger{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -134,7 +138,7 @@ func TestNewMeasuredLaunchRuntime(t *testing.T) {
 	})
 
 	t.Run("RefusesBelowMeasuredTier", func(t *testing.T) {
-		rt, err := NewMeasuredLaunchRuntime(store, cfg, quietLogger{})
+		rt, err := NewMeasuredLaunchRuntime(store, launches, cfg, quietLogger{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -149,21 +153,22 @@ func TestNewMeasuredLaunchRuntime(t *testing.T) {
 
 func TestResolveContainerAttestor(t *testing.T) {
 	store := attestationtest.NewMemoryStore()
+	launches := newLaunchStore(store)
 	own := NewRuntimeContainerAttestor(&evidenceRuntime{})
 
 	b := &serviceBuilder{containerAttestor: own}
-	if got, rt, err := b.resolveContainerAttestor(store, quietLogger{}); err != nil || got != own || rt != nil {
+	if got, rt, err := b.resolveContainerAttestor(store, launches, quietLogger{}); err != nil || got != own || rt != nil {
 		t.Fatalf("without measured launch the application's attestor is kept and no runtime is built: %v, %v, %v", got, rt, err)
 	}
 
 	cfg := MeasuredLaunchConfig{TPM: untouchedTPM{t: t}, Runtime: unstartedRuntime{t: t}}
 	b = &serviceBuilder{containerAttestor: own, measuredLaunch: &cfg}
-	if _, _, err := b.resolveContainerAttestor(store, quietLogger{}); !stderrors.Is(err, ErrMeasuredLaunchWithAttestor) {
+	if _, _, err := b.resolveContainerAttestor(store, launches, quietLogger{}); !stderrors.Is(err, ErrMeasuredLaunchWithAttestor) {
 		t.Fatalf("both set: %v", err)
 	}
 
 	b = &serviceBuilder{measuredLaunch: &cfg}
-	got, rt, err := b.resolveContainerAttestor(store, quietLogger{})
+	got, rt, err := b.resolveContainerAttestor(store, launches, quietLogger{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +184,7 @@ func TestResolveContainerAttestor(t *testing.T) {
 	}
 
 	b = &serviceBuilder{measuredLaunch: &MeasuredLaunchConfig{Runtime: cfg.Runtime}}
-	if _, _, err := b.resolveContainerAttestor(store, quietLogger{}); err != ErrMeasuredLaunchConfig {
+	if _, _, err := b.resolveContainerAttestor(store, launches, quietLogger{}); err != ErrMeasuredLaunchConfig {
 		t.Fatalf("no TPM: %v", err)
 	}
 }

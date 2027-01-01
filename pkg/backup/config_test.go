@@ -1481,3 +1481,72 @@ func TestApplyRetentionPolicy_NilPolicy(t *testing.T) {
 	err := manager.ApplyRetentionPolicy(ctx)
 	require.NoError(t, err) // Should be no-op
 }
+
+func TestMissingStorageSetting(t *testing.T) {
+	complete := map[string]map[string]string{
+		"local": {"path": "/data/backups"},
+		"s3":    {"bucket": "b", "region": "r"},
+		"minio": {"endpoint": "e", "bucket": "b", "access_key": "a", "secret_key": "s"},
+		"gcs":   {"bucket": "b"},
+		"azure": {"container": "c", "account_name": "n", "account_key": "k"},
+	}
+	with := func(base map[string]string, key, value string) map[string]string {
+		out := make(map[string]string, len(base)+1)
+		for k, v := range base {
+			out[k] = v
+		}
+		out[key] = value
+		return out
+	}
+	without := func(base map[string]string, key string) map[string]string {
+		out := make(map[string]string, len(base))
+		for k, v := range base {
+			if k != key {
+				out[k] = v
+			}
+		}
+		return out
+	}
+
+	type tc struct {
+		name      string
+		storeType string
+		settings  map[string]string
+		want      string
+	}
+	var cases []tc
+	for storeType, settings := range complete {
+		cases = append(cases, tc{storeType + " complete", storeType, settings, ""})
+		for key := range settings {
+			cases = append(cases,
+				tc{storeType + " without " + key, storeType, without(settings, key), key},
+				tc{storeType + " empty " + key, storeType, with(settings, key, ""), key},
+			)
+		}
+	}
+	cases = append(cases,
+		tc{"minio access key alias", "minio", with(without(complete["minio"], "access_key"), "access_key_id", "a"), ""},
+		tc{"minio access key camel alias", "minio", with(without(complete["minio"], "access_key"), "accessKey", "a"), ""},
+		tc{"minio secret key alias", "minio", with(without(complete["minio"], "secret_key"), "secret_access_key", "s"), ""},
+		tc{"minio secret key camel alias", "minio", with(without(complete["minio"], "secret_key"), "secretKey", "s"), ""},
+		tc{"azure container alias", "azure", with(without(complete["azure"], "container"), "container_name", "c"), ""},
+		tc{"azure container camel alias", "azure", with(without(complete["azure"], "container"), "containerName", "c"), ""},
+		tc{"azure account name alias", "azure", with(without(complete["azure"], "account_name"), "accountName", "n"), ""},
+		tc{"azure account key alias", "azure", with(without(complete["azure"], "account_key"), "accountKey", "k"), ""},
+		tc{"s3 without static keys", "s3", complete["s3"], ""},
+		tc{"s3 with both static keys", "s3", with(with(complete["s3"], "access_key", "a"), "secret_key", "s"), ""},
+		tc{"s3 with only access key", "s3", with(complete["s3"], "access_key", "a"), "secret_key"},
+		tc{"s3 with only access key alias", "s3", with(complete["s3"], "access_key_id", "a"), "secret_key"},
+		tc{"s3 with only secret key", "s3", with(complete["s3"], "secret_key", "s"), "access_key"},
+		tc{"s3 with only secret key alias", "s3", with(complete["s3"], "secretKey", "s"), "access_key"},
+		tc{"s3 first missing is bucket", "s3", map[string]string{"access_key": "a"}, "bucket"},
+		tc{"unknown type", "ftp", map[string]string{}, ""},
+		tc{"unknown type nil settings", "ftp", nil, ""},
+	)
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			assert.Equal(t, c.want, MissingStorageSetting(c.storeType, c.settings))
+		})
+	}
+}

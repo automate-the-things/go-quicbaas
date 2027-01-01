@@ -22,7 +22,6 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -229,18 +228,16 @@ func (h *IAMHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// A user with no roles authenticates into an authorization vacuum: every
-	// request it makes is denied, and nothing says why. REST refuses it
-	// before anything is written rather than accept it silently (#75); a
-	// blank name is no role either. The shared field checks run first so a
+	// A create that names no role is refused before anything is written, as
+	// on every transport (#75). The shared field checks run first so a
 	// malformed request is still refused for what is malformed about it.
 	if err := iam.ValidateCreateUserOptions(tenantID, opts); err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
 	}
-	if !hasNamedRole(req.Roles) {
+	if err := iam.RequireNamedRole(req.Roles); err != nil {
 		RespondIAMError(w, r, http.StatusBadRequest,
-			NewIAMAPIError(ErrBadRequest, "at least one role is required"))
+			NewIAMAPIError(ErrBadRequest, err.Error()))
 		return
 	}
 
@@ -319,16 +316,6 @@ func (h *IAMHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		InviteExpiresAt: invite.ExpiresAt,
 		InviteURL:       inviteURL,
 	})
-}
-
-// hasNamedRole reports whether roles names at least one role.
-func hasNamedRole(roles []string) bool {
-	for _, role := range roles {
-		if strings.TrimSpace(role) != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // GetUser handles GET /api/v1/tenants/{tenant_id}/users/{user_id} - Get a specific user.

@@ -107,6 +107,11 @@ type Service struct {
 	// SlotConfig is what each filled slot's instance resolved at its
 	// launch, until a switch makes it the Config.
 	SlotConfig map[string][]ConfigResolution `json:"slot_config,omitempty"`
+	// SlotUnready is why each filled slot's instance is not ready, set at
+	// the fill when a probe gates it and cleared by its first ready report;
+	// a switch makes it the Unready, and waits for it to be empty. A ready
+	// slot has no entry.
+	SlotUnready map[string]string `json:"slot_unready,omitempty"`
 	// Slots is the release each filled slot runs, the active one included.
 	Slots map[string]Release `json:"slots,omitempty"`
 	// Epoch is the newest rollout claim a slot change was made under; a
