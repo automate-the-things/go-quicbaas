@@ -18,6 +18,7 @@ import (
 	"errors"
 	"slices"
 
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -113,8 +114,12 @@ func (s *Server) nativeTenantIDs(ctx context.Context) []string {
 
 // seedTenantProviderAccounts seeds one tenant's default provider accounts and
 // logs what it created, each awaiting the credential its user sets at first
-// login.
+// login. A tenant that is not ready for them is skipped (see
+// providerAccountsReady).
 func (s *Server) seedTenantProviderAccounts(ctx context.Context, store orchestration.AccountStore, providers *orchestration.AccountProviderRegistry, tenantID string) {
+	if !s.providerAccountsReady(ctx, tenantID) {
+		return
+	}
 	created, err := orchestration.SeedDefaultProviderAccounts(migrationContext(ctx, tenantID), store, providers, tenantID)
 	if err != nil {
 		s.logger.Warnf("default provider accounts: tenant %s: %v", tenantID, err)
@@ -122,4 +127,33 @@ func (s *Server) seedTenantProviderAccounts(ctx context.Context, store orchestra
 	for _, a := range created {
 		s.logger.Infof("default provider accounts: tenant %s: created %s (%s), awaiting its credential", tenantID, a.ID, a.Provider)
 	}
+}
+
+// providerAccountsReady reports whether tenantID may be given its default
+// provider accounts. A tenant whose record carries a provisioning mark is
+// unfinished or being deleted: its created notification, which follows the
+// finished record, seeds it. A tenant without a record, or with an ID that IAM
+// cannot hold, is a native one and is ready. A record that cannot be read may
+// be unfinished, so its tenant is skipped.
+func (s *Server) providerAccountsReady(ctx context.Context, tenantID string) bool {
+	if tenantID == orchestration.SystemTenantID || s.iamComponents == nil {
+		return true
+	}
+	tenants := s.iamComponents.GetTenantManager()
+	if tenants == nil {
+		return true
+	}
+	record, err := iam.TenantRecord(ctx, tenants, tenantID)
+	var invalidID *iam.InvalidTenantIDError
+	switch {
+	case dberrors.IsNotFound(err), errors.As(err, &invalidID):
+		return true
+	case err != nil:
+		s.logger.Warnf("default provider accounts: tenant %s skipped, its record could not be read: %v", tenantID, err)
+		return false
+	case record != nil && record.Provisioning != nil:
+		s.logger.Debugf("default provider accounts: tenant %s skipped, its creation or deletion has not finished", tenantID)
+		return false
+	}
+	return true
 }

@@ -75,7 +75,11 @@ func TestSeedDefaultProviderAccounts_LeavesOutAnUnfinishedTenant(t *testing.T) {
 	unsealTenant(t, s, "acme")
 	assertNoAccounts(t, store, "acme")
 
-	if err := storage.UpdateTenant(context.Background(), &iam.Tenant{ID: "acme", Name: "Acme"}); err != nil {
+	// An update keeps the stored mark, so the finished record replaces it.
+	if err := storage.DeleteTenant(context.Background(), "acme"); err != nil {
+		t.Fatalf("remove the unfinished acme: %v", err)
+	}
+	if err := storage.CreateTenant(context.Background(), &iam.Tenant{ID: "acme", Name: "Acme"}); err != nil {
 		t.Fatalf("finish acme: %v", err)
 	}
 	s.tenantCreatedHooks.TenantCreated(context.Background(), "acme")
@@ -104,12 +108,36 @@ func (m midCreation) SeedBuiltInRoles(_ context.Context, tenantID string) error 
 	return nil
 }
 
+// engineNames is an engine tenant directory by name. With it the tenant
+// manager marks the record of a creation until it has finished.
+type engineNames struct {
+	iam.QRDBTenantProvisioner
+
+	names map[string]string
+}
+
+func (e engineNames) CreateTenant(_ context.Context, id, name, _ string) error {
+	e.names[id] = name
+	return nil
+}
+
+func (e engineNames) EngineTenant(_ context.Context, id string) (string, bool, error) {
+	name, live := e.names[id]
+	return name, live, nil
+}
+
+func (e engineNames) RenameEngineTenant(_ context.Context, id, name string) error {
+	e.names[id] = name
+	return nil
+}
+
 // TestSeedDefaultProviderAccounts_WaitsForTheCreatedNotification: an unseal
 // and a native created notification that arrive while the IAM tenant manager
 // still creates the tenant seed nothing. The manager's own notification comes
 // after the record is finished, and seeds.
 func TestSeedDefaultProviderAccounts_WaitsForTheCreatedNotification(t *testing.T) {
 	manager := iam.NewDefaultTenantManager(iam.NewMemoryStorage())
+	manager.SetQRDBTenantProvisioner(engineNames{names: map[string]string{}})
 	s, store := accountsBoot(t, manager)
 	manager.AddCreatedObserver(&s.tenantCreatedHooks)
 	var reached bool
