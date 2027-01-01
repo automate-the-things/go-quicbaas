@@ -15,6 +15,7 @@ package api
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -200,10 +201,19 @@ type UnsupportedBackendError struct {
 	Supported []string
 }
 
-// Error implements the error interface.
+// S3CompatibleHint tells an operator who named an unknown storage backend how
+// an S3-compatible server is reached.
+const S3CompatibleHint = "for an S3-compatible server use s3 with endpoint"
+
+// Error implements the error interface. Where s3 is a supported backend, the
+// message ends with S3CompatibleHint.
 func (e *UnsupportedBackendError) Error() string {
-	return fmt.Sprintf("unsupported storage backend: %s (supported: %s)",
+	msg := fmt.Sprintf("unsupported storage backend: %s (supported: %s)",
 		e.Backend, strings.Join(e.Supported, ", "))
+	if slices.Contains(e.Supported, "s3") {
+		msg += "; " + S3CompatibleHint
+	}
+	return msg
 }
 
 // NewUnsupportedBackendError creates a QBError for an unsupported backend.

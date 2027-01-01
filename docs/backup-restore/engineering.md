@@ -80,17 +80,16 @@ The configuration keys and the settings each type requires are listed in
 
 ## Storage backends
 
-`NewStorageBackend` accepts `local`, `s3`, `minio`, `gcs`, `azure` and `mock`
-(tests). A provider not compiled into the build is refused as unsupported.
+`NewStorageBackend` accepts `local`, `s3`, `gcs`, `azure` and `mock` (tests). An
+S3-compatible server is the `s3` backend with an `endpoint`. A provider not compiled into the build is refused as unsupported.
 Before opening the store it maps snake-case keys to the storage library's
 keys: `access_key`/`access_key_id`, `secret_key`/`secret_access_key`,
 `use_ssl`, `use_path_style`/`force_path_style`, `account_name`,
 `account_key`, `container`/`container_name`. It then refuses:
 
-- for `s3` and `minio`, a `session_token`, `aws_session_token` or
-  `sessionToken` next to static keys. For `s3` without static keys the
-  environment credential chain is used; `minio` always needs static keys;
-- for `s3` and `minio`, a `use_ssl` that is not a boolean, and an endpoint
+- for `s3`, a `session_token`, `aws_session_token` or `sessionToken` next to
+  static keys. Without static keys the environment credential chain is used;
+- for `s3`, a `use_ssl` that is not a boolean, and an endpoint
   whose scheme contradicts an explicit `use_ssl`. A bare endpoint gets
   `http://` only when `use_ssl` is `false`;
 - for `azure`, `connection_string`, `connectionString`, `sas_token` and
@@ -116,5 +115,5 @@ restore, delete and verify to `ErrInvalidInput` and other manager failures to
   `backup_storage_test.go`, `factories_mcp_backup_test.go`,
   `factories_mcp_backup_methods_test.go`).
 - `pkg/backup` tests under the `integration` tag, and per-provider tests under
-  `awss3`, `azureblob`, `gcpstorage` and `minio`.
+  `awss3`, `azureblob` and `gcpstorage`.
 - `make integration-test-backup` runs the multi-backend integration tests.

@@ -65,7 +65,7 @@ func CreateStorageBackendByType(backendType string, config map[string]string) (o
 	}
 
 	// Validate backend type
-	supportedBackends := []string{"local", "s3", "minio", "gcs", "azure", "memory"}
+	supportedBackends := []string{"local", "s3", "gcs", "azure", "memory"}
 	isSupported := false
 	for _, supported := range supportedBackends {
 		if backendType == supported {
@@ -78,9 +78,9 @@ func CreateStorageBackendByType(backendType string, config map[string]string) (o
 			backendType, supportedBackends)
 	}
 
-	// The other backends are go-qrdb's object-storage engine. s3, gcs, azure
-	// and minio are compiled in only with their storage tag; without it the
-	// type is as unsupported as an unknown one.
+	// The other backends are go-qrdb's object-storage engine. s3, gcs and
+	// azure are compiled in only with their storage tag; without it the type
+	// is as unsupported as an unknown one.
 	store, err := objectstore.New(backendType, config)
 	if err != nil {
 		var unsupported *qrdbsdk.ObjStoreUnsupportedProviderError

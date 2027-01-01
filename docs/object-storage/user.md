@@ -24,8 +24,10 @@ Give `primary_backend` when you configure more than one backend: the server does
 not start without it. With `enabled: true` and no backends, objects are kept in
 memory and lost at restart.
 
-`local` and `memory` work in every binary. `s3`, `gcs`, `azure` and `minio` need
-a binary built with that provider.
+`local` and `memory` work in every binary. `s3`, `gcs` and `azure` need
+a binary built with that provider. An S3-compatible server is type `s3` with its
+`endpoint`; set `forcePathStyle: "true"` when the server does not resolve
+`<bucket>.<endpoint>`.
 
 ## Store and Read an Object
 

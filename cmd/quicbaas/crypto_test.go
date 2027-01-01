@@ -2511,35 +2511,23 @@ func TestBuildGCSConfig_WithProjectIDFromProfileCreds(t *testing.T) {
 }
 
 // =============================================================================
-// Backup Storage - buildMinIOConfig additional paths
+// Backup Storage - buildS3Config with an endpoint
 // =============================================================================
 
-func TestBuildMinIOConfig_NoBucket(t *testing.T) {
-	builder := NewBackupStorageBuilder(&BackupStorageFlags{StorageType: "minio"}, "", "")
+func TestBuildS3EndpointConfig_NoBucket(t *testing.T) {
+	builder := NewBackupStorageBuilder(&BackupStorageFlags{StorageType: "s3"}, "", "")
 
 	config := make(map[string]interface{})
-	_, err := builder.buildMinIOConfig(config, nil)
+	_, err := builder.buildS3Config(config, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "bucket name is required")
 }
 
-func TestBuildMinIOConfig_NoEndpoint(t *testing.T) {
+func TestBuildS3EndpointConfig_WithProfileCredsAndRegion(t *testing.T) {
 	builder := NewBackupStorageBuilder(&BackupStorageFlags{
-		StorageType: "minio",
-		Bucket:      "b",
-	}, "", "")
-
-	config := make(map[string]interface{})
-	_, err := builder.buildMinIOConfig(config, nil)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "endpoint is required")
-}
-
-func TestBuildMinIOConfig_WithProfileCredsAndRegion(t *testing.T) {
-	builder := NewBackupStorageBuilder(&BackupStorageFlags{
-		StorageType: "minio",
+		StorageType: "s3",
 		Bucket:      "test-bucket",
-		Endpoint:    "http://minio:9000",
+		Endpoint:    "http://storage:9000",
 		Region:      "us-east-1",
 	}, "", "")
 
@@ -2550,37 +2538,39 @@ func TestBuildMinIOConfig_WithProfileCredsAndRegion(t *testing.T) {
 			"secret_key": "mysecret",
 		},
 		Config: map[string]interface{}{
-			"use_ssl": true,
+			"use_ssl":        true,
+			"use_path_style": true,
 		},
 	}
 
 	config := make(map[string]interface{})
-	result, err := builder.buildMinIOConfig(config, creds)
+	result, err := builder.buildS3Config(config, creds)
 	require.NoError(t, err)
 	assert.Equal(t, "test-bucket", result["bucket"])
-	assert.Equal(t, "http://minio:9000", result["endpoint"])
+	assert.Equal(t, "http://storage:9000", result["endpoint"])
 	assert.Equal(t, "us-east-1", result["region"])
 	assert.Equal(t, "mykey", result["access_key_id"])
 	assert.Equal(t, "mysecret", result["secret_access_key"])
 	assert.Equal(t, true, result["use_ssl"])
+	assert.Equal(t, true, result["use_path_style"])
 }
 
-func TestBuildMinIOConfig_EndpointFromProfile(t *testing.T) {
+func TestBuildS3EndpointConfig_EndpointFromProfile(t *testing.T) {
 	builder := NewBackupStorageBuilder(&BackupStorageFlags{
-		StorageType: "minio",
+		StorageType: "s3",
 		Bucket:      "b",
 	}, "", "")
 
 	creds := &ProfileCredentials{
 		Config: map[string]interface{}{
-			"endpoint": "http://minio-from-profile:9000",
+			"endpoint": "http://storage-from-profile:9000",
 		},
 	}
 
 	config := make(map[string]interface{})
-	result, err := builder.buildMinIOConfig(config, creds)
+	result, err := builder.buildS3Config(config, creds)
 	require.NoError(t, err)
-	assert.Equal(t, "http://minio-from-profile:9000", result["endpoint"])
+	assert.Equal(t, "http://storage-from-profile:9000", result["endpoint"])
 }
 
 // =============================================================================

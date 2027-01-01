@@ -157,7 +157,7 @@ func TestBackupCommands_RefuseWhatTheNodeDropsBeforeAnyClient(t *testing.T) {
 		{"--storage-type", "local"},
 		{"--bucket", "b"},
 		{"--region", "us-west-2"},
-		{"--endpoint", "https://minio.example"},
+		{"--endpoint", "https://storage.example"},
 		{"--container", "c"},
 		{"--credentials-file", "/no/such/file"},
 		{"--profile", "production"},

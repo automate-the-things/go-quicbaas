@@ -292,7 +292,7 @@ func (s *LocalStorage) Close() error {
 // NewStorageBackend creates the backup object store. Storage goes through
 // go-qrdb's sdk/go object-storage engine, which resolves the provider and
 // keeps object keys verbatim.
-// Supported backends: local, s3, minio, gcs, azure, mock (for testing).
+// Supported backends: local, s3, gcs, azure, mock (for testing).
 func NewStorageBackend(config *Config) (ObjectStore, error) {
 	backendType := strings.ToLower(config.StorageBackend)
 
@@ -302,7 +302,7 @@ func NewStorageBackend(config *Config) (ObjectStore, error) {
 	}
 
 	// Validate backend type
-	supportedBackends := []string{"local", "s3", "minio", "gcs", "azure", "mock"}
+	supportedBackends := []string{"local", "s3", "gcs", "azure", "mock"}
 	isSupported := false
 	for _, supported := range supportedBackends {
 		if backendType == supported {
@@ -312,7 +312,7 @@ func NewStorageBackend(config *Config) (ObjectStore, error) {
 	}
 	if !isSupported {
 		return nil, api.NewUnsupportedValueError("backup.NewStorageBackend", "storage backend",
-			config.StorageBackend+" (supported: "+strings.Join(supportedBackends, ", ")+")")
+			config.StorageBackend+" (supported: "+strings.Join(supportedBackends, ", ")+"; "+api.S3CompatibleHint+")")
 	}
 
 	settings, err := objstoreBackendSettings(backendType, config.StorageConfig)
@@ -376,15 +376,15 @@ func objstoreSettings(settings map[string]string) map[string]string {
 var sessionTokenKeys = []string{"session_token", "aws_session_token", "sessionToken"}
 
 // objstoreBackendSettings returns the settings handed to go-objstore for
-// backendType: the snake_case keys mapped by objstoreSettings, then, for s3
-// and minio, two checks the storage library does not make itself.
+// backendType: the snake_case keys mapped by objstoreSettings, then, for s3,
+// two checks the storage library does not make itself.
 //
 //   - A session token next to static keys is refused: the library builds
 //     static credentials with an empty token, so the token would be dropped.
-//     For s3, without static keys the environment credential chain
-//     (including AWS_SESSION_TOKEN) is used; minio always needs static keys.
+//     Without static keys the environment credential chain (including
+//     AWS_SESSION_TOKEN) is used.
 //   - A bare endpoint (no scheme) gets http:// only when use_ssl is
-//     explicitly false, for s3 and minio alike; otherwise it stays bare so
+//     explicitly false; otherwise it stays bare so
 //     the storage library dials HTTPS. A use_ssl that is not a boolean is
 //     refused. An endpoint whose scheme contradicts an explicit use_ssl is
 //     refused.
@@ -403,19 +403,15 @@ func objstoreBackendSettings(backendType string, settings map[string]string) (ma
 			}
 		}
 	}
-	if backendType != "s3" && backendType != "minio" {
+	if backendType != "s3" {
 		return out, nil
 	}
 
 	if out["accessKey"] != "" {
 		for _, key := range sessionTokenKeys {
 			if out[key] != "" {
-				hint := "omit the static keys to use the environment credential chain"
-				if backendType == "minio" {
-					hint = "minio requires static keys and does not support temporary credentials"
-				}
 				return nil, api.NewUnsupportedValueError("backup.NewStorageBackend", "storage config",
-					"session_token (temporary credentials are not supported by the storage library; "+hint+")")
+					"session_token (temporary credentials are not supported by the storage library; omit the static keys to use the environment credential chain)")
 			}
 		}
 	}

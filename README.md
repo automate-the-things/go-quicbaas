@@ -85,7 +85,7 @@ make build WITH_REST=0
 | `WITH_L2_REDIS` | 0 | `l2_redis` |
 | `WITH_AWS_KMS`, `WITH_GCP_KMS`, `WITH_AZURE_KV`, `WITH_VAULT` | 0 | `awskms`, `gcpkms`, `azurekv`, `vault` |
 | `WITH_PKCS11`, `WITH_QUANTUM` | 0 | `pkcs11`, `quantum` |
-| `WITH_AWS_S3`, `WITH_GLACIER`, `WITH_GCP_STORAGE`, `WITH_AZURE_BLOB`, `WITH_AZURE_ARCHIVE`, `WITH_MINIO` | 0 | `awss3`, `glacier`, `gcpstorage`, `azureblob`, `azurearchive`, `minio` |
+| `WITH_AWS_S3`, `WITH_GLACIER`, `WITH_GCP_STORAGE`, `WITH_AZURE_BLOB`, `WITH_AZURE_ARCHIVE` | 0 | `awss3`, `glacier`, `gcpstorage`, `azureblob`, `azurearchive` |
 
 `WITH_AWS=1`, `WITH_GCP=1` and `WITH_AZURE=1` turn on every switch for that
 cloud. Codec switches (`WITH_CODEC_JSON`, `WITH_CODEC_YAML`,

@@ -23,10 +23,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/storage/memory"
 )
@@ -331,6 +333,7 @@ func TestConfig_ValidateStorageBackends(t *testing.T) {
 		{"gcs", "gcs", false},
 		{"azure", "azure", false},
 		{"invalid", "invalid", true},
+		{"minio is not a backend", "minio", true},
 		{"empty", "", true},
 		{"case sensitive", "Local", true},
 		{"case sensitive s3", "S3", true},
@@ -345,6 +348,9 @@ func TestConfig_ValidateStorageBackends(t *testing.T) {
 			err := config.Validate()
 			if tt.wantErr {
 				assert.Error(t, err)
+				if tt.backend != "" {
+					assert.ErrorContains(t, err, api.S3CompatibleHint)
+				}
 			} else {
 				assert.NoError(t, err)
 			}
@@ -1104,6 +1110,32 @@ func TestNewStorageBackend_UnsupportedBackend(t *testing.T) {
 	backend, err := NewStorageBackend(config)
 	assert.Error(t, err)
 	assert.Nil(t, backend)
+}
+
+// TestNewStorageBackend_MinIOIsAnUnknownBackend proves the name "minio" is
+// refused as any unknown backend is, in every build, and that the error names
+// the way to reach an S3-compatible server.
+func TestNewStorageBackend_MinIOIsAnUnknownBackend(t *testing.T) {
+	refusal := func(name string) string {
+		backend, err := NewStorageBackend(&Config{
+			StorageBackend: name,
+			StorageConfig: map[string]string{
+				"endpoint":   "127.0.0.1:1",
+				"bucket":     "backups",
+				"access_key": "test",
+				"secret_key": "test",
+				"use_ssl":    "false",
+			},
+		})
+		require.Error(t, err)
+		require.Nil(t, backend)
+		return err.Error()
+	}
+
+	got := refusal("minio")
+	assert.Equal(t, strings.ReplaceAll(refusal("nosuch"), "nosuch", "minio"), got)
+	assert.Contains(t, got, "(supported: ")
+	assert.Contains(t, got, api.S3CompatibleHint)
 }
 
 func TestMockStorage_ExistsCoverage(t *testing.T) {

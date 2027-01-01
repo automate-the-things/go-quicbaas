@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -65,21 +66,6 @@ func twoTenantSecrets() *tenantSecrets {
 		"tenant-1": {"s3/id": []byte("AKID-tenant-1"), "s3/secret": []byte("SK-tenant-1")},
 		"tenant-2": {"s3/id": []byte("AKID-tenant-2")},
 	}}
-}
-
-// secretReadAuthz answers every check with err and records what was asked.
-type secretReadAuthz struct {
-	err   error
-	asked []string
-}
-
-func (a *secretReadAuthz) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
-	tenantID, err := tenantctx.FromContext(ctx, "test.Authorize")
-	if err != nil {
-		return err
-	}
-	a.asked = append(a.asked, identity.Subject+" "+resource+":"+action+" in "+tenantID)
-	return a.err
 }
 
 // asBackendAdmin binds an authenticated caller to a tenant context.
@@ -220,6 +206,15 @@ func TestBackendSettings_Check(t *testing.T) {
 
 	t.Run("unknown type with no settings is left to the catalog", func(t *testing.T) {
 		assert.NoError(t, checkBackendSettings("ftp", nil, false))
+	})
+
+	t.Run("minio is refused as an unknown type and the error names s3 with endpoint", func(t *testing.T) {
+		settings := map[string]string{"bucket": "b", "endpoint": "https://storage.example.com:9000"}
+		err := checkBackendSettings("minio", settings, false)
+		require.Error(t, err)
+		requireQBCode(t, err, dberrors.ErrInvalidInput)
+		assert.Contains(t, err.Error(), `backend type "minio" is unknown`)
+		assert.Contains(t, err.Error(), api.S3CompatibleHint)
 	})
 
 	t.Run("type is matched without case", func(t *testing.T) {

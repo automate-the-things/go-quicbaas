@@ -22,6 +22,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 )
 
 // BackupStorageFlags contains CLI flags for storage configuration.
@@ -81,6 +83,11 @@ func (b *BackupStorageBuilder) Build(ctx context.Context) (string, map[string]in
 				Cause:   err,
 			}
 		}
+		if profileCreds != nil && profileCreds.Type != "" {
+			if err := b.validateStorageType(profileCreds.Type); err != nil {
+				return "", nil, err
+			}
+		}
 	}
 
 	// Build configuration based on storage type
@@ -96,8 +103,6 @@ func (b *BackupStorageBuilder) Build(ctx context.Context) (string, map[string]in
 		finalConfig, err = b.buildAzureConfig(config, profileCreds)
 	case "gcs":
 		finalConfig, err = b.buildGCSConfig(config, profileCreds)
-	case "minio":
-		finalConfig, err = b.buildMinIOConfig(config, profileCreds)
 	default:
 		return "", nil, &BackupStorageError{
 			Op:      "build",
@@ -119,13 +124,12 @@ func (b *BackupStorageBuilder) validateStorageType(storageType string) error {
 		"s3":    true,
 		"azure": true,
 		"gcs":   true,
-		"minio": true,
 	}
 
 	if !validTypes[storageType] {
 		return &BackupStorageError{
 			Op:      "validate",
-			Message: fmt.Sprintf("invalid storage type: %s (valid: local, s3, azure, gcs, minio)", storageType),
+			Message: fmt.Sprintf("invalid storage type: %s (valid: local, s3, azure, gcs); %s", storageType, api.S3CompatibleHint),
 		}
 	}
 
@@ -197,6 +201,16 @@ func (b *BackupStorageBuilder) buildS3Config(config map[string]interface{}, prof
 	}
 	if endpoint != "" {
 		config["endpoint"] = endpoint
+	}
+
+	// Transport and addressing for an S3-compatible endpoint. Unset leaves the
+	// provider's defaults: TLS and virtual-hosted-style addressing.
+	if profileCreds != nil {
+		for _, key := range []string{"use_ssl", "use_path_style"} {
+			if v, ok := profileCreds.Config[key]; ok && v != nil {
+				config[key] = v
+			}
+		}
 	}
 
 	// Credentials
@@ -326,96 +340,6 @@ func (b *BackupStorageBuilder) buildGCSConfig(config map[string]interface{}, pro
 	}
 	if credPath != "" {
 		config["credentials_file"] = credPath
-	}
-
-	return config, nil
-}
-
-// buildMinIOConfig builds configuration for MinIO storage.
-func (b *BackupStorageBuilder) buildMinIOConfig(config map[string]interface{}, profileCreds *ProfileCredentials) (map[string]interface{}, error) {
-	// Bucket
-	bucket := b.flags.Bucket
-	if bucket == "" {
-		bucket = os.Getenv("MINIO_BUCKET")
-	}
-	if bucket == "" && profileCreds != nil {
-		bucket = profileCreds.Bucket
-	}
-	if bucket == "" {
-		return nil, &BackupStorageError{
-			Op:      "build_minio",
-			Message: "bucket name is required for MinIO storage",
-		}
-	}
-	config["bucket"] = bucket
-
-	// Endpoint
-	endpoint := b.flags.Endpoint
-	if endpoint == "" {
-		endpoint = os.Getenv("MINIO_ENDPOINT")
-	}
-	if endpoint == "" && profileCreds != nil && profileCreds.Config != nil {
-		if ep, ok := profileCreds.Config["endpoint"].(string); ok {
-			endpoint = ep
-		}
-	}
-	if endpoint == "" {
-		return nil, &BackupStorageError{
-			Op:      "build_minio",
-			Message: "endpoint is required for MinIO storage",
-		}
-	}
-	config["endpoint"] = endpoint
-
-	// Region (optional for MinIO)
-	region := b.flags.Region
-	if region == "" {
-		region = os.Getenv("MINIO_REGION")
-	}
-	if region == "" && profileCreds != nil {
-		region = profileCreds.Region
-	}
-	if region != "" {
-		config["region"] = region
-	}
-
-	// Credentials
-	accessKey := os.Getenv("MINIO_ACCESS_KEY")
-	if accessKey == "" {
-		accessKey = os.Getenv("MINIO_ROOT_USER")
-	}
-	secretKey := os.Getenv("MINIO_SECRET_KEY")
-	if secretKey == "" {
-		secretKey = os.Getenv("MINIO_ROOT_PASSWORD")
-	}
-
-	// Override with profile credentials if available
-	if profileCreds != nil && profileCreds.Credentials != nil {
-		if ak, ok := profileCreds.Credentials["access_key"].(string); ok && ak != "" {
-			accessKey = b.expandEnvVars(ak)
-		}
-		if sk, ok := profileCreds.Credentials["secret_key"].(string); ok && sk != "" {
-			secretKey = b.expandEnvVars(sk)
-		}
-	}
-
-	// Add credentials if provided
-	if accessKey != "" {
-		config["access_key_id"] = accessKey
-	}
-	if secretKey != "" {
-		config["secret_access_key"] = secretKey
-	}
-
-	// SSL/TLS (optional)
-	useSSL := os.Getenv("MINIO_USE_SSL")
-	if useSSL == "" && profileCreds != nil && profileCreds.Config != nil {
-		if ssl, ok := profileCreds.Config["use_ssl"].(bool); ok {
-			useSSL = fmt.Sprintf("%t", ssl)
-		}
-	}
-	if useSSL == "true" || useSSL == "1" {
-		config["use_ssl"] = true
 	}
 
 	return config, nil

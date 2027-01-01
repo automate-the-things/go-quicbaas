@@ -19,7 +19,7 @@
 |---|---|---|
 | `object_storage.enabled` | `false` | Turns object storage on. The environment variable is `QUICBAAS_OBJECTSTORAGE_ENABLED` |
 | `object_storage.primary_backend` | — | Backend for objects stored without a target backend |
-| `object_storage.backends.<name>.type` | — | `local`, `s3`, `minio`, `gcs`, `azure` or `memory` |
+| `object_storage.backends.<name>.type` | — | `local`, `s3` (also for an S3-compatible server, by its `endpoint`), `gcs`, `azure` or `memory` |
 | `object_storage.backends.<name>.config` | — | Provider settings, passed to go-qrdb's object-storage engine as they are |
 | `object_storage.backends.<name>.description` | — | Free text |
 

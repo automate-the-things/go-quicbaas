@@ -240,10 +240,9 @@ The codecs are in the go-codec dependency. In this repository only `codec_json` 
 
 | Tag | Default | Description |
 |-----|---------|-------------|
-| `awss3` | OFF | AWS S3 object storage |
+| `awss3` | OFF | AWS S3 and S3-compatible object storage |
 | `gcpstorage` | OFF | GCP Cloud Storage |
 | `azureblob` | OFF | Azure Blob Storage |
-| `minio` | OFF | MinIO object storage |
 | `glacier` | OFF | AWS Glacier archive target (not a backup store) |
 | `azurearchive` | OFF | Azure Archive target (not a backup store) |
 
@@ -370,7 +369,7 @@ Control features via environment or make arguments:
 | `WITH_PKCS11` | 0 | Include PKCS#11 (CGO) |
 | `WITH_QUANTUM` | 0 | Set the `quantum` tag |
 | `WITH_AWS_KMS`, `WITH_GCP_KMS`, `WITH_AZURE_KV` | 0 | One cloud KMS backend each |
-| `WITH_AWS_S3`, `WITH_GCP_STORAGE`, `WITH_AZURE_BLOB`, `WITH_MINIO` | 0 | One object storage backend each |
+| `WITH_AWS_S3`, `WITH_GCP_STORAGE`, `WITH_AZURE_BLOB` | 0 | One object storage backend each |
 | `WITH_GLACIER`, `WITH_AZURE_ARCHIVE` | 0 | One archive target each |
 | `WITH_GUI` | 0 | Add `desktop webkit2_41` to the tags of every binary |
 | `GO_BUILD_TAGS` | empty | Further tags, for example `kubernetes` |

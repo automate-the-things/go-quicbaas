@@ -70,7 +70,7 @@ stored.
 engine. Each write reads the whole object into memory first, streamed uploads
 included.
 
-`local` and `memory` are in every binary. `s3`, `gcs`, `azure` and `minio` are
+`local` and `memory` are in every binary. `s3`, `gcs` and `azure` are
 present only when the binary is built with their storage tag; without it the
 backend fails with `ObjStoreUnsupportedProviderError`. A backend that fails to
 register at startup is logged as a warning and the server continues without it.

@@ -66,6 +66,13 @@ quicbaas backup delete <backup-id> --yes
 The node has no backup schedule of its own. Run `quicbaas backup create`
 from cron or another scheduler.
 
+## Where backups are stored
+
+The node writes to its own configured backup store, and no command can move a
+backup elsewhere. `quicbaas backup` refuses the storage flags,
+`--credentials-file` and `--profile` included, and reads no credentials file.
+See [cli.md](cli.md#server-configuration) for the node's settings.
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |

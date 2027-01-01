@@ -66,7 +66,7 @@ type QrdbStore struct {
 var _ Store = (*QrdbStore)(nil)
 
 // New opens a go-qrdb object-storage engine for provider (local and memory
-// always; s3, gcs, azure and minio only when built with their storage tag)
+// always; s3, gcs and azure only when built with their storage tag)
 // with the provider's settings. An untagged provider returns
 // *qrdbsdk.ObjStoreUnsupportedProviderError; the error is returned unwrapped.
 func New(provider string, settings map[string]string) (*QrdbStore, error) {

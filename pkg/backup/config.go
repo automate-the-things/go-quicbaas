@@ -58,11 +58,11 @@ func (c *Config) Validate() error {
 		"gcs":   true,
 		"azure": true,
 		"local": true,
-		"minio": true,
 		"mock":  true, // For testing
 	}
 	if !validBackends[c.StorageBackend] {
-		return api.NewUnsupportedValueError("backup.Config.Validate", "storage backend", c.StorageBackend)
+		return api.NewUnsupportedValueError("backup.Config.Validate", "storage backend",
+			c.StorageBackend+" ("+api.S3CompatibleHint+")")
 	}
 
 	if c.DefaultCompression != "" {

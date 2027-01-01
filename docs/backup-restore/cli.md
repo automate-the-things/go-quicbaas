@@ -57,10 +57,12 @@ quicbaas backup create <name> [flags]
 | `--encrypt-key` | string | — | Not supported: the command is refused |
 
 The node creates the backup with its own configured compression, encryption and
-key. With one of the three refused flags, no backup is made.
+key. With one of the three refused flags, no backup is made. The output shows the
+compression and encryption the node reported, or `not reported by the node`.
 
 Only `grpc` carries `--incremental` to the node in a form it reads; the node then
-labels the backup incremental. Over `mcp`, `rest`, `quic` and `embedded` the node
+labels the backup incremental. `mcp` sends it too, and the node ignores it
+(`MISSING`). Over `mcp`, `rest`, `quic` and `embedded` the node
 reads the type from the backup name: the name `incremental` labels the backup
 incremental, any other name makes it full. Over `unix` every backup is full. The
 content is the whole store in each case. The output shows the type you asked for,
@@ -111,6 +113,8 @@ quicbaas backup delete <backup-id> [flags]
 |---|---|---|---|
 | `-y`, `--yes` | bool | `false` | Skip the confirmation prompt |
 
+The command fails when the node reports that it did not delete the backup.
+
 ### backup verify
 
 ```bash
@@ -144,7 +148,7 @@ the configuration file names the key, even with an empty value.
 | Key | Default | Meaning |
 |---|---|---|
 | `backup.enabled` | `false` | Set `true` to start the backup manager. With `false`, every backup call fails. |
-| `backup.storage_backend` | `local` | Where backups go: a store type (`local`, `s3`, `minio`, `gcs`, `azure`) or the name of an entry of `object_storage.backends`. `local` is always the type. A named entry is used with its own `type` and `config`. |
+| `backup.storage_backend` | `local` | Where backups go: a store type (`local`, `s3`, `gcs`, `azure`) or the name of an entry of `object_storage.backends`. `local` is always the type. A named entry is used with its own `type` and `config`. |
 | `backup.storage_config` | — | Settings of the store when `storage_backend` is a type; all of them are passed to the store. The node does not start when a required setting is missing, or when this key is set next to a named entry. See [Backup destination](#backup-destination). |
 | `backup.default_compression` | `zstd` | `none`, `gzip` or `zstd`; any other value means `zstd` |
 | `backup.default_encryption` | `aes-256-gcm` | `none` or `aes-256-gcm`; an empty value means `none`. Any other value stops the start, and the error lists the valid ones. With `aes-256-gcm` and no `encryption_key`, the node logs a warning and writes unencrypted backups. |
@@ -160,8 +164,7 @@ not read the other keys.
 | Type | Required in `storage_config` |
 |---|---|
 | `local` | Nothing; `path` is optional |
-| `s3` | `bucket` and `region`; `access_key` and `secret_key` together, or neither to use the AWS credential chain |
-| `minio` | `endpoint`, `bucket`, `access_key` and `secret_key` |
+| `s3` | `bucket` and `region`; `access_key` and `secret_key` together, or neither to use the AWS credential chain. An S3-compatible server also needs `endpoint` |
 | `gcs` | `bucket`; the credentials are the Application Default Credentials, for example the key file that `GOOGLE_APPLICATION_CREDENTIALS` names |
 | `azure` | `container`, `account_name` and `account_key` |
 

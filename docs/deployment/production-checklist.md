@@ -392,7 +392,7 @@ backup:
   timeout: 30m
 ```
 
-- `storage_backend` is a provider type (`local`, `s3`, `minio`, `gcs`, `azure`), not the name of an `object_storage` backend. The daemon hands the provider only a path and a prefix, no bucket, endpoint or credentials, so use `local` and copy the directory off the node.
+- `storage_backend` is a provider type (`local`, `s3`, `gcs`, `azure`), not the name of an `object_storage` backend. The daemon hands the provider only a path and a prefix, no bucket, endpoint or credentials, so use `local` and copy the directory off the node.
 - Without `work_dir` the backups go to `<storage.data_dir>/backups`.
 - Set the key in `QUICBAAS_BACKUP_ENCRYPTION_KEY`: 32 bytes, raw or base64 (`openssl rand -base64 32`). Any other length stops the daemon at start-up. Without a key `aes-256-gcm` logs a warning and the backups are **not encrypted**. A configuration file does not expand `${VAR}`; if you put the key itself there, as `backup.encryption_key`, keep the file at mode 0600.
 - Every backup is a snapshot of the whole store. There is no incremental or point-in-time backup.
