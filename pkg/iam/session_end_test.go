@@ -16,9 +16,12 @@ package iam
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
 )
 
 // fakeSessionRecords is a map of session records.
@@ -534,5 +537,53 @@ func TestSessionEnder_NoProviderFails(t *testing.T) {
 	}
 	if _, err := ender.EndOtherSessions(context.Background(), "acme", 1, "s"); !errors.As(err, &unavailable) {
 		t.Fatalf("EndOtherSessions: err = %v", err)
+	}
+}
+
+// getErrSessionManager is a session manager whose Get fails with err.
+type getErrSessionManager struct{ err error }
+
+func (m getErrSessionManager) Get(context.Context, string) (*SessionExt, error) {
+	return nil, m.err
+}
+
+func (m getErrSessionManager) List(context.Context, uint64, string) ([]*SessionExt, error) {
+	return nil, nil
+}
+
+func (m getErrSessionManager) Revoke(context.Context, string) error { return nil }
+
+// TestSessionManagerRecords_FindSessionErrors: an absent or expired session
+// is no record. Any other error, also one with the code of an expired
+// session, comes back to the caller.
+func TestSessionManagerRecords_FindSessionErrors(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		err     error
+		wantErr bool
+	}{
+		{"expired", ErrSessionExpired, false},
+		{"expired, wrapped", fmt.Errorf("get session: %w", ErrSessionExpired), false},
+		{"not found", ErrSessionNotFound, false},
+		{"not found, wrapped", fmt.Errorf("get session: %w", ErrSessionNotFound), false},
+		{"tenant suspended", ErrTenantSuspended, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			record, err := SessionManagerRecords(getErrSessionManager{err: tc.err}).FindSession(context.Background(), "acme.sid-a")
+			if record != nil {
+				t.Fatalf("record = %+v, want none", record)
+			}
+			if !tc.wantErr {
+				if err != nil {
+					t.Fatalf("err = %v, want none", err)
+				}
+				return
+			}
+			// Compare the value itself: errors.Is compares the code alone.
+			assert.Same(t, tc.err, err, "the error did not come back")
+		})
 	}
 }

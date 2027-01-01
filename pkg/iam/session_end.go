@@ -400,7 +400,7 @@ func SessionManagerRecords(m sessionRecordManager) SessionRecords {
 func (r sessionManagerRecords) FindSession(ctx context.Context, sessionID string) (*SessionRecord, error) {
 	session, err := r.m.Get(ctx, sessionID)
 	switch {
-	case err != nil && (dberrors.IsNotFound(err) || errors.Is(err, ErrSessionExpired)):
+	case err != nil && (dberrors.IsNotFound(err) || IsSessionExpired(err)):
 		return nil, nil
 	case err != nil:
 		return nil, err

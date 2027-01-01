@@ -542,7 +542,7 @@ var (
 	ErrSessionExpired = &dberrors.QBError{
 		Code: dberrors.ErrForbidden,
 		Op:   "iam.session",
-		Err:  &IAMMessageError{Message: "session expired"},
+		Err:  &SessionExpiredError{},
 	}
 
 	// ErrSessionLimitExceeded is returned when max concurrent sessions exceeded.
