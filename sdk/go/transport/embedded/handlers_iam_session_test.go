@@ -230,7 +230,7 @@ func TestHandleIAMSessionRevoke(t *testing.T) {
 	ctx := context.Background()
 	seedSession(t, mgr, "sess-1", 10001, "t-1")
 
-	if _, err := handleIAMSessionRevoke(ctx, svc, &embeddedSessionIDEnvelope{SessionID: "sess-1"}); err != nil {
+	if _, err := handleIAMSessionRevoke(subjectCtx("10001", "t-1"), svc, &embeddedSessionIDEnvelope{SessionID: "sess-1"}); err != nil {
 		t.Fatalf("handleIAMSessionRevoke failed: %v", err)
 	}
 	sessions, err := mgr.List(ctx, 10001, "t-1")
@@ -322,7 +322,7 @@ func TestHandleIAMSessionRevokeAll(t *testing.T) {
 	seedSession(t, mgr, "s2", 10001, "t-1")
 	seedSession(t, mgr, "other", 10002, "t-1")
 
-	if _, err := handleIAMSessionRevokeAll(ctx, svc, &embeddedRevokeAllEnvelope{TenantID: "t-1", UserID: "10001"}); err != nil {
+	if _, err := handleIAMSessionRevokeAll(subjectCtx("10001", "t-1"), svc, &embeddedRevokeAllEnvelope{TenantID: "t-1", UserID: "10001"}); err != nil {
 		t.Fatalf("handleIAMSessionRevokeAll failed: %v", err)
 	}
 
@@ -352,8 +352,8 @@ func TestHandleIAMSessionRevokeAll_BadRequest(t *testing.T) {
 	}
 }
 
-// RevokeOthers names only the session to keep; the handler must derive the
-// owning user and tenant from that session rather than from caller input.
+// RevokeOthers names only the session to keep; the user and the tenant are the
+// caller's.
 func TestHandleIAMSessionRevokeOthers(t *testing.T) {
 	svc, mgr := newSessionTestService(t)
 	ctx := context.Background()
@@ -361,7 +361,7 @@ func TestHandleIAMSessionRevokeOthers(t *testing.T) {
 	seedSession(t, mgr, "drop-1", 10001, "t-1")
 	seedSession(t, mgr, "drop-2", 10001, "t-1")
 
-	if _, err := handleIAMSessionRevokeOthers(ctx, svc, &embeddedRevokeOthersEnvelope{KeepSessionID: "keep"}); err != nil {
+	if _, err := handleIAMSessionRevokeOthers(subjectCtx("10001", "t-1"), svc, &embeddedRevokeOthersEnvelope{KeepSessionID: "keep"}); err != nil {
 		t.Fatalf("handleIAMSessionRevokeOthers failed: %v", err)
 	}
 
@@ -376,7 +376,7 @@ func TestHandleIAMSessionRevokeOthers(t *testing.T) {
 
 func TestHandleIAMSessionRevokeOthers_Errors(t *testing.T) {
 	svc, _ := newSessionTestService(t)
-	ctx := context.Background()
+	ctx := subjectCtx("10001", "t-1")
 
 	tests := []struct {
 		name string
