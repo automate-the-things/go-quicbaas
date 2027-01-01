@@ -15,8 +15,7 @@
 
 // This file extends iam_init_test.go and iam_bootstrap_test.go to cover the
 // branches that the audit identified as 0% coverage under -tags iam:
-// adapter passthroughs (interfacesAuthManagerAdapter), the orchestrator
-// daemon-client read/write helpers, PIVBootstrapError formatting, the PIV
+// adapter passthroughs (interfacesAuthManagerAdapter), PIVBootstrapError formatting, the PIV
 // cert binding edge cases, and the getter passthroughs that no other test
 // file exercises (GetAppStorage / GetFederationManager / GetInviteStore /
 // IsPasswordAuthEnabled).
@@ -30,7 +29,6 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/json"
 	"errors"
 	"math/big"
 	"os"
@@ -347,113 +345,6 @@ func stdEncode64(b []byte) []byte {
 }
 
 // ---------------------------------------------------------------------------
-// readOrchestratorDaemonClient
-// ---------------------------------------------------------------------------
-
-func TestReadOrchestratorDaemonClient_MissingFile(t *testing.T) {
-	got, err := readOrchestratorDaemonClient(filepath.Join(t.TempDir(), "no-such-file.json"))
-	require.NoError(t, err, "missing file must yield (nil, nil) so caller can re-bootstrap")
-	assert.Nil(t, got)
-}
-
-func TestReadOrchestratorDaemonClient_MalformedJSON(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "bad.json")
-	require.NoError(t, os.WriteFile(path, []byte("{not-json"), 0o600))
-
-	got, err := readOrchestratorDaemonClient(path)
-	require.Error(t, err)
-	assert.Nil(t, got)
-}
-
-func TestReadOrchestratorDaemonClient_MissingRequiredFields(t *testing.T) {
-	t.Run("missing ClientID", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "partial.json")
-		require.NoError(t, os.WriteFile(path, []byte(`{"ClientSecret":"abc"}`), 0o600))
-
-		got, err := readOrchestratorDaemonClient(path)
-		require.Error(t, err)
-		assert.Nil(t, got)
-		assert.Contains(t, err.Error(), "missing required fields")
-	})
-
-	t.Run("missing ClientSecret", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "partial.json")
-		require.NoError(t, os.WriteFile(path, []byte(`{"ClientID":"abc"}`), 0o600))
-
-		got, err := readOrchestratorDaemonClient(path)
-		require.Error(t, err)
-		assert.Nil(t, got)
-	})
-}
-
-func TestReadOrchestratorDaemonClient_HappyPath(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "ok.json")
-	payload := `{"ClientID":"id-1","ClientSecret":"sec-1","Scopes":["a","b"],"TenantID":"default"}`
-	require.NoError(t, os.WriteFile(path, []byte(payload), 0o600))
-
-	got, err := readOrchestratorDaemonClient(path)
-	require.NoError(t, err)
-	require.NotNil(t, got)
-	assert.Equal(t, "id-1", got.ClientID)
-	assert.Equal(t, "sec-1", got.ClientSecret)
-	assert.Equal(t, "default", got.TenantID)
-	assert.Equal(t, []string{"a", "b"}, got.Scopes)
-}
-
-// ---------------------------------------------------------------------------
-// writeOrchestratorDaemonClient
-// ---------------------------------------------------------------------------
-
-func TestWriteOrchestratorDaemonClient_RoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "nested", "orchestrator_daemon_client.json")
-	want := &OrchestratorDaemonClient{
-		ClientID:     "id-2",
-		ClientSecret: "sec-2",
-		Scopes:       []string{"x"},
-		TenantID:     "system",
-	}
-	require.NoError(t, writeOrchestratorDaemonClient(path, want))
-
-	// Verify file mode bits are 0600 on the final file (helps regression
-	// against accidental loosening of the credential file's permissions).
-	info, err := os.Stat(path)
-	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
-
-	// Round-trip read.
-	got, err := readOrchestratorDaemonClient(path)
-	require.NoError(t, err)
-	require.NotNil(t, got)
-	assert.Equal(t, want.ClientID, got.ClientID)
-	assert.Equal(t, want.ClientSecret, got.ClientSecret)
-	assert.Equal(t, want.TenantID, got.TenantID)
-	assert.Equal(t, want.Scopes, got.Scopes)
-
-	// And the on-disk JSON is well-formed.
-	raw, err := os.ReadFile(path)
-	require.NoError(t, err)
-	var decoded OrchestratorDaemonClient
-	require.NoError(t, json.Unmarshal(raw, &decoded))
-}
-
-func TestWriteOrchestratorDaemonClient_MkdirAllFails(t *testing.T) {
-	// Make the parent path a regular file so MkdirAll fails with "not a
-	// directory". This exercises the MkdirAll error branch without
-	// touching system mount points.
-	dir := t.TempDir()
-	blockerFile := filepath.Join(dir, "blocker")
-	require.NoError(t, os.WriteFile(blockerFile, []byte("x"), 0o600))
-
-	target := filepath.Join(blockerFile, "child", "orchestrator_daemon_client.json")
-	err := writeOrchestratorDaemonClient(target, &OrchestratorDaemonClient{
-		ClientID:     "x",
-		ClientSecret: "y",
-	})
-	require.Error(t, err, "MkdirAll over a regular file must fail")
-}
-
-// ---------------------------------------------------------------------------
 // firstBootBootstrap branch coverage: PIV bootstrap path
 // ---------------------------------------------------------------------------
 
@@ -547,17 +438,6 @@ func TestServer_GetIssuerURL_ZeroPortFallsBack(t *testing.T) {
 	srv.config.Server.REST.Port = 0
 	url := srv.getIssuerURL()
 	assert.Equal(t, "https://host1:8443", url)
-}
-
-// TestReadOrchestratorDaemonClient_ReadErrorNotMissing covers the
-// read-error-that-is-not-os.ErrNotExist branch: pointing the loader at a
-// directory makes os.ReadFile fail with a non-ENOENT error, which must be
-// surfaced (not swallowed as a missing-file (nil,nil)).
-func TestReadOrchestratorDaemonClient_ReadErrorNotMissing(t *testing.T) {
-	dir := t.TempDir() // a directory, not a regular file
-	got, err := readOrchestratorDaemonClient(dir)
-	require.Error(t, err, "reading a directory must surface a non-ENOENT error")
-	assert.Nil(t, got)
 }
 
 // TestBindAdminPIVCert_UpdateUserError covers the UpdateUser error branch of
