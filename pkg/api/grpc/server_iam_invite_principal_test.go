@@ -29,11 +29,11 @@ func (s *countingInviteStore) Create(ctx context.Context, tenantID string, userI
 
 // An invitation is created in the authenticated principal's tenant: a body
 // that names another tenant is refused before any user or invite is written
-// (#1832, #1836, owner ruling 133).
+// (#1832, #1836).
 func TestGRPC_CreateInviteTenantComesFromPrincipalNotBody(t *testing.T) {
 	invites := &countingInviteStore{InviteStore: iamtest.NewMemoryInviteStore()}
 	srv, mem := newInviteGRPCStack(t, invites)
-	ctx := callerContext("acme")
+	ctx := authenticatedCallerContext("acme")
 	// globex exists, so a refusal is the principal check and not a missing tenant.
 	_, err := iam.NewDefaultTenantManager(mem).CreateTenant(callerContext("globex"),
 		iam.CreateTenantOptions{ID: "globex", Name: "Globex"})
@@ -43,6 +43,7 @@ func TestGRPC_CreateInviteTenantComesFromPrincipalNotBody(t *testing.T) {
 		TenantId: "globex",
 		Email:    "eve@globex.test",
 		Username: "eve",
+		Roles:    []string{"member"},
 	})
 	require.Error(t, err)
 	assert.Equal(t, codes.PermissionDenied, status.Code(err), "a body tenant other than the caller's was not refused: %v", err)
@@ -55,7 +56,7 @@ func TestGRPC_CreateInviteTenantComesFromPrincipalNotBody(t *testing.T) {
 
 	// The principal's own tenant, named or omitted, is the tenant the invite
 	// and its user are created in.
-	created, err := srv.CreateUser(ctx, &iampb.CreateUserRequest{TenantId: "acme", Email: "pat@acme.test", Username: "pat"})
+	created, err := srv.CreateUser(ctx, &iampb.CreateUserRequest{TenantId: "acme", Email: "pat@acme.test", Username: "pat", Roles: []string{"member"}})
 	require.NoError(t, err)
 	require.NotEmpty(t, created.InviteToken)
 	assert.Equal(t, 1, invites.creates)

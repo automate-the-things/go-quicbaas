@@ -975,6 +975,7 @@ func TestIAMHandler_CreateUser_NoRolesRefused(t *testing.T) {
 			handler.CreateUser(w, req)
 			require.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
 			assert.Contains(t, w.Body.String(), "at least one role is required")
+			assert.Contains(t, w.Body.String(), "an account with no role is permitted nothing")
 
 			_, err := memStorage.GetUserByEmail(ctx, "tenant1", email)
 			assert.Error(t, err, "a refused create must write no user")

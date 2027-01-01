@@ -226,11 +226,12 @@ type ContainerSpec struct {
 
 	// MilliCPU is the container's CPU limit in thousandths of a CPU
 	// (--cpus). Zero leaves the runtime's own default, which is unbounded.
-	// Measured only when set, so a spec without it keeps its digest.
+	// It enters the digest only when set, so a spec without it keeps its
+	// digest.
 	MilliCPU int64 `json:"milli_cpu,omitempty"`
 
 	// ReadOnlyRootfs mounts the container's root filesystem read-only
-	// (--read-only). Measured only when set.
+	// (--read-only). It enters the digest only when set.
 	ReadOnlyRootfs bool `json:"read_only_rootfs,omitempty"`
 
 	// PidsLimit bounds how many processes and threads the container may hold
