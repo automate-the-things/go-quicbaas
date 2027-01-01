@@ -165,11 +165,11 @@ const (
 
 	// PolicyDocumentsRead and PolicyDocumentsWrite govern a tenant's signed
 	// policy documents: reading one back verified, and signing and storing
-	// one with the tenant's own policy key. Their family is policy_documents,
-	// not policy, which go-qrdb owns outright
+	// one with the tenant's own policy key. Their family is policies, not
+	// policy, which go-qrdb owns outright
 	// (TestAll_DoesNotShadowAQRDBPermission).
-	PolicyDocumentsRead  qrdbsdk.Permission = "policy_documents:read"
-	PolicyDocumentsWrite qrdbsdk.Permission = "policy_documents:write"
+	PolicyDocumentsRead  qrdbsdk.Permission = "policies:read"
+	PolicyDocumentsWrite qrdbsdk.Permission = "policies:write"
 
 	// The prompt store (pkg/orchestration/prompts): a tenant's own and its
 	// projects' edits to the prompt sets every factory job resolves at launch
@@ -256,6 +256,15 @@ const (
 	// its own family because go-qrdb owns the "tenants" family outright
 	// (TestAll_DoesNotShadowAQRDBPermission).
 	FederationLinkingManage qrdbsdk.Permission = "federation_linking:manage"
+
+	// FederationLink ("federation:link") authorizes creating a federated
+	// account link: attaching an external identity to a local account, so
+	// that identity can sign in as it. It is a credential act, so Admin alone
+	// among the built-in roles holds it, and a user or a user manager
+	// (users:*) is refused, for their own account too. It is self-scoped, so
+	// a tenant's administrator links accounts in its own tenant. Every
+	// transport asks it. Reading and removing a link keep their own grants.
+	FederationLink qrdbsdk.Permission = "federation:link"
 
 	// SpendReportRead ("spend_report:read") authorizes READING a tenant's
 	// spend report: every project, task, job and session id under the
@@ -695,9 +704,9 @@ var contributions = []contribution{
 	// module governance.
 	{permission: AgentsRead, roles: []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleOperator}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 	{permission: AgentsWrite, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
-	// Signed policy documents: Admin and Operator read their own tenant's;
-	// only Admin signs and stores one. No cross-tenant or system reach.
-	{permission: PolicyDocumentsRead, roles: []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleOperator}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	// Signed policy documents: only the tenant's Admin reads, signs and
+	// stores its own. No cross-tenant or system reach.
+	{permission: PolicyDocumentsRead, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 	{permission: PolicyDocumentsWrite, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 	// The prompt store. Tenant-scoped: a tenant edits its own prompts and
 	// never another's. Revision history is oversight evidence, so the Auditor
@@ -872,6 +881,10 @@ var contributions = []contribution{
 	// to an existing local account, so it is Admin's alone, like
 	// placement:manage. It touches no key material or module governance.
 	{permission: FederationLinkingManage, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	// Linking an external identity to an account lets that identity sign in
+	// as the account, so it is Admin's alone, like federation_linking:manage.
+	// It touches no key material or module governance.
+	{permission: FederationLink, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 }
 
 // All returns every permission QuicBaaS contributes to qrdb's registry, in a

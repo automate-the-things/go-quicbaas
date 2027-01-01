@@ -637,6 +637,11 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_fleet_placement_consent_answer": toolPerm(quicbaaspermission.PlacementConsent),
 	"quicbaas_fleet_placement_actuation_list": toolPerm(quicbaaspermission.PlacementRead),
 
+	"quicbaas_fleet_node_declare":            {"orchestrator", "agent_register"},
+	"quicbaas_fleet_node_declaration_get":    {"orchestrator", "status"},
+	"quicbaas_fleet_node_declaration_list":   {"orchestrator", "status"},
+	"quicbaas_fleet_node_declaration_delete": {"orchestrator", "agent_remove"},
+
 	// PEP access checks -> permissions:resolve, matching the REST rules for
 	// POST /api/v1/iam/check and /check/batch.
 	"quicbaas_pep_check":       {"permissions", "resolve"},
@@ -894,7 +899,7 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_iam_federation_getprovider":    {"tenants", "read"},
 	"quicbaas_iam_federation_listproviders":  {"tenants", "read"},
 	"quicbaas_iam_federation_deleteprovider": {"tenants", "delete"},
-	"quicbaas_iam_federation_linkaccount":    toolPerm(qrdbsdk.PermissionTenantsCreate),
+	"quicbaas_iam_federation_linkaccount":    toolPerm(quicbaaspermission.FederationLink),
 	"quicbaas_iam_federation_getuserlinks":   {"users", "read"},
 	"quicbaas_iam_federation_unlinkaccount":  {"users", "update"},
 	"quicbaas_iam_gdpr_consent_grant":        {"users", "update"},
