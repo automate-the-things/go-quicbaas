@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -97,7 +98,10 @@ func NewBackendProviderStorage(kv interfaces.KVStore) *BackendProviderStorage {
 var _ ProviderStorage = (*BackendProviderStorage)(nil)
 
 // CreateProvider routes by the provider's TenantID and writes the record plus
-// the per-tenant name index used by GetProviderByName.
+// the per-tenant name index used by GetProviderByName. Both are guarded
+// creates, so of concurrent registrations of one ID or one name one wins. A
+// registration that fails after its record was written removes that record; a
+// removal that fails is reported with the failure that caused it.
 func (s *BackendProviderStorage) CreateProvider(ctx context.Context, provider *ExternalProvider) error {
 	const op = "iam.federation.provider.create"
 	if err := provider.Validate(); err != nil {
@@ -116,6 +120,8 @@ func (s *BackendProviderStorage) CreateProvider(ctx context.Context, provider *E
 	}
 	ctx = withTenant(ctx, provider.TenantID)
 	recKey := providerRecKey(provider.ID)
+	// The guarded create below decides; this read only makes a taken ID
+	// answer before a taken name does.
 	if _, err := s.kv.Get(ctx, recKey); err == nil {
 		return ErrProviderAlreadyExists
 	} else if !dberrors.IsNotFound(err) {
@@ -142,18 +148,22 @@ func (s *BackendProviderStorage) CreateProvider(ctx context.Context, provider *E
 	if err != nil {
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
 	}
-	if err := s.kv.Put(ctx, recKey, data); err != nil {
-		return err
+	stored, err := reserver.PutIfAbsent(ctx, recKey, data)
+	if err != nil {
+		// The error does not prove that the record was not stored.
+		return s.removeNewProvider(ctx, deleter, provider.ID, data, err)
+	}
+	if !stored {
+		return ErrProviderAlreadyExists
 	}
 	// The index is reserved, never overwritten: a concurrent registration of
 	// the same name that reserved it first wins, and this call removes its
 	// own record and reports the name taken.
 	idxKey := providerNameIdxKey(provider.Name)
-	lost := error(nameExists)
 	for attempt := 0; attempt < providerMarkerAttempts; attempt++ {
 		stored, err := reserver.PutIfAbsent(ctx, idxKey, []byte(provider.ID))
 		if err != nil {
-			return err
+			return s.settleProviderName(ctx, deleter, provider, data, err)
 		}
 		if stored {
 			return nil
@@ -163,19 +173,94 @@ func (s *BackendProviderStorage) CreateProvider(ctx context.Context, provider *E
 			if dberrors.IsNotFound(err) {
 				continue
 			}
-			lost = err
-			break
+			return s.settleProviderName(ctx, deleter, provider, data, err)
 		}
 		if string(owner) == provider.ID {
 			return nil
 		}
 		break
 	}
-	if _, err := deleter.CompareAndDelete(ctx, recKey, data); err != nil {
-		return errors.Join(lost, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op,
-			Err: fmt.Errorf("provider %s lost its name and its record was not removed: %w", provider.ID, err)})
+	return s.removeNewProvider(ctx, deleter, provider.ID, data, nameExists)
+}
+
+// settleProviderName ends a CreateProvider that wrote its record as data and
+// then got cause while it reserved the name. The error does not prove that
+// the name was not stored, so the index is read again. While it names this
+// provider the registration is complete and nothing is removed. Otherwise,
+// also when the index cannot be read, the record is removed and cause
+// returned. An index stored without being seen, or stored later, then names a
+// missing record, which providerNameTaken clears.
+func (s *BackendProviderStorage) settleProviderName(ctx context.Context, deleter linkIndexConditionalDeleter,
+	provider *ExternalProvider, data []byte, cause error) error {
+	readCtx, cancel := rollbackContext(ctx)
+	defer cancel()
+	owner, err := s.kv.Get(readCtx, providerNameIdxKey(provider.Name))
+	if err == nil && string(owner) == provider.ID {
+		return nil
 	}
-	return lost
+	if err != nil && !dberrors.IsNotFound(err) {
+		cause = errors.Join(cause, err)
+	}
+	return s.removeNewProvider(ctx, deleter, provider.ID, data, cause)
+}
+
+// removeNewProvider removes the record a failed CreateProvider wrote as data
+// and returns cause, joined with the removal's error when that fails too. It
+// runs on without ctx's cancellation. A record another call has written since
+// stays: the call that wrote it also writes its name index. A deletion marker
+// does not, so a record that only gained or lost its marker is still removed.
+func (s *BackendProviderStorage) removeNewProvider(ctx context.Context, deleter linkIndexConditionalDeleter,
+	id string, data []byte, cause error) error {
+	ctx, cancel := rollbackContext(ctx)
+	defer cancel()
+	err := s.deleteNewProviderRecord(ctx, deleter, id, data)
+	if err == nil {
+		return cause
+	}
+	return errors.Join(cause, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.create",
+		Err: fmt.Errorf("provider %s was not registered and its record was not removed: %w", id, err)})
+}
+
+// deleteNewProviderRecord deletes the record of id while it is the one
+// written as data, give or take its deletion marker. A record that is gone or
+// is another call's is success.
+func (s *BackendProviderStorage) deleteNewProviderRecord(ctx context.Context, deleter linkIndexConditionalDeleter,
+	id string, data []byte) error {
+	key := providerRecKey(id)
+	expected := data
+	for attempt := 0; attempt < providerMarkerAttempts; attempt++ {
+		deleted, err := deleter.CompareAndDelete(ctx, key, expected)
+		if err != nil || deleted {
+			return err
+		}
+		raw, err := s.kv.Get(ctx, key)
+		if err != nil {
+			if dberrors.IsNotFound(err) {
+				return nil
+			}
+			return err
+		}
+		same, err := sameButDeletionMarker(raw, data)
+		if err != nil || !same {
+			return err
+		}
+		expected = raw
+	}
+	return &IAMMessageError{Message: "the provider kept changing while its record was removed"}
+}
+
+// sameButDeletionMarker reports whether two stored provider records differ at
+// most in DeletePending and Updated, the fields the deletion marker writes.
+func sameButDeletionMarker(a, b []byte) (bool, error) {
+	var left, right ExternalProvider
+	if err := json.Unmarshal(a, &left); err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(b, &right); err != nil {
+		return false, err
+	}
+	left.DeletePending, left.Updated = right.DeletePending, right.Updated
+	return reflect.DeepEqual(left, right), nil
 }
 
 // GetProvider routes by tenantID and reads the provider record.

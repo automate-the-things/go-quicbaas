@@ -11,17 +11,19 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package main: coverage for the orchestrator_attach.go render dispatch
-// and truncateForPretty helpers.
+// Package main: coverage for the orchestrator_attach.go render dispatch and
+// for the shortening of the text it renders.
 package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -30,19 +32,37 @@ import (
 )
 
 // =============================================================================
-// truncateForPretty
+// shortening of rendered text
 // =============================================================================
 
-func TestTruncateForPretty_NoTruncation(t *testing.T) {
-	assert.Equal(t, "hello", truncateForPretty("hello", 10))
+func TestAttachText_ShorterThanTheLimitIsKept(t *testing.T) {
+	assert.Equal(t, "hello", truncate("hello", 10))
 }
 
-func TestTruncateForPretty_Truncates(t *testing.T) {
-	assert.Equal(t, "hel…", truncateForPretty("hello world", 3))
+func TestAttachText_LongerThanTheLimitIsCut(t *testing.T) {
+	assert.Equal(t, "he…", truncate("hello world", 3))
 }
 
-func TestTruncateForPretty_ExactBoundary(t *testing.T) {
-	assert.Equal(t, "hello", truncateForPretty("hello", 5))
+func TestAttachText_AtTheLimitIsKept(t *testing.T) {
+	assert.Equal(t, "hello", truncate("hello", 5))
+}
+
+// TestAttachText_ValidUTF8AtEveryLength shortens a text that mixes characters
+// of one to four bytes at every length it can have.
+func TestAttachText_ValidUTF8AtEveryLength(t *testing.T) {
+	text := strings.Repeat("aé世🚀", 5)
+	chars := utf8.RuneCountInString(text)
+	for limit := 0; limit <= len(text)+1; limit++ {
+		got := truncate(text, limit)
+		assert.True(t, utf8.ValidString(got), "limit %d: %q is not valid UTF-8", limit, got)
+		if limit > 1 && limit < chars {
+			assert.Equal(t, limit, utf8.RuneCountInString(got), "limit %d", limit)
+			assert.True(t, strings.HasPrefix(text, strings.TrimSuffix(got, "…")), "limit %d: %q", limit, got)
+		}
+		if limit >= chars {
+			assert.Equal(t, text, got, "limit %d", limit)
+		}
+	}
 }
 
 // =============================================================================
@@ -181,6 +201,40 @@ func TestPrettyAttachRenderer_AgentThoughtTruncated(t *testing.T) {
 	got := readBack(t, f)
 	assert.Contains(t, got, "\u2026")
 	assert.NotContains(t, got, strings.Repeat("x", 1025))
+}
+
+// TestPrettyAttachRenderer_ShortenedTextIsValidUTF8 renders a text of
+// multi-byte characters that is longer than every limit, behind zero to three
+// single-byte characters, so that a limit falls on each byte of a character.
+func TestPrettyAttachRenderer_ShortenedTextIsValidUTF8(t *testing.T) {
+	kinds := []struct {
+		kind, payload, field string
+	}{
+		{"prompt_submitted", "prompt", "prompt"},
+		{"assistant_chunk", "assistant_chunk", "text"},
+		{"agent_thought", "thought", "text"},
+		{"tool_result", "tool_result", "content"},
+	}
+	for _, k := range kinds {
+		for _, char := range []string{"é", "世", "🚀"} {
+			for lead := 0; lead < 4; lead++ {
+				t.Run(fmt.Sprintf("%s/%s/%d", k.kind, char, lead), func(t *testing.T) {
+					f := makeTempFile(t)
+					r := &prettyAttachRenderer{out: f}
+					env := mkEnvelope(t, "s1", 2, map[string]interface{}{
+						"kind": k.kind,
+						k.payload: map[string]interface{}{
+							k.field: strings.Repeat("x", lead) + strings.Repeat(char, 3000),
+						},
+					})
+					require.NoError(t, r.Render(env))
+					got := readBack(t, f)
+					assert.True(t, utf8.ValidString(got), "the line is not valid UTF-8")
+					assert.True(t, strings.HasSuffix(got, char+"…\n"), "the line does not end in a whole character and an ellipsis")
+				})
+			}
+		}
+	}
 }
 
 func TestPrettyAttachRenderer_AgentThoughtNilPayload(t *testing.T) {

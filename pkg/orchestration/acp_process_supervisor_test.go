@@ -33,12 +33,10 @@ import (
 // The subprocess has an owner
 // =============================================================================
 //
-// Measured 2026-08-26, go-truststrap burn-in (#187): a persistent agent process
-// was SIGKILLed and stayed <defunct> for twenty-one minutes, because nothing in
-// the daemon was waiting on it — cmd.Wait ran only on a spawn failure, a
-// mid-flight write failure, or Close, and the session was doing none of those.
-// Status went on reporting the session ACTIVE the whole time, because it read
-// cmd.ProcessState, which only Wait populates.
+// A persistent agent process that dies stays <defunct> until somebody waits on
+// it, and a session that is neither spawning, writing nor closing has nobody
+// else to do that. Status would go on reporting such a session ACTIVE, because
+// it reads cmd.ProcessState, which only Wait populates.
 //
 // The contract these tests hold the supervisor to:
 //
@@ -86,9 +84,8 @@ func TestSupervisedProcess_AKilledAgentIsReapedAndReported(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FindProcess(%d): %v", sess.PID, err)
 	}
-	// SIGKILL, not the process context: this is the burn-in's own kill test —
-	// an agent ended by something outside the daemon entirely, with nobody in
-	// the daemon waiting for it.
+	// SIGKILL, not the process context: the agent is ended by something outside
+	// the daemon entirely, with nobody in the daemon waiting for it.
 	if err := proc.Kill(); err != nil {
 		t.Fatalf("Kill(%d): %v", sess.PID, err)
 	}
@@ -128,9 +125,8 @@ func TestSupervisedProcess_AKilledAgentIsReapedAndReported(t *testing.T) {
 		}
 	}
 
-	// The session must now read as closed. Before the supervisor it read ACTIVE
-	// for as long as the zombie survived, which is how a dead worker went on
-	// looking like a live one.
+	// The session must now read as closed. One that read ACTIVE for as long as
+	// the zombie survived would make a dead worker look like a live one.
 	status, err = backend.Status(context.Background(), sess.ID)
 	if err != nil {
 		t.Fatalf("Status() after the kill error = %v", err)
@@ -148,7 +144,7 @@ func TestSupervisedProcess_AKilledAgentIsReapedAndReported(t *testing.T) {
 }
 
 func TestSupervisedProcess_CloseReapsThroughTheSameWait(t *testing.T) {
-	// Close used to call cmd.Wait directly. With a supervisor already parked in
+	// Close must not call cmd.Wait itself. With a supervisor already parked in
 	// that Wait, a second one is the concurrent call os/exec forbids — so Close
 	// goes through the shared reaper, blocks until that single Wait returns, and
 	// reports success exactly once.
@@ -210,11 +206,11 @@ func TestProcessExit_CarriesMetadataAndRetainsNoStderrAnywhere(t *testing.T) {
 	}
 }
 
-// TestSupervisedProcess_ExitWithUnreadOutputIsReaped is the hole Codex found
-// in #1329: a prompt gives up while the agent's output fills the stream
-// reader's buffer, then the agent exits. Nobody drains that buffer, so the
-// reader never reaches EOF; the process must be reaped and its exit observed
-// anyway, and the output it left must stay readable to the end of the stream.
+// TestSupervisedProcess_ExitWithUnreadOutputIsReaped covers a prompt that
+// gives up while the agent's output fills the stream reader's buffer, after
+// which the agent exits. Nobody drains that buffer, so the reader never reaches
+// EOF; the process must be reaped and its exit observed anyway, and the output
+// it left must stay readable to the end of the stream.
 func TestSupervisedProcess_ExitWithUnreadOutputIsReaped(t *testing.T) {
 	// More records than the reader buffers, by more than the prompt takes
 	// before it notices it was cancelled: the reader is parked when the agent

@@ -15,7 +15,9 @@ package orchestration
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -136,6 +138,35 @@ func TestJobStatesFrom_RefusesAValueOutsideTheEnum(t *testing.T) {
 	}
 }
 
+// TestIsListParamError proves each of the three refused list parameters is
+// recognized, bare or wrapped, and nothing else is.
+func TestIsListParamError(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"page value", &InvalidPageParamError{Param: "limit", Value: "abc"}, true},
+		{"sort field", &UnknownSortFieldError{Field: "nope"}, true},
+		{"filter value", &InvalidFilterParamError{Param: "auto_spawn", Value: "maybe"}, true},
+		{"wrapped page value", fmt.Errorf("list: %w", ErrPageParamInvalid), true},
+		{"wrapped sort field", fmt.Errorf("list: %w", ErrPageSortFieldUnknown), true},
+		{"wrapped filter value", fmt.Errorf("list: %w", ErrFilterParamInvalid), true},
+		{"unrelated error", ErrTaskNotFound, false},
+		{"no error", nil, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := IsListParamError(tc.err); got != tc.want {
+				t.Errorf("IsListParamError(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestJobStateValid_IncludesTheRunnersOwnStates proves the union: a state a
 // registered runner declares is as filterable as one the engine drives,
 // because most of what the factory does happens in a runner's own states.
@@ -156,21 +187,11 @@ func TestJobStateValid_IncludesTheRunnersOwnStates(t *testing.T) {
 	}
 	names := JobStateNames()
 	for _, spec := range declared {
-		if !containsString(names, string(spec.State)) {
+		if !slices.Contains(names, string(spec.State)) {
 			t.Errorf("JobStateNames() omits the registered runner state %q", spec.State)
 		}
 	}
 	if JobState("not-a-state").Valid() {
 		t.Error("an invented state reported itself valid")
 	}
-}
-
-// containsString reports whether values holds want.
-func containsString(values []string, want string) bool {
-	for _, value := range values {
-		if value == want {
-			return true
-		}
-	}
-	return false
 }

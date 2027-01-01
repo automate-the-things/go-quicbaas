@@ -83,9 +83,8 @@ func TestListAuditEvents(t *testing.T) {
 
 		handler.ListAuditEvents(w, req)
 
-		// Should proceed even with invalid time (ignored)
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
-		assert.Contains(t, w.Body.String(), "audit logger not available")
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		assert.Contains(t, w.Body.String(), "start_time must be an RFC 3339 timestamp")
 	})
 
 	t.Run("with invalid limit", func(t *testing.T) {
@@ -98,8 +97,8 @@ func TestListAuditEvents(t *testing.T) {
 
 		handler.ListAuditEvents(w, req)
 
-		// Should use default limit
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		assert.Contains(t, w.Body.String(), "limit must be a number from 1 to 1000")
 	})
 }
 

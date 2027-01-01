@@ -8,12 +8,13 @@ quicbaas fleet register|list|status|remove|heartbeat   registry operations
 quicbaas fleet placement declare|get|list|withdraw|drift   placement specs
 quicbaas fleet placement consent list|answer           per-move consent requests
 quicbaas fleet placement actuations [spec]             the actuator's ledger
+quicbaas fleet declared-node declare|list|get|delete   the nodes that may exist
 quicbaas fleet serve                                   run the node daemon
 quicbaas fleet deploy|stop|start|undeploy              manage a node over SSH (deploy --local: this host)
 ```
 
-There is no `inspect`, `events`, `update`, `delete`, `disable` or `enable`
-verb; disable a node through [the API](api.md#disable-and-enable). Provider
+A registered node has no `inspect`, `events`, `update`, `delete`, `disable` or
+`enable` verb; disable a node through [the API](api.md#disable-and-enable). Provider
 accounts live under `quicbaas account`.
 
 The registry and deploy verbs use the global connection flags (`--address`,
@@ -56,6 +57,25 @@ quicbaas fleet placement drift agents --tenant acme --output json
 quicbaas fleet placement consent list --state pending --tenant acme
 quicbaas fleet placement consent answer CONSENT_ID --grant --reason "maintenance window" --tenant acme
 quicbaas fleet placement actuations agents --tenant acme
+```
+
+## fleet declared-node
+
+A declaration says that a fleet node may exist and reserves its names in the
+tenant (go-quicbaas#3550; [user.md](user.md#declaring-a-node)). The default
+`--transport unix` and `--transport grpc` do not carry these verbs yet and
+answer that the method is unsupported: use `--transport rest`, `quic` or `mcp`.
+The tenant is `--tenant`.
+
+| Verb | Flags | Notes |
+|---|---|---|
+| `fleet declared-node declare <name>` | `--dns-name` (repeatable) | Declares the node and reserves its name and DNS names. A name that is held is refused. No field can be changed later. |
+| `fleet declared-node list` | `--name` | The tenant's declarations sorted by name, or the one of `--name`; a name that is not declared is an error. |
+| `fleet declared-node get <id>` | | One declaration. |
+| `fleet declared-node delete <id>` | | Deletes the declaration and frees its names. The id is never reused. |
+
+```sh
+quicbaas --transport rest fleet declared-node declare edge-1 --dns-name edge-1.example.com --tenant acme
 ```
 
 ## fleet serve
@@ -112,8 +132,8 @@ The cert and key come from `--node-cert` and `--node-key`, or from the
 `OLLAMA_URL` from the environment. `QUICBAAS_NODE_CERT` and
 `QUICBAAS_NODE_KEY` are variables of the packaged systemd unit, which passes
 their values as flags.
-Credentials earned by enrollment persist as `credentials.json` under
-`--work-dir`.
+Credentials earned by enrollment persist as one record under
+`<work-dir>/credentials/`.
 
 When the agent stops, it drains first and then sends its queued session events
 to the control plane, for at most 5 seconds. Events it cannot deliver in that
@@ -252,7 +272,7 @@ spec never carries a password.
 |---|---|---|
 | `fleet stop` | | Stop the daemon, then deregister. |
 | `fleet start` | `--wait-online` | Start the installed daemon and wait for it online. |
-| `fleet undeploy` | `--purge-workspaces` | Remove the install and the registration; the purge refuses `/`, the home directory or an ancestor of it (`PurgeRefusedError`). |
+| `fleet undeploy` | `--purge-workspaces` | Remove the install, the enrollment record, an earlier release's `credentials.json` and the registration; workspaces stay without the flag. A `projects_root` that is, holds or lies under `<work-dir>/credentials` is refused before anything is stopped or removed (`ProjectsRootOverlapError`). The purge refuses `/`, the home directory or an ancestor of it (`PurgeRefusedError`). |
 
 The node's registry ID is derived from the certificate read from the node.
 Each takes the deploy's target flags, `--local` included: a node installed
