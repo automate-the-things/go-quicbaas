@@ -20,6 +20,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -115,7 +116,7 @@ func (m *AppManager) RegisterAgentAppRecorded(ctx context.Context, tenantID, com
 
 	clientID := FleetNodeClientID(tenantID, commonName)
 	if _, err := m.storage.GetAppByTenant(ctx, tenantID, clientID); err == nil {
-		return m.rotateAgentCredential(ctx, clientID, opts.Scopes, beforeWrite)
+		return m.rotateAgentCredential(ctx, tenantID, clientID, opts.Scopes, beforeWrite)
 	} else if !dberrors.IsNotFound(err) {
 		return nil, &IAMContextError{Message: "failed to resolve agent application", Cause: err}
 	}
@@ -133,7 +134,7 @@ func (m *AppManager) RegisterAgentAppRecorded(ctx context.Context, tenantID, com
 	// record, whichever layer raised it -- and the response to all of them is
 	// the same: adopt the existing client rather than mint a second one.
 	if errors.Is(err, ErrAlreadyExists) {
-		return m.rotateAgentCredential(ctx, clientID, opts.Scopes, beforeWrite)
+		return m.rotateAgentCredential(ctx, tenantID, clientID, opts.Scopes, beforeWrite)
 	}
 	return nil, err
 }
@@ -148,27 +149,24 @@ func (m *AppManager) RegisterAgentAppRecorded(ctx context.Context, tenantID, com
 // enrolled once could rotate its secret forever and still be refused on every
 // heartbeat (go-quicbaas#653); and a build that narrows the agent grant would
 // leave every existing daemon holding the wider one.
-func (m *AppManager) rotateAgentCredential(ctx context.Context, clientID string, scopes []string, beforeWrite func(*Application)) (*Application, error) {
-	app, err := m.storage.GetApp(ctx, clientID)
-	if err != nil {
-		return nil, err
-	}
-
+func (m *AppManager) rotateAgentCredential(ctx context.Context, tenantID, clientID string, scopes []string, beforeWrite func(*Application)) (*Application, error) {
 	clientSecret, hashedSecret, err := generateClientSecret()
 	if err != nil {
 		return nil, &IAMContextError{Message: "failed to generate client secret", Cause: err}
 	}
 
-	app.ClientSecret = hashedSecret
-	app.Scopes = scopes
-	app.Updated = time.Now()
-
-	if beforeWrite != nil {
-		stored := *app
-		beforeWrite(&stored)
-	}
-	if err := m.storage.UpdateApp(ctx, app); err != nil {
-		return nil, &IAMContextError{Message: "failed to update application", Cause: err}
+	app, err := m.editApp(ctx, tenantID, clientID, func(app *Application) (bool, error) {
+		app.ClientSecret = hashedSecret
+		app.Scopes = scopes
+		app.Updated = time.Now()
+		if beforeWrite != nil {
+			stored := *app
+			beforeWrite(&stored)
+		}
+		return true, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	result := *app
@@ -311,6 +309,60 @@ func (m *AppManager) resolveApp(ctx context.Context, tenantID, clientID string) 
 	return m.storage.GetAppByTenant(ctx, tenantID, clientID)
 }
 
+// editApp changes one application: it reads the stored record, applies change to
+// a copy and writes the copy only while the stored record is still the one that
+// was read. When another writer was first it reads again and applies the change
+// again, so neither change undoes the other; losing every round is a conflict.
+// change therefore runs once a round, makes all its checks on the record it is
+// given, replaces slices instead of writing into them, and reports whether
+// there is anything to write. A store without ConditionalAppStorage is written
+// with UpdateApp. The returned record still carries its credential hashes.
+func (m *AppManager) editApp(ctx context.Context, tenantID, clientID string, change func(app *Application) (bool, error)) (*Application, error) {
+	for range guardedAppRounds {
+		app, err := m.resolveApp(ctx, tenantID, clientID)
+		if err != nil {
+			return nil, err
+		}
+		read := *app
+		// A later round stays with the tenant the first one found.
+		tenantID = read.TenantID
+		changed, err := change(app)
+		if err != nil {
+			return nil, err
+		}
+		if !changed {
+			return app, nil
+		}
+		won, err := m.writeAppOver(ctx, &read, app)
+		if err != nil {
+			return nil, &IAMContextError{Message: "failed to update application", Cause: err}
+		}
+		if won {
+			return app, nil
+		}
+	}
+	return nil, &IAMContextError{Message: "failed to update application", Cause: appChangedError("iam.app.edit")}
+}
+
+// writeAppOver stores next while the stored record equals read, and reports
+// whether it did. A record that is gone is not found.
+func (m *AppManager) writeAppOver(ctx context.Context, read, next *Application) (bool, error) {
+	guarded, ok := m.storage.(ConditionalAppStorage)
+	if !ok {
+		err := m.storage.UpdateApp(ctx, next)
+		return err == nil, err
+	}
+	stored := false
+	won, err := guarded.ReplaceAppIf(ctx, read.TenantID, read.ClientID, func(current *Application) bool {
+		stored = true
+		return reflect.DeepEqual(current, read)
+	}, next)
+	if err == nil && !won && !stored {
+		err = &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.app.edit"}
+	}
+	return won, err
+}
+
 // redactAppSecrets clears every credential-bearing field before an Application
 // leaves the manager. It is the single place the hashed client secret and the
 // RFC 7592 registration access token hash are stripped, so no read path can
@@ -333,17 +385,15 @@ func redactAppSecrets(app *Application) *Application {
 // a caller may grant only permissions its own qrdb identity holds, so "update
 // my app" never becomes "grant my app any permission I can name".
 func (m *AppManager) GrantScopes(ctx context.Context, tenantID, clientID string, scopes []string) (*Application, error) {
-	app, err := m.resolveApp(ctx, tenantID, clientID)
+	app, err := m.editApp(ctx, tenantID, clientID, func(app *Application) (bool, error) {
+		if !applyScopeGrant(app, scopes) {
+			return false, nil
+		}
+		app.Updated = time.Now()
+		return true, nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	if !applyScopeGrant(app, scopes) {
-		return redactAppSecrets(app), nil
-	}
-
-	app.Updated = time.Now()
-	if err := m.storage.UpdateApp(ctx, app); err != nil {
-		return nil, &IAMContextError{Message: "failed to update application", Cause: err}
 	}
 	return redactAppSecrets(app), nil
 }
@@ -381,24 +431,31 @@ func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID s
 		}
 	}
 
-	// Get existing application
-	app, err := m.resolveApp(ctx, tenantID, clientID)
+	app, err := m.editApp(ctx, tenantID, clientID, func(app *Application) (bool, error) {
+		if err := m.applyUpdate(ctx, app, opts); err != nil {
+			return false, err
+		}
+		app.Updated = time.Now()
+		return true, nil
+	})
 	if err != nil {
 		return nil, err
 	}
+	return redactAppSecrets(app), nil
+}
 
+// applyUpdate checks opts against app and applies them to it. It only changes
+// app, which the caller then commits in a single storage write, so an update is
+// either refused with the stored application unchanged, or lands whole.
+func (m *AppManager) applyUpdate(ctx context.Context, app *Application, opts UpdateAppOptions) error {
 	// The grantor gate runs before any field is applied: a submitted scope
 	// the caller cannot grant refuses the whole update.
 	if opts.Scopes != nil {
 		if err := m.authorizeScopeGrant(ctx, app.TenantID, app.ClientID, *opts.Scopes); err != nil {
-			return nil, err
+			return err
 		}
 	}
 
-	// Apply updates. Every field, the scope grant included, is applied to
-	// this in-memory copy and committed by the single storage write below,
-	// so an update is either refused before that write with the application
-	// unchanged, or lands whole.
 	if opts.Name != nil {
 		app.Name = *opts.Name
 	}
@@ -410,14 +467,14 @@ func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID s
 	}
 	if opts.DefaultAudience != nil {
 		if err := ValidateDefaultAudience(*opts.DefaultAudience); err != nil {
-			return nil, &AppMetadataError{Cause: &IAMContextError{Message: "invalid default audience", Cause: err}}
+			return &AppMetadataError{Cause: &IAMContextError{Message: "invalid default audience", Cause: err}}
 		}
 		app.DefaultAudience = *opts.DefaultAudience
 	}
 	if opts.GrantTypes != nil {
 		for _, gt := range *opts.GrantTypes {
 			if !isValidGrantType(gt) {
-				return nil, &AppMetadataError{Cause: newInvalidGrantTypeError(gt)}
+				return &AppMetadataError{Cause: newInvalidGrantTypeError(gt)}
 			}
 		}
 		app.GrantTypes = *opts.GrantTypes
@@ -425,7 +482,7 @@ func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID s
 	if opts.ResponseTypes != nil {
 		// app.GrantTypes already holds any grant types this update sets.
 		if err := validateResponseTypes(*opts.ResponseTypes, app.GrantTypes); err != nil {
-			return nil, &AppMetadataError{Cause: err}
+			return &AppMetadataError{Cause: err}
 		}
 		app.ResponseTypes = *opts.ResponseTypes
 	}
@@ -433,17 +490,9 @@ func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID s
 		applyScopeGrant(app, *opts.Scopes)
 	}
 	if err := applyMTLSUpdate(app, opts); err != nil {
-		return nil, &AppMetadataError{Cause: err}
+		return &AppMetadataError{Cause: err}
 	}
-
-	app.Updated = time.Now()
-
-	// Update storage
-	if err := m.storage.UpdateApp(ctx, app); err != nil {
-		return nil, &IAMContextError{Message: "failed to update application", Cause: err}
-	}
-
-	return redactAppSecrets(app), nil
+	return nil
 }
 
 // applyMTLSUpdate applies the token endpoint auth method and certificate pin
@@ -544,24 +593,19 @@ func (m *AppManager) RotateSecret(ctx context.Context, clientID string) (*Applic
 // requiring it to belong to tenantID. An empty tenantID falls back to the
 // unscoped lookup.
 func (m *AppManager) RotateSecretInTenant(ctx context.Context, tenantID, clientID string) (*Application, error) {
-	// Get existing application
-	app, err := m.resolveApp(ctx, tenantID, clientID)
-	if err != nil {
-		return nil, err
-	}
-
-	// Generate new secret
+	// The secret is generated once, whatever the number of rounds.
 	clientSecret, hashedSecret, err := generateClientSecret()
 	if err != nil {
 		return nil, &IAMContextError{Message: "failed to generate client secret", Cause: err}
 	}
 
-	// Update application
-	app.ClientSecret = hashedSecret
-	app.Updated = time.Now()
-
-	if err := m.storage.UpdateApp(ctx, app); err != nil {
-		return nil, &IAMContextError{Message: "failed to update application", Cause: err}
+	app, err := m.editApp(ctx, tenantID, clientID, func(app *Application) (bool, error) {
+		app.ClientSecret = hashedSecret
+		app.Updated = time.Now()
+		return true, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	// Return application with plaintext secret (only time it's visible)
