@@ -56,7 +56,8 @@ func (e *SessionListUnavailableError) Error() string {
 
 // SessionListError reports a step of reading sessions that failed.
 type SessionListError struct {
-	// Op is the step: "list_records", "find", "list" or "check".
+	// Op is the step: "list_records", "find", "list", "generation" or
+	// "check".
 	Op string
 	// Cause is the underlying error.
 	Cause error
@@ -126,7 +127,7 @@ func (l *SessionLister) ListSessions(ctx context.Context, tenantID string, uid u
 		sessions = append(sessions, record)
 		groupLogin(tenantID, uid, rawSessionID(tenantID, record.ID), tokens, grouped)
 	}
-	live, err := liveTokens(ctx, storage, tokens, grouped)
+	live, err := l.liveTokens(ctx, storage, tenantID, uid, tokens, grouped)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +176,7 @@ func (l *SessionLister) GetSession(ctx context.Context, tenantID string, uid uin
 		return nil, err
 	}
 	login := groupLogin(tenantID, uid, raw, tokens, make(map[string]struct{}))
-	live, err := liveTokens(ctx, storage, login, nil)
+	live, err := l.liveTokens(ctx, storage, tenantID, uid, login, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -247,15 +248,22 @@ func groupLogin(tenantID string, uid uint64, raw string, tokens []*Token, groupe
 	return login
 }
 
-// liveTokens returns the tokens that are neither expired nor revoked and not in
-// skip: the access tokens, then the refresh tokens, each newest first. A
-// listing may still show a revoked token as not revoked, so the store is asked
-// for each one, as the validation of a token does.
-func liveTokens(ctx context.Context, storage TokenStorage, tokens []*Token, skip map[string]struct{}) ([]*Token, error) {
+// liveTokens returns the tokens of account uid in tenantID that are neither
+// expired nor revoked and not in skip: the access tokens, then the refresh
+// tokens, each newest first. A listing may still show a revoked token as not
+// revoked, so the store is asked for each one, as the validation of a token
+// does. A token older than the account's revocation generation is refused by
+// validation although it is not revoked, so it is left out too. The generation
+// is read once, after the tokens were listed.
+func (l *SessionLister) liveTokens(ctx context.Context, storage TokenStorage, tenantID string, uid uint64, tokens []*Token, skip map[string]struct{}) ([]*Token, error) {
+	generation, err := l.provider.tokenService.currentRevocationGeneration(ctx, tenantID, uid)
+	if err != nil {
+		return nil, &SessionListError{Op: "generation", Cause: err}
+	}
 	now := time.Now()
 	var live []*Token
 	for _, token := range tokens {
-		if _, ok := skip[token.JTI]; ok || token.Revoked || !now.Before(token.Expires) {
+		if _, ok := skip[token.JTI]; ok || token.Revoked || !now.Before(token.Expires) || olderGeneration(token, generation) {
 			continue
 		}
 		revoked, err := storage.IsTokenRevoked(ctx, token.JTI)
