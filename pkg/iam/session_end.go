@@ -95,11 +95,14 @@ func (e *SessionEndRefusedError) Error() string {
 	return "iam: session belongs to another account: " + e.SessionID
 }
 
-// SessionEndAmbiguousError reports a session id whose access token was renewed
-// before token records named their renewal chain, while the account has a live
-// refresh token that names no session either. The two may be one login, also
-// when that refresh token was renewed since and names a chain, so ending the
-// access token alone could leave the session renewing. Nothing is ended.
+// SessionEndAmbiguousError reports a session that cannot be told apart from
+// another login of the account, because token records from before they named
+// their renewal chain are still live. Either the session's access token names no
+// chain while the account has a live refresh token that names no session, or the
+// session has a chain while the account has a live access token that names none
+// and that no refresh token accounts for. The two may be one login, so ending
+// one alone could leave a token of the session working. Nothing is ended. The
+// second case ends by itself when those access tokens expire.
 type SessionEndAmbiguousError struct {
 	SessionID string
 }
@@ -251,47 +254,97 @@ func (s *sessionTokens) has(token *Token) bool {
 	return ok
 }
 
-// checkUnambiguous fails with SessionEndAmbiguousError when the session may be
-// a login whose refresh token cannot be found: an access token carries the id
-// but names no chain, no refresh token carries the id, and the account has a
-// live refresh token that names no session. A chain does not tell that token
-// apart: it starts with the first renewal that records one, so a login from
-// before has one too, and the session ids its access tokens carry are new on
-// every renewal and prove no other login.
+// checkUnambiguous fails with SessionEndAmbiguousError when a live token of the
+// account may belong to the session and cannot be told apart from another
+// login's. A session whose refresh token carries its id is never ambiguous:
+// each renewal keeps the id. See ambiguousWith for the other ones.
+//
+// A renewal stores the successor before it spends the presented token. So a
+// token that the listing shows as live and the store calls revoked may have a
+// successor that the listing missed, and the tokens are listed again. Such a
+// token is settled after that. The session is clear only after a listing that
+// found nothing new and was not the first; after sessionEndMaxPasses listings
+// that each found something new it is taken as ambiguous.
 func (s *sessionTokens) checkUnambiguous(ctx context.Context, storage TokenStorage, sessionID string) error {
-	tokens, err := storage.ListTokensByOwner(ctx, s.tenantID, s.uid)
-	if err != nil {
-		return &SessionEndError{Op: "list", Cause: err}
+	settled := make(map[string]struct{})
+	for pass := 1; pass <= sessionEndMaxPasses; pass++ {
+		tokens, err := storage.ListTokensByOwner(ctx, s.tenantID, s.uid)
+		if err != nil {
+			return &SessionEndError{Op: "list", Cause: err}
+		}
+		s.collect(tokens)
+		candidates, ownRefresh := s.ambiguousWith(tokens)
+		if ownRefresh {
+			return nil
+		}
+		again := false
+		for _, token := range candidates {
+			if _, ok := settled[token.JTI]; ok {
+				continue
+			}
+			revoked, err := storage.IsTokenRevoked(ctx, token.JTI)
+			if err != nil {
+				return &SessionEndError{Op: "check", ID: token.JTI, Cause: err}
+			}
+			if !revoked {
+				return &SessionEndAmbiguousError{SessionID: sessionID}
+			}
+			settled[token.JTI] = struct{}{}
+			again = true
+		}
+		if !again && pass > 1 {
+			return nil
+		}
 	}
+	return &SessionEndAmbiguousError{SessionID: sessionID}
+}
+
+// ambiguousWith returns the tokens that the listing shows as live and that may
+// belong to the session although nothing says so. ownRefresh reports a refresh
+// token that carries the session id; then there are none. They are:
+//
+//   - the refresh tokens that name no session, when an access token of the
+//     session names no chain. A chain does not tell such a refresh token apart:
+//     it starts with the first renewal that records one, so a login from before
+//     has one too, and the session ids its access tokens carry are new on every
+//     renewal and prove no other login;
+//   - the access tokens that name no chain and whose session id no refresh
+//     token carries, when the session has a chain: it may have been renewed or
+//     logged in before its chain was stored, with such an access token.
+func (s *sessionTokens) ambiguousWith(tokens []*Token) (candidates []*Token, ownRefresh bool) {
 	unlinked := false
-	var nameless []*Token
+	renewable := make(map[string]struct{})
 	for _, token := range tokens {
 		if !tokenOwnedBy(token, s.tenantID, s.uid) {
 			continue
 		}
 		isRefresh := token.TokenType == TokenTypeRefresh
-		switch {
-		case s.hasID(token) && isRefresh:
-			return nil
-		case s.hasID(token) && token.RenewalChain == "":
-			unlinked = true
-		case isRefresh && tokenSessionID(token) == "" && !token.Revoked && time.Now().Before(token.Expires):
-			nameless = append(nameless, token)
+		if s.hasID(token) {
+			if isRefresh {
+				return nil, true
+			}
+			unlinked = unlinked || token.RenewalChain == ""
+		}
+		if id := tokenSessionID(token); isRefresh && id != "" {
+			renewable[id] = struct{}{}
 		}
 	}
-	if !unlinked {
-		return nil
-	}
-	for _, token := range nameless {
-		revoked, err := storage.IsTokenRevoked(ctx, token.JTI)
-		if err != nil {
-			return &SessionEndError{Op: "check", ID: token.JTI, Cause: err}
+	for _, token := range tokens {
+		if !tokenOwnedBy(token, s.tenantID, s.uid) || token.Revoked || !time.Now().Before(token.Expires) {
+			continue
 		}
-		if !revoked {
-			return &SessionEndAmbiguousError{SessionID: sessionID}
+		id := tokenSessionID(token)
+		if token.TokenType == TokenTypeRefresh {
+			if unlinked && id == "" {
+				candidates = append(candidates, token)
+			}
+			continue
+		}
+		if _, ok := renewable[id]; !ok && len(s.chains) > 0 && token.RenewalChain == "" && !s.hasID(token) {
+			candidates = append(candidates, token)
 		}
 	}
-	return nil
+	return candidates, false
 }
 
 // EndSession ends one session of account uid in tenantID: every token minted
