@@ -26,6 +26,8 @@ var (
 	_ NameSwitch                = PlaneNames{}
 	_ serviceplane.Roller       = PlaneRoller{}
 	_ serviceplane.OwnedDeleter = PlaneRoller{}
+
+	_ serviceplane.InstanceReplacer = PlaneRoller{}
 )
 
 // PlaneSlots is the SlotRuntime over a plane's own slot verbs: Fill is
@@ -99,6 +101,12 @@ func (p PlaneRoller) Roll(ctx context.Context, tenant string, sr *serviceplane.S
 // controller; Plane.Undeploy calls it before it removes the service.
 func (p PlaneRoller) DeleteOwned(ctx context.Context, tenant, service string) error {
 	return p.Controller.DeleteOwned(ctx, tenant, service)
+}
+
+// ReplaceInstance replaces a failed instance of the tenant's service through
+// the controller; the plane calls it for an instance whose sandbox is lost.
+func (p PlaneRoller) ReplaceInstance(ctx context.Context, tenant, service string, relaunch func(context.Context) error) error {
+	return p.Controller.ReplaceInstance(ctx, tenant, service, relaunch)
 }
 
 // ResumeAll resumes every rollout in flight through the controller; the

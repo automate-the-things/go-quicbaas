@@ -595,9 +595,10 @@ func (p *Plane) MarkHalted(ctx context.Context, tenant, name, reason string) (*S
 // recovered; a service another node settled first is skipped. A live verb
 // renews its claim, so only a claim whose holder stopped renewing goes
 // stale. A running service whose instance no longer runs whole on a
-// launcher that answers RunningChecker is halted on it, then marked halted
-// (reconcileRunning); one whose halt fails stays running, is reported, and
-// is retried on the next pass.
+// launcher that answers RunningChecker is restarted or halted as its
+// restart policy says (reconcileRunning); one whose restart or halt fails
+// stays running, is reported, and is retried on the next pass. A service
+// answered may therefore be running again.
 func (p *Plane) Recover(ctx context.Context) ([]*Service, error) {
 	all, err := p.store.listAll(ctx)
 	if err != nil {
@@ -621,12 +622,11 @@ func (p *Plane) Recover(ctx context.Context) ([]*Service, error) {
 		out = append(out, got)
 	}
 	// A running record whose instance has exited, wholly or in part, is
-	// halted here, before RenewNames refreshes its name, so discovery stops
-	// advertising it: the launcher halts what remains of the instance
-	// before the record is marked halted, and a halt that fails is retried
-	// on the next pass.
-	halted, herrs := p.reconcileRunning(ctx, all)
-	out = append(out, halted...)
+	// restarted or halted here, before RenewNames refreshes its name, so
+	// discovery stops advertising it until it serves again. One that fails
+	// is retried on the next pass.
+	settled, herrs := p.reconcileRunning(ctx, all)
+	out = append(out, settled...)
 	errs = append(errs, herrs...)
 	return out, errors.Join(errs...)
 }
@@ -768,11 +768,11 @@ type CredentialRefresher interface {
 
 // RunningChecker is an optional Launcher capability: Running reports
 // whether a running service's active instance is still running on its
-// owning node agent. Recover asks it for every running record and marks
-// the record halted when the instance has exited, so RenewNames stops
-// advertising it. An error is not an answer: a record whose instance
-// cannot be inspected (its owning agent unreachable) is never marked
-// halted. A launcher that is not the owning agent answers an error that
+// owning node agent. Recover asks it for every running record and applies
+// the restart policy when the instance has exited, or halts it on a launcher
+// without ContainerRestarter, so RenewNames stops advertising it. An error
+// is not an answer: a record whose instance cannot be inspected (its owning
+// agent unreachable) is left as it is. A launcher that is not the owning agent answers an error that
 // matches ErrNodeUnreachable; Recover leaves that record to its owner
 // without reporting it.
 type RunningChecker interface {
@@ -784,15 +784,17 @@ type RunningChecker interface {
 var ErrNodeUnreachable = errors.New("serviceplane: owning node agent not reachable")
 
 // exitedReason is the halt reason Recover records for an instance found
-// exited on its owning agent.
+// exited on a launcher that restarts no container.
 const exitedReason = "the instance exited on its node"
 
-// reconcileRunning halts each running record whose active instance the
-// launcher reports not running, what remains of the instance first
-// (haltExited), and marks it halted. It skips records the launcher cannot
-// inspect, and records that changed since they were listed or whose claim
-// was lost. A halt that fails is reported and leaves the record running,
-// so the next pass retries it.
+// reconcileRunning settles each running record whose active instance the
+// launcher reports not running whole. On a launcher that restarts containers
+// the restart policy is applied to each one that exited (recoverExited);
+// on any other what remains of the instance is halted and the record marked
+// halted (haltExited). It skips records the launcher cannot inspect, and
+// records that changed since they were listed or whose claim was lost. A
+// restart or halt that fails is reported and leaves the record running, so
+// the next pass retries it.
 func (p *Plane) reconcileRunning(ctx context.Context, all []*Service) ([]*Service, []error) {
 	checker, ok := p.launcher.(RunningChecker)
 	if !ok {
@@ -812,9 +814,21 @@ func (p *Plane) reconcileRunning(ctx context.Context, all []*Service) ([]*Servic
 			continue
 		}
 		if running {
+			// A restart left the instance up and the registry refused its
+			// name; no probe reports it.
+			if svc.Unready == unreadyUnregistered {
+				err := p.SetReady(WithSlot(ctx, svc.Slot), svc.Tenant, svc.Name, true, "")
+				if err != nil && !errors.Is(err, ErrConflict) && !errors.Is(err, ErrTransition) && !errors.Is(err, ErrNotFound) {
+					errs = append(errs, err)
+				}
+			}
 			continue
 		}
-		got, err := p.haltExited(ctx, svc)
+		settle := p.haltExited
+		if _, ok := p.launcher.(ContainerRestarter); ok {
+			settle = p.recoverExited
+		}
+		got, err := settle(ctx, svc)
 		if err != nil {
 			if errors.Is(err, ErrConflict) || errors.Is(err, ErrNotFound) {
 				continue
@@ -822,7 +836,9 @@ func (p *Plane) reconcileRunning(ctx context.Context, all []*Service) ([]*Servic
 			errs = append(errs, err)
 			continue
 		}
-		out = append(out, got)
+		if got != nil {
+			out = append(out, got)
+		}
 	}
 	return out, errs
 }
