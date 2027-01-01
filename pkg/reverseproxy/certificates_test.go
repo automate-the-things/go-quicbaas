@@ -1,6 +1,7 @@
 package reverseproxy
 
 import (
+	"bufio"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -10,12 +11,17 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httptrace"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -366,6 +372,166 @@ func TestCertificates_ClientAuthenticationStaysInForce(t *testing.T) {
 		RootCAs: roots, MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{*source.certs[hostB]},
 	})
 	wantServed(t, known, hostA, source.certs[hostA])
+}
+
+// protocolClient returns a client that keeps its connection to addr and speaks
+// HTTP/1.1, or HTTP/2 if major is 2.
+func protocolClient(t *testing.T, addr string, major int, c *tls.Config) *http.Client {
+	t.Helper()
+	client := newClient(t, addr, true, c)
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("transport is a %T", client.Transport)
+	}
+	tr.ForceAttemptHTTP2 = major == 2
+	return client
+}
+
+// getAs requests hostA's URL with host as the request's host. It returns the
+// status and the body, and whether the connection was open before.
+func getAs(t *testing.T, client *http.Client, major int, host string) (int, string, bool) {
+	t.Helper()
+	var reused bool
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused },
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+hostA+"/", http.NoBody)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Host = host
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("GET with host %q: %v", host, err)
+	}
+	defer closeBody(t, resp)
+	if resp.ProtoMajor != major {
+		t.Fatalf("answered over %s, want HTTP/%d", resp.Proto, major)
+	}
+	return resp.StatusCode, readBody(t, resp), reused
+}
+
+// countingBackend answers "ok" and counts the requests that reach it.
+func countingBackend(t *testing.T) (*httptest.Server, *atomic.Int64) {
+	t.Helper()
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		if _, err := w.Write([]byte("ok")); err != nil {
+			t.Errorf("backend write: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &calls
+}
+
+// wantMisdirected fails unless status is 421, the backend was called calls
+// times, and the sink holds one event, which is the refusal.
+func wantMisdirected(t *testing.T, status int, backend *atomic.Int64, calls int64, sink *captureSink) {
+	t.Helper()
+	if status != http.StatusMisdirectedRequest {
+		t.Errorf("status = %d, want 421", status)
+	}
+	if got := backend.Load(); got != calls {
+		t.Errorf("the backend was called %d times, want %d", got, calls)
+	}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	if len(sink.events) != 1 {
+		t.Errorf("%d audit events, want 1", len(sink.events))
+		return
+	}
+	if ev := sink.events[0]; ev.Decision != DecisionDeny || ev.RouteID != "" || !strings.Contains(ev.Reason, "handshake") {
+		t.Errorf("audit event = %+v, want a denial without a route that names the handshake", ev)
+	}
+}
+
+func TestCertificates_RequestForAnotherHostRefused(t *testing.T) {
+	for _, major := range []int{1, 2} {
+		for _, disabled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("HTTP/%d, key of the other host disabled %t", major, disabled), func(t *testing.T) {
+				source, service, roots := twoHosts(t)
+				backend, calls := countingBackend(t)
+				sink := &captureSink{}
+				_, addr := startEngine(t, hostsConfig(backend.URL, hostA, hostB), Deps{Certificates: source, Audit: sink})
+				client := protocolClient(t, addr, major, &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13})
+				if status, body, _ := getAs(t, client, major, hostA); status != http.StatusOK || body != "ok" {
+					t.Fatalf("host of the handshake = %d %q, want 200 ok", status, body)
+				}
+				if disabled {
+					service.disable(hostB)
+				}
+
+				status, _, reused := getAs(t, client, major, hostB)
+				if !reused {
+					t.Error("the request for the other host opened a connection")
+				}
+				wantMisdirected(t, status, calls, 1, sink)
+
+				status, body, reused := getAs(t, client, major, hostA)
+				if status != http.StatusOK || body != "ok" || !reused {
+					t.Errorf("host of the handshake afterwards = %d %q, same connection %t; want 200 ok on it", status, body, reused)
+				}
+			})
+		}
+	}
+
+	// The route serves every host, so only the check refuses the request.
+	t.Run("no host", func(t *testing.T) {
+		source, _, roots := twoHosts(t)
+		backend, calls := countingBackend(t)
+		sink := &captureSink{}
+		_, addr := startEngine(t, hostsConfig(backend.URL), Deps{Certificates: source, Audit: sink})
+		conn, err := tls.Dial("tcp", addr, &tls.Config{RootCAs: roots, ServerName: hostA, MinVersion: tls.VersionTLS13})
+		if err != nil {
+			t.Fatalf("handshake: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+		if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+			t.Fatalf("set deadline: %v", err)
+		}
+		if _, err := io.WriteString(conn, "GET / HTTP/1.1\r\nHost:\r\n\r\n"); err != nil {
+			t.Fatalf("write request: %v", err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatalf("read response: %v", err)
+		}
+		defer closeBody(t, resp)
+		wantMisdirected(t, resp.StatusCode, calls, 0, sink)
+	})
+}
+
+func TestCertificates_HostSpellings(t *testing.T) {
+	source, _, roots := twoHosts(t)
+	_, addr := startEngine(t, hostsConfig(okBackend(t).URL, hostA), Deps{Certificates: source})
+	for _, major := range []int{1, 2} {
+		for _, serverName := range []string{hostA, "A.Example.COM"} {
+			client := protocolClient(t, addr, major, &tls.Config{RootCAs: roots, ServerName: serverName, MinVersion: tls.VersionTLS13})
+			for _, host := range []string{hostA, "A.EXAMPLE.com", hostA + ":8443", hostA + ".", "A.Example.Com.:443"} {
+				if status, body, _ := getAs(t, client, major, host); status != http.StatusOK || body != "ok" {
+					t.Errorf("HTTP/%d, handshake %q, host %q = %d %q, want 200 ok", major, serverName, host, status, body)
+				}
+			}
+		}
+	}
+}
+
+// TestListener_NoSourceServesEveryHost checks that the hosts of an engine
+// without a source share its one TLS configuration.
+func TestListener_NoSourceServesEveryHost(t *testing.T) {
+	source, _, roots := twoHosts(t)
+	_, addr := startEngine(t, hostsConfig(okBackend(t).URL, hostA, hostB), Deps{
+		ServerTLS: &tls.Config{Certificates: []tls.Certificate{*source.certs[hostA]}, MinVersion: tls.VersionTLS13},
+	})
+	for _, major := range []int{1, 2} {
+		client := protocolClient(t, addr, major, &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13})
+		for _, host := range []string{hostA, hostB} {
+			if status, body, _ := getAs(t, client, major, host); status != http.StatusOK || body != "ok" {
+				t.Errorf("HTTP/%d, host %q = %d %q, want 200 ok", major, host, status, body)
+			}
+		}
+	}
 }
 
 func TestCertificates_Refusals(t *testing.T) {
