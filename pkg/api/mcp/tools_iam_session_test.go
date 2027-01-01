@@ -87,6 +87,7 @@ func (m *mockSessionManager) Get(ctx context.Context, sessionID string) (*iam.Se
 		TenantID:   "tenant-1",
 		Created:    time.Now().Add(-1 * time.Hour),
 		LastActive: time.Now(),
+		ExpiresAt:  time.Now().Add(time.Hour),
 	}, nil
 }
 
