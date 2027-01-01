@@ -476,3 +476,222 @@ func TestAppWrites_OwnerEntryOnly(t *testing.T) {
 	createSecretApp(t, storage, "t2", clientID)
 	requireEntry("create in t2", clientID)
 }
+
+// appEdits are the methods of AppManager that read, change and write one
+// application.
+func appEdits(clientID string) map[string]func(*AppManager) error {
+	ctx := context.Background()
+	name := "renamed"
+	return map[string]func(*AppManager) error{
+		"rename": func(m *AppManager) error {
+			_, err := m.UpdateAppInTenant(ctx, "t1", clientID, UpdateAppOptions{Name: &name})
+			return err
+		},
+		"rename by client ID": func(m *AppManager) error {
+			_, err := m.UpdateApp(ctx, clientID, UpdateAppOptions{Name: &name})
+			return err
+		},
+		"grant": func(m *AppManager) error {
+			_, err := m.GrantScopes(ctx, "t1", clientID, []string{"files:read"})
+			return err
+		},
+		"rotate": func(m *AppManager) error {
+			_, err := m.RotateSecretInTenant(ctx, "t1", clientID)
+			return err
+		},
+		"enroll again": func(m *AppManager) error {
+			_, err := m.rotateAgentCredential(ctx, "t1", clientID, []string{"files:read"}, nil)
+			return err
+		},
+	}
+}
+
+// TestAppEdits_KeepARotationMeanwhile proves an edit that read the application
+// before a rotation and writes after it keeps both changes.
+func TestAppEdits_KeepARotationMeanwhile(t *testing.T) {
+	const clientID = "app_t1_edited"
+	for _, name := range []string{"rename", "rename by client ID", "grant"} {
+		t.Run(name, func(t *testing.T) {
+			kv := newMockKVStore()
+			storage := NewBackendStorage(kv)
+			old := createSecretApp(t, storage, "t1", clientID)
+			var rotated string
+			hooked := &readHookKV{guardedStoreKV: guardedStore(t, kv), key: appKey("t1", clientID), hook: func() {
+				app, err := NewAppManager(storage, nil).RotateSecretInTenant(context.Background(), "t1", clientID)
+				if err != nil {
+					t.Fatalf("RotateSecretInTenant: %v", err)
+				}
+				rotated = app.ClientSecret
+			}}
+			if err := appEdits(clientID)[name](NewAppManager(NewBackendStorage(hooked), nil)); err != nil {
+				t.Fatalf("the edit: %v", err)
+			}
+			if !validInTenant(t, storage, "t1", clientID, rotated) {
+				t.Error("the rotated secret does not authenticate")
+			}
+			if validInTenant(t, storage, "t1", clientID, old) {
+				t.Error("the old secret authenticates again")
+			}
+			app, err := storage.GetAppByTenant(context.Background(), "t1", clientID)
+			if err != nil {
+				t.Fatalf("GetAppByTenant: %v", err)
+			}
+			if name == "grant" && len(app.Scopes) != 1 || name != "grant" && app.Name != "renamed" {
+				t.Errorf("the edit is lost: %+v", app)
+			}
+		})
+	}
+}
+
+// TestAppEdits_RotationKeepsARename proves a rotation, also that of an agent
+// that enrolls again, keeps a rename that finished after it read, and shows
+// beforeWrite the record it writes in every round.
+func TestAppEdits_RotationKeepsARename(t *testing.T) {
+	const clientID = "app_t1_edited"
+	ctx := context.Background()
+	kv := newMockKVStore()
+	storage := NewBackendStorage(kv)
+	createSecretApp(t, storage, "t1", clientID)
+	name := "renamed"
+	hooked := &readHookKV{guardedStoreKV: guardedStore(t, kv), key: appKey("t1", clientID), hook: func() {
+		if _, err := NewAppManager(storage, nil).UpdateAppInTenant(ctx, "t1", clientID, UpdateAppOptions{Name: &name}); err != nil {
+			t.Errorf("UpdateAppInTenant: %v", err)
+		}
+	}}
+	var shown []Application
+	app, err := NewAppManager(NewBackendStorage(hooked), nil).rotateAgentCredential(ctx, "t1", clientID, []string{"files:read"},
+		func(stored *Application) { shown = append(shown, *stored) })
+	if err != nil {
+		t.Fatalf("rotateAgentCredential: %v", err)
+	}
+	stored, err := storage.GetAppByTenant(ctx, "t1", clientID)
+	if err != nil {
+		t.Fatalf("GetAppByTenant: %v", err)
+	}
+	if stored.Name != name || app.Name != name {
+		t.Errorf("the rename is lost: stored %q, returned %q", stored.Name, app.Name)
+	}
+	if !validInTenant(t, storage, "t1", clientID, app.ClientSecret) {
+		t.Error("the returned secret does not authenticate")
+	}
+	if len(shown) != 2 {
+		t.Fatalf("beforeWrite saw %d records, want one a round", len(shown))
+	}
+	last := shown[1]
+	if last.Name != stored.Name || last.ClientSecret != stored.ClientSecret || !last.Updated.Equal(stored.Updated) {
+		t.Errorf("beforeWrite saw %+v, stored is %+v", last, stored)
+	}
+	if shown[0].ClientSecret != last.ClientSecret {
+		t.Error("the secret was generated again")
+	}
+}
+
+// busyAppKV renames the application after every read of its record.
+type busyAppKV struct {
+	guardedStoreKV
+	key   string
+	reads int
+}
+
+func (k *busyAppKV) Get(ctx context.Context, key string) ([]byte, error) {
+	data, err := k.guardedStoreKV.Get(ctx, key)
+	if err != nil || key != k.key {
+		return data, err
+	}
+	k.reads++
+	app, err := decodeApp("test", "", data)
+	if err != nil {
+		return nil, err
+	}
+	app.ResourcePrefix += "x"
+	next, err := json.Marshal(app)
+	if err != nil {
+		return nil, err
+	}
+	return data, k.guardedStoreKV.Put(ctx, key, next)
+}
+
+// TestAppEdits_LosingEveryRoundIsAConflict proves an edit that never writes
+// over the record it read says so and changes nothing.
+func TestAppEdits_LosingEveryRoundIsAConflict(t *testing.T) {
+	const clientID = "app_t1_edited"
+	for name, edit := range appEdits(clientID) {
+		t.Run(name, func(t *testing.T) {
+			kv := newMockKVStore()
+			storage := NewBackendStorage(kv)
+			secret := createSecretApp(t, storage, "t1", clientID)
+			busy := &busyAppKV{guardedStoreKV: guardedStore(t, kv), key: appKey("t1", clientID)}
+			err := edit(NewAppManager(NewBackendStorage(busy), nil))
+			var coded *dberrors.QBError
+			if !errors.As(err, &coded) || coded.Code != dberrors.ErrConflict {
+				t.Errorf("the edit = %v, want a conflict", err)
+			}
+			if want := 2 * guardedAppRounds; busy.reads != want {
+				t.Errorf("%d reads, want %d", busy.reads, want)
+			}
+			if !validInTenant(t, storage, "t1", clientID, secret) {
+				t.Error("the secret does not authenticate any more")
+			}
+		})
+	}
+}
+
+// TestAppEdits_GrantorIsAskedEveryRound proves the scopes of an update are
+// checked again on the record a later round read.
+func TestAppEdits_GrantorIsAskedEveryRound(t *testing.T) {
+	const clientID = "app_tenant-1_edited"
+	kv := newMockKVStore()
+	storage := NewBackendStorage(kv)
+	createSecretApp(t, storage, "tenant-1", clientID)
+	rbac := newGrantorRBAC()
+	hooked := &readHookKV{guardedStoreKV: guardedStore(t, kv), key: appKey("tenant-1", clientID), hook: func() {
+		if _, err := NewAppManager(storage, nil).RotateSecretInTenant(context.Background(), "tenant-1", clientID); err != nil {
+			t.Errorf("RotateSecretInTenant: %v", err)
+		}
+	}}
+	// The round that loses its write ends the caller's role.
+	revoking := &replaceHookStorage{BackendStorage: NewBackendStorage(hooked), after: func() {
+		rbac.permsByRole["reader"] = nil
+	}}
+	scopes := []string{"x:read"}
+	mgr := NewAppManager(revoking, nil, WithGrantorPermissions(&fakePermissionResolver{client: rbac}))
+	_, err := mgr.UpdateAppInTenant(grantorContext("reader"), "tenant-1", clientID, UpdateAppOptions{Scopes: &scopes})
+	assertForbidden(t, err)
+	assertAppUnchanged(t, NewAppManager(storage, nil), clientID, "", nil)
+}
+
+// replaceHookStorage runs after behind every conditional replace.
+type replaceHookStorage struct {
+	*BackendStorage
+	after func()
+}
+
+func (s *replaceHookStorage) ReplaceAppIf(ctx context.Context, tenantID, clientID string, owned func(*Application) bool, next *Application) (bool, error) {
+	won, err := s.BackendStorage.ReplaceAppIf(ctx, tenantID, clientID, owned, next)
+	s.after()
+	return won, err
+}
+
+// TestAppEdits_RecordDeletedMeanwhile proves an edit of an application that is
+// deleted after it was read is not found and writes nothing.
+func TestAppEdits_RecordDeletedMeanwhile(t *testing.T) {
+	const clientID = "app_t1_edited"
+	for name, edit := range appEdits(clientID) {
+		t.Run(name, func(t *testing.T) {
+			kv := newMockKVStore()
+			storage := NewBackendStorage(kv)
+			createSecretApp(t, storage, "t1", clientID)
+			hooked := &readHookKV{guardedStoreKV: guardedStore(t, kv), key: appKey("t1", clientID), hook: func() {
+				if err := storage.DeleteAppByTenant(context.Background(), "t1", clientID); err != nil {
+					t.Errorf("DeleteAppByTenant: %v", err)
+				}
+			}}
+			if err := edit(NewAppManager(NewBackendStorage(hooked), nil)); !dberrors.IsNotFound(err) {
+				t.Errorf("the edit = %v, want not found", err)
+			}
+			if left := len(kv.(*mockKVStore).data); left != 0 {
+				t.Errorf("%d keys are left, want none", left)
+			}
+		})
+	}
+}
