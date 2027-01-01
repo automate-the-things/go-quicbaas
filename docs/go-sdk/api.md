@@ -132,7 +132,7 @@ client, err := quicbaas.NewClient("host", quicbaas.WithHostSocket())
 | `ClusterMgmt()` | `Cluster()`, `Health()`, `Operations()`, `Cache()`, `Registry()`, `QRDBCluster()`, `Services()` |
 | `Security()` | `Auth()`, `KMS()`, `Secrets()`, `Crypto()`, `Certificate()`, `CertificateExt()`, `DynamicSecrets()`, `RBAC()`, `SealStore()`, `TenantDEK()`, `ACME()`, `Trust()`, `Attestation()`, `TPMPolicy()`, `SSH()`, `Barrier()`, `Ceremony()`, `Credentials()`, `QRDBAudit()`, `SecretResolver()` |
 | `Identity()` | `IAM()` |
-| `Search()` | `Vector()`, `TimeSeries()`, `QRDBTimeSeries()` |
+| `Search()` | `Vector()`, `TimeSeries()`, `QRDBTimeSeries()`, `QRDBVector()` |
 | `Storage()` | `Backup()`, `ObjectStorage()`, `ObjectStorageAdmin()`, `ObjectTransfer()`, `ParameterStore()`, `QRDBBackup()` |
 | `Async()` | `Scheduler()`, `Messaging()` |
 | `AI()` | `Embedding()`, `QRDBEmbedding()`, `Ollama()`, `RAG()` |
