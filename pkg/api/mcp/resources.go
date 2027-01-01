@@ -44,19 +44,45 @@ type resourceEntry struct {
 	tool        string
 	// arguments maps an address variable to the tool argument it fills.
 	arguments map[string]string
+	// view makes the resource from the tool's result. When it is nil the
+	// resource is the result itself.
+	view resourceView
 }
+
+// resourceView makes a resource from the result of its entry's tool. It may
+// call a further tool on s only when that tool is public, because the caller
+// is authorized for the entry's tool alone.
+type resourceView func(ctx context.Context, s *Server, result interface{}) (interface{}, error)
 
 // resourceTable holds the addresses a client can read. The tools named here
 // scope themselves to the caller's tenant, so no entry names a tenant.
-//
-// quicbaas://cluster/nodes, quicbaas://cluster/shards and
-// quicbaas://metrics/summary are absent because no tool returns those objects.
 var resourceTable = []resourceEntry{
 	{
 		address:     "quicbaas://cluster/status",
 		name:        "Cluster status",
 		description: "The status of the cluster, with its nodes and shards",
 		tool:        "quicbaas_cluster_status",
+	},
+	{
+		address:     "quicbaas://cluster/nodes",
+		name:        "Cluster nodes",
+		description: "The nodes of the cluster status",
+		tool:        "quicbaas_cluster_status",
+		view:        clusterStatusPart("nodes"),
+	},
+	{
+		address:     "quicbaas://cluster/shards",
+		name:        "Cluster shards",
+		description: "The shards of the cluster status",
+		tool:        "quicbaas_cluster_status",
+		view:        clusterStatusPart("shards"),
+	},
+	{
+		address:     "quicbaas://metrics/summary",
+		name:        "Metrics summary",
+		description: "The counters of the cache and the health of the node",
+		tool:        "quicbaas_cache_stats",
+		view:        metricsSummary,
 	},
 	{
 		address:     "quicbaas://cache/stats",
@@ -135,7 +161,7 @@ type ResourceContent struct {
 	Address string
 	// MIMEType is the media type of Result once it is encoded.
 	MIMEType string
-	// Result is the tool's result, unchanged.
+	// Result is the tool's result, or the entry's view of it.
 	Result interface{}
 }
 
@@ -161,6 +187,45 @@ type resourcePermissionError struct {
 // Error implements the error interface.
 func (e *resourcePermissionError) Error() string {
 	return "mcp: resource " + e.address + ": tool " + e.tool + " has no permission entry"
+}
+
+// resourcePartError reports a tool result without the part a resource shows.
+type resourcePartError struct {
+	part string
+}
+
+// Error implements the error interface.
+func (e *resourcePartError) Error() string {
+	return "mcp: tool result has no part " + e.part
+}
+
+// clusterStatusPart gives the view that keeps one list of the cluster status.
+// A list the service left unset is empty, and a result without it is an error.
+func clusterStatusPart(part string) resourceView {
+	return func(_ context.Context, _ *Server, result interface{}) (interface{}, error) {
+		status, ok := result.(map[string]interface{})
+		if !ok {
+			return nil, &resourcePartError{part: part}
+		}
+		list, ok := status[part]
+		if !ok {
+			return nil, &resourcePartError{part: part}
+		}
+		if list == nil {
+			list = []interface{}{}
+		}
+		return map[string]interface{}{part: list}, nil
+	}
+}
+
+// metricsSummary adds the health of the node to the cache statistics. The
+// health tool is public, so the permission of the statistics is enough.
+func metricsSummary(ctx context.Context, s *Server, cacheStats interface{}) (interface{}, error) {
+	health, err := s.InvokeTool(ctx, "qrdb_health", nil)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]interface{}{"cache": cacheStats, "health": health}, nil
 }
 
 // ModuleResources lists the readable resources in table order, each with the
@@ -212,6 +277,11 @@ func (s *Server) ReadResource(ctx context.Context, address string) (*ResourceCon
 		result, err := s.InvokeTool(ctx, entry.tool, args)
 		if err != nil {
 			return nil, err
+		}
+		if entry.view != nil {
+			if result, err = entry.view(ctx, s, result); err != nil {
+				return nil, err
+			}
 		}
 		return &ResourceContent{Address: address, MIMEType: resourceMIMEType, Result: result}, nil
 	}
