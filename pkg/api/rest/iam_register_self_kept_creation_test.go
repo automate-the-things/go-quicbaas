@@ -245,8 +245,9 @@ func (r refusingCreates) CreateTenant(context.Context, iam.CreateTenantOptions) 
 }
 
 // TestProvisionRegistration_ArmsForWhatACreateMayLeave: while the record cannot
-// be read, every failed create may have left its record, except a refusal that names another owner of the
-// ID and does not report a rollback of its own that failed.
+// be read, every failed create may have left its record, except a refusal that
+// names another owner of the ID and does not report a rollback of its own that
+// failed.
 func TestProvisionRegistration_ArmsForWhatACreateMayLeave(t *testing.T) {
 	failedRollback := &iam.TenantRollbackError{TenantID: "acme-inc", Err: errors.New("store down")}
 	tests := []struct {
@@ -327,6 +328,11 @@ func TestProvisionRegistration_ArmsForARecordItMovesOnFrom(t *testing.T) {
 	require.NotEqual(t, sess.registrationID, left.SelfRegistration.ID, "each create has its own registration ID")
 	require.Len(t, k.timers.all(), 1)
 
+	// The lost create holds the record for a minute, which is over at the
+	// expiry. The tenant manager reads the real clock, so the lease ends here.
+	left.Provisioning.LeaseUntil = time.Now().Add(-time.Second)
+	require.NoError(t, k.storage.DeleteTenant(context.Background(), "acme-inc"))
+	require.NoError(t, k.storage.CreateTenant(context.Background(), left))
 	k.clock.at = afterExpiry()
 	k.timers.all()[0].fire()
 
