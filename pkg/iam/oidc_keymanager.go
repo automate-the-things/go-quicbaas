@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -61,8 +62,15 @@ type keyEntry struct {
 // atomically so the hot signing/verification paths never take a lock. Rotation
 // builds a new snapshot and swaps the pointer.
 type keySnapshot struct {
-	current  keyEntry
+	current keyEntry
+	// previous holds the superseded versions of the version record that
+	// still verify, rotationOverlap of them.
 	previous []keyEntry
+	// displaced holds the key this node held in place of the stored one
+	// until a re-read replaced it, at most displacedOverlap of them. It only
+	// verifies, sits outside the rotation overlap so it takes no version's
+	// place there, and leaves at the next version of the key.
+	displaced []keyEntry
 	// adopted holds the keys adopted from another backend (the pre-upgrade
 	// key AdoptPreviousFromXKMSBackend keeps). They only verify: they are
 	// published and resolvable by kid but never sign, and they sit outside
@@ -79,6 +87,10 @@ type keySnapshot struct {
 // rotation continue to verify until they expire, while the JWKS publishes both
 // the current and previous public keys.
 const rotationOverlap = 1
+
+// displacedOverlap is the number of keys a node keeps verifiable after the
+// stored key took their place.
+const displacedOverlap = 1
 
 // SigningKeyManager owns the OIDC token signing key material backed by xkms
 // (and therefore by whatever keystore xkms is configured with: software,
@@ -114,14 +126,24 @@ type SigningKeyManager struct {
 	// in Unix nanoseconds.
 	lastRefreshWarn atomic.Int64
 
+	// lastRefusalWarn is when a refused key ID was last logged, in Unix
+	// nanoseconds.
+	lastRefusalWarn atomic.Int64
+
+	// recordVersion is the current version the version record named when it
+	// was last read; 0 when there was no record.
+	recordVersion atomic.Uint32
+
 	// lastUnknownKIDRefresh is when a token naming a kid the manager did
 	// not hold last re-read the version record, in Unix nanoseconds.
 	lastUnknownKIDRefresh atomic.Int64
 
 	// unknownKIDMu guards unknownKIDFlight, the unknown-kid refresh in
-	// flight (nil when none is).
+	// flight (nil when none is), and unknownKIDErr, the outcome of the last
+	// one, which holds until the next may start.
 	unknownKIDMu     sync.Mutex
 	unknownKIDFlight *unknownKIDFlight
+	unknownKIDErr    error
 
 	// routineMu guards routineFlight, the routine refresh in flight (nil
 	// when none is).
@@ -155,6 +177,29 @@ func rotationLockFor(backend string) (RotationLock, bool) {
 	v, _ := rotationLocks.Load(backend)
 	rl, ok := v.(RotationLock)
 	return rl, ok
+}
+
+// signingKeyLoggers maps a backend name to the logger its key managers use.
+var signingKeyLoggers sync.Map // map[backend]*slog.Logger
+
+// SetSigningKeyLogger makes every signing key manager on backend, a dedicated
+// tenant's included, log through log. A nil log removes it, and the managers
+// log through slog's default logger.
+func SetSigningKeyLogger(backend string, log *slog.Logger) {
+	if log == nil {
+		signingKeyLoggers.Delete(backend)
+		return
+	}
+	signingKeyLoggers.Store(backend, log)
+}
+
+// log returns the logger of the manager's backend.
+func (m *SigningKeyManager) log() *slog.Logger {
+	v, _ := signingKeyLoggers.Load(m.storeType)
+	if log, ok := v.(*slog.Logger); ok {
+		return log
+	}
+	return slog.Default()
 }
 
 // AdoptionCutoffs is the cluster-wide record of when a key adopted from
@@ -217,7 +262,7 @@ const signingKeyRefreshInterval = time.Second
 const signingKeyRereadInterval = 10 * time.Second
 
 // signingKeyRefreshWarnInterval is how often a manager logs that a background
-// refresh of its key failed.
+// refresh of its key failed, and how often it logs that it refused a key ID.
 const signingKeyRefreshWarnInterval = 30 * time.Second
 
 // refreshNow is the clock the routine refresh reads; tests replace it.
@@ -246,6 +291,37 @@ type UnknownKIDRefreshTimeoutError struct {
 
 func (e *UnknownKIDRefreshTimeoutError) Error() string {
 	return fmt.Sprintf("iam: refresh of signing key %q for an unknown kid did not complete within %v", e.CN, e.Timeout)
+}
+
+// UnknownKIDRefreshError is returned to a lookup of a kid the manager does not
+// hold when the stored keys could not be read: whether the key exists is not
+// known, so the lookup can be tried again.
+type UnknownKIDRefreshError struct {
+	CN    string
+	Cause error
+}
+
+// Error implements the error interface.
+func (e *UnknownKIDRefreshError) Error() string {
+	return fmt.Sprintf("iam: signing key %q could not be read for an unknown kid: %v", e.CN, e.Cause)
+}
+
+// Unwrap returns the read error.
+func (e *UnknownKIDRefreshError) Unwrap() error {
+	return e.Cause
+}
+
+// SigningKeyRecordMissingError reports that the version record of a key is
+// absent although the manager holds a later version than the first: a rotation
+// wrote the record, so the store read does not show the key's state.
+type SigningKeyRecordMissingError struct {
+	CN      string
+	Version uint32
+}
+
+// Error implements the error interface.
+func (e *SigningKeyRecordMissingError) Error() string {
+	return fmt.Sprintf("iam: the version record of signing key %q is absent, version %d is held", e.CN, e.Version)
 }
 
 // SigningKeyRefreshTimeoutError is returned to a lookup or signer waiting on
@@ -619,7 +695,7 @@ func NewSigningKeyManagerFromXKMSBackend(cn, tenantID, storeType string) (*Signi
 	// The kid is public: the JWKS carries it. Nodes sharing the backend log
 	// the same one.
 	snap := m.load()
-	slog.Info("iam: signing key loaded",
+	m.log().Info("iam: signing key loaded",
 		"cn", cn, "tenant", tenantID, "backend", storeType, "kid", snap.current.kid, "version", snap.version)
 	return m, nil
 }
@@ -723,13 +799,53 @@ func (m *SigningKeyManager) runRoutineRefresh(ctx context.Context, cancel contex
 // warnRefreshFailed logs the failure of a background refresh, which its
 // callers are not told of, at most once per signingKeyRefreshWarnInterval.
 func (m *SigningKeyManager) warnRefreshFailed(ctx context.Context, err error) {
-	last := m.lastRefreshWarn.Load()
-	now := refreshNow()
-	if now.Sub(time.Unix(0, last)) < signingKeyRefreshWarnInterval || !m.lastRefreshWarn.CompareAndSwap(last, now.UnixNano()) {
+	if !warnDue(&m.lastRefreshWarn) {
 		return
 	}
-	slog.WarnContext(ctx, "iam: could not refresh the signing key, keeping the keys held",
+	m.log().WarnContext(ctx, "iam: could not refresh the signing key, keeping the keys held",
 		"cn", m.cn, "tenant", m.tenantID, "backend", m.storeType, "error", err)
+}
+
+// warnDue reports whether signingKeyRefreshWarnInterval has passed since
+// last, and then sets last to now.
+func warnDue(last *atomic.Int64) bool {
+	prev, now := last.Load(), refreshNow()
+	return now.Sub(time.Unix(0, prev)) >= signingKeyRefreshWarnInterval && last.CompareAndSwap(prev, now.UnixNano())
+}
+
+// maxLoggedKID bounds the refused key ID in a log line: it comes from a token
+// that is not verified. A key ID the manager derives is shorter.
+const maxLoggedKID = 128
+
+// warnRefusedKID logs that kid is refused after the stored keys were read,
+// with the key IDs held and the record's current version, at most once per
+// signingKeyRefreshWarnInterval. Key IDs are public: the JWKS carries them.
+func (m *SigningKeyManager) warnRefusedKID(ctx context.Context, kid string) {
+	snap := m.load()
+	if snap == nil || !warnDue(&m.lastRefusalWarn) {
+		return
+	}
+	record := "none"
+	if v := m.recordVersion.Load(); v != 0 {
+		record = strconv.FormatUint(uint64(v), 10)
+	}
+	m.log().WarnContext(ctx, "iam: refused a token, its signing key id is not among the stored keys",
+		"cn", m.cn, "tenant", m.tenantID, "backend", m.storeType,
+		"refused_kid", kid[:min(len(kid), maxLoggedKID)],
+		"current_kid", snap.current.kid,
+		"previous_kids", entryKIDs(snap.previous),
+		"displaced_kids", entryKIDs(snap.displaced),
+		"adopted_kids", entryKIDs(snap.adopted),
+		"record_version", record)
+}
+
+// entryKIDs returns the key IDs of entries.
+func entryKIDs(entries []keyEntry) []string {
+	kids := make([]string, len(entries))
+	for i := range entries {
+		kids[i] = entries[i].kid
+	}
+	return kids
 }
 
 // refreshLocked is Refresh with rotateMu held. It reads the stored key itself
@@ -742,7 +858,9 @@ func (m *SigningKeyManager) refreshLocked(ctx context.Context, reread bool) erro
 	}
 	// An adopted key past its cutoff leaves the snapshot.
 	if live := m.liveAdopted(prev.adopted); len(live) != len(prev.adopted) {
-		prev = &keySnapshot{current: prev.current, previous: prev.previous, adopted: live, version: prev.version}
+		next := *prev
+		next.adopted = live
+		prev = &next
 		m.snap.Store(prev)
 	}
 	svc, err := xkmssdk.Get()
@@ -758,6 +876,11 @@ func (m *SigningKeyManager) refreshLocked(ctx context.Context, reread bool) erro
 	if err != nil {
 		return err
 	}
+	recorded := uint32(0)
+	if found {
+		recorded = rec.Current
+	}
+	m.recordVersion.Store(recorded)
 	if !found || rec.Current == prev.version {
 		if !reread {
 			return nil
@@ -826,7 +949,7 @@ func (m *SigningKeyManager) rereadLocked(ctx context.Context, attrs *xkmssdk.Key
 	}
 	previous = previous[:min(len(previous), rotationOverlap)]
 	m.snap.Store(&keySnapshot{current: stored, previous: previous, adopted: prev.adopted, version: prev.version})
-	slog.WarnContext(ctx, "iam: this node held another signing key than the stored one and now uses the stored one",
+	m.log().WarnContext(ctx, "iam: this node held another signing key than the stored one and now uses the stored one",
 		"cn", m.cn, "tenant", m.tenantID, "backend", m.storeType,
 		"held_kid", prev.current.kid, "stored_kid", stored.kid, "version", version)
 	return nil
@@ -913,9 +1036,10 @@ func (m *SigningKeyManager) SignerForKID(kid string) (crypto.Signer, error) {
 
 // PublicForKID returns the public key for the given kid, searching the current
 // key and any retained previous keys. It returns UnknownKeyIDError when no key
-// matches. A kid it does not hold waits on the unknown-kid refresh no longer
-// than ctx allows, and no longer than the refresh's own bound; so does a
-// kid it holds on the routine refresh.
+// matches, and UnknownKIDRefreshError when none does and the stored keys could
+// not be read. A kid it does not hold waits on the unknown-kid refresh no
+// longer than ctx allows, and no longer than the refresh's own bound; so does
+// a kid it holds on the routine refresh.
 func (m *SigningKeyManager) PublicForKID(ctx context.Context, kid string) (crypto.PublicKey, error) {
 	pub, err := m.refreshedPublicForKID(ctx, kid)
 	if errors.As(err, new(*UnknownKeyIDError)) {
@@ -923,7 +1047,10 @@ func (m *SigningKeyManager) PublicForKID(ctx context.Context, kid string) (crypt
 		if err := m.refreshForUnknownKID(ctx); err != nil {
 			return nil, err
 		}
-		return m.publicForKID(kid)
+		pub, err = m.publicForKID(kid)
+		if m.versioned() && errors.As(err, new(*UnknownKeyIDError)) {
+			m.warnRefusedKID(ctx, kid)
+		}
 	}
 	return pub, err
 }
@@ -953,7 +1080,9 @@ func (m *SigningKeyManager) refreshedPublicForKID(ctx context.Context, kid strin
 // its own ctx is live: a canceled request returns ctx's error at once. The
 // refresh runs detached from any one request, so a canceled request does not
 // abort it for the rest, and under unknownKIDRefreshBound; a waiter still
-// waiting at the bound gets *UnknownKIDRefreshTimeoutError. The refresh
+// waiting at the bound gets *UnknownKIDRefreshTimeoutError. A refresh
+// that could not read the stored keys returns *UnknownKIDRefreshError to its
+// waiters and to the misses of the rest of its interval. The refresh
 // stays in flight until its worker exits, so however long a stalled store
 // keeps the worker, no second worker starts beside it.
 func (m *SigningKeyManager) refreshForUnknownKID(ctx context.Context) error {
@@ -966,8 +1095,10 @@ func (m *SigningKeyManager) refreshForUnknownKID(ctx context.Context) error {
 	if flight == nil {
 		now := time.Now().UnixNano()
 		if time.Duration(now-m.lastUnknownKIDRefresh.Load()) < unknownKIDRefreshInterval {
+			// The last refresh answers for the interval, failed or not.
+			err := m.unknownKIDErr
 			m.unknownKIDMu.Unlock()
-			return nil
+			return err
 		}
 		m.lastUnknownKIDRefresh.Store(now)
 		flight = &unknownKIDFlight{done: make(chan struct{})}
@@ -990,7 +1121,8 @@ func (m *SigningKeyManager) refreshForUnknownKID(ctx context.Context) error {
 
 // runUnknownKIDRefresh is flight's worker: it re-reads the version record
 // under ctx, which ends at bound, then retires flight and releases its
-// waiters, with *UnknownKIDRefreshTimeoutError when the bound passed first.
+// waiters, with *UnknownKIDRefreshTimeoutError when the bound passed first
+// and *UnknownKIDRefreshError when the stored keys could not be read.
 // It waits for rotateMu no longer than ctx allows, so a rotation holding
 // rotateMu while it waits on a lease holds the worker no longer than the
 // bound.
@@ -1000,6 +1132,7 @@ func (m *SigningKeyManager) runUnknownKIDRefresh(ctx context.Context, cancel con
 		unknownKIDWorkerHook(-1)
 		m.unknownKIDMu.Lock()
 		m.unknownKIDFlight = nil
+		m.unknownKIDErr = flight.err
 		m.unknownKIDMu.Unlock()
 		close(flight.done)
 	}()
@@ -1009,6 +1142,7 @@ func (m *SigningKeyManager) runUnknownKIDRefresh(ctx context.Context, cancel con
 	if err := m.rotateMu.LockContext(ctx); err == nil {
 		if err := m.refreshLocked(ctx, true); err != nil {
 			m.warnRefreshFailed(ctx, err)
+			flight.err = &UnknownKIDRefreshError{CN: m.cn, Cause: err}
 		}
 		m.rotateMu.Unlock()
 	}

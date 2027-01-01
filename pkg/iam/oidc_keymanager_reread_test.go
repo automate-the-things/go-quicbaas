@@ -45,7 +45,15 @@ func (s *rereadStorage) Get(ctx context.Context, key string) ([]byte, error) {
 // setupRereadBackend registers rereadSigningBackend beside the shared one.
 func setupRereadBackend(t *testing.T) *rereadStorage {
 	t.Helper()
-	setupSharedSigningXKMS(t)
+	keys, _ := setupRereadStores(t)
+	return keys
+}
+
+// setupRereadStores is setupRereadBackend that returns the store of the
+// key-version records too.
+func setupRereadStores(t *testing.T) (*rereadStorage, *countingStorage) {
+	t.Helper()
+	records := setupSharedSigningXKMS(t)
 	keys := &rereadStorage{StorageBackend: xkmssdk.NewStorageMemory()}
 	software, err := xkmssdk.NewSoftwareBackend(&xkmssdk.SoftwareBackendConfig{KeyStorage: keys})
 	if err != nil {
@@ -61,7 +69,7 @@ func setupRereadBackend(t *testing.T) *rereadStorage {
 	if err := xkms.RegisterBackend(rereadSigningBackend, backend); err != nil {
 		t.Fatalf("register backend: %v", err)
 	}
-	return keys
+	return keys, records
 }
 
 // newRereadManager builds a node's manager of the signing key on backend.
@@ -143,7 +151,7 @@ func TestOIDCProvider_ForeignKeyNodeReadsStoredKeyAgain(t *testing.T) {
 // TestSigningKeyManager_FailedRereadKeepsKeysAndLogsOnce proves a store that
 // cannot be read leaves the snapshot as it is, that the failure is logged
 // once per interval on both background paths, and that the lookup's answer
-// stays UnknownKeyIDError.
+// is UnknownKIDRefreshError with the cause: the kid may be a stored key's.
 func TestSigningKeyManager_FailedRereadKeepsKeysAndLogsOnce(t *testing.T) {
 	keys := setupRereadBackend(t)
 	advance := fakeRefreshClock(t)
@@ -157,8 +165,9 @@ func TestSigningKeyManager_FailedRereadKeepsKeysAndLogsOnce(t *testing.T) {
 	lookup := func() {
 		t.Helper()
 		m.lastUnknownKIDRefresh.Store(0)
-		if _, err := m.PublicForKID(context.Background(), storedKID); !errors.As(err, new(*UnknownKeyIDError)) {
-			t.Fatalf("lookup while the store is down: %v, want UnknownKeyIDError", err)
+		_, err := m.PublicForKID(context.Background(), storedKID)
+		if !errors.As(err, new(*UnknownKIDRefreshError)) || !errors.Is(err, errRereadStorage) {
+			t.Fatalf("lookup while the store is down: %v, want UnknownKIDRefreshError with its cause", err)
 		}
 		if m.load() != held {
 			t.Fatal("a failed read replaced the snapshot")

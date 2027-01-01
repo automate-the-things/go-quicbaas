@@ -95,7 +95,13 @@ type sharedSigningNode struct {
 // the shared backend, with tenantID (when not "") holding a dedicated key.
 func newSharedSigningNode(t *testing.T, tenantID string) *sharedSigningNode {
 	t.Helper()
-	global, err := NewSigningKeyManagerFromXKMSBackend(OIDCSigningKeyCN, "", sharedSigningBackend)
+	return newSigningNodeOn(t, tenantID, sharedSigningBackend)
+}
+
+// newSigningNodeOn is newSharedSigningNode on the named backend.
+func newSigningNodeOn(t *testing.T, tenantID, backend string) *sharedSigningNode {
+	t.Helper()
+	global, err := NewSigningKeyManagerFromXKMSBackend(OIDCSigningKeyCN, "", backend)
 	if err != nil {
 		t.Fatalf("global signing key manager: %v", err)
 	}

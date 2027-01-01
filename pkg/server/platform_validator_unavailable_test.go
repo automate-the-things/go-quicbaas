@@ -8,15 +8,18 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	qrdbmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/require"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
@@ -81,6 +84,26 @@ func TestPlatformBearerAuthenticator_StoreStallIsUnavailable(t *testing.T) {
 			},
 			mode: offline,
 			want: qrdbmw.AuthFailureUnavailable,
+		},
+		{
+			name: "unknown kid refresh failed",
+			keyFunc: func(context.Context, string) (crypto.PublicKey, error) {
+				return nil, &iam.UnknownKIDRefreshError{CN: "oidc-signing", Cause: errors.New("key not found")}
+			},
+			mode: offline,
+			want: qrdbmw.AuthFailureUnavailable,
+			check: func(t *testing.T, err error) {
+				var target *iam.UnknownKIDRefreshError
+				require.ErrorAs(t, err, &target)
+			},
+		},
+		{
+			name: "unknown key id after a refresh",
+			keyFunc: func(context.Context, string) (crypto.PublicKey, error) {
+				return nil, &iam.UnknownKeyIDError{KID: "never-issued"}
+			},
+			mode: offline,
+			want: qrdbmw.AuthFailureUnauthenticated,
 		},
 		{
 			name:     "liveness backend failure",
@@ -169,4 +192,58 @@ func TestPlatformBearerAuthenticator_StoreStallIsUnavailable(t *testing.T) {
 			require.Equal(t, tc.want, qrdbmw.ClassifyAuthError(&qrdbmw.AuthChainError{Err: err}), "error: %v", err)
 		})
 	}
+}
+
+// unreadableKV fails the reads of a storage while down is set.
+type unreadableKV struct {
+	xkmssdk.StorageBackend
+	down atomic.Bool
+}
+
+// Get delegates the read, or fails while the storage is down.
+func (s *unreadableKV) Get(ctx context.Context, key string) ([]byte, error) {
+	if s.down.Load() {
+		return nil, errors.New("read failed: timeout")
+	}
+	return s.StorageBackend.Get(ctx, key)
+}
+
+// TestPlatformBearerAuthenticator_UnreadableSigningKeyRecovers proves a node
+// that cannot read the key a peer rotated to answers a token signed with it
+// as unavailable, accepts the same token once the read works, without a
+// restart, and refuses a token under a key ID no key has as a bad credential.
+func TestPlatformBearerAuthenticator_UnreadableSigningKeyRecovers(t *testing.T) {
+	t.Cleanup(dbxkms.Reset)
+	initOIDCSigningDefault(t)
+	store := &unreadableKV{StorageBackend: xkmssdk.NewStorageMemory()}
+	software, err := xkmssdk.NewSoftwareBackend(&xkmssdk.SoftwareBackendConfig{KeyStorage: store})
+	require.NoError(t, err)
+	backend, err := xkmssdk.NewServiceBackend(&xkmssdk.ServiceBackendConfig{
+		Backend:     software,
+		CertStorage: xkmssdk.NewStorageMemory(),
+	})
+	require.NoError(t, err)
+	require.NoError(t, dbxkms.RegisterBackend(oidcSigningBackendName, backend))
+	iam.SetRotationLock(oidcSigningBackendName, nil)
+
+	a, b := newPlatformBearerNode(t, ""), newPlatformBearerNode(t, "")
+	require.NoError(t, a.global.Rotate())
+	kid, signer, _ := a.global.Current()
+	auth := &platformBearerAuthenticator{validator: b.validator}
+	classOf := func(tok string) qrdbmw.AuthFailureClass {
+		_, err := auth.authenticateAuthorization(context.Background(), "Bearer "+tok)
+		require.Error(t, err)
+		return qrdbmw.ClassifyAuthError(&qrdbmw.AuthChainError{Err: err})
+	}
+	tok := signPlatformAccessToken(t, signer, kid)
+
+	store.down.Store(true)
+	require.Equal(t, qrdbmw.AuthFailureUnavailable, classOf(tok))
+
+	store.down.Store(false)
+	require.Eventually(t, func() bool {
+		_, err := b.validator.ValidatePlatformToken(context.Background(), tok)
+		return err == nil
+	}, 5*time.Second, 20*time.Millisecond)
+	require.Equal(t, qrdbmw.AuthFailureUnauthenticated, classOf(signPlatformAccessToken(t, signer, "never-issued")))
 }

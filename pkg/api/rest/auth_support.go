@@ -356,7 +356,8 @@ func bearerCheckStoreUnavailable(err error) bool {
 	}
 	var keyRefresh *iam.SigningKeyRefreshTimeoutError
 	var kidRefresh *iam.UnknownKIDRefreshTimeoutError
-	return errors.As(err, &keyRefresh) || errors.As(err, &kidRefresh)
+	var kidRead *iam.UnknownKIDRefreshError
+	return errors.As(err, &keyRefresh) || errors.As(err, &kidRefresh) || errors.As(err, &kidRead)
 }
 
 // livenessCauseIsNotFound reports whether a liveness check failed because
