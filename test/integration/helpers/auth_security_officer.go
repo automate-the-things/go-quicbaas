@@ -90,49 +90,6 @@ func NewSecurityOfficerHTTPClient(t *testing.T, timeout time.Duration) *http.Cli
 	return securityOfficerAuth.httpClient(t, timeout)
 }
 
-// SecurityOfficerCredential returns the Security Officer of the cluster at
-// baseURL as a client presents it: its system tenant, its PIV certificate
-// and key, and the bearer it last logged in for with its expiry. The
-// Security Officer is enrolled on first use, by the same registry the
-// suite's gRPC credentials and HTTP client use, so a process enrols one and
-// ReleaseSecurityOfficer deletes it.
-func SecurityOfficerCredential(ctx context.Context, baseURL string) (*ProvisionedTenant, error) {
-	bearer, err := securityOfficerAuth.bearer(ctx, baseURL)
-	if err != nil {
-		return nil, err
-	}
-	key := strings.TrimRight(baseURL, "/")
-	securityOfficerAuth.Lock()
-	defer securityOfficerAuth.Unlock()
-	principal, ok := securityOfficerAuth.principals[key]
-	if !ok {
-		return nil, &PrincipalAuthError{Principal: securityOfficerName, Step: "export", TenantID: qrdbsdk.SystemTenantID,
-			Cause: &SecurityOfficerNotEnrolledError{BaseURL: baseURL}}
-	}
-	loginURL := key
-	if principal.loginURL != "" {
-		loginURL = principal.loginURL
-	}
-	return &ProvisionedTenant{
-		TenantID:             principal.tenantID,
-		AdminCertPEM:         principal.certPEM,
-		AdminKeyPEM:          principal.keyPEM,
-		AdminBearer:          bearer,
-		AdminBearerExpiresAt: principal.tokens[loginURL].ExpiresAt,
-	}, nil
-}
-
-// SecurityOfficerNotEnrolledError reports that no Security Officer is
-// enrolled for a cluster after its login returned.
-type SecurityOfficerNotEnrolledError struct {
-	// BaseURL is the cluster asked for.
-	BaseURL string
-}
-
-func (e *SecurityOfficerNotEnrolledError) Error() string {
-	return "no security officer is enrolled for " + e.BaseURL
-}
-
 // ReleaseSecurityOfficer deletes the Security Officer user enrolled in each
 // cluster and forgets it. Its tenant is the system tenant, which stays.
 func ReleaseSecurityOfficer() error {
