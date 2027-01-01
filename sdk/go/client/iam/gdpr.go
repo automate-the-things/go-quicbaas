@@ -112,6 +112,10 @@ const (
 	ConsentStatusWithdrawn
 	// ConsentStatusExpired means consent has expired.
 	ConsentStatusExpired
+	// ConsentStatusDenied means consent was asked for and refused.
+	ConsentStatusDenied
+	// ConsentStatusPending means consent was asked for and not yet answered.
+	ConsentStatusPending
 )
 
 // String returns the string representation of the consent status.
@@ -123,6 +127,10 @@ func (s ConsentStatus) String() string {
 		return "withdrawn"
 	case ConsentStatusExpired:
 		return "expired"
+	case ConsentStatusDenied:
+		return "denied"
+	case ConsentStatusPending:
+		return "pending"
 	default:
 		return "unknown"
 	}
@@ -153,6 +161,10 @@ func (s *ConsentStatus) UnmarshalJSON(data []byte) error {
 			*s = ConsentStatusWithdrawn
 		case "expired":
 			*s = ConsentStatusExpired
+		case "denied":
+			*s = ConsentStatusDenied
+		case "pending":
+			*s = ConsentStatusPending
 		default:
 			return &UnknownEnumValueError{Enum: "consent status", Value: strVal}
 		}
