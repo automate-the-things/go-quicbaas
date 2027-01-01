@@ -403,6 +403,45 @@ func TestHTTPTransport_FetchPreKeyBundle(t *testing.T) {
 	}
 }
 
+// TestHTTPTransport_FetchedBundleEncryptsToItsOwner: a bundle made by the
+// package's own store survives the service's wire form. Alice encrypts with
+// what the transport fetched and Bob reads the text.
+func TestHTTPTransport_FetchedBundleEncryptsToItsOwner(t *testing.T) {
+	alice, bob, published, ok := newPublishedBundle(t)
+	if !ok {
+		return
+	}
+	enc := base64.StdEncoding.EncodeToString
+	resp := signalapi.PreKeyResponseEntity{
+		IdentityKey: enc(published.IdentityKey),
+		Devices: []signalapi.PreKeyResponseItemEntity{{
+			DeviceId:       uint64(published.DeviceID),
+			RegistrationId: published.RegistrationID,
+			SignedPreKey: &signalapi.SignedPreKeyEntity{
+				KeyId: uint64(published.SignedPreKeyID), PublicKey: enc(published.SignedPreKeyPub), Signature: enc(published.SignedPreKeySig),
+			},
+			PreKey: &signalapi.PreKeyEntity{KeyId: uint64(published.PreKeyID), PublicKey: enc(published.PreKeyPub)},
+			PqPreKey: &signalapi.KEMSignedPreKeyEntity{
+				KeyId: uint64(published.KyberPreKeyID), PublicKey: enc(published.KyberPreKeyPub), Signature: enc(published.KyberPreKeySig),
+			},
+		}},
+	}
+	tr, _ := newTransport(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if err := json.NewEncoder(w).Encode(&resp); err != nil {
+			t.Errorf("encode the bundle: %v", err)
+		}
+	}))
+	fetched, err := tr.FetchPreKeyBundle(context.Background(), SignalAccount{ACI: bundleAliceACI, Password: "p"}, bundleBobACI, 1)
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	envs, err := encryptWithBundle(alice, fetched)
+	if err != nil {
+		t.Fatalf("encrypt with the fetched bundle: %v", err)
+	}
+	requireHelloBob(t, bob, envs)
+}
+
 func TestHTTPTransport_FetchPreKeyBundle_Error(t *testing.T) {
 	tr, _ := newTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no", http.StatusNotFound)
