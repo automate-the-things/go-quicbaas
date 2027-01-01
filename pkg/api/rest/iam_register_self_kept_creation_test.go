@@ -18,6 +18,7 @@ package rest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -293,20 +294,19 @@ func (r refusingCreates) CreateTenant(context.Context, iam.CreateTenantOptions) 
 }
 
 // TestProvisionRegistration_ArmsForWhatACreateMayLeave: while the record cannot
-// be read, every failed create may have left its record, except a refusal that
-// names another owner of the ID and does not report a rollback of its own that
-// failed.
+// be read, every failed create may have left its record, whatever its error
+// says. Each gets a recheck at the expiry, and never the tenant's own timer,
+// which may be another registration's.
 func TestProvisionRegistration_ArmsForWhatACreateMayLeave(t *testing.T) {
 	failedRollback := &iam.TenantRollbackError{TenantID: "acme-inc", Err: errors.New("store down")}
 	tests := []struct {
-		name  string
-		err   error
-		armed int
+		name string
+		err  error
 	}{
-		{"storage failure", errors.New("store down"), 1},
-		{"already exists", &dberrors.QBError{Code: dberrors.ErrAlreadyExists}, 0},
-		{"another creation runs", &dberrors.QBError{Code: dberrors.ErrConflict}, 0},
-		{"already exists, own record not removed", &dberrors.QBError{Code: dberrors.ErrAlreadyExists, Err: failedRollback}, 1},
+		{"storage failure", errors.New("store down")},
+		{"already exists", &dberrors.QBError{Code: dberrors.ErrAlreadyExists}},
+		{"another creation runs", &dberrors.QBError{Code: dberrors.ErrConflict}},
+		{"already exists, own record not removed", &dberrors.QBError{Code: dberrors.ErrAlreadyExists, Err: failedRollback}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -316,7 +316,10 @@ func TestProvisionRegistration_ArmsForWhatACreateMayLeave(t *testing.T) {
 			err := k.handler.provisionRegistration(context.Background(), refusingCreates{err: tt.err, readErr: errors.New("store down")}, nil, sess, "")
 
 			require.Same(t, tt.err, err)
-			require.Len(t, k.timers.all(), tt.armed)
+			require.Len(t, k.timers.all(), 1)
+			require.InDelta(t, time.Until(sess.expiresAt), k.timers.all()[0].wait, float64(time.Minute))
+			_, recheck := k.sweeper.timers.Load(recheckKey{tenantID: "acme-inc", registrationID: sess.registrationID})
+			require.True(t, recheck, "the timer is a recheck of this registration")
 		})
 	}
 }
@@ -361,6 +364,208 @@ func TestProvisionRegistration_ArmsForItsOwnRecord(t *testing.T) {
 // TestProvisionRegistration_ArmsForARecordItMovesOnFrom: a create that lost an
 // answer and then finds its ID retired leaves its record, and the registration
 // goes on under the next ID. The record it left has its timer.
+// unreadableRecords is the production tenant manager, whose record reads fail
+// while fails is above zero.
+type unreadableRecords struct {
+	*iam.DefaultTenantManager
+
+	fails int
+}
+
+func (u *unreadableRecords) TenantRecord(ctx context.Context, id string) (*iam.Tenant, error) {
+	if u.fails > 0 {
+		u.fails--
+		return nil, errors.New("store down")
+	}
+	return u.DefaultTenantManager.TenantRecord(ctx, id)
+}
+
+// registerUnreadable provisions a registration whose create loses an engine
+// answer and is then refused with a conflict, so that it leaves its record,
+// while the record cannot be read. It returns the registration's recheck.
+func (k *keptCreation) registerUnreadable(t *testing.T) (*unreadableRecords, *registrationSession, *fakeTimer) {
+	t.Helper()
+	tenants := &unreadableRecords{DefaultTenantManager: k.tenants, fails: 1}
+	k.sweeper.tenants = tenants
+	k.engine.answers = []error{&qrdbsdk.NotLeaderError{ShardID: 1}, qrdbsdk.ErrMigrationInProgress}
+	sess := &registrationSession{
+		tenantID:   "acme-inc",
+		tenantName: "Acme Inc",
+		email:      "jane@acme.example",
+		expiresAt:  time.Now().Add(selfRegistrationSessionTTL),
+	}
+	before := len(k.timers.all())
+	svc := k.handler.server.service.(*selfRegService)
+	err := k.handler.provisionRegistration(context.Background(), tenants, svc.store, sess, "")
+	require.True(t, dberrors.Is(err, dberrors.ErrConflict), "err: %v", err)
+	record, err := k.storage.GetTenant(context.Background(), "acme-inc")
+	require.NoError(t, err, "the lost answer leaves the record")
+	require.Equal(t, sess.registrationID, record.SelfRegistration.ID)
+	timers := k.timers.all()
+	require.Len(t, timers, before+1)
+	require.InDelta(t, time.Until(sess.expiresAt), timers[before].wait, float64(time.Minute))
+	return tenants, sess, timers[before]
+}
+
+// endLease ends the lease of acme-inc's creation. The tenant manager reads the
+// real clock, and the lease is over at the expiry.
+func (k *keptCreation) endLease(t *testing.T) {
+	t.Helper()
+	k.rewrite(t, "acme-inc", func(record *iam.Tenant) {
+		mark := *record.Provisioning
+		mark.LeaseUntil = time.Now().Add(-time.Second)
+		record.Provisioning = &mark
+	})
+}
+
+func (k *keptCreation) requireGone(t *testing.T) {
+	t.Helper()
+	_, err := k.storage.GetTenant(context.Background(), "acme-inc")
+	require.True(t, dberrors.IsNotFound(err), "err: %v", err)
+}
+
+// TestRegistrationRecheck_SettlesItsOwnRecord: a record that could be read
+// again at the expiry, or only after further failures, is discarded. The
+// failures are repeated with a growing wait and leave the tenant's timer alone.
+func TestRegistrationRecheck_SettlesItsOwnRecord(t *testing.T) {
+	for _, fails := range []int{0, 2} {
+		t.Run(fmt.Sprintf("%d failed reads", fails), func(t *testing.T) {
+			k := newKeptCreation(t)
+			tenants, _, recheck := k.registerUnreadable(t)
+			k.endLease(t)
+			k.sweeper.arm(context.Background(), "acme-inc", time.Hour)
+			other := k.timers.all()[1]
+			k.clock.at = afterExpiry()
+			tenants.fails = fails
+
+			for attempt := 1; attempt <= fails; attempt++ {
+				recheck.fire()
+				timers := k.timers.all()
+				require.Len(t, timers, 2+attempt)
+				recheck = timers[1+attempt]
+				require.Equal(t, registrationRetryDelay(attempt), recheck.wait)
+				_, err := k.storage.GetTenant(context.Background(), "acme-inc")
+				require.NoError(t, err)
+			}
+			recheck.fire()
+
+			k.requireGone(t)
+			require.Len(t, k.timers.all(), 2+fails, "nothing is left to look at")
+			require.False(t, other.stopped.Load(), "the tenant's own timer keeps its time")
+			k.sweeper.failures.Range(func(key, _ any) bool {
+				t.Errorf("failure count left for %v", key)
+				return true
+			})
+		})
+	}
+}
+
+// TestRegistrationRecheck_RetriesAFailedDiscard: the record is the
+// registration's, but its creation still holds it. The discard is retried under
+// the tenant's own timer.
+func TestRegistrationRecheck_RetriesAFailedDiscard(t *testing.T) {
+	k := newKeptCreation(t)
+	_, _, recheck := k.registerUnreadable(t)
+	k.clock.at = afterExpiry()
+
+	recheck.fire()
+
+	_, err := k.storage.GetTenant(context.Background(), "acme-inc")
+	require.NoError(t, err)
+	timers := k.timers.all()
+	require.Len(t, timers, 2)
+	require.Equal(t, registrationRetryDelay(1), timers[1].wait)
+	_, armed := k.sweeper.timers.Load("acme-inc")
+	require.True(t, armed)
+}
+
+// TestRegistrationRecheck_LeavesWhatIsNotItsOwn: a record of another
+// registration, an operator's tenant and a missing record end the recheck.
+func TestRegistrationRecheck_LeavesWhatIsNotItsOwn(t *testing.T) {
+	t.Run("another registration's", func(t *testing.T) {
+		k := newKeptCreation(t)
+		_, _, recheck := k.registerUnreadable(t)
+		k.endLease(t)
+		k.rewrite(t, "acme-inc", func(record *iam.Tenant) {
+			record.SelfRegistration = &iam.TenantSelfRegistration{ID: "theirs", Expires: afterExpiry().Add(time.Hour)}
+		})
+		k.sweeper.arm(context.Background(), "acme-inc", time.Hour)
+		theirs := k.timers.all()[1]
+		k.clock.at = afterExpiry()
+
+		recheck.fire()
+
+		record, err := k.storage.GetTenant(context.Background(), "acme-inc")
+		require.NoError(t, err)
+		require.Equal(t, "theirs", record.SelfRegistration.ID)
+		require.Empty(t, record.SelfRegistration.Holder, "the registration was not claimed")
+		require.Len(t, k.timers.all(), 2)
+		require.False(t, theirs.stopped.Load(), "the other registration's timer keeps its time")
+	})
+
+	t.Run("an operator's tenant", func(t *testing.T) {
+		k := newKeptCreation(t)
+		_, _, recheck := k.registerUnreadable(t)
+		k.rewrite(t, "acme-inc", func(record *iam.Tenant) {
+			record.Provisioning = nil
+			record.SelfRegistration = nil
+		})
+		k.clock.at = afterExpiry()
+
+		recheck.fire()
+
+		_, err := k.storage.GetTenant(context.Background(), "acme-inc")
+		require.NoError(t, err)
+		require.Len(t, k.timers.all(), 1)
+	})
+
+	t.Run("none", func(t *testing.T) {
+		k := newKeptCreation(t)
+		_, _, recheck := k.registerUnreadable(t)
+		require.NoError(t, k.storage.DeleteTenant(context.Background(), "acme-inc"))
+		k.clock.at = afterExpiry()
+
+		recheck.fire()
+
+		k.requireGone(t)
+		require.Len(t, k.timers.all(), 1)
+	})
+}
+
+// TestRegistrationRecheck_KeepsOnePerRegistration: two registrations of one
+// tenant ID each have their own recheck.
+func TestRegistrationRecheck_KeepsOnePerRegistration(t *testing.T) {
+	k := newKeptCreation(t)
+	ctx := context.Background()
+
+	k.sweeper.recheck(ctx, "acme-inc", "first", time.Minute)
+	k.sweeper.recheck(ctx, "acme-inc", "second", time.Hour)
+
+	timers := k.timers.all()
+	require.Len(t, timers, 2)
+	require.False(t, timers[0].stopped.Load())
+	require.False(t, timers[1].stopped.Load())
+}
+
+// TestRegistrationRecheck_StopCancelsIt: a stopped server has no recheck left,
+// and one that fires meanwhile neither reads nor arms.
+func TestRegistrationRecheck_StopCancelsIt(t *testing.T) {
+	k := newKeptCreation(t)
+	tenants, sess, recheck := k.registerUnreadable(t)
+	k.clock.at = afterExpiry()
+	tenants.fails = 1
+
+	k.sweeper.stop()
+
+	require.True(t, recheck.stopped.Load())
+	recheck.fire()
+	require.Equal(t, 1, tenants.fails, "the record is not read after the stop")
+	k.sweeper.recheck(context.Background(), "acme-inc", sess.registrationID, time.Second)
+	require.Len(t, k.timers.all(), 1)
+	_, err := k.storage.GetTenant(context.Background(), "acme-inc")
+	require.NoError(t, err)
+}
+
 func TestProvisionRegistration_ArmsForARecordItMovesOnFrom(t *testing.T) {
 	k := newKeptCreation(t)
 	k.seeder.lost = false

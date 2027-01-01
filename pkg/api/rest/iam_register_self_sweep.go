@@ -67,8 +67,10 @@ type registrationSweeper struct {
 	now       func() time.Time
 	afterFunc func(time.Duration, func()) registrationTimer
 
-	timers   sync.Map // tenant ID -> registrationTimer
-	failures sync.Map // tenant ID -> consecutive failed discards (int)
+	// Both maps are keyed by the tenant ID for a discard, and by a recheckKey
+	// for a recheck.
+	timers   sync.Map // key -> registrationTimer
+	failures sync.Map // key -> consecutive failures (int)
 	stopped  atomic.Bool
 }
 
@@ -149,30 +151,89 @@ func (s *registrationSweeper) settle(ctx context.Context, tenant *iam.Tenant) er
 	return err
 }
 
-// arm schedules the tenant to be settled again after wait. Nothing is armed
-// once the sweeper has stopped; a timer armed while stop runs is cancelled
-// here, so none outlives the server.
+// arm schedules the tenant to be settled again after wait, in place of its
+// earlier timer.
 func (s *registrationSweeper) arm(ctx context.Context, tenantID string, wait time.Duration) {
+	s.schedule(tenantID, wait, func() {
+		s.settled(ctx, tenantID, s.expire(ctx, tenantID))
+	})
+}
+
+// settled records the outcome of an expired registration's discard: a failed
+// one is retried.
+func (s *registrationSweeper) settled(ctx context.Context, tenantID string, err error) {
+	if err != nil {
+		s.logger.WithError(err).Error("iam.self_registration: discarding an expired registration failed")
+		s.retry(ctx, tenantID, err)
+		return
+	}
+	s.failures.Delete(tenantID)
+}
+
+// schedule runs fire after wait, in place of the earlier timer under key.
+// Nothing is armed once the sweeper has stopped; a timer armed while stop runs
+// is cancelled here, so none outlives the server.
+func (s *registrationSweeper) schedule(key any, wait time.Duration, fire func()) {
 	if s.stopped.Load() {
 		return
 	}
 	timer := s.afterFunc(wait, func() {
-		s.timers.Delete(tenantID)
-		if err := s.expire(ctx, tenantID); err != nil {
-			s.logger.WithError(err).Error("iam.self_registration: discarding an expired registration failed")
-			s.retry(ctx, tenantID, err)
-			return
-		}
-		s.failures.Delete(tenantID)
+		s.timers.Delete(key)
+		fire()
 	})
-	if previous, loaded := s.timers.Swap(tenantID, timer); loaded {
+	if previous, loaded := s.timers.Swap(key, timer); loaded {
 		if prev, ok := previous.(registrationTimer); ok {
 			prev.Stop()
 		}
 	}
-	if s.stopped.Load() && s.timers.CompareAndDelete(tenantID, timer) {
+	if s.stopped.Load() && s.timers.CompareAndDelete(key, timer) {
 		timer.Stop()
 	}
+}
+
+// recheckKey is the key of a recheck. It names the registration beside the
+// tenant ID, so a recheck never replaces the timer of another registration of
+// the same ID.
+type recheckKey struct {
+	tenantID, registrationID string
+}
+
+// recheck schedules a look after wait at the record that registration
+// registrationID may have left under tenantID, for a failed create whose
+// record could not be read. A record that is gone or that is not this
+// registration's ends it, and this registration's own is settled as at its
+// expiry. While the record cannot be read, the look is repeated with the
+// backoff of a failed discard.
+func (s *registrationSweeper) recheck(ctx context.Context, tenantID, registrationID string, wait time.Duration) {
+	key := recheckKey{tenantID: tenantID, registrationID: registrationID}
+	s.schedule(key, wait, func() {
+		if s.stopped.Load() || s.tenants == nil {
+			return
+		}
+		record, err := iam.TenantRecord(ctx, s.tenants, tenantID)
+		if err != nil && !dberrors.IsNotFound(err) {
+			s.logger.WithError(err).Error("iam.self_registration: reading the record of a failed registration failed")
+			s.recheck(ctx, tenantID, registrationID, registrationRetryDelay(s.failed(key)))
+			return
+		}
+		s.failures.Delete(key)
+		if err != nil || !isRegistrationRecord(record, registrationID) {
+			return
+		}
+		s.settled(ctx, tenantID, s.settle(ctx, record))
+	})
+}
+
+// failed counts one more consecutive failure under key and returns the count.
+func (s *registrationSweeper) failed(key any) int {
+	attempt := 1
+	if v, ok := s.failures.Load(key); ok {
+		if n, isInt := v.(int); isInt {
+			attempt = n + 1
+		}
+	}
+	s.failures.Store(key, attempt)
+	return attempt
 }
 
 // retry rearms the discard of tenantID after it failed with err, with a
@@ -186,14 +247,7 @@ func (s *registrationSweeper) retry(ctx context.Context, tenantID string, err er
 		s.failures.Delete(tenantID)
 		return
 	}
-	attempt := 1
-	if v, ok := s.failures.Load(tenantID); ok {
-		if n, isInt := v.(int); isInt {
-			attempt = n + 1
-		}
-	}
-	s.failures.Store(tenantID, attempt)
-	s.arm(ctx, tenantID, registrationRetryDelay(attempt))
+	s.arm(ctx, tenantID, registrationRetryDelay(s.failed(tenantID)))
 }
 
 // registrationRetryDelay is the wait before the attempt-th retry of a failed
@@ -232,7 +286,7 @@ func (s *registrationSweeper) expire(ctx context.Context, tenantID string) error
 	return s.settle(ctx, tenant)
 }
 
-// stop cancels every armed timer and arms no more. It is called on server
+// stop cancels every armed timer, rechecks included, and arms no more. It is called on server
 // shutdown.
 func (s *registrationSweeper) stop() {
 	s.stopped.Store(true)
