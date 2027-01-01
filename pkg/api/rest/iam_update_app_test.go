@@ -27,6 +27,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/rbactest"
 )
@@ -99,6 +101,48 @@ func TestUpdateApp_StoredFieldReachesApp(t *testing.T) {
 			app, err := mgr.GetAppInTenant(context.Background(), appsTenant, clientID)
 			require.NoError(t, err)
 			tt.check(t, app)
+		})
+	}
+}
+
+// denyOne denies the one permission it names, as a policy does, and allows
+// every other.
+type denyOne string
+
+func (d denyOne) Authorize(_ context.Context, _ *qrdbsdk.Identity, resource, action string) error {
+	if resource+":"+action == string(d) {
+		return &qrdbsdk.ABACPolicyDeniedError{}
+	}
+	return nil
+}
+
+// TestUpdateApp_RoutePermissionIsAskedAgain proves the decision on the
+// submitted scopes asks for the permission of the registered route too: a
+// policy that denies it refuses the update, one on another permission does not.
+func TestUpdateApp_RoutePermissionIsAskedAgain(t *testing.T) {
+	perm, ok := frozenRoutePermissions["PUT /api/v1/tenants/{tenant_id}/apps/{client_id}"]
+	require.True(t, ok)
+	for denied, want := range map[denyOne]int{
+		denyOne(perm.resource + ":" + perm.action): http.StatusForbidden,
+		"tenants:delete": http.StatusOK,
+	} {
+		t.Run(string(denied), func(t *testing.T) {
+			handler, cleanup := setupAppHandler(t)
+			defer cleanup()
+			clientID := registerUpdateTarget(t, handler)
+			mgr := handler.server.service.(*appMockService).manager
+			iam.WithGrantorAuthorizer(func() qrdbsdk.Authorizer { return denied })(mgr)
+
+			req := appRequest(t, http.MethodPut, map[string]interface{}{"scopes": []string{"kv:read"}},
+				map[string]string{"tenant_id": appsTenant, "client_id": clientID})
+			ctx := rbactest.CallerContext(req.Context(), "alice", appsTenant, appsKVReaderRole)
+			w := httptest.NewRecorder()
+			handler.UpdateApp(w, req.WithContext(withRoutePermission(ctx, perm.resource, perm.action)))
+			require.Equal(t, want, w.Code, "body: %s", w.Body.String())
+
+			app, err := mgr.GetAppInTenant(context.Background(), appsTenant, clientID)
+			require.NoError(t, err)
+			assert.Equal(t, want == http.StatusOK, len(app.Scopes) == 1, "scopes %v", app.Scopes)
 		})
 	}
 }

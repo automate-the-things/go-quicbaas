@@ -383,9 +383,19 @@ func (m *AppManager) UpdateApp(ctx context.Context, clientID string, opts Update
 
 // UpdateAppInTenant updates an application, requiring it to belong to tenantID.
 // An empty tenantID falls back to the unscoped lookup. Submitted scopes must
-// pass authorizeScopeGrant for the caller.
+// pass authorizeScopeGrant for the caller. It is for a request no permission
+// was asked for; a transport that authorized one uses UpdateAppForRoute.
 func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions) (*Application, error) {
-	return m.updateApp(ctx, tenantID, clientID, opts, m.scopeGrantAuthorizer(opts.RoutePermission))
+	return m.UpdateAppForRoute(ctx, tenantID, clientID, "", opts)
+}
+
+// UpdateAppForRoute is UpdateAppInTenant for a request the transport
+// authorized with the permission route. An update that submits permission
+// scopes asks for route once more, in the same decision as the scopes, so that
+// no policy change between the transport's decision and this one splits the
+// two. The transport names route, never the caller.
+func (m *AppManager) UpdateAppForRoute(ctx context.Context, tenantID, clientID string, route qrdbsdk.Permission, opts UpdateAppOptions) (*Application, error) {
+	return m.updateApp(ctx, tenantID, clientID, opts, m.scopeGrantAuthorizer(route))
 }
 
 // UpdateAppEmbedded updates an application of tenantID for the in-process
@@ -394,7 +404,7 @@ func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID s
 // reads the application, but asks for no permission.
 //
 // Only the in-process transport may call it: every transport a remote caller
-// reaches must use UpdateAppInTenant.
+// reaches must use UpdateAppForRoute or UpdateAppInTenant.
 func (m *AppManager) UpdateAppEmbedded(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions) (*Application, error) {
 	if err := requireAppTenant("iam.app.update", tenantID); err != nil {
 		return nil, err

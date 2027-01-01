@@ -662,9 +662,9 @@ func (a *IAMServiceAdapter) GetApp(ctx context.Context, tenantID, clientID strin
 // UpdateApp updates an existing application. The manager asks for the method's
 // permission again, together with the scopes the request submits.
 func (a *IAMServiceAdapter) UpdateApp(ctx context.Context, tenantID, clientID string, opts iam.UpdateAppOptions) (*iam.Application, error) {
-	route := grpcMethodPermissions[iampb.IAMService_UpdateApp_FullMethodName]
-	opts.RoutePermission = qrdbsdk.Permission(route.resource + ":" + route.action)
-	return a.appManager.UpdateAppInTenant(ctx, tenantID, clientID, opts)
+	perm := grpcMethodPermissions[iampb.IAMService_UpdateApp_FullMethodName]
+	route := qrdbsdk.Permission(perm.resource + ":" + perm.action)
+	return a.appManager.UpdateAppForRoute(ctx, tenantID, clientID, route, opts)
 }
 
 // DeleteApp deletes an application.

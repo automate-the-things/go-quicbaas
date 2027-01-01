@@ -401,14 +401,14 @@ func verbatimSet(scopes []string) map[string]struct{} {
 }
 
 // authorizeScopeUse asks the authorizer whether the caller may use route
-// (authorizeRoute) and each wanted scope in tenantID. The permission lists name what roles and tokens grant;
-// only the authorizer also applies the policies that deny a permission. A
-// wildcard scope is asked as every registered permission it stands for, so one
-// denied member refuses it. It also covers permissions that are not registered,
-// so the authorizer is then asked for those that rules name
-// (DenyRuleSet.unregistered), a rule that no such list answers refuses the
-// scope for the callers it selects (authorizeOpenRules), and a wildcard scope
-// with no known rules is unresolved.
+// (authorizeRoute) and each wanted scope in tenantID. The permission lists
+// name what roles and tokens grant; only the authorizer also applies the
+// policies that deny a permission. A wildcard scope is asked as every
+// registered permission it stands for, so one denied member refuses it. It
+// also covers permissions that are not registered, so the authorizer is then
+// asked for those that rules name (DenyRuleSet.unregistered), a rule that no
+// such list answers refuses the scope for the callers it selects
+// (authorizeOpenRules), and a wildcard scope with no known rules is unresolved.
 //
 // The authorizer gets the identity as the transport bound it, with its own
 // roles and scope grants, not the copy whose roles authorizeScopeGrant
