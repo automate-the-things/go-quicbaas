@@ -138,40 +138,55 @@ func (n *ownSessionsNode) ctx(t *testing.T) context.Context {
 // user creates an active account whose only role is the built-in role user.
 func (n *ownSessionsNode) user(t *testing.T, name string) *iam.User {
 	t.Helper()
-	role, err := n.identities.GetRoleByName(n.ctx(t), ownTenant, string(qrdbsdk.PermissionRoleUser))
+	return n.userIn(t, ownTenant, name)
+}
+
+// userIn is user for an account of another tenant.
+func (n *ownSessionsNode) userIn(t *testing.T, tenant, name string) *iam.User {
+	t.Helper()
+	ctx := qrdbsdk.ContextWithTenant(t.Context(), tenant)
+	role, err := n.identities.GetRoleByName(ctx, tenant, string(qrdbsdk.PermissionRoleUser))
 	require.NoError(t, err, "the node seeds the built-in role")
-	user, err := n.identities.CreateUser(n.ctx(t), ownTenant, iam.CreateUserOptions{
+	user, err := n.identities.CreateUser(ctx, tenant, iam.CreateUserOptions{
 		Email: name + "@example.com", Username: name, Lifecycle: iam.LifecycleActive,
 	})
 	require.NoError(t, err)
-	require.NoError(t, n.identities.AssignRole(n.ctx(t), ownTenant, user.ID, role.ID))
+	require.NoError(t, n.identities.AssignRole(ctx, tenant, user.ID, role.ID))
 	return user
 }
 
 // login mints the tokens of a new session of user and stores its record.
 func (n *ownSessionsNode) login(t *testing.T, user *iam.User, sid string) ownSession {
 	t.Helper()
-	refresh, _, err := n.provider.IssueSessionRefresh(n.ctx(t), iam.SessionRefreshOptions{
+	return n.loginWithKey(t, user, sid, nil)
+}
+
+// loginWithKey is login with tokens bound to a DPoP key, unless key is nil.
+func (n *ownSessionsNode) loginWithKey(t *testing.T, user *iam.User, sid string, key *ownDPoPKey) ownSession {
+	t.Helper()
+	ctx := qrdbsdk.ContextWithTenant(t.Context(), user.TenantID)
+	refresh, _, err := n.provider.IssueSessionRefresh(ctx, iam.SessionRefreshOptions{
 		Subject:  user.Username,
-		TenantID: ownTenant,
+		TenantID: user.TenantID,
 		Scopes:   []string{"openid"},
 		Session: iam.TokenSessionContext{
 			UserID:     user.ID,
 			Audience:   iam.BuildAudience(n.provider.Issuer(), ""),
 			AuthMethod: "fido2",
 			SessionID:  sid,
+			Jkt:        key.thumbprint(),
 		},
 	})
 	require.NoError(t, err)
-	renewed, err := n.provider.RefreshSession(n.ctx(t), iam.SessionRefreshRequest{RefreshToken: refresh})
+	renewed, err := n.provider.RefreshSession(ctx, key.renewal(t, refresh))
 	require.NoError(t, err)
-	account, err := n.identities.GetUser(n.ctx(t), ownTenant, user.ID)
+	account, err := n.identities.GetUser(ctx, user.TenantID, user.ID)
 	require.NoError(t, err)
-	n.callers[renewed.AccessToken] = &qrdbsdk.Identity{Subject: account.Username, TenantID: ownTenant, Roles: account.Roles}
+	n.callers[renewed.AccessToken] = &qrdbsdk.Identity{Subject: account.Username, TenantID: user.TenantID, Roles: account.Roles}
 	session := ownSession{sid: sid, access: renewed.AccessToken, refresh: renewed.RefreshToken}
-	require.NoError(t, n.srv.iamComponents.GetSessionManager().Create(n.ctx(t), &iam.SessionExt{
+	require.NoError(t, n.srv.iamComponents.GetSessionManager().Create(ctx, &iam.SessionExt{
 		ID:        session.recordID(),
-		TenantID:  ownTenant,
+		TenantID:  user.TenantID,
 		UserID:    user.ID,
 		TokenHash: "hash-" + sid,
 		ExpiresAt: time.Now().Add(time.Hour),
@@ -286,6 +301,87 @@ func TestOwnSessions_AnotherAccountRefused(t *testing.T) {
 			outcome, body = call(t, ownRequest{verb: ownRevokeAll, bearer: mine.access})
 			require.Equal(t, ownOK, outcome, body)
 			n.requireStands(t, "the caller ends all of its own", theirs)
+		})
+	}
+}
+
+// TestOwnSessions_SignOutNeedsTheCallersOwnToken: where a sign-out names an
+// access token, a token of another account is refused, whether the caller is of
+// its tenant or of another one and whether the token is bound to a key, and
+// that login goes on. The caller's own token signs out.
+func TestOwnSessions_SignOutNeedsTheCallersOwnToken(t *testing.T) {
+	n := newOwnSessionsNode(t)
+	const otherTenant = "globex"
+	provisionCertModeTenant(t, n.srv.iamComponents, otherTenant)
+	for _, name := range []string{"gRPC", "QUIC", "Unix", "MCP"} {
+		call := n.transports[name]
+		t.Run(name, func(t *testing.T) {
+			prefix := "signout-" + strings.ToLower(name)
+			owner := n.user(t, prefix+"-owner")
+			mine := n.login(t, n.user(t, prefix+"-caller"), prefix+"-mine")
+			foreign := n.login(t, n.userIn(t, otherTenant, prefix+"-foreign"), prefix+"-foreign")
+			key := newOwnDPoPKey(t)
+			for what, tc := range map[string]struct {
+				caller ownSession
+				key    *ownDPoPKey
+			}{
+				"another account":                   {caller: mine},
+				"another tenant":                    {caller: foreign},
+				"another account's key-bound token": {caller: mine, key: key},
+				"another tenant's key-bound token":  {caller: foreign, key: key},
+			} {
+				theirs := n.loginWithKey(t, owner, prefix+"-"+strings.ReplaceAll(what, " ", "-"), tc.key)
+				outcome, body := call(t, ownRequest{verb: ownLogout, bearer: tc.caller.access, token: theirs.access})
+				assert.Equal(t, ownForbidden, outcome, "%s: %s", what, body)
+				assert.NotContains(t, body, theirs.sid, what)
+				n.requireStands(t, what, theirs)
+				_, err := n.provider.RefreshSession(n.ctx(t), tc.key.renewal(t, theirs.refresh))
+				require.NoError(t, err, "%s: the refresh token no longer renews", what)
+			}
+
+			outcome, body := call(t, ownRequest{verb: ownLogout, bearer: mine.access, token: mine.access})
+			require.Equal(t, ownOK, outcome, body)
+			n.requireEnded(t, "the caller's own token", mine)
+		})
+	}
+}
+
+// TestOwnSessions_ServiceTokenSignsOutItselfOnly: a service token names no
+// account, so it ends with the request it authenticates, and no other one.
+func TestOwnSessions_ServiceTokenSignsOutItselfOnly(t *testing.T) {
+	n := newOwnSessionsNode(t)
+	app, err := n.srv.iamComponents.GetAppManager().RegisterApp(n.ctx(t), ownTenant, iam.RegisterAppOptions{
+		Name: "own-sessions-service", GrantTypes: []string{iam.GrantTypeClientCredentials},
+	})
+	require.NoError(t, err)
+	mint := func() string {
+		tokens, err := n.provider.Token(n.ctx(t), &iam.TokenRequest{
+			GrantType: iam.GrantTypeClientCredentials, ClientID: app.ClientID, ClientSecret: app.ClientSecret,
+		})
+		require.NoError(t, err)
+		return tokens.AccessToken
+	}
+	user := n.user(t, "service-owner")
+	for _, name := range []string{"REST", "gRPC", "Unix", "MCP"} {
+		call := n.transports[name]
+		t.Run(name, func(t *testing.T) {
+			service, other := mint(), mint()
+			login := n.login(t, user, "service-"+strings.ToLower(name))
+			if name != "REST" { // the REST sign-out names no token but its bearer
+				for what, token := range map[string]string{"another service token": other, "a user's token": login.access} {
+					outcome, body := call(t, ownRequest{verb: ownLogout, bearer: service, token: token})
+					assert.Equal(t, ownForbidden, outcome, "%s: %s", what, body)
+				}
+				outcome, body := call(t, ownRequest{verb: ownLogout, bearer: login.access, token: other})
+				assert.Equal(t, ownForbidden, outcome, "a user ends a service token: %s", body)
+			}
+			outcome, body := call(t, ownRequest{verb: ownLogout, bearer: service, token: service})
+			require.Equal(t, ownOK, outcome, body)
+			_, err := n.provider.ValidateAccessToken(n.ctx(t), service)
+			require.Error(t, err, "the service token still validates after its sign-out")
+			_, err = n.provider.ValidateAccessToken(n.ctx(t), other)
+			require.NoError(t, err, "the client's other token ended")
+			n.requireStands(t, "a service token", login)
 		})
 	}
 }

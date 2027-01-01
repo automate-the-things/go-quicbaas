@@ -15,6 +15,7 @@ package iam
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"strings"
@@ -79,13 +80,18 @@ func (e *SessionEndNotFoundError) Unwrap() error {
 	return ErrSessionNotFound
 }
 
-// SessionEndRefusedError reports a session record of another account or
-// another tenant. Nothing is ended.
+// SessionEndRefusedError reports a session record, or the access token of a
+// sign-out, that is not the caller's. Nothing is ended. SessionID is the id the
+// caller asked for; it is empty for a sign-out, where no claim of the refused
+// token is shown.
 type SessionEndRefusedError struct {
 	SessionID string
 }
 
 func (e *SessionEndRefusedError) Error() string {
+	if e.SessionID == "" {
+		return "iam: the access token is not the caller's"
+	}
 	return "iam: session belongs to another account: " + e.SessionID
 }
 
@@ -124,6 +130,30 @@ func (e *SessionEndError) Error() string {
 
 func (e *SessionEndError) Unwrap() error {
 	return e.Cause
+}
+
+// SessionCaller is the verified caller of a sign-out. It comes from the
+// authentication of the request, never from the access token to sign out.
+type SessionCaller struct {
+	// TenantID is the caller's tenant.
+	TenantID string
+	// UserID is the caller's account; zero for a caller that is no account.
+	UserID uint64
+	// Credential is the access token the request was authenticated with, or
+	// empty when it was authenticated in another way. Only a bearer that names
+	// no account is compared with it.
+	Credential string
+}
+
+// owns reports whether the caller may sign out bearer, whose verified claims
+// are given. An account may end any session of its own. A bearer that names no
+// account belongs to the caller only when the request was authenticated with
+// that very token.
+func (c SessionCaller) owns(bearer string, claims *Claims) bool {
+	if claims.UserID == 0 {
+		return c.Credential != "" && subtle.ConstantTimeCompare([]byte(c.Credential), []byte(bearer)) == 1
+	}
+	return claims.UserID == c.UserID && claims.TenantID == c.TenantID
 }
 
 // SessionEnder ends sessions of an account: the session records and every
@@ -307,11 +337,14 @@ func (e *SessionEnder) endSession(ctx context.Context, tenantID string, uid uint
 	return nil
 }
 
-// EndBearerSession signs out the login behind bearer, an access token: it ends
-// the bearer's session with every access and refresh token minted for it. The
-// tenant, the account and the session come from the bearer's verified claims
-// only. A bearer that names no account or no session, such as a service token,
-// has no session, and only the token itself is revoked.
+// EndBearerSession signs out the login behind bearer, an access token of
+// caller: it ends the bearer's session with every access and refresh token
+// minted for it. The session comes from the bearer's verified claims. A bearer
+// of another account or another tenant is refused with SessionEndRefusedError
+// before anything is revoked, and so is one that names no account, such as a
+// service token, unless the request was authenticated with that very token. A
+// bearer that names no account or no session has no session, and only the token
+// itself is revoked.
 //
 // The bearer is ended last, and only when no other token of the pass failed. So
 // a sign-out that could not end the refresh token leaves the bearer valid, and
@@ -324,13 +357,16 @@ func (e *SessionEnder) endSession(ctx context.Context, tenantID string, uid uint
 // because its session cannot be looked up. A bearer that does not validate
 // and a failing store are returned as errors, and an ender that can end nothing
 // refuses with SessionEndUnavailableError before it revokes the bearer.
-func (e *SessionEnder) EndBearerSession(ctx context.Context, bearer string) error {
+func (e *SessionEnder) EndBearerSession(ctx context.Context, caller SessionCaller, bearer string) error {
 	if _, err := e.tokenStorage(); err != nil {
 		return err
 	}
 	claims, err := e.provider.ValidateAccessToken(ctx, bearer)
 	if err != nil {
 		return err
+	}
+	if !caller.owns(bearer, claims) {
+		return &SessionEndRefusedError{}
 	}
 	if claims.TenantID != "" {
 		ctx = withTokenTenant(ctx, claims.TenantID)

@@ -265,15 +265,15 @@ func (m *xkmsLoginPlatformTokenModule) lifecycleProvider() *iam.OIDCProvider {
 	return m.server.iamComponents.GetOIDCProvider()
 }
 
-// revokeSessionToken signs out the login behind token: the token and the
-// refresh token of its session. Without session records it refuses with
+// revokeSessionToken signs out the login behind token, a token of caller: the
+// token and the refresh token of its session. Without session records it refuses with
 // iam.SessionEndUnavailableError and revokes nothing.
-func (m *xkmsLoginPlatformTokenModule) revokeSessionToken(ctx context.Context, provider *iam.OIDCProvider, token string) error {
+func (m *xkmsLoginPlatformTokenModule) revokeSessionToken(ctx context.Context, provider *iam.OIDCProvider, caller iam.SessionCaller, token string) error {
 	if m.revokeToken != nil {
 		return m.revokeToken(ctx, provider, token)
 	}
 	records := iam.SessionManagerRecords(m.server.iamComponents.GetSessionManager())
-	return iam.NewSessionEnder(provider, records).EndBearerSession(ctx, token)
+	return iam.NewSessionEnder(provider, records).EndBearerSession(ctx, caller, token)
 }
 
 // revokeSessionRefresh revokes the logout's refresh credential at provider,
@@ -458,7 +458,11 @@ func (m *xkmsLoginPlatformTokenModule) platformLogout(next http.HandlerFunc) htt
 				return
 			}
 		}
-		if err := m.revokeSessionToken(ctx, provider, bearer); err != nil {
+		// The bearer is the credential this request was authenticated with:
+		// authorizeLogoutBearer verified it, its DPoP proof and its client
+		// certificate. So its own tenant and account are the caller.
+		caller := iam.SessionCaller{TenantID: identity.TenantID, UserID: identity.UserID, Credential: bearer}
+		if err := m.revokeSessionToken(ctx, provider, caller, bearer); err != nil {
 			var ambiguous *iam.SessionEndAmbiguousError
 			var unavailable *iam.SessionEndUnavailableError
 			switch {
