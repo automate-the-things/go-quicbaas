@@ -4,7 +4,7 @@ ARG BUILD_TAGS="local quic raft rest rag timeseries vector qrdb_vector iam mcp h
 ARG PLAYWRIGHT_VERSION=v1.49.0-jammy
 
 # Stage 1: build the TypeScript SDK and the Svelte UI.
-FROM node:22-bookworm-slim AS ui-builder
+FROM node:25-bookworm-slim AS ui-builder
 
 WORKDIR /src
 
@@ -54,7 +54,7 @@ RUN CGO_ENABLED=0 GOOS=linux \
     go build -tags "${BUILD_TAGS}" -buildvcs=false -ldflags "-w -s" -o bin/quicbaasd ./cmd/quicbaasd
 
 # Stage 3: Playwright runner, daemon and e2e specs.
-FROM mcr.microsoft.com/playwright:v1.49.0-jammy AS runner
+FROM mcr.microsoft.com/playwright:v1.66.0-jammy AS runner
 
 # The daemon (static CGO_ENABLED=0 binary) runs alongside Playwright.
 COPY --from=daemon-builder /workspace/go-quicbaas/bin/quicbaasd /usr/local/bin/quicbaasd

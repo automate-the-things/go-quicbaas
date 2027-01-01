@@ -412,7 +412,7 @@ func (d *ReviewDispatcher) start(ctx context.Context, tenantID string, binding *
 
 // reviewerAccountHold answers why profile's reviewer cannot run now for lack of
 // a usable pooled account, or "" when it can (or when no checker is wired). It
-// is the one check both a dispatched review and a merge train's review ask.
+// is the one check every dispatched review asks.
 func reviewerAccountHold(ctx context.Context, accounts ReviewerAccountAvailability, tenantID string, binding *ProjectBinding, profile ReviewerProfile) (string, error) {
 	if accounts == nil {
 		return "", nil
@@ -481,9 +481,8 @@ func heldKey(tenantID, projectID string, pullRequest int, head, context string) 
 }
 
 // startReviewJob starts one review job of pullRequest by profile and answers
-// the job's id, empty when the engine took none. It is the one way a review job is started — the
-// dispatcher's, for a pull request somebody opened, and the merge train's, for
-// its own — so the two cannot describe a review differently.
+// the job's id, empty when the engine took none. It is the one way a review
+// job is started, so no two callers can describe a review differently.
 func startReviewJob(
 	ctx context.Context,
 	jobs JobStarter,

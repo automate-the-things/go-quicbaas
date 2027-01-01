@@ -322,6 +322,10 @@ jobs:
             emit "$HOSTED" "$HOSTED"
           fi
 
+      # v1.34: the full history for the changed-files diff. No credential is
+      # left in the checkout. CUSTOMIZE: scripts/docs-only.sh diffs the local
+      # history, so every event takes the full history.
+
   integration-test:
     name: Integration Tests
     # The preflight runner_docker pool, as ci.yml's Docker jobs.

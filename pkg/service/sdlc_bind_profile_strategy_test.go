@@ -33,7 +33,6 @@ func aiNativeServiceBinding(rig *sdlcServiceRig, strategy string) *sdlc.ProjectB
 	b.Reviewer = sdlc.ReviewerConfig{Agent: serviceReviewerAgent, Login: "codex", TokenSecretRef: profileStrategyReviewerToken}
 	b.Review.RequireIndependentReviewer = true
 	b.Review.RequireGreenChecks = true
-	b.MergeTrain.Disabled = false
 	b.Readiness.RequireAcceptanceCriteria = true
 	b.Readiness.SkipDependencies = false
 	return b

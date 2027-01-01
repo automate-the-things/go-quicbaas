@@ -16,6 +16,7 @@ package sdlc
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -28,8 +29,8 @@ func TestSF_TR_01_EpicBranchName(t *testing.T) {
 	if want := "issue/2362-epic-prs-and-trains"; got != want {
 		t.Fatalf("EpicBranch = %q, want %q", got, want)
 	}
-	if IsTrainBranch(got) {
-		t.Fatalf("IsTrainBranch(%q) = true, want false", got)
+	if strings.HasPrefix(got, "train/") || strings.HasPrefix(got, "queue/") {
+		t.Fatalf("EpicBranch = %q is a train branch, want an issue branch", got)
 	}
 
 	_, err = EpicBranch(IssueRef{Number: 0, Title: "x"})

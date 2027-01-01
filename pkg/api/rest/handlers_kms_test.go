@@ -54,7 +54,7 @@ func (m *MockKMSManager) GenerateKey(ctx context.Context, attrs *xkmssdk.KeyAttr
 	return args.Get(0), args.Error(1)
 }
 
-func (m *MockKMSManager) ImportKey(ctx context.Context, keyID string, material []byte, algorithm string) (interface{}, error) {
+func (m *MockKMSManager) ImportKey(ctx context.Context, keyID string, material []byte, algorithm string, _ bool) (interface{}, error) {
 	args := m.Called(ctx, keyID, material, algorithm)
 	if args.Get(0) == nil {
 		return nil, args.Error(1)
@@ -496,27 +496,19 @@ func TestHandleImportKey(t *testing.T) {
 		body           interface{}
 		setupMock      func(*testutil.MockQuicBaaS)
 		expectedStatus int
+		// kmsManagerOnly leaves only the untenanted KMS manager in place:
+		// the import must be refused without reaching it.
+		kmsManagerOnly bool
 	}{
 		{
-			name: "import key successfully",
+			name: "KMS manager without the KMS service is not used",
 			body: map[string]interface{}{
 				"key_material":    []byte("encrypted-key-material"),
 				"wrapping_key_id": "wrapping-key-123",
 			},
-			setupMock: func(m *testutil.MockQuicBaaS) {
-				mockKMSMgr := &MockKMSManager{}
-				mockKMSMgr.On("ImportKey", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&kms.KeyMetadata{
-					KeyID:     "imported-key-id",
-					Algorithm: "AES-256-GCM",
-					Version:   1,
-					State:     kms.KeyStateEnabled,
-					Created:   time.Now(),
-					Updated:   time.Now(),
-				}, nil).Once()
-				m.DisableKMS = true
-				m.On("KMSManager").Return(mockKMSMgr)
-			},
-			expectedStatus: http.StatusCreated,
+			setupMock:      func(m *testutil.MockQuicBaaS) {},
+			expectedStatus: http.StatusInternalServerError,
+			kmsManagerOnly: true,
 		},
 		{
 			name: "missing key material",
@@ -547,14 +539,11 @@ func TestHandleImportKey(t *testing.T) {
 				"wrapping_key_id": "wrapping-key-123",
 			},
 			setupMock: func(m *testutil.MockQuicBaaS) {
-				mockKMSMgr := &MockKMSManager{}
-				mockKMSMgr.On("ImportKey", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, &errors.QBError{
+				m.On("ImportKey", mock.Anything, mock.Anything).Return(nil, &errors.QBError{
 					Code: errors.ErrInternal,
 					Op:   "ImportKey",
 					Err:  assert.AnError,
 				}).Once()
-				m.DisableKMS = true
-				m.On("KMSManager").Return(mockKMSMgr)
 			},
 			expectedStatus: http.StatusInternalServerError,
 		},
@@ -565,6 +554,12 @@ func TestHandleImportKey(t *testing.T) {
 			server, mockService, cleanup := setupMockServer(t)
 			defer cleanup()
 			tt.setupMock(mockService)
+			var mockKMSMgr *MockKMSManager
+			if tt.kmsManagerOnly {
+				mockKMSMgr = &MockKMSManager{}
+				mockService.DisableKMS = true
+				mockService.On("KMSManager").Return(mockKMSMgr)
+			}
 
 			var bodyBytes []byte
 			if str, ok := tt.body.(string); ok {
@@ -579,6 +574,10 @@ func TestHandleImportKey(t *testing.T) {
 			server.HandleImportKey(w, req)
 
 			assert.Equal(t, tt.expectedStatus, w.Code)
+			if tt.kmsManagerOnly {
+				assert.Contains(t, w.Body.String(), ErrKMSServiceUnavailable.Error())
+				mockKMSMgr.AssertNotCalled(t, "ImportKey", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+			}
 		})
 	}
 }

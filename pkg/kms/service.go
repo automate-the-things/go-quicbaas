@@ -327,7 +327,7 @@ func (s *KMSService) GenerateKey(ctx context.Context, attrs *kctypes.KeyAttribut
 //
 // In multi-backend mode, the backend is selected based on key ID structure
 // or algorithm routing.
-func (s *KMSService) ImportKey(ctx context.Context, keyID string, material []byte, algorithm string) (interface{}, error) {
+func (s *KMSService) ImportKey(ctx context.Context, keyID string, material []byte, algorithm string, exportable bool) (interface{}, error) {
 	// Use default algorithm if none specified
 	if algorithm == "" {
 		algorithm = s.defaultAlgorithm
@@ -374,7 +374,7 @@ func (s *KMSService) ImportKey(ctx context.Context, keyID string, material []byt
 	}
 
 	// Import key via backend
-	metadata, err := backend.ImportKey(ctx, keyID, material, algorithm, nil)
+	metadata, err := backend.ImportKey(ctx, keyID, material, algorithm, map[string]interface{}{"exportable": exportable})
 	if err != nil {
 		if stderrors.Is(err, ErrXKMSKeyIDTooLong) {
 			return nil, &errors.QBError{
@@ -473,6 +473,30 @@ func (s *KMSService) GetKey(ctx context.Context, keyID string) (interface{}, err
 	}
 
 	return serviceMeta, nil
+}
+
+// KeyExportable reports whether the backend that holds keyID records it as
+// exportable. A backend that keeps its own exportability record
+// (XKMSBackend) is asked directly; any other backend answers from its own key metadata. Any error
+// is returned with false, so a caller that cannot verify refuses export.
+func (s *KMSService) KeyExportable(ctx context.Context, keyID string) (bool, error) {
+	backend, err := s.getBackendByKeyID(ctx, keyID)
+	if err != nil {
+		return false, err
+	}
+	if src, ok := backend.(interface {
+		KeyExportable(context.Context, string) (bool, error)
+	}); ok {
+		return src.KeyExportable(ctx, keyID)
+	}
+	meta, err := backend.GetKeyMetadata(ctx, keyID)
+	if err != nil {
+		return false, err
+	}
+	if meta == nil {
+		return false, ErrKeyNotFound
+	}
+	return meta.Exportable, nil
 }
 
 // CurrentKeyVersion returns keyID's current version from its backend's

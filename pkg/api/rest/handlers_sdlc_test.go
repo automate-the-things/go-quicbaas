@@ -224,6 +224,7 @@ func restBinding(id string) sdlc.ProjectBinding {
 		Verification:    []string{"make test"},
 		Review:          sdlc.ReviewPolicy{RequiredApprovals: 1},
 		MaxReviewRounds: 2,
+		OpenPRCap:       3,
 	}
 }
 

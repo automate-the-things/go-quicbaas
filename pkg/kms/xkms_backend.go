@@ -301,6 +301,9 @@ func (kb *XKMSBackend) CreateKey(ctx context.Context, attrs *kctypes.KeyAttribut
 			return nil, api.NewAsymmetricKeyGenerationError("XKMSBackend.CreateKey", err)
 		}
 	}
+	if err := kb.recordXKMSKeyExportable(ctx, &xattrs); err != nil {
+		return nil, kb.rollbackUnclaimedXKMSKey(ctx, &xattrs, err)
+	}
 	if err := kb.claimXKMSKey(ctx, &xattrs); err != nil {
 		return nil, kb.rollbackUnclaimedXKMSKey(ctx, &xattrs, err)
 	}
@@ -357,6 +360,7 @@ func (kb *XKMSBackend) ImportKey(ctx context.Context, keyID string, material []b
 
 	// Build key attributes for the imported key
 	attrs := kb.xkmsKeyAttributes(keyID, algorithm)
+	attrs.Exportable = options["exportable"] == true
 	if err := kb.checkXKMSKeyStorage(attrs); err != nil {
 		return nil, err
 	}
@@ -377,6 +381,9 @@ func (kb *XKMSBackend) ImportKey(ctx context.Context, keyID string, material []b
 
 	if err := xkms.ImportKeyMaterial(ctx, string(kb.backendType), attrs, material); err != nil {
 		return nil, api.NewKeyImportError("XKMSBackend.ImportKey", kind, err)
+	}
+	if err := kb.recordXKMSKeyExportable(ctx, attrs); err != nil {
+		return nil, kb.rollbackUnclaimedXKMSKey(ctx, attrs, err)
 	}
 	if err := kb.claimXKMSKey(ctx, attrs); err != nil {
 		return nil, kb.rollbackUnclaimedXKMSKey(ctx, attrs, err)
@@ -481,6 +488,51 @@ func xkmsProbedSymmetricAlgorithm(probed string, key kctypes.SymmetricKey) strin
 }
 
 // GetKeyMetadata retrieves metadata for a key.
+// KeyExportable reports whether keyID may be exported, from the
+// exportability record this backend wrote when it generated or imported the
+// key (see xkmsKeyExportableRecordPrefix for why go-xkms cannot answer). The
+// record is persisted with the ownership records, so the answer does not
+// depend on the metadata cache and survives a restart. A key with no record
+// (one written before the record existed) is answered from go-xkms's key
+// listing. It returns ErrKeyNotFound when the key does not resolve.
+func (kb *XKMSBackend) KeyExportable(ctx context.Context, keyID string) (bool, error) {
+	if !kb.IsAvailable(ctx) {
+		return false, ErrBackendNotReady
+	}
+	if keyID == "" {
+		return false, ErrKeyIDEmpty
+	}
+	meta, err := kb.GetKeyMetadata(ctx, keyID)
+	if err != nil {
+		return false, err
+	}
+	identity := kb.xkmsKeyIdentity(kb.xkmsKeyAttributes(keyID, meta.Algorithm))
+	exportable, found, err := kb.readXKMSKeyExportable(ctx, identity)
+	if err != nil {
+		return false, err
+	}
+	if found {
+		return exportable, nil
+	}
+	return kb.listedKeyExportable(ctx, keyID)
+}
+
+// listedKeyExportable answers KeyExportable from go-xkms's key listing, for a
+// key that has no exportability record.
+func (kb *XKMSBackend) listedKeyExportable(ctx context.Context, keyID string) (bool, error) {
+	records, err := xkms.ListKeys(ctx, string(kb.backendType))
+	if err != nil {
+		return false, fmt.Errorf("XKMSBackend.KeyExportable: list keys: %w", err)
+	}
+	name := xkmsKeyName(keyID)
+	for _, rec := range records {
+		if rec != nil && rec.CN == name {
+			return rec.Exportable, nil
+		}
+	}
+	return false, ErrKeyNotFound
+}
+
 func (kb *XKMSBackend) GetKeyMetadata(ctx context.Context, keyID string) (*KeyMetadata, error) {
 	if !kb.IsAvailable(ctx) {
 		return nil, ErrBackendNotReady

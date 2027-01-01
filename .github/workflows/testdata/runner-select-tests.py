@@ -1,6 +1,11 @@
 """runner-select-tests.py -- runs ci.yml's preflight step `Balanced runner
-pool (ruling 1137)` (ci-template v1.54, Tenant Agent ruling 1137, which
-replaces the hosted first rule of rulings 999 and 1024) against a fake
+pool (ruling 1137)` (ci-template v1.54, Tenant Agent ruling 1137; v1.85.2,
+hosted first, self-hosted takes the overflow; v1.86.1, which replaces the
+v1.86.0 rule: under CI_RUNNER_POOL=balanced an unset, 0 or non-integer
+CI_HOSTED_SHARE, CI_SELF_HOSTED_BIGDISK or CI_SELF_HOSTED_BIGDISK_DOCKER fails
+preflight, and a hosted backlog at the share, with the self-hosted pools under
+their caps and nothing of this repository queued there, sends the run
+self-hosted) against a fake
 Actions API and asserts the runs-on JSON it outputs.
 
 The code under test is read out of ci.yml, not copied: the `run: |` block of
@@ -298,7 +303,7 @@ case("C7 a 200 with no total_count: hosted, with a warning",
      [["runs?status=queued", 200, '{"workflow_runs":[]}']], HOSTED, HOSTED, ["::warning::", "no total_count"])
 # C8, C9, C12, C13 (v1.59): a list short of its total_count is a lower
 # bound, counted and still chosen from, with a notice; never hosted for it.
-case("C8 a run list short of its total: a lower bound, still chosen (self-hosted), with a notice",
+case("C8 a run list short of its total: a lower bound, still chosen (hosted), with a notice",
      [["runs?status=queued", 200, runs()],
       ["runs?status=in_progress&per_page=100&page=1", 200, runs(101, total=5)],
       ["runs?status=in_progress&per_page=100&page=2", 200, runs(total=5)],
@@ -465,16 +470,16 @@ case("W9 hosted backlogged at its share, self-hosted use higher but under its ca
 
 # M. v1.63: a push to main with CI_MAIN_RUNNER_LABEL (ML) and
 # CI_MAIN_RUNNER_LABEL_DOCKER (MLD) both set and valid takes the main-only
-# runners, with no count and no call; otherwise the v1.62 balance.
+# runners, with no count and no call; otherwise the pool balance.
 MAIN_ONLY = "main-only runners"
 case("M1 a push to main with ML and MLD set: the main-only runners, no call",
      WIN, '["self-hosted","linux","x64","main-a"]', '["self-hosted","linux","x64","main-b"]',
      ["::notice::", MAIN_ONLY, "ci-template v1.63"], ["::warning::"], calls=0, ml="main-a", mld="main-b")
-case("M2 a push to main with MLD empty: the v1.62 balance, silently",
+case("M2 a push to main with MLD empty: the pool balance, silently",
      WIN, SELF, SELF_D, ["run on the Dells"], [MAIN_ONLY, "::warning::"], ml="main-a")
-case("M3 a push to main with ML empty: the v1.62 balance, silently",
+case("M3 a push to main with ML empty: the pool balance, silently",
      WIN, SELF, SELF_D, ["run on the Dells"], [MAIN_ONLY, "::warning::"], mld="main-b")
-case("M4 an invalid ML: the v1.62 balance with a ::warning naming it",
+case("M4 an invalid ML: the pool balance with a ::warning naming it",
      WIN, SELF, SELF_D, ["::warning::", "CI_MAIN_RUNNER_LABEL='Main_A' is not a runner label", "run on the Dells"],
      [MAIN_ONLY + ", which"], ml="Main_A", mld="main-b")
 case("M5 an invalid MLD is shown with no shell or workflow syntax",

@@ -327,6 +327,10 @@ func TestPlanDockerfile_Errors(t *testing.T) {
 		{"COPY --chmod too short", "FROM img:1\nCOPY --chmod=75 <<EOF /x\ny\nEOF\n", 2, "octal"},
 		{"COPY --chmod too long", "FROM img:1\nCOPY --chmod=17777 <<EOF /x\ny\nEOF\n", 2, "octal"},
 		{"no FROM", "ARG A=1\n", 0, "no FROM"},
+		{"RUN --mount secret with no id", "FROM img:1\nRUN --mount=type=secret true\n", 2, "--mount"},
+		{"RUN --mount secret required", "FROM img:1\nRUN --mount=type=secret,id=s,required=true true\n", 2, "--mount"},
+		{"RUN --mount secret with a target", "FROM img:1\nRUN --mount=type=secret,id=s,target=/x true\n", 2, "--mount"},
+		{"RUN with a second flag", "FROM img:1\nRUN --mount=type=secret,id=s --network=none true\n", 2, "--network"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # The project's devcontainer: the one image every CI stage runs in.
 
 ARG GO_VERSION
