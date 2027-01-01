@@ -16,10 +16,12 @@ Editing one changes what a worker is told. The rules:
 - **Some literals may not be removed.** `worker_charter.md` must keep
   `SDLC-STOP:` and every stop code, because `turn.go` reads exactly those out
   of a worker's reply; the specification declares them from that file's own
-  constants and a save that drops one is refused by name.
+  constants and a save that drops one is refused by name. `reviewer_charter.md`
+  has a list of its own in `../prompt_set.go`.
 - The final newline is not part of the prompt. Whitespace between assembled
   pieces belongs to the Go assembler, not to the file.
 - A file no specification declares is dead; the package's tests refuse it.
 
-`go test ./pkg/sdlc/ -run Prompt` checks all of that, and the golden tests in
-`testdata/prompts/` say whether an edit changed what a worker reads.
+`go test ./pkg/sdlc/ -run Prompt` checks all of that. It also compares rendered
+prompts with the golden files in `../testdata/prompts/`, which says whether an
+edit changed what a worker reads.

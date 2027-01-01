@@ -131,6 +131,13 @@ type SchedulerEngine struct {
 	// outcome is concluded through the guard.
 	startedRuns sync.Map // runKey -> RunConclusion
 
+	// ownRuns holds, per job, when the last run this engine started began. A
+	// single-node engine keeps it until earlierRunsSettled, to tell its own
+	// runs from those an earlier process left running (see
+	// recoverRunsOfEarlierProcess); a clustered engine keeps none.
+	ownRuns            sync.Map // runKey -> time.Time
+	earlierRunsSettled atomic.Bool
+
 	// remoteRuns holds, per job (tenant and ID), the open run of a remote
 	// handler this node fired and is waiting on (see remote_handler.go).
 	remoteRuns sync.Map // runKey -> *remoteWaiter
@@ -658,11 +665,12 @@ func (s *SchedulerEngine) TriggerJob(ctx context.Context, jobID uint64, tenantID
 		return JobNotFoundError{JobID: jobID}
 	}
 
-	// Only pending or paused jobs can be triggered
-	if job.Status != JobStatusPending && job.Status != JobStatusPaused {
+	// Only a pending job can be triggered: executeJob skips a paused one, so
+	// it is resumed first.
+	if job.Status != JobStatusPending {
 		return InvalidJobError{
 			Field:   "status",
-			Message: "job must be pending or paused to trigger",
+			Message: "job must be pending to trigger",
 		}
 	}
 
@@ -685,9 +693,10 @@ func (s *SchedulerEngine) TriggerJob(ctx context.Context, jobID uint64, tenantID
 	default:
 		// A FULL QUEUE IS A REFUSAL, NOT A SUCCESS. This used to return nil
 		// on the strength of "the next tick will pick it up" — which is true
-		// only of a job that is DUE. A paused job, or a stranded firing at or
-		// below its monotonic claim mark, is never picked up by the tick, so
-		// the dropped trigger was a repair reported done that never happened.
+		// only of a job that is DUE. A job scheduled for later is not picked up
+		// by the next tick, and a stranded firing at or below its monotonic
+		// claim mark never is, so the dropped trigger was a repair reported
+		// done that never happened.
 		// The caller decides whether to retry; this reports the truth.
 		return TriggerQueueFullError{JobID: jobID}
 	}
@@ -1164,6 +1173,7 @@ func (s *SchedulerEngine) StorageErrorCount() uint64 {
 func (s *SchedulerEngine) run() {
 	defer s.wg.Done()
 
+	s.recoverRunsOfEarlierProcess(s.ctx)
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -1171,6 +1181,7 @@ func (s *SchedulerEngine) run() {
 
 		case t := <-s.tickCh:
 			s.lastTickTime.Store(&t)
+			s.recoverRunsOfEarlierProcess(s.ctx)
 			s.installSystemJobs(s.ctx)
 			s.processDueJobs(s.ctx)
 
@@ -1580,6 +1591,7 @@ func (s *SchedulerEngine) executeJob(ctx context.Context, job *Job, claimedFirin
 		// names now, and the payload it starts with.
 		next.RunHandler = job.Handler
 		next.RunPayload = current.Payload
+		s.noteOwnRun(&next)
 		return &next, nil
 	})
 	if errors.Is(err, errNoJobWrite) {

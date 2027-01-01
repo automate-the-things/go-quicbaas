@@ -16,10 +16,13 @@
 // The projects, sdlc, accounts and orchestrator families are wired: they call
 // the server's project_*, sdlc_*, quicbaas_agent_account_*, quicbaas_fleet_*
 // and quicbaas_orchestrator_* tools through one shared McpSession
-// (mcp_rpc.ts). A request argument a tool does not read, or a verb the server
-// has no tool for, is refused with TransportNotSupportedError rather than
-// silently dropped. The remaining families reject every verb with
-// TransportNotSupportedError (see mcpUnsupported).
+// (mcp_rpc.ts). The prompts, barrier and ceremony families call the prompt_*,
+// qrdb_barrier_* and qrdb_ceremony_* tools through the same session. A request
+// argument a tool does not read, or a verb the server has no tool for, is
+// refused with TransportNotSupportedError rather than silently dropped. The
+// connection and auth verbs refuse with McpNotImplementedError; the remaining
+// families reject every verb with TransportNotSupportedError (see
+// mcpUnsupported).
 //
 // MCP endpoint convention: config.mcp.endpoint (e.g. "http://localhost:8081/mcp")
 
@@ -233,8 +236,10 @@ import { requireTLSForSOPIN } from './so_pin.js';
 // so the caller learns which transport to use instead.
 const mcpUnsupported = "this SDK does not wire this family to the server's MCP tools yet; use the rest transport";
 
-// McpNotImplementedError is thrown by all methods until the MCP protocol
-// client is wired into this file.
+// McpNotImplementedError is the refusal of the connection verbs connect and
+// disconnect and of every auth verb, which this transport does not implement.
+// The other families call the server's tools or reject with
+// TransportNotSupportedError.
 export class McpNotImplementedError extends QuicBaaSError {
   constructor(method: string) {
     super(

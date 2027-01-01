@@ -38,9 +38,28 @@ probe_limit() {
     echo "$left"
 }
 
+# diagnose prints the state of every container of the stack and the last 60 log
+# lines of each service in WAIT_STACK_DIAGNOSE, for a target whose clean-up
+# removes the containers as soon as it fails. It does nothing when that list is
+# empty, and a compose call that fails or hangs is named, not fatal: the gate's
+# own failure is what the caller reports.
+diagnose() {
+    local service
+
+    [ -n "${WAIT_STACK_DIAGNOSE:-}" ] || return 0
+    echo "  --- container state"
+    # shellcheck disable=SC2086 # COMPOSE is a command with its flags.
+    timeout 30 $COMPOSE ps -a 2>&1 || echo "  (compose ps failed)"
+    for service in $WAIT_STACK_DIAGNOSE; do
+        echo "  --- last 60 log lines of ${service}"
+        # shellcheck disable=SC2086
+        timeout 30 $COMPOSE logs --no-color --tail 60 "$service" 2>&1 || echo "  (compose logs ${service} failed)"
+    done
+}
+
 # wait_for NAME TIMEOUT STEP PROBE [ARGS...] runs PROBE every STEP seconds until
 # it succeeds, and exits 1 naming NAME once TIMEOUT seconds of wall-clock time
-# pass first. The time spent probing counts against TIMEOUT, a probe that
+# pass first, after diagnose. The time spent probing counts against TIMEOUT, a probe that
 # succeeds only after the deadline is a timeout, and no sleep runs past it.
 wait_for() {
     local name=$1
@@ -71,6 +90,7 @@ wait_for() {
     done
 
     echo "  ✗ Timeout after ${timeout}s waiting for ${name}: ${PROGRESS}"
+    diagnose
     exit 1
 }
 
@@ -279,12 +299,14 @@ barrier_curl() {
 # barrier_status_body NODE prints the JSON body of NODE's
 # /api/v1/barrier/status. The sealed window serves that route to anyone; once
 # the barrier is unsealed the node boots in full and the route asks for a
-# credential, so a 401 or 403 answer returns 2: the node is unsealed. Any
-# other answer returns 1 and prints why instead: "status CODE" for its HTTP
-# status, "no-status(curl EXIT)" when barrier_curl failed. The body is not
-# printed then.
+# credential. A 401 or 403 alone does not say so: it returns 2, "the node is
+# unsealed", only when the node also answers /api/v1/version, which is public
+# and which a sealed node answers 503 (readiness and health are served sealed
+# too, so they do not tell). Any other answer returns 1 and prints why instead:
+# "status CODE" for its HTTP status, with "version CODE" after a refusal, or
+# "no-status(curl EXIT)" when barrier_curl failed. The body is not printed then.
 barrier_status_body() {
-    local limit response status rc
+    local limit response status version rc
 
     if ! limit=$(probe_limit); then
         echo "no-status(no time left)"
@@ -298,7 +320,15 @@ barrier_status_body() {
     status=${response##*$'\n'}
     case $status in
     200) printf '%s' "${response%$'\n'*}" ;;
-    401 | 403) return 2 ;;
+    401 | 403)
+        version=000
+        if limit=$(probe_limit); then
+            version=$(barrier_curl "$limit" "$1" /api/v1/version -o /dev/null -w '%{http_code}' </dev/null) || version=000
+        fi
+        [ "$version" != 200 ] || return 2
+        echo "status ${status}, version ${version}"
+        return 1
+        ;;
     *)
         echo "status ${status}"
         return 1
@@ -320,8 +350,8 @@ barrier_post() {
     echo "${code:-000}"
 }
 
-# barriers_unsealed NODE... succeeds when every NODE's system barrier reports
-# unsealed; barrier_curl says what a NODE is. A node reads no seal credential
+# barriers_unsealed NODE... succeeds when every NODE gives a positive answer that
+# its system barrier is unsealed; barrier_curl says what a NODE is. A node reads no seal credential
 # (docs/SPEC.md, node-package): with no TPM it starts sealed, so this gate,
 # acting as the operator, initialises a barrier that never was with
 # WAIT_STACK_SEAL_PASSPHRASE and unseals an initialised one with it, over the
