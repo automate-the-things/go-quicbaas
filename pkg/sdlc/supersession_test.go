@@ -204,9 +204,8 @@ func TestSupersedeChecks_ANilForgeIsTreatedAsUncancellable(t *testing.T) {
 //
 // A forge that numbers runs per repository rather than per commit — Gitea's
 // commit statuses do — hands back an id this delivery has already displaced
-// once. Cancelling it a second time stops the run on the CURRENT head: exactly
-// the failure two lanes committed by hand on 2026-09-12, committed instead by
-// the engine and on every round.
+// once. Cancelling it a second time stops the run on the CURRENT head, and
+// the engine would do that on every round.
 func TestSupersedeChecks_RefusesToCancelARunItAlreadyDisplaced(t *testing.T) {
 	forge := cancellableForge()
 	delivery := deliveryOn("h2", CheckRecord{Name: "ci", ForgeRunID: "7", HeadSHA: "h2", Status: CheckPending})
@@ -588,8 +587,8 @@ func TestReviewValidator_AHeadThatDidNotMoveRecordsNoDisplacement(t *testing.T) 
 // =============================================================================
 
 // TestRenderOutcome_NamesTheOrphanedRunsSoNobodyReRunsThem: the record on the
-// Delivery is only worth having if it reaches the reader. This is the line the
-// two lanes of 2026-09-12 did not have.
+// Delivery is only worth having if it reaches the reader, who otherwise cannot
+// tell a stale run from the current one.
 func TestRenderOutcome_NamesTheOrphanedRunsSoNobodyReRunsThem(t *testing.T) {
 	delivery := deliveryOn("h3")
 	delivery.PullRequest = DeliveryPullRequest{Number: 100, State: PullRequestOpen, URL: "http://forge.test/acme/api/pulls/100"}

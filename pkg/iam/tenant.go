@@ -82,7 +82,9 @@ type QRDBTenantProvisioner interface {
 // present. Seeding them here would break the admin's creation on a fresh
 // install.
 type TenantRoleSeeder interface {
-	// SeedBuiltInRoles creates the built-in roles in tenantID.
+	// SeedBuiltInRoles creates the built-in roles in tenantID. A seed that
+	// fails removes the roles it created, and returns a *RoleSeedCleanupError
+	// when it could not remove them all.
 	SeedBuiltInRoles(ctx context.Context, tenantID string) error
 
 	// DeleteBuiltInRoles removes the built-in roles from tenantID. CreateTenant
@@ -90,6 +92,28 @@ type TenantRoleSeeder interface {
 	// engine's tenant deletion does not purge role records.
 	DeleteBuiltInRoles(ctx context.Context, tenantID string) error
 }
+
+// RoleSeedCleanupError reports a role seed that failed and could not remove
+// every role it had created, so roles of the refused tenant may remain.
+//
+// Error and Unwrap give the seed failure only, so a leader loss met by the
+// cleanup never decides whether the seed is retried. The type has no
+// ReplayUnsafe and no OperatorDetail method: a later attempt can still
+// succeed over the roles left behind, and CreateTenant reports Cleanup as a
+// failed rollback once the seed has finally failed.
+type RoleSeedCleanupError struct {
+	TenantID string
+	// Seed is why the seed failed.
+	Seed error
+	// Cleanup is why the seed's roles could not all be removed.
+	Cleanup error
+}
+
+// Error returns the text of the seed failure.
+func (e *RoleSeedCleanupError) Error() string { return e.Seed.Error() }
+
+// Unwrap returns the seed failure.
+func (e *RoleSeedCleanupError) Unwrap() error { return e.Seed }
 
 // TenantPromptSeeder copies the system prompt set into a newly created tenant,
 // so a tenant's prompts are its own records from the start: editable,
@@ -811,6 +835,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	if opts.Settings != nil {
 		settings = *opts.Settings
 	}
+	settings.syncMFARequired()
 
 	// Initialize default BaaS-layer IAM quotas if not provided.
 	// Engine-level quotas (users, roles, storage) are set on qrdb's TenantServicer.
@@ -848,7 +873,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 			if err := m.qrdbProvisioner.UpdateQuotas(ctx, tenantID, *opts.EngineQuotas); err != nil {
 				rbCtx, cancel := rollbackContext(ctx)
 				defer cancel()
-				rollback := m.qrdbProvisioner.DeleteTenant(rbCtx, tenantID)
+				rollback := m.deleteEngineTenantWithLeaderRetry(rbCtx, tenantID)
 				return nil, joinIntoQBError(mapQRDBTenantError("iam.CreateTenant.quotas", err), m.createRollbackMarker(tenantID, idGenerated, err, rollback))
 			}
 		}
@@ -859,7 +884,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 			if err := m.qrdbProvisioner.UpdateEntitlements(ctx, tenantID, *opts.EngineEntitlements); err != nil {
 				rbCtx, cancel := rollbackContext(ctx)
 				defer cancel()
-				rollback := m.qrdbProvisioner.DeleteTenant(rbCtx, tenantID)
+				rollback := m.deleteEngineTenantWithLeaderRetry(rbCtx, tenantID)
 				return nil, joinIntoQBError(mapQRDBTenantError("iam.CreateTenant.entitlements", err), m.createRollbackMarker(tenantID, idGenerated, err, rollback))
 			}
 		}
@@ -897,7 +922,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 			defer cancel()
 			rollback := []error{m.storage.DeleteTenant(rbCtx, tenantID)}
 			if m.qrdbProvisioner != nil {
-				rollback = append(rollback, m.qrdbProvisioner.DeleteTenant(rbCtx, tenantID))
+				rollback = append(rollback, m.deleteEngineTenantWithLeaderRetry(rbCtx, tenantID))
 			}
 			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, idGenerated, err, errors.Join(rollback...))), dberrors.ErrInternal, "iam.CreateTenant", "failed to provision tenant database")
 		}
@@ -915,7 +940,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 			}
 			rollback = append(rollback, m.storage.DeleteTenant(rbCtx, tenantID))
 			if m.qrdbProvisioner != nil {
-				rollback = append(rollback, m.qrdbProvisioner.DeleteTenant(rbCtx, tenantID))
+				rollback = append(rollback, m.deleteEngineTenantWithLeaderRetry(rbCtx, tenantID))
 			}
 			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, idGenerated, err, errors.Join(rollback...))), dberrors.ErrInternal, "iam.CreateTenant", "failed to provision tenant DEK")
 		}
@@ -928,12 +953,21 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	// about, and a seeding failure fails the whole creation rather than
 	// leaving behind a tenant nothing can be provisioned into.
 	if m.roleSeeder != nil {
+		// Why roles of a failed attempt could not be removed. It counts only
+		// when the seed finally fails: a later attempt accepts the canonical
+		// roles it finds.
+		var leftover []error
 		if err := m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
-			return m.roleSeeder.SeedBuiltInRoles(ctx, tenantID)
+			err := m.roleSeeder.SeedBuiltInRoles(ctx, tenantID)
+			var cleanupErr *RoleSeedCleanupError
+			if errors.As(err, &cleanupErr) {
+				leftover = append(leftover, cleanupErr.Cleanup)
+			}
+			return err
 		}); err != nil {
 			rbCtx, cancel := rollbackContext(ctx)
 			defer cancel()
-			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, idGenerated, err, m.rollbackCreate(rbCtx, tenantID))), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant built-in roles")
+			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, idGenerated, err, errors.Join(errors.Join(leftover...), m.rollbackCreate(rbCtx, tenantID)))), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant built-in roles")
 		}
 	}
 
@@ -1002,7 +1036,7 @@ func (m *DefaultTenantManager) rollbackCreate(ctx context.Context, tenantID stri
 	}
 	errs = append(errs, m.storage.DeleteTenant(ctx, tenantID))
 	if m.qrdbProvisioner != nil {
-		errs = append(errs, m.qrdbProvisioner.DeleteTenant(ctx, tenantID))
+		errs = append(errs, m.deleteEngineTenantWithLeaderRetry(ctx, tenantID))
 	}
 	return errors.Join(errs...)
 }
@@ -1161,6 +1195,34 @@ func (m *DefaultTenantManager) GetTenant(ctx context.Context, id string) (*Tenan
 	return tenant, nil
 }
 
+// tenantModifier is the capability of a TenantStorage that applies change to
+// the stored tenant and stores the result in one atomic step, so two calls at
+// the same time keep each other's changes. change may run more than once, each
+// time on a fresh copy, and must not call the storage. It cannot change
+// SelfRegistration.
+type tenantModifier interface {
+	ModifyTenant(ctx context.Context, id string, change func(*Tenant)) (*Tenant, error)
+}
+
+// modifyTenant applies change to the stored tenant and returns the result. A
+// storage without the tenantModifier capability gets a read and an update,
+// which another writer can come between.
+func (m *DefaultTenantManager) modifyTenant(ctx context.Context, id string, change func(*Tenant)) (*Tenant, error) {
+	if storage, ok := m.storage.(tenantModifier); ok {
+		return storage.ModifyTenant(ctx, id, change)
+	}
+	current, err := m.storage.GetTenant(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	next := *current
+	change(&next)
+	if err := m.storage.UpdateTenant(ctx, &next); err != nil {
+		return nil, err
+	}
+	return &next, nil
+}
+
 // UpdateTenant updates an existing tenant with the specified options.
 func (m *DefaultTenantManager) UpdateTenant(ctx context.Context, id string, opts UpdateTenantOptions) (*Tenant, error) {
 	if err := validateTenantIDPattern(id); err != nil {
@@ -1170,32 +1232,32 @@ func (m *DefaultTenantManager) UpdateTenant(ctx context.Context, id string, opts
 		return nil, err
 	}
 
-	// Get existing tenant
-	tenant, err := m.GetTenant(ctx, id)
-	if err != nil {
+	if err := opts.SettingsUpdate.validate("iam.UpdateTenant"); err != nil {
 		return nil, err
 	}
 
-	// Apply updates
-	if opts.Name != nil {
-		if *opts.Name == "" {
-			return nil, dberrors.InvalidInput("iam.UpdateTenant", "tenant name cannot be empty")
+	// A missing tenant is reported before a bad name.
+	if _, err := m.GetTenant(ctx, id); err != nil {
+		return nil, err
+	}
+	if opts.Name != nil && *opts.Name == "" {
+		return nil, dberrors.InvalidInput("iam.UpdateTenant", "tenant name cannot be empty")
+	}
+
+	// The changes are applied to the record the storage swaps, so an update
+	// that runs at the same time keeps its own changes.
+	tenant, err := m.modifyTenant(ctx, id, func(stored *Tenant) {
+		setIfPresent(&stored.Name, opts.Name)
+		setIfPresent(&stored.Settings, opts.Settings)
+		opts.SettingsUpdate.applyTo(&stored.Settings)
+		stored.Settings.syncMFARequired()
+		setIfPresent(&stored.Quotas, opts.Quotas)
+		stored.Updated = time.Now()
+	})
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return nil, NewTenantNotFoundError(id)
 		}
-		tenant.Name = *opts.Name
-	}
-
-	if opts.Settings != nil {
-		tenant.Settings = *opts.Settings
-	}
-
-	if opts.Quotas != nil {
-		tenant.Quotas = *opts.Quotas
-	}
-
-	tenant.Updated = time.Now()
-
-	// Store updated tenant
-	if err := m.storage.UpdateTenant(ctx, tenant); err != nil {
 		return nil, dberrors.Wrapf(err, dberrors.ErrStorage, "iam.UpdateTenant", "failed to update tenant")
 	}
 

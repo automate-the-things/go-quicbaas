@@ -2199,19 +2199,21 @@ func TestMFABackupCodesGenerateCommand_FactoryError(t *testing.T) {
 	cleanup := testInitLogger(t)
 	defer cleanup()
 
-	origFactory := iamClientFactory
-	defer func() { iamClientFactory = origFactory }()
+	origFactory, origForce := iamClientFactory, iamForce
+	defer func() { iamClientFactory, iamForce = origFactory, origForce }()
 
+	factoryErr := errors.New(errors.ErrUnavailable, "test", "connection failed")
 	iamClientFactory = func() (iam.Client, error) {
-		return nil, errors.New(errors.ErrUnavailable, "test", "connection failed")
+		return nil, factoryErr
 	}
 
 	cmd := newMFABackupCodesGenerateCommand()
 	mfaUserID = "user_test123"
 	globalTenantID = "tenant_test"
+	iamForce = true // Skip confirmation
 
 	err := runMFABackupCodesGenerateCommand(cmd, []string{})
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, factoryErr)
 }
 
 // =============================================================================
@@ -3499,6 +3501,22 @@ func TestIAMAuditQuery_WithFailureOutcome(t *testing.T) {
 	cmd := newIAMAuditQueryCommand()
 	globalTenantID = "tenant_test"
 	iamAuditOutcome = "failure"
+	iamOutputFormat = "table"
+
+	err := runIAMAuditQueryCommand(cmd, []string{})
+	assert.NoError(t, err)
+	iamAuditOutcome = ""
+}
+
+func TestIAMAuditQuery_PendingOutcome(t *testing.T) {
+	_, cleanup := setupIAMMock(t)
+	defer cleanup()
+	cleanupLog := testInitLogger(t)
+	defer cleanupLog()
+
+	cmd := newIAMAuditQueryCommand()
+	globalTenantID = "tenant_test"
+	iamAuditOutcome = "pending"
 	iamOutputFormat = "table"
 
 	err := runIAMAuditQueryCommand(cmd, []string{})

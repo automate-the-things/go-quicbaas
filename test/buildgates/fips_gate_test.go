@@ -159,9 +159,16 @@ func TestFIPSGateExclusionCheckSeesEverySpelling(t *testing.T) {
 // under GODEBUG=fips140=only, uncached, and passes the exclusions to go list.
 func TestFIPSGateRunsUnderFIPSOnly(t *testing.T) {
 	makefile := filepath.Join(repoRoot, "Makefile")
+	// The Makefile's own default, whatever the caller sets: nightly's shard runs
+	// this test under a make whose MAKEFLAGS carries FIPS_TEST_MODULE down.
+	t.Setenv("MAKEFLAGS", "")
+	t.Setenv("FIPS_TEST_MODULE", "")
+	if err := os.Unsetenv("FIPS_TEST_MODULE"); err != nil {
+		t.Fatal(err)
+	}
 	out := makeDryRun(t, makefile, fipsGateTarget, "SHARDS=1")
 	want := []string{
-		"GOFIPS140=latest GODEBUG=fips140=only",
+		"GOFIPS140=" + fipsModulePin(t) + " GODEBUG=fips140=only",
 		"-count=1",
 	}
 	if paths, _ := fipsExcludeEntries(readFile(t, makefile)); len(paths) > 0 {
@@ -172,6 +179,12 @@ func TestFIPSGateRunsUnderFIPSOnly(t *testing.T) {
 			t.Errorf("make -n test-fips-gate does not contain %q:\n%s", w, out)
 		}
 	}
+
+	t.Setenv("FIPS_TEST_MODULE", "latest")
+	out = makeDryRun(t, makefile, fipsGateTarget, "SHARDS=1")
+	if w := "GOFIPS140=latest GODEBUG=fips140=only"; !strings.Contains(out, w) {
+		t.Errorf("FIPS_TEST_MODULE=latest make -n test-fips-gate does not contain %q:\n%s", w, out)
+	}
 }
 
 // TestFIPSGateRefusesABadExclusion runs the gate's recipe for real over a
@@ -181,6 +194,10 @@ func TestFIPSGateRunsUnderFIPSOnly(t *testing.T) {
 // run the package and succeed. A dry run cannot show either with the list
 // empty.
 func TestFIPSGateRefusesABadExclusion(t *testing.T) {
+	// The nightly FIPS shard runs these tests under a make given SHARD=1 SHARDS=2.
+	t.Setenv("MAKEFLAGS", " -- SHARD=1 SHARDS=2")
+	t.Setenv("SHARD", "1")
+	t.Setenv("SHARDS", "2")
 	const scope = "./pkg/policy/documents"
 	cases := []struct{ name, exclude, want string }{
 		{"names no package", "./pkg/no-such-package", "a FIPS_EXCLUDE entry names no package"},
@@ -189,7 +206,8 @@ func TestFIPSGateRefusesABadExclusion(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command("make", "-s", "--no-print-directory", "-C", repoRoot, fipsGateTarget,
-				"SHARDS=1", "FIPS_PKGS="+scope, "FIPS_EXCLUDE="+tc.exclude) // #nosec G204 -- fixed make binary, test-owned arguments
+				"SHARD=0", "SHARDS=1", "FIPS_PKGS="+scope, "FIPS_EXCLUDE="+tc.exclude) // #nosec G204 -- fixed make binary, test-owned arguments
+			cmd.Env = strippedMakeEnv()
 			out, err := cmd.CombinedOutput()
 			if err == nil {
 				t.Fatalf("make %s FIPS_EXCLUDE=%s succeeded, want a refusal:\n%s", fipsGateTarget, tc.exclude, out)
@@ -207,6 +225,10 @@ func TestFIPSGateRefusesABadExclusion(t *testing.T) {
 // /proto$ one go_packages applies) drops a package, api/proto with its
 // handwritten tests included.
 func TestFIPSGateSelectsEveryPackage(t *testing.T) {
+	// The nightly FIPS shard runs these tests under a make given SHARD=1 SHARDS=2.
+	t.Setenv("MAKEFLAGS", " -- SHARD=1 SHARDS=2")
+	t.Setenv("SHARD", "1")
+	t.Setenv("SHARDS", "2")
 	list := exec.Command("go", "list", "./...") // #nosec G204 -- fixed go binary and arguments
 	list.Dir = repoRoot
 	all, err := list.Output()
@@ -216,7 +238,8 @@ func TestFIPSGateSelectsEveryPackage(t *testing.T) {
 	want := strings.Fields(string(all))
 
 	cmd := exec.Command("make", "-s", "--no-print-directory", "-C", repoRoot, fipsGateTarget,
-		"SHARDS=1", "FIPS_PKGS=./...", "GOTEST=echo") // #nosec G204 -- fixed make binary, test-owned arguments
+		"SHARD=0", "SHARDS=1", "FIPS_PKGS=./...", "GOTEST=echo") // #nosec G204 -- fixed make binary, test-owned arguments
+	cmd.Env = strippedMakeEnv()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("make %s GOTEST=echo: %v\n%s", fipsGateTarget, err, out)

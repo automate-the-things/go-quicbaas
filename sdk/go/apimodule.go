@@ -57,6 +57,38 @@ var NewServiceModule = apimodule.NewModule
 // module's Embedding facade constructor requires.
 var WithServiceModuleNodeInfo = apimodule.WithNodeInfo
 
+// ServiceModuleRoleNameResolver is the role-store surface the module resolves
+// the system Security Officer role through: "which role is named N in tenant
+// T". The host's qrdb role service satisfies it.
+type ServiceModuleRoleNameResolver = qrdbsdk.RoleNameResolver
+
+// ServiceModuleRole is the stored role a ServiceModuleRoleNameResolver
+// answers with.
+type ServiceModuleRole = qrdbsdk.Role
+
+// ServiceModuleAccountRoles is the account lookup the module's role store
+// must also implement to decide a caller whose bearer token names an account
+// (its verified uid): StoredRoleIDs returns the role identifiers the account
+// holds now in tenantID. Such a caller is decided by those roles alone, never
+// by the scopes or roles its token carries.
+type ServiceModuleAccountRoles = apimodule.SecurityOfficerAccountRoles
+
+// ServiceModuleSecurityOfficerRoles returns the role store the module
+// resolves the system Security Officer role through, or nil while none is
+// available. The store answers the role by name
+// (ServiceModuleRoleNameResolver) and, for a caller whose token names an
+// account, the roles that account holds (ServiceModuleAccountRoles).
+type ServiceModuleSecurityOfficerRoles = apimodule.SecurityOfficerRoles
+
+// WithServiceModuleSecurityOfficerRoles wires the role store the module
+// decides a permission reserved for the Security Officer with (the cache
+// flush, shared_state:manage). Without it every call needing such a
+// permission is refused as unavailable, the Security Officer's included. A
+// store that does not implement ServiceModuleAccountRoles leaves a caller
+// whose token names an account undecided: the call is refused as
+// unavailable, not as denied. A token that names no account is denied.
+var WithServiceModuleSecurityOfficerRoles = apimodule.WithSecurityOfficerRoles
+
 // =============================================================================
 // Module-host seam — mounting a HOST's own ServiceModule
 // =============================================================================

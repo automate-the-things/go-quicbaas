@@ -212,6 +212,28 @@ func TestRunJob_ActiveDeadline(t *testing.T) {
 	}
 }
 
+// TestRunJob_ClassNoLongerEnforced: an instance of a stored confidential-vm
+// job placed on a node whose launcher does not enforce the class fails and is
+// never launched.
+func TestRunJob_ClassNoLongerEnforced(t *testing.T) {
+	g := newJobRig(t, jobNode)
+	g.rt.Launcher.Enforce(serviceplane.IsolationConfidentialVM)
+	g.deploy(t, "sealed", func(j *serviceplane.JobManifest) {
+		j.IsolationClass, j.BackoffLimit = serviceplane.IsolationConfidentialVM, ptr(0)
+	})
+	g.rt.Launcher.Enforce()
+	run, err := g.run(t, "sealed")
+	if !errors.Is(err, serviceplane.ErrRunFailed) {
+		t.Fatalf("RunJob = %v, want ErrRunFailed", err)
+	}
+	if len(run.Instances) != 1 || !strings.Contains(run.Instances[0].Reason, "does not enforce class") {
+		t.Errorf("instances %+v, want one refused for its class", run.Instances)
+	}
+	if got := g.rt.Launcher.Launched(); len(got) != 0 {
+		t.Errorf("launched %v, want nothing", got)
+	}
+}
+
 func TestRunJob_PlacedWithJobAsGroup(t *testing.T) {
 	g := newJobRig(t, jobNode)
 	job := g.deploy(t, "grouped", func(j *serviceplane.JobManifest) {
@@ -393,11 +415,12 @@ func (launchOnly) Halt(context.Context, *serviceplane.Service) error   { return 
 func TestNewPlane_JobConfig(t *testing.T) {
 	rt := serviceplanetest.NewRuntime(t)
 	placer := placement.New(placementtest.New())
-	base := serviceplane.Config{Verifier: rt.Verifier, Grants: rt.Grants, Placer: placer}
+	base := serviceplane.Config{Verifier: rt.Verifier, Grants: rt.Grants, Placer: placer, Scheduler: &rt.Scheduler}
 	cases := map[string]serviceplane.Config{
 		"no node":            withNode(withLauncher(base, rt.Launcher), ""),
 		"node not a segment": withNode(withLauncher(base, rt.Launcher), "a/b"),
 		"launcher no waiter": withNode(withLauncher(base, launchOnly{}), jobNode),
+		"no scheduler":       withNode(withLauncher(serviceplane.Config{Verifier: rt.Verifier, Grants: rt.Grants, Placer: placer}, rt.Launcher), jobNode),
 	}
 	for name, cfg := range cases {
 		t.Run(name, func(t *testing.T) {

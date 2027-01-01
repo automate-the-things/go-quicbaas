@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"errors"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -340,5 +341,212 @@ func TestRefreshSession_IdentityStoreOutageIsNotARejection(t *testing.T) {
 	}
 	if stored, gErr := storage.GetTokenByValue(ctx, value); gErr != nil || stored.Revoked {
 		t.Fatalf("the credential was spent (err=%v)", gErr)
+	}
+}
+
+// legacyConsumeStorage is a caller's own TokenStorage written before
+// RevokeTokenIfLive: its only conditional revocation is ConsumeRefreshToken.
+// It embeds the interface, so it has no other optional capability.
+type legacyConsumeStorage struct {
+	TokenStorage
+	memory   *MemoryStorage
+	consumed []string
+}
+
+func newLegacyConsumeStorage(memory *MemoryStorage) *legacyConsumeStorage {
+	return &legacyConsumeStorage{TokenStorage: memory, memory: memory}
+}
+
+func (s *legacyConsumeStorage) ConsumeRefreshToken(ctx context.Context, jti string) (bool, error) {
+	s.consumed = append(s.consumed, jti)
+	return s.memory.RevokeTokenIfLive(ctx, jti)
+}
+
+// bothRevokersStorage has the conditional revocation under both names and
+// records which one was asked.
+type bothRevokersStorage struct {
+	*legacyConsumeStorage
+	revoked []string
+}
+
+func (s *bothRevokersStorage) RevokeTokenIfLive(ctx context.Context, jti string) (bool, error) {
+	s.revoked = append(s.revoked, jti)
+	return s.memory.RevokeTokenIfLive(ctx, jti)
+}
+
+// TestRefreshSession_StorageWithOnlyConsumeRefreshToken proves a storage
+// whose conditional revocation has the earlier name still rotates: the
+// credential renews once and its replay is refused.
+func TestRefreshSession_StorageWithOnlyConsumeRefreshToken(t *testing.T) {
+	provider, memory := newSessionRefreshProvider(t, 15*time.Minute, time.Hour)
+	ctx := context.Background()
+	value, _, err := provider.IssueSessionRefresh(ctx, loginSession())
+	if err != nil {
+		t.Fatalf("IssueSessionRefresh: %v", err)
+	}
+	presented, err := memory.GetTokenByValue(ctx, value)
+	if err != nil {
+		t.Fatalf("GetTokenByValue: %v", err)
+	}
+	legacy := newLegacyConsumeStorage(memory)
+	provider.tokenService.storage = legacy
+
+	renewed, err := provider.RefreshSession(ctx, SessionRefreshRequest{RefreshToken: value})
+	if err != nil {
+		t.Fatalf("RefreshSession: %v", err)
+	}
+	if renewed.AccessToken == "" || renewed.RefreshToken == "" || renewed.RefreshToken == value {
+		t.Fatal("the renewal did not mint a new access token and rotate the credential")
+	}
+	if len(legacy.consumed) != 1 || legacy.consumed[0] != presented.JTI {
+		t.Fatalf("ConsumeRefreshToken calls = %v, want one for %s", legacy.consumed, presented.JTI)
+	}
+	_, err = provider.RefreshSession(ctx, SessionRefreshRequest{RefreshToken: value})
+	if !errors.As(err, new(*SessionRefreshRejectedError)) {
+		t.Fatalf("replay err = %v, want SessionRefreshRejectedError", err)
+	}
+}
+
+// oauthRefreshFixture registers a client and an active user with storage and
+// provider and returns the refresh_token grant request for a token of theirs.
+func oauthRefreshFixture(t *testing.T, provider *OIDCProvider, storage *MemoryStorage) *TokenRequest {
+	t.Helper()
+	ctx := context.Background()
+	user := &User{
+		ID:        54,
+		TenantID:  burninTenant,
+		Name:      "oauth-legacy-user",
+		Email:     "oauth-legacy@example.com",
+		Roles:     []string{operatorRoleID},
+		Lifecycle: LifecycleActive,
+	}
+	if err := storage.CreateUser(ctx, user); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	const clientID, clientSecret = "app_legacy_client", "s3cret-for-the-test"
+	if err := provider.appStorage.CreateApp(ctx, &Application{
+		ClientID:     clientID,
+		ClientSecret: currentSecretHash(t, clientSecret),
+		TenantID:     burninTenant,
+		GrantTypes:   []string{GrantTypeRefreshToken},
+	}); err != nil {
+		t.Fatalf("register app: %v", err)
+	}
+	refresh, err := provider.tokenService.GenerateRefreshToken(ctx, SessionRefreshOptions{
+		Subject:  strconv.FormatUint(user.ID, 10),
+		TenantID: user.TenantID,
+		ClientID: clientID,
+		Scopes:   []string{"openid"},
+	})
+	if err != nil {
+		t.Fatalf("GenerateRefreshToken: %v", err)
+	}
+	return &TokenRequest{
+		GrantType:    "refresh_token",
+		ClientID:     clientID,
+		ClientSecret: clientSecret,
+		RefreshToken: refresh,
+	}
+}
+
+// TestOAuthRefreshGrant_StorageWithOnlyConsumeRefreshToken proves the OAuth
+// refresh_token grant works on the same storage: it is granted once, and the
+// replay is refused as an invalid grant.
+func TestOAuthRefreshGrant_StorageWithOnlyConsumeRefreshToken(t *testing.T) {
+	provider, memory := newCeremonyProvider(t, nil)
+	ctx := context.Background()
+	req := oauthRefreshFixture(t, provider, memory)
+	presented, err := memory.GetTokenByValue(ctx, req.RefreshToken)
+	if err != nil {
+		t.Fatalf("GetTokenByValue: %v", err)
+	}
+	legacy := newLegacyConsumeStorage(memory)
+	provider.tokenService.storage = legacy
+
+	resp, err := provider.handleRefreshTokenGrant(ctx, req)
+	if err != nil {
+		t.Fatalf("handleRefreshTokenGrant: %v", err)
+	}
+	if resp.AccessToken == "" || resp.RefreshToken == "" || resp.RefreshToken == req.RefreshToken {
+		t.Fatal("the grant did not mint a new access token and rotate the credential")
+	}
+	if len(legacy.consumed) != 1 || legacy.consumed[0] != presented.JTI {
+		t.Fatalf("ConsumeRefreshToken calls = %v, want one for %s", legacy.consumed, presented.JTI)
+	}
+	_, err = provider.handleRefreshTokenGrant(ctx, req)
+	var oauthErr *OAuthError
+	if !errors.As(err, &oauthErr) || oauthErr.ErrorCode != ErrOAuthInvalidGrant {
+		t.Fatalf("replay err = %v, want %s", err, ErrOAuthInvalidGrant)
+	}
+}
+
+// TestRefresh_StorageWithBothNamesIsAskedThroughRevokeTokenIfLive proves the
+// current name wins on both refresh paths when a storage has both.
+func TestRefresh_StorageWithBothNamesIsAskedThroughRevokeTokenIfLive(t *testing.T) {
+	check := func(t *testing.T, both *bothRevokersStorage) {
+		t.Helper()
+		if len(both.revoked) != 1 {
+			t.Errorf("RevokeTokenIfLive calls = %v, want one", both.revoked)
+		}
+		if len(both.consumed) != 0 {
+			t.Errorf("ConsumeRefreshToken calls = %v, want none", both.consumed)
+		}
+	}
+
+	t.Run("session refresh", func(t *testing.T) {
+		provider, memory := newSessionRefreshProvider(t, 15*time.Minute, time.Hour)
+		ctx := context.Background()
+		value, _, err := provider.IssueSessionRefresh(ctx, loginSession())
+		if err != nil {
+			t.Fatalf("IssueSessionRefresh: %v", err)
+		}
+		both := &bothRevokersStorage{legacyConsumeStorage: newLegacyConsumeStorage(memory)}
+		provider.tokenService.storage = both
+		if _, err := provider.RefreshSession(ctx, SessionRefreshRequest{RefreshToken: value}); err != nil {
+			t.Fatalf("RefreshSession: %v", err)
+		}
+		check(t, both)
+	})
+
+	t.Run("oauth refresh grant", func(t *testing.T) {
+		provider, memory := newCeremonyProvider(t, nil)
+		req := oauthRefreshFixture(t, provider, memory)
+		both := &bothRevokersStorage{legacyConsumeStorage: newLegacyConsumeStorage(memory)}
+		provider.tokenService.storage = both
+		if _, err := provider.handleRefreshTokenGrant(context.Background(), req); err != nil {
+			t.Fatalf("handleRefreshTokenGrant: %v", err)
+		}
+		check(t, both)
+	})
+}
+
+// TestConsumeRefreshToken_SpendsACredentialOnce proves the earlier name on
+// the package's own storages is the conditional revocation: true for the call
+// that spends the credential, false for the next.
+func TestConsumeRefreshToken_SpendsACredentialOnce(t *testing.T) {
+	const jti = "jti-consume"
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	backend := NewBackendStorage(kv)
+	storeRefreshToken(t, backend, "acme", jti, "opaque-refresh-secret")
+	memory := NewMemoryStorage()
+	ctx := withTokenTenant(context.Background(), "acme")
+	if err := memory.StoreToken(ctx, &Token{
+		JTI: jti, TokenType: TokenTypeRefresh, TenantID: "acme", Expires: time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("StoreToken: %v", err)
+	}
+
+	for name, storage := range map[string]refreshTokenConsumer{"MemoryStorage": memory, "BackendStorage": backend} {
+		t.Run(name, func(t *testing.T) {
+			first, err := storage.ConsumeRefreshToken(ctx, jti)
+			if err != nil || !first {
+				t.Fatalf("first ConsumeRefreshToken = %v, %v; want true, nil", first, err)
+			}
+			second, err := storage.ConsumeRefreshToken(ctx, jti)
+			if err != nil || second {
+				t.Fatalf("second ConsumeRefreshToken = %v, %v; want false, nil", second, err)
+			}
+		})
 	}
 }

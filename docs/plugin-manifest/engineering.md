@@ -1,7 +1,7 @@
 # Plugin manifest and package
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-19
-> Conflicts with this document are defects. Fix them here first.
+> **Status: NORMATIVE** · Last verified: 2026-12-27
+> Planned. Only the parts under [On main](#on-main) exist. Plan: [3556](../plans/3556.md).
 
 What a plugin is, what its package holds, the fields of its manifest and the
 names it may use. Rows `plugin-manifest`, `plugin-namespace`,
@@ -15,7 +15,24 @@ grant ([plugin-capabilities/engineering.md](../plugin-capabilities/engineering.m
 the unit and native descriptor schema
 ([native-descriptor/engineering.md](../native-descriptor/engineering.md));
 the policy model ([service-policy/engineering.md](../service-policy/engineering.md));
-the cryptographic agility contract (go-xkms `docs/crypto-agility/engineering.md`).
+the cryptographic agility contract (planned in [go-xkms](https://github.com/jeremyhahn/go-xkms)).
+
+## On main
+
+- §4: the reservation table and the checks on names
+  ([Plugin namespace](../plugin-namespace/README.md)).
+- §3: `pkg/systemunits` embeds a `plugin.yaml` and a unit template
+  (`unit.json`) for each first-party unit. The server does not start them. Its
+  decoder is closed and knows only the fields those units use: `apiVersion`,
+  `id`, `version`, `contract`, `runs`, `permissions.calls`, `scope`, `tenancy`,
+  `isolation` and `units`.
+- §3, `tags`: `pkg/pluginset` holds the typed error for a plugin whose build
+  tag is off (`NotCompiledError`), and every transport maps it to its
+  unimplemented code. No plugin returns it yet.
+
+No package format, install verb, `quicbaas plugin` command, lock file or
+signature check of a package exists, and the go-qrdb release in `go.mod` has no
+plugin contract. The rest of this page is the contract they are built to.
 
 ## 1. What a plugin is
 
@@ -110,15 +127,16 @@ published the package: the publisher is read from the signature (§5).
 | `tenancy` | go-quicbaas | `tenant` (default) or `shared` | [Capability grant](../plugin-capabilities/engineering.md) §3 |
 | `isolation` | go-quicbaas | The minimum isolation class | Raised to the floor, never lowered |
 | `units` | go-quicbaas | The service descriptors of the units the package runs (native descriptor schema §3 and §7a) | Each unit states its placement in its descriptor's `scale`, the terms of `service-scale`: a service, the default (`scale.replicas`), or one per node matching a node selector (`scale.perNode`). A unit placed one per node is scope `system` only ([capability grant](../plugin-capabilities/engineering.md) §1) |
-| `egress` | go-quicbaas | Each outside host and port. The host is an exact name, or a pattern: a name with one leading wildcard label, or `*` | Approved by the operator at install. Under a pattern the tenant's administrator names the hosts at enable ([extension host](../plugin-host/engineering.md) §10) |
-| `secrets` | go-quicbaas | The secret handles the plugin uses. Each states its use: `send`, with the egress host it is sent to and the place (`header` with a name and a prefix, `basic`, or `body` with a field), or `sign` | Bound by a tenant administrator; never a value ([extension host](../plugin-host/engineering.md) §10) |
+| `egress` | go-quicbaas | Each outside host and port. The host is an exact name, or a pattern: a name with one leading wildcard label, or `*`. An entry may carry the methods and path prefixes the plugin uses, and a pin of the outside host's key ([traffic inspection](../traffic-inspection/engineering.md) §5) | Approved by the operator at install. Under a pattern the tenant's administrator names the hosts at enable ([extension host](../plugin-host/engineering.md) §10) |
+| `secrets` | go-quicbaas | The secret handles the plugin uses. Each states its use: `send`, with the egress host it is sent to and the place (`header` with a name and a prefix, `basic`, or `body` with a field), or `sign`, with the key's type (`key`, an asymmetric type or `hmac`) and an optional `prefix` put before the value at import. For `send`, `redact` beside `place` names the parts of the response that a tenant's detection engines see redacted, in two lists: `headers`, header names, and `body`, field names, as in `redact: {headers: [Set-Cookie], body: [access_token]}` | Bound by a tenant administrator; never a value ([extension host](../plugin-host/engineering.md) §10). Where `redact` names nothing, an engine receives the status of the response only; headers and body stand alone ([traffic inspection](../traffic-inspection/engineering.md) §7) |
 | `listeners` | go-quicbaas | Each listener of a protocol that is not a platform API, with its purpose | `in-process` only; opened through the host with the host's TLS, authentication, rate limit and audit. A sandboxed plugin opens no port |
 | `frontEnd` | go-quicbaas | The bundle, its hash list and its entry file | [Extension host](../plugin-host/engineering.md) §9 |
-| `provides` | go-quicbaas | Extension points with contract versions; kinds with schemas and writer class (§6); the command table | Each command names a declared API method (`plugin-commands`) |
+| `provides` | go-quicbaas | Extension points with contract versions; kinds with schemas and writer class (§6); the command table: for each command its verb, its method and, optionally, positional arguments, help text and the columns of the output | Each command names a declared API method; its flags are the fields of that method's request (`plugin-commands`) |
 | `requests` | go-quicbaas | Devices and mounts | [Capability grant](../plugin-capabilities/engineering.md) §2 |
 | `configuration` | go-quicbaas | A schema for the configuration document | Closed; secrets only by handle |
-| `data` | go-quicbaas | The retention after a tenant removes the plugin; optionally an export of the plugin's own and its format | Read by `plugin-lifecycle`. The host's own export needs no declaration ([extension host](../plugin-host/engineering.md) §12) |
+| `data` | go-quicbaas | The retention after a tenant removes the plugin; optionally an export of the plugin's own, its format and its job; `returnable`, `true` by default, `false` when the earlier version cannot read what this one writes | Read by `plugin-lifecycle`. An upgrade to a version with `returnable: false` needs the installer's confirmation. The host's own export needs no declaration ([extension host](../plugin-host/engineering.md) §12) |
 | `metering` | go-quicbaas | The usage dimensions reported | An undeclared one is refused (`plugin-metering`) |
+| `metrics` | go-quicbaas | The names of the series the daemon's metrics route shows | A series of another name goes to the tenant alone (`plugin-observability`) |
 
 - The `units` field is a list of paths to service descriptors in the
   package. The slices that build placement per unit are in the plan of row
@@ -211,9 +229,10 @@ verifies no package signature, certificate or log proof itself.
 | Rule | Text |
 |---|---|
 | Schema | Structural and closed: every field typed, an unknown field refused; `spec` and `status`; generation and observed generation; conditions; finalizers |
-| Schema language | A fixed, closed subset of JSON Schema 2020-12: the types; `properties` and `required`; `enum` and `const`; bounds on numbers, lengths and item counts; `pattern` in a syntax that matches in linear time; `format` from a fixed list; `items`; a map with typed values; `description` and `default`. Every object is closed. No reference outside the document and no `anyOf`, `oneOf`, `not` or `if`. A keyword outside the subset refuses the package, naming it |
+| Schema language | A fixed, closed subset of JSON Schema 2020-12: the types; `properties` and `required`; `enum` and `const`; bounds on numbers, lengths and item counts; `pattern` in RE2 syntax, which matches in linear time; `format`, one of `date-time`, `date`, `duration`, `email`, `hostname`, `ipv4`, `ipv6`, `uri` and `uuid`; `items`; a map with typed values; `description` and `default`. Every object is closed and its schema says so: `additionalProperties` is `false`, or the schema of a map's values. No reference outside the document and no `anyOf`, `oneOf`, `not` or `if`. A keyword outside the subset refuses the package, naming it |
+| Replace-only fields | `replaceOnly`: the fields of `spec`, as JSON Pointers, that an update may not change. The host refuses the change with a typed error that names the field. A path that is no field of the schema refuses the package |
 | Writer class | Declared per kind: `descriptor` (declared state, signed, applied and pruned) or `api` (an object an API client manages). Objects a reconciler creates are `controller` with an owner reference |
-| Versions | One stored version per kind. A new version is added beside the old one and the plugin migrates its objects as a job at upgrade. Within a version a schema may only add: a new optional field is allowed, and every other change is refused at upgrade by comparing the two schemas |
+| Versions | One stored version per kind. A new version is added beside the old one and the plugin migrates its objects as a job at upgrade, once the tenant has moved and the new version is healthy; an object of class `descriptor` moves when its writer applies it at the new version. Within a version a schema may only add: a new optional field is allowed, and every other change is refused at upgrade by comparing the two schemas |
 | Serving | The host serves the kind; the plugin reconciles. No conversion and no admission code of the plugin is called |
 | Quota | An object count per kind and per tenant |
 

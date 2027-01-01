@@ -442,12 +442,21 @@ func (s *agentServiceImpl) rotateByResume(
 	spawn *SpawnRequest,
 ) (*RotateSessionAccountResult, error) {
 	resumer, ok := backend.(SessionResumer)
-	if !ok {
+	// A node of an older version would refuse the resume only after the close
+	// below had ended the session, so a session on a fleet node is not rotated.
+	if !ok || !record.BackendLocal {
 		return nil, &SessionResumeUnsupportedError{
 			Backend:   record.Backend,
 			SessionID: record.SessionID,
 			Reason:    "the backend can neither rotate an account in place nor reconstitute the session",
 		}
+	}
+
+	// The replacement is authorized against the tenant's current policies
+	// before the session is touched: a refusal leaves it serving its old
+	// account rather than closed and stranded.
+	if err := s.authorizeRelaunch(ctx, backend, record, spawn); err != nil {
+		return nil, err
 	}
 
 	// The transcript is read BEFORE the close so a backend that keeps its
