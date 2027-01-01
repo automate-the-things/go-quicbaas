@@ -1345,10 +1345,10 @@ func TestBuildDecompositionPrompt(t *testing.T) {
 		if prompt == "" {
 			t.Fatal("expected non-empty prompt")
 		}
-		if !containsStr(prompt, "build API") {
+		if !strings.Contains(prompt, "build API") {
 			t.Error("expected prompt to contain task description")
 		}
-		if !containsStr(prompt, "proj-1") {
+		if !strings.Contains(prompt, "proj-1") {
 			t.Error("expected prompt to contain project IDs")
 		}
 	})
@@ -1358,7 +1358,7 @@ func TestBuildDecompositionPrompt(t *testing.T) {
 		if prompt == "" {
 			t.Fatal("expected non-empty prompt")
 		}
-		if containsStr(prompt, "Target projects") {
+		if strings.Contains(prompt, "Target projects") {
 			t.Error("expected prompt to not contain target projects section")
 		}
 	})
@@ -1536,21 +1536,6 @@ func TestStartJobCancelJobExplicitly(t *testing.T) {
 
 	// Unblock the backend to allow the goroutine to exit cleanly.
 	close(blockCh)
-}
-
-// containsStr is a helper to check if a string contains a substring.
-func containsStr(s, substr string) bool {
-	return len(s) >= len(substr) && searchStr(s, substr)
-}
-
-// searchStr checks if s contains substr.
-func searchStr(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
-		}
-	}
-	return false
 }
 
 // =============================================================================

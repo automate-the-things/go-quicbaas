@@ -112,7 +112,7 @@ func TestModule_NodeMountedServices_ContributeTheirPermissions(t *testing.T) {
 		"tenants:create", "tenants:read", "tenants:delete",
 		"audit:query", "audit:read",
 		"permissions:resolve",
-		"policy_documents:read", "policy_documents:write",
+		"policies:read", "policies:write",
 	} {
 		_, ok := set[perm]
 		assert.True(t, ok, "the gRPC registrations must contribute %s", perm)

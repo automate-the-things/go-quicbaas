@@ -265,7 +265,8 @@ func (s *agentServiceImpl) concludeSession(
 			// Teardown succeeded and the durable half is still owed — the
 			// winner's store write failed. Retry that alone, under the WINNER's
 			// reason.
-			return false, s.finishDurable(ctx, mem, tenantID, storageTenant, sessionID, owner.reason)
+			return false, s.completeConclusion(
+				ctx, mem, tenantID, storageTenant, sessionID, owner.reason, backend)
 		}
 
 		// A CLAIM MAY NOT BE ANSWERED FROM AN ASSUMPTION. This caller lost, so
@@ -275,7 +276,7 @@ func (s *agentServiceImpl) concludeSession(
 		// backend.Close meant an operator could hold a successful close for a
 		// session whose teardown then failed and left the agent running.
 		if owner != nil {
-			return false, s.awaitConclusion(ctx, mem, owner, tenantID, storageTenant, sessionID)
+			return false, s.awaitConclusion(ctx, mem, owner, tenantID, storageTenant, sessionID, backend)
 		}
 
 		// conclusionMu makes an elected-but-unpublished owner unreachable in
@@ -324,7 +325,8 @@ func (s *agentServiceImpl) concludeSession(
 		return false, teardownErr
 	}
 
-	if err := s.finishDurable(ctx, mem, tenantID, storageTenant, sessionID, owned.reason); err != nil {
+	if err := s.completeConclusion(
+		ctx, mem, tenantID, storageTenant, sessionID, owned.reason, backend); err != nil {
 		// The teardown stands — `concluded` is deliberately NOT released, or
 		// the next caller would tear down a process that is already gone. What
 		// is owed is the durable half, and the next caller will retry exactly
@@ -425,8 +427,11 @@ func (s *agentServiceImpl) finishDurable(
 		// would make such a session permanently unconcludable, which is the
 		// stranded state in the other direction: retryable-until-confirmed only
 		// helps if "confirmed" is reachable.
-		if err := s.store.ConcludeSession(ctx, storageTenant, sessionID, reason); err != nil &&
+		if err := s.commitConclusion(ctx, mem, storageTenant, sessionID, reason); err != nil &&
 			!errors.Is(err, ErrAgentStoreNotFound) {
+			if errors.Is(err, errTeardownOutdated) {
+				return err
+			}
 			return &AgentServiceError{
 				Sentinel: ErrAgentServiceUnavailable,
 				Message: "session " + sessionID + " was concluded (" + reason.String() +
@@ -459,13 +464,24 @@ func (s *agentServiceImpl) finishDurable(
 // record at boot and its agent is recreated on the next prompt — so asking the
 // backend to close it fails with "session not found" and would leave the record
 // open. Concluding it is the operator declining the resume, which is a
-// legitimate ending and needs no teardown.
+// legitimate ending and needs no teardown. The exception is a session whose
+// node was asked for a resume and whose answer never arrived: the node says
+// what it holds (endUnresolvedResume).
 func (s *agentServiceImpl) concludeBackend(
 	ctx context.Context,
 	mem *sessionRecord,
 	storageTenant, sessionID string,
 	backend AgentBackend,
 ) error {
+	teardown, err := s.refreshNodeSessionTeardown(ctx, mem, storageTenant, sessionID)
+	if err != nil {
+		return err
+	}
+	if backend != nil && teardown != nil && teardown.unresolved != nil {
+		if err := s.endUnresolvedResume(ctx, mem, teardown, backend); err != nil {
+			return err
+		}
+	}
 	if backend != nil && !mem.resumable.Load() {
 		// A teardown failure is RETURNED, not logged and stepped over: the
 		// process may still be running, and a conclusion written over a live
@@ -510,6 +526,9 @@ func (s *agentServiceImpl) concludeBackend(
 	// The named workspace's spec directory goes with the process that read
 	// it: it holds the forge token, and nothing after the teardown needs it.
 	mem.workspace.Release()
+	if teardown != nil {
+		mem.teardown.Store(teardown)
+	}
 	return nil
 }
 
@@ -748,6 +767,7 @@ func (s *agentServiceImpl) concludeLog(
 		Kind:      KindSessionClosed,
 		Closed: &SessionClosedPayload{
 			Reason: reason.String(),
+			Detail: conclusionDetailFor(ctx, reason),
 		},
 	}); appendErr != nil {
 		if errors.Is(appendErr, ErrSessionLogConcluded) {
@@ -781,6 +801,40 @@ func (s *agentServiceImpl) concludeLog(
 	}
 	// This caller won the append, so its reason is the one the fleet agrees on.
 	return reason, nil
+}
+
+// repairConcludedLog completes the log transition of a session whose durable
+// record is already CLOSED (#201).
+//
+// A CLOSED RECORD OVER A LOG THAT NEVER ENDED HAS NO OTHER WAY BACK. The
+// conclusion's retryability lives in the live record, and a closed record is
+// never reconstituted: LoadPersistedSessions skips it and CloseSession answers
+// success off it. A record written by a daemon that still closed the store
+// before the log, a writer that closed the record outside the conclusion path,
+// or a log write lost after the record closed all leave the gate ACTIVE (so an
+// ordinary append can still land after the session is over) or the gate shut
+// with no KindSessionClosed for an attacher to replay. So the two readers of a
+// closed record ask the log, and finish what it is missing.
+//
+// It is concludeLog itself, so the gate is shut before the ending is written
+// and an ending already there is never written twice. The ending carries the
+// record's own reason, because the record is the authority on why the session
+// ended; a record that names none is attributed to reconcile, which is what
+// this is. A record still live in memory is left alone: its own conclusion is
+// running and owns the ending.
+func (s *agentServiceImpl) repairConcludedLog(ctx context.Context, record *SessionRecord) error {
+	if s.sessionLog == nil || record == nil || record.Status != SessionStateClosed {
+		return nil
+	}
+	if _, live := s.liveSessionRecord(record.SessionID); live {
+		return nil
+	}
+	reason := record.ConclusionReason
+	if !reason.Valid() {
+		reason = ConcludedByReconcile
+	}
+	_, err := s.concludeLog(ctx, &sessionRecord{}, record.TenantID, record.SessionID, reason)
+	return err
 }
 
 // effectiveConclusionReason picks the attribution a conclusion carries onward.
@@ -828,15 +882,11 @@ func sessionLogEnding(
 	if err != nil {
 		return "", false, err
 	}
-	events, _, err := log.Range(ctx, tenantID, sessionID, latest, 0)
+	last, err := sessionEventAt(ctx, log, tenantID, sessionID, latest)
 	if err != nil {
 		return "", false, err
 	}
-	if len(events) == 0 {
-		return "", false, nil
-	}
-	last := events[len(events)-1]
-	if last.Kind != KindSessionClosed {
+	if last == nil || last.Kind != KindSessionClosed {
 		return "", false, nil
 	}
 	if last.Closed == nil {
@@ -845,6 +895,30 @@ func sessionLogEnding(
 		return "", true, nil
 	}
 	return SessionConclusionReason(last.Closed.Reason), true, nil
+}
+
+// sessionEventPointReader is a SessionEventLog that can read one event by
+// sequence without scanning the session (KVSessionEventLog.EventAt).
+type sessionEventPointReader interface {
+	EventAt(ctx context.Context, tenantID, sessionID string, seq uint64) (*SessionEvent, error)
+}
+
+// sessionEventAt returns the event at seq, or nil when none holds it. A log
+// with a point read answers in one read; any other log pages a single event.
+func sessionEventAt(
+	ctx context.Context, log SessionEventLog, tenantID, sessionID string, seq uint64,
+) (*SessionEvent, error) {
+	if seq == 0 {
+		return nil, nil
+	}
+	if reader, ok := log.(sessionEventPointReader); ok {
+		return reader.EventAt(ctx, tenantID, sessionID, seq)
+	}
+	events, _, err := log.Range(ctx, tenantID, sessionID, seq, 1)
+	if err != nil || len(events) == 0 || events[0].Sequence != seq {
+		return nil, err
+	}
+	return events[0], nil
 }
 
 func sessionLogEnded(ctx context.Context, log SessionEventLog, tenantID, sessionID string) (bool, error) {
@@ -890,6 +964,7 @@ func (s *agentServiceImpl) awaitConclusion(
 	mem *sessionRecord,
 	owner *sessionConclusion,
 	tenantID, storageTenant, sessionID string,
+	backend AgentBackend,
 ) error {
 	select {
 	case <-owner.done:
@@ -914,7 +989,7 @@ func (s *agentServiceImpl) awaitConclusion(
 	// The teardown succeeded and the durable half may still be owed. Recording
 	// it is idempotent and is what turns "the owner said it worked" into a
 	// confirmed close; if it fails, that failure is this caller's answer.
-	return s.finishDurable(ctx, mem, tenantID, storageTenant, sessionID, owner.reason)
+	return s.completeConclusion(ctx, mem, tenantID, storageTenant, sessionID, owner.reason, backend)
 }
 
 // concluded reports whether a published conclusion's teardown attempt has

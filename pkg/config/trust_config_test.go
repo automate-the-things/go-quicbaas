@@ -188,7 +188,7 @@ trust:
 		t.Fatalf("Load: %v", err)
 	}
 	if cfg.Trust == nil {
-		t.Skip("loader did not populate Trust section; skipping validation check")
+		t.Fatal("Trust config must not be nil after loading a file with a trust section")
 	}
 	v := &Validator{}
 	v.validateTrust(cfg.Trust)

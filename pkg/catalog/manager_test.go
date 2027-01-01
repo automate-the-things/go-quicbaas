@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-// setupTestManager creates a test manager with a temporary PebbleDB.
+// setupTestManager creates a test manager over an in-memory KV.
 func setupTestManager(t *testing.T) (CatalogManager, func()) {
 	t.Helper()
 

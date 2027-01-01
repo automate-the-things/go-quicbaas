@@ -27,6 +27,7 @@ import (
 	"time"
 
 	ggrpc "google.golang.org/grpc"
+	"google.golang.org/grpc/test/bufconn"
 
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -61,7 +62,9 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginhost"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
+	"github.com/jeremyhahn/go-quicbaas/pkg/profile"
 	"github.com/jeremyhahn/go-quicbaas/pkg/rag"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/workerimage"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
@@ -134,6 +137,10 @@ type serverOptions struct {
 	// go-xkms's, so one node serves all three across gRPC, unix, REST and
 	// MCP under a single authorizer. See module_host.go.
 	hostModules []qrdbsdk.ServiceModule
+
+	// profiles are the engine profiles this server is composed with, in
+	// registration order. See WithProfile.
+	profiles []profile.Profile
 
 	// spiffeTrustDomain, when set by WithSPIFFETrustDomain, overrides
 	// iam.spiffe_trust_domain for this node.
@@ -449,6 +456,9 @@ type Server struct {
 	// credential whose last refresh failed.
 	orchAccountStore orchestration.AccountStore
 
+	// startedProfiles is the engine profiles whose start was tried, in order.
+	startedProfiles []profile.Profile
+
 	// orchAgentDirectory is the tenant AI agent catalog startOrchestration
 	// built: every slot's Agent or pool resolves against it. Nil when
 	// orchestration is off.
@@ -528,12 +538,24 @@ type Server struct {
 	// orchWorkspaceSweep is the periodic sweep of concluded tasks' session
 	// workspaces, stopped at shutdown.
 	orchWorkspaceSweep *orchestrationSweeps
+
+	// fleetPlacementSweep compares every tenant's placement specs with the
+	// fleet and orders the moves they allow, stopped at shutdown.
+	fleetPlacementSweep *orchestrationSweeps
+
 	// servicePlaneRecovery settles abandoned service claims, stopped at
 	// shutdown.
 	servicePlaneRecovery *orchestrationSweeps
 	// serviceVolumes releases the locks of the node launcher's volume
 	// runtime, closed at shutdown; nil when the launcher attaches no volumes.
 	serviceVolumes io.Closer
+
+	// serviceLauncher is the node's own container launcher, and
+	// serviceHealth the probes of the instances it runs, resumed by each
+	// recovery and ended with it; nil when the plane was composed with a
+	// launcher of its own.
+	serviceLauncher *containerLauncher
+	serviceHealth   *serviceHealth
 
 	// gdprDeletionSweep is the hourly pass that processes the GDPR deletion
 	// requests whose grace window has ended, stopped at shutdown.
@@ -609,6 +631,14 @@ type Server struct {
 	// tlsConfig holds the in-memory TLS configuration backed by OpaqueKeys.
 	// Created by initializeCA() and used by all transport layers.
 	tlsConfig *tls.Config
+
+	// sealedTLSConfig is the TLS configuration the sealed-window listeners
+	// of a sealed cluster node serve with (its enrollment or operator
+	// credentials) while the cluster CA waits for the unseal. It is never
+	// the runtime configuration: the full listeners the unseal starts read
+	// tlsConfig, which stays unset until the deferred CA has passed every
+	// start-up check.
+	sealedTLSConfig *tls.Config
 
 	// operatorListenerCert is set by initializeCA when the listener serves an
 	// operator-provided certificate.
@@ -809,6 +839,25 @@ type Server struct {
 	// nil except when cluster ACME enrollment provisioned the cluster mTLS.
 	clusterCAKeyStrategy clustercasdk.ClusterCAKeyStrategy
 
+	// clusterEnrollment is this node's cluster enrollment material: the
+	// transport credentials its enrollment issued, which the sealed-phase
+	// listeners serve until unseal opens the cluster CA, and the trust
+	// anchors it enrolled against, which authenticate the cluster CA
+	// hierarchy a joining node imports. nil except when cluster ACME
+	// enrollment provisioned the cluster mTLS.
+	clusterEnrollment *clusterEnrollmentMaterial
+
+	// clusterCADeferred is set while the cluster CA waits for the unseal: a
+	// sealed node cannot open the replicated CA shard, so initialize runs
+	// initializeCA again once runSealedWindow has unsealed the node.
+	clusterCADeferred bool
+
+	// secretRegistryDeferred is set when a sealed cluster node left the
+	// secret registry unbuilt (its credential resolver needs the node's
+	// barrier registry): initialize builds it once the node is unsealed,
+	// whether or not the internal cluster CA was deferred too.
+	secretRegistryDeferred bool
+
 	// secretRegistry is the unified secret resolver registry built during
 	// server initialization after the qrdb node is online. It dispatches
 	// credential://, kms://, and remote-kms:// resolution. Nil
@@ -821,6 +870,10 @@ type Server struct {
 	// own). It owns the underlying TPM/HSM backend; do not close it separately —
 	// the qrdb node releases it on shutdown.
 	sealStrategy qrdbsdk.SealingStrategy
+
+	// heldSealStrategy is a strategy seal.strategy auto built and the node was
+	// not given, because another strategy is recorded. This Server closes it.
+	heldSealStrategy qrdbsdk.SealingStrategy
 
 	// sealTPM2Backend is the open TPM2 backend held inside sealStrategy when the
 	// seal strategy is TPM-backed. It is shared with the PIN backend (P3) so the
@@ -920,14 +973,14 @@ type Server struct {
 	// are the ones the concluded-workspace sweep consults.
 	sessionWorkspaces *orchestration.WorkspaceManager
 
-	// embeddedDialerRegistry maps FleetNode.Host → bufconn dialer
+	// embeddedDialerRegistry maps FleetNode.Host → in-memory listener
 	// for embedded agents. The remote backend pool consults this registry
 	// before attempting a real TCP dial.
 	embeddedDialerRegistry *EmbeddedDialerRegistry
 
-	// embeddedBackendDialers caches per-agent ConnDialer closures keyed by
+	// embeddedBackendDialers caches per-agent in-memory listeners keyed by
 	// agentID. Used internally by installEmbeddedBackendDialer.
-	embeddedBackendDialers map[string]func(context.Context, string) (*ggrpc.ClientConn, error)
+	embeddedBackendDialers map[string]*bufconn.Listener
 
 	// Shutdown coordination
 	shutdownChan chan struct{}
@@ -1000,10 +1053,33 @@ func NewServer(cfg *config.Config, opts ...ServerOption) (*Server, error) {
 		}
 	}
 
+	// The switch is checked here for the same reason: a host that builds the
+	// server directly is refused too when this build has no plugin host.
+	if cfg.PluginHost.Enabled {
+		if err := pluginhost.Require(); err != nil {
+			return nil, &errors.QBError{
+				Code: errors.ErrInvalidInput,
+				Op:   "server.NewServer",
+				Err:  fmt.Errorf("plugin_host.enabled: %w", err),
+			}
+		}
+	}
+
 	// Apply functional options
 	var options serverOptions
 	for _, opt := range opts {
 		opt(&options)
+	}
+
+	if err := profile.Validate(options.profiles); err != nil {
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "server.NewServer",
+			Err:  err,
+		}
+	}
+	for _, p := range options.profiles {
+		options.hostModules = append(options.hostModules, p.Modules()...)
 	}
 
 	// Validate host-supplied capability modules (WithModule) before anything
@@ -1056,6 +1132,9 @@ func NewServer(cfg *config.Config, opts ...ServerOption) (*Server, error) {
 	log.Info("Initializing QuicBaaS server")
 	log.Infof("Version: %s", version.Short())
 	log.Infof("Node ID: %d", cfg.Raft.NodeID)
+	if cfg.PluginHost.Enabled {
+		log.Warn("plugin_host.enabled is set, but this build serves no plugin channel yet")
+	}
 
 	// Validate FIPS mode if enabled
 	if cfg.Security.FIPSMode {
@@ -1275,36 +1354,10 @@ func (s *Server) initialize() error {
 		s.logger.Info("Standalone mode: real qrdb engine started")
 	}
 
-	// Generate TLS certificates if needed (auto-generate on first startup).
-	// CA initialization runs AFTER the qrdb node is online so that the
-	// credential store is available for RootKeyPassword secret resolution.
-	// It also runs BEFORE the sealed-window phase: the CA is file-backed
-	// under the data dir, and the sealed-window listeners need the TLS
-	// material to serve the unseal flow.
-	if err := initializeCAFn(s); err != nil {
+	// Open the CA, serve the sealed window while the node is sealed, and open
+	// a deferred cluster CA after the unseal (startCAAcrossSeal).
+	if err := s.startCAAcrossSeal(); err != nil {
 		return err
-	}
-
-	// Resolve the late-bound ceremony CA now that the platform CA exists. The
-	// embedded qrdb node was constructed with this wrapper (see
-	// buildXKMSCryptoOptions), so from here on every ceremony verb — officer
-	// CSR signing, TLS serving cert issuance, CA bundle / SPKI pin — issues
-	// from the single platform CA instead of failing closed.
-	s.bindCeremonyCA()
-
-	// Sealed boot mode: when the embedded qrdb node booted with seal
-	// enabled and no auto-unseal material, it is SEALED — no data plane, no
-	// SDK client. Instead of dying (or panicking at the first GetKVStore),
-	// serve the sealed window: all five transports come up with ONLY the
-	// canonical barrier/ceremony/health surface reachable, and initialize()
-	// blocks here until an operator drives the barrier unsealed through any
-	// transport. runSealedWindow completes the node boot (node.Unseal) and
-	// tears the sealed listeners down before returning, so the full boot
-	// below proceeds against a fully-booted node. See sealed_window.go.
-	if node := s.getQRDBNode(); node != nil && node.IsSealed() {
-		if err := s.runSealedWindow(); err != nil {
-			return err
-		}
 	}
 
 	if err := s.startIndexes(); err != nil {
@@ -1414,6 +1467,57 @@ func (s *Server) initialize() error {
 	s.ready = true
 	s.mu.Unlock()
 
+	return nil
+}
+
+// startCAAcrossSeal opens the CA and carries it across the sealed window:
+// it initializes the CA, binds the ceremony CA, serves the sealed window
+// while the node is sealed, and then opens the cluster CA a sealed cluster
+// node deferred to the unseal.
+func (s *Server) startCAAcrossSeal() error {
+	// Generate TLS certificates if needed (auto-generate on first startup).
+	// CA initialization runs AFTER the qrdb node is online so that the
+	// credential store is available for RootKeyPassword secret resolution.
+	// It also runs BEFORE the sealed-window phase: the CA is file-backed
+	// under the data dir, and the sealed-window listeners need the TLS
+	// material to serve the unseal flow.
+	if err := initializeCAFn(s); err != nil {
+		return err
+	}
+
+	// Resolve the late-bound ceremony CA now that the platform CA exists. The
+	// embedded qrdb node was constructed with this wrapper (see
+	// buildXKMSCryptoOptions), so from here on every ceremony verb — officer
+	// CSR signing, TLS serving cert issuance, CA bundle / SPKI pin — issues
+	// from the single platform CA instead of failing closed.
+	s.bindCeremonyCA()
+
+	// Sealed boot mode: when the embedded qrdb node booted with seal
+	// enabled and no auto-unseal material, it is SEALED — no data plane, no
+	// SDK client. Instead of dying (or panicking at the first GetKVStore),
+	// serve the sealed window: all five transports come up with ONLY the
+	// canonical barrier/ceremony/health surface reachable, and initialize()
+	// blocks here until an operator drives the barrier unsealed through any
+	// transport. runSealedWindow completes the node boot (node.Unseal) and
+	// tears the sealed listeners down before returning, so the full boot
+	// below proceeds against a fully-booted node. See sealed_window.go.
+	if node := s.getQRDBNode(); node != nil && node.IsSealed() {
+		if err := s.runSealedWindow(); err != nil {
+			return err
+		}
+	}
+
+	// A sealed cluster node deferred its secret registry to the unseal,
+	// whatever CA it runs (internal, external, or none with TLS off): build
+	// it now the node is unsealed.
+	s.initializeDeferredSecretRegistry()
+
+	// A sealed cluster node deferred its CA to the unseal (the replicated CA
+	// shard needs the node's client): open it now the node is unsealed, and
+	// bind the ceremony CA to it.
+	if err := s.initializeDeferredClusterCA(); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -1542,6 +1646,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		// Stop the SDLC module first, so its registered seams answer
 		// unavailable before the stores beneath them go away.
 		s.stopSDLC()
+		s.stopProfiles()
 
 		// The task-source poller creates tasks through the facade and the
 		// dispatcher starts jobs through it; stop both before the facade and
@@ -1552,6 +1657,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		// Stop the job sweep before the stores it reads leases and tasks
 		// from go away.
 		s.stopOrchestrationSweeps()
+		s.stopFleetPlacementSweep()
 		s.stopWorkspaceSweep()
 		s.stopGDPRDeletionSweep()
 		s.stopServicePlaneRecovery()
@@ -1574,6 +1680,20 @@ func (s *Server) Shutdown(ctx context.Context) error {
 				s.logger.WithError(err).Error("Failed to shutdown worker manager")
 			} else {
 				s.logger.Info("Background workers shutdown complete")
+			}
+		}
+
+		// Close the vector service before anything that holds its storage: it
+		// refuses new operations, cancels the background compactions and
+		// index rebuilds, and waits for them within ctx. A job that outlives
+		// this step would read a closed store.
+		if closer, ok := s.vectorService.(service.VectorServiceCloser); ok {
+			s.logger.Info("Shutting down vector service...")
+			if err := closer.Close(ctx); err != nil {
+				errs = append(errs, err)
+				s.logger.WithError(err).Error("Failed to shutdown vector service")
+			} else {
+				s.logger.Info("Vector service shutdown complete")
 			}
 		}
 
@@ -2520,6 +2640,10 @@ const (
 	startupBeforeRecoverJobs = "before_recover_jobs"
 	startupRecoverJobs       = "recover_jobs"
 	startupTaskDispatcher    = "task_dispatcher"
+
+	// The two profile steps carry the profile's name after a colon.
+	startupRegisterProfile = "register_profile"
+	startupProfile         = "profile"
 )
 
 // orchestrationStartup is the orchestration plane's startup, in order.
@@ -2538,6 +2662,8 @@ const (
 //   - The SDLC module's RUNTIME follows the engine, because its hooks and
 //     runner are built over the engine's services, and its backstop sweepers
 //     dispatch jobs — so it follows the embedded agent too.
+//   - An engine profile (WithProfile) registers and starts at the same two
+//     points as the SDLC module, for the same reasons.
 //   - Interrupted jobs are recovered once every module's hooks and every
 //     executing host are in place. The WithBeforeJobRecovery hook runs just
 //     before, so an embedder's agent backends are registered before a
@@ -2557,9 +2683,16 @@ func (s *Server) orchestrationStartup() []startupStep {
 		}
 	}
 	add(s.config.SDLC.Enabled, startupRegisterSDLC, registerSDLCModule)
+	profiles := s.enabledProfiles()
+	for _, p := range profiles {
+		add(true, startupRegisterProfile+":"+p.Name(), func() error { return profile.Register(p.Name(), p.Registrations()) })
+	}
 	add(s.config.Orchestration.Enabled, startupOrchestration, s.startOrchestration)
 	add(s.config.Server.EmbeddedFleetNode.Enabled, startupEmbeddedFleetNode, s.startEmbeddedFleetNode)
 	add(s.config.SDLC.Enabled, startupSDLC, s.startSDLC)
+	for _, p := range profiles {
+		add(true, startupProfile+":"+p.Name(), func() error { return s.startProfile(context.Background(), p) })
+	}
 	add(s.config.Orchestration.Enabled && s.opts.beforeJobRecovery != nil, startupBeforeRecoverJobs, func() error {
 		return s.opts.beforeJobRecovery(s)
 	})

@@ -236,6 +236,18 @@ func (s *secretsService) StoreSecret(ctx context.Context, req *StoreSecretReques
 		metadata["tag:"+k] = v
 	}
 
+	// An expiry the reads cannot parse would make the secret unreadable, so
+	// one set through the metadata is refused here.
+	if raw := metadata[secretExpiresAtKey]; raw != "" {
+		if _, parseErr := time.Parse(time.RFC3339, raw); parseErr != nil {
+			return nil, &errors.QBError{
+				Code: errors.ErrInvalidInput,
+				Op:   "secrets.StoreSecret",
+				Err:  &api.InvalidInputError{Message: "expires_at is not an RFC 3339 time"},
+			}
+		}
+	}
+
 	// Determine path and scope by tenant
 	path := req.SecretID
 	if path == "" {
@@ -268,8 +280,11 @@ func (s *secretsService) StoreSecret(ctx context.Context, req *StoreSecretReques
 	}
 
 	// Store the secret; the backend assigns its version.
-	version, err := s.storeSecretVersion(ctx, path, scopedPath, secretData, metadata, opts)
+	version, err := s.storeSecretKeepingPolicy(ctx, path, scopedPath, secretData, metadata, opts)
 	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("store", "store_failed").Inc()
 		}
@@ -279,8 +294,12 @@ func (s *secretsService) StoreSecret(ctx context.Context, req *StoreSecretReques
 				"error":     err.Error(),
 			}).Error("Failed to store secret")
 		}
+		code := errors.ErrInternal
+		if stderrors.Is(err, secrets.ErrWriteConflict) {
+			code = errors.ErrConflict
+		}
 		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
+			Code: code,
 			Op:   "secrets.StoreSecret",
 			Err:  &api.OperationFailedError{Operation: "store secret", Cause: err},
 		}
@@ -441,6 +460,9 @@ func (s *secretsService) GetSecret(ctx context.Context, req *GetSecretRequest) (
 	}
 
 	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("get", "not_found").Inc()
 		}
@@ -487,6 +509,13 @@ func (s *secretsService) GetSecret(ctx context.Context, req *GetSecretRequest) (
 			Op:   "secrets.GetSecret",
 			Err:  &api.InvalidInputError{Message: "secret is disabled"},
 		}
+	}
+
+	if err := s.refuseExpired(ctx, "secrets.GetSecret", req.SecretID, scopedID, metadata, req.Version == 0); err != nil {
+		if s.metrics != nil {
+			s.metrics.operationErrors.With("get", "expired").Inc()
+		}
+		return nil, err
 	}
 
 	// Extract secret data
@@ -556,12 +585,13 @@ func (s *secretsService) ListSecrets(ctx context.Context, req *ListSecretsReques
 	}
 
 	// Scope the list prefix by tenant
-	scopedPrefix := secretsTenantListPrefix(tenantID) + req.Prefix
+	prefix := listSecretsPrefix(req)
+	scopedPrefix := secretsTenantListPrefix(tenantID) + prefix
 
 	// Log operation
 	if s.logger != nil {
 		s.logger.WithFields(map[string]interface{}{
-			"prefix":    req.Prefix,
+			"prefix":    prefix,
 			"limit":     req.Limit,
 			"cursor":    req.Cursor,
 			"tenant_id": tenantID,
@@ -571,6 +601,9 @@ func (s *secretsService) ListSecrets(ctx context.Context, req *ListSecretsReques
 	// List secrets from secrets manager with tenant-scoped prefix
 	paths, err := s.secretsManager.List(ctx, scopedPrefix)
 	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("list", "list_failed").Inc()
 		}
@@ -582,7 +615,9 @@ func (s *secretsService) ListSecrets(ctx context.Context, req *ListSecretsReques
 	}
 
 	// Convert paths to Secret objects, stripping tenant prefix from results
-	secrets := make([]*Secret, 0, len(paths))
+	visible := make(map[string]*Secret, len(paths))
+	visiblePaths := make([]string, 0, len(paths))
+	now := time.Now()
 	for _, path := range paths {
 		// Filter: only include secrets that belong to this tenant
 		if !secretsTenantBelongsTo(tenantID, path) || !s.serviceBindingListable(ctx, tenantID, path) {
@@ -592,7 +627,13 @@ func (s *secretsService) ListSecrets(ctx context.Context, req *ListSecretsReques
 		// Get metadata for each secret
 		_, metadata, err := s.secretsManager.Get(ctx, path)
 		if err != nil {
+			if sealRefusal(err) {
+				return nil, err
+			}
 			continue // Skip secrets we can't read
+		}
+		if secretExpired(metadata, now) {
+			continue
 		}
 
 		// The stored write times, never the time of this listing
@@ -630,26 +671,25 @@ func (s *secretsService) ListSecrets(ctx context.Context, req *ListSecretsReques
 			secret.Tags = tags
 		}
 
-		secrets = append(secrets, secret)
+		visible[strippedPath] = secret
+		visiblePaths = append(visiblePaths, strippedPath)
 	}
 
-	// Apply pagination
-	total := len(secrets)
-	start_idx := 0
-	end_idx := total
-
-	// Simple pagination logic
-	if req.Limit > 0 && req.Limit < total {
-		end_idx = req.Limit
+	// Page what the caller may see, never the paths left out above.
+	total := len(visiblePaths)
+	page, nextCursor, err := secretsPage("secrets.ListSecrets", visiblePaths, req.Limit, req.Cursor)
+	if err != nil {
+		return nil, err
 	}
-
-	hasMore := end_idx < total
-	paginatedSecrets := secrets[start_idx:end_idx]
+	paginatedSecrets := make([]*Secret, 0, len(page))
+	for _, path := range page {
+		paginatedSecrets = append(paginatedSecrets, visible[path])
+	}
 
 	return &ListSecretsResponse{
 		Secrets:    paginatedSecrets,
-		NextCursor: "",
-		HasMore:    hasMore,
+		NextCursor: nextCursor,
+		HasMore:    nextCursor != "",
 		TotalCount: total,
 		Timestamp:  time.Now(),
 	}, nil
@@ -792,6 +832,9 @@ func (s *secretsService) GetSecretVersion(ctx context.Context, req *GetSecretVer
 	}
 	data, metadata, err := s.secretsManager.GetVersion(ctx, scopedID, versionNumber)
 	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("get_version", "not_found").Inc()
 		}
@@ -828,6 +871,13 @@ func (s *secretsService) GetSecretVersion(ctx context.Context, req *GetSecretVer
 		}
 	}
 
+	if err := s.refuseExpired(ctx, "secrets.GetSecretVersion", req.SecretID, scopedID, metadata, false); err != nil {
+		if s.metrics != nil {
+			s.metrics.operationErrors.With("get_version", "expired").Inc()
+		}
+		return nil, err
+	}
+
 	// Extract secret data
 	secretData, ok := secretValue(data)
 	if !ok {
@@ -844,6 +894,9 @@ func (s *secretsService) GetSecretVersion(ctx context.Context, req *GetSecretVer
 	// A version pruned between the two reads is reported not-found.
 	record, err := s.secretVersionRecord(ctx, scopedID, versionNumber)
 	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("get_version", "list_failed").Inc()
 		}
@@ -1068,7 +1121,7 @@ func (s *secretsService) ListSecretVersions(ctx context.Context, req *ListSecret
 			s.metrics.operationErrors.With("list_versions", "list_failed").Inc()
 		}
 		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
+			Code: secretLookupCode(err),
 			Op:   "secrets.ListSecretVersions",
 			Err:  &api.OperationFailedError{Operation: "list secret versions", Cause: err},
 		}
@@ -1163,7 +1216,20 @@ func (s *secretsService) RollbackSecret(ctx context.Context, req *RollbackSecret
 		}
 		return nil, err
 	}
-	if err := s.secretsManager.Rollback(ctx, scopedID, targetVersion); err != nil {
+	rollbacker, ok := s.secretsManager.(secretsVersionRollbacker)
+	if !ok {
+		return nil, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "secrets.RollbackSecret",
+			Err:  &SecretVersionNotReportedError{Operation: "rollback", SecretID: req.SecretID},
+		}
+	}
+	stored, err := rollbacker.RollbackVersion(ctx, scopedID, targetVersion)
+	newVersion, err := checkedStoredVersion(req.SecretID, stored, err)
+	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("rollback", "rollback_failed").Inc()
 		}
@@ -1184,7 +1250,7 @@ func (s *secretsService) RollbackSecret(ctx context.Context, req *RollbackSecret
 	// Return the original (unscoped) secret ID to callers
 	return &RollbackSecretResponse{
 		SecretID:   req.SecretID,
-		NewVersion: req.TargetVersion + 1, // Rollback creates a new version
+		NewVersion: newVersion,
 		Timestamp:  time.Now(),
 	}, nil
 }
@@ -1282,6 +1348,9 @@ func (s *secretsService) rotateSecretIfCurrent(ctx context.Context, req *RotateS
 	for attempt := 0; attempt < manualRotationWriteAttempts; attempt++ {
 		data, metadata, lifetime, err := s.readSecretForWrite(ctx, scopedID)
 		if err != nil {
+			if sealRefusal(err) {
+				return 0, 0, err
+			}
 			if s.metrics != nil {
 				s.metrics.operationErrors.With("rotate", "not_found").Inc()
 			}
@@ -1304,6 +1373,15 @@ func (s *secretsService) rotateSecretIfCurrent(ctx context.Context, req *RotateS
 			newMetadata[k] = v
 		}
 		delete(newMetadata, secretVersionKey)
+		// The new version keeps the expiry, so a value stored under one that
+		// has passed could never be read.
+		if secretExpired(newMetadata, time.Now()) {
+			return 0, 0, &errors.QBError{
+				Code: errors.ErrNotFound,
+				Op:   op,
+				Err:  &SecretExpiredError{SecretID: req.SecretID, ExpiresAt: newMetadata[secretExpiresAtKey]},
+			}
+		}
 
 		expected := secrets.ReadVersion{Version: int(oldVersion), Data: data, Metadata: metadata, Lifetime: lifetime}
 		version, err := storer.StoreVersionIfCurrent(ctx, scopedID, expected, map[string][]byte{"data": req.NewData}, newMetadata)
@@ -1314,6 +1392,9 @@ func (s *secretsService) rotateSecretIfCurrent(ctx context.Context, req *RotateS
 			err = &SecretVersionNotReportedError{Operation: "write", SecretID: req.SecretID}
 		}
 		if err != nil {
+			if sealRefusal(err) {
+				return 0, 0, err
+			}
 			if s.metrics != nil {
 				s.metrics.operationErrors.With("rotate", "store_failed").Inc()
 			}
@@ -1427,6 +1508,9 @@ func (s *secretsService) storeRotationPolicy(ctx context.Context, req *SetRotati
 	for attempt := 0; attempt < rotationPolicyWriteAttempts; attempt++ {
 		data, metadata, lifetime, err := s.readSecretForWrite(ctx, scopedID)
 		if err != nil {
+			if sealRefusal(err) {
+				return nil, err
+			}
 			if s.metrics != nil {
 				s.metrics.operationErrors.With("set_rotation_policy", "not_found").Inc()
 			}
@@ -1475,6 +1559,9 @@ func (s *secretsService) storeRotationPolicy(ctx context.Context, req *SetRotati
 			continue
 		}
 		if err != nil {
+			if sealRefusal(err) {
+				return nil, err
+			}
 			if s.metrics != nil {
 				s.metrics.operationErrors.With("set_rotation_policy", "update_failed").Inc()
 			}
@@ -1541,6 +1628,9 @@ func (s *secretsService) GetRotationPolicy(ctx context.Context, req *GetRotation
 	// Get secret metadata using tenant-scoped ID
 	_, metadata, err := s.secretsManager.Get(ctx, scopedID)
 	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("get_rotation_policy", "not_found").Inc()
 		}
@@ -1668,6 +1758,9 @@ func (s *secretsService) storeSecretStatus(ctx context.Context, req *UpdateSecre
 	for attempt := 0; attempt < rotationPolicyWriteAttempts; attempt++ {
 		data, metadata, lifetime, err := s.readSecretForWrite(ctx, scopedID)
 		if err != nil {
+			if sealRefusal(err) {
+				return "", err
+			}
 			if s.metrics != nil {
 				s.metrics.operationErrors.With("update_status", "not_found").Inc()
 			}
@@ -1703,6 +1796,9 @@ func (s *secretsService) storeSecretStatus(ctx context.Context, req *UpdateSecre
 			continue
 		}
 		if err != nil {
+			if sealRefusal(err) {
+				return "", err
+			}
 			if s.metrics != nil {
 				s.metrics.operationErrors.With("update_status", "update_failed").Inc()
 			}
@@ -2069,9 +2165,16 @@ func (s *secretsService) GetSecretsByPrefix(ctx context.Context, req *GetSecrets
 		}).Debug("Fetching secrets by prefix")
 	}
 
+	// The version is taken before the read, so a write that lands during it
+	// is newer than the version this response reports.
+	readAt := time.Now()
+
 	// List secrets with tenant-scoped prefix
 	paths, err := s.secretsManager.List(ctx, scopedPrefix)
 	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("get_by_prefix", "list_failed").Inc()
 		}
@@ -2082,17 +2185,12 @@ func (s *secretsService) GetSecretsByPrefix(ctx context.Context, req *GetSecrets
 		}
 	}
 
-	// Apply limit if specified
-	total := len(paths)
-	hasMore := false
-	if req.Limit > 0 && req.Limit < total {
-		paths = paths[:req.Limit]
-		hasMore = true
-	}
-
 	// Fetch data for each secret, stripping tenant prefix from result keys
 	secrets := make(map[string]map[string][]byte)
 	metadata := make(map[string]map[string]string)
+	visibleData := make(map[string]map[string][]byte)
+	visibleMetadata := make(map[string]map[string]string)
+	visiblePaths := make([]string, 0, len(paths))
 
 	for _, path := range paths {
 		// Filter: only include secrets that belong to this tenant
@@ -2102,6 +2200,9 @@ func (s *secretsService) GetSecretsByPrefix(ctx context.Context, req *GetSecrets
 
 		data, meta, err := s.secretsManager.Get(ctx, path)
 		if err != nil {
+			if sealRefusal(err) {
+				return nil, err
+			}
 			// Skip secrets we can't read
 			if s.logger != nil {
 				s.logger.WithFields(map[string]interface{}{
@@ -2117,14 +2218,29 @@ func (s *secretsService) GetSecretsByPrefix(ctx context.Context, req *GetSecrets
 			continue
 		}
 
+		if secretExpired(meta, readAt) {
+			continue
+		}
+
 		// Strip tenant prefix for the response
 		strippedPath := secretsTenantStripID(tenantID, path)
 
-		// Add to results with unscoped path
+		visibleData[strippedPath] = data
+		visibleMetadata[strippedPath] = meta
+		visiblePaths = append(visiblePaths, strippedPath)
+	}
+
+	// Page what the caller may see, never the paths left out above.
+	total := len(visiblePaths)
+	page, nextCursor, err := secretsPage("secrets.GetSecretsByPrefix", visiblePaths, req.Limit, req.Cursor)
+	if err != nil {
+		return nil, err
+	}
+	for _, path := range page {
 		if req.IncludeData {
-			secrets[strippedPath] = data
+			secrets[path] = visibleData[path]
 		}
-		metadata[strippedPath] = meta
+		metadata[path] = visibleMetadata[path]
 	}
 
 	// Log success
@@ -2138,8 +2254,9 @@ func (s *secretsService) GetSecretsByPrefix(ctx context.Context, req *GetSecrets
 	return &GetSecretsByPrefixResponse{
 		Secrets:    secrets,
 		Metadata:   metadata,
-		Version:    time.Now().UnixNano(), // Use timestamp as version for now
-		HasMore:    hasMore,
+		Version:    readAt.UnixNano(),
+		NextCursor: nextCursor,
+		HasMore:    nextCursor != "",
 		TotalCount: total,
 		Timestamp:  time.Now(),
 	}, nil
@@ -2164,6 +2281,16 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 		}
 	}
 
+	// The store keeps no log of changes, so a past change (a delete above
+	// all) cannot be replayed: a start version is refused, not ignored.
+	if req.StartVersion != 0 {
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "secrets.WatchSecretsByPrefix",
+			Err:  &api.InvalidInputError{Message: "start_version is not supported: a watch starts from the current state"},
+		}
+	}
+
 	// Extract tenant context for multi-tenant isolation
 	tenantID, err := prepareTenantContext(ctx)
 	if err != nil {
@@ -2185,21 +2312,26 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 	// Create the change channel
 	changes := make(chan *SecretChange, 100)
 
+	// Get initial list of secrets for comparison using tenant-scoped prefix.
+	// It is read before the watch starts, so that a refusal reaches the caller.
+	initialPaths, err := s.secretsManager.List(ctx, scopedPrefix)
+	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
+		if s.logger != nil {
+			s.logger.WithFields(map[string]interface{}{
+				"prefix": req.Prefix,
+				"error":  err.Error(),
+			}).Error("Failed to get initial secrets for watch")
+		}
+		close(changes)
+		return changes, nil
+	}
+
 	// Start a goroutine to watch for changes
 	go func() {
 		defer close(changes)
-
-		// Get initial list of secrets for comparison using tenant-scoped prefix
-		initialPaths, err := s.secretsManager.List(ctx, scopedPrefix)
-		if err != nil {
-			if s.logger != nil {
-				s.logger.WithFields(map[string]interface{}{
-					"prefix": req.Prefix,
-					"error":  err.Error(),
-				}).Error("Failed to get initial secrets for watch")
-			}
-			return
-		}
 
 		// Track known secrets and their versions
 		knownSecrets := make(map[string]string) // path -> version
@@ -2212,6 +2344,9 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 				continue
 			}
 			visible, lookupErr := s.serviceBindingVisible(ctx, tenantID, path)
+			if sealRefusal(lookupErr) {
+				return
+			}
 			if lookupErr != nil {
 				unresolved[path] = true
 				continue
@@ -2220,7 +2355,10 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 				continue
 			}
 			_, meta, err := s.secretsManager.Get(ctx, path)
-			if err == nil {
+			if sealRefusal(err) {
+				return
+			}
+			if err == nil && !secretExpired(meta, time.Now()) {
 				knownSecrets[path] = meta["version"]
 			}
 		}
@@ -2236,6 +2374,9 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 			case <-ticker.C:
 				// Check for new/updated/deleted secrets using tenant-scoped prefix
 				currentPaths, err := s.secretsManager.List(ctx, scopedPrefix)
+				if sealRefusal(err) {
+					return
+				}
 				if err != nil {
 					continue
 				}
@@ -2247,6 +2388,9 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 						continue
 					}
 					visible, lookupErr := s.serviceBindingVisible(ctx, tenantID, path)
+					if sealRefusal(lookupErr) {
+						return
+					}
 					if lookupErr != nil {
 						// The binding could not be read this tick: keep
 						// the path at its known version and emit nothing.
@@ -2260,7 +2404,17 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 					currentPathsSet[path] = true
 
 					data, meta, err := s.secretsManager.Get(ctx, path)
+					if sealRefusal(err) {
+						return
+					}
 					if err != nil {
+						continue
+					}
+					if secretExpired(meta, time.Now()) {
+						// An expired secret is gone for a reader: a
+						// watcher that knew it is told it was deleted.
+						delete(currentPathsSet, path)
+						delete(unresolved, path)
 						continue
 					}
 					if unresolved[path] {
@@ -2478,4 +2632,9 @@ func secretLookupCode(err error) errors.ErrorCode {
 	default:
 		return errors.ErrUnavailable
 	}
+}
+
+// sealRefusal reports a secrets Manager refusal for want of a configured seal; it is returned to the caller unchanged.
+func sealRefusal(err error) bool {
+	return stderrors.Is(err, secrets.ErrAtRestEncryptionRequired)
 }

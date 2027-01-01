@@ -200,8 +200,10 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		uploadPin   = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
 		downloadPin = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
 		artifact    = "integration-test-image-${{ github.run_attempt }}"
-		hosted      = "runner.environment == 'github-hosted'"
-		shardMake   = `make integration-test IT_PREBUILT="${IT_PREBUILT:-0}"`
+		// A shard downloads the name the producer wrote to its outputs (#4677).
+		downloadName = "${{ needs.integration-test-image.outputs.artifact }}"
+		hosted       = "runner.environment == 'github-hosted'"
+		shardMake    = `make integration-test IT_PREBUILT="${IT_PREBUILT:-0}"`
 	)
 	type step struct {
 		Name string         `yaml:"name"`
@@ -297,14 +299,53 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 	if !uploads {
 		t.Errorf("integration-test-image does not upload artifact %q with %s", artifact, uploadPin)
 	}
-	makeImages := 0
-	for _, j := range wf.Jobs {
+	// make integration-images runs in two forms, each exactly once. On a
+	// hosted runner integration-test-image runs it bare and hands the image
+	// over. On a self-hosted runner the job integration runs it as the
+	// command of scripts/ci-image-once.sh, which builds it once per run and
+	// host, with the run's tag as IT_TEST_IMAGE on the make command line.
+	const selfHosted = "${{ runner.environment == 'self-hosted' }}"
+	onceCall := regexp.MustCompile(`^scripts/ci-image-once\.sh build "\$(\w+)" -- make integration-images `)
+	type imagesCall struct{ job, step, ifc, tagVar, line, run string }
+	var bare, once []imagesCall
+	for name, j := range wf.Jobs {
 		for _, s := range j.Steps {
-			makeImages += strings.Count(s.Run, "make integration-images")
+			for _, l := range shellLogicalLines(s.Run) {
+				n := strings.Count(l, "make integration-images")
+				if n == 0 {
+					continue
+				}
+				c := imagesCall{job: name, step: s.Name, ifc: s.If, line: l, run: s.Run}
+				if m := onceCall.FindStringSubmatch(l); m != nil {
+					c.tagVar = m[1]
+					once = append(once, c)
+					n--
+				}
+				for ; n > 0; n-- {
+					bare = append(bare, c)
+				}
+			}
 		}
 	}
-	if makeImages != 1 {
-		t.Errorf("ci.yml runs make integration-images %d times; want once, in integration-test-image", makeImages)
+	where := func(cs []imagesCall) []string {
+		var out []string
+		for _, c := range cs {
+			out = append(out, c.job+"/"+c.step+" (if: "+c.ifc+")")
+		}
+		return out
+	}
+	if len(bare) != 1 || bare[0].job != "integration-test-image" || !strings.Contains(bare[0].ifc, hosted) {
+		t.Errorf("ci.yml runs make integration-images outside scripts/ci-image-once.sh in %v; want exactly once, in integration-test-image, in a step for hosted runners (if: %s)", where(bare), hosted)
+	}
+	if len(once) != 1 || once[0].job != "integration" || once[0].ifc != selfHosted {
+		t.Errorf("ci.yml runs make integration-images through scripts/ci-image-once.sh in %v; want exactly once, in integration, in a step whose if is exactly %s", where(once), selfHosted)
+	} else {
+		c := once[0]
+		named := regexp.MustCompile(`\sIT_TEST_IMAGE="\$` + c.tagVar + `"(\s|$)`)
+		tagged := regexp.MustCompile(`(?m)^\s*` + c.tagVar + `=\$\(scripts/ci-image-once\.sh tag `)
+		if !named.MatchString(c.line) || !tagged.MatchString(c.run) {
+			t.Errorf("integration step %q builds the test-runner image through scripts/ci-image-once.sh as $%s; the make command line must name IT_TEST_IMAGE=\"$%s\", set from scripts/ci-image-once.sh tag (the run's tag)", c.step, c.tagVar, c.tagVar)
+		}
 	}
 
 	// Each hosted shard downloads that artifact, loads and tags it, and runs
@@ -324,7 +365,7 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 	}
 	download, load, run := -1, -1, -1
 	for i, s := range shard.Steps {
-		if strings.HasPrefix(s.Uses, downloadPin) && s.With["name"] == artifact && strings.Contains(s.If, hosted) {
+		if strings.HasPrefix(s.Uses, downloadPin) && s.With["name"] == downloadName && strings.Contains(s.If, hosted) {
 			download = i
 		}
 		if strings.Contains(s.Run, "it-test.tar.gz") && strings.Contains(s.Run, "docker load") &&
@@ -335,12 +376,12 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		if strings.Contains(s.Run, shardMake) && strings.Contains(s.Run, `IT_TEST_IMAGE="$IT_TEST_IMAGE"`) {
 			run = i
 		}
-		if strings.Contains(s.Run, "make integration-images") {
-			t.Errorf("integration step %q runs make integration-images; a shard loads the test-runner image, it does not build it", s.Name)
+		if strings.Contains(s.Run, "make integration-images") && s.If != selfHosted {
+			t.Errorf("integration step %q runs make integration-images on a hosted runner (if: %q); a hosted shard loads the test-runner image, it does not build it", s.Name, s.If)
 		}
 	}
 	if download < 0 {
-		t.Errorf("integration does not download artifact %q with %s on a hosted runner", artifact, downloadPin)
+		t.Errorf("integration does not download artifact %q with %s on a hosted runner", downloadName, downloadPin)
 	}
 	if load < 0 {
 		t.Error("integration does not load it-test.tar.gz, tag it as $IT_TEST_IMAGE and set IT_PREBUILT=1 on a hosted runner")
@@ -381,6 +422,30 @@ func containsString(list []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// shellLogicalLines splits a run script into its logical lines: a line that
+// ends in a backslash continues on the next, and runs of blanks collapse to
+// one space.
+func shellLogicalLines(run string) []string {
+	var out []string
+	cur := ""
+	for _, l := range strings.Split(run, "\n") {
+		l = strings.TrimRight(l, " \t")
+		cont := strings.HasSuffix(l, "\\")
+		cur += " " + strings.TrimSuffix(l, "\\")
+		if cont {
+			continue
+		}
+		if f := strings.Fields(cur); len(f) > 0 {
+			out = append(out, strings.Join(f, " "))
+		}
+		cur = ""
+	}
+	if f := strings.Fields(cur); len(f) > 0 {
+		out = append(out, strings.Join(f, " "))
+	}
+	return out
 }
 
 func lastLine(s string) string {

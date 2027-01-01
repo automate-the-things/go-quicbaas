@@ -236,6 +236,10 @@ func iamPagedListField(service, method string) (string, bool) {
 // SDK requests use nested structs (e.g., {tenant_id: "x", request: {name: "y"}}),
 // but MCP handlers expect flat argument maps (e.g., {tenant_id: "x", name: "y"}).
 func (h *iamHandler) transformRequest(service, method string, reqBody interface{}) (map[string]interface{}, error) {
+	if isMCPRBACService(service) {
+		return rbacToolArguments(method, reqBody)
+	}
+
 	_, paged := iamPagedListField(service, method)
 
 	// Convert the request to a map via JSON round-trip
@@ -285,6 +289,9 @@ func (h *iamHandler) transformRequest(service, method string, reqBody interface{
 				return nil, err
 			}
 		}
+		if toolName == "quicbaas_iam_audit_query" {
+			return auditQueryArguments(flatArgs)
+		}
 		flatArgs = transformIAMToolArguments(toolName, flatArgs)
 	}
 
@@ -314,6 +321,10 @@ func (h *iamHandler) pageList(service, method string, reqBody, resp interface{})
 // The service parameter is the full service name (e.g., "quicbaas.IAM.App")
 // used to disambiguate methods with the same name across different subsystems.
 func (h *iamHandler) transformResponse(service, method string, resp interface{}) (interface{}, error) {
+	if isMCPRBACService(service) {
+		return rbacToolResponse(method, resp)
+	}
+
 	if resp == nil {
 		return resp, nil
 	}
@@ -719,9 +730,51 @@ func refuseAuditDeleteScope(args map[string]interface{}) error {
 	return iamsdk.RefuseUnsupportedAuditDeleteScope(dryRun, eventTypeCount)
 }
 
-// isMCPIAMService returns true if the service is an IAM service.
+// auditQueryArguments returns the arguments the audit query tool reads for a
+// filter. The tool takes one category and one outcome, and no event type.
+func auditQueryArguments(filter map[string]interface{}) (map[string]interface{}, error) {
+	const transportName = "MCP"
+	query, err := iamsdk.NewAuditQuery(transportName, filter)
+	if err != nil {
+		return nil, err
+	}
+	if len(query.EventTypes) > 0 {
+		return nil, &iamsdk.AuditFilterUnsupportedError{Field: "event_type", Transport: transportName}
+	}
+	_, category, outcome, err := query.Single()
+	if err != nil {
+		return nil, err
+	}
+	args := map[string]interface{}{}
+	for name, v := range map[string]string{
+		"tenant_id":   query.TenantID,
+		"category":    category,
+		"outcome":     outcome,
+		"actor_id":    query.ActorID,
+		"resource_id": query.ResourceID,
+		"action":      query.Action,
+	} {
+		if v != "" {
+			args[name] = v
+		}
+	}
+	for name, t := range map[string]*time.Time{"start_time": query.StartTime, "end_time": query.EndTime} {
+		if t != nil {
+			args[name] = t.Format(time.RFC3339Nano)
+		}
+	}
+	for name, n := range map[string]int{"limit": query.Limit, "offset": query.Offset} {
+		if n > 0 {
+			args[name] = n
+		}
+	}
+	return args, nil
+}
+
+// isMCPIAMService returns true if the service is an IAM service or the role
+// service, whose requests and results the IAM handler converts as well.
 func isMCPIAMService(service string) bool {
-	return strings.Contains(service, ".IAM.")
+	return strings.Contains(service, ".IAM.") || isMCPRBACService(service)
 }
 
 // policyTopLevelKeys lists argument keys that belong at the top level and should

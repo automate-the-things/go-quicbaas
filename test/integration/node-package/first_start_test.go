@@ -21,6 +21,8 @@
 // Run by `make integration-test-node-package`, which builds the binaries and
 // sets QUICBAASD_BINARY (the release build), QUICBAASD_TPMSIM_BINARY (the same
 // daemon with the in-process TPM simulator) and QUICBAAS_BINARY (the CLI).
+// The image tests (image_test.go) also need a docker engine with buildx, and
+// the module tests (module_docker_test.go) the tofu program.
 // The integration stack's test runner also runs these tests, with the
 // binaries test/integration/Dockerfile builds into its image.
 package nodepackage
@@ -69,10 +71,16 @@ const (
 // transports is every transport a node serves after the full boot.
 var transports = []string{"rest", "grpc", "quic", "mcp", "unix"}
 
-// node is one quicbaasd process started from one configuration file.
+// node is one quicbaasd started from one configuration file: a process of
+// this host, or the container of the released image (see startImageNode).
 type node struct {
+	// container is the name of the node's container. When it is set, every path
+	// below is a path in the container and the CLI runs there too.
+	container string
+
 	dir     string // the node's root: config.yaml, the data dir, HOME
 	dataDir string
+	ca      string // the CA the CLI trusts; empty: the chain of the node's own CA
 	rest    int
 	grpc    int
 	mcp     int
@@ -240,7 +248,13 @@ func (n *node) dumpLog(t *testing.T) {
 	t.Logf("node log tail:\n%s", strings.Join(lines, "\n"))
 }
 
-func (n *node) caPath() string    { return filepath.Join(n.dataDir, "certs", "ca-chain.crt") }
+func (n *node) caPath() string {
+	if n.ca != "" {
+		return n.ca
+	}
+	return filepath.Join(n.dataDir, "certs", "ca-chain.crt")
+}
+
 func (n *node) adminCert() string { return filepath.Join(n.dataDir, "admin", "admin.crt") }
 func (n *node) adminKey() string  { return filepath.Join(n.dataDir, "admin", "admin.key") }
 
@@ -271,7 +285,7 @@ type client struct {
 func (n *node) admin() client { return client{home: n.dir, cert: n.adminCert(), key: n.adminKey()} }
 
 // cli runs the quicbaas CLI against the node over transport, trusting only
-// the node's own CA chain.
+// the CA at caPath.
 func (n *node) cli(t *testing.T, c client, transport string, args ...string) (string, error) {
 	t.Helper()
 	full := append([]string{"--transport", transport, "--address", n.address(transport), "--tls-ca", n.caPath()}, args...)
@@ -280,8 +294,15 @@ func (n *node) cli(t *testing.T, c client, transport string, args ...string) (st
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), cliTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, requireBinary(t, "QUICBAAS_BINARY"), full...) // #nosec G204 - test-controlled
-	cmd.Env = append(os.Environ(), "HOME="+c.home)
+	var cmd *exec.Cmd
+	if n.container != "" {
+		// The CLI the image carries, in the node's own container.
+		full = append([]string{"exec", "--env", "HOME=" + c.home, n.container, "quicbaas"}, full...)
+		cmd = exec.CommandContext(ctx, "docker", full...) // #nosec G204 - test-controlled
+	} else {
+		cmd = exec.CommandContext(ctx, requireBinary(t, "QUICBAAS_BINARY"), full...) // #nosec G204 - test-controlled
+		cmd.Env = append(os.Environ(), "HOME="+c.home)
+	}
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
@@ -310,12 +331,26 @@ func (n *node) eventually(t *testing.T, what string, fn func() (string, error)) 
 	}
 }
 
+// stat reports whether path exists where the node runs.
+func (n *node) stat(path string) error {
+	if n.container == "" {
+		_, err := os.Stat(path)
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), cliTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "docker", "exec", n.container, "stat", path).CombinedOutput() // #nosec G204 - test-controlled
+	if err != nil {
+		return fmt.Errorf("stat %s in the container: %w: %s", path, err, out)
+	}
+	return nil
+}
+
 // waitForFile waits until path exists, failing fast when the node exits.
 func (n *node) waitForFile(t *testing.T, path, what string) {
 	t.Helper()
 	n.eventually(t, what, func() (string, error) {
-		_, err := os.Stat(path)
-		return "", err
+		return "", n.stat(path)
 	})
 }
 
@@ -334,14 +369,25 @@ func (n *node) login(t *testing.T, transport string) {
 	})
 }
 
+// storedValue is the key and the value roundTrip writes over transport.
+func storedValue(transport string) (key, value string) {
+	return "first-start-" + transport, `{"transport":"` + transport + `"}`
+}
+
 // roundTrip writes a value over transport and reads it back byte for byte.
 func (n *node) roundTrip(t *testing.T, transport string) {
 	t.Helper()
-	key := "first-start-" + transport
-	value := `{"transport":"` + transport + `"}`
+	key, value := storedValue(transport)
 	if out, err := n.cli(t, n.admin(), transport, "data", "put", "nodepackage", key, value); err != nil {
 		t.Fatalf("data put over %s: %v\noutput:\n%s", transport, err, out)
 	}
+	n.readBack(t, transport)
+}
+
+// readBack reads over transport the value roundTrip wrote over it.
+func (n *node) readBack(t *testing.T, transport string) {
+	t.Helper()
+	key, value := storedValue(transport)
 	out, err := n.cli(t, n.admin(), transport, "data", "get", "nodepackage", key, "--output", "json")
 	if err != nil {
 		t.Fatalf("data get over %s: %v\noutput:\n%s", transport, err, out)
@@ -384,7 +430,7 @@ func (n *node) barrierStatus(t *testing.T, c client, transport string) barrierSt
 	t.Helper()
 	var st barrierStatus
 	n.eventually(t, "barrier status over "+transport, func() (string, error) {
-		if _, err := os.Stat(n.caPath()); err != nil {
+		if err := n.stat(n.caPath()); err != nil {
 			return "", err
 		}
 		out, err := n.cli(t, c, transport, "barrier", "status", "--output", "json")
@@ -399,6 +445,21 @@ func (n *node) barrierStatus(t *testing.T, c client, transport string) barrierSt
 		return out, json.Unmarshal([]byte(out[start:]), &st)
 	})
 	return st
+}
+
+// initBarrier is the first unseal over the API of a node with no TPM: the
+// operator initialises the barrier over gRPC, which unseals it, and the first
+// boot then issues the administrator's certificate. The PIN files are paths
+// where the CLI runs.
+func (n *node) initBarrier(t *testing.T, operator client, soPINFile, userPINFile string) {
+	t.Helper()
+	out, err := n.cli(t, operator, "grpc", "barrier", "init",
+		"--barrier-strategy", "passphrase", "--passphrase", testPassphrase,
+		"--so-pin-file", soPINFile, "--user-pin-file", userPINFile)
+	if err != nil {
+		t.Fatalf("barrier init over gRPC: %v\noutput:\n%s", err, out)
+	}
+	n.waitForFile(t, n.adminCert(), "first boot after the unseal issues the admin certificate")
 }
 
 // TestNodePackage_BinaryFirstStart: a node with a virtual TPM starts from one
@@ -451,13 +512,7 @@ func TestNodePackage_NoHardwareStartsSealed(t *testing.T) {
 	if err := os.WriteFile(userPINFile, []byte(testUserPin), 0o600); err != nil {
 		t.Fatalf("write the User PIN file: %v", err)
 	}
-	out, err := n.cli(t, anonymous, "grpc", "barrier", "init",
-		"--barrier-strategy", "passphrase", "--passphrase", testPassphrase,
-		"--so-pin-file", soPINFile, "--user-pin-file", userPINFile)
-	if err != nil {
-		t.Fatalf("barrier init over gRPC: %v\noutput:\n%s", err, out)
-	}
-	n.waitForFile(t, n.adminCert(), "first boot after the unseal issues the admin certificate")
+	n.initBarrier(t, anonymous, soPINFile, userPINFile)
 	n.serveEveryTransport(t)
 
 	// A restart: the node holds no seal credential, so it comes back sealed.
