@@ -1,0 +1,6 @@
+### Fixed
+
+- **The list of one's own sessions leaves out logins that a call ending all sessions has ended.** The list and the single read now apply the rule that token validation applies, so a renewal that ran beside such a call no longer shows as an active login. When the store cannot answer, both are an error (#1665).
+- **A sign-out that is refused or fails can be repeated.** A sign-out refused as a conflict, because the login cannot be told apart from another one, now revokes nothing, so the client can end all sessions with the same access token. Over gRPC and MCP, where the request names the token to sign out apart from the one that authorizes it, the authorizing token of the same login is now ended last. A failure before those two tokens leaves both valid (#1665).
+- **Ending a session again after a store failure now ends its record.** The session stores delete the record before its index entries, so a record that could not be deleted is found by the next call. An index entry that stays behind is never read as a session (#1665).
+- **The API reference says how to repeat a failed call that ends all sessions.** The account's earlier tokens are refused as soon as the call has begun; sign in again and repeat it (#1665).
