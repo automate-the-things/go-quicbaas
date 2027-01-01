@@ -16,6 +16,7 @@ package grpc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -24,7 +25,9 @@ import (
 	"google.golang.org/grpc/status"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 )
 
@@ -76,6 +79,89 @@ func TestSessionServerErrors_ListSessions_ServiceError(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Equal(t, codes.Internal, status.Code(err))
+}
+
+// storeFailures are the shapes a failing session store answers with, each
+// with the same cause.
+func storeFailures() map[string]error {
+	return map[string]error{
+		"plain":          errors.New("disk on fire"),
+		"bare status":    status.Error(codes.Unavailable, "disk on fire"),
+		"wrapped status": fmt.Errorf("shard 9: %w", status.Error(codes.Unavailable, "disk on fire")),
+		"coded":          &qberrors.QBError{Code: qberrors.ErrStorage, Op: "kv.get", Err: errors.New("disk on fire")},
+	}
+}
+
+// A failing store is internal, with no cause in the answer.
+func TestSessionServerErrors_ListSessions_HidesTheCause(t *testing.T) {
+	for name, cause := range storeFailures() {
+		t.Run(name, func(t *testing.T) {
+			srv := newMockSessionServer(t, &mockSessionService{
+				listSessionsFunc: func(context.Context, string, uint64, int, int) ([]*iam.Session, int, error) {
+					return nil, 0, cause
+				},
+			})
+			_, err := srv.ListSessions(sessionOwnerContext("tenant-1", 10001), &iampb.ListSessionsRequest{})
+			assert.Equal(t, codes.Internal, status.Code(err))
+			assert.Equal(t, "failed to list sessions", status.Convert(err).Message())
+		})
+	}
+}
+
+// A failing store never reads as a session that is not there.
+func TestSessionServerErrors_GetSession_FailingStoreIsNotNotFound(t *testing.T) {
+	for name, cause := range storeFailures() {
+		t.Run(name, func(t *testing.T) {
+			srv := newMockSessionServer(t, &mockSessionService{
+				getSessionFunc: func(context.Context, string) (*iam.Session, error) { return nil, cause },
+			})
+			_, err := srv.GetSession(sessionOwnerContext("tenant-1", 10001), &iampb.GetSessionRequest{SessionId: "sess-1"})
+			assert.Equal(t, codes.Internal, status.Code(err))
+			assert.Equal(t, "failed to get session", status.Convert(err).Message())
+		})
+	}
+}
+
+func TestSessionServerErrors_GetSession_NotFoundHidesTheCause(t *testing.T) {
+	for name, cause := range map[string]error{
+		"session manager": fmt.Errorf("shard 9: %w", iam.ErrSessionNotFound),
+		"session storage": iam.NewIAMError(iam.ErrUserNotFound, "shard 9", "session not found", nil),
+		"status":          status.Error(codes.NotFound, "shard 9"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := newMockSessionServer(t, &mockSessionService{
+				getSessionFunc: func(context.Context, string) (*iam.Session, error) { return nil, cause },
+			})
+			_, err := srv.GetSession(sessionOwnerContext("tenant-1", 10001), &iampb.GetSessionRequest{SessionId: "sess-1"})
+			assert.Equal(t, codes.NotFound, status.Code(err))
+			assert.Equal(t, "session not found", status.Convert(err).Message())
+		})
+	}
+}
+
+// failingCallerAccounts cannot resolve any caller.
+type failingCallerAccounts struct{ err error }
+
+func (f failingCallerAccounts) ResolveCallerAccount(context.Context, interfaces.Subject) (uint64, error) {
+	return 0, f.err
+}
+
+// A caller whose account cannot be read keeps the code of the failure; the
+// cause stays out of the answer.
+func TestSessionServerErrors_CallerResolutionHidesTheCause(t *testing.T) {
+	want := map[string]codes.Code{
+		"plain": codes.Internal, "bare status": codes.Unavailable, "wrapped status": codes.Unavailable,
+		"coded": status.Code(toProtoError(storeFailures()["coded"])),
+	}
+	for name, cause := range storeFailures() {
+		t.Run(name, func(t *testing.T) {
+			srv := newMockSessionServer(t, &mockSessionService{})
+			srv.callers = failingCallerAccounts{err: cause}
+			_, err := srv.ListSessions(sessionOwnerContext("tenant-1", 10001), &iampb.ListSessionsRequest{})
+			assert.Equal(t, want[name], status.Code(err))
+			assert.Equal(t, "failed to resolve the caller", status.Convert(err).Message())
+		})
+	}
 }
 
 // newFailingEnderServer is a SessionServer whose session ender fails with err.

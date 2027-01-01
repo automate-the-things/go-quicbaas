@@ -19,6 +19,7 @@ import (
 	"strconv"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -206,16 +207,21 @@ func endOneSession(ctx context.Context, svc service.QuicBaaS, sessionID, service
 }
 
 // sessionEndError maps an error of the iam.SessionEnder to the transport's
-// typed errors. Every other error keeps its type, so a caller can still test
-// for iam.ErrSessionNotFound.
+// typed errors. An ambiguous session is a conflict that still unwraps to its
+// *iam.SessionEndAmbiguousError. Every other error keeps its type, so a caller
+// can still test for iam.ErrSessionNotFound.
 func sessionEndError(err error, serviceName, method string) error {
 	var refused *iam.SessionEndRefusedError
 	var unavailable *iam.SessionEndUnavailableError
+	var ambiguous *iam.SessionEndAmbiguousError
 	switch {
 	case errors.As(err, &refused):
 		return NewPermissionDeniedError(serviceName, method, "access denied")
 	case errors.As(err, &unavailable):
 		return NewServiceNotConfiguredError("IAM.Session")
+	case errors.As(err, &ambiguous):
+		return sdkerrors.Wrap(err, sdkerrors.CodeConflict, serviceName+"/"+method,
+			"the session cannot be told apart from another login; ending all sessions ends it")
 	}
 	return err
 }
