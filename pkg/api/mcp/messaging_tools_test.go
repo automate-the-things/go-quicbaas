@@ -1226,6 +1226,38 @@ func TestHandleParameterBatchSet_WithResultError(t *testing.T) {
 	assert.Equal(t, "validation failed", results[1]["error"])
 }
 
+// A batch that stored its first parameter before the second failed answers
+// the outcome of each path, success and error included, and no error.
+func TestHandleParameterBatchSet_PartlyStored(t *testing.T) {
+	svc := &extendedMockService{
+		parameterSvc: &mockParameterStoreService{
+			setMultiFunc: func(ctx context.Context, req *interfaces.SetParametersRequest) (*interfaces.SetParametersResponse, error) {
+				return &interfaces.SetParametersResponse{
+					Results: []*interfaces.SetParameterResult{
+						{Path: "/app/a", Created: true, Success: true},
+						{Path: "/app/b", Error: "the request could not be completed"},
+						{Path: "/app/c", Error: "not tried: an earlier parameter of the batch failed"},
+					},
+					Timestamp: time.Now(),
+				}, nil
+			},
+		},
+	}
+	log, _ := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
+	registry := NewToolRegistry(svc, log)
+
+	result, err := registry.ExecuteTool(context.Background(), "quicbaas_parameter_batch_set", map[string]interface{}{
+		"parameters": `[{"path":"/app/a","value":"1"},{"path":"/app/b","value":"2"},{"path":"/app/c","value":"3"}]`,
+	})
+	require.NoError(t, err)
+	results := result.(map[string]interface{})["results"].([]map[string]interface{})
+	assert.Equal(t, []map[string]interface{}{
+		{"path": "/app/a", "created": true, "success": true},
+		{"path": "/app/b", "created": false, "success": false, "error": "the request could not be completed"},
+		{"path": "/app/c", "created": false, "success": false, "error": "not tried: an earlier parameter of the batch failed"},
+	}, results)
+}
+
 func TestHandleParameterBatchDelete_WithResultError(t *testing.T) {
 	svc := &extendedMockService{
 		parameterSvc: &mockParameterStoreService{
