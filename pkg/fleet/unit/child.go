@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"runtime/debug"
+	"strconv"
 	"sync/atomic"
 	"syscall"
 	"unsafe"
@@ -102,7 +104,9 @@ func runSteps(steps []childStep, st *childState) (string, error) {
 // restoreFileLimit gives the program the soft limit of open files this
 // process was started with, which the Go runtime raised at its start.
 // syscall.Exec restores it before it fails for want of a path; the runtime
-// tells it to nobody else.
+// tells it to nobody else. It forgets the limit as it restores it, so the Exec
+// in startProgram finds none to set: the limit stays as it is here, and no
+// call to set it meets the filter.
 func restoreFileLimit(*childState) error {
 	if err := syscall.Exec("", []string{""}, nil); !errors.Is(err, unix.ENOENT) {
 		return fmt.Errorf("restore the limit of open files: %w", err)
@@ -125,21 +129,27 @@ func refuseNewPrivileges(*childState) error {
 	return unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
 }
 
-// startProgram installs the filter and becomes the unit's program. Everything
-// is made before the filter is on: after it this thread makes no call but
-// execve, and the report should that fail, which the filter may refuse. The
-// supervisor then sees the unit exit instead.
+// startProgram installs the filter and becomes the unit's program. What can be
+// made before the filter is on is made before it: the filter may refuse every
+// call but execve, and then the report of a failure is lost too.
+//
+// As read in Go 1.27 (syscall.Exec, runtime.execLock), the library makes
+// these calls of its own on this thread between the filter and execve:
+//   - none to set the limit of open files: see restoreFileLimit;
+//   - futex, only where another thread of this process is starting a thread
+//     at that moment, which Exec waits for;
+//   - mmap and madvise, only where the heap has no room for Exec's copy of the
+//     path, the arguments and the environment. The collector, which makes more
+//     calls than these, is off by then.
 func startProgram(st *childState) error {
-	path, err := unix.BytePtrFromString(st.cfg.Command)
-	if err != nil {
+	// Exec refuses a NUL byte too, but only once the filter is on.
+	if _, err := unix.BytePtrFromString(st.cfg.Command); err != nil {
 		return err
 	}
-	args, err := syscall.SlicePtrFromStrings(st.cfg.Args)
-	if err != nil {
+	if _, err := syscall.SlicePtrFromStrings(st.cfg.Args); err != nil {
 		return fmt.Errorf("arguments: %w", err)
 	}
-	env, err := syscall.SlicePtrFromStrings(st.cfg.Env)
-	if err != nil {
+	if _, err := syscall.SlicePtrFromStrings(st.cfg.Env); err != nil {
 		return fmt.Errorf("environment: %w", err)
 	}
 	if st.cfg.Filter == nil || len(st.cfg.Filter.Program) == 0 {
@@ -150,9 +160,10 @@ func startProgram(st *childState) error {
 		filter[i] = unix.SockFilter{Code: ins.Op, Jt: ins.Jt, Jf: ins.Jf, K: ins.K}
 	}
 	prog := unix.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]} // at most maxFilterLen
-	// The error number takes the place of the blanks.
-	failed := []byte(`{"Step":"start the program","Errno":    }`)
-	digits := failed[len(failed)-5 : len(failed)-1]
+	// A childStatus without its error number, and room for the longest one.
+	failed := append(make([]byte, 0, 64), `{"Step":"start the program","Errno":`...)
+	// This waits for a collection that runs and starts no other.
+	debug.SetGCPercent(-1)
 	// Nothing of the supervisor's stays open in the program.
 	if err := unix.CloseRange(3, ^uint(0)>>1, unix.CLOSE_RANGE_CLOEXEC); err != nil {
 		return fmt.Errorf("close descriptors on exec: %w", err)
@@ -165,15 +176,12 @@ func startProgram(st *childState) error {
 		uintptr(st.cfg.Filter.Flags), uintptr(unsafe.Pointer(&prog))); errno != 0 {
 		return fmt.Errorf("install the filter: %w", errno)
 	}
-	// #nosec G103 -- the pointers are to memory this function holds
-	_, _, errno := unix.RawSyscall(unix.SYS_EXECVE, uintptr(unsafe.Pointer(path)),
-		uintptr(unsafe.Pointer(&args[0])), uintptr(unsafe.Pointer(&env[0])))
-	for i, n := len(digits)-1, uintptr(errno); n > 0 && i >= 0; i, n = i-1, n/10 {
-		digits[i] = byte('0' + n%10)
-	}
-	// #nosec G103 -- the pointer is to memory this function holds
-	_, _, _ = unix.RawSyscall(unix.SYS_WRITE, childStatusFD, uintptr(unsafe.Pointer(&failed[0])), uintptr(len(failed)))
+	// Exec returns only an error, and that is an error number: what it
+	// refuses by itself was refused above.
+	errno, _ := unix.Exec(st.cfg.Command, st.cfg.Args, st.cfg.Env).(syscall.Errno)
+	failed = append(strconv.AppendUint(failed, uint64(errno), 10), '}')
+	_, _ = unix.Write(childStatusFD, failed)
 	for {
-		_, _, _ = unix.RawSyscall(unix.SYS_EXIT_GROUP, 127, 0, 0)
+		unix.Exit(127)
 	}
 }
