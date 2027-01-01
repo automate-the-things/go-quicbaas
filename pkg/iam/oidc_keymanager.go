@@ -201,6 +201,16 @@ func (e *AdoptionCutoffUnavailableError) Error() string {
 // version record, so a rotation another node made reaches this one.
 const signingKeyRefreshInterval = time.Second
 
+// signingKeyRereadInterval is how often the routine refresh also reads the
+// stored key itself when the version record names no other version than the
+// one held. A node that signs with another key than the stored one meets no
+// kid it does not hold, so only this read shows it the difference.
+const signingKeyRereadInterval = 10 * time.Second
+
+// signingKeyRefreshWarnInterval is how often a manager logs that a background
+// refresh of its key failed.
+const signingKeyRefreshWarnInterval = 30 * time.Second
+
 // refreshNow is the clock the routine refresh reads; tests replace it.
 var refreshNow = time.Now
 
