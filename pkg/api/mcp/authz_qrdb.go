@@ -248,9 +248,8 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// Aggregate / time-series
 	"quicbaas_aggregate": {"timeseries", "aggregate"},
 
-	// Auth (logout, introspection). Introspection carries the grant the gRPC
-	// IntrospectToken RPC declares.
-	"quicbaas_logout":          {"user_authfactors", "login"},
+	// Introspection carries the grant the gRPC IntrospectToken RPC declares.
+	// quicbaas_logout takes no permission: callerOwnedTools (authz.go).
 	"quicbaas_introspecttoken": {"user_authfactors", "login"},
 
 	// ---- Stage 0.5: broker data-plane surfaces (qrdb-registered) ----
@@ -918,15 +917,9 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_iam_policy_test":               toolPerm(qrdbsdk.PermissionTenantsCreate),
 	"quicbaas_iam_policy_validate":           toolPerm(qrdbsdk.PermissionTenantsCreate),
 
-	// get, list, revoke and revoke_all act only on the caller's own sessions
-	// and serve the SDK Auth session verbs, so they declare what the embedded
-	// transport's quicbaas.Auth session verbs declare (ruling 207).
-	"quicbaas_iam_session_get":             {"user_authfactors", "login"},
-	"quicbaas_iam_session_list":            {"user_authfactors", "login"},
+	// The verbs that read and end the caller's own sessions take no
+	// permission: callerOwnedTools (authz.go).
 	"quicbaas_iam_session_touch":           {"users", "update"},
-	"quicbaas_iam_session_revoke":          {"user_authfactors", "login"},
-	"quicbaas_iam_session_revoke_all":      {"user_authfactors", "login"},
-	"quicbaas_iam_session_revoke_others":   {"user_authfactors", "login"},
 	"quicbaas_iam_impersonation_start":     {"users", "update"},
 	"quicbaas_iam_impersonation_end":       {"users", "update"},
 	"quicbaas_iam_impersonation_list":      {"users", "read"},

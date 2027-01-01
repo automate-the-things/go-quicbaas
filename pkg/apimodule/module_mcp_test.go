@@ -88,7 +88,8 @@ func TestRegisterMCP_RegistersFullToolSurface(t *testing.T) {
 }
 
 // TestMCPToolPermissions proves the declared permission map matches the
-// enumeration classes: public tools identity-gated, mapped tools carrying
+// enumeration classes: public and caller-owned tools identity-gated, mapped
+// tools carrying
 // their qrdb-canonical resource:action, unmapped tools OMITTED (fail-closed
 // at qrdb's tool registry).
 func TestMCPToolPermissions(t *testing.T) {
@@ -96,13 +97,17 @@ func TestMCPToolPermissions(t *testing.T) {
 	m := newMCPModule(t, func() *mcpapi.Server { return backend })
 
 	perms := m.MCPToolPermissions()
-	var mapped, public, omitted int
+	var mapped, public, callerOwned, omitted int
 	for _, spec := range mcpapi.ModuleTools() {
 		perm, declared := perms[spec.Tool]
 		switch {
 		case spec.Public:
 			public++
 			require.True(t, declared, "public tool %q must be declared", spec.Tool)
+			assert.Equal(t, qrdbsdk.PermissionIdentityGated, perm, "tool %q", spec.Tool)
+		case spec.CallerOwned:
+			callerOwned++
+			require.True(t, declared, "caller-owned tool %q must be declared", spec.Tool)
 			assert.Equal(t, qrdbsdk.PermissionIdentityGated, perm, "tool %q", spec.Tool)
 		case spec.Resource != "" && spec.Action != "":
 			mapped++
@@ -113,7 +118,9 @@ func TestMCPToolPermissions(t *testing.T) {
 			assert.False(t, declared, "unmapped tool %q must be OMITTED (fail-closed)", spec.Tool)
 		}
 	}
-	assert.Len(t, perms, mapped+public, "permission map must cover exactly the mapped+public tools")
+	assert.Equal(t, 6, callerOwned, "the five session tools and the sign-out are caller-owned")
+	assert.Len(t, perms, mapped+public+callerOwned,
+		"permission map must cover exactly the mapped, public and caller-owned tools")
 	if omitted == 0 {
 		t.Log("no unmapped tools — every tool is declared")
 	}
