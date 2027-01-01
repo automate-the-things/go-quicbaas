@@ -6550,7 +6550,7 @@ jobs:
     name: Failure issue (schedule, v1.81)
     # go-quicbaas (#3507): integration-test-image is a job above; (#3518)
     # integration-shards picks the integration matrix.
-    needs: [preflight, template-tests, toolchain, publish-images, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-image, integration-test-image, integration-shards, integration, containerruntime-integration, gitleaks, ci-gate, queue-sweep]   # v1.86.0: queue-sweep
+    needs: [preflight, template-tests, toolchain, publish-images, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-image, integration-test-image, integration-shards, integration, containerruntime-integration, arm64-node-roles, gitleaks, ci-gate, queue-sweep]   # v1.86.0: queue-sweep
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
