@@ -231,22 +231,26 @@ func authProviderToSDK(p *iam.ExternalProvider) *service.AuthProvider {
 	}
 }
 
+// handleAuthGetSession reads one session through the iam.SessionLister, as
+// handleIAMSessionGet does, so a login that keeps no record is found and an
+// expired record stays where it is.
 func handleAuthGetSession(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
 	id, ok := iamRequestField(req, "SessionID")
 	if !ok {
 		return nil, NewInvalidRequestTypeError(authServiceName, "GetSession",
 			"struct with SessionID field", typeNameOf(req))
 	}
-	mgr, err := sessionManagerFor(ctx, svc)
+	lister, mgr, err := sessionListerFor(ctx, svc)
 	if err != nil {
 		return nil, err
 	}
-	if err := requireOwnSession(ctx, svc, mgr, id, authServiceName, "GetSession"); err != nil {
-		return nil, err
-	}
-	s, err := mgr.Get(ctx, id)
+	owner, err := namedSessionOwner(ctx, svc, mgr, id, authServiceName, "GetSession")
 	if err != nil {
 		return nil, err
+	}
+	s, err := lister.GetSession(ctx, owner.tenantID, owner.userID, id)
+	if err != nil {
+		return nil, sessionListError(err, authServiceName, "GetSession")
 	}
 	return authSessionToSDK(s), nil
 }
@@ -264,18 +268,20 @@ func authSessionOwner(ctx context.Context, svc service.QuicBaaS, method string) 
 	return owner, nil
 }
 
+// handleAuthListSessions lists the caller's sessions through the
+// iam.SessionLister: its records, and its logins that keep none.
 func handleAuthListSessions(ctx context.Context, svc service.QuicBaaS, _ interface{}) (interface{}, error) {
 	owner, err := authSessionOwner(ctx, svc, "ListSessions")
 	if err != nil {
 		return nil, err
 	}
-	mgr, err := sessionManagerFor(ctx, svc)
+	lister, _, err := sessionListerFor(ctx, svc)
 	if err != nil {
 		return nil, err
 	}
-	sessions, err := mgr.List(ctx, owner.userID, owner.tenantID)
+	sessions, err := lister.ListSessions(ctx, owner.tenantID, owner.userID)
 	if err != nil {
-		return nil, err
+		return nil, sessionListError(err, authServiceName, "ListSessions")
 	}
 	out := &service.AuthListSessionsResponse{Sessions: make([]service.AuthSession, 0, len(sessions))}
 	for _, s := range sessions {

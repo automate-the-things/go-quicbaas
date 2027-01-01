@@ -51,8 +51,9 @@ import (
 //
 // Every verb resolves the caller to its account through the service. The verbs
 // that end a session (Revoke, RevokeAll, RevokeOthers and the quicbaas.Auth
-// pair) end it with its access and refresh tokens; see sessionEnderFor. List and
-// Get show the logins too, which keep no record; see sessionListerFor.
+// pair) end it with its access and refresh tokens; see sessionEnderFor. The
+// verbs that read one (List, Get and the quicbaas.Auth pair) show the logins
+// too, which keep no record; see sessionListerFor.
 
 const sessionServiceName = "quicbaas.IAM.Session"
 
@@ -121,7 +122,7 @@ func sessionEnderFor(ctx context.Context, svc service.QuicBaaS) (*iam.SessionEnd
 	return iam.NewSessionEnder(provider, iam.SessionManagerRecords(mgr)), mgr, nil
 }
 
-// sessionListerFor builds the iam.SessionLister that List and Get read: the
+// sessionListerFor builds the iam.SessionLister that the reading verbs use: the
 // session records, and the logins, which keep none. Without an OIDC provider a
 // list would be short, and the call is refused.
 func sessionListerFor(ctx context.Context, svc service.QuicBaaS) (*iam.SessionLister, service.SessionManager, error) {
@@ -147,12 +148,12 @@ func sessionStoresFor(ctx context.Context, svc service.QuicBaaS) (service.Sessio
 // sessionListError maps an error of the iam.SessionLister to the transport's
 // typed errors. Every other error keeps its type, so a caller can still test
 // for iam.ErrSessionNotFound.
-func sessionListError(err error, method string) error {
+func sessionListError(err error, serviceName, method string) error {
 	var refused *iam.SessionEndRefusedError
 	var unavailable *iam.SessionListUnavailableError
 	switch {
 	case errors.As(err, &refused):
-		return NewPermissionDeniedError(sessionServiceName, method, "access denied")
+		return NewPermissionDeniedError(serviceName, method, "access denied")
 	case errors.As(err, &unavailable):
 		return NewServiceNotConfiguredError("IAM.Session")
 	}
@@ -228,7 +229,7 @@ func endingSessionCaller(ctx context.Context, serviceName, method string) (inter
 	return subject, nil
 }
 
-// namedSessionOwner returns the account Get reads the named session for: the
+// namedSessionOwner returns the account a named session is read for: the
 // caller's, which the lister then requires to own the session. The host process
 // has none, so the owner is read from the session's record, with Lookup:
 // SessionManager.Get deletes an expired record.
@@ -300,7 +301,7 @@ func handleIAMSessionGet(ctx context.Context, svc service.QuicBaaS, req interfac
 	}
 	s, err := lister.GetSession(ctx, owner.tenantID, owner.userID, id)
 	if err != nil {
-		return nil, sessionListError(err, "Get")
+		return nil, sessionListError(err, sessionServiceName, "Get")
 	}
 	return sessionToSDK(s), nil
 }
@@ -331,7 +332,7 @@ func handleIAMSessionList(ctx context.Context, svc service.QuicBaaS, req interfa
 	// the result here any more than it can over REST or gRPC.
 	sessions, err := lister.ListSessions(ctx, owner.tenantID, owner.userID)
 	if err != nil {
-		return nil, sessionListError(err, "List")
+		return nil, sessionListError(err, sessionServiceName, "List")
 	}
 
 	out := make([]iamsdk.Session, 0, len(sessions))
