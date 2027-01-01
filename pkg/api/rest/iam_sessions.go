@@ -490,7 +490,7 @@ func (h *IAMHandler) GetSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if session.IsExpired() {
-		h.server.handleServiceError(w, r, iam.ErrSessionNotFound)
+		h.server.handleServiceError(w, r, iam.ErrSessionExpired)
 		return
 	}
 
