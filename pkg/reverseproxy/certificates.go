@@ -1,0 +1,79 @@
+package reverseproxy
+
+import (
+	"context"
+	"crypto"
+	"crypto/tls"
+	"strings"
+)
+
+// CertificateSource supplies the certificate of a host. The engine asks it once
+// for each handshake, and only for a name the current routes serve.
+type CertificateSource interface {
+	// Certificate returns the certificate for serverName, which is lower case
+	// and has no final dot. Its PrivateKey is a crypto.Signer, so the key can
+	// stay in a key service. An error refuses the handshake. ctx ends with the
+	// handshake and carries no deadline: a source that makes a call bounds it.
+	Certificate(ctx context.Context, serverName string) (*tls.Certificate, error)
+}
+
+// certificateHolder lets an atomic.Pointer hold a CertificateSource.
+type certificateHolder struct {
+	source CertificateSource
+}
+
+// SetCertificates replaces the certificate source. The next handshake asks the
+// new one; an open connection is not touched. It refuses a nil source, and an
+// engine that was built without one: its listeners do not choose by name.
+func (e *Engine) SetCertificates(source CertificateSource) error {
+	if source == nil {
+		return ErrCertificateSourceRequired
+	}
+	if e.deps.Certificates == nil {
+		return ErrCertificateSourceNotConfigured
+	}
+	e.certificates.Store(&certificateHolder{source: source})
+	return nil
+}
+
+// serverTLS returns the TLS configuration of one listener.
+func (e *Engine) serverTLS() *tls.Config {
+	c := listenerTLS(e.deps.ServerTLS)
+	if e.deps.Certificates != nil {
+		c.GetCertificate = e.certificateFor
+		// A resumed session needs no signature, so a ticket would keep a host
+		// served after its key was disabled.
+		c.SessionTicketsDisabled = true
+	}
+	return c
+}
+
+// certificateFor chooses the certificate of a handshake by its server name. A
+// name without a route is refused before the source is asked. No other
+// certificate takes the place of one that is refused.
+func (e *Engine) certificateFor(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	name := strings.TrimSuffix(strings.ToLower(hello.ServerName), ".")
+	if name == "" {
+		return nil, &CertificateError{Err: ErrServerNameRequired}
+	}
+	if !e.state.Load().table.serves(name) {
+		return nil, &CertificateError{ServerName: name, Err: ErrServerNameNotServed}
+	}
+	cert, err := e.certificates.Load().source.Certificate(hello.Context(), name)
+	if err != nil {
+		return nil, &CertificateError{ServerName: name, Err: err}
+	}
+	if cert == nil || len(cert.Certificate) == 0 {
+		return nil, &CertificateError{ServerName: name, Err: ErrNoCertificate}
+	}
+	if _, ok := cert.PrivateKey.(crypto.Signer); !ok {
+		return nil, &CertificateError{ServerName: name, Err: ErrCertificateNoSigner}
+	}
+	return cert, nil
+}
+
+// serves reports whether a route serves host, which is lower case and has no
+// final dot. A route without a host serves every one.
+func (t *routeTable) serves(host string) bool {
+	return t.wildcard != nil || t.hosts[host] != nil
+}
