@@ -15,6 +15,7 @@ package embedded
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/identityauthz"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -185,8 +187,10 @@ func requireSubjectPermission(ctx context.Context, svc service.QuicBaaS, service
 // decides, whatever identity stands beside it. Without one, the identity is
 // asked as it stands, in tenantID when that is not empty; one that names no
 // subject is a caller still, and is refused. A call with neither is the
-// program that embeds the server. Every failure to decide is a refusal, whose
-// text does not carry the cause.
+// program that embeds the server. Every failure refuses the call: a denial as a
+// permission denial, a call that was cancelled or ran out of time with the
+// error of its context, and a decision that could not be made as unavailable,
+// with a text that does not carry the cause.
 func requireCallerPermission(ctx context.Context, svc service.QuicBaaS, tenantID, serviceName, method, resource, action string) error {
 	if _, bound := auth.SubjectFromContext(ctx); bound {
 		return requireSubjectPermission(ctx, svc, serviceName, method, resource, action)
@@ -195,19 +199,32 @@ func requireCallerPermission(ctx context.Context, svc service.QuicBaaS, tenantID
 	if identity == nil {
 		return nil
 	}
-	engine, err := policyEngineFor(ctx, svc)
-	if err != nil {
-		return NewPermissionDeniedError(serviceName, method,
-			"no policy engine is configured to authorize "+resource+":"+action)
-	}
 	if tenantID != "" {
 		ctx = qrdbsdk.ContextWithTenant(ctx, tenantID)
 	}
-	if err := engine.AuthorizeIdentity(ctx, identity, resource, action); err != nil {
+	err := identityauthz.Ask(ctx, svc, identity, resource, action)
+	if err == nil {
+		return nil
+	}
+	if isIdentityDenial(err) {
 		return NewPermissionDeniedError(serviceName, method,
 			"identity lacks "+resource+":"+action)
 	}
-	return nil
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	return &authorizationUnavailableError{service: serviceName, method: method}
+}
+
+// isIdentityDenial reports whether err is the decision that an identity may
+// not act, as opposed to a decision that was not made.
+func isIdentityDenial(err error) bool {
+	var (
+		role     *qrdbsdk.PermissionDeniedError
+		policy   *qrdbsdk.ABACPolicyDeniedError
+		required *identityauthz.RequiredError
+	)
+	return errors.As(err, &role) || errors.As(err, &policy) || errors.As(err, &required)
 }
 
 type adminManagerProvider interface {

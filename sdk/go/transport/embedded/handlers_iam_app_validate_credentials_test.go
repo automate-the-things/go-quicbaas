@@ -21,10 +21,12 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/identityauthz"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/appcredstest"
 )
@@ -43,7 +45,7 @@ func TestEmbeddedAppClient_ValidateCredentials(t *testing.T) {
 }
 
 // errTenantsReadNotGranted is the refusal tenantsReadAuthorizer returns.
-var errTenantsReadNotGranted = errors.New("tenants:read not granted")
+var errTenantsReadNotGranted error = &qrdbsdk.PermissionDeniedError{}
 
 // tenantsReadAuthorizer grants tenants:read to "reader" and everything but
 // tenants:read to everyone else, so a test isolates the one permission.
@@ -69,6 +71,23 @@ type mockQuicBaaSForAppsWithPolicy struct {
 
 func (m *mockQuicBaaSForAppsWithPolicy) GetPolicyEngine(context.Context) (*iam.PolicyEngine, error) {
 	return m.policy, nil
+}
+
+// decidingAppsService is an app test service that is asked about identities,
+// as the service of a running node is. identities decides; a value that is no
+// identityauthz.Authorizer cannot.
+type decidingAppsService struct {
+	*mockQuicBaaSForApps
+	identities any
+}
+
+func (s *decidingAppsService) AuthorizeIdentity(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	return identityauthz.Ask(ctx, s.identities, identity, resource, action)
+}
+
+func (s *decidingAppsService) GetPolicyEngine(context.Context) (*iam.PolicyEngine, error) {
+	authorizer, _ := s.identities.(iam.RBACAuthorizer)
+	return iam.NewPolicyEngine(iam.PolicyEngineOptions{RBACAuthorizer: authorizer}), nil
 }
 
 // TestEmbeddedAppClient_ValidateCredentialsNeedsTenantsRead proves a bound
@@ -108,9 +127,9 @@ func TestEmbeddedAppClient_ValidateCredentialsNeedsTenantsRead(t *testing.T) {
 func TestEmbeddedAppClient_ValidateCredentialsIdentityOnlyCaller(t *testing.T) {
 	t.Parallel()
 	fixture := appcredstest.New(t)
-	tr, err := New(&mockQuicBaaSForAppsWithPolicy{
+	tr, err := New(&decidingAppsService{
 		mockQuicBaaSForApps: &mockQuicBaaSForApps{apps: fixture.Apps},
-		policy:              iam.NewPolicyEngine(iam.PolicyEngineOptions{RBACAuthorizer: tenantsReadAuthorizer{}}),
+		identities:          tenantsReadAuthorizer{},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -182,7 +201,8 @@ func (subjectOnlyAuthorizer) Authorize(context.Context, *iam.Subject, string, st
 // TestEmbeddedAppClient_ValidateCredentialsAsksWithTheWholeIdentity proves the
 // decision for a caller known by its identity alone sees the attributes and the
 // scope permissions, in the tenant of the client, and that a caller nobody can
-// decide for is refused. A refusal does not tell its cause.
+// decide for is refused, as unavailable and not as a denial. A refusal does
+// not tell its cause.
 func TestEmbeddedAppClient_ValidateCredentialsAsksWithTheWholeIdentity(t *testing.T) {
 	t.Parallel()
 	fixture := appcredstest.New(t)
@@ -190,29 +210,30 @@ func TestEmbeddedAppClient_ValidateCredentialsAsksWithTheWholeIdentity(t *testin
 
 	for _, tt := range []struct {
 		name       string
-		authorizer iam.RBACAuthorizer
+		authorizer any
 		identity   *qrdbsdk.Identity
 		served     bool
+		undecided  bool
 	}{
 		{"scope permission", identityAuthorizer{},
-			&qrdbsdk.Identity{Subject: "svc", TenantID: appcredstest.Tenant, ScopePermissions: scope}, true},
+			&qrdbsdk.Identity{Subject: "svc", TenantID: appcredstest.Tenant, ScopePermissions: scope}, true, false},
 		{"no scope permission", identityAuthorizer{},
-			&qrdbsdk.Identity{Subject: "svc", TenantID: appcredstest.Tenant}, false},
+			&qrdbsdk.Identity{Subject: "svc", TenantID: appcredstest.Tenant}, false, false},
 		{"denied by an attribute", identityAuthorizer{},
 			&qrdbsdk.Identity{Subject: "svc", TenantID: appcredstest.Tenant, ScopePermissions: scope,
-				Attributes: map[string]string{"status": "suspended"}}, false},
+				Attributes: map[string]string{"status": "suspended"}}, false, false},
 		{"empty subject", identityAuthorizer{},
-			&qrdbsdk.Identity{TenantID: appcredstest.Tenant, ScopePermissions: scope}, false},
+			&qrdbsdk.Identity{TenantID: appcredstest.Tenant, ScopePermissions: scope}, false, false},
 		{"authorizer that cannot decide for an identity", subjectOnlyAuthorizer{},
-			&qrdbsdk.Identity{Subject: "svc", TenantID: appcredstest.Tenant, ScopePermissions: scope}, false},
+			&qrdbsdk.Identity{Subject: "svc", TenantID: appcredstest.Tenant, ScopePermissions: scope}, false, true},
 		{"no authorizer", nil,
-			&qrdbsdk.Identity{Subject: "svc", TenantID: appcredstest.Tenant, ScopePermissions: scope}, false},
+			&qrdbsdk.Identity{Subject: "svc", TenantID: appcredstest.Tenant, ScopePermissions: scope}, false, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			tr, err := New(&mockQuicBaaSForAppsWithPolicy{
+			tr, err := New(&decidingAppsService{
 				mockQuicBaaSForApps: &mockQuicBaaSForApps{apps: fixture.Apps},
-				policy:              iam.NewPolicyEngine(iam.PolicyEngineOptions{RBACAuthorizer: tt.authorizer}),
+				identities:          tt.authorizer,
 			})
 			if err != nil {
 				t.Fatalf("New: %v", err)
@@ -226,6 +247,12 @@ func TestEmbeddedAppClient_ValidateCredentialsAsksWithTheWholeIdentity(t *testin
 				return
 			}
 			var denied *PermissionDeniedError
+			if tt.undecided {
+				if valid || sdkerrors.Code(err) != sdkerrors.CodeUnavailable || errors.As(err, &denied) {
+					t.Fatalf("got %v, %v, want false and an unavailable decision", valid, err)
+				}
+				return
+			}
 			if valid || !errors.As(err, &denied) {
 				t.Fatalf("got %v, %v, want false and a permission refusal", valid, err)
 			}

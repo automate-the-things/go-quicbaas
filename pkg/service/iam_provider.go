@@ -16,6 +16,9 @@ package service
 import (
 	"context"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/internal/identityauthz"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
@@ -26,7 +29,17 @@ type iamServiceAdapter struct {
 }
 
 // Compile-time interface verification.
-var _ IAMServiceProvider = (*iamServiceAdapter)(nil)
+var (
+	_ IAMServiceProvider       = (*iamServiceAdapter)(nil)
+	_ identityauthz.Authorizer = (*iamServiceAdapter)(nil)
+)
+
+// AuthorizeIdentity asks the IAM components whether identity may perform
+// action on resource in the tenant bound to ctx. Components that cannot
+// decide for an identity are a refusal.
+func (p *iamServiceAdapter) AuthorizeIdentity(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	return identityauthz.Ask(ctx, p.components, identity, resource, action)
+}
 
 // GetTenantManager returns the tenant manager from IAM components.
 // Returns iam.TenantManager directly for use by REST handlers.

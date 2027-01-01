@@ -96,6 +96,18 @@ func NewInvalidRequestTypeError(service, method, expected, actual string) *Inval
 	}
 }
 
+// authorizationUnavailableError indicates that no decision could be made about
+// a caller, so the call is refused. It does not tell the cause.
+type authorizationUnavailableError struct {
+	service string
+	method  string
+}
+
+// Error implements the error interface.
+func (e *authorizationUnavailableError) Error() string {
+	return "UNAVAILABLE: embedded: " + e.service + "/" + e.method + ": authorization decision unavailable"
+}
+
 // AppUpdateDecodeError indicates an app update request that could not be
 // decoded into the IAM update options. Cause is the encoding failure.
 type AppUpdateDecodeError struct {
@@ -526,6 +538,7 @@ func transportErrorCode(err error) (errors.ErrorCode, bool) {
 		notConfigured   *ServiceNotConfiguredError
 		streamNotServed *StreamNotSupportedError
 		denied          *PermissionDeniedError
+		undecided       *authorizationUnavailableError
 		incomplete      *IncompleteStreamError
 	)
 	switch {
@@ -533,7 +546,7 @@ func transportErrorCode(err error) (errors.ErrorCode, bool) {
 		return errors.CodeInvalidInput, true
 	case stderrors.As(err, &denied):
 		return errors.CodeForbidden, true
-	case stderrors.As(err, &notConfigured):
+	case stderrors.As(err, &notConfigured), stderrors.As(err, &undecided):
 		return errors.CodeUnavailable, true
 	case stderrors.As(err, &unknownMethod), stderrors.As(err, &streamNotServed):
 		return errors.CodeUnimplemented, true
