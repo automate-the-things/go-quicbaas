@@ -122,6 +122,12 @@ use, so every authorization and audit rule **those managers** enforce applies
 identically in-process: an impersonation the admin manager would refuse over
 gRPC is refused here too.
 
+Over REST, `IAM.Session` `List` first calls `GET /api/v1/iam/sessions`, which
+needs no permission and serves only the caller's own sessions. When the server
+refuses that call with 403, because the request names another user, `List`
+calls `GET /api/v1/tenants/{tenant_id}/users/{user_id}/sessions`, which needs
+`users:read`, and returns its answer. Every other error is returned at once.
+
 Transport-level gating is a different question. A network transport's
 middleware authenticates the caller and puts a `Subject` on the context; the
 embedded transport has no middleware, because its caller is the host process
