@@ -412,11 +412,11 @@ func (e *SessionEnder) endSession(ctx context.Context, tenantID string, uid uint
 // that fails before leaves the bearer valid, and the client can repeat the call
 // with it.
 //
-// When the session cannot be told apart from another login of the account, the
-// bearer is revoked and SessionEndAmbiguousError is returned all the same: a
-// refresh token of the login may still work. A bearer that names an account and
-// a session but no tenant is revoked too, and SessionEndInputError is returned,
-// because its session cannot be looked up. A bearer that does not validate
+// When the session cannot be told apart from another login of the account,
+// SessionEndAmbiguousError is returned and nothing is revoked: the client ends
+// all sessions instead, and needs the bearer for that call. A bearer that names
+// an account and a session but no tenant is revoked and SessionEndInputError is
+// returned, because its session cannot be looked up. A bearer that does not validate
 // and a failing store are returned as errors, and an ender that can end nothing
 // refuses with SessionEndUnavailableError before it revokes the bearer.
 func (e *SessionEnder) EndBearerSession(ctx context.Context, caller SessionCaller, bearer string) error {
@@ -437,9 +437,8 @@ func (e *SessionEnder) EndBearerSession(ctx context.Context, caller SessionCalle
 		return e.revokeBearer(ctx, bearer, claims)
 	}
 	err = e.endSession(ctx, claims.TenantID, claims.UserID, claims.SessionID, claims.JTI)
-	var ambiguous *SessionEndAmbiguousError
 	var input *SessionEndInputError
-	if errors.As(err, &ambiguous) || errors.As(err, &input) {
+	if errors.As(err, &input) {
 		return errors.Join(err, e.revokeBearer(ctx, bearer, claims))
 	}
 	return err
