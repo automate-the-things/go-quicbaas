@@ -220,7 +220,10 @@ func (s *BackendSessionStorage) UpdateSession(ctx context.Context, session *Sess
 	return s.kv.Put(ctx, sessionRecKey(fullID), data)
 }
 
-// DeleteSession decodes the tenant, routes, and removes the record plus index.
+// DeleteSession decodes the tenant, routes, and removes the record and then its
+// index entry. A failed record delete leaves the entry, so a repeated call by
+// user finds the session again. A leftover entry is no session to any reader, so
+// its failed delete is not reported.
 func (s *BackendSessionStorage) DeleteSession(ctx context.Context, sessionID string) error {
 	tenantID, fullID := decodeTenantID(sessionID)
 	ctx = withTenant(ctx, tenantID)
@@ -231,10 +234,13 @@ func (s *BackendSessionStorage) DeleteSession(ctx context.Context, sessionID str
 		}
 		return err
 	}
+	if err := s.kv.Delete(ctx, sessionRecKey(fullID)); err != nil {
+		return err
+	}
 	if session, err := decodeSessionRecord(data); err == nil && session.UserID != 0 {
 		_ = s.kv.Delete(ctx, sessionUserIdxKey(session.TenantID, session.UserID, fullID))
 	}
-	return s.kv.Delete(ctx, sessionRecKey(fullID))
+	return nil
 }
 
 // DeleteExpiredSessions sweeps expired sessions per tenant (binding each tenant
@@ -432,7 +438,7 @@ func (s *BackendSessionExtStorage) Update(ctx context.Context, session *SessionE
 	return s.kv.Put(ctx, sessionRecKey(fullID), data)
 }
 
-// Delete decodes the tenant and removes the record plus all indexes.
+// Delete decodes the tenant and removes the record and then all its indexes.
 func (s *BackendSessionExtStorage) Delete(ctx context.Context, sessionID string) error {
 	if sessionID == "" {
 		return NewIAMError(ErrSessionInvalid, "iam.session.delete", "session ID is required", nil)
@@ -448,12 +454,23 @@ func (s *BackendSessionExtStorage) Delete(ctx context.Context, sessionID string)
 		}
 		return err
 	}
-	s.deleteIndexes(ctx, existing)
-	return s.kv.Delete(ctx, sessionRecKey(fullID))
+	return s.deleteRecord(ctx, fullID, existing)
 }
 
-// deleteIndexes removes a session's user and token index entries. ctx must
-// already be tenant-bound.
+// deleteRecord removes the record stored under fullID and, once it is gone, its
+// index entries. A failed record delete leaves the entries, so a repeated call
+// by user finds the session again. ctx must already be tenant-bound.
+func (s *BackendSessionExtStorage) deleteRecord(ctx context.Context, fullID string, session *SessionExt) error {
+	if err := s.kv.Delete(ctx, sessionRecKey(fullID)); err != nil {
+		return err
+	}
+	s.deleteIndexes(ctx, session)
+	return nil
+}
+
+// deleteIndexes removes the user and token index entries of a session whose
+// record is gone. A leftover entry is no session to any reader, so a failed
+// delete is not reported. ctx must already be tenant-bound.
 func (s *BackendSessionExtStorage) deleteIndexes(ctx context.Context, session *SessionExt) {
 	_ = s.kv.Delete(ctx, sessionUserIdxKey(session.TenantID, session.UserID, session.ID))
 	if session.TokenHash != "" {
@@ -514,8 +531,7 @@ func (s *BackendSessionExtStorage) DeleteByUser(ctx context.Context, userID uint
 		return err
 	}
 	for _, session := range sessions {
-		s.deleteIndexes(ctx, session)
-		if err := s.kv.Delete(ctx, sessionRecKey(session.ID)); err != nil {
+		if err := s.deleteRecord(ctx, session.ID, session); err != nil {
 			return err
 		}
 	}
@@ -535,8 +551,7 @@ func (s *BackendSessionExtStorage) DeleteAllExcept(ctx context.Context, userID u
 		if session.ID == exceptFull || session.ID == exceptSessionID {
 			continue
 		}
-		s.deleteIndexes(ctx, session)
-		if err := s.kv.Delete(ctx, sessionRecKey(session.ID)); err != nil {
+		if err := s.deleteRecord(ctx, session.ID, session); err != nil {
 			return err
 		}
 	}
@@ -580,8 +595,7 @@ func (s *BackendSessionExtStorage) cleanupTenant(ctx context.Context) (int, erro
 	}
 	count := 0
 	for _, session := range stale {
-		s.deleteIndexes(ctx, session)
-		if err := s.kv.Delete(ctx, sessionRecKey(session.ID)); err != nil {
+		if err := s.deleteRecord(ctx, session.ID, session); err != nil {
 			return count, err
 		}
 		count++
