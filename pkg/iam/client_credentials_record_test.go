@@ -251,7 +251,7 @@ func TestBackendStorage_GetAppByTenant_RecordMustMatchTheRequest(t *testing.T) {
 
 // scopedFaultKV fails the read of one key and serves every other.
 type scopedFaultKV struct {
-	interfaces.KVStore
+	guardedStoreKV
 	key string
 }
 
@@ -259,7 +259,7 @@ func (f *scopedFaultKV) Get(ctx context.Context, key string) ([]byte, error) {
 	if key == f.key {
 		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "mock.get"}
 	}
-	return f.KVStore.Get(ctx, key)
+	return f.guardedStoreKV.Get(ctx, key)
 }
 
 // TestBackendStorage_GetAppByTenant_FaultIsNotAMiss proves a fault on the
@@ -269,7 +269,7 @@ func TestBackendStorage_GetAppByTenant_FaultIsNotAMiss(t *testing.T) {
 	if err := NewBackendStorage(kv).CreateApp(context.Background(), &Application{ClientID: "portal-client", TenantID: "t2"}); err != nil {
 		t.Fatalf("CreateApp: %v", err)
 	}
-	storage := NewBackendStorage(&scopedFaultKV{KVStore: kv, key: appKey("t2", "portal-client")})
+	storage := NewBackendStorage(&scopedFaultKV{guardedStoreKV: guardedStore(t, kv), key: appKey("t2", "portal-client")})
 	if app, err := storage.GetAppByTenant(context.Background(), "t2", "portal-client"); err == nil || dberrors.IsNotFound(err) {
 		t.Fatalf("GetAppByTenant = %+v, %v, want the store's fault", app, err)
 	}

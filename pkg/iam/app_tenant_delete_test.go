@@ -29,6 +29,25 @@ import (
 // t2, so a lookup by client ID alone finds the record of t2.
 const sharedClientID = "app_t2_shared"
 
+// guardedStoreKV is a store with the guarded writes the server's stores have.
+type guardedStoreKV interface {
+	interfaces.KVStore
+	tenantCreator
+	appSwapper
+	linkIndexConditionalDeleter
+}
+
+// guardedStore returns kv with its guarded writes, so that a wrapper that
+// embeds it has them too.
+func guardedStore(t *testing.T, kv interfaces.KVStore) guardedStoreKV {
+	t.Helper()
+	guarded, ok := kv.(guardedStoreKV)
+	if !ok {
+		t.Fatalf("%T has no guarded writes", kv)
+	}
+	return guarded
+}
+
 // putApp stores app under key in the store of tenantID.
 func putApp(t *testing.T, kv interfaces.KVStore, tenantID, key string, app *Application) {
 	t.Helper()
@@ -214,7 +233,7 @@ func TestDeleteApp_FailedReadDeletesNothing(t *testing.T) {
 				putRaw(t, kv, "t1", tt.rawKey, tt.raw)
 			}
 			before := maps.Clone(kv.(*mockKVStore).data)
-			storage := NewBackendStorage(&scopedFaultKV{KVStore: kv, key: tt.faultKey})
+			storage := NewBackendStorage(&scopedFaultKV{guardedStoreKV: guardedStore(t, kv), key: tt.faultKey})
 			m := NewAppManager(storage, nil)
 			deletes := map[string]func(context.Context) error{
 				"in the tenant": func(ctx context.Context) error { return m.DeleteAppInTenant(ctx, "t1", clientID) },
@@ -236,7 +255,7 @@ func TestDeleteApp_FailedReadDeletesNothing(t *testing.T) {
 
 // deleteFaultKV fails the delete of one key and serves everything else.
 type deleteFaultKV struct {
-	interfaces.KVStore
+	guardedStoreKV
 	key string
 }
 
@@ -246,7 +265,14 @@ func (f *deleteFaultKV) Delete(ctx context.Context, key string) error {
 	if key == f.key {
 		return errDeleteFault
 	}
-	return f.KVStore.Delete(ctx, key)
+	return f.guardedStoreKV.Delete(ctx, key)
+}
+
+func (f *deleteFaultKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if key == f.key {
+		return false, errDeleteFault
+	}
+	return f.guardedStoreKV.CompareAndDelete(ctx, key, expected)
 }
 
 // TestDeleteAppInTenant_IncompleteDeleteIsAnError proves a delete that left
@@ -258,7 +284,7 @@ func TestDeleteAppInTenant_IncompleteDeleteIsAnError(t *testing.T) {
 	kv := newMockKVStore()
 	putApp(t, kv, "t1", legacyAppKey(clientID), seedScopedApp(t, kv, "t1", clientID))
 
-	broken := NewAppManager(NewBackendStorage(&deleteFaultKV{KVStore: kv, key: legacyAppKey(clientID)}), nil)
+	broken := NewAppManager(NewBackendStorage(&deleteFaultKV{guardedStoreKV: guardedStore(t, kv), key: legacyAppKey(clientID)}), nil)
 	if err := broken.DeleteAppInTenant(ctx, "t1", clientID); !errors.Is(err, errDeleteFault) {
 		t.Fatalf("DeleteAppInTenant = %v, want the store's fault", err)
 	}
@@ -352,7 +378,7 @@ func TestAppWrites_LegacyReadFaultWritesNothing(t *testing.T) {
 				seedScopedApp(t, kv, "t1", clientID)
 			}
 			before := maps.Clone(kv.(*mockKVStore).data)
-			storage := NewBackendStorage(&scopedFaultKV{KVStore: kv, key: legacyAppKey(clientID)})
+			storage := NewBackendStorage(&scopedFaultKV{guardedStoreKV: guardedStore(t, kv), key: legacyAppKey(clientID)})
 			if err := write(storage, &Application{ClientID: clientID, TenantID: "t1", Name: "written"}); err == nil || dberrors.IsNotFound(err) {
 				t.Errorf("write = %v, want the store's fault", err)
 			}
