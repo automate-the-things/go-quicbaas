@@ -89,6 +89,11 @@ type SessionRefreshOptions struct {
 	// Session is the frozen authentication context replayed onto every renewed
 	// access token.
 	Session TokenSessionContext
+	// RevocationGeneration, when set, is the account revocation generation the
+	// stored record is stamped with (see Token.RevocationGeneration). A renewal
+	// passes the generation it checked the presented credential with; nil
+	// stamps the current one.
+	RevocationGeneration *uint64
 }
 
 // SessionRefreshRequest is a renewal attempt.
@@ -409,11 +414,12 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 		ClientID: stored.ClientID,
 		Scopes:   stored.Scopes,
 		Session:  session,
+
+		RevocationGeneration: generation,
 	}, stored.Expires)
 	if err != nil {
 		return nil, p.discardUnissuedRefresh(ctx, stored.TenantID, claims.JTI, "", err)
 	}
-	successor.RevocationGeneration = generation
 	if err := p.tokenService.storeRefreshCredential(ctx, successor); err != nil {
 		// A store that fails part-way may still have persisted the record,
 		// so the successor is revoked too.
@@ -542,6 +548,8 @@ func (s *TokenService) prepareRefreshCredential(opts SessionRefreshOptions, abso
 		TokenType: TokenTypeRefresh,
 		ValueHash: HashTokenValue(value),
 		Session:   &session,
+
+		RevocationGeneration: opts.RevocationGeneration,
 	}, nil
 }
 
