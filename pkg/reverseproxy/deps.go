@@ -161,7 +161,6 @@ func checkServerTLS(deps Deps) error {
 
 // checkFailClosed enforces the fail-closed composition rules of New and
 // Reload against an already validated configuration.
-
 func checkFailClosed(cfg *Config, deps Deps) error {
 	needsAuth := false
 	for i := range cfg.Routes {
