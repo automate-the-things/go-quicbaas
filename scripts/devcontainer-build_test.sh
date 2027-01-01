@@ -23,7 +23,11 @@ case $1 in
   image)
     case "$*" in *:toolchain-*) [ "${STUB_HAS_TAG:-}" = 1 ] && exit 0 ;; esac
     exit 1 ;;
-  build) [ "${STUB_BUILD_FAIL:-}" = 1 ] && exit 1; exit 0 ;;
+  build)
+    for a in "$@"; do
+      case $a in id=goproxy,src=*) cat "${a#id=goproxy,src=}" > "$STUB_LOG.goproxy" ;; esac
+    done
+    [ "${STUB_BUILD_FAIL:-}" = 1 ] && exit 1; exit 0 ;;
 esac
 exit 0
 EOF
@@ -64,17 +68,28 @@ build docker-build-toolchain-image
 [ -z "$(lines 'build *')" ] || fail "(1) plain docker build ran"
 
 # (2) compose missing: plain docker build with the Dockerfile, build args,
-# secret, target and toolchain tag.
+# secrets, target and toolchain tag.
 newcase plain
+export DEVCACHE_GOPROXY=http://module-cache.invalid:3000
 build docker-build-toolchain-image
+unset DEVCACHE_GOPROXY
 [ "$rc" = 0 ] || fail "(2) make exited $rc: $(tail -n 3 "$work/out")"
 b=$(lines 'build *')
 for want in '-f build/docker/devcontainer/Dockerfile' '--build-arg GO_VERSION=' \
-  '--build-arg GO_IMAGE_DIGEST=' '--build-arg GO_BUILD_PROXY=' \
-  "--secret id=gomodauth,src=$work/gomodauth.env" '--target toolchain' \
-  '-t quicbaas-devcontainer:toolchain-'; do
+  '--build-arg GO_IMAGE_DIGEST=' \
+  "--secret id=gomodauth,src=$work/gomodauth.env" '--secret id=goproxy,src=' \
+  '--target toolchain' '-t quicbaas-devcontainer:toolchain-'; do
   case $b in *"$want"*) ;; *) fail "(2) docker build lacks '$want': '$b'" ;; esac
 done
+# The module cache's address is a BuildKit secret, never a build argument
+# (a build argument is recorded in the image history), and its file is gone
+# once make returns.
+case $b in *GO_BUILD_PROXY*|*module-cache.invalid*) fail "(2) the module cache is on the build's command line: '$b'" ;; esac
+[ "$(cat "$STUB_LOG.goproxy" 2>/dev/null)" = http://module-cache.invalid:3000 ] \
+  || fail "(2) the goproxy secret does not hold DEVCACHE_GOPROXY"
+gp=${b#*--secret id=goproxy,src=}
+gp=${gp%% *}
+[ -n "$gp" ] && [ ! -e "$gp" ] || fail "(2) the goproxy secret file '$gp' outlived the build"
 [ -z "$(lines 'compose * build*')" ] || fail "(2) compose build ran"
 
 # (2b) compose missing, both images: the integration build gets its target
