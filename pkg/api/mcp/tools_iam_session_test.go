@@ -600,16 +600,16 @@ func TestSessionEndError_AmbiguousSessionConflicts(t *testing.T) {
 	}
 }
 
-// signOutFailure has a fixed text over a hidden cause, as the error the
+// signOutFailureError has a fixed text over a hidden cause, as the error the
 // sign-out of the service answers with.
-type signOutFailure struct {
+type signOutFailureError struct {
 	message string
 	cause   error
 }
 
-func (e *signOutFailure) Error() string { return e.message }
+func (e *signOutFailureError) Error() string { return e.message }
 
-func (e *signOutFailure) Unwrap() error { return e.cause }
+func (e *signOutFailureError) Unwrap() error { return e.cause }
 
 // TestExecuteLogout_SessionEndFailures: the sign-out tool answers each failure
 // of the session ender under its own code and never names the cause.
@@ -639,7 +639,7 @@ func TestExecuteLogout_SessionEndFailures(t *testing.T) {
 				got = req.AccessToken
 				return &service.LogoutResponse{Success: false, Message: tc.message}, &qberrors.QBError{
 					Code: tc.code, Op: "service.Logout",
-					Err: &signOutFailure{message: tc.message, cause: errors.Join(errors.New("shard-9"), tc.cause)},
+					Err: &signOutFailureError{message: tc.message, cause: errors.Join(errors.New("shard-9"), tc.cause)},
 				}
 			}}
 			reg := NewToolRegistry(mock, newTestLogger(t))
