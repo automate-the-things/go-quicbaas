@@ -122,8 +122,8 @@ func queueJobList(t *testing.T) []string {
 		jobs = append(jobs, j)
 	}
 	slices.Sort(jobs)
-	if len(jobs) != 11 {
-		t.Fatalf("%d queue jobs, want 11", len(jobs))
+	if len(jobs) != 12 {
+		t.Fatalf("%d queue jobs, want 12", len(jobs))
 	}
 	return jobs
 }
@@ -184,6 +184,15 @@ func TestCIGateShortRunPathReasons(t *testing.T) {
 
 // TestCIGateFullRunsRefuseASkippedQueueJob: off a short run a skipped queue
 // job fails CI Gate, unless one of the older reasons applies.
+func TestARM64NodeRolesGate(t *testing.T) {
+	step := ciStepNode(t, arm64NodeRolesJob, "Start the Pi node roles and check readiness")
+	if got := strings.TrimSpace(scalar(step, "run")); got != "make integration-test-arm64-node-roles" {
+		t.Errorf("%s readiness step runs %q", arm64NodeRolesJob, got)
+	}
+	out, ok := gateRun(t, fullRun, map[string]string{arm64NodeRolesJob: "failure"})
+	wantGateFail(t, "ARM64 startup or readiness failure", arm64NodeRolesJob, out, ok)
+}
+
 func TestCIGateFullRunsRefuseASkippedQueueJob(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -214,7 +223,7 @@ func TestCIGateFullRunsRefuseASkippedQueueJob(t *testing.T) {
 	}{
 		{"docs-only", older("docs_only", "true"), []string{
 			"coverage", "unit-pass", "unit-passes", "integration-shards", "integration-image",
-			"integration-test-image", "containerruntime-integration",
+			"integration-test-image", "containerruntime-integration", arm64NodeRolesJob,
 		}},
 		{"no lint-gates path", older("lint_gates", "false"), []string{"lint-gates"}},
 		{"no integration path", older("integration_paths", "false"), []string{"integration"}},

@@ -37,7 +37,9 @@ const (
 	// and v1.46). The jobs on overflowRunnerDocker, and CI Gate, take it from
 	// the preflight output whenever the balanced selector picks the hosted
 	// pool.
-	hostedRunner = "ubuntu-latest"
+	hostedRunner      = "ubuntu-latest"
+	arm64HostedRunner = "ubuntu-24.04-arm"
+	arm64NodeRolesJob = "arm64-node-roles"
 	// overflowRunnerDocker is ci-template v1.48's runs-on for a job that
 	// builds or runs images: the preflight `runner_docker` output on
 	// github.com ("ubuntu-latest", or the Dells' bigdisk-docker labels when
@@ -262,10 +264,11 @@ func runnerProblems(body []byte) []string {
 // exact runs-on. preflight alone can take the units CI_LIGHT_RUNNER names
 // (ci-template v1.95.0).
 var exactRunners = map[string]string{
-	"preflight":   lightRunnerHosted,
-	"gitleaks":    hostedRunner,
-	"ci-gate":     overflowRunnerGate,
-	"queue-sweep": hostedRunner,
+	"preflight":       lightRunnerHosted,
+	"gitleaks":        hostedRunner,
+	"ci-gate":         overflowRunnerGate,
+	"queue-sweep":     hostedRunner,
+	arm64NodeRolesJob: arm64HostedRunner,
 }
 
 // mapValue returns the value of key in the mapping n, or nil.
@@ -484,10 +487,10 @@ func TestRunnerProblems_LightExpressionIsExact(t *testing.T) {
 }
 
 // mergeGroupRunnerProblems lists every ci.yml job that could take a
-// self-hosted runner in a merge_group run (ci-template v1.94.0): a job runs
-// on hostedRunner, reads one of preflight's two runner outputs, which such a
-// run sets to hostedRunner, or is preflight with its own expression. A job
-// whose condition keeps it out of a merge_group run is held to it too.
+// self-hosted runner in a merge_group run (ci-template v1.94.0). The ARM64
+// roles job pins its own hosted runner. Other jobs either pin hostedRunner
+// or take it from the preflight runner expressions. The rule also applies
+// to jobs whose conditions skip them in a merge_group run.
 func mergeGroupRunnerProblems(body []byte) []string {
 	jobs, problem := runnerJobs(body)
 	if problem != "" {
@@ -502,6 +505,7 @@ func mergeGroupRunnerProblems(body []byte) []string {
 			problems = append(problems, "job "+j.name+" runs on a label list in a merge_group run")
 		case j.runsOn.Value == hostedRunner, j.runsOn.Value == overflowRunnerDocker, j.runsOn.Value == overflowRunnerGate:
 		case j.name == "preflight" && j.runsOn.Value == lightRunnerHosted:
+		case j.name == arm64NodeRolesJob && j.runsOn.Value == arm64HostedRunner:
 		default:
 			problems = append(problems, "job "+j.name+" can take a self-hosted runner in a merge_group run: "+strconv.Quote(j.runsOn.Value))
 		}
@@ -510,9 +514,8 @@ func mergeGroupRunnerProblems(body []byte) []string {
 }
 
 // TestCIMergeGroupRunsHosted: no ci.yml job can take a self-hosted runner in
-// a merge_group run. Each runs-on is one of the allowed forms, and gives
-// hostedRunner with the outputs preflight has in such a run
-// (TestRunnerSelect) under every value of the runner variables.
+// a merge_group run. Each runs-on resolves to its hosted runner with the
+// preflight outputs from TestRunnerSelect under every runner variable value.
 func TestCIMergeGroupRunsHosted(t *testing.T) {
 	body := readCI(t)
 	for _, p := range mergeGroupRunnerProblems(body) {
@@ -525,6 +528,10 @@ func TestCIMergeGroupRunsHosted(t *testing.T) {
 	for _, j := range jobs {
 		if j.runsOn == nil || j.runsOn.Kind != yaml.ScalarNode {
 			continue // reported above
+		}
+		want := hostedRunner
+		if j.name == arm64NodeRolesJob {
+			want = arm64HostedRunner
 		}
 		for _, pool := range []any{"hosted", "self-hosted", "balanced", nil, "", "Balanced"} {
 			for _, label := range []any{nil, "", "light", "bigdisk", "bigdisk-docker", "merge-queue"} {
@@ -540,8 +547,8 @@ func TestCIMergeGroupRunsHosted(t *testing.T) {
 				if err != nil {
 					t.Fatalf("job %s: %v", j.name, err)
 				}
-				if got != hostedRunner {
-					t.Errorf("job %s, pool %v, labels %v: a merge_group run takes %v, want %s", j.name, pool, label, got, hostedRunner)
+				if got != want {
+					t.Errorf("job %s, pool %v, labels %v: a merge_group run takes %v, want %s", j.name, pool, label, got, want)
 				}
 			}
 		}
@@ -679,6 +686,7 @@ var jobRunners = map[string]string{
 	"integration-shards":           overflowRunnerDocker, // #3518: go list in the toolchain image
 	"integration":                  overflowRunnerDocker,
 	"containerruntime-integration": hostedRunner, // privileged harness on an isolated VM
+	arm64NodeRolesJob:              arm64HostedRunner,
 	"gitleaks":                     hostedRunner,
 	"ci-gate":                      overflowRunnerGate,
 	"queue-sweep":                  hostedRunner, // API calls only
@@ -749,6 +757,7 @@ func TestCIJobRunners_Mutations(t *testing.T) {
 		{"toolchain", queueFirstRunner, "job toolchain runs on \"${{"},
 		{"unit-passes", queueFirstRunner, "job unit-passes runs on \"${{"},
 		{"containerruntime-integration", queueFirstRunner, "job containerruntime-integration runs on \"${{"},
+		{arm64NodeRolesJob, hostedRunner, "job arm64-node-roles runs on \"ubuntu-latest\""},
 		// The bare v1.63 expression and the v1.66 one v1.76 withdrew are
 		// regressions of preflight's runs-on.
 		{"preflight", preflightRunnerV163, "job preflight runs on \"${{"},

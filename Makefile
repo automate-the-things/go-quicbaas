@@ -2294,6 +2294,10 @@ print-feature-map: ## Print the feature mapping table: one "<feature> <path>..."
 #   - sdk/javascript/test/integration/<pkg>.integration.test.js
 # ==============================================================================
 
+.PHONY: integration-test-arm64-node-roles
+integration-test-arm64-node-roles: ## Start the Raspberry Pi node roles from a linux/arm64 embedded build
+	$(TEST_CPU_ENV) CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOTEST) $(TEST_CPU_FLAGS) -tags 'gms_pure_go integration' -count=1 -timeout=5m ./test/arm64-node-roles
+
 # Core integration tests: test/integration/<pkg>/
 integration-test-%: ## Run integration tests for a specific package in Docker (e.g., make integration-test-scheduler)
 	@PKG="$*"; \
