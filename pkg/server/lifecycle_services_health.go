@@ -159,8 +159,9 @@ func (h *serviceHealth) stopAll() {
 	}
 }
 
-// resume probes again each running instance of l's node that has no monitor:
-// one that ran before the node agent started, or whose halt failed. It
+// resume probes again each running instance of l's node that has no monitor,
+// a filled slot's included: one that ran before the node agent started, or
+// whose halt failed. It
 // launches nothing. An instance that was halted or replaced while its monitor
 // started is not probed.
 func (h *serviceHealth) resume(ctx context.Context, l *containerLauncher) error {
@@ -188,7 +189,7 @@ func (h *serviceHealth) resume(ctx context.Context, l *containerLauncher) error 
 		// A verb that halted or replaced the instance after the list was
 		// read found no monitor to stop.
 		now, err := plane.Get(ctx, svc.Tenant, svc.Name)
-		if err == nil && now.State == serviceplane.StateRunning && now.Slot == svc.Slot {
+		if err == nil && instanceRuns(now, svc.Slot) {
 			continue
 		}
 		h.drop(serviceInstanceName(svc), started)
@@ -197,6 +198,16 @@ func (h *serviceHealth) resume(ctx context.Context, l *containerLauncher) error 
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// instanceRuns reports whether the record svc runs an instance in slot: its
+// active one, or a filled slot's, which is probed before a switch to it.
+func instanceRuns(svc *serviceplane.Service, slot string) bool {
+	if svc.State != serviceplane.StateRunning {
+		return false
+	}
+	_, filled := svc.Slots[slot]
+	return svc.Slot == slot || filled
 }
 
 // serviceProbeGrace is how long a resumed instance may go unanswered before
