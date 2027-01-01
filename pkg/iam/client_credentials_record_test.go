@@ -91,6 +91,46 @@ func TestValidateClientCredentialsInTenant_ChecksTheRecordItRead(t *testing.T) {
 	}
 }
 
+// cancelingAppStorage ends the caller's context while GetAppByTenant reads, and
+// still returns what it read.
+type cancelingAppStorage struct {
+	AppStorage
+	cancel context.CancelFunc
+}
+
+func (s *cancelingAppStorage) GetAppByTenant(ctx context.Context, tenantID, clientID string) (*Application, error) {
+	app, err := s.AppStorage.GetAppByTenant(ctx, tenantID, clientID)
+	s.cancel()
+	return app, err
+}
+
+// TestValidateClientCredentialsInTenant_ContextEndedDuringTheRead proves a
+// caller that left while its client was read gets its context's error and
+// costs no derivation, for a known and for an unknown client alike.
+func TestValidateClientCredentialsInTenant_ContextEndedDuringTheRead(t *testing.T) {
+	for name, newStorage := range checkedStorages() {
+		t.Run(name, func(t *testing.T) {
+			storage := newStorage()
+			apps := newCheckedApps(t, storage)
+			for client, clientID := range map[string]string{"known": apps.mine.ClientID, "unknown": "app_t1_absent"} {
+				ctx, cancel := context.WithCancel(context.Background())
+				m := NewAppManager(&cancelingAppStorage{AppStorage: storage, cancel: cancel}, nil)
+				var valid bool
+				var err error
+				derivations := countDerivations(t, func() {
+					valid, err = m.ValidateClientCredentialsInTenant(ctx, "t1", clientID, apps.mine.ClientSecret)
+				})
+				if valid || !errors.Is(err, context.Canceled) {
+					t.Errorf("%s client: got %v, %v, want false, context.Canceled", client, valid, err)
+				}
+				if derivations != 0 {
+					t.Errorf("%s client: the check cost %d derivations, want 0", client, derivations)
+				}
+			}
+		})
+	}
+}
+
 // TestValidateClientCredentialsInTenant_LogsTheRefusal proves the operator log
 // names why the check refused a pair, and never the secret.
 func TestValidateClientCredentialsInTenant_LogsTheRefusal(t *testing.T) {
