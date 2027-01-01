@@ -5,13 +5,13 @@
 
 ## Scope
 
-A plugin declares the usage dimensions it reports in its manifest. The host records them per tenant and interval beside the allocation it measures itself.
+A plugin declares the usage dimensions it reports in its manifest. The host hands them to go-qrdb's usage record (go-qrdb `tenant-usage-record`), which keeps them per tenant and hour beside what the platform measures itself.
 
 ## Acceptance
 
 This feature is done when all of the following hold.
 
-A plugin's declared usage dimensions are recorded per tenant and interval and handed to the usage-record seam; an undeclared dimension is refused
+A plugin's declared usage dimensions are recorded per tenant and hour in go-qrdb's usage record and handed to the usage-record seam; an undeclared dimension is refused
 
 The tenant comes from the call context or the tenant handle; a retried report is counted once; every record says the plugin reported it
 

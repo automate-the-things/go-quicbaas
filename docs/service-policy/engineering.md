@@ -25,7 +25,7 @@ A policy is signed data. The types are `policy.Document` and
 
 `version` is the document's revision, not a schema version. A kind's spec
 schema is to follow the stability rule of SPEC row `public-surface-stability`:
-from the version 1 freeze a spec changes only by adding optional fields, and an
+from the production release of version 1 a spec changes only by adding optional fields, and an
 incompatible change is a new kind name.
 
 `SignedDocument` adds `key_id` and `signature`. The signed bytes are
