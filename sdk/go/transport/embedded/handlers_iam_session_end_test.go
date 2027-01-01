@@ -25,6 +25,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -533,6 +535,101 @@ func TestSessionEnd_UnresolvedCallerEndsNothing(t *testing.T) {
 			f.requireLive("session b", other)
 		})
 	}
+}
+
+// A service token names no account, so every ending verb refuses it although
+// its subject is the name of a user the service knows. The same token with a
+// verified user id acts for that user.
+func TestSessionEnd_ServiceTokenEndsNothing(t *testing.T) {
+	tokenCtx := func(userID uint64) context.Context {
+		identity := auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "alice", TenantID: endTenant}, userID)
+		return auth.ContextWithIdentitySubject(qrdbsdk.WithIdentity(context.Background(), identity))
+	}
+	for verbName, verb := range endVerbs {
+		t.Run(verbName, func(t *testing.T) {
+			f := newSessionEndFixture(t)
+			tokens := f.login(endUserID, "sid-a")
+			f.record("t-1.sid-a", endTenant, endUserID)
+			other := f.login(endUserID, "sid-b")
+			f.record("t-1.sid-b", endTenant, endUserID)
+
+			requireSessionDenied(t, verb(tokenCtx(0), f.svc, "sid-a"), "access denied")
+			f.requireRecordKept("t-1.sid-a")
+			f.requireRecordKept("t-1.sid-b")
+			f.requireLive("session a", tokens)
+			f.requireLive("session b", other)
+
+			require.NoError(t, verb(tokenCtx(endUserID), f.svc, "sid-a"))
+			if verbName == "IAM.Session/RevokeOthers" {
+				f.requireLive("kept session", tokens)
+				f.requireEnded("other session", other)
+			} else {
+				f.requireEnded("session a", tokens)
+			}
+		})
+	}
+}
+
+// RevokeOthers accepts the caller's own tenant, an empty one and a request
+// that has no tenant field, and refuses any other without ending anything.
+// Without a subject the tenant must be the one of the kept session's record.
+func TestSessionEnd_RevokeOthersRequestedTenant(t *testing.T) {
+	const keep = "t-1.sid-keep"
+	type callerCase struct {
+		ctx    context.Context
+		reason string
+	}
+	callers := map[string]callerCase{
+		"no subject": {ctx: context.Background(), reason: "access denied"},
+	}
+	for subjectName, subject := range endSubjects {
+		callers[subjectName] = callerCase{
+			ctx:    auth.SubjectIntoContext(context.Background(), subject),
+			reason: "requested identity does not match the authenticated subject",
+		}
+	}
+	requests := []struct {
+		name   string
+		req    interface{}
+		denied bool
+	}{
+		{name: "another tenant", req: &embeddedRevokeOthersEnvelope{TenantID: endOtherTenant, KeepSessionID: keep}, denied: true},
+		{name: "own tenant", req: &embeddedRevokeOthersEnvelope{TenantID: endTenant, KeepSessionID: keep}},
+		{name: "empty tenant", req: &embeddedRevokeOthersEnvelope{KeepSessionID: keep}},
+		{name: "no tenant field", req: &struct{ KeepSessionID string }{KeepSessionID: keep}},
+	}
+	for callerName, caller := range callers {
+		for _, tt := range requests {
+			t.Run(callerName+" "+tt.name, func(t *testing.T) {
+				f := newSessionEndFixture(t)
+				kept := f.login(endUserID, "sid-keep")
+				f.record(keep, endTenant, endUserID)
+				other := f.login(endUserID, "sid-b")
+				f.record("t-1.sid-b", endTenant, endUserID)
+
+				err := dispatchSessionVerb(caller.ctx, f.svc, "quicbaas.IAM.Session/RevokeOthers", tt.req)
+				if tt.denied {
+					requireSessionDenied(t, err, caller.reason)
+					f.requireRecordKept("t-1.sid-b")
+					f.requireLive("other session", other)
+				} else {
+					require.NoError(t, err)
+					f.requireRecordGone("t-1.sid-b")
+					f.requireEnded("other session", other)
+				}
+				f.requireRecordKept(keep)
+				f.requireLive("kept session", kept)
+			})
+		}
+	}
+
+	t.Run("the tenant is checked before the account is resolved", func(t *testing.T) {
+		f := newSessionEndFixture(t)
+		f.svc.accountErr = errEndIdentity
+		err := dispatchSessionVerb(subjectCtx("10001", endTenant), f.svc, "quicbaas.IAM.Session/RevokeOthers",
+			&embeddedRevokeOthersEnvelope{TenantID: endOtherTenant, KeepSessionID: keep})
+		requireSessionDenied(t, err, "requested identity does not match the authenticated subject")
+	})
 }
 
 // A token store that fails fails every verb, and the session record stays.
