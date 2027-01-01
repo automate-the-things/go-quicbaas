@@ -29,7 +29,8 @@ import (
 // decorations. securityOfficerOnlyAuthorizer: a permission reserved for the
 // Security Officer (shared_state:manage, #1656) also needs the system
 // Security Officer role. tokenAttributesAuthorizer: a platform token is decided
-// with an attribute map that is never empty. Every decision is otherwise the
+// with an attribute map that is never empty, and a service token without what a
+// user record gave it. Every decision is otherwise the
 // node's.
 //
 // The recorded authorizer is the qrdb seam that takes a full qrdbsdk.Identity,
@@ -55,7 +56,13 @@ func (s *Server) nodeAuthorizerCapture() qrdbnode.NodeOption {
 // auth.WithTokenAttributes, so a policy on a missing user attribute applies to
 // a user without attributes and to a service. qrdb's REST middleware replaces
 // the attributes the authenticator set with those of the stored user, which
-// leaves none for such a caller. Any other identity is passed on unchanged.
+// leaves none for such a caller.
+//
+// That middleware finds the user by name, and a service's client ID can also be
+// a username. A service token names no user, so inner is asked about it without
+// the roles, role bindings and attributes of any: what a service may do is its
+// token's scope grants and the policies that select it. Any other identity is
+// passed on unchanged.
 type tokenAttributesAuthorizer struct {
 	inner qrdbsdk.Authorizer
 }
@@ -64,7 +71,11 @@ var _ qrdbsdk.Authorizer = (*tokenAttributesAuthorizer)(nil)
 
 // Authorize implements qrdbsdk.Authorizer.
 func (a *tokenAttributesAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
-	if auth.IsTokenSubject(identity) {
+	switch {
+	case auth.IsUnboundTokenSubject(identity):
+		identity = auth.WithTokenAttributes(identity, nil)
+		identity.Roles, identity.RoleBindings = nil, nil
+	case auth.IsTokenSubject(identity):
 		identity = auth.WithTokenAttributes(identity, identity.Attributes)
 	}
 	return a.inner.Authorize(ctx, identity, resource, action)
