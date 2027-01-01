@@ -134,8 +134,8 @@ func TestSDLCFirstResponders_SignalReachesOnlyPermittedRecipients(t *testing.T) 
 	t.Cleanup(s.stopSDLCFirstResponders)
 	select {
 	case result := <-swept:
-		if result.Notified != 1 {
-			t.Fatalf("sweep %+v, want the one item notified", result)
+		if result.Listed != 1 || result.Notified != 0 || result.Failed != 1 {
+			t.Fatalf("sweep %+v, want the one item still owed to the refused recipients", result)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the first responder never swept")
@@ -285,7 +285,7 @@ func keysOf(m map[string]string) []string {
 
 // TestSDLCRecipientAuthorizer_UndecidedBeforeTheNodeAuthorizer proves a
 // recipient is not allowed while the node's authorizer is not yet built: the
-// check answers an error, and NotifyChannel skips the recipient.
+// check answers an error, and NotifyChannel does not send.
 func TestSDLCRecipientAuthorizer_UndecidedBeforeTheNodeAuthorizer(t *testing.T) {
 	f := signalRecipientsFixture(t)
 	unbuilt := testReconcileServer(t)

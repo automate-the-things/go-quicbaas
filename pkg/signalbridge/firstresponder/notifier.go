@@ -27,8 +27,10 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/jeremyhahn/go-libsignal/pkg/protocol"
@@ -83,11 +85,23 @@ func New(sender signalbridge.NotifySender, authorizer qrdbsdk.Authorizer,
 	return &Notifier{sender: sender, recipients: recipients}, nil
 }
 
-// Channel is a tenant's Signal channel: one direct message to each recipient
-// the permission system lets receive the tenant's notifications. A recipient
-// whose ACI is not a Signal account ID is refused here, not at the first alert.
-func (n *Notifier) Channel(recipients []config.SDLCFirstResponderSignalRecipient) (notify.Channel, error) {
-	targets := make([]signalbridge.NotifyTarget, 0, len(recipients))
+// signalChannelName names a tenant's Signal channels. The dispatcher writes the
+// names into the text other channels carry, so they never hold a subject or an
+// ACI.
+const signalChannelName = "signal"
+
+// Channels are a tenant's Signal channels, one for each recipient in the order
+// given: a delivery that fails for one recipient is retried for that recipient
+// alone. A single channel is named "signal", several "signal-1", "signal-2" and
+// so on by position. Each asks the permission system before every delivery
+// whether its recipient may receive the tenant's notifications. An empty list,
+// and a recipient whose ACI is not a Signal account ID, are refused here, not
+// at the first alert.
+func (n *Notifier) Channels(recipients []config.SDLCFirstResponderSignalRecipient) ([]notify.Channel, error) {
+	if len(recipients) == 0 {
+		return nil, errors.New("signal_recipients names no recipient")
+	}
+	channels := make([]notify.Channel, 0, len(recipients))
 	for i, recipient := range recipients {
 		aci := strings.TrimSpace(recipient.ACI)
 		subject := strings.TrimSpace(recipient.Subject)
@@ -98,17 +112,26 @@ func (n *Notifier) Channel(recipients []config.SDLCFirstResponderSignalRecipient
 		if err != nil || id.Kind() != protocol.ServiceIdKindACI {
 			return nil, fmt.Errorf("signal_recipients[%d].aci must be a Signal account ID (a UUID with hyphens)", i)
 		}
-		targets = append(targets, signalbridge.NotifyTarget{
-			ConversationID: id.UUIDString(),
-			Kind:           signalbridge.ConversationDM,
-			SubjectID:      subject,
+		name := signalChannelName
+		if len(recipients) > 1 {
+			name += "-" + strconv.Itoa(i+1)
+		}
+		channel, err := signalbridge.NewNotifyChannel(signalbridge.NotifyChannelConfig{
+			Sender: n.sender,
+			Name:   name,
+			Target: signalbridge.NotifyTarget{
+				ConversationID: id.UUIDString(),
+				Kind:           signalbridge.ConversationDM,
+				SubjectID:      subject,
+			},
+			Authorizer: n.recipients,
 		})
+		if err != nil {
+			return nil, fmt.Errorf("signal_recipients[%d]: %w", i, err)
+		}
+		channels = append(channels, channel)
 	}
-	return signalbridge.NewNotifyChannel(signalbridge.NotifyChannelConfig{
-		Sender:     n.sender,
-		Targets:    targets,
-		Authorizer: n.recipients,
-	})
+	return channels, nil
 }
 
 // Close closes the Signal client Open logged in. Close it only after the last

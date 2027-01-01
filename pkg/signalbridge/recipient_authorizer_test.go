@@ -256,7 +256,7 @@ func TestPermissionRecipientAuthorizer_GatesNotifyChannel(t *testing.T) {
 	ch, err := NewNotifyChannel(NotifyChannelConfig{
 		Sender:     sender,
 		Authorizer: a,
-		Targets:    []NotifyTarget{opsTarget(), viewer},
+		Target:     opsTarget(),
 	})
 	if err != nil {
 		t.Fatalf("NewNotifyChannel: %v", err)
@@ -272,7 +272,7 @@ func TestPermissionRecipientAuthorizer_GatesNotifyChannel(t *testing.T) {
 	viewerOnly, err := NewNotifyChannel(NotifyChannelConfig{
 		Sender:     viewerSender,
 		Authorizer: a,
-		Targets:    []NotifyTarget{viewer},
+		Target:     viewer,
 	})
 	if err != nil {
 		t.Fatalf("NewNotifyChannel: %v", err)

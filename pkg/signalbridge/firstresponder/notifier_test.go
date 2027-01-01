@@ -153,39 +153,46 @@ func TestOpen(t *testing.T) {
 		require.Nil(t, notifier, "a notifier beside the refusal")
 		return
 	}
-	channel, err := notifier.Channel([]config.SDLCFirstResponderSignalRecipient{{ACI: opsACI, Subject: "ops"}})
+	channels, err := notifier.Channels([]config.SDLCFirstResponderSignalRecipient{{ACI: opsACI, Subject: "ops"}})
 	require.NoError(t, err)
-	require.True(t, channel.Secure(), "Signal is end-to-end encrypted")
+	require.Len(t, channels, 1)
+	require.True(t, channels[0].Secure(), "Signal is end-to-end encrypted")
 	require.NoError(t, notifier.Close())
 }
 
-// TestChannel proves a channel sends to the recipients the check allows and to
-// no other, and is not built from a recipient with no ACI or no subject.
-func TestChannel(t *testing.T) {
+// TestChannels proves each recipient's channel sends to that recipient when the
+// check allows it and fails when it does not, and that no channel is built from
+// an empty list or from a recipient with no ACI or no subject.
+func TestChannels(t *testing.T) {
 	sender := &recordingSender{}
 	notifier, err := New(sender, allowAll{}, storedRoles{"ops": {"operator"}})
 	require.NoError(t, err)
-	channel, err := notifier.Channel([]config.SDLCFirstResponderSignalRecipient{
+	channels, err := notifier.Channels([]config.SDLCFirstResponderSignalRecipient{
 		{ACI: " " + opsACI + " ", Subject: " ops "},
 		{ACI: ghostACI, Subject: "ghost"},
 	})
 	require.NoError(t, err)
-	require.NoError(t, channel.Deliver(context.Background(), notify.Notification{
-		TenantID: "t1", Key: "k", Severity: notify.SeverityWarning, Subject: "s",
-	}))
+	require.Len(t, channels, 2)
+	n := notify.Notification{TenantID: "t1", Key: "k", Severity: notify.SeverityWarning, Subject: "s"}
+	require.NoError(t, channels[0].Deliver(context.Background(), n))
+	err = channels[1].Deliver(context.Background(), n)
+	require.Truef(t, signalbridge.IsKind(err, signalbridge.ErrKindUnauthorized), "err = %v, want a refusal", err)
 	require.Equal(t, []string{opsACI}, sender.sent)
 
+	_, err = notifier.Channels(nil)
+	require.ErrorContains(t, err, "signal_recipients names no recipient")
+
 	for _, recipient := range []config.SDLCFirstResponderSignalRecipient{{Subject: "ops"}, {ACI: opsACI, Subject: " "}} {
-		_, err := notifier.Channel([]config.SDLCFirstResponderSignalRecipient{recipient})
+		_, err := notifier.Channels([]config.SDLCFirstResponderSignalRecipient{recipient})
 		require.ErrorContains(t, err, "signal_recipients[0] needs an aci and a subject")
 	}
 	require.NoError(t, notifier.Close(), "closing leaves the caller's sender alone")
 }
 
-// TestChannel_ParsesTheACI proves a recipient whose ACI is not a Signal account
+// TestChannels_ParsesTheACI proves a recipient whose ACI is not a Signal account
 // ID is refused as the channel is built, by its index and without its value,
 // and that an upper-case ACI is sent to in its canonical form.
-func TestChannel_ParsesTheACI(t *testing.T) {
+func TestChannels_ParsesTheACI(t *testing.T) {
 	sender := &recordingSender{}
 	notifier, err := New(sender, allowAll{}, storedRoles{"ops": {"operator"}})
 	require.NoError(t, err)
@@ -198,7 +205,7 @@ func TestChannel_ParsesTheACI(t *testing.T) {
 		"spaces inside":   strings.ReplaceAll(opsACI, "-", " "),
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := notifier.Channel([]config.SDLCFirstResponderSignalRecipient{
+			_, err := notifier.Channels([]config.SDLCFirstResponderSignalRecipient{
 				{ACI: ghostACI, Subject: "ghost"},
 				{ACI: aci, Subject: "ops"},
 			})
@@ -207,11 +214,12 @@ func TestChannel_ParsesTheACI(t *testing.T) {
 		})
 	}
 
-	channel, err := notifier.Channel([]config.SDLCFirstResponderSignalRecipient{
+	channels, err := notifier.Channels([]config.SDLCFirstResponderSignalRecipient{
 		{ACI: strings.ToUpper(opsACI), Subject: "ops"},
 	})
 	require.NoError(t, err)
-	require.NoError(t, channel.Deliver(context.Background(), notify.Notification{
+	require.Len(t, channels, 1)
+	require.NoError(t, channels[0].Deliver(context.Background(), notify.Notification{
 		TenantID: "t1", Key: "k", Severity: notify.SeverityWarning, Subject: "s",
 	}))
 	require.Equal(t, []string{opsACI}, sender.sent)

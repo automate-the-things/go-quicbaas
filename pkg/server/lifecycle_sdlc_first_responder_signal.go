@@ -30,13 +30,14 @@ import (
 )
 
 // =============================================================================
-// The first responder's Signal channel
+// The first responder's Signal channels
 // =============================================================================
 //
 // Signal is the preferred channel: end-to-end encrypted, so it alone carries
-// an item's details (the dispatcher keeps a sensitive body off Slack). Each
-// tenant's signal_recipients become one channel, sent from the one account in
-// sdlc.first_responder.signal. Every delivery asks the permission system
+// an item's details (the dispatcher keeps a sensitive body off Slack). Each of
+// a tenant's signal_recipients becomes one channel, sent from the one account
+// in sdlc.first_responder.signal, so a recipient whose delivery failed is
+// retried alone. Every delivery asks the permission system
 // first: a recipient's QuicBaaS subject must hold sdlc:read in the tenant on
 // the roles and attributes stored on its user record now, and its account must
 // be one that may log in, so a revoked role, an attribute policy that denies it
@@ -58,10 +59,11 @@ type SDLCRecipientRoleResolver interface {
 
 // SDLCSignalNotifier sends the first responder's notifications over Signal.
 type SDLCSignalNotifier interface {
-	// Channel is one tenant's channel to its signal_recipients. It asks the
-	// authorizer the notifier was opened with before each delivery, and skips
-	// a recipient the authorizer does not allow.
-	Channel(recipients []config.SDLCFirstResponderSignalRecipient) (notify.Channel, error)
+	// Channels are one tenant's channels, one for each of its
+	// signal_recipients in the order given, so a failed recipient is retried
+	// alone. Each asks the authorizer the notifier was opened with before
+	// every delivery, and fails for a recipient it does not allow.
+	Channels(recipients []config.SDLCFirstResponderSignalRecipient) ([]notify.Channel, error)
 	// Close frees the Signal client, after the last delivery.
 	Close() error
 }

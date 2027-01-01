@@ -64,7 +64,7 @@ type sdlcFirstResponderDeps struct {
 	Secrets orchestration.AccountSecretResolver
 	// SlackClient posts to Slack; nil means a new client.
 	SlackClient *http.Client
-	// Signal builds each tenant's Signal channel. Required when a tenant
+	// Signal builds each tenant's Signal channels. Required when a tenant
 	// lists signal_recipients.
 	Signal SDLCSignalNotifier
 	// OnSweep is called after each sweep; nil for none.
@@ -130,11 +130,11 @@ func newSDLCFirstResponders(cfg config.SDLCFirstResponder, deps sdlcFirstRespond
 			if deps.Signal == nil {
 				return nil, fmt.Errorf("sdlc.first_responder.tenants[%d] lists signal_recipients, and no Signal account is configured", i)
 			}
-			channel, err := deps.Signal.Channel(tenant.SignalRecipients)
+			signal, err := deps.Signal.Channels(tenant.SignalRecipients)
 			if err != nil {
 				return nil, fmt.Errorf("sdlc.first_responder.tenants[%d]: %w", i, err)
 			}
-			channels = append(channels, channel)
+			channels = append(channels, signal...)
 		}
 		if tenant.SlackWebhookSecret != "" {
 			if deps.Secrets == nil {
