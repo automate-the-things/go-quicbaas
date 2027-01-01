@@ -16,8 +16,6 @@ package iam
 import (
 	"encoding/json"
 	"time"
-
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
 // UnixTime is a time.Time that can unmarshal from JWT's Unix timestamp format (numeric).
@@ -714,13 +712,6 @@ type UpdateAppOptions struct {
 	// refused with *ScopeNotGrantableError (permission denied). Only
 	// UpdateAppEmbedded, for in-process callers, asks for no permission.
 	Scopes *[]string
-
-	// RoutePermission is the permission the transport authorized the request
-	// with. An update that submits permission scopes asks for it once more, in
-	// the same decision as the scopes, so that no policy change between the
-	// route and the update splits the two. The transport sets it, never the
-	// caller; empty means the request needed none.
-	RoutePermission qrdbsdk.Permission
 
 	// TokenEndpointAuthMethod replaces the client authentication method; it
 	// must be one of the supported methods (see AuthMethodClientSecretBasic).

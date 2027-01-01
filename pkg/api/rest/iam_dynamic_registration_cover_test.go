@@ -27,6 +27,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
@@ -169,6 +171,36 @@ func TestUpdateDynamicClient_Success(t *testing.T) {
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
 	assert.Equal(t, "Renamed DCR", resp.ClientName)
 	assert.Equal(t, []string{"https://app.example/cb2"}, resp.RedirectURIs)
+}
+
+// The registration token is the only credential of an update: it submits no
+// scopes, so the manager asks an authorizer that denies everything for nothing.
+func TestUpdateDynamicClient_AsksNoPermission(t *testing.T) {
+	handler, cleanup := setupDCRLifecycleHandler(t)
+	defer cleanup()
+	clientID, token := registerDCRClient(t, handler)
+	asked := &denyAll{}
+	iam.WithGrantorAuthorizer(func() qrdbsdk.Authorizer { return asked })(handler.server.service.(*appMockService).manager)
+
+	body, err := json.Marshal(DynamicClientRequest{
+		ClientName:    "Renamed DCR",
+		RedirectURIs:  []string{"https://app.example/cb2"},
+		GrantTypes:    []string{"authorization_code"},
+		ResponseTypes: []string{"code"},
+	})
+	require.NoError(t, err)
+	w := httptest.NewRecorder()
+	handler.UpdateDynamicClient(w, dcrManagementRequest(http.MethodPut, clientID, token, body))
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	assert.Zero(t, asked.calls)
+}
+
+// denyAll denies every permission and counts how often it was asked.
+type denyAll struct{ calls int }
+
+func (d *denyAll) Authorize(context.Context, *qrdbsdk.Identity, string, string) error {
+	d.calls++
+	return &qrdbsdk.ABACPolicyDeniedError{}
 }
 
 // An authorized update with a malformed body is a 400 — the body is only parsed

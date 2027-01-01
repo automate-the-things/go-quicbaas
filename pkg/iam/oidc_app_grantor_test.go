@@ -512,8 +512,8 @@ func TestAppGrantorGate_RoutePermission(t *testing.T) {
 			return err
 		},
 		"update": func(m *AppManager, clientID string) error {
-			_, err := m.UpdateAppInTenant(grantorContext("reader"), "tenant-1", clientID,
-				UpdateAppOptions{Scopes: &scopes, RoutePermission: "tenants:update"})
+			_, err := m.UpdateAppForRoute(grantorContext("reader"), "tenant-1", clientID, "tenants:update",
+				UpdateAppOptions{Scopes: &scopes})
 			return err
 		},
 	}

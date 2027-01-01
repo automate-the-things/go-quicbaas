@@ -302,13 +302,13 @@ func (h *IAMHandler) UpdateApp(w http.ResponseWriter, r *http.Request) {
 
 	// The manager asks for the route's permission again, together with the
 	// scopes the request submits.
-	opts := req.Options()
+	var route qrdbsdk.Permission
 	if perm, ok := routePermissionFromContext(ctx); ok {
-		opts.RoutePermission = qrdbsdk.Permission(perm.resource + ":" + perm.action)
+		route = qrdbsdk.Permission(perm.resource + ":" + perm.action)
 	}
 
 	// Update app
-	app, err := mgr.UpdateAppInTenant(ctx, callerTenant, clientID, opts)
+	app, err := mgr.UpdateAppForRoute(ctx, callerTenant, clientID, route, req.Options())
 	if err != nil {
 		// The refusal names the first scope the caller does not hold: the
 		// scope is the caller's own input, so naming it discloses nothing.
