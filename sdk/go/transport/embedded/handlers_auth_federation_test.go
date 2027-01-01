@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -297,7 +298,7 @@ func subjectContext(userID, tenantID string) context.Context {
 func TestEmbeddedAuth_GetSession(t *testing.T) {
 	svc, mgr := newSessionTestService(t)
 	seedSession(t, mgr, "sess-1", 10001, "t-1")
-	client := newAuthClient(t, &authTestService{sessions: svc.sessions, sessionAccounts: svc.sessionAccounts})
+	client := newAuthClient(t, &authTestService{sessions: svc.sessions, oidc: svc.oidc, sessionAccounts: svc.sessionAccounts})
 
 	s, err := client.GetSession(subjectContext("10001", "t-1"), "sess-1")
 	require.NoError(t, err)
@@ -310,7 +311,7 @@ func TestEmbeddedAuth_GetSession(t *testing.T) {
 func TestEmbeddedAuth_GetSession_Errors(t *testing.T) {
 	svc, mgr := newSessionTestService(t)
 	seedSession(t, mgr, "sess-1", 10001, "t-1")
-	client := newAuthClient(t, &authTestService{sessions: svc.sessions, sessionAccounts: svc.sessionAccounts})
+	client := newAuthClient(t, &authTestService{sessions: svc.sessions, oidc: svc.oidc, sessionAccounts: svc.sessionAccounts})
 
 	_, err := client.GetSession(context.Background(), "missing")
 	require.Error(t, err)
@@ -328,7 +329,7 @@ func TestEmbeddedAuth_ListSessions(t *testing.T) {
 	svc, mgr := newSessionTestService(t)
 	seedSession(t, mgr, "sess-1", 10001, "t-1")
 	seedSession(t, mgr, "sess-2", 20002, "t-1")
-	client := newAuthClient(t, &authTestService{sessions: svc.sessions, sessionAccounts: svc.sessionAccounts})
+	client := newAuthClient(t, &authTestService{sessions: svc.sessions, oidc: svc.oidc, sessionAccounts: svc.sessionAccounts})
 
 	resp, err := client.ListSessions(subjectContext("10001", "t-1"))
 	require.NoError(t, err)
@@ -336,9 +337,85 @@ func TestEmbeddedAuth_ListSessions(t *testing.T) {
 	assert.Equal(t, "sess-1", resp.Sessions[0].ID)
 }
 
+// authSessionsFixture is a caller fixture read through the auth client: alice
+// and bob each have a session with a record.
+func authSessionsFixture(t *testing.T) (*callerFixture, func() []string) {
+	t.Helper()
+	c := newCallerFixture(t)
+	client := authclient.NewClient(c.transport)
+	return c, func() []string {
+		t.Helper()
+		resp, err := client.ListSessions(identityContext("alice", endTenant))
+		require.NoError(t, err)
+		ids := make([]string, 0, len(resp.Sessions))
+		for _, session := range resp.Sessions {
+			ids = append(ids, session.ID)
+		}
+		return ids
+	}
+}
+
+// A login keeps no session record. The auth client lists it beside the
+// recorded sessions of the caller and reads it by the ID from the list.
+func TestEmbeddedAuth_ReadsShowALoginWithoutRecord(t *testing.T) {
+	c, list := authSessionsFixture(t)
+	client := authclient.NewClient(c.transport)
+	tokens := c.login(endUserID, "sid-login")
+	c.login(10002, "sid-other")
+	alice := identityContext("alice", endTenant)
+
+	require.ElementsMatch(t, []string{callerOwnID, "sid-login"}, list())
+	got, err := client.GetSession(alice, "sid-login")
+	require.NoError(t, err)
+	assert.Equal(t, "sid-login", got.ID)
+	assert.Equal(t, "10001", got.UserID)
+	assert.Equal(t, "fido2", got.AuthMethod)
+	rendered, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.NotContains(t, string(rendered), tokens.access)
+	assert.NotContains(t, string(rendered), tokens.refresh)
+
+	_, err = client.GetSession(alice, "sid-other")
+	require.ErrorIs(t, err, iam.ErrSessionNotFound, "another account's login")
+	_, err = client.GetSession(alice, callerForeignID)
+	requireDenied(t, err)
+	c.requireLive("read session", tokens)
+	c.requireUntouched()
+}
+
+// Reading a session whose record has expired says so and leaves the record
+// where it is.
+func TestEmbeddedAuth_GetSessionKeepsAnExpiredRecord(t *testing.T) {
+	const expiredID = "t-1.sid-expired"
+	c, list := authSessionsFixture(t)
+	require.NoError(t, c.mgr.Create(context.Background(), &iam.SessionExt{
+		ID: expiredID, UserID: endUserID, TenantID: endTenant, TokenHash: "hash-expired",
+		ExpiresAt: time.Now().Add(20 * time.Millisecond),
+	}))
+	time.Sleep(40 * time.Millisecond)
+
+	_, err := authclient.NewClient(c.transport).GetSession(identityContext("alice", endTenant), expiredID)
+	require.ErrorIs(t, err, iam.ErrSessionExpired)
+	assert.Equal(t, []string{callerOwnID}, list())
+	_, err = c.mgr.Lookup(context.Background(), expiredID)
+	require.NoError(t, err, "the read deleted the record")
+}
+
+// Without an OIDC provider the logins cannot be read, so both reads refuse
+// rather than answer a short list.
+func TestEmbeddedAuth_ReadsWithoutAProviderRefuse(t *testing.T) {
+	svc, mgr := newSessionTestService(t)
+	seedSession(t, mgr, "sess-1", 10001, "t-1")
+	client := newAuthClient(t, &authTestService{sessions: svc.sessions, sessionAccounts: svc.sessionAccounts})
+	_, err := client.ListSessions(subjectContext("10001", "t-1"))
+	requireNotConfigured(t, err)
+	_, err = client.GetSession(subjectContext("10001", "t-1"), "sess-1")
+	requireNotConfigured(t, err)
+}
+
 func TestEmbeddedAuth_ListSessions_Errors(t *testing.T) {
 	svc, _ := newSessionTestService(t)
-	client := newAuthClient(t, &authTestService{sessions: svc.sessions, sessionAccounts: svc.sessionAccounts})
+	client := newAuthClient(t, &authTestService{sessions: svc.sessions, oidc: svc.oidc, sessionAccounts: svc.sessionAccounts})
 
 	// Without a subject there is no current user to list for.
 	_, err := client.ListSessions(context.Background())
