@@ -6186,9 +6186,14 @@ jobs:
   # nightly.yml (v1.9, devops.md §8a: the alpha regime).
   ci-gate:
     name: CI Gate
-    # It takes the preflight `runner` output (hosted in a merge_group run,
-    # v1.94.0). It needs no Docker.
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}   # v1.48
+    # In a merge_group run this job alone takes the self-hosted unit that
+    # CI_LIGHT_RUNNER names, under every CI_RUNNER_POOL: a finished group must
+    # not wait for one short job behind the hosted jobs of the groups after it.
+    # Only a run's first attempt takes it: a run that finds no unit is
+    # cancelled and re-run, and its re-run is hosted. The unit also serves
+    # pull requests, so this job must stay as it is: it reads the needs
+    # results and has no checkout, no action, no cache and no secret.
+    runs-on: ${{ github.server_url == 'https://github.com' && github.event_name == 'merge_group' && github.run_attempt == 1 && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}   # v1.48
     # v1.29.3: on a schedule run the schedule guard decides; every other
     # event runs the gate.
     # v1.53 (template at 88c10e76): with main-{event} a newer push cancels
