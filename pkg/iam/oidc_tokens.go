@@ -250,6 +250,7 @@ func (s *TokenService) GenerateAccessToken(ctx context.Context, claims *Claims) 
 		Issued:               claims.IssuedAt.Time,
 		TokenType:            TokenTypeAccess,
 		ClientID:             claims.ClientID,
+		RenewalChain:         claims.RenewalChain,
 	}
 
 	// Store under the TOKEN's tenant, not whatever tenant happens to be on the

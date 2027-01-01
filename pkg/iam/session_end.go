@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
@@ -88,12 +89,25 @@ func (e *SessionEndRefusedError) Error() string {
 	return "iam: session belongs to another account: " + e.SessionID
 }
 
+// SessionEndAmbiguousError reports a session id whose access token was renewed
+// before token records named their renewal chain, while the account has a live
+// refresh token that names no session either. The two may be one login, so
+// ending the access token alone could leave the session renewing. Nothing is
+// ended.
+type SessionEndAmbiguousError struct {
+	SessionID string
+}
+
+func (e *SessionEndAmbiguousError) Error() string {
+	return "iam: session " + e.SessionID + " cannot be told apart from another login of the account; ending all sessions ends it"
+}
+
 // SessionEndError reports a step of ending a session that failed: a token
 // that could not be listed or revoked, a record that could not be read or
 // deleted, or tokens still live after the last pass.
 type SessionEndError struct {
-	// Op is the step: "list", "revoke", "passes", "find", "list_records"
-	// or "delete".
+	// Op is the step: "list", "check", "revoke", "passes", "find",
+	// "list_records" or "delete".
 	Op string
 	// ID names the token or record the step was for, when there is one.
 	ID string
@@ -163,13 +177,98 @@ func tokenSessionID(token *Token) string {
 	return ""
 }
 
+// sessionTokens recognises the tokens of one session: those that carry its
+// session id, and those of its renewal chains. A login whose refresh token
+// carries no session id shows a new id on every renewal, so the id leads to an
+// access token, that token's record to the chain, and the chain to the rest.
+type sessionTokens struct {
+	tenantID string
+	uid      uint64
+	// raw is the session id without the tenant prefix.
+	raw    string
+	chains map[string]struct{}
+}
+
+func newSessionTokens(tenantID string, uid uint64, raw string) *sessionTokens {
+	return &sessionTokens{tenantID: tenantID, uid: uid, raw: raw, chains: make(map[string]struct{})}
+}
+
+func (s *sessionTokens) hasID(token *Token) bool {
+	return rawSessionID(s.tenantID, tokenSessionID(token)) == s.raw
+}
+
+// collect adds the chains named by the listed tokens that carry the session
+// id, revoked ones too. A chain found once stays, so a record that is gone
+// from a later listing does not lose the rest of its session.
+func (s *sessionTokens) collect(tokens []*Token) {
+	for _, token := range tokens {
+		if tokenOwnedBy(token, s.tenantID, s.uid) && token.RenewalChain != "" && s.hasID(token) {
+			s.chains[token.RenewalChain] = struct{}{}
+		}
+	}
+}
+
+// has reports whether token belongs to the session. A chain is named after
+// its first refresh token, whose own record does not name it.
+func (s *sessionTokens) has(token *Token) bool {
+	if s.hasID(token) {
+		return true
+	}
+	if _, ok := s.chains[token.RenewalChain]; ok {
+		return true
+	}
+	_, ok := s.chains[token.JTI]
+	return ok
+}
+
+// checkUnambiguous fails with SessionEndAmbiguousError when the session may be
+// a login whose refresh token cannot be found: an access token carries the id
+// but names no chain, no refresh token carries the id, and the account has a
+// live refresh token that names neither a session nor a chain.
+func (s *sessionTokens) checkUnambiguous(ctx context.Context, storage TokenStorage, sessionID string) error {
+	tokens, err := storage.ListTokensByOwner(ctx, s.tenantID, s.uid)
+	if err != nil {
+		return &SessionEndError{Op: "list", Cause: err}
+	}
+	unlinked := false
+	var nameless []*Token
+	for _, token := range tokens {
+		if !tokenOwnedBy(token, s.tenantID, s.uid) {
+			continue
+		}
+		isRefresh := token.TokenType == TokenTypeRefresh
+		switch {
+		case s.hasID(token) && isRefresh:
+			return nil
+		case s.hasID(token) && token.RenewalChain == "":
+			unlinked = true
+		case isRefresh && tokenSessionID(token) == "" && token.RenewalChain == "" && !token.Revoked && time.Now().Before(token.Expires):
+			nameless = append(nameless, token)
+		}
+	}
+	if !unlinked {
+		return nil
+	}
+	for _, token := range nameless {
+		revoked, err := storage.IsTokenRevoked(ctx, token.JTI)
+		if err != nil {
+			return &SessionEndError{Op: "check", ID: token.JTI, Cause: err}
+		}
+		if !revoked {
+			return &SessionEndAmbiguousError{SessionID: sessionID}
+		}
+	}
+	return nil
+}
+
 // EndSession ends one session of account uid in tenantID: every token minted
 // for it, then its record. sessionID may be the raw id a token carries or the
 // tenant-encoded id the record is stored under. A record of another account
 // or tenant is refused with SessionEndRefusedError. A session with no record
 // is the caller's when a token of the caller in the tenant carries the id (a
 // revoked one too, so a repeated call succeeds); otherwise the answer is
-// SessionEndNotFoundError.
+// SessionEndNotFoundError. A session whose refresh token cannot be told from
+// another login's is refused with SessionEndAmbiguousError.
 func (e *SessionEnder) EndSession(ctx context.Context, tenantID string, uid uint64, sessionID string) error {
 	storage, err := e.tokenStorage()
 	if err != nil {
@@ -187,9 +286,11 @@ func (e *SessionEnder) EndSession(ctx context.Context, tenantID string, uid uint
 	if err != nil {
 		return err
 	}
-	if _, err := endSessionTokens(ctx, storage, tenantID, uid, func(sid string) bool {
-		return rawSessionID(tenantID, sid) == raw
-	}); err != nil {
+	session := newSessionTokens(tenantID, uid, raw)
+	if err := session.checkUnambiguous(ctx, storage, sessionID); err != nil {
+		return err
+	}
+	if _, err := endSessionTokens(ctx, storage, session, session.has); err != nil {
 		return err
 	}
 	if record != nil {
@@ -223,7 +324,8 @@ func (e *SessionEnder) EndUserSessions(ctx context.Context, tenantID string, uid
 // EndOtherSessions ends every session of account uid in tenantID except
 // keepSessionID: their tokens, including tokens that carry no session id,
 // then their records. The kept session must be the caller's by the same rule
-// as EndSession. It returns how many tokens and records it ended.
+// as EndSession, and is refused as ambiguous like there. It returns how many
+// tokens and records it ended.
 func (e *SessionEnder) EndOtherSessions(ctx context.Context, tenantID string, uid uint64, keepSessionID string) (int, error) {
 	storage, err := e.tokenStorage()
 	if err != nil {
@@ -240,12 +342,15 @@ func (e *SessionEnder) EndOtherSessions(ctx context.Context, tenantID string, ui
 	if _, err := e.ownedSession(ctx, storage, tenantID, uid, keepSessionID); err != nil {
 		return 0, err
 	}
-	others := func(sid string) bool { return rawSessionID(tenantID, sid) != keep }
-	count, err := endSessionTokens(ctx, storage, tenantID, uid, others)
+	kept := newSessionTokens(tenantID, uid, keep)
+	if err := kept.checkUnambiguous(ctx, storage, keepSessionID); err != nil {
+		return 0, err
+	}
+	count, err := endSessionTokens(ctx, storage, kept, func(token *Token) bool { return !kept.has(token) })
 	if err != nil {
 		return count, err
 	}
-	deleted, err := e.deleteRecords(ctx, tenantID, uid, others)
+	deleted, err := e.deleteRecords(ctx, tenantID, uid, func(id string) bool { return rawSessionID(tenantID, id) != keep })
 	return count + deleted, err
 }
 
@@ -312,8 +417,9 @@ func (e *SessionEnder) deleteRecord(ctx context.Context, id string) error {
 	return nil
 }
 
-// endSessionTokens revokes the live tokens of account uid in tenantID whose
-// session id match selects, and returns how many it revoked.
+// endSessionTokens revokes the live tokens of session's account that match
+// selects, and returns how many it revoked. match decides by session, whose
+// renewal chains are collected from every listing before it is asked.
 //
 // It cannot move the account's revocation generation on, as logging out
 // everywhere does: the generation belongs to the account, so the kept
@@ -332,20 +438,21 @@ func (e *SessionEnder) deleteRecord(ctx context.Context, id string) error {
 // live and was not the first. Every token of a pass is tried and the errors
 // are joined; a pass with an error ends the call with it. After
 // sessionEndMaxPasses passes that still find live tokens it fails.
-func endSessionTokens(ctx context.Context, storage TokenStorage, tenantID string, uid uint64, match func(sid string) bool) (int, error) {
+func endSessionTokens(ctx context.Context, storage TokenStorage, session *sessionTokens, match func(token *Token) bool) (int, error) {
 	// A store without a conditional revocation answers nil and an error;
 	// RevokeToken is used then.
 	revokeIfLive, _ := conditionalRevocation(storage)
 	count := 0
 	for pass := 1; pass <= sessionEndMaxPasses; pass++ {
-		tokens, err := storage.ListTokensByOwner(ctx, tenantID, uid)
+		tokens, err := storage.ListTokensByOwner(ctx, session.tenantID, session.uid)
 		if err != nil {
 			return count, &SessionEndError{Op: "list", Cause: err}
 		}
+		session.collect(tokens)
 		live := 0
 		var errs []error
 		for _, token := range tokens {
-			if !tokenOwnedBy(token, tenantID, uid) || token.Revoked || !match(tokenSessionID(token)) {
+			if !tokenOwnedBy(token, session.tenantID, session.uid) || token.Revoked || !match(token) {
 				continue
 			}
 			live++
