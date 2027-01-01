@@ -270,6 +270,12 @@ func (s *sessionTokens) checkUnambiguous(ctx context.Context, storage TokenStora
 // SessionEndNotFoundError. A session whose refresh token cannot be told from
 // another login's is refused with SessionEndAmbiguousError.
 func (e *SessionEnder) EndSession(ctx context.Context, tenantID string, uid uint64, sessionID string) error {
+	return e.endSession(ctx, tenantID, uid, sessionID, "")
+}
+
+// endSession is EndSession for a call that the access token bearerJTI
+// authorized. That token is ended last, see endSessionTokens; "" names none.
+func (e *SessionEnder) endSession(ctx context.Context, tenantID string, uid uint64, sessionID, bearerJTI string) error {
 	storage, err := e.tokenStorage()
 	if err != nil {
 		return err
@@ -290,7 +296,7 @@ func (e *SessionEnder) EndSession(ctx context.Context, tenantID string, uid uint
 	if err := session.checkUnambiguous(ctx, storage, sessionID); err != nil {
 		return err
 	}
-	if _, err := endSessionTokens(ctx, storage, session, session.has); err != nil {
+	if _, err := endSessionTokens(ctx, storage, session, bearerJTI, session.has); err != nil {
 		return err
 	}
 	if record != nil {
@@ -307,9 +313,15 @@ func (e *SessionEnder) EndSession(ctx context.Context, tenantID string, uid uint
 // only. A bearer that names no account or no session, such as a service token,
 // has no session, and only the token itself is revoked.
 //
+// The bearer is ended last, and only when no other token of the pass failed. So
+// a sign-out that could not end the refresh token leaves the bearer valid, and
+// the client can repeat the call with it.
+//
 // When the session cannot be told apart from another login of the account, the
 // bearer is revoked and SessionEndAmbiguousError is returned all the same: a
-// refresh token of the login may still work. A bearer that does not validate
+// refresh token of the login may still work. A bearer that names an account and
+// a session but no tenant is revoked too, and SessionEndInputError is returned,
+// because its session cannot be looked up. A bearer that does not validate
 // and a failing store are returned as errors, and an ender that can end nothing
 // refuses with SessionEndUnavailableError before it revokes the bearer.
 func (e *SessionEnder) EndBearerSession(ctx context.Context, bearer string) error {
@@ -326,9 +338,10 @@ func (e *SessionEnder) EndBearerSession(ctx context.Context, bearer string) erro
 	if claims.UserID == 0 || claims.SessionID == "" {
 		return e.revokeBearer(ctx, bearer, claims)
 	}
-	err = e.EndSession(ctx, claims.TenantID, claims.UserID, claims.SessionID)
+	err = e.endSession(ctx, claims.TenantID, claims.UserID, claims.SessionID, claims.JTI)
 	var ambiguous *SessionEndAmbiguousError
-	if errors.As(err, &ambiguous) {
+	var input *SessionEndInputError
+	if errors.As(err, &ambiguous) || errors.As(err, &input) {
 		return errors.Join(err, e.revokeBearer(ctx, bearer, claims))
 	}
 	return err
@@ -386,7 +399,7 @@ func (e *SessionEnder) EndOtherSessions(ctx context.Context, tenantID string, ui
 	if err := kept.checkUnambiguous(ctx, storage, keepSessionID); err != nil {
 		return 0, err
 	}
-	count, err := endSessionTokens(ctx, storage, kept, func(token *Token) bool { return !kept.has(token) })
+	count, err := endSessionTokens(ctx, storage, kept, "", func(token *Token) bool { return !kept.has(token) })
 	if err != nil {
 		return count, err
 	}
@@ -480,7 +493,10 @@ func (e *SessionEnder) deleteRecord(ctx context.Context, id string) error {
 //
 // A pass ends its refresh tokens before its access tokens. A sign-out is
 // authorized by an access token of the session it ends, so one that stops in
-// between leaves that token valid and can be repeated with it.
+// between leaves that token valid and can be repeated with it. bearerJTI names
+// the token that authorized the call: a pass tries every other token first and
+// ends that one only when none of them failed. It is "" for a call that no token
+// of the session authorized, and then every token of a pass is tried.
 //
 // The listing may go on showing a token as not revoked after it was: the row
 // under the retired global key stays as it was written. So a token the store
@@ -490,10 +506,10 @@ func (e *SessionEnder) deleteRecord(ctx context.Context, id string) error {
 //
 // A listing is no snapshot, so one empty pass proves nothing: the call stops
 // only after a pass that found nothing live and was not the first. Every token
-// of a pass is tried and the errors are joined; a pass with an error ends the
+// of a pass but the bearer is tried and the errors are joined; a pass with an error ends the
 // call with it. After sessionEndMaxPasses passes that still find live tokens
 // it fails.
-func endSessionTokens(ctx context.Context, storage TokenStorage, session *sessionTokens, match func(token *Token) bool) (int, error) {
+func endSessionTokens(ctx context.Context, storage TokenStorage, session *sessionTokens, bearerJTI string, match func(token *Token) bool) (int, error) {
 	// A store without a conditional revocation answers nil and an error;
 	// RevokeToken is used then.
 	revokeIfLive, _ := conditionalRevocation(storage)
@@ -507,8 +523,11 @@ func endSessionTokens(ctx context.Context, storage TokenStorage, session *sessio
 		session.collect(tokens)
 		again := false
 		var errs []error
-		for _, token := range refreshTokensFirst(tokens) {
+		for _, token := range tokenEndOrder(tokens, bearerJTI) {
 			if !tokenOwnedBy(token, session.tenantID, session.uid) || token.Revoked || !match(token) {
+				continue
+			}
+			if len(errs) > 0 && bearerJTI != "" && token.JTI == bearerJTI {
 				continue
 			}
 			outcome, err := endToken(ctx, storage, revokeIfLive, token)
@@ -540,13 +559,25 @@ func endSessionTokens(ctx context.Context, storage TokenStorage, session *sessio
 	return count, &SessionEndError{Op: "passes", Cause: fmt.Errorf("tokens still live after %d passes", sessionEndMaxPasses)}
 }
 
-// refreshTokensFirst returns tokens with the refresh tokens in front, each kind
-// in the order it was listed.
-func refreshTokensFirst(tokens []*Token) []*Token {
+// tokenEndOrder returns tokens in the order a pass ends them: the refresh
+// tokens, the access tokens, and last the token bearerJTI names, if any. Each
+// kind keeps the order it was listed in.
+func tokenEndOrder(tokens []*Token, bearerJTI string) []*Token {
+	const ranks = 3
+	rank := func(token *Token) int {
+		switch {
+		case bearerJTI != "" && token.JTI == bearerJTI:
+			return 2
+		case token.TokenType == TokenTypeRefresh:
+			return 0
+		default:
+			return 1
+		}
+	}
 	ordered := make([]*Token, 0, len(tokens))
-	for _, wantRefresh := range []bool{true, false} {
+	for want := range ranks {
 		for _, token := range tokens {
-			if token != nil && (token.TokenType == TokenTypeRefresh) == wantRefresh {
+			if token != nil && rank(token) == want {
 				ordered = append(ordered, token)
 			}
 		}
