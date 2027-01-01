@@ -3339,7 +3339,7 @@ func TestIAM91_ListSessions_Success(t *testing.T) {
 	mgr := &mockSessionManager{sessions: []*iam.SessionExt{
 		{ID: "s1", UserID: 30001, TenantID: "t1", Created: now, LastActive: now, ExpiresAt: now.Add(time.Hour)},
 	}}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
@@ -3356,7 +3356,7 @@ func TestIAM91_GetSession_Success(t *testing.T) {
 	mgr := &mockSessionManager{sessions: []*iam.SessionExt{
 		{ID: "s1", UserID: 30001, TenantID: "t1", Created: now, LastActive: now, ExpiresAt: now.Add(time.Hour)},
 	}}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 

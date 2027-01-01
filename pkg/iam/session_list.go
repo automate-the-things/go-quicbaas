@@ -163,17 +163,12 @@ func (l *SessionLister) GetSession(ctx context.Context, tenantID string, uid uin
 		return nil, &SessionListInputError{Field: "session_id"}
 	}
 	ctx = withTokenTenant(ctx, tenantID)
-	record, err := l.findRecord(ctx, tenantID, sessionID)
+	record, err := l.findRecord(ctx, tenantID, uid, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	if record != nil {
-		if record.UserID != uid || record.TenantID != tenantID {
-			return nil, &SessionEndRefusedError{SessionID: sessionID}
-		}
-		if !record.IsExpired() {
-			return record, nil
-		}
+	if record != nil && !record.IsExpired() {
+		return record, nil
 	}
 	tokens, err := ownedTokens(ctx, storage, tenantID, uid)
 	if err != nil {
@@ -193,21 +188,30 @@ func (l *SessionLister) GetSession(ctx context.Context, tenantID string, uid uin
 	return nil, &SessionEndNotFoundError{SessionID: sessionID}
 }
 
-// findRecord looks sessionID up in the order SessionEnder does: the encoded id
-// first, then the id as it was given.
-func (l *SessionLister) findRecord(ctx context.Context, tenantID, sessionID string) (*SessionExt, error) {
-	candidates := []string{encodeTenantID(tenantID, rawSessionID(tenantID, sessionID))}
-	if sessionID != candidates[0] {
-		candidates = append(candidates, sessionID)
+// findRecord looks sessionID up as it was given and then encoded, and returns
+// the record of account uid. A record of another account or tenant is refused
+// when the account has none.
+func (l *SessionLister) findRecord(ctx context.Context, tenantID string, uid uint64, sessionID string) (*SessionExt, error) {
+	candidates := []string{sessionID}
+	if encoded := encodeTenantID(tenantID, rawSessionID(tenantID, sessionID)); encoded != sessionID {
+		candidates = append(candidates, encoded)
 	}
+	refused := false
 	for _, id := range candidates {
 		record, err := l.records.SessionByID(ctx, id)
 		if err != nil {
 			return nil, &SessionListError{Op: "find", Cause: err}
 		}
-		if record != nil {
+		if record == nil {
+			continue
+		}
+		if record.UserID == uid && record.TenantID == tenantID {
 			return record, nil
 		}
+		refused = true
+	}
+	if refused {
+		return nil, &SessionEndRefusedError{SessionID: sessionID}
 	}
 	return nil, nil
 }
@@ -330,13 +334,19 @@ func (r sessionManagerListRecords) ActiveSessions(ctx context.Context, tenantID 
 }
 
 // SessionByID reads with Lookup: Get deletes an expired record before its owner
-// is checked.
+// is checked. A manager that answers neither a record nor an error has told
+// nothing of the owner, so the record is nobody's and is refused.
 func (r sessionManagerListRecords) SessionByID(ctx context.Context, sessionID string) (*SessionExt, error) {
 	session, err := r.m.Lookup(ctx, sessionID)
-	if err != nil && dberrors.IsNotFound(err) {
+	switch {
+	case err != nil && dberrors.IsNotFound(err):
 		return nil, nil
+	case err != nil:
+		return nil, err
+	case session == nil:
+		return &SessionExt{ID: sessionID}, nil
 	}
-	return session, err
+	return session, nil
 }
 
 type sessionStorageListRecords struct{ s SessionStorage }

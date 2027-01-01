@@ -62,7 +62,7 @@ func TestGetSession_ChecksTheOwnerBeforeItDeletes(t *testing.T) {
 			record.TokenHash = "hash-1"
 			require.NoError(t, storage.Create(context.Background(), &record))
 
-			svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+			svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 			handler, cleanup := setupHandlerWithService(t, svc)
 			defer cleanup()
 			req := withChiParams(

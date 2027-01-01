@@ -53,7 +53,7 @@ func TestListSessions_HonoursTheLimit(t *testing.T) {
 				{ID: "s2", UserID: 30001, TenantID: "t1"},
 				{ID: "s3", UserID: 30001, TenantID: "t1"},
 			}}
-			svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+			svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 			handler, cleanup := setupHandlerWithService(t, svc)
 			defer cleanup()
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/iam/sessions"+tc.query, nil).

@@ -248,31 +248,39 @@ func (r *ToolRegistry) registerSessionTools() {
 // =============================================================================
 
 func (r *ToolRegistry) executeIAMSessionGet(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	sessionMgr, err := r.getSessionManager(ctx)
+	const op = "mcp.iam.session.get"
+	userID, tenantID, err := r.callerAccount(ctx, op)
 	if err != nil {
 		return nil, err
 	}
-
-	session, err := r.callerSession(ctx, sessionMgr, getString(args, "session_id"), "mcp.iam.session.get")
+	lister, err := r.sessionLister(ctx)
 	if err != nil {
 		return nil, err
+	}
+	// The lister refuses a session of another account or tenant. It only
+	// reads: an expired record stays where it is.
+	sessionID := getString(args, "session_id")
+	session, err := lister.GetSession(ctx, tenantID, userID, sessionID)
+	if err != nil {
+		return nil, r.sessionListError(err, op, sessionID)
 	}
 	return marshalResult(session.View())
 }
 
 func (r *ToolRegistry) executeIAMSessionList(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	userID, tenantID, err := r.sessionOwner(ctx, args, "mcp.iam.session.list")
+	const op = "mcp.iam.session.list"
+	userID, tenantID, err := r.sessionOwner(ctx, args, op)
 	if err != nil {
 		return nil, err
 	}
-	sessionMgr, err := r.getSessionManager(ctx)
+	lister, err := r.sessionLister(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	sessions, err := sessionMgr.List(ctx, userID, tenantID)
+	sessions, err := lister.ListSessions(ctx, tenantID, userID)
 	if err != nil {
-		return nil, err
+		return nil, r.sessionListError(err, op, "")
 	}
 	views := make([]*iam.SessionView, 0, len(sessions))
 	for _, s := range sessions {
@@ -357,19 +365,74 @@ type oidcProviderAccessor interface {
 // session manager's records. Without either, no session can be ended with
 // its tokens, so the session service is unavailable.
 func (r *ToolRegistry) sessionEnder(ctx context.Context) (*iam.SessionEnder, error) {
-	mgr, err := r.getSessionManager(ctx)
+	mgr, provider, err := r.sessionStores(ctx)
 	if err != nil {
 		return nil, err
 	}
+	return iam.NewSessionEnder(provider, iam.SessionManagerRecords(mgr)), nil
+}
+
+// sessionLister builds the iam.SessionLister over the same two stores. Without
+// either, a list would be short, so the session service is unavailable.
+func (r *ToolRegistry) sessionLister(ctx context.Context) (*iam.SessionLister, error) {
+	mgr, provider, err := r.sessionStores(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return iam.NewSessionLister(provider, iam.SessionManagerListRecords(mgr)), nil
+}
+
+// sessionStores returns the session manager and the OIDC provider.
+func (r *ToolRegistry) sessionStores(ctx context.Context) (service.SessionManager, *iam.OIDCProvider, error) {
+	mgr, err := r.getSessionManager(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
 	accessor, ok := r.service.(oidcProviderAccessor)
 	if !ok {
-		return nil, api.NewServiceUnavailableError("session")
+		return nil, nil, api.NewServiceUnavailableError("session")
 	}
 	provider, err := accessor.GetOIDCProvider(ctx)
 	if err != nil || provider == nil {
-		return nil, api.NewServiceUnavailableError("session")
+		return nil, nil, api.NewServiceUnavailableError("session")
 	}
-	return iam.NewSessionEnder(provider, iam.SessionManagerRecords(mgr)), nil
+	return mgr, provider, nil
+}
+
+// sessionListError maps an error of the iam.SessionLister to the error of a
+// tool. An expired session keeps its error, so that a caller can test for
+// iam.ErrSessionExpired; the cause of a failure is logged, never returned.
+func (r *ToolRegistry) sessionListError(err error, op, sessionID string) error {
+	var inputErr *iam.SessionListInputError
+	var refusedErr *iam.SessionEndRefusedError
+	var notFoundErr *iam.SessionEndNotFoundError
+	var unavailableErr *iam.SessionListUnavailableError
+	switch {
+	case errors.As(err, &inputErr):
+		return api.NewRequiredFieldError(inputErr.Field)
+	case errors.As(err, &refusedErr):
+		return api.NewInsufficientPermissionsError(op)
+	case errors.As(err, &notFoundErr):
+		return api.NewNotFoundError("session", sessionID)
+	case errors.As(err, &unavailableErr):
+		return api.NewServiceUnavailableError("session")
+	case iam.IsSessionExpired(err):
+		return err
+	}
+	r.logger.WithFields(map[string]interface{}{
+		"op":    op,
+		"error": err.Error(),
+	}).Error("failed to read sessions")
+	return &qberrors.QBError{Code: qberrors.ErrInternal, Op: op, Err: &sessionReadFailedError{}}
+}
+
+// sessionReadFailedError is the error a client is given when reading sessions
+// failed for a reason of the server. Its text is fixed: the cause is logged,
+// never returned.
+type sessionReadFailedError struct{}
+
+func (e *sessionReadFailedError) Error() string {
+	return "failed to read sessions"
 }
 
 // sessionEndFailedError is the error a client is given when ending a session

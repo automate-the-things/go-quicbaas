@@ -407,31 +407,15 @@ func (h *IAMHandler) ListSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get session manager from service
-	sessionMgr, ok := h.server.service.(interface {
-		GetSessionManager(ctx context.Context) (SessionManager, error)
-	})
+	lister, ok := h.sessionLister(w, r)
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
-			NewIAMAPIError(ErrInternalError, "session manager not available"))
 		return
 	}
-
-	mgr, err := sessionMgr.GetSessionManager(ctx)
+	// List sessions scoped to the authenticated caller: its session records,
+	// and its logins, which keep none.
+	sessions, err := lister.ListSessions(ctx, subject.TenantID, callerID)
 	if err != nil {
-		h.server.handleServiceError(w, r, err)
-		return
-	}
-	if mgr == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
-			NewIAMAPIError(ErrInternalError, "session manager not initialized"))
-		return
-	}
-
-	// List sessions scoped to the authenticated caller.
-	sessions, err := mgr.List(ctx, callerID, subject.TenantID)
-	if err != nil {
-		h.server.handleServiceError(w, r, err)
+		h.respondSessionListError(w, r, err)
 		return
 	}
 	if limit > 0 && len(sessions) > limit {
@@ -486,43 +470,15 @@ func (h *IAMHandler) GetSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get session manager
-	sessionMgr, ok := h.server.service.(interface {
-		GetSessionManager(ctx context.Context) (SessionManager, error)
-	})
+	lister, ok := h.sessionLister(w, r)
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
-			NewIAMAPIError(ErrInternalError, "session manager not available"))
 		return
 	}
-
-	mgr, err := sessionMgr.GetSessionManager(ctx)
+	// The lister refuses a session of another account or tenant. It only
+	// reads: an expired record stays where it is.
+	session, err := lister.GetSession(ctx, subject.TenantID, callerID, sessionID)
 	if err != nil {
-		h.server.handleServiceError(w, r, err)
-		return
-	}
-	if mgr == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
-			NewIAMAPIError(ErrInternalError, "session manager not initialized"))
-		return
-	}
-
-	// Lookup only reads. Get also deletes an expired record, and at this
-	// point nobody has checked whose record it is.
-	session, err := mgr.Lookup(ctx, sessionID)
-	if err != nil {
-		h.server.handleServiceError(w, r, err)
-		return
-	}
-
-	// Verify the session belongs to the authenticated caller.
-	if session.UserID != callerID || session.TenantID != subject.TenantID {
-		RespondIAMError(w, r, http.StatusForbidden,
-			NewIAMAPIError(ErrForbidden, "access denied"))
-		return
-	}
-	if session.IsExpired() {
-		h.server.handleServiceError(w, r, iam.ErrSessionExpired)
+		h.respondSessionListError(w, r, err)
 		return
 	}
 
@@ -589,6 +545,54 @@ func (h *IAMHandler) RevokeSession(w http.ResponseWriter, r *http.Request) {
 // and returns false when either is unavailable: a session verb that cannot
 // end a session's tokens must not report success.
 func (h *IAMHandler) sessionEnder(w http.ResponseWriter, r *http.Request) (*iam.SessionEnder, bool) {
+	mgr, provider, ok := h.sessionStores(w, r, "credential revocation not available")
+	if !ok {
+		return nil, false
+	}
+	return iam.NewSessionEnder(provider, iam.SessionManagerRecords(mgr)), true
+}
+
+// sessionLister returns what reads the caller's sessions: the records of the
+// session manager, and the logins the OIDC provider's tokens tell of. It writes
+// the error response and returns false when either is unavailable: a list
+// without the logins would be short.
+func (h *IAMHandler) sessionLister(w http.ResponseWriter, r *http.Request) (*iam.SessionLister, bool) {
+	mgr, provider, ok := h.sessionStores(w, r, sessionListingUnavailable)
+	if !ok {
+		return nil, false
+	}
+	return iam.NewSessionLister(provider, iam.SessionManagerListRecords(mgr)), true
+}
+
+// sessionListingUnavailable is the 503 text of the session reads.
+const sessionListingUnavailable = "session listing not available"
+
+// respondSessionListError answers an error of the session lister.
+func (h *IAMHandler) respondSessionListError(w http.ResponseWriter, r *http.Request, err error) {
+	var (
+		input       *iam.SessionListInputError
+		refused     *iam.SessionEndRefusedError
+		unavailable *iam.SessionListUnavailableError
+	)
+	switch {
+	case errors.As(err, &input):
+		RespondIAMError(w, r, http.StatusBadRequest,
+			NewIAMAPIError(ErrBadRequest, input.Field+" is required"))
+	case errors.As(err, &refused):
+		RespondIAMError(w, r, http.StatusForbidden,
+			NewIAMAPIError(ErrForbidden, "access denied"))
+	case errors.As(err, &unavailable):
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
+			NewIAMAPIError(ErrTemporarilyUnavailable, sessionListingUnavailable))
+	default:
+		h.server.handleServiceError(w, r, err)
+	}
+}
+
+// sessionStores returns the session manager and the OIDC provider. It writes
+// the error response and returns false when either is missing; noProvider is
+// the 503 text for a missing provider.
+func (h *IAMHandler) sessionStores(w http.ResponseWriter, r *http.Request, noProvider string) (SessionManager, *iam.OIDCProvider, bool) {
 	ctx := r.Context()
 	sessionMgr, ok := h.server.service.(interface {
 		GetSessionManager(ctx context.Context) (SessionManager, error)
@@ -596,17 +600,17 @@ func (h *IAMHandler) sessionEnder(w http.ResponseWriter, r *http.Request) (*iam.
 	if !ok {
 		RespondIAMError(w, r, http.StatusInternalServerError,
 			NewIAMAPIError(ErrInternalError, "session manager not available"))
-		return nil, false
+		return nil, nil, false
 	}
 	mgr, err := sessionMgr.GetSessionManager(ctx)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
-		return nil, false
+		return nil, nil, false
 	}
 	if mgr == nil {
 		RespondIAMError(w, r, http.StatusInternalServerError,
 			NewIAMAPIError(ErrInternalError, "session manager not initialized"))
-		return nil, false
+		return nil, nil, false
 	}
 
 	oidcProvider, ok := h.server.service.(interface {
@@ -614,16 +618,16 @@ func (h *IAMHandler) sessionEnder(w http.ResponseWriter, r *http.Request) (*iam.
 	})
 	if !ok {
 		RespondIAMError(w, r, http.StatusServiceUnavailable,
-			NewIAMAPIError(ErrTemporarilyUnavailable, "credential revocation not available"))
-		return nil, false
+			NewIAMAPIError(ErrTemporarilyUnavailable, noProvider))
+		return nil, nil, false
 	}
 	provider, err := oidcProvider.GetOIDCProvider(ctx)
 	if err != nil || provider == nil {
 		RespondIAMError(w, r, http.StatusServiceUnavailable,
-			NewIAMAPIError(ErrTemporarilyUnavailable, "credential revocation not available"))
-		return nil, false
+			NewIAMAPIError(ErrTemporarilyUnavailable, noProvider))
+		return nil, nil, false
 	}
-	return iam.NewSessionEnder(provider, iam.SessionManagerRecords(mgr)), true
+	return mgr, provider, true
 }
 
 // respondSessionEndError answers an error of the session ender. The cause
