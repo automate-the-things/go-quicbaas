@@ -885,7 +885,8 @@ listed, and a renewed login stays one entry. The `id` of an entry reads the
 session and ends it. A login stores no session record, so `ip_address`,
 `user_agent` and `device_info` of its entry are empty, and its times are those
 of its tokens. A login whose tokens carry no session ID is not listed; ending
-all sessions ends it.
+all sessions ends it. A login from before the account's last call that ended all
+sessions is not listed.
 
 | Status | Meaning |
 |--------|---------|
@@ -970,6 +971,12 @@ With `except`, the named session and its tokens go on; it must be the caller's
 own. The caller ends only their own sessions: a `user_id` or `tenant_id`
 parameter that names anyone else is refused.
 
+Without `except`, the call first refuses every token the account got before it,
+and then ends the tokens and the session records one by one. When it fails after
+that first step, the access token that authorized it is refused too: sign in
+again and repeat the call with the new access token. The repeated call ends what
+was left, and the new login with it.
+
 | Status | Meaning |
 |--------|---------|
 | `204` | The sessions are ended |
@@ -977,7 +984,7 @@ parameter that names anyone else is refused.
 | `403` | `user_id` or `tenant_id` is not the caller's, the record of the `except` session belongs to another account or tenant, or the caller is not a user |
 | `404` | Only with `except`: the id names no session of the caller; nothing is ended |
 | `409` | Only with `except`: the kept session cannot be told apart from another login; nothing is ended |
-| `500` | Not every session could be ended; the call can be repeated |
+| `500` | Not every session could be ended; the call can be repeated, without `except` after a new sign-in |
 | `503` | No OIDC provider is available; nothing is ended |
 
 ### Revoke Other Sessions
@@ -1019,7 +1026,9 @@ Authorization: Bearer <access_token>
 Ends the login the access token belongs to, with its access and refresh tokens
 and its session record. Other logins of the caller go on. The access token that
 authorized the request is ended last, so a sign-out that failed can be repeated
-with it.
+with it. Over gRPC and MCP the request names the token to sign out apart from the
+one that authorizes it. When both belong to one login, the authorizing token is
+ended after the named one.
 
 Over gRPC, a sign-out and the `SessionService` methods take a token that is
 bound to a client certificate (`cnf` `x5t#S256`) only on a connection that

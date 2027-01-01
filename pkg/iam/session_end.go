@@ -508,7 +508,9 @@ func (e *SessionEnder) revokeBearer(ctx context.Context, bearer string, claims *
 // EndUserSessions ends every session of account uid in tenantID: all its
 // tokens through RevokeSubjectCredentials, whose generation fence refuses a
 // refresh in flight, then all its records. It returns how many tokens and
-// records it ended. If a token could not be ended the records stay.
+// records it ended. If a token could not be ended the records stay. After a
+// failure behind the fence every earlier token of the account is refused: the
+// caller signs in again and repeats the call, which ends what was left.
 func (e *SessionEnder) EndUserSessions(ctx context.Context, tenantID string, uid uint64) (int, error) {
 	if _, err := e.tokenStorage(); err != nil {
 		return 0, err
