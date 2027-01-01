@@ -199,6 +199,7 @@ func TestModule_RegisterGRPC_RegistersFullGRPCSurface(t *testing.T) {
 		&pb.AgentCatalogService_ServiceDesc,
 		&pb.SDLCService_ServiceDesc,
 		&pb.RegistryService_ServiceDesc,
+		&pb.OCIRegistryService_ServiceDesc,
 		&iampb.FederationService_ServiceDesc,
 		&iampb.SessionService_ServiceDesc,
 		&iampb.IAMService_ServiceDesc,
@@ -209,7 +210,7 @@ func TestModule_RegisterGRPC_RegistersFullGRPCSurface(t *testing.T) {
 		&pb.PIVService_ServiceDesc,
 	}
 	info := server.GetServiceInfo()
-	require.Len(t, info, len(generated), "exactly the thirty quicbaas-native and broker services and the three Unix-only legacy xkms wrappers must be registered")
+	require.Len(t, info, len(generated), "exactly the thirty-one quicbaas-native and broker services and the three Unix-only legacy xkms wrappers must be registered")
 
 	for _, desc := range generated {
 		svcInfo, ok := info[desc.ServiceName]
@@ -764,6 +765,7 @@ var wantPublicGRPCMethods = map[string]bool{
 	"/quicbaas.iam.v1.IAMService/ActivateFIDO2Begin":             true,
 	"/quicbaas.iam.v1.IAMService/ActivateFIDO2Finish":            true,
 	"/quicbaas.iam.v1.IAMService/ActivatePIV":                    true,
+	"/quicbaas.ociregistry.v1.OCIRegistryService/Exchange":       true,
 }
 
 // TestModule_PublicGRPCMethods_ExactSet proves PublicGRPCMethods returns

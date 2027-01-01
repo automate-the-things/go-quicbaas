@@ -221,6 +221,7 @@ func init() {
 	rootCmd.AddCommand(newAccountCommand())
 	rootCmd.AddCommand(newRegistryCommand())
 	rootCmd.AddCommand(newAttestationCommand())
+	rootCmd.AddCommand(newImageCommand())
 
 	// Add Project command for agentic project management
 	rootCmd.AddCommand(newProjectCommand())
