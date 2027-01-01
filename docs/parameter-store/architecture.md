@@ -36,9 +36,12 @@ path in the record it found.
   of any number of concurrent callers, on any node, one stores its value and the
   others get `ParameterExistsError`.
 - **A storage failure** is an internal error. It is never reported as a missing
-  parameter or as an empty list.
-- **A record that cannot be decoded** is an error to read; a listing logs a
-  warning and leaves it out.
+  parameter or as an empty list: a list or search whose scan fails returns the
+  error.
+- **A record that cannot be decoded** is an error to read; a list or search logs
+  a warning and leaves it out.
+- **A value that cannot be read** after the scan, in a list or search with
+  values, is left out of the page, and nothing is logged.
 
 ## Tenant isolation
 
