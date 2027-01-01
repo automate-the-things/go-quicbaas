@@ -24,6 +24,7 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 
@@ -134,23 +135,33 @@ func (s *Server) HandleKVPut(w http.ResponseWriter, r *http.Request) {
 	}
 	defer r.Body.Close()
 
-	// Parse request (optional - body can be raw value)
+	// A put names a value: no body is not a put of null, which a caller sends
+	// as the JSON null.
+	if len(body) == 0 {
+		RespondError(w, r, http.StatusBadRequest, &ValidationError{
+			Message: "body is required: send the value as JSON",
+		})
+		return
+	}
+	// encoding/json accepts bytes that are not UTF-8 inside a string and the
+	// raw value keeps them, so they are refused here.
+	if !utf8.Valid(body) {
+		RespondError(w, r, http.StatusBadRequest, &ValidationError{
+			Message: "body is not valid UTF-8",
+		})
+		return
+	}
+
+	// Parse the body: a KVPutRequest, or the value itself.
 	var reqBody KVPutRequest
 	var valueData json.RawMessage
-
-	if len(body) > 0 {
-		// Try to parse as KVPutRequest first
-		if err := json.Unmarshal(body, &reqBody); err == nil && len(reqBody.Value) > 0 {
-			valueData = reqBody.Value
-		} else {
-			// Treat entire body as the value
-			if err := json.Unmarshal(body, &valueData); err != nil {
-				RespondError(w, r, http.StatusBadRequest, &ValidationError{
-					Message: fmt.Sprintf("body is not valid JSON: %v", err),
-				})
-				return
-			}
-		}
+	if err := json.Unmarshal(body, &reqBody); err == nil && len(reqBody.Value) > 0 {
+		valueData = reqBody.Value
+	} else if err := json.Unmarshal(body, &valueData); err != nil {
+		RespondError(w, r, http.StatusBadRequest, &ValidationError{
+			Message: fmt.Sprintf("body is not valid JSON: %v", err),
+		})
+		return
 	}
 
 	// Validate consistency level if provided
