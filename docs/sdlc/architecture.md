@@ -42,7 +42,7 @@ Where the rest of the module is documented:
 | Epic pull requests and the open-PR cap | [Epic pull requests](#epic-pull-requests-and-the-open-pr-cap) |
 | How a red check is classified before a round is spent | [CI-failure classification](#ci-failure-classification) |
 | The prompts the worker and the reviewer are given | [Prompt sets](../software-factory/engineering.md#prompt-sets) |
-| The agents and pools a binding's `worker` and `triage` name | [Agents](../software-factory/agents.md) |
+| The agents and pools a binding's `worker` and `triage` name | [Agents and pools](../software-factory/engineering.md#agents) |
 | The engine's Project → Task → Job → Session model | [../orchestration/](../orchestration/) |
 
 ## Design rationale and rejected alternatives
@@ -62,7 +62,7 @@ is the index of what was chosen and what was turned down.
 | A `Strategy` owns branching, merging and follow-ups as one decision ([the SDLC strategy](#the-sdlc-strategy)) | Choosing branching and merging separately | It permits combinations no SDLC describes, such as gitflow branches with squash merges |
 | Strategy and forge registration are fail-closed ([the SDLC strategy](#the-sdlc-strategy)) | Falling back to a default | A project run under a strategy it did not choose pushes to the wrong ref, and retrying cannot undo it |
 | The reviewer is decided on the binding ([engineering.md](engineering.md#who-reviews--project-configuration-never-a-label)) | Routing review by forge label | A label is mutable, forgeable display state |
-| The binding names agents and pools (`orchestration.AgentRef`) for `worker` and `triage` ([Agents](../software-factory/agents.md)) | Backend, model and image fields on the binding itself | One fleet record serves every project; those keys are refused, not ignored ([engineering.md](engineering.md#configuration)) |
+| The binding names agents and pools (`orchestration.AgentRef`) for `worker` and `triage` ([Agents and pools](../software-factory/engineering.md#agents)) | Backend, model and image fields on the binding itself | One fleet record serves every project; those keys are refused, not ignored ([engineering.md](engineering.md#configuration)) |
 | The binding stores secret references ([engineering.md](engineering.md#invariants)) | Secret values on the record | The values stay in the tenant's secret store, and `Bind` proves each reference resolves before writing |
 | Onboarding is idempotent provisioning plus a read-only conformance report ([onboarding](#onboarding-a-repository)) | Committing configuration into the repository | Nothing lands in the repository, and running `onboard` again is the repair |
 
@@ -250,7 +250,7 @@ runtime, so it runs first; `startSDLC` attaches what the runner drives with.
    `reviewing` is NOT declared: the run holds no worker there. A job waiting
    on a verdict runs no worker turn, so it holds no container, no project
    slot and no fleet or backend slot (its lease is `Dormant`, see
-   the [admission rules](../software-factory/admission-and-readiness.md)). A verdict that
+   the [admission rules](../software-factory/architecture.md#admission-and-readiness)). A verdict that
    never arrives is reported, and no worker exists whose death could strand
    it.
    `validating` is NOT declared even though its commands run in the
