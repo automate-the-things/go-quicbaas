@@ -319,7 +319,7 @@ func TestFirstBootBootstrap_NoCAStillCreatesAdmin(t *testing.T) {
 	_, err := c.identityStore.GetUserByEmail(ctx, qrdbsdk.SystemTenantID, bootstrapAdminEmail)
 	require.NoError(t, err, "the admin user must exist even without a CA")
 
-	assignments, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{
+	assignments, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{
 		ActiveOnly: true,
 		Limit:      10,
 	})
@@ -469,7 +469,7 @@ func TestFirstBootBootstrap_FreshStorage_CreatesAdminAssignment(t *testing.T) {
 	assert.NotContains(t, output, "/invite/",
 		"the invite activation URL must never be printed again")
 
-	assignments, listErr := c.adminManager.ListAssignments(tenantctx.WithTenant(context.Background(), qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{
+	assignments, listErr := c.adminManager.ListAssignments(tenantctx.WithSystem(context.Background()), iam.ListAdminAssignmentsOptions{
 		ActiveOnly: true,
 		Limit:      10,
 	})
@@ -510,7 +510,7 @@ func TestFirstBootBootstrap_PreflightsAdminHardwareBeforeStateChanges(t *testing
 	require.ErrorAs(t, err, &unavailable)
 	assert.Equal(t, qrdbsdk.FactorFIDO2, unavailable.Factor)
 
-	assignments, listErr := c.adminManager.ListAssignments(tenantctx.WithTenant(context.Background(), qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{
+	assignments, listErr := c.adminManager.ListAssignments(tenantctx.WithSystem(context.Background()), iam.ListAdminAssignmentsOptions{
 		ActiveOnly: true,
 		Limit:      10,
 	})
@@ -538,7 +538,7 @@ func TestFirstBootBootstrap_ExistingAdmin_Skipped(t *testing.T) {
 	require.NoError(t, err)
 
 	// Pre-seed the admin assignment a completed prior boot would have written.
-	_, err = c.adminManager.CreateAssignment(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.CreateAdminAssignmentOptions{
+	_, err = c.adminManager.CreateAssignment(tenantctx.WithSystem(ctx), iam.CreateAdminAssignmentOptions{
 		UserID:    admin.ID,
 		AdminRole: iam.AdminRoleSuperAdmin,
 		GrantedBy: "system:first-boot",
@@ -558,7 +558,7 @@ func TestFirstBootBootstrap_ExistingAdmin_Skipped(t *testing.T) {
 	assert.False(t, bannerCalled, "banner must NOT be printed when an admin already exists")
 
 	// Still only one assignment.
-	assignments, listErr := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{
+	assignments, listErr := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{
 		ActiveOnly: true,
 		Limit:      10,
 	})
@@ -582,7 +582,7 @@ func TestFirstBootBootstrap_OrphanedGrantIsNotAnAdministrator(t *testing.T) {
 	c := buildTestIAMComponents(t)
 	ctx := context.Background()
 
-	_, err := c.adminManager.CreateAssignment(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.CreateAdminAssignmentOptions{
+	_, err := c.adminManager.CreateAssignment(tenantctx.WithSystem(ctx), iam.CreateAdminAssignmentOptions{
 		UserID:    424242, // never created: the grant outlived its user
 		AdminRole: iam.AdminRoleSuperAdmin,
 		GrantedBy: "system:first-boot",
@@ -606,7 +606,7 @@ func TestFirstBootBootstrap_OrphanedGrantIsNotAnAdministrator(t *testing.T) {
 	require.NoError(t, err, "the re-entered bootstrap must create the platform admin")
 	require.True(t, admin.CanAuthenticate())
 
-	assignments, listErr := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{
+	assignments, listErr := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{
 		ActiveOnly: true,
 		AdminRole:  iam.AdminRoleSuperAdmin,
 	})
@@ -644,7 +644,7 @@ func TestFirstBootBootstrap_SkippedWhenPasswordAuthEnabled(t *testing.T) {
 
 	assert.False(t, bannerCalled, "no banner when password auth is enabled")
 
-	assignments, listErr := c.adminManager.ListAssignments(tenantctx.WithTenant(context.Background(), qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{
+	assignments, listErr := c.adminManager.ListAssignments(tenantctx.WithSystem(context.Background()), iam.ListAdminAssignmentsOptions{
 		ActiveOnly: true,
 		Limit:      10,
 	})
