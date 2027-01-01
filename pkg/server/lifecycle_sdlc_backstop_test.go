@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 )
@@ -133,6 +135,79 @@ func TestRunSDLCBackstops_TheSecurityScanSweepsAtBootAndOnItsTick(t *testing.T) 
 
 	awaitBackstopSweep(t, "security scan", scan)
 	awaitBackstopSweep(t, "security scan", scan)
+}
+
+// scanPorts answers one opted-in binding in the system tenant and its forge.
+type scanPorts struct {
+	stubSDLCPorts
+	forge *scanForge
+}
+
+func (scanPorts) ListBindings(_ context.Context, tenantID string) ([]*sdlc.ProjectBinding, error) {
+	if tenantID != orchestration.SystemTenantID {
+		return nil, nil
+	}
+	return []*sdlc.ProjectBinding{{
+		ProjectID:    "p",
+		Forge:        sdlc.ForgeConfig{Type: sdlc.ForgeGitea, BaseURL: "http://forge.test", Owner: "o", Repo: "r"},
+		SecurityScan: sdlc.SecurityScanPolicy{Weekly: true},
+	}}, nil
+}
+
+func (p scanPorts) ForgeFor(context.Context, string, sdlc.ForgeConfig) (sdlc.ForgeBackend, error) {
+	return p.forge, nil
+}
+
+// scanForge files issues and has every one it filed.
+type scanForge struct {
+	sdlc.ForgeBackend
+	created atomic.Int64
+}
+
+func (f *scanForge) CreateIssue(context.Context, sdlc.RepoRef, sdlc.IssueSpec) (*sdlc.ForgeIssue, error) {
+	return &sdlc.ForgeIssue{Number: int(f.created.Add(1))}, nil
+}
+
+func (f *scanForge) GetIssue(_ context.Context, _ sdlc.RepoRef, number int) (*sdlc.ForgeIssue, error) {
+	return &sdlc.ForgeIssue{Number: number}, nil
+}
+
+// TestNewSDLCSecurityScan_NodesShareTheModulesStore: the sweepers of two nodes
+// keep their filing record in the module's store, so one of them files.
+func TestNewSDLCSecurityScan_NodesShareTheModulesStore(t *testing.T) {
+	store, err := sdlc.NewStore(&memoryTenantResolver{stores: map[string]qrdbsdk.KVStore{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ports := scanPorts{forge: &scanForge{}}
+	ctx := context.Background()
+	for node, want := range []int{1, 0} {
+		scan, err := newSDLCSecurityScan(ports, ports, store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := scan.Sweep(ctx, &staticTenantLister{ids: []string{"t1"}})
+		if failures := scan.SweepFailures(); err != nil || n != want || len(failures) > 0 {
+			t.Fatalf("node %d: Sweep = %d, %v, failures %v, want %d filed", node, n, err, failures, want)
+		}
+	}
+	filing, err := store.GetSecurityScanFiling(ctx, orchestration.SystemTenantID, "p")
+	if err != nil || filing == nil || filing.Issue != 1 {
+		t.Fatalf("filing = %+v, %v, want issue 1 in the module's store", filing, err)
+	}
+}
+
+// TestNewSDLCSecurityScan_AMissingPortIsAnInitError.
+func TestNewSDLCSecurityScan_AMissingPortIsAnInitError(t *testing.T) {
+	store, err := sdlc.NewStore(&memoryTenantResolver{stores: map[string]qrdbsdk.KVStore{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = newSDLCSecurityScan(nil, scanPorts{}, store)
+	var initErr *SDLCInitError
+	if !errors.As(err, &initErr) || initErr.Component != "security scan" {
+		t.Fatalf("newSDLCSecurityScan = %v, want an SDLCInitError naming the security scan", err)
+	}
 }
 
 // TestRunSDLCBackstops_ABackstopWithNoSweeperIsLeftOut proves a node that
