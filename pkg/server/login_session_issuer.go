@@ -230,12 +230,26 @@ func (i *oidcSessionIssuer) Resolve(ctx context.Context, bearer string) (*qrdbsd
 // Revoke signs out the login behind a previously issued bearer: the bearer and
 // the refresh token of its session. Without session records it refuses with
 // iam.SessionEndUnavailableError and revokes nothing.
+//
+// The bearer is an argument of go-qrdb's sign-out, which does not say whether
+// the request was authenticated with it, nor whether a sender binding was
+// checked. Holding an unbound bearer is all its use ever asks for, so its own
+// verified tenant and account are the caller. A bearer with a cnf claim is
+// refused, because no proof of its key reaches this call.
 func (i *oidcSessionIssuer) Revoke(ctx context.Context, bearer string) error {
 	authority := i.authority.Load()
 	if authority == nil || authority.provider == nil {
 		return &LoginCeremonyUnavailableError{}
 	}
-	return iam.NewSessionEnder(authority.provider, authority.records).EndBearerSession(ctx, bearer)
+	claims, err := authority.provider.ValidateAccessToken(ctx, bearer)
+	if err != nil {
+		return err
+	}
+	if claims.Confirmation != nil {
+		return &qrdbtransport.InvalidBearerError{Reason: "a sender-constrained bearer needs its proof"}
+	}
+	caller := iam.SessionCaller{TenantID: claims.TenantID, UserID: claims.UserID, Credential: bearer}
+	return iam.NewSessionEnder(authority.provider, authority.records).EndBearerSession(ctx, caller, bearer)
 }
 
 // buildLoginSessionIssuer creates the late-bound OIDC session issuer and stores
