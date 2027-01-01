@@ -98,6 +98,26 @@ func parseBackends(pc *BackendPoolConfig) ([]*backend, error) {
 	return backends, nil
 }
 
+// dialContext returns the dial function of a pool's transport: dial for the
+// pool's tenant, or the engine's own dialer when dial is nil.
+func dialContext(tenant string, dial DialFunc) func(ctx context.Context, network, address string) (net.Conn, error) {
+	if dial == nil {
+		return (&net.Dialer{Timeout: defaultDialTimeout, KeepAlive: defaultKeepAlive}).DialContext
+	}
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		ctx, cancel := context.WithTimeout(ctx, defaultDialTimeout)
+		defer cancel()
+		conn, err := dial(ctx, tenant, network, address)
+		if err != nil {
+			return nil, err
+		}
+		if conn == nil {
+			return nil, ErrDialNoConnection
+		}
+		return conn, nil
+	}
+}
+
 // buildTransport builds the long-lived pooled transport for one pool. When
 // the pool declares a TLS trust class, the client TLS configuration is
 // resolved through the injected TrustResolver using the first backend's host
@@ -112,10 +132,7 @@ func buildTransport(pc *BackendPoolConfig, backends []*backend, deps Deps) (*htt
 		idleTimeout = defaultIdleConnTimeout
 	}
 	tr := &http.Transport{
-		DialContext: (&net.Dialer{
-			Timeout:   defaultDialTimeout,
-			KeepAlive: defaultKeepAlive,
-		}).DialContext,
+		DialContext:           dialContext(pc.Tenant, deps.Dial),
 		ForceAttemptHTTP2:     true,
 		MaxIdleConnsPerHost:   maxIdle,
 		IdleConnTimeout:       idleTimeout,
