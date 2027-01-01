@@ -279,6 +279,12 @@ interface; there is never a second controller.
 - Each claim takes the service's next `Epoch`, and every fill, drain and switch
   carries it as a `Fence`. The runtime and the registry refuse an older epoch
   (`ErrFenced`), so a superseded leader's delayed side effect never lands.
+- A filled slot whose release sets a readiness or a startup probe is not ready
+  until its node reports it ready (`Service.SlotUnready`). That report only
+  records; it calls no grant. `SwitchSlot` waits up to five minutes for the
+  slot to be ready, and holds no claim while it waits. If the slot is still not
+  ready, the switch is refused (`ErrTransition`), and the active instance and
+  its name stay as they were.
 - A failed step rolls back (`rolled_back`); a failed rollback is recorded as
   `failed`. A rollback whose switch back fails leaves the target slot running,
   since the name may still route to it.

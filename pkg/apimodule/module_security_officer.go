@@ -30,8 +30,16 @@ import (
 )
 
 // SecurityOfficerRoles returns the role store the module resolves the system
-// Security Officer role through, or nil while none is available.
+// Security Officer role through, or nil while none is available. For a
+// caller whose token names an account, the store must also implement
+// SecurityOfficerAccountRoles; without it such a call is undecided and
+// answers Unavailable.
 type SecurityOfficerRoles func() qrdbsdk.RoleNameResolver
+
+// SecurityOfficerAccountRoles is the account lookup of the role store: the
+// role identifiers an account in tenantID holds now. A caller whose token
+// names an account is decided by these roles alone.
+type SecurityOfficerAccountRoles = securityofficer.StoredRoles
 
 // WithSecurityOfficerRoles wires the role store the module decides a
 // permission reserved for the Security Officer with (shared_state:manage,
