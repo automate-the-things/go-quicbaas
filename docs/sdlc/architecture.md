@@ -382,7 +382,10 @@ intent (never `-X ours`, `-X theirs`, `checkout --ours` or
 
 **The branch is merged, never rewritten**: no force push, and no rebase, reset
 or amend of a pushed commit. The publisher has no force path. A push that git
-refuses as non-fast-forward surfaces as a `PublishCommandError`.
+refuses as non-fast-forward surfaces as a `PublishCommandError`. A run that
+ends on one records the git command, its exit code and what git said on the job
+as an `sdlc:publish` event; the public run summary names that event and carries
+no command.
 
 The merged head then goes through validation and the review gate again,
 because an approval only covers the head it was given. A run that holds no
@@ -1162,10 +1165,15 @@ naming a failure (`--- FAIL`, `FAIL\t`, `panic:`, `error:`, `Error `,
 `make: *** `) from ahead of the tail, then the last
 `VerificationSummaryTailLines` lines of each stream, each line cut at
 `VerificationSummaryLineBytes`. When verification failing spends the round budget, the
-posted reason carries no output of the command. For each failed command it
-names the program, its exit status and how many bytes of output were withheld,
-and it points to the job's `sdlc:verification` record, which holds the failing
-lines (`publicVerificationSummary` in `pkg/sdlc/public_reason.go`).
+posted reason carries no output of the command and does not name the command or
+its program. For each failed check it gives the check's number, its exit status
+and how many bytes of output were withheld (`check 1 exited 2; 1052 bytes of
+output withheld from publication`), and it points to the job's
+`sdlc:verification` record, which holds the failing lines
+(`publicVerificationSummary` in `pkg/sdlc/public_reason.go`). Check n is the
+nth failed command of that round's records. The list is sized to the 1200 bytes
+the posted comment keeps, and the checks that do not fit are counted. For the
+record, the output is redacted whole before any of it is selected or cut.
 
 The next prompt does not carry the whole output of a failed command. It
 carries the lines that name the failure (`--- FAIL`, `FAIL`,

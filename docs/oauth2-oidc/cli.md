@@ -151,7 +151,7 @@ that list, and REST cannot store it, so these two flags work only with
 
 ```bash
 quicbaas iam provider create --tenant acme \
-  --provider okta --domain example.okta.com \
+  --provider okta --domain example \
   --client-id "$OKTA_CLIENT_ID" --client-secret "$OKTA_CLIENT_SECRET" \
   --auto-provision --default-roles <role>
 ```

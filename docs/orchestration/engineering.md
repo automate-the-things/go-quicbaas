@@ -265,7 +265,7 @@ atomic store mutation (`AgentStore.ConcludeSession`), and is never overwritten
 | `operator` | `CloseSession`, including on a stale record with no process behind it. |
 | `process-exit` | The supervisor's exit observer (`RecordSessionExit`). |
 | `reconcile` | A process found already gone when its record was persisted. |
-| `node_restart` | Startup reconciliation: the record cannot be re-attached. |
+| `node_restart` | Startup reconciliation, of this daemon or of the fleet node the session ran on: the record cannot be re-attached. |
 | `job_concluded` | The job the session worked for reached a terminal state. |
 | `agent_gone` | The daemon the session is pinned to unregistered or fell silent. |
 | `session_idle` | The session is bound to no job, is not kept, and stayed quiet past the idle bound. |
@@ -291,6 +291,11 @@ atomic store mutation (`AgentStore.ConcludeSession`), and is never overwritten
    backend is no longer registered, or that is not persistent, has no process
    to come back to and is concluded `node_restart`; a persistent one is
    restored `resumable`.
+
+   A **fleet node's** own start decides its sessions the same way. The node
+   reports each record whose process is gone, and the control plane concludes
+   it `node_restart` or, when it is persistent, moves it to `resumable`
+   ([below](#sessions-on-a-fleet-node)).
 2. **Job conclusion.** `finishJob` (every terminal path of a run — completed,
    failed, aborted, panicked) and `RecordJobDeath` (the reaper's path for a job
    whose node died) conclude every session still bound to the job. The binding
@@ -1535,7 +1540,7 @@ from the durable store. It does **not** start agent processes.
 | Persistent, local backend, not closed | `resumable` — process recreated on the next prompt |
 | Any backend that is no longer registered | not restored (it cannot be addressed) |
 | Non-persistent | marked `closed` — it ran a fresh process per prompt, so there was never a process to miss |
-| Remote (dispatched to another daemon) | `active` — its process belongs to another host, which this restart did not touch |
+| Remote (dispatched to a fleet node) | `active` — its process belongs to another host, which this restart did not touch. One that waits for its node to resume it stays `resumable` |
 | Already `closed` | not restored |
 
 Lazy rather than eager, for three reasons:
@@ -1649,19 +1654,126 @@ restoration of an empty conversation, so it starts on the ordinary handshake.
 Concurrent prompts against one resumable session are serialised per session, so
 two callers arriving together produce exactly one replacement process.
 
-### Scope: local sessions only
+### Sessions on a fleet node
 
-A session dispatched to a remote fleet node daemon is owned by that daemon's
-process, not by the control plane's. When the control plane restarts, the
-session record is restored as `active` and follow-up prompts route to the same
-daemon by host affinity — which is correct, because the agent there is still
-running.
+A session dispatched to a fleet node is owned by that node's daemon, not by
+the control plane. When the control plane restarts, the session record is
+restored as `active` and follow-up prompts route to the same node by host
+affinity, because the agent there is still running.
 
-If the **remote daemon** restarts, its own in-process registry is lost and the
-prompt fails with `acp: session not found` from that host. Reconstituting a
-session on a remote daemon needs the same durable record and resume path inside
-`pkg/fleet`'s runtime; that is not implemented. Until it is, a remote daemon
-restart still ends its sessions.
+When the **node daemon** restarts, it reads its session records before it
+serves. A session its runtime still holds is taken up again with its tenant
+and its backend and is not reported. For every other record the node sends the control plane a report on
+the event stream, over the link's client certificate, and repeats it until the
+control plane has answered. The control plane takes a report only from the
+node the session is pinned to, identified by the name and the key of its
+certificate, and only once per start of the node:
+
+| Session | After the report |
+| --- | --- |
+| Persistent | `resumable`; the next prompt resumes it on the same node |
+| Not persistent | `closed` with the reason `node_restart` |
+| Already `closed`, also by a close that arrives with the report | unchanged |
+| Being closed | the report is answered as one to send again, until the closed record is written |
+| Its node is not registered yet | unchanged; the report is answered as one to send again |
+
+That a session waits for its node to resume it is kept in its record, also
+after a resume that failed, so the next prompt tries again on every cluster
+member. A close on any member ends the process the node runs for the session
+and withdraws every credential grant its record names. A session closed while
+it is being resumed stays closed: the new process is ended, its grant is
+withdrawn, and the prompt answers `ErrSessionClosed`.
+
+A cluster member that never held the session reads its record first, so a
+prompt or a close there meets the same checks. When the record cannot be read
+or the node cannot be addressed, the call fails with that error: no turn is
+accepted, and the session stays open so that the close can be sent again. Only
+a node that is no longer registered has no process left to end.
+
+The resume takes the path of a local session: the server's and the tenant's
+current policies are asked first, as for a spawn: the sandbox mode, the trust
+level, the mounts and the network. A session that ran without a container is
+refused once a sandbox is required. Then the node is called
+(`FleetRuntime.ResumeSession`) with the session's recorded configuration, the
+storage plan its project has now, and its transcript. The node applies the
+checks of a spawn, its own mount policy included, and runs its backend's
+`Resume`. A persistent session is prompted and resumed on the backend it was
+spawned with; a prompt that names another one is refused as invalid.
+
+The forge credential of a workspace (`forge_token_file` in its spec) is on the
+container's own tmpfs and is gone with the container. The resume asks the
+configured `ForgeCredentialSource` for the token that is current now, and
+writes it to the new container over the standard input of a command before the
+first turn runs. The token is in no session record, event or log line. The
+daemon does not configure a source yet, so a session whose workspace names a
+forge credential is refused after a restart of its node and stays `resumable`.
+
+| Situation | Result |
+| --- | --- |
+| The node's backend cannot resume, or the node runs a version without the call | `ErrSessionResumeUnsupported`, with a message that names the restart. The session stays `resumable`, so an upgraded node resumes it |
+| The node is not reached, is draining or does not answer in time | `ErrSessionResumeFailed`. The session stays `resumable` |
+| The workspace names a forge credential and no source is configured | `ErrSessionResumeUnsupported`. The node starts nothing and the session stays `resumable` |
+| The forge credential cannot be resolved, or the container does not take it | `ErrSessionResumeFailed`. No turn runs and the session stays `resumable`; the next prompt delivers it, and a close ends the process |
+| Another resume of the session is at work on the node | The second waits for it and gets the same answer |
+| The node resumed the session, but its answer was lost | The next prompt gets the first answer again, with the container and the credential grant, and goes to the running process |
+| The node still runs the session and never resumed it | The prompt goes to the running process |
+| The node refuses or fails the resume | `ErrSessionResumeFailed`, recorded as for a local session. The next prompt tries again |
+
+A prompt call answers as soon as its turn is accepted, so the node is asked
+first whether it has the session's process and, when it has none, whether it
+could resume it (`ResumeSession` with `check_only`, which starts nothing). The
+call fails, and the session's log gets no entry, when:
+
+| Situation | Error |
+| --- | --- |
+| The session is closed | `ErrSessionClosed` |
+| The node has no process for it and has not reported that yet | `ErrSessionProcessGone` |
+| The session waits for a resume and its node cannot do one | `ErrSessionResumeUnsupported` |
+| The session waits for a resume, its workspace names a forge credential and no source is configured | `ErrSessionResumeUnsupported` |
+
+REST answers each with 409 and gRPC with `FAILED_PRECONDITION`. A node that
+does not answer within five seconds refuses nothing: the turn is accepted and
+ends with its own error.
+
+A report from any other caller than the session's node ends the event stream
+with `PERMISSION_DENIED`, with a status detail that names the session. The node
+drops that report until its next start and sends the others on a new stream.
+
+Each prompt the control plane sends to a node carries the sequence of the last
+event in the session's log. The node numbers the events of the turn after it,
+so a node that restarted goes on where the log ends, and it answers once the
+control plane has stored them or the node has given them up, or after two
+seconds.
+
+That number is the node's own. The control plane numbers an event when it
+stores it, because its own events go to the same log: a second prompt that is
+accepted while a turn runs takes the numbers after the one the node was given.
+Each event of a node carries an event ID, and the log stores an event ID once:
+
+| Situation | What happens |
+| --- | --- |
+| The event stream breaks before an event is acknowledged | The node keeps the event and sends it again on the next stream, before newer ones and in the same order |
+| The event was stored and only its acknowledgment was lost | The log keeps one copy, and the node gets the acknowledgment of the first |
+| The control plane cannot store an event | It ends the stream with `UNAVAILABLE`, and the node sends the event again |
+| The control plane refuses an event, for example because the session is closed | The node sends it again after a pause of one second, doubled each time, up to five times. Then it gives the event up with a warning, and the session's next events get one attempt each until one is stored |
+| The node cannot reach the control plane for long | It holds up to 1024 events that are sent and not acknowledged and 1024 that are not sent. With both full, each new event drops the oldest unsent one |
+| An event the control plane can never store: without a session or tenant ID, one that cannot be encoded, or one larger than 10 MiB | The node does not send it and logs why |
+
+The events a node holds are in memory: the ones that are not acknowledged when
+the node's process ends are lost.
+
+The assistant text of a turn is in the log once. When the node's events carried
+it, the node says so in the header of its answer
+(`x-quicbaas-assistant-text-forwarded`), and the control plane does not store
+the text of the answer. Without the header, as from a node of an older version,
+it stores that text.
+
+A session in a workspace its node provisioned by name is resumed by that name:
+the node takes the workspace's hold again and writes its specification files,
+and a node that provisions none has the new process ended and the resume
+refused. The credentials of such a workspace are never recorded, so the resumed
+session comes back without them. Account rotation does not resume a session on
+a fleet node.
 
 ### Related
 
