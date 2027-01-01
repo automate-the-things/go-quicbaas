@@ -1040,6 +1040,7 @@ func (r *ToolRegistry) executeKMSListKeys(ctx context.Context, args map[string]i
 
 		return marshalResult(map[string]interface{}{
 			"keys":        keys,
+			"next_cursor": svcResp.NextCursor,
 			"has_more":    svcResp.HasMore,
 			"total_count": svcResp.TotalCount,
 			"timestamp":   svcResp.Timestamp.Unix(),

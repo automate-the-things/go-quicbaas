@@ -468,9 +468,31 @@ func (h *kmsRESTHandler) handleGetKey(ctx context.Context, req interface{}) (int
 	}, nil
 }
 
-func (h *kmsRESTHandler) handleListKeys(ctx context.Context, _ interface{}) (interface{}, error) {
+// kmsListKeysMaxLimit is the largest page the server's key listing serves; it
+// ignores a larger limit and answers its default page instead.
+const kmsListKeysMaxLimit = 1000
+
+// handleListKeys lists one page of keys through GET /api/v1/kms/keys. Only the
+// request fields that are set are sent, so the server applies its defaults.
+func (h *kmsRESTHandler) handleListKeys(ctx context.Context, req interface{}) (interface{}, error) {
+	endpoint := "/api/v1/kms/keys"
+	if r, ok := req.(*service.ListKeysRequest); ok && r != nil {
+		q := url.Values{}
+		if r.Limit > 0 {
+			q.Set("limit", strconv.Itoa(min(r.Limit, kmsListKeysMaxLimit)))
+		}
+		if r.Cursor != "" {
+			q.Set("cursor", r.Cursor)
+		}
+		if prefix := r.Filter["prefix"]; prefix != "" {
+			q.Set("prefix", prefix)
+		}
+		if len(q) > 0 {
+			endpoint += "?" + q.Encode()
+		}
+	}
 	var wire kmsListKeysWire
-	if err := h.transport.doJSONRequest(ctx, http.MethodGet, "/api/v1/kms/keys", nil, &wire); err != nil {
+	if err := h.transport.doJSONRequest(ctx, http.MethodGet, endpoint, nil, &wire); err != nil {
 		return nil, err
 	}
 	out := &service.ListKeysResponse{
