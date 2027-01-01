@@ -679,31 +679,27 @@ approval from the model family that wrote the code, and it checks the
 CONFIGURED reviewer, so the gate was satisfiable in configuration while being
 violated in fact (go-quicbaas#937).
 
-### The bearer token on a remote call
+### How a node authenticates the control plane
 
-Every `FleetRuntime` call carries a bearer token the control plane gets from
-its own `/oauth2/token` endpoint with the `client_credentials` grant. The token
-is fetched within the CALLER'S context (`RemoteTokenSource.Token(ctx)`), so a
-slow token endpoint cannot hold a REST or gRPC handler past its deadline. A
-valid cached token is reused. An expired one is refreshed by a single exchange
-shared by every caller that needs it; each caller waits on that exchange only
-as long as its own context allows, and the exchange still completes, bounded
-by its HTTP client's timeout, for the callers that remain. A token that cannot
-be had fails the call with `RemoteBackendTokenError` (`errors.Is`
-`ErrRemoteBackendToken`, and the caller's `context.Canceled` or
-`context.DeadlineExceeded` when that came first). The RPC is not sent
-unauthenticated (go-quicbaas#193).
+A fleet node authenticates the control plane by the client certificate of the
+mutual TLS 1.3 connection, and every `FleetRuntime` method refuses a caller
+without the control plane's certificate. A `FleetRuntime` call carries no
+bearer token. Its metadata names the tenant (`x-quicbaas-tenant`) and the
+fleet node (`x-quicbaas-agent-id`) it is for; neither is a credential.
 
-A backend that could only ever send unauthenticated RPCs is never built:
-`NewRemoteACPBackend` refuses a backend without a `TokenSource`, with
-`ErrRemoteBackendNoTokenSource`. A custom `ConnDialer` is no exemption, even
-one that dials bufconn. Only a backend given an `InProcessListener` (the
-`*bufconn.Listener` embedded agents are reached over) may omit the token
-source, and naming both an `InProcessListener` and a `ConnDialer` is refused
-with `ErrRemoteBackendDialerConflict`. The server's backend pool passes the
-listener for embedded nodes and the central token source for every other
-daemon backend (go-quicbaas#1677).
+A backend that could not authenticate is never built. `NewRemoteACPBackend`
+refuses a backend without the node link's client certificate, or without the
+cluster CA to verify the node, with `RemoteBackendTLSRequiredError`
+(`errors.Is` `ErrRemoteBackendInsecureTransport`). A custom `ConnDialer` is no
+exemption, even one that dials bufconn. Only a backend given an
+`InProcessListener` (the `*bufconn.Listener` embedded agents are reached over)
+needs no certificate, and naming both an `InProcessListener` and a
+`ConnDialer` is refused with `ErrRemoteBackendDialerConflict`. The server's
+backend pool passes the listener for embedded nodes and the node link's TLS
+configuration for every other daemon backend (go-quicbaas#1677).
 
+The other direction is separate: the heartbeats and events a node sends to the
+control plane still carry the node's own OAuth2 token.
 
 ### What this replaced
 
