@@ -214,6 +214,134 @@ func TestResolver_OnSettingsChangeEvictsCache(t *testing.T) {
 // DIFFERENT kid than a global (non-dedicated) tenant's token, the provider JWKS
 // publishes BOTH kids, and the single-anchor platformtoken validator verifies
 // BOTH against that one JWKS + one issuer.
+// newSplitSigningNode is a node whose global signing key is stored on
+// globalBackend and whose dedicated tenant "dedicated-tenant" has its key on
+// tenantBackend, so the reads of one can fail alone. It returns the tenant's
+// manager too.
+func newSplitSigningNode(t *testing.T, globalBackend, tenantBackend string) (*sharedSigningNode, *SigningKeyManager) {
+	t.Helper()
+	const tenantID = "dedicated-tenant"
+	n := newSigningNodeOn(t, tenantID, globalBackend)
+	n.resolver.build = func(id string) (*SigningKeyManager, error) {
+		return NewSigningKeyManagerFromXKMSBackend(OIDCSigningKeyCN, id, tenantBackend)
+	}
+	return n, n.manager(t, tenantID)
+}
+
+// TestResolver_DedicatedKeyIsFoundWhileGlobalKeyIsUnreadable proves a token a
+// peer signed with a dedicated tenant's rotated key verifies on a node that
+// cannot read the global key.
+func TestResolver_DedicatedKeyIsFoundWhileGlobalKeyIsUnreadable(t *testing.T) {
+	keys := setupRereadBackend(t)
+	fakeRefreshClock(t)
+	a, tenantA := newSplitSigningNode(t, rereadSigningBackend, sharedSigningBackend)
+	b, _ := newSplitSigningNode(t, rereadSigningBackend, sharedSigningBackend)
+	if err := tenantA.Rotate(); err != nil {
+		t.Fatalf("A rotate: %v", err)
+	}
+	tok := a.mint(t, "dedicated-tenant")
+	kid, _ := xkms.JWTExtractKID(tok)
+
+	keys.down.Store(true)
+	if _, err := b.global.PublicForKID(context.Background(), kid); !errors.As(err, new(*UnknownKIDRefreshError)) {
+		t.Fatalf("B's global key while its store is down: %v, want UnknownKIDRefreshError", err)
+	}
+	if err := verifyOn(b, tok); err != nil {
+		t.Fatalf("B verifying the dedicated tenant's token: %v", err)
+	}
+}
+
+// TestResolver_UnheldKIDReportsFirstReadError proves a kid no manager holds is
+// unknown only when every manager read its stored keys; otherwise the answer
+// is the error of the first manager that could not.
+func TestResolver_UnheldKIDReportsFirstReadError(t *testing.T) {
+	for name, tc := range map[string]struct {
+		globalBackend, tenantBackend string
+		down                         bool
+		failed                       func(global, tenant *SigningKeyManager) *SigningKeyManager
+	}{
+		"global key unreadable": {
+			globalBackend: rereadSigningBackend, tenantBackend: sharedSigningBackend, down: true,
+			failed: func(global, _ *SigningKeyManager) *SigningKeyManager { return global },
+		},
+		"dedicated key unreadable": {
+			globalBackend: sharedSigningBackend, tenantBackend: rereadSigningBackend, down: true,
+			failed: func(_, tenant *SigningKeyManager) *SigningKeyManager { return tenant },
+		},
+		"both unreadable": {
+			globalBackend: rereadSigningBackend, tenantBackend: rereadSigningBackend, down: true,
+			failed: func(global, _ *SigningKeyManager) *SigningKeyManager { return global },
+		},
+		"both read": {globalBackend: rereadSigningBackend, tenantBackend: rereadSigningBackend},
+	} {
+		t.Run(name, func(t *testing.T) {
+			keys := setupRereadBackend(t)
+			fakeRefreshClock(t)
+			n, tenant := newSplitSigningNode(t, tc.globalBackend, tc.tenantBackend)
+			keys.down.Store(tc.down)
+
+			_, err := n.resolver.PublicForKID(context.Background(), "never-issued-kid")
+			if n.global.lastUnknownKIDRefresh.Load() == 0 || tenant.lastUnknownKIDRefresh.Load() == 0 {
+				t.Fatal("a manager was not asked to read its stored keys")
+			}
+			if tc.failed == nil {
+				var unknown *UnknownKeyIDError
+				if !errors.As(err, &unknown) || unknown.KID != "never-issued-kid" {
+					t.Fatalf("got %v, want UnknownKeyIDError for the kid", err)
+				}
+				return
+			}
+			var unreadable, want *UnknownKIDRefreshError
+			if !errors.As(err, &unreadable) || !errors.Is(err, errRereadStorage) {
+				t.Fatalf("got %v, want UnknownKIDRefreshError with its cause", err)
+			}
+			if !errors.As(tc.failed(n.global, tenant).unknownKIDErr, &want) || unreadable != want {
+				t.Fatalf("got %v of another manager than the first that failed", err)
+			}
+		})
+	}
+}
+
+// TestResolver_EndedContextEndsLookup proves a lookup whose context has ended
+// returns the context's error and asks no further manager, also when the
+// global manager answers without waiting because it has just read its keys.
+func TestResolver_EndedContextEndsLookup(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelExpired()
+	for name, tc := range map[string]struct {
+		ctx      context.Context
+		want     error
+		justRead bool
+	}{
+		"canceled":                  {ctx: canceled, want: context.Canceled},
+		"expired":                   {ctx: expired, want: context.DeadlineExceeded},
+		"canceled after a key read": {ctx: canceled, want: context.Canceled, justRead: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupRereadBackend(t)
+			fakeRefreshClock(t)
+			n, tenant := newSplitSigningNode(t, rereadSigningBackend, sharedSigningBackend)
+			if tc.justRead {
+				// An hour ahead keeps the read from being due during the test.
+				n.global.lastUnknownKIDRefresh.Store(time.Now().Add(time.Hour).UnixNano())
+			}
+			_, err := n.resolver.PublicForKID(tc.ctx, "never-issued-kid")
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			if tenant.lastUnknownKIDRefresh.Load() != 0 {
+				t.Fatal("the dedicated manager was asked after the context ended")
+			}
+			// Wait for the global refresh the lookup left running.
+			if _, err := n.global.PublicForKID(context.Background(), "never-issued-kid"); !errors.As(err, new(*UnknownKeyIDError)) {
+				t.Fatalf("global lookup: %v, want UnknownKeyIDError", err)
+			}
+		})
+	}
+}
+
 func TestProvider_DedicatedAndGlobalTokensValidateViaPlatformToken(t *testing.T) {
 	setupTestXKMS(t)
 
