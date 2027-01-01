@@ -621,13 +621,6 @@ type Server struct {
 	// while it is.
 	webauthnFactory atomic.Pointer[iam.WebAuthnServiceFactory]
 
-	// orchestratorDaemonClient holds the OAuth2 credentials the central uses
-	// to authenticate its outbound calls to remote fleet node daemons. Populated
-	// by ensureOrchestratorDaemonClient during IAM init; consumed by the
-	// orchestration layer's RemoteBackendResolver to mint JWTs for daemon
-	// RPCs. See pkg/server/iam_init.go for bootstrap details.
-	orchestratorDaemonClient *OrchestratorDaemonClient
-
 	// tlsConfig holds the in-memory TLS configuration backed by OpaqueKeys.
 	// Created by initializeCA() and used by all transport layers.
 	tlsConfig *tls.Config
@@ -639,13 +632,6 @@ type Server struct {
 	// tlsConfig, which stays unset until the deferred CA has passed every
 	// start-up check.
 	sealedTLSConfig *tls.Config
-
-	// operatorListenerCert is set by initializeCA when the listener serves an
-	// operator-provided certificate.
-	operatorListenerCert bool
-	// operatorListenerCAFile is the CA file the operator configured for that
-	// certificate, empty when none.
-	operatorListenerCAFile string
 
 	// clientTrustAnchors is the operator's security.tls_ca_file set, loaded
 	// once by initializeCA. The handshake and the client-certificate

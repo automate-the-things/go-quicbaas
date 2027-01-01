@@ -31,10 +31,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"math/big"
-	"net/http"
-	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"sync"
 	"syscall"
 	"testing"
@@ -337,48 +334,9 @@ func TestKVWorkflowPersistor_LoadAllRoundTrip(t *testing.T) {
 // =============================================================================
 
 func TestNewRemoteBackendPool_StoresFields(t *testing.T) {
-	pool := newRemoteBackendPool(nil, nil, "https://central:8443/oauth2/token", "/path/to/ca.crt", config.SchedulerHostAffinityConfig{}, logger.NewAdapter(mustCreateLogger()))
+	pool := newRemoteBackendPool(nil, config.SchedulerHostAffinityConfig{}, logger.NewAdapter(mustCreateLogger()))
 	require.NotNil(t, pool)
-	assert.Equal(t, "https://central:8443/oauth2/token", pool.tokenURL)
-	assert.Equal(t, "/path/to/ca.crt", pool.caCertPath)
 	assert.NotNil(t, pool.entries)
-}
-
-// =============================================================================
-// centralOAuth2TokenSource — token caching on second call
-//
-// The token source caches an unexpired token. A second Token() returns the
-// cached value without re-hitting the endpoint.
-// =============================================================================
-
-func TestCentralOAuth2TokenSource_CachedTokenSkipsRefresh(t *testing.T) {
-	var hits int
-	var mu sync.Mutex
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		mu.Lock()
-		hits++
-		mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"access_token":"cached.token","token_type":"Bearer","expires_in":3600}`))
-	}))
-	t.Cleanup(srv.Close)
-
-	ts := newCentralOAuth2TokenSource(&OrchestratorDaemonClient{
-		ClientID: "cid", ClientSecret: "csec",
-	}, srv.URL, "")
-	ts.loopback = false
-
-	first, err := ts.Token(context.Background())
-	require.NoError(t, err)
-	require.NotNil(t, first)
-
-	second, err := ts.Token(context.Background())
-	require.NoError(t, err)
-	assert.Same(t, first, second, "cached unexpired token must be returned")
-
-	mu.Lock()
-	defer mu.Unlock()
-	assert.Equal(t, 1, hits, "endpoint must be hit exactly once")
 }
 
 // =============================================================================
@@ -416,35 +374,6 @@ func TestIAMComponents_GetWebAuthnManager_NilWhenUnset(t *testing.T) {
 }
 
 // =============================================================================
-// iam_init.go — ensureOrchestratorDaemonClient cached path
-//
-// When the on-disk cache exists with valid credentials, the function returns
-// the cached client without contacting AppManager.
-// =============================================================================
-
-func TestServer_EnsureOrchestratorDaemonClient_ReturnsCachedClient(t *testing.T) {
-	srv := withTempServer(t)
-	cacheDir := srv.config.Storage.DataDir
-	require.NoError(t, os.MkdirAll(cacheDir, 0o700))
-	cachePath := filepath.Join(cacheDir, "orchestrator_daemon_client.json")
-
-	cached := &OrchestratorDaemonClient{
-		ClientID:     "cached-id",
-		ClientSecret: "cached-secret",
-		Scopes:       []string{"scope.a"},
-		TenantID:     "default",
-	}
-	require.NoError(t, writeOrchestratorDaemonClient(cachePath, cached))
-
-	got, err := srv.ensureOrchestratorDaemonClient(context.Background(), nil)
-	require.NoError(t, err)
-	require.NotNil(t, got)
-	assert.Equal(t, cached.ClientID, got.ClientID)
-	assert.Equal(t, cached.ClientSecret, got.ClientSecret)
-	assert.Equal(t, cached.TenantID, got.TenantID)
-}
-
-// =============================================================================
 // iam_init.go — reconcileAdminRole guard (verify-only against qrdb's canonical
 // admin role; see iam_init_test.go for the primary suite)
 // =============================================================================
@@ -471,103 +400,4 @@ func TestReconcileAdminRole_PresentAfterSeed(t *testing.T) {
 	role, err := c.identityStore.GetRole(ctx, AdminTenantID, AdminRoleID)
 	require.NoError(t, err)
 	assert.Equal(t, AdminRoleID, role.ID)
-}
-
-// TestServer_EnsureOrchestratorDaemonClient_WriteCacheError covers the
-// persist-cache error branch of ensureOrchestratorDaemonClient: when the data
-// directory is a regular file, writeOrchestratorDaemonClient's MkdirAll fails
-// and ensureOrchestratorDaemonClient surfaces a "persist cache" error after
-// successfully registering the app.
-func TestServer_EnsureOrchestratorDaemonClient_WriteCacheError(t *testing.T) {
-	srv := withTempServer(t)
-
-	// Make the data directory a regular FILE so both the cache read (non-ENOENT
-	// error → re-bootstrap) and the subsequent cache write (MkdirAll over a file)
-	// fail. The read failure routes through RegisterApp; the write failure is the
-	// branch under test.
-	base := t.TempDir()
-	dataFile := filepath.Join(base, "datadir-as-file")
-	require.NoError(t, os.WriteFile(dataFile, []byte("x"), 0o600))
-	srv.config.Storage.DataDir = dataFile
-
-	// Build a real AppManager so RegisterApp succeeds before the cache write.
-	// The orchestrator daemon client registers under the system tenant
-	// (qrdbsdk.SystemTenantID), so that tenant row must exist.
-	memStorage := iam.NewMemoryStorage()
-	tenantManager := iam.NewDefaultTenantManager(memStorage)
-	_, err := tenantManager.CreateTenant(context.Background(), iam.CreateTenantOptions{
-		ID: qrdbsdk.SystemTenantID, Name: "System",
-	})
-	require.NoError(t, err)
-	appManager := iam.NewAppManager(memStorage, tenantManager)
-
-	_, err = srv.ensureOrchestratorDaemonClient(context.Background(), appManager)
-	require.Error(t, err, "an unwritable cache directory must fail ensureOrchestratorDaemonClient")
-	require.Contains(t, err.Error(), "persist cache")
-}
-
-// =============================================================================
-// iam_init.go — ensureOrchestratorDaemonClient registers under the system
-// tenant (qrdbsdk.SystemTenantID), NOT the retired "default" tenant.
-//
-// Regression for the tenant-fallback migration: the orchestrator daemon
-// client must be provisioned under the control-plane system tenant that
-// qrdb always provisions. The persisted client and the registered app must
-// both carry SystemTenantID.
-// =============================================================================
-
-func TestServer_EnsureOrchestratorDaemonClient_RegistersUnderSystemTenant(t *testing.T) {
-	srv := withTempServer(t)
-	require.NoError(t, os.MkdirAll(srv.config.Storage.DataDir, 0o700))
-
-	// Build a real AppManager with ONLY the system tenant present. If the code
-	// still targeted "default", RegisterApp would fail (no such tenant).
-	memStorage := iam.NewMemoryStorage()
-	tenantManager := iam.NewDefaultTenantManager(memStorage)
-	_, err := tenantManager.CreateTenant(context.Background(), iam.CreateTenantOptions{
-		ID: qrdbsdk.SystemTenantID, Name: "System",
-	})
-	require.NoError(t, err)
-	appManager := iam.NewAppManager(memStorage, tenantManager)
-
-	client, err := srv.ensureOrchestratorDaemonClient(context.Background(), appManager)
-	require.NoError(t, err)
-	require.NotNil(t, client)
-	assert.Equal(t, qrdbsdk.SystemTenantID, client.TenantID,
-		"orchestrator daemon client must be provisioned under the system tenant")
-	assert.NotEmpty(t, client.ClientID)
-	assert.NotEmpty(t, client.ClientSecret)
-
-	// The app must actually live under the system tenant.
-	apps, err := appManager.ListApps(context.Background(), qrdbsdk.SystemTenantID, iam.ListOptions{Limit: 10})
-	require.NoError(t, err)
-	var found bool
-	for _, a := range apps {
-		if a.Name == OrchestratorDaemonClientAppName {
-			found = true
-			break
-		}
-	}
-	assert.True(t, found, "orchestrator app must be registered under the system tenant")
-}
-
-// TestServer_EnsureOrchestratorDaemonClient_RegisterFailureSurfacesError
-// covers the real error path: when the system tenant row is absent, RegisterApp
-// fails (tenant-not-found via the quota check) and ensureOrchestratorDaemonClient
-// returns that error rather than silently continuing. This preserves the
-// existing error-handling semantics after the tenant retarget to SystemTenantID.
-func TestServer_EnsureOrchestratorDaemonClient_RegisterFailureSurfacesError(t *testing.T) {
-	srv := withTempServer(t)
-	require.NoError(t, os.MkdirAll(srv.config.Storage.DataDir, 0o700))
-
-	// AppManager with NO tenants at all: RegisterApp under the system tenant
-	// fails because the tenant (and its quota row) does not exist.
-	memStorage := iam.NewMemoryStorage()
-	tenantManager := iam.NewDefaultTenantManager(memStorage)
-	appManager := iam.NewAppManager(memStorage, tenantManager)
-
-	client, err := srv.ensureOrchestratorDaemonClient(context.Background(), appManager)
-	require.Error(t, err, "a missing system tenant must surface a register-app error")
-	require.Nil(t, client)
-	assert.Contains(t, err.Error(), "register app")
 }

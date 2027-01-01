@@ -24,12 +24,15 @@ package server
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
 // =============================================================================
@@ -39,7 +42,7 @@ import (
 // s.qrdbClient and the bootstrap PIV path empty, initializeIAMComponents
 // exercises: backendStorage construction, OIDC provider with ephemeral RSA
 // key, MFA manager, admin manager, GDPR manager, federation manager,
-// orchestrator daemon-client bootstrap, ensureAdminRole, and the
+// ensureAdminRole, and the
 // firstBootBootstrap path. The function must return a non-nil components
 // bundle and a nil error.
 // =============================================================================
@@ -83,7 +86,7 @@ func TestServer_InitializeIAMComponents_WithEmbeddedQRDB(t *testing.T) {
 // the "default" tenant id, and qrdb's first-boot auto-provisions the "system"
 // tenant. The quicbaas IAM init path must therefore:
 //   - NEVER create (or even probe-then-create) the retired "default" tenant.
-//   - Provision the orchestrator daemon client under qrdbsdk.SystemTenantID.
+//   - Register no OAuth2 application of its own in the "system" tenant.
 func TestServer_InitializeIAMComponents_DoesNotCreateRetiredDefaultTenant(t *testing.T) {
 	srv := withTempServer(t)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
@@ -100,11 +103,12 @@ func TestServer_InitializeIAMComponents_DoesNotCreateRetiredDefaultTenant(t *tes
 	_, defErr := got.GetTenantManager().GetTenant(context.Background(), "default")
 	require.Error(t, defErr, "the retired \"default\" tenant must not be created during IAM init")
 
-	// The orchestrator daemon client must be bootstrapped under the system
-	// tenant.
-	require.NotNil(t, srv.orchestratorDaemonClient, "orchestrator daemon client must be bootstrapped")
-	assert.Equal(t, qrdbsdk.SystemTenantID, srv.orchestratorDaemonClient.TenantID,
-		"orchestrator daemon client must live under the system tenant")
+	// The control plane calls its fleet nodes with a client certificate: it
+	// registers no OAuth2 application for itself and stores no secret of one.
+	apps, err := got.GetAppManager().ListApps(context.Background(), qrdbsdk.SystemTenantID, iam.ListOptions{Limit: 10})
+	require.NoError(t, err)
+	assert.Empty(t, apps, "IAM init must register no application in the system tenant")
+	assert.NoFileExists(t, filepath.Join(srv.config.Storage.DataDir, "orchestrator_daemon_client.json"))
 }
 
 // TestServer_InitializeIAMComponents_ClientWithoutNodeFailsClosed exercises the

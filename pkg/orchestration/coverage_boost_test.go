@@ -769,21 +769,19 @@ func newMinimalControlLoop(t *testing.T) *ControlLoop {
 }
 
 // =============================================================================
-// Tier 3: RemoteACPBackend — authCtx (no token source, exercises base path)
+// Tier 3: RemoteACPBackend — authCtx over an in-process listener
 // =============================================================================
 
-func TestRemoteACPBackend_AuthCtxNoToken(t *testing.T) {
+func TestRemoteACPBackend_AuthCtxInProcess(t *testing.T) {
 	t.Parallel()
 
 	daemon := startBufconnDaemon(t, nil)
 
-	// nil TokenSource — exercises the authCtx base path without token injection.
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
 		Registration:      newDaemonRegistration(),
 		Backend:           "acp",
 		Logger:            &agentTestLogger{},
 		InProcessListener: daemon.lis,
-		TokenSource:       nil,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -792,7 +790,7 @@ func TestRemoteACPBackend_AuthCtxNoToken(t *testing.T) {
 
 	// A successful RPC proves authCtx ran without panicking.
 	if _, err := backend.Spawn(context.Background(), &SpawnRequest{}); err != nil {
-		t.Fatalf("Spawn without token source: %v", err)
+		t.Fatalf("Spawn over the in-process listener: %v", err)
 	}
 }
 
@@ -808,11 +806,11 @@ func TestRemoteACPBackend_DialFailure(t *testing.T) {
 	}
 
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		TokenSource:  testBearerTokenSource(),
-		ConnDialer:   failDialer,
+		Registration:    newDaemonRegistration(),
+		Backend:         "acp",
+		Logger:          &agentTestLogger{},
+		ClientTLSConfig: testDaemonTLS(t),
+		ConnDialer:      failDialer,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)

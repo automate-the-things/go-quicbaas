@@ -42,10 +42,7 @@ func (b *RemoteACPBackend) Resume(ctx context.Context, req *ResumeRequest) (*Res
 	if err != nil {
 		return nil, err
 	}
-	rpcCtx, err := b.authCtx(ctx)
-	if err != nil {
-		return nil, err
-	}
+	rpcCtx := b.authCtx(ctx)
 	resp, rpcErr := client.ResumeSession(rpcCtx, &proto.ResumeSessionRequest{
 		SessionId:  req.SessionID,
 		Spawn:      b.spawnRequestToProto(req.Spawn, extraMounts, relaySpec),
@@ -99,10 +96,7 @@ func (b *RemoteACPBackend) checkResume(ctx context.Context, sessionID string, sp
 	if err != nil {
 		return false, err
 	}
-	rpcCtx, err := b.authCtx(ctx)
-	if err != nil {
-		return false, err
-	}
+	rpcCtx := b.authCtx(ctx)
 	resp, rpcErr := client.ResumeSession(rpcCtx, &proto.ResumeSessionRequest{
 		SessionId: sessionID,
 		Spawn:     b.spawnRequestToProto(spawn, nil, nil),

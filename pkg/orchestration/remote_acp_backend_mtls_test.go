@@ -30,7 +30,6 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	"golang.org/x/oauth2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
@@ -107,6 +106,7 @@ type recordingNode struct {
 	mu    sync.Mutex
 	calls []string
 	auth  []string
+	md    map[string]metadata.MD
 	envs  []map[string]string
 }
 
@@ -116,6 +116,10 @@ func (n *recordingNode) record(ctx context.Context, method string) {
 	n.calls = append(n.calls, method)
 	if md, ok := metadata.FromIncomingContext(ctx); ok {
 		n.auth = append(n.auth, md.Get("authorization")...)
+		if n.md == nil {
+			n.md = map[string]metadata.MD{}
+		}
+		n.md[method] = md
 	}
 }
 
@@ -179,9 +183,8 @@ func TestRemoteBackend_NoTLSConfigRefused(t *testing.T) {
 			Backend:  "acp",
 			Kind:     FleetNodeKindDaemon,
 		},
-		Backend:     "acp",
-		Logger:      &peerTestLogger{},
-		TokenSource: &stubTokenSource{token: &oauth2.Token{AccessToken: "node-link-bearer"}},
+		Backend: "acp",
+		Logger:  &peerTestLogger{},
 	})
 	var required *RemoteBackendTLSRequiredError
 	if !errors.As(err, &required) {
@@ -189,7 +192,7 @@ func TestRemoteBackend_NoTLSConfigRefused(t *testing.T) {
 	}
 }
 
-func TestRemoteBackend_WrongNodeIdentityGetsNoToken(t *testing.T) {
+func TestRemoteBackend_WrongNodeIdentityGetsNoCall(t *testing.T) {
 	ca, caKey, pool := mintLinkCA(t)
 	controlPlane := mintLinkLeaf(t, ca, caKey, "control-plane.quicbaas.test", x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
 	// Another enrolled node of the same cluster answers at the registered
@@ -207,9 +210,8 @@ func TestRemoteBackend_WrongNodeIdentityGetsNoToken(t *testing.T) {
 			Kind:     FleetNodeKindDaemon,
 			Metadata: map[string]string{FleetNodePrincipalMetadataKey: "node-a"},
 		},
-		Backend:     "acp",
-		Logger:      &peerTestLogger{},
-		TokenSource: &stubTokenSource{token: &oauth2.Token{AccessToken: "node-link-bearer"}},
+		Backend: "acp",
+		Logger:  &peerTestLogger{},
 		ClientTLSConfig: &tls.Config{
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{controlPlane},
@@ -264,9 +266,8 @@ func spawnAgainstKeyedNode(t *testing.T, served tls.Certificate, ca *x509.Certif
 			Kind:     FleetNodeKindDaemon,
 			Metadata: meta,
 		},
-		Backend:     "acp",
-		Logger:      &peerTestLogger{},
-		TokenSource: &stubTokenSource{token: &oauth2.Token{AccessToken: "node-link-bearer"}},
+		Backend: "acp",
+		Logger:  &peerTestLogger{},
 		ClientTLSConfig: &tls.Config{
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{controlPlane},
@@ -413,7 +414,6 @@ func TestRemoteBackend_TLSConfigWithoutControlPlaneCertificateRefused(t *testing
 		},
 		Backend:         "acp",
 		Logger:          &peerTestLogger{},
-		TokenSource:     &stubTokenSource{token: &oauth2.Token{AccessToken: "node-link-bearer"}},
 		ClientTLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool},
 	})
 	var required *RemoteBackendTLSRequiredError
@@ -441,9 +441,8 @@ func TestRemoteBackend_RegisteredNodeIdentityReceivesTheCall(t *testing.T) {
 				FleetNodePrincipalKeyMetadataKey: qrdbsdk.ComputeSPKIThumbprint(nodeA.Leaf),
 			},
 		},
-		Backend:     "acp",
-		Logger:      &peerTestLogger{},
-		TokenSource: &stubTokenSource{token: &oauth2.Token{AccessToken: "node-link-bearer"}},
+		Backend: "acp",
+		Logger:  &peerTestLogger{},
 		ClientTLSConfig: &tls.Config{
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{controlPlane},
@@ -458,14 +457,15 @@ func TestRemoteBackend_RegisteredNodeIdentityReceivesTheCall(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	// The recording node answers an empty spawn; what matters here is that
-	// the call reached the registered node with its bearer token.
+	// the call reached the registered node, and that it carried no bearer
+	// token.
 	_, _ = b.Spawn(ctx, &SpawnRequest{ProjectID: "project-1"})
 	calls, auth, _ := node.snapshot()
 	if len(calls) == 0 {
 		t.Fatal("no call reached the node its registration names")
 	}
-	if len(auth) == 0 || auth[0] != "Bearer node-link-bearer" {
-		t.Errorf("authorization sent = %v, want the bearer token", auth)
+	if len(auth) != 0 {
+		t.Errorf("authorization sent = %v, want none", auth)
 	}
 }
 
@@ -502,9 +502,8 @@ func TestRemoteBackend_CAAddedAfterBuildVerifiesAtHandshake(t *testing.T) {
 						FleetNodePrincipalKeyMetadataKey: qrdbsdk.ComputeSPKIThumbprint(nodeB.Leaf),
 					},
 				},
-				Backend:     "acp",
-				Logger:      &peerTestLogger{},
-				TokenSource: &stubTokenSource{token: &oauth2.Token{AccessToken: "node-link-bearer"}},
+				Backend: "acp",
+				Logger:  &peerTestLogger{},
 				ClientTLSConfig: &tls.Config{
 					MinVersion:   tls.VersionTLS13,
 					Certificates: []tls.Certificate{controlPlane},

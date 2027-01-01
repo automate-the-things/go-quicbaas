@@ -93,8 +93,6 @@ func TestRemoteResolver_ADaemonSilentPastTheBoundIsNotDispatchedTo(t *testing.T)
 	// session is gone, and resolving nothing here would send the operation
 	// to a backend that never held it.
 	routing := placementPool(dead)
-	routing.centralCred = &OrchestratorDaemonClient{ClientID: "test-id", ClientSecret: "test-secret"}
-	routing.tokenURL = "https://127.0.0.1:19999/oauth2/token" // construction only, never dialled
 	if backend, ok := routing.resolve(ctx, "codex", ""); !ok || backend == nil {
 		t.Fatal("an existing session's operation was not routed to its quiet agent")
 	}

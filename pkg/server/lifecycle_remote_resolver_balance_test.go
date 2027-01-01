@@ -28,8 +28,6 @@ import (
 // runs end to end) and reports the given live load.
 func balancingPool(load map[string]int, agents ...*orchestration.FleetNode) *remoteBackendPool {
 	pool := placementPool(agents...)
-	pool.centralCred = &OrchestratorDaemonClient{ClientID: "test-id", ClientSecret: "test-secret"}
-	pool.tokenURL = "https://127.0.0.1:19999/oauth2/token" // construction only, never dialled
 	pool.liveLoad = func() map[string]int { return load }
 	return pool
 }

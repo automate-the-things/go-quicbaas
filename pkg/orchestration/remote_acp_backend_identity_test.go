@@ -25,7 +25,6 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	"golang.org/x/oauth2"
 )
 
 // mintNameOnlyLeaf mints a node certificate that names cn as its subject and
@@ -81,9 +80,8 @@ func TestRemoteBackend_NodeRegisteredByAddressVerifiesByIdentity(t *testing.T) {
 				FleetNodePrincipalKeyMetadataKey: qrdbsdk.ComputeSPKIThumbprint(served.Leaf),
 			},
 		},
-		Backend:     "acp",
-		Logger:      &peerTestLogger{},
-		TokenSource: &stubTokenSource{token: &oauth2.Token{AccessToken: "node-link-bearer"}},
+		Backend: "acp",
+		Logger:  &peerTestLogger{},
 		ClientTLSConfig: &tls.Config{
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{controlPlane},
@@ -102,8 +100,8 @@ func TestRemoteBackend_NodeRegisteredByAddressVerifiesByIdentity(t *testing.T) {
 	if len(calls) == 0 {
 		t.Fatal("no call reached the node registered by its address")
 	}
-	if len(auth) == 0 || auth[0] != "Bearer node-link-bearer" {
-		t.Errorf("authorization sent = %v, want the bearer token", auth)
+	if len(auth) != 0 {
+		t.Errorf("authorization sent = %v, want none", auth)
 	}
 }
 
