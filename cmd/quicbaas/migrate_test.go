@@ -16,7 +16,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"io"
 	"testing"
 	"time"
 
@@ -26,7 +25,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/storage"
-	"github.com/jeremyhahn/go-quicbaas/pkg/storage/memory"
 )
 
 func TestCreateStorageFromURL(t *testing.T) {
@@ -1110,97 +1108,6 @@ func TestMemoryIteratorNewIterator(t *testing.T) {
 	defer iter.Close()
 }
 
-func TestMemoryStorageReaderAdapter_Get(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	memStorage := memory.New(log)
-	adapter := &memoryStorageReaderAdapter{storage: memStorage}
-	defer adapter.Close()
-
-	// Put a key-value pair directly into the memory storage
-	err := memStorage.Set([]byte("test-key"), []byte("test-value"))
-	require.NoError(t, err)
-
-	// Get via adapter
-	val, err := adapter.Get([]byte("test-key"))
-	assert.NoError(t, err)
-	assert.Equal(t, []byte("test-value"), val)
-}
-
-func TestMemoryStorageReaderAdapter_Get_KeyNotFound(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	memStorage := memory.New(log)
-	adapter := &memoryStorageReaderAdapter{storage: memStorage}
-	defer adapter.Close()
-
-	val, err := adapter.Get([]byte("nonexistent"))
-	assert.Error(t, err)
-	assert.Nil(t, val)
-}
-
-func TestMemoryStorageReaderAdapter_NewIterator_WithData(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	memStorage := memory.New(log)
-	adapter := &memoryStorageReaderAdapter{storage: memStorage}
-	defer adapter.Close()
-
-	// Insert sorted data
-	err := memStorage.Set([]byte("aaa"), []byte("v1"))
-	require.NoError(t, err)
-	err = memStorage.Set([]byte("bbb"), []byte("v2"))
-	require.NoError(t, err)
-	err = memStorage.Set([]byte("ccc"), []byte("v3"))
-	require.NoError(t, err)
-
-	// Create iterator with bounds
-	opts := &storage.IteratorOptions{
-		LowerBound: []byte("aaa"),
-		UpperBound: []byte("ddd"),
-	}
-	iter := adapter.NewIterator(opts)
-	require.NotNil(t, iter)
-	defer iter.Close()
-
-	assert.True(t, iter.SeekToFirst())
-	assert.True(t, iter.Valid())
-	assert.Equal(t, []byte("aaa"), iter.Key())
-}
-
-func TestMemoryStorageReaderAdapter_NewIterator_NilOpts(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	memStorage := memory.New(log)
-	adapter := &memoryStorageReaderAdapter{storage: memStorage}
-	defer adapter.Close()
-
-	// Insert data
-	err := memStorage.Set([]byte("key1"), []byte("val1"))
-	require.NoError(t, err)
-
-	// Create iterator with nil opts
-	iter := adapter.NewIterator(nil)
-	require.NotNil(t, iter)
-	defer iter.Close()
-
-	assert.True(t, iter.SeekToFirst())
-}
-
-func TestMemoryStorageReaderAdapter_Close(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	memStorage := memory.New(log)
-	adapter := &memoryStorageReaderAdapter{storage: memStorage}
-
-	err := adapter.Close()
-	assert.NoError(t, err)
-}
-
-// --------------------------------------------------------------------------
-// openStorageForWarming success path (covers the non-nil config branch)
-// --------------------------------------------------------------------------
-
 func TestOpenStorageForWarming_Success(t *testing.T) {
 	ensureTestLoggerInitialized(t)
 
@@ -1209,14 +1116,11 @@ func TestOpenStorageForWarming_Success(t *testing.T) {
 
 	cfg = config.Default()
 
-	reader, err := openStorageForWarming()
-	assert.NoError(t, err)
+	useWarmTestClient(t, newWarmTestClient(t, nil))
+	reader, release, err := openStorageForWarming(context.Background())
+	require.NoError(t, err)
+	defer release()
 	require.NotNil(t, reader)
-
-	// StorageReader does not have Close; use type assertion to clean up
-	if closer, ok := reader.(io.Closer); ok {
-		closer.Close()
-	}
 }
 
 // --------------------------------------------------------------------------
@@ -1230,9 +1134,10 @@ func TestInitializeCacheWarmerDependencies_Success(t *testing.T) {
 	defer func() { cfg = savedCfg }()
 
 	cfg = config.Default()
+	useWarmTestClient(t, newWarmTestClient(t, nil))
 
-	manager, reader, cleanup, err := initializeCacheWarmerDependencies()
-	assert.NoError(t, err)
+	manager, reader, cleanup, err := initializeCacheWarmerDependencies(context.Background())
+	require.NoError(t, err)
 	require.NotNil(t, manager)
 	require.NotNil(t, reader)
 	require.NotNil(t, cleanup)
@@ -1457,12 +1362,8 @@ func TestMigrationManager_MigrateWithDeleteSource(t *testing.T) {
 func TestNodeReplacementManager_AddDuplicateNode(t *testing.T) {
 	ensureTestLoggerInitialized(t)
 
-	source, err := createStorageFromURL("memory://")
-	require.NoError(t, err)
-	defer source.Close()
-
 	replacementCfg := DefaultNodeReplacementConfig()
-	mgr, err := NewNodeReplacementManager(source, replacementCfg, asInterfaceLogger(log))
+	mgr, err := NewNodeReplacementManager(replacementCfg, asInterfaceLogger(log))
 	require.NoError(t, err)
 
 	err = mgr.AddNode(context.Background(), "dup-node", "addr1")
@@ -1480,12 +1381,8 @@ func TestNodeReplacementManager_AddDuplicateNode(t *testing.T) {
 func TestNodeReplacementManager_ReplaceNodeNoOldNode(t *testing.T) {
 	ensureTestLoggerInitialized(t)
 
-	source, err := createStorageFromURL("memory://")
-	require.NoError(t, err)
-	defer source.Close()
-
 	replacementCfg := DefaultNodeReplacementConfig()
-	mgr, err := NewNodeReplacementManager(source, replacementCfg, asInterfaceLogger(log))
+	mgr, err := NewNodeReplacementManager(replacementCfg, asInterfaceLogger(log))
 	require.NoError(t, err)
 
 	// ReplaceNode succeeds even when old node is not registered
@@ -1530,11 +1427,7 @@ func TestNewMigrationManager_NilLogger(t *testing.T) {
 func TestNewNodeReplacementManager_NilLogger(t *testing.T) {
 	ensureTestLoggerInitialized(t)
 
-	source, err := createStorageFromURL("memory://")
-	require.NoError(t, err)
-	defer source.Close()
-
-	mgr, err := NewNodeReplacementManager(source, DefaultNodeReplacementConfig(), nil)
+	mgr, err := NewNodeReplacementManager(DefaultNodeReplacementConfig(), nil)
 	assert.NoError(t, err)
 	assert.NotNil(t, mgr)
 }
@@ -1572,6 +1465,7 @@ func TestRunCacheWarmCommand_InvalidFormat(t *testing.T) {
 	}()
 
 	cfg = config.Default()
+	useWarmTestClient(t, newWarmTestClient(t, map[string][]byte{"test/a": []byte("1")}))
 
 	cmd := newCacheWarmCommand()
 	// Set AFTER command creation
@@ -1603,6 +1497,7 @@ func TestRunCacheWarmCommand_SuccessJSON(t *testing.T) {
 	}()
 
 	cfg = config.Default()
+	useWarmTestClient(t, newWarmTestClient(t, map[string][]byte{"warm-prefix/a": []byte("1")}))
 
 	cmd := newCacheWarmCommand()
 	// Set AFTER command creation
@@ -1638,6 +1533,7 @@ func TestRunCacheWarmCommand_SuccessTable(t *testing.T) {
 	}()
 
 	cfg = config.Default()
+	useWarmTestClient(t, newWarmTestClient(t, map[string][]byte{"test/a": []byte("1")}))
 
 	cmd := newCacheWarmCommand()
 	// Set AFTER command creation
@@ -1887,11 +1783,7 @@ func TestRunNodeRemove_TableOutput(t *testing.T) {
 	}()
 
 	// Create a manager with a node to remove
-	storage, err := createStorageFromURL("memory://")
-	require.NoError(t, err)
-	defer storage.Close()
-
-	mgr, err := NewNodeReplacementManager(storage, DefaultNodeReplacementConfig(), asInterfaceLogger(log))
+	mgr, err := NewNodeReplacementManager(DefaultNodeReplacementConfig(), asInterfaceLogger(log))
 	require.NoError(t, err)
 
 	err = mgr.AddNode(context.Background(), "remove-me", "localhost:9006")
@@ -2136,7 +2028,7 @@ func TestInitializeCacheWarmerDependencies_NilLog(t *testing.T) {
 	cfg = config.Default()
 	log = nil
 
-	_, _, _, err := initializeCacheWarmerDependencies()
+	_, _, _, err := initializeCacheWarmerDependencies(context.Background())
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "logger not initialized")
 }
@@ -2320,38 +2212,6 @@ func TestMemoryIterator_Close(t *testing.T) {
 }
 
 // --------------------------------------------------------------------------
-// memoryStorageReaderAdapter tests
-// --------------------------------------------------------------------------
-
-func TestMemoryStorageReaderAdapter_NewIterator(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	// Use the createStorageFromURL helper to get a memory storage
-	memStorage, err := createStorageFromURL("memory://")
-	require.NoError(t, err)
-	defer memStorage.Close()
-
-	// Put some data
-	err = memStorage.Set([]byte("key1"), []byte("val1"))
-	require.NoError(t, err)
-	err = memStorage.Set([]byte("key2"), []byte("val2"))
-	require.NoError(t, err)
-
-	// Use storage.NewIterator (the storage implements the iterator interface)
-	opts := &storage.IteratorOptions{
-		LowerBound: []byte("key1"),
-		UpperBound: []byte("key3"),
-	}
-	iter := memStorage.NewIterator(opts)
-	require.NotNil(t, iter)
-	defer iter.Close()
-
-	ok := iter.SeekToFirst()
-	assert.True(t, ok)
-	assert.True(t, iter.Valid())
-}
-
-// --------------------------------------------------------------------------
 // NodeStatus.String tests (covers the default "unknown" branch)
 // --------------------------------------------------------------------------
 
@@ -2499,12 +2359,8 @@ func TestDefaultNodeReplacementConfig(t *testing.T) {
 func TestNodeReplacementManager_RemoveNonexistentNode(t *testing.T) {
 	ensureTestLoggerInitialized(t)
 
-	source, err := createStorageFromURL("memory://")
-	require.NoError(t, err)
-	defer source.Close()
-
 	replacementCfg := DefaultNodeReplacementConfig()
-	mgr, err := NewNodeReplacementManager(source, replacementCfg, asInterfaceLogger(log))
+	mgr, err := NewNodeReplacementManager(replacementCfg, asInterfaceLogger(log))
 	require.NoError(t, err)
 
 	report, err := mgr.RemoveNode(context.Background(), "nonexistent")
@@ -2515,12 +2371,8 @@ func TestNodeReplacementManager_RemoveNonexistentNode(t *testing.T) {
 func TestNodeReplacementManager_GetNodeState(t *testing.T) {
 	ensureTestLoggerInitialized(t)
 
-	source, err := createStorageFromURL("memory://")
-	require.NoError(t, err)
-	defer source.Close()
-
 	replacementCfg := DefaultNodeReplacementConfig()
-	mgr, err := NewNodeReplacementManager(source, replacementCfg, asInterfaceLogger(log))
+	mgr, err := NewNodeReplacementManager(replacementCfg, asInterfaceLogger(log))
 	require.NoError(t, err)
 
 	// Not found
@@ -2542,12 +2394,8 @@ func TestNodeReplacementManager_GetNodeState(t *testing.T) {
 func TestNodeReplacementManager_GetAllNodes(t *testing.T) {
 	ensureTestLoggerInitialized(t)
 
-	source, err := createStorageFromURL("memory://")
-	require.NoError(t, err)
-	defer source.Close()
-
 	replacementCfg := DefaultNodeReplacementConfig()
-	mgr, err := NewNodeReplacementManager(source, replacementCfg, asInterfaceLogger(log))
+	mgr, err := NewNodeReplacementManager(replacementCfg, asInterfaceLogger(log))
 	require.NoError(t, err)
 
 	// Empty
@@ -2567,12 +2415,8 @@ func TestNodeReplacementManager_GetAllNodes(t *testing.T) {
 func TestNodeReplacementManager_ReplaceNode(t *testing.T) {
 	ensureTestLoggerInitialized(t)
 
-	source, err := createStorageFromURL("memory://")
-	require.NoError(t, err)
-	defer source.Close()
-
 	replacementCfg := DefaultNodeReplacementConfig()
-	mgr, err := NewNodeReplacementManager(source, replacementCfg, asInterfaceLogger(log))
+	mgr, err := NewNodeReplacementManager(replacementCfg, asInterfaceLogger(log))
 	require.NoError(t, err)
 
 	// Add old node
