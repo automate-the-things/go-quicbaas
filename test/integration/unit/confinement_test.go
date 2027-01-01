@@ -62,7 +62,7 @@ type probeUnit struct {
 func newProbeUnit(t *testing.T) *probeUnit {
 	t.Helper()
 	if os.Getenv(privilegedEnv) == "" {
-		t.Skip("needs a privileged container: make integration-test-unit")
+		t.Fatal("needs a privileged container: make integration-test-unit")
 	}
 	// Not beneath t.TempDir, whose parents another user cannot enter.
 	dir, err := os.MkdirTemp("/var/tmp", "unit-")
