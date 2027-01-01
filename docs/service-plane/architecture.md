@@ -176,7 +176,7 @@ writes go through a `Guard` (go-qrdb's `cas.Writer`), and the `Plane`.
 
 **Job verbs.** The same service has `DeployJob`, `UndeployJob`, `GetJob` and
 `ListJobs` for a tenant's signed jobs. They are served on REST (under
-`/api/v1/services/jobs`), gRPC, MCP and embedded, in the SDK by the same
+`/api/v1/services/jobs`), gRPC, QUIC, MCP and embedded, in the SDK by the same
 client, and by the CLI as `quicbaas services job deploy|undeploy|get|list`.
 Deploy and undeploy take `services:deploy`; get and list take
 `services:control`.

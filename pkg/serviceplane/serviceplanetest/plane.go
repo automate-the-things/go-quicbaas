@@ -36,6 +36,7 @@ const KeyID = "serviceplanetest"
 type Launcher struct {
 	mu       sync.Mutex
 	fail     error
+	failHalt error
 	launched []string
 	halted   []string
 	// serving maps the host an instance is served at to its release
@@ -162,6 +163,14 @@ func (l *Launcher) Fail(err error) {
 	l.fail = err
 }
 
+// FailHalt makes every later Halt fail with err, leaving the instance
+// running; nil lets them succeed again.
+func (l *Launcher) FailHalt(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.failHalt = err
+}
+
 // Launch records the service as launched, or fails.
 func (l *Launcher) Launch(_ context.Context, svc *serviceplane.Service) error {
 	l.mu.Lock()
@@ -206,6 +215,9 @@ func (l *Launcher) ServingAt(endpoint string) (version string, ok bool) {
 func (l *Launcher) Halt(_ context.Context, svc *serviceplane.Service) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.failHalt != nil {
+		return l.failHalt
+	}
 	l.halted = append(l.halted, svc.Tenant+"/"+svc.Name)
 	delete(l.active, instanceKey(svc))
 	delete(l.serving, serviceplane.SlotHost(&svc.Manifest, svc.Slot))
@@ -520,14 +532,26 @@ const JobPoll = 5 * time.Millisecond
 // the runtime's Launcher.
 func (r *Runtime) JobPlane(t testing.TB, placer serviceplane.Placer, node string) *serviceplane.Plane {
 	t.Helper()
-	plane, err := serviceplane.NewPlane(serviceplane.Config{
-		Store: r.store(t), Verifier: r.Verifier, Launcher: r.Launcher, Grants: r.Grants,
-		Now: r.Now, Placer: placer, Node: node, JobPoll: JobPoll, Scheduler: &r.Scheduler,
-	})
-	if err != nil {
-		t.Fatal(err)
+	return r.JobPlanes(t, placer, node)[0]
+}
+
+// JobPlanes builds a JobPlane for each of nodes, all over one store, as the
+// nodes of a cluster are.
+func (r *Runtime) JobPlanes(t testing.TB, placer serviceplane.Placer, nodes ...string) []*serviceplane.Plane {
+	t.Helper()
+	store := r.store(t)
+	planes := make([]*serviceplane.Plane, 0, len(nodes))
+	for _, node := range nodes {
+		plane, err := serviceplane.NewPlane(serviceplane.Config{
+			Store: store, Verifier: r.Verifier, Launcher: r.Launcher, Grants: r.Grants,
+			Now: r.Now, Placer: placer, Node: node, JobPoll: JobPoll, Scheduler: &r.Scheduler,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		planes = append(planes, plane)
 	}
-	return plane
+	return planes
 }
 
 // JobManifest is a valid job manifest for tenant/name.

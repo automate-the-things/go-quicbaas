@@ -391,8 +391,11 @@ type JobInstance struct {
 	Node    string        `json:"node,omitempty"`
 	Phase   instancePhase `json:"phase"`
 	// ExitCode is the instance's exit status once it has exited.
-	ExitCode   *int       `json:"exit_code,omitempty"`
-	Reason     string     `json:"reason,omitempty"`
+	ExitCode *int   `json:"exit_code,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+	// Lost marks an instance that failed because its node was lost while it
+	// ran; the node halts it and clears the mark if it returns.
+	Lost       bool       `json:"lost,omitempty"`
 	StartedAt  *time.Time `json:"started_at,omitempty"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }

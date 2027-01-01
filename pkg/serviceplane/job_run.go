@@ -151,6 +151,7 @@ const (
 	reasonNotLaunched = "the run concluded before the instance launched"
 	reasonHalted      = "halted: the run concluded"
 	reasonGone        = "the instance's container is gone"
+	reasonNodeLost    = "the instance's node was lost"
 	reasonUndeployed  = "the job was undeployed"
 )
 
@@ -506,6 +507,8 @@ func (c *runController) advance(ctx context.Context, cur *storedRun) (*storedRun
 	if d := m.ActiveDeadlineSeconds; d != nil && !now.Before(r.StartedAt.Add(time.Duration(*d)*time.Second)) {
 		return c.concludeOrKeep(ctx, cur, nil, runFailed, fmt.Sprintf("the active deadline of %ds passed", *d))
 	}
+	cur = c.failLost(ctx, cur)
+	r = cur.run
 	succeeded, failed := tallyRun(r)
 	if succeeded >= m.completionsOrDefault() {
 		return c.concludeOrKeep(ctx, cur, nil, runSucceeded, "")
@@ -547,6 +550,67 @@ func (c *runController) advance(ctx context.Context, cur *storedRun) (*storedRun
 	}
 	c.releaseIdle(ctx, st.run)
 	return st, nil
+}
+
+// failLost fails every instance whose node was lost: its lease expired, or
+// it registered again, so the instance's placement is orphaned. The
+// placement is released first, so a retry is placed anew under either
+// restart policy, and a release that fails leaves the instance to the next
+// poll. An instance that may still run on the node is marked Lost, for the
+// node to halt if it returns.
+func (c *runController) failLost(ctx context.Context, cur *storedRun) *storedRun {
+	tenant := cur.run.Tenant
+	lost := map[string]bool{}
+	for _, in := range cur.run.Instances {
+		if in.Phase.done() {
+			continue
+		}
+		// A live instance whose placement this controller released is one
+		// found lost at an earlier poll that could not write it.
+		if !c.released[in.ID] {
+			held, err := c.p.placer.GetPlacement(ctx, tenant, in.ID)
+			var nf *placement.PlacementNotFoundError
+			if errors.As(err, &nf) {
+				continue
+			}
+			if err != nil {
+				c.lastErr = fmt.Errorf("read the placement of %s: %w", in.ID, err)
+				continue
+			}
+			if !held.Orphaned {
+				continue
+			}
+			if err := c.releaseID(ctx, tenant, in.ID); err != nil {
+				c.lastErr = err
+				continue
+			}
+		}
+		lost[in.ID] = true
+	}
+	if len(lost) == 0 {
+		return cur
+	}
+	now := c.p.now()
+	st, _, err := c.p.updateRun(ctx, "run", cur, func(next *JobRun) bool {
+		if next.Phase.done() {
+			return false
+		}
+		changed := false
+		for i := range next.Instances {
+			in := &next.Instances[i]
+			if in.Phase.done() || !lost[in.ID] {
+				continue
+			}
+			in.Lost = in.Phase == instanceRunning
+			in.Phase, in.Reason, in.FinishedAt = instanceFailed, reasonNodeLost, &now
+			changed = true
+		}
+		return changed
+	})
+	if err != nil {
+		c.lastErr = err
+	}
+	return st
 }
 
 // concludeOrKeep concludes the run, recording placed along with it; a
@@ -844,8 +908,9 @@ func (p *Plane) updateInstance(ctx context.Context, cur *storedRun, id string, a
 // ReconcileJobs is a node's tick of the job runs: it launches the
 // instances placed on the plane's Node, writes the exit of each it runs,
 // and halts the ones whose run concluded or whose job was undeployed,
-// releasing their placements. It touches no instance placed on another
-// node. A plane that runs no jobs has nothing to reconcile.
+// releasing their placements. It halts, too, an instance the run failed
+// while this node was lost, which changes nothing of the run's result. It
+// touches no instance placed on another node. A plane that runs no jobs has nothing to reconcile.
 func (p *Plane) ReconcileJobs(ctx context.Context) error {
 	if p.placer == nil {
 		return nil
@@ -858,7 +923,7 @@ func (p *Plane) ReconcileJobs(ctx context.Context) error {
 	for _, r := range runs {
 		local := false
 		for _, in := range r.Instances {
-			if in.Node == p.node && !in.Phase.done() {
+			if in.Node == p.node && (in.Lost || !in.Phase.done()) {
 				local = true
 				break
 			}
@@ -893,12 +958,22 @@ func (p *Plane) reconcileRun(ctx context.Context, tenant, name, id string) error
 	}
 	var errs []error
 	for _, in := range append([]JobInstance(nil), cur.run.Instances...) {
-		if in.Node != p.node || in.Phase.done() {
+		if in.Node != p.node || (in.Phase.done() && !in.Lost) {
 			continue
 		}
 		svc := p.instanceService(job, cur.run, &in)
 		var st *storedRun
 		switch {
+		case in.Lost:
+			if err = p.launcher.Halt(ctx, svc); err != nil {
+				err = fmt.Errorf("halt the lost %s: %w", in.ID, err)
+				break
+			}
+			st, _, err = p.updateInstance(ctx, cur, in.ID, in.Attempt, func(_ *JobRun, x *JobInstance) bool {
+				was := x.Lost
+				x.Lost = false
+				return was
+			})
 		case stop && in.Phase == instancePlaced:
 			st, err = p.stopInstance(ctx, cur, &in, reasonNotLaunched)
 		case stop:

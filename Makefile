@@ -2179,7 +2179,7 @@ INTEGRATION_FEATURES := account agent agents api attestation auth backup barrier
 	fleet-enrollment fleet-runtime forge-gitea forge-github iac-contract iam init kms lifecycle login mcp merge-result messaging \
 	multiprotocol observability openapi-generated orchestration orchestration-gpu orchestrator parameter_store \
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
-	seal-hardware secrets secrets-resolver server services session-attach signalbridge \
+	seal-hardware secrets secrets-resolver server service-jobs services session-attach signalbridge \
 	standalone state-backend storage storage-file tenantbarrier timeseries transactions transport vector \
 	workerimage kubernetes-build-tag kubernetes-cri plugin-namespace plugin-ingress node-package
 FEATURE_PATHS_account           := test/integration/cli/account_test.go
@@ -2234,6 +2234,7 @@ FEATURE_PATHS_seal-hardware     := test/integration/seal/
 FEATURE_PATHS_secrets           := test/integration/secrets/
 FEATURE_PATHS_secrets-resolver  := test/integration/secrets-resolver/
 FEATURE_PATHS_server            := test/integration/server/
+FEATURE_PATHS_service-jobs      := test/integration/service-jobs/
 FEATURE_PATHS_services          := test/integration/services/
 FEATURE_PATHS_session-attach    := test/integration/session_attach/
 FEATURE_PATHS_signalbridge      := test/integration/signalbridge/ pkg/signalbridge/
@@ -5754,6 +5755,10 @@ integration-test-registry: ## Run service registry CLI integration tests (all tr
 .PHONY: integration-test-services
 integration-test-services: ## Run service plane integration tests (a real node started WithServicePlane, in the devcontainer)
 	@$(MAKE) integration-test QUICBAAS_TEST_FILTER="./test/integration/services/..."
+
+.PHONY: integration-test-service-jobs
+integration-test-service-jobs: ## Run service job integration tests (a real node driven by the CLI over each network transport, in the devcontainer)
+	@$(MAKE) integration-test QUICBAAS_TEST_FILTER="./test/integration/service-jobs/..."
 
 .PHONY: test-attestation
 test-attestation: ## Run attestation Verifier unit tests (service, every transport, SDK, CLI)
