@@ -134,6 +134,23 @@ func TestQueryService_ScanIndex_ReaderGone(t *testing.T) {
 	assert.ErrorIs(t, err, context.Canceled)
 }
 
+// A scan whose store read fails answers the cause and sends no response: an
+// unreadable store is not an empty range.
+func TestQueryService_ScanIndex_StoreReadFails(t *testing.T) {
+	cause := stderrors.New("raft read failed")
+	svc := createTestService(t, withQRDBClientProvider(newSvcBoostMockQRDBProvider(nil, cause)))
+	t.Cleanup(func() { _ = svc.Close() })
+
+	resp, err := scanOnce(tenantctx.WithTenant(context.Background(), "tenant-a"), svc,
+		&ScanRequest{EntityType: "users", IndexName: "age"})
+	assert.Nil(t, resp)
+	require.ErrorIs(t, err, cause)
+	var qbErr *errors.QBError
+	require.True(t, stderrors.As(err, &qbErr), "want *errors.QBError, got %T", err)
+	assert.Equal(t, errors.ErrRaft, qbErr.Code)
+	assert.Equal(t, "service.ScanIndex", qbErr.Op)
+}
+
 // TestQueryService_ScanIndex_RealNode reads back, by range, entities written
 // through the service to the embedded go-qrdb node, and only the caller's.
 func TestQueryService_ScanIndex_RealNode(t *testing.T) {
