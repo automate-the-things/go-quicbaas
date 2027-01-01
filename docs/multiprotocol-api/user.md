@@ -50,7 +50,7 @@ The commands of the `quicbaas` client are in the [command reference](cli.md#comm
 
 | Service | What it does | Pages |
 |---------|--------------|-------|
-| Cluster | Nodes, shards, rebalance, migration, node replacement, upgrade | [operations](../cluster/api.md), [commands](../cluster/cli.md), [guide](../cluster/user.md) |
+| Cluster | Nodes, shards, rebalance. Migration, node replacement and upgrade are not implemented; they refuse every valid request | [operations](../cluster/api.md), [commands](../cluster/cli.md), [guide](../cluster/user.md) |
 | Health and metrics | Health, liveness, readiness | [operations](../observability/api.md), [commands](../observability/cli.md), [guide](../observability/user.md) |
 | Cache | Statistics, configuration, invalidation | [operations](../cache/api.md), [commands](../cache/cli.md), [guide](../cache/user.md) |
 | Backup | Create, list, restore, delete, verify | [operations](../backup-restore/api.md), [commands](../backup-restore/cli.md), [guide](../backup-restore/user.md) |
