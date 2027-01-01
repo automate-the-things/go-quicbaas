@@ -656,6 +656,95 @@ func TestPlaneRoller_ATakeoverDuringASwitchFinishesTheRollout(t *testing.T) {
 	}
 }
 
+// restartingLauncher is the stub launcher on a node that restarts containers
+// and has lost every sandbox.
+type restartingLauncher struct{ *serviceplanetest.Launcher }
+
+func (restartingLauncher) ContainerExit(context.Context, *serviceplane.Service, string) (serviceplane.ExitStatus, error) {
+	return serviceplane.ExitStatus{}, serviceplane.ErrInstanceGone
+}
+
+func (restartingLauncher) RestartContainer(context.Context, *serviceplane.Service, string) error {
+	return serviceplane.ErrSandboxLost
+}
+
+// An instance whose sandbox is lost is replaced through the controller, on a
+// node that does not lead too; a rollout in flight refuses the replacement,
+// which the next report makes, and one of an earlier deployment does not.
+func TestController_ReplacesAFailedInstance(t *testing.T) {
+	ctx := apiCtx()
+	for _, tc := range []struct {
+		name       string
+		inFlight   bool
+		generation string
+		busy       bool
+	}{
+		{name: "no rollout"},
+		{name: "a rollout in flight", inFlight: true, busy: true},
+		{name: "a rollout of an earlier deployment", inFlight: true, generation: "an-undeployed-generation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			plane := w.rt.PlaneOn(t, restartingLauncher{w.rt.Launcher})
+			deployed, err := plane.Deploy(ctx, "acme", w.rt.Sign(t, "acme", "web"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := &Controller{
+				ID: "node-1", Guard: w.guard, KV: w.kv, Verifier: w.rt.Verifier,
+				Strategy: loggedPlaneStrategy(plane, appraisal{}),
+			}
+			plane.SetRoller(PlaneRoller{Controller: c})
+			if tc.inFlight {
+				generation := tc.generation
+				if generation == "" {
+					generation = deployed.Generation
+				}
+				seedRollout(t, &planeRig{w: w, plane: plane, c: c}, targetRelease("2.0.0"), generation)
+			}
+
+			err = plane.InstanceFailed(ctx, "acme", "web", "web", "liveness probe: exit 1")
+			svc, gerr := plane.Get(ctx, "acme", "web")
+			if gerr != nil {
+				t.Fatal(gerr)
+			}
+			launched := len(w.rt.Launcher.Launched())
+			if svc.State != serviceplane.StateRunning {
+				t.Fatalf("state = %s, want running", svc.State)
+			}
+			if tc.busy {
+				if !errors.Is(err, ErrBusy) || !errors.Is(err, serviceplane.ErrLaunch) {
+					t.Fatalf("InstanceFailed = %v, want ErrLaunch over ErrBusy", err)
+				}
+				if launched != 1 || svc.Unready == "" || svc.Grants[serviceplane.GrantName] != "" {
+					t.Fatalf("launched %d, unready %q, grants %v; want no replacement and no name", launched, svc.Unready, svc.Grants)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("InstanceFailed = %v", err)
+			}
+			if launched != 2 || svc.Restarts != 1 || svc.Unready != "" || svc.Grants[serviceplane.GrantName] == "" {
+				t.Fatalf("launched %d, restarts %d, unready %q, grants %v; want one replacement, registered",
+					launched, svc.Restarts, svc.Unready, svc.Grants)
+			}
+		})
+	}
+
+	// While the controller drives the service, the replacement is refused.
+	r := newPlaneRig(t, appraisal{})
+	release, err := r.c.claim("acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ran := false
+	err = r.c.ReplaceInstance(ctx, "acme", "web", func(context.Context) error { ran = true; return nil })
+	if !errors.Is(err, ErrBusy) || ran {
+		t.Fatalf("ReplaceInstance = %v, ran %t; want ErrBusy and no relaunch", err, ran)
+	}
+}
+
 func TestPlaneRoller_NoRollerRefuses(t *testing.T) {
 	ctx := apiCtx()
 	w := newWorld(t)

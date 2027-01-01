@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -73,7 +74,9 @@ type serviceSandboxes interface {
 	// sandbox's network, IPC and UTS namespaces and its volumes, and has no
 	// network, published ports or volume claims of its own. Whenever a
 	// container was created its ID is answered, with the error if there is
-	// one; an empty ID with an error means nothing was created.
+	// one; an empty ID with an error means nothing was created. The sandbox
+	// is named by its ID or the name it was created with; one that is gone
+	// answers orchestration.ErrContainerNotFound.
 	RunInSandbox(ctx context.Context, sandboxID string, spec *orchestration.ContainerSpec) (string, error)
 	// Wait blocks until the container exits and answers its exit code. It
 	// returns when its context ends, with the context's error.
@@ -348,6 +351,13 @@ func (l *containerLauncher) deliverIdentity(ctx context.Context, svc *servicepla
 	if err != nil {
 		return 0, err
 	}
+	mountIdentity(spec, dir)
+	return delivery, nil
+}
+
+// mountIdentity mounts the credential directory dir read-only into spec and
+// names its files in the environment.
+func mountIdentity(spec *orchestration.ContainerSpec, dir string) {
 	spec.Mounts = append(spec.Mounts, orchestration.ContainerMount{
 		Source:   dir,
 		Target:   serviceIdentityMount,
@@ -359,7 +369,6 @@ func (l *containerLauncher) deliverIdentity(ctx context.Context, svc *servicepla
 	}
 	spec.Env[serviceEnvSVID] = serviceIdentityMount + "/svid.pem"
 	spec.Env[serviceEnvTLS] = serviceIdentityMount + "/tls.pem"
-	return delivery, nil
 }
 
 // writeCredentials replaces the credential directory dir with one holding
@@ -646,8 +655,8 @@ func unitContainerName(svc *serviceplane.Service, c string, sandboxed bool) stri
 // container only, and any other unit that names one is refused. On an engine
 // that measures (serviceMeasurer) every container start, init included, is
 // its own measured launch: one whose measurement fails does not start, and
-// the launch fails and unwinds. The instance's readiness and startup probes
-// run once it does (serviceHealth).
+// the launch fails and unwinds. The instance's probes run
+// once it does (serviceHealth).
 func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Service) error {
 	engine, err := l.owner(svc, true)
 	if err != nil {
@@ -703,43 +712,9 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	sort.Strings(ports)
 	// base is what every container of the instance shares; each container's
 	// spec is a copy of it (unitContainerSpec).
-	base := &orchestration.ContainerSpec{
-		Ports:       ports,
-		MemoryBytes: m.Resources.MemoryBytes,
-		Labels: map[string]string{
-			"quicbaas.service.tenant": svc.Tenant,
-			"quicbaas.service.name":   svc.Name,
-			"quicbaas.service.slot":   svc.Slot,
-		},
-	}
-	// The signed manifest's constraints are applied before anything touches
-	// the engine: a constraint this node cannot enforce refuses the launch,
-	// so nothing runs on engine defaults and no running state is recorded.
-	if err := applyServiceIsolation(&m, base); err != nil {
+	base, measured, err := instanceSpec(engine, svc, ports)
+	if err != nil {
 		return err
-	}
-	// On a node with measured launch each container start is one measured
-	// launch. One that cannot be appraised is refused before anything is
-	// touched.
-	measurer, measured := engine.(serviceMeasurer)
-	if measured {
-		if err := measurer.requireMeasured(svc, base); err != nil {
-			return fmt.Errorf("launch %s/%s: %w", svc.Tenant, svc.Name, err)
-		}
-	}
-	// A parameter is read only after the launch is measured, so an engine
-	// that does not measure one cannot start a unit that references any.
-	// The refusal comes before the prior instance's identity and container
-	// are touched.
-	if referencesParameters(&m) && !orchestration.ResolvesConfig(engine) {
-		return fmt.Errorf("launch %s/%s: %w: the engine does not measure the launch its parameters need: %w",
-			svc.Tenant, svc.Name, errServiceUnenforceable, orchestration.ErrConfigUnresolved)
-	}
-	// An instance's parameter files live in one directory, which each
-	// resolution replaces: only a unit of one container takes parameters.
-	if referencesParameters(&m) && len(m.Containers) != 1 {
-		return fmt.Errorf("launch %s/%s: %w: a unit of %d containers cannot take parameter references; a unit of one container can",
-			svc.Tenant, svc.Name, errServiceUnenforceable, len(m.Containers))
 	}
 	// The instance starts with its identity or not at all.
 	delivery, err := l.deliverIdentity(ctx, svc, base)
@@ -775,6 +750,195 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	svc.Config = cfg.resolutions()
 	// A recovery that ran beside this launch may have started a monitor of
 	// the instance it replaced.
+	l.health.stop(serviceInstanceName(svc))
+	l.health.start(svc, engine, 0)
+	return nil
+}
+
+// instanceSpec is the spec every container of svc's instance shares, before
+// its identity and configuration are delivered, and whether engine measures
+// its launches. It touches nothing, and refuses a unit the node cannot run as
+// its manifest says.
+func instanceSpec(engine serviceContainers, svc *serviceplane.Service, ports []string) (*orchestration.ContainerSpec, bool, error) {
+	m := svc.Manifest
+	base := &orchestration.ContainerSpec{
+		Ports:       ports,
+		MemoryBytes: m.Resources.MemoryBytes,
+		Labels: map[string]string{
+			"quicbaas.service.tenant": svc.Tenant,
+			"quicbaas.service.name":   svc.Name,
+			"quicbaas.service.slot":   svc.Slot,
+		},
+	}
+	// The signed manifest's constraints are applied before anything touches
+	// the engine: a constraint this node cannot enforce refuses the launch,
+	// so nothing runs on engine defaults and no running state is recorded.
+	if err := applyServiceIsolation(&m, base); err != nil {
+		return nil, false, err
+	}
+	// On a node with measured launch each container start is one measured
+	// launch. One that cannot be appraised is refused before anything is
+	// touched.
+	measurer, measured := engine.(serviceMeasurer)
+	if measured {
+		if err := measurer.requireMeasured(svc, base); err != nil {
+			return nil, false, fmt.Errorf("launch %s/%s: %w", svc.Tenant, svc.Name, err)
+		}
+	}
+	// A parameter is read only after the launch is measured, so an engine
+	// that does not measure one cannot start a unit that references any.
+	// The refusal comes before the prior instance's identity and container
+	// are touched.
+	if referencesParameters(&m) && !orchestration.ResolvesConfig(engine) {
+		return nil, false, fmt.Errorf("launch %s/%s: %w: the engine does not measure the launch its parameters need: %w",
+			svc.Tenant, svc.Name, errServiceUnenforceable, orchestration.ErrConfigUnresolved)
+	}
+	// An instance's parameter files live in one directory, which each
+	// resolution replaces: only a unit of one container takes parameters.
+	if referencesParameters(&m) && len(m.Containers) != 1 {
+		return nil, false, fmt.Errorf("launch %s/%s: %w: a unit of %d containers cannot take parameter references; a unit of one container can",
+			svc.Tenant, svc.Name, errServiceUnenforceable, len(m.Containers))
+	}
+	return base, measured, nil
+}
+
+// ContainerExit reads, without waiting, whether the named container of svc's
+// instance has exited and its code. A container that neither runs nor
+// answers an exit code, such as one that was created and never started, has
+// exited with -1; one that is gone wraps serviceplane.ErrInstanceGone. A
+// report of the node's probes (serviceHealth) is refused once their monitor
+// has ended: it is about an instance that was halted or replaced since.
+func (l *containerLauncher) ContainerExit(ctx context.Context, svc *serviceplane.Service, container string) (serviceplane.ExitStatus, error) {
+	none := serviceplane.ExitStatus{}
+	engine, err := l.owner(svc, false)
+	if err != nil {
+		return none, err
+	}
+	if i := failureFrom(ctx); i != nil && !l.health.current(i) {
+		return none, errStaleFailure
+	}
+	_, sandboxed := engine.(serviceSandboxes)
+	name := unitContainerName(svc, container, sandboxed)
+	failed := func(err error) error {
+		if errors.Is(err, orchestration.ErrContainerNotFound) {
+			return fmt.Errorf("%w: container %q of %s/%s: %w", serviceplane.ErrInstanceGone, container, svc.Tenant, svc.Name, err)
+		}
+		return fmt.Errorf("inspect container %q of %s/%s: %w", container, svc.Tenant, svc.Name, err)
+	}
+	code, exited, err := engine.ExitCode(ctx, name)
+	if err != nil {
+		return none, failed(err)
+	}
+	if exited {
+		return serviceplane.ExitStatus{Exited: true, Code: code}, nil
+	}
+	running, err := engine.IsRunning(ctx, name)
+	if err != nil {
+		return none, failed(err)
+	}
+	if running {
+		return none, nil
+	}
+	// It may have exited between the two reads.
+	if code, exited, err = engine.ExitCode(ctx, name); err != nil {
+		return none, failed(err)
+	}
+	if !exited {
+		code = -1
+	}
+	return serviceplane.ExitStatus{Exited: true, Code: code}, nil
+}
+
+// RestartContainer replaces the named container of svc's running instance.
+// In a sandbox only that container is stopped, removed and started again,
+// joined to the sandbox: the other containers, the ports and the endpoint
+// stay, and the instance's identity is delivered anew into the directory its
+// containers mount. An instance whose sandbox or credential directory is gone
+// answers serviceplane.ErrSandboxLost. On an engine without sandboxes the
+// container is the instance, and is launched again at its endpoint.
+//
+// In a sandbox nothing is stopped before the new container's spec, identity
+// and image are at hand. The instance's probes start over.
+func (l *containerLauncher) RestartContainer(ctx context.Context, svc *serviceplane.Service, container string) error {
+	engine, err := l.owner(svc, false)
+	if err != nil {
+		return err
+	}
+	sandboxes, sandboxed := engine.(serviceSandboxes)
+	failed := func(err error) error {
+		return fmt.Errorf("restart container %q of %s/%s: %w", container, svc.Tenant, svc.Name, err)
+	}
+	unit, err := serviceUnitOf(&svc.Manifest, sandboxed)
+	if err != nil {
+		return failed(err)
+	}
+	running := unit.running()
+	at := slices.IndexFunc(running, func(c serviceplane.Container) bool { return c.Name == container })
+	if at < 0 {
+		return failed(fmt.Errorf("%w: the unit runs no such container", errServiceUnenforceable))
+	}
+	if !sandboxed {
+		// The instance's host port is free again only once it has stopped.
+		if err := ignoreContainerNotFound(engine.Stop(ctx, unitContainerName(svc, container, false))); err != nil {
+			return failed(err)
+		}
+		return l.Launch(ctx, svc)
+	}
+	base, measured, err := instanceSpec(engine, svc, nil)
+	if err != nil {
+		return err
+	}
+	// The directory is refreshed, never recreated: the unit's other
+	// containers have it mounted.
+	dir := l.credentialDir(svc)
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		return failed(fmt.Errorf("%w: its credentials are gone: %w", serviceplane.ErrSandboxLost, err))
+	}
+	if err := l.Refresh(ctx, svc); err != nil {
+		return failed(err)
+	}
+	mountIdentity(base, dir)
+	cfg, err := l.deliverConfig(svc, base)
+	if err != nil {
+		return err
+	}
+	if measured {
+		ctx = tenantctx.WithTenant(ctx, svc.Tenant)
+	}
+	if err := engine.Pull(ctx, containerImage(running[at])); err != nil {
+		return failed(err)
+	}
+	name := unitContainerName(svc, container, true)
+	if err := ignoreContainerNotFound(engine.Stop(ctx, name)); err != nil {
+		return failed(err)
+	}
+	// Until here the container may still run, and its probes report again.
+	l.health.stop(serviceInstanceName(svc))
+	if err := ignoreContainerNotFound(engine.Remove(ctx, name)); err != nil {
+		return failed(err)
+	}
+	spec := sandboxedSpec(base, svc, running[at])
+	id, err := sandboxes.RunInSandbox(ctx, serviceInstanceName(svc), spec)
+	if err == nil && id == "" {
+		err = errors.New("the engine answered no container ID")
+	}
+	if err != nil {
+		if errors.Is(err, orchestration.ErrContainerNotFound) {
+			err = fmt.Errorf("%w: %w", serviceplane.ErrSandboxLost, err)
+		}
+		errs := []error{failed(err)}
+		if id != "" {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), serviceCleanupTimeout)
+			defer cancel()
+			errs = append(errs, ignoreContainerNotFound(engine.Stop(cleanup, id)), ignoreContainerNotFound(engine.Remove(cleanup, id)))
+		}
+		if len(spec.ConfigRefs) > 0 {
+			errs = append(errs, cfg.cleanup())
+		}
+		return errors.Join(errs...)
+	}
+	svc.Config = cfg.resolutions()
+	// A recovery that ran beside this restart may have started a monitor.
 	l.health.stop(serviceInstanceName(svc))
 	l.health.start(svc, engine, 0)
 	return nil
@@ -882,10 +1046,7 @@ func launchUnit(ctx context.Context, engine serviceContainers, sandboxes service
 		return fail(fmt.Errorf("create the sandbox of %s/%s: %w", svc.Tenant, svc.Name, err))
 	}
 	run := func(c serviceplane.Container) (string, error) {
-		spec := unitContainerSpec(base, svc, c, true)
-		// The network, the ports, the resource limits and the volume claims
-		// are the sandbox's.
-		spec.Network, spec.Ports, spec.MemoryBytes, spec.MilliCPU, spec.Volumes = "", nil, 0, 0, nil
+		spec := sandboxedSpec(base, svc, c)
 		id, err := sandboxes.RunInSandbox(ctx, sandboxID, spec)
 		if id != "" {
 			started = append(started, id)
@@ -1000,6 +1161,15 @@ func unitContainerSpec(base *orchestration.ContainerSpec, svc *serviceplane.Serv
 	return &spec
 }
 
+// sandboxedSpec is unitContainerSpec for a container that joins the
+// instance's sandbox, which holds the network, the ports, the resource limits
+// and the volume claims.
+func sandboxedSpec(base *orchestration.ContainerSpec, svc *serviceplane.Service, c serviceplane.Container) *orchestration.ContainerSpec {
+	spec := unitContainerSpec(base, svc, c, true)
+	spec.Network, spec.Ports, spec.MemoryBytes, spec.MilliCPU, spec.Volumes = "", nil, 0, 0, nil
+	return spec
+}
+
 func copyStringMap(m map[string]string) map[string]string {
 	if m == nil {
 		return nil
@@ -1106,36 +1276,21 @@ func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.Contain
 	return nil
 }
 
-// healthServed refuses the liveness probes and restart policies this node
-// does not run yet (row unit-health) and the readiness and startup probes it
-// cannot run: a launch that dropped them would serve an instance nothing
-// checks and leave down one its policy restarts. No policy is applied, so
-// every policy a manifest names is refused, Always too; a manifest that names
-// none is accepted.
+// healthServed refuses the probes this node cannot run: a launch that dropped
+// one would serve an instance nothing checks.
 func healthServed(m *serviceplane.Manifest) error {
 	for i, c := range m.Containers {
-		if c.LivenessProbe != nil {
-			return &serviceplane.ProbeError{
-				Field:  fmt.Sprintf("containers[%d].livenessProbe", i),
-				Reason: fmt.Sprintf("container %q sets a livenessProbe, which this node does not run", c.Name),
-			}
-		}
 		for _, p := range []struct {
 			name  string
 			probe *serviceplane.Probe
 		}{
 			{"readinessProbe", c.ReadinessProbe},
+			{"livenessProbe", c.LivenessProbe},
 			{"startupProbe", c.StartupProbe},
 		} {
 			if reason := probeUnreachable(m, p.probe); reason != "" {
 				return &serviceplane.ProbeError{Field: fmt.Sprintf("containers[%d].%s", i, p.name), Reason: reason}
 			}
-		}
-	}
-	if m.RestartPolicy != "" {
-		return &serviceplane.ManifestError{
-			Field:  "restartPolicy",
-			Reason: fmt.Sprintf("%q is a restart policy this node does not apply", m.RestartPolicy),
 		}
 	}
 	return nil
@@ -1172,8 +1327,7 @@ func (l *containerLauncher) EnforcesIsolation(class serviceplane.IsolationClass)
 }
 
 // AdmitManifest refuses a manifest this launcher would refuse at every
-// launch: a liveness probe or a restart policy, which it does not run, a probe
-// over the network it cannot reach the instance for, or an isolation class it
+// launch: a probe over the network it cannot reach the instance for, or an isolation class it
 // has no engine for (engineFor), a confidential-vm unit without a sandbox
 // provider with serviceplane.ErrSandboxProvider. The plane asks it before it
 // stores the record or issues a grant (serviceplane ManifestAdmitter); it
