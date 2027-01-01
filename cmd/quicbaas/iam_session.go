@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -454,7 +455,10 @@ func getCurrentSessionID() (string, error) {
 	return "", errors.Newf(errors.ErrInvalidInput, "iam.session", "no session ID found in token")
 }
 
-// getCurrentUserID extracts the user ID from the stored JWT token.
+// getCurrentUserID reads the ID of the signed-in user from the stored token: the
+// claim uid, which carries the account number the server expects, otherwise
+// user_id, otherwise sub. The subject can be an email or a user name, so it is
+// the last choice.
 func getCurrentUserID() (string, error) {
 	// Get the default token path
 	tokenPath, err := cli.GetDefaultTokenPath()
@@ -482,18 +486,41 @@ func getCurrentUserID() (string, error) {
 	}
 
 	// Parse the claims
-	var claims map[string]interface{}
+	var claims map[string]json.RawMessage
 	if err := json.Unmarshal(payload, &claims); err != nil {
 		return "", errors.Wrapf(err, errors.ErrInvalidInput, "iam.session", "failed to parse token claims")
 	}
 
-	// Extract user ID (typically stored as "sub" claim)
-	if sub, ok := claims["sub"].(string); ok {
-		return sub, nil
+	if uid, ok := accountClaim(claims["uid"]); ok {
+		return uid, nil
 	}
-	if userID, ok := claims["user_id"].(string); ok {
+	if userID, ok := stringClaim(claims["user_id"]); ok && userID != "" {
 		return userID, nil
+	}
+	if sub, ok := stringClaim(claims["sub"]); ok {
+		return sub, nil
 	}
 
 	return "", errors.Newf(errors.ErrInvalidInput, "iam.session", "no user ID found in token")
+}
+
+// accountClaim reads an account number: a non-empty string or a whole number,
+// whose digits are kept as the token carries them.
+func accountClaim(raw json.RawMessage) (string, bool) {
+	if text, ok := stringClaim(raw); ok {
+		return text, text != ""
+	}
+	number := string(raw)
+	_, err := strconv.ParseUint(number, 10, 64)
+	return number, err == nil
+}
+
+// stringClaim reads a claim that is a JSON string; ok is false for an absent
+// claim, for null and for any other type.
+func stringClaim(raw json.RawMessage) (text string, ok bool) {
+	var value *string
+	if err := json.Unmarshal(raw, &value); err != nil || value == nil {
+		return "", false
+	}
+	return *value, true
 }
