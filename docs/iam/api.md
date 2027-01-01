@@ -1021,6 +1021,20 @@ and its session record. Other logins of the caller go on. The access token that
 authorized the request is ended last, so a sign-out that failed can be repeated
 with it.
 
+Over gRPC, a sign-out and the `SessionService` methods take a token that is
+bound to a client certificate (`cnf` `x5t#S256`) only on a connection that
+presents that certificate. Without it, with another certificate and over the
+Unix socket the call is `Unauthenticated` and nothing is ended.
+
+An access token issued before the upgrade does not record its renewal chain.
+While one of the account is live, ending or keeping a single session can be refused with the
+conflict below; ending all sessions works, and the refusal stops when that
+token expires.
+
+In the embedded SDK transport the host must bind the caller's identity: a call
+that ends a session without one is refused with a permission error and ends
+nothing.
+
 | Status | Meaning |
 |--------|---------|
 | `200` | The login is ended |
