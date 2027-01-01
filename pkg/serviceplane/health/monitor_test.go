@@ -281,6 +281,26 @@ func TestMonitor_Thresholds(t *testing.T) {
 		})
 	})
 
+	t.Run("readiness of a container that is never ready", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			n := newNode(t, map[string]script{"ready": exits(
+				1, 1, // not enough failures
+				0, 1, 1, 5, // not ready at 5, once
+				6, 6, 6, 6,
+				0, 0, // ready at 11
+			)})
+			n.start(serviceplane.Container{Name: "main", ReadinessProbe: execProbe("ready", 1, 3, 2)})
+			unready := "5s unready: readiness probe: command exited with code 5"
+
+			n.until(between(4))
+			assert.Empty(t, n.reportsOf("main"))
+			n.until(between(10))
+			assert.Equal(t, []string{unready}, n.reportsOf("main"))
+			n.until(between(30))
+			assert.Equal(t, []string{unready, "11s ready"}, n.reportsOf("main"))
+		})
+	})
+
 	t.Run("liveness", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			n := newNode(t, map[string]script{"live": exits(
@@ -451,10 +471,11 @@ func TestMonitor_ReportsOfAContainerNeverOverlap(t *testing.T) {
 }
 
 func TestMonitor_StopEndsEveryLoop(t *testing.T) {
-	// Every failure of these would be reported.
+	// Every failure of these would be reported, but for the readiness probe,
+	// which ends one failure short of its threshold.
 	probed := func() []serviceplane.Container {
 		return []serviceplane.Container{
-			{Name: "main", LivenessProbe: timed(execProbe("blocked", 1, 1, 1), 30), ReadinessProbe: execProbe("ready", 1, 1, 1)},
+			{Name: "main", LivenessProbe: timed(execProbe("blocked", 1, 1, 1), 30), ReadinessProbe: execProbe("ready", 1, 4, 1)},
 			{Name: "sidecar", StartupProbe: timed(execProbe("startup", 1, 1, 1), 30), LivenessProbe: execProbe("never", 1, 1, 1)},
 			{Name: "late", LivenessProbe: delayed(execProbe("never", 1, 1, 1), 40)},
 		}

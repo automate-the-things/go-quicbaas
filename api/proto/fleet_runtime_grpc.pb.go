@@ -40,6 +40,7 @@ const (
 	FleetRuntime_ExecSession_FullMethodName     = "/quicbaas.fleet.runtime.v1.FleetRuntime/ExecSession"
 	FleetRuntime_SigningRelay_FullMethodName    = "/quicbaas.fleet.runtime.v1.FleetRuntime/SigningRelay"
 	FleetRuntime_RemoveWorkspace_FullMethodName = "/quicbaas.fleet.runtime.v1.FleetRuntime/RemoveWorkspace"
+	FleetRuntime_ResumeSession_FullMethodName   = "/quicbaas.fleet.runtime.v1.FleetRuntime/ResumeSession"
 	FleetRuntime_StartUnit_FullMethodName       = "/quicbaas.fleet.runtime.v1.FleetRuntime/StartUnit"
 	FleetRuntime_StopUnit_FullMethodName        = "/quicbaas.fleet.runtime.v1.FleetRuntime/StopUnit"
 	FleetRuntime_RestartUnit_FullMethodName     = "/quicbaas.fleet.runtime.v1.FleetRuntime/RestartUnit"
@@ -109,6 +110,15 @@ type FleetRuntimeClient interface {
 	// (go-quicbaas#777). The daemon removes it under its own projects root
 	// only, never through a link, and refuses one a live session holds.
 	RemoveWorkspace(ctx context.Context, in *RemoveWorkspaceRequest, opts ...grpc.CallOption) (*RemoveWorkspaceResponse, error)
+	// ResumeSession starts a new agent process for a persistent session whose
+	// process a restart of this daemon ended, under the ID the session already
+	// has. The caller is authorized as for Spawn, and the spawn configuration
+	// passes every check a new session's does. One resume of a session runs at
+	// a time: a second call waits for it, and a repeated call gets the same
+	// answer. The daemon refuses a session it holds without having resumed it
+	// with ALREADY_EXISTS and one of another tenant with NOT_FOUND.
+	// A daemon that predates this call answers UNIMPLEMENTED.
+	ResumeSession(ctx context.Context, in *ResumeSessionRequest, opts ...grpc.CallOption) (*ResumeSessionResponse, error)
 	// StartUnit starts one unit this daemon supervises and answers once it is
 	// ready. It starts no other unit: one whose dependency is not running is
 	// refused.
@@ -264,6 +274,16 @@ func (c *fleetRuntimeClient) RemoveWorkspace(ctx context.Context, in *RemoveWork
 	return out, nil
 }
 
+func (c *fleetRuntimeClient) ResumeSession(ctx context.Context, in *ResumeSessionRequest, opts ...grpc.CallOption) (*ResumeSessionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ResumeSessionResponse)
+	err := c.cc.Invoke(ctx, FleetRuntime_ResumeSession_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *fleetRuntimeClient) StartUnit(ctx context.Context, in *UnitRequest, opts ...grpc.CallOption) (*UnitResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(UnitResponse)
@@ -367,6 +387,15 @@ type FleetRuntimeServer interface {
 	// (go-quicbaas#777). The daemon removes it under its own projects root
 	// only, never through a link, and refuses one a live session holds.
 	RemoveWorkspace(context.Context, *RemoveWorkspaceRequest) (*RemoveWorkspaceResponse, error)
+	// ResumeSession starts a new agent process for a persistent session whose
+	// process a restart of this daemon ended, under the ID the session already
+	// has. The caller is authorized as for Spawn, and the spawn configuration
+	// passes every check a new session's does. One resume of a session runs at
+	// a time: a second call waits for it, and a repeated call gets the same
+	// answer. The daemon refuses a session it holds without having resumed it
+	// with ALREADY_EXISTS and one of another tenant with NOT_FOUND.
+	// A daemon that predates this call answers UNIMPLEMENTED.
+	ResumeSession(context.Context, *ResumeSessionRequest) (*ResumeSessionResponse, error)
 	// StartUnit starts one unit this daemon supervises and answers once it is
 	// ready. It starts no other unit: one whose dependency is not running is
 	// refused.
@@ -419,6 +448,9 @@ func (UnimplementedFleetRuntimeServer) SigningRelay(grpc.BidiStreamingServer[Sig
 }
 func (UnimplementedFleetRuntimeServer) RemoveWorkspace(context.Context, *RemoveWorkspaceRequest) (*RemoveWorkspaceResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method RemoveWorkspace not implemented")
+}
+func (UnimplementedFleetRuntimeServer) ResumeSession(context.Context, *ResumeSessionRequest) (*ResumeSessionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResumeSession not implemented")
 }
 func (UnimplementedFleetRuntimeServer) StartUnit(context.Context, *UnitRequest) (*UnitResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method StartUnit not implemented")
@@ -614,6 +646,24 @@ func _FleetRuntime_RemoveWorkspace_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _FleetRuntime_ResumeSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResumeSessionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FleetRuntimeServer).ResumeSession(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: FleetRuntime_ResumeSession_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FleetRuntimeServer).ResumeSession(ctx, req.(*ResumeSessionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _FleetRuntime_StartUnit_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(UnitRequest)
 	if err := dec(in); err != nil {
@@ -720,6 +770,10 @@ var FleetRuntime_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RemoveWorkspace",
 			Handler:    _FleetRuntime_RemoveWorkspace_Handler,
+		},
+		{
+			MethodName: "ResumeSession",
+			Handler:    _FleetRuntime_ResumeSession_Handler,
 		},
 		{
 			MethodName: "StartUnit",

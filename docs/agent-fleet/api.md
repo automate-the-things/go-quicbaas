@@ -268,9 +268,18 @@ Declared nodes are not served over gRPC yet.
 
 The node's own service, `quicbaas.fleet.runtime.v1.FleetRuntime`
 (`api/proto/fleet_runtime.proto`), is served on `--bind` and called by the
-control plane: `Enroll`, `Spawn`, `Prompt`, `Status`, `Close`, `Heartbeat`
-(bidirectional stream), `Infer` (server stream), `ListModels`, `ExecSession`,
-`RemoveWorkspace`, `SigningRelay` and the unit verbs.
+control plane: `Enroll`, `Spawn`, `ResumeSession`, `Prompt`, `Status`, `Close`,
+`Heartbeat` (bidirectional stream), `Infer` (server stream), `ListModels`,
+`ExecSession`, `RemoveWorkspace`, `SigningRelay` and the unit verbs
+`StartUnit`, `StopUnit`, `RestartUnit` and `ListUnits`. `ResumeSession` starts a
+new process for a session a restart of the node took, with the permission and
+the checks of `Spawn`. With `check_only` it starts nothing and says whether it
+could: `ALREADY_EXISTS` when the node runs the session, the reason in
+`unsupported` when it cannot resume it, and an empty answer when it can.
+
+`PushEvents` ends with `PERMISSION_DENIED` when a node reports a session as lost
+that is not bound to it. The status detail `SessionFaultEvidence` names the
+session, and the node sends its other reports on a new stream.
 
 ### Unit verbs
 

@@ -63,7 +63,7 @@ default MCP port is 11443), `-token` (default none) and `-verbose`.
 
 ## Config file and workflows
 
-- [cluster-multicast-psk.yaml](cluster-multicast-psk.yaml), passed to `quicbaasd` with `--config`: nodes find each other by multicast (group `239.255.77.77`, port `63777`) and authenticate discovery with a pre-shared key.
+- [cluster-multicast-psk.yaml](cluster-multicast-psk.yaml), passed to `quicbaasd` with `--config`: nodes find each other by multicast (group `239.255.77.77`, port `63777`) and authenticate discovery with a pre-shared key. The file enables the seal, which secrets require. A node without a TPM starts sealed: unseal it with `quicbaas barrier init` the first time and `quicbaas barrier unseal` after each restart (see [docs/barrier/](../docs/barrier/)).
 - [orchestration/README.md](orchestration/README.md): two workflows that the orchestration engine runs with coding agents on a local Ollama.
 
 More: [Go SDK documentation](../docs/go-sdk/), [documentation index](../docs/README.md).
