@@ -1163,6 +1163,10 @@ func (v *Validator) validateSDLC(cfg *SDLCConfig) {
 		v.addError("sdlc.label_reconcile.forge_interval",
 			"must not be negative; zero takes the default and a negative spacing paces nothing")
 	}
+	if cfg.SecurityScanSweepInterval > SDLCSecurityScanMaxSweepInterval {
+		v.addError("sdlc.security_scan_sweep_interval",
+			"must be at most 24h; a longer one can pass over a whole week's scan. Zero takes the default (1h)")
+	}
 	v.validateSDLCForge(&cfg.Forge)
 	// NEGATIVE IS REFUSED, ZERO IS NOT: zero takes the module's defaults
 	// layer, while a negative value would abandon a parked task's question
@@ -1193,6 +1197,11 @@ func (v *Validator) validateSDLC(cfg *SDLCConfig) {
 	// with no provider is sdlc.ErrNoInferenceProvider; a check here would
 	// refuse the boot first with a message that carries neither.
 }
+
+// SDLCSecurityScanMaxSweepInterval is the longest accepted interval between
+// two weekly security scan passes. Each week then gets several passes, so one
+// that fails does not cost the week.
+const SDLCSecurityScanMaxSweepInterval = 24 * time.Hour
 
 // SDLCFirstResponderMinInterval mirrors sdlc.MinFirstResponderInterval: the
 // shortest sweep interval the first responder accepts.
