@@ -30,26 +30,31 @@ import (
 )
 
 // A qrdb tenant ID is retired for good when its engine tenant is deleted, so
-// a creation that a leader election interrupted must not be rolled back: the
-// caller could never create that ID again. A creation of a caller-supplied ID
+// a creation whose outcome is unknown must not be rolled back: the caller
+// could never create that ID again. A creation of a caller-supplied ID
 // therefore writes its tenant record first, marked unfinished
-// (Tenant.Provisioning), and clears the mark as its last step. When an
-// election outlasts the retries, the marked record and the engine tenant stay,
-// and the same request sent again takes the record over and finishes it. Only
-// a leader election keeps the ID: any other failure, a cancelled request
-// among them, is rolled back, and the ID is retired only when the rollback
-// deleted the creation's engine tenant. The marked record stays until the
-// request is repeated or the tenant is deleted.
+// (Tenant.Provisioning), and clears the mark as its last step. The marked
+// record and the engine tenant stay when an election outlasts the retries of
+// any step, when the engine reports a deadline or a cancellation of its own for
+// its create, and when the record's own update fails while the caller still
+// waits. The same request sent again takes the record over and finishes it. Any
+// other failure is rolled back, the caller's own cancelled request or passed
+// deadline among them, and the ID is retired only when the rollback deleted the
+// creation's engine tenant. The marked record stays until the request is
+// repeated or the tenant is deleted.
 //
 // The record also holds the creation for the one request working on it, on
 // every node: until TenantProvisioning.LeaseUntil, a repeated create and a
 // DELETE answer a conflict (409). A request that keeps the record gives the
 // lease up when it returns, unless its engine create ended with an unknown
-// outcome, as after a leader loss: that create may still commit, and a record
-// removed before it does would leave an engine tenant that nobody can delete.
+// outcome, as after a leader loss or a deadline that the engine reports: that
+// create may still commit, and a record removed before it does would leave an
+// engine tenant that nobody can delete.
 // The lease then ends tenantLateWriteGrace, one minute, after the request
 // returned, and the same request resumes the creation. After a node was lost,
-// the lease runs out within tenantCreationLease, five minutes.
+// the lease runs out within tenantCreationLease, five minutes. A DELETE holds
+// the record it marked in the same way: another one is a conflict until it
+// returns, or until its lease runs out.
 //
 // The record also proves which engine tenant is this tenant's. The engine
 // tenant is created under the creation's token name and renamed to the
@@ -93,16 +98,20 @@ type TenantProvisioning struct {
 	// EngineOwned is set, stored only, once the engine tenant is proven to be
 	// this creation's (or, while a deletion runs, this tenant's).
 	EngineOwned bool `json:"engine_owned,omitempty"`
-	// LeaseUntil is when the running call's hold on the creation ends,
-	// stored only. Until then no other request takes the creation over and
-	// no DELETE removes the record. A call that returns and keeps the record
-	// to be resumed gives it up, or shortens it when its engine create may
-	// still commit; the lease of a call that was lost runs out.
+	// LeaseUntil is when the running call's hold on the record ends, stored
+	// only. Until then no other request takes the creation over, and no other
+	// DELETE removes the record. A creation that returns and keeps the record
+	// gives it up, or shortens it to tenantLateWriteGrace when its engine
+	// create may still commit. A DELETE renews it before each step and gives
+	// it up when it fails; without an engine it keeps tenantLateWriteGrace
+	// when a write may still land. The lease of a call that was lost runs out.
 	LeaseUntil time.Time `json:"lease_until,omitzero"`
 	// Emptied is set, stored only, once a deletion has removed the tenant's
 	// users and prompts and what its own store holds beside its policies. A
 	// repeated DELETE then starts at the key, since that store may not open
-	// any more.
+	// any more. The policy sync of the server reads it too: while the policies
+	// of a deleting tenant cannot be loaded and none are remembered, only an
+	// emptied tenant's barrier and DELETE are exempt from the deny.
 	Emptied bool `json:"emptied,omitempty"`
 }
 
@@ -652,8 +661,8 @@ func unfinishedCreationError(id, reason string) error {
 // ends with the creation only; the caller's context is checked afterwards.
 // When the creation's own end cuts the create off, or the engine reports a
 // deadline or a cancellation of its own, its outcome is unknown and the record
-// stays, as after a leader loss. The create may then still commit, so release keeps the lease for tenantLateWriteGrace. One call may
-// send the create more than once, and a lost try may still commit after a
+// stays, as after a leader loss. The create may then still commit, so release
+// keeps the lease for tenantLateWriteGrace. One call may send the create more than once, and a lost try may still commit after a
 // later one was refused: a refusal rolls the creation back only when no
 // earlier try was lost. A try that finds the engine tenant existing settles
 // the lost ones, since the token name then proves whose it is.
@@ -951,7 +960,8 @@ func (c *tenantCreation) beginRollback(ctx context.Context) error {
 // it shortens the lease to tenantLateWriteGrace from now instead, and never
 // moves it later: the create may still commit, and until the lease ends the
 // same request and a DELETE are refused, so neither misses its engine tenant.
-// When the write of the lease fails too, the full lease runs out. It returns the tenant when it finds this call's own finished record.
+// When the write of the lease fails too, the full lease runs out. It returns
+// the tenant when it finds this call's own finished record.
 func (c *tenantCreation) release(ctx context.Context) *Tenant {
 	rbCtx, cancel := rollbackContext(ctx)
 	defer cancel()
