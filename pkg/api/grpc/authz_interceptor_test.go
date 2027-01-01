@@ -561,8 +561,8 @@ func TestAuthorizationInterceptor_NonSystemTenantBatchExecuteAndQuery(t *testing
 
 // TestGRPCPermissions_EveryMethodMapped is a descriptor-exhaustive guard that
 // enumerates every method in every registered broker service descriptor and
-// asserts it is either mapped in grpcMethodPermissions or declared public in
-// publicGRPCMethods. Any future RPC added to a registered service without a
+// asserts it is mapped in grpcMethodPermissions, declared public in
+// publicGRPCMethods or named in callerOwnedMethods. Any future RPC added to a registered service without a
 // corresponding authz mapping will fail this test, preventing silent
 // default-deny regressions from going unnoticed.
 func TestGRPCPermissions_EveryMethodMapped(t *testing.T) {
@@ -570,14 +570,14 @@ func TestGRPCPermissions_EveryMethodMapped(t *testing.T) {
 		for _, method := range desc.Methods {
 			fullMethod := "/" + desc.ServiceName + "/" + method.MethodName
 			_, _, mapped := grpcResourceAndAction(fullMethod)
-			if !mapped && !isPublicGRPCMethod(fullMethod) {
+			if !mapped && !isPublicGRPCMethod(fullMethod) && !callerOwnedMethods[fullMethod] {
 				t.Errorf("gRPC method %q is neither mapped in grpcMethodPermissions nor declared public; add a permission mapping or declare it public", fullMethod)
 			}
 		}
 		for _, stream := range desc.Streams {
 			fullMethod := "/" + desc.ServiceName + "/" + stream.StreamName
 			_, _, mapped := grpcResourceAndAction(fullMethod)
-			if !mapped && !isPublicGRPCMethod(fullMethod) {
+			if !mapped && !isPublicGRPCMethod(fullMethod) && !callerOwnedMethods[fullMethod] {
 				t.Errorf("gRPC stream method %q is neither mapped in grpcMethodPermissions nor declared public; add a permission mapping or declare it public", fullMethod)
 			}
 		}

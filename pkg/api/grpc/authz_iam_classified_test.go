@@ -41,8 +41,8 @@ func iamServiceMethodNames(t *testing.T) []string {
 }
 
 // TestIAMServiceEveryMethodClassified pins that every iam.proto method is in
-// exactly one of publicGRPCMethods, grpcMethodPermissions and
-// iamServiceRefusedMethods: none is refused only because nothing named it.
+// exactly one of publicGRPCMethods, callerOwnedMethods, grpcMethodPermissions
+// and iamServiceRefusedMethods: none is refused only because nothing named it.
 func TestIAMServiceEveryMethodClassified(t *testing.T) {
 	methods := iamServiceMethodNames(t)
 	assert.NotEmpty(t, methods)
@@ -53,6 +53,10 @@ func TestIAMServiceEveryMethodClassified(t *testing.T) {
 			count++
 			lists = append(lists, "publicGRPCMethods")
 		}
+		if callerOwnedMethods[method] {
+			count++
+			lists = append(lists, "callerOwnedMethods")
+		}
 		if _, ok := grpcMethodPermissions[method]; ok {
 			count++
 			lists = append(lists, "grpcMethodPermissions")
@@ -62,7 +66,7 @@ func TestIAMServiceEveryMethodClassified(t *testing.T) {
 			lists = append(lists, "iamServiceRefusedMethods")
 		}
 		assert.Equal(t, 1, count,
-			"%s must be in exactly one of publicGRPCMethods, grpcMethodPermissions and iamServiceRefusedMethods; found in %v",
+			"%s must be in exactly one of publicGRPCMethods, callerOwnedMethods, grpcMethodPermissions and iamServiceRefusedMethods; found in %v",
 			method, lists)
 	}
 }

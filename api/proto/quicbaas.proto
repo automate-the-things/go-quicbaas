@@ -226,9 +226,10 @@ service QuicBaaS {
   // Login authenticates a user and returns access tokens.
   rpc Login(LoginRequest) returns (LoginResponse);
 
-  // Logout revokes user tokens.
+  // Logout revokes user tokens. It needs an authenticated caller and no
+  // permission: it ends only the login of the token it is given.
   rpc Logout(LogoutRequest) returns (LogoutResponse) {
-      option (qrdb.v1.permission) = "user_authfactors:login";
+      option (qrdb.v1.permission) = "identity:gated";
   }
 
   // RefreshToken generates a new access token from a refresh token.
