@@ -314,37 +314,43 @@ func TestListApps_SharedClientID(t *testing.T) {
 }
 
 // TestUpdateApp_FailedWriteIsAnError proves a rotation whose write of the
-// legacy copy or of the record failed is an error, and that a repeat leaves no
-// copy with the old secret.
+// record failed is an error and keeps the record, that a repeat ends the old
+// secret, and that the legacy key is never written.
 func TestUpdateApp_FailedWriteIsAnError(t *testing.T) {
 	const clientID = "app_t1_rotated"
-	for name, key := range map[string]string{
-		"own legacy copy":    legacyAppKey(clientID),
-		"absent legacy copy": legacyAppKey(clientID),
-		"record":             appKey("t1", clientID),
-	} {
+	for name, copied := range map[string]bool{"own legacy copy": true, "absent legacy copy": false} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			kv := newMockKVStore()
-			_, digest := newSecret(t)
+			data := kv.(*mockKVStore).data
+			plaintext, digest := newSecret(t)
 			old := &Application{ClientID: clientID, TenantID: "t1", ClientSecret: digest}
 			putApp(t, kv, "t1", appKey("t1", clientID), old)
-			if name != "absent legacy copy" {
+			if copied {
 				putApp(t, kv, "t1", legacyAppKey(clientID), old)
 			}
-			broken := NewAppManager(NewBackendStorage(&writeFaultKV{guardedStoreKV: guardedStore(t, kv), key: key}), nil)
+			before := maps.Clone(data)
+			broken := NewAppManager(NewBackendStorage(&writeFaultKV{guardedStoreKV: guardedStore(t, kv), key: appKey("t1", clientID)}), nil)
 			if _, err := broken.RotateSecretInTenant(ctx, "t1", clientID); !errors.Is(err, errWriteFault) {
 				t.Fatalf("RotateSecretInTenant = %v, want the store's fault", err)
 			}
-			if _, err := NewAppManager(NewBackendStorage(kv), nil).RotateSecretInTenant(ctx, "t1", clientID); err != nil {
+			if !maps.EqualFunc(before, data, bytes.Equal) {
+				t.Error("the failed rotation changed the store")
+			}
+			// A fault of the legacy key does not reach a rotation.
+			storage := NewBackendStorage(&writeFaultKV{guardedStoreKV: guardedStore(t, kv), key: legacyAppKey(clientID)})
+			rotated, err := NewAppManager(storage, nil).RotateSecretInTenant(ctx, "t1", clientID)
+			if err != nil {
 				t.Fatalf("the repeated rotation: %v", err)
 			}
-			data := kv.(*mockKVStore).data
-			if !bytes.Equal(data[appKey("t1", clientID)], data[legacyAppKey(clientID)]) {
-				t.Error("the legacy copy is not the rotated record")
+			if !bytes.Equal(before[legacyAppKey(clientID)], data[legacyAppKey(clientID)]) {
+				t.Error("the rotation wrote the legacy key")
 			}
-			if bytes.Contains(data[legacyAppKey(clientID)], []byte(digest)) {
-				t.Error("the legacy copy still has the old secret")
+			if validByID(storage, clientID, plaintext) || validInTenant(t, storage, "t1", clientID, plaintext) {
+				t.Error("the old secret still authenticates")
+			}
+			if !validByID(storage, clientID, rotated.ClientSecret) || !validInTenant(t, storage, "t1", clientID, rotated.ClientSecret) {
+				t.Error("the new secret does not authenticate")
 			}
 		})
 	}
@@ -415,7 +421,11 @@ func TestAppWrites_LegacyCopyChangesOwnerMeanwhile(t *testing.T) {
 				if owner != "" {
 					putApp(t, kv, "t1", legacyAppKey(sharedClientID), &Application{ClientID: sharedClientID, TenantID: owner})
 				}
-				hooked := &readHookKV{guardedStoreKV: guardedStore(t, kv), key: legacyAppKey(sharedClientID), hook: func() {
+				read := legacyAppKey(sharedClientID)
+				if name == "update" {
+					read = appKey("t1", sharedClientID) // an update reads the record only
+				}
+				hooked := &readHookKV{guardedStoreKV: guardedStore(t, kv), key: read, hook: func() {
 					putApp(t, kv, "t2", legacyAppKey(sharedClientID), &Application{ClientID: sharedClientID, TenantID: "t2"})
 				}}
 				if err := write(NewBackendStorage(hooked)); err != nil {
@@ -438,7 +448,7 @@ func TestUpdateApp_RecordDeletedMeanwhile(t *testing.T) {
 	const clientID = "app_t1_gone"
 	kv := newMockKVStore()
 	seedScopedApp(t, kv, "t1", clientID)
-	hooked := &readHookKV{guardedStoreKV: guardedStore(t, kv), key: legacyAppKey(clientID), hook: func() {
+	hooked := &readHookKV{guardedStoreKV: guardedStore(t, kv), key: appKey("t1", clientID), hook: func() {
 		if err := NewBackendStorage(kv).DeleteAppByTenant(context.Background(), "t1", clientID); err != nil {
 			t.Errorf("DeleteAppByTenant: %v", err)
 		}
@@ -486,6 +496,13 @@ func TestAppWrites_LostEveryRoundIsAConflict(t *testing.T) {
 			if name == "delete tenant" && key == appKey("t1", clientID) {
 				continue // the deletion of a tenant takes the record as it is
 			}
+			if name == "update" && key == legacyAppKey(clientID) {
+				continue // an update does not touch the legacy key
+			}
+			reads := guardedAppRounds
+			if name == "delete" && key == legacyAppKey(clientID) {
+				reads++ // a delete reads both keys before its first write
+			}
 			t.Run(name+"/"+key, func(t *testing.T) {
 				kv := newMockKVStore()
 				seedTenantWithApp(t, kv, clientID)
@@ -500,8 +517,8 @@ func TestAppWrites_LostEveryRoundIsAConflict(t *testing.T) {
 				if conflict == nil || conflict.Code != dberrors.ErrConflict {
 					t.Errorf("write = %v, want a conflict", err)
 				}
-				if contended.reads != guardedAppRounds {
-					t.Errorf("%d rounds, want %d", contended.reads, guardedAppRounds)
+				if contended.reads != reads {
+					t.Errorf("%d reads, want %d", contended.reads, reads)
 				}
 				if !hasKey(t, kv, "t1", key) {
 					t.Errorf("%s is gone", key)
