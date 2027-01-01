@@ -30,14 +30,13 @@ func startupNames(cfg *config.Config) []string {
 	return names
 }
 
-// TestOrchestrationStartup_TheEmbeddedAgentIsUpBeforeAnythingDispatches is
-// the restart regression for go-quicbaas#981's review: the embedded agent's
-// startup sweep of orphaned workspace specs ran AFTER recovered jobs were
-// relaunched, so it could delete the spec of a session a recovered job had
-// just spawned, and a recovered job pinned to the embedded agent was refused
-// before the agent's dialer existed. The agent — sweeps and registration —
-// must come after the engine and before the SDLC runtime (whose backstops
-// dispatch) and before job recovery.
+// TestOrchestrationStartup_TheEmbeddedAgentIsUpBeforeAnythingDispatches: the
+// embedded agent — sweeps and registration — must come after the engine and
+// before the SDLC runtime (whose backstops dispatch) and before job recovery.
+// Its startup sweep of orphaned workspace specs, run AFTER recovered jobs are
+// relaunched, could delete the spec of a session a recovered job has just
+// spawned, and a recovered job pinned to the embedded agent is refused while
+// the agent's dialer does not exist (go-quicbaas#981).
 func TestOrchestrationStartup_TheEmbeddedAgentIsUpBeforeAnythingDispatches(t *testing.T) {
 	t.Parallel()
 	cfg := &config.Config{}
@@ -67,12 +66,11 @@ func TestOrchestrationStartup_RunsOnlyWhatIsEnabled(t *testing.T) {
 	}
 }
 
-// TestOrchestrationStartup_TheDispatcherStartsAfterJobRecovery is the
-// restart race of 2026-09-23: the dispatcher, started with the engine, swept
-// before recovery had re-acquired the resumed jobs' leases, released their
-// tasks back to the queue as if stranded, and later dispatched a second job
-// that superseded each resumed one. The dispatcher must be the step after
-// recover_jobs.
+// TestOrchestrationStartup_TheDispatcherStartsAfterJobRecovery: the dispatcher
+// must be the step after recover_jobs. Started earlier, it sweeps before
+// recovery has re-acquired the resumed jobs' leases, releases their tasks back
+// to the queue as if stranded, and later dispatches a second job that
+// supersedes each resumed one.
 func TestOrchestrationStartup_TheDispatcherStartsAfterJobRecovery(t *testing.T) {
 	t.Parallel()
 	cfg := &config.Config{}

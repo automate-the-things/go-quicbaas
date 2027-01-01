@@ -62,7 +62,7 @@ default MCP port is 11443), `-token` (default none) and `-verbose`.
 
 ## Config file and workflows
 
-- [cluster-multicast-psk.yaml](cluster-multicast-psk.yaml), passed to `quicbaasd` with `--config`: nodes find each other by multicast (group `239.255.77.77`, port `63777`) and authenticate discovery with a pre-shared key.
+- [cluster-multicast-psk.yaml](cluster-multicast-psk.yaml), passed to `quicbaasd` with `--config`: nodes find each other by multicast (group `239.255.77.77`, port `63777`) and authenticate discovery with a pre-shared key. The file enables the seal, which secrets require. A node without a TPM starts sealed: unseal it with `quicbaas barrier init` the first time and `quicbaas barrier unseal` after each restart (see [docs/barrier/](../docs/barrier/)).
 - [orchestration/README.md](orchestration/README.md): two workflows that the orchestration engine runs with coding agents on a local Ollama. Each folder has a `workflow-template.yaml` and a `run.sh`, which writes the generated project to an `output/` folder beside it:
   - [orchestration/tictactoe](orchestration/tictactoe/README.md): a tic-tac-toe game in JavaScript with a web front end
   - [orchestration/calculator](orchestration/calculator/README.md): a calculator web app in JavaScript
