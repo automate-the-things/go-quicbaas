@@ -1301,7 +1301,22 @@ type deprovisionOptions struct {
 	beforeDestroy func() error
 }
 
+// tenantDeletionChecker is the capability of a TenantStorage that can tell
+// whether its store has the guarded writes the deletion of a tenant needs. A
+// storage that wraps one with this capability passes the question on.
+type tenantDeletionChecker interface {
+	requireGuardedWrites(op string) error
+}
+
 func (m *DefaultTenantManager) deprovisionTenantWith(ctx context.Context, id string, opts deprovisionOptions) error {
+	// A storage that cannot delete a tenant refuses before anything of the
+	// tenant is removed: none of the steps below can be taken back.
+	if checker, ok := m.storage.(tenantDeletionChecker); ok {
+		if err := checker.requireGuardedWrites("iam.DeleteTenant"); err != nil {
+			return err
+		}
+	}
+
 	// Deprovision the tenant's users through the routed (qrdb-backed) user
 	// store so each user's broker profile and IDMap
 	// records are purged — state the legacy BackendStorage cascade no longer
@@ -1364,7 +1379,7 @@ func (m *DefaultTenantManager) deprovisionTenantWith(ctx context.Context, id str
 		if dberrors.IsNotFound(err) {
 			return NewTenantNotFoundError(id)
 		}
-		return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.DeleteTenant", "failed to delete tenant")
+		return dberrors.Wrapf(err, conflictOr(err, dberrors.ErrStorage), "iam.DeleteTenant", "failed to delete tenant")
 	}
 
 	// Engine-side cleanup: delete the tenant from the qrdb engine LAST so the
