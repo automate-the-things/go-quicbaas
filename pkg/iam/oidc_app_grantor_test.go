@@ -352,7 +352,7 @@ func TestAppGrantorGate_BlanksAroundScopes(t *testing.T) {
 		if _, err := mgr.UpdateAppInTenant(grantorContext("reader"), "tenant-1", app.ClientID, UpdateAppOptions{Scopes: &stored}); err != nil {
 			t.Fatalf("UpdateAppInTenant: %v", err)
 		}
-		if want := []string{"x:read", "x:read"}; !slices.Equal(asked.asked, want) {
+		if want := []string{"tenants:update", "x:read", "x:read"}; !slices.Equal(asked.asked, want) {
 			t.Fatalf("authorizer asked %q, want %q", asked.asked, want)
 		}
 		assertAppUnchanged(t, mgr, app.ClientID, "svc", stored)
@@ -420,7 +420,8 @@ func TestAppGrantorGate_BlankInTokenScope(t *testing.T) {
 }
 
 // revisionAuthorizer denies one permission in each policy revision and moves
-// to the next revision after every question, until the last.
+// to the next revision after every question about a scope, until the last. The
+// permission of the rotation is answered without a move, and not counted.
 type revisionAuthorizer struct {
 	denies []string
 	rules  []*DenyRuleSet
@@ -430,6 +431,12 @@ type revisionAuthorizer struct {
 
 func (a *revisionAuthorizer) Authorize(_ context.Context, _ *qrdbsdk.Identity, resource, action string) error {
 	denied := a.denies[a.live] == resource+":"+action
+	if resource+":"+action == string(RotateSecretPermission) {
+		if denied {
+			return &qrdbsdk.ABACPolicyDeniedError{}
+		}
+		return nil
+	}
 	a.asked++
 	a.live = min(a.live+1, len(a.denies)-1)
 	if denied {
@@ -490,6 +497,66 @@ func TestAppGrantorGate_PolicyReload(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAppGrantorGate_RoutePermission proves the permission of the request is
+// part of the decision on the scopes: its denial refuses, also when it comes
+// with a reload during the decision, an authorizer that cannot answer refuses
+// as unresolved, and only an update that names no permission is not asked.
+func TestAppGrantorGate_RoutePermission(t *testing.T) {
+	t.Parallel()
+	scopes := []string{"x:read"}
+	calls := map[string]func(m *AppManager, clientID string) error{
+		"rotation": func(m *AppManager, clientID string) error {
+			_, err := m.RotateSecretInTenant(grantorContext("reader"), "tenant-1", clientID)
+			return err
+		},
+		"update": func(m *AppManager, clientID string) error {
+			_, err := m.UpdateAppInTenant(grantorContext("reader"), "tenant-1", clientID,
+				UpdateAppOptions{Scopes: &scopes, RoutePermission: "tenants:update"})
+			return err
+		},
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			target := func(opts ...AppManagerOption) (*AppManager, *Application) {
+				return scopedRotationTarget(t, &fakePermissionResolver{client: newGrantorRBAC()}, scopes, opts...)
+			}
+			reloading := &revisionAuthorizer{denies: []string{"", "tenants:update"}, rules: []*DenyRuleSet{NewDenyRuleSet(nil), NewDenyRuleSet(nil)}}
+			for title, opts := range map[string][]AppManagerOption{
+				"denied": {withAuthorizer(&policyAuthorizer{denied: map[string]error{"tenants:update": &qrdbsdk.ABACPolicyDeniedError{}}})},
+				"denied after a reload": {withAuthorizer(reloading),
+					WithGrantorDenyRules(func() *DenyRuleSet { return reloading.rules[reloading.live] })},
+			} {
+				mgr, app := target(opts...)
+				var refused *RoutePermissionDeniedError
+				if err := call(mgr, app.ClientID); !errors.As(err, &refused) || refused.Permission != "tenants:update" || refused.ClientID != app.ClientID {
+					t.Fatalf("%s: err = %v, want *RoutePermissionDeniedError", title, err)
+				}
+				assertForbidden(t, refused)
+				if _, err := mgr.ValidateClient(context.Background(), app.ClientID, app.ClientSecret); err != nil {
+					t.Fatalf("%s: the secret must stay valid: %v", title, err)
+				}
+			}
+			mgr, app := target(withAuthorizer(&policyAuthorizer{denied: map[string]error{"tenants:update": errRBACUnavailable}}))
+			var unresolved *GrantorUnresolvedError
+			if err := call(mgr, app.ClientID); !errors.As(err, &unresolved) || !errors.Is(err, errRBACUnavailable) {
+				t.Fatalf("err = %v, want *GrantorUnresolvedError wrapping the outage", err)
+			}
+		})
+	}
+	t.Run("update without a permission", func(t *testing.T) {
+		t.Parallel()
+		asked := &policyAuthorizer{}
+		mgr, app := scopedRotationTarget(t, &fakePermissionResolver{client: newGrantorRBAC()}, scopes, withAuthorizer(asked))
+		if _, err := mgr.UpdateAppInTenant(grantorContext("reader"), "tenant-1", app.ClientID, UpdateAppOptions{Scopes: &scopes}); err != nil {
+			t.Fatalf("UpdateAppInTenant: %v", err)
+		}
+		if !slices.Equal(asked.asked, scopes) {
+			t.Fatalf("asked %v, want %v", asked.asked, scopes)
+		}
+	})
 }
 
 func TestRotateSecretGrantorGate_FailsClosed(t *testing.T) {
@@ -864,8 +931,9 @@ func TestAppGrantorGate_AuthorizerRequest(t *testing.T) {
 		if _, err := mgr.RotateSecretInTenant(grantorContext("kv-admin"), "tenant-1", app.ClientID); err != nil {
 			t.Fatalf("RotateSecretInTenant: %v", err)
 		}
-		if want := expandPermissionGrant("kv:*", qrdbsdk.AllPermissions()); len(want) < 2 || !slices.Equal(authorizer.asked, want) {
-			t.Fatalf("asked %v, want the registered members %v", authorizer.asked, want)
+		want := append([]string{"tenants:update"}, expandPermissionGrant("kv:*", qrdbsdk.AllPermissions())...)
+		if len(want) < 3 || !slices.Equal(authorizer.asked, want) {
+			t.Fatalf("asked %v, want the rotation's permission and the registered members %v", authorizer.asked, want)
 		}
 		for _, tenant := range authorizer.tenants {
 			if tenant != "tenant-1" {
@@ -883,12 +951,13 @@ func TestAppGrantorGate_AuthorizerRequest(t *testing.T) {
 		if _, err := mgr.RotateSecretInTenant(ctx, "tenant-1", app.ClientID); err != nil {
 			t.Fatalf("RotateSecretInTenant: %v", err)
 		}
-		if len(authorizer.identities) != 1 {
-			t.Fatalf("asked %d times, want once", len(authorizer.identities))
+		if len(authorizer.identities) != 2 {
+			t.Fatalf("asked %d times, want once for the rotation and once for the scope", len(authorizer.identities))
 		}
-		got := authorizer.identities[0]
-		if len(got.Roles) != 0 || !slices.Equal(got.ScopePermissions, []string{"x:read"}) || !auth.IsTokenSubject(got) {
-			t.Fatalf("asked with %+v, want the token identity as presented", got)
+		for _, got := range authorizer.identities {
+			if len(got.Roles) != 0 || !slices.Equal(got.ScopePermissions, []string{"x:read"}) || !auth.IsTokenSubject(got) {
+				t.Fatalf("asked with %+v, want the token identity as presented", got)
+			}
 		}
 	})
 
@@ -902,8 +971,13 @@ func TestAppGrantorGate_AuthorizerRequest(t *testing.T) {
 		if _, err := mgr.RotateSecretInTenant(ctx, "tenant-1", app.ClientID); err != nil {
 			t.Fatalf("RotateSecretInTenant: %v", err)
 		}
-		if len(authorizer.identities) != 1 || authorizer.identities[0].Subject != "bob" || !slices.Equal(authorizer.identities[0].Roles, []string{"reader"}) {
-			t.Fatalf("asked with %+v, want bob with the reader role", authorizer.identities)
+		if len(authorizer.identities) != 2 {
+			t.Fatalf("asked %d times, want once for the rotation and once for the scope", len(authorizer.identities))
+		}
+		for _, got := range authorizer.identities {
+			if got.Subject != "bob" || !slices.Equal(got.Roles, []string{"reader"}) {
+				t.Fatalf("asked with %+v, want bob with the reader role", got)
+			}
 		}
 	})
 
@@ -1329,14 +1403,15 @@ func TestDenyRuleSet_Unregistered(t *testing.T) {
 			for kind, set := range conditions {
 				policy := denyPolicy("tenant-1", qrdbsdk.ABACEffectDeny, tc.actions, tc.resources)
 				set(&policy.Spec.Rules[0], []qrdbsdk.ABACCondition{{Expression: "action == 'delete'"}})
-				got, bounded := NewDenyRuleSet([]*qrdbsdk.ABACPolicy{policy}).unregistered("tenant-1", tc.scope, registered)
+				got, open := NewDenyRuleSet([]*qrdbsdk.ABACPolicy{policy}).unregistered("tenant-1", tc.scope, registered)
+				bounded := len(open) == 0
 				if !slices.Equal(got, tc.want) || bounded == tc.unbounded {
 					t.Fatalf("conditions %s: deny %v on %v against %s = %v, bounded %t; want %v, bounded %t",
 						kind, tc.actions, tc.resources, tc.scope, got, bounded, tc.want, !tc.unbounded)
 				}
 			}
 			allow := NewDenyRuleSet([]*qrdbsdk.ABACPolicy{nil, denyPolicy("tenant-1", qrdbsdk.ABACEffectAllow, tc.actions, tc.resources)})
-			if got, bounded := allow.unregistered("tenant-1", tc.scope, registered); len(got) != 0 || !bounded {
+			if got, open := allow.unregistered("tenant-1", tc.scope, registered); len(got) != 0 || len(open) != 0 {
 				t.Fatal("an allow rule counted as a deny")
 			}
 		})
@@ -1361,7 +1436,7 @@ func TestDenyRuleSet_Tenants(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			set := NewDenyRuleSet([]*qrdbsdk.ABACPolicy{denyPolicy(tc.policyTenant, qrdbsdk.ABACEffectDeny, []string{"refund"}, []string{"orders"})})
-			if got, bounded := set.unregistered(tc.tenantID, "orders:*", nil); (len(got) == 1) != tc.want || !bounded {
+			if got, open := set.unregistered(tc.tenantID, "orders:*", nil); (len(got) == 1) != tc.want || len(open) != 0 {
 				t.Fatalf("policy of %q in %q = %v, want it to count: %v", tc.policyTenant, tc.tenantID, got, tc.want)
 			}
 		})

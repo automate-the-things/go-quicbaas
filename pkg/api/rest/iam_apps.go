@@ -24,6 +24,7 @@ import (
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -299,8 +300,15 @@ func (h *IAMHandler) UpdateApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The manager asks for the route's permission again, together with the
+	// scopes the request submits.
+	opts := req.Options()
+	if perm, ok := routePermissionFromContext(ctx); ok {
+		opts.RoutePermission = qrdbsdk.Permission(perm.resource + ":" + perm.action)
+	}
+
 	// Update app
-	app, err := mgr.UpdateAppInTenant(ctx, callerTenant, clientID, req.Options())
+	app, err := mgr.UpdateAppInTenant(ctx, callerTenant, clientID, opts)
 	if err != nil {
 		// The refusal names the first scope the caller does not hold: the
 		// scope is the caller's own input, so naming it discloses nothing.

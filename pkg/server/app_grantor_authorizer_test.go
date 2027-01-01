@@ -17,11 +17,13 @@ package server
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
@@ -31,7 +33,7 @@ import (
 // appRotationFixture is the attribute-deny server with an application manager
 // wired as initializeIAMComponents wires it, and one application in "acme"
 // that holds kv:get. alice (finance) and bob (eng) both hold a role that
-// grants kv:get; the deny policy selects finance.
+// grants kv:get and the rotation itself; the deny policy selects finance.
 type appRotationFixture struct {
 	attributeDenyFixture
 	apps *iam.AppManager
@@ -44,7 +46,7 @@ func newAppRotationFixture(t *testing.T) appRotationFixture {
 	f := newAttributeDenyFixture(t)
 
 	// The node resolves the role's permissions; the store holds who has it.
-	role := iam.CreateRoleOptions{ID: "kv-reader", Name: "kv-reader", Permissions: []string{"kv:get"}}
+	role := iam.CreateRoleOptions{ID: "kv-reader", Name: "kv-reader", Permissions: []string{"kv:get", "tenants:update"}}
 	nodeRoles := iam.NewIdentityStore(iam.IdentityStoreOptions{
 		UserStorage: iam.NewMemoryStorage(),
 		RoleStorage: iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(newNodeBackedShardedClient(f.s.qrdbNode))),
@@ -61,7 +63,8 @@ func newAppRotationFixture(t *testing.T) appRotationFixture {
 		iam.WithGrantorPermissions(&serverPermissionResolver{server: f.s}),
 		iam.WithGrantorUsers(f.store),
 		iam.WithGrantorAuthorizer(f.s.storedUserNodeAuthorizer),
-		iam.WithGrantorDenyRules(f.s.liveDenyRules))
+		iam.WithGrantorDenyRules(f.s.liveDenyRules),
+		iam.WithGrantorDenyRuleAuthorizer(f.s.storedUserDenyAuthorizer))
 	r := appRotationFixture{attributeDenyFixture: f, apps: apps}
 	r.app = r.registerApp(t, "reader", "kv:get")
 	return r
@@ -88,11 +91,13 @@ func (f appRotationFixture) requireSecret(t *testing.T, secret string) {
 	require.NoError(t, err)
 }
 
-// kvTokenContext binds a bearer token of subject in "acme" with kv:get in its
-// scope. userID is the account it names, zero for a service token.
+var kvTokenScopes = []string{"tenants:update", "kv:get"}
+
+// kvTokenContext binds a bearer token of subject in "acme" whose scope is
+// kvTokenScopes, the rotation and kv:get. userID is the account it names, zero for a service token.
 func kvTokenContext(subject string, userID uint64) context.Context {
 	return qrdbsdk.WithIdentity(context.Background(), auth.MarkTokenSubject(&qrdbsdk.Identity{
-		Subject: subject, TenantID: "acme", ScopePermissions: []string{"kv:get"},
+		Subject: subject, TenantID: "acme", ScopePermissions: slices.Clone(kvTokenScopes),
 	}, userID))
 }
 
@@ -138,6 +143,38 @@ func TestAppGrantorGate_ServiceTokenOnTheNode(t *testing.T) {
 	_, err = f.apps.RotateSecretInTenant(service, "acme", f.app.ClientID)
 	require.ErrorIs(t, err, iam.ErrScopeNotGrantable)
 	f.requireSecret(t, rotated.ClientSecret)
+}
+
+// syncingAuthorizer runs sync once, after it allowed the named permission.
+type syncingAuthorizer struct {
+	qrdbsdk.Authorizer
+	after string
+	sync  func()
+}
+
+func (a *syncingAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	err := a.Authorizer.Authorize(ctx, identity, resource, action)
+	if sync := a.sync; err == nil && sync != nil && resource+":"+action == a.after {
+		a.sync = nil
+		sync()
+	}
+	return err
+}
+
+// publishPolicies makes policies the live set and publishes their deny rules,
+// as an ABAC sync does.
+func (f appRotationFixture) publishPolicies(t *testing.T, policies ...*iam.Policy) {
+	t.Helper()
+	live := make([]*qrdbsdk.ABACPolicy, 0, len(policies))
+	for _, policy := range policies {
+		converted, err := policyToABAC(policy)
+		require.NoError(t, err)
+		live = append(live, converted)
+	}
+	f.s.abacPolicyMu.Lock()
+	defer f.s.abacPolicyMu.Unlock()
+	require.NoError(t, f.s.qrdbNode.ABACPolicyReloader().Reload(live))
+	f.s.abacDenyRules = iam.NewDenyRuleSet(live)
 }
 
 // denyMissingAttribute loads one policy that denies subject every kv
@@ -243,7 +280,7 @@ func TestAuthorizeTokenAndStoredUser_Identities(t *testing.T) {
 	want := marked(map[string]string{"department": "eng"})
 	assert.Equal(t, want, recorder.asked[0].Attributes)
 	assert.Equal(t, []string{"token-role"}, recorder.asked[0].Roles)
-	assert.Equal(t, []string{"kv:get"}, recorder.asked[0].ScopePermissions)
+	assert.Equal(t, kvTokenScopes, recorder.asked[0].ScopePermissions)
 	assert.Equal(t, want, recorder.asked[1].Attributes)
 	assert.Equal(t, []string{"kv-reader"}, recorder.asked[1].Roles)
 	assert.Empty(t, recorder.asked[1].ScopePermissions)
@@ -257,7 +294,7 @@ func TestAuthorizeTokenAndStoredUser_Identities(t *testing.T) {
 	require.NoError(t, f.s.authorizeTokenAndStoredUser(ctx, recorder, service, "kv", "get"))
 	require.Len(t, recorder.asked, 1)
 	assert.Equal(t, marked(nil), recorder.asked[0].Attributes)
-	assert.Equal(t, []string{"kv:get"}, recorder.asked[0].ScopePermissions)
+	assert.Equal(t, kvTokenScopes, recorder.asked[0].ScopePermissions)
 	assert.Nil(t, service.Attributes)
 
 	certificate := &qrdbsdk.Identity{Subject: "admin", TenantID: "acme", Roles: []string{"admin"}}
@@ -269,25 +306,36 @@ func TestAuthorizeTokenAndStoredUser_Identities(t *testing.T) {
 }
 
 // TestNodeAuthorizer_TokenAttributes proves the node's authorizer gives every
-// platform token an attribute map, keeps the stored attributes, and passes any
-// other identity on unchanged.
+// platform token an attribute map, keeps the stored attributes of a user's
+// token, drops what a same-named user's record put on a service token, and
+// passes any other identity on unchanged.
 func TestNodeAuthorizer_TokenAttributes(t *testing.T) {
 	ctx := context.Background()
 	recorder := &identityRecorder{}
 	authorizer := &tokenAttributesAuthorizer{inner: recorder}
 
-	token := qrdbsdk.IdentityFromContext(kvTokenContext("service", 0))
-	require.NoError(t, authorizer.Authorize(ctx, token, "kv", "get"))
+	service := qrdbsdk.IdentityFromContext(kvTokenContext("service", 0))
+	require.NoError(t, authorizer.Authorize(ctx, service, "kv", "get"))
 	assert.NotEmpty(t, recorder.asked[0].Attributes)
-	assert.Nil(t, token.Attributes, "the caller's identity is not changed")
+	assert.Nil(t, service.Attributes, "the caller's identity is not changed")
 
+	token := qrdbsdk.IdentityFromContext(kvTokenContext("bob", 7))
+	token.Roles = []string{"kv-reader"}
 	token.Attributes = map[string]string{"department": "eng"}
 	require.NoError(t, authorizer.Authorize(ctx, token, "kv", "get"))
 	assert.Equal(t, auth.WithTokenAttributes(token, token.Attributes).Attributes, recorder.asked[1].Attributes)
+	assert.Equal(t, token.Roles, recorder.asked[1].Roles)
 
 	certificate := &qrdbsdk.Identity{Subject: "admin", TenantID: "acme"}
 	require.NoError(t, authorizer.Authorize(ctx, certificate, "kv", "get"))
 	assert.Same(t, certificate, recorder.asked[2])
 	require.NoError(t, authorizer.Authorize(ctx, nil, "kv", "get"))
 	assert.Nil(t, recorder.asked[3])
+
+	service.Roles = []string{"admin"}
+	service.RoleBindings = []qrdbauth.RoleBinding{{RoleID: "admin", TenantID: "acme"}}
+	service.Attributes = map[string]string{"clearance": "high"}
+	require.NoError(t, authorizer.Authorize(ctx, service, "kv", "get"))
+	assert.Equal(t, recorder.asked[0], recorder.asked[4], "the user's record does not count")
+	assert.Equal(t, []string{"admin"}, service.Roles, "the caller's identity is not changed")
 }

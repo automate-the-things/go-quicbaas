@@ -25,6 +25,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/permission"
 )
 
 // wildcardRotationFixture is the application rotation fixture with stored
@@ -94,9 +95,11 @@ func (f wildcardRotationFixture) requireRotates(t *testing.T, app *iam.Applicati
 
 // TestAppGrantorGate_DenyOnUnregisteredPermission proves a stored policy that
 // denies a permission nobody registered refuses the rotation of an application
-// whose wildcard scope covers it, for as long as the policy is live.
+// whose wildcard scope covers it, for as long as the policy is live. "*:*" is
+// only refused here: whether it rotates depends on which permissions the
+// process registered (TestAppGrantorGate_ReservedPermissionUnderWildcard).
 func TestAppGrantorGate_DenyOnUnregisteredPermission(t *testing.T) {
-	for _, scope := range []string{"orders:*", "*:*"} {
+	for _, scope := range []string{"orders:*", "*:refund", "*:*"} {
 		t.Run(scope, func(t *testing.T) {
 			f := newWildcardRotationFixture(t)
 			app := f.registerApp(t, "wild", scope)
@@ -113,9 +116,27 @@ func TestAppGrantorGate_DenyOnUnregisteredPermission(t *testing.T) {
 			_, err = f.apps.ValidateClient(context.Background(), app.ClientID, app.ClientSecret)
 			require.NoError(t, err, "a refused rotation keeps the secret")
 
-			f.syncPolicies(t)
-			f.requireRotates(t, app)
+			if scope != "*:*" {
+				f.syncPolicies(t)
+				f.requireRotates(t, app)
+			}
 		})
+	}
+}
+
+// TestAppGrantorGate_ReservedPermissionUnderWildcard proves a full wildcard is
+// refused once the process registered a permission only the Security Officer
+// may use, while every scope that does not cover it still rotates: the order
+// in which tests register permissions changes no other test here.
+func TestAppGrantorGate_ReservedPermissionUnderWildcard(t *testing.T) {
+	permission.Register()
+	f := newWildcardRotationFixture(t)
+	f.syncPolicies(t)
+	_, err := f.apps.RotateSecretInTenant(f.caller, "acme", f.registerApp(t, "all", "*:*").ClientID)
+	var refused *iam.ScopeNotGrantableError
+	require.ErrorAs(t, err, &refused)
+	for _, scope := range []string{"orders:*", "kv:*", "*:get", "*:refund"} {
+		f.requireRotates(t, f.registerApp(t, "wild", scope))
 	}
 }
 
@@ -126,14 +147,14 @@ func TestAppGrantorGate_DenyOnUnregisteredPermission(t *testing.T) {
 func TestAppGrantorGate_DenyOnRegisteredPermission(t *testing.T) {
 	f := newWildcardRotationFixture(t)
 	orders := f.registerApp(t, "orders", "orders:*")
-	all := f.registerApp(t, "all", "*:*")
+	gets := f.registerApp(t, "gets", "*:get")
 
 	f.syncPolicies(t, f.denyPolicy(f.subject, "kv", "get"))
 	f.requireRotates(t, orders)
 
 	f.syncPolicies(t, f.denyPolicy("mallory", "kv", "get"))
 	f.requireRotates(t, orders)
-	f.requireRotates(t, all)
+	f.requireRotates(t, gets)
 }
 
 // TestAppGrantorGate_WildcardDenyOfAnotherSubject proves the node decides a
@@ -143,15 +164,22 @@ func TestAppGrantorGate_DenyOnRegisteredPermission(t *testing.T) {
 func TestAppGrantorGate_WildcardDenyOfAnotherSubject(t *testing.T) {
 	f := newWildcardRotationFixture(t)
 	for _, tc := range []struct{ scope, resource string }{
-		{"*:get", "kv"}, {"kv:*", "kv"}, {"*:refund", "orders"}, {"orders:*", "orders"}, {"*:*", "orders"}, {"*:*", "**"},
+		{"*:get", "kv"}, {"kv:*", "kv"}, {"*:refund", "orders"}, {"orders:*", "orders"}, {"*:get", "**"}, {"kv:*", "**"},
 	} {
 		t.Run(tc.scope+" on "+tc.resource, func(t *testing.T) {
 			app := f.registerApp(t, "wild", tc.scope)
 			f.syncPolicies(t, f.denyPolicy(f.subject, tc.resource, "*"))
 			_, err := f.apps.RotateSecretInTenant(f.caller, "acme", app.ClientID)
-			var refused *iam.ScopeNotGrantableError
-			require.ErrorAs(t, err, &refused)
-			assert.Equal(t, tc.scope, refused.Scope)
+			if tc.resource == "**" {
+				// The rule denies the caller the rotation itself too.
+				var refused *iam.RoutePermissionDeniedError
+				require.ErrorAs(t, err, &refused)
+				assert.Equal(t, iam.RotateSecretPermission, refused.Permission)
+			} else {
+				var refused *iam.ScopeNotGrantableError
+				require.ErrorAs(t, err, &refused)
+				assert.Equal(t, tc.scope, refused.Scope)
+			}
 
 			f.syncPolicies(t, f.denyPolicy("mallory", tc.resource, "*"))
 			f.requireRotates(t, app)
@@ -159,20 +187,54 @@ func TestAppGrantorGate_WildcardDenyOfAnotherSubject(t *testing.T) {
 	}
 }
 
-// syncingAuthorizer runs sync once, after it allowed the named permission.
-type syncingAuthorizer struct {
-	qrdbsdk.Authorizer
-	after string
-	sync  func()
-}
+// TestAppGrantorGate_OpenDenyRule proves go-qrdb decides which caller an open
+// rule selects, one that no list of permissions answers because it reads the
+// resource or the action, or because its resource is a pattern: the rule
+// refuses the wildcard scope for a caller it selects, and nobody else.
+func TestAppGrantorGate_OpenDenyRule(t *testing.T) {
+	f := newWildcardRotationFixture(t)
+	noClearance := iam.Condition{Expression: "subject.user_attrs.clearance notexists"}
+	hasClearance := iam.Condition{Expression: "subject.user_attrs.clearance exists"}
+	isGet := iam.Condition{Expression: "action == 'get'"}
+	for name, tc := range map[string]struct {
+		scope, resource, action string
+		when, unless            []iam.Condition
+		// selects tells whether the rule's conditions hold for the caller.
+		selects bool
+	}{
+		"condition on the action":              {"kv:*", "kv", "*", []iam.Condition{isGet}, nil, true},
+		"exemption by action":                  {"kv:*", "kv", "*", nil, []iam.Condition{isGet}, true},
+		"condition on the resource":            {"*:get", "**", "get", []iam.Condition{{Expression: "resource == 'kv'"}}, nil, true},
+		"resource glob":                        {"*:get", "k*", "get", nil, nil, true},
+		"resource path glob":                   {"*:get", "kv/*", "get", nil, nil, true},
+		"resource variable":                    {"*:get", "${name}", "get", nil, nil, true},
+		"condition on a missing attribute":     {"kv:*", "kv", "*", []iam.Condition{isGet, noClearance}, nil, true},
+		"condition on an attribute":            {"kv:*", "kv", "*", []iam.Condition{isGet, hasClearance}, nil, false},
+		"exemption by a missing attribute":     {"*:get", "k*", "get", nil, []iam.Condition{noClearance}, false},
+		"condition on the caller, no resource": {"kv:*", "kv", "*", []iam.Condition{hasClearance}, nil, false},
+		"the same, missing":                    {"kv:*", "kv", "*", []iam.Condition{noClearance}, nil, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := f.registerApp(t, "wild", tc.scope)
+			deny := func(subject string) *iam.Policy {
+				policy := f.denyPolicy(subject, tc.resource, tc.action)
+				policy.Spec.Rules[0].When, policy.Spec.Rules[0].Unless = tc.when, tc.unless
+				return policy
+			}
+			f.syncPolicies(t, deny(f.subject))
+			if tc.selects {
+				_, err := f.apps.RotateSecretInTenant(f.caller, "acme", app.ClientID)
+				var refused *iam.ScopeNotGrantableError
+				require.ErrorAs(t, err, &refused)
+				assert.Equal(t, tc.scope, refused.Scope)
+			} else {
+				f.requireRotates(t, app)
+			}
 
-func (a *syncingAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
-	err := a.Authorizer.Authorize(ctx, identity, resource, action)
-	if sync := a.sync; err == nil && sync != nil && resource+":"+action == a.after {
-		a.sync = nil
-		sync()
+			f.syncPolicies(t, deny("mallory"))
+			f.requireRotates(t, app)
+		})
 	}
-	return err
 }
 
 // TestAppGrantorGate_SyncDuringDecision proves an ABAC sync in the middle of a

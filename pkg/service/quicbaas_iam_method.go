@@ -673,7 +673,12 @@ func (w *iamServiceWrapper) UpdateApp(ctx context.Context, req *UpdateAppRequest
 		return nil, err
 	}
 
-	app, err := am.UpdateAppInTenant(ctx, tenantID, req.ClientID, req.Options())
+	// The MCP tool, the caller of this method, is authorized with this
+	// permission; the manager asks for it again, together with the scopes the
+	// request submits.
+	opts := req.Options()
+	opts.RoutePermission = "tenants:update"
+	app, err := am.UpdateAppInTenant(ctx, tenantID, req.ClientID, opts)
 	if err != nil {
 		return nil, err
 	}

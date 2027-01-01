@@ -20,6 +20,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -658,8 +659,11 @@ func (a *IAMServiceAdapter) GetApp(ctx context.Context, tenantID, clientID strin
 	return a.appManager.GetAppInTenant(ctx, tenantID, clientID)
 }
 
-// UpdateApp updates an existing application.
+// UpdateApp updates an existing application. The manager asks for the method's
+// permission again, together with the scopes the request submits.
 func (a *IAMServiceAdapter) UpdateApp(ctx context.Context, tenantID, clientID string, opts iam.UpdateAppOptions) (*iam.Application, error) {
+	route := grpcMethodPermissions[iampb.IAMService_UpdateApp_FullMethodName]
+	opts.RoutePermission = qrdbsdk.Permission(route.resource + ":" + route.action)
 	return a.appManager.UpdateAppInTenant(ctx, tenantID, clientID, opts)
 }
 
