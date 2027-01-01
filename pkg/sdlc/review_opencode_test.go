@@ -118,9 +118,9 @@ func TestProjectBinding_CheckAgentsDecidesTheEndpoint(t *testing.T) {
 // TestOpencodeProviderConfig_PinsTheModelAndFencesEverythingElse reads the
 // rendered configuration the way opencode would: only the endpoint's
 // provider is enabled, every model slot and every built-in agent is the
-// review model, and delegation is denied.
+// review model, and delegation and opencode's own API are denied.
 func TestOpencodeProviderConfig_PinsTheModelAndFencesEverythingElse(t *testing.T) {
-	raw, err := opencodeProviderConfig(reviewQ8Host+"/", "review-q8:latest")
+	raw, err := opencodeProviderConfig(fixtureInference().Providers[0], reviewQ8Host+"/", "review-q8:latest")
 	if err != nil {
 		t.Fatalf("opencodeProviderConfig: %v", err)
 	}
@@ -153,6 +153,9 @@ func TestOpencodeProviderConfig_PinsTheModelAndFencesEverythingElse(t *testing.T
 	}
 	if config.Permission["task"] != "deny" || config.Tools["task"] {
 		t.Fatalf("delegation is not denied: permission=%v tools=%v", config.Permission, config.Tools)
+	}
+	if config.Permission["opencode_api"] != "deny" {
+		t.Fatalf("opencode's own API is not denied: permission=%v", config.Permission)
 	}
 	ollama := config.Provider["ollama"]
 	if ollama.Options["baseURL"] != reviewQ8Host+"/v1" {
@@ -194,10 +197,11 @@ func TestPlaceReviewer(t *testing.T) {
 			t.Fatalf("a codex reviewer with no pin was narrowed: %+v", req)
 		}
 	})
-	t.Run("a seat whose Agent is not defined is handed nothing", func(t *testing.T) {
+	t.Run("an endpoint seat whose Agent is not defined is refused, never spawned off its endpoint", func(t *testing.T) {
 		req := &orchestration.SpawnSessionRequest{AgentID: "gone"}
-		if err := placeReviewer(req, localQwenReviewer(), orchestration.Agent{}); err != nil {
-			t.Fatalf("placeReviewer: %v", err)
+		var mismatch *SeatEndpointMismatchError
+		if err := placeReviewer(req, localQwenReviewer(), orchestration.Agent{}); !errors.As(err, &mismatch) || !mismatch.HasEndpoint {
+			t.Fatalf("placeReviewer = %v, want the pinned endpoint refused", err)
 		}
 		if req.Env != nil {
 			t.Fatalf("an undefined Agent was handed a provider config: %+v", req.Env)

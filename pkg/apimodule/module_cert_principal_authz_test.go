@@ -72,7 +72,7 @@ const (
 )
 
 // agentPeerCert mints an agent client certificate shaped exactly like the one
-// the deploy service issues: Organization = tenant, OU = agents, and a
+// the deploy service issues: Organization = tenant, OU = tenant, and a
 // tenant-scoped SPIFFE SAN naming the daemon as a user of that tenant. The
 // SPIFFE SAN is what go-qrdb derives the identity's tenant from.
 func agentPeerCert(t *testing.T, tenantID, commonName string) *x509.Certificate {
@@ -92,7 +92,7 @@ func agentPeerCert(t *testing.T, tenantID, commonName string) *x509.Certificate 
 		Subject: pkix.Name{
 			CommonName:         commonName,
 			Organization:       []string{tenantID},
-			OrganizationalUnit: []string{"agents"},
+			OrganizationalUnit: []string{tenantID},
 		},
 		NotBefore:   time.Now().Add(-time.Hour),
 		NotAfter:    time.Now().Add(24 * time.Hour),

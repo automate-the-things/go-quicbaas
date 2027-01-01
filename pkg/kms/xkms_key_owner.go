@@ -139,13 +139,14 @@ func (kb *XKMSBackend) xkmsGetSymmetricKey(ctx context.Context, kid string) (kct
 	return xkms.GetSymmetricKey(ctx, kid)
 }
 
-// xkmsDeleteKey deletes the key under attrs through the test seam when set,
-// and through xkms.DeleteKey otherwise.
+// xkmsDeleteKey deletes the key material under attrs from this backend. Every
+// deletion of key material goes through it. go-xkms resolves the backend from
+// attrs.Backend and falls back to its default backend, not to StoreType, so
+// the delete names this backend; attrs itself is not changed.
 func (kb *XKMSBackend) xkmsDeleteKey(ctx context.Context, attrs *kctypes.KeyAttributes) error {
-	if kb.deleteKey != nil {
-		return kb.deleteKey(ctx, attrs)
-	}
-	return xkms.DeleteKey(ctx, attrs)
+	del := *attrs
+	del.Backend = string(kb.backendType)
+	return kb.storeWrite(func() error { return deleteXKMSKey(ctx, &del) })
 }
 
 // xkmsAEADOpenErrors are the errors an AEAD returns when a ciphertext does
@@ -357,7 +358,7 @@ func (kb *XKMSBackend) ownedXKMSSignerAs(ctx context.Context, keyID, algorithm, 
 	if _, ok := decodeXKMSKeyName(attrs.CN); !ok && parent == "" {
 		signer, err := xkms.SignerByID(ctx, identity)
 		if err != nil {
-			return nil, api.NewSignerRetrievalError("XKMSBackend.SignPSS", err)
+			return nil, api.NewSignerRetrievalError("XKMSBackend.signer", err)
 		}
 		return signer, nil
 	}
@@ -373,7 +374,7 @@ func (kb *XKMSBackend) ownedXKMSSignerAs(ctx context.Context, keyID, algorithm, 
 		if isXKMSMaterialAbsent(err) {
 			return nil, ErrKeyNotFound
 		}
-		return nil, api.NewSignerRetrievalError("XKMSBackend.SignPSS", err)
+		return nil, api.NewSignerRetrievalError("XKMSBackend.signer", err)
 	}
 	fp, err := xkmsPublicKeySHA256(signer)
 	if err != nil || fp != proof.PublicKeySHA256 {
@@ -425,7 +426,7 @@ func (kb *XKMSBackend) claimXKMSKeyAs(ctx context.Context, attrs *kctypes.KeyAtt
 	if err != nil {
 		return &XKMSKeyOwnershipError{Op: "write", Name: identity, Err: err}
 	}
-	if err := kb.keyNames.Put(ctx, record, value); err != nil {
+	if err := kb.storeWrite(func() error { return kb.keyNames.Put(ctx, record, value) }); err != nil {
 		return &XKMSKeyOwnershipError{Op: "write", Name: identity, Err: err}
 	}
 	return nil
@@ -447,12 +448,7 @@ func (kb *XKMSBackend) rollbackUnclaimedXKMSKey(ctx context.Context, attrs *kcty
 	// deadline, and is bounded on its own.
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), xkmsRollbackTimeout)
 	defer cancel()
-	// go-xkms resolves the backend from attrs.Backend and falls back to its
-	// default backend, not to StoreType; delete from the backend that created
-	// the key.
-	cleanup := *attrs
-	cleanup.Backend = string(kb.backendType)
-	if delErr := kb.xkmsDeleteKey(cleanupCtx, &cleanup); delErr != nil && !errors.Is(delErr, xkms.ErrKeyNotFound) {
+	if delErr := kb.xkmsDeleteKey(cleanupCtx, attrs); delErr != nil && !errors.Is(delErr, xkms.ErrKeyNotFound) {
 		return errors.Join(claimErr, &XKMSKeyOwnershipError{Op: "roll back", Name: attrs.CN, Err: delErr})
 	}
 	// The exportability record is written before the claim; a key that was
@@ -488,7 +484,7 @@ func (kb *XKMSBackend) releaseXKMSKeyIdentity(ctx context.Context, identity stri
 	if !ok {
 		return false, nil
 	}
-	if err := kb.keyNames.Delete(ctx, record); err != nil {
+	if err := kb.storeWrite(func() error { return kb.keyNames.Delete(ctx, record) }); err != nil {
 		if errors.Is(err, kctypes.ErrStorageNotFound) {
 			return false, nil
 		}

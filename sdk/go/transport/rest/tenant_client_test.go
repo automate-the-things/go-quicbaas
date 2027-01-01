@@ -515,7 +515,7 @@ func tenantRedirectOrigin(t *testing.T, target func(*httptest.Server) string, su
 
 // TestTenantClient_BearerRedirects pins that a bearer-carrying tenant verb
 // never follows a redirect to plaintext http or to another host:port: the
-// call fails with ErrInsecureRedirect (CodeForbidden) and the bearer never
+// call fails with transport.ErrInsecureRedirect (CodeForbidden) and the bearer never
 // reaches the target. A same-host https redirect is still followed.
 func TestTenantClient_BearerRedirects(t *testing.T) {
 	rows := []struct {
@@ -568,7 +568,7 @@ func TestTenantClient_BearerRedirects(t *testing.T) {
 							}
 							return
 						}
-						if !stderrors.Is(err, ErrInsecureRedirect) {
+						if !stderrors.Is(err, transport.ErrInsecureRedirect) {
 							t.Errorf("err = %v, want ErrInsecureRedirect", err)
 						}
 						if got := errors.Code(err); got != errors.CodeForbidden {
@@ -607,7 +607,7 @@ func TestTenantClient_SecretHopRefusalIsForbidden(t *testing.T) {
 		if errors.IsRetryable(err) {
 			t.Errorf("refusal is retryable: %v", err)
 		}
-		if stderrors.Is(err, ErrInsecureRedirect) {
+		if stderrors.Is(err, transport.ErrInsecureRedirect) {
 			t.Errorf("err = %v, want the secret-hop refusal, not ErrInsecureRedirect", err)
 		}
 	}

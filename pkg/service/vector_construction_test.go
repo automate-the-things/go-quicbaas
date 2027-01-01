@@ -22,6 +22,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
 	qbErrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -87,7 +89,7 @@ func (m *vecMockStorage) GetNamespaceInfo(ctx context.Context, namespace string)
 	if m.getNamespaceInfoFn != nil {
 		return m.getNamespaceInfoFn(ctx, namespace)
 	}
-	return nil, errors.New("namespace not found")
+	return nil, &qrdbtransport.NamespaceNotFoundError{Namespace: namespace}
 }
 
 func (m *vecMockStorage) GetStats(ctx context.Context, namespace string) (*interfaces.VectorStorageStats, error) {
@@ -355,6 +357,37 @@ func TestVectorService_GetNamespaceInfo_EmptyNamespace(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Nil(t, resp)
+}
+
+func TestVectorService_GetNamespaceInfo_ClassifiesStorageErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		storeErr error
+		notFound bool
+	}{
+		{"go-qrdb namespace not found", &qrdbtransport.NamespaceNotFoundError{Namespace: "docs"}, true},
+		{"typed not found", &qbErrors.QBError{Code: qbErrors.ErrNotFound, Op: "storage", Err: errors.New("missing")}, true},
+		{"storage failure", errors.New("read shard: i/o error"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storage := newVecMockStorage()
+			storage.getNamespaceInfoFn = func(context.Context, string) (*interfaces.VectorNamespaceInfo, error) {
+				return nil, tc.storeErr
+			}
+			svc, err := NewVectorService(storage, newVecTestLogger())
+			require.NoError(t, err)
+
+			_, err = svc.GetNamespaceInfo(tenantctx.WithSystem(context.Background()), &GetNamespaceInfoRequest{Namespace: "docs"})
+			require.Error(t, err)
+			assert.Equal(t, tc.notFound, qbErrors.IsNotFound(err))
+			if !tc.notFound {
+				var qe *qbErrors.QBError
+				require.True(t, errors.As(err, &qe))
+				assert.Equal(t, qbErrors.ErrInternal, qe.Code)
+				assert.ErrorIs(t, err, tc.storeErr)
+			}
+		})
+	}
 }
 
 func TestVectorService_UpsertVector_EmptyNamespace(t *testing.T) {

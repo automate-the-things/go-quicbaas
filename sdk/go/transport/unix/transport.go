@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/agents"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/policydocuments"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/prompt"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -184,6 +185,12 @@ func (t *Transport) SupportsSDLC() bool { return true }
 // SupportsPrompts declares the Prompts service on the Unix transport: every
 // request delegates to the gRPC transport verbatim, which carries it.
 func (t *Transport) SupportsPrompts() bool { return true }
+
+// SupportsPolicyDocuments declares the signed policy documents service on the
+// Unix transport: every request delegates to the gRPC transport verbatim.
+func (t *Transport) SupportsPolicyDocuments() bool { return true }
+
+var _ policydocuments.CapableTransport = (*Transport)(nil)
 
 var _ prompt.PromptsCapableTransport = (*Transport)(nil)
 

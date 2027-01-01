@@ -113,6 +113,28 @@ func (s *Store) CompareAndSwap(_ context.Context, key string, expected, next []b
 	return true, nil
 }
 
+// CompareAndDelete removes key only while it still holds expected, and
+// reports whether it did. An absent key, or one holding other bytes, is left
+// as it is.
+func (s *Store) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
+	if key == "" {
+		return false, &EmptyKeyError{Op: "compare-and-delete"}
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	held, err := s.engine.Get([]byte(key))
+	if err != nil {
+		return false, &OpError{Op: "compare-and-delete", Key: key, Cause: err}
+	}
+	if held == nil || !bytes.Equal(held, expected) {
+		return false, nil
+	}
+	if err := s.engine.Delete([]byte(key)); err != nil {
+		return false, &OpError{Op: "compare-and-delete", Key: key, Cause: err}
+	}
+	return true, nil
+}
+
 // Get retrieves a value by key. A missing key yields the canonical quicbaas
 // not-found error so callers can keep using errors.IsNotFound regardless of
 // which engine backs the store.

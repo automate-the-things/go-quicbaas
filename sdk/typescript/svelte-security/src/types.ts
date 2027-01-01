@@ -13,11 +13,12 @@
 
 /**
  * Local type definitions for the Barrier / Ceremony / Bootstrap security
- * components. These mirror the types exposed by `@quicbaas/sdk` so the
- * components compile cleanly even before the SDK rename has landed.
+ * components. They are the components' own contract and do not mirror the
+ * types of `@quicbaas/sdk`: names such as BarrierClient, CeremonyClient and
+ * BarrierUnsealRequest exist in both with different members.
  *
- * When the SDK rename completes the consumer can pass any object that
- * structurally matches these interfaces — the components remain unchanged.
+ * An SDK client therefore cannot be passed to a component directly. The
+ * consumer passes an adapter that implements these interfaces.
  */
 
 // ---------------------------------------------------------------------------
@@ -60,29 +61,6 @@ export interface BarrierStatus {
   cluster_name?: string;
 }
 
-/** BarrierInitRequest initializes a new Shamir barrier. */
-export interface BarrierInitRequest {
-  threshold: number;
-  total_shares: number;
-}
-
-/**
- * BarrierInitResponse is the result of a Shamir barrier init. The system
- * barrier is share-free (go-qrdb seals each share to an enrolled officer, who
- * claims it): it carries the counts and never `shares`. The per-tenant
- * barrier still returns its freshly minted `shares` once.
- */
-export interface BarrierInitResponse {
-  /** Per-tenant barrier only: the minted shares, returned exactly once. */
-  shares?: string[];
-  /** Threshold (M) required to unseal. */
-  threshold?: number;
-  /** Total shares (N) minted. */
-  total_shares?: number;
-  /** System barrier: shares go-qrdb sealed to enrolled officers. */
-  share_count?: number;
-}
-
 /** BarrierUnsealRequest submits one share toward unsealing. */
 export interface BarrierUnsealRequest {
   share: string;
@@ -97,12 +75,12 @@ export interface BarrierUnsealResponse {
 
 /**
  * BarrierClient is the structural contract the components use to talk to the
- * daemon. The frontend can pass either the SDK BarrierClient (post Phase 8)
- * or a thin adapter around the legacy SealClient — both satisfy this shape.
+ * daemon. The SDK BarrierClient does not satisfy it: its unseal takes a secret
+ * and returns nothing, and its status has other fields. The frontend passes an
+ * adapter, whose unseal calls the SDK's unsealWithShare.
  */
 export interface BarrierClient {
   status(): Promise<BarrierStatus>;
-  init(req: BarrierInitRequest): Promise<BarrierInitResponse>;
   unseal(req: BarrierUnsealRequest): Promise<BarrierUnsealResponse>;
 }
 

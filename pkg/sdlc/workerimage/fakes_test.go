@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -59,13 +60,14 @@ func testPins() softwarefactoryworker.Pins {
 
 func testConfig() Config {
 	return Config{
-		Repository: DefaultRepository,
-		SmokeModel: "claude-opus-5-5",
-		SmokeHost:  "agent-04",
-		Base:       "0.11.0-alpha",
-		Pins:       testPins(),
-		UID:        os.Getuid(),
-		GID:        os.Getgid(),
+		Repository:   DefaultRepository,
+		SmokeBackend: "claude",
+		SmokeModel:   "claude-opus-5-5",
+		SmokeHost:    "agent-04",
+		Base:         "0.11.0-alpha",
+		Pins:         testPins(),
+		UID:          os.Getuid(),
+		GID:          os.Getgid(),
 	}
 }
 
@@ -79,6 +81,7 @@ func labelsFor(claude, codex string) map[string]string {
 	labels := softwarefactoryworker.Build{Base: "0.11.0-alpha",
 		Agents: softwarefactoryworker.Agents{ClaudeCode: claude, Codex: codex, Gemini: testGemini}, Pins: testPins()}.Labels()
 	labels[softwarefactoryworker.LabelLanguages] = "go typescript yaml bash markdown"
+	labels[softwarefactoryworker.LabelHooks] = strings.Join(softwarefactoryworker.Hooks, " ")
 	return labels
 }
 

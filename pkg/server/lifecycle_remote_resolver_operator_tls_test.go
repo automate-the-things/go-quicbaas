@@ -218,7 +218,10 @@ func TestServer_TokenTrustOwnCAUsesTLSCAFile(t *testing.T) {
 	require.NoError(t, err)
 
 	tokenURL, certFile := operatorTokenServer(t)
+	// The embedded CA wrote the listener's chain to the path this boot
+	// defaulted.
 	srv.config.Security.TLSCAFile = certFile
+	srv.tlsCAFileDefaulted = true
 	srv.operatorListenerCert = false
 	srv.operatorListenerCAFile = ""
 

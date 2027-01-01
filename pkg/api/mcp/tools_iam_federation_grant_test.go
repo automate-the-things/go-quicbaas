@@ -221,6 +221,50 @@ func TestExecuteIAMFederationProviderSettingsNeedRolesAssign(t *testing.T) {
 			},
 		},
 		{
+			name:        "update naming default_roles and denied",
+			update:      true,
+			args:        map[string]interface{}{"tenant_id": "tenant123", "id": "prov_idp", "default_roles": []interface{}{"admin"}},
+			authz:       &grantRecordingAuthorizer{},
+			wantErr:     true,
+			wantDenied:  true,
+			wantDecided: true,
+		},
+		{
+			name:        "update naming default_roles with the grant",
+			update:      true,
+			args:        map[string]interface{}{"tenant_id": "tenant123", "id": "prov_idp", "default_roles": []interface{}{"admin"}},
+			authz:       &grantRecordingAuthorizer{grantRolesAssign: true},
+			wantDecided: true,
+		},
+		{
+			name:        "update setting auto_provision and denied",
+			update:      true,
+			args:        map[string]interface{}{"tenant_id": "tenant123", "id": "prov_idp", "auto_provision": true},
+			authz:       &grantRecordingAuthorizer{},
+			wantErr:     true,
+			wantDenied:  true,
+			wantDecided: true,
+		},
+		{
+			name:        "update setting auto_provision with the grant",
+			update:      true,
+			args:        map[string]interface{}{"tenant_id": "tenant123", "id": "prov_idp", "auto_provision": true},
+			authz:       &grantRecordingAuthorizer{grantRolesAssign: true},
+			wantDecided: true,
+			check: func(t *testing.T, written *iam.ExternalProvider) {
+				assert.True(t, written.AutoProvision)
+			},
+		},
+		{
+			name:   "update turning auto_provision off",
+			update: true,
+			args:   map[string]interface{}{"tenant_id": "tenant123", "id": "prov_idp", "auto_provision": false},
+			authz:  &grantRecordingAuthorizer{},
+			check: func(t *testing.T, written *iam.ExternalProvider) {
+				assert.False(t, written.AutoProvision)
+			},
+		},
+		{
 			name:        "update re-pointing a provisioning provider and denied",
 			update:      true,
 			stored:      iam.ExternalProvider{AutoProvision: true},

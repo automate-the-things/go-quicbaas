@@ -16,6 +16,7 @@ package sdlc
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -30,6 +31,109 @@ func aiNativeBinding() *ProjectBinding {
 	b.Readiness.RequireAcceptanceCriteria = true
 	b.Readiness.SkipDependencies = false
 	return b
+}
+
+// TestProjectBinding_Validate_UnknownTierRefused refuses a tier nobody
+// defined, under both profiles, and admits each defined one and the empty one.
+func TestProjectBinding_Validate_UnknownTierRefused(t *testing.T) {
+	for _, profile := range []SDLCProfile{ProfileStandard, ProfileAINative} {
+		for _, tier := range []AutonomyTier{"", AutonomyReview, AutonomyMerge, AutonomyProduction} {
+			b := aiNativeBinding()
+			b.Profile = profile
+			b.Autonomy = tier
+			if err := b.Validate(); err != nil {
+				t.Errorf("profile %q, tier %q: %v", profile, tier, err)
+			}
+		}
+		for _, tier := range []AutonomyTier{"deploy", "Merge", " merge", "merge "} {
+			b := aiNativeBinding()
+			b.Profile = profile
+			b.Autonomy = tier
+			err := b.Validate()
+			var invalid *InvalidInputError
+			if !errors.As(err, &invalid) || invalid.Field != "autonomy" {
+				t.Errorf("profile %q, tier %q: %v, want an autonomy refusal", profile, tier, err)
+			}
+		}
+	}
+}
+
+// TestProjectBinding_AutonomyAbsentReadsAsBefore reads a record stored before
+// the field existed, and writes none for a binding without a tier.
+func TestProjectBinding_AutonomyAbsentReadsAsBefore(t *testing.T) {
+	raw, err := json.Marshal(aiNativeBinding())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "autonomy") {
+		t.Fatalf("a binding without a tier wrote one: %s", raw)
+	}
+	var stored ProjectBinding
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Autonomy != "" || stored.Validate() != nil {
+		t.Fatalf("autonomy = %q, validate = %v", stored.Autonomy, stored.Validate())
+	}
+}
+
+// allHooks is a HookConfig with every setting on.
+func allHooks() HookConfig {
+	return HookConfig{
+		Format:    []string{"make fmt", "gofmt -l ."},
+		Lint:      []string{"make lint"},
+		BugLabels: []string{"bug"},
+		TestPaths: []string{"test/"},
+	}
+}
+
+func TestProjectBinding_Validate_BlankHookCommandRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		hooks HookConfig
+		field string
+	}{
+		{"format empty first", HookConfig{Format: []string{"", "make fmt"}}, "hooks.format[0]"},
+		{"format empty second", HookConfig{Format: []string{"make fmt", ""}}, "hooks.format[1]"},
+		{"format whitespace first", HookConfig{Format: []string{" \t", "make fmt"}}, "hooks.format[0]"},
+		{"format whitespace second", HookConfig{Format: []string{"make fmt", " \t"}}, "hooks.format[1]"},
+		{"lint empty first", HookConfig{Lint: []string{"", "make lint"}}, "hooks.lint[0]"},
+		{"lint empty second", HookConfig{Lint: []string{"make lint", ""}}, "hooks.lint[1]"},
+		{"lint whitespace first", HookConfig{Lint: []string{" \n", "make lint"}}, "hooks.lint[0]"},
+		{"lint whitespace second", HookConfig{Lint: []string{"make lint", " \n"}}, "hooks.lint[1]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, b := range []*ProjectBinding{testBinding(), aiNativeBinding()} {
+				b.Hooks = tc.hooks
+				err := b.Validate()
+				var invalid *InvalidInputError
+				if !errors.As(err, &invalid) || invalid.Field != tc.field {
+					t.Fatalf("profile %q: Validate() = %v, want an InvalidInputError on %s", b.Profile, err, tc.field)
+				}
+				if !errors.Is(err, ErrInvalidInput) {
+					t.Fatalf("errors.Is(%v, ErrInvalidInput) = false", err)
+				}
+			}
+		})
+	}
+}
+
+func TestProjectBinding_Validate_NoHooksKeepsTodaysBehaviour(t *testing.T) {
+	for name, binding := range map[string]func() *ProjectBinding{
+		"no profile": testBinding,
+		"ai-native":  aiNativeBinding,
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := binding()
+			if err := b.Validate(); err != nil {
+				t.Fatalf("Validate() without hooks = %v, want nil", err)
+			}
+			b.Hooks = allHooks()
+			if err := b.Validate(); err != nil {
+				t.Fatalf("Validate() with every hook = %v, want nil", err)
+			}
+		})
+	}
 }
 
 func TestSDLCProfile_StandardValidatesAsBefore(t *testing.T) {
@@ -145,6 +249,7 @@ func TestSDLCProfile_AINativeRefusesEachLinkLeftOff(t *testing.T) {
 func TestProjectBinding_ArtifactChainIsOrderedAndNamesItsSettings(t *testing.T) {
 	want := []ChainLink{
 		{Stage: StageIssue, Setting: "readiness"},
+		{Stage: StagePlan, Setting: "profile"},
 		{Stage: StageBranch, Setting: "strategy"},
 		{Stage: StageCommit, Setting: "worker"},
 		{Stage: StageVerification, Setting: "verification"},
@@ -175,5 +280,18 @@ func TestProjectBinding_ArtifactChainIsOrderedAndNamesItsSettings(t *testing.T) 
 	var nilBinding *ProjectBinding
 	if got := nilBinding.ArtifactChain(); got != nil {
 		t.Fatalf("nil binding chain = %v, want nil", got)
+	}
+}
+
+// The plan link follows the issue, and the profile alone turns it on.
+func TestArtifactChain_AINativeCarriesThePlanLink(t *testing.T) {
+	for profile, enabled := range map[SDLCProfile]bool{ProfileAINative: true, ProfileStandard: false} {
+		b := aiNativeBinding()
+		b.Profile = profile
+		chain := b.ArtifactChain()
+		want := ChainLink{Stage: StagePlan, Setting: "profile", Enabled: enabled}
+		if chain[0].Stage != StageIssue || chain[1] != want {
+			t.Errorf("profile %q: chain starts %+v, want the issue then %+v", profile, chain[:2], want)
+		}
 	}
 }

@@ -26,8 +26,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -74,13 +74,17 @@ type GRPCSpawnServerDeps struct {
 	// Logger is used for lifecycle and handler-level diagnostics. Required.
 	Logger interfaces.Logger
 
-	// ServerTLSConfig configures mTLS for the daemon-side gRPC server. When
-	// nil the server runs plaintext — only safe for tests.
+	// ServerTLSConfig is the node link's TLS: the node's enrollment
+	// certificate and the cluster CA as ClientCAs (NodeLinkServerTLSConfig).
+	// The server always requires and verifies a client certificate over TLS
+	// 1.3. Required unless InProcessListener is set; without it the server
+	// does not start (SpawnServerTLSRequiredError).
 	ServerTLSConfig *tls.Config
 
-	// ListenerOverride, when non-nil, short-circuits the net.Listen call.
-	// Exposed for bufconn-backed tests; production callers leave it nil.
-	ListenerOverride net.Listener
+	// InProcessListener, when non-nil, is served instead of BindAddr. It is
+	// an in-process listener nothing outside the process can reach, so the
+	// link over it is plain text: the embedded node's path, and tests'.
+	InProcessListener *bufconn.Listener
 
 	// Audit is an optional sink for per-RPC security audit events. When nil
 	// the server still serves RPCs but emits no audit trail — acceptable for
@@ -100,6 +104,15 @@ type GRPCSpawnServer struct {
 	tlsConfig        *tls.Config
 	listenerOverride net.Listener
 	logger           interfaces.Logger
+
+	// inProcess is set when the server serves an in-process listener, the
+	// one path without TLS. A TLS caller is accepted only with the control
+	// plane's node-link credential (checkCaller).
+	inProcess bool
+
+	// onCallAccepted, when set (by tests), is called with the full method
+	// name of every call the link accepted, just before its handler runs.
+	onCallAccepted func(fullMethod string)
 
 	audit AuditSink
 
@@ -134,18 +147,27 @@ func NewGRPCSpawnServer(deps GRPCSpawnServerDeps) (*GRPCSpawnServer, error) {
 	if deps.Logger == nil {
 		return nil, ErrSpawnServerNoLogger
 	}
-	if deps.ListenerOverride == nil && deps.BindAddr == "" {
+	if deps.InProcessListener == nil && deps.BindAddr == "" {
 		return nil, ErrSpawnServerNoBindAddr
 	}
-	return &GRPCSpawnServer{
-		runtime:          deps.Runtime,
-		bindAddr:         deps.BindAddr,
-		tlsConfig:        deps.ServerTLSConfig,
-		listenerOverride: deps.ListenerOverride,
-		logger:           deps.Logger,
-		audit:            deps.Audit,
-		drainStarted:     make(chan struct{}),
-	}, nil
+	srv := &GRPCSpawnServer{
+		runtime:      deps.Runtime,
+		bindAddr:     deps.BindAddr,
+		logger:       deps.Logger,
+		audit:        deps.Audit,
+		drainStarted: make(chan struct{}),
+	}
+	if deps.InProcessListener != nil {
+		srv.listenerOverride = deps.InProcessListener
+		srv.inProcess = true
+		return srv, nil
+	}
+	tlsConfig, err := nodeLinkTLS(deps.BindAddr, deps.ServerTLSConfig)
+	if err != nil {
+		return nil, err
+	}
+	srv.tlsConfig = tlsConfig
+	return srv, nil
 }
 
 // SetIdentity installs the enrolled AgentIdentity. Must be called after
@@ -212,16 +234,20 @@ func (s *GRPCSpawnServer) Start(ctx context.Context) error {
 	listener := s.listener
 
 	var opts []grpc.ServerOption
-	if s.tlsConfig != nil {
+	switch {
+	case s.tlsConfig != nil:
 		opts = append(opts, grpc.Creds(credentials.NewTLS(s.tlsConfig)))
-	} else {
-		// Explicit plaintext for test harnesses. Production daemons always
-		// configure TLS via the DaemonDeps wiring.
-		opts = append(opts, grpc.Creds(insecure.NewCredentials()))
+	case s.inProcess:
+		// The in-process listener: no credentials, nothing outside the
+		// process can dial it.
+	default:
+		return &SpawnServerTLSRequiredError{Addr: s.bindAddr, Missing: "a server TLS configuration"}
 	}
 	// The same bound the daemon dials with (orchestration.RemoteACPMaxMessageBytes):
 	// a worker's reply is text plus quoted tool output and has measured 16.9 MB.
 	opts = append(opts,
+		grpc.ChainUnaryInterceptor(s.unaryCallerInterceptor),
+		grpc.ChainStreamInterceptor(s.streamCallerInterceptor),
 		grpc.MaxRecvMsgSize(orchestration.RemoteACPMaxMessageBytes),
 		grpc.MaxSendMsgSize(orchestration.RemoteACPMaxMessageBytes),
 	)
@@ -361,7 +387,31 @@ func (s *GRPCSpawnServer) Spawn(ctx context.Context, req *proto.SpawnSessionRequ
 		return nil, err
 	}
 
-	spawnReq := &orchestration.SpawnRequest{
+	spawnReq := spawnRequestFromProto(req)
+
+	session, err := s.runtime.Spawn(ctx, identity.TenantID, nil, req.GetBackend(), spawnReq)
+	if err != nil {
+		// A CONFIGURATION FAULT TRAVELS AS SUCH (#235). The pooled account is
+		// resolved before the process is started, so "no account for this
+		// tenant" means nothing was created and the SDLC module must park the item
+		// rather than charge it. That decision is made from the resolver's
+		// TYPED error, which does not survive a gRPC status — so the class is
+		// attached here and mapped back to the same sentinel on the other
+		// side. A failure that is not one of those classes is untouched.
+		mapped := orchestration.AttachSpawnFaultEvidence(mapRuntimeError(err), err)
+		s.auditRPC(ctx, "spawn", identity.TenantID, identity.AgentID, "", mapped)
+		observeRPC("spawn", mapped, begin)
+		return nil, mapped
+	}
+
+	s.auditRPC(ctx, "spawn", identity.TenantID, identity.AgentID, session.ID, nil)
+	observeRPC("spawn", nil, begin)
+	return spawnResponse(req.GetBackend(), spawnReq, session), nil
+}
+
+// spawnRequestFromProto is the spawn configuration req carries.
+func spawnRequestFromProto(req *proto.SpawnSessionRequest) *orchestration.SpawnRequest {
+	return &orchestration.SpawnRequest{
 		ProjectID:      req.GetProjectId(),
 		WorkDir:        req.GetWorkDir(),
 		Model:          req.GetModel(),
@@ -435,27 +485,15 @@ func (s *GRPCSpawnServer) Spawn(ctx context.Context, req *proto.SpawnSessionRequ
 		// forwards over the SigningRelay stream the control plane opens next.
 		SigningRelay: protoSigningRelayToRuntime(req.GetSigningRelay()),
 	}
+}
 
-	session, err := s.runtime.Spawn(ctx, identity.TenantID, nil, req.GetBackend(), spawnReq)
-	if err != nil {
-		// A CONFIGURATION FAULT TRAVELS AS SUCH (#235). The pooled account is
-		// resolved before the process is started, so "no account for this
-		// tenant" means nothing was created and the SDLC module must park the item
-		// rather than charge it. That decision is made from the resolver's
-		// TYPED error, which does not survive a gRPC status — so the class is
-		// attached here and mapped back to the same sentinel on the other
-		// side. A failure that is not one of those classes is untouched.
-		mapped := orchestration.AttachSpawnFaultEvidence(mapRuntimeError(err), err)
-		s.auditRPC(ctx, "spawn", identity.TenantID, identity.AgentID, "", mapped)
-		observeRPC("spawn", mapped, begin)
-		return nil, mapped
-	}
-
-	s.auditRPC(ctx, "spawn", identity.TenantID, identity.AgentID, session.ID, nil)
-	observeRPC("spawn", nil, begin)
+// spawnResponse describes the session this daemon started for spawnReq on the
+// named backend.
+func spawnResponse(
+	backend string, spawnReq *orchestration.SpawnRequest, session *orchestration.Session) *proto.SpawnSessionResponse {
 	return &proto.SpawnSessionResponse{
 		SessionId: session.ID,
-		Backend:   req.GetBackend(),
+		Backend:   backend,
 		Model:     session.Model,
 		Timestamp: timestamppb.New(time.Unix(0, session.CreatedAt)),
 
@@ -515,7 +553,7 @@ func (s *GRPCSpawnServer) Spawn(ctx context.Context, req *proto.SpawnSessionRequ
 		// the session and pins the job's later sessions to it. Empty when the
 		// spawn named none.
 		WorkDir: spawnedWorkDir(spawnReq, session),
-	}, nil
+	}
 }
 
 // ExecSession runs one command in the container of a session this daemon
@@ -726,6 +764,7 @@ func (s *GRPCSpawnServer) Prompt(req *proto.PromptSessionRequest, stream grpc.Se
 		Prompt:       req.GetPrompt(),
 		Model:        req.GetModel(),
 		SystemPrompt: req.GetSystemPrompt(),
+		LogEnd:       req.GetLogEnd(),
 	}
 
 	resp, err := s.runtime.Prompt(ctx, req.GetBackend(), promptReq)
@@ -738,7 +777,7 @@ func (s *GRPCSpawnServer) Prompt(req *proto.PromptSessionRequest, stream grpc.Se
 		// effort — a detail that cannot be carried leaves the error untouched.
 		// See orchestration/turn_failure_wire.go for what is deliberately NOT
 		// put on the wire.
-		mapped := orchestration.AttachTurnFailureEvidence(s.mapPromptError(err), err)
+		mapped := orchestration.AttachTurnFailureEvidence(s.mapPromptError(req.GetSessionId(), err), err)
 		s.auditRPC(ctx, "prompt", identity.TenantID, identity.AgentID, req.GetSessionId(), mapped)
 		observeRPC("prompt", mapped, begin)
 		return mapped
@@ -753,6 +792,12 @@ func (s *GRPCSpawnServer) Prompt(req *proto.PromptSessionRequest, stream grpc.Se
 	if usageErr != nil {
 		s.logger.Warnf("agent: turn usage for session %s could not be encoded; the turn will not be charged: %s",
 			req.GetSessionId(), usageErr.Error())
+	}
+	if resp.TextForwarded {
+		if headerErr := stream.SetHeader(orchestration.AssistantTextForwardedHeader()); headerErr != nil {
+			s.logger.Warnf("agent: session %s: the answer does not say that its text was forwarded: %v",
+				req.GetSessionId(), headerErr)
+		}
 	}
 	if sendErr := stream.Send(&proto.PromptSessionResponse{
 		SessionId:  resp.SessionID,
@@ -1006,7 +1051,7 @@ func (s *GRPCSpawnServer) ListModels(ctx context.Context, req *proto.ListModelsR
 func (s *GRPCSpawnServer) Heartbeat(stream grpc.BidiStreamingServer[proto.HeartbeatBeat, proto.HeartbeatAck]) error {
 	begin := time.Now()
 	ctx := stream.Context()
-	identity, authErr := s.authorize("", orchestration.AgentScopeRuntimeStatus)
+	identity, authErr := s.authorizeIdentity("", orchestration.AgentScopeRuntimeStatus)
 	if authErr != nil {
 		s.auditRPC(ctx, "heartbeat", "", "", "", authErr)
 		observeRPC("heartbeat", authErr, begin)
@@ -1047,10 +1092,20 @@ func (s *GRPCSpawnServer) Heartbeat(stream grpc.BidiStreamingServer[proto.Heartb
 // Auth + translation helpers
 // -----------------------------------------------------------------------------
 
-// authorize loads the current identity and validates it against the required
-// tenant and scope. Returns a gRPC status error suitable for returning
+// authorize refuses a request that names no tenant, then loads the current
+// identity and validates it against the required tenant and scope. Returns a gRPC status error suitable for returning
 // directly from an RPC handler.
 func (s *GRPCSpawnServer) authorize(tenantID, requiredScope string) (*orchestration.AgentIdentity, error) {
+	if tenantID == "" {
+		return nil, status.Error(codes.PermissionDenied, "the request names no tenant")
+	}
+	return s.authorizeIdentity(tenantID, requiredScope)
+}
+
+// authorizeIdentity validates the enrolled identity against tenantID, when a
+// call carries one, and the scope. Only the heartbeat, whose frames carry no
+// tenant, calls it directly; every other call goes through authorize.
+func (s *GRPCSpawnServer) authorizeIdentity(tenantID, requiredScope string) (*orchestration.AgentIdentity, error) {
 	identity := s.Identity()
 	if identity == nil {
 		return nil, status.Error(codes.Unauthenticated, "fleet node daemon has not completed enrollment")
@@ -1084,13 +1139,19 @@ var errNodeDraining = errors.New("agent: draining for shutdown")
 // Unavailable too. Only a stream that closed with the worker's non-zero exit
 // status (ContainerStreamClosedError.WorkerCrashed) is a crash; it takes the
 // ordinary mapping, Internal, and is still charged.
-func (s *GRPCSpawnServer) mapPromptError(err error) error {
+//
+// A SESSION THIS NODE DOES NOT HOLD is NotFound with the evidence that says so,
+// because a backend it does not serve is NotFound too.
+func (s *GRPCSpawnServer) mapPromptError(sessionID string, err error) error {
 	if s.draining.Load() {
 		return status.Error(codes.Unavailable, errNodeDraining.Error()+": "+err.Error())
 	}
 	var closed *orchestration.ContainerStreamClosedError
 	if errors.As(err, &closed) && !closed.WorkerCrashed() {
 		return status.Error(codes.Unavailable, errContainerTransportLost.Error()+": "+err.Error())
+	}
+	if errors.Is(err, orchestration.ErrSessionNotFound) {
+		return orchestration.SessionProcessMissingStatus(sessionID, err.Error())
 	}
 	return mapRuntimeError(err)
 }

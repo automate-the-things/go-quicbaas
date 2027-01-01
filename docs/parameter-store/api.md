@@ -266,7 +266,8 @@ POST /api/v1/parameters/batch/get
 
 ### Batch Set
 
-Create or update multiple parameters atomically.
+Create or update multiple parameters, one after the other. The first failure
+stops the batch; the parameters before it stay stored.
 
 ```
 POST /api/v1/parameters/batch/set
@@ -310,6 +311,33 @@ POST /api/v1/parameters/batch/set
   "timestamp": "2024-01-15T12:00:00Z"
 }
 ```
+
+**A partly stored batch.** When the batch stored some parameters before one
+failed, the answer is `200 OK` with the result of each path, in the order of
+the request: the stored ones have `"success": true`, the one that failed has
+`"success": false` and its reason, and each later one has `"success": false`
+and says it was not tried. `created` is `false` for a parameter that was not
+stored. A caller must read `success` of each result: a `200` does not mean
+every parameter was stored. gRPC and MCP answer the same results.
+
+```json
+{
+  "results": [
+    {"path": "/app/database/host", "created": true, "success": true},
+    {"path": "/app/database/port", "created": false, "success": false,
+     "error": "the request could not be completed"},
+    {"path": "/app/database/name", "created": false, "success": false,
+     "error": "not tried: an earlier parameter of the batch failed"}
+  ],
+  "timestamp": "2024-01-15T12:00:00Z"
+}
+```
+
+A reason names the path as the caller sent it. A failure of the server, not
+of the request, gives the same stable sentence a single set answers.
+
+When the first parameter fails, nothing is stored and the answer is an error,
+with the status code of that failure.
 
 ---
 
