@@ -240,7 +240,7 @@ func handleAuthGetSession(ctx context.Context, svc service.QuicBaaS, req interfa
 		return nil, NewInvalidRequestTypeError(authServiceName, "GetSession",
 			"struct with SessionID field", typeNameOf(req))
 	}
-	lister, mgr, err := sessionListerFor(ctx, svc)
+	lister, mgr, err := sessionListerFor(ctx, svc, authServiceName, "GetSession")
 	if err != nil {
 		return nil, err
 	}
@@ -275,7 +275,7 @@ func handleAuthListSessions(ctx context.Context, svc service.QuicBaaS, _ interfa
 	if err != nil {
 		return nil, err
 	}
-	lister, _, err := sessionListerFor(ctx, svc)
+	lister, _, err := sessionListerFor(ctx, svc, authServiceName, "ListSessions")
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +311,7 @@ func handleAuthRevokeAllSessions(ctx context.Context, svc service.QuicBaaS, _ in
 	if err != nil {
 		return nil, err
 	}
-	ender, _, err := sessionEnderFor(ctx, svc)
+	ender, _, err := sessionEnderFor(ctx, svc, authServiceName, "RevokeAllSessions")
 	if err != nil {
 		return nil, err
 	}
