@@ -197,11 +197,17 @@ func denyWithoutClearance(subject, resource string) *iam.Policy {
 // attributes: a policy that denies the route's permission, and not the
 // application's scope, to a caller without an attribute refuses a service
 // token and a user without attributes, whose signed bearer carries the
-// permission. A user who has the attribute, and a service the policy does not
-// deny, rotate.
+// permission. So does the record of a user named like the service, whose
+// attribute or role counts for that user only. A user who has the attribute,
+// and a service the policy does not deny, rotate.
 func TestAppRotationRoute_MissingAttributeDeny(t *testing.T) {
 	f := newRotationRouteFixture(t)
 	serviceID := f.registerApp(t, "service", "kv:get").ClientID
+	withAttribute := f.registerApp(t, "service-with-attribute", "kv:get").ClientID
+	f.storeUser(t, withAttribute, map[string]string{"clearance": "high"})
+	withRole := f.registerApp(t, "service-with-role", "kv:get").ClientID
+	f.storeUser(t, withRole, nil)
+	f.users.byName[withRole].RoleIDs = []string{"kv-reader"}
 	route := rotationRoute(t, f.s.capturedNodeAuthorizer(), f.server, f.users)
 
 	for _, tc := range []struct {
@@ -214,6 +220,8 @@ func TestAppRotationRoute_MissingAttributeDeny(t *testing.T) {
 		{"user without attributes", "dora", f.storeUser(t, "dora", nil), true, http.StatusForbidden},
 		{"user with the attribute", "erin", f.storeUser(t, "erin", map[string]string{"clearance": "high"}), true, http.StatusOK},
 		{"service token without the deny", serviceID, 0, false, http.StatusOK},
+		{"service token, same-named user's attribute", withAttribute, 0, true, http.StatusForbidden},
+		{"service token, same-named user's role", withRole, 0, true, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			policies := []*iam.Policy{abacTestPolicy("allow-caller", "acme", tc.subject, "**", iam.EffectAllow)}
@@ -264,7 +272,9 @@ func TestAppRotationRoute_ServiceTokenOfSameNamedUser(t *testing.T) {
 // the application's scopes are decided under one set of policies: a reload
 // that moves the caller's deny from the scope to the route's permission, after
 // the middleware allowed the route and before the manager decides, refuses the
-// rotation, although each permission was allowed at the moment it was asked.
+// rotation, although each permission was allowed at the moment it was asked. A
+// reload at the same moment that changes nothing for the caller refuses
+// nothing.
 func TestAppRotationRoute_ReloadAfterTheRoute(t *testing.T) {
 	for _, scope := range []string{"kv:get", "kv:*"} {
 		t.Run(scope, func(t *testing.T) {
@@ -275,14 +285,20 @@ func TestAppRotationRoute_ReloadAfterTheRoute(t *testing.T) {
 			denyRoute := abacTestPolicy("deny", "acme", serviceID, "tenants", iam.EffectDeny)
 			scopes := []string{"tenants:update", scope}
 
-			reloaded := false
-			authorizer := &syncingAuthorizer{Authorizer: f.s.capturedNodeAuthorizer(), after: "tenants:update", sync: func() {
-				f.publishPolicies(t, allow, denyRoute)
-				reloaded = true
-			}}
-			f.publishPolicies(t, allow, denyScope)
-			f.rotate(t, rotationRoute(t, authorizer, f.server, f.users), serviceID, 0, scopes, scope, http.StatusForbidden)
-			require.True(t, reloaded, "the policies must change after the route was allowed")
+			rotateAcrossReload := func(before, after *iam.Policy, want int) {
+				t.Helper()
+				reloaded := false
+				authorizer := &syncingAuthorizer{Authorizer: f.s.capturedNodeAuthorizer(), after: "tenants:update", sync: func() {
+					f.publishPolicies(t, allow, after)
+					reloaded = true
+				}}
+				f.publishPolicies(t, allow, before)
+				f.rotate(t, rotationRoute(t, authorizer, f.server, f.users), serviceID, 0, scopes, scope, want)
+				require.True(t, reloaded, "the policies must change after the route was allowed")
+			}
+			rotateAcrossReload(denyScope, denyRoute, http.StatusForbidden)
+			rotateAcrossReload(abacTestPolicy("deny", "acme", "mallory", "kv", iam.EffectDeny),
+				abacTestPolicy("deny", "acme", "mallory", "tenants", iam.EffectDeny), http.StatusOK)
 
 			f.publishPolicies(t, allow)
 			f.rotate(t, rotationRoute(t, f.s.capturedNodeAuthorizer(), f.server, f.users), serviceID, 0, scopes, scope, http.StatusOK)

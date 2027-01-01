@@ -17,6 +17,7 @@ package server
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"testing"
 
@@ -94,7 +95,8 @@ func (f appRotationFixture) requireSecret(t *testing.T, secret string) {
 var kvTokenScopes = []string{"tenants:update", "kv:get"}
 
 // kvTokenContext binds a bearer token of subject in "acme" whose scope is
-// kvTokenScopes, the rotation and kv:get. userID is the account it names, zero for a service token.
+// kvTokenScopes, the rotation and kv:get. userID is the account it names, zero
+// for a service token.
 func kvTokenContext(subject string, userID uint64) context.Context {
 	return qrdbsdk.WithIdentity(context.Background(), auth.MarkTokenSubject(&qrdbsdk.Identity{
 		Subject: subject, TenantID: "acme", ScopePermissions: slices.Clone(kvTokenScopes),
@@ -332,10 +334,28 @@ func TestNodeAuthorizer_TokenAttributes(t *testing.T) {
 	require.NoError(t, authorizer.Authorize(ctx, nil, "kv", "get"))
 	assert.Nil(t, recorder.asked[3])
 
-	service.Roles = []string{"admin"}
-	service.RoleBindings = []qrdbauth.RoleBinding{{RoleID: "admin", TenantID: "acme"}}
-	service.Attributes = map[string]string{"clearance": "high"}
-	require.NoError(t, authorizer.Authorize(ctx, service, "kv", "get"))
-	assert.Equal(t, recorder.asked[0], recorder.asked[4], "the user's record does not count")
-	assert.Equal(t, []string{"admin"}, service.Roles, "the caller's identity is not changed")
+	// What the record of a user named like the service puts on its token.
+	bindings := []qrdbauth.RoleBinding{{RoleID: "admin", TenantID: "acme"}}
+	for name, sameName := range map[string]func(*qrdbsdk.Identity){
+		"role":         func(id *qrdbsdk.Identity) { id.Roles = []string{"admin"} },
+		"role binding": func(id *qrdbsdk.Identity) { id.RoleBindings = slices.Clone(bindings) },
+		"attribute":    func(id *qrdbsdk.Identity) { id.Attributes = map[string]string{"clearance": "high"} },
+		"all": func(id *qrdbsdk.Identity) {
+			id.Roles, id.RoleBindings = []string{"admin"}, slices.Clone(bindings)
+			id.Attributes = map[string]string{"clearance": "high"}
+		},
+	} {
+		t.Run("same-named user's "+name, func(t *testing.T) {
+			caller := qrdbsdk.IdentityFromContext(kvTokenContext("service", 0))
+			sameName(caller)
+			before := *caller
+			before.Roles = slices.Clone(caller.Roles)
+			before.RoleBindings = slices.Clone(caller.RoleBindings)
+			before.Attributes = maps.Clone(caller.Attributes)
+			before.ScopePermissions = slices.Clone(caller.ScopePermissions)
+			require.NoError(t, authorizer.Authorize(ctx, caller, "kv", "get"))
+			assert.Equal(t, recorder.asked[0], recorder.asked[len(recorder.asked)-1], "the user's record does not count")
+			assert.Equal(t, &before, caller, "the caller's identity is not changed")
+		})
+	}
 }
