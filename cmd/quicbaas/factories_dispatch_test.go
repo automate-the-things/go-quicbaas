@@ -10,6 +10,7 @@ package main
 import (
 	"context"
 	"crypto/x509"
+	"encoding/base64"
 	"fmt"
 	"testing"
 
@@ -538,7 +539,7 @@ func TestMCPKMSClient_KMSExportKey(t *testing.T) {
 	respMap := map[string]interface{}{
 		"key_id":      "exp-key",
 		"version":     float64(1),
-		"wrapped_key": "wrapped-data",
+		"wrapped_key": base64.StdEncoding.EncodeToString([]byte("wrapped-data")),
 	}
 
 	t.Run("WithAllOptionalFields", func(t *testing.T) {

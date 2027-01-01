@@ -14,6 +14,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"errors"
 	"testing"
 	"time"
@@ -1346,7 +1347,7 @@ func TestParseKMSListKeyVersionsResponseInvalidData(t *testing.T) {
 func TestParseKMSExportKeyResponse(t *testing.T) {
 	result := map[string]interface{}{
 		"key_id":      "key-123",
-		"wrapped_key": "base64-wrapped-key-data",
+		"wrapped_key": base64.StdEncoding.EncodeToString([]byte("base64-wrapped-key-data")),
 	}
 
 	resp, err := parseKMSExportKeyResponse(result)
@@ -1426,7 +1427,7 @@ func TestParseKMSEncryptResponse(t *testing.T) {
 	result := map[string]interface{}{
 		"key_id":      "key-123",
 		"key_version": float64(1),
-		"ciphertext":  "encrypted-data",
+		"ciphertext":  base64.StdEncoding.EncodeToString([]byte("encrypted-data")),
 	}
 
 	resp, err := parseKMSEncryptResponse(result)
@@ -1446,7 +1447,7 @@ func TestParseKMSDecryptResponse(t *testing.T) {
 	result := map[string]interface{}{
 		"key_id":      "key-123",
 		"key_version": float64(1),
-		"plaintext":   "decrypted-data",
+		"plaintext":   base64.StdEncoding.EncodeToString([]byte("decrypted-data")),
 	}
 
 	resp, err := parseKMSDecryptResponse(result)
