@@ -62,6 +62,7 @@ type embeddedRevokeAllEnvelope struct {
 }
 
 type embeddedRevokeOthersEnvelope struct {
+	TenantID      string
 	KeepSessionID string
 }
 
