@@ -514,6 +514,37 @@ func checkOwner(heldBy, writer writerclass.Record, op writerclass.Op, tenant, se
 // controller keeps rewriting.
 const deleteTries = 5
 
+// ReplaceInstance runs relaunch, which replaces the failed instance of
+// tenant's service, while no rollout of the service runs: one in flight for
+// the deployed generation, on this node or another, refuses it with ErrBusy,
+// since the rollout moves the service to another instance. It runs on the
+// node that holds the instance, leader or not: only that node can launch it.
+func (c *Controller) ReplaceInstance(ctx context.Context, tenant, service string, relaunch func(context.Context) error) error {
+	if err := c.check(); err != nil {
+		return err
+	}
+	release, err := c.claim(tenant, service)
+	if err != nil {
+		return err
+	}
+	defer release()
+	slots, _, err := c.load(ctx, tenant, service)
+	if err != nil {
+		return err
+	}
+	if ro := slots.Rollout; ro != nil && !ro.Phase.Terminal() {
+		gen, deployed, known, err := c.generation(ctx, tenant, service)
+		if err != nil {
+			return err
+		}
+		// A rollout of an earlier deployment is retired when it is resumed.
+		if !known || (deployed && ro.Generation == gen) {
+			return fmt.Errorf("%w: a rollout of %s/%s is in flight", ErrBusy, tenant, service)
+		}
+	}
+	return relaunch(ctx)
+}
+
 // DeleteOwned deletes the slot record tenant's service owns, as deleting
 // the service does (Plane.Undeploy, through PlaneRoller); a service never
 // rolled out has none. It deletes as the record's manager, class

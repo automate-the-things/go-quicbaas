@@ -20,10 +20,11 @@ import (
 )
 
 var (
-	_ serviceplane.Roller       = configRoller{}
-	_ serviceplane.OwnedDeleter = configRoller{}
-	_ servicePlaneResumer       = configRoller{}
-	_ rollout.ConfigVersions    = serviceConfigVersions{}
+	_ serviceplane.Roller           = configRoller{}
+	_ serviceplane.OwnedDeleter     = configRoller{}
+	_ serviceplane.InstanceReplacer = configRoller{}
+	_ servicePlaneResumer           = configRoller{}
+	_ rollout.ConfigVersions        = serviceConfigVersions{}
 )
 
 // servicePlaneRoller builds the node's one rollout controller over plane:

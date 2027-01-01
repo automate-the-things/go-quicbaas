@@ -281,7 +281,7 @@ func TestContainerLauncher_RefusesUnenforceableConstraint(t *testing.T) {
 			s.Manifest.Volumes = []serviceplane.Volume{{Name: "tls", MountPath: "/etc/tls", Secret: &serviceplane.SecretRef{Path: "/web/tls"}}}
 		},
 		"liveness probe": func(s *serviceplane.Service) {
-			s.Manifest.Containers[0].LivenessProbe = &serviceplane.Probe{Exec: &serviceplane.ExecProbe{Command: []string{"/bin/check"}}}
+			s.Manifest.Containers[0].LivenessProbe = &serviceplane.Probe{TCPSocket: &serviceplane.TCPSocketProbe{Port: "http"}}
 		},
 		"readiness probe": func(s *serviceplane.Service) {
 			s.Manifest.Containers[0].ReadinessProbe = &serviceplane.Probe{HTTPGet: &serviceplane.HTTPGetProbe{Path: "/ready", Port: "http"}}
@@ -289,9 +289,6 @@ func TestContainerLauncher_RefusesUnenforceableConstraint(t *testing.T) {
 		"startup probe": func(s *serviceplane.Service) {
 			s.Manifest.Containers[0].StartupProbe = &serviceplane.Probe{TCPSocket: &serviceplane.TCPSocketProbe{Port: "http"}}
 		},
-		"restart policy Always":    func(s *serviceplane.Service) { s.Manifest.RestartPolicy = serviceplane.RestartAlways },
-		"restart policy OnFailure": func(s *serviceplane.Service) { s.Manifest.RestartPolicy = serviceplane.RestartOnFailure },
-		"restart policy Never":     func(s *serviceplane.Service) { s.Manifest.RestartPolicy = serviceplane.RestartNever },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -313,8 +310,8 @@ func TestContainerLauncher_RefusesUnenforceableConstraint(t *testing.T) {
 var _ serviceplane.ManifestAdmitter = (*containerLauncher)(nil)
 
 // TestContainerLauncher_AdmitManifest: the launcher refuses, before the
-// plane stores anything, each probe and each restart policy a manifest names,
-// Always too, naming the field; an empty policy and no probe pass.
+// plane stores anything, each probe it cannot reach the instance for, naming
+// the field; every restart policy passes.
 func TestContainerLauncher_AdmitManifest(t *testing.T) {
 	base := func() *serviceplane.Manifest {
 		m := &serviceplane.Manifest{Tenant: "acme", Name: "web"}
@@ -327,7 +324,7 @@ func TestContainerLauncher_AdmitManifest(t *testing.T) {
 	l := testLauncher(t, &fakeServiceContainers{missing: true})
 	probes := map[string]func(*serviceplane.Container){
 		"livenessProbe": func(c *serviceplane.Container) {
-			c.LivenessProbe = &serviceplane.Probe{Exec: &serviceplane.ExecProbe{Command: []string{"/bin/check"}}}
+			c.LivenessProbe = &serviceplane.Probe{TCPSocket: &serviceplane.TCPSocketProbe{Port: "http"}}
 		},
 		"readinessProbe": func(c *serviceplane.Container) {
 			c.ReadinessProbe = &serviceplane.Probe{HTTPGet: &serviceplane.HTTPGetProbe{Path: "/ready", Port: "http"}}
@@ -344,16 +341,12 @@ func TestContainerLauncher_AdmitManifest(t *testing.T) {
 			t.Errorf("%s: AdmitManifest = %v, want a ProbeError on containers[1].%s", name, err, name)
 		}
 	}
-	for _, p := range []serviceplane.RestartPolicy{serviceplane.RestartAlways, serviceplane.RestartOnFailure, serviceplane.RestartNever} {
+	for _, p := range []serviceplane.RestartPolicy{"", serviceplane.RestartAlways, serviceplane.RestartOnFailure, serviceplane.RestartNever} {
 		m := base()
 		m.RestartPolicy = p
-		var me *serviceplane.ManifestError
-		if err := l.AdmitManifest(m); !errors.As(err, &me) || me.Field != "restartPolicy" {
-			t.Errorf("policy %s: AdmitManifest = %v, want a ManifestError on restartPolicy", p, err)
+		if err := l.AdmitManifest(m); err != nil {
+			t.Errorf("policy %q and no probe: AdmitManifest = %v, want nil", p, err)
 		}
-	}
-	if err := l.AdmitManifest(base()); err != nil {
-		t.Errorf("an empty policy and no probe: AdmitManifest = %v, want nil", err)
 	}
 }
 
