@@ -70,11 +70,13 @@ func TestSelfServiceSessions_ANumericUsernameActsOnItsOwnAccount(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, uint64(7), mgr.listedUserID, "list must be scoped to the verified account")
 
+	// The session ender lists the records of the account it ends.
+	mgr.listedUserID = 0
 	w = httptest.NewRecorder()
 	handler.RevokeAllSessions(w, httptest.NewRequest(http.MethodDelete, "/api/v1/iam/sessions", nil).
 		WithContext(numericUsernameCtx()))
 	assert.Equal(t, http.StatusNoContent, w.Code)
-	assert.Equal(t, uint64(7), mgr.revokedUserID, "revoke must be scoped to the verified account")
+	assert.Equal(t, uint64(7), mgr.listedUserID, "revoke must be scoped to the verified account")
 }
 
 func TestSelfServiceSessions_ACallerWithNoVerifiedAccountIsRefused(t *testing.T) {
@@ -95,6 +97,8 @@ func TestSelfServiceSessions_ACallerWithNoVerifiedAccountIsRefused(t *testing.T)
 	handler.RevokeAllSessions(w, httptest.NewRequest(http.MethodDelete, "/api/v1/iam/sessions", nil).WithContext(unverified))
 	assert.Equal(t, http.StatusForbidden, w.Code)
 	assert.Zero(t, mgr.revokedUserID)
+	assert.Zero(t, mgr.listedUserID)
+	assert.Empty(t, mgr.revokedIDs)
 }
 
 // RevokeAllSessions with an except session belonging to the user succeeds.
@@ -102,7 +106,7 @@ func TestRevokeAllSessions_ExceptOwn(t *testing.T) {
 	mgr := &mockSessionManager{sessions: []*iam.SessionExt{
 		{ID: "keep", UserID: 30001, TenantID: "t1"},
 	}}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
@@ -110,6 +114,7 @@ func TestRevokeAllSessions_ExceptOwn(t *testing.T) {
 	w := httptest.NewRecorder()
 	handler.RevokeAllSessions(w, req)
 	assert.Equal(t, http.StatusNoContent, w.Code)
+	assert.NotContains(t, mgr.revokedIDs, "keep", "the kept session record must stay")
 }
 
 // RevokeAllSessions with an except session owned by a different user -> 403.
@@ -117,7 +122,7 @@ func TestRevokeAllSessions_ExceptForeign(t *testing.T) {
 	mgr := &mockSessionManager{sessions: []*iam.SessionExt{
 		{ID: "other", UserID: 40001, TenantID: "t1"},
 	}}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
@@ -125,6 +130,7 @@ func TestRevokeAllSessions_ExceptForeign(t *testing.T) {
 	w := httptest.NewRecorder()
 	handler.RevokeAllSessions(w, req)
 	assert.Equal(t, http.StatusForbidden, w.Code)
+	assert.Empty(t, mgr.revokedIDs, "a refused call must end nothing")
 }
 
 // Query parameters are never an identity source: without an authenticated
@@ -179,7 +185,7 @@ func TestRevokeSession_OwnAndForeign(t *testing.T) {
 		{ID: "own", UserID: 30001, TenantID: "t1"},
 		{ID: "foreign", UserID: 40001, TenantID: "t1"},
 	}}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
@@ -189,6 +195,7 @@ func TestRevokeSession_OwnAndForeign(t *testing.T) {
 	w := httptest.NewRecorder()
 	handler.RevokeSession(w, req)
 	assert.Equal(t, http.StatusNoContent, w.Code)
+	assert.Equal(t, []string{"own"}, mgr.revokedIDs)
 
 	// Foreign session -> 403
 	req = withChiParams(httptest.NewRequest(http.MethodDelete, "/x", nil).WithContext(revokeAllCtx()),
@@ -196,13 +203,14 @@ func TestRevokeSession_OwnAndForeign(t *testing.T) {
 	w = httptest.NewRecorder()
 	handler.RevokeSession(w, req)
 	assert.Equal(t, http.StatusForbidden, w.Code)
+	assert.Equal(t, []string{"own"}, mgr.revokedIDs, "a foreign session record must stay")
 }
 
 func TestRevokeOtherSessions_Success(t *testing.T) {
 	mgr := &mockSessionManager{sessions: []*iam.SessionExt{
 		{ID: "current", UserID: 30001, TenantID: "t1"},
 	}}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
