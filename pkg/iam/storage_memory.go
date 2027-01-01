@@ -1123,6 +1123,21 @@ func (m *MemoryStorage) DeleteApp(ctx context.Context, clientID string) error {
 	return nil
 }
 
+// DeleteAppByTenant removes the application while tenantID owns it, checked
+// and deleted in one hold of the storage lock.
+func (m *MemoryStorage) DeleteAppByTenant(_ context.Context, tenantID, clientID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	app, exists := m.apps[clientID]
+	if !exists || app.TenantID != tenantID {
+		return &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.app.deletebytenant"}
+	}
+
+	delete(m.apps, clientID)
+	return nil
+}
+
 // ReplaceAppIf stores a copy of next over (tenantID, clientID) while owned
 // accepts a copy of the stored record, checked and written in one hold of the
 // storage lock.
