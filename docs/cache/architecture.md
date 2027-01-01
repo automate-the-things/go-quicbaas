@@ -63,6 +63,14 @@ BatchPut, BatchDelete, transactions ─> storage (cache unchanged)
 - `cache.enabled: false` does not switch it off.
 - It has no warm-up at startup.
 
+## Planned
+
+One cache per tenant (#4717, [plan](../plans/4717.md)), by the project owner's decision (company ruling 2386):
+
+- Each tenant, the system tenant included, has a cache of its own. It is dropped when the tenant seals.
+- The second tier holds a tenant's values only encrypted under a key of that tenant.
+- A tenant's administrator reads, sets and clears its own cache. No clear acts on every tenant.
+
 ## Design choices
 
 - **Stale reads are opt-in.** Serving every read from the cache would break linearizable reads, so only the eventual level may use it.
