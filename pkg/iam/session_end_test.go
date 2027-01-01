@@ -540,14 +540,14 @@ func TestSessionEnder_NoProviderFails(t *testing.T) {
 	}
 }
 
-// getErrSessionManager is a session manager whose Get fails with err.
+// getErrSessionManager is a session manager whose Lookup fails with err.
 type getErrSessionManager struct{ err error }
 
-func (m getErrSessionManager) Get(context.Context, string) (*SessionExt, error) {
+func (m getErrSessionManager) Lookup(context.Context, string) (*SessionExt, error) {
 	return nil, m.err
 }
 
-func (m getErrSessionManager) List(context.Context, uint64, string) ([]*SessionExt, error) {
+func (m getErrSessionManager) ListAll(context.Context, uint64, string) ([]*SessionExt, error) {
 	return nil, nil
 }
 

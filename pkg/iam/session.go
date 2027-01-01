@@ -34,6 +34,14 @@ type SessionManager interface {
 	// List lists all sessions for a user in a tenant
 	List(ctx context.Context, userID uint64, tenantID string) ([]*SessionExt, error)
 
+	// Lookup returns the stored record of a session as it is, an expired one
+	// too. Unlike Get it never writes or deletes.
+	Lookup(ctx context.Context, sessionID string) (*SessionExt, error)
+
+	// ListAll lists every stored record of a user in a tenant, idle and
+	// expired ones too
+	ListAll(ctx context.Context, userID uint64, tenantID string) ([]*SessionExt, error)
+
 	// UpdateActivity updates the last activity timestamp for a session
 	UpdateActivity(ctx context.Context, sessionID string) error
 
@@ -172,6 +180,30 @@ func (m *DefaultSessionManager) Get(ctx context.Context, sessionID string) (*Ses
 	}
 
 	return session, nil
+}
+
+// Lookup returns the stored record of a session as it is, an expired one too.
+// It never writes or deletes, so a caller can check the owner first.
+func (m *DefaultSessionManager) Lookup(ctx context.Context, sessionID string) (*SessionExt, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return m.storage.Get(ctx, sessionID)
+}
+
+// ListAll lists every stored record of a user in a tenant, idle and expired
+// ones too.
+func (m *DefaultSessionManager) ListAll(ctx context.Context, userID uint64, tenantID string) ([]*SessionExt, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if userID == 0 {
+		return nil, NewIAMError(ErrSessionInvalid, "iam.session.list_all", "user ID is required", nil)
+	}
+	if tenantID == "" {
+		return nil, NewIAMError(ErrSessionInvalid, "iam.session.list_all", "tenant ID is required", nil)
+	}
+	return m.storage.ListByUser(ctx, userID, tenantID)
 }
 
 // GetByToken retrieves a session by token hash.
