@@ -3528,8 +3528,9 @@ func (a *authService) sessionAuthority(ctx context.Context) (*iam.OIDCProvider, 
 // logoutCaller returns the verified caller of a sign-out, from the
 // authenticated subject of the context and never from the token to sign out.
 // The account comes from the resolver the session verbs use. A service token
-// names no account, whatever user its subject names, so its caller carries only
-// the credential the request was authenticated with.
+// names no account, whatever user its subject names, so its caller carries the
+// credential the request was authenticated with. Every caller carries the bearer
+// the request presented, which decides only the order of ending.
 func (a *authService) logoutCaller(ctx context.Context) (iam.SessionCaller, error) {
 	subject, ok := auth.SubjectFromContext(ctx)
 	if !ok || !subject.Authenticated {
@@ -3538,21 +3539,22 @@ func (a *authService) logoutCaller(ctx context.Context) (iam.SessionCaller, erro
 			cause:   &CallerAccountRefusedError{Reason: "no authenticated caller"},
 		}
 	}
+	bearer := requestBearer(ctx)
 	if auth.IsUnboundTokenSubject(qrdbsdk.IdentityFromContext(ctx)) {
-		return iam.SessionCaller{TenantID: subject.TenantID, Credential: requestBearer(ctx)}, nil
+		return iam.SessionCaller{TenantID: subject.TenantID, Credential: bearer, RequestToken: bearer}, nil
 	}
 	userID, err := a.svc.ResolveCallerAccount(ctx, subject)
 	if err != nil {
 		return iam.SessionCaller{}, err
 	}
-	return iam.SessionCaller{TenantID: subject.TenantID, UserID: userID}, nil
+	return iam.SessionCaller{TenantID: subject.TenantID, UserID: userID, RequestToken: bearer}, nil
 }
 
 // requestBearer returns the bearer token the request presented, or "". It
-// proves nothing by itself: it is read only for a caller a bearer token
-// authenticated. go-qrdb puts the Authorization value on the context for its
-// transports; a gRPC server of this project reads it from the metadata, where
-// the scheme may be missing.
+// proves nothing by itself: it is a credential only for a caller a bearer token
+// authenticated, and for any other it decides no more than an order. go-qrdb
+// puts the Authorization value on the context for its transports; a gRPC server
+// of this project reads it from the metadata, where the scheme may be missing.
 func requestBearer(ctx context.Context) string {
 	raw := qrdbsdk.HTTPAuthorizationFromContext(ctx)
 	if raw == "" {
