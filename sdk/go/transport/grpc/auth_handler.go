@@ -122,7 +122,7 @@ func (h *authHandler) handleLogout(ctx context.Context, client pb.QuicBaaSClient
 	// Call gRPC.
 	_, err := client.Logout(ctx, pbReq)
 	if err != nil {
-		return nil, convertGRPCError(err, "authHandler.handleLogout")
+		return nil, convertSessionEndError(err, "authHandler.handleLogout")
 	}
 
 	return nil, nil

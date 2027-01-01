@@ -833,7 +833,7 @@ func (h *iamRESTHandler) handleSessionRequest(ctx context.Context, method string
 		if sessionID == "" {
 			return nil, errors.NewInvalidInput("iamRESTHandler.handleSessionRequest", "session_id is required")
 		}
-		return h.doRequest(ctx, http.MethodDelete, "/api/v1/iam/sessions/"+sessionID, nil)
+		return h.endSessions(ctx, http.MethodDelete, "/api/v1/iam/sessions/"+sessionID, nil)
 
 	case "RevokeAll":
 		// DELETE /api/v1/iam/sessions?tenant_id=T&user_id=U
@@ -848,7 +848,7 @@ func (h *iamRESTHandler) handleSessionRequest(ctx context.Context, method string
 		// Both are always sent: without them the server would end the caller's
 		// own sessions when the request names another user.
 		query := url.Values{"tenant_id": {tenantID}, "user_id": {userID}}
-		return h.doRequest(ctx, http.MethodDelete, "/api/v1/iam/sessions?"+query.Encode(), nil)
+		return h.endSessions(ctx, http.MethodDelete, "/api/v1/iam/sessions?"+query.Encode(), nil)
 
 	case "RevokeOther", "RevokeOthers":
 		// POST /api/v1/iam/sessions/revoke-others
@@ -860,11 +860,23 @@ func (h *iamRESTHandler) handleSessionRequest(ctx context.Context, method string
 		if tenantID := getString(reqMap, "tenant_id"); tenantID != "" {
 			body["tenant_id"] = tenantID
 		}
-		return h.doRequest(ctx, http.MethodPost, "/api/v1/iam/sessions/revoke-others", body)
+		return h.endSessions(ctx, http.MethodPost, "/api/v1/iam/sessions/revoke-others", body)
 
 	default:
 		return nil, errors.NewUnimplemented("iamRESTHandler.handleSessionRequest", "unsupported method: "+method)
 	}
+}
+
+// endSessions sends the request of a verb that ends sessions. Its 409 is a
+// session that the server cannot tell apart from another login: a conflict,
+// where doRequest reads the 409 of other routes as a duplicate resource.
+func (h *iamRESTHandler) endSessions(ctx context.Context, httpMethod, path string, body interface{}) (interface{}, error) {
+	out, err := h.doRequest(ctx, httpMethod, path, body)
+	var answer *errors.QBError
+	if stderrors.As(err, &answer) && answer.Code == errors.CodeAlreadyExists {
+		return nil, errors.NewConflict("iamRESTHandler.endSessions", answer.Message)
+	}
+	return out, err
 }
 
 // sessionLimitParam extracts a positive limit value from a session request
