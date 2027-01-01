@@ -37,16 +37,28 @@
 
 - **Deleting, updating or rotating the secret of an application changes one
   tenant only (go-quicbaas#1665).** When two tenants have an application with
-  the same client ID, each keeps its own record, its place in the tenant's
-  application list and its record from an older release. A delete that cannot
-  be completed answers an error, where it could answer success before; repeat
-  it once the store is healthy. An update or a registration is refused with the
-  store's error when the older record cannot be read or written, and with a
-  conflict when other writes keep changing the application meanwhile.
+  the same client ID, each keeps its own record and its place in the tenant's
+  application list. A delete that cannot be completed answers an error, where
+  it could answer success before; repeat it once the store is healthy. A
+  repeated delete never removes the application of another tenant.
+- **The secret of an application is stored once (go-quicbaas#1665).** The
+  record of the tenant is the only place that holds an application. The entry
+  under the client ID alone, which held a copy with the secret before, now only
+  names the tenant. A rotation that fails leaves the old secret valid and no
+  other, and a deleted application does not authenticate again. A copy that an
+  older release wrote is not used for an application that has its record, and
+  is removed with the application.
+- **An edit of an application keeps a rotation that finished meanwhile
+  (go-quicbaas#1665).** An update of the metadata could bring the old secret
+  back before. An update, a rotation and a grant of scopes now apply to the
+  application as it is stored, and answer a conflict when other writes keep
+  changing it; repeat them then.
 - **Deleting a tenant deletes its own applications only (go-quicbaas#1665).**
   An application of another tenant with the same client ID stays and still
   authenticates. A delete that the store could not complete answers its error;
-  repeat it once the store is healthy.
+  repeat it once the store is healthy. A conflict with other writes answers as
+  a conflict, not as an internal error. A store that cannot delete a tenant is
+  refused before a user, a key or a database of the tenant is removed.
 - **A tenant's application list shows its own applications
   (go-quicbaas#1665).** This holds also when another tenant has an application
   with the same client ID.
