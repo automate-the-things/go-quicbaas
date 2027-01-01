@@ -17,7 +17,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
@@ -86,6 +89,23 @@ func (h *iamHandler) handleGetSession(ctx context.Context, client iampb.SessionS
 	return convertProtoSessionToSDK(resp), nil
 }
 
+// ambiguousSessionMessage begins the status message of a session that the
+// server cannot tell apart from another login. The server sends it as
+// FailedPrecondition, which it also sends when it cannot end sessions at all,
+// so the code alone does not name the answer.
+const ambiguousSessionMessage = "the session cannot be told apart from another login"
+
+// convertSessionEndError converts an error of a verb that ends sessions. An
+// ambiguous session is a conflict, as on every other transport; the rest
+// converts as for any verb.
+func convertSessionEndError(err error, op string) error {
+	st, ok := status.FromError(err)
+	if ok && st.Code() == codes.FailedPrecondition && strings.HasPrefix(st.Message(), ambiguousSessionMessage) {
+		return errors.Wrap(err, errors.CodeConflict, op, st.Message())
+	}
+	return convertGRPCError(err, op)
+}
+
 // handleRevokeSession handles RevokeSession requests.
 func (h *iamHandler) handleRevokeSession(ctx context.Context, client iampb.SessionServiceClient, req interface{}) (interface{}, error) {
 	reqMap, ok := toMap(req)
@@ -101,7 +121,7 @@ func (h *iamHandler) handleRevokeSession(ctx context.Context, client iampb.Sessi
 
 	_, err := client.RevokeSession(ctx, pbReq)
 	if err != nil {
-		return nil, convertGRPCError(err, "handleRevokeSession")
+		return nil, convertSessionEndError(err, "handleRevokeSession")
 	}
 
 	// Return nil to indicate success - the SDK client accepts nil response.
@@ -125,7 +145,7 @@ func (h *iamHandler) handleRevokeAllSessions(ctx context.Context, client iampb.S
 
 	_, err := client.RevokeAllSessions(ctx, pbReq)
 	if err != nil {
-		return nil, convertGRPCError(err, "handleRevokeAllSessions")
+		return nil, convertSessionEndError(err, "handleRevokeAllSessions")
 	}
 
 	// Return nil to indicate success - the SDK client accepts nil response.
@@ -149,7 +169,7 @@ func (h *iamHandler) handleRevokeOtherSessions(ctx context.Context, client iampb
 
 	_, err := client.RevokeOtherSessions(ctx, pbReq)
 	if err != nil {
-		return nil, convertGRPCError(err, "handleRevokeOtherSessions")
+		return nil, convertSessionEndError(err, "handleRevokeOtherSessions")
 	}
 
 	// Return nil to indicate success - the SDK client accepts nil response.

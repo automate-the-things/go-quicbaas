@@ -230,7 +230,7 @@ func (h *authHandler) handleListSessions(ctx context.Context, _ interface{}) (in
 func (h *authHandler) handleRevokeAllSessions(ctx context.Context, _ interface{}) (interface{}, error) {
 	const op = "authHandler.handleRevokeAllSessions"
 	if _, err := iampb.NewSessionServiceClient(h.conn).RevokeAllSessions(ctx, &iampb.RevokeAllSessionsRequest{}); err != nil {
-		return nil, convertGRPCError(err, op)
+		return nil, convertSessionEndError(err, op)
 	}
 	return nil, nil
 }
@@ -245,7 +245,7 @@ func (h *authHandler) handleRevokeSession(ctx context.Context, req interface{}) 
 
 	if _, err := iampb.NewSessionServiceClient(h.conn).RevokeSession(ctx,
 		&iampb.RevokeSessionRequest{SessionId: sessionID}); err != nil {
-		return nil, convertGRPCError(err, op)
+		return nil, convertSessionEndError(err, op)
 	}
 	return nil, nil
 }
