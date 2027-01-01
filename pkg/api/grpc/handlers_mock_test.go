@@ -1019,6 +1019,26 @@ func TestScanIndex_EmptyResults(t *testing.T) {
 	mockSvc.AssertExpectations(t)
 }
 
+// TestScanIndex_PageSizeIsTheLimit: the scan used to run with a fixed limit
+// of 100 whatever page_size said.
+func TestScanIndex_PageSizeIsTheLimit(t *testing.T) {
+	for _, pageSize := range []uint32{0, 7} {
+		srv, mockSvc := newMockTestServer(t)
+		var got *service.ScanRequest
+		mockSvc.On("ScanIndex", mock.Anything, mock.Anything, mock.Anything).
+			Run(func(args mock.Arguments) {
+				got = args.Get(1).(*service.ScanRequest)
+				close(args.Get(2).(chan<- *service.ScanResponse))
+			}).Return(nil)
+
+		err := srv.ScanIndex(&pb.ScanRequest{EntityType: "users", IndexName: "age", PageSize: pageSize},
+			NewMockScanStreamHandler(context.Background()))
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		assert.Equal(t, uint64(pageSize), got.Limit)
+	}
+}
+
 func TestTimeSeriesQuery_EmptyResults(t *testing.T) {
 	srv, mockSvc := newMockTestServer(t)
 

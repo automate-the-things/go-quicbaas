@@ -267,6 +267,11 @@ func validateScanRequest(req *pb.ScanRequest) error {
 		return api.NewInvalidInputError("page_size cannot exceed 10000")
 	}
 
+	// The scan serves no next page, so a token cannot be honoured.
+	if req.PageToken != "" {
+		return api.NewInvalidInputError("page_token is not supported")
+	}
+
 	return nil
 }
 
