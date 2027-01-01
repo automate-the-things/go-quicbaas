@@ -15,15 +15,18 @@ package grpc
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"time"
 
 	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/fieldmaskpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	iam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/adminlimits"
 )
 
 // adminRoleFromString maps CLI role name strings to proto AdminRole enum values.
@@ -34,6 +37,76 @@ var adminRoleFromString = map[string]int{
 	"policy_admin": 5,
 	"audit_admin":  6,
 	"read_only":    7,
+}
+
+// assignmentLimits are the limits an admin assignment create and update share.
+// A nil field was not in the request.
+type assignmentLimits struct {
+	denied    []string
+	scopes    []*iampb.ResourceScope
+	expiresAt *timestamppb.Timestamp
+}
+
+// assignmentLimitsFromMap reads the limits and the expiry of an admin
+// assignment request.
+func assignmentLimitsFromMap(op string, fields map[string]interface{}) (*assignmentLimits, error) {
+	expiresAt, err := assignmentExpiryFromMap(op, fields)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := adminlimits.FromRequest(op, fields)
+	if err != nil {
+		return nil, err
+	}
+	limits := &assignmentLimits{denied: stored.DeniedPermissions, expiresAt: expiresAt}
+	for _, scope := range stored.ResourceScopes {
+		limits.scopes = append(limits.scopes, &iampb.ResourceScope{
+			ResourceType:    scope.ResourceType,
+			ResourcePattern: scope.ResourcePattern,
+		})
+	}
+	return limits, nil
+}
+
+// assignmentExpiryFromMap reads expires_at. It returns nil when the field is
+// absent or the zero time, which is how the SDK encodes an expiry not set.
+func assignmentExpiryFromMap(op string, fields map[string]interface{}) (*timestamppb.Timestamp, error) {
+	var expiresAt time.Time
+	switch v := fields["expires_at"].(type) {
+	case nil:
+		return nil, nil
+	case time.Time:
+		expiresAt = v
+	case string:
+		if v == "" {
+			return nil, nil
+		}
+		parsed, err := time.Parse(time.RFC3339Nano, v)
+		if err != nil {
+			return nil, errors.NewInvalidInput(op, "expires_at is not an RFC 3339 time")
+		}
+		expiresAt = parsed
+	default:
+		return nil, errors.NewInvalidInput(op, "expires_at is not an RFC 3339 time")
+	}
+	if expiresAt.IsZero() {
+		return nil, nil
+	}
+	return timestamppb.New(expiresAt), nil
+}
+
+// assignmentActiveFromMap reads the state an update asks for: the SDK's status,
+// of which only active is an active assignment, or the server's own active. It
+// returns nil when the request has neither.
+func assignmentActiveFromMap(fields map[string]interface{}) *bool {
+	if status, ok := getInt(fields, "status"); ok {
+		active := iam.AdminAssignmentStatus(status) == iam.AdminAssignmentStatusActive
+		return &active
+	}
+	if active, ok := getBool(fields, "active"); ok {
+		return &active
+	}
+	return nil
 }
 
 // resolveAdminRole extracts the admin role from the request map, accepting
@@ -69,16 +142,21 @@ func (h *iamHandler) handleCreateAdminAssignment(ctx context.Context, client iam
 	adminRole := resolveAdminRole(reqMap)
 	tenantIDs, _ := getStringSlice(reqMap, "tenant_ids")
 	permissions, _ := getStringSlice(reqMap, "permissions")
-	deniedPermissions, _ := getStringSlice(reqMap, "denied_permissions")
 	grantedBy, _ := getString(reqMap, "granted_by")
 	metadata, _ := getStringMap(reqMap, "metadata")
+	limits, err := assignmentLimitsFromMap("handleCreateAdminAssignment", reqMap)
+	if err != nil {
+		return nil, err
+	}
 
 	pbReq := &iampb.CreateAdminAssignmentRequest{
 		UserId:            userID,
 		AdminRole:         iampb.AdminRole(adminRole),
 		TenantIds:         tenantIDs,
 		Permissions:       permissions,
-		DeniedPermissions: deniedPermissions,
+		DeniedPermissions: limits.denied,
+		ResourceScopes:    limits.scopes,
+		ExpiresAt:         limits.expiresAt,
 		GrantedBy:         grantedBy,
 		Metadata:          metadata,
 	}
@@ -115,6 +193,30 @@ func (h *iamHandler) handleGetAdminAssignment(ctx context.Context, client iampb.
 	return convertProtoAdminAssignmentToSDK(resp), nil
 }
 
+// assignmentUpdateMask names the fields of req the caller set. Without the mask
+// a server reads an absent active as false and deactivates the assignment.
+func assignmentUpdateMask(req *iampb.UpdateAdminAssignmentRequest, activeSet bool) *fieldmaskpb.FieldMask {
+	mask := &fieldmaskpb.FieldMask{}
+	for _, field := range []struct {
+		path string
+		set  bool
+	}{
+		{"admin_role", req.AdminRole != iampb.AdminRole_ADMIN_ROLE_UNSPECIFIED},
+		{"tenant_ids", len(req.TenantIds) > 0},
+		{"permissions", len(req.Permissions) > 0},
+		{"denied_permissions", len(req.DeniedPermissions) > 0},
+		{"resource_scopes", len(req.ResourceScopes) > 0},
+		{"expires_at", req.ExpiresAt != nil},
+		{"active", activeSet},
+		{"metadata", len(req.Metadata) > 0},
+	} {
+		if field.set {
+			mask.Paths = append(mask.Paths, field.path)
+		}
+	}
+	return mask
+}
+
 // handleUpdateAdminAssignment handles UpdateAdminAssignment requests.
 func (h *iamHandler) handleUpdateAdminAssignment(ctx context.Context, client iampb.IAMServiceClient, req interface{}) (interface{}, error) {
 	reqMap, ok := toMap(req)
@@ -126,24 +228,23 @@ func (h *iamHandler) handleUpdateAdminAssignment(ctx context.Context, client iam
 	if id == "" {
 		id, _ = getString(reqMap, "assignment_id")
 	}
-	adminRole, _ := getInt(reqMap, "admin_role")
-	tenantIDs, _ := getStringSlice(reqMap, "tenant_ids")
-	permissions, _ := getStringSlice(reqMap, "permissions")
-	deniedPermissions, _ := getStringSlice(reqMap, "denied_permissions")
-	active, _ := getBool(reqMap, "active")
-	metadata, _ := getStringMap(reqMap, "metadata")
+	// The SDK request nests its fields under "update"; other callers send them
+	// at the top level.
+	fields := reqMap
+	if update, ok := getMap(reqMap, "update"); ok {
+		fields = make(map[string]interface{}, len(reqMap)+len(update))
+		maps.Copy(fields, reqMap)
+		maps.Copy(fields, update)
+	}
 
-	// Check for nested "update" field from SDK request.
-	if updateMap, ok := getMap(reqMap, "update"); ok {
-		if tids, ok := getStringSlice(updateMap, "tenant_ids"); ok {
-			tenantIDs = tids
-		}
-		if p, ok := getStringSlice(updateMap, "permissions"); ok {
-			permissions = p
-		}
-		if m, ok := getStringMap(updateMap, "metadata"); ok {
-			metadata = m
-		}
+	adminRole, _ := getInt(fields, "admin_role")
+	tenantIDs, _ := getStringSlice(fields, "tenant_ids")
+	permissions, _ := getStringSlice(fields, "permissions")
+	metadata, _ := getStringMap(fields, "metadata")
+	active := assignmentActiveFromMap(fields)
+	limits, err := assignmentLimitsFromMap("handleUpdateAdminAssignment", fields)
+	if err != nil {
+		return nil, err
 	}
 
 	pbReq := &iampb.UpdateAdminAssignmentRequest{
@@ -151,10 +252,13 @@ func (h *iamHandler) handleUpdateAdminAssignment(ctx context.Context, client iam
 		AdminRole:         iampb.AdminRole(adminRole),
 		TenantIds:         tenantIDs,
 		Permissions:       permissions,
-		DeniedPermissions: deniedPermissions,
-		Active:            active,
+		DeniedPermissions: limits.denied,
+		ResourceScopes:    limits.scopes,
+		ExpiresAt:         limits.expiresAt,
+		Active:            active != nil && *active,
 		Metadata:          metadata,
 	}
+	pbReq.UpdateMask = assignmentUpdateMask(pbReq, active != nil)
 
 	resp, err := client.UpdateAdminAssignment(ctx, pbReq)
 	if err != nil {
@@ -406,6 +510,22 @@ func (h *iamHandler) handleGetActiveImpersonations(ctx context.Context, client i
 	}, nil
 }
 
+// assignmentConstraintsFromProto returns the stored limits of a as SDK
+// constraints, nil when it has none.
+func assignmentConstraintsFromProto(a *iampb.AdminAssignment) *iam.AdminConstraints {
+	if len(a.DeniedPermissions) == 0 && len(a.ResourceScopes) == 0 {
+		return nil
+	}
+	constraints := &iam.AdminConstraints{DeniedOperations: a.DeniedPermissions}
+	for _, scope := range a.ResourceScopes {
+		constraints.ResourceFilters = append(constraints.ResourceFilters, iam.ResourceFilter{
+			Type:    scope.GetResourceType(),
+			Pattern: scope.GetResourcePattern(),
+		})
+	}
+	return constraints
+}
+
 // convertProtoAdminAssignmentToSDK converts a protobuf AdminAssignment to SDK AdminAssignment.
 func convertProtoAdminAssignmentToSDK(a *iampb.AdminAssignment) *iam.AdminAssignment {
 	if a == nil {
@@ -424,6 +544,7 @@ func convertProtoAdminAssignmentToSDK(a *iampb.AdminAssignment) *iam.AdminAssign
 		RequiresMFA: false,
 		CreatedBy:   a.GrantedBy,
 		Metadata:    a.Metadata,
+		Constraints: assignmentConstraintsFromProto(a),
 	}
 
 	// Set tenant ID from tenant IDs list if available.
