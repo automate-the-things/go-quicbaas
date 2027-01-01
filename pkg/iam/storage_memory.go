@@ -211,6 +211,23 @@ func (m *MemoryStorage) DeleteTenant(ctx context.Context, id string) error {
 		return NewTenantNotFoundError(id)
 	}
 
+	m.cascadeTenantLocked(id)
+	delete(m.tenants, id)
+
+	return nil
+}
+
+// cascadeTenant removes what this storage holds of tenant id, all but the
+// tenant record.
+func (m *MemoryStorage) cascadeTenant(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cascadeTenantLocked(id)
+	return nil
+}
+
+// cascadeTenantLocked is cascadeTenant for a caller that holds m.mu.
+func (m *MemoryStorage) cascadeTenantLocked(id string) {
 	prefix := id + ":"
 
 	// Cascade delete users
@@ -244,11 +261,8 @@ func (m *MemoryStorage) DeleteTenant(ctx context.Context, id string) error {
 		}
 	}
 
-	delete(m.tenants, id)
 	delete(m.tenantSettings, id)
 	delete(m.tenantQuotas, id)
-
-	return nil
 }
 
 func (m *MemoryStorage) ListTenants(ctx context.Context, opts ListOptions) ([]*Tenant, error) {

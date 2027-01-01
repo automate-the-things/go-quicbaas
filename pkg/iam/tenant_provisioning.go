@@ -223,8 +223,15 @@ type QRDBTenantProber interface {
 // resumableCreateStorage is the storage half of a resumable creation.
 type resumableCreateStorage interface {
 	selfRegistrationFenceStorage
-	// swapsTenants reports whether the store can swap a tenant record.
+	// swapsTenants reports whether the store can swap a tenant record and
+	// remove one conditionally.
 	swapsTenants() bool
+	// removeTenantRecord removes the record of tenantID, and nothing else,
+	// while check accepts it. A record that is not there is not found.
+	removeTenantRecord(ctx context.Context, tenantID string, check func(*Tenant) error) error
+	// cascadeTenant removes what the storage holds of the tenant id, all but
+	// its record.
+	cascadeTenant(ctx context.Context, id string) error
 }
 
 var (
@@ -236,7 +243,7 @@ func (m *MemoryStorage) swapsTenants() bool { return true }
 
 func (s *BackendStorage) swapsTenants() bool {
 	_, ok := s.kv.(compareAndSwapKV)
-	return ok && s.creator != nil
+	return ok && s.creator != nil && s.deleter != nil
 }
 
 // errCreationNotOwned reports that the record no longer carries this call's
