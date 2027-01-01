@@ -29,14 +29,14 @@ import (
 // TestCallerSession_ChecksTheOwnerBeforeItDeletes: the session manager's Get
 // deletes an expired record, a read that also deletes, so get and touch read
 // without it. Another account's session is refused, expired or not, and its
-// record stands; the caller's own expired session is not found. The answers
-// are those of the REST GetSession handler.
+// record stands; the caller's own expired session answers that it is
+// expired. The answers are those of the REST GetSession handler.
 func TestCallerSession_ChecksTheOwnerBeforeItDeletes(t *testing.T) {
 	now := time.Now().UTC()
 	live := iam.SessionExt{Created: now, LastActive: now, ExpiresAt: now.Add(24 * time.Hour)}
 	expired := iam.SessionExt{Created: now.Add(-2 * time.Hour), LastActive: now, ExpiresAt: now.Add(-time.Hour)}
 	refused := func(t *testing.T, err error) { requireForbidden(t, err) }
-	notFound := func(t *testing.T, err error) { require.ErrorIs(t, err, iam.ErrSessionNotFound) }
+	isExpired := func(t *testing.T, err error) { require.ErrorIs(t, err, iam.ErrSessionExpired) }
 	answered := func(t *testing.T, err error) { require.NoError(t, err) }
 
 	tools := map[string]func(*ToolRegistry) (interface{}, error){
@@ -55,7 +55,7 @@ func TestCallerSession_ChecksTheOwnerBeforeItDeletes(t *testing.T) {
 		check    func(*testing.T, error)
 	}{
 		{"own live", live, mcpEndUserID, sessionCallerTenant, answered},
-		{"own expired", expired, mcpEndUserID, sessionCallerTenant, notFound},
+		{"own expired", expired, mcpEndUserID, sessionCallerTenant, isExpired},
 		{"another account live", live, mcpEndOtherUserID, sessionCallerTenant, refused},
 		{"another account expired", expired, mcpEndOtherUserID, sessionCallerTenant, refused},
 		{"another tenant expired", expired, mcpEndUserID, "tenant-2", refused},
