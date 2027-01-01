@@ -100,25 +100,47 @@ fi
 # A stub go first on PATH logs the GOCACHE of each `go build` and writes a
 # fixed asset; anything else goes to the real go. By default leg B's cache is
 # another than the caller's; with REPRO_SHARED_GOCACHE=1 both are the caller's.
+# release-build.sh checks each asset with check-fips-module.sh, so the stub
+# also answers `go version -m` for a file that is exactly its asset, as the
+# real go answers for a standard binary: build settings, none of them
+# GOFIPS140. It refuses to build with GOFIPS140 other than off, so that answer
+# never stands for another variant.
 realgo=$(command -v go)
 mkdir -p "$work/stubbin"
+printf 'stub asset\n' > "$work/stub-asset"
+# shellcheck disable=SC2016 # the stub expands these when it runs
 printf '%s\n' '#!/bin/sh' \
   'if [ "$1" = build ]; then' \
+  '  if [ "${GOFIPS140:-}" != off ]; then' \
+  '    echo "stub go: builds a standard binary only, GOFIPS140 is not off: ${GOFIPS140:-}" >&2' \
+  '    exit 1' \
+  '  fi' \
   "  printf '%s\\n' \"\$GOCACHE\" >> \"\$STUB_GO_LOG\"" \
   '  o=' \
   '  while [ "$#" -gt 0 ]; do if [ "$1" = -o ]; then o=$2; fi; shift; done' \
-  '  printf "stub asset\n" > "$o"' \
+  "  cat '$work/stub-asset' > \"\$o\"" \
+  '  exit 0' \
+  'fi' \
+  "if [ \"\$#\" = 3 ] && [ \"\$1 \$2\" = 'version -m' ] && cmp -s '$work/stub-asset' \"\$3\"; then" \
+  "  printf '%s: %s\\n' \"\$3\" '$(go env GOVERSION)'" \
+  "  printf '\\tpath\\t%s\\n' github.com/jeremyhahn/go-quicbaas/cmd/quicbaasd" \
+  "  printf '\\tbuild\\t%s\\n' -trimpath=true CGO_ENABLED=0" \
   '  exit 0' \
   'fi' \
   "exec '$realgo' \"\$@\"" > "$work/stubbin/go"
 chmod +x "$work/stubbin/go"
-# stub_check <log> [VAR=value...]: repro-check.sh of HEAD with the stub go.
+# stub_check <log> [VAR=value...]: repro-check.sh of HEAD with the stub go. The
+# FIPS module check passes the asset as a standard binary once in each leg.
 stub_check() {
-  local log=$1 rc=0
+  local log=$1 rc=0 out n
   shift
   : > "$log"
   env "$@" STUB_GO_LOG="$log" PATH="$work/stubbin:$PATH" sh "$root/scripts/repro-check.sh" > "$log.out" 2>&1 || rc=$?
   [ "$rc" = 0 ] || bad "repro-check.sh with a stub go ($*) exited $rc: $(tail -n 10 "$log.out")"
+  for out in a/out leg-b/out; do
+    n=$(grep -cE "^check-fips-module: .+/$out/$bin: standard, no GOFIPS140 recorded\$" "$log.out" || true)
+    [ "$n" = 1 ] || bad "check-fips-module.sh passed $out/$bin $n time(s) with a stub go ($*), want 1: $(tail -n 10 "$log.out")"
+  done
 }
 stub_check "$work/stub-own.log" REPRO_SHARED_GOCACHE=
 mapfile -t own < "$work/stub-own.log"
