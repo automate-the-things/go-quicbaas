@@ -19,7 +19,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -146,4 +149,93 @@ func TestSystemAdminOnlyRelease_DeletesTheUserAPartialEnrolmentLeft(t *testing.T
 	require.NoError(t, registry.releaseEach(context.Background(), "delete user", p.deleteEnrolled))
 	require.Equal(t, []string{user, user}, f.deletes, "a failed release keeps the user for the next")
 	require.Empty(t, registry.leftovers)
+}
+
+// A failed system admin login is reported as that step, and nobody is
+// enrolled.
+func TestSystemAdminOnlyEnroll_LoginFailureEnrolsNobody(t *testing.T) {
+	f := &fakeSecurityOfficerCluster{roles: adminRolesJSON(t, adminTestLegacyRoleID)}
+	baseURL := f.start(t)
+	rec := &fakeSOEnrollment{}
+	p := fakeSystemAdminOnly(rec)
+	p.steps.systemBearer = func(context.Context, string) (string, error) { return "", errLoginRefused }
+
+	principal, err := p.enroll(context.Background(), baseURL)
+
+	require.Nil(t, principal)
+	require.ErrorIs(t, err, errLoginRefused)
+	var authErr *PrincipalAuthError
+	require.ErrorAs(t, err, &authErr)
+	require.Equal(t, "system admin login", authErr.Step)
+	require.Equal(t, systemAdminOnlyName, authErr.Principal)
+	require.Equal(t, qrdbsdk.SystemTenantID, authErr.TenantID)
+	require.Zero(t, rec.calls, "no user is enrolled without the system bearer")
+	require.Empty(t, f.bearers, "no request follows a failed login")
+}
+
+// useTemporaryFixtureAuthority makes FixtureAuthority open a new authority in
+// a temporary directory for the test. Afterwards the next caller opens the
+// suite's own authority again.
+func useTemporaryFixtureAuthority(t *testing.T) {
+	t.Helper()
+	reset := func() {
+		fixtureAuthorityOnce = sync.Once{}
+		fixtureAuthority, fixtureAuthorityErr = nil, nil
+	}
+	t.Setenv("QUICBAAS_TEST_CERTS_DIR", t.TempDir())
+	reset()
+	t.Cleanup(reset)
+}
+
+// enrollPIVUserWithRole creates the user with the system admin's bearer as the
+// bearer and the role ID as the only role. Swapped, the role ID goes out as
+// the bearer and the server answers 401.
+func TestEnrollPIVUserWithRole_SendsTheBearerAndTheOneRole(t *testing.T) {
+	const inviteToken = "invite-1"
+	var (
+		mu          sync.Mutex
+		creates     int
+		activations int
+		gotBearer   string
+		gotRoles    []string
+		decodeErr   error
+	)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/tenants/"+qrdbsdk.SystemTenantID+"/users", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Roles []string `json:"roles"`
+		}
+		err := json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		defer mu.Unlock()
+		creates++
+		gotBearer, gotRoles, decodeErr = r.Header.Get("Authorization"), body.Roles, err
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"` + adminTestUserID + `","invite_token":"` + inviteToken + `"}`))
+	})
+	mux.HandleFunc("POST /api/v1/iam/"+qrdbsdk.SystemTenantID+"/invites/"+inviteToken+"/activate/piv", func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		activations++
+		_, _ = w.Write([]byte(`{}`))
+	})
+	server := httptest.NewTLSServer(mux)
+	t.Cleanup(server.Close)
+	trustOnlyForTest(t, server.Certificate())
+	useTemporaryFixtureAuthority(t)
+
+	userID, certPEM, keyPEM, err := enrollPIVUserWithRole(context.Background(), server.URL, qrdbsdk.SystemTenantID,
+		systemAdminOnlyPrincipal.user, adminTestLegacyRoleID, soTestBearer)
+
+	require.NoError(t, err)
+	mu.Lock()
+	defer mu.Unlock()
+	require.NoError(t, decodeErr)
+	require.Equal(t, 1, creates)
+	require.Equal(t, "Bearer "+soTestBearer, gotBearer, "the create-user request carries the system admin's bearer")
+	require.Equal(t, []string{adminTestLegacyRoleID}, gotRoles, "the create-user request carries the role ID, and only it")
+	require.Equal(t, 1, activations)
+	require.Equal(t, adminTestUserID, userID)
+	require.NotEmpty(t, certPEM)
+	require.NotEmpty(t, keyPEM)
 }
