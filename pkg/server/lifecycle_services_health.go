@@ -27,16 +27,17 @@ const serviceGraceCap = 3600
 // servicePlaneHealth is the part of the service plane the node's probes use.
 type servicePlaneHealth interface {
 	SetReady(ctx context.Context, tenant, name string, ready bool, reason string) error
+	InstanceFailed(ctx context.Context, tenant, name, container, reason string) error
 	Get(ctx context.Context, tenant, name string) (*serviceplane.Service, error)
 	RunningServices(ctx context.Context) ([]*serviceplane.Service, error)
 }
 
 var _ servicePlaneHealth = (*serviceplane.Plane)(nil)
 
-// serviceHealth runs the readiness and startup probes of the instances the
-// node's launcher runs, one monitor per instance, and reports each
-// instance's readiness to the plane, which alone writes it. A nil
-// serviceHealth probes nothing.
+// serviceHealth runs the probes of the instances the node's launcher runs,
+// one monitor per instance, and reports each instance's readiness, and a
+// failed startup or liveness probe, to the plane, which alone writes the
+// record and decides what follows. A nil serviceHealth probes nothing.
 type serviceHealth struct {
 	logger interfaces.Logger
 
@@ -46,10 +47,19 @@ type serviceHealth struct {
 	plane servicePlaneHealth
 	// instances holds the running monitors by serviceInstanceName.
 	instances map[string]*instanceHealth
+	// failures counts the goroutines that report a failed instance. stopping
+	// is set while stopAll ends them: no other, and no monitor, starts then.
+	failures sync.WaitGroup
+	stopping bool
+	// reporting is the context of those goroutines; stopAll ends it.
+	reporting    context.Context
+	endReporting context.CancelFunc
 }
 
 func newServiceHealth(logger interfaces.Logger) *serviceHealth {
-	return &serviceHealth{logger: logger, instances: map[string]*instanceHealth{}}
+	h := &serviceHealth{logger: logger, instances: map[string]*instanceHealth{}}
+	h.reporting, h.endReporting = context.WithCancel(context.Background())
+	return h
 }
 
 // setPlane names the plane that takes the reports.
@@ -72,8 +82,8 @@ func (h *serviceHealth) reportsTo() servicePlaneHealth {
 // start probes svc's instance, whose containers run on engine, until it is
 // stopped: the monitor outlives the launch that starts it. Within grace an
 // instance that has not answered yet is not reported. It answers the monitor
-// it started, and nil when the instance has one already, sets neither a
-// readiness nor a startup probe, or cannot be probed, which is logged.
+// it started, and nil when the instance has one already, sets no probe, or
+// cannot be probed, which is logged.
 func (h *serviceHealth) start(svc *serviceplane.Service, engine serviceContainers, grace time.Duration) *instanceHealth {
 	if h == nil {
 		return nil
@@ -81,21 +91,23 @@ func (h *serviceHealth) start(svc *serviceplane.Service, engine serviceContainer
 	own := *svc
 	own.Manifest.Containers = slices.Clone(svc.Manifest.Containers)
 	i := &instanceHealth{
-		svc: &own, graceEnds: time.Now().Add(grace),
+		svc: &own, health: h, graceEnds: time.Now().Add(grace),
 		states: map[string]containerReadiness{}, wake: make(chan struct{}, 1), done: make(chan struct{}),
 	}
+	live := false
 	for _, c := range own.Manifest.Containers {
 		if c.ReadinessProbe != nil || c.StartupProbe != nil {
 			i.probed = append(i.probed, c.Name)
 		}
+		live = live || c.LivenessProbe != nil
 	}
-	if len(i.probed) == 0 {
+	if len(i.probed) == 0 && !live {
 		return nil
 	}
 	name := serviceInstanceName(&own)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.instances[name] != nil {
+	if h.stopping || h.instances[name] != nil {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -144,12 +156,77 @@ func (h *serviceHealth) drop(name string, i *instanceHealth) {
 	i.end()
 }
 
-// stopAll ends every monitor and waits for them. The registry takes new ones
-// afterwards.
+// current reports whether i is its instance's monitor still: it is not once
+// the instance was halted, restarted or replaced.
+func (h *serviceHealth) current(i *instanceHealth) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.instances[serviceInstanceName(i.svc)] == i
+}
+
+// failed reports to the plane that container of i's instance failed, at once
+// and every interval until i is no longer the instance's monitor: a report
+// that met a verb, or a restart that failed, is made again. The reports have
+// a goroutine of their own, which i's end does not wait for: the restart a
+// report leads to ends i.
+func (h *serviceHealth) failed(i *instanceHealth, container, reason string, interval time.Duration) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.stopping {
+		return
+	}
+	ctx := context.WithValue(serviceplane.WithSlot(h.reporting, i.svc.Slot), failureKey{}, i)
+	h.failures.Go(func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for ctx.Err() == nil && h.current(i) {
+			if plane := h.reportsTo(); plane != nil {
+				err := plane.InstanceFailed(ctx, i.svc.Tenant, i.svc.Name, container, reason)
+				if err != nil && ctx.Err() == nil && h.current(i) && !reportAgain(err) {
+					h.logger.WithError(err).Warnf("service plane: container %q of %s/%s failed and was not restarted yet",
+						container, i.svc.Tenant, i.svc.Name)
+				}
+			}
+			select {
+			case <-ctx.Done():
+			case <-i.done:
+			case <-ticker.C:
+			}
+		}
+	})
+}
+
+// reportAgain reports whether the plane refused a report only for now: a verb
+// holds the record, or another slot serves.
+func reportAgain(err error) bool {
+	return errors.Is(err, serviceplane.ErrTransition) || errors.Is(err, serviceplane.ErrConflict) || errors.Is(err, serviceplane.ErrNotFound)
+}
+
+// failureKey is the context key under which a report of a failed instance
+// carries the monitor that made it.
+type failureKey struct{}
+
+// failureFrom answers the monitor whose report ctx belongs to, nil for a
+// context of any other caller.
+func failureFrom(ctx context.Context) *instanceHealth {
+	i, _ := ctx.Value(failureKey{}).(*instanceHealth)
+	return i
+}
+
+// errStaleFailure refuses a report whose monitor has ended.
+var errStaleFailure = errors.New("services: the failed instance was halted or replaced since")
+
+// stopAll ends the reports of failed instances, then every monitor, and waits
+// for them. The registry takes new ones afterwards.
 func (h *serviceHealth) stopAll() {
 	if h == nil {
 		return
 	}
+	h.mu.Lock()
+	h.stopping = true
+	h.endReporting()
+	h.mu.Unlock()
+	h.failures.Wait()
 	h.mu.Lock()
 	instances := h.instances
 	h.instances = map[string]*instanceHealth{}
@@ -157,6 +234,10 @@ func (h *serviceHealth) stopAll() {
 	for _, i := range instances {
 		i.end()
 	}
+	h.mu.Lock()
+	h.reporting, h.endReporting = context.WithCancel(context.Background())
+	h.stopping = false
+	h.mu.Unlock()
 }
 
 // resume probes again each running instance of l's node that has no monitor,
@@ -269,9 +350,11 @@ type containerReadiness struct {
 // instanceHealth is the monitor of one instance and what it last reported. It
 // is the monitor's health.Sink.
 type instanceHealth struct {
-	svc *serviceplane.Service
+	svc    *serviceplane.Service
+	health *serviceHealth
 	// probed names the containers with a readiness or a startup probe, in
-	// manifest order.
+	// manifest order; it is empty for an instance with liveness probes only,
+	// whose readiness is not reported.
 	probed    []string
 	graceEnds time.Time
 	monitor   *health.Monitor
@@ -281,9 +364,12 @@ type instanceHealth struct {
 	wake chan struct{}
 	done chan struct{}
 
-	// mu guards states, which holds each container that has reported.
+	// mu guards the fields below. states holds each container that has
+	// reported its readiness. failed is set once one failed its startup or
+	// liveness probe: the plane then hears of the failure alone.
 	mu     sync.Mutex
 	states map[string]containerReadiness
+	failed bool
 }
 
 // end stops the monitor and waits for it and for the reporter.
@@ -298,10 +384,17 @@ func (i *instanceHealth) Ready(container string, ready bool, reason string) {
 	i.set(container, containerReadiness{ready: ready, reason: reason})
 }
 
-// Failed implements health.Sink: a container whose startup probe failed is
-// not ready.
+// Failed implements health.Sink: the instance has failed with its first
+// container whose startup or liveness probe did, and is reported so until the
+// plane has dealt with it (serviceHealth.failed).
 func (i *instanceHealth) Failed(container, reason string) {
-	i.set(container, containerReadiness{reason: reason})
+	i.mu.Lock()
+	first := !i.failed
+	i.failed = true
+	i.mu.Unlock()
+	if first {
+		i.health.failed(i, container, fmt.Sprintf("container %q: %s", container, reason), serviceReadinessInterval)
+	}
 }
 
 // set stores a container's state and wakes the reporter without waiting for
@@ -317,11 +410,15 @@ func (i *instanceHealth) set(container string, s containerReadiness) {
 }
 
 // readiness answers whether every probed container is ready, or the first
-// that is not and why. known is false while the instance is within its grace
-// and has given no answer.
+// that is not and why. known is false when there is nothing to report: the
+// instance has failed, has no such container, or is within its grace and has
+// given no answer.
 func (i *instanceHealth) readiness() (ready bool, reason string, known bool) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	if i.failed || len(i.probed) == 0 {
+		return false, "", false
+	}
 	known = !time.Now().Before(i.graceEnds)
 	for _, name := range i.probed {
 		s, reported := i.states[name]
@@ -364,9 +461,7 @@ func (i *instanceHealth) report(ctx context.Context, h *serviceHealth, interval 
 		err := plane.SetReady(serviceplane.WithSlot(ctx, i.svc.Slot), i.svc.Tenant, i.svc.Name, ready, reason)
 		switch {
 		case err == nil, ctx.Err() != nil:
-		case errors.Is(err, serviceplane.ErrTransition), errors.Is(err, serviceplane.ErrConflict), errors.Is(err, serviceplane.ErrNotFound):
-			// A verb holds the record, or another slot serves: the next pass
-			// reports again.
+		case reportAgain(err):
 		default:
 			h.logger.WithError(err).Warnf("service plane: readiness of %s/%s not recorded", i.svc.Tenant, i.svc.Name)
 		}
