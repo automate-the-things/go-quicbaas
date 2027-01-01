@@ -25,6 +25,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -80,6 +81,9 @@ type ownSessionsNode struct {
 	provider   *iam.OIDCProvider
 	identities *iam.IdentityStore
 	transports map[string]ownTransport
+	// callers holds the identity behind each access token, for QUIC, whose
+	// server reads the caller from the connection's certificate.
+	callers map[string]*qrdbsdk.Identity
 }
 
 func newOwnSessionsNode(t *testing.T) *ownSessionsNode {
@@ -116,9 +120,11 @@ func newOwnSessionsNode(t *testing.T) *ownSessionsNode {
 	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: clientTLS}}
 	t.Cleanup(client.CloseIdleConnections)
 
-	return &ownSessionsNode{srv: srv, provider: provider, identities: identities, transports: map[string]ownTransport{
+	callers := make(map[string]*qrdbsdk.Identity)
+	return &ownSessionsNode{srv: srv, provider: provider, identities: identities, callers: callers, transports: map[string]ownTransport{
 		"REST": ownOverREST(client, fmt.Sprintf("https://127.0.0.1:%d", ports[0])),
 		"gRPC": ownOverGRPC(tcp),
+		"QUIC": ownOverGRPC(newOwnQUICConn(t, srv, callers)),
 		"Unix": ownOverGRPC(dialTTNodeUnix(t, srv, socket)),
 		"MCP":  ownOverMCP(client, fmt.Sprintf("https://127.0.0.1:%d/mcp", ports[1])),
 	}}
@@ -159,6 +165,9 @@ func (n *ownSessionsNode) login(t *testing.T, user *iam.User, sid string) ownSes
 	require.NoError(t, err)
 	renewed, err := n.provider.RefreshSession(n.ctx(t), iam.SessionRefreshRequest{RefreshToken: refresh})
 	require.NoError(t, err)
+	account, err := n.identities.GetUser(n.ctx(t), ownTenant, user.ID)
+	require.NoError(t, err)
+	n.callers[renewed.AccessToken] = &qrdbsdk.Identity{Subject: account.Username, TenantID: ownTenant, Roles: account.Roles}
 	session := ownSession{sid: sid, access: renewed.AccessToken, refresh: renewed.RefreshToken}
 	require.NoError(t, n.srv.iamComponents.GetSessionManager().Create(n.ctx(t), &iam.SessionExt{
 		ID:        session.recordID(),
@@ -340,7 +349,7 @@ func ownOverREST(client *http.Client, base string) ownTransport {
 	}
 }
 
-func ownOverGRPC(conn *ggrpc.ClientConn) ownTransport {
+func ownOverGRPC(conn ggrpc.ClientConnInterface) ownTransport {
 	sessions, core := iampb.NewSessionServiceClient(conn), pb.NewQuicBaaSClient(conn)
 	return func(t *testing.T, req ownRequest) (string, string) {
 		t.Helper()
@@ -442,4 +451,79 @@ func ownOverMCP(client *http.Client, url string) ownTransport {
 		}
 		return "other", body
 	}
+}
+
+// ownQUICConn calls the methods the node's module registers over QUIC the way
+// go-qrdb's QUIC server does: it authorizes the frame with go-qrdb's own QUIC
+// check, the permission the method declares and the node's own authorizer,
+// then runs the registered handler. go-qrdb does not export that server, so
+// the connection and its certificate login are not part of this test.
+type ownQUICConn struct {
+	handlers map[string]ggrpc.MethodDesc
+	perms    *authmw.QUICMethodRegistry
+	gate     *authmw.AuthMiddleware
+	callers  map[string]*qrdbsdk.Identity
+}
+
+var _ ggrpc.ClientConnInterface = (*ownQUICConn)(nil)
+
+func newOwnQUICConn(t *testing.T, srv *Server, callers map[string]*qrdbsdk.Identity) *ownQUICConn {
+	t.Helper()
+	module, err := srv.newQuicBaaSModule()
+	require.NoError(t, err)
+	authorizer := srv.capturedNodeAuthorizer()
+	require.NotNil(t, authorizer, "the node composed an authorizer")
+	conn := &ownQUICConn{
+		handlers: make(map[string]ggrpc.MethodDesc),
+		perms:    authmw.NewQUICMethodRegistry(),
+		gate:     authmw.New(authorizer),
+		callers:  callers,
+	}
+	module.RegisterQUIC(conn)
+	return conn
+}
+
+// RegisterService records each unary method under the permission its
+// descriptor declares; a method that declares none stays unregistered, which
+// the QUIC check refuses.
+func (c *ownQUICConn) RegisterService(desc *ggrpc.ServiceDesc, _ any) {
+	for _, md := range desc.Methods {
+		method := "/" + desc.ServiceName + "/" + md.MethodName
+		if perm, ok := authmw.LookupGRPCFromDescriptor(method); ok {
+			c.perms.Register(method, perm)
+		}
+		c.handlers[method] = md
+	}
+}
+
+func (c *ownQUICConn) Invoke(ctx context.Context, method string, args, reply any, _ ...ggrpc.CallOption) error {
+	in, out := args.(proto.Message), reply.(proto.Message)
+	payload, err := proto.Marshal(in)
+	if err != nil {
+		return err
+	}
+	call := context.Background()
+	outgoing, _ := metadata.FromOutgoingContext(ctx)
+	identity := c.callers[strings.TrimPrefix(strings.Join(outgoing.Get("authorization"), ""), "Bearer ")]
+	if identity != nil {
+		call = qrdbsdk.ContextWithTenant(qrdbsdk.WithIdentity(call, identity), identity.TenantID)
+	}
+	if err := c.gate.AuthorizeQUIC(call, c.perms, method, payload); err != nil {
+		if identity == nil {
+			return status.Error(codes.Unauthenticated, err.Error())
+		}
+		return status.Error(codes.PermissionDenied, "refused before the handler: "+err.Error())
+	}
+	answer, err := c.handlers[method].Handler(nil, call, func(v any) error {
+		return proto.Unmarshal(payload, v.(proto.Message))
+	}, nil)
+	if err != nil {
+		return err
+	}
+	proto.Merge(out, answer.(proto.Message))
+	return nil
+}
+
+func (c *ownQUICConn) NewStream(context.Context, *ggrpc.StreamDesc, string, ...ggrpc.CallOption) (ggrpc.ClientStream, error) {
+	return nil, status.Error(codes.Unimplemented, "the session verbs are unary")
 }
