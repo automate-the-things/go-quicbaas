@@ -1393,21 +1393,28 @@ func TestDenyRuleSet_Unregistered(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			conditions := map[string]func(*qrdbsdk.ABACRule, []qrdbsdk.ABACCondition){"none": func(*qrdbsdk.ABACRule, []qrdbsdk.ABACCondition) {}}
-			if tc.conditional {
-				conditions = map[string]func(*qrdbsdk.ABACRule, []qrdbsdk.ABACCondition){
-					"when":   func(r *qrdbsdk.ABACRule, c []qrdbsdk.ABACCondition) { r.When = c },
-					"unless": func(r *qrdbsdk.ABACRule, c []qrdbsdk.ABACCondition) { r.Unless = c },
-				}
+			kinds := map[string]func(*qrdbsdk.ABACRule, []qrdbsdk.ABACCondition){
+				"when":   func(r *qrdbsdk.ABACRule, c []qrdbsdk.ABACCondition) { r.When = c },
+				"unless": func(r *qrdbsdk.ABACRule, c []qrdbsdk.ABACCondition) { r.Unless = c },
 			}
-			for kind, set := range conditions {
-				policy := denyPolicy("tenant-1", qrdbsdk.ABACEffectDeny, tc.actions, tc.resources)
-				set(&policy.Spec.Rules[0], []qrdbsdk.ABACCondition{{Expression: "action == 'delete'"}})
-				got, open := NewDenyRuleSet([]*qrdbsdk.ABACPolicy{policy}).unregistered("tenant-1", tc.scope, registered)
-				bounded := len(open) == 0
-				if !slices.Equal(got, tc.want) || bounded == tc.unbounded {
-					t.Fatalf("conditions %s: deny %v on %v against %s = %v, bounded %t; want %v, bounded %t",
-						kind, tc.actions, tc.resources, tc.scope, got, bounded, tc.want, !tc.unbounded)
+			// A condition that reads the caller only changes nothing.
+			expressions := []string{"", "subject.id == 'bob'"}
+			if tc.conditional {
+				expressions = []string{"action == 'delete'", "request.verb == 'delete'", "${verb} == 'delete'"}
+			}
+			for _, expression := range expressions {
+				for kind, set := range kinds {
+					policy := denyPolicy("tenant-1", qrdbsdk.ABACEffectDeny, tc.actions, tc.resources)
+					policy.Spec.Variables = map[string]string{"verb": "request.verb"}
+					if expression != "" {
+						set(&policy.Spec.Rules[0], []qrdbsdk.ABACCondition{{Expression: expression}})
+					}
+					got, open := NewDenyRuleSet([]*qrdbsdk.ABACPolicy{policy}).unregistered("tenant-1", tc.scope, registered)
+					bounded := len(open) == 0
+					if !slices.Equal(got, tc.want) || bounded == tc.unbounded {
+						t.Errorf("%s %q: deny %v on %v against %s = %v, bounded %t; want %v, bounded %t",
+							kind, expression, tc.actions, tc.resources, tc.scope, got, bounded, tc.want, !tc.unbounded)
+					}
 				}
 			}
 			allow := NewDenyRuleSet([]*qrdbsdk.ABACPolicy{nil, denyPolicy("tenant-1", qrdbsdk.ABACEffectAllow, tc.actions, tc.resources)})
@@ -1415,6 +1422,31 @@ func TestDenyRuleSet_Unregistered(t *testing.T) {
 				t.Fatal("an allow rule counted as a deny")
 			}
 		})
+	}
+}
+
+// TestOpenRulePolicy_KeepsOnlyCallerConditions proves the widened policy keeps
+// a condition on the caller and drops each one that can read the permission:
+// by name, through the request, or through a variable of the policy.
+func TestOpenRulePolicy_KeepsOnlyCallerConditions(t *testing.T) {
+	t.Parallel()
+	caller := qrdbsdk.ABACCondition{Expression: "subject.id == 'bob'"}
+	conditions := []qrdbsdk.ABACCondition{
+		{Expression: "resource.type == 'orders'"},
+		{Expression: "request.verb == 'delete'"},
+		caller,
+		{Expression: "${verb} == 'delete'"},
+	}
+	policy := denyPolicy("tenant-1", qrdbsdk.ABACEffectDeny, []string{"*"}, []string{"orders"})
+	policy.Spec.Variables = map[string]string{"verb": "request.verb"}
+	policy.Spec.Rules[0].When = conditions
+	policy.Spec.Rules[0].Unless = conditions
+
+	rule := openRulePolicy(policy, policy.Spec.Rules[0]).Spec.Rules[0]
+	for kind, kept := range map[string][]qrdbsdk.ABACCondition{"when": rule.When, "unless": rule.Unless} {
+		if !slices.Equal(kept, []qrdbsdk.ABACCondition{caller}) {
+			t.Errorf("%s conditions of the widened rule = %v, want only %v", kind, kept, caller)
+		}
 	}
 }
 
