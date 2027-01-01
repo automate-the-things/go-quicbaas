@@ -787,9 +787,9 @@ func (s *Server) startSDLC() error {
 	// through the engine that runs this module's own runners.
 	// The weekly security scan files through each binding's own forge
 	// adapter, so it is built from the same service the review floor reads.
-	scan, err := sdlc.NewSecurityScanSweeper(sdlc.SecurityScanSweeperConfig{Bindings: sdlcService, Forges: sdlcService})
+	scan, err := newSDLCSecurityScan(sdlcService, sdlcService, store)
 	if err != nil {
-		return &SDLCInitError{Component: "security scan", Cause: err}
+		return err
 	}
 	s.startSDLCBackstops(triageJobs, reviewFloor, unblock, scan)
 	// The first responder reads the attention inbox the module serves, so it
@@ -848,6 +848,17 @@ func newSDLCTriage(cfg sdlc.TriageRunnerConfig, jobs sdlc.TriageJobStarter, stor
 		return nil, nil, &SDLCInitError{Component: "triage scheduler", Cause: err}
 	}
 	return runner, scheduler, nil
+}
+
+// newSDLCSecurityScan builds the weekly security scan's sweeper. Its filing
+// records live in the module's store, which every node shares: with a store of
+// its own, each node would file its own scan.
+func newSDLCSecurityScan(bindings sdlc.BindingReader, forges sdlc.ForgeResolver, store *sdlc.Store) (*sdlc.SecurityScanSweeper, error) {
+	scan, err := sdlc.NewSecurityScanSweeper(sdlc.SecurityScanSweeperConfig{Bindings: bindings, Forges: forges, Filings: store})
+	if err != nil {
+		return nil, &SDLCInitError{Component: "security scan", Cause: err}
+	}
+	return scan, nil
 }
 
 // newSDLCForgeTokenSources builds one command token source per forge type in

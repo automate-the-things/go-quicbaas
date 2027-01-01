@@ -15,6 +15,7 @@ package sdlc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -36,18 +37,30 @@ import (
 // reviewed pull request and its findings on the issue, with nothing run on
 // the daemon host and no scanner the engine has to carry.
 //
-// ONCE PER WEEK, DECIDED BY THE FORGE. The sweep runs often (hourly by
-// default) and files only when the repository holds no issue with the week's
-// title updated since the week began, so a restart, a second node or a missed
-// pass neither skips a week nor files it twice in the ordinary case. A week
-// already filed is remembered in memory as well, so the rest of the week
-// costs no forge listing. A listing that fails files nothing: CreateIssue is
-// sent once and never retried, and filing blind is how a week is filed twice.
+// ONCE PER WEEK, DECIDED BY ONE SHARED RECORD. The sweep runs often (hourly by
+// default) on every node. The project's filing record (see
+// store_security_scan.go) says whether the week is filed; a sweeper files only
+// after it won the record's claim by compare-and-swap, so of many sweepers one
+// files. The record then holds the issue's number, and the week is filed while
+// the forge has that issue, open or closed. An issue that only has the week's
+// title decides nothing: anybody may open one.
+//
+// A CREATE WITH NO ANSWER IS NOT SENT AGAIN BLIND. CreateIssue may land while
+// its answer, or its sender, is lost. The claim then stays, and the issue's
+// body carries the claim's token. Whoever takes the claim over once it is
+// stale first looks for that token among the week's issues, records the issue
+// that has it, and files only when none does. A listing that fails files
+// nothing.
 
 // DefaultSecurityScanSweepInterval is how often the scan pass runs. The pass
 // files at most once per project per week; the interval bounds how late in
 // the week the first filing comes.
 const DefaultSecurityScanSweepInterval = time.Hour
+
+// securityScanCreateTimeout bounds the create. It is well below
+// SecurityScanClaimTTL, so a claim is not taken over while its holder's create
+// is still on its way.
+const securityScanCreateTimeout = 2 * time.Minute
 
 // securityScanTitlePrefix opens every weekly scan issue's title.
 const securityScanTitlePrefix = "Weekly security scan, "
@@ -119,6 +132,29 @@ func SecurityScanIssue(repo RepoRef, week string, policy SecurityScanPolicy) Iss
 	return IssueSpec{Title: securityScanTitlePrefix + week, Body: body, Labels: labels}
 }
 
+// securityScanMarker is the HTML comment that ends the body of an issue filed
+// under the claim token names.
+func securityScanMarker(token string) string {
+	return "<!-- go-quicbaas security scan claim: " + token + " -->"
+}
+
+// securityScanRepository names the repository of a filing record: the forge,
+// its address and the repository on it.
+func securityScanRepository(binding *ProjectBinding) string {
+	return string(binding.Forge.Type) + " " + strings.TrimRight(binding.Forge.BaseURL, "/") + " " + binding.Repo().String()
+}
+
+// SecurityScanFilings reads and writes the shared filing records. *Store is
+// the implementation.
+type SecurityScanFilings interface {
+	// GetSecurityScanFiling returns the project's record, or nil for none.
+	GetSecurityScanFiling(ctx context.Context, tenantID, projectID string) (*SecurityScanFiling, error)
+
+	// SwapSecurityScanFiling writes next only while the store still holds
+	// held (nil: no record), and reports whether it did.
+	SwapSecurityScanFiling(ctx context.Context, tenantID string, held, next *SecurityScanFiling) (bool, error)
+}
+
 // SecurityScanSweeperConfig wires the sweeper.
 type SecurityScanSweeperConfig struct {
 	// Bindings lists the projects and their scan policy.
@@ -127,7 +163,10 @@ type SecurityScanSweeperConfig struct {
 	// Forges builds a project's forge adapter.
 	Forges ForgeResolver
 
-	// Now is the clock that names the week; nil takes time.Now.
+	// Filings holds each project's filing record, shared by every node.
+	Filings SecurityScanFilings
+
+	// Now is the clock that names the week and ages a claim; nil takes time.Now.
 	Now func() time.Time
 }
 
@@ -135,33 +174,49 @@ type SecurityScanSweeperConfig struct {
 type SecurityScanSweeper struct {
 	bindings BindingReader
 	forges   ForgeResolver
+	filings  SecurityScanFilings
 	now      func() time.Time
 
-	// filed maps tenant/project to the last week this sweeper saw filed for
-	// it. Only the sweep goroutine touches it, and there is exactly one.
-	filed map[string]string
+	// seen maps tenant/project to the filed record whose issue this sweeper
+	// filed or read on the forge, so the rest of the week costs no forge call.
+	// It decides nothing alone: the record is read on every pass. Only the
+	// sweep goroutine touches it, and there is exactly one.
+	seen map[string]securityScanSeen
 
 	// failures are what the sweeps deferred, drained by SweepFailures.
 	failures []error
 }
 
-// NewSecurityScanSweeper builds the sweeper; Bindings and Forges are required.
+// securityScanSeen names one filed issue.
+type securityScanSeen struct {
+	repository string
+	week       string
+	issue      int
+}
+
+// NewSecurityScanSweeper builds the sweeper; Bindings, Forges and Filings are
+// required.
 func NewSecurityScanSweeper(cfg SecurityScanSweeperConfig) (*SecurityScanSweeper, error) {
 	switch {
 	case cfg.Bindings == nil:
 		return nil, &InvalidInputError{Field: "bindings", Message: "only a bound project has a repository to scan"}
 	case cfg.Forges == nil:
 		return nil, &InvalidInputError{Field: "forges", Message: "the scan is filed through the binding's forge adapter"}
+	case cfg.Filings == nil:
+		return nil, &InvalidInputError{Field: "filings", Message: "without the shared record every node files its own scan"}
 	}
 	now := cfg.Now
 	if now == nil {
 		now = time.Now
 	}
-	return &SecurityScanSweeper{bindings: cfg.Bindings, forges: cfg.Forges, now: now, filed: map[string]string{}}, nil
+	return &SecurityScanSweeper{
+		bindings: cfg.Bindings, forges: cfg.Forges, filings: cfg.Filings,
+		now: now, seen: map[string]securityScanSeen{},
+	}, nil
 }
 
-// Sweep files the week's scan for every opted-in project of every tenant that
-// has none yet, and reports how many it filed. Only failing to enumerate the
+// Sweep files the week's scan for every opted-in project that has none yet,
+// of the system tenant and of every listed tenant, and reports how many it filed. Only failing to enumerate the
 // tenants stops it; a tenant or project that fails costs that one a pass.
 func (s *SecurityScanSweeper) Sweep(ctx context.Context, tenants orchestration.TenantLister) (int, error) {
 	if tenants == nil {
@@ -173,7 +228,15 @@ func (s *SecurityScanSweeper) Sweep(ctx context.Context, tenants orchestration.T
 	}
 	week, start := SecurityScanWeek(s.now())
 	filed := 0
-	for _, tenantID := range tenantIDs {
+	// The listing holds the tenants somebody created, so the system tenant may
+	// or may not be in it. It owns projects like any other: it is visited
+	// first, and a second mention of a tenant is passed over.
+	visited := make(map[string]bool, len(tenantIDs)+1)
+	for _, tenantID := range append([]string{orchestration.SystemTenantID}, tenantIDs...) {
+		if visited[tenantID] {
+			continue
+		}
+		visited[tenantID] = true
 		if err := ctx.Err(); err != nil {
 			return filed, err
 		}
@@ -193,8 +256,8 @@ func (s *SecurityScanSweeper) Sweep(ctx context.Context, tenants orchestration.T
 			did, err := s.scanProject(tenantCtx, tenantID, binding, week, start)
 			if err != nil {
 				s.failures = append(s.failures, fmt.Errorf("security scan of project %s: %w", binding.ProjectID, err))
-				continue
 			}
+			// An issue that was filed counts even when recording it failed.
 			if did {
 				filed++
 			}
@@ -210,12 +273,30 @@ func (s *SecurityScanSweeper) SweepFailures() []error {
 	return failures
 }
 
-// scanProject files the week's scan for one project unless it is filed.
+// scanProject files the week's scan for one project unless its record says it
+// is filed, or another sweeper holds the claim. It reports whether it filed.
 func (s *SecurityScanSweeper) scanProject(ctx context.Context, tenantID string, binding *ProjectBinding, week string, start time.Time) (bool, error) {
-	key := tenantID + "/" + binding.ProjectID
-	if s.filed[key] == week {
+	repository := securityScanRepository(binding)
+	held, err := s.filings.GetSecurityScanFiling(ctx, tenantID, binding.ProjectID)
+	if err != nil {
+		return false, err
+	}
+	current := held != nil && held.Repository == repository
+	if current && held.Week > week {
+		// This node's clock is still in the week that ended.
 		return false, nil
 	}
+	current = current && held.Week == week
+	key := tenantID + "/" + binding.ProjectID
+	if current {
+		if held.Issue != 0 && s.seen[key] == (securityScanSeen{repository, week, held.Issue}) {
+			return false, nil
+		}
+		if held.Issue == 0 && s.now().Sub(held.ClaimedAt) < SecurityScanClaimTTL {
+			return false, nil
+		}
+	}
+
 	forge, err := s.forges.ForgeFor(ctx, tenantID, binding.Forge)
 	if err != nil {
 		return false, err
@@ -223,21 +304,105 @@ func (s *SecurityScanSweeper) scanProject(ctx context.Context, tenantID string, 
 	if forge == nil {
 		return false, &InvalidInputError{Field: "forge", Message: "the binding's forge has no adapter"}
 	}
-	repo := binding.Repo()
-	spec := SecurityScanIssue(repo, week, binding.SecurityScan)
-	existing, err := forge.ListIssues(ctx, repo, IssueFilter{State: "all", Since: start})
+	if current {
+		var settled bool
+		if held.Issue != 0 {
+			settled, err = s.issueExists(ctx, forge, binding.Repo(), held.Issue)
+			if settled {
+				s.seen[key] = securityScanSeen{repository, week, held.Issue}
+			}
+		} else {
+			settled, err = s.adoptIssue(ctx, forge, binding.Repo(), tenantID, held, start)
+		}
+		if err != nil || settled {
+			return false, err
+		}
+	}
+	return s.fileScan(ctx, forge, tenantID, binding, held, week)
+}
+
+// issueExists reports whether the forge still has the recorded issue, in any
+// state.
+func (s *SecurityScanSweeper) issueExists(ctx context.Context, forge ForgeBackend, repo RepoRef, number int) (bool, error) {
+	issue, err := forge.GetIssue(ctx, repo, number)
+	var gone *NotFoundError
+	switch {
+	case errors.As(err, &gone):
+		return false, nil
+	case err != nil:
+		return false, backendError("GetIssue", err)
+	case issue == nil:
+		return false, &IncompleteResponseError{Op: "GetIssue", Missing: "the issue"}
+	}
+	return true, nil
+}
+
+// adoptIssue looks for the issue a stale claim's holder filed without
+// recording it, and records it. It reports whether the claim is settled: the
+// issue was found, whether this sweeper or another one recorded it.
+func (s *SecurityScanSweeper) adoptIssue(ctx context.Context, forge ForgeBackend, repo RepoRef, tenantID string, stale *SecurityScanFiling, start time.Time) (bool, error) {
+	issues, err := forge.ListIssues(ctx, repo, IssueFilter{State: "all", Since: start})
 	if err != nil {
 		return false, backendError("ListIssues", err)
 	}
-	for _, issue := range existing {
-		if strings.TrimSpace(issue.Title) == spec.Title {
-			s.filed[key] = week
-			return false, nil
+	marker := securityScanMarker(stale.Token)
+	found := 0
+	for _, issue := range issues {
+		// The lowest number is the original; a later one copied its body.
+		if strings.Contains(issue.Body, marker) && (found == 0 || issue.Number < found) {
+			found = issue.Number
 		}
 	}
-	if _, err := forge.CreateIssue(ctx, repo, spec); err != nil {
+	if found == 0 {
+		return false, nil
+	}
+	adopted := *stale
+	adopted.Issue = found
+	if _, err := s.filings.SwapSecurityScanFiling(ctx, tenantID, stale, &adopted); err != nil {
 		return false, err
 	}
-	s.filed[key] = week
+	return true, nil
+}
+
+// fileScan claims the week over the record held, files the scan issue and
+// records its number. Losing the claim is not an error: the winner files.
+func (s *SecurityScanSweeper) fileScan(ctx context.Context, forge ForgeBackend, tenantID string, binding *ProjectBinding, held *SecurityScanFiling, week string) (bool, error) {
+	token, err := newNonce()
+	if err != nil {
+		return false, err
+	}
+	claim := &SecurityScanFiling{
+		ProjectID: binding.ProjectID, Repository: securityScanRepository(binding),
+		Week: week, Token: token, ClaimedAt: s.now().UTC(),
+	}
+	won, err := s.filings.SwapSecurityScanFiling(ctx, tenantID, held, claim)
+	if err != nil || !won {
+		return false, err
+	}
+
+	repo := binding.Repo()
+	spec := SecurityScanIssue(repo, week, binding.SecurityScan)
+	spec.Body += "\n" + securityScanMarker(token) + "\n"
+	createCtx, cancel := context.WithTimeout(ctx, securityScanCreateTimeout)
+	defer cancel()
+	// From here a failure leaves the claim: the issue may exist, and only the
+	// takeover's listing can tell.
+	issue, err := forge.CreateIssue(createCtx, repo, spec)
+	if err != nil {
+		return false, err
+	}
+	if issue == nil || issue.Number <= 0 {
+		return false, &IncompleteResponseError{Op: "CreateIssue", Missing: "the issue's number"}
+	}
+	filed := *claim
+	filed.Issue = issue.Number
+	recorded, err := s.filings.SwapSecurityScanFiling(ctx, tenantID, claim, &filed)
+	if err != nil {
+		return true, err
+	}
+	if !recorded {
+		return true, &VersionConflictError{Entity: securityScanFilingEntityName, TenantID: tenantID, ID: binding.ProjectID}
+	}
+	s.seen[tenantID+"/"+binding.ProjectID] = securityScanSeen{filed.Repository, week, filed.Issue}
 	return true, nil
 }
