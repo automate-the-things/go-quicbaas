@@ -380,13 +380,116 @@ func TestAppGrantorGate_BlanksAroundScopes(t *testing.T) {
 	t.Run("service application and its token", func(t *testing.T) {
 		t.Parallel()
 		f := newServiceRotation(t, stored, GrantTypeClientCredentials)
-		for _, carried := range []string{"x:read", " x:read "} {
-			ctx := serviceTokenContext("tenant-1", f.service.ClientID, carried)
-			if _, err := f.mgr.RotateSecretInTenant(ctx, "tenant-1", f.target.ClientID); err != nil {
-				t.Fatalf("RotateSecretInTenant with token scope %q: %v", carried, err)
-			}
+		ctx := serviceTokenContext("tenant-1", f.service.ClientID, "x:read")
+		if _, err := f.mgr.RotateSecretInTenant(ctx, "tenant-1", f.target.ClientID); err != nil {
+			t.Fatalf("RotateSecretInTenant: %v", err)
 		}
 	})
+}
+
+// TestAppGrantorGate_BlankInTokenScope proves a scope of a signed token counts
+// verbatim, as the transport compares it: one with a blank grants nothing, for
+// a service and for a user whose application, role and target all hold the
+// scope.
+func TestAppGrantorGate_BlankInTokenScope(t *testing.T) {
+	t.Parallel()
+	for _, carried := range []string{"x:read ", " x:read", "\tx:read"} {
+		t.Run(carried, func(t *testing.T) {
+			t.Parallel()
+			f := newServiceRotation(t, []string{"x:read"}, GrantTypeClientCredentials)
+			rotated, err := f.mgr.RotateSecretInTenant(
+				serviceTokenContext("tenant-1", f.service.ClientID, carried), "tenant-1", f.target.ClientID)
+			assertRotationRefused(t, f.mgr, f.target, rotated, err)
+
+			users := &fakeGrantorUsers{users: map[uint64]*User{42: {ID: 42, TenantID: "tenant-1", Roles: []string{"reader"}}}}
+			mgr, app := newBearerGrantorTestApp(t, users)
+			scopes := []string{"x:read"}
+			update := func(carried string) error {
+				_, err := mgr.UpdateAppInTenant(bearerGrantorContext(42, carried), "tenant-1", app.ClientID, UpdateAppOptions{Scopes: &scopes})
+				return err
+			}
+			var refused *ScopeNotGrantableError
+			if err := update(carried); !errors.As(err, &refused) || refused.Scope != "x:read" {
+				t.Fatalf("user token: err = %v, want *ScopeNotGrantableError for x:read", err)
+			}
+			if err := update("x:read"); err != nil {
+				t.Fatalf("user token without the blank: %v", err)
+			}
+		})
+	}
+}
+
+// revisionAuthorizer denies one permission in each policy revision and moves
+// to the next revision after every question, until the last.
+type revisionAuthorizer struct {
+	denies []string
+	rules  []*DenyRuleSet
+	live   int
+	asked  int
+}
+
+func (a *revisionAuthorizer) Authorize(_ context.Context, _ *qrdbsdk.Identity, resource, action string) error {
+	denied := a.denies[a.live] == resource+":"+action
+	a.asked++
+	a.live = min(a.live+1, len(a.denies)-1)
+	if denied {
+		return &qrdbsdk.ABACPolicyDeniedError{}
+	}
+	return nil
+}
+
+// TestAppGrantorGate_PolicyReload proves a decision counts only when one
+// policy revision made all of it: it is made again after a reload, so two
+// revisions that each refuse never add up to an admission, and it is refused
+// when the policies never settle.
+func TestAppGrantorGate_PolicyReload(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		denies     []string
+		unknown    bool // the first revision publishes no rules
+		refused    string
+		unresolved bool
+		asked      int
+	}{
+		"each revision denies another scope": {denies: []string{"x:write", "x:read"}, refused: "x:read", asked: 3},
+		"first sync during the decision":     {denies: []string{"x:write", "x:read"}, unknown: true, refused: "x:read", asked: 3},
+		"both revisions allow":               {denies: []string{"", ""}, asked: 4},
+		"no reload":                          {denies: []string{""}, asked: 2},
+		"a reload in every decision":         {denies: make([]string, 50), unresolved: true, asked: 2 * maxGrantDecisions},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			authorizer := &revisionAuthorizer{denies: tc.denies}
+			for range tc.denies {
+				authorizer.rules = append(authorizer.rules, NewDenyRuleSet(nil))
+			}
+			if tc.unknown {
+				authorizer.rules[0] = nil
+			}
+			mgr, app := scopedRotationTarget(t, &fakePermissionResolver{client: newGrantorRBAC()}, []string{"x:read", "x:write"},
+				withAuthorizer(authorizer),
+				WithGrantorDenyRules(func() *DenyRuleSet { return authorizer.rules[authorizer.live] }))
+			rotated, err := mgr.RotateSecretInTenant(grantorContext("x-admin"), "tenant-1", app.ClientID)
+			if authorizer.asked != tc.asked {
+				t.Errorf("the authorizer was asked %d times, want %d", authorizer.asked, tc.asked)
+			}
+			if tc.refused == "" && !tc.unresolved {
+				if err != nil {
+					t.Fatalf("RotateSecretInTenant: %v", err)
+				}
+				return
+			}
+			assertRotationRefused(t, mgr, app, rotated, err)
+			var refused *ScopeNotGrantableError
+			var unresolved *GrantorUnresolvedError
+			if tc.refused != "" && (!errors.As(err, &refused) || refused.Scope != tc.refused) {
+				t.Fatalf("err = %v, want *ScopeNotGrantableError for %s", err, tc.refused)
+			}
+			if tc.unresolved && (!errors.As(err, &unresolved) || unresolved.Reason != "policies changed during the decision") {
+				t.Fatalf("err = %v, want *GrantorUnresolvedError for changed policies", err)
+			}
+		})
+	}
 }
 
 func TestRotateSecretGrantorGate_FailsClosed(t *testing.T) {
@@ -1078,6 +1181,67 @@ func TestUpdateAppEmbedded_NeedsIdentityAndTenantOnly(t *testing.T) {
 	})
 }
 
+// countingAppStorage counts the reads of single applications.
+type countingAppStorage struct {
+	AppStorage
+	reads int
+}
+
+func (s *countingAppStorage) GetApp(ctx context.Context, clientID string) (*Application, error) {
+	s.reads++
+	return s.AppStorage.GetApp(ctx, clientID)
+}
+
+func (s *countingAppStorage) GetAppByTenant(ctx context.Context, tenantID, clientID string) (*Application, error) {
+	s.reads++
+	return s.AppStorage.GetAppByTenant(ctx, tenantID, clientID)
+}
+
+// TestAppEmbedded_IdentityBeforeLookup proves an in-process update or rotation
+// without a caller identity reads no application, so the answer does not tell
+// whether the client ID exists, and not which fields are valid either.
+func TestAppEmbedded_IdentityBeforeLookup(t *testing.T) {
+	t.Parallel()
+	name, badURI := "renamed", []string{"not a uri"}
+	calls := map[string]func(ctx context.Context, m *AppManager, clientID string) error{
+		"update": func(ctx context.Context, m *AppManager, clientID string) error {
+			_, err := m.UpdateAppEmbedded(ctx, "tenant-1", clientID, UpdateAppOptions{Name: &name})
+			return err
+		},
+		"update with an invalid field": func(ctx context.Context, m *AppManager, clientID string) error {
+			_, err := m.UpdateAppEmbedded(ctx, "tenant-1", clientID, UpdateAppOptions{RedirectURIs: &badURI})
+			return err
+		},
+		"rotation": func(ctx context.Context, m *AppManager, clientID string) error {
+			_, err := m.RotateSecretEmbedded(ctx, "tenant-1", clientID)
+			return err
+		},
+	}
+	for title, call := range calls {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+			mgr, stored, app := newGrantorTestApp(t, nil)
+			storage := &countingAppStorage{AppStorage: stored}
+			mgr.storage = storage
+			for _, clientID := range []string{app.ClientID, "no-such-client"} {
+				var unresolved *GrantorUnresolvedError
+				if err := call(context.Background(), mgr, clientID); !errors.As(err, &unresolved) || unresolved.ClientID != clientID {
+					t.Fatalf("client %s: err = %v, want *GrantorUnresolvedError", clientID, err)
+				}
+			}
+			if storage.reads != 0 {
+				t.Fatalf("an anonymous call read the application store %d times, want none", storage.reads)
+			}
+			if title == "update with an invalid field" {
+				return
+			}
+			if err := call(grantorContext(), mgr, app.ClientID); err != nil || storage.reads == 0 {
+				t.Fatalf("with an identity: err = %v after %d reads, want the call to reach the store", err, storage.reads)
+			}
+		})
+	}
+}
+
 // denyPolicy returns a policy of tenant with one rule of effect for the
 // actions on the resources.
 func denyPolicy(tenant string, effect qrdbsdk.ABACEffect, actions, resources []string) *qrdbsdk.ABACPolicy {
@@ -1087,59 +1251,92 @@ func denyPolicy(tenant string, effect qrdbsdk.ABACEffect, actions, resources []s
 	}
 }
 
-// TestDenyRuleSet_DeniesUnregistered covers every form of action and resource
-// a rule can have, against a wildcard on either side of the scope.
-func TestDenyRuleSet_DeniesUnregistered(t *testing.T) {
+// TestDenyRuleSet_Unregistered covers every form of action and resource a rule
+// can have, against a wildcard on either side of the scope: which permissions
+// the authorizer is still asked for, and when no list of them is enough.
+func TestDenyRuleSet_Unregistered(t *testing.T) {
 	t.Parallel()
 	registered := []qrdbsdk.Permission{"orders:read", "orders:list", "kv:read", "stock:*"}
 	list := func(names ...string) []string { return names }
+	pair := func(resource, action string) []permissionPair { return []permissionPair{{resource, action}} }
 	tests := map[string]struct {
-		scope     string
-		actions   []string
-		resources []string
-		want      bool
+		scope       string
+		actions     []string
+		resources   []string
+		conditional bool
+		want        []permissionPair
+		unbounded   bool
 	}{
-		"literal unregistered pair":                {"orders:*", list("refund"), list("orders"), true},
-		"literal unregistered pair, every scope":   {"*:*", list("refund"), list("orders"), true},
-		"literal unregistered pair, action scope":  {"*:refund", list("refund"), list("orders"), true},
-		"literal registered pair":                  {"orders:*", list("read"), list("orders"), false},
-		"literal registered pair, every scope":     {"*:*", list("read"), list("orders"), false},
-		"literal registered pair, action scope":    {"*:read", list("read"), list("orders"), false},
-		"registered pairs only":                    {"orders:*", list("read", "list"), list("orders"), false},
-		"one pair of the product is unregistered":  {"*:*", list("read", "list"), list("orders", "kv"), true},
-		"unregistered pair of another resource":    {"orders:*", list("refund"), list("kv"), false},
-		"unregistered pair of another action":      {"*:read", list("refund"), list("orders"), false},
-		"any action":                               {"orders:*", list("*"), list("orders"), true},
-		"any action, action scope, registered":     {"*:read", list("*"), list("orders"), true},
-		"any action of another resource":           {"orders:*", list("*"), list("kv"), false},
-		"action prefix":                            {"orders:*", list("ref*"), list("orders"), true},
-		"action prefix covers the scope's action":  {"*:refund", list("ref*"), list("kv"), true},
-		"action prefix misses the scope's action":  {"*:read", list("ref*"), list("kv"), false},
-		"star inside an action is a literal":       {"*:read", list("r*d"), list("orders"), false},
-		"any resource":                             {"orders:*", list("refund"), list("*"), true},
-		"any path":                                 {"orders:*", list("read"), list("**"), true},
-		"resource glob counts as every resource":   {"orders:*", list("read"), list("kv/*"), true},
-		"resource variable":                        {"orders:*", list("read"), list("${tenant}"), true},
-		"resource variable in braces":              {"orders:*", list("read"), list("{name}"), true},
-		"resource variable after a colon":          {"orders:*", list("read"), list(":name"), true},
-		"resource variable in a later segment":     {"orders:*", list("read"), list("kv/:name"), true},
-		"any resource, another action":             {"*:read", list("refund"), list("**"), false},
-		"literal path below the resource":          {"orders:*", list("refund"), list("orders/eu"), false},
-		"literal resource with outer slashes":      {"orders:*", list("refund"), list("/orders/"), true},
-		"registered resource with outer slashes":   {"orders:*", list("read"), list("/orders/"), false},
-		"registered wildcard is no concrete match": {"stock:*", list("*"), list("stock"), true},
-		"no resource matches nothing":              {"*:*", list("*"), nil, false},
-		"no action matches nothing":                {"*:*", nil, list("**"), false},
+		"literal unregistered pair":                  {scope: "orders:*", actions: list("refund"), resources: list("orders"), want: pair("orders", "refund")},
+		"literal unregistered pair, every scope":     {scope: "*:*", actions: list("refund"), resources: list("orders"), want: pair("orders", "refund")},
+		"literal unregistered pair, action scope":    {scope: "*:refund", actions: list("refund"), resources: list("orders"), want: pair("orders", "refund")},
+		"literal unregistered pair, with conditions": {scope: "orders:*", actions: list("refund"), resources: list("orders"), conditional: true, want: pair("orders", "refund")},
+		"literal unregistered pair, named twice":     {scope: "orders:*", actions: list("refund", "refund"), resources: list("orders"), want: pair("orders", "refund")},
+		"literal registered pair":                    {scope: "orders:*", actions: list("read"), resources: list("orders")},
+		"literal registered pair, every scope":       {scope: "*:*", actions: list("read"), resources: list("orders")},
+		"literal registered pair, action scope":      {scope: "*:read", actions: list("read"), resources: list("orders")},
+		"registered pairs only":                      {scope: "orders:*", actions: list("read", "list"), resources: list("orders")},
+		"one pair of the product is unregistered":    {scope: "*:*", actions: list("read", "list"), resources: list("orders", "kv"), want: pair("kv", "list")},
+		"unregistered pair of another resource":      {scope: "orders:*", actions: list("refund"), resources: list("kv")},
+		"unregistered pair of another action":        {scope: "*:read", actions: list("refund"), resources: list("orders")},
+		"any action":                                 {scope: "orders:*", actions: list("*"), resources: list("orders")},
+		"any action, with conditions":                {scope: "orders:*", actions: list("*"), resources: list("orders"), conditional: true, unbounded: true},
+		"any action, nothing registered":             {scope: "refunds:*", actions: list("*"), resources: list("refunds"), want: pair("refunds", "any")},
+		"any action, action scope, registered":       {scope: "*:read", actions: list("*"), resources: list("orders")},
+		"the same, with conditions":                  {scope: "*:read", actions: list("*"), resources: list("orders"), conditional: true},
+		"any action, action scope, unregistered":     {scope: "*:refund", actions: list("*"), resources: list("orders"), want: pair("orders", "refund")},
+		"any action of another resource":             {scope: "orders:*", actions: list("*"), resources: list("kv")},
+		"action prefix":                              {scope: "orders:*", actions: list("ref*"), resources: list("orders"), want: pair("orders", "refany")},
+		"action prefix of a registered action":       {scope: "orders:*", actions: list("re*"), resources: list("orders")},
+		"action prefix covers the scope's action":    {scope: "*:refund", actions: list("ref*"), resources: list("kv"), want: pair("kv", "refund")},
+		"action prefix misses the scope's action":    {scope: "*:read", actions: list("ref*"), resources: list("kv")},
+		"star inside an action is a literal":         {scope: "*:read", actions: list("r*d"), resources: list("orders")},
+		"any resource":                               {scope: "orders:*", actions: list("refund"), resources: list("*"), want: pair("orders", "refund")},
+		"any resource, every scope":                  {scope: "*:*", actions: list("refund"), resources: list("*"), want: pair("any", "refund")},
+		"any resource, every scope, registered":      {scope: "*:*", actions: list("read"), resources: list("*")},
+		"any path":                                   {scope: "orders:*", actions: list("read"), resources: list("**")},
+		"any path and action, every scope":           {scope: "*:*", actions: list("*"), resources: list("**")},
+		"the same, with a condition":                 {scope: "*:*", actions: list("*"), resources: list("**"), conditional: true, unbounded: true},
+		"any path and an action prefix":              {scope: "*:*", actions: list("ref*"), resources: list("/**"), want: pair("any", "refany")},
+		"resource glob, every scope":                 {scope: "*:*", actions: list("read"), resources: list("kv/*"), unbounded: true},
+		"glob inside a segment, every scope":         {scope: "*:*", actions: list("read"), resources: list("ord*"), unbounded: true},
+		"resource variable, every scope":             {scope: "*:read", actions: list("read"), resources: list("${tenant}"), unbounded: true},
+		"resource glob, registered pair":             {scope: "orders:*", actions: list("read"), resources: list("kv/*")},
+		"resource glob, unregistered pair":           {scope: "orders:*", actions: list("refund"), resources: list("ord*"), want: pair("orders", "refund")},
+		"resource variable":                          {scope: "orders:*", actions: list("refund"), resources: list("${tenant}"), want: pair("orders", "refund")},
+		"resource variable in braces":                {scope: "orders:*", actions: list("refund"), resources: list("{name}"), want: pair("orders", "refund")},
+		"resource variable after a colon":            {scope: "orders:*", actions: list("refund"), resources: list(":name"), want: pair("orders", "refund")},
+		"resource variable in a later segment":       {scope: "orders:*", actions: list("refund"), resources: list("kv/:name"), want: pair("orders", "refund")},
+		"any resource, another action":               {scope: "*:read", actions: list("refund"), resources: list("**")},
+		"literal path below the resource":            {scope: "orders:*", actions: list("refund"), resources: list("orders/eu")},
+		"literal path, every scope":                  {scope: "*:*", actions: list("read"), resources: list("orders/eu"), want: pair("orders/eu", "read")},
+		"literal resource with outer slashes":        {scope: "orders:*", actions: list("refund"), resources: list("/orders/"), want: pair("orders", "refund")},
+		"registered resource with outer slashes":     {scope: "orders:*", actions: list("read"), resources: list("/orders/")},
+		"registered wildcard is no concrete match":   {scope: "stock:*", actions: list("*"), resources: list("stock"), want: pair("stock", "any")},
+		"no resource matches nothing":                {scope: "*:*", actions: list("*")},
+		"no action matches nothing":                  {scope: "*:*", resources: list("**")},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			set := NewDenyRuleSet([]*qrdbsdk.ABACPolicy{denyPolicy("tenant-1", qrdbsdk.ABACEffectDeny, tc.actions, tc.resources)})
-			if got := set.deniesUnregistered("tenant-1", tc.scope, registered); got != tc.want {
-				t.Fatalf("deny %v on %v against %s = %v, want %v", tc.actions, tc.resources, tc.scope, got, tc.want)
+			conditions := map[string]func(*qrdbsdk.ABACRule, []qrdbsdk.ABACCondition){"none": func(*qrdbsdk.ABACRule, []qrdbsdk.ABACCondition) {}}
+			if tc.conditional {
+				conditions = map[string]func(*qrdbsdk.ABACRule, []qrdbsdk.ABACCondition){
+					"when":   func(r *qrdbsdk.ABACRule, c []qrdbsdk.ABACCondition) { r.When = c },
+					"unless": func(r *qrdbsdk.ABACRule, c []qrdbsdk.ABACCondition) { r.Unless = c },
+				}
+			}
+			for kind, set := range conditions {
+				policy := denyPolicy("tenant-1", qrdbsdk.ABACEffectDeny, tc.actions, tc.resources)
+				set(&policy.Spec.Rules[0], []qrdbsdk.ABACCondition{{Expression: "action == 'delete'"}})
+				got, bounded := NewDenyRuleSet([]*qrdbsdk.ABACPolicy{policy}).unregistered("tenant-1", tc.scope, registered)
+				if !slices.Equal(got, tc.want) || bounded == tc.unbounded {
+					t.Fatalf("conditions %s: deny %v on %v against %s = %v, bounded %t; want %v, bounded %t",
+						kind, tc.actions, tc.resources, tc.scope, got, bounded, tc.want, !tc.unbounded)
+				}
 			}
 			allow := NewDenyRuleSet([]*qrdbsdk.ABACPolicy{nil, denyPolicy("tenant-1", qrdbsdk.ABACEffectAllow, tc.actions, tc.resources)})
-			if allow.deniesUnregistered("tenant-1", tc.scope, registered) {
+			if got, bounded := allow.unregistered("tenant-1", tc.scope, registered); len(got) != 0 || !bounded {
 				t.Fatal("an allow rule counted as a deny")
 			}
 		})
@@ -1164,8 +1361,8 @@ func TestDenyRuleSet_Tenants(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			set := NewDenyRuleSet([]*qrdbsdk.ABACPolicy{denyPolicy(tc.policyTenant, qrdbsdk.ABACEffectDeny, []string{"refund"}, []string{"orders"})})
-			if got := set.deniesUnregistered(tc.tenantID, "orders:*", nil); got != tc.want {
-				t.Fatalf("policy of %q in %q = %v, want %v", tc.policyTenant, tc.tenantID, got, tc.want)
+			if got, bounded := set.unregistered(tc.tenantID, "orders:*", nil); (len(got) == 1) != tc.want || !bounded {
+				t.Fatalf("policy of %q in %q = %v, want it to count: %v", tc.policyTenant, tc.tenantID, got, tc.want)
 			}
 		})
 	}
@@ -1174,29 +1371,45 @@ func TestDenyRuleSet_Tenants(t *testing.T) {
 // TestAppGrantorGate_WildcardDenyRules proves the gate checks a wildcard scope
 // against the live deny rules, on a rotation and on an update that submits it,
 // refuses it while they are not known, and does not apply them to a concrete
-// scope.
+// scope. The authorizer decides: it is asked for the permission a rule names,
+// and its answer stands.
 func TestAppGrantorGate_WildcardDenyRules(t *testing.T) {
 	t.Parallel()
 	refund := NewDenyRuleSet([]*qrdbsdk.ABACPolicy{denyPolicy("tenant-1", qrdbsdk.ABACEffectDeny, []string{"refund"}, []string{"orders"})})
+	conditional := denyPolicy("tenant-1", qrdbsdk.ABACEffectDeny, []string{"*"}, []string{"orders"})
+	conditional.Spec.Rules[0].When = []qrdbsdk.ABACCondition{{Expression: "action == 'refund'"}}
+	denied := map[string]error{"orders:refund": &qrdbsdk.ABACPolicyDeniedError{}}
+	broken := map[string]error{"orders:refund": errRBACUnavailable}
 	for name, tc := range map[string]struct {
-		scope string
-		opt   AppManagerOption
-		want  error
+		scope   string
+		opt     AppManagerOption
+		want    error
+		answers map[string]error // nil: the authorizer denies orders:refund
 	}{
-		"denied under the resource wildcard": {"orders:*", withDenyRules(refund), ErrScopeNotGrantable},
-		"denied under the full wildcard":     {"*:*", withDenyRules(refund), ErrScopeNotGrantable},
-		"deny on another resource":           {"invoices:*", withDenyRules(refund), nil},
-		"no deny rules":                      {"orders:*", withDenyRules(NewDenyRuleSet(nil)), nil},
-		"rules never published":              {"orders:*", withDenyRules(nil), ErrGrantorUnresolved},
-		"no option":                          {"orders:*", WithGrantorDenyRules(nil), ErrGrantorUnresolved},
-		"concrete scope":                     {"orders:read", withDenyRules(refund), nil},
-		"concrete scope, never published":    {"orders:read", withDenyRules(nil), nil},
+		"rule for another caller":  {"orders:*", withDenyRules(refund), nil, map[string]error{}},
+		"authorizer cannot decide": {"orders:*", withDenyRules(refund), ErrGrantorUnresolved, broken},
+		"rule no list answers": {
+			"orders:*", withDenyRules(NewDenyRuleSet([]*qrdbsdk.ABACPolicy{conditional})), ErrScopeNotGrantable, map[string]error{},
+		},
+		"denied under the resource wildcard": {"orders:*", withDenyRules(refund), ErrScopeNotGrantable, nil},
+		"denied under the full wildcard":     {"*:*", withDenyRules(refund), ErrScopeNotGrantable, nil},
+		"deny on another resource":           {"invoices:*", withDenyRules(refund), nil, nil},
+		"no deny rules":                      {"orders:*", withDenyRules(NewDenyRuleSet(nil)), nil, nil},
+		"rules never published":              {"orders:*", withDenyRules(nil), ErrGrantorUnresolved, nil},
+		"no option":                          {"orders:*", WithGrantorDenyRules(nil), ErrGrantorUnresolved, nil},
+		"concrete scope":                     {"orders:read", withDenyRules(refund), nil, nil},
+		"concrete scope, never published":    {"orders:read", withDenyRules(nil), nil, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rbac := newGrantorRBAC()
 			rbac.permsByRole["super"] = []string{"*:*"}
-			mgr, app := scopedRotationTarget(t, &fakePermissionResolver{client: rbac}, []string{tc.scope}, tc.opt)
+			answers := tc.answers
+			if answers == nil {
+				answers = denied
+			}
+			mgr, app := scopedRotationTarget(t, &fakePermissionResolver{client: rbac}, []string{tc.scope}, tc.opt,
+				withAuthorizer(&policyAuthorizer{denied: answers}))
 
 			scopes := []string{tc.scope}
 			_, err := mgr.UpdateAppInTenant(grantorContext("super"), "tenant-1", app.ClientID, UpdateAppOptions{Scopes: &scopes})

@@ -72,9 +72,11 @@ func (e *ScopeNotGrantableError) Unwrap() error {
 // target of a secret rotation holds, permission scopes but the caller's
 // authority could not be resolved: no identity in the context, no qrdb RBAC
 // client, an RBAC error, no authorizer, an authorizer that could not decide,
-// no known deny rules for a wildcard scope, or, for a bearer-token caller, no user lookup, a lookup error, no stored
-// user or, when the token names no user, no service application. The gate fails closed, so the request is refused
-// and the application is unchanged.
+// no known deny rules for a wildcard scope, policies that kept changing during
+// the decision, or, for a bearer-token caller, no user lookup, a lookup error,
+// no stored user or, when the token names no user, no service application. The
+// gate fails closed, so the request is refused and the application is
+// unchanged.
 type GrantorUnresolvedError struct {
 	// ClientID is the application the request targeted.
 	ClientID string
@@ -144,17 +146,26 @@ func WithGrantorAuthorizer(resolve func() qrdbsdk.Authorizer) AppManagerOption {
 	}
 }
 
-// WithGrantorDenyRules sets the deny rules the grantor gate checks a wildcard
-// scope against, so that a policy that denies a permission nobody registered
-// counts too. resolve is called on each request and returns the rules of the
-// set the authorizer applies, or nil while they are not known. Without it, or
-// while it returns nil, an application update that submits a wildcard scope,
-// or a secret rotation for an application that holds one, is refused.
+// WithGrantorDenyRules sets the deny rules the grantor gate reads to find the
+// permissions nobody registered that a policy can deny under a wildcard scope.
+// resolve returns the rules of the set the authorizer applies, or nil while
+// they are not known. Without it, or while it returns nil, an application
+// update that submits a wildcard scope, or a secret rotation for an application
+// that holds one, is refused.
+//
+// The pointer also names the revision of the policies: resolve must return
+// another one after every change of the set the authorizer applies, and must
+// not return during a change. The gate reads it before and after a decision,
+// and decides again when it changed.
 func WithGrantorDenyRules(resolve func() *DenyRuleSet) AppManagerOption {
 	return func(m *AppManager) {
 		m.grantorDenyRules = resolve
 	}
 }
+
+// maxGrantDecisions bounds how often authorizeScopeGrant decides one request
+// again because the policies changed meanwhile.
+const maxGrantDecisions = 3
 
 // authorizeScopeGrant is the grantor gate for application updates and secret
 // rotations: scopes is the submitted set for an update and the stored set for
@@ -182,12 +193,40 @@ func WithGrantorDenyRules(resolve func() *DenyRuleSet) AppManagerOption {
 // permission scope, as does no user lookup, a lookup error or no stored user
 // for a user's token, and no application with the client_credentials grant for
 // a service token.
+//
+// One decision asks the authorizer several times. It admits only when the
+// policies did not change between the first question and the last; otherwise
+// the whole decision is made again, and after maxGrantDecisions the request is
+// refused.
 func (m *AppManager) authorizeScopeGrant(ctx context.Context, tenantID, clientID string, scopes []string) error {
 	wanted := PermissionScopes(trimScopes(scopes))
 	if len(wanted) == 0 {
 		return nil
 	}
+	for range maxGrantDecisions {
+		rules := m.liveGrantorDenyRules()
+		if err := m.decideScopeGrant(ctx, tenantID, clientID, wanted, rules); err != nil {
+			return err
+		}
+		if m.liveGrantorDenyRules() == rules {
+			return nil
+		}
+	}
+	return &GrantorUnresolvedError{ClientID: clientID, Reason: "policies changed during the decision"}
+}
 
+// liveGrantorDenyRules returns the deny rules in force, or nil when they are
+// not known.
+func (m *AppManager) liveGrantorDenyRules() *DenyRuleSet {
+	if m.grantorDenyRules == nil {
+		return nil
+	}
+	return m.grantorDenyRules()
+}
+
+// decideScopeGrant makes one decision of authorizeScopeGrant, under the policy
+// revision rules names.
+func (m *AppManager) decideScopeGrant(ctx context.Context, tenantID, clientID string, wanted []string, rules *DenyRuleSet) error {
 	identity := grantorIdentity(ctx)
 	if identity == nil {
 		return &GrantorUnresolvedError{ClientID: clientID, Reason: "no caller identity"}
@@ -197,7 +236,7 @@ func (m *AppManager) authorizeScopeGrant(ctx context.Context, tenantID, clientID
 		if err := m.authorizeServiceScopes(ctx, clientID, bearer, wanted); err != nil {
 			return err
 		}
-		return m.authorizeScopeUse(ctx, tenantID, clientID, wanted)
+		return m.authorizeScopeUse(ctx, tenantID, clientID, wanted, rules)
 	}
 	if m.grantor == nil {
 		return &GrantorUnresolvedError{ClientID: clientID, Reason: "no permission resolver"}
@@ -222,14 +261,14 @@ func (m *AppManager) authorizeScopeGrant(ctx context.Context, tenantID, clientID
 			return &GrantorUnresolvedError{ClientID: clientID, Reason: "no stored user"}
 		}
 		identity.Roles = EffectiveRoleIDs(user)
-		tokenSet = scopeSet(bearer.ScopePermissions)
+		tokenSet = verbatimSet(bearer.ScopePermissions)
 	}
 
 	held, err := listEffectivePermissions(ctx, rbac, tenantID, identity)
 	if err != nil {
 		return &GrantorUnresolvedError{ClientID: clientID, Reason: "permission resolution failed", Cause: err}
 	}
-	heldSet := scopeSet(held)
+	heldSet := verbatimSet(held)
 	for _, want := range wanted {
 		if !scopeCoveredByGrant(heldSet, want) {
 			return &ScopeNotGrantableError{ClientID: clientID, Scope: want}
@@ -238,7 +277,7 @@ func (m *AppManager) authorizeScopeGrant(ctx context.Context, tenantID, clientID
 			return &ScopeNotGrantableError{ClientID: clientID, Scope: want}
 		}
 	}
-	return m.authorizeScopeUse(ctx, tenantID, clientID, wanted)
+	return m.authorizeScopeUse(ctx, tenantID, clientID, wanted, rules)
 }
 
 // authorizeServiceScopes refuses unless the service the token names may pass on
@@ -262,7 +301,7 @@ func (m *AppManager) authorizeServiceScopes(ctx context.Context, clientID string
 	if service == nil || !slices.Contains(service.GrantTypes, GrantTypeClientCredentials) {
 		return &GrantorUnresolvedError{ClientID: clientID, Reason: "no service application"}
 	}
-	current, carried := scopeSet(service.Scopes), scopeSet(token.ScopePermissions)
+	current, carried := verbatimSet(trimScopes(service.Scopes)), verbatimSet(token.ScopePermissions)
 	for _, want := range wanted {
 		if !scopeCoveredByGrant(current, want) || !scopeCoveredByGrant(carried, want) {
 			return &ScopeNotGrantableError{ClientID: clientID, Scope: want}
@@ -283,10 +322,12 @@ func trimScopes(scopes []string) []string {
 	return out
 }
 
-// scopeSet returns scopes, trimmed, as the set scopeCoveredByGrant reads.
-func scopeSet(scopes []string) map[string]struct{} {
+// verbatimSet returns scopes as the set scopeCoveredByGrant reads. Nothing is
+// trimmed: the scopes of a signed token count as AuthorizedContext.HasScope
+// compares them, so an entry with a blank grants nothing.
+func verbatimSet(scopes []string) map[string]struct{} {
 	set := make(map[string]struct{}, len(scopes))
-	for _, scope := range trimScopes(scopes) {
+	for _, scope := range scopes {
 		set[scope] = struct{}{}
 	}
 	return set
@@ -296,16 +337,17 @@ func scopeSet(scopes []string) map[string]struct{} {
 // scope in tenantID. The permission lists name what roles and tokens grant;
 // only the authorizer also applies the policies that deny a permission. A
 // wildcard scope is asked as every registered permission it stands for, so one
-// denied member refuses it, and then checked against the live deny rules
-// (authorizeUnregistered), because it also covers permissions that are not
-// registered.
+// denied member refuses it. It also covers permissions that are not registered,
+// so the authorizer is then asked for those that rules name
+// (DenyRuleSet.unregistered), and a wildcard scope with no known rules is
+// unresolved.
 //
 // The authorizer gets the identity as the transport bound it, with its own
 // roles and scope grants, not the copy whose roles authorizeScopeGrant
 // replaced. A denial is a ScopeNotGrantableError that names the stored scope;
 // any other error means the authorizer could not decide, and is a
 // GrantorUnresolvedError.
-func (m *AppManager) authorizeScopeUse(ctx context.Context, tenantID, clientID string, wanted []string) error {
+func (m *AppManager) authorizeScopeUse(ctx context.Context, tenantID, clientID string, wanted []string, rules *DenyRuleSet) error {
 	var authorizer qrdbsdk.Authorizer
 	if m.grantorAuthorizer != nil {
 		authorizer = m.grantorAuthorizer()
@@ -329,13 +371,26 @@ func (m *AppManager) authorizeScopeUse(ctx context.Context, tenantID, clientID s
 	authzCtx := qrdbsdk.ContextWithTenant(ctx, tenantID)
 	registered := qrdbsdk.AllPermissions()
 	for _, scope := range wanted {
-		permissions := expandPermissionGrant(scope, registered)
-		if len(permissions) == 0 {
-			permissions = []string{scope}
+		wildcard := isWildcardPermission(qrdbsdk.Permission(scope))
+		if wildcard && rules == nil {
+			return &GrantorUnresolvedError{ClientID: clientID, Reason: "no deny rules"}
 		}
-		for _, name := range permissions {
-			p := qrdbsdk.Permission(name)
-			err := authorizer.Authorize(authzCtx, identity, qrdbsdk.PermissionResource(p), qrdbsdk.PermissionAction(p))
+		var asked []permissionPair
+		for _, name := range expandPermissionGrant(scope, registered) {
+			asked = append(asked, pairOf(name))
+		}
+		if len(asked) == 0 {
+			asked = append(asked, pairOf(scope))
+		}
+		if wildcard {
+			pairs, bounded := rules.unregistered(tenantID, scope, registered)
+			if !bounded {
+				return &ScopeNotGrantableError{ClientID: clientID, Scope: scope}
+			}
+			asked = append(asked, pairs...)
+		}
+		for _, pair := range asked {
+			err := authorizer.Authorize(authzCtx, identity, pair.resource, pair.action)
 			if err == nil {
 				continue
 			}
@@ -344,49 +399,37 @@ func (m *AppManager) authorizeScopeUse(ctx context.Context, tenantID, clientID s
 			}
 			return &GrantorUnresolvedError{ClientID: clientID, Reason: "authorization failed", Cause: err}
 		}
-		if err := m.authorizeUnregistered(tenantID, clientID, scope, registered); err != nil {
-			return err
-		}
 	}
 	return nil
 }
 
-// authorizeUnregistered refuses a wildcard scope while a live deny rule can
-// match a permission that the scope covers and that is not in registered. A
-// concrete scope passes: the authorizer was asked for it. Deny rules that are
-// not known refuse a wildcard scope as unresolved.
-func (m *AppManager) authorizeUnregistered(tenantID, clientID, scope string, registered []qrdbsdk.Permission) error {
-	if !isWildcardPermission(qrdbsdk.Permission(scope)) {
-		return nil
-	}
-	var rules *DenyRuleSet
-	if m.grantorDenyRules != nil {
-		rules = m.grantorDenyRules()
-	}
-	if rules == nil {
-		return &GrantorUnresolvedError{ClientID: clientID, Reason: "no deny rules"}
-	}
-	if rules.deniesUnregistered(tenantID, scope, registered) {
-		return &ScopeNotGrantableError{ClientID: clientID, Scope: scope}
-	}
-	return nil
+// permissionPair is a resource and an action as the authorizer is asked for
+// them.
+type permissionPair struct{ resource, action string }
+
+// pairOf splits the permission name.
+func pairOf(name string) permissionPair {
+	p := qrdbsdk.Permission(name)
+	return permissionPair{resource: qrdbsdk.PermissionResource(p), action: qrdbsdk.PermissionAction(p)}
 }
 
-// isAuthorizerDenial reports whether err is the authorizer's decision to deny,
-// by role or by policy, and not its failure to decide.
-// DenyRuleSet holds the deny rules of one live policy set. It answers whether
-// one of them can deny a permission that a wildcard scope covers and that is
-// not registered, which asking the authorizer for every registered permission
-// cannot show. It is immutable; an empty set denies nothing.
+// DenyRuleSet holds the deny rules of one live policy set. It names the
+// permissions that a wildcard scope covers, that are not registered and that
+// one of the rules can deny, so that the authorizer is asked for them too. It
+// decides nothing itself. It is immutable; an empty set names nothing.
 type DenyRuleSet struct {
 	rules []denyRule
 }
 
-// denyRule is what one deny rule selects, without its subjects and conditions.
+// denyRule is what one deny rule selects. Its subjects are left out: the
+// authorizer applies them.
 type denyRule struct {
 	tenant    string
 	actions   []string
 	resources []string
+	// conditional is set for a rule with conditions, which can read the
+	// resource and the action.
+	conditional bool
 }
 
 // NewDenyRuleSet returns the deny rules of policies, the set the node's
@@ -402,20 +445,23 @@ func NewDenyRuleSet(policies []*qrdbsdk.ABACPolicy) *DenyRuleSet {
 				continue
 			}
 			set.rules = append(set.rules, denyRule{
-				tenant:    policy.Metadata.Tenant,
-				actions:   slices.Clone(rule.Actions),
-				resources: slices.Clone(rule.Resources),
+				tenant:      policy.Metadata.Tenant,
+				actions:     slices.Clone(rule.Actions),
+				resources:   slices.Clone(rule.Resources),
+				conditional: len(rule.When)+len(rule.Unless) > 0,
 			})
 		}
 	}
 	return set
 }
 
-// deniesUnregistered reports whether a rule that applies in tenantID can match
-// a permission that the wildcard scope covers and that is not in registered.
-// It errs to true: subjects and conditions are not evaluated, and a pattern
-// for a resource counts as every resource.
-func (s *DenyRuleSet) deniesUnregistered(tenantID, scope string, registered []qrdbsdk.Permission) bool {
+// unregistered returns the permissions the authorizer must still be asked for
+// before the wildcard scope is granted in tenantID, once it allowed every
+// permission in registered that the scope covers. bounded is false when no
+// finite list shows what the rules deny: a rule with conditions, or with a
+// glob or variable in its resource, matches any number of permissions under
+// the scope and need not decide all of them alike.
+func (s *DenyRuleSet) unregistered(tenantID, scope string, registered []qrdbsdk.Permission) (pairs []permissionPair, bounded bool) {
 	tenantID = qrdbsdk.NormalizeTenantID(tenantID)
 	for _, rule := range s.rules {
 		// A tenant's requests meet its own policies and the system tenant's.
@@ -423,40 +469,91 @@ func (s *DenyRuleSet) deniesUnregistered(tenantID, scope string, registered []qr
 		if rule.tenant != tenantID && !qrdbsdk.IsSystemTenant(rule.tenant) {
 			continue
 		}
-		if rule.matchesUnregistered(scope, registered) {
-			return true
+		for _, action := range rule.actions {
+			for _, resource := range rule.resources {
+				pair, state := rule.overlap(pairOf(scope), resource, action, registered)
+				switch {
+				case state == overlapUnbounded:
+					return nil, false
+				case state == overlapAsk && !slices.Contains(pairs, pair):
+					pairs = append(pairs, pair)
+				}
+			}
 		}
 	}
-	return false
+	return pairs, true
 }
 
-// matchesUnregistered reports whether one of the rule's action and resource
-// pairs overlaps scope and is not a literal pair that is registered. Actions
-// and resources are read as go-qrdb's policy evaluator reads them.
-func (r *denyRule) matchesUnregistered(scope string, registered []qrdbsdk.Permission) bool {
-	p := qrdbsdk.Permission(scope)
-	scopeResource, scopeAction := qrdbsdk.PermissionResource(p), qrdbsdk.PermissionAction(p)
-	for _, action := range r.actions {
-		prefix, actionPattern := strings.CutSuffix(action, "*")
-		overlaps := scopeAction == "*" || action == scopeAction ||
-			(actionPattern && strings.HasPrefix(scopeAction, prefix))
-		if !overlaps {
-			continue
-		}
-		for _, resource := range r.resources {
-			if isResourcePattern(resource) {
-				return true
-			}
-			literal := strings.Trim(resource, "/")
-			if scopeResource != "*" && literal != scopeResource {
-				continue
-			}
-			if actionPattern || !isRegisteredPair(registered, literal, action) {
-				return true
-			}
-		}
+// overlapState says what the authorizer must be asked about the permissions
+// that a wildcard scope and a deny rule have in common.
+type overlapState int
+
+const (
+	// overlapAnswered: there are none, or a registered one already showed how
+	// the rule decides.
+	overlapAnswered overlapState = iota
+	// overlapAsk: one unregistered permission shows it.
+	overlapAsk
+	// overlapUnbounded: no single permission shows it.
+	overlapUnbounded
+)
+
+// anyName stands for a resource or an action that a rule's "*" matches.
+const anyName = "any"
+
+// overlap compares scope with one resource and action of the rule, read as
+// go-qrdb's policy evaluator reads them, and returns the permission to ask for
+// when the state is overlapAsk.
+//
+// A side that the scope or the rule names is known. When both are, the overlap
+// is that one permission. Otherwise it holds any number of permissions, and a
+// rule without conditions decides them alike, so one of them stands for all.
+func (r *denyRule) overlap(scope permissionPair, ruleResource, ruleAction string, registered []qrdbsdk.Permission) (permissionPair, overlapState) {
+	pair := scope
+	prefix, actionPattern := strings.CutSuffix(ruleAction, "*")
+	anyAction := false
+	switch {
+	case scope.action == "*":
+		pair.action, anyAction = ruleAction, actionPattern
+	case ruleAction != scope.action && (!actionPattern || !strings.HasPrefix(scope.action, prefix)):
+		return pair, overlapAnswered
 	}
-	return false
+	resourcePattern := isResourcePattern(ruleResource)
+	literal := strings.Trim(ruleResource, "/")
+	anyResource := false
+	switch {
+	case scope.resource == "*":
+		pair.resource, anyResource = literal, resourcePattern
+	case !resourcePattern && literal != scope.resource:
+		return pair, overlapAnswered
+	}
+
+	if !anyAction && !anyResource {
+		if isRegisteredPair(registered, pair) {
+			return pair, overlapAnswered
+		}
+		return pair, overlapAsk
+	}
+	if r.conditional || (anyResource && literal != "*" && literal != "**") {
+		return pair, overlapUnbounded
+	}
+	if slices.ContainsFunc(registered, func(p qrdbsdk.Permission) bool {
+		if isWildcardPermission(p) {
+			return false
+		}
+		known := pairOf(string(p))
+		return (known.action == pair.action || (anyAction && strings.HasPrefix(known.action, prefix))) &&
+			(known.resource == pair.resource || (anyResource && !strings.Contains(known.resource, "/")))
+	}) {
+		return pair, overlapAnswered
+	}
+	if anyAction {
+		pair.action = prefix + anyName
+	}
+	if anyResource {
+		pair.resource = anyName
+	}
+	return pair, overlapAsk
 }
 
 // isResourcePattern reports whether a policy resource can match more than one
@@ -475,14 +572,15 @@ func isResourcePattern(resource string) bool {
 }
 
 // isRegisteredPair reports whether registered holds the concrete permission
-// for action on resource.
-func isRegisteredPair(registered []qrdbsdk.Permission, resource, action string) bool {
+// pair.
+func isRegisteredPair(registered []qrdbsdk.Permission, pair permissionPair) bool {
 	return slices.ContainsFunc(registered, func(p qrdbsdk.Permission) bool {
-		return !isWildcardPermission(p) &&
-			qrdbsdk.PermissionResource(p) == resource && qrdbsdk.PermissionAction(p) == action
+		return !isWildcardPermission(p) && pairOf(string(p)) == pair
 	})
 }
 
+// isAuthorizerDenial reports whether err is the authorizer's decision to deny,
+// by role or by policy, and not its failure to decide.
 func isAuthorizerDenial(err error) bool {
 	var roleDenied *qrdbsdk.PermissionDeniedError
 	var policyDenied *qrdbsdk.ABACPolicyDeniedError
