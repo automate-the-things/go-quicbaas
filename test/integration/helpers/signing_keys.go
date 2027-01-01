@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -73,8 +74,9 @@ func (e *UnauthorizedError) Unwrap() error { return e.Cause }
 
 // withSigningKeys returns err, the outcome of a call to baseURL. When the
 // call was answered 401, the result wraps err and names the signing keys of
-// every node of the integration cluster, or of baseURL alone when it is not
-// one of them. Any other outcome is returned as it is and fetches nothing.
+// every node of the integration cluster, its fourth node included when
+// QUICBAAS_NODE4_URL is set, or of baseURL alone when it is not one of them.
+// Any other outcome is returned as it is and fetches nothing.
 func withSigningKeys(ctx context.Context, baseURL string, err error) error {
 	var status *AuthBadStatusError
 	if !errors.As(err, &status) || status.Status != http.StatusUnauthorized {
@@ -82,6 +84,9 @@ func withSigningKeys(ctx context.Context, baseURL string, err error) error {
 	}
 	baseURL = strings.TrimRight(baseURL, "/")
 	urls := GetRESTEndpoints()
+	if node4 := os.Getenv("QUICBAAS_NODE4_URL"); node4 != "" {
+		urls = append(urls, node4)
+	}
 	for i := range urls {
 		urls[i] = strings.TrimRight(urls[i], "/")
 	}
