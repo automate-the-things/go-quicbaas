@@ -51,6 +51,9 @@ func New(cfg Config, deps Deps) (*Engine, error) {
 		return nil, err
 	}
 	deps = deps.withDefaults()
+	if err := checkServerTLS(deps); err != nil {
+		return nil, err
+	}
 	if err := checkFailClosed(&cfg, deps); err != nil {
 		return nil, err
 	}
