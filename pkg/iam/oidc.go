@@ -1703,7 +1703,7 @@ func (p *OIDCProvider) generateTokenResponseForSession(ctx context.Context, user
 	if session.RefreshScopes != nil {
 		refreshScopes = session.RefreshScopes
 	}
-	refreshToken, err := p.tokenService.GenerateRefreshToken(ctx, SessionRefreshOptions{
+	refreshToken, err := p.tokenService.refreshForStoredAccess(ctx, accessJTI, SessionRefreshOptions{
 		Subject:  strconv.FormatUint(user.ID, 10),
 		TenantID: user.TenantID,
 		ClientID: clientID,
@@ -1713,8 +1713,12 @@ func (p *OIDCProvider) generateTokenResponseForSession(ctx context.Context, user
 		RevocationGeneration: session.RevocationGeneration,
 		RenewalChain:         session.RenewalChain,
 	})
+	var ended *SessionRefreshRejectedError
+	if errors.As(err, &ended) {
+		return nil, errors.Join(NewOAuthError(ErrOAuthInvalidGrant, "the session was ended"), err)
+	}
 	if err != nil {
-		return nil, NewOAuthError(ErrOAuthServerError, "failed to generate refresh token")
+		return nil, errors.Join(NewOAuthError(ErrOAuthServerError, "failed to generate refresh token"), err)
 	}
 
 	response := &TokenResponse{
