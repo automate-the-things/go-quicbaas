@@ -1,7 +1,7 @@
 # Capability grant
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-19
-> Conflicts with this document are defects. Fix them here first.
+> **Status: NORMATIVE** · Last verified: 2026-12-27
+> Planned: no plugin is granted anything on main yet. What the contract builds on is under [On main](#on-main).
 
 What a plugin may ask for, who approves it, how the approval is bound, and the
 isolation a publisher class needs. Rows `plugin-capabilities`,
@@ -13,7 +13,20 @@ Related contracts: the plugin manifest
 extension host and call context
 ([plugin-host/engineering.md](../plugin-host/engineering.md)); the policy
 model ([service-policy/engineering.md](../service-policy/engineering.md)); the
-cryptographic agility contract (go-xkms `docs/crypto-agility/engineering.md`).
+cryptographic agility contract (planned in [go-xkms](https://github.com/jeremyhahn/go-xkms)).
+
+## On main
+
+- `pkg/policy` stores and verifies signed policy documents, the kinds
+  `workload-network`, `mount` and `admission` of §4 among them. It has no kind
+  `plugin-admission`, `plugin-grant` or `inspection`.
+- `pkg/pluginingress/approval` opens a port on the host's listener only when a
+  signed `workload-network` document of the system tenant lists it. The server
+  does not use it yet.
+- `pkg/systemunits` derives the role `ext.quicbaas.<name>` of each first-party
+  unit and can store it. The server does not call it yet.
+- The container runtime of the `container` class exists
+  (`internal/containerruntime`) and starts no plugin.
 
 ## 1. Model
 
@@ -52,7 +65,7 @@ The manifest's `permissions`, `egress`, `secrets`, `requests`, `isolation`,
 | Devices | device classes | none | operator at install |
 | Mounts | paths and modes | none | operator at install |
 | Isolation | a minimum isolation class | the floor of §6 | operator; never below the floor |
-| Tenancy | `tenancy: shared` | one instance per enabling tenant | operator policy; a strict tenant never shares |
+| Tenancy | `tenancy: shared` | one instance per enabling tenant | operator policy, and then the tenant administrator, by name at enable; a strict tenant never shares |
 | Placement | a unit's `scale.perNode`: one instance per node matching a node selector | a service | operator, for scope `system` only; the grant may narrow the node selector, never widen it |
 
 ## 3. Grant record
@@ -70,7 +83,7 @@ write it.
 | scope, tenant | `system`, or the enabling tenant |
 | capabilities | The approved subset, by the classes of §2. For egress under a pattern, the hosts the tenant named. For each secret handle, the binding: the secret's path and field, and its use |
 | isolation | The class the instance runs in: the manifest's minimum, raised by the operator or by the admission floor |
-| tenancy | `tenant`, or `shared` where the operator's policy allows it |
+| tenancy | `tenant`, or `shared` where the operator's policy allows it and the tenant administrator consented; `tenant` where nothing was said |
 | placement | For a unit placed one per node, the node selector granted: the manifest's or a narrower one |
 | grantor | The subject that approved, and the time |
 | signature | The signature of the tenant's key over the record, made through go-xkms; for scope `system`, the system tenant's key. The record names the grantor; the grantor does not sign it |
