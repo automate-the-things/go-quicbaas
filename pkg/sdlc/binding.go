@@ -113,6 +113,12 @@ type ForgeConfig struct {
 	// TokenSecretRef names the tenant secret holding the forge API token.
 	TokenSecretRef string `json:"token_secret_ref,omitempty"`
 
+	// ReviewerIdentity is set only by ReviewerConfig.ForgeConfigFor. The
+	// token resolver then reads TokenSecretRef even when the node has a token
+	// command for this forge type, because the reviewer must act as its own
+	// forge account, not the node's. It is never stored.
+	ReviewerIdentity bool `json:"-"`
+
 	// SSHHostKey pins the forge's SSH host public key: one OpenSSH
 	// public-key line, "<type> <base64> [comment]", as `ssh-keyscan` prints
 	// after the host field.
@@ -441,6 +447,15 @@ type ProjectBinding struct {
 	// nothing about onboarding still onboards correctly.
 	Onboarding OnboardingConfig `json:"onboarding,omitempty"`
 
+	// ProvisionedWebhookURL is the exact delivery URL onboarding last
+	// provisioned on the forge for this binding, and the only one offboarding
+	// deletes. Empty means this binding provisioned nothing, so offboarding
+	// deletes nothing: a hook whose path merely names the project may belong
+	// to another deployment of the same project. Set by onboarding and kept by
+	// the service across a rebind to the same repository; a value sent in by
+	// a caller is ignored.
+	ProvisionedWebhookURL string `json:"provisioned_webhook_url,omitempty"`
+
 	// MergeTrain decides whether approved pull requests land through the
 	// project's merge train rather than one at a time. The zero value is ON
 	// with DefaultMergeTrainMaxSize; see MergeTrainPolicy and TrainEnabled.
@@ -459,6 +474,12 @@ type ProjectBinding struct {
 	// is validated at bind time as a collaborator of the bound repository: a
 	// login that cannot see the repository is nobody the owner delegated to.
 	Rulers []string `json:"rulers,omitempty"`
+
+	// Profile is the SDLC profile the binding is held to; empty is the
+	// standard profile. See profile.go. A bind replaces the whole record, so
+	// every transport carries this field: one that dropped it would drop the
+	// profile on a rebind.
+	Profile SDLCProfile `json:"profile,omitempty"`
 
 	// Epoch identifies this binding of the project: the store draws it at
 	// random when the project is bound, keeps it across updates, and draws a
@@ -558,6 +579,9 @@ func (b *ProjectBinding) Validate() error {
 		return err
 	}
 	if err := validateRulerList("rulers", b.Rulers); err != nil {
+		return err
+	}
+	if err := b.validateProfile(); err != nil {
 		return err
 	}
 	return b.Ranking.Validate()

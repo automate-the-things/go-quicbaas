@@ -128,6 +128,13 @@ func buildEmbeddedQRDBServicers(es *embeddedServer) (quicbaas.QRDBEmbeddedServic
 		servicers.Tenant = tenantSvc
 	}
 
+	// Wire go-qrdb's per-tenant DEK keyring so Security().TenantDEK() is
+	// served in-process by the node's own keyring service, the one its
+	// network transports serve. The servicer resolves the node's keyring per
+	// call, so a node sealed now serves DEK calls once it is unsealed, and
+	// fails closed until then.
+	servicers.DEK = es.server.QRDBDEKServicer()
+
 	// Wire ceremony and credential services from the node's bootstrap
 	// ceremony stack. These are the real services backed by the qrdb node.
 	if ceremonyStack := es.server.GetCeremonyServices(); ceremonyStack != nil {

@@ -850,6 +850,13 @@ func (h *IAMHandler) UnlinkAccount(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Removing a federated sign-in is a credential change: the route grant
+	// (users:update) admits the verified account owner, and another user's
+	// link takes main's tenant-admin delete grant (tenants:delete), so a
+	// user-profile editor (users:update) is still refused.
+	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "delete") {
+		return
+	}
 
 	providerID := chi.URLParam(r, "provider_id")
 	if providerID == "" {

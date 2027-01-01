@@ -38,8 +38,8 @@ Source: [`cmd/quicbaas/dek.go`](../../cmd/quicbaas/dek.go).
 | `set-default <path>` | Mark a DEK as the default for its path level |
 | `set-safety <path>` | Configure AEAD safety limits |
 | `clear-safety <path>` | Remove custom AEAD safety limits |
-| `reencrypt <path>` | Start background re-encryption to a new DEK version |
-| `reencrypt-progress <path>` | Show re-encryption progress |
+| `reencrypt <path>` | Refused: re-encryption of existing data is not implemented |
+| `reencrypt-progress <path>` | Show re-encryption state |
 
 ## Flags
 
@@ -90,8 +90,9 @@ quicbaas dek rotate /tenants/acme
 quicbaas dek rotate /tenants/acme --background
 ```
 
-Existing data stays readable under the previous version until it is
-re-encrypted; use `dek reencrypt` to migrate it.
+Rotate replaces the key material and keeps no earlier version, so data
+encrypted under the earlier version cannot be decrypted after a rotate.
+Re-encryption of existing data is not implemented.
 
 ## delete
 
@@ -132,6 +133,10 @@ quicbaas dek reencrypt-progress /tenants/acme --operation-id op_abc123
 
 `--from-version` and `--to-version` are required, must be positive, and must
 differ.
+
+The server refuses `reencrypt` with not-implemented after it validates the
+flags and the tenant: nothing is rewritten, and `reencrypt-progress` reports an
+idle state.
 
 ## Errors
 

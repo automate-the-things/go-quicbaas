@@ -117,7 +117,7 @@ func TestServer_BuildBarrierCeremonyServices_NonNilClient(t *testing.T) {
 	srv := withTempServer(t)
 	// Construct a ShardedClient and assign it. The platform shard lookup
 	// returns a non-nil client; the Barrier and Ceremony facades use it.
-	srv.qrdbClient = NewShardedClient(nil)
+	srv.qrdbClient = newDetachedShardedClient()
 	t.Cleanup(func() { _ = srv.qrdbClient.Close() })
 
 	barrier, ceremony := srv.buildBarrierCeremonyServices()
@@ -154,9 +154,9 @@ func TestServer_QRDBCredentialServicer_NilWhenCeremonyServicesUnset(t *testing.T
 func TestServer_BuildQRDBRegisterOptions_EmptyWhenNoServices(t *testing.T) {
 	srv := withTempServer(t)
 	opts := srv.buildQRDBRegisterOptions()
-	// The barrier, user, user-auth-factor, backup and time-series lazy proxies
+	// The barrier, user, user-auth-factor, backup, DEK and time-series lazy proxies
 	// are always registered; the conditional credential/ceremony options are absent.
-	assert.Len(t, opts, 5, "only the always-on barrier/user-surface/backup/timeseries proxy options expected when ceremonyServices is nil")
+	assert.Len(t, opts, 6, "only the always-on barrier/user-surface/backup/dek/timeseries proxy options expected when ceremonyServices is nil")
 }
 
 func TestServer_RegisterQRDBService_RegistersWithoutPanic(t *testing.T) {

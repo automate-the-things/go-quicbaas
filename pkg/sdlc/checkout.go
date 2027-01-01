@@ -203,7 +203,13 @@ func (c *cloner) clone(parent string, repo orchestration.WorkspaceRepoSpec) erro
 	if present {
 		return nil
 	}
-	args := credentialHelperArgs(repo.RepoURL)
+	// The binding's token is authorised for the project's repository only: a
+	// context repository elsewhere is cloned with every helper cleared, so
+	// the token is never offered to a host that did not earn it.
+	args := noCredentialArgs(repo.RepoURL)
+	if sameRepository(repo.RepoURL, c.spec.Project.RepoURL) {
+		args = credentialHelperArgs(repo.RepoURL)
+	}
 	args = append(args, "clone", "--origin", gitRemote, repo.RepoURL, repo.Name)
 	_, err = c.run(parent, args...)
 	return err

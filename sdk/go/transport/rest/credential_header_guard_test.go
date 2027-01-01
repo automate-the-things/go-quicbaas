@@ -12,6 +12,7 @@ import (
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
+	registryclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/registry"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
@@ -192,5 +193,131 @@ func TestCredentialGuard_UnmarkedUnchanged(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// anyPathRedirectOrigin is an https origin that redirects every request to
+// target(srv)+path+suffix; a request already carrying suffix goes to next.
+func anyPathRedirectOrigin(t *testing.T, target func(*httptest.Server) string, suffix string, next http.Handler) *httptest.Server {
+	t.Helper()
+	var srv *httptest.Server
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if suffix == "" || len(r.URL.Path) < len(suffix) || r.URL.Path[len(r.URL.Path)-len(suffix):] != suffix {
+			http.Redirect(w, r, target(srv)+r.URL.Path+suffix, http.StatusTemporaryRedirect)
+			return
+		}
+		next.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// unmarkedCalls are SDK requests no tenant verb marks: a unary call and a
+// registry watch stream (the deadline-free stream client).
+var unmarkedCalls = map[string]func(tr *Transport) error{
+	"unary": func(tr *Transport) error {
+		return tr.doJSONRequest(context.Background(), http.MethodGet, "/v1/health", nil, nil)
+	},
+	"stream": func(tr *Transport) error {
+		s, err := tr.openRegistryWatch(context.Background(), "Watch", &registryclient.WatchRequest{Service: "svc"})
+		if err != nil {
+			return err
+		}
+		return s.Close()
+	},
+}
+
+// TestCredentialGuard_UnmarkedRedirects pins #3140's ruling: the credential
+// redirect policy applies to every request, not only tenant barrier verbs.
+// An unmarked unary or stream request carrying credentials refuses an
+// https-to-http or cross-host redirect; a same-host https redirect works.
+func TestCredentialGuard_UnmarkedRedirects(t *testing.T) {
+	rows := []struct {
+		name   string
+		refuse bool
+		origin func(t *testing.T, target *credHeaderRecorder) *httptest.Server
+	}{
+		{"https to http", true, func(t *testing.T, target *credHeaderRecorder) *httptest.Server {
+			plain := httptest.NewServer(target)
+			t.Cleanup(plain.Close)
+			return anyPathRedirectOrigin(t, func(*httptest.Server) string { return plain.URL }, "", http.NotFoundHandler())
+		}},
+		{"https to another host", true, func(t *testing.T, target *credHeaderRecorder) *httptest.Server {
+			other := httptest.NewTLSServer(target)
+			t.Cleanup(other.Close)
+			return anyPathRedirectOrigin(t, func(*httptest.Server) string { return other.URL }, "", http.NotFoundHandler())
+		}},
+		{"same-host https", false, func(t *testing.T, target *credHeaderRecorder) *httptest.Server {
+			return anyPathRedirectOrigin(t, func(s *httptest.Server) string { return s.URL }, "-moved", target)
+		}},
+	}
+	for optName, opt := range credHeaderOptions {
+		for _, row := range rows {
+			for callName, call := range unmarkedCalls {
+				t.Run(optName+"/"+row.name+"/"+callName, func(t *testing.T) {
+					target := &credHeaderRecorder{}
+					origin := row.origin(t, target)
+					for trName, tr := range credHeaderTransports(t, origin, opt) {
+						t.Run(trName, func(t *testing.T) {
+							before, beforeCred := target.hits.Load(), target.credHits.Load()
+							err := call(tr)
+							if row.refuse {
+								checkRefusal(t, err, ErrInsecureRedirect)
+								if n := target.hits.Load() - before; n != 0 {
+									t.Errorf("redirect target received %d requests (%d with credentials), want 0",
+										n, target.credHits.Load()-beforeCred)
+								}
+								return
+							}
+							if err != nil {
+								t.Fatalf("same-host redirect: %v", err)
+							}
+							if n := target.credHits.Load() - beforeCred; n != 1 {
+								t.Errorf("same-host target got %d requests with credentials, want 1", n)
+							}
+						})
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestCredentialGuard_NoCredentialRedirectUnchanged pins that a request with
+// no credential header still follows an https-to-http or cross-host redirect.
+func TestCredentialGuard_NoCredentialRedirectUnchanged(t *testing.T) {
+	noCreds := Option(func(*Transport) {})
+	targets := map[string]func(t *testing.T, target *credHeaderRecorder) string{
+		"https to http": func(t *testing.T, target *credHeaderRecorder) string {
+			plain := httptest.NewServer(target)
+			t.Cleanup(plain.Close)
+			return plain.URL
+		},
+		"https to another host": func(t *testing.T, target *credHeaderRecorder) string {
+			other := httptest.NewTLSServer(target)
+			t.Cleanup(other.Close)
+			return other.URL
+		},
+	}
+	for name, mk := range targets {
+		for callName, call := range unmarkedCalls {
+			t.Run(name+"/"+callName, func(t *testing.T) {
+				target := &credHeaderRecorder{}
+				to := mk(t, target)
+				origin := anyPathRedirectOrigin(t, func(*httptest.Server) string { return to }, "", http.NotFoundHandler())
+				// Only the built transport: its client trusts the origin's
+				// certificate, and the other host shares the httptest CA.
+				tr := credHeaderTransports(t, origin, noCreds)["built"]
+				if err := call(tr); err != nil {
+					t.Fatalf("redirect without credentials: %v", err)
+				}
+				if n := target.hits.Load(); n != 1 {
+					t.Errorf("redirect target got %d requests, want 1", n)
+				}
+				if n := target.credHits.Load(); n != 0 {
+					t.Errorf("redirect target got %d requests with credentials, want 0", n)
+				}
+			})
+		}
 	}
 }

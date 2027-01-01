@@ -79,24 +79,27 @@ var ErrInsecureRedirect = stderrors.New("rest: refusing a redirect that would ca
 var ErrPlaintextBearer = stderrors.New("rest: refusing to send credentials over plaintext http")
 
 // tenantBearerHopKey marks a request context as a tenant barrier verb whose
-// hops tenantRedirectPolicy and secretHopRoundTripper check.
+// hops secretHopRoundTripper refuses over plaintext http, the first hop
+// included. credentialRedirectPolicy does not read it: the redirect policy
+// applies to every request.
 type tenantBearerHopKey struct{}
 
-// withTenantBearerHop marks ctx for tenantRedirectPolicy.
+// withTenantBearerHop marks ctx for secretHopRoundTripper's plaintext
+// first-hop check.
 func withTenantBearerHop(ctx context.Context) context.Context {
 	return context.WithValue(ctx, tenantBearerHopKey{}, true)
 }
 
-// tenantRedirectPolicy wraps an http.Client CheckRedirect (prev, nil for
-// net/http's default of stopping after 10 redirects). For a request marked
-// by withTenantBearerHop whose first hop carried a credential header (see
-// hasCredentialHeader),
-// it refuses a redirect to a non-https URL or to a host:port other than the
-// first hop's with ErrInsecureRedirect; every other redirect goes to prev.
-func tenantRedirectPolicy(prev func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+// credentialRedirectPolicy wraps an http.Client CheckRedirect (prev, nil for
+// net/http's default of stopping after 10 redirects). For every request whose
+// first hop carried a credential header (see hasCredentialHeader), marked or
+// not, it refuses a redirect to a non-https URL or to a host:port other than
+// the first hop's with ErrInsecureRedirect: net/http does not strip the
+// X-QuicBaaS-BasicAuth-* headers on a redirect. Every other redirect goes to
+// prev.
+func credentialRedirectPolicy(prev func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
-		if marked, _ := req.Context().Value(tenantBearerHopKey{}).(bool); marked && len(via) > 0 &&
-			hasCredentialHeader(via[0].Header) {
+		if len(via) > 0 && hasCredentialHeader(via[0].Header) {
 			if req.URL.Scheme != "https" || req.URL.Host != via[0].URL.Host {
 				return fmt.Errorf("%w: %s", ErrInsecureRedirect, req.URL.Redacted())
 			}

@@ -105,6 +105,21 @@ func TestBarrierInitialize_ForwardsPINs(t *testing.T) {
 	assertStringArg(t, "qrdb_barrier_initialize", args, "user_pin", testUserPIN)
 }
 
+// TestBarrierInitialize_ForwardsStrategy pins that the strategy the caller
+// names reaches the server's barrier_strategy argument.
+func TestBarrierInitialize_ForwardsStrategy(t *testing.T) {
+	got := map[string]map[string]interface{}{}
+	tr, _ := newMultiToolMCPServerTLS(t, barrierPINToolNames, recordArgs(got, nil))
+
+	if err := tr.BarrierInitialize(context.Background(), &qrdbtransport.BarrierInitializeRequest{
+		Secret: []byte("pw"), BarrierStrategy: "software", SOPin: testSOPIN, UserPin: testUserPIN,
+	}); err != nil {
+		t.Fatalf("BarrierInitialize: %v", err)
+	}
+	args := got["qrdb_barrier_initialize"]
+	assertStringArg(t, "qrdb_barrier_initialize", args, "barrier_strategy", "software")
+}
+
 func TestBarrierInitializeShamir_ForwardsPINs(t *testing.T) {
 	const tool = "qrdb_barrier_shamir_initialize"
 	reply := map[string]interface{}{"threshold": 2, "total_shares": 3, "share_count": 3}

@@ -67,6 +67,18 @@ The SDK provides unified access to all QuicBaaS services:
 - **Health**: Health checks and probes
 - **Operations**: Cluster operations (migration, rebalancing, upgrades)
 - **Cache**: Cache management and statistics
+- **QRDBCluster**: go-qrdb's cluster membership and rebalance clients (package `qrdbcluster`)
+
+```go
+cm := c.ClusterMgmt()
+cl, err := cm.QRDBCluster()
+members, err := cl.Membership.Members(ctx, shardID)
+```
+
+An authenticated call needs the gRPC or Unix transport: there the
+`WithAuthToken` bearer rides every call. With credentials set, REST, QUIC and
+MCP return Unimplemented. `cl.Rebalance` is nil when the transport has no
+rebalance service, as on the embedded transport.
 
 ### Security Services
 - **Auth**: Authentication management

@@ -77,6 +77,15 @@ func (s *agentServiceImpl) resolveSandboxNetwork(
 	if acp, ok := backend.(*ACPBackend); ok {
 		effective = acp.sandboxNetwork()
 	}
+	return ResolveSandboxNetwork(effective, requested)
+}
+
+// ResolveSandboxNetwork is the sandbox-network decision over an effective
+// network the operator configured: a request for host networking is refused
+// with *SandboxNetworkNotAllowedError (host networking is an operator
+// decision, never a caller's), and otherwise the effective network stands.
+// The effective network is returned in both cases.
+func ResolveSandboxNetwork(effective SandboxNetwork, requested string) (SandboxNetwork, error) {
 	if requestsHostNetwork(requested) {
 		return effective, &SandboxNetworkNotAllowedError{Requested: requested, Effective: effective}
 	}

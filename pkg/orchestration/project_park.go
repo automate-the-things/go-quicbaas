@@ -168,6 +168,14 @@ func runnerFinishesStartedWork(runner JobRunner) bool {
 // task is the task the job is an attempt at, read BEFORE the spawn claim
 // charges it an attempt; nil for a job bound to no task, which is then judged
 // by its runner.
+// AdmitIntake is the intake gate admitIntake, exported for the service-policy
+// engine's admission kind (pkg/policy/admission). It decides exactly as the
+// agent service's dispatch paths do: nil admits, a *ProjectParkedError
+// refuses.
+func AdmitIntake(project *Project, runner JobRunner, task *Task) error {
+	return admitIntake(project, runner, task)
+}
+
 func admitIntake(project *Project, runner JobRunner, task *Task) error {
 	if project == nil || !project.Parked {
 		return nil

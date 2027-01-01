@@ -61,11 +61,19 @@ import (
 // audit sink through a per-call proxy, since the sink is wired after this
 // registration; go-qrdb confines every query to the caller's tenant.
 func (s *Server) registerQRDBService(grpcServer *ggrpc.Server) {
-	opts := s.buildQRDBRegisterOptions()
+	opts := append(s.buildQRDBRegisterOptions(),
+		// The rebalance proxy resolves the node's own rebalance service per call, so the
+		// Rebalance* RPCs the SDK's QRDBCluster clients call reach the node once it is up;
+		// while it is absent they answer Unimplemented, as an unregistered service did.
+		qrdbsdk.WithRegisterRebalanceService(newQRDBRebalanceServicerProxy(s)))
 	opts = append(opts, qrdbgrpc.WithRegisterServiceRegistry(newQRDBDataRegistryProxy(s)))
-	qrdbsdk.RegisterGRPCService(grpcServer, nil, nil, opts...)
+	// The admin proxy resolves the embedded node's admin service per call (see
+	// sealed_window_servicers.go), so the cluster membership RPCs the SDK's
+	// QRDBCluster clients call come online once the node is up; while it is
+	// absent the proxy answers as an unconfigured admin service did.
+	qrdbsdk.RegisterGRPCService(grpcServer, nil, newSealedAdminServicerProxy(s), opts...)
 	qrdbgrpc.RegisterAuditService(grpcServer, newQRDBAuditSinkProxy(s))
-	s.logger.Info("Registered qrdb.v1.QRDBService (data/time-series/credential/barrier/ceremony/user/user-auth-factor/backup surface) and qrdb.v1.AuditService (audit query) on gRPC server")
+	s.logger.Info("Registered qrdb.v1.QRDBService (data/time-series/credential/barrier/ceremony/user/user-auth-factor/backup/cluster/rebalance surface) and qrdb.v1.AuditService (audit query) on gRPC server")
 }
 
 // buildQRDBRegisterOptions assembles the qrdbsdk.GRPCRegisterOption slice from
@@ -111,6 +119,10 @@ func (s *Server) buildQRDBRegisterOptions() []qrdbsdk.GRPCRegisterOption {
 		// The backup proxy resolves the node's own backup service per call, the one the node's TCP
 		// transports already serve, so the Unix socket and sealed-window servers carry the same backup surface.
 		qrdbgrpc.WithRegisterBackupService(newQRDBBackupServicerProxy(s)),
+		// The DEK proxy resolves the node's tenant DEK keyring service per
+		// call, so the TenantDEK RPCs serve once the node is unsealed and fail
+		// closed while it is absent or sealed.
+		qrdbgrpc.WithRegisterDEKService(newQRDBDEKServicerProxy(s)),
 		// The time-series registry backs the qrdb.v1 time-series RPCs that
 		// the SDK's Search().QRDBTimeSeries() calls. go-qrdb's handler
 		// resolves each RPC's servicer per (tenant, database) through it, as

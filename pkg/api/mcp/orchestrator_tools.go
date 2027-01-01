@@ -2892,6 +2892,9 @@ func (r *ToolRegistry) executeTaskSubmitArtifacts(ctx context.Context, args map[
 		return nil, err
 	}
 
+	if err := orchestration.RefuseReservedArtifacts(body.Artifacts); err != nil {
+		return nil, err
+	}
 	if err := agentSvc.SubmitTaskArtifacts(ctx, tenantID, taskID, body.Artifacts); err != nil {
 		return nil, err
 	}

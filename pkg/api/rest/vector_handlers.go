@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -1249,23 +1248,63 @@ func (s *Server) HandleRebuildIndex(w http.ResponseWriter, r *http.Request) {
 
 // HandleGetIndexProgress returns the progress of an index rebuild.
 func (s *Server) HandleGetIndexProgress(w http.ResponseWriter, r *http.Request) {
+	// Either selector finds the job: the operation ID, the namespace (from
+	// the path, else the query) for its latest rebuild, or both.
 	namespace := chi.URLParam(r, "namespace")
+	if namespace == "" {
+		namespace = r.URL.Query().Get("namespace")
+	}
 	operationID := r.URL.Query().Get("operation_id")
 
-	if operationID == "" {
-		RespondBadRequest(w, r, "operation_id is required")
+	if operationID == "" && namespace == "" {
+		RespondBadRequest(w, r, "operation_id or namespace is required")
 		return
 	}
 
-	// Granular progress tracking is not available for this index type.
-	// Return an informational response indicating the operation status.
-	resp := &IndexProgressResponse{
-		OperationID: operationID,
-		Namespace:   namespace,
-		Status:      "in_progress",
+	vectorService := s.service.Vector()
+	if vectorService == nil {
+		RespondError(w, r, http.StatusServiceUnavailable, &ServiceUnavailableError{
+			Message: "vector service not available",
+		})
+		return
 	}
 
-	RespondJSON(w, r, http.StatusOK, resp)
+	// The service finds the job in the caller's tenant only.
+	progress, err := vectorService.GetRebuildProgress(r.Context(), &service.GetRebuildProgressRequest{
+		JobID:     operationID,
+		Namespace: namespace,
+	})
+	if err != nil {
+		s.handleServiceError(w, r, err)
+		return
+	}
+	if namespace != "" && progress.Namespace != namespace {
+		RespondError(w, r, http.StatusNotFound, &NotFoundError{Resource: "rebuild job " + operationID})
+		return
+	}
+
+	vectorsIndexed, err := conv.SafeUint64ToInt64(progress.VectorsProcessed)
+	if err != nil {
+		RespondInternalError(w, r, err)
+		return
+	}
+	totalVectors, err := conv.SafeUint64ToInt64(progress.TotalVectors)
+	if err != nil {
+		RespondInternalError(w, r, err)
+		return
+	}
+
+	RespondJSON(w, r, http.StatusOK, &IndexProgressResponse{
+		OperationID:          progress.JobID,
+		Namespace:            progress.Namespace,
+		VectorsIndexed:       vectorsIndexed,
+		TotalVectors:         totalVectors,
+		PercentComplete:      progress.PercentComplete,
+		ElapsedTimeMs:        progress.ElapsedTimeMs,
+		EstimatedRemainingMs: progress.EstimatedTimeRemainingMs,
+		Status:               progress.Status,
+		ErrorMessage:         progress.Error,
+	})
 }
 
 // ========================================
@@ -1355,6 +1394,9 @@ func (s *Server) HandleCompactNamespace(w http.ResponseWriter, r *http.Request) 
 	// Parse request body
 	var reqBody struct {
 		Namespace string `json:"namespace"`
+		// Async starts the compaction and answers 202 at once; without it
+		// the answer waits until storage has finished (200).
+		Async bool `json:"async"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
 		RespondBadRequest(w, r, "invalid JSON body")
@@ -1366,41 +1408,88 @@ func (s *Server) HandleCompactNamespace(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Generate operation ID
-	operationID := uuid.New().String()
-
-	// Note: Actual compaction would require storage-level support
-	// For now, return accepted with operation ID
-	resp := &CompactNamespaceResponse{
-		OperationID: operationID,
-		Started:     time.Now(),
+	vectorService := s.service.Vector()
+	if vectorService == nil {
+		RespondError(w, r, http.StatusServiceUnavailable, &ServiceUnavailableError{
+			Message: "vector service not available",
+		})
+		return
 	}
 
-	RespondJSON(w, r, http.StatusAccepted, resp)
+	// The service records the operation, so its progress can be read back.
+	compacted, err := vectorService.CompactNamespace(r.Context(), &service.CompactNamespaceRequest{
+		Namespace: reqBody.Namespace,
+		Async:     reqBody.Async,
+	})
+	if err != nil {
+		s.handleServiceError(w, r, err)
+		return
+	}
+
+	status := http.StatusOK
+	if reqBody.Async {
+		status = http.StatusAccepted
+	}
+	RespondJSON(w, r, status, &CompactNamespaceResponse{
+		OperationID: compacted.OperationID,
+		Started:     timestampToTime(compacted.StartedAt),
+	})
 }
 
 // HandleGetCompactionProgress returns the progress of a compaction.
 func (s *Server) HandleGetCompactionProgress(w http.ResponseWriter, r *http.Request) {
+	// Either selector finds the operation: the operation ID, the namespace
+	// for its latest compaction, or both.
 	operationID := r.URL.Query().Get("operation_id")
+	namespace := r.URL.Query().Get("namespace")
 
-	if operationID == "" {
-		RespondBadRequest(w, r, "operation_id is required")
+	if operationID == "" && namespace == "" {
+		RespondBadRequest(w, r, "operation_id or namespace is required")
 		return
 	}
 
-	// Note: Compaction progress tracking not implemented
-	resp := &CompactionProgressResponse{
-		OperationID:         operationID,
-		Namespace:           "",
-		BytesCompacted:      0,
-		TotalBytes:          0,
-		PercentComplete:     0.0,
-		ElapsedTimeMs:       0,
-		SpaceReclaimedBytes: 0,
-		Status:              "unknown",
+	vectorService := s.service.Vector()
+	if vectorService == nil {
+		RespondError(w, r, http.StatusServiceUnavailable, &ServiceUnavailableError{
+			Message: "vector service not available",
+		})
+		return
 	}
 
-	RespondJSON(w, r, http.StatusOK, resp)
+	// The service finds the operation in the caller's tenant only.
+	progress, err := vectorService.GetCompactionProgress(r.Context(), &service.GetCompactionProgressRequest{
+		OperationID: operationID,
+		Namespace:   namespace,
+	})
+	if err != nil {
+		s.handleServiceError(w, r, err)
+		return
+	}
+
+	var status string
+	switch {
+	case progress.Error != "":
+		status = "failed"
+	case progress.InProgress:
+		status = "running"
+	default:
+		status = "completed"
+	}
+	elapsed := time.Since(time.Unix(0, progress.StartedAt))
+	if progress.CompletedAt != nil {
+		elapsed = time.Unix(0, *progress.CompletedAt).Sub(time.Unix(0, progress.StartedAt))
+	}
+
+	RespondJSON(w, r, http.StatusOK, &CompactionProgressResponse{
+		OperationID:         progress.OperationID,
+		Namespace:           progress.Namespace,
+		BytesCompacted:      progress.BytesCompacted,
+		SpaceReclaimedBytes: progress.BytesCompacted,
+		TotalBytes:          progress.TotalBytes,
+		PercentComplete:     progress.PercentComplete,
+		ElapsedTimeMs:       elapsed.Milliseconds(),
+		Status:              status,
+	})
 }
 
 // HandleExportVectors exports vectors from a namespace.
