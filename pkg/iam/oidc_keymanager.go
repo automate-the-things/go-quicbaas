@@ -22,6 +22,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -104,6 +105,14 @@ type SigningKeyManager struct {
 	// lastRefresh is when the snapshot was last checked against the key's
 	// version record, in Unix nanoseconds.
 	lastRefresh atomic.Int64
+
+	// lastReread is when a refresh last read the stored key itself, in Unix
+	// nanoseconds.
+	lastReread atomic.Int64
+
+	// lastRefreshWarn is when a failed background refresh was last logged,
+	// in Unix nanoseconds.
+	lastRefreshWarn atomic.Int64
 
 	// lastUnknownKIDRefresh is when a token naming a kid the manager did
 	// not hold last re-read the version record, in Unix nanoseconds.
@@ -607,6 +616,11 @@ func NewSigningKeyManagerFromXKMSBackend(cn, tenantID, storeType string) (*Signi
 	if err := m.Refresh(); err != nil {
 		return nil, err
 	}
+	// The kid is public: the JWKS carries it. Nodes sharing the backend log
+	// the same one.
+	snap := m.load()
+	slog.Info("iam: signing key loaded",
+		"cn", cn, "tenant", tenantID, "backend", storeType, "kid", snap.current.kid, "version", snap.version)
 	return m, nil
 }
 
@@ -625,14 +639,16 @@ func (m *SigningKeyManager) versioned() bool {
 // record's current version differs from the one the manager holds: another
 // node sharing the backend may have rotated the key. The record's current
 // version becomes current and its newest other enabled versions, then the
-// keys the manager held, fill the verification overlap.
+// keys the manager held, fill the verification overlap. When the record names
+// no other version, the stored key itself is read and replaces a differing
+// current key.
 func (m *SigningKeyManager) Refresh() error {
 	if !m.versioned() {
 		return nil
 	}
 	m.rotateMu.Lock()
 	defer m.rotateMu.Unlock()
-	return m.refreshLocked(context.Background())
+	return m.refreshLocked(context.Background(), true)
 }
 
 // maybeRefresh re-reads the key's version record when it was last read more
@@ -694,14 +710,31 @@ func (m *SigningKeyManager) runRoutineRefresh(ctx context.Context, cancel contex
 	}()
 	defer m.rotateMu.Unlock()
 	defer cancel()
-	_ = m.refreshLocked(ctx)
+	last := time.Unix(0, m.lastReread.Load())
+	reread := refreshNow().Sub(last) >= signingKeyRereadInterval
+	if err := m.refreshLocked(ctx, reread); err != nil {
+		m.warnRefreshFailed(ctx, err)
+	}
 	if ctx.Err() != nil {
 		flight.err = &SigningKeyRefreshTimeoutError{CN: m.cn, Timeout: bound}
 	}
 }
 
-// refreshLocked is Refresh with rotateMu held.
-func (m *SigningKeyManager) refreshLocked(ctx context.Context) error {
+// warnRefreshFailed logs the failure of a background refresh, which its
+// callers are not told of, at most once per signingKeyRefreshWarnInterval.
+func (m *SigningKeyManager) warnRefreshFailed(ctx context.Context, err error) {
+	last := m.lastRefreshWarn.Load()
+	now := refreshNow()
+	if now.Sub(time.Unix(0, last)) < signingKeyRefreshWarnInterval || !m.lastRefreshWarn.CompareAndSwap(last, now.UnixNano()) {
+		return
+	}
+	slog.WarnContext(ctx, "iam: could not refresh the signing key, keeping the keys held",
+		"cn", m.cn, "tenant", m.tenantID, "backend", m.storeType, "error", err)
+}
+
+// refreshLocked is Refresh with rotateMu held. It reads the stored key itself
+// under an unchanged version record only when reread is set.
+func (m *SigningKeyManager) refreshLocked(ctx context.Context, reread bool) error {
 	m.lastRefresh.Store(refreshNow().UnixNano())
 	prev := m.load()
 	if prev == nil {
@@ -726,7 +759,15 @@ func (m *SigningKeyManager) refreshLocked(ctx context.Context) error {
 		return err
 	}
 	if !found || rec.Current == prev.version {
-		return nil
+		if !reread {
+			return nil
+		}
+		// Without a record the key is its own first version.
+		version := uint32(1)
+		if found {
+			version = max(version, rec.Current)
+		}
+		return m.rereadLocked(ctx, attrs, prev, version)
 	}
 	current, err := versionEntry(ctx, attrs, rec.Current)
 	if err != nil {
@@ -759,6 +800,35 @@ func (m *SigningKeyManager) refreshLocked(ctx context.Context) error {
 		previous = append(previous, e)
 	}
 	m.snap.Store(&keySnapshot{current: current, previous: previous, adopted: prev.adopted, version: rec.Current})
+	return nil
+}
+
+// rereadLocked reads version of the key attrs name from the store, with
+// rotateMu held, and makes it current when prev holds another key in its
+// place. The key held until now moves into the verification overlap, so the
+// tokens this node signed with it still verify here. It never creates a key:
+// one the store does not hold is an error that leaves the snapshot.
+func (m *SigningKeyManager) rereadLocked(ctx context.Context, attrs *xkmssdk.KeyAttributes, prev *keySnapshot, version uint32) error {
+	m.lastReread.Store(refreshNow().UnixNano())
+	stored, err := versionEntry(ctx, attrs, version)
+	if err != nil {
+		return err
+	}
+	if stored.kid == prev.current.kid {
+		return nil
+	}
+	previous := make([]keyEntry, 0, 1+len(prev.previous))
+	previous = append(previous, prev.current)
+	for _, e := range prev.previous {
+		if e.kid != stored.kid && e.kid != prev.current.kid {
+			previous = append(previous, e)
+		}
+	}
+	previous = previous[:min(len(previous), rotationOverlap)]
+	m.snap.Store(&keySnapshot{current: stored, previous: previous, adopted: prev.adopted, version: prev.version})
+	slog.WarnContext(ctx, "iam: this node held another signing key than the stored one and now uses the stored one",
+		"cn", m.cn, "tenant", m.tenantID, "backend", m.storeType,
+		"held_kid", prev.current.kid, "stored_kid", stored.kid, "version", version)
 	return nil
 }
 
@@ -937,7 +1007,9 @@ func (m *SigningKeyManager) runUnknownKIDRefresh(ctx context.Context, cancel con
 	// A rotation or refresh holding rotateMu re-reads the record itself;
 	// waiting for it keeps this miss from failing while it runs.
 	if err := m.rotateMu.LockContext(ctx); err == nil {
-		_ = m.refreshLocked(ctx)
+		if err := m.refreshLocked(ctx, true); err != nil {
+			m.warnRefreshFailed(ctx, err)
+		}
 		m.rotateMu.Unlock()
 	}
 	if ctx.Err() != nil {
@@ -1076,7 +1148,7 @@ func (m *SigningKeyManager) Rotate() error {
 		}
 	}
 	if m.versioned() {
-		if err := m.refreshLocked(ctx); err != nil {
+		if err := m.refreshLocked(ctx, true); err != nil {
 			return err
 		}
 		prev = m.load()
@@ -1098,7 +1170,7 @@ func (m *SigningKeyManager) Rotate() error {
 	}
 
 	if m.versioned() {
-		if err := m.refreshLocked(ctx); err != nil {
+		if err := m.refreshLocked(ctx, true); err != nil {
 			return err
 		}
 		if m.load() != prev {
