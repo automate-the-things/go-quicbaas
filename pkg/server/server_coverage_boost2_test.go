@@ -22,8 +22,6 @@ package server
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -195,45 +193,15 @@ func TestBoost2_ParseHexSerial_RejectsGarbage(t *testing.T) {
 }
 
 // =============================================================================
-// loopbackTrustedClient — covers the success path and the bad-PEM path
+// installRemoteBackendResolver — covers the early return without a registry
 //
-// Existing tests cover empty-path and missing-file errors. These tests
-// drive a valid PEM (success) and a non-PEM file (no PEM certs error).
-// =============================================================================
-
-func TestBoost2_LoopbackTrustedClient_ValidPEMReturnsClient(t *testing.T) {
-	// Generate a self-signed cert and write it as a PEM file.
-	dir := t.TempDir()
-	path, _ := writeCertPEM(t, dir, "loopback-ca")
-
-	client, err := loopbackTrustedClient(path)
-	require.NoError(t, err)
-	require.NotNil(t, client)
-	require.NotNil(t, client.Transport, "loopback client must have a configured Transport")
-}
-
-func TestBoost2_LoopbackTrustedClient_BadPEMReturnsError(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "garbage.pem")
-	require.NoError(t, os.WriteFile(path, []byte("# this is not a PEM block\n"), 0600))
-
-	_, err := loopbackTrustedClient(path)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "no PEM certs")
-}
-
-// =============================================================================
-// installRemoteBackendResolver — covers the two early-return guard branches
-//
-// installRemoteBackendResolver short-circuits when fleetRegistry or
-// orchestratorDaemonClient is missing. Both branches log a warning and
-// return without touching the agent service.
+// installRemoteBackendResolver short-circuits when fleetRegistry is missing: it
+// logs a warning and returns without touching the agent service.
 // =============================================================================
 
 func TestBoost2_InstallRemoteBackendResolver_NilRegistryShortCircuits(t *testing.T) {
 	srv := withTempServer(t)
 	srv.fleetRegistry = nil
-	srv.orchestratorDaemonClient = nil
 
 	// The agent service is irrelevant when the registry is missing; we pass
 	// nil and assert the function does not panic and does not attempt to

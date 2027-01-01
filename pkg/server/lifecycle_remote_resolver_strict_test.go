@@ -298,12 +298,11 @@ func TestPickDaemon_ExternalKind_IsRejected(t *testing.T) {
 	}
 }
 
-// TestBackendFor_EmbeddedDialer_SkipsTokenSource verifies that when a bufconn
-// dialer is registered for the embedded agent's host, backendFor constructs a
-// RemoteACPBackend without a TokenSource. This prevents the loopback TLS
-// handshake noise seen when embedded agents were given a token source that
-// called /oauth2/token on every dispatch.
-func TestBackendFor_EmbeddedDialer_SkipsTokenSource(t *testing.T) {
+// TestBackendFor_EmbeddedDialer_NeedsNoNodeLinkCredential verifies that when a
+// bufconn dialer is registered for the embedded agent's host, backendFor
+// constructs its RemoteACPBackend without the node link's client certificate:
+// that connection never leaves the process.
+func TestBackendFor_EmbeddedDialer_NeedsNoNodeLinkCredential(t *testing.T) {
 	t.Parallel()
 
 	registry := NewEmbeddedDialerRegistry()
@@ -328,7 +327,7 @@ func TestBackendFor_EmbeddedDialer_SkipsTokenSource(t *testing.T) {
 		embeddedDialers: registry,
 		logger:          strictNoopLogger{},
 		entries:         map[string]*pooledDaemon{},
-		// centralCred and tokenURL intentionally nil: embedded path must not touch them.
+		// nodeLinkTLS intentionally nil: the embedded path must not need it.
 	}
 
 	ctx := orchestration.ContextWithTenant(context.Background(), "default")
@@ -342,12 +341,10 @@ func TestBackendFor_EmbeddedDialer_SkipsTokenSource(t *testing.T) {
 	}
 }
 
-// TestBackendFor_RemoteDaemon_UsesTokenSource verifies that remote daemon
-// registrations (non-embedded, no dialer) reach newCentralOAuth2TokenSource.
-// We confirm this indirectly: backendFor with nil centralCred still constructs
-// a backend (the token source is created but never called during construction),
-// confirming the token-source path is taken for remote fleet nodes.
-func TestBackendFor_RemoteDaemon_UsesTokenSource(t *testing.T) {
+// TestBackendFor_RemoteDaemon_ConstructsWithoutDialing verifies that backendFor
+// constructs a backend for a remote daemon registration (non-embedded, no
+// dialer) from the node link's TLS alone, with no connection made.
+func TestBackendFor_RemoteDaemon_ConstructsWithoutDialing(t *testing.T) {
 	t.Parallel()
 
 	remote := &orchestration.FleetNode{
@@ -361,8 +358,6 @@ func TestBackendFor_RemoteDaemon_UsesTokenSource(t *testing.T) {
 
 	pool := &remoteBackendPool{
 		registry:    &strictMockRegistry{agents: []*orchestration.FleetNode{remote}},
-		centralCred: &OrchestratorDaemonClient{ClientID: "test-id", ClientSecret: "test-secret"},
-		tokenURL:    "https://127.0.0.1:19999/oauth2/token", // unreachable — construction only
 		logger:      strictNoopLogger{},
 		entries:     map[string]*pooledDaemon{},
 		nodeLinkTLS: constructionNodeLinkTLS,
@@ -372,9 +367,8 @@ func TestBackendFor_RemoteDaemon_UsesTokenSource(t *testing.T) {
 	ctx := orchestration.ContextWithTenant(context.Background(), "default")
 	backend, ok := pool.backendFor(ctx, remote, "ollama")
 
-	// The pool constructs a backend without dialing. Token source is created
-	// lazily (no network call happens until the first RPC). The test just
-	// confirms construction succeeds for remote fleet nodes.
+	// The host is unreachable, so this passes only while construction does not
+	// dial.
 	if !ok {
 		t.Fatal("backendFor must return (backend, true) for remote daemon")
 	}

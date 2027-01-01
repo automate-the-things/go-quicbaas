@@ -25,7 +25,6 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/oauth2"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -68,13 +67,6 @@ func (dialNodeBackendStub) Capabilities() orchestration.BackendCapabilities {
 
 func (dialNodeBackendStub) Type() string         { return dialNodeBackend }
 func (dialNodeBackendStub) ToolGuidance() string { return "" }
-
-// dialNodeBearer is the bearer token source the control plane sends the node.
-type dialNodeBearer struct{}
-
-func (dialNodeBearer) Token(context.Context) (*oauth2.Token, error) {
-	return &oauth2.Token{AccessToken: "node-link-bearer"}, nil
-}
 
 // dialNode is a fleet node serving the node link on loopback with the
 // certificate the server's fleet node issuer gave it.
@@ -160,7 +152,6 @@ func dialNodeLink(t *testing.T, node *dialNode, principal, keyPin string, linkTL
 			},
 		},
 		Backend:         dialNodeBackend,
-		TokenSource:     dialNodeBearer{},
 		ClientTLSConfig: linkTLS,
 		Logger:          strictNoopLogger{},
 	})

@@ -31,8 +31,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"math/big"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
@@ -337,48 +335,9 @@ func TestKVWorkflowPersistor_LoadAllRoundTrip(t *testing.T) {
 // =============================================================================
 
 func TestNewRemoteBackendPool_StoresFields(t *testing.T) {
-	pool := newRemoteBackendPool(nil, nil, "https://central:8443/oauth2/token", "/path/to/ca.crt", config.SchedulerHostAffinityConfig{}, logger.NewAdapter(mustCreateLogger()))
+	pool := newRemoteBackendPool(nil, config.SchedulerHostAffinityConfig{}, logger.NewAdapter(mustCreateLogger()))
 	require.NotNil(t, pool)
-	assert.Equal(t, "https://central:8443/oauth2/token", pool.tokenURL)
-	assert.Equal(t, "/path/to/ca.crt", pool.caCertPath)
 	assert.NotNil(t, pool.entries)
-}
-
-// =============================================================================
-// centralOAuth2TokenSource — token caching on second call
-//
-// The token source caches an unexpired token. A second Token() returns the
-// cached value without re-hitting the endpoint.
-// =============================================================================
-
-func TestCentralOAuth2TokenSource_CachedTokenSkipsRefresh(t *testing.T) {
-	var hits int
-	var mu sync.Mutex
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		mu.Lock()
-		hits++
-		mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"access_token":"cached.token","token_type":"Bearer","expires_in":3600}`))
-	}))
-	t.Cleanup(srv.Close)
-
-	ts := newCentralOAuth2TokenSource(&OrchestratorDaemonClient{
-		ClientID: "cid", ClientSecret: "csec",
-	}, srv.URL, "")
-	ts.loopback = false
-
-	first, err := ts.Token(context.Background())
-	require.NoError(t, err)
-	require.NotNil(t, first)
-
-	second, err := ts.Token(context.Background())
-	require.NoError(t, err)
-	assert.Same(t, first, second, "cached unexpired token must be returned")
-
-	mu.Lock()
-	defer mu.Unlock()
-	assert.Equal(t, 1, hits, "endpoint must be hit exactly once")
 }
 
 // =============================================================================

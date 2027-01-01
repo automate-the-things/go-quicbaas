@@ -186,10 +186,6 @@ func (tr *switchableTrust) remove(ca *testCA) {
 
 func (tr *switchableTrust) install(t *testing.T, pool *remoteBackendPool) {
 	t.Helper()
-	tokenURL, certFile := operatorTokenServer(t)
-	pool.tokenURL = tokenURL
-	pool.tokenURLIsOwn = true
-	pool.caCertPath = certFile
 	pool.trustGeneration = func() string {
 		tr.mu.Lock()
 		defer tr.mu.Unlock()

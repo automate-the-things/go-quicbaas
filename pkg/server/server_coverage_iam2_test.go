@@ -21,21 +21,10 @@ package server
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/base64"
 	"errors"
-	"math/big"
-	"net/http"
-	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -107,7 +96,7 @@ func TestValidateFIPSMode_FIPSNotEnabled_DoesNotFailHard(t *testing.T) {
 // =============================================================================
 // lifecycle.go — installRemoteBackendResolver early returns
 //
-// All three early returns: no agent registry, no daemon client, agent service
+// Both early returns: no agent registry, agent service
 // without SetRemoteBackendResolver. Hermetic: no agent service wired.
 // =============================================================================
 
@@ -122,14 +111,25 @@ func TestServer_InstallRemoteBackendResolver_NoRegistryFallsThrough(t *testing.T
 	})
 }
 
-func TestServer_InstallRemoteBackendResolver_NoDaemonClientFallsThrough(t *testing.T) {
+// resolverRecordingAgentService records the resolver installed on it.
+type resolverRecordingAgentService struct {
+	orchestration.AgentService
+	resolver orchestration.RemoteBackendResolver
+}
+
+func (r *resolverRecordingAgentService) SetRemoteBackendResolver(resolver orchestration.RemoteBackendResolver) {
+	r.resolver = resolver
+}
+
+// A server holding a fleet registry and no OAuth2 client of its own installs
+// the resolver: a fleet node is called with the node link's client certificate.
+func TestServer_InstallRemoteBackendResolver_NeedsNoDaemonClient(t *testing.T) {
 	srv := withTempServer(t)
 	srv.fleetRegistry = orchestration.NewInMemoryFleetRegistry()
-	require.Nil(t, srv.orchestratorDaemonClient)
 
-	assert.NotPanics(t, func() {
-		srv.installRemoteBackendResolver(nil)
-	})
+	agentSvc := &resolverRecordingAgentService{}
+	srv.installRemoteBackendResolver(agentSvc)
+	require.NotNil(t, agentSvc.resolver, "the remote backend resolver must be installed")
 }
 
 // =============================================================================
@@ -182,73 +182,6 @@ func TestServer_InstallEmbeddedBackendDialer_InitializesNilMap(t *testing.T) {
 }
 
 // =============================================================================
-// lifecycle_remote_resolver.go — refresh against malformed JSON body
-//
-// The endpoint responds with 200 OK but non-JSON. refresh() must surface the
-// decoder error via Token().
-// =============================================================================
-
-func TestCentralOAuth2TokenSource_RefreshDecodesMalformedJSONAsError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`<not-json>`))
-	}))
-	t.Cleanup(srv.Close)
-
-	ts := newCentralOAuth2TokenSource(&OrchestratorDaemonClient{
-		ClientID: "id", ClientSecret: "sec",
-	}, srv.URL, "")
-	ts.loopback = false
-
-	tok, err := ts.Token(context.Background())
-	require.Error(t, err)
-	assert.Nil(t, tok)
-}
-
-func TestCentralOAuth2TokenSource_DialError(t *testing.T) {
-	// Use a URL whose host is unreachable. The httptest server is created
-	// then immediately closed so dialing returns a transport error rather
-	// than a status code.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
-	url := srv.URL
-	srv.Close()
-
-	ts := newCentralOAuth2TokenSource(&OrchestratorDaemonClient{
-		ClientID: "id", ClientSecret: "sec",
-	}, url, "")
-	ts.loopback = false
-	// Shorten the per-request timeout so the dial fast-fails when the
-	// test runs on a host with slow DNS or firewall rules.
-	ts.client = &http.Client{Timeout: 500 * time.Millisecond}
-
-	_, err := ts.Token(context.Background())
-	require.Error(t, err)
-}
-
-// =============================================================================
-// lifecycle_remote_resolver.go — loopbackTrustedClient with valid PEM
-// =============================================================================
-
-func TestLoopbackTrustedClient_WithRealCABuildsClient(t *testing.T) {
-	cert := newTestCACertPEM(t)
-	caPath := filepath.Join(t.TempDir(), "ca-chain.crt")
-	require.NoError(t, os.WriteFile(caPath, cert, 0o600))
-
-	client, err := loopbackTrustedClient(caPath)
-	require.NoError(t, err)
-	require.NotNil(t, client)
-	require.NotNil(t, client.Transport)
-}
-
-func TestLoopbackTrustedClient_InvalidPEMReturnsError(t *testing.T) {
-	caPath := filepath.Join(t.TempDir(), "ca-chain.crt")
-	require.NoError(t, os.WriteFile(caPath, []byte("not a pem"), 0o600))
-
-	_, err := loopbackTrustedClient(caPath)
-	require.Error(t, err)
-}
-
-// =============================================================================
 // lifecycle_remote_resolver.go — backendFor cache hit
 //
 // backendFor caches a constructed RemoteACPBackend keyed by Host. A second
@@ -256,7 +189,7 @@ func TestLoopbackTrustedClient_InvalidPEMReturnsError(t *testing.T) {
 // =============================================================================
 
 func TestRemoteBackendPool_BackendFor_CachesBackend(t *testing.T) {
-	pool := newRemoteBackendPool(nil, &OrchestratorDaemonClient{ClientID: "x", ClientSecret: "y"}, "https://central:8443/oauth2/token", "", config.SchedulerHostAffinityConfig{}, logger.NewAdapter(mustCreateLogger()))
+	pool := newRemoteBackendPool(nil, config.SchedulerHostAffinityConfig{}, logger.NewAdapter(mustCreateLogger()))
 
 	// Register a bufconn dialer so the backend can be built without
 	// touching the network.
@@ -380,25 +313,3 @@ func TestSetupSignalHandlers_HandlesSIGINT(t *testing.T) {
 // =============================================================================
 // helpers
 // =============================================================================
-
-// newTestCACertPEM produces a self-signed CA cert PEM suitable for
-// loopbackTrustedClient testing. The cert has IsCA=true so cert pools accept it.
-func newTestCACertPEM(t *testing.T) []byte {
-	t.Helper()
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	tmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(99),
-		Subject:               pkix.Name{CommonName: "test-ca"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(24 * time.Hour),
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
-	require.NoError(t, err)
-	const begin = "-----BEGIN CERTIFICATE-----\n"
-	const end = "\n-----END CERTIFICATE-----\n"
-	return []byte(begin + base64.StdEncoding.EncodeToString(der) + end)
-}
