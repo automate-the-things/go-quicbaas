@@ -89,6 +89,49 @@ func (*memoryEngine) UpdateEntitlements(context.Context, string, qrdbsdk.Entitle
 }
 
 // leaderLossSeeder is a role seeder that loses its leader while lost is set.
+// retiredIDUsers is the production user store's answer for a retired tenant ID:
+// every read in such a tenant is refused as tenant not found.
+type retiredIDUsers struct {
+	iam.UserStorage
+
+	engine *memoryEngine
+}
+
+func (s retiredIDUsers) refuse(tenantID string) error {
+	if s.engine.deleted[tenantID] {
+		return iam.ErrTenantNotFound
+	}
+	return nil
+}
+
+func (s retiredIDUsers) GetUser(ctx context.Context, tenantID string, userID uint64) (*iam.User, error) {
+	if err := s.refuse(tenantID); err != nil {
+		return nil, err
+	}
+	return s.UserStorage.GetUser(ctx, tenantID, userID)
+}
+
+func (s retiredIDUsers) GetUserByEmail(ctx context.Context, tenantID, email string) (*iam.User, error) {
+	if err := s.refuse(tenantID); err != nil {
+		return nil, err
+	}
+	return s.UserStorage.GetUserByEmail(ctx, tenantID, email)
+}
+
+func (s retiredIDUsers) GetUserByUsername(ctx context.Context, tenantID, username string) (*iam.User, error) {
+	if err := s.refuse(tenantID); err != nil {
+		return nil, err
+	}
+	return s.UserStorage.GetUserByUsername(ctx, tenantID, username)
+}
+
+func (s retiredIDUsers) ListUsers(ctx context.Context, tenantID string, opts iam.ListOptions) ([]*iam.User, error) {
+	if err := s.refuse(tenantID); err != nil {
+		return nil, err
+	}
+	return s.UserStorage.ListUsers(ctx, tenantID, opts)
+}
+
 type leaderLossSeeder struct {
 	iam.TenantRoleSeeder
 
@@ -117,18 +160,24 @@ type keptCreation struct {
 
 func newKeptCreation(t *testing.T) *keptCreation {
 	t.Helper()
-	handler := setupSelfRegHandler(t, brokerSelfRegConfig())
+	engine := newMemoryEngine()
+	var users iam.UserStorage
+	handler := setupSelfRegHandlerWithUserStorage(t, brokerSelfRegConfig(), func(s iam.UserStorage) iam.UserStorage {
+		users = retiredIDUsers{UserStorage: s, engine: engine}
+		return users
+	})
 	svc := handler.server.service.(*selfRegService)
 	k := &keptCreation{
 		handler: handler,
 		storage: svc.tenants.storage,
-		engine:  newMemoryEngine(),
+		engine:  engine,
 		seeder:  &leaderLossSeeder{TenantRoleSeeder: svc.tenants.roleSeeder, lost: true},
 		clock:   &testClock{at: time.Now()},
 	}
 	k.tenants = iam.NewDefaultTenantManager(k.storage)
 	k.tenants.SetQRDBTenantProvisioner(k.engine)
 	k.tenants.SetRoleSeeder(k.seeder)
+	k.tenants.SetUserStorage(users)
 	k.sweeper, k.timers = newTestSweeper(handler, k.clock)
 	k.sweeper.tenants = k.tenants
 	// The process-wide store holds the sessions other tests began.
@@ -343,6 +392,143 @@ func TestProvisionRegistration_ArmsForARecordItMovesOnFrom(t *testing.T) {
 
 // TestProvisionRegistration_EndsOnARetiredIDAfterTheLastTry: a registration
 // tries ten IDs made from the name and then a random one.
+// rewrite changes the stored record of id.
+func (k *keptCreation) rewrite(t *testing.T, id string, change func(*iam.Tenant)) {
+	t.Helper()
+	ctx := context.Background()
+	stored, err := k.storage.GetTenant(ctx, id)
+	require.NoError(t, err)
+	record := *stored
+	change(&record)
+	require.NoError(t, k.storage.DeleteTenant(ctx, id))
+	require.NoError(t, k.storage.CreateTenant(ctx, &record))
+}
+
+// TestProvisionRegistration_DiscardsARemovalWithARetiredID: a rollback or a
+// deletion may have deleted the engine tenant before it stopped. The users of
+// the retired ID cannot be listed, and the record goes at the expiry.
+func TestProvisionRegistration_DiscardsARemovalWithARetiredID(t *testing.T) {
+	for _, state := range []string{iam.TenantProvisioningRollingBack, iam.TenantProvisioningDeleting} {
+		t.Run(state, func(t *testing.T) {
+			ctx := context.Background()
+			k := newKeptCreation(t)
+			_, err := k.register()
+			require.True(t, iam.IsLeaderLoss(err), "err: %v", err)
+			k.rewrite(t, "acme-inc", func(record *iam.Tenant) {
+				mark := *record.Provisioning
+				mark.State = state
+				record.Provisioning = &mark
+			})
+			require.NoError(t, k.engine.DeleteTenant(ctx, "acme-inc"))
+
+			k.clock.at = afterExpiry()
+			k.timers.all()[0].fire()
+
+			_, err = k.storage.GetTenant(ctx, "acme-inc")
+			require.True(t, dberrors.IsNotFound(err), "err: %v", err)
+			require.Len(t, k.timers.all(), 1, "nothing is left to retry")
+		})
+	}
+}
+
+// TestProvisionRegistration_LeavesAnOperatorsTenantUnderARetiredID: a finished
+// tenant without a registration is not the timer's, whatever its ID was.
+func TestProvisionRegistration_LeavesAnOperatorsTenantUnderARetiredID(t *testing.T) {
+	ctx := context.Background()
+	k := newKeptCreation(t)
+	sess, err := k.register()
+	require.True(t, iam.IsLeaderLoss(err), "err: %v", err)
+	require.NoError(t, k.engine.DeleteTenant(ctx, "acme-inc"))
+	k.rewrite(t, "acme-inc", func(record *iam.Tenant) {
+		record.Name = "Operator"
+		record.Provisioning = nil
+		record.SelfRegistration = nil
+	})
+	require.NoError(t, k.storage.CreateUser(ctx, &iam.User{ID: 99, TenantID: "acme-inc", Username: "op", Email: "op@acme.example"}))
+
+	k.clock.at = afterExpiry()
+	k.timers.all()[0].fire()
+	svc := k.handler.server.service.(*selfRegService)
+	require.NoError(t, discardUnfinishedTenant(ctx, k.tenants, svc.store, unfinishedRegistration{
+		tenantID: "acme-inc", registrationID: sess.registrationID,
+	}))
+
+	record, err := k.storage.GetTenant(ctx, "acme-inc")
+	require.NoError(t, err)
+	require.Equal(t, "Operator", record.Name)
+	users, err := k.storage.ListUsers(ctx, "acme-inc", iam.ListOptions{})
+	require.NoError(t, err)
+	require.Len(t, users, 1)
+}
+
+// finishedAfterRead is the production tenant manager, which runs then after
+// the first read of a tenant record.
+type finishedAfterRead struct {
+	*iam.DefaultTenantManager
+
+	then func()
+}
+
+func (f *finishedAfterRead) TenantRecord(ctx context.Context, id string) (*iam.Tenant, error) {
+	record, err := f.DefaultTenantManager.TenantRecord(ctx, id)
+	if then := f.then; then != nil {
+		f.then = nil
+		then()
+	}
+	return record, err
+}
+
+// TestDiscardUnfinishedTenant_KeepsACreationFinishedAfterTheRead: the removal
+// loads the record itself, and refuses a tenant that has a user by then.
+func TestDiscardUnfinishedTenant_KeepsACreationFinishedAfterTheRead(t *testing.T) {
+	ctx := context.Background()
+	k := newKeptCreation(t)
+	sess, err := k.register()
+	require.True(t, iam.IsLeaderLoss(err), "err: %v", err)
+	finished := false
+	tenants := &finishedAfterRead{DefaultTenantManager: k.tenants, then: func() {
+		finished = true
+		k.rewrite(t, "acme-inc", func(record *iam.Tenant) { record.Provisioning = nil })
+		require.NoError(t, k.storage.CreateUser(ctx, &iam.User{ID: 99, TenantID: "acme-inc", Username: "jane", Email: "jane@acme.example"}))
+	}}
+	svc := k.handler.server.service.(*selfRegService)
+
+	err = discardUnfinishedTenant(ctx, tenants, svc.store, unfinishedRegistration{
+		tenantID: "acme-inc", registrationID: sess.registrationID,
+	})
+
+	require.True(t, finished)
+	var inUse *SelfRegistrationTenantInUseError
+	require.ErrorAs(t, err, &inUse)
+	_, err = k.storage.GetTenant(ctx, "acme-inc")
+	require.NoError(t, err)
+	require.Contains(t, k.engine.live, "acme-inc")
+	users, err := k.storage.ListUsers(ctx, "acme-inc", iam.ListOptions{})
+	require.NoError(t, err)
+	require.Len(t, users, 1)
+}
+
+// TestDiscardUnfinishedTenant_ReturnsAFailedUserListing: for a finished tenant
+// a listing that fails never reads as a tenant without users.
+func TestDiscardUnfinishedTenant_ReturnsAFailedUserListing(t *testing.T) {
+	ctx := context.Background()
+	k := newKeptCreation(t)
+	k.seeder.lost = false
+	sess, err := k.register()
+	require.NoError(t, err)
+	k.engine.deleted["acme-inc"] = true
+	svc := k.handler.server.service.(*selfRegService)
+
+	err = discardUnfinishedTenant(ctx, k.tenants, svc.store, unfinishedRegistration{
+		tenantID: "acme-inc", registrationID: sess.registrationID,
+	})
+
+	require.ErrorIs(t, err, iam.ErrTenantNotFound)
+	_, err = k.storage.GetTenant(ctx, "acme-inc")
+	require.NoError(t, err)
+	require.Contains(t, k.engine.live, "acme-inc")
+}
+
 func TestProvisionRegistration_EndsOnARetiredIDAfterTheLastTry(t *testing.T) {
 	retired := func(n int) []error {
 		answers := make([]error, n)

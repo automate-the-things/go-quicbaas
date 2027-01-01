@@ -363,7 +363,9 @@ type unfinishedRegistration struct {
 // registrant the record names, still pending. A tenant holding any other
 // account, or any application, is reported and kept. A registrant that is
 // already active means the finish activated it but did not clear the record:
-// the record is cleared and nothing is deleted.
+// the record is cleared and nothing is deleted. A tenant whose creation or
+// removal has not finished goes to the removal without that user check; the
+// removal refuses a tenant that turns out to be finished and in use.
 //
 // It first claims the registration as discarding, under reg.holder (a fresh
 // one when empty). The claim is a conditional write on the tenant record that
@@ -397,9 +399,19 @@ func discardUnfinishedTenant(ctx context.Context, tenants iam.TenantManager, sto
 		registrant = reg.registrantID
 	}
 	sess := &registrationSession{tenantID: tenantID, registrationID: fence.RegistrationID}
-	// A server without an identity store created no account to keep or
-	// remove; only the tenant is discarded.
-	if store != nil {
+	record, err := iam.TenantRecord(context.WithoutCancel(ctx), tenants, tenantID)
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	// The registrant's account is made after the creation finished, so a
+	// tenant whose creation or removal has not finished has none to compare.
+	// Its ID may be retired, and its users can then not be listed. The removal
+	// itself checks what such a tenant holds. A server without an identity
+	// store created no account to keep or remove; only the tenant is discarded.
+	if store != nil && record.Provisioning == nil {
 		// Two is enough to tell "only the registrant" from "more than that".
 		users, err := store.ListUsers(ctx, tenantID, iam.ListOptions{Limit: 2})
 		if err != nil {
