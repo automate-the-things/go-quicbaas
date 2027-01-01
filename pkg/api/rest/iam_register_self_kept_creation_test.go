@@ -18,9 +18,11 @@ package rest
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -30,35 +32,60 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
-// memoryEngine is the engine's tenant directory: the live tenants' names.
-type memoryEngine map[string]string
+// memoryEngine is the engine's tenant directory. Like go-qrdb it never makes a
+// tenant under the ID of a deleted one again.
+type memoryEngine struct {
+	// live holds the live tenants' names, deleted the retired IDs.
+	live    map[string]string
+	deleted map[string]bool
+	// answers are the errors the next creates end with before they create
+	// anything; creates lists the ID of every create.
+	answers []error
+	creates []string
+}
 
-func (e memoryEngine) CreateTenant(_ context.Context, id, name, _ string) error {
-	if _, live := e[id]; live {
+func newMemoryEngine() *memoryEngine {
+	return &memoryEngine{live: map[string]string{}, deleted: map[string]bool{}}
+}
+
+func (e *memoryEngine) CreateTenant(_ context.Context, id, name, _ string) error {
+	e.creates = append(e.creates, id)
+	if len(e.answers) > 0 {
+		answer := e.answers[0]
+		e.answers = e.answers[1:]
+		return answer
+	}
+	if e.deleted[id] {
+		return &qrdbsdk.TenantDeletedError{TenantID: id}
+	}
+	if _, live := e.live[id]; live {
 		return qrdbsdk.ErrTenantExists
 	}
-	e[id] = name
+	e.live[id] = name
 	return nil
 }
 
-func (e memoryEngine) DeleteTenant(_ context.Context, id string) error {
-	delete(e, id)
+func (e *memoryEngine) DeleteTenant(_ context.Context, id string) error {
+	if _, live := e.live[id]; live {
+		delete(e.live, id)
+		e.deleted[id] = true
+	}
 	return nil
 }
 
-func (e memoryEngine) EngineTenant(_ context.Context, id string) (string, bool, error) {
-	name, live := e[id]
+func (e *memoryEngine) EngineTenant(_ context.Context, id string) (string, bool, error) {
+	name, live := e.live[id]
 	return name, live, nil
 }
 
-func (e memoryEngine) RenameEngineTenant(_ context.Context, id, name string) error {
-	e[id] = name
+func (e *memoryEngine) RenameEngineTenant(_ context.Context, id, name string) error {
+	e.live[id] = name
 	return nil
 }
 
-func (memoryEngine) UpdateQuotas(context.Context, string, qrdbsdk.Quotas) error { return nil }
+func (*memoryEngine) UpdateQuotas(context.Context, string, qrdbsdk.Quotas) error { return nil }
 
-func (memoryEngine) UpdateEntitlements(context.Context, string, qrdbsdk.Entitlements) error {
+func (*memoryEngine) UpdateEntitlements(context.Context, string, qrdbsdk.Entitlements) error {
 	return nil
 }
 
@@ -82,7 +109,7 @@ type keptCreation struct {
 	handler *IAMHandler
 	tenants *iam.DefaultTenantManager
 	storage *iam.MemoryStorage
-	engine  memoryEngine
+	engine  *memoryEngine
 	seeder  *leaderLossSeeder
 	sweeper *registrationSweeper
 	timers  *fakeTimers
@@ -96,7 +123,7 @@ func newKeptCreation(t *testing.T) *keptCreation {
 	k := &keptCreation{
 		handler: handler,
 		storage: svc.tenants.storage,
-		engine:  memoryEngine{},
+		engine:  newMemoryEngine(),
 		seeder:  &leaderLossSeeder{TenantRoleSeeder: svc.tenants.roleSeeder, lost: true},
 		clock:   &testClock{at: time.Now()},
 	}
@@ -126,8 +153,8 @@ func (k *keptCreation) register() (*registrationSession, error) {
 
 // TestProvisionRegistration_DiscardsAKeptCreationAtItsExpiry: a leader
 // election during the creation leaves its record for a retry. No session holds
-// it, so the sweeper removes it when the registration expires and the tenant
-// ID is free again.
+// it, so the sweeper removes it when the registration expires. The engine
+// retired the ID with the tenant, so the next registration gets the next one.
 func TestProvisionRegistration_DiscardsAKeptCreationAtItsExpiry(t *testing.T) {
 	k := newKeptCreation(t)
 	sess, err := k.register()
@@ -143,10 +170,11 @@ func TestProvisionRegistration_DiscardsAKeptCreationAtItsExpiry(t *testing.T) {
 	k.timers.all()[0].fire()
 
 	require.Empty(t, tenantIDs(t, k.handler))
-	require.Empty(t, k.engine)
+	require.Empty(t, k.engine.live)
 	k.seeder.lost = false
-	_, err = k.register()
-	require.NoError(t, err, "the tenant ID is free")
+	sess, err = k.register()
+	require.NoError(t, err, "the name can register again")
+	require.Equal(t, "acme-inc-2", sess.tenantID)
 }
 
 // TestProvisionRegistration_KeepsATenantFinishedBeforeTheExpiry: the timer of
@@ -177,7 +205,7 @@ func TestProvisionRegistration_KeepsATenantFinishedBeforeTheExpiry(t *testing.T)
 
 	_, err = k.tenants.GetTenant(ctx, sess.tenantID)
 	require.NoError(t, err)
-	require.Contains(t, k.engine, sess.tenantID)
+	require.Contains(t, k.engine.live, sess.tenantID)
 	require.Len(t, k.timers.all(), 1, "nothing is left to discard")
 }
 
@@ -198,19 +226,26 @@ func TestProvisionRegistration_ATakenIDArmsNothing(t *testing.T) {
 	require.False(t, k.timers.all()[0].stopped.Load(), "the earlier timer still runs")
 }
 
-// refusingCreates is a tenant manager whose CreateTenant fails with err.
+// refusingCreates is a tenant manager whose CreateTenant fails with err and
+// whose reads answer with record, or fail with readErr.
 type refusingCreates struct {
 	iam.TenantManager
 
-	err error
+	err     error
+	record  *iam.Tenant
+	readErr error
+}
+
+func (r refusingCreates) GetTenant(context.Context, string) (*iam.Tenant, error) {
+	return r.record, r.readErr
 }
 
 func (r refusingCreates) CreateTenant(context.Context, iam.CreateTenantOptions) (*iam.Tenant, error) {
 	return nil, r.err
 }
 
-// TestProvisionRegistration_ArmsForWhatACreateMayLeave: every failed create
-// may have left its record, except a refusal that names another owner of the
+// TestProvisionRegistration_ArmsForWhatACreateMayLeave: while the record cannot
+// be read, every failed create may have left its record, except a refusal that names another owner of the
 // ID and does not report a rollback of its own that failed.
 func TestProvisionRegistration_ArmsForWhatACreateMayLeave(t *testing.T) {
 	failedRollback := &iam.TenantRollbackError{TenantID: "acme-inc", Err: errors.New("store down")}
@@ -229,12 +264,170 @@ func TestProvisionRegistration_ArmsForWhatACreateMayLeave(t *testing.T) {
 			k := newKeptCreation(t)
 			sess := &registrationSession{tenantID: "acme-inc", expiresAt: time.Now().Add(selfRegistrationSessionTTL)}
 
-			err := k.handler.provisionRegistration(context.Background(), refusingCreates{err: tt.err}, nil, sess, "")
+			err := k.handler.provisionRegistration(context.Background(), refusingCreates{err: tt.err, readErr: errors.New("store down")}, nil, sess, "")
 
 			require.Same(t, tt.err, err)
 			require.Len(t, k.timers.all(), tt.armed)
 		})
 	}
+}
+
+// TestProvisionRegistration_ArmsForItsOwnRecord: what the stored record says
+// decides, not the class of the error. A creation that lost an answer keeps
+// its record whatever the engine answers later, and a record of another
+// registration keeps the time of its own timer.
+func TestProvisionRegistration_ArmsForItsOwnRecord(t *testing.T) {
+	t.Run("lost answer, then refused", func(t *testing.T) {
+		k := newKeptCreation(t)
+		k.engine.answers = []error{&qrdbservice.NotLeaderError{ShardID: 1}, qrdbsdk.ErrMigrationInProgress}
+
+		sess, err := k.register()
+
+		require.True(t, dberrors.Is(err, dberrors.ErrConflict), "err: %v", err)
+		record, err := k.storage.GetTenant(context.Background(), "acme-inc")
+		require.NoError(t, err, "the lost answer leaves the record")
+		require.Equal(t, sess.registrationID, record.SelfRegistration.ID)
+		require.Len(t, k.timers.all(), 1, "the record has a timer")
+	})
+
+	records := map[string]refusingCreates{
+		"another registration's record": {record: &iam.Tenant{ID: "acme-inc", SelfRegistration: &iam.TenantSelfRegistration{ID: "theirs"}}},
+		"a tenant made by an operator":  {record: &iam.Tenant{ID: "acme-inc"}},
+		"no record":                     {readErr: iam.NewTenantNotFoundError("acme-inc")},
+	}
+	for name, tenants := range records {
+		t.Run(name, func(t *testing.T) {
+			k := newKeptCreation(t)
+			tenants.err = errors.New("store down")
+			sess := &registrationSession{tenantID: "acme-inc", expiresAt: time.Now().Add(selfRegistrationSessionTTL)}
+
+			err := k.handler.provisionRegistration(context.Background(), tenants, nil, sess, "")
+
+			require.Same(t, tenants.err, err)
+			require.Empty(t, k.timers.all())
+		})
+	}
+}
+
+// TestProvisionRegistration_ArmsForARecordItMovesOnFrom: a create that lost an
+// answer and then finds its ID retired leaves its record, and the registration
+// goes on under the next ID. The record it left has its timer.
+func TestProvisionRegistration_ArmsForARecordItMovesOnFrom(t *testing.T) {
+	k := newKeptCreation(t)
+	k.seeder.lost = false
+	k.engine.deleted["acme-inc"] = true
+	k.engine.answers = []error{&qrdbservice.NotLeaderError{ShardID: 1}}
+
+	sess, err := k.register()
+
+	require.NoError(t, err)
+	require.Equal(t, "acme-inc-2", sess.tenantID)
+	left, err := k.storage.GetTenant(context.Background(), "acme-inc")
+	require.NoError(t, err, "the lost answer leaves the record")
+	require.NotEqual(t, sess.registrationID, left.SelfRegistration.ID, "each create has its own registration ID")
+	require.Len(t, k.timers.all(), 1)
+
+	k.clock.at = afterExpiry()
+	k.timers.all()[0].fire()
+
+	_, err = k.storage.GetTenant(context.Background(), "acme-inc")
+	require.True(t, dberrors.IsNotFound(err), "err: %v", err)
+	_, err = k.tenants.GetTenant(context.Background(), "acme-inc-2")
+	require.NoError(t, err, "the timer discards the record it was armed for only")
+}
+
+// TestProvisionRegistration_EndsOnARetiredIDAfterTheLastTry: a registration
+// tries ten IDs made from the name and then a random one.
+func TestProvisionRegistration_EndsOnARetiredIDAfterTheLastTry(t *testing.T) {
+	retired := func(n int) []error {
+		answers := make([]error, n)
+		for i := range answers {
+			answers[i] = &qrdbsdk.TenantDeletedError{TenantID: "acme-inc"}
+		}
+		return answers
+	}
+
+	t.Run("the random ID is free", func(t *testing.T) {
+		k := newKeptCreation(t)
+		k.seeder.lost = false
+		k.engine.answers = retired(10)
+
+		sess, err := k.register()
+
+		require.NoError(t, err)
+		require.Len(t, k.engine.creates, 11)
+		require.Equal(t, "acme-inc-10", k.engine.creates[9])
+		require.NoError(t, uuid.Validate(sess.tenantID), "tenant ID: %s", sess.tenantID)
+		require.Equal(t, sess.tenantID, k.engine.creates[10])
+	})
+
+	t.Run("every ID is retired", func(t *testing.T) {
+		k := newKeptCreation(t)
+		k.engine.answers = retired(12)
+
+		_, err := k.register()
+
+		var deleted *qrdbsdk.TenantDeletedError
+		require.ErrorAs(t, err, &deleted)
+		require.Len(t, k.engine.creates, 11)
+		require.Empty(t, tenantIDs(t, k.handler))
+		require.Empty(t, k.timers.all(), "the refused creates left no record")
+	})
+}
+
+// TestProvisionRegistration_RefusesATakenEmailInTheNextID: an account that the
+// next ID already holds for the email is refused before a tenant is made there.
+func TestProvisionRegistration_RefusesATakenEmailInTheNextID(t *testing.T) {
+	k := newKeptCreation(t)
+	k.seeder.lost = false
+	k.engine.deleted["acme-inc"] = true
+	require.NoError(t, k.storage.CreateUser(context.Background(), &iam.User{
+		ID: 99, TenantID: "acme-inc-2", Username: "jane", Email: "jane@acme.example",
+	}))
+
+	_, err := k.register()
+
+	require.ErrorIs(t, err, iam.ErrEmailAlreadyExists)
+	require.Equal(t, []string{"acme-inc"}, k.engine.creates)
+	require.Empty(t, tenantIDs(t, k.handler))
+}
+
+// productionTenants serves the handler with the production tenant manager.
+type productionTenants struct {
+	*selfRegService
+
+	tenants *iam.DefaultTenantManager
+}
+
+func (s productionTenants) GetTenantManager(context.Context) (iam.TenantManager, error) {
+	return s.tenants, nil
+}
+
+// TestRegisterSelf_ANameWithARetiredIDRegisters: the ID made from the name was
+// used and deleted, and the next one is taken. The registration gets the one
+// after, and its ceremony and its finish work on that tenant.
+func TestRegisterSelf_ANameWithARetiredIDRegisters(t *testing.T) {
+	ctx := context.Background()
+	k := newKeptCreation(t)
+	k.seeder.lost = false
+	k.engine.deleted["acme-inc"] = true
+	require.NoError(t, k.storage.CreateTenant(ctx, &iam.Tenant{ID: "acme-inc-2", Name: "Another Acme"}))
+	svc := k.handler.server.service.(*selfRegService)
+	newXKMSCeremony(svc, false)
+	k.handler.server.service = productionTenants{selfRegService: svc, tenants: k.tenants}
+
+	sessionID := selfRegBegin(t, k.handler, "Acme Inc", "jane@acme.example")
+	value, ok := globalRegSessionStore.sessions.Load(sessionID)
+	require.True(t, ok)
+	require.Equal(t, "acme-inc-3", value.(*registrationSession).tenantID)
+	w := selfRegFinish(t, k.handler, sessionID)
+
+	require.Equal(t, http.StatusOK, w.Code, "finish body: %s", w.Body.String())
+	users := usersIn(t, k.handler, "acme-inc-3")
+	require.Len(t, users, 1)
+	require.Equal(t, "jane@acme.example", users[0].Email)
+	require.Equal(t, iam.LifecycleActive, users[0].Lifecycle)
+	require.ElementsMatch(t, []string{"acme-inc-2", "acme-inc-3"}, tenantIDs(t, k.handler))
 }
 
 func TestProvisionRegistration_ReturnsTheErrorWithoutASweeper(t *testing.T) {
