@@ -770,16 +770,15 @@ func (h *iamRESTHandler) listAllApps(ctx context.Context, tenantID string) (inte
 
 // handleSessionRequest handles Session service requests.
 //
-// List and RevokeAll are parameterized (tenant_id + user_id) operations: the
-// SDK session client requires both identifiers and the gRPC transport serves
-// them as PEP-authorized verbs against the named user. The REST mapping
-// therefore targets the path-scoped admin surface
-// /api/v1/tenants/{tenant_id}/users/{user_id}/sessions — NOT the self-scoped
-// /api/v1/iam/sessions surface, which derives identity exclusively from the
-// authenticated Subject and rejects user_id / tenant_id parameters that name
-// anyone else. Get / Revoke / RevokeOthers (also accepted as RevokeOther)
-// remain self-scoped; RevokeOthers sends only keep_session_id, because the
-// route takes the tenant from the authenticated caller.
+// List and RevokeAll take a tenant_id and a user_id, and both are required.
+// List reads the path-scoped /api/v1/tenants/{tenant_id}/users/{user_id}/sessions.
+// RevokeAll calls the self-scoped DELETE /api/v1/iam/sessions, which ends the
+// access and refresh tokens of the sessions with their records; it names the
+// tenant and the user as query parameters, and the server refuses the call
+// when they do not name the caller. Get / Revoke / RevokeOthers (also accepted
+// as RevokeOther) are self-scoped too; RevokeOthers sends only
+// keep_session_id, because the route takes the tenant from the authenticated
+// caller.
 func (h *iamRESTHandler) handleSessionRequest(ctx context.Context, method string, req interface{}) (interface{}, error) {
 	reqMap, _ := toMap(req)
 
@@ -821,7 +820,7 @@ func (h *iamRESTHandler) handleSessionRequest(ctx context.Context, method string
 		return h.doRequest(ctx, http.MethodDelete, "/api/v1/iam/sessions/"+sessionID, nil)
 
 	case "RevokeAll":
-		// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/sessions
+		// DELETE /api/v1/iam/sessions?tenant_id=T&user_id=U
 		tenantID := getString(reqMap, "tenant_id")
 		if tenantID == "" {
 			return nil, errors.NewInvalidInput("iamRESTHandler.handleSessionRequest", "tenant_id is required")
@@ -830,7 +829,10 @@ func (h *iamRESTHandler) handleSessionRequest(ctx context.Context, method string
 		if userID == "" {
 			return nil, errors.NewInvalidInput("iamRESTHandler.handleSessionRequest", "user_id is required")
 		}
-		return h.doRequest(ctx, http.MethodDelete, "/api/v1/tenants/"+tenantID+"/users/"+userID+"/sessions", nil)
+		// Both are always sent: without them the server would end the caller's
+		// own sessions when the request names another user.
+		query := url.Values{"tenant_id": {tenantID}, "user_id": {userID}}
+		return h.doRequest(ctx, http.MethodDelete, "/api/v1/iam/sessions?"+query.Encode(), nil)
 
 	case "RevokeOther", "RevokeOthers":
 		// POST /api/v1/iam/sessions/revoke-others

@@ -632,8 +632,8 @@ func (h *IAMHandler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) {
 	// been removed; explicit user_id / tenant_id parameters from direct HTTP
 	// callers are validated against the principal instead. Cross-user
 	// revocation is the admin surface: RevokeAllUserSessions. The Go SDK
-	// REST transport routes its parameterized Session/RevokeAll verb there
-	// and emits no identity parameters here.
+	// REST transport routes its Session/RevokeAll verb here and always sends
+	// both parameters, so a call that names another account is refused.
 	subject, callerID, ok := h.server.requireTenantUserSubject(w, r)
 	if !ok {
 		return
