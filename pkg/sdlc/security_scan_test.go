@@ -16,7 +16,9 @@ package sdlc
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -442,6 +444,58 @@ func TestSecurityScanSweeper_ADeletedIssueIsFiledAgain(t *testing.T) {
 	rig.sweeper = rig.newSweeper(t)
 	if n := rig.sweep(t); n != 1 || len(rig.filed()) != 2 {
 		t.Fatalf("filed %d (total %d), want the scan filed again", n, len(rig.filed()))
+	}
+}
+
+// githubIssueError is what the GitHub adapter's GetIssue answers when GitHub
+// refuses the read with status.
+func githubIssueError(t *testing.T, number, status int) error {
+	t.Helper()
+	backend, stub := newGitHubStub(t)
+	stub.json("GET /repos/acme/widgets/issues/"+strconv.Itoa(number), status, map[string]string{"message": "refused"})
+	_, err := backend.GetIssue(context.Background(), githubRepo, number)
+	var refused *ForgeAPIError
+	if !errors.As(err, &refused) || refused.Status != status {
+		t.Fatalf("GetIssue = %v, want a *ForgeAPIError with status %d", err, status)
+	}
+	return err
+}
+
+// TestSecurityScanSweeper_AnIssueTheForgeSaysIsGoneIsFiledAgain: GitHub answers
+// 410 Gone, not 404, for a deleted issue; the scan is filed again, once.
+func TestSecurityScanSweeper_AnIssueTheForgeSaysIsGoneIsFiledAgain(t *testing.T) {
+	rig := newScanRig(t, SecurityScanPolicy{Weekly: true})
+	rig.sweep(t)
+	deleted := rig.record(t).Issue
+	rig.forge.getIssueErr = githubIssueError(t, deleted, http.StatusGone)
+	rig.sweeper = rig.newSweeper(t)
+	if n := rig.sweep(t); n != 1 || len(rig.filed()) != 2 {
+		t.Fatalf("filed %d (total %d), want the scan filed again", n, len(rig.filed()))
+	}
+	if issue := rig.record(t).Issue; issue == 0 || issue == deleted {
+		t.Fatalf("the record holds issue %d, want the new one", issue)
+	}
+	rig.forge.getIssueErr = nil
+	rig.sweeper = rig.newSweeper(t)
+	if n := rig.sweep(t); n != 0 || len(rig.filed()) != 2 {
+		t.Fatalf("filed %d (total %d) on the next pass, want nothing more", n, len(rig.filed()))
+	}
+}
+
+// TestSecurityScanSweeper_AnotherForgeErrorFilesNothing: a forge that fails to
+// answer for the recorded issue has not said it is deleted.
+func TestSecurityScanSweeper_AnotherForgeErrorFilesNothing(t *testing.T) {
+	rig := newScanRig(t, SecurityScanPolicy{Weekly: true})
+	rig.sweep(t)
+	recorded := rig.record(t).Issue
+	refusal := githubIssueError(t, recorded, http.StatusInternalServerError)
+	rig.forge.getIssueErr = refusal
+	rig.sweeper = rig.newSweeper(t)
+	if err := rig.sweepFails(t); !errors.Is(err, refusal) {
+		t.Fatalf("the pass reports %v, want the forge's error", err)
+	}
+	if issue := rig.record(t).Issue; issue != recorded {
+		t.Fatalf("the record holds issue %d, want %d kept", issue, recorded)
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -322,12 +323,14 @@ func (s *SecurityScanSweeper) scanProject(ctx context.Context, tenantID string, 
 }
 
 // issueExists reports whether the forge still has the recorded issue, in any
-// state.
+// state. GitHub answers 410 Gone for a deleted issue, the others 404.
 func (s *SecurityScanSweeper) issueExists(ctx context.Context, forge ForgeBackend, repo RepoRef, number int) (bool, error) {
 	issue, err := forge.GetIssue(ctx, repo, number)
-	var gone *NotFoundError
+	var missing *NotFoundError
+	var refused *ForgeAPIError
 	switch {
-	case errors.As(err, &gone):
+	case errors.As(err, &missing),
+		errors.As(err, &refused) && refused.Status == http.StatusGone:
 		return false, nil
 	case err != nil:
 		return false, backendError("GetIssue", err)
