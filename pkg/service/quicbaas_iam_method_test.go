@@ -597,6 +597,15 @@ func TestIAMServiceWrapper_RotateAppSecret_AppManagerUnavailable(t *testing.T) {
 	assert.Nil(t, resp)
 }
 
+func TestIAMServiceWrapper_ValidateClient_AppManagerUnavailable(t *testing.T) {
+	wrapper := &iamServiceWrapper{provider: &mockIAMServiceProvider{appMgr: nil}}
+
+	resp, err := wrapper.ValidateClient(context.Background(), &ValidateClientRequest{ClientID: "client-1", ClientSecret: "s"})
+
+	require.Error(t, err)
+	assert.Nil(t, resp)
+}
+
 func TestIAMServiceWrapper_CreatePolicy_PolicyEngineUnavailable(t *testing.T) {
 	provider := &mockIAMServiceProvider{policyEngine: nil}
 	wrapper := &iamServiceWrapper{provider: provider}

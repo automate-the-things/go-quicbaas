@@ -128,6 +128,13 @@ func TestIAMServiceWrapper_AppLifecycle_HappyPath(t *testing.T) {
 		resp, err := w.RotateAppSecret(ctx, &RotateAppSecretRequest{ClientID: clientID})
 		require.NoError(t, err)
 		assert.NotEmpty(t, resp.ClientSecret)
+
+		answer, err := w.ValidateClient(ctx, &ValidateClientRequest{ClientID: clientID, ClientSecret: resp.ClientSecret})
+		require.NoError(t, err)
+		assert.True(t, answer.Valid, "the rotated secret must be accepted")
+		answer, err = w.ValidateClient(ctx, &ValidateClientRequest{ClientID: clientID, ClientSecret: "wrong"})
+		require.NoError(t, err)
+		assert.False(t, answer.Valid, "a wrong secret must be refused")
 	})
 
 	t.Run("DeleteApp", func(t *testing.T) {

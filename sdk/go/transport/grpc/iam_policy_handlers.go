@@ -766,6 +766,26 @@ func (h *iamHandler) handleRotateAppSecret(ctx context.Context, client iampb.IAM
 	}, nil
 }
 
+// handleValidateClient handles ValidateClient requests.
+func (h *iamHandler) handleValidateClient(ctx context.Context, client iampb.IAMServiceClient, req interface{}) (interface{}, error) {
+	reqMap, ok := toMap(req)
+	if !ok {
+		return nil, errors.NewInvalidInput("handleValidateClient", "invalid request type")
+	}
+
+	clientID, _ := getString(reqMap, "client_id")
+	clientSecret, _ := getString(reqMap, "client_secret")
+
+	resp, err := client.ValidateClient(ctx, &iampb.ValidateClientRequest{
+		ClientId:     clientID,
+		ClientSecret: clientSecret,
+	})
+	if err != nil {
+		return nil, convertGRPCError(err, "handleValidateClient")
+	}
+	return &iam.ValidateClientResponse{Valid: resp.GetValid()}, nil
+}
+
 // policySpecYAML represents the top-level YAML policy spec structure
 // used to extract rules from the SpecYaml field in the proto response.
 type policySpecYAML struct {
@@ -893,6 +913,7 @@ func convertProtoAppToSDK(a *iampb.Application) *iam.Application {
 		RedirectURIs:   a.RedirectUris,
 		ResourcePrefix: a.ResourcePrefix,
 		ResponseTypes:  a.ResponseTypes,
+		Enabled:        !a.Disabled,
 	}
 	resp.TokenEndpointAuthMethod = iam.ParseTokenEndpointAuthMethod(a.TokenEndpointAuthMethod)
 

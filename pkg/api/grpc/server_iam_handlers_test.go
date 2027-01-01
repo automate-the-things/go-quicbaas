@@ -231,6 +231,11 @@ func (m *mockIAMService) RotateAppSecret(ctx context.Context, tenantID, clientID
 	return args.Get(0).(*iam.Application), args.Error(1)
 }
 
+func (m *mockIAMService) ValidateClient(ctx context.Context, clientID, clientSecret string) (bool, error) {
+	args := m.Called(ctx, clientID, clientSecret)
+	return args.Bool(0), args.Error(1)
+}
+
 func (m *mockIAMService) CreatePolicy(ctx context.Context, policy *iam.Policy) (*iam.Policy, error) {
 	args := m.Called(ctx, policy)
 	if args.Get(0) == nil {
@@ -1059,6 +1064,14 @@ func TestIAMServer_MissingRequiredField(t *testing.T) {
 		}},
 		{"RotateAppSecret/client_id", func(ctx context.Context, s *IAMServer) error {
 			_, err := s.RotateAppSecret(ctx, &iampb.RotateAppSecretRequest{TenantId: "t1"})
+			return err
+		}},
+		{"ValidateClient/client_id", func(ctx context.Context, s *IAMServer) error {
+			_, err := s.ValidateClient(ctx, &iampb.ValidateClientRequest{ClientSecret: "s"})
+			return err
+		}},
+		{"ValidateClient/client_secret", func(ctx context.Context, s *IAMServer) error {
+			_, err := s.ValidateClient(ctx, &iampb.ValidateClientRequest{ClientId: "c1"})
 			return err
 		}},
 		{"CreatePolicy/tenant_id", func(ctx context.Context, s *IAMServer) error {

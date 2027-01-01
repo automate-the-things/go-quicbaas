@@ -181,6 +181,14 @@ func TestAppSecretRotation(t *testing.T) {
 	// New secret should be different
 	assert.NotEqual(t, originalSecret, rotated.ClientSecret)
 	assert.NotEmpty(t, rotated.ClientSecret)
+
+	validate := func(secret string) error {
+		return cluster.postJSON("/api/v1/iam/validate-client", map[string]interface{}{
+			"client_id": app.ClientID, "client_secret": secret,
+		}, &map[string]interface{}{})
+	}
+	assert.NoError(t, validate(rotated.ClientSecret), "the new secret must be accepted")
+	assert.Error(t, validate(originalSecret), "the old secret must be refused")
 }
 
 // TestAppClientValidation tests client validation during OAuth flows.

@@ -28,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/rbactest"
 )
@@ -127,9 +128,10 @@ func TestAppLifecycle(t *testing.T) {
 	// Validate client (correct secret) -> 200
 	if clientSecret != "" {
 		w = httptest.NewRecorder()
-		handler.ValidateClient(w, appRequest(t, http.MethodPost, map[string]string{
+		validate := appRequest(t, http.MethodPost, map[string]string{
 			"client_id": clientID, "client_secret": clientSecret,
-		}, nil))
+		}, nil)
+		handler.ValidateClient(w, validate.WithContext(tenantctx.WithTenant(validate.Context(), appsTenant)))
 		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 	}
 
@@ -296,6 +298,60 @@ func appErrorMessage(t *testing.T, w *httptest.ResponseRecorder) string {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body), "body: %s", w.Body.String())
 	require.NotEmpty(t, body.Error)
 	return body.Error
+}
+
+// TestValidateClient_OneRefusal proves the route gives a wrong secret, an
+// unknown client, a disabled client and another tenant's client one 401 body,
+// and refuses a request that carries no caller tenant without answering it.
+func TestValidateClient_OneRefusal(t *testing.T) {
+	handler, cleanup := setupAppHandler(t)
+	defer cleanup()
+
+	register := func(tenantID, name string) (clientID, secret string) {
+		w := httptest.NewRecorder()
+		handler.RegisterApp(w, appRequest(t, http.MethodPost, map[string]interface{}{
+			"name": name, "grant_types": []string{"client_credentials"},
+		}, map[string]string{"tenant_id": tenantID}))
+		require.Equal(t, http.StatusCreated, w.Code, "body: %s", w.Body.String())
+		var app struct {
+			ClientID     string `json:"client_id"`
+			ClientSecret string `json:"client_secret"`
+		}
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&app))
+		return app.ClientID, app.ClientSecret
+	}
+	validate := func(ctx context.Context, clientID, secret string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		handler.ValidateClient(w, appRequest(t, http.MethodPost, map[string]string{
+			"client_id": clientID, "client_secret": secret,
+		}, nil).WithContext(ctx))
+		return w
+	}
+
+	activeID, activeSecret := register(appsTenant, "active")
+	disabledID, disabledSecret := register(appsTenant, "disabled")
+	foreignID, foreignSecret := register(otherAppsTenant, "foreign")
+	w := httptest.NewRecorder()
+	handler.UpdateApp(w, appRequest(t, http.MethodPut, map[string]interface{}{"enabled": false},
+		map[string]string{"tenant_id": appsTenant, "client_id": disabledID}))
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+
+	ctx := tenantctx.WithTenant(context.Background(), appsTenant)
+	require.Equal(t, http.StatusOK, validate(ctx, activeID, activeSecret).Code)
+
+	wrong := validate(ctx, activeID, "wrong")
+	require.Equal(t, http.StatusUnauthorized, wrong.Code)
+	for reason, refused := range map[string]*httptest.ResponseRecorder{
+		"unknown client":  validate(ctx, "app_unknown", activeSecret),
+		"disabled client": validate(ctx, disabledID, disabledSecret),
+		"other tenant":    validate(ctx, foreignID, foreignSecret),
+	} {
+		assert.Equal(t, http.StatusUnauthorized, refused.Code, reason)
+		assert.Equal(t, wrong.Body.String(), refused.Body.String(), reason)
+	}
+
+	unbound := validate(context.Background(), activeID, activeSecret)
+	assert.Equal(t, http.StatusForbidden, unbound.Code, "body: %s", unbound.Body.String())
 }
 
 func TestValidateClient_Validation(t *testing.T) {

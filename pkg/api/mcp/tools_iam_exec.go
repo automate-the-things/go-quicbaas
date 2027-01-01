@@ -230,6 +230,8 @@ func (r *ToolRegistry) executeIAMTool(ctx context.Context, name string, args map
 		return r.executeIAMAppList(ctx, args)
 	case "quicbaas_iam_app_rotate_secret":
 		return r.executeIAMAppRotateSecret(ctx, args)
+	case "quicbaas_iam_app_validate_client":
+		return r.executeIAMAppValidateClient(ctx, args)
 
 	// MFA Operations
 	case "quicbaas_mfa_enroll_begin":

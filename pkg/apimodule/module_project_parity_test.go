@@ -176,6 +176,20 @@ func projectParityTransports(t *testing.T, svc service.ProjectService) map[strin
 	})
 }
 
+// parityCallTimeout only ends a call that hangs. It is long because a call that
+// checks a client secret derives a key, which took over 30 seconds under the
+// race detector on an overloaded machine.
+const parityCallTimeout = 3 * time.Minute
+
+// parityRESTConfig is the default REST configuration with parityCallTimeout as
+// the handler limit. The default limit of 30 seconds would end a slow call
+// before the client's own timeout does.
+func parityRESTConfig() *restapi.Config {
+	cfg := restapi.DefaultConfig()
+	cfg.RequestTimeout = parityCallTimeout
+	return cfg
+}
+
 // parityTransports builds one SDK transport per reachable transport over
 // facade: the production REST router, the gRPC services registerGRPC
 // registers (over TCP and over a unix socket), the production MCP module
@@ -193,11 +207,11 @@ func parityTransports(t *testing.T, facade service.QuicBaaS, registerGRPC func(g
 	}
 
 	// REST (and the QUIC wire, which is the same router over HTTP/3).
-	restSrv, err := restapi.NewServer(facade, restapi.DefaultConfig(), log)
+	restSrv, err := restapi.NewServer(facade, parityRESTConfig(), log)
 	require.NoError(t, err)
 	restHTTP := httptest.NewServer(parityTenantHandler(restSrv.GetRouter()))
 	t.Cleanup(restHTTP.Close)
-	restTr, err := sdkrest.New(&transport.Config{Address: restHTTP.URL, Timeout: 5 * time.Second})
+	restTr, err := sdkrest.New(&transport.Config{Address: restHTTP.URL, Timeout: parityCallTimeout})
 	add("rest", restTr, err)
 
 	// gRPC over TCP, and unix: the same gRPC wire over a UDS.
@@ -206,7 +220,7 @@ func parityTransports(t *testing.T, facade service.QuicBaaS, registerGRPC func(g
 	require.NoError(t, err)
 	serveParityGRPC(t, registerGRPC, serverTLS, tcpLis)
 	grpcTr, err := sdkgrpc.New(&transport.Config{
-		Address: tcpLis.Addr().String(), Timeout: 5 * time.Second, TLSConfig: clientTLS,
+		Address: tcpLis.Addr().String(), Timeout: parityCallTimeout, TLSConfig: clientTLS,
 	})
 	add("grpc", grpcTr, err)
 
@@ -220,7 +234,7 @@ func parityTransports(t *testing.T, facade service.QuicBaaS, registerGRPC func(g
 	require.NoError(t, err)
 	serveParityGRPC(t, registerGRPC, serverTLS, unixLis)
 	unixTr, err := sdkunix.New(&transport.Config{
-		Address: sockPath, Timeout: 5 * time.Second, TLSConfig: clientTLS,
+		Address: sockPath, Timeout: parityCallTimeout, TLSConfig: clientTLS,
 	})
 	add("unix", unixTr, err)
 
@@ -237,7 +251,7 @@ func parityTransports(t *testing.T, facade service.QuicBaaS, registerGRPC func(g
 			return tenantctx.WithTenant(ctx, parityProjectTenant)
 		}))
 	t.Cleanup(mcpHTTP.Close)
-	mcpTr, err := sdkmcp.New(&transport.Config{Address: mcpHTTP.URL, Timeout: 5 * time.Second})
+	mcpTr, err := sdkmcp.New(&transport.Config{Address: mcpHTTP.URL, Timeout: parityCallTimeout})
 	add("mcp", mcpTr, err)
 
 	embeddedTr, err := sdkembedded.New(facade)

@@ -860,6 +860,9 @@ type UpdateAppRequest struct {
 	// MTLSCertThumbprint re-binds the pinned RFC 8705 certificate thumbprint (optional)
 	MTLSCertThumbprint *string `json:"mtls_cert_thumbprint,omitempty"`
 
+	// Enabled disables (false) or enables (true) the application (optional)
+	Enabled *bool `json:"enabled,omitempty"`
+
 	// The fields below are not stored by the application; setting any of
 	// them makes the update fail with iam.AppFieldNotStoredError.
 
@@ -876,7 +879,6 @@ type UpdateAppRequest struct {
 	RefreshTokenTTL        *time.Duration     `json:"refresh_token_ttl,omitempty"`
 	IDTokenTTL             *time.Duration     `json:"id_token_ttl,omitempty"`
 	Metadata               *map[string]string `json:"metadata,omitempty"`
-	Enabled                *bool              `json:"enabled,omitempty"`
 }
 
 // Options maps every field of the request to the IAM update options, so no
@@ -973,6 +975,22 @@ type RotateAppSecretResponse struct {
 
 	// Timestamp is when the rotation occurred
 	Timestamp time.Time `json:"timestamp"`
+}
+
+// ValidateClientRequest asks whether a client ID and secret are valid.
+type ValidateClientRequest struct {
+	// ClientID is the OAuth client identifier
+	ClientID string `json:"client_id"`
+
+	// ClientSecret is the secret to check
+	ClientSecret string `json:"client_secret"`
+}
+
+// ValidateClientResponse answers a ValidateClientRequest. Valid is false for a
+// wrong secret, an unknown client, a disabled client and a client the caller's
+// tenant does not own, without saying which.
+type ValidateClientResponse struct {
+	Valid bool `json:"valid"`
 }
 
 // =============================================================================

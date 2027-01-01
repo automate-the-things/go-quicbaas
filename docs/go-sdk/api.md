@@ -417,6 +417,7 @@ type AppClient interface {
     Delete(ctx context.Context, tenantID, clientID string) error
     List(ctx context.Context, tenantID string) (*ListAppsResponse, error)
     RotateSecret(ctx context.Context, tenantID, clientID string) (*RotateSecretResponse, error)
+    ValidateClient(ctx context.Context, clientID, clientSecret string) (bool, error)
 }
 ```
 

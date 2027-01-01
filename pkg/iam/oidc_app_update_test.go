@@ -390,7 +390,6 @@ func TestUpdateAppInTenant_UnstoredFieldsRefused(t *testing.T) {
 		"refresh_token_ttl":         {RefreshTokenTTL: &ttl},
 		"id_token_ttl":              {IDTokenTTL: &ttl},
 		"metadata":                  {Metadata: &meta},
-		"enabled":                   {Enabled: &flag},
 	}
 	for field, opts := range cases {
 		t.Run(field, func(t *testing.T) {

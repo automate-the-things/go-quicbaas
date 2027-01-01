@@ -43,6 +43,7 @@ Paths under `/api/v1/tenants/{tenant_id}` are written `…/`. `IAM()` is
 | List clients | `GET …/apps/` | `IAMService/ListApps` | `quicbaas_iam_app_list` | `IAM().App().List` | `tenants:read`; MCP `tenants:list` |
 | Update a client | `PUT …/apps/{client_id}` | `IAMService/UpdateApp` | `quicbaas_iam_app_update` | `IAM().App().Update` | `tenants:create`; MCP `tenants:update` |
 | Rotate a client secret | `POST …/apps/{client_id}/rotate-secret` | `IAMService/RotateAppSecret` | `quicbaas_iam_app_rotate_secret` | `IAM().App().RotateSecret` | `tenants:create` |
+| Check a client ID and secret | `POST /api/v1/iam/validate-client` | `IAMService/ValidateClient` | `quicbaas_iam_app_validate_client` | `IAM().App().ValidateClient` | `tenants:read` |
 | Delete a client | `DELETE …/apps/{client_id}` | `IAMService/DeleteApp` | `quicbaas_iam_app_delete` | `IAM().App().Delete` | `tenants:delete` |
 | Create a provider | `POST …/providers/` | `FederationService/CreateProvider` | `MISSING` | `IAM().CreateProvider` | `tenants:create` |
 | Read a provider | `GET …/providers/{provider_id}` | `FederationService/GetProvider` | `quicbaas_iam_federation_getprovider` | `IAM().GetProvider` | `tenants:read` |
@@ -62,6 +63,18 @@ settings. On REST and gRPC, deleting a provider that provisions, links or has li
 accounts also needs `roles:assign`, and so does an update that points a provider
 which grants roles or has linked accounts at another identity source. The allowed email domains that linking requires can be set only in the
 embedded form.
+
+The check answers for clients of the caller's own tenant; the system tenant may
+check any client. A wrong secret, an unknown client, a disabled client and another
+tenant's client get one refusal: `401` with `invalid client credentials` on REST
+and QUIC, `valid: false` on gRPC, Unix and MCP, and `false` with no error from the
+SDK on every transport. A check that could not be made, for example because
+storage is down, is an error and never a refusal.
+
+Updating a client with `enabled: false` disables it, and `enabled: true` enables
+it again; an update that omits the field leaves it as it is. A disabled client is
+refused at `/oauth2/authorize`, at the token endpoints and by the check above.
+Access tokens issued before stay valid until they expire.
 
 An authenticated MCP client does not see a tool marked `MISSING`: the server
 hides and refuses a tool that has no permission mapping.
