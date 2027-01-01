@@ -133,14 +133,19 @@ func refuseNewPrivileges(*childState) error {
 // made before the filter is on is made before it: the filter may refuse every
 // call but execve, and then the report of a failure is lost too.
 //
-// As read in Go 1.27 (syscall.Exec, runtime.execLock), the library makes
-// these calls of its own on this thread between the filter and execve:
+// As read in Go 1.27 (syscall.Exec and the runtime beneath it), the library
+// may make these calls of its own on this thread between the filter and
+// execve:
 //   - none to set the limit of open files: see restoreFileLimit;
-//   - futex, only where another thread of this process is starting a thread
-//     at that moment, which Exec waits for;
-//   - mmap and madvise, only where the heap has no room for Exec's copy of the
-//     path, the arguments and the environment. The collector, which makes more
-//     calls than these, is off by then.
+//   - futex, sched_yield and nanosleep, where another thread of this process
+//     holds a lock of the runtime or is starting a thread, which Exec waits
+//     for;
+//   - mmap, madvise and prctl (the name of a mapping), where the heap has no
+//     room for Exec's copy of the path, the arguments and the environment.
+//     The collector, which makes more calls than these, is off by then.
+//
+// A profile that kills on one of them can end the child step here. The
+// program has not started then, and the supervisor sees the unit exit.
 func startProgram(st *childState) error {
 	// Exec refuses a NUL byte too, but only once the filter is on.
 	if _, err := unix.BytePtrFromString(st.cfg.Command); err != nil {
