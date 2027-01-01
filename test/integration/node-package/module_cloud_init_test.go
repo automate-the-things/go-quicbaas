@@ -73,7 +73,7 @@ func cloudImage(t *testing.T) string {
 	if path == "" || want == "" {
 		t.Fatal("NODE_CLOUD_IMAGE and NODE_CLOUD_IMAGE_SHA256 are not set: run `make integration-test-node-package`")
 	}
-	f, err := os.Open(path) // #nosec G304 - test-controlled
+	f, err := os.Open(path)
 	if err != nil {
 		t.Fatalf("open the cloud image: %v", err)
 	}
@@ -210,7 +210,7 @@ func bootGuest(t *testing.T) (*guest, *node, string) {
 	overlay := filepath.Join(work, "root.qcow2")
 	ctx, cancel := context.WithTimeout(context.Background(), dockerTimeout)
 	defer cancel()
-	if out, err := exec.CommandContext(ctx, "qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", base, overlay, "20G").CombinedOutput(); err != nil { // #nosec G204 - test-controlled
+	if out, err := exec.CommandContext(ctx, "qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", base, overlay, "20G").CombinedOutput(); err != nil {
 		t.Fatalf("qemu-img create: %v: %s", err, out)
 	}
 
@@ -225,7 +225,7 @@ func bootGuest(t *testing.T) (*guest, *node, string) {
 		"-netdev", fmt.Sprintf("user,id=net0,hostfwd=tcp:127.0.0.1:%d-:%d", dockerPort, guestDockerPort),
 		"-device", "virtio-net-pci,netdev=net0",
 		"-smbios", fmt.Sprintf("type=1,serial=ds=nocloud;s=http://10.0.2.2:%d/", seedPort))
-	cmd := exec.Command(program, args...) // #nosec G204 - test-controlled
+	cmd := exec.Command(program, args...)
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start %s: %v", program, err)
 	}
@@ -303,7 +303,7 @@ func (g *guest) dumpConsole(t *testing.T) {
 // container of image.
 func guestFile(t *testing.T, image, path string) string {
 	t.Helper()
-	out, err := exec.Command("docker", "run", "--rm", "--user", "0", "--entrypoint", "cat", // #nosec G204 - test-controlled
+	out, err := exec.Command("docker", "run", "--rm", "--user", "0", "--entrypoint", "cat",
 		"--volume", path+":/guest-file:ro", image, "/guest-file").Output()
 	if err != nil {
 		t.Fatalf("read %s in the guest: %v", path, err)
