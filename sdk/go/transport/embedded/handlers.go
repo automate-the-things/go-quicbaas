@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/batch"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
@@ -503,6 +504,14 @@ func handleLogout(ctx context.Context, svc service.QuicBaaS, req interface{}) (i
 	r, ok := req.(*service.LogoutRequest)
 	if !ok {
 		return nil, NewInvalidRequestTypeError("quicbaas.Auth", "Logout", "*service.LogoutRequest", typeNameOf(req))
+	}
+	caller, bound, err := sessionCaller(ctx, authServiceName, "Logout")
+	if err != nil {
+		return nil, err
+	}
+	// The service reads the caller from the Subject only.
+	if _, hasSubject := auth.SubjectFromContext(ctx); bound && !hasSubject {
+		ctx = auth.SubjectIntoContext(ctx, caller)
 	}
 	return svc.Logout(ctx, r)
 }

@@ -22,7 +22,6 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
 
@@ -47,8 +46,7 @@ func verb(t *testing.T, name string) callerVerb {
 
 // TestOwnSessions_BuiltInUserRoleEndsThem: in one process, a user that holds
 // only the built-in role user lists and reads its sessions, ends one, all
-// others and all, and signs out. The facade behind the sign-out is a double
-// here, so that step proves only that the transport admits it.
+// others and all, and signs out of a new login through the real facade.
 func TestOwnSessions_BuiltInUserRoleEndsThem(t *testing.T) {
 	c := newCallerFixture(t)
 	a, b := c.login(endUserID, "sid-a"), c.login(endUserID, "sid-b")
@@ -88,10 +86,10 @@ func TestOwnSessions_BuiltInUserRoleEndsThem(t *testing.T) {
 	c.requireLive("another account", c.foreign)
 	c.requireRecordKept(callerForeignID)
 
-	signOut, err := New(&mockQuicBaaS{})
-	require.NoError(t, err)
-	_, err = signOut.Request(userRoleContext(), authServiceName, "Logout", &service.LogoutRequest{AccessToken: c.own.access})
-	require.NoError(t, err)
+	fresh := c.login(endUserID, "sid-c")
+	require.NoError(t, signOut(userRoleContext(), c.signOutTransport(), fresh))
+	c.requireEnded("sign-out", fresh)
+	c.requireLive("another account after the sign-out", c.foreign)
 }
 
 // TestOwnSessions_AnotherAccountRefused: the same user is refused another
