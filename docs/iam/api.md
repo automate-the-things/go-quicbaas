@@ -732,28 +732,36 @@ application's granted scopes: otherwise the call is refused 403
 - Policies count. A caller whom a policy denies one of these permissions cannot
   rotate, even when a role grants it. A wildcard scope needs every permission it
   stands for.
-- A scope with a wildcard (`orders:*`, `*:*`) is also refused when a policy of
-  the tenant or of the platform denies something it covers that is not a
-  registered permission, such as `orders:refund`. This does not look at whom the
-  policy selects or at its conditions, and a deny rule with a resource pattern
-  counts for every resource. Until the policies are first loaded, a scope with a
-  wildcard is refused. Store concrete scopes instead: this rule does not apply
-  to them.
+- A scope with a wildcard (`orders:*`, `*:*`) also covers permissions that are
+  not registered, such as `orders:refund`. go-qrdb is asked for each of them
+  that a deny rule of the tenant or of the platform names, so a rule that
+  denies another caller refuses nothing. Under a wildcard some rules cannot be
+  put to go-qrdb as a list of permissions: a rule with conditions that matches
+  every action or resource the wildcard leaves open, and a rule whose resource
+  is a path glob or variable while the scope names no resource. Such a rule
+  refuses the scope for every caller. Until the policies are first loaded, a
+  scope with a wildcard is refused. Store concrete scopes instead: none of this
+  applies to them.
+- One set of policies decides the whole request. When the policies change
+  meanwhile, it is decided again, and refused if they keep changing.
 - A policy can select on a user attribute the caller does not have
   (`subject.user_attrs.<name> notexists`). It then applies to a user without
-  attributes and to a service token.
+  attributes and to a service token, for the permission of the call and for
+  those of the scopes.
 - A policy can select on the login claims of the token: `auth_method`,
   `attest_method`, `attest_level`, `attest_aaguid` and `amr`, as
   `subject.attrs.<claim>`.
 - Blanks around a stored scope do not count, and an empty scope is ignored, as
-  when a token is issued.
+  when a token is issued. A scope in the token counts exactly as it is written:
+  `kv:get` with a blank grants nothing.
 - A user is judged by the roles held now, directly or through a role binding in
   the user's own tenant, and by the scopes of the token.
 - A service token (`client_credentials`) may rotate within its own scopes: the
   service's application must still hold each scope, and the token must carry it.
 - The same check applies to an update that submits scopes.
 - An embedded, in-process call needs a caller identity and the application's
-  tenant. It asks for no permission. This holds for a rotation and for an
+  tenant. Without them it is refused before the application is read. It asks
+  for no permission. This holds for a rotation and for an
   update, whether or not the update submits scopes.
 
 ---
