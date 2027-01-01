@@ -1,0 +1,87 @@
+# Dependabot configuration.
+#
+# Updates are grouped: each ecosystem gets one pull request for version
+# updates and one for security updates, in place of one pull request per
+# package, so a week of dependency updates spends one merge-queue run per
+# ecosystem rather than one per package.
+#
+# Generated example output (examples/orchestration/*/output) is not listed:
+# it is code a run of the orchestration example produced, not a dependency
+# the project ships.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories:
+      - /cmd/quicbaas/frontend
+      - /sdk/javascript
+      - /sdk/typescript
+      - /sdk/typescript/svelte-security
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    groups:
+      npm-version:
+        applies-to: version-updates
+        patterns: ["*"]
+      npm-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  - package-ecosystem: gomod
+    directories:
+      - /
+      - /sdk/go
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    groups:
+      gomod-version:
+        applies-to: version-updates
+        patterns: ["*"]
+      gomod-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directories:
+      - /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    groups:
+      github-actions-version:
+        applies-to: version-updates
+        patterns: ["*"]
+      github-actions-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directories:
+      - /
+      - /.devcontainer
+      - /build/docker/devcontainer
+      - /deployments/agents/claude-code
+      - /deployments/agents/codex
+      - /deployments/agents/opencode
+      - /deployments/agents/software-factory-worker
+      - /deployments/fleet-node
+      - /deployments/inference/openvino-npu
+      - /test/e2e
+      - /test/integration
+      - /test/integration/containerruntime
+      - /test/integration/containers/claude-code
+      - /test/integration/containers/codex
+      - /test/integration/containers/opencode
+      - /test/integration/docker/softhsm
+      - /test/integration/docker/swtpm
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    groups:
+      docker-version:
+        applies-to: version-updates
+        patterns: ["*"]
+      docker-security:
+        applies-to: security-updates
+        patterns: ["*"]
