@@ -2,7 +2,7 @@
 
 // Package unit_test runs units of class process with real rights: it needs
 // root and its own mounts, so it runs in the privileged container that
-// `make integration-test-unit` starts, and skips elsewhere.
+// `make integration-test-unit` starts, and fails elsewhere.
 package unit_test
 
 import (

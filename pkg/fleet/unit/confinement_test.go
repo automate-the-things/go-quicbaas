@@ -1,7 +1,6 @@
 package unit
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -107,27 +106,6 @@ func TestChild_ReportsReachTheLauncher(t *testing.T) {
 	}
 }
 
-// lastStepsEnv makes this test binary run the steps that need no right, on
-// the config and the status pipe of the child step.
-const lastStepsEnv = "UNIT_LAST_STEPS"
-
-func TestLastStepsChild(t *testing.T) {
-	if os.Getenv(lastStepsEnv) == "" {
-		t.Skip("helper child only")
-	}
-	runtime.LockOSThread()
-	st := &childState{status: os.NewFile(childStatusFD, "status")}
-	unix.CloseOnExec(childStatusFD)
-	if err := json.NewDecoder(os.NewFile(childConfigFD, "config")).Decode(&st.cfg); err != nil {
-		t.Fatal(err)
-	}
-	step, err := runSteps([]childStep{
-		{"file limit", restoreFileLimit}, {"parent-death signal", followParent},
-		{"no new privileges", refuseNewPrivileges}, {"program", startProgram},
-	}, st)
-	t.Fatalf("%s: %v", step, err)
-}
-
 // runLastSteps starts command through the steps that need no right, with a
 // soft limit of 64 open files.
 func runLastSteps(t *testing.T, cfg childConfig) (string, error) {
@@ -137,7 +115,7 @@ func runLastSteps(t *testing.T, cfg childConfig) (string, error) {
 	statusR, statusW, err := os.Pipe()
 	require.NoError(t, err)
 	defer func() { _ = statusR.Close() }()
-	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", `ulimit -Sn 64; exec "$0" -test.run='^TestLastStepsChild$'`, os.Args[0])
+	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", `ulimit -Sn 64; exec "$0"`, os.Args[0])
 	cmd.Env = []string{lastStepsEnv + "=1", "GODEBUG=asyncpreemptoff=1"}
 	cmd.ExtraFiles = []*os.File{configR, statusW}
 	var out strings.Builder
