@@ -22,6 +22,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -131,6 +132,12 @@ func NewBackupManager(
 	prefix := config.StorageConfig["prefix"]
 	if prefix == "" {
 		prefix = "backups"
+	}
+	if err := ValidateBackupPrefix(prefix); err != nil {
+		if closer, ok := backend.(io.Closer); ok {
+			_ = closer.Close()
+		}
+		return nil, &InvalidConfigError{Field: "storage_config.prefix", Message: "invalid prefix", Cause: err}
 	}
 
 	bm := &BackupManager{
@@ -462,6 +469,10 @@ func (m *BackupManager) RestoreBackup(ctx context.Context, backupID string, opts
 	}
 	m.mu.RUnlock()
 
+	if err := ValidateBackupID(backupID); err != nil {
+		return err
+	}
+
 	if opts == nil {
 		opts = &RestoreOptions{
 			VerifyChecksum: true,
@@ -653,6 +664,10 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (*Ver
 	}
 	m.mu.RUnlock()
 
+	if err := ValidateBackupID(backupID); err != nil {
+		return nil, err
+	}
+
 	m.logger.WithField("backup_id", backupID).Info("Starting backup verification")
 
 	result := &VerificationResult{
@@ -838,6 +853,10 @@ func (m *BackupManager) DeleteBackup(ctx context.Context, backupID string) error
 		return &ManagerClosedError{Op: "DeleteBackup"}
 	}
 	m.mu.RUnlock()
+
+	if err := ValidateBackupID(backupID); err != nil {
+		return err
+	}
 
 	m.logger.WithField("backup_id", backupID).Info("Deleting backup")
 
@@ -1179,6 +1198,48 @@ func readUint32(r io.Reader) (uint32, error) {
 
 // Storage helper methods over the backup ObjectStore
 
+// backupIDPattern accepts every ID the manager generates (backup-<uuid>) and every simple name, and nothing that path.Join could resolve outside the prefix.
+var backupIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+// ValidateBackupID returns an *InvalidBackupIDError unless id is a single safe name.
+func ValidateBackupID(id string) error {
+	if !backupIDPattern.MatchString(id) {
+		return &InvalidBackupIDError{ID: id}
+	}
+	return nil
+}
+
+// ValidateBackupPrefix returns an *InvalidBackupPrefixError unless every '/'-separated part of prefix is a safe name.
+func ValidateBackupPrefix(prefix string) error {
+	if prefix == "" {
+		return &InvalidBackupPrefixError{Prefix: prefix}
+	}
+	for _, part := range strings.Split(prefix, "/") {
+		if !backupIDPattern.MatchString(part) {
+			return &InvalidBackupPrefixError{Prefix: prefix}
+		}
+	}
+	return nil
+}
+
+// backupMetadataOnly returns the copy of a backup that is stored as metadata.json: every shard keeps its ID, index, term, checksum and size but not its Data, which is stored only in the data object (encrypted when the backup is). It never modifies b.
+func backupMetadataOnly(b *Backup) *Backup {
+	meta := *b
+	if b.Shards != nil {
+		meta.Shards = make(map[uint64]*ShardSnapshot, len(b.Shards))
+		for id, shard := range b.Shards {
+			if shard == nil {
+				meta.Shards[id] = nil
+				continue
+			}
+			copied := *shard
+			copied.Data = nil
+			meta.Shards[id] = &copied
+		}
+	}
+	return &meta
+}
+
 // dataKey returns the storage key for backup data.
 func (m *BackupManager) dataKey(backupID string) string {
 	return path.Join(m.prefix, backupID, "data")
@@ -1194,6 +1255,9 @@ func (m *BackupManager) uploadBackup(ctx context.Context, backup *Backup, reader
 	if backup == nil {
 		return api.NewRequiredFieldError("backup")
 	}
+	if err := ValidateBackupID(backup.ID); err != nil {
+		return err
+	}
 	if reader == nil {
 		return api.NewRequiredFieldError("reader")
 	}
@@ -1204,7 +1268,7 @@ func (m *BackupManager) uploadBackup(ctx context.Context, backup *Backup, reader
 	}
 
 	// Upload metadata
-	metadataBytes, err := json.Marshal(backup)
+	metadataBytes, err := json.Marshal(backupMetadataOnly(backup))
 	if err != nil {
 		return api.NewOperationFailedError("marshal backup metadata", err)
 	}
@@ -1230,6 +1294,9 @@ func (m *BackupManager) downloadBackup(ctx context.Context, backupID string) (io
 	if backupID == "" {
 		return nil, api.NewRequiredFieldError("backup ID")
 	}
+	if err := ValidateBackupID(backupID); err != nil {
+		return nil, err
+	}
 
 	reader, err := m.backend.GetWithContext(ctx, m.dataKey(backupID))
 	if err != nil {
@@ -1243,6 +1310,9 @@ func (m *BackupManager) downloadBackup(ctx context.Context, backupID string) (io
 func (m *BackupManager) deleteBackup(ctx context.Context, backupID string) error {
 	if backupID == "" {
 		return api.NewRequiredFieldError("backup ID")
+	}
+	if err := ValidateBackupID(backupID); err != nil {
+		return err
 	}
 
 	// Delete metadata first, then data
@@ -1259,6 +1329,13 @@ func (m *BackupManager) deleteBackup(ctx context.Context, backupID string) error
 
 // listBackups returns a list of available backups.
 func (m *BackupManager) listBackups(ctx context.Context, limit int, nextToken string) (*BackupList, error) {
+	// NewBackupManager never leaves the prefix empty; a manager built
+	// without one lists from the store root, which needs no check.
+	if m.prefix != "" {
+		if err := ValidateBackupPrefix(m.prefix); err != nil {
+			return nil, err
+		}
+	}
 	// List all metadata files
 	prefix := m.prefix
 	if prefix != "" && !strings.HasSuffix(prefix, "/") {
@@ -1333,6 +1410,9 @@ func (m *BackupManager) listBackups(ctx context.Context, limit int, nextToken st
 func (m *BackupManager) getBackupMetadata(ctx context.Context, backupID string) (*Backup, error) {
 	if backupID == "" {
 		return nil, api.NewRequiredFieldError("backup ID")
+	}
+	if err := ValidateBackupID(backupID); err != nil {
+		return nil, err
 	}
 
 	reader, err := m.backend.GetWithContext(ctx, m.metadataKey(backupID))
