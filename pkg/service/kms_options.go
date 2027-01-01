@@ -147,6 +147,9 @@ func (k *kmsServiceImpl) ExportKey(ctx context.Context, req *ExportKeyRequest) (
 	keyMeta, err := k.kmsManager.GetKey(ctx, scopedKeyID)
 	if err != nil {
 		k.logAuditExport(ctx, req.KeyID, "", req.WrappingKeyID, req.WrappingAlgorithm, false)
+		if kmsLookupErrorCode(err) != errors.ErrNotFound {
+			return nil, kmsLookupError(err, "kms.ExportKey")
+		}
 		return nil, NewError(errors.ErrNotFound, "kms.ExportKey", "source key not found: "+req.KeyID)
 	}
 
@@ -217,6 +220,9 @@ func (k *kmsServiceImpl) ExportKey(ctx context.Context, req *ExportKeyRequest) (
 	wrappingKeyMeta, err := k.kmsManager.GetKey(ctx, scopedWrappingKeyID)
 	if err != nil {
 		k.logAuditExport(ctx, req.KeyID, algorithm, req.WrappingKeyID, req.WrappingAlgorithm, false)
+		if kmsLookupErrorCode(err) != errors.ErrNotFound {
+			return nil, kmsLookupError(err, "kms.ExportKey")
+		}
 		return nil, NewError(errors.ErrNotFound, "kms.ExportKey", "wrapping key not found: "+req.WrappingKeyID)
 	}
 
@@ -330,11 +336,19 @@ func (k *kmsServiceImpl) UnwrapKey(ctx context.Context, req *UnwrapKeyRequest) (
 		k.logAuditImport(ctx, req.KeyID, req.Name, req.Algorithm, false)
 		return nil, NewError(errors.ErrConflict, "kms.UnwrapKey", "key already exists: "+req.KeyID)
 	}
+	// A lookup that did not complete does not prove that the key is absent.
+	if kmsLookupErrorCode(err) != errors.ErrNotFound {
+		k.logAuditImport(ctx, req.KeyID, req.Name, req.Algorithm, false)
+		return nil, kmsLookupError(err, "kms.UnwrapKey")
+	}
 
 	// Verify wrapping key exists and is enabled
 	wrappingKeyMeta, err := k.kmsManager.GetKey(ctx, scopedWrappingKeyID)
 	if err != nil {
 		k.logAuditImport(ctx, req.KeyID, req.Name, req.Algorithm, false)
+		if kmsLookupErrorCode(err) != errors.ErrNotFound {
+			return nil, kmsLookupError(err, "kms.UnwrapKey")
+		}
 		return nil, NewError(errors.ErrNotFound, "kms.UnwrapKey", "wrapping key not found: "+req.WrappingKeyID)
 	}
 

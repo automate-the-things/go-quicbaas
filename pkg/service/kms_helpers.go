@@ -57,6 +57,9 @@ func (k *kmsServiceImpl) SetKeySafety(ctx context.Context, req *SetKeySafetyRequ
 	scopedKeyID := tenantScopedKeyID(tenantID, req.KeyID)
 	_, err = k.kmsManager.GetKey(ctx, scopedKeyID)
 	if err != nil {
+		if kmsLookupErrorCode(err) != errors.ErrNotFound {
+			return nil, kmsLookupError(err, "kms.SetKeySafety")
+		}
 		return nil, NewError(errors.ErrNotFound, "kms.SetKeySafety", "key not found: "+req.KeyID)
 	}
 
@@ -131,6 +134,9 @@ func (k *kmsServiceImpl) ClearKeySafety(ctx context.Context, req *ClearKeySafety
 	scopedKeyID := tenantScopedKeyID(tenantID, req.KeyID)
 	_, err = k.kmsManager.GetKey(ctx, scopedKeyID)
 	if err != nil {
+		if kmsLookupErrorCode(err) != errors.ErrNotFound {
+			return nil, kmsLookupError(err, "kms.ClearKeySafety")
+		}
 		return nil, NewError(errors.ErrNotFound, "kms.ClearKeySafety", "key not found: "+req.KeyID)
 	}
 
