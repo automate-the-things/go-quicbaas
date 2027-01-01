@@ -18,70 +18,30 @@ import (
 	"testing"
 )
 
-// TestAuthBridge_Link adds a link at runtime that ResolveOperator then
-// honors. Starts from an empty Links map (the linked-mode default).
-func TestAuthBridge_Link(t *testing.T) {
+// TestAuthBridge_Linked_NoLinks refuses every sender when no link is
+// configured.
+func TestAuthBridge_Linked_NoLinks(t *testing.T) {
 	ab, err := NewAuthBridge(AuthBridgeConfig{Mode: AuthModeLinked, TenantID: "t1"})
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
-	concrete, ok := ab.(*defaultAuthBridge)
-	if !ok {
-		t.Fatalf("expected *defaultAuthBridge")
-	}
-	// Before linking, the sender is unauthorized.
 	if _, err := ab.ResolveOperator(context.Background(), "aci-x", "c", ConversationDM); !IsKind(err, ErrKindUnauthorized) {
-		t.Fatalf("pre-link should be unauthorized, got %v", err)
-	}
-	concrete.Link("aci-x", OperatorIdentity{SubjectID: "user-x"})
-	got, err := ab.ResolveOperator(context.Background(), "aci-x", "c", ConversationDM)
-	if err != nil {
-		t.Fatalf("post-link resolve: %v", err)
-	}
-	if got.SubjectID != "user-x" || got.SignalID != "aci-x" || got.TenantID != "t1" || got.Source != "link" {
-		t.Fatalf("resolved identity wrong: %+v", got)
+		t.Fatalf("want unauthorized, got %v", err)
 	}
 }
 
-// TestAuthBridge_Link_NilMapInit covers the lazy-init branch when a bridge
-// was built with a nil Links map and Link is called.
-func TestAuthBridge_Link_NilMapInit(t *testing.T) {
-	ab := &defaultAuthBridge{cfg: AuthBridgeConfig{Mode: AuthModeLinked, TenantID: "t"}}
-	ab.Link("aci", OperatorIdentity{SubjectID: "u"})
-	got, err := ab.ResolveOperator(context.Background(), "aci", "c", ConversationDM)
-	if err != nil {
-		t.Fatalf("resolve: %v", err)
-	}
-	if got.SubjectID != "u" {
-		t.Fatalf("subject = %q", got.SubjectID)
-	}
-}
-
-// TestAuthBridge_AllowGroup adds a group to the allowlist at runtime.
-func TestAuthBridge_AllowGroup(t *testing.T) {
+// TestAuthBridge_GroupOnly_NoGroups refuses every group when no group is
+// configured.
+func TestAuthBridge_GroupOnly_NoGroups(t *testing.T) {
 	ab, err := NewAuthBridge(AuthBridgeConfig{Mode: AuthModeGroupOnly, ServiceAccount: "bot", TenantID: "t"})
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
-	concrete := ab.(*defaultAuthBridge)
 	if ab.IsGroupCommandAllowed(context.Background(), "grp-1") {
-		t.Fatalf("group should not be allowed before AllowGroup")
+		t.Fatalf("group should not be allowed")
 	}
-	concrete.AllowGroup("grp-1")
-	if !ab.IsGroupCommandAllowed(context.Background(), "grp-1") {
-		t.Fatalf("group should be allowed after AllowGroup")
-	}
-	if _, err := ab.ResolveOperator(context.Background(), "aci", "grp-1", ConversationGroup); err != nil {
-		t.Fatalf("resolve allowed group: %v", err)
-	}
-}
-
-// TestAuthBridge_AllowGroup_NilMapInit covers the lazy-init branch.
-func TestAuthBridge_AllowGroup_NilMapInit(t *testing.T) {
-	ab := &defaultAuthBridge{cfg: AuthBridgeConfig{Mode: AuthModeGroupOnly, ServiceAccount: "bot", TenantID: "t"}}
-	ab.AllowGroup("grp")
-	if !ab.IsGroupCommandAllowed(context.Background(), "grp") {
-		t.Fatalf("group should be allowed after AllowGroup with nil initial map")
+	if _, err := ab.ResolveOperator(context.Background(), "aci", "grp-1", ConversationGroup); !IsKind(err, ErrKindUnauthorized) {
+		t.Fatalf("want unauthorized, got %v", err)
 	}
 }
 
@@ -107,6 +67,9 @@ func TestAuthBridge_LinkedDefaultsTenant(t *testing.T) {
 	}
 	if got.TenantID != "tenant-default" {
 		t.Fatalf("tenant = %q, want tenant-default", got.TenantID)
+	}
+	if got.SubjectID != "u" || got.SignalID != "aci" || got.Source != "link" {
+		t.Fatalf("resolved identity wrong: %+v", got)
 	}
 }
 

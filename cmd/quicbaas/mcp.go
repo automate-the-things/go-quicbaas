@@ -549,6 +549,7 @@ func newMCPCallCommand() *cobra.Command {
 
 Examples:
   quicbaas mcp call qrdb_health
+  quicbaas mcp call quicbaas_cluster_status
   quicbaas mcp call quicbaas_kv_get --args '{"entityType":"user","id":1}'`,
 		Args: cobra.ExactArgs(1),
 		RunE: runMCPCall,
