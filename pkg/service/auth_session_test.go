@@ -58,11 +58,19 @@ func newSessionAuthService(t *testing.T) (*authService, *iam.OIDCProvider) {
 // that mints a bearer must seed one.
 func newSessionAuthServiceWithUsers(t *testing.T) (*authService, *iam.OIDCProvider, *iam.MemoryStorage) {
 	t.Helper()
+	storage := iam.NewMemoryStorage()
+	svc, provider := newSessionAuthServiceWithStores(t, storage, storage, iam.NewMemorySessionExtStorage())
+	return svc, provider, storage
+}
+
+// newSessionAuthServiceWithStores is newSessionAuthService over the given
+// stores, so a test can let one of them fail.
+func newSessionAuthServiceWithStores(t *testing.T, storage *iam.MemoryStorage, tokens iam.TokenStorage, records iam.SessionExtStorage) (*authService, *iam.OIDCProvider) {
+	t.Helper()
 
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 
-	storage := iam.NewMemoryStorage()
 	identityStore := iam.NewIdentityStore(iam.IdentityStoreOptions{
 		UserStorage: storage,
 		RoleStorage: storage,
@@ -82,11 +90,11 @@ func newSessionAuthServiceWithUsers(t *testing.T) (*authService, *iam.OIDCProvid
 	}, iam.OIDCDependencies{
 		IdentityStore: identityStore,
 		AppStorage:    storage,
-		TokenStorage:  storage,
+		TokenStorage:  tokens,
 	})
 	require.NoError(t, err)
 
-	sessions, err := iam.NewSessionManager(iam.WithSessionStorage(iam.NewMemorySessionExtStorage()))
+	sessions, err := iam.NewSessionManager(iam.WithSessionStorage(records))
 	require.NoError(t, err)
 
 	svc := &quicBaaS{
@@ -95,7 +103,7 @@ func newSessionAuthServiceWithUsers(t *testing.T) (*authService, *iam.OIDCProvid
 			oidcProvider: provider, sessionManager: sessions, identityStore: identityStore,
 		}},
 	}
-	return &authService{svc: svc}, provider, storage
+	return &authService{svc: svc}, provider
 }
 
 // issueSession mints an access token plus its refresh credential for a seeded

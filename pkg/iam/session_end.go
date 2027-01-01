@@ -146,6 +146,10 @@ type SessionCaller struct {
 	// empty when it was authenticated in another way. Only a bearer that names
 	// no account is compared with it.
 	Credential string
+	// RequestToken is the bearer token the request presented, or empty. It
+	// decides only the order in which tokens are ended, never what the caller
+	// may end, so it may be a value nobody verified.
+	RequestToken string
 }
 
 // owns reports whether the caller may sign out bearer, whose verified claims
@@ -356,13 +360,15 @@ func (s *sessionTokens) ambiguousWith(tokens []*Token) (candidates []*Token, own
 // SessionEndNotFoundError. A session whose refresh token cannot be told from
 // another login's is refused with SessionEndAmbiguousError.
 func (e *SessionEnder) EndSession(ctx context.Context, tenantID string, uid uint64, sessionID string) error {
-	return e.endSession(ctx, tenantID, uid, sessionID, "")
+	return e.endSession(ctx, tenantID, uid, sessionID, "", "")
 }
 
-// endSession is EndSession for a call that the access token bearerJTI
-// authorized; "" names none. That token is ended last of all, after the other
-// tokens and the record, so every earlier failure leaves it valid.
-func (e *SessionEnder) endSession(ctx context.Context, tenantID string, uid uint64, sessionID, bearerJTI string) error {
+// endSession is EndSession for a sign-out of the access token bearerJTI by a
+// request that the access token requestJTI of the same account authenticated;
+// "" names none. The two are ended last, after the other tokens and the record
+// and in this order, so every earlier failure leaves both valid. requestJTI is
+// ended only when it belongs to the session.
+func (e *SessionEnder) endSession(ctx context.Context, tenantID string, uid uint64, sessionID, bearerJTI, requestJTI string) error {
 	storage, err := e.tokenStorage()
 	if err != nil {
 		return err
@@ -383,7 +389,18 @@ func (e *SessionEnder) endSession(ctx context.Context, tenantID string, uid uint
 	if err := session.checkUnambiguous(ctx, storage, sessionID); err != nil {
 		return err
 	}
-	if _, err := endSessionTokens(ctx, storage, session, bearerJTI, session.has); err != nil {
+	requestInSession := false
+	match := func(token *Token) bool {
+		if !session.has(token) {
+			return false
+		}
+		if requestJTI != "" && token.JTI == requestJTI {
+			requestInSession = true
+			return false
+		}
+		return true
+	}
+	if _, err := endSessionTokens(ctx, storage, session, bearerJTI, match); err != nil {
 		return err
 	}
 	if record != nil {
@@ -391,11 +408,19 @@ func (e *SessionEnder) endSession(ctx context.Context, tenantID string, uid uint
 			return err
 		}
 	}
-	if bearerJTI == "" {
-		return nil
+	last := make([]string, 0, 2)
+	if bearerJTI != "" {
+		last = append(last, bearerJTI)
 	}
-	_, err = endToken(ctx, storage, nil, &Token{JTI: bearerJTI, TokenType: TokenTypeAccess})
-	return err
+	if requestInSession {
+		last = append(last, requestJTI)
+	}
+	for _, jti := range last {
+		if _, err := endToken(ctx, storage, nil, &Token{JTI: jti, TokenType: TokenTypeAccess}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // EndBearerSession signs out the login behind bearer, an access token of
@@ -407,10 +432,14 @@ func (e *SessionEnder) endSession(ctx context.Context, tenantID string, uid uint
 // bearer that names no account or no session has no session, and only the token
 // itself is revoked.
 //
-// The bearer is ended last of all: after every other token of the session is
-// ended, a further look found no new one, and the record is gone. So a sign-out
-// that fails before leaves the bearer valid, and the client can repeat the call
-// with it.
+// The bearer is ended after every other token of the session is ended, a further
+// look found no new one, and the record is gone. When the request was
+// authenticated with another access token of the same session, the caller's
+// RequestToken, that one is ended after the bearer, last of all. So a sign-out
+// that fails before leaves both valid, and the client can repeat the call. A
+// RequestToken that does not validate, or is of another account or session, is
+// ignored; when the store cannot tell whether it is valid the call fails before
+// anything is ended.
 //
 // When the session cannot be told apart from another login of the account,
 // SessionEndAmbiguousError is returned and nothing is revoked: the client ends
@@ -436,12 +465,37 @@ func (e *SessionEnder) EndBearerSession(ctx context.Context, caller SessionCalle
 	if claims.UserID == 0 || claims.SessionID == "" {
 		return e.revokeBearer(ctx, bearer, claims)
 	}
-	err = e.endSession(ctx, claims.TenantID, claims.UserID, claims.SessionID, claims.JTI)
+	requestJTI, err := e.requestTokenJTI(ctx, caller, bearer, claims)
+	if err != nil {
+		return err
+	}
+	err = e.endSession(ctx, claims.TenantID, claims.UserID, claims.SessionID, claims.JTI, requestJTI)
 	var input *SessionEndInputError
 	if errors.As(err, &input) {
 		return errors.Join(err, e.revokeBearer(ctx, bearer, claims))
 	}
 	return err
+}
+
+// requestTokenJTI returns the id of caller's RequestToken when it is a valid
+// access token of the account of bearer, whose claims are given, and is not
+// bearer itself; otherwise "".
+func (e *SessionEnder) requestTokenJTI(ctx context.Context, caller SessionCaller, bearer string, claims *Claims) (string, error) {
+	if caller.RequestToken == "" || caller.RequestToken == bearer {
+		return "", nil
+	}
+	request, err := e.provider.ValidateAccessToken(ctx, caller.RequestToken)
+	if err != nil {
+		var check *TokenRevocationCheckError
+		if errors.As(err, &check) {
+			return "", err
+		}
+		return "", nil
+	}
+	if request.UserID != claims.UserID || request.TenantID != claims.TenantID || request.JTI == claims.JTI {
+		return "", nil
+	}
+	return request.JTI, nil
 }
 
 func (e *SessionEnder) revokeBearer(ctx context.Context, bearer string, claims *Claims) error {
