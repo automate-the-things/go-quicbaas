@@ -124,7 +124,8 @@ func TestExecLauncher_NoNewPrivileges(t *testing.T) {
 
 func TestExecLauncher_SeccompProfileIsApplied(t *testing.T) {
 	if !seccompSupported {
-		t.Skip("needs a build with cgo, the seccomp tag and libseccomp")
+		refusedWithoutSeccomp(t)
+		return
 	}
 	c := inspect(t, refuseMkdir())
 	if c.Seccomp != "2" {
@@ -151,17 +152,25 @@ func launchRefused(t *testing.T, def Definition) error {
 	return err
 }
 
-func TestExecLauncher_ProfileThatCannotBeInstalledRefused(t *testing.T) {
-	supported := seccompSupported
-	t.Cleanup(func() { seccompSupported = supported })
+// refusedWithoutSeccomp checks that a build that cannot install a filter
+// refuses to launch a unit with a profile.
+func refusedWithoutSeccomp(t *testing.T) {
+	t.Helper()
 	def := helperUnit("a", "ready")
-
-	seccompSupported = false
 	def.Seccomp = refuseMkdir()
 	if err := launchRefused(t, def); !errors.Is(err, ErrSeccompUnsupported) {
 		t.Errorf("without seccomp support: %v, want ErrSeccompUnsupported", err)
 	}
+}
 
+func TestExecLauncher_ProfileThatCannotBeInstalledRefused(t *testing.T) {
+	supported := seccompSupported
+	t.Cleanup(func() { seccompSupported = supported })
+
+	seccompSupported = false
+	refusedWithoutSeccomp(t)
+
+	def := helperUnit("a", "ready")
 	seccompSupported = true
 	for name, tc := range map[string]struct {
 		profile specs.LinuxSeccomp
