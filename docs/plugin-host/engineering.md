@@ -179,7 +179,9 @@ A sandboxed instance has one route to anything: the plugin channel.
 Identity:
 
 - The instance's key is generated inside its sandbox or guest and never
-  leaves it. The host writes no key into the sandbox. The node agent obtains
+  leaves it. The host writes no key into the sandbox. (Any other native unit
+  gets its key from the node agent, as files: go-xkms
+  `docs/attested-workload-identity/engineering.md` §5.) The node agent obtains
   the instance's certificate for that key (`unit-identity`, go-xkms
   `attested-workload-identity`); it lives one hour.
 - The instance asks for it on the channel, under the TLS server name
