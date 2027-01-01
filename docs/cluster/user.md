@@ -149,7 +149,9 @@ quicbaas rebalance start --address node1.example.com:9443
 `quicbaas node add`, `remove`, `replace` and `list` do not reach a server.
 Node replace calls are refused as not implemented;
 [replace a failed node](#replace-a-failed-node) with the add and remove calls.
-Data migration and node upgrade calls are accepted and do no work.
+Data migration and node upgrade calls answer not implemented, and
+`quicbaas upgrade` exits non-zero. To upgrade a node, replace its binary or image
+and restart it.
 See [cli.md](cli.md) and [api.md](api.md).
 
 ## Troubleshooting

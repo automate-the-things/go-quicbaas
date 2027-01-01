@@ -16,6 +16,7 @@
 package cache
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -33,14 +34,15 @@ func TestMain(m *testing.M) {
 	if err := helpers.ReleaseDataPlaneTenants(); err != nil {
 		fmt.Fprintf(os.Stderr, "release data-plane tenants: %v\n", err)
 	}
-	// A Security Officer left behind is a privileged account on the shared
-	// cluster: its failed release fails the suite.
+	// A system-tenant user left behind is a privileged account on the shared
+	// cluster: a failed release of either fails the suite.
 	soErr := helpers.ReleaseSecurityOfficer()
 	if soErr != nil {
 		fmt.Fprintf(os.Stderr, "release security officer: %v\n", soErr)
 	}
-	if err := helpers.ReleaseSystemAdminOnly(); err != nil {
-		fmt.Fprintf(os.Stderr, "release system admin-only principal: %v\n", err)
+	adminErr := helpers.ReleaseSystemAdminOnly()
+	if adminErr != nil {
+		fmt.Fprintf(os.Stderr, "release system admin-only principal: %v\n", adminErr)
 	}
-	os.Exit(helpers.ExitCodeAfterSecurityOfficerRelease(code, soErr))
+	os.Exit(helpers.ExitCodeAfterSecurityOfficerRelease(code, errors.Join(soErr, adminErr)))
 }

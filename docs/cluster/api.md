@@ -6,8 +6,8 @@
 go-qrdb serves cluster status, membership and rebalancing. The Go SDK
 re-exports go-qrdb's clients for them, and QuicBaaS has no cluster service of
 its own. QuicBaaS serves only the `Operations` calls: replace, migrate and
-upgrade. Those accept a request and do no work; the table "What each call does"
-says what each answers.
+upgrade. Those check a request and answer not implemented; the table "What each
+call does" says what each answers.
 
 ## Transport matrix
 
@@ -81,9 +81,9 @@ serve, and its MCP transport calls tool names the server does not have, such as
 | Rebalance plan, balance report | Read go-qrdb's shard placement. Nothing moves. |
 | Run a rebalance plan | go-qrdb moves the shards of the plan and returns the moves completed and failed. There is no operation ID. |
 | Replace node | Refused on every transport as not implemented: REST and QUIC answer 501, gRPC `Unimplemented`, the MCP tool an error. No job starts and membership does not change. Add the new member, then remove the old one, on every shard the old node holds. |
-| Migrate, upgrade over REST | Check the request and answer 202 `started`. Nothing runs: the migration status is always `not_found`, the upgrade status always `not_running`. |
-| Cancel migration | Answers `cancelled: true` for any operation ID. Nothing was running. |
-| Migrate, upgrade on other transports | Record an in-memory job with status `initiated` that never advances and is lost on restart. |
+| Migrate, upgrade over REST | Check the request, then answer 501 not implemented, also for the migration status and the upgrade status. The migration status requires `operation_id`. |
+| Cancel migration | Requires `operation_id`, then answers 501 not implemented. |
+| Migrate, upgrade on other transports | Check the request, then answer not implemented, also for the progress and status calls. No job is recorded. |
 
 ## Member identity
 

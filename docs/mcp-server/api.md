@@ -289,9 +289,9 @@ base64 `value`. They have no `entityType`, `id` or `expectedVersion`.
 - `quicbaas_replace_node` — not implemented, always an error; add the
   new member, then remove the old one, with go-qrdb's own membership tools
   (see [`../cluster/api.md`](../cluster/api.md))
-- `quicbaas_upgrade_node` — rolling upgrade
-- `quicbaas_migrate_data`, `quicbaas_migration_progress` — data migration and
-  its progress
+- `quicbaas_upgrade_node` — not implemented; every valid call is refused
+- `quicbaas_migrate_data`, `quicbaas_migration_progress` — not implemented;
+  every valid call is refused
 - `quicbaas_backup_*` — create, list, restore, verify and delete backups
 - `quicbaas_fleet_*` — fleet nodes and placement declarations
 - `quicbaas_scheduler_*` — scheduler nodes, jobs and placements
