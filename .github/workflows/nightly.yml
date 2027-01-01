@@ -1,4 +1,4 @@
-# nightly-template: v1.14 (customized: FIPS shards, trivy skips, GO_VERSION, cron, two extra jobs) — the known-red and long-horizon jobs, off the push path.
+# nightly-template: v1.14 (customized: FIPS shards, trivy skips, GO_VERSION, cron, three extra jobs) — the known-red and long-horizon jobs, off the push path.
 # v1.14 (2026-12-04, Tenant Agent order 12:40Z, ci-template v1.81): a
 # failed job is never silent. The new `failure-issue` job needs every other
 # job and, on every schedule or dispatch run on main on github.com, calls
@@ -388,6 +388,46 @@ jobs:
       - name: Check every worker-image pin against upstream
         run: make check-worker-toolchain-currency
 
+  # CUSTOMIZE (go-quicbaas): the per-tenant barrier suite
+  # (test/integration/tenantbarrier) on the seal-enabled harness. The base
+  # integration run drops it (SEAL_LANE_PKGS_RE), so this is its only run.
+  tenantbarrier-integration:
+    name: Tenant barrier integration (seal-enabled harness)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      # The two harness images need more than the runner's stock free space.
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Require Docker and Compose
+        run: |
+          docker info
+          docker compose version
+
+      # pipefail: without it tee's status hides a failed suite.
+      - name: Run the tenant barrier integration suite
+        run: |
+          set -o pipefail
+          make integration-test-tenantbarrier 2>&1 | tee tenantbarrier-test.log
+
+      # The log is kept whether the suite passed or failed.
+      - name: Upload the tenant barrier test log
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: tenantbarrier-test-results
+          path: tenantbarrier-test.log
+          retention-days: 7
+
   # CUSTOMIZE (go-quicbaas): the sdk/go docker-compose harness
   # (sdk/go/test/integration).
   sdk-go-integration:
@@ -415,7 +455,7 @@ jobs:
   # never on a pull request.
   failure-issue:
     name: Failure issue
-    needs: [fips, lint-sweeps, scans, trivy, worker-toolchain-currency, sdk-go-integration]   # CUSTOMIZE (go-quicbaas)
+    needs: [fips, lint-sweeps, scans, trivy, worker-toolchain-currency, tenantbarrier-integration, sdk-go-integration]   # CUSTOMIZE (go-quicbaas)
     if: ${{ always() && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     permissions:
       issues: write

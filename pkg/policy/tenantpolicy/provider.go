@@ -1,0 +1,126 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+// Package tenantpolicy gives the orchestrator each tenant's sandbox and trust
+// overrides from the tenant's signed policy documents in its go-qrdb store,
+// verified through the policy engine on every read. An override can only
+// tighten the server's policy (orchestration.ResolveSandboxMode and
+// ResolveTrustLevel decide that); a document that cannot be read or verified is
+// an error, never a missing override.
+package tenantpolicy
+
+import (
+	"context"
+	"errors"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/trust"
+)
+
+// DocumentName names the one sandbox and the one trust document per tenant.
+const DocumentName = "default"
+
+// ErrNoStore is New's answer for a nil store.
+var ErrNoStore = errors.New("tenantpolicy: no policy store")
+
+// Provider answers the orchestrator's tenant sandbox and trust overrides from
+// the signed policy store.
+type Provider struct {
+	store *policy.Store
+}
+
+var (
+	_ orchestration.TenantPolicyProvider      = (*Provider)(nil)
+	_ orchestration.TenantTrustPolicyProvider = (*Provider)(nil)
+	_ orchestration.TenantPolicyLookup        = (*Provider)(nil)
+)
+
+// New returns a Provider reading from store.
+func New(store *policy.Store) (*Provider, error) {
+	if store == nil {
+		return nil, ErrNoStore
+	}
+	return &Provider{store: store}, nil
+}
+
+// read returns the tenant's verified document of kind, or nil, nil when the
+// tenant has none (or no tenant is named).
+func (p *Provider) read(ctx context.Context, tenantID string, kind policy.Kind) (*policy.Loaded, error) {
+	if tenantID == "" {
+		return nil, nil
+	}
+	l, err := p.store.Get(ctx, tenantID, kind, DocumentName)
+	if errors.Is(err, policy.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
+// LookupSandboxPolicy returns the tenant's signed sandbox override, nil, nil
+// when it has none, or the error that kept it from being read or verified.
+func (p *Provider) LookupSandboxPolicy(ctx context.Context, tenantID string) (*orchestration.SandboxPolicy, error) {
+	l, err := p.read(ctx, tenantID, policy.KindSandbox)
+	if err != nil || l == nil {
+		return nil, err
+	}
+	sp, err := sandbox.ParseSpec(l.Document().Spec)
+	if err != nil {
+		return nil, err
+	}
+	return &sp, nil
+}
+
+// LookupTrustPolicy returns the tenant's signed trust override, nil, nil when
+// it has none, or the error that kept it from being read or verified.
+func (p *Provider) LookupTrustPolicy(ctx context.Context, tenantID string) (*orchestration.TrustPolicy, error) {
+	l, err := p.read(ctx, tenantID, policy.KindTrust)
+	if err != nil || l == nil {
+		return nil, err
+	}
+	tp, err := trust.ParseSpec(l.Document().Spec)
+	if err != nil {
+		return nil, err
+	}
+	return &tp, nil
+}
+
+// SandboxPolicy satisfies orchestration.TenantPolicyProvider. The orchestrator
+// asks through TenantPolicyLookup; this exists only for the interface, and it
+// fails closed: a document that cannot be read or verified gives the strictest
+// policy.
+func (p *Provider) SandboxPolicy(tenantID string) *orchestration.SandboxPolicy {
+	sp, err := p.LookupSandboxPolicy(context.Background(), tenantID)
+	if err != nil {
+		strictest := orchestration.SandboxPolicyRequired
+		return &strictest
+	}
+	return sp
+}
+
+// TrustPolicy satisfies orchestration.TenantTrustPolicyProvider. The
+// orchestrator asks through TenantPolicyLookup; this exists only for the
+// interface, and it fails closed: a document that cannot be read or verified
+// gives the strictest policy.
+func (p *Provider) TrustPolicy(tenantID string) *orchestration.TrustPolicy {
+	tp, err := p.LookupTrustPolicy(context.Background(), tenantID)
+	if err != nil {
+		strictest := orchestration.TrustPolicyMeasured
+		return &strictest
+	}
+	return tp
+}

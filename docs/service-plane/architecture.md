@@ -355,6 +355,12 @@ The sandbox kind (`pkg/policy/sandbox`) is the first moved: the daemon's
 resolver, and an evaluator whose document is the tenant's sandbox policy,
 which can only tighten the daemon's.
 
+The daemon reads each tenant's signed `sandbox` and `trust` documents (named
+`default`) from the tenant's go-qrdb store through the engine on every spawn
+(`pkg/policy/tenantpolicy`). They tighten the daemon's sandbox and trust
+policies and never loosen them; a document that cannot be read or verified
+refuses the spawn rather than counting as no override.
+
 - **Policy documents** are data. They are signed with the tenant key through
   go-xkms, stored in go-qrdb, and verified on load.
 - **go-trusted-platform's rego rules** map onto the existing kinds.
