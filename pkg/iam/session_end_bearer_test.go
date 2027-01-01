@@ -354,6 +354,116 @@ func TestEndBearerSession_FailedOtherTokenKeepsTheBearer(t *testing.T) {
 	}
 }
 
+// renewDuringSignOutStorage lets a renewal win over the sign-out: it runs renew
+// before the first refresh token is revoked. The first revocation of any other
+// refresh token, which is the successor's, fails.
+type renewDuringSignOutStorage struct {
+	*MemoryStorage
+	presented string
+	renew     func() error
+	mu        sync.Mutex
+	renewed   bool
+	failed    bool
+}
+
+func (s *renewDuringSignOutStorage) RevokeTokenIfLive(ctx context.Context, jti string) (bool, error) {
+	s.mu.Lock()
+	first := jti == s.presented && !s.renewed
+	s.renewed = s.renewed || first
+	fail := jti != s.presented && !s.failed
+	s.failed = s.failed || fail
+	s.mu.Unlock()
+	if fail {
+		return false, errRevokeOnce
+	}
+	if first {
+		if err := s.renew(); err != nil {
+			return false, err
+		}
+	}
+	return s.MemoryStorage.RevokeTokenIfLive(ctx, jti)
+}
+
+// A renewal in flight stores a successor that only the second pass finds. When
+// that pass fails, the bearer still validates, and the repeated call ends it
+// with everything else.
+func TestEndBearerSession_FailedSecondPassKeepsTheBearer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	provider, memory := newSessionRefreshProvider(t, 15*time.Minute, 7*24*time.Hour)
+	bearer, refresh := endLogin(t, provider, "sid-a")
+	presented, err := memory.GetTokenByValue(ctx, refresh)
+	if err != nil {
+		t.Fatalf("GetTokenByValue: %v", err)
+	}
+	var renewed *SessionTokens
+	storage := &renewDuringSignOutStorage{MemoryStorage: memory, presented: presented.JTI}
+	storage.renew = func() (err error) {
+		renewed, err = provider.RefreshSession(ctx, SessionRefreshRequest{RefreshToken: refresh})
+		return err
+	}
+	provider.tokenService.storage = storage
+	records := newFakeSessionRecords()
+	records.add("acme.sid-a", "acme", refreshUserID)
+	ender := NewSessionEnder(provider, records)
+
+	if err := ender.EndBearerSession(ctx, acmeCaller, bearer); !errors.Is(err, errRevokeOnce) {
+		t.Fatalf("err = %v, want the failed revocation of the successor", err)
+	}
+	if renewed == nil {
+		t.Fatal("no renewal ran during the sign-out")
+	}
+	if _, err := provider.ValidateAccessToken(ctx, bearer); err != nil {
+		t.Fatalf("the bearer of the failed sign-out no longer validates: %v", err)
+	}
+	if err := ender.EndBearerSession(ctx, acmeCaller, bearer); err != nil {
+		t.Fatalf("the repeated sign-out: %v", err)
+	}
+	requireEnded(t, provider, "the bearer after the repeated sign-out", bearer, refresh)
+	requireEnded(t, provider, "the renewed login after the repeated sign-out", renewed.AccessToken, renewed.RefreshToken)
+	if records.has("acme.sid-a") {
+		t.Error("the record of the session is still stored")
+	}
+}
+
+// failingDeleteRecords fails the first deletion of a record.
+type failingDeleteRecords struct {
+	*fakeSessionRecords
+	failed bool
+}
+
+var errDeleteOnce = errors.New("session store down once")
+
+func (r *failingDeleteRecords) DeleteSession(ctx context.Context, sessionID string) error {
+	if !r.failed {
+		r.failed = true
+		return errDeleteOnce
+	}
+	return r.fakeSessionRecords.DeleteSession(ctx, sessionID)
+}
+
+// A record that cannot be deleted leaves the bearer valid too.
+func TestEndBearerSession_FailedRecordKeepsTheBearer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	provider, _ := newSessionRefreshProvider(t, 15*time.Minute, 7*24*time.Hour)
+	records := &failingDeleteRecords{fakeSessionRecords: newFakeSessionRecords()}
+	records.add("acme.sid-a", "acme", refreshUserID)
+	bearer, refresh := endLogin(t, provider, "sid-a")
+	ender := NewSessionEnder(provider, records)
+
+	if err := ender.EndBearerSession(ctx, acmeCaller, bearer); !errors.Is(err, errDeleteOnce) {
+		t.Fatalf("err = %v, want the failed deletion", err)
+	}
+	if _, err := provider.ValidateAccessToken(ctx, bearer); err != nil {
+		t.Fatalf("the bearer of the failed sign-out no longer validates: %v", err)
+	}
+	if err := ender.EndBearerSession(ctx, acmeCaller, bearer); err != nil {
+		t.Fatalf("the repeated sign-out: %v", err)
+	}
+	requireEnded(t, provider, "the repeated sign-out", bearer, refresh)
+}
+
 // EndSession has no bearer, so it tries every token of a pass although one
 // failed.
 func TestEndSession_FailedRefreshStillEndsTheAccessToken(t *testing.T) {
