@@ -44,53 +44,113 @@ type SessionServer struct {
 	iampb.UnimplementedSessionServiceServer
 	sessionService SessionService
 	callers        service.CallerAccountResolver
-	credentials    CredentialRevoker
-	bearers        SessionBearerRevoker
+	ender          SessionEnder
+	lister         SessionLister
 	logger         *logger.Logger
 }
 
-// SessionBearerRevoker revokes the login bearer tokens owned by an account
-// (its immutable uid) in a tenant, except those minted for keepSessionID
-// (none kept when it is empty). It never selects by subject string.
-type SessionBearerRevoker interface {
-	RevokeOwnerBearers(ctx context.Context, tenantID string, uid uint64, keepSessionID string) (int, error)
+// SessionEnder ends sessions of an account: every access and refresh token
+// minted for them and their session records. *iam.SessionEnder implements it.
+// It is the only path by which the session verbs end a session: a login keeps
+// no session record, so deleting records alone leaves its tokens usable.
+type SessionEnder interface {
+	EndSession(ctx context.Context, tenantID string, uid uint64, sessionID string) error
+	EndUserSessions(ctx context.Context, tenantID string, uid uint64) (int, error)
+	EndOtherSessions(ctx context.Context, tenantID string, uid uint64, keepSessionID string) (int, error)
 }
 
-// WithBearerRevoker sets the revoker that ends the caller's login bearers
-// alongside their stored sessions.
-func (s *SessionServer) WithBearerRevoker(r SessionBearerRevoker) *SessionServer {
-	s.bearers = r
+var _ SessionEnder = (*iam.SessionEnder)(nil)
+
+// WithSessionEnder sets what ends the caller's sessions, and returns the
+// server. Without one, the Revoke verbs refuse.
+func (s *SessionServer) WithSessionEnder(e SessionEnder) *SessionServer {
+	s.ender = e
 	return s
 }
 
-// revokeCallerBearers revokes the login bearers owned by the authenticated
-// caller's account callerID in tenantID except those of keepSessionID.
-func (s *SessionServer) revokeCallerBearers(ctx context.Context, tenantID string, callerID uint64, keepSessionID string) (int, error) {
-	subject, ok := auth.SubjectFromContext(ctx)
-	if !ok || !subject.Authenticated || subject.ID == "" {
-		return 0, status.Error(codes.Unauthenticated, "caller is not authenticated")
-	}
-	count, err := s.bearers.RevokeOwnerBearers(ctx, tenantID, callerID, keepSessionID)
-	if err != nil {
-		s.logger.WithError(err).Error("Failed to revoke login bearers")
-		return 0, status.Errorf(codes.Internal, "failed to revoke login bearers: %v", err)
-	}
-	return count, nil
+// SessionLister reads the sessions of an account: its session records, and one
+// entry for each login, which keeps none. *iam.SessionLister implements it.
+type SessionLister interface {
+	ListSessions(ctx context.Context, tenantID string, uid uint64) ([]*iam.SessionExt, error)
+	GetSession(ctx context.Context, tenantID string, uid uint64, sessionID string) (*iam.SessionExt, error)
 }
 
-// CredentialRevoker ends the login credentials a subject holds in a
-// tenant. The OIDC provider implements it.
-type CredentialRevoker interface {
-	RevokeSubjectCredentials(ctx context.Context, tenantID string, uid uint64) (int, error)
+var _ SessionLister = (*iam.SessionLister)(nil)
+
+// WithSessionLister sets what reads the caller's sessions, and returns the
+// server. Without one, ListSessions and GetSession read the session service,
+// which knows session records only.
+func (s *SessionServer) WithSessionLister(l SessionLister) *SessionServer {
+	s.lister = l
+	return s
+}
+
+// sessionListError maps an error of the session lister to a gRPC status. The
+// cause goes to the log; the client gets a fixed text. Only an absent or
+// expired session is not found, so a client does not take an outage for a
+// session that ended.
+func (s *SessionServer) sessionListError(err error, logMsg, clientMsg string) error {
+	var (
+		input       *iam.SessionListInputError
+		refused     *iam.SessionEndRefusedError
+		notFound    *iam.SessionEndNotFoundError
+		unavailable *iam.SessionListUnavailableError
+	)
+	switch {
+	case errors.As(err, &input):
+		return status.Error(codes.InvalidArgument, input.Field+" is required")
+	case errors.As(err, &refused):
+		return status.Error(codes.PermissionDenied, "access denied")
+	case errors.As(err, &notFound), iam.IsSessionExpired(err):
+		return status.Error(codes.NotFound, "session not found")
+	case errors.As(err, &unavailable):
+		return status.Error(codes.FailedPrecondition, "session listing is not available")
+	}
+	return s.hiddenCauseError(err, logMsg, clientMsg)
+}
+
+// sessionEndError maps an error of the session ender to a gRPC status. The
+// cause goes to the log; the client gets a fixed text.
+func (s *SessionServer) sessionEndError(err error, msg string) error {
+	var (
+		input       *iam.SessionEndInputError
+		refused     *iam.SessionEndRefusedError
+		notFound    *iam.SessionEndNotFoundError
+		unavailable *iam.SessionEndUnavailableError
+		ambiguous   *iam.SessionEndAmbiguousError
+	)
+	switch {
+	case errors.As(err, &input):
+		return status.Error(codes.InvalidArgument, input.Field+" is required")
+	case errors.As(err, &refused):
+		return status.Error(codes.PermissionDenied, "access denied")
+	case errors.As(err, &notFound):
+		return status.Error(codes.NotFound, "session not found")
+	case errors.As(err, &unavailable):
+		return status.Error(codes.FailedPrecondition, "session ending is not available")
+	case errors.As(err, &ambiguous):
+		return status.Error(codes.FailedPrecondition, "the session cannot be told apart from another login; ending all sessions ends it")
+	}
+	return s.hiddenCauseError(err, msg, "failed to end session")
+}
+
+// hiddenCauseError logs err under logMsg and answers clientMsg. A cause that
+// carries a gRPC status keeps its code, never its text: the text names
+// internals. A cause without one is Internal.
+func (s *SessionServer) hiddenCauseError(err error, logMsg, clientMsg string) error {
+	s.logger.WithError(err).Error(logMsg)
+	code := codes.Internal
+	// status.Error answers nil for OK, which would report a success.
+	if st, ok := status.FromError(err); ok && st.Code() != codes.OK {
+		code = st.Code()
+	}
+	return status.Error(code, clientMsg)
 }
 
 // SessionService defines the interface for session operations.
 type SessionService interface {
 	ListSessions(ctx context.Context, tenantID string, userID uint64, limit, offset int) ([]*iam.Session, int, error)
 	GetSession(ctx context.Context, sessionID string) (*iam.Session, error)
-	RevokeSession(ctx context.Context, sessionID string) error
-	RevokeAllSessions(ctx context.Context, tenantID string, userID uint64) (int, error)
-	RevokeOtherSessions(ctx context.Context, tenantID, keepSessionID string) (int, error)
 }
 
 // NewSessionServer creates a new Session gRPC server.
@@ -100,13 +160,6 @@ func NewSessionServer(sessionService SessionService, callers service.CallerAccou
 		callers:        callers,
 		logger:         log.WithField("component", "session-grpc-server"),
 	}
-}
-
-// WithCredentialRevoker sets what RevokeAllSessions uses to end the caller's
-// access and refresh credentials, and returns the server.
-func (s *SessionServer) WithCredentialRevoker(r CredentialRevoker) *SessionServer {
-	s.credentials = r
-	return s
 }
 
 // sessionCaller resolves the authenticated caller to its tenant and qrdb
@@ -132,7 +185,12 @@ func (s *SessionServer) sessionCaller(ctx context.Context) (string, uint64, erro
 		if service.IsCallerAccountRefused(err) {
 			return "", 0, status.Error(codes.PermissionDenied, "caller is not a user")
 		}
-		return "", 0, toProtoError(err)
+		s.logger.WithError(err).Error("Failed to resolve the caller")
+		code := status.Code(toProtoError(err))
+		if code == codes.OK {
+			code = codes.Internal
+		}
+		return "", 0, status.Error(code, "failed to resolve the caller")
 	}
 	return subject.TenantID, userID, nil
 }
@@ -178,6 +236,44 @@ func requireSessionScope(tenantID string, userID uint64) error {
 	return nil
 }
 
+// SessionPageError reports a negative limit or offset of a session list.
+type SessionPageError struct {
+	// Field is "limit" or "offset".
+	Field string
+}
+
+func (e *SessionPageError) Error() string {
+	return e.Field + " must not be negative"
+}
+
+func checkSessionPage(limit, offset int) error {
+	if limit < 0 {
+		return &SessionPageError{Field: "limit"}
+	}
+	if offset < 0 {
+		return &SessionPageError{Field: "offset"}
+	}
+	return nil
+}
+
+// pageSessions returns the page of sessions that limit and offset name, and how
+// many sessions there are. A limit of 0 is no limit, and an offset past the end
+// gives an empty page.
+func pageSessions[T any](sessions []T, limit, offset int) ([]T, int, error) {
+	if err := checkSessionPage(limit, offset); err != nil {
+		return nil, 0, err
+	}
+	total := len(sessions)
+	if offset >= total {
+		return []T{}, total, nil
+	}
+	sessions = sessions[offset:]
+	if limit > 0 && len(sessions) > limit {
+		sessions = sessions[:limit]
+	}
+	return sessions, total, nil
+}
+
 // callerUserID checks an optional user_id against the caller: it may name
 // only the caller, and an empty one means the caller.
 func callerUserID(requested string, callerID uint64) (uint64, error) {
@@ -192,7 +288,9 @@ func callerUserID(requested string, callerID uint64) (uint64, error) {
 }
 
 // ownedSession fetches a session and refuses it unless it belongs to the
-// caller, in the caller's tenant.
+// caller, in the caller's tenant. Only an absent session is not found: a store
+// that fails is Internal, so a client does not take an outage for a session
+// that ended.
 func (s *SessionServer) ownedSession(ctx context.Context, sessionID string) (*iam.Session, error) {
 	tenantID, callerID, err := s.sessionCaller(ctx)
 	if err != nil {
@@ -200,8 +298,11 @@ func (s *SessionServer) ownedSession(ctx context.Context, sessionID string) (*ia
 	}
 	session, err := s.sessionService.GetSession(ctx, sessionID)
 	if err != nil {
+		if qberrors.IsNotFound(err) || status.Code(err) == codes.NotFound {
+			return nil, status.Error(codes.NotFound, "session not found")
+		}
 		s.logger.WithError(err).Error("Failed to get session")
-		return nil, status.Errorf(codes.NotFound, "session not found: %v", err)
+		return nil, status.Error(codes.Internal, "failed to get session")
 	}
 	if session.UserID != callerID || session.TenantID != tenantID {
 		return nil, status.Error(codes.PermissionDenied, "access denied")
@@ -209,17 +310,59 @@ func (s *SessionServer) ownedSession(ctx context.Context, sessionID string) (*ia
 	return session, nil
 }
 
-// ListSessions lists sessions for a tenant/user.
+// listerSessions answers ListSessions from the session lister.
+func (s *SessionServer) listerSessions(ctx context.Context, tenantID string, userID uint64, limit, offset int) (*iampb.ListSessionsResponse, error) {
+	listed, err := s.lister.ListSessions(ctx, tenantID, userID)
+	if err != nil {
+		return nil, s.sessionListError(err, "Failed to list sessions", "failed to list sessions")
+	}
+	page, total, err := pageSessions(listed, limit, offset)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	pbSessions := make([]*iampb.Session, len(page))
+	for i, sess := range page {
+		pbSessions[i] = listedSessionToProto(sess)
+	}
+	return &iampb.ListSessionsResponse{Sessions: pbSessions, Total: int32(total)}, nil
+}
+
+// listerSession answers GetSession from the session lister, which refuses a
+// session of another account or tenant.
+func (s *SessionServer) listerSession(ctx context.Context, sessionID string) (*iampb.Session, error) {
+	tenantID, callerID, err := s.sessionCaller(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if callerID == 0 {
+		return nil, status.Error(codes.PermissionDenied, "caller is not a user")
+	}
+	session, err := s.lister.GetSession(ctx, tenantID, callerID, sessionID)
+	if err != nil {
+		return nil, s.sessionListError(err, "Failed to get session", "failed to get session")
+	}
+	return listedSessionToProto(session), nil
+}
+
+// ListSessions lists the caller's sessions: its session records, and one entry
+// for each login, whose id RevokeSession takes.
 func (s *SessionServer) ListSessions(ctx context.Context, req *iampb.ListSessionsRequest) (*iampb.ListSessionsResponse, error) {
 	tenantID, userID, err := s.callerSessionScope(ctx, req.TenantId, req.UserId)
 	if err != nil {
 		return nil, err
 	}
 
+	if err := checkSessionPage(int(req.Limit), int(req.Offset)); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+
+	if s.lister != nil {
+		return s.listerSessions(ctx, tenantID, userID, int(req.Limit), int(req.Offset))
+	}
 	sessions, total, err := s.sessionService.ListSessions(ctx, tenantID, userID, int(req.Limit), int(req.Offset))
 	if err != nil {
 		s.logger.WithError(err).Error("Failed to list sessions")
-		return nil, status.Errorf(codes.Internal, "failed to list sessions: %v", err)
+		return nil, status.Error(codes.Internal, "failed to list sessions")
 	}
 
 	pbSessions := make([]*iampb.Session, len(sessions))
@@ -239,6 +382,9 @@ func (s *SessionServer) GetSession(ctx context.Context, req *iampb.GetSessionReq
 		return nil, status.Error(codes.InvalidArgument, "session_id is required")
 	}
 
+	if s.lister != nil {
+		return s.listerSession(ctx, req.SessionId)
+	}
 	session, err := s.ownedSession(ctx, req.SessionId)
 	if err != nil {
 		return nil, err
@@ -247,68 +393,64 @@ func (s *SessionServer) GetSession(ctx context.Context, req *iampb.GetSessionReq
 	return sessionToProto(session), nil
 }
 
-// RevokeSession revokes a specific session.
+// sessionEnderCaller resolves the caller a Revoke verb ends sessions of, and
+// refuses when there is no ender. Account 0 never reaches the ender.
+func (s *SessionServer) sessionEnderCaller(ctx context.Context) (string, uint64, error) {
+	tenantID, callerID, err := s.sessionCaller(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+	if callerID == 0 {
+		return "", 0, status.Error(codes.PermissionDenied, "caller is not a user")
+	}
+	if s.ender == nil {
+		return "", 0, status.Error(codes.FailedPrecondition, "session ending is not configured")
+	}
+	return tenantID, callerID, nil
+}
+
+// RevokeSession ends one session of the caller: every access and refresh
+// token minted for it and its record. The id may be the raw id a token
+// carries or the id the record is stored under. A session of another account
+// or tenant is refused.
 func (s *SessionServer) RevokeSession(ctx context.Context, req *iampb.RevokeSessionRequest) (*iampb.RevokeSessionResponse, error) {
 	if req.SessionId == "" {
 		return nil, status.Error(codes.InvalidArgument, "session_id is required")
 	}
-
-	session, err := s.ownedSession(ctx, req.SessionId)
+	tenantID, callerID, err := s.sessionEnderCaller(ctx)
 	if err != nil {
 		return nil, err
 	}
-
-	// Revoke the stored record: a token's raw sid resolves to the
-	// tenant-encoded ID the session was stored under.
-	err = s.sessionService.RevokeSession(ctx, session.ID)
-	if err != nil {
-		s.logger.WithError(err).Error("Failed to revoke session")
-		return nil, status.Errorf(codes.Internal, "failed to revoke session: %v", err)
+	if err := s.ender.EndSession(ctx, tenantID, callerID, req.SessionId); err != nil {
+		return nil, s.sessionEndError(err, "Failed to end session")
 	}
-
 	return &iampb.RevokeSessionResponse{Success: true}, nil
 }
 
-// RevokeAllSessions logs the caller out everywhere: it ends the caller's
-// access and refresh credentials in the tenant, then deletes the caller's
-// session records. A login keeps no session record, so deleting the records
-// alone would leave its bearer and refresh credential usable. Without a
-// credential revoker it refuses, rather than report a logout that left
-// credentials usable, and a revocation failure leaves the records in place.
-// The credential revoker ends the tokens owned by the caller's account
-// (Token.UserID); no pass selects by subject string, which can name another
-// account or principal. The reported count is the credentials ended plus the
-// session records deleted.
+// RevokeAllSessions logs the caller out everywhere: it ends every access and
+// refresh token of the caller's account in the tenant, then deletes the
+// caller's session records. A failure to end a token leaves the records in
+// place. Tokens are selected by the account's immutable uid, never by
+// subject string. The reported count is the tokens and records ended.
 func (s *SessionServer) RevokeAllSessions(ctx context.Context, req *iampb.RevokeAllSessionsRequest) (*iampb.RevokeAllSessionsResponse, error) {
 	tenantID, userID, err := s.callerSessionScope(ctx, req.TenantId, req.UserId)
 	if err != nil {
 		return nil, err
 	}
-
-	if s.credentials == nil {
-		return nil, status.Error(codes.FailedPrecondition, "credential revocation is not configured")
+	if s.ender == nil {
+		return nil, status.Error(codes.FailedPrecondition, "session ending is not configured")
 	}
-	// callerSessionScope already refused an unauthenticated caller, and the
-	// scope it resolved is the caller's own tenant and account. Credentials
-	// are owned by the account's immutable uid, which callerSessionScope
-	// resolved: the subject string differs by login method and can name
-	// another account.
-	count, err := s.credentials.RevokeSubjectCredentials(ctx, tenantID, userID)
+	count, err := s.ender.EndUserSessions(ctx, tenantID, userID)
 	if err != nil {
-		s.logger.WithError(err).Error("Failed to revoke login credentials")
-		return nil, status.Error(codes.Internal, "failed to revoke login credentials")
+		return nil, s.sessionEndError(err, "Failed to end all sessions")
 	}
-	revoked, err := s.sessionService.RevokeAllSessions(ctx, tenantID, userID)
-	if err != nil {
-		s.logger.WithError(err).Error("Failed to revoke all sessions")
-		return nil, status.Errorf(codes.Internal, "failed to revoke all sessions: %v", err)
-	}
-	count += revoked
-
 	return &iampb.RevokeAllSessionsResponse{RevokedCount: int32(count)}, nil
 }
 
-// RevokeOtherSessions revokes all sessions except the specified one.
+// RevokeOtherSessions ends every session of the caller except the kept one:
+// their tokens, including tokens that carry no session id, and their records.
+// The kept session must be the caller's, by a record or by a token of the
+// caller that carries its id; an id that names neither is not found.
 func (s *SessionServer) RevokeOtherSessions(ctx context.Context, req *iampb.RevokeOtherSessionsRequest) (*iampb.RevokeOtherSessionsResponse, error) {
 	if req.TenantId == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
@@ -319,43 +461,14 @@ func (s *SessionServer) RevokeOtherSessions(ctx context.Context, req *iampb.Revo
 	if req.KeepSessionId == "" {
 		return nil, status.Error(codes.InvalidArgument, "keep_session_id is required")
 	}
-	// The kept session names whose sessions are revoked, so it must be the
-	// caller's own. A kept ID with no stored record is the caller's current
-	// token session, which login does not store: revoke every stored session
-	// of the caller, which keeps it.
-	tenantID, callerID, err := s.sessionCaller(ctx)
+	tenantID, callerID, err := s.sessionEnderCaller(ctx)
 	if err != nil {
 		return nil, err
 	}
-	kept, err := s.sessionService.GetSession(ctx, req.KeepSessionId)
-	var count int
-	switch {
-	case err == nil:
-		if kept.UserID != callerID || kept.TenantID != tenantID {
-			return nil, status.Error(codes.PermissionDenied, "access denied")
-		}
-		count, err = s.sessionService.RevokeOtherSessions(ctx, req.TenantId, req.KeepSessionId)
-	case qberrors.IsNotFound(err) || status.Code(err) == codes.NotFound:
-		if s.bearers == nil {
-			return nil, status.Error(codes.FailedPrecondition, "login bearer revocation not available")
-		}
-		count, err = s.sessionService.RevokeAllSessions(ctx, tenantID, callerID)
-	default:
-		s.logger.WithError(err).Error("Failed to get session")
-		return nil, status.Errorf(codes.Internal, "failed to get session: %v", err)
-	}
+	count, err := s.ender.EndOtherSessions(ctx, tenantID, callerID, req.KeepSessionId)
 	if err != nil {
-		s.logger.WithError(err).Error("Failed to revoke other sessions")
-		return nil, status.Errorf(codes.Internal, "failed to revoke other sessions: %v", err)
+		return nil, s.sessionEndError(err, "Failed to end other sessions")
 	}
-	if s.bearers != nil {
-		bearers, err := s.revokeCallerBearers(ctx, tenantID, callerID, req.KeepSessionId)
-		if err != nil {
-			return nil, err
-		}
-		count += bearers
-	}
-
 	return &iampb.RevokeOtherSessionsResponse{RevokedCount: int32(count)}, nil
 }
 
@@ -376,6 +489,26 @@ func sessionToProto(s *iam.Session) *iampb.Session {
 		IpAddress:   s.IPAddress,
 		UserAgent:   s.UserAgent,
 		DeviceInfo:  s.AuthMethod, // Map AuthMethod to DeviceInfo for client display
+	}
+}
+
+// listedSessionToProto converts a session of the session lister to a proto
+// Session.
+func listedSessionToProto(s *iam.SessionExt) *iampb.Session {
+	if s == nil {
+		return nil
+	}
+	return &iampb.Session{
+		Id:          s.ID,
+		UserId:      formatUserID(s.UserID),
+		TenantId:    s.TenantID,
+		CreatedAt:   timestamppb.New(s.Created),
+		LastActive:  timestamppb.New(s.LastActive),
+		ExpiresAt:   timestamppb.New(s.ExpiresAt),
+		MfaVerified: s.MFAVerified,
+		IpAddress:   s.IPAddress,
+		UserAgent:   s.UserAgent,
+		DeviceInfo:  s.Metadata["auth_method"], // as sessionToProto shows it
 	}
 }
 
@@ -400,73 +533,12 @@ func (a *SessionServiceAdapter) ListSessions(ctx context.Context, tenantID strin
 	if err != nil {
 		return nil, 0, err
 	}
-
-	// Apply pagination
-	total := len(sessions)
-	if offset >= len(sessions) {
-		return []*iam.Session{}, total, nil
-	}
-	sessions = sessions[offset:]
-	if limit > 0 && len(sessions) > limit {
-		sessions = sessions[:limit]
-	}
-
-	return sessions, total, nil
+	return pageSessions(sessions, limit, offset)
 }
 
 // GetSession retrieves a specific session.
 func (a *SessionServiceAdapter) GetSession(ctx context.Context, sessionID string) (*iam.Session, error) {
 	return a.sessionStorage.GetSession(ctx, sessionID)
-}
-
-// RevokeSession revokes a specific session.
-func (a *SessionServiceAdapter) RevokeSession(ctx context.Context, sessionID string) error {
-	return a.sessionStorage.DeleteSession(ctx, sessionID)
-}
-
-// RevokeAllSessions revokes all sessions for a user/tenant.
-func (a *SessionServiceAdapter) RevokeAllSessions(ctx context.Context, tenantID string, userID uint64) (int, error) {
-	if err := requireSessionScope(tenantID, userID); err != nil {
-		return 0, err
-	}
-	sessions, err := a.sessionStorage.GetSessionsByUser(ctx, tenantID, userID)
-	if err != nil {
-		return 0, err
-	}
-
-	count := 0
-	for _, s := range sessions {
-		if err := a.sessionStorage.DeleteSession(ctx, s.ID); err == nil {
-			count++
-		}
-	}
-
-	return count, nil
-}
-
-// RevokeOtherSessions revokes all sessions except the specified one.
-func (a *SessionServiceAdapter) RevokeOtherSessions(ctx context.Context, tenantID, keepSessionID string) (int, error) {
-	// The kept session's stored ID is canonical: the caller may name it by the token's raw sid.
-	keepSession, err := a.sessionStorage.GetSession(ctx, keepSessionID)
-	if err != nil {
-		return 0, err
-	}
-
-	sessions, err := a.sessionStorage.GetSessionsByUser(ctx, tenantID, keepSession.UserID)
-	if err != nil {
-		return 0, err
-	}
-
-	count := 0
-	for _, s := range sessions {
-		if s.ID != keepSession.ID {
-			if err := a.sessionStorage.DeleteSession(ctx, s.ID); err == nil {
-				count++
-			}
-		}
-	}
-
-	return count, nil
 }
 
 // Compile-time check that SessionServiceAdapter implements SessionService.
@@ -495,17 +567,7 @@ func (m *MemorySessionService) ListSessions(ctx context.Context, tenantID string
 			result = append(result, s)
 		}
 	}
-
-	total := len(result)
-	if offset >= len(result) {
-		return []*iam.Session{}, total, nil
-	}
-	result = result[offset:]
-	if limit > 0 && len(result) > limit {
-		result = result[:limit]
-	}
-
-	return result, total, nil
+	return pageSessions(result, limit, offset)
 }
 
 // GetSession gets a session by ID.
@@ -515,39 +577,6 @@ func (m *MemorySessionService) GetSession(ctx context.Context, sessionID string)
 		return nil, status.Error(codes.NotFound, "session not found")
 	}
 	return s, nil
-}
-
-// RevokeSession revokes a session.
-func (m *MemorySessionService) RevokeSession(ctx context.Context, sessionID string) error {
-	delete(m.sessions, sessionID)
-	return nil
-}
-
-// RevokeAllSessions revokes all sessions for a tenant/user.
-func (m *MemorySessionService) RevokeAllSessions(ctx context.Context, tenantID string, userID uint64) (int, error) {
-	if err := requireSessionScope(tenantID, userID); err != nil {
-		return 0, err
-	}
-	count := 0
-	for id, s := range m.sessions {
-		if s.TenantID == tenantID && s.UserID == userID {
-			delete(m.sessions, id)
-			count++
-		}
-	}
-	return count, nil
-}
-
-// RevokeOtherSessions revokes all sessions except the kept one.
-func (m *MemorySessionService) RevokeOtherSessions(ctx context.Context, tenantID, keepSessionID string) (int, error) {
-	count := 0
-	for id, s := range m.sessions {
-		if id != keepSessionID && (tenantID == "" || s.TenantID == tenantID) {
-			delete(m.sessions, id)
-			count++
-		}
-	}
-	return count, nil
 }
 
 // AddSession adds a session for testing.

@@ -1718,31 +1718,33 @@ message GetBackupCodeStatusResponse {
 // Session Service
 // =============================================================================
 
-// Session Service for managing user sessions
+// Session Service for managing the caller's own sessions. Every method needs
+// an authenticated caller and no permission: the handler refuses a session of
+// another account.
 service SessionService {
   // List sessions for a tenant/user
   rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse) {
-      option (qrdb.v1.permission) = "users:read";
+      option (qrdb.v1.permission) = "identity:gated";
   }
 
   // Get a specific session
   rpc GetSession(GetSessionRequest) returns (Session) {
-      option (qrdb.v1.permission) = "users:read";
+      option (qrdb.v1.permission) = "identity:gated";
   }
 
   // Revoke a specific session
   rpc RevokeSession(RevokeSessionRequest) returns (RevokeSessionResponse) {
-      option (qrdb.v1.permission) = "users:update";
+      option (qrdb.v1.permission) = "identity:gated";
   }
 
   // Revoke all sessions for a user/tenant
   rpc RevokeAllSessions(RevokeAllSessionsRequest) returns (RevokeAllSessionsResponse) {
-      option (qrdb.v1.permission) = "users:update";
+      option (qrdb.v1.permission) = "identity:gated";
   }
 
   // Revoke all sessions except the specified one
   rpc RevokeOtherSessions(RevokeOtherSessionsRequest) returns (RevokeOtherSessionsResponse) {
-      option (qrdb.v1.permission) = "users:update";
+      option (qrdb.v1.permission) = "identity:gated";
   }
 }
 

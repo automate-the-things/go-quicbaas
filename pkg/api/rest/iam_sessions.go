@@ -18,6 +18,7 @@ package rest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -25,6 +26,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -207,6 +210,24 @@ func (h *IAMHandler) CreateSession(w http.ResponseWriter, r *http.Request) {
 	RespondJSON(w, r, http.StatusCreated, response)
 }
 
+// sessionListLimit reads the optional limit query parameter of the session
+// lists, in parity with the gRPC ListSessions verb, whose request carries a
+// limit. Zero or absent means unlimited. A non-numeric or negative value is a
+// client error: it writes the 400 response and returns false.
+func sessionListLimit(w http.ResponseWriter, r *http.Request) (int, bool) {
+	rawLimit := r.URL.Query().Get("limit")
+	if rawLimit == "" {
+		return 0, true
+	}
+	limit, err := strconv.Atoi(rawLimit)
+	if err != nil || limit < 0 {
+		RespondIAMError(w, r, http.StatusBadRequest,
+			NewIAMAPIError(ErrBadRequest, "invalid limit parameter"))
+		return 0, false
+	}
+	return limit, true
+}
+
 // ListUserSessions handles GET /api/v1/tenants/{tenant_id}/users/{user_id}/sessions - List sessions for a user.
 func (h *IAMHandler) ListUserSessions(w http.ResponseWriter, r *http.Request) {
 	tenantID := chi.URLParam(r, "tenant_id")
@@ -225,18 +246,9 @@ func (h *IAMHandler) ListUserSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Optional limit query parameter — parity with the parameterized gRPC
-	// ListSessions verb, whose request carries a limit. Zero or absent means
-	// unlimited; a non-numeric or negative value is a client error.
-	limit := 0
-	if rawLimit := r.URL.Query().Get("limit"); rawLimit != "" {
-		parsed, parseErr := strconv.Atoi(rawLimit)
-		if parseErr != nil || parsed < 0 {
-			RespondIAMError(w, r, http.StatusBadRequest,
-				NewIAMAPIError(ErrBadRequest, "invalid limit parameter"))
-			return
-		}
-		limit = parsed
+	limit, ok := sessionListLimit(w, r)
+	if !ok {
+		return
 	}
 
 	// Get session manager from service
@@ -367,42 +379,47 @@ func (h *IAMHandler) ListSessions(w http.ResponseWriter, r *http.Request) {
 	// been removed; explicit user_id / tenant_id parameters from direct HTTP
 	// callers are validated against the principal instead. Cross-user
 	// listing is the admin surface: ListUserSessions. The Go SDK REST
-	// transport routes its parameterized Session/List verb there and emits
-	// no identity parameters here.
+	// transport names the requested identity here first, and calls the admin
+	// surface only when this route refuses it with 403.
+	//
+	// This route serves no session to a system-tenant caller. One that names
+	// an identity is refused as forbidden, so that the SDK goes on to the
+	// admin surface, which decides with users:read.
+	subject, ok := requireSubject(w, r)
+	if !ok {
+		return
+	}
+	query := r.URL.Query()
+	if qrdbsdk.IsSystemTenant(subject.TenantID) && (query.Get("tenant_id") != "" || query.Get("user_id") != "") {
+		RespondIAMError(w, r, http.StatusForbidden,
+			NewIAMAPIError(ErrForbidden, "this route lists only the sessions of a tenant's own user"))
+		return
+	}
 	subject, callerID, ok := h.server.requireTenantUserSubject(w, r)
 	if !ok {
 		return
 	}
-	if !queryIdentityMatches(w, r, subject, resolvedCallerAccount(callerID)) {
+	if !sessionQueryMatches(w, r, subject, callerID) {
 		return
 	}
-
-	// Get session manager from service
-	sessionMgr, ok := h.server.service.(interface {
-		GetSessionManager(ctx context.Context) (SessionManager, error)
-	})
+	limit, ok := sessionListLimit(w, r)
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
-			NewIAMAPIError(ErrInternalError, "session manager not available"))
 		return
 	}
 
-	mgr, err := sessionMgr.GetSessionManager(ctx)
-	if err != nil {
-		h.server.handleServiceError(w, r, err)
+	lister, ok := h.sessionLister(w, r)
+	if !ok {
 		return
 	}
-	if mgr == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
-			NewIAMAPIError(ErrInternalError, "session manager not initialized"))
+	// List sessions scoped to the authenticated caller: its session records,
+	// and its logins, which keep none.
+	sessions, err := lister.ListSessions(ctx, subject.TenantID, callerID)
+	if err != nil {
+		h.respondSessionListError(w, r, err)
 		return
 	}
-
-	// List sessions scoped to the authenticated caller.
-	sessions, err := mgr.List(ctx, callerID, subject.TenantID)
-	if err != nil {
-		h.server.handleServiceError(w, r, err)
-		return
+	if limit > 0 && len(sessions) > limit {
+		sessions = sessions[:limit]
 	}
 
 	// Sanitize sessions (remove sensitive data)
@@ -453,38 +470,15 @@ func (h *IAMHandler) GetSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get session manager
-	sessionMgr, ok := h.server.service.(interface {
-		GetSessionManager(ctx context.Context) (SessionManager, error)
-	})
+	lister, ok := h.sessionLister(w, r)
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
-			NewIAMAPIError(ErrInternalError, "session manager not available"))
 		return
 	}
-
-	mgr, err := sessionMgr.GetSessionManager(ctx)
+	// The lister refuses a session of another account or tenant. It only
+	// reads: an expired record stays where it is.
+	session, err := lister.GetSession(ctx, subject.TenantID, callerID, sessionID)
 	if err != nil {
-		h.server.handleServiceError(w, r, err)
-		return
-	}
-	if mgr == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
-			NewIAMAPIError(ErrInternalError, "session manager not initialized"))
-		return
-	}
-
-	// Get session
-	session, err := mgr.Get(ctx, sessionID)
-	if err != nil {
-		h.server.handleServiceError(w, r, err)
-		return
-	}
-
-	// Verify the session belongs to the authenticated caller.
-	if session.UserID != callerID || session.TenantID != subject.TenantID {
-		RespondIAMError(w, r, http.StatusForbidden,
-			NewIAMAPIError(ErrForbidden, "access denied"))
+		h.respondSessionListError(w, r, err)
 		return
 	}
 
@@ -517,8 +511,6 @@ func (h *IAMHandler) GetSession(w http.ResponseWriter, r *http.Request) {
 
 // RevokeSession handles DELETE /api/v1/iam/sessions/{id} - Revoke specific session.
 func (h *IAMHandler) RevokeSession(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
 	sessionID := chi.URLParam(r, "id")
 	if sessionID == "" {
 		RespondIAMError(w, r, http.StatusBadRequest,
@@ -533,161 +525,185 @@ func (h *IAMHandler) RevokeSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get session manager
-	sessionMgr, ok := h.server.service.(interface {
-		GetSessionManager(ctx context.Context) (SessionManager, error)
-	})
+	ender, ok := h.sessionEnder(w, r)
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
-			NewIAMAPIError(ErrInternalError, "session manager not available"))
 		return
 	}
-
-	mgr, err := sessionMgr.GetSessionManager(ctx)
-	if err != nil {
-		h.server.handleServiceError(w, r, err)
-		return
-	}
-	if mgr == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
-			NewIAMAPIError(ErrInternalError, "session manager not initialized"))
-		return
-	}
-
-	// Verify the session belongs to the authenticated caller.
-	session, err := mgr.Get(ctx, sessionID)
-	if err != nil {
-		h.server.handleServiceError(w, r, err)
-		return
-	}
-
-	if session.UserID != callerID || session.TenantID != subject.TenantID {
-		RespondIAMError(w, r, http.StatusForbidden,
-			NewIAMAPIError(ErrForbidden, "access denied"))
-		return
-	}
-
-	// Revoke session
-	if err := mgr.Revoke(ctx, sessionID); err != nil {
-		h.server.handleServiceError(w, r, err)
+	// The ender refuses a session of another account or tenant, and ends a
+	// session without a record by the id its tokens carry.
+	if err := ender.EndSession(r.Context(), subject.TenantID, callerID, sessionID); err != nil {
+		h.respondSessionEndError(w, r, err)
 		return
 	}
 
 	RespondNoContent(w, r)
 }
 
-// revokeCallerCredentials ends the access and refresh credentials the
-// caller's account (qrdb user id callerID) holds in tenantID, through the
-// OIDC provider that stored them. Only credentials whose recorded owner is
-// callerID are revoked: a subject string can name another account or
-// principal, so no pass selects by subject. It writes the error response and returns false when the provider is
-// unavailable (503) or a credential could not be revoked (500): a logout that
-// left a credential usable must not report success.
-func (h *IAMHandler) revokeCallerCredentials(w http.ResponseWriter, r *http.Request, tenantID string, callerID uint64) bool {
-	oidcProvider, ok := h.server.service.(interface {
-		GetOIDCProvider(ctx context.Context) (*iam.OIDCProvider, error)
-	})
+// sessionEnder returns what ends the caller's sessions: their session
+// records through the session manager and every access and refresh token
+// minted for them through the OIDC provider. It writes the error response
+// and returns false when either is unavailable: a session verb that cannot
+// end a session's tokens must not report success.
+func (h *IAMHandler) sessionEnder(w http.ResponseWriter, r *http.Request) (*iam.SessionEnder, bool) {
+	mgr, provider, ok := h.sessionStores(w, r, "credential revocation not available")
 	if !ok {
-		RespondIAMError(w, r, http.StatusServiceUnavailable,
-			NewIAMAPIError(ErrTemporarilyUnavailable, "credential revocation not available"))
-		return false
+		return nil, false
 	}
-	provider, err := oidcProvider.GetOIDCProvider(r.Context())
-	if err != nil || provider == nil {
-		RespondIAMError(w, r, http.StatusServiceUnavailable,
-			NewIAMAPIError(ErrTemporarilyUnavailable, "credential revocation not available"))
-		return false
-	}
-	// Credentials are owned by the account's immutable uid, which the caller
-	// resolved: the subject string differs by login method and can name
-	// another account.
-	if _, err := provider.RevokeSubjectCredentials(r.Context(), tenantID, callerID); err != nil {
-		h.server.logger.WithError(err).Error("iam.sessions: failed to revoke login credentials")
-		RespondIAMError(w, r, http.StatusInternalServerError,
-			NewIAMAPIError(ErrInternalError, "failed to revoke login credentials"))
-		return false
-	}
-	return true
+	return iam.NewSessionEnder(provider, iam.SessionManagerRecords(mgr)), true
 }
 
-// RevokeAllSessions handles DELETE /api/v1/iam/sessions - Revoke all of the
-// authenticated caller's sessions (logout everywhere).
-//
-// Without an except session it first ends the caller's access and refresh
-// credentials in its tenant, then deletes the caller's session records. It
-// refuses (503) when it cannot revoke credentials, and a revocation failure
-// (500) leaves the session records in place.
-func (h *IAMHandler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
-	// Identity comes exclusively from the authenticated Subject injected by
-	// the authz middleware chain (injectPrincipal). The legacy
-	// query-parameter identity fallback was an authentication bypass and has
-	// been removed; explicit user_id / tenant_id parameters from direct HTTP
-	// callers are validated against the principal instead. Cross-user
-	// revocation is the admin surface: RevokeAllUserSessions. The Go SDK
-	// REST transport routes its parameterized Session/RevokeAll verb there
-	// and emits no identity parameters here.
-	subject, callerID, ok := h.server.requireTenantUserSubject(w, r)
+// sessionLister returns what reads the caller's sessions: the records of the
+// session manager, and the logins the OIDC provider's tokens tell of. It writes
+// the error response and returns false when either is unavailable: a list
+// without the logins would be short.
+func (h *IAMHandler) sessionLister(w http.ResponseWriter, r *http.Request) (*iam.SessionLister, bool) {
+	mgr, provider, ok := h.sessionStores(w, r, sessionListingUnavailable)
 	if !ok {
-		return
+		return nil, false
 	}
-	if !queryIdentityMatches(w, r, subject, resolvedCallerAccount(callerID)) {
-		return
+	return iam.NewSessionLister(provider, iam.SessionManagerListRecords(mgr)), true
+}
+
+// sessionListingUnavailable is the 503 text of the session reads.
+const sessionListingUnavailable = "session listing not available"
+
+// respondSessionListError answers an error of the session lister.
+func (h *IAMHandler) respondSessionListError(w http.ResponseWriter, r *http.Request, err error) {
+	var (
+		input       *iam.SessionListInputError
+		refused     *iam.SessionEndRefusedError
+		unavailable *iam.SessionListUnavailableError
+	)
+	switch {
+	case errors.As(err, &input):
+		RespondIAMError(w, r, http.StatusBadRequest,
+			NewIAMAPIError(ErrBadRequest, input.Field+" is required"))
+	case errors.As(err, &refused):
+		RespondIAMError(w, r, http.StatusForbidden,
+			NewIAMAPIError(ErrForbidden, "access denied"))
+	case errors.As(err, &unavailable):
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
+			NewIAMAPIError(ErrTemporarilyUnavailable, sessionListingUnavailable))
+	default:
+		h.server.handleServiceError(w, r, err)
 	}
+}
 
-	// Check query parameter for "except" to keep current session
-	exceptSessionID := r.URL.Query().Get("except")
-
-	// Get session manager
+// sessionStores returns the session manager and the OIDC provider. It writes
+// the error response and returns false when either is missing; noProvider is
+// the 503 text for a missing provider.
+func (h *IAMHandler) sessionStores(w http.ResponseWriter, r *http.Request, noProvider string) (SessionManager, *iam.OIDCProvider, bool) {
+	ctx := r.Context()
 	sessionMgr, ok := h.server.service.(interface {
 		GetSessionManager(ctx context.Context) (SessionManager, error)
 	})
 	if !ok {
 		RespondIAMError(w, r, http.StatusInternalServerError,
 			NewIAMAPIError(ErrInternalError, "session manager not available"))
-		return
+		return nil, nil, false
 	}
-
 	mgr, err := sessionMgr.GetSessionManager(ctx)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
-		return
+		return nil, nil, false
 	}
 	if mgr == nil {
 		RespondIAMError(w, r, http.StatusInternalServerError,
 			NewIAMAPIError(ErrInternalError, "session manager not initialized"))
+		return nil, nil, false
+	}
+
+	oidcProvider, ok := h.server.service.(interface {
+		GetOIDCProvider(ctx context.Context) (*iam.OIDCProvider, error)
+	})
+	if !ok {
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
+			NewIAMAPIError(ErrTemporarilyUnavailable, noProvider))
+		return nil, nil, false
+	}
+	provider, err := oidcProvider.GetOIDCProvider(ctx)
+	if err != nil || provider == nil {
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
+			NewIAMAPIError(ErrTemporarilyUnavailable, noProvider))
+		return nil, nil, false
+	}
+	return mgr, provider, true
+}
+
+// respondSessionEndError answers an error of the session ender. The cause
+// goes to the log; the client gets a fixed text.
+func (h *IAMHandler) respondSessionEndError(w http.ResponseWriter, r *http.Request, err error) {
+	var (
+		input       *iam.SessionEndInputError
+		refused     *iam.SessionEndRefusedError
+		notFound    *iam.SessionEndNotFoundError
+		unavailable *iam.SessionEndUnavailableError
+		ambiguous   *iam.SessionEndAmbiguousError
+	)
+	switch {
+	case errors.As(err, &input):
+		RespondIAMError(w, r, http.StatusBadRequest,
+			NewIAMAPIError(ErrBadRequest, input.Field+" is required"))
+	case errors.As(err, &refused):
+		RespondIAMError(w, r, http.StatusForbidden,
+			NewIAMAPIError(ErrForbidden, "access denied"))
+	case errors.As(err, &notFound):
+		RespondIAMError(w, r, http.StatusNotFound,
+			NewIAMAPIError(ErrNotFound, "session not found"))
+	case errors.As(err, &unavailable):
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
+			NewIAMAPIError(ErrTemporarilyUnavailable, "credential revocation not available"))
+	case errors.As(err, &ambiguous):
+		RespondIAMError(w, r, http.StatusConflict,
+			NewIAMAPIError(ErrConflict, "the session cannot be told apart from another login; ending all sessions ends it"))
+	default:
+		h.server.logger.WithError(err).Error("iam.sessions: failed to end session")
+		RespondIAMError(w, r, http.StatusInternalServerError,
+			NewIAMAPIError(ErrInternalError, "failed to end session"))
+	}
+}
+
+// RevokeAllSessions handles DELETE /api/v1/iam/sessions - Revoke all of the
+// authenticated caller's sessions (logout everywhere).
+//
+// It ends the caller's access and refresh tokens in its tenant and then its
+// session records; with ?except= it ends every session but the kept one. It
+// refuses (503) when it cannot end tokens, and a token that could not be
+// ended (500) leaves the session records in place.
+func (h *IAMHandler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) {
+	// Identity comes exclusively from the authenticated Subject injected by
+	// the authz middleware chain (injectPrincipal). The legacy
+	// query-parameter identity fallback was an authentication bypass and has
+	// been removed; explicit user_id / tenant_id parameters from direct HTTP
+	// callers are validated against the principal instead. Cross-user
+	// revocation is the admin surface: RevokeAllUserSessions. The Go SDK
+	// REST transport routes its Session/RevokeAll verb here and always sends
+	// both parameters, so a call that names another account is refused.
+	subject, callerID, ok := h.server.requireTenantUserSubject(w, r)
+	if !ok {
+		return
+	}
+	if !sessionQueryMatches(w, r, subject, callerID) {
 		return
 	}
 
-	// Revoke sessions
-	if exceptSessionID != "" {
-		// Verify the exception session belongs to the authenticated caller.
-		session, err := mgr.Get(ctx, exceptSessionID)
-		if err != nil {
-			h.server.handleServiceError(w, r, err)
-			return
-		}
-		if session.UserID != callerID || session.TenantID != subject.TenantID {
-			RespondIAMError(w, r, http.StatusForbidden,
-				NewIAMAPIError(ErrForbidden, "access denied"))
-			return
-		}
+	// Check query parameter for "except" to keep current session
+	exceptSessionID := r.URL.Query().Get("except")
 
-		err = mgr.RevokeAllExcept(ctx, callerID, subject.TenantID, exceptSessionID)
-		if err != nil {
-			h.server.handleServiceError(w, r, err)
-			return
-		}
+	ender, ok := h.sessionEnder(w, r)
+	if !ok {
+		return
+	}
+	var err error
+	if exceptSessionID != "" {
+		// The ender refuses a kept session of another account or tenant.
+		_, err = ender.EndOtherSessions(r.Context(), subject.TenantID, callerID, exceptSessionID)
 	} else {
-		if !h.revokeCallerCredentials(w, r, subject.TenantID, callerID) {
-			return
-		}
-		err = mgr.RevokeAllForUser(ctx, callerID, subject.TenantID)
-		if err != nil {
-			h.server.handleServiceError(w, r, err)
-			return
-		}
+		_, err = ender.EndUserSessions(r.Context(), subject.TenantID, callerID)
+	}
+	if err != nil {
+		h.respondSessionEndError(w, r, err)
+		return
 	}
 
 	RespondNoContent(w, r)
@@ -695,7 +711,9 @@ func (h *IAMHandler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) {
 
 // RevokeOtherSessions handles POST /api/v1/iam/sessions/revoke-others -
 // Revoke all of the authenticated caller's sessions except the one named in
-// the request body.
+// the request body. The body may name the tenant too: one that is not the
+// caller's is refused, because the caller's own sessions would be another
+// answer than the one asked for.
 func (h *IAMHandler) RevokeOtherSessions(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -717,15 +735,22 @@ func (h *IAMHandler) RevokeOtherSessions(w http.ResponseWriter, r *http.Request)
 	}
 	defer r.Body.Close()
 
-	var currentSessionID string
+	var currentSessionID, tenantID string
 	if len(body) > 0 {
 		var req struct {
 			KeepSessionID string `json:"keep_session_id,omitempty"`
+			TenantID      string `json:"tenant_id,omitempty"`
 		}
 
 		if err := json.Unmarshal(body, &req); err == nil {
 			currentSessionID = req.KeepSessionID
+			tenantID = req.TenantID
 		}
+	}
+	if tenantID != "" && tenantID != subject.TenantID {
+		RespondIAMError(w, r, http.StatusForbidden,
+			NewIAMAPIError(ErrForbidden, "tenant_id does not match authenticated tenant"))
+		return
 	}
 	if currentSessionID == "" {
 		RespondIAMError(w, r, http.StatusBadRequest,
@@ -733,43 +758,13 @@ func (h *IAMHandler) RevokeOtherSessions(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Get session manager
-	sessionMgr, ok := h.server.service.(interface {
-		GetSessionManager(ctx context.Context) (SessionManager, error)
-	})
+	ender, ok := h.sessionEnder(w, r)
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
-			NewIAMAPIError(ErrInternalError, "session manager not available"))
 		return
 	}
-
-	mgr, err := sessionMgr.GetSessionManager(ctx)
-	if err != nil {
-		h.server.handleServiceError(w, r, err)
-		return
-	}
-	if mgr == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
-			NewIAMAPIError(ErrInternalError, "session manager not initialized"))
-		return
-	}
-
-	// Verify the session to keep belongs to the authenticated caller.
-	session, err := mgr.Get(ctx, currentSessionID)
-	if err != nil {
-		h.server.handleServiceError(w, r, err)
-		return
-	}
-	if session.UserID != callerID || session.TenantID != subject.TenantID {
-		RespondIAMError(w, r, http.StatusForbidden,
-			NewIAMAPIError(ErrForbidden, "access denied"))
-		return
-	}
-
-	// Revoke all other sessions
-	err = mgr.RevokeAllExcept(ctx, callerID, subject.TenantID, currentSessionID)
-	if err != nil {
-		h.server.handleServiceError(w, r, err)
+	// The ender refuses a kept session of another account or tenant.
+	if _, err := ender.EndOtherSessions(ctx, subject.TenantID, callerID, currentSessionID); err != nil {
+		h.respondSessionEndError(w, r, err)
 		return
 	}
 

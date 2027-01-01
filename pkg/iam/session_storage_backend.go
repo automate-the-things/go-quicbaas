@@ -179,6 +179,27 @@ func (s *BackendSessionStorage) GetSessionsByUser(ctx context.Context, tenantID 
 	return sessions, nil
 }
 
+// ListSessionIDsByUser returns the ids of every stored session of a user,
+// expired ones too. An index entry whose record is gone is left out.
+func (s *BackendSessionStorage) ListSessionIDsByUser(ctx context.Context, tenantID string, userID uint64) ([]string, error) {
+	ctx = withTenant(ctx, tenantID)
+	indexed, err := s.sessionIDsForUser(ctx, tenantID, userID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(indexed))
+	for _, id := range indexed {
+		if _, err := s.kv.Get(ctx, sessionRecKey(id)); err != nil {
+			if dberrors.IsNotFound(err) {
+				continue
+			}
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
 // UpdateSession decodes the tenant, verifies existence, and overwrites.
 func (s *BackendSessionStorage) UpdateSession(ctx context.Context, session *Session) error {
 	if session == nil || session.ID == "" {

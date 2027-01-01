@@ -3040,6 +3040,9 @@ type mockSessionManager struct {
 
 	// listedUserID captures the account List was scoped to.
 	listedUserID uint64
+
+	// revokedIDs captures the session records Revoke deleted.
+	revokedIDs []string
 }
 
 func (m *mockSessionManager) Create(ctx context.Context, session *iam.SessionExt) error {
@@ -3051,6 +3054,15 @@ func (m *mockSessionManager) List(ctx context.Context, userID uint64, tenantID s
 	return m.sessions, m.listErr
 }
 
+// Lookup and ListAll answer as Get and List do.
+func (m *mockSessionManager) Lookup(ctx context.Context, sessionID string) (*iam.SessionExt, error) {
+	return m.Get(ctx, sessionID)
+}
+
+func (m *mockSessionManager) ListAll(ctx context.Context, userID uint64, tenantID string) ([]*iam.SessionExt, error) {
+	return m.List(ctx, userID, tenantID)
+}
+
 func (m *mockSessionManager) Get(ctx context.Context, sessionID string) (*iam.SessionExt, error) {
 	if m.getErr != nil {
 		return nil, m.getErr
@@ -3060,11 +3072,16 @@ func (m *mockSessionManager) Get(ctx context.Context, sessionID string) (*iam.Se
 			return s, nil
 		}
 	}
-	return nil, errors.New("session not found")
+	// An unknown id is not found, as the real session manager answers it.
+	return nil, iam.ErrSessionNotFound
 }
 
 func (m *mockSessionManager) Revoke(ctx context.Context, sessionID string) error {
-	return m.revokeErr
+	if m.revokeErr != nil {
+		return m.revokeErr
+	}
+	m.revokedIDs = append(m.revokedIDs, sessionID)
+	return nil
 }
 
 func (m *mockSessionManager) UpdateActivity(ctx context.Context, sessionID string) error {
@@ -3322,7 +3339,7 @@ func TestIAM91_ListSessions_Success(t *testing.T) {
 	mgr := &mockSessionManager{sessions: []*iam.SessionExt{
 		{ID: "s1", UserID: 30001, TenantID: "t1", Created: now, LastActive: now, ExpiresAt: now.Add(time.Hour)},
 	}}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
@@ -3339,7 +3356,7 @@ func TestIAM91_GetSession_Success(t *testing.T) {
 	mgr := &mockSessionManager{sessions: []*iam.SessionExt{
 		{ID: "s1", UserID: 30001, TenantID: "t1", Created: now, LastActive: now, ExpiresAt: now.Add(time.Hour)},
 	}}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
@@ -3357,7 +3374,7 @@ func TestIAM91_RevokeSession_Success(t *testing.T) {
 	mgr := &mockSessionManager{sessions: []*iam.SessionExt{
 		{ID: "s1", UserID: 30001, TenantID: "t1", Created: now, LastActive: now, ExpiresAt: now.Add(time.Hour)},
 	}}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
@@ -3368,6 +3385,7 @@ func TestIAM91_RevokeSession_Success(t *testing.T) {
 	w := httptest.NewRecorder()
 	handler.RevokeSession(w, req)
 	assert.Equal(t, http.StatusNoContent, w.Code)
+	assert.Equal(t, []string{"s1"}, mgr.revokedIDs)
 }
 
 func TestIAM91_RevokeAllSessions_Success(t *testing.T) {
@@ -3389,7 +3407,7 @@ func TestIAM91_RevokeOtherSessions_Success(t *testing.T) {
 	mgr := &mockSessionManager{sessions: []*iam.SessionExt{
 		{ID: "s1", UserID: 30001, TenantID: "t1", Created: now, LastActive: now, ExpiresAt: now.Add(time.Hour)},
 	}}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 

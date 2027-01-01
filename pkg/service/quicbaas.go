@@ -32,6 +32,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"google.golang.org/grpc/metadata"
+
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
@@ -40,6 +42,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/backup"
 	"github.com/jeremyhahn/go-quicbaas/pkg/cache"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -3522,25 +3525,149 @@ func (a *authService) sessionAuthority(ctx context.Context) (*iam.OIDCProvider, 
 	return provider, nil
 }
 
+// logoutCaller returns the verified caller of a sign-out, from the
+// authenticated subject of the context and never from the token to sign out.
+// The account comes from the resolver the session verbs use. A service token
+// names no account, whatever user its subject names, so its caller carries only
+// the credential the request was authenticated with.
+func (a *authService) logoutCaller(ctx context.Context) (iam.SessionCaller, error) {
+	subject, ok := auth.SubjectFromContext(ctx)
+	if !ok || !subject.Authenticated {
+		return iam.SessionCaller{}, &logoutFailedError{
+			message: "the caller is not authenticated",
+			cause:   &CallerAccountRefusedError{Reason: "no authenticated caller"},
+		}
+	}
+	if auth.IsUnboundTokenSubject(qrdbsdk.IdentityFromContext(ctx)) {
+		return iam.SessionCaller{TenantID: subject.TenantID, Credential: requestBearer(ctx)}, nil
+	}
+	userID, err := a.svc.ResolveCallerAccount(ctx, subject)
+	if err != nil {
+		return iam.SessionCaller{}, err
+	}
+	return iam.SessionCaller{TenantID: subject.TenantID, UserID: userID}, nil
+}
+
+// requestBearer returns the bearer token the request presented, or "". It
+// proves nothing by itself: it is read only for a caller a bearer token
+// authenticated. go-qrdb puts the Authorization value on the context for its
+// transports; a gRPC server of this project reads it from the metadata, where
+// the scheme may be missing.
+func requestBearer(ctx context.Context) string {
+	raw := qrdbsdk.HTTPAuthorizationFromContext(ctx)
+	if raw == "" {
+		if values := metadata.ValueFromIncomingContext(ctx, "authorization"); len(values) > 0 {
+			raw = values[0]
+		}
+	}
+	const scheme = "Bearer "
+	if len(raw) >= len(scheme) && strings.EqualFold(raw[:len(scheme)], scheme) {
+		raw = raw[len(scheme):]
+	}
+	return strings.TrimSpace(raw)
+}
+
+// Logout signs out a login of the caller: it ends the session's refresh token
+// with the access token. A token of another account is refused, and so is a
+// call without an authenticated caller. Without a session record store it is
+// refused as unavailable and revokes nothing.
 func (a *authService) Logout(ctx context.Context, req *LogoutRequest) (*LogoutResponse, error) {
 	provider, err := a.sessionAuthority(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := provider.RevokeSessionToken(ctx, req.AccessToken); err != nil {
-		return &LogoutResponse{
-			Success: false,
-			Message: "failed to revoke token",
-		}, &errors.QBError{
-			Code: errors.ErrUnauthorized,
-			Op:   "service.Logout",
-			Err:  err,
-		}
+	sessions, err := a.svc.GetSessionManager(ctx)
+	if err != nil {
+		return a.logoutFailed(errors.ErrUnavailable, logoutUnavailableMessage, err)
+	}
+	caller, err := a.logoutCaller(ctx)
+	if err != nil {
+		return a.logoutCallerRefused(err)
+	}
+	ender := iam.NewSessionEnder(provider, iam.SessionManagerRecords(sessions))
+	if err := ender.EndBearerSession(ctx, caller, req.AccessToken); err != nil {
+		return a.logoutRefused(err)
 	}
 	return &LogoutResponse{
 		Success: true,
 		Message: "Successfully logged out",
 	}, nil
+}
+
+const logoutUnavailableMessage = "session ending is not available"
+
+// logoutFailedError is a sign-out failure that is not the bearer's fault. Its
+// text is fixed, because transports show it; the cause is only unwrapped.
+type logoutFailedError struct {
+	message string
+	cause   error
+}
+
+func (e *logoutFailedError) Error() string { return e.message }
+
+func (e *logoutFailedError) Unwrap() error { return e.cause }
+
+// logoutCallerRefused answers a sign-out whose caller could not be named.
+func (a *authService) logoutCallerRefused(err error) (*LogoutResponse, error) {
+	var unauthenticated *logoutFailedError
+	switch {
+	case stderrors.As(err, &unauthenticated):
+		return a.logoutFailed(errors.ErrUnauthorized, unauthenticated.message, err)
+	case IsCallerAccountRefused(err):
+		return a.logoutFailed(errors.ErrForbidden, "the caller is not a user", err)
+	}
+	return a.logoutFailed(errors.ErrStorage, "failed to resolve the caller", err)
+}
+
+// logoutRefused maps an error of iam.SessionEnder.EndBearerSession to the
+// answer of a sign-out. Only a bearer that does not validate is unauthorized.
+func (a *authService) logoutRefused(err error) (*LogoutResponse, error) {
+	var (
+		ambiguous   *iam.SessionEndAmbiguousError
+		unavailable *iam.SessionEndUnavailableError
+		signingKey  *iam.SigningKeyRefreshTimeoutError
+		unknownKID  *iam.UnknownKIDRefreshTimeoutError
+		input       *iam.SessionEndInputError
+		refused     *iam.SessionEndRefusedError
+		notFound    *iam.SessionEndNotFoundError
+		store       *iam.SessionEndError
+		check       *iam.TokenRevocationCheckError
+	)
+	switch {
+	case stderrors.As(err, &ambiguous):
+		return a.logoutFailed(errors.ErrConflict,
+			"the session cannot be told apart from another login; ending all sessions ends it", err)
+	case stderrors.As(err, &unavailable), stderrors.As(err, &signingKey), stderrors.As(err, &unknownKID):
+		return a.logoutFailed(errors.ErrUnavailable, logoutUnavailableMessage, err)
+	case stderrors.As(err, &input):
+		return a.logoutFailed(errors.ErrInvalidInput, "the access token names no tenant", err)
+	case stderrors.As(err, &refused):
+		return a.logoutFailed(errors.ErrForbidden, "the session belongs to another account", err)
+	case stderrors.As(err, &notFound):
+		return a.logoutFailed(errors.ErrNotFound, "session not found", err)
+	case stderrors.As(err, &store), stderrors.As(err, &check):
+		return a.logoutFailed(errors.ErrStorage, "failed to end the session", err)
+	}
+	return &LogoutResponse{
+		Success: false,
+		Message: "failed to revoke token",
+	}, &errors.QBError{
+		Code: errors.ErrUnauthorized,
+		Op:   "service.Logout",
+		Err:  err,
+	}
+}
+
+// logoutFailed logs cause and answers with the fixed message.
+func (a *authService) logoutFailed(code errors.ErrorCode, message string, cause error) (*LogoutResponse, error) {
+	a.svc.logger.WithFields(map[string]interface{}{
+		"error": cause.Error(),
+	}).Error("auth: sign-out failed")
+	return &LogoutResponse{Success: false, Message: message}, &errors.QBError{
+		Code: code,
+		Op:   "service.Logout",
+		Err:  &logoutFailedError{message: message, cause: cause},
+	}
 }
 
 func (a *authService) RefreshToken(ctx context.Context, req *RefreshTokenRequest) (*RefreshTokenResponse, error) {

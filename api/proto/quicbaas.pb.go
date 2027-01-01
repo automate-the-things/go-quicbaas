@@ -10312,7 +10312,7 @@ const file_api_proto_quicbaas_proto_rawDesc = "" +
 	"\x0eEncryptionType\x12\x1f\n" +
 	"\x1bENCRYPTION_TYPE_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14ENCRYPTION_TYPE_NONE\x10\x01\x12\x1a\n" +
-	"\x16ENCRYPTION_TYPE_AES256\x10\x022\x94,\n" +
+	"\x16ENCRYPTION_TYPE_AES256\x10\x022\x8c,\n" +
 	"\bQuicBaaS\x12D\n" +
 	"\x03Put\x12\x17.quicbaas.v1.PutRequest\x1a\x18.quicbaas.v1.PutResponse\"\n" +
 	"\xc2\xf3\x18\x06kv:put\x12D\n" +
@@ -10352,8 +10352,8 @@ const file_api_proto_quicbaas_proto_rawDesc = "" +
 	"\rRestoreBackup\x12!.quicbaas.v1.RestoreBackupRequest\x1a\".quicbaas.v1.RestoreBackupResponse\"\x12\xc2\xf3\x18\x0ebackup:restore\x12f\n" +
 	"\fDeleteBackup\x12 .quicbaas.v1.DeleteBackupRequest\x1a!.quicbaas.v1.DeleteBackupResponse\"\x11\xc2\xf3\x18\rbackup:delete\x12f\n" +
 	"\fVerifyBackup\x12 .quicbaas.v1.VerifyBackupRequest\x1a!.quicbaas.v1.VerifyBackupResponse\"\x11\xc2\xf3\x18\rbackup:verify\x12>\n" +
-	"\x05Login\x12\x19.quicbaas.v1.LoginRequest\x1a\x1a.quicbaas.v1.LoginResponse\x12]\n" +
-	"\x06Logout\x12\x1a.quicbaas.v1.LogoutRequest\x1a\x1b.quicbaas.v1.LogoutResponse\"\x1a\xc2\xf3\x18\x16user_authfactors:login\x12o\n" +
+	"\x05Login\x12\x19.quicbaas.v1.LoginRequest\x1a\x1a.quicbaas.v1.LoginResponse\x12U\n" +
+	"\x06Logout\x12\x1a.quicbaas.v1.LogoutRequest\x1a\x1b.quicbaas.v1.LogoutResponse\"\x12\xc2\xf3\x18\x0eidentity:gated\x12o\n" +
 	"\fRefreshToken\x12 .quicbaas.v1.RefreshTokenRequest\x1a!.quicbaas.v1.RefreshTokenResponse\"\x1a\xc2\xf3\x18\x16user_authfactors:login\x12r\n" +
 	"\rValidateToken\x12!.quicbaas.v1.ValidateTokenRequest\x1a\".quicbaas.v1.ValidateTokenResponse\"\x1a\xc2\xf3\x18\x16user_authfactors:login\x12x\n" +
 	"\x0fIntrospectToken\x12#.quicbaas.v1.IntrospectTokenRequest\x1a$.quicbaas.v1.IntrospectTokenResponse\"\x1a\xc2\xf3\x18\x16user_authfactors:login\x12_\n" +

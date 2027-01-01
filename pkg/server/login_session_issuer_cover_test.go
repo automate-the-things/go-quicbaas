@@ -7,11 +7,13 @@ package server
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
 
 	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
@@ -159,7 +161,7 @@ func TestOIDCSessionIssuer_IssueResolveRoundTrip(t *testing.T) {
 	provider, users := newTestOIDCProviderWithUsers(t)
 	seedSessionUser(t, users, "acme", "user-42", []string{"admin", "reader"})
 	issuer := newOIDCSessionIssuer()
-	issuer.SetProvider(provider)
+	issuer.SetProvider(provider, newTestSessionRecords(t))
 	ctx := context.Background()
 
 	// The roles reaching the bearer come from the seeded record, not from this
@@ -222,7 +224,7 @@ func TestOIDCSessionIssuer_ResolveNamesAccountByVerifiedUserID(t *testing.T) {
 	adminID := strconv.FormatUint(admin.ID, 10)
 	seedSessionUser(t, users, "acme", adminID, []string{"reader"})
 	issuer := newOIDCSessionIssuer()
-	issuer.SetProvider(provider)
+	issuer.SetProvider(provider, newTestSessionRecords(t))
 
 	// Email is the only subject login key (go-quicbaas#377): the numeric
 	// username names nobody, so it can neither log in nor shadow the admin.
@@ -261,7 +263,7 @@ func TestOIDCSessionIssuer_IssueWithoutMetadata(t *testing.T) {
 	provider, users := newTestOIDCProviderWithUsers(t)
 	seedSessionUser(t, users, "system", "u", []string{"admin"})
 	issuer := newOIDCSessionIssuer()
-	issuer.SetProvider(provider)
+	issuer.SetProvider(provider, newTestSessionRecords(t))
 
 	token, _, err := issuer.Issue(context.Background(), &qrdbauth.Identity{Subject: "u@example.test", TenantID: "system"})
 	if err != nil {
@@ -280,7 +282,7 @@ func TestOIDCSessionIssuer_IssueWithDPoPFromContext(t *testing.T) {
 	// principal — the join runs first.
 	seedSessionUser(t, users, "t", "u", []string{"admin"})
 	issuer := newOIDCSessionIssuer()
-	issuer.SetProvider(provider)
+	issuer.SetProvider(provider, newTestSessionRecords(t))
 
 	// An invalid DPoP proof must fail closed (the bindSessionDPoP error path).
 	ctx := iam.ContextWithLoginDPoP(context.Background(), &iam.LoginDPoP{
@@ -298,7 +300,7 @@ func TestOIDCSessionIssuer_Revoke(t *testing.T) {
 	provider, users := newTestOIDCProviderWithUsers(t)
 	seedSessionUser(t, users, "system", "u", []string{"admin"})
 	issuer := newOIDCSessionIssuer()
-	issuer.SetProvider(provider)
+	issuer.SetProvider(provider, newTestSessionRecords(t))
 	ctx := context.Background()
 
 	token, _, err := issuer.Issue(ctx, &qrdbauth.Identity{Subject: "u@example.test", TenantID: "system"})
@@ -310,11 +312,107 @@ func TestOIDCSessionIssuer_Revoke(t *testing.T) {
 	}
 }
 
+// newTestSessionRecords returns the records of an empty session store.
+func newTestSessionRecords(t *testing.T) iam.SessionRecords {
+	t.Helper()
+	manager, err := iam.NewSessionManager(iam.WithSessionStorage(iam.NewMemorySessionExtStorage()))
+	if err != nil {
+		t.Fatalf("NewSessionManager: %v", err)
+	}
+	return iam.SessionManagerRecords(manager)
+}
+
+// Revoke ends the refresh token of the bearer's session, and no other login of
+// the account.
+func TestOIDCSessionIssuer_RevokeEndsTheRefreshToken(t *testing.T) {
+	provider, users := newTestOIDCProviderWithUsers(t)
+	seedSessionUser(t, users, "system", "u", []string{"admin"})
+	issuer := newOIDCSessionIssuer()
+	issuer.SetProvider(provider, newTestSessionRecords(t))
+	ctx := context.Background()
+
+	login := func() (access, refresh string) {
+		access, _, err := issuer.Issue(ctx, &qrdbauth.Identity{Subject: "u@example.test", TenantID: "system"})
+		if err != nil {
+			t.Fatalf("Issue: %v", err)
+		}
+		refresh, _, err = provider.IssueRefreshForSessionBearer(ctx, access)
+		if err != nil {
+			t.Fatalf("IssueRefreshForSessionBearer: %v", err)
+		}
+		return access, refresh
+	}
+	access, refresh := login()
+	otherAccess, otherRefresh := login()
+
+	if err := issuer.Revoke(ctx, access); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	if _, err := issuer.Resolve(ctx, access); err == nil {
+		t.Error("the signed-out bearer still resolves")
+	}
+	if _, err := provider.RefreshSession(ctx, iam.SessionRefreshRequest{RefreshToken: refresh}); err == nil {
+		t.Error("the refresh token of the signed-out session still renews")
+	}
+	if _, err := issuer.Resolve(ctx, otherAccess); err != nil {
+		t.Errorf("the other login's bearer: %v", err)
+	}
+	if _, err := provider.RefreshSession(ctx, iam.SessionRefreshRequest{RefreshToken: otherRefresh}); err != nil {
+		t.Errorf("the other login's refresh token: %v", err)
+	}
+}
+
+// Revoke gets the bearer without a proof of its key, so it refuses one that is
+// bound to a key and ends nothing.
+func TestOIDCSessionIssuer_RevokeRefusesABoundBearer(t *testing.T) {
+	provider, users := newTestOIDCProviderWithUsers(t)
+	seedSessionUser(t, users, "system", "u", []string{"admin"})
+	issuer := newOIDCSessionIssuer()
+	issuer.SetProvider(provider, newTestSessionRecords(t))
+	key := newOwnDPoPKey(t)
+	proof := key.renewal(t, "")
+	ctx := iam.ContextWithLoginDPoP(context.Background(), &iam.LoginDPoP{
+		Proof: proof.DPoPProof, Method: proof.DPoPMethod, URI: proof.DPoPURI,
+	})
+	access, _, err := issuer.Issue(ctx, &qrdbauth.Identity{Subject: "u@example.test", TenantID: "system"})
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	var invalid *qrdbtransport.InvalidBearerError
+	if err := issuer.Revoke(context.Background(), access); !errors.As(err, &invalid) {
+		t.Fatalf("Revoke = %v, want InvalidBearerError", err)
+	}
+	if _, err := issuer.Resolve(context.Background(), access); err != nil {
+		t.Errorf("a refused sign-out revoked the bearer: %v", err)
+	}
+}
+
+// Without session records Revoke is refused as unavailable; it does not fall
+// back to the bearer alone.
+func TestOIDCSessionIssuer_RevokeWithoutRecordsIsUnavailable(t *testing.T) {
+	provider, users := newTestOIDCProviderWithUsers(t)
+	seedSessionUser(t, users, "system", "u", []string{"admin"})
+	issuer := newOIDCSessionIssuer()
+	issuer.SetProvider(provider, nil)
+	ctx := context.Background()
+	access, _, err := issuer.Issue(ctx, &qrdbauth.Identity{Subject: "u@example.test", TenantID: "system"})
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	var unavailable *iam.SessionEndUnavailableError
+	if err := issuer.Revoke(ctx, access); !errors.As(err, &unavailable) {
+		t.Fatalf("Revoke = %v, want SessionEndUnavailableError", err)
+	}
+	if _, err := issuer.Resolve(ctx, access); err != nil {
+		t.Errorf("a refused sign-out revoked the bearer: %v", err)
+	}
+}
+
 // Resolve surfaces the provider's validation error for a malformed bearer.
 func TestOIDCSessionIssuer_ResolveInvalidToken(t *testing.T) {
 	provider := newTestOIDCProvider(t)
 	issuer := newOIDCSessionIssuer()
-	issuer.SetProvider(provider)
+	issuer.SetProvider(provider, newTestSessionRecords(t))
 
 	if _, err := issuer.Resolve(context.Background(), "garbage.token.value"); err == nil {
 		t.Fatal("Resolve of malformed token should error")

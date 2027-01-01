@@ -19,9 +19,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -85,16 +83,6 @@ func oidcProviderFor(ctx context.Context, svc service.QuicBaaS) (*iam.OIDCProvid
 		return nil, NewServiceNotConfiguredError("Auth.OIDC")
 	}
 	return provider, nil
-}
-
-// authSubject returns the authenticated subject a "current user" verb acts
-// for. Without one there is no user to answer for, so the call is denied.
-func authSubject(ctx context.Context, method string) (interfaces.Subject, error) {
-	subject, bound := auth.SubjectFromContext(ctx)
-	if !bound {
-		return subject, NewPermissionDeniedError(authServiceName, method, "no authenticated subject")
-	}
-	return subject, nil
 }
 
 func handleBeginFederatedLogin(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
@@ -253,24 +241,31 @@ func handleAuthGetSession(ctx context.Context, svc service.QuicBaaS, req interfa
 	if err != nil {
 		return nil, err
 	}
+	if err := requireOwnSession(ctx, svc, mgr, id, authServiceName, "GetSession"); err != nil {
+		return nil, err
+	}
 	s, err := mgr.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if subject, bound := auth.SubjectFromContext(ctx); bound {
-		if err := requireSessionOwner(subject, s, "GetSession"); err != nil {
-			return nil, err
-		}
-	}
 	return authSessionToSDK(s), nil
 }
 
-func handleAuthListSessions(ctx context.Context, svc service.QuicBaaS, _ interface{}) (interface{}, error) {
-	subject, err := authSubject(ctx, "ListSessions")
+// authSessionOwner returns the caller's account for a "current user" session
+// verb. The host process is no user, so its call is denied.
+func authSessionOwner(ctx context.Context, svc service.QuicBaaS, method string) (sessionOwner, error) {
+	owner, bound, err := callerSessionOwner(ctx, svc, authServiceName, method)
 	if err != nil {
-		return nil, err
+		return sessionOwner{}, err
 	}
-	userID, err := parseIAMUserID(authServiceName, "ListSessions", subject.ID)
+	if !bound {
+		return sessionOwner{}, NewPermissionDeniedError(authServiceName, method, "no authenticated subject")
+	}
+	return owner, nil
+}
+
+func handleAuthListSessions(ctx context.Context, svc service.QuicBaaS, _ interface{}) (interface{}, error) {
+	owner, err := authSessionOwner(ctx, svc, "ListSessions")
 	if err != nil {
 		return nil, err
 	}
@@ -278,7 +273,7 @@ func handleAuthListSessions(ctx context.Context, svc service.QuicBaaS, _ interfa
 	if err != nil {
 		return nil, err
 	}
-	sessions, err := mgr.List(ctx, userID, subject.TenantID)
+	sessions, err := mgr.List(ctx, owner.userID, owner.tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -300,40 +295,22 @@ func handleAuthRevokeSession(ctx context.Context, svc service.QuicBaaS, req inte
 		return nil, NewInvalidRequestTypeError(authServiceName, "RevokeSession",
 			"struct with SessionID field", typeNameOf(req))
 	}
-	mgr, err := sessionManagerFor(ctx, svc)
-	if err != nil {
-		return nil, err
-	}
-	// Ownership is checked before the revoke: a denied caller must not be
-	// able to destroy a session it was never allowed to see.
-	if subject, bound := auth.SubjectFromContext(ctx); bound {
-		s, getErr := mgr.Get(ctx, id)
-		if getErr != nil {
-			return nil, getErr
-		}
-		if err := requireSessionOwner(subject, s, "RevokeSession"); err != nil {
-			return nil, err
-		}
-	}
-	return nil, mgr.Revoke(ctx, id)
+	return nil, endOneSession(ctx, svc, id, authServiceName, "RevokeSession")
 }
 
-// handleAuthRevokeAllSessions revokes every session of the authenticated
-// subject and, like RevokeSession, answers nil on success.
+// handleAuthRevokeAllSessions ends every session of the authenticated
+// subject with its tokens and, like RevokeSession, answers nil on success.
 func handleAuthRevokeAllSessions(ctx context.Context, svc service.QuicBaaS, _ interface{}) (interface{}, error) {
-	subject, err := authSubject(ctx, "RevokeAllSessions")
+	owner, err := authSessionOwner(ctx, svc, "RevokeAllSessions")
 	if err != nil {
 		return nil, err
 	}
-	userID, err := parseIAMUserID(authServiceName, "RevokeAllSessions", subject.ID)
+	ender, _, err := sessionEnderFor(ctx, svc)
 	if err != nil {
 		return nil, err
 	}
-	mgr, err := sessionManagerFor(ctx, svc)
-	if err != nil {
-		return nil, err
-	}
-	return nil, mgr.RevokeAllForUser(ctx, userID, subject.TenantID)
+	_, err = ender.EndUserSessions(ctx, owner.tenantID, owner.userID)
+	return nil, sessionEndError(err, authServiceName, "RevokeAllSessions")
 }
 
 // authSessionToSDK maps a stored session onto the SDK shape. The token and

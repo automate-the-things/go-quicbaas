@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -424,4 +425,29 @@ func TestIAMSessionRevokeAllCommand_MissingTenantFlag_NinetyBoost(t *testing.T) 
 	err := runIAMSessionRevokeAllCommand(cmd, []string{})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "--tenant flag is required")
+}
+
+// TestIAMSessionCommands_HelpNamesOwnSessions proves that the help of the
+// session commands speaks of the signed-in user's own sessions and offers no
+// other user's.
+func TestIAMSessionCommands_HelpNamesOwnSessions(t *testing.T) {
+	group := newIAMSessionCommand()
+	assert.Contains(t, group.Long, "signed-in user's own sessions")
+	assert.Contains(t, group.Long, "needs no permission")
+
+	subcommands := group.Commands()
+	require.Len(t, subcommands, 4)
+	for _, cmd := range subcommands {
+		t.Run(cmd.Name(), func(t *testing.T) {
+			assert.Contains(t, cmd.Long, "your own")
+			assert.NotContains(t, cmd.Long, "--user")
+			assert.NotContains(t, cmd.Long, "specific user")
+		})
+	}
+
+	for _, cmd := range []*cobra.Command{newIAMSessionListCommand(), newIAMSessionRevokeAllCommand()} {
+		flag := cmd.Flags().Lookup("user")
+		require.NotNil(t, flag, "%s keeps its --user flag", cmd.Name())
+		assert.Contains(t, flag.Usage, "ID of the signed-in user", cmd.Name())
+	}
 }

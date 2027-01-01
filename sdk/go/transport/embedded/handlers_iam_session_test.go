@@ -20,6 +20,7 @@ import (
 	"time"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -31,7 +32,14 @@ import (
 // structural seam the embedded dispatch uses.
 type mockQuicBaaSWithSessions struct {
 	service.QuicBaaS
+	sessionAccounts
 	sessions service.SessionManager
+	oidc     *iam.OIDCProvider
+	oidcErr  error
+}
+
+func (m *mockQuicBaaSWithSessions) GetOIDCProvider(_ context.Context) (*iam.OIDCProvider, error) {
+	return m.oidc, m.oidcErr
 }
 
 func (m *mockQuicBaaSWithSessions) GetSessionManager(_ context.Context) (service.SessionManager, error) {
@@ -55,6 +63,7 @@ type embeddedRevokeAllEnvelope struct {
 }
 
 type embeddedRevokeOthersEnvelope struct {
+	TenantID      string
 	KeepSessionID string
 }
 
@@ -64,7 +73,8 @@ func newSessionTestService(t *testing.T) (*mockQuicBaaSWithSessions, service.Ses
 	if err != nil {
 		t.Fatalf("NewSessionManager failed: %v", err)
 	}
-	return &mockQuicBaaSWithSessions{sessions: mgr}, mgr
+	provider, _ := newSessionEndProvider(t)
+	return &mockQuicBaaSWithSessions{sessions: mgr, oidc: provider, sessionAccounts: newSessionAccounts()}, mgr
 }
 
 func seedSession(t *testing.T, mgr service.SessionManager, id string, userID uint64, tenantID string) *iam.SessionExt {
@@ -220,7 +230,7 @@ func TestHandleIAMSessionRevoke(t *testing.T) {
 	ctx := context.Background()
 	seedSession(t, mgr, "sess-1", 10001, "t-1")
 
-	if _, err := handleIAMSessionRevoke(ctx, svc, &embeddedSessionIDEnvelope{SessionID: "sess-1"}); err != nil {
+	if _, err := handleIAMSessionRevoke(subjectCtx("10001", "t-1"), svc, &embeddedSessionIDEnvelope{SessionID: "sess-1"}); err != nil {
 		t.Fatalf("handleIAMSessionRevoke failed: %v", err)
 	}
 	sessions, err := mgr.List(ctx, 10001, "t-1")
@@ -312,7 +322,7 @@ func TestHandleIAMSessionRevokeAll(t *testing.T) {
 	seedSession(t, mgr, "s2", 10001, "t-1")
 	seedSession(t, mgr, "other", 10002, "t-1")
 
-	if _, err := handleIAMSessionRevokeAll(ctx, svc, &embeddedRevokeAllEnvelope{TenantID: "t-1", UserID: "10001"}); err != nil {
+	if _, err := handleIAMSessionRevokeAll(subjectCtx("10001", "t-1"), svc, &embeddedRevokeAllEnvelope{TenantID: "t-1", UserID: "10001"}); err != nil {
 		t.Fatalf("handleIAMSessionRevokeAll failed: %v", err)
 	}
 
@@ -342,8 +352,8 @@ func TestHandleIAMSessionRevokeAll_BadRequest(t *testing.T) {
 	}
 }
 
-// RevokeOthers names only the session to keep; the handler must derive the
-// owning user and tenant from that session rather than from caller input.
+// RevokeOthers names only the session to keep; the user and the tenant are the
+// caller's.
 func TestHandleIAMSessionRevokeOthers(t *testing.T) {
 	svc, mgr := newSessionTestService(t)
 	ctx := context.Background()
@@ -351,7 +361,7 @@ func TestHandleIAMSessionRevokeOthers(t *testing.T) {
 	seedSession(t, mgr, "drop-1", 10001, "t-1")
 	seedSession(t, mgr, "drop-2", 10001, "t-1")
 
-	if _, err := handleIAMSessionRevokeOthers(ctx, svc, &embeddedRevokeOthersEnvelope{KeepSessionID: "keep"}); err != nil {
+	if _, err := handleIAMSessionRevokeOthers(subjectCtx("10001", "t-1"), svc, &embeddedRevokeOthersEnvelope{KeepSessionID: "keep"}); err != nil {
 		t.Fatalf("handleIAMSessionRevokeOthers failed: %v", err)
 	}
 
@@ -366,7 +376,7 @@ func TestHandleIAMSessionRevokeOthers(t *testing.T) {
 
 func TestHandleIAMSessionRevokeOthers_Errors(t *testing.T) {
 	svc, _ := newSessionTestService(t)
-	ctx := context.Background()
+	ctx := subjectCtx("10001", "t-1")
 
 	tests := []struct {
 		name string
@@ -413,6 +423,8 @@ func subjectCtx(userID, tenantID string) context.Context {
 	return auth.SubjectIntoContext(context.Background(), interfaces.Subject{
 		ID:       userID,
 		TenantID: tenantID,
+
+		Authenticated: true,
 	})
 }
 
@@ -497,6 +509,47 @@ func TestHandleIAMSessionList_DeniesMismatchedIdentity(t *testing.T) {
 				t.Errorf("returned %d sessions, want the subject's own one", len(page.Sessions))
 			}
 		})
+	}
+}
+
+// A user ID of digits names an account: a caller whose username is the digits
+// of another account's ID is refused for that number.
+func TestHandleIAMSession_NumericUserIDIsAnAccount(t *testing.T) {
+	svc, mgr := newSessionTestService(t)
+	svc.accounts["10002"] = 10001
+	seedSession(t, mgr, "own", 10001, "t-1")
+	ctx := subjectCtx("10002", "t-1")
+
+	_, err := handleIAMSessionList(ctx, svc, &embeddedListSessionsEnvelope{Request: &iamsdk.ListSessionsRequest{UserID: "10002"}})
+	var denied *PermissionDeniedError
+	if !errors.As(err, &denied) {
+		t.Errorf("List: err = %v, want PermissionDeniedError", err)
+	}
+	_, err = handleIAMSessionRevokeAll(ctx, svc, &embeddedRevokeAllEnvelope{UserID: "10002"})
+	if !errors.As(err, &denied) {
+		t.Errorf("RevokeAll: err = %v, want PermissionDeniedError", err)
+	}
+	out, err := handleIAMSessionList(ctx, svc, &embeddedListSessionsEnvelope{Request: &iamsdk.ListSessionsRequest{UserID: "10001"}})
+	if err != nil {
+		t.Fatalf("List of the own account: %v", err)
+	}
+	if page := out.(*iamsdk.ListSessionsResponse); len(page.Sessions) != 1 {
+		t.Errorf("returned %d sessions, want the caller's own one", len(page.Sessions))
+	}
+}
+
+// A negative limit or offset is an invalid input.
+func TestHandleIAMSessionList_NegativePage(t *testing.T) {
+	svc, mgr := newSessionTestService(t)
+	seedSession(t, mgr, "own", 10001, "t-1")
+	for name, req := range map[string]*iamsdk.ListSessionsRequest{
+		"limit":  {Limit: -1},
+		"offset": {Offset: -1},
+	} {
+		_, err := handleIAMSessionList(subjectCtx("10001", "t-1"), svc, &embeddedListSessionsEnvelope{Request: req})
+		if !sdkerrors.IsInvalidInput(err) {
+			t.Errorf("negative %s: err = %v, want an invalid input", name, err)
+		}
 	}
 }
 

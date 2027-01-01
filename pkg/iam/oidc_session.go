@@ -266,7 +266,9 @@ func isPrincipalLookupMiss(err error) bool {
 // RevokeSessionToken revokes a session bearer previously issued by
 // IssueSessionToken. Unlike Revoke (the RFC 7009 OAuth2 endpoint, which
 // authenticates an OAuth client), this is the internal logout path for a
-// ceremony-issued session token: it revokes by token value directly.
+// ceremony-issued session token: it revokes by token value directly. It ends
+// this one token and nothing else; a login's refresh token goes on renewing. A
+// sign-out goes through SessionEnder.EndBearerSession, which ends both.
 func (p *OIDCProvider) RevokeSessionToken(ctx context.Context, token string) error {
 	return p.tokenService.RevokeToken(ctx, token)
 }
@@ -325,42 +327,6 @@ func (p *OIDCProvider) RevokeSessionRefreshForBearer(ctx context.Context, refres
 		return fmt.Errorf("iam.OIDCProvider.RevokeSessionRefreshForBearer: revoke refresh credential %s: %w", stored.JTI, err)
 	}
 	return nil
-}
-
-// RevokeOwnerBearers revokes the unrevoked access and refresh tokens owned by
-// account uid in tenantID, except those minted for keepSessionID (none kept
-// when it is empty), and returns how many it revoked. Tokens are matched on
-// their recorded owner (see tokenOwner), never on the subject string, which
-// differs by login method and can name another account or principal. The
-// first revoke error is returned.
-func (p *OIDCProvider) RevokeOwnerBearers(ctx context.Context, tenantID string, uid uint64, keepSessionID string) (int, error) {
-	if tenantID == "" || uid == 0 {
-		return 0, errors.New("iam.OIDCProvider.RevokeOwnerBearers: tenant and account are required")
-	}
-	ctx = withTokenTenant(ctx, tenantID)
-	storage := p.tokenService.storage
-	tokens, err := storage.ListTokensByOwner(ctx, tenantID, uid)
-	if err != nil {
-		return 0, err
-	}
-	revoked := 0
-	for _, token := range tokens {
-		if token == nil || token.Revoked || !tokenOwnedBy(token, tenantID, uid) {
-			continue
-		}
-		sid := token.SessionID
-		if sid == "" && token.Session != nil {
-			sid = token.Session.SessionID
-		}
-		if keepSessionID != "" && sid == keepSessionID {
-			continue
-		}
-		if err := storage.RevokeToken(ctx, token.JTI); err != nil {
-			return revoked, err
-		}
-		revoked++
-	}
-	return revoked, nil
 }
 
 // bindSessionDPoP verifies a DPoP proof presented with a factor login and

@@ -42,10 +42,13 @@ func newIAMSessionCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "session",
 		Short: "Session management commands",
-		Long: `Manage user sessions within a tenant.
+		Long: `Manage the signed-in user's own sessions within a tenant.
 
 Sessions represent active authentication contexts for users. Each session
 tracks login information including device details, IP address, and activity.
+
+The commands act only as the signed-in user. Reading one of your own sessions
+and ending your own sessions needs no permission.
 
 All session commands require the --tenant flag to specify the tenant context.`,
 	}
@@ -63,8 +66,8 @@ All session commands require the --tenant flag to specify the tenant context.`,
 func newIAMSessionListCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List all active sessions for the current user",
-		Long: `List all active sessions for the current user within a tenant.
+		Short: "List your own active sessions",
+		Long: `List your own active sessions within a tenant.
 
 Displays session information including creation time, last activity,
 IP address, and user agent.
@@ -82,7 +85,7 @@ Examples:
 	}
 
 	cmd.Flags().IntVar(&sessionLimit, "limit", 0, "Maximum number of sessions to return (0 = unlimited)")
-	cmd.Flags().StringVar(&sessionUserID, "user", "", "User ID to list sessions for (defaults to current user from token)")
+	cmd.Flags().StringVar(&sessionUserID, "user", "", "ID of the signed-in user (read from the token by default)")
 
 	return cmd
 }
@@ -101,7 +104,7 @@ func runIAMSessionListCommand(cmd *cobra.Command, args []string) error {
 		var err error
 		userID, err = getCurrentUserID()
 		if err != nil {
-			return errors.Wrapf(err, errors.ErrInvalidInput, "iam.session.list", "failed to get current user ID; use --user flag to specify user")
+			return errors.Wrapf(err, errors.ErrInvalidInput, "iam.session.list", "failed to get current user ID; use --user flag to give the ID of the signed-in user")
 		}
 	}
 
@@ -176,8 +179,8 @@ func runIAMSessionListCommand(cmd *cobra.Command, args []string) error {
 func newIAMSessionGetCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "get <id>",
-		Short: "Get details about a specific session",
-		Long: `Retrieve detailed information about a specific session.
+		Short: "Get details about one of your own sessions",
+		Long: `Retrieve detailed information about one of your own sessions.
 
 Examples:
   # Get session details
@@ -244,11 +247,11 @@ func runIAMSessionGetCommand(cmd *cobra.Command, args []string) error {
 func newIAMSessionRevokeCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "revoke <id>",
-		Short: "Revoke a specific session",
-		Long: `Revoke a specific session, logging out that session.
+		Short: "Revoke one of your own sessions",
+		Long: `Revoke one of your own sessions, logging out that session.
 
 WARNING: This will immediately invalidate the session and require
-the user to authenticate again.
+you to authenticate again on that device.
 
 Examples:
   # Revoke session with confirmation
@@ -308,8 +311,8 @@ func runIAMSessionRevokeCommand(cmd *cobra.Command, args []string) error {
 func newIAMSessionRevokeAllCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "revoke-all",
-		Short: "Revoke all sessions (logout everywhere)",
-		Long: `Revoke all active sessions for the current user.
+		Short: "Revoke all your own sessions (logout everywhere)",
+		Long: `Revoke all your own active sessions.
 
 This is equivalent to "logout everywhere" and will invalidate all
 active sessions. By default, this also revokes the current session.
@@ -323,9 +326,6 @@ Examples:
   # Revoke all sessions with confirmation
   quicbaas iam session revoke-all --tenant acme-corp
 
-  # Revoke all sessions for a specific user
-  quicbaas iam session revoke-all --tenant acme-corp --user user_abc123
-
   # Revoke all sessions except current
   quicbaas iam session revoke-all --tenant acme-corp --keep-current
 
@@ -335,7 +335,7 @@ Examples:
 	}
 
 	cmd.Flags().BoolVar(&sessionKeepCurrent, "keep-current", false, "Keep the current session active")
-	cmd.Flags().StringVar(&sessionUserID, "user", "", "User ID to revoke sessions for (defaults to current user from token)")
+	cmd.Flags().StringVar(&sessionUserID, "user", "", "ID of the signed-in user (read from the token by default)")
 
 	return cmd
 }
@@ -397,7 +397,7 @@ func runIAMSessionRevokeAllCommand(cmd *cobra.Command, args []string) error {
 			var err error
 			userID, err = getCurrentUserID()
 			if err != nil {
-				return errors.Wrapf(err, errors.ErrInvalidInput, "iam.session.revoke-all", "failed to get current user ID; use --user flag to specify user")
+				return errors.Wrapf(err, errors.ErrInvalidInput, "iam.session.revoke-all", "failed to get current user ID; use --user flag to give the ID of the signed-in user")
 			}
 		}
 

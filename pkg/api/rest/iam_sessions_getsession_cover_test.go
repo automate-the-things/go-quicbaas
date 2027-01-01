@@ -56,7 +56,7 @@ func TestGetSession_SuccessWithDeviceInfo(t *testing.T) {
 			},
 		},
 	}}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
@@ -83,7 +83,7 @@ func TestGetSession_SuccessWithDeviceInfo(t *testing.T) {
 // returns an error from Get, which is surfaced via handleServiceError.
 func TestGetSession_ManagerError(t *testing.T) {
 	mgr := &mockSessionManager{getErr: stderrors.New("backend unavailable")}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
@@ -106,7 +106,7 @@ func TestGetSession_CrossUserDenied(t *testing.T) {
 	mgr := &mockSessionManager{sessions: []*iam.SessionExt{
 		{ID: "sess-1", UserID: 40001, TenantID: "t1"},
 	}}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
@@ -128,7 +128,7 @@ func TestGetSession_CrossTenantDenied(t *testing.T) {
 	mgr := &mockSessionManager{sessions: []*iam.SessionExt{
 		{ID: "sess-1", UserID: 30001, TenantID: "other-tenant"},
 	}}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
@@ -149,7 +149,7 @@ func TestListSessions_QueryParamCrossUserDenied(t *testing.T) {
 	mgr := &mockSessionManager{sessions: []*iam.SessionExt{
 		{ID: "sess-1", UserID: 40001, TenantID: "t1"},
 	}}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
@@ -169,7 +169,7 @@ func TestListSessions_QueryParamsMatchingSubject(t *testing.T) {
 	mgr := &mockSessionManager{sessions: []*iam.SessionExt{
 		{ID: "sess-1", UserID: 30001, TenantID: "t1", Created: now, LastActive: now, ExpiresAt: now.Add(time.Hour)},
 	}}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
@@ -188,7 +188,7 @@ func TestRevokeOtherSessions_ForeignKeepDenied(t *testing.T) {
 	mgr := &mockSessionManager{sessions: []*iam.SessionExt{
 		{ID: "foreign", UserID: 40001, TenantID: "t1"},
 	}}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 

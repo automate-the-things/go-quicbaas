@@ -27,9 +27,9 @@ import (
 )
 
 // TestMCPToolContributor_MatchesTheToolTable proves the MCP share of the
-// derived permission set is exactly the resource:action of every non-public
-// mapped tool, read from the tool table itself, and never the identity-gated
-// sentinel the public tools carry.
+// derived permission set is exactly the resource:action of every mapped tool,
+// read from the tool table itself, and never the identity-gated sentinel the
+// public and the caller-owned tools carry.
 func TestMCPToolContributor_MatchesTheToolTable(t *testing.T) {
 	want := map[string]struct{}{}
 	var public int

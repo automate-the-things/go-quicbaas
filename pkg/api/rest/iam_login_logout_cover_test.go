@@ -83,6 +83,30 @@ func TestLogout_ConfigError(t *testing.T) {
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
+// A sign-out that could not reach its stores is retried, an ambiguous session
+// is a conflict, and a token that is not the caller's is forbidden.
+func TestLogout_ServiceCodes(t *testing.T) {
+	for code, want := range map[qberrors.ErrorCode]int{
+		qberrors.ErrUnavailable: http.StatusServiceUnavailable,
+		qberrors.ErrConflict:    http.StatusConflict,
+		qberrors.ErrForbidden:   http.StatusForbidden,
+		qberrors.ErrStorage:     http.StatusInternalServerError,
+	} {
+		handler, server, cleanup := setupIAMHandler(t)
+		mockSvc := server.service.(*testutil.MockQuicBaaS)
+		mockSvc.On("Logout", mock.Anything, mock.Anything).Return(nil,
+			qberrors.New(code, "auth", "secret-cause")).Once()
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", nil)
+		req.Header.Set("Authorization", "Bearer tok")
+		w := httptest.NewRecorder()
+		handler.Logout(w, req)
+		assert.Equal(t, want, w.Code)
+		assert.NotContains(t, w.Body.String(), "secret-cause")
+		cleanup()
+	}
+}
+
 func TestLogout_GenericError(t *testing.T) {
 	handler, server, cleanup := setupIAMHandler(t)
 	defer cleanup()

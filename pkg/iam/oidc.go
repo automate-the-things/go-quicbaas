@@ -1372,7 +1372,9 @@ func (p *OIDCProvider) handleRefreshTokenGrant(ctx context.Context, req *TokenRe
 	}
 	// The account's revocation generation fences this renewal as it fences
 	// RefreshSession: a refresh credential stored before the account's last
-	// logout-all is refused even if the sweep's listing missed it.
+	// logout-all is refused even if the sweep's listing missed it. It is read
+	// once and stamped on both new tokens, so a logout-all that lands while
+	// this renewal runs refuses them too.
 	owner := tokenOwner(token)
 	if owner == 0 {
 		owner = userID
@@ -1424,7 +1426,14 @@ func (p *OIDCProvider) handleRefreshTokenGrant(ctx context.Context, req *TokenRe
 	tenantCtx := withTokenTenant(ctx, token.TenantID)
 	var accessJTI string
 	resp, err := p.generateTokenResponseForSession(ctx, user, token.ClientID, scopes, "", "", cnf,
-		grantSession{ID: refreshedSessionID(token), Renewal: true, RefreshScopes: token.Scopes, mintedAccessJTI: &accessJTI})
+		grantSession{
+			ID:                   refreshedSessionID(token),
+			Renewal:              true,
+			RefreshScopes:        token.Scopes,
+			RevocationGeneration: generation,
+			RenewalChain:         renewalChain(token),
+			mintedAccessJTI:      &accessJTI,
+		})
 	if err != nil {
 		if accessJTI != "" {
 			revokeAbandoned(tenantCtx, p.tokenService.storage, token.TenantID, accessJTI, "refresh_token_grant")
@@ -1502,6 +1511,20 @@ func refreshedSessionID(token *Token) string {
 	return token.Session.SessionID
 }
 
+// renewalChain returns the chain a renewal of a refresh token's record stores
+// in the new tokens (see Token.RenewalChain): the record's own, or its JTI when
+// it is the first of the chain. A record with a session id has no chain, since
+// its renewals share that id.
+func renewalChain(token *Token) string {
+	if token == nil || refreshedSessionID(token) != "" {
+		return ""
+	}
+	if token.RenewalChain != "" {
+		return token.RenewalChain
+	}
+	return token.JTI
+}
+
 // defaultAudienceForClient resolves the configured default service audience for
 // the given OAuth client, returning "" when the client is unknown, has no
 // default configured, or the stored default fails validation. It is used by the
@@ -1562,6 +1585,16 @@ type grantSession struct {
 	// §4.3.3). Nil means the refresh token carries the access token's scope.
 	RefreshScopes []string
 
+	// RevocationGeneration is the account revocation generation a renewal
+	// checked the presented credential with. Both new tokens are stamped with
+	// it, so a logout-all that lands after the check refuses them. Nil stamps
+	// the current generation.
+	RevocationGeneration *uint64
+
+	// RenewalChain is stored in the records of both new tokens (see
+	// Token.RenewalChain). Empty for a grant that is no renewal.
+	RenewalChain string
+
 	// mintedAccessJTI, when set, receives the JTI of the access token this
 	// grant minted, so a caller that fails after minting can revoke it.
 	mintedAccessJTI *string
@@ -1618,6 +1651,9 @@ func (p *OIDCProvider) generateTokenResponseForSession(ctx context.Context, user
 		ClientID:     clientID,
 		Scope:        joinScopes(scopes),
 		Confirmation: cnf,
+
+		RevocationGeneration: session.RevocationGeneration,
+		RenewalChain:         session.RenewalChain,
 	}
 
 	accessToken, err := p.tokenService.GenerateAccessToken(ctx, accessClaims)
@@ -1667,15 +1703,22 @@ func (p *OIDCProvider) generateTokenResponseForSession(ctx context.Context, user
 	if session.RefreshScopes != nil {
 		refreshScopes = session.RefreshScopes
 	}
-	refreshToken, err := p.tokenService.GenerateRefreshToken(ctx, SessionRefreshOptions{
+	refreshToken, err := p.tokenService.refreshForStoredAccess(ctx, accessJTI, SessionRefreshOptions{
 		Subject:  strconv.FormatUint(user.ID, 10),
 		TenantID: user.TenantID,
 		ClientID: clientID,
 		Scopes:   refreshScopes,
 		Session:  refreshSession,
+
+		RevocationGeneration: session.RevocationGeneration,
+		RenewalChain:         session.RenewalChain,
 	})
+	var ended *SessionRefreshRejectedError
+	if errors.As(err, &ended) {
+		return nil, errors.Join(NewOAuthError(ErrOAuthInvalidGrant, "the session was ended"), err)
+	}
 	if err != nil {
-		return nil, NewOAuthError(ErrOAuthServerError, "failed to generate refresh token")
+		return nil, errors.Join(NewOAuthError(ErrOAuthServerError, "failed to generate refresh token"), err)
 	}
 
 	response := &TokenResponse{

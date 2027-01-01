@@ -862,6 +862,10 @@ per user (`pkg/api/rest/routes_iam.go`; also over gRPC, MCP and Unix), under
 
 ## Session Management API
 
+Any signed-in user may call these verbs, over every transport, without a
+permission; they reach only the caller's own sessions. A call without an
+authenticated caller is answered `401`.
+
 ### List Sessions
 
 ```
@@ -869,7 +873,27 @@ GET /api/v1/iam/sessions
 Authorization: Bearer <access_token>
 ```
 
-Returns all active sessions for the authenticated user.
+Query Parameters:
+| Parameter | Description |
+|-----------|-------------|
+| `limit` | Maximum number of sessions to return; `0` or absent is unlimited (optional) |
+| `tenant_id`, `user_id` | Must name the caller when given (optional); a `user_id` of digits is an account ID, any other value the token subject or the username |
+
+Returns all active sessions of the authenticated user, newest first, or the
+first `limit` of them. Every login with a live access or refresh token is
+listed, and a renewed login stays one entry. The `id` of an entry reads the
+session and ends it. A login stores no session record, so `ip_address`,
+`user_agent` and `device_info` of its entry are empty, and its times are those
+of its tokens. A login whose tokens carry no session ID is not listed; ending
+all sessions ends it.
+
+| Status | Meaning |
+|--------|---------|
+| `200` | The sessions |
+| `400` | `limit` is negative or not a number, or the caller belongs to no tenant |
+| `403` | `user_id` or `tenant_id` is not the caller's, the caller is not a user, or a caller of the system tenant gives either parameter |
+| `500` | The sessions could not be read; no partial list is returned |
+| `503` | No OIDC provider is available, or the store has no leader at the moment; the call can be repeated |
 
 Response:
 ```json
@@ -896,12 +920,38 @@ GET /api/v1/iam/sessions/{session_id}
 Authorization: Bearer <access_token>
 ```
 
+Returns one session of the caller, by an `id` from the list: a session record,
+or a login that has a live token.
+
+| Status | Meaning |
+|--------|---------|
+| `200` | The session |
+| `400` | The caller belongs to no tenant |
+| `403` | The caller's own session is expired (`session expired`), the session record belongs to another account or tenant, or the caller is not a user |
+| `404` | The id names no session record and no live login of the caller |
+| `500` | The session could not be read |
+| `503` | No OIDC provider is available, or the store has no leader at the moment; the call can be repeated |
+
 ### Revoke Session
 
 ```
 DELETE /api/v1/iam/sessions/{session_id}
 Authorization: Bearer <access_token>
 ```
+
+Ends one session of the caller together with every access and refresh token
+issued for it. A login stores no session record; such a session is ended by the
+session id its tokens carry. The caller ends only their own sessions.
+
+| Status | Meaning |
+|--------|---------|
+| `204` | The session is ended |
+| `400` | The caller belongs to no tenant |
+| `403` | The session record belongs to another account or tenant, or the caller is not a user |
+| `404` | The id names no session of the caller |
+| `409` | The session cannot be told apart from another login, and nothing is ended; ending all sessions ends it |
+| `500` | The session could not be ended; the call can be repeated |
+| `503` | No OIDC provider is available; nothing is ended |
 
 ### Revoke All Sessions
 
@@ -915,6 +965,21 @@ Query Parameters:
 |-----------|-------------|
 | `except` | Session ID to keep active (optional) |
 
+Ends every session of the caller together with their access and refresh tokens.
+With `except`, the named session and its tokens go on; it must be the caller's
+own. The caller ends only their own sessions: a `user_id` or `tenant_id`
+parameter that names anyone else is refused.
+
+| Status | Meaning |
+|--------|---------|
+| `204` | The sessions are ended |
+| `400` | The caller belongs to no tenant |
+| `403` | `user_id` or `tenant_id` is not the caller's, the record of the `except` session belongs to another account or tenant, or the caller is not a user |
+| `404` | Only with `except`: the id names no session of the caller; nothing is ended |
+| `409` | Only with `except`: the kept session cannot be told apart from another login; nothing is ended |
+| `500` | Not every session could be ended; the call can be repeated |
+| `503` | No OIDC provider is available; nothing is ended |
+
 ### Revoke Other Sessions
 
 ```
@@ -923,9 +988,61 @@ Authorization: Bearer <access_token>
 Content-Type: application/json
 
 {
+  "tenant_id": "acme",
   "keep_session_id": "sess_current123"
 }
 ```
+
+`tenant_id` is optional and must be the caller's own tenant when given.
+
+Ends every session of the caller except `keep_session_id`, together with their
+access and refresh tokens. The kept session and its tokens go on. The caller
+ends only their own sessions, and the kept session must be one of them.
+
+| Status | Meaning |
+|--------|---------|
+| `200` | The other sessions are ended; the body names `kept_session_id` |
+| `400` | `keep_session_id` is missing, or the caller belongs to no tenant |
+| `403` | `tenant_id` is not the caller's, the record of the kept session belongs to another account or tenant, or the caller is not a user; nothing is ended |
+| `404` | `keep_session_id` names no session of the caller; nothing is ended |
+| `409` | The kept session cannot be told apart from another login; nothing is ended |
+| `500` | Not every session could be ended; the call can be repeated |
+| `503` | No OIDC provider is available; nothing is ended |
+
+### Sign Out
+
+```
+POST /api/v1/iam/logout
+Authorization: Bearer <access_token>
+```
+
+Ends the login the access token belongs to, with its access and refresh tokens
+and its session record. Other logins of the caller go on. The access token that
+authorized the request is ended last, so a sign-out that failed can be repeated
+with it.
+
+Over gRPC, a sign-out and the `SessionService` methods take a token that is
+bound to a client certificate (`cnf` `x5t#S256`) only on a connection that
+presents that certificate. Without it, with another certificate and over the
+Unix socket the call is `Unauthenticated` and nothing is ended.
+
+An access token issued before the upgrade does not record its renewal chain.
+While one of the account is live, ending or keeping a single session can be refused with the
+conflict below; ending all sessions works, and the refusal stops when that
+token expires.
+
+In the embedded SDK transport the host must bind the caller's identity: a call
+that ends a session without one is refused with a permission error and ends
+nothing.
+
+| Status | Meaning |
+|--------|---------|
+| `200` | The login is ended |
+| `400` | No access token is given |
+| `403` | The access token belongs to another account or tenant; nothing is ended |
+| `409` | The login cannot be told apart from another one; ending all sessions ends it |
+| `500` | The login could not be ended; the call can be repeated |
+| `503` | Credential revocation is not available |
 
 ---
 
