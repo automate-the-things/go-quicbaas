@@ -44,13 +44,16 @@ import (
 
 const rotationRoutePattern = "/api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret"
 
-// appManagerService is a service whose application manager is apps.
+// appManagerService is a service whose application manager is apps. It counts
+// the handlers that asked for the manager.
 type appManagerService struct {
 	service.QuicBaaS
-	apps *iam.AppManager
+	apps  *iam.AppManager
+	asked int
 }
 
 func (s *appManagerService) GetAppManager(context.Context) (*iam.AppManager, error) {
+	s.asked++
 	return s.apps, nil
 }
 
@@ -104,10 +107,11 @@ func rotationRoute(t *testing.T, authorizer qrdbsdk.Authorizer, server *rest.Ser
 // registered REST route, with a platform-token issuer the route trusts.
 type rotationRouteFixture struct {
 	appRotationFixture
-	server *rest.Server
-	issuer *platformBearerTestIssuer
-	users  *storedUsers
-	now    time.Time
+	server  *rest.Server
+	service *appManagerService
+	issuer  *platformBearerTestIssuer
+	users   *storedUsers
+	now     time.Time
 }
 
 func newRotationRouteFixture(t *testing.T) rotationRouteFixture {
@@ -128,8 +132,8 @@ func newRotationRouteFixture(t *testing.T) rotationRouteFixture {
 	require.NoError(t, err)
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 	require.NoError(t, err)
-	f.server, err = rest.NewServer(
-		&appManagerService{QuicBaaS: testutil.NewMockQuicBaaS(), apps: f.apps}, rest.DefaultConfig(), log)
+	f.service = &appManagerService{QuicBaaS: testutil.NewMockQuicBaaS(), apps: f.apps}
+	f.server, err = rest.NewServer(f.service, rest.DefaultConfig(), log)
 	require.NoError(t, err)
 	f.server.SetModuleTokenAuthorizer(validator)
 	return f
@@ -148,8 +152,10 @@ func (f rotationRouteFixture) storeUser(t *testing.T, name string, attributes ma
 
 // rotate asks route to rotate the secret of a new application that holds
 // scope, with a signed bearer of subject that carries scopes, and fails unless
-// the answer is want and only a 200 replaced the secret.
-func (f rotationRouteFixture) rotate(t *testing.T, route http.Handler, subject string, userID uint64, scopes []string, scope string, want int) {
+// the answer is want and only a 200 replaced the secret. It reports whether the
+// route admitted the request to the handler: the manager decides the route's
+// permission again, and its refusal is a 403 too.
+func (f rotationRouteFixture) rotate(t *testing.T, route http.Handler, subject string, userID uint64, scopes []string, scope string, want int) (admitted bool) {
 	t.Helper()
 	claims := platformBearerTestClaims{
 		issuer:   "https://issuer.example",
@@ -167,13 +173,15 @@ func (f rotationRouteFixture) rotate(t *testing.T, route http.Handler, subject s
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/acme/apps/"+app.ClientID+"/rotate-secret", nil)
 	req.Header.Set("Authorization", "Bearer "+f.issuer.sign(t, claims))
 	rec := httptest.NewRecorder()
+	asked := f.service.asked
 	route.ServeHTTP(rec, req)
+	admitted = f.service.asked > asked
 
 	require.Equal(t, want, rec.Code, rec.Body.String())
 	_, err := f.apps.ValidateClient(context.Background(), app.ClientID, app.ClientSecret)
 	if want != http.StatusOK {
 		require.NoError(t, err, "a refused rotation keeps the secret")
-		return
+		return admitted
 	}
 	require.Error(t, err, "a rotation replaces the secret")
 	var rotated struct {
@@ -182,6 +190,7 @@ func (f rotationRouteFixture) rotate(t *testing.T, route http.Handler, subject s
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &rotated))
 	_, err = f.apps.ValidateClient(context.Background(), app.ClientID, rotated.ClientSecret)
 	require.NoError(t, err)
+	return admitted
 }
 
 // denyWithoutClearance denies subject the permissions of resource while the
@@ -197,17 +206,18 @@ func denyWithoutClearance(subject, resource string) *iam.Policy {
 // attributes: a policy that denies the route's permission, and not the
 // application's scope, to a caller without an attribute refuses a service
 // token and a user without attributes, whose signed bearer carries the
-// permission. So does the record of a user named like the service, whose
-// attribute or role counts for that user only. A user who has the attribute,
-// and a service the policy does not deny, rotate.
+// permission. So does the attribute of a user named like the service, which
+// counts for that user only. The route itself refuses, before the handler. A
+// user who has the attribute, and a service the policy does not deny, rotate.
+//
+// A same-named user's role cannot change the answer to this policy, so
+// TestAppRotationRoute_ServiceTokenOfSameNamedUser and
+// TestNodeAuthorizer_TokenAttributes prove that it does not count.
 func TestAppRotationRoute_MissingAttributeDeny(t *testing.T) {
 	f := newRotationRouteFixture(t)
 	serviceID := f.registerApp(t, "service", "kv:get").ClientID
 	withAttribute := f.registerApp(t, "service-with-attribute", "kv:get").ClientID
 	f.storeUser(t, withAttribute, map[string]string{"clearance": "high"})
-	withRole := f.registerApp(t, "service-with-role", "kv:get").ClientID
-	f.storeUser(t, withRole, nil)
-	f.users.byName[withRole].RoleIDs = []string{"kv-reader"}
 	route := rotationRoute(t, f.s.capturedNodeAuthorizer(), f.server, f.users)
 
 	for _, tc := range []struct {
@@ -221,7 +231,6 @@ func TestAppRotationRoute_MissingAttributeDeny(t *testing.T) {
 		{"user with the attribute", "erin", f.storeUser(t, "erin", map[string]string{"clearance": "high"}), true, http.StatusOK},
 		{"service token without the deny", serviceID, 0, false, http.StatusOK},
 		{"service token, same-named user's attribute", withAttribute, 0, true, http.StatusForbidden},
-		{"service token, same-named user's role", withRole, 0, true, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			policies := []*iam.Policy{abacTestPolicy("allow-caller", "acme", tc.subject, "**", iam.EffectAllow)}
@@ -229,7 +238,8 @@ func TestAppRotationRoute_MissingAttributeDeny(t *testing.T) {
 				policies = append(policies, denyWithoutClearance(tc.subject, "tenants"))
 			}
 			f.publishPolicies(t, policies...)
-			f.rotate(t, route, tc.subject, tc.userID, kvTokenScopes, "kv:get", tc.want)
+			admitted := f.rotate(t, route, tc.subject, tc.userID, kvTokenScopes, "kv:get", tc.want)
+			require.Equal(t, tc.want == http.StatusOK, admitted, "the route decides, not the manager behind it")
 		})
 	}
 }
@@ -238,7 +248,13 @@ func TestAppRotationRoute_MissingAttributeDeny(t *testing.T) {
 // nothing from a user whose username is the service's client ID. The
 // middleware loads that user's record by name, but neither the attribute that
 // a deny asks for, nor the role that grants the route, nor the role that
-// exempts from a deny counts for the service.
+// exempts from a deny counts for the service. The route itself refuses, before
+// the handler.
+//
+// A deny on the application's scope is left out: only the manager asks for the
+// scope, and it drops the attributes of a service token before it asks, so the
+// route cannot show the difference. TestNodeAuthorizer_TokenAttributes proves
+// that the node's authorizer drops them for every permission.
 func TestAppRotationRoute_ServiceTokenOfSameNamedUser(t *testing.T) {
 	f := newRotationRouteFixture(t)
 	serviceID := f.registerApp(t, "service", "kv:get").ClientID
@@ -256,14 +272,14 @@ func TestAppRotationRoute_ServiceTokenOfSameNamedUser(t *testing.T) {
 		want     int
 	}{
 		{"attribute, deny on the route", []*iam.Policy{allow, denyWithoutClearance(serviceID, "tenants")}, kvTokenScopes, http.StatusForbidden},
-		{"attribute, deny on the scope", []*iam.Policy{allow, denyWithoutClearance(serviceID, "kv")}, kvTokenScopes, http.StatusForbidden},
 		{"role that exempts from a deny", []*iam.Policy{allow, exceptReaders}, kvTokenScopes, http.StatusForbidden},
 		{"role that grants the route", nil, []string{"kv:get"}, http.StatusForbidden},
 		{"the token's own scopes", nil, kvTokenScopes, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f.publishPolicies(t, tc.policies...)
-			f.rotate(t, route, serviceID, 0, tc.scopes, "kv:get", tc.want)
+			admitted := f.rotate(t, route, serviceID, 0, tc.scopes, "kv:get", tc.want)
+			require.Equal(t, tc.want == http.StatusOK, admitted, "the route decides, not the manager behind it")
 		})
 	}
 }
@@ -293,8 +309,9 @@ func TestAppRotationRoute_ReloadAfterTheRoute(t *testing.T) {
 					reloaded = true
 				}}
 				f.publishPolicies(t, allow, before)
-				f.rotate(t, rotationRoute(t, authorizer, f.server, f.users), serviceID, 0, scopes, scope, want)
+				admitted := f.rotate(t, rotationRoute(t, authorizer, f.server, f.users), serviceID, 0, scopes, scope, want)
 				require.True(t, reloaded, "the policies must change after the route was allowed")
+				require.True(t, admitted, "the manager decides after the reload")
 			}
 			rotateAcrossReload(denyScope, denyRoute, http.StatusForbidden)
 			rotateAcrossReload(abacTestPolicy("deny", "acme", "mallory", "kv", iam.EffectDeny),
