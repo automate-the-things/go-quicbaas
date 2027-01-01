@@ -445,6 +445,7 @@ func BackupDeleteInvalidIDCommand(backupID string) CommandDef {
 		Name:           fmt.Sprintf("backup delete invalid %q", backupID),
 		Args:           []string{"backup", "delete", backupID, "--yes"},
 		ExpectSuccess:  false,
+		ExpectError:    []string{"invalid backup ID"},
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: backupTransportsToSkip,
