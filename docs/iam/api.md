@@ -741,12 +741,12 @@ application's granted scopes: otherwise the call is refused 403
   leaves open, and a rule whose resource is a path glob or variable while the
   scope names no resource. go-qrdb then decides whether the rule selects the
   caller, by its subjects and its other conditions: it refuses the scope for
-  the callers it selects, and for nobody else. Until the policies are first loaded, a
-  scope with a wildcard is refused. Store concrete scopes instead: none of this
-  applies to them.
-- One set of policies decides the whole request: the permission of the call and
-  the scopes. When the policies change
-  meanwhile, it is decided again, and refused if they keep changing.
+  the callers it selects, and for nobody else. Until the policies are first
+  loaded, a scope with a wildcard is refused. Store concrete scopes instead:
+  none of this applies to them.
+- One set of policies decides the permission of the call and the scopes
+  together. When the policies change meanwhile, both are decided again, and the
+  call is refused if they keep changing.
 - A policy can select on a user attribute the caller does not have
   (`subject.user_attrs.<name> notexists`). It then applies to a user without
   attributes and to a service token, for the permission of the call and for
@@ -762,11 +762,12 @@ application's granted scopes: otherwise the call is refused 403
   the user's own tenant, and by the scopes of the token.
 - A service token (`client_credentials`) may rotate within its own scopes: the
   service's application must still hold each scope, and the token must carry it.
-- The same check applies to an update that submits scopes.
+- The same check applies to an update that submits scopes, with the permission
+  that the update takes.
 - An embedded, in-process call needs a caller identity and the application's
   tenant. Without them it is refused before the application is read. It asks
-  for no permission. This holds for a rotation and for an
-  update, whether or not the update submits scopes.
+  for no permission. This holds for a rotation and for an update, whether or
+  not the update submits scopes.
 
 ---
 
