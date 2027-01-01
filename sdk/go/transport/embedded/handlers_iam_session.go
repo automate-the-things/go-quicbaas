@@ -24,6 +24,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	pkgerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -54,8 +55,74 @@ import (
 // pair) end it with its access and refresh tokens; see sessionEnderFor. The
 // verbs that read one (List, Get and the quicbaas.Auth pair) show the logins
 // too, which keep no record; see sessionListerFor.
+//
+// An error of a store, of the account resolver or of a record lookup leaves a
+// verb through sessionError, whose text names no store operation, no record or
+// token id and no backend message.
 
 const sessionServiceName = "quicbaas.IAM.Session"
+
+// hiddenSessionCause is the cause of a session error. Its text says nothing of
+// the original, which errors.Is and errors.As still reach.
+type hiddenSessionCause struct{ err error }
+
+func (e *hiddenSessionCause) Error() string { return "cause withheld" }
+
+func (e *hiddenSessionCause) Unwrap() error { return e.err }
+
+// sessionError turns an error of a session verb into the one its caller reads.
+// This transport's own typed errors pass as they are. Each other known kind
+// has its code and a fixed text, and any other error is CodeInternal. The
+// original stays reachable as a hidden cause.
+//
+// A not-found or forbidden error of a store carries the same code as
+// iam.ErrSessionNotFound and iam.ErrSessionExpired and so matches them with
+// errors.Is. The session kinds are therefore recognised by the errors inside
+// them.
+func sessionError(err error, serviceName, method string) error {
+	if err == nil {
+		return nil
+	}
+	switch err.(type) {
+	case *PermissionDeniedError, *ServiceNotConfiguredError:
+		return err
+	}
+	code, message := sessionErrorKind(err)
+	return sdkerrors.Wrap(&hiddenSessionCause{err: err}, code, serviceName+"/"+method, message)
+}
+
+// sessionErrorKind returns the code and the fixed text of err.
+func sessionErrorKind(err error) (sdkerrors.ErrorCode, string) {
+	var (
+		ambiguous *iam.SessionEndAmbiguousError
+		notFound  *iam.SessionEndNotFoundError
+		endInput  *iam.SessionEndInputError
+		listInput *iam.SessionListInputError
+		invalid   *iam.IAMContextError
+		coded     *pkgerrors.QBError
+	)
+	hasCode := errors.As(err, &coded)
+	switch {
+	case errors.As(err, &ambiguous):
+		return sdkerrors.CodeConflict,
+			"the session cannot be told apart from another login; ending all sessions ends it"
+	case errors.As(err, &notFound), errors.Is(err, iam.ErrSessionNotFound.Err):
+		return sdkerrors.CodeNotFound, "session not found"
+	case iam.IsSessionExpired(err):
+		return sdkerrors.CodeForbidden, "session expired"
+	case errors.As(err, &endInput):
+		return sdkerrors.CodeInternal, endInput.Error()
+	case errors.As(err, &listInput):
+		return sdkerrors.CodeInternal, listInput.Error()
+	case errors.Is(err, context.Canceled), hasCode && coded.Code == pkgerrors.ErrCanceled:
+		return sdkerrors.CodeCanceled, "the request was canceled"
+	case errors.Is(err, context.DeadlineExceeded), hasCode && coded.Code == pkgerrors.ErrDeadlineExceeded:
+		return sdkerrors.CodeTimeout, "the request ran out of time"
+	case hasCode && coded.Code == iam.ErrSessionInvalid.Code && errors.As(coded.Err, &invalid):
+		return serviceErrorCode(coded), "the session request is not valid"
+	}
+	return sdkerrors.CodeInternal, "the session request failed"
+}
 
 type sessionManagerProvider interface {
 	GetSessionManager(ctx context.Context) (service.SessionManager, error)
@@ -64,14 +131,14 @@ type sessionManagerProvider interface {
 // sessionManagerFor resolves the session manager through the same structural
 // type assertion the rest of the embedded IAM dispatch uses, so callers never
 // depend on the concrete service implementation.
-func sessionManagerFor(ctx context.Context, svc service.QuicBaaS) (service.SessionManager, error) {
+func sessionManagerFor(ctx context.Context, svc service.QuicBaaS, serviceName, method string) (service.SessionManager, error) {
 	p, ok := svc.(sessionManagerProvider)
 	if !ok {
 		return nil, NewServiceNotConfiguredError("IAM.Session")
 	}
 	mgr, err := p.GetSessionManager(ctx)
 	if err != nil {
-		return nil, err
+		return nil, sessionError(err, serviceName, method)
 	}
 	if mgr == nil {
 		return nil, NewServiceNotConfiguredError("IAM.Session")
@@ -114,8 +181,8 @@ type sessionOwner struct {
 // a login keeps no session record and its tokens carry the session id, so
 // deleting records alone would leave the tokens working. Without an OIDC
 // provider no token can be ended, and the call is refused.
-func sessionEnderFor(ctx context.Context, svc service.QuicBaaS) (*iam.SessionEnder, service.SessionManager, error) {
-	mgr, provider, err := sessionStoresFor(ctx, svc)
+func sessionEnderFor(ctx context.Context, svc service.QuicBaaS, serviceName, method string) (*iam.SessionEnder, service.SessionManager, error) {
+	mgr, provider, err := sessionStoresFor(ctx, svc, serviceName, method)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -125,29 +192,29 @@ func sessionEnderFor(ctx context.Context, svc service.QuicBaaS) (*iam.SessionEnd
 // sessionListerFor builds the iam.SessionLister that the reading verbs use: the
 // session records, and the logins, which keep none. Without an OIDC provider a
 // list would be short, and the call is refused.
-func sessionListerFor(ctx context.Context, svc service.QuicBaaS) (*iam.SessionLister, service.SessionManager, error) {
-	mgr, provider, err := sessionStoresFor(ctx, svc)
+func sessionListerFor(ctx context.Context, svc service.QuicBaaS, serviceName, method string) (*iam.SessionLister, service.SessionManager, error) {
+	mgr, provider, err := sessionStoresFor(ctx, svc, serviceName, method)
 	if err != nil {
 		return nil, nil, err
 	}
 	return iam.NewSessionLister(provider, iam.SessionManagerListRecords(mgr)), mgr, nil
 }
 
-func sessionStoresFor(ctx context.Context, svc service.QuicBaaS) (service.SessionManager, *iam.OIDCProvider, error) {
-	mgr, err := sessionManagerFor(ctx, svc)
+func sessionStoresFor(ctx context.Context, svc service.QuicBaaS, serviceName, method string) (service.SessionManager, *iam.OIDCProvider, error) {
+	mgr, err := sessionManagerFor(ctx, svc, serviceName, method)
 	if err != nil {
 		return nil, nil, err
 	}
 	provider, err := oidcProviderFor(ctx, svc)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, sessionError(err, serviceName, method)
 	}
 	return mgr, provider, nil
 }
 
 // sessionListError maps an error of the iam.SessionLister to the transport's
-// typed errors. Every other error keeps its type, so a caller can still test
-// for iam.ErrSessionNotFound.
+// typed errors, and every other error with sessionError. A caller can still
+// test for iam.ErrSessionNotFound.
 func sessionListError(err error, serviceName, method string) error {
 	var refused *iam.SessionEndRefusedError
 	var unavailable *iam.SessionListUnavailableError
@@ -157,7 +224,7 @@ func sessionListError(err error, serviceName, method string) error {
 	case errors.As(err, &unavailable):
 		return NewServiceNotConfiguredError("IAM.Session")
 	}
-	return err
+	return sessionError(err, serviceName, method)
 }
 
 // subjectSessionOwner resolves the authenticated subject to its account
@@ -181,7 +248,7 @@ func subjectSessionOwner(ctx context.Context, svc service.QuicBaaS, subject inte
 		if service.IsCallerAccountRefused(err) {
 			return sessionOwner{}, NewPermissionDeniedError(serviceName, method, "access denied")
 		}
-		return sessionOwner{}, err
+		return sessionOwner{}, sessionError(err, serviceName, method)
 	}
 	return sessionOwner{userID: userID, tenantID: subject.TenantID}, nil
 }
@@ -207,7 +274,7 @@ func requireOwnSession(ctx context.Context, svc service.QuicBaaS, mgr service.Se
 	}
 	record, err := mgr.Lookup(ctx, sessionID)
 	if err != nil {
-		return err
+		return sessionError(err, serviceName, method)
 	}
 	if record.UserID != owner.userID || record.TenantID != owner.tenantID {
 		return NewPermissionDeniedError(serviceName, method, "access denied")
@@ -240,7 +307,7 @@ func namedSessionOwner(ctx context.Context, svc service.QuicBaaS, mgr service.Se
 	}
 	record, err := mgr.Lookup(ctx, sessionID)
 	if err != nil {
-		return sessionOwner{}, err
+		return sessionOwner{}, sessionError(err, serviceName, method)
 	}
 	return sessionOwner{userID: record.UserID, tenantID: record.TenantID}, nil
 }
@@ -252,7 +319,7 @@ func endOneSession(ctx context.Context, svc service.QuicBaaS, sessionID, service
 	if err != nil {
 		return err
 	}
-	ender, _, err := sessionEnderFor(ctx, svc)
+	ender, _, err := sessionEnderFor(ctx, svc, serviceName, method)
 	if err != nil {
 		return err
 	}
@@ -264,29 +331,25 @@ func endOneSession(ctx context.Context, svc service.QuicBaaS, sessionID, service
 }
 
 // sessionEndError maps an error of the iam.SessionEnder to the transport's
-// typed errors. An ambiguous session is a conflict that still unwraps to its
-// *iam.SessionEndAmbiguousError. Every other error keeps its type, so a caller
-// can still test for iam.ErrSessionNotFound.
+// typed errors, and every other error with sessionError. An ambiguous session
+// is a conflict that still unwraps to its *iam.SessionEndAmbiguousError, and a
+// caller can still test for iam.ErrSessionNotFound.
 func sessionEndError(err error, serviceName, method string) error {
 	var refused *iam.SessionEndRefusedError
 	var unavailable *iam.SessionEndUnavailableError
-	var ambiguous *iam.SessionEndAmbiguousError
 	switch {
 	case errors.As(err, &refused):
 		return NewPermissionDeniedError(serviceName, method, "access denied")
 	case errors.As(err, &unavailable):
 		return NewServiceNotConfiguredError("IAM.Session")
-	case errors.As(err, &ambiguous):
-		return sdkerrors.Wrap(err, sdkerrors.CodeConflict, serviceName+"/"+method,
-			"the session cannot be told apart from another login; ending all sessions ends it")
 	}
-	return err
+	return sessionError(err, serviceName, method)
 }
 
 // handleIAMSessionGet reads one session. The host process has no account, so it
 // reads a session by its record; see namedSessionOwner.
 func handleIAMSessionGet(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
-	lister, mgr, err := sessionListerFor(ctx, svc)
+	lister, mgr, err := sessionListerFor(ctx, svc, sessionServiceName, "Get")
 	if err != nil {
 		return nil, err
 	}
@@ -307,7 +370,7 @@ func handleIAMSessionGet(ctx context.Context, svc service.QuicBaaS, req interfac
 }
 
 func handleIAMSessionList(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
-	lister, _, err := sessionListerFor(ctx, svc)
+	lister, _, err := sessionListerFor(ctx, svc, sessionServiceName, "List")
 	if err != nil {
 		return nil, err
 	}
@@ -389,7 +452,7 @@ func handleIAMSessionTouch(ctx context.Context, svc service.QuicBaaS, req interf
 		return nil, NewInvalidRequestTypeError("quicbaas.IAM.Session", "Touch",
 			"struct with SessionID field", typeNameOf(req))
 	}
-	mgr, err := sessionManagerFor(ctx, svc)
+	mgr, err := sessionManagerFor(ctx, svc, sessionServiceName, "Touch")
 	if err != nil {
 		return nil, err
 	}
@@ -397,7 +460,7 @@ func handleIAMSessionTouch(ctx context.Context, svc service.QuicBaaS, req interf
 		return nil, err
 	}
 	if err := mgr.UpdateActivity(ctx, id); err != nil {
-		return nil, err
+		return nil, sessionError(err, sessionServiceName, "Touch")
 	}
 	return nil, nil
 }
@@ -412,7 +475,7 @@ func handleIAMSessionRevokeAll(ctx context.Context, svc service.QuicBaaS, req in
 	if _, err := endingSessionCaller(ctx, sessionServiceName, "RevokeAll"); err != nil {
 		return nil, err
 	}
-	ender, _, err := sessionEnderFor(ctx, svc)
+	ender, _, err := sessionEnderFor(ctx, svc, sessionServiceName, "RevokeAll")
 	if err != nil {
 		return nil, err
 	}
@@ -483,7 +546,7 @@ func handleIAMSessionRevokeOthers(ctx context.Context, svc service.QuicBaaS, req
 		return nil, NewPermissionDeniedError(sessionServiceName, "RevokeOthers",
 			"requested identity does not match the authenticated subject")
 	}
-	ender, _, err := sessionEnderFor(ctx, svc)
+	ender, _, err := sessionEnderFor(ctx, svc, sessionServiceName, "RevokeOthers")
 	if err != nil {
 		return nil, err
 	}
