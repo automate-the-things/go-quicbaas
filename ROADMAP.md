@@ -7,7 +7,6 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - [Dev complete](../../milestone/4) (DC) — target: RC, every SPEC row shipped and the API stable; the SPEC release criteria gate it — due 2027-01-06
 - [Integration on latest go-qrdb and go-xkms](../../milestone/6) — target: Integration green on the new pins — due 2026-12-29
 - [Factory replaces LSF](../../milestone/5) — target: the Software Factory's exit gate passes — due 2027-01-02
-- [Transport parity](../../milestone/7) — target: every service from one proto and one implementation on all six transports — due 2027-03-17
 
 ## Complete
 - **cache** — L1 in-memory cache with optional L2 Redis — release 1.0.0 — done
@@ -191,6 +190,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **one-web-client** — `sdk/typescript` is the one client library for the web and Node.js; the older JavaScript library goes after a comparison — DC: [#4800](../../issues/4800), [docs/plans/4800.md](docs/plans/4800.md)
 - **console-composition** — the security components move to qrdb-console; sign-in and the second factor follow the lower layers; the console serves a browser only; the seam by which the platform joins the node as a module — DC: [#4265](../../issues/4265) — blocked: waits on go-qrdb `browser-sign-in` and go-xkms `console-sign-in-proofs`
 - **client-desktop-app** — the desktop app of the `quicbaas` client: its own frame on the consoles' released screens, sign-in as the command line, one bridge call, a local node in process with no listener; in a build only under the tag `desktop`, released for Linux beside the plain command line — DC: [#4276](../../issues/4276) — blocked: waits on go-qrdb `sdk-raw-request`, `client-desktop-app` and `console-composition`
+- **client-on-xkmsctl** — `quicbaas` is built from go-xkms's client, its own commands are a package for `platformctl`, and the lower clients work with this node — DC: [#4802](../../issues/4802), [docs/plans/4802.md](docs/plans/4802.md)
 - **web-console-switch** — `quicbaasd`'s web console is in a build only under the tag `webui`; no setting; both builds are released — DC: [#4275](../../issues/4275) — blocked: waits on go-qrdb `web-console-switch`
 - **plugin-ui** — a plugin's own web app on a host name of its own on a content domain, shown in a sandboxed frame over a fixed bridge — DC: [#3815](../../issues/3815), [docs/plugin-ui/](docs/plugin-ui/), [docs/plans/3815.md](docs/plans/3815.md) — blocked: waits on `plugin-host`, `plugin-capabilities`, `plugin-lifecycle`, `plugin-call-context`, `plugin-kit`, `trusted-domains`, `dns`
 - **extract-okta** — Okta leaves core as the first installed package, `plugin-quicbaas-okta`; it proves itself to Okta with a key that never leaves go-xkms — DC: [#3816](../../issues/3816), [docs/plans/3816.md](docs/plans/3816.md) — blocked: waits on `identity-provider`, `plugin-host`, `plugin-admission` and `plugin-lifecycle`
