@@ -32,6 +32,7 @@ import (
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/routing"
+	sdlcapi "github.com/jeremyhahn/go-quicbaas/pkg/sdlc/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
 )
@@ -270,6 +271,10 @@ func (s *Server) buildRESTServer() (*restapi.Server, error) {
 	// so a server built while the CA changed serves the current one.
 	ca := s.clientCASnapshot().ca
 	wireRESTCA(restServer, ca, s.clusterSecretDeliveryFor(ca))
+
+	// The software factory serves its own routes; each handler asks for the
+	// module per request, so a node with it disabled answers 503.
+	restServer.SetModuleHandlers(sdlcapi.NewRESTHandlers(s.quicBaaSService).Routes())
 
 	// Mount the forge webhook ingress when the SDLC module is running. Nil when
 	// it is disabled, and the route stays registered either way so a delivery

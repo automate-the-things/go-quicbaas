@@ -5,7 +5,7 @@
 //
 // The SDLC operator verbs on the wire: filing an issue on a bound project's
 // repository and listing the collaborators a ruler is picked from
-// (pkg/api/rest/handlers_sdlc_operator.go), and the binding's rulers.
+// (pkg/sdlc/api/rest_sdlc_operator.go), and the binding's rulers.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RestClient } from '../src/rest';

@@ -45,7 +45,6 @@ func TestReferenceErrorsMapOnEveryResponder(t *testing.T) {
 			http.StatusServiceUnavailable, referenceUnavailableCode, `forge.token_secret_ref: secret "tok" cannot be verified`},
 	}
 	responders := map[string]func(http.ResponseWriter, *http.Request, error){
-		"sdlc":          respondSDLCError,
 		"project":       handleProjectError,
 		"orchestrator":  handleOrchestratorError,
 		"objectstorage": (&Server{}).handleObjectStorageError,

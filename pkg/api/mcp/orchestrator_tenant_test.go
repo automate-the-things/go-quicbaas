@@ -25,7 +25,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
-	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -83,41 +82,6 @@ func TestOrchestratorTenantContext_RefusesWhatTheCallerMayNotName(t *testing.T) 
 			assert.True(t, errors.As(err, &missing) || errors.As(err, &cross), "want a tenantctx refusal, got %v", err)
 		})
 	}
-}
-
-// TestAttentionTools_ActForTheBoundTenant: the inbox is read and resolved in
-// the caller's bound tenant.
-func TestAttentionTools_ActForTheBoundTenant(t *testing.T) {
-	t.Parallel()
-	reg, _ := newMCPSDLCRegistry(t)
-	ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
-
-	_, err := reg.ExecuteTool(ctx, "quicbaas_orchestrator_attention_list",
-		map[string]interface{}{"tenant_id": "tenant-a"})
-	require.NoError(t, err)
-
-	_, err = reg.ExecuteTool(ctx, "quicbaas_orchestrator_attention_resolve",
-		map[string]interface{}{"task_id": "t1", "action": "readmit"})
-	var invalid *sdlc.InvalidInputError
-	if errors.As(err, &invalid) && invalid.Field == "tenant_id" {
-		t.Fatalf("resolve did not act for the bound tenant: %v", err)
-	}
-}
-
-// TestAttentionTools_RefuseAnUnboundCaller proves both tools refuse a caller
-// bound to no tenant, whether or not it names one.
-func TestAttentionTools_RefuseAnUnboundCaller(t *testing.T) {
-	t.Parallel()
-	reg, _ := newMCPSDLCRegistry(t)
-	var missing *tenantctx.MissingTenantError
-
-	_, err := reg.ExecuteTool(context.Background(), "quicbaas_orchestrator_attention_list",
-		map[string]interface{}{"tenant_id": "tenant-a"})
-	require.ErrorAs(t, err, &missing)
-
-	_, err = reg.ExecuteTool(context.Background(), "quicbaas_orchestrator_attention_resolve",
-		map[string]interface{}{"task_id": "t1", "action": "readmit"})
-	require.ErrorAs(t, err, &missing)
 }
 
 // TestTaskTools_ActForTheBoundTenant covers the task tools: each hands the

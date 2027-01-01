@@ -4,7 +4,7 @@
 // This file is part of go-quicbaas.
 //
 // Adopting an issue on the wire: POST /api/v1/sdlc/projects/:id/adopt
-// (pkg/api/rest/handlers_sdlc_adopt.go).
+// (pkg/sdlc/api/rest_sdlc_adopt.go).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RestClient } from '../src/rest';

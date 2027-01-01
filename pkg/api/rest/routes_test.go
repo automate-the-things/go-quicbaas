@@ -64,7 +64,7 @@ import (
 // the module-only surface, is 23 SMALLER and has its own guard
 // (TestModuleRoutes_ExcludesBarrierAndInit below). PLUS 3 for the SDLC
 // module's binding surface (/api/v1/sdlc/projects/{projectID}/binding,
-// handlers_sdlc.go, go-quicbaas#569): read, bind, unbind. PLUS 3 for the
+// pkg/sdlc/api rest_sdlc.go, go-quicbaas#569): read, bind, unbind. PLUS 3 for the
 // WebAuthn credential administration surface
 // (/api/v1/tenants/{tenant_id}/users/{user_id}/webauthn/credentials,
 // iam_webauthn_credentials.go, go-quicbaas#273): list, delete-one, delete-all.
@@ -72,7 +72,7 @@ import (
 // the REST client had always called and no route served, and which gRPC and MCP
 // both expose — enable/disable hardcode one status each and cannot reach
 // `deleted`. PLUS 1 for the SDLC delivery read
-// (/api/v1/sdlc/tasks/{taskID}/delivery, handlers_sdlc.go, go-quicbaas#569):
+// (/api/v1/sdlc/tasks/{taskID}/delivery, pkg/sdlc/api rest_sdlc.go, go-quicbaas#569):
 // what a task's attempt published, so the pull request is reachable from
 // the task without a module client.
 // PLUS 2 for the orchestration task lifecycle verbs
@@ -98,23 +98,23 @@ import (
 // engine already writes.
 // PLUS 2 for project onboarding
 // (POST /api/v1/sdlc/projects/{projectID}/onboarding and
-// GET /api/v1/sdlc/projects/{projectID}/conformance, handlers_sdlc.go,
+// GET /api/v1/sdlc/projects/{projectID}/conformance, pkg/sdlc/api rest_sdlc.go,
 // go-quicbaas#877): repair and report, deliberately two routes under two
 // permissions so no GET can rewrite a repository's configuration.
 // PLUS 3 for the per-pull-request reviewer override
 // (GET, PUT and DELETE /api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer,
-// handlers_sdlc.go): an operator choosing which reviewer profile judges one
+// pkg/sdlc/api rest_sdlc.go): an operator choosing which reviewer profile judges one
 // pull request — read under sdlc:read, written under sdlc:bind.
 // PLUS 2 for the worker image refresh
 // (GET /api/v1/sdlc/worker-image and POST /api/v1/sdlc/worker-image/refresh,
-// handlers_sdlc_worker_image.go, go-quicbaas#1021): report and request, again
+// pkg/sdlc/api rest_sdlc_worker_image.go, go-quicbaas#1021): report and request, again
 // under two permissions of the cross-tenant worker_images family.
 // PLUS 2 for the attention inbox
 // (GET /api/v1/orchestrator/attention and
 // POST /api/v1/orchestrator/attention/{taskID}/resolve, go-quicbaas#1020):
 // everything only an operator can clear, and the one verb that clears it.
 // PLUS 1 for a project's open work
-// (GET /api/v1/sdlc/projects/{projectID}/open-work, handlers_sdlc.go): the
+// (GET /api/v1/sdlc/projects/{projectID}/open-work, pkg/sdlc/api rest_sdlc.go): the
 // agent's open pull requests and the labelled issues, read from the forge.
 // MINUS 8 for the tenant group routes (/api/v1/tenants/{tenant_id}/groups…):
 // quicbaas keeps no groups; identity is qrdb's.
@@ -122,7 +122,7 @@ import (
 // (POST /api/v1/sdlc/projects/{projectID}/issues under sdlc:issue_create and
 // GET /api/v1/sdlc/projects/{projectID}/collaborators under sdlc:read).
 // PLUS 1 for adopting an issue (POST /api/v1/sdlc/projects/{projectID}/adopt,
-// handlers_sdlc_adopt.go): the operator verb that hands an issue no task
+// pkg/sdlc/api rest_sdlc_adopt.go): the operator verb that hands an issue no task
 // holds back to the factory, under orchestrator:task_create.
 // PLUS 12 for the tenant AI agent catalog (/api/v1/agents and
 // /api/v1/agent-pools: list, create, get, update, delete and used-by of each).

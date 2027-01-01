@@ -28,10 +28,10 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
-	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
+	sdlcapi "github.com/jeremyhahn/go-quicbaas/pkg/sdlc/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/giteafake"
@@ -167,7 +167,7 @@ func sdlcParityTransports(t *testing.T, svc *service.SDLCService) map[string]tra
 	facade := mocks.NewMockQuicBaaS()
 	facade.SetSDLCService(svc)
 	return parityTransports(t, facade, func(srv grpclib.ServiceRegistrar) {
-		pb.RegisterSDLCServiceServer(srv, grpcapi.NewSDLCServer(facade, testLogger(t)))
+		pb.RegisterSDLCServiceServer(srv, sdlcapi.NewSDLCServer(facade, testLogger(t)))
 	})
 }
 

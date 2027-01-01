@@ -137,7 +137,6 @@ func TestAgentCatalogStatusError_FallsBackToInternal(t *testing.T) {
 	assert.Equal(t, codes.Internal, status.Code(agentCatalogStatusError(errors.New("boom"))))
 	assert.Equal(t, codes.ResourceExhausted,
 		status.Code(convertOrchestratorError(&orchestration.AgentPoolExhaustedError{Ref: orchestration.PoolRefTo("p")})))
-	assert.Equal(t, codes.NotFound, status.Code(convertSDLCError(&orchestration.UnknownAgentError{ID: "a"})))
 	assert.Equal(t, codes.NotFound, status.Code(convertProjectError(&orchestration.UnknownAgentError{ID: "a"})))
 }
 

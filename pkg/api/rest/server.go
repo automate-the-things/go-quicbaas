@@ -299,6 +299,10 @@ type Server struct {
 	// HandleSDLCWebhook for why that distinction matters to a forge.
 	sdlcWebhookHandler http.HandlerFunc
 
+	// moduleHandlers serve the routes a module owns (moduleRoute in the
+	// route table), injected through SetModuleHandlers.
+	moduleHandlers map[ModuleRoute]http.HandlerFunc
+
 	// ociRegistryHandler serves the OCI distribution surface at /v2. Nil
 	// until the node injects the registry; the routes are registered either
 	// way, so a node without the registry answers 503 rather than 404.

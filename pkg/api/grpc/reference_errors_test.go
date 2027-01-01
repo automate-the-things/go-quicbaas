@@ -40,7 +40,6 @@ func TestReferenceErrorsMapOnEveryConverter(t *testing.T) {
 			codes.Unavailable, `tenant_id: tenant "acme" cannot be verified: barrier sealed`},
 	}
 	converters := map[string]func(error) error{
-		"sdlc":         convertSDLCError,
 		"project":      convertProjectError,
 		"orchestrator": convertOrchestratorError,
 	}

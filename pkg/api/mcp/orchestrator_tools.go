@@ -25,7 +25,6 @@ import (
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
-	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -2528,74 +2527,6 @@ func (r *ToolRegistry) executeOrchestratorTaskReadmit(ctx context.Context, args 
 	})
 }
 
-// executeOrchestratorAttentionList handles the
-// quicbaas_orchestrator_attention_list tool.
-func (r *ToolRegistry) executeOrchestratorAttentionList(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	svc, err := r.getSDLCService()
-	if err != nil {
-		return nil, err
-	}
-	attention := svc.Attention()
-	if attention == nil {
-		return nil, api.NewServiceUnavailableError("sdlc")
-	}
-
-	ctx, tenantID, err := orchestratorTenantContext(ctx, args)
-	if err != nil {
-		return nil, err
-	}
-	filter := sdlc.AttentionFilter{
-		ProjectID: getString(args, "project_id"),
-		Kind:      sdlc.AttentionKind(getString(args, "kind")),
-	}
-	page := &orchestration.Page{
-		Limit: getInt(args, "limit"), Offset: getInt(args, "offset"),
-		Sort: getString(args, "sort"), Query: getString(args, "q"),
-	}
-
-	result, err := attention.List(ctx, tenantID, filter, page)
-	if err != nil {
-		return nil, err
-	}
-	envelope := result.Envelope("items")
-	envelope["count"] = len(result.Items)
-	return marshalResult(envelope)
-}
-
-// executeOrchestratorAttentionResolve handles the
-// quicbaas_orchestrator_attention_resolve tool.
-func (r *ToolRegistry) executeOrchestratorAttentionResolve(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	svc, err := r.getSDLCService()
-	if err != nil {
-		return nil, err
-	}
-	attention := svc.Attention()
-	if attention == nil {
-		return nil, api.NewServiceUnavailableError("sdlc")
-	}
-
-	taskID := getString(args, "task_id")
-	if taskID == "" {
-		return nil, api.NewRequiredFieldError("task_id")
-	}
-	action := getString(args, "action")
-	if action == "" {
-		return nil, api.NewRequiredFieldError("action")
-	}
-
-	ctx, tenantID, err := orchestratorTenantContext(ctx, args)
-	if err != nil {
-		return nil, err
-	}
-	item, err := attention.Resolve(ctx, tenantID, taskID, sdlc.AttentionResolution{
-		Action: sdlc.AttentionAction(action), Answer: getString(args, "answer"),
-	})
-	if err != nil {
-		return nil, err
-	}
-	return marshalResult(item)
-}
-
 // executeOrchestratorTaskDelete handles the quicbaas_orchestrator_task_delete tool.
 func (r *ToolRegistry) executeOrchestratorTaskDelete(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	agentSvc, err := r.getAgentService()
@@ -3687,9 +3618,9 @@ func (r *ToolRegistry) executeAgentTool(ctx context.Context, name string, args m
 	case "quicbaas_orchestrator_task_delete":
 		return r.executeOrchestratorTaskDelete(ctx, args)
 	case "quicbaas_orchestrator_attention_list":
-		return r.executeOrchestratorAttentionList(ctx, args)
+		return r.executeModuleTool(ctx, name, args)
 	case "quicbaas_orchestrator_attention_resolve":
-		return r.executeOrchestratorAttentionResolve(ctx, args)
+		return r.executeModuleTool(ctx, name, args)
 	case "quicbaas_task_get_artifact":
 		return r.executeTaskGetArtifact(ctx, args)
 	case "quicbaas_task_list_artifacts":

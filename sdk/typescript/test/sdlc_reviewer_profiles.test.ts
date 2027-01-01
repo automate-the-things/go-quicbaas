@@ -6,7 +6,7 @@
 // Reviewer profiles on the wire: the binding carries the default reviewer and
 // the alternates (pkg/sdlc/binding.go `reviewer` / `reviewers`), and the
 // per-pull-request override is three verbs on one route
-// (pkg/api/rest/handlers_sdlc.go).
+// (pkg/sdlc/api/rest_sdlc.go).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RestClient } from '../src/rest';

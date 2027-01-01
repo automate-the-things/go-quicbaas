@@ -13,7 +13,7 @@
 //     OrchestratorJobStateSpecResponse   state / label / session_backed
 //     OrchestratorJobRunnerResponse      name / states
 //     OrchestratorListRunnersResponse    runners / count
-//   pkg/api/rest/handlers_sdlc.go
+//   pkg/sdlc/api/rest_sdlc.go
 //     SDLCForgesResponse                 forges / count
 //   pkg/api/rest/handlers_project.go
 //     ProjectRESTResponse                autonomous / context_repos / git_*
