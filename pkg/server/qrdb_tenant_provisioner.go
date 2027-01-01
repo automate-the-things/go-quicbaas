@@ -17,7 +17,6 @@ import (
 	"context"
 	"errors"
 
-	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -57,7 +56,7 @@ func (a *qrdbTenantProvisionerAdapter) EngineTenant(ctx context.Context, id stri
 
 // RenameEngineTenant gives the qrdb engine tenant id the display name name.
 func (a *qrdbTenantProvisionerAdapter) RenameEngineTenant(ctx context.Context, id, name string) error {
-	_, err := a.svc.UpdateTenant(ctx, id, qrdbtenant.TenantPatch{Name: name})
+	_, err := a.svc.UpdateTenant(ctx, id, qrdbsdk.TenantPatch{Name: name})
 	return err
 }
 
