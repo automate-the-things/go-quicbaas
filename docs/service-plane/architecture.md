@@ -109,9 +109,9 @@ argv-building tests leave with the old exec core: `TestExecContainerRuntime_Buil
   - `TestExecContainerRuntime_Exec_*` and `TestExecContainerRuntime_RunInteractive_*`;
   - `TestSweepOwned_*`, `TestInspectImage_*` and `TestRunImage_*`.
 
-Two pieces are removed by the row `exec-runtime-removal`, once the agent
-runs units and sessions on this runtime and carries their connections
-(`unit-network`):
+Whether two pieces end, once the agent runs units and sessions on this runtime
+and carries their connections (`unit-network`), is the project owner's decision
+(row `exec-runtime-removal`):
 
 - `ExecContainerRuntime`: `pkg/orchestration/container_runtime*.go`,
   `container_exec.go`, `container_sweep.go`, `container_reaper.go`, and the
@@ -194,8 +194,10 @@ on REST, gRPC, QUIC, MCP, Unix and embedded, and in the SDK as
 
 **Job verbs.** The same service has `DeployJob`, `UndeployJob`, `GetJob` and
 `ListJobs` for a tenant's signed jobs. They are served on REST (under
-`/api/v1/services/jobs`), gRPC and MCP so far. Deploy and undeploy take
-`services:deploy`; get and list take `services:control`.
+`/api/v1/services/jobs`), gRPC, MCP and embedded, in the SDK by the same
+client, and by the CLI as `quicbaas services job deploy|undeploy|get|list`.
+Deploy and undeploy take `services:deploy`; get and list take
+`services:control`.
 
 **Built: the core.** `pkg/serviceplane` holds the model and the rules the
 service serves: the `Manifest` and its validation (the role is a go-qrdb
@@ -339,7 +341,12 @@ slot running, since the name may still route to it. `rollout.PlaneRoller`
 drives the plane's own slot
 verbs. `FillSlot` and `DrainSlot` are the slot runtime (over the plane's launcher),
 `SwitchSlot` is the name switch (it moves the name grant), and the plane
-fences each with the claim's epoch. The node builds the one controller over
+fences each with the claim's epoch. A filled slot whose release sets a
+readiness or a startup probe is not ready until its node reports it ready
+(`Service.SlotUnready`); that report only records, and calls no grant.
+`SwitchSlot` waits up to five minutes for the slot to be ready, holding no
+claim, and otherwise refuses with `ErrTransition`, leaving the active
+instance and its name untouched. The node builds the one controller over
 the platform shard, gated by the shard's leader, when its
 `ServicePlaneRuntime` supplies an `Appraiser` and a `Keyring` verifier;
 otherwise a release redeploy is refused. Not built: a node appraiser over
@@ -386,7 +393,10 @@ and its tests. The registry is served at `/v2/` and in the SDK as
 - **Storage.** Blobs and metadata go through the go-quicbaas object-storage
   service, which re-exports go-objstore. go-objstore owns all object storage;
   go-qrdb owns nothing there.
-- **At rest.** Blobs are protected at rest by the object store's tenant DEK.
+- **At rest.** A repository rests in the object storage of the tenant that
+  owns it, the first component of its name: blobs, manifests, tags and
+  referrers, under that tenant's data keys. No blob is shared between tenants,
+  and while a tenant is sealed its repositories answer a typed error.
   The registry encrypts no layer itself: the registry-side layer encryptor and
   the file-backed `LocalKMSClient` are not moved.
 - **Manifests.** A manifest is stored and served as the exact bytes pushed,
@@ -437,8 +447,30 @@ policy hash. It appends the measurement to the node measurement log and calls
 `HostTPM.ExtendPCR` on the launch register, which is the one named by the
 constant `MeasurementPCRDefault` unless the spec names another. A node has one
 launch register and one implementation of the measurement: no launch extends
-two registers. If the extend fails, the container does not start. The Verifier replays the log
-against the quoted PCR.
+two registers. If the extend fails, the container does not start. The Verifier
+replays the log against the quoted PCR.
+
+One check of an entry (`checkLaunchEntry`) runs before the extend and again in
+every replay. An image digest and a configuration digest have one spelling,
+`<algorithm>:<lowercase hex>` with `sha256`, `sha384` or `sha512` and exactly its
+length, and a trust label has no control character. The measurement joins its
+fields with zero bytes, so without this rule two different launches could have
+the same measurement. A refused entry extends nothing, logs nothing and starts
+nothing.
+
+**Launch store.** The record of launches is go-quicbaas's own data and has its
+own store, `service.LaunchStore`: the measurement log and the launch bindings of
+each node, and the signed cluster manifests. It is on the platform shard, and a
+manifest is replaced only by a conditional write. It holds no endorsement,
+reference value or attestation result; those are the Verifier's. Its records keep
+the keys they had before the store was separate, so a node keeps its log and its
+bindings over an upgrade:
+
+| Record | Key |
+| --- | --- |
+| Measurement log | `__sys:attest/measurement-log/{node}` |
+| Launch bindings | `__sys:attest/measurement-log/{node}/launch-bindings` |
+| Cluster manifest | `__sys:attest-t/{tenant}/manifest/current` (`__sys:attest/manifest/current` for the system tenant) |
 
 `HostTPM` (`Quote`, `ReadPCRs`, `ExtendPCR`) is the contract between the two
 repos. It is defined in `pkg/orchestration` and re-exported through `sdk/go`.
@@ -446,7 +478,8 @@ go-trusted-platform implements it on its nodes and supplies it to the fleet
 agent at startup.
 
 **Cluster manifest.** A signed list of every service release in the cluster,
-held in go-qrdb.
+held in the launch store. Its signer is checked against the `manifest-signer`
+endorsements of the Verifier's store.
 
 **Provenance.** The software factory (`pkg/sdlc`) emits SLSA provenance. It is
 signed through go-xkms image signing and stored as a DSSE referrer
@@ -483,7 +516,10 @@ The daemon reads each tenant's signed `sandbox` and `trust` documents (named
 `default`) from the tenant's go-qrdb store through the engine on every spawn
 (`pkg/policy/tenantpolicy`). They tighten the daemon's sandbox and trust
 policies and never loosen them; a document that cannot be read or verified
-refuses the spawn rather than counting as no override.
+refuses the spawn rather than counting as no override. The same provider reads
+the `sandbox-network`, `mount`, `lifecycle` and `communication` documents where
+the orchestrator takes those decisions, and the `spend` document when a project
+is admitted; each only tightens what the daemon or the tenant already sets.
 
 - **Policy documents** are data. They are signed with the tenant key through
   go-xkms, stored in go-qrdb, and verified on load.
