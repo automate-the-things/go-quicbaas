@@ -293,7 +293,7 @@ func TestBackendStorage_RefusesGuardedWritesWithoutTheVerbs(t *testing.T) {
 	inner := newRoutingTestKV()
 	storage := NewBackendStorage(verbsOnlyKV{KVStore: inner})
 	app := guardApp("written")
-	if err := storage.CreateApp(ctx, app); err != nil {
+	if err := NewBackendStorage(inner).CreateApp(ctx, app); err != nil {
 		t.Fatalf("CreateApp: %v", err)
 	}
 	before := inner.shared.keyCount()

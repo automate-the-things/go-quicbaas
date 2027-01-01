@@ -260,3 +260,343 @@ func TestDeleteTenant_RefusesAStoreWithoutGuardedWrites(t *testing.T) {
 		t.Error("the refused deletion changed the store")
 	}
 }
+
+// writeFaultKV fails every write of one key and serves everything else.
+type writeFaultKV struct {
+	guardedStoreKV
+	key string
+}
+
+var errWriteFault = errors.New("write refused by the test store")
+
+func (f *writeFaultKV) Put(ctx context.Context, key string, value []byte) error {
+	if key == f.key {
+		return errWriteFault
+	}
+	return f.guardedStoreKV.Put(ctx, key, value)
+}
+
+func (f *writeFaultKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if key == f.key {
+		return false, errWriteFault
+	}
+	return f.guardedStoreKV.PutIfAbsent(ctx, key, value)
+}
+
+func (f *writeFaultKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if key == f.key {
+		return false, errWriteFault
+	}
+	return f.guardedStoreKV.CompareAndSwap(ctx, key, expected, next)
+}
+
+// TestListApps_SharedClientID proves each tenant's list shows its own
+// application, whichever tenant the client ID spells.
+func TestListApps_SharedClientID(t *testing.T) {
+	for name, newStore := range tenantStores() {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			kv := newStore()
+			for _, tenantID := range []string{"t1", "t2"} {
+				seedScopedApp(t, kv, tenantID, sharedClientID)
+			}
+			for _, tenantID := range []string{"t1", "t2"} {
+				apps, err := NewBackendStorage(kv).ListApps(ctx, tenantID, ListOptions{})
+				if err != nil || len(apps) != 1 {
+					t.Fatalf("ListApps %s = %d applications, %v, want one", tenantID, len(apps), err)
+				}
+				if apps[0].TenantID != tenantID || apps[0].Name != "app of "+tenantID {
+					t.Errorf("the list of %s shows %q of %s", tenantID, apps[0].Name, apps[0].TenantID)
+				}
+			}
+		})
+	}
+}
+
+// TestUpdateApp_FailedWriteIsAnError proves a rotation whose write of the
+// legacy copy or of the record failed is an error, and that a repeat leaves no
+// copy with the old secret.
+func TestUpdateApp_FailedWriteIsAnError(t *testing.T) {
+	const clientID = "app_t1_rotated"
+	for name, key := range map[string]string{
+		"own legacy copy":    legacyAppKey(clientID),
+		"absent legacy copy": legacyAppKey(clientID),
+		"record":             appKey("t1", clientID),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			kv := newMockKVStore()
+			_, digest := newSecret(t)
+			old := &Application{ClientID: clientID, TenantID: "t1", ClientSecret: digest}
+			putApp(t, kv, "t1", appKey("t1", clientID), old)
+			if name != "absent legacy copy" {
+				putApp(t, kv, "t1", legacyAppKey(clientID), old)
+			}
+			broken := NewAppManager(NewBackendStorage(&writeFaultKV{guardedStoreKV: guardedStore(t, kv), key: key}), nil)
+			if _, err := broken.RotateSecretInTenant(ctx, "t1", clientID); !errors.Is(err, errWriteFault) {
+				t.Fatalf("RotateSecretInTenant = %v, want the store's fault", err)
+			}
+			if _, err := NewAppManager(NewBackendStorage(kv), nil).RotateSecretInTenant(ctx, "t1", clientID); err != nil {
+				t.Fatalf("the repeated rotation: %v", err)
+			}
+			data := kv.(*mockKVStore).data
+			if !bytes.Equal(data[appKey("t1", clientID)], data[legacyAppKey(clientID)]) {
+				t.Error("the legacy copy is not the rotated record")
+			}
+			if bytes.Contains(data[legacyAppKey(clientID)], []byte(digest)) {
+				t.Error("the legacy copy still has the old secret")
+			}
+		})
+	}
+}
+
+// TestCreateApp_FailedWriteTakesTheRecordBack proves a create that could not
+// write every key is an error and leaves nothing, so that it can be repeated.
+func TestCreateApp_FailedWriteTakesTheRecordBack(t *testing.T) {
+	const clientID = "app_t1_new"
+	for name, key := range map[string]string{
+		"record":      appKey("t1", clientID),
+		"index entry": appTenantKey("t1", clientID),
+		"legacy copy": legacyAppKey(clientID),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			kv := newMockKVStore()
+			app := &Application{ClientID: clientID, TenantID: "t1"}
+			broken := NewBackendStorage(&writeFaultKV{guardedStoreKV: guardedStore(t, kv), key: key})
+			if err := broken.CreateApp(ctx, app); !errors.Is(err, errWriteFault) {
+				t.Fatalf("CreateApp = %v, want the store's fault", err)
+			}
+			if left := len(kv.(*mockKVStore).data); left != 0 {
+				t.Errorf("%d keys are left, want none", left)
+			}
+			if err := NewBackendStorage(kv).CreateApp(ctx, app); err != nil {
+				t.Fatalf("the repeated create: %v", err)
+			}
+			if !hasKey(t, kv, "t1", appTenantKey("t1", clientID)) || legacyOwner(t, kv, "t1", clientID) != "t1" {
+				t.Error("the repeated create did not write every key")
+			}
+		})
+	}
+}
+
+// TestCreateApp_TakenIDIsAlreadyExists proves a create over a record of the
+// tenant changes nothing.
+func TestCreateApp_TakenIDIsAlreadyExists(t *testing.T) {
+	kv := newMockKVStore()
+	seedScopedApp(t, kv, "t1", sharedClientID)
+	before := maps.Clone(kv.(*mockKVStore).data)
+	err := NewBackendStorage(kv).CreateApp(context.Background(), &Application{ClientID: sharedClientID, TenantID: "t1", Name: "second"})
+	if !errors.Is(err, ErrAlreadyExists) {
+		t.Errorf("CreateApp = %v, want already exists", err)
+	}
+	if !maps.EqualFunc(before, kv.(*mockKVStore).data, bytes.Equal) {
+		t.Error("the refused create changed the store")
+	}
+}
+
+// TestAppWrites_LegacyCopyChangesOwnerMeanwhile proves a create, an update and
+// a delete in t1 keep a legacy copy that t2 wrote between their read and their
+// write.
+func TestAppWrites_LegacyCopyChangesOwnerMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	app := &Application{ClientID: sharedClientID, TenantID: "t1", Name: "written"}
+	for name, write := range map[string]func(*BackendStorage) error{
+		"create": func(s *BackendStorage) error { return s.CreateApp(ctx, app) },
+		"update": func(s *BackendStorage) error { return s.UpdateApp(ctx, app) },
+		"delete": func(s *BackendStorage) error { return s.DeleteAppByTenant(ctx, "t1", sharedClientID) },
+	} {
+		for _, owner := range []string{"", "t1"} {
+			t.Run(name+"/legacy copy of "+owner, func(t *testing.T) {
+				kv := newMockKVStore()
+				if name != "create" {
+					seedScopedApp(t, kv, "t1", sharedClientID)
+				}
+				if owner != "" {
+					putApp(t, kv, "t1", legacyAppKey(sharedClientID), &Application{ClientID: sharedClientID, TenantID: owner})
+				}
+				hooked := &readHookKV{guardedStoreKV: guardedStore(t, kv), key: legacyAppKey(sharedClientID), hook: func() {
+					putApp(t, kv, "t2", legacyAppKey(sharedClientID), &Application{ClientID: sharedClientID, TenantID: "t2"})
+				}}
+				if err := write(NewBackendStorage(hooked)); err != nil {
+					t.Fatalf("write: %v", err)
+				}
+				if got := legacyOwner(t, kv, "t2", sharedClientID); got != "t2" {
+					t.Errorf("the legacy copy belongs to %q, want t2", got)
+				}
+				if got, want := hasKey(t, kv, "t1", appKey("t1", sharedClientID)), name != "delete"; got != want {
+					t.Errorf("the record of t1 is there: %v, want %v", got, want)
+				}
+			})
+		}
+	}
+}
+
+// TestUpdateApp_RecordDeletedMeanwhile proves an update that lost the record
+// to a delete is not found and leaves no legacy copy behind.
+func TestUpdateApp_RecordDeletedMeanwhile(t *testing.T) {
+	const clientID = "app_t1_gone"
+	kv := newMockKVStore()
+	seedScopedApp(t, kv, "t1", clientID)
+	hooked := &readHookKV{guardedStoreKV: guardedStore(t, kv), key: legacyAppKey(clientID), hook: func() {
+		if err := NewBackendStorage(kv).DeleteAppByTenant(context.Background(), "t1", clientID); err != nil {
+			t.Errorf("DeleteAppByTenant: %v", err)
+		}
+	}}
+	err := NewBackendStorage(hooked).UpdateApp(context.Background(), &Application{ClientID: clientID, TenantID: "t1", Name: "late"})
+	if !dberrors.IsNotFound(err) {
+		t.Errorf("UpdateApp = %v, want not found", err)
+	}
+	if left := len(kv.(*mockKVStore).data); left != 0 {
+		t.Errorf("%d keys are left, want none", left)
+	}
+}
+
+// contendedKV changes key after every read of it, so that no guarded write on
+// the bytes read ever wins.
+type contendedKV struct {
+	guardedStoreKV
+	key   string
+	reads int
+}
+
+func (k *contendedKV) Get(ctx context.Context, key string) ([]byte, error) {
+	data, err := k.guardedStoreKV.Get(ctx, key)
+	if err == nil && key == k.key {
+		k.reads++
+		err = k.guardedStoreKV.Put(ctx, key, append(bytes.Clone(data), ' '))
+	}
+	return data, err
+}
+
+// TestAppWrites_LostEveryRoundIsAConflict proves an update, a delete and the
+// deletion of the tenant that lose every round say so.
+func TestAppWrites_LostEveryRoundIsAConflict(t *testing.T) {
+	const clientID = "app_t1_busy"
+	ctx := context.Background()
+	writes := map[string]func(*BackendStorage) error{
+		"update": func(s *BackendStorage) error {
+			return s.UpdateApp(ctx, &Application{ClientID: clientID, TenantID: "t1"})
+		},
+		"delete":        func(s *BackendStorage) error { return s.DeleteAppByTenant(ctx, "t1", clientID) },
+		"delete tenant": func(s *BackendStorage) error { return s.DeleteTenant(ctx, "t1") },
+	}
+	for name, write := range writes {
+		for _, key := range []string{appKey("t1", clientID), legacyAppKey(clientID)} {
+			if name == "delete tenant" && key == appKey("t1", clientID) {
+				continue // the deletion of a tenant takes the record as it is
+			}
+			t.Run(name+"/"+key, func(t *testing.T) {
+				kv := newMockKVStore()
+				seedTenantWithApp(t, kv, clientID)
+				contended := &contendedKV{guardedStoreKV: guardedStore(t, kv), key: key}
+				err := write(NewBackendStorage(contended))
+				var conflict *dberrors.QBError
+				for e := err; e != nil; e = errors.Unwrap(e) {
+					if qe, ok := e.(*dberrors.QBError); ok {
+						conflict = qe
+					}
+				}
+				if conflict == nil || conflict.Code != dberrors.ErrConflict {
+					t.Errorf("write = %v, want a conflict", err)
+				}
+				if contended.reads != guardedAppRounds {
+					t.Errorf("%d rounds, want %d", contended.reads, guardedAppRounds)
+				}
+				if !hasKey(t, kv, "t1", key) {
+					t.Errorf("%s is gone", key)
+				}
+			})
+		}
+	}
+}
+
+// TestDeleteAppInTenant_IndexFaultIsAnError proves a delete that left the
+// index entry is an error, and that the repeat removes the entry.
+func TestDeleteAppInTenant_IndexFaultIsAnError(t *testing.T) {
+	const clientID = "app_t1_half"
+	ctx := context.Background()
+	kv := newMockKVStore()
+	putApp(t, kv, "t1", legacyAppKey(clientID), seedScopedApp(t, kv, "t1", clientID))
+
+	broken := NewAppManager(NewBackendStorage(&deleteFaultKV{guardedStoreKV: guardedStore(t, kv), key: appTenantKey("t1", clientID)}), nil)
+	for range 2 {
+		if err := broken.DeleteAppInTenant(ctx, "t1", clientID); !errors.Is(err, errDeleteFault) {
+			t.Fatalf("DeleteAppInTenant = %v, want the store's fault", err)
+		}
+	}
+	m := NewAppManager(NewBackendStorage(kv), nil)
+	if err := m.DeleteAppInTenant(ctx, "t1", clientID); err != nil {
+		t.Fatalf("the repeated delete: %v", err)
+	}
+	if left := len(kv.(*mockKVStore).data); left != 0 {
+		t.Errorf("%d keys are left, want none", left)
+	}
+	if err := m.DeleteAppInTenant(ctx, "t1", clientID); !dberrors.IsNotFound(err) {
+		t.Errorf("the delete after the repeat = %v, want not found", err)
+	}
+}
+
+// recreateKV stores a new record of an application right before its index entry
+// is deleted.
+type recreateKV struct {
+	guardedStoreKV
+	entry    string
+	recreate func()
+}
+
+func (k *recreateKV) Delete(ctx context.Context, key string) error {
+	if key == k.entry {
+		k.recreate()
+	}
+	return k.guardedStoreKV.Delete(ctx, key)
+}
+
+// TestDeleteAppInTenant_KeepsTheEntryOfANewRecord proves the index never
+// misses an application that was created while its predecessor was deleted.
+func TestDeleteAppInTenant_KeepsTheEntryOfANewRecord(t *testing.T) {
+	const clientID = "app_t1_again"
+	ctx := context.Background()
+	kv := newMockKVStore()
+	app := seedScopedApp(t, kv, "t1", clientID)
+	storage := NewBackendStorage(&recreateKV{guardedStoreKV: guardedStore(t, kv), entry: appTenantKey("t1", clientID), recreate: func() {
+		putApp(t, kv, "t1", appKey("t1", clientID), app)
+	}})
+	if err := storage.DeleteAppByTenant(ctx, "t1", clientID); err != nil {
+		t.Fatalf("DeleteAppByTenant: %v", err)
+	}
+	if count, err := storage.CountTenantAppIndex(ctx, "t1"); err != nil || count != 1 {
+		t.Errorf("CountTenantAppIndex = %d, %v, want the new application", count, err)
+	}
+}
+
+// TestAppWrites_RefuseAStoreWithoutGuardedWrites proves the application writes
+// are refused before anything is written when the store cannot decide a
+// conditional write.
+func TestAppWrites_RefuseAStoreWithoutGuardedWrites(t *testing.T) {
+	const clientID = "app_t1_kept"
+	ctx := context.Background()
+	for name, write := range map[string]func(*BackendStorage) error{
+		"create": func(s *BackendStorage) error {
+			return s.CreateApp(ctx, &Application{ClientID: "app_t1_new", TenantID: "t1"})
+		},
+		"update": func(s *BackendStorage) error {
+			return s.UpdateApp(ctx, &Application{ClientID: clientID, TenantID: "t1"})
+		},
+		"delete":           func(s *BackendStorage) error { return s.DeleteApp(ctx, clientID) },
+		"delete by tenant": func(s *BackendStorage) error { return s.DeleteAppByTenant(ctx, "t1", clientID) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			kv := newMockKVStore()
+			putApp(t, kv, "t1", legacyAppKey(clientID), seedScopedApp(t, kv, "t1", clientID))
+			before := maps.Clone(kv.(*mockKVStore).data)
+			var refusal *guardedDeleteUnsupportedError
+			if err := write(NewBackendStorage(&unguardedKVStore{KVStore: kv})); !errors.As(err, &refusal) {
+				t.Errorf("write = %v, want a refusal", err)
+			}
+			if !maps.EqualFunc(before, kv.(*mockKVStore).data, bytes.Equal) {
+				t.Error("the refused write changed the store")
+			}
+		})
+	}
+}
