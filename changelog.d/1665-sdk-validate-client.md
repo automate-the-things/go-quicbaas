@@ -32,3 +32,22 @@
   caller the server cannot authenticate; it now carries `invalid_client`, so a
   client tells the two apart by the code. The description stays
   `invalid client credentials`.
+
+### Fixed
+
+- **Deleting, updating or rotating the secret of an application changes one
+  tenant only (go-quicbaas#1665).** When two tenants have an application with
+  the same client ID, each keeps its own record, its place in the tenant's
+  application list and its record from an older release. A delete that cannot
+  be completed answers an error, where it could answer success before; repeat
+  it once the store is healthy. An update or a registration is refused with the
+  store's error when the older record cannot be read.
+- **The embedded client secret check uses the caller's whole identity
+  (go-quicbaas#1665).** An embedded caller known by its verified identity is
+  decided with its attributes, its scope permissions and, for a user, the roles
+  it holds now, as over gRPC. A service token with `tenants:read` in its scope
+  is served. A host whose policy engine has an authorizer of its own implements
+  `iam.IdentityAuthorizer` on it; without that, such a caller is refused.
+- **A client secret check ends with its request (go-quicbaas#1665).** When the
+  caller has gone before the secret is compared, the server does no key
+  derivation for it.
