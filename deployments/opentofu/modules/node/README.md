@@ -51,6 +51,8 @@ resource "docker_container" "node" {
 | `seed_base64` | none | An already signed seed file, for example `filebase64("seed")` |
 
 A `_pem` input holds the contents, and the module places the file. A `_path` input names a file that is already on the node, and the module places nothing for it.
+A TLS `_path` input must be an absolute path with no white space and no colon, because the unit's arguments are split at both.
+`tls_certificate_pem` and `tls_ca_pem` are refused when they hold a private key, because the user data carries them; give the key with `tls_private_key_pem` or `tls_private_key_path`.
 `tls_private_key_pem` is stored in the OpenTofu state. Encrypt the state, or use `tls_private_key_path`, which keeps the key out of it.
 
 ## Outputs

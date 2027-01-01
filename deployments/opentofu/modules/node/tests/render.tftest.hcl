@@ -125,6 +125,63 @@ run "refuses_a_certificate_without_its_key" {
   expect_failures = [output.config_yaml]
 }
 
+run "refuses_a_certificate_path_with_a_space" {
+  command = plan
+
+  variables {
+    tls_certificate_path = "/run/my certs/node.crt"
+    tls_private_key_path = "/run/certs/node.key"
+  }
+
+  expect_failures = [var.tls_certificate_path]
+}
+
+run "refuses_a_private_key_path_with_a_colon" {
+  command = plan
+
+  variables {
+    tls_certificate_path = "/run/certs/node.crt"
+    tls_private_key_path = "/run/certs:old/node.key"
+  }
+
+  expect_failures = [var.tls_private_key_path]
+}
+
+run "refuses_a_ca_path_with_a_space" {
+  command = plan
+
+  variables {
+    tls_certificate_path = "/run/certs/node.crt"
+    tls_private_key_path = "/run/certs/node.key"
+    tls_ca_path          = "/run/my certs/ca.crt"
+  }
+
+  expect_failures = [var.tls_ca_path]
+}
+
+run "refuses_a_certificate_with_a_key_behind_it" {
+  command = plan
+
+  variables {
+    tls_certificate_pem  = "-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----\nPRIVATE KEY placeholder\n"
+    tls_private_key_path = "/run/certs/node.key"
+  }
+
+  expect_failures = [var.tls_certificate_pem]
+}
+
+run "refuses_a_ca_text_with_a_key_behind_it" {
+  command = plan
+
+  variables {
+    tls_certificate_path = "/run/certs/node.crt"
+    tls_private_key_path = "/run/certs/node.key"
+    tls_ca_pem           = "-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----\nPRIVATE KEY placeholder\n"
+  }
+
+  expect_failures = [var.tls_ca_pem]
+}
+
 # The cloud-init user data and the host's unit.
 
 run "cloud_init_user_data_defaults" {
