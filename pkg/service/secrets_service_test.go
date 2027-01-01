@@ -273,6 +273,23 @@ func (m *mockSecretsManager) Rollback(ctx context.Context, path string, version 
 	return errors.New("secret or version not found")
 }
 
+// RollbackVersion rolls back as Rollback does and appends the restored data
+// as the next version, whose number it returns.
+func (m *mockSecretsManager) RollbackVersion(ctx context.Context, path string, version int) (int, error) {
+	if err := m.Rollback(ctx, path, version); err != nil {
+		return 0, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	secret, ok := m.secrets[path]
+	if !ok {
+		return version + 1, nil
+	}
+	restored := mockSecretVersion{version: len(secret.versions) + 1, data: secret.data, metadata: secret.metadata}
+	secret.versions = append(secret.versions, restored)
+	return restored.version, nil
+}
+
 func (m *mockSecretsManager) GetBackendType() string {
 	if m.getBackendTypeFn != nil {
 		return m.getBackendTypeFn()
@@ -1041,7 +1058,7 @@ func TestSecretsService_RollbackSecret_Success(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
 	assert.Equal(t, "test-secret-123", resp.SecretID)
-	assert.Equal(t, uint64(2), resp.NewVersion) // Creates new version
+	assert.Equal(t, uint64(3), resp.NewVersion) // the version stored, not the target plus one
 }
 
 func TestSecretsService_RollbackSecret_NilRequest(t *testing.T) {
@@ -2048,7 +2065,7 @@ func TestSecretsService_GetSecret_MetadataFiltering(t *testing.T) {
 		data: map[string][]byte{"data": []byte("data")},
 		metadata: map[string]string{
 			"description": "Should not appear",
-			"expires_at":  "2025-12-31T23:59:59Z",
+			"expires_at":  "2999-12-31T23:59:59Z",
 			"tag:team":    "Should not appear",
 			"custom_key":  "Should appear",
 			"env":         "Should appear",
@@ -2411,7 +2428,7 @@ func TestSecretsService_RollbackSecret_ToFirstVersion(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
-	assert.Equal(t, uint64(2), resp.NewVersion)
+	assert.Equal(t, uint64(4), resp.NewVersion)
 }
 
 func TestSecretsService_RollbackSecret_NonexistentVersion(t *testing.T) {

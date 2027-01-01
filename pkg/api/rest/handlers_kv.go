@@ -86,7 +86,8 @@ func withNamedTenant(op string, h http.HandlerFunc) http.HandlerFunc {
 // Endpoint: PUT/POST /api/v1/kv/{type}/{key}
 //
 // The string key is hashed to a uint64 for internal storage, but the original
-// string key is preserved in the data payload for retrieval.
+// string key is preserved in the data payload for retrieval. The body is JSON:
+// a KVPutRequest, or the value itself. A body that is not JSON is answered 400.
 func (s *Server) HandleKVPut(w http.ResponseWriter, r *http.Request) {
 	ctx, ok := kvNamedTenant(w, r)
 	if !ok {
@@ -143,7 +144,12 @@ func (s *Server) HandleKVPut(w http.ResponseWriter, r *http.Request) {
 			valueData = reqBody.Value
 		} else {
 			// Treat entire body as the value
-			valueData = body
+			if err := json.Unmarshal(body, &valueData); err != nil {
+				RespondError(w, r, http.StatusBadRequest, &ValidationError{
+					Message: fmt.Sprintf("body is not valid JSON: %v", err),
+				})
+				return
+			}
 		}
 	}
 
