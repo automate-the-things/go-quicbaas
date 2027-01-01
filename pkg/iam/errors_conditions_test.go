@@ -77,6 +77,12 @@ func TestErrorsIsCannotDistinguishIAMSentinels(t *testing.T) {
 			target: ErrRoleNotFound,
 			narrow: IsRoleNotFound,
 		},
+		{
+			name:   "a revoked session is forbidden, like an expired session",
+			err:    ErrSessionRevoked,
+			target: ErrSessionExpired,
+			narrow: IsSessionExpired,
+		},
 	}
 
 	for _, tc := range tests {
@@ -104,6 +110,7 @@ func TestIAMConditionPredicatesMatchTheirOwnSentinel(t *testing.T) {
 		{"role not found", ErrRoleNotFound, IsRoleNotFound},
 		{"MFA not enrolled", ErrMFANotEnrolled, IsMFANotEnrolled},
 		{"MFA code invalid", ErrMFACodeInvalid, IsMFACodeInvalid},
+		{"session expired", ErrSessionExpired, IsSessionExpired},
 		{"invite absent", ErrInviteNotFound, IsInviteUnusable},
 		{"invite expired", ErrInviteExpired, IsInviteUnusable},
 		{"invite spent", ErrInviteUsed, IsInviteUnusable},
@@ -220,6 +227,7 @@ func TestIAMSentinelMessagesAreUnchanged(t *testing.T) {
 		{ErrRoleNotFound, "iam.role: not_found: role not found"},
 		{ErrMFANotEnrolled, "iam.mfa: not_found: MFA not enrolled"},
 		{ErrMFACodeInvalid, "iam.mfa.verify: unauthorized: invalid MFA code"},
+		{ErrSessionExpired, "iam.session: forbidden: session expired"},
 		{ErrInviteNotFound, "iam.invite: not_found: invite not found"},
 		{ErrInviteExpired, "iam.invite: forbidden: invite has expired"},
 		{ErrInviteUsed, "iam.invite: forbidden: invite has already been used"},
