@@ -737,8 +737,8 @@ application's granted scopes: otherwise the call is refused 403
   that a deny rule of the tenant or of the platform names, so a rule that
   denies another caller refuses nothing. Under a wildcard some rules cannot be
   put to go-qrdb as a list of permissions: a rule with a condition on the
-  resource or the action that matches every action or resource the wildcard
-  leaves open, and a rule whose resource is a path glob or variable while the
+  resource, the action, the request or a policy variable that matches every
+  action or resource the wildcard leaves open, and a rule whose resource is a path glob or variable while the
   scope names no resource. go-qrdb then decides whether the rule selects the
   caller, by its subjects and its other conditions: it refuses the scope for
   the callers it selects, and for nobody else. Until the policies are first
