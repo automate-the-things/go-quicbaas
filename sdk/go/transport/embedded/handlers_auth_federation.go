@@ -300,40 +300,26 @@ func handleAuthRevokeSession(ctx context.Context, svc service.QuicBaaS, req inte
 		return nil, NewInvalidRequestTypeError(authServiceName, "RevokeSession",
 			"struct with SessionID field", typeNameOf(req))
 	}
-	mgr, err := sessionManagerFor(ctx, svc)
-	if err != nil {
-		return nil, err
-	}
-	// Ownership is checked before the revoke: a denied caller must not be
-	// able to destroy a session it was never allowed to see.
-	if subject, bound := auth.SubjectFromContext(ctx); bound {
-		s, getErr := mgr.Get(ctx, id)
-		if getErr != nil {
-			return nil, getErr
-		}
-		if err := requireSessionOwner(subject, s, "RevokeSession"); err != nil {
-			return nil, err
-		}
-	}
-	return nil, mgr.Revoke(ctx, id)
+	return nil, endOneSession(ctx, svc, id, authServiceName, "RevokeSession")
 }
 
-// handleAuthRevokeAllSessions revokes every session of the authenticated
-// subject and, like RevokeSession, answers nil on success.
+// handleAuthRevokeAllSessions ends every session of the authenticated
+// subject with its tokens and, like RevokeSession, answers nil on success.
 func handleAuthRevokeAllSessions(ctx context.Context, svc service.QuicBaaS, _ interface{}) (interface{}, error) {
 	subject, err := authSubject(ctx, "RevokeAllSessions")
 	if err != nil {
 		return nil, err
 	}
-	userID, err := parseIAMUserID(authServiceName, "RevokeAllSessions", subject.ID)
+	ender, _, err := sessionEnderFor(ctx, svc)
 	if err != nil {
 		return nil, err
 	}
-	mgr, err := sessionManagerFor(ctx, svc)
+	owner, err := subjectSessionOwner(ctx, svc, subject, authServiceName, "RevokeAllSessions")
 	if err != nil {
 		return nil, err
 	}
-	return nil, mgr.RevokeAllForUser(ctx, userID, subject.TenantID)
+	_, err = ender.EndUserSessions(ctx, owner.tenantID, owner.userID)
+	return nil, sessionEndError(err, authServiceName, "RevokeAllSessions")
 }
 
 // authSessionToSDK maps a stored session onto the SDK shape. The token and
