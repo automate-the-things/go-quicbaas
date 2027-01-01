@@ -14,6 +14,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -64,6 +65,38 @@ func (k *memKV) Delete(_ context.Context, key string) error {
 	defer k.mu.Unlock()
 	delete(k.m, key)
 	return nil
+}
+
+// PutIfAbsent, CompareAndSwap and CompareAndDelete decide and write in one
+// step, as the server's stores do; an application is written with them.
+func (k *memKV) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if _, ok := k.m[key]; ok {
+		return false, nil
+	}
+	k.m[key] = bytes.Clone(value)
+	return true, nil
+}
+
+func (k *memKV) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if v, ok := k.m[key]; !ok || !bytes.Equal(v, expected) {
+		return false, nil
+	}
+	k.m[key] = bytes.Clone(next)
+	return true, nil
+}
+
+func (k *memKV) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if v, ok := k.m[key]; !ok || !bytes.Equal(v, expected) {
+		return false, nil
+	}
+	delete(k.m, key)
+	return true, nil
 }
 
 func (k *memKV) Exists(_ context.Context, key string) (bool, error) {
