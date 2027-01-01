@@ -80,12 +80,14 @@ A descriptor is not a Kubernetes object and no Kubernetes API serves it. Where
 a field has the name of a Pod specification field it has that field's meaning;
 §10 lists them.
 
-**Versions.** Until the version 1 release-candidate freeze of the stack the
-schema may change with no compatibility code. From the freeze, a served
+**Versions.** Until the production release of the stack's version 1 the
+schema may change, in a release candidate too, with no compatibility code.
+From that release, a served
 version changes only by adding optional fields with defaults that keep the
 old meaning; removing or renaming a field, changing a default or tightening
 validation needs a new version. A version stays served for the deprecation
-period its release notes state. A compatibility test in CI applies the
+period its release notes state, which adds to the minimum of SPEC row
+`public-surface-stability` and never shortens it. A compatibility test in CI applies the
 stored documents of every served version (SPEC row
 `public-surface-stability`).
 
