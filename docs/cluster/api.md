@@ -75,6 +75,20 @@ serve, and its MCP transport calls tool names the server does not have, such as
 | Cancel migration | Requires `operation_id`, then answers 501 not implemented. |
 | Migrate, upgrade on other transports | Check the request, then answer not implemented, also for the progress and status calls. No job is recorded. |
 
+## Cluster status over REST
+
+`GET /api/v1/cluster/status` describes the cluster as seen by the node that
+answers:
+
+- `node_id` and `raft_address` are that node's own ID and Raft address.
+  `raft_address` is left out when the service reports no address for the node.
+- `leader_id` names the leader of the first shard.
+- each entry of `shards` carries `leader_id` and `is_leader`: whether the
+  answering node leads that shard. `is_leader` is left out while the shard has
+  no known leader, so an absent value is not the same as `false`.
+
+`GET /api/v1/cluster/shards` returns the same `shards` entries.
+
 ## Member identity
 
 `AddNode` takes the shard, the new replica's node ID and Raft address, and its

@@ -672,12 +672,13 @@ func TestRESTClient_ClusterStatus(t *testing.T) {
 		assert.Equal(t, http.MethodGet, r.Method)
 		assert.Equal(t, "/api/v1/cluster/status", r.URL.Path)
 
+		isLeader := true
 		resp := ClusterStatusResponse{
 			NodeID:     1,
 			Healthy:    true,
 			TotalNodes: 3,
 			Shards: []ShardInfo{
-				{ShardID: 1, LeaderID: 1, IsLeader: true, State: "healthy"},
+				{ShardID: 1, LeaderID: 1, IsLeader: &isLeader, State: "healthy"},
 			},
 			Timestamp: time.Now(),
 		}
