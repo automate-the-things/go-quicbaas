@@ -384,7 +384,6 @@ func TestMemorySessionService(t *testing.T) {
 		assert.Len(t, sessions, 0)
 		assert.Equal(t, 5, total)
 	})
-
 }
 
 // --- Merged from server_session_coverage_test.go ---
