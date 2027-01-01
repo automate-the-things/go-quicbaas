@@ -701,25 +701,29 @@ func TestIAMSessionParameterizedContract(t *testing.T) {
 }
 
 // TestIAMSessionRevokeOthers_SendsKeepSessionID verifies both method names post
-// the session to keep, and nothing else, to the revoke-others route.
+// the session to keep and the tenant, when the request names one, and nothing
+// else, to the revoke-others route.
 func TestIAMSessionRevokeOthers_SendsKeepSessionID(t *testing.T) {
 	for _, method := range []string{"RevokeOther", "RevokeOthers"} {
-		t.Run(method, func(t *testing.T) {
-			rec := newIAMRecorder(t)
-			tr := newTestTransport(t, rec.server)
-			_, err := tr.Request(context.Background(), iamSessionServicePrefix, method,
-				map[string]interface{}{"tenant_id": "t1", "keep_session_id": "s1"})
-			if err != nil {
-				t.Fatalf("%s() = %v, want nil", method, err)
-			}
-			var body map[string]interface{}
-			if err := json.Unmarshal(rec.gotBody, &body); err != nil {
-				t.Fatalf("decode body %q: %v", rec.gotBody, err)
-			}
-			if len(body) != 1 || body["keep_session_id"] != "s1" {
-				t.Fatalf("body = %s, want {\"keep_session_id\":\"s1\"}", rec.gotBody)
-			}
-		})
+		for name, want := range map[string]map[string]interface{}{
+			"with a tenant":    {"tenant_id": "t1", "keep_session_id": "s1"},
+			"without a tenant": {"keep_session_id": "s1"},
+		} {
+			t.Run(method+"/"+name, func(t *testing.T) {
+				rec := newIAMRecorder(t)
+				tr := newTestTransport(t, rec.server)
+				if _, err := tr.Request(context.Background(), iamSessionServicePrefix, method, want); err != nil {
+					t.Fatalf("%s() = %v, want nil", method, err)
+				}
+				var body map[string]interface{}
+				if err := json.Unmarshal(rec.gotBody, &body); err != nil {
+					t.Fatalf("decode body %q: %v", rec.gotBody, err)
+				}
+				if !reflect.DeepEqual(body, want) {
+					t.Fatalf("body = %s, want %v", rec.gotBody, want)
+				}
+			})
+		}
 	}
 }
 

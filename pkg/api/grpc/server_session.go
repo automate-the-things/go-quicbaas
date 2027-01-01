@@ -194,6 +194,44 @@ func requireSessionScope(tenantID string, userID uint64) error {
 	return nil
 }
 
+// SessionPageError reports a negative limit or offset of a session list.
+type SessionPageError struct {
+	// Field is "limit" or "offset".
+	Field string
+}
+
+func (e *SessionPageError) Error() string {
+	return e.Field + " must not be negative"
+}
+
+func checkSessionPage(limit, offset int) error {
+	if limit < 0 {
+		return &SessionPageError{Field: "limit"}
+	}
+	if offset < 0 {
+		return &SessionPageError{Field: "offset"}
+	}
+	return nil
+}
+
+// pageSessions returns the page of sessions that limit and offset name, and how
+// many sessions there are. A limit of 0 is no limit, and an offset past the end
+// gives an empty page.
+func pageSessions(sessions []*iam.Session, limit, offset int) ([]*iam.Session, int, error) {
+	if err := checkSessionPage(limit, offset); err != nil {
+		return nil, 0, err
+	}
+	total := len(sessions)
+	if offset >= total {
+		return []*iam.Session{}, total, nil
+	}
+	sessions = sessions[offset:]
+	if limit > 0 && len(sessions) > limit {
+		sessions = sessions[:limit]
+	}
+	return sessions, total, nil
+}
+
 // callerUserID checks an optional user_id against the caller: it may name
 // only the caller, and an empty one means the caller.
 func callerUserID(requested string, callerID uint64) (uint64, error) {
@@ -235,6 +273,10 @@ func (s *SessionServer) ListSessions(ctx context.Context, req *iampb.ListSession
 	tenantID, userID, err := s.callerSessionScope(ctx, req.TenantId, req.UserId)
 	if err != nil {
 		return nil, err
+	}
+
+	if err := checkSessionPage(int(req.Limit), int(req.Offset)); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
 	sessions, total, err := s.sessionService.ListSessions(ctx, tenantID, userID, int(req.Limit), int(req.Offset))
@@ -388,18 +430,7 @@ func (a *SessionServiceAdapter) ListSessions(ctx context.Context, tenantID strin
 	if err != nil {
 		return nil, 0, err
 	}
-
-	// Apply pagination
-	total := len(sessions)
-	if offset >= len(sessions) {
-		return []*iam.Session{}, total, nil
-	}
-	sessions = sessions[offset:]
-	if limit > 0 && len(sessions) > limit {
-		sessions = sessions[:limit]
-	}
-
-	return sessions, total, nil
+	return pageSessions(sessions, limit, offset)
 }
 
 // GetSession retrieves a specific session.
@@ -433,17 +464,7 @@ func (m *MemorySessionService) ListSessions(ctx context.Context, tenantID string
 			result = append(result, s)
 		}
 	}
-
-	total := len(result)
-	if offset >= len(result) {
-		return []*iam.Session{}, total, nil
-	}
-	result = result[offset:]
-	if limit > 0 && len(result) > limit {
-		result = result[:limit]
-	}
-
-	return result, total, nil
+	return pageSessions(result, limit, offset)
 }
 
 // GetSession gets a session by ID.

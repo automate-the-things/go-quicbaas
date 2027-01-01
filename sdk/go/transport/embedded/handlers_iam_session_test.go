@@ -20,6 +20,7 @@ import (
 	"time"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -508,6 +509,47 @@ func TestHandleIAMSessionList_DeniesMismatchedIdentity(t *testing.T) {
 				t.Errorf("returned %d sessions, want the subject's own one", len(page.Sessions))
 			}
 		})
+	}
+}
+
+// A user ID of digits names an account: a caller whose username is the digits
+// of another account's ID is refused for that number.
+func TestHandleIAMSession_NumericUserIDIsAnAccount(t *testing.T) {
+	svc, mgr := newSessionTestService(t)
+	svc.accounts["10002"] = 10001
+	seedSession(t, mgr, "own", 10001, "t-1")
+	ctx := subjectCtx("10002", "t-1")
+
+	_, err := handleIAMSessionList(ctx, svc, &embeddedListSessionsEnvelope{Request: &iamsdk.ListSessionsRequest{UserID: "10002"}})
+	var denied *PermissionDeniedError
+	if !errors.As(err, &denied) {
+		t.Errorf("List: err = %v, want PermissionDeniedError", err)
+	}
+	_, err = handleIAMSessionRevokeAll(ctx, svc, &embeddedRevokeAllEnvelope{UserID: "10002"})
+	if !errors.As(err, &denied) {
+		t.Errorf("RevokeAll: err = %v, want PermissionDeniedError", err)
+	}
+	out, err := handleIAMSessionList(ctx, svc, &embeddedListSessionsEnvelope{Request: &iamsdk.ListSessionsRequest{UserID: "10001"}})
+	if err != nil {
+		t.Fatalf("List of the own account: %v", err)
+	}
+	if page := out.(*iamsdk.ListSessionsResponse); len(page.Sessions) != 1 {
+		t.Errorf("returned %d sessions, want the caller's own one", len(page.Sessions))
+	}
+}
+
+// A negative limit or offset is an invalid input.
+func TestHandleIAMSessionList_NegativePage(t *testing.T) {
+	svc, mgr := newSessionTestService(t)
+	seedSession(t, mgr, "own", 10001, "t-1")
+	for name, req := range map[string]*iamsdk.ListSessionsRequest{
+		"limit":  {Limit: -1},
+		"offset": {Offset: -1},
+	} {
+		_, err := handleIAMSessionList(subjectCtx("10001", "t-1"), svc, &embeddedListSessionsEnvelope{Request: req})
+		if !sdkerrors.IsInvalidInput(err) {
+			t.Errorf("negative %s: err = %v, want an invalid input", name, err)
+		}
 	}
 }
 

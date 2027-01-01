@@ -780,9 +780,9 @@ func (h *iamRESTHandler) listAllApps(ctx context.Context, tenantID string) (inte
 // access and refresh tokens of the sessions with their records; it names the
 // tenant and the user as query parameters, and the server refuses the call
 // when they do not name the caller. Get / Revoke / RevokeOthers (also accepted
-// as RevokeOther) are self-scoped too; RevokeOthers sends only
-// keep_session_id, because the route takes the tenant from the authenticated
-// caller.
+// as RevokeOther) are self-scoped too; RevokeOthers sends the
+// tenant_id of the request, when it names one, with keep_session_id, and the
+// server refuses the call when it is not the caller's tenant.
 func (h *iamRESTHandler) handleSessionRequest(ctx context.Context, method string, req interface{}) (interface{}, error) {
 	reqMap, _ := toMap(req)
 
@@ -856,8 +856,11 @@ func (h *iamRESTHandler) handleSessionRequest(ctx context.Context, method string
 		if keepSessionID == "" {
 			return nil, errors.NewInvalidInput("iamRESTHandler.handleSessionRequest", "keep_session_id is required")
 		}
-		return h.doRequest(ctx, http.MethodPost, "/api/v1/iam/sessions/revoke-others",
-			map[string]interface{}{"keep_session_id": keepSessionID})
+		body := map[string]interface{}{"keep_session_id": keepSessionID}
+		if tenantID := getString(reqMap, "tenant_id"); tenantID != "" {
+			body["tenant_id"] = tenantID
+		}
+		return h.doRequest(ctx, http.MethodPost, "/api/v1/iam/sessions/revoke-others", body)
 
 	default:
 		return nil, errors.NewUnimplemented("iamRESTHandler.handleSessionRequest", "unsupported method: "+method)
