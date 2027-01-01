@@ -18,11 +18,11 @@ import (
 	"errors"
 	"testing"
 
-	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
 // accountsBoot runs the boot pass on a server whose IAM holds tenants and
@@ -33,7 +33,9 @@ func accountsBoot(t *testing.T, tenants iam.TenantManager, native ...string) (*S
 	s.iamComponents = &iamComponents{tenantManager: tenants}
 	directory := &nativeTenantDirectory{}
 	for _, id := range native {
-		directory.tenants = append(directory.tenants, qrdbtenant.TenantInfo{ID: id})
+		if _, err := directory.CreateTenant(context.Background(), id, "", ""); err != nil {
+			t.Fatalf("native CreateTenant(%s): %v", id, err)
+		}
 	}
 	s.tenantUnsealRouter = s.newNodeTenantRouter(func() qrdbsdk.ServiceTenantServicer { return directory })
 	store := orchestration.NewInMemoryAccountStore()
@@ -70,7 +72,90 @@ func TestSeedDefaultProviderAccounts_LeavesOutAnUnfinishedTenant(t *testing.T) {
 	assertSeededDefaults(t, store, "globex")
 
 	s.tenantCreatedHooks.TenantCreated(context.Background(), "acme")
+	unsealTenant(t, s, "acme")
+	assertNoAccounts(t, store, "acme")
+
+	if err := storage.UpdateTenant(context.Background(), &iam.Tenant{ID: "acme", Name: "Acme"}); err != nil {
+		t.Fatalf("finish acme: %v", err)
+	}
+	s.tenantCreatedHooks.TenantCreated(context.Background(), "acme")
 	assertSeededDefaults(t, store, "acme")
+}
+
+// unsealTenant unseals the barrier of tenantID through the hooked facade.
+func unsealTenant(t *testing.T, s *Server, tenantID string) {
+	t.Helper()
+	barrier := service.NewTenantBarrierService(unsealingTenantClient{}, service.WithTenantUnsealHooks(&s.tenantUnsealHooks))
+	if err := barrier.TenantBarrierUnseal(tenantAdminCtx(tenantID), tenantID, []byte("key")); err != nil {
+		t.Fatalf("unseal %s: %v", tenantID, err)
+	}
+}
+
+// midCreation is a role seeder that runs during in the middle of a creation,
+// while the tenant's record is unfinished.
+type midCreation struct {
+	iam.TenantRoleSeeder
+
+	during func(tenantID string)
+}
+
+func (m midCreation) SeedBuiltInRoles(_ context.Context, tenantID string) error {
+	m.during(tenantID)
+	return nil
+}
+
+// TestSeedDefaultProviderAccounts_WaitsForTheCreatedNotification: an unseal
+// and a native created notification that arrive while the IAM tenant manager
+// still creates the tenant seed nothing. The manager's own notification comes
+// after the record is finished, and seeds.
+func TestSeedDefaultProviderAccounts_WaitsForTheCreatedNotification(t *testing.T) {
+	manager := iam.NewDefaultTenantManager(iam.NewMemoryStorage())
+	s, store := accountsBoot(t, manager)
+	manager.AddCreatedObserver(&s.tenantCreatedHooks)
+	var reached bool
+	manager.SetRoleSeeder(midCreation{during: func(tenantID string) {
+		reached = true
+		s.tenantCreatedHooks.TenantCreated(context.Background(), tenantID)
+		unsealTenant(t, s, tenantID)
+		assertNoAccounts(t, store, tenantID)
+	}})
+
+	if _, err := manager.CreateTenant(context.Background(), iam.CreateTenantOptions{ID: "acme", Name: "Acme"}); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if !reached {
+		t.Fatal("the hooks did not run during the creation")
+	}
+	assertSeededDefaults(t, store, "acme")
+}
+
+// unreadableTenants is a tenant manager whose records cannot be read.
+type unreadableTenants struct{ iam.TenantManager }
+
+func (unreadableTenants) ListTenants(context.Context, iam.ListOptions) ([]*iam.Tenant, error) {
+	return nil, nil
+}
+
+func (unreadableTenants) GetTenant(context.Context, string) (*iam.Tenant, error) {
+	return nil, errors.New("tenant catalog unavailable")
+}
+
+// TestSeedDefaultProviderAccounts_SkipsATenantWhoseRecordCannotBeRead: it may
+// be unfinished. The system tenant is never looked up.
+func TestSeedDefaultProviderAccounts_SkipsATenantWhoseRecordCannotBeRead(t *testing.T) {
+	s, store := accountsBoot(t, unreadableTenants{}, "acme")
+	s.tenantCreatedHooks.TenantCreated(context.Background(), "acme")
+
+	assertSeededDefaults(t, store, orchestration.SystemTenantID)
+	assertNoAccounts(t, store, "acme")
+}
+
+// TestSeedDefaultProviderAccounts_ReachesANativeTenantIAMCannotHold: an ID
+// that IAM refuses can have no IAM record, so its tenant is a native one.
+func TestSeedDefaultProviderAccounts_ReachesANativeTenantIAMCannotHold(t *testing.T) {
+	_, store := accountsBoot(t, iam.NewDefaultTenantManager(iam.NewMemoryStorage()), "Acme_Labs")
+
+	assertSeededDefaults(t, store, "Acme_Labs")
 }
 
 // unlistedTenants is a tenant manager whose listing fails.
