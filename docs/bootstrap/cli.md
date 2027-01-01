@@ -674,11 +674,16 @@ Data migration operations for QuicBaaS.
 
 ### Overview
 
-Commands for copying one keyspace of the embedded go-qrdb node's store into another, with support for verification, rate limiting, and progress tracking. The node is the one store: there is no second storage backend to migrate to or from.
+Commands for managing data migration between storage systems with support for verification, rate limiting, and progress tracking.
 
-#### Store URLs
+#### Storage URLs
 
-Store URLs use the format `node://<prefix>`: the keys of the node's store under `<prefix>`. Keys keep their path below the prefix, so `--source node://users/ --dest node://users-v2/` copies `users/a` to `users-v2/a`. The source and destination must differ; any other scheme is refused.
+Storage URLs use the format: `scheme://path`
+
+Supported schemes:
+- `pebble://path/to/storage` - PebbleDB storage
+- `memory://` - In-memory storage
+- `file://path/to/storage` - File-based storage (using pebble)
 
 ### Commands
 

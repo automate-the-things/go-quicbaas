@@ -257,7 +257,7 @@ type OrchestratorClient interface {
 }
 
 // OperationsClient defines the cluster operations surface used by the
-// `migrate`, `node`, and `upgrade` CLI verb trees. It delegates to the
+// `node` and `upgrade` CLI verb trees. It delegates to the
 // SDK Operations() client, which routes every call through the active
 // transport (rest / grpc / quic / mcp / unix / embedded).
 type OperationsClient interface {

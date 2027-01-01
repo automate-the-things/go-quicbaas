@@ -166,7 +166,6 @@ func init() {
 	rootCmd.AddCommand(txnCmd)
 	cobra.CheckErr(bindServerAddressFlags(viper.GetViper(), rootCmd.PersistentFlags(), txnCmd.PersistentFlags()))
 	rootCmd.AddCommand(newBackupCommands())
-	rootCmd.AddCommand(newMigrateCommands())
 	rootCmd.AddCommand(newRebalanceCommands())
 	rootCmd.AddCommand(newNodeCommands())
 	rootCmd.AddCommand(newUpgradeCommands())
