@@ -421,28 +421,41 @@ A tenant does not store a description, metadata or a status. A create or an
 update that sets one is refused whole, with `400` over REST and the matching
 invalid-input error on every other transport, and the error names the fields.
 
-**Retrying a create.** A create with a caller-supplied `id` that a leader
-election interrupts answers `503`, and the ID is kept: send the same request
-again, after a minute if it answers `409`, and it finishes the tenant. Until then the tenant is listed with
-`provisioning.state` `unfinished` (or `rolling-back`, once its rollback has
-started), and reading it, updating it or creating anything in it answers `409`.
-It stays until the request is repeated or `DELETE` removes it. Only a leader
-election keeps the ID: a create that its caller cancels, or whose deadline
-passes, is rolled back like any other failure. While another request is still
-creating the tenant, on any node, a repeated create and a `DELETE` both answer
-`409`; send them again later. They answer the same `409` for up to one minute
-after a create that a leader election interrupted while the engine tenant was
-being made: the engine may still make it, and after that minute the same
-request finishes the tenant and a `DELETE` removes it. A request holds its
-creation for at most five minutes, so after the node that ran it was lost the
-`409` can last that long.
+**Retrying a create.** A create with a caller-supplied `id` can end with an
+unknown outcome. The ID is then kept, and the same request sent again finishes
+the tenant. This happens in these cases:
+
+| What happened | First answer | The same request, or a `DELETE`, is accepted |
+|---|---|---|
+| A leader election interrupted the create of the engine tenant | `503` | after up to one minute |
+| The engine itself reported a deadline or a cancellation for that create | `500` | after up to one minute |
+| A leader election interrupted another step | `503` | at once |
+| The server could not store that the engine tenant is this tenant's, or that the create has finished | `500` | at once |
+
+Until then both answer `409`. The wait of one minute is there because the
+engine may still make its tenant. After it, the same request finishes the
+tenant, and a `DELETE` removes it. Until one of them has done so, the tenant is
+listed with `provisioning.state` `unfinished`, and reading it, updating it or
+creating anything in it answers `409`.
+
+A create that its caller cancels, or whose own deadline passes, is rolled back.
+The engine's create is not cut off with the caller. When its outcome is unknown
+too, the ID is kept as above. While a rollback runs, the tenant is listed as
+`rolling-back`, and reading or using it answers `409` too. A rollback that could
+not finish leaves it listed so, and a `DELETE` removes it.
+
+While another request is still creating the tenant, on any node, a repeated
+create and a `DELETE` both answer `409`. Send them again later. A request holds
+its creation for at most five minutes, so after the node that ran it was lost
+the `409` can last that long.
+
 A retry with any changed option, `settings` included, is refused with `409`,
 and so is a creation whose rollback has started. Any other failure of a create
 rolls it back. When the engine tenant had been made, the rollback deletes it
 and the ID is retired, as deleting a tenant does; a create that reuses a
 retired ID answers `409`. When the engine refused to create it, the ID stays
-free. If a leader election interrupted an earlier try of the same create, the
-refusal is answered but the ID is kept, as after an interrupted create.
+free. If the outcome of an earlier try within the same request is unknown, the
+refusal is answered but the ID is kept, and the wait of one minute applies.
 `POST /api/v1/auth/register/begin` takes no ID: it makes one from `tenant_name`
 and adds `-2`, `-3` and so on when that ID is taken or retired. After ten
 retired IDs it uses a random one.
@@ -457,6 +470,25 @@ another tenant answers `409`, and that engine tenant is left as it is. A
 tenant is never left without a record. When a `DELETE` fails because the
 engine tenant could not be removed, the tenant stays `deleting`: send the
 `DELETE` again to finish the removal.
+
+**Overlapping deletes.** A second `DELETE` answers `409` while the first one
+still works, on any node. When the first one fails, the next `DELETE` can start
+at once. After the node that ran the first one was lost, the `409` lasts for up
+to five minutes.
+
+**Access while a delete is unfinished.** The tenant's access policies apply
+until its engine tenant is gone. Sometimes they cannot be loaded. The server
+then goes on with the policies that it loaded last. If it has loaded none since
+it started, it decides as follows:
+
+- Every request in that tenant is denied, those on its barrier and its `DELETE`
+  included, until the policies can be read again.
+- If they cannot be read because the tenant's barrier is sealed, requests on the
+  barrier are still decided by the platform-wide policies and roles, so it can
+  be unsealed.
+- Once the `DELETE` has emptied the tenant's own store, requests on the barrier
+  and the `DELETE` are decided by the platform-wide policies and roles, so the
+  `DELETE` can be sent again. Every other request is denied.
 
 **Get Tenant**
 ```

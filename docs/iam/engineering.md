@@ -1780,6 +1780,13 @@ discards it when the session expires unfinished. A restart loses that timer, so
 at startup the server discards every recorded registration already past its
 expiry. It arms a timer for each one that has not expired yet, and that timer
 discards the registration when it expires. Shutdown cancels the armed timers.
+A creation that failed may have left its tenant record. When the record is this
+registration's, it gets the same timer. When the record cannot be read, the
+server reads it again when the registration expires, and repeats that with a
+growing wait, from five seconds up to five minutes, until it can. It then
+discards the tenant only if the record is this registration's.
+A tenant whose creation or removal has not finished is removed without listing
+its users first, because the user store refuses an ID that go-qrdb has retired.
 A tenant is discarded only while it holds nothing but the registrant's pending
 account. A tenant holding more is reported and kept
 (`SelfRegistrationTenantInUseError`).
@@ -2436,8 +2443,10 @@ unfinished (after 5 minutes) is discarded the same way, either by its expiry
 timer or by a late finish, whichever reaches it first. The deletion runs on a
 context detached from the request, so a client disconnect cannot strand a
 half-provisioned tenant. A deletion that fails is logged; the registrant gets
-the error that caused the deletion. A refused finish answers no token or
-session, and its session cannot be replayed.
+the error that caused the deletion. When the creation of the tenant itself
+failed, whatever record it left is looked at again at the session's expiry, also
+when the record could not be read after the failure. A refused finish answers no
+token or session, and its session cannot be replayed.
 
 **Known limit.** qrdb enforces email uniqueness within one tenant only. Each
 registration creates a new tenant, so an email that already has an account in

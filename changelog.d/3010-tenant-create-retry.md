@@ -1,7 +1,8 @@
 ### Fixed
 
-- A tenant create with a caller-supplied ID that a leader election interrupts
-  keeps its ID: the same request sent again finishes the tenant. Until then
+- A tenant create with a caller-supplied ID whose outcome is unknown, such as
+  after a leader election, keeps its ID: the same request sent again finishes
+  the tenant. Until then
   the tenant is listed with a `provisioning` state, and reading or using it
   answers `409` (#3010).
 - A tenant `DELETE` whose engine cleanup failed can be sent again to finish
@@ -15,21 +16,25 @@
 - A tenant `DELETE` marks the tenant before it removes anything. One that stops
   part-way leaves the tenant listed as `deleting`, and sending it again
   finishes the removal. A `DELETE` of an unfinished tenant whose ID the engine
-  holds as another tenant removes only the unfinished tenant's record. When two
-  `DELETE`s of a tenant overlap, the later one goes on and the earlier one
-  answers `409`, or succeeds when the tenant is already gone (#3010).
-- The access policies of a tenant apply until its `DELETE` has finished. When
-  they can no longer be loaded, every request in that tenant is denied except
-  those on its barrier and its `DELETE`, which platform-wide policies and roles
-  decide. The policies of the other tenants load as before (#3010).
+  holds as another tenant removes only the unfinished tenant's record. A second
+  `DELETE` answers `409` while the first one still works, and for up to five
+  minutes after the node that ran the first one was lost (#3010).
+- The access policies of a tenant apply until its `DELETE` has removed its
+  engine tenant. When they cannot be loaded, those that the server loaded last
+  still apply. If it has loaded none since it started, every request in that
+  tenant is denied, its `DELETE` included, until they can be read again; while
+  its barrier is sealed, requests on the barrier are still decided. Once the
+  `DELETE` has emptied the tenant's own store, platform-wide policies and roles
+  decide the requests on its barrier and its `DELETE`, and all others are
+  denied. The policies of the other tenants load as before (#3010).
 - A repeated tenant create or a `DELETE` answers `409` while another request,
   on any node, is still creating the tenant; after a node was lost this can
-  last up to five minutes. After a leader election interrupted the engine's own
+  last up to five minutes. After a leader election, or a deadline or a
+  cancellation that the engine itself reports, interrupted the engine's own
   create, both answer `409` for up to one minute, so that a `DELETE` cannot miss
-  an engine tenant that is made late. Only a leader election, or a deadline
-  that the engine reports for its own create, keeps the ID: a cancelled create
-  is rolled back, and a create the engine refuses leaves the ID free, unless an
-  earlier try of the same create was interrupted. A rollback that cannot remove
+  an engine tenant that is made late. A create that its caller cancels, or whose
+  own deadline passes, is rolled back. A create the engine refuses leaves the ID
+  free, unless an earlier try of the same create was interrupted. A rollback that cannot remove
   the tenant's contents stops there and keeps the tenant listed.
   A create whose last write landed although a leader election hid the answer
   returns the tenant (#3010).
@@ -37,7 +42,8 @@
   and makes nothing (#3010).
 - A self-registration whose tenant creation fails and leaves an unfinished
   tenant removes that tenant when the registration expires, not at the next
-  restart (#3010).
+  restart. This also holds when the tenant's record cannot be read after the
+  failure, and when the tenant's ID is already retired (#3010).
 - A name whose tenant was deleted can be used for a self-registration again.
   The ID of the deleted tenant stays retired, so the new tenant gets the next
   free ID, such as `acme-inc-2` (#3010).
