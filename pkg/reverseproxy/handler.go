@@ -30,11 +30,18 @@ type errorResponse struct {
 }
 
 // ServeHTTP implements http.Handler. It is the single shared handler for all
-// listeners: match route, authenticate (fail closed), strip inbound identity
-// headers, and forward through the route's shared reverse proxy.
+// listeners: strip inbound identity headers, refuse a request for another host
+// than its handshake named, match route, authenticate (fail closed), and
+// forward through the route's shared reverse proxy.
 func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	st := e.state.Load()
 	stripIdentityHeaders(r.Header)
+	if e.misdirected(r) {
+		const reason = "the request's host is not the one of the handshake"
+		e.deps.Audit.Record(r.Context(), auditEvent(r, "", DecisionDeny, reason, nil))
+		writeJSONError(w, e.deps.Logger, http.StatusMisdirectedRequest, "misdirected request", reason)
+		return
+	}
 	route := st.table.match(r.Host, r.URL.Path)
 	if route == nil {
 		e.notFound.Add(1)
