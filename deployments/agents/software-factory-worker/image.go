@@ -106,7 +106,8 @@ type Pins struct {
 	ProtocGenGoGRPC string
 
 	// Node runs the npm-installed agent CLIs and language servers; Npm is the
-	// npm the bundled one is upgraded to. Uv installs Serena. Each comes from
+	// npm the build upgrades to and installs with; it is removed from the image
+	// after the last global install. Uv installs Serena. Each comes from
 	// its release tarball, with the SHA-256 per architecture pinned beside it.
 	Node              string
 	NodeSHA256X86_64  string
@@ -115,13 +116,6 @@ type Pins struct {
 	Uv                string
 	UvSHA256X86_64    string
 	UvSHA256Aarch64   string
-
-	// NpmBundledDependencyFloors raises packages npm bundles in its own
-	// node_modules past a fixed CVE (toolchain.mk's
-	// NPM_BUNDLED_DEPENDENCY_FLOORS): space-separated name@version=integrity
-	// entries, each a patch release of the bundled package, verified against
-	// its registry integrity. A build INPUT, so it carries no label.
-	NpmBundledDependencyFloors string
 
 	// The language servers Serena drives, baked in so a session with an empty
 	// HOME and no network reads code by symbol. The npm and gem servers are
@@ -194,8 +188,6 @@ func ToolchainPins() (Pins, error) {
 		UvSHA256X86_64:    toolchain["UV_SHA256_X86_64"],
 		UvSHA256Aarch64:   toolchain["UV_SHA256_AARCH64"],
 
-		NpmBundledDependencyFloors: toolchain["NPM_BUNDLED_DEPENDENCY_FLOORS"],
-
 		Pyright:                   toolchain["PYRIGHT_VERSION"],
 		Typescript:                toolchain["TYPESCRIPT_VERSION"],
 		TypescriptLanguageServer:  toolchain["TYPESCRIPT_LANGUAGE_SERVER_VERSION"],
@@ -216,19 +208,10 @@ func ToolchainPins() (Pins, error) {
 	return pins, pins.Validate()
 }
 
-// npmBundledFloorsBuildArg is the one pin that may be empty: npm bundles no
-// copy that needs a floor, and toolchain.mk then has no line for it.
-const npmBundledFloorsBuildArg = "NPM_BUNDLED_DEPENDENCY_FLOORS"
-
-// Validate reports the pins that are empty. NPM_BUNDLED_DEPENDENCY_FLOORS is
-// the one pin that may be empty (it is still passed as a build argument):
-// an empty list means npm bundles no copy that needs a floor.
+// Validate reports the pins that are empty.
 func (p Pins) Validate() error {
 	var missing []string
 	for _, pin := range p.named() {
-		if pin.buildArg == npmBundledFloorsBuildArg {
-			continue
-		}
 		if strings.TrimSpace(pin.value) == "" {
 			missing = append(missing, pin.buildArg)
 		}
@@ -277,8 +260,7 @@ func (p Pins) named() []namedPin {
 		{buildArg: "NODE_VERSION", label: LabelNodeVersion, value: p.Node},
 		{buildArg: "NODE_SHA256_X86_64", value: p.NodeSHA256X86_64},
 		{buildArg: "NODE_SHA256_AARCH64", value: p.NodeSHA256Aarch64},
-		{buildArg: "NPM_VERSION", label: LabelNpmVersion, value: p.Npm},
-		{buildArg: npmBundledFloorsBuildArg, value: p.NpmBundledDependencyFloors},
+		{buildArg: "NPM_VERSION", value: p.Npm},
 		{buildArg: "UV_VERSION", label: LabelUvVersion, value: p.Uv},
 		{buildArg: "UV_SHA256_X86_64", value: p.UvSHA256X86_64},
 		{buildArg: "UV_SHA256_AARCH64", value: p.UvSHA256Aarch64},
@@ -326,7 +308,6 @@ const (
 	LabelProtocGenGoGRPCVersion = "io.quicbaas.worker.protoc-gen-go-grpc.version"
 
 	LabelNodeVersion                     = "io.quicbaas.worker.node.version"
-	LabelNpmVersion                      = "io.quicbaas.worker.npm.version"
 	LabelUvVersion                       = "io.quicbaas.worker.uv.version"
 	LabelPyrightVersion                  = "io.quicbaas.worker.pyright.version"
 	LabelTypescriptVersion               = "io.quicbaas.worker.typescript.version"
