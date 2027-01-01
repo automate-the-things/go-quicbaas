@@ -206,6 +206,7 @@ runtime, so it runs first; `startSDLC` attaches what the runner drives with.
    | `reviewing` | the container pushes, then the worker's session and container are CLOSED for the wait (`releaseWorker`; audited `sdlc:worker_released`). On a project whose `session_rotation` is `resume` (the default) the session's conversation is read first, and the audit records `replayed_turns=` (or `resume_unavailable=`). `Reviewable` publishes; then the `forge_review` gate. `request_changes` → `re-delegating`; a plan needing no pull request (the trunk-based carve-out) goes straight to `completing`. |
    | `re-delegating` | round++ up to `max_review_rounds`, then `escalating`. The round goes back through `initializing`, which spawns a new container on the same branch and workspace. Its first prompt carries `worker_resumed_note` with the released session's conversation under `session_rotation` `resume` (the default), or `worker_released_note` under `fresh`. |
    | `completing` | `Complete` merges, bound to the reviewed head; the strategy's `PostMerge` steps run through the forge adapter (gitflow's hotfix back-merge). A pull request that [conflicts with its base](#a-merge-conflict-is-a-merge-round) (`MergeConflictError`) goes back to `executing` as a merge round (the base is merged into the branch; nothing is rebased or force-pushed); it counts a round, and it is not a failure of the work. |
+   | `production` | only under the `production` [autonomy tier](api.md#autonomy-tiers), after the merge and the `PostMerge` steps. The runner posts one request on the issue and waits, with no worker and no project slot, until a ruler authorizes the merged commit; the authorization is recorded on the `Delivery` and audited as `sdlc:post_merge_step` with `kind=production`. It runs no deployment. A failed read keeps it waiting and is audited as `sdlc:production_wait`; a withdrawn task ends it. |
    | `cleanup` / `escalating` | the session is closed and the container goes; on a non-completed exit the branch is published FIRST so nothing the worker did is lost, and `Blocked` posts the reason to the issue. |
    | ANY OTHER EXIT | a refusal after the spawn, a checkout or verification that would not run, a cancellation or a panic runs the SAME teardown, deferred (`abandonWorker` → `teardownWorker`). It publishes, closes and discards exactly as a planned exit does, and the close is issued on a context the run's own cancellation cannot reach — bounded by the discard stage timeout. |
 
@@ -220,13 +221,21 @@ runtime, so it runs first; `startSDLC` attaches what the runner drives with.
    image. The binding cannot change these rules.
 
    **`validating` checks in one order**: the pushed-diff guard
-   (`diff_guard.go`), the locked tests, the format commands, the lint commands,
-   then the `verification` commands. The first refusal ends the pass, goes back to `executing` with its findings and counts
+   (`diff_guard.go`), the [plan of an epic branch](#the-sdlc-strategy) under
+   `ai-native` (`plan_guard.go`), the locked tests, the format commands, the
+   lint commands, then the `verification` commands. The guards of one pass judge
+   one range: the branch head and the fetched base are each read once. The first refusal ends the pass, goes back to `executing` with its findings and counts
    a round. The locked tests, format and lint are the binding's
    [`hooks`](api.md#the-sdlc-module), and an unset one runs nothing. The format
    commands run in a clean throwaway worktree made from the work, uncommitted
    changes included. It holds no ignored file, so a formatter that needs an
    installed dependency directory has to install it itself.
+
+   On an `ai-native` project the worker image's
+   [hooks](../agent-fleet/worker-image.md#the-profile-hooks) refuse the same
+   faults earlier, when the worker commits. They only add refusals: a worker can
+   go around them, so the checks above are the proof. The daemon's own commit
+   runs with every hook off, the repository's own included, under every profile.
 
    **Only `executing` is declared session-backed**
    (`JobStateSpec.SessionBacked`). The declaration says
@@ -265,6 +274,7 @@ runtime, so it runs first; `startSDLC` attaches what the runner drives with.
    | `initializing`, `executing`, `validating`, `re-delegating` | `initializing` | nothing reached the forge and the worker's edits went with its container; `Prepare` continues the branch an earlier attempt pushed, and the round and its findings come back from the persisted iteration and job memory |
    | `reviewing` | `reviewing`, or `initializing` when the `Delivery` records no head | a recorded head is the push that already happened, so the resumed run does the daemon's own half — refresh the pull request, ask the gate — rather than re-cloning and re-executing. No head means the push never happened |
    | `completing` | `completing` | `Complete` is bound to the approved head and idempotent |
+   | `production` | `production` | the request is on the `Delivery`, so the resumed run waits for the same answer and does not ask again |
    | `cleanup` | `cleanup` | the merge and the strategy's post-merge steps are done by the time the state is persisted; what remains needs no session |
    | `escalating` | `escalating` | the escalation FINISHES rather than re-runs |
 
@@ -372,7 +382,10 @@ intent (never `-X ours`, `-X theirs`, `checkout --ours` or
 
 **The branch is merged, never rewritten**: no force push, and no rebase, reset
 or amend of a pushed commit. The publisher has no force path. A push that git
-refuses as non-fast-forward surfaces as a `PublishCommandError`.
+refuses as non-fast-forward surfaces as a `PublishCommandError`. A run that
+ends on one records the git command, its exit code and what git said on the job
+as an `sdlc:publish` event; the public run summary names that event and carries
+no command.
 
 The merged head then goes through validation and the review gate again,
 because an approval only covers the head it was given. A run that holds no
@@ -967,6 +980,17 @@ registered under its own name, never mutating the one other projects already
 selected. A binding on the `ai-native` profile has no carve-out: whatever its
 strategy, every change, `docs` and `ci` included, goes through a pull request.
 
+The same profile adds the plan to the artifact chain, between the issue and
+the branch: issue, plan, branch, commit, verification, pull request, review,
+checks, merge, issue closed. When the issue a branch names
+(`issue/<n>-<slug>`) is labelled `epic` on the forge, the first commit of the
+branch past its base must add or change `docs/plans/<n>.md`
+(`pkg/sdlc/plan_guard.go`). A plan added in a later commit does not count. While
+that first commit is not pushed, the branch goes back to the worker to replace
+it. Once it is pushed the task escalates at once, with no further round: the
+factory never force-pushes, so that branch needs a person. The standard profile runs no such
+check.
+
 Gitflow's **release branches** — cutting `release/<version>` off `develop`,
 tagging the release merge and the double back-merge behind it — are not
 implemented.
@@ -1141,10 +1165,15 @@ naming a failure (`--- FAIL`, `FAIL\t`, `panic:`, `error:`, `Error `,
 `make: *** `) from ahead of the tail, then the last
 `VerificationSummaryTailLines` lines of each stream, each line cut at
 `VerificationSummaryLineBytes`. When verification failing spends the round budget, the
-escalation carries the same lines under a head naming the command and its
-exit status (`` `make lint` exited 2: ``), sized to the 1200 bytes the posted
-comment keeps, failing lines first. The output is redacted whole before any
-of it is selected or cut.
+posted reason carries no output of the command and does not name the command or
+its program. For each failed check it gives the check's number, its exit status
+and how many bytes of output were withheld (`check 1 exited 2; 1052 bytes of
+output withheld from publication`), and it points to the job's
+`sdlc:verification` record, which holds the failing lines
+(`publicVerificationSummary` in `pkg/sdlc/public_reason.go`). Check n is the
+nth failed command of that round's records. The list is sized to the 1200 bytes
+the posted comment keeps, and the checks that do not fit are counted. For the
+record, the output is redacted whole before any of it is selected or cut.
 
 The next prompt does not carry the whole output of a failed command. It
 carries the lines that name the failure (`--- FAIL`, `FAIL`,
@@ -2022,11 +2051,14 @@ name a GitHub-flow issue branch gets, never a train branch. `EpicPR`
 spec `EpicPullRequestSpec` builds:
 
 - **Head and base.** The head is the epic branch. The spec is refused unless a
-  base is named and a backup ref holds the head.
-- **Body** (`RenderEpicPRBody`). It has three sections. The first
+  base is named and a backup ref holds the head, a full commit ID.
+- **Body** (`RenderEpicPRBody`). The first section
   holds the Closes lines for the epic and its members, sorted and
-  deduplicated. The second lists the docs files changed: paths under `docs/`
-  or ending `.md`, sorted and deduplicated. The third numbers the open
+  deduplicated. Under the `ai-native` profile the next one links the epic's
+  plan, `docs/plans/<n>.md`, at the head commit by its absolute address; a spec
+  whose repository address or forge makes no such link is refused. Then come
+  the docs files changed: paths under `docs/`
+  or ending `.md`, sorted and deduplicated. The last section numbers the open
   questions. An empty section reads `None.`, and the same input always
   renders the same bytes.
 - **Draft** (`EpicPRIsDraft`). The pull request stays draft until it is

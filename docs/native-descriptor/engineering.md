@@ -80,12 +80,14 @@ A descriptor is not a Kubernetes object and no Kubernetes API serves it. Where
 a field has the name of a Pod specification field it has that field's meaning;
 §10 lists them.
 
-**Versions.** Until the version 1 release-candidate freeze of the stack the
-schema may change with no compatibility code. From the freeze, a served
+**Versions.** Until the production release of the stack's version 1 the
+schema may change, in a release candidate too, with no compatibility code.
+From that release, a served
 version changes only by adding optional fields with defaults that keep the
 old meaning; removing or renaming a field, changing a default or tightening
 validation needs a new version. A version stays served for the deprecation
-period its release notes state. A compatibility test in CI applies the
+period its release notes state, which adds to the minimum of SPEC row
+`public-surface-stability` and never shortens it. A compatibility test in CI applies the
 stored documents of every served version (SPEC row
 `public-surface-stability`).
 
@@ -264,11 +266,12 @@ the limits is the sandbox's cgroup limit.
 |---|---|---|---|---|
 | `name` | string | required | A DNS label | `services` |
 | `claim` | string | absent | The name of a volume object (§6) of this tenant. With `scale.stableIdentity`, each ordinal gets its own volume, named `<claim>-<ordinal>` | `services` |
+| `share` | string | absent | The name of a share of this tenant (row `file-service`). Every instance mounts the same share; the service's principal holds a grant on it | `file-mount` |
 | `emptyDir` | `{medium, sizeLimit}` | absent | `medium` empty (node disk) or `Memory` | `services` |
 | `secret` | secret reference (§4.4) | absent | Delivered as files, read-only | `unit-config` |
 | `parameters` | parameter reference (§4.4) | absent | Delivered as files, read-only | `unit-config` |
 
-Exactly one of `claim`, `emptyDir`, `secret` and `parameters` is set.
+Exactly one of `claim`, `share`, `emptyDir`, `secret` and `parameters` is set.
 
 ### 4.4 References to parameters and secrets
 
@@ -306,8 +309,13 @@ has one container entry, whose fields change meaning as follows.
 | `securityContext` | The capabilities, seccomp profile, uid, gid and the paths the unit sees come only from the unit's signed policy; the unit's view of the file system holds its program and those paths, read-only unless the policy says otherwise; a template that asks for more than the policy grants is refused at admission |
 | `volumeMounts`, probes | Not set; readiness and watchdog use the supervisor's notify socket |
 
-A `process` unit has no sandbox network of its own unless its policy grants
-one; its cgroup is one leaf under the agent's unit hierarchy. Its launch
+A `process` unit is a service or a job of the system tenant; any other
+tenant's is refused. Its signed policy is a document of kind `process-unit`
+([policy model](../service-policy/engineering.md) §2). It has loopback and no
+other network interface unless its policy grants it the node's network. Its
+program is one the node's signed list of programs names with its digest; a node
+with no list that verifies refuses the class. Its cgroup is one leaf under the
+agent's unit hierarchy. Its launch
 measurement is the binary digest, the configuration hash and the policy hash,
 recorded as a container's is. `isolationClass` must be `node`.
 
@@ -386,8 +394,8 @@ The fields of `orchestration.VolumeClaim`, with one addition.
 | `sizeBytes` | integer | required | Above 0; a later apply may only grow it | `orchestration-volumes` |
 | `fsType` | string | the provider's | A filesystem the node agent can make | `orchestration-volumes` |
 | `replicas` | integer | 1 | 1 or more | `orchestration-volumes` |
-| `encryptionClass` | string | `none` | `none` or `luks2`. A `luks2` volume is opened by the node agent as LUKS2 with a key obtained through go-xkms `luks-key-release` | `orchestration-volumes`; the `luks2` class with go-xkms `luks-key-release` |
-| `releasePolicy` | string | absent | Required with `luks2`: the name of the key-release policy in go-xkms | as `luks2` |
+| `encryptionClass` | string | `luks2` | `luks2` or `none`. A `luks2` volume is opened by the node agent as LUKS2 with a key of the tenant's own go-xkms store, obtained through go-xkms `luks-key-release`. `none` is written out by the tenant, and every read shows it. The class is fixed when the volume is made | `orchestration-volumes`; the `luks2` class with go-xkms `luks-key-release` |
+| `releasePolicy` | string | the policy made with the volume's key | The name of a key-release policy in the tenant's own go-xkms store; refused with `none`. The policy made with the key releases it only to the node the volume is attached to, on that node's evidence | as `luks2` |
 
 ## 7. Exposure `spec`
 
@@ -472,6 +480,7 @@ These are stored records, written by the service plane, never by a descriptor.
 | `policies` | The digest of every policy document in force for the service |
 | `referenceValues` | The names of the reference values its launch measurements are appraised against |
 | `provenance` | The provenance digest of every image |
+| `descriptor` | The signed envelope of the document the release was made from, unchanged. When the platform's controller makes the release, the signature over the whole object is the controller's own and names it; the tenant's approval is this envelope |
 
 One `Release` object serves service redeploys and node upgrades. The cluster
 manifest lists the releases a cluster may run.

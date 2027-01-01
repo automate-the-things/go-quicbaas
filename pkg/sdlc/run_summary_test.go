@@ -39,7 +39,11 @@ func jsonKeys(typ reflect.Type) []string {
 	return keys
 }
 
-func TestRunSummary_CarriesOnlyAllowlistedFields(t *testing.T) {
+// TestRunSummary_CarriesOnlyTheApprovedFields: the JSON keys are exactly the
+// approved fields of a run summary, and neither the JSON nor the rendering
+// names a check's program or a git subcommand. A summary stored with
+// those names before they left the type is published without them.
+func TestRunSummary_CarriesOnlyTheApprovedFields(t *testing.T) {
 	cases := []struct {
 		typ  reflect.Type
 		want []string
@@ -48,15 +52,155 @@ func TestRunSummary_CarriesOnlyAllowlistedFields(t *testing.T) {
 			"version", "outcome", "task_id", "job_id", "attempt", "stage", "cause", "fault_class",
 			"pull_request", "review_rounds", "checks", "checks_omitted", "git", "conflict_count", "audit_record",
 		}},
-		{reflect.TypeOf(RunSummaryCheck{}), []string{"index", "program", "exit_code", "withheld_bytes"}},
-		{reflect.TypeOf(RunSummaryGit{}), []string{"subcommand", "exit_code", "withheld_bytes"}},
+		{reflect.TypeOf(RunSummaryCheck{}), []string{"index", "exit_code", "withheld_bytes"}},
+		{reflect.TypeOf(RunSummaryGit{}), []string{"exit_code", "withheld_bytes"}},
 	}
 	for _, tc := range cases {
 		want := append([]string(nil), tc.want...)
 		sort.Strings(want)
 		if got := jsonKeys(tc.typ); !reflect.DeepEqual(got, want) {
-			t.Errorf("%s keys = %v, want the reviewed allowlist %v", tc.typ.Name(), got, want)
+			t.Errorf("%s keys = %v, want the approved list %v", tc.typ.Name(), got, want)
 		}
+	}
+
+	built := summarizeRun(runSummaryInput{
+		TaskID: testTask, JobID: "job-1", Attempt: 1,
+		Err:          &CheckoutCommandError{Command: "ls-remote origin", ExitCode: 128, Output: "x"},
+		FailedChecks: []orchestration.ValidationResult{{Name: "staticcheck ./...", ExitCode: 2, OutputBytes: 40}},
+	})
+	encoded, err := json.Marshal(built)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, ok := latestRunSummary(runSummaryTask(t, 1, json.RawMessage(`{
+		"version": 1, "outcome": "failed", "task_id": "task-1", "job_id": "job-1", "attempt": 1,
+		"stage": "branch", "cause": "checkout_failed", "audit_record": "sdlc:workspace_checkout",
+		"checks": [{"index": 1, "program": "staticcheck", "exit_code": 2, "withheld_bytes": 40}],
+		"git": {"subcommand": "ls-remote", "exit_code": 128, "withheld_bytes": 1}
+	}`)))
+	if !ok {
+		t.Fatal("a stored summary that carries the two names is not readable")
+	}
+	for name, text := range map[string]string{
+		"JSON": string(encoded), "rendering": built.Render(), "stored summary's rendering": stored.Render(),
+	} {
+		for _, withheld := range []string{"staticcheck", "ls-remote"} {
+			if strings.Contains(text, withheld) {
+				t.Errorf("the %s names %q, which belongs to the audit record:\n%s", name, withheld, text)
+			}
+		}
+	}
+	for _, line := range []string{"- check 1 exited 2, 40 bytes of output withheld", "- git exited 128, 1 bytes of output withheld"} {
+		if !strings.Contains(built.Render(), line) {
+			t.Errorf("the rendering lacks %q:\n%s", line, built.Render())
+		}
+	}
+}
+
+// TestRunSummary_AuditRecordNamesProgramAndSubcommand: the program of a failed
+// check and the git subcommand a run failed on are in the job's audit record
+// the summary's audit_record names, on every path that records either one.
+func TestRunSummary_AuditRecordNamesProgramAndSubcommand(t *testing.T) {
+	cases := []struct {
+		name   string
+		rig    func(t *testing.T) *runnerRig
+		record string
+		names  string
+	}{
+		{"a failed check", func(t *testing.T) *runnerRig {
+			rig := newRunnerRig(t)
+			if err := rig.rebind(context.Background(), func(b *ProjectBinding) {
+				b.Verification = []string{"false"}
+				b.MaxReviewRounds = 1
+			}); err != nil {
+				t.Fatal(err)
+			}
+			rig.workerWrote()
+			return rig
+		}, auditVerification, "command=false"},
+		{"a refused push", func(t *testing.T) *runnerRig {
+			rig := newRunnerRig(t)
+			rig.rebindVerification(t, "true")
+			rig.workerWrote()
+			rig.container.pushErr = errors.New("remote rejected: stale info")
+			return rig
+		}, auditPublish, " push origin issue/25-fix-the-thing exit_code=1"},
+		{"a merge result that conflicts", func(t *testing.T) *runnerRig {
+			rig := behindTheBase(t, 1, "true")
+			rig.container.mu.Lock()
+			rig.container.mergeConflicts = []string{"pkg/sdlc/runner.go"}
+			rig.container.mu.Unlock()
+			return rig
+		}, auditMergeConflict, "command=git merge "},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := tc.rig(t)
+			if err := rig.runner.Run(context.Background(), rig.job(t, "true", "false")); err == nil {
+				t.Fatal("the run ended without an error")
+			}
+			summary := submittedRunSummary(t, rig, "run_summary@a1")
+			if summary.AuditRecord != tc.record {
+				t.Fatalf("audit record = %q, want %q", summary.AuditRecord, tc.record)
+			}
+			if err := validateRunSummary(summary); err != nil {
+				t.Fatalf("the recorded summary does not validate: %v", err)
+			}
+			if records := strings.Join(rig.auditDetails(tc.record), "\n"); !strings.Contains(records, tc.names) {
+				t.Fatalf("the %s record does not carry %q:\n%s", tc.record, tc.names, records)
+			}
+		})
+	}
+
+	t.Run("a refused checkout", func(t *testing.T) {
+		rig := newRunnerRig(t)
+		run := newRunnerRun(t, rig)
+		rig.container.cloneErr = errors.New("fatal: could not read from remote repository")
+		checkout := containerCheckout{
+			job: run.job, sessionID: run.sessionID, spec: testWorkspaceSpec(t, true),
+			project: testOrchProject(), taskID: testTask,
+		}
+		err := checkout.Make(context.Background())
+		var refused *CheckoutCommandError
+		if !errors.As(err, &refused) {
+			t.Fatalf("Make = %T %v, want a CheckoutCommandError", err, err)
+		}
+		if got := summarizeRun(runSummaryInput{Err: err}).AuditRecord; got != auditCheckout {
+			t.Fatalf("audit record = %q, want %q", got, auditCheckout)
+		}
+		if records := strings.Join(rig.auditDetails(auditCheckout), "\n"); !strings.Contains(records, " clone --origin ") {
+			t.Fatalf("the checkout record does not name the clone:\n%s", records)
+		}
+	})
+}
+
+// TestAuditGitFailure_NamesTheChecksAndScrubsTheOutput: the summary points to
+// one record, so the git record also names the failed checks the summary
+// counts, and a credential git echoed does not reach it. An error that is no
+// git command records nothing.
+func TestAuditGitFailure_NamesTheChecksAndScrubsTheOutput(t *testing.T) {
+	rig := newRunnerRig(t)
+	job := rig.job(t)
+	token := "ghp_" + strings.Repeat("a1B2c3", 6)
+	auditGitFailure(job, fmt.Errorf("wrapped: %w", &PublishCommandError{Command: "push origin", ExitCode: 1, Output: "rejected " + token}),
+		[]orchestration.ValidationResult{{Name: "make test"}})
+	records := rig.auditDetails(auditPublish)
+	if len(records) != 1 {
+		t.Fatalf("records = %q, want one", records)
+	}
+	for _, want := range []string{"command=git push origin exit_code=1", "check=1 command=make test", "rejected "} {
+		if !strings.Contains(records[0], want) {
+			t.Errorf("the record lacks %q:\n%s", want, records[0])
+		}
+	}
+	if strings.Contains(records[0], token) {
+		t.Errorf("the record carries a credential git echoed:\n%s", records[0])
+	}
+
+	auditGitFailure(job, errors.New("boom"), nil)
+	auditGitFailure(job, nil, nil)
+	if n := len(rig.auditDetails(auditPublish)) + len(rig.auditDetails(auditMergeConflict)); n != 1 {
+		t.Errorf("records = %d after errors that are no git command, want 1", n)
 	}
 }
 
@@ -140,33 +284,33 @@ func TestRunSummary_ClassifiesEachTypedError(t *testing.T) {
 		outcome   RunOutcome
 		cause     string
 		stage     ArtifactStage
-		git       string
+		git       bool
 		conflicts int
 		audit     string
 		fault     string
 	}{
 		{"checkout", runSummaryInput{Err: &CheckoutCommandError{Command: "fetch origin", ExitCode: 128, Output: "x"}},
-			RunOutcomeFailed, "checkout_failed", StageBranch, "fetch", 0, auditCheckout, ""},
+			RunOutcomeFailed, "checkout_failed", StageBranch, true, 0, auditCheckout, ""},
 		{"no changes", runSummaryInput{Err: &NoChangesError{}},
-			RunOutcomeFailed, "no_changes", StageCommit, "", 0, "", ""},
+			RunOutcomeFailed, "no_changes", StageCommit, false, 0, "", ""},
 		{"conflict", runSummaryInput{Err: &MergeResultConflictError{Paths: []string{"a", "b"}}},
-			RunOutcomeFailed, "merge_conflict", StageVerification, "merge", 2, auditMergeConflict, ""},
+			RunOutcomeFailed, "merge_conflict", StageVerification, true, 2, auditMergeConflict, ""},
 		{"publish", runSummaryInput{Err: &PublishCommandError{Command: "--force push", ExitCode: 1}},
-			RunOutcomeFailed, "publish_failed", StagePullRequest, "git", 0, "", ""},
+			RunOutcomeFailed, "publish_failed", StagePullRequest, true, 0, auditPublish, ""},
 		{"escalated", runSummaryInput{Err: &EscalatedError{}, ParkKind: orchestration.TaskBlockKindEscalated, LastState: orchestration.JobStateReviewing},
-			RunOutcomeParked, "escalated", StageReview, "", 0, "", ""},
+			RunOutcomeParked, "escalated", StageReview, false, 0, "", ""},
 		{"escalated with no kind", runSummaryInput{Err: fmt.Errorf("wrapped: %w", &EscalatedError{}), LastState: orchestration.JobStateValidating},
-			RunOutcomeParked, "escalated", StageVerification, "", 0, "", ""},
+			RunOutcomeParked, "escalated", StageVerification, false, 0, "", ""},
 		{"needs info", runSummaryInput{ParkKind: orchestration.TaskBlockKindNeedsInfo, LastState: orchestration.JobStateExecuting},
-			RunOutcomeParked, "needs_info", StageCommit, "", 0, "", ""},
+			RunOutcomeParked, "needs_info", StageCommit, false, 0, "", ""},
 		{"plain", runSummaryInput{Err: errors.New("boom"), LastState: orchestration.JobStateRedelegating},
-			RunOutcomeFailed, "error", StageCommit, "", 0, "", ""},
+			RunOutcomeFailed, "error", StageCommit, false, 0, "", ""},
 		{"completed", runSummaryInput{LastState: orchestration.JobStateCleanup},
-			RunOutcomeCompleted, "", StageMerge, "", 0, "", ""},
+			RunOutcomeCompleted, "", StageMerge, false, 0, "", ""},
 		{"operator fault kept", runSummaryInput{Err: &EscalatedError{}, ParkKind: orchestration.TaskBlockKindEscalated, FaultClass: orchestration.FaultWorkerEnvironment, LastState: orchestration.JobStateInitializing},
-			RunOutcomeParked, "escalated", StageBranch, "", 0, "", orchestration.FaultWorkerEnvironment},
+			RunOutcomeParked, "escalated", StageBranch, false, 0, "", orchestration.FaultWorkerEnvironment},
 		{"made-up fault dropped", runSummaryInput{Err: &EscalatedError{}, ParkKind: orchestration.TaskBlockKindEscalated, FaultClass: "made_up_fault"},
-			RunOutcomeParked, "escalated", "", "", 0, "", ""},
+			RunOutcomeParked, "escalated", "", false, 0, "", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -176,12 +320,8 @@ func TestRunSummary_ClassifiesEachTypedError(t *testing.T) {
 				t.Fatalf("summary = %+v, want outcome %q cause %q stage %q conflicts %d audit %q fault %q",
 					s, tc.outcome, tc.cause, tc.stage, tc.conflicts, tc.audit, tc.fault)
 			}
-			gotGit := ""
-			if s.Git != nil {
-				gotGit = s.Git.Subcommand
-			}
-			if gotGit != tc.git {
-				t.Fatalf("git = %q, want %q", gotGit, tc.git)
+			if (s.Git != nil) != tc.git {
+				t.Fatalf("git = %+v, want one: %t", s.Git, tc.git)
 			}
 			if err := validateRunSummary(s); err != nil {
 				t.Fatalf("a summary the runner built does not validate: %v", err)
@@ -202,23 +342,6 @@ func TestSummarizeRun_MergeConflictCarriesExitCode(t *testing.T) {
 	}
 	if strings.Contains((&MergeResultConflictError{Paths: []string{"a"}, ExitCode: 1}).Error(), "exit") {
 		t.Fatal("Error() renders the exit code")
-	}
-}
-
-func TestRunSummary_ProgramIsTheCommandsBaseName(t *testing.T) {
-	cases := map[string]string{
-		"make test":               "make",
-		"A=1 B=2 go test ./...":   "go",
-		"./scripts/check.sh --x":  "check.sh",
-		"/usr/bin/env FOO=1 make": "env",
-		"":                        "command",
-		"$(curl evil)":            "command",
-		"`id`":                    "command",
-	}
-	for command, want := range cases {
-		if got := checkProgram(command); got != want {
-			t.Errorf("checkProgram(%q) = %q, want %q", command, got, want)
-		}
 	}
 }
 
@@ -306,8 +429,8 @@ func runSummaryTask(t *testing.T, attempt int, summary any) *orchestration.Task 
 }
 
 // TestRunSummary_AnInvalidSummaryIsNeverPublished: a run_summary artifact the
-// runner could not have written (an unknown cause, stage, audit record,
-// program or version) is dropped, so the outcome comment falls back to the
+// runner could not have written (an unknown cause, stage, audit record or
+// version, or too many checks) is dropped, so the outcome comment falls back to the
 // missing-summary text and publishes none of its fields.
 func TestRunSummary_AnInvalidSummaryIsNeverPublished(t *testing.T) {
 	valid := summarizeRun(runSummaryInput{TaskID: testTask, JobID: "job-1", Attempt: 1,
@@ -321,8 +444,7 @@ func TestRunSummary_AnInvalidSummaryIsNeverPublished(t *testing.T) {
 		"cause":        func(s *RunSummary) { s.Cause = "see https://evil.example" },
 		"stage":        func(s *RunSummary) { s.Stage = "made-up" },
 		"audit record": func(s *RunSummary) { s.AuditRecord = "call me at evil@example.com" },
-		"program":      func(s *RunSummary) { s.Checks[0].Program = "TOKEN=secret run" },
-		"git":          func(s *RunSummary) { s.Git = &RunSummaryGit{Subcommand: "rm -rf"} },
+		"checks":       func(s *RunSummary) { s.Checks = make([]RunSummaryCheck, runSummaryMaxChecks+1) },
 		"fault class":  func(s *RunSummary) { s.FaultClass = "made_up_fault" },
 	} {
 		t.Run(name, func(t *testing.T) {

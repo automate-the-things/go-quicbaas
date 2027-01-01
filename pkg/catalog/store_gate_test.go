@@ -110,7 +110,7 @@ func TestStoreGate_CloseWaitsForInFlightOperation(t *testing.T) {
 
 // TestPebbleStorageCloseWaitsForInFlightRead is the storage-level statement of
 // go-quicbaas#986: Close is a join. An iteration that is running when Close is
-// called finishes first, so PebbleDB is never closed under a live iterator.
+// called finishes first, so the KV is never closed under a live iterator.
 func TestPebbleStorageCloseWaitsForInFlightRead(t *testing.T) {
 	storage := createTestPebbleStorage(t)
 	ctx := context.Background()
@@ -167,7 +167,7 @@ func TestPebbleStorageCloseWaitsForInFlightRead(t *testing.T) {
 // TestPebbleStorageReadsDuringCloseDoNotPanic drives the shape that took the
 // pkg/server suite down in go-quicbaas#986: readers racing the close of the
 // store. Every reader must come back with either a result or a catalog-closed
-// error -- never a panic out of PebbleDB.
+// error -- never a panic out of the KV.
 func TestPebbleStorageReadsDuringCloseDoNotPanic(t *testing.T) {
 	storage := createTestPebbleStorage(t)
 	ctx := context.Background()

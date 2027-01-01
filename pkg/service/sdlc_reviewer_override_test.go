@@ -312,9 +312,9 @@ func TestSDLCService_ReviewerOverrideStartsTheChosenSeat(t *testing.T) {
 	}
 }
 
-// TestSDLCService_ReviewerOverrideNeverCancelsARunningReview is owner ruling
-// 2026-09-25: switching reviewer cancels nothing. The running review keeps the
-// pull request, the switch is recorded, and it reports that nothing started.
+// TestSDLCService_ReviewerOverrideNeverCancelsARunningReview: switching reviewer
+// cancels nothing. The running review keeps the pull request, the switch is
+// recorded, and it reports that nothing started.
 func TestSDLCService_ReviewerOverrideNeverCancelsARunningReview(t *testing.T) {
 	rig := profiledRig(t)
 	ctx := context.Background()

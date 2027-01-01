@@ -37,8 +37,7 @@ const (
 	// BackendTypeAzure is an Azure Blob Storage backend.
 	BackendTypeAzure BackendType = 4
 
-	// BackendTypeMinio is a MinIO object storage backend.
-	BackendTypeMinio BackendType = 5
+	// The number 5 was MinIO and is not used again.
 
 	// BackendTypePebble is an embedded PebbleDB backend.
 	BackendTypePebble BackendType = 6
@@ -58,8 +57,6 @@ func (t BackendType) String() string {
 		return "GCS"
 	case BackendTypeAzure:
 		return "AZURE"
-	case BackendTypeMinio:
-		return "MINIO"
 	case BackendTypePebble:
 		return "PEBBLE"
 	case BackendTypeRaft:
