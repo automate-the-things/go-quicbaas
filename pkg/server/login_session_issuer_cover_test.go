@@ -13,6 +13,7 @@ import (
 	"time"
 
 	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
@@ -358,6 +359,31 @@ func TestOIDCSessionIssuer_RevokeEndsTheRefreshToken(t *testing.T) {
 	}
 	if _, err := provider.RefreshSession(ctx, iam.SessionRefreshRequest{RefreshToken: otherRefresh}); err != nil {
 		t.Errorf("the other login's refresh token: %v", err)
+	}
+}
+
+// Revoke gets the bearer without a proof of its key, so it refuses one that is
+// bound to a key and ends nothing.
+func TestOIDCSessionIssuer_RevokeRefusesABoundBearer(t *testing.T) {
+	provider, users := newTestOIDCProviderWithUsers(t)
+	seedSessionUser(t, users, "system", "u", []string{"admin"})
+	issuer := newOIDCSessionIssuer()
+	issuer.SetProvider(provider, newTestSessionRecords(t))
+	key := newOwnDPoPKey(t)
+	proof := key.renewal(t, "")
+	ctx := iam.ContextWithLoginDPoP(context.Background(), &iam.LoginDPoP{
+		Proof: proof.DPoPProof, Method: proof.DPoPMethod, URI: proof.DPoPURI,
+	})
+	access, _, err := issuer.Issue(ctx, &qrdbauth.Identity{Subject: "u@example.test", TenantID: "system"})
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	var invalid *qrdbtransport.InvalidBearerError
+	if err := issuer.Revoke(context.Background(), access); !errors.As(err, &invalid) {
+		t.Fatalf("Revoke = %v, want InvalidBearerError", err)
+	}
+	if _, err := issuer.Resolve(context.Background(), access); err != nil {
+		t.Errorf("a refused sign-out revoked the bearer: %v", err)
 	}
 }
 

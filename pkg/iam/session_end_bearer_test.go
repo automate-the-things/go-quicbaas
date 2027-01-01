@@ -18,10 +18,77 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+// acmeCaller is the account the logins of these tests belong to.
+var acmeCaller = SessionCaller{TenantID: "acme", UserID: refreshUserID}
+
+// A bearer that is not the caller's is refused, the refusal shows nothing of
+// it, and its login goes on.
+func TestEndBearerSession_AnotherCallersTokenRefused(t *testing.T) {
+	t.Parallel()
+	for name, caller := range map[string]SessionCaller{
+		"another account":               {TenantID: "acme", UserID: refreshUserID + 1},
+		"the account in another tenant": {TenantID: "globex", UserID: refreshUserID},
+		"no account":                    {TenantID: "acme"},
+		"nobody":                        {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			provider, _ := newSessionRefreshProvider(t, 15*time.Minute, 7*24*time.Hour)
+			records := newFakeSessionRecords()
+			records.add("acme.sid-a", "acme", refreshUserID)
+			access, refresh := endLogin(t, provider, "sid-a")
+
+			err := NewSessionEnder(provider, records).EndBearerSession(context.Background(), caller, access)
+			var refused *SessionEndRefusedError
+			if !errors.As(err, &refused) || *refused != (SessionEndRefusedError{}) {
+				t.Fatalf("err = %v, want a SessionEndRefusedError without a session", err)
+			}
+			for _, claim := range []string{"sid-a", "acme", strconv.Itoa(refreshUserID)} {
+				if strings.Contains(err.Error(), claim) {
+					t.Errorf("the refusal %q shows %q", err, claim)
+				}
+			}
+			if !records.has("acme.sid-a") {
+				t.Error("the refused sign-out deleted the record")
+			}
+			requireLive(t, provider, "after the refusal", access, refresh)
+		})
+	}
+}
+
+// A token that names no account ends only when it is the credential of the
+// request: neither a user nor another credential of its tenant ends it.
+func TestEndBearerSession_AnotherServiceTokenRefused(t *testing.T) {
+	t.Parallel()
+	provider, _ := newSessionRefreshProvider(t, 15*time.Minute, 7*24*time.Hour)
+	service, err := provider.tokenService.GenerateAccessToken(withTokenTenant(context.Background(), "acme"), &Claims{
+		JTI: "service-jti", Subject: "service-client", TenantID: "acme", PrincipalType: PrincipalTypeService,
+		IssuedAt: NewUnixTime(time.Now()), ExpiresAt: NewUnixTime(time.Now().Add(time.Hour)),
+	})
+	if err != nil {
+		t.Fatalf("GenerateAccessToken: %v", err)
+	}
+	ender := NewSessionEnder(provider, newFakeSessionRecords())
+	for name, caller := range map[string]SessionCaller{
+		"a user of the tenant": acmeCaller,
+		"another credential":   {TenantID: "acme", Credential: "another"},
+		"no credential":        {TenantID: "acme"},
+	} {
+		var refused *SessionEndRefusedError
+		if err := ender.EndBearerSession(context.Background(), caller, service); !errors.As(err, &refused) {
+			t.Errorf("%s: err = %v, want SessionEndRefusedError", name, err)
+		}
+	}
+	if _, err := provider.ValidateAccessToken(context.Background(), service); err != nil {
+		t.Errorf("a refused sign-out ended the service token: %v", err)
+	}
+}
 
 // Signing out ends the access and the refresh token of the bearer's session
 // and its record; another login of the same account goes on.
@@ -33,7 +100,7 @@ func TestEndBearerSession_EndsTheWholeSession(t *testing.T) {
 	accessA, refreshA := endLogin(t, provider, "sid-a")
 	accessB, refreshB := endLogin(t, provider, "sid-b")
 
-	if err := NewSessionEnder(provider, records).EndBearerSession(context.Background(), accessA); err != nil {
+	if err := NewSessionEnder(provider, records).EndBearerSession(context.Background(), acmeCaller, accessA); err != nil {
 		t.Fatalf("EndBearerSession: %v", err)
 	}
 	requireEnded(t, provider, "the session signed out", accessA, refreshA)
@@ -61,7 +128,7 @@ func TestEndBearerSession_ServiceTokenEndsOnlyItself(t *testing.T) {
 		service[i] = token
 	}
 
-	if err := NewSessionEnder(provider, newFakeSessionRecords()).EndBearerSession(context.Background(), service[0]); err != nil {
+	if err := NewSessionEnder(provider, newFakeSessionRecords()).EndBearerSession(context.Background(), SessionCaller{TenantID: "acme", Credential: service[0]}, service[0]); err != nil {
 		t.Fatalf("EndBearerSession: %v", err)
 	}
 	requireEnded(t, provider, "the service token", service[0], "")
@@ -82,7 +149,7 @@ func TestEndBearerSession_StoreFailureIsReturned(t *testing.T) {
 	provider.tokenService.storage = &failingEndRevokeStorage{MemoryStorage: memory, fail: claims.JTI}
 
 	var failed *SessionEndError
-	if err := NewSessionEnder(provider, newFakeSessionRecords()).EndBearerSession(context.Background(), access); !errors.As(err, &failed) {
+	if err := NewSessionEnder(provider, newFakeSessionRecords()).EndBearerSession(context.Background(), acmeCaller, access); !errors.As(err, &failed) {
 		t.Fatalf("err = %v, want SessionEndError", err)
 	}
 }
@@ -95,10 +162,10 @@ func TestEndBearerSession_UnavailableAndInvalidRefused(t *testing.T) {
 	access, refresh := endLogin(t, provider, "sid-a")
 
 	var unavailable *SessionEndUnavailableError
-	if err := NewSessionEnder(provider, nil).EndBearerSession(context.Background(), access); !errors.As(err, &unavailable) {
+	if err := NewSessionEnder(provider, nil).EndBearerSession(context.Background(), acmeCaller, access); !errors.As(err, &unavailable) {
 		t.Fatalf("no records: err = %v, want SessionEndUnavailableError", err)
 	}
-	if err := NewSessionEnder(provider, newFakeSessionRecords()).EndBearerSession(context.Background(), "not-a-token"); err == nil {
+	if err := NewSessionEnder(provider, newFakeSessionRecords()).EndBearerSession(context.Background(), acmeCaller, "not-a-token"); err == nil {
 		t.Fatal("an invalid bearer signed out")
 	}
 	requireLive(t, provider, "after the refusals", access, refresh)
@@ -114,7 +181,7 @@ func TestEndBearerSession_AmbiguousRevokesTheBearer(t *testing.T) {
 		sid := sessionIDOf(t, login.provider, accesses[0])
 
 		var ambiguous *SessionEndAmbiguousError
-		if err := login.ender().EndBearerSession(context.Background(), accesses[0]); !errors.As(err, &ambiguous) || ambiguous.SessionID != sid {
+		if err := login.ender().EndBearerSession(context.Background(), login.caller(), accesses[0]); !errors.As(err, &ambiguous) || ambiguous.SessionID != sid {
 			t.Fatalf("err = %v, want SessionEndAmbiguousError for %s", err, sid)
 		}
 		login.requireAccess(t, "after the sign-out", accesses[0], false)
@@ -186,7 +253,7 @@ func TestEndBearerSession_StoppedInBetweenCanBeRepeated(t *testing.T) {
 	provider.tokenService.storage = storage
 	ender := NewSessionEnder(provider, newFakeSessionRecords())
 
-	if err := ender.EndBearerSession(context.Background(), access); !errors.Is(err, errSignOutStopped) {
+	if err := ender.EndBearerSession(context.Background(), acmeCaller, access); !errors.Is(err, errSignOutStopped) {
 		t.Fatalf("err = %v, want the stop", err)
 	}
 	if !slices.Equal(storage.revoked, []string{TokenTypeRefresh}) {
@@ -197,7 +264,7 @@ func TestEndBearerSession_StoppedInBetweenCanBeRepeated(t *testing.T) {
 	storage.mu.Lock()
 	storage.stop = false
 	storage.mu.Unlock()
-	if err := ender.EndBearerSession(context.Background(), access); err != nil {
+	if err := ender.EndBearerSession(context.Background(), acmeCaller, access); err != nil {
 		t.Fatalf("the repeated sign-out: %v", err)
 	}
 	requireEnded(t, provider, "the repeated sign-out", access, refresh)
@@ -272,13 +339,13 @@ func TestEndBearerSession_FailedOtherTokenKeepsTheBearer(t *testing.T) {
 			}
 			ender := NewSessionEnder(provider, newFakeSessionRecords())
 
-			if err := ender.EndBearerSession(ctx, bearer); !errors.Is(err, errRevokeOnce) {
+			if err := ender.EndBearerSession(ctx, acmeCaller, bearer); !errors.Is(err, errRevokeOnce) {
 				t.Fatalf("err = %v, want the failed revocation", err)
 			}
 			if _, err := provider.ValidateAccessToken(ctx, bearer); err != nil {
 				t.Fatalf("the bearer of the failed sign-out no longer validates: %v", err)
 			}
-			if err := ender.EndBearerSession(ctx, bearer); err != nil {
+			if err := ender.EndBearerSession(ctx, acmeCaller, bearer); err != nil {
 				t.Fatalf("the repeated sign-out: %v", err)
 			}
 			requireEnded(t, provider, "the bearer after the repeated sign-out", bearer, refresh)
@@ -328,7 +395,7 @@ func TestEndBearerSession_NoTenantRevokesTheBearer(t *testing.T) {
 	}
 
 	var input *SessionEndInputError
-	if err := NewSessionEnder(provider, newFakeSessionRecords()).EndBearerSession(ctx, bearer); !errors.As(err, &input) || input.Field != "tenant_id" {
+	if err := NewSessionEnder(provider, newFakeSessionRecords()).EndBearerSession(ctx, SessionCaller{UserID: refreshUserID}, bearer); !errors.As(err, &input) || input.Field != "tenant_id" {
 		t.Fatalf("err = %v, want SessionEndInputError for tenant_id", err)
 	}
 	requireEnded(t, provider, "the bearer without a tenant", bearer, "")
