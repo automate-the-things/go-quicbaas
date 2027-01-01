@@ -32,7 +32,7 @@ func TestCreateStorageFromURL(t *testing.T) {
 	log = testLog
 
 	t.Run("MemoryStorage", func(t *testing.T) {
-		storage, err := createStorageFromURL("memory://")
+		storage, err := newMemTestStorage()
 		require.NoError(t, err)
 		require.NotNil(t, storage)
 		defer storage.Close()
@@ -40,32 +40,32 @@ func TestCreateStorageFromURL(t *testing.T) {
 
 	t.Run("PebbleStorage", func(t *testing.T) {
 		tempDir := t.TempDir()
-		_, err := createStorageFromURL("pebble://" + tempDir)
+		_, err := parseNodeStoreURL("pebble://" + tempDir)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "unsupported storage scheme")
 	})
 
 	t.Run("FileStorage", func(t *testing.T) {
 		tempDir := t.TempDir()
-		_, err := createStorageFromURL("file://" + tempDir)
+		_, err := parseNodeStoreURL("file://" + tempDir)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "unsupported storage scheme")
 	})
 
 	t.Run("InvalidURL", func(t *testing.T) {
-		_, err := createStorageFromURL("invalid_url")
+		_, err := parseNodeStoreURL("invalid_url")
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid storage URL format")
 	})
 
 	t.Run("UnsupportedScheme", func(t *testing.T) {
-		_, err := createStorageFromURL("redis://localhost:6379")
+		_, err := parseNodeStoreURL("redis://localhost:6379")
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "unsupported storage scheme")
 	})
 
 	t.Run("EmptyURL", func(t *testing.T) {
-		_, err := createStorageFromURL("")
+		_, err := parseNodeStoreURL("")
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid storage URL format")
 	})
@@ -92,7 +92,7 @@ func TestMemoryBatchOperations(t *testing.T) {
 	log = testLog
 
 	t.Run("Set and Commit", func(t *testing.T) {
-		store, err := createStorageFromURL("memory://")
+		store, err := newMemTestStorage()
 		require.NoError(t, err)
 		defer store.Close()
 
@@ -120,7 +120,7 @@ func TestMemoryBatchOperations(t *testing.T) {
 	})
 
 	t.Run("Delete and Commit", func(t *testing.T) {
-		store, err := createStorageFromURL("memory://")
+		store, err := newMemTestStorage()
 		require.NoError(t, err)
 		defer store.Close()
 
@@ -141,7 +141,7 @@ func TestMemoryBatchOperations(t *testing.T) {
 	})
 
 	t.Run("Rollback", func(t *testing.T) {
-		store, err := createStorageFromURL("memory://")
+		store, err := newMemTestStorage()
 		require.NoError(t, err)
 		defer store.Close()
 
@@ -158,7 +158,7 @@ func TestMemoryBatchOperations(t *testing.T) {
 	})
 
 	t.Run("Close", func(t *testing.T) {
-		store, err := createStorageFromURL("memory://")
+		store, err := newMemTestStorage()
 		require.NoError(t, err)
 		defer store.Close()
 
@@ -186,7 +186,7 @@ func TestMemoryIteratorOperations(t *testing.T) {
 	}
 
 	t.Run("SeekToFirst and Next", func(t *testing.T) {
-		store, err := createStorageFromURL("memory://")
+		store, err := newMemTestStorage()
 		require.NoError(t, err)
 		defer store.Close()
 
@@ -211,7 +211,7 @@ func TestMemoryIteratorOperations(t *testing.T) {
 	})
 
 	t.Run("SeekToLast and Prev", func(t *testing.T) {
-		store, err := createStorageFromURL("memory://")
+		store, err := newMemTestStorage()
 		require.NoError(t, err)
 		defer store.Close()
 
@@ -236,7 +236,7 @@ func TestMemoryIteratorOperations(t *testing.T) {
 	})
 
 	t.Run("Seek", func(t *testing.T) {
-		store, err := createStorageFromURL("memory://")
+		store, err := newMemTestStorage()
 		require.NoError(t, err)
 		defer store.Close()
 
@@ -255,7 +255,7 @@ func TestMemoryIteratorOperations(t *testing.T) {
 	})
 
 	t.Run("Key and Value", func(t *testing.T) {
-		store, err := createStorageFromURL("memory://")
+		store, err := newMemTestStorage()
 		require.NoError(t, err)
 		defer store.Close()
 
@@ -273,7 +273,7 @@ func TestMemoryIteratorOperations(t *testing.T) {
 	})
 
 	t.Run("Error on empty storage", func(t *testing.T) {
-		store, err := createStorageFromURL("memory://")
+		store, err := newMemTestStorage()
 		require.NoError(t, err)
 		defer store.Close()
 
@@ -299,7 +299,7 @@ func TestMemorySnapshotOperations(t *testing.T) {
 	iterOpts := &storage.IteratorOptions{}
 
 	t.Run("Get existing key", func(t *testing.T) {
-		store, err := createStorageFromURL("memory://")
+		store, err := newMemTestStorage()
 		require.NoError(t, err)
 		defer store.Close()
 
@@ -316,7 +316,7 @@ func TestMemorySnapshotOperations(t *testing.T) {
 	})
 
 	t.Run("Get non-existing key", func(t *testing.T) {
-		store, err := createStorageFromURL("memory://")
+		store, err := newMemTestStorage()
 		require.NoError(t, err)
 		defer store.Close()
 
@@ -329,7 +329,7 @@ func TestMemorySnapshotOperations(t *testing.T) {
 	})
 
 	t.Run("Snapshot iterator SeekToFirst and Next", func(t *testing.T) {
-		store, err := createStorageFromURL("memory://")
+		store, err := newMemTestStorage()
 		require.NoError(t, err)
 		defer store.Close()
 
@@ -360,7 +360,7 @@ func TestMemorySnapshotOperations(t *testing.T) {
 	})
 
 	t.Run("Snapshot iterator SeekToLast and Prev", func(t *testing.T) {
-		store, err := createStorageFromURL("memory://")
+		store, err := newMemTestStorage()
 		require.NoError(t, err)
 		defer store.Close()
 
@@ -389,7 +389,7 @@ func TestMemorySnapshotOperations(t *testing.T) {
 	})
 
 	t.Run("Snapshot iterator Seek", func(t *testing.T) {
-		store, err := createStorageFromURL("memory://")
+		store, err := newMemTestStorage()
 		require.NoError(t, err)
 		defer store.Close()
 
@@ -413,7 +413,7 @@ func TestMemorySnapshotOperations(t *testing.T) {
 	})
 
 	t.Run("Snapshot iterator Seek not found", func(t *testing.T) {
-		store, err := createStorageFromURL("memory://")
+		store, err := newMemTestStorage()
 		require.NoError(t, err)
 		defer store.Close()
 
@@ -435,7 +435,7 @@ func TestMemorySnapshotOperations(t *testing.T) {
 	})
 
 	t.Run("Snapshot iterator Error and Close", func(t *testing.T) {
-		store, err := createStorageFromURL("memory://")
+		store, err := newMemTestStorage()
 		require.NoError(t, err)
 		defer store.Close()
 
@@ -453,7 +453,7 @@ func TestMemorySnapshotOperations(t *testing.T) {
 	})
 
 	t.Run("Empty snapshot iterator", func(t *testing.T) {
-		store, err := createStorageFromURL("memory://")
+		store, err := newMemTestStorage()
 		require.NoError(t, err)
 		defer store.Close()
 
@@ -478,7 +478,7 @@ func TestMemoryStorageAdapterMethods(t *testing.T) {
 	log = testLog
 
 	t.Run("GetWithContext", func(t *testing.T) {
-		store, err := createStorageFromURL("memory://")
+		store, err := newMemTestStorage()
 		require.NoError(t, err)
 		defer store.Close()
 
@@ -495,7 +495,7 @@ func TestMemoryStorageAdapterMethods(t *testing.T) {
 	})
 
 	t.Run("SetWithContext", func(t *testing.T) {
-		store, err := createStorageFromURL("memory://")
+		store, err := newMemTestStorage()
 		require.NoError(t, err)
 		defer store.Close()
 
@@ -512,7 +512,7 @@ func TestMemoryStorageAdapterMethods(t *testing.T) {
 	})
 
 	t.Run("Compact", func(t *testing.T) {
-		store, err := createStorageFromURL("memory://")
+		store, err := newMemTestStorage()
 		require.NoError(t, err)
 		defer store.Close()
 
@@ -522,7 +522,7 @@ func TestMemoryStorageAdapterMethods(t *testing.T) {
 	})
 
 	t.Run("Flush", func(t *testing.T) {
-		store, err := createStorageFromURL("memory://")
+		store, err := newMemTestStorage()
 		require.NoError(t, err)
 		defer store.Close()
 
@@ -773,6 +773,7 @@ func TestMigrateCancelCommandFlags(t *testing.T) {
 func TestRunMigrateStart(t *testing.T) {
 	testLog := createTestLoggerForMigrate(t)
 	log = testLog
+	useWarmTestClient(t, newWarmTestClient(t, map[string][]byte{"src/a": []byte("1")}))
 
 	tests := []struct {
 		name           string
@@ -794,7 +795,7 @@ func TestRunMigrateStart(t *testing.T) {
 		{
 			name:           "Invalid source URL",
 			sourceURL:      "invalid_url",
-			destURL:        "memory://",
+			destURL:        "node://dst/",
 			batchSize:      100,
 			concurrency:    2,
 			verify:         true,
@@ -804,11 +805,11 @@ func TestRunMigrateStart(t *testing.T) {
 			outputFormat:   "table",
 			followProgress: false,
 			expectError:    true,
-			errorMsg:       "create source storage failed",
+			errorMsg:       "invalid storage URL format",
 		},
 		{
 			name:           "Invalid dest URL",
-			sourceURL:      "memory://",
+			sourceURL:      "node://src/",
 			destURL:        "invalid_url",
 			batchSize:      100,
 			concurrency:    2,
@@ -819,12 +820,12 @@ func TestRunMigrateStart(t *testing.T) {
 			outputFormat:   "table",
 			followProgress: false,
 			expectError:    true,
-			errorMsg:       "create destination storage failed",
+			errorMsg:       "invalid storage URL format",
 		},
 		{
 			name:           "Unsupported source scheme",
 			sourceURL:      "redis://localhost",
-			destURL:        "memory://",
+			destURL:        "node://dst/",
 			batchSize:      100,
 			concurrency:    2,
 			verify:         true,
@@ -838,8 +839,8 @@ func TestRunMigrateStart(t *testing.T) {
 		},
 		{
 			name:           "Memory to memory migration without follow",
-			sourceURL:      "memory://",
-			destURL:        "memory://",
+			sourceURL:      "node://src/",
+			destURL:        "node://dst/",
 			batchSize:      100,
 			concurrency:    2,
 			verify:         false,
@@ -852,8 +853,8 @@ func TestRunMigrateStart(t *testing.T) {
 		},
 		{
 			name:           "JSON output format",
-			sourceURL:      "memory://",
-			destURL:        "memory://",
+			sourceURL:      "node://src/",
+			destURL:        "node://dst/",
 			batchSize:      50,
 			concurrency:    1,
 			verify:         true,
@@ -890,11 +891,7 @@ func TestRunMigrateStart(t *testing.T) {
 					assert.Contains(t, err.Error(), tt.errorMsg)
 				}
 			} else {
-				// May succeed or fail depending on migration manager behavior
-				// Since we're using real storage, it should work
-				if err != nil {
-					t.Logf("Migration error (may be expected): %v", err)
-				}
+				assert.NoError(t, err)
 			}
 
 			// Reset currentMigration for next test
@@ -949,11 +946,11 @@ func TestRunMigrateStatus(t *testing.T) {
 
 			// Setup migration if needed
 			if tt.setupMigration {
-				source, err := createStorageFromURL("memory://")
+				source, err := newMemTestStorage()
 				require.NoError(t, err)
 				defer source.Close()
 
-				dest, err := createStorageFromURL("memory://")
+				dest, err := newMemTestStorage()
 				require.NoError(t, err)
 				defer dest.Close()
 
@@ -1028,11 +1025,11 @@ func TestRunMigrateCancel(t *testing.T) {
 
 			// Setup migration if needed
 			if tt.setupMigration {
-				source, err := createStorageFromURL("memory://")
+				source, err := newMemTestStorage()
 				require.NoError(t, err)
 				defer source.Close()
 
-				dest, err := createStorageFromURL("memory://")
+				dest, err := newMemTestStorage()
 				require.NoError(t, err)
 				defer dest.Close()
 
@@ -1079,7 +1076,7 @@ func TestNewMemoryStorageAdapter(t *testing.T) {
 	testLog := createTestLoggerForMigrate(t)
 	log = testLog
 
-	store, err := createStorageFromURL("memory://")
+	store, err := newMemTestStorage()
 	require.NoError(t, err)
 	defer store.Close()
 
@@ -1091,7 +1088,7 @@ func TestMemoryIteratorNewIterator(t *testing.T) {
 	testLog := createTestLoggerForMigrate(t)
 	log = testLog
 
-	store, err := createStorageFromURL("memory://")
+	store, err := newMemTestStorage()
 	require.NoError(t, err)
 	defer store.Close()
 
@@ -1284,11 +1281,11 @@ func TestGRPCTLSOption_WithCAOnly(t *testing.T) {
 func TestMigrationManager_MigrateWithVerifyData(t *testing.T) {
 	ensureTestLoggerInitialized(t)
 
-	source, err := createStorageFromURL("memory://")
+	source, err := newMemTestStorage()
 	require.NoError(t, err)
 	defer source.Close()
 
-	dest, err := createStorageFromURL("memory://")
+	dest, err := newMemTestStorage()
 	require.NoError(t, err)
 	defer dest.Close()
 
@@ -1328,11 +1325,11 @@ func TestMigrationManager_MigrateWithVerifyData(t *testing.T) {
 func TestMigrationManager_MigrateWithDeleteSource(t *testing.T) {
 	ensureTestLoggerInitialized(t)
 
-	source, err := createStorageFromURL("memory://")
+	source, err := newMemTestStorage()
 	require.NoError(t, err)
 	defer source.Close()
 
-	dest, err := createStorageFromURL("memory://")
+	dest, err := newMemTestStorage()
 	require.NoError(t, err)
 	defer dest.Close()
 
@@ -1406,11 +1403,11 @@ func TestNodeReplacementManager_ReplaceNodeNoOldNode(t *testing.T) {
 func TestNewMigrationManager_NilLogger(t *testing.T) {
 	ensureTestLoggerInitialized(t)
 
-	source, err := createStorageFromURL("memory://")
+	source, err := newMemTestStorage()
 	require.NoError(t, err)
 	defer source.Close()
 
-	dest, err := createStorageFromURL("memory://")
+	dest, err := newMemTestStorage()
 	require.NoError(t, err)
 	defer dest.Close()
 
@@ -1831,8 +1828,8 @@ func TestRunMigrateStart_FollowProgress(t *testing.T) {
 
 	cmd := newMigrateStartCommand()
 	// Set globals AFTER command creation
-	migrateSourceURL = "memory://"
-	migrateDestURL = "memory://"
+	migrateSourceURL = "node://src/"
+	migrateDestURL = "node://dst/"
 	migrateBatchSize = 100
 	migrateConcurrency = 1
 	migrateVerify = false
@@ -1864,11 +1861,11 @@ func TestRunMigrateStatus_JSONFormat(t *testing.T) {
 		migrateOutputFormat = savedFormat
 	}()
 
-	source, err := createStorageFromURL("memory://")
+	source, err := newMemTestStorage()
 	require.NoError(t, err)
 	defer source.Close()
 
-	dest, err := createStorageFromURL("memory://")
+	dest, err := newMemTestStorage()
 	require.NoError(t, err)
 	defer dest.Close()
 
@@ -1894,11 +1891,11 @@ func TestRunMigrateStatus_UnsupportedFormat(t *testing.T) {
 		migrateOutputFormat = savedFormat
 	}()
 
-	source, err := createStorageFromURL("memory://")
+	source, err := newMemTestStorage()
 	require.NoError(t, err)
 	defer source.Close()
 
-	dest, err := createStorageFromURL("memory://")
+	dest, err := newMemTestStorage()
 	require.NoError(t, err)
 	defer dest.Close()
 
@@ -1964,11 +1961,11 @@ func TestRunMigrateCancel_WithRollback(t *testing.T) {
 	savedMigration := currentMigration
 	defer func() { currentMigration = savedMigration }()
 
-	source, err := createStorageFromURL("memory://")
+	source, err := newMemTestStorage()
 	require.NoError(t, err)
 	defer source.Close()
 
-	dest, err := createStorageFromURL("memory://")
+	dest, err := newMemTestStorage()
 	require.NoError(t, err)
 	defer dest.Close()
 
@@ -2242,11 +2239,11 @@ func TestNodeStatus_String(t *testing.T) {
 func TestMigrationManager_MigrateWithContextCancellation(t *testing.T) {
 	ensureTestLoggerInitialized(t)
 
-	source, err := createStorageFromURL("memory://")
+	source, err := newMemTestStorage()
 	require.NoError(t, err)
 	defer source.Close()
 
-	dest, err := createStorageFromURL("memory://")
+	dest, err := newMemTestStorage()
 	require.NoError(t, err)
 	defer dest.Close()
 
@@ -2283,11 +2280,11 @@ func TestMigrationManager_MigrateWithContextCancellation(t *testing.T) {
 func TestMigrationManager_MigrateSuccess(t *testing.T) {
 	ensureTestLoggerInitialized(t)
 
-	source, err := createStorageFromURL("memory://")
+	source, err := newMemTestStorage()
 	require.NoError(t, err)
 	defer source.Close()
 
-	dest, err := createStorageFromURL("memory://")
+	dest, err := newMemTestStorage()
 	require.NoError(t, err)
 	defer dest.Close()
 
@@ -2316,11 +2313,11 @@ func TestMigrationManager_MigrateSuccess(t *testing.T) {
 func TestMigrationManager_GetProgressAndRollback(t *testing.T) {
 	ensureTestLoggerInitialized(t)
 
-	source, err := createStorageFromURL("memory://")
+	source, err := newMemTestStorage()
 	require.NoError(t, err)
 	defer source.Close()
 
-	dest, err := createStorageFromURL("memory://")
+	dest, err := newMemTestStorage()
 	require.NoError(t, err)
 	defer dest.Close()
 
@@ -2463,7 +2460,7 @@ func TestRunMigrateStartEdgeCases(t *testing.T) {
 		{
 			name:           "Empty source URL",
 			sourceURL:      "",
-			destURL:        "memory://",
+			destURL:        "node://dst/",
 			batchSize:      100,
 			concurrency:    2,
 			verify:         true,
@@ -2477,7 +2474,7 @@ func TestRunMigrateStartEdgeCases(t *testing.T) {
 		},
 		{
 			name:           "Empty dest URL",
-			sourceURL:      "memory://",
+			sourceURL:      "node://src/",
 			destURL:        "",
 			batchSize:      100,
 			concurrency:    2,
@@ -2492,8 +2489,8 @@ func TestRunMigrateStartEdgeCases(t *testing.T) {
 		},
 		{
 			name:           "Very small batch size",
-			sourceURL:      "memory://",
-			destURL:        "memory://",
+			sourceURL:      "node://src/",
+			destURL:        "node://dst/",
 			batchSize:      1,
 			concurrency:    1,
 			verify:         false,
@@ -2506,8 +2503,8 @@ func TestRunMigrateStartEdgeCases(t *testing.T) {
 		},
 		{
 			name:           "Very large batch size",
-			sourceURL:      "memory://",
-			destURL:        "memory://",
+			sourceURL:      "node://src/",
+			destURL:        "node://dst/",
 			batchSize:      10000,
 			concurrency:    1,
 			verify:         false,
@@ -2520,8 +2517,8 @@ func TestRunMigrateStartEdgeCases(t *testing.T) {
 		},
 		{
 			name:           "High concurrency",
-			sourceURL:      "memory://",
-			destURL:        "memory://",
+			sourceURL:      "node://src/",
+			destURL:        "node://dst/",
 			batchSize:      100,
 			concurrency:    16,
 			verify:         false,
@@ -2534,8 +2531,8 @@ func TestRunMigrateStartEdgeCases(t *testing.T) {
 		},
 		{
 			name:           "With rate limiting",
-			sourceURL:      "memory://",
-			destURL:        "memory://",
+			sourceURL:      "node://src/",
+			destURL:        "node://dst/",
 			batchSize:      100,
 			concurrency:    4,
 			verify:         false,
@@ -2548,8 +2545,8 @@ func TestRunMigrateStartEdgeCases(t *testing.T) {
 		},
 		{
 			name:           "With verification enabled",
-			sourceURL:      "memory://",
-			destURL:        "memory://",
+			sourceURL:      "node://src/",
+			destURL:        "node://dst/",
 			batchSize:      100,
 			concurrency:    2,
 			verify:         true,
@@ -2562,8 +2559,8 @@ func TestRunMigrateStartEdgeCases(t *testing.T) {
 		},
 		{
 			name:           "With delete source enabled",
-			sourceURL:      "memory://",
-			destURL:        "memory://",
+			sourceURL:      "node://src/",
+			destURL:        "node://dst/",
 			batchSize:      100,
 			concurrency:    2,
 			verify:         true,
@@ -2576,8 +2573,8 @@ func TestRunMigrateStartEdgeCases(t *testing.T) {
 		},
 		{
 			name:           "Short checkpoint interval",
-			sourceURL:      "memory://",
-			destURL:        "memory://",
+			sourceURL:      "node://src/",
+			destURL:        "node://dst/",
 			batchSize:      100,
 			concurrency:    2,
 			verify:         false,
@@ -2590,8 +2587,8 @@ func TestRunMigrateStartEdgeCases(t *testing.T) {
 		},
 		{
 			name:           "Long checkpoint interval",
-			sourceURL:      "memory://",
-			destURL:        "memory://",
+			sourceURL:      "node://src/",
+			destURL:        "node://dst/",
 			batchSize:      100,
 			concurrency:    2,
 			verify:         false,
@@ -2663,12 +2660,12 @@ func TestRunMigrateStartPebbleStorage(t *testing.T) {
 		{
 			name:        "Pebble to memory migration",
 			sourceURL:   "pebble://" + tempDir1,
-			destURL:     "memory://",
+			destURL:     "node://dst/",
 			expectError: false,
 		},
 		{
 			name:        "Memory to pebble migration",
-			sourceURL:   "memory://",
+			sourceURL:   "node://src/",
 			destURL:     "pebble://" + tempDir2,
 			expectError: false,
 		},
@@ -2715,7 +2712,7 @@ func TestRunMigrateStartFileStorage(t *testing.T) {
 
 	cmd := newMigrateStartCommand()
 
-	migrateSourceURL = "memory://"
+	migrateSourceURL = "node://src/"
 	migrateDestURL = "file://" + tempDir
 	migrateBatchSize = 50
 	migrateConcurrency = 1
@@ -2748,8 +2745,8 @@ func TestRunMigrateStartOutputFormats(t *testing.T) {
 		t.Run("format_"+format, func(t *testing.T) {
 			cmd := newMigrateStartCommand()
 
-			migrateSourceURL = "memory://"
-			migrateDestURL = "memory://"
+			migrateSourceURL = "node://src/"
+			migrateDestURL = "node://dst/"
 			migrateBatchSize = 100
 			migrateConcurrency = 2
 			migrateVerify = false
@@ -2787,13 +2784,13 @@ func TestMigrateStartWithInvalidURLs(t *testing.T) {
 		{
 			name:        "Missing scheme separator in source",
 			sourceURL:   "pebble/data",
-			destURL:     "memory://",
+			destURL:     "node://dst/",
 			expectError: true,
 			errorMsg:    "invalid storage URL format",
 		},
 		{
 			name:        "Missing scheme separator in dest",
-			sourceURL:   "memory://",
+			sourceURL:   "node://src/",
 			destURL:     "pebble/data",
 			expectError: true,
 			errorMsg:    "invalid storage URL format",
@@ -2801,13 +2798,13 @@ func TestMigrateStartWithInvalidURLs(t *testing.T) {
 		{
 			name:        "Unknown scheme in source",
 			sourceURL:   "unknown://data",
-			destURL:     "memory://",
+			destURL:     "node://dst/",
 			expectError: true,
 			errorMsg:    "unsupported storage scheme",
 		},
 		{
 			name:        "Unknown scheme in dest",
-			sourceURL:   "memory://",
+			sourceURL:   "node://src/",
 			destURL:     "unknown://data",
 			expectError: true,
 			errorMsg:    "unsupported storage scheme",
@@ -2846,57 +2843,23 @@ func TestMigrateStartWithInvalidURLs(t *testing.T) {
 	}
 }
 
-// TestCreateStorageFromURLEdgeCases tests edge cases for storage creation.
-func TestCreateStorageFromURLEdgeCases(t *testing.T) {
-	testLog := createTestLoggerForMigrate(t)
-	log = testLog
-
+// TestParseNodeStoreURLEdgeCases: the prefix is everything after node://.
+func TestParseNodeStoreURLEdgeCases(t *testing.T) {
 	tests := []struct {
-		name        string
-		url         string
-		expectError bool
-		errorMsg    string
+		url        string
+		wantPrefix string
 	}{
-		{
-			name:        "URL with only scheme",
-			url:         "pebble://",
-			expectError: false,
-		},
-		{
-			name:        "URL with multiple colons",
-			url:         "pebble://path:with:colons",
-			expectError: false,
-		},
-		{
-			name:        "URL with query parameters",
-			url:         "pebble://path?param=value",
-			expectError: false,
-		},
-		{
-			name:        "URL with fragment",
-			url:         "pebble://path#fragment",
-			expectError: false,
-		},
+		{url: "node://path:with:colons", wantPrefix: "path:with:colons"},
+		{url: "node://path?param=value", wantPrefix: "path?param=value"},
+		{url: "node://path#fragment", wantPrefix: "path#fragment"},
+		{url: "node://a://b", wantPrefix: "a://b"},
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			storage, err := createStorageFromURL(tt.url)
-
-			if tt.expectError {
-				assert.Error(t, err)
-				if tt.errorMsg != "" {
-					assert.Contains(t, err.Error(), tt.errorMsg)
-				}
-			} else {
-				if err == nil {
-					assert.NotNil(t, storage)
-					defer storage.Close()
-				} else {
-					// Some URLs may fail due to invalid paths, which is acceptable
-					t.Logf("Storage creation error (may be expected): %v", err)
-				}
-			}
+		t.Run(tt.url, func(t *testing.T) {
+			prefix, err := parseNodeStoreURL(tt.url)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantPrefix, prefix)
 		})
 	}
 }

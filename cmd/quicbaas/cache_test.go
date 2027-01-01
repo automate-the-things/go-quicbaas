@@ -503,7 +503,7 @@ func TestCacheCommandHelp(t *testing.T) {
 		{
 			name:    "cache warm help",
 			command: "cache warm",
-			expect:  []string{"warm", "prefix", "storage"},
+			expect:  []string{"warm", "prefix", "node's store"},
 		},
 	}
 

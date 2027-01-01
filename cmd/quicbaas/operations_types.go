@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/storage"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 )
@@ -73,16 +74,23 @@ type MigrationResult struct {
 
 // MigrationManager manages data migration between storage backends.
 type MigrationManager struct {
-	source interfaces.Storage
-	dest   interfaces.Storage
+	source MigrationStore
+	dest   MigrationStore
 	config *MigrationConfig
 	logger interfaces.Logger
 }
 
+// MigrationStore is what a migration reads from its source and writes to
+// its destination: in the command, a keyspace of the embedded node's store.
+type MigrationStore interface {
+	NewIterator(opts *storage.IteratorOptions) storage.Iterator
+	Set(key, value []byte) error
+}
+
 // NewMigrationManager creates a new migration manager.
 func NewMigrationManager(
-	source interfaces.Storage,
-	dest interfaces.Storage,
+	source MigrationStore,
+	dest MigrationStore,
 	config *MigrationConfig,
 	logger interfaces.Logger,
 ) (*MigrationManager, error) {
@@ -136,6 +144,17 @@ func (m *MigrationManager) Migrate(ctx context.Context) (*MigrationResult, error
 				break
 			}
 		}
+	}
+	if err := iter.Error(); err != nil {
+		return &MigrationResult{
+			KeysProcessed:    keysProcessed,
+			KeysFailed:       keysFailed,
+			BytesTransferred: bytesTransferred,
+			Duration:         time.Since(startTime),
+			StartTime:        startTime,
+			EndTime:          time.Now(),
+			Errors:           []string{err.Error()},
+		}, err
 	}
 
 	return &MigrationResult{

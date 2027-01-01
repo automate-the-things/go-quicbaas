@@ -102,11 +102,13 @@ func TestMigrateCommands(t *testing.T) {
 		assert.Contains(t, err.Error(), "no active migration")
 	})
 
-	t.Run("MigrateStartWithMemory", func(t *testing.T) {
+	t.Run("MigrateStartOnNode", func(t *testing.T) {
+		kv := map[string][]byte{"src/k1": []byte("v1"), "other/k": []byte("x")}
+		useWarmTestClient(t, newWarmTestClient(t, kv))
 		cmd := newMigrateStartCommand()
 
-		migrateSourceURL = "memory://"
-		migrateDestURL = "memory://"
+		migrateSourceURL = "node://src/"
+		migrateDestURL = "node://dst/"
 		migrateBatchSize = 10
 		migrateConcurrency = 1
 		migrateVerify = false
@@ -128,13 +130,15 @@ func TestMigrateCommands(t *testing.T) {
 		var buf bytes.Buffer
 		buf.ReadFrom(r)
 
-		assert.NoError(t, err)
+		require.NoError(t, err)
+		assert.Equal(t, "v1", string(kv["dst/k1"]))
+		assert.NotContains(t, kv, "dst/other/k")
 	})
 
 	t.Run("MigrateStatusJSONOutput", func(t *testing.T) {
 		// Create a migration manager using the local types
-		source, _ := createStorageFromURL("memory://")
-		dest, _ := createStorageFromURL("memory://")
+		source, _ := newMemTestStorage()
+		dest, _ := newMemTestStorage()
 		config := &MigrationConfig{
 			BatchSize:          10,
 			Concurrency:        1,
@@ -484,65 +488,33 @@ func TestUpgradeCommands(t *testing.T) {
 	})
 }
 
-// TestStorageURLParsing tests the createStorageFromURL helper.
+// TestStorageURLParsing tests parseNodeStoreURL: node is the only scheme.
 func TestStorageURLParsing(t *testing.T) {
-	testLog := createTestLogger(t)
-	log = testLog
-
 	tests := []struct {
-		name      string
-		url       string
-		expectErr bool
-		errorMsg  string
+		name       string
+		url        string
+		wantPrefix string
+		errorMsg   string
 	}{
-		{
-			name:      "MemoryStorage",
-			url:       "memory://",
-			expectErr: false,
-		},
-		{
-			name:      "PebbleStorage",
-			url:       "pebble:///tmp/test-storage",
-			expectErr: true,
-			errorMsg:  "unsupported storage scheme",
-		},
-		{
-			name:      "FileStorage",
-			url:       "file:///tmp/file-storage",
-			expectErr: true,
-			errorMsg:  "unsupported storage scheme",
-		},
-		{
-			name:      "InvalidScheme",
-			url:       "invalid://path",
-			expectErr: true,
-			errorMsg:  "unsupported storage scheme",
-		},
-		{
-			name:      "NoScheme",
-			url:       "/just/a/path",
-			expectErr: true,
-			errorMsg:  "invalid storage URL format",
-		},
+		{name: "NodeWholeStore", url: "node://", wantPrefix: ""},
+		{name: "NodePrefix", url: "node://users/", wantPrefix: "users/"},
+		{name: "MemoryStorageRefused", url: "memory://", errorMsg: "unsupported storage scheme"},
+		{name: "PebbleStorage", url: "pebble:///tmp/test-storage", errorMsg: "unsupported storage scheme"},
+		{name: "FileStorage", url: "file:///tmp/file-storage", errorMsg: "unsupported storage scheme"},
+		{name: "InvalidScheme", url: "invalid://path", errorMsg: "unsupported storage scheme"},
+		{name: "NoScheme", url: "/just/a/path", errorMsg: "invalid storage URL format"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			storage, err := createStorageFromURL(tt.url)
-
-			if tt.expectErr {
-				assert.Error(t, err)
-				assert.Nil(t, storage)
-				if tt.errorMsg != "" {
-					assert.Contains(t, err.Error(), tt.errorMsg)
-				}
-			} else {
-				assert.NoError(t, err)
-				assert.NotNil(t, storage)
-				if storage != nil {
-					storage.Close()
-				}
+			prefix, err := parseNodeStoreURL(tt.url)
+			if tt.errorMsg != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.errorMsg)
+				return
 			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantPrefix, prefix)
 		})
 	}
 }
@@ -576,7 +548,7 @@ func TestMemoryStorageAdapter(t *testing.T) {
 	testLog := createTestLogger(t)
 	log = testLog
 
-	storage, err := createStorageFromURL("memory://")
+	storage, err := newMemTestStorage()
 	require.NoError(t, err)
 	require.NotNil(t, storage)
 	defer storage.Close()

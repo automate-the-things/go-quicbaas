@@ -967,7 +967,7 @@ func TestSnapshotIteratorAdapter_Close(t *testing.T) {
 func TestCreateStorageFromURL_InvalidScheme(t *testing.T) {
 	ensureTestLoggerInitialized(t)
 
-	_, err := createStorageFromURL("unknown://path")
+	_, err := parseNodeStoreURL("unknown://path")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "unsupported storage scheme")
 }
@@ -975,6 +975,6 @@ func TestCreateStorageFromURL_InvalidScheme(t *testing.T) {
 func TestCreateStorageFromURL_EmptyURL(t *testing.T) {
 	ensureTestLoggerInitialized(t)
 
-	_, err := createStorageFromURL("")
+	_, err := parseNodeStoreURL("")
 	assert.Error(t, err)
 }
