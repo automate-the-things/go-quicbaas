@@ -86,9 +86,29 @@ func (m *paramManagerMock) GetBatch(ctx context.Context, paths []string, withDec
 	return results, errs, args.Error(2)
 }
 
-func (m *paramManagerMock) StoreBatch(ctx context.Context, params []*interfaces.ParameterEntry, overwrite bool, opts *interfaces.StoreOptions) error {
+// StoreBatch returns the outcomes and error the expectation names. An
+// expectation that names only an error reports every parameter stored when it
+// is nil, and otherwise the first failed and the rest not tried.
+func (m *paramManagerMock) StoreBatch(ctx context.Context, params []*interfaces.ParameterEntry, overwrite bool, opts *interfaces.StoreOptions) ([]interfaces.StoreBatchOutcome, error) {
 	args := m.Called(ctx, params, overwrite, opts)
-	return args.Error(0)
+	if len(args) == 2 {
+		var outcomes []interfaces.StoreBatchOutcome
+		if args.Get(0) != nil {
+			outcomes = args.Get(0).([]interfaces.StoreBatchOutcome)
+		}
+		return outcomes, args.Error(1)
+	}
+	err := args.Error(0)
+	outcomes := make([]interfaces.StoreBatchOutcome, len(params))
+	for i := range outcomes {
+		switch {
+		case err == nil:
+			outcomes[i].Status = interfaces.StoreBatchStored
+		case i == 0:
+			outcomes[i] = interfaces.StoreBatchOutcome{Status: interfaces.StoreBatchFailed, Err: err}
+		}
+	}
+	return outcomes, err
 }
 
 func (m *paramManagerMock) DeleteBatch(ctx context.Context, paths []string) (map[string]bool, map[string]error, error) {
