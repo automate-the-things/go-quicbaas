@@ -45,6 +45,7 @@ type SessionServer struct {
 	sessionService SessionService
 	callers        service.CallerAccountResolver
 	ender          SessionEnder
+	lister         SessionLister
 	logger         *logger.Logger
 }
 
@@ -65,6 +66,47 @@ var _ SessionEnder = (*iam.SessionEnder)(nil)
 func (s *SessionServer) WithSessionEnder(e SessionEnder) *SessionServer {
 	s.ender = e
 	return s
+}
+
+// SessionLister reads the sessions of an account: its session records, and one
+// entry for each login, which keeps none. *iam.SessionLister implements it.
+type SessionLister interface {
+	ListSessions(ctx context.Context, tenantID string, uid uint64) ([]*iam.SessionExt, error)
+	GetSession(ctx context.Context, tenantID string, uid uint64, sessionID string) (*iam.SessionExt, error)
+}
+
+var _ SessionLister = (*iam.SessionLister)(nil)
+
+// WithSessionLister sets what reads the caller's sessions, and returns the
+// server. Without one, ListSessions and GetSession read the session service,
+// which knows session records only.
+func (s *SessionServer) WithSessionLister(l SessionLister) *SessionServer {
+	s.lister = l
+	return s
+}
+
+// sessionListError maps an error of the session lister to a gRPC status. The
+// cause goes to the log; the client gets a fixed text. Only an absent or
+// expired session is not found, so a client does not take an outage for a
+// session that ended.
+func (s *SessionServer) sessionListError(err error, logMsg, clientMsg string) error {
+	var (
+		input       *iam.SessionListInputError
+		refused     *iam.SessionEndRefusedError
+		notFound    *iam.SessionEndNotFoundError
+		unavailable *iam.SessionListUnavailableError
+	)
+	switch {
+	case errors.As(err, &input):
+		return status.Error(codes.InvalidArgument, input.Field+" is required")
+	case errors.As(err, &refused):
+		return status.Error(codes.PermissionDenied, "access denied")
+	case errors.As(err, &notFound), iam.IsSessionExpired(err):
+		return status.Error(codes.NotFound, "session not found")
+	case errors.As(err, &unavailable):
+		return status.Error(codes.FailedPrecondition, "session listing is not available")
+	}
+	return s.hiddenCauseError(err, logMsg, clientMsg)
 }
 
 // sessionEndError maps an error of the session ender to a gRPC status. The
@@ -217,13 +259,13 @@ func checkSessionPage(limit, offset int) error {
 // pageSessions returns the page of sessions that limit and offset name, and how
 // many sessions there are. A limit of 0 is no limit, and an offset past the end
 // gives an empty page.
-func pageSessions(sessions []*iam.Session, limit, offset int) ([]*iam.Session, int, error) {
+func pageSessions[T any](sessions []T, limit, offset int) ([]T, int, error) {
 	if err := checkSessionPage(limit, offset); err != nil {
 		return nil, 0, err
 	}
 	total := len(sessions)
 	if offset >= total {
-		return []*iam.Session{}, total, nil
+		return []T{}, total, nil
 	}
 	sessions = sessions[offset:]
 	if limit > 0 && len(sessions) > limit {
@@ -268,7 +310,42 @@ func (s *SessionServer) ownedSession(ctx context.Context, sessionID string) (*ia
 	return session, nil
 }
 
-// ListSessions lists sessions for a tenant/user.
+// listerSessions answers ListSessions from the session lister.
+func (s *SessionServer) listerSessions(ctx context.Context, tenantID string, userID uint64, limit, offset int) (*iampb.ListSessionsResponse, error) {
+	listed, err := s.lister.ListSessions(ctx, tenantID, userID)
+	if err != nil {
+		return nil, s.sessionListError(err, "Failed to list sessions", "failed to list sessions")
+	}
+	page, total, err := pageSessions(listed, limit, offset)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	pbSessions := make([]*iampb.Session, len(page))
+	for i, sess := range page {
+		pbSessions[i] = listedSessionToProto(sess)
+	}
+	return &iampb.ListSessionsResponse{Sessions: pbSessions, Total: int32(total)}, nil
+}
+
+// listerSession answers GetSession from the session lister, which refuses a
+// session of another account or tenant.
+func (s *SessionServer) listerSession(ctx context.Context, sessionID string) (*iampb.Session, error) {
+	tenantID, callerID, err := s.sessionCaller(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if callerID == 0 {
+		return nil, status.Error(codes.PermissionDenied, "caller is not a user")
+	}
+	session, err := s.lister.GetSession(ctx, tenantID, callerID, sessionID)
+	if err != nil {
+		return nil, s.sessionListError(err, "Failed to get session", "failed to get session")
+	}
+	return listedSessionToProto(session), nil
+}
+
+// ListSessions lists the caller's sessions: its session records, and one entry
+// for each login, whose id RevokeSession takes.
 func (s *SessionServer) ListSessions(ctx context.Context, req *iampb.ListSessionsRequest) (*iampb.ListSessionsResponse, error) {
 	tenantID, userID, err := s.callerSessionScope(ctx, req.TenantId, req.UserId)
 	if err != nil {
@@ -279,6 +356,9 @@ func (s *SessionServer) ListSessions(ctx context.Context, req *iampb.ListSession
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
+	if s.lister != nil {
+		return s.listerSessions(ctx, tenantID, userID, int(req.Limit), int(req.Offset))
+	}
 	sessions, total, err := s.sessionService.ListSessions(ctx, tenantID, userID, int(req.Limit), int(req.Offset))
 	if err != nil {
 		s.logger.WithError(err).Error("Failed to list sessions")
@@ -302,6 +382,9 @@ func (s *SessionServer) GetSession(ctx context.Context, req *iampb.GetSessionReq
 		return nil, status.Error(codes.InvalidArgument, "session_id is required")
 	}
 
+	if s.lister != nil {
+		return s.listerSession(ctx, req.SessionId)
+	}
 	session, err := s.ownedSession(ctx, req.SessionId)
 	if err != nil {
 		return nil, err
@@ -406,6 +489,26 @@ func sessionToProto(s *iam.Session) *iampb.Session {
 		IpAddress:   s.IPAddress,
 		UserAgent:   s.UserAgent,
 		DeviceInfo:  s.AuthMethod, // Map AuthMethod to DeviceInfo for client display
+	}
+}
+
+// listedSessionToProto converts a session of the session lister to a proto
+// Session.
+func listedSessionToProto(s *iam.SessionExt) *iampb.Session {
+	if s == nil {
+		return nil
+	}
+	return &iampb.Session{
+		Id:          s.ID,
+		UserId:      formatUserID(s.UserID),
+		TenantId:    s.TenantID,
+		CreatedAt:   timestamppb.New(s.Created),
+		LastActive:  timestamppb.New(s.LastActive),
+		ExpiresAt:   timestamppb.New(s.ExpiresAt),
+		MfaVerified: s.MFAVerified,
+		IpAddress:   s.IPAddress,
+		UserAgent:   s.UserAgent,
+		DeviceInfo:  s.Metadata["auth_method"], // as sessionToProto shows it
 	}
 }
 
