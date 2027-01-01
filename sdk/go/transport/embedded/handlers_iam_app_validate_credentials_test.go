@@ -21,7 +21,6 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
-	"github.com/jeremyhahn/go-quicbaas/internal/identityauthz"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -75,14 +74,14 @@ func (m *mockQuicBaaSForAppsWithPolicy) GetPolicyEngine(context.Context) (*iam.P
 
 // decidingAppsService is an app test service that is asked about identities,
 // as the service of a running node is. identities decides; a value that is no
-// identityauthz.Authorizer cannot.
+// identityDecider cannot.
 type decidingAppsService struct {
 	*mockQuicBaaSForApps
 	identities any
 }
 
 func (s *decidingAppsService) AuthorizeIdentity(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
-	return identityauthz.Ask(ctx, s.identities, identity, resource, action)
+	return askAboutIdentity(ctx, s.identities, identity, resource, action)
 }
 
 func (s *decidingAppsService) GetPolicyEngine(context.Context) (*iam.PolicyEngine, error) {

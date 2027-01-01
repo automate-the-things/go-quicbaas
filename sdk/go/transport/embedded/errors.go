@@ -108,6 +108,24 @@ func (e *authorizationUnavailableError) Error() string {
 	return "UNAVAILABLE: embedded: " + e.service + "/" + e.method + ": authorization decision unavailable"
 }
 
+// identityRequiredError refuses an identity that is nil or names no subject:
+// nobody can be granted anything.
+type identityRequiredError struct{}
+
+// Error implements the error interface.
+func (e *identityRequiredError) Error() string {
+	return "an identity with a subject is required"
+}
+
+// identityDeciderMissingError reports a service that cannot decide for an
+// identity.
+type identityDeciderMissingError struct{}
+
+// Error implements the error interface.
+func (e *identityDeciderMissingError) Error() string {
+	return "the service cannot decide for an identity"
+}
+
 // AppUpdateDecodeError indicates an app update request that could not be
 // decoded into the IAM update options. Cause is the encoding failure.
 type AppUpdateDecodeError struct {
