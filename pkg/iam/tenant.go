@@ -1663,6 +1663,9 @@ func (d *tenantDeletion) run(ctx context.Context, sweepUsers bool) error {
 	if d.repeated {
 		steps = append(steps, d.deleteBuiltInRoles)
 	}
+	// A removal cut off between the cascade and the record leaves a tenant
+	// marked deleting that has no policy left. That is accepted: its users,
+	// its database and its engine tenant are already gone.
 	steps = append(steps, d.deleteDEK, d.deleteDatabase, d.deleteEngineTenant, d.cascade, d.removeRecord)
 	for _, step := range steps {
 		err := d.held(ctx)

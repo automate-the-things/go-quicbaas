@@ -2416,7 +2416,8 @@ with `AllowPublicRegistration` set to `false`, on quicbaas's own relying party
 and on the composed xkms module's, so a ceremony never creates an account.
 
 1. **Begin** validates the request and derives the tenant ID. It then creates
-   the tenant and a **pending** account in it. The account's username is a
+   the tenant, under the next free ID when go-qrdb has retired the derived one,
+   and a **pending** account in it. The account's username is a
    handle derived from the email, and its only auth method is `webauthn`.
    Finally it opens the ceremony through the invite path
    (`BeginInviteRegistration`). That path enrols only an existing pending

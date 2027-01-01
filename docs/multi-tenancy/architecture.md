@@ -34,12 +34,16 @@ The `multi-tenancy` row of the [SPEC](../SPEC.md) plans its removal.
 
 1. Validates the name, the settings and the tenant ID, generating an ID when
    none is given, and refuses an ID that exists.
-2. Creates the tenant in go-qrdb with its isolation type, then applies the
+2. Stores the IAM tenant record, marked unfinished. `MaxPolicies` defaults to
+   1000 and `MaxApps` to 100.
+3. Creates the tenant in go-qrdb with its isolation type, then applies the
    engine quotas and entitlements the request carries.
-3. Stores the IAM tenant record. `MaxPolicies` defaults to 1000 and `MaxApps`
-   to 100.
 4. Seeds the built-in roles and the tenant's prompt set.
-5. Notifies its observers.
+5. Clears the mark. The tenant can be used from here on.
+6. Notifies its observers, which create the default provider accounts.
+
+A create without an ID gets a generated one, which no retry can name. It makes
+the go-qrdb tenant before the record, and the record carries no mark.
 
 A leader election that interrupts a create with a caller-supplied ID keeps the
 ID, and the same request sent again finishes the tenant. When the election
@@ -61,8 +65,11 @@ behind a barrier that is sealed until the tenant admin initializes it. See
 
 ### Delete
 
-Deletion removes the tenant's users, its prompts and its IAM record, and last
-the go-qrdb tenant.
+Deletion marks the IAM record `deleting` first. It then removes the tenant's
+users, its prompts, its data key and database, the go-qrdb tenant, and the
+tenant's roles, policies, apps and sessions. The IAM record goes last, so a
+deletion that stops part-way leaves the tenant listed, and sending it again
+finishes the removal.
 
 ## Tenant isolation modes
 
