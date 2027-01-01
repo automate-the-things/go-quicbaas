@@ -49,6 +49,8 @@ The engine falls back to no other certificate. It logs the refusal as a `Certifi
 | The certificate's private key cannot sign | `ErrCertificateNoSigner` |
 | The client does not offer TLS 1.3, with or without a source | The TLS library's own error |
 
+With a source, a request must be for the host its handshake named; case, a port and a final dot make no difference. A request for another host on the same connection, or without a host, is answered `421 Misdirected Request` before a route is matched, and the audit sink records the denial. An HTTP/2 client that reuses a connection for a second host can open a new one on this answer. Without a source, all hosts share one TLS configuration and nothing is compared.
+
 ## Change certificates while the engine runs
 
 | To | Do |
