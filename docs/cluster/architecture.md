@@ -70,9 +70,10 @@ configuration, but the embedded node takes its members from
 every node.
 
 The accepted values are `static`, `multicast`, `dns`, `token`, `kubernetes` and
-`consul`; the last two are copied as `static`, and so is an empty value. Any
-other value stops the start of a cluster node with an error that names the
-accepted values.
+`consul`; the last two are copied as `static`. Without the key
+the value is `multicast`. A value set to the empty string is `multicast` for
+`quicbaasd node` and copied as `static` for `quicbaasd cluster`. Any other value
+stops the start of a cluster node with an error that names the accepted values.
 
 ## Raft Addresses
 
