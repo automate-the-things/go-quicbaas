@@ -19,99 +19,47 @@ import (
 	"testing"
 )
 
-// TestRevokeOwnerBearers_KeepsCurrentLoginRevokesOther logs in twice as the
-// same principal and revokes every bearer except the first login's: the second
-// login's bearer is rejected as revoked and the first one keeps working.
-func TestRevokeOwnerBearers_KeepsCurrentLoginRevokesOther(t *testing.T) {
+// TestSessionEnder_RequiresTenantAndAccount refuses an ending call that names
+// no tenant or no account, before any token or record is touched.
+func TestSessionEnder_RequiresTenantAndAccount(t *testing.T) {
 	provider := newSessionIDProvider(t)
 	ctx := context.Background()
+	ender := NewSessionEnder(provider, newFakeSessionRecords())
 
-	bearer1, bearer2 := loginTwice(t, provider)
-	sid1 := sessionIDOf(t, provider, bearer1)
-
-	claims1, err := provider.ValidateAccessToken(ctx, bearer1)
-	if err != nil {
-		t.Fatalf("validate first bearer: %v", err)
+	calls := map[string]func(tenantID string, uid uint64) error{
+		"EndSession": func(tenantID string, uid uint64) error {
+			return ender.EndSession(ctx, tenantID, uid, "sid-a")
+		},
+		"EndUserSessions": func(tenantID string, uid uint64) error {
+			_, err := ender.EndUserSessions(ctx, tenantID, uid)
+			return err
+		},
+		"EndOtherSessions": func(tenantID string, uid uint64) error {
+			_, err := ender.EndOtherSessions(ctx, tenantID, uid, "sid-a")
+			return err
+		},
 	}
-	stored, err := provider.tokenService.storage.GetToken(withTokenTenant(ctx, sessionIDTenant), claims1.JTI)
-	if err != nil {
-		t.Fatalf("read the first bearer's token record: %v", err)
-	}
-	if stored.SessionID != sid1 {
-		t.Fatalf("stored access token sid = %q, want %q", stored.SessionID, sid1)
-	}
-
-	count, err := provider.RevokeOwnerBearers(ctx, sessionIDTenant, tokenOwner(stored), sid1)
-	if err != nil {
-		t.Fatalf("RevokeOwnerBearers: %v", err)
-	}
-	if count < 1 {
-		t.Fatalf("revoked %d bearers, want at least 1", count)
-	}
-
-	var revoked *TokenRevokedError
-	if _, err := provider.ValidateAccessToken(ctx, bearer2); !errors.As(err, &revoked) {
-		t.Fatalf("second login's bearer: err = %v, want TokenRevokedError", err)
-	}
-	if _, err := provider.ValidateAccessToken(ctx, bearer1); err != nil {
-		t.Fatalf("the kept login's bearer was rejected: %v", err)
-	}
-}
-
-// TestRevokeOwnerBearers_EmptyKeepRevokesAll revokes every login bearer of
-// the subject when no session is kept.
-func TestRevokeOwnerBearers_EmptyKeepRevokesAll(t *testing.T) {
-	provider := newSessionIDProvider(t)
-	ctx := context.Background()
-
-	bearer1, bearer2 := loginTwice(t, provider)
-	claims1, err := provider.ValidateAccessToken(ctx, bearer1)
-	if err != nil {
-		t.Fatalf("validate first bearer: %v", err)
-	}
-
-	stored, err := provider.tokenService.storage.GetToken(withTokenTenant(ctx, sessionIDTenant), claims1.JTI)
-	if err != nil {
-		t.Fatalf("read the first bearer's token record: %v", err)
-	}
-	count, err := provider.RevokeOwnerBearers(ctx, sessionIDTenant, tokenOwner(stored), "")
-	if err != nil {
-		t.Fatalf("RevokeOwnerBearers: %v", err)
-	}
-	if count < 2 {
-		t.Fatalf("revoked %d bearers, want at least 2", count)
-	}
-	for i, bearer := range []string{bearer1, bearer2} {
-		var revoked *TokenRevokedError
-		if _, err := provider.ValidateAccessToken(ctx, bearer); !errors.As(err, &revoked) {
-			t.Fatalf("bearer %d: err = %v, want TokenRevokedError", i+1, err)
+	for name, call := range calls {
+		var input *SessionEndInputError
+		if err := call("", 7); !errors.As(err, &input) {
+			t.Fatalf("%s: an empty tenant: err = %v, want SessionEndInputError", name, err)
+		}
+		if err := call(sessionIDTenant, 0); !errors.As(err, &input) {
+			t.Fatalf("%s: an empty account: err = %v, want SessionEndInputError", name, err)
 		}
 	}
 }
 
-// TestRevokeOwnerBearers_RequiresSubjectAndTenant refuses a call that names
-// no subject or no tenant.
-func TestRevokeOwnerBearers_RequiresSubjectAndTenant(t *testing.T) {
-	provider := newSessionIDProvider(t)
-	ctx := context.Background()
-
-	if _, err := provider.RevokeOwnerBearers(ctx, "", 7, ""); err == nil {
-		t.Fatal("an empty tenant was accepted")
-	}
-	if _, err := provider.RevokeOwnerBearers(ctx, sessionIDTenant, 0, ""); err == nil {
-		t.Fatal("an empty account was accepted")
-	}
-}
-
-// TestRevokeOwnerBearers_LeavesAnotherAccountWithTheSameSubject: a token
-// whose subject string equals the caller's but whose recorded owner is
-// another account, or which has no owner at all, survives the caller's
-// bearer pass (review finding 2).
-func TestRevokeOwnerBearers_LeavesAnotherAccountWithTheSameSubject(t *testing.T) {
+// TestSessionEnder_LeavesAnotherAccountWithTheSameSubject: a token whose
+// subject string equals the caller's but whose recorded owner is another
+// account, or which has no owner at all, survives the ending of every
+// session and of every other session of the caller (review finding 2).
+func TestSessionEnder_LeavesAnotherAccountWithTheSameSubject(t *testing.T) {
 	provider := newSessionIDProvider(t)
 	ctx := context.Background()
 
 	bearer1, _ := loginTwice(t, provider)
+	sid1 := sessionIDOf(t, provider, bearer1)
 	claims1, err := provider.ValidateAccessToken(ctx, bearer1)
 	if err != nil {
 		t.Fatalf("validate first bearer: %v", err)
@@ -134,8 +82,12 @@ func TestRevokeOwnerBearers_LeavesAnotherAccountWithTheSameSubject(t *testing.T)
 			t.Fatalf("store %s: %v", tok.JTI, err)
 		}
 	}
-	if _, err := provider.RevokeOwnerBearers(ctx, sessionIDTenant, owner, ""); err != nil {
-		t.Fatalf("RevokeOwnerBearers: %v", err)
+	ender := NewSessionEnder(provider, newFakeSessionRecords())
+	if _, err := ender.EndOtherSessions(ctx, sessionIDTenant, owner, sid1); err != nil {
+		t.Fatalf("EndOtherSessions: %v", err)
+	}
+	if _, err := ender.EndUserSessions(ctx, sessionIDTenant, owner); err != nil {
+		t.Fatalf("EndUserSessions: %v", err)
 	}
 	for _, tok := range others {
 		got, err := provider.tokenService.storage.GetToken(tctx, tok.JTI)
@@ -143,7 +95,7 @@ func TestRevokeOwnerBearers_LeavesAnotherAccountWithTheSameSubject(t *testing.T)
 			t.Fatalf("read %s: %v", tok.JTI, err)
 		}
 		if got.Revoked {
-			t.Fatalf("%s was revoked by another account's bearer pass", tok.JTI)
+			t.Fatalf("%s was revoked by another account's session ending", tok.JTI)
 		}
 	}
 }
