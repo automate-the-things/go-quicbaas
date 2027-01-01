@@ -256,9 +256,12 @@ func convertToUser(resp interface{}) (*User, bool) {
 		applyInvite(user, respMap)
 	}
 
-	if v, ok := respMap["id"].(string); ok {
-		user.ID = v
+	// A reply without a user ID is no user.
+	id, ok := respMap["id"].(string)
+	if !ok || id == "" {
+		return nil, false
 	}
+	user.ID = id
 	if v, ok := respMap["tenant_id"].(string); ok {
 		user.TenantID = v
 	}
