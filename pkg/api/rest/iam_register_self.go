@@ -1424,27 +1424,38 @@ func (h *IAMHandler) tryRegistrationTenant(ctx context.Context, tenants iam.Tena
 	if err != nil && h.server.registrationSweeper != nil {
 		// The client may have gone, and the record is there all the same.
 		detached := context.WithoutCancel(ctx)
-		if creationRemains(detached, tenants, sess, err) {
-			h.server.registrationSweeper.arm(detached, sess.tenantID, time.Until(sess.expiresAt))
+		sweeper, wait := h.server.registrationSweeper, time.Until(sess.expiresAt)
+		remains, readErr := registrationRecordRemains(detached, tenants, sess.tenantID, sess.registrationID)
+		switch {
+		case readErr != nil:
+			sweeper.recheck(detached, sess.tenantID, sess.registrationID, wait)
+		case remains:
+			sweeper.arm(detached, sess.tenantID, wait)
 		}
 	}
 	return err
 }
 
-// creationRemains reports whether the session's create that failed with cause
-// left its record. The stored record tells: a create that lost an answer keeps
-// its record whatever the engine answered later, and a record of another
-// registration or an operator keeps its own time. Only when the record cannot
-// be read does the class of cause decide.
-func creationRemains(ctx context.Context, tenants iam.TenantManager, sess *registrationSession, cause error) bool {
-	record, err := iam.TenantRecord(ctx, tenants, sess.tenantID)
-	switch {
-	case dberrors.IsNotFound(err):
-		return false
-	case err != nil:
-		return creationMayRemain(cause)
+// registrationRecordRemains reports whether the stored record of tenantID is
+// the one that registration registrationID left. The error of a failed create
+// does not tell: a create that lost an answer keeps its record whatever the
+// engine answered later. A record of another registration or an operator keeps
+// its own time. An error means that the record could not be read.
+func registrationRecordRemains(ctx context.Context, tenants iam.TenantManager, tenantID, registrationID string) (bool, error) {
+	record, err := iam.TenantRecord(ctx, tenants, tenantID)
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
 	}
-	return record != nil && record.SelfRegistration != nil && record.SelfRegistration.ID == sess.registrationID
+	return isRegistrationRecord(record, registrationID), nil
+}
+
+// isRegistrationRecord reports whether record carries the unfinished
+// registration registrationID.
+func isRegistrationRecord(record *iam.Tenant, registrationID string) bool {
+	return record != nil && record.SelfRegistration != nil && record.SelfRegistration.ID == registrationID
 }
 
 // registrationTenantExists returns the probe deriveTenantID asks whether an ID
@@ -1472,18 +1483,6 @@ func registrationEmailFree(ctx context.Context, store *iam.IdentityStore, tenant
 		return err
 	}
 	return nil
-}
-
-// creationMayRemain reports whether a tenant creation that failed with err may
-// have left its record, for a caller that cannot read it. A refusal because the ID belongs to another tenant or
-// creation left none, and the timer of that one must keep its time; unless it
-// also reports that the refused creation's own rollback failed.
-func creationMayRemain(err error) bool {
-	var rollback *iam.TenantRollbackError
-	if errors.As(err, &rollback) {
-		return true
-	}
-	return !dberrors.Is(err, dberrors.ErrAlreadyExists) && !dberrors.Is(err, dberrors.ErrConflict)
 }
 
 // discardRegistration removes what provisionRegistration created — the
