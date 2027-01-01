@@ -1372,7 +1372,9 @@ func (p *OIDCProvider) handleRefreshTokenGrant(ctx context.Context, req *TokenRe
 	}
 	// The account's revocation generation fences this renewal as it fences
 	// RefreshSession: a refresh credential stored before the account's last
-	// logout-all is refused even if the sweep's listing missed it.
+	// logout-all is refused even if the sweep's listing missed it. It is read
+	// once and stamped on both new tokens, so a logout-all that lands while
+	// this renewal runs refuses them too.
 	owner := tokenOwner(token)
 	if owner == 0 {
 		owner = userID
@@ -1424,7 +1426,13 @@ func (p *OIDCProvider) handleRefreshTokenGrant(ctx context.Context, req *TokenRe
 	tenantCtx := withTokenTenant(ctx, token.TenantID)
 	var accessJTI string
 	resp, err := p.generateTokenResponseForSession(ctx, user, token.ClientID, scopes, "", "", cnf,
-		grantSession{ID: refreshedSessionID(token), Renewal: true, RefreshScopes: token.Scopes, mintedAccessJTI: &accessJTI})
+		grantSession{
+			ID:                   refreshedSessionID(token),
+			Renewal:              true,
+			RefreshScopes:        token.Scopes,
+			RevocationGeneration: generation,
+			mintedAccessJTI:      &accessJTI,
+		})
 	if err != nil {
 		if accessJTI != "" {
 			revokeAbandoned(tenantCtx, p.tokenService.storage, token.TenantID, accessJTI, "refresh_token_grant")
@@ -1562,6 +1570,12 @@ type grantSession struct {
 	// §4.3.3). Nil means the refresh token carries the access token's scope.
 	RefreshScopes []string
 
+	// RevocationGeneration is the account revocation generation a renewal
+	// checked the presented credential with. Both new tokens are stamped with
+	// it, so a logout-all that lands after the check refuses them. Nil stamps
+	// the current generation.
+	RevocationGeneration *uint64
+
 	// mintedAccessJTI, when set, receives the JTI of the access token this
 	// grant minted, so a caller that fails after minting can revoke it.
 	mintedAccessJTI *string
@@ -1618,6 +1632,8 @@ func (p *OIDCProvider) generateTokenResponseForSession(ctx context.Context, user
 		ClientID:     clientID,
 		Scope:        joinScopes(scopes),
 		Confirmation: cnf,
+
+		RevocationGeneration: session.RevocationGeneration,
 	}
 
 	accessToken, err := p.tokenService.GenerateAccessToken(ctx, accessClaims)
@@ -1673,6 +1689,8 @@ func (p *OIDCProvider) generateTokenResponseForSession(ctx context.Context, user
 		ClientID: clientID,
 		Scopes:   refreshScopes,
 		Session:  refreshSession,
+
+		RevocationGeneration: session.RevocationGeneration,
 	})
 	if err != nil {
 		return nil, NewOAuthError(ErrOAuthServerError, "failed to generate refresh token")
