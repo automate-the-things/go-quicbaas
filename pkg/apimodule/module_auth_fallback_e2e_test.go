@@ -17,10 +17,12 @@ package apimodule
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
@@ -33,7 +35,11 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
+	sdkiam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
+	sdkrest "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/rest"
 )
 
 // TestModuleAuthFallback_EndToEnd is the guard test for the P1.3
@@ -141,9 +147,11 @@ func TestModuleAuthFallback_EndToEnd(t *testing.T) {
 }
 
 // TestValidateClient_RefusedLoginIsNotAVerdict proves a caller whose own login
-// is refused on the validate-client route never gets the text that says the
-// checked pair is not valid: the SDK's REST transport tells the two 401s apart
-// by it. The pipeline is the one TestModuleAuthFallback_EndToEnd wires.
+// is refused on the validate-client route never gets the error code, nor the
+// text, that says the checked pair is not valid: the SDK's REST transport
+// tells the two 401s apart by the code, and returns the refused login as an
+// error, never as a verdict. The pipeline is the one
+// TestModuleAuthFallback_EndToEnd wires.
 func TestValidateClient_RefusedLoginIsNotAVerdict(t *testing.T) {
 	const (
 		routeMethod  = "POST"
@@ -178,15 +186,21 @@ func TestValidateClient_RefusedLoginIsNotAVerdict(t *testing.T) {
 	handler := am.RESTMiddleware(routes, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Error("a refused caller reached the handler")
 	}))
+	srv := httptest.NewTLSServer(handler)
+	defer srv.Close()
 
 	for _, tc := range []struct {
-		name  string
-		token string
-		want  int
+		name    string
+		token   string
+		want    int
+		refusal string // the middleware's "error" field: a message, not a code
+		sdkKind func(error) bool
 	}{
-		{"no token", "", http.StatusUnauthorized},
-		{"token not recognized", "not-a-real-token", http.StatusUnauthorized},
-		{"token without tenants:read", "other-scope", http.StatusForbidden},
+		{"no token", "", http.StatusUnauthorized, "authorization header is missing", sdkerrors.IsUnauthorized},
+		{"token not recognized", "not-a-real-token", http.StatusUnauthorized,
+			"platformtoken: invalid token: signature verification failed", sdkerrors.IsUnauthorized},
+		{"token without tenants:read", "other-scope", http.StatusForbidden,
+			"qrdb/auth/rbac: permission denied: svc-app cannot read on tenants", sdkerrors.IsForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(routeMethod, routePattern, strings.NewReader(`{"client_id":"c1","client_secret":"s1"}`))
@@ -200,6 +214,29 @@ func TestValidateClient_RefusedLoginIsNotAVerdict(t *testing.T) {
 			}
 			if strings.Contains(strings.ToLower(w.Body.String()), "invalid client credentials") {
 				t.Errorf("a refused login answers the text of an invalid pair: %s", w.Body.String())
+			}
+			var answer struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil {
+				t.Fatalf("decode %q: %v", w.Body.String(), err)
+			}
+			if answer.Error != tc.refusal {
+				t.Errorf("error field = %q, want %q (body: %s)", answer.Error, tc.refusal, w.Body.String())
+			}
+
+			opts := []sdkrest.Option{sdkrest.WithHTTPClient(srv.Client())}
+			if tc.token != "" {
+				opts = append(opts, sdkrest.WithAuthToken(tc.token))
+			}
+			tr, err := sdkrest.New(&transport.Config{Address: srv.URL, Timeout: 10 * time.Second}, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tr.Close() }()
+			valid, err := sdkiam.NewAppClient(tr).ValidateCredentials(context.Background(), "tenant-a", "c1", "s1")
+			if valid || !tc.sdkKind(err) {
+				t.Errorf("the SDK client: got %v, %v, want false and the error of a refused login", valid, err)
 			}
 		})
 	}
