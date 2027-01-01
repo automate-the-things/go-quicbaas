@@ -370,7 +370,7 @@ func TestEmbeddedAuth_RevokeSession_Errors(t *testing.T) {
 	_, err = mgr.Get(context.Background(), "sess-1")
 	require.NoError(t, err, "a denied revoke must leave the session in place")
 
-	requireNotConfigured(t, unconfiguredAuthClient(t).RevokeSession(context.Background(), "sess-1"))
+	requireNotConfigured(t, unconfiguredAuthClient(t).RevokeSession(subjectContext("10001", "t-1"), "sess-1"))
 }
 
 func TestEmbeddedAuth_RevokeAllSessions(t *testing.T) {
