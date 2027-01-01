@@ -43,7 +43,7 @@ import (
 //
 //	orchestration:
 //	  pricing:
-//	    version: "2026-09-23"
+//	    version: "v1"
 //	    models:
 //	      - model: claude-opus-4-5-20251101
 //	        aliases: [claude-opus-4-5]

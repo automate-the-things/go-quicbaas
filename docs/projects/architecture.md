@@ -45,7 +45,7 @@ rotation). Their mechanics are documented with them:
 [orchestration](../orchestration/),
 [autonomy and dispatch](../orchestration/autonomy-and-dispatch.md#the-dispatcher),
 [SDLC](../sdlc/architecture.md), [agent fleet](../agent-fleet/architecture.md),
-[storage tiers](../software-factory/storage-tiers.md#the-three-tiers),
+[storage tiers](../software-factory/architecture.md#workspace-storage-tiers),
 [job admission](../accounts/architecture.md#the-lease) and
 [cost enforcement](../accounts/architecture.md#spend-limits).
 

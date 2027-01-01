@@ -155,7 +155,7 @@ quicbaas project update "$PROJECT_ID" \
 
 `persistent` keeps the workspace between runs; `ephemeral` puts it on a tmpfs
 of the given size. What each tier costs and guarantees is in
-[storage tiers](../software-factory/storage-tiers.md#the-three-tiers).
+[storage tiers](../software-factory/architecture.md#workspace-storage-tiers).
 
 ## Look up a project by name
 

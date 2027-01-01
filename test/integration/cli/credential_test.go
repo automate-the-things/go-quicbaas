@@ -376,46 +376,57 @@ func TestCredentialRoundTrip(t *testing.T) {
 }
 
 // TestCredentialVersionedRoundTrip exercises the versioned-rotation
-// lifecycle across every enabled transport:
+// lifecycle across every enabled transport with two credentials, so no
+// read that must land inside a grace window depends on how fast the CLI
+// commands run.
 //
-//	submit (v1) -> rotate (v2, grace=N) -> retrieve current (v2 value)
-//	-> retrieve --version 1 (v1 still graced) -> wait > grace -> gc
-//	-> retrieve --version 1 (expired, fails)
+// The open-window credential is rotated with a window far longer than
+// the test can take:
 //
-// The wait step uses a channel-driven timer (time.After), not
-// time.Sleep, per project conventions.
+//	submit (v1) -> rotate (v2, grace=openGrace) -> retrieve current (v2)
+//	-> retrieve --version 1 (v1 value) -> gc (keeps v1, window open)
+//	-> retrieve --version 1 (v1 value)
+//
+// The expired-window credential is rotated with a short window:
+//
+//	submit (v1) -> rotate (v2, grace=expiredGrace) -> retrieve current (v2)
+//	-> wait > grace -> gc (reaps v1) -> retrieve --version 1 (fails)
+//
+// Both credentials are deleted at the end. The wait uses a
+// channel-driven timer (waitPastGrace), not time.Sleep.
 func TestCredentialVersionedRoundTrip(t *testing.T) {
 	RunForAllTransports(t, "VersionedRoundTrip", func(t *testing.T, runner *TestRunner) {
 		runner.RequireCredentialAvailable()
 
-		name := UniqueKey("verroundtrip-cred")
-		const grace = 2 * time.Second
+		const (
+			openGrace    = 10 * time.Minute
+			expiredGrace = 2 * time.Second
+		)
+		openName := UniqueKey("verroundtrip-open-cred")
+		expiredName := UniqueKey("verroundtrip-expired-cred")
 
-		// 1. submit (v1)
-		runner.RunAndAssert(CredentialSubmitCommand(name, "v1-value"))
+		// Open window: v1 stays readable for the whole test.
+		runner.RunAndAssert(CredentialSubmitCommand(openName, "v1-value"))
+		runner.RunAndAssert(CredentialRotateCommand(openName, "v2-value", openGrace))
+		runner.RunAndAssert(CredentialRetrieveExpectingValueCommand(openName, "v2-value"))
+		runner.RunAndAssert(CredentialRetrieveVersionExpectingValueCommand(openName, 1, "v1-value"))
 
-		// 2. rotate (v2, grace=N)
-		runner.RunAndAssert(CredentialRotateCommand(name, "v2-value", grace))
+		// gc keeps a version whose window is still open.
+		runner.RunAndAssert(CredentialGCCommand(openName))
+		runner.RunAndAssert(CredentialRetrieveVersionExpectingValueCommand(openName, 1, "v1-value"))
 
-		// 3. retrieve current — must be v2
-		runner.RunAndAssert(CredentialRetrieveExpectingValueCommand(name, "v2-value"))
-
-		// 4. retrieve --version 1 — v1 still inside grace window
-		runner.RunAndAssert(CredentialRetrieveVersionExpectingValueCommand(name, 1, "v1-value"))
-
-		// 5. wait past grace window without time.Sleep — use a
-		// channel-based timer with a small safety margin so reads
-		// after this point observe v1 as expired.
-		waitPastGrace(t, grace+500*time.Millisecond)
-
-		// 6. gc — reaps the expired v1 entry.
-		runner.RunAndAssert(CredentialGCCommand(name))
-
-		// 7. retrieve --version 1 must now fail (entry was reaped).
-		runner.RunAndAssert(CredentialRetrieveVersionExpectFailCommand(name, 1))
+		// Expired window: once the window has passed, gc reaps v1 and
+		// reading it fails.
+		runner.RunAndAssert(CredentialSubmitCommand(expiredName, "v1-value"))
+		runner.RunAndAssert(CredentialRotateCommand(expiredName, "v2-value", expiredGrace))
+		runner.RunAndAssert(CredentialRetrieveExpectingValueCommand(expiredName, "v2-value"))
+		waitPastGrace(t, expiredGrace+500*time.Millisecond)
+		runner.RunAndAssert(CredentialGCCommand(expiredName))
+		runner.RunAndAssert(CredentialRetrieveVersionExpectFailCommand(expiredName, 1))
 
 		// Cleanup.
-		runner.Run(CredentialDeleteCommand(name))
+		runner.Run(CredentialDeleteCommand(openName))
+		runner.Run(CredentialDeleteCommand(expiredName))
 	})
 }
 

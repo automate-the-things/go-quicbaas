@@ -36,10 +36,10 @@ fails with "secrets require a configured seal" ([api.md](api.md#errors)).
 
 | Verb | Flags | Does |
 |---|---|---|
-| `put <path>` | `--data KEY=VALUE` (repeatable), `--from-stdin`, `--from-file <file>`, `--ttl <duration>` | Stores a new version. Give exactly one of `--data`, `--from-stdin` or `--from-file`; an empty value is refused. `--data` pairs are stored as one JSON object; the other two store the raw bytes. `--from-stdin` reads one hidden line from a terminal. |
+| `put <path>` | `--data KEY=VALUE` (repeatable), `--from-stdin`, `--from-file <file>`, `--ttl <duration>` | Stores a new version. Give exactly one of `--data`, `--from-stdin` or `--from-file`; an empty value is refused. `--data` pairs are stored as one JSON object; the other two store the raw bytes. `--from-stdin` reads one hidden line from a terminal. After the `--ttl` the secret is no longer returned; its record stays until it is deleted. |
 | `get <path>` | `--version <n>` (0 = latest) | Prints a secret |
-| `get-prefix <prefix>` | `--include-data` (default true), `--limit` (default 100) | Prints the secrets under a prefix, up to the limit |
-| `list` | `--prefix`, `--limit` (default 100) | Lists secret paths. `--prefix` does not filter the result; use `get-prefix` for one prefix |
+| `get-prefix <prefix>` | `--include-data` (default true), `--limit` (default 100), `--cursor` | Prints the secrets under a prefix, up to the limit. `--cursor` continues after the page that returned it |
+| `list` | `--prefix`, `--limit` (default 100), `--cursor` | Lists secret paths, up to the limit. `--cursor` continues after the page that returned it |
 | `delete <path>` | `--permanent`, `--all-versions` | Deletes a secret; without `--permanent`, `rollback` can bring it back |
 | `destroy <path>` | none | Deletes permanently |
 | `versions <path>` | none | Lists versions |
@@ -87,8 +87,9 @@ With `--transport quic`, `put`, `get`, `list`, `delete`, `destroy`, `enable` and
 `disable` work. `versions`, `rollback`, `rotate`, `get-prefix`, `fetch` and
 `watch` fail: they call paths the server does not serve.
 
-With `--transport rest`, `list` ignores `--limit`. With `--transport mcp`,
-`delete` ignores `--all-versions`; use `--permanent`.
+With `--transport rest`, `list` returns every page: it ignores `--limit` and
+refuses `--cursor`. With `--transport mcp`, `delete` ignores `--all-versions`;
+use `--permanent`.
 
 ### Examples
 

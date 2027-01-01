@@ -17,13 +17,19 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	quicli "github.com/jeremyhahn/go-quicbaas/pkg/cli"
+	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
 // =============================================================================
@@ -564,6 +570,33 @@ func EmbeddingCacheClearTableCommand() CommandDef {
 		RequiresUnseal: true,
 		SkipTransports: embeddingTransportsToSkip,
 	}
+}
+
+// asSecurityOfficer returns cmd sent as the Security Officer fixture
+// (helpers.SecurityOfficerGRPCCredentials) on whichever transport the runner
+// drives. The cache every tenant shares is flushed by the system Security
+// Officer alone (shared_state:manage), so a flush the bootstrap admin
+// manages proves nothing about the role. As for the data-plane principal
+// (ActAsDataPlane), the CLI's one bearer source is the session file under
+// HOME: the officer's current bearer is written to a session home of its
+// own, and the command's HOME, set on top of the runner's environment,
+// names it. The bearer is fetched per command, so one the registry renewed
+// is picked up.
+func asSecurityOfficer(t *testing.T, cmd CommandDef) CommandDef {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	md, err := helpers.SecurityOfficerGRPCCredentials(t).GetRequestMetadata(ctx)
+	require.NoError(t, err, "security officer bearer")
+	bearer, ok := strings.CutPrefix(md["authorization"], "Bearer ")
+	require.True(t, ok && bearer != "", "the Security Officer's credentials carry a bearer")
+
+	home := t.TempDir()
+	token := &quicli.TokenData{AccessToken: bearer, ExpiresAt: time.Now().Add(5 * time.Minute), TokenType: "Bearer"}
+	require.NoError(t, quicli.SaveToken(filepath.Join(home, ".quicbaas", "token"), token), "security officer session token")
+
+	cmd.Env = append(append([]string{}, cmd.Env...), "HOME="+home)
+	return cmd
 }
 
 // =============================================================================
@@ -1299,7 +1332,7 @@ func TestEmbeddingCacheClear(t *testing.T) {
 		if !runner.RequireEmbeddingAvailable() {
 			return
 		}
-		cmd := EmbeddingCacheClearCommand()
+		cmd := asSecurityOfficer(t, EmbeddingCacheClearCommand())
 		stdout, _, err := runner.Run(cmd)
 		if runner.IsSkipped(cmd) {
 			return
@@ -1312,7 +1345,7 @@ func TestEmbeddingCacheClear(t *testing.T) {
 		if !runner.RequireEmbeddingAvailable() {
 			return
 		}
-		cmd := EmbeddingCacheClearProviderCommand("voyage")
+		cmd := asSecurityOfficer(t, EmbeddingCacheClearProviderCommand("voyage"))
 		stdout, _, err := runner.Run(cmd)
 		if runner.IsSkipped(cmd) {
 			return
@@ -1328,7 +1361,7 @@ func TestEmbeddingCacheClearOutputFormats(t *testing.T) {
 		if !runner.RequireEmbeddingAvailable() {
 			return
 		}
-		cmd := EmbeddingCacheClearJSONCommand()
+		cmd := asSecurityOfficer(t, EmbeddingCacheClearJSONCommand())
 		stdout, _, err := runner.Run(cmd)
 		if runner.IsSkipped(cmd) {
 			return
@@ -1344,7 +1377,7 @@ func TestEmbeddingCacheClearOutputFormats(t *testing.T) {
 		if !runner.RequireEmbeddingAvailable() {
 			return
 		}
-		cmd := EmbeddingCacheClearYAMLCommand()
+		cmd := asSecurityOfficer(t, EmbeddingCacheClearYAMLCommand())
 		stdout, _, err := runner.Run(cmd)
 		if runner.IsSkipped(cmd) {
 			return
@@ -1357,7 +1390,7 @@ func TestEmbeddingCacheClearOutputFormats(t *testing.T) {
 		if !runner.RequireEmbeddingAvailable() {
 			return
 		}
-		cmd := EmbeddingCacheClearTableCommand()
+		cmd := asSecurityOfficer(t, EmbeddingCacheClearTableCommand())
 		stdout, _, err := runner.Run(cmd)
 		if runner.IsSkipped(cmd) {
 			return
@@ -1455,7 +1488,7 @@ func TestEmbeddingLifecycle(t *testing.T) {
 		t.Logf("Cache stats after: %s", stdout)
 
 		// 7. Clear cache
-		clearCmd := EmbeddingCacheClearCommand()
+		clearCmd := asSecurityOfficer(t, EmbeddingCacheClearCommand())
 		stdout, _, err = runner.Run(clearCmd)
 		require.NoError(t, err)
 		t.Logf("Cache cleared: %s", stdout)
@@ -1524,12 +1557,14 @@ func EmbeddingProviderSuite(providerName string) []CommandDef {
 	}
 }
 
-// EmbeddingCacheSuite returns commands for testing cache operations.
-func EmbeddingCacheSuite() []CommandDef {
+// EmbeddingCacheSuite returns commands for testing cache operations. The
+// cache clear is sent as the Security Officer (asSecurityOfficer).
+func EmbeddingCacheSuite(t *testing.T) []CommandDef {
+	t.Helper()
 	return []CommandDef{
 		EmbeddingCacheStatsCommand(),
 		EmbeddingCacheStatsJSONCommand(),
-		EmbeddingCacheClearCommand(),
+		asSecurityOfficer(t, EmbeddingCacheClearCommand()),
 	}
 }
 
