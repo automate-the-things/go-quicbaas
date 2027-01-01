@@ -168,7 +168,7 @@ func (s *Server) composedServicePlaneRuntime() (*service.ServicePlaneRuntime, er
 			}
 			return nil
 		},
-		authorizer: newQRDBPEPRBACAuthorizer(s),
+		authorizer: newServiceRoleAuthorizer(s, newQRDBPEPRBACAuthorizer(s)),
 		configRoot: filepath.Join(dataDir, "services", "config"),
 		health:     s.serviceHealth,
 		providers:  rt.SandboxProviders,
