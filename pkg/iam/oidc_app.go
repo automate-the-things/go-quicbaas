@@ -386,13 +386,16 @@ func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID s
 
 // UpdateAppEmbedded updates an application of tenantID for the in-process
 // transport. That transport is not an authorization boundary, so this method
-// needs a caller identity, whatever the update submits, and a tenant, but asks
-// for no permission.
+// needs a tenant and a caller identity, whatever the update submits, before it
+// reads the application, but asks for no permission.
 //
 // Only the in-process transport may call it: every transport a remote caller
 // reaches must use UpdateAppInTenant.
 func (m *AppManager) UpdateAppEmbedded(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions) (*Application, error) {
 	if err := requireAppTenant("iam.app.update", tenantID); err != nil {
+		return nil, err
+	}
+	if err := requireCallerIdentity(ctx, tenantID, clientID, nil); err != nil {
 		return nil, err
 	}
 	return m.updateApp(ctx, tenantID, clientID, opts, requireCallerIdentity)
@@ -576,13 +579,17 @@ func (m *AppManager) RotateSecretInTenant(ctx context.Context, tenantID, clientI
 
 // RotateSecretEmbedded generates a new client secret for an application of
 // tenantID, for the in-process transport. That transport is not an
-// authorization boundary, so this method needs a caller identity, whatever
-// scopes the application holds, and a tenant, but asks for no permission.
+// authorization boundary, so this method needs a tenant and a caller identity,
+// whatever scopes the application holds, before it reads the application, but
+// asks for no permission.
 //
 // Only the in-process transport may call it: every transport a remote caller
 // reaches must use RotateSecretInTenant.
 func (m *AppManager) RotateSecretEmbedded(ctx context.Context, tenantID, clientID string) (*Application, error) {
 	if err := requireAppTenant("iam.app.rotate", tenantID); err != nil {
+		return nil, err
+	}
+	if err := requireCallerIdentity(ctx, tenantID, clientID, nil); err != nil {
 		return nil, err
 	}
 	return m.rotateSecret(ctx, tenantID, clientID, requireCallerIdentity)

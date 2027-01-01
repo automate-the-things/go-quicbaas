@@ -136,6 +136,68 @@ func TestAppGrantorGate_DenyOnRegisteredPermission(t *testing.T) {
 	f.requireRotates(t, all)
 }
 
+// TestAppGrantorGate_WildcardDenyOfAnotherSubject proves the node decides a
+// wildcard scope by the caller: a rule that denies every action on a resource
+// to another subject refuses nothing, whether the resource has registered
+// permissions (kv) or none (orders), and the same rule for the caller refuses.
+func TestAppGrantorGate_WildcardDenyOfAnotherSubject(t *testing.T) {
+	f := newWildcardRotationFixture(t)
+	for _, tc := range []struct{ scope, resource string }{
+		{"*:get", "kv"}, {"kv:*", "kv"}, {"*:refund", "orders"}, {"orders:*", "orders"}, {"*:*", "orders"}, {"*:*", "**"},
+	} {
+		t.Run(tc.scope+" on "+tc.resource, func(t *testing.T) {
+			app := f.registerApp(t, "wild", tc.scope)
+			f.syncPolicies(t, f.denyPolicy(f.subject, tc.resource, "*"))
+			_, err := f.apps.RotateSecretInTenant(f.caller, "acme", app.ClientID)
+			var refused *iam.ScopeNotGrantableError
+			require.ErrorAs(t, err, &refused)
+			assert.Equal(t, tc.scope, refused.Scope)
+
+			f.syncPolicies(t, f.denyPolicy("mallory", tc.resource, "*"))
+			f.requireRotates(t, app)
+		})
+	}
+}
+
+// syncingAuthorizer runs sync once, after it allowed the named permission.
+type syncingAuthorizer struct {
+	qrdbsdk.Authorizer
+	after string
+	sync  func()
+}
+
+func (a *syncingAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	err := a.Authorizer.Authorize(ctx, identity, resource, action)
+	if sync := a.sync; err == nil && sync != nil && resource+":"+action == a.after {
+		a.sync = nil
+		sync()
+	}
+	return err
+}
+
+// TestAppGrantorGate_SyncDuringDecision proves an ABAC sync in the middle of a
+// decision admits nothing that the former and the new policies both refuse:
+// the former deny kv:refund, which nobody registered, and the new ones kv:get,
+// which the former allowed a moment before.
+func TestAppGrantorGate_SyncDuringDecision(t *testing.T) {
+	f := newWildcardRotationFixture(t)
+	app := f.registerApp(t, "wild", "kv:*")
+	f.syncPolicies(t, f.denyPolicy(f.subject, "kv", "refund"))
+	synced := false
+	authorizer := &syncingAuthorizer{Authorizer: f.s.storedUserNodeAuthorizer(), after: "kv:get", sync: func() {
+		f.syncPolicies(t, f.denyPolicy(f.subject, "kv", "get"))
+		synced = true
+	}}
+	iam.WithGrantorAuthorizer(func() qrdbsdk.Authorizer { return authorizer })(f.apps)
+
+	_, err := f.apps.RotateSecretInTenant(f.caller, "acme", app.ClientID)
+	var refused *iam.ScopeNotGrantableError
+	require.ErrorAs(t, err, &refused)
+	require.True(t, synced, "the policies must change during the decision")
+	_, err = f.apps.ValidateClient(context.Background(), app.ClientID, app.ClientSecret)
+	require.NoError(t, err, "a refused rotation keeps the secret")
+}
+
 // TestAppGrantorGate_ConcreteScopeSkipsDenyRules proves an application with
 // concrete scopes only rotates before the first sync and beside a deny on
 // another permission of the same resource.
