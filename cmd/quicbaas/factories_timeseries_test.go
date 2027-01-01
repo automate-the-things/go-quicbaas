@@ -60,7 +60,8 @@ func TestTimeSeriesCommands_RetryFlagsReachTheGRPCClient(t *testing.T) {
 	const backoff = 700 * time.Millisecond // well over the 100ms default
 	start := time.Now()
 	require.Error(t, run("--max-retries", "1", "--retry-backoff", backoff.String()))
-	assert.GreaterOrEqual(t, time.Since(start), backoff)
+	// The client varies each wait by up to 10% either way.
+	assert.GreaterOrEqual(t, time.Since(start), backoff*9/10)
 
 	require.Error(t, run("--max-retries", "-1"))
 	assert.Zero(t, attempts.Load(), "a negative retry count is refused before any call")
