@@ -93,6 +93,16 @@ type probedEngine struct {
 	codes  map[string]int
 	silent map[string]bool
 	execs  map[string]int
+	// stopErr and removeErr fail every Stop and every Remove.
+	stopErr, removeErr error
+}
+
+func (e *probedEngine) Stop(ctx context.Context, id string) error {
+	return errors.Join(e.sandboxEngine.Stop(ctx, id), e.stopErr)
+}
+
+func (e *probedEngine) Remove(ctx context.Context, id string) error {
+	return errors.Join(e.sandboxEngine.Remove(ctx, id), e.removeErr)
 }
 
 func newProbedEngine(svc *serviceplane.Service) *probedEngine {
