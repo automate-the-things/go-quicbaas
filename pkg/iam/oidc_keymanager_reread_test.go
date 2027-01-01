@@ -109,6 +109,7 @@ func TestOIDCProvider_ForeignKeyNodeReadsStoredKeyAgain(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			setupSharedSigningXKMS(t)
 			a := newSharedSigningNode(t, "")
+			earlierTok := a.mint(t, "ordinary-tenant")
 			if rotated {
 				if err := a.global.Rotate(); err != nil {
 					t.Fatalf("A rotate: %v", err)
@@ -139,6 +140,16 @@ func TestOIDCProvider_ForeignKeyNodeReadsStoredKeyAgain(t *testing.T) {
 			}
 			if _, err := b.provider.parseVerifiedAccessTokenClaims(context.Background(), foreignTok); err != nil {
 				t.Fatalf("B verifying a token it signed before the repair: %v", err)
+			}
+			if _, err := b.provider.parseVerifiedAccessTokenClaims(context.Background(), earlierTok); err != nil {
+				t.Fatalf("B verifying a token of the version before the stored one: %v", err)
+			}
+			wantKeys := 2
+			if rotated {
+				wantKeys = 3
+			}
+			if got := b.global.JWKS().Keys; len(got) != wantKeys {
+				t.Fatalf("B publishes %d keys, want %d", len(got), wantKeys)
 			}
 			if got := logs.String(); strings.Count(got, rereadLogRepaired) != 1 ||
 				!strings.Contains(got, storedKID) || !strings.Contains(got, foreignKID) {
