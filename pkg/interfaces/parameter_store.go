@@ -39,8 +39,11 @@ type ParameterStoreService interface {
 	// Missing or expired parameters are omitted from results with error details.
 	GetParameters(ctx context.Context, req *GetParametersRequest) (*GetParametersResponse, error)
 
-	// SetParameters creates or updates multiple parameters atomically (batch set).
-	// All parameters succeed or all fail (atomic operation).
+	// SetParameters creates or updates multiple parameters (batch set). It is
+	// not atomic: the parameters are stored in order and the batch stops at
+	// the first failure. When nothing was stored it returns the error. When
+	// some were stored before a failure it returns no error and the result of
+	// each path: the caller must read Success of each result.
 	SetParameters(ctx context.Context, req *SetParametersRequest) (*SetParametersResponse, error)
 
 	// DeleteParameters removes multiple parameters by paths (batch delete).
@@ -175,13 +178,15 @@ type SetParameterResult struct {
 	// Path is the parameter path.
 	Path string `json:"path"`
 
-	// Created indicates if a new parameter was created.
+	// Created indicates if a new parameter was created. It is false for a
+	// parameter that was not stored.
 	Created bool `json:"created"`
 
-	// Success indicates if the operation succeeded.
+	// Success reports whether this parameter was stored.
 	Success bool `json:"success"`
 
-	// Error contains the error message if failed.
+	// Error says why the parameter was not stored: the reason it failed, or
+	// that it was not tried because an earlier parameter of the batch failed.
 	Error string `json:"error,omitempty"`
 }
 
