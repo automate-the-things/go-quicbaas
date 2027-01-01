@@ -175,8 +175,8 @@ func (a *platformBearerAuthenticator) authenticateBearer(ctx context.Context, au
 }
 
 // platformBearerStoreUnavailable reports whether the token could not be
-// checked because the store did not answer in time (a signing-key refresh
-// timeout or a liveness backend failure). The request is still refused, but
+// checked because the store did not answer (a signing-key refresh that timed
+// out or failed, or a liveness backend failure). The request is still refused, but
 // as unavailable so the caller retries, not as a bad credential.
 func platformBearerStoreUnavailable(err error) bool {
 	var liveness *platformtoken.LivenessCheckError
@@ -185,7 +185,8 @@ func platformBearerStoreUnavailable(err error) bool {
 	}
 	var refresh *iam.SigningKeyRefreshTimeoutError
 	var unknownKID *iam.UnknownKIDRefreshTimeoutError
-	return errors.As(err, &refresh) || errors.As(err, &unknownKID)
+	var keyRead *iam.UnknownKIDRefreshError
+	return errors.As(err, &refresh) || errors.As(err, &unknownKID) || errors.As(err, &keyRead)
 }
 
 // livenessCauseIsNotFound reports whether a liveness check failed because

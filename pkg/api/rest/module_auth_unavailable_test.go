@@ -81,6 +81,19 @@ func TestServer_AuthenticateHTTP_StoreStallIsUnavailable(t *testing.T) {
 			want: http.StatusServiceUnavailable,
 		},
 		{
+			name: "unknown kid refresh failed",
+			err:  &iam.UnknownKIDRefreshError{CN: "oidc-signing", Cause: errors.New("key not found")},
+			want: http.StatusServiceUnavailable,
+		},
+		{
+			name: "unknown key id after a refresh",
+			err: &platformtoken.InvalidTokenError{
+				Detail: "signature verification failed",
+				Cause:  &iam.UnknownKeyIDError{KID: "never-issued"},
+			},
+			want: http.StatusUnauthorized,
+		},
+		{
 			name: "invalid token wrapping a signing key refresh timeout",
 			err: &platformtoken.InvalidTokenError{
 				Detail: "signature verification failed",
