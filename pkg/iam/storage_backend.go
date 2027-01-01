@@ -1019,45 +1019,92 @@ func (s *BackendStorage) ListRoles(ctx context.Context, tenantID string, opts Li
 // AppStorage implementation
 // -----------------------------------------------------------------------------
 
-// CreateApp stores a new OAuth2 application.
+// appRollbackTimeout bounds taking back the record of a create that failed.
+const appRollbackTimeout = 5 * time.Second
+
+// CreateApp stores a new OAuth2 application: the tenant's record, decided by
+// the store's guarded create, then the index entry, then the legacy copy. When
+// a step after the first fails, the record is taken back and the error is
+// returned.
 func (s *BackendStorage) CreateApp(ctx context.Context, app *Application) error {
+	const op = "iam.app.create"
+	if err := s.requireGuardedWrites(op); err != nil {
+		return err
+	}
 	// The tenant on the record is authoritative for BOTH the key and the store
 	// the key is written to (appTenantContext, go-quicbaas#644). The clientID
 	// encodes the same tenant when it was minted by generateClientID, which is
 	// how the read path resolves it when no tenant is on the context.
 	ctx = appTenantContext(ctx, app.TenantID)
-	key := appKey(app.TenantID, app.ClientID)
-
-	_, err := s.get(ctx, key)
-	if err == nil {
-		return ErrAlreadyExists
-	}
-
 	data, err := json.Marshal(app)
 	if err != nil {
-		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.app.create", Err: err}
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
 	}
-	writeLegacy, err := s.legacyAppWritable(ctx, app.TenantID, app.ClientID)
+	// A legacy key that cannot be read stops the create before its first write.
+	if _, err := s.readLegacyApp(ctx, op, app.TenantID, app.ClientID); err != nil {
+		return err
+	}
+
+	stored, err := s.creator.PutIfAbsent(ctx, appKey(app.TenantID, app.ClientID), data)
 	if err != nil {
 		return err
 	}
+	if !stored {
+		return ErrAlreadyExists
+	}
+	if err := s.completeAppCreate(ctx, op, app, data); err != nil {
+		return errors.Join(err, s.takeAppBack(ctx, app, data))
+	}
+	return nil
+}
 
-	if err := s.put(ctx, key, data); err != nil {
+// completeAppCreate writes the index entry and the legacy copy of a new
+// record. The legacy copy keeps reads by bare client ID resolving (no tenant
+// in context, a client ID that encodes none). ctx is already scoped to the
+// tenant of app.
+func (s *BackendStorage) completeAppCreate(ctx context.Context, op string, app *Application, data []byte) error {
+	if app.TenantID != "" {
+		if err := s.put(ctx, appTenantKey(app.TenantID, app.ClientID), []byte(app.ClientID)); err != nil {
+			return err
+		}
+	}
+	for range guardedAppRounds {
+		legacy, err := s.readLegacyApp(ctx, op, app.TenantID, app.ClientID)
+		if err != nil {
+			return err
+		}
+		if settled, err := s.writeLegacyApp(ctx, app.ClientID, legacy, data); err != nil || settled {
+			return err
+		}
+	}
+	return appChangedError(op)
+}
+
+// takeAppBack removes the record of a create that failed, while it holds the
+// bytes the create stored, and its index entry. It runs also when the caller
+// has left. ctx is already scoped to the tenant of app.
+func (s *BackendStorage) takeAppBack(ctx context.Context, app *Application, data []byte) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), appRollbackTimeout)
+	defer cancel()
+	won, err := s.deleter.CompareAndDelete(ctx, appKey(app.TenantID, app.ClientID), data)
+	if err != nil || !won {
 		return err
 	}
-	// Dual-write the legacy global app record during the migration window so
-	// reads by bare clientID (no tenant in context, non app_<tenant>_ form)
-	// keep resolving.
-	if writeLegacy {
-		_ = s.put(ctx, legacyAppKey(app.ClientID), data)
-	}
+	return s.dropAppTenantIndex(ctx, app.TenantID, app.ClientID)
+}
 
-	// Create tenant->app index
-	if app.TenantID != "" {
-		_ = s.put(ctx, appTenantKey(app.TenantID, app.ClientID), []byte(app.ClientID))
+// writeLegacyApp writes data to the legacy key of clientID when legacy, as it
+// was read, is absent or the tenant's own, and leaves any other copy as it is.
+// It reports false when another writer changed the key since the read. ctx is
+// already scoped to the tenant.
+func (s *BackendStorage) writeLegacyApp(ctx context.Context, clientID string, legacy legacyAppCopy, data []byte) (bool, error) {
+	switch legacy.state {
+	case legacyAppAbsent:
+		return s.creator.PutIfAbsent(ctx, legacyAppKey(clientID), data)
+	case legacyAppOwn:
+		return s.swapper.CompareAndSwap(ctx, legacyAppKey(clientID), legacy.raw, data)
 	}
-
-	return nil
+	return true, nil
 }
 
 // GetApp retrieves an application by client ID.
@@ -1135,32 +1182,56 @@ func decodeApp(op, clientID string, data []byte) (*Application, error) {
 	return &app, nil
 }
 
-// UpdateApp updates an existing application.
+// UpdateApp updates an existing application: first the legacy copy while it is
+// the tenant's own, then the tenant's record, each only over the bytes read.
+// An update that stopped between the two therefore leaves the older record
+// under the tenant's key, and a repeat finds it. An update that loses every
+// round to another writer is a conflict.
 func (s *BackendStorage) UpdateApp(ctx context.Context, app *Application) error {
+	const op = "iam.app.update"
+	if err := s.requireGuardedWrites(op); err != nil {
+		return err
+	}
 	ctx = appTenantContext(ctx, app.TenantID)
 	key := appKey(app.TenantID, app.ClientID)
-
-	_, err := s.get(ctx, key)
-	if err != nil {
-		return err
-	}
-
 	data, err := json.Marshal(app)
 	if err != nil {
-		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.app.update", Err: err}
-	}
-	writeLegacy, err := s.legacyAppWritable(ctx, app.TenantID, app.ClientID)
-	if err != nil {
-		return err
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
 	}
 
-	if err := s.put(ctx, key, data); err != nil {
-		return err
+	legacyWritten := false
+	for range guardedAppRounds {
+		raw, err := s.get(ctx, key)
+		if err != nil {
+			if legacyWritten && dberrors.IsNotFound(err) {
+				// The application was deleted meanwhile: the copy this update
+				// wrote must not stay as its only record.
+				_, undoErr := s.deleter.CompareAndDelete(ctx, legacyAppKey(app.ClientID), data)
+				return errors.Join(err, undoErr)
+			}
+			return err
+		}
+		legacy, err := s.readLegacyApp(ctx, op, app.TenantID, app.ClientID)
+		if err != nil {
+			return err
+		}
+		settled, err := s.writeLegacyApp(ctx, app.ClientID, legacy, data)
+		if err != nil {
+			return err
+		}
+		if !settled {
+			continue
+		}
+		legacyWritten = legacyWritten || legacy.state == legacyAppAbsent || legacy.state == legacyAppOwn
+		won, err := s.swapper.CompareAndSwap(ctx, key, raw, data)
+		if err != nil {
+			return err
+		}
+		if won {
+			return nil
+		}
 	}
-	if writeLegacy {
-		_ = s.put(ctx, legacyAppKey(app.ClientID), data)
-	}
-	return nil
+	return appChangedError(op)
 }
 
 // legacyAppState says what the legacy key of a client ID holds for a tenant.
@@ -1218,42 +1289,6 @@ func appChangedError(op string) error {
 	}
 }
 
-// legacyAppOwned reports whether the legacy copy of clientID belongs to
-// tenantID: it exists and its own record names that tenant and that client.
-// The legacy key names no tenant, so two tenants that hold one client ID share
-// it and only the record tells whose copy it is. An absent copy is not found;
-// a store fault and a copy that does not decode are errors, because neither
-// says who owns it. ctx is already scoped to tenantID.
-func (s *BackendStorage) legacyAppOwned(ctx context.Context, op, tenantID, clientID string) (bool, error) {
-	data, err := s.get(ctx, legacyAppKey(clientID))
-	if err != nil {
-		return false, err
-	}
-	app, err := decodeApp(op, clientID, data)
-	if err != nil {
-		return false, err
-	}
-	return app.TenantID == tenantID && app.ClientID == clientID, nil
-}
-
-// legacyAppWritable reports whether a write of (tenantID, clientID) also
-// writes the legacy copy: when there is none, or when it is its own. A copy
-// that does not decode is left as it is, since nothing says whose it is. A
-// store fault is an error, so that a write which succeeds never leaves its own
-// older copy behind unnoticed.
-func (s *BackendStorage) legacyAppWritable(ctx context.Context, tenantID, clientID string) (bool, error) {
-	owned, err := s.legacyAppOwned(ctx, "iam.app.legacy", tenantID, clientID)
-	switch {
-	case err == nil:
-		return owned, nil
-	case dberrors.IsNotFound(err):
-		return true, nil
-	case errors.As(err, new(*appRecordCorruptError)):
-		return false, nil
-	}
-	return false, err
-}
-
 // DeleteApp removes an application, whichever tenant GetApp finds it in. A
 // caller that holds a tenant uses DeleteAppByTenant.
 func (s *BackendStorage) DeleteApp(ctx context.Context, clientID string) error {
@@ -1261,7 +1296,7 @@ func (s *BackendStorage) DeleteApp(ctx context.Context, clientID string) error {
 	if err != nil {
 		return err
 	}
-	return s.deleteAppRecord(appTenantContext(ctx, app.TenantID), "iam.app.delete", app.TenantID, clientID)
+	return s.deleteAppRecord(ctx, "iam.app.delete", app.TenantID, clientID)
 }
 
 // DeleteAppByTenant removes the application clientID of tenantID. The named
@@ -1270,34 +1305,93 @@ func (s *BackendStorage) DeleteApp(ctx context.Context, clientID string) error {
 // found, and nothing of another tenant that holds the same client ID is
 // touched.
 func (s *BackendStorage) DeleteAppByTenant(ctx context.Context, tenantID, clientID string) error {
-	if _, err := s.GetAppByTenant(ctx, tenantID, clientID); err != nil {
-		return err
-	}
-	return s.deleteAppRecord(appTenantContext(ctx, tenantID), "iam.app.deletebytenant", tenantID, clientID)
+	return s.deleteAppRecord(ctx, "iam.app.deletebytenant", tenantID, clientID)
 }
 
-// deleteAppRecord removes the scoped record, the tenant index entry and, when
-// it belongs to this application, the legacy copy. The caller has read the
-// record; whose the legacy copy is gets decided here before the first delete,
-// so a failed read deletes nothing. A legacy copy that could not be removed
-// still answers a lookup, so that failure is returned and the delete can be
-// repeated. ctx is already scoped to tenantID.
+// deleteAppRecord removes the legacy copy when it belongs to this application,
+// then the tenant's record, each only while it holds the bytes read, and the
+// index entry last. Both copies are read before the first delete, so a failed
+// read deletes nothing. Every error is returned and the delete can be
+// repeated: one that finds only the index entry removes it.
 func (s *BackendStorage) deleteAppRecord(ctx context.Context, op, tenantID, clientID string) error {
-	legacyOwned, err := s.legacyAppOwned(ctx, op, tenantID, clientID)
-	if err != nil && !dberrors.IsNotFound(err) {
+	if err := s.requireGuardedWrites(op); err != nil {
 		return err
 	}
+	ctx = appTenantContext(ctx, tenantID)
+	deleted := false
+	for range guardedAppRounds {
+		raw, err := s.readOwnApp(ctx, op, tenantID, clientID)
+		if err != nil {
+			return err
+		}
+		legacy, err := s.readLegacyApp(ctx, op, tenantID, clientID)
+		if err != nil {
+			return err
+		}
+		if legacy.corrupt != nil {
+			return legacy.corrupt
+		}
+		if raw == nil && legacy.state != legacyAppOwn {
+			if !deleted {
+				return s.dropLeftAppIndex(ctx, op, tenantID, clientID)
+			}
+			return s.dropAppTenantIndex(ctx, tenantID, clientID)
+		}
+		if legacy.state == legacyAppOwn {
+			won, err := s.deleter.CompareAndDelete(ctx, legacyAppKey(clientID), legacy.raw)
+			if err != nil {
+				return err
+			}
+			if !won {
+				continue
+			}
+			deleted = true
+		}
+		if raw != nil {
+			won, err := s.deleter.CompareAndDelete(ctx, appKey(tenantID, clientID), raw)
+			if err != nil {
+				return err
+			}
+			if !won {
+				continue
+			}
+		}
+		return s.dropAppTenantIndex(ctx, tenantID, clientID)
+	}
+	return appChangedError(op)
+}
 
-	if err := s.delete(ctx, appKey(tenantID, clientID)); err != nil {
+// readOwnApp returns the stored bytes of the tenant's record, or nil when
+// there is none. A record that names another tenant or client is not found.
+// ctx is already scoped to tenantID.
+func (s *BackendStorage) readOwnApp(ctx context.Context, op, tenantID, clientID string) ([]byte, error) {
+	raw, err := s.get(ctx, appKey(tenantID, clientID))
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	app, err := decodeApp(op, clientID, raw)
+	if err != nil {
+		return nil, err
+	}
+	if app.TenantID != tenantID || app.ClientID != clientID {
+		return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: op}
+	}
+	return raw, nil
+}
+
+// dropLeftAppIndex removes the index entry an earlier delete left behind, and
+// is not found when there is none. ctx is already scoped to tenantID.
+func (s *BackendStorage) dropLeftAppIndex(ctx context.Context, op, tenantID, clientID string) error {
+	if _, err := s.get(ctx, appTenantKey(tenantID, clientID)); err != nil {
+		if dberrors.IsNotFound(err) {
+			return &dberrors.QBError{Code: dberrors.ErrNotFound, Op: op}
+		}
 		return err
 	}
-	if tenantID != "" {
-		_ = s.delete(ctx, appTenantKey(tenantID, clientID))
-	}
-	if legacyOwned {
-		return s.delete(ctx, legacyAppKey(clientID))
-	}
-	return nil
+	return s.dropAppTenantIndex(ctx, tenantID, clientID)
 }
 
 // guardedAppRounds bounds the rounds of a conditional application change
@@ -1384,7 +1478,7 @@ func (s *BackendStorage) changeAppIf(ctx context.Context, op, tenantID, clientID
 			continue
 		}
 		if next == nil {
-			s.dropAppTenantIndex(ctx, tenantID, clientID)
+			_ = s.dropAppTenantIndex(ctx, tenantID, clientID)
 		}
 		return true, nil
 	}
@@ -1392,12 +1486,22 @@ func (s *BackendStorage) changeAppIf(ctx context.Context, op, tenantID, clientID
 }
 
 // dropAppTenantIndex removes the tenant index entry of a deleted application,
-// and puts it back when a new record was created under the key meanwhile.
-func (s *BackendStorage) dropAppTenantIndex(ctx context.Context, tenantID, clientID string) {
-	_ = s.delete(ctx, appTenantKey(tenantID, clientID))
-	if _, err := s.get(ctx, appKey(tenantID, clientID)); err == nil {
-		_ = s.put(ctx, appTenantKey(tenantID, clientID), []byte(clientID))
+// and puts it back when a new record was created under the key meanwhile, or
+// when that cannot be told: an entry too many is harmless, a missing one hides
+// a live application.
+func (s *BackendStorage) dropAppTenantIndex(ctx context.Context, tenantID, clientID string) error {
+	if tenantID == "" {
+		return nil
 	}
+	entry := appTenantKey(tenantID, clientID)
+	if err := s.delete(ctx, entry); err != nil && !dberrors.IsNotFound(err) {
+		return err
+	}
+	_, err := s.get(ctx, appKey(tenantID, clientID))
+	if dberrors.IsNotFound(err) {
+		return nil
+	}
+	return errors.Join(err, s.put(ctx, entry, []byte(clientID)))
 }
 
 // ClaimFleetEnrolment takes the enrolment claim of (tenantID, nodeName) for
@@ -1434,7 +1538,7 @@ func (s *BackendStorage) ListApps(ctx context.Context, tenantID string, opts Lis
 	}
 	apps := make([]*Application, 0, len(values))
 	for _, clientIDBytes := range values {
-		app, err := s.GetApp(appCtx, string(clientIDBytes))
+		app, err := s.GetAppByTenant(ctx, tenantID, string(clientIDBytes))
 		if err != nil {
 			continue
 		}

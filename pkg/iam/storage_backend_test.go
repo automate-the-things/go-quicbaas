@@ -26,6 +26,14 @@ type mockKVStore struct {
 	data map[string][]byte
 }
 
+// swaplessKV is a store with the guarded create and delete but without the
+// guarded swap.
+type swaplessKV struct {
+	interfaces.KVStore
+	tenantCreator
+	linkIndexConditionalDeleter
+}
+
 func newMockKVStore() interfaces.KVStore {
 	return &mockKVStore{
 		data: make(map[string][]byte),
