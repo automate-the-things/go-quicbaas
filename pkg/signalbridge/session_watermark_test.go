@@ -16,8 +16,13 @@ package signalbridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -82,9 +87,38 @@ type watermarkBot struct {
 	stop   func()
 }
 
+// eventSender is the sender of the event translator. fail may refuse a body
+// before it is sent, and sent is called after it was.
+type eventSender struct {
+	*fakeSignalIO
+	fail func(body string) error
+	sent func(body string)
+}
+
+func (s *eventSender) Send(ctx context.Context, msg OutboundMessage) error {
+	if s.fail != nil {
+		if err := s.fail(msg.Body); err != nil {
+			return err
+		}
+	}
+	err := s.fakeSignalIO.Send(ctx, msg)
+	if s.sent != nil {
+		s.sent(msg.Body)
+	}
+	return err
+}
+
 func startWatermarkBot(t *testing.T) *watermarkBot {
 	t.Helper()
+	return startWatermarkBotWith(t, &eventSender{})
+}
+
+// startWatermarkBotWith sends the session events through sender.
+func startWatermarkBotWith(t *testing.T, sender *eventSender) *watermarkBot {
+	t.Helper()
 	bot, signal, mock, mgr := newTestBot(t)
+	sender.fakeSignalIO = signal
+	bot.translator.sender = sender
 	orch := &sessionEventsOrchestrator{
 		mockOrchestrator: mock,
 		events:           make(map[string][]*orchestratorSDK.SessionEventEnvelope),
@@ -203,6 +237,272 @@ func TestBot_FirstSessionAfterAnotherRepeatsNothing(t *testing.T) {
 	w.stop()
 	w.requireOnce(t, "a", 6)
 	w.requireOnce(t, "b", 3)
+}
+
+// TestBot_ReattachWaitsForUnfinishedDelivery goes A, B, A while the first
+// forwarder of A has sent an event and not recorded it.
+func TestBot_ReattachWaitsForUnfinishedDelivery(t *testing.T) {
+	isSent, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	w := startWatermarkBotWith(t, &eventSender{sent: func(body string) {
+		if body == "a-5" {
+			once.Do(func() {
+				close(isSent)
+				<-release
+			})
+		}
+	}})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	w.orch.addEvents(t, "sess-A", "a", 5)
+	w.orch.addEvents(t, "sess-B", "b", 3)
+
+	w.command(t, "attach sess-A", "sess-A")
+	<-isSent
+	w.command(t, "detach", "")
+	w.command(t, "attach sess-B", "sess-B")
+	w.command(t, "detach", "")
+	w.orch.addEvents(t, "sess-A", "a", 1)
+	w.command(t, "attach sess-A", "sess-A")
+	waitFor(t, func() bool { return w.count("🔗 attached to session sess-A") == 2 })
+	unblock()
+	w.waitWatermark(t, 6)
+
+	w.stop()
+	w.requireOnce(t, "a", 6)
+}
+
+// TestBot_FailedDeliveryIsSentAgain attaches a session again after one of its
+// events failed and a later one arrived: only the failed one is sent.
+func TestBot_FailedDeliveryIsSentAgain(t *testing.T) {
+	var failed atomic.Bool
+	w := startWatermarkBotWith(t, &eventSender{fail: func(body string) error {
+		if body == "a-5" && failed.CompareAndSwap(false, true) {
+			return errors.New("service unavailable")
+		}
+		return nil
+	}})
+	w.orch.addEvents(t, "sess-A", "a", 6)
+	w.orch.addEvents(t, "sess-B", "b", 3)
+
+	w.command(t, "attach sess-A", "sess-A")
+	w.waitWatermark(t, 6)
+	if got := w.count("a-5"); got != 0 {
+		t.Fatalf("a-5 sent %d times before the failure was retried", got)
+	}
+	w.command(t, "detach", "")
+	w.command(t, "attach sess-B", "sess-B")
+	w.waitWatermark(t, 3)
+	w.command(t, "detach", "")
+	w.command(t, "attach sess-A", "sess-A")
+	waitFor(t, func() bool {
+		return len(w.mgr.Get("c", ConversationDM).UndeliveredEvents) == 0
+	})
+
+	w.stop()
+	w.requireOnce(t, "a", 6)
+	w.requireOnce(t, "b", 3)
+}
+
+// TestBot_UndecodableEventIsNotOwed passes an event that no retry can send.
+func TestBot_UndecodableEventIsNotOwed(t *testing.T) {
+	w := startWatermarkBot(t)
+	w.orch.addEvents(t, "sess-A", "a", 3)
+	w.orch.events["sess-A"][1].PayloadJSON = []byte("{")
+
+	w.command(t, "attach sess-A", "sess-A")
+	w.waitWatermark(t, 3)
+	w.stop()
+	if got := w.mgr.Get("c", ConversationDM).UndeliveredEvents; len(got) != 0 {
+		t.Fatalf("undelivered events: %v, want none", got)
+	}
+}
+
+// TestBot_RestartServesEachConversationFromItsPosition starts a bot with two
+// conversations in one session at different positions, and a third joins.
+func TestBot_RestartServesEachConversationFromItsPosition(t *testing.T) {
+	bot, signal, mock, mgr := newTestBot(t)
+	orch := &sessionEventsOrchestrator{
+		mockOrchestrator: mock,
+		events:           make(map[string][]*orchestratorSDK.SessionEventEnvelope),
+	}
+	bot.orchestrator = orch
+	orch.addEvents(t, "sess-A", "a", 12)
+	start := map[string]uint64{"ahead": 10, "behind": 3, "new": 0}
+	for conv, seq := range start {
+		if conv == "new" {
+			continue
+		}
+		if err := mgr.Attach(conv, "sess-A", ConversationDM, OperatorIdentity{}); err != nil {
+			t.Fatalf("attach %s: %v", conv, err)
+		}
+		if err := mgr.AdvanceWatermark(conv, seq); err != nil {
+			t.Fatalf("advance %s: %v", conv, err)
+		}
+	}
+
+	runDone := make(chan error, 1)
+	go func() { runDone <- bot.Run(t.Context()) }()
+	atEnd := func(conv string) func() bool {
+		return func() bool { return mgr.Get(conv, ConversationDM).LastDeliveredSeq == 12 }
+	}
+	waitFor(t, atEnd("ahead"))
+	waitFor(t, atEnd("behind"))
+	signal.in <- InboundMessage{ConversationID: "new", Kind: ConversationDM, SenderACI: "a", Body: "attach sess-A"}
+	waitFor(t, atEnd("new"))
+	if err := bot.Stop(); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if err := <-runDone; err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	got := make(map[string][]string)
+	for _, msg := range signal.sends {
+		if strings.HasPrefix(msg.Body, "a-") {
+			got[msg.ConversationID] = append(got[msg.ConversationID], msg.Body)
+		}
+	}
+	for conv, seq := range start {
+		var want []string
+		for i := seq + 1; i <= 12; i++ {
+			want = append(want, fmt.Sprintf("a-%d", i))
+		}
+		if !slices.Equal(got[conv], want) {
+			t.Errorf("conversation %s got %v, want %v", conv, got[conv], want)
+		}
+	}
+}
+
+// TestConversationSnapshotsShareNothing changes every snapshot that the
+// manager and the memory store give out, and the record given to the store.
+func TestConversationSnapshotsShareNothing(t *testing.T) {
+	newState := func() *ConversationState {
+		return &ConversationState{
+			ConversationID:         "c",
+			Kind:                   ConversationDM,
+			AttachedSessionID:      "sess-B",
+			LastDeliveredSessionID: "sess-B",
+			InvocationTimestamps:   map[string]int64{"inv": 1},
+			EarlierDeliveredSeqs:   map[string]uint64{"sess-A": 5},
+			UndeliveredEvents:      map[string][]SequenceRange{"sess-A": {{First: 2, Last: 3}}},
+		}
+	}
+	spoil := func(rec *ConversationState) {
+		rec.InvocationTimestamps["inv"] = 9
+		rec.EarlierDeliveredSeqs["sess-A"] = 9
+		rec.UndeliveredEvents["sess-A"][0].First = 9
+	}
+	store := NewMemoryStateStore()
+	saved := newState()
+	if err := store.SaveConversation(saved); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	m, err := NewSessionManager(store, DefaultVerbosityPrefs())
+	if err != nil {
+		t.Fatalf("manager: %v", err)
+	}
+	load := func() *ConversationState {
+		rec, err := store.LoadConversation("c")
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		return rec
+	}
+	list := func() *ConversationState {
+		recs, err := store.ListConversations()
+		if err != nil || len(recs) != 1 {
+			t.Fatalf("list: %v, %v", recs, err)
+		}
+		return recs[0]
+	}
+	get := func() *ConversationState { return m.Get("c", ConversationDM) }
+	forSession := func() *ConversationState { return m.ConversationsForSession("sess-B")[0] }
+
+	for name, source := range map[string]struct{ snapshot, live func() *ConversationState }{
+		"saved record":            {func() *ConversationState { return saved }, load},
+		"LoadConversation":        {load, load},
+		"ListConversations":       {list, load},
+		"Get":                     {get, get},
+		"ConversationsForSession": {forSession, get},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spoil(source.snapshot())
+			got, want := source.live(), newState()
+			if !maps.Equal(got.InvocationTimestamps, want.InvocationTimestamps) ||
+				!maps.Equal(got.EarlierDeliveredSeqs, want.EarlierDeliveredSeqs) ||
+				!slices.Equal(got.UndeliveredEvents["sess-A"], want.UndeliveredEvents["sess-A"]) {
+				t.Fatalf("the live record changed: %+v", got)
+			}
+		})
+	}
+}
+
+// TestSessionManager_UndeliveredEvents covers the record of failed events.
+func TestSessionManager_UndeliveredEvents(t *testing.T) {
+	store := newFlakyStore()
+	m, err := NewSessionManager(store, DefaultVerbosityPrefs())
+	if err != nil {
+		t.Fatalf("manager: %v", err)
+	}
+	if err := m.recordUndelivered("unknown", "sess-A", 1); err != nil {
+		t.Fatalf("unknown conversation: %v", err)
+	}
+	if err := m.Attach("c", "sess-A", ConversationDM, OperatorIdentity{}); err != nil {
+		t.Fatalf("attach: %v", err)
+	}
+	step := func(record func(string, string, uint64) error, seqs ...uint64) {
+		t.Helper()
+		for _, seq := range seqs {
+			if err := record("c", "sess-A", seq); err != nil {
+				t.Fatalf("record %d: %v", seq, err)
+			}
+		}
+	}
+	want := func(first uint64, ranges ...SequenceRange) {
+		t.Helper()
+		stored, err := store.LoadConversation("c")
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if got := stored.UndeliveredEvents["sess-A"]; !slices.Equal(got, ranges) {
+			t.Fatalf("undelivered: got %v, want %v", got, ranges)
+		}
+		if got := m.firstOwed("c", "sess-A"); got != first {
+			t.Fatalf("first owed: got %d, want %d", got, first)
+		}
+		for seq := uint64(1); seq <= 9; seq++ {
+			owed := seq > deliveredSeq(stored, "sess-A")
+			for _, r := range ranges {
+				owed = owed || (r.First <= seq && seq <= r.Last)
+			}
+			if got := m.owes("c", "sess-A", seq); got != owed {
+				t.Fatalf("owes(%d): got %v, want %v", seq, got, owed)
+			}
+		}
+	}
+
+	step(m.advanceSessionWatermark, 1)
+	step(m.recordUndelivered, 2, 3, 4, 5)
+	step(m.advanceSessionWatermark, 6)
+	step(m.recordUndelivered, 7)
+	step(m.advanceSessionWatermark, 8)
+	want(2, SequenceRange{2, 5}, SequenceRange{7, 7})
+	// A retry that fails again changes nothing.
+	step(m.recordUndelivered, 3)
+	want(2, SequenceRange{2, 5}, SequenceRange{7, 7})
+	step(m.advanceSessionWatermark, 3)
+	want(2, SequenceRange{2, 2}, SequenceRange{4, 5}, SequenceRange{7, 7})
+	step(m.advanceSessionWatermark, 2, 5)
+	want(4, SequenceRange{4, 4}, SequenceRange{7, 7})
+	step(m.advanceSessionWatermark, 4, 7)
+	want(9)
+
+	store.failSave = true
+	if err := m.recordUndelivered("c", "sess-A", 9); err == nil {
+		t.Fatal("a failed save must be reported")
+	}
 }
 
 // TestBot_ReattachedSessionRepeatsNothing attaches the same session again: it

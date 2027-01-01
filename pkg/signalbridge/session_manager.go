@@ -14,7 +14,7 @@
 package signalbridge
 
 import (
-	"maps"
+	"slices"
 	"sync"
 	"time"
 )
@@ -65,15 +65,7 @@ func (m *SessionManager) Get(conversationID string, kind ConversationKind) *Conv
 
 func (m *SessionManager) getLocked(conversationID string, kind ConversationKind) *ConversationState {
 	if rec, ok := m.cache[conversationID]; ok {
-		cp := *rec
-		if rec.InvocationTimestamps != nil {
-			cp.InvocationTimestamps = make(map[string]int64, len(rec.InvocationTimestamps))
-			for k, v := range rec.InvocationTimestamps {
-				cp.InvocationTimestamps[k] = v
-			}
-		}
-		cp.EarlierDeliveredSeqs = maps.Clone(rec.EarlierDeliveredSeqs)
-		return &cp
+		return rec.clone()
 	}
 	fresh := &ConversationState{
 		ConversationID:       conversationID,
@@ -85,9 +77,7 @@ func (m *SessionManager) getLocked(conversationID string, kind ConversationKind)
 	m.cache[conversationID] = fresh
 	// Persist asynchronously later via Save, not here: Get is a
 	// read-like operation. Callers that mutate must call Save.
-	cp := *fresh
-	cp.InvocationTimestamps = map[string]int64{}
-	return &cp
+	return fresh.clone()
 }
 
 // watermarkSession returns the session that rec's watermark belongs to.
@@ -114,8 +104,8 @@ func raiseEarlier(rec *ConversationState, sessionID string, seq uint64) bool {
 // Attach records that conversationID is now driving sessionID. Returns
 // an ErrKindConflict error when a different session is already
 // attached. Delivery goes on after the last event this conversation got
-// from sessionID, and starts at the first event of a session that is new
-// to it.
+// from sessionID, with the events that failed before it sent again, and
+// starts at the first event of a session that is new to it.
 func (m *SessionManager) Attach(conversationID, sessionID string, kind ConversationKind, operator OperatorIdentity) error {
 	const op = "signalbridge.SessionManager.Attach"
 	if sessionID == "" {
@@ -223,10 +213,11 @@ func (m *SessionManager) AdvanceWatermark(conversationID string, seq uint64) err
 	return m.advanceLocked(rec, seq)
 }
 
-// advanceSessionWatermark is AdvanceWatermark for an event of sessionID.
-// When the watermark belongs to another session, the sequence is kept for
-// sessionID alone, so an event whose delivery ends after a switch does not
-// move the watermark of the new session.
+// advanceSessionWatermark is AdvanceWatermark for a delivered event of
+// sessionID: the event is no longer owed, even when it is below the
+// watermark. When the watermark belongs to another session, the sequence is
+// kept for sessionID alone, so an event whose delivery ends after a switch
+// does not move the watermark of the new session.
 func (m *SessionManager) advanceSessionWatermark(conversationID, sessionID string, seq uint64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -234,14 +225,110 @@ func (m *SessionManager) advanceSessionWatermark(conversationID, sessionID strin
 	if !ok {
 		return nil
 	}
-	if watermarkSession(rec) != sessionID {
-		if !raiseEarlier(rec, sessionID, seq) {
-			return nil
-		}
-		rec.UpdatedAt = time.Now().UTC()
-		return m.store.SaveConversation(rec)
+	settled := settleUndelivered(rec, sessionID, seq)
+	if !raiseDelivered(rec, sessionID, seq) && !settled {
+		return nil
 	}
-	return m.advanceLocked(rec, seq)
+	rec.UpdatedAt = time.Now().UTC()
+	return m.store.SaveConversation(rec)
+}
+
+// recordUndelivered keeps seq of sessionID as owed to the conversation and
+// moves the delivered sequence past it, so the events after it go on.
+func (m *SessionManager) recordUndelivered(conversationID, sessionID string, seq uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.cache[conversationID]
+	if !ok || !raiseDelivered(rec, sessionID, seq) {
+		// An event at or below the delivered sequence that is sent again is
+		// recorded already.
+		return nil
+	}
+	if rec.UndeliveredEvents == nil {
+		rec.UndeliveredEvents = make(map[string][]SequenceRange)
+	}
+	ranges := rec.UndeliveredEvents[sessionID]
+	if n := len(ranges); n > 0 && ranges[n-1].Last+1 == seq {
+		ranges[n-1].Last = seq
+	} else {
+		rec.UndeliveredEvents[sessionID] = append(ranges, SequenceRange{First: seq, Last: seq})
+	}
+	rec.UpdatedAt = time.Now().UTC()
+	return m.store.SaveConversation(rec)
+}
+
+// firstOwed returns the lowest sequence of sessionID that the conversation
+// has not received.
+func (m *SessionManager) firstOwed(conversationID, sessionID string) uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.cache[conversationID]
+	if !ok {
+		return 1
+	}
+	if ranges := rec.UndeliveredEvents[sessionID]; len(ranges) > 0 {
+		return ranges[0].First
+	}
+	return deliveredSeq(rec, sessionID) + 1
+}
+
+// owes reports whether seq of sessionID is still to be delivered to the
+// conversation.
+func (m *SessionManager) owes(conversationID, sessionID string, seq uint64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.cache[conversationID]
+	if !ok || seq > deliveredSeq(rec, sessionID) {
+		return true
+	}
+	return slices.ContainsFunc(rec.UndeliveredEvents[sessionID], func(r SequenceRange) bool {
+		return r.First <= seq && seq <= r.Last
+	})
+}
+
+// deliveredSeq returns the delivered sequence that rec holds for sessionID.
+func deliveredSeq(rec *ConversationState, sessionID string) uint64 {
+	if watermarkSession(rec) == sessionID {
+		return rec.LastDeliveredSeq
+	}
+	return rec.EarlierDeliveredSeqs[sessionID]
+}
+
+// raiseDelivered raises the delivered sequence that rec holds for sessionID
+// to seq. It reports whether rec changed.
+func raiseDelivered(rec *ConversationState, sessionID string, seq uint64) bool {
+	if watermarkSession(rec) != sessionID {
+		return raiseEarlier(rec, sessionID, seq)
+	}
+	if seq <= rec.LastDeliveredSeq {
+		return false
+	}
+	rec.LastDeliveredSeq = seq
+	return true
+}
+
+// settleUndelivered removes seq from the undelivered events of sessionID. It
+// reports whether rec changed.
+func settleUndelivered(rec *ConversationState, sessionID string, seq uint64) bool {
+	ranges := rec.UndeliveredEvents[sessionID]
+	i := slices.IndexFunc(ranges, func(r SequenceRange) bool { return r.First <= seq && seq <= r.Last })
+	if i < 0 {
+		return false
+	}
+	var rest []SequenceRange
+	if r := ranges[i]; r.First < seq {
+		rest = append(rest, SequenceRange{First: r.First, Last: seq - 1})
+	}
+	if r := ranges[i]; seq < r.Last {
+		rest = append(rest, SequenceRange{First: seq + 1, Last: r.Last})
+	}
+	ranges = slices.Replace(ranges, i, i+1, rest...)
+	if len(ranges) == 0 {
+		delete(rec.UndeliveredEvents, sessionID)
+		return true
+	}
+	rec.UndeliveredEvents[sessionID] = ranges
+	return true
 }
 
 // advanceLocked raises rec's watermark to seq and saves the record. The
@@ -263,8 +350,7 @@ func (m *SessionManager) ConversationsForSession(sessionID string) []*Conversati
 	out := make([]*ConversationState, 0)
 	for _, rec := range m.cache {
 		if rec.AttachedSessionID == sessionID {
-			cp := *rec
-			out = append(out, &cp)
+			out = append(out, rec.clone())
 		}
 	}
 	return out

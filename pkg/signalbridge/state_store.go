@@ -16,7 +16,6 @@ package signalbridge
 import (
 	"context"
 	"errors"
-	"maps"
 	"path/filepath"
 	"sync"
 	"time"
@@ -214,15 +213,7 @@ func (s *MemoryStateStore) LoadConversation(conversationID string) (*Conversatio
 	if !ok {
 		return nil, &Error{Op: "signalbridge.MemoryStateStore.LoadConversation", Kind: ErrKindNotFound, Msg: conversationID}
 	}
-	cp := *rec
-	if rec.InvocationTimestamps != nil {
-		cp.InvocationTimestamps = make(map[string]int64, len(rec.InvocationTimestamps))
-		for k, v := range rec.InvocationTimestamps {
-			cp.InvocationTimestamps[k] = v
-		}
-	}
-	cp.EarlierDeliveredSeqs = maps.Clone(rec.EarlierDeliveredSeqs)
-	return &cp, nil
+	return rec.clone(), nil
 }
 
 // SaveConversation implements StateStore.
@@ -233,7 +224,7 @@ func (s *MemoryStateStore) SaveConversation(state *ConversationState) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	state.UpdatedAt = time.Now().UTC()
-	s.conversations[state.ConversationID] = state
+	s.conversations[state.ConversationID] = state.clone()
 	return nil
 }
 
@@ -243,8 +234,7 @@ func (s *MemoryStateStore) ListConversations() ([]*ConversationState, error) {
 	defer s.mu.Unlock()
 	out := make([]*ConversationState, 0, len(s.conversations))
 	for _, r := range s.conversations {
-		cp := *r
-		out = append(out, &cp)
+		out = append(out, r.clone())
 	}
 	return out, nil
 }

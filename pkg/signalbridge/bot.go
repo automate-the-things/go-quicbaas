@@ -74,11 +74,12 @@ type OrchestratorBot struct {
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
 
-	// subscriptions tracks the per-session event-forward goroutines so
-	// detach + session closure can cancel only that branch without
-	// tearing down the whole bot.
+	// subscriptions holds the latest event forwarder of each conversation,
+	// by conversation ID, so detach + session closure can cancel only that
+	// branch without tearing down the whole bot. A cancelled one stays until
+	// it is replaced: its successor waits for it to end.
 	subsMu        sync.Mutex
-	subscriptions map[string]context.CancelFunc
+	subscriptions map[string]*eventSubscription
 
 	running atomic.Bool
 
@@ -86,6 +87,28 @@ type OrchestratorBot struct {
 	// running and before its cancel func is stored. Tests use it to land
 	// a Stop in that window.
 	onRunning func()
+}
+
+// eventSubscription is one goroutine that forwards the events of a session
+// to a conversation. OrchestratorBot.subsMu guards stopped.
+type eventSubscription struct {
+	sessionID string
+	cancel    context.CancelFunc
+	stopped   bool
+	done      chan struct{} // closed when the goroutine has ended
+}
+
+// forwards reports whether s still forwards the events of sessionID.
+func (s *eventSubscription) forwards(sessionID string) bool {
+	if s.stopped || s.sessionID != sessionID {
+		return false
+	}
+	select {
+	case <-s.done:
+		return false
+	default:
+		return true
+	}
 }
 
 // NewOrchestratorBot validates the runtime and returns a bot ready to
@@ -125,7 +148,7 @@ func NewOrchestratorBot(rt BotConfigRuntime) (*OrchestratorBot, error) {
 		translator:    rt.Translator,
 		parser:        rt.Parser,
 		logger:        rt.Logger,
-		subscriptions: make(map[string]context.CancelFunc),
+		subscriptions: make(map[string]*eventSubscription),
 	}, nil
 }
 
@@ -151,7 +174,9 @@ func (b *OrchestratorBot) Run(ctx context.Context) error {
 
 	// Resume subscriptions for any session persisted as attached.
 	for _, sid := range b.manager.AttachedSessions() {
-		b.startEventSubscription(runCtx, sid)
+		for _, conv := range b.manager.ConversationsForSession(sid) {
+			b.startEventSubscription(runCtx, conv.ConversationID, conv.Kind, sid)
+		}
 	}
 
 	b.wg.Add(1)
@@ -164,8 +189,8 @@ func (b *OrchestratorBot) Run(ctx context.Context) error {
 	b.wg.Wait()
 
 	b.subsMu.Lock()
-	for _, c := range b.subscriptions {
-		c()
+	for _, sub := range b.subscriptions {
+		sub.cancel()
 	}
 	b.subscriptions = nil
 	b.subsMu.Unlock()
@@ -272,7 +297,7 @@ func (b *OrchestratorBot) spawnOrDispatch(ctx context.Context, msg InboundMessag
 	if err := b.manager.Attach(msg.ConversationID, resp.SessionID, msg.Kind, operator); err != nil {
 		return b.replyError(ctx, msg, "attached spawn: "+err.Error())
 	}
-	b.startEventSubscription(ctx, resp.SessionID)
+	b.startEventSubscription(ctx, msg.ConversationID, msg.Kind, resp.SessionID)
 	if intent.Goal != "" {
 		if _, err := b.orchestrator.PromptSession(ctx, &orchestratorSDK.PromptSessionRequest{
 			SessionID: resp.SessionID,
@@ -289,7 +314,7 @@ func (b *OrchestratorBot) attachOrDispatch(ctx context.Context, msg InboundMessa
 	if err := b.manager.Attach(msg.ConversationID, intent.SessionID, msg.Kind, operator); err != nil {
 		return b.replyError(ctx, msg, err.Error())
 	}
-	b.startEventSubscription(ctx, intent.SessionID)
+	b.startEventSubscription(ctx, msg.ConversationID, msg.Kind, intent.SessionID)
 	return b.reply(ctx, msg, fmt.Sprintf("🔗 attached to session %s", intent.SessionID))
 }
 
@@ -299,10 +324,12 @@ func (b *OrchestratorBot) detachOrDispatch(ctx context.Context, msg InboundMessa
 		return b.reply(ctx, msg, "(not attached)")
 	}
 	sid := state.AttachedSessionID
-	if err := b.manager.Detach(msg.ConversationID); err != nil {
+	err := b.manager.Detach(msg.ConversationID)
+	// The conversation is detached in memory even when the save failed.
+	b.stopEventSubscription(msg.ConversationID)
+	if err != nil {
 		return b.replyError(ctx, msg, err.Error())
 	}
-	b.maybeStopSubscription(sid)
 	return b.reply(ctx, msg, fmt.Sprintf("👋 detached from %s", sid))
 }
 
@@ -331,7 +358,7 @@ func (b *OrchestratorBot) closeOrDispatch(ctx context.Context, msg InboundMessag
 		return b.replyError(ctx, msg, "close failed: "+err.Error())
 	}
 	_ = b.manager.Detach(msg.ConversationID)
-	b.maybeStopSubscription(sid)
+	b.stopEventSubscription(msg.ConversationID)
 	return b.reply(ctx, msg, fmt.Sprintf("🛑 closed %s", sid))
 }
 
@@ -427,45 +454,64 @@ func (b *OrchestratorBot) unknownOrDispatch(ctx context.Context, msg InboundMess
 	return b.replyUnknown(ctx, msg)
 }
 
-// startEventSubscription launches a goroutine that forwards events
-// for sessionID to all conversations attached to it.
-func (b *OrchestratorBot) startEventSubscription(ctx context.Context, sessionID string) {
+// startEventSubscription launches a goroutine that forwards the events of
+// sessionID to the conversation, unless one does so already.
+func (b *OrchestratorBot) startEventSubscription(ctx context.Context, conversationID string, kind ConversationKind, sessionID string) {
 	b.subsMu.Lock()
 	defer b.subsMu.Unlock()
-	if _, exists := b.subscriptions[sessionID]; exists {
-		return
+	var previous <-chan struct{}
+	if prev := b.subscriptions[conversationID]; prev != nil {
+		if prev.forwards(sessionID) {
+			return
+		}
+		prev.cancel()
+		previous = prev.done
 	}
 	subCtx, cancel := context.WithCancel(ctx)
-	b.subscriptions[sessionID] = cancel
+	sub := &eventSubscription{sessionID: sessionID, cancel: cancel, done: make(chan struct{})}
+	b.subscriptions[conversationID] = sub
 
-	watermark := uint64(0)
-	for _, conv := range b.manager.ConversationsForSession(sessionID) {
-		if conv.LastDeliveredSeq > watermark {
-			watermark = conv.LastDeliveredSeq
-		}
-	}
-
-	req := &orchestratorSDK.SubscribeSessionEventsRequest{
-		TenantID:     b.cfg.TenantID,
-		SessionID:    sessionID,
-		FromSequence: watermark + 1,
-		Follow:       true,
-	}
-	ch, err := b.orchestrator.SubscribeSessionEvents(subCtx, req)
-	if err != nil {
-		b.logger.WithError(err).Warn("signalbridge: subscribe failed", "session_id", sessionID)
-		cancel()
-		delete(b.subscriptions, sessionID)
-		return
-	}
 	b.wg.Add(1)
-	go b.forwardLoop(subCtx, sessionID, ch)
+	go func() {
+		defer b.wg.Done()
+		defer close(sub.done)
+		defer cancel()
+		// The previous forwarder may have sent an event that it has not
+		// recorded yet. The position is read after it has ended, or that
+		// event would be sent twice. The wait has no other exit: this
+		// forwarder's own successor relies on it.
+		if previous != nil {
+			<-previous
+		}
+		b.forwardEvents(subCtx, conversationID, kind, sessionID)
+	}()
 }
 
-// forwardLoop drains session events into the event translator for
-// every attached conversation, then advances the watermark.
-func (b *OrchestratorBot) forwardLoop(ctx context.Context, sessionID string, ch <-chan *orchestratorSDK.SessionEventEnvelope) {
-	defer b.wg.Done()
+// forwardEvents subscribes to sessionID from the first event owed to the
+// conversation and forwards until the stream ends or ctx is cancelled.
+func (b *OrchestratorBot) forwardEvents(ctx context.Context, conversationID string, kind ConversationKind, sessionID string) {
+	if ctx.Err() != nil {
+		return
+	}
+	ch, err := b.orchestrator.SubscribeSessionEvents(ctx, &orchestratorSDK.SubscribeSessionEventsRequest{
+		TenantID:     b.cfg.TenantID,
+		SessionID:    sessionID,
+		FromSequence: b.manager.firstOwed(conversationID, sessionID),
+		Follow:       true,
+	})
+	if err != nil {
+		b.logger.WithError(err).Warn("signalbridge: subscribe failed",
+			"conversation_id", conversationID,
+			"session_id", sessionID,
+		)
+		return
+	}
+	b.forwardLoop(ctx, conversationID, kind, sessionID, ch)
+}
+
+// forwardLoop drains session events to the conversation until the stream
+// ends or ctx is cancelled.
+func (b *OrchestratorBot) forwardLoop(ctx context.Context, conversationID string, kind ConversationKind, sessionID string, ch <-chan *orchestratorSDK.SessionEventEnvelope) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -474,44 +520,57 @@ func (b *OrchestratorBot) forwardLoop(ctx context.Context, sessionID string, ch 
 			if !ok {
 				return
 			}
+			// Both cases can be ready: nothing is sent after a detach.
+			if ctx.Err() != nil {
+				return
+			}
 			if env.Err != nil {
 				b.logger.WithError(env.Err).Warn("signalbridge: session event stream failed", "session_id", sessionID)
 				return
 			}
-			for _, conv := range b.manager.ConversationsForSession(sessionID) {
-				// Exactly-once: skip envelopes at or below watermark.
-				if env.Sequence <= conv.LastDeliveredSeq {
-					continue
-				}
-				if err := b.translator.Translate(ctx, conv.ConversationID, conv.Kind, env); err != nil {
-					b.logger.WithError(err).Warn("signalbridge: translate failed",
-						"session_id", sessionID,
-						"sequence", env.Sequence,
-					)
-					continue
-				}
-				if err := b.manager.advanceSessionWatermark(conv.ConversationID, sessionID, env.Sequence); err != nil {
-					b.logger.WithError(err).Warn("signalbridge: watermark advance failed",
-						"conversation_id", conv.ConversationID,
-					)
-				}
+			// Exactly-once: skip envelopes that were delivered before.
+			if b.manager.owes(conversationID, sessionID, env.Sequence) {
+				b.forwardEvent(ctx, conversationID, kind, sessionID, env)
 			}
 		}
 	}
 }
 
-// maybeStopSubscription cancels a per-session subscription once no
-// conversation is still attached.
-func (b *OrchestratorBot) maybeStopSubscription(sessionID string) {
-	if convs := b.manager.ConversationsForSession(sessionID); len(convs) > 0 {
-		return
+// forwardEvent sends one event to the conversation and records the outcome.
+func (b *OrchestratorBot) forwardEvent(ctx context.Context, conversationID string, kind ConversationKind, sessionID string, env *orchestratorSDK.SessionEventEnvelope) {
+	record := b.manager.advanceSessionWatermark
+	if err := b.translator.Translate(ctx, conversationID, kind, env); err != nil {
+		b.logger.WithError(err).Warn("signalbridge: translate failed",
+			"conversation_id", conversationID,
+			"session_id", sessionID,
+			"sequence", env.Sequence,
+		)
+		if ctx.Err() != nil {
+			// Cut off by a detach or a stop: the position stays before it.
+			return
+		}
+		// An event that cannot be decoded is not owed: sending it again
+		// would fail the same way.
+		if _, decodeErr := env.Event(); decodeErr == nil {
+			record = b.manager.recordUndelivered
+		}
 	}
+	if err := record(conversationID, sessionID, env.Sequence); err != nil {
+		b.logger.WithError(err).Warn("signalbridge: delivery position not saved",
+			"conversation_id", conversationID,
+			"session_id", sessionID,
+			"sequence", env.Sequence,
+		)
+	}
+}
+
+// stopEventSubscription cancels the event forwarder of the conversation.
+func (b *OrchestratorBot) stopEventSubscription(conversationID string) {
 	b.subsMu.Lock()
 	defer b.subsMu.Unlock()
-	cancel, ok := b.subscriptions[sessionID]
-	if ok {
-		cancel()
-		delete(b.subscriptions, sessionID)
+	if sub := b.subscriptions[conversationID]; sub != nil {
+		sub.stopped = true
+		sub.cancel()
 	}
 }
 
