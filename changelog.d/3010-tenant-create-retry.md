@@ -12,13 +12,25 @@
   another tenant answers `409` and leaves it untouched. A `DELETE` of an ID
   that has no tenant record answers `404` without touching the engine, and a
   `DELETE` marks the tenant `deleting` and removes its record last (#3010).
+- A tenant `DELETE` marks the tenant before it removes anything. One that stops
+  part-way leaves the tenant listed as `deleting`, and sending it again
+  finishes the removal. A `DELETE` of an unfinished tenant whose ID the engine
+  holds as another tenant removes only the unfinished tenant's record. When two
+  `DELETE`s of a tenant overlap, the later one goes on and the earlier one
+  answers `409`, or succeeds when the tenant is already gone (#3010).
+- The access policies of a tenant apply until its `DELETE` has finished. When
+  they can no longer be loaded, every request in that tenant is denied except
+  those on its barrier and its `DELETE`, which platform-wide policies and roles
+  decide. The policies of the other tenants load as before (#3010).
 - A repeated tenant create or a `DELETE` answers `409` while another request,
   on any node, is still creating the tenant; after a node was lost this can
   last up to five minutes. After a leader election interrupted the engine's own
   create, both answer `409` for up to one minute, so that a `DELETE` cannot miss
-  an engine tenant that is made late. Only a leader election keeps the ID: a cancelled
-  create is rolled back, and a create the engine refuses leaves the ID free,
-  unless a leader election interrupted an earlier try of the same create.
+  an engine tenant that is made late. Only a leader election, or a deadline
+  that the engine reports for its own create, keeps the ID: a cancelled create
+  is rolled back, and a create the engine refuses leaves the ID free, unless an
+  earlier try of the same create was interrupted. A rollback that cannot remove
+  the tenant's contents stops there and keeps the tenant listed.
   A create whose last write landed although a leader election hid the answer
   returns the tenant (#3010).
 - Creating a project in a tenant whose creation has not finished answers `409`
