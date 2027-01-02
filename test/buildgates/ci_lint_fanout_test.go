@@ -440,3 +440,65 @@ esac
 		t.Errorf("make proto-breaking ran without the baseline: %s", got)
 	}
 }
+
+// lintScopeHolds evaluates a step's `if:` for one answer of the affected
+// selection. It knows the terms the gate's steps use and fails t on any other,
+// so a condition it does not understand is never taken to hold.
+func lintScopeHolds(t *testing.T, cond, scope, pkgs string) bool {
+	t.Helper()
+	expr, ok := strings.CutPrefix(cond, "${{ ")
+	expr, ok2 := strings.CutSuffix(expr, " }}")
+	if !ok || !ok2 {
+		t.Fatalf("condition %q is not one expression", cond)
+	}
+	holds := true
+	for _, term := range strings.Split(expr, " && ") {
+		switch term {
+		case "!cancelled()", "env.TOOLCHAIN_IMAGE != ''":
+		case "steps.affected.outputs.scope != 'scoped'":
+			holds = holds && scope != "scoped"
+		case "steps.affected.outputs.scope == 'scoped'":
+			holds = holds && scope == "scoped"
+		case "steps.affected.outputs.pkgs != ''":
+			holds = holds && pkgs != ""
+		case "steps.affected.outputs.pkgs == ''":
+			holds = holds && pkgs == ""
+		default:
+			t.Fatalf("condition %q has the unknown term %q", cond, term)
+		}
+	}
+	return holds
+}
+
+// TestLintJobRunsThePublicSurfaceGateOnce checks that one step of the lint job,
+// and only one, runs the public-surface gate for every answer of the affected
+// selection: a pull request that touches no Go package can still change a
+// TypeScript type or a proto.
+func TestLintJobRunsThePublicSurfaceGateOnce(t *testing.T) {
+	steps := lintGateSteps(t)
+	for _, c := range []struct{ name, scope, pkgs string }{
+		{"no selection (not a pull request)", "", ""},
+		{"full", "full", ""},
+		{"scoped to packages", "scoped", "./pkg/api/rest"},
+		{"scoped and empty", "scoped", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var ran []string
+			for _, s := range steps {
+				cond := mapValue(s, "if")
+				if cond == nil {
+					t.Fatal("a step that runs the gate has no condition")
+				}
+				if mapValue(s, "continue-on-error") != nil {
+					t.Error("a step that runs the gate is advisory")
+				}
+				if lintScopeHolds(t, cond.Value, c.scope, c.pkgs) {
+					ran = append(ran, mapValue(s, "name").Value)
+				}
+			}
+			if len(ran) != 1 {
+				t.Errorf("steps %q run the gate, want exactly one", ran)
+			}
+		})
+	}
+}
