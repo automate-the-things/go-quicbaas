@@ -15,6 +15,7 @@ package cache
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -119,23 +120,102 @@ func TestCleanup_OffToOn(t *testing.T) {
 }
 
 func TestCleanup_OnToOffToOn(t *testing.T) {
-	// No tick can be under way when the cleanup is turned off: the first
-	// interval never passes in this test.
+	synctest.Test(t, func(t *testing.T) {
+		cm := newCleanupManager(t, time.Hour, time.Minute)
+		addExpired(cm, "key")
+		updateCleanup(t, cm, 0, time.Minute)
+
+		// The first deadlines pass while the cleanup is off.
+		time.Sleep(3*time.Minute + time.Second)
+		synctest.Wait()
+		require.Equal(t, 1, cm.Stats().L1Size, "the cleanup ran although it was turned off")
+
+		updateCleanup(t, cm, time.Hour, time.Minute)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		require.Zero(t, cm.Stats().L1Size, "the cleanup did not run after it was turned on again")
+	})
+}
+
+func TestCleanup_TTLChangesDoNotPostponeSweep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cm := newCleanupManager(t, time.Hour, time.Minute)
+		addExpired(cm, "key")
+
+		time.Sleep(40 * time.Second)
+		updateCleanup(t, cm, 2*time.Hour, time.Minute)
+		synctest.Wait()
+		require.Equal(t, 1, cm.Stats().L1Size, "the cleanup ran before its interval had passed")
+
+		time.Sleep(20 * time.Second)
+		synctest.Wait()
+		require.Zero(t, cm.Stats().L1Size, "the change of the time to live put the sweep off")
+
+		// Changes keep coming every 40 seconds, faster than the interval. An
+		// entry is gone at the latest one interval after it was added.
+		time.Sleep(20 * time.Second)
+		for i := 1; i <= 6; i++ {
+			updateCleanup(t, cm, time.Duration(i)*time.Hour, time.Minute)
+			if i%3 == 1 {
+				addExpired(cm, "key")
+			}
+			time.Sleep(40 * time.Second)
+			if i%3 == 2 {
+				synctest.Wait()
+				require.Zero(t, cm.Stats().L1Size, "a later change of the time to live put the sweep off")
+			}
+		}
+	})
+}
+
+func TestCleanup_SweepKeepsEvictionOrder(t *testing.T) {
 	cm := newCleanupManager(t, time.Hour, time.Hour)
-	addExpired(cm, "key")
-	updateCleanup(t, cm, 0, cleanupTestTick)
-
-	// A second manager with the same interval cleans up several times in a
-	// row. A cleanup that was still on would have run in that time.
-	witness := newCleanupManager(t, time.Hour, cleanupTestTick)
-	for range 5 {
-		addExpired(witness, "key")
-		requireCleaned(t, witness, "in the manager whose cleanup is on")
+	for i := range cm.l1Cache.Cap() {
+		require.NoError(t, cm.Set(t.Context(), string(rune('a'+i)), []byte("value")))
 	}
-	require.Equal(t, 1, cm.Stats().L1Size, "the cleanup ran although it was turned off")
 
-	updateCleanup(t, cm, time.Hour, cleanupTestTick)
-	requireCleaned(t, cm, "after the cleanup was turned on again")
+	// The sweep visits the keys in the random order of a map, so a sweep that
+	// marks them as used all but certainly changes the order.
+	cm.performCleanup()
+
+	require.Equal(t, cm.l1Cache.Cap(), cm.l1Cache.Len(), "the sweep removed a live entry")
+	for i := range cm.l1Cache.Cap() {
+		oldest, _, ok := cm.l1Cache.GetOldest()
+		require.True(t, ok)
+		require.Equal(t, string(rune('a'+i)), oldest, "the sweep changed which entry is evicted next")
+		cm.l1Cache.Remove(oldest)
+	}
+}
+
+func TestEviction_DoesNotWaitForManagerLock(t *testing.T) {
+	l2 := NewMockL2Cache()
+	cm, err := NewManager(Config{
+		L1Size: 1, L1TTL: time.Hour, CleanupInterval: time.Hour,
+		L2Cache: l2, L2TTL: time.Hour, WritePolicy: WriteBack,
+	}, testLogger(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, cm.Close()) })
+	require.NoError(t, cm.Set(t.Context(), "first", []byte("value")))
+
+	// UpdateConfig holds this lock while it waits for the lock of the LRU, so
+	// an eviction that waits for it would never end.
+	evicted := make(chan struct{})
+	cm.mu.Lock()
+	go func() {
+		defer close(evicted)
+		cm.l1Cache.Add("second", &Entry{Value: []byte("value")})
+	}()
+	ended := false
+	select {
+	case <-evicted:
+		ended = true
+	case <-time.After(cleanupTestWait):
+	}
+	cm.mu.Unlock()
+	require.True(t, ended, "the eviction waits for the lock of the manager")
+
+	poll.Until(t, cleanupTestWait, func() bool { return l2.Len() == 1 },
+		"the evicted entry was never written back")
 }
 
 func TestCleanup_CloseEndsGoroutine(t *testing.T) {

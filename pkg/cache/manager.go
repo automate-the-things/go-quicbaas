@@ -18,6 +18,7 @@ package cache
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -51,6 +52,10 @@ type CacheManager struct {
 	stopCh        chan struct{}
 	cleanupDone   chan struct{}
 	cleanupTicker *time.Ticker
+
+	// l2TTL is config.L2TTL in nanoseconds. An eviction reads it while it
+	// holds the lock of the LRU, where it must not wait for mu.
+	l2TTL atomic.Int64
 }
 
 // Config defines the cache manager configuration.
@@ -119,6 +124,8 @@ func NewManager(config Config, log interfaces.Logger) (*CacheManager, error) {
 		cleanupDone: make(chan struct{}),
 	}
 
+	cm.l2TTL.Store(int64(config.L2TTL))
+
 	// Setup WriteBack eviction callback if configured
 	if config.L2Cache != nil && config.WritePolicy == WriteBack {
 		l1Cache.SetEvictCallback(cm.onL1Eviction)
@@ -148,16 +155,14 @@ func NewManager(config Config, log interfaces.Logger) (*CacheManager, error) {
 
 // onL1Eviction is called when an entry is evicted from L1 cache.
 // This callback is invoked synchronously under lock, so it delegates
-// the L2 write to a background goroutine to avoid blocking.
+// the L2 write to a background goroutine to avoid blocking. It must not take
+// cm.mu: UpdateConfig holds cm.mu while it waits for the lock of the LRU.
 func (cm *CacheManager) onL1Eviction(key string, entry *Entry) {
 	if cm.l2Cache == nil {
 		return
 	}
 
-	// Get L2 TTL while we can safely read config
-	cm.mu.RLock()
-	l2TTL := cm.config.L2TTL
-	cm.mu.RUnlock()
+	l2TTL := time.Duration(cm.l2TTL.Load())
 
 	// Make a copy of the value to avoid race conditions
 	valueCopy := make([]byte, len(entry.Value))
@@ -197,9 +202,10 @@ func (cm *CacheManager) Get(ctx context.Context, key string) ([]byte, error) {
 			cm.logger.WithField("key", key).Debug("L1 cache hit")
 			return entry.Value, nil
 		}
-		// Remove expired entry
-		cm.l1Cache.Remove(key)
-		cm.incrementMetric("l1_expired")
+		// Remove the entry unless a new value replaced it in the meantime
+		if cm.l1Cache.RemoveIfExpired(key) {
+			cm.incrementMetric("l1_expired")
+		}
 	}
 
 	cm.incrementMetric("l1_misses")
@@ -381,6 +387,9 @@ func (cm *CacheManager) UpdateConfig(config *Config) error {
 
 	oldConfig := cm.config
 
+	// Before the resize, so that the entries it evicts get the new value
+	cm.l2TTL.Store(int64(config.L2TTL))
+
 	// Check if L1 size changed
 	if config.L1Size != oldConfig.L1Size {
 		cm.l1Cache.Resize(config.L1Size)
@@ -412,7 +421,7 @@ func (cm *CacheManager) UpdateConfig(config *Config) error {
 
 	// Apply the new cleanup schedule if interval or TTL changed
 	if needsCleanupRestart || needsTTLRestart {
-		cm.restartCleanupTicker()
+		cm.restartCleanupTicker(&oldConfig)
 		cm.logger.WithFields(map[string]interface{}{
 			"cleanup_interval": config.CleanupInterval,
 			"ttl":              config.L1TTL,
@@ -433,8 +442,11 @@ func (cm *CacheManager) startCleanup() {
 // The goroutine waits on the channel of one ticker for its whole life, so the
 // ticker is reset or stopped and never replaced. A goroutine starts here when
 // the manager had none because it was created without an L1 TTL.
+// A running ticker is reset only when the interval differs from that of
+// previous: changes of the L1 TTL alone would otherwise put the next sweep off
+// for as long as they keep coming.
 // Must be called with lock held.
-func (cm *CacheManager) restartCleanupTicker() {
+func (cm *CacheManager) restartCleanupTicker(previous *Config) {
 	select {
 	case <-cm.stopCh:
 		// Closed: nothing may start again.
@@ -448,7 +460,10 @@ func (cm *CacheManager) restartCleanupTicker() {
 		cm.cleanupDone = make(chan struct{})
 		cm.startCleanup()
 	case enabled:
-		cm.cleanupTicker.Reset(cm.config.CleanupInterval)
+		wasOff := previous.L1TTL <= 0
+		if wasOff || previous.CleanupInterval != cm.config.CleanupInterval {
+			cm.cleanupTicker.Reset(cm.config.CleanupInterval)
+		}
 	case cm.cleanupTicker != nil:
 		cm.cleanupTicker.Stop()
 	}
@@ -547,11 +562,8 @@ func (cm *CacheManager) performCleanup() {
 	keys := cm.l1Cache.Keys()
 
 	for _, key := range keys {
-		if entry, ok := cm.l1Cache.Get(key); ok {
-			if entry.IsExpired() {
-				cm.l1Cache.Remove(key)
-				expiredCount++
-			}
+		if cm.l1Cache.RemoveIfExpired(key) {
+			expiredCount++
 		}
 	}
 
