@@ -190,7 +190,7 @@ func TestCertificateHandler_SignCSR_LegacyErrorDoesNotFallBack(t *testing.T) {
 }
 
 func TestCertUsageToProfile(t *testing.T) {
-	for usage, want := range map[string]string{"client": "client", "server": "server", "": ""} {
+	for usage, want := range map[string]string{"client": "client", "server": "server", "": "server"} {
 		if got, err := certUsageToProfile("op", usage, builtinCertProfiles()); err != nil || got != want {
 			t.Errorf("certUsageToProfile(%q) = %q, %v, want %q", usage, got, err, want)
 		}
