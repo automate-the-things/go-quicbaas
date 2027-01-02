@@ -14,6 +14,7 @@
 package sdlc
 
 import (
+	"context"
 	"errors"
 	"path"
 	"strings"
@@ -396,12 +397,13 @@ func TestWorkspaceUnfitParkReason_NamesTheFaultAndCarriesTheOperatorCondition(t 
 	}
 }
 
-// TestWorkspaceUnfitParkReason_AFailedCloneNamesOnlyTheSubcommand: a context
+// TestWorkspaceUnfitParkReason_AFailedCloneNamesNoPartOfTheCommand: a context
 // repository can be private, and the park is posted on the forge issue. The
 // clone's arguments name the remote's host and path and the directory it was
-// cloned into, so the park says only which git subcommand failed and how it
-// exited; the full command stays on the job's audit trail.
-func TestWorkspaceUnfitParkReason_AFailedCloneNamesOnlyTheSubcommand(t *testing.T) {
+// cloned into, so the park says only that a git command of the checkout failed
+// and how it exited; the full command, with its subcommand, stays on the job's
+// audit trail.
+func TestWorkspaceUnfitParkReason_AFailedCloneNamesNoPartOfTheCommand(t *testing.T) {
 	const url = "https://private.example/team/secret.git"
 	fault := &CheckoutCommandError{
 		TaskID: testTask,
@@ -414,13 +416,46 @@ func TestWorkspaceUnfitParkReason_AFailedCloneNamesOnlyTheSubcommand(t *testing.
 	if err != nil {
 		t.Fatalf("WorkspaceUnfitParkReason: %v", err)
 	}
-	want := "the checkout's git clone exited 128; what git printed is on the job's audit trail"
+	want := "the checkout's git command exited 128; the details are on the job's audit trail"
 	if !strings.Contains(reason, want) {
 		t.Fatalf("reason = %q, want it to carry %q", reason, want)
 	}
-	for _, leak := range []string{url, "private.example", "team/secret", "/work/ctx", "--origin", "credential"} {
+	for _, leak := range []string{"git clone", url, "private.example", "team/secret", "/work/ctx", "--origin", "credential"} {
 		if strings.Contains(reason, leak) {
 			t.Fatalf("reason = %q, publishes %q from the clone's command", reason, leak)
+		}
+	}
+}
+
+// TestWorkspaceUnfitParkReason_TheAuditTrailHoldsTheRefusedCommand: the park
+// sends its reader to the job's audit trail, so the refused command is there
+// whole while the park of the same error names no part of it.
+func TestWorkspaceUnfitParkReason_TheAuditTrailHoldsTheRefusedCommand(t *testing.T) {
+	rig := newRunnerRig(t)
+	run := newRunnerRun(t, rig)
+	rig.container.cloneErr = errors.New("fatal: could not read from remote repository")
+	spec := testWorkspaceSpec(t, true)
+	fault := containerCheckout{
+		job: run.job, sessionID: run.sessionID, spec: spec,
+		project: testOrchProject(), taskID: testTask,
+	}.Make(context.Background())
+	var refused *CheckoutCommandError
+	if !errors.As(fault, &refused) {
+		t.Fatalf("Make = %T %v, want a CheckoutCommandError", fault, fault)
+	}
+	records := strings.Join(rig.auditDetails(auditCheckout), "\n")
+	for _, want := range []string{"$ git " + refused.Command + "\n", " clone --origin ", spec.Project.RepoURL} {
+		if !strings.Contains(records, want) {
+			t.Errorf("the checkout record lacks %q:\n%s", want, records)
+		}
+	}
+	reason, err := WorkspaceUnfitParkReason(sdlcPrompts, fault)
+	if err != nil {
+		t.Fatalf("WorkspaceUnfitParkReason: %v", err)
+	}
+	for _, leak := range []string{"git clone", "--origin", spec.Project.RepoURL} {
+		if strings.Contains(reason, leak) {
+			t.Errorf("reason = %q, publishes %q from the refused command", reason, leak)
 		}
 	}
 }

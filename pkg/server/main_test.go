@@ -23,7 +23,11 @@ import (
 // parallel and many without stopping the node they start, so the
 // one-node-per-process guard would refuse them. The guard's own tests
 // (qrdb_node_slot_test.go) swap a real slot in.
+//
+// After the tests it fails the binary when a scheduler engine still runs: a
+// test that started a service must close it (closeStartedService).
 func TestMain(m *testing.M) {
 	activeNodeSlot.Store(&nodeSlot{unbounded: true})
-	os.Exit(m.Run())
+	code := m.Run()
+	os.Exit(checkSchedulerEngines(os.Stderr, code))
 }

@@ -254,7 +254,7 @@ On success the server answers `302 Found` to `redirect_uri` with `code`,
 `state` (when sent) and `iss` (the issuer) added to any query the registered
 URI already has.
 
-Errors follow draft-ietf-oauth-v2-1-16 §4.1.2.1:
+Errors follow draft-ietf-oauth-v2-1-18 §4.1.2.1:
 
 - When `client_id` is missing or unknown, or `redirect_uri` is missing or not
   registered for the client, the server never redirects: it answers `400`
@@ -575,6 +575,12 @@ Content-Type: application/json
   }
 }
 ```
+
+`roles` names at least one role. An account with no role is permitted nothing,
+so a create whose `roles` is absent, empty or only blank names is refused
+before anything is written: `400` on REST and QUIC, `InvalidArgument` on gRPC
+and the Unix socket, an invalid-input error on MCP, and an `ErrInvalidInput`
+error on the embedded transport.
 
 A user carries no group list, and quicbaas keeps no groups: identity is qrdb's,
 and a role binding is the grouping it offers. The OIDC `groups` claim carries
@@ -1151,7 +1157,7 @@ All errors follow this format:
 
 `invalid_client` from the token and introspection endpoints is a `401`. When
 the client authenticated with HTTP Basic, the response also carries
-`WWW-Authenticate: Basic realm="oauth2"` (draft-ietf-oauth-v2-1-16 §3.2.4).
+`WWW-Authenticate: Basic realm="oauth2"` (draft-ietf-oauth-v2-1-18 §3.2.4).
 
 ### API Errors
 
