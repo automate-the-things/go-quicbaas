@@ -857,6 +857,26 @@ func TestTenantRoutingKVStore_ScanCallbackErrorStops(t *testing.T) {
 	}
 }
 
+// A context the callback cancels ends the walk before the next key, and the
+// scan reports the cancellation instead of success.
+func TestTenantRoutingKVStore_ScanStopsWhenContextCancelled(t *testing.T) {
+	kv, _, ctx := newShufflingRoutingStore(t, orderTestKeys[:2]...)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var got []string
+	err := kv.Scan(ctx, "__iam:", func(k string, _ []byte) error {
+		got = append(got, k)
+		cancel()
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("Scan err = %v, want context.Canceled", err)
+	}
+	if want := orderTestKeys[:1]; !slices.Equal(got, want) {
+		t.Errorf("Scan visited %v, want %v", got, want)
+	}
+}
+
 // An error of the store comes back and the callback is never called.
 func TestTenantRoutingKVStore_ScanStoreErrorBeforeCallback(t *testing.T) {
 	kv, inner, ctx := newShufflingRoutingStore(t, orderTestKeys...)

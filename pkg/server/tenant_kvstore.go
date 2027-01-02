@@ -319,7 +319,9 @@ func (s *tenantRoutingKVStore) Delete(ctx context.Context, key string) error {
 // order would repeat one entry across pages and miss another. The pairs are
 // therefore collected first, each value copied because a store may reuse its
 // buffer, and sorted by key. An error of the store is returned before fn
-// runs; an error of fn ends the walk and is returned unchanged.
+// runs; an error of fn ends the walk and is returned unchanged. The context is
+// checked before each call of fn, so a cancelled one ends the walk with its
+// own error.
 func (s *tenantRoutingKVStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
 	store, err := s.resolve(ctx)
 	if err != nil {
@@ -338,6 +340,9 @@ func (s *tenantRoutingKVStore) Scan(ctx context.Context, prefix string, fn func(
 	}
 	slices.SortFunc(pairs, func(a, b pair) int { return strings.Compare(a.key, b.key) })
 	for _, p := range pairs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := fn(p.key, p.value); err != nil {
 			return err
 		}
