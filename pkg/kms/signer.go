@@ -27,7 +27,9 @@ import (
 	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/x509"
+	"fmt"
 	"io"
+	"strconv"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -64,14 +66,20 @@ func (s *kmsSigner) Public() crypto.PublicKey {
 	return s.publicKey
 }
 
-// Sign signs the digest using the KMS-backed private key. It honours
-// the opts hash function when present — RSA-PSS and RSA-PKCS1 callers
-// set opts.HashFunc(), and Ed25519 callers pass a zero Hash — the
-// backend is expected to match the algorithm we advertised via
-// signAlgorithm.
+// Sign signs the digest using the KMS-backed private key. The digest is
+// passed to the backend as it is and is not hashed again; an Ed25519
+// caller passes the message itself.
+//
+// The signer makes one signature form per key type: PKCS#1 v1.5 with
+// SHA-256 for RSA, ECDSA with the hash of the curve (SHA-256, SHA-384 or
+// SHA-512), and pure Ed25519. opts must name that form: its hash is the one
+// signAlgorithm uses, zero for Ed25519, and digest has the length of that
+// hash. RSA-PSS, Ed25519ph, Ed25519ctx and any other hash or digest length
+// are refused with ErrInvalidInput and an *UnsupportedSignerOptionsError
+// before the backend is called. Nil opts are read as a zero hash.
 //
 // The rand parameter is ignored: randomness is sourced by the backend.
-func (s *kmsSigner) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, error) {
+func (s *kmsSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 	if s == nil || s.svc == nil {
 		return nil, &errors.QBError{
 			Code: errors.ErrInternal,
@@ -79,7 +87,73 @@ func (s *kmsSigner) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts) ([]byt
 			Err:  ErrSignerNotInitialized,
 		}
 	}
+	if err := checkSignerOptions(s.signAlgorithm, digest, opts); err != nil {
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "kmsSigner.Sign",
+			Err:  err,
+		}
+	}
 	return s.svc.Sign(context.Background(), s.keyID, digest, s.signAlgorithm)
+}
+
+// checkSignerOptions reports whether a signature made with algorithm is the
+// one opts and digest ask for. The refusal is an
+// *UnsupportedSignerOptionsError.
+func checkSignerOptions(algorithm string, digest []byte, opts crypto.SignerOpts) error {
+	want, supported := signatureForm(algorithm)
+	refuse := func(requested string) error {
+		return &UnsupportedSignerOptionsError{Requested: requested, Supported: supported}
+	}
+	if supported == "" {
+		return refuse("a signature with algorithm " + strconv.Quote(algorithm))
+	}
+
+	// These two options name another signature form than their hash shows.
+	switch o := opts.(type) {
+	case *rsa.PSSOptions:
+		return refuse("RSA-PSS")
+	case *ed25519.Options:
+		if o.Context != "" {
+			return refuse("Ed25519 with a context")
+		}
+	}
+
+	var got crypto.Hash
+	if opts != nil {
+		got = opts.HashFunc()
+	}
+	if got != want {
+		if got == crypto.Hash(0) {
+			return refuse("no hash")
+		}
+		return refuse(got.String())
+	}
+	// Ed25519 signs a message of any length.
+	if want != crypto.Hash(0) && len(digest) != want.Size() {
+		return refuse(fmt.Sprintf("a %d-byte digest", len(digest)))
+	}
+	return nil
+}
+
+// signatureForm returns the hash an algorithm of signAlgorithmForKey uses
+// and the description of the signature it makes. The description is empty
+// for any other algorithm.
+func signatureForm(algorithm string) (crypto.Hash, string) {
+	switch algorithm {
+	case "SHA256withRSA":
+		return crypto.SHA256, "PKCS#1 v1.5 with SHA-256 over a 32-byte digest"
+	case "ECDSA-P256-SHA256":
+		return crypto.SHA256, "ECDSA with SHA-256 over a 32-byte digest"
+	case "ECDSA-P384-SHA384":
+		return crypto.SHA384, "ECDSA with SHA-384 over a 48-byte digest"
+	case "ECDSA-P521-SHA512":
+		return crypto.SHA512, "ECDSA with SHA-512 over a 64-byte digest"
+	case "Ed25519":
+		return crypto.Hash(0), "Ed25519 with no hash over the message"
+	default:
+		return crypto.Hash(0), ""
+	}
 }
 
 // Signer implements interfaces.KMSManager.Signer. It loads the stored

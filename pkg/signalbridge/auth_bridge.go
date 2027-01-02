@@ -15,7 +15,6 @@ package signalbridge
 
 import (
 	"context"
-	"sync"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
@@ -43,9 +42,8 @@ type AuthBridgeConfig struct {
 	// AuthModeImplicit. In that mode the Signal identity is recorded
 	// for audit but does not control QuicBaaS authorization.
 	ServiceAccount string
-	// Links is the current map from Signal ACI to an OperatorIdentity
-	// under AuthModeLinked. Empty when links have not yet been
-	// established.
+	// Links maps a Signal ACI to an OperatorIdentity under
+	// AuthModeLinked. A sender without an entry is refused.
 	Links map[string]OperatorIdentity
 	// AllowedGroups is the set of group conversation IDs that may issue
 	// commands under AuthModeGroupOnly.
@@ -53,12 +51,10 @@ type AuthBridgeConfig struct {
 }
 
 // defaultAuthBridge implements AuthBridge for the three documented
-// policies. Links and group allowlist are mutable behind a mutex so
-// tests and the runtime link command can update them without
-// recreating the bridge.
+// policies. The links and the group allowlist are those of the
+// configuration; changing them takes a new bridge.
 type defaultAuthBridge struct {
 	cfg AuthBridgeConfig
-	mu  sync.RWMutex
 }
 
 // NewAuthBridge constructs a bridge from cfg. Default mode is
@@ -96,9 +92,6 @@ func (a *defaultAuthBridge) ResolveOperator(ctx context.Context, signalID string
 	if signalID == "" {
 		return nil, newError(op, ErrKindInvalidInput, "signalID required")
 	}
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-
 	switch a.cfg.Mode {
 	case AuthModeImplicit:
 		return &OperatorIdentity{
@@ -142,33 +135,9 @@ func (a *defaultAuthBridge) ResolveOperator(ctx context.Context, signalID string
 
 // IsGroupCommandAllowed implements AuthBridge.
 func (a *defaultAuthBridge) IsGroupCommandAllowed(ctx context.Context, conversationID string) bool {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
 	if a.cfg.Mode != AuthModeGroupOnly {
 		return true
 	}
 	_, ok := a.cfg.AllowedGroups[conversationID]
 	return ok
-}
-
-// Link adds (or replaces) an entry in the linked-identity map. Used
-// by the `quicbaas signalbridge link` CLI subcommand to complete a
-// one-time verification handshake.
-func (a *defaultAuthBridge) Link(signalID string, ident OperatorIdentity) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.cfg.Links == nil {
-		a.cfg.Links = make(map[string]OperatorIdentity)
-	}
-	a.cfg.Links[signalID] = ident
-}
-
-// AllowGroup adds a conversation ID to the AuthModeGroupOnly allowlist.
-func (a *defaultAuthBridge) AllowGroup(conversationID string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.cfg.AllowedGroups == nil {
-		a.cfg.AllowedGroups = make(map[string]struct{})
-	}
-	a.cfg.AllowedGroups[conversationID] = struct{}{}
 }

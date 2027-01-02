@@ -81,14 +81,21 @@ func newCryptoService(cryptoManager interfaces.CryptoManager, kmsManager interfa
 	return svc
 }
 
-// checkKeyAuthz gates a crypto operation behind per-key authorization and
-// emits a key-use audit event.  When kmsSvc is nil or authzEnabled is false
+// checkKeyAuthz gates a crypto operation behind per-key authorization. The
+// operation records its key use itself (recordKeyUse).  When kmsSvc is nil or authzEnabled is false
 // the check is skipped (backward-compatible with existing deployments).
+// Every operation but "verify" refuses the policy signing key by name,
+// whether or not per-key authorization is enabled.
 func (t *cryptoService) checkKeyAuthz(ctx context.Context, keyID, operation string) error {
+	if operation != "verify" {
+		if err := refusePolicySigningKey(keyID, "crypto."+operation); err != nil {
+			return err
+		}
+	}
 	if !t.authzEnabled || t.kmsSvc == nil {
 		return nil
 	}
-	return t.kmsSvc.checkKeyAuthz(ctx, keyID, operation)
+	return t.kmsSvc.evaluateKeyAuthz(ctx, keyID, operation)
 }
 
 // scopeKeyID resolves a caller-supplied key id under the caller's tenant,
@@ -181,7 +188,7 @@ func (t *cryptoService) initMetrics() {
 // =============================================================================
 
 // Encrypt encrypts plaintext data using a named encryption key.
-func (t *cryptoService) Encrypt(ctx context.Context, req *EncryptRequest) (*EncryptResponse, error) {
+func (t *cryptoService) Encrypt(ctx context.Context, req *EncryptRequest) (resp *EncryptResponse, err error) {
 	start := time.Now()
 	defer func() {
 		t.metrics.operationDuration.With("encrypt").Observe(time.Since(start).Seconds())
@@ -202,6 +209,14 @@ func (t *cryptoService) Encrypt(ctx context.Context, req *EncryptRequest) (*Encr
 	if err != nil {
 		return nil, err
 	}
+
+	use := keyUse{operation: "encrypt"}
+	defer func() {
+		if resp != nil {
+			use.version = resp.KeyVersion
+		}
+		t.recordKeyUse(ctx, scopedKeyID, use, resp != nil, err)
+	}()
 
 	// Per-key authorization check (NIST 800-53 AC-3/AC-6, AU-2).
 	if err := t.checkKeyAuthz(ctx, scopedKeyID, "encrypt"); err != nil {
@@ -243,7 +258,7 @@ func (t *cryptoService) Encrypt(ctx context.Context, req *EncryptRequest) (*Encr
 
 	keyVersion := t.keyVersion(ctx, scopedKeyID, ciphertext)
 
-	resp := &EncryptResponse{
+	resp = &EncryptResponse{
 		KeyID:      req.KeyID,
 		KeyVersion: keyVersion,
 		Ciphertext: ciphertext,
@@ -515,7 +530,7 @@ func sharedBatchContext(contexts [][]byte) ([]byte, bool) {
 }
 
 // Decrypt decrypts ciphertext that was encrypted with a named key.
-func (t *cryptoService) Decrypt(ctx context.Context, req *DecryptRequest) (*DecryptResponse, error) {
+func (t *cryptoService) Decrypt(ctx context.Context, req *DecryptRequest) (resp *DecryptResponse, err error) {
 	start := time.Now()
 	defer func() {
 		t.metrics.operationDuration.With("decrypt").Observe(time.Since(start).Seconds())
@@ -536,6 +551,15 @@ func (t *cryptoService) Decrypt(ctx context.Context, req *DecryptRequest) (*Decr
 	if err != nil {
 		return nil, err
 	}
+
+	// The version the ciphertext names, else the one the request names.
+	use := keyUse{operation: "decrypt", version: ciphertextVersion(req.Ciphertext)}
+	if use.version == 0 {
+		use.version = req.KeyVersion
+	}
+	defer func() {
+		t.recordKeyUse(ctx, scopedKeyID, use, resp != nil, err)
+	}()
 
 	// Per-key authorization check (NIST 800-53 AC-3/AC-6, AU-2).
 	if err := t.checkKeyAuthz(ctx, scopedKeyID, "decrypt"); err != nil {
@@ -605,7 +629,7 @@ func (t *cryptoService) Decrypt(ctx context.Context, req *DecryptRequest) (*Decr
 	}
 
 	// Use provided key version or default
-	resp := &DecryptResponse{
+	resp = &DecryptResponse{
 		KeyID:      req.KeyID,
 		KeyVersion: keyVersion,
 		Plaintext:  plaintext,
@@ -626,7 +650,7 @@ func (t *cryptoService) Decrypt(ctx context.Context, req *DecryptRequest) (*Decr
 }
 
 // Rewrap re-encrypts ciphertext with the latest version of the key.
-func (t *cryptoService) Rewrap(ctx context.Context, req *RewrapRequest) (*RewrapResponse, error) {
+func (t *cryptoService) Rewrap(ctx context.Context, req *RewrapRequest) (resp *RewrapResponse, err error) {
 	start := time.Now()
 	defer func() {
 		t.metrics.operationDuration.With("rewrap").Observe(time.Since(start).Seconds())
@@ -648,12 +672,27 @@ func (t *cryptoService) Rewrap(ctx context.Context, req *RewrapRequest) (*Rewrap
 		return nil, err
 	}
 
+	// A rewrap uses the key twice. When one of the two is refused, only
+	// that one is recorded.
+	decryptUse := keyUse{operation: "decrypt", version: ciphertextVersion(req.Ciphertext)}
+	encryptUse := keyUse{operation: "encrypt"}
+	uses := []*keyUse{&decryptUse, &encryptUse}
+	defer func() {
+		if resp != nil {
+			encryptUse.version = resp.NewKeyVersion
+		}
+		for _, use := range uses {
+			t.recordKeyUse(ctx, scopedKeyID, *use, resp != nil, err)
+		}
+	}()
+
 	// Per-key authorization check (NIST 800-53 AC-3/AC-6, AU-2). A rewrap
 	// decrypts under the source key version and encrypts under the
 	// destination; both are versions of the one key the request names, and a
 	// per-key check names a key, not a version, so both checks run on it.
-	for _, operation := range []string{"decrypt", "encrypt"} {
-		if err := t.checkKeyAuthz(ctx, scopedKeyID, operation); err != nil {
+	for _, use := range uses {
+		if err := t.checkKeyAuthz(ctx, scopedKeyID, use.operation); err != nil {
+			uses = []*keyUse{use}
 			t.metrics.encryptOperationsTotal.With(req.KeyID, "authz_denied").Inc()
 			t.metrics.errorsByType.With("authz_error").Inc()
 			return nil, err
@@ -698,7 +737,7 @@ func (t *cryptoService) Rewrap(ctx context.Context, req *RewrapRequest) (*Rewrap
 	if v, err := kms.CiphertextKeyVersion(req.Ciphertext); err == nil {
 		oldKeyVersion = v
 	}
-	resp := &RewrapResponse{
+	resp = &RewrapResponse{
 		KeyID:         req.KeyID,
 		OldKeyVersion: oldKeyVersion,
 		NewKeyVersion: t.keyVersion(ctx, scopedKeyID, newCiphertext),
@@ -725,7 +764,7 @@ func (t *cryptoService) Rewrap(ctx context.Context, req *RewrapRequest) (*Rewrap
 // =============================================================================
 
 // EncryptBatch performs multiple encrypt operations in a single request.
-func (t *cryptoService) EncryptBatch(ctx context.Context, req *EncryptBatchRequest) (*EncryptBatchResponse, error) {
+func (t *cryptoService) EncryptBatch(ctx context.Context, req *EncryptBatchRequest) (resp *EncryptBatchResponse, err error) {
 	start := time.Now()
 	defer func() {
 		t.metrics.operationDuration.With("encrypt_batch").Observe(time.Since(start).Seconds())
@@ -746,6 +785,14 @@ func (t *cryptoService) EncryptBatch(ctx context.Context, req *EncryptBatchReque
 	if err != nil {
 		return nil, err
 	}
+
+	use := keyUse{operation: "encrypt"}
+	defer func() {
+		if resp != nil {
+			use.version = resp.KeyVersion
+		}
+		t.recordKeyUse(ctx, scopedKeyID, use, resp != nil, err)
+	}()
 
 	// Per-key authorization check (NIST 800-53 AC-3/AC-6, AU-2).
 	if err := t.checkKeyAuthz(ctx, scopedKeyID, "encrypt"); err != nil {
@@ -808,7 +855,7 @@ func (t *cryptoService) EncryptBatch(ctx context.Context, req *EncryptBatchReque
 		}
 	}
 
-	resp := &EncryptBatchResponse{
+	resp = &EncryptBatchResponse{
 		KeyID:      req.KeyID,
 		KeyVersion: t.keyVersion(ctx, scopedKeyID, ciphertexts...),
 		Results:    results,
@@ -828,7 +875,7 @@ func (t *cryptoService) EncryptBatch(ctx context.Context, req *EncryptBatchReque
 }
 
 // DecryptBatch performs multiple decrypt operations in a single request.
-func (t *cryptoService) DecryptBatch(ctx context.Context, req *DecryptBatchRequest) (*DecryptBatchResponse, error) {
+func (t *cryptoService) DecryptBatch(ctx context.Context, req *DecryptBatchRequest) (resp *DecryptBatchResponse, err error) {
 	start := time.Now()
 	defer func() {
 		t.metrics.operationDuration.With("decrypt_batch").Observe(time.Since(start).Seconds())
@@ -849,6 +896,12 @@ func (t *cryptoService) DecryptBatch(ctx context.Context, req *DecryptBatchReque
 	if err != nil {
 		return nil, err
 	}
+
+	defer func() {
+		for _, use := range batchKeyUses(req.Items) {
+			t.recordKeyUse(ctx, scopedKeyID, use, resp != nil, err)
+		}
+	}()
 
 	// Per-key authorization check (NIST 800-53 AC-3/AC-6, AU-2).
 	if err := t.checkKeyAuthz(ctx, scopedKeyID, "decrypt"); err != nil {
@@ -916,7 +969,7 @@ func (t *cryptoService) DecryptBatch(ctx context.Context, req *DecryptBatchReque
 		}
 	}
 
-	resp := &DecryptBatchResponse{
+	resp = &DecryptBatchResponse{
 		KeyID:     req.KeyID,
 		Results:   results,
 		Timestamp: time.Now(),
@@ -939,7 +992,7 @@ func (t *cryptoService) DecryptBatch(ctx context.Context, req *DecryptBatchReque
 // =============================================================================
 
 // GenerateDataKey generates a new data encryption key (DEK) for envelope encryption.
-func (t *cryptoService) GenerateDataKey(ctx context.Context, req *GenerateDataKeyRequest) (*GenerateDataKeyResponse, error) {
+func (t *cryptoService) GenerateDataKey(ctx context.Context, req *GenerateDataKeyRequest) (resp *GenerateDataKeyResponse, err error) {
 	start := time.Now()
 	defer func() {
 		t.metrics.operationDuration.With("generate_data_key").Observe(time.Since(start).Seconds())
@@ -961,6 +1014,14 @@ func (t *cryptoService) GenerateDataKey(ctx context.Context, req *GenerateDataKe
 		return nil, err
 	}
 
+	use := keyUse{operation: "generate_data_key"}
+	defer func() {
+		if resp != nil {
+			use.version = ciphertextVersion(resp.CiphertextBlob)
+		}
+		t.recordKeyUse(ctx, scopedKeyID, use, resp != nil, err)
+	}()
+
 	// Per-key authorization check (NIST 800-53 AC-3/AC-6, AU-2).
 	if err := t.checkKeyAuthz(ctx, scopedKeyID, "generate_data_key"); err != nil {
 		t.metrics.encryptOperationsTotal.With(req.KeyID, "authz_denied").Inc()
@@ -968,8 +1029,12 @@ func (t *cryptoService) GenerateDataKey(ctx context.Context, req *GenerateDataKe
 		return nil, err
 	}
 
-	// Determine key size from KeyAttributes (default to 32 bytes for AES-256)
-	keyBytes := keySizeFromAttributes(req.KeyAttributes)
+	// An explicit size wins; otherwise KeyAttributes decide (default 32 bytes
+	// for AES-256).
+	keyBytes := req.KeySizeBytes
+	if keyBytes == 0 {
+		keyBytes = keySizeFromAttributes(req.KeyAttributes)
+	}
 
 	// Check, count and generate the data key under one key version. The
 	// wrapped DEK is what gets encrypted with the KEK; KeyAttributes.CN
@@ -1019,7 +1084,7 @@ func (t *cryptoService) GenerateDataKey(ctx context.Context, req *GenerateDataKe
 		return nil, WrapError(err, errors.ErrUnavailable, "service.GenerateDataKey", "key version changed during the operation")
 	}
 
-	resp := &GenerateDataKeyResponse{
+	resp = &GenerateDataKeyResponse{
 		KeyID:          req.KeyID,
 		Plaintext:      plaintext,
 		CiphertextBlob: wrapped,
@@ -1039,7 +1104,7 @@ func (t *cryptoService) GenerateDataKey(ctx context.Context, req *GenerateDataKe
 }
 
 // GenerateWrappedDataKey generates a new encrypted data encryption key without returning plaintext.
-func (t *cryptoService) GenerateWrappedDataKey(ctx context.Context, req *GenerateWrappedDataKeyRequest) (*GenerateWrappedDataKeyResponse, error) {
+func (t *cryptoService) GenerateWrappedDataKey(ctx context.Context, req *GenerateWrappedDataKeyRequest) (resp *GenerateWrappedDataKeyResponse, err error) {
 	start := time.Now()
 	defer func() {
 		t.metrics.operationDuration.With("generate_wrapped_data_key").Observe(time.Since(start).Seconds())
@@ -1060,6 +1125,14 @@ func (t *cryptoService) GenerateWrappedDataKey(ctx context.Context, req *Generat
 	if err != nil {
 		return nil, err
 	}
+
+	use := keyUse{operation: "generate_data_key"}
+	defer func() {
+		if resp != nil {
+			use.version = ciphertextVersion(resp.CiphertextBlob)
+		}
+		t.recordKeyUse(ctx, scopedKeyID, use, resp != nil, err)
+	}()
 
 	// Per-key authorization check (NIST 800-53 AC-3/AC-6, AU-2).
 	if err := t.checkKeyAuthz(ctx, scopedKeyID, "generate_data_key"); err != nil {
@@ -1114,7 +1187,7 @@ func (t *cryptoService) GenerateWrappedDataKey(ctx context.Context, req *Generat
 		return nil, WrapError(err, errors.ErrUnavailable, "service.GenerateWrappedDataKey", "key version changed during the operation")
 	}
 
-	resp := &GenerateWrappedDataKeyResponse{
+	resp = &GenerateWrappedDataKeyResponse{
 		KeyID:          req.KeyID,
 		CiphertextBlob: wrapped,
 		Timestamp:      time.Now(),
@@ -1137,7 +1210,7 @@ func (t *cryptoService) GenerateWrappedDataKey(ctx context.Context, req *Generat
 // =============================================================================
 
 // Sign creates a digital signature of data using a named signing key.
-func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignResponse, error) {
+func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (resp *SignResponse, err error) {
 	start := time.Now()
 	defer func() {
 		t.metrics.operationDuration.With("sign").Observe(time.Since(start).Seconds())
@@ -1158,6 +1231,18 @@ func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignRespon
 	if err != nil {
 		return nil, err
 	}
+
+	// Every scheme but PSS signs with version 1; PSS learns its version below.
+	use := keyUse{operation: "sign", version: 1}
+	if req.Padding == SignaturePaddingPSS {
+		use.version = 0
+	}
+	defer func() {
+		if resp != nil {
+			use.version = resp.KeyVersion
+		}
+		t.recordKeyUse(ctx, scopedKeyID, use, resp != nil, err)
+	}()
 
 	// Per-key authorization check (NIST 800-53 AC-3/AC-6, AU-2).
 	if err := t.checkKeyAuthz(ctx, scopedKeyID, "sign"); err != nil {
@@ -1186,6 +1271,7 @@ func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignRespon
 			return err
 		}
 		if status != "" && status != KeyStatusEnabled {
+			use.version, use.refused = version, true
 			t.metrics.signOperationsTotal.With(req.KeyID, "invalid").Inc()
 			t.metrics.errorsByType.With("validation_error").Inc()
 			return &errors.QBError{
@@ -1226,6 +1312,7 @@ func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignRespon
 			}
 		}
 		pssKeyVersion := t.keyVersion(ctx, scopedKeyID)
+		use.version = pssKeyVersion
 		if err := refuseDisabled(pssKeyVersion); err != nil {
 			return nil, err
 		}
@@ -1258,7 +1345,7 @@ func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignRespon
 		return nil, keyOperationError(errors.ErrEncryption, "crypto.Sign", "sign data", err)
 	}
 
-	resp := &SignResponse{
+	resp = &SignResponse{
 		KeyID:         req.KeyID,
 		KeyVersion:    keyVersion,
 		Signature:     signature,
@@ -1286,7 +1373,7 @@ func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignRespon
 }
 
 // Verify verifies a digital signature against data using a named key.
-func (t *cryptoService) Verify(ctx context.Context, req *VerifyRequest) (*VerifyResponse, error) {
+func (t *cryptoService) Verify(ctx context.Context, req *VerifyRequest) (resp *VerifyResponse, err error) {
 	start := time.Now()
 	defer func() {
 		t.metrics.operationDuration.With("verify").Observe(time.Since(start).Seconds())
@@ -1307,6 +1394,11 @@ func (t *cryptoService) Verify(ctx context.Context, req *VerifyRequest) (*Verify
 	if err != nil {
 		return nil, err
 	}
+
+	use := keyUse{operation: "verify", version: max(req.KeyVersion, 1)}
+	defer func() {
+		t.recordKeyUse(ctx, scopedKeyID, use, resp != nil, err)
+	}()
 
 	// Per-key authorization check (NIST 800-53 AC-3/AC-6, AU-2).
 	if err := t.checkKeyAuthz(ctx, scopedKeyID, "verify"); err != nil {
@@ -1359,7 +1451,7 @@ func (t *cryptoService) Verify(ctx context.Context, req *VerifyRequest) (*Verify
 		return nil, keyOperationError(errors.ErrEncryption, "crypto.Verify", "verify signature", err)
 	}
 
-	resp := &VerifyResponse{
+	resp = &VerifyResponse{
 		KeyID:      req.KeyID,
 		KeyVersion: keyVersion,
 		Valid:      valid,
@@ -1409,7 +1501,7 @@ func (t *cryptoService) verifyWithVersion(ctx context.Context, scopedKeyID strin
 // =============================================================================
 
 // GenerateHMAC generates an HMAC (Hash-based Message Authentication Code) of data.
-func (t *cryptoService) GenerateHMAC(ctx context.Context, req *HMACRequest) (*HMACResponse, error) {
+func (t *cryptoService) GenerateHMAC(ctx context.Context, req *HMACRequest) (resp *HMACResponse, err error) {
 	start := time.Now()
 	defer func() {
 		t.metrics.operationDuration.With("generate_hmac").Observe(time.Since(start).Seconds())
@@ -1430,6 +1522,11 @@ func (t *cryptoService) GenerateHMAC(ctx context.Context, req *HMACRequest) (*HM
 	if err != nil {
 		return nil, err
 	}
+
+	use := keyUse{operation: "generate_mac", version: 1}
+	defer func() {
+		t.recordKeyUse(ctx, scopedKeyID, use, resp != nil, err)
+	}()
 
 	// Per-key authorization check (NIST 800-53 AC-3/AC-6, AU-2).
 	if err := t.checkKeyAuthz(ctx, scopedKeyID, "generate_mac"); err != nil {
@@ -1452,7 +1549,7 @@ func (t *cryptoService) GenerateHMAC(ctx context.Context, req *HMACRequest) (*HM
 		return nil, keyOperationError(errors.ErrEncryption, "crypto.GenerateHMAC", "generate HMAC", err)
 	}
 
-	resp := &HMACResponse{
+	resp = &HMACResponse{
 		KeyID:         req.KeyID,
 		KeyVersion:    1,
 		HMAC:          hmac,
@@ -1474,7 +1571,7 @@ func (t *cryptoService) GenerateHMAC(ctx context.Context, req *HMACRequest) (*HM
 }
 
 // VerifyHMAC verifies an HMAC against data using a named key.
-func (t *cryptoService) VerifyHMAC(ctx context.Context, req *VerifyHMACRequest) (*VerifyHMACResponse, error) {
+func (t *cryptoService) VerifyHMAC(ctx context.Context, req *VerifyHMACRequest) (resp *VerifyHMACResponse, err error) {
 	start := time.Now()
 	defer func() {
 		t.metrics.operationDuration.With("verify_hmac").Observe(time.Since(start).Seconds())
@@ -1495,6 +1592,11 @@ func (t *cryptoService) VerifyHMAC(ctx context.Context, req *VerifyHMACRequest) 
 	if err != nil {
 		return nil, err
 	}
+
+	use := keyUse{operation: "verify_mac", version: max(req.KeyVersion, 1)}
+	defer func() {
+		t.recordKeyUse(ctx, scopedKeyID, use, resp != nil, err)
+	}()
 
 	// Per-key authorization check (NIST 800-53 AC-3/AC-6, AU-2).
 	if err := t.checkKeyAuthz(ctx, scopedKeyID, "verify_mac"); err != nil {
@@ -1531,7 +1633,7 @@ func (t *cryptoService) VerifyHMAC(ctx context.Context, req *VerifyHMACRequest) 
 		return nil, keyOperationError(errors.ErrEncryption, "crypto.VerifyHMAC", "verify HMAC", err)
 	}
 
-	resp := &VerifyHMACResponse{
+	resp = &VerifyHMACResponse{
 		KeyID:      req.KeyID,
 		KeyVersion: keyVersion,
 		Valid:      valid,
@@ -1780,6 +1882,10 @@ func (t *cryptoService) validateGenerateDataKeyRequest(req *GenerateDataKeyReque
 			Op:   "crypto.validateGenerateDataKeyRequest",
 			Err:  &api.RequiredFieldError{Field: "key_id"},
 		}
+	}
+	if req.KeySizeBytes < 0 || req.KeySizeBytes > MaxDataKeyBytes {
+		return NewError(errors.ErrInvalidInput, "crypto.validateGenerateDataKeyRequest",
+			fmt.Sprintf("key_size_bytes must be between 1 and %d", MaxDataKeyBytes))
 	}
 	return nil
 }

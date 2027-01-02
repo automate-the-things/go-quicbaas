@@ -47,7 +47,7 @@ var federationSessionGrants = map[string]methodPermission{
 	// DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id}
 	"/quicbaas.iam.v1.FederationService/DeleteProvider": {"tenants", "delete"},
 	// POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/
-	"/quicbaas.iam.v1.FederationService/LinkAccount": {"tenants", "create"},
+	"/quicbaas.iam.v1.FederationService/LinkAccount": {"federation", "link"},
 	// GET /api/v1/tenants/{tenant_id}/users/{user_id}/links/
 	"/quicbaas.iam.v1.FederationService/GetUserLinks": {"users", "read"},
 	// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}
@@ -120,8 +120,8 @@ func TestFederationSessionGRPCAuthorization(t *testing.T) {
 }
 
 // TestLinkAccountGRPC_UserEditorRefused pins that a user-profile editor
-// (users:update, no tenants:create) cannot link a credential to an account:
-// linking keeps main's tenant-admin grant (owner ruling 361c).
+// (users:update, no federation:link) cannot link a credential to an account:
+// linking takes its own permission, held by administrators alone.
 func TestLinkAccountGRPC_UserEditorRefused(t *testing.T) {
 	authorizer := &fakeValidatorAuthorizer{
 		token:       "good",
@@ -135,8 +135,69 @@ func TestLinkAccountGRPC_UserEditorRefused(t *testing.T) {
 	_, err := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("good"), nil, info, handler)
 	require.Error(t, err)
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
-	assert.Equal(t, "tenants:create", authorizer.lastPerm)
+	assert.Equal(t, "federation:link", authorizer.lastPerm)
 	assert.False(t, called, "a users:update caller must not reach LinkAccount")
+}
+
+// callLinkAccountGRPC runs a LinkAccount for userID through the authorization
+// interceptor as caller u1 of tenant t1, who holds only granted. It answers
+// the permission asked, whether the handler ran, and the interceptor's error.
+func callLinkAccountGRPC(granted, userID string) (asked string, called bool, err error) {
+	authorizer := &fakeValidatorAuthorizer{
+		token:       "good",
+		grantedPerm: granted,
+		authzCtx:    &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "t1"},
+	}
+	handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
+	info := &grpc.UnaryServerInfo{FullMethod: "/quicbaas.iam.v1.FederationService/LinkAccount"}
+	req := &iampb.LinkAccountRequest{TenantId: "t1", UserId: userID, ProviderId: "p1", ExternalToken: "tok"}
+
+	_, err = UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("good"), req, info, handler)
+	return authorizer.lastPerm, called, err
+}
+
+// TestLinkAccountGRPC_PermissionTable pins who may create an account link:
+// the holder of federation:link alone, whether the target is the caller's own
+// account or another. tenants:create, the grant it once took, is refused.
+func TestLinkAccountGRPC_PermissionTable(t *testing.T) {
+	callers := []struct {
+		name    string
+		granted string
+		allowed bool
+	}{
+		{"user", "users:read", false},
+		{"user manager", "users:update", false},
+		{"administrator", string(permission.FederationLink), true},
+		{"tenants:create only", "tenants:create", false},
+	}
+	targets := map[string]string{"own account": "u1", "another account": "u2"}
+	for _, caller := range callers {
+		for target, userID := range targets {
+			t.Run(caller.name+"/"+target, func(t *testing.T) {
+				asked, called, err := callLinkAccountGRPC(caller.granted, userID)
+				assert.Equal(t, string(permission.FederationLink), asked)
+				assert.Equal(t, caller.allowed, called, "handler reached")
+				if caller.allowed {
+					require.NoError(t, err)
+					return
+				}
+				require.Error(t, err)
+				assert.Equal(t, codes.PermissionDenied, status.Code(err))
+			})
+		}
+	}
+}
+
+// TestLink_SameRefusalOnEveryTransport pins the refusal of a caller without
+// the linking permission: PermissionDenied, for permission.FederationLink.
+// TestLinkAccountREST_PermissionTable and TestLinkAccountMCP_PermissionTable
+// assert the same constant, so the transports cannot disagree.
+func TestLink_SameRefusalOnEveryTransport(t *testing.T) {
+	asked, called, err := callLinkAccountGRPC("kv:get", "u2")
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.Equal(t, string(permission.FederationLink), asked)
+	assert.False(t, called, "a refused caller must not reach LinkAccount")
 }
 
 // TestUnlinkAccountGRPC_UserEditorRefused pins that a user-profile editor

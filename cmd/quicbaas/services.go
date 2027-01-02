@@ -122,7 +122,8 @@ Examples:
   quicbaas services start web
   quicbaas services restart web
   quicbaas services resume web
-  quicbaas services undeploy web`,
+  quicbaas services undeploy web
+  quicbaas services job deploy --manifest report.signed.json`,
 	}
 	cmd.PersistentFlags().StringVar(&servicesOutputFmt, "output", "table", "Output format (json, yaml, table)")
 	cmd.AddCommand(newServicesManifestCommand("deploy", "Deploy a signed service manifest",
@@ -144,6 +145,7 @@ Examples:
 		cmd.AddCommand(newServicesNamedCommand(v.use, v.short, v.verb))
 	}
 	cmd.AddCommand(newServicesUndeployCommand())
+	cmd.AddCommand(newServicesJobCommand())
 	return cmd
 }
 
@@ -313,18 +315,23 @@ func writeServicesRecord(w io.Writer, rec *servicesSDK.Record) error {
 			fmt.Fprintf(tw, "Reason:\t%s\n", rec.Reason)
 		}
 		if len(rec.Grants) > 0 {
-			kinds := make([]string, 0, len(rec.Grants))
-			for k := range rec.Grants {
-				kinds = append(kinds, k)
-			}
-			sort.Strings(kinds)
-			grants := make([]string, 0, len(kinds))
-			for _, k := range kinds {
-				grants = append(grants, k+"="+rec.Grants[k])
-			}
-			fmt.Fprintf(tw, "Grants:\t%s\n", strings.Join(grants, ", "))
+			fmt.Fprintf(tw, "Grants:\t%s\n", formatServicesGrants(rec.Grants))
 		}
 	})
+}
+
+// formatServicesGrants lists the grant references in the order of their kinds.
+func formatServicesGrants(refs map[string]string) string {
+	kinds := make([]string, 0, len(refs))
+	for k := range refs {
+		kinds = append(kinds, k)
+	}
+	sort.Strings(kinds)
+	grants := make([]string, 0, len(kinds))
+	for _, k := range kinds {
+		grants = append(grants, k+"="+refs[k])
+	}
+	return strings.Join(grants, ", ")
 }
 
 func writeServicesOutput(w io.Writer, v interface{}, table func(io.Writer)) error {

@@ -1,16 +1,18 @@
 # QuicBaaS Performance Benchmark Suite
 
-Go benchmarks for QuicBaaS operations. The cache comparison and the gRPC
-benchmarks run against a running server. The results of the `bench_*_test.go`
-files do not describe a server:
+Go benchmarks for QuicBaaS operations. What a result describes depends on the
+file:
 
+- `bench_single_key_test.go`, `bench_cache_test.go` and
+  `bench_concurrent_test.go` start a single-node server in the test process, on
+  a temporary directory, and call it through the embedded transport of the Go
+  SDK (`embedded_test.go`). The results include the SDK, the service and the
+  store. They include no network, no TLS and no replication.
 - `bench_batch_test.go`, `bench_throughput_test.go` and
   `bench_transactions_test.go` call an in-memory stub with a fixed delay
-  (`setupBenchmarkServer` in `helpers.go`).
-- `bench_single_key_test.go`, `bench_cache_test.go` and
-  `bench_concurrent_test.go` create the stub but call no operation on it. The
-  operations are still `TODO` in the code, so the results time the loop only,
-  and counts such as cache hits are made up from the key number.
+  (`setupBenchmarkServer` in `helpers.go`). Their results do not describe a
+  server.
+- The cache comparison and the gRPC benchmarks need a running server.
 
 ## Quick Start
 
@@ -42,12 +44,12 @@ Without a build tag:
 
 | File | Benchmarks |
 |---|---|
-| `bench_single_key_test.go` | `BenchmarkReadLatency`, `BenchmarkWriteLatency`, `BenchmarkDeleteLatency`, `BenchmarkUpdateLatency`, `BenchmarkColdCacheRead`, `BenchmarkWarmCacheRead` and others |
+| `bench_single_key_test.go` | `BenchmarkReadLatency`, `BenchmarkReadLatencyConsistency`, `BenchmarkWriteLatency`, `BenchmarkDeleteLatency`, `BenchmarkUpdateLatency`, `BenchmarkColdCacheRead`, `BenchmarkWarmCacheRead` |
 | `bench_throughput_test.go` | `BenchmarkSequentialReads`, `BenchmarkSequentialWrites`, `BenchmarkMixedWorkload`, `BenchmarkSustainedThroughput`, `BenchmarkBurstThroughput` and others |
 | `bench_batch_test.go` | `BenchmarkBatchWrite`, `BenchmarkBatchRead`, `BenchmarkBatchDelete`, `BenchmarkOptimalBatchSize`, `BenchmarkBatchVsSingle` and others |
 | `bench_transactions_test.go` | `BenchmarkTransactionLatency`, `BenchmarkTransactionConflicts`, `BenchmarkTransactionThroughput` and others |
-| `bench_cache_test.go` | `BenchmarkCacheHitRate`, `BenchmarkCacheLatencyImpact`, `BenchmarkCacheEviction`, `BenchmarkCacheTTL` and others |
-| `bench_concurrent_test.go` | `BenchmarkConcurrentReads`, `BenchmarkConcurrentWrites`, `BenchmarkConcurrentMixed`, `BenchmarkScalability` and others |
+| `bench_cache_test.go` | `BenchmarkCacheHitRate`, `BenchmarkCacheEviction`, `BenchmarkCacheTTL`, `BenchmarkCacheWarmup`, `BenchmarkCacheConcurrency`, `BenchmarkCacheInvalidation` |
+| `bench_concurrent_test.go` | `BenchmarkConcurrentReads`, `BenchmarkConcurrentWrites`, `BenchmarkConcurrentMixed`, `BenchmarkScalability`, `BenchmarkContentionLevels`, `BenchmarkLockContention`, `BenchmarkParallelism`, `BenchmarkConcurrentBatch`, `BenchmarkFairness` |
 | `bench_vector_test.go` | `BenchmarkDistanceMetrics`. All the others, such as `BenchmarkVectorUpsert` and `BenchmarkVectorSearch`, skip: they need a vector state machine |
 | `observability_bench_test.go` | `BenchmarkMetricsCollection`, `BenchmarkTracingOverhead`, `BenchmarkCachePerformance` and others |
 
@@ -57,6 +59,24 @@ With a build tag:
 |---|---|---|
 | `cache_vs_redis_test.go` | `benchmark` | `BenchmarkCache_*`, see below |
 | `grpc_bench_test.go` | `integration` | `BenchmarkPut_GRPC`, `BenchmarkGet_GRPC` |
+
+## Embedded Server Benchmarks
+
+- Keys and values are stored before the timer starts. A failed call ends the
+  benchmark.
+- The server answers a read from its cache only at the eventual consistency
+  level. The cache benchmarks, `BenchmarkColdCacheRead`,
+  `BenchmarkWarmCacheRead` and the `Eventual` part of
+  `BenchmarkReadLatencyConsistency` read at that level. All other reads are
+  linearizable and go to the store.
+- Hits, misses and evictions are the counters of the server. In
+  `BenchmarkCacheTTL` each miss is an expired entry, so a run that is shorter
+  than the TTL has no misses.
+- One operation of `BenchmarkConcurrentBatch` is a batch of 100 keys, and one
+  of `BenchmarkCacheWarmup` loads 10000 keys.
+- The clients of a concurrent benchmark share the operations of the run. With
+  fewer operations than clients, as with `-benchtime=1x`, some clients have
+  nothing to do and the result says nothing about concurrency.
 
 ## Cache Benchmarks
 
@@ -179,6 +199,10 @@ Many benchmarks report additional metrics:
 - `p99-µs` - 99th percentile latency
 - `ops/sec` - Operations per second
 - `hit-rate-%` - Cache hit rate percentage
+- `eviction-rate-%` - Evictions per 100 reads
+- `scale-factor` - Throughput compared with one client
+- `fairness-cv` - Coefficient of variation of the clients' P99 latencies; 0
+  means that all clients see the same P99
 
 ## Best Practices
 
