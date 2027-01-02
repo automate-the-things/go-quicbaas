@@ -1203,7 +1203,7 @@ func checkNoUntranslatableFields(req *iamsdk.CreatePolicyRequest) error {
 // keeps only a rule's name, effect, priority, action patterns, resource
 // patterns and when and unless conditions, so any other field would be
 // dropped silently: a dropped Negate would turn "every action except X" into
-// "X". A condition that sets nothing is refused too. REST, gRPC and MCP
+// "X". A nested condition and one that sets nothing are refused too. REST, gRPC and MCP
 // refuse the same fields.
 func untranslatableRuleField(rules []iamsdk.Rule) string {
 	for i, r := range rules {
@@ -1234,25 +1234,35 @@ func untranslatableRuleField(rules []iamsdk.Rule) string {
 				return at + "attributes"
 			}
 		}
-		if j := emptyRuleCondition(r.When); j >= 0 {
-			return prefix + "when[" + strconv.Itoa(j) + "]"
+		if field := untranslatableCondition(prefix+"when", r.When); field != "" {
+			return field
 		}
-		if j := emptyRuleCondition(r.Unless); j >= 0 {
-			return prefix + "unless[" + strconv.Itoa(j) + "]"
+		if field := untranslatableCondition(prefix+"unless", r.Unless); field != "" {
+			return field
 		}
 	}
 	return ""
 }
 
-// emptyRuleCondition returns the index of the first condition that sets
-// nothing, or -1. A nested condition is the engine's to refuse.
-func emptyRuleCondition(conditions []iamsdk.RuleCondition) int {
+// untranslatableCondition names the first condition of list the engine cannot
+// store, or returns "": one that nests And, Or or Not, which the engine
+// refuses too, or one that sets nothing. It never follows a nested condition:
+// a caller passes Go values, so one may point back to itself.
+func untranslatableCondition(list string, conditions []iamsdk.RuleCondition) string {
 	for i, c := range conditions {
-		if strings.TrimSpace(c.Expression) == "" && len(c.And) == 0 && len(c.Or) == 0 && c.Not == nil {
-			return i
+		at := list + "[" + strconv.Itoa(i) + "]"
+		switch {
+		case len(c.And) > 0:
+			return at + ".and"
+		case len(c.Or) > 0:
+			return at + ".or"
+		case c.Not != nil:
+			return at + ".not"
+		case strings.TrimSpace(c.Expression) == "":
+			return at
 		}
 	}
-	return -1
+	return ""
 }
 
 // sdkRulesFromInternal maps the engine's stored rules to the SDK model, as
@@ -1302,22 +1312,15 @@ func sdkConditionsFromInternal(conditions []iam.Condition) []iamsdk.RuleConditio
 	return out
 }
 
-// iamConditionsFromSDK maps an SDK rule's conditions into the engine's.
+// iamConditionsFromSDK copies the expressions of an SDK rule's conditions into
+// the engine's. untranslatableRuleField has already refused a nested condition.
 func iamConditionsFromSDK(conditions []iamsdk.RuleCondition) []iam.Condition {
 	if len(conditions) == 0 {
 		return nil
 	}
 	out := make([]iam.Condition, 0, len(conditions))
 	for _, c := range conditions {
-		internal := iam.Condition{
-			Expression: c.Expression,
-			And:        iamConditionsFromSDK(c.And),
-			Or:         iamConditionsFromSDK(c.Or),
-		}
-		if c.Not != nil {
-			internal.Not = &iamConditionsFromSDK([]iamsdk.RuleCondition{*c.Not})[0]
-		}
-		out = append(out, internal)
+		out = append(out, iam.Condition{Expression: c.Expression})
 	}
 	return out
 }
