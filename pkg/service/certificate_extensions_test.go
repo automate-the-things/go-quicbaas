@@ -503,6 +503,33 @@ func TestCertificateService_IssueDeviceIdentity_Errors(t *testing.T) {
 	})
 }
 
+// TestCertificateService_IssueDeviceIdentity_RefusesQualifyingData: no
+// certificate the CA issues is bound to qualifying data, so a request that
+// carries it is refused with an error naming the field, and the CA is not
+// called. An empty value is no value.
+func TestCertificateService_IssueDeviceIdentity_RefusesQualifyingData(t *testing.T) {
+	request := func(qualifyingData []byte) *IssueDeviceIdentityRequest {
+		return &IssueDeviceIdentityRequest{
+			Type: DeviceIdentityTypeIDevID, DeviceID: "dev-qd", CSRPEM: []byte("tcg-csr"),
+			QualifyingData: qualifyingData,
+		}
+	}
+
+	stub := &extCAStub{issued: &IssuedDeviceIdentity{CertificatePEM: []byte("cert")}}
+	resp, err := newExtService(t, stub).IssueDeviceIdentity(systemTenantCtx(), request([]byte("nonce")))
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	var qb *errors.QBError
+	require.True(t, stderrors.As(err, &qb), "err = %v, want *errors.QBError", err)
+	assert.Equal(t, errors.ErrInvalidInput, qb.Code)
+	assert.ErrorContains(t, err, "qualifying_data")
+	assert.Nil(t, stub.issuedReq, "the CA is not called")
+
+	_, err = newExtService(t, stub).IssueDeviceIdentity(systemTenantCtx(), request([]byte{}))
+	require.NoError(t, err)
+	assert.NotNil(t, stub.issuedReq, "an empty value is issued as before")
+}
+
 // TestDeviceIdentityValidatorsCoverEveryType keeps the flavor vocabulary and
 // its validation table in lockstep: adding a constant without a validator
 // would silently make that flavor unreachable.

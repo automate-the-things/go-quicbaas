@@ -206,6 +206,10 @@ MCP.
   unimplemented in the service layer, the system tenant included, with the
   error the routes above use, and the CA is not called. A caller outside the
   system tenant is refused with the tenant error.
+- **`qualifying_data` is refused.** No certificate is bound to it, so an
+  `idevid` request of the system tenant that carries a non-empty value gets an
+  invalid-argument error naming the field, on gRPC, REST, MCP, Unix, QUIC and
+  embedded, and the CA is not called.
 - **SDK routing of an `idevid` request.** Over gRPC on TCP the SDK calls
   `TrustedCAService/IssueDeviceIdentity`. Over a Unix or abstract Unix socket
   it calls the certificate service's `IssueDeviceIdentity`, which every node

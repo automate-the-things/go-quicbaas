@@ -95,7 +95,8 @@ type DeviceIdentityIssuance struct {
 	// Required for the "ak" flavor.
 	AKPub []byte
 
-	// QualifyingData optionally binds the certificate to a TPM quote.
+	// QualifyingData is empty today: the service refuses a request that
+	// carries it (ErrCertExtQualifyingDataUnsupported).
 	QualifyingData []byte
 
 	// ValidityDays overrides the profile default validity period.
@@ -317,6 +318,15 @@ var (
 		Err:  errCertExtMissingTCGCSR,
 	}
 
+	// ErrCertExtQualifyingDataUnsupported is returned when a device identity
+	// request carries qualifying data. No certificate the CA issues is bound
+	// to it, so it is refused instead of dropped.
+	ErrCertExtQualifyingDataUnsupported = &errors.QBError{
+		Code: errors.ErrInvalidInput,
+		Op:   "CertificateService.IssueDeviceIdentity",
+		Err:  errCertExtQualifyingDataUnsupported,
+	}
+
 	// ErrCertExtDeviceIdentityTenantUnsupported is returned when a caller
 	// outside the system tenant asks for a device identity certificate.
 	// go-xkms records no issuing tenant on EK, AK or IDevID certificates, so
@@ -340,6 +350,9 @@ var (
 	errCertExtMissingEKPub  = stderrors.New("EK public key is required for EK certificates")
 	errCertExtMissingAKPub  = stderrors.New("AK public key is required for AK certificates")
 	errCertExtMissingTCGCSR = stderrors.New("TCG-CSR-IDEVID is required for IDevID certificates")
+
+	errCertExtQualifyingDataUnsupported = stderrors.New(
+		"qualifying_data is not supported: no certificate is bound to it")
 
 	errCertExtDeviceIdentityTenantUnsupported = stderrors.New(
 		"device identity certificates are issued to the system tenant only")
@@ -468,6 +481,9 @@ func (s *certificateService) IssueDeviceIdentity(ctx context.Context, req *Issue
 		}
 		s.auditDeviceIdentityRefusal(ctx, req, target, refusal)
 		return nil, refusal
+	}
+	if len(req.QualifyingData) > 0 {
+		return nil, ErrCertExtQualifyingDataUnsupported
 	}
 
 	ca, err := s.extensionsCA()
