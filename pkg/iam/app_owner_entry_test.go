@@ -14,9 +14,11 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"testing"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -709,6 +711,35 @@ func TestAppEdits_RecordDeletedMeanwhile(t *testing.T) {
 			}
 			if left := len(kv.(*mockKVStore).data); left != 0 {
 				t.Errorf("%d keys are left, want none", left)
+			}
+		})
+	}
+}
+
+// TestAppEdits_FullCopyOnlyIsNotFound proves an edit of an application that
+// exists only as a full copy of an older build is not found and writes nothing:
+// there is no record to replace, so no repeat could succeed.
+func TestAppEdits_FullCopyOnlyIsNotFound(t *testing.T) {
+	const clientID = "app_t1_edited"
+	for name, edit := range appEdits(clientID) {
+		t.Run(name, func(t *testing.T) {
+			kv := newMockKVStore()
+			storage := NewBackendStorage(kv)
+			secret := putSecretApp(t, kv, "t1", legacyAppKey(clientID), clientID)
+			before := maps.Clone(kv.(*mockKVStore).data)
+			err := edit(NewAppManager(storage, nil))
+			if !dberrors.IsNotFound(err) {
+				t.Errorf("the edit = %v, want not found", err)
+			}
+			var conflict *AppUpdateConflictError
+			if errors.As(err, &conflict) {
+				t.Error("the edit asks for a repeat")
+			}
+			if !maps.EqualFunc(before, kv.(*mockKVStore).data, bytes.Equal) {
+				t.Error("the edit changed the store")
+			}
+			if !validInTenant(t, storage, "t1", clientID, secret) {
+				t.Error("the full copy no longer authenticates")
 			}
 		})
 	}

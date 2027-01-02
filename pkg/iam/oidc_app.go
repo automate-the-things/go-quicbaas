@@ -447,7 +447,10 @@ func (m *AppManager) updateApp(ctx context.Context, tenantID, clientID string, o
 // try read. A try that loses its write to another writer reads again and
 // changes that record, so a change committed meanwhile (a certificate
 // rotation) is kept and a record deleted meanwhile is not found; losing every
-// try is an *AppUpdateConflictError. A later try stays with the tenant the
+// try is an *AppUpdateConflictError. A write that the store refuses without
+// comparing a record has no record to replace, as for an application that
+// exists only as a full copy of an older build: it is not found, and no repeat
+// is asked for. A later try stays with the tenant the
 // first one found. change therefore runs once a try, makes all its checks on
 // the record it is given, and reports whether the copy is to be written; a copy
 // it leaves unchanged is returned unwritten. The whole record is written, so a
@@ -481,7 +484,9 @@ func (m *AppManager) replaceAppGuarded(ctx context.Context, tenantID, clientID s
 			return app, nil
 		}
 
+		compared := false
 		unchanged := func(current *Application) bool {
+			compared = true
 			raw, err := json.Marshal(current)
 			return err == nil && bytes.Equal(raw, read)
 		}
@@ -496,6 +501,10 @@ func (m *AppManager) replaceAppGuarded(ctx context.Context, tenantID, clientID s
 		if err != nil {
 			m.resolveClientCertificates(ctx, event, AuditOutcomeFailure, "the application was not written")
 			return nil, &IAMContextError{Message: "failed to update application", Cause: err}
+		}
+		if !won && !compared {
+			m.resolveClientCertificates(ctx, event, AuditOutcomeFailure, "the application has no record")
+			return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.app.update"}
 		}
 		if !won {
 			m.resolveClientCertificates(ctx, event, AuditOutcomeFailure, "another change of the application came first")
