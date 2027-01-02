@@ -729,10 +729,11 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		arguments = t.convertToArguments(reqBody)
 	}
 
-	// Call the tool via JSON-RPC. Entity KV results carry uint64 IDs, so
-	// their numbers keep their exact tokens.
+	// Call the tool via JSON-RPC. Entity KV results carry uint64 IDs and
+	// cluster results uint64 node IDs, so their numbers keep their exact
+	// tokens.
 	call := t.callTool
-	if isMCPKVService(service) || (isOrchestrator && method == "GetJobStatus") {
+	if isMCPKVService(service) || isCluster || (isOrchestrator && method == "GetJobStatus") {
 		call = t.callToolExact
 	}
 	result, err := call(ctx, toolName, arguments)

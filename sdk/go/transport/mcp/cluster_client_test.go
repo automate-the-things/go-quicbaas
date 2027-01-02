@@ -7,6 +7,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -77,6 +78,73 @@ func TestClusterClient_MCPSingleNodeStatusAndNodes(t *testing.T) {
 		if a["includeDetails"] != true {
 			t.Fatalf("status tool arguments = %v, want includeDetails", a)
 		}
+	}
+}
+
+// TestClusterClient_MCPKeepsTheExactNodeID checks a node ID above 2^53 comes
+// back with every digit, as a node and as a replica: a rounded one names
+// another node.
+func TestClusterClient_MCPKeepsTheExactNodeID(t *testing.T) {
+	const nodeID uint64 = 9007199254740993
+	tr, _, done := newMultiToolMCPServer(t, clusterToolNames, func(*testing.T, string, map[string]interface{}) map[string]interface{} {
+		return map[string]interface{}{
+			"nodes": []interface{}{map[string]interface{}{
+				"node_id": nodeID, "address": "127.0.0.1:63001", "is_leader": true, "health_status": 1,
+			}},
+			"shards": []interface{}{map[string]interface{}{
+				"shard_id": 1, "leader_id": nodeID, "replicas": []interface{}{nodeID},
+			}},
+		}
+	})
+	defer done()
+	client := cluster.NewClient(tr)
+
+	status, err := client.Status(context.Background())
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if want := "9007199254740993"; len(status.Members) != 1 || status.Members[0].ID != want || status.LeaderID != want {
+		t.Errorf("Status members = %+v, leader = %s, want node %s", status.Members, status.LeaderID, want)
+	}
+	wantShards := []cluster.ClusterShard{{ShardID: 1, LeaderID: nodeID, Replicas: []uint64{nodeID}}}
+	if !reflect.DeepEqual(status.Shards, wantShards) {
+		t.Errorf("Status shards = %+v, want %+v", status.Shards, wantShards)
+	}
+
+	nodes, err := client.Nodes(context.Background())
+	if err != nil {
+		t.Fatalf("Nodes: %v", err)
+	}
+	if len(nodes.Nodes) != 1 || nodes.Nodes[0].ID != "9007199254740993" {
+		t.Errorf("Nodes = %+v, want node 9007199254740993", nodes.Nodes)
+	}
+}
+
+// TestTransformClusterResponse_RebalanceReadsExactNumbers checks the rebalance
+// results are read from the exact numbers the transport decodes.
+func TestTransformClusterResponse_RebalanceReadsExactNumbers(t *testing.T) {
+	started, err := transformClusterResponse("Rebalance", map[string]interface{}{
+		"job_id": "j1", "estimated_completion": json.Number("1767312000123456789"),
+	})
+	if err != nil {
+		t.Fatalf("Rebalance: %v", err)
+	}
+	if want := (&cluster.RebalanceClusterResponse{OperationID: "j1", Started: 1767312000123456789}); !reflect.DeepEqual(started, want) {
+		t.Errorf("Rebalance = %+v, want %+v", started, want)
+	}
+
+	progress, err := transformClusterResponse("GetRebalanceStatus", map[string]interface{}{
+		"operation_id": "j1", "status": "running", "progress": json.Number("37.5"),
+		"shards_moved": json.Number("3"), "total_shards": json.Number("8"), "elapsed_seconds": json.Number("1.5"),
+	})
+	if err != nil {
+		t.Fatalf("GetRebalanceStatus: %v", err)
+	}
+	want := &cluster.GetRebalanceProgressResponse{
+		OperationID: "j1", Status: "running", PercentComplete: 37.5, ShardsMoved: 3, TotalShards: 8, ElapsedTime: 1500000000,
+	}
+	if !reflect.DeepEqual(progress, want) {
+		t.Errorf("GetRebalanceStatus = %+v, want %+v", progress, want)
 	}
 }
 
