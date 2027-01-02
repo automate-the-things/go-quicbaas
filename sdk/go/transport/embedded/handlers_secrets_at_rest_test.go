@@ -91,6 +91,14 @@ func TestSecretsClient_WithoutSealRefusesSecretValues(t *testing.T) {
 		{"get with a version option", func() (any, error) {
 			return client.Get(ctx, atRestSecretID, secrets.WithVersion(1))
 		}},
+		{"borrow a version", func() (any, error) {
+			var lent any // stays nil unless the callback runs
+			err := client.GetWithBytes(ctx, atRestSecretID, "", func([]byte) error {
+				lent = "the callback ran"
+				return nil
+			}, secrets.WithVersion(1))
+			return lent, err
+		}},
 		{"list", func() (any, error) { return client.List(ctx, "app/") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -131,8 +139,20 @@ func TestSecretsClient_WithoutSealCleansUp(t *testing.T) {
 		}
 	})
 	t.Run("delete", func(t *testing.T) {
-		_, client := secretsNodeWithoutSeal(t, ctx)
+		svc, client := secretsNodeWithoutSeal(t, ctx)
 		require.NoError(t, client.Delete(ctx, atRestSecretID))
+		got, err := svc.Secrets().ListSecretVersions(ctx, &service.ListSecretVersionsRequest{SecretID: atRestSecretID})
+		require.NoError(t, err, "the delete destroyed the secret")
+		require.Len(t, got.Versions, 2, "the delete removed a version")
+		latest := got.Versions[0]
+		for _, v := range got.Versions {
+			if v.Version > latest.Version {
+				latest = v
+			}
+		}
+		require.EqualValues(t, 2, latest.Version)
+		require.NotNil(t, latest.DeletedAt, "the delete did not mark the latest version")
+		assert.False(t, latest.DeletedAt.IsZero(), "the latest version has no deletion time")
 	})
 	// The client only deletes: a program that embeds the server destroys
 	// through the service.
