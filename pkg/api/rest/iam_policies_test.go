@@ -91,7 +91,7 @@ func TestListPolicies(t *testing.T) {
 
 		handler.ListPolicies(w, req)
 
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		assert.Contains(t, w.Body.String(), "policy engine not available")
 	})
 
@@ -109,7 +109,7 @@ func TestListPolicies(t *testing.T) {
 		handler.ListPolicies(w, req)
 
 		// Will fail because policy engine is not configured, but the params are parsed
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 	})
 
 	t.Run("with invalid limit query param uses default", func(t *testing.T) {
@@ -126,7 +126,7 @@ func TestListPolicies(t *testing.T) {
 		handler.ListPolicies(w, req)
 
 		// Will fail because policy engine is not configured
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 	})
 }
 
@@ -240,7 +240,7 @@ func TestGetPolicy(t *testing.T) {
 
 		handler.GetPolicy(w, req)
 
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		assert.Contains(t, w.Body.String(), "policy engine not available")
 	})
 }
@@ -377,7 +377,7 @@ func TestDeletePolicy(t *testing.T) {
 
 		handler.DeletePolicy(w, req)
 
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		assert.Contains(t, w.Body.String(), "policy engine not available")
 	})
 }
@@ -435,7 +435,7 @@ func TestValidatePolicy(t *testing.T) {
 
 		handler.ValidatePolicy(w, req)
 
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		assert.Contains(t, w.Body.String(), "policy engine not available")
 	})
 }
@@ -493,7 +493,7 @@ func TestTestPolicy(t *testing.T) {
 
 		handler.TestPolicy(w, req)
 
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		assert.Contains(t, w.Body.String(), "policy engine not available")
 	})
 }
@@ -525,7 +525,7 @@ func TestCheckAccess(t *testing.T) {
 
 		handler.CheckAccess(w, req)
 
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		assert.Contains(t, w.Body.String(), "policy engine not available")
 	})
 }
@@ -557,7 +557,7 @@ func TestBatchCheckAccess(t *testing.T) {
 
 		handler.BatchCheckAccess(w, req)
 
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		assert.Contains(t, w.Body.String(), "policy engine not available")
 	})
 }
@@ -653,7 +653,7 @@ func TestSimulatePolicy(t *testing.T) {
 
 		handler.SimulatePolicy(w, req)
 
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		assert.Contains(t, w.Body.String(), "policy engine not available")
 	})
 }
@@ -749,7 +749,7 @@ func TestGetEffectivePermissions(t *testing.T) {
 
 		handler.GetEffectivePermissions(w, req)
 
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		assert.Contains(t, w.Body.String(), "policy engine not available")
 	})
 }

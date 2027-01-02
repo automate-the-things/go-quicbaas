@@ -30,12 +30,12 @@ only in its own tenant: naming another tenant is refused with 403
 | `actor_id`, `resource_id` | Exact match on the actor's user ID and the resource's ID |
 | `start_time` | RFC 3339, inclusive |
 | `end_time` | RFC 3339, exclusive |
-| `limit` | 1 to 1000; any other value gives the default, 100 |
+| `limit` | 1 to 1000, default 100; another value is refused with 400 |
 | `offset` | Events to skip, default 0 |
 
 - The answer holds `events`, `total`, `limit` and `offset`. Events come
   oldest first.
-- A `start_time` or `end_time` that is not RFC 3339 is ignored, not refused.
+- A `start_time` or `end_time` that is not RFC 3339 is refused with 400.
 - A query examines a limited number of events, starting at the oldest one in
   the time range. Give a `start_time` to reach recent events in a busy log:
   see [Query limits](architecture.md#query-limits).
@@ -43,8 +43,9 @@ only in its own tenant: naming another tenant is refused with 403
   answer returns only those details whose value is a string.
 - The MCP query has no event type filter. Its answer holds `events`, `total` and
   `timestamp`.
-- The 1000 cap on `limit` is REST's. gRPC and MCP apply the default of 100 but no
-  cap.
+- gRPC applies the default of 100 to a `limit` of 0 and answers `InvalidArgument`
+  for a `limit` above 1000, a `limit` below 0 and an `offset` below 0. The MCP
+  query applies the default of 100 but no cap.
 
 ### Record
 
@@ -64,31 +65,38 @@ permission, the caller needs an admin assignment that grants
 ### Which filters the Go SDK sends
 
 `IAM().Audit().Query` accepts more filters than each transport carries. A filter
-that is not listed here is dropped without an error on the network transports.
+that the transport cannot carry, such as `severity`, is refused with an error
+and no query is sent.
 
-| Transport | Filters that take effect |
+| Transport | Filters it sends |
 |---|---|
-| gRPC, Unix | tenant, actor, resource, limit, offset |
-| REST, QUIC | tenant, actor |
-| MCP | tenant, actor, resource, start and end time, limit, offset |
-| Embedded | tenant, actor, resource, event types, outcome, start and end time, limit, offset |
+| gRPC, Unix | tenant, actor, resource, event types, categories, outcome, start and end time, limit, offset |
+| REST, QUIC | the same, with one value for each of event type, category and outcome |
+| MCP | the same as REST, without the event type, which it refuses |
+| Embedded | the same as gRPC |
 
-The embedded transport refuses other filters, such as `action` or `severity`,
-and ignores `order_by`, `order_desc` and `include_details`. Over gRPC and the Unix socket `Delete` answers an
+The audit service has no filter by action. Over the network transports an
+`action` that is the name of an event type is read as that event type, and any
+other `action` does not narrow the answer. The embedded transport refuses
+`action`, and ignores `order_by`, `order_desc` and `include_details`. Over gRPC and the Unix socket `Delete` answers an
 unimplemented error. The TypeScript SDK sends every REST filter.
 
 ### Which fields the Go SDK returns
 
-The Go SDK does not fill every field of `AuditEvent` on every transport. An
-unfilled number is 0, which reads as `success` for `Outcome` and
-`authentication` for `EventType`.
+Every transport fills the outcome, event type, timestamp, actor and resource of
+an `AuditEvent`, and the total of a query.
 
-| Transport | Not filled |
-|---|---|
-| gRPC, Unix | `Outcome`, `EventType`; the resource ID is in `Target.ID`, not in `Resource` |
-| REST, QUIC, MCP | `Timestamp`, the actor's ID, `Resource`, and `TotalCount` of a query; `EventType` is derived from the category |
-
-A program that needs these fields reads the REST answer itself.
+- Over gRPC, the Unix socket and the embedded transport the resource has only
+  its ID. REST, QUIC and MCP also give its type and name.
+- An outcome that is absent or unknown to the SDK is `AuditOutcomeUnknown` (-1),
+  never a success.
+- An event without a resource has nil in `Resource`.
+- An event recorded without an actor still has an `Actor` over gRPC, the Unix
+  socket, REST, QUIC and MCP: its ID is empty, its type is `user`, and it holds
+  the IP address and user agent if the event records them.
+- Over the embedded transport `Actor` is nil for such an event, unless it records
+  an IP address or user agent: `Actor` then holds those, with an empty ID and
+  type.
 
 ### Errors
 
