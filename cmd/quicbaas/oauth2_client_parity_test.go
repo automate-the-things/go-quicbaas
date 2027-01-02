@@ -18,6 +18,7 @@ package main
 import (
 	"context"
 	stderrors "errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,7 +41,9 @@ func resetOAuth2ClientFlags(t *testing.T) {
 		redirectURIs   []string
 		resourcePrefix string
 		certPEM        string
-		thumbprint     string
+		jwks           string
+		jwksURI        string
+		updateMethod   string
 		scopes         []string
 		force          bool
 		output         string
@@ -48,7 +51,8 @@ func resetOAuth2ClientFlags(t *testing.T) {
 	}{
 		oauth2ClientName, oauth2ClientAuthMethod, oauth2ClientGrantTypes,
 		oauth2ClientResponseTypes, oauth2ClientRedirectURIs, oauth2ClientResourcePrefix,
-		oauth2ClientCertPEM, oauth2ClientThumbprint, oauth2ClientScopes,
+		oauth2ClientCertPEM, oauth2ClientJWKS, oauth2ClientJWKSURI,
+		oauth2ClientUpdateAuthMethod, oauth2ClientScopes,
 		iamForce, iamOutputFormat, globalTimeout,
 	}
 
@@ -60,7 +64,9 @@ func resetOAuth2ClientFlags(t *testing.T) {
 		oauth2ClientRedirectURIs = orig.redirectURIs
 		oauth2ClientResourcePrefix = orig.resourcePrefix
 		oauth2ClientCertPEM = orig.certPEM
-		oauth2ClientThumbprint = orig.thumbprint
+		oauth2ClientJWKS = orig.jwks
+		oauth2ClientJWKSURI = orig.jwksURI
+		oauth2ClientUpdateAuthMethod = orig.updateMethod
 		oauth2ClientScopes = orig.scopes
 		iamForce = orig.force
 		iamOutputFormat = orig.output
@@ -74,7 +80,9 @@ func resetOAuth2ClientFlags(t *testing.T) {
 	oauth2ClientRedirectURIs = nil
 	oauth2ClientResourcePrefix = ""
 	oauth2ClientCertPEM = ""
-	oauth2ClientThumbprint = ""
+	oauth2ClientJWKS = ""
+	oauth2ClientJWKSURI = ""
+	oauth2ClientUpdateAuthMethod = ""
 	oauth2ClientScopes = nil
 	iamForce = true
 	iamOutputFormat = "table"
@@ -122,11 +130,25 @@ func TestNewOAuth2ClientRegisterCommand_Flags(t *testing.T) {
 
 	for _, name := range []string{
 		"name", "grant-type", "redirect-uri", "response-type",
-		"resource-prefix", "scope", "auth-method", "cert-pem", "cert-thumbprint",
+		"resource-prefix", "scope", "auth-method", "cert-pem", "jwks", "jwks-uri",
 	} {
 		assert.NotNilf(t, cmd.Flags().Lookup(name), "register must expose --%s", name)
 	}
 	assert.Contains(t, cmd.Aliases, "create", "register must be reachable as create")
+}
+
+// TestOAuth2ClientCommands_NoThumbprintFlag verifies that no verb takes a
+// thumbprint, and that the help of register names what it takes instead.
+func TestOAuth2ClientCommands_NoThumbprintFlag(t *testing.T) {
+	for _, sub := range newOAuth2ClientCommand().Commands() {
+		assert.Nilf(t, sub.Flags().Lookup("cert-thumbprint"), "%s must not take --cert-thumbprint", sub.Name())
+	}
+
+	flag := newOAuth2ClientRegisterCommand().Flags().Lookup("jwks")
+	require.NotNil(t, flag)
+	usage := strings.ToLower(flag.Usage)
+	assert.Contains(t, usage, "x5c")
+	assert.NotContains(t, usage, "thumbprint")
 }
 
 // =============================================================================

@@ -234,6 +234,11 @@ type StepKind string
 // line is not lost from the development line.
 const StepBackMerge StepKind = "back_merge"
 
+// StepProduction waits for a ruler to authorize the merged commit and records
+// the authorization. The production autonomy tier adds it after the strategy's
+// own steps; a strategy does not declare it.
+const StepProduction StepKind = "production"
+
 // Step is one action an SDLC performs after a pull request has landed.
 //
 // A step is DECLARED here and EXECUTED by the runner through the forge

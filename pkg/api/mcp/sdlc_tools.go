@@ -147,6 +147,11 @@ var sdlcBindingSchema = map[string]interface{}{
 				"test_paths": map[string]interface{}{"type": "array", "description": "The paths of the repository that hold its tests", "items": map[string]interface{}{"type": "string"}},
 			},
 		},
+		"autonomy": map[string]interface{}{
+			"type":        "string",
+			"enum":        []string{"review", "merge", "production"},
+			"description": "How far the pipeline takes a delivery without a person: review stops at the reviewed pull request, merge merges it, production merges it and then waits for a ruler to authorize the merged commit. Leave it out to merge as an untiered binding does. A bind replaces the whole record, so a bind without autonomy clears the tier.",
+		},
 	},
 }
 

@@ -54,10 +54,10 @@ var (
 	ErrConfigNil = errors.New("config cannot be nil")
 
 	// ErrRegistryRequired indicates a registry is required.
-	ErrRegistryRequired = errors.New("Registry is required; use BackendFactory to create and populate the registry")
+	ErrRegistryRequired = errors.New("registry is required; use BackendFactory to create and populate the registry")
 
 	// ErrRegistryEmpty indicates the registry must contain at least one backend.
-	ErrRegistryEmpty = errors.New("Registry must contain at least one backend")
+	ErrRegistryEmpty = errors.New("registry must contain at least one backend")
 
 	// ErrRegistryUnavailable indicates the registry is not available.
 	ErrRegistryUnavailable = errors.New("registry not available")
@@ -104,3 +104,22 @@ var (
 	// ErrVersionNameTaken indicates the name of a key's next version is taken by another key.
 	ErrVersionNameTaken = errors.New("key version name is taken by another key")
 )
+
+// UnsupportedSignerOptionsError indicates that the options or the digest
+// passed to a KMS signer ask for a signature the signer does not make.
+type UnsupportedSignerOptionsError struct {
+	// Requested describes what the caller asked for.
+	Requested string
+
+	// Supported describes the signature the key's signer makes. It is empty
+	// when the signer's own algorithm is unknown.
+	Supported string
+}
+
+// Error implements the error interface.
+func (e *UnsupportedSignerOptionsError) Error() string {
+	if e.Supported == "" {
+		return "kms signer does not support " + e.Requested
+	}
+	return "kms signer does not support " + e.Requested + ": this key signs " + e.Supported
+}

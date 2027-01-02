@@ -620,7 +620,7 @@ func TestRedisL2Cache_ContextCancellation(t *testing.T) {
 	t.Run("set with timeout context", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 1*time.Nanosecond)
 		defer cancel()
-		time.Sleep(2 * time.Nanosecond) // Ensure timeout
+		<-ctx.Done() // the timeout has passed
 
 		cache := &RedisL2Cache{
 			logger: testLogger(t),

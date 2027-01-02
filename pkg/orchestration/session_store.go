@@ -78,6 +78,15 @@ type AgentStore interface {
 	// would leave a window in which the record is closed and unattributed.
 	ConcludeSession(ctx context.Context, tenantID, sessionID string, reason SessionConclusionReason) error
 
+	// TransitionSession changes a session's record as it is stored now rather
+	// than as the caller last read it, so a change never undoes what another
+	// writer, on this or another cluster member, committed in between. apply
+	// edits only the fields it owns, may be asked more than once, and returns
+	// false to leave the record as it is. The record stored afterwards is
+	// returned.
+	TransitionSession(ctx context.Context, tenantID, sessionID string,
+		apply func(*SessionRecord) bool) (*SessionRecord, error)
+
 	// UpdateSessionActivity stamps the last-activity time of a session.
 	UpdateSessionActivity(ctx context.Context, tenantID, sessionID string) error
 
@@ -134,6 +143,12 @@ type SessionRecord struct {
 	// JobID names the orchestration job the session works for, if any. It is
 	// how a session detail finds its job and a job detail finds its sessions.
 	JobID string `json:"job_id,omitempty"`
+
+	// Role is the kind of work the session was spawned for
+	// (SpawnSessionRequest.Role), empty when the caller named none and on a
+	// record written before roles were kept. Placement reads it to tell a
+	// review, which may be moved, from agent work.
+	Role AgentRole `json:"role,omitempty"`
 
 	// Backend names the registered backend that owns the session.
 	Backend string `json:"backend"`
@@ -193,6 +208,16 @@ type SessionRecord struct {
 	// was spawned with, replayed verbatim on resume. They were validated
 	// against the mount policy in force at spawn time.
 	ExtraMounts []ContainerMount `json:"extra_mounts,omitempty"`
+
+	// Workspace names the workspace a fleet node provisioned for the session,
+	// pinned to where it is, nil when the spawn named none or this daemon
+	// provisioned it. A resume names it again, so the node holds it for the
+	// new process as it did for the first.
+	Workspace *SessionWorkspace `json:"workspace,omitempty"`
+
+	// WorkspaceSpecFiles is the content of that workspace's spec directory by
+	// file name. It holds no credential (see WorkspaceSpecFiles.Files).
+	WorkspaceSpecFiles map[string][]byte `json:"workspace_spec_files,omitempty"`
 
 	// ContainerID is the container the session was launched in, when the
 	// orchestrator (rather than the backend) owns the container lifecycle.
@@ -335,6 +360,22 @@ type SessionRecord struct {
 	// Empty on a session that has not ended, and on records written before
 	// conclusions were attributed.
 	ConclusionReason SessionConclusionReason `json:"conclusion_reason,omitempty"`
+
+	// NodeRestartRun names the daemon run whose report last marked this
+	// session resumable, so the same report taken again changes nothing.
+	NodeRestartRun string `json:"node_restart_run,omitempty"`
+
+	// NodeResumePending is set when the session's node reports the process
+	// gone and cleared by the resume that brings it back. It outlives a resume
+	// that failed, so every cluster member knows from the record alone that
+	// the next prompt has to try again.
+	NodeResumePending bool `json:"node_resume_pending,omitempty"`
+
+	// NodeResumeAttempts counts how often the session's node was asked for the
+	// resume that is pending. It is written before each request, so while it is
+	// above zero the node may hold a process and a credential grant that this
+	// record does not name.
+	NodeResumeAttempts int `json:"node_resume_attempts,omitempty"`
 
 	// CreatedAt is the spawn time in Unix nanoseconds.
 	//
@@ -520,8 +561,10 @@ func (r *SessionRecord) SetAccountGeneration(generation int64) {
 // can reconstitute: a persistent session that ran on this daemon's local
 // backend and was not deliberately closed.
 //
-// A remote session is excluded because its process lives on another daemon and
-// may well still be running — that session is re-addressed, not resumed.
+// A remote session's process lives on another daemon and may well still be
+// running — that session is re-addressed, not resumed. It is resumable only
+// once its node has reported the process gone, which is what a stored
+// SessionStateResumable says about it (TakeNodeRestartReport).
 //
 // AN ERRORED SESSION IS NOT RESUMABLE EITHER, and excluding it is the whole
 // point of having recorded the error. recordResumeFailure deliberately writes
@@ -532,10 +575,21 @@ func (r *SessionRecord) SetAccountGeneration(generation int64) {
 // record to say why. A session that failed to come back keeps saying so until
 // somebody acts on it.
 func (r *SessionRecord) Resumable() bool {
-	if r == nil || !r.Persistent || !r.BackendLocal {
+	if r == nil || !r.Persistent {
 		return false
 	}
+	if !r.BackendLocal {
+		return r.Status == SessionStateResumable
+	}
 	return r.Status != SessionStateClosed && r.Status != SessionStateError
+}
+
+// AwaitsNodeResume reports whether the record describes a session on a fleet
+// node that has no process until a prompt resumes it. A failed resume leaves
+// the error on the record and the session still waiting.
+func (r *SessionRecord) AwaitsNodeResume() bool {
+	return r != nil && r.Persistent && !r.BackendLocal &&
+		r.Status != SessionStateClosed && r.NodeResumePending
 }
 
 // Clone returns a deep copy of the record. Callers hand records to the store
@@ -561,6 +615,8 @@ func (r *SessionRecord) Clone() *SessionRecord {
 	if r.ExtraMounts != nil {
 		out.ExtraMounts = append([]ContainerMount(nil), r.ExtraMounts...)
 	}
+	out.Workspace = r.Workspace.clone()
+	out.WorkspaceSpecFiles = cloneSpecFiles(r.WorkspaceSpecFiles)
 	if r.AccountAllow != nil {
 		out.AccountAllow = append([]string(nil), r.AccountAllow...)
 	}
@@ -1021,20 +1077,17 @@ func (s *sessionStore) UpdateSessionStatus(ctx context.Context, tenantID, sessio
 // re-attribute a deliberate ending to a crash.
 func (s *sessionStore) ConcludeSession(
 	ctx context.Context, tenantID, sessionID string, reason SessionConclusionReason) error {
-	var err error
-	if s.swapper != nil {
-		err = s.concludeGuarded(ctx, tenantID, sessionID, reason)
-	} else {
-		// See the note on sessionStore.swapper: a store with no guarded swap is
-		// an in-process one, which no second daemon can reach, so the record
-		// lock inside mutate is the whole arbitration.
-		err = s.mutate(ctx, tenantID, sessionID, func(record *SessionRecord) {
-			if concludedRecord(record) {
-				return
-			}
-			applySessionConclusion(record, reason)
-		})
-	}
+	// THE FIRST ENDING WINS, AND ACROSS DAEMONS RATHER THAN ONLY WITHIN ONE. A
+	// sweep and an operator's close on two daemons both read an open record,
+	// and the guarded swap lets one of them attribute it: the other re-reads,
+	// finds the ending complete and leaves it.
+	_, err := s.transition(ctx, tenantID, sessionID, func(record *SessionRecord) bool {
+		if concludedRecord(record) {
+			return false
+		}
+		applySessionConclusion(record, reason)
+		return true
+	})
 	s.audit(ctx, AuditActionUpdate, tenantID, sessionID, err)
 	return err
 }
@@ -1051,75 +1104,80 @@ func applySessionConclusion(record *SessionRecord, reason SessionConclusionReaso
 	record.LastActivity = time.Now().UnixNano()
 }
 
-// concludeGuarded commits the terminal transition with a compare-and-set, so
-// the read that decides and the write that commits are one step on the store's
-// own plane.
+// TransitionSession changes the record as it is stored now, and writes nothing
+// when apply refuses it.
+func (s *sessionStore) TransitionSession(
+	ctx context.Context, tenantID, sessionID string, apply func(*SessionRecord) bool) (*SessionRecord, error) {
+	record, err := s.transition(ctx, tenantID, sessionID, apply)
+	s.audit(ctx, AuditActionUpdate, tenantID, sessionID, err)
+	return record, err
+}
+
+// transition applies apply to the stored record and commits it with a
+// compare-and-set, so the read that decides and the write that commits are one
+// step on the store's own plane. It returns the record as stored afterwards.
 //
-// THE FIRST ENDING WINS, AND ACROSS DAEMONS RATHER THAN ONLY WITHIN ONE. The
-// previous commit was a plain Put behind a process-local mutex, so two daemons
-// that both read an open record — a sweep and an operator's close, which is the
-// ordinary contention now that the sweep runs on every node — both wrote, and
-// the later one replaced the first attribution. An operator's deliberate close
-// came back reported as `job_concluded`, and the tombstone an auditor reads
-// named the wrong cause.
-//
-// A losing swap is not a failure: it means somebody else committed, so the loop
-// re-reads. Either that writer concluded the session, in which case this call
-// has nothing left to do and says so, or it wrote something else and this
-// attempt swaps over the value it actually observed.
-func (s *sessionStore) concludeGuarded(
-	ctx context.Context, tenantID, sessionID string, reason SessionConclusionReason) error {
+// A losing swap is not a failure: it means somebody else committed, so the
+// loop re-reads and asks apply again about the value it finds. The record's
+// lock keeps the writers of this process from losing swaps to each other, and
+// is the whole arbitration for a store with no guarded swap (see the note on
+// sessionStore.swapper).
+func (s *sessionStore) transition(
+	ctx context.Context, tenantID, sessionID string, apply func(*SessionRecord) bool) (*SessionRecord, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := s.ready(); err != nil {
-		return err
+		return nil, err
 	}
 	key, err := sessionRecordKey(tenantID, sessionID)
 	if err != nil {
-		return err
+		return nil, err
 	}
+
+	unlock := s.recordMu.lock(key)
+	defer unlock()
 
 	for attempt := 0; attempt < maxConclusionSwapAttempts; attempt++ {
 		current, readErr := s.loadRaw(ctx, key, tenantID, sessionID)
 		if readErr != nil {
-			return readErr
+			return nil, readErr
 		}
-		if concludedRecord(current.record) {
-			// Somebody's ending is already on the record, complete with its
-			// attribution. Rewriting it is the exact thing this method exists
-			// to refuse.
-			return nil
-		}
-
 		next := current.record.Clone()
-		applySessionConclusion(next, reason)
+		if !apply(next) {
+			return current.record, nil
+		}
 		encoded, marshalErr := json.Marshal(next)
 		if marshalErr != nil {
-			return &AgentStoreError{
+			return nil, &AgentStoreError{
 				Sentinel: ErrAgentStoreMarshal,
 				Message:  "failed to marshal session record: " + marshalErr.Error(),
 				Cause:    marshalErr,
 			}
 		}
 
-		swapped, swapErr := s.swapper.CompareAndSwap(ctx, key, current.raw, encoded)
-		if swapErr != nil {
-			return &AgentStoreError{
+		swapped, writeErr := true, error(nil)
+		if s.swapper != nil {
+			swapped, writeErr = s.swapper.CompareAndSwap(ctx, key, current.raw, encoded)
+		} else {
+			writeErr = s.kv.Put(ctx, key, encoded)
+		}
+		if writeErr != nil {
+			return nil, &AgentStoreError{
 				Sentinel: ErrAgentStoreUnavailable,
-				Message:  "failed to write session record: " + swapErr.Error(),
-				Cause:    swapErr,
+				Message:  "failed to write session record: " + writeErr.Error(),
+				Cause:    writeErr,
 			}
 		}
 		if swapped {
-			return nil
+			return next, nil
 		}
 	}
 
-	return &AgentStoreError{
+	return nil, &AgentStoreError{
 		Sentinel: ErrAgentStoreUnavailable,
-		Message: "session " + sessionID + " could not be concluded: the record changed under " +
-			"every attempt to commit the ending",
+		Message: "session " + sessionID + " could not be updated: the record changed under " +
+			"every attempt to commit the change",
 	}
 }
 
@@ -1201,45 +1259,13 @@ func (s *sessionStore) MarkSessionTurn(ctx context.Context, tenantID, sessionID 
 	return err
 }
 
-// mutate applies apply to the stored record under the record's own lock, so the
-// read-modify-write sequence is atomic against other writers in this process.
+// mutate is transition for a change no state of the record refuses.
 func (s *sessionStore) mutate(ctx context.Context, tenantID, sessionID string, apply func(*SessionRecord)) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := s.ready(); err != nil {
-		return err
-	}
-	key, err := sessionRecordKey(tenantID, sessionID)
-	if err != nil {
-		return err
-	}
-
-	unlock := s.recordMu.lock(key)
-	defer unlock()
-
-	record, err := s.load(ctx, key, tenantID, sessionID)
-	if err != nil {
-		return err
-	}
-	apply(record)
-
-	data, marshalErr := json.Marshal(record)
-	if marshalErr != nil {
-		return &AgentStoreError{
-			Sentinel: ErrAgentStoreMarshal,
-			Message:  "failed to marshal session record: " + marshalErr.Error(),
-			Cause:    marshalErr,
-		}
-	}
-	if putErr := s.kv.Put(ctx, key, data); putErr != nil {
-		return &AgentStoreError{
-			Sentinel: ErrAgentStoreUnavailable,
-			Message:  "failed to write session record: " + putErr.Error(),
-			Cause:    putErr,
-		}
-	}
-	return nil
+	_, err := s.transition(ctx, tenantID, sessionID, func(record *SessionRecord) bool {
+		apply(record)
+		return true
+	})
+	return err
 }
 
 // =============================================================================
