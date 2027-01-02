@@ -310,14 +310,18 @@ func (m *kvParameterManager) GetBatch(ctx context.Context, paths []string, withD
 }
 
 // StoreBatch stores multiple parameters one at a time; it stops at the first
-// failure and leaves the ones before it stored.
-func (m *kvParameterManager) StoreBatch(ctx context.Context, params []*interfaces.ParameterEntry, overwrite bool, opts *interfaces.StoreOptions) error {
-	for _, p := range params {
+// failure and leaves the ones before it stored. It reports the outcome of each
+// parameter by position: stored, failed, or not tried.
+func (m *kvParameterManager) StoreBatch(ctx context.Context, params []*interfaces.ParameterEntry, overwrite bool, opts *interfaces.StoreOptions) ([]interfaces.StoreBatchOutcome, error) {
+	outcomes := make([]interfaces.StoreBatchOutcome, len(params))
+	for i, p := range params {
 		if err := m.StoreWithOptions(ctx, p.Path, p.Value, p.Metadata, overwrite, opts); err != nil {
-			return err
+			outcomes[i] = interfaces.StoreBatchOutcome{Status: interfaces.StoreBatchFailed, Err: err}
+			return outcomes, err
 		}
+		outcomes[i].Status = interfaces.StoreBatchStored
 	}
-	return nil
+	return outcomes, nil
 }
 
 // DeleteBatch removes multiple parameters.

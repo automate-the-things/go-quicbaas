@@ -221,13 +221,21 @@ runtime, so it runs first; `startSDLC` attaches what the runner drives with.
    image. The binding cannot change these rules.
 
    **`validating` checks in one order**: the pushed-diff guard
-   (`diff_guard.go`), the locked tests, the format commands, the lint commands,
-   then the `verification` commands. The first refusal ends the pass, goes back to `executing` with its findings and counts
+   (`diff_guard.go`), the [plan of an epic branch](#the-sdlc-strategy) under
+   `ai-native` (`plan_guard.go`), the locked tests, the format commands, the
+   lint commands, then the `verification` commands. The guards of one pass judge
+   one range: the branch head and the fetched base are each read once. The first refusal ends the pass, goes back to `executing` with its findings and counts
    a round. The locked tests, format and lint are the binding's
    [`hooks`](api.md#the-sdlc-module), and an unset one runs nothing. The format
    commands run in a clean throwaway worktree made from the work, uncommitted
    changes included. It holds no ignored file, so a formatter that needs an
    installed dependency directory has to install it itself.
+
+   On an `ai-native` project the worker image's
+   [hooks](../agent-fleet/worker-image.md#the-profile-hooks) refuse the same
+   faults earlier, when the worker commits. They only add refusals: a worker can
+   go around them, so the checks above are the proof. The daemon's own commit
+   runs with every hook off, the repository's own included, under every profile.
 
    **Only `executing` is declared session-backed**
    (`JobStateSpec.SessionBacked`). The declaration says
@@ -374,7 +382,10 @@ intent (never `-X ours`, `-X theirs`, `checkout --ours` or
 
 **The branch is merged, never rewritten**: no force push, and no rebase, reset
 or amend of a pushed commit. The publisher has no force path. A push that git
-refuses as non-fast-forward surfaces as a `PublishCommandError`.
+refuses as non-fast-forward surfaces as a `PublishCommandError`. A run that
+ends on one records the git command, its exit code and what git said on the job
+as an `sdlc:publish` event; the public run summary names that event and carries
+no command.
 
 The merged head then goes through validation and the review gate again,
 because an approval only covers the head it was given. A run that holds no
@@ -969,6 +980,17 @@ registered under its own name, never mutating the one other projects already
 selected. A binding on the `ai-native` profile has no carve-out: whatever its
 strategy, every change, `docs` and `ci` included, goes through a pull request.
 
+The same profile adds the plan to the artifact chain, between the issue and
+the branch: issue, plan, branch, commit, verification, pull request, review,
+checks, merge, issue closed. When the issue a branch names
+(`issue/<n>-<slug>`) is labelled `epic` on the forge, the first commit of the
+branch past its base must add or change `docs/plans/<n>.md`
+(`pkg/sdlc/plan_guard.go`). A plan added in a later commit does not count. While
+that first commit is not pushed, the branch goes back to the worker to replace
+it. Once it is pushed the task escalates at once, with no further round: the
+factory never force-pushes, so that branch needs a person. The standard profile runs no such
+check.
+
 Gitflow's **release branches** — cutting `release/<version>` off `develop`,
 tagging the release merge and the double back-merge behind it — are not
 implemented.
@@ -1143,10 +1165,15 @@ naming a failure (`--- FAIL`, `FAIL\t`, `panic:`, `error:`, `Error `,
 `make: *** `) from ahead of the tail, then the last
 `VerificationSummaryTailLines` lines of each stream, each line cut at
 `VerificationSummaryLineBytes`. When verification failing spends the round budget, the
-posted reason carries no output of the command. For each failed command it
-names the program, its exit status and how many bytes of output were withheld,
-and it points to the job's `sdlc:verification` record, which holds the failing
-lines (`publicVerificationSummary` in `pkg/sdlc/public_reason.go`).
+posted reason carries no output of the command and does not name the command or
+its program. For each failed check it gives the check's number, its exit status
+and how many bytes of output were withheld (`check 1 exited 2; 1052 bytes of
+output withheld from publication`), and it points to the job's
+`sdlc:verification` record, which holds the failing lines
+(`publicVerificationSummary` in `pkg/sdlc/public_reason.go`). Check n is the
+nth failed command of that round's records. The list is sized to the 1200 bytes
+the posted comment keeps, and the checks that do not fit are counted. For the
+record, the output is redacted whole before any of it is selected or cut.
 
 The next prompt does not carry the whole output of a failed command. It
 carries the lines that name the failure (`--- FAIL`, `FAIL`,
@@ -2024,11 +2051,14 @@ name a GitHub-flow issue branch gets, never a train branch. `EpicPR`
 spec `EpicPullRequestSpec` builds:
 
 - **Head and base.** The head is the epic branch. The spec is refused unless a
-  base is named and a backup ref holds the head.
-- **Body** (`RenderEpicPRBody`). It has three sections. The first
+  base is named and a backup ref holds the head, a full commit ID.
+- **Body** (`RenderEpicPRBody`). The first section
   holds the Closes lines for the epic and its members, sorted and
-  deduplicated. The second lists the docs files changed: paths under `docs/`
-  or ending `.md`, sorted and deduplicated. The third numbers the open
+  deduplicated. Under the `ai-native` profile the next one links the epic's
+  plan, `docs/plans/<n>.md`, at the head commit by its absolute address; a spec
+  whose repository address or forge makes no such link is refused. Then come
+  the docs files changed: paths under `docs/`
+  or ending `.md`, sorted and deduplicated. The last section numbers the open
   questions. An empty section reads `None.`, and the same input always
   renders the same bytes.
 - **Draft** (`EpicPRIsDraft`). The pull request stays draft until it is
