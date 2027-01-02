@@ -44,13 +44,19 @@
 //	    WithDecryption: true,
 //	})
 //
-//	// Set multiple parameters atomically
+//	// Set multiple parameters. The batch is not atomic: it stops at the
+//	// first failure, so read Success of each result.
 //	resp, err := client.SetParameters(ctx, &parameterstore.SetParametersRequest{
 //	    Parameters: []*parameterstore.SetParameterRequest{
 //	        {Path: "/app/config/a", Value: []byte("value-a")},
 //	        {Path: "/app/config/b", Value: []byte("value-b")},
 //	    },
 //	})
+//	for _, r := range resp.Results {
+//	    if !r.Success {
+//	        // r.Error says why r.Path was not stored.
+//	    }
+//	}
 //
 // # Listing and Searching
 //

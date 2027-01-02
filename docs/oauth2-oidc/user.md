@@ -61,7 +61,7 @@ client, move to it, and delete the first.
 
 ```bash
 quicbaas iam provider create --tenant acme \
-  --provider okta --domain example.okta.com \
+  --provider okta --domain example \
   --client-id "$OKTA_CLIENT_ID" --client-secret "$OKTA_CLIENT_SECRET" \
   --auto-provision --default-roles <role>
 quicbaas iam provider list --tenant acme

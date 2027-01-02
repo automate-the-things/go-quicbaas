@@ -118,7 +118,7 @@ func TestProjectBinding_CheckAgentsDecidesTheEndpoint(t *testing.T) {
 // TestOpencodeProviderConfig_PinsTheModelAndFencesEverythingElse reads the
 // rendered configuration the way opencode would: only the endpoint's
 // provider is enabled, every model slot and every built-in agent is the
-// review model, and delegation is denied.
+// review model, and delegation and opencode's own API are denied.
 func TestOpencodeProviderConfig_PinsTheModelAndFencesEverythingElse(t *testing.T) {
 	raw, err := opencodeProviderConfig(fixtureInference().Providers[0], reviewQ8Host+"/", "review-q8:latest")
 	if err != nil {
@@ -153,6 +153,9 @@ func TestOpencodeProviderConfig_PinsTheModelAndFencesEverythingElse(t *testing.T
 	}
 	if config.Permission["task"] != "deny" || config.Tools["task"] {
 		t.Fatalf("delegation is not denied: permission=%v tools=%v", config.Permission, config.Tools)
+	}
+	if config.Permission["opencode_api"] != "deny" {
+		t.Fatalf("opencode's own API is not denied: permission=%v", config.Permission)
 	}
 	ollama := config.Provider["ollama"]
 	if ollama.Options["baseURL"] != reviewQ8Host+"/v1" {

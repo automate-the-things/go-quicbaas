@@ -38,8 +38,8 @@ every account, message and key operation fails with `ErrNoTransactions`.
   tenant methods take the tenant ID as an argument.
 - `RegisterAccount` checks `MaxAccounts` first and creates the account with an
   Ed25519 identity key and a signed pre-key. The service does not keep the
-  private keys. Each account adds two entries to the count, its record and its
-  PNI index, so the quota is reached at about half of `MaxAccounts`.
+  private keys. An account counts once toward `MaxAccounts`; its phone number
+  and PNI index entries are not counted.
 - `DeleteAccount` removes the account record and its indexes. The account's
   messages and pre-keys stay in the store.
 - `SendMessage` stores the content as given and adds a server GUID and a server

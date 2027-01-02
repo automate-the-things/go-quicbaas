@@ -566,6 +566,49 @@ func TestParameterStoreServer_SetParameters_Success(t *testing.T) {
 	}
 }
 
+// A batch that stored its first parameter before the second failed answers
+// the outcome of each path, success and error included, and no error.
+func TestParameterStoreServer_SetParameters_PartlyStored(t *testing.T) {
+	mock := &mockParameterStoreService{
+		setParametersFunc: func(ctx context.Context, req *interfaces.SetParametersRequest) (*interfaces.SetParametersResponse, error) {
+			return &interfaces.SetParametersResponse{
+				Results: []*interfaces.SetParameterResult{
+					{Path: "/app/a", Created: true, Success: true},
+					{Path: "/app/b", Error: "the request could not be completed"},
+					{Path: "/app/c", Error: "not tried: an earlier parameter of the batch failed"},
+				},
+				Timestamp: time.Now(),
+			}, nil
+		},
+	}
+	server := newTestParameterStoreServer(t, mock)
+
+	resp, err := server.SetParameters(context.Background(), &pb.SetParametersRequest{
+		Parameters: []*pb.SetParameterItem{
+			{Path: "/app/a", Value: []byte("1")},
+			{Path: "/app/b", Value: []byte("2")},
+			{Path: "/app/c", Value: []byte("3")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []*pb.SetParameterResult{
+		{Path: "/app/a", Created: true, Success: true},
+		{Path: "/app/b", Error: "the request could not be completed"},
+		{Path: "/app/c", Error: "not tried: an earlier parameter of the batch failed"},
+	}
+	if len(resp.Results) != len(want) {
+		t.Fatalf("expected %d results, got %d", len(want), len(resp.Results))
+	}
+	for i, w := range want {
+		got := resp.Results[i]
+		if got.Path != w.Path || got.Created != w.Created || got.Success != w.Success || got.Error != w.Error {
+			t.Errorf("result %d = %+v, want %+v", i, got, w)
+		}
+	}
+}
+
 func TestParameterStoreServer_SetParameters_EmptyParameters(t *testing.T) {
 	mock := &mockParameterStoreService{}
 	server := newTestParameterStoreServer(t, mock)

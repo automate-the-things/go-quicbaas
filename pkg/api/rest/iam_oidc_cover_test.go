@@ -140,7 +140,7 @@ func TestToken_CodeGrantNotRegistered_UnauthorizedClient(t *testing.T) {
 	assert.Empty(t, resp["access_token"])
 }
 
-// TestToken_InvalidClientBasicChallenge pins draft-ietf-oauth-v2-1-16 §3.2.4:
+// TestToken_InvalidClientBasicChallenge pins draft-ietf-oauth-v2-1-18 §3.2.4:
 // a client that authenticated with HTTP Basic and fails gets 401 with a
 // WWW-Authenticate challenge for the Basic scheme; credentials sent in the
 // body get the 401 without one.

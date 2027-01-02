@@ -1140,8 +1140,6 @@ func stringToBackendType(s string) pb.BackendType {
 		return pb.BackendType_BACKEND_TYPE_GCS
 	case "azure":
 		return pb.BackendType_BACKEND_TYPE_AZURE
-	case "minio":
-		return pb.BackendType_BACKEND_TYPE_MINIO
 	case "pebble":
 		return pb.BackendType_BACKEND_TYPE_PEBBLE
 	case "raft":
