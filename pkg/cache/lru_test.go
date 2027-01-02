@@ -169,14 +169,14 @@ func TestLRUCache_RemoveIfExpired(t *testing.T) {
 	cache.Add("expired", &Entry{Value: []byte("v"), ExpiresAt: now.Add(-time.Second)})
 	cache.Add("forever", &Entry{Value: []byte("v")})
 
-	assert.False(t, cache.RemoveIfExpired("absent"))
-	assert.False(t, cache.RemoveIfExpired("live"))
-	assert.False(t, cache.RemoveIfExpired("forever"))
+	assert.False(t, cache.removeIfExpired("absent"))
+	assert.False(t, cache.removeIfExpired("live"))
+	assert.False(t, cache.removeIfExpired("forever"))
 	assert.Equal(t, 3, cache.Len(), "a live entry was removed")
 
-	assert.True(t, cache.RemoveIfExpired("expired"))
+	assert.True(t, cache.removeIfExpired("expired"))
 	assert.False(t, cache.Contains("expired"))
-	assert.False(t, cache.RemoveIfExpired("expired"), "an entry is removed only once")
+	assert.False(t, cache.removeIfExpired("expired"), "an entry is removed only once")
 	assert.True(t, cache.Contains("live"))
 	assert.True(t, cache.Contains("forever"))
 
