@@ -548,12 +548,14 @@ func newSchedulerHistoryCommand() *cobra.Command {
 
 Examples:
   quicbaas scheduler job history 123
-  quicbaas scheduler job history 123 --limit 20`,
+  quicbaas scheduler job history 123 --limit 20
+  quicbaas scheduler job history 123 --limit 20 --cursor <next-cursor>`,
 		Args: cobra.ExactArgs(1),
 		RunE: runSchedulerHistoryCommand,
 	}
 
 	cmd.Flags().IntVar(&schedulerLimit, "limit", 50, "Maximum number of executions to return")
+	cmd.Flags().StringVar(&schedulerCursor, "cursor", "", "Pagination cursor")
 
 	return cmd
 }
@@ -565,7 +567,7 @@ func runSchedulerHistoryCommand(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	return runSchedulerCall(func(ctx stdcontext.Context, client scheduler.Client) error {
-		resp, err := client.GetJobHistory(ctx, jobID, &scheduler.HistoryOptions{Limit: schedulerLimit})
+		resp, err := client.GetJobHistory(ctx, jobID, &scheduler.HistoryOptions{Limit: schedulerLimit, Cursor: schedulerCursor})
 		if err != nil {
 			return formatError(err)
 		}
@@ -869,6 +871,7 @@ type schedulerJobHistoryView struct {
 	JobID      uint64                   `json:"job_id"`
 	Executions []schedulerExecutionView `json:"executions"`
 	HasMore    bool                     `json:"has_more"`
+	NextCursor string                   `json:"next_cursor,omitempty"`
 }
 
 // schedulerHistoryErrorWidth is the widest error the history table shows.
@@ -880,6 +883,7 @@ func formatSchedulerJobHistory(w io.Writer, resp *scheduler.JobHistoryResponse) 
 		JobID:      resp.JobID,
 		Executions: make([]schedulerExecutionView, 0, len(resp.Executions)),
 		HasMore:    resp.HasMore,
+		NextCursor: resp.NextCursor,
 	}
 	for _, exec := range resp.Executions {
 		view.Executions = append(view.Executions, schedulerExecutionView{
@@ -908,7 +912,7 @@ func formatSchedulerJobHistory(w io.Writer, resp *scheduler.JobHistoryResponse) 
 				exec.ID, exec.Status, exec.StartedAt.Format(time.RFC3339), exec.Duration, errMsg)
 		}
 		if view.HasMore {
-			fmt.Fprintf(tw, "\nMore results available. Raise --limit to see them.\n")
+			fmt.Fprintf(tw, "Next cursor: %s\n", view.NextCursor)
 		}
 	}, func(w io.Writer) {
 		for _, exec := range view.Executions {
