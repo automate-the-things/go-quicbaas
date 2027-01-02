@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
 )
 
@@ -188,7 +189,7 @@ func (c *configRig) deploy(t *testing.T, name string, edits ...func(*serviceplan
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.plane.Deploy(apiCtx(), "acme", sm); err != nil {
+	if _, err := c.plane.Deploy(callertest.APIContext(), "acme", sm); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -206,7 +207,7 @@ func (c *configRig) redeploy(t *testing.T, name, version string, edits ...func(*
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.plane.Redeploy(apiCtx(), "acme", sr); err != nil {
+	if _, err := c.plane.Redeploy(callertest.APIContext(), "acme", sr); err != nil {
 		t.Fatalf("Redeploy %s %s: %v", name, version, err)
 	}
 }
@@ -367,7 +368,7 @@ func TestConfigReconciler_AFailedRollIsNotRepeated(t *testing.T) {
 	c.wantNoRoll(t)
 
 	// The failed roll of a service that is gone is forgotten.
-	if err := c.plane.Undeploy(apiCtx(), "acme", "web"); err != nil {
+	if err := c.plane.Undeploy(callertest.APIContext(), "acme", "web"); err != nil {
 		t.Fatal(err)
 	}
 	c.wantNoRoll(t)
@@ -463,7 +464,7 @@ func TestConfigReconciler_ANewerReleaseIsNeverRolledBack(t *testing.T) {
 func TestConfigReconciler_SkipsAServiceThatIsNotRunning(t *testing.T) {
 	c := newConfigRig(t)
 	c.run(t, "web", envRef(true))
-	if _, err := c.plane.Stop(apiCtx(), "acme", "web"); err != nil {
+	if _, err := c.plane.Stop(callertest.APIContext(), "acme", "web"); err != nil {
 		t.Fatal(err)
 	}
 	c.deploy(t, "api", envRef(true))

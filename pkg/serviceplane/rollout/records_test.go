@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 )
 
 // downReader fails every read, as an unreachable go-qrdb does.
@@ -19,7 +20,7 @@ func (d downReader) Delete(context.Context, string) error { return d.err }
 
 func TestController_AnUnreadableSlotRecordIsAStoreError(t *testing.T) {
 	w := newWorld(t)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	if _, err := w.guard.Create(ctx, slotsKey("acme", "web"), []byte("{not json")); err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +36,7 @@ func TestController_AnUnreadableSlotRecordIsAStoreError(t *testing.T) {
 
 func TestController_AFailedReadIsAStoreError(t *testing.T) {
 	w := newWorld(t)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	boom := errors.New("raft unavailable")
 	c := w.controller("node-1", &slotRig{}, true)
 	c.KV = downReader{err: boom}
@@ -49,7 +50,7 @@ func TestController_AFailedReadIsAStoreError(t *testing.T) {
 
 func TestController_SlotsRefusesABadNameAndAnEmptyController(t *testing.T) {
 	w := newWorld(t)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	c := w.controller("node-1", &slotRig{}, true)
 	for _, name := range [][2]string{{"", "web"}, {"acme", ""}, {"ac/me", "web"}, {"acme", "w/eb"}} {
 		if _, err := c.Slots(ctx, name[0], name[1]); !errors.Is(err, ErrRelease) {
@@ -83,7 +84,7 @@ func TestSlots_CurrentIsNilWithoutTheActiveRelease(t *testing.T) {
 
 func TestPlaneRoller_ResumeAllRunsTheController(t *testing.T) {
 	w := newWorld(t)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	w.strand(t, "web")
 	rig := &slotRig{}
 	got, err := PlaneRoller{Controller: w.controller("node-1", rig, true)}.ResumeAll(ctx)
