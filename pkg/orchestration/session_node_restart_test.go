@@ -22,6 +22,8 @@ import (
 
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 const (
@@ -43,13 +45,13 @@ func nodeSession(t *testing.T, persistent bool) (*resumeHarness, string) {
 	}
 
 	h := first.restart(t)
-	nodes := make([]*FleetNode, 0, 2)
+	nodes := make([]*fleetregistry.FleetNode, 0, 2)
 	for _, id := range []string{restartNode, "node-b"} {
 		node := enrolledAgent(restartTenant, id, "cn-"+id, id+".example:9090", "mock")
-		node.Metadata[FleetNodePrincipalKeyMetadataKey] = "key-" + id
+		node.Metadata[fleetregistry.FleetNodePrincipalKeyMetadataKey] = "key-" + id
 		nodes = append(nodes, node)
 	}
-	h.service.fleetRegistry = &staticFleetRegistry{byTenant: map[string][]*FleetNode{restartTenant: nodes}}
+	h.service.fleetRegistry = &staticFleetRegistry{byTenant: map[string][]*fleetregistry.FleetNode{restartTenant: nodes}}
 	h.service.SetRemoteBackendResolver(func(ctx context.Context, _, _ string) (AgentBackend, bool) {
 		return h.backend, HostAffinityFromContext(ctx) == restartNode
 	})
@@ -195,7 +197,7 @@ func TestPromptSession_AfterANodeRestartIsNeverNotFound(t *testing.T) {
 // one for a backend the node does not serve, is no restart and is kept.
 func TestRemoteACPBackend_PromptErrorNamesTheNodeRestart(t *testing.T) {
 	t.Parallel()
-	backend := &RemoteACPBackend{registration: &FleetNode{Host: "node-a.example:9090"}}
+	backend := &RemoteACPBackend{registration: &fleetregistry.FleetNode{Host: "node-a.example:9090"}}
 	err := backend.promptError(context.Background(), "ses-1", SessionProcessMissingStatus("ses-1", "session not found"))
 	var gone *SessionProcessGoneError
 	if !errors.As(err, &gone) || gone.SessionID != "ses-1" || !errors.Is(err, ErrSessionProcessGone) {
