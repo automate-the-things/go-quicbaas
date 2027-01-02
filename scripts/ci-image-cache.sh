@@ -87,6 +87,14 @@
 #                                          only: build and push the toolchain image
 #                                          when the registry lacks its tag
 #
+# On github.com only (v6 and v7 above):
+#
+#   ci-image-cache.sh resolve [toolchain|it]      print the digest reference of
+#                                                 main's image, or exit 1
+#   ci-image-cache.sh save toolchain|it <file>    write the daemon's image to
+#                                                 <file> and print its id
+#   ci-image-cache.sh hash [toolchain|it]         print the content hash alone
+#
 # The toolchain tag is `make -s toolchain-image`, <repo>-toolchain:<hash>, the
 # hash of the Dockerfile, the tool pin file and every devcontainer module's
 # go.mod and go.sum (ci-standard.md §9). The published name is
@@ -97,8 +105,8 @@
 # no address is written here. The namespace is CI_IMAGE_NAMESPACE, the
 # repository Actions variable (v2: no default here), public for anonymous
 # pull (ruling 217(4)); only the release
-# runner writes there (rulings 169 and 173). On github.com both commands do
-# nothing.
+# runner writes there (rulings 169 and 173). On github.com every command takes
+# the ghcr.io path instead (`ghcr` below), and none of this registry is used.
 #
 # pull exits 0 when the daemon holds the tag after it, and 1 otherwise; the
 # caller runs `scripts/ci-image-cache.sh pull || true`, so a miss, an

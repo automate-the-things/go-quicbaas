@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
@@ -242,9 +243,9 @@ func TestPlane_StatusWriteKeepsClass(t *testing.T) {
 
 	// A verb of another class is refused and changes nothing.
 	before := rawRecord(t, f, "web")
-	_, err = f.plane.Resume(apiCtx(), "acme", "web")
+	_, err = f.plane.Resume(callertest.APIContext(), "acme", "web")
 	wantRefused(t, err, writerclass.OpUpdate, "web", descriptor, writers["api"])
-	wantRefused(t, f.plane.Undeploy(apiCtx(), "acme", "web"), writerclass.OpUpdate, "web", descriptor, writers["api"])
+	wantRefused(t, f.plane.Undeploy(callertest.APIContext(), "acme", "web"), writerclass.OpUpdate, "web", descriptor, writers["api"])
 	if after := rawRecord(t, f, "web"); !bytes.Equal(before, after) {
 		t.Fatalf("record changed by a refused verb:\n%s\n%s", before, after)
 	}

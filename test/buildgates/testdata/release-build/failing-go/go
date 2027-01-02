@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stand-in for a go whose build fails.
+echo 'go: build failed' >&2
+exit 1
