@@ -66,18 +66,46 @@ would stay active and could log in later, so it lists the factors strictly, thro
 - **With a CA**, the listing runs under the first-boot claim, before any credential
   changes. If it fails, first boot stops, and the certificate already bound can
   still log in.
-- **Without a CA**, first boot issues and revokes nothing. If the administrator is
-  bound to a certificate, first boot refuses the assignment when the strict listing
-  fails or when another first-boot certificate factor is active. A start with the CA
-  finishes the recovery. An administrator that never had a certificate is not
-  affected.
+- **Without a CA**, first boot issues and revokes nothing. It refuses the assignment
+  unless it can account for every credential of the administrator. A start with the
+  CA reissues the certificate and finishes the recovery.
+
+Without a CA, a resumed first boot refuses the assignment when:
+
+- the administrator has an active first-boot certificate factor that is not the bound
+  one, or the strict listing fails;
+- the administrator has no certificate binding but has an active first-boot
+  certificate factor, or the store cannot say whether any factor is active. An
+  administrator with no binding and no active factor never had a certificate and is
+  not affected;
+- the bound certificate has no delivery record.
+
+First boot writes the delivery record, `quicbaas/first-boot/admin-credential-delivered`,
+after the bundle is on disk and before the banner and the assignment. It holds the
+user ID and the SPKI thumbprint, and no key material. If the write fails, first boot
+stops. A certificate that the operator supplied needs no record. An administrator
+whose credential was delivered before this record existed needs one start with the CA.
 
 The first boot that creates the administrator skips this step, because a new user has
 no earlier factor.
 
 The `UserAuthFactor` service of go-qrdb has no strict listing yet: its `List` skips a
-factor it cannot read. Until go-qrdb has one, a resumed first boot with a CA stops
-here on the embedded node (go-quicbaas#2992).
+factor it cannot read. Until go-qrdb has one, on the embedded node a resumed first
+boot stops here with a CA, and without a CA it refuses an administrator that has a
+certificate binding or any active factor (go-quicbaas#2992).
+
+| Test in `pkg/server` | What it proves |
+|---|---|
+| `TestFirstBoot_CALessRetryWithEmptyBindingRefusesActiveFirstBootFactor` | An empty binding does not hide an active first-boot factor or a store that cannot answer |
+| `TestFirstBoot_CALessRetryWithEmptyBindingAcceptsOperatorFactor` | A certificate the operator supplied is not a first-boot factor |
+| `TestFirstBoot_CALessRetryWithoutIssuedCertificateCompletes` | An administrator that never had a certificate is not affected |
+| `TestFirstBoot_CALessRetryAfterFailedSweepRefusesGrant` | An active superseded factor refuses the assignment |
+| `TestFirstBoot_CALessRetryAfterFailedDeliveryRefusesGrant` | A certificate whose key was not delivered refuses the assignment until a start with the CA |
+| `TestFirstBoot_CALessRetryWithBoundCertWithoutFactorRefuses` | A bound certificate with no factor and no record refuses the assignment |
+| `TestFirstBoot_CALessRetryWithOperatorCertCompletes` | A bound certificate the operator supplied needs no record |
+| `TestFirstBoot_CALessRetryWithUnreadableDeliveryRecordRefuses` | A record that cannot be read is not a delivery |
+| `TestFirstBoot_StopsWhenTheDeliveryCannotBeRecorded` | No banner and no assignment without the record |
+| `TestFirstBootDeliveryRecord` | The record is written and replaced by guarded writes only |
 
 ## Enrollment paths
 

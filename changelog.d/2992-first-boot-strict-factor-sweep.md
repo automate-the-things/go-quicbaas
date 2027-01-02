@@ -8,10 +8,15 @@
   which could otherwise log in again later. The enumeration runs before the
   re-entry changes any credential, so a failed enumeration leaves the admin's
   bound certificate and its login factor as they were. A re-entry without a
-  certificate authority refuses the grant while an earlier boot's certificate
-  recovery is pending: the admin is bound to a certificate and a strict
-  enumeration fails or finds another first-boot certificate login factor still
-  active. go-qrdb has no strict enumeration yet, so a CA-backed re-entry on the
-  embedded node stops there until it ships one. The boot that creates the
+  certificate authority refuses the grant unless it can account for the admin's
+  credentials: it refuses while another first-boot certificate login factor is
+  active or the strict enumeration fails, also when the admin's certificate
+  binding is empty, and it refuses a bound first-boot certificate that has no
+  record of having been delivered. First boot writes that record after the
+  bundle and before the banner and the grant, so an admin whose credential was
+  delivered before the record existed needs one boot with the certificate
+  authority. go-qrdb has no strict enumeration yet, so on the embedded node a
+  re-entry with a certificate authority, and one without for an admin with any
+  active login factor, stop there until it ships one. The boot that creates the
   admin, and a deployment that never issued a certificate, are unaffected
   (#2992).
