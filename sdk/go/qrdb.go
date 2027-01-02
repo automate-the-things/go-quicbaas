@@ -406,8 +406,9 @@ type QRDBTenantBarrierStatusRequest = qrdbtransport.TenantBarrierStatusRequest
 type QRDBTenantBarrierStatusResponse = qrdbtransport.TenantBarrierStatusResponse
 
 // QRDBTenantBarrierInitResponse is a re-export of the qrdb TenantBarrierInitResponse type.
-// For the Shamir strategy it carries the generated M-of-N shares (returned
-// exactly once, never persisted) plus the threshold/total.
+// It never carries a share. For the Shamir strategy it carries the threshold,
+// the total and the number of shares sealed to the tenant's Security Officers;
+// each officer claims their own share through the share-claim flow.
 type QRDBTenantBarrierInitResponse = qrdbtransport.TenantBarrierInitResponse
 
 // QRDBTenantBarrierUnsealShareRequest is a re-export of the qrdb TenantBarrierUnsealShareRequest type.

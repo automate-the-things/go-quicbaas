@@ -52,11 +52,11 @@ import (
 // lifecycle. It delegates every operation to the embedded qrdb node.
 type TenantBarrierServicer interface {
 	// TenantBarrierInit initializes the per-tenant barrier with the selected
-	// strategy. The response carries no share for any strategy: for the
-	// Shamir strategy it carries the threshold and share counts only, the
-	// node seals each generated share to an enrolled Security Officer of the
-	// tenant, and each officer claims their own share through the tenant
-	// barrier share-claim flow.
+	// strategy. The response names the tenant and the strategy and carries no
+	// share for any strategy. For the Shamir strategy it adds the threshold
+	// and the share counts, the node seals each generated share to an enrolled
+	// Security Officer of the tenant, and each officer claims their own share
+	// through the tenant barrier share-claim flow.
 	TenantBarrierInit(ctx context.Context, tenantID string, passphrase []byte, threshold, shares int, strategy string) (*qrdbtransport.TenantBarrierInitResponse, error)
 
 	// TenantBarrierUnseal unseals the per-tenant barrier with a single key
