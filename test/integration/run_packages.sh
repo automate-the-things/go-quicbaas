@@ -1,5 +1,7 @@
 #!/bin/sh
-# run_packages.sh runs integration packages one at a time, each under its own time limit.
+# run_packages.sh runs integration packages one at a time, each under its own
+# time limit. Every test binary is linked before the first limit starts, and a
+# package's clock covers its tests only.
 set -u
 set -f
 
@@ -30,19 +32,34 @@ flag_takes_value() {
 	return 1
 }
 
-# flags_have_run reports whether the go test flags $1 hold a -run.
-flags_have_run() {
+# flags_have reports whether the go test flags $1 hold the flag -$2.
+flags_have() {
 	# shellcheck disable=SC2086 # the flags are split into tokens on spaces.
 	for token in $1; do
 		case $token in
-		-run | -run=* | --run | --run=* | -test.run | -test.run=*) return 0 ;;
+		-"$2" | -"$2"=* | --"$2" | --"$2"=* | -test."$2" | -test."$2"=*) return 0 ;;
 		esac
 	done
 	return 1
 }
 
-# here is this script's directory: shard_packages.sh sits next to it.
-here=$(dirname "$0")
+# limit_seconds prints the time limit $1 (a whole number, with s, m or h
+# behind it or nothing) in seconds.
+limit_seconds() {
+	number=${1%[smh]}
+	case $number in
+	'' | *[!0-9]*) return 1 ;;
+	esac
+	case $1 in
+	*h) echo $((number * 3600)) ;;
+	*m) echo $((number * 60)) ;;
+	*) echo "$number" ;;
+	esac
+}
+
+# here is this script's directory: shard_packages.sh and save_test_binary.sh
+# sit next to it.
+here=$(cd "$(dirname "$0")" && pwd) || exit 1
 
 if [ "${1:-}" = --filter ]; then
 	[ $# -eq 4 ] || usage
@@ -127,25 +144,44 @@ CLUSTER_PACKAGE_KILL_TIMEOUT=${CLUSTER_PACKAGE_KILL_TIMEOUT:-31m}
 # HEALTH_PROBE_TIMEOUT bounds the cluster probe after a failed package: a node
 # that accepts connections but never answers would otherwise hang the runner.
 HEALTH_PROBE_TIMEOUT=${HEALTH_PROBE_TIMEOUT:-120s}
+# OUTPUT_WAIT_SECONDS bounds the wait for a package's output to close after its
+# test binary has exited: a process the tests left behind can hold it open for
+# ever. go test waits a tenth of its -timeout, 60 s for most packages.
+OUTPUT_WAIT_SECONDS=${OUTPUT_WAIT_SECONDS:-60}
 
 summary=$(mktemp)
 status_file=$(mktemp)
-trap 'rm -f "$summary" "$status_file"' EXIT
+# work holds the kept test binaries (binaries), the packages each argument
+# names (members.N) and the fifo a package's output goes through (output).
+work=$(mktemp -d) || exit 1
+trap 'rm -f "$summary" "$status_file"; rm -rf "${work:?}"' EXIT
+binaries=$work/binaries
+mkdir "$binaries" || exit 1
+mkfifo "$work/output" || exit 1
 
 overall=0
 
-# Build every package's test binary once, before the timed loop and without a
-# timer: each shard job starts with a cold build cache, and the loop's kill
-# timer would otherwise charge the whole compile and link of the first
-# package (run 46280816173 killed api/grpc at 660 s before its first test).
-# -exec /bin/true runs /bin/true in place of each test binary, so no TestMain
-# runs and nothing touches the cluster. A failed pre-build fails the run; the
-# loop still runs and reports each package's own compile error.
+# Link every package's test binary once, before the timed loop and without a
+# timer. Go's build cache holds compiled packages, not linked test binaries, so
+# a go test in the loop would link the binary again inside the package's limit:
+# a busy host took minutes for that and a package was stopped at 660 s before
+# its first test. -exec hands each binary to save_test_binary.sh in place of
+# running it, so no TestMain runs and nothing touches the cluster; the loop
+# runs the kept binaries. A failed pre-build fails the run; the loop still runs
+# and reports each package's own compile error.
+# QUICBAAS_PREBUILD_ONLY=1 keeps no binary: -exec /bin/true only fills the
+# build cache.
 BUILD_PARALLEL=${BUILD_PARALLEL:-2}
 build_start=$(date +%s)
 # shellcheck disable=SC2086 # FLAGS is split into separate go test flags.
 {
-	go test -p "$BUILD_PARALLEL" -tags "$tags" $flags -exec /bin/true "$@"
+	if [ "${QUICBAAS_PREBUILD_ONLY:-}" = 1 ]; then
+		go test -p "$BUILD_PARALLEL" -tags "$tags" $flags -exec /bin/true "$@"
+	else
+		QUICBAAS_TEST_BINARY_DIR="$binaries" \
+			go test -count=1 -p "$BUILD_PARALLEL" -tags "$tags" $flags \
+			-exec "sh '$here/save_test_binary.sh'" "$@"
+	fi
 	echo $? >"$status_file"
 } 2>&1 | tee -a "$log"
 read -r build_rc <"$status_file"
@@ -160,16 +196,42 @@ fi
 # shared build cache while the cluster starts and runs no package (#3002).
 if [ "${QUICBAAS_PREBUILD_ONLY:-}" = 1 ]; then exit "$build_rc"; fi
 
+# List the packages each argument names, outside every package's clock: an
+# argument can be a pattern. members.N has a line "STATE IMPORTPATH DIR",
+# separated by tabs, for each package of argument N; STATE is tests, none (no
+# test files) or error. A package two arguments name is run twice, so its
+# record is marked shared and outlives the first run.
+tab=$(printf '\t')
+# shellcheck disable=SC2016 # a go list template, not shell.
+member_format='{{if .Error}}error{{else if or .TestGoFiles .XTestGoFiles}}tests{{else}}none{{end}}{{"\t"}}{{.ImportPath}}{{"\t"}}{{.Dir}}'
+index=0
+for pkg in "$@"; do
+	index=$((index + 1))
+	members=$work/members.$index
+	if ! go list -e -find -tags "$tags" -f "$member_format" "$pkg" >"$members" 2>>"$log" ||
+		[ ! -s "$members" ]; then
+		printf 'error\t%s\t\n' "$pkg" >"$members"
+	fi
+	while IFS=$tab read -r state import dir; do
+		record=$binaries$dir/.test-binary
+		[ -e "$record/name" ] || continue
+		if [ -e "$record/planned" ]; then
+			: >"$record/shared"
+		fi
+		: >"$record/planned"
+	done <"$members"
+done
+
 # watch_tests PID PKG OFFSET LIMIT stops package PKG's run, PID, when one of
 # its top-level tests has run LIMIT seconds or more. It reads the package's
-# go test -v output from byte OFFSET of the log: the current test is the last
+# test output from byte OFFSET of the log: the current test is the last
 # column-0 "=== RUN   TestName" line (a subtest name has a "/"), and nothing
 # runs once that test has its column-0 "--- PASS|FAIL|SKIP: TestName (" line.
 # The time counts from the poll that first saw the test. On the limit it
 # names the test and sends SIGQUIT to PID, the timeout process: GNU timeout
 # forwards it to the command and its process group, so the test binary prints
-# every goroutine's stack (the hung test's among them) and exits, and go test
-# reports the package FAIL. If PID is still alive 30 s later it gets SIGTERM.
+# every goroutine's stack (the hung test's among them) and exits, and the
+# package reads FAIL. If PID is still alive 30 s later it gets SIGTERM.
 # Every sleep writes to /dev/null, so a killed watcher's sleep never holds
 # the tee pipe open.
 watch_tests() {
@@ -207,14 +269,137 @@ watch_tests() {
 	return 0
 }
 
+# run_record RECORD DIR KILL_LIMIT becomes the kept test binary of RECORD under
+# timeout, in the package's directory DIR, with the PATH and the arguments go
+# test gave it. pkg_timeout and shard_run are added behind those: the last
+# value of a flag wins. Call it in a subshell: it replaces the shell.
+run_record() {
+	r_record=$1
+	r_kill=$3
+	r_name=$(cat "$r_record/name") || exit 1
+	r_path=$(cat "$r_record/path") || exit 1
+	cd "$2" || exit 1
+	PATH=$r_path
+	export PATH PWD
+	set --
+	while IFS= read -r r_arg; do
+		set -- "$@" "$r_arg"
+	done <"$r_record/args"
+	set -- "$@" -test.v=true
+	# A -timeout in FLAGS stays in force, as it does for go test.
+	if ! flags_have "$flags" timeout; then
+		set -- "$@" "-test.timeout=$pkg_timeout"
+	fi
+	if [ -n "$shard_run" ]; then
+		set -- "$@" "-test.run=$shard_run"
+	fi
+	exec timeout --kill-after=30s "$r_kill" "$r_record/$r_name" "$@" </dev/null
+}
+
+# run_go_test PKG KILL_LIMIT becomes go test on PKG under timeout: a package the
+# failed pre-build kept no binary for prints its own compile error.
+run_go_test() {
+	# shellcheck disable=SC2086 # FLAGS is split into separate go test flags.
+	exec timeout --kill-after=30s "$2" \
+		go test -v -p 1 -tags "$tags" -timeout "$pkg_timeout" $flags ${shard_run:+-run "$shard_run"} "$1"
+}
+
+# run_member STATE IMPORTPATH DIR KILL_LIMIT runs the tests of one package, with
+# its output on stdout and in the log, and leaves its exit status in member_rc.
+run_member() {
+	m_state=$1
+	m_import=$2
+	m_kill=$4
+	m_dir=$3
+	m_record=$binaries$m_dir/.test-binary
+	m_kept=0
+	if [ -e "$m_record/name" ]; then
+		m_kept=1
+	elif [ "$build_rc" = 0 ] && [ "$m_state" = none ]; then
+		printf '?   \t%s\t[no test files]\n' "$m_import" | tee -a "$log"
+		member_rc=0
+		return
+	elif [ "$build_rc" = 0 ]; then
+		{
+			echo "run_packages: the pre-build kept no test binary of $m_import, and go list does not show that it has no test files; not run"
+			printf 'FAIL\t%s\t0.000s\n' "$m_import"
+		} | tee -a "$log"
+		member_rc=1
+		return
+	fi
+	m_offset=0
+	if [ "$pkg_test_limit" -gt 0 ] && [ -f "$log" ]; then
+		m_offset=$(wc -c <"$log" | tr -d ' ')
+	fi
+	m_start=$(date +%s)
+	# A failure to start the tests must never read as the last package's pass.
+	member_rc=1
+	tee -a "$log" <"$work/output" &
+	m_tee=$!
+	{
+		if [ "$pkg_test_limit" -gt 0 ]; then
+			# The watched package runs in the background so watch_tests can
+			# signal its timeout process. (The shell test's stub timeout
+			# execs, so there the pid is the stubbed command itself.)
+			if [ $m_kept = 1 ]; then
+				run_record "$m_record" "$m_dir" "$m_kill" &
+			else
+				run_go_test "$m_import" "$m_kill" &
+			fi
+			pid=$!
+			watch_tests "$pid" "$m_import" "$m_offset" "$pkg_test_limit" &
+			watcher=$!
+			wait "$pid"
+			member_rc=$?
+			kill "$watcher" 2>/dev/null || true
+			wait "$watcher" 2>/dev/null || true
+		else
+			if [ $m_kept = 1 ]; then
+				(run_record "$m_record" "$m_dir" "$m_kill")
+			else
+				(run_go_test "$m_import" "$m_kill")
+			fi
+			member_rc=$?
+		fi
+	} >"$work/output" 2>&1
+	m_seconds=$(($(date +%s) - m_start))
+	# Each sleep lets the shell collect a finished tee, so kill -0 then fails.
+	m_closing=$(date +%s)
+	while kill -0 "$m_tee" 2>/dev/null; do
+		if [ $(($(date +%s) - m_closing)) -ge "$OUTPUT_WAIT_SECONDS" ]; then
+			kill "$m_tee" 2>/dev/null || true
+			break
+		fi
+		sleep 0.1
+	done
+	if ! wait "$m_tee"; then
+		echo "*** Test I/O incomplete ${OUTPUT_WAIT_SECONDS}s after exiting." | tee -a "$log"
+		[ "$member_rc" != 0 ] || member_rc=1
+	fi
+	[ $m_kept = 1 ] || return
+	# The closing line go test prints, on a line of its own.
+	{
+		[ -z "$(tail -c 1 "$log")" ] || echo ""
+		if [ "$member_rc" = 0 ]; then
+			printf 'ok  \t%s\t%s.000s\n' "$m_import" "$m_seconds"
+		else
+			echo "exit status $member_rc"
+			printf 'FAIL\t%s\t%s.000s\n' "$m_import" "$m_seconds"
+		fi
+	} | tee -a "$log"
+	[ -e "$m_record/shared" ] || rm -rf "${m_record:?}"
+}
+
 remaining=$#
+index=0
 for pkg in "$@"; do
 	remaining=$((remaining - 1))
+	index=$((index + 1))
 	start=$(date +%s)
 	pkg_timeout=$PACKAGE_TIMEOUT
 	pkg_kill_timeout=$PACKAGE_KILL_TIMEOUT
 	pkg_test_limit=0
-	pkg_flags=$flags
+	shard_run=
 	pkg_error=
 	case "$pkg" in
 	*/integration/iam | */integration/iam/ | */integration/iam/...)
@@ -240,50 +425,49 @@ for pkg in "$@"; do
 	iam-*) split=iam ;;
 	secrets-*) split=secrets ;;
 	esac
-	if [ -n "$split" ] && ! flags_have_run "$flags"; then
+	if [ -n "$split" ] && ! flags_have "$flags" run; then
 		case "$pkg" in
 		*/integration/"$split" | */integration/"$split"/ | */integration/"$split"/...)
-			if shard_run=$(sh "$here/shard_packages.sh" --run "$QUICBAAS_TEST_SHARD") &&
-				[ -n "$shard_run" ]; then
-				pkg_flags="$flags -run $shard_run"
-			else
+			if ! shard_run=$(sh "$here/shard_packages.sh" --run "$QUICBAAS_TEST_SHARD") ||
+				[ -z "$shard_run" ]; then
 				pkg_error="shard_packages.sh --run $QUICBAAS_TEST_SHARD printed no -run pattern"
 			fi
 			;;
 		esac
 	fi
-	offset=0
-	if [ "$pkg_test_limit" -gt 0 ] && [ -f "$log" ]; then
-		offset=$(wc -c <"$log" | tr -d ' ')
-	fi
+	rc=
 	if [ -n "$pkg_error" ]; then
 		# Never run the whole cli package in place of a shard's tests.
 		echo "run_packages: $pkg_error; $pkg not run" | tee -a "$log"
-		echo 1 >"$status_file"
+		rc=1
 	else
-		# shellcheck disable=SC2086 # FLAGS is split into separate go test flags.
-		{
-			if [ "$pkg_test_limit" -gt 0 ]; then
-				# The watched package runs in the background so watch_tests can
-				# signal its timeout process. (The shell test's stub timeout
-				# execs, so there the pid is the stubbed command itself.)
-				timeout --kill-after=30s "$pkg_kill_timeout" \
-					go test -v -p 1 -tags "$tags" -timeout "$pkg_timeout" $pkg_flags "$pkg" &
-				pid=$!
-				watch_tests "$pid" "$pkg" "$offset" "$pkg_test_limit" &
-				watcher=$!
-				wait "$pid"
-				echo $? >"$status_file"
-				kill "$watcher" 2>/dev/null || true
-				wait "$watcher" 2>/dev/null || true
-			else
-				timeout --kill-after=30s "$pkg_kill_timeout" \
-					go test -v -p 1 -tags "$tags" -timeout "$pkg_timeout" $pkg_flags "$pkg"
-				echo $? >"$status_file"
+		# The packages of a pattern share the argument's one kill limit: each
+		# gets what the ones before it left.
+		member_kill=$pkg_kill_timeout
+		while IFS=$tab read -r state import dir <&3; do
+			if [ -z "$member_kill" ]; then
+				left=$(limit_seconds "$pkg_kill_timeout") || left=0
+				left=$((left - ($(date +%s) - start)))
+				if [ "$left" -le 0 ]; then
+					echo "run_packages: $import not run: $pkg used up its limit of $pkg_kill_timeout" | tee -a "$log"
+					rc=124
+					continue
+				fi
+				member_kill=${left}s
 			fi
-		} 2>&1 | tee -a "$log"
+			run_member "$state" "$import" "$dir" "$member_kill" 3<&-
+			case $member_rc in
+			0) rc=${rc:-0} ;;
+			124 | 137) rc=$member_rc ;;
+			*) [ "${rc:-0}" != 0 ] || rc=$member_rc ;;
+			esac
+			member_kill=
+		done 3<"$work/members.$index"
+		if [ -z "$rc" ]; then
+			echo "run_packages: $pkg has no list of its packages; not run" | tee -a "$log"
+			rc=1
+		fi
 	fi
-	read -r rc <"$status_file"
 	seconds=$(($(date +%s) - start))
 
 	case $rc in
