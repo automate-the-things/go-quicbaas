@@ -30,8 +30,12 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/authzmap"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/appcredtest"
+	mcptransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 )
 
 // iamRESTParityTenantScopedTools are the federation and gdpr tools that read a
@@ -293,6 +297,52 @@ func TestIAMAppRotateSecretMCPDecision(t *testing.T) {
 		require.Error(t, err, "a tenant's Admin naming another tenant must be refused")
 		assert.Contains(t, err.Error(), "not in target tenant")
 	})
+}
+
+// TestIAMTransportParityMCPAppUpdateTakesTenantsCreate pins who may replace
+// the certificates a client logs in with through the app update tool. The tool
+// is gated apps:update, as REST PUT .../apps/{client_id} and gRPC UpdateApp
+// are, and a change of the client's credential also takes tenants:create: a
+// caller that holds only apps:update and tenants:update is refused and the
+// application stays as it was.
+func TestIAMTransportParityMCPAppUpdateTakesTenantsCreate(t *testing.T) {
+	const tool = "quicbaas_iam_app_update"
+	for _, change := range appcredtest.Changes(t) {
+		for role, allowed := range map[string]bool{appcredtest.AllowedRole: true, appcredtest.RefusedRole: false} {
+			t.Run(change.Field+"/"+role, func(t *testing.T) {
+				client := appcredtest.New(t)
+				before := client.Stored(t)
+				reg := newIAMTestRegistry(&mockIAMService{
+					updateAppFunc: func(ctx context.Context, req *service.UpdateAppRequest) (*service.UpdateAppResponse, error) {
+						updated, err := client.Apps.UpdateAppInTenant(ctx, appcredtest.Tenant, req.ClientID, req.Options())
+						if err != nil {
+							return nil, err
+						}
+						return &service.UpdateAppResponse{App: updated}, nil
+					},
+				})
+
+				_, err := reg.executeIAMTool(appcredtest.Caller(context.Background(), role), tool, map[string]interface{}{
+					"client_id": client.ClientID, change.Field: change.Value,
+				})
+				if allowed {
+					require.NoError(t, err)
+					assert.Equal(t, change.Value, change.Read(client.Stored(t)))
+					return
+				}
+				var refused *iam.AppCredentialGrantError
+				require.ErrorAs(t, err, &refused)
+				assert.Equal(t, "tenants:create", refused.Permission)
+				assert.Equal(t, mcptransport.MCPPermissionDenied, toolErrorCode(err))
+				assert.Equal(t, before, client.Stored(t), "a refused update must not land")
+			})
+		}
+	}
+	for _, spec := range ModuleTools() {
+		if spec.Name == tool && (spec.Public || spec.Resource != "apps" || spec.Action != "update") {
+			t.Errorf("served spec for %q is public=%v %s:%s, want apps:update", tool, spec.Public, spec.Resource, spec.Action)
+		}
+	}
 }
 
 // TestIAMRESTParityMCPTenantScoped pins the cross-tenant guard on every

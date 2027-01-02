@@ -658,6 +658,8 @@ func (w *iamServiceWrapper) RegisterApp(ctx context.Context, req *RegisterAppReq
 		TokenEndpointAuthMethod: req.TokenEndpointAuthMethod,
 		ResponseTypes:           req.ResponseTypes,
 		ResourcePrefix:          req.ResourcePrefix,
+		JWKSURI:                 req.JWKSURI,
+		JWKS:                    req.JWKS,
 	}
 
 	tenantID, err := tenantctx.Target(ctx, "iam.RegisterApp", req.TenantID)

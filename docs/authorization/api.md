@@ -123,7 +123,7 @@ The source is authoritative for scopes, roles and duties:
 | `agents` | `read`, `write` |
 | `agent:runtime` | `spawn`, `prompt`, `status`, `infer` |
 | `policy_documents` | `read`, `write` |
-| `prompts` | `read`, `write`, `history` ([prompt-sets](../software-factory/engineering.md#prompt-sets)) |
+| `prompts` | `read`, `write`, `history` ([prompt-sets](../software-factory/engineering.md#permissions)) |
 | `cost_settings` | `write` |
 | `worker_images` | `read`, `refresh` |
 | `agent_accounts` | `read`, `list`, `write`, `rotate`, `delete`, `materialize` |

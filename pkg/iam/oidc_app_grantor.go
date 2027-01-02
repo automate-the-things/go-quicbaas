@@ -52,13 +52,20 @@ var (
 	}
 )
 
-// AppCredentialPermission is the tenant-level permission a caller needs to
-// change a client's credential: the one the secret rotation routes take.
+// AppCredentialPermission is the tenant-level permission the secret rotation
+// routes take.
 const AppCredentialPermission = "tenants:update"
 
+// AppCredentialUpdatePermission is the tenant-level permission a caller on a
+// network transport needs for an update that changes a client's credential: its
+// authentication method, its certificate pin, its JWK Set or the address of
+// that set. Such an update can replace the certificates a client logs in with,
+// so it takes the permission that registers a tenant's login material.
+const AppCredentialUpdatePermission = "tenants:create"
+
 // AppCredentialGrantError reports that an application update changed the
-// client's authentication method or certificate pin and the caller does not
-// hold Permission in the client's tenant. The application is unchanged.
+// client's credential and the caller does not hold Permission in the client's
+// tenant. The application is unchanged.
 type AppCredentialGrantError struct {
 	// ClientID is the application the update targeted.
 	ClientID string
@@ -84,10 +91,12 @@ type appCaller int
 
 const (
 	// appCallerNetwork is a principal on a network transport: a credential
-	// change needs the client's scopes and AppCredentialPermission.
+	// change needs the client's scopes and AppCredentialUpdatePermission.
 	appCallerNetwork appCaller = iota
 	// appCallerRegistration is a client managing its own registration
-	// (RFC 7592): a credential change needs the client's scopes.
+	// (RFC 7592): a credential change needs the client's scopes, and a
+	// certificate client may not switch itself to a method that needs a
+	// secret.
 	appCallerRegistration
 	// appCallerEmbedded is code that links the SDK, which is the grant: a
 	// credential change needs an identity and no permission.
@@ -109,10 +118,10 @@ func (m *AppManager) authorizeCredentialChange(ctx context.Context, caller appCa
 	if caller == appCallerRegistration {
 		return nil
 	}
-	err := m.authorizePermissions(ctx, tenantID, clientID, []string{AppCredentialPermission})
+	err := m.authorizePermissions(ctx, tenantID, clientID, []string{AppCredentialUpdatePermission})
 	var refused *ScopeNotGrantableError
 	if errors.As(err, &refused) {
-		return &AppCredentialGrantError{ClientID: clientID, Permission: AppCredentialPermission}
+		return &AppCredentialGrantError{ClientID: clientID, Permission: AppCredentialUpdatePermission}
 	}
 	return err
 }
@@ -187,6 +196,15 @@ type GrantorUserLookup interface {
 func WithGrantorUsers(users GrantorUserLookup) AppManagerOption {
 	return func(m *AppManager) {
 		m.grantorUsers = users
+	}
+}
+
+// WithAppAuditLogger sets the audit logger a change of a client's certificates
+// (its JWK Set, the address of that set or its pinned thumbprint) is recorded
+// on, whichever transport carried the change.
+func WithAppAuditLogger(logger AuditLogger) AppManagerOption {
+	return func(m *AppManager) {
+		m.auditLogger = logger
 	}
 }
 

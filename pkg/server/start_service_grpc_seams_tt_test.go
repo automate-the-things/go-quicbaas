@@ -44,7 +44,7 @@ func TestServer_StartService_TT_CacheManagerFailureTolerated(t *testing.T) {
 	srv.config.Cache.Enabled = true
 
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	newCacheManagerFn = func(cache.Config, interfaces.Logger) (*cache.CacheManager, error) {
 		return nil, errors.New("cache manager unavailable")

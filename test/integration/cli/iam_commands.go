@@ -867,12 +867,12 @@ func IAMAdminAssignmentGetCommand(assignmentID string) CommandDef {
 	}
 }
 
-// IAMAdminAssignmentUpdateCommand returns a command to update an admin role assignment.
+// IAMAdminAssignmentUpdateCommand returns a command to deny an admin role assignment a permission.
 // IAM operations are supported via gRPC, REST, Unix, and MCP transports.
-func IAMAdminAssignmentUpdateCommand(assignmentID, role string) CommandDef {
+func IAMAdminAssignmentUpdateCommand(assignmentID, deniedPermission string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("iam admin assignment update %s", assignmentID),
-		Args:           []string{"iam", "admin", "assignment", "update", "--assignment-id", assignmentID, "--role", role},
+		Args:           []string{"iam", "admin", "assignment", "update", "--assignment-id", assignmentID, "--denied-permissions", deniedPermission},
 		ExpectSuccess:  true,
 		ExpectOutput:   []string{assignmentID},
 		Timeout:        10 * time.Second,
