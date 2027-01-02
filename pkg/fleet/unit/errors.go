@@ -94,6 +94,52 @@ func (e *UnitLaunchError) Error() string {
 func (e *UnitLaunchError) Unwrap() error { return e.Cause }
 
 // ExitHookError is an exit hook that failed or did not return in time.
+// SeccompProfileError is a seccomp profile the node cannot enforce exactly as
+// it is written.
+type SeccompProfileError struct {
+	Reason string
+}
+
+func (e *SeccompProfileError) Error() string {
+	return "unit: seccomp profile refused: " + e.Reason
+}
+
+// ConfinementInvalidError is a unit whose definition asks for a confinement
+// that is incomplete or that no node could enforce.
+type ConfinementInvalidError struct {
+	Unit   string
+	Reason string
+}
+
+func (e *ConfinementInvalidError) Error() string {
+	return fmt.Sprintf("unit: confinement of %q refused: %s", e.Unit, e.Reason)
+}
+
+// ConfinementUnavailableError is a confined unit this process cannot confine,
+// and so did not start; Missing names what it lacks.
+type ConfinementUnavailableError struct {
+	Unit    string
+	Missing []string
+}
+
+func (e *ConfinementUnavailableError) Error() string {
+	return fmt.Sprintf("unit: %q cannot be confined by this process, which lacks %s", e.Unit, strings.Join(e.Missing, ", "))
+}
+
+// ConfinementStepError is a step of a unit's confinement that failed; the
+// unit's program was not started.
+type ConfinementStepError struct {
+	Unit  string
+	Step  string
+	Cause error
+}
+
+func (e *ConfinementStepError) Error() string {
+	return fmt.Sprintf("unit: confine %q: %s: %v", e.Unit, e.Step, e.Cause)
+}
+
+func (e *ConfinementStepError) Unwrap() error { return e.Cause }
+
 type ExitHookError struct {
 	Unit  string
 	Cause error
