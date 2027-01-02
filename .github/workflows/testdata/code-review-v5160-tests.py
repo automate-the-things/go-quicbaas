@@ -1,6 +1,5 @@
 """code-review-v5160-tests.py -- the regression tests for code-review.yml
-v5.16.0: one allowlisted approval of the head is enough (owner ruling 590,
-software/conventions/sdlc.md; Tenant Agent order 2026-12-05 06:58Z).
+v5.16.0: one allowlisted approval of the head is enough.
 
 The gates and the queue job read the verdict through approval_of: the
 allowlist is REVIEW_APPROVERS plus $REVIEWER; each allowlisted login's latest
@@ -28,7 +27,7 @@ on a live review of the head only, never on a failed one.
   F. The folded gate step (the codex job), run whole the same way.
   Q. The queue job's step, run whole the same way.
 
-Cases 1-5 of the order run in P, G, F and Q: (1) the Tenant Agent's
+Cases 1-5 run in P, G, F and Q: (1) the second approver's
 approval of the head passes; (2) an approval of an older head only fails;
 (3) a lane App's approval fails; (4) the author's own approval fails;
 (5) an allowlisted REQUEST_CHANGES beside another approval fails.
@@ -45,6 +44,15 @@ import re
 import subprocess
 import sys
 import tempfile
+
+# v5.21.0: cr_facts (the forge's trees and dependency blobs) and cr_gen_re (no generated file verified) are stubbed in this suite: every changed path is a
+# regular file at both commits and every dependency change a version bump. code-review-v5210-tests.py runs the
+# real one against a stub forge.
+CR_FACTS_STUB = r"""cr_facts() { jq -c '[.[]? | objects | .filename, .previous_filename | strings] as $n
+  | {modes: ($n | map({key: ., value: {base: {mode: "100644"}, head: {mode: "100644"}}}) | from_entries),
+     deps: ($n | map({key: ., value: "pass"}) | from_entries)}' "$1" 2>/dev/null || echo null; }
+cr_gen_re() { :; }
+"""
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
@@ -133,7 +141,18 @@ def head_env(src):
     # v5.20.1: skip_cause, which both gates eval (CR_SKIP_SH in the workflow env).
     m = re.search(r"\n  CR_SKIP_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
     out["CR_SKIP_SH"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    # v5.21.0: the not-code split (NOT_CODE_SH, eval'd by the code steps and both gates); the commit status
+    # `Code Review` is stubbed here (code-review-v5210-tests.py runs the real one).
+    m = re.search(r"\n  NOT_CODE_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["NOT_CODE_SH"] = ("".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else "") + CR_FACTS_STUB
+    out["CR_STATUS_SH"] = "cr_status() { :; }; cr_gate_trap() { :; }"
     out["SENSITIVE_REPO_SH"] = "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }"
+    # v5.21.0 (second review, A): cr_held, which every approval site runs, and cr_sensitive read these.
+    for k in ("NON_CODE_PATHS", "REVIEWED_PATHS", "CONFIG_ONLY_EXCLUDE"):
+        m = re.search(r"\n  " + k + r": '([^']*)'\n", src)
+        out[k] = m.group(1) if m else ""
+    # A direct cr_head_approval reads no held dependency file; a step that runs cr_held sets its own.
+    out["CR_HELD"] = "[]"
     return out
 
 
@@ -181,7 +200,7 @@ def load(name):
 # Near misses of an allowlisted login: a suffix, a prefix, a user without [bot].
 NEAR = ["automatethethings-agent[bot]-evil", "xautomatethethings-agent[bot]", "automatethethings-agent",
         "jeremyhahn2", "automatethethings-codex-review"]
-# Page one: 100 reviews of the head by the Tenant Agent (comments, then its approval).
+# Page one: 100 reviews of the head by the second approver (comments, then its approval).
 PAGE1 = None
 
 
@@ -258,6 +277,13 @@ for glob, c, b in json.load(open(os.environ["FAKE_ROUTES"])):
     if fnmatch.fnmatchcase(req, glob):
         code, body = c, b
         break
+# v5.21.0: a change no model reviews passes on a green CI Gate; green unless a route says otherwise.
+# v5.21.0: the commit status Code Review (CR_STATUS_SH) is accepted unless a route says otherwise.
+if body == '{"message":"no route"}' and "/statuses/" in path:
+    code, body = 201, "{}"
+if body == '{"message":"no route"}' and "/check-runs?check_name=CI%20Gate" in path:
+    code, body = 200, json.dumps({"check_runs": [{"id": 1, "name": "CI Gate", "app": {"slug": "github-actions"},
+                                                  "status": "completed", "conclusion": "success"}]})
 if out:
     open(out, "w").write(body)
 else:
@@ -388,7 +414,7 @@ def shared_cases():
         ("16 the author unread: fail closed", [t], {"author": None}, {}, False, ["author"]),
         ("17 a failed review, then a live one: live wins (fails)", [t],
          {"attempts": FAILED_AFTER + LIVE}, {}, False, ["run 62"]),
-        # Round 11 (Tenant Agent 07:53Z): each allowlisted login's latest
+        # Round 11: each allowlisted login's latest
         # decisive review across all heads stands.
         ("18 Codex REQUEST_CHANGES on an older head, then the Tenant's approval of the head, fails",
          [rv(1, "CHANGES_REQUESTED", REVIEWER, sha=OLD), rv(2, "APPROVED", TENANT)], {}, {}, False,
@@ -433,10 +459,10 @@ def section_v():
     m = re.match(r"# code-review-template: v5\.(1[6-9]|[2-9]\d)\.\d+ ", SRC)
     check(m is not None, "V1 line 1 is v5.16.0 or later")
     head = SRC.split("\njobs:\n", 1)[0] + "\n" + CHANGELOG
-    entry = block(head, "# v5.16.0 (2026-12-05, Tenant Agent order 06:58Z", "# v5.15.2 (") or ""
-    check(bool(entry), "V2 the header has the v5.16.0 changelog entry (2026-12-05, Tenant Agent order 06:58Z)")
-    check("ruling 590" in entry and "sdlc.md" in entry and "code-review-v5160-tests.py" in entry,
-          "V3 the entry names owner ruling 590, sdlc.md and these tests")
+    entry = block(head, "# v5.16.0 (2026-12-05)", "# v5.15.2 (") or ""
+    check(bool(entry), "V2 the header has the v5.16.0 changelog entry (2026-12-05)")
+    check("ONE ALLOWLISTED APPROVAL" in entry and "CI Gate" in entry and "code-review-v5160-tests.py" in entry,
+          "V3 the entry names the rule (one allowlisted approval and a green CI Gate) and these tests")
     ips = re.findall(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])", SRC)
     check(not ips, f"V4 the template names no IPv4 address ({ips[:3]})")
     check(re.search(r"(?i)(?<![\w:])(?:[0-9a-f]{1,4}:){4,7}[0-9a-f]{1,4}(?![\w:])", SRC) is None,
@@ -458,12 +484,12 @@ def section_h():
         check(all(got) and got[0] == got[1] == got[2],
               f"H1 {fn}() is the same in the hosted gate, the folded gate step and the queue job",
               [g is not None for g in got])
-    note = [block(t, "# v5.16.0 (owner ruling 590, sdlc.md): THE APPROVAL READER", "approval_of() {")
+    note = [block(t, "# THE APPROVAL READER", "approval_of() {")
             for t in s.values()]
     check(all(note) and note[0] == note[1] == note[2], "H2 the approval reader's comment is the same in all three")
     # The decision runs from the v5.16.0 comment to the verdict case's
     # esac at the step's own indent (none, once dedented).
-    g = [re.search(r"(?ms)^# v5\.16\.0 \(owner ruling 590\): the allowlisted verdict.*?^esac\n", x or "")
+    g = [re.search(r"(?ms)^# (?:v5\.16\.0 [^\n]*?: t|T)he allowlisted verdict.*?^esac\n", x or "")
          for x in (s["hosted gate"], s["folded gate step"])]
     check(all(g) and g[0].group(0) == g[1].group(0),
           "H3 the gates' decision (approval_of to the verdict case) is the same in both gates")
@@ -482,25 +508,48 @@ def section_h():
 
 # --- B --------------------------------------------------------------------
 
-# sha256 of the joined unchanged parts at aeaaa17, used when the commit is
+# sha256 of the joined unchanged parts at aeaaa17 (after v5210_undo), used when the commit is
 # not in this checkout (a shallow clone). Recompute with `git show`.
 DIGESTS = {
     # LOCAL (go-quicbaas): this repository's CONFIG_ONLY_PATHS / CONFIG_ONLY_EXCLUDE lines (the template's is aea45941...).
     "env CONFIG_ONLY_*": "70eb99a1343a0a09ce48559e7b3300f33ea1b211ec4ef49424543b37c4869efe",
-    "hosted gate: the config-only reader": "f0c128e256f79f5986c2e2c6467bb6545f6a7927f6df2feacf62126426e9547a",
-    "folded gate step: the config-only reader": "f0c128e256f79f5986c2e2c6467bb6545f6a7927f6df2feacf62126426e9547a",
-    "queue job: the config-only reader": "f0c128e256f79f5986c2e2c6467bb6545f6a7927f6df2feacf62126426e9547a",
+    "hosted gate: the config-only reader": "d0cdcb5880c146a57a34489c349c6aac30e3f78b933323075bfd5c877e595721",
+    "folded gate step: the config-only reader": "d0cdcb5880c146a57a34489c349c6aac30e3f78b933323075bfd5c877e595721",
+    "queue job: the config-only reader": "d0cdcb5880c146a57a34489c349c6aac30e3f78b933323075bfd5c877e595721",
     "hosted gate: the no-review exits": "d960a9492a3c2bb63aa440d08a46fd6c7e1595b269f65d76def80bedaf4b3679",
     "hosted gate: holds()": "7c5fe76be8e03f462a46cdfe49f400a306371aa8d79f14531e1a8edaa24bd82d",
     "hosted gate: the failed-review, scope and hold reads before the verdict":
-        "a0f89cee838e888ce6bdbc70c666e6c0c64e7e1a5f66ad6ab554ca8ba0dfa29f",
+        "8ccba9f8a1d7adafd839de69806b5d2f401874679b1bb2e672cefd0dab34402c",
     "folded gate step: the no-review exits": "d960a9492a3c2bb63aa440d08a46fd6c7e1595b269f65d76def80bedaf4b3679",
     "folded gate step: holds()": "7c5fe76be8e03f462a46cdfe49f400a306371aa8d79f14531e1a8edaa24bd82d",
     "folded gate step: the failed-review, scope and hold reads before the verdict":
-        "a0f89cee838e888ce6bdbc70c666e6c0c64e7e1a5f66ad6ab554ca8ba0dfa29f",
-    "queue job: the hold": "55cacbcd16b448cdbb5b0b33d5a33b40a2439d3a6f815622e4650571662582ed",
-    "queue job: the config-only exit": "7fe01a62b7906c5d67ca702d5440c9828d67b8d25f01c49e8bbda94a8d620965",
+        "8ccba9f8a1d7adafd839de69806b5d2f401874679b1bb2e672cefd0dab34402c",
+    "queue job: the hold": "8ddbfbfbef11e7ad0daa961f39a004e113a8c5dea4d477d35857c898e5d1a5c0",
+    "queue job: the config-only exit": "5677135cc20eb03e1ff846cd44869be14ceba6a995487ea850b8e0b332580006",
 }
+
+
+def v5210_undo(k, v):
+    """The named v5.21.0 changes taken out again, so B1 still pins everything else: Y-6 names `statuses`, the comment-only lines (shortened for the size ceiling), and the no-review exits'
+    green-CI Gate read and their message."""
+    if not v:
+        return v
+    if k == "env CONFIG_ONLY_*":
+        return v.replace("|permissions|statuses|write-all|", "|permissions|write-all|", 1)
+    v = "".join(l for l in v.splitlines(True) if not l.lstrip().startswith("#"))
+    if k.endswith("the config-only reader"):  # v5.24.0: compressed answers, and 300 s with a stall limit for 60
+        v = v.replace("curl -sS --compressed ", "curl -sS ").replace("-m 300 -Y 1000 -y 45 ", "--max-time 60 ")
+    if k.endswith("reads before the verdict"):  # v5.25.0: the hosted gate keeps a cancelled review job's reason for outstanding()
+        why = "this run's Codex review job was cancelled, so no earlier approval of $EVENT_SHA is reused (v5.12.12)"
+        v = v.replace("  cancelled)\n    cancelled=\"" + why + "\"\n"
+                      "    [ \"$FORGE\" = github ] && [ \"${GITHUB_JOB:-}\" = gate ] || fail \"$cancelled\" ;;\n",
+                      "  cancelled) fail \"" + why + "\" ;;\n")
+    if k.endswith("the no-review exits"):
+        v = re.sub(r"(?ms)^  if \[ -z \"\$config\" \] && \[ \"\$FORGE\" = github \]; then\n    ci=\$\(get .*?\n  fi\n", "", v, count=1)
+        v = v.replace("All $n changed files are not code (ruling 2029: CI and build files, generated files and documents): "
+                      "no code review is required; CI Gate is green.",
+                      "All $n changed files are documentation or configuration: no code changed, so no code review is required.")
+    return v
 
 
 def unchanged_parts(src):
@@ -510,10 +559,10 @@ def unchanged_parts(src):
     out["env CONFIG_ONLY_*"] = "".join(l + "\n" for l in head.split("\n") if l.startswith("  CONFIG_ONLY_"))
     for name, t in s.items():
         r = block(t, "THE CONFIG-ONLY READER", "# End of the config-only reader.")
-        # v5.19.0 (Tenant review B1): the reader's one added line, the Tenant's approval on a
+        # v5.19.0 (B1): the reader's one added line, the second approver's approval on a
         # sensitive path (code-review-v5190-tests.py), is the only change since aeaaa17.
         out[f"{name}: the config-only reader"] = r and "".join(
-            l for l in r.splitlines(True) if not l.rstrip().endswith("# v5.19.0 B1"))
+            l for l in r.splitlines(True) if '"$HEAD_APPROVAL_JQ"' not in l)
     for name in ("hosted gate", "folded gate step"):
         t = s[name]
         m = re.search(r"(?ms)^config=''\n.*?\n  exit 0\nfi\n", t or "")
@@ -523,7 +572,7 @@ def unchanged_parts(src):
         out[f"{name}: the failed-review, scope and hold reads before the verdict"] = m and m.group(0)
     q = s["queue job"]
     out["queue job: the hold"] = block(q, "`needs-owner` is the only hold", "on hold (needs-owner)")
-    m = re.search(r"(?ms)^# End of the config-only reader\.\n.*?(?=^# v5\.14\.2 \(P1-a and P1-b\): THE ATTEMPT)", q or "")
+    m = re.search(r"(?ms)^# End of the config-only reader\.\n.*?(?=^# (?:v5\.14\.2 [^\n]*?: )?THE ATTEMPT)", q or "")
     out["queue job: the config-only exit"] = m and m.group(0)
     return out
 
@@ -544,9 +593,10 @@ def section_b():
             check(False, f"B1 {k}: found")
             continue
         if old is not None:
-            check(old.get(k) == v, f"B1 {k}: byte for byte as at {BASE_COMMIT}")
+            check(v5210_undo(k, old.get(k)) == v5210_undo(k, v),
+                  f"B1 {k}: byte for byte as at {BASE_COMMIT}, but for v5.21.0's named changes")
         elif k in DIGESTS:
-            check(hashlib.sha256(v.encode()).hexdigest() == DIGESTS[k], f"B1 {k}: digest as at {BASE_COMMIT}")
+            check(hashlib.sha256(v5210_undo(k, v).encode()).hexdigest() == DIGESTS[k], f"B1 {k}: digest as at {BASE_COMMIT}")
         else:
             check(False, f"B1 {k}: {BASE_COMMIT} unreadable and no digest")
     if old is None:

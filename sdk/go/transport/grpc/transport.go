@@ -108,7 +108,7 @@ func (t *Transport) buildDialOptions() ([]grpc.DialOption, error) {
 		return nil, errors.NewConfiguration("grpc.buildDialOptions",
 			"TLS configuration is required for all connections")
 	}
-	creds := credentials.NewTLS(t.cfg.TLSConfig)
+	creds := credentials.NewTLS(transport.TLS13ClientConfig(t.cfg.TLSConfig))
 	opts = append(opts, grpc.WithTransportCredentials(creds))
 
 	// Keepalive configuration
@@ -132,7 +132,44 @@ func (t *Transport) buildDialOptions() ([]grpc.DialOption, error) {
 		)
 	}
 
+	// Named tenant: a tenant bound on the call's context
+	// (transport.ContextWithTenant) travels as "x-tenant-id" metadata. The
+	// server accepts only the caller's own tenant there and refuses any other.
+	opts = append(opts,
+		grpc.WithChainUnaryInterceptor(tenantUnaryInterceptor),
+		grpc.WithChainStreamInterceptor(tenantStreamInterceptor),
+	)
+
 	return opts, nil
+}
+
+// tenantMetadataKey is the gRPC metadata key naming the tenant a call acts for.
+const tenantMetadataKey = "x-tenant-id"
+
+// withTenantMetadata names the context's tenant, if any, as the single
+// x-tenant-id value of the outgoing metadata, replacing any value already
+// there, so the server never sees two targets.
+func withTenantMetadata(ctx context.Context) context.Context {
+	tenantID := transport.TenantFromContext(ctx)
+	if tenantID == "" {
+		return ctx
+	}
+	md, _ := metadata.FromOutgoingContext(ctx)
+	md = md.Copy()
+	md.Set(tenantMetadataKey, tenantID)
+	return metadata.NewOutgoingContext(ctx, md)
+}
+
+// tenantUnaryInterceptor names the context's tenant on every unary RPC.
+func tenantUnaryInterceptor(ctx context.Context, method string, req, reply interface{},
+	cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+	return invoker(withTenantMetadata(ctx), method, req, reply, cc, opts...)
+}
+
+// tenantStreamInterceptor names the context's tenant on every streaming RPC.
+func tenantStreamInterceptor(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn,
+	method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+	return streamer(withTenantMetadata(ctx), desc, cc, method, opts...)
 }
 
 // bearerUnaryInterceptor returns a unary client interceptor that appends the
@@ -378,6 +415,9 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 
 	// A tenant's prompt sets. Served here and, verbatim, on the Unix
 	// transport.
+	if isPolicyDocumentsService(service) {
+		return handlePolicyDocumentRequest(ctx, conn, method, req)
+	}
 	if isPromptsService(service) {
 		return handlePromptRequest(ctx, conn, method, req)
 	}
@@ -430,6 +470,11 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 	// Unix transport, which delegates to gRPC verbatim.
 	if isRegistryService(service) {
 		return handleRegistryRequest(ctx, conn, method, req)
+	}
+	// The service plane (#1687): SDK structs to the generated
+	// ServicesService types. This branch also serves the Unix transport.
+	if isServicesService(service) {
+		return handleServicesRequest(ctx, conn, method, req)
 	}
 
 	// The OCI registry's /v2 exchange, over the same connection.
@@ -611,36 +656,22 @@ func (t *Transport) RequestStream(ctx context.Context, service, method string, r
 		return s, nil
 	}
 
-	// Build full method path
-	fullMethod := "/" + service + "/" + method
-
-	// Create stream descriptor
-	desc := &grpc.StreamDesc{
-		StreamName:    method,
-		ServerStreams: true,
-		ClientStreams: true,
-	}
-
-	// Create stream
-	clientStream, err := conn.NewStream(ctx, desc, fullMethod)
-	if err != nil {
-		t.returnConn(conn)
-		return nil, convertGRPCError(err, "grpc.RequestStream")
-	}
-
-	// Send initial request if provided
-	if req != nil {
-		if err := clientStream.SendMsg(req); err != nil {
+	// The KV watch is a server stream of WatchResponse protos, served as
+	// QuicBaaS.Watch and converted to the SDK response on Recv.
+	if isKVStreamService(service) {
+		s, streamErr := openKVWatch(ctx, t, conn, method, req)
+		if streamErr != nil {
 			t.returnConn(conn)
-			return nil, convertGRPCError(err, "grpc.RequestStream")
+			return nil, streamErr
 		}
+		return s, nil
 	}
 
-	return &stream{
-		stream:    clientStream,
-		transport: t,
-		conn:      conn,
-	}, nil
+	// Every service with a stream is named above. Any other name is refused
+	// here: the server registers no service under an SDK name.
+	t.returnConn(conn)
+	return nil, errors.NewUnimplemented("grpc.RequestStream",
+		service+"/"+method+" is not a stream of the gRPC transport")
 }
 
 // Conn returns the underlying connection.

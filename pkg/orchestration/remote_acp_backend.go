@@ -16,8 +16,12 @@ package orchestration
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
+	"net"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +33,9 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	grpcstatus "google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -77,6 +84,29 @@ var (
 	// unwraps to: the bearer token a daemon RPC needs could not be had, so the
 	// RPC was not sent.
 	ErrRemoteBackendToken = errors.New("remote_acp_backend: bearer token unavailable")
+
+	// ErrRemoteBackendNoTokenSource is returned by NewRemoteACPBackend when a
+	// backend that is not wired to an in-process listener is built without a
+	// TokenSource. Such a backend would send its daemon RPCs with no bearer
+	// token, so it is refused at construction: no RPC goes out unauthenticated.
+	// A ConnDialer can dial anything, so it does not exempt a backend; only an
+	// InProcessListener (the bufconn path of embedded agents) may omit the
+	// token source.
+	ErrRemoteBackendNoTokenSource = errors.New("remote_acp_backend: a network-dialing backend requires a bearer token source")
+
+	// ErrRemoteBackendInsecureTransport is returned by NewRemoteACPBackend when
+	// a backend that carries a TokenSource would dial the daemon itself without
+	// a verifying ClientTLSConfig (none, or one with InsecureSkipVerify): its
+	// bearer token would cross the network in the clear, or to a peer nobody
+	// verified. A backend with its own ConnDialer is held to the same rule at
+	// every RPC: the RPC is refused before the token is written unless the
+	// connection is TLS whose peer certificate verified.
+	ErrRemoteBackendInsecureTransport = errors.New("remote_acp_backend: a bearer token is sent only over verified TLS")
+
+	// ErrRemoteBackendDialerConflict is returned by NewRemoteACPBackend when
+	// both InProcessListener and ConnDialer are set: the backend could not say
+	// which one its RPCs travel over.
+	ErrRemoteBackendDialerConflict = errors.New("remote_acp_backend: InProcessListener and ConnDialer are mutually exclusive")
 
 	// ErrRemoteBackendEmptyToken is the cause of a RemoteBackendTokenError
 	// whose token source answered without an access token.
@@ -207,17 +237,39 @@ type RemoteACPBackendDeps struct {
 	// requested name.
 	Backend string
 
-	// TokenSource supplies OAuth2 bearer tokens for daemon RPCs. May be nil
-	// in tests that use ConnDialer to establish insecure connections.
+	// TokenSource supplies OAuth2 bearer tokens for daemon RPCs. It is
+	// required unless the backend is wired to an InProcessListener:
+	// NewRemoteACPBackend refuses any other shape without it
+	// (ErrRemoteBackendNoTokenSource), a custom ConnDialer included.
 	TokenSource RemoteTokenSource
 
-	// ClientTLSConfig is used for mTLS to the daemon. When nil and ConnDialer
-	// is also nil, the backend dials plaintext — only safe for tests.
+	// InProcessListener, when non-nil, is the in-memory gRPC listener of an
+	// embedded fleet node: the backend dials it and nothing else, so its RPCs
+	// never leave the process. It is the only shape that may omit
+	// TokenSource. It may not be combined with ConnDialer.
+	InProcessListener *bufconn.Listener
+
+	// ClientTLSConfig is the mutual TLS the backend dials its fleet node with:
+	// the control plane's certificate (Certificates or GetClientCertificate)
+	// and the cluster CA (RootCAs). The node's certificate must also name the
+	// identity its registration records (FleetNodePrincipal); a node that
+	// presents another is refused during the handshake, before any call, token
+	// or spawn environment is sent. Required unless ConnDialer or
+	// InProcessListener is set: without it NewRemoteACPBackend returns a
+	// *RemoteBackendTLSRequiredError, and with InsecureSkipVerify
+	// ErrRemoteBackendInsecureTransport (the error the former also matches).
 	ClientTLSConfig *tls.Config
 
-	// ConnDialer, when non-nil, replaces the default grpc.NewClient path.
-	// Intended for bufconn-backed tests. When set, the backend does not
-	// configure credentials itself (the dialer is expected to).
+	// ClientRootCAs, when non-nil, returns the CAs a node's certificate must
+	// verify under, read at each handshake in place of ClientTLSConfig's
+	// RootCAs, so a backend built before a CA joined the trust verifies a
+	// node that reconnects with a certificate that CA issued. A nil answer
+	// refuses the handshake.
+	ClientRootCAs func() *x509.CertPool
+
+	// ConnDialer, when non-nil, replaces the default grpc.NewClient path. It
+	// is the in-process path (the embedded fleet node's listener, and tests);
+	// the backend does not configure credentials itself (the dialer does).
 	ConnDialer func(ctx context.Context, target string) (*grpc.ClientConn, error)
 
 	// Logger is used for lifecycle and per-call diagnostics. Required.
@@ -254,8 +306,12 @@ type RemoteACPBackend struct {
 
 	pool        *grpcConnPool
 	tokenSource RemoteTokenSource
-	logger      interfaces.Logger
-	auditor     StoreAuditor
+	// linkVerified is true when the pool dials with the backend's own node-link
+	// TLS (nodeLinkClientTLS), whose handshake fails unless the node's chain
+	// and identity verified.
+	linkVerified bool
+	logger       interfaces.Logger
+	auditor      StoreAuditor
 
 	signingTrait func() string
 	signingAudit SigningRelayAuditor
@@ -263,6 +319,95 @@ type RemoteACPBackend struct {
 	// relays maps session ID -> the cancel of that session's signing relay.
 	// Close cancels it; a relay the agent ends removes itself.
 	relays sync.Map
+
+	// opsMu guards activeOps and retired. An operation (an RPC, an Infer
+	// stream, a signing relay) holds the pool open while it runs; a retired
+	// instance closes its pool when the last one ends (Retire).
+	opsMu     sync.Mutex
+	activeOps int
+	retired   bool
+}
+
+// beginOp admits an operation that uses the conn pool and returns the
+// function that ends it. Ending the last operation of a retired instance
+// closes its pool.
+//
+// A retired instance admits nothing: the check and the count are taken under
+// the lock Retire takes, so no operation starts on a pool retirement has
+// closed or is about to close. The caller resolves the backend again.
+func (b *RemoteACPBackend) beginOp() (func(), error) {
+	b.opsMu.Lock()
+	if b.retired {
+		b.opsMu.Unlock()
+		return nil, errRemoteBackendRetired
+	}
+	b.activeOps++
+	b.opsMu.Unlock()
+	return b.opRelease(), nil
+}
+
+// holdOp records an operation started inside one beginOp admitted (a
+// session's signing relay, opened by its spawn), so it is never refused: the
+// pool is still open because the admitting operation holds it.
+func (b *RemoteACPBackend) holdOp() func() {
+	b.opsMu.Lock()
+	b.activeOps++
+	b.opsMu.Unlock()
+	return b.opRelease()
+}
+
+// opRelease returns the function that ends one recorded operation.
+func (b *RemoteACPBackend) opRelease() func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.opsMu.Lock()
+			b.activeOps--
+			closeNow := b.retired && b.activeOps == 0
+			b.opsMu.Unlock()
+			if closeNow {
+				_ = b.CloseAll()
+			}
+		})
+	}
+}
+
+// errRemoteBackendRetired is beginOp's refusal on a retired instance.
+var errRemoteBackendRetired = errors.New("remote backend retired: resolve the node's backend again")
+
+// Retire marks an instance the pool no longer hands out (its node was
+// re-enrolled or its trust changed). Its conn pool is closed as soon as no
+// operation uses it: at once when none runs, else when the last one ends.
+// Safe to call more than once.
+func (b *RemoteACPBackend) Retire() {
+	b.opsMu.Lock()
+	b.retired = true
+	closeNow := b.activeOps == 0
+	b.opsMu.Unlock()
+	if closeNow {
+		_ = b.CloseAll()
+	}
+}
+
+// isRetired reports whether Retire was called.
+func (b *RemoteACPBackend) isRetired() bool {
+	b.opsMu.Lock()
+	defer b.opsMu.Unlock()
+	return b.retired
+}
+
+// PoolClosed reports whether the instance's conn pool has been closed.
+func (b *RemoteACPBackend) PoolClosed() bool {
+	b.pool.mu.Lock()
+	defer b.pool.mu.Unlock()
+	return b.pool.closed
+}
+
+// ActiveOps reports how many operations hold the instance's pool open.
+func (b *RemoteACPBackend) ActiveOps() int {
+	b.opsMu.Lock()
+	defer b.opsMu.Unlock()
+	return b.activeOps
 }
 
 // Compile-time interface checks.
@@ -297,9 +442,40 @@ func NewRemoteACPBackend(deps RemoteACPBackendDeps) (*RemoteACPBackend, error) {
 		return nil, newUnservedBackendError(deps.Registration, served)
 	}
 
+	// No RPC goes out unauthenticated: a backend must carry a token source, or
+	// authMetadata would send its RPCs with no bearer. A ConnDialer is no
+	// exemption, because it can return a connection to any address; only an
+	// in-process listener, which the backend dials itself, is verifiably
+	// in-process.
+	//
+	// THE NODE LINK IS MUTUAL TLS. Without an in-process listener or dialer
+	// the backend dials only with the control plane's certificate and the
+	// cluster CA, and checks the node's identity before anything is sent.
+	dialer := deps.ConnDialer
+	var linkTLS *tls.Config
+	switch {
+	case deps.InProcessListener != nil:
+		if deps.ConnDialer != nil {
+			return nil, ErrRemoteBackendDialerConflict
+		}
+		dialer = inProcessDialer(deps.InProcessListener)
+	case deps.TokenSource == nil:
+		return nil, ErrRemoteBackendNoTokenSource
+	case deps.ConnDialer == nil:
+		if deps.ClientTLSConfig != nil && deps.ClientTLSConfig.InsecureSkipVerify {
+			return nil, ErrRemoteBackendInsecureTransport
+		}
+		cfg, err := nodeLinkClientTLS(deps.Registration, deps.ClientTLSConfig, deps.ClientRootCAs)
+		if err != nil {
+			return nil, err
+		}
+		linkTLS = cfg
+	}
+
 	pool := newGRPCConnPool(grpcConnPoolConfig{
-		TLSConfig: deps.ClientTLSConfig,
-		Dialer:    deps.ConnDialer,
+		TLSConfig: linkTLS,
+		RootCAs:   deps.ClientRootCAs,
+		Dialer:    dialer,
 		Logger:    deps.Logger,
 	})
 
@@ -308,11 +484,25 @@ func NewRemoteACPBackend(deps RemoteACPBackendDeps) (*RemoteACPBackend, error) {
 		backend:      served,
 		pool:         pool,
 		tokenSource:  deps.TokenSource,
+		linkVerified: linkTLS != nil,
 		logger:       deps.Logger,
 		auditor:      deps.Auditor,
 		signingTrait: deps.SigningTrait,
 		signingAudit: deps.SigningAudit,
 	}, nil
+}
+
+// inProcessDialer dials lis and nothing else: the target is ignored, so the
+// connection can only reach the in-memory listener.
+func inProcessDialer(lis *bufconn.Listener) func(context.Context, string) (*grpc.ClientConn, error) {
+	return func(context.Context, string) (*grpc.ClientConn, error) {
+		return grpc.NewClient("passthrough:///bufconn",
+			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+				return lis.DialContext(ctx)
+			}),
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+		)
+	}
 }
 
 // Registration returns the backend's bound FleetNode. Exposed for
@@ -354,10 +544,22 @@ func (b *RemoteACPBackend) ResolvedAgentID() string {
 func (b *RemoteACPBackend) Close(ctx context.Context, sessionID string) error {
 	// The session's signing window closes with it, whatever the daemon says.
 	b.stopSigningRelay(sessionID)
+	release, opErr := b.beginOp()
+	if opErr != nil {
+		return opErr
+	}
+	defer release()
 	client, err := b.client(ctx)
 	if err != nil {
 		return err
 	}
+	return b.closeAdmitted(ctx, client, sessionID)
+}
+
+// closeAdmitted sends FleetRuntime.Close inside an operation the caller was
+// already admitted for, so a Retire since then does not refuse it: the pool
+// is open while that operation holds it.
+func (b *RemoteACPBackend) closeAdmitted(ctx context.Context, client proto.FleetRuntimeClient, sessionID string) error {
 	rpcCtx, err := b.authCtx(ctx)
 	if err != nil {
 		return err
@@ -383,6 +585,11 @@ func (b *RemoteACPBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessi
 	if req == nil {
 		return nil, &InputValidationError{Field: "request", Message: "cannot be nil"}
 	}
+	release, opErr := b.beginOp()
+	if opErr != nil {
+		return nil, opErr
+	}
+	defer release()
 	client, err := b.client(ctx)
 	if err != nil {
 		return nil, err
@@ -390,23 +597,81 @@ func (b *RemoteACPBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessi
 	b.logger.Debugf("remote_acp_backend: Spawn backend=%s tenant=%s project=%s",
 		b.backend, b.registration.TenantID, req.ProjectID)
 
+	relaySpec, relaySocket, extraMounts, err := b.signingRelayFor(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	pbReq := b.spawnRequestToProto(req, extraMounts, relaySpec)
+
+	rpcCtx, err := b.authCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	resp, rpcErr := client.Spawn(rpcCtx, pbReq)
+	if rpcErr != nil {
+		// The daemon's configuration-fault class, when it attached one, so a
+		// dispatch that started no process is classified the same whether the
+		// resolver ran here or on another host (#235).
+		spawnErr := wrapRemoteSpawnFault("Spawn", rpcErr)
+		b.auditPoolExhaustion(ctx, req, spawnErr)
+		return nil, &RemoteBackendRPCError{Op: "Spawn", Err: spawnErr}
+	}
+	// THE RELAY IS ATTACHED BEFORE SPAWN RETURNS, so nothing the caller does
+	// with the session — the checkout exec above all — can ask for a signature
+	// the relay is not yet there to carry. A relay that cannot be attached
+	// fails the spawn, and the session it was for is closed.
+	if relayErr := b.attachSigningRelay(ctx, client, resp.GetSessionId(), relaySocket, relaySpec); relayErr != nil {
+		return nil, relayErr
+	}
+	return b.startedSession(req, resp), nil
+}
+
+// signingRelayFor returns the relay a session of req needs on this backend's
+// agent, the socket on this host it answers from, and the mounts left to bind
+// there. The relay is nil for a session that does not sign, and for an agent
+// that mounts the socket itself.
+func (b *RemoteACPBackend) signingRelayFor(
+	ctx context.Context, req *SpawnRequest) (*proto.SigningRelaySpec, string, []ContainerMount, error) {
 	// THE SIGNING SOCKET IS RELAYED, NOT MOUNTED, on an agent that cannot
 	// reach this daemon's sockets root (go-quicbaas#1013). The mount is
 	// dropped — the agent binds its own socket at the same target — and the
 	// keys it will advertise are read off the session's own agent here.
-	extraMounts := req.ExtraMounts
-	var relaySpec *proto.SigningRelaySpec
-	relaySocket := ""
-	if mount, signs := signingRelayMount(req); signs && relaySigningFor(b.registration, b.localSigningTrait()) {
-		keys, keysErr := listSigningAgentKeys(ctx, mount.Source)
-		if keysErr != nil {
-			return nil, keysErr
-		}
-		relaySocket = mount.Source
-		extraMounts = WithoutSigningMount(req.ExtraMounts)
-		relaySpec = &proto.SigningRelaySpec{PublicKeys: keys}
+	mount, signs := signingRelayMount(req)
+	if !signs || !relaySigningFor(b.registration, b.localSigningTrait()) {
+		return nil, "", req.ExtraMounts, nil
 	}
-	pbReq := &proto.SpawnSessionRequest{
+	keys, err := listSigningAgentKeys(ctx, mount.Source)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return &proto.SigningRelaySpec{PublicKeys: keys}, mount.Source, WithoutSigningMount(req.ExtraMounts), nil
+}
+
+// attachSigningRelay attaches the relay of a session the agent has just
+// started, and closes the session when it cannot be attached.
+func (b *RemoteACPBackend) attachSigningRelay(
+	ctx context.Context, client proto.FleetRuntimeClient, sessionID, socket string, spec *proto.SigningRelaySpec) error {
+	if spec == nil {
+		return nil
+	}
+	relayErr := b.openSigningRelay(ctx, client, sessionID, socket, spec.GetPublicKeys())
+	if relayErr == nil {
+		return nil
+	}
+	// Closed inside the spawn's own operation: a Retire meanwhile
+	// must not leave the session running without its relay.
+	b.stopSigningRelay(sessionID)
+	if closeErr := b.closeAdmitted(context.WithoutCancel(ctx), client, sessionID); closeErr != nil {
+		b.logger.Warnf("remote_acp_backend: close session %s after its relay failed: %v", sessionID, closeErr)
+	}
+	return relayErr
+}
+
+// spawnRequestToProto is req as the agent receives it, less the signing mount
+// a relay stands in for.
+func (b *RemoteACPBackend) spawnRequestToProto(
+	req *SpawnRequest, extraMounts []ContainerMount, relaySpec *proto.SigningRelaySpec) *proto.SpawnSessionRequest {
+	return &proto.SpawnSessionRequest{
 		// THE BACKEND THIS INSTANCE SERVES, which is the backend the resolver
 		// was asked for — not the daemon's primary (go-quicbaas#937).
 		Backend:        b.backend,
@@ -430,10 +695,8 @@ func (b *RemoteACPBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessi
 		// The pooled account is selected and materialized by the daemon that
 		// actually runs the agent — the credential lives in that daemon's own
 		// secret store, never on the wire. Only the caller's request is
-		// forwarded; the remote daemon persists the account it resolved on its
-		// own session record and resumes against it. A remote session is not
-		// resumable by this control plane (see SessionRecord.Resumable), so no
-		// pin is needed on this side.
+		// forwarded. A resume names the account the session's record holds
+		// (spawnRequestFromRecord), so it comes back on the one it had.
 		AccountId:       req.AccountID,
 		AccountAuto:     req.AccountAuto,
 		AccountStrategy: req.AccountStrategy,
@@ -491,31 +754,10 @@ func (b *RemoteACPBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessi
 		// one; nil otherwise.
 		SigningRelay: relaySpec,
 	}
-	rpcCtx, err := b.authCtx(ctx)
-	if err != nil {
-		return nil, err
-	}
-	resp, rpcErr := client.Spawn(rpcCtx, pbReq)
-	if rpcErr != nil {
-		// The daemon's configuration-fault class, when it attached one, so a
-		// dispatch that started no process is classified the same whether the
-		// resolver ran here or on another host (#235).
-		spawnErr := wrapRemoteSpawnFault("Spawn", rpcErr)
-		b.auditPoolExhaustion(ctx, req, spawnErr)
-		return nil, &RemoteBackendRPCError{Op: "Spawn", Err: spawnErr}
-	}
-	// THE RELAY IS ATTACHED BEFORE SPAWN RETURNS, so nothing the caller does
-	// with the session — the checkout exec above all — can ask for a signature
-	// the relay is not yet there to carry. A relay that cannot be attached
-	// fails the spawn, and the session it was for is closed.
-	if relaySpec != nil {
-		if relayErr := b.openSigningRelay(ctx, client, resp.GetSessionId(), relaySocket, relaySpec.GetPublicKeys()); relayErr != nil {
-			if closeErr := b.Close(context.WithoutCancel(ctx), resp.GetSessionId()); closeErr != nil {
-				b.logger.Warnf("remote_acp_backend: close session %s after its relay failed: %v", resp.GetSessionId(), closeErr)
-			}
-			return nil, relayErr
-		}
-	}
+}
+
+// startedSession is the session the agent describes in resp, started for req.
+func (b *RemoteACPBackend) startedSession(req *SpawnRequest, resp *proto.SpawnSessionResponse) *Session {
 	createdAt := time.Now().UnixNano()
 	if resp.GetTimestamp() != nil {
 		createdAt = resp.GetTimestamp().AsTime().UnixNano()
@@ -532,7 +774,7 @@ func (b *RemoteACPBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessi
 		ID:        resp.GetSessionId(),
 		ProjectID: req.ProjectID,
 		// THE SESSION'S RECORDED BACKEND AND THE ONE ON ITS RPCs ARE ONE FIELD.
-		// Both this and pbReq.Backend above read b.backend, so the invariant
+		// Both this and spawnRequestToProto read b.backend, so the invariant
 		// "a session's recorded backend equals the backend named on its RPCs"
 		// holds by construction and needs no runtime check; there is no second
 		// value for them to disagree about. The same field serves Prompt,
@@ -600,7 +842,7 @@ func (b *RemoteACPBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessi
 		// can run it. See go-quicbaas#743 for the exec seam that routing needs
 		// and does not yet have.
 		ContainerID: resp.GetContainerId(),
-	}, nil
+	}
 }
 
 // Prompt dispatches to the daemon's FleetRuntime.Prompt and accumulates the
@@ -610,6 +852,11 @@ func (b *RemoteACPBackend) Prompt(ctx context.Context, req *PromptRequest) (*Pro
 	if req == nil {
 		return nil, &InputValidationError{Field: "request", Message: "cannot be nil"}
 	}
+	release, opErr := b.beginOp()
+	if opErr != nil {
+		return nil, opErr
+	}
+	defer release()
 	client, err := b.client(ctx)
 	if err != nil {
 		return nil, err
@@ -629,11 +876,12 @@ func (b *RemoteACPBackend) Prompt(ctx context.Context, req *PromptRequest) (*Pro
 		Model:        req.Model,
 		SystemPrompt: req.SystemPrompt,
 		TenantId:     b.registration.TenantID,
+		LogEnd:       req.LogEnd,
 	})
 	if rpcErr != nil {
 		// See promptError: the daemon's turn-failure evidence and whether the
 		// agent itself cut the turn off are both read here.
-		return nil, b.promptError(ctx, rpcErr)
+		return nil, b.promptError(ctx, req.SessionID, rpcErr)
 	}
 
 	out := &PromptResponse{}
@@ -648,7 +896,10 @@ func (b *RemoteACPBackend) Prompt(ctx context.Context, req *PromptRequest) (*Pro
 			// failure here rather than at the call, so the evidence has to be
 			// read off both or the fix works only for the half that fails
 			// early.
-			return nil, b.promptError(ctx, recvErr)
+			return nil, b.promptError(ctx, req.SessionID, recvErr)
+		}
+		if !gotFrame {
+			out.TextForwarded = assistantTextForwarded(stream)
 		}
 		gotFrame = true
 		if frame.GetSessionId() != "" {
@@ -676,7 +927,9 @@ func (b *RemoteACPBackend) Prompt(ctx context.Context, req *PromptRequest) (*Pro
 		// The wire frame carries no tool census, so out.ToolUse stays nil: a
 		// remote turn does not report its tool use.
 		out.Content = append(out.Content, protoContentBlocksToRuntime(frame.GetContent())...)
-		if req.EventCallback != nil {
+		// The node's own events carry the text already when it says so; the
+		// text of the answer is for a node that forwarded none.
+		if req.EventCallback != nil && !out.TextForwarded {
 			for _, block := range frame.GetContent() {
 				// Only words are assistant chunks: a tool block carries no
 				// payload to stream.
@@ -701,6 +954,23 @@ func (b *RemoteACPBackend) Prompt(ctx context.Context, req *PromptRequest) (*Pro
 	return out, nil
 }
 
+// assistantTextForwardedKey is the response header by which a fleet node says
+// that the events of the turn carried its assistant text.
+const assistantTextForwardedKey = "x-quicbaas-assistant-text-forwarded"
+
+// AssistantTextForwardedHeader is the response header a fleet node sends with
+// the answer of a turn whose assistant text it has forwarded as events.
+func AssistantTextForwardedHeader() metadata.MD {
+	return metadata.Pairs(assistantTextForwardedKey, "true")
+}
+
+// assistantTextForwarded reports whether the node said so on stream. A node
+// that says nothing, as one of an older version, has not.
+func assistantTextForwarded(stream grpc.ClientStream) bool {
+	header, err := stream.Header()
+	return err == nil && slices.Contains(header.Get(assistantTextForwardedKey), "true")
+}
+
 // promptError wraps a failed Prompt RPC for the caller.
 //
 // Two readings are layered on the transport error. The daemon's structured
@@ -709,7 +979,16 @@ func (b *RemoteACPBackend) Prompt(ctx context.Context, req *PromptRequest) (*Pro
 // whether the AGENT cut the turn off — it drained, restarted or went away —
 // which is the fleet's fault rather than the work's (#1064); see
 // agent_interruption.go. An error that is neither is wrapped exactly as before.
-func (b *RemoteACPBackend) promptError(ctx context.Context, rpcErr error) error {
+//
+// A NODE THAT SAYS IT HOLDS NO PROCESS FOR THE SESSION HAS RESTARTED SINCE IT
+// WAS SPAWNED. The control plane still has the session, so the turn is not
+// answered "session not found": it names the restart (SessionProcessGoneError).
+// A "not found" without that evidence is about something else, such as a
+// backend the node does not serve, and is kept as it came.
+func (b *RemoteACPBackend) promptError(ctx context.Context, sessionID string, rpcErr error) error {
+	if sessionID != "" && hasSessionFault(rpcErr, codes.NotFound, sessionFaultProcessMissing, sessionID) {
+		return &SessionProcessGoneError{SessionID: sessionID, Host: b.ResolvedHost()}
+	}
 	wrapped := wrapRemoteTurnFailure("Prompt", rpcErr)
 	wrapped = wrapAgentInterruption(ctx, "Prompt", b.ResolvedHost(), b.ResolvedAgentID(), rpcErr, wrapped)
 	return &RemoteBackendRPCError{Op: "Prompt", Err: wrapped}
@@ -740,6 +1019,16 @@ func (b *RemoteACPBackend) Infer(ctx context.Context, req *InferRequest) (<-chan
 		return nil, &RemoteBackendMismatchError{Op: "Infer", Bound: b.backend, Requested: req.Backend}
 	}
 
+	release, opErr := b.beginOp()
+	if opErr != nil {
+		return nil, opErr
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			release()
+		}
+	}()
 	client, err := b.client(ctx)
 	if err != nil {
 		return nil, err
@@ -767,7 +1056,9 @@ func (b *RemoteACPBackend) Infer(ctx context.Context, req *InferRequest) (<-chan
 	}
 
 	ch := make(chan *InferChunk, 32)
+	handedOff = true
 	go func() {
+		defer release()
 		defer close(ch)
 		gotChunk := false
 		for {
@@ -823,6 +1114,11 @@ func (b *RemoteACPBackend) Infer(ctx context.Context, req *InferRequest) (<-chan
 // translated back into the package's own typed error here, at the seam that
 // knows it came off the wire.
 func (b *RemoteACPBackend) Status(ctx context.Context, sessionID string) (*SessionStatus, error) {
+	release, opErr := b.beginOp()
+	if opErr != nil {
+		return nil, opErr
+	}
+	defer release()
 	client, err := b.client(ctx)
 	if err != nil {
 		return nil, err
@@ -861,6 +1157,11 @@ func (b *RemoteACPBackend) ExecInSession(ctx context.Context, sessionID string, 
 	if err := spec.Validate(); err != nil {
 		return nil, err
 	}
+	release, opErr := b.beginOp()
+	if opErr != nil {
+		return nil, opErr
+	}
+	defer release()
 	client, err := b.client(ctx)
 	if err != nil {
 		return nil, err
@@ -910,6 +1211,11 @@ func (b *RemoteACPBackend) RemoveWorkspace(ctx context.Context, ws *SessionWorks
 	if ws.TenantID != b.registration.TenantID {
 		return false, &SessionWorkspaceTenantError{SpawnTenant: b.registration.TenantID, WorkspaceTenant: ws.TenantID}
 	}
+	release, opErr := b.beginOp()
+	if opErr != nil {
+		return false, opErr
+	}
+	defer release()
 	client, err := b.client(ctx)
 	if err != nil {
 		return false, err
@@ -961,6 +1267,11 @@ func (b *RemoteACPBackend) ToolGuidance() string { return "" }
 //
 // Implements orchestration.ModelLister.
 func (b *RemoteACPBackend) ListModels(ctx context.Context) ([]string, error) {
+	release, opErr := b.beginOp()
+	if opErr != nil {
+		return nil, opErr
+	}
+	defer release()
 	cl, err := b.client(ctx)
 	if err != nil {
 		return nil, b.routingError("ListModels", &RemoteBackendDialError{Host: b.registration.Host, Err: err})
@@ -994,8 +1305,57 @@ func (b *RemoteACPBackend) client(ctx context.Context) (proto.FleetRuntimeClient
 	if err != nil {
 		return nil, err
 	}
-	return proto.NewFleetRuntimeClient(conn), nil
+	if b.tokenSource == nil {
+		return proto.NewFleetRuntimeClient(conn), nil
+	}
+	return proto.NewFleetRuntimeClient(secureOnlyConn{cc: conn, linkVerified: b.linkVerified}), nil
 }
+
+// secureOnlyConn makes every RPC of a token-carrying backend demand a secure
+// transport. Its call credential adds nothing to the request; it only reports
+// RequireTransportSecurity, so gRPC refuses the RPC before any header, the
+// bearer token included, is written to a connection without privacy and
+// integrity. That holds for a connection a ConnDialer built as well as for
+// the pool's own.
+type secureOnlyConn struct {
+	cc grpc.ClientConnInterface
+	// linkVerified is true when cc was dialed with the backend's own node-link
+	// TLS, which verifies the node in its handshake (see requireSecureTransport).
+	linkVerified bool
+}
+
+func (c secureOnlyConn) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	return c.cc.Invoke(ctx, method, args, reply, append([]grpc.CallOption{grpc.PerRPCCredentials(requireSecureTransport{linkVerified: c.linkVerified})}, opts...)...)
+}
+
+func (c secureOnlyConn) NewStream(ctx context.Context, desc *grpc.StreamDesc, method string, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+	return c.cc.NewStream(ctx, desc, method, append([]grpc.CallOption{grpc.PerRPCCredentials(requireSecureTransport{linkVerified: c.linkVerified})}, opts...)...)
+}
+
+// requireSecureTransport is the call credential secureOnlyConn attaches.
+type requireSecureTransport struct {
+	// linkVerified accepts a TLS connection the stdlib did not record a
+	// verified chain for: nodeLinkClientTLS verifies the node's chain and
+	// identity in VerifyConnection (with the stdlib check switched off), so
+	// its handshake completes only for a verified node.
+	linkVerified bool
+}
+
+// GetRequestMetadata refuses the RPC unless the connection is TLS whose peer
+// certificate verified. RequireTransportSecurity alone is satisfied by TLS
+// with verification switched off, which a ConnDialer is free to build, so the
+// verified chain is checked here, for the pool's connections and a custom
+// dialer's alike, before the bearer token is written. A connection dialed
+// with the backend's own node-link TLS verified its peer in the handshake.
+func (r requireSecureTransport) GetRequestMetadata(ctx context.Context, _ ...string) (map[string]string, error) {
+	ri, _ := credentials.RequestInfoFromContext(ctx)
+	if info, ok := ri.AuthInfo.(credentials.TLSInfo); ok && (len(info.State.VerifiedChains) > 0 || r.linkVerified) {
+		return nil, nil
+	}
+	return nil, grpcstatus.Error(codes.Unauthenticated, ErrRemoteBackendInsecureTransport.Error())
+}
+
+func (requireSecureTransport) RequireTransportSecurity() bool { return true }
 
 // authCtx decorates the RPC context with tenant metadata and (when
 // configured) an OAuth2 bearer token. Both are passed in gRPC metadata
@@ -1037,8 +1397,11 @@ func (b *RemoteACPBackend) authMetadata(ctx context.Context) (metadata.MD, error
 
 type grpcConnPoolConfig struct {
 	TLSConfig *tls.Config
-	Dialer    func(ctx context.Context, target string) (*grpc.ClientConn, error)
-	Logger    interfaces.Logger
+	// RootCAs, when non-nil, replaces TLSConfig's RootCAs at each handshake
+	// (RemoteACPBackendDeps.ClientRootCAs).
+	RootCAs func() *x509.CertPool
+	Dialer  func(ctx context.Context, target string) (*grpc.ClientConn, error)
+	Logger  interfaces.Logger
 }
 
 // grpcConnPool maintains one *grpc.ClientConn per host:port target. Cold
@@ -1112,12 +1475,14 @@ func (p *grpcConnPool) dial(ctx context.Context, target string) (*grpc.ClientCon
 		}
 		return conn, nil
 	}
-	var opts []grpc.DialOption
-	if p.cfg.TLSConfig != nil {
-		opts = append(opts, grpc.WithTransportCredentials(credentials.NewTLS(p.cfg.TLSConfig)))
-	} else {
-		opts = append(opts, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if p.cfg.TLSConfig == nil {
+		return nil, &RemoteBackendTLSRequiredError{Host: target, Missing: "a client TLS configuration"}
 	}
+	creds := credentials.NewTLS(p.cfg.TLSConfig)
+	if p.cfg.RootCAs != nil {
+		creds = &currentRootsCreds{TransportCredentials: creds, cfg: p.cfg.TLSConfig, roots: p.cfg.RootCAs}
+	}
+	opts := []grpc.DialOption{grpc.WithTransportCredentials(creds)}
 	// A WORKER'S REPLY IS NOT A SMALL MESSAGE. gRPC's default receive limit is
 	// 4 MiB; one Prompt reply carrying a 35-minute delivery turn -- the
 	// worker's text, its tool calls and the verification output it quoted --
@@ -1141,6 +1506,256 @@ func (p *grpcConnPool) dial(ctx context.Context, target string) (*grpc.ClientCon
 // wrote plus the tool output it quoted, and the largest measured (16.9 MB)
 // sits well inside it; a message beyond this is a runaway, not a turn.
 const RemoteACPMaxMessageBytes = 64 << 20
+
+// =============================================================================
+// The node link's mutual TLS
+// =============================================================================
+
+// RemoteBackendTLSRequiredError reports a remote backend that was given no
+// means to dial its fleet node with mutual TLS. The one dial without TLS is an
+// explicit in-process listener or dialer (RemoteACPBackendDeps.InProcessListener,
+// RemoteACPBackendDeps.ConnDialer).
+type RemoteBackendTLSRequiredError struct {
+	// Host is the fleet node's address.
+	Host string
+	// Missing names what the backend lacks.
+	Missing string
+}
+
+func (e *RemoteBackendTLSRequiredError) Error() string {
+	return "remote_acp_backend: the node link to " + e.Host + " is mutual TLS only; " + e.Missing + " is required"
+}
+
+// Unwrap reports a missing node-link TLS configuration as an insecure
+// transport too: the bearer token would otherwise go over an unverified link.
+func (e *RemoteBackendTLSRequiredError) Unwrap() error {
+	return ErrRemoteBackendInsecureTransport
+}
+
+// RemoteBackendNodeIdentityError reports a fleet node whose verified
+// certificate does not name the identity its registration records. The
+// handshake fails with it, so the node receives no call.
+type RemoteBackendNodeIdentityError struct {
+	// Host is the fleet node's address.
+	Host string
+	// Want is the identity the registration records.
+	Want string
+	// Got is the subject common name of the certificate the node presented,
+	// or "" when it presented no verified certificate.
+	Got string
+}
+
+func (e *RemoteBackendNodeIdentityError) Error() string {
+	return "remote_acp_backend: the node at " + e.Host + " presented the certificate of " +
+		strconv.Quote(e.Got) + "; its registration names " + strconv.Quote(e.Want)
+}
+
+// RemoteBackendNodeKeyError reports a fleet node whose verified certificate
+// names the identity its registration records but carries a different key
+// than the one recorded at enrolment (FleetNodePrincipalKeyMetadataKey), or
+// a registration that records an identity but no key. The handshake fails
+// with it, so the node receives no call.
+type RemoteBackendNodeKeyError struct {
+	// Host is the fleet node's address.
+	Host string
+	// Identity is the identity the registration records.
+	Identity string
+	// Want is the key thumbprint the registration records, or "" when it
+	// records none.
+	Want string
+	// Got is the key thumbprint of the certificate the node presented.
+	Got string
+}
+
+func (e *RemoteBackendNodeKeyError) Error() string {
+	if e.Want == "" {
+		return "remote_acp_backend: the registration of " + strconv.Quote(e.Identity) + " at " + e.Host +
+			" records no certificate key; the node must enrol again"
+	}
+	return "remote_acp_backend: the node at " + e.Host + " presented a certificate for " +
+		strconv.Quote(e.Identity) + " with key " + strconv.Quote(e.Got) +
+		"; its registration records key " + strconv.Quote(e.Want)
+}
+
+// nodeLinkClientTLS returns the TLS configuration the control plane dials
+// reg's fleet node with: a copy of base over TLS 1.3 that presents base's
+// certificate and verifies the node's chain against base's root CAs under the
+// identity reg records (FleetNodePrincipal) as the server name, so the address
+// is only where the dial goes and a node registered by its IP address verifies
+// by its identity. The verified certificate must then name that identity and
+// carry the key the registration recorded at enrolment
+// (FleetNodePrincipalKeyMetadataKey); a registration that records an identity
+// but no key is refused. A registration that records no identity (one an
+// operator created) is checked by the address it records.
+func nodeLinkClientTLS(reg *FleetNode, base *tls.Config, current func() *x509.CertPool) (*tls.Config, error) {
+	host := reg.Host
+	if base == nil {
+		return nil, &RemoteBackendTLSRequiredError{Host: host, Missing: "a client TLS configuration"}
+	}
+	if len(base.Certificates) == 0 && base.GetClientCertificate == nil {
+		return nil, &RemoteBackendTLSRequiredError{Host: host, Missing: "the control plane's certificate"}
+	}
+	if base.RootCAs == nil {
+		return nil, &RemoteBackendTLSRequiredError{Host: host, Missing: "the cluster CA (root CAs)"}
+	}
+	cfg := base.Clone()
+	if cfg.MinVersion < tls.VersionTLS13 {
+		cfg.MinVersion = tls.VersionTLS13
+	}
+	want := strings.TrimSpace(FleetNodePrincipal(reg))
+	if want != "" {
+		cfg.ServerName = want
+	}
+	wantKey := ""
+	if reg != nil && reg.Metadata != nil {
+		wantKey = strings.TrimSpace(reg.Metadata[FleetNodePrincipalKeyMetadataKey])
+	}
+	prior := base.VerifyConnection
+	priorPeer := base.VerifyPeerCertificate
+	if want != "" {
+		// The chain is verified in VerifyConnection below, against the same
+		// roots and for server authentication as the handshake would, so a
+		// certificate that does not name the identity is refused with a
+		// RemoteBackendNodeIdentityError rather than a bare hostname error.
+		cfg.InsecureSkipVerify = true // #nosec G402 -- VerifyConnection below verifies the chain, the identity and the key.
+		cfg.VerifyPeerCertificate = nil
+	}
+	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
+		if want != "" {
+			roots := cfg.RootCAs
+			if current != nil {
+				if roots = current(); roots == nil {
+					return &RemoteBackendTLSRequiredError{Host: host, Missing: "the cluster CA (root CAs)"}
+				}
+			}
+			chains, err := verifyNodeLinkChain(cfg, roots, cs.PeerCertificates)
+			if err != nil {
+				return err
+			}
+			cs.VerifiedChains = chains
+			if priorPeer != nil {
+				raw := make([][]byte, len(cs.PeerCertificates))
+				for i, c := range cs.PeerCertificates {
+					raw[i] = c.Raw
+				}
+				if err := priorPeer(raw, chains); err != nil {
+					return err
+				}
+			}
+		}
+		if prior != nil {
+			if err := prior(cs); err != nil {
+				return err
+			}
+		}
+		if len(cs.VerifiedChains) == 0 || len(cs.VerifiedChains[0]) == 0 {
+			return &RemoteBackendNodeIdentityError{Host: host, Want: want}
+		}
+		if want == "" {
+			return nil
+		}
+		leaf := cs.VerifiedChains[0][0]
+		if !fleetNodeCertNamesIdentity(leaf, want) {
+			return &RemoteBackendNodeIdentityError{Host: host, Want: want, Got: leaf.Subject.CommonName}
+		}
+		got := qrdbsdk.ComputeSPKIThumbprint(leaf)
+		if wantKey == "" || got != wantKey {
+			return &RemoteBackendNodeKeyError{Host: host, Identity: want, Want: wantKey, Got: got}
+		}
+		return nil
+	}
+	return cfg, nil
+}
+
+// verifyNodeLinkChain verifies a fleet node's certificate chain as the TLS
+// handshake would, against roots for server authentication at cfg's
+// time, without checking a name: the caller checks the registered identity.
+func verifyNodeLinkChain(cfg *tls.Config, roots *x509.CertPool, certs []*x509.Certificate) ([][]*x509.Certificate, error) {
+	if len(certs) == 0 {
+		return nil, nil
+	}
+	intermediates := x509.NewCertPool()
+	for _, c := range certs[1:] {
+		intermediates.AddCert(c)
+	}
+	now := time.Now()
+	if cfg.Time != nil {
+		now = cfg.Time()
+	}
+	chains, err := certs[0].Verify(x509.VerifyOptions{
+		Roots:         roots,
+		Intermediates: intermediates,
+		CurrentTime:   now,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	})
+	if err != nil {
+		return nil, &tls.CertificateVerificationError{UnverifiedCertificates: certs, Err: err}
+	}
+	return chains, nil
+}
+
+// currentRootsCreds is the node link's TLS transport credentials with the
+// RootCAs read at each handshake (grpcConnPoolConfig.RootCAs), so a
+// reconnect verifies the node under the CAs trusted at that moment, not
+// those of the backend's construction.
+type currentRootsCreds struct {
+	credentials.TransportCredentials
+	cfg   *tls.Config
+	roots func() *x509.CertPool
+}
+
+// ClientHandshake runs the TLS client handshake with cfg's RootCAs replaced
+// by the current roots; a nil answer refuses the handshake.
+func (c *currentRootsCreds) ClientHandshake(ctx context.Context, authority string, raw net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	roots := c.roots()
+	if roots == nil {
+		return nil, nil, &RemoteBackendTLSRequiredError{Host: authority, Missing: "the cluster CA (root CAs)"}
+	}
+	cfg := c.cfg.Clone()
+	cfg.RootCAs = roots
+	return credentials.NewTLS(cfg).ClientHandshake(ctx, authority, raw)
+}
+
+// Clone returns a copy that reads the same current roots.
+func (c *currentRootsCreds) Clone() credentials.TransportCredentials {
+	return &currentRootsCreds{TransportCredentials: c.TransportCredentials.Clone(), cfg: c.cfg, roots: c.roots}
+}
+
+// fleetNodeCertNamesIdentity reports whether cert names identity the way the
+// node-link handshake requires: as a name the certificate verifies for, and
+// as its common name or one of its subject alternative names.
+func fleetNodeCertNamesIdentity(cert *x509.Certificate, identity string) bool {
+	return cert.VerifyHostname(identity) == nil && certificateNamesIdentity(cert, identity)
+}
+
+// certificateNamesIdentity reports whether a verified certificate names
+// identity: as its subject common name, a DNS name, an IP address or a URI.
+func certificateNamesIdentity(leaf *x509.Certificate, identity string) bool {
+	if leaf == nil || identity == "" {
+		return false
+	}
+	if leaf.Subject.CommonName == identity {
+		return true
+	}
+	for _, name := range leaf.DNSNames {
+		if strings.EqualFold(name, identity) {
+			return true
+		}
+	}
+	if ip := net.ParseIP(identity); ip != nil {
+		for _, addr := range leaf.IPAddresses {
+			if addr.Equal(ip) {
+				return true
+			}
+		}
+	}
+	for _, uri := range leaf.URIs {
+		if uri != nil && uri.String() == identity {
+			return true
+		}
+	}
+	return false
+}
 
 // =============================================================================
 // Translation helpers

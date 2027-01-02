@@ -458,6 +458,11 @@ func bindingFromProto(p *pb.ProjectBinding) *sdlc.ProjectBinding {
 	b.Rulers = append([]string(nil), p.Rulers...)
 	b.Profile = sdlc.SDLCProfile(p.Profile)
 	b.OpenPRCap = int(p.OpenPrCap)
+	b.Hooks = hooksFromProto(p.Hooks)
+	b.Autonomy = sdlc.AutonomyTier(p.Autonomy)
+	b.Telemetry = telemetryFromProto(p.Telemetry)
+	b.ManagedSettings = managedSettingsFromProto(p.ManagedSettings)
+	b.SecurityScan = securityScanFromProto(p.SecurityScan)
 	if p.Clustering != nil {
 		b.Clustering = sdlc.ClusteringPolicy{Disabled: p.Clustering.Disabled, MaxSize: int(p.Clustering.MaxSize)}
 	}
@@ -506,6 +511,11 @@ func bindingToProto(b *sdlc.ProjectBinding) *pb.ProjectBinding {
 		Rulers:             append([]string(nil), b.Rulers...),
 		Profile:            string(b.Profile),
 		OpenPrCap:          int32(b.OpenPRCap),
+		Hooks:              hooksToProto(b.Hooks),
+		Autonomy:           string(b.Autonomy),
+		Telemetry:          telemetryToProto(b.Telemetry),
+		ManagedSettings:    managedSettingsToProto(b.ManagedSettings),
+		SecurityScan:       securityScanToProto(b.SecurityScan),
 		Clustering:         &pb.ClusteringPolicy{Disabled: b.Clustering.Disabled, MaxSize: int32(b.Clustering.MaxSize)},
 		Triage:             AgentRefToProto(b.Triage),
 		Strategy:           b.Strategy,
@@ -526,6 +536,79 @@ func bindingToProto(b *sdlc.ProjectBinding) *pb.ProjectBinding {
 		},
 		CreatedAtUnix: unixOrZero(b.CreatedAt),
 		UpdatedAtUnix: unixOrZero(b.UpdatedAt),
+	}
+}
+
+// telemetryFromProto maps the session telemetry off the wire; no message
+// is no telemetry.
+func telemetryFromProto(p *pb.SessionTelemetryPolicy) sdlc.SessionTelemetryPolicy {
+	return sdlc.SessionTelemetryPolicy{Endpoint: p.GetEndpoint(), Protocol: p.GetProtocol()}
+}
+
+// telemetryToProto maps the session telemetry onto the wire; a binding
+// without any sends no message.
+func telemetryToProto(t sdlc.SessionTelemetryPolicy) *pb.SessionTelemetryPolicy {
+	if t == (sdlc.SessionTelemetryPolicy{}) {
+		return nil
+	}
+	return &pb.SessionTelemetryPolicy{Endpoint: t.Endpoint, Protocol: t.Protocol}
+}
+
+// managedSettingsFromProto maps the deny rules off the wire; no message
+// is no rules.
+func managedSettingsFromProto(p *pb.ManagedSettingsPolicy) sdlc.ManagedSettingsPolicy {
+	return sdlc.ManagedSettingsPolicy{Deny: append([]string(nil), p.GetDeny()...)}
+}
+
+// managedSettingsToProto maps the deny rules onto the wire; a binding
+// without any sends no message.
+func managedSettingsToProto(m sdlc.ManagedSettingsPolicy) *pb.ManagedSettingsPolicy {
+	if len(m.Deny) == 0 {
+		return nil
+	}
+	return &pb.ManagedSettingsPolicy{Deny: append([]string(nil), m.Deny...)}
+}
+
+// securityScanFromProto maps the weekly security scan off the wire; no
+// message is no scan.
+func securityScanFromProto(p *pb.SecurityScanPolicy) sdlc.SecurityScanPolicy {
+	return sdlc.SecurityScanPolicy{Weekly: p.GetWeekly(), Labels: append([]string(nil), p.GetLabels()...)}
+}
+
+// securityScanToProto maps the weekly security scan onto the wire; a
+// binding without one sends no message.
+func securityScanToProto(s sdlc.SecurityScanPolicy) *pb.SecurityScanPolicy {
+	if !s.Weekly && len(s.Labels) == 0 {
+		return nil
+	}
+	return &pb.SecurityScanPolicy{Weekly: s.Weekly, Labels: append([]string(nil), s.Labels...)}
+}
+
+// hooksFromProto maps the hook settings off the wire; no message is no
+// settings.
+func hooksFromProto(p *pb.HookConfig) sdlc.HookConfig {
+	if p == nil {
+		return sdlc.HookConfig{}
+	}
+	return sdlc.HookConfig{
+		Format:    append([]string(nil), p.Format...),
+		Lint:      append([]string(nil), p.Lint...),
+		BugLabels: append([]string(nil), p.BugLabels...),
+		TestPaths: append([]string(nil), p.TestPaths...),
+	}
+}
+
+// hooksToProto maps the hook settings onto the wire; a binding without any
+// sends no message.
+func hooksToProto(h sdlc.HookConfig) *pb.HookConfig {
+	if len(h.Format)+len(h.Lint)+len(h.BugLabels)+len(h.TestPaths) == 0 {
+		return nil
+	}
+	return &pb.HookConfig{
+		Format:    append([]string(nil), h.Format...),
+		Lint:      append([]string(nil), h.Lint...),
+		BugLabels: append([]string(nil), h.BugLabels...),
+		TestPaths: append([]string(nil), h.TestPaths...),
 	}
 }
 

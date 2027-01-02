@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"hash/fnv"
 	"math"
 	"reflect"
 	"slices"
@@ -30,8 +31,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/google/uuid"
 
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -46,13 +45,14 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/registry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	schedulerhandlers "github.com/jeremyhahn/go-quicbaas/pkg/scheduler/handlers"
-	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/metrics"
 	"github.com/jeremyhahn/go-quicbaas/pkg/watch"
@@ -138,6 +138,9 @@ type quicBaaS struct {
 	backupMgr    interfaces.BackupManager
 	logger       interfaces.Logger
 
+	// cacheWrites orders cache fills against the writes that overlap them.
+	cacheWrites cacheWriteCounters
+
 	// secretRegistry is the unified secret resolver registry built by the
 	// server; wired via SetSecretRegistry so embedded SDK clients can adopt it.
 	secretRegistry *qrdbsecret.ResolverRegistry
@@ -176,6 +179,7 @@ type quicBaaS struct {
 	attestationService        AttestationService
 	measuredLaunchRuntime     *orchestration.TPMAttestingRuntime
 	registryService           RegistryService
+	servicesService           ServicesService
 	pivService                PIVService
 	fido2Service              FIDO2Service
 	webauthnCredentialService WebAuthnCredentialService
@@ -192,9 +196,11 @@ type quicBaaS struct {
 	accountService            AccountService
 	fleetAdminService         FleetAdminService
 	fleetPlacementService     FleetPlacementService
+	fleetNodeDeclarations     FleetNodeDeclarationService
 	agentService              orchestration.AgentService
 	sdlcService               *SDLCService
 	promptService             atomic.Pointer[PromptService]
+	policyDocumentService     atomic.Pointer[policyDocumentsHolder]
 	messagingService          messaging.Service
 	databaseService           DatabaseService
 	schedulerEngine           interfaces.SchedulerEngine
@@ -462,7 +468,7 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 		tsShardID = svc.config.TimeSeriesShardID
 	}
 	svc.timeSeriesService = &timeSeriesService{svc: svc, tsStorage: tsStorage, shardID: tsShardID}
-	svc.operationsService = newOperationsService(svc)
+	svc.operationsService = newOperationsService()
 
 	// Initialize watch manager for key change notifications
 	svc.watchManager = watch.NewManager()
@@ -479,6 +485,10 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 		// construction path: persisted key policies gate every key use.
 		kmsImpl := newKMSService(kmsManager, logger)
 		WithKMSAuthzEnabled(true)(kmsImpl)
+		WithKeyUseLogger(b.keyUseLogger)(kmsImpl)
+		if b.keyUseLogger == nil && logger != nil {
+			logger.Warn("no key use logger is configured: the use of KMS keys is not audited")
+		}
 		// The KMS service always gets the durable store: it holds the
 		// persisted key policies and replicated version status, whether or
 		// not the scheduler runs.
@@ -486,7 +496,19 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 			kmsImpl.SetKVStore(svc.kvStoreProvider(1))
 		}
 		svc.kmsService = kmsImpl
+		// Versioned signing (policy documents) honours a generation that
+		// UpdateKeyStatus disabled while the key as a whole stays enabled.
+		if guarded, ok := kmsManager.(interface {
+			SetVersionStatusGuard(kms.VersionStatusGuard)
+		}); ok {
+			guarded.SetVersionStatusGuard(kmsImpl.signingVersionGuard)
+		}
 	}
+
+	// schedulerStarted is true only once SchedulerEngine.Start has
+	// succeeded: an engine that failed to start runs no job, so nothing may
+	// rely on it to perform a deadline.
+	schedulerStarted := false
 
 	// Initialize Scheduler if enabled
 	if b.config.EnableScheduler && svc.kvStoreProvider != nil {
@@ -559,6 +581,14 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 				}
 			}
 
+			// The embedding node's handlers, before the engine starts: a due
+			// job whose handler is missing is failed for good.
+			for _, h := range b.schedulerHandlers {
+				if err := svc.schedulerEngine.RegisterHandler(h.name, h.handler); err != nil {
+					return nil, fmt.Errorf("register scheduler handler %q: %w", h.name, err)
+				}
+			}
+
 			// Start the scheduler synchronously. SchedulerEngine.Start does
 			// not block -- it launches its own poll loop and returns -- so
 			// there is nothing to gain from deferring it to a goroutine, and
@@ -574,10 +604,21 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 			// The error stays non-fatal, as it was when this ran in a
 			// goroutine: a scheduler that will not start must not fail the
 			// construction of every other service on the facade.
+			// The secrets rotation job is registered after the scheduler
+			// starts; its interval is refused here, before the engine runs,
+			// so a bad value leaves no running scheduler behind a failed
+			// construction.
+			if b.secretsManager != nil {
+				if _, err := schedulerhandlers.SecretsRotationJob(b.secretsRotationScanInterval); err != nil {
+					return nil, err
+				}
+			}
 			if err := svc.schedulerEngine.Start(context.Background()); err != nil {
 				if logger != nil {
 					logger.Errorf("Scheduler failed to start: %v", err)
 				}
+			} else {
+				schedulerStarted = true
 			}
 
 			if logger != nil {
@@ -613,7 +654,25 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	// Initialize Secrets service if secrets manager is provided
 	if b.secretsManager != nil {
 		if secretsMgr, ok := b.secretsManager.(interfaces.SecretsManager); ok {
-			svc.secretsService = newSecretsService(secretsMgr, logger)
+			secretsImpl := newSecretsService(secretsMgr, logger)
+			svc.secretsService = secretsImpl
+			// Rotation policies are performed by a scheduler system job,
+			// so a cluster rotates each due secret exactly once.
+			if engine, ok := svc.schedulerEngine.(*scheduler.SchedulerEngine); ok && engine != nil && schedulerStarted {
+				if err := registerSecretsRotation(engine, secretsImpl, b.secretsRotationScanInterval); err != nil {
+					// The scheduler is already running and Build returns no
+					// handle to close: stop it here, or its polling goroutine
+					// and persisted jobs outlive the failed construction.
+					stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					if stopErr := svc.schedulerEngine.Stop(stopCtx); stopErr != nil {
+						return nil, stderrors.Join(err, fmt.Errorf("stop scheduler after failed construction: %w", stopErr))
+					}
+					return nil, err
+				}
+			} else {
+				secretsImpl.rotationUnscheduled = true
+			}
 		}
 	}
 
@@ -641,10 +700,13 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	attestationStore := NewQRDBAttestationStore(func() (*qrdbsdk.Client, error) {
 		return svc.qrdbForShard(attestationShardID)
 	})
+	launchStore := NewLaunchStore(func() (*qrdbsdk.Client, error) {
+		return svc.qrdbForShard(launchShardID)
+	})
 	if err := b.checkAttestationVerifierWiring(); err != nil {
 		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.newQuicBaaS", Err: err}
 	}
-	containerAttestor, measuredRuntime, attestorErr := b.resolveContainerAttestor(attestationStore, logger)
+	containerAttestor, measuredRuntime, attestorErr := b.resolveContainerAttestor(attestationStore, launchStore, logger)
 	if attestorErr != nil {
 		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.newQuicBaaS", Err: attestorErr}
 	}
@@ -665,6 +727,10 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 		}
 		return registry.NewFromClient(ctx, client)
 	})
+
+	// The service plane is always wired; its resolver comes from the node,
+	// and without one every verb answers ErrServicePlaneNotConfigured.
+	svc.servicesService = NewServicesService(b.servicePlane)
 
 	// The PIV and FIDO2 services are always wired. PIV is a stateless
 	// delegate to the composed go-xkms service singleton (typed
@@ -720,11 +786,12 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	}
 	// Initialize Object Storage Admin service if all dependencies are provided
 	if b.catalogManager != nil && b.backendManager != nil && b.objectStoreConfigResolver != nil {
-		objStorageAdminSvc, err := NewObjectStorageAdminService(
+		objStorageAdminSvc, err := newObjectStorageAdminService(
 			b.catalogManager,
 			b.backendManager,
 			b.objectStoreConfigResolver,
 			logger,
+			backendSecrets{service: svc.secretsService, authz: b.secretReadAuthorizer},
 		)
 		if err != nil {
 			if logger != nil {
@@ -800,6 +867,7 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	// which the server builds after the facade; it binds them then
 	// (FleetPlacementBinder). Until it does, every verb is unavailable.
 	svc.fleetPlacementService = NewFleetPlacementService(nil, nil)
+	svc.fleetNodeDeclarations = NewFleetNodeDeclarationService()
 	svc.wireProjectReferences()
 
 	// Pooled provider accounts. Metadata lives in the same orchestration KV
@@ -963,6 +1031,91 @@ func kvCacheKey(shardID uint64, key []byte) string {
 	return strconv.FormatUint(shardID, 10) + "|" + string(key)
 }
 
+// cacheWriteCounters counts the writes of cached keys, so a value that was
+// taken from the store before a write is not cached after it. Keys share a
+// fixed number of counters: a write of another key on the same counter costs
+// at most one cache fill, never a wrong value. The zero value is ready to use.
+type cacheWriteCounters [256]cacheWriteCounter
+
+// cacheWriteCounter is held only around the cache calls, never over a store
+// call.
+type cacheWriteCounter struct {
+	mu     sync.Mutex
+	writes uint64
+}
+
+// of returns the counter of a cache key.
+func (c *cacheWriteCounters) of(cacheKey string) *cacheWriteCounter {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(cacheKey))
+	return &c[h.Sum32()%uint32(len(c))]
+}
+
+// cacheWritesSeen returns the write count of a key. A caller takes it before
+// its store call and hands it to fillCached or storeCached after it.
+func (d *quicBaaS) cacheWritesSeen(shardID uint64, key []byte) uint64 {
+	counter := d.cacheWrites.of(kvCacheKey(shardID, key))
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	return counter.writes
+}
+
+// fillCached caches a value read from the store, unless a write moved the
+// count since seen: the value may then be older than that write.
+func (d *quicBaaS) fillCached(shardID uint64, key, value []byte, seen uint64) {
+	if d.cacheManager == nil {
+		return
+	}
+	cacheKey := kvCacheKey(shardID, key)
+	counter := d.cacheWrites.of(cacheKey)
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	if counter.writes == seen {
+		_ = d.cacheManager.Set(context.Background(), cacheKey, value)
+	}
+}
+
+// storeCached caches a value that was just written to the store. When another
+// write moved the count since seen, the store may hold that write's value, so
+// the key is dropped instead.
+func (d *quicBaaS) storeCached(shardID uint64, key, value []byte, seen uint64) {
+	if d.cacheManager == nil {
+		return
+	}
+	cacheKey := kvCacheKey(shardID, key)
+	counter := d.cacheWrites.of(cacheKey)
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	if counter.writes == seen {
+		_ = d.cacheManager.Set(context.Background(), cacheKey, value)
+	} else {
+		_ = d.cacheManager.Delete(context.Background(), cacheKey)
+	}
+	counter.writes++
+}
+
+// dropCached removes the cached value of every key ops wrote on a shard, so
+// the next eventually consistent read takes the value from the store. It is
+// also called for a write that failed: the caller cannot tell whether that
+// write was committed, and dropping a value that is still current costs one
+// read.
+func (d *quicBaaS) dropCached(shardID uint64, ops []qrdbtransport.Op) {
+	if d.cacheManager == nil {
+		return
+	}
+	for _, op := range ops {
+		d.dropCachedKey(kvCacheKey(shardID, op.Key))
+	}
+}
+
+func (d *quicBaaS) dropCachedKey(cacheKey string) {
+	counter := d.cacheWrites.of(cacheKey)
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	counter.writes++
+	_ = d.cacheManager.Delete(context.Background(), cacheKey)
+}
+
 func (k *kvService) Put(ctx context.Context, req *PutRequest) (*PutResponse, error) {
 	start := time.Now()
 	if k.svc.metrics != nil {
@@ -1032,8 +1185,10 @@ func (k *kvService) Put(ctx context.Context, req *PutRequest) (*PutResponse, err
 	// put moved the key from *ExpectedVersion to the next version, which
 	// under the mvcc engine is exactly the new stored version.
 	version := uint64(1)
+	writesSeen := k.svc.cacheWritesSeen(shardID, key)
 	if req.ExpectedVersion == nil {
 		if err := client.KV().Put(ctx, string(key), req.Data); err != nil {
+			k.svc.dropCached(shardID, []qrdbtransport.Op{{Key: key}})
 			if k.svc.metrics != nil {
 				k.svc.metrics.requestsTotal.With("Put", "error").Inc()
 				k.svc.metrics.errorsByType.With("raft_error").Inc()
@@ -1047,6 +1202,7 @@ func (k *kvService) Put(ctx context.Context, req *PutRequest) (*PutResponse, err
 	} else {
 		op := qrdbtransport.Op{Type: qrdbtransport.OpPut, Key: []byte(key), Value: req.Data}
 		if err := conditionalWrite(ctx, client, []byte(key), compareVersion, op, conflict); err != nil {
+			k.svc.dropCached(shardID, []qrdbtransport.Op{op})
 			var vc *KVVersionConflictError
 			if stderrors.As(err, &vc) {
 				if k.svc.metrics != nil {
@@ -1082,9 +1238,7 @@ func (k *kvService) Put(ctx context.Context, req *PutRequest) (*PutResponse, err
 	}
 
 	// Update cache if available (use the same tenant-aware key)
-	if k.svc.cacheManager != nil {
-		_ = k.svc.cacheManager.Set(context.Background(), kvCacheKey(shardID, key), req.Data)
-	}
+	k.svc.storeCached(shardID, key, req.Data, writesSeen)
 
 	return resp, nil
 }
@@ -1209,6 +1363,7 @@ func (k *kvService) Get(ctx context.Context, req *GetRequest) (*GetResponse, err
 			Err:  err,
 		}
 	}
+	writesSeen := k.svc.cacheWritesSeen(shardID, key)
 	data, version, err := readKV(ctx, client, string(key), req.ReadVersion)
 	if err != nil {
 		// Key-not-found from the transport is not a Raft error; return the
@@ -1244,8 +1399,8 @@ func (k *kvService) Get(ctx context.Context, req *GetRequest) (*GetResponse, err
 		resp.Found = true
 
 		// Update cache (only for non-empty values to avoid cache pollution)
-		if k.svc.cacheManager != nil && len(data) > 0 {
-			_ = k.svc.cacheManager.Set(context.Background(), kvCacheKey(shardID, key), data)
+		if len(data) > 0 {
+			k.svc.fillCached(shardID, key, data, writesSeen)
 		}
 	}
 
@@ -1328,6 +1483,7 @@ func (k *kvService) Delete(ctx context.Context, req *DeleteRequest) (*DeleteResp
 	}
 	if req.ExpectedVersion == nil {
 		if err := client.KV().Delete(ctx, string(key)); err != nil {
+			k.svc.dropCached(shardID, []qrdbtransport.Op{{Key: key}})
 			if k.svc.metrics != nil {
 				k.svc.metrics.requestsTotal.With("Delete", "error").Inc()
 				k.svc.metrics.errorsByType.With("raft_error").Inc()
@@ -1341,6 +1497,7 @@ func (k *kvService) Delete(ctx context.Context, req *DeleteRequest) (*DeleteResp
 	} else {
 		op := qrdbtransport.Op{Type: qrdbtransport.OpDelete, Key: []byte(key)}
 		if err := conditionalWrite(ctx, client, []byte(key), compareVersion, op, conflict); err != nil {
+			k.svc.dropCached(shardID, []qrdbtransport.Op{op})
 			var vc *KVVersionConflictError
 			if stderrors.As(err, &vc) {
 				if k.svc.metrics != nil {
@@ -1361,9 +1518,7 @@ func (k *kvService) Delete(ctx context.Context, req *DeleteRequest) (*DeleteResp
 	}
 
 	// Invalidate cache (use the same tenant-aware key)
-	if k.svc.cacheManager != nil {
-		_ = k.svc.cacheManager.Delete(context.Background(), kvCacheKey(shardID, key))
-	}
+	k.svc.dropCached(shardID, []qrdbtransport.Op{{Key: key}})
 
 	resp := &DeleteResponse{
 		Deleted:   true,
@@ -1923,7 +2078,9 @@ func (b *batchService) BatchPut(ctx context.Context, req *BatchPutRequest) (*Bat
 	// Each size-bounded sub-batch is a single Raft consensus proposal
 	// instead of one proposal per operation.
 	for _, shardID := range shardOrder {
-		if _, err := b.executeShardBatch(ctx, shardID, shardOps[shardID], "service.BatchPut"); err != nil {
+		_, err := b.executeShardBatch(ctx, shardID, shardOps[shardID], "service.BatchPut")
+		b.svc.dropCached(shardID, shardOps[shardID])
+		if err != nil {
 			if b.svc.metrics != nil {
 				b.svc.metrics.requestsTotal.With("BatchPut", "error").Inc()
 				b.svc.metrics.errorsByType.With("raft_error").Inc()
@@ -2123,7 +2280,9 @@ func (b *batchService) BatchDelete(ctx context.Context, req *BatchDeleteRequest)
 	// Each size-bounded sub-batch is a single Raft consensus proposal
 	// instead of one proposal per operation.
 	for _, shardID := range shardOrder {
-		if _, err := b.executeShardBatch(ctx, shardID, shardOps[shardID], "service.BatchDelete"); err != nil {
+		_, err := b.executeShardBatch(ctx, shardID, shardOps[shardID], "service.BatchDelete")
+		b.svc.dropCached(shardID, shardOps[shardID])
+		if err != nil {
 			if b.svc.metrics != nil {
 				b.svc.metrics.requestsTotal.With("BatchDelete", "error").Inc()
 				b.svc.metrics.errorsByType.With("raft_error").Inc()
@@ -2182,16 +2341,9 @@ func (b *batchService) BatchExecute(ctx context.Context, req *BatchExecuteReques
 		return nil, b.batchExecuteFailure(err)
 	}
 	result, err := client.Batch().ExecuteBatch(ctx, ops)
+	b.svc.dropCached(shardID, ops)
 	if err != nil {
 		return nil, b.batchExecuteFailure(err)
-	}
-
-	// The batch committed atomically: drop every key it wrote or deleted
-	// from the cache, as kvService.Put and Delete do.
-	if b.svc.cacheManager != nil {
-		for _, op := range ops {
-			_ = b.svc.cacheManager.Delete(context.Background(), kvCacheKey(shardID, op.Key))
-		}
 	}
 
 	if b.svc.metrics != nil {
@@ -2294,7 +2446,9 @@ type transactionService struct {
 // ExecuteTransaction, the verb that carries the entry point's declared
 // transaction:execute permission. qrdb evaluates the compares and applies the
 // branch atomically, so the caller needs no kv:get or batch:execute grant, and
-// a refusal is returned as an error instead of steering the branch.
+// a refusal is returned as an error instead of steering the branch. The reply
+// carries qrdb's commit revision and, for each committed put, the key's stored
+// version read at that revision (see transactionOpResponses).
 func (t *transactionService) Transaction(ctx context.Context, req *TransactionRequest) (*TransactionResponse, error) {
 	start := time.Now()
 	if t.svc.metrics != nil {
@@ -2326,19 +2480,30 @@ func (t *transactionService) Transaction(ctx context.Context, req *TransactionRe
 		shardID = 1
 	}
 
-	result, err := t.executeTransaction(ctx, shardID, txReq)
+	client, err := t.svc.qrdbForShard(shardID)
 	if err != nil {
 		if t.svc.metrics != nil {
 			t.svc.metrics.requestsTotal.With("Transaction", "error").Inc()
 		}
-		return nil, err
+		return nil, qrdbFailure("service.Transaction", err)
+	}
+	result, err := client.Transaction().ExecuteTransaction(ctx, txReq)
+	if err != nil {
+		// Either branch may have been committed.
+		t.svc.dropCached(shardID, txReq.SuccessOps)
+		t.svc.dropCached(shardID, txReq.FailureOps)
+		if t.svc.metrics != nil {
+			t.svc.metrics.requestsTotal.With("Transaction", "error").Inc()
+		}
+		return nil, qrdbFailure("service.Transaction", err)
 	}
 
-	ops := req.Success
+	ops, qrdbOps := req.Success, txReq.SuccessOps
 	if !result.Succeeded {
-		ops = req.Failure
+		ops, qrdbOps = req.Failure, txReq.FailureOps
 	}
-	responses := t.transactionOpResponses(ops, result.Responses)
+	t.svc.dropCached(shardID, qrdbOps)
+	responses := transactionOpResponses(ctx, func() (qrdbtransport.MVCCClient, error) { return mvccClient(client) }, ops, qrdbOps, result)
 
 	resp := &TransactionResponse{
 		Succeeded: result.Succeeded,
@@ -2353,18 +2518,6 @@ func (t *transactionService) Transaction(ctx context.Context, req *TransactionRe
 	}
 
 	return resp, nil
-}
-
-func (t *transactionService) executeTransaction(ctx context.Context, shardID uint64, txReq *qrdbtransport.TransactionRequest) (*qrdbtransport.TransactionResponse, error) {
-	client, err := t.svc.qrdbForShard(shardID)
-	if err != nil {
-		return nil, qrdbFailure("service.Transaction", err)
-	}
-	result, err := client.Transaction().ExecuteTransaction(ctx, txReq)
-	if err != nil {
-		return nil, qrdbFailure("service.Transaction", err)
-	}
-	return result, nil
 }
 
 // qrdbFailure wraps an error from a qrdb SDK verb. A qrdb authorization
@@ -2551,20 +2704,79 @@ func qrdbTransactionOps(ops []*TransactionOp, keyOf keyBuilder) ([]qrdbtransport
 }
 
 // transactionOpResponses pairs the executed branch with qrdb's per-operation
-// results, which arrive in the branch's order.
-func (t *transactionService) transactionOpResponses(ops []*TransactionOp, results []qrdbtransport.OpResponse) []*TransactionOpResponse {
+// results, which arrive in the branch's order, and reports each key's real
+// version. qrdb's transaction reply carries the commit revision but no
+// per-key version, so the version of each key a committed put wrote is read
+// at that revision: the read sees exactly the state this transaction
+// committed, whatever writes followed it. A deleted key reports version 0.
+// The writes have committed by then, so a failed version read does not fail
+// the transaction: that operation reports version 0 and the read's error.
+func transactionOpResponses(ctx context.Context, mvccOf func() (qrdbtransport.MVCCClient, error), ops []*TransactionOp, qrdbOps []qrdbtransport.Op, result *qrdbtransport.TransactionResponse) []*TransactionOpResponse {
+	var mvcc qrdbtransport.MVCCClient
+	var mvccErr error
+	resolved := false
 	timestamp := time.Now().UnixNano()
 	responses := make([]*TransactionOpResponse, 0, len(ops))
 	for i, op := range ops {
-		responses = append(responses, &TransactionOpResponse{
+		resp := &TransactionOpResponse{
 			OpType:     op.OpType,
 			EntityType: op.EntityType,
 			ID:         op.ID,
-			Success:    i < len(results) && results[i].Succeeded,
+			Success:    i < len(result.Responses) && result.Responses[i].Succeeded,
 			Timestamp:  timestamp,
-		})
+		}
+		if resp.Success && op.OpType == TransactionOpTypePut && i < len(qrdbOps) {
+			if !resolved {
+				mvcc, mvccErr = mvccOf()
+				resolved = true
+			}
+			version, err := uint64(0), mvccErr
+			if err == nil {
+				version, err = committedKeyVersion(ctx, mvcc, qrdbOps[i].Key, result.Revision)
+			}
+			if err != nil {
+				resp.Error = fmt.Sprintf("read version of %s %d at revision %d: %v", op.EntityType, op.ID, result.Revision, err)
+			}
+			resp.Version = version
+		}
+		responses = append(responses, resp)
 	}
 	return responses
+}
+
+// mvccClient returns client's MVCC client. qrdb's Client.MVCC panics when the
+// transport does not implement MVCC; that is returned as an error, so the
+// transaction that has already committed is not lost to a panic.
+func mvccClient(client *qrdbsdk.Client) (mvcc qrdbtransport.MVCCClient, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			mvcc, err = nil, fmt.Errorf("qrdb transport offers no MVCC reads: %v", r)
+		}
+	}()
+	return client.MVCC(), nil
+}
+
+// committedKeyVersion reads key's per-key version at the transaction's commit
+// revision. A revision that is not positive, or a read that finds no key,
+// is an error: a committed put always leaves its key at its revision. The
+// read runs on the node's own in-process client, which authorizes no caller,
+// so it needs no permission beyond the transaction:execute already checked at
+// the entry point.
+func committedKeyVersion(ctx context.Context, mvcc qrdbtransport.MVCCClient, key []byte, revision int64) (uint64, error) {
+	if revision <= 0 {
+		return 0, fmt.Errorf("transaction reply carries no commit revision (%d)", revision)
+	}
+	kv, err := mvcc.GetAtRevision(ctx, string(key), revision)
+	if err != nil {
+		return 0, err
+	}
+	if kv == nil {
+		return 0, fmt.Errorf("key absent at revision %d", revision)
+	}
+	if kv.Version < 0 {
+		return 0, fmt.Errorf("store returned negative key version %d", kv.Version)
+	}
+	return uint64(kv.Version), nil
 }
 
 func (t *transactionService) validateTransactionRequest(req *TransactionRequest) error {
@@ -4712,44 +4924,17 @@ func (t *timeSeriesService) validateTimeSeriesQueryRequest(req *TimeSeriesQueryR
 	return nil
 }
 
-// operationsService handles operational management tasks like migrations and upgrades.
-// It tracks operations in-memory with unique job IDs for async operation monitoring.
-type operationsService struct {
-	svc *quicBaaS
+// operationsService answers the data migration, node replacement and node
+// upgrade verbs. None of them has an implementation, so each one checks its
+// input and then refuses: it never reports a job that nothing runs.
+type operationsService struct{}
 
-	// In-memory job tracking
-	jobs   map[string]*operationJob
-	jobsMu sync.RWMutex
+func newOperationsService() *operationsService {
+	return &operationsService{}
 }
 
-// operationJob represents an asynchronous operation (migration, upgrade, node replacement).
-type operationJob struct {
-	ID        string
-	Type      string // "migration", "upgrade", "replacement"
-	Status    string // "initiated", "running", "completed", "failed"
-	Progress  float64
-	StartTime time.Time
-
-	// Migration-specific fields
-	SourceShard   uint64
-	TargetShard   uint64
-	ItemsMigrated uint64
-	TotalItems    uint64
-
-	// Upgrade-specific fields
-	NodeID         uint64
-	CurrentVersion string
-	TargetVersion  string
-}
-
-func newOperationsService(svc *quicBaaS) *operationsService {
-	return &operationsService{
-		svc:  svc,
-		jobs: make(map[string]*operationJob),
-	}
-}
-
-func (o *operationsService) MigrateData(ctx context.Context, req *MigrateDataRequest) (*MigrateDataResponse, error) {
+// MigrateData refuses with ErrUnimplemented.
+func (o *operationsService) MigrateData(_ context.Context, req *MigrateDataRequest) (*MigrateDataResponse, error) {
 	if req == nil {
 		return nil, &errors.QBError{
 			Code: errors.ErrInvalidInput,
@@ -4757,47 +4942,11 @@ func (o *operationsService) MigrateData(ctx context.Context, req *MigrateDataReq
 			Err:  &api.NilInputError{Name: "request"},
 		}
 	}
-
-	// Generate unique migration ID
-	migrationID := fmt.Sprintf("migration-%s", uuid.New().String())
-
-	// Create job entry
-	job := &operationJob{
-		ID:          migrationID,
-		Type:        "migration",
-		Status:      "initiated",
-		Progress:    0.0,
-		StartTime:   time.Now(),
-		SourceShard: req.SourceShard,
-		TargetShard: req.TargetShard,
-		TotalItems:  10000, // Mock estimate
-	}
-
-	o.jobsMu.Lock()
-	o.jobs[migrationID] = job
-	o.jobsMu.Unlock()
-
-	// Log the operation
-	if o.svc.logger != nil {
-		o.svc.logger.WithFields(map[string]interface{}{
-			"migration_id": migrationID,
-			"source_shard": req.SourceShard,
-			"target_shard": req.TargetShard,
-			"concurrency":  req.Concurrency,
-		}).Info("Migration initiated")
-	}
-
-	// In production, this would kick off an async goroutine to perform the migration
-	// For now, we just return the initiated status
-
-	return &MigrateDataResponse{
-		MigrationID:       migrationID,
-		Status:            "initiated",
-		EstimatedDuration: 3600, // 1 hour estimate in seconds
-	}, nil
+	return nil, api.NewUnimplementedOperationError("service.MigrateData", "MigrateData")
 }
 
-func (o *operationsService) GetMigrationProgress(ctx context.Context, req *GetMigrationProgressRequest) (*GetMigrationProgressResponse, error) {
+// GetMigrationProgress refuses with ErrUnimplemented.
+func (o *operationsService) GetMigrationProgress(_ context.Context, req *GetMigrationProgressRequest) (*GetMigrationProgressResponse, error) {
 	if req == nil || req.MigrationID == "" {
 		return nil, &errors.QBError{
 			Code: errors.ErrInvalidInput,
@@ -4805,46 +4954,11 @@ func (o *operationsService) GetMigrationProgress(ctx context.Context, req *GetMi
 			Err:  &api.RequiredFieldError{Field: "migration ID"},
 		}
 	}
-
-	o.jobsMu.RLock()
-	job, exists := o.jobs[req.MigrationID]
-	o.jobsMu.RUnlock()
-
-	if !exists {
-		return nil, &errors.QBError{
-			Code: errors.ErrNotFound,
-			Op:   "service.GetMigrationProgress",
-			Err:  &api.NotFoundError{Resource: "migration", ID: req.MigrationID},
-		}
-	}
-
-	if job.Type != "migration" {
-		return nil, &errors.QBError{
-			Code: errors.ErrInvalidInput,
-			Op:   "service.GetMigrationProgress",
-			Err:  &api.InvalidInputError{Message: "job " + req.MigrationID + " is not a migration"},
-		}
-	}
-
-	// Calculate ETA based on progress
-	var eta int64
-	if job.Progress > 0 && job.Progress < 100 {
-		elapsed := time.Since(job.StartTime).Seconds()
-		totalEstimate := elapsed / (job.Progress / 100.0)
-		eta = int64(totalEstimate - elapsed)
-	}
-
-	return &GetMigrationProgressResponse{
-		MigrationID:   job.ID,
-		Progress:      job.Progress,
-		Status:        job.Status,
-		ItemsMigrated: job.ItemsMigrated,
-		TotalItems:    job.TotalItems,
-		ETA:           eta,
-	}, nil
+	return nil, api.NewUnimplementedOperationError("service.GetMigrationProgress", "GetMigrationProgress")
 }
 
-func (o *operationsService) ReplaceNode(ctx context.Context, req *ReplaceNodeRequest) (*ReplaceNodeResponse, error) {
+// ReplaceNode refuses with ErrUnimplemented.
+func (o *operationsService) ReplaceNode(_ context.Context, req *ReplaceNodeRequest) (*ReplaceNodeResponse, error) {
 	if req == nil {
 		return nil, &errors.QBError{
 			Code: errors.ErrInvalidInput,
@@ -4852,48 +4966,11 @@ func (o *operationsService) ReplaceNode(ctx context.Context, req *ReplaceNodeReq
 			Err:  &api.NilInputError{Name: "request"},
 		}
 	}
-
-	// Generate unique job ID
-	jobID := fmt.Sprintf("replace-%s", uuid.New().String())
-
-	// Create job entry
-	job := &operationJob{
-		ID:        jobID,
-		Type:      "replacement",
-		Status:    "initiated",
-		Progress:  0.0,
-		StartTime: time.Now(),
-	}
-
-	o.jobsMu.Lock()
-	o.jobs[jobID] = job
-	o.jobsMu.Unlock()
-
-	// Log the operation
-	if o.svc.logger != nil {
-		o.svc.logger.WithFields(map[string]interface{}{
-			"job_id":      jobID,
-			"shard_id":    req.ShardID,
-			"old_node_id": req.OldNodeID,
-			"new_node_id": req.NewNodeID,
-			"new_address": req.NewAddress,
-		}).Info("Node replacement initiated")
-	}
-
-	// In production, this would:
-	// 1. Add new node to cluster
-	// 2. Initiate data sync from old node
-	// 3. Wait for sync completion
-	// 4. Update routing tables
-	// 5. Remove old node
-
-	return &ReplaceNodeResponse{
-		JobID:  jobID,
-		Status: "initiated",
-	}, nil
+	return nil, api.NewUnimplementedOperationError("service.ReplaceNode", "ReplaceNode")
 }
 
-func (o *operationsService) UpgradeNode(ctx context.Context, req *UpgradeNodeRequest) (*UpgradeNodeResponse, error) {
+// UpgradeNode refuses with ErrUnimplemented.
+func (o *operationsService) UpgradeNode(_ context.Context, req *UpgradeNodeRequest) (*UpgradeNodeResponse, error) {
 	if req == nil {
 		return nil, &errors.QBError{
 			Code: errors.ErrInvalidInput,
@@ -4901,50 +4978,11 @@ func (o *operationsService) UpgradeNode(ctx context.Context, req *UpgradeNodeReq
 			Err:  &api.NilInputError{Name: "request"},
 		}
 	}
-
-	// Generate unique job ID
-	jobID := fmt.Sprintf("upgrade-%s", uuid.New().String())
-
-	// Create job entry
-	job := &operationJob{
-		ID:             jobID,
-		Type:           "upgrade",
-		Status:         "initiated",
-		Progress:       0.0,
-		StartTime:      time.Now(),
-		NodeID:         req.NodeID,
-		CurrentVersion: "1.0.0", // Mock current version
-		TargetVersion:  req.TargetVersion,
-	}
-
-	o.jobsMu.Lock()
-	o.jobs[jobID] = job
-	o.jobsMu.Unlock()
-
-	// Log the operation
-	if o.svc.logger != nil {
-		o.svc.logger.WithFields(map[string]interface{}{
-			"job_id":         jobID,
-			"node_id":        req.NodeID,
-			"target_version": req.TargetVersion,
-		}).Info("Node upgrade initiated")
-	}
-
-	// In production, this would perform a rolling upgrade:
-	// 1. Drain connections from node
-	// 2. Stop node gracefully
-	// 3. Upgrade binary
-	// 4. Restart node
-	// 5. Verify health
-	// 6. Resume traffic
-
-	return &UpgradeNodeResponse{
-		JobID:  jobID,
-		Status: "initiated",
-	}, nil
+	return nil, api.NewUnimplementedOperationError("service.UpgradeNode", "UpgradeNode")
 }
 
-func (o *operationsService) GetUpgradeStatus(ctx context.Context, req *GetUpgradeStatusRequest) (*GetUpgradeStatusResponse, error) {
+// GetUpgradeStatus refuses with ErrUnimplemented.
+func (o *operationsService) GetUpgradeStatus(_ context.Context, req *GetUpgradeStatusRequest) (*GetUpgradeStatusResponse, error) {
 	if req == nil || req.JobID == "" {
 		return nil, &errors.QBError{
 			Code: errors.ErrInvalidInput,
@@ -4952,34 +4990,7 @@ func (o *operationsService) GetUpgradeStatus(ctx context.Context, req *GetUpgrad
 			Err:  &api.RequiredFieldError{Field: "job ID"},
 		}
 	}
-
-	o.jobsMu.RLock()
-	job, exists := o.jobs[req.JobID]
-	o.jobsMu.RUnlock()
-
-	if !exists {
-		return nil, &errors.QBError{
-			Code: errors.ErrNotFound,
-			Op:   "service.GetUpgradeStatus",
-			Err:  &api.NotFoundError{Resource: "job", ID: req.JobID},
-		}
-	}
-
-	if job.Type != "upgrade" {
-		return nil, &errors.QBError{
-			Code: errors.ErrInvalidInput,
-			Op:   "service.GetUpgradeStatus",
-			Err:  &api.InvalidInputError{Message: "job " + req.JobID + " is not an upgrade"},
-		}
-	}
-
-	return &GetUpgradeStatusResponse{
-		JobID:          job.ID,
-		Progress:       job.Progress,
-		Status:         job.Status,
-		CurrentVersion: job.CurrentVersion,
-		TargetVersion:  job.TargetVersion,
-	}, nil
+	return nil, api.NewUnimplementedOperationError("service.GetUpgradeStatus", "GetUpgradeStatus")
 }
 
 // =============================================================================
@@ -5278,6 +5289,11 @@ func (s *quicBaaS) Registry() RegistryService {
 	return s.registryService
 }
 
+// Services returns the service plane. It is always non-nil.
+func (s *quicBaaS) Services() ServicesService {
+	return s.servicesService
+}
+
 // PIV returns the backend-scoped PIV composition service surfaced under
 // Security().Auth().PIV(). It is always non-nil: every verb delegates to
 // the composed go-xkms service, whose typed errors report the
@@ -5421,6 +5437,13 @@ func (s *quicBaaS) FleetPlacement() FleetPlacementService {
 
 var _ FleetPlacementProvider = (*quicBaaS)(nil)
 
+// FleetNodeDeclarations implements FleetNodeDeclarationProvider.
+func (s *quicBaaS) FleetNodeDeclarations() FleetNodeDeclarationService {
+	return s.fleetNodeDeclarations
+}
+
+var _ FleetNodeDeclarationProvider = (*quicBaaS)(nil)
+
 // Agent returns the Agent service (returns nil if not configured).
 // Agent provides AI agent orchestration across multiple backends.
 func (s *quicBaaS) Agent() orchestration.AgentService {
@@ -5455,15 +5478,36 @@ func (s *quicBaaS) SetPromptService(svc *PromptService) {
 	s.promptService.Store(svc)
 }
 
-// SetProjectBindingReader wires the SDLC binding store project deletes are
-// checked against, so a bound project is refused rather than deleted out
-// from under its binding.
-func (s *quicBaaS) SetProjectBindingReader(bindings sdlc.BindingReader) {
+// policyDocumentsHolder boxes the documents Servicer so an interface value
+// can sit behind an atomic.Pointer.
+type policyDocumentsHolder struct {
+	servicer documents.Servicer
+}
+
+// PolicyDocuments returns the signed policy documents service, or nil when
+// none is mounted. It is not on the QuicBaaS interface: the embedded SDK
+// transport reaches it through an optional interface on the facade.
+func (s *quicBaaS) PolicyDocuments() documents.Servicer {
+	if holder := s.policyDocumentService.Load(); holder != nil {
+		return holder.servicer
+	}
+	return nil
+}
+
+// SetPolicyDocumentService mounts the signed policy documents service.
+func (s *quicBaaS) SetPolicyDocumentService(svc documents.Servicer) {
+	s.policyDocumentService.Store(&policyDocumentsHolder{servicer: svc})
+}
+
+// SetProjectBindingReader wires the project-in-use checker project deletes
+// are checked against (the SDLC's binding store on a node today), so a
+// project in use is refused rather than deleted out from under its use.
+func (s *quicBaaS) SetProjectBindingReader(checker ProjectInUseChecker) {
 	projects, ok := s.projectService.(*projectServiceImpl)
 	if !ok {
 		return
 	}
-	projects.SetBindingReader(bindings)
+	projects.SetInUseChecker(checker)
 }
 
 // Messaging returns the Messaging notification service (returns nil if not configured).

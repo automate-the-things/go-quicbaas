@@ -1442,11 +1442,11 @@ func TestIAM91_RegisterApp_MissingName(t *testing.T) {
 }
 
 func TestIAM91_RegisterApp_MissingRedirectURIs(t *testing.T) {
-	handler, _, cleanup := setupIAMHandler(t)
+	handler, cleanup := setupAppHandler(t)
 	defer cleanup()
 
-	req := systemRequest(http.MethodPost, "/api/v1/tenants/t1/apps", strings.NewReader(`{"name":"myapp"}`))
-	req = withChiParams(req, map[string]string{"tenant_id": "t1"})
+	req := systemRequest(http.MethodPost, "/api/v1/tenants/"+appsTenant+"/apps", strings.NewReader(`{"name":"myapp"}`))
+	req = withChiParams(req, map[string]string{"tenant_id": appsTenant})
 	w := httptest.NewRecorder()
 	handler.RegisterApp(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -2211,7 +2211,7 @@ func TestIAM91_ListAuditEvents_MissingTenantID_DefaultsToCallerTenant(t *testing
 	req := systemRequest(http.MethodGet, "/api/v1/iam/audit", nil)
 	w := httptest.NewRecorder()
 	handler.ListAuditEvents(w, req)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 	assert.Contains(t, w.Body.String(), "audit logger not available")
 }
 
@@ -2223,7 +2223,7 @@ func TestIAM91_ListAuditEvents_ServiceNotAvailable(t *testing.T) {
 	req = req.WithContext(tenantctx.WithTenant(req.Context(), "t1"))
 	w := httptest.NewRecorder()
 	handler.ListAuditEvents(w, req)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 	assert.Contains(t, w.Body.String(), "audit logger not available")
 }
 
@@ -2235,7 +2235,7 @@ func TestIAM91_ListAuditEvents_WithFilters(t *testing.T) {
 	req = req.WithContext(tenantctx.WithTenant(req.Context(), "t1"))
 	w := httptest.NewRecorder()
 	handler.ListAuditEvents(w, req)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestIAM91_GetAuditEvent_MissingEventID(t *testing.T) {
@@ -2262,7 +2262,7 @@ func TestIAM91_GetAuditEvent_MissingTenantID_DefaultsToCallerTenant(t *testing.T
 	req = withChiParams(req, map[string]string{"id": "ev1"})
 	w := httptest.NewRecorder()
 	handler.GetAuditEvent(w, req)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 	assert.Contains(t, w.Body.String(), "audit logger not available")
 }
 
@@ -2275,7 +2275,7 @@ func TestIAM91_GetAuditEvent_ServiceNotAvailable(t *testing.T) {
 	req = req.WithContext(tenantctx.WithTenant(req.Context(), "t1"))
 	w := httptest.NewRecorder()
 	handler.GetAuditEvent(w, req)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestIAM91_DeleteOldAuditEvents_MissingTenantID(t *testing.T) {
@@ -2930,7 +2930,7 @@ func TestIAM91_Authorize_MissingResponseType(t *testing.T) {
 	w := httptest.NewRecorder()
 	handler.Authorize(w, req)
 
-	// draft-ietf-oauth-v2-1-16 §4.1.2.1: redirected to the client.
+	// draft-ietf-oauth-v2-1-18 §4.1.2.1: redirected to the client.
 	assertAuthorizeErrorRedirect(t, w, ErrInvalidRequest, "st-1")
 	loc, err := url.Parse(w.Header().Get("Location"))
 	require.NoError(t, err)
@@ -3000,10 +3000,19 @@ type mockServiceWithSessions struct {
 	service.QuicBaaS
 	mgr    SessionManager
 	mgrErr error
+
+	// oidc / oidcErr back GetOIDCProvider, which logout-all uses to revoke
+	// the caller's login credentials.
+	oidc    *iam.OIDCProvider
+	oidcErr error
 }
 
 func (m *mockServiceWithSessions) GetSessionManager(ctx context.Context) (SessionManager, error) {
 	return m.mgr, m.mgrErr
+}
+
+func (m *mockServiceWithSessions) GetOIDCProvider(ctx context.Context) (*iam.OIDCProvider, error) {
+	return m.oidc, m.oidcErr
 }
 
 // ResolveCallerAccount forwards to the embedded service, which the embedding
@@ -3363,7 +3372,7 @@ func TestIAM91_RevokeSession_Success(t *testing.T) {
 
 func TestIAM91_RevokeAllSessions_Success(t *testing.T) {
 	mgr := &mockSessionManager{}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
@@ -3418,7 +3427,7 @@ func TestIAM91_ListPolicies_NilEngine(t *testing.T) {
 	req = withChiParams(req, map[string]string{"tenant_id": "t1"})
 	w := httptest.NewRecorder()
 	handler.ListPolicies(w, req)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 	assert.Contains(t, w.Body.String(), "policy engine not initialized")
 }
 
@@ -3444,7 +3453,7 @@ func TestIAM91_CreatePolicy_NilEngine(t *testing.T) {
 	req = withChiParams(req, map[string]string{"tenant_id": "t1"})
 	w := httptest.NewRecorder()
 	handler.CreatePolicy(w, req)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestIAM91_GetPolicy_NilEngine(t *testing.T) {
@@ -3456,7 +3465,7 @@ func TestIAM91_GetPolicy_NilEngine(t *testing.T) {
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "policy_name": "p1"})
 	w := httptest.NewRecorder()
 	handler.GetPolicy(w, req)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestIAM91_UpdatePolicy_NilEngine(t *testing.T) {
@@ -3469,7 +3478,7 @@ func TestIAM91_UpdatePolicy_NilEngine(t *testing.T) {
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "policy_name": "test-policy"})
 	w := httptest.NewRecorder()
 	handler.UpdatePolicy(w, req)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestIAM91_DeletePolicy_NilEngine(t *testing.T) {
@@ -3481,7 +3490,7 @@ func TestIAM91_DeletePolicy_NilEngine(t *testing.T) {
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "policy_name": "p1"})
 	w := httptest.NewRecorder()
 	handler.DeletePolicy(w, req)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestIAM91_CheckAccess_NilEngine(t *testing.T) {
@@ -3493,7 +3502,7 @@ func TestIAM91_CheckAccess_NilEngine(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/pep/check", strings.NewReader(body))
 	w := httptest.NewRecorder()
 	handler.CheckAccess(w, req)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestIAM91_BatchCheckAccess_NilEngine(t *testing.T) {
@@ -3505,7 +3514,7 @@ func TestIAM91_BatchCheckAccess_NilEngine(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/pep/batch-check", strings.NewReader(body))
 	w := httptest.NewRecorder()
 	handler.BatchCheckAccess(w, req)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestIAM91_ValidatePolicy_NilEngine(t *testing.T) {
@@ -3518,7 +3527,7 @@ func TestIAM91_ValidatePolicy_NilEngine(t *testing.T) {
 	req = withChiParams(req, map[string]string{"tenant_id": "t1"})
 	w := httptest.NewRecorder()
 	handler.ValidatePolicy(w, req)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestIAM91_TestPolicy_NilEngine(t *testing.T) {
@@ -3531,7 +3540,7 @@ func TestIAM91_TestPolicy_NilEngine(t *testing.T) {
 	req = withChiParams(req, map[string]string{"tenant_id": "t1"})
 	w := httptest.NewRecorder()
 	handler.TestPolicy(w, req)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestIAM91_SimulatePolicy_NilEngine(t *testing.T) {
@@ -3544,7 +3553,7 @@ func TestIAM91_SimulatePolicy_NilEngine(t *testing.T) {
 	req = withChiParams(req, map[string]string{"tenant_id": "t1"})
 	w := httptest.NewRecorder()
 	handler.SimulatePolicy(w, req)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestIAM91_GetEffectivePermissions_NilEngine(t *testing.T) {
@@ -3557,7 +3566,7 @@ func TestIAM91_GetEffectivePermissions_NilEngine(t *testing.T) {
 	req = withChiParams(req, map[string]string{"tenant_id": "t1"})
 	w := httptest.NewRecorder()
 	handler.GetEffectivePermissions(w, req)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 // =============================================================================
@@ -3683,7 +3692,7 @@ func TestIAM91_ListAuditEvents_NilLogger(t *testing.T) {
 	req = req.WithContext(tenantctx.WithTenant(req.Context(), "t1"))
 	w := httptest.NewRecorder()
 	handler.ListAuditEvents(w, req)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 	assert.Contains(t, w.Body.String(), "audit logger not initialized")
 }
 

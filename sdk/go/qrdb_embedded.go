@@ -95,6 +95,11 @@ type QRDBShareServicer = qrdbsdk.ShareServicer
 // Search().QRDBTimeSeries() through the embedded transport.
 type QRDBTimeSeriesServicer = qrdbtimeseries.TimeSeriesServicer
 
+// QRDBVectorServicer is a re-export of the qrdb service.VectorServicer
+// interface. Required to serve Search().QRDBVector() through the embedded
+// transport.
+type QRDBVectorServicer = qrdbservice.VectorServicer
+
 // QRDBUserAuthFactorServicer is a re-export of the qrdb
 // service.UserAuthFactorServicer interface. Required to enable per-user
 // multi-factor auth operations through the embedded transport.
@@ -118,6 +123,10 @@ type QRDBEmbeddingServicer = qrdbservice.EmbeddingServicer
 // compliance-grade audit sink. It backs Security().QRDBAudit() on the
 // embedded transport.
 type QRDBNodeAuditLogger = qrdbsdk.NodeAuditLogger
+
+// QRDBRAGServicer is a re-export of the qrdb service.RAGServicer interface.
+// It serves the embedded transport's go-qrdb RAG calls.
+type QRDBRAGServicer = qrdbservice.RAGServicer
 
 // QRDBAuthFactorServicer is a re-export of the qrdb service.AuthFactorServicer
 // interface. Required to enable authentication factor enrollment and
@@ -244,10 +253,20 @@ type QRDBEmbeddedServicers struct {
 	// client's own go-qrdb client, whose embedded transport serves KV only.
 	Data QRDBDataService
 
+	// RAG serves go-qrdb's RAG service on the embedded transport. When nil,
+	// the embedded client's go-qrdb RAG calls fail as unavailable in go-qrdb.
+	RAG QRDBRAGServicer
+
 	// TimeSeries exposes the qrdb time-series service that backs
 	// Search().QRDBTimeSeries(). Optional: without it the time-series
 	// calls return an error.
 	TimeSeries QRDBTimeSeriesServicer
+
+	// Vector exposes the qrdb vector and HNSW service that backs
+	// Search().QRDBVector(). Optional: without it the vector calls return
+	// an error.
+	Vector QRDBVectorServicer
+
 	// Audit is the node's audit sink. When it is set, Security().QRDBAudit()
 	// emits to and queries this sink on the embedded transport. When it is
 	// nil, Security().QRDBAudit() answers Unavailable.

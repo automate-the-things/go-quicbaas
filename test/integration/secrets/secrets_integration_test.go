@@ -569,16 +569,10 @@ func TestSecretsSoftDeleteVsDestroy(t *testing.T) {
 		assert.True(t, resp.Deleted)
 		t.Logf("Soft deleted secret")
 
-		// Note: Depending on implementation, soft-deleted secrets
-		// may still be retrievable with a special flag or may return 404.
-		// This test documents expected behavior.
-
+		// A soft-deleted secret is not found
 		_, err := tryGetSecret(t, endpoint, softDeletePath)
-		if err == nil {
-			t.Logf("Soft-deleted secret is still accessible")
-		} else {
-			t.Logf("Soft-deleted secret returns error: %v", err)
-		}
+		require.Error(t, err, "soft-deleted secret is still readable")
+		assert.Contains(t, err.Error(), "status 404")
 	})
 
 	// Test permanent destroy

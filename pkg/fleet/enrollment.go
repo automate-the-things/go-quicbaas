@@ -36,8 +36,8 @@
 //	Body: grant_type=client_credentials&scope=<space-separated>
 //	200 → {"access_token","token_type","expires_in","scope"}
 //
-// On success the persisted credentials file at <WorkDir>/credentials.json
-// is written atomically with mode 0600. Subsequent daemon starts skip the
+// On success the credentials are saved as one record in the store under
+// <WorkDir>/credentials, in a file of mode 0600 that is replaced atomically. Subsequent daemon starts skip the
 // registration POST entirely and go straight to token exchange.
 package fleet
 
@@ -47,16 +47,20 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -75,20 +79,17 @@ const defaultOAuth2Endpoint = "/oauth2/token"
 // handshake instead of sending a client_secret.
 const defaultOAuth2MTLSEndpoint = "/oauth2/token-mtls"
 
-// credentialsFileName is the on-disk filename for persisted OAuth2 client
-// credentials inside cfg.WorkDir. 0600 permissions are enforced.
-const credentialsFileName = CredentialsFileName
-
-// CredentialsFileName is the basename of the daemon's persisted OAuth2 client
-// credentials inside its work directory. Exported so `fleet undeploy` removes
-// the file the daemon wrote rather than a name it guessed.
-const CredentialsFileName = "credentials.json"
+// CredentialsDirName is the basename of the store holding the daemon's
+// persisted OAuth2 client credentials inside its work directory. Exported so
+// `fleet undeploy` removes the store the daemon wrote rather than a name it
+// guessed.
+const CredentialsDirName = "credentials"
 
 // defaultEnrollmentTimeout bounds each individual HTTP call to the server
 // so a misbehaving proxy cannot wedge daemon startup forever.
 const defaultEnrollmentTimeout = 30 * time.Second
 
-// persistedCredentials is the on-disk shape of credentials.json. It is
+// persistedCredentials is what the node's credentials record holds. It is
 // also the JSON shape returned by the server's registration endpoint.
 //
 // EventIngestAddr is the gRPC URL the daemon dials for the PushEvents
@@ -110,6 +111,10 @@ type persistedCredentials struct {
 	Scopes           []string `json:"scopes"`
 	EventIngestAddr  string   `json:"event_ingest_addr,omitempty"`
 	MTLSClientID     string   `json:"mtls_client_id,omitempty"`
+	// NodeKeySPKI is the SPKI thumbprint of the node key the credentials
+	// were enrolled with. They are reused only while the node certificate
+	// carries that key: a node given a new key enrols again.
+	NodeKeySPKI string `json:"node_key_spki,omitempty"`
 }
 
 // tokenResponse mirrors the RFC 6749 token response shape emitted by
@@ -157,7 +162,7 @@ type ProductionEnrollerDeps struct {
 
 	// SigningRelay reports whether the daemon's runtime can serve relayed
 	// signing sockets (Runtime.SigningRelayEnabled), advertised on the
-	// register payload as orchestration.FleetNodeTraitSigningRelay so the control
+	// register payload as fleetregistry.FleetNodeTraitSigningRelay so the control
 	// plane can place a signing spawn here from the first spawn. Nil
 	// advertises nothing.
 	SigningRelay func() bool
@@ -237,7 +242,7 @@ func NewProductionEnroller(deps ProductionEnrollerDeps) *ProductionEnroller {
 }
 
 // Enroll implements the Enroller interface. The flow is:
-//  1. Attempt to load persisted credentials from <WorkDir>/credentials.json.
+//  1. Attempt to load persisted credentials from <WorkDir>/credentials.
 //  2. If absent, POST the registration payload to the server over mTLS
 //     and persist the returned OAuth2 credentials atomically.
 //  3. Exchange credentials for a short-lived JWT. When mtls_client_id is set,
@@ -297,22 +302,30 @@ func (e *ProductionEnroller) acquireToken(ctx context.Context, cfg *Config, cred
 // pointless and would mask the real cause.
 func (e *ProductionEnroller) loadOrBootstrapWithSource(ctx context.Context, cfg *Config, client *http.Client) (*persistedCredentials, bool, error) {
 	path := credentialsPath(cfg)
-	creds, ok, err := readCredentials(path)
+	creds, ok, err := readCredentials(ctx, path)
 	if err != nil {
 		return nil, false, err
 	}
-	if ok {
+	nodeKey, err := nodeKeyThumbprint(cfg)
+	if err != nil {
+		return nil, false, err
+	}
+	if ok && creds.NodeKeySPKI == nodeKey {
 		if e.logger != nil {
 			e.logger.Infof("agent enroller: using cached credentials at %s (agent_id=%s)",
 				path, creds.AgentID)
 		}
 		return creds, true, nil
 	}
+	if ok && e.logger != nil {
+		e.logger.Infof("agent enroller: cached credentials at %s were enrolled with another node key; enrolling again",
+			path)
+	}
 	creds, err = e.bootstrap(ctx, cfg, client)
 	if err != nil {
 		return nil, false, err
 	}
-	if err := writeCredentials(path, creds); err != nil {
+	if err := writeCredentials(ctx, path, creds); err != nil {
 		return nil, false, err
 	}
 	if e.logger != nil {
@@ -423,12 +436,12 @@ func (e *ProductionEnroller) bootstrap(ctx context.Context, cfg *Config, client 
 	// And the signing sockets this host can mount, so a delivery worker can be
 	// placed here from the first spawn rather than from the first heartbeat.
 	for _, id := range cfg.SigningAgents() {
-		backendNames = append(backendNames, orchestration.SigningAgentTrait(id))
+		backendNames = append(backendNames, fleetregistry.SigningAgentTrait(id))
 	}
 	// And the signing relay, so a signing spawn can be placed here even though
 	// this host reaches no control-plane sockets root (go-quicbaas#1013).
 	if e.signingRelay != nil && e.signingRelay() {
-		backendNames = append(backendNames, orchestration.FleetNodeTraitSigningRelay)
+		backendNames = append(backendNames, fleetregistry.FleetNodeTraitSigningRelay)
 	}
 
 	payload := map[string]interface{}{
@@ -440,6 +453,10 @@ func (e *ProductionEnroller) bootstrap(ctx context.Context, cfg *Config, client 
 			"backends":           strings.Join(backendNames, ","),
 			"container_runtime":  string(cfg.EffectiveContainerRuntime()),
 			"heartbeat_interval": cfg.EffectiveHeartbeat().String(),
+			// The network this host's sandboxed containers join: the control
+			// plane decides a spawn's network against the tenant's policy on
+			// it, since this host launches the container.
+			orchestration.FleetNodeSandboxNetworkMetadataKey: string(cfg.EffectiveSandboxNetwork()),
 		},
 	}
 	// The address the control plane is to dial, when it is not the bind
@@ -459,9 +476,16 @@ func (e *ProductionEnroller) bootstrap(ctx context.Context, cfg *Config, client 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
+	// The request goes out on a fresh connection that records the
+	// certificate its handshake presents, so the key stored with the
+	// credentials is the key this enrolment proved.
+	client, presented := recordPresentedClientCert(client)
+	if presented != nil {
+		defer presented.closeIdle()
+	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, &EnrollmentRejectedError{Status: 0, Cause: err}
+		return nil, &EnrollmentRejectedError{Status: 0, Cause: enrollmentDialError(cfg.ServerAddr, err)}
 	}
 	defer resp.Body.Close()
 
@@ -485,6 +509,11 @@ func (e *ProductionEnroller) bootstrap(ctx context.Context, cfg *Config, client 
 	if creds.Role == "" {
 		creds.Role = "agent-runtime"
 	}
+	nodeKey, err := enrolledNodeKey(cfg, presented)
+	if err != nil {
+		return nil, err
+	}
+	creds.NodeKeySPKI = nodeKey
 	return &creds, nil
 }
 
@@ -499,7 +528,7 @@ func (e *ProductionEnroller) bootstrap(ctx context.Context, cfg *Config, client 
 // drive recovery without coupling to the concrete enroller type.
 //
 // Side-effects on success:
-//   - <WorkDir>/credentials.json is overwritten atomically with the new
+//   - The record under <WorkDir>/credentials is replaced with the new
 //     OAuth2 client_id + client_secret.
 //   - A fresh JWT exchange runs and the rebuilt AgentIdentity reflects
 //     the new ClientID / ServiceAccountID / Role / Scopes.
@@ -526,7 +555,7 @@ func (e *ProductionEnroller) ReregisterWithConfig(ctx context.Context, cfg *Conf
 	if err != nil {
 		return nil, err
 	}
-	if err := writeCredentials(credentialsPath(cfg), creds); err != nil {
+	if err := writeCredentials(ctx, credentialsPath(cfg), creds); err != nil {
 		return nil, err
 	}
 	if e.logger != nil {
@@ -564,7 +593,7 @@ func (e *ProductionEnroller) SetConfig(cfg *Config) {
 func (e *ProductionEnroller) RefreshTokenFn(cfg *Config) func(ctx context.Context) (string, time.Time, error) {
 	return func(ctx context.Context) (string, time.Time, error) {
 		path := credentialsPath(cfg)
-		creds, ok, err := readCredentials(path)
+		creds, ok, err := readCredentials(ctx, path)
 		if err != nil {
 			return "", time.Time{}, err
 		}
@@ -617,7 +646,7 @@ func (e *ProductionEnroller) exchangeTokenMTLS(ctx context.Context, cfg *Config,
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, &EnrollmentTokenExchangeError{Op: "post token-mtls request", Cause: err}
+		return nil, &EnrollmentTokenExchangeError{Op: "post token-mtls request", Cause: enrollmentDialError(cfg.ServerAddr, err)}
 	}
 	defer resp.Body.Close()
 
@@ -662,7 +691,7 @@ func (e *ProductionEnroller) exchangeToken(ctx context.Context, cfg *Config, cre
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, &EnrollmentTokenExchangeError{Op: "post token request", Cause: err}
+		return nil, &EnrollmentTokenExchangeError{Op: "post token request", Cause: enrollmentDialError(cfg.ServerAddr, err)}
 	}
 	defer resp.Body.Close()
 
@@ -744,7 +773,7 @@ func buildMTLSHTTPClient(cfg *Config) (*http.Client, error) {
 		TLSClientConfig: &tls.Config{
 			Certificates: []tls.Certificate{cert},
 			RootCAs:      pool,
-			MinVersion:   tls.VersionTLS12,
+			MinVersion:   tls.VersionTLS13,
 		},
 	}
 	return &http.Client{
@@ -753,75 +782,121 @@ func buildMTLSHTTPClient(cfg *Config) (*http.Client, error) {
 	}, nil
 }
 
-// credentialsPath returns the absolute path to credentials.json inside
-// the daemon's work directory.
-func credentialsPath(cfg *Config) string {
-	return filepath.Join(cfg.WorkDir, credentialsFileName)
+// nodeKeyThumbprint returns the SPKI thumbprint of the key in the node
+// certificate cfg names, the key credentials are enrolled with. A config that
+// names no node certificate has no key to bind and returns "".
+func nodeKeyThumbprint(cfg *Config) (string, error) {
+	if strings.TrimSpace(cfg.NodeCertFile) == "" {
+		return "", nil
+	}
+	pemBytes, err := os.ReadFile(cfg.NodeCertFile)
+	if err != nil {
+		return "", &EnrollmentTLSError{Op: "read node cert", Cause: err}
+	}
+	block, _ := pem.Decode(pemBytes)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return "", &EnrollmentTLSError{Op: "parse node cert", Cause: errors.New("no PEM certificate in node cert file")}
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return "", &EnrollmentTLSError{Op: "parse node cert", Cause: err}
+	}
+	return qrdbsdk.ComputeSPKIThumbprint(cert), nil
 }
 
-// readCredentials loads persisted credentials. ok=false with no error
-// means the file does not exist; any other failure is wrapped in
-// ErrEnrollmentCredentialsRead.
-func readCredentials(path string) (*persistedCredentials, bool, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, false, nil
-		}
-		return nil, false, &EnrollmentCredentialsReadError{Path: path, Cause: err}
-	}
-	var creds persistedCredentials
-	if err := json.Unmarshal(data, &creds); err != nil {
-		return nil, false, &EnrollmentCredentialsReadError{Path: path, Cause: err}
-	}
-	if err := validateBootstrapResponse(&creds); err != nil {
-		return nil, false, &EnrollmentCredentialsReadError{Path: path, Cause: err}
-	}
-	return &creds, true, nil
+// presentedClientCert records the client certificate a TLS handshake
+// presented.
+type presentedClientCert struct {
+	transport *http.Transport
+	mu        sync.Mutex
+	asked     bool
+	leaf      *x509.Certificate
 }
 
-// writeCredentials atomically writes the credentials file. The temp file
-// is created in the same directory (so rename is same-filesystem) with
-// mode 0600 and is renamed into place on success.
-func writeCredentials(path string, creds *persistedCredentials) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return &EnrollmentCredentialsSaveError{Path: path, Cause: err}
+// recordPresentedClientCert returns a client that sends requests as client
+// does, over a transport of its own (so the request opens a new connection
+// and runs a handshake), and records the certificate that handshake
+// presents. A client whose transport is not an *http.Transport carrying a
+// TLS configuration is returned unchanged, with a nil record.
+func recordPresentedClientCert(client *http.Client) (*http.Client, *presentedClientCert) {
+	if client == nil {
+		return nil, nil
 	}
-	data, err := json.MarshalIndent(creds, "", "  ")
-	if err != nil {
-		return &EnrollmentCredentialsSaveError{Path: path, Cause: err}
+	base, ok := client.Transport.(*http.Transport)
+	if !ok || base == nil || base.TLSClientConfig == nil {
+		return client, nil
 	}
-	tmp, err := os.CreateTemp(dir, credentialsFileName+".tmp-*")
-	if err != nil {
-		return &EnrollmentCredentialsSaveError{Path: path, Cause: err}
-	}
-	tmpPath := tmp.Name()
-	defer func() {
-		// Best-effort cleanup if rename never happens.
-		if _, statErr := os.Stat(tmpPath); statErr == nil {
-			_ = os.Remove(tmpPath)
+	rec := &presentedClientCert{transport: base.Clone()}
+	tlsCfg := rec.transport.TLSClientConfig
+	get := tlsCfg.GetClientCertificate
+	certs := tlsCfg.Certificates
+	tlsCfg.GetClientCertificate = func(cri *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+		// The choice crypto/tls makes for this configuration: its callback,
+		// else the first certificate the server accepts, else none.
+		chosen := &tls.Certificate{}
+		if get != nil {
+			c, err := get(cri)
+			if err != nil {
+				return nil, err
+			}
+			if c != nil {
+				chosen = c
+			}
+		} else {
+			for i := range certs {
+				if cri.SupportsCertificate(&certs[i]) == nil {
+					chosen = &certs[i]
+					break
+				}
+			}
 		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return &EnrollmentCredentialsSaveError{Path: path, Cause: err}
+		rec.record(chosen)
+		return chosen, nil
 	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return &EnrollmentCredentialsSaveError{Path: path, Cause: err}
+	wrapped := *client
+	wrapped.Transport = rec.transport
+	return &wrapped, rec
+}
+
+// record notes cert as the certificate the handshake presented.
+func (p *presentedClientCert) record(cert *tls.Certificate) {
+	var leaf *x509.Certificate
+	if cert.Leaf != nil {
+		leaf = cert.Leaf
+	} else if len(cert.Certificate) > 0 {
+		if parsed, err := x509.ParseCertificate(cert.Certificate[0]); err == nil {
+			leaf = parsed
+		}
 	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return &EnrollmentCredentialsSaveError{Path: path, Cause: err}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.asked = true
+	p.leaf = leaf
+}
+
+// closeIdle closes the recording transport's idle connections.
+func (p *presentedClientCert) closeIdle() {
+	p.transport.CloseIdleConnections()
+}
+
+// enrolledNodeKey returns the SPKI thumbprint of the key an enrolment
+// proved: the key of the certificate its handshake presented. When the
+// server asked for no certificate, or the client is not one whose handshake
+// can be observed, it is the key of cfg's node certificate. A handshake that
+// was asked for a certificate and presented none proved no key.
+func enrolledNodeKey(cfg *Config, presented *presentedClientCert) (string, error) {
+	if presented != nil {
+		presented.mu.Lock()
+		asked, leaf := presented.asked, presented.leaf
+		presented.mu.Unlock()
+		if asked {
+			if leaf == nil {
+				return "", &EnrollmentTLSError{Op: "node key", Cause: errors.New("the enrolment presented no client certificate")}
+			}
+			return qrdbsdk.ComputeSPKIThumbprint(leaf), nil
+		}
 	}
-	if err := tmp.Close(); err != nil {
-		return &EnrollmentCredentialsSaveError{Path: path, Cause: err}
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return &EnrollmentCredentialsSaveError{Path: path, Cause: err}
-	}
-	return nil
+	return nodeKeyThumbprint(cfg)
 }
 
 // validateBootstrapResponse ensures the registration response (or
@@ -941,7 +1016,8 @@ func (e *EnrollmentCredentialsReadError) Error() string {
 // Unwrap returns the sentinel error for errors.Is support.
 func (e *EnrollmentCredentialsReadError) Unwrap() error { return ErrEnrollmentCredentialsRead }
 
-// EnrollmentCredentialsSaveError wraps a failure to persist credentials.json.
+// EnrollmentCredentialsSaveError wraps a failure to persist the enrollment
+// credentials.
 type EnrollmentCredentialsSaveError struct {
 	Path  string
 	Cause error
@@ -1007,6 +1083,33 @@ func (e *EnrollmentTLSError) Error() string {
 // Unwrap returns the wrapped cause.
 func (e *EnrollmentTLSError) Unwrap() error { return e.Cause }
 
+// EnrollmentTLSVersionError reports a control plane that refused, or could not
+// offer, TLS 1.3 on an enrollment request.
+type EnrollmentTLSVersionError struct {
+	// ServerAddr is the control plane address the enroller dialled.
+	ServerAddr string
+	// Cause is the handshake error.
+	Cause error
+}
+
+// Error implements the error interface.
+func (e *EnrollmentTLSVersionError) Error() string {
+	return fmt.Sprintf("agent enroller tls: the control plane at %s does not speak TLS 1.3: %v", e.ServerAddr, e.Cause)
+}
+
+// Unwrap returns the handshake error.
+func (e *EnrollmentTLSVersionError) Unwrap() error { return e.Cause }
+
+// enrollmentDialError types a request that failed on the TLS protocol version
+// as an EnrollmentTLSVersionError naming serverAddr, and returns any other
+// error as it is.
+func enrollmentDialError(serverAddr string, err error) error {
+	if isTLSVersionRefusal(err) {
+		return &EnrollmentTLSVersionError{ServerAddr: serverAddr, Cause: err}
+	}
+	return err
+}
+
 // Enrollment error sentinels.
 var (
 	// ErrEnrollmentMissingCredentials indicates the daemon has no cached
@@ -1032,18 +1135,18 @@ var (
 
 // EventIngestAddrFromDisk returns the gRPC URL the daemon should dial
 // for the PushEvents bidi-stream, as advertised by the server in the
-// register response and persisted to credentials.json. Returns
-// ("", ErrEnrollmentMissingCredentials) when the credentials file is
+// register response and persisted in the credentials record. Returns
+// ("", ErrEnrollmentMissingCredentials) when the credentials record is
 // absent, and ("", *EnrollmentCredentialsReadError) for any other
 // load failure. An empty string with no error indicates the server
 // did not advertise an ingest address (older daemons or REST-only
 // deployments) — callers should disable event forwarding in that
 // case rather than dialing a fallback port.
-func (e *ProductionEnroller) EventIngestAddrFromDisk(cfg *Config) (string, error) {
+func (e *ProductionEnroller) EventIngestAddrFromDisk(ctx context.Context, cfg *Config) (string, error) {
 	if cfg == nil {
 		return "", ErrConfigNil
 	}
-	creds, ok, err := readCredentials(credentialsPath(cfg))
+	creds, ok, err := readCredentials(ctx, credentialsPath(cfg))
 	if err != nil {
 		return "", err
 	}

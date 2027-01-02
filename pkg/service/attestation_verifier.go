@@ -216,10 +216,11 @@ type AppraiseQuoteRequest struct {
 	PCRBank string `json:"pcr_bank,omitempty"`
 
 	// LaunchLog is the node measurement log of a measured launch. When it
-	// is non-nil the quoted registers it logs launches on are launch
+	// has entries the quoted registers it logs launches on are launch
 	// registers: the boot event log leaves them out, the log must replay to
 	// each of them, and the reference values judge the launches it records,
-	// exactly as AppraiseHost judges a measured launch. Optional.
+	// exactly as AppraiseHost judges a measured launch. An empty list is the
+	// same as no list. Optional.
 	LaunchLog []orchestration.MeasurementLogEntry `json:"launch_log,omitempty"`
 }
 
@@ -986,9 +987,18 @@ func (s *attestationService) DeleteReferenceValues(ctx context.Context, req *Del
 // reference values and returns the attestation result. It returns an error
 // only when the request is unusable or the store is unreachable; evidence that
 // fails appraisal is a successful call whose result says Verified=false.
+//
+// An empty launch log is read as none before the request goes to either path,
+// so a transport that keeps the two apart gets the same answer as one that
+// does not. The caller's request is not changed.
 func (s *attestationService) AppraiseQuote(ctx context.Context, req *AppraiseQuoteRequest) (*AttestationResult, error) {
 	if req == nil {
 		return nil, ErrAttestationNilRequest
+	}
+	if req.LaunchLog != nil && len(req.LaunchLog) == 0 {
+		noLog := *req
+		noLog.LaunchLog = nil
+		req = &noLog
 	}
 	if s.appraiser != nil {
 		// A malformed reference-values name is not an error on the

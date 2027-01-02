@@ -17,6 +17,7 @@
 package iam
 
 import (
+	"context"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -89,7 +90,50 @@ type Tenant struct {
 
 	// Updated is the last modification timestamp
 	Updated time.Time `json:"updated" yaml:"updated"`
+
+	// SelfRegistration, when set, records that self-service registration
+	// created this tenant and its registrant has not finished the ceremony.
+	// Only the broker writes it — CreateTenantOptions.SelfRegistration and
+	// UpdateTenantOptions.FinishSelfRegistration, which no transport maps — so
+	// it is the record a cleanup may trust to say the tenant is the
+	// registration's own. User attributes cannot serve: any caller who may
+	// update a user may set them.
+	SelfRegistration *TenantSelfRegistration `json:"self_registration,omitempty" yaml:"-"`
 }
+
+// TenantSelfRegistration is the broker's record of an unfinished
+// self-service registration on the tenant it created.
+type TenantSelfRegistration struct {
+	// Expires is when the unfinished registration is abandoned, and its
+	// tenant and account discarded.
+	Expires time.Time `json:"expires"`
+	// State is who holds the registration: "" (nobody), "finishing" (the
+	// ceremony is completing it) or "discarding" (cleanup is removing it).
+	State string `json:"state,omitempty"`
+	// Holder names the one finish or cleanup that holds State, so its own
+	// follow-up step can move the claim on.
+	Holder string `json:"holder,omitempty"`
+	// LeaseUntil is when a held State lapses, so a holder that died does not
+	// pin the registration for ever.
+	LeaseUntil time.Time `json:"lease_until,omitzero"`
+	// ID names this one registration. It is random, written at begin and
+	// never changed, so a claim, finish or cleanup bound to it is refused by
+	// a later registration that reuses the tenant ID.
+	ID string `json:"id,omitempty"`
+	// RegistrantID is the pending account begin created for this
+	// registration. Cleanup removes no tenant that holds any other account.
+	RegistrantID uint64 `json:"registrant_id,omitempty"`
+}
+
+// The states of TenantSelfRegistration.State.
+const (
+	// SelfRegistrationFinishing is held by the finish that is completing the
+	// registration.
+	SelfRegistrationFinishing = "finishing"
+	// SelfRegistrationDiscarding is held by the cleanup that is removing the
+	// unfinished registration's tenant and account.
+	SelfRegistrationDiscarding = "discarding"
+)
 
 // TenantSettings contains tenant-specific configuration options.
 type TenantSettings struct {
@@ -153,6 +197,22 @@ type TenantSettings struct {
 	// enforced in addition to the always-offline scope decision. Valid values:
 	// "offline", "online", "hybrid". Empty means "use the deployment default".
 	AuthzMode string `json:"authz_mode,omitempty" yaml:"authz_mode,omitempty"`
+}
+
+// RequiresMFA reports whether the tenant requires multi-factor
+// authentication: what MFAPolicy says when there is one, and otherwise the
+// stored mfa_required value.
+func (s *TenantSettings) RequiresMFA() bool {
+	if s.MFAPolicy != nil {
+		return s.MFAPolicy.Required
+	}
+	return s.MFARequired
+}
+
+// syncMFARequired makes the stored mfa_required value the one the settings
+// resolve to, so an API that returns either of the two returns the same.
+func (s *TenantSettings) syncMFARequired() {
+	s.MFARequired = s.RequiresMFA()
 }
 
 // TenantWebAuthnConfig is the per-tenant WebAuthn relying-party override. Each
@@ -425,8 +485,21 @@ type Application struct {
 
 	// MTLSCertThumbprint is the base64url-encoded SHA-256 thumbprint of the
 	// pinned client certificate, used when TokenEndpointAuthMethod is
-	// "self_signed_tls_client_auth" (RFC 8705 §2.2).
+	// "self_signed_tls_client_auth" (RFC 8705 §2.2) and the client has
+	// registered neither JWKS nor JWKSURI. Registering either clears it.
 	MTLSCertThumbprint string `json:"mtls_cert_thumbprint,omitempty" yaml:"mtls_cert_thumbprint,omitempty"`
+
+	// JWKS is the registered JWK Set (RFC 7517) of a
+	// "self_signed_tls_client_auth" client. Each key carries one certificate of
+	// the client in x5c (RFC 8705 §2.2). It is the only source of the client's
+	// certificates while it is set; JWKSURI and MTLSCertThumbprint are then
+	// empty.
+	JWKS string `json:"jwks,omitempty" yaml:"jwks,omitempty"`
+
+	// JWKSURI is the https address of such a JWK Set, registered in place of
+	// JWKS. The set is read from it when the client authenticates and is never
+	// stored.
+	JWKSURI string `json:"jwks_uri,omitempty" yaml:"jwks_uri,omitempty"`
 
 	// MTLSSubjectDN is the expected certificate Subject Distinguished Name,
 	// used when TokenEndpointAuthMethod is "tls_client_auth" (RFC 8705 §2.1).
@@ -490,6 +563,13 @@ type Token struct {
 	// TenantID is the token tenant
 	TenantID string `json:"tenant_id" yaml:"tenant_id"`
 
+	// UserID is the qrdb user id (uid) of the account the credential was
+	// issued to. Subject differs by login method (the decimal uid for a
+	// hardware login, the ceremony subject for a session login), so ownership
+	// is recorded and matched by this immutable id. Zero for a credential
+	// issued to a client or service.
+	UserID uint64 `json:"uid,omitempty" yaml:"uid,omitempty"`
+
 	// SessionID is the login session (sid claim) an access token was minted for.
 	SessionID string `json:"sid,omitempty" yaml:"sid,omitempty"`
 
@@ -523,6 +603,33 @@ type Token struct {
 	// access token minted from it, so a renewal can never silently downgrade
 	// assurance (acr/amr/mfa) or drop the sender-constraint (cnf.jkt).
 	Session *TokenSessionContext `json:"session,omitempty" yaml:"session,omitempty"`
+
+	// RevocationGeneration is the owning account's revocation generation when
+	// the token was minted. Logging the account out everywhere moves the
+	// generation on before it sweeps, so a token minted from an older
+	// generation is refused even when a racing mint escaped the sweep. Nil for
+	// a record written before generations existed, which reads as zero.
+	RevocationGeneration *uint64 `json:"rgen,omitempty" yaml:"rgen,omitempty"`
+}
+
+// AccountRevocationGenerations keeps a durable per-account revocation
+// generation. A token store implements it so that logout-all can fence
+// credentials minted concurrently with its sweep.
+type AccountRevocationGenerations interface {
+	// AccountRevocationGeneration returns the account's current generation;
+	// zero when the account was never logged out everywhere.
+	AccountRevocationGeneration(ctx context.Context, tenantID string, uid uint64) (uint64, error)
+	// BumpAccountRevocationGeneration moves the account's generation on and
+	// returns the new value.
+	BumpAccountRevocationGeneration(ctx context.Context, tenantID string, uid uint64) (uint64, error)
+}
+
+// tokenGeneration returns the generation a token record was stamped with.
+func tokenGeneration(t *Token) uint64 {
+	if t == nil || t.RevocationGeneration == nil {
+		return 0
+	}
+	return *t.RevocationGeneration
 }
 
 // TokenSessionContext is the frozen authentication context of a login session.
@@ -599,6 +706,13 @@ type TokenSessionContext struct {
 	// (cnf.jkt). When set, a refresh MUST present a DPoP proof over the same
 	// key, and the renewed access token stays bound to it.
 	Jkt string `json:"jkt,omitempty" yaml:"jkt,omitempty"`
+
+	// Origin names the issuer that minted the session: "session" for a login
+	// session (IssueSessionRefresh, IssueHardwareTokens), empty for an OAuth
+	// grant. Session refresh redeems only a "session" credential, so an OAuth
+	// refresh token, whose grant authenticated a client, cannot be renewed at
+	// the unauthenticated session refresh route.
+	Origin string `json:"origin,omitempty" yaml:"origin,omitempty"`
 }
 
 // Policy represents an ABAC policy document.
@@ -1189,6 +1303,15 @@ func (t *Token) IsExpired() bool {
 	return time.Now().After(t.Expires)
 }
 
+// PolicyQuotaChecker is the tenant manager's write gate a policy create
+// passes before it is stored. stored is the number of policies the tenant
+// holds now, counted from the policy store: the limit is checked against
+// what is stored, never against a usage counter that policy writes would
+// have to keep in step.
+type PolicyQuotaChecker interface {
+	CheckPolicyQuota(ctx context.Context, tenantID string, stored int64) error
+}
+
 // PolicyEngineOptions configures the policy engine.
 type PolicyEngineOptions struct {
 	Storage       PolicyStorage
@@ -1221,4 +1344,11 @@ type PolicyEngineOptions struct {
 	// enforcement state. Nil disables SimulatePolicy (returns
 	// ErrSimulatorUnavailable).
 	Simulator PolicySimulator
+
+	// Quota gates policy creates through the tenant manager's
+	// CheckPolicyQuota, which applies the tenant's policy limit to the
+	// policies the tenant holds and refuses writes into a
+	// tenant whose abandoned self-registration is being discarded. Nil
+	// disables the gate (embedded/test contexts with no tenant manager).
+	Quota PolicyQuotaChecker
 }

@@ -108,6 +108,9 @@ func buildEmbeddedQRDBServicers(es *embeddedServer) (quicbaas.QRDBEmbeddedServic
 	if sink := es.server.GetQRDBAuditSink(); sink != nil {
 		servicers.Audit = sink
 	}
+	if svc := es.server.GetQRDBRAGServicer(); svc != nil {
+		servicers.RAG = svc
+	}
 	if uafSvc := es.server.GetQRDBUserAuthFactorServicer(); uafSvc != nil {
 		servicers.UserAuthFactor = uafSvc
 	}
@@ -116,6 +119,10 @@ func buildEmbeddedQRDBServicers(es *embeddedServer) (quicbaas.QRDBEmbeddedServic
 	// so the surface comes online after Unseal instead of being captured
 	// as nil here.
 	servicers.TimeSeries = es.server.QRDBTimeSeriesServicer()
+
+	// Wire the vector service behind Search().QRDBVector(), through the same
+	// kind of per-call proxy.
+	servicers.Vector = es.server.QRDBVectorServicer()
 
 	// Wire the node's rebalance service behind QRDBRebalance(), and its
 	// lease, watch and MVCC services, which QRDBMembership()'s manager,
@@ -238,6 +245,7 @@ var _ interface {
 	GetQRDBUserServicer() quicbaas.QRDBUserServicer
 	GetQRDBEmbeddingServicer() qrdbservice.EmbeddingServicer
 	GetQRDBAuditSink() quicbaas.QRDBNodeAuditLogger
+	GetQRDBRAGServicer() qrdbservice.RAGServicer
 	GetQRDBUserAuthFactorServicer() quicbaas.QRDBUserAuthFactorServicer
 	GetCeremonyServices() *server.CeremonyServices
 	GetDataPlaneBarrierService() server.BaasBarrierService

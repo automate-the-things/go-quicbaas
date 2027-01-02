@@ -157,7 +157,7 @@ func newPollerFixture(t *testing.T) *pollerFixture {
 		{ID: "proj-flow", TenantID: "tenant-a", Name: "autonomous", Autonomous: true, DefaultWorkflow: "delivery"},
 		{ID: "proj-none", TenantID: "tenant-a", Name: "operator-driven"},
 	} {
-		if err := projects.Create(ctx, p); err != nil {
+		if err := projects.Create(asAPIWriter(ctx), p); err != nil {
 			t.Fatalf("create project %s: %v", p.ID, err)
 		}
 	}
@@ -194,7 +194,7 @@ func (f *pollerFixture) setMaxConcurrency(t *testing.T, projectID string, limit 
 		t.Fatalf("get project %s: %v", projectID, err)
 	}
 	project.Quotas.MaxConcurrency = limit
-	if err := f.projects.Update(ctx, project); err != nil {
+	if err := f.projects.Update(asAPIWriter(ctx), project); err != nil {
 		t.Fatalf("update project %s: %v", projectID, err)
 	}
 }
@@ -907,7 +907,7 @@ func TestTaskSourcePoller_CapCountFailureSkipsTheProject(t *testing.T) {
 	t.Parallel()
 	projects := NewInMemoryProjectStore()
 	ctx := context.Background()
-	if err := projects.Create(ctx, &Project{
+	if err := projects.Create(asAPIWriter(ctx), &Project{
 		ID: "proj-flow", TenantID: "tenant-a", Name: "autonomous", Autonomous: true,
 		Quotas: ProjectQuotas{MaxConcurrency: 1},
 	}); err != nil {

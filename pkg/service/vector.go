@@ -20,7 +20,9 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -33,6 +35,7 @@ import (
 	qbErrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/shards"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/metrics"
 )
@@ -56,6 +59,16 @@ type vectorService struct {
 	rebuildJobs    map[string]*RebuildJobState
 	compactionJobs map[string]*CompactionJobState
 	jobMu          sync.RWMutex
+	// lifetime ends when Close begins; it cancels the background jobs. It is
+	// nil in a service not built by NewVectorService: Close then waits for
+	// the jobs without cancelling them.
+	lifetime     context.Context
+	stopLifetime context.CancelFunc
+	// jobs waits for the background jobs, and jobsRunning counts them. A job
+	// is added while mu is held and closed is false, so none is added after
+	// Close has set closed.
+	jobs        sync.WaitGroup
+	jobsRunning atomic.Int64
 	// rebuildLogs holds, per index key, the replay logs of the rebuilds in
 	// progress. Guarded by indexMu.
 	rebuildLogs map[string]map[*vectorRebuildLog]struct{}
@@ -329,6 +342,15 @@ type VectorSDKProviderSetter interface {
 	SetSDKProvider(provider QRDBClientProvider)
 }
 
+// VectorServiceCloser is implemented by a VectorService that runs background
+// jobs. The owner of the vector storage calls Close before it closes the
+// storage.
+type VectorServiceCloser interface {
+	// Close refuses new operations, cancels the background jobs and waits
+	// until they have returned or ctx ends.
+	Close(ctx context.Context) error
+}
+
 // VectorServiceOption is a functional option for configuring the vector service.
 type VectorServiceOption func(*vectorService)
 
@@ -378,6 +400,74 @@ func (v *vectorService) SetSDKProvider(provider QRDBClientProvider) {
 	v.sdkProvider = provider
 }
 
+// Close refuses every later operation, cancels the background compactions and
+// index rebuilds, and waits until they have returned. If ctx ends first it
+// returns an ErrTimeout error; a later call waits for the remaining jobs
+// again. Closing a closed service whose jobs have ended returns nil.
+func (v *vectorService) Close(ctx context.Context) error {
+	v.mu.Lock()
+	v.closed = true
+	v.mu.Unlock()
+	if v.stopLifetime != nil {
+		v.stopLifetime()
+	}
+
+	done := make(chan struct{})
+	go func() {
+		v.jobs.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+	}
+	running := v.jobsRunning.Load()
+	if running == 0 {
+		return nil
+	}
+	v.logger.WithField("jobs", running).Warn("vector background jobs still running")
+	return &qbErrors.QBError{
+		Code: qbErrors.ErrTimeout,
+		Op:   "vector.Close",
+		Err:  &api.OperationFailedError{Operation: "wait for background jobs", Cause: ctx.Err()},
+	}
+}
+
+// closedError is the error an operation of a closed service returns.
+func (v *vectorService) closedError(op string) error {
+	return &qbErrors.QBError{
+		Code: qbErrors.ErrInternal,
+		Op:   op,
+		Err:  &api.ServiceUnavailableError{Service: "vector"},
+	}
+}
+
+// beginJob registers one background job and returns its context and the
+// function the job calls when it has returned. The context keeps the values
+// of the request ctx but not its cancellation: it ends when the service
+// closes. On a closed service it registers nothing and returns ok false.
+func (v *vectorService) beginJob(ctx context.Context) (jobCtx context.Context, end func(), ok bool) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.closed {
+		return nil, nil, false
+	}
+	v.jobs.Add(1)
+	v.jobsRunning.Add(1)
+	jobCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	unlink := func() bool { return true }
+	if v.lifetime != nil {
+		unlink = context.AfterFunc(v.lifetime, cancel)
+	}
+	return jobCtx, func() {
+		unlink()
+		cancel()
+		v.jobsRunning.Add(-1)
+		v.jobs.Done()
+	}, true
+}
+
 // NewVectorService creates a new vector service implementation.
 func NewVectorService(
 	storage interfaces.VectorStorage,
@@ -408,6 +498,7 @@ func NewVectorService(
 		rebuildJobs:    make(map[string]*RebuildJobState),
 		compactionJobs: make(map[string]*CompactionJobState),
 	}
+	svc.lifetime, svc.stopLifetime = context.WithCancel(context.Background())
 
 	// Apply functional options
 	for _, opt := range opts {
@@ -506,7 +597,10 @@ func (v *vectorService) initMetrics() {
 
 // loadNamespaces loads existing namespaces and initializes vector indexes.
 func (v *vectorService) loadNamespaces() error {
-	ctx := context.Background()
+	// Startup loads the system tenant's namespaces (the index key below is
+	// the system scope), so the reads run as the system tenant: tenant-scoped
+	// storage refuses a context that binds none.
+	ctx := tenantctx.WithSystem(context.Background())
 
 	namespaces, err := v.storage.ListNamespaces(ctx)
 	if err != nil {
@@ -519,7 +613,7 @@ func (v *vectorService) loadNamespaces() error {
 		// Initialize vector index for namespace using factory if available
 		if v.indexFactory != nil {
 			config := interfaces.DefaultVectorIndexConfig()
-			config.DistanceMetric = "l2"
+			config.DistanceMetric = indexDistanceMetric(ns.DistanceMetric)
 
 			index, err := v.indexFactory.CreateIndex(config)
 			if err != nil {
@@ -530,9 +624,17 @@ func (v *vectorService) loadNamespaces() error {
 				continue
 			}
 
-			v.indexMu.Lock()
-			v.indexes[vectorIndexKey("", ns.Name)] = index
-			v.indexMu.Unlock()
+			if _, err := v.loadIndexVectors(ctx, ns.Name, index); err != nil {
+				// Publish no partial index: ensureIndex rebuilds it on first use.
+				v.logger.WithFields(map[string]interface{}{
+					"namespace": ns.Name,
+					"error":     err,
+				}).Warn("failed to load vector index for namespace")
+			} else {
+				v.indexMu.Lock()
+				v.indexes[vectorIndexKey("", ns.Name)] = index
+				v.indexMu.Unlock()
+			}
 		}
 
 		// Update metrics
@@ -542,6 +644,26 @@ func (v *vectorService) loadNamespaces() error {
 	}
 
 	return nil
+}
+
+// indexDistanceMetric maps a namespace's stored distance metric to the
+// metric name of its in-memory vector index (cosine, dot_product, manhattan,
+// or l2 for anything else). Both index builders
+// (loadNamespaces at startup and ensureIndex on first use) use it, so an
+// index's metric always equals the stored namespace metric that
+// GetNamespaceInfo reports, which callers rely on to convert distances to
+// similarities.
+func indexDistanceMetric(stored string) string {
+	switch stored {
+	case "COSINE", "cosine":
+		return "cosine"
+	case "DOT_PRODUCT", "dot_product":
+		return "dot_product"
+	case "MANHATTAN", "manhattan":
+		return "manhattan"
+	default:
+		return "l2"
+	}
 }
 
 // ensureIndex ensures that a vector index exists for the given namespace.
@@ -559,6 +681,13 @@ func (v *vectorService) ensureIndex(ctx context.Context, tenantID, namespace str
 		return index, nil
 	}
 
+	// Index doesn't exist, check if namespace exists in storage first, so a
+	// missing namespace reports not-found whether or not a factory is set.
+	info, err := v.storage.GetNamespaceInfo(ctx, namespace)
+	if err != nil {
+		return nil, err
+	}
+
 	// If no factory is available, we cannot create indexes
 	if v.indexFactory == nil {
 		return nil, &qbErrors.QBError{
@@ -568,18 +697,9 @@ func (v *vectorService) ensureIndex(ctx context.Context, tenantID, namespace str
 		}
 	}
 
-	// Index doesn't exist, check if namespace exists in storage
-	info, err := v.storage.GetNamespaceInfo(ctx, namespace)
-	if err != nil {
-		return nil, err
-	}
-
-	// Parse distance metric from storage
-	distanceMetric := vectorIndexDistanceMetric(info.DistanceMetric)
-
-	// Create vector index via factory
+	// Create vector index via factory, with the namespace's stored metric
 	config := interfaces.DefaultVectorIndexConfig()
-	config.DistanceMetric = distanceMetric
+	config.DistanceMetric = indexDistanceMetric(info.DistanceMetric)
 
 	newIndex, err := v.indexFactory.CreateIndex(config)
 	if err != nil {
@@ -587,22 +707,10 @@ func (v *vectorService) ensureIndex(ctx context.Context, tenantID, namespace str
 	}
 
 	// Load all vectors from storage into the index
-	vectors, err := v.storage.ScanNamespace(ctx, namespace, nil)
+	loaded, err := v.loadIndexVectors(ctx, namespace, newIndex)
 	if err != nil {
-		v.logger.WithFields(map[string]interface{}{
-			"namespace": namespace,
-			"error":     err,
-		}).Warn("failed to scan vectors for index rebuild")
-	} else {
-		for _, vec := range vectors {
-			if err := newIndex.Insert(vec.ID, vec.Embedding); err != nil {
-				v.logger.WithFields(map[string]interface{}{
-					"namespace": namespace,
-					"vector_id": vec.ID,
-					"error":     err,
-				}).Warn("failed to insert vector into index")
-			}
-		}
+		// Publish no partial index; the next call rebuilds it.
+		return nil, &api.OperationFailedError{Operation: "load vector index", Cause: err}
 	}
 
 	// Store the index (check again in case another goroutine created it)
@@ -616,10 +724,148 @@ func (v *vectorService) ensureIndex(ctx context.Context, tenantID, namespace str
 
 	v.logger.WithFields(map[string]interface{}{
 		"namespace": namespace,
-		"vectors":   len(vectors),
+		"vectors":   loaded,
 	}).Info("lazily created vector index for namespace")
 
 	return newIndex, nil
+}
+
+// loadIndexVectors reads every vector stored in namespace, inserts each
+// distinct vector into index once and returns how many it loaded. It returns
+// only once its walks have seen the stored ID set: a run of walks that found
+// no ID the load had not inserted and together listed at least the stored
+// count read after the last of them. IDs loaded earlier but missing from
+// that run are gone from the storage and are deleted from index. A count
+// that stays above the IDs listed leaves coverage unverified (an
+// over-reported count and a live vector the pages keep omitting look the
+// same), so the walks go on until they list the count or the load gives up
+// with IndexPassIncompleteError rather than publish a partial index; a
+// storage whose count can over-report (go-qrdb's raft count includes
+// overwrites) serves ScanAllVectors, the verified enumeration. A scan, insert
+// or delete failure, a cancelled ctx, or no end within indexPassMaxRounds
+// walks (IndexPassIncompleteError) is returned, and the caller must then not
+// publish the index, which does not hold the namespace's set.
+func (v *vectorService) loadIndexVectors(ctx context.Context, namespace string, index interfaces.VectorIndex) (int, error) {
+	if full, ok := v.storage.(vectorFullScanner); ok {
+		// One verified read: every live vector once, at its current
+		// embedding, and no deleted one, whatever the stored count says.
+		// Offset pages would each reread the namespace.
+		vecs, err := full.ScanAllVectors(ctx, namespace, &interfaces.VectorScanOptions{IncludeVectors: true})
+		if err != nil {
+			return 0, fmt.Errorf("scan vectors of namespace %q: %w", namespace, err)
+		}
+		for i, vec := range vecs {
+			if err := ctx.Err(); err != nil {
+				return i, err
+			}
+			if err := index.Insert(vec.ID, vec.Embedding); err != nil {
+				return i, fmt.Errorf("insert vector %d into the index of namespace %q: %w", vec.ID, namespace, err)
+			}
+		}
+		return len(vecs), nil
+	}
+	opts := &interfaces.VectorScanOptions{Limit: indexPassPageSize, IncludeVectors: true}
+	loaded := make(map[uint64][]float32) // ID -> the embedding indexed
+	var walk map[uint64]struct{}
+	grew := true
+	// The storage lists a namespace in no stable order (go-qrdb's list
+	// cursor is an offset into an unordered scan), so one walk of offset
+	// pages can skip a vector and repeat another, and a count that matches
+	// does not mean the IDs match. Each vector is inserted once, and walks
+	// repeat until they see the stored set: walk holds the IDs listed by
+	// the walks since the last one that inserted a new ID, and the load ends
+	// once a walk inserted none and walk holds at least the count the
+	// storage reports after it. Walks that list fewer IDs than that count
+	// leave coverage unverified and the load goes on walking. A load that
+	// cannot get there in indexPassMaxRounds walks fails, and its caller
+	// keeps the old index.
+	for round := 1; ; round++ {
+		info, err := v.storage.GetNamespaceInfo(ctx, namespace)
+		if err != nil {
+			return len(loaded), err
+		}
+		var stored uint64
+		if info != nil {
+			stored = info.VectorCount
+		}
+		if round > 1 && !grew && uint64(len(walk)) >= stored {
+			// The walks since the last new ID saw the stored set; an ID
+			// loaded earlier but absent from them has left the storage.
+			for id := range loaded {
+				if _, ok := walk[id]; ok {
+					continue
+				}
+				if err := index.Delete(id); err != nil {
+					return len(loaded), fmt.Errorf("delete vector %d from the index of namespace %q: %w", id, namespace, err)
+				}
+				delete(loaded, id)
+			}
+			return len(walk), nil
+		}
+		if round > indexPassMaxRounds {
+			return len(loaded), &IndexPassIncompleteError{Namespace: namespace, Loaded: len(loaded), Stored: stored, Walks: indexPassMaxRounds}
+		}
+		if grew {
+			walk = make(map[uint64]struct{})
+		}
+		grew = false
+		for offset := 0; ; {
+			if err := ctx.Err(); err != nil {
+				return len(loaded), err
+			}
+			opts.Offset = offset
+			page, err := v.storage.ScanNamespace(ctx, namespace, opts)
+			if err != nil {
+				return len(loaded), fmt.Errorf("scan vectors of namespace %q: %w", namespace, err)
+			}
+			for _, vec := range page {
+				walk[vec.ID] = struct{}{}
+				if prev, seen := loaded[vec.ID]; seen {
+					if slices.Equal(prev, vec.Embedding) {
+						continue
+					}
+					// Overwritten since an earlier walk read it: the
+					// latest embedding replaces the indexed one.
+					if err := index.Delete(vec.ID); err != nil {
+						return len(loaded), fmt.Errorf("replace vector %d in the index of namespace %q: %w", vec.ID, namespace, err)
+					}
+				}
+				if err := index.Insert(vec.ID, vec.Embedding); err != nil {
+					return len(loaded), fmt.Errorf("insert vector %d into the index of namespace %q: %w", vec.ID, namespace, err)
+				}
+				_, seen := loaded[vec.ID]
+				loaded[vec.ID] = slices.Clone(vec.Embedding)
+				grew = grew || !seen
+			}
+			offset += len(page)
+			// A short page ends the walk; so does an offset past the count
+			// the walk began with, which bounds a storage that ignores the
+			// offset. Vectors inserted since are read by the next walk.
+			if len(page) < opts.Limit || uint64(offset) > stored {
+				break
+			}
+		}
+	}
+}
+
+// indexPassPageSize is the page loadIndexVectors reads, go-qrdb's largest.
+const indexPassPageSize = 1000
+
+// indexPassMaxRounds bounds the walks loadIndexVectors makes over a
+// namespace before it gives up and keeps the old index.
+const indexPassMaxRounds = 64
+
+// IndexPassIncompleteError reports an index load that could not read every
+// stored vector of a namespace; the index it built is not published.
+type IndexPassIncompleteError struct {
+	Namespace string
+	Loaded    int
+	Stored    uint64
+	Walks     int
+}
+
+func (e *IndexPassIncompleteError) Error() string {
+	return fmt.Sprintf("index load of namespace %q read %d of %d stored vectors in %d walks", e.Namespace, e.Loaded, e.Stored, e.Walks)
 }
 
 // =============================================================================
@@ -649,7 +895,8 @@ func (v *vectorService) vectorClient() (qrdbtransport.VectorClient, error) {
 
 // vectorFullScanner is implemented by a VectorStorage that can read a whole
 // namespace, every vector once and ordered by ID, more cheaply than by offset
-// pages of ScanNamespace. Index rebuilds use it when the storage offers it.
+// pages of ScanNamespace. Index rebuilds and exports use it when the storage
+// offers it.
 type vectorFullScanner interface {
 	// ScanAllVectors returns every vector of the namespace once each, ordered
 	// by ID. opts selects whether embeddings and metadata are included; its
@@ -1017,11 +1264,18 @@ func (v *vectorService) GetNamespaceInfo(ctx context.Context, req *GetNamespaceI
 	// Get namespace info from storage
 	info, err := v.storage.GetNamespaceInfo(ctx, scopedNamespace)
 	if err != nil {
+		// Only a confirmed missing namespace is NotFound; any other storage
+		// failure is internal, so callers do not mistake an outage for a miss.
+		code, reason := qbErrors.ErrInternal, "storage_error"
+		var nsErr *qrdbtransport.NamespaceNotFoundError
+		if qbErrors.IsNotFound(err) || errors.As(err, &nsErr) {
+			code, reason = qbErrors.ErrNotFound, "not_found"
+		}
 		if v.metrics != nil {
-			v.metrics.operationErrors.With("get_namespace_info", "not_found").Inc()
+			v.metrics.operationErrors.With("get_namespace_info", reason).Inc()
 		}
 		return nil, &qbErrors.QBError{
-			Code: qbErrors.ErrNotFound,
+			Code: code,
 			Op:   "vector.GetNamespaceInfo",
 			Err:  &api.OperationFailedError{Operation: "find namespace", Cause: err},
 		}
@@ -1501,17 +1755,29 @@ func (v *vectorService) SearchSimilar(ctx context.Context, req *SearchSimilarReq
 	// Get or create HNSW index (lazily initialize if needed for replicated data)
 	index, err := v.ensureIndex(ctx, tenantID, scopedNamespace)
 	if err != nil {
-		// Namespace may not have been replicated to this node yet
-		// Return empty results instead of an error to handle eventual consistency
-		v.logger.WithFields(map[string]interface{}{
-			"namespace": req.Namespace,
-			"error":     err,
-		}).Debug("namespace not available on this node yet, returning empty results")
-		return &SearchSimilarResponse{
-			Results:       []*VectorSearchResult{},
-			QueryDuration: 0,
-			Timestamp:     time.Now().UnixNano(),
-		}, nil
+		// A namespace that is not on this node (yet) has no matches: return
+		// empty results for eventual consistency. Any other load failure is
+		// an outage and is reported, so callers do not mistake it for a miss.
+		var nsErr *qrdbtransport.NamespaceNotFoundError
+		if qbErrors.IsNotFound(err) || errors.As(err, &nsErr) {
+			v.logger.WithFields(map[string]interface{}{
+				"namespace": req.Namespace,
+				"error":     err,
+			}).Debug("namespace not available on this node yet, returning empty results")
+			return &SearchSimilarResponse{
+				Results:       []*VectorSearchResult{},
+				QueryDuration: 0,
+				Timestamp:     time.Now().UnixNano(),
+			}, nil
+		}
+		if v.metrics != nil {
+			v.metrics.operationErrors.With("search_similar", "index_load_failed").Inc()
+		}
+		return nil, &qbErrors.QBError{
+			Code: qbErrors.ErrInternal,
+			Op:   "vector.SearchSimilar",
+			Err:  &api.OperationFailedError{Operation: "load vector index", Cause: err},
+		}
 	}
 
 	// Perform HNSW search
@@ -1580,6 +1846,27 @@ func (v *vectorService) SearchSimilar(ctx context.Context, req *SearchSimilarReq
 	}, nil
 }
 
+// maxSearchByMetadataLimit is the most results one SearchByMetadata call
+// returns; a larger limit is reduced to it.
+const maxSearchByMetadataLimit = 1000
+
+// scopeMetadataRead validates req and returns its namespace within the calling
+// tenant's scope. A metadata search and an export both start with it, so they
+// refuse the same requests; operation labels the error metric.
+func (v *vectorService) scopeMetadataRead(ctx context.Context, operation string, req *SearchByMetadataRequest) (string, error) {
+	if err := v.validateSearchByMetadataRequest(req); err != nil {
+		if v.metrics != nil {
+			v.metrics.operationErrors.With(operation, "invalid_input").Inc()
+		}
+		return "", err
+	}
+	tenantID, err := prepareTenantContext(ctx)
+	if err != nil {
+		return "", err
+	}
+	return vectorTenantScopedNamespace(tenantID, req.Namespace), nil
+}
+
 // SearchByMetadata performs metadata-based vector search.
 func (v *vectorService) SearchByMetadata(ctx context.Context, req *SearchByMetadataRequest) (*SearchByMetadataResponse, error) {
 	start := time.Now()
@@ -1589,20 +1876,10 @@ func (v *vectorService) SearchByMetadata(ctx context.Context, req *SearchByMetad
 		}
 	}()
 
-	// Validate request
-	if err := v.validateSearchByMetadataRequest(req); err != nil {
-		if v.metrics != nil {
-			v.metrics.operationErrors.With("search_by_metadata", "invalid_input").Inc()
-		}
-		return nil, err
-	}
-
-	// Prepare tenant context and scope namespace
-	tenantID, err := prepareTenantContext(ctx)
+	scopedNamespace, err := v.scopeMetadataRead(ctx, "search_by_metadata", req)
 	if err != nil {
 		return nil, err
 	}
-	scopedNamespace := vectorTenantScopedNamespace(tenantID, req.Namespace)
 
 	v.mu.RLock()
 	defer v.mu.RUnlock()
@@ -1630,8 +1907,8 @@ func (v *vectorService) SearchByMetadata(ctx context.Context, req *SearchByMetad
 	if limit <= 0 {
 		limit = 100
 	}
-	if limit > 1000 {
-		limit = 1000
+	if limit > maxSearchByMetadataLimit {
+		limit = maxSearchByMetadataLimit
 	}
 
 	opts := &interfaces.VectorScanOptions{
@@ -1753,6 +2030,13 @@ func (v *vectorService) RebuildIndex(ctx context.Context, req *RebuildIndexReque
 	}
 	scopedNamespace := vectorTenantScopedNamespace(tenantID, req.Namespace)
 
+	v.mu.RLock()
+	closed := v.closed
+	v.mu.RUnlock()
+	if closed {
+		return nil, v.closedError("vector.RebuildIndex")
+	}
+
 	// Generate job ID
 	jobID := uuid.New().String()
 
@@ -1772,6 +2056,20 @@ func (v *vectorService) RebuildIndex(ctx context.Context, req *RebuildIndexReque
 			Code: qbErrors.ErrNotFound,
 			Op:   "vector.RebuildIndex",
 			Err:  &api.OperationFailedError{Operation: "find namespace", Cause: err},
+		}
+	}
+
+	// Register an asynchronous rebuild before its job exists, so a service
+	// that closed meanwhile leaves no job that never runs.
+	var jobCtx context.Context
+	var endJob func()
+	if req.Async {
+		var ok bool
+		if jobCtx, endJob, ok = v.beginJob(ctx); !ok {
+			v.indexMu.Lock()
+			v.dropRebuildLogLocked(indexKey, rlog)
+			v.indexMu.Unlock()
+			return nil, v.closedError("vector.RebuildIndex")
 		}
 	}
 
@@ -1795,9 +2093,8 @@ func (v *vectorService) RebuildIndex(ctx context.Context, req *RebuildIndexReque
 	// If async, start background rebuild
 	if req.Async {
 		go func() {
-			// The request context ends when the accepted response is written;
-			// the background job keeps its values but not its cancellation.
-			if err := v.performIndexRebuild(context.WithoutCancel(ctx), jobID, scopedNamespace, req.IndexConfig); err != nil {
+			defer endJob()
+			if err := v.performIndexRebuild(jobCtx, jobID, scopedNamespace, req.IndexConfig); err != nil {
 				v.logger.WithFields(map[string]interface{}{
 					"job_id":    jobID,
 					"namespace": req.Namespace,
@@ -1989,12 +2286,8 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 	if rebuildLog == nil {
 		rebuildLog = v.beginRebuildLog(indexKey)
 	}
-	defer func() {
-		v.indexMu.Lock()
-		v.dropRebuildLogLocked(indexKey, rebuildLog)
-		v.indexMu.Unlock()
-	}()
-
+	// Deferred functions run last first: the replay log is dropped before the
+	// job is reported finished, so whoever sees it finished finds no log left.
 	defer func() {
 		job.mu.Lock()
 		job.InProgress = false
@@ -2010,6 +2303,12 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 				"error":     jobErr,
 			}).Warn("index rebuild failed")
 		}
+	}()
+
+	defer func() {
+		v.indexMu.Lock()
+		v.dropRebuildLogLocked(indexKey, rebuildLog)
+		v.indexMu.Unlock()
 	}()
 
 	// If no factory is available, we cannot rebuild
@@ -2104,6 +2403,9 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 	// published, and VectorsProcessed counts only the vectors inserted.
 	insertAll := func(vecs []*interfaces.VectorValue) error {
 		for _, vec := range vecs {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if err := newIndex.Insert(vec.ID, vec.Embedding); err != nil {
 				return err
 			}
@@ -2182,6 +2484,18 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 	if _, err := rebuildLog.replayFrom(newIndex); err != nil {
 		v.indexMu.Unlock()
 		return insertFailed(err)
+	}
+	// A cancelled rebuild leaves the previous index in use.
+	if err := ctx.Err(); err != nil {
+		v.indexMu.Unlock()
+		job.mu.Lock()
+		job.Error = err
+		job.mu.Unlock()
+		return &qbErrors.QBError{
+			Code: qbErrors.ErrInternal,
+			Op:   "vector.performIndexRebuild",
+			Err:  &api.OperationFailedError{Operation: "publish rebuilt index", Cause: err},
+		}
 	}
 	v.indexes[indexKey] = newIndex
 	v.dropRebuildLogLocked(indexKey, rebuildLog)
@@ -2686,6 +3000,17 @@ func (v *vectorService) CompactNamespace(ctx context.Context, req *CompactNamesp
 		}
 	}
 
+	// Register an asynchronous compaction before its job exists, so a
+	// service that closed meanwhile leaves no job that never runs.
+	var jobCtx context.Context
+	var endJob func()
+	if req.Async {
+		var ok bool
+		if jobCtx, endJob, ok = v.beginJob(ctx); !ok {
+			return nil, v.closedError("vector.CompactNamespace")
+		}
+	}
+
 	// Generate operation ID
 	operationID := uuid.New().String()
 
@@ -2712,7 +3037,8 @@ func (v *vectorService) CompactNamespace(ctx context.Context, req *CompactNamesp
 	// If async, start background compaction
 	if req.Async {
 		go func() {
-			if err := v.performCompaction(context.WithoutCancel(ctx), operationID, scopedNamespace); err != nil {
+			defer endJob()
+			if err := v.performCompaction(jobCtx, operationID, scopedNamespace); err != nil {
 				v.logger.WithFields(map[string]interface{}{
 					"operation_id": operationID,
 					"namespace":    req.Namespace,
@@ -2782,8 +3108,13 @@ func (v *vectorService) performCompaction(ctx context.Context, operationID, name
 		preSizeBytes = conv.ClampUint64ToInt64(preStats.SizeBytes)
 	}
 
-	// Trigger compaction on storage
-	if err := v.storage.Compact(ctx, namespace); err != nil {
+	// Trigger compaction on storage. A cancelled compaction makes no further
+	// storage call, whatever the storage answered.
+	err := v.storage.Compact(ctx, namespace)
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
 		job.mu.Lock()
 		job.Error = err
 		job.mu.Unlock()

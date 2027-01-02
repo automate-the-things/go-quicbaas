@@ -20,6 +20,7 @@ import (
 	"time"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // =============================================================================
@@ -45,6 +46,17 @@ func NewServiceClosedError(op, service string) *dberrors.QBError {
 	}
 }
 
+// NewUnimplementedOperationError creates a QBError for an operation this build
+// accepts but has no implementation of. The operation is named so the caller
+// learns which request did no work.
+func NewUnimplementedOperationError(op, operation string) *dberrors.QBError {
+	return &dberrors.QBError{
+		Code: dberrors.ErrUnimplemented,
+		Op:   op,
+		Err:  &NotImplementedError{Feature: operation},
+	}
+}
+
 // CrossTenantAccessError indicates an attempt to access a resource belonging to another tenant.
 type CrossTenantAccessError struct{}
 
@@ -59,6 +71,23 @@ func NewCrossTenantAccessError(op string) *dberrors.QBError {
 		Code: dberrors.ErrForbidden,
 		Op:   op,
 		Err:  &CrossTenantAccessError{},
+	}
+}
+
+// NewWriterClassRefusedError creates a QBError for a write refused because
+// its writer class does not manage the object: an ErrConflict whose message
+// names the op, the object and both writer records, and that matches
+// writerclass.ErrRefused and unwraps to refused under errors.As, so a
+// client tells it from another conflict. A nil refused is still the
+// refusal, naming no object.
+func NewWriterClassRefusedError(op string, refused *writerclass.RefusedError) *dberrors.QBError {
+	if refused == nil {
+		refused = &writerclass.RefusedError{}
+	}
+	return &dberrors.QBError{
+		Code: dberrors.ErrConflict,
+		Op:   op,
+		Err:  refused,
 	}
 }
 

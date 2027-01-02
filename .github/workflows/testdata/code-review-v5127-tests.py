@@ -31,6 +31,15 @@ import subprocess
 import sys
 import tempfile
 
+# v5.21.0: cr_facts (the forge's trees and dependency blobs) and cr_gen_re (no generated file verified) are stubbed in this suite: every changed path is a
+# regular file at both commits and every dependency change a version bump. code-review-v5210-tests.py runs the
+# real one against a stub forge.
+CR_FACTS_STUB = r"""cr_facts() { jq -c '[.[]? | objects | .filename, .previous_filename | strings] as $n
+  | {modes: ($n | map({key: ., value: {base: {mode: "100644"}, head: {mode: "100644"}}}) | from_entries),
+     deps: ($n | map({key: ., value: "pass"}) | from_entries)}' "$1" 2>/dev/null || echo null; }
+cr_gen_re() { :; }
+"""
+
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
 # v5.20.0: the version history ships beside the workflow (CHANGELOG-code-review.md);
@@ -40,7 +49,7 @@ CHANGELOG = _CL.read_text().split("```text\n", 1)[-1].rsplit("```", 1)[0] if _CL
 _ENV = WORKFLOW.read_text()
 
 
-# v5.19.0 (Tenant review B1): the head approval's env, HEAD_APPROVAL_JQ and
+# v5.19.0 (B1): the head approval's env, HEAD_APPROVAL_JQ and
 # its inputs, read from the workflow; every approval_of reads it.
 def head_env(src):
     out = {}
@@ -54,12 +63,23 @@ def head_env(src):
     # v5.20.1: skip_cause, which both gates eval (CR_SKIP_SH in the workflow env).
     m = re.search(r"\n  CR_SKIP_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
     out["CR_SKIP_SH"] = "".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else ""
+    # v5.21.0: the not-code split (NOT_CODE_SH, eval'd by the code steps and both gates); the commit status
+    # `Code Review` is stubbed here (code-review-v5210-tests.py runs the real one).
+    m = re.search(r"\n  NOT_CODE_SH: \|\n((?:    [^\n]*\n|\n)+?)(?=  \S|\S)", src)
+    out["NOT_CODE_SH"] = ("".join(l[4:] + "\n" for l in m.group(1).split("\n")) if m else "") + CR_FACTS_STUB
+    out["CR_STATUS_SH"] = "cr_status() { :; }; cr_gate_trap() { :; }"
     out["SENSITIVE_REPO_SH"] = "cr_repo_paths() { SENSITIVE_REPO_PATHS=; export SENSITIVE_REPO_PATHS; }"
+    # v5.21.0 (second review, A): cr_held, which every approval site runs, and cr_sensitive read these.
+    for k in ("NON_CODE_PATHS", "REVIEWED_PATHS", "CONFIG_ONLY_EXCLUDE"):
+        m = re.search(r"\n  " + k + r": '([^']*)'\n", src)
+        out[k] = m.group(1) if m else ""
+    # A direct cr_head_approval reads no held dependency file; a step that runs cr_held sets its own.
+    out["CR_HELD"] = "[]"
     return out
 
 
 HEAD_ENV = head_env(_ENV)
-# The Tenant as GitHub's review API names it: its App's bot account, by id.
+# The second approver as GitHub's review API names it: an App's bot account, by id.
 TENANT_USER = {"login": "automatethethings-agent[bot]", "id": int(HEAD_ENV["TENANT_APPROVER_ID"] or 0), "type": "Bot"}
 NON_CODE = re.search(r"\n  NON_CODE_PATHS: '([^']*)'\n", _ENV).group(1)
 # v5.14.7: the paths never read as no-code, which the code step and the gates read with NON_CODE_PATHS.
@@ -147,6 +167,13 @@ for glob, c, b in json.loads(os.environ["FAKE_ROUTES"]):
     if fnmatch.fnmatchcase(req, glob):
         code, body = c, b
         break
+# v5.21.0: a change no model reviews passes on a green CI Gate; green unless a route says otherwise.
+# v5.21.0: the commit status Code Review (CR_STATUS_SH) is accepted unless a route says otherwise.
+if body == '{"message":"no route"}' and "/statuses/" in path:
+    code, body = 201, "{}"
+if body == '{"message":"no route"}' and "/check-runs?check_name=CI%20Gate" in path:
+    code, body = 200, json.dumps({"check_runs": [{"id": 1, "name": "CI Gate", "app": {"slug": "github-actions"},
+                                                  "status": "completed", "conclusion": "success"}]})
 if out:
     open(out, "w").write(body)
 else:
@@ -244,7 +271,7 @@ def main():
           "S2 the gate's permissions give actions: write")
     names = re.findall(r"\n      - name: ([^\n]*)", gate)
     check(names == [STEP1, STEP2], f"S3 the handoff is the gate's second and last step ({names})")
-    check(re.search(r"(?:^|\n)        if: success\(\) && env\.FORGE == 'github'\n", s2_text) is not None,
+    check(re.search(r"(?:^|\n)        if: success\(\) && env\.FORGE == 'github'(?: && steps\.require\.outputs\.waiting != 'true')?\n", s2_text) is not None,
           "S4 the handoff runs only after a pass, only on GitHub")
     writes = re.findall(r"api (POST|PUT|PATCH|DELETE) \"([^\"]*)\"", s2)
     check(writes == [("POST", "/actions/jobs/$gate/rerun")], f"S5 the handoff's only write is the gate job re-run ({writes})")
@@ -266,7 +293,7 @@ def main():
     other = [(93, 503, "completed", f"Code Review: PR #8 into main at {HEAD}")]
     rc, out, reqs = run(s2, handoff_routes(other, {93: gate_jobs("failure")}))
     check(rc == 0 and not posts(reqs), f"H5 another PR's run on the same sha is left alone (rc {rc})")
-    # v5.12.11 (ruling 1079): a newer run still in progress is polled until
+    # v5.12.11: a newer run still in progress is polled until
     # it ends, never only warned about; H6 is superseded by
     # code-review-v51211-tests.py and applies only below it.
     v51211 = re.search(r"^# code-review-template: v5\.(?:12\.(?:1[1-9]|[2-9]\d)|1[3-9]\.|[2-9]\d\.|[6-9]\.)", src, re.M) is not None

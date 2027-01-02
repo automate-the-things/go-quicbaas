@@ -6,7 +6,7 @@ import "net/url"
 // registered one. Matching is exact string comparison, except that a
 // registered http redirect URI on the loopback IP literal 127.0.0.1 or [::1]
 // matches a request that differs from it only in the port: native apps bind
-// an ephemeral port at request time (draft-ietf-oauth-v2-1-16 §2.3.1,
+// an ephemeral port at request time (draft-ietf-oauth-v2-1-18 §2.3.1,
 // §8.4.2). The exception does not cover localhost or any other host name.
 func redirectURIMatches(registered, requested string) bool {
 	if registered == requested {

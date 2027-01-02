@@ -348,6 +348,9 @@ type HistoryOptions struct {
 	StartTime *time.Time
 	EndTime   *time.Time
 	Status    *JobStatus
+
+	// Cursor resumes a history from a previous JobHistoryResponse.NextCursor.
+	Cursor string
 }
 
 // JobHistoryResponse is the response from getting job history.
@@ -356,6 +359,8 @@ type JobHistoryResponse struct {
 	Executions []JobExecution
 	TotalCount int
 	HasMore    bool
+	// NextCursor is passed as HistoryOptions.Cursor to fetch the next page.
+	NextCursor string
 }
 
 // JobExecution represents a single execution of a job.
@@ -368,7 +373,9 @@ type JobExecution struct {
 	Duration    time.Duration
 	RetryCount  int
 	Error       string
-	// Message is the run's text message; Result holds the run's output bytes.
+	// Message is the handler's text message (JobResult.Message). Result is
+	// the handler's output bytes (JobResult.Output), empty when the run
+	// produced none; it never carries the message.
 	Message string
 	Result  []byte
 }

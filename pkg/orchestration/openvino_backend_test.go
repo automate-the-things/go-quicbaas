@@ -328,16 +328,15 @@ func TestStripThinking_KeepsTheAnswer(t *testing.T) {
 	}
 }
 
-// TestOpenVINOBackend_SpawnReportsItsContainer is the regression that took the
-// NPU off the fleet a second time.
+// TestOpenVINOBackend_SpawnReportsItsContainer: a spawn names the container it
+// created, or every session on this backend is refused.
 //
 // The container is created by THIS process's runtime, so the spawn response is
 // the only place its identity can come from, and the control plane refuses a
 // session that reports none — triage with "session ... is not containerized",
 // a delivery with "runs no container". An empty field is therefore
 // indistinguishable from having run no container at all, while one sits
-// running on the host. Measured 2026-09-16: every openvino triage job created
-// its container, reported no id, and was refused one second later.
+// running on the host.
 func TestOpenVINOBackend_SpawnReportsItsContainer(t *testing.T) {
 	runtime := &mockContainerRuntime{available: true, runID: "ctr-abc123"}
 	backend := NewOpenVINOBackend(OpenVINOBackendConfig{
@@ -385,16 +384,14 @@ func TestOpenVINOBackend_AnUnsandboxedSpawnReportsNoContainer(t *testing.T) {
 	}
 }
 
-// TestOpenVINOBackend_TheKeepAliveCommandSurvivesTheRuntimeMapping is the
-// regression for a container that started, returned an id, and was gone a
-// second later.
+// TestOpenVINOBackend_TheKeepAliveCommandSurvivesTheRuntimeMapping guards
+// against a container that starts, returns an id, and is gone a second later.
 //
 // The runtime maps only Entrypoint[0] onto `--entrypoint` and drops the rest,
-// so {"tail","-f","/dev/null"} in Entrypoint launched a BARE `tail`. With no
-// stdin it read EOF and exited immediately, and AutoRemove took the container
-// away — while the spawn had already returned an id, so the session looked
-// healthy until the first exec failed with "container: not found". Measured on
-// both bound projects 2026-09-16.
+// so {"tail","-f","/dev/null"} in Entrypoint launches a BARE `tail`. With no
+// stdin it reads EOF and exits immediately, and AutoRemove takes the container
+// away — while the spawn has already returned an id, so the session looks
+// healthy until the first exec fails with "container: not found".
 func TestOpenVINOBackend_TheKeepAliveCommandSurvivesTheRuntimeMapping(t *testing.T) {
 	runtime := &mockContainerRuntime{available: true, runID: "ctr-keepalive"}
 	backend := NewOpenVINOBackend(OpenVINOBackendConfig{
@@ -433,8 +430,8 @@ func TestOpenVINOBackend_TheKeepAliveCommandSurvivesTheRuntimeMapping(t *testing
 // TestOpenVINOBackend_TheSpawnEnvironmentReachesTheContainer: the environment
 // carries how the checkout authenticates and whom it trusts — the ssh agent
 // socket and the project's pinned host key among them. A container started
-// without it clones nothing, measured as "Host key verification failed" on
-// `git fetch origin main`, on both bound projects 2026-09-16.
+// without it clones nothing: git refuses the forge with "Host key verification
+// failed".
 func TestOpenVINOBackend_TheSpawnEnvironmentReachesTheContainer(t *testing.T) {
 	runtime := &mockContainerRuntime{available: true, runID: "ctr-env"}
 	backend := NewOpenVINOBackend(OpenVINOBackendConfig{

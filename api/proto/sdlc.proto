@@ -13,6 +13,7 @@ option go_package = "github.com/jeremyhahn/go-quicbaas/api/proto;proto";
 
 import "pkg/api/grpc/proto/qrdbv1/authz.proto";
 import "api/proto/agents.proto";
+import "api/proto/facets.proto";
 
 // =============================================================================
 // SDLCService — forge bindings and deliveries
@@ -240,6 +241,49 @@ message ClusteringPolicy {
     int32 max_size = 2;
 }
 
+// HookConfig is what a project's worker hooks need to know about it. Every
+// field is optional. The settings are stored, returned and reported by
+// conformance; nothing runs a command or locks a test yet.
+message HookConfig {
+    // format are the project's format commands, in order; a blank entry is
+    // refused.
+    repeated string format     = 1;
+    // lint are the project's lint commands, in order; a blank entry is
+    // refused.
+    repeated string lint       = 2;
+    // bug_labels are the forge labels that mark an issue as a bug.
+    repeated string bug_labels = 3;
+    // test_paths are the paths of the repository that hold its tests.
+    repeated string test_paths = 4;
+}
+
+// SessionTelemetryPolicy says where a project's agent sessions export their
+// OpenTelemetry metrics and events.
+message SessionTelemetryPolicy {
+    // endpoint is the OTLP collector's base URL, https and without
+    // credentials, query or fragment; empty exports nothing.
+    string endpoint = 1;
+    // protocol is "grpc", "http/protobuf" or "http/json"; empty takes
+    // "http/protobuf".
+    string protocol = 2;
+}
+
+// ManagedSettingsPolicy is what a project's agent sessions are never allowed
+// to do.
+message ManagedSettingsPolicy {
+    // deny are Claude Code permission rules, "Tool" or "Tool(specifier)".
+    repeated string deny = 1;
+}
+
+// SecurityScanPolicy says whether a project's repository gets a weekly
+// security scan issue.
+message SecurityScanPolicy {
+    // weekly files the week's scan issue once per ISO week (UTC).
+    bool            weekly = 1;
+    // labels are put on the scan issue; each must exist in the repository.
+    repeated string labels = 2;
+}
+
 // ProjectBinding attaches a forge repository and its delivery policy to a
 // project.
 message ProjectBinding {
@@ -300,6 +344,28 @@ message ProjectBinding {
     // repository may hold (SF-TR-01); a pull request opened at the cap stays
     // draft. Required and positive: there is no default.
     int32 open_pr_cap                 = 23;
+
+    // hooks are the settings of the project's worker hooks; unset when the
+    // binding names none. A bind replaces the whole record, so a bind without
+    // hooks clears them, and a transport that did not carry them would erase
+    // them on a rebind.
+    HookConfig hooks                  = 24;
+
+    // autonomy is how far the pipeline takes a delivery without a person:
+    // "review" stops at the reviewed pull request, "merge" merges it, and
+    // "production" merges it and then waits for a ruler to authorize the merged
+    // commit. Empty is "merge" with no tier named. A bind replaces the whole
+    // record, so a transport that did not carry it would drop the tier on a
+    // rebind.
+    string autonomy                   = 25;
+
+    // telemetry, managed_settings and security_scan are the project's session
+    // telemetry, its deny rules and its weekly security scan; each is unset
+    // when the binding states none. A bind replaces the whole record, so a
+    // transport that did not carry them would clear them on a rebind.
+    SessionTelemetryPolicy telemetry        = 26;
+    ManagedSettingsPolicy  managed_settings = 27;
+    SecurityScanPolicy     security_scan    = 28;
 }
 
 // PullRequest is the pull request an attempt opened.
@@ -824,11 +890,6 @@ message ListAttentionRequest {
     string q          = 7;
 }
 
-// FacetCounts is how many records carry each value of one faceted field.
-message FacetCounts {
-    map<string, int32> counts = 1;
-}
-
 // ListAttentionResponse is one page of the inbox with the paging envelope.
 // next_offset is zero on the last page.
 message ListAttentionResponse {
@@ -837,7 +898,7 @@ message ListAttentionResponse {
     int32 limit                        = 3;
     int32 offset                       = 4;
     int32 next_offset                  = 5;
-    map<string, FacetCounts> facets    = 6;
+    map<string, quicbaas.common.v1.FacetCounts> facets = 6;
 }
 
 // ResolveAttentionRequest applies one decision to one parked task. answer is

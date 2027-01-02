@@ -15,27 +15,25 @@ package signalbridge
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
 )
 
-// attachmentPromotionThreshold is the byte size above which a tool
-// result is uploaded as a Signal attachment instead of inlined. 2 MB
-// matches the requirements document.
-const attachmentPromotionThreshold = 2 * 1024 * 1024
+// maxToolResult is the byte size above which nothing of a tool result is
+// shown: the message gives its size and says that it is not sent. The bridge
+// sends text only, so there is no attachment to put it in.
+const maxToolResult = 2 * 1024 * 1024
 
 // maxInlineToolArgs bounds the length of rendered tool arguments in a
 // "🔧 <tool>(<args>)" line. Longer blobs are truncated with an ellipsis.
 const maxInlineToolArgs = 256
 
-// maxInlineToolResult bounds the inline rendering of successful tool
-// results. Applies even when the raw result is smaller than
-// attachmentPromotionThreshold — keeps conversations readable.
+// maxInlineToolResult bounds how much of a tool result of at most
+// maxToolResult bytes is shown. A longer one is cut there and ends with an
+// ellipsis, which keeps conversations readable.
 const maxInlineToolResult = 1024
 
 // maxInlineThought bounds the inline rendering of an agent
@@ -44,7 +42,7 @@ const maxInlineToolResult = 1024
 const maxInlineThought = 512
 
 // Sender is the narrow subset of SignalClient the translator uses.
-// Defined as an interface so tests can swap in a FakeSender that
+// Defined as an interface so tests can swap in a fakeSender that
 // records Send/Edit calls.
 type Sender interface {
 	Send(ctx context.Context, msg OutboundMessage) error
@@ -91,8 +89,8 @@ func (t *EventTranslator) Translate(ctx context.Context, conversationID string, 
 	if env == nil {
 		return newError(op, ErrKindInvalidInput, "envelope required")
 	}
-	var evt orchestration.SessionEvent
-	if err := json.Unmarshal(env.PayloadJSON, &evt); err != nil {
+	evt, err := env.Event()
+	if err != nil {
 		return wrapError(op, ErrKindInvalidInput, err, "decode envelope payload")
 	}
 
@@ -103,34 +101,33 @@ func (t *EventTranslator) Translate(ctx context.Context, conversationID string, 
 	if !ok {
 		return nil
 	}
-	return handler(ctx, t, conversationID, kind, prefs, &evt)
+	return handler(ctx, t, conversationID, kind, prefs, evt)
 }
 
 // translatorHandler is the shape of a per-event-kind handler. Map-based
 // dispatch matches the CLAUDE.md guidance (O(1) lookup) and keeps the
 // Translate function a one-liner.
-type translatorHandler func(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestration.SessionEvent) error
+type translatorHandler func(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestratorSDK.SessionEvent) error
 
-// eventHandlers is the dispatch table. Unknown kinds fall through to
-// a no-op because new kinds added upstream should not break older
-// bots.
-var eventHandlers = map[orchestration.SessionEventKind]translatorHandler{
-	orchestration.KindAssistantChunk:  handleAssistantChunk,
-	orchestration.KindAgentThought:    handleAgentThought,
-	orchestration.KindToolInvocation:  handleToolInvocation,
-	orchestration.KindToolResult:      handleToolResult,
-	orchestration.KindFileOp:          handleFileOp,
-	orchestration.KindSystemMessage:   handleSystemMessage,
-	orchestration.KindOperatorJoined:  handleOperatorJoined,
-	orchestration.KindOperatorLeft:    handleOperatorLeft,
-	orchestration.KindSessionClosed:   handleSessionClosed,
-	orchestration.KindPromptSubmitted: handlePromptSubmitted,
-	orchestration.KindSessionResumed:  handleSessionResumed,
+// eventHandlers is the dispatch table. A kind without a handler sends
+// nothing, so a kind added upstream does not break an older bot.
+// KindPromptSubmitted has none on purpose: an operator's prompt is not echoed.
+var eventHandlers = map[orchestratorSDK.SessionEventKind]translatorHandler{
+	orchestratorSDK.KindAssistantChunk: handleAssistantChunk,
+	orchestratorSDK.KindAgentThought:   handleAgentThought,
+	orchestratorSDK.KindToolInvocation: handleToolInvocation,
+	orchestratorSDK.KindToolResult:     handleToolResult,
+	orchestratorSDK.KindFileOp:         handleFileOp,
+	orchestratorSDK.KindSystemMessage:  handleSystemMessage,
+	orchestratorSDK.KindOperatorJoined: handleOperatorJoined,
+	orchestratorSDK.KindOperatorLeft:   handleOperatorLeft,
+	orchestratorSDK.KindSessionClosed:  handleSessionClosed,
+	orchestratorSDK.KindSessionResumed: handleSessionResumed,
 }
 
 // handleAssistantChunk coalesces streamed chunks into a single rolling
 // Signal message via Edit, and finalizes on stop_reason.
-func handleAssistantChunk(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestration.SessionEvent) error {
+func handleAssistantChunk(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestratorSDK.SessionEvent) error {
 	if evt.AssistantChunk == nil {
 		return nil
 	}
@@ -152,12 +149,9 @@ func handleAssistantChunk(ctx context.Context, t *EventTranslator, conversationI
 	state := t.manager.Get(conversationID, kind)
 	rolling := state.RollingMsgTimestamp
 	if rolling == 0 {
-		// Start a new rolling message. Send inserts with Timestamp==0
-		// which SignalClient fills in. We need to know the assigned
-		// timestamp so Edit can reference it — we pre-assign one here
-		// by letting Send allocate. To recover the allocated
-		// timestamp, we pre-compute it client-side.
-		ts := nextRollingTimestamp(t)
+		// Start a new rolling message. Its timestamp is chosen here and not
+		// left to Send, because Edit names the message by it.
+		ts := clockNowMilli()
 		msg := OutboundMessage{
 			ConversationID: conversationID,
 			Kind:           kind,
@@ -191,18 +185,10 @@ func handleAssistantChunk(ctx context.Context, t *EventTranslator, conversationI
 	return nil
 }
 
-// nextRollingTimestamp produces a placeholder timestamp for rolling
-// messages. The translator tracks these so Edit targets are stable;
-// they do not need to collide-avoid against SignalClient's own stream
-// because the translator hands fully-specified messages to Send.
-func nextRollingTimestamp(t *EventTranslator) int64 {
-	return clockNowMilli()
-}
-
 // handleAgentThought renders an agent chain-of-thought fragment as a
 // short 💭 line. Thoughts share the ToolDetails verbosity knob because
 // both expose agent internals rather than the final answer.
-func handleAgentThought(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestration.SessionEvent) error {
+func handleAgentThought(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestratorSDK.SessionEvent) error {
 	if !prefs.ToolDetails || evt.Thought == nil || evt.Thought.Text == "" {
 		return nil
 	}
@@ -220,7 +206,7 @@ func handleAgentThought(ctx context.Context, t *EventTranslator, conversationID 
 
 // handleToolInvocation sends the 🔧 line and records its timestamp so
 // the matching tool_result can reply-thread.
-func handleToolInvocation(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestration.SessionEvent) error {
+func handleToolInvocation(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestratorSDK.SessionEvent) error {
 	if !prefs.ToolDetails || evt.ToolInvocation == nil {
 		return nil
 	}
@@ -242,9 +228,10 @@ func handleToolInvocation(ctx context.Context, t *EventTranslator, conversationI
 	return t.manager.RecordInvocation(conversationID, inv.InvocationID, ts)
 }
 
-// handleToolResult replies to the invocation marker, promotes > 2MB
-// results to attachments, and prefixes errors with ❌.
-func handleToolResult(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestration.SessionEvent) error {
+// handleToolResult replies to the invocation marker with the start of the
+// result, or with its size alone when it is over maxToolResult, and prefixes
+// errors with ❌.
+func handleToolResult(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestratorSDK.SessionEvent) error {
 	if !prefs.ToolDetails || evt.ToolResult == nil {
 		return nil
 	}
@@ -263,14 +250,8 @@ func handleToolResult(ctx context.Context, t *EventTranslator, conversationID st
 		prefix = "❌ ERROR "
 	}
 
-	if len(content) > attachmentPromotionThreshold {
-		msg.Body = prefix + fmt.Sprintf("(%d bytes, attached)", len(content))
-		msg.Attachments = []Attachment{{
-			ContentType: "text/plain",
-			Filename:    "tool_result.txt",
-			Bytes:       []byte(content),
-			Size:        int64(len(content)),
-		}}
+	if len(content) > maxToolResult {
+		msg.Body = prefix + fmt.Sprintf("(%d bytes, not sent: over the %d MiB limit)", len(content), maxToolResult>>20)
 	} else {
 		inline := content
 		if len(inline) > maxInlineToolResult {
@@ -282,7 +263,7 @@ func handleToolResult(ctx context.Context, t *EventTranslator, conversationID st
 }
 
 // handleFileOp emits a 📝 line for file mutations.
-func handleFileOp(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestration.SessionEvent) error {
+func handleFileOp(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestratorSDK.SessionEvent) error {
 	if !prefs.FileOps || evt.FileOp == nil {
 		return nil
 	}
@@ -301,7 +282,7 @@ func handleFileOp(ctx context.Context, t *EventTranslator, conversationID string
 
 // handleSystemMessage renders orchestrator-internal messages with a
 // level-appropriate emoji.
-func handleSystemMessage(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestration.SessionEvent) error {
+func handleSystemMessage(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestratorSDK.SessionEvent) error {
 	if evt.System == nil {
 		return nil
 	}
@@ -325,7 +306,7 @@ var levelEmojis = map[string]string{
 	"error": "🛑",
 }
 
-func handleOperatorJoined(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestration.SessionEvent) error {
+func handleOperatorJoined(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestratorSDK.SessionEvent) error {
 	if evt.OperatorJoined == nil {
 		return nil
 	}
@@ -341,7 +322,7 @@ func handleOperatorJoined(ctx context.Context, t *EventTranslator, conversationI
 	})
 }
 
-func handleOperatorLeft(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestration.SessionEvent) error {
+func handleOperatorLeft(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestratorSDK.SessionEvent) error {
 	if evt.OperatorLeft == nil {
 		return nil
 	}
@@ -357,7 +338,7 @@ func handleOperatorLeft(ctx context.Context, t *EventTranslator, conversationID 
 	})
 }
 
-func handleSessionClosed(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestration.SessionEvent) error {
+func handleSessionClosed(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestratorSDK.SessionEvent) error {
 	if evt.Closed == nil {
 		return nil
 	}
@@ -376,14 +357,7 @@ func handleSessionClosed(ctx context.Context, t *EventTranslator, conversationID
 	})
 }
 
-func handlePromptSubmitted(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestration.SessionEvent) error {
-	// We do not echo operator prompts back — Signal already shows them
-	// in the originating conversation. But if verbose mode is enabled
-	// we could, in a future iteration, mirror lead-agent prompts.
-	return nil
-}
-
-func handleSessionResumed(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestration.SessionEvent) error {
+func handleSessionResumed(ctx context.Context, t *EventTranslator, conversationID string, kind ConversationKind, prefs VerbosityPrefs, evt *orchestratorSDK.SessionEvent) error {
 	if evt.Resumed == nil {
 		return nil
 	}

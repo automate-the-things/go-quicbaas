@@ -221,7 +221,7 @@ func TestStartKMSLifecycle_DisabledSkips(t *testing.T) {
 func TestStartSecretsLifecycle_DisabledSkips(t *testing.T) {
 	t.Parallel()
 
-	srv := withTempServer(t)
+	srv := withSecretsTestNode(t, withTempServer(t))
 	srv.config.Secrets.Enabled = false
 	require.NoError(t, srv.startSecrets())
 }
@@ -229,7 +229,7 @@ func TestStartSecretsLifecycle_DisabledSkips(t *testing.T) {
 func TestStartSecretsLifecycle_EnabledCreatesManager(t *testing.T) {
 	t.Parallel()
 
-	srv := withTempServer(t)
+	srv := withSecretsTestNode(t, withTempServer(t))
 	srv.config.Secrets.Enabled = true
 
 	require.NoError(t, srv.startSecrets())
@@ -281,7 +281,7 @@ func TestStartServiceLifecycle_MemoryBackend(t *testing.T) {
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	require.NoError(t, srv.startService())
 	assert.NotNil(t, srv.quicBaaSService)
@@ -306,7 +306,7 @@ func TestStartServiceLifecycle_InvalidMode(t *testing.T) {
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.startService()
 	assert.NoError(t, err, "startService accepts any mode; mode validation is in initialize()")
@@ -330,7 +330,7 @@ func TestStartServiceLifecycle_WithCacheEnabled(t *testing.T) {
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	require.NoError(t, srv.startService())
 	assert.NotNil(t, srv.cacheManager)
@@ -352,7 +352,7 @@ func TestStartServiceLifecycle_WithSchedulerConfig(t *testing.T) {
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	require.NoError(t, srv.startService())
 	assert.NotNil(t, srv.quicBaaSService)

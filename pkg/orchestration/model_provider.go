@@ -16,6 +16,7 @@ package orchestration
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 )
 
 // =============================================================================
@@ -34,10 +35,40 @@ type ModelProvider string
 // ModelProviderOllama is a model an ollama server serves.
 const ModelProviderOllama ModelProvider = "ollama"
 
-// localModelProviders are the providers whose models run on a server the
-// fleet operates, reached with no provider account.
-var localModelProviders = map[ModelProvider]bool{
+// defaultLocalModelProviders are the providers whose models run on a server
+// the fleet operates, reached with no provider account, until a node installs
+// its own (UseLocalModelProviders).
+var defaultLocalModelProviders = map[ModelProvider]bool{
 	ModelProviderOllama: true,
+}
+
+// installedLocalModelProviders is the set UseLocalModelProviders installed;
+// nil before, which reads defaultLocalModelProviders.
+var installedLocalModelProviders atomic.Pointer[map[ModelProvider]bool]
+
+// UseLocalModelProviders installs the providers whose models run on a server
+// the fleet operates, replacing the default set whole: a provider it does not
+// name is not local, so a spawn on its models resolves a pooled account. The
+// SDLC module installs the local providers of its configuration
+// (sdlc.inference), so a provider the node configures as local is one the
+// engine spawns on with no account.
+func UseLocalModelProviders(providers []ModelProvider) {
+	set := make(map[ModelProvider]bool, len(providers))
+	for _, provider := range providers {
+		if id := ModelProvider(strings.ToLower(strings.TrimSpace(string(provider)))); id != "" {
+			set[id] = true
+		}
+	}
+	installedLocalModelProviders.Store(&set)
+}
+
+// localModelProviders returns the installed set, or the default before one is
+// installed.
+func localModelProviders() map[ModelProvider]bool {
+	if set := installedLocalModelProviders.Load(); set != nil {
+		return *set
+	}
+	return defaultLocalModelProviders
 }
 
 // providerRoutedBackends are the backends that route a turn by its model's
@@ -59,7 +90,7 @@ func ModelProviderOf(model string) ModelProvider {
 
 // Local reports whether the provider's models run on a server the fleet
 // operates, so a spawn on one needs no provider account.
-func (p ModelProvider) Local() bool { return localModelProviders[p] }
+func (p ModelProvider) Local() bool { return localModelProviders()[p] }
 
 // Ref names model on this provider: "<provider>/<model>". A model already
 // carrying this provider's prefix is returned as it is; any other name —
@@ -76,7 +107,13 @@ func (p ModelProvider) Ref(model string) string {
 // SpawnNeedsNoAccount reports whether a spawn of backend on model runs on a
 // local provider and so needs no pooled provider account.
 func SpawnNeedsNoAccount(backend, model string) bool {
-	return providerRoutedBackends[backend] && ModelProviderOf(model).Local()
+	return RoutesByModelProvider(backend) && ModelProviderOf(model).Local()
+}
+
+// RoutesByModelProvider reports whether backend routes a turn by its model's
+// provider prefix, so a model server can be handed to it as that provider.
+func RoutesByModelProvider(backend string) bool {
+	return providerRoutedBackends[strings.TrimSpace(backend)]
 }
 
 // ACPModelProvider is a model server a provider-routed CLI on this node can

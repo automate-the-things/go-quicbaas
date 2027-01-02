@@ -79,7 +79,7 @@ func TestServer_StartWatchBridge_TT_StartFailurePropagates(t *testing.T) {
 	srv.config.Server.Embedded = true
 
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 	require.NoError(t, srv.startService())
 	require.NoError(t, srv.startMessaging())
 
@@ -101,7 +101,7 @@ func TestServer_StartGRPCServer_TT_RoutingValidationFailurePropagates(t *testing
 	srv.config.Server.Embedded = false
 
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 	require.NoError(t, srv.startService())
 
 	sentinel := errors.New("invalid shard routing")
@@ -212,7 +212,7 @@ func TestServer_StartKMS_TT_BackendConstructFailurePropagates(t *testing.T) {
 // a secrets-manager construction failure as an operation-failed error.
 func TestServer_StartSecrets_TT_ManagerFailurePropagates(t *testing.T) {
 	saveAndRestoreSeams(t)
-	srv := withTempServer(t)
+	srv := withSecretsTestNode(t, withTempServer(t))
 
 	sentinel := errors.New("secrets manager init failed")
 	newSecretsMgr = func(_ *secrets.ManagerOptions) (*secrets.Manager, error) {
@@ -249,7 +249,7 @@ func TestServer_StartOrchestration_TT_FullWiring(t *testing.T) {
 	srv.config.Orchestration.Enabled = true
 
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 	require.NoError(t, srv.startService(), "service facade must wire so orchestration has a project store")
 	require.NotNil(t, srv.qrdbClient, "qrdb client must be available for the workflow persistor branch")
 
@@ -313,7 +313,7 @@ func TestServer_StartOrchestration_TT_OllamaBackend(t *testing.T) {
 	srv.config.Orchestration.Enabled = true
 
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 	require.NoError(t, srv.startService())
 
 	ollamaCfg := config.DefaultOllamaConfig()
