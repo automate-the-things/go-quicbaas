@@ -62,16 +62,10 @@ server:
 
 raft:
   node_id: 1
-  election_rtt: 5
-  heartbeat_rtt: 1
   snapshot_entries: 1000
   compaction_overhead: 500
-  request_timeout: 3s
-  rtt_millisecond: 100
   raft_address: "127.0.0.1:63000"
   listen_address: "0.0.0.0:63000"
-  mutual_tls: false
-  enable_metrics: true
 
 storage:
   data_dir: "/data"

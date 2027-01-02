@@ -271,6 +271,7 @@ type giteaContent struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
 	Type string `json:"type"`
+	SHA  string `json:"sha"`
 }
 
 // RepoFiles implements ForgeOnboarding.
@@ -324,6 +325,7 @@ func (g *GiteaBackend) RepoFiles(ctx context.Context, repo RepoRef, ref, dir str
 			Path:  entry.Path,
 			Name:  entry.Name,
 			IsDir: entry.Type == "dir",
+			ID:    entry.SHA,
 		})
 	}
 	return files, nil

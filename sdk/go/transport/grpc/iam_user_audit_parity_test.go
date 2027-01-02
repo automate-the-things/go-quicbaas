@@ -275,14 +275,14 @@ func TestIAMUnmappedVerbs_RefusedWithoutAServerCall(t *testing.T) {
 				TenantID: "acme", Before: time.Now(), Confirm: true,
 			})
 		},
-		// Waiting on the coordinator ruling #1564.
+		// No server RPC returns the effective permissions of a subject.
 		"Policy.GetEffectivePermissions": func(tr transport.Transport) error {
 			_, err := iam.NewPolicyClient(tr).GetEffectivePermissions(ctx, "acme", &iam.EffectivePermissionsRequest{
 				Subject: iam.Subject{ID: "u-1"},
 			})
 			return err
 		},
-		// Waiting on the coordinator ruling #1564.
+		// No server RPC refreshes the last activity of an IAM session.
 		"Session.Touch": func(tr transport.Transport) error {
 			return iam.NewSessionClient(tr).Touch(ctx, "s-1")
 		},

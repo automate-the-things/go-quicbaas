@@ -203,8 +203,9 @@ func parseSettings(trimmed, raw string) Intent {
 	return intent
 }
 
-// splitFirstToken splits on the first run of whitespace, returning
-// (first, rest). Both are right-trimmed.
+// splitFirstToken skips leading spaces and tabs and splits s at the first
+// whitespace after them, returning (first, rest). The rest is not trimmed: it
+// starts with the whitespace it was split at.
 func splitFirstToken(s string) (string, string) {
 	s = strings.TrimLeft(s, " \t")
 	for i, r := range s {

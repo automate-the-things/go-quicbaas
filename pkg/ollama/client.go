@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 const (
@@ -112,12 +113,14 @@ func NewClient(cfg ClientConfig) *Client {
 	// Create HTTP client with connection pooling
 	httpClient := &http.Client{
 		Timeout: cfg.Timeout,
-		Transport: &http.Transport{
+		Transport: sdktransport.RefuseBelowTLS13(&http.Transport{
+			TLSClientConfig:     sdktransport.TLS13ClientConfig(nil),
+			ForceAttemptHTTP2:   true,
 			MaxIdleConns:        10,
 			MaxIdleConnsPerHost: 10,
 			IdleConnTimeout:     90 * time.Second,
 			DisableKeepAlives:   false,
-		},
+		}),
 	}
 
 	return &Client{

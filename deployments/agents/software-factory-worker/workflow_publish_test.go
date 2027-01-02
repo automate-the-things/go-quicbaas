@@ -16,6 +16,7 @@ package softwarefactoryworker
 import (
 	"archive/tar"
 	"bytes"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -521,8 +522,9 @@ cp "$FAKE_IMAGE_TAR" "$4"
 
 // fakeSecretTrivyScript records its argv and, when the last argument is a
 // directory, the files under it (the step's EXIT trap removes them once the
-// step ends). Given --output <file>, it writes $FAKE_TRIVY_REPORT there. Then
-// it exits $FAKE_TRIVY_EXIT.
+// step ends). It reads each of those files and exits 3 when a folder or a file
+// cannot be read, as trivy fs fails on a walk error. Given --output <file>, it
+// writes $FAKE_TRIVY_REPORT there. Then it exits $FAKE_TRIVY_EXIT.
 const fakeSecretTrivyScript = `#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_TRIVY_LOG"
 last=
@@ -535,6 +537,10 @@ for arg in "$@"; do
 done
 if [ -n "$last" ] && [ -d "$last" ]; then
   (cd "$last" && find . -type f | sort) >> "$FAKE_TRIVY_LOG"
+  if ! (cd "$last" && find . -type f -exec cat {} + > /dev/null); then
+    echo "fake trivy: cannot read every file under $last" >&2
+    exit 3
+  fi
 fi
 if [ -n "$out" ]; then printf '%s' "$FAKE_TRIVY_REPORT" > "$out"; fi
 exit "${FAKE_TRIVY_EXIT:-0}"
@@ -544,6 +550,19 @@ exit "${FAKE_TRIVY_EXIT:-0}"
 // and an entry for each parent directory.
 func layerTar(t *testing.T, files map[string]string) []byte {
 	t.Helper()
+	return layerTarModes(t, files, nil)
+}
+
+// layerTarModes is layerTar with the modes of the folders and files named in
+// modes, by their path without a trailing slash.
+func layerTarModes(t *testing.T, files map[string]string, modes map[string]int64) []byte {
+	t.Helper()
+	mode := func(name string, def int64) int64 {
+		if m, ok := modes[name]; ok {
+			return m
+		}
+		return def
+	}
 	names := make([]string, 0, len(files))
 	for name := range files {
 		names = append(names, name)
@@ -562,12 +581,12 @@ func layerTar(t *testing.T, files map[string]string) []byte {
 				continue
 			}
 			dirs[d] = true
-			if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: d + "/", Mode: 0o755}); err != nil {
+			if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: d + "/", Mode: mode(d, 0o755)}); err != nil {
 				t.Fatal(err)
 			}
 		}
 		body := files[name]
-		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: name, Mode: 0o644, Size: int64(len(body))}); err != nil {
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: name, Mode: mode(name, 0o644), Size: int64(len(body))}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := tw.Write([]byte(body)); err != nil {
@@ -578,6 +597,28 @@ func layerTar(t *testing.T, files map[string]string) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+// cleanWritable gives the owner back full access to every folder under dir
+// when the test ends, before t.TempDir removes dir: folders a failed step left
+// behind would otherwise add a removal error to the step's own failure. Call it
+// after t.TempDir.
+func cleanWritable(t *testing.T, dir string) {
+	t.Helper()
+	t.Cleanup(func() {
+		err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				return os.Chmod(p, 0o700)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Errorf("make %s writable again: %v", dir, err)
+		}
+	})
 }
 
 // writeDockerSaveArchive writes a docker-save style tar at path: manifest.json
@@ -631,7 +672,9 @@ func writeFakes(t *testing.T, dir string, fakes map[string]string) string {
 // from the repository root with a fake docker and trivy: every layer's files
 // and the image config reach the scanner, and the step fails on a scanner
 // failure, on a finding check-secret-findings.sh does not allow, on a report
-// that is not trivy JSON, and on a manifest with no layers or no config.
+// that is not trivy JSON, and on a manifest with no layers or no config. The
+// mode a layer gives a folder or a file keeps neither the scanner from reading
+// it nor the step from removing it.
 func TestWorkflowBuildPublish_LayerScanScansEveryLayer(t *testing.T) {
 	bash, err := exec.LookPath("bash")
 	if err != nil {
@@ -650,8 +693,13 @@ func TestWorkflowBuildPublish_LayerScanScansEveryLayer(t *testing.T) {
 	files := map[string][]byte{
 		"l1/layer.tar": layerTar(t, map[string]string{"etc/one": "one\n"}),
 		"l2/layer.tar": layerTar(t, map[string]string{"opt/two": "two\n"}),
+		"l3/layer.tar": layerTarModes(t, map[string]string{"etc/claude-code/managed": "three\n"}, map[string]int64{"etc/claude-code": 0o644}),
+		"l4/layer.tar": layerTarModes(t, map[string]string{"etc/quicbaas/hooks/hook": "four\n"}, map[string]int64{"etc/quicbaas/hooks": 0o555}),
+		"l5/layer.tar": layerTarModes(t, map[string]string{"etc/closed": "five\n"}, map[string]int64{"etc/closed": 0}),
 		"cfg.json":     []byte(`{"config":{}}`),
 	}
+	const folderModes = `[{"Config":"cfg.json","Layers":["l1/layer.tar","l2/layer.tar","l3/layer.tar","l4/layer.tar"]}]`
+	const fileMode = `[{"Config":"cfg.json","Layers":["l1/layer.tar","l2/layer.tar","l5/layer.tar"]}]`
 	const twoLayers = `[{"Config":"cfg.json","Layers":["l1/layer.tar","l2/layer.tar"]}]`
 	const ref = "quicbaas-software-factory-worker:t1"
 	const cleanReport = `{"SchemaVersion":2,"ArtifactType":"filesystem"}`
@@ -664,8 +712,11 @@ func TestWorkflowBuildPublish_LayerScanScansEveryLayer(t *testing.T) {
 		wantOK    bool
 		wantTrivy bool
 		wantOut   string
+		wantFiles []string // in addition to the files of the first two layers and the config
 	}{
 		{name: "two layers", manifest: twoLayers, report: cleanReport, trivyExit: "0", wantOK: true, wantTrivy: true, wantOut: "scanned 2 layer tarballs of " + ref},
+		{name: "folders of mode 0644 and 0555", manifest: folderModes, report: cleanReport, trivyExit: "0", wantOK: true, wantTrivy: true, wantOut: "scanned 4 layer tarballs of " + ref, wantFiles: []string{"./3/etc/claude-code/managed", "./4/etc/quicbaas/hooks/hook"}},
+		{name: "file of mode 0000", manifest: fileMode, report: cleanReport, trivyExit: "0", wantOK: true, wantTrivy: true, wantOut: "scanned 3 layer tarballs of " + ref, wantFiles: []string{"./3/etc/closed"}},
 		{name: "scanner finds a secret", manifest: twoLayers, report: findingReport, trivyExit: "0", wantTrivy: true, wantOut: "secret finding (private-key) in the image at /etc/one (1/etc/one) is not allowlisted"},
 		{name: "scanner fails", manifest: twoLayers, report: "", trivyExit: "1", wantTrivy: true},
 		{name: "report is not trivy JSON", manifest: twoLayers, report: "not json", trivyExit: "0", wantTrivy: true, wantOut: "is not a trivy JSON report"},
@@ -679,6 +730,7 @@ func TestWorkflowBuildPublish_LayerScanScansEveryLayer(t *testing.T) {
 			imageTar := filepath.Join(dir, "image.tar")
 			writeDockerSaveArchive(t, imageTar, tc.manifest, files)
 			runnerTemp := t.TempDir()
+			cleanWritable(t, runnerTemp)
 			dockerLog := filepath.Join(dir, "docker.log")
 			trivyLog := filepath.Join(dir, "trivy.log")
 			cmd := exec.Command(bash, "-c", script)
@@ -733,7 +785,7 @@ func TestWorkflowBuildPublish_LayerScanScansEveryLayer(t *testing.T) {
 			for _, l := range lines[1:] {
 				listed[l] = true
 			}
-			for _, want := range []string{"./1/etc/one", "./2/opt/two", "./config/config.json"} {
+			for _, want := range append([]string{"./1/etc/one", "./2/opt/two", "./config/config.json"}, tc.wantFiles...) {
 				if !listed[want] {
 					t.Errorf("trivy was not given %s; it saw:\n%s", want, strings.Join(lines[1:], "\n"))
 				}

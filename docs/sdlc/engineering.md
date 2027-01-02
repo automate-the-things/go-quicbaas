@@ -108,7 +108,7 @@ the work, and how its pull requests are judged. It is `sdlc.ProjectBinding`
 | `project_id` | The orchestration Project the binding attaches to | — |
 | `forge` | The repository and how the module reaches it | [below](#forge-fields) |
 | `strategy` | The registered SDLC the project follows; resolved fail-closed | [The SDLC strategy](architecture.md#the-sdlc-strategy) |
-| `worker` | The Agent or pool that writes the code; every Agent it resolves to declares the coding role | [Agents](../software-factory/agents.md) |
+| `worker` | The Agent or pool that writes the code; every Agent it resolves to declares the coding role | [Agents and pools](../software-factory/engineering.md#agents) |
 | `worker_prompt_append` | Run-time prompt material after the worker's charter | below |
 | `verification` | Shell commands that must pass before review, run in the worker's checkout | [Verification](architecture.md#verification-judges-the-merge-result-not-the-branch-tree) |
 | `review`, `reviewer`, `reviewers` | The review gate, the default review seat and the alternate profiles | [Review](#review) |
@@ -117,12 +117,13 @@ the work, and how its pull requests are judged. It is `sdlc.ProjectBinding`
 | `ranking` | The project's contribution to task ordering | [Issue priority](architecture.md#issue-priority-blast-radius-shifted-by-priority-labels) |
 | `triage`, `triage_prompt_append`, `triage_may_close` | The triage Agent (empty takes `sdlc.triage_agent`, then the worker), its prompt material, and whether it may close an already-done issue | [Triage](#triage) |
 | `discovery` | `poll`, `webhook` or `both` (the default) | [Discovery modes](#discovery-modes--poll-webhook-both) |
-| `readiness` | What an issue must satisfy before it becomes a Task | [Admission and readiness](../software-factory/admission-and-readiness.md) |
+| `readiness` | What an issue must satisfy before it becomes a Task | [Admission and readiness](../software-factory/architecture.md#admission-and-readiness) |
 | `onboarding` | What provisioning writes to the forge and what conformance checks | [Onboarding a repository](architecture.md#onboarding-a-repository) |
 | `clustering` | Whether triage adopts related ready issues as one task; on by default | [Clustering](#clustering--related-ready-issues-become-one-task) |
 | `open_pr_cap` | Required, no default: the most non-draft open pull requests the repository may hold; a bind without a positive value is refused | [The open-PR cap](architecture.md#the-open-pr-cap) |
 | `profile` | The profile the binding is held to: empty for the standard one, or `ai-native`, which refuses a binding that turns off any check the profile requires | [The launch gates](architecture.md#the-launch-gates) |
 | `hooks` | The project's format and lint commands, bug labels and test paths; enforced before review | [api.md](api.md#the-sdlc-module) |
+| `autonomy` | `review`, `merge` or `production`: how far a delivery goes without a person; empty merges | [api.md](api.md#autonomy-tiers) |
 | `rulers` | Forge logins with owner-ruling authority for this project | below |
 
 `provisioned_webhook_url`, `epoch`, `write_token`, `created_at` and
@@ -147,7 +148,7 @@ to every review that seat runs, so it follows the seat through a failover. The
 charter itself is never replaced. Each block is bounded at 64 KiB, and an
 oversized block is refused at bind time with `400` (`InvalidArgument`) naming
 the field. The rules for composing these blocks are in
-[Run-time prompt material](../software-factory/agents.md#run-time-prompt-material).
+[Run-time prompt material](../software-factory/engineering.md#run-time-prompt-material).
 
 ### `forge:` fields
 
@@ -581,7 +582,7 @@ on the next write.
 
 ### The worker image
 
-The worker's [Agent](../software-factory/agents.md) names the container image the job's one worker
+The worker's [Agent](../software-factory/engineering.md#agents) names the container image the job's one worker
 session runs in. Naming one requires the sandbox for that project's workers.
 
 This repository builds one, and the daemon keeps it current by itself — see
@@ -680,7 +681,7 @@ targets are `make image-build`, `image-build-dev`, `image-build-fips`,
 `image-run`, `image-run-fips`, `image-stop` and `image-push`.
 
 The build mounts the empty `gomodauth` secret (see
-[private-modules.md](../testing/private-modules.md#private-modules-in-the-docker-test-builds)) and uses
+[testing: private modules](../testing/engineering.md#private-modules-in-the-docker-test-builds)) and uses
 `DEVCACHE_GOPROXY` when the caller sets it. Both images
 run with `GOPROXY=off`.
 

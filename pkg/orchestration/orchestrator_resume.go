@@ -15,6 +15,7 @@ package orchestration
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"time"
 )
@@ -42,6 +43,7 @@ func newDurableSessionRecord(
 		TenantID:        tenantID,
 		ProjectID:       req.ProjectID,
 		JobID:           req.JobID,
+		Role:            req.Role,
 		Backend:         req.Backend,
 		Model:           model,
 		SystemPrompt:    req.SystemPrompt,
@@ -100,9 +102,16 @@ func newDurableSessionRecord(
 // conversation is billed to, while an operator (or a detected provider limit)
 // deliberately moving the session must.
 func spawnRequestFromRecord(record *SessionRecord) *SpawnRequest {
+	// A named workspace replaces the work directory, which the node that
+	// provisions it reports.
+	workspace, workDir := record.namedWorkspace(), record.WorkDir
+	if workspace != nil {
+		workDir = ""
+	}
 	return &SpawnRequest{
+		Workspace:      workspace,
 		ProjectID:      record.ProjectID,
-		WorkDir:        record.WorkDir,
+		WorkDir:        workDir,
 		Model:          record.Model,
 		MCPServers:     append([]MCPServerConfig(nil), record.MCPServers...),
 		SystemPrompt:   record.EffectiveSystemPrompt(),
@@ -278,15 +287,8 @@ func (s *agentServiceImpl) LoadPersistedSessions(ctx context.Context) error {
 	return nil
 }
 
-// restorePersistedSession puts one record back into the registry.
-//
-// A LOCAL persistent session comes back RESUMABLE: its process died with the
-// previous daemon and is recreated by the first prompt that needs it. A REMOTE
-// one comes back LIVE, because the process it names is still running on
-// another host — Resumable() is false for it, so neither the resumable flag
-// nor the durable status is touched.
-func (s *agentServiceImpl) restorePersistedSession(
-	ctx context.Context, record *SessionRecord, restored, resumable *int) {
+// liveEntryOf returns the live entry a durable record describes.
+func liveEntryOf(record *SessionRecord) *sessionRecord {
 	mem := &sessionRecord{
 		Backend:      record.Backend,
 		ProjectID:    record.ProjectID,
@@ -306,7 +308,21 @@ func (s *agentServiceImpl) restorePersistedSession(
 	// before the restart: without this a close after a restart tears down
 	// everything except the authority over the credential.
 	mem.SetCredentialLeaseIDs(record.CredentialLeaseIDs)
-	if record.Resumable() {
+	return mem
+}
+
+// restorePersistedSession puts one record back into the registry.
+//
+// A LOCAL persistent session comes back RESUMABLE: its process died with the
+// previous daemon and is recreated by the first prompt that needs it. A REMOTE
+// one comes back LIVE, because the process it names is still running on
+// another host — Resumable() is false for it, so neither the resumable flag
+// nor the durable status is touched — unless its node has reported the process
+// gone, in which case it is resumable like a local one.
+func (s *agentServiceImpl) restorePersistedSession(
+	ctx context.Context, record *SessionRecord, restored, resumable *int) {
+	mem := liveEntryOf(record)
+	if record.Resumable() || record.AwaitsNodeResume() {
 		mem.resumable.Store(true)
 		*resumable++
 	}
@@ -314,7 +330,14 @@ func (s *agentServiceImpl) restorePersistedSession(
 	*restored++
 
 	if record.Resumable() && record.Status != SessionStateIdle {
-		if statusErr := s.store.UpdateSessionStatus(ctx, record.TenantID, record.SessionID, SessionStateResumable); statusErr != nil {
+		// Another cluster member may have closed or resumed it since the scan.
+		if _, statusErr := s.store.TransitionSession(ctx, record.TenantID, record.SessionID, func(r *SessionRecord) bool {
+			if !r.Resumable() {
+				return false
+			}
+			r.Status = SessionStateResumable
+			return true
+		}); statusErr != nil {
 			s.logger.Warnf("orchestration: failed to mark session %s resumable: %s",
 				record.SessionID, statusErr.Error())
 		}
@@ -339,7 +362,14 @@ func (s *agentServiceImpl) ensureSessionLive(ctx context.Context, backend AgentB
 		return nil
 	}
 	mem, ok := s.liveSessionRecord(sessionID)
-	if !ok || !mem.resumable.Load() {
+	if !ok {
+		return nil
+	}
+	remote := !mem.BackendLocal
+	if remote && !mem.Persistent {
+		return nil
+	}
+	if !remote && !mem.resumable.Load() {
 		return nil
 	}
 
@@ -354,18 +384,48 @@ func (s *agentServiceImpl) ensureSessionLive(ctx context.Context, backend AgentB
 	unlock := s.resumeMu.lock(sessionID)
 	defer unlock()
 
+	if remote {
+		if err := s.refreshNodeSessionResumable(ctx, sessionID, mem); err != nil {
+			return err
+		}
+	}
 	// A concurrent prompt may have completed the resume while this one waited.
 	if !mem.resumable.Load() {
 		return nil
 	}
 
 	err := s.resumeSession(ctx, backend, sessionID, mem)
+	for attempt := 1; attempt < maxResumeAttempts && errors.Is(err, errResumeOutdated); attempt++ {
+		err = s.resumeSession(ctx, backend, sessionID, mem)
+	}
 	if err != nil {
-		s.recordResumeFailure(ctx, mem, sessionID, err)
+		// A node that cannot resume, or that did not answer, says nothing
+		// about the conversation, and neither does a result that could not be
+		// recorded: the session keeps its record and stays resumable.
+		undecided := errors.Is(err, errResumeNotRecorded) || errors.Is(err, errResumeOutdated) ||
+			errors.Is(err, errForgeCredentialUndelivered) ||
+			remote && (errors.Is(err, ErrSessionResumeUnsupported) || resumeUnanswered(err))
+		if !undecided && !errors.Is(err, ErrSessionClosed) {
+			s.recordResumeFailure(ctx, mem, sessionID, err)
+		}
 		return err
 	}
 	return nil
 }
+
+// maxResumeAttempts bounds how often one prompt resumes a session whose node
+// keeps restarting under it.
+const maxResumeAttempts = 3
+
+var (
+	// errResumeNotRecorded reports a process that was started and whose
+	// session record could not be written, so nothing says it was.
+	errResumeNotRecorded = errors.New("agent: the resumed session could not be recorded")
+
+	// errResumeOutdated reports a resume whose process a later restart of the
+	// node has already ended.
+	errResumeOutdated = errors.New("agent: the node restarted again while the session was resumed")
+)
 
 // resumeSession reconstitutes one session against its backend and, on success,
 // promotes it back to live.
@@ -377,10 +437,15 @@ func (s *agentServiceImpl) resumeSession(
 ) error {
 	resumer, ok := backend.(SessionResumer)
 	if !ok {
+		reason := "the backend does not implement session resume"
+		if !mem.BackendLocal {
+			reason = "the node the session ran on (" + mem.HostAffinity +
+				") restarted, and its backend does not implement session resume"
+		}
 		return &SessionResumeUnsupportedError{
 			Backend:   mem.Backend,
 			SessionID: sessionID,
-			Reason:    "the backend does not implement session resume",
+			Reason:    reason,
 		}
 	}
 
@@ -405,7 +470,7 @@ func (s *agentServiceImpl) resumeSession(
 	// recorded level is what the session was admitted at, but a floor the
 	// operator has raised since must apply to the process being started NOW.
 	spawn := spawnRequestFromRecord(record)
-	trustLevel, trustErr := s.resolveTrustLevel(ctx, spawn.TrustLevel, backend)
+	trustLevel, trustErr := s.resolveTrustLevel(relaunchContext(ctx, record), spawn.TrustLevel, backend)
 	if trustErr != nil {
 		return trustErr
 	}
@@ -415,70 +480,162 @@ func (s *agentServiceImpl) resumeSession(
 		return launchErr
 	}
 
+	var forgeCredential []byte
+	if !mem.BackendLocal {
+		// Resolved before a process is started that would have to do without.
+		forgeCredential, err = s.currentForgeCredential(ctx, record)
+		if err != nil {
+			return err
+		}
+		defer clear(forgeCredential)
+		if beginErr := s.beginNodeResume(ctx, mem, record); beginErr != nil {
+			return beginErr
+		}
+	}
 	result, err := resumer.Resume(ctx, &ResumeRequest{
 		SessionID:  sessionID,
 		Spawn:      spawn,
 		Transcript: transcript,
 	})
+	// A node that already runs the session and has no resume to answer with
+	// never lost it. The process is there, so the prompt goes to it.
+	var live *SessionAlreadyLiveError
+	if !mem.BackendLocal && errors.As(err, &live) {
+		result, err = &ResumeResult{}, nil
+	}
 	if err != nil {
 		return err
 	}
 
+	if spawn.Workspace != nil && result.Session != nil {
+		if wsErr := requireAgentWorkspace(result.Session, mem.HostAffinity); wsErr != nil {
+			s.unwindSpawnedProcess(ctx, backend, sessionID, "the node provisioned no workspace")
+			return wsErr
+		}
+	}
+
 	mem.resumable.Store(false)
-	s.markSessionResumed(ctx, record, result)
-	return nil
+	if result.Session != nil {
+		// The credential was delivered again, under a grant the session's
+		// ending has to withdraw with the ones before it.
+		mem.AddCredentialLease(result.Session.CredentialLeaseID)
+	}
+	// The record still says that a resume is pending, so a session that did
+	// not get its credential is resumed again by the next prompt, and a close
+	// ends the process the node started.
+	if err = deliverForgeCredential(ctx, backend, sessionID, forgeCredential); err != nil {
+		mem.resumable.Store(true)
+		return err
+	}
+	recorded, err := s.markSessionResumed(ctx, mem, record, result)
+	if err != nil {
+		mem.resumable.Store(true)
+		// A node answers the next resume with the process it already runs. A
+		// local backend refuses a second one, so its process ends here.
+		if mem.BackendLocal {
+			s.unwindSpawnedProcess(ctx, backend, sessionID, "the resumed session could not be recorded")
+		}
+		return &SessionResumeError{SessionID: sessionID, Cause: err}
+	}
+	if recorded {
+		return nil
+	}
+	// The session was closed while its process was being started, by a close
+	// that found none to end. So the process and its grant end here.
+	mem.resumable.Store(true)
+	s.unwindSpawnedProcess(ctx, backend, sessionID, "the session was closed while it was resumed")
+	if leaseErr := s.revokeSessionCredentialLeases(ctx, mem, record.TenantID, sessionID); leaseErr != nil {
+		return leaseErr
+	}
+	return sessionClosedError(sessionID)
 }
 
-// authorizeRelaunch authorizes a replacement container as a spawn's is, on the
-// mounts and network it is launched with: a mount or network the tenant's
-// policy has stopped admitting since the session started is refused here
-// rather than bound again. Every path that relaunches a recorded session —
-// resumeSession and account rotation's rotateByResume — runs it before any
-// side effect. An untenanted caller relaunches under the record's tenant.
-func (s *agentServiceImpl) authorizeRelaunch(ctx context.Context, backend AgentBackend, record *SessionRecord, spawn *SpawnRequest) error {
-	launchCtx := ctx
+// relaunchContext is ctx under the tenant whose policies decide a relaunch of
+// record: the caller's, or the record's own for an untenanted caller.
+func relaunchContext(ctx context.Context, record *SessionRecord) context.Context {
 	if TenantFromContext(ctx) == "" && record.TenantID != SystemTenantID {
-		launchCtx = ContextWithTenant(ctx, record.TenantID)
+		return ContextWithTenant(ctx, record.TenantID)
 	}
-	_, err := s.authorizeSandboxLaunch(launchCtx, backend, sandboxLaunch{
+	return ctx
+}
+
+// authorizeRelaunch decides a replacement process as SpawnSession decides the
+// first one, against the policies in force now: the sandbox mode, the mounts
+// and network of the container, and the project's workspace storage. What the
+// session was admitted with is the request, not the answer, so a mode, mount
+// or network that has stopped being admitted since is refused here. The
+// resolved mode and storage plan are written to spawn. Every path that
+// relaunches a recorded session — resumeSession and account rotation's
+// rotateByResume — runs it before any side effect.
+func (s *agentServiceImpl) authorizeRelaunch(ctx context.Context, backend AgentBackend, record *SessionRecord, spawn *SpawnRequest) error {
+	launchCtx := relaunchContext(ctx, record)
+	acpBackend, isACP := backend.(*ACPBackend)
+	backendHandlesContainers := !record.BackendLocal || (isACP && acpBackend.containerRuntime != nil)
+	mode, err := s.resolveSandboxMode(
+		launchCtx, &SpawnSessionRequest{SandboxMode: record.SandboxMode}, backendHandlesContainers)
+	if err != nil {
+		return err
+	}
+	spawn.SandboxMode = mode
+	spawn.Sandboxed = mode == SandboxModeRequired
+	if _, err = s.authorizeSandboxLaunch(launchCtx, backend, sandboxLaunch{
 		extraMounts: spawn.ExtraMounts,
 		workDir:     spawn.WorkDir,
 		mode:        spawn.SandboxMode,
-	})
+	}); err != nil {
+		return err
+	}
+	spawn.Storage, err = s.resolveWorkspaceStorage(launchCtx, record.ProjectID)
 	return err
 }
 
 // markSessionResumed records a successful resume on both the durable record
 // and the session transcript, so the restoration is visible to an operator
-// reading either one.
-func (s *agentServiceImpl) markSessionResumed(ctx context.Context, record *SessionRecord, result *ResumeResult) {
-	record.Status = SessionStateActive
-	record.ResumeMode = result.Mode
-	record.ResumeError = ""
-	record.LastActivity = time.Now().UnixNano()
-	// A resume re-resolves its account and reserves a slot for it; the
-	// resumed record names that reservation, which satisfies it.
-	if result.Session != nil {
-		record.AddReservation(result.Session.ReservationID)
+// reading either one. It answers false, and records nothing, when the session
+// was closed meanwhile: an ending is never undone.
+//
+// The result counts only for the node run the resume was asked of. When the
+// node has reported another restart since, the process is gone again, so the
+// session stays resumable and the error is errResumeOutdated. Nothing is
+// published for a resume whose record could not be written.
+func (s *agentServiceImpl) markSessionResumed(
+	ctx context.Context, mem *sessionRecord, record *SessionRecord, result *ResumeResult) (bool, error) {
+	closed, outdated := false, false
+	_, err := s.store.TransitionSession(ctx, record.TenantID, record.SessionID, func(r *SessionRecord) bool {
+		closed = r.Status == SessionStateClosed || mem.concluded.Load()
+		outdated = !closed && r.NodeRestartRun != record.NodeRestartRun
+		switch {
+		case closed:
+			return false
+		case outdated:
+			// The grant outlives the process, so the session's ending has to
+			// find it.
+			if result.Session == nil || result.Session.CredentialLeaseID == "" {
+				return false
+			}
+			r.AddCredentialLease(result.Session.CredentialLeaseID)
+			return true
+		}
+		applySessionResumed(r, result)
+		return true
+	})
+	if err != nil {
+		return false, errors.Join(errResumeNotRecorded, err)
 	}
-	// A RESUME RE-MATERIALIZES THE ACCOUNT'S CREDENTIAL, so the restored
-	// process presents whatever copy the pool holds now — which may be a
-	// rotation newer than the one the record was written with. Recording it is
-	// what keeps the freshness check answering about the material actually in
-	// the container instead of reporting a session that was just restored with
-	// current material as stale (go-quicbaas#997).
-	if result.Session != nil && result.Session.AccountID == record.AccountID {
-		record.SetAccountGeneration(result.Session.AccountGeneration)
+	if closed {
+		return false, nil
 	}
-	if err := s.store.PutSession(ctx, record); err != nil {
-		s.logger.Warnf("orchestration: failed to persist resumed session %s: %s",
-			record.SessionID, err.Error())
+	if outdated {
+		return false, errResumeOutdated
 	}
 
 	s.logger.Infof("orchestration: resumed session %s (mode=%s replayed_turns=%d omitted_turns=%d)",
 		record.SessionID, result.Mode, result.ReplayedTurns, result.OmittedTurns)
 
 	message := "session resumed (" + string(result.Mode) + ")"
+	if result.Mode == ResumeModeNone {
+		message = "session resumed: its node already ran it"
+	}
 	if result.Mode == ResumeModeReplay {
 		message += ": replayed " + strconv.Itoa(result.ReplayedTurns) + " prior turn(s)"
 		if result.OmittedTurns > 0 {
@@ -498,6 +655,36 @@ func (s *agentServiceImpl) markSessionResumed(ctx context.Context, record *Sessi
 			Code:    "session_resumed",
 		},
 	})
+	return true, nil
+}
+
+// applySessionResumed writes what a resume changed on the session's record.
+func applySessionResumed(record *SessionRecord, result *ResumeResult) {
+	record.Status = SessionStateActive
+	record.ResumeMode = result.Mode
+	record.ResumeError = ""
+	record.NodeResumePending = false
+	record.NodeResumeAttempts = 0
+	record.LastActivity = time.Now().UnixNano()
+	if result.Session == nil {
+		return
+	}
+	record.AddCredentialLease(result.Session.CredentialLeaseID)
+	if result.Session.ContainerID != "" {
+		record.ContainerID = result.Session.ContainerID
+	}
+	// A resume re-resolves its account and reserves a slot for it; the
+	// resumed record names that reservation, which satisfies it.
+	record.AddReservation(result.Session.ReservationID)
+	// A RESUME RE-MATERIALIZES THE ACCOUNT'S CREDENTIAL, so the restored
+	// process presents whatever copy the pool holds now — which may be a
+	// rotation newer than the one the record was written with. Recording it is
+	// what keeps the freshness check answering about the material actually in
+	// the container instead of reporting a session that was just restored with
+	// current material as stale (go-quicbaas#997).
+	if result.Session.AccountID == record.AccountID {
+		record.SetAccountGeneration(result.Session.AccountGeneration)
+	}
 }
 
 // recordResumeFailure marks a session that could not be reconstituted.
@@ -509,16 +696,22 @@ func (s *agentServiceImpl) markSessionResumed(ctx context.Context, record *Sessi
 func (s *agentServiceImpl) recordResumeFailure(ctx context.Context, mem *sessionRecord, sessionID string, cause error) {
 	s.logger.Warnf("orchestration: failed to resume session %s: %s", sessionID, cause.Error())
 
-	record, err := s.store.GetSession(ctx, mem.TenantID, sessionID)
+	record, err := s.store.TransitionSession(ctx, mem.TenantID, sessionID, func(r *SessionRecord) bool {
+		if r.Status == SessionStateClosed {
+			return false
+		}
+		r.Status = SessionStateError
+		r.ResumeError = cause.Error()
+		r.LastActivity = time.Now().UnixNano()
+		return true
+	})
 	if err != nil {
+		s.logger.Warnf("orchestration: failed to persist resume failure for session %s: %s",
+			sessionID, err.Error())
 		return
 	}
-	record.Status = SessionStateError
-	record.ResumeError = cause.Error()
-	record.LastActivity = time.Now().UnixNano()
-	if putErr := s.store.PutSession(ctx, record); putErr != nil {
-		s.logger.Warnf("orchestration: failed to persist resume failure for session %s: %s",
-			sessionID, putErr.Error())
+	if record.Status == SessionStateClosed {
+		return
 	}
 
 	s.setSessionMetaStatus(ctx, record.TenantID, sessionID, SessionStateError)
@@ -541,18 +734,32 @@ func (s *agentServiceImpl) recordResumeFailure(ctx context.Context, mem *session
 // operator watching a transcript would see a session described as active long
 // after the process serving it was gone. Best effort: a session with no
 // metadata registered simply has nothing to update.
+//
+// The status is written only while the durable record still has it. Another
+// cluster member may have closed or resumed the session since this one wrote
+// the record, and a log that is closed stays closed.
 func (s *agentServiceImpl) setSessionMetaStatus(ctx context.Context, tenantID, sessionID string, state SessionState) {
 	if s.sessionLog == nil {
 		return
 	}
-	meta, err := s.sessionLog.GetMeta(ctx, tenantID, sessionID)
-	if err != nil {
-		return
+	var readErr error
+	err := updateSessionMeta(ctx, s.sessionLog, tenantID, sessionID, func(meta *SessionMeta) bool {
+		var record *SessionRecord
+		if record, readErr = s.store.GetSession(ctx, tenantID, sessionID); readErr != nil {
+			return false
+		}
+		if meta.Status == SessionStateClosed || record.Status != state {
+			return false
+		}
+		meta.Status = state
+		meta.LastActivity = time.Now().UTC()
+		return true
+	})
+	if err == nil {
+		err = readErr
 	}
-	meta.Status = state
-	meta.LastActivity = time.Now().UTC()
-	if putErr := s.sessionLog.PutMeta(ctx, meta); putErr != nil {
-		s.logger.Warnf("orchestration: failed to update session meta for %s: %s", sessionID, putErr.Error())
+	if err != nil && !errors.Is(err, ErrSessionLogNotFound) {
+		s.logger.Warnf("orchestration: failed to update session meta for %s: %s", sessionID, err.Error())
 	}
 }
 

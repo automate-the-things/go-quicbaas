@@ -180,6 +180,24 @@ func (m *MemoryStorage) UpdateTenant(ctx context.Context, tenant *Tenant) error 
 	return nil
 }
 
+// ModifyTenant applies change to a copy of the stored tenant and stores it,
+// all under the storage's lock.
+func (m *MemoryStorage) ModifyTenant(ctx context.Context, id string, change func(*Tenant)) (*Tenant, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	cur, exists := m.tenants[id]
+	if !exists {
+		return nil, NewTenantNotFoundError(id)
+	}
+	next := copySelfRegTenant(cur)
+	change(next)
+	next.SelfRegistration = copySelfRegTenant(cur).SelfRegistration
+	m.tenants[id] = next
+
+	return copySelfRegTenant(next), nil
+}
+
 func (m *MemoryStorage) DeleteTenant(ctx context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1240,28 +1258,6 @@ func (m *MemoryStorage) StoreAuthCode(ctx context.Context, code *AuthCodeData) e
 	c := *code
 	m.authCodes[code.Code] = &c
 
-	return nil
-}
-
-func (m *MemoryStorage) GetAuthCode(ctx context.Context, code string) (*AuthCodeData, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	authCode, exists := m.authCodes[code]
-	if !exists {
-		return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.authcode.get"}
-	}
-
-	// Return a copy
-	c := *authCode
-	return &c, nil
-}
-
-func (m *MemoryStorage) DeleteAuthCode(ctx context.Context, code string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	delete(m.authCodes, code)
 	return nil
 }
 

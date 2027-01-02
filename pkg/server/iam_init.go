@@ -819,6 +819,10 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 			ActivationClaims: activationClaims,
 			AuditLogger:      auditLogger,
 			TrustedIssuers:   s.config.IAM.PIVLogin.TrustedIssuers,
+			// The trust domain the gRPC tenant interceptor pins for client
+			// certificates, so an activation resolves the tenant a
+			// certificate logs in to by the same rule.
+			TrustDomain: s.config.IAM.SPIFFETrustDomain,
 		})
 		if err != nil {
 			return nil, &IAMComponentInitError{Component: "PIV activator", Cause: err}
