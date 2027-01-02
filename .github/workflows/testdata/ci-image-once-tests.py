@@ -615,10 +615,11 @@ def o23(h):
 BUILD_TARGETS = {"docker-build-toolchain": 'TOOLCHAIN_IMAGE="$', "docker-build-toolchain-image": 'TOOLCHAIN_IMAGE="$',
                  "docker-build-integration-image": 'IT_IMAGE="$', "integration-images": 'IT_TEST_IMAGE="$'}
 BUILD_RE = r"(docker-build-toolchain-image|docker-build-toolchain|docker-build-integration-image|integration-images)\b"
-# Jobs that build an image on GitHub-hosted runners alone: the toolchain job
-# runs on ubuntu-latest, and the integration-test-image job's build step runs
-# only on a GitHub-hosted runner (o21 checks that condition).
-HOSTED_BUILD_JOBS = {("ci.yml", "toolchain"), ("ci.yml", "integration-test-image")}
+# Jobs that build an image outside the helper: the toolchain job runs on
+# ubuntu-latest alone, and the integration-test-image job is the one job of the
+# run that builds the test-runner image, on either runner kind, and hands it to
+# the run's jobs (#4661; o21 checks its condition and that it builds once).
+ONE_JOB_BUILDS = {("ci.yml", "toolchain"), ("ci.yml", "integration-test-image")}
 # make targets that build none of these images.
 NO_IMAGE_TARGETS = re.compile(r"(cluster-down-integration|it-fixtures|-s it-fixture-tags|integration-test-containerruntime"
                               r"|test-fips-shard|check-worker-toolchain-currency"
@@ -653,8 +654,8 @@ def prerequisite_problems(name, text):
                     probs.append(where + " names an image without the run's tag")
             elif "in-toolchain-image.sh" in head:
                 pass
-            elif built and (name, job) in HOSTED_BUILD_JOBS:
-                pass   # GitHub-hosted runners alone
+            elif built and (name, job) in ONE_JOB_BUILDS:
+                pass   # one job of the run
             elif built:
                 builds += 1
                 var = BUILD_TARGETS[built.group(1)]
@@ -701,10 +702,13 @@ def o21():
                     r'scripts/ci-image-once\.sh build "\$tt" --[^\n]*\n\s*make integration-images'):
             cold = text[:shard] + re.sub(pat, "true", text[shard:], count=1)
             check(cold != text and prerequisite_problems(name, cold)[0], f"O21 a shard without its build passes: {pat[:40]}")
-        # The hosted-only job builds on a GitHub-hosted runner alone.
+        # The run's one build of the test-runner image is on both runner kinds.
         job = text[text.index("\n  integration-test-image:\n"):]
         step = job[job.index("- name: Build the test-runner image once"):job.index("make integration-images")]
-        check("if: ${{ runner.environment == 'github-hosted'" in step, "O21 integration-test-image builds on a self-hosted runner")
+        check("if: ${{ (github.event_name" in step and "runner.environment" not in step, "O21 integration-test-image builds on one runner kind alone")
+        job = job[:re.search(r"\n  [a-z][a-z-]*:\n", job[1:]).end()]
+        made = re.findall(r"^\s*make " + BUILD_RE, job, re.M)
+        check(made == ["integration-images"], f"O21 integration-test-image builds {made}, want the test-runner image once")
 
 
 def o10():
@@ -716,7 +720,7 @@ def o10():
                 n += 1
                 continue
             job = next(x for x in reversed(lines[:i]) if re.match(r"  [a-z][a-z-]*:$", x)).strip()
-            check(("ci.yml", job.rstrip(":")) in HOSTED_BUILD_JOBS, f"O10 line {i + 1} ({job}) builds without the helper")
+            check(("ci.yml", job.rstrip(":")) in ONE_JOB_BUILDS, f"O10 line {i + 1} ({job}) builds without the helper")
     check(n == 12, f"O10 {n} builds through the helper, want 12")
 
 
