@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 )
 
 // restartingLauncher is the fake launcher on a node that restarts containers
@@ -118,10 +120,10 @@ func TestPlane_FailedInstanceFollowsRestartPolicy(t *testing.T) {
 					reason := tc.reason
 					if reported {
 						reason = probe
-						if err := f.plane.InstanceFailed(apiCtx(), "acme", "web", "web", probe); err != nil {
+						if err := f.plane.InstanceFailed(callertest.APIContext(), "acme", "web", "web", probe); err != nil {
 							t.Fatalf("InstanceFailed: %v", err)
 						}
-					} else if got, err := f.plane.Recover(apiCtx()); err != nil || len(got) != 1 {
+					} else if got, err := f.plane.Recover(callertest.APIContext()); err != nil || len(got) != 1 {
 						t.Fatalf("Recover = %v, %v, want the one service", got, err)
 					}
 
@@ -157,7 +159,7 @@ func TestPlane_StartupFailureIsAFailedInstance(t *testing.T) {
 	m := gatedManifest()
 	m.Containers[0].StartupProbe, m.Containers[0].ReadinessProbe = m.Containers[0].ReadinessProbe, nil
 	f, l := newRestarting(t, m)
-	if err := f.plane.InstanceFailed(apiCtx(), "acme", "web", "web", "startup probe: exit 1"); err != nil {
+	if err := f.plane.InstanceFailed(callertest.APIContext(), "acme", "web", "web", "startup probe: exit 1"); err != nil {
 		t.Fatalf("InstanceFailed: %v", err)
 	}
 	svc := getWeb(t, f)
@@ -185,7 +187,7 @@ func TestPlane_FailedInstanceIsUnregisteredFirst(t *testing.T) {
 		revoked = strings.Contains(f.ledger.String(), revoke)
 		during = getWeb(t, f)
 	}
-	if err := f.plane.InstanceFailed(apiCtx(), "acme", "web", "web", "liveness probe: exit 1"); err != nil {
+	if err := f.plane.InstanceFailed(callertest.APIContext(), "acme", "web", "web", "liveness probe: exit 1"); err != nil {
 		t.Fatalf("InstanceFailed: %v", err)
 	}
 	if during == nil || !revoked || during.Grants[GrantName] != "" || during.Unready == "" {
@@ -195,7 +197,7 @@ func TestPlane_FailedInstanceIsUnregisteredFirst(t *testing.T) {
 	// A registry that keeps the name keeps the instance from being touched.
 	before := len(callsAfterDeploy(l))
 	f.grants[GrantName].revoked = errors.New("registry down")
-	err := f.plane.InstanceFailed(apiCtx(), "acme", "web", "web", "liveness probe: exit 1")
+	err := f.plane.InstanceFailed(callertest.APIContext(), "acme", "web", "web", "liveness probe: exit 1")
 	if !errors.Is(err, ErrGrant) {
 		t.Fatalf("InstanceFailed = %v, want ErrGrant", err)
 	}
@@ -216,7 +218,7 @@ func TestPlane_AFailedRestartIsRetried(t *testing.T) {
 	m.RestartPolicy = RestartOnFailure
 	f, l := newRestarting(t, m)
 	l.restartErr = errors.New("registry unreachable")
-	err := f.plane.InstanceFailed(apiCtx(), "acme", "web", "web", "liveness probe: exit 1")
+	err := f.plane.InstanceFailed(callertest.APIContext(), "acme", "web", "web", "liveness probe: exit 1")
 	if !errors.Is(err, ErrLaunch) || !errors.Is(err, l.restartErr) {
 		t.Fatalf("InstanceFailed = %v, want ErrLaunch over the cause", err)
 	}
@@ -224,7 +226,7 @@ func TestPlane_AFailedRestartIsRetried(t *testing.T) {
 		t.Fatalf("service = %s, unready %q, grants %v; want it running without a name", svc.State, svc.Unready, svc.Grants)
 	}
 	l.exits["web"], l.restartErr = 0, nil
-	if _, err := f.plane.Recover(apiCtx()); err != nil {
+	if _, err := f.plane.Recover(callertest.APIContext()); err != nil {
 		t.Fatalf("Recover: %v", err)
 	}
 	if svc := getWeb(t, f); svc.State != StateRunning || svc.Unready != "" || svc.Grants[GrantName] == "" {
@@ -236,14 +238,14 @@ func TestPlane_AFailedRestartIsRetried(t *testing.T) {
 func TestPlane_ARefusedNameIsRegisteredByTheNextPass(t *testing.T) {
 	f, l := newRestarting(t, validManifest())
 	l.onRestart = func() { f.grants[GrantName].fail = errors.New("registry down") }
-	if err := f.plane.InstanceFailed(apiCtx(), "acme", "web", "web", "liveness probe: exit 1"); !errors.Is(err, ErrGrant) {
+	if err := f.plane.InstanceFailed(callertest.APIContext(), "acme", "web", "web", "liveness probe: exit 1"); !errors.Is(err, ErrGrant) {
 		t.Fatalf("InstanceFailed = %v, want ErrGrant", err)
 	}
 	if svc := getWeb(t, f); svc.State != StateRunning || svc.Unready != unreadyUnregistered {
 		t.Fatalf("service = %s, unready %q; want it running and unregistered", svc.State, svc.Unready)
 	}
 	f.grants[GrantName].fail = nil
-	if _, err := f.plane.Recover(apiCtx()); err != nil {
+	if _, err := f.plane.Recover(callertest.APIContext()); err != nil {
 		t.Fatalf("Recover: %v", err)
 	}
 	if svc := getWeb(t, f); svc.Unready != "" || svc.Grants[GrantName] == "" {
@@ -256,7 +258,7 @@ func TestPlane_ARefusedNameIsRegisteredByTheNextPass(t *testing.T) {
 func TestPlane_ALostSandboxReplacesTheInstance(t *testing.T) {
 	f, l := newRestarting(t, validManifest())
 	l.restartErr = ErrSandboxLost
-	if err := f.plane.InstanceFailed(apiCtx(), "acme", "web", "web", "liveness probe: exit 1"); err != nil {
+	if err := f.plane.InstanceFailed(callertest.APIContext(), "acme", "web", "web", "liveness probe: exit 1"); err != nil {
 		t.Fatalf("InstanceFailed: %v", err)
 	}
 	if calls := callsAfterDeploy(l); !slices.Equal(calls, []string{"restart web", "halt web", "launch web"}) {
@@ -282,7 +284,7 @@ func TestPlane_InstanceFailedRefusals(t *testing.T) {
 		{name: "another slot", container: "web", slot: "b", want: ErrTransition, state: StateRunning},
 		{name: "a stopped service", container: "web", want: ErrTransition, state: StateStopped,
 			edit: func(t *testing.T, f *fixture, _ *restartingLauncher) {
-				if _, err := f.plane.Stop(apiCtx(), "acme", "web"); err != nil {
+				if _, err := f.plane.Stop(callertest.APIContext(), "acme", "web"); err != nil {
 					t.Fatal(err)
 				}
 			}},
@@ -298,7 +300,7 @@ func TestPlane_InstanceFailedRefusals(t *testing.T) {
 			if tc.edit != nil {
 				tc.edit(t, f, l)
 			}
-			err := f.plane.InstanceFailed(WithSlot(apiCtx(), tc.slot), "acme", "web", tc.container, "")
+			err := f.plane.InstanceFailed(WithSlot(callertest.APIContext(), tc.slot), "acme", "web", tc.container, "")
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("InstanceFailed = %v, want %v", err, tc.want)
 			}
@@ -309,7 +311,7 @@ func TestPlane_InstanceFailedRefusals(t *testing.T) {
 	}
 
 	f, _ := newRestarting(t, validManifest())
-	if err := f.plane.InstanceFailed(apiCtx(), "other", "web", "web", "x"); !errors.Is(err, ErrNotFound) {
+	if err := f.plane.InstanceFailed(callertest.APIContext(), "other", "web", "web", "x"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("InstanceFailed for another tenant = %v, want ErrNotFound", err)
 	}
 }
