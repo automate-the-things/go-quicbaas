@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -228,17 +229,27 @@ func (s *TokenService) GenerateAccessToken(ctx context.Context, claims *Claims) 
 		return "", dberrors.Wrapf(err, dberrors.ErrInternal, "iam.TokenService.GenerateAccessToken", "failed to sign token")
 	}
 
+	gen := claims.RevocationGeneration
+	if gen == nil {
+		gen, err = s.currentRevocationGeneration(ctx, claims.TenantID, claims.UserID)
+		if err != nil {
+			return "", dberrors.Wrapf(err, dberrors.ErrStorage, "iam.TokenService.GenerateAccessToken", "failed to read revocation generation")
+		}
+	}
+
 	// Store token metadata
 	tokenMeta := &Token{
-		JTI:       claims.JTI,
-		Subject:   claims.Subject,
-		TenantID:  claims.TenantID,
-		SessionID: claims.SessionID,
-		Scopes:    parseScopes(claims.Scope),
-		Expires:   claims.ExpiresAt.Time,
-		Issued:    claims.IssuedAt.Time,
-		TokenType: TokenTypeAccess,
-		ClientID:  claims.ClientID,
+		RevocationGeneration: gen,
+		JTI:                  claims.JTI,
+		Subject:              claims.Subject,
+		TenantID:             claims.TenantID,
+		UserID:               claims.UserID,
+		SessionID:            claims.SessionID,
+		Scopes:               parseScopes(claims.Scope),
+		Expires:              claims.ExpiresAt.Time,
+		Issued:               claims.IssuedAt.Time,
+		TokenType:            TokenTypeAccess,
+		ClientID:             claims.ClientID,
 	}
 
 	// Store under the TOKEN's tenant, not whatever tenant happens to be on the
@@ -254,6 +265,24 @@ func (s *TokenService) GenerateAccessToken(ctx context.Context, claims *Claims) 
 	}
 
 	return tokenString, nil
+}
+
+// currentRevocationGeneration reads the account's revocation generation for a
+// token record to be stamped with. It answers nil for a token with no owning
+// account, or when the store keeps no generations.
+func (s *TokenService) currentRevocationGeneration(ctx context.Context, tenantID string, uid uint64) (*uint64, error) {
+	if uid == 0 || tenantID == "" {
+		return nil, nil
+	}
+	gens, ok := s.storage.(AccountRevocationGenerations)
+	if !ok {
+		return nil, nil
+	}
+	gen, err := gens.AccountRevocationGeneration(withTokenTenant(ctx, tenantID), tenantID, uid)
+	if err != nil {
+		return nil, err
+	}
+	return &gen, nil
 }
 
 // resolveEffectivePermissions returns the subject's qrdb-resolved effective
@@ -429,23 +458,20 @@ func (s *TokenService) GenerateAuthCode(ctx context.Context, req *AuthorizeReque
 }
 
 // ValidateAuthCode validates an authorization code and returns its data.
-// The code is deleted after successful validation (one-time use).
+// The code is taken by one guarded operation (one-time use): of concurrent
+// validations of one code exactly one succeeds. An expired code is consumed
+// as well, and a failed take refuses the code.
 func (s *TokenService) ValidateAuthCode(ctx context.Context, code string) (*AuthCodeData, error) {
-	// Get authorization code
-	authCode, err := s.storage.GetAuthCode(ctx, code)
+	authCode, err := s.storage.TakeAuthCode(ctx, code)
 	if err != nil {
-		return nil, dberrors.NotFound("iam.TokenService.ValidateAuthCode", "authorization code")
-	}
-
-	// Check if expired
-	if authCode.IsExpired() {
-		_ = s.storage.DeleteAuthCode(ctx, code)
-		return nil, dberrors.New(dberrors.ErrForbidden, "iam.TokenService.ValidateAuthCode", "authorization code expired")
-	}
-
-	// Delete code (one-time use)
-	if err := s.storage.DeleteAuthCode(ctx, code); err != nil {
+		if dberrors.IsNotFound(err) {
+			return nil, dberrors.NotFound("iam.TokenService.ValidateAuthCode", "authorization code")
+		}
 		return nil, dberrors.Wrapf(err, dberrors.ErrInternal, "iam.TokenService.ValidateAuthCode", "failed to consume authorization code")
+	}
+
+	if authCode.IsExpired() {
+		return nil, dberrors.New(dberrors.ErrForbidden, "iam.TokenService.ValidateAuthCode", "authorization code expired")
 	}
 
 	return authCode, nil
@@ -471,6 +497,12 @@ func (s *TokenService) RevokeToken(ctx context.Context, tokenValue string) error
 
 	// Try as refresh token (look up by value)
 	storedToken, err := s.storage.GetTokenByValue(ctx, tokenValue)
+	if err != nil && !dberrors.IsNotFound(err) {
+		// A lookup that failed is not a token that does not exist: a
+		// storage outage must not let a caller treat a live refresh token
+		// as never issued.
+		return fmt.Errorf("iam.TokenService.RevokeToken: look up token: %w", err)
+	}
 	if err == nil && storedToken != nil {
 		return s.storage.RevokeToken(ctx, storedToken.JTI)
 	}
@@ -633,6 +665,19 @@ func (s *TokenService) IssueHardwareTokens(ctx context.Context, opts HardwareTok
 	if opts.User == nil {
 		return nil, dberrors.New(dberrors.ErrInvalidInput, "iam.TokenService.IssueHardwareTokens", "user is required")
 	}
+	// Every login is issued here, so the account lifecycle is checked here:
+	// an account suspended, locked, disabled or still pending between its
+	// ceremony and issuance gets no tokens.
+	if !opts.User.CanAuthenticate() {
+		return nil, &SessionPrincipalDisabledError{
+			Subject:  strconv.FormatUint(opts.User.ID, 10),
+			TenantID: opts.User.TenantID,
+		}
+	}
+	acr, err := hardwareLoginACR(opts)
+	if err != nil {
+		return nil, err
+	}
 
 	// A token may claim hardware only when a verifier in this package
 	// established it. Refusing here — rather than trusting the handler that set
@@ -711,8 +756,6 @@ func (s *TokenService) IssueHardwareTokens(ctx context.Context, opts HardwareTok
 		Name:      opts.User.Name,
 		Scope:     scope,
 		ClientID:  opts.ClientID,
-		AMR:       opts.AMR,
-		ACR:       opts.ACR,
 		// Carried on the bearer and not only on the ID token: renewal replays
 		// it from the frozen session, so a bearer that omitted it would gain
 		// the claim at the first refresh and read as an UPGRADE in assurance
@@ -745,7 +788,7 @@ func (s *TokenService) IssueHardwareTokens(ctx context.Context, opts HardwareTok
 		Groups:        opts.groups,
 		MFAVerified:   mfaVerified,
 		AMR:           opts.AMR,
-		ACR:           opts.ACR,
+		ACR:           acr,
 		AttestAAGUID:  opts.Attestation.AAGUID(),
 		AttestLevel:   string(opts.Attestation.Level()),
 	}
@@ -782,6 +825,7 @@ func (s *TokenService) IssueHardwareTokens(ctx context.Context, opts HardwareTok
 			// it is what makes a renewal of THIS hardware login carry the same
 			// session identifier the login handed out.
 			SessionID: accessClaims.SessionID,
+			Origin:    sessionRefreshOrigin,
 			UserID:    opts.User.ID,
 			Roles:     EffectiveRoleIDs(opts.User),
 			Groups:    opts.groups,
@@ -793,7 +837,7 @@ func (s *TokenService) IssueHardwareTokens(ctx context.Context, opts HardwareTok
 			// never earned for the whole refresh lifetime.
 			MFAVerified: mfaVerified,
 			AMR:         opts.AMR,
-			ACR:         opts.ACR,
+			ACR:         acr,
 			// Frozen from the same verified evidence the bearer above carries,
 			// so a renewal of this login asserts the provenance the login
 			// proved instead of dropping to an unattested session.
@@ -904,7 +948,9 @@ func (s *TokenService) IssueServiceAccountTokens(ctx context.Context, opts Servi
 		"auth_method":   "mtls",
 		"ptyp":          PrincipalTypeService,
 		"attest_method": opts.AttestMethod,
-		"amr":           opts.AMR,
+		// The acr/amr contract's one access-token exception: this grant
+		// issues no ID token (see IDTokenClaims.AMR).
+		"amr": opts.AMR,
 		"cnf": map[string]interface{}{
 			"x5t#S256": opts.CertThumbprintS256,
 		},
@@ -968,6 +1014,32 @@ func validatePKCES256(verifier, challenge string) bool {
 var hardwareAMRValues = map[string]struct{}{
 	"hwk": {},
 	"sc":  {},
+}
+
+// hardwareLoginACR enforces the ID token's acr and amr contract for a login
+// IssueHardwareTokens issues: amr names at least one method, and acr is
+// ACRHardwareAttested exactly when the attestation proves hardware, and is
+// absent otherwise. A caller-supplied ACR other than that one is refused;
+// ACRHardwareAttested without hardware evidence is refused by
+// requireProvenHardware.
+func hardwareLoginACR(opts HardwareTokenOptions) (string, error) {
+	named := false
+	for _, method := range opts.AMR {
+		if strings.TrimSpace(method) == "" {
+			return "", &HardwareLoginAMRError{}
+		}
+		named = true
+	}
+	if !named {
+		return "", &HardwareLoginAMRError{}
+	}
+	if opts.ACR != "" && opts.ACR != ACRHardwareAttested {
+		return "", &HardwareLoginACRError{ACR: opts.ACR}
+	}
+	if opts.Attestation.IsHardware() {
+		return ACRHardwareAttested, nil
+	}
+	return "", nil
 }
 
 // requireProvenHardware refuses a token that would assert hardware without

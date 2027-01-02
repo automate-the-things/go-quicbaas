@@ -38,6 +38,9 @@ const (
 	VectorExportCompressionGzip = "gzip"
 	// DefaultVectorExportBatchSize is the batch size used when none is given.
 	DefaultVectorExportBatchSize = 1000
+	// maxVectorImportBatchBytes bounds a gzip batch once decompressed. A
+	// server accepts 10 MiB on the wire, so only a decompression bomb passes it.
+	maxVectorImportBatchBytes = 256 << 20
 )
 
 // VectorExportEntry represents a single vector in export format.
@@ -130,12 +133,26 @@ func (e *ExportChecksumMismatchError) Error() string {
 		strconv.FormatUint(uint64(e.Actual), 10)
 }
 
+// ExportBatchTooLargeError reports a gzip batch that decompresses to more than
+// Limit bytes.
+type ExportBatchTooLargeError struct {
+	Limit int64
+}
+
+// Error implements error.
+func (e *ExportBatchTooLargeError) Error() string {
+	return "vector export batch decompresses to more than " +
+		strconv.FormatInt(e.Limit, 10) + " bytes"
+}
+
 func invalidExportInput(op string, err error) error {
 	return &dberrors.QBError{Code: dberrors.ErrInvalidInput, Op: op, Err: err}
 }
 
 // ExportVectors reads every vector of a namespace in batches and passes each
-// encoded batch to send. An empty namespace yields one empty final chunk.
+// encoded batch to send. The last chunk is always final; it is empty when no
+// vector was left for it, as for an empty namespace. When the storage can list
+// a whole namespace, each vector is exported once, in the order of the IDs.
 func ExportVectors(ctx context.Context, vs VectorService, req *ExportVectorsRequest, send func(*ExportVectorsChunk) error) error {
 	const op = "vector.Export"
 	if req == nil || req.Namespace == "" {
@@ -148,34 +165,28 @@ func ExportVectors(ctx context.Context, vs VectorService, req *ExportVectorsRequ
 	if batchSize <= 0 {
 		batchSize = DefaultVectorExportBatchSize
 	}
+	// A page never holds more than this, so a larger batch size would make a
+	// full page look like the last one.
+	batchSize = min(batchSize, maxSearchByMetadataLimit)
+
+	nextBatch, err := newExportBatchReader(ctx, vs, req, batchSize)
+	if err != nil {
+		return err
+	}
 
 	var totalExported int64
 	var batchNumber int32
-	offset := 0
 	for {
-		resp, err := vs.SearchByMetadata(ctx, &SearchByMetadataRequest{
-			Namespace:       req.Namespace,
-			Filters:         make(map[string]interface{}),
-			FilterOperator:  "AND",
-			Limit:           batchSize,
-			Offset:          offset,
-			IncludeVectors:  true,
-			IncludeMetadata: true,
-			ShardID:         req.ShardID,
-			Consistency:     ConsistencyLevelLinearizable,
-		})
+		results, isFinal, err := nextBatch()
 		if err != nil {
 			return err
 		}
-		if len(resp.Results) == 0 {
-			if batchNumber == 0 {
-				return send(&ExportVectorsChunk{Data: []byte{}, BatchNumber: 1, IsFinal: true})
-			}
-			return nil
+		batchNumber++
+		if len(results) == 0 {
+			return send(&ExportVectorsChunk{Data: []byte{}, BatchNumber: batchNumber, IsFinal: true})
 		}
 
-		batchNumber++
-		entries := vectorDataToExportEntries(resp.Results)
+		entries := vectorDataToExportEntries(results)
 		data, err := encodeExportBatch(&VectorExportBatch{
 			Vectors:   entries,
 			Namespace: req.Namespace,
@@ -186,7 +197,6 @@ func ExportVectors(ctx context.Context, vs VectorService, req *ExportVectorsRequ
 			return WrapError(err, dberrors.ErrInternal, op, "encode export batch")
 		}
 
-		isFinal := len(resp.Results) < batchSize
 		if err := send(&ExportVectorsChunk{
 			Data:            data,
 			VectorsExported: int64(len(entries)),
@@ -200,7 +210,6 @@ func ExportVectors(ctx context.Context, vs VectorService, req *ExportVectorsRequ
 			return nil
 		}
 		totalExported += int64(len(entries))
-		offset += len(resp.Results)
 	}
 }
 
@@ -313,13 +322,8 @@ func encodeExportBatch(batch *VectorExportBatch, compression string) ([]byte, er
 // decodeExportBatch reverses encodeExportBatch.
 func decodeExportBatch(data []byte, compression string) (*VectorExportBatch, error) {
 	if compression == VectorExportCompressionGzip {
-		gz, err := gzip.NewReader(bytes.NewReader(data))
-		if err != nil {
-			return nil, err
-		}
-		defer gz.Close()
-		data, err = io.ReadAll(gz)
-		if err != nil {
+		var err error
+		if data, err = gunzipExportBatch(data, maxVectorImportBatchBytes); err != nil {
 			return nil, err
 		}
 	}
@@ -328,6 +332,23 @@ func decodeExportBatch(data []byte, compression string) (*VectorExportBatch, err
 		return nil, err
 	}
 	return &batch, nil
+}
+
+// gunzipExportBatch decompresses data, refusing more than limit bytes.
+func gunzipExportBatch(data []byte, limit int64) ([]byte, error) {
+	gz, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	defer gz.Close()
+	out, err := io.ReadAll(io.LimitReader(gz, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(out)) > limit {
+		return nil, &ExportBatchTooLargeError{Limit: limit}
+	}
+	return out, nil
 }
 
 // vectorDataToExportEntries converts stored vectors to export entries.

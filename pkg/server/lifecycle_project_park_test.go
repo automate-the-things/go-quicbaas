@@ -71,7 +71,7 @@ func TestNudgeProject_AParkedProjectDrainsItsQueueAndRefusesIntake(t *testing.T)
 	projects := orchestration.NewInMemoryProjectStore()
 	project := &orchestration.Project{ID: parkNudgeProject, TenantID: parkNudgeTenant, Name: "parked", Autonomous: true}
 	project.Park("ops", time.Now())
-	if err := projects.Create(ctx, project); err != nil {
+	if err := projects.Create(asAPIWriter(ctx), project); err != nil {
 		t.Fatalf("create project: %v", err)
 	}
 	tasks := orchestration.NewInMemoryTaskStore()

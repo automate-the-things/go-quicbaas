@@ -193,6 +193,7 @@ func TestProductionEnroller_TokenExchange_AfterCachedCredentials(t *testing.T) {
 		Role:             "agent-runtime",
 		Scopes:           []string{orchestration.AgentScopeRuntimeSpawn},
 	}
+	stampNodeKey(t, cfg, creds)
 	path := credentialsPath(cfg)
 	data, _ := json.MarshalIndent(creds, "", "  ")
 	if err := os.WriteFile(path, data, 0o600); err != nil {

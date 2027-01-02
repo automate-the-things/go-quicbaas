@@ -10,6 +10,8 @@ import (
 	"net"
 	"sort"
 	"strings"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // PlacementHost is one host as placement sees it: the fleet registry records
@@ -32,13 +34,13 @@ type PlacementInventory interface {
 
 // IndexPlacementHosts indexes an inventory by host. It refuses an inventory
 // that describes one host twice (*PlacementInventoryAmbiguousError) and an
-// entry that names no host (*PlacementInventoryInvalidError): either would
+// entry that names no host (*fleetregistry.PlacementInventoryInvalidError): either would
 // make the answer depend on which entry was read last.
 func IndexPlacementHosts(hosts []PlacementHost) (map[string]PlacementHost, error) {
 	index := make(map[string]PlacementHost, len(hosts))
 	for _, host := range hosts {
 		if strings.TrimSpace(host.Host) == "" {
-			return nil, &PlacementInventoryInvalidError{NodeID: strings.Join(host.NodeIDs, ",")}
+			return nil, &fleetregistry.PlacementInventoryInvalidError{NodeID: strings.Join(host.NodeIDs, ",")}
 		}
 		if _, dup := index[host.Host]; dup {
 			return nil, &PlacementInventoryAmbiguousError{Host: host.Host}
@@ -108,7 +110,7 @@ func groupFleetNodesByHost(tenantID string, nodes []*FleetNode) ([]PlacementHost
 			continue
 		}
 		if node.TenantID != tenantID {
-			return nil, &PlacementInventoryInvalidError{
+			return nil, &fleetregistry.PlacementInventoryInvalidError{
 				TenantID: tenantID,
 				NodeID:   node.ID,
 				Reason:   fmt.Sprintf("names tenant %q", node.TenantID),
@@ -116,7 +118,7 @@ func groupFleetNodesByHost(tenantID string, nodes []*FleetNode) ([]PlacementHost
 		}
 		host := PlacementHostIdentity(node.Host)
 		if host == "" {
-			return nil, &PlacementInventoryInvalidError{TenantID: tenantID, NodeID: node.ID}
+			return nil, &fleetregistry.PlacementInventoryInvalidError{TenantID: tenantID, NodeID: node.ID}
 		}
 		g, ok := groups[host]
 		if !ok {

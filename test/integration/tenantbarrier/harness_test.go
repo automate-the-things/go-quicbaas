@@ -41,23 +41,26 @@
 // The matrix instead runs against the seal-ENABLED single-node harness in
 // docker-compose.seal.yml (services tenantbarrier-node + tenantbarrier-test,
 // config test/integration/quicbaas-tenantbarrier.yaml: seal.enabled=true,
-// strategy=passphrase, auto-unsealed at boot via QUICBAAS_SEAL_PASSPHRASE).
+// strategy=auto; with no TPM the node boots sealed and unsealSystemBarrier
+// initialises it over the API — a node reads no seal credential).
 // Start it with:
 //
 //	make integration-test-tenantbarrier
 //
 // The node keeps the shared cluster's test-node1 hostname + cert material so
 // the helpers package defaults (endpoints, PIV admin cert, CA key) apply
-// unchanged. All REST calls are made directly via net/http (no CLI binary
-// needed).
+// unchanged. The lifecycle matrix makes its REST calls directly via net/http;
+// the CLI smoke test runs the quicbaas CLI (built into the test image and
+// located by QUICBAAS_BINARY) through the cli package's runner.
 //
 // Identity model (owner decision): the system-admin bearer (helpers.AuthPIV)
-// is a CONTROL-PLANE identity — it provisions tenants and may READ any
-// tenant barrier's status, but it is DENIED every tenant-barrier mutation
-// (init/unseal/unseal-share/seal). All barrier lifecycle writes are performed
-// under a tenant-admin bearer minted via helpers.AuthTenantAdmin, matching
-// the locked architecture where tenant admins self-bootstrap their own
-// barriers.
+// is a CONTROL-PLANE identity — it provisions tenants, and it is DENIED
+// every tenant-barrier mutation (init/unseal/unseal-share/seal). With
+// authorization on, the node refuses it a tenant barrier's status as well:
+// go-qrdb registers the tenant_barrier permissions tenant-only. All barrier
+// lifecycle writes, and the status reads, are performed under a tenant-admin
+// bearer minted via helpers.AuthTenantAdmin, matching the locked architecture
+// where tenant admins self-bootstrap their own barriers.
 //
 // Volume-pool availability is detected at runtime by attempting a passphrase
 // init against a probe tenant and checking for the canonical "volume pool not
@@ -70,11 +73,12 @@
 //
 // # Transport scope
 //
-// This suite exercises the REST transport. The feature contract (init/unseal/
-// seal/status over every transport) is covered at the unit/make-test layer by
-// the per-transport handler tests in pkg/api/{rest,grpc,quic,mcp}. The
-// integration suite's mandate is end-to-end lifecycle correctness against a
-// running daemon, not per-transport wire parity.
+// The seal-enabled node serves all five transports (gRPC, REST, QUIC, MCP and
+// the Unix socket). The barrier lifecycle matrix stays on REST; the CLI smoke
+// test (cli_transports_test.go) reads a tenant barrier's status with the CLI
+// on all five transports via the cli package's runner. The full per-transport
+// contract (init/unseal/seal/status) is covered at the unit/make-test layer by
+// the per-transport handler tests in pkg/api/{rest,grpc,quic,mcp}.
 package tenantbarrier
 
 import (
@@ -86,6 +90,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -115,11 +120,38 @@ func restBaseURL() string {
 	return endpoints[0]
 }
 
+var (
+	systemBarrierOnce sync.Once
+	systemBarrierErr  error
+)
+
+// unsealSystemBarrier leaves the node's sealed window once per run: the
+// tenantbarrier-node starts under seal.strategy auto with no TPM and reads no
+// seal credential, so it boots sealed and serves only the barrier surface
+// until the harness, acting as the operator, initialises it (first start) or
+// unseals it (a restart over kept data) over REST with the passphrase
+// helpers.SealPassphraseEnv names.
+func unsealSystemBarrier(t *testing.T) {
+	t.Helper()
+	systemBarrierOnce.Do(func() {
+		passphrase, err := helpers.SealPassphrase()
+		if err != nil {
+			systemBarrierErr = err
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		systemBarrierErr = helpers.UnsealSystemBarrier(ctx, helpers.NewHTTPClient(restTimeout), restBaseURL(), passphrase)
+	})
+	require.NoError(t, systemBarrierErr, "unseal the tenantbarrier node's system barrier over the API")
+}
+
 // adminBearer acquires (and memoises) the system-admin bearer token using
 // PIV/mTLS against the integration cluster. t.Fatal is called on any error
 // so callers never receive an empty token.
 func adminBearer(t *testing.T) string {
 	t.Helper()
+	unsealSystemBarrier(t)
 	token := helpers.AuthPIV(t, restBaseURL())
 	require.NotEmpty(t, token, "admin bearer token must not be empty")
 	return token

@@ -101,7 +101,7 @@ func newRolloutRig(t *testing.T) *rolloutRig {
 // deploy deploys acme/web and installs the node's roller over the plane.
 func (r *rolloutRig) deploy(t *testing.T, leader scheduler.LeaderChecker) {
 	t.Helper()
-	if _, err := r.plane.Deploy(context.Background(), "acme", r.rt.Sign(t, "acme", "web")); err != nil {
+	if _, err := r.plane.Deploy(servicesAPICtx(), "acme", r.rt.Sign(t, "acme", "web")); err != nil {
 		t.Fatal(err)
 	}
 	rr := r.srv.servicePlaneRoller(service.ServicePlaneRuntime{Verifier: r.rt.Verifier, Appraiser: passAppraisal{}, TransparencyLog: receiptLog{}},
@@ -152,20 +152,20 @@ func TestServicePlaneRoller_EmptyKeyringIsNil(t *testing.T) {
 
 func TestServicePlaneRoller_NoRollerRefusesARelease(t *testing.T) {
 	r := newRolloutRig(t)
-	if _, err := r.plane.Deploy(context.Background(), "acme", r.rt.Sign(t, "acme", "web")); err != nil {
+	if _, err := r.plane.Deploy(servicesAPICtx(), "acme", r.rt.Sign(t, "acme", "web")); err != nil {
 		t.Fatal(err)
 	}
 	if rr := r.srv.servicePlaneRoller(service.ServicePlaneRuntime{Verifier: r.rt.Verifier}, r.plane, r.guard, r.kv, nil); rr != nil {
 		r.plane.SetRoller(rr)
 	}
-	_, err := r.plane.Redeploy(context.Background(), "acme", r.release(t, "2.0.0"))
+	_, err := r.plane.Redeploy(servicesAPICtx(), "acme", r.release(t, "2.0.0"))
 	if !errors.Is(err, serviceplane.ErrConfig) {
 		t.Fatalf("Redeploy err = %v, want ErrConfig with no appraiser", err)
 	}
 }
 
 func TestServicePlaneRoller_RollsThroughThePlane(t *testing.T) {
-	ctx := context.Background()
+	ctx := servicesAPICtx()
 	r := newRolloutRig(t)
 	r.deploy(t, nil)
 	svc, err := r.plane.Redeploy(ctx, "acme", r.release(t, "2.0.0"))
@@ -195,7 +195,7 @@ func TestServicePlaneRoller_RollsThroughThePlane(t *testing.T) {
 // append receipt the redeploy is refused and the deployed instance keeps
 // serving.
 func TestServicePlaneRoller_NoTransparencyLogRefusesTheSwitch(t *testing.T) {
-	ctx := context.Background()
+	ctx := servicesAPICtx()
 	r := newRolloutRig(t)
 	if _, err := r.plane.Deploy(ctx, "acme", r.rt.Sign(t, "acme", "web")); err != nil {
 		t.Fatal(err)
@@ -222,7 +222,7 @@ func TestServicePlaneRoller_NoTransparencyLogRefusesTheSwitch(t *testing.T) {
 }
 
 func TestServicePlaneRoller_NotLeaderRefuses(t *testing.T) {
-	ctx := context.Background()
+	ctx := servicesAPICtx()
 	r := newRolloutRig(t)
 	r.deploy(t, rolloutLeader(false))
 	_, err := r.plane.Redeploy(ctx, "acme", r.release(t, "2.0.0"))
@@ -281,7 +281,7 @@ func (l *rolloutStepDown) IsLeader() (bool, error) {
 func (r *rolloutRig) strand(t *testing.T) {
 	t.Helper()
 	r.deploy(t, &rolloutStepDown{})
-	if _, err := r.plane.Redeploy(context.Background(), "acme", r.release(t, "2.0.0")); !errors.Is(err, rollout.ErrNotLeader) {
+	if _, err := r.plane.Redeploy(servicesAPICtx(), "acme", r.release(t, "2.0.0")); !errors.Is(err, rollout.ErrNotLeader) {
 		t.Fatalf("stranded Redeploy err = %v, want ErrNotLeader", err)
 	}
 }
@@ -289,7 +289,7 @@ func (r *rolloutRig) strand(t *testing.T) {
 // slots reads acme/web's slot record.
 func (r *rolloutRig) slots(t *testing.T) *rollout.Slots {
 	t.Helper()
-	raw, err := r.kv.Get(context.Background(), "__sys:serviceplane/rollouts/acme/web")
+	raw, err := r.kv.Get(servicesAPICtx(), "__sys:serviceplane/rollouts/acme/web")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +318,7 @@ func (r *rolloutRig) takeOver(t *testing.T, leader scheduler.LeaderChecker) {
 func (r *rolloutRig) resolve(context.Context) (*serviceplane.Plane, error) { return r.plane, nil }
 
 func TestServicePlaneRecovery_ResumesARolloutInFlight(t *testing.T) {
-	ctx := context.Background()
+	ctx := servicesAPICtx()
 	r := newRolloutRig(t)
 	r.strand(t)
 	if phase := r.slots(t).Rollout.Phase; phase.Terminal() {
@@ -344,7 +344,7 @@ func TestServicePlaneRecovery_ResumesARolloutInFlight(t *testing.T) {
 }
 
 func TestServicePlaneRecovery_FollowerResumesNothing(t *testing.T) {
-	ctx := context.Background()
+	ctx := servicesAPICtx()
 	r := newRolloutRig(t)
 	r.strand(t)
 	before := r.slots(t).Rollout
@@ -362,7 +362,7 @@ func TestServicePlaneRecovery_FollowerResumesNothing(t *testing.T) {
 }
 
 func TestServicePlaneRecovery_NoRollerResumesNothing(t *testing.T) {
-	ctx := context.Background()
+	ctx := servicesAPICtx()
 	r := newRolloutRig(t)
 	if _, err := r.plane.Deploy(ctx, "acme", r.rt.Sign(t, "acme", "web")); err != nil {
 		t.Fatal(err)

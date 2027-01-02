@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -39,15 +41,15 @@ func seenAgo(name, host string, ago time.Duration, capabilities ...string) *orch
 
 // roomyHostMetrics is a healthy host sample collected at at: 16 cores at 25%
 // and 48 of 64 GiB available, room for 10 jobs at the seed job profile.
-func roomyHostMetrics(at time.Time) *orchestration.HostMetrics {
-	return &orchestration.HostMetrics{
+func roomyHostMetrics(at time.Time) *fleetregistry.HostMetrics {
+	return &fleetregistry.HostMetrics{
 		CollectedAt:        at,
-		CPUUtilization:     orchestration.Derived(0.25),
-		CPUCount:           orchestration.Measured(16),
-		MemTotalBytes:      orchestration.Measured(64 << 30),
-		MemAvailableBytes:  orchestration.Measured(48 << 30),
-		DiskTotalBytes:     orchestration.Measured(1 << 40),
-		DiskAvailableBytes: orchestration.Measured(512 << 30),
+		CPUUtilization:     measure.Derived(0.25),
+		CPUCount:           measure.Measured(16),
+		MemTotalBytes:      measure.Measured(64 << 30),
+		MemAvailableBytes:  measure.Measured(48 << 30),
+		DiskTotalBytes:     measure.Measured(1 << 40),
+		DiskAvailableBytes: measure.Measured(512 << 30),
 	}
 }
 
@@ -122,7 +124,7 @@ func TestRemoteResolver_ASigningSpawnGoesOnlyWhereTheSocketIs(t *testing.T) {
 	ctx := orchestration.WithSigningAgentRequired(context.Background())
 
 	trait, err := pool.requiredSigningTrait(ctx)
-	if err != nil || trait != orchestration.SigningAgentTrait(id) {
+	if err != nil || trait != fleetregistry.SigningAgentTrait(id) {
 		t.Fatalf("trait = %q, %v; want this daemon's", trait, err)
 	}
 	if none, _ := pool.requiredSigningTrait(context.Background()); none != "" {
@@ -130,8 +132,8 @@ func TestRemoteResolver_ASigningSpawnGoesOnlyWhereTheSocketIs(t *testing.T) {
 	}
 
 	remote := seenAgo("agent-09", "agent-09:9091", time.Second)
-	other := seenAgo("vs03", "vs03:9091", time.Second, orchestration.SigningAgentTrait("ffffffffffffffffffffffffffffffff"))
-	colocated := seenAgo("vs04", "vs04:9092", time.Second, orchestration.SigningAgentTrait(id))
+	other := seenAgo("vs03", "vs03:9091", time.Second, fleetregistry.SigningAgentTrait("ffffffffffffffffffffffffffffffff"))
+	colocated := seenAgo("vs04", "vs04:9092", time.Second, fleetregistry.SigningAgentTrait(id))
 	embedded := onlineDaemon("embedded", "agent-04", "codex")
 	embedded.Kind = orchestration.FleetNodeKindEmbedded
 
@@ -160,7 +162,7 @@ func TestRemoteResolver_ASigningSpawnGoesOnlyWhereTheSocketIs(t *testing.T) {
 func TestRemoteResolver_AnUnidentifiedDaemonPlacesNoSigningSpawn(t *testing.T) {
 	t.Parallel()
 	ctx := orchestration.WithSigningAgentRequired(context.Background())
-	candidate := seenAgo("vs04", "vs04:9092", time.Second, orchestration.SigningAgentTrait("0123456789abcdef0123456789abcdef"))
+	candidate := seenAgo("vs04", "vs04:9092", time.Second, fleetregistry.SigningAgentTrait("0123456789abcdef0123456789abcdef"))
 
 	for name, root := range map[string]string{"no sockets root": "", "no marker": t.TempDir()} {
 		pool := placementPool()

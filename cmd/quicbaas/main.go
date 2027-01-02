@@ -54,9 +54,10 @@ var (
 
 	// Root command.
 	rootCmd = &cobra.Command{
-		Use:          "quicbaas",
-		Short:        "QuicBaaS CLI - multi-model database, AI platform, and BaaS client",
-		SilenceUsage: true,
+		Use:           "quicbaas",
+		Short:         "QuicBaaS CLI - multi-model database, AI platform, and BaaS client",
+		SilenceUsage:  true,
+		SilenceErrors: true,
 		Long: `QuicBaaS CLI is the command-line client for the QuicBaaS multi-model distributed
 database and Backend-as-a-Service platform.
 
@@ -535,7 +536,26 @@ func main() {
 		return // GUI ran and exited normally
 	}
 
-	if err := rootCmd.Execute(); err != nil {
+	if runCLI() != 0 {
 		os.Exit(1)
 	}
+}
+
+// runCLI runs the command line and then closes the SDK client and the
+// process's embedded node, if a command started one. The node writes its
+// store back only when it is shut down, so a process that exited with the
+// node still open dropped what the command stored in a persistent embedded
+// store (QUICBAAS_EMBEDDED_DATA_DIR or --data-dir): a policy put was absent
+// to the next invocation's get. It returns the process exit code.
+func runCLI() int {
+	code := 0
+	if err := rootCmd.Execute(); err != nil {
+		printCommandError(os.Stderr, err)
+		code = 1
+	}
+	if err := closeSDKClient(); err != nil {
+		fmt.Fprintln(os.Stderr, "quicbaas: shutdown:", err)
+		code = 1
+	}
+	return code
 }

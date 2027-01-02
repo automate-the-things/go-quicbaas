@@ -95,10 +95,10 @@ func buildFleetBackends(cfg *fleet.Config, logger interfaces.Logger) (map[string
 		sandboxNetwork:  cfg.EffectiveSandboxNetwork(),
 		sandboxSecurity: sandboxSecurity,
 		// Resolve the QuicBaaS MCP preset for spawned ACP agents. The
-		// resolver points them at the long-lived on-disk mTLS identity the
-		// deploy flow uploaded (no per-spawn minting). It is wired only when
-		// the control plane supplied an --mcp-endpoint; otherwise it stays
-		// nil and the preset is forwarded unmodified.
+		// resolver points them at the workers' own client-only credential
+		// (--mcp-cert, --mcp-key), never the node's key. It is wired only
+		// when an --mcp-endpoint and that credential are configured;
+		// otherwise it stays nil and the preset is forwarded unmodified.
 		mcpResolver: buildFleetServeMCPResolver(cfg, logger),
 	}
 	if cfg.Serves(fleet.BackendOllama) {

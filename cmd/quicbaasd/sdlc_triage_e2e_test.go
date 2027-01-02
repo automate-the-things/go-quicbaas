@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -210,10 +211,18 @@ func TestSDLCTriage_VerdictsLandAsLabelAndComment(t *testing.T) {
 	putUnlabelledIssue(81, readyTitle)
 	putUnlabelledIssue(82, askingTitle)
 
-	require.Eventually(t, func() bool {
-		return hasLabel(loopForge.issueLabels(81), "task:ready") && hasLabel(loopForge.issueLabels(82), e2eNeedsInfoLabel)
-	}, 90*time.Second, 50*time.Millisecond, "the verdicts did not land: #81 %v, #82 %v",
-		loopForge.issueLabels(81), loopForge.issueLabels(82))
+	// The task source lists only issues that carry the trigger label, so #81 in
+	// review shows the ready verdict put that label on. The loop takes the label
+	// off when it adopts the issue, so a poll can miss it. No review is scripted
+	// in this test, so #81 stays in review.
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		ready, asking := loopForge.issueLabels(81), loopForge.issueLabels(82)
+		assert.True(c, hasLabel(ready, "factory:in-review"), "the ready issue did not reach review: #81 %v", ready)
+		assert.True(c, hasLabel(asking, e2eNeedsInfoLabel), "the needs-info verdict did not land: #82 %v", asking)
+	}, 90*time.Second, 50*time.Millisecond, "the verdicts did not land")
+	prs := loopForge.pullRequests()
+	require.Len(t, prs, 1, "expected exactly one pull request, for the ready issue")
+	require.True(t, strings.HasPrefix(prs[0].HeadRef, "issue/81-"), "the pull request's branch %q is not the ready issue's", prs[0].HeadRef)
 	awaitTriageJob(t, rig, orchestration.JobStateCompleted)
 	requireNoFailedTriageJob(t, rig)
 

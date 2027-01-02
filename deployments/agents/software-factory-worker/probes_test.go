@@ -166,6 +166,20 @@ func runGitCredentialsInURLProbe(t *testing.T, systemConfig string) (string, err
 // fixture.
 func runGitCredentialsInURLProbeIgnoring(t *testing.T, systemConfig, ignoredKey string) (string, error) {
 	t.Helper()
+	if ignoredKey == "" {
+		return runGitCredentialsInURLProbeWrapped(t, systemConfig, nil)
+	}
+	return runGitCredentialsInURLProbeWrapped(t, systemConfig, func(realGit string) string {
+		return "#!/bin/sh\nfor a do\n  shift\n  case \"$a\" in " + ignoredKey + "=*) a=" + ignoredKey + "= ;; esac\n  set -- \"$@\" \"$a\"\ndone\nexec '" + realGit + "' \"$@\"\n"
+	})
+}
+
+// runGitCredentialsInURLProbeWrapped runs the probe as runGitCredentialsInURLProbe
+// does and, with wrapper set, puts the shell script wrapper(realGit) first on
+// the PATH as git: a git that misbehaves in the way the wrapper scripts. extraEnv
+// is added to the probe's environment.
+func runGitCredentialsInURLProbeWrapped(t *testing.T, systemConfig string, wrapper func(realGit string) string, extraEnv ...string) (string, error) {
+	t.Helper()
 	realGit, err := exec.LookPath("git")
 	if err != nil {
 		t.Skipf("git is not on the PATH: %v", err)
@@ -179,13 +193,12 @@ func runGitCredentialsInURLProbeIgnoring(t *testing.T, systemConfig, ignoredKey 
 		t.Fatalf("write the system git configuration %s: %v", system, err)
 	}
 	path := os.Getenv("PATH")
-	if ignoredKey != "" {
+	if wrapper != nil {
 		bin := filepath.Join(dir, "bin")
 		if err := os.Mkdir(bin, 0o700); err != nil {
 			t.Fatalf("mkdir %s: %v", bin, err)
 		}
-		wrapper := "#!/bin/sh\nfor a do\n  shift\n  case \"$a\" in " + ignoredKey + "=*) a=" + ignoredKey + "= ;; esac\n  set -- \"$@\" \"$a\"\ndone\nexec '" + realGit + "' \"$@\"\n"
-		if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o700); err != nil {
+		if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper(realGit)), 0o700); err != nil {
 			t.Fatalf("write the git wrapper: %v", err)
 		}
 		path = bin + string(os.PathListSeparator) + path
@@ -215,6 +228,7 @@ func runGitCredentialsInURLProbeIgnoring(t *testing.T, systemConfig, ignoredKey 
 		"HOME="+dir,
 		"TMPDIR="+dir,
 	)
+	cmd.Env = append(cmd.Env, extraEnv...)
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
 		t.Fatalf("the probe did not finish within %s: %s", gitProbeDeadline, out)
@@ -288,6 +302,51 @@ func TestGitCredentialsInURLProbe_FailsWhenAnAuthenticationMethodIsIgnored(t *te
 			}
 			if !strings.Contains(out, want) {
 				t.Fatalf("the probe failed for another reason than %s: %v\n%s", key, err, out)
+			}
+		})
+	}
+}
+
+// TestGitCredentialsInURLProbe_FailsWhenGitConnectsBeforeRefusing drives the
+// probe against a git that contacts the remote of a credentialed URL, with the
+// credential stripped so its request carries no Authorization and the fixture
+// answers it 401, and only then prints git's plaintext-credentials refusal:
+// the probe must fail on the connection, not take the refusal at its word.
+func TestGitCredentialsInURLProbe_FailsWhenGitConnectsBeforeRefusing(t *testing.T) {
+	out, err := runGitCredentialsInURLProbeWrapped(t, "[transfer]\n\tcredentialsInUrl = die\n", func(realGit string) string {
+		return "#!/bin/sh\nfor a do\n  case \"$a\" in http://*@*)\n    u=${a#http://*@}\n    '" + realGit + "' -c credential.helper= ls-remote \"http://$u\" >/dev/null 2>&1 || true\n    echo \"fatal: URL 'http://<redacted>@$u' uses plaintext credentials, set transfer.credentialsInUrl to allow\" >&2\n    exit 128;;\n  esac\ndone\nexec '" + realGit + "' \"$@\"\n"
+	})
+	if err == nil {
+		t.Fatalf("the probe passed against a git that connected to the remote before refusing the credentialed URL: %s", out)
+	}
+	if !strings.Contains(out, "git connected to the remote before refusing the credentialed URL") {
+		t.Fatalf("the probe failed for another reason than the connection: %v\n%s", err, out)
+	}
+}
+
+// TestGitCredentialsInURLProbe_FailsWhenAGitCallStalls drives the probe against
+// a git that never returns from one of the probe's three ls-remote calls: the
+// probe's own bound must end it and report the timeout as a failure of that
+// call, well within the host test's deadline.
+func TestGitCredentialsInURLProbe_FailsWhenAGitCallStalls(t *testing.T) {
+	for name, tc := range map[string]struct{ arg, want string }{
+		"credentialed URL":  {"http://*@*", "ls-remote of the credentialed URL did not finish"},
+		"credential helper": {"credential.helper=!*", "ls-remote with the credential helper did not finish"},
+		"http.extraHeader":  {"http.extraHeader=*", "ls-remote with http.extraHeader did not finish"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now()
+			out, err := runGitCredentialsInURLProbeWrapped(t, "[transfer]\n\tcredentialsInUrl = die\n", func(realGit string) string {
+				return "#!/bin/sh\nfor a do\n  case \"$a\" in " + tc.arg + ") exec sleep 600;; esac\ndone\nexec '" + realGit + "' \"$@\"\n"
+			}, "PROBE_GIT_TIMEOUT=1")
+			if err == nil {
+				t.Fatalf("the probe passed against a git that stalls on the %s call: %s", name, out)
+			}
+			if !strings.Contains(out, tc.want) {
+				t.Fatalf("the probe failed for another reason than the stalled %s call: %v\n%s", name, err, out)
+			}
+			if elapsed := time.Since(start); elapsed > 20*time.Second {
+				t.Fatalf("the probe took %s to give up on the stalled %s call", elapsed, name)
 			}
 		})
 	}

@@ -71,6 +71,8 @@
 package permission
 
 import (
+	"slices"
+
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
@@ -358,6 +360,19 @@ const (
 	ServiceRegistryRead qrdbsdk.Permission = "service_registry:read"
 )
 
+// Shared-state permissions.
+//
+// Some state belongs to no one tenant: the response cache is one store
+// whatever tenant filled it, so flushing it acts on every tenant at once. An
+// operation on such state is cross-tenant, and the Security Officer alone
+// holds it (SPEC row multi-tenancy, #1656). A tenant's Admin governs its own
+// tenant, not the state every tenant shares.
+const (
+	// SharedStateManage ("shared_state:manage") authorizes operations on
+	// state every tenant shares. The cache flush is the first.
+	SharedStateManage qrdbsdk.Permission = "shared_state:manage"
+)
+
 // Service plane permissions (#1687).
 //
 // A service is a signed manifest the plane launches in the caller's tenant.
@@ -497,6 +512,15 @@ type contribution struct {
 	// asks for — "declare the scope you mean, even when it is
 	// PermissionScopeSelf".
 	scope scope
+
+	// securityOfficerOnly marks a permission only an identity holding the
+	// system tenant's Security Officer role may exercise. A role placement
+	// is not enough to keep it there: on a standard-posture installation
+	// first boot seeds the system Owner with every registered permission, so
+	// the effective authorization decision enforces the rule
+	// (SecurityOfficerOnly). A marked entry declares the Security Officer
+	// as its only role.
+	securityOfficerOnly bool
 }
 
 // contributions is the single source of truth for everything QuicBaaS adds to
@@ -686,6 +710,11 @@ var contributions = []contribution{
 	// module governance: outside the Security Officer's duties.
 	{permission: WorkerImageRead, roles: []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleOperator}, duty: dutyOutsideSecurityOfficer, scope: scopeCross},
 	{permission: WorkerImageRefresh, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeCross},
+	// Operations on state every tenant shares (the cache flush). Cross-tenant,
+	// so only a system-tenant identity exercises it, and held by the Security
+	// Officer alone: it is security governance of the platform, not a
+	// tenant's administration, and it touches no key material.
+	{permission: SharedStateManage, roles: []string{qrdbsdk.PermissionRoleSO}, duty: dutyGovernance, scope: scopeCross, securityOfficerOnly: true},
 	{
 		// agent_accounts:materialize releases a pooled login's plaintext
 		// credential envelope. Admin alone among the built-ins, by the same
@@ -854,6 +883,19 @@ func All() []qrdbsdk.Permission {
 	return perms
 }
 
+// SecurityOfficerOnly reports whether p may be exercised only by an identity
+// that holds the system tenant's Security Officer role, whatever other role
+// carries it. Holding the permission through any other role, the system
+// Owner's every-permission grant included, does not authorize it.
+func SecurityOfficerOnly(p qrdbsdk.Permission) bool {
+	for _, c := range contributions {
+		if c.permission == p {
+			return c.securityOfficerOnly
+		}
+	}
+	return false
+}
+
 // Register adds every QuicBaaS-contributed permission to qrdb's process-global
 // permission registry, declares its separated duty, and records its default
 // built-in role placement. It is idempotent (the registrations are map inserts
@@ -871,21 +913,65 @@ func All() []qrdbsdk.Permission {
 // its role placement exist before any role is seeded, any role create/update is
 // validated, and any transport PEP resolves a permission.
 func Register() {
-	qrdbsdk.RegisterPermissions(All()...)
+	registerContributions(contributions, nil)
+}
+
+// RegisterVocabulary registers every QuicBaaS-contributed permission with its
+// declared scope and duty, as Register does, but records only the Security
+// Officer placement of the permissions SecurityOfficerOnly names. A host that
+// mounts the API module without server.NewServer calls it through the module.
+// The scopes are the point: a permission such as worker_images:refresh is
+// cross-tenant because the refresher it drives is host-wide, and a permission
+// no transport annotation names (federation_linking:manage, checked on a
+// request field) must still be admitted by role validation. It records no
+// other role grant (#3453): the module then gives Admin and Owner the
+// permissions its transports name that no built-in role holds, except those
+// WithheldFromTenantAdmin reports. Register stays the composition root's call.
+func RegisterVocabulary() {
+	registerContributions(contributions, func(c contribution) bool { return c.securityOfficerOnly })
+}
+
+// WithheldFromTenantAdmin reports whether QuicBaaS declares p in a way that
+// bars granting it to Admin on a host that never called Register: p reaches
+// past the caller's own tenant, is reserved for the Security Officer, or is
+// declared without Admin among its roles (agent:runtime:*, held only through
+// a tenant role). A permission QuicBaaS does not declare is not withheld.
+func WithheldFromTenantAdmin(p qrdbsdk.Permission) bool {
+	for _, c := range contributions {
+		if c.permission == p {
+			return c.scope != scopeSelf || c.securityOfficerOnly ||
+				!slices.Contains(c.roles, qrdbsdk.PermissionRoleAdmin)
+		}
+	}
+	return false
+}
+
+// registerContributions registers cs in Register's order: permissions, then
+// scopes, then duties, then role grants. A nil placed records every role
+// grant; otherwise only those of the contributions placed reports.
+func registerContributions(cs []contribution, placed func(contribution) bool) {
+	perms := make([]qrdbsdk.Permission, 0, len(cs))
+	for _, c := range cs {
+		perms = append(perms, c.permission)
+	}
+	qrdbsdk.RegisterPermissions(perms...)
 	// Scope before duty and grants: the authorizer resolves a permission's
 	// reach on every call, so a grant that lands before its scope would be
 	// refused in the window between.
-	for _, c := range contributions {
+	for _, c := range cs {
 		if qrdbScope, stated := qrdbScopes[c.scope]; stated {
 			qrdbsdk.RegisterPermissionScope(qrdbScope, c.permission)
 		}
 	}
-	for _, c := range contributions {
+	for _, c := range cs {
 		if qrdbDuty, declared := qrdbDuties[c.duty]; declared {
 			qrdbsdk.RegisterPermissionDuty(qrdbDuty, c.permission)
 		}
 	}
-	for _, c := range contributions {
+	for _, c := range cs {
+		if placed != nil && !placed(c) {
+			continue
+		}
 		for _, role := range c.roles {
 			qrdbsdk.RegisterPermissionRoleGrant(role, c.permission)
 		}

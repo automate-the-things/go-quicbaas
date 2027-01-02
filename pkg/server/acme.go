@@ -17,6 +17,7 @@ import (
 	"net"
 	"strconv"
 
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmsacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -41,15 +42,19 @@ const acmeShardID uint64 = 0
 // the QuicBaaS facade treats an absent ACMEServicer as "ACME not configured".
 // A non-nil error is returned only when the CA cannot satisfy the TCG
 // interface or the xkms RestService construction fails.
-func (s *Server) buildACMEService(caAdapter *caServiceAdapter) (service.ACMEServicer, error) {
-	if caAdapter == nil || s.xkmsCA == nil || s.qrdbClient == nil {
+//
+// ca is the caller's one read of the server's CA (clientCASnapshot().ca):
+// once the CA is wired UpdateCA may replace s.xkmsCA concurrently, so this
+// never reads the field itself.
+func (s *Server) buildACMEService(ca xkmssdk.TrustedCA, caAdapter *caServiceAdapter) (service.ACMEServicer, error) {
+	if caAdapter == nil || ca == nil || s.qrdbClient == nil {
 		return nil, nil
 	}
 
 	// The ACME RFC 8555 handlers require the TCG-extended CA surface. The
 	// quicbaas TrustedCA is created by pkg/ca.New, whose concrete type
 	// implements TCGCA — the same assertion xkmsd performs in cmd/xkmsd/acme.go.
-	tcgCA, ok := s.xkmsCA.(xkmsacme.CACertificateAuthority)
+	tcgCA, ok := ca.(xkmsacme.CACertificateAuthority)
 	if !ok {
 		return nil, &ACMECAAssertError{}
 	}

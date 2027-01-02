@@ -55,8 +55,15 @@ From `pkg/api/rest/routes_permissions_generated.go`:
 |---|---|---|---|
 | `GET /api/v1/cache/stats` | `RouteAuthPermission` | `admin` | `status` |
 | `GET /api/v1/cache/config` | `RouteAuthPermission` | `admin` | `status` |
-| `POST /api/v1/cache/clear` | `RouteAuthPermission` | `admin` | `capabilities` |
+| `POST /api/v1/cache/clear` | `RouteAuthPermission` | `shared_state` | `manage` |
 | `PUT /api/v1/cache/config` | `RouteAuthPermission` | `admin` | `capabilities` |
+
+The cache is one store every tenant shares, so its flush is cross-tenant and
+takes `shared_state:manage`, which only the Security Officer role holds. The
+gRPC `ClearCache` RPC and the MCP tool `quicbaas_cache_clear` take the same
+grant. A tenant Admin gets 403 (#1656). The authorization decision also
+requires the system Security Officer role itself, so the system Owner, which a
+standard-posture first boot seeds with every permission, gets 403 as well.
 
 ### DEFECT — the REST/QUIC client method names do not reach the server
 

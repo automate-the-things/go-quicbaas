@@ -22,8 +22,10 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
-// SaveState rejects an empty nonce; GetState reports not-found and expired.
+// SaveState rejects an empty nonce; TakeState reports not-found, and returns and
+// consumes an expired state.
 func TestBackendStateStorage_ValidationAndExpiry(t *testing.T) {
+	t.Parallel()
 	kv := newRoutingTestKV()
 	kv.barrierTenant("acme")
 	store := NewBackendStateStorage(kv, nil)
@@ -34,24 +36,32 @@ func TestBackendStateStorage_ValidationAndExpiry(t *testing.T) {
 	}
 
 	// Unknown token is not-found.
-	if _, err := store.GetState(ctx, encodeTenantID("acme", "ghost")); !errors.Is(err, ErrStateNotFound) {
-		t.Fatalf("GetState(missing) err = %v, want ErrStateNotFound", err)
+	if _, err := store.TakeState(ctx, encodeTenantID("acme", "ghost")); !errors.Is(err, ErrStateNotFound) {
+		t.Fatalf("TakeState(missing) err = %v, want ErrStateNotFound", err)
 	}
 
-	// An expired state surfaces ErrStateExpired.
+	// An expired state is returned, for the caller to refuse, and is consumed.
 	expired := testState("acme", "expired", "p1")
 	expired.ExpiresAt = time.Now().Add(-time.Hour)
 	if err := store.SaveState(ctx, expired); err != nil {
 		t.Fatalf("SaveState(expired): %v", err)
 	}
-	if _, err := store.GetState(ctx, expired.Nonce); !errors.Is(err, ErrStateExpired) {
-		t.Fatalf("GetState(expired) err = %v, want ErrStateExpired", err)
+	got, err := store.TakeState(ctx, expired.Nonce)
+	if err != nil {
+		t.Fatalf("TakeState(expired): %v", err)
+	}
+	if got.Nonce != expired.Nonce || !got.IsExpired() {
+		t.Fatalf("TakeState(expired) = %+v, want the expired state %q", got, expired.Nonce)
+	}
+	if _, err := store.TakeState(ctx, expired.Nonce); !errors.Is(err, ErrStateNotFound) {
+		t.Fatalf("second TakeState(expired) err = %v, want ErrStateNotFound", err)
 	}
 }
 
 // GetLinksByUser skips a dangling index entry whose record was deleted, and
 // DeleteUserLinks clears multiple links.
 func TestBackendFederationStorage_LinksByUserAndDeleteAll(t *testing.T) {
+	t.Parallel()
 	kv := newRoutingTestKV()
 	kv.barrierTenant("acme")
 	store := NewBackendFederationStorage(kv)
@@ -93,6 +103,7 @@ func TestBackendFederationStorage_LinksByUserAndDeleteAll(t *testing.T) {
 
 // CleanupExpired sweeps expired states across every tenant in the lister.
 func TestBackendStateStorage_CleanupAcrossTenants(t *testing.T) {
+	t.Parallel()
 	kv := newRoutingTestKV()
 	kv.barrierTenant("acme")
 	kv.barrierTenant("globex")
