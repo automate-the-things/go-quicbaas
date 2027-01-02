@@ -205,7 +205,7 @@ func TestKMSService_RefusesThePolicySigningKey(t *testing.T) {
 	})
 	t.Run("unwrap", func(t *testing.T) {
 		svc, mgr := newTenantScopeWrapKMS(t)
-		exported := exportOwnerKey(t, svc)
+		exported := ownerWrappedKey(t, mgr)
 		_, err := svc.UnwrapKey(ctx, &UnwrapKeyRequest{
 			KeyID:             name,
 			WrappedKey:        exported.WrappedKey,
@@ -234,7 +234,7 @@ func TestKMSService_RefusesThePolicySigningKey(t *testing.T) {
 	})
 	t.Run("unwrap under it", func(t *testing.T) {
 		svc, mgr := newTenantScopeWrapKMS(t)
-		exported := exportOwnerKey(t, svc)
+		exported := ownerWrappedKey(t, mgr)
 		id := xkmssign.DefaultKeyFor(scopeOwnerTenant)
 		mgr.keys[id] = &mockKeyData{keyID: id, version: 1, status: "enabled", createdAt: time.Now()}
 		_, err := svc.UnwrapKey(ctx, &UnwrapKeyRequest{

@@ -272,13 +272,14 @@ func requireExportFollowsRecord(t *testing.T, keyNames xkmssdk.StorageBackend, k
 		"a manager over the same key records must report the exportability the key was stored with")
 
 	svc := newKMSService(restarted, newMockLogger())
-	_, err = svc.ExportKey(systemTenantCtx(), &ExportKeyRequest{
+	resp, err := svc.ExportKey(systemTenantCtx(), &ExportKeyRequest{
 		KeyID:             keyID,
 		WrappingKeyID:     wrappingKeyID,
 		WrappingAlgorithm: "AES-KWP",
 	})
 	if exportable {
-		require.NoError(t, err, "the key is recorded as exportable, so export must succeed")
+		// Only a key that passed the exportability check gets this far.
+		requireExportNotImplemented(t, resp, err)
 		return
 	}
 	require.Error(t, err)

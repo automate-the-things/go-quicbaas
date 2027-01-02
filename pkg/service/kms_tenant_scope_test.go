@@ -301,16 +301,15 @@ func newTenantScopeWrapKMS(t *testing.T) (*kmsServiceImpl, *mockKMSManager) {
 	return newKMSService(mgr, nil), mgr
 }
 
-// exportOwnerKey exports the owner's key under the owner's wrapping key.
-func exportOwnerKey(t *testing.T, svc *kmsServiceImpl) *ExportKeyResponse {
+// ownerWrappedKey returns a key wrapped by the owner tenant: a blob sealed
+// under the owner's wrapping key and bound to the owner's scoped key id, which
+// is the form UnwrapKey opens.
+func ownerWrappedKey(t *testing.T, mgr *mockKMSManager) *ExportKeyResponse {
 	t.Helper()
-	resp, err := svc.ExportKey(tenantctx.WithTenant(context.Background(), scopeOwnerTenant), &ExportKeyRequest{
-		KeyID:             scopeKeyName,
-		WrappingKeyID:     scopeWrappingKey,
-		WrappingAlgorithm: "AES-KW",
-	})
+	aad := []byte("export:" + tenantScopedKeyID(scopeOwnerTenant, scopeKeyName) + ":v1")
+	wrapped, err := mgr.Encrypt(context.Background(), tenantScopedKeyID(scopeOwnerTenant, scopeWrappingKey), bytes.Repeat([]byte{0x2a}, 32), aad)
 	require.NoError(t, err)
-	return resp
+	return &ExportKeyResponse{KeyID: scopeKeyName, Version: 1, WrappedKey: wrapped}
 }
 
 func TestKMSService_ExportKey_IsTenantScoped(t *testing.T) {
@@ -322,11 +321,15 @@ func TestKMSService_ExportKey_IsTenantScoped(t *testing.T) {
 				WrappingKeyID:     scopeWrappingKey,
 				WrappingAlgorithm: "AES-KW",
 			})
-			tc.check(t, err)
-			if err == nil {
-				require.Equal(t, scopeKeyName, resp.KeyID, "the caller sees its own key id, not the scoped one")
-				require.Equal(t, scopeWrappingKey, resp.WrappingKeyID)
+			if tenantID, bound := tenantctx.Lookup(tc.ctx); bound && tenantID == scopeOwnerTenant {
+				// The owner's keys resolve, so its request reaches the refusal
+				// that follows every check.
+				requireExportNotImplemented(t, resp, err)
+				require.NotContains(t, err.Error(), tenantScopedKeyID(scopeOwnerTenant, scopeKeyName), "the caller sees its own key id, not the scoped one")
+				return
 			}
+			require.Nil(t, resp)
+			tc.check(t, err)
 		})
 	}
 }
@@ -335,7 +338,7 @@ func TestKMSService_UnwrapKey_IsTenantScoped(t *testing.T) {
 	for _, tc := range tenantScopeCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, mgr := newTenantScopeWrapKMS(t)
-			exported := exportOwnerKey(t, svc)
+			exported := ownerWrappedKey(t, mgr)
 			resp, err := svc.UnwrapKey(tc.ctx, &UnwrapKeyRequest{
 				KeyID:             scopeImportedKey,
 				WrappedKey:        exported.WrappedKey,
@@ -359,7 +362,7 @@ func TestKMSService_UnwrapKey_IsTenantScoped(t *testing.T) {
 // exporting tenant's scoped key id.
 func TestKMSService_UnwrapKey_OtherTenantBlobDoesNotOpen(t *testing.T) {
 	svc, mgr := newTenantScopeWrapKMS(t)
-	exported := exportOwnerKey(t, svc)
+	exported := ownerWrappedKey(t, mgr)
 	otherWrapper := tenantScopedKeyID(scopeOtherTenant, scopeWrappingKey)
 	mgr.keys[otherWrapper] = &mockKeyData{keyID: otherWrapper, algorithm: string(KeyAlgAES256GCM), version: 1, status: "enabled", createdAt: time.Now()}
 

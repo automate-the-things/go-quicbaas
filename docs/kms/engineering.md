@@ -78,9 +78,12 @@ does not decide export: it can be stale or rebuilt without the flag. A key with
 no record, written before the record existed, is answered from go-xkms's key
 listing.
 
-`ExportKey` does not return the source key's own material. It generates a random
-32-byte data key under the source key, encrypts that under the wrapping key and
-returns the result as the wrapped key.
+No export returns a key today. go-xkms lists the symmetric keys this backend
+stores without their algorithm and exportable flag, so its own wrapped exports
+(`ExportKey`, `WrapKeyByID`) refuse them. An `ExportKey` that passes every check
+(tenant scope, state, exportability, wrapping key) answers `ErrNotImplemented`
+with the reason and writes a failed export to the audit record. No other value
+is returned in place of the key. [api.md](api.md) lists the answer per transport.
 
 Every path that creates a key therefore passes the flag to the backend:
 
@@ -95,9 +98,7 @@ calls `KMSManager.ImportKey` directly, with the same flag, only when no KMS
 service is composed. Imported and unwrapped
 symmetric keys are stored as `KeyTypeEncryption`, the type `DefaultKeyType`
 gives generated symmetric keys, so they encrypt and decrypt like generated
-keys. The key type does not decide export: the quicbaas `ExportKey` refuses a
-key only when the backend's exportability record says it is not exportable, or
-cannot be read.
+keys. The key type does not decide exportability: the backend's record does.
 
 ## Crypto Backend Selection — BackendResolver
 

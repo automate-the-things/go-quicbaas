@@ -51,6 +51,10 @@ one of the other four for them. `crypto encrypt` and `crypto decrypt` work over
 `RSA-4096`, `ECDSA-P256`, `ECDSA-P384` and `ECDSA-P521`. A signing key needs one
 of the asymmetric ones; the default is a symmetric key.
 
+`key export` fails today, after its checks, with the reason: the KMS backend
+cannot return the wrapped material of a stored key. It prints no key. The answer
+per transport is in [api.md](api.md).
+
 `key import` stores an encoded private key as an asymmetric key, and refuses an
 `--algorithm` that contradicts the material.
 

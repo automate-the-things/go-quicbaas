@@ -55,7 +55,8 @@ Rotate a key and disable the old version after a day:
 quicbaas kms key rotate prod/api-key --grace-period 24h
 ```
 
-Create a key that may be exported, and export it under a wrapping key:
+Create a key marked as exportable and ask for its export under a wrapping key.
+The server refuses the export today:
 
 ```bash
 quicbaas kms key generate prod/export-key --exportable
@@ -64,9 +65,10 @@ quicbaas kms key export prod/export-key \
   --wrapping-key prod/wrapping-key --wrapping-algorithm AES-GCM
 ```
 
-The reply holds a new random data key encrypted under the wrapping key, not the
-exported key's own material ([Key Exportability](engineering.md#key-exportability)).
-Do not use it as a backup of the key.
+`key export` fails with the reason that the KMS backend cannot return the wrapped
+material of a stored key, and prints no key
+([Key Exportability](engineering.md#key-exportability)). Do not plan a backup of
+a key on it.
 
 Sign and verify. Signing needs an asymmetric key:
 
@@ -93,7 +95,8 @@ separate feature: [`quicbaas dek`](../data-encryption-keys/user.md).
 | Symptom | Cause | Fix |
 |---|---|---|
 | The server fails to start naming a backend that is not compiled | The configured backend's build tag was not set | Rebuild with the tag ([Build tags](architecture.md#build-tags)) or configure another backend |
-| `key export` is forbidden | The key was not created with `--exportable` | Create a new key with `--exportable` |
+| `key export` is forbidden | The key was not created with `--exportable` | Create a new key with `--exportable`; its export is refused today too, for the reason in the next row |
+| `key export` fails with `cannot return the wrapped material of a stored key` | No export returns a key today | None yet ([Key Exportability](engineering.md#key-exportability)) |
 | `crypto sign --padding PSS` fails with `server did not confirm RSA-PSS with the requested salt length` | The server signed without PSS | Use a server and key manager that support PSS |
 | Permission denied | The caller lacks the permission for the verb, or the key's policy denies the caller | Grant the permission listed in [api.md](api.md) for the transport in use, or change the key policy |
 

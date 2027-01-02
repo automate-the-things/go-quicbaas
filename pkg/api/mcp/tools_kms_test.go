@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -19,6 +20,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	kmsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
+	mcptransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 )
 
 // testQuicBaaSWithKMSManager wraps MockQuicBaaS and provides a configurable KMSManager.
@@ -811,6 +813,34 @@ func TestExecuteKMSExportKey_Success(t *testing.T) {
 	result, err := registry.executeKMSExportKey(context.Background(), args)
 	require.NoError(t, err)
 	require.NotNil(t, result)
+}
+
+// TestExecuteKMSExportKey_NotImplemented covers the answer the service gives
+// every export that passes its checks: the tool returns no key material, and
+// its error carries the unimplemented code. The reason goes to the server log.
+func TestExecuteKMSExportKey_NotImplemented(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
+	require.NoError(t, err)
+	mockSvc := newTestQuicBaaSWithKMSOps()
+	mockSvc.kmsSvc = &testKMSService{
+		exportKeyErr: dberrors.New(dberrors.ErrNotImplemented, "kms.ExportKey", "key was not exported"),
+	}
+	registry := NewToolRegistry(mockSvc, log)
+
+	result, err := registry.executeKMSExportKey(context.Background(), map[string]interface{}{
+		"key_id":          "key-1",
+		"wrapping_key_id": "wrap-key-1",
+	})
+	require.Error(t, err)
+	require.Nil(t, result)
+
+	answer := ToolErrorResult(log, "quicbaas_kms_export_key", err)
+	require.True(t, answer.IsError)
+	require.Equal(t, mcptransport.ToolError{Code: mcptransport.MCPUnimplemented}, answer.StructuredContent)
+	require.Len(t, answer.Content, 1)
+	text, ok := mcpgo.AsTextContent(answer.Content[0])
+	require.True(t, ok)
+	require.Equal(t, dberrors.ServerFailureMessage, text.Text)
 }
 
 func TestExecuteKMSExportKey_MissingKeyID(t *testing.T) {

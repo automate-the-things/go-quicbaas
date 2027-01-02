@@ -443,14 +443,6 @@ type listKeyVersionsResponse struct {
 	} `json:"versions"`
 }
 
-type exportKeyResponse struct {
-	KeyID             string `json:"key_id"`
-	WrappedKey        string `json:"wrapped_key"`
-	WrappingKeyID     string `json:"wrapping_key_id"`
-	WrappingAlgorithm string `json:"wrapping_algorithm"`
-	Format            string `json:"format"`
-}
-
 // =============================================================================
 // TestCLIKMSKeyGenerateAllAlgorithms - Comprehensive Algorithm Tests
 // =============================================================================
@@ -1788,15 +1780,9 @@ func TestCLIKMSKeyExport(t *testing.T) {
 		output, err := cli.run("kms", "key", "export", keyID,
 			"--wrapping-key", wrapKeyID,
 			"--wrapping-algorithm", "AES-KW")
-		if cli.skipIfNotImplemented(t, err, output) {
-			return
-		}
-		require.NoError(t, err, "export should succeed")
-
-		var resp exportKeyResponse
-		require.NoError(t, cli.unmarshalJSON(output, &resp), "should parse JSON response")
-		assert.Equal(t, keyID, resp.KeyID, "key ID should match")
-		assert.NotEmpty(t, resp.WrappedKey, "wrapped key should not be empty")
+		require.Error(t, err, "the command fails: no export can return the key")
+		assert.Contains(t, err.Error(), "cannot return the wrapped material of a stored key")
+		assert.NotContains(t, output, "wrapped_key", "no key material is printed")
 	})
 
 	// Error cases

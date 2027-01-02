@@ -181,11 +181,12 @@ func TestKMSSafetyReport(t *testing.T) {
 // =============================================================================
 
 // TestKMSKeyExport tests key export across all transports.
-// Creates an exportable key and a wrapping key, then exports using AES-KW algorithm.
-// Note: REST, MCP, and QUIC transports are excluded - key export is only supported
-// via gRPC and Unix socket transports in the current implementation.
+// Creates an exportable key and a wrapping key, then requests an export using
+// the AES-KW algorithm. The request passes every check, and the command fails
+// with the reason, since the KMS backend cannot return the key.
+// Note: REST, MCP, and QUIC transports are excluded; the tests of their
+// packages cover how each one reports the refusal.
 func TestKMSKeyExport(t *testing.T) {
-	// Exclude REST, MCP, and QUIC transports - key export only works via gRPC and Unix
 	RunForTransports(t, "KeyExport", []Transport{TransportREST, TransportMCP, TransportQUIC}, func(t *testing.T, runner *TestRunner) {
 		// Create a wrapping key first (must be symmetric for AES-KW)
 		wrappingKeyName := UniqueKey("wrapping-key")
@@ -209,10 +210,11 @@ func TestKMSKeyExport(t *testing.T) {
 
 		// Export key with wrapping key using AES-KW algorithm
 		exportCmd := KMSKeyExportCommand(keyName, wrappingKeyName, "AES-KW", "base64")
-		stdout, _, err := runner.Run(exportCmd)
-		require.NoError(t, err, "key export should succeed")
-		require.NotEmpty(t, stdout, "exported key data should not be empty")
-		t.Logf("Key exported successfully: %s", stdout)
+		stdout, stderr, err := runner.Run(exportCmd)
+		require.Error(t, err, "no export can return the key")
+		require.Contains(t, stderr, "cannot return the wrapped material of a stored key")
+		require.NotContains(t, stdout, "Key exported", "no key is printed")
+		require.NotContains(t, stdout, "wrapped_key", "no key is printed")
 
 		// Cleanup both keys
 		runner.Run(KMSKeyDeleteCommand(keyName, true))

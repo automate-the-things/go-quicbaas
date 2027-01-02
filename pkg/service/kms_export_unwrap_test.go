@@ -242,13 +242,7 @@ func TestKMSService_ExportKey_WithKMSKeyMetadata(t *testing.T) {
 		Format:            "raw",
 	})
 
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.Equal(t, "source-key", resp.KeyID)
-	assert.Equal(t, uint64(1), resp.Version)
-	assert.Equal(t, "wrapper-key", resp.WrappingKeyID)
-	assert.Equal(t, "AES-KW", resp.WrappingAlgorithm)
-	assert.Equal(t, "raw", resp.Format)
+	requireExportNotImplemented(t, resp, err)
 }
 
 func TestKMSService_ExportKey_WithServiceKeyMetadata(t *testing.T) {
@@ -291,9 +285,7 @@ func TestKMSService_ExportKey_WithServiceKeyMetadata(t *testing.T) {
 		Version:           5, // Override version
 	})
 
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.Equal(t, uint64(5), resp.Version) // Should use requested version
+	requireExportNotImplemented(t, resp, err)
 }
 
 func TestKMSService_ExportKey_GenerateDataKeyError(t *testing.T) {
@@ -321,9 +313,7 @@ func TestKMSService_ExportKey_GenerateDataKeyError(t *testing.T) {
 		WrappingAlgorithm: "AES-KW",
 	})
 
-	assert.Nil(t, resp)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to generate export key material")
+	requireExportNotImplemented(t, resp, err)
 }
 
 func TestKMSService_ExportKey_EncryptError(t *testing.T) {
@@ -355,9 +345,7 @@ func TestKMSService_ExportKey_EncryptError(t *testing.T) {
 		WrappingAlgorithm: "AES-KW",
 	})
 
-	assert.Nil(t, resp)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to wrap key")
+	requireExportNotImplemented(t, resp, err)
 }
 
 func TestKMSService_ExportKey_WithAuditLogger(t *testing.T) {
@@ -391,8 +379,7 @@ func TestKMSService_ExportKey_WithAuditLogger(t *testing.T) {
 		WrappingAlgorithm: "AES-KW",
 	})
 
-	require.NoError(t, err)
-	require.NotNil(t, resp)
+	requireExportNotImplemented(t, resp, err)
 
 	// Verify audit logger was called
 	assert.Contains(t, auditLogger.exports, "source-key")
