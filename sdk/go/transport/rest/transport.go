@@ -376,14 +376,35 @@ func markedCredentialHop(req *http.Request) bool {
 	return secret || bearerMarked
 }
 
-// objectHopKey marks the context of an object storage request; its value
-// names the method for the refusal error.
+// objectHopKey marks the context of an object storage request; its value is
+// an *objectHop.
 type objectHopKey struct{}
+
+// objectHop is the mark of one object storage call. The handler sends every
+// request of a call, retries included, with one HTTP method, so the method
+// of the first hop is the method of them all.
+type objectHop struct {
+	// verb names the call in the refusal error.
+	verb string
+	// method is the HTTP method of the first hop, stored once.
+	method atomic.Pointer[string]
+}
+
+// sameMethod reports whether method is that of the call's first hop, which
+// it returns. The first hop to ask stores its own.
+func (h *objectHop) sameMethod(method string) (first string, same bool) {
+	if h.method.CompareAndSwap(nil, &method) {
+		return method, true
+	}
+	first = *h.method.Load()
+	return first, first == method
+}
 
 // withObjectHop marks ctx so secretHopRoundTripper checks every hop of an
 // object storage request, redirects included, with refuseForeignObjectHop.
-func withObjectHop(ctx context.Context, method string) context.Context {
-	return context.WithValue(ctx, objectHopKey{}, method)
+// The context serves one call: its requests all have one HTTP method.
+func withObjectHop(ctx context.Context, verb string) context.Context {
+	return context.WithValue(ctx, objectHopKey{}, &objectHop{verb: verb})
 }
 
 // refuseForeignObjectHop refuses a hop of an object storage request that
@@ -398,21 +419,29 @@ func withObjectHop(ctx context.Context, method string) context.Context {
 // another host, whether or not a credential rides along: a client that
 // authenticates with mutual TLS only sends no credential header, so the
 // shared CredentialRedirectPolicy does not stop that redirect.
+//
+// It also refuses a hop whose HTTP method is not that of the first. net/http
+// follows a 301, 302 or 303 answer to a PUT, POST or DELETE with a GET that
+// has no body, and the answer to that GET would pass for the write's.
 func refuseForeignObjectHop(req *http.Request, configured *url.URL) error {
-	method, ok := req.Context().Value(objectHopKey{}).(string)
+	hop, ok := req.Context().Value(objectHopKey{}).(*objectHop)
 	if !ok {
 		return nil
 	}
 	if req.URL.Scheme != "https" {
 		downgrade := configured != nil && strings.EqualFold(configured.Scheme, "https")
 		if downgrade || !isLoopbackHost(req.URL.Hostname()) {
-			return errors.New(errors.CodeForbidden, "rest.objectstorage."+method,
+			return errors.New(errors.CodeForbidden, "rest.objectstorage."+hop.verb,
 				"refusing to send an object request over "+req.URL.Scheme+" to "+req.URL.Host+": object operations need https")
 		}
 	}
 	if !origin.Same(req.URL, configured) {
-		return errors.New(errors.CodeForbidden, "rest.objectstorage."+method,
+		return errors.New(errors.CodeForbidden, "rest.objectstorage."+hop.verb,
 			"refusing to send an object request to "+req.URL.Host+", which is not the configured origin: an object request stays on its origin")
+	}
+	if first, same := hop.sameMethod(req.Method); !same {
+		return errors.New(errors.CodeForbidden, "rest.objectstorage."+hop.verb,
+			"refusing to follow a redirect that turns an object "+first+" into a "+req.Method+": an object request keeps its method")
 	}
 	return nil
 }

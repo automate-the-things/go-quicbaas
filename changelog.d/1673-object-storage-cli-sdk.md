@@ -46,7 +46,8 @@
 - The SDK's object `ListByTenant` lists the tenant bound to the context when
   the request names none, and refuses a request that names another one.
 - The SDK's REST and MCP object transports refuse a redirect that leaves the
-  configured server.
+  configured server, and one that changes the HTTP method: a put or a delete
+  answered with 301, 302 or 303 gets an error and is not sent on as a GET.
 - The SDK's REST and QUIC object calls accept a key with a `.` or `..` segment
   after its namespace, and take no redirect answer for an object: a client that
   does not follow redirects gets an error.
