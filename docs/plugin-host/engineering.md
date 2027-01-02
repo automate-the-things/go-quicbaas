@@ -279,7 +279,10 @@ Rules:
 - A tenant-scoped call carries a context or a handle; the host takes the
   tenant from it and from nothing else.
 - A context is refused when it is expired, bound to another plugin or
-  instance, or presented by an identity other than the one it names.
+  instance, or presented by an identity other than the one it names. One
+  exception: on an export of logs, metrics or traces, which allows nothing, a
+  context still names its tenant until one minute after it has expired, while
+  that tenant's enablement stands.
 - Every audit record of a proxied call and of a call made with a context
   names both principals.
 - No algorithm is fixed: the signature scheme and the binding digest are

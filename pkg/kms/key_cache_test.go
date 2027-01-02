@@ -1077,16 +1077,19 @@ func TestConcurrent_GetNeverObservesZeroedMaterial(t *testing.T) {
 		keyID   = "racy-key"
 		readers = 4
 
-		// The writer runs until the readers have logged minHits successful
-		// concurrent reads, so the test cannot pass by finishing before any
-		// reader was scheduled or by never landing a cache hit - either would
-		// leave the invariant unexercised. minIterations keeps it churning
-		// through every eviction path even once that quota is met, and
-		// maxIterations bounds the loop so a genuine failure to read reports
-		// as an explicit failure rather than hanging.
+		// The writer runs until it has done minIterations rounds and the
+		// readers have logged minHits successful concurrent reads. It waits
+		// for a new hit in every round, so the overlap of readers and writer
+		// comes from the test and not from how the host schedules them.
+		// timeLimit only bounds a run in which the readers land no hits, so
+		// that it fails clearly rather than hanging.
 		minHits       = 100
 		minIterations = 1000
-		maxIterations = 5_000_000
+		timeLimit     = 2 * time.Minute
+
+		// One round in expiryEvery leaves the entry alone until it expires
+		// and is evicted, by the cleanup goroutine or by a reader's Get.
+		expiryEvery = 30
 	)
 
 	material := bytes.Repeat([]byte{0xA5}, 64)
@@ -1152,26 +1155,63 @@ func TestConcurrent_GetNeverObservesZeroedMaterial(t *testing.T) {
 		defer wg.Done()
 		defer close(done)
 
-		for i := 0; i < maxIterations; i++ {
-			if failed.Load() {
-				return
-			}
-			if i >= minIterations && hits.Load() >= minHits {
-				return
-			}
+		deadline := time.Now().Add(timeLimit)
 
+		// publish stores a fresh entry and reports whether it succeeded.
+		publish := func() bool {
 			if err := cache.Put(keyID, material, time.Millisecond); err != nil {
 				t.Errorf("Put failed: %v", err)
+				return false
+			}
+			return true
+		}
+
+		// proceed yields to the readers and reports whether the writer may
+		// go on waiting for them.
+		proceed := func(round int, waitingFor string) bool {
+			if failed.Load() {
+				return false
+			}
+			if time.Now().After(deadline) {
+				t.Errorf("round %d: no %s within the time limit of %v (%d hits so far)",
+					round, waitingFor, timeLimit, hits.Load())
+				return false
+			}
+			runtime.Gosched()
+			return true
+		}
+
+		for i := 0; i < minIterations || hits.Load() < minHits; i++ {
+			before := hits.Load()
+			if !publish() {
 				return
 			}
+			for hits.Load() == before {
+				if !proceed(i, "cache hit") {
+					return
+				}
+				// The entry can expire before any reader gets to it.
+				if cache.Size() == 0 && !publish() {
+					return
+				}
+			}
+
 			switch i % 3 {
 			case 0:
 				cache.Delete(keyID)
 			case 1:
 				cache.Clear()
 			default:
-				// Left in place for the cleanup goroutine to expire, or for
-				// the next iteration's Put to replace.
+				// Left in place for the next iteration's Put to replace, or
+				// here until it has expired and been evicted.
+				if i%expiryEvery != expiryEvery-1 {
+					continue
+				}
+				for cache.Size() != 0 {
+					if !proceed(i, "eviction of the expired entry") {
+						return
+					}
+				}
 			}
 		}
 	}()

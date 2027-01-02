@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 )
 
 // TestSwitchSlot_SwitchBackRestoresTheRoute leaves the name registered at a
@@ -12,7 +14,7 @@ import (
 // back must restore the route before it reports success, and fail, so the
 // rollout leaves the target undrained, when the route cannot be restored.
 func TestSwitchSlot_SwitchBackRestoresTheRoute(t *testing.T) {
-	c := apiCtx()
+	c := callertest.APIContext()
 	g := &leaseGrant{revoked: map[string]bool{}}
 	f := newFixture(t, withLeaseGrant(g))
 	f.deploy(t, "web")

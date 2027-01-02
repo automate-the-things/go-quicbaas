@@ -28,9 +28,10 @@
 
 - A write replaces the whole record, metadata included: `created_at` and
   `created_by` are set again on every write.
-- `overwrite: false` reads and then writes, and an expired parameter that is
-  still stored counts as a value. It is not a lock: two callers that
-  write the same new path at the same moment can both succeed.
+- `overwrite: false` is a conditional create that go-qrdb decides: of any number
+  of concurrent callers, on any node, one stores its value and the others get
+  `ErrAlreadyExists`. An expired parameter that is still stored counts as a
+  value.
 - A batch set checks every entry before it writes the first. It stops at the first failure and keeps what it wrote. It reports
   every parameter as created, takes one `kms_key_id` for the whole batch and
   always overwrites.
@@ -44,11 +45,19 @@
 | Path or value breaks a rule | `ErrInvalidInput` |
 | Parameter absent or expired | `ErrNotFound` |
 | Path has a value and `overwrite` is false | `ErrAlreadyExists` |
-| Storage failed on a write | `ErrInternal` |
+| Storage failed on a read, a write, a delete or a list | `ErrInternal` |
+| The record of the path cannot be decoded | `ErrInternal` |
 
-A storage failure while reading one parameter is reported as not found, and one
-while listing as an empty list, logged only at debug level. Neither answer
-proves that a parameter is absent.
+A storage failure is never reported as a missing parameter or as an empty list.
+A list or search whose scan fails returns the error. Two cases leave a parameter
+out of the answer instead:
+
+- A record that the scan cannot decode is left out, and a warning is logged.
+- With values, a parameter of the page whose value cannot be read is left out,
+  and nothing is logged.
+
+A batch get and a batch delete report a failure per path, a storage failure
+included.
 
 ## Configuration
 
