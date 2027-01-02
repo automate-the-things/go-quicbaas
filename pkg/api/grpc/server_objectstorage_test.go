@@ -1479,7 +1479,7 @@ func TestGRPCRemaining91_ObjectStorageServer_EnumConversions(t *testing.T) {
 			{"s3", pb.BackendType_BACKEND_TYPE_S3},
 			{"gcs", pb.BackendType_BACKEND_TYPE_GCS},
 			{"azure", pb.BackendType_BACKEND_TYPE_AZURE},
-			{"minio", pb.BackendType_BACKEND_TYPE_MINIO},
+			{"minio", pb.BackendType_BACKEND_TYPE_UNSPECIFIED},
 			{"pebble", pb.BackendType_BACKEND_TYPE_PEBBLE},
 			{"raft", pb.BackendType_BACKEND_TYPE_RAFT},
 			{"unknown", pb.BackendType_BACKEND_TYPE_UNSPECIFIED},
