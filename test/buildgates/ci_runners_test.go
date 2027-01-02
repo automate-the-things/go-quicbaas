@@ -2594,3 +2594,48 @@ func TestCIDownloadNamesComeFromTheProducer(t *testing.T) {
 		}
 	}
 }
+
+// TestCISourceImageNamesComeFromTheProducer (#4903): a step that takes an
+// image another job built reads the image's name from that job's outputs. A
+// name built here from github.run_attempt is this job's attempt: after a
+// re-run of the failed jobs alone the handed-over archive holds no such image.
+func TestCISourceImageNamesComeFromTheProducer(t *testing.T) {
+	var wf struct {
+		Jobs map[string]struct {
+			Needs   any               `yaml:"needs"`
+			Outputs map[string]string `yaml:"outputs"`
+			Steps   []struct {
+				Name string            `yaml:"name"`
+				Env  map[string]string `yaml:"env"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(readCI(t), &wf); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	sourceImage := regexp.MustCompile(`^SRC_(\w+_)?IMAGE$`)
+	checked := 0
+	for name, j := range wf.Jobs {
+		// An image-producing job hands on an output named image.
+		if !slices.ContainsFunc(jobNeeds(releaseJob{Needs: j.Needs}), func(n string) bool {
+			return wf.Jobs[n].Outputs["image"] != ""
+		}) {
+			continue
+		}
+		for _, s := range j.Steps {
+			for k, v := range s.Env {
+				if !sourceImage.MatchString(k) {
+					continue
+				}
+				checked++
+				if strings.Contains(v, "github.run_attempt") {
+					t.Errorf("ci.yml job %s step %q builds %s %q from github.run_attempt; "+
+						"take the producing job's output (needs.<job>.outputs.image) instead", name, s.Name, k, v)
+				}
+			}
+		}
+	}
+	if checked == 0 {
+		t.Error("no step of a job that needs an image-producing job sets a SRC_…IMAGE value")
+	}
+}

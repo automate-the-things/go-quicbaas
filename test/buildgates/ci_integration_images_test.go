@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -129,6 +130,117 @@ func TestIntegrationDockerfilePrebuildsTestBinaries(t *testing.T) {
 	}
 }
 
+// TestIntegrationPrebuildStartsFromStageOneCache proves the pre-build starts
+// from the Go cache stage 1 filled (#4661): it mounts the same cache, copies it
+// after the gocache context without overwriting, compiles with stage 1's
+// CGO_ENABLED, and keeps only the entries the test command used.
+func TestIntegrationPrebuildStartsFromStageOneCache(t *testing.T) {
+	prebuild := integrationPrebuildRun(t)
+	at := 0
+	for _, want := range []string{
+		"--mount=type=cache,id=quicbaas-it-gobuild,target=/tmp/gobuild-stage1 ",
+		"export CGO_ENABLED=0;",
+		"cp -a /tmp/gocache-seed/. /go-build-cache/ || exit 1;",
+		"cp -an /tmp/gobuild-stage1/. /go-build-cache/ || exit 1;",
+		`find /go-build-cache -type f -exec touch -d "@$(($(date +%s) - 172800))" {} + || exit 1;`,
+		"GOCACHE=/go-build-cache go test ",
+		`find /go-build-cache -type f \( -name '*-a' -o -name '*-d' \) -mmin +1440 -delete || exit 1;`,
+	} {
+		i := strings.Index(prebuild[at:], want)
+		if i < 0 {
+			t.Fatalf("the pre-build of test/integration/Dockerfile does not run %q, or not in its place", want)
+		}
+		at += i + len(want)
+	}
+}
+
+// integrationPrebuildRun returns the one RUN of test/integration/Dockerfile
+// that pre-builds the test binaries.
+func integrationPrebuildRun(t *testing.T) string {
+	t.Helper()
+	var found []string
+	for _, run := range dockerfileRuns(readRepoFile(t, "test", "integration", "Dockerfile")) {
+		if strings.Contains(run, "go test ") {
+			found = append(found, strings.Join(strings.Fields(run), " "))
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("test/integration/Dockerfile has %d RUN instructions with a go test; want the one pre-build", len(found))
+	}
+	return found[0]
+}
+
+// TestIntegrationPrebuildListIsTheShardList proves the pre-build compiles the
+// packages the shards run (#4661): the package roots and the dropped package
+// names of the Dockerfile's list are those of the compose command's Phase 1. A
+// package in the shards' list alone would be compiled by its shard, and one in
+// the Dockerfile's alone would fill the image for nothing.
+func TestIntegrationPrebuildListIsTheShardList(t *testing.T) {
+	const module = "github.com/jeremyhahn/go-quicbaas/"
+	var doc struct {
+		Services map[string]struct {
+			Command any `yaml:"command"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, "test", "integration", "docker-compose.integration.yml")), &doc); err != nil {
+		t.Fatalf("parse docker-compose.integration.yml: %v", err)
+	}
+	command, ok := doc.Services["integration-test"].Command.(string)
+	if !ok {
+		t.Fatal("the integration-test service has no command string")
+	}
+	value := func(name string) string {
+		t.Helper()
+		m := regexp.MustCompile(`\b`+name+`='([^']*)'`).FindAllStringSubmatch(command, -1)
+		if len(m) != 1 {
+			t.Fatalf("the integration-test command sets %s %d times; want once", name, len(m))
+		}
+		return m[0][1]
+	}
+	// names returns the package names of a /(a|b)$ pattern.
+	names := func(where, pattern string) []string {
+		t.Helper()
+		m := regexp.MustCompile(`^/\(([a-z0-9_|-]+)\)\$$`).FindStringSubmatch(pattern)
+		if m == nil {
+			t.Fatalf("%s drops packages by %q; this test reads only /(name|name)$", where, pattern)
+		}
+		return strings.Split(m[1], "|")
+	}
+	sorted := func(list []string) string {
+		list = slices.Clone(list)
+		slices.Sort(list)
+		return strings.Join(slices.Compact(list), " ")
+	}
+
+	if want := `$$ALL_PKG_ROOT $$CMD_E2E_PKGS | grep -vE \"$$OLLAMA_PKGS_RE\" | grep -vE \"$$SEAL_LANE_PKGS_RE\")`; strings.Count(command, want) != 1 {
+		t.Fatalf("the integration-test command does not list its Phase 1 packages as %s; this test compares the Dockerfile with that list", want)
+	}
+	shardRoots := strings.Fields(value("ALL_PKG_ROOT") + " " + value("CMD_E2E_PKGS"))
+	var shardDrops []string
+	for _, name := range []string{"OLLAMA_PKGS_RE", "SEAL_LANE_PKGS_RE"} {
+		shardDrops = append(shardDrops, names(name, strings.ReplaceAll(value(name), "$$", "$"))...)
+	}
+
+	m := regexp.MustCompile(`pkgs=\$\(go list -tags "\$tags" ([^|]+) \| grep -vE '([^']*)'\);`).FindStringSubmatch(integrationPrebuildRun(t))
+	if m == nil {
+		t.Fatal("the pre-build of test/integration/Dockerfile does not list its packages with one go list and one grep -vE")
+	}
+	var imageRoots []string
+	for _, root := range strings.Fields(m[1]) {
+		rel, ok := strings.CutPrefix(root, "./")
+		if !ok {
+			t.Fatalf("the pre-build lists %q; want a path from the repository root", root)
+		}
+		imageRoots = append(imageRoots, module+rel)
+	}
+	if got, want := sorted(imageRoots), sorted(shardRoots); got != want {
+		t.Errorf("the pre-build lists the packages of %q; the shards run those of %q", got, want)
+	}
+	if got, want := sorted(names("the pre-build", m[2])), sorted(shardDrops); got != want {
+		t.Errorf("the pre-build drops the packages %q; the shards drop %q", got, want)
+	}
+}
+
 // TestIntegrationTestPrebuiltBuildsNothing proves make integration-test
 // IT_PREBUILT=1 runs loaded images: it neither builds the integration node
 // image nor (in its recipe) reaches the compose build without the check that
@@ -191,10 +303,12 @@ func TestIntegrationTestPrebuiltBuildsNothing(t *testing.T) {
 // the integration-image job builds the integration node image once, the
 // integration-test-image job builds the test-runner image once in parallel
 // (make integration-images IT_NODE_IMAGE=skip, so the node binary is not
-// compiled a second time), each uploads its image, and every Integration
-// shard needs both jobs, loads their images and runs make integration-test
-// IT_PREBUILT=1 with no image builder of its own. The CI Gate needs and
-// checks both jobs.
+// compiled a second time), and every Integration shard needs both jobs. A
+// hosted shard loads both images and runs make integration-test
+// IT_PREBUILT=1 with no image builder of its own. The test-runner image is
+// built and handed over on both runner kinds (#4661); how a self-hosted shard
+// takes it is TestCISelfHostedShardLoadsTestRunnerImage. The CI Gate needs
+// and checks both jobs.
 func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 	const (
 		uploadPin   = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
@@ -202,20 +316,25 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		artifact    = "integration-test-image-${{ github.run_attempt }}"
 		// A shard downloads the name the producer wrote to its outputs (#4677).
 		downloadName = "${{ needs.integration-test-image.outputs.artifact }}"
-		hosted       = "runner.environment == 'github-hosted'"
-		shardMake    = `make integration-test IT_PREBUILT="${IT_PREBUILT:-0}"`
+		// It reads the image's name there too (#4903).
+		sourceImage = testRunnerSourceImage
+		hosted      = "runner.environment == 'github-hosted'"
+		shardMake   = `make integration-test IT_PREBUILT="${IT_PREBUILT:-0}"`
 	)
 	type step struct {
-		Name string         `yaml:"name"`
-		If   string         `yaml:"if"`
-		Uses string         `yaml:"uses"`
-		Run  string         `yaml:"run"`
-		With map[string]any `yaml:"with"`
+		ID   string            `yaml:"id"`
+		Name string            `yaml:"name"`
+		If   string            `yaml:"if"`
+		Uses string            `yaml:"uses"`
+		Run  string            `yaml:"run"`
+		Env  map[string]string `yaml:"env"`
+		With map[string]any    `yaml:"with"`
 	}
 	type job struct {
-		Needs any               `yaml:"needs"`
-		Env   map[string]string `yaml:"env"`
-		Steps []step            `yaml:"steps"`
+		Needs   any               `yaml:"needs"`
+		Outputs map[string]string `yaml:"outputs"`
+		Env     map[string]string `yaml:"env"`
+		Steps   []step            `yaml:"steps"`
 	}
 	var wf struct {
 		Jobs map[string]job `yaml:"jobs"`
@@ -279,19 +398,28 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 			if !strings.Contains(s.Run, "IT_NODE_IMAGE=skip") {
 				t.Errorf("integration-test-image step %q runs make integration-images without IT_NODE_IMAGE=skip; it would build the node image a second time", s.Name)
 			}
-			if strings.Contains(s.If, hosted) {
+			if strings.Contains(s.If, "runner.environment") {
+				t.Errorf("integration-test-image step %q builds the test-runner image under if %q; it must build on both runner kinds (#4661)", s.Name, s.If)
+			} else {
 				builds = true
 			}
 		}
 		if strings.Contains(s.Run, `docker save "$IT_TEST_IMAGE"`) && strings.Contains(s.Run, "it-test.tar.gz") {
 			saves = true
+			// The job hands on the name it saved the image under (#4903).
+			if want := "${{ steps." + s.ID + ".outputs.image }}"; s.ID == "" || producer.Outputs["image"] != want {
+				t.Errorf("integration-test-image output image = %q; want the output of the step %q (id %q) that saves the image", producer.Outputs["image"], s.Name, s.ID)
+			}
+			if !strings.Contains(s.Run, `echo "image=$IT_TEST_IMAGE"`) || !strings.Contains(s.Run, `>> "$GITHUB_OUTPUT"`) {
+				t.Errorf("integration-test-image step %q does not write image=$IT_TEST_IMAGE, the name it saves, to $GITHUB_OUTPUT", s.Name)
+			}
 		}
 		if strings.HasPrefix(s.Uses, uploadPin) && s.With["name"] == artifact {
 			uploads = true
 		}
 	}
 	if !builds {
-		t.Errorf("integration-test-image does not run make integration-images on a hosted runner (if: %s)", hosted)
+		t.Error("integration-test-image does not run make integration-images on both runner kinds (#4661)")
 	}
 	if !saves {
 		t.Error(`integration-test-image does not docker save "$IT_TEST_IMAGE" to it-test.tar.gz`)
@@ -299,14 +427,14 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 	if !uploads {
 		t.Errorf("integration-test-image does not upload artifact %q with %s", artifact, uploadPin)
 	}
-	// make integration-images runs in two forms, each exactly once. On a
-	// hosted runner integration-test-image runs it bare and hands the image
-	// over. On a self-hosted runner the job integration runs it as the
+	// make integration-images runs in two forms, each exactly once.
+	// integration-test-image runs it bare, on both runner kinds, and hands
+	// the image over (#4661). A self-hosted integration job that has no
+	// artifact to load, and whose host lacks the run's image, runs it as the
 	// command of scripts/ci-image-once.sh, which builds it once per run and
 	// host, with the run's tag as IT_TEST_IMAGE on the make command line.
-	const selfHosted = "${{ runner.environment == 'self-hosted' }}"
 	onceCall := regexp.MustCompile(`^scripts/ci-image-once\.sh build "\$(\w+)" -- make integration-images `)
-	type imagesCall struct{ job, step, ifc, tagVar, line, run string }
+	type imagesCall struct{ job, step, ifc, tagVar, line, run, tagFrom string }
 	var bare, once []imagesCall
 	for name, j := range wf.Jobs {
 		for _, s := range j.Steps {
@@ -317,7 +445,7 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 				}
 				c := imagesCall{job: name, step: s.Name, ifc: s.If, line: l, run: s.Run}
 				if m := onceCall.FindStringSubmatch(l); m != nil {
-					c.tagVar = m[1]
+					c.tagVar, c.tagFrom = m[1], s.Env[m[1]]
 					once = append(once, c)
 					n--
 				}
@@ -334,17 +462,19 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		}
 		return out
 	}
-	if len(bare) != 1 || bare[0].job != "integration-test-image" || !strings.Contains(bare[0].ifc, hosted) {
-		t.Errorf("ci.yml runs make integration-images outside scripts/ci-image-once.sh in %v; want exactly once, in integration-test-image, in a step for hosted runners (if: %s)", where(bare), hosted)
+	if len(bare) != 1 || bare[0].job != "integration-test-image" || strings.Contains(bare[0].ifc, "runner.environment") {
+		t.Errorf("ci.yml runs make integration-images outside scripts/ci-image-once.sh in %v; want exactly once, in integration-test-image, in a step for both runner kinds (no runner.environment term)", where(bare))
 	}
-	if len(once) != 1 || once[0].job != "integration" || once[0].ifc != selfHosted {
-		t.Errorf("ci.yml runs make integration-images through scripts/ci-image-once.sh in %v; want exactly once, in integration, in a step whose if is exactly %s", where(once), selfHosted)
+	if len(once) != 1 || once[0].job != "integration" || once[0].ifc != selfHostedFallbackIf {
+		t.Errorf("ci.yml runs make integration-images through scripts/ci-image-once.sh in %v; want exactly once, in integration, in a step whose if is exactly %s", where(once), selfHostedFallbackIf)
 	} else {
 		c := once[0]
 		named := regexp.MustCompile(`\sIT_TEST_IMAGE="\$` + c.tagVar + `"(\s|$)`)
-		tagged := regexp.MustCompile(`(?m)^\s*` + c.tagVar + `=\$\(scripts/ci-image-once\.sh tag `)
-		if !named.MatchString(c.line) || !tagged.MatchString(c.run) {
-			t.Errorf("integration step %q builds the test-runner image through scripts/ci-image-once.sh as $%s; the make command line must name IT_TEST_IMAGE=\"$%s\", set from scripts/ci-image-once.sh tag (the run's tag)", c.step, c.tagVar, c.tagVar)
+		if !named.MatchString(c.line) || c.tagFrom != "${{ steps.it_names.outputs."+c.tagVar+" }}" {
+			t.Errorf("integration step %q builds the test-runner image through scripts/ci-image-once.sh as $%s (%q); the make command line must name IT_TEST_IMAGE=\"$%s\", the run's tag the step it_names printed", c.step, c.tagVar, c.tagFrom, c.tagVar)
+		}
+		if !regexp.MustCompile(`(?m)^\s*echo "::warning[^"]*::[^"]*\$` + c.tagVar + `\b`).MatchString(c.run) {
+			t.Errorf("integration step %q falls back to a build with no ::warning that names $%s", c.step, c.tagVar)
 		}
 	}
 
@@ -368,15 +498,18 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		if strings.HasPrefix(s.Uses, downloadPin) && s.With["name"] == downloadName && strings.Contains(s.If, hosted) {
 			download = i
 		}
-		if strings.Contains(s.Run, "it-test.tar.gz") && strings.Contains(s.Run, "docker load") &&
+		if strings.Contains(s.Run, "handoff-it-test/it-*.tar") && strings.Contains(s.Run, "docker load -i ") &&
 			strings.Contains(s.Run, `docker tag "$SRC_TEST_IMAGE" "$IT_TEST_IMAGE"`) &&
 			strings.Contains(s.Run, `echo "IT_PREBUILT=1" >> "$GITHUB_ENV"`) && strings.Contains(s.If, hosted) {
 			load = i
+			if s.Env["SRC_TEST_IMAGE"] != sourceImage {
+				t.Errorf("integration step %q loads SRC_TEST_IMAGE %q; want the producing job's output %s", s.Name, s.Env["SRC_TEST_IMAGE"], sourceImage)
+			}
 		}
 		if strings.Contains(s.Run, shardMake) && strings.Contains(s.Run, `IT_TEST_IMAGE="$IT_TEST_IMAGE"`) {
 			run = i
 		}
-		if strings.Contains(s.Run, "make integration-images") && s.If != selfHosted {
+		if strings.Contains(s.Run, "make integration-images") && s.If != selfHostedFallbackIf {
 			t.Errorf("integration step %q runs make integration-images on a hosted runner (if: %q); a hosted shard loads the test-runner image, it does not build it", s.Name, s.If)
 		}
 	}
@@ -384,7 +517,7 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		t.Errorf("integration does not download artifact %q with %s on a hosted runner", downloadName, downloadPin)
 	}
 	if load < 0 {
-		t.Error("integration does not load it-test.tar.gz, tag it as $IT_TEST_IMAGE and set IT_PREBUILT=1 on a hosted runner")
+		t.Error("integration does not load the artifact's it-*.tar files, tag the image as $IT_TEST_IMAGE and set IT_PREBUILT=1 on a hosted runner")
 	}
 	if run < 0 {
 		t.Errorf("integration does not run %s with IT_TEST_IMAGE=\"$IT_TEST_IMAGE\"", shardMake)
@@ -412,6 +545,428 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		if !checked {
 			t.Errorf("ci-gate does not run %s", check)
 		}
+	}
+}
+
+// testRunnerSourceImage is the name a shard finds the test-runner image under
+// in the artifact: the one the producing job saved it under. A name built from
+// the shard's own github.run_attempt is not in the archive after a re-run of
+// the failed jobs alone (#4903).
+const testRunnerSourceImage = "${{ needs.integration-test-image.outputs.image }}"
+
+// selfHostedFallbackIf is the one condition under which a self-hosted
+// integration job builds the test-runner image (#4661): the host lacks the
+// run's image and no download succeeded, either because the run handed no
+// artifact over (the download steps are skipped) or because both tries failed.
+const selfHostedFallbackIf = "${{ runner.environment == 'self-hosted' && steps.it_test_host.outputs.have != 'true' && steps.dl_it_test_own.outcome != 'success' && steps.dl_it_test_own_retry.outcome != 'success' }}"
+
+// TestCISelfHostedShardLoadsTestRunnerImage proves how a self-hosted
+// integration job takes the run's test-runner image (#4661): it names both
+// images once, asks scripts/ci-image-once.sh whether this host has the
+// test-runner image, downloads the artifact only when it has not (the hosted
+// steps' pinned action and limit, one retry), and loads it as the command of
+// ci-image-once.sh build, so that one job on a host loads and the others wait,
+// for 1800 s at most. The load step is run against stubs: nothing reaches
+// docker outside the script, and the download is gone afterwards whether the
+// image was loaded, found or not loadable.
+func TestCISelfHostedShardLoadsTestRunnerImage(t *testing.T) {
+	const (
+		selfHosted = "runner.environment == 'self-hosted'"
+		artifact   = "needs.integration-test-image.outputs.artifact != ''"
+		missing    = artifact + " && " + selfHosted + " && steps.it_test_host.outputs.have != 'true'"
+		ttOutput   = "${{ steps.it_names.outputs.tt }}"
+	)
+	type step struct {
+		ID              string            `yaml:"id"`
+		Name            string            `yaml:"name"`
+		If              string            `yaml:"if"`
+		Uses            string            `yaml:"uses"`
+		Run             string            `yaml:"run"`
+		Env             map[string]string `yaml:"env"`
+		With            map[string]any    `yaml:"with"`
+		TimeoutMinutes  int               `yaml:"timeout-minutes"`
+		ContinueOnError bool              `yaml:"continue-on-error"`
+	}
+	var wf struct {
+		Env  map[string]string `yaml:"env"`
+		Jobs map[string]struct {
+			Env   map[string]string `yaml:"env"`
+			Steps []step            `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(readCI(t), &wf); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	shard := wf.Jobs["integration"]
+	index := func(id string) int {
+		t.Helper()
+		for i, s := range shard.Steps {
+			if s.ID == id {
+				return i
+			}
+		}
+		t.Fatalf("integration has no step with id %s", id)
+		return -1
+	}
+	exactIf := func(s step, want string) {
+		t.Helper()
+		if s.If != "${{ "+want+" }}" {
+			t.Errorf("integration step %q has if %q; want exactly ${{ %s }}", s.Name, s.If, want)
+		}
+	}
+
+	// The names are computed in one step and read from it everywhere else.
+	names := index("it_names")
+	exactIf(shard.Steps[names], selfHosted)
+	for i, s := range shard.Steps {
+		if i != names && strings.Contains(s.Run, "ci-image-once.sh tag ") {
+			t.Errorf("integration step %q computes an image name again; the step it_names computes both once", s.Name)
+		}
+		if v, ok := s.Env["tt"]; ok && v != ttOutput {
+			t.Errorf("integration step %q sets tt to %q; want %s", s.Name, v, ttOutput)
+		}
+	}
+
+	// The host is asked first, and only a missing image is downloaded.
+	look := index("it_test_host")
+	exactIf(shard.Steps[look], artifact+" && "+selfHosted)
+	if s := shard.Steps[look]; !strings.Contains(s.Run, `if scripts/ci-image-once.sh built "$tt"; then`) || s.Env["tt"] != ttOutput {
+		t.Errorf("integration step %q does not ask scripts/ci-image-once.sh built \"$tt\"", s.Name)
+	}
+	hosted := shard.Steps[index("dl_it_test")]
+	first, retry := index("dl_it_test_own"), index("dl_it_test_own_retry")
+	exactIf(shard.Steps[first], missing)
+	exactIf(shard.Steps[retry], missing+" && steps.dl_it_test_own.outcome != 'success'")
+	for _, i := range []int{first, retry} {
+		s := shard.Steps[i]
+		if s.Uses != hosted.Uses || s.With["name"] != hosted.With["name"] || s.With["path"] != hosted.With["path"] {
+			t.Errorf("integration step %q downloads %v with %s; want the hosted step's %v with %s", s.Name, s.With, s.Uses, hosted.With, hosted.Uses)
+		}
+		if s.TimeoutMinutes != 10 || !s.ContinueOnError {
+			t.Errorf("integration step %q has timeout-minutes %d, continue-on-error %v; want 10 and true, as the hosted steps", s.Name, s.TimeoutMinutes, s.ContinueOnError)
+		}
+	}
+
+	load := index("it_test_load")
+	ls := shard.Steps[load]
+	exactIf(ls, artifact+" && "+selfHosted+" && (steps.dl_it_test_own.outcome == 'success' || steps.dl_it_test_own_retry.outcome == 'success')")
+	if ls.Env["tt"] != ttOutput {
+		t.Errorf("integration step %q loads as %q; want %s", ls.Name, ls.Env["tt"], ttOutput)
+	}
+	if ls.Env["SRC_TEST_IMAGE"] != testRunnerSourceImage {
+		t.Errorf("integration step %q loads SRC_TEST_IMAGE %q; want the producing job's output %s", ls.Name, ls.Env["SRC_TEST_IMAGE"], testRunnerSourceImage)
+	}
+
+	// The shorter wait belongs to the load alone.
+	if ls.Env["IMAGE_ONCE_WAIT"] != "1800" {
+		t.Errorf("integration step %q sets IMAGE_ONCE_WAIT to %q; want 1800", ls.Name, ls.Env["IMAGE_ONCE_WAIT"])
+	}
+	if _, ok := wf.Env["IMAGE_ONCE_WAIT"]; ok {
+		t.Error("ci.yml sets IMAGE_ONCE_WAIT for every job; only the load of the test-runner image has the shorter wait")
+	}
+	for name, j := range wf.Jobs {
+		if _, ok := j.Env["IMAGE_ONCE_WAIT"]; ok {
+			t.Errorf("job %s sets IMAGE_ONCE_WAIT; only the load of the test-runner image has the shorter wait", name)
+		}
+		for _, s := range j.Steps {
+			if _, ok := s.Env["IMAGE_ONCE_WAIT"]; (ok || strings.Contains(s.Run, "IMAGE_ONCE_WAIT")) && s.ID != "it_test_load" {
+				t.Errorf("job %s step %q sets IMAGE_ONCE_WAIT; only the load of the test-runner image has the shorter wait", name, s.Name)
+			}
+		}
+	}
+
+	fallback, suite := -1, -1
+	for i, s := range shard.Steps {
+		if strings.Contains(s.Run, "make integration-images") {
+			fallback = i
+		}
+		if strings.Contains(s.Run, "make integration-test IT_PREBUILT=") {
+			suite = i
+		}
+		if strings.Contains(s.Run, "docker load") && i != load && !strings.Contains(s.If, "runner.environment == 'github-hosted'") {
+			t.Errorf("integration step %q loads an image on a self-hosted runner outside scripts/ci-image-once.sh", s.Name)
+		}
+	}
+	if fallback < 0 {
+		t.Fatal("integration has no fall-back build of the test-runner image for a self-hosted runner without an artifact")
+	}
+	if names >= look || look >= first || first >= retry || retry >= load || load >= fallback || fallback >= suite {
+		t.Errorf("integration steps out of order: names %d, look %d, download %d, retry %d, load %d, fall-back %d, suite %d", names, look, first, retry, load, fallback, suite)
+	}
+	if !strings.Contains(shard.Steps[fallback].Run, `rm -rf "${RUNNER_TEMP:?}/handoff-it-test"`) {
+		t.Errorf("integration step %q leaves the files of a failed download", shard.Steps[fallback].Name)
+	}
+
+	for _, c := range []struct {
+		name, once string
+		files      []string
+		loadRC     string
+		wantDocker string
+		wantOK     bool
+	}{
+		{"this job loads", `shift 3; exec "$@"`, []string{"it-test.tar.gz"}, "0", "load -i it-test.tar.gz\ntag src:1 run:tt\nimage rm src:1\n", true},
+		{"this job loads an archive and the fixtures", `shift 3; exec "$@"`, []string{"it-test.tar", "it-fixtures.tar.gz"}, "0", "load -i it-test.tar\nload -i it-fixtures.tar.gz\ntag src:1 run:tt\nimage rm src:1\n", true},
+		{"another job loaded", `exit 0`, []string{"it-test.tar.gz"}, "0", "", true},
+		{"the load fails", `shift 3; exec "$@"`, []string{"it-test.tar", "it-fixtures.tar.gz"}, "1", "load -i it-test.tar\n", false},
+		{"the artifact holds no archive", `shift 3; exec "$@"`, []string{"README"}, "0", "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write := func(mode os.FileMode, body string, path ...string) {
+				t.Helper()
+				p := filepath.Join(append([]string{dir}, path...)...)
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(body), mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(0o755, "#!/bin/bash\necho \"$*\" | head -n 1 >> \"$CALLS.once\"\n"+c.once+"\n", "scripts", "ci-image-once.sh")
+			write(0o755, loadStubDocker, "bin", "docker")
+			for _, f := range c.files {
+				write(0o600, "image", "tmp", "handoff-it-test", f)
+			}
+			calls := filepath.Join(dir, "calls")
+			cmd := exec.Command("bash", "-e", "-c", ls.Run)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"),
+				"CALLS="+calls, "LOAD_RC="+c.loadRC, "RUNNER_TEMP="+filepath.Join(dir, "tmp"), "tt=run:tt", "SRC_TEST_IMAGE=src:1")
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != c.wantOK {
+				t.Errorf("the load step ended with %v; want success %v\n%s", err, c.wantOK, out)
+			}
+			got, _ := os.ReadFile(calls)
+			if calls := strings.ReplaceAll(string(got), filepath.Join(dir, "tmp", "handoff-it-test")+"/", ""); calls != c.wantDocker {
+				t.Errorf("docker calls %q; want %q", calls, c.wantDocker)
+			}
+			once, _ := os.ReadFile(calls + ".once")
+			if !strings.HasPrefix(string(once), "build run:tt -- ") || strings.Count(string(once), "\n") != 1 {
+				t.Errorf("scripts/ci-image-once.sh calls %q; want one build run:tt -- <load command>", once)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "tmp", "handoff-it-test")); !os.IsNotExist(err) {
+				t.Errorf("the downloaded file is still there (%v)", err)
+			}
+		})
+	}
+}
+
+// loadStubDocker is a docker that records its calls in $CALLS and ends a load
+// with $LOAD_RC.
+const loadStubDocker = "#!/bin/bash\necho \"$*\" >> \"$CALLS\"\n[ \"$1\" != load ] || exit \"$LOAD_RC\"\n"
+
+// ciRunStep is the part of a ci.yml step the tests below run or check.
+type ciRunStep struct {
+	ID   string         `yaml:"id"`
+	Name string         `yaml:"name"`
+	Uses string         `yaml:"uses"`
+	Run  string         `yaml:"run"`
+	With map[string]any `yaml:"with"`
+}
+
+// ciRunSteps returns the steps of a ci.yml job.
+func ciRunSteps(t *testing.T, job string) []ciRunStep {
+	t.Helper()
+	var wf struct {
+		Jobs map[string]struct {
+			Steps []ciRunStep `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(readCI(t), &wf); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	return wf.Jobs[job].Steps
+}
+
+// writeStubs writes each file of stubs, executable, under dir.
+func writeStubs(t *testing.T, dir string, stubs map[string]string) {
+	t.Helper()
+	for name, body := range stubs {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestCIHostedShardLoadsEveryArchive runs a hosted shard's load step against a
+// stub docker (#4661): it loads every archive of the artifact, whether the
+// image and the fixtures come in one file or in two, and fails on none.
+func TestCIHostedShardLoadsEveryArchive(t *testing.T) {
+	var load ciRunStep
+	for _, s := range ciRunSteps(t, "integration") {
+		if s.Name == "Take the run's test-runner image (#3002)" {
+			load = s
+		}
+	}
+	if load.Run == "" {
+		t.Fatal("integration has no step that takes the run's test-runner image on a hosted runner")
+	}
+	const tagged = "tag src:1 shard:1\nimage rm src:1\n"
+	for _, c := range []struct {
+		name   string
+		files  []string
+		loadRC string
+		want   string
+		wantOK bool
+	}{
+		{"one file", []string{"it-test.tar.gz"}, "0", "load -i it-test.tar.gz\n" + tagged, true},
+		{"two files", []string{"it-test.tar", "it-fixtures.tar.gz"}, "0", "load -i it-test.tar\nload -i it-fixtures.tar.gz\n" + tagged, true},
+		{"the load fails", []string{"it-test.tar", "it-fixtures.tar.gz"}, "1", "load -i it-test.tar\n", false},
+		{"no archive", []string{"README"}, "0", "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			stubs := map[string]string{"bin/docker": loadStubDocker}
+			for _, f := range c.files {
+				stubs["tmp/handoff-it-test/"+f] = "image"
+			}
+			writeStubs(t, dir, stubs)
+			cmd := exec.Command("bash", "-e", "-c", load.Run)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"), "CALLS="+filepath.Join(dir, "calls"),
+				"LOAD_RC="+c.loadRC, "RUNNER_TEMP="+filepath.Join(dir, "tmp"), "GITHUB_ENV="+filepath.Join(dir, "env"),
+				"SRC_TEST_IMAGE=src:1", "IT_TEST_IMAGE=shard:1")
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != c.wantOK {
+				t.Errorf("the load step ended with %v; want success %v\n%s", err, c.wantOK, out)
+			}
+			got, _ := os.ReadFile(filepath.Join(dir, "calls"))
+			if calls := strings.ReplaceAll(string(got), filepath.Join(dir, "tmp", "handoff-it-test")+"/", ""); calls != c.want {
+				t.Errorf("docker calls %q; want %q", calls, c.want)
+			}
+			env, _ := os.ReadFile(filepath.Join(dir, "env"))
+			if (string(env) == "IT_PREBUILT=1\n") != c.wantOK {
+				t.Errorf("the load step wrote %q to $GITHUB_ENV; want IT_PREBUILT=1 after a load alone", env)
+			}
+		})
+	}
+}
+
+// TestCITestRunnerImageIsWrittenOnce runs the build, check and save steps of
+// integration-test-image against stubs (#4661). On a self-hosted runner the
+// build writes the image to the archive that is handed over, the address check
+// reads that archive, and docker save writes the fixtures alone. On a hosted
+// runner the daemon holds the image: the check reads it there and docker save
+// writes it with the fixtures. A finding of the check ends the job before the
+// upload, which takes the whole directory.
+func TestCITestRunnerImageIsWrittenOnce(t *testing.T) {
+	steps := ciRunSteps(t, "integration-test-image")
+	build, check, save, upload := -1, -1, -1, -1
+	for i, s := range steps {
+		switch {
+		case s.ID == "test-runner":
+			build = i
+		case strings.Contains(s.Run, "scripts/ci-image-history.sh"):
+			check = i
+		case s.ID == "save":
+			save = i
+		case strings.HasPrefix(s.Uses, "actions/upload-artifact@"):
+			upload = i
+		}
+	}
+	if build < 0 || check <= build || save <= check || upload <= save {
+		t.Fatalf("integration-test-image steps: build %d, address check %d, save %d, upload %d; want all four in this order", build, check, save, upload)
+	}
+	if w := steps[upload].With; w["path"] != "${{ runner.temp }}/handoff-it" || w["compression-level"] != 0 || w["if-no-files-found"] != "error" {
+		t.Errorf("integration-test-image uploads with %v; want the directory handoff-it, compression-level 0 and an error on no files", w)
+	}
+
+	for _, c := range []struct {
+		runner, historyRC, want, files string
+	}{
+		{"self-hosted", "0", "make archive=TMP/it-test.tar\nhistory --archive TMP/it-test.tar\ndocker save fixture:a fixture:b\n", "it-fixtures.tar.gz it-test.tar"},
+		{"github-hosted", "0", "make archive=\nhistory src:1\ndocker save src:1 fixture:a fixture:b\n", "it-test.tar.gz"},
+		{"self-hosted", "1", "make archive=TMP/it-test.tar\nhistory --archive TMP/it-test.tar\n", "it-test.tar"},
+		{"github-hosted", "1", "make archive=\nhistory src:1\n", ""},
+	} {
+		t.Run(c.runner+" check "+c.historyRC, func(t *testing.T) {
+			dir := t.TempDir()
+			writeStubs(t, dir, map[string]string{
+				"bin/docker": "#!/bin/bash\necho \"docker $*\" >> \"$CALLS\"\n",
+				"bin/make": "#!/bin/bash\ncase \"$*\" in\n'-s it-fixture-tags') echo fixture:a fixture:b ;;\n" +
+					"integration-images\\ *) echo \"make archive=${IT_TEST_ARCHIVE:-}\" >> \"$CALLS\"\n" +
+					"[ -z \"${IT_TEST_ARCHIVE:-}\" ] || echo image > \"$IT_TEST_ARCHIVE\" ;;\n*) exit 2 ;;\nesac\n",
+				"scripts/ci-image-history.sh": "#!/bin/bash\necho \"history $*\" >> \"$CALLS\"\nexit \"$HISTORY_RC\"\n",
+				"tmp/.keep":                   "",
+			})
+			handoff := filepath.Join(dir, "tmp", "handoff-it")
+			for _, i := range []int{build, check, save} {
+				cmd := exec.Command("bash", "-e", "-c", steps[i].Run)
+				cmd.Dir = dir
+				cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"), "CALLS="+filepath.Join(dir, "calls"),
+					"HISTORY_RC="+c.historyRC, "RUNNER_TEMP="+filepath.Join(dir, "tmp"), "RUNNER_ENVIRONMENT="+c.runner,
+					"GITHUB_OUTPUT="+filepath.Join(dir, "output"), "GITHUB_RUN_ATTEMPT=1",
+					"IT_TEST_IMAGE=src:1", "IT_PROJECT=p", "GO_BUILD_TAGS=x", "IT_TEST_ARCHIVE=")
+				out, err := cmd.CombinedOutput()
+				if i == check && c.historyRC != "0" {
+					if err == nil {
+						t.Errorf("step %q passes although the address check fails", steps[i].Name)
+					}
+					break
+				}
+				if err != nil {
+					t.Fatalf("step %q: %v\n%s", steps[i].Name, err, out)
+				}
+			}
+			got, _ := os.ReadFile(filepath.Join(dir, "calls"))
+			if calls := strings.ReplaceAll(string(got), handoff, "TMP"); calls != c.want {
+				t.Errorf("calls %q; want %q", calls, c.want)
+			}
+			entries, _ := os.ReadDir(handoff)
+			var files []string
+			for _, e := range entries {
+				files = append(files, e.Name())
+			}
+			if strings.Join(files, " ") != c.files {
+				t.Errorf("the hand-off directory holds %q; want %q", files, c.files)
+			}
+		})
+	}
+}
+
+// TestIntegrationImagesArchiveBuild proves make integration-images with
+// IT_TEST_ARCHIVE builds the test-runner image once, with buildx, into that
+// file and into no daemon, from the inputs the compose file gives the build
+// (#4661), and that without the variable compose builds it as before.
+func TestIntegrationImagesArchiveBuild(t *testing.T) {
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Fatal("make not installed")
+	}
+	dryRun := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("make", append([]string{"-n", "--no-print-directory", "IT_PROJECT=buildgates-it", "integration-images",
+			"IT_NODE_IMAGE=skip", "IT_TEST_IMAGE=buildgates-it-test:1", "MODULE_ENV_FILE=/tmp/buildgates-mod.env", "IT_GOCACHE_DIR=/tmp/buildgates-gocache"}, args...)...)
+		cmd.Dir = repoRoot
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("make -n integration-images %v: %v\n%s", args, err, out)
+		}
+		return strings.Join(shellLogicalLines(string(out)), "\n")
+	}
+	const composeBuild = "docker-compose.integration.yml build "
+
+	plain := dryRun()
+	if strings.Count(plain, composeBuild) != 1 || strings.Contains(plain, "buildx build") {
+		t.Errorf("make integration-images without IT_TEST_ARCHIVE does not build with compose alone:\n%s", lastLine(plain))
+	}
+	tags, services := integrationImagesBuild(t)
+	if len(services) != 1 {
+		t.Errorf("compose builds the services %v; IT_TEST_ARCHIVE holds one image, so it would leave the others unbuilt", services)
+	}
+
+	out := dryRun("IT_TEST_ARCHIVE=/tmp/x.tar")
+	if strings.Count(out, "docker buildx build ") != 1 || strings.Contains(out, composeBuild) {
+		t.Errorf("make integration-images IT_TEST_ARCHIVE=/tmp/x.tar does not build with one buildx build alone:\n%s", lastLine(out))
+	}
+	want := `docker buildx build -f test/integration/Dockerfile -t "buildgates-it-test:1" --build-arg BUILD_TAGS="` + tags + `"` +
+		` --build-context gocache='/tmp/buildgates-gocache' --secret id=gomodauth,src='/tmp/buildgates-mod.env'` +
+		` --output "type=docker,dest=/tmp/x.tar,compression=gzip,compression-level=1" .`
+	if line := lastLine(out); !strings.HasSuffix(line, want) {
+		t.Errorf("make integration-images IT_TEST_ARCHIVE=/tmp/x.tar ends with\n%s\nwant\n%s", line, want)
 	}
 }
 
@@ -603,7 +1158,7 @@ func TestIntegrationImagesShareShardTagSet(t *testing.T) {
 // TestIntegrationImagesHandoffGuards pins two review fixes (#3002): the
 // test-runner pre-build fails on an empty package list instead of passing
 // with nothing built, and the test-runner image is saved and uploaded only
-// on the hosted runner, the one place make integration-images builds it.
+// when this job built it, on both runner kinds (#4661).
 // Since the two images build in parallel jobs (#3507), each hand-off is
 // guarded on its own job's build, and the shards take the test-runner image
 // only on the integration-test-image job's artifact output.
@@ -642,8 +1197,11 @@ func TestIntegrationImagesHandoffGuards(t *testing.T) {
 		} else {
 			uploads++
 		}
-		if !strings.Contains(s.If, hosted) {
-			t.Errorf("integration-test-image step %q (%s) has if %q; it must carry %s, as the test-runner build does", s.Name, s.Uses, s.If, hosted)
+		if strings.Contains(s.If, "runner.environment") {
+			t.Errorf("integration-test-image step %q (%s) has if %q; it must hand the image over on both runner kinds, as the test-runner build does (#4661)", s.Name, s.Uses, s.If)
+		}
+		if isUpload && s.If != "${{ steps.save.outputs.artifact != '' }}" {
+			t.Errorf("integration-test-image step %q has if %q; it must upload exactly what the save step wrote", s.Uses, s.If)
 		}
 		if isSave && !strings.Contains(s.If, "steps.test-runner.outcome == 'success'") {
 			t.Errorf("integration-test-image step %q has if %q; it must save the test-runner image only when this job built it", s.Name, s.If)
@@ -673,11 +1231,19 @@ func TestIntegrationImagesHandoffGuards(t *testing.T) {
 	}
 
 	// Each shard step that takes the test-runner image is guarded on the
-	// integration-test-image job's artifact output.
+	// integration-test-image job's artifact output. The one step that builds
+	// it in place of taking it runs without an artifact too (#4661); its
+	// condition is pinned in full.
 	const testGuard = "needs.integration-test-image.outputs.artifact != ''"
 	takes := 0
 	for _, s := range wf.Jobs["integration"].Steps {
 		if !strings.Contains(s.Name, "test-runner image") {
+			continue
+		}
+		if strings.Contains(s.Run, "make integration-images") {
+			if s.If != selfHostedFallbackIf {
+				t.Errorf("integration step %q has if %q; want exactly %s", s.Name, s.If, selfHostedFallbackIf)
+			}
 			continue
 		}
 		takes++

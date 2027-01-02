@@ -27,12 +27,19 @@
 # dir (default .) for an ARG or ENV of a runner variable, a --build-arg of one,
 # or one in a compose build's args map, and prints file:line and the name.
 #
+# --archive <file> needs no docker either: it reads the one image of a docker
+# archive (an image a builder wrote to a file and no daemon holds) and runs the
+# image mode's checks on it. An archive it cannot read, one without exactly one
+# image, and an image without a history or a config fail the check.
+#
 #   usage: scripts/ci-image-history.sh <image>...
+#          scripts/ci-image-history.sh --archive <file>
 #          scripts/ci-image-history.sh --tree [dir]
 set -euo pipefail
 
 usage() {
 	echo "usage: scripts/ci-image-history.sh <image>..." >&2
+	echo "       scripts/ci-image-history.sh --archive <file>" >&2
 	echo "       scripts/ci-image-history.sh --tree [dir]" >&2
 	exit 2
 }
@@ -153,12 +160,11 @@ runner_lines() {
 }
 
 status=0
-for image in "$@"; do
-	if ! history=$(docker history --no-trunc --format '{{.CreatedBy}} {{.Comment}}' "$image") ||
-		! config=$(docker image inspect --format '{{json .Config}}' "$image"); then
-		echo "ci-image-history: cannot read $image" >&2
-		exit 1
-	fi
+
+# check_image <name> <history> <config>: sets status to 1 for each finding in
+# an image's history (one entry a line, the newest first) and config (JSON).
+check_image() {
+	local image=$1 history=$2 config=$3 entry line name env n
 	while IFS=: read -r entry _; do
 		echo "ci-image-history: $image: history entry $entry carries a private address" >&2
 		status=1
@@ -212,5 +218,39 @@ for image in "$@"; do
 			status=1
 		done
 	fi
+}
+
+# archive_config <file>: prints the config of the one image in a docker
+# archive, which its manifest.json names.
+archive_config() {
+	local manifest name
+	manifest=$(tar -xOf "$1" manifest.json) || return 1
+	name=$(jq -ers 'if length == 1 and (.[0] | type == "array" and length == 1)
+		then .[0][0].Config else error("the manifest does not name exactly one image") end' <<<"$manifest") || return 1
+	tar -xOf "$1" -- "$name"
+}
+
+if [ "$1" = --archive ]; then
+	[ $# -eq 2 ] || usage
+	# docker history prints the newest entry first; the config holds it last.
+	if ! image_json=$(archive_config "$2") ||
+		! history=$(jq -er 'if (.history | type == "array" and length > 0)
+			then .history | reverse[] | "\(.created_by // "") \(.comment // "")"
+			else error("the image has no history") end' <<<"$image_json") ||
+		! config=$(jq -ec '.config | objects' <<<"$image_json"); then
+		echo "ci-image-history: cannot read $2" >&2
+		exit 1
+	fi
+	check_image "$2" "$history" "$config"
+	exit "$status"
+fi
+
+for image in "$@"; do
+	if ! history=$(docker history --no-trunc --format '{{.CreatedBy}} {{.Comment}}' "$image") ||
+		! config=$(docker image inspect --format '{{json .Config}}' "$image"); then
+		echo "ci-image-history: cannot read $image" >&2
+		exit 1
+	fi
+	check_image "$image" "$history" "$config"
 done
 exit "$status"

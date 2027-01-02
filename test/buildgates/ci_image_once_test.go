@@ -14,13 +14,39 @@ import (
 // onceWorkflow is the part of a workflow the image-once pins read.
 type onceWorkflow struct {
 	Jobs map[string]struct {
-		RunsOn any `yaml:"runs-on"`
-		Steps  []struct {
-			Name string `yaml:"name"`
-			If   string `yaml:"if"`
-			Run  string `yaml:"run"`
-		} `yaml:"steps"`
+		RunsOn any        `yaml:"runs-on"`
+		Steps  []onceStep `yaml:"steps"`
 	} `yaml:"jobs"`
+}
+
+type onceStep struct {
+	ID   string            `yaml:"id"`
+	Name string            `yaml:"name"`
+	If   string            `yaml:"if"`
+	Env  map[string]string `yaml:"env"`
+	Run  string            `yaml:"run"`
+}
+
+// onceTagOf returns what scripts/ci-image-once.sh tag names $v from in step s:
+// the step sets v itself, or its env reads v from the outputs of an earlier
+// step of the job that sets it so and prints it (#4661).
+func onceTagOf(steps []onceStep, s onceStep, v string) (string, bool) {
+	set := regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(v) + `=\$\(scripts/ci-image-once\.sh tag (.*)\)\s*$`)
+	if m := set.FindStringSubmatch(s.Run); m != nil {
+		return m[1], true
+	}
+	for _, from := range steps {
+		if from.Name == s.Name {
+			break
+		}
+		if from.ID == "" || s.Env[v] != "${{ steps."+from.ID+".outputs."+v+" }}" {
+			continue
+		}
+		if m := set.FindStringSubmatch(from.Run); m != nil && strings.Contains(from.Run, `echo "`+v+`=$`+v+`"`) && strings.Contains(from.Run, `>> "$GITHUB_OUTPUT"`) {
+			return m[1], true
+		}
+	}
+	return "", false
 }
 
 func readOnceWorkflow(t *testing.T, name string) onceWorkflow {
@@ -53,13 +79,15 @@ var imageBuildVar = map[string]string{
 // build, under the name the script's tag command gave: so a run builds each
 // image once per host and its other jobs there wait for it or find it. The
 // toolchain job, on ubuntu-latest alone, and a step guarded to a
-// GitHub-hosted runner build as before.
+// GitHub-hosted runner build as before. The integration-test-image job builds
+// the test-runner image once per run, on either runner kind, and hands it to
+// the run's jobs as an artifact (#4661).
 func TestSelfHostedImageBuildsGoThroughOnceScript(t *testing.T) {
 	makeRE := regexp.MustCompile(`\bmake\s+(docker-build-toolchain-image|docker-build-toolchain|docker-build-integration-image|integration-images|docker-build)(\s|$)`)
 	onceRE := regexp.MustCompile(`^scripts/ci-image-once\.sh build (--own )?"\$(\w+)" -- make (\S+)( |$)`)
 	for _, name := range []string{"ci.yml", "nightly.yml", "scans.yml"} {
 		wf := readOnceWorkflow(t, name)
-		builds := 0
+		builds, handedOver := 0, 0
 		for jobName, j := range wf.Jobs {
 			if name == "ci.yml" && jobName == "toolchain" {
 				// The toolchain job builds on a GitHub-hosted runner alone.
@@ -79,6 +107,15 @@ func TestSelfHostedImageBuildsGoThroughOnceScript(t *testing.T) {
 					}
 					target := m[1]
 					where := name + " job " + jobName + " step " + strconvQuote(s.Name)
+					if name == "ci.yml" && jobName == "integration-test-image" && target == "integration-images" {
+						// The run's one build of the test-runner image (#4661):
+						// one job of the run, so no second job builds beside it.
+						handedOver++
+						if !strings.Contains(line, `IT_TEST_IMAGE="$IT_TEST_IMAGE"`) || !strings.Contains(line, "IT_NODE_IMAGE=skip") {
+							t.Errorf("%s does not build the one image it hands over: %q", where, line)
+						}
+						continue
+					}
 					o := onceRE.FindStringSubmatch(line)
 					if o == nil || o[3] != target {
 						t.Errorf("%s runs make %s outside scripts/ci-image-once.sh build: %q", where, target, line)
@@ -93,7 +130,7 @@ func TestSelfHostedImageBuildsGoThroughOnceScript(t *testing.T) {
 					if !regexp.MustCompile(`\s` + v + `="\$` + regexp.QuoteMeta(o[2]) + `"(\s|$)`).MatchString(line) {
 						t.Errorf("%s builds $%s but does not pass %s=\"$%s\" to make %s: %q", where, o[2], v, o[2], target, line)
 					}
-					if !regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(o[2]) + `=\$\(scripts/ci-image-once\.sh tag `).MatchString(s.Run) {
+					if _, ok := onceTagOf(j.Steps, s, o[2]); !ok {
 						t.Errorf("%s builds $%s, which is not named by scripts/ci-image-once.sh tag", where, o[2])
 					}
 				}
@@ -101,6 +138,9 @@ func TestSelfHostedImageBuildsGoThroughOnceScript(t *testing.T) {
 		}
 		if builds == 0 {
 			t.Errorf("%s: no image build through scripts/ci-image-once.sh found; the pin reads nothing", name)
+		}
+		if name == "ci.yml" && handedOver != 1 {
+			t.Errorf("ci.yml job integration-test-image builds the test-runner image on a self-hosted runner in %d places; want 1, handed to the run's jobs", handedOver)
 		}
 	}
 }
@@ -111,8 +151,9 @@ func strconvQuote(s string) string { return `"` + s + `"` }
 // TestIntegrationShardImagesSharedPerRunAndHost proves that each integration
 // shard on a self-hosted runner names its integration and test-runner images
 // by the run alone (scripts/ci-image-once.sh tag, with no shard or job in the
-// name), so every shard of the run on that host shares the one build, and
-// hands both names and IT_PREBUILT=1 to its later steps.
+// name), so every shard of the run on that host shares the one image, can build
+// each through scripts/ci-image-once.sh, and hands both names and
+// IT_PREBUILT=1 to its later steps.
 func TestIntegrationShardImagesSharedPerRunAndHost(t *testing.T) {
 	const selfHosted = "${{ runner.environment == 'self-hosted' }}"
 	wf := readOnceWorkflow(t, "ci.yml")
@@ -120,35 +161,49 @@ func TestIntegrationShardImagesSharedPerRunAndHost(t *testing.T) {
 	if !ok {
 		t.Fatal("ci.yml has no integration job")
 	}
-	found := 0
-	for _, s := range j.Steps {
-		if s.If != selfHosted || !strings.Contains(s.Run, "ci-image-once.sh") {
-			continue
-		}
-		found++
-		for _, v := range []string{"it", "tt"} {
-			m := regexp.MustCompile(`(?m)^\s*` + v + `=\$\(scripts/ci-image-once\.sh tag (.*)\)\s*$`).FindStringSubmatch(s.Run)
-			if m == nil {
-				t.Errorf("step %q does not name $%s by scripts/ci-image-once.sh tag", s.Name, v)
+	for _, v := range []string{"it", "tt"} {
+		builds := 0
+		for _, s := range j.Steps {
+			if !regexp.MustCompile(`(?m)^\s*scripts/ci-image-once\.sh build (--own )?"\$` + v + `" -- make `).MatchString(strings.Join(shellLogicalLines(s.Run), "\n")) {
 				continue
 			}
+			builds++
+			if !strings.Contains(s.If, "runner.environment == 'self-hosted'") {
+				t.Errorf("step %q builds $%s under if %q; want a step for self-hosted runners", s.Name, v, s.If)
+			}
+			tag, ok := onceTagOf(j.Steps, s, v)
+			if !ok {
+				t.Errorf("step %q does not name $%s by scripts/ci-image-once.sh tag", s.Name, v)
+			}
 			for _, perShard := range []string{"matrix.", "github.job", "strategy.", "IT_SHARD"} {
-				if strings.Contains(m[1], perShard) {
-					t.Errorf("step %q names $%s by %s (%q); the run's shards on a host share one image", s.Name, v, perShard, m[1])
+				if strings.Contains(tag, perShard) {
+					t.Errorf("step %q names $%s by %s (%q); the run's shards on a host share one image", s.Name, v, perShard, tag)
 				}
 			}
-			if !regexp.MustCompile(`(?m)^\s*scripts/ci-image-once\.sh build (--own )?"\$` + v + `" -- `).MatchString(strings.Join(shellLogicalLines(s.Run), "\n")) {
-				t.Errorf("step %q does not build $%s through scripts/ci-image-once.sh build", s.Name, v)
-			}
 		}
+		if builds != 1 {
+			t.Errorf("ci.yml integration job builds $%s through scripts/ci-image-once.sh build in %d steps; want 1", v, builds)
+		}
+	}
+	handed := 0
+	for _, s := range j.Steps {
+		if s.If != selfHosted || !strings.Contains(s.Run, "IT_PREBUILT=1") {
+			continue
+		}
+		handed++
 		for _, want := range []string{`IT_IMAGE=$it`, `IT_TEST_IMAGE=$tt`, `IT_PREBUILT=1`} {
 			if !strings.Contains(s.Run, want) || !strings.Contains(s.Run, "GITHUB_ENV") {
 				t.Errorf("step %q does not hand %s to the shard's later steps through GITHUB_ENV", s.Name, want)
 			}
 		}
+		for _, v := range []string{"it", "tt"} {
+			if _, ok := onceTagOf(j.Steps, s, v); !ok {
+				t.Errorf("step %q hands $%s over, which is not named by scripts/ci-image-once.sh tag", s.Name, v)
+			}
+		}
 	}
-	if found != 1 {
-		t.Errorf("ci.yml integration job has %d self-hosted steps that call scripts/ci-image-once.sh; want 1", found)
+	if handed != 1 {
+		t.Errorf("ci.yml integration job has %d self-hosted steps that hand IT_PREBUILT=1 on; want 1", handed)
 	}
 }
 
