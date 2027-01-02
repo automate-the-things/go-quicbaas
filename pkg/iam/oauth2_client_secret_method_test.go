@@ -32,9 +32,9 @@ func secretMethodStores() map[string]func() AppStorage {
 func TestClientSecret_RefusedOnceSwitchedToCertificate(t *testing.T) {
 	for name, newStore := range secretMethodStores() {
 		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := grantorContext("app-admin")
 			store := newStore()
-			mgr := NewAppManager(store, nil)
+			mgr := NewAppManager(store, nil, withAppAdminGrants())
 			app, err := mgr.RegisterApp(ctx, "tenant-1", RegisterAppOptions{
 				Name:       "svc",
 				GrantTypes: []string{GrantTypeClientCredentials},

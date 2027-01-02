@@ -51,7 +51,7 @@ func (s *interleavingStorage) GetAppByTenant(ctx context.Context, tenantID, clie
 // application before a certificate rotation committed does not bring the
 // retired set back; it is applied to the rotated record.
 func TestUpdateApp_RenameDuringRotationKeepsTheNewSet(t *testing.T) {
-	ctx := context.Background()
+	ctx := grantorContext("app-admin")
 	retired, current := validClientCert(t, "retired"), validClientCert(t, "current")
 	inner := NewMemoryStorage()
 	app, err := NewAppManager(inner, nil).RegisterApp(ctx, "tenant-1", selfSignedOptions(jwksOf(t, retired), ""))
@@ -61,7 +61,7 @@ func TestUpdateApp_RenameDuringRotationKeepsTheNewSet(t *testing.T) {
 	rotated := jwksOf(t, current)
 	store := &interleavingStorage{MemoryStorage: inner, hooks: 1}
 	store.between = func() {
-		if _, err := NewAppManager(inner, nil).UpdateApp(ctx, app.ClientID, UpdateAppOptions{JWKS: &rotated}); err != nil {
+		if _, err := NewAppManager(inner, nil, withAppAdminGrants()).UpdateApp(ctx, app.ClientID, UpdateAppOptions{JWKS: &rotated}); err != nil {
 			t.Fatalf("rotation: %v", err)
 		}
 	}

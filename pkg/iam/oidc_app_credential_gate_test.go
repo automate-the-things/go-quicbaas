@@ -108,11 +108,53 @@ func TestUpdateAppGrantorGate_CredentialChangeChecksStoredScopes(t *testing.T) {
 			_, err = mgr.UpdateAppInTenant(grantorContext("x-admin"), "tenant-1", app.ClientID,
 				UpdateAppOptions{TokenEndpointAuthMethod: &method, MTLSCertThumbprint: &pin})
 			var refused *AppCredentialGrantError
-			if !errors.As(err, &refused) || refused.Permission != "tenants:update" || refused.ClientID != app.ClientID {
-				t.Fatalf("scoped %v: err = %v, want *AppCredentialGrantError for tenants:update", scoped, err)
+			if !errors.As(err, &refused) || refused.Permission != "tenants:create" || refused.ClientID != app.ClientID {
+				t.Fatalf("scoped %v: err = %v, want *AppCredentialGrantError for tenants:create", scoped, err)
 			}
 			assertForbidden(t, err)
 			assertCredentialUnchanged(t, mgr, app.ClientID, before.TokenEndpointAuthMethod, before.MTLSCertThumbprint)
+		}
+	})
+
+	t.Run("each credential field takes the credential grant", func(t *testing.T) {
+		t.Parallel()
+		method, pin := AuthMethodTLSClientAuth, testThumbprint("replacement")
+		jwks, jwksURI := jwksOf(t, validClientCert(t, "client")), "https://client.example/jwks.json"
+		for field, opts := range map[string]UpdateAppOptions{
+			"token_endpoint_auth_method": {TokenEndpointAuthMethod: &method},
+			"mtls_cert_thumbprint":       {MTLSCertThumbprint: &pin},
+			"jwks":                       {JWKS: &jwks},
+			"jwks_uri":                   {JWKSURI: &jwksURI},
+		} {
+			mgr, app := newCredentialGateApp(t)
+			selfSigned, registered := AuthMethodSelfSignedTLSClientAuth, testThumbprint("registered")
+			if _, err := mgr.UpdateAppEmbedded(grantorContext(), "tenant-1", app.ClientID,
+				UpdateAppOptions{TokenEndpointAuthMethod: &selfSigned, MTLSCertThumbprint: &registered}); err != nil {
+				t.Fatalf("%s: UpdateAppEmbedded: %v", field, err)
+			}
+			_, err := mgr.UpdateAppInTenant(grantorContext("x-admin", "secret-rotator"), "tenant-1", app.ClientID, opts)
+			var refused *AppCredentialGrantError
+			if !errors.As(err, &refused) || refused.Permission != "tenants:create" {
+				t.Fatalf("%s: err = %v, want *AppCredentialGrantError for tenants:create", field, err)
+			}
+			got, err := mgr.GetAppInTenant(context.Background(), "tenant-1", app.ClientID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if changesCredential(got, UpdateAppOptions{TokenEndpointAuthMethod: &selfSigned, MTLSCertThumbprint: &registered}) ||
+				got.JWKS != "" || got.JWKSURI != "" {
+				t.Fatalf("%s: a refused update must not land: %+v", field, got)
+			}
+			if _, err := mgr.UpdateAppInTenant(grantorContext("x-admin", "credential-admin"), "tenant-1", app.ClientID, opts); err != nil {
+				t.Fatalf("%s: with the grant: %v", field, err)
+			}
+			got, err = mgr.GetAppInTenant(context.Background(), "tenant-1", app.ClientID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if changesCredential(got, opts) {
+				t.Fatalf("%s: the allowed update did not land: %+v", field, got)
+			}
 		}
 	})
 

@@ -98,7 +98,7 @@ func TestClientCertificatesAudit_PendingThenResult(t *testing.T) {
 		t.Parallel()
 		log := &recordingAuditLogger{}
 		storage := &failingReplaceStorage{MemoryStorage: NewMemoryStorage()}
-		mgr := NewAppManager(storage, nil, WithAppAuditLogger(log))
+		mgr := NewAppManager(storage, nil, WithAppAuditLogger(log), withAppAdminGrants())
 		app, err := mgr.RegisterApp(ctx, "tenant-1", selfSignedOptions(jwksOf(t, validClientCert(t, "old")), ""))
 		if err != nil {
 			t.Fatalf("RegisterApp: %v", err)
@@ -120,7 +120,7 @@ func TestClientCertificatesAudit_PendingThenResult(t *testing.T) {
 			t.Fatalf("RegisterApp: %v", err)
 		}
 		storage := &betweenReadAndWriteStorage{MemoryStorage: memory}
-		mgr := NewAppManager(storage, nil, WithAppAuditLogger(log))
+		mgr := NewAppManager(storage, nil, WithAppAuditLogger(log), withAppAdminGrants())
 		storage.between = func() {
 			current, err := storage.MemoryStorage.GetApp(ctx, app.ClientID)
 			if err != nil {
@@ -152,7 +152,7 @@ func TestClientCertificatesAudit_RefusedResultKeepsTheChange(t *testing.T) {
 	ctx := grantorContext("app-admin")
 	log := &recordingAuditLogger{}
 	storage := NewMemoryStorage()
-	mgr := NewAppManager(storage, nil, WithAppAuditLogger(log))
+	mgr := NewAppManager(storage, nil, WithAppAuditLogger(log), withAppAdminGrants())
 	app, err := mgr.RegisterApp(ctx, "tenant-1", selfSignedOptions(jwksOf(t, validClientCert(t, "old")), ""))
 	if err != nil {
 		t.Fatalf("RegisterApp: %v", err)
