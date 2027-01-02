@@ -86,8 +86,11 @@ rest of `iam.FleetRuntimeGrant()`; the role is `orchestration.FleetRuntimeRole`.
 The daemon persists its credentials (including `event_ingest_addr`) as one
 record of the DAO-backed store under `<work-dir>/credentials/` (directory 0700,
 file 0600; `pkg/fleet/credentials_store.go`) and on later starts goes straight
-to `/oauth2/token`. Delete the directory to force re-enrollment (CA rotation, tenant change,
-compromise recovery).
+to `/oauth2/token`. To force re-enrollment (CA rotation, tenant change,
+compromise recovery), stop the daemon, remove only
+`<work-dir>/credentials/fleet_credentials/1` and start the daemon again. Do not
+delete the `credentials` directory: a node's `projects_root` may lie inside it
+and hold checkouts.
 
 ### Enrollment retry (`pkg/fleet/enroll_retry.go`)
 
