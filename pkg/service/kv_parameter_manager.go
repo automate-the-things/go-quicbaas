@@ -21,6 +21,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	qkvstore "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -110,17 +113,48 @@ func (m *kvParameterManager) Store(ctx context.Context, path string, value []byt
 
 // StoreWithOptions saves a parameter with custom encryption options.
 func (m *kvParameterManager) StoreWithOptions(ctx context.Context, path string, value []byte, metadata *interfaces.ParameterMetadata, overwrite bool, opts *interfaces.StoreOptions) error {
+	records, record, err := m.prepareStore(path, value, metadata)
+	if err != nil {
+		return err
+	}
+	if overwrite {
+		err = records.Put(ctx, record)
+	} else {
+		var created bool
+		created, err = records.Create(ctx, record)
+		if err == nil && !created {
+			return errors.NewParameterExistsError(path)
+		}
+	}
+	if err != nil {
+		return parameterOpError("StoreWithOptions", "store parameter", err)
+	}
+
+	m.logStored(path)
+	return nil
+}
+
+// logStored records that the parameter at path was stored.
+func (m *kvParameterManager) logStored(path string) {
+	if m.logger != nil {
+		m.logger.WithField("path", path).Debug("Parameter stored")
+	}
+}
+
+// prepareStore opens the parameter records and builds the record a store of
+// path writes. It writes nothing.
+func (m *kvParameterManager) prepareStore(path string, value []byte, metadata *interfaces.ParameterMetadata) (*kvstore.NamedDAO[*parameterRecord], *parameterRecord, error) {
 	if m.closed.Load() {
-		return api.NewServiceClosedError("kvParameterManager.StoreWithOptions", "parameter manager")
+		return nil, nil, api.NewServiceClosedError("kvParameterManager.StoreWithOptions", "parameter manager")
 	}
 
 	if path == "" {
-		return errors.NewParameterNotFoundError("")
+		return nil, nil, errors.NewParameterNotFoundError("")
 	}
 
 	records, err := m.records("StoreWithOptions")
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 
 	// Prepare metadata
@@ -148,25 +182,7 @@ func (m *kvParameterManager) StoreWithOptions(ctx context.Context, path string, 
 		metadata.ExpiresAt = &expiresAt
 	}
 
-	record := &parameterRecord{Path: path, Value: value, Metadata: metadata}
-	if overwrite {
-		err = records.Put(ctx, record)
-	} else {
-		var created bool
-		created, err = records.Create(ctx, record)
-		if err == nil && !created {
-			return errors.NewParameterExistsError(path)
-		}
-	}
-	if err != nil {
-		return parameterOpError("StoreWithOptions", "store parameter", err)
-	}
-
-	if m.logger != nil {
-		m.logger.WithField("path", path).Debug("Parameter stored")
-	}
-
-	return nil
+	return records, &parameterRecord{Path: path, Value: value, Metadata: metadata}, nil
 }
 
 // Get retrieves a parameter from the specified path.
@@ -311,17 +327,73 @@ func (m *kvParameterManager) GetBatch(ctx context.Context, paths []string, withD
 
 // StoreBatch stores multiple parameters one at a time; it stops at the first
 // failure and leaves the ones before it stored. It reports the outcome of each
-// parameter by position: stored, failed, or not tried.
+// parameter by position: stored, failed, unconfirmed, or not tried.
 func (m *kvParameterManager) StoreBatch(ctx context.Context, params []*interfaces.ParameterEntry, overwrite bool, opts *interfaces.StoreOptions) ([]interfaces.StoreBatchOutcome, error) {
 	outcomes := make([]interfaces.StoreBatchOutcome, len(params))
 	for i, p := range params {
-		if err := m.StoreWithOptions(ctx, p.Path, p.Value, p.Metadata, overwrite, opts); err != nil {
-			outcomes[i] = interfaces.StoreBatchOutcome{Status: interfaces.StoreBatchFailed, Err: err}
+		outcomes[i] = m.storeBatchEntry(ctx, p, overwrite)
+		if err := outcomes[i].Err; err != nil {
 			return outcomes, err
 		}
-		outcomes[i].Status = interfaces.StoreBatchStored
 	}
 	return outcomes, nil
+}
+
+// storeBatchEntry stores one parameter of a batch. The store's conditional
+// create decides whether the parameter is created; only when the store holds
+// one already does a second write replace it.
+func (m *kvParameterManager) storeBatchEntry(ctx context.Context, p *interfaces.ParameterEntry, overwrite bool) interfaces.StoreBatchOutcome {
+	failed := func(err error) interfaces.StoreBatchOutcome {
+		return interfaces.StoreBatchOutcome{Status: interfaces.StoreBatchFailed, Err: err}
+	}
+	records, record, err := m.prepareStore(p.Path, p.Value, p.Metadata)
+	if err != nil {
+		return failed(err)
+	}
+	created, err := records.Create(ctx, record)
+	if err == nil && !created {
+		if !overwrite {
+			return failed(errors.NewParameterExistsError(p.Path))
+		}
+		err = records.Put(ctx, record)
+	}
+	if err != nil {
+		outcome := failed(parameterOpError("StoreBatch", "store parameter", err))
+		if !provesNotStored(err) {
+			outcome.Status = interfaces.StoreBatchUnconfirmed
+		}
+		return outcome
+	}
+	m.logStored(p.Path)
+	return interfaces.StoreBatchOutcome{Status: interfaces.StoreBatchStored, Created: created}
+}
+
+// provesNotStored reports whether an error of a write proves that the store
+// does not hold the value: the store marks it so, another name holds the
+// record, or its class refuses the request before any write. Every other
+// error, a deadline, a cancellation, a transport or storage failure, can
+// come after the store applied the write.
+func provesNotStored(err error) bool {
+	if stderrors.Is(err, qrdbservice.ErrNotStored) ||
+		stderrors.Is(err, qkvstore.ErrNotApplied) ||
+		stderrors.Is(err, kvstore.ErrNameCollision) {
+		return true
+	}
+	if stderrors.Is(err, qrdbservice.ErrOutcomeUnknown) {
+		return false
+	}
+	var qbErr *errors.QBError
+	if !stderrors.As(err, &qbErr) {
+		return false
+	}
+	switch qbErr.Code {
+	case errors.ErrInvalidInput, errors.ErrValidation, errors.ErrUnauthorized,
+		errors.ErrForbidden, errors.ErrNotAllowed, errors.ErrCrossTenantAccess,
+		errors.ErrAlreadyExists:
+		return true
+	default:
+		return false
+	}
 }
 
 // DeleteBatch removes multiple parameters.

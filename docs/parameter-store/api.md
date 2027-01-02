@@ -106,20 +106,25 @@ left out.
 | Route | Body | Answer |
 |---|---|---|
 | `batch/get` | `paths`, `with_decryption` | `parameters`, and `errors`: a message for each path that was not read |
-| `batch/set` | `parameters`, each with `path` and the body fields of a set except `overwrite` | One result for each parameter: `path`, `created`, `success`, and `error` when it was not stored |
+| `batch/set` | `parameters`, each with `path` and the body fields of a set except `overwrite` | One result for each parameter: `path`, `created`, `success`, and `error` when it was not stored or the write was not confirmed |
 | `batch/delete` | `paths` | `results` and `deleted_count` |
 | `search` | `tags` (required), `prefix`, `with_values`, `with_decryption`, `limit` (100), `cursor` | `parameters`, `next_cursor`, `has_more` |
 
 - `batch/set` always overwrites and is not atomic. It checks every entry before
   it writes the first, then writes one after another and stops at the first
   failure; the ones already written stay.
-- When the first parameter of a `batch/set` fails, nothing is stored and the
-  answer is an error, with the status code of that failure.
+- When the first parameter of a `batch/set` fails, the answer is an error, with
+  the status code of that failure, and the parameters after it were not tried.
+  The first one is not stored, unless its write was not confirmed.
 - When a later one fails, the answer is `200` with the result of each path, in
   the order of the request. Read `success` of each result: a `200` does not
   mean every parameter was stored. gRPC and MCP answer the same results.
-- `created` is `true` for every parameter that was stored, a replaced one
-  included, and `false` for one that was not.
+- `created` is `true` if the write created the parameter and `false` if it
+  replaced one or the parameter was not stored.
+- An `error` that starts with `not confirmed` means the store gave no answer to
+  the write, so the parameter may or may not be stored. Read it before you send
+  it again. Over REST, a server error for the first parameter does not say
+  whether its write was confirmed.
 - `error` names the path as the caller sent it. A failure of the server, not of
   the request, gives the same stable sentence a single set answers.
 - `search` returns the parameters that carry every tag named. A tag named with an

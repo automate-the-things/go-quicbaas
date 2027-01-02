@@ -32,9 +32,14 @@
   of concurrent callers, on any node, one stores its value and the others get
   `ErrAlreadyExists`. An expired parameter that is still stored counts as a
   value.
-- A batch set checks every entry before it writes the first. It stops at the first failure and keeps what it wrote. It reports
-  every parameter as created, takes one `kms_key_id` for the whole batch and
-  always overwrites.
+- A batch set checks every entry before it writes the first. It stops at
+  the first failure and keeps what it wrote. It takes one `kms_key_id` for the
+  whole batch and always overwrites.
+- Each entry of a batch set is a conditional create, and a second write only
+  when the path has a value. The create decides `created`; no read does.
+- A failed write of a batch set is reported as not stored only when its error
+  proves that (`provesNotStored`). Every other error, a deadline or a lost
+  connection for example, is reported as not confirmed.
 - `audit_enabled` and `kms_key_id` are stored and returned. A `kms_key_id` also sets
   `is_encrypted`; the value is not encrypted with the key.
 

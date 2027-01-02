@@ -173,7 +173,7 @@ var (
 	// ParameterBatchSetTool creates or updates multiple parameters atomically.
 	ParameterBatchSetTool = Tool{
 		Name:        "quicbaas_parameter_batch_set",
-		Description: "Batch set multiple parameters atomically",
+		Description: "Set multiple parameters one after the other, stopping at the first failure; read success and error of each result",
 		InputSchema: InputSchema{
 			Type: "object",
 			Properties: map[string]Property{
