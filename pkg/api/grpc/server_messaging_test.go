@@ -129,11 +129,11 @@ func (m *mockMessagingService) IsRunning() bool {
 	return true
 }
 
-func (m *mockMessagingService) GetStats() *messaging.Stats {
+func (m *mockMessagingService) GetStats(_ context.Context) (*messaging.Stats, error) {
 	if m.getStatsFunc != nil {
-		return m.getStatsFunc()
+		return m.getStatsFunc(), nil
 	}
-	return &messaging.Stats{}
+	return &messaging.Stats{}, nil
 }
 
 // newTestMessagingServer creates a MessagingServer for testing.

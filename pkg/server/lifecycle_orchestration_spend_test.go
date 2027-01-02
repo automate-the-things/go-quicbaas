@@ -37,7 +37,7 @@ func TestStartOrchestration_SignedSpendDocumentBoundsItsTenant(t *testing.T) {
 	srv.config.Server.Embedded = true
 	srv.config.Orchestration.Enabled = true
 	require.NoError(t, srv.initStandaloneQRDBNode())
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 	require.NoError(t, srv.startService())
 	srv.kmsManager = policyDocsKMSForTest(t)
 
