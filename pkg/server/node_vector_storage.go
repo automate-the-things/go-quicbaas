@@ -1118,55 +1118,145 @@ func scanCursorOffset(cursor string) (int, bool) {
 	return offset, true
 }
 
-// ScanByMultipleFilters scans vectors matching multiple metadata filters via the node transport.
-// Filters are converted to a combined metadata-filter map and dispatched as SearchByMetadata.
-// Without filters it reads ordered pages of the namespace.
-func (n *nodeVectorStorage) ScanByMultipleFilters(ctx context.Context, namespace string, filters []interfaces.VectorMetadataFilter, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
-	if len(filters) == 0 {
-		return n.scanUnfiltered(ctx, namespace, opts)
-	}
-	combined := make(map[string]interface{}, len(filters))
-	for _, f := range filters {
-		combined[f.Field] = f.Value
-	}
-	req := &qrdbtransport.SearchByMetadataRequest{
-		Namespace:       namespace,
-		Filters:         combined,
-		IncludeVectors:  true,
-		IncludeMetadata: true,
-	}
-	if opts != nil {
-		req.Limit = opts.Limit
-		req.Offset = opts.Offset
-	}
-	resp, err := n.vector().SearchByMetadata(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	return nodeVectorDataToInterface(resp.Results), nil
-}
+// metadataPageTries is how often a metadata scan forms a page whose vectors
+// change while it reads them.
+const metadataPageTries = 3
 
-// scanUnfiltered reads a page of a whole namespace through ScanNamespace,
-// whose offset pages are ordered by ID and end. The node's metadata search
-// answers an unfiltered page in no fixed order and starts again at the first
-// page when the offset reaches the end. A namespace that does not exist has
-// no vectors to match, so it gives an empty result.
-func (n *nodeVectorStorage) scanUnfiltered(ctx context.Context, namespace string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
-	var page *interfaces.VectorScanOptions
+// errVectorPageChanged reports that the vectors of a metadata scan's page kept
+// changing between their listing and the read of their embeddings.
+var errVectorPageChanged = errors.New("vectors of the page changed while it was read")
+
+// ScanByMultipleFilters returns one page of the vectors that match every
+// filter, ordered by ID, and the number of all that match. It lists the whole
+// namespace with metadata and without embeddings, from the snapshot the pages
+// of one listing share, so each vector counts once; the count the node keeps
+// for a namespace includes every stored version. The node's own metadata
+// search is not used: it answers in no fixed order and starts again at the
+// first match when the offset passes the end.
+//
+// The embeddings of a page are read by ID. When one of the vectors is gone or
+// no longer matches by then, the namespace is listed again and the page is
+// formed again, metadataPageTries times at most, so a page never has a hole.
+func (n *nodeVectorStorage) ScanByMultipleFilters(ctx context.Context, namespace string, filters []interfaces.VectorMetadataFilter, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, uint64, error) {
+	offset, limit, embeddings := 0, 0, true
 	if opts != nil {
-		page = &interfaces.VectorScanOptions{
-			Limit:           opts.Limit,
-			Offset:          opts.Offset,
-			IncludeVectors:  true,
-			IncludeMetadata: true,
+		offset, limit, embeddings = max(opts.Offset, 0), opts.Limit, opts.IncludeVectors
+	}
+	req := &qrdbtransport.ListVectorsRequest{Namespace: namespace, IncludeMetadata: true}
+	for try := 1; try <= metadataPageTries; try++ {
+		all, err := n.snapshots.read(ctx, n.vector(), req, 0, 0)
+		if err != nil {
+			var missing *qrdbtransport.NamespaceNotFoundError
+			if errors.As(err, &missing) {
+				return nil, 0, nil
+			}
+			return nil, 0, err
+		}
+		matches := matchingVectors(all, filters)
+		page := offsetPage(matches, offset, limit)
+		current := true
+		switch {
+		case embeddings:
+			page, current, err = n.readMatches(ctx, namespace, page, filters)
+		case offset == 0 && try == 1:
+			// As in ScanNamespace: the first page of a listing is checked
+			// against the stored vectors, because a write by another client
+			// of the node can leave the snapshot in place.
+			current, err = n.firstPageCurrent(ctx, namespace, page)
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+		if current {
+			return nodeVectorDataToInterface(page), uint64(len(matches)), nil
+		}
+		if err := n.snapshots.forget(ctx, req); err != nil {
+			return nil, 0, err
 		}
 	}
-	vectors, err := n.ScanNamespace(ctx, namespace, page)
-	var missing *qrdbtransport.NamespaceNotFoundError
-	if errors.As(err, &missing) {
-		return nil, nil
+	return nil, 0, fmt.Errorf("%w: namespace %q", errVectorPageChanged, namespace)
+}
+
+// matchingVectors returns the vectors of all that match every filter, in the
+// order of all, which it does not modify.
+func matchingVectors(all []*qrdbtransport.VectorData, filters []interfaces.VectorMetadataFilter) []*qrdbtransport.VectorData {
+	if len(filters) == 0 {
+		return all
 	}
-	return vectors, err
+	var matches []*qrdbtransport.VectorData
+	for _, v := range all {
+		if matchesFilters(v.Metadata, filters) {
+			matches = append(matches, v)
+		}
+	}
+	return matches
+}
+
+// matchesFilters reports whether metadata has the field of every filter with
+// an equal value, compared as strings. A missing field does not match.
+func matchesFilters(metadata map[string]interface{}, filters []interfaces.VectorMetadataFilter) bool {
+	for _, f := range filters {
+		value, ok := metadata[f.Field]
+		if !ok || fmt.Sprintf("%v", value) != fmt.Sprintf("%v", f.Value) {
+			return false
+		}
+	}
+	return true
+}
+
+// readMatches reads each vector of page with its embedding, and returns them
+// as they are stored now. It reports false when one is gone or no longer
+// matches filters. page is shared with the snapshot and is not modified.
+func (n *nodeVectorStorage) readMatches(ctx context.Context, namespace string, page []*qrdbtransport.VectorData, filters []interfaces.VectorMetadataFilter) ([]*qrdbtransport.VectorData, bool, error) {
+	vectors := make([]*qrdbtransport.VectorData, 0, len(page))
+	for _, listed := range page {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		v, err := n.vector().GetVector(ctx, &qrdbtransport.GetVectorRequest{
+			Namespace:       namespace,
+			ID:              listed.ID,
+			IncludeVector:   true,
+			IncludeMetadata: true,
+		})
+		if err != nil {
+			if isStoredVectorGone(err) {
+				return nil, false, nil
+			}
+			return nil, false, err
+		}
+		if v == nil || !v.Found || v.ID != listed.ID || !matchesFilters(v.Metadata, filters) {
+			return nil, false, nil
+		}
+		vectors = append(vectors, &qrdbtransport.VectorData{
+			ID:        v.ID,
+			Vector:    v.Vector,
+			Metadata:  v.Metadata,
+			Version:   v.Version,
+			CreatedAt: v.CreatedAt,
+			UpdatedAt: v.UpdatedAt,
+		})
+	}
+	return vectors, true, nil
+}
+
+// firstPageCurrent reports whether the vectors of page are still stored as
+// they were listed. A failed point read counts as a change: the fresh listing
+// that follows reports a real storage error itself.
+func (n *nodeVectorStorage) firstPageCurrent(ctx context.Context, namespace string, page []*qrdbtransport.VectorData) (bool, error) {
+	ok, err := verifyScannedVectors(ctx, n.vector(), namespace, page)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return false, ctxErr
+	}
+	return err == nil && ok, nil
+}
+
+// isStoredVectorGone reports whether a point read failed because the vector,
+// or its namespace, no longer exists.
+func isStoredVectorGone(err error) bool {
+	var vector *qrdbtransport.VectorNotFoundError
+	var namespace *qrdbtransport.NamespaceNotFoundError
+	return errors.As(err, &vector) || errors.As(err, &namespace) || isVectorNotFound(err)
 }
 
 // GetStats returns storage statistics for a namespace via the node transport.

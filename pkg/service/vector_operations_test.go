@@ -597,7 +597,7 @@ func TestVecSearchSimilar_TenantForbidden(t *testing.T) {
 func TestVecSearchByMetadata_SuccessWithVectorsAndMetadata(t *testing.T) {
 	svc, storage := newVecSvcWithNamespace(t, "meta-ns", 3)
 
-	storage.scanByMultiFiltersFn = func(ctx context.Context, namespace string, filters []interfaces.VectorMetadataFilter, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+	storage.scanByMultiFiltersFn = func(ctx context.Context, namespace string, filters []interfaces.VectorMetadataFilter, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, uint64, error) {
 		return []*interfaces.VectorValue{
 			{
 				ID:        1,
@@ -605,7 +605,7 @@ func TestVecSearchByMetadata_SuccessWithVectorsAndMetadata(t *testing.T) {
 				Metadata:  map[string]string{"category": "test"},
 				Version:   1,
 			},
-		}, nil
+		}, 1, nil
 	}
 
 	resp, err := svc.SearchByMetadata(tenantctx.WithSystem(context.Background()), &SearchByMetadataRequest{
@@ -623,8 +623,8 @@ func TestVecSearchByMetadata_SuccessWithVectorsAndMetadata(t *testing.T) {
 func TestVecSearchByMetadata_StorageError(t *testing.T) {
 	svc, storage := newVecSvcWithNamespace(t, "meta-ns", 3)
 
-	storage.scanByMultiFiltersFn = func(ctx context.Context, namespace string, filters []interfaces.VectorMetadataFilter, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
-		return nil, errors.New("scan failed")
+	storage.scanByMultiFiltersFn = func(ctx context.Context, namespace string, filters []interfaces.VectorMetadataFilter, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, uint64, error) {
+		return nil, 0, errors.New("scan failed")
 	}
 
 	resp, err := svc.SearchByMetadata(tenantctx.WithSystem(context.Background()), &SearchByMetadataRequest{
@@ -639,9 +639,9 @@ func TestVecSearchByMetadata_LimitCapping(t *testing.T) {
 	svc, storage := newVecSvcWithNamespace(t, "meta-ns", 3)
 
 	var capturedOpts *interfaces.VectorScanOptions
-	storage.scanByMultiFiltersFn = func(ctx context.Context, namespace string, filters []interfaces.VectorMetadataFilter, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+	storage.scanByMultiFiltersFn = func(ctx context.Context, namespace string, filters []interfaces.VectorMetadataFilter, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, uint64, error) {
 		capturedOpts = opts
-		return nil, nil
+		return nil, 0, nil
 	}
 
 	_, err := svc.SearchByMetadata(tenantctx.WithSystem(context.Background()), &SearchByMetadataRequest{
@@ -657,9 +657,9 @@ func TestVecSearchByMetadata_DefaultLimit(t *testing.T) {
 	svc, storage := newVecSvcWithNamespace(t, "meta-ns", 3)
 
 	var capturedOpts *interfaces.VectorScanOptions
-	storage.scanByMultiFiltersFn = func(ctx context.Context, namespace string, filters []interfaces.VectorMetadataFilter, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+	storage.scanByMultiFiltersFn = func(ctx context.Context, namespace string, filters []interfaces.VectorMetadataFilter, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, uint64, error) {
 		capturedOpts = opts
-		return nil, nil
+		return nil, 0, nil
 	}
 
 	_, err := svc.SearchByMetadata(tenantctx.WithSystem(context.Background()), &SearchByMetadataRequest{

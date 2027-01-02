@@ -1914,11 +1914,13 @@ func (v *vectorService) SearchByMetadata(ctx context.Context, req *SearchByMetad
 	}
 
 	opts := &interfaces.VectorScanOptions{
-		Limit:  limit,
-		Offset: req.Offset,
+		Limit:           limit,
+		Offset:          req.Offset,
+		IncludeVectors:  req.IncludeVectors,
+		IncludeMetadata: true,
 	}
 
-	vecs, err := v.storage.ScanByMultipleFilters(ctx, scopedNamespace, filters, opts)
+	vecs, _, err := v.storage.ScanByMultipleFilters(ctx, scopedNamespace, filters, opts)
 	if err != nil {
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("search_by_metadata", "scan_failed").Inc()

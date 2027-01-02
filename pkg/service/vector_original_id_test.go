@@ -44,8 +44,8 @@ func newTextIDVectorService(t *testing.T) *vectorService {
 	storage.scanNamespaceFn = func(context.Context, string, *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
 		return all, nil
 	}
-	storage.scanByMultiFiltersFn = func(context.Context, string, []interfaces.VectorMetadataFilter, *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
-		return all, nil
+	storage.scanByMultiFiltersFn = func(context.Context, string, []interfaces.VectorMetadataFilter, *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, uint64, error) {
+		return all, uint64(len(all)), nil
 	}
 	return svc
 }
