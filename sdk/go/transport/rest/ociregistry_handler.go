@@ -11,6 +11,7 @@ import (
 	"net/http"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/images"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -33,9 +34,12 @@ func (t *Transport) handleOCIRegistryRequest(ctx context.Context, method string,
 	if r.Body != nil {
 		body = bytes.NewReader(r.Body)
 	}
+	// The errors of this request may name a signed URL, so only the context
+	// given to SanitizeError is marked. The request keeps ctx: it carries a
+	// credential only when its headers say so.
 	httpReq, err := http.NewRequestWithContext(ctx, r.Method, target, body)
 	if err != nil {
-		return nil, err
+		return nil, bodysecret.SanitizeError(bodysecret.With(ctx), err)
 	}
 	for name, values := range r.Header {
 		for _, v := range values {
@@ -44,12 +48,12 @@ func (t *Transport) handleOCIRegistryRequest(ctx context.Context, method string,
 	}
 	resp, err := sameOriginClient(t.client).Do(httpReq)
 	if err != nil {
-		return nil, err
+		return nil, bodysecret.SanitizeError(bodysecret.With(ctx), err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, images.ExchangeMaxBody+1))
 	if err != nil {
-		return nil, err
+		return nil, bodysecret.SanitizeError(bodysecret.With(ctx), err)
 	}
 	if len(data) > images.ExchangeMaxBody {
 		return nil, fmt.Errorf("OCI registry exchange: response body exceeds %d bytes", images.ExchangeMaxBody)
@@ -57,18 +61,25 @@ func (t *Transport) handleOCIRegistryRequest(ctx context.Context, method string,
 	return &images.ExchangeResponse{Status: resp.StatusCode, Header: resp.Header, Body: data}, nil
 }
 
-// sameOriginClient returns a copy of c that follows a redirect only to the
-// origin of the first request. A redirect to another origin is not followed:
-// its response goes back to the images client, which refuses it, so the
-// registry session, attestation evidence and authorization headers are never
-// sent to another host.
+// sameOriginClient returns a copy of c whose redirects are decided in this
+// order:
+//
+//  1. transport.CredentialRedirectPolicy: a request that carries a credential
+//     and is redirected to another host, another port or plain HTTP fails with
+//     transport.ErrInsecureRedirect, as on every other REST call.
+//  2. The same-origin rule: any other redirect to another origin is not
+//     followed. Its response goes back to the images client, which refuses it,
+//     so the registry session and attestation evidence are never sent to
+//     another host.
+//  3. c's own CheckRedirect, for a redirect within the origin. Without one, at
+//     most ten requests are made.
 func sameOriginClient(c *http.Client) *http.Client {
 	if c == nil {
 		c = transport.NewTLS13Client(0)
 	}
 	cp := *c
 	next := c.CheckRedirect
-	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+	cp.CheckRedirect = transport.CredentialRedirectPolicy(func(req *http.Request, via []*http.Request) error {
 		first := via[0].URL
 		if req.URL.Scheme != first.Scheme || req.URL.Host != first.Host {
 			return http.ErrUseLastResponse
@@ -80,6 +91,6 @@ func sameOriginClient(c *http.Client) *http.Client {
 			return fmt.Errorf("OCI registry exchange: stopped after %d redirects", len(via))
 		}
 		return nil
-	}
+	})
 	return &cp
 }
