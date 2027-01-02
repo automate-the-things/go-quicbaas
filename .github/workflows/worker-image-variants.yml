@@ -150,6 +150,7 @@ jobs:
           while IFS= read -r layer; do
             i=$((i + 1)); mkdir -p "$work/layers/$i"
             tar -xf "$work/image/$layer" -C "$work/layers/$i" --no-same-owner --no-same-permissions
+            chmod -R u+rwX "$work/layers/$i"
           done < <(jq -r '.[0].Layers[]' "$work/image/manifest.json")
           [ "$i" -gt 0 ] || { echo "::error::no layers in $REF"; exit 1; }
           mkdir -p "$work/layers/config"; cp "$work/image/$(jq -r '.[0].Config' "$work/image/manifest.json")" "$work/layers/config/config.json"
