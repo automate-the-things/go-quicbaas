@@ -101,6 +101,8 @@ func (n *containerNode) Prompt(ctx context.Context, req *orchestration.PromptReq
 // currentToken is a source whose forge credential is itself.
 type currentToken string
 
+func (s currentToken) Serves(name string) bool { return name == "forge-token" }
+
 func (s currentToken) ForgeCredential(context.Context, orchestration.ForgeCredentialRequest) ([]byte, error) {
 	return []byte(s), nil
 }
