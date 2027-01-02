@@ -18,6 +18,8 @@ import (
 	"errors"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -132,6 +134,12 @@ func TestListFleetNodes_StoreDenialPropagatesAsForbidden(t *testing.T) {
 	}
 }
 
+// identityContext carries an authenticated identity of tenant and no tenant
+// under the central key.
+func identityContext(tenant string) context.Context {
+	return qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{Subject: "caller", TenantID: tenant})
+}
+
 func TestAuthorizeCallerTarget(t *testing.T) {
 	t.Parallel()
 
@@ -141,6 +149,10 @@ func TestAuthorizeCallerTarget(t *testing.T) {
 		requested     string
 		wantForbidden bool
 	}{
+		{name: "identity of own tenant", ctx: identityContext("tenant-1"), requested: "tenant-1"},
+		{name: "identity of other tenant", ctx: identityContext("tenant-1"), requested: "tenant-2", wantForbidden: true},
+		{name: "identity of system gets no lift", ctx: identityContext(tenantctx.SystemTenantID), requested: "tenant-2", wantForbidden: true},
+		{name: "identity of no tenant", ctx: identityContext(""), requested: "tenant-1", wantForbidden: true},
 		{name: "no caller bound", ctx: context.Background(), requested: "tenant-1"},
 		{name: "own tenant", ctx: tenantctx.WithTenant(context.Background(), "tenant-1"), requested: "tenant-1"},
 		{name: "empty means own", ctx: tenantctx.WithTenant(context.Background(), "tenant-1"), requested: ""},
