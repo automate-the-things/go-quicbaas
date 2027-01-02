@@ -5708,7 +5708,10 @@ func (s *quicBaaS) Close() error {
 
 	// Close components in reverse dependency order
 
-	// Stop scheduler first to prevent new job executions
+	var errs []error
+
+	// Stop scheduler first to prevent new job executions. A scheduler that
+	// did not stop is reported, and the rest is closed all the same.
 	if s.schedulerEngine != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -5716,10 +5719,9 @@ func (s *quicBaaS) Close() error {
 			if s.logger != nil {
 				s.logger.Warnf("Failed to stop scheduler gracefully: %v", err)
 			}
+			errs = append(errs, &api.OperationFailedError{Operation: "stop scheduler", Cause: err})
 		}
 	}
-
-	var errs []error
 
 	if s.cacheManager != nil {
 		if err := s.cacheManager.Close(); err != nil {

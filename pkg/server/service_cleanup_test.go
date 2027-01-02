@@ -14,6 +14,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"runtime"
@@ -21,6 +22,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/profile"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -126,4 +130,22 @@ func checkSchedulerEngines(w io.Writer, code int) int {
 		return 1
 	}
 	return code
+}
+
+// TestStartService_RefusedStartIsTheRefusalItself: a refused start whose
+// teardown succeeds returns the refusal as it is, so a caller's type switch
+// sees it.
+func TestStartService_RefusedStartIsTheRefusalItself(t *testing.T) {
+	saveAndRestoreLifecycleSeams(t)
+	stubIAMSeam()
+	var log []string
+	srv := serverWithPlatformStore(t)
+	require.NoError(t, srv.startProfile(context.Background(), &fakeProfile{name: "past", log: &log}))
+
+	switch err := srv.startService().(type) {
+	case *profile.ProfileNotComposedError:
+		require.Equal(t, []string{"past"}, err.Profiles)
+	default:
+		t.Fatalf("the refusal has type %T, want *profile.ProfileNotComposedError: %v", err, err)
+	}
 }
