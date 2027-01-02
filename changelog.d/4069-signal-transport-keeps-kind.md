@@ -1,6 +1,6 @@
 ### Fixed
 
-- The Signal bridge reports a rate-limited server request as `rate_limited`.
+- The Signal bridge's HTTP transport reports a 429 as `rate_limited`.
   Every method of `signalbridge.HTTPTransport`, the pre-key upload among
   them, returned an HTTP 429 as an error of the kind `transport`, so a
   caller that read only the outer error could not tell it from a failed
