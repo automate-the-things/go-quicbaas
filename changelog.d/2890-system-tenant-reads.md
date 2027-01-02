@@ -23,10 +23,10 @@
   caller can grant every scope the client holds, as a change of the client's
   credential already is (#2890). A refused rotation leaves the old secret
   valid.
-- Changing an OAuth client's token endpoint auth method or certificate
-  thumbprint through REST, gRPC or MCP takes `tenants:update` besides
-  `apps:update`, and the caller must be able to grant every scope the client
-  holds (#2890).
+- Changing an OAuth client's token endpoint auth method, certificate
+  thumbprint, JWK Set or JWK Set address through REST, gRPC or MCP takes
+  `tenants:create` besides `apps:update`, and the caller must be able to
+  grant every scope the client holds (#2890).
 
 ### Changed
 
