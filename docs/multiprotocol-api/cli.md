@@ -324,8 +324,18 @@ after the other layers, still overrides `--host`.
 
 `node` only:
 - `--discovery string`: `multicast` (default), `static`, `dns` or `kubernetes`
-  (`kubernetes` uses the static peer list)
-- `--join-addresses string`: comma-separated peers for `static` discovery
+  (`kubernetes` is the same as `static`, without `--join-addresses`). No method
+  adds a member to the cluster.
+- `--join-addresses string`: comma-separated peers of the `static` discovery
+  only. It adds no member to the cluster.
+
+The members of the cluster come from `QUICBAAS_RAFT_JOIN_ADDRESSES`, or
+`raft.join_addresses` in the config file: one `id=host:port` entry for each
+member, this node included, and the same list on every node. Without such an
+entry the node starts as a cluster of one. The nodes also share
+`raft.deployment_id`, and each names the others in
+`QUICBAAS_RAFT_MEMBER_IDENTITIES`; see
+[Peer configuration](../cluster/architecture.md#peer-configuration).
 
 ##### Examples
 
@@ -342,9 +352,13 @@ quicbaasd start --fips --log-level debug
 # Custom configuration file
 quicbaasd start --config /etc/quicbaas/config.yaml
 
-# Cluster member with static peers
-quicbaasd node --node-id 2 --raft-address 203.0.113.2:63000 \
-  --discovery static --join-addresses 203.0.113.1:63000,203.0.113.3:63000
+# Member 2 of a static cluster of three
+QUICBAAS_RAFT_JOIN_ADDRESSES="1=203.0.113.1:63000,2=203.0.113.2:63000,3=203.0.113.3:63000" \
+  quicbaasd node --node-id 2 --raft-address 203.0.113.2:63000 --discovery static
+
+# Member 2 of a cluster of three on Kubernetes
+QUICBAAS_RAFT_JOIN_ADDRESSES="1=203.0.113.1:63000,2=203.0.113.2:63000,3=203.0.113.3:63000" \
+  quicbaasd node --node-id 2 --raft-address 203.0.113.2:63000 --discovery kubernetes
 ```
 
 ### Configuration File
