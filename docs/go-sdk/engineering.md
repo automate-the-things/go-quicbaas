@@ -65,7 +65,7 @@ client, err := quicbaas.NewClient("https://quicbaas.example.com:8443",
 |--------|-------------|
 | `WithMCP()` | Select the MCP transport |
 | `WithMCPAuthToken(token)` | Send a bearer token obtained elsewhere (WebAuthn, smartcard, client credentials) |
-| `WithMCPCredentials(user, pass)` | Log in by calling the `quicbaas_login` tool before the first authenticated call. The server serves no tool of that name, so use `WithMCPAuthToken` |
+| `WithMCPCredentials(user, pass)` | Not supported: MCP serves no password login, so a request that needs authentication is refused before anything is sent. Use `WithMCPAuthToken` |
 
 The server's public tools are `qrdb_health`, `quicbaas_liveness` and `quicbaas_readiness`.
 
@@ -312,7 +312,7 @@ client, err := quicbaas.NewClient("quicbaas.example.com:50051",
 ```
 
 MCP sends the `WithAuthToken` token too; `WithMCPAuthToken` takes precedence
-there. The REST, QUIC, gRPC and Unix transports refuse a password
+there. The REST, QUIC, gRPC, Unix and MCP transports refuse a password
 login with `PasswordLoginUnsupportedError`.
 
 ### Auth client
@@ -472,7 +472,7 @@ RUN --mount=type=secret,id=gomodauth \
 ```
 
 `make stage-gomodauth` creates that file, empty. See
-[private-modules.md](../testing/private-modules.md).
+[testing: private modules](../testing/engineering.md#private-modules-in-the-docker-test-builds).
 
 Two rules the test harness depends on:
 

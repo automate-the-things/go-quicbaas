@@ -1538,7 +1538,9 @@ The renewal credential is **opaque**, not a JWT:
   secret is the lookup handle; the secret itself is never a storage key.
 - **Rotated on every redemption.** The presented credential is revoked and a
   replacement is returned. Replaying a rotated credential is refused — the
-  OAuth 2.1 §4.13.2 detection for a stolen refresh token.
+  OAuth 2.1 §4.13.2 detection for a stolen refresh token. The presented
+  credential is revoked last, after the replacement is stored, so a renewal
+  that fails before that leaves it usable.
 - Rotation **inherits the original absolute expiry**. A session cannot be
   extended indefinitely by refreshing; it lives at most `RefreshTokenTTL` from
   the login that created it.
@@ -1675,8 +1677,8 @@ clients and use `/api/v1/iam/refresh`.
 #### CLI / MCP
 
 - `quicbaas auth login` writes `access_token`, `refresh_token`, `expires_at`,
-  and `token_type` into the `cli.TokenData` envelope at `~/.quicbaas/token` on
-  every successful login, and prints no token to stdout unless `--show-token`
+  and `token_type` as the one `cli.TokenData` record of the DAO-backed store
+  directory `~/.quicbaas/token` on every successful login, and prints no token to stdout unless `--show-token`
   is passed. `--save-token` is deprecated and ignored:
   storing the credential is unconditional.
 - `loadStoredAuthToken()` resolves through `cli.TokenManager`: a token inside

@@ -144,7 +144,7 @@ client, _ := quicbaas.NewClient("localhost:50052", quicbaas.WithQUIC())
 // MCP (Model Context Protocol)
 client, _ := quicbaas.NewClient("http://localhost:8080", quicbaas.WithMCP())
 
-// MCP with pre-existing token
+// MCP with the token of a login over gRPC or REST
 client, _ := quicbaas.NewClient("http://localhost:8080",
     quicbaas.WithMCP(),
     quicbaas.WithMCPAuthToken(token),
@@ -186,7 +186,7 @@ client, _ := quicbaas.NewClient("embedded", quicbaas.WithEmbedded(svc))
 | `WithREST()` | Use REST transport |
 | `WithQUIC()` | Use QUIC transport |
 | `WithMCP()` | Use MCP transport (JSON-RPC 2.0 over HTTP) |
-| `WithMCPCredentials(user, pass)` | Log in by calling the `quicbaas_login` tool. The server serves no tool of that name, so use `WithMCPAuthToken` |
+| `WithMCPCredentials(user, pass)` | Not supported: MCP serves no password login; use `WithMCPAuthToken` |
 | `WithMCPAuthToken(token)` | Pre-existing token for MCP transport |
 | `WithEmbedded(svc)` | Use embedded in-process transport |
 
