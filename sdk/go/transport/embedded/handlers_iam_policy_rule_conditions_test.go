@@ -95,6 +95,22 @@ func TestHandleIAMPolicyCreate_ConditionThatCannotBeCarried(t *testing.T) {
 	}
 }
 
+// TestUnsupportedPolicyFieldError_NestedCondition: the text for a nested
+// condition does not send the caller to spec_yaml, which refuses it too; the
+// text for another field still does.
+func TestUnsupportedPolicyFieldError_NestedCondition(t *testing.T) {
+	for field, want := range map[string]string{
+		"rules[0].when[1].and":  "nested conditions are not supported",
+		"rules[0].unless[0].or": "nested conditions are not supported",
+		"rules[2].when[0].not":  "nested conditions are not supported",
+		"rules[0].subjects":     "describe the policy in spec_yaml instead",
+		"rules[0].conditions":   "describe the policy in spec_yaml instead",
+	} {
+		err := &UnsupportedPolicyFieldError{Service: "quicbaas.IAM.Policy", Method: "Create", Field: field}
+		assert.Equal(t, "embedded: quicbaas.IAM.Policy.Create: "+field+" is not supported; "+want, err.Error())
+	}
+}
+
 // TestHandleIAMPolicy_NestedConditionIsNeverFollowed: a nested condition is
 // refused by its path on create and update, also one that points back to
 // itself, and the store keeps what it held.
@@ -133,6 +149,8 @@ func TestHandleIAMPolicy_NestedConditionIsNeverFollowed(t *testing.T) {
 					var refused *UnsupportedPolicyFieldError
 					require.ErrorAs(t, err, &refused, step)
 					assert.Equal(t, "rules[0]."+list+"[1]."+tc.key, refused.Field, step)
+					assert.ErrorContains(t, err, "nested conditions are not supported", step)
+					assert.NotContains(t, err.Error(), "spec_yaml", step)
 				}
 
 				_, err := handleIAMPolicyCreate(ctx, svc, &policyCreateEnvelope{

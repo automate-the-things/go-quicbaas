@@ -17,6 +17,7 @@ import (
 	"context"
 	stderrors "errors"
 	"strconv"
+	"strings"
 
 	"google.golang.org/grpc/status"
 
@@ -146,6 +147,11 @@ func (e *UnsupportedPolicyFieldError) Error() string {
 	if e.Field == "effect" || e.Field == "enabled" {
 		return "embedded: " + e.Service + "." + e.Method + ": " + e.Field +
 			" is not supported; stored policies are enabled and deny by default"
+	}
+	// spec_yaml refuses a nested condition too, so it is no way out.
+	if strings.HasSuffix(e.Field, ".and") || strings.HasSuffix(e.Field, ".or") || strings.HasSuffix(e.Field, ".not") {
+		return "embedded: " + e.Service + "." + e.Method + ": " + e.Field +
+			" is not supported; nested conditions are not supported"
 	}
 	return "embedded: " + e.Service + "." + e.Method + ": " + e.Field +
 		" is not supported; describe the policy in spec_yaml instead"
