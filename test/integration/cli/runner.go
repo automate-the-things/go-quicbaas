@@ -16,24 +16,25 @@
 package cli
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"errors"
+	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	quicli "github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
 // clusterOpsTransportsToSkip defines which transports to skip for cluster operations
-// that still hardcode gRPC client usage (node, migrate, upgrade).
+// that still hardcode gRPC client usage (node, upgrade).
 // Rebalance commands now use the SDK transport layer and work with all transports.
 var clusterOpsTransportsToSkip = []Transport{TransportREST, TransportMCP, TransportQUIC, TransportUnix}
 
@@ -56,6 +57,37 @@ const (
 	integrationAdminCertPath = "/etc/quicbaas/certs/admin.crt"
 	integrationAdminKeyPath  = "/etc/quicbaas/certs/admin.key"
 )
+
+// runnerCAPath returns the CA the runner passes as --tls-ca: the file
+// helpers.IntegrationCAFileEnv names when that is set (a harness that starts
+// its own daemon), else the docker stack's in-container integrationCAPath.
+func runnerCAPath() string {
+	if p := os.Getenv(helpers.IntegrationCAFileEnv); p != "" {
+		return p
+	}
+	return integrationCAPath
+}
+
+// runnerAdminCertPaths returns the system admin's client certificate and key
+// the runner presents: QUICBAAS_TEST_PIV_CERT and QUICBAAS_TEST_PIV_KEY when
+// both are set (a harness that starts its own daemon), else the docker
+// stack's in-container integrationAdminCertPath and integrationAdminKeyPath.
+func runnerAdminCertPaths() (certPath, keyPath string) {
+	cert, key := os.Getenv("QUICBAAS_TEST_PIV_CERT"), os.Getenv("QUICBAAS_TEST_PIV_KEY")
+	if cert != "" && key != "" {
+		return cert, key
+	}
+	return integrationAdminCertPath, integrationAdminKeyPath
+}
+
+// presentsAdminClientCert reports whether a runner for transport presents
+// the fixture's admin client certificate. gRPC and Unix both speak gRPC to
+// the node's listeners, whose authentication chain admits the system admin
+// by that certificate; the go-qrdb gRPC sub-client behind Security().Barrier()
+// and the other qrdb verb groups carries no platform bearer.
+func presentsAdminClientCert(transport Transport) bool {
+	return transport == TransportGRPC || transport == TransportUnix
+}
 
 const (
 	// TransportGRPC uses gRPC protocol.
@@ -118,9 +150,25 @@ type TestRunner struct {
 	baseArgs      []string
 	authenticated bool
 
+	// systemAdmin is set by Authenticate. A runner with it set runs every
+	// command the tenant admin does not own as the system admin, from the
+	// system admin's session home (systemAdminSessionEnv). A runner built by
+	// hand for a daemon of its own (the barrier harness) leaves it unset and
+	// presents nothing.
+	systemAdmin bool
+
 	// tenantAdmin, once ActAsTenantAdmin has run, carries the tenant admin's
 	// credentials every tenant-scoped command runs under.
 	tenantAdmin *tenantAdminSession
+
+	// tenantAdminForAll, set inside AsTenantAdminOnly, sends even a
+	// system-admin command with the tenant admin's credentials.
+	tenantAdminForAll bool
+
+	// dataPlaneHome, once ActAsDataPlane has run, is the session home of the
+	// data-plane principal every command that is not a system-admin command
+	// runs as. It takes precedence over tenantAdmin.
+	dataPlaneHome string
 }
 
 // NewTestRunner creates a new test runner.
@@ -147,14 +195,15 @@ func NewTestRunner(t *testing.T, transport Transport, address string) *TestRunne
 	// Trust the integration cluster's CA explicitly. QuicBaaS bans
 	// InsecureSkipVerify and --tls-skip-verify everywhere; the integration
 	// test container mounts the cluster's CA at /etc/quicbaas/certs/ca.crt.
-	baseArgs = append(baseArgs, "--tls-ca", integrationCAPath)
+	baseArgs = append(baseArgs, "--tls-ca", runnerCAPath())
 
-	// The system admin's gRPC calls authenticate by the fixture's admin
-	// client certificate. Its tenant SAN is what binds the call's tenant on
-	// the unified server; with no certificate a tenant-scoped verb is
-	// refused (go-quicbaas#1699).
-	if transport == TransportGRPC {
-		baseArgs = append(baseArgs, "--tls-cert", integrationAdminCertPath, "--tls-key", integrationAdminKeyPath)
+	// The system admin's gRPC and Unix calls authenticate by the fixture's
+	// admin client certificate (the Unix runner speaks gRPC over the socket).
+	// Its tenant SAN is what binds the call's tenant on the unified server;
+	// with no certificate a tenant-scoped verb is refused (go-quicbaas#1699).
+	if presentsAdminClientCert(transport) {
+		adminCert, adminKey := runnerAdminCertPaths()
+		baseArgs = append(baseArgs, "--tls-cert", adminCert, "--tls-key", adminKey)
 	}
 
 	return &TestRunner{
@@ -167,50 +216,27 @@ func NewTestRunner(t *testing.T, transport Transport, address string) *TestRunne
 	}
 }
 
-// Authenticate provisions a bearer token for transports that require one (MCP).
-// It must be called before running commands that require authentication.
+// Authenticate makes the runner present the system admin on every transport.
+// It must be called before running commands that require authentication;
+// RunForTransports calls it for every runner it builds.
 //
-// Password authentication has been removed from the project; tests acquire a
-// bearer by performing a PIV (mTLS client cert) login against the cluster's
-// REST endpoint. The token is written to the CLI's default token path so
-// subsequent `quicbaas --transport mcp ...` invocations pick it up via
-// loadMCPAuthToken() in cmd/quicbaas/client.go.
+// The system admin is the suite's interim principal: one credential that
+// holds on every transport, so that the suite's outcome does not depend on a
+// session an earlier test left stored. Narrower sessions chosen per
+// command group (tenant operator, data plane, tenant admin) are planned and
+// replace it family by family; ActAsTenantAdmin is the first of them.
+//
+// Password authentication has been removed from the project; the bearer comes
+// from a PIV (mTLS client cert) login against the cluster's REST endpoint.
+// Run renews the session before every command, because the access token
+// lives 15 minutes and a test may run longer.
 func (r *TestRunner) Authenticate() error {
-	if r.authenticated {
-		return nil
-	}
-
-	// Only MCP needs an explicit bearer set up ahead of time. Other transports
-	// either use mTLS directly (gRPC presents the admin certificate, see
-	// NewTestRunner) or transparently fall back to
-	// the same default token file (REST), so the same setup helps them too —
-	// but if no REST endpoint is reachable we skip rather than fail.
-	if r.transport != TransportMCP {
-		r.authenticated = true
-		return nil
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	restEndpoints := helpers.GetRESTEndpoints()
-	if len(restEndpoints) == 0 {
-		r.t.Logf("[%s] no REST endpoints available for PIV login; MCP commands will be unauthenticated", r.transport)
-		return &MCPAuthEnvError{Reason: "no REST endpoints configured"}
-	}
-
-	bearer, expiresAt, err := helpers.AuthPIVSession(ctx, restEndpoints[0], "", "", "")
-	if err != nil {
-		r.t.Logf("[%s] PIV login for MCP bearer failed: %v", r.transport, err)
+	if _, err := systemAdminSessionEnv(); err != nil {
+		r.t.Logf("[%s] system admin login (PIV) failed: %v", r.transport, err)
 		return err
 	}
 
-	if err := writeMCPSessionToken(bearer, expiresAt); err != nil {
-		r.t.Logf("[%s] failed to persist MCP session token: %v", r.transport, err)
-		return err
-	}
-
-	r.t.Logf("[%s] MCP authentication successful (PIV)", r.transport)
+	r.systemAdmin = true
 	r.authenticated = true
 	return nil
 }
@@ -226,51 +252,87 @@ func (e *MCPAuthEnvError) Error() string {
 	return "mcp auth: " + e.Reason
 }
 
-// writeMCPSessionToken serializes a bearer token in the format the CLI's
-// loadMCPAuthToken() helper expects, at the default path (~/.quicbaas/token
-// when QUICBAAS_TEST_TOKEN_PATH is unset). The CLI's MCP transport client
-// automatically picks the token up via loadMCPAuthToken().
-//
-// expiresAt MUST be the server-derived expiry returned by
-// helpers.AuthPIVSession. The token file is shared global state: every
-// later `quicbaas` invocation in ANY test package reads it via
-// loadStoredAuthToken(), and the CLI trusts the recorded expiry. Writing a
-// fabricated expiry longer than the server's 15-minute access-token TTL
-// makes later REST CLI tests present an expired bearer and fail with
-// 401 invalid_token.
-func writeMCPSessionToken(bearer string, expiresAt time.Time) error {
-	path := os.Getenv("QUICBAAS_TEST_TOKEN_PATH")
-	if path == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
-		path = filepath.Join(home, ".quicbaas", "token")
-	}
-	return writeSessionToken(path, bearer, expiresAt)
+// systemAdminSession is the system admin's session home for this test
+// process. The CLI has one bearer source, the token store directory at
+// $HOME/.quicbaas/token (loadStoredAuthToken in cmd/quicbaas/client.go), so a
+// session of its own means a HOME of its own. It replaces the shared
+// ~/.quicbaas/token, which every test package wrote and read.
+var systemAdminSession struct {
+	sync.Mutex
+	home string
 }
 
-// writeSessionToken writes bearer at path in the session-envelope format the
-// CLI's token manager reads.
-func writeSessionToken(path, bearer string, expiresAt time.Time) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+// systemAdminSessionEnv logs the fixture's system admin in (PIV, memoized in
+// helpers until the token expires), writes the bearer to the session home and
+// returns the environment a CLI process needs to present it.
+//
+// The recorded expiry is the server-derived one returned by
+// helpers.AuthPIVSession, never a fabricated one: the CLI trusts it, and a
+// longer one than the server's 15-minute access-token TTL makes the CLI
+// present an expired bearer (401 invalid_token).
+func systemAdminSessionEnv() ([]string, error) {
+	restEndpoints := helpers.GetRESTEndpoints()
+	if len(restEndpoints) == 0 {
+		return nil, &MCPAuthEnvError{Reason: "no REST endpoints configured"}
 	}
-	payload := struct {
-		AccessToken  string    `json:"access_token"`
-		RefreshToken string    `json:"refresh_token"`
-		ExpiresAt    time.Time `json:"expires_at"`
-		TokenType    string    `json:"token_type"`
-	}{
-		AccessToken: bearer,
-		ExpiresAt:   expiresAt,
-		TokenType:   "Bearer",
-	}
-	data, err := json.Marshal(&payload)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	bearer, expiresAt, err := helpers.AuthPIVSession(ctx, restEndpoints[0], "", "", "")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return os.WriteFile(path, data, 0o600)
+
+	systemAdminSession.Lock()
+	defer systemAdminSession.Unlock()
+
+	if systemAdminSession.home == "" {
+		home, err := os.MkdirTemp("", "quicbaas-cli-system-admin-")
+		if err != nil {
+			return nil, err
+		}
+		systemAdminSession.home = home
+	}
+
+	tokenPath := filepath.Join(systemAdminSession.home, ".quicbaas", "token")
+	// Concurrent tests share this HOME, so CLI processes may be reading the
+	// token while it is replaced; SaveToken renames a complete record over it.
+	if err := quicli.SaveToken(tokenPath, &quicli.TokenData{AccessToken: bearer, ExpiresAt: expiresAt, TokenType: "Bearer"}); err != nil {
+		return nil, err
+	}
+
+	return append(os.Environ(), "HOME="+systemAdminSession.home), nil
+}
+
+// ActAsDataPlane makes the runner act as the data-plane principal
+// (helpers.AuthDataPlane, role integration-data-plane), as suites that read
+// or write entities do (docs/testing/multiprotocol-test-guide.md). Every
+// command but a system-admin command (systemAdminCommands) then runs under
+// the principal's bearer and tenant on whichever transport the runner drives.
+// Only tests that opt in call it.
+func (r *TestRunner) ActAsDataPlane() {
+	r.t.Helper()
+	r.dataPlaneHome = r.t.TempDir()
+}
+
+// dataPlaneSession writes the data-plane principal's current bearer to the
+// runner's data-plane session home and returns the CLI arguments and the
+// environment a command runs under as that principal. The bearer is fetched
+// per command, so one the registry renewed is picked up.
+func (r *TestRunner) dataPlaneSession() (args, env []string) {
+	r.t.Helper()
+	restEndpoints := helpers.GetRESTEndpoints()
+	if len(restEndpoints) == 0 {
+		r.t.Fatalf("[%s] data-plane principal: no REST endpoints configured", r.transport)
+	}
+	bearer := helpers.AuthDataPlane(r.t, restEndpoints[0])
+	tenantID := helpers.DataPlaneTenantID(r.t, restEndpoints[0])
+	tokenPath := filepath.Join(r.dataPlaneHome, ".quicbaas", "token")
+	if err := quicli.SaveToken(tokenPath, &quicli.TokenData{AccessToken: bearer, ExpiresAt: time.Now().Add(5 * time.Minute), TokenType: "Bearer"}); err != nil {
+		r.t.Fatalf("[%s] data-plane session token: %v", r.transport, err)
+	}
+	return []string{"--tenant", tenantID}, append(os.Environ(), "HOME="+r.dataPlaneHome)
 }
 
 // IsSkipped returns true if the command should be skipped for this transport.
@@ -303,11 +365,26 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 		}
 	}
 
-	actsAsTenantAdmin := r.tenantAdmin != nil && !isSystemAdminCommand(cmd.Args)
-	if r.tenantAdmin != nil {
+	// AsTenantAdminOnly sends every command with the tenant admin's
+	// credentials, so it also takes precedence over the data-plane principal.
+	actsAsDataPlane := r.dataPlaneHome != "" && !r.tenantAdminForAll && !isSystemAdminCommand(cmd.Args)
+	actsAsTenantAdmin := !actsAsDataPlane && r.tenantAdmin != nil && (r.tenantAdminForAll || !isSystemAdminCommand(cmd.Args))
+	if r.tenantAdmin != nil && (r.dataPlaneHome == "" || r.tenantAdminForAll) {
 		if err := r.tenantAdmin.prepare(r.t); err != nil {
 			r.t.Fatalf("[%s] %v", r.transport, err)
 		}
+	}
+
+	// Every other command of an authenticated runner runs as the system
+	// admin, the suite's interim principal (see Authenticate). A login that
+	// fails is fatal: the command must not go out with no credential.
+	var systemAdminEnv []string
+	if r.systemAdmin && !actsAsTenantAdmin && !actsAsDataPlane {
+		env, err := systemAdminSessionEnv()
+		if err != nil {
+			r.t.Fatalf("[%s] system admin session: %v", r.transport, err)
+		}
+		systemAdminEnv = env
 	}
 
 	// Resolve the command's intended deadline.
@@ -326,37 +403,51 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 	// backing array is never mutated across table-driven invocations.
 	args := append([]string{}, r.baseArgs...)
 	args = append(args, "--timeout", timeout.String())
+	var dataPlaneEnv []string
+	if actsAsDataPlane {
+		var dataPlaneArgs []string
+		dataPlaneArgs, dataPlaneEnv = r.dataPlaneSession()
+		args = append(args, dataPlaneArgs...)
+	}
 	if actsAsTenantAdmin {
 		args = append(args, r.tenantAdmin.args()...)
 	}
 	args = append(args, cmd.Args...)
 
-	// The runner's process-kill deadline is slightly longer than the CLI's own
-	// timeout so the CLI gets the chance to emit a clean timeout error rather
-	// than being SIGKILLed mid-write.
-	ctx, cancel := context.WithTimeout(context.Background(), timeout+5*time.Second)
-	defer cancel()
-
-	// Run the command
-	execCmd := exec.CommandContext(ctx, r.binary, args...)
-	if actsAsTenantAdmin {
-		execCmd.Env = r.tenantAdmin.env()
+	var env []string
+	if actsAsDataPlane {
+		env = dataPlaneEnv
+	} else if actsAsTenantAdmin {
+		env = r.tenantAdmin.env()
+	} else if systemAdminEnv != nil {
+		env = systemAdminEnv
 	}
+	env = commandEnv(env, cmd.Env)
 
-	var outBuf, errBuf bytes.Buffer
-	execCmd.Stdout = &outBuf
-	execCmd.Stderr = &errBuf
-
-	err = execCmd.Run()
-	stdout = outBuf.String()
-	stderr = errBuf.String()
+	// runWithDeadline kills the CLI slightly after its own timeout, so the
+	// CLI gets the chance to emit a clean timeout error, and bounds the wait
+	// for its output pipes. A call that runs past its deadline fails the test
+	// below, naming the command and the elapsed time.
+	var stdin io.Reader
+	if cmd.Stdin != "" {
+		stdin = strings.NewReader(cmd.Stdin)
+	}
+	stdout, stderr, _, err = runWithDeadline(timeout, r.binary, args, env, stdin)
 
 	r.t.Logf("[%s] %s %s", r.transport, r.binary, strings.Join(args, " "))
 	if stdout != "" {
-		r.t.Logf("[%s] stdout: %s", r.transport, stdout)
+		if cmd.RedactStdout {
+			r.t.Logf("[%s] stdout: <redacted, %d bytes>", r.transport, len(stdout))
+		} else {
+			r.t.Logf("[%s] stdout: %s", r.transport, stdout)
+		}
 	}
 	if stderr != "" {
 		r.t.Logf("[%s] stderr: %s", r.transport, stderr)
+	}
+	var cte *CallTimeoutError
+	if errors.As(err, &cte) {
+		r.t.Fatalf("[%s] %s: %v", r.transport, cmd.Name, err)
 	}
 
 	return stdout, stderr, err
@@ -401,6 +492,17 @@ func (r *TestRunner) RunAndAssert(cmd CommandDef) {
 func (r *TestRunner) RunSuite(commands []CommandDef) {
 	r.t.Helper()
 
+	// The tenant admin's tenant is provisioned lazily by the first command
+	// and deleted by the cleanup of the t it was provisioned on. Provision it
+	// here, on the suite's t, so it lives until the suite ends: provisioned
+	// inside the first subtest it would be deleted when that subtest ends,
+	// and a deleted tenant id cannot be reused.
+	if r.tenantAdmin != nil {
+		if err := r.tenantAdmin.prepare(r.t); err != nil {
+			r.t.Fatalf("[%s] %v", r.transport, err)
+		}
+	}
+
 	for _, cmd := range commands {
 		// Run setup if present
 		if cmd.Setup != nil {
@@ -410,12 +512,18 @@ func (r *TestRunner) RunSuite(commands []CommandDef) {
 
 		// Run the main command
 		r.t.Run(cmd.Name, func(t *testing.T) {
+			// The subtest's runner keeps the suite runner's sessions: a
+			// command of a suite runs under the same credential as a
+			// command run directly.
 			runner := &TestRunner{
-				t:         t,
-				binary:    r.binary,
-				address:   r.address,
-				transport: r.transport,
-				baseArgs:  r.baseArgs,
+				t:             t,
+				binary:        r.binary,
+				address:       r.address,
+				transport:     r.transport,
+				baseArgs:      r.baseArgs,
+				authenticated: r.authenticated,
+				systemAdmin:   r.systemAdmin,
+				tenantAdmin:   r.tenantAdmin,
 			}
 			runner.RunAndAssert(cmd)
 		})
@@ -467,8 +575,9 @@ func GetTransportConfigs() []TransportConfig {
 		},
 		{
 			Transport: TransportQUIC,
-			// QUIC transport - disabled by default as it requires special setup
-			Address: getEnvOrDefault("QUICBAAS_QUIC_ADDRESS", "test-node1:4433"),
+			// QUIC transport - disabled by default as it requires special setup.
+			// QUIC is HTTP/3 on the node's REST port (UDP).
+			Address: getEnvOrDefault("QUICBAAS_QUIC_ADDRESS", "test-node1:8080"),
 			Enabled: getEnvOrDefault("QUICBAAS_QUIC_ENABLED", "false") == "true",
 		},
 		{
@@ -491,6 +600,8 @@ func RunForAllTransports(t *testing.T, name string, fn func(t *testing.T, runner
 // Use this when certain transports don't support the test's functionality.
 func RunForTransports(t *testing.T, name string, excludeTransports []Transport, fn func(t *testing.T, runner *TestRunner)) {
 	configs := GetTransportConfigs()
+	// SharedTenantKey finds t here to share one tenant across the transports.
+	registerTransportParent(t)
 
 	for _, cfg := range configs {
 		if !cfg.Enabled {
@@ -512,11 +623,12 @@ func RunForTransports(t *testing.T, name string, excludeTransports []Transport, 
 		t.Run(string(cfg.Transport)+"/"+name, func(t *testing.T) {
 			runner := NewTestRunner(t, cfg.Transport, cfg.Address)
 
-			// Authenticate for MCP transport before running tests
-			if cfg.Transport == TransportMCP {
-				if err := runner.Authenticate(); err != nil {
-					t.Fatalf("MCP authentication failed: %v", err)
-				}
+			// Every transport presents the system admin, the suite's interim
+			// principal; narrower sessions per command group are planned (see
+			// Authenticate). Before, only MCP logged in and the other
+			// transports were authenticated by the stored session it left behind.
+			if err := runner.Authenticate(); err != nil {
+				t.Fatalf("[%s] system admin authentication failed: %v", cfg.Transport, err)
 			}
 
 			fn(t, runner)
@@ -550,10 +662,31 @@ var unavailableIndicators = []string{
 	"sdkBackupClient.ListBackups: unexpected response type",
 }
 
+// authRefusalIndicators contains error message substrings of an
+// authentication or authorization refusal. A refusal is never "unavailable":
+// a probe that met one must not skip the test or end it early.
+var authRefusalIndicators = []string{
+	"authentication required",
+	"Unauthenticated",
+	"PermissionDenied",
+	"permission denied",
+	"invalid_token",
+	"HTTP 401",
+	"HTTP 403",
+}
+
 // outputIndicatesUnavailable returns true if the combined stdout+stderr output
 // contains any substring that indicates the requested feature is unavailable.
+// It returns false for an authentication or authorization refusal, whatever
+// else the refusal's text says, so the test goes on to its own commands and
+// fails there.
 func outputIndicatesUnavailable(stdout, stderr string) bool {
 	combined := stdout + stderr
+	for _, refusal := range authRefusalIndicators {
+		if strings.Contains(combined, refusal) {
+			return false
+		}
+	}
 	for _, indicator := range unavailableIndicators {
 		if strings.Contains(combined, indicator) {
 			return true
@@ -586,7 +719,7 @@ func (r *TestRunner) RequireBackupAvailable() {
 }
 
 // RequireClusterOpsAvailable probes the server to verify that cluster management
-// operations (node add/remove, rebalance, migrate, upgrade) are available.
+// operations (node add/remove, rebalance, upgrade) are available.
 // If the server returns timeouts or "not implemented" errors for a basic node
 // list command, the test is skipped with a clear message.
 // This should be called at the start of any test that performs cluster

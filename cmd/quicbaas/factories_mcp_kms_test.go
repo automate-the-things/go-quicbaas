@@ -16,10 +16,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
-	kctypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -528,10 +529,13 @@ func (m *mockSDKClientForMCP) Transport() quicbaas.Transport { return m.mockTran
 
 func (m *mockSDKClientForMCP) Close() error { return nil }
 
+func (m *mockSDKClientForMCP) QRDBData() (quicbaas.QRDBDataService, error) { return nil, nil }
+
 func (m *mockSDKClientForMCP) DataStore() (quicbaas.QRDBKVStore, error) { return nil, nil }
 
 func (m *mockSDKClientForMCP) BarrierCeremonyMgmt() quicbaas.BarrierCeremonyService  { return nil }
 func (m *mockSDKClientForMCP) TenantMgmtService() quicbaas.TenantService             { return nil }
+func (m *mockSDKClientForMCP) Compute() quicbaas.ComputeService                      { return nil }
 func (m *mockSDKClientForMCP) Barrier() (quicbaas.QRDBBarrierClient, error)          { return nil, nil }
 func (m *mockSDKClientForMCP) BarrierCeremony() (quicbaas.QRDBCeremonyClient, error) { return nil, nil }
 func (m *mockSDKClientForMCP) SealStore() (quicbaas.QRDBSealStoreClient, error)      { return nil, nil }
@@ -539,13 +543,19 @@ func (m *mockSDKClientForMCP) TenantMgmt() (quicbaas.QRDBTenantClient, error)   
 func (m *mockSDKClientForMCP) CustodianGroup() (quicbaas.QRDBCustodianGroupClient, error) {
 	return nil, nil
 }
-func (m *mockSDKClientForMCP) Share() (quicbaas.QRDBShareClient, error)  { return nil, nil }
-func (m *mockSDKClientForMCP) Orchestrator() quicbaas.OrchestratorClient { return nil }
-func (m *mockSDKClientForMCP) Project() quicbaas.ProjectClient           { return nil }
-func (m *mockSDKClientForMCP) SDLC() quicbaas.SDLCClient                 { return nil }
-func (m *mockSDKClientForMCP) Prompts() quicbaas.PromptsClient           { return nil }
-func (m *mockSDKClientForMCP) Agents() quicbaas.AgentsClient             { return nil }
-func (m *mockSDKClientForMCP) Account() quicbaas.AccountClient           { return nil }
+func (m *mockSDKClientForMCP) Share() (quicbaas.QRDBShareClient, error)          { return nil, nil }
+func (m *mockSDKClientForMCP) QRDBCluster() (*quicbaas.QRDBClusterClient, error) { return nil, nil }
+func (m *mockSDKClientForMCP) QRDBMembership() (quicbaas.QRDBMembershipClient, error) {
+	return nil, nil
+}
+func (m *mockSDKClientForMCP) QRDBRebalance() (quicbaas.QRDBRebalanceClient, error) { return nil, nil }
+func (m *mockSDKClientForMCP) Orchestrator() quicbaas.OrchestratorClient            { return nil }
+func (m *mockSDKClientForMCP) Project() quicbaas.ProjectClient                      { return nil }
+func (m *mockSDKClientForMCP) SDLC() quicbaas.SDLCClient                            { return nil }
+func (m *mockSDKClientForMCP) Prompts() quicbaas.PromptsClient                      { return nil }
+func (m *mockSDKClientForMCP) Agents() quicbaas.AgentsClient                        { return nil }
+func (m *mockSDKClientForMCP) PolicyDocuments() quicbaas.PolicyDocumentsClient      { return nil }
+func (m *mockSDKClientForMCP) Account() quicbaas.AccountClient                      { return nil }
 
 var _ quicbaas.Client = (*mockSDKClientForMCP)(nil)
 
@@ -1032,6 +1042,66 @@ func TestMCPKMSClientTransportError(t *testing.T) {
 	})
 }
 
+// newRecordingMCPKMSClient returns an MCP KMS client whose transport records
+// the arguments of every tool call and answers with err.
+func newRecordingMCPKMSClient(sent map[string]map[string]interface{}, err error) *mcpKMSClient {
+	tr := &mockMCPTransport{
+		requestFunc: func(_ context.Context, _, method string, req interface{}) (interface{}, error) {
+			args, ok := req.(map[string]interface{})
+			if ok {
+				sent[method] = args
+			}
+			if err != nil {
+				return nil, err
+			}
+			return map[string]interface{}{"key_id": "key-1"}, nil
+		},
+	}
+	return &mcpKMSClient{sdk: &mockSDKClientForMCP{mockTransport: tr}}
+}
+
+func TestMCPKMSClientSendsExportable(t *testing.T) {
+	ctx := context.Background()
+	for _, exportable := range []bool{true, false} {
+		sent := map[string]map[string]interface{}{}
+		client := newRecordingMCPKMSClient(sent, nil)
+
+		_, err := client.KMSImportKey(ctx, &service.ImportKeyRequest{
+			KeyMaterial:   []byte("material"),
+			KeyAttributes: &kctypes.KeyAttributes{SymmetricAlgorithm: kctypes.SymmetricAES256GCM, Exportable: exportable},
+		})
+		require.NoError(t, err)
+		_, err = client.KMSUnwrapKey(ctx, &service.UnwrapKeyRequest{
+			KeyID: "key-1", WrappingKeyID: "w", WrappedKey: []byte("d"), Algorithm: "a",
+			KeyAttributes: &kctypes.KeyAttributes{Exportable: exportable},
+		})
+		require.NoError(t, err)
+
+		for _, tool := range []string{"quicbaas_kms_import_key", "quicbaas_kms_unwrap_key"} {
+			require.Contains(t, sent, tool)
+			got, present := sent[tool]["exportable"]
+			if exportable {
+				assert.Equal(t, true, got, tool)
+			} else {
+				assert.False(t, present, "%s must not send exportable when it is false", tool)
+			}
+		}
+	}
+}
+
+func TestMCPKMSClientExportableTransportError(t *testing.T) {
+	sent := map[string]map[string]interface{}{}
+	client := newRecordingMCPKMSClient(sent, &dberrors.MessageError{Message: "transport error"})
+
+	_, err := client.KMSUnwrapKey(context.Background(), &service.UnwrapKeyRequest{
+		KeyID: "key-1", WrappingKeyID: "w", WrappedKey: []byte("d"), Algorithm: "a",
+		KeyAttributes: &kctypes.KeyAttributes{Exportable: true},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "transport error")
+	assert.Equal(t, true, sent["quicbaas_kms_unwrap_key"]["exportable"])
+}
+
 func TestMCPBackendClientTransportError(t *testing.T) {
 	tr := &mockMCPTransport{
 		requestFunc: func(ctx context.Context, svc, method string, req interface{}) (interface{}, error) {
@@ -1070,4 +1140,44 @@ func TestMCPSafetyClientTransportError(t *testing.T) {
 		_, err := client.KMSSafetyReport(ctx, &service.SafetyReportRequest{})
 		assert.Error(t, err)
 	})
+}
+
+// TestMCPKMSClient_KMSGenerateKey_SendsFullAlgorithmName checks that the MCP
+// client names the curve or key size with the algorithm: the KMS tool does not
+// know "ECDSA" or "RSA" alone and would create an AES-256-GCM key.
+func TestMCPKMSClient_KMSGenerateKey_SendsFullAlgorithmName(t *testing.T) {
+	ctx := context.Background()
+	for _, alg := range []string{
+		"ECDSA-P256", "ECDSA-P384", "ECDSA-P521",
+		"RSA-2048", "RSA-3072", "RSA-4096",
+		"ED25519", "AES-256-GCM",
+	} {
+		t.Run(alg, func(t *testing.T) {
+			var sent map[string]interface{}
+			tr := &mockMCPTransport{
+				requestFunc: func(ctx context.Context, svc, method string, req interface{}) (interface{}, error) {
+					sent, _ = req.(map[string]interface{})
+					return toolResp(map[string]interface{}{
+						"key_id": "k", "name": "k", "version": float64(1),
+						"algorithm": alg, "status": "active",
+						"created_at": time.Now().UTC().Format(time.RFC3339),
+					}), nil
+				},
+			}
+			client := &mcpKMSClient{sdk: &mockSDKClientForMCP{mockTransport: tr}}
+
+			attrs, err := createKeyAttributes("k", alg, false)
+			require.NoError(t, err)
+			_, err = client.KMSGenerateKey(ctx, &service.GenerateKeyRequest{KeyAttributes: attrs, Name: "k"})
+			require.NoError(t, err)
+
+			got, ok := sent["algorithm"].(string)
+			require.True(t, ok, "algorithm argument not sent")
+			if alg == "AES-256-GCM" {
+				assert.Contains(t, strings.ToLower(got), "256")
+				return
+			}
+			assert.True(t, strings.EqualFold(alg, got), "algorithm: want %q, got %q", alg, got)
+		})
+	}
 }

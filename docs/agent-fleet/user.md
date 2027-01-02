@@ -1,9 +1,9 @@
 # Agent Fleet — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-10-13
-> The runbook for a fleet node's whole life — declare it, preflight it,
-> deploy it, check it, stop, start and remove it, and fix it when it will not
-> come online. Conflicts with this document are defects.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> How to declare, preflight, deploy, check, stop, start and remove a fleet
+> node, and how to fix one that does not come online. Conflicts with this
+> document are defects.
 
 A fleet node is a host running `quicbaas fleet serve`, registered in the
 control plane's fleet registry, that the dispatcher places sessions on.
@@ -40,7 +40,7 @@ the CLI's own host deploys with `--local` and no SSH
 
    ```sh
    quicbaas ssh keys generate --name fleet-deploy --type ed25519 --scope user
-   quicbaas ssh keys export-public --name fleet-deploy --scope user --owner "$USER"
+   quicbaas ssh keys export --name fleet-deploy --scope user --owner "$USER"
    ```
 
    Append the printed key to `~/.ssh/authorized_keys` on the target.
@@ -51,15 +51,15 @@ the CLI's own host deploys with `--local` and no SSH
    ```sh
    quicbaas fleet deploy --ssh user@target-host --ssh-key-name fleet-deploy \
      --ssh-key-scope user --server https://<server-lan-ip>:18080 \
-     --backend ollama --binary bin/quicbaas-agent --wait-online 2m
+     --backend ollama --binary bin/quicbaas-agent --max-concurrent-jobs 4
    ```
 
-   The CA signs a client certificate for the node (`OU=agents`,
-   `O=<tenant>`, ClientAuth), the CLI uploads the binary, identity and CA
-   bundle over SFTP, and the node's unit starts and enrolls. The enrollment
-   response advertises the **gRPC event-ingest URL**, which the node keeps in
-   `credentials.json`; events never traverse the REST port. A `--user` unit
-   needs lingering, or the node stops when the SSH session closes.
+   The CA signs a certificate for the node (`OU=<tenant>`,
+   `CN=agent-<hostname>`, a tenant-scoped SPIFFE SAN, for client and server
+   authentication), the CLI uploads the binary, identity and CA bundle over
+   SFTP, and the node's unit starts and enrolls. A `--user` unit
+   needs lingering, or the node stops when the SSH session closes. A deploy
+   with no declared capacity is refused.
 
 4. **Verify** with `quicbaas fleet list`: the node shows `running` with a
    recent `LAST SEEN`. To run inference through it, see
@@ -107,6 +107,30 @@ paths and `mcp_endpoint` — from the spec's top-level fields. Writing any of
 those inside `node:` is refused (`DeployOwnedFieldError`) rather than
 silently overwritten.
 
+**Containers left by an earlier daemon.** The node removes only the sandbox
+containers it owns. To remove those an older quicbaasd left on the host, set
+`legacy_container_owners` in `node:` to `orchestrator:<absolute
+storage.data_dir>` and, if its embedded node ran, its
+`embedded_fleet_node.data_dir` exactly as written. The node removes the
+containers labelled with those owners once at startup, through its own engine:
+only the same docker or podman, as the same user, reaches them. Each value is
+matched exactly, and a sweep that fails is logged rather than failing startup.
+
+**Units that start before the store.** Three settings in `node:` name the
+node's static set, the signed package of units in the node's own image that
+the node starts before it can reach the store:
+
+| Setting | Value |
+|---|---|
+| `static_units.path` | The absolute path of the package, a directory in the OCI image layout |
+| `static_units.id` | The plugin id of the set made for this node's role |
+| `static_units.trust` | The publisher's public key in PEM, or the two keys of a hybrid pair, one after the other. A private key is refused |
+
+Set all three or none; a missing or unusable one is refused
+(`StaticUnitsConfigError`, naming the setting). This build does not start
+static units yet: `fleet serve` refuses a configured set at start-up
+(`ErrStaticUnitsNotServed`), so leave the three settings out for now.
+
 **Backends are selected one by one.** `backends` (and `fleet serve
 --backends`) names each backend the node serves: `claude`, `codex`,
 `opencode`, `openvino`, `ollama-agent`, `vllm`, `ollama`. `acp` is the group
@@ -137,6 +161,34 @@ spec is an error, not a silently ignored setting.
 line. `--spec node.yaml --max-concurrent-jobs 2` deploys the spec with a
 capacity of 2; a flag left at its default never overrides the spec. The
 same rule applies to `fleet serve --config`.
+
+## Declaring a node
+
+A tenant's API client declares the fleet nodes that may exist (SPEC row
+`fleet-node-enrolment`). Declaring is the first step of that row. It is served
+over REST, QUIC, MCP and the embedded transport. The CLI
+(`quicbaas fleet declared-node`, [cli.md](cli.md#fleet-declared-node)) uses it
+over the first three. gRPC and the Unix socket do not serve it yet. A machine
+cannot join by its declaration yet: joining comes with go-xkms's ACME, and
+until then a node enrolls as described above.
+
+| Request | Permission | Answer |
+|---|---|---|
+| `POST /api/v1/fleet/declared-nodes` with `{"name": "<label>", "dns_names": [...]}` | `orchestrator:agent_register` | `201` with the declaration: `id`, `tenant_id`, `name`, `dns_names`, `created_at` |
+| `GET /api/v1/fleet/declared-nodes` | `orchestrator:status` | `declarations`, sorted by name; with `?name=<label>` the one of that name, or `404` |
+| `GET /api/v1/fleet/declared-nodes/{id}` | `orchestrator:status` | the declaration |
+| `DELETE /api/v1/fleet/declared-nodes/{id}` | `orchestrator:agent_remove` | `204`; the names are free again |
+
+Of go-qrdb's built-in roles, `admin` and `operator` may declare and delete a
+node; `user` and `auditor` may only read the declarations.
+
+`name` is a lower-case DNS label. It and up to 16 `dns_names` are reserved
+together in the tenant when the node is declared: a name another declaration
+holds is `409`, and nothing of the refused request is kept. No field can be
+changed; delete the declaration and declare the node again. The new one gets a
+new `id`, and an `id` is never reused. A tenant can declare 2048 nodes. A
+declaration holds no credential, and deleting it does not revoke a node's
+certificate.
 
 ## The address the control plane dials
 
@@ -203,6 +255,10 @@ opens on the first stateless backend whose models list.
 deploy` runs the same checks first and stops, with every failure at once,
 when any fails; `--skip-preflight` deploys without them. Each failure is a
 typed error that carries its fix — the command or edit that resolves it.
+In a build without the CA's fleet-node profile (the CLI-only build),
+`--local --preflight` runs the other checks and then ends with
+`LocalNamesUncheckedError`, because only the CA checks the names of the node
+certificate, when it signs.
 
 | Check | Fails with | Fix it names |
 |---|---|---|
@@ -230,8 +286,8 @@ Two checks are worth knowing in detail:
 
 ```
 $ quicbaas fleet deploy --spec agent-01.yaml --preflight
-Preflight:  agent-01.internal
-  ok        ssh connection                     agent@agent-01.internal
+Preflight:  agent-01.example.com
+  ok        ssh connection                     agent@agent-01.example.com
   ok        pinned host key                    verified against its pin in the ssh known-hosts store
   ...
   FAIL      linger                             deploy: systemd --user lingering is not enabled for agent; ...
@@ -259,11 +315,8 @@ runtime port answers. The details are in [cli.md](cli.md#fleet-deploy).
 | `fleet start --spec <file>` | Starts the installed agent (ensuring lingering for a unit), then waits for it online unless `--wait-online 0`. It re-registers on its own. |
 | `fleet undeploy --spec <file>` | Stops and disables the agent, removes the unit, `agent.yaml`, binary, start script, identity and persisted credentials, then removes it from the fleet registry. `--purge-workspaces` also removes the projects root and work directory, and refuses (`PurgeRefusedError`) a projects root that is `/`, the home directory or an ancestor of it. |
 
-**A stopped node never reads `running`.** The registry keeps the status of
-an agent's last heartbeat, so a dead agent used to stay `running` until
-someone removed it by hand. `stop` and `undeploy` deregister as part of the
-command, and do it *after* the process has stopped — the other order would
-let a final heartbeat re-register it. They refuse to run without a
+**A stopped node never reads `running`.** `stop` and `undeploy` deregister
+the node after its process has stopped. They refuse to run without a
 connection to the control plane (`FleetRegistryUnavailableError`); if the
 removal itself fails, `FleetNodeDeregisterError` names the
 `quicbaas fleet remove` command to finish it.
@@ -309,6 +362,12 @@ its next heartbeat re-publishes it from its certificate, or, failing that,
 the daemon enrolls again. You do not re-run the deploy for that. See
 [architecture.md](architecture.md#liveness-heartbeat-and-recovery).
 
+A restart of the node daemon ends the agent processes it ran. A persistent
+session keeps its ID and its transcript, and the next prompt resumes it on the
+same node. A session that is not persistent is closed with the reason
+`node_restart`. See
+[Sessions on a fleet node](../orchestration/engineering.md#sessions-on-a-fleet-node).
+
 To keep a node registered but stop it receiving work, disable it:
 `POST /api/v1/fleet/{nodeID}/disable?tenant_id=<tenant>` (and `/enable`).
 Disabling also revokes the node's OAuth2 client and certificate pin. There is
@@ -322,7 +381,7 @@ no CLI verb for it; see [api.md](api.md#rest).
 | Deploy times out waiting online | The node's daemon did not enroll or its runtime port is not reachable from the CLI host. Read the daemon log (`journalctl --user -u quicbaas-agent`), and check `node_bind` is a fixed numeric port. |
 | Daemon log: `waiting to enroll` | The control plane is unreachable (refused, DNS, timeout, 502/503/504). The daemon retries forever with capped backoff; fix the route or the `server` address. |
 | Daemon exits 1 at start-up | A terminal enrollment failure: a rejected certificate (`invalid_client`), a `tenant_mismatch`, an untrusted server certificate, or bad config. The unit lands in `failed` after five starts in five minutes. |
-| Daemon log: `tls: no application protocol` | The node is dialing the REST port for events. Use a current CLI; enrollment now returns the gRPC ingest URL. |
+| Daemon log: `tls: no application protocol` | The node is dialing the REST port for events. Delete the `credentials/` directory in its work directory and restart it, so it enrolls again and receives the gRPC ingest address. |
 | `fleet list` is empty after deploy | The node enrolled but failed its first heartbeat. Check its clock against the server's; more than 5 minutes of skew breaks JWT validation. |
 | Enrollment returns 403 `tenant_mismatch` | The spec `tenant` and the certificate's tenant differ. Re-deploy so the identity is minted for the right tenant. |
 | Node does not come back after a reboot or logout | Lingering is off, so the `--user` unit stopped with the session. `sudo loginctl enable-linger <user>`, then `fleet start`. |
@@ -335,7 +394,7 @@ Each heartbeat also carries the node's accelerator telemetry — NVIDIA GPU
 power, utilisation and memory (nvidia-smi), Intel NPU busy fraction (intel_vpu
 sysfs) and CPU package power (RAPL) — which the control plane files as
 per-node time series and integrates to cost local turns from measured energy.
-See [../accounts/architecture.md](../accounts/architecture.md#measured-energy-from-fleet-telemetry).
+See [accounts](../accounts/architecture.md#measured-energy-from-fleet-telemetry).
 
 ## Host metrics and fleet health
 
@@ -363,12 +422,10 @@ heartbeat (no body) only refreshes liveness. `devices`, `signing_agents` and
 leaves the stored value alone, while an empty list reports "none". gRPC
 carries that distinction in `*_reported` flags on `FleetNodeObservation`,
 because proto3 cannot tell an empty repeated field from an unset one. Every
-transport — REST, gRPC, QUIC, MCP, Unix and embedded — delivers the same
-observation. `sdk/go/transport/internal/fleetparity` holds the test that
-pins this: each transport must deliver exactly what the REST body decodes to.
+transport delivers the same observation.
 
-**Health is fail-safe.** `FleetHealthJudge` (`pkg/orchestration`) judges a
-node from its last sample and gives one reason:
+**Health is fail-safe.** The control plane judges a node from its last sample
+and gives one reason:
 
 | Reason | When |
 |---|---|
@@ -387,13 +444,10 @@ clock) and the time since `collected_at` (the node's clock). A node whose
 clock runs ahead therefore cannot keep a dead sample fresh, and a sample
 that arrives late is not aged from its arrival.
 
-Health is computed and exposed (`JudgeFleetHealth`).
-
 ### Admission
 
-Placing a spawn admits the node through `FleetAdmission`
-(`pkg/orchestration`), which applies three gates in order and refuses at
-the first that fails:
+Placing a spawn passes three gates in order and is refused at the first that
+fails:
 
 | Gate | Refusal reason | Rule |
 |---|---|---|
@@ -412,8 +466,9 @@ until the next sample arrives.
 each placement it is recalibrated from the healthy, fully measured nodes
 that run jobs: their CPU and memory in use divided by their live jobs. A
 recalibration needs at least 4 measured jobs; with fewer, the profile is
-kept. A host's baseline use is attributed to its jobs, which errs towards
-admitting less.
+kept. A host with spawns placed since its sample is left out, and each host
+counts once. A host's baseline use is attributed to its jobs, which errs
+towards admitting less.
 
 **A pinned spawn** — one continuing a job on the node it started on — is
 judged on health only: the job already holds its slot.
@@ -429,30 +484,7 @@ classified with the exhausted agent pool, so REST answers 503 and gRPC
 `ResourceExhausted`. A spawn the fleet refused never falls through to a
 local backend.
 
-## Names
+## See also
 
-The node daemon and its registry are called the **fleet** everywhere; a
-registered host is a **fleet node**. "Agent" names only the AI agents that run
-on fleet nodes, and "nodes" alone stays the Raft cluster's word. There are no
-aliases for the retired names.
-
-| Surface | Name |
-|---|---|
-| CLI | `quicbaas fleet register\|list\|status\|remove\|heartbeat\|serve\|deploy\|undeploy\|stop\|start`; provider accounts moved to `quicbaas account` |
-| `fleet serve` identity flags | `--node-cert`, `--node-key` (env `QUICBAAS_NODE_CERT`, `QUICBAAS_NODE_KEY` in the packaged unit) |
-| Daemon config (`fleet.Config`) | `node_cert_file`, `node_key_file` |
-| Node spec | `node_bind`, and the `node:` section |
-| REST | `/api/v1/fleet`, `/api/v1/fleet/{nodeID}[/heartbeat\|disable\|enable\|backends/{backend}/models]`; the mTLS enrollment is `POST /api/v1/fleet/enroll` |
-| gRPC | `OrchestratorService/{Register,Get,List,Remove}FleetNode`, `FleetNodeHeartbeat`; the node's own service is `quicbaas.fleet.runtime.v1.FleetRuntime`; events ingest on `OrchestratorService/PushEvents` |
-| MCP | `quicbaas_fleet_{register,list,status,remove,heartbeat,disable,enable}`, `project_grant_fleet_node`, `project_revoke_fleet_node` |
-| quicbaasd | `server.embedded_fleet_node` and `--embedded-fleet-node*` |
-| UI | **Fleet** at `#/fleet`, a node at `#/fleet/{id}` |
-
-Two things deliberately keep their old spelling until stored data is
-migrated: the permission names (`orchestrator:agent_*`, which are go-qrdb's
-canonical vocabulary and are stamped on every enrolled node's OAuth2
-application) and the persisted record fields `agent_id` / `agent_roles` /
-`workspace_agent_id` on projects, jobs, tasks and sessions. Host-installed
-names — the `quicbaas-agent.service` unit, `/var/lib/quicbaas-agent`,
-`agent.crt`, `agent.key` and `agent.yaml` — are unchanged so an installed
-node keeps its state across the upgrade.
+[cli.md](cli.md) · [api.md](api.md) · [engineering.md](engineering.md) ·
+[naming](architecture.md#naming)

@@ -128,6 +128,46 @@ type Job struct {
 	FailCount uint64    `json:"fail_count"`
 	LastError string    `json:"last_error,omitempty"`
 
+	// RunStartedAt is the instant the engine moved the job to Running: the
+	// identity of the current run, with NextRun its firing. Unlike UpdatedAt,
+	// which every write restamps, nothing but the next Running transition
+	// changes it, so an update to a running job keeps its run's identity.
+	RunStartedAt time.Time `json:"run_started_at,omitempty"`
+
+	// RunTimeout is the effective timeout fixed at the Running transition:
+	// the job's Timeout, or the engine default when that is zero. The current
+	// run's deadline is RunStartedAt plus it, so an update to Timeout during
+	// the run does not change it. It is zero on a record written before it
+	// existed.
+	RunTimeout time.Duration `json:"run_timeout,omitempty"`
+
+	// RunHandler and RunPayload are the handler and payload the current run
+	// executes, fixed at the Running transition. An update to Handler or
+	// Payload during the run applies to the next run: a remote run is offered
+	// to the workers of the handler it started with, with the payload it
+	// started with, and a local run is never offered to a remote worker. They
+	// are empty on a record written before they existed.
+	RunHandler string          `json:"run_handler,omitempty"`
+	RunPayload json.RawMessage `json:"run_payload,omitempty"`
+
+	// ConcludedRunAt is the RunStartedAt of the last run whose conclusion a
+	// clustered engine wrote through its guarded transition (RunConcluder).
+	// It makes a run concludable once: a second writer of the same run finds
+	// it here and loses, even when the first conclusion kept the job's status
+	// (a cancel written while the run was executing).
+	ConcludedRunAt time.Time `json:"concluded_run_at,omitempty"`
+	// ConcludedBy names the writer of that conclusion (a node's recovery or
+	// execution), so a recovery retried on the node that concluded the run
+	// can finish the history record its first attempt failed to write.
+	ConcludedBy string `json:"concluded_by,omitempty"`
+	// PendingHistory holds history records whose write has not yet
+	// succeeded: those of runs a clustered recovery concluded, and those of
+	// remote runs whose history write failed after their outcome was written.
+	// They are written in the same guarded transition as the conclusion and
+	// removed once recorded, so a failed history write survives later runs
+	// and is completed by any node.
+	PendingHistory []*JobExecution `json:"pending_history,omitempty"`
+
 	// Metadata
 	Labels    map[string]string `json:"labels,omitempty"`
 	CreatedAt time.Time         `json:"created_at"`
@@ -136,14 +176,20 @@ type Job struct {
 
 // JobExecution represents a single execution of a job.
 type JobExecution struct {
-	ID        uint64        `json:"id"`
-	JobID     uint64        `json:"job_id"`
+	ID    uint64 `json:"id"`
+	JobID uint64 `json:"job_id"`
+	// TenantID is the owning tenant's ID, empty for system and delegated
+	// jobs. It picks the keyspace the record is stored in.
+	TenantID  string        `json:"tenant_id,omitempty"`
 	Status    JobStatus     `json:"status"`
 	StartedAt time.Time     `json:"started_at"`
 	EndedAt   time.Time     `json:"ended_at,omitempty"`
 	Duration  time.Duration `json:"duration,omitempty"`
 	Error     string        `json:"error,omitempty"`
 	Output    string        `json:"output,omitempty"`
+	// Result is the run's output bytes (JobResult.Output), kept with its
+	// history so a handler or remote worker reporting only bytes loses nothing.
+	Result []byte `json:"result,omitempty"`
 }
 
 // JobResult is returned by job handlers after execution.

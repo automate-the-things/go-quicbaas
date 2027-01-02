@@ -1,291 +1,70 @@
 # Codec — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> Design, component boundaries and data flow. Feature folder: `docs/codec/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-27
+> How values are encoded, on the wire and in storage. Feature folder: `docs/codec/`.
 
-QuicBaaS implements a dual-codec architecture that separates storage encoding from wire encoding, optimizing both disk I/O performance and API flexibility.
-
-## Architecture Overview
-
-```
-┌──────────┐    Wire     ┌─────────────┐    Storage     ┌─────────────┐
-│  Client  │────JSON────▶│   API Layer │───MessagePack─▶│    State    │
-│          │◀───JSON─────│             │◀──MessagePack──│   Machine   │
-└──────────┘             └─────────────┘                └─────────────┘
-                              ▲                               │
-                              │                               │
-                         CodecManager                    PebbleDB
-                       (Dual Encoding)                  (Binary KV)
-```
-
-## Core Components
-
-### Storage Codec
-
-Fixed binary format for on-disk persistence.
-
-**Default**: MessagePack
-
-**Characteristics**:
-- Binary format (compact, fast)
-- Fixed across all nodes in cluster
-- Optimized for disk I/O
-- Type-preserving
-
-**Configuration**:
-```yaml
-codec:
-  storage_codec: "msgpack"
-```
-
-### Wire Codec
-
-Flexible format for client communication.
-
-**Default**: JSON
-
-**Supported Codecs**:
-- JSON: Human-readable, universal compatibility
-- YAML: Configuration-friendly
-- MessagePack: Binary efficiency
-- Protobuf: Schema enforcement
-- BSON: Document-oriented
-
-**Codec Selection Priority**:
-1. Explicit struct tag: `quicbaas:"codec=X"`
-2. Auto-detection from field tags
-3. Configuration default
-4. System fallback (JSON)
-
-### Codec Manager
-
-Central component managing all encoding/decoding operations.
-
-**Responsibilities**:
-- Initialize codec registry
-- Route operations to appropriate codec
-- Detect preferred wire codec per entity
-- Manage buffer pooling
-- Track metrics
-
-**Key Methods**:
-```go
-// Storage operations
-EncodeForStorage(entity interface{}) ([]byte, error)
-DecodeFromStorage(data []byte, entity interface{}) error
-
-// Wire operations
-EncodeForWire(entity interface{}) ([]byte, string, error)
-DecodeFromWire(data []byte, entity interface{}, codec string) error
-
-// Optimized operations
-EncodeForStoragePooled(entity interface{}) ([]byte, func(), error)
-EncodeForStorageTo(buf []byte, entity interface{}) ([]byte, error)
-```
-
-## Data Flow
-
-### Traditional Path (Double Encoding)
+The codec is go-qrdb's. go-quicbaas embeds a go-qrdb node and neither selects
+nor configures the node's codec. For the formats and their settings see
+[go-qrdb](https://github.com/jeremyhahn/go-qrdb).
 
 ```
-Storage → Decode → Go Struct → Encode → Client
-         [Step 1]              [Step 2]
-         50 allocs             30 allocs
+client ──(transport encoding)──▶ go-quicbaas ──(entities or JSON bytes)──▶ embedded go-qrdb node ──▶ storage
 ```
 
-### Optimized Path (Direct Transcoding)
+## Transport encoding
 
-```
-Storage → Transcode → Client
-         [Single Step]
-         19 allocs
-```
+Each transport has a fixed encoding. No setting changes it:
 
-**Result**: 3x faster, 62% fewer allocations
+| Transport | Encoding |
+|---|---|
+| REST, QUIC (HTTP/3) | JSON, except where the content has its own format: object contents, event streams, OAuth form requests and the API documentation, for example |
+| gRPC, Unix socket | Protocol Buffers. The Unix transport is gRPC over a local socket |
+| MCP | JSON-RPC |
+| Embedded | None: Go values are passed in the process |
 
-## Entity-Level Configuration
+Nothing is encoded between an embedded client and the service, so code must not
+rely on what a round trip through JSON or Protocol Buffers does to a value.
 
-Control codec selection per entity type:
+## Storage encoding
 
-```go
-// JSON for web clients
-type User struct {
-    ID   uint64 `json:"id" msgpack:"id" quicbaas:"codec=json"`
-    Name string `json:"name" msgpack:"name"`
-}
+go-quicbaas writes records to the node in two ways:
 
-// YAML for configuration
-type Config struct {
-    Setting string `yaml:"setting" json:"setting" quicbaas:"codec=yaml"`
-    Value   int    `yaml:"value" json:"value"`
-}
+- **Through a go-qrdb DAO** (`NewDAO` of go-qrdb's `sdk/go`): go-quicbaas hands
+  over an entity and the DAO encodes it. `pkg/sdlc`, `pkg/fleet` and
+  `pkg/profile` do this. None of them passes a codec option, so go-qrdb's
+  default applies.
+- **As JSON bytes in the key-value store**: the package encodes its own record
+  with `encoding/json` and the node stores the bytes. The IAM storage backend
+  (`pkg/iam`) does this.
 
-// MessagePack for high-throughput
-type Metric struct {
-    Timestamp int64   `msgpack:"ts" quicbaas:"codec=msgpack"`
-    Value     float64 `msgpack:"val"`
-}
-```
+## What go-quicbaas does not have
 
-## API Integration
+- No codec service, SDK client or CLI command. The `--output` flag of a command
+  group (`json`, `yaml`, `table`) chooses how the CLI prints a result, not how
+  data is stored.
+- No `codec:` configuration block. A `codec:` block left in a configuration file
+  is ignored; delete it.
+- No codec negotiation. No served method reads a codec preference, in a REST
+  header or parameter or in gRPC metadata.
 
-### REST Handler
+These tests guard it:
 
-```go
-func HandleGet(w http.ResponseWriter, r *http.Request) {
-    id := parseID(r)
-    preferredCodec := detectCodec(r)
+| Test | Package | Fails when |
+|---|---|---|
+| `TestConfig_NoCodecBlock` | `pkg/config` | `Config` has a `Codec` field or a `codec` key, or a `Codec*` type is declared |
+| `TestSDK_NoCodecSurface` | `sdk/go` | the package declares a `Codec*` name, or `client/codec` exists |
+| `TestREST_NoCodecSurface` | `pkg/api/rest` | a function is named `HandleGetOptimized` or `setContentType`, or has `Codec` in its name |
+| `TestCodec_NoImporters` | `pkg/codec` | a non-test file outside `pkg/codec` imports it |
 
-    // Get pre-encoded data
-    _, wireData, codecName, err := sm.GetWithCodec(id, preferredCodec)
-    if err != nil {
-        http.Error(w, err.Error(), 500)
-        return
-    }
+## The package `pkg/codec`
 
-    w.Header().Set("Content-Type", contentType(codecName))
-    w.Write(wireData)
-}
-```
+`pkg/codec` is a parallel implementation (JSON, YAML, MessagePack and Protocol
+Buffers) that nothing imports. Do not use it. Its removal waits for approval and
+is part of the `codec` row of the [SPEC](../SPEC.md).
 
-### gRPC Handler
+## Not this feature
 
-```go
-func (s *Server) GetOptimized(ctx context.Context, req *pb.GetRequest) (*pb.GetResponse, error) {
-    md, _ := metadata.FromIncomingContext(ctx)
-    preferredCodec := extractCodecPreference(md)
-
-    _, wireData, codecName, err := s.sm.GetWithCodec(req.Id, preferredCodec)
-    if err != nil {
-        return nil, err
-    }
-
-    return &pb.GetResponse{
-        Data:  wireData,
-        Codec: codecName,
-    }, nil
-}
-```
-
-## Performance Characteristics
-
-### Encoding Performance
-
-| Codec | Allocs | Memory | Speed |
-|-------|--------|--------|-------|
-| JSON Standard | 40 | 1600 B | baseline |
-| JSON Optimized | 16 | 640 B | +30% |
-| MsgPack Standard | 35 | 1400 B | baseline |
-| MsgPack Optimized | 14 | 560 B | +35% |
-| YAML Optimized | 1 | 128 B | +94% |
-
-### Request Performance
-
-| Path | Latency | Allocations | CPU |
-|------|---------|-------------|-----|
-| Traditional Get | 1.2ms | 8/req | 100% |
-| GetWithCodec | 0.4ms | 3/req | 33% |
-| **Improvement** | **3x** | **62% fewer** | **67% less** |
-
-### REST API Throughput
-
-| Configuration | Throughput | CPU | Memory |
-|---------------|-----------|-----|--------|
-| Traditional | 10k req/s | 80% | 1.0x |
-| Dual-codec | 25k req/s | 45% | 0.5x |
-| **Improvement** | **2.5x** | **43% less** | **50% less** |
-
-## Buffer Pooling
-
-High-throughput optimization using buffer reuse:
-
-```go
-// Pooled encoding
-data, cleanup, err := manager.EncodeForStoragePooled(entity)
-if err != nil {
-    return err
-}
-defer cleanup()
-
-// Batch encoding with reuse
-buf := make([]byte, 0, 4096)
-for _, entity := range entities {
-    buf, err = manager.EncodeForStorageTo(buf[:0], entity)
-    if err != nil {
-        return err
-    }
-    process(buf)
-}
-```
-
-## Design Principles
-
-1. **Separation of Concerns**: Storage and wire encoding are independent
-2. **Zero-Copy Optimization**: Pre-encoded wire data eliminates double-encoding
-3. **Format Agnostic**: State machines work with byte arrays only
-4. **Entity-Level Control**: Per-entity codec selection via tags
-5. **Backward Compatible**: Existing code continues to work
-
-## Best Practices
-
-### Storage Codec Selection
-
-**Recommended**: MessagePack
-- 30-50% smaller than JSON
-- Fast encoding/decoding
-- Type-preserving
-- Cluster must use same storage codec
-
-### Wire Codec Selection
-
-| Format | Use Case |
-|--------|----------|
-| JSON | Web APIs, external clients |
-| YAML | Configuration, diagnostics |
-| MessagePack | High-throughput, internal services |
-| Protobuf | gRPC services, schema enforcement |
-
-### Auto-Detection
-
-Enable `auto_detect: true` to automatically select wire codec based on entity tags:
-
-```go
-type User struct {
-    ID   uint64 `json:"id"`  // Auto-detected as JSON
-    Name string `json:"name"`
-}
-```
-
-### Content Negotiation
-
-Support multiple formats in APIs:
-
-```go
-func detectCodec(r *http.Request) string {
-    if codec := r.Header.Get("X-QuicBaaS-Codec"); codec != "" {
-        return codec
-    }
-    if codec := r.URL.Query().Get("codec"); codec != "" {
-        return codec
-    }
-    if accept := r.Header.Get("Accept"); accept != "" {
-        return parseAccept(accept)
-    }
-    return "json"
-}
-```
-
-## Source Code
-
-- **CodecManager**: `pkg/codec/manager.go`
-- **Optimized Codecs**: `pkg/codec/msgpack_optimized.go`, `pkg/codec/json_optimized.go`
-- **Configuration**: `pkg/config/config.go`
-- **State Machine**: Managed by the qrdb engine via the qrdb SDK
-- **gRPC Handlers**: `pkg/api/grpc/server_codec.go`
-- **REST Handlers**: `pkg/api/rest/handlers_codec.go`
-
-## Version
-
-- Status: Production Ready
-- Version: 1.0.0
-- Last Updated: 2025-12-19
+- A messaging channel has a `codec` label for its payloads (`json`, `msgpack`,
+  `protobuf`). That is a [messaging](../messaging/) setting.
+- `pkg/storage/file` encodes its files with `github.com/jeremyhahn/go-codec`.
+  Only tests import that package.

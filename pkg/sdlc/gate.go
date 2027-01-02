@@ -21,8 +21,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/cifault"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
+	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/cifault"
 )
 
 // =============================================================================
@@ -62,6 +62,16 @@ const (
 
 	// GateBlockedAuthorUnknown is an independence rule with no author family.
 	GateBlockedAuthorUnknown GateBlockReason = "author_unknown"
+
+	// GateBlockedSelfApproval is an approval from the forge account that
+	// opened the pull request. It is a refusal, not a wait: the author's own
+	// approval never counts, so only another reviewer can clear it.
+	GateBlockedSelfApproval GateBlockReason = "self_approval"
+
+	// GateBlockedOpenerUnknown is an approval on a pull request whose opener
+	// is unknown: the self-approval rule cannot be applied, so it is not
+	// counted.
+	GateBlockedOpenerUnknown GateBlockReason = "opener_unknown"
 
 	// GateBlockedReviewerNotIndependent is an approval from the author's family.
 	GateBlockedReviewerNotIndependent GateBlockReason = "reviewer_not_independent"
@@ -122,6 +132,12 @@ type GateInput struct {
 	// a pool — because any of them may have written the change. An empty
 	// family among them is an author nobody can name.
 	AuthorModelFamilies []string
+
+	// AuthorLogin is the forge account that opened the pull request. An
+	// approval from it is never counted, whether or not independence is
+	// required. Empty means the opener is not known, and nothing is excluded
+	// on that ground.
+	AuthorLogin string
 
 	// Draft is the author's own statement that the change is unfinished.
 	Draft bool
@@ -199,11 +215,9 @@ func EvaluateReviewGate(in GateInput) GateDecision {
 	// red head: the review sweep dispatches no reviewer until the checks
 	// are green, so a pull request with a settled red and no review would
 	// wait here as "0 of 1 approvals" for a review that cannot come, while
-	// the worker who could fix the red was never told. Measured on
-	// go-quicbaas PR #971 (2026-09-21): thirty minutes in reviewing on a
-	// failed Security Scan, then ended by the stall detector. Checks that
-	// have merely not finished stay behind the approvals, where waiting is
-	// the right answer for both.
+	// the worker who could fix the red is never told, until the stall
+	// detector ends the wait. Checks that have merely not finished stay
+	// behind the approvals, where waiting is the right answer for both.
 	if in.Policy.RequireGreenChecks {
 		if reason, detail := evaluateChecks(checks, in.HeadSHA); reason == GateBlockedChecksFailed {
 			decision.Reason = reason
@@ -212,9 +226,24 @@ func EvaluateReviewGate(in GateInput) GateDecision {
 		}
 	}
 
-	independent, excluded := countIndependentApprovals(verdicts, in.Policy, in.AuthorModelFamilies)
+	// AN APPROVAL IS NEVER COUNTED WITHOUT A KNOWN OPENER. The self-approval
+	// refusal compares each approver with the account that opened the pull
+	// request; with no opener that comparison cannot be made, so the gate
+	// fails closed rather than counting what might be the author's own.
+	if strings.TrimSpace(in.AuthorLogin) == "" && hasApproval(verdicts) {
+		decision.Reason = GateBlockedOpenerUnknown
+		decision.Detail = "the account that opened the pull request is unknown, so no approval is counted"
+		return decision
+	}
+	independent, excluded, self := countIndependentApprovals(verdicts, in.Policy, in.AuthorModelFamilies, in.AuthorLogin)
 	decision.Approvals = independent
 	if independent < in.Policy.RequiredApprovals {
+		if self > 0 {
+			decision.Reason = GateBlockedSelfApproval
+			decision.Detail = "an approval came from " + strings.TrimSpace(in.AuthorLogin) +
+				", the account that opened the pull request, and is not counted"
+			return decision
+		}
 		if excluded > 0 {
 			decision.Reason = GateBlockedReviewerNotIndependent
 			decision.Detail = strconv.Itoa(excluded) +
@@ -348,9 +377,15 @@ func runsExcludingContexts(runs []ForgeCheckRun, contexts []string) []ForgeCheck
 
 // countIndependentApprovals counts approvals satisfying the independence
 // policy and how many it excluded, so the caller names the right refusal.
-func countIndependentApprovals(verdicts []ReviewRecord, policy ReviewPolicy, authorFamilies []string) (independent, excluded int) {
+func countIndependentApprovals(verdicts []ReviewRecord, policy ReviewPolicy, authorFamilies []string, authorLogin string) (independent, excluded, self int) {
+	author := strings.TrimSpace(authorLogin)
 	for _, review := range verdicts {
 		if review.Verdict != VerdictApprove {
+			continue
+		}
+		// The author's own approval never counts, independence or not.
+		if author != "" && strings.EqualFold(strings.TrimSpace(review.Reviewer), author) {
+			self++
 			continue
 		}
 		if !policy.RequireIndependentReviewer {
@@ -363,7 +398,17 @@ func countIndependentApprovals(verdicts []ReviewRecord, policy ReviewPolicy, aut
 		}
 		independent++
 	}
-	return independent, excluded
+	return independent, excluded, self
+}
+
+// hasApproval reports whether any operative verdict is an approval.
+func hasApproval(verdicts []ReviewRecord) bool {
+	for _, review := range verdicts {
+		if review.Verdict == VerdictApprove {
+			return true
+		}
+	}
+	return false
 }
 
 // latestVerdictsForHead reduces the reviews bound to one head to each
@@ -503,17 +548,31 @@ func checkStatusFor(check ForgeCheckRun) CheckStatus {
 	return CheckPending
 }
 
-// checkRecordsFor converts the latest run per check context on one head.
+// checkRecordsFor converts the latest run per check context on one head. A
+// finished run the forge reports with no completion time is stamped now, the
+// poll's time. The response deadlines read reportedCheckRecordsFor instead:
+// the stamp moves on every poll and would hide a red whose age is unknown.
 func checkRecordsFor(checks []ForgeCheckRun, headSHA string, now time.Time) []CheckRecord {
+	records := reportedCheckRecordsFor(checks, headSHA)
+	for i := range records {
+		if records[i].Status.Finished() && records[i].FinishedAt.IsZero() {
+			records[i].FinishedAt = now
+		}
+	}
+	return records
+}
+
+// reportedCheckRecordsFor converts the latest run per check context on one
+// head as the forge reported it: a finished run with no completion time keeps
+// a zero FinishedAt, which EvaluateResponseDeadlines reads as a red of unknown
+// age.
+func reportedCheckRecordsFor(checks []ForgeCheckRun, headSHA string) []CheckRecord {
 	latest := latestCheckPerContext(checks)
 	records := make([]CheckRecord, 0, len(latest))
 	for _, check := range latest {
 		record := CheckRecord{Name: check.Name, HeadSHA: headSHA, Status: checkStatusFor(check), ForgeRunID: check.ID}
 		if record.Status.Finished() {
 			record.FinishedAt = check.Completed.UTC()
-			if check.Completed.IsZero() {
-				record.FinishedAt = now
-			}
 		}
 		records = append(records, record)
 	}
@@ -584,13 +643,11 @@ const DefaultChecksLogBytes = 4 * 1024
 //
 // SIXTEEN TIMES THE QUOTE BUDGET, because the two answer different questions.
 // A quote is for a person and stops being useful long before it stops being
-// long; a classification has to reach the decisive line, and on this fleet
-// that line sits behind the post-checkout teardown the runner appends to
-// every job — roughly forty lines of git-config noise. Measured on the
-// 2026-09-12 corpus: "unknown revision" is 42 lines from the end of job
-// 77532's log and a bare "FAIL" is 40 lines from the end of the race
-// detector's. A 4 KiB tail reaches neither, and a classifier that cannot see
-// the decisive line answers "genuine" — safe, but the whole feature off.
+// long; a classification has to reach the decisive line, and that line sits
+// behind the post-checkout teardown the runner appends to every job — roughly
+// forty lines of git-config noise. A 4 KiB tail does not reach past it, and a
+// classifier that cannot see the decisive line answers "genuine" — safe, but
+// the whole feature off.
 const DefaultChecksClassifyBytes = 64 * 1024
 
 const (
@@ -642,7 +699,7 @@ func evaluateChecksFailure(checks []CheckRecord, headSHA string, now time.Time, 
 		}
 		// A skipped check is not a failure to triage, and cifault would refuse
 		// the conclusion; it is passed over here as the gate passes over it.
-		if check.Status != CheckSuccess && check.Status != CheckSkipped {
+		if checkFailed(check.Status) {
 			failure.Failed = append(failure.Failed, check)
 		}
 	}
@@ -656,14 +713,20 @@ func evaluateChecksFailure(checks []CheckRecord, headSHA string, now time.Time, 
 	return failure, true
 }
 
+// checkFailed reports whether a finished check's status is a failure to act
+// on: anything but a success or a skip.
+func checkFailed(status CheckStatus) bool {
+	return status != CheckSuccess && status != CheckSkipped
+}
+
 // Findings renders the failure for the worker: what failed, what this module
 // decided each red meant, and the tail of the logs it read.
 //
 // THE TRIAGE IS IN THE PROMPT, not only in the engine's own decision. A worker
-// handed six red contexts on a day the fleet was unwell spends its round
-// guessing which of them is its problem — that is what happened on 2026-09-12.
-// Naming the infrastructure faults explicitly, and telling the worker not to
-// chase them, is the cheapest part of go-quicbaas#898.
+// handed several red contexts while the runners are failing would spend its
+// round guessing which of them is its problem. Naming the infrastructure faults
+// explicitly, and telling the worker not to chase them, is the cheapest part of
+// go-quicbaas#898.
 //
 // ONLY THE CHANGE'S OWN REDS ARE NAMED AND QUOTED. A void or host-defect check
 // is being handled without the worker, so quoting its log would hand it a

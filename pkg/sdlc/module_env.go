@@ -27,10 +27,9 @@ import (
 // from wherever the code actually lives — here, the forge. `go build` in a
 // fresh container asks the public proxy for github.com/<owner>/<repo>, is told
 // it does not exist, and the whole verification fails before one line of the
-// worker's change compiles. Measured on go-quicbaas#53 (2026-09-21): three
-// review rounds of an identical dependency-resolution failure, escalated as if
-// the work were at fault. The first two factory projects never hit it because
-// neither depends on a private module.
+// worker's change compiles. Every review round then repeats the same
+// dependency-resolution failure, and the task escalates as if the work were at
+// fault.
 //
 // THE MECHANISM IS THE ONE THE HANDBOOK PRESCRIBES for containers
 // (dependency-resolution.md §6): GOPRIVATE for the owner's modules, so the
@@ -84,8 +83,8 @@ func (p ModulePolicy) GoPrivate() string {
 //
 // The rewrite target is derived from the project's own repository URL — the
 // same scheme, host, port and owner, with the repository name removed — so a
-// project reached over ssh://git@forge:2222/owner/repo.git has its siblings
-// reached at ssh://git@forge:2222/owner/. A repository URL the derivation
+// project reached over ssh://git@forge:2022/owner/repo.git has its siblings
+// reached at ssh://git@forge:2022/owner/. A repository URL the derivation
 // cannot read is an error, not a silent no-op: a worker that then fails
 // verification would be charged for a misconfiguration.
 func ModuleEnv(policy ModulePolicy, repoURL string) (map[string]string, error) {

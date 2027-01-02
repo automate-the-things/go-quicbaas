@@ -66,7 +66,7 @@ func TestBarrierEnableEncryptionRoundTrip_SystemRequestReachesSystemTool(t *test
 
 	resp, err := tr.BarrierEnableEncryption(context.Background(), &qrdbtransport.BarrierEnableEncryptionRequest{
 		Strategy:        "passphrase",
-		Mechanism:       "copy",
+		Mechanism:       string(qrdbsdk.MechanismInPlace),
 		Availability:    string(qrdbsdk.AvailabilityOnline),
 		Passphrase:      []byte("correct horse battery staple"),
 		ShamirThreshold: 2,
@@ -74,18 +74,18 @@ func TestBarrierEnableEncryptionRoundTrip_SystemRequestReachesSystemTool(t *test
 	})
 	require.NoError(t, err)
 
-	assert.Equal(t, "encryption enabled", resp.Status)
+	assert.Equal(t, "migration_started", resp.Status)
 	assert.Equal(t, []string{systemEnableEncryptionTool}, reached())
 	assert.Empty(t, fake.gotEnableEncTenantID, "the system tool must migrate the system barrier")
 	assert.Equal(t, qrdbsdk.StrategyID("passphrase"), fake.gotEnableEncOpts.TargetStrategy)
-	assert.Equal(t, qrdbsdk.MigrationMechanism("copy"), fake.gotEnableEncOpts.Mechanism)
+	assert.Equal(t, qrdbsdk.MechanismInPlace, fake.gotEnableEncOpts.Mechanism)
 	assert.Equal(t, qrdbsdk.AvailabilityOnline, fake.gotEnableEncOpts.Availability)
 	assert.Equal(t, 2, fake.gotEnableEncOpts.ShamirThreshold)
 	assert.Equal(t, 3, fake.gotEnableEncOpts.ShamirTotal)
 	assert.Equal(t, []byte("correct horse battery staple"), fake.gotEnableEncSecret)
 }
 
-func TestBarrierEnableEncryptionRoundTrip_TenantRequestReachesTenantToolOnly(t *testing.T) {
+func TestBarrierEnableEncryptionRoundTrip_TenantRequestCarriesTenantID(t *testing.T) {
 	fake := &fakeBarrierService{}
 	tr, reached := enableEncryptionRoundTrip(t, fake)
 
@@ -97,10 +97,10 @@ func TestBarrierEnableEncryptionRoundTrip_TenantRequestReachesTenantToolOnly(t *
 	})
 	require.NoError(t, err)
 
-	assert.Equal(t, "encryption enabled", resp.Status)
-	assert.Equal(t, []string{tenantEnableEncryptionTool}, reached(),
-		"a tenant request must never reach the system tool")
-	assert.Equal(t, "t1", fake.gotEnableEncTenantID)
+	assert.Equal(t, "migration_started", resp.Status)
+	assert.Equal(t, []string{systemEnableEncryptionTool}, reached(),
+		"a tenant request goes to the one enable-encryption tool the node serves asynchronously")
+	assert.Equal(t, "t1", fake.gotEnableEncTenantID, "the tool must migrate the tenant barrier named by tenant_id")
 	assert.Equal(t, qrdbsdk.StrategyID("shamir"), fake.gotEnableEncOpts.TargetStrategy)
 	assert.Equal(t, qrdbsdk.MechanismSwap, fake.gotEnableEncOpts.Mechanism)
 	assert.Equal(t, qrdbsdk.AvailabilityOnline, fake.gotEnableEncOpts.Availability)

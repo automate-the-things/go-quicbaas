@@ -267,13 +267,19 @@ type CreateTenantRequest struct {
 	// DisplayName is the human-readable display name.
 	DisplayName string `json:"display_name,omitempty"`
 
-	// Description is an optional description.
+	// Description is not stored by a tenant: a create that sets it is
+	// refused with TenantFieldNotStoredError.
 	Description string `json:"description,omitempty"`
 
-	// Settings contains tenant-specific settings.
+	// Settings contains tenant-specific settings: max_users, mfa_required
+	// and display_name. The embedded and gRPC transports store any other
+	// entry as a named network, a name with its CIDR block. They refuse as
+	// invalid input a max_users or mfa_required that does not parse and a
+	// named network that is not a CIDR block.
 	Settings map[string]string `json:"settings,omitempty"`
 
-	// Metadata contains additional metadata.
+	// Metadata is not stored by a tenant: a create that sets it is refused
+	// with TenantFieldNotStoredError.
 	Metadata map[string]string `json:"metadata,omitempty"`
 
 	// IsolationType selects the engine isolation strategy for the tenant's
@@ -304,7 +310,11 @@ type UpdateTenantRequest struct {
 	// Description is an optional description.
 	Description string `json:"description,omitempty"`
 
-	// Settings contains tenant-specific settings.
+	// Settings contains tenant-specific settings: max_users, mfa_required
+	// and display_name. The embedded and gRPC transports store any other
+	// entry as a named network, a name with its CIDR block. They refuse as
+	// invalid input a max_users or mfa_required that does not parse and a
+	// named network that is not a CIDR block.
 	Settings map[string]string `json:"settings,omitempty"`
 
 	// Metadata contains additional metadata.
@@ -375,6 +385,11 @@ func (c *tenantClient) Create(ctx context.Context, req *CreateTenantRequest) (*T
 
 	if ctx == nil {
 		return nil, errors.NewInvalidInput("iam.tenant.Create", "context is required")
+	}
+
+	// Refuse whole, before dispatch, a field no server stores (#3524).
+	if err := iamcore.CheckTenantFieldsStored(req.Description != "", len(req.Metadata) > 0, false); err != nil {
+		return nil, err
 	}
 
 	resp, err := c.transport.Request(ctx, tenantServiceName, "Create", req)
@@ -537,9 +552,10 @@ func parseListTenantsResponse(resp interface{}) (*ListTenantsResponse, error) {
 			for _, t := range tenants {
 				if tenantMap, ok := t.(map[string]interface{}); ok {
 					tenant, err := parseTenantResponse(tenantMap)
-					if err == nil && tenant != nil {
-						listResp.Tenants = append(listResp.Tenants, *tenant)
+					if err != nil {
+						return nil, err
 					}
+					listResp.Tenants = append(listResp.Tenants, *tenant)
 				}
 			}
 		case []*Tenant:
@@ -561,6 +577,9 @@ func parseListTenantsResponse(resp interface{}) (*ListTenantsResponse, error) {
 		}
 		if v, ok := pagination["next_page_token"].(string); ok {
 			listResp.Pagination.NextPageToken = v
+		}
+		if v, ok := pagination["has_more"].(bool); ok {
+			listResp.Pagination.HasMore = v
 		}
 	}
 
@@ -616,8 +635,18 @@ func parseTenantResponse(resp interface{}) (*Tenant, error) {
 	if v, ok := respMap["description"].(string); ok {
 		tenant.Description = v
 	}
-	if v, ok := respMap["status"].(string); ok {
-		tenant.Status = parseTenantStatus(v)
+	// A status the SDK does not recognize fails the read closed: it is never
+	// read back as active (#1518).
+	if raw, ok := respMap["status"]; ok && raw != nil {
+		v, isString := raw.(string)
+		if !isString {
+			return nil, &UnknownEnumValueError{Enum: "tenant status", Value: fmt.Sprint(raw)}
+		}
+		status, err := parseTenantStatus(v)
+		if err != nil {
+			return nil, err
+		}
+		tenant.Status = status
 	}
 	if v, ok := respMap["settings"].(map[string]string); ok {
 		tenant.Settings = v
@@ -678,20 +707,24 @@ func parseTenantResponse(resp interface{}) (*Tenant, error) {
 	return tenant, nil
 }
 
-// parseTenantStatus parses a tenant status string.
-func parseTenantStatus(s string) TenantStatus {
-	switch s {
-	case "active":
-		return TenantStatusActive
-	case "suspended":
-		return TenantStatusSuspended
-	case "pending":
-		return TenantStatusUnspecified
-	case "deleted":
-		return TenantStatusDeleted
-	default:
-		return TenantStatusActive
+// tenantStatusByName maps every tenant status name the SDK recognizes. An
+// empty status is absent, not unknown.
+var tenantStatusByName = map[string]TenantStatus{
+	"":          TenantStatusUnspecified,
+	"active":    TenantStatusActive,
+	"suspended": TenantStatusSuspended,
+	"pending":   TenantStatusUnspecified,
+	"deleted":   TenantStatusDeleted,
+}
+
+// parseTenantStatus parses a tenant status string. A name it does not
+// recognize returns UnknownEnumValueError, so a caller fails closed (#1518).
+func parseTenantStatus(s string) (TenantStatus, error) {
+	status, ok := tenantStatusByName[s]
+	if !ok {
+		return TenantStatusUnspecified, &UnknownEnumValueError{Enum: "tenant status", Value: s}
 	}
+	return status, nil
 }
 
 // parseTime parses a time string.

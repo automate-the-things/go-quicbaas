@@ -176,29 +176,40 @@ const (
 	// succeeds.
 	FaultAccountBreakerTripped = "account_breaker_tripped"
 
+	// FaultConsumptionPending is a turn refused before it reached the
+	// backend because an earlier turn's consumption is not in the ledger,
+	// so the spend cap cannot be read. It requeues, and it is never charged:
+	// nothing the work does causes a ledger write to fail.
+	FaultConsumptionPending = "consumption_pending"
+
+	// FaultSpendCheckUnavailable is a turn refused before it reached the
+	// backend because the account record or the spend ledger could not be
+	// read, so the spend cap could not be checked. It requeues, and it is
+	// never charged: nothing the work does makes a store read fail.
+	FaultSpendCheckUnavailable = "spend_check_unavailable"
+
 	// FaultForgeUnreachable is a forge that did not answer a call the job
 	// needed: no response inside the call's deadline, a dropped connection,
 	// or a gateway reporting the forge behind it unavailable, still so after
 	// the adapter's own bounded retry and state reconciliation.
 	//
-	// IT IS THE FORGE'S HOST, NOT THE WORK. Measured on the burn-in node: a
-	// Gitea under CI load missed the client deadline on a listing, a pull
-	// request read and a merge, and answered in ~70 ms moments later — and
-	// the merge had in fact landed. Charging those attempts spent the task's
-	// budget on the forge's load. It requeues, bounded like every other
-	// requeueing class, because a loaded forge recovers on its own.
+	// IT IS THE FORGE'S HOST, NOT THE WORK. A forge under load can miss the
+	// client deadline on a listing, a pull request read or a merge, answer
+	// normally moments later, and even have landed the merge it did not
+	// answer. Charging those attempts would spend the task's budget on the
+	// forge's load. It requeues, bounded like every other requeueing class,
+	// because a loaded forge recovers on its own.
 	FaultForgeUnreachable = "forge_unreachable"
 
 	// FaultAgentInterrupted is a worker turn the fleet node stopped serving
 	// while it was in flight: the agent shut down or restarted, or the
 	// transport to it was lost (go-quicbaas#1064).
 	//
-	// IT IS THE FLEET'S INFRASTRUCTURE, NOT THE WORK. Measured on the burn-in
-	// node: stopping quicbaas-agent during a deploy closed a live worker's
-	// stream mid-prompt and the job was charged, so every routine agent
-	// restart spent an attempt of whatever it was running. It requeues,
-	// bounded like every other requeueing class, so a task whose own turns
-	// keep taking its host down still reaches a person — and, unlike the
+	// IT IS THE FLEET'S INFRASTRUCTURE, NOT THE WORK. Stopping quicbaas-agent
+	// during a deploy closes a live worker's stream mid-prompt; charged, every
+	// routine agent restart would spend an attempt of whatever it was
+	// running. It requeues, bounded like every other requeueing class, so a
+	// task whose own turns keep taking its host down still reaches a person — and, unlike the
 	// others, the attempt that reaches the bound is refunded too (see
 	// faultsNeverCharged): the park stops the retries, and nothing about an
 	// agent going away is evidence against the work.
@@ -280,14 +291,13 @@ const (
 	// fault reaches the control plane as SpawnFaultEvidence attached by the
 	// agent to its gRPC status, and wrapRemoteSpawnFault rebuilds the class
 	// from it. An agent that is not listening attaches nothing, so the failure
-	// arrived as a bare Unavailable, matched no class, and was charged as a
-	// failure of the WORK — which is the opposite of the truth: no session was
-	// created, no container started and no token spent.
+	// arrives as a bare Unavailable. Without a class of its own it would be
+	// charged as a failure of the WORK — which is the opposite of the truth:
+	// no session was created, no container started and no token spent.
 	//
-	// Measured on the burn-in node during a deploy: three tasks were dispatched
-	// in the window between the daemon accepting work and the agent finishing
-	// registration, each was dispatched twice, and all three went from 4 of 6
-	// attempts to 6 of 6 and failed. Nothing about the work was wrong.
+	// The window is ordinary: during a deploy the daemon accepts work before
+	// the agent has finished registration, and a task dispatched in between
+	// must not lose attempts to the restart alone.
 	FaultFleetNodeUnreachable = "agent_unreachable"
 
 	// FaultUntrustedSigner is a push the publisher refused because the
@@ -296,10 +306,9 @@ const (
 	//
 	// It is an operator fault, parked on its first occurrence. The factory
 	// never rewrites a pushed branch to re-sign a commit, so another attempt
-	// refuses identically: before this class, go-luks2 task 143c280a spent
-	// its attempts on PR #194's pre-rotation commits (2026-09-25). A person
-	// records the key in the project's trusted signing history, or replaces
-	// the commit, and readmits.
+	// refuses identically and only spends the budget. A person records the
+	// key in the project's trusted signing history, or replaces the commit,
+	// and readmits.
 	FaultUntrustedSigner = "untrusted_signer"
 
 	// FaultConfigError is work the operator's configuration refuses to run:
@@ -308,11 +317,9 @@ const (
 	//
 	// An operator fault, parked for a person. The allowlist is daemon
 	// configuration and the binding is the tenant's, so no attempt can change
-	// either: before this class the guard refused the command only after a
-	// paid worker turn, and charged the attempt for it, three times over
-	// (go-blockstore tasks 41a680e0 and b9f897ca, twelve refusals,
-	// 2026-09-25). The runner now refuses before it spawns anything, and the
-	// guard's refusal is this class wherever it surfaces.
+	// either. The runner refuses before it spawns anything, so no worker turn
+	// is paid for a command that cannot run, and the guard's refusal is this
+	// class wherever it surfaces.
 	FaultConfigError = "config_error"
 )
 
@@ -370,6 +377,8 @@ var resolverFaultClasses = map[string]bool{
 	FaultProjectCapacityExceeded:  true,
 	FaultAccountQuotaExhausted:    true,
 	FaultAccountBreakerTripped:    true,
+	FaultConsumptionPending:       true,
+	FaultSpendCheckUnavailable:    true,
 	FaultForgeUnreachable:         true,
 	FaultAgentInterrupted:         true,
 }
@@ -410,6 +419,8 @@ var faultClassMeanings = map[string]string{
 	FaultProjectCapacityExceeded:  "the project's concurrency budget was already fully held",
 	FaultAccountQuotaExhausted:    "the account's configured spend cap for the window is spent",
 	FaultAccountBreakerTripped:    "the account's circuit breaker took it out of service after repeated failures",
+	FaultConsumptionPending:       "an earlier turn's token use could not yet be written to the spend ledger, so the cap could not be checked and no turn ran",
+	FaultSpendCheckUnavailable:    "the account or spend ledger could not be read before the turn, so the cap could not be checked and no turn ran",
 	FaultForgeUnreachable:         "the forge did not answer a call the job needed, even after bounded retries",
 	FaultAgentInterrupted:         "the fleet node stopped serving the worker's turn: it shut down, restarted or lost its connection",
 	FaultWorkspaceUnfit: "the workspace the work needed was not fit: no checkout, an empty one, " +
@@ -458,7 +469,9 @@ var faultsNeedingAHuman = map[string]bool{
 // the park is the backstop, and a person readmits the task once the fleet is
 // healthy with its budget intact.
 var faultsNeverCharged = map[string]bool{
-	FaultAgentInterrupted: true,
+	FaultAgentInterrupted:      true,
+	FaultConsumptionPending:    true,
+	FaultSpendCheckUnavailable: true,
 }
 
 // faultRequeues reports whether a fault of this class puts the task back in
@@ -594,6 +607,10 @@ func classifyEnvironmentFault(err error) (EnvironmentFault, bool) {
 			Reason:         breakerTrippedReason(err),
 			RetryNotBefore: breakerTrippedRetryAt(err),
 		}, true
+	case errors.Is(err, ErrConsumptionPending):
+		return EnvironmentFault{Class: FaultConsumptionPending, Reason: consumptionPendingReason(err)}, true
+	case errors.Is(err, ErrSpendCheckUnavailable):
+		return EnvironmentFault{Class: FaultSpendCheckUnavailable, Reason: spendCheckUnavailableReason(err)}, true
 
 	case errors.Is(err, ErrProjectCapacityExceeded):
 		return EnvironmentFault{
@@ -842,6 +859,40 @@ func quotaExhaustedReason(err error) string {
 	}
 	b.WriteString(".")
 	return b.String()
+}
+
+// consumptionPendingReason explains a turn refused because an earlier
+// turn's consumption is not yet in the spend ledger.
+func consumptionPendingReason(err error) string {
+	var pending *ConsumptionPendingError
+	if !errors.As(err, &pending) {
+		return "an earlier turn's token use could not yet be written to the spend ledger, " +
+			"so the spend cap could not be checked. No turn ran and this attempt was not charged; " +
+			"the task is retried once the spend ledger accepts writes again."
+	}
+	var b strings.Builder
+	b.WriteString("the token use of ")
+	b.WriteString(strconv.Itoa(pending.Pending))
+	b.WriteString(" earlier turn(s)")
+	if pending.AccountID != "" {
+		b.WriteString(" on pooled account ")
+		b.WriteString(strconv.Quote(pending.AccountID))
+	}
+	b.WriteString(" could not yet be written to the spend ledger, so the spend cap could not be checked. ")
+	b.WriteString("No turn ran and this attempt was not charged; the task is retried once the spend ledger accepts writes again.")
+	return b.String()
+}
+
+// spendCheckUnavailableReason explains a turn refused because the account
+// record or the spend ledger could not be read before it.
+func spendCheckUnavailableReason(err error) string {
+	const tail = "No turn ran and this attempt was not charged; the task is retried."
+	var unavailable *SpendCheckUnavailableError
+	if !errors.As(err, &unavailable) || unavailable.AccountID == "" {
+		return "the account or spend ledger could not be read before the turn, so the spend cap could not be checked. " + tail
+	}
+	return "pooled account " + strconv.Quote(unavailable.AccountID) +
+		" or its spend ledger could not be read before the turn, so the spend cap could not be checked. " + tail
 }
 
 // breakerTrippedRetryAt is when an open breaker admits its next trial. A
@@ -1346,7 +1397,7 @@ func applyConclusion(task *Task, c attemptConclusion, now time.Time) TaskConclus
 	// THE RUNNER'S OWN JUDGEMENT COMES FIRST — ahead of the reaper's death,
 	// ahead of the fault classes, ahead of the budget. A park says another
 	// attempt would run the same prompt against the same unanswered
-	// question; requeueing it anyway is the loop go-quicbaas#787 measured.
+	// question; requeueing it anyway is an endless loop (go-quicbaas#787).
 	//
 	// AHEAD OF THE DEATH IS THE PART THAT IS EASY TO GET WRONG, and getting
 	// it wrong loses the judgement across a crash rather than within a run.
@@ -1388,9 +1439,8 @@ func applyConclusion(task *Task, c attemptConclusion, now time.Time) TaskConclus
 		// finally answers, the readmission meets a task with nothing left and
 		// needs a second manual step to move.
 		//
-		// Measured on the burn-in fleet (2026-09-14): three go-luks2 tasks sat
-		// at seven charged attempts against a default budget of three, having
-		// spent them asking the owner rulings that were never answered.
+		// Without the refund, a task that asks more often than its budget
+		// allows is spent on questions alone.
 		if ParkAwaitsAnAnswer(c.park.Kind) {
 			task.QuestionAttempts++
 		}

@@ -29,6 +29,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcp-go/server/servertest"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
@@ -42,16 +43,23 @@ type mcpToolExpectation struct {
 	wantTool string
 	// assertArgs runs custom assertions on the decoded tool arguments.
 	assertArgs func(t *testing.T, args map[string]interface{})
-	// result is the JSON object the tool returns inside its text content.
+	// result is the JSON value the tool returns inside its text content.
 	// When toolError is true the result text is surfaced as a tool error.
-	result    map[string]interface{}
+	result    interface{}
 	toolError bool
 	// toolErrorCode, when set, is sent as the tool error's structured
 	// content in the {"code": N} shape the quicbaas server emits.
 	toolErrorCode int
+	// toolErrorStructured, when set, is sent as the tool error's structured
+	// content instead of the flat {"code": N} shape (for example the nested
+	// {"error": {...}} envelope go-qrdb's native tools emit).
+	toolErrorStructured interface{}
 	// rawText overrides result with a literal text content payload
 	// (used to test malformed/non-JSON responses).
 	rawText string
+	// opts are extra options of the transport, such as the plaintext
+	// opt-in a tool whose arguments carry a secret needs over http.
+	opts []Option
 }
 
 // newFakeMCPServer starts a real in-process MCP server answering the
@@ -75,7 +83,10 @@ func newFakeMCPServer(t *testing.T, exp mcpToolExpectation) (*Transport, func())
 		}
 		if exp.toolError {
 			result := mcpgo.NewToolResultError(text)
-			if exp.toolErrorCode != 0 {
+			switch {
+			case exp.toolErrorStructured != nil:
+				result.StructuredContent = exp.toolErrorStructured
+			case exp.toolErrorCode != 0:
 				result.StructuredContent = map[string]interface{}{"code": exp.toolErrorCode}
 			}
 			return result, nil
@@ -83,9 +94,9 @@ func newFakeMCPServer(t *testing.T, exp mcpToolExpectation) (*Transport, func())
 		return mcpgo.NewToolResultText(text), nil
 	})
 
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 
-	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
+	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second}, exp.opts...)
 	if err != nil {
 		httpSrv.Close()
 		t.Fatalf("failed to create transport: %v", err)

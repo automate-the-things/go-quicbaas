@@ -17,9 +17,13 @@ package helpers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,6 +46,14 @@ var dataPlaneAuth = newPrincipalRegistry(dataPlanePrincipalName, enrollDataPlane
 func AuthDataPlane(t *testing.T, baseURL string) string {
 	t.Helper()
 	return dataPlaneAuth.mustBearer(t, baseURL)
+}
+
+// DataPlaneTenantID is the tenant the data-plane principal of baseURL's
+// cluster belongs to, enrolling the principal first if no test has yet.
+func DataPlaneTenantID(t *testing.T, baseURL string) string {
+	t.Helper()
+	dataPlaneAuth.mustBearer(t, baseURL)
+	return dataPlaneAuth.tenantID(baseURL)
 }
 
 // ReleaseDataPlaneTenants deletes the tenants AuthDataPlane,
@@ -83,8 +95,8 @@ func NewDataPlaneHTTPClient(t *testing.T, timeout time.Duration) *http.Client {
 }
 
 // enrollDataPlanePrincipal has the system admin provision a tenant for this
-// suite process (ProvisionTenant); that tenant's admin then creates a role in
-// it holding exactly dataplane.Permissions and a PIV user bound to that role.
+// suite process (ProvisionTenant), then create a role in it holding exactly
+// dataplane.Permissions and a PIV user bound to that role.
 // The tenant is unique per process so suite packages running against one
 // cluster never share or collide on a principal.
 func enrollDataPlanePrincipal(ctx context.Context, baseURL string) (*enrolledPrincipal, error) {
@@ -93,32 +105,89 @@ func enrollDataPlanePrincipal(ctx context.Context, baseURL string) (*enrolledPri
 		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "system admin login", Cause: err}
 	}
 
-	// The system admin only provisions the tenant. Everything inside it is
-	// done by the tenant's own admin, whose bearer is bound to the tenant.
+	// The system admin provisions the tenant, then creates the data-plane
+	// role, enrolls its PIV user and binds the role (go-quicbaas#2212).
 	tenantID := dataplane.TenantPrefix + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-	tenant, err := ProvisionTenant(ctx, baseURL, tenantID, systemBearer)
-	if err != nil {
+	if _, err := ProvisionTenant(ctx, baseURL, tenantID, systemBearer); err != nil {
 		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "provision tenant", TenantID: tenantID, Cause: err}
 	}
 
-	role := map[string]interface{}{
-		"id":          dataplane.RoleID,
-		"name":        dataplane.RoleID,
-		"permissions": dataplane.Permissions,
-	}
-	if _, err := postJSON(ctx, baseURL+"/api/v1/tenants/"+tenantID+"/roles", tenant.AdminBearer, role); err != nil {
+	roleID, err := ensureDataPlaneRole(ctx, baseURL, tenantID, systemBearer)
+	if err != nil {
 		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "create role", TenantID: tenantID, Cause: err}
 	}
 
-	userID, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, tenant.AdminBearer)
+	_, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, tenantAdminPrincipal, roleID, systemBearer)
 	if err != nil {
 		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "enroll PIV user", TenantID: tenantID, Cause: err}
 	}
 
-	binding := map[string]interface{}{"role_id": dataplane.RoleID}
-	if _, err := postJSON(ctx, baseURL+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/roles", tenant.AdminBearer, binding); err != nil {
-		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "bind role to user " + userID, TenantID: tenantID, Cause: err}
+	return &enrolledPrincipal{tenantID: tenantID, certPEM: certPEM, keyPEM: keyPEM}, nil
+}
+
+// DataPlaneRoleMismatchError reports that the role id the data-plane
+// principal needs already names a role that is not the data-plane role of its
+// tenant, so reusing it would bind the principal to the wrong grant.
+type DataPlaneRoleMismatchError struct {
+	// RoleID is the id that already exists.
+	RoleID string
+
+	// TenantID is the tenant the role was wanted in.
+	TenantID string
+
+	// OwnerTenantID is the tenant the existing role belongs to.
+	OwnerTenantID string
+
+	// Permissions are the existing role's permissions.
+	Permissions []string
+}
+
+func (e *DataPlaneRoleMismatchError) Error() string {
+	return "role " + e.RoleID + " already exists in tenant " + e.OwnerTenantID +
+		" with permissions [" + strings.Join(e.Permissions, " ") + "], want tenant " +
+		e.TenantID + " with [" + strings.Join(dataplane.Permissions, " ") + "]"
+}
+
+// ensureDataPlaneRole creates the data-plane role in tenantID and returns its
+// id. A 409 means the id is already claimed: the existing role is reused when
+// it is this tenant's role holding exactly dataplane.Permissions (an earlier
+// attempt that created it before failing a later step), and refused otherwise.
+func ensureDataPlaneRole(ctx context.Context, baseURL, tenantID, bearer string) (string, error) {
+	roleID := dataplane.TenantRoleID(tenantID)
+	role := map[string]interface{}{
+		"id":          roleID,
+		"name":        dataplane.RoleID,
+		"permissions": dataplane.Permissions,
+	}
+	rolesURL := baseURL + "/api/v1/tenants/" + tenantID + "/roles"
+	_, err := postJSON(ctx, rolesURL, bearer, role)
+	var status *AuthBadStatusError
+	if err == nil || !errors.As(err, &status) || status.Status != http.StatusConflict {
+		return roleID, err
 	}
 
-	return &enrolledPrincipal{tenantID: tenantID, certPEM: certPEM, keyPEM: keyPEM}, nil
+	body, gerr := getJSON(ctx, rolesURL+"/"+url.PathEscape(roleID), bearer)
+	if gerr != nil {
+		return "", errors.Join(err, gerr)
+	}
+	var existing struct {
+		TenantID    string   `json:"tenant_id"`
+		Permissions []string `json:"permissions"`
+	}
+	if uerr := json.Unmarshal(body, &existing); uerr != nil {
+		return "", &AuthError{Op: "decode role", URL: rolesURL + "/" + roleID, Cause: uerr}
+	}
+	want := slices.Clone(dataplane.Permissions)
+	got := slices.Clone(existing.Permissions)
+	slices.Sort(want)
+	slices.Sort(got)
+	if existing.TenantID != tenantID || !slices.Equal(got, want) {
+		return "", &DataPlaneRoleMismatchError{
+			RoleID:        roleID,
+			TenantID:      tenantID,
+			OwnerTenantID: existing.TenantID,
+			Permissions:   existing.Permissions,
+		}
+	}
+	return roleID, nil
 }

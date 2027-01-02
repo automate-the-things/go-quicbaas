@@ -23,6 +23,7 @@ import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 )
 
 // SecretsServer wraps the Secrets service for gRPC endpoints.
@@ -42,6 +43,10 @@ func NewSecretsServer(secretsSvc service.SecretsService, log *logger.Logger) *Se
 
 // StoreSecret stores a secret with optional metadata and encryption.
 func (s *SecretsServer) StoreSecret(ctx context.Context, req *pb.StoreSecretRequest) (*pb.StoreSecretResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.StoreSecret")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.Debug("Processing StoreSecret request")
 
 	if req.Name == "" {
@@ -82,6 +87,10 @@ func (s *SecretsServer) StoreSecret(ctx context.Context, req *pb.StoreSecretRequ
 
 // GetSecret retrieves the latest version of a secret.
 func (s *SecretsServer) GetSecret(ctx context.Context, req *pb.GetSecretRequest) (*pb.GetSecretResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.GetSecret")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.WithField("secret_id", req.SecretId).Debug("Processing GetSecret request")
 
 	if req.SecretId == "" {
@@ -110,6 +119,10 @@ func (s *SecretsServer) GetSecret(ctx context.Context, req *pb.GetSecretRequest)
 
 // ListSecrets returns all secrets accessible to the authenticated user.
 func (s *SecretsServer) ListSecrets(ctx context.Context, req *pb.ListSecretsRequest) (*pb.ListSecretsResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.ListSecrets")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.Debug("Processing ListSecrets request")
 
 	svcReq := &service.ListSecretsRequest{
@@ -147,6 +160,10 @@ func (s *SecretsServer) ListSecrets(ctx context.Context, req *pb.ListSecretsRequ
 
 // DeleteSecret permanently removes a secret and all its versions.
 func (s *SecretsServer) DeleteSecret(ctx context.Context, req *pb.DeleteSecretRequest) (*pb.DeleteSecretResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.DeleteSecret")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.WithField("secret_id", req.SecretId).Info("Processing DeleteSecret request")
 
 	if req.SecretId == "" {
@@ -172,6 +189,10 @@ func (s *SecretsServer) DeleteSecret(ctx context.Context, req *pb.DeleteSecretRe
 
 // GetSecretVersion retrieves a specific version of a secret.
 func (s *SecretsServer) GetSecretVersion(ctx context.Context, req *pb.GetSecretVersionRequest) (*pb.GetSecretVersionResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.GetSecretVersion")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.WithFields(map[string]interface{}{"secret_id": req.SecretId, "version": req.Version}).Debug("Processing GetSecretVersion request")
 
 	if req.SecretId == "" {
@@ -201,6 +222,10 @@ func (s *SecretsServer) GetSecretVersion(ctx context.Context, req *pb.GetSecretV
 
 // ListSecretVersions returns all versions of a secret.
 func (s *SecretsServer) ListSecretVersions(ctx context.Context, req *pb.ListSecretVersionsRequest) (*pb.ListSecretVersionsResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.ListSecretVersions")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.WithField("secret_id", req.SecretId).Debug("Processing ListSecretVersions request")
 
 	if req.SecretId == "" {
@@ -233,6 +258,10 @@ func (s *SecretsServer) ListSecretVersions(ctx context.Context, req *pb.ListSecr
 
 // RollbackSecret rolls back to a previous version of a secret.
 func (s *SecretsServer) RollbackSecret(ctx context.Context, req *pb.RollbackSecretRequest) (*pb.RollbackSecretResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.RollbackSecret")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.WithFields(map[string]interface{}{"secret_id": req.SecretId, "target_version": req.TargetVersion}).Info("Processing RollbackSecret request")
 
 	if req.SecretId == "" {
@@ -262,6 +291,10 @@ func (s *SecretsServer) RollbackSecret(ctx context.Context, req *pb.RollbackSecr
 
 // RotateSecret manually rotates a secret to a new value.
 func (s *SecretsServer) RotateSecret(ctx context.Context, req *pb.RotateSecretRequest) (*pb.RotateSecretResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.RotateSecret")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.WithField("secret_id", req.SecretId).Info("Processing RotateSecret request")
 
 	if req.SecretId == "" {
@@ -293,6 +326,10 @@ func (s *SecretsServer) RotateSecret(ctx context.Context, req *pb.RotateSecretRe
 
 // SetRotationPolicy sets or updates the automatic rotation policy.
 func (s *SecretsServer) SetRotationPolicy(ctx context.Context, req *pb.SetRotationPolicyRequest) (*pb.SetRotationPolicyResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.SetRotationPolicy")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.WithField("secret_id", req.SecretId).Debug("Processing SetRotationPolicy request")
 
 	if req.SecretId == "" {
@@ -327,6 +364,10 @@ func (s *SecretsServer) SetRotationPolicy(ctx context.Context, req *pb.SetRotati
 
 // GetRotationPolicy retrieves the current rotation policy for a secret.
 func (s *SecretsServer) GetRotationPolicy(ctx context.Context, req *pb.GetRotationPolicyRequest) (*pb.GetRotationPolicyResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.GetRotationPolicy")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.WithField("secret_id", req.SecretId).Debug("Processing GetRotationPolicy request")
 
 	if req.SecretId == "" {
@@ -356,6 +397,10 @@ func (s *SecretsServer) GetRotationPolicy(ctx context.Context, req *pb.GetRotati
 
 // UpdateSecretStatus enables or disables a secret.
 func (s *SecretsServer) UpdateSecretStatus(ctx context.Context, req *pb.UpdateSecretStatusRequest) (*pb.UpdateSecretStatusResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.UpdateSecretStatus")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.WithFields(map[string]interface{}{
 		"secret_id": req.SecretId,
 		"status":    req.Status.String(),
@@ -406,6 +451,10 @@ func (s *SecretsServer) UpdateSecretStatus(ctx context.Context, req *pb.UpdateSe
 
 // GetSecretsByPrefix retrieves all secrets matching a path prefix.
 func (s *SecretsServer) GetSecretsByPrefix(ctx context.Context, req *pb.GetSecretsByPrefixRequest) (*pb.GetSecretsByPrefixResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.GetSecretsByPrefix")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.WithFields(map[string]interface{}{
 		"prefix":       req.Prefix,
 		"include_data": req.IncludeData,
@@ -455,7 +504,10 @@ func (s *SecretsServer) WatchSecretsByPrefix(req *pb.WatchSecretsRequest, stream
 		"start_version": req.StartVersion,
 	}).Info("Starting WatchSecretsByPrefix stream")
 
-	ctx := stream.Context()
+	ctx, err := namedTenantContext(stream.Context(), "grpc.WatchSecretsByPrefix")
+	if err != nil {
+		return err
+	}
 
 	svcReq := &service.WatchSecretsRequest{
 		Prefix:       req.Prefix,
@@ -570,13 +622,50 @@ func convertSecretRotationPolicy(policy *service.SecretRotationPolicy) (*pb.Secr
 		return nil, err
 	}
 
-	return &pb.SecretRotationPolicy{
-		Enabled:         policy.Enabled,
-		IntervalSeconds: int64(policy.Interval.Seconds()),
-		NextRotation:    policy.NextRotation.Unix(),
-		RetainVersions:  retainVersions,
-		RotationLambda:  policy.RotationLambda,
-	}, nil
+	out := &pb.SecretRotationPolicy{
+		Enabled:        policy.Enabled,
+		RetainVersions: retainVersions,
+		RotationLambda: policy.RotationLambda,
+	}
+	if err := SetSecretRotationTimes(out, policy.NextRotation, policy.Interval); err != nil {
+		return nil, responseRangeError("next_rotation_nanos", err)
+	}
+	return out, nil
+}
+
+// SetSecretRotationTimes writes a rotation deadline and interval into p as
+// whole seconds plus their sub-second nanoseconds, so a policy read and
+// written back keeps both to the nanosecond. A zero deadline is "not
+// scheduled": 0 and 0 on the wire.
+func SetSecretRotationTimes(p *pb.SecretRotationPolicy, next time.Time, interval time.Duration) error {
+	ivNanos, err := conv.SafeIntToInt32(int(interval % time.Second))
+	if err != nil {
+		return err
+	}
+	p.IntervalSeconds = int64(interval / time.Second)
+	p.IntervalNanos = ivNanos
+	p.NextRotation, p.NextRotationNanos = 0, 0
+	if next.IsZero() {
+		return nil
+	}
+	nextNanos, err := conv.SafeIntToInt32(next.Nanosecond())
+	if err != nil {
+		return err
+	}
+	p.NextRotation = next.Unix()
+	p.NextRotationNanos = nextNanos
+	return nil
+}
+
+// SecretRotationTimes reads the rotation deadline and interval
+// SetSecretRotationTimes wrote. A deadline of 0 and 0 is "not scheduled",
+// the zero time; the Unix epoch is not a deadline anyone sets.
+func SecretRotationTimes(p *pb.SecretRotationPolicy) (time.Time, time.Duration) {
+	interval := time.Duration(p.GetIntervalSeconds())*time.Second + time.Duration(p.GetIntervalNanos())
+	if p.GetNextRotation() == 0 && p.GetNextRotationNanos() == 0 {
+		return time.Time{}, interval
+	}
+	return time.Unix(p.GetNextRotation(), int64(p.GetNextRotationNanos())), interval
 }
 
 func convertProtoSecretRotationPolicy(policy *pb.SecretRotationPolicy) *service.SecretRotationPolicy {
@@ -584,10 +673,14 @@ func convertProtoSecretRotationPolicy(policy *pb.SecretRotationPolicy) *service.
 		return nil
 	}
 
+	// The wire carries an omitted next_rotation as zero. Zero is "unset",
+	// not the Unix epoch: the service then schedules the first rotation one
+	// interval out instead of a 1970 deadline that is due at once.
+	next, interval := SecretRotationTimes(policy)
 	return &service.SecretRotationPolicy{
 		Enabled:        policy.Enabled,
-		Interval:       time.Duration(policy.IntervalSeconds) * time.Second,
-		NextRotation:   time.Unix(policy.NextRotation, 0),
+		Interval:       interval,
+		NextRotation:   next,
 		RetainVersions: int(policy.RetainVersions),
 		RotationLambda: policy.RotationLambda,
 	}

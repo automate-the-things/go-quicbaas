@@ -38,6 +38,7 @@ import (
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcp-go/server/servertest"
 	"github.com/quic-go/quic-go/http3"
 	grpclib "google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -67,6 +68,9 @@ type adminFactorServer struct {
 	log    *logger.Logger
 	tls    adminFactorTLS
 	calls  atomic.Int64
+	// plaintextCredentials gives the plain http REST and MCP transports the
+	// opt-in for a test whose calls carry a secret in the body (#3153).
+	plaintextCredentials bool
 }
 
 func newAdminFactorServer(t *testing.T, fido2 service.FIDO2Service, cert service.CertificateService) *adminFactorServer {
@@ -176,7 +180,11 @@ func restAdminFactors(t *testing.T, s *adminFactorServer) transport.Transport {
 	server := httptest.NewServer(s.httpHandler(t))
 	t.Cleanup(server.Close)
 
-	tr, err := rest.New(&transport.Config{Address: server.URL, Timeout: 5 * time.Second}, rest.WithDefaultTenant(passkeyTenant))
+	opts := []rest.Option{rest.WithDefaultTenant(passkeyTenant)}
+	if s.plaintextCredentials {
+		opts = append(opts, rest.WithInsecurePlaintextCredentials())
+	}
+	tr, err := rest.New(&transport.Config{Address: server.URL, Timeout: 5 * time.Second}, opts...)
 	if err != nil {
 		t.Fatalf("rest.New: %v", err)
 	}
@@ -296,11 +304,11 @@ func unixAdminFactors(t *testing.T, s *adminFactorServer) transport.Transport {
 // which the SDK tests do not set.
 func (s *adminFactorServer) mcpTools() map[string]func(context.Context, map[string]any) (any, error) {
 	return map[string]func(context.Context, map[string]any) (any, error){
-		"xkms.fido2.beginAddCredential": func(ctx context.Context, _ map[string]any) (any, error) {
+		"xkms_fido2_beginAddCredential": func(ctx context.Context, _ map[string]any) (any, error) {
 			tenantID, _ := tenantctx.Lookup(ctx) // comma-ok: the caller's own tenant, as the server tool reads it
 			return s.facade.FIDO2().BeginAddCredential(ctx, tenantID)
 		},
-		"xkms.fido2.finishRegistration": func(ctx context.Context, args map[string]any) (any, error) {
+		"xkms_fido2_finishRegistration": func(ctx context.Context, args map[string]any) (any, error) {
 			tenantID, ok := args["tenant_id"].(string)
 			if !ok || tenantID == "" {
 				tenantID, _ = tenantctx.Lookup(ctx) // comma-ok: an unnamed tenant is the caller's own
@@ -347,14 +355,18 @@ func mcpAdminFactors(t *testing.T, s *adminFactorServer) transport.Transport {
 			return mcpgo.NewToolResultText(string(out)), nil
 		})
 	}
-	httpServer := mcpserver.NewTestStreamableHTTPServer(server,
+	httpServer := servertest.NewTestStreamableHTTPServer(server,
 		mcpserver.WithHTTPContextFunc(func(ctx context.Context, _ *http.Request) context.Context {
 			return s.caller(ctx)
 		}),
 	)
 	t.Cleanup(httpServer.Close)
 
-	tr, err := sdkmcp.New(&transport.Config{Address: httpServer.URL, Timeout: 5 * time.Second})
+	var opts []sdkmcp.Option
+	if s.plaintextCredentials {
+		opts = append(opts, sdkmcp.WithInsecurePlaintextCredentials())
+	}
+	tr, err := sdkmcp.New(&transport.Config{Address: httpServer.URL, Timeout: 5 * time.Second}, opts...)
 	if err != nil {
 		t.Fatalf("mcp.New: %v", err)
 	}

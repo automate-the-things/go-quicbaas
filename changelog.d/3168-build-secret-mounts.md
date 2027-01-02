@@ -1,0 +1,1 @@
+The worker and devcontainer images now take the Go and npm module caches as BuildKit secrets, never as build args, so no cache address reaches the image history; `make push-worker-image` refuses a dev-cache build, whether a `DEVCACHE_*` variable is set in the environment or the image history records one, and prints only the variable name. (#3168)

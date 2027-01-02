@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // =============================================================================
@@ -133,7 +134,7 @@ func TestHandleOrchestratorCost_NamesProjects(t *testing.T) {
 	ledger := orchestration.NewInMemoryConsumptionLedger()
 	seedCostFixture(t, ledger, qrdbsdk.SystemTenantID)
 	projects := orchestration.NewInMemoryProjectStore()
-	require.NoError(t, projects.Create(ctx, &orchestration.Project{
+	require.NoError(t, projects.Create(writerclass.WithWriter(ctx, writerclass.Record{Class: writerclass.ClassAPI}), &orchestration.Project{
 		ID: "proj-1", TenantID: qrdbsdk.SystemTenantID, Name: "go-truststrap",
 	}))
 	server.service = &MockQuicBaaSWithAgent{
@@ -349,7 +350,7 @@ func TestHandleOrchestratorCost_NarrowsToAHost(t *testing.T) {
 		entries int
 	}{
 		"unattributed": {"-", 2},
-		"elsewhere":    {"gpu-host:9091", 0},
+		"elsewhere":    {"gpu-01:9091", 0},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {

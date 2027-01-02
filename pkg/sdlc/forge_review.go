@@ -19,8 +19,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/cifault"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/cifault"
 )
 
 // =============================================================================
@@ -47,11 +47,10 @@ const DefaultReviewPollInterval = 30 * time.Second
 
 // reviewReadFailureBound is how many consecutive poll rounds may fail to
 // read the forge before a review wait gives up. A wait is a poll, and its
-// next tick is a free retry, so one failed read must not end hours of
-// waiting: on 2026-09-28 a single 401 ended four waits at once, the longest
-// 8h52m in, and charged each task an attempt. A forge that keeps failing (a
-// revoked credential) still ends the wait, after about five minutes at the
-// default poll interval.
+// next tick is a free retry, so one failed read, such as a single 401, must
+// not end hours of waiting and charge the task an attempt. A forge that keeps
+// failing (a revoked credential) still ends the wait, after about five minutes
+// at the default poll interval.
 const reviewReadFailureBound = 10
 
 // deliveryWriteAttempts bounds the re-read on a guarded-write conflict.
@@ -203,6 +202,7 @@ func (v *ReviewValidator) round(ctx context.Context, job *orchestration.JobConte
 		Reviews:             delivery.Reviews,
 		Checks:              delivery.Checks,
 		AuthorModelFamilies: agents.authorFamilies,
+		AuthorLogin:         pr.Author,
 		Draft:               delivery.PullRequest.Draft,
 		Advisory:            advisory,
 	})

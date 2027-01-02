@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/routing"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/shards"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/metrics"
 )
@@ -259,8 +260,42 @@ func (p protocol) IsJSON() bool {
 	return p == protocolJSON
 }
 
+// namedTenantMetadataKey is the incoming metadata key a caller names the
+// tenant it acts for with.
+const namedTenantMetadataKey = "x-tenant-id"
+
+// namedTenantContext resolves the tenant the caller names in x-tenant-id
+// metadata as tenantctx.ContextForTarget allows: the caller's own tenant runs
+// the call in the caller's tenant; any other tenant, for every caller
+// including the system tenant, is refused with PermissionDenied. A call that
+// names no tenant runs on ctx unchanged.
+func namedTenantContext(ctx context.Context, op string) (context.Context, error) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	values := md.Get(namedTenantMetadataKey)
+	if len(values) == 0 {
+		return ctx, nil
+	}
+	for _, v := range values[1:] {
+		if v != values[0] {
+			return ctx, status.Errorf(codes.PermissionDenied, "%s: x-tenant-id names both %q and %q", op, values[0], v)
+		}
+	}
+	if values[0] == "" {
+		return ctx, nil
+	}
+	ctx, _, err := tenantctx.ContextForTarget(ctx, op, values[0])
+	if err != nil {
+		return ctx, toProtoError(err)
+	}
+	return ctx, nil
+}
+
 // Put stores a key-value pair with optional consistency guarantees.
 func (s *Server) Put(ctx context.Context, req *pb.PutRequest) (*pb.PutResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.Put")
+	if err != nil {
+		return nil, err
+	}
 	ctx, endSpan := startGRPCSpan(ctx, "grpc.Put", map[string]interface{}{
 		"entity_type": req.EntityType,
 		"id":          req.Id,
@@ -323,6 +358,10 @@ func (s *Server) Put(ctx context.Context, req *pb.PutRequest) (*pb.PutResponse, 
 
 // Get retrieves a value by key with configurable consistency.
 func (s *Server) Get(ctx context.Context, req *pb.GetRequest) (*pb.GetResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.Get")
+	if err != nil {
+		return nil, err
+	}
 	ctx, endSpan := startGRPCSpan(ctx, "grpc.Get", map[string]interface{}{
 		"entity_type": req.EntityType,
 		"id":          req.Id,
@@ -386,6 +425,10 @@ func (s *Server) Get(ctx context.Context, req *pb.GetRequest) (*pb.GetResponse, 
 
 // Delete removes a key-value pair.
 func (s *Server) Delete(ctx context.Context, req *pb.DeleteRequest) (*pb.DeleteResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.Delete")
+	if err != nil {
+		return nil, err
+	}
 	ctx, endSpan := startGRPCSpan(ctx, "grpc.Delete", map[string]interface{}{
 		"entity_type": req.EntityType,
 		"id":          req.Id,
@@ -436,6 +479,10 @@ func (s *Server) Delete(ctx context.Context, req *pb.DeleteRequest) (*pb.DeleteR
 
 // List returns all entities of a type with pagination (streaming).
 func (s *Server) List(req *pb.ListRequest, stream pb.QuicBaaS_ListServer) error {
+	listCtx, err := namedTenantContext(stream.Context(), "grpc.List")
+	if err != nil {
+		return err
+	}
 	start := time.Now()
 	s.metrics.activeStreams.Inc()
 	defer func() {
@@ -464,7 +511,7 @@ func (s *Server) List(req *pb.ListRequest, stream pb.QuicBaaS_ListServer) error 
 
 	// Call the service; its error is read once the results are drained.
 	responseChan, errChan := startServiceStream(func(out chan<- *service.ListResponse) error {
-		return s.service.List(stream.Context(), serviceReq, out)
+		return s.service.List(listCtx, serviceReq, out)
 	})
 
 	// Stream results to client
@@ -1056,6 +1103,7 @@ func (s *Server) BatchPut(ctx context.Context, req *pb.BatchPutRequest) (*pb.Bat
 			Data:        putReq.Data,
 			Consistency: protoToServiceConsistency(putReq.Consistency),
 			WriteMode:   extractWriteMode(ctx),
+			ShardID:     putReq.ShardId,
 		})
 	}
 
@@ -1121,6 +1169,7 @@ func (s *Server) BatchGet(ctx context.Context, req *pb.BatchGetRequest) (*pb.Bat
 			ID:          getReq.Id,
 			Consistency: protoToServiceConsistency(getReq.Consistency),
 			TimeoutMs:   5000, // Default timeout
+			ShardID:     getReq.ShardId,
 		})
 	}
 
@@ -1180,6 +1229,7 @@ func (s *Server) BatchDelete(ctx context.Context, req *pb.BatchDeleteRequest) (*
 			EntityType:  delReq.EntityType,
 			ID:          delReq.Id,
 			Consistency: protoToServiceConsistency(delReq.Consistency),
+			ShardID:     delReq.ShardId,
 		})
 	}
 
@@ -1216,6 +1266,62 @@ func (s *Server) BatchDelete(ctx context.Context, req *pb.BatchDeleteRequest) (*
 
 	s.metrics.requestsTotal.With("BatchDelete", "success").Inc()
 	return resp, nil
+}
+
+// batchExecuteOpTypes maps a proto BatchExecuteOpType to its service
+// counterpart. A type missing from the map is rejected.
+var batchExecuteOpTypes = map[pb.BatchExecuteOpType]service.BatchExecuteOpType{
+	pb.BatchExecuteOpType_BATCH_EXECUTE_OP_TYPE_PUT:    service.BatchExecutePut,
+	pb.BatchExecuteOpType_BATCH_EXECUTE_OP_TYPE_DELETE: service.BatchExecuteDelete,
+}
+
+// BatchExecute applies a mixed list of puts and deletes atomically.
+func (s *Server) BatchExecute(ctx context.Context, req *pb.BatchExecuteRequest) (*pb.BatchExecuteResponse, error) {
+	start := time.Now()
+	defer func() {
+		s.metrics.requestDuration.With("BatchExecute").Observe(time.Since(start).Seconds())
+	}()
+
+	s.metrics.batchSizeHist.With("execute").Observe(float64(len(req.Operations)))
+
+	s.logger.WithField("batch_size", len(req.Operations)).Debug("Processing atomic BatchExecute request")
+
+	if len(req.Operations) == 0 {
+		s.metrics.requestsTotal.With("BatchExecute", "invalid").Inc()
+		return nil, status.Error(codes.InvalidArgument, "batch cannot be empty")
+	}
+
+	serviceReq := &service.BatchExecuteRequest{
+		Operations: make([]*service.BatchExecuteOperation, 0, len(req.Operations)),
+	}
+	for _, op := range req.Operations {
+		opType, ok := batchExecuteOpTypes[op.Type]
+		if !ok {
+			s.metrics.requestsTotal.With("BatchExecute", "invalid").Inc()
+			return nil, status.Error(codes.InvalidArgument, "type must be PUT or DELETE for all operations")
+		}
+		serviceReq.Operations = append(serviceReq.Operations, &service.BatchExecuteOperation{
+			Type:       opType,
+			EntityType: op.EntityType,
+			Key:        op.Key,
+			Value:      op.Value,
+		})
+	}
+
+	serviceResp, err := s.service.BatchExecute(ctx, serviceReq)
+	if err != nil {
+		s.metrics.requestsTotal.With("BatchExecute", "error").Inc()
+		s.logger.WithError(err).Error("Batch execute failed")
+		return nil, toProtoError(err)
+	}
+
+	results := make([]*pb.BatchExecuteResult, 0, len(serviceResp.Results))
+	for _, result := range serviceResp.Results {
+		results = append(results, &pb.BatchExecuteResult{Succeeded: result.Succeeded})
+	}
+
+	s.metrics.requestsTotal.With("BatchExecute", "success").Inc()
+	return &pb.BatchExecuteResponse{Results: results}, nil
 }
 
 // Transaction performs an atomic compare-and-swap transaction.

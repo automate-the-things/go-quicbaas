@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
@@ -39,6 +40,8 @@ import (
 
 // mockAgentService implements orchestration.AgentService for testing.
 type mockAgentService struct {
+	// registeredTenants records the tenant each RegisterWorkflow ran under.
+	registeredTenants []string
 	// listJobs is what ListJobs answers with; listJobsFilter records the
 	// narrowing it was asked for, so a transport that drops the caller's
 	// filter is caught rather than silently listing the whole tenant.
@@ -85,6 +88,7 @@ type mockAgentService struct {
 	completeTaskFunc     func(ctx context.Context, tenantID, taskID string, result *orchestration.TaskResult) error
 	updateWorkflowFunc   func(def *orchestration.WorkflowDefinition) error
 	deleteWorkflowFunc   func(name string) error
+	startJobFunc         func(ctx context.Context, req *orchestration.StartJobRequest) (*orchestration.StartJobResponse, error)
 }
 
 func (m *mockAgentService) DiscoverProjects(ctx context.Context, req *orchestration.DiscoverProjectsRequest) (*orchestration.DiscoverProjectsResponse, error) {
@@ -330,6 +334,9 @@ func (m *mockAgentService) RemoveFleetNode(ctx context.Context, tenantID, agentI
 }
 
 func (m *mockAgentService) StartJob(ctx context.Context, req *orchestration.StartJobRequest) (*orchestration.StartJobResponse, error) {
+	if m.startJobFunc != nil {
+		return m.startJobFunc(ctx, req)
+	}
 	return &orchestration.StartJobResponse{}, nil
 }
 
@@ -380,7 +387,8 @@ func (m *mockAgentService) GetWorkflow(_ context.Context, name string) (*orchest
 	return nil, &orchestration.WorkflowNotFoundError{Name: name}
 }
 
-func (m *mockAgentService) RegisterWorkflow(_ context.Context, def *orchestration.WorkflowDefinition) error {
+func (m *mockAgentService) RegisterWorkflow(ctx context.Context, def *orchestration.WorkflowDefinition) error {
+	m.registeredTenants = append(m.registeredTenants, orchestration.TenantFromContext(ctx))
 	return nil
 }
 
@@ -733,7 +741,7 @@ func TestOrchestratorCreateTask_Success(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	req := systemRequest(http.MethodPost, "/api/v1/orchestrator/tasks", bytes.NewReader(body))
+	req := tenantRequest("tenant-1", http.MethodPost, "/api/v1/orchestrator/tasks", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
@@ -746,6 +754,30 @@ func TestOrchestratorCreateTask_Success(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "task-001", resp.ID)
 	assert.Equal(t, "implement feature X", resp.Subject)
+}
+
+// TestOrchestratorCreateTask_OtherTenantRefused pins that the tenant a request
+// names never replaces the one the caller authenticated to.
+func TestOrchestratorCreateTask_OtherTenantRefused(t *testing.T) {
+	const target = "/api/v1/orchestrator/tasks"
+	const body = `{"tenant_id":"tenant-1","subject":"work"}`
+	callers := map[string]*http.Request{
+		"another tenant": tenantRequest("tenant-2", http.MethodPost, target, bytes.NewBufferString(body)),
+		"no tenant":      httptest.NewRequest(http.MethodPost, target, bytes.NewBufferString(body)),
+	}
+	for name, req := range callers {
+		t.Run(name, func(t *testing.T) {
+			server, agentSvc, cleanup := setupOrchestratorMockServer(t)
+			defer cleanup()
+			agentSvc.createTaskFunc = func(context.Context, *orchestration.CreateTaskRequest) (*orchestration.Task, error) {
+				t.Error("the service was asked to create the task")
+				return &orchestration.Task{}, nil
+			}
+			rec := httptest.NewRecorder()
+			server.HandleOrchestratorCreateTask(rec, req)
+			assert.Equal(t, http.StatusForbidden, rec.Code, "body: %s", rec.Body.String())
+		})
+	}
 }
 
 func TestOrchestratorCreateTask_InvalidPayload(t *testing.T) {
@@ -1412,6 +1444,43 @@ func TestHandleOrchestratorCreateWorkflow_Success(t *testing.T) {
 	assert.Equal(t, http.StatusCreated, rec.Code)
 }
 
+// A caller registers a workflow only in its own tenant: a body naming
+// another tenant is refused before the registry is touched, and a body that
+// names none, or the caller's own, registers under the caller's tenant.
+func TestHandleOrchestratorCreateWorkflow_BodyTenantIsResolvedAgainstTheCaller(t *testing.T) {
+	for _, c := range []struct {
+		bodyTenant string
+		wantCode   int
+		want       []string
+	}{
+		{"other", http.StatusForbidden, nil},
+		{tenantctx.SystemTenantID, http.StatusForbidden, nil},
+		{"acme", http.StatusCreated, []string{"acme"}},
+		{"", http.StatusCreated, []string{"acme"}},
+	} {
+		t.Run("body="+c.bodyTenant, func(t *testing.T) {
+			server, agentSvc, cleanup := setupOrchestratorMockServer(t)
+			defer cleanup()
+
+			bodyBytes, err := json.Marshal(map[string]interface{}{
+				"name":      "wf",
+				"tenant_id": c.bodyTenant,
+				"definition": map[string]interface{}{
+					"name": "wf", "mode": "autonomous", "agents": []interface{}{},
+				},
+			})
+			require.NoError(t, err)
+			req := tenantRequest("acme", http.MethodPost, "/api/v1/orchestrator/workflows", bytes.NewReader(bodyBytes))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			server.HandleOrchestratorCreateWorkflow(rec, req)
+
+			assert.Equal(t, c.wantCode, rec.Code, rec.Body.String())
+			assert.Equal(t, c.want, agentSvc.registeredTenants)
+		})
+	}
+}
+
 func TestHandleOrchestratorCreateWorkflow_MissingName(t *testing.T) {
 	server, _, cleanup := setupOrchestratorMockServer(t)
 	defer cleanup()
@@ -1623,9 +1692,9 @@ func TestHandleOrchestratorListBackendModels_OllamaSuccess(t *testing.T) {
 	server, _, cleanup := setupOrchestratorMockServer(t)
 	defer cleanup()
 
-	req := systemRequest(http.MethodGet, "/api/v1/fleet/gpu-host/backends/ollama/models", nil)
+	req := systemRequest(http.MethodGet, "/api/v1/fleet/gpu-01/backends/ollama/models", nil)
 	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("nodeID", "gpu-host")
+	rctx.URLParams.Add("nodeID", "gpu-01")
 	rctx.URLParams.Add("backendName", "ollama")
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
 
@@ -1650,9 +1719,9 @@ func TestHandleOrchestratorListBackendModels_MissingBackend(t *testing.T) {
 	server, _, cleanup := setupOrchestratorMockServer(t)
 	defer cleanup()
 
-	req := systemRequest(http.MethodGet, "/api/v1/fleet/gpu-host/backends//models", nil)
+	req := systemRequest(http.MethodGet, "/api/v1/fleet/gpu-01/backends//models", nil)
 	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("nodeID", "gpu-host")
+	rctx.URLParams.Add("nodeID", "gpu-01")
 	// backendName is intentionally omitted to trigger validation.
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
 
@@ -1715,7 +1784,7 @@ func TestOrchestratorCreateTask_WithHostAffinityAndGPU(t *testing.T) {
 		"host_affinity": "gpu-node-01",
 		"gpu_required": true
 	}`
-	req := systemRequest(http.MethodPost, "/api/v1/orchestrator/tasks", bytes.NewBufferString(body))
+	req := tenantRequest("default", http.MethodPost, "/api/v1/orchestrator/tasks", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()

@@ -45,12 +45,14 @@ func TestMCP_UserCreateCarriesTheUsername(t *testing.T) {
 		},
 	}
 	reg := newIAMTestRegistry(mock)
+	reg.SetRoleAssignmentAuthorizer(resolveTo(&rolesAssignAuthorizer{allow: true}))
 
-	_, err := reg.executeIAMUserCreate(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMUserCreate(callerContext(), map[string]interface{}{
 		"tenant_id": "acme",
 		"email":     "jules@acme.test",
 		"username":  "jules",
 		"name":      "Jules Verne",
+		"roles":     []interface{}{"member"},
 	})
 	require.NoError(t, err)
 	require.NotNil(t, captured)
@@ -72,8 +74,13 @@ func TestMCP_UserUpdateCarriesTheUsername(t *testing.T) {
 		},
 	}
 	reg := newIAMTestRegistry(mock)
+	// A username change is a credential change: the caller holds the
+	// tenant-admin grant (tenants:create) as well as users:update.
+	reg.SetRoleAssignmentAuthorizer(resolveTo(&grantAuthorizer{grants: map[string]bool{
+		"users:update": true, "tenants:create": true,
+	}}))
 
-	_, err := reg.executeIAMUserUpdate(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMUserUpdate(callerContext(), map[string]interface{}{
 		"tenant_id": "acme",
 		"user_id":   "1",
 		"username":  "jverne",

@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/qrdbadapter"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
@@ -59,10 +60,26 @@ func (s *selfRegService) GetOIDCProvider(_ context.Context) (*iam.OIDCProvider, 
 
 func setupSelfRegHandler(t *testing.T, cfg config.IAMSelfServiceRegistrationConfig) *IAMHandler {
 	t.Helper()
+	return setupSelfRegHandlerWithUserStorage(t, cfg, func(s iam.UserStorage) iam.UserStorage { return s })
+}
+
+// setupSelfRegHandlerWithUserStorage is setupSelfRegHandler with the identity
+// store's user storage passed through wrap, so a test can inject a fault into
+// one user-storage call.
+func setupSelfRegHandlerWithUserStorage(t *testing.T, cfg config.IAMSelfServiceRegistrationConfig, wrap func(iam.UserStorage) iam.UserStorage) *IAMHandler {
+	t.Helper()
+	return setupSelfRegHandlerWithStorages(t, cfg, wrap, func(kv interfaces.KVStore) interfaces.KVStore { return kv })
+}
+
+// setupSelfRegHandlerWithStorages is setupSelfRegHandlerWithUserStorage with a
+// second seam: wrapTokenKV wraps the KV store the OIDC provider issues tokens
+// into, so a test can fail token issuance alone.
+func setupSelfRegHandlerWithStorages(t *testing.T, cfg config.IAMSelfServiceRegistrationConfig, wrap func(iam.UserStorage) iam.UserStorage, wrapTokenKV func(interfaces.KVStore) interfaces.KVStore) *IAMHandler {
+	t.Helper()
 	memStorage := iam.NewMemoryStorage()
 	tenants := &testTenantManager{storage: memStorage}
 	store := iam.NewIdentityStore(iam.IdentityStoreOptions{
-		UserStorage: memStorage,
+		UserStorage: wrap(memStorage),
 		RoleStorage: memStorage,
 		Tenants:     tenants,
 	})
@@ -83,7 +100,7 @@ func setupSelfRegHandler(t *testing.T, cfg config.IAMSelfServiceRegistrationConf
 	}, iam.OIDCDependencies{
 		IdentityStore: store,
 		AppStorage:    iam.NewBackendStorage(newIntrospectMemKV()),
-		TokenStorage:  iam.NewBackendStorage(newIntrospectMemKV()),
+		TokenStorage:  iam.NewBackendStorage(wrapTokenKV(newIntrospectMemKV())),
 	})
 	require.NoError(t, err)
 

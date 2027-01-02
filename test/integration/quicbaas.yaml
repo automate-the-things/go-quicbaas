@@ -7,19 +7,12 @@ logging:
   format: json
 
 security:
-  # This IAM integration suite predates the default-deny scope -> RBAC gate and
-  # authenticates its data-plane operations through its own per-test ceremonies
-  # (bootstrap admin + PIV/mTLS login + OAuth2 token), not the global gate. The
-  # gate is now ON by default (config.Default sets require_authz=true), so pin it
-  # OFF here to preserve this suite's established posture. The dedicated SDK
-  # integration suite (sdk/go/test/integration) proves default-deny enforcement
-  # with authenticated clients + a negative (no-token -> 401/403) test.
-  require_authz: false
-  # The refuse-to-start gate rejects require_authz=false with network
-  # transports enabled unless the dev-only escape hatch is set. This harness
-  # runs inside an isolated Docker network and authenticates via the per-test
-  # ceremonies above, so acknowledge explicitly. NEVER set this in production.
-  insecure_dev_mode: true
+  # The default-deny scope -> RBAC gate is ON, as in production. Every client
+  # of this stack presents a credential: the helpers in
+  # test/integration/helpers enrol the suite's principals and attach their
+  # bearers. Only the public routes (health, login and registration
+  # ceremonies) answer a request that carries none.
+  require_authz: true
 
 server:
   mode: cluster  # Cluster mode enables Raft consensus
@@ -77,20 +70,10 @@ auth:
 # mTLS uses a shared CA whose per-node certs are issued by QuicBaaS's own CA
 # (test/integration/certfixture).
 # Cert/key paths are overridden per-node via QUICBAAS_RAFT_TLS_* env vars.
-#
-# Container-friendly Raft timing to prevent leader oscillation with mTLS:
-#   election timeout = 15 * 200ms = 3000ms
-#   heartbeat interval = 2 * 200ms = 400ms
-# These non-default values bypass the server's low-latency override
-# (50ms RTT → 1s election) which is too aggressive for Docker + mTLS.
 raft:
-  mutual_tls: true
   tls_ca_file: /etc/quicbaas/certs/ca.crt
   tls_cert_file: /etc/quicbaas/certs/node1.crt
   tls_key_file: /etc/quicbaas/certs/node1.key
-  election_rtt: 15
-  heartbeat_rtt: 2
-  rtt_millisecond: 200
 
 # Storage configuration
 storage:
@@ -160,11 +143,10 @@ iam:
   spiffe_trust_domain: quicbaas.integration
 
   # PIV (mTLS client cert) login is the integration-test authentication path.
-  # Tests acquire a bearer via POST /api/v1/auth/login/piv presenting the admin
+  # Tests acquire a bearer via POST /api/v1/iam/login/piv presenting the admin
   # client cert the QuicBaaS CA issued into test/integration/certs.
   piv_login:
     enabled: true
-    ca_file: /etc/quicbaas/certs/ca.crt
     # The integration fixtures authenticate with ordinary PKI client
     # certificates: there is no smartcard, so no slot attestation exists to
     # verify. This is the explicit acknowledgement of that — PIV login proceeds

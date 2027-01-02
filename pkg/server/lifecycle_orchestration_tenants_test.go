@@ -19,6 +19,8 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // failingTenantManager is a tenant directory that cannot answer.
@@ -55,6 +57,46 @@ func TestIAMTenantLister_TenantExists(t *testing.T) {
 			got, err := tenants.TenantExists(ctx, tt.tenantID)
 			if err != nil || got != tt.want {
 				t.Fatalf("TenantExists(%q) = %v, %v; want %v", tt.tenantID, got, err, tt.want)
+			}
+		})
+	}
+}
+
+// catalogTenantManager answers as the routed IAM store does: the tenant
+// catalog is in the system namespace, so a read bound to any other tenant
+// finds no record.
+type catalogTenantManager struct {
+	iam.TenantManager
+	ids map[string]bool
+}
+
+func (m catalogTenantManager) GetTenant(ctx context.Context, id string) (*iam.Tenant, error) {
+	if bound, ok := tenantctx.Lookup(ctx); !ok || !tenantctx.IsSystem(bound) || !m.ids[id] {
+		return nil, iam.NewTenantNotFoundError(id)
+	}
+	return &iam.Tenant{ID: id}, nil
+}
+
+// TestIAMTenantLister_TenantExistsReadsTheSystemCatalog is #1609: a caller
+// bound to a non-system tenant still finds the tenant IAM created, and an
+// unknown tenant is still absent.
+func TestIAMTenantLister_TenantExistsReadsTheSystemCatalog(t *testing.T) {
+	tenants := &iamTenantLister{tenants: catalogTenantManager{ids: map[string]bool{"acme": true}}}
+	ctx := orchestration.ContextWithTenant(tenantctx.WithTenant(context.Background(), "acme"), "acme")
+
+	tests := []struct {
+		name     string
+		tenantID string
+		want     bool
+	}{
+		{"the caller's own tenant", "acme", true},
+		{"an unknown tenant", "globex", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := tenants.TenantExists(ctx, tt.tenantID)
+			if err != nil || got != tt.want {
+				t.Fatalf("TenantExists(%q) from inside tenant acme = %v, %v; want %v", tt.tenantID, got, err, tt.want)
 			}
 		})
 	}

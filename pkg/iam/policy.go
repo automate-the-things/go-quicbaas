@@ -18,6 +18,10 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // RBACAuthorizer is the SINGLE decision point PolicyEngine.Evaluate
@@ -36,6 +40,27 @@ type RBACAuthorizer interface {
 	// resource, and a non-nil error (denial or evaluation failure)
 	// otherwise.
 	Authorize(ctx context.Context, subject *Subject, resource, action string) error
+}
+
+// AllowAttributor is implemented by an RBACAuthorizer that can name the
+// policy behind an allow. Evaluate consults it only after Authorize allowed
+// the request, so it names the decider and never changes the decision.
+type AllowAttributor interface {
+	// AllowedBy returns the policy and rule that grant subject the action
+	// on resource, or empty strings when no policy does (an RBAC grant).
+	AllowedBy(ctx context.Context, subject *Subject, resource, action string) (policy, rule string)
+}
+
+// AttributedAuthorizer is implemented by an RBACAuthorizer that decides a
+// request and names the policy behind an allow in one step, against one
+// policy set. Evaluate prefers it over Authorize followed by AllowedBy,
+// which could see two different policy sets if the set is replaced
+// between the calls.
+type AttributedAuthorizer interface {
+	// AuthorizeAttributed returns nil and the policy and rule that grant
+	// the action on an allow (empty strings for an RBAC grant), or the
+	// denial error Authorize would return.
+	AuthorizeAttributed(ctx context.Context, subject *Subject, resource, action string) (policy, rule string, err error)
 }
 
 // ABACSync is the seam PolicyEngine drives after every policy CRUD mutation
@@ -131,6 +156,22 @@ func (e *PolicyEngine) CreatePolicy(ctx context.Context, tenantID string, policy
 		}
 	}
 
+	// The tenant's write gate: its policy limit, and the fence of an
+	// abandoned self-registration whose cleanup removes the tenant. The
+	// limit is applied to the policies the tenant holds, counted here under
+	// the engine's lock: no policy write keeps a usage counter, so a gate
+	// that read one would admit every create.
+	if e.opts.Quota != nil {
+		stored, err := e.storage.ListPolicies(ctx, tenantID, ListOptions{})
+		if err != nil {
+			return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.CreatePolicy",
+				"count the policies of tenant %q for its policy limit", tenantID)
+		}
+		if err := e.opts.Quota.CheckPolicyQuota(ctx, tenantID, int64(len(stored))); err != nil {
+			return err
+		}
+	}
+
 	// Check if policy already exists
 	existing, err := e.storage.GetPolicy(ctx, tenantID, policy.Metadata.Name)
 	if err == nil && existing != nil {
@@ -147,7 +188,19 @@ func (e *PolicyEngine) CreatePolicy(ctx context.Context, tenantID string, policy
 
 	if err := e.syncABAC(ctx); err != nil {
 		// Reject the write: compensate by deleting what was just created.
-		_ = e.storage.DeletePolicy(ctx, tenantID, policy.Metadata.Name)
+		if delErr := e.storage.DeletePolicy(ctx, tenantID, policy.Metadata.Name); delErr != nil {
+			if e.cache != nil {
+				e.cache.InvalidateAll(tenantID)
+			}
+			// The policy may survive: a replay would meet it, so the
+			// failure is terminal. The sync error's text stays the one a
+			// caller sees; the rollback cause goes to the operator.
+			return joinIntoQBError(err, &PolicyRollbackError{
+				TenantID: tenantID,
+				Name:     policy.Metadata.Name,
+				Err:      delErr,
+			})
+		}
 		if e.cache != nil {
 			e.cache.InvalidateAll(tenantID)
 		}
@@ -160,6 +213,35 @@ func (e *PolicyEngine) CreatePolicy(ctx context.Context, tenantID string, policy
 	}
 
 	return nil
+}
+
+// PolicyRollbackError reports that undoing a failed policy creation itself
+// failed, so the stored policy may survive. A caller must treat it as
+// terminal: replaying the creation can meet the leftover policy. Unwrap
+// returns the rollback failure.
+type PolicyRollbackError struct {
+	TenantID string
+	Name     string
+	Err      error
+}
+
+// Error names the policy and the rollback failure.
+func (e *PolicyRollbackError) Error() string {
+	return "rollback of policy " + e.TenantID + "/" + e.Name + " failed: " + e.Err.Error()
+}
+
+// Unwrap returns the rollback failure.
+func (e *PolicyRollbackError) Unwrap() error {
+	return e.Err
+}
+
+// ReplayUnsafe reports true: the policy the rollback failed to remove may
+// survive, so a replayed creation would meet it.
+func (e *PolicyRollbackError) ReplayUnsafe() bool { return true }
+
+// OperatorDetail names the policy and the rollback failure for the server log.
+func (e *PolicyRollbackError) OperatorDetail() string {
+	return "rollback of policy " + e.TenantID + "/" + e.Name + " failed: " + e.Err.Error()
 }
 
 // GetPolicy retrieves a policy by name.
@@ -331,10 +413,13 @@ func (e *PolicyEngine) syncABAC(ctx context.Context) error {
 // as every CRUD mutation does. It is the composition root's hook for the
 // initial load at startup (post-unseal, once the IAM policy store is
 // readable) so the live decorator reflects every previously stored policy
-// before the first request is evaluated. Nil-safe.
+// before the first request is evaluated, and for the reload after a tenant
+// is unsealed. It holds the write lock from the scan to the store, so a
+// reload never overlaps another reload or a policy mutation and an older
+// scan cannot be stored over a newer one. Nil-safe.
 func (e *PolicyEngine) SyncABAC(ctx context.Context) error {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	return e.syncABAC(ctx)
 }
 
@@ -372,18 +457,67 @@ func (e *PolicyEngine) Evaluate(ctx context.Context, req *CheckRequest) (*CheckR
 		}, nil
 	}
 
-	if authErr := rbac.Authorize(ctx, &req.Subject, req.Resource, req.Action); authErr != nil {
-		return &CheckResponse{
-			Allowed:          false,
-			Reason:           "denied: " + authErr.Error(),
-			EvaluationTimeNs: time.Since(startTime).Nanoseconds(),
-		}, nil
+	// An authorizer that decides and attributes in one step does both
+	// against the same policy set.
+	if attributed, ok := rbac.(AttributedAuthorizer); ok {
+		policy, rule, authErr := attributed.AuthorizeAttributed(ctx, &req.Subject, req.Resource, req.Action)
+		if authErr != nil {
+			resp := deniedCheckResponse(authErr)
+			resp.EvaluationTimeNs = time.Since(startTime).Nanoseconds()
+			return resp, nil
+		}
+		resp := &CheckResponse{
+			Allowed:       true,
+			Reason:        "allowed",
+			MatchedPolicy: policy,
+			MatchedRule:   rule,
+		}
+		if policy != "" {
+			resp.Reason = "allowed by policy '" + policy + "'"
+		}
+		resp.EvaluationTimeNs = time.Since(startTime).Nanoseconds()
+		return resp, nil
 	}
-	return &CheckResponse{
-		Allowed:          true,
-		Reason:           "allowed",
-		EvaluationTimeNs: time.Since(startTime).Nanoseconds(),
-	}, nil
+
+	if authErr := rbac.Authorize(ctx, &req.Subject, req.Resource, req.Action); authErr != nil {
+		resp := deniedCheckResponse(authErr)
+		resp.EvaluationTimeNs = time.Since(startTime).Nanoseconds()
+		return resp, nil
+	}
+	// qrdb's authorizer returns nil on an allow and names no policy; an
+	// authorizer that can name the policy behind the allow does so. An
+	// allow no policy names (an RBAC grant) leaves both empty.
+	resp := &CheckResponse{
+		Allowed: true,
+		Reason:  "allowed",
+	}
+	if attributor, ok := rbac.(AllowAttributor); ok {
+		resp.MatchedPolicy, resp.MatchedRule = attributor.AllowedBy(ctx, &req.Subject, req.Resource, req.Action)
+		if resp.MatchedPolicy != "" {
+			resp.Reason = "allowed by policy '" + resp.MatchedPolicy + "'"
+		}
+	}
+	resp.EvaluationTimeNs = time.Since(startTime).Nanoseconds()
+	return resp, nil
+}
+
+// deniedCheckResponse builds the denial Evaluate reports for authErr. When
+// an explicit ABAC deny rule decided the request, qrdb's authorizer returns
+// a *qrdbsdk.ABACPolicyDeniedError naming that policy and rule; the response
+// carries both. Any other error (an RBAC denial, an evaluation failure)
+// names no policy, so MatchedPolicy and MatchedRule stay empty. Only the
+// attribution comes from the error: the request is denied either way.
+func deniedCheckResponse(authErr error) *CheckResponse {
+	resp := &CheckResponse{
+		Allowed: false,
+		Reason:  "denied: " + authErr.Error(),
+	}
+	var denied *qrdbsdk.ABACPolicyDeniedError
+	if errors.As(authErr, &denied) {
+		resp.MatchedPolicy = denied.Policy
+		resp.MatchedRule = denied.Rule
+	}
+	return resp
 }
 
 // ClearCache clears the policy cache. Retained for API compatibility; qrdb's

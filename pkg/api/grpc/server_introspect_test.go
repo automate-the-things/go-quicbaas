@@ -100,7 +100,7 @@ func TestIntrospectToken_UnauthenticatedRefused(t *testing.T) {
 		grantedPerm: "user_authfactors:login",
 		authzCtx:    &platformtoken.AuthorizedContext{Subject: "resource-server", TenantID: "system"},
 	}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 	handlerRan := false
 	handler := func(context.Context, interface{}) (interface{}, error) {
 		handlerRan = true

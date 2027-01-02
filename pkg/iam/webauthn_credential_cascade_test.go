@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -134,6 +135,7 @@ func newRevokingWriteThrough(
 // guard: deleting a credential must take its fido2 factor with it, or the
 // factor keeps resolving at login to a passkey that no longer exists.
 func TestWriteThroughDelete_RevokesLoginFactor(t *testing.T) {
+	t.Parallel()
 	factors := &reapableFactorClient{}
 	wt, users, _ := newRevokingWriteThrough(t, factors)
 	seedUser(t, users, 42, "alice@example.com", "alice's yubikey")
@@ -164,6 +166,7 @@ func TestWriteThroughDelete_RevokesLoginFactor(t *testing.T) {
 // splits into "factor without credential" — the state that fails hardware
 // verification at login and leaves an entry an operator has to chase.
 func TestWriteThroughDelete_FailsClosedOnRevokeFailure(t *testing.T) {
+	t.Parallel()
 	revokeErr := errors.New("qrdb unavailable")
 	factors := &reapableFactorClient{removeErr: revokeErr}
 	wt, users, _ := newRevokingWriteThrough(t, factors)
@@ -195,6 +198,7 @@ func TestWriteThroughDelete_FailsClosedOnRevokeFailure(t *testing.T) {
 // must not shortcut to the inner store's bulk removal, which would strip every
 // credential and leave every factor.
 func TestWriteThroughDeleteByUserID_RevokesEveryFactor(t *testing.T) {
+	t.Parallel()
 	factors := &reapableFactorClient{}
 	wt, users, _ := newRevokingWriteThrough(t, factors)
 	seedUser(t, users, 42, "alice@example.com", "alice's keys")
@@ -236,6 +240,8 @@ func newCascadeIdentityStore(t *testing.T) (*IdentityStore, string) {
 // resolves its credential lister from the reaper it is given
 // (SetWebAuthnCredentialReaper) exactly as the production wiring does.
 type recordingReaper struct {
+	// mu guards calls: a tenant delete deprovisions its users concurrently.
+	mu    sync.Mutex
 	calls []string
 	count int
 	err   error
@@ -245,7 +251,16 @@ type recordingReaper struct {
 	listErr error
 }
 
+// snapshot returns a copy of the revocations recorded so far.
+func (r *recordingReaper) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.calls...)
+}
+
 func (r *recordingReaper) DeleteCredentials(_ context.Context, tenantID, email string) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.calls = append(r.calls, tenantID+"/"+email)
 	if r.err != nil {
 		return 0, r.err
@@ -269,6 +284,7 @@ func (r *recordingReaper) ListCredentials(_ context.Context, tenantID, email str
 // the user's EMAIL — the key the credential store and the registration ceremony
 // both use.
 func TestIdentityStoreDeleteUser_CascadesWebAuthnCredentials(t *testing.T) {
+	t.Parallel()
 	store, tenantID := newCascadeIdentityStore(t)
 	reaper := &recordingReaper{count: 1}
 	store.SetWebAuthnCredentialReaper(reaper)
@@ -285,11 +301,11 @@ func TestIdentityStoreDeleteUser_CascadesWebAuthnCredentials(t *testing.T) {
 		t.Fatalf("DeleteUser: %v", err)
 	}
 
-	if len(reaper.calls) != 1 {
-		t.Fatalf("the cascade must run exactly once, got %d calls", len(reaper.calls))
+	if len(reaper.snapshot()) != 1 {
+		t.Fatalf("the cascade must run exactly once, got %d calls", len(reaper.snapshot()))
 	}
-	if want := tenantID + "/alice@example.com"; reaper.calls[0] != want {
-		t.Errorf("cascade called with %q, want %q", reaper.calls[0], want)
+	if want := tenantID + "/alice@example.com"; reaper.snapshot()[0] != want {
+		t.Errorf("cascade called with %q, want %q", reaper.snapshot()[0], want)
 	}
 }
 
@@ -298,6 +314,7 @@ func TestIdentityStoreDeleteUser_CascadesWebAuthnCredentials(t *testing.T) {
 // find its credentials, producing exactly the orphan #273 is about, so an
 // unreachable credential store must abort the deletion instead.
 func TestIdentityStoreDeleteUser_FailsClosedOnCascadeFailure(t *testing.T) {
+	t.Parallel()
 	store, tenantID := newCascadeIdentityStore(t)
 	store.SetWebAuthnCredentialReaper(&recordingReaper{err: errors.New("credential store unreachable")})
 
@@ -321,6 +338,7 @@ func TestIdentityStoreDeleteUser_FailsClosedOnCascadeFailure(t *testing.T) {
 // TestIdentityStoreDeleteUser_NoReaperIsNotAnError keeps WebAuthn optional: a
 // deployment without it deletes users exactly as it did before.
 func TestIdentityStoreDeleteUser_NoReaperIsNotAnError(t *testing.T) {
+	t.Parallel()
 	store, tenantID := newCascadeIdentityStore(t)
 
 	ctx := context.Background()
@@ -344,6 +362,7 @@ func TestIdentityStoreDeleteUser_NoReaperIsNotAnError(t *testing.T) {
 // base64url as the browser reports it, and a value that is not must be rejected
 // as a bad request rather than silently addressing some other credential.
 func TestDecodeWebAuthnCredentialID(t *testing.T) {
+	t.Parallel()
 	raw := []byte{0xfb, 0xff, 0x01, 0x02}
 	unpadded := base64.RawURLEncoding.EncodeToString(raw)
 	padded := base64.URLEncoding.EncodeToString(raw)
@@ -378,6 +397,7 @@ func TestDecodeWebAuthnCredentialID(t *testing.T) {
 // to recognise a key, and no key material. A credential's public key leaking
 // into an operator listing would put it in logs and terminal scrollback.
 func TestSummarizeWebAuthnCredential(t *testing.T) {
+	t.Parallel()
 	cred := testCredential(42, []byte{0x01, 0x02, 0x03})
 	cred.Authenticator.SignCount = 17
 	cred.Authenticator.CloneWarning = true
@@ -418,6 +438,7 @@ func TestSummarizeWebAuthnCredential(t *testing.T) {
 // and must be refused before any store dispatch rather than silently operating
 // on whatever an empty lookup returns.
 func TestManagerCredentialVerbs_RejectEmptyEmail(t *testing.T) {
+	t.Parallel()
 	factory, err := NewWebAuthnServiceFactory(WebAuthnFactoryParams{
 		Config: WebAuthnFactoryConfig{
 			RPID:          "example.com",
@@ -452,6 +473,7 @@ func TestManagerCredentialVerbs_RejectEmptyEmail(t *testing.T) {
 // which factor to revoke, so deleting anyway would strand the factor. Only an
 // honest not-found may fall through to a plain delete.
 func TestWriteThroughDelete_FailsClosedOnUnreadableStore(t *testing.T) {
+	t.Parallel()
 	readErr := errors.New("kv unavailable")
 	factors := &reapableFactorClient{}
 	users := xkmswebauthn.NewMemoryUserStore()
@@ -521,6 +543,7 @@ func (s *unreadableCredentialStore) DeleteByUserID(context.Context, []byte) erro
 // cannot occur. On the burn-in node it cost the tenant user their only passkey
 // and returned 200.
 func TestIdentityStoreUpdateUser_KeepsCredentialsOnEmailChange(t *testing.T) {
+	t.Parallel()
 	store, tenantID := newCascadeIdentityStore(t)
 	reaper := &recordingReaper{count: 1}
 	store.SetWebAuthnCredentialReaper(reaper)
@@ -543,8 +566,8 @@ func TestIdentityStoreUpdateUser_KeepsCredentialsOnEmailChange(t *testing.T) {
 		t.Errorf("email = %q, want %q", updated.Email, newEmail)
 	}
 
-	if len(reaper.calls) != 0 {
-		t.Errorf("a rename must revoke nothing, got %v", reaper.calls)
+	if len(reaper.snapshot()) != 0 {
+		t.Errorf("a rename must revoke nothing, got %v", reaper.snapshot())
 	}
 }
 
@@ -553,6 +576,7 @@ func TestIdentityStoreUpdateUser_KeepsCredentialsOnEmailChange(t *testing.T) {
 // that changes the address a user answers to now says what became of that
 // user's enrolled credentials, with the count on both sides of the write.
 func TestIdentityStoreUpdateUser_LogsTheCredentialsARenameCarried(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	store, tenantID := newLoggingCascadeIdentityStore(t, &buf)
 	reaper := &recordingReaper{listed: map[string]int{
@@ -595,6 +619,7 @@ func TestIdentityStoreUpdateUser_LogsTheCredentialsARenameCarried(t *testing.T) 
 // stands: the record is already committed by then, so reporting an error would
 // misrepresent a completed write.
 func TestIdentityStoreUpdateUser_LogsACredentialCountThatDidNotCarry(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	store, tenantID := newLoggingCascadeIdentityStore(t, &buf)
 	reaper := &recordingReaper{listed: map[string]int{
@@ -632,6 +657,7 @@ func TestIdentityStoreUpdateUser_LogsACredentialCountThatDidNotCarry(t *testing.
 // rename says the ownership was not re-keyed rather than claiming zero. "Had
 // none" and "nobody looked" are different facts.
 func TestIdentityStoreUpdateUser_LogsAnUnknownCredentialCount(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	store, tenantID := newLoggingCascadeIdentityStore(t, &buf)
 	store.SetWebAuthnCredentialReaper(&recordingReaper{listErr: errors.New("credential store unreachable")})
@@ -709,6 +735,7 @@ func findOptionalLogRecord(buf *bytes.Buffer, needle string) (map[string]any, bo
 // update cheap and non-destructive: a name, role or state change must not cost
 // the user a passkey.
 func TestIdentityStoreUpdateUser_NoRevocationWithoutEmailChange(t *testing.T) {
+	t.Parallel()
 	store, tenantID := newCascadeIdentityStore(t)
 	reaper := &recordingReaper{}
 	store.SetWebAuthnCredentialReaper(reaper)
@@ -732,8 +759,8 @@ func TestIdentityStoreUpdateUser_NoRevocationWithoutEmailChange(t *testing.T) {
 		t.Fatalf("UpdateUser: %v", uErr)
 	}
 
-	if len(reaper.calls) != 0 {
-		t.Errorf("no email change must revoke nothing, got %v", reaper.calls)
+	if len(reaper.snapshot()) != 0 {
+		t.Errorf("no email change must revoke nothing, got %v", reaper.snapshot())
 	}
 }
 
@@ -746,6 +773,7 @@ func TestIdentityStoreUpdateUser_NoRevocationWithoutEmailChange(t *testing.T) {
 // nothing more — letting it veto the rename would be keeping the coupling
 // go-quicbaas#582 removed while losing the behaviour that justified it.
 func TestIdentityStoreUpdateUser_UnreadableCredentialStoreStillRenames(t *testing.T) {
+	t.Parallel()
 	store, tenantID := newCascadeIdentityStore(t)
 	store.SetWebAuthnCredentialReaper(&recordingReaper{listErr: errors.New("credential store unreachable")})
 	ctx := context.Background()
@@ -799,11 +827,9 @@ func newGDPRTestManagerWithReaper(t *testing.T, reaper WebAuthnCredentialReaper)
 // newDueDeletionRequest files a deletion request that this test will process
 // itself, with nothing racing it.
 //
-// RequestDeletion(gracePeriodDays=0) spawns a background processor, so a test
-// that then calls ProcessDeletion has two goroutines contending for the same
-// row and the outcome depends on which wins. Filing with a grace period takes
-// that branch out entirely, and moving GracePeriodEndsAt into the past then
-// satisfies the grace check for the manual call.
+// RequestDeletion always files the request with a grace period and never
+// processes it, so moving GracePeriodEndsAt into the past is what satisfies
+// the grace check for the manual ProcessDeletion call.
 func newDueDeletionRequest(t *testing.T, mgr *GDPRManager, tenantID string, userID uint64,
 	deleteCategories, preserveCategories []string) *DataDeletionRequest {
 	t.Helper()
@@ -831,6 +857,7 @@ func newDueDeletionRequest(t *testing.T, mgr *GDPRManager, tenantID string, user
 // erasure that leaves it behind has not done what it reported doing — it also
 // leaves the address able to block whoever is issued it next.
 func TestGDPRErasure_DeletesWebAuthnCredentials(t *testing.T) {
+	t.Parallel()
 	reaper := &recordingReaper{count: 2}
 	mgr := newGDPRTestManagerWithReaper(t, reaper)
 	ctx := context.Background()
@@ -844,13 +871,13 @@ func TestGDPRErasure_DeletesWebAuthnCredentials(t *testing.T) {
 		t.Fatalf("ProcessDeletion: %v", err)
 	}
 
-	if len(reaper.calls) != 1 {
-		t.Fatalf("erasure must revoke credentials exactly once, got %d calls", len(reaper.calls))
+	if len(reaper.snapshot()) != 1 {
+		t.Fatalf("erasure must revoke credentials exactly once, got %d calls", len(reaper.snapshot()))
 	}
 	// Keyed by the subject's email, resolved BEFORE the profile is deleted —
 	// afterwards the address is gone and the credential cannot be named.
-	if want := tenantID + "/11@example.com"; reaper.calls[0] != want {
-		t.Errorf("revocation called with %q, want %q", reaper.calls[0], want)
+	if want := tenantID + "/11@example.com"; reaper.snapshot()[0] != want {
+		t.Errorf("revocation called with %q, want %q", reaper.snapshot()[0], want)
 	}
 	if summary.CredentialsDeleted != 2 {
 		t.Errorf("CredentialsDeleted = %d, want 2 reported to the subject", summary.CredentialsDeleted)
@@ -860,11 +887,51 @@ func TestGDPRErasure_DeletesWebAuthnCredentials(t *testing.T) {
 	}
 }
 
+// lifecycleCheckingReaper records the lifecycle of the user whose
+// credentials it is asked to delete, read at the moment of the call.
+type lifecycleCheckingReaper struct {
+	recordingReaper
+	users    UserStorage
+	tenantID string
+	userID   uint64
+	seen     []string
+}
+
+func (r *lifecycleCheckingReaper) DeleteCredentials(ctx context.Context, tenantID, email string) (int, error) {
+	user, err := r.users.GetUser(ctx, r.tenantID, r.userID)
+	if err != nil {
+		r.seen = append(r.seen, "read error: "+err.Error())
+	} else {
+		r.seen = append(r.seen, string(user.Lifecycle))
+	}
+	return r.recordingReaper.DeleteCredentials(ctx, tenantID, email)
+}
+
+// TestGDPRErasure_MarksAccountDeletingBeforeCredentialSweep: an automatic
+// erasure claims the account before it sweeps credentials, so a passkey
+// registered during the sweep is refused by the deleting check.
+func TestGDPRErasure_MarksAccountDeletingBeforeCredentialSweep(t *testing.T) {
+	const tenantID, userID = "tenant1", 12
+	reaper := &lifecycleCheckingReaper{tenantID: tenantID, userID: userID}
+	mgr := newGDPRTestManagerWithReaper(t, reaper)
+	reaper.users = mgr.deps.UserStorage
+	createTestUser(t, mgr.deps.UserStorage, tenantID, userID)
+
+	request := newDueDeletionRequest(t, mgr, tenantID, userID, nil, nil)
+	if _, err := mgr.ProcessDeletion(context.Background(), request.ID); err != nil {
+		t.Fatalf("ProcessDeletion: %v", err)
+	}
+	if len(reaper.seen) != 1 || reaper.seen[0] != string(LifecycleDeleting) {
+		t.Fatalf("the credential sweep saw lifecycle %v, want [%s]", reaper.seen, LifecycleDeleting)
+	}
+}
+
 // TestGDPRErasure_FailsClosedOnCredentialFailure keeps a partial erasure from
 // reporting success. The profile must survive a failed credential revocation,
 // because once it is gone the email is gone and nothing can name the
 // credential that was left behind.
 func TestGDPRErasure_FailsClosedOnCredentialFailure(t *testing.T) {
+	t.Parallel()
 	mgr := newGDPRTestManagerWithReaper(t, &recordingReaper{err: errors.New("credential store unreachable")})
 	ctx := context.Background()
 
@@ -892,6 +959,7 @@ func TestGDPRErasure_FailsClosedOnCredentialFailure(t *testing.T) {
 // #273 was opened for. Closing the window needs an atomic rename-plus-revoke,
 // which needs the single identity key of #289.
 func TestIdentityStoreUpdateUser_RevocationPrecedesPersistence(t *testing.T) {
+	t.Parallel()
 	store, tenantID := newCascadeIdentityStore(t)
 	reaper := &recordingReaper{count: 1}
 	store.SetWebAuthnCredentialReaper(reaper)
@@ -918,8 +986,8 @@ func TestIdentityStoreUpdateUser_RevocationPrecedesPersistence(t *testing.T) {
 	if _, uErr := store.UpdateUser(ctx, tenantID, user.ID, UpdateUserOptions{Email: &taken}); uErr == nil {
 		t.Fatal("renaming onto a taken address must be rejected")
 	}
-	if len(reaper.calls) != 0 {
-		t.Errorf("a rename rejected before the revocation must not burn a passkey, got %v", reaper.calls)
+	if len(reaper.snapshot()) != 0 {
+		t.Errorf("a rename rejected before the revocation must not burn a passkey, got %v", reaper.snapshot())
 	}
 }
 
@@ -933,6 +1001,7 @@ func TestIdentityStoreUpdateUser_RevocationPrecedesPersistence(t *testing.T) {
 // cascade wired there does not run: without this the tenant's credentials
 // survive the tenant, filed under (tenant, email) keys whose users are gone.
 func TestDeleteTenant_RevokesWebAuthnCredentials(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := NewMemoryStorage()
 	reaper := &recordingReaper{count: 1}
@@ -951,12 +1020,12 @@ func TestDeleteTenant_RevokesWebAuthnCredentials(t *testing.T) {
 		t.Fatalf("DeleteTenant: %v", err)
 	}
 
-	if len(reaper.calls) != len(ids) {
-		t.Fatalf("revocation ran %d times, want once per user (%d)", len(reaper.calls), len(ids))
+	if len(reaper.snapshot()) != len(ids) {
+		t.Fatalf("revocation ran %d times, want once per user (%d)", len(reaper.snapshot()), len(ids))
 	}
 	// Each call must name that user's own address within the tenant.
 	seen := map[string]bool{}
-	for _, call := range reaper.calls {
+	for _, call := range reaper.snapshot() {
 		seen[call] = true
 	}
 	for _, id := range ids {
@@ -972,6 +1041,7 @@ func TestDeleteTenant_RevokesWebAuthnCredentials(t *testing.T) {
 // tenant survives, so the operator can retry rather than hunt for records
 // whose owning tenant no longer exists.
 func TestDeleteTenant_FailsClosedOnCredentialRevocationFailure(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := NewMemoryStorage()
 
@@ -1003,6 +1073,7 @@ func TestDeleteTenant_FailsClosedOnCredentialRevocationFailure(t *testing.T) {
 // surface — so the request is refused at request time rather than resolved
 // silently in either direction.
 func TestGDPRErasure_RejectsPreserveCredentialsWithProfileDeletion(t *testing.T) {
+	t.Parallel()
 	reaper := &recordingReaper{count: 1}
 	mgr := newGDPRTestManagerWithReaper(t, reaper)
 	ctx := context.Background()
@@ -1015,8 +1086,8 @@ func TestGDPRErasure_RejectsPreserveCredentialsWithProfileDeletion(t *testing.T)
 	if err == nil {
 		t.Fatal("deleting the profile while preserving credentials must be refused, not resolved silently")
 	}
-	if len(reaper.calls) != 0 {
-		t.Errorf("a refused request must not touch credentials, got %v", reaper.calls)
+	if len(reaper.snapshot()) != 0 {
+		t.Errorf("a refused request must not touch credentials, got %v", reaper.snapshot())
 	}
 }
 
@@ -1025,6 +1096,7 @@ func TestGDPRErasure_RejectsPreserveCredentialsWithProfileDeletion(t *testing.T)
 // profile and the credentials is coherent, so the erasure runs and the
 // credentials are left alone.
 func TestGDPRErasure_PreservedCredentialsSurviveWhenProfileIsKept(t *testing.T) {
+	t.Parallel()
 	reaper := &recordingReaper{count: 1}
 	mgr := newGDPRTestManagerWithReaper(t, reaper)
 	ctx := context.Background()
@@ -1039,8 +1111,8 @@ func TestGDPRErasure_PreservedCredentialsSurviveWhenProfileIsKept(t *testing.T) 
 		t.Fatalf("ProcessDeletion: %v", err)
 	}
 
-	if len(reaper.calls) != 0 {
-		t.Errorf("preserved credentials must be left alone, got %v", reaper.calls)
+	if len(reaper.snapshot()) != 0 {
+		t.Errorf("preserved credentials must be left alone, got %v", reaper.snapshot())
 	}
 	if summary.CredentialsDeleted != 0 {
 		t.Errorf("CredentialsDeleted = %d, want 0", summary.CredentialsDeleted)
@@ -1055,6 +1127,7 @@ func TestGDPRErasure_PreservedCredentialsSurviveWhenProfileIsKept(t *testing.T) 
 // not asked to retain them. Erasing an identity carries its authenticators
 // with it, so they go too rather than being stranded.
 func TestGDPRErasure_OmittedCredentialsGoWithTheProfile(t *testing.T) {
+	t.Parallel()
 	reaper := &recordingReaper{count: 2}
 	mgr := newGDPRTestManagerWithReaper(t, reaper)
 	ctx := context.Background()
@@ -1069,8 +1142,8 @@ func TestGDPRErasure_OmittedCredentialsGoWithTheProfile(t *testing.T) {
 		t.Fatalf("ProcessDeletion: %v", err)
 	}
 
-	if len(reaper.calls) != 1 {
-		t.Fatalf("credentials must go with the profile, revocations = %d", len(reaper.calls))
+	if len(reaper.snapshot()) != 1 {
+		t.Fatalf("credentials must go with the profile, revocations = %d", len(reaper.snapshot()))
 	}
 	if summary.CredentialsDeleted != 2 {
 		t.Errorf("CredentialsDeleted = %d, want 2", summary.CredentialsDeleted)
@@ -1082,6 +1155,7 @@ func TestGDPRErasure_OmittedCredentialsGoWithTheProfile(t *testing.T) {
 // credential: a stuck request an operator can amend is recoverable, and the
 // orphan is not.
 func TestGDPRErasure_StoredConflictFailsClosed(t *testing.T) {
+	t.Parallel()
 	reaper := &recordingReaper{count: 1}
 	mgr := newGDPRTestManagerWithReaper(t, reaper)
 	ctx := context.Background()
@@ -1101,8 +1175,8 @@ func TestGDPRErasure_StoredConflictFailsClosed(t *testing.T) {
 	if _, pErr := mgr.ProcessDeletion(ctx, request.ID); pErr == nil {
 		t.Fatal("a stored conflicting request must fail the erasure closed")
 	}
-	if len(reaper.calls) != 0 {
-		t.Errorf("a refused erasure must not touch credentials, got %v", reaper.calls)
+	if len(reaper.snapshot()) != 0 {
+		t.Errorf("a refused erasure must not touch credentials, got %v", reaper.snapshot())
 	}
 	if _, gErr := mgr.deps.UserStorage.GetUser(ctx, tenantID, userID); gErr != nil {
 		t.Errorf("the profile must survive a refused erasure, got %v", gErr)
@@ -1117,6 +1191,7 @@ func TestGDPRErasure_StoredConflictFailsClosed(t *testing.T) {
 // "profile" preserves nothing, and the request is coherent — refusing it would
 // break a deployment that never had a passkey to lose.
 func TestGDPRErasure_ConflictOnlyWhereCredentialsCanExist(t *testing.T) {
+	t.Parallel()
 	mgr := newGDPRTestManagerWithReaper(t, nil)
 	ctx := context.Background()
 
@@ -1139,8 +1214,11 @@ func TestGDPRErasure_ConflictOnlyWhereCredentialsCanExist(t *testing.T) {
 type flakyReadCredentialStore struct {
 	creds   map[string]*xkmswebauthn.Credential
 	readErr error
-	deletes int
-	saves   int
+	// snapshotOnly limits readErr to the reads before the first Save: the
+	// pre-write snapshot fails, the read-back after the write succeeds.
+	snapshotOnly bool
+	deletes      int
+	saves        int
 }
 
 func newFlakyReadCredentialStore() *flakyReadCredentialStore {
@@ -1158,7 +1236,7 @@ func (s *flakyReadCredentialStore) Save(_ context.Context, cred *xkmswebauthn.Cr
 }
 
 func (s *flakyReadCredentialStore) GetByCredentialID(_ context.Context, credID []byte) (*xkmswebauthn.Credential, error) {
-	if s.readErr != nil {
+	if s.readErr != nil && !(s.snapshotOnly && s.saves > 0) {
 		return nil, s.readErr
 	}
 	cred, ok := s.creds[s.key(credID)]
@@ -1196,6 +1274,7 @@ func (s *flakyReadCredentialStore) DeleteByUserID(context.Context, []byte) error
 // other read failure aborts before the Save, so no compensation decision is
 // ever taken on a snapshot that could be wrong.
 func TestWriteThroughSave_UnreadableStoreDoesNotDestroyExistingCredential(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	inner := newFlakyReadCredentialStore()
 	users := xkmswebauthn.NewMemoryUserStore()
@@ -1276,6 +1355,7 @@ func TestWriteThroughSave_UnreadableStoreDoesNotDestroyExistingCredential(t *tes
 // the handler tests drilled a branch production never reaches. This asserts
 // the double can tell the two apart before anything relies on it.
 func TestFlakyReadCredentialStore_DistinguishesAbsenceFromFailure(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := newFlakyReadCredentialStore()
 
@@ -1304,6 +1384,7 @@ func TestFlakyReadCredentialStore_DistinguishesAbsenceFromFailure(t *testing.T) 
 // not-found is trustworthy, so a credential this ceremony created is still
 // rolled back when the factor enrollment fails.
 func TestWriteThroughSave_GenuineNotFoundStillCompensates(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	inner := newFlakyReadCredentialStore()
 	users := xkmswebauthn.NewMemoryUserStore()
@@ -1348,6 +1429,7 @@ func TestWriteThroughSave_GenuineNotFoundStillCompensates(t *testing.T) {
 // can defend against; what it can do is never add a second, looser
 // classification of its own, which is what this pins.
 func TestWriteThroughSave_SnapshotClassifiesBySentinelNotText(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		readErr   error
@@ -1382,6 +1464,7 @@ func TestWriteThroughSave_SnapshotClassifiesBySentinelNotText(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := context.Background()
 			inner := newFlakyReadCredentialStore()
 			users := xkmswebauthn.NewMemoryUserStore()
@@ -1396,6 +1479,7 @@ func TestWriteThroughSave_SnapshotClassifiesBySentinelNotText(t *testing.T) {
 
 			credID := []byte{5, 5, 5}
 			inner.readErr = tc.readErr
+			inner.snapshotOnly = true
 			saveErr := wt.Save(ctx, testCredential(42, credID))
 			if saveErr == nil {
 				t.Fatal("the registration must fail: the factor enrollment was rigged to fail")

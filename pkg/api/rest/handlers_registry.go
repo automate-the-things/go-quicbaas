@@ -215,10 +215,7 @@ func serveRegistryWatchSSE(ctx context.Context, w http.ResponseWriter, events <-
 		return nil
 	}
 
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
+	setStreamingResponseHeaders(w.Header(), sseContentType)
 	w.WriteHeader(http.StatusOK)
 	if err := flush(); err != nil {
 		return err

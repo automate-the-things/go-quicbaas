@@ -339,10 +339,13 @@ type RegisterAppRequest struct {
 	// TOSURI is the URL to the application terms of service.
 	TOSURI string `json:"tos_uri,omitempty"`
 
-	// JWKSURI is the URL to the application's JWKS.
+	// JWKSURI is the https address at which a self_signed_tls_client_auth
+	// client publishes the JWK Set of its certificates (RFC 7591 §2). Never
+	// sent together with JWKS.
 	JWKSURI string `json:"jwks_uri,omitempty"`
 
-	// JWKS is the inline JWKS for the application.
+	// JWKS is the JWK Set itself, as JSON; each key carries its certificate
+	// in x5c.
 	JWKS string `json:"jwks,omitempty"`
 
 	// AccessTokenTTL is the access token lifetime.
@@ -354,11 +357,9 @@ type RegisterAppRequest struct {
 	// IDTokenTTL is the ID token lifetime.
 	IDTokenTTL time.Duration `json:"id_token_ttl,omitempty"`
 
-	// MTLSCertThumbprint is the SHA-256 thumbprint of the client certificate
-	// for self_signed_tls_client_auth registration (RFC 8705 §2.2).
-	// Mutually exclusive with MTLSSubjectDN and MTLSSANDNS.
-	// Set by the CLI when --cert-pem is provided; the thumbprint is computed
-	// locally and sent instead of the raw PEM.
+	// MTLSCertThumbprint is the SHA-256 thumbprint of the client certificate.
+	// Registration does not store it: a self_signed_tls_client_auth client
+	// registers its certificates with JWKS or JWKSURI.
 	MTLSCertThumbprint string `json:"mtls_cert_thumbprint,omitempty"`
 
 	// MTLSSubjectDN is the Subject Distinguished Name used to identify the
@@ -416,10 +417,11 @@ type UpdateAppRequest struct {
 	// TOSURI is the new terms of service URL.
 	TOSURI string `json:"tos_uri,omitempty"`
 
-	// JWKSURI is the new JWKS URL.
+	// JWKSURI replaces the registered client certificates with the JWK Set
+	// at this https address.
 	JWKSURI string `json:"jwks_uri,omitempty"`
 
-	// JWKS is the new inline JWKS.
+	// JWKS replaces the registered client certificates with this JWK Set.
 	JWKS string `json:"jwks,omitempty"`
 
 	// AccessTokenTTL is the new access token lifetime.
@@ -439,8 +441,8 @@ type UpdateAppRequest struct {
 
 	// MTLSCertThumbprint replaces the pinned base64url SHA-256 cert
 	// thumbprint a self_signed_tls_client_auth client authenticates with
-	// (RFC 8705 §2.2); the old certificate stops binding at once.
-	// Used by the pin-cert CLI subcommand to rotate the bound certificate.
+	// (RFC 8705 §2.2); the old certificate stops binding at once. It is
+	// refused for a client that has registered JWKS or JWKSURI.
 	MTLSCertThumbprint string `json:"mtls_cert_thumbprint,omitempty"`
 }
 
@@ -502,8 +504,11 @@ type Application struct {
 	// TOSURI is the terms of service URL.
 	TOSURI string `json:"tos_uri,omitempty"`
 
-	// JWKSURI is the JWKS URL.
+	// JWKSURI is the registered address of the client's JWK Set.
 	JWKSURI string `json:"jwks_uri,omitempty"`
+
+	// JWKS is the registered JWK Set, as JSON.
+	JWKS string `json:"jwks,omitempty"`
 
 	// AccessTokenTTL is the access token lifetime.
 	AccessTokenTTL time.Duration `json:"access_token_ttl,omitempty"`
@@ -642,7 +647,7 @@ func (c *appClient) Register(ctx context.Context, tenantID string, req *Register
 	}
 
 	// Handle map[string]interface{} response from REST/MCP transports.
-	return convertMapResponse[Application](resp, "iam.app.Register")
+	return convertMapResponse[Application](withAppTimestamps(resp), "iam.app.Register")
 }
 
 // Get retrieves an application by client ID.
@@ -676,7 +681,7 @@ func (c *appClient) Get(ctx context.Context, tenantID, clientID string) (*Applic
 	}
 
 	// Handle map[string]interface{} response from REST/MCP transports.
-	return convertMapResponse[Application](resp, "iam.app.Get")
+	return convertMapResponse[Application](withAppTimestamps(resp), "iam.app.Get")
 }
 
 // Update modifies an existing application.
@@ -714,7 +719,7 @@ func (c *appClient) Update(ctx context.Context, tenantID, clientID string, req *
 	}
 
 	// Handle map[string]interface{} response from REST/MCP transports.
-	return convertMapResponse[Application](resp, "iam.app.Update")
+	return convertMapResponse[Application](withAppTimestamps(resp), "iam.app.Update")
 }
 
 // Delete removes an application.
@@ -783,7 +788,7 @@ func (c *appClient) List(ctx context.Context, tenantID string) (*ListAppsRespons
 	}
 
 	// Handle map[string]interface{} response from REST/MCP transports.
-	return convertMapResponse[ListAppsResponse](resp, "iam.app.List")
+	return convertMapResponse[ListAppsResponse](withAppTimestamps(resp), "iam.app.List")
 }
 
 // RotateSecret generates a new client secret for an application.
@@ -818,6 +823,29 @@ func (c *appClient) RotateSecret(ctx context.Context, tenantID, clientID string)
 
 	// Handle map[string]interface{} response from REST/MCP transports.
 	return convertMapResponse[RotateSecretResponse](resp, "iam.app.RotateSecret")
+}
+
+// withAppTimestamps gives a map response the created_at and updated_at keys that
+// Application reads: REST names these times created and updated. A present _at
+// key is kept, the maps of an applications list are treated alike, and a
+// response of any other type is returned unchanged.
+func withAppTimestamps(resp interface{}) interface{} {
+	fields, ok := resp.(map[string]interface{})
+	if !ok {
+		return resp
+	}
+	for _, key := range []string{"created", "updated"} {
+		value, sent := fields[key]
+		if _, present := fields[key+"_at"]; sent && !present {
+			fields[key+"_at"] = value
+		}
+	}
+	if apps, ok := fields["applications"].([]interface{}); ok {
+		for _, app := range apps {
+			withAppTimestamps(app)
+		}
+	}
+	return fields
 }
 
 // Validation functions.

@@ -490,6 +490,11 @@ func (m *MemoryDeletionStorage) CreateDeletionRequest(ctx context.Context, opts 
 	if opts.RequestedBy == 0 {
 		return nil, NewIAMError(ErrDeletionInvalid, "iam.deletion.create", "requested_by is required", nil)
 	}
+	// The manager applies the default and the bound before it calls here;
+	// the store refuses a value outside them from any other caller.
+	if opts.GracePeriodDays < 0 || opts.GracePeriodDays > MaxGracePeriodDays {
+		return nil, newGracePeriodOutOfRangeError("iam.deletion.create", opts.GracePeriodDays)
+	}
 
 	// Generate unique ID
 	id, err := generateDeletionID()
@@ -508,6 +513,7 @@ func (m *MemoryDeletionStorage) CreateDeletionRequest(ctx context.Context, opts 
 		RequestedAt:        now,
 		DeleteCategories:   make([]string, len(opts.DeleteCategories)),
 		PreserveCategories: make([]string, len(opts.PreserveCategories)),
+		Authorization:      copyDeletionAuthorization(opts.Authorization),
 	}
 
 	// Copy categories
@@ -565,6 +571,23 @@ func (m *MemoryDeletionStorage) UpdateDeletionRequest(ctx context.Context, req *
 	m.deletions[req.ID] = copyDataDeletionRequest(req)
 
 	return nil
+}
+
+// UpdateDeletionRequestIf writes req only when cond holds for the stored
+// request; the check and the write run under one lock.
+func (m *MemoryDeletionStorage) UpdateDeletionRequestIf(ctx context.Context, req *DataDeletionRequest, cond func(current *DataDeletionRequest) bool) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	current, exists := m.deletions[req.ID]
+	if !exists {
+		return false, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.deletion.update"}
+	}
+	if !cond(copyDataDeletionRequest(current)) {
+		return false, nil
+	}
+	m.deletions[req.ID] = copyDataDeletionRequest(req)
+	return true, nil
 }
 
 // ListDeletionRequests retrieves deletion requests matching the filter.
@@ -718,6 +741,7 @@ func copyDataDeletionRequest(req *DataDeletionRequest) *DataDeletionRequest {
 		ErrorMessage:       req.ErrorMessage,
 		DeleteCategories:   make([]string, len(req.DeleteCategories)),
 		PreserveCategories: make([]string, len(req.PreserveCategories)),
+		Authorization:      copyDeletionAuthorization(req.Authorization),
 	}
 
 	copy(result.DeleteCategories, req.DeleteCategories)
@@ -767,6 +791,15 @@ func copyDataDeletionRequest(req *DataDeletionRequest) *DataDeletionRequest {
 	}
 
 	return result
+}
+
+// copyDeletionAuthorization returns a copy of a, or nil.
+func copyDeletionAuthorization(a *DeletionAuthorization) *DeletionAuthorization {
+	if a == nil {
+		return nil
+	}
+	c := *a
+	return &c
 }
 
 // generateConsentID generates a unique consent ID.

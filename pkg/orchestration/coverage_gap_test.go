@@ -24,20 +24,46 @@ import (
 // host_affinity.go — strict-bit & resolve-error-holder context plumbing
 // =============================================================================
 
-func TestWithHostAffinityStrict_RoundTrip(t *testing.T) {
-	ctx := WithHostAffinityStrict(context.Background())
-	if !HostAffinityStrictFromContext(ctx) {
-		t.Fatal("strict bit should be set after WithHostAffinityStrict")
-	}
-}
+// TestContextValues checks each context helper of the package: the value a
+// With* helper stamps is the value its reader returns, and an unset or nil
+// context reads as the zero value (or, for the session creator, the tenant).
+func TestContextValues(t *testing.T) {
+	var nilCtx context.Context
+	bg := context.Background()
+	strict := func(ctx context.Context) any { return HostAffinityStrictFromContext(ctx) }
+	gpu := func(ctx context.Context) any { return GpuRequiredFromContext(ctx) }
+	host := func(ctx context.Context) any { return HostAffinityFromContext(ctx) }
+	creator := func(ctx context.Context) any { return sessionCreator(ctx) }
 
-func TestHostAffinityStrictFromContext_DefaultsFalse(t *testing.T) {
-	// nil context and an unset context both report false.
-	if HostAffinityStrictFromContext(nil) {
-		t.Fatal("nil context must report false")
+	tests := []struct {
+		name string
+		ctx  context.Context
+		get  func(context.Context) any
+		want any
+	}{
+		{"host affinity strict set", WithHostAffinityStrict(bg), strict, true},
+		{"host affinity strict unset", bg, strict, false},
+		{"host affinity strict nil context", nilCtx, strict, false},
+		{"gpu required set", WithGpuRequired(bg), gpu, true},
+		{"gpu required unset", bg, gpu, false},
+		{"gpu required nil context", nilCtx, gpu, false},
+		{"host affinity set", WithHostAffinity(bg, "host-7"), host, "host-7"},
+		{"host affinity empty host ignored", WithHostAffinity(bg, ""), host, ""},
+		{"host affinity nil context", nilCtx, host, ""},
+		{"session creator set", WithSessionCreator(bg, "operator-42"), creator, "operator-42"},
+		{
+			"session creator empty falls back to tenant",
+			WithSessionCreator(ContextWithTenant(bg, "tenant-abc"), ""),
+			creator,
+			"tenant-abc",
+		},
 	}
-	if HostAffinityStrictFromContext(context.Background()) {
-		t.Fatal("unset context must report false")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.get(tt.ctx); got != tt.want {
+				t.Fatalf("got %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -107,63 +133,6 @@ func TestStashResolveError(t *testing.T) {
 
 	// No holder on the context: must be a silent no-op (no panic).
 	StashResolveError(context.Background(), errors.New("dropped"))
-}
-
-// =============================================================================
-// orchestrator.go — GPU-required context plumbing
-// =============================================================================
-
-func TestWithGpuRequired_RoundTrip(t *testing.T) {
-	ctx := WithGpuRequired(context.Background())
-	if !GpuRequiredFromContext(ctx) {
-		t.Fatal("GPU bit should be set after WithGpuRequired")
-	}
-}
-
-func TestGpuRequiredFromContext_DefaultsFalse(t *testing.T) {
-	if GpuRequiredFromContext(nil) {
-		t.Fatal("nil context must report false")
-	}
-	if GpuRequiredFromContext(context.Background()) {
-		t.Fatal("unset context must report false")
-	}
-}
-
-func TestHostAffinityFromContext_EmptyAndNil(t *testing.T) {
-	if HostAffinityFromContext(nil) != "" {
-		t.Fatal("nil context must yield empty host affinity")
-	}
-	// WithHostAffinity ignores empty host, so the context stays unset.
-	if HostAffinityFromContext(WithHostAffinity(context.Background(), "")) != "" {
-		t.Fatal("empty host affinity must round-trip to empty")
-	}
-	if got := HostAffinityFromContext(WithHostAffinity(context.Background(), "host-7")); got != "host-7" {
-		t.Fatalf("expected host-7, got %q", got)
-	}
-}
-
-// =============================================================================
-// orchestrator.go — session creator context helper
-// =============================================================================
-
-func TestWithSessionCreator_RoundTrip(t *testing.T) {
-	ctx := WithSessionCreator(context.Background(), "operator-42")
-	if got := sessionCreator(ctx); got != "operator-42" {
-		t.Fatalf("expected operator-42, got %q", got)
-	}
-}
-
-func TestWithSessionCreator_EmptyFallsBackToTenant(t *testing.T) {
-	// Empty operator ID leaves the context unchanged.
-	base := context.Background()
-	if WithSessionCreator(base, "") != base {
-		t.Fatal("empty operator ID must return the original context")
-	}
-	// sessionCreator falls back to the tenant when no creator is stamped.
-	ctx := ContextWithTenant(context.Background(), "tenant-abc")
-	if got := sessionCreator(ctx); got != "tenant-abc" {
-		t.Fatalf("expected tenant fallback tenant-abc, got %q", got)
-	}
 }
 
 // =============================================================================
@@ -415,6 +384,9 @@ func TestAgentService_Infer_Validation(t *testing.T) {
 	if _, err := svc.Infer(ctx, &InferRequest{Backend: "mock"}); !errors.Is(err, ErrPromptRequired) {
 		t.Fatalf("empty prompt: expected ErrPromptRequired, got %v", err)
 	}
+	if _, err := svc.Infer(ctx, &InferRequest{Backend: "nope", Prompt: "x"}); err == nil {
+		t.Fatal("unknown backend: expected an error")
+	}
 }
 
 func TestAgentService_Infer_SessionBackendUnsupported(t *testing.T) {
@@ -516,14 +488,6 @@ func TestAgentService_Infer_BackendPromptError(t *testing.T) {
 	}
 }
 
-func TestAgentService_Infer_UnknownBackend(t *testing.T) {
-	ctx := context.Background()
-	svc := newWorkflowTestService(t)
-	if _, err := svc.Infer(ctx, &InferRequest{Backend: "nope", Prompt: "x"}); err == nil {
-		t.Fatal("expected error for unknown backend")
-	}
-}
-
 // =============================================================================
 // project_authz.go — AuthorizeFleetNode (project-ID-only path) & findProject
 // =============================================================================
@@ -577,74 +541,6 @@ func (s *idOnlyProjectStore) ListByTenant(ctx context.Context, _ string) ([]*Pro
 	return nil, nil
 }
 
-func TestProjectAuthz_AuthorizeAgent_Allowed(t *testing.T) {
-	ctx := context.Background()
-	store := &idOnlyProjectStore{}
-	_ = store.Create(ctx, newScopedProjectInternal("p1", "t1", map[string]ProjectRole{
-		"agent-A": ProjectRoleLead,
-	}))
-	authz := NewProjectAuthz(store)
-
-	if err := authz.AuthorizeFleetNode(ctx, "p1", "agent-A", ProjectRoleWorker); err != nil {
-		t.Fatalf("expected authorization to succeed, got %v", err)
-	}
-}
-
-func TestProjectAuthz_AuthorizeAgent_Denied(t *testing.T) {
-	ctx := context.Background()
-	store := &idOnlyProjectStore{}
-	_ = store.Create(ctx, newScopedProjectInternal("p2", "t1", map[string]ProjectRole{
-		"agent-B": ProjectRoleObserver,
-	}))
-	authz := NewProjectAuthz(store)
-
-	err := authz.AuthorizeFleetNode(ctx, "p2", "agent-B", ProjectRoleLead)
-	var denied *ProjectAccessDeniedError
-	if !errors.As(err, &denied) {
-		t.Fatalf("expected ProjectAccessDeniedError, got %T: %v", err, err)
-	}
-}
-
-func TestProjectAuthz_AuthorizeAgent_EmptyArgsAndInvalidRole(t *testing.T) {
-	ctx := context.Background()
-	authz := NewProjectAuthz(&idOnlyProjectStore{})
-
-	// Empty project or agent → unscoped legacy path → nil.
-	if err := authz.AuthorizeFleetNode(ctx, "", "agent", ProjectRoleLead); err != nil {
-		t.Fatalf("empty projectID should be a no-op: %v", err)
-	}
-	if err := authz.AuthorizeFleetNode(ctx, "p", "", ProjectRoleLead); err != nil {
-		t.Fatalf("empty agentID should be a no-op: %v", err)
-	}
-
-	// Invalid required role → ProjectRoleInvalidError.
-	err := authz.AuthorizeFleetNode(ctx, "p", "a", ProjectRole("root"))
-	var invalid *ProjectRoleInvalidError
-	if !errors.As(err, &invalid) {
-		t.Fatalf("expected ProjectRoleInvalidError, got %T: %v", err, err)
-	}
-}
-
-func TestProjectAuthz_AuthorizeAgent_MissingProjectRefused(t *testing.T) {
-	ctx := context.Background()
-	authz := NewProjectAuthz(&idOnlyProjectStore{})
-
-	// Project not found → findProject returns (nil, nil) → refusal. A check
-	// that could not read the role matrix must never answer "allowed".
-	err := authz.AuthorizeFleetNode(ctx, "no-such", "agent", ProjectRoleLead)
-	if err == nil {
-		t.Fatal("expected a refusal for a project the store cannot produce, got nil")
-	}
-	var unresolved *ProjectUnresolvedError
-	if !errors.As(err, &unresolved) {
-		t.Fatalf("expected *ProjectUnresolvedError, got %T: %v", err, err)
-	}
-	if unresolved.ProjectID != "no-such" || unresolved.FleetNodeID != "agent" {
-		t.Errorf("refusal names project=%q agent=%q, want project=%q agent=%q",
-			unresolved.ProjectID, unresolved.FleetNodeID, "no-such", "agent")
-	}
-}
-
 // errProjectStore returns an arbitrary (non-not-found) error from Get so the
 // findProject error-propagation branch is exercised.
 type errProjectStore struct{ err error }
@@ -662,13 +558,69 @@ func (s *errProjectStore) ListByTenant(context.Context, string) ([]*Project, err
 	return nil, s.err
 }
 
-func TestProjectAuthz_AuthorizeAgent_StorePropagatesError(t *testing.T) {
-	ctx := context.Background()
+func TestProjectAuthz_AuthorizeFleetNode(t *testing.T) {
 	storeErr := errors.New("store unavailable")
-	authz := NewProjectAuthz(&errProjectStore{err: storeErr})
+	scoped := &idOnlyProjectStore{byID: map[string]*Project{
+		"p1": newScopedProjectInternal("p1", "t1", map[string]ProjectRole{"agent-A": ProjectRoleLead}),
+		"p2": newScopedProjectInternal("p2", "t1", map[string]ProjectRole{"agent-B": ProjectRoleObserver}),
+	}}
 
-	if err := authz.AuthorizeFleetNode(ctx, "p", "a", ProjectRoleWorker); !errors.Is(err, storeErr) {
-		t.Fatalf("expected store error to propagate, got %v", err)
+	tests := []struct {
+		name      string
+		store     ProjectStore
+		projectID string
+		agentID   string
+		role      ProjectRole
+		check     func(t *testing.T, err error)
+	}{
+		{"role at or above required is allowed", scoped, "p1", "agent-A", ProjectRoleWorker, wantNoErr},
+		{"empty project ID is unscoped", scoped, "", "agent", ProjectRoleLead, wantNoErr},
+		{"empty agent ID on a named project is denied", scoped, "p1", "", ProjectRoleWorker, wantErrAs[*ProjectAccessDeniedError]},
+		{"role below required is denied", scoped, "p2", "agent-B", ProjectRoleLead, wantErrAs[*ProjectAccessDeniedError]},
+		{"invalid required role", scoped, "p", "a", ProjectRole("root"), wantErrAs[*ProjectRoleInvalidError]},
+		{
+			// A check that could not read the role matrix must never answer "allowed".
+			"missing project is refused", scoped, "no-such", "agent", ProjectRoleLead,
+			func(t *testing.T, err error) {
+				var unresolved *ProjectUnresolvedError
+				if !errors.As(err, &unresolved) {
+					t.Fatalf("expected *ProjectUnresolvedError, got %T: %v", err, err)
+				}
+				if unresolved.ProjectID != "no-such" || unresolved.FleetNodeID != "agent" {
+					t.Errorf("refusal names project=%q agent=%q, want project=%q agent=%q",
+						unresolved.ProjectID, unresolved.FleetNodeID, "no-such", "agent")
+				}
+			},
+		},
+		{
+			"store error propagates", &errProjectStore{err: storeErr}, "p", "a", ProjectRoleWorker,
+			func(t *testing.T, err error) {
+				if !errors.Is(err, storeErr) {
+					t.Fatalf("expected store error to propagate, got %v", err)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := NewProjectAuthz(tt.store).AuthorizeFleetNode(context.Background(), tt.projectID, tt.agentID, tt.role)
+			tt.check(t, err)
+		})
+	}
+}
+
+func wantNoErr(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+}
+
+func wantErrAs[E error](t *testing.T, err error) {
+	t.Helper()
+	var target E
+	if !errors.As(err, &target) {
+		t.Fatalf("expected %T, got %T: %v", target, err, err)
 	}
 }
 
@@ -803,10 +755,18 @@ func TestWorkflowLoader_Update_WithPersistor(t *testing.T) {
 	}
 }
 
-func TestWorkflowLoader_Update_NotFound(t *testing.T) {
+func TestWorkflowLoader_UpdateDelete_NotFound(t *testing.T) {
 	loader := NewWorkflowLoader()
-	if err := loader.Update(SystemTenantID, newValidWorkflowDef("ghost")); !errors.Is(err, ErrWorkflowNotFound) {
-		t.Fatalf("expected ErrWorkflowNotFound, got %v", err)
+	ops := map[string]func() error{
+		"update": func() error { return loader.Update(SystemTenantID, newValidWorkflowDef("ghost")) },
+		"delete": func() error { return loader.Delete(SystemTenantID, "ghost") },
+	}
+	for name, op := range ops {
+		t.Run(name, func(t *testing.T) {
+			if err := op(); !errors.Is(err, ErrWorkflowNotFound) {
+				t.Fatalf("expected ErrWorkflowNotFound, got %v", err)
+			}
+		})
 	}
 }
 
@@ -850,13 +810,6 @@ func TestWorkflowLoader_Delete_WithPersistor(t *testing.T) {
 	}
 	if _, ok := persistor.saved["wf"]; ok {
 		t.Fatal("persistor should have removed the definition")
-	}
-}
-
-func TestWorkflowLoader_Delete_NotFound(t *testing.T) {
-	loader := NewWorkflowLoader()
-	if err := loader.Delete(SystemTenantID, "ghost"); !errors.Is(err, ErrWorkflowNotFound) {
-		t.Fatalf("expected ErrWorkflowNotFound, got %v", err)
 	}
 }
 

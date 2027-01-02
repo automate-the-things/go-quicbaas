@@ -51,7 +51,7 @@ import (
 // draft field on the create API, only this title convention. The prefix is
 // server-configurable (repository.PULL_REQUEST_WORK_IN_PROGRESS_PREFIXES) and
 // this is the shipped default; CreatePullRequest verifies by read-back rather
-// than trusting it.
+// than trusting it. A refresh never rewrites a Gitea title (refreshTitle).
 const giteaDraftPrefix = "WIP:"
 
 // maxLabelPages bounds label pagination.
@@ -120,7 +120,7 @@ const giteaDefaultPageSize = 50
 // GiteaConfig configures the adapter.
 type GiteaConfig struct {
 	// BaseURL is the API root, including the version segment — for example
-	// "http://gitea.internal:3001/api/v1".
+	// "http://gitea.internal:3000/api/v1".
 	BaseURL string
 
 	// Token authenticates every call. It is a VALUE here because the adapter
@@ -128,6 +128,10 @@ type GiteaConfig struct {
 	// store it on a record. It is never logged, never placed in an error, and
 	// never rendered by String.
 	Token string
+
+	// TokenFunc, when set, resolves the token per request; see
+	// ForgeCredentials.TokenFunc.
+	TokenFunc ForgeTokenFunc
 
 	// Custody is the password-equivalent used to mint and revoke tokens.
 	//
@@ -180,7 +184,7 @@ type CustodyCredential struct {
 // first use, and failing at construction says so where an operator is looking.
 func NewGiteaBackend(cfg GiteaConfig) (*GiteaBackend, error) {
 	core, err := newForgeHTTP(ForgeGitea, giteaDialect, forgeHTTPConfig{
-		baseURL: cfg.BaseURL, token: cfg.Token, custody: cfg.Custody,
+		baseURL: cfg.BaseURL, token: cfg.Token, tokenFunc: cfg.TokenFunc, custody: cfg.Custody,
 		client: cfg.HTTPClient, transport: cfg.Transport, waiter: cfg.Waiter,
 	})
 	if err != nil {
@@ -202,6 +206,7 @@ func init() {
 		return NewGiteaBackend(GiteaConfig{
 			BaseURL:   cfg.BaseURL,
 			Token:     creds.Token,
+			TokenFunc: creds.TokenFunc,
 			Custody:   creds.Custody,
 			Transport: transport,
 		})
@@ -254,8 +259,7 @@ func (g *GiteaBackend) Capabilities() ForgeCapabilities {
 		SubmitReviews:            true,
 		CommitStatuses:           true,
 
-		// Gitea has no merge queue of any kind; the merge train is
-		// quicbaas's own (merge_train.go).
+		// Gitea has no merge queue of any kind.
 		NativeMergeQueue: false,
 	}
 }
@@ -377,6 +381,7 @@ type giteaComment struct {
 	Body      string     `json:"body"`
 	User      *giteaUser `json:"user"`
 	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
 }
 
 // =============================================================================
@@ -576,10 +581,11 @@ func (g *GiteaBackend) CloseIssue(ctx context.Context, repo RepoRef, number int)
 // and failed the whole issue source, taking every other project down with it
 // (go-luks2#3, 2026-09-14).
 //
-// The cursor is the last comment's creation time. `since` is inclusive and
-// Gitea stores whole seconds, so a page always re-delivers at least the
-// comments sharing that second; they are dropped by id, which is also what
-// makes the loop terminate — a page that adds nothing new is the end.
+// The cursor is the newest creation time read. `since` is inclusive and
+// filters on the UPDATE time, so a page re-delivers the comments sharing that
+// second and every older comment edited since; they are dropped by id. A page
+// that is not full and adds nothing new is the end. The cursor never advances
+// by update time: that could skip comments.
 func (g *GiteaBackend) ListIssueComments(ctx context.Context, repo RepoRef, number int) ([]ForgeComment, error) {
 	var (
 		comments []ForgeComment
@@ -609,8 +615,14 @@ func (g *GiteaBackend) ListIssueComments(ctx context.Context, repo RepoRef, numb
 		// and comparing against a moving value would not be the question asked.
 		cursor := since
 		for _, c := range raw {
-			// Older than the cursor we sent: the forge did not apply `since`.
-			if !cursor.IsZero() && c.CreatedAt.Before(cursor) {
+			// Last changed before the cursor we sent: the forge did not apply
+			// `since`. Created before it is not enough, the comment may have
+			// been edited after.
+			changed := c.UpdatedAt
+			if changed.IsZero() {
+				changed = c.CreatedAt
+			}
+			if !cursor.IsZero() && changed.Before(cursor) {
 				ignoredCursor = true
 			}
 			if _, dup := seen[c.ID]; dup {
@@ -628,17 +640,22 @@ func (g *GiteaBackend) ListIssueComments(ctx context.Context, repo RepoRef, numb
 			added++
 		}
 		// A FORGE THAT IGNORES THE CURSOR IS A FAULT, and it says so itself by
-		// handing back a comment OLDER than what we asked from. `since` is
-		// inclusive, so the cursor's own second comes back and that is expected;
-		// anything before it means the filter was not applied, the window will
+		// handing back a comment LAST CHANGED before what we asked from. `since`
+		// is inclusive, so the cursor's own second comes back and that is expected;
+		// a change before it means the filter was not applied, the window will
 		// never move, and any answer we return is a prefix. Returning a prefix
 		// with a nil error is the lie the caller cannot detect — what #263
 		// refused, and what this keeps refusing.
 		if ignoredCursor {
 			return nil, backendError("ListIssueComments", errCommentPagesExhausted)
 		}
-		// Nothing new after an honoured cursor is simply the end of the thread.
+		// Nothing new after an honoured cursor is the end of the thread, unless
+		// the page is full: edited comments may then have crowded out new ones,
+		// and the cursor cannot move past them.
 		if added == 0 {
+			if len(raw) >= giteaDefaultPageSize {
+				return nil, backendError("ListIssueComments", errCommentPagesExhausted)
+			}
 			return comments, nil
 		}
 	}
@@ -1445,6 +1462,144 @@ func (g *GiteaBackend) MergePullRequest(ctx context.Context, repo RepoRef, numbe
 	return nil
 }
 
+// ArmMerge schedules the merge for when the pull request's checks succeed
+// (Gitea's merge_when_checks_succeed), pinned to expectedHead by
+// head_commit_id (plan #2364 S3). Gitea has no merge queue. It never asks
+// Gitea to delete the source branch: the branch goes only after the
+// lost-work check.
+func (g *GiteaBackend) ArmMerge(ctx context.Context, repo RepoRef, number int, spec MergeSpec, expectedHead string) error {
+	method, err := g.giteaMergeMethod(spec.Method)
+	if err != nil {
+		return err
+	}
+	if expectedHead == "" {
+		return &InvalidInputError{
+			Field:   "expected_head",
+			Message: "arming a merge must name the tree that was approved, or a later commit lands on an older review",
+		}
+	}
+	subject := repo.String() + "#" + strconv.Itoa(number)
+	pull, err := g.GetPullRequest(ctx, repo, number)
+	if err != nil {
+		return err
+	}
+	if mergeLanded(pull) {
+		return nil
+	}
+	if strings.EqualFold(pull.State, "closed") {
+		return &InvalidInputError{Field: "number", Message: subject + " is closed; a closed pull request is not armed"}
+	}
+	if pull.HeadSHA != expectedHead {
+		return &HeadMovedError{Subject: subject, Reviewed: shortSHA(expectedHead), Current: shortSHA(pull.HeadSHA)}
+	}
+	guarded, err := g.withdrawsStaleApproval(ctx, repo, pull.BaseRef)
+	if err != nil {
+		return err
+	}
+	if !guarded {
+		return staleApprovalUnguarded(ForgeGitea, pull.BaseRef)
+	}
+	err = g.do(ctx, forgeRequest{
+		method: http.MethodPost,
+		path:   repoPath(repo) + "/pulls/" + strconv.Itoa(number) + "/merge",
+		body: map[string]any{
+			"do":                        method,
+			"merge_title_field":         spec.CommitTitle,
+			"merge_message_field":       spec.CommitMessage,
+			"merge_when_checks_succeed": true,
+			"delete_branch_after_merge": false,
+			"head_commit_id":            expectedHead,
+		},
+		operation: "ArmMerge",
+	})
+	var moved *HeadMovedError
+	if errors.As(err, &moved) || forgeStatusOf(err) == http.StatusConflict {
+		return g.headMoved(ctx, g, repo, number, expectedHead)
+	}
+	return err
+}
+
+// withdrawsStaleApproval reports whether the base branch is protected by
+// rules that all require an approval and dismiss stale approvals on push.
+// A rule matches by its name, which may be a glob, or by its branch name;
+// a base no rule matches has no guard. Requiring every matching rule to
+// carry the guard does not depend on which one Gitea applies.
+//
+// IT FAILS CLOSED ON A PATTERN IT CANNOT READ AS GITEA DOES. Gitea matches
+// rule names with its own glob, where `*` and `?` stop at `/` as they do in
+// path.Match, but `**`, `{a,b}`, character classes and escapes do not mean
+// what path.Match makes of them. A rule using any of those may apply to the
+// base without this check knowing: if that rule lacks the guard, the base
+// counts as unguarded; if it carries the guard, it adds nothing, since only
+// a rule known to match may vouch for the base.
+func (g *GiteaBackend) withdrawsStaleApproval(ctx context.Context, repo RepoRef, base string) (bool, error) {
+	var rules []giteaBranchProtection
+	if err := g.do(ctx, forgeRequest{
+		method:    http.MethodGet,
+		path:      repoPath(repo) + "/branch_protections",
+		out:       &rules,
+		operation: "ListBranchProtections",
+	}); err != nil {
+		if errors.Is(err, ErrNotFound) || forgeStatusOf(err) == http.StatusForbidden {
+			return false, nil
+		}
+		return false, err
+	}
+	matched := false
+	for _, rule := range rules {
+		name := rule.RuleName
+		if name == "" {
+			name = rule.BranchName
+		}
+		guarded := rule.RequiredApprovals > 0 && rule.DismissStaleApprovals
+		ok, faithful := giteaRuleMatches(name, base)
+		switch {
+		case !faithful && !guarded:
+			return false, nil
+		case !faithful || !ok:
+			continue
+		}
+		matched = true
+		if !guarded {
+			return false, nil
+		}
+	}
+	return matched, nil
+}
+
+// giteaRuleMatches matches a protection rule name against a branch. faithful
+// is false when the name uses glob syntax whose meaning in Gitea differs
+// from path.Match's (`**`, `{`, `[`, `\`), or does not parse: the answer
+// then says nothing about the rule Gitea applies.
+func giteaRuleMatches(name, branch string) (ok, faithful bool) {
+	if strings.Contains(name, "**") || strings.ContainsAny(name, "{}[]\\") {
+		return false, false
+	}
+	ok, err := path.Match(name, branch)
+	if err != nil {
+		return false, false
+	}
+	return ok, true
+}
+
+// DisarmMerge cancels a scheduled merge (DELETE .../pulls/N/merge). A pull
+// request with nothing scheduled answers 404 once the pull request itself
+// has read back, which is already disarmed.
+func (g *GiteaBackend) DisarmMerge(ctx context.Context, repo RepoRef, number int) error {
+	if _, err := g.GetPullRequest(ctx, repo, number); err != nil {
+		return err
+	}
+	err := g.do(ctx, forgeRequest{
+		method:    http.MethodDelete,
+		path:      repoPath(repo) + "/pulls/" + strconv.Itoa(number) + "/merge",
+		operation: "DisarmMerge",
+	})
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
 // shortSHA renders a commit for a human-readable error.
 func shortSHA(sha string) string {
 	if len(sha) <= 12 {
@@ -2083,6 +2238,19 @@ const (
 	GiteaDeliveryHeader = "X-Gitea-Delivery"
 )
 
+// MinWebhookSecretBytes is the shortest webhook secret an HMAC-signing
+// adapter accepts: 14 bytes, the 112-bit HMAC key floor of NIST SP 800-131A
+// that Go's FIPS 140-only mode enforces by panicking in crypto/hmac. The floor
+// holds in every mode, so a secret behaves the same whether or not the build
+// runs in FIPS mode, and a short one is refused when the webhook is configured
+// rather than discovered at the first delivery.
+const MinWebhookSecretBytes = 14
+
+// shortWebhookSecretReason explains a refusal of a secret below
+// MinWebhookSecretBytes, both when a webhook is configured and when a delivery
+// is verified.
+const shortWebhookSecretReason = "the signing secret is shorter than 14 bytes, the 112-bit HMAC key floor"
+
 // VerifyWebhook authenticates a delivery, fail-closed and in constant time.
 //
 // HMAC-SHA256 over the exact bytes received, compared with hmac.Equal so the
@@ -2090,12 +2258,16 @@ const (
 //
 // Every refusal path returns the SAME error shape and quotes nothing from the
 // payload: at this point the payload is attacker-controlled, and echoing it
-// into a log is an injection surface. An empty secret or signature is a
-// refusal, never a bypass — a misconfigured deployment must not silently accept
-// unsigned deliveries.
+// into a log is an injection surface. An empty secret or signature, or a
+// secret below MinWebhookSecretBytes, in FIPS mode and out of it, is a
+// refusal, never a bypass or a panic — a misconfigured deployment must not
+// silently accept unsigned deliveries.
 func (g *GiteaBackend) VerifyWebhook(payload []byte, signature string, secret []byte) error {
 	if len(secret) == 0 {
 		return &WebhookUnverifiedError{Type: ForgeGitea, Reason: "no signing secret is configured"}
+	}
+	if len(secret) < MinWebhookSecretBytes {
+		return &WebhookUnverifiedError{Type: ForgeGitea, Reason: shortWebhookSecretReason}
 	}
 	if signature == "" {
 		return &WebhookUnverifiedError{Type: ForgeGitea, Reason: "delivery carried no signature"}
@@ -2252,6 +2424,9 @@ func (g *GiteaBackend) EnsureWebhook(ctx context.Context, repo RepoRef, spec Web
 			Field:   "secret",
 			Message: "an unsigned webhook cannot be verified, and an unverifiable delivery is discarded",
 		}
+	}
+	if len(secret) < MinWebhookSecretBytes {
+		return &InvalidInputError{Field: "secret", Message: shortWebhookSecretReason}
 	}
 
 	var existing []giteaHook

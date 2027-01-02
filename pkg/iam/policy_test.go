@@ -15,9 +15,13 @@ package iam
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
@@ -180,6 +184,7 @@ func createTestPolicy(tenantID, name string) *Policy {
 }
 
 func TestNewPolicyEngine(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		opts PolicyEngineOptions
@@ -203,6 +208,7 @@ func TestNewPolicyEngine(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			engine := NewPolicyEngine(tt.opts)
 
 			if engine == nil {
@@ -216,6 +222,7 @@ func TestNewPolicyEngine(t *testing.T) {
 }
 
 func TestPolicyEngine_CreatePolicy(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		tenantID  string
@@ -321,6 +328,7 @@ func TestPolicyEngine_CreatePolicy(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			storage := newMockPolicyStorage()
 			tt.setup(storage)
 
@@ -373,7 +381,72 @@ func TestPolicyEngine_CreatePolicy(t *testing.T) {
 	}
 }
 
+// leaderLossABACSync is an ABACSync whose reload fails with err.
+type leaderLossABACSync struct{ err error }
+
+func (s leaderLossABACSync) Sync(context.Context) error { return s.err }
+
+func TestPolicyEngine_CreatePolicy_FailedRollbackIsReplayUnsafe(t *testing.T) {
+	newEngine := func(storage *mockPolicyStorage) *PolicyEngine {
+		return NewPolicyEngine(PolicyEngineOptions{
+			Storage:  storage,
+			Cache:    newTestPolicyCache(),
+			ABACSync: leaderLossABACSync{err: &qrdbservice.NotLeaderError{ShardID: 1}},
+		})
+	}
+	ctx := context.Background()
+
+	t.Run("rollback_fails", func(t *testing.T) {
+		storage := newMockPolicyStorage()
+		storage.deleteError = errors.New("compensating delete lost leadership")
+		err := newEngine(storage).CreatePolicy(ctx, "tenant1", createTestPolicy("tenant1", "p1"))
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if !IsReplayUnsafe(err) {
+			t.Errorf("IsReplayUnsafe(%v) = false, want true: the policy may survive", err)
+		}
+		if !IsLeaderLoss(err) {
+			t.Errorf("IsLeaderLoss(%v) = false, want true", err)
+		}
+		if strings.Contains(err.Error(), "compensating delete") {
+			t.Errorf("error text %q carries the rollback cause", err.Error())
+		}
+		found := false
+		for _, d := range OperatorDetails(err) {
+			if strings.Contains(d, "compensating delete") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("OperatorDetails = %q, want one naming the rollback failure", OperatorDetails(err))
+		}
+		storage.deleteError = nil
+		if p, _ := storage.GetPolicy(ctx, "tenant1", "p1"); p == nil {
+			t.Error("policy is gone, want it left in storage by the failed rollback")
+		}
+	})
+
+	t.Run("rollback_succeeds", func(t *testing.T) {
+		storage := newMockPolicyStorage()
+		err := newEngine(storage).CreatePolicy(ctx, "tenant1", createTestPolicy("tenant1", "p1"))
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if IsReplayUnsafe(err) {
+			t.Errorf("IsReplayUnsafe(%v) = true, want false: the rollback removed the policy", err)
+		}
+		if !IsLeaderLoss(err) {
+			t.Errorf("IsLeaderLoss(%v) = false, want true", err)
+		}
+		if p, _ := storage.GetPolicy(ctx, "tenant1", "p1"); p != nil {
+			t.Error("policy still stored, want the rollback to remove it")
+		}
+	})
+}
+
 func TestPolicyEngine_GetPolicy(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		tenantID   string
@@ -413,6 +486,7 @@ func TestPolicyEngine_GetPolicy(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			storage := newMockPolicyStorage()
 			tt.setup(storage)
 
@@ -450,6 +524,7 @@ func TestPolicyEngine_GetPolicy(t *testing.T) {
 }
 
 func TestPolicyEngine_UpdatePolicy(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		tenantID  string
@@ -507,6 +582,7 @@ func TestPolicyEngine_UpdatePolicy(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			storage := newMockPolicyStorage()
 			tt.setup(storage)
 
@@ -545,6 +621,7 @@ func TestPolicyEngine_UpdatePolicy(t *testing.T) {
 }
 
 func TestPolicyEngine_DeletePolicy(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		tenantID   string
@@ -586,6 +663,7 @@ func TestPolicyEngine_DeletePolicy(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			storage := newMockPolicyStorage()
 			tt.setup(storage)
 
@@ -625,6 +703,7 @@ func TestPolicyEngine_DeletePolicy(t *testing.T) {
 }
 
 func TestPolicyEngine_ListPolicies(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		tenantID  string
@@ -666,6 +745,7 @@ func TestPolicyEngine_ListPolicies(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			storage := newMockPolicyStorage()
 			tt.setup(storage)
 
@@ -693,6 +773,7 @@ func TestPolicyEngine_ListPolicies(t *testing.T) {
 }
 
 func TestPolicyEngine_ValidatePolicy(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		policy    *Policy
@@ -727,6 +808,7 @@ func TestPolicyEngine_ValidatePolicy(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			engine := NewPolicyEngine(PolicyEngineOptions{
 				Storage: newMockPolicyStorage(),
 			})
@@ -747,6 +829,7 @@ func TestPolicyEngine_ValidatePolicy(t *testing.T) {
 }
 
 func TestPolicyEngine_TestPolicy(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		tenantID  string
@@ -790,6 +873,7 @@ func TestPolicyEngine_TestPolicy(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			cache := NewPolicyCache(&CacheConfig{
 				TTL:               5 * time.Minute,
 				MaxSize:           1000,
@@ -823,6 +907,7 @@ func TestPolicyEngine_TestPolicy(t *testing.T) {
 }
 
 func TestPolicyEngine_Evaluate(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		req       *CheckRequest
@@ -849,6 +934,7 @@ func TestPolicyEngine_Evaluate(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			cache := NewPolicyCache(&CacheConfig{
 				TTL:               5 * time.Minute,
 				MaxSize:           1000,
@@ -882,6 +968,7 @@ func TestPolicyEngine_Evaluate(t *testing.T) {
 }
 
 func TestPolicyEngine_ClearCache(t *testing.T) {
+	t.Parallel()
 	cache := NewPolicyCache(&CacheConfig{
 		TTL:               5 * time.Minute,
 		MaxSize:           1000,
@@ -911,6 +998,7 @@ func TestPolicyEngine_ClearCache(t *testing.T) {
 }
 
 func TestMemoryPolicyCache_NewMemoryPolicyCache(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		ttl  time.Duration
@@ -927,6 +1015,7 @@ func TestMemoryPolicyCache_NewMemoryPolicyCache(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			cache := NewMemoryPolicyCache(tt.ttl)
 
 			if cache == nil {
@@ -946,6 +1035,7 @@ func TestMemoryPolicyCache_NewMemoryPolicyCache(t *testing.T) {
 }
 
 func TestMemoryPolicyCache_Get(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		setup     func(*MemoryPolicyCache)
@@ -989,6 +1079,7 @@ func TestMemoryPolicyCache_Get(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			cache := NewMemoryPolicyCache(5 * time.Minute)
 			tt.setup(cache)
 
@@ -1016,6 +1107,7 @@ func TestMemoryPolicyCache_Get(t *testing.T) {
 }
 
 func TestMemoryPolicyCache_Set(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		ttl       time.Duration
@@ -1047,6 +1139,7 @@ func TestMemoryPolicyCache_Set(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			cache := NewMemoryPolicyCache(tt.ttl)
 
 			ctx := context.Background()
@@ -1079,6 +1172,7 @@ func TestMemoryPolicyCache_Set(t *testing.T) {
 }
 
 func TestMemoryPolicyCache_Invalidate(t *testing.T) {
+	t.Parallel()
 	cache := NewMemoryPolicyCache(5 * time.Minute)
 	ctx := context.Background()
 
@@ -1111,6 +1205,7 @@ func TestMemoryPolicyCache_Invalidate(t *testing.T) {
 }
 
 func TestMemoryPolicyCache_Clear(t *testing.T) {
+	t.Parallel()
 	cache := NewMemoryPolicyCache(5 * time.Minute)
 	ctx := context.Background()
 
@@ -1157,6 +1252,7 @@ func TestMemoryPolicyCache_Clear(t *testing.T) {
 }
 
 func TestMemoryPolicyCache_Concurrent(t *testing.T) {
+	t.Parallel()
 	cache := NewMemoryPolicyCache(5 * time.Minute)
 	ctx := context.Background()
 
@@ -1192,6 +1288,7 @@ func TestMemoryPolicyCache_Concurrent(t *testing.T) {
 }
 
 func TestPolicyEngine_CacheInvalidation(t *testing.T) {
+	t.Parallel()
 	storage := newMockPolicyStorage()
 	cache := newTestPolicyCache()
 	engine := NewPolicyEngine(PolicyEngineOptions{

@@ -26,7 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	kctypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -701,6 +701,14 @@ func TestCryptoSignCommandFlags(t *testing.T) {
 	algorithmFlag := cmd.Flags().Lookup("algorithm")
 	assert.NotNil(t, algorithmFlag)
 	assert.Equal(t, "SHA256", algorithmFlag.DefValue)
+
+	paddingFlag := cmd.Flags().Lookup("padding")
+	assert.NotNil(t, paddingFlag)
+	assert.Equal(t, "", paddingFlag.DefValue)
+
+	saltFlag := cmd.Flags().Lookup("pss-salt-length")
+	assert.NotNil(t, saltFlag)
+	assert.Equal(t, "0", saltFlag.DefValue)
 }
 
 func TestCryptoSignCommand(t *testing.T) {
@@ -769,6 +777,54 @@ func TestCryptoSignCommand(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCryptoSignCommand_RefusesUnknownHash checks that an unknown --algorithm
+// is a usage error raised before any client is built, and that a known one
+// (in any case) reaches the client unchanged.
+func TestCryptoSignCommand_RefusesUnknownHash(t *testing.T) {
+	origFactory := cryptoClientFactory
+	defer func() { cryptoClientFactory = origFactory }()
+
+	t.Run("MD5 is refused before the client", func(t *testing.T) {
+		called := false
+		cryptoClientFactory = func() (CryptoClient, error) {
+			called = true
+			return &MockCryptoClient{}, nil
+		}
+		cmd := newCryptoSignCommand()
+		cmd.SetArgs([]string{"signing-key", "--data", "message", "--algorithm", "MD5"})
+		var stdout, stderr bytes.Buffer
+		cmd.SetOut(&stdout)
+		cmd.SetErr(&stderr)
+
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "MD5")
+		assert.False(t, called, "client factory must not be called for an unknown hash")
+	})
+
+	t.Run("sha384 reaches the client", func(t *testing.T) {
+		var got service.HashAlgorithm
+		cryptoClientFactory = func() (CryptoClient, error) {
+			return &MockCryptoClient{
+				KMSSignFunc: func(ctx context.Context, req *service.SignRequest) (*service.SignResponse, error) {
+					got = req.HashAlgorithm
+					return nil, errors.NotImplemented("crypto.sign", "sign not yet implemented")
+				},
+			}, nil
+		}
+		cmd := newCryptoSignCommand()
+		cmd.SetArgs([]string{"signing-key", "--data", "message", "--algorithm", "sha384"})
+		var stdout, stderr bytes.Buffer
+		cmd.SetOut(&stdout)
+		cmd.SetErr(&stderr)
+
+		err := cmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "not yet implemented")
+		assert.Equal(t, service.HashAlgSHA384, got)
+	})
 }
 
 func TestCryptoVerifyCommandFlags(t *testing.T) {

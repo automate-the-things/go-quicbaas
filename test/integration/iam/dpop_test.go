@@ -49,9 +49,14 @@ import (
 func TestDPoPSenderConstrainedToken(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
+	// The tenant is created and deleted as the system admin, and the app is
+	// registered and deleted as the system admin acting in the URL's tenant.
+	// The token request, discovery and the JWKS fetch below are public
+	// ceremonies and go through cluster with no credential.
+	admin := cluster.asSystemAdmin()
 
-	tenantID := setupTenantForTests(t, cluster)
-	defer cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+	tenantID := setupTenantForTests(t, admin)
+	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
 
 	// A confidential client for the client-credentials grant.
 	appReq := map[string]interface{}{
@@ -60,10 +65,10 @@ func TestDPoPSenderConstrainedToken(t *testing.T) {
 		"grant_types":   []string{"client_credentials"},
 	}
 	var app iam.Application
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app),
+	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app),
 		"register client-credentials app")
 	require.NotEmpty(t, app.ClientID)
-	defer cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
+	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
 
 	// Resolve the issuer for the validator; fetch the JWKS from this cluster so
 	// the key source is guaranteed reachable regardless of the configured
@@ -100,7 +105,7 @@ func TestDPoPSenderConstrainedToken(t *testing.T) {
 		// A downstream service validates the token with a fresh proof for its own
 		// resource call. The proof key matches cnf.jkt, so it is accepted.
 		const resourceHTU = "https://api.app.example/v1/records"
-		callProof, err := dpop.NewProof(dpopKey, http.MethodGet, resourceHTU)
+		callProof, err := dpop.NewProofForAccessToken(dpopKey, http.MethodGet, resourceHTU, accessToken)
 		require.NoError(t, err)
 
 		cache := dpop.NewMemoryReplayCache(dpop.SystemClock{})
@@ -121,7 +126,7 @@ func TestDPoPSenderConstrainedToken(t *testing.T) {
 		attackerKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		require.NoError(t, err)
 		const resourceHTU = "https://api.app.example/v1/records"
-		attackerProof, err := dpop.NewProof(attackerKey, http.MethodGet, resourceHTU)
+		attackerProof, err := dpop.NewProofForAccessToken(attackerKey, http.MethodGet, resourceHTU, accessToken)
 		require.NoError(t, err)
 
 		cache := dpop.NewMemoryReplayCache(dpop.SystemClock{})

@@ -4,8 +4,11 @@
 package iam
 
 import (
+	"errors"
 	"testing"
 	"time"
+
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 func TestParseTenantResponse(t *testing.T) {
@@ -71,16 +74,67 @@ func TestParseTenantResponse(t *testing.T) {
 
 func TestParseTenantStatus(t *testing.T) {
 	cases := map[string]TenantStatus{
+		"":          TenantStatusUnspecified,
 		"active":    TenantStatusActive,
 		"suspended": TenantStatusSuspended,
 		"pending":   TenantStatusUnspecified,
 		"deleted":   TenantStatusDeleted,
-		"other":     TenantStatusActive,
 	}
 	for in, want := range cases {
-		if got := parseTenantStatus(in); got != want {
-			t.Errorf("parseTenantStatus(%q) = %v, want %v", in, got, want)
+		got, err := parseTenantStatus(in)
+		if err != nil || got != want {
+			t.Errorf("parseTenantStatus(%q) = %v, %v, want %v", in, got, err, want)
 		}
+	}
+}
+
+// TestParseTenantStatus_UnknownFailsClosed proves a status the SDK does not
+// recognize is refused with the typed error, never read back as active
+// (#1518).
+func TestParseTenantStatus_UnknownFailsClosed(t *testing.T) {
+	for _, in := range []string{"other", "ACTIVE", "disabled"} {
+		got, err := parseTenantStatus(in)
+		var enumErr *UnknownEnumValueError
+		if !errors.As(err, &enumErr) || enumErr.Value != in {
+			t.Errorf("parseTenantStatus(%q) err = %v, want UnknownEnumValueError", in, err)
+		}
+		if got == TenantStatusActive {
+			t.Errorf("parseTenantStatus(%q) = active, want not active", in)
+		}
+	}
+}
+
+// TestParseTenantResponse_UnknownStatusFailsClosed proves a tenant read whose
+// status is unknown, or not a string, returns the typed error instead of a
+// tenant (#1518).
+func TestParseTenantResponse_UnknownStatusFailsClosed(t *testing.T) {
+	for _, status := range []interface{}{"disabled", float64(1)} {
+		tenant, err := parseTenantResponse(map[string]interface{}{"id": "t1", "status": status})
+		var enumErr *UnknownEnumValueError
+		if !errors.As(err, &enumErr) {
+			t.Errorf("status %v: err = %v, want UnknownEnumValueError", status, err)
+		}
+		if tenant != nil {
+			t.Errorf("status %v: tenant = %+v, want nil", status, tenant)
+		}
+	}
+}
+
+// TestParseListTenantsResponse_UnknownStatusFailsClosed proves a listed tenant
+// with an unknown status fails the whole list rather than being dropped from
+// it or read back as active (#1518).
+func TestParseListTenantsResponse_UnknownStatusFailsClosed(t *testing.T) {
+	resp := map[string]interface{}{"tenants": []interface{}{
+		map[string]interface{}{"id": "t1", "status": "active"},
+		map[string]interface{}{"id": "t2", "status": "disabled"},
+	}}
+	list, err := parseListTenantsResponse(resp)
+	var enumErr *UnknownEnumValueError
+	if !errors.As(err, &enumErr) || enumErr.Value != "disabled" {
+		t.Errorf("err = %v, want UnknownEnumValueError{disabled}", err)
+	}
+	if list != nil {
+		t.Errorf("list = %+v, want nil", list)
 	}
 }
 
@@ -287,8 +341,8 @@ func TestParseAuditEventTypeFromString(t *testing.T) {
 		"unknown":           AuditEventTypeSystem,
 	}
 	for in, want := range cases {
-		if got := parseAuditEventTypeFromString(in); got != want {
-			t.Errorf("parseAuditEventTypeFromString(%q) = %v, want %v", in, got, want)
+		if got := ParseAuditEventType(in); got != want {
+			t.Errorf("ParseAuditEventType(%q) = %v, want %v", in, got, want)
 		}
 	}
 }
@@ -299,11 +353,13 @@ func TestParseAuditOutcomeFromString(t *testing.T) {
 		"failure": AuditOutcomeFailure,
 		"denied":  AuditOutcomeDenied,
 		"error":   AuditOutcomeError,
-		"other":   AuditOutcomeSuccess,
+		"pending": AuditOutcomePending,
+		"other":   AuditOutcomeUnknown,
+		"":        AuditOutcomeUnknown,
 	}
 	for in, want := range cases {
-		if got := parseAuditOutcomeFromString(in); got != want {
-			t.Errorf("parseAuditOutcomeFromString(%q) = %v, want %v", in, got, want)
+		if got := ParseAuditOutcome(in); got != want {
+			t.Errorf("ParseAuditOutcome(%q) = %v, want %v", in, got, want)
 		}
 	}
 }
@@ -528,18 +584,16 @@ func TestParseCheckBatchResponse(t *testing.T) {
 		}
 	})
 	t.Run("results bool map", func(t *testing.T) {
+		// A map of results has no order, so it cannot be matched to the requests.
 		resp := map[string]interface{}{
 			"results": map[string]bool{"a": true, "b": false},
 		}
 		got, err := parseCheckBatchResponse(resp)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
+		if sdkerrors.Code(err) != sdkerrors.CodeInternal {
+			t.Fatalf("got %v, want an internal error", err)
 		}
-		if len(got.Results) != 2 || got.AllowedCount != 1 || got.DeniedCount != 1 {
-			t.Errorf("got %+v", got)
-		}
-		if got.AllAllowed {
-			t.Error("should not be all allowed")
+		if got != nil {
+			t.Errorf("got %+v, want nil", got)
 		}
 	})
 	t.Run("results iface slice", func(t *testing.T) {

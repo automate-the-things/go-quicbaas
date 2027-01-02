@@ -1,0 +1,5 @@
+# Reachable govulncheck advisories that `make vuln` allows (go-quicbaas#2211).
+# One entry per line: `<GO-ID> <reason>`. Every entry needs a reason, and an
+# entry is only for an advisory with no fixed release; bump the module instead
+# when one exists. `make vuln` fails an entry that matches no reachable finding
+# as stale, so remove it once the fix lands.

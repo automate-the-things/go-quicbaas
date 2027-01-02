@@ -15,6 +15,8 @@ package platformtoken
 
 import (
 	"context"
+	"maps"
+	"reflect"
 	"testing"
 	"time"
 
@@ -55,6 +57,27 @@ func TestAuthorizeProjectsUserID(t *testing.T) {
 	}
 	if service := Authorize(&Claims{RegisteredClaims: jwt.RegisteredClaims{Subject: "svc"}}); service.UserID != 0 {
 		t.Fatalf("UserID = %d, want 0 without a uid claim", service.UserID)
+	}
+}
+
+func TestAuthorizeProjectsAuthAttributes(t *testing.T) {
+	got := Authorize(&Claims{
+		RegisteredClaims: jwt.RegisteredClaims{Subject: "svc"},
+		AuthMethod:       "mtls",
+		AttestMethod:     "manual",
+		AttestLevel:      "hardware",
+		AttestAAGUID:     "cb69481e",
+		AMR:              []string{"mtls", "hwk"},
+	}).AuthAttributes
+	want := map[string]string{
+		"auth_method": "mtls", "attest_method": "manual", "attest_level": "hardware",
+		"attest_aaguid": "cb69481e", "amr": "mtls hwk",
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("AuthAttributes = %v, want %v", got, want)
+	}
+	if none := Authorize(&Claims{RegisteredClaims: jwt.RegisteredClaims{Subject: "svc"}}).AuthAttributes; none != nil {
+		t.Fatalf("AuthAttributes = %v, want nil without authentication claims", none)
 	}
 }
 
@@ -273,16 +296,25 @@ func TestEndToEnd_AdminWildcardTokenAuthorizesOrchestratorScope(t *testing.T) {
 }
 
 // TestHasAnyScopeWildcardInherits verifies the wildcard semantics flow through
-// HasAnyScope/RequireAnyScope without separate wildcard logic.
+// HasAnyScope without separate wildcard logic.
 func TestHasAnyScopeWildcardInherits(t *testing.T) {
 	ac := &AuthorizedContext{Scopes: []string{"orchestrator:*"}}
 	if !ac.HasAnyScope("keys:get", "orchestrator:status") {
 		t.Fatal("HasAnyScope should match via covering wildcard")
 	}
-	if err := ac.RequireAnyScope("keys:get", "orchestrator:status"); err != nil {
-		t.Fatalf("RequireAnyScope = %v, want nil", err)
-	}
 	if ac.HasAnyScope("keys:get", "secrets:read") {
 		t.Fatal("HasAnyScope should not match unrelated concretes under orchestrator:* grant")
+	}
+}
+
+// TestAuthorizedContext_NoLocalRoleCheck guards SPEC Authorization clean-up
+// D8: the token context makes no role decision of its own (roles are go-qrdb's
+// Authorizer's to judge) and carries no unused scope helpers.
+func TestAuthorizedContext_NoLocalRoleCheck(t *testing.T) {
+	typ := reflect.TypeOf(&AuthorizedContext{})
+	for _, name := range []string{"HasRole", "RequireAnyScope"} {
+		if _, ok := typ.MethodByName(name); ok {
+			t.Errorf("AuthorizedContext.%s is a local authorization helper; D8 deletes it", name)
+		}
 	}
 }

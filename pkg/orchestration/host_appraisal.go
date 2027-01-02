@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/x509"
+	"fmt"
 	"strings"
 )
 
@@ -44,6 +45,31 @@ type HostAppraiser interface {
 	// names. A returned error means the appraisal could not run; a verdict
 	// that the evidence fails is reported in the HostAppraisal.
 	AppraiseHost(ctx context.Context, evidence *HostEvidence) (*HostAppraisal, error)
+}
+
+// LaunchApprover is implemented by a HostAppraiser that can approve a launch
+// measurement before the runtime extends it. Extending a PCR cannot be
+// undone, and every later appraisal checks every launch logged on that
+// register, so an unapproved configuration must be refused before the
+// extend rather than found after it.
+type LaunchApprover interface {
+	// ApproveLaunch returns nil when the signed reference values name list
+	// the from-reset value of measurement on pcr in bank, the hash of the
+	// PCR bank the host quotes. Otherwise, including when the reference
+	// values do not name pcr, it returns a refusal, a *LaunchNotApprovedError
+	// when the reference values could be read.
+	ApproveLaunch(ctx context.Context, name string, pcr int, bank crypto.Hash, measurement []byte) error
+}
+
+// LaunchNotApprovedError reports that the signed reference values do not
+// approve a launch measurement on a PCR.
+type LaunchNotApprovedError struct {
+	ReferenceValues string
+	PCR             int
+}
+
+func (e *LaunchNotApprovedError) Error() string {
+	return fmt.Sprintf("launch measurement on PCR %d is not approved by the signed reference values %q", e.PCR, e.ReferenceValues)
 }
 
 // HostEvidence is the bound host evidence a TPMAttestingRuntime hands to its
@@ -75,6 +101,15 @@ type HostEvidence struct {
 	// launch, not the boot chain. The boot event log does not record them,
 	// so its replay leaves them out; the reference values judge them.
 	LaunchPCRs []uint32
+
+	// PCRBank names the bank PCRs were quoted in ("sha256", ...).
+	PCRBank string
+
+	// LaunchLog is the node measurement log of a measured launch. When it
+	// is non-nil the Verifier replays it (ReplayMeasurementLog) for every
+	// LaunchPCRs register in PCRBank and refuses evidence whose quoted
+	// value the log does not reproduce. Nil below the measured tier.
+	LaunchLog []MeasurementLogEntry
 }
 
 // HostAppraisal is the Verifier's verdict on a HostEvidence.
@@ -137,10 +172,6 @@ func validateReferenceValuesName(name string) error {
 	return nil
 }
 
-// HostAppraisalError indicates the Verifier did not verify a host's
-// evidence against the named reference values. It carries the failing
-// checks, never secret material. It unwraps to ErrHostNotVerified and, when
-// a quoted PCR diverges from the reference values, to ErrPCRMismatch.
 // ReferenceBankUncoveredError indicates the named reference values hold no
 // PCR digest in the bank the host quotes, so there is nothing to quote or
 // appraise. Digests in other banks never stand in for the quoted one.
@@ -160,6 +191,10 @@ func (e *ReferenceBankUncoveredError) Unwrap() error {
 	return ErrReferenceBankUncovered
 }
 
+// HostAppraisalError indicates the Verifier did not verify a host's
+// evidence against the named reference values. It carries the failing
+// checks, never secret material. It unwraps to ErrHostNotVerified and, when
+// a quoted PCR diverges from the reference values, to ErrPCRMismatch.
 type HostAppraisalError struct {
 	Image                string
 	ReferenceValues      string

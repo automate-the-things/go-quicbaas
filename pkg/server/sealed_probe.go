@@ -14,12 +14,17 @@
 package server
 
 import (
+	"context"
+	"time"
+
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
 // serverSealedProbe is the single sealed-window probe that drives the
-// sealed-window gates on all five quicbaas transports (REST, gRPC, Unix,
-// QUIC, MCP). One probe instance means the transports can never disagree
+// sealed-window gates on the REST routes, the gRPC methods (served on TCP and
+// on the Unix socket), the MCP tools and the tenant DEK servicer, and, on
+// seal-disabled boots, on the embedded qrdb node's native listeners. Every
+// probe reads the state of the one server, so the gates can never disagree
 // about the sealed state.
 //
 // Seal-enabled boots (embedded qrdb node owns the barrier): the probe is
@@ -37,7 +42,7 @@ type serverSealedProbe struct {
 }
 
 // IsSealed implements qrdbsdk.SealedWindowProbe (and, structurally, the
-// per-transport probe contracts in pkg/api/{rest,quic,mcp}).
+// probe contracts in pkg/api/{mcp,sealedwindow}).
 func (p *serverSealedProbe) IsSealed() bool {
 	s := p.server
 
@@ -53,9 +58,26 @@ func (p *serverSealedProbe) IsSealed() bool {
 	// never-initialized barrier reports state "sealed" internally but
 	// protects nothing, and gating it would lock every first boot out of
 	// the full surface.
-	if barrier := s.dataPlaneBarrier; barrier != nil {
-		if st := barrier.Status(); st != nil && st.Sealed && !st.InitializedAt.IsZero() {
+	//
+	// Until startService publishes that barrier the probe fails closed (see
+	// dataPlaneBarrierPending).
+	if s.dataPlaneBarrierPending.Load() {
+		return true
+	}
+	if barrier := s.dataPlaneBarrier.Load(); barrier != nil {
+		// Initialized reads the persisted metadata, so a restarted barrier
+		// answers correctly; a read error means the state is unknown and
+		// the probe fails closed.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		initialized, err := barrier.Initialized(ctx)
+		if err != nil {
 			return true
+		}
+		if initialized {
+			if st := barrier.Status(); st == nil || st.Sealed {
+				return true
+			}
 		}
 	}
 
@@ -66,9 +88,17 @@ func (p *serverSealedProbe) IsSealed() bool {
 // REST middleware and the gRPC interceptors.
 var _ qrdbsdk.SealedWindowProbe = (*serverSealedProbe)(nil)
 
-// SealedWindowProbe returns the server's canonical sealed-window probe. The
-// same instance is installed on every transport gate; it is cheap (two
-// atomic loads) and safe to call at any lifecycle phase.
+// SealedWindowProbe returns the server's canonical sealed-window probe. Each
+// call returns a new probe over the same server state; it is cheap (atomic
+// loads and a barrier metadata read bounded at two seconds) and safe to call at any lifecycle phase.
 func (s *Server) SealedWindowProbe() qrdbsdk.SealedWindowProbe {
 	return &serverSealedProbe{server: s}
+}
+
+// publishDataPlaneBarrier stores the persistent data-plane barrier and only
+// then clears dataPlaneBarrierPending, so the probe never observes the window
+// between the two as "no barrier, unsealed".
+func (s *Server) publishDataPlaneBarrier(barrier *qrdbsdk.StorageBarrier) {
+	s.dataPlaneBarrier.Store(barrier)
+	s.dataPlaneBarrierPending.Store(false)
 }

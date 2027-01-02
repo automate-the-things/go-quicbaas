@@ -2,10 +2,12 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   test: {
-    // Use the test tsconfig so test files and src files share the same
-    // compiler settings without overriding rootDir in the library tsconfig.
+    // Type-check with tsconfig.typecheck.json, which extends the library
+    // tsconfig and sets its own rootDir, so the library tsconfig keeps rootDir src.
     typecheck: {
-      tsconfig: './tsconfig.test.json',
+      // src plus the type-level tests (*.test-d.ts): `vitest run --typecheck`
+      // (make test-sdk-ts) type-checks these, and an error in src fails it.
+      tsconfig: './tsconfig.typecheck.json',
     },
     environment: 'node',
   },

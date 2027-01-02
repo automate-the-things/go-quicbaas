@@ -34,7 +34,7 @@ import (
 
 func agentRegisterReq(t *testing.T, body string, cert *x509.Certificate) *http.Request {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/fleet/enroll", strings.NewReader(body))
-	req.Host = "192.168.1.1:18080"
+	req.Host = "192.0.2.1:18080"
 	req.Header.Set("Content-Type", "application/json")
 	if cert != nil {
 		req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}}
@@ -51,12 +51,12 @@ func TestHandleAgentRegister_NoPeerCert(t *testing.T) {
 
 func TestHandleAgentRegister_InvalidOU(t *testing.T) {
 	srv := newFleetEnrollTestServer(t, "")
-	// Cert without the OU=agents stamp.
+	// Cert without an OU, so without the tenant (#1388).
 	cert := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject:      pkix.Name{CommonName: "agent01", Organization: []string{"acme"}},
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
+	asFleetNodeCert(cert)
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, agentRegisterReq(t, `{"tenant_id":"acme"}`, cert))
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
@@ -89,12 +89,13 @@ func TestHandleAgentRegister_TenantMismatch(t *testing.T) {
 
 func TestHandleAgentRegister_CertMissingTenant(t *testing.T) {
 	srv := newFleetEnrollTestServer(t, "")
-	// Cert has the OU + EKU but no Organization -> tenant claim missing -> 401.
+	// Cert has the EKU and an Organization but no OU -> tenant claim missing -> 401.
 	cert := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
-		Subject:      pkix.Name{CommonName: "agent01", OrganizationalUnit: []string{fleetRegistrarOU}},
+		Subject:      pkix.Name{CommonName: "agent01", Organization: []string{"acme"}},
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
+	asFleetNodeCert(cert)
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, agentRegisterReq(t, `{"tenant_id":"acme"}`, cert))
 	assert.Equal(t, http.StatusUnauthorized, w.Code)

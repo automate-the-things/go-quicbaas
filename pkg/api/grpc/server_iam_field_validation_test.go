@@ -37,10 +37,11 @@ import (
 func TestGRPC_CreateUserRefusesAMalformedEmailAsInvalidArgument(t *testing.T) {
 	srv, _ := newRealIAMGRPCStack(t)
 
-	_, err := srv.CreateUser(callerContext("acme"), &iampb.CreateUserRequest{
+	_, err := srv.CreateUser(authenticatedCallerContext("acme"), &iampb.CreateUserRequest{
 		TenantId: "acme",
 		Email:    "not-an-email",
 		Name:     "Bob",
+		Roles:    []string{"member"},
 	})
 	require.Error(t, err)
 	assert.Equal(t, codes.InvalidArgument, status.Code(err), "err: %v", err)
@@ -49,13 +50,14 @@ func TestGRPC_CreateUserRefusesAMalformedEmailAsInvalidArgument(t *testing.T) {
 
 func TestGRPC_UpdateUserRefusesAnEmailShapedNameAsInvalidArgument(t *testing.T) {
 	srv, _ := newRealIAMGRPCStack(t)
-	ctx := callerContext("acme")
+	ctx := authenticatedCallerContext("acme")
 
 	created, err := srv.CreateUser(ctx, &iampb.CreateUserRequest{
 		TenantId: "acme",
 		Email:    "kim@acme.test",
 		Username: "kim",
 		Name:     "Kim",
+		Roles:    []string{"member"},
 		// Active because this stack has no invite store to activate a
 		// pending user with; the update below is what is under test.
 		Lifecycle: string(iam.LifecycleActive),
@@ -76,7 +78,7 @@ func TestGRPC_UpdateUserRefusesAnEmailShapedNameAsInvalidArgument(t *testing.T) 
 func TestGRPC_UpdateUnknownUserWithAMalformedEmailIsInvalidArgument(t *testing.T) {
 	srv, _ := newRealIAMGRPCStack(t)
 
-	_, err := srv.UpdateUser(callerContext("acme"), &iampb.UpdateUserRequest{
+	_, err := srv.UpdateUser(authenticatedCallerContext("acme"), &iampb.UpdateUserRequest{
 		TenantId: "acme",
 		UserId:   "no-such-user",
 		Email:    "not-an-email",

@@ -19,6 +19,7 @@ package iam_test
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -34,9 +35,15 @@ import (
 func TestPEPSingleCheck(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
+	// Tenant and policy calls go as the system admin, acting in the test's
+	// tenants by the tenant lift. The /api/v1/iam/check calls go as a user of
+	// the subject's tenant bound to its Admin role (asResolver), which holds
+	// permissions:resolve.
+	admin := cluster.asSystemAdmin()
 
-	tenantID := setupTenantForTests(t, cluster)
-	defer cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+	tenantID := setupTenantForTests(t, admin)
+	defer deleteTenantUnlessShared(admin, tenantID)
+	resolver := cluster.asResolver(t, tenantID)
 
 	// Create a simple policy
 	policy := map[string]interface{}{
@@ -62,7 +69,7 @@ func TestPEPSingleCheck(t *testing.T) {
 	}
 
 	var created iam.Policy
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
+	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
 
 	// Perform enforcement check
 	checkReq := map[string]interface{}{
@@ -76,7 +83,7 @@ func TestPEPSingleCheck(t *testing.T) {
 	}
 
 	var response iam.CheckResponse
-	err := cluster.postJSON("/api/v1/iam/check", checkReq, &response)
+	err := resolver.postJSON("/api/v1/iam/check", checkReq, &response)
 	require.NoError(t, err)
 
 	assert.True(t, response.Allowed)
@@ -84,13 +91,98 @@ func TestPEPSingleCheck(t *testing.T) {
 	assert.NotZero(t, response.EvaluationTimeNs)
 }
 
+// TestPEPCheck_TenantCallerGrantedBySystemPolicy_NamesWithheld drives the
+// REST PEP check as a tenant caller whose subject, of the caller's own
+// tenant, is allowed by a system-tenant policy: a system-tenant policy
+// applies to every tenant. Who sees the policy's names follows the
+// authenticated caller, so the response carries the system-policy label, no
+// rule and no policy name in the reason (#2944). A check that names a
+// subject of the system tenant is refused with 403: a check is answered only
+// for the caller's own tenant (#2745).
+func TestPEPCheck_TenantCallerGrantedBySystemPolicy_NamesWithheld(t *testing.T) {
+	cluster := setupTestCluster(t)
+	defer cluster.Close()
+	admin := cluster.asSystemAdmin()
+
+	tenantID := setupTenantForTests(t, admin)
+	defer deleteTenantUnlessShared(admin, tenantID)
+	resolver := cluster.asResolver(t, tenantID)
+
+	policyName := fmt.Sprintf("attribution-visibility-%d", time.Now().UnixNano())
+	resourcePrefix := policyName + "/"
+	policy := map[string]interface{}{
+		"apiVersion": "abac.quicbaas.io/v1",
+		"kind":       "Policy",
+		"metadata": map[string]interface{}{
+			"name":   policyName,
+			"tenant": iam.SystemTenantID,
+		},
+		"spec": map[string]interface{}{
+			"subjects": map[string]interface{}{
+				"authenticated": true,
+			},
+			"rules": []map[string]interface{}{
+				{
+					"name":      "platform-read",
+					"effect":    "allow",
+					"actions":   []string{"read"},
+					"resources": []string{resourcePrefix + "**"},
+				},
+			},
+		},
+	}
+	policiesPath := fmt.Sprintf("/api/v1/tenants/%s/policies", iam.SystemTenantID)
+	require.NoError(t, admin.postJSON(policiesPath, policy, nil))
+	defer func() {
+		assert.NoError(t, admin.deleteJSON(policiesPath+"/"+policyName))
+	}()
+
+	checkReq := map[string]interface{}{
+		"subject": map[string]interface{}{
+			"id":            "platform-user",
+			"tenant_id":     tenantID,
+			"authenticated": true,
+		},
+		"action":   "read",
+		"resource": resourcePrefix + "file.txt",
+	}
+
+	var response iam.CheckResponse
+	require.NoError(t, resolver.postJSON("/api/v1/iam/check", checkReq, &response))
+	require.True(t, response.Allowed, "the system-tenant policy grants the subject")
+	assert.Equal(t, "(system tenant policy)", response.MatchedPolicy)
+	assert.Empty(t, response.MatchedRule)
+	assert.NotContains(t, response.Reason, policyName)
+
+	// A check naming a subject of the system tenant is refused.
+	systemCheckReq := map[string]interface{}{
+		"subject": map[string]interface{}{
+			"id":            "platform-user",
+			"tenant_id":     iam.SystemTenantID,
+			"authenticated": true,
+		},
+		"action":   "read",
+		"resource": resourcePrefix + "file.txt",
+	}
+	resp, err := resolver.doHTTPRequest(http.MethodPost, "/api/v1/iam/check", systemCheckReq)
+	require.NoError(t, err)
+	resp.Body.Close()
+	require.Equal(t, http.StatusForbidden, resp.StatusCode, "a check is answered only for the caller's own tenant")
+}
+
 // TestPEPBatchCheck tests batch policy enforcement checks.
 func TestPEPBatchCheck(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
+	// Tenant and policy calls go as the system admin, acting in the test's
+	// tenants by the tenant lift. The /api/v1/iam/check calls go as a user of
+	// the subject's tenant bound to its Admin role (asResolver), which holds
+	// permissions:resolve.
+	admin := cluster.asSystemAdmin()
 
-	tenantID := setupTenantForTests(t, cluster)
-	defer cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+	tenantID := setupTenantForTests(t, admin)
+	defer deleteTenantUnlessShared(admin, tenantID)
+	resolver := cluster.asResolver(t, tenantID)
 
 	// Create policy
 	policy := map[string]interface{}{
@@ -116,7 +208,7 @@ func TestPEPBatchCheck(t *testing.T) {
 	}
 
 	var created iam.Policy
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
+	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
 
 	// Create batch check request
 	batchReq := map[string]interface{}{
@@ -152,7 +244,7 @@ func TestPEPBatchCheck(t *testing.T) {
 	}
 
 	var batchResponse map[string]interface{}
-	err := cluster.postJSON("/api/v1/iam/check/batch", batchReq, &batchResponse)
+	err := resolver.postJSON("/api/v1/iam/check/batch", batchReq, &batchResponse)
 	require.NoError(t, err)
 
 	responses, ok := batchResponse["results"].([]interface{})
@@ -176,9 +268,15 @@ func TestPEPBatchCheck(t *testing.T) {
 func TestPEPCaching(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
+	// Tenant and policy calls go as the system admin, acting in the test's
+	// tenants by the tenant lift. The /api/v1/iam/check calls go as a user of
+	// the subject's tenant bound to its Admin role (asResolver), which holds
+	// permissions:resolve.
+	admin := cluster.asSystemAdmin()
 
-	tenantID := setupTenantForTests(t, cluster)
-	defer cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+	tenantID := setupTenantForTests(t, admin)
+	defer deleteTenantUnlessShared(admin, tenantID)
+	resolver := cluster.asResolver(t, tenantID)
 
 	// Create policy
 	policy := map[string]interface{}{
@@ -204,7 +302,7 @@ func TestPEPCaching(t *testing.T) {
 	}
 
 	var created iam.Policy
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
+	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
 
 	checkReq := map[string]interface{}{
 		"subject": map[string]interface{}{
@@ -219,13 +317,13 @@ func TestPEPCaching(t *testing.T) {
 	// First request
 	start := time.Now()
 	var response1 iam.CheckResponse
-	require.NoError(t, cluster.postJSON("/api/v1/iam/check", checkReq, &response1))
+	require.NoError(t, resolver.postJSON("/api/v1/iam/check", checkReq, &response1))
 	firstDuration := time.Since(start)
 
 	// Second request (should be cached)
 	start = time.Now()
 	var response2 iam.CheckResponse
-	require.NoError(t, cluster.postJSON("/api/v1/iam/check", checkReq, &response2))
+	require.NoError(t, resolver.postJSON("/api/v1/iam/check", checkReq, &response2))
 	secondDuration := time.Since(start)
 
 	// Both should have same result
@@ -240,9 +338,15 @@ func TestPEPCaching(t *testing.T) {
 func TestPEPPolicySync(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
+	// Tenant and policy calls go as the system admin, acting in the test's
+	// tenants by the tenant lift. The /api/v1/iam/check calls go as a user of
+	// the subject's tenant bound to its Admin role (asResolver), which holds
+	// permissions:resolve.
+	admin := cluster.asSystemAdmin()
 
-	tenantID := setupTenantForTests(t, cluster)
-	defer cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+	tenantID := setupTenantForTests(t, admin)
+	defer deleteTenantUnlessShared(admin, tenantID)
+	resolver := cluster.asResolver(t, tenantID)
 
 	// Create initial policy (deny)
 	policy := map[string]interface{}{
@@ -268,7 +372,7 @@ func TestPEPPolicySync(t *testing.T) {
 	}
 
 	var created iam.Policy
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
+	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
 
 	checkReq := map[string]interface{}{
 		"subject": map[string]interface{}{
@@ -282,7 +386,7 @@ func TestPEPPolicySync(t *testing.T) {
 
 	// Check should be denied
 	var response1 iam.CheckResponse
-	require.NoError(t, cluster.postJSON("/api/v1/iam/check", checkReq, &response1))
+	require.NoError(t, resolver.postJSON("/api/v1/iam/check", checkReq, &response1))
 	assert.False(t, response1.Allowed, "Access should be denied initially")
 
 	// Update policy to allow
@@ -309,12 +413,12 @@ func TestPEPPolicySync(t *testing.T) {
 	}
 
 	var updated iam.Policy
-	require.NoError(t, cluster.putJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, "sync-test-policy"), updateReq, &updated))
+	require.NoError(t, admin.putJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, "sync-test-policy"), updateReq, &updated))
 
 	// Wait for the policy update to propagate to the PEP
 	require.Eventually(t, func() bool {
 		var probe iam.CheckResponse
-		if err := cluster.postJSON("/api/v1/iam/check", checkReq, &probe); err != nil {
+		if err := resolver.postJSON("/api/v1/iam/check", checkReq, &probe); err != nil {
 			t.Logf("policy check not ready: %v", err)
 			return false
 		}
@@ -323,7 +427,7 @@ func TestPEPPolicySync(t *testing.T) {
 
 	// Check should now be allowed
 	var response2 iam.CheckResponse
-	require.NoError(t, cluster.postJSON("/api/v1/iam/check", checkReq, &response2))
+	require.NoError(t, resolver.postJSON("/api/v1/iam/check", checkReq, &response2))
 	assert.True(t, response2.Allowed, "Access should be allowed after policy update")
 }
 
@@ -331,9 +435,15 @@ func TestPEPPolicySync(t *testing.T) {
 func TestPEPPerformance(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
+	// Tenant and policy calls go as the system admin, acting in the test's
+	// tenants by the tenant lift. The /api/v1/iam/check calls go as a user of
+	// the subject's tenant bound to its Admin role (asResolver), which holds
+	// permissions:resolve.
+	admin := cluster.asSystemAdmin()
 
-	tenantID := setupTenantForTests(t, cluster)
-	defer cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+	tenantID := setupTenantForTests(t, admin)
+	defer deleteTenantUnlessShared(admin, tenantID)
+	resolver := cluster.asResolver(t, tenantID)
 
 	// Create policy
 	policy := map[string]interface{}{
@@ -359,7 +469,7 @@ func TestPEPPerformance(t *testing.T) {
 	}
 
 	var created iam.Policy
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
+	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
 
 	checkReq := map[string]interface{}{
 		"subject": map[string]interface{}{
@@ -374,7 +484,7 @@ func TestPEPPerformance(t *testing.T) {
 	// Warm up
 	for i := 0; i < 10; i++ {
 		var response iam.CheckResponse
-		cluster.postJSON("/api/v1/iam/check", checkReq, &response)
+		resolver.postJSON("/api/v1/iam/check", checkReq, &response)
 	}
 
 	// Measure performance
@@ -382,7 +492,7 @@ func TestPEPPerformance(t *testing.T) {
 	start := time.Now()
 	for i := 0; i < iterations; i++ {
 		var response iam.CheckResponse
-		err := cluster.postJSON("/api/v1/iam/check", checkReq, &response)
+		err := resolver.postJSON("/api/v1/iam/check", checkReq, &response)
 		require.NoError(t, err)
 	}
 	duration := time.Since(start)
@@ -400,9 +510,15 @@ func TestPEPPerformance(t *testing.T) {
 func TestPEPConcurrency(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
+	// Tenant and policy calls go as the system admin, acting in the test's
+	// tenants by the tenant lift. The /api/v1/iam/check calls go as a user of
+	// the subject's tenant bound to its Admin role (asResolver), which holds
+	// permissions:resolve.
+	admin := cluster.asSystemAdmin()
 
-	tenantID := setupTenantForTests(t, cluster)
-	defer cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+	tenantID := setupTenantForTests(t, admin)
+	defer deleteTenantUnlessShared(admin, tenantID)
+	resolver := cluster.asResolver(t, tenantID)
 
 	// Create policy
 	policy := map[string]interface{}{
@@ -428,7 +544,7 @@ func TestPEPConcurrency(t *testing.T) {
 	}
 
 	var created iam.Policy
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
+	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
 
 	// Perform concurrent checks
 	const goroutines = 50
@@ -461,7 +577,7 @@ func TestPEPConcurrency(t *testing.T) {
 					}
 
 					var response iam.CheckResponse
-					if err := cluster.postJSON("/api/v1/iam/check", checkReq, &response); err != nil {
+					if err := resolver.postJSON("/api/v1/iam/check", checkReq, &response); err != nil {
 						errors <- err
 						return
 					}
@@ -498,13 +614,20 @@ func TestPEPConcurrency(t *testing.T) {
 func TestPEPMultiTenantPolicyIsolation(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
+	// Tenant and policy calls go as the system admin, acting in the test's
+	// tenants by the tenant lift. The /api/v1/iam/check calls go as a user of
+	// the subject's tenant bound to its Admin role (asResolver), which holds
+	// permissions:resolve.
+	admin := cluster.asSystemAdmin()
 
 	// Create two separate tenants
-	tenant1ID := setupTenantForTests(t, cluster)
-	defer cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenant1ID))
+	tenant1ID := setupTenantForTests(t, admin)
+	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenant1ID))
 
-	tenant2ID := setupTenantForTests(t, cluster)
-	defer cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenant2ID))
+	tenant2ID := setupTenantForTests(t, admin)
+	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenant2ID))
+	resolver1 := cluster.asResolver(t, tenant1ID)
+	resolver2 := cluster.asResolver(t, tenant2ID)
 
 	// Create a policy in tenant1 that allows read on data/**
 	policy1 := map[string]interface{}{
@@ -530,7 +653,7 @@ func TestPEPMultiTenantPolicyIsolation(t *testing.T) {
 	}
 
 	var created1 iam.Policy
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenant1ID), policy1, &created1))
+	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenant1ID), policy1, &created1))
 
 	// Create a policy in tenant2 that DENIES read on data/**
 	policy2 := map[string]interface{}{
@@ -556,7 +679,7 @@ func TestPEPMultiTenantPolicyIsolation(t *testing.T) {
 	}
 
 	var created2 iam.Policy
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenant2ID), policy2, &created2))
+	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenant2ID), policy2, &created2))
 
 	// Check that tenant1 user CAN read data (policy allows)
 	t.Run("Tenant1UserAllowed", func(t *testing.T) {
@@ -571,7 +694,7 @@ func TestPEPMultiTenantPolicyIsolation(t *testing.T) {
 		}
 
 		var response iam.CheckResponse
-		err := cluster.postJSON("/api/v1/iam/check", checkReq, &response)
+		err := resolver1.postJSON("/api/v1/iam/check", checkReq, &response)
 		require.NoError(t, err)
 		assert.True(t, response.Allowed, "Tenant1 user should be allowed to read")
 		assert.Equal(t, "tenant1-allow-policy", response.MatchedPolicy)
@@ -590,7 +713,7 @@ func TestPEPMultiTenantPolicyIsolation(t *testing.T) {
 		}
 
 		var response iam.CheckResponse
-		err := cluster.postJSON("/api/v1/iam/check", checkReq, &response)
+		err := resolver2.postJSON("/api/v1/iam/check", checkReq, &response)
 		require.NoError(t, err)
 		assert.False(t, response.Allowed, "Tenant2 user should be denied from reading")
 		assert.Equal(t, "tenant2-deny-policy", response.MatchedPolicy)
@@ -611,7 +734,7 @@ func TestPEPMultiTenantPolicyIsolation(t *testing.T) {
 		}
 
 		var response iam.CheckResponse
-		err := cluster.postJSON("/api/v1/iam/check", checkReq, &response)
+		err := resolver2.postJSON("/api/v1/iam/check", checkReq, &response)
 		require.NoError(t, err)
 
 		// Should be denied because tenant2's policy denies, NOT allowed by tenant1's policy
@@ -625,9 +748,15 @@ func TestPEPFailover(t *testing.T) {
 	// For now, we'll test that policies survive across multiple requests
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
+	// Tenant and policy calls go as the system admin, acting in the test's
+	// tenants by the tenant lift. The /api/v1/iam/check calls go as a user of
+	// the subject's tenant bound to its Admin role (asResolver), which holds
+	// permissions:resolve.
+	admin := cluster.asSystemAdmin()
 
-	tenantID := setupTenantForTests(t, cluster)
-	defer cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+	tenantID := setupTenantForTests(t, admin)
+	defer deleteTenantUnlessShared(admin, tenantID)
+	resolver := cluster.asResolver(t, tenantID)
 
 	// Create policy
 	policy := map[string]interface{}{
@@ -653,7 +782,7 @@ func TestPEPFailover(t *testing.T) {
 	}
 
 	var created iam.Policy
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
+	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
 
 	checkReq := map[string]interface{}{
 		"subject": map[string]interface{}{
@@ -667,16 +796,16 @@ func TestPEPFailover(t *testing.T) {
 
 	// Perform the check twice: the policy must hold across requests
 	var response1 iam.CheckResponse
-	require.NoError(t, cluster.postJSON("/api/v1/iam/check", checkReq, &response1))
+	require.NoError(t, resolver.postJSON("/api/v1/iam/check", checkReq, &response1))
 	assert.True(t, response1.Allowed)
 
 	var response2 iam.CheckResponse
-	require.NoError(t, cluster.postJSON("/api/v1/iam/check", checkReq, &response2))
+	require.NoError(t, resolver.postJSON("/api/v1/iam/check", checkReq, &response2))
 	assert.True(t, response2.Allowed)
 
 	// Policy should persist
 	var retrieved iam.Policy
-	require.NoError(t, cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, "failover-test-policy"), &retrieved))
+	require.NoError(t, admin.getJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, "failover-test-policy"), &retrieved))
 	assert.Equal(t, "failover-test-policy", retrieved.Metadata.Name)
 }
 
@@ -684,9 +813,15 @@ func TestPEPFailover(t *testing.T) {
 func TestPEPPolicyPriorityEvaluation(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
+	// Tenant and policy calls go as the system admin, acting in the test's
+	// tenants by the tenant lift. The /api/v1/iam/check calls go as a user of
+	// the subject's tenant bound to its Admin role (asResolver), which holds
+	// permissions:resolve.
+	admin := cluster.asSystemAdmin()
 
-	tenantID := setupTenantForTests(t, cluster)
-	defer cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+	tenantID := setupTenantForTests(t, admin)
+	defer deleteTenantUnlessShared(admin, tenantID)
+	resolver := cluster.asResolver(t, tenantID)
 
 	// Create a low-priority allow policy
 	lowPriorityPolicy := map[string]interface{}{
@@ -737,8 +872,8 @@ func TestPEPPolicyPriorityEvaluation(t *testing.T) {
 	}
 
 	var created1, created2 iam.Policy
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), lowPriorityPolicy, &created1))
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), highPriorityPolicy, &created2))
+	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), lowPriorityPolicy, &created1))
+	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), highPriorityPolicy, &created2))
 
 	// Check that regular data is allowed (low priority policy)
 	t.Run("RegularDataAllowed", func(t *testing.T) {
@@ -753,7 +888,7 @@ func TestPEPPolicyPriorityEvaluation(t *testing.T) {
 		}
 
 		var response iam.CheckResponse
-		err := cluster.postJSON("/api/v1/iam/check", checkReq, &response)
+		err := resolver.postJSON("/api/v1/iam/check", checkReq, &response)
 		require.NoError(t, err)
 		assert.True(t, response.Allowed, "Regular data should be allowed")
 	})
@@ -771,7 +906,7 @@ func TestPEPPolicyPriorityEvaluation(t *testing.T) {
 		}
 
 		var response iam.CheckResponse
-		err := cluster.postJSON("/api/v1/iam/check", checkReq, &response)
+		err := resolver.postJSON("/api/v1/iam/check", checkReq, &response)
 		require.NoError(t, err)
 		assert.False(t, response.Allowed, "Secret data should be denied by high-priority policy")
 		assert.Equal(t, "high-priority-deny", response.MatchedPolicy)
@@ -782,9 +917,15 @@ func TestPEPPolicyPriorityEvaluation(t *testing.T) {
 func TestPEPWildcardResourceMatching(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
+	// Tenant and policy calls go as the system admin, acting in the test's
+	// tenants by the tenant lift. The /api/v1/iam/check calls go as a user of
+	// the subject's tenant bound to its Admin role (asResolver), which holds
+	// permissions:resolve.
+	admin := cluster.asSystemAdmin()
 
-	tenantID := setupTenantForTests(t, cluster)
-	defer cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+	tenantID := setupTenantForTests(t, admin)
+	defer deleteTenantUnlessShared(admin, tenantID)
+	resolver := cluster.asResolver(t, tenantID)
 
 	// Create policy with various wildcard patterns
 	policy := map[string]interface{}{
@@ -816,7 +957,7 @@ func TestPEPWildcardResourceMatching(t *testing.T) {
 	}
 
 	var created iam.Policy
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
+	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
 
 	testCases := []struct {
 		name     string
@@ -844,7 +985,7 @@ func TestPEPWildcardResourceMatching(t *testing.T) {
 			}
 
 			var response iam.CheckResponse
-			err := cluster.postJSON("/api/v1/iam/check", checkReq, &response)
+			err := resolver.postJSON("/api/v1/iam/check", checkReq, &response)
 			require.NoError(t, err)
 			assert.Equal(t, tc.expected, response.Allowed,
 				"Resource %s should be allowed=%v", tc.resource, tc.expected)

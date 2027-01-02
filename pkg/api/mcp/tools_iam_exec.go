@@ -26,11 +26,18 @@ import (
 // tenant_id argument. The argument is caller-supplied, so it is checked against
 // the caller's own tenant before the handler sees it.
 var iamTenantScopedTools = map[string]struct{}{
-	"quicbaas_iam_user_create":     {},
-	"quicbaas_iam_user_get":        {},
-	"quicbaas_iam_user_update":     {},
-	"quicbaas_iam_user_delete":     {},
-	"quicbaas_iam_user_list":       {},
+	"quicbaas_iam_user_create": {},
+	"quicbaas_iam_user_get":    {},
+	"quicbaas_iam_user_update": {},
+	"quicbaas_iam_user_delete": {},
+	"quicbaas_iam_user_list":   {},
+
+	"quicbaas_iam_user_list_role_bindings":  {},
+	"quicbaas_iam_user_add_role_binding":    {},
+	"quicbaas_iam_user_remove_role_binding": {},
+
+	"quicbaas_iam_user_approve":    {},
+	"quicbaas_iam_user_reject":     {},
 	"quicbaas_iam_role_create":     {},
 	"quicbaas_iam_role_get":        {},
 	"quicbaas_iam_role_update":     {},
@@ -49,6 +56,36 @@ var iamTenantScopedTools = map[string]struct{}{
 	"quicbaas_iam_audit_query":     {},
 	"quicbaas_iam_audit_get":       {},
 	"quicbaas_iam_audit_delete":    {},
+
+	"quicbaas_iam_federation_createprovider": {},
+	"quicbaas_iam_federation_getprovider":    {},
+	"quicbaas_iam_federation_listproviders":  {},
+	"quicbaas_iam_federation_updateprovider": {},
+	"quicbaas_iam_federation_deleteprovider": {},
+	"quicbaas_iam_federation_linkaccount":    {},
+	"quicbaas_iam_federation_getuserlinks":   {},
+	"quicbaas_iam_federation_unlinkaccount":  {},
+	"quicbaas_iam_gdpr_consent_grant":        {},
+	"quicbaas_iam_gdpr_consent_withdraw":     {},
+	"quicbaas_iam_gdpr_consent_get":          {},
+	"quicbaas_iam_gdpr_consent_list":         {},
+	"quicbaas_iam_gdpr_export_request":       {},
+	"quicbaas_iam_gdpr_deletion_request":     {},
+
+	// The self-service session tools act on the caller's own tenant; a
+	// tenant_id naming another is refused here.
+	"quicbaas_iam_session_list":          {},
+	"quicbaas_iam_session_revoke_all":    {},
+	"quicbaas_iam_session_revoke_others": {},
+
+	// These tools read or change a user's passkeys and linked identities in the
+	// tenant tenant_id names; a tenant_id naming another tenant is refused here.
+	"quicbaas_iam_webauthn_credentials_list":       {},
+	"quicbaas_iam_webauthn_credential_delete":      {},
+	"quicbaas_iam_webauthn_credentials_delete_all": {},
+	"quicbaas_iam_identity_linkidentity":           {},
+	"quicbaas_iam_identity_unlinkidentity":         {},
+	"quicbaas_iam_identity_listuseridentities":     {},
 }
 
 // scopeIAMTenant applies the REST cross-tenant rule to an IAM tool call: the
@@ -72,11 +109,33 @@ func scopeIAMTenant(ctx context.Context, name string, args map[string]interface{
 	return scopedArgs, nil
 }
 
+// iamTenantByIDTools name a tenant by its "id" argument rather than
+// "tenant_id", so scopeIAMTenant does not cover them.
+var iamTenantByIDTools = map[string]struct{}{
+	"quicbaas_iam_tenant_get":    {},
+	"quicbaas_iam_tenant_update": {},
+	"quicbaas_iam_tenant_delete": {},
+}
+
+// checkIAMTenantByID refuses a tenant caller that names another tenant by id;
+// a system caller names any tenant. The tenant record is read from the system
+// catalog, so this check is what keeps a tenant's admin to its own tenant.
+func checkIAMTenantByID(ctx context.Context, name string, args map[string]interface{}) error {
+	if _, byID := iamTenantByIDTools[name]; !byID {
+		return nil
+	}
+	_, _, err := tenantctx.AdminTarget(ctx, "mcp.iam.tenant", getString(args, "id"))
+	return err
+}
+
 // executeIAMTool routes IAM tool execution to the appropriate handler.
 // This is called from the main ExecuteTool switch statement.
 func (r *ToolRegistry) executeIAMTool(ctx context.Context, name string, args map[string]interface{}) (interface{}, error) {
 	args, err := scopeIAMTenant(ctx, name, args)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkIAMTenantByID(ctx, name, args); err != nil {
 		return nil, err
 	}
 	switch name {
@@ -109,6 +168,16 @@ func (r *ToolRegistry) executeIAMTool(ctx context.Context, name string, args map
 		return r.executeIAMUserAssignRole(ctx, args)
 	case "quicbaas_iam_user_revoke_role":
 		return r.executeIAMUserRevokeRole(ctx, args)
+	case "quicbaas_iam_user_list_role_bindings":
+		return r.executeIAMUserListRoleBindings(ctx, args)
+	case "quicbaas_iam_user_add_role_binding":
+		return r.executeIAMUserAddRoleBinding(ctx, args)
+	case "quicbaas_iam_user_remove_role_binding":
+		return r.executeIAMUserRemoveRoleBinding(ctx, args)
+	case "quicbaas_iam_user_approve":
+		return r.executeIAMUserApprove(ctx, args)
+	case "quicbaas_iam_user_reject":
+		return r.executeIAMUserReject(ctx, args)
 
 	// Role Operations
 	case "quicbaas_iam_role_create":

@@ -52,6 +52,7 @@ Policies are written in YAML format and can be tested before applying.`,
 
 	// Add subcommands
 	cmd.AddCommand(newIAMPolicyApplyCommand())
+	cmd.AddCommand(newIAMPolicyUpdateCommand())
 	cmd.AddCommand(newIAMPolicyGetCommand())
 	cmd.AddCommand(newIAMPolicyDeleteCommand())
 	cmd.AddCommand(newIAMPolicyListCommand())
@@ -174,7 +175,10 @@ func runIAMPolicyApplyCommand(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// buildPolicyRequest builds a CreatePolicyRequest from YAML data.
+// buildPolicyRequest builds a CreatePolicyRequest that carries the policy as
+// spec_yaml only. The server parses the YAML, and the gRPC and MCP transports
+// refuse structured rules rather than drop them
+// (sdk/go/transport/internal/policyfields), so the CLI never sets Rules.
 func buildPolicyRequest(policyData map[string]interface{}, name string, rawYAML []byte) *iam.CreatePolicyRequest {
 	req := &iam.CreatePolicyRequest{
 		Name:     name,
@@ -189,30 +193,134 @@ func buildPolicyRequest(policyData map[string]interface{}, name string, rawYAML 
 		}
 	}
 
-	// Extract spec if present
-	if spec, ok := policyData["spec"].(map[string]interface{}); ok {
-		// Extract rules
-		if rulesRaw, ok := spec["rules"].([]interface{}); ok {
-			for _, ruleRaw := range rulesRaw {
-				if ruleMap, ok := ruleRaw.(map[string]interface{}); ok {
-					rule := iam.Rule{}
-					if name, ok := ruleMap["name"].(string); ok {
-						rule.Name = name
-					}
-					if effect, ok := ruleMap["effect"].(string); ok {
-						if effect == "allow" {
-							rule.Effect = iam.EffectAllow
-						} else {
-							rule.Effect = iam.EffectDeny
-						}
-					}
-					req.Rules = append(req.Rules, rule)
-				}
-			}
-		}
+	return req
+}
+
+// newIAMPolicyUpdateCommand creates the policy update command.
+func newIAMPolicyUpdateCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "update",
+		Short: "Replace a stored policy from file",
+		Long: `Replace a stored ABAC policy from a YAML file.
+
+The file has the same form as for apply. metadata.name and metadata.tenant
+select the stored policy; the file's spec replaces the stored spec, and its
+metadata.description, metadata.labels and metadata.priority replace the
+stored values when set.
+
+Examples:
+  quicbaas iam policy update -f policy.yaml --output json`,
+		RunE: runIAMPolicyUpdateCommand,
 	}
 
-	return req
+	cmd.Flags().StringVarP(&iamPolicyFile, "file", "f", "", "Policy file path (required)")
+	cmd.MarkFlagRequired("file")
+
+	return cmd
+}
+
+// runIAMPolicyUpdateCommand executes the policy update command.
+func runIAMPolicyUpdateCommand(cmd *cobra.Command, args []string) error {
+	data, err := os.ReadFile(iamPolicyFile)
+	if err != nil {
+		return errors.Wrapf(err, errors.ErrInvalidInput, "iam.policy.update", "failed to read policy file")
+	}
+	var policyData map[string]interface{}
+	if err := yaml.Unmarshal(data, &policyData); err != nil {
+		return errors.Wrapf(err, errors.ErrInvalidInput, "iam.policy.update", "failed to parse policy YAML")
+	}
+	metadata, ok := policyData["metadata"].(map[string]interface{})
+	if !ok {
+		return errors.Newf(errors.ErrInvalidInput, "iam.policy.update", "policy must have metadata section")
+	}
+	policyName, ok := metadata["name"].(string)
+	if !ok || policyName == "" {
+		return errors.Newf(errors.ErrInvalidInput, "iam.policy.update", "policy must have metadata.name")
+	}
+	tenantID, ok := metadata["tenant"].(string)
+	if !ok || tenantID == "" {
+		return errors.Newf(errors.ErrInvalidInput, "iam.policy.update", "policy must have metadata.tenant")
+	}
+	updateReq, err := buildPolicyUpdateRequest(metadata, data)
+	if err != nil {
+		return err
+	}
+	// Check the output format before the update: a bad format must not
+	// fail a command that has already changed the policy.
+	format, err := cli.ParseOutputFormat(iamOutputFormat)
+	if err != nil {
+		return err
+	}
+
+	iamClient, err := createIAMClient()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
+	defer cancel()
+
+	log.Infof("Updating policy: %s in tenant: %s", policyName, tenantID)
+	updated, err := iamClient.Policy().Update(ctx, tenantID, policyName, updateReq)
+	if err != nil {
+		return formatError(err)
+	}
+
+	switch format {
+	case cli.OutputFormatJSON:
+		encoder := json.NewEncoder(os.Stdout)
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(updated)
+	default:
+		fmt.Println("Policy updated successfully:")
+		fmt.Printf("  Name: %s\n", updated.Name)
+		fmt.Printf("  Tenant: %s\n", updated.TenantID)
+		fmt.Printf("  Rules: %d\n", len(updated.Rules))
+	}
+	return nil
+}
+
+// buildPolicyUpdateRequest builds an UpdatePolicyRequest from a policy
+// file. The raw file replaces the stored spec. The servers take a policy's
+// description, labels and priority from the request fields on update, not
+// from the document, so the file's metadata values are carried there.
+func buildPolicyUpdateRequest(metadata map[string]interface{}, rawYAML []byte) (*iam.UpdatePolicyRequest, error) {
+	req := &iam.UpdatePolicyRequest{SpecYAML: rawYAML}
+	// A key the file has is sent also when empty, so an emptied
+	// description or label set replaces the stored one.
+	if raw, ok := metadata["description"]; ok {
+		desc := ""
+		if raw != nil {
+			if desc, ok = raw.(string); !ok {
+				return nil, errors.Newf(errors.ErrInvalidInput, "iam.policy.update", "metadata.description must be a string")
+			}
+		}
+		req.Description = &desc
+	}
+	if raw, ok := metadata["priority"]; ok {
+		priority, ok := raw.(int)
+		if !ok {
+			return nil, errors.Newf(errors.ErrInvalidInput, "iam.policy.update", "metadata.priority must be an integer")
+		}
+		req.Priority = &priority
+	}
+	if raw, ok := metadata["labels"]; ok {
+		labelMap, ok := raw.(map[string]interface{})
+		if raw == nil {
+			labelMap, ok = map[string]interface{}{}, true
+		}
+		if !ok {
+			return nil, errors.Newf(errors.ErrInvalidInput, "iam.policy.update", "metadata.labels must be a map")
+		}
+		req.Labels = make(map[string]string, len(labelMap))
+		for k, v := range labelMap {
+			str, ok := v.(string)
+			if !ok {
+				return nil, errors.Newf(errors.ErrInvalidInput, "iam.policy.update", "metadata.labels.%s must be a string", k)
+			}
+			req.Labels[k] = str
+		}
+	}
+	return req, nil
 }
 
 // newIAMPolicyGetCommand creates the policy get command.
@@ -574,23 +682,10 @@ func runIAMPolicyTestCommand(cmd *cobra.Command, args []string) error {
 		return errors.Newf(errors.ErrInvalidInput, "iam.policy.test", "--tenant flag is required")
 	}
 
-	// Parse subject JSON
-	var subjectMap map[string]interface{}
-	if err := json.Unmarshal([]byte(iamPolicySubject), &subjectMap); err != nil {
-		return errors.Wrapf(err, errors.ErrInvalidInput, "iam.policy.test", "failed to parse subject JSON")
-	}
-
-	// Build subject from map
-	subject := iam.Subject{}
-	if id, ok := subjectMap["id"].(string); ok {
-		subject.ID = id
-	}
-	if rolesRaw, ok := subjectMap["roles"].([]interface{}); ok {
-		for _, r := range rolesRaw {
-			if role, ok := r.(string); ok {
-				subject.Roles = append(subject.Roles, role)
-			}
-		}
+	// Hand on the whole subject
+	subject, err := parsePolicyTestSubject(iamPolicySubject, globalTenantID)
+	if err != nil {
+		return err
 	}
 
 	// Create IAM client with token

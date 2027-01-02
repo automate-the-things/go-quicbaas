@@ -352,6 +352,17 @@ func TestProjectServer_ServiceErrorMapping(t *testing.T) {
 		assert.Contains(t, status.Convert(err).Message(), "unbind")
 	})
 
+	// A second delete while one is in flight is refused; retry once it settles.
+	t.Run("delete-in-progress", func(t *testing.T) {
+		srv := newProjectServer(t, &grpcMockProjectService{
+			deleteFunc: func(context.Context, *service.DeleteProjectRequest) (*service.DeleteProjectResponse, error) {
+				return nil, &service.ProjectDeleteInProgressError{TenantID: "t", ProjectID: "p"}
+			},
+		})
+		_, err := srv.DeleteProject(ctx, &pb.DeleteProjectRequest{TenantId: "t", ProjectId: "p"})
+		assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	})
+
 	t.Run("getbyname-error", func(t *testing.T) {
 		srv := newProjectServer(t, &grpcMockProjectService{
 			getByName: func(context.Context, *service.GetProjectByNameRequest) (*service.GetProjectResponse, error) {

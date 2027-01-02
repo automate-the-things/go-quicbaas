@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	qrdbrole "github.com/jeremyhahn/go-qrdb/pkg/role"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -38,6 +39,7 @@ import (
 // =============================================================================
 
 func TestMapQRDBRoleError_ClientErrorsAreNotInternal(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		op       string
@@ -80,6 +82,7 @@ func TestMapQRDBRoleError_ClientErrorsAreNotInternal(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			err := mapQRDBRoleError(tc.op, tc.src)
 			require.Error(t, err)
 
@@ -107,6 +110,7 @@ func TestMapQRDBRoleError_ClientErrorsAreNotInternal(t *testing.T) {
 // collided with an existing role or is retrying a create. Collapsing them would
 // tell an operator "role already exists" when the name they picked is free.
 func TestMapQRDBRoleError_DuplicateIDIsDistinctFromDuplicateName(t *testing.T) {
+	t.Parallel()
 	byID := mapQRDBRoleError("create", &qrdbrole.RoleIDExistsError{ID: "role-1", TenantID: "acme"})
 	byName := mapQRDBRoleError("create", &qrdbrole.RoleNameExistsError{Name: "auditor", TenantID: "acme"})
 
@@ -125,6 +129,7 @@ func TestMapQRDBRoleError_DuplicateIDIsDistinctFromDuplicateName(t *testing.T) {
 // does not recognise is still internal, because pretending to classify it would
 // be worse than admitting it is unexpected.
 func TestMapQRDBRoleError_UnknownErrorsStayInternal(t *testing.T) {
+	t.Parallel()
 	err := mapQRDBRoleError("create", assert.AnError)
 
 	var qbErr *dberrors.QBError
@@ -132,4 +137,13 @@ func TestMapQRDBRoleError_UnknownErrorsStayInternal(t *testing.T) {
 	assert.Equal(t, dberrors.ErrInternal, qbErr.Code)
 	assert.Equal(t, "iam.role.qrdb.create", qbErr.Op)
 	assert.ErrorIs(t, err, assert.AnError, "the original error must stay in the chain")
+}
+
+// TestMapQRDBRoleError_DeletedTenantIsNotFound: a role lookup routed to a
+// deleted tenant is answered not-found, not reported as a server fault.
+func TestMapQRDBRoleError_DeletedTenantIsNotFound(t *testing.T) {
+	err := mapQRDBRoleError("get", &qrdbsdk.TenantDeletedError{TenantID: "acme"})
+
+	assert.ErrorIs(t, err, ErrTenantNotFound)
+	assert.True(t, dberrors.IsNotFound(err), "want a not-found error, got %v", err)
 }

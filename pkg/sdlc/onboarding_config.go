@@ -105,6 +105,15 @@ const DefaultProtectedBranch = "main"
 // DefaultReviewStatusContext rather than a second constant of the same value
 // — two would be one rename away from disagreeing, and the disagreement
 // would show up as a conformance pass on a branch nothing gates.
+//
+// A PULL REQUEST WITHOUT THE code-review LABEL SATISFIES IT TOO, without a
+// review: the factory requests reviews only for that label (SF-RV-01), so
+// the merge gate does not wait on this context for any other pull request.
+// When no run of it exists on such a head, the gate names it
+// (MergeGateDecision.PublishReviewNotRequired) and the merge pass publishes it
+// green on that head as "no review required" before arming. The
+// protection keeps requiring the context; a pending or red run of it is
+// still a refusal and is never overwritten.
 var DefaultRequiredStatusContexts = []string{DefaultReviewStatusContext}
 
 // DefaultWebhookEvents are the forge events an onboarded repository delivers.
@@ -137,30 +146,28 @@ var DefaultForbiddenPaths = []string{
 // Applied at creation only, so a repository that recolours them keeps its
 // choice for ever.
 var DefaultLabelColors = map[string]string{
-	LabelInProgress:   "fbca04",
-	LabelInReview:     "0e8a16",
-	LabelMerged:       "5319e7",
-	LabelBlocked:      "d93f0b",
-	LabelNeedsInfo:    "d4c5f9",
-	LabelEscalated:    "b60205",
-	LabelClustered:    "c5def5",
-	LabelTrainEjected: "e99695",
-	TriggerLabelKey:   "1d76db",
+	LabelInProgress: "fbca04",
+	LabelInReview:   "0e8a16",
+	LabelMerged:     "5319e7",
+	LabelBlocked:    "d93f0b",
+	LabelNeedsInfo:  "d4c5f9",
+	LabelEscalated:  "b60205",
+	LabelClustered:  "c5def5",
+	TriggerLabelKey: "1d76db",
 }
 
 // defaultLabelDescriptions are the hover texts the module's vocabulary is
 // created with, so an operator reading the repository's label list learns what
 // each one means without reading this package.
 var defaultLabelDescriptions = map[string]string{
-	LabelInProgress:   "QuicBaaS Software Factory: an attempt is working on this issue",
-	LabelInReview:     "QuicBaaS Software Factory: this issue's pull request is under review",
-	LabelMerged:       "QuicBaaS Software Factory: this issue's pull request has landed",
-	LabelBlocked:      "QuicBaaS Software Factory: parked for a person",
-	LabelNeedsInfo:    "QuicBaaS Software Factory: waiting on an answer",
-	LabelEscalated:    "QuicBaaS Software Factory: the engine gave up; a person is needed",
-	LabelClustered:    "QuicBaaS Software Factory: covered by another issue's task and pull request",
-	LabelTrainEjected: "QuicBaaS Software Factory: the merge train ejected this pull request",
-	TriggerLabelKey:   "QuicBaaS Software Factory: hand this issue to the factory",
+	LabelInProgress: "QuicBaaS Software Factory: an attempt is working on this issue",
+	LabelInReview:   "QuicBaaS Software Factory: this issue's pull request is under review",
+	LabelMerged:     "QuicBaaS Software Factory: this issue's pull request has landed",
+	LabelBlocked:    "QuicBaaS Software Factory: parked for a person",
+	LabelNeedsInfo:  "QuicBaaS Software Factory: waiting on an answer",
+	LabelEscalated:  "QuicBaaS Software Factory: the engine gave up; a person is needed",
+	LabelClustered:  "QuicBaaS Software Factory: covered by another issue's task and pull request",
+	TriggerLabelKey: "QuicBaaS Software Factory: hand this issue to the factory",
 }
 
 // Events returns the webhook events to subscribe to.

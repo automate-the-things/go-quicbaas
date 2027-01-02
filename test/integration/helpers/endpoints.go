@@ -169,21 +169,75 @@ func GetRESTEndpoints() []string {
 	return []string{node1, node2, node3}
 }
 
-// GetQUICEndpoints returns all QUIC endpoints for testing
+// RebindNodeURLs points the suite's QUICBAAS_NODE1_URL .. QUICBAAS_NODE4_URL
+// at the URLs a container restart published. before[i] and after[i] are one
+// container's REST URL before and after the restart; each variable is matched
+// by its old URL, because the container order need not be the node order.
+// Unset variables stay unset. A set variable that matches no old URL is an
+// error, and on any error the environment is left unchanged.
+func RebindNodeURLs(before, after []string) error {
+	return rebindNodeVars("URL", "node URLs", before, after)
+}
+
+// RebindNodeGRPCEndpoints is RebindNodeURLs for the gRPC endpoints
+// QUICBAAS_NODE1_GRPC .. QUICBAAS_NODE4_GRPC: before[i] and after[i] are one
+// container's "host:port" gRPC endpoint before and after the restart.
+func RebindNodeGRPCEndpoints(before, after []string) error {
+	return rebindNodeVars("GRPC", "node gRPC endpoints", before, after)
+}
+
+// rebindNodeVars rebinds QUICBAAS_NODE<n>_<suffix> for n in 1..4 from the
+// matching before value to its after value; what names the variables in
+// errors.
+func rebindNodeVars(suffix, what string, before, after []string) error {
+	if len(before) != len(after) {
+		return fmt.Errorf("rebind %s: before has length %d, after has length %d", what, len(before), len(after))
+	}
+
+	updates := make(map[string]string, 4)
+	for n := 1; n <= 4; n++ {
+		name := fmt.Sprintf("QUICBAAS_NODE%d_%s", n, suffix)
+		value, ok := os.LookupEnv(name)
+		if !ok {
+			continue
+		}
+		matched := false
+		for i, old := range before {
+			if old == value {
+				updates[name] = after[i]
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return fmt.Errorf("rebind %s: %s=%q matches no container's old value", what, name, value)
+		}
+	}
+
+	for name, value := range updates {
+		if err := os.Setenv(name, value); err != nil {
+			return fmt.Errorf("rebind %s: set %s: %w", what, name, err)
+		}
+	}
+	return nil
+}
+
+// GetQUICEndpoints returns all QUIC endpoints for testing. QUIC is HTTP/3
+// on the node's REST port (UDP), so the defaults are the REST port 8080.
 func GetQUICEndpoints() []string {
 	node1 := os.Getenv("QUICBAAS_NODE1_QUIC")
 	if node1 == "" {
-		node1 = "test-node1:4433"
+		node1 = "test-node1:8080"
 	}
 
 	node2 := os.Getenv("QUICBAAS_NODE2_QUIC")
 	if node2 == "" {
-		node2 = "test-node2:4433"
+		node2 = "test-node2:8080"
 	}
 
 	node3 := os.Getenv("QUICBAAS_NODE3_QUIC")
 	if node3 == "" {
-		node3 = "test-node3:4433"
+		node3 = "test-node3:8080"
 	}
 
 	return []string{node1, node2, node3}

@@ -27,7 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	kctypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	grpcclient "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -42,6 +42,9 @@ func TestMain(m *testing.M) {
 	}
 
 	code := m.Run()
+	if err := helpers.ReleaseDataPlaneTenants(); err != nil {
+		fmt.Fprintf(os.Stderr, "release data-plane tenants: %v\n", err)
+	}
 
 	// Cleanup
 	if srv != nil {
@@ -61,7 +64,7 @@ func TestKMSAvailability(t *testing.T) {
 			t.Run(endpoint, func(t *testing.T) {
 				tlsCfg, err := helpers.IntegrationTLSConfig()
 				require.NoError(t, err, "load integration TLS config")
-				client, err := grpcclient.NewClient(endpoint, grpcclient.WithTLSConfig(tlsCfg))
+				client, err := grpcclient.NewClient(endpoint, grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 				require.NoError(t, err, "gRPC service must be available at %s", endpoint)
 				defer client.Close()
 
@@ -104,7 +107,7 @@ func TestKMSHealthCheck(t *testing.T) {
 		endpoints := getGRPCEndpoints()
 		tlsCfg, err := helpers.IntegrationTLSConfig()
 		require.NoError(t, err, "load integration TLS config")
-		client, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg))
+		client, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 		require.NoError(t, err, "gRPC service must be available")
 		defer client.Close()
 
@@ -143,7 +146,7 @@ func testGRPCKeyLifecycle(t *testing.T, ctx context.Context) {
 	endpoints := getGRPCEndpoints()
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC service must be available")
 	defer client.Close()
 
@@ -155,8 +158,8 @@ func testGRPCKeyLifecycle(t *testing.T, ctx context.Context) {
 	genReq := &service.GenerateKeyRequest{
 		Name:        keyName,
 		Description: "Integration test key lifecycle",
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		Tags: map[string]string{
@@ -242,8 +245,8 @@ func testRESTKeyLifecycle(t *testing.T, ctx context.Context) {
 	genReq := &service.GenerateKeyRequest{
 		Name:        keyName,
 		Description: "REST integration test key lifecycle",
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}

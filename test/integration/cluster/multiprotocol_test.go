@@ -16,7 +16,6 @@
 package cluster
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -345,7 +344,7 @@ func (c *restClusterClient) Setup(t *testing.T, ctx context.Context) error {
 	endpoints := helpers.GetRESTEndpoints()
 	require.NotEmpty(t, endpoints, "REST endpoints must be available for integration tests")
 	c.baseURL = endpoints[0]
-	c.client = newInsecureHTTPClient(30 * time.Second)
+	c.client = newClusterPrincipalsRESTClient(t, 30*time.Second)
 	return nil
 }
 
@@ -606,7 +605,7 @@ func (c *grpcClusterClient) Setup(t *testing.T, ctx context.Context) error {
 	require.NotEmpty(t, endpoints, "gRPC endpoints must be available for integration tests")
 
 	tlsCfg := requireTLSConfig(t)
-	conn, err := grpc.NewClient(endpoints[0], grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)))
+	conn, err := grpc.NewClient(endpoints[0], grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)), withClusterPrincipals(t))
 	if err != nil {
 		return err
 	}
@@ -737,6 +736,7 @@ func (c *unixSocketClusterClient) Setup(t *testing.T, ctx context.Context) error
 	conn, err := grpc.NewClient(
 		"unix://"+socketPath,
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
+		withClusterPrincipals(t),
 	)
 	require.NoError(t, err, "Failed to create gRPC connection over unix socket at %s", socketPath)
 	c.conn = conn
@@ -963,11 +963,10 @@ func (c *embeddedClusterClient) AddNode(ctx context.Context, shardID, nodeID uin
 	}
 
 	// Use the Cluster() sub-client to add a node
-	// The SDK AddNodeRequest uses Address and Name (string), not ShardID/NodeID (uint64)
-	// Convert nodeID to string for the Name field
 	err := c.client.Cluster().AddNode(ctx, &quicbaas.AddNodeRequest{
+		ShardID: shardID,
+		NodeID:  nodeID,
 		Address: address,
-		Name:    strconv.FormatUint(nodeID, 10),
 	})
 	if err != nil {
 		return &AddNodeResult{

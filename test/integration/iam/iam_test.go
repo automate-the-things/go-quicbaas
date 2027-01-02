@@ -59,6 +59,16 @@ type testCluster struct {
 	unixSocket   string
 	client       *http.Client
 	grpcConn     *grpc.ClientConn
+
+	// bearer, when set, supplies the bearer doHTTPRequest sends. It is nil on
+	// the cluster setupTestCluster returns, which stays unauthenticated for
+	// the login, registration and OIDC ceremonies and the negative paths; the
+	// asSystemAdmin and asTenantAdmin views set it.
+	bearer func(ctx context.Context) (string, error)
+	// writeBearer, when set, supplies the bearer for a POST or PUT: the GDPR
+	// and MFA writes take tenants:create, which only the system admin holds,
+	// except the tenant's own backup-code and export requests (isTenantDataOut).
+	writeBearer func(ctx context.Context) (string, error)
 }
 
 // TestMain sets up and tears down the test environment.
@@ -81,6 +91,8 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 
 	fmt.Println(">>> Tests completed")
+	// The shared tenants outlive the tests that use them (shared_tenant_test.go).
+	deleteSharedTenants()
 	// Cleanup
 	if srv != nil {
 		helpers.TeardownEmbeddedServer(srv)
@@ -139,6 +151,24 @@ func (b *retryBackoff) wait() {
 	b.delay = min(time.Duration(float64(b.delay)*retryBackoffMult), retryMaxDelay)
 }
 
+// listTenantsAsSystemAdmin sends the readiness probe's tenant listing with
+// the fixture system admin's bearer: listing every tenant is a system-tenant
+// call (tenants:list). The login is cached by the helper and needs the IAM
+// shard itself, so a failed login counts as a failed probe and the next probe
+// logs in again.
+func listTenantsAsSystemAdmin(ctx context.Context, client *http.Client, endpoint string) (*http.Response, error) {
+	bearer, err := helpers.AuthSystemAdminContext(ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/api/v1/tenants", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	return client.Do(req)
+}
+
 // waitForIAMReady waits for the IAM shard (shard 1) to be ready.
 // It does this by attempting multiple ListTenants operations which require
 // the IAM shard to be available for reads. We require multiple consecutive
@@ -152,7 +182,7 @@ func waitForIAMReady(ctx context.Context, client *http.Client, endpoint string) 
 
 	for {
 		interval := 2 * time.Second
-		resp, err := client.Get(endpoint + "/api/v1/tenants")
+		resp, err := listTenantsAsSystemAdmin(ctx, client, endpoint)
 		if err == nil {
 			body, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
@@ -288,8 +318,13 @@ func (tc *testCluster) Close() {
 	}
 }
 
-// isRetryableError checks if an error response indicates a transient Raft error.
+// isRetryableError checks if an error response indicates a transient Raft or
+// unavailable error.
 func isRetryableError(statusCode int, body string) bool {
+	// 503 is the server's "retry": a leader election or store stall, the request was not served.
+	if statusCode == http.StatusServiceUnavailable {
+		return true
+	}
 	if statusCode != http.StatusInternalServerError {
 		return false
 	}
@@ -312,7 +347,41 @@ func isRetryableError(statusCode int, body string) bool {
 	return false
 }
 
-// doHTTPRequest performs an HTTP request and returns the response.
+// createsOrDeletesTenant reports whether the request creates a tenant or
+// deletes a whole one.
+func createsOrDeletesTenant(method, path string) bool {
+	const tenants = "/api/v1/tenants"
+	if method == http.MethodPost {
+		return path == tenants
+	}
+	id, ok := strings.CutPrefix(path, tenants+"/")
+	return method == http.MethodDelete && ok && id != "" && !strings.Contains(id, "/")
+}
+
+// TestCreatesOrDeletesTenant pins which requests doHTTPRequest sends to the
+// tenant shard's leader: a whole tenant's create and delete, and no other.
+func TestCreatesOrDeletesTenant(t *testing.T) {
+	cases := []struct {
+		method, path string
+		want         bool
+	}{
+		{http.MethodPost, "/api/v1/tenants", true},
+		{http.MethodDelete, "/api/v1/tenants/t1", true},
+		{http.MethodGet, "/api/v1/tenants", false},
+		{http.MethodPut, "/api/v1/tenants/t1", false},
+		{http.MethodPost, "/api/v1/tenants/t1/users", false},
+		{http.MethodDelete, "/api/v1/tenants/t1/users/u1", false},
+		{http.MethodDelete, "/api/v1/tenants/", false},
+		{http.MethodDelete, "/api/v1/users/u1", false},
+	}
+	for _, tc := range cases {
+		assert.Equal(t, tc.want, createsOrDeletesTenant(tc.method, tc.path), "%s %s", tc.method, tc.path)
+	}
+}
+
+// doHTTPRequest performs an HTTP request and returns the response. It goes to
+// tc's node, except that an authenticated tenant create or delete goes to the
+// node helpers.TenantWriteEndpoint picks.
 func (tc *testCluster) doHTTPRequest(method, path string, body interface{}) (*http.Response, error) {
 	var reqBody io.Reader
 	if body != nil {
@@ -323,13 +392,27 @@ func (tc *testCluster) doHTTPRequest(method, path string, body interface{}) (*ht
 		reqBody = bytes.NewReader(data)
 	}
 
-	req, err := http.NewRequest(method, tc.httpEndpoint+path, reqBody)
+	endpoint := tc.httpEndpoint
+	if tc.bearer != nil && createsOrDeletesTenant(method, path) {
+		endpoint = helpers.TenantWriteEndpoint(context.Background(), endpoint)
+	}
+	req, err := http.NewRequest(method, endpoint+path, reqBody)
 	if err != nil {
 		return nil, err
 	}
 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+
+	if tc.bearer != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
+		defer cancel()
+		token, err := tc.bearer(ctx)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 
 	return tc.client.Do(req)
@@ -420,6 +503,7 @@ func (tc *testCluster) getJSONExpectNotFound(path string) error {
 
 // postJSON performs a POST request with JSON body.
 // Includes retry logic for transient Raft errors.
+// A 204 No Content is success with nothing to decode; target is left untouched.
 func (tc *testCluster) postJSON(path string, body interface{}, target interface{}) error {
 	backoff := retryBackoff{delay: retryDelay}
 	var lastErr error
@@ -434,6 +518,11 @@ func (tc *testCluster) postJSON(path string, body interface{}, target interface{
 		if err != nil {
 			lastErr = err
 			continue
+		}
+
+		if resp.StatusCode == http.StatusNoContent {
+			resp.Body.Close()
+			return nil
 		}
 
 		if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated {

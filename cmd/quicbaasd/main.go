@@ -30,6 +30,8 @@ import (
 
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/bootstrapdecode"
+	"github.com/jeremyhahn/go-quicbaas/internal/seedguard"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -159,7 +161,7 @@ Examples:
 
   # Start with static peer list
   quicbaasd node --node-id 1 --discovery static \
-    --join-addresses "192.168.1.2:63001,192.168.1.3:63002"
+    --join-addresses "192.0.2.2:63001,192.0.2.3:63002"
 
   # Start with DNS discovery
   quicbaasd node --node-id 1 --discovery dns
@@ -206,6 +208,7 @@ func init() {
 	addServerFlags(nodeCmd)
 	addServerFlags(clusterCmd)
 	addAddressFlags(startCmd, nodeCmd, clusterCmd)
+	addSDLCFlags(startCmd, nodeCmd, clusterCmd)
 
 	// Raft-specific flags for node and cluster commands.
 	addRaftFlags(nodeCmd)
@@ -280,6 +283,10 @@ func initConfig() {
 	viper.SetDefault("backup.default_compression", "zstd")
 	viper.SetDefault("backup.default_encryption", "aes-256-gcm")
 
+	// The decode keeps a bare bootstrap.seed or seed_trust key present, in
+	// viper's own single read of the file, so the bootstrap guard refuses it.
+	viper.SetOptions(bootstrapdecode.Option())
+
 	if cfgFile != "" {
 		// If config file is explicitly specified, use it.
 		viper.SetConfigFile(cfgFile)
@@ -298,16 +305,16 @@ func initConfig() {
 			viper.AddConfigPath(p)
 		}
 
-		found := false
-		for _, name := range configNames {
-			viper.SetConfigName(name)
-			if err := viper.ReadInConfig(); err == nil {
-				fmt.Fprintln(os.Stderr, "Using config file:", viper.ConfigFileUsed())
-				found = true
-				break
-			}
+		// Config file is optional; defaults are used if none is found. One
+		// that is found but cannot be parsed refuses the boot.
+		found, err := discoverConfigFile(viper.GetViper(), configNames)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error reading config file: %v\n", err)
+			os.Exit(1)
 		}
-		_ = found // Config file is optional; defaults used if not found.
+		if found {
+			fmt.Fprintln(os.Stderr, "Using config file:", viper.ConfigFileUsed())
+		}
 	}
 
 	// Environment variables.
@@ -318,6 +325,10 @@ func initConfig() {
 	// Bind environment variables to config keys.
 	bindEnvVars()
 	if err := bindAddressKeys(viper.GetViper()); err != nil {
+		fmt.Fprintf(os.Stderr, "Invalid configuration: %v\n", err)
+		os.Exit(1)
+	}
+	if err := bindSDLCKeys(viper.GetViper()); err != nil {
 		fmt.Fprintf(os.Stderr, "Invalid configuration: %v\n", err)
 		os.Exit(1)
 	}
@@ -337,8 +348,11 @@ func initConfig() {
 		os.Exit(1)
 	}
 
-	// Unmarshal config into struct.
-	if err := viper.Unmarshal(cfg); err != nil {
+	// Unmarshal config into struct, through the decode the Loader shares, so
+	// a bare bootstrap.seed or seed_trust key stays present and is refused.
+	// A list the file sets replaces the shipped one whole, as in the Loader.
+	config.ReplaceSetLists(viper.GetViper(), cfg)
+	if err := bootstrapdecode.Decode(viper.GetViper(), cfg, &cfg.Bootstrap.Seed, &cfg.Bootstrap.SeedTrust); err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to unmarshal configuration: %v\n", err)
 		os.Exit(1)
 	}
@@ -384,6 +398,26 @@ func initConfig() {
 	}
 }
 
+// discoverConfigFile reads the first config file found under names in v's
+// config paths. Only a missing file moves the search on: a file that was
+// found but cannot be read or parsed returns its error, so a broken file
+// (a mis-indented seed_trust, say) cannot be skipped and its settings,
+// the bootstrap block included, silently replaced by defaults.
+func discoverConfigFile(v *viper.Viper, names []string) (bool, error) {
+	for _, name := range names {
+		v.SetConfigName(name)
+		err := v.ReadInConfig()
+		if err == nil {
+			return true, nil
+		}
+		var notFound viper.ConfigFileNotFoundError
+		if !errors.As(err, &notFound) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
 // bindEnvVars binds environment variables to config keys.
 func bindEnvVars() {
 	// The retry behind a parked task's delivery to its forge issue. Bound
@@ -394,11 +428,16 @@ func bindEnvVars() {
 	config.BindSDLCSurfacingEnv(viper.GetViper())
 	config.BindSDLCLabelReconcileEnv(viper.GetViper())
 	config.BindSDLCWorkerImageEnv(viper.GetViper())
+	config.BindSDLCFirstResponderEnv(viper.GetViper())
 	config.BindIAMSelfServiceRegistrationEnv(viper.GetViper())
+	config.BindIAMScalarEnv(viper.GetViper())
 
 	// Server configuration - nested protocol configs. server.host and the
 	// other address keys are bound by bindAddressKeys.
 	_ = viper.BindEnv("server.mode")
+	// The sealed listeners default to loopback; a container opts in to a
+	// published address by environment, with no key in its config file.
+	_ = viper.BindEnv("server.sealed_bind_host")
 	_ = viper.BindEnv("server.grpc.enabled")
 	_ = viper.BindEnv("server.grpc.port")
 	_ = viper.BindEnv("server.rest.enabled")
@@ -409,6 +448,10 @@ func bindEnvVars() {
 	_ = viper.BindEnv("server.mcp.port")
 	_ = viper.BindEnv("server.unix.enabled")
 	_ = viper.BindEnv("server.unix.socket")
+	// Listen host of a sealed node, so one in a container can be unsealed from
+	// outside it. AutomaticEnv alone reaches the decode only for a key the
+	// file sets.
+	_ = viper.BindEnv("server.sealed_bind_host")
 	// NOTE: server.shards and server.entity_shard_pins are NOT bound to viper
 	// because viper cannot parse comma-separated strings to []uint64 or key:value
 	// format to map[string]uint64. These are handled by parseSpecialEnvVars().
@@ -426,6 +469,11 @@ func bindEnvVars() {
 	_ = viper.BindEnv("raft.deployment_id")
 	config.BindRaftAddressEnv(viper.GetViper())
 	_ = viper.BindEnv("raft.join_addresses")
+	// Per-node Raft mTLS material: a replica's certificate differs from its
+	// peers', so it arrives by environment even when the file omits the keys.
+	_ = viper.BindEnv("raft.tls_cert_file")
+	_ = viper.BindEnv("raft.tls_key_file")
+	_ = viper.BindEnv("raft.tls_ca_file")
 
 	// Storage configuration.
 	_ = viper.BindEnv("storage.backend")
@@ -460,9 +508,8 @@ func bindEnvVars() {
 	// QUICBAAS_SEAL_STRATEGY env var (or a seal.strategy config-file key). When
 	// set, runStart marks cfg.Seal.StrategyExplicit so the override wins over
 	// the data dir's init marker. See pkg/server/init_marker.go.
-	// QUICBAAS_SEAL_PASSPHRASE is handled separately in runDaemon because viper
-	// does not zero secrets — it is read once via os.Getenv and passed directly
-	// to server.WithSealPassphrase so the slice can be zeroed immediately.
+	// No seal credential is read from the environment: a node starts under
+	// seal.strategy auto and is unsealed by its TPM or over the API.
 	_ = viper.BindEnv("seal.enabled")
 	_ = viper.BindEnv("seal.strategy")
 	_ = viper.BindEnv("seal.threshold")
@@ -500,6 +547,9 @@ func bindEnvVars() {
 	_ = viper.BindEnv("messaging.dedup_window")
 	_ = viper.BindEnv("messaging.watch_bridge.enabled")
 
+	// Plugin host configuration.
+	_ = viper.BindEnv("plugin_host.enabled")
+
 	// Orchestration configuration.
 	_ = viper.BindEnv("orchestration.enabled")
 
@@ -520,6 +570,9 @@ func bindEnvVars() {
 	_ = viper.BindEnv("server.embedded_fleet_node.sandbox_policy")
 	_ = viper.BindEnv("server.embedded_fleet_node.image_registry")
 	_ = viper.BindEnv("server.embedded_fleet_node.auto_pull")
+
+	// RAG index tools' ingest root (empty: the tools refuse every path).
+	_ = viper.BindEnv("rag.ingest_root")
 }
 
 // splitEnvList returns the trimmed, non-empty entries of the comma-separated
@@ -565,6 +618,7 @@ func parseSpecialEnvVars() error {
 		config.EnvBool("QUICBAAS_TIMESERIES_ENABLED", &cfg.TimeSeries.Enabled),
 		config.EnvBool("QUICBAAS_VECTOR_ENABLED", &cfg.Vector.Enabled),
 		config.EnvBool("QUICBAAS_BACKUP_ENABLED", &cfg.Backup.Enabled),
+		config.EnvBool("QUICBAAS_OBJECTSTORAGE_ENABLED", &cfg.ObjectStorage.Enabled),
 	)
 }
 
@@ -655,8 +709,8 @@ func runNode(cmd *cobra.Command, args []string) error {
 	cfg.Discovery.Enabled = true
 	if cmd.Flags().Changed("discovery") {
 		cfg.Discovery.Type = discoveryType
-	} else {
-		cfg.Discovery.Type = "multicast" // Default to multicast.
+	} else if cfg.Discovery.Type == "" {
+		cfg.Discovery.Type = "multicast" // Neither the flag nor the configuration names one.
 	}
 
 	// Handle static discovery join addresses.
@@ -878,8 +932,21 @@ func prepareDaemon(modeName string) error {
 	return nil
 }
 
+// newDaemonServer builds the server runDaemon runs. It is a package variable
+// so a test can see the options runDaemon passes without starting a node.
+var newDaemonServer = server.NewServer
+
 // runDaemon runs the daemon with the configured storage backend.
 func runDaemon(modeName string) error {
+	// The bootstrap block is checked before anything else, before
+	// prepareDaemon creates the data and socket directories and before
+	// config.Validate probes storage: a node refusing its configured seed
+	// writes nothing (docs/SPEC.md, bootstrap.seed).
+	if err := seedguard.CheckStartup(cfg.Bootstrap.Seed, cfg.Bootstrap.SeedTrust); err != nil {
+		log.WithError(err).Error("Invalid configuration")
+		return &OpError{Op: "start: check bootstrap", Cause: err}
+	}
+
 	// Install the process-wide locked-memory budget first, before anything
 	// below can allocate protected memory and lazily install a default.
 	budget, err := installSecureMemoryBudget(cfg.Server.SecureMemoryBudgetMiB)
@@ -903,25 +970,12 @@ func runDaemon(modeName string) error {
 		return err
 	}
 
-	// Collect optional server construction options.
-	var srvOpts []server.ServerOption
-
-	// When QUICBAAS_SEAL_PASSPHRASE is set and seal is enabled, inject the
-	// passphrase so the node auto-initialises and unseals on startup. The
-	// passphrase byte slice is zeroed after the server is fully constructed
-	// (not before — the WithSealPassphrase option closure holds a reference to
-	// the same underlying array, so it must remain valid until NewServer returns).
-	// This is the correct injection point for containerised / CI deployments
-	// where the passphrase is supplied via the environment rather than an
-	// interactive `quicbaasd barrier unseal` call.
-	sealPassphrase := os.Getenv("QUICBAAS_SEAL_PASSPHRASE")
-	if sealPassphrase != "" && cfg.Seal.Enabled {
-		srvOpts = append(srvOpts, server.WithSealPassphrase([]byte(sealPassphrase)))
-	}
-
-	// Create server instance. The server's node builder zeros the passphrase
-	// slice after consuming it (inside initStandaloneQRDBNode/initClusteredQRDBNode).
-	srv, err := server.NewServer(cfg, srvOpts...)
+	// Create the server. The daemon reads no seal credential: a go-quicbaas
+	// node has no credential file and no environment variable for the seal
+	// (docs/SPEC.md, node-package). Under seal.strategy auto a node with a
+	// TPM or a virtual TPM unseals with no person; a node with neither
+	// starts sealed and is unsealed over the API (the sealed window).
+	srv, err := newDaemonServer(cfg)
 	if err != nil {
 		log.WithError(err).Error("Failed to create server")
 		return err
@@ -945,6 +999,15 @@ func runDaemon(modeName string) error {
 		log.Infof("Received signal %v, initiating shutdown...", sig)
 	case err := <-errChan:
 		log.WithError(err).Error("Server error")
+		// A start that failed after the embedded node was built still holds
+		// the node and its process slot: shut the server down so the
+		// process can run a node again, and report the start error.
+		startShutdownCtx, startCancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
+		defer startCancel()
+		if shutdownErr := srv.Shutdown(startShutdownCtx); shutdownErr != nil {
+			log.WithError(shutdownErr).Error("Shutdown after failed start")
+			return errors.Join(err, shutdownErr)
+		}
 		return err
 	}
 

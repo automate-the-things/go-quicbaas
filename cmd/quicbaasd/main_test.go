@@ -14,6 +14,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -35,6 +36,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 )
 
 // TestRootCommand tests the root command functionality.
@@ -186,7 +188,7 @@ func TestRunDaemonFlagOverrides(t *testing.T) {
 
 	t.Run("RaftAddressOverride", func(t *testing.T) {
 		cmd := nodeCmd
-		err := cmd.Flags().Set("raft-address", "192.168.1.1:63000")
+		err := cmd.Flags().Set("raft-address", "192.0.2.1:63000")
 		require.NoError(t, err)
 
 		raftAddr := cmd.Flags().Lookup("raft-address").Value.String()
@@ -195,8 +197,8 @@ func TestRunDaemonFlagOverrides(t *testing.T) {
 			cfg.Raft.ListenAddress = raftAddr
 		}
 
-		assert.Equal(t, "192.168.1.1:63000", cfg.Raft.RaftAddress)
-		assert.Equal(t, "192.168.1.1:63000", cfg.Raft.ListenAddress)
+		assert.Equal(t, "192.0.2.1:63000", cfg.Raft.RaftAddress)
+		assert.Equal(t, "192.0.2.1:63000", cfg.Raft.ListenAddress)
 	})
 }
 
@@ -1887,12 +1889,12 @@ func TestApplyRaftFlags(t *testing.T) {
 		cfg = config.Default()
 		cmd := newTestCmdWithRaftFlags()
 
-		err := cmd.Flags().Set("raft-address", "192.168.1.100:63001")
+		err := cmd.Flags().Set("raft-address", "192.0.2.100:63001")
 		require.NoError(t, err)
 
 		require.NoError(t, applyRaftFlags(cmd, os.Hostname))
-		assert.Equal(t, "192.168.1.100:63001", cfg.Raft.RaftAddress)
-		assertDerivedListenAddr(t, "192.168.1.100:63001")
+		assert.Equal(t, "192.0.2.100:63001", cfg.Raft.RaftAddress)
+		assertDerivedListenAddr(t, "192.0.2.100:63001")
 
 		// Reset global for subsequent tests
 		raftAddress = ""
@@ -2129,7 +2131,7 @@ func TestRunNodeWithStaticDiscovery(t *testing.T) {
 
 	err := cmd.Flags().Set("discovery", "static")
 	require.NoError(t, err)
-	err = cmd.Flags().Set("join-addresses", "192.168.1.2:63001,192.168.1.3:63002")
+	err = cmd.Flags().Set("join-addresses", "192.0.2.2:63001,192.0.2.3:63002")
 	require.NoError(t, err)
 
 	raftAddress = ""
@@ -2142,11 +2144,11 @@ func TestRunNodeWithStaticDiscovery(t *testing.T) {
 	cfg.Discovery.Enabled = true
 	cfg.Discovery.Type = "static"
 	if cmd.Flags().Changed("join-addresses") {
-		cfg.Discovery.StaticPeers = []string{"192.168.1.2:63001", "192.168.1.3:63002"}
+		cfg.Discovery.StaticPeers = []string{"192.0.2.2:63001", "192.0.2.3:63002"}
 	}
 
 	assert.Equal(t, "static", cfg.Discovery.Type)
-	assert.Equal(t, []string{"192.168.1.2:63001", "192.168.1.3:63002"}, cfg.Discovery.StaticPeers)
+	assert.Equal(t, []string{"192.0.2.2:63001", "192.0.2.3:63002"}, cfg.Discovery.StaticPeers)
 
 	// Exercise prepareDaemon for logging coverage
 	err = prepareDaemon("node")
@@ -2388,13 +2390,12 @@ func TestInitConfig_ConfigFileParseError(t *testing.T) {
 	viper.SetConfigType("yaml")
 	viper.AddConfigPath(tempDir)
 
-	// This should trigger the parse error path, but since it doesn't call os.Exit
-	// directly (the error is just logged), initConfig will continue.
-	// Actually, looking at the code more carefully, the parse error branch just
-	// logs and continues - it doesn't exit.
-	assert.NotPanics(t, func() {
-		initConfig()
-	})
+	// A file found by its default name that does not parse refuses the
+	// boot (initConfig exits): its settings are not replaced by defaults
+	// (#3739). The search initConfig runs returns the parse error.
+	found, err := discoverConfigFile(viper.GetViper(), []string{"quicbaas", "config"})
+	require.Error(t, err)
+	assert.False(t, found)
 }
 
 // TestPrepareDaemon_ServerCreationLogging tests that prepareDaemon exercises
@@ -2448,7 +2449,7 @@ func TestPrepareDaemon_ClusterModeWithRaftConfig(t *testing.T) {
 	cfg.Server.Unix.Enabled = true
 	cfg.Server.Unix.Socket = filepath.Join(tempDir, "cluster.sock")
 	cfg.Raft.NodeID = 42
-	cfg.Raft.RaftAddress = "192.168.1.100:63000"
+	cfg.Raft.RaftAddress = "192.0.2.100:63000"
 	cfg.Server.GRPC.Enabled = false
 	cfg.Server.REST.Enabled = false
 	cfg.Discovery.Enabled = false
@@ -2688,7 +2689,7 @@ func TestRunCluster_WithAllOptions(t *testing.T) {
 	cmd := newTestCmdWithRaftFlags()
 	require.NoError(t, cmd.Flags().Set("node-id", "5"))
 
-	raftAddress = "192.168.1.5:63000"
+	raftAddress = "192.0.2.5:63000"
 	defer func() { raftAddress = "" }()
 
 	// Apply the config changes that runCluster would apply
@@ -2799,6 +2800,39 @@ func TestRunNode_DirectCall_StaticDiscoveryWithJoinAddresses(t *testing.T) {
 
 // TestRunNode_DirectCall_ExplicitDiscovery calls runNode with an explicitly
 // changed discovery flag to cover the "discovery changed" branch (line 468).
+// TestRunNode_DiscoveryTypeOrder proves the order for discovery.type: the
+// flag, then the configuration, then multicast.
+func TestRunNode_DiscoveryTypeOrder(t *testing.T) {
+	tests := []struct {
+		name, flag, configured, want string
+	}{
+		{"flag wins over configuration", "dns", "static", "dns"},
+		{"flag equal to its default wins", "multicast", "static", "multicast"},
+		{"configuration wins over the default", "", "static", "static"},
+		{"default when nothing is set", "", "", "multicast"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			log = createTestLogger(t)
+			cfg = config.Default()
+			cfg.Storage.DataDir = t.TempDir()
+			cfg.Server.Shards = []uint64{1, 2}
+			cfg.Server.EntityShardPins = map[string]uint64{"user": 99}
+			cfg.Server.Unix.Enabled = false
+			cfg.Discovery.Type = tt.configured
+			raftAddress = ""
+
+			cmd := newTestCmdWithDiscoveryFlags()
+			if tt.flag != "" {
+				require.NoError(t, cmd.Flags().Set("discovery", tt.flag))
+			}
+
+			require.ErrorContains(t, runNode(cmd, nil), "invalid routing config")
+			assert.Equal(t, tt.want, cfg.Discovery.Type)
+		})
+	}
+}
+
 func TestRunNode_DirectCall_ExplicitDiscovery(t *testing.T) {
 	testLog := createTestLogger(t)
 	log = testLog
@@ -2986,6 +3020,62 @@ func TestRunDaemon_ServerStartError(t *testing.T) {
 
 	err := runDaemon("test-start-fail")
 	require.Error(t, err)
+}
+
+// TestRunDaemon_ServerStartErrorReleasesTheEmbeddedNode proves that a daemon
+// whose Start fails after the embedded go-qrdb node was built does not keep
+// the process's one-node slot: a later server in the same process still
+// builds its node.
+func TestRunDaemon_ServerStartErrorReleasesTheEmbeddedNode(t *testing.T) {
+	testLog := createTestLogger(t)
+	log = testLog
+
+	tempDir := t.TempDir()
+	cfg = config.Default()
+	cfg.Storage.DataDir = tempDir
+	cfg.Server.Unix.Enabled = false
+	cfg.Server.Shards = nil
+	cfg.Server.EntityShardPins = nil
+	cfg.Server.Mode = config.ServerModeStandalone
+	cfg.Storage.Backend = config.StorageBackendPebble
+	// Valid logging so NewServer succeeds.
+	cfg.Logging.Level = "error"
+	cfg.Logging.Format = "json"
+	cfg.Logging.Output = "stdout"
+
+	// Keep the WAL under the test's data dir so configuration validation
+	// passes and Start reaches the CA step.
+	cfg.Storage.WALDir = filepath.Join(tempDir, "wal")
+
+	// A regular file at "<data dir>/certs" makes Start fail in the CA step,
+	// after the embedded node was built and its slot claimed.
+	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "certs"), []byte("blocking"), 0o644))
+
+	// The start must fail on the injected certificate-storage error, not on
+	// an earlier configuration or listener error.
+	startErr := runDaemon("test-start-fail-release")
+	require.ErrorContains(t, startErr, "create cert storage")
+	require.ErrorContains(t, startErr, filepath.Join(tempDir, "certs"))
+
+	savedCfg := cfg
+	cfg = config.Default()
+	t.Cleanup(func() { cfg = savedCfg })
+
+	requireTestTrustDomain(t)
+	initDir := filepath.Join(t.TempDir(), "datadir")
+	f := &inlineInitFlags{
+		soPin:              "so-pin-1234",
+		userPin:            "user-pin-1234",
+		barrierStrategy:    "passphrase",
+		secret:             "test-barrier-secret-12345",
+		hostname:           "test.example",
+		credentialStrategy: "barrier",
+		dataDir:            initDir,
+	}
+	err := runInlineInit(&cobra.Command{Use: "init"}, f)
+	var running *server.EmbeddedNodeRunningError
+	require.False(t, errors.As(err, &running), "a failed daemon start must not keep the embedded-node slot")
+	require.NoError(t, err)
 }
 
 // =============================================================================

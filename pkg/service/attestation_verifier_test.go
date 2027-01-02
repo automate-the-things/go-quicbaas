@@ -29,6 +29,7 @@ import (
 	"github.com/google/go-tpm/tpm2"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -114,6 +115,117 @@ func outcomeOf(r *AttestationResult, check string) AppraisalOutcome {
 		}
 	}
 	return ""
+}
+
+// TestAppraiseQuote_EmptyLaunchLogIsNoLaunchLog pins that a request whose
+// launch log is an empty list is appraised as one that has none, in-tree and
+// by an injected verifier, and that the caller's request is left as it was.
+func TestAppraiseQuote_EmptyLaunchLogIsNoLaunchLog(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		log  []orchestration.MeasurementLogEntry
+	}{
+		{name: "NoList", log: nil},
+		{name: "EmptyList", log: []orchestration.MeasurementLogEntry{}},
+	} {
+		t.Run(tc.name+"/InTree", func(t *testing.T) {
+			w := newVerifierWorld(t)
+			w.endorse(t)
+			nonce := []byte("empty-log-nonce")
+			quote, err := attestationtest.SignQuote(w.ak, w.pcrs, nonce)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := w.svc.AppraiseQuote(w.ctx, &AppraiseQuoteRequest{
+				AKCertificatePEM: w.ak.CertificatePEM(),
+				Quote:            quote.Attest,
+				Signature:        quote.Signature,
+				Nonce:            nonce,
+				PCRs:             w.pcrs,
+				ReferenceValues:  "golden",
+				LaunchLog:        tc.log,
+			})
+			if err != nil {
+				t.Fatalf("AppraiseQuote: %v", err)
+			}
+			if got := outcomeOf(result, AppraisalCheckLaunchLog); got != "" {
+				t.Errorf("launch-log check = %q, want no such check", got)
+			}
+			if !result.Verified {
+				t.Errorf("result = %+v, want verified", result)
+			}
+		})
+
+		t.Run(tc.name+"/InjectedVerifier", func(t *testing.T) {
+			fake := newRecordingVerifier()
+			fake.err = nil
+			svc := NewAttestationService(nil, nil, WithAttestationVerifier(fake))
+			req := &AppraiseQuoteRequest{ReferenceValues: "golden", LaunchLog: tc.log}
+			if _, err := svc.AppraiseQuote(tenantctx.WithTenant(t.Context(), "acme"), req); err != nil {
+				t.Fatalf("AppraiseQuote: %v", err)
+			}
+			calls := fake.seen()
+			if len(calls) != 1 {
+				t.Fatalf("verifier saw %d calls, want 1", len(calls))
+			}
+			got, ok := calls[0].req.(*AppraiseQuoteRequest)
+			if !ok {
+				t.Fatalf("verifier saw a %T", calls[0].req)
+			}
+			if got.LaunchLog != nil {
+				t.Errorf("verifier saw an empty launch log, want none")
+			}
+			if got.ReferenceValues != "golden" {
+				t.Errorf("reference values = %q, want golden", got.ReferenceValues)
+			}
+			if (req.LaunchLog == nil) != (tc.log == nil) {
+				t.Errorf("the caller's request was changed")
+			}
+		})
+	}
+}
+
+func TestAppraiseQuote_UnverifiedQuoteDoesNotReplaceLatest(t *testing.T) {
+	w := newVerifierWorld(t)
+	w.endorse(t)
+	results, err := NewAttestationResults(w.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := []byte("latest-nonce")
+	if first := w.appraise(t, w.pcrs, nonce, nonce); !first.Verified {
+		t.Fatalf("first appraisal = %+v, want verified", first)
+	}
+
+	// The same public AK certificate with a quote it did not sign.
+	quote, err := attestationtest.SignQuote(w.ak, w.pcrs, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signature := append([]byte(nil), quote.Signature...)
+	signature[len(signature)-1] ^= 0xff
+	forged, err := w.svc.AppraiseQuote(w.ctx, &AppraiseQuoteRequest{
+		AKCertificatePEM: w.ak.CertificatePEM(),
+		Quote:            quote.Attest,
+		Signature:        signature,
+		Nonce:            nonce,
+		PCRs:             w.pcrs,
+		ReferenceValues:  "golden",
+	})
+	if err != nil {
+		t.Fatalf("AppraiseQuote: %v", err)
+	}
+	if forged.Verified {
+		t.Fatalf("a quote with a bad signature verified: %+v", forged)
+	}
+
+	rec, found, err := results.Latest(w.ctx, w.ak.CertificatePEM())
+	if err != nil || !found {
+		t.Fatalf("Latest: found=%v err=%v", found, err)
+	}
+	if !rec.Result.Verified || rec.Result.CryptographicFailure {
+		t.Fatalf("Latest = %+v: an unverified quote must not replace the key's reported result", rec.Result)
+	}
 }
 
 func TestVerifier_AppraisesGenuineEvidenceAgainstSignedReferenceValues(t *testing.T) {

@@ -31,9 +31,9 @@ package mcp
 // build, which is the point: shipping a tool dead must be an explicit,
 // reviewed decision, never an accident.
 //
-// Everything here is dead ON PURPOSE, pending an owner decision. None of these
-// surfaces has a REST or gRPC PEP rule to copy, so choosing a permission would
-// be a guess at a security boundary rather than a transport-parity fix.
+// Everything here is dead ON PURPOSE: by owner ruling, or because there is no
+// REST or gRPC grant to copy, so choosing a permission would be a guess at a
+// security boundary rather than a transport-parity fix.
 
 // unmappedToolGroup declares one family of registered-but-unmapped tools
 // together with the reason no permission was assigned and what has to happen
@@ -52,27 +52,28 @@ type unmappedToolGroup struct {
 // unmappedToolGroups is the source of truth for deliberately dead tools.
 var unmappedToolGroups = []unmappedToolGroup{
 	{
-		// Neither pkg/api/rest/authz_pep_mapping.go nor
-		// pkg/api/grpc/authz_mapping.go carries a rule for the federation
-		// surface, and the qrdb registry defines no federation:* family. The
-		// verbs span provider CRUD (an administrative trust decision: whose
-		// assertions this tenant accepts) and the login/callback handshake
-		// (pre-auth by construction). One borrowed family would be wrong for
-		// half of them.
-		reason: "no REST/gRPC PEP rule and no qrdb federation:* family; provider CRUD " +
-			"and the login handshake need different boundaries",
-		resolution: "register federation:* in go-qrdb, then map all five transports together",
+		// The federation provider and account-link tools take their REST
+		// route's grant (authz_qrdb.go). The login handshake is public on
+		// REST (routes_iam.go) and gRPC (publicGRPCMethods), so there is no
+		// grant to copy, and an MCP public entry would be wider than parity.
+		reason: "REST and gRPC serve the federated login handshake public, so there is no grant " +
+			"to copy, and a public MCP entry would be wider than transport parity",
+		resolution: "an owner decision on whether the handshake is served over MCP at all",
 		tools: []string{
-			"quicbaas_iam_federation_createprovider",
-			"quicbaas_iam_federation_getprovider",
-			"quicbaas_iam_federation_listproviders",
-			"quicbaas_iam_federation_updateprovider",
-			"quicbaas_iam_federation_deleteprovider",
 			"quicbaas_iam_federation_beginlogin",
 			"quicbaas_iam_federation_handlecallback",
-			"quicbaas_iam_federation_linkaccount",
-			"quicbaas_iam_federation_unlinkaccount",
-			"quicbaas_iam_federation_getuserlinks",
+		},
+	},
+	{
+		// The REST provider routes never set automatic provisioning,
+		// account linking or default roles; these two tools accept all
+		// three from the caller, so the REST grant is not a twin for them.
+		reason: "the tools accept provisioning, account-linking and default-role settings " +
+			"that the REST provider routes never set, so the REST grant is not their twin",
+		resolution: "gate those settings on roles:assign on every transport (#2863), then map both tools",
+		tools: []string{
+			"quicbaas_iam_federation_createprovider",
+			"quicbaas_iam_federation_updateprovider",
 		},
 	},
 	{
@@ -90,44 +91,21 @@ var unmappedToolGroups = []unmappedToolGroup{
 		},
 	},
 	{
-		// No sibling rule and no qrdb gdpr:* / consent:* family. Erasure
-		// processing destroys tenant data irreversibly, so it must not be
-		// folded into users:delete without an explicit decision.
-		reason: "no REST/gRPC PEP rule and no qrdb gdpr:*/consent:* family; irreversible " +
-			"erasure must not silently borrow users:delete",
-		resolution: "register the GDPR permission family in go-qrdb, then map all transports",
+		// The consent, deletion-request, export-status, deletion-cancel and
+		// deletion-status tools take their REST route's grant
+		// (authz_qrdb.go). By owner ruling, irreversible erasure
+		// processing and export generation are refused on every transport;
+		// gRPC leaves GenerateExport, ProcessDeletion and RequestExport
+		// unmapped. The export-request tool stays dead with them: the request
+		// starts export generation in the background with no further check.
+		reason: "owner ruling: irreversible erasure processing and export generation are " +
+			"refused on every transport; an export request starts export generation in the " +
+			"background with no further check",
+		resolution: "a new owner ruling",
 		tools: []string{
-			"quicbaas_iam_gdpr_consent_grant",
-			"quicbaas_iam_gdpr_consent_withdraw",
-			"quicbaas_iam_gdpr_consent_get",
-			"quicbaas_iam_gdpr_consent_list",
-			"quicbaas_iam_gdpr_deletion_request",
-			"quicbaas_iam_gdpr_deletion_status",
-			"quicbaas_iam_gdpr_deletion_cancel",
 			"quicbaas_iam_gdpr_deletion_process",
-			"quicbaas_iam_gdpr_export_request",
-			"quicbaas_iam_gdpr_export_status",
 			"quicbaas_iam_gdpr_export_generate",
-		},
-	},
-	{
-		// No sibling rule. qrdb registers permissions:list and
-		// permissions:resolve, but those READ a subject's effective
-		// permissions; they are not a write capability over the policy
-		// documents that produce them. Reusing them for policy CRUD would let
-		// any principal that can run an access check rewrite the rules the
-		// check evaluates.
-		reason: "no REST/gRPC PEP rule; permissions:list/resolve are READ verbs over " +
-			"effective permissions and must not be reused to authorize policy writes",
-		resolution: "register a policy write family in go-qrdb, then map all transports",
-		tools: []string{
-			"quicbaas_iam_policy_create",
-			"quicbaas_iam_policy_get",
-			"quicbaas_iam_policy_list",
-			"quicbaas_iam_policy_update",
-			"quicbaas_iam_policy_delete",
-			"quicbaas_iam_policy_test",
-			"quicbaas_iam_policy_validate",
+			"quicbaas_iam_gdpr_export_request",
 		},
 	},
 	{
@@ -154,18 +132,36 @@ var unmappedToolGroups = []unmappedToolGroup{
 		},
 	},
 	{
-		// Both siblings treat login as PRE-AUTHENTICATION, not as a
-		// permission: gRPC lists /quicbaas.login.v1.Login/BeginLogin and
-		// FinishLogin among its public methods, and REST declares the login
-		// routes in authz_public_routes.go. The MCP equivalent of that
-		// treatment is membership in publicTools, which WIDENS the
-		// unauthenticated MCP surface. That is a security-posture decision for
-		// the owner, not a mapping, so the tools stay dead — failing closed.
-		reason: "siblings treat login as pre-auth (gRPC public methods, REST public routes); " +
-			"the MCP equivalent is publicTools membership, which widens the unauthenticated surface",
-		resolution: "owner decision: add to publicTools, or keep login off the MCP transport",
+		// Login is pre-authentication on every sibling, so the MCP equivalent
+		// would be membership in publicTools. login_begin stays dead instead:
+		// every call allocates a login attempt in the pinned go-qrdb/sdk/go
+		// (transport/embedded BeginLogin), which keeps the caller's hint and
+		// tenant strings until FinishLogin removes the attempt. Nothing
+		// evicts an expired attempt and nothing caps their number, and
+		// login_finish is refused on MCP (the next group), so an attempt
+		// begun here would never be removed: repeated calls would grow the
+		// daemon's memory without bound.
+		reason: "login_begin allocates a login attempt that only login_finish removes; the pinned " +
+			"go-qrdb/sdk/go neither expires nor caps abandoned attempts, and login_finish is refused on MCP",
+		resolution: "pin a go-qrdb/sdk/go that expires and caps abandoned login attempts, cover the " +
+			"expiry with a test, then add to publicTools",
 		tools: []string{
 			"quicbaas_login_begin",
+		},
+	},
+	{
+		// login_finish binds the session to the caller's VERIFIED mTLS leaf
+		// (service.WithVerifiedPeerCert), which REST and gRPC read from their
+		// own handshakes. The MCP tools are served on go-qrdb's MCP listener,
+		// whose verified chain reaches a tool handler only through go-qrdb's
+		// SDK verified-chain seam (go-qrdb#1181); reading PeerCertificates[0]
+		// or verifying in go-quicbaas is ruled out (ruling 172). Public
+		// without the leaf, every mTLS login would answer
+		// MTLSPeerCertRequiredError, so the tool stays dead.
+		reason: "login_finish needs the verified mTLS leaf, which the MCP listener exposes only " +
+			"through go-qrdb's SDK verified-chain seam (go-qrdb#1181), absent from the pinned go-qrdb/sdk/go",
+		resolution: "pin the go-qrdb alpha carrying #1181, put its verified leaf on the context, then add to publicTools",
+		tools: []string{
 			"quicbaas_login_finish",
 		},
 	},

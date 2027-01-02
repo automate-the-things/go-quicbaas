@@ -105,7 +105,7 @@ func setupAuthorizeHandler(t *testing.T, grantTypes ...string) *IAMHandler {
 const authorizeMissingResponseTypeTarget = "/oauth2/authorize?client_id=app_tenant-auth_web" +
 	"&redirect_uri=https://app.example/callback&state=st-1"
 
-// assertAuthorizeErrorRedirect checks a draft-ietf-oauth-v2-1-16 §4.1.2.1
+// assertAuthorizeErrorRedirect checks a draft-ietf-oauth-v2-1-18 §4.1.2.1
 // error response: a 302 to the registered redirect URI carrying errCode and,
 // when the request had one, its state.
 func assertAuthorizeErrorRedirect(t *testing.T, w *httptest.ResponseRecorder, errCode, state string) {
@@ -151,7 +151,7 @@ func TestAuthorize_BadRedirect(t *testing.T) {
 
 // A client not registered for authorization_code cannot start the flow. Its
 // redirect URI is validated, so unauthorized_client goes back to it as an
-// error redirect with the state echoed and no code (draft-ietf-oauth-v2-1-16
+// error redirect with the state echoed and no code (draft-ietf-oauth-v2-1-18
 // §4.1.2.1).
 func TestAuthorize_GrantNotRegistered_UnauthorizedClient(t *testing.T) {
 	handler := setupAuthorizeHandler(t, iam.GrantTypeRefreshToken)
@@ -171,7 +171,7 @@ func TestAuthorize_GrantNotRegistered_UnauthorizedClient(t *testing.T) {
 	assert.Empty(t, got.Get("code"))
 }
 
-// TestAuthorize_UnvalidatedClientIsNotRedirected pins draft-ietf-oauth-v2-1-16
+// TestAuthorize_UnvalidatedClientIsNotRedirected pins draft-ietf-oauth-v2-1-18
 // §4.1.2.1: an unknown client_id or a missing or unregistered redirect_uri is
 // reported to the user agent directly and never redirected, even when the
 // rest of the request is also invalid.
@@ -218,7 +218,7 @@ func TestAuthorize_UnvalidatedClientIsNotRedirected(t *testing.T) {
 	}
 }
 
-// TestAuthorize_ErrorAfterValidationRedirects pins draft-ietf-oauth-v2-1-16
+// TestAuthorize_ErrorAfterValidationRedirects pins draft-ietf-oauth-v2-1-18
 // §4.1.2.1: once the client and its redirect URI are validated, an error goes
 // back to the client as a 302 carrying error, error_description, state and
 // iss, keeping any query the registered redirect URI already has.
@@ -252,6 +252,29 @@ func TestAuthorize_ErrorAfterValidationRedirects(t *testing.T) {
 			query:       "response_type=token",
 			redirectURI: "https://app.example/callback",
 			errCode:     "unsupported_response_type",
+		},
+		{
+			name:        "unknown response_type",
+			query:       "response_type=invalid_type&state=xyz",
+			redirectURI: "https://app.example/callback",
+			errCode:     "unsupported_response_type",
+			wantState:   "xyz",
+		},
+		{
+			name: "unsupported code_challenge_method",
+			query: "response_type=code&state=xyz" +
+				"&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=invalid",
+			redirectURI: "https://app.example/callback",
+			errCode:     "invalid_request",
+			wantState:   "xyz",
+		},
+		{
+			name: "plain code_challenge_method",
+			query: "response_type=code&state=xyz" +
+				"&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=plain",
+			redirectURI: "https://app.example/callback",
+			errCode:     "invalid_request",
+			wantState:   "xyz",
 		},
 		{
 			name:        "registered query is kept",
@@ -299,7 +322,7 @@ const authorizeNativeClientID = "app_tenant-auth_cli"
 const authorizePKCEQuery = "response_type=code&state=xyz" +
 	"&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256"
 
-// TestAuthorize_RedirectURIResolution covers draft-ietf-oauth-v2-1-16 §4.1.1
+// TestAuthorize_RedirectURIResolution covers draft-ietf-oauth-v2-1-18 §4.1.1
 // (#1439) and the loopback port rule of §8.4.2 (#1438) through the handler.
 func TestAuthorize_RedirectURIResolution(t *testing.T) {
 	handler := setupAuthorizeHandler(t)

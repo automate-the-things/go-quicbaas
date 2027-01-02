@@ -19,12 +19,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -181,65 +185,119 @@ func TestIdentityServiceUnavailableError(t *testing.T) {
 // getFederationManager Tests
 // =============================================================================
 
-func TestGetFederationManager_ServiceDoesNotSupportFederation(t *testing.T) {
-	log := newTestLogger(t)
-	reg := &ToolRegistry{service: &mockService{}, logger: log}
-
-	_, err := reg.getFederationManager(context.Background())
-	require.Error(t, err)
-	var fedErr *FederationServiceUnavailableError
-	assert.ErrorAs(t, err, &fedErr)
-}
-
-func TestGetFederationManager_NilManager(t *testing.T) {
-	reg := newFederationRegistry(t, nil)
-
-	_, err := reg.getFederationManager(context.Background())
-	require.Error(t, err)
-}
-
-func TestGetFederationManager_Success(t *testing.T) {
-	fedMgr := &mockFederationManager{}
-	reg := newFederationRegistry(t, fedMgr)
-
-	mgr, err := reg.getFederationManager(context.Background())
-	require.NoError(t, err)
-	require.NotNil(t, mgr)
+func TestGetFederationManager(t *testing.T) {
+	tests := []struct {
+		name            string
+		reg             func(t *testing.T) *ToolRegistry
+		wantErr         bool
+		wantUnavailable bool
+	}{
+		{
+			name: "service does not support federation",
+			reg: func(t *testing.T) *ToolRegistry {
+				return &ToolRegistry{service: &mockService{}, logger: newTestLogger(t)}
+			},
+			wantErr:         true,
+			wantUnavailable: true,
+		},
+		{
+			name:    "nil manager",
+			reg:     func(t *testing.T) *ToolRegistry { return newFederationRegistry(t, nil) },
+			wantErr: true,
+		},
+		{
+			name: "success",
+			reg: func(t *testing.T) *ToolRegistry {
+				return newFederationRegistry(t, &mockFederationManager{})
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mgr, err := tt.reg(t).getFederationManager(context.Background())
+			if !tt.wantErr {
+				require.NoError(t, err)
+				require.NotNil(t, mgr)
+				return
+			}
+			require.Error(t, err)
+			if tt.wantUnavailable {
+				var fedErr *FederationServiceUnavailableError
+				assert.ErrorAs(t, err, &fedErr)
+			}
+		})
+	}
 }
 
 // =============================================================================
 // getProviderIDFromArgs Tests
 // =============================================================================
 
-func TestGetProviderIDFromArgs_ID(t *testing.T) {
-	id := getProviderIDFromArgs(map[string]interface{}{"id": "provider-1"})
-	assert.Equal(t, "provider-1", id)
-}
-
-func TestGetProviderIDFromArgs_ProviderID(t *testing.T) {
-	id := getProviderIDFromArgs(map[string]interface{}{"provider_id": "provider-2"})
-	assert.Equal(t, "provider-2", id)
-}
-
-func TestGetProviderIDFromArgs_PrefersID(t *testing.T) {
-	id := getProviderIDFromArgs(map[string]interface{}{"id": "id-1", "provider_id": "pid-2"})
-	assert.Equal(t, "id-1", id)
-}
-
-func TestGetProviderIDFromArgs_Empty(t *testing.T) {
-	id := getProviderIDFromArgs(map[string]interface{}{})
-	assert.Equal(t, "", id)
+func TestGetProviderIDFromArgs(t *testing.T) {
+	tests := []struct {
+		name string
+		args map[string]interface{}
+		want string
+	}{
+		{name: "id", args: map[string]interface{}{"id": "provider-1"}, want: "provider-1"},
+		{name: "provider_id", args: map[string]interface{}{"provider_id": "provider-2"}, want: "provider-2"},
+		{name: "prefers id", args: map[string]interface{}{"id": "id-1", "provider_id": "pid-2"}, want: "id-1"},
+		{name: "empty", args: map[string]interface{}{}, want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, getProviderIDFromArgs(tt.args))
+		})
+	}
 }
 
 // =============================================================================
-// Federation Execution Handler Tests - Success Paths
+// Federation Execution Handler Tests
 // =============================================================================
 
-func TestExecuteIAMFederationCreateProvider_Success(t *testing.T) {
-	fedMgr := &mockFederationManager{}
-	reg := newFederationRegistry(t, fedMgr)
+// federationToolCase is one row of a federation tool table. With unavailable
+// set, the registry's service does not support federation and mgr is unused.
+type federationToolCase struct {
+	name        string
+	mgr         *mockFederationManager
+	unavailable bool
+	args        map[string]interface{}
+	wantErr     bool
+	check       func(t *testing.T, result interface{})
+}
 
-	result, err := reg.executeIAMFederationCreateProvider(context.Background(), map[string]interface{}{
+// federationTool is the method expression of one federation tool executor.
+type federationTool func(*ToolRegistry, context.Context, map[string]interface{}) (interface{}, error)
+
+// runFederationToolCases runs each case against tool as a subtest.
+func runFederationToolCases(t *testing.T, tool federationTool, cases []federationToolCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := &ToolRegistry{service: &mockService{}, logger: newTestLogger(t)}
+			if !tc.unavailable {
+				reg = newFederationRegistry(t, tc.mgr)
+			}
+			result, err := tool(reg, context.Background(), tc.args)
+			if tc.wantErr {
+				require.Error(t, err)
+				if tc.unavailable {
+					var fedErr *FederationServiceUnavailableError
+					assert.ErrorAs(t, err, &fedErr)
+				}
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			if tc.check != nil {
+				tc.check(t, result)
+			}
+		})
+	}
+}
+
+func TestExecuteIAMFederationCreateProvider(t *testing.T) {
+	args := map[string]interface{}{
 		"id":            "google",
 		"tenant_id":     "t1",
 		"name":          "Google OIDC",
@@ -248,164 +306,264 @@ func TestExecuteIAMFederationCreateProvider_Success(t *testing.T) {
 		"client_secret": "secret-abc",
 		"issuer_url":    "https://accounts.google.com",
 		"scopes":        []interface{}{"openid", "email"},
-	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-
-	resultMap, ok := result.(map[string]interface{})
-	require.True(t, ok)
-	assert.Equal(t, "google", resultMap["id"])
-}
-
-func TestExecuteIAMFederationCreateProvider_DefaultEnabled(t *testing.T) {
-	fedMgr := &mockFederationManager{}
-	reg := newFederationRegistry(t, fedMgr)
-
-	// When enabled is not explicitly provided, it should default to true
-	result, err := reg.executeIAMFederationCreateProvider(context.Background(), map[string]interface{}{
-		"id":         "google",
-		"tenant_id":  "t1",
-		"name":       "Google OIDC",
-		"type":       "oidc",
-		"client_id":  "client-123",
-		"issuer_url": "https://accounts.google.com",
-	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-}
-
-func TestExecuteIAMFederationCreateProvider_ServiceError(t *testing.T) {
-	fedMgr := &mockFederationManager{
-		registerProviderFn: func(_ context.Context, _ *iam.ExternalProvider) error {
-			return errors.New("registration failed")
-		},
 	}
-	reg := newFederationRegistry(t, fedMgr)
-
-	_, err := reg.executeIAMFederationCreateProvider(context.Background(), map[string]interface{}{
-		"id": "google", "tenant_id": "t1", "name": "Google", "type": "oidc",
-		"client_id": "c1", "issuer_url": "https://example.com",
-	})
-	require.Error(t, err)
-}
-
-func TestExecuteIAMFederationGetProvider_Success(t *testing.T) {
-	fedMgr := &mockFederationManager{}
-	reg := newFederationRegistry(t, fedMgr)
-
-	result, err := reg.executeIAMFederationGetProvider(context.Background(), map[string]interface{}{
-		"tenant_id":   "t1",
-		"provider_id": "google",
-	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-}
-
-func TestExecuteIAMFederationGetProvider_Error(t *testing.T) {
-	fedMgr := &mockFederationManager{
-		getProviderFn: func(_ context.Context, _, _ string) (*iam.ExternalProvider, error) {
-			return nil, errors.New("not found")
+	runFederationToolCases(t, (*ToolRegistry).executeIAMFederationCreateProvider, []federationToolCase{
+		{
+			name: "success",
+			mgr:  &mockFederationManager{},
+			args: args,
+			check: func(t *testing.T, result interface{}) {
+				resultMap, ok := result.(map[string]interface{})
+				require.True(t, ok)
+				assert.Equal(t, "google", resultMap["id"])
+			},
 		},
-	}
-	reg := newFederationRegistry(t, fedMgr)
-
-	_, err := reg.executeIAMFederationGetProvider(context.Background(), map[string]interface{}{
-		"tenant_id": "t1", "provider_id": "unknown",
-	})
-	require.Error(t, err)
-}
-
-func TestExecuteIAMFederationUpdateProvider_Success(t *testing.T) {
-	fedMgr := &mockFederationManager{}
-	reg := newFederationRegistry(t, fedMgr)
-
-	result, err := reg.executeIAMFederationUpdateProvider(context.Background(), map[string]interface{}{
-		"id":             "google",
-		"tenant_id":      "t1",
-		"name":           "Updated Google",
-		"enabled":        false,
-		"client_id":      "new-client",
-		"client_secret":  "new-secret",
-		"issuer_url":     "https://updated.example.com",
-		"scopes":         []interface{}{"openid"},
-		"auto_provision": true,
-		"allow_linking":  true,
-	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-}
-
-func TestExecuteIAMFederationUpdateProvider_GetError(t *testing.T) {
-	fedMgr := &mockFederationManager{
-		getProviderFn: func(_ context.Context, _, _ string) (*iam.ExternalProvider, error) {
-			return nil, errors.New("provider not found")
+		{
+			name: "register error",
+			mgr: &mockFederationManager{
+				registerProviderFn: func(_ context.Context, _ *iam.ExternalProvider) error {
+					return errors.New("registration failed")
+				},
+			},
+			args:    args,
+			wantErr: true,
 		},
-	}
-	reg := newFederationRegistry(t, fedMgr)
-
-	_, err := reg.executeIAMFederationUpdateProvider(context.Background(), map[string]interface{}{
-		"id": "google", "tenant_id": "t1",
+		{name: "service unavailable", unavailable: true, args: args, wantErr: true},
 	})
-	require.Error(t, err)
 }
 
-func TestExecuteIAMFederationUpdateProvider_UpdateError(t *testing.T) {
-	fedMgr := &mockFederationManager{
-		updateProviderFn: func(_ context.Context, _ *iam.ExternalProvider) error {
-			return errors.New("update failed")
+func TestExecuteIAMFederationGetProvider(t *testing.T) {
+	args := map[string]interface{}{"tenant_id": "t1", "provider_id": "google"}
+	runFederationToolCases(t, (*ToolRegistry).executeIAMFederationGetProvider, []federationToolCase{
+		{name: "success", mgr: &mockFederationManager{}, args: args},
+		{
+			name: "not found",
+			mgr: &mockFederationManager{
+				getProviderFn: func(_ context.Context, _, _ string) (*iam.ExternalProvider, error) {
+					return nil, errors.New("not found")
+				},
+			},
+			args:    args,
+			wantErr: true,
 		},
-	}
-	reg := newFederationRegistry(t, fedMgr)
-
-	_, err := reg.executeIAMFederationUpdateProvider(context.Background(), map[string]interface{}{
-		"id": "google", "tenant_id": "t1",
+		{name: "service unavailable", unavailable: true, args: args, wantErr: true},
 	})
-	require.Error(t, err)
 }
 
-func TestExecuteIAMFederationDeleteProvider_Success(t *testing.T) {
-	fedMgr := &mockFederationManager{}
-	reg := newFederationRegistry(t, fedMgr)
-
-	result, err := reg.executeIAMFederationDeleteProvider(context.Background(), map[string]interface{}{
-		"tenant_id":   "t1",
-		"provider_id": "google",
-	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-
-	resultMap, ok := result.(map[string]interface{})
-	require.True(t, ok)
-	assert.Equal(t, "deleted", resultMap["status"])
-}
-
-func TestExecuteIAMFederationDeleteProvider_Error(t *testing.T) {
-	fedMgr := &mockFederationManager{
-		deleteProviderFn: func(_ context.Context, _, _ string) error {
-			return errors.New("delete failed")
+func TestExecuteIAMFederationUpdateProvider(t *testing.T) {
+	minimalArgs := map[string]interface{}{"id": "google", "tenant_id": "t1"}
+	runFederationToolCases(t, (*ToolRegistry).executeIAMFederationUpdateProvider, []federationToolCase{
+		{
+			name:    "every field without roles:assign is refused",
+			wantErr: true,
+			mgr:     &mockFederationManager{},
+			args: map[string]interface{}{
+				"id":             "google",
+				"tenant_id":      "t1",
+				"name":           "Updated Google",
+				"enabled":        false,
+				"client_id":      "new-client",
+				"client_secret":  "new-secret",
+				"issuer_url":     "https://updated.example.com",
+				"scopes":         []interface{}{"openid"},
+				"auto_provision": true,
+				"allow_linking":  true,
+			},
 		},
-	}
-	reg := newFederationRegistry(t, fedMgr)
-
-	_, err := reg.executeIAMFederationDeleteProvider(context.Background(), map[string]interface{}{
-		"tenant_id": "t1", "provider_id": "google",
+		{
+			name: "get error",
+			mgr: &mockFederationManager{
+				getProviderFn: func(_ context.Context, _, _ string) (*iam.ExternalProvider, error) {
+					return nil, errors.New("provider not found")
+				},
+			},
+			args:    minimalArgs,
+			wantErr: true,
+		},
+		{
+			name: "update error",
+			mgr: &mockFederationManager{
+				updateProviderFn: func(_ context.Context, _ *iam.ExternalProvider) error {
+					return errors.New("update failed")
+				},
+			},
+			args:    minimalArgs,
+			wantErr: true,
+		},
 	})
-	require.Error(t, err)
 }
 
-func TestExecuteIAMFederationListProviders_Success(t *testing.T) {
-	fedMgr := &mockFederationManager{}
-	reg := newFederationRegistry(t, fedMgr)
-
-	result, err := reg.executeIAMFederationListProviders(context.Background(), map[string]interface{}{
-		"tenant_id": "t1",
+func TestExecuteIAMFederationDeleteProvider(t *testing.T) {
+	args := map[string]interface{}{"tenant_id": "t1", "provider_id": "google"}
+	runFederationToolCases(t, (*ToolRegistry).executeIAMFederationDeleteProvider, []federationToolCase{
+		{
+			name: "success",
+			mgr:  &mockFederationManager{},
+			args: args,
+			check: func(t *testing.T, result interface{}) {
+				resultMap, ok := result.(map[string]interface{})
+				require.True(t, ok)
+				assert.Equal(t, "deleted", resultMap["status"])
+			},
+		},
+		{
+			name: "delete error",
+			mgr: &mockFederationManager{
+				deleteProviderFn: func(_ context.Context, _, _ string) error {
+					return errors.New("delete failed")
+				},
+			},
+			args:    args,
+			wantErr: true,
+		},
+		{name: "service unavailable", unavailable: true, args: args, wantErr: true},
 	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
+}
 
-	resultMap, ok := result.(map[string]interface{})
-	require.True(t, ok)
-	assert.NotNil(t, resultMap["providers"])
+// mcpGrantAuthorizer records every decision with the tenant bound to its
+// context, and denies roles:assign unless grantRolesAssign is set.
+type mcpGrantAuthorizer struct {
+	mu               sync.Mutex
+	grantRolesAssign bool
+	decisions        []string
+}
+
+func (a *mcpGrantAuthorizer) Authorize(ctx context.Context, _ *qrdbsdk.Identity, resource, action string) error {
+	tenant, _ := qrdbsdk.TenantFromContext(ctx)
+	a.mu.Lock()
+	a.decisions = append(a.decisions, resource+":"+action+"@"+tenant)
+	a.mu.Unlock()
+	if resource == "roles" && action == "assign" && !a.grantRolesAssign {
+		return errors.New("roles:assign denied")
+	}
+	return nil
+}
+
+func (a *mcpGrantAuthorizer) made() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.decisions...)
+}
+
+// newRealFederationRegistry builds a registry over the real federation
+// manager with provider prov_idp in tenant123, linked to a user when linked.
+func newRealFederationRegistry(t *testing.T, linked bool) (*ToolRegistry, *iam.MemoryProviderStorage) {
+	t.Helper()
+	ctx := context.Background()
+	providers := iam.NewMemoryProviderStorage()
+	links := iam.NewMemoryFederationStorage()
+	mgr, err := iam.NewFederationManager(
+		iam.WithProviderStorage(providers),
+		iam.WithLinkStorage(links),
+		iam.WithStateStorage(iam.NewMemoryStateStorage()),
+		iam.WithFederationIdentityStore(iam.NewIdentityStore(iam.IdentityStoreOptions{})),
+	)
+	require.NoError(t, err)
+	require.NoError(t, providers.CreateProvider(ctx, &iam.ExternalProvider{
+		ID:        "prov_idp",
+		TenantID:  "tenant123",
+		Name:      "idp",
+		Type:      iam.ProviderTypeOIDC,
+		Enabled:   true,
+		ClientID:  "client",
+		IssuerURL: "https://idp.example.com",
+	}))
+	if linked {
+		require.NoError(t, links.CreateLink(ctx, &iam.FederatedIdentity{
+			ID: "link-1", UserID: 501, TenantID: "tenant123", ProviderID: "prov_idp", ExternalID: "ext-1", LastLogin: time.Now(),
+		}))
+	}
+	return &ToolRegistry{service: &federationMockService{fedMgr: mgr}, logger: newTestLogger(t)}, providers
+}
+
+// TestExecuteIAMFederationDeleteProvider_LinkedProviderTakesRolesAssign pins
+// that deleting a provider with linked identities over MCP is decided with
+// the MCP caller's roles:assign in the provider's tenant, and fails closed
+// without an authorizer or an authenticated caller.
+func TestExecuteIAMFederationDeleteProvider_LinkedProviderTakesRolesAssign(t *testing.T) {
+	args := map[string]interface{}{"tenant_id": "tenant123", "provider_id": "prov_idp"}
+	authed := qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{Subject: "admin", TenantID: "tenant123"})
+
+	cases := []struct {
+		name        string
+		linked      bool
+		authz       *mcpGrantAuthorizer
+		ctx         context.Context
+		wantDeleted bool
+		wantGrantEr bool
+		wantNoCalls bool
+	}{
+		{name: "linked, roles:assign granted", linked: true, authz: &mcpGrantAuthorizer{grantRolesAssign: true}, ctx: authed, wantDeleted: true},
+		{name: "linked, denied", linked: true, authz: &mcpGrantAuthorizer{}, ctx: authed, wantGrantEr: true},
+		{name: "unlinked, no grant", linked: false, authz: &mcpGrantAuthorizer{}, ctx: authed, wantDeleted: true, wantNoCalls: true},
+		{name: "linked, no authorizer", linked: true, ctx: authed},
+		{name: "linked, granted, no identity", linked: true, authz: &mcpGrantAuthorizer{grantRolesAssign: true}, ctx: context.Background()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			registry, providers := newRealFederationRegistry(t, tc.linked)
+			if tc.authz != nil {
+				registry.SetCallerGrantAuthorizer(tc.authz)
+			}
+
+			result, err := registry.executeIAMFederationDeleteProvider(tc.ctx, args)
+			_, getErr := providers.GetProvider(context.Background(), "tenant123", "prov_idp")
+
+			if tc.wantDeleted {
+				require.NoError(t, err)
+				resultMap, ok := result.(map[string]interface{})
+				require.True(t, ok)
+				assert.Equal(t, "deleted", resultMap["status"])
+				require.Error(t, getErr, "the provider is deleted")
+			} else {
+				require.Error(t, err)
+				require.NoError(t, getErr, "the provider is kept")
+			}
+			if tc.wantGrantEr {
+				var grantErr *iam.ProviderDeleteGrantError
+				assert.True(t, errors.As(err, &grantErr), "error = %v", err)
+			}
+			if tc.authz != nil {
+				if tc.wantNoCalls {
+					assert.Empty(t, tc.authz.made())
+				} else if tc.ctx == authed {
+					assert.Contains(t, tc.authz.made(), "roles:assign@tenant123")
+				}
+			}
+		})
+	}
+}
+
+func TestExecuteIAMFederationListProviders(t *testing.T) {
+	assertProviders := func(t *testing.T, result interface{}) {
+		resultMap, ok := result.(map[string]interface{})
+		require.True(t, ok)
+		assert.NotNil(t, resultMap["providers"])
+	}
+	runFederationToolCases(t, (*ToolRegistry).executeIAMFederationListProviders, []federationToolCase{
+		{
+			name:  "success",
+			mgr:   &mockFederationManager{},
+			args:  map[string]interface{}{"tenant_id": "t1"},
+			check: assertProviders,
+		},
+		{
+			name:  "pagination",
+			mgr:   &mockFederationManager{},
+			args:  map[string]interface{}{"tenant_id": "t1", "limit": float64(50), "offset": float64(10)},
+			check: assertProviders,
+		},
+		{
+			name: "list error",
+			mgr: &mockFederationManager{
+				listProvidersFn: func(_ context.Context, _ string, _ iam.ListOptions) ([]*iam.ExternalProvider, error) {
+					return nil, errors.New("list failed")
+				},
+			},
+			args:    map[string]interface{}{"tenant_id": "t1"},
+			wantErr: true,
+		},
+	})
 }
 
 // assertNoProviderSecret fails when a federation tool result, encoded as the
@@ -488,307 +646,286 @@ func TestExecuteIAMFederationProviderTools_RedactClientSecret(t *testing.T) {
 	assert.Equal(t, secret, storedProvider.ClientSecret, "the stored provider must keep the secret")
 }
 
-func TestExecuteIAMFederationListProviders_WithPagination(t *testing.T) {
-	fedMgr := &mockFederationManager{}
-	reg := newFederationRegistry(t, fedMgr)
-
-	result, err := reg.executeIAMFederationListProviders(context.Background(), map[string]interface{}{
-		"tenant_id": "t1",
-		"limit":     float64(50),
-		"offset":    float64(10),
-	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-}
-
-func TestExecuteIAMFederationListProviders_Error(t *testing.T) {
-	fedMgr := &mockFederationManager{
-		listProvidersFn: func(_ context.Context, _ string, _ iam.ListOptions) ([]*iam.ExternalProvider, error) {
-			return nil, errors.New("list failed")
+func TestExecuteIAMFederationBeginLogin(t *testing.T) {
+	runFederationToolCases(t, (*ToolRegistry).executeIAMFederationBeginLogin, []federationToolCase{
+		{
+			name: "success",
+			mgr:  &mockFederationManager{},
+			args: map[string]interface{}{
+				"tenant_id":     "t1",
+				"provider_name": "google",
+				"redirect_uri":  "https://app.example.com/callback",
+			},
 		},
-	}
-	reg := newFederationRegistry(t, fedMgr)
-
-	_, err := reg.executeIAMFederationListProviders(context.Background(), map[string]interface{}{
-		"tenant_id": "t1",
-	})
-	require.Error(t, err)
-}
-
-func TestExecuteIAMFederationBeginLogin_Success(t *testing.T) {
-	fedMgr := &mockFederationManager{}
-	reg := newFederationRegistry(t, fedMgr)
-
-	result, err := reg.executeIAMFederationBeginLogin(context.Background(), map[string]interface{}{
-		"tenant_id":     "t1",
-		"provider_name": "google",
-		"redirect_uri":  "https://app.example.com/callback",
-	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-}
-
-func TestExecuteIAMFederationBeginLogin_Error(t *testing.T) {
-	fedMgr := &mockFederationManager{
-		beginLoginFn: func(_ context.Context, _, _, _ string) (*iam.LoginRedirect, error) {
-			return nil, errors.New("provider not found")
+		{
+			name: "provider not found",
+			mgr: &mockFederationManager{
+				beginLoginFn: func(_ context.Context, _, _, _ string) (*iam.LoginRedirect, error) {
+					return nil, errors.New("provider not found")
+				},
+			},
+			args:    map[string]interface{}{"tenant_id": "t1", "provider_name": "unknown", "redirect_uri": "https://example.com"},
+			wantErr: true,
 		},
-	}
-	reg := newFederationRegistry(t, fedMgr)
-
-	_, err := reg.executeIAMFederationBeginLogin(context.Background(), map[string]interface{}{
-		"tenant_id": "t1", "provider_name": "unknown", "redirect_uri": "https://example.com",
 	})
-	require.Error(t, err)
 }
 
-func TestExecuteIAMFederationHandleCallback_Success(t *testing.T) {
-	fedMgr := &mockFederationManager{}
-	reg := newFederationRegistry(t, fedMgr)
-
-	result, err := reg.executeIAMFederationHandleCallback(context.Background(), map[string]interface{}{
-		"state_token": "state-123",
-		"auth_code":   "code-abc",
-	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-}
-
-func TestExecuteIAMFederationHandleCallback_Error(t *testing.T) {
-	fedMgr := &mockFederationManager{
-		handleCallbackFn: func(_ context.Context, _, _ string) (*iam.FederationResult, error) {
-			return nil, errors.New("invalid state token")
+func TestExecuteIAMFederationHandleCallback(t *testing.T) {
+	runFederationToolCases(t, (*ToolRegistry).executeIAMFederationHandleCallback, []federationToolCase{
+		{
+			name: "success",
+			mgr:  &mockFederationManager{},
+			args: map[string]interface{}{"state_token": "state-123", "auth_code": "code-abc"},
 		},
-	}
-	reg := newFederationRegistry(t, fedMgr)
-
-	_, err := reg.executeIAMFederationHandleCallback(context.Background(), map[string]interface{}{
-		"state_token": "invalid", "auth_code": "code",
+		{
+			name: "invalid state token",
+			mgr: &mockFederationManager{
+				handleCallbackFn: func(_ context.Context, _, _ string) (*iam.FederationResult, error) {
+					return nil, errors.New("invalid state token")
+				},
+			},
+			args:    map[string]interface{}{"state_token": "invalid", "auth_code": "code"},
+			wantErr: true,
+		},
 	})
-	require.Error(t, err)
 }
 
-func TestExecuteIAMFederationLinkAccount_Success(t *testing.T) {
-	fedMgr := &mockFederationManager{}
-	reg := newFederationRegistry(t, fedMgr)
+// resultField returns a check that the tool result is a map whose key equals want.
+func resultField(key string, want interface{}) func(t *testing.T, result interface{}) {
+	return func(t *testing.T, result interface{}) {
+		resultMap, ok := result.(map[string]interface{})
+		require.True(t, ok)
+		assert.Equal(t, want, resultMap[key])
+	}
+}
 
-	result, err := reg.executeIAMFederationLinkAccount(context.Background(), map[string]interface{}{
+func TestExecuteIAMFederationLinkAccount(t *testing.T) {
+	args := map[string]interface{}{
 		"user_id":        "30001",
 		"tenant_id":      "t1",
 		"provider_id":    "google",
 		"external_token": "ext-token-123",
-	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-
-	resultMap, ok := result.(map[string]interface{})
-	require.True(t, ok)
-	assert.Equal(t, "linked", resultMap["status"])
-}
-
-func TestExecuteIAMFederationLinkAccount_Error(t *testing.T) {
-	fedMgr := &mockFederationManager{
-		linkAccountFn: func(_ context.Context, _ uint64, _, _, _ string) error {
-			return errors.New("link failed")
-		},
 	}
-	reg := newFederationRegistry(t, fedMgr)
-
-	_, err := reg.executeIAMFederationLinkAccount(context.Background(), map[string]interface{}{
-		"user_id": "30001", "tenant_id": "t1", "provider_id": "google", "external_token": "tok",
-	})
-	require.Error(t, err)
-}
-
-func TestExecuteIAMFederationUnlinkAccount_Success(t *testing.T) {
-	fedMgr := &mockFederationManager{}
-	reg := newFederationRegistry(t, fedMgr)
-
-	result, err := reg.executeIAMFederationUnlinkAccount(context.Background(), map[string]interface{}{
-		"user_id":     "30001",
-		"tenant_id":   "t1",
-		"provider_id": "google",
-	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-
-	resultMap, ok := result.(map[string]interface{})
-	require.True(t, ok)
-	assert.Equal(t, "unlinked", resultMap["status"])
-}
-
-func TestExecuteIAMFederationUnlinkAccount_Error(t *testing.T) {
-	fedMgr := &mockFederationManager{
-		unlinkAccountFn: func(_ context.Context, _ uint64, _, _ string) error {
-			return errors.New("unlink failed")
+	runFederationToolCases(t, (*ToolRegistry).executeIAMFederationLinkAccount, []federationToolCase{
+		{name: "success", mgr: &mockFederationManager{}, args: args, check: resultField("status", "linked")},
+		{
+			name: "link error",
+			mgr: &mockFederationManager{
+				linkAccountFn: func(_ context.Context, _ uint64, _, _, _ string) error {
+					return errors.New("link failed")
+				},
+			},
+			args:    args,
+			wantErr: true,
 		},
+	})
+}
+
+func TestExecuteIAMFederationUnlinkAccount(t *testing.T) {
+	newArgs := func() map[string]interface{} {
+		return map[string]interface{}{"user_id": "30001", "tenant_id": "t1", "provider_id": "google"}
 	}
-	reg := newFederationRegistry(t, fedMgr)
-
-	_, err := reg.executeIAMFederationUnlinkAccount(context.Background(), map[string]interface{}{
-		"user_id": "30001", "tenant_id": "t1", "provider_id": "google",
-	})
-	require.Error(t, err)
+	tenantAdmin := map[string]bool{"users:update": true, "tenants:delete": true}
+	tests := []struct {
+		name       string
+		grants     map[string]bool
+		unlinkErr  error
+		wantDenied bool
+		wantErr    bool
+		wantCalls  int
+	}{
+		{name: "success", grants: tenantAdmin, wantCalls: 1},
+		{name: "unlink error", grants: tenantAdmin, unlinkErr: errors.New("unlink failed"), wantErr: true, wantCalls: 1},
+		// A user-profile editor must not remove another user's federated
+		// sign-in: the tool asks tenants:delete before the manager runs.
+		{name: "users:update only is refused", grants: map[string]bool{"users:update": true}, wantDenied: true, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			mgr := &mockFederationManager{
+				unlinkAccountFn: func(_ context.Context, _ uint64, _, _ string) error {
+					calls++
+					return tc.unlinkErr
+				},
+			}
+			reg := newFederationRegistry(t, mgr)
+			reg.SetRoleAssignmentAuthorizer(resolveTo(&grantAuthorizer{grants: tc.grants}))
+			result, err := reg.executeIAMFederationUnlinkAccount(callerContext(), newArgs())
+			assert.Equal(t, tc.wantCalls, calls)
+			if tc.wantDenied {
+				var denied *RoleAssignmentDeniedError
+				require.ErrorAs(t, err, &denied)
+				assert.Equal(t, "tenants:delete", denied.Permission)
+				return
+			}
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			resultField("status", "unlinked")(t, result)
+		})
+	}
 }
 
-func TestExecuteIAMFederationGetUserLinks_Success(t *testing.T) {
-	fedMgr := &mockFederationManager{}
-	reg := newFederationRegistry(t, fedMgr)
-
-	result, err := reg.executeIAMFederationGetUserLinks(context.Background(), map[string]interface{}{
-		"user_id":   "30001",
-		"tenant_id": "t1",
-	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-
-	resultMap, ok := result.(map[string]interface{})
-	require.True(t, ok)
-	assert.NotNil(t, resultMap["links"])
-}
-
-func TestExecuteIAMFederationGetUserLinks_Error(t *testing.T) {
-	fedMgr := &mockFederationManager{
-		getUserLinksFn: func(_ context.Context, _ uint64, _ string) ([]*iam.FederatedIdentity, error) {
-			return nil, errors.New("get links failed")
+func TestExecuteIAMFederationGetUserLinks(t *testing.T) {
+	args := map[string]interface{}{"user_id": "30001", "tenant_id": "t1"}
+	runFederationToolCases(t, (*ToolRegistry).executeIAMFederationGetUserLinks, []federationToolCase{
+		{
+			name: "success",
+			mgr:  &mockFederationManager{},
+			args: args,
+			check: func(t *testing.T, result interface{}) {
+				resultMap, ok := result.(map[string]interface{})
+				require.True(t, ok)
+				assert.NotNil(t, resultMap["links"])
+			},
 		},
-	}
-	reg := newFederationRegistry(t, fedMgr)
-
-	_, err := reg.executeIAMFederationGetUserLinks(context.Background(), map[string]interface{}{
-		"user_id": "30001", "tenant_id": "t1",
+		{
+			name: "get links error",
+			mgr: &mockFederationManager{
+				getUserLinksFn: func(_ context.Context, _ uint64, _ string) ([]*iam.FederatedIdentity, error) {
+					return nil, errors.New("get links failed")
+				},
+			},
+			args:    args,
+			wantErr: true,
+		},
 	})
-	require.Error(t, err)
 }
 
 // =============================================================================
 // Identity Execution Handler Tests
 // =============================================================================
 
-func TestExecuteIAMIdentityLink_Success(t *testing.T) {
-	fedMgr := &mockFederationManager{}
-	reg := newFederationRegistry(t, fedMgr)
-
-	result, err := reg.executeIAMIdentityLink(context.Background(), map[string]interface{}{
+func TestExecuteIAMIdentityLink(t *testing.T) {
+	args := map[string]interface{}{
 		"user_id":        "30001",
 		"tenant_id":      "t1",
 		"provider_id":    "google",
 		"external_token": "ext-token-123",
-	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-
-	resultMap, ok := result.(map[string]interface{})
-	require.True(t, ok)
-	assert.Equal(t, "linked", resultMap["status"])
-}
-
-func TestExecuteIAMIdentityLink_Error(t *testing.T) {
-	fedMgr := &mockFederationManager{
-		linkAccountFn: func(_ context.Context, _ uint64, _, _, _ string) error {
-			return errors.New("identity link failed")
-		},
 	}
-	reg := newFederationRegistry(t, fedMgr)
-
-	_, err := reg.executeIAMIdentityLink(context.Background(), map[string]interface{}{
-		"user_id": "30001", "tenant_id": "t1", "provider_id": "google", "external_token": "tok",
-	})
-	require.Error(t, err)
-}
-
-func TestExecuteIAMIdentityUnlink_Success(t *testing.T) {
-	fedMgr := &mockFederationManager{}
-	reg := newFederationRegistry(t, fedMgr)
-
-	result, err := reg.executeIAMIdentityUnlink(context.Background(), map[string]interface{}{
-		"user_id":     "30001",
-		"tenant_id":   "t1",
-		"provider_id": "google",
-	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-
-	resultMap, ok := result.(map[string]interface{})
-	require.True(t, ok)
-	assert.Equal(t, "unlinked", resultMap["status"])
-}
-
-func TestExecuteIAMIdentityUnlink_Error(t *testing.T) {
-	fedMgr := &mockFederationManager{
-		unlinkAccountFn: func(_ context.Context, _ uint64, _, _ string) error {
-			return errors.New("identity unlink failed")
+	runFederationToolCases(t, (*ToolRegistry).executeIAMIdentityLink, []federationToolCase{
+		{name: "success", mgr: &mockFederationManager{}, args: args, check: resultField("status", "linked")},
+		{
+			name: "link error",
+			mgr: &mockFederationManager{
+				linkAccountFn: func(_ context.Context, _ uint64, _, _, _ string) error {
+					return errors.New("identity link failed")
+				},
+			},
+			args:    args,
+			wantErr: true,
 		},
-	}
-	reg := newFederationRegistry(t, fedMgr)
-
-	_, err := reg.executeIAMIdentityUnlink(context.Background(), map[string]interface{}{
-		"user_id": "30001", "tenant_id": "t1", "provider_id": "google",
 	})
-	require.Error(t, err)
 }
 
-func TestExecuteIAMIdentityListUserIdentities_Success(t *testing.T) {
-	fedMgr := &mockFederationManager{}
-	reg := newFederationRegistry(t, fedMgr)
-
-	result, err := reg.executeIAMIdentityListUserIdentities(context.Background(), map[string]interface{}{
-		"user_id":   "30001",
-		"tenant_id": "t1",
-	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-
-	resultMap, ok := result.(map[string]interface{})
-	require.True(t, ok)
-	assert.NotNil(t, resultMap["identities"])
-}
-
-func TestExecuteIAMIdentityListUserIdentities_Error(t *testing.T) {
-	fedMgr := &mockFederationManager{
-		getUserLinksFn: func(_ context.Context, _ uint64, _ string) ([]*iam.FederatedIdentity, error) {
-			return nil, errors.New("list identities failed")
+func TestExecuteIAMIdentityUnlink(t *testing.T) {
+	args := map[string]interface{}{"user_id": "30001", "tenant_id": "t1", "provider_id": "google"}
+	runFederationToolCases(t, (*ToolRegistry).executeIAMIdentityUnlink, []federationToolCase{
+		{name: "success", mgr: &mockFederationManager{}, args: args, check: resultField("status", "unlinked")},
+		{
+			name: "unlink error",
+			mgr: &mockFederationManager{
+				unlinkAccountFn: func(_ context.Context, _ uint64, _, _ string) error {
+					return errors.New("identity unlink failed")
+				},
+			},
+			args:    args,
+			wantErr: true,
 		},
+	})
+}
+
+func TestExecuteIAMIdentityListUserIdentities(t *testing.T) {
+	args := map[string]interface{}{"user_id": "30001", "tenant_id": "t1"}
+	runFederationToolCases(t, (*ToolRegistry).executeIAMIdentityListUserIdentities, []federationToolCase{
+		{
+			name: "success",
+			mgr:  &mockFederationManager{},
+			args: args,
+			check: func(t *testing.T, result interface{}) {
+				resultMap, ok := result.(map[string]interface{})
+				require.True(t, ok)
+				assert.NotNil(t, resultMap["identities"])
+			},
+		},
+		{
+			name: "list identities error",
+			mgr: &mockFederationManager{
+				getUserLinksFn: func(_ context.Context, _ uint64, _ string) ([]*iam.FederatedIdentity, error) {
+					return nil, errors.New("list identities failed")
+				},
+			},
+			args:    args,
+			wantErr: true,
+		},
+	})
+}
+
+func TestIdentityLinkToolsStayInTheCallersTenant(t *testing.T) {
+	tools := []struct {
+		name string
+		args map[string]interface{}
+	}{
+		{"quicbaas_iam_identity_linkidentity", map[string]interface{}{"user_id": "30001", "provider_id": "google", "external_token": "ext-token-123"}},
+		{"quicbaas_iam_identity_unlinkidentity", map[string]interface{}{"user_id": "30001", "provider_id": "google"}},
+		{"quicbaas_iam_identity_listuseridentities", map[string]interface{}{"user_id": "30001"}},
 	}
-	reg := newFederationRegistry(t, fedMgr)
-
-	_, err := reg.executeIAMIdentityListUserIdentities(context.Background(), map[string]interface{}{
-		"user_id": "30001", "tenant_id": "t1",
-	})
-	require.Error(t, err)
-}
-
-// =============================================================================
-// Service Unavailable Tests
-// =============================================================================
-
-func TestExecuteIAMFederationCreateProvider_ServiceUnavailable(t *testing.T) {
-	log := newTestLogger(t)
-	reg := &ToolRegistry{service: &mockService{}, logger: log}
-
-	_, err := reg.executeIAMFederationCreateProvider(context.Background(), map[string]interface{}{
-		"id": "google", "tenant_id": "t1", "name": "Google", "type": "oidc",
-		"client_id": "c1", "issuer_url": "https://example.com",
-	})
-	require.Error(t, err)
-}
-
-func TestExecuteIAMFederationGetProvider_ServiceUnavailable(t *testing.T) {
-	log := newTestLogger(t)
-	reg := &ToolRegistry{service: &mockService{}, logger: log}
-
-	_, err := reg.executeIAMFederationGetProvider(context.Background(), map[string]interface{}{
-		"tenant_id": "t1", "provider_id": "google",
-	})
-	require.Error(t, err)
-}
-
-func TestExecuteIAMFederationDeleteProvider_ServiceUnavailable(t *testing.T) {
-	log := newTestLogger(t)
-	reg := &ToolRegistry{service: &mockService{}, logger: log}
-
-	_, err := reg.executeIAMFederationDeleteProvider(context.Background(), map[string]interface{}{
-		"tenant_id": "t1", "provider_id": "google",
-	})
-	require.Error(t, err)
+	withTenant := func(args map[string]interface{}, tenant string) map[string]interface{} {
+		out := map[string]interface{}{}
+		for k, v := range args {
+			out[k] = v
+		}
+		if tenant != "" {
+			out["tenant_id"] = tenant
+		}
+		return out
+	}
+	type received struct {
+		called bool
+		tenant string
+	}
+	newRegistry := func(t *testing.T, got *received) *ToolRegistry {
+		record := func(tenantID string) {
+			got.called = true
+			got.tenant = tenantID
+		}
+		return newFederationRegistry(t, &mockFederationManager{
+			linkAccountFn: func(_ context.Context, _ uint64, tenantID, _, _ string) error {
+				record(tenantID)
+				return nil
+			},
+			unlinkAccountFn: func(_ context.Context, _ uint64, tenantID, _ string) error {
+				record(tenantID)
+				return nil
+			},
+			getUserLinksFn: func(_ context.Context, _ uint64, tenantID string) ([]*iam.FederatedIdentity, error) {
+				record(tenantID)
+				return nil, nil
+			},
+		})
+	}
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	for _, tool := range tools {
+		t.Run(tool.name+"/another tenant", func(t *testing.T) {
+			got := &received{}
+			reg := newRegistry(t, got)
+			_, err := reg.executeIAMTool(ctx, tool.name, withTenant(tool.args, "globex"))
+			var cross *tenantctx.CrossTenantError
+			assert.ErrorAs(t, err, &cross)
+			assert.False(t, got.called, "federation manager reached with tenant %q", got.tenant)
+		})
+		for _, named := range []string{"acme", ""} {
+			t.Run(tool.name+"/own tenant "+named, func(t *testing.T) {
+				got := &received{}
+				reg := newRegistry(t, got)
+				_, err := reg.executeIAMTool(ctx, tool.name, withTenant(tool.args, named))
+				require.NoError(t, err)
+				assert.True(t, got.called)
+				assert.Equal(t, "acme", got.tenant)
+			})
+		}
+	}
 }

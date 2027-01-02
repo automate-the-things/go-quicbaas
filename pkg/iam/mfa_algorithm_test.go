@@ -142,6 +142,7 @@ func TestBeginEnrollmentRejectsSHA1UnderFIPS(t *testing.T) {
 // default is SHA256, so this is the end-to-end proof the MFA path works in FIPS
 // mode without panicking.
 func TestEnrollAndVerifyUsesModeAlgorithm(t *testing.T) {
+	t.Parallel()
 	m, err := NewMFAManager()
 	require.NoError(t, err)
 
@@ -165,6 +166,7 @@ func TestEnrollAndVerifyUsesModeAlgorithm(t *testing.T) {
 // that tells the operator the user must re-enroll - it never panics, and it is
 // never silently downgraded.
 func TestVerifyCodeStoredSHA1Secret(t *testing.T) {
+	t.Parallel()
 	m, err := NewMFAManager(WithMFAConfig(MFAConfig{Algorithm: MFAAlgorithmSHA256}))
 	require.NoError(t, err)
 
@@ -228,6 +230,7 @@ func TestConvertAlgorithmRejectsUnknown(t *testing.T) {
 // TestMFASecretValidateRejectsUnknownAlgorithm verifies a corrupted record
 // cannot be persisted. An empty algorithm predates the field and stays valid.
 func TestMFASecretValidateRejectsUnknownAlgorithm(t *testing.T) {
+	t.Parallel()
 	secret := func(algo MFAAlgorithm) *MFASecret {
 		return &MFASecret{
 			ID: "secret-1", UserID: 1000123, TenantID: "tenant-123",
@@ -251,6 +254,7 @@ func TestMFASecretValidateRejectsUnknownAlgorithm(t *testing.T) {
 // restart, a rolling deployment, or a move into FIPS mode during the ten
 // minute enrollment window.
 func TestCompleteEnrollmentUsesProvisionedParameters(t *testing.T) {
+	t.Parallel()
 	storage := NewMemoryMFAStorage()
 	ctx := context.Background()
 
@@ -286,8 +290,11 @@ func TestCompleteEnrollmentUsesProvisionedParameters(t *testing.T) {
 // mode, where the configured default is also SHA1, and load-bearing inside it:
 // defaultMFAAlgorithm() returns SHA256 there, so resolving from configuration
 // would verify a SHA1 QR code under SHA256 and reject every code the
-// authenticator app produces.
+// authenticator app produces. In FIPS mode the SHA1 legacy enrollment is
+// refused with *MFAAlgorithmNotApprovedError, without saving a secret or
+// spending an attempt.
 func TestCompleteEnrollmentLegacyEnrollmentUsesSHA1(t *testing.T) {
+	t.Parallel()
 	m, err := NewMFAManager()
 	require.NoError(t, err)
 
@@ -303,6 +310,24 @@ func TestCompleteEnrollmentLegacyEnrollmentUsesSHA1(t *testing.T) {
 		Created:     time.Now(),
 	}
 	require.NoError(t, m.storage.SaveEnrollment(ctx, legacy))
+
+	if fips140.Enabled() {
+		// No SHA1 code is generated: FIPS mode refuses the algorithm before
+		// any code is verified.
+		err := m.CompleteEnrollment(ctx, 1000123, "tenant-123", legacy.ID, "000000")
+		require.Error(t, err)
+		var notApproved *MFAAlgorithmNotApprovedError
+		require.True(t, errors.As(err, &notApproved), "want *MFAAlgorithmNotApprovedError, got %T", err)
+		assert.Equal(t, MFAAlgorithmSHA1, notApproved.Algorithm)
+
+		_, err = m.storage.GetSecret(ctx, 1000123, "tenant-123")
+		require.Error(t, err, "a refused enrollment must not save a secret")
+
+		unchanged, err := m.storage.GetEnrollment(ctx, legacy.ID)
+		require.NoError(t, err)
+		assert.Equal(t, 0, unchanged.Attempts, "a policy refusal must not consume an attempt")
+		return
+	}
 
 	code := generateValidTOTPCode(t, legacy.Secret, m.config)
 	require.NoError(t, m.CompleteEnrollment(ctx, 1000123, "tenant-123", legacy.ID, code))

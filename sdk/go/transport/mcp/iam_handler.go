@@ -19,11 +19,16 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/adminlimits"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/graceperiod"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/iamlist"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/policyfields"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/policyloaderror"
+	"gopkg.in/yaml.v3"
 )
 
 // iamHandler handles IAM-specific request/response transformations for MCP transport.
@@ -73,15 +78,20 @@ var iamToolMap = map[string]string{
 	"Tenant.Provision": "quicbaas_iam_tenant_provision",
 
 	// User Operations
-	"User.Create":         "quicbaas_iam_user_create",
-	"User.Get":            "quicbaas_iam_user_get",
-	"User.GetByEmail":     "quicbaas_iam_user_get",
-	"User.FindByUsername": "quicbaas_iam_user_get",
-	"User.Update":         "quicbaas_iam_user_update",
-	"User.Delete":         "quicbaas_iam_user_delete",
-	"User.List":           "quicbaas_iam_user_list",
-	"User.AssignRole":     "quicbaas_iam_user_assign_role",
-	"User.RevokeRole":     "quicbaas_iam_user_revoke_role",
+	"User.Create":            "quicbaas_iam_user_create",
+	"User.Get":               "quicbaas_iam_user_get",
+	"User.GetByEmail":        "quicbaas_iam_user_get",
+	"User.FindByUsername":    "quicbaas_iam_user_get",
+	"User.Update":            "quicbaas_iam_user_update",
+	"User.Delete":            "quicbaas_iam_user_delete",
+	"User.List":              "quicbaas_iam_user_list",
+	"User.AssignRole":        "quicbaas_iam_user_assign_role",
+	"User.RevokeRole":        "quicbaas_iam_user_revoke_role",
+	"User.Approve":           "quicbaas_iam_user_approve",
+	"User.Reject":            "quicbaas_iam_user_reject",
+	"User.ListRoleBindings":  "quicbaas_iam_user_list_role_bindings",
+	"User.AddRoleBinding":    "quicbaas_iam_user_add_role_binding",
+	"User.RemoveRoleBinding": "quicbaas_iam_user_remove_role_binding",
 
 	// Role Operations
 	"Role.Create": "quicbaas_iam_role_create",
@@ -202,10 +212,37 @@ func mapIAMToolName(service, method string) (string, bool) {
 	return toolName, ok
 }
 
+// iamPagedLists maps the lists the server pages by limit and offset to the
+// reply field that holds their rows. Key format: "Subsystem.Method".
+var iamPagedLists = map[string]string{
+	"User.List":   "users",
+	"Role.List":   "roles",
+	"Tenant.List": "tenants",
+}
+
+// iamPagedListField returns the reply field that holds the rows of a list
+// paged by limit and offset, and false for any other service/method pair.
+func iamPagedListField(service, method string) (string, bool) {
+	// Extract subsystem from service name (e.g., "quicbaas.IAM.User" -> "User")
+	subsystem := service
+	if idx := strings.LastIndex(service, "."); idx >= 0 {
+		subsystem = service[idx+1:]
+	}
+
+	field, ok := iamPagedLists[subsystem+"."+method]
+	return field, ok
+}
+
 // transformRequest transforms an SDK IAM request into flat MCP tool arguments.
 // SDK requests use nested structs (e.g., {tenant_id: "x", request: {name: "y"}}),
 // but MCP handlers expect flat argument maps (e.g., {tenant_id: "x", name: "y"}).
 func (h *iamHandler) transformRequest(service, method string, reqBody interface{}) (map[string]interface{}, error) {
+	if isMCPRBACService(service) {
+		return rbacToolArguments(method, reqBody)
+	}
+
+	_, paged := iamPagedListField(service, method)
+
 	// Convert the request to a map via JSON round-trip
 	args := h.transport.convertToArguments(reqBody)
 	if args == nil {
@@ -216,11 +253,27 @@ func (h *iamHandler) transformRequest(service, method string, reqBody interface{
 				return nil, errors.Wrap(err, errors.CodeInvalidInput, "mcp.iam."+method, "request is not JSON-encodable")
 			}
 		}
-		return nil, nil
+		// A paged list with no request is its first default page, which the
+		// tool must be asked for with a lookahead row like any other.
+		if !paged {
+			return nil, nil
+		}
 	}
 
 	// Flatten nested objects into the top-level arguments map
 	flatArgs := flattenIAMArguments(args)
+
+	// The list tools read limit and offset, not a page size and token
+	if paged {
+		page, err := iamlist.FromRequest("mcp.iam."+method, flatArgs)
+		if err != nil {
+			return nil, err
+		}
+		flatArgs["limit"] = page.Limit()
+		flatArgs["offset"] = page.Offset
+		delete(flatArgs, "page_size")
+		delete(flatArgs, "page_token")
+	}
 
 	// Apply tool-specific argument transformations
 	toolName, ok := mapIAMToolName(service, method)
@@ -237,10 +290,33 @@ func (h *iamHandler) transformRequest(service, method string, reqBody interface{
 				return nil, err
 			}
 		}
+		if toolName == "quicbaas_iam_admin_assignment_create" || toolName == "quicbaas_iam_admin_assignment_update" {
+			if err := adminlimits.Apply("mcp.iam."+method, flatArgs); err != nil {
+				return nil, err
+			}
+		}
+		if toolName == "quicbaas_iam_audit_query" {
+			return auditQueryArguments(flatArgs)
+		}
 		flatArgs = transformIAMToolArguments(toolName, flatArgs)
 	}
 
 	return flatArgs, nil
+}
+
+// pageList cuts the reply of a user, role or tenant list to the page reqBody
+// asks for and says whether another page follows: transformRequest asks the
+// tool for one row more than the page. Any other reply is returned unchanged.
+func (h *iamHandler) pageList(service, method string, reqBody, resp interface{}) (interface{}, error) {
+	field, ok := iamPagedListField(service, method)
+	if !ok {
+		return resp, nil
+	}
+	page, err := iamlist.FromRequest("mcp.iam."+method, flattenIAMArguments(h.transport.convertToArguments(reqBody)))
+	if err != nil {
+		return nil, err
+	}
+	return page.Trim(resp, field), nil
 }
 
 // transformResponse transforms MCP tool response back to SDK-expected types.
@@ -251,6 +327,10 @@ func (h *iamHandler) transformRequest(service, method string, reqBody interface{
 // The service parameter is the full service name (e.g., "quicbaas.IAM.App")
 // used to disambiguate methods with the same name across different subsystems.
 func (h *iamHandler) transformResponse(service, method string, resp interface{}) (interface{}, error) {
+	if isMCPRBACService(service) {
+		return rbacToolResponse(method, resp)
+	}
+
 	if resp == nil {
 		return resp, nil
 	}
@@ -296,8 +376,19 @@ func (h *iamHandler) transformResponse(service, method string, resp interface{})
 	case "App.List":
 		return mapAppListResponse(respMap), nil
 
-	// Admin operations: server uses admin_role but SDK expects role_name.
+	// Admin operations: the server returns the stored limits as
+	// denied_permissions and resource_scopes, which the SDK reads from
+	// constraints.
+	case "Admin.CreateAssignment", "Admin.GetAssignment", "Admin.UpdateAssignment":
+		if err := adminlimits.Restore("mcp.iam."+method, respMap); err != nil {
+			return nil, err
+		}
+		return respMap, nil
+	// The list also uses admin_role where the SDK expects role_name.
 	case "Admin.ListAssignments":
+		if err := adminlimits.Restore("mcp.iam."+method, respMap); err != nil {
+			return nil, err
+		}
 		return mapAdminAssignmentsResponse(respMap), nil
 
 	// GDPR consent list: server may return {consents: [...]} wrapped.
@@ -391,14 +482,48 @@ func mapMCPServerPolicyToSDK(respMap map[string]interface{}) interface{} {
 		if effect, ok := spec["effect"]; ok {
 			result["effect"] = effect
 		}
-		if enabled, ok := spec["enabled"]; ok {
-			result["enabled"] = enabled
-		}
 	}
+	result["enabled"] = mcpServerPolicyEnabled(policyRaw)
 
 	policyloaderror.Copy(policyRaw, result)
 
 	return result
+}
+
+// mcpPolicySpecYAML is the part of a policy's spec_yaml that carries the
+// enabled flag.
+type mcpPolicySpecYAML struct {
+	Spec struct {
+		Enabled *bool `yaml:"enabled"`
+	} `yaml:"spec"`
+}
+
+// mcpServerPolicyEnabled reports whether a server-format policy is enabled.
+// The stored policy spec has no enabled field, so the rule matches REST and
+// gRPC: a policy is enabled unless its spec, the response or its spec_yaml
+// explicitly sets enabled to false. A spec_yaml that does not parse leaves
+// the policy enabled, as gRPC does.
+func mcpServerPolicyEnabled(policyRaw map[string]interface{}) bool {
+	if spec, ok := policyRaw["spec"].(map[string]interface{}); ok {
+		if enabled, ok := spec["enabled"].(bool); ok {
+			return enabled
+		}
+	}
+	if enabled, ok := policyRaw["enabled"].(bool); ok {
+		return enabled
+	}
+	specYAML, ok := policyRaw["spec_yaml"].(string)
+	if !ok {
+		return true
+	}
+	var parsed mcpPolicySpecYAML
+	if err := yaml.Unmarshal([]byte(specYAML), &parsed); err != nil {
+		return true
+	}
+	if parsed.Spec.Enabled == nil {
+		return true
+	}
+	return *parsed.Spec.Enabled
 }
 
 // mapMCPServerPolicyListToSDK converts a list of server-format policies to SDK format.
@@ -622,9 +747,51 @@ func refuseAuditDeleteScope(args map[string]interface{}) error {
 	return iamsdk.RefuseUnsupportedAuditDeleteScope(dryRun, eventTypeCount)
 }
 
-// isMCPIAMService returns true if the service is an IAM service.
+// auditQueryArguments returns the arguments the audit query tool reads for a
+// filter. The tool takes one category and one outcome, and no event type.
+func auditQueryArguments(filter map[string]interface{}) (map[string]interface{}, error) {
+	const transportName = "MCP"
+	query, err := iamsdk.NewAuditQuery(transportName, filter)
+	if err != nil {
+		return nil, err
+	}
+	if len(query.EventTypes) > 0 {
+		return nil, &iamsdk.AuditFilterUnsupportedError{Field: "event_type", Transport: transportName}
+	}
+	_, category, outcome, err := query.Single()
+	if err != nil {
+		return nil, err
+	}
+	args := map[string]interface{}{}
+	for name, v := range map[string]string{
+		"tenant_id":   query.TenantID,
+		"category":    category,
+		"outcome":     outcome,
+		"actor_id":    query.ActorID,
+		"resource_id": query.ResourceID,
+		"action":      query.Action,
+	} {
+		if v != "" {
+			args[name] = v
+		}
+	}
+	for name, t := range map[string]*time.Time{"start_time": query.StartTime, "end_time": query.EndTime} {
+		if t != nil {
+			args[name] = t.Format(time.RFC3339Nano)
+		}
+	}
+	for name, n := range map[string]int{"limit": query.Limit, "offset": query.Offset} {
+		if n > 0 {
+			args[name] = n
+		}
+	}
+	return args, nil
+}
+
+// isMCPIAMService returns true if the service is an IAM service or the role
+// service, whose requests and results the IAM handler converts as well.
 func isMCPIAMService(service string) bool {
-	return strings.Contains(service, ".IAM.")
+	return strings.Contains(service, ".IAM.") || isMCPRBACService(service)
 }
 
 // policyTopLevelKeys lists argument keys that belong at the top level and should
@@ -868,6 +1035,28 @@ func transformIAMToolArguments(toolName string, args map[string]interface{}) map
 				args["requested_by"] = userID
 			}
 		}
+		// The typed SDK sends RetainCategories as retain_categories; the
+		// server tool reads preserve_categories. An explicit
+		// preserve_categories wins.
+		if _, hasPreserve := args["preserve_categories"]; !hasPreserve {
+			if retain, ok := args["retain_categories"]; ok {
+				args["preserve_categories"] = retain
+			}
+		}
+		delete(args, "retain_categories")
+		// The typed SDK sends ScheduledFor (absolute time); the server tool
+		// reads grace_period_days. Translate it to whole days, rounded up so
+		// the window never ends before the requested time. A time not in the
+		// future sends nothing, and the server applies its default window.
+		if _, hasGrace := args["grace_period_days"]; !hasGrace {
+			if scheduledStr, ok := args["scheduled_for"].(string); ok && scheduledStr != "" {
+				if t, perr := time.Parse(time.RFC3339Nano, scheduledStr); perr == nil {
+					if days := graceperiod.DaysUntil(t, time.Now()); days > 0 {
+						args["grace_period_days"] = days
+					}
+				}
+			}
+		}
 	}
 
 	return args
@@ -977,9 +1166,11 @@ func transformPEPCheckArguments(args map[string]interface{}) map[string]interfac
 		}
 	}
 
-	// Extract subject.tenant_id and promote to top-level if not already set
+	// Promote subject.tenant_id to the top level unless a tenant is already
+	// set there. The SDK request always carries tenant_id, empty when unset,
+	// so an empty value counts as not set.
 	if tid, ok := subjectMap["tenant_id"].(string); ok && tid != "" {
-		if _, hasTID := args["tenant_id"]; !hasTID {
+		if cur, _ := args["tenant_id"].(string); cur == "" {
 			args["tenant_id"] = tid
 		}
 	}

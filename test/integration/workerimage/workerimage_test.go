@@ -146,6 +146,11 @@ func TestE2E_BuildInspectTagPushAndPullByDigest(t *testing.T) {
 
 	id, err := rt.BuildImage(ctx, &orchestration.ImageBuildSpec{Dockerfile: []byte(tinyDockerfile), Tags: []string{local}, Labels: labels})
 	require.NoError(t, err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		rt.ReleaseImage(ctx, id)
+	})
 	removeImages(t, local)
 	require.True(t, strings.HasPrefix(id, "sha256:"), "the build must report its image ID, got %q", id)
 
@@ -180,8 +185,13 @@ func TestE2E_RunImageReportsTheExitAndWritesAsTheSpawnUID(t *testing.T) {
 	rt := engine(t)
 	ctx := context.Background()
 	local := "quicbaas-worker-image-it:run"
-	_, err := rt.BuildImage(ctx, &orchestration.ImageBuildSpec{Dockerfile: []byte(tinyDockerfile), Tags: []string{local}})
+	id, err := rt.BuildImage(ctx, &orchestration.ImageBuildSpec{Dockerfile: []byte(tinyDockerfile), Tags: []string{local}})
 	require.NoError(t, err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		rt.ReleaseImage(ctx, id)
+	})
 	removeImages(t, local)
 
 	res, err := rt.RunImage(ctx, &orchestration.ImageRunSpec{
@@ -196,7 +206,7 @@ func TestE2E_RunImageReportsTheExitAndWritesAsTheSpawnUID(t *testing.T) {
 // npmDouble answers GET /<package>/latest.
 func npmDouble(t *testing.T, claude, codex, gemini string) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		version := map[string]string{
 			"/@anthropic-ai%2Fclaude-code/latest": claude,
 			"/@openai%2Fcodex/latest":             codex,
@@ -304,30 +314,42 @@ func TestE2E_ACandidateThatFailsItsProbesIsNeverPromoted(t *testing.T) {
 
 	oldBuild := build
 	oldBuild.Agents = softwarefactoryworker.Agents{ClaudeCode: "1.0.0", Codex: "1.0.0", Gemini: "1.0.0"}
-	_, err = rt.BuildImage(ctx, &orchestration.ImageBuildSpec{Dockerfile: []byte(tinyDockerfile), Tags: []string{stale}, Labels: oldBuild.Labels()})
+	staleID, err := rt.BuildImage(ctx, &orchestration.ImageBuildSpec{Dockerfile: []byte(tinyDockerfile), Tags: []string{stale}, Labels: oldBuild.Labels()})
 	require.NoError(t, err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		rt.ReleaseImage(ctx, staleID)
+	})
 	// The worker Dockerfile declares its languages in a LABEL, not through
 	// Build.Labels, and the refresher refuses a candidate without them before
 	// any probe runs. The candidate carries the label so the probes are what
 	// fail it.
 	candidateLabels := build.Labels()
 	candidateLabels[softwarefactoryworker.LabelLanguages] = "go"
-	_, err = rt.BuildImage(ctx, &orchestration.ImageBuildSpec{Dockerfile: []byte(tinyDockerfile), Tags: []string{candidate}, Labels: candidateLabels})
+	candidateLabels[softwarefactoryworker.LabelHooks] = strings.Join(softwarefactoryworker.Hooks, " ")
+	candidateID, err := rt.BuildImage(ctx, &orchestration.ImageBuildSpec{Dockerfile: []byte(tinyDockerfile), Tags: []string{candidate}, Labels: candidateLabels})
 	require.NoError(t, err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		rt.ReleaseImage(ctx, candidateID)
+	})
 	removeImages(t, stale, candidate)
 
-	versions, err := workerimage.NewNPMRegistry(npmDouble(t, "9.9.9", "9.9.9", "9.9.9").URL, nil)
+	npm := npmDouble(t, "9.9.9", "9.9.9", "9.9.9")
+	versions, err := workerimage.NewNPMRegistry(npm.URL, npm.Client())
 	require.NoError(t, err)
 	agents := &agentsDouble{agent: orchestration.Agent{
 		ID: "claude-coder", Name: "claude-coder", Roles: []orchestration.AgentRole{orchestration.AgentRoleCoding},
 		Backend: "claude", Model: "claude-opus-5-5", Image: stale,
 	}}
-	bindings := &bindingsDouble{binding: &sdlc.ProjectBinding{ProjectID: "p1", Worker: orchestration.AgentRefTo(agents.agent.ID)}}
+	bindings := &bindingsDouble{binding: &sdlc.ProjectBinding{ProjectID: "p1", OpenPRCap: 3, Worker: orchestration.AgentRefTo(agents.agent.ID)}}
 	smoker := &smokeNever{}
 	audit := &auditLog{}
 	seen := &outcomes{}
 	refresher, err := workerimage.NewRefresher(workerimage.Config{
-		Repository: repository, SmokeModel: "claude-opus-5-5", SmokeHost: "never-reached", Base: build.Base, Pins: pins, UID: build.UID, GID: build.GID,
+		Repository: repository, SmokeBackend: "claude", SmokeModel: "claude-opus-5-5", SmokeHost: "never-reached", Base: build.Base, Pins: pins, UID: build.UID, GID: build.GID,
 	}, workerimage.Deps{
 		Engine: rt, Versions: versions, Tenants: oneTenant{}, Bindings: bindings, Agents: agents, Smoker: smoker,
 		Auditor: audit, Observer: seen, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),

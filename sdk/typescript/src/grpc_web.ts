@@ -13,28 +13,51 @@
 
 // GrpcWebClient is the transport implementation for gRPC-Web.
 //
-// OPERATOR NOTE: This transport requires a gRPC-Web client library.
-// The two main options are:
-//   - @improbable-eng/grpc-web (https://github.com/improbable-eng/grpc-web)
-//   - grpc-web (https://github.com/grpc/grpc-web)
-// Neither is installed by default to avoid adding runtime dependencies for
-// projects that do not need gRPC-Web. Install your preferred library and
-// implement the methods below before using this transport.
+// It reaches no daemon: the server serves native gRPC only and has no gRPC-Web
+// endpoint, so installing a gRPC-Web client library does not make this
+// transport work. The endpoint is planned as a go-qrdb option (docs/SPEC.md,
+// multiprotocol-api); until the server carries it, every verb that needs the
+// daemon rejects. Use the rest transport from a browser.
 //
 // Proto definitions: api/proto/orchestrator.proto
 // gRPC service: OrchestratorService
 //   - SubscribeSessionEvents(SubscribeSessionRequest) returns (stream SessionEventEnvelope)
-//   - GetSessionHistory(GetSessionHistoryRequest) returns (GetSessionHistoryResponse)
+//   - GetSessionConversation(GetSessionConversationRequest) returns (GetSessionConversationResponse)
 
 import type {
   AuthClient,
+  BackupClient,
   BarrierClient,
   CeremonyClient,
   Client,
+  ClusterClient,
   ConnectionClient,
+  DataClient,
+  IAMClient,
+  KMSClient,
+  ObjectsClient,
   OrchestratorClient,
+  SecretsClient,
+  SSHAuthorizedKeysClient,
+  SSHClient,
+  SSHKeysClient,
+  SSHKnownHostsClient,
+  TenantBarrierClient,
+  TimeSeriesClient,
+  VectorsClient,
 } from './interfaces.js';
+import type { AgentsClient } from './agents.js';
+import type { CAClient } from './ca.js';
+import type { CryptoClient } from './crypto.js';
+import type { DEKClient } from './dek.js';
+import type { DynamicSecretsClient } from './dynamicsecrets.js';
+import type { EmbeddingsClient } from './embedding_sdk.js';
+import type { MessagingClient } from './messaging_sdk.js';
+import type { RAGClient } from './rag.js';
+import type { SchedulerClient } from './scheduler_sdk.js';
+import type { TrustClient } from './trust.js';
 import type { AccountsClient } from './accounts.js';
+import type { PromptsClient } from './prompts.js';
 import type { ProjectsClient } from './projects.js';
 import type { SdlcClient } from './sdlc.js';
 import { unsupportedClient } from './unsupported.js';
@@ -52,8 +75,6 @@ import type {
   BarrierRekeyRequest,
   BarrierRekeyResponse,
   BarrierRootTokenResponse,
-  BarrierShamirInitRequest,
-  BarrierShamirInitResponse,
   BarrierStatusResponse,
   BarrierUnsealRequest,
   BarrierSealRequest,
@@ -142,8 +163,8 @@ import {
 } from './page.js';
 import { QuicBaaSError, DeployNotSupportedError } from './errors.js';
 
-// GrpcWebNotImplementedError is thrown when any gRPC-Web method is called
-// before the transport library is wired in.
+// GrpcWebNotImplementedError is the refusal of a gRPC-Web verb while the server
+// has no gRPC-Web endpoint.
 export class GrpcWebNotImplementedError extends QuicBaaSError {
   constructor(method: string) {
     super(
@@ -154,9 +175,27 @@ export class GrpcWebNotImplementedError extends QuicBaaSError {
   }
 }
 
-// notImpl is a helper that produces a rejected Promise with a clear error.
+// notImpl throws GrpcWebNotImplementedError synchronously. In an async method
+// the caller sees a rejected Promise, and in an async generator the first
+// iteration rejects; subscribeJobEvents is neither, so it throws at the call.
 function notImpl(method: string): never {
   throw new GrpcWebNotImplementedError(method);
+}
+
+// grpcWebNotImplementedClient returns a client of type T whose every verb
+// rejects with GrpcWebNotImplementedError naming `family.verb`. It is the
+// gRPC-Web refusal docs/SPEC.md (multiprotocol-api) requires until the
+// go-qrdb option lands. `then` and symbol keys read as undefined, so
+// awaiting or inspecting the client does not call a verb.
+function grpcWebNotImplementedClient<T extends object>(family: string): T {
+  return new Proxy({} as T, {
+    get(_target, prop) {
+      if (typeof prop !== 'string' || prop === 'then') return undefined;
+      return async () => {
+        throw new GrpcWebNotImplementedError(`${family}.${prop}`);
+      };
+    },
+  });
 }
 
 // grpcWebUnsupported is why projects, sdlc and accounts refuse here. The
@@ -183,7 +222,8 @@ class GrpcWebConnectionClient implements ConnectionClient {
 }
 
 class GrpcWebOrchestratorClient implements OrchestratorClient {
-  // All methods delegate to notImpl until the gRPC-Web library is wired in.
+  // The verbs refuse through notImpl while the server has no gRPC-Web endpoint;
+  // deployFleetNode refuses with DeployNotSupportedError.
 
   // =========================================================================
   // The paged listings
@@ -310,7 +350,6 @@ export class GrpcWebBarrierClient implements BarrierClient {
   async initialize(_req: BarrierInitRequest): Promise<void> { return notImpl('barrier.initialize'); }
   async unseal(_req: BarrierUnsealRequest): Promise<void> { return notImpl('barrier.unseal'); }
   async seal(_req?: BarrierSealRequest): Promise<void> { return notImpl('barrier.seal'); }
-  async initializeShamir(_req: BarrierShamirInitRequest): Promise<BarrierShamirInitResponse> { return notImpl('barrier.initializeShamir'); }
   async unsealWithShare(_req: BarrierUnsealShareRequest): Promise<BarrierUnsealShareResponse> { return notImpl('barrier.unsealWithShare'); }
   async unsealWithShares(_req: BarrierUnsealSharesRequest): Promise<void> { return notImpl('barrier.unsealWithShares'); }
   async rekey(_req: BarrierRekeyRequest): Promise<BarrierRekeyResponse> { return notImpl('barrier.rekey'); }
@@ -336,65 +375,59 @@ export class GrpcWebCeremonyClient implements CeremonyClient {
 }
 
 // GrpcWebClient is the stub entry point for the gRPC-Web transport.
-// Replace the stub implementations above with real gRPC-Web calls once the
-// proto client library is installed.
+// The stub implementations above stay until the server has a gRPC-Web endpoint
+// for them to call.
 export class GrpcWebClient implements Client {
   readonly connection: ConnectionClient;
   readonly orchestrator: OrchestratorClient;
   readonly auth: AuthClient;
-  // Data sub-clients are not implemented for gRPC-Web — all methods throw
+  // These families are not implemented for gRPC-Web: every verb rejects with
   // GrpcWebNotImplementedError until the transport is wired in.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly data: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly vectors: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly timeseries: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly objects: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly rag: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly embeddings: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly messaging: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly scheduler: any = null;
+  readonly data = grpcWebNotImplementedClient<DataClient>('data');
+  readonly vectors = grpcWebNotImplementedClient<VectorsClient>('vectors');
+  readonly timeseries = grpcWebNotImplementedClient<TimeSeriesClient>('timeseries');
+  readonly objects = grpcWebNotImplementedClient<ObjectsClient>('objects');
+  readonly rag = grpcWebNotImplementedClient<RAGClient>('rag');
+  readonly embeddings = grpcWebNotImplementedClient<EmbeddingsClient>('embeddings');
+  readonly messaging = grpcWebNotImplementedClient<MessagingClient>('messaging');
+  readonly scheduler = grpcWebNotImplementedClient<SchedulerClient>('scheduler');
   readonly projects = unsupportedClient<ProjectsClient>('grpc-web', 'projects', grpcWebUnsupported);
   readonly sdlc = unsupportedClient<SdlcClient>('grpc-web', 'sdlc', grpcWebUnsupported);
   readonly accounts = unsupportedClient<AccountsClient>('grpc-web', 'accounts', grpcWebUnsupported);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly agents: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly iam: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly kms: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly secrets: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly ca: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly trust: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly crypto: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly dek: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly dynamicSecrets: any = null;
+  readonly prompts = grpcWebNotImplementedClient<PromptsClient>('prompts');
+  readonly agents = grpcWebNotImplementedClient<AgentsClient>('agents');
+  readonly iam = grpcWebNotImplementedClient<IAMClient>('iam');
+  readonly kms = grpcWebNotImplementedClient<KMSClient>('kms');
+  readonly secrets = grpcWebNotImplementedClient<SecretsClient>('secrets');
+  readonly ca = grpcWebNotImplementedClient<CAClient>('ca');
+  readonly trust = grpcWebNotImplementedClient<TrustClient>('trust');
+  readonly crypto = grpcWebNotImplementedClient<CryptoClient>('crypto');
+  readonly dek = grpcWebNotImplementedClient<DEKClient>('dek');
+  readonly entities = grpcWebNotImplementedClient<Client['entities']>('entities');
+  readonly attestation = grpcWebNotImplementedClient<Client['attestation']>('attestation');
+  readonly xkmsKeys = grpcWebNotImplementedClient<Client['xkmsKeys']>('xkmsKeys');
+  readonly piv = grpcWebNotImplementedClient<Client['piv']>('piv');
+  readonly xkms = grpcWebNotImplementedClient<Client['xkms']>('xkms');
+  readonly clusterNodes = grpcWebNotImplementedClient<Client['clusterNodes']>('clusterNodes');
+  readonly kmsAdmin = grpcWebNotImplementedClient<Client['kmsAdmin']>('kmsAdmin');
+  readonly objectStorageAdmin = grpcWebNotImplementedClient<Client['objectStorageAdmin']>('objectStorageAdmin');
+  readonly parameters = grpcWebNotImplementedClient<Client['parameters']>('parameters');
+  readonly vectorAdmin = grpcWebNotImplementedClient<Client['vectorAdmin']>('vectorAdmin');
+  readonly xkmsFido2 = grpcWebNotImplementedClient<Client['xkmsFido2']>('xkmsFido2');
+  readonly registry = grpcWebNotImplementedClient<Client['registry']>('registry');
+  readonly cache = grpcWebNotImplementedClient<Client['cache']>('cache');
+  readonly dynamicSecrets = grpcWebNotImplementedClient<DynamicSecretsClient>('dynamicSecrets');
   readonly barrier: BarrierClient;
-  // Per-tenant barrier is a REST-only surface; non-REST transports stub it.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly tenantBarrier: any = null;
+  readonly tenantBarrier = grpcWebNotImplementedClient<TenantBarrierClient>('tenantBarrier');
   readonly ceremony: CeremonyClient;
-  // cluster status/management is exposed over the REST transport; not wired here.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly cluster: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly seal: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly sshKeys: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly ssh: any = null;
+  readonly cluster = grpcWebNotImplementedClient<ClusterClient>('cluster');
+  readonly backups = grpcWebNotImplementedClient<BackupClient>('backups');
+  readonly sshKeys = grpcWebNotImplementedClient<SSHKeysClient>('sshKeys');
+  readonly ssh: SSHClient = {
+    keys: this.sshKeys,
+    knownHosts: grpcWebNotImplementedClient<SSHKnownHostsClient>('ssh.knownHosts'),
+    authorized: grpcWebNotImplementedClient<SSHAuthorizedKeysClient>('ssh.authorized'),
+  };
 
   constructor(baseUrl: string, _config: ClientConfig = {}) {
     this.connection = new GrpcWebConnectionClient(baseUrl);

@@ -31,7 +31,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
-	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
 )
 
 // =============================================================================
@@ -90,12 +89,6 @@ type sdlcRuntime struct {
 	// pull requests which are green and unjudged and asks the dispatcher for
 	// each, so a review does not depend on a delivery having arrived.
 	reviewFloor *sdlc.ReviewSweeper
-
-	// train lands approved changes in batches: a fourth JobRunner, one job
-	// per project at a time, and trainJobs is what a queued change nudges to
-	// start one.
-	train     *sdlc.TrainRunner
-	trainJobs *sdlc.TrainScheduler
 }
 
 // sdlcModule is the process-wide registration: registered once, pointed at
@@ -144,10 +137,6 @@ func registerSDLCModule() error {
 		}
 		if err := orchestration.RegisterJobRunner(sdlcPreflightForwarder{}); err != nil {
 			sdlcModule.err = &SDLCInitError{Component: "preflight runner registration", Cause: err}
-			return
-		}
-		if err := orchestration.RegisterJobRunner(sdlcTrainForwarder{}); err != nil {
-			sdlcModule.err = &SDLCInitError{Component: "merge train runner registration", Cause: err}
 			return
 		}
 		if err := orchestration.RegisterTaskConclusionObserver(sdlc.JobRunnerName, sdlcConclusionForwarder{}); err != nil {
@@ -349,66 +338,6 @@ func (sdlcPreflightForwarder) Run(ctx context.Context, job *orchestration.JobRun
 	return rt.preflight.Run(ctx, job)
 }
 
-// sdlcTrainForwarder is the registered merge-train JobRunner.
-//
-// Like the triage forwarder, its states, refusals, resume table and LEASE
-// POLICY are static: the lease policy is read when a job takes its lease, and
-// a train that took an on-budget lease because the module had not started
-// would hold a worker slot through a pipeline it does not run.
-type sdlcTrainForwarder struct{}
-
-var (
-	_ orchestration.JobRunner         = sdlcTrainForwarder{}
-	_ orchestration.JobResumer        = sdlcTrainForwarder{}
-	_ orchestration.JobLeasePolicy    = sdlcTrainForwarder{}
-	_ orchestration.StartedWorkRunner = sdlcTrainForwarder{}
-)
-
-// Name implements orchestration.JobRunner.
-func (sdlcTrainForwarder) Name() string { return sdlc.TrainRunnerName }
-
-// States implements orchestration.JobRunner.
-func (sdlcTrainForwarder) States() []orchestration.JobStateSpec { return sdlc.TrainRunnerStates() }
-
-// Validate implements orchestration.JobRunner.
-func (sdlcTrainForwarder) Validate(_ context.Context, cfg *orchestration.JobConfig) error {
-	if liveSDLC() == nil {
-		return ErrSDLCUnavailable
-	}
-	return sdlc.ValidateTrainConfig(cfg)
-}
-
-// ResumeState implements orchestration.JobResumer.
-func (sdlcTrainForwarder) ResumeState(interrupted orchestration.JobState) orchestration.JobState {
-	return sdlc.TrainResumeState(interrupted)
-}
-
-// LeaseSubject implements orchestration.JobLeasePolicy: one train per project.
-func (sdlcTrainForwarder) LeaseSubject(cfg *orchestration.JobConfig) string {
-	if cfg == nil || strings.TrimSpace(cfg.ProjectID) == "" {
-		return ""
-	}
-	return sdlc.TrainLeaseSubject(strings.TrimSpace(cfg.ProjectID))
-}
-
-// OffProjectBudget implements orchestration.JobLeasePolicy.
-func (sdlcTrainForwarder) OffProjectBudget() bool { return true }
-
-// FinishesStartedWork implements orchestration.StartedWorkRunner: a train
-// lands pull requests the project's started tasks already opened and had
-// approved, so a parked project still runs it. Declared on the forwarder for
-// the reason the lease policy is: the engine asks the REGISTERED runner.
-func (sdlcTrainForwarder) FinishesStartedWork() bool { return true }
-
-// Run implements orchestration.JobRunner.
-func (sdlcTrainForwarder) Run(ctx context.Context, job *orchestration.JobRun) error {
-	rt := liveSDLC()
-	if rt == nil {
-		return ErrSDLCUnavailable
-	}
-	return rt.train.Run(ctx, job)
-}
-
 // sdlcReviewRunnerForwarder is the registered review JobRunner.
 //
 // Same shape as sdlcRunnerForwarder and for the same reason: the states are
@@ -505,6 +434,19 @@ func (sdlcReviewRunnerForwarder) Run(ctx context.Context, job *orchestration.Job
 func (s *Server) startSDLC() error {
 	cfg := s.config.SDLC
 
+	// THE FACTORY NAMES NO INFERENCE PROVIDER: the providers and model
+	// families are the node's. None configured refuses the module, first.
+	//
+	// CHECKED HERE, INSTALLED ONLY WHEN THE RUNTIME GOES LIVE. The
+	// configuration is process-wide, so installing it before the rest of
+	// start-up succeeded would let a start that fails below replace the
+	// review policy of a factory already serving. Nothing built before the
+	// runtime is published reads a family or a provider.
+	inference := sdlcInferenceFromConfig(cfg.Inference)
+	if err := inference.Validate(); err != nil {
+		return &SDLCInitError{Component: "inference providers", Cause: err}
+	}
+
 	node := s.getQRDBNode()
 	if node == nil {
 		return &SDLCInitError{Component: "qrdb node", Cause: ErrSDLCUnavailable}
@@ -515,7 +457,12 @@ func (s *Server) startSDLC() error {
 		// keyspace; without it every tenant's bindings would share one store.
 		return &SDLCInitError{Component: "tenant store resolver", Cause: ErrSDLCUnavailable}
 	}
-	store, err := sdlc.NewStore(svcs.StoreResolver)
+	host := profileHost{s}
+	stores, err := host.TenantStores()
+	if err != nil {
+		return &SDLCInitError{Component: "tenant store resolver", Cause: err}
+	}
+	store, err := sdlc.NewStore(stores)
 	if err != nil {
 		return &SDLCInitError{Component: "store", Cause: err}
 	}
@@ -523,11 +470,11 @@ func (s *Server) startSDLC() error {
 	if s.qrdbClient == nil {
 		return &SDLCInitError{Component: "qrdb client", Cause: ErrSDLCUnavailable}
 	}
-	shard, err := s.qrdbClient.ForShard(qbshards.PlatformShardID)
+	shard, err := host.PlatformShard()
 	if err != nil {
 		return &SDLCInitError{Component: "platform shard", Cause: err}
 	}
-	transactor, err := s.sdlcTransactor(shard)
+	transactor, err := host.PlatformTransactor()
 	if err != nil {
 		return &SDLCInitError{Component: "route index arbiter", Cause: err}
 	}
@@ -540,22 +487,23 @@ func (s *Server) startSDLC() error {
 	if err != nil {
 		return &SDLCInitError{Component: "repository host guard", Cause: err}
 	}
-	verification, err := s.executionGuard()
+	verification, err := host.ExecutionGuard()
 	if err != nil {
 		return &SDLCInitError{Component: "verification command allowlist", Cause: err}
 	}
-	if s.quicBaaSService == nil {
+	facade := host.Service()
+	if facade == nil {
 		return &SDLCInitError{Component: "service facade", Cause: ErrSDLCUnavailable}
 	}
-	secrets := s.quicBaaSService.Secrets()
+	secrets := facade.Secrets()
 	if secrets == nil {
 		return &SDLCInitError{Component: "secrets service", Cause: ErrSDLCUnavailable}
 	}
-	agents := s.quicBaaSService.Agent()
+	agents := facade.Agent()
 	if agents == nil {
 		return &SDLCInitError{Component: "orchestration service", Cause: ErrSDLCUnavailable}
 	}
-	projectSvc := s.quicBaaSService.Project()
+	projectSvc := facade.Project()
 	if projectSvc == nil {
 		return &SDLCInitError{Component: "project service", Cause: ErrSDLCUnavailable}
 	}
@@ -565,57 +513,64 @@ func (s *Server) startSDLC() error {
 	if !ok || projectStores.Store() == nil {
 		return &SDLCInitError{Component: "project store", Cause: ErrSDLCUnavailable}
 	}
-	if s.gitProvisioner == nil {
+	gitProvisioner := host.GitProvisioner()
+	if gitProvisioner == nil {
 		return &SDLCInitError{Component: "git provisioner", Cause: ErrSDLCUnavailable}
 	}
 	// Every slot a binding holds names an Agent or pool of this catalog.
-	if s.orchAgentDirectory == nil {
+	agentCatalog := host.AgentDirectory()
+	if agentCatalog == nil {
 		return &SDLCInitError{Component: "agent catalog", Cause: ErrSDLCUnavailable}
 	}
-	agentCatalog := s.orchAgentDirectory
 	// Bindings written before Agents existed are migrated once, here, before
 	// anything reads one: a legacy binding decodes with its slots empty.
 	migrateCtx, migrateCancel := context.WithTimeout(context.Background(), s.config.Server.ShutdownTimeout)
 	s.migrateBindingAgents(migrateCtx, store)
 	migrateCancel()
 
-	// The attention inbox's barrier_sealed reader, built from the SAME
-	// broker-side TenantBarrierServicer facade every transport shares (see
-	// pkg/server/tenant_barrier_wiring.go). nil before the embedded qrdb
-	// node's tenant service is reachable — an honest "not yet available",
-	// not a reason to refuse the module (same pattern as Accounts below).
+	// The attention inbox's barrier_sealed reader: go-qrdb's public tenant
+	// barrier status read, served by the SAME broker-side
+	// TenantBarrierServicer facade every transport shares (see
+	// pkg/server/tenant_barrier_wiring.go), which applies the tenant read
+	// binding. nil before the embedded qrdb node's tenant service is
+	// reachable — an honest "not yet available", not a reason to refuse the
+	// module (same pattern as Accounts below).
 	var barrierReader sdlc.AttentionBarrierReader
-	if barrierSvc := s.buildTenantBarrierService(); barrierSvc != nil {
-		barrierReader = newTenantBarrierAttentionReader(barrierSvc)
+	if barrierSvc := host.TenantBarrier(); barrierSvc != nil {
+		barrierReader = service.NewTenantBarrierStatusClient(barrierSvc)
 	}
 
 	// The tenant SSH key store, read by OnboardRepo to check a repository's
 	// signing key exists. Assigned only when present, so a node with no key
 	// store passes a nil interface rather than a typed nil.
 	var sshKeys service.SSHKeyGetter
-	if sshClient := s.quicBaaSService.SSHClient(); sshClient != nil {
+	if sshClient := facade.SSHClient(); sshClient != nil {
 		sshKeys = service.NewSSHService(sshClient)
 	}
 
 	rulers := sdlc.RulerPolicy{Default: cfg.Rulers.Default, Tenants: cfg.Rulers.Tenants}
+	forgeTokens, err := newSDLCForgeTokenSources(cfg.Forge.TokenCommands)
+	if err != nil {
+		return &SDLCInitError{Component: "forge token commands", Cause: err}
+	}
 	sdlcService, err := service.NewSDLCService(service.SDLCServiceConfig{
 		Store: store, Routes: routes, Projects: projectSvc, ProjectWriter: projectStores.Store(),
 		Secrets: secrets, Guard: guard, Verification: verification, Tasks: agents,
-		// s.orchAccountStore is nil on a node with no secretsManager wired
+		// The account store is nil on a node with no secretsManager wired
 		// (no pooled accounts configured at all) — an honest "no accounts",
 		// not a reason to refuse the attention inbox's account_error alert.
-		Accounts: s.orchAccountStore,
+		Accounts: host.AccountStore(),
 		Barrier:  barrierReader,
 		// The node's ruler policy, refused at startup when malformed, and the
 		// audit sink every operator issue filing is recorded on.
 		Rulers:  rulers,
-		Auditor: newSDLCIssueAuditor(s.auditLoggerForStores),
+		Auditor: newSDLCIssueAuditor(host.AuditLogger),
 		Agents:  agentCatalog,
 		SSHKeys: sshKeys,
 		// The node's public origin, which onboarding provisions forge
-		// webhooks to point at. Validated at load; refused here too, because
-		// a module that reached this line without one would bind projects
-		// nothing ever delivers to.
+		// webhooks to point at. Optional and validated at load: empty means
+		// the node takes no deliveries, so only poll-only bindings onboard
+		// and a binding naming a webhook secret is refused (go-quicbaas#2225).
 		WebhookPublicURL: cfg.Webhook.PublicURL,
 		ForgeTransport: sdlc.ForgeTransport{
 			ReadTimeout:       cfg.Forge.ReadTimeout,
@@ -624,11 +579,17 @@ func (s *Server) startSDLC() error {
 			ReadAttempts:      cfg.Forge.ReadAttempts,
 			RetryBackoff:      cfg.Forge.RetryBackoff,
 		},
+		// The node's forge token commands; a forge type without one reads
+		// each binding's token secret.
+		ForgeTokens: forgeTokens,
+		// The tenants and repositories each command may serve; a binding
+		// no grant names is refused the node's token.
+		ForgeTokenGrants: newSDLCForgeTokenGrants(cfg.Forge.TokenCommands),
 	})
 	if err != nil {
 		return &SDLCInitError{Component: "binding service", Cause: err}
 	}
-	sdlcService.SetProjectNudger(s)
+	sdlcService.SetProjectNudger(host)
 	agentCatalog.RegisterUsageReporter(sdlcService)
 
 	source, err := sdlc.NewIssueSource(sdlcService, sdlcService, store, cfg.IssuePageLimit)
@@ -637,7 +598,7 @@ func (s *Server) startSDLC() error {
 	}
 	// Contracts are rendered from each project's resolved sdlc set, the same
 	// chain a job resolves at launch.
-	promptResolver, err := s.promptResolver()
+	promptResolver, err := host.PromptResolver()
 	if err != nil {
 		return &SDLCInitError{Component: "issue source prompts", Cause: err}
 	}
@@ -653,8 +614,9 @@ func (s *Server) startSDLC() error {
 	//
 	// Reported and not substituted if the lease store is absent: the source
 	// still polls, with one predicate weaker. See SetLiveWorkReader.
-	if s.orchJobLeaseStore != nil && s.orchLeaseTTL > 0 {
-		live, liveErr := sdlc.NewLeaseWorkReader(s.orchJobLeaseStore, s.orchLeaseTTL)
+	leases, leaseTTL := host.JobLeases()
+	if leases != nil && leaseTTL > 0 {
+		live, liveErr := sdlc.NewLeaseWorkReader(leases, leaseTTL)
 		if liveErr != nil {
 			return &SDLCInitError{Component: "live work reader", Cause: liveErr}
 		}
@@ -664,27 +626,19 @@ func (s *Server) startSDLC() error {
 	}
 	// Issues skipped because a pull request already closes them land on the
 	// platform audit trail with that pull request's number (go-quicbaas#1054).
-	source.SetAdoptionAuditor(newSDLCAdoptionAuditor(s.auditLoggerForStores))
+	source.SetAdoptionAuditor(newSDLCAdoptionAuditor(host.AuditLogger))
 	review, err := sdlc.NewReviewValidator(store, sdlcService, sdlcService, agentCatalog)
 	if err != nil {
 		return &SDLCInitError{Component: "review validator", Cause: err}
 	}
-	signing, err := service.NewSDLCSigningAgent(s.gitProvisioner)
+	signing, err := service.NewSDLCSigningAgent(gitProvisioner)
 	if err != nil {
 		return &SDLCInitError{Component: "signing agent", Cause: err}
-	}
-	// The merge train's scheduler is built before the hooks, because a change
-	// the review approves is queued by the hooks and the queue wakes a train.
-	trainJobs, err := sdlc.NewTrainScheduler(sdlc.TrainSchedulerConfig{Bindings: sdlcService, Trains: store, Jobs: agents})
-	if err != nil {
-		return &SDLCInitError{Component: "merge train scheduler", Cause: err}
 	}
 	hooks, err := sdlc.NewHooks(sdlc.HooksConfig{
 		Projects: projectStores.Store(), Bindings: sdlcService, Deliveries: store, Tasks: agents,
 		Forges:        sdlcService,
 		MergeAttempts: cfg.MergeAttempts,
-		Trains:        store,
-		TrainNudger:   trainJobs,
 		Surfacing: sdlc.SurfacePolicy{
 			RetryAttempts: cfg.Surfacing.RetryAttempts,
 			RetryInterval: cfg.Surfacing.RetryInterval,
@@ -706,13 +660,13 @@ func (s *Server) startSDLC() error {
 	// without the sweep every hard kill costs it one dead socket for ever
 	// (go-quicbaas#633); the daemon is the only thing that knows the root,
 	// and startup is the only moment nothing of its own is bound under it.
-	socketsRoot, socketsErr := s.socketsRoot()
+	socketsRoot, socketsErr := host.SocketsRoot()
 	if socketsErr != nil {
 		return &SDLCInitError{Component: "sockets root", Cause: socketsErr}
 	}
 	runner, err := sdlc.NewRunner(sdlc.RunnerConfig{
 		Hooks: hooks, Tokens: sdlcService, Signing: signing, Guard: guard, CheckoutRoot: cfg.CheckoutRoot,
-		SocketsRoot: socketsRoot,
+		SocketsRoot: socketsRoot, Rulers: rulers,
 	})
 	if err != nil {
 		return &SDLCInitError{Component: "job runner", Cause: err}
@@ -748,22 +702,9 @@ func (s *Server) startSDLC() error {
 	if err != nil {
 		return &SDLCInitError{Component: "preflight runner", Cause: err}
 	}
-	// The train builds in a container through the same forge access seam,
-	// at the delivery scope: its merge commits are signed as a worker's are.
-	// It starts the review job that judges its own pull request, so it holds
-	// the engine as the dispatcher does.
-	train, err := sdlc.NewTrainRunner(sdlc.TrainRunnerConfig{
-		Bindings: sdlcService, Forges: sdlcService, Trains: store, Jobs: agents, Tokens: sdlcService, Signing: signing,
-		Guard: guard, CheckoutRoot: cfg.CheckoutRoot, SocketsRoot: socketsRoot, MergeAttempts: cfg.MergeAttempts,
-	})
-	if err != nil {
-		return &SDLCInitError{Component: "merge train runner", Cause: err}
-	}
-	// The reviewer reads the train ledger: a merge train's pull request is
-	// reviewed only while its train is waiting on the verdict.
 	reviewer, err := sdlc.NewReviewRunner(sdlc.ReviewRunnerConfig{
 		Agents:   agentCatalog,
-		Bindings: sdlcService, Forges: sdlcService, Trains: store, Tokens: sdlcService, Signing: signing,
+		Bindings: sdlcService, Forges: sdlcService, Tokens: sdlcService, Signing: signing,
 		Guard: guard, CheckoutRoot: cfg.CheckoutRoot, SocketsRoot: socketsRoot,
 	})
 	if err != nil {
@@ -826,15 +767,17 @@ func (s *Server) startSDLC() error {
 	if err := registerSDLCModule(); err != nil {
 		return err
 	}
+	if err := sdlc.UseInference(inference); err != nil {
+		return &SDLCInitError{Component: "inference providers", Cause: err}
+	}
 	rt := &sdlcRuntime{
 		store: store, routes: routes, service: sdlcService, source: source, review: review,
 		hooks: hooks, runner: runner, reviewer: reviewer, ingestor: ingestor, webhook: webhook,
 		triage: triage, triageJobs: triageJobs, preflight: preflight, reviewFloor: reviewFloor,
-		train: train, trainJobs: trainJobs,
 	}
 	sdlcModule.live.Store(rt)
 	s.sdlc = rt
-	s.quicBaaSService.SetSDLCService(sdlcService)
+	facade.SetSDLCService(sdlcService)
 	// The repair sweep starts LAST and only after the runtime is live: it
 	// posts through the module's own hooks, so a pass that ran before the
 	// module was mounted would be writing to the forge on behalf of a module
@@ -842,15 +785,45 @@ func (s *Server) startSDLC() error {
 	s.startSDLCLabelReconcile(hooks, sdlcService)
 	// The backstops start last, for the same reason: all three start work
 	// through the engine that runs this module's own runners.
-	s.startSDLCBackstops(triageJobs, reviewFloor, unblock, trainJobs)
+	// The weekly security scan files through each binding's own forge
+	// adapter, so it is built from the same service the review floor reads.
+	scan, err := newSDLCSecurityScan(sdlcService, sdlcService, store)
+	if err != nil {
+		return err
+	}
+	s.startSDLCBackstops(triageJobs, reviewFloor, unblock, scan)
+	// The first responder reads the attention inbox the module serves, so it
+	// too starts once the module is live.
+	if err := s.startSDLCFirstResponders(sdlcService.Attention()); err != nil {
+		return err
+	}
 	// The worker image refresh rebinds projects through the binding service,
 	// and smokes candidates through the engine, so it too starts once both
 	// are live.
 	if err := s.startSDLCWorkerImage(sdlcService, agents, projectStores.Store()); err != nil {
 		return err
 	}
-	s.logger.Info("sdlc: module started (source=forge_issue validator=forge_review runner=sdlc runner=triage runner=merge_train)")
+	s.logger.Info("sdlc: module started (source=forge_issue validator=forge_review runner=sdlc runner=triage)")
 	return nil
+}
+
+// sdlcInferenceFromConfig is sdlc.inference as the module reads it.
+func sdlcInferenceFromConfig(cfg config.SDLCInference) sdlc.Inference {
+	inference := sdlc.Inference{
+		Providers: make([]sdlc.InferenceProvider, 0, len(cfg.Providers)),
+		Families:  make([]sdlc.ModelFamilyRule, 0, len(cfg.Families)),
+	}
+	for _, provider := range cfg.Providers {
+		inference.Providers = append(inference.Providers, sdlc.InferenceProvider{
+			ID: provider.ID, Local: provider.Local, ReviewerBackend: provider.ReviewerBackend, DisplayName: provider.DisplayName,
+		})
+	}
+	for _, family := range cfg.Families {
+		inference.Families = append(inference.Families, sdlc.ModelFamilyRule{
+			Name: family.Name, Backends: family.Backends, Prefixes: family.Prefixes, RefusesReview: family.RefusesReview,
+		})
+	}
+	return inference
 }
 
 // stopSDLC detaches the module: the registered seams answer unavailable
@@ -877,6 +850,63 @@ func newSDLCTriage(cfg sdlc.TriageRunnerConfig, jobs sdlc.TriageJobStarter, stor
 	return runner, scheduler, nil
 }
 
+// newSDLCSecurityScan builds the weekly security scan's sweeper. Its filing
+// records live in the module's store, which every node shares: with a store of
+// its own, each node would file its own scan.
+func newSDLCSecurityScan(bindings sdlc.BindingReader, forges sdlc.ForgeResolver, store *sdlc.Store) (*sdlc.SecurityScanSweeper, error) {
+	scan, err := sdlc.NewSecurityScanSweeper(sdlc.SecurityScanSweeperConfig{Bindings: bindings, Forges: forges, Filings: store})
+	if err != nil {
+		return nil, &SDLCInitError{Component: "security scan", Cause: err}
+	}
+	return scan, nil
+}
+
+// newSDLCForgeTokenSources builds one command token source per forge type in
+// sdlc.forge.token_commands. Each command learns its forge type from its
+// environment; the base URL is added per call. No commands yields nil.
+func newSDLCForgeTokenSources(commands map[string]config.SDLCForgeTokenCommand) (map[sdlc.ForgeType]sdlc.ForgeTokenSource, error) {
+	if len(commands) == 0 {
+		return nil, nil
+	}
+	sources := make(map[sdlc.ForgeType]sdlc.ForgeTokenSource, len(commands))
+	for forgeType, command := range commands {
+		source, err := sdlc.NewCommandTokenSource(sdlc.CommandTokenSourceConfig{
+			Argv:            command.Argv,
+			Env:             []string{sdlc.ForgeCommandEnvType + "=" + forgeType},
+			RefreshBefore:   command.RefreshBefore,
+			Timeout:         command.Timeout,
+			AllowedBaseURLs: command.AllowedBaseURLs,
+		})
+		if err != nil {
+			return nil, err
+		}
+		sources[sdlc.ForgeType(forgeType)] = source
+	}
+	return sources, nil
+}
+
+// newSDLCForgeTokenGrants maps each token command's configured grants to its
+// forge type. A command with no grants maps to none, so its type serves no
+// binding (the config validator refuses that shape at load).
+func newSDLCForgeTokenGrants(commands map[string]config.SDLCForgeTokenCommand) map[sdlc.ForgeType]sdlc.ForgeTokenGrants {
+	if len(commands) == 0 {
+		return nil
+	}
+	grants := make(map[sdlc.ForgeType]sdlc.ForgeTokenGrants, len(commands))
+	for forgeType, command := range commands {
+		typed := make(sdlc.ForgeTokenGrants, 0, len(command.Grants))
+		for _, grant := range command.Grants {
+			typed = append(typed, sdlc.ForgeTokenGrant{
+				TenantID:     grant.Tenant,
+				BaseURL:      grant.BaseURL,
+				Repositories: append([]string(nil), grant.Repositories...),
+			})
+		}
+		grants[sdlc.ForgeType(forgeType)] = typed
+	}
+	return grants
+}
+
 func (s *Server) stopSDLC() {
 	if s.sdlc == nil {
 		return
@@ -886,6 +916,7 @@ func (s *Server) stopSDLC() {
 	// whose stores are on their way down.
 	s.stopSDLCLabelReconcile()
 	s.stopSDLCBackstops()
+	s.stopSDLCFirstResponders()
 	s.stopSDLCWorkerImage()
 	sdlcModule.live.CompareAndSwap(s.sdlc, nil)
 	s.sdlc = nil

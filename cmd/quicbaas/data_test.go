@@ -139,16 +139,22 @@ func (m *mockSDKClient) Search() quicbaas.SearchService                        {
 func (m *mockSDKClient) Storage() quicbaas.StorageService                      { return nil }
 func (m *mockSDKClient) Async() quicbaas.AsyncService                          { return nil }
 func (m *mockSDKClient) AI() quicbaas.AIService                                { return nil }
-func (m *mockSDKClient) DataStore() (quicbaas.QRDBKVStore, error)              { return nil, nil }
+func (m *mockSDKClient) QRDBData() (quicbaas.QRDBDataService, error)           { return nil, nil }
+
+func (m *mockSDKClient) DataStore() (quicbaas.QRDBKVStore, error) { return nil, nil }
 
 func (m *mockSDKClient) BarrierCeremonyMgmt() quicbaas.BarrierCeremonyService       { return nil }
 func (m *mockSDKClient) TenantMgmtService() quicbaas.TenantService                  { return nil }
+func (m *mockSDKClient) Compute() quicbaas.ComputeService                           { return nil }
 func (m *mockSDKClient) Barrier() (quicbaas.QRDBBarrierClient, error)               { return nil, nil }
 func (m *mockSDKClient) BarrierCeremony() (quicbaas.QRDBCeremonyClient, error)      { return nil, nil }
 func (m *mockSDKClient) SealStore() (quicbaas.QRDBSealStoreClient, error)           { return nil, nil }
 func (m *mockSDKClient) TenantMgmt() (quicbaas.QRDBTenantClient, error)             { return nil, nil }
 func (m *mockSDKClient) CustodianGroup() (quicbaas.QRDBCustodianGroupClient, error) { return nil, nil }
 func (m *mockSDKClient) Share() (quicbaas.QRDBShareClient, error)                   { return nil, nil }
+func (m *mockSDKClient) QRDBCluster() (*quicbaas.QRDBClusterClient, error)          { return nil, nil }
+func (m *mockSDKClient) QRDBMembership() (quicbaas.QRDBMembershipClient, error)     { return nil, nil }
+func (m *mockSDKClient) QRDBRebalance() (quicbaas.QRDBRebalanceClient, error)       { return nil, nil }
 
 func (m *mockSDKClient) Close() error {
 	if m.closeFunc != nil {
@@ -157,11 +163,12 @@ func (m *mockSDKClient) Close() error {
 	return nil
 }
 
-func (m *mockSDKClient) Project() quicbaas.ProjectClient { return nil }
-func (m *mockSDKClient) SDLC() quicbaas.SDLCClient       { return nil }
-func (m *mockSDKClient) Prompts() quicbaas.PromptsClient { return nil }
-func (m *mockSDKClient) Agents() quicbaas.AgentsClient   { return nil }
-func (m *mockSDKClient) Account() quicbaas.AccountClient { return nil }
+func (m *mockSDKClient) Project() quicbaas.ProjectClient                 { return nil }
+func (m *mockSDKClient) SDLC() quicbaas.SDLCClient                       { return nil }
+func (m *mockSDKClient) Prompts() quicbaas.PromptsClient                 { return nil }
+func (m *mockSDKClient) Agents() quicbaas.AgentsClient                   { return nil }
+func (m *mockSDKClient) PolicyDocuments() quicbaas.PolicyDocumentsClient { return nil }
+func (m *mockSDKClient) Account() quicbaas.AccountClient                 { return nil }
 
 func (m *mockSDKClient) Orchestrator() quicbaas.OrchestratorClient { return nil }
 
@@ -1554,7 +1561,7 @@ func TestRunQueryCommand(t *testing.T) {
 					assert.Equal(t, "user", req.EntityType)
 					assert.Equal(t, "email", req.Index)
 					assert.Equal(t, "john@example.com", req.Value)
-					assert.Equal(t, 100, req.Limit)
+					assert.Zero(t, req.Limit)
 					return &query.QueryResponse{
 						Results: []query.QueryResult{
 							{
@@ -1699,7 +1706,7 @@ func TestRunQueryCommand(t *testing.T) {
 			}
 
 			// Set flags
-			queryLimit = 100 // default
+			queryLimit = 0 // default
 			if tt.flags != nil {
 				for key, value := range tt.flags {
 					switch key {
@@ -1718,7 +1725,7 @@ func TestRunQueryCommand(t *testing.T) {
 			defer func() {
 				queryIndex = ""
 				queryValue = ""
-				queryLimit = 100
+				queryLimit = 0
 				outputFormat = "table"
 			}()
 
@@ -2081,9 +2088,9 @@ func TestAuthCommandEdgeCases(t *testing.T) {
 		// Should succeed in deleting the token file
 		assert.NoError(t, err)
 
-		// Token file should be deleted
-		_, err = os.Stat(tokenFile)
-		assert.True(t, os.IsNotExist(err))
+		// The store directory may stay; the token must be gone
+		_, err = cli.LoadToken(tokenFile)
+		assert.True(t, os.IsNotExist(err), "Token should be deleted, got %v", err)
 	})
 
 	t.Run("status command with expired token", func(t *testing.T) {

@@ -45,7 +45,7 @@ func TestExecuteIAMGDPRExportRequest_WithCategories(t *testing.T) {
 	mock := newGDPRMockWithManager(t)
 	reg := &ToolRegistry{service: mock, logger: log}
 
-	result, err := reg.executeIAMGDPRExportRequest(context.Background(), map[string]interface{}{
+	result, err := reg.executeIAMGDPRExportRequest(gdprCallerContext(50100), map[string]interface{}{
 		"tenant_id":          "t1",
 		"user_id":            "30001",
 		"requested_by":       "50100",
@@ -64,7 +64,7 @@ func TestExecuteIAMGDPRExportRequest_RefusesNonJSONFormats(t *testing.T) {
 		t.Run(format, func(t *testing.T) {
 			reg := &ToolRegistry{service: newGDPRMockWithManager(t), logger: newTestLogger(t)}
 
-			result, err := reg.executeIAMGDPRExportRequest(context.Background(), map[string]interface{}{
+			result, err := reg.executeIAMGDPRExportRequest(gdprCallerContext(50100), map[string]interface{}{
 				"tenant_id":    "t1",
 				"user_id":      "30001",
 				"requested_by": "50100",
@@ -100,7 +100,7 @@ func TestExecuteIAMGDPRExportRequest_DefaultFormat(t *testing.T) {
 	reg := &ToolRegistry{service: mock, logger: log}
 
 	// When format is empty, defaults to "json"
-	result, err := reg.executeIAMGDPRExportRequest(context.Background(), map[string]interface{}{
+	result, err := reg.executeIAMGDPRExportRequest(gdprCallerContext(50100), map[string]interface{}{
 		"tenant_id":    "t1",
 		"user_id":      "30001",
 		"requested_by": "50100",
@@ -115,7 +115,7 @@ func TestExecuteIAMGDPRExportStatus_Success(t *testing.T) {
 	reg := &ToolRegistry{service: mock, logger: log}
 
 	// First create an export request to get an ID
-	exportResult, err := reg.executeIAMGDPRExportRequest(context.Background(), map[string]interface{}{
+	exportResult, err := reg.executeIAMGDPRExportRequest(gdprCallerContext(50100), map[string]interface{}{
 		"tenant_id":    "t1",
 		"user_id":      "30001",
 		"requested_by": "50100",
@@ -128,7 +128,7 @@ func TestExecuteIAMGDPRExportStatus_Success(t *testing.T) {
 	require.True(t, ok)
 
 	// Check status
-	result, err := reg.executeIAMGDPRExportStatus(context.Background(), map[string]interface{}{
+	result, err := reg.executeIAMGDPRExportStatus(gdprCallerContext(50100), map[string]interface{}{
 		"export_id": exportID,
 	})
 	require.NoError(t, err)
@@ -155,7 +155,7 @@ func TestExecuteIAMGDPRExportGenerate_Success(t *testing.T) {
 	reg := &ToolRegistry{service: mock, logger: log}
 
 	// Create export request
-	exportResult, exportErr := reg.executeIAMGDPRExportRequest(context.Background(), map[string]interface{}{
+	exportResult, exportErr := reg.executeIAMGDPRExportRequest(gdprCallerContext(50100), map[string]interface{}{
 		"tenant_id":    "t1",
 		"user_id":      "30001",
 		"requested_by": "50100",
@@ -182,9 +182,9 @@ func TestExecuteIAMGDPRExportGenerate_Success(t *testing.T) {
 func TestExecuteIAMGDPRDeletionRequest_WithCategories(t *testing.T) {
 	log := newTestLogger(t)
 	mock := newGDPRMockWithManager(t)
-	reg := &ToolRegistry{service: mock, logger: log}
+	reg := &ToolRegistry{service: mock, logger: log, grantAuthorizer: &deletionGrantAuthorizer{allow: true}}
 
-	result, err := reg.executeIAMGDPRDeletionRequest(context.Background(), map[string]interface{}{
+	result, err := reg.executeIAMGDPRDeletionRequest(gdprCallerContext(50100), map[string]interface{}{
 		"tenant_id":           "t1",
 		"user_id":             "30001",
 		"requested_by":        "50100",
@@ -200,10 +200,10 @@ func TestExecuteIAMGDPRDeletionRequest_WithCategories(t *testing.T) {
 func TestExecuteIAMGDPRDeletionCancel_Success(t *testing.T) {
 	log := newTestLogger(t)
 	mock := newGDPRMockWithManager(t)
-	reg := &ToolRegistry{service: mock, logger: log}
+	reg := &ToolRegistry{service: mock, logger: log, grantAuthorizer: &deletionGrantAuthorizer{allow: true}}
 
 	// Create deletion request
-	delResult, err := reg.executeIAMGDPRDeletionRequest(context.Background(), map[string]interface{}{
+	delResult, err := reg.executeIAMGDPRDeletionRequest(gdprCallerContext(50100), map[string]interface{}{
 		"tenant_id":    "t1",
 		"user_id":      "30001",
 		"requested_by": "50100",
@@ -216,7 +216,7 @@ func TestExecuteIAMGDPRDeletionCancel_Success(t *testing.T) {
 	require.True(t, ok)
 
 	// Cancel it
-	result, cancelErr := reg.executeIAMGDPRDeletionCancel(context.Background(), map[string]interface{}{
+	result, cancelErr := reg.executeIAMGDPRDeletionCancel(gdprCallerContext(50100), map[string]interface{}{
 		"deletion_id":  delID,
 		"cancelled_by": "admin",
 	})
@@ -231,10 +231,10 @@ func TestExecuteIAMGDPRDeletionCancel_Success(t *testing.T) {
 func TestExecuteIAMGDPRDeletionProcess_GracePeriodActive(t *testing.T) {
 	log := newTestLogger(t)
 	mock := newGDPRMockWithManager(t)
-	reg := &ToolRegistry{service: mock, logger: log}
+	reg := &ToolRegistry{service: mock, logger: log, grantAuthorizer: &deletionGrantAuthorizer{allow: true}}
 
 	// Create a deletion request (default 30-day grace period)
-	delResult, err := reg.executeIAMGDPRDeletionRequest(context.Background(), map[string]interface{}{
+	delResult, err := reg.executeIAMGDPRDeletionRequest(gdprCallerContext(50100), map[string]interface{}{
 		"tenant_id":    "t1",
 		"user_id":      "30001",
 		"requested_by": "50100",
@@ -257,10 +257,10 @@ func TestExecuteIAMGDPRDeletionProcess_GracePeriodActive(t *testing.T) {
 func TestExecuteIAMGDPRDeletionStatus_Success(t *testing.T) {
 	log := newTestLogger(t)
 	mock := newGDPRMockWithManager(t)
-	reg := &ToolRegistry{service: mock, logger: log}
+	reg := &ToolRegistry{service: mock, logger: log, grantAuthorizer: &deletionGrantAuthorizer{allow: true}}
 
 	// Create deletion request
-	delResult, err := reg.executeIAMGDPRDeletionRequest(context.Background(), map[string]interface{}{
+	delResult, err := reg.executeIAMGDPRDeletionRequest(gdprCallerContext(50100), map[string]interface{}{
 		"tenant_id":    "t1",
 		"user_id":      "30001",
 		"requested_by": "50100",
@@ -273,7 +273,7 @@ func TestExecuteIAMGDPRDeletionStatus_Success(t *testing.T) {
 	require.True(t, ok)
 
 	// Check status
-	result, statusErr := reg.executeIAMGDPRDeletionStatus(context.Background(), map[string]interface{}{
+	result, statusErr := reg.executeIAMGDPRDeletionStatus(gdprCallerContext(50100), map[string]interface{}{
 		"deletion_id": delID,
 	})
 	require.NoError(t, statusErr)
@@ -295,7 +295,7 @@ func TestExecuteIAMGDPRConsentGrant_WithExpiration(t *testing.T) {
 		"purpose":    "analytics",
 		"version":    "2.0",
 		"expires_at": "2030-12-31T23:59:59Z",
-		"ip_address": "192.168.1.1",
+		"ip_address": "192.0.2.1",
 		"user_agent": "Mozilla/5.0",
 	})
 	require.NoError(t, err)

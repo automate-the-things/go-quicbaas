@@ -13,11 +13,12 @@
 import { adoptPage, } from './page.js';
 import { APIError, ConnectionError } from './errors.js';
 import { unsupportedClient } from './unsupported.js';
-// wailsUnsupported is why projects, sdlc and accounts refuse here: the
-// desktop app binds no Go struct for them (cmd/quicbaas/bindings_*.go binds
-// orchestrator, sessions, fleet, SSH, agents and cost settings only), so there
-// is no window.go method to call. The desktop SPA reaches them over REST
-// against the embedded server.
+// wailsUnsupported is why projects, sdlc, accounts and the data, security and
+// cluster families refuse here: the desktop app binds no Go struct for them
+// (cmd/quicbaas/bindings_*.go binds orchestrator, sessions, fleet, SSH, agents
+// and cost settings only), so there is no window.go method to call. Reaching
+// them in desktop mode needs the REST transport against the embedded server,
+// which the SPA does not build yet.
 const wailsUnsupported = 'the desktop app exposes no Wails binding for this family; ' +
     'use the rest transport against the embedded server';
 // wailsGo returns the window.go namespace cast to a two-level map.
@@ -152,6 +153,18 @@ class WailsAuthorizedKeysClient {
     async verify(_req) {
         throw new Error('wails: ssh.authorized not available — use REST transport');
     }
+    async add(_req) {
+        throw new Error('wails: ssh.authorized not available — use REST transport');
+    }
+    async list(_req) {
+        throw new Error('wails: ssh.authorized not available — use REST transport');
+    }
+    async get(_scope, _owner, _name) {
+        throw new Error('wails: ssh.authorized not available — use REST transport');
+    }
+    async remove(_scope, _owner, _name) {
+        throw new Error('wails: ssh.authorized not available — use REST transport');
+    }
 }
 // WailsSSHClient groups the three Wails SSH sub-client stubs.
 class WailsSSHClient {
@@ -169,8 +182,16 @@ class WailsConnectionClient {
     _connected = false;
     _address = '';
     _transport = 'wails';
-    async connect(address, _transport, _tenantID) {
-        await connectionBinding().Connect(address);
+    async connect(address, transport = 'grpc', tenantID = '') {
+        try {
+            await connectionBinding().Connect(address, transport, tenantID);
+        }
+        catch (error) {
+            // The binding disconnects the previous client before opening a new one.
+            this._address = '';
+            this._connected = false;
+            throw error;
+        }
         this._address = address;
         this._connected = true;
     }
@@ -381,22 +402,51 @@ class WailsOrchestratorClient {
     // subscribeJobEvents tells the Go binding to start emitting job events and
     // listens for them on the Wails runtime event bus. Returns a cleanup function
     // that unregisters the listener and tells Go to stop streaming.
-    subscribeJobEvents(tenantID, jobID, onEvent) {
+    subscribeJobEvents(tenantID, jobID, onEvent, onError) {
         const req = { tenant_id: tenantID, job_id: jobID };
-        void orchestratorBinding().SubscribeJobEvents(req);
         const eventName = `job-event:${jobID}`;
         if (!window.runtime) {
+            void orchestratorBinding().SubscribeJobEvents(req);
             return () => { };
         }
-        const cleanup = window.runtime.EventsOn(eventName, (...args) => {
-            if (args.length > 0) {
+        let closed = false;
+        let unsub;
+        let unsubError;
+        const unregister = () => {
+            if (typeof unsub === 'function')
+                unsub();
+            if (typeof unsubError === 'function')
+                unsubError();
+            unsub = undefined;
+            unsubError = undefined;
+        };
+        // A failed stream is reported once, and never after the caller cleaned up.
+        const fail = () => {
+            if (closed)
+                return;
+            closed = true;
+            unregister();
+            onError?.();
+        };
+        // Listen before the binding starts the stream: the Go side can emit the
+        // failure before SubscribeJobEvents returns.
+        unsub = window.runtime.EventsOn(eventName, (...args) => {
+            if (!closed && args.length > 0) {
                 onEvent(args[0]);
             }
         });
+        unsubError = window.runtime.EventsOn(`${eventName}:error`, () => {
+            fail();
+        });
+        if (closed) {
+            unregister();
+        }
+        orchestratorBinding().SubscribeJobEvents(req).catch(() => {
+            fail();
+        });
         return () => {
-            if (typeof cleanup === 'function') {
-                cleanup();
-            }
+            closed = true;
+            unregister();
             const binding = orchestratorBinding();
             if (typeof binding.UnsubscribeJobEvents === 'function') {
                 void binding.UnsubscribeJobEvents(req);
@@ -622,23 +672,39 @@ class WailsOrchestratorClient {
     // It returns the historical replay slice first, then emits new events via
     // the Wails event bus under the topic "session-event:<sessionID>".
     async *subscribeSession(req) {
-        // Fetch historical events from the Go binding.
-        const history = (await sessionBinding().Subscribe(req));
-        for (const h of history) {
-            yield h;
-        }
-        if (!req.follow)
+        if (!req.follow || !window.runtime) {
+            // Without follow, or without a Wails runtime to deliver live events,
+            // the replay is the whole stream. SessionBinding.Subscribe always
+            // follows and delivers over the event bus, so the replay is read from
+            // GetHistory instead, page by page. from_sequence 0 asks for new events
+            // only, which a stream that does not follow never has.
+            let from = req.from_sequence ?? 0;
+            while (from >= 1) {
+                if (req.signal?.aborted)
+                    return;
+                const page = (await sessionBinding().GetHistory({
+                    tenant_id: req.tenant_id,
+                    session_id: req.session_id,
+                    from_sequence: from,
+                }));
+                for (const h of page.events ?? []) {
+                    yield h;
+                }
+                if (!page.next_seq || page.next_seq <= from)
+                    return;
+                from = page.next_seq;
+            }
             return;
+        }
         // Queue to buffer events that arrive while the generator is suspended.
         const queue = [];
         // resolve holds the pending Promise resolver so we can wake the generator
         // when a new event arrives.
         let wakeResolve = null;
         const eventTopic = `session-event:${req.session_id}`;
-        if (!window.runtime) {
-            // No Wails runtime available (e.g. test environment without the stub).
-            return;
-        }
+        // Both listeners are registered before Subscribe is called: the Go
+        // binding starts forwarding before Subscribe returns, so a stream that
+        // fails at once emits its single error event before the call resolves.
         const unsub = window.runtime.EventsOn(eventTopic, (...args) => {
             if (args.length > 0) {
                 queue.push(args[0]);
@@ -647,7 +713,29 @@ class WailsOrchestratorClient {
                 r?.();
             }
         });
+        // The binding ends a failed stream with one event on
+        // "session-event:<sessionID>:error" carrying {session_id, error}. It
+        // wakes the generator, which delivers the events already queued and
+        // then rejects, so the consumer learns the stream is gone.
+        let streamError = null;
+        const unsubError = window.runtime.EventsOn(`${eventTopic}:error`, (...args) => {
+            const payload = (args[0] ?? {});
+            const detail = typeof payload.error === 'string' && payload.error !== ''
+                ? payload.error
+                : 'the session event stream failed';
+            streamError = new ConnectionError(`session ${req.session_id}: ${detail}`);
+            const r = wakeResolve;
+            wakeResolve = null;
+            r?.();
+        });
         try {
+            // The Go binding is Subscribe(sessionID string, fromSeq uint64): it
+            // replays from fromSeq and follows over the event bus, returning the
+            // (empty) slice the replay would otherwise carry.
+            const history = (await sessionBinding().Subscribe(req.session_id, req.from_sequence ?? 0));
+            for (const h of history) {
+                yield h;
+            }
             while (true) {
                 if (req.signal?.aborted)
                     return;
@@ -655,6 +743,8 @@ class WailsOrchestratorClient {
                     yield queue.shift();
                     continue;
                 }
+                if (streamError)
+                    throw streamError;
                 // Wait until the next event arrives or the signal fires.
                 await new Promise((resolve) => {
                     wakeResolve = resolve;
@@ -671,6 +761,13 @@ class WailsOrchestratorClient {
         }
         finally {
             unsub();
+            unsubError();
+            // Stop the Go stream too, or it keeps forwarding to a topic nobody
+            // listens on until the next Subscribe for this session replaces it.
+            const binding = sessionBinding();
+            if (typeof binding.Unsubscribe === 'function') {
+                void Promise.resolve(binding.Unsubscribe(req.session_id)).catch(() => undefined);
+            }
         }
     }
     // inference delegates to OrchestratorBinding.Inference via Wails IPC.
@@ -734,60 +831,49 @@ export class WailsClient {
     connection;
     orchestrator;
     auth;
-    // Data sub-clients delegate to REST over the embedded server. The Wails
-    // desktop mode runs the full QuicBaaS server in-process so REST calls
-    // resolve against localhost without a network round-trip.
-    // These are intentionally null until Wails Go bindings are generated;
-    // desktop users can also access data surfaces through the REST transport.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    data = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    vectors = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    timeseries = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    objects = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    rag = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    embeddings = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    messaging = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    scheduler = null;
+    // The desktop app binds no Go struct for the families below, so each one
+    // refuses every call with a TransportNotSupportedError naming the family
+    // and the verb. Reaching them in desktop mode needs the REST transport
+    // against the embedded server, which the SPA does not build yet.
+    data = unsupportedClient('wails', 'data', wailsUnsupported);
+    vectors = unsupportedClient('wails', 'vectors', wailsUnsupported);
+    timeseries = unsupportedClient('wails', 'timeseries', wailsUnsupported);
+    objects = unsupportedClient('wails', 'objects', wailsUnsupported);
+    rag = unsupportedClient('wails', 'rag', wailsUnsupported);
+    embeddings = unsupportedClient('wails', 'embeddings', wailsUnsupported);
+    messaging = unsupportedClient('wails', 'messaging', wailsUnsupported);
+    scheduler = unsupportedClient('wails', 'scheduler', wailsUnsupported);
     projects = unsupportedClient('wails', 'projects', wailsUnsupported);
     sdlc = unsupportedClient('wails', 'sdlc', wailsUnsupported);
     accounts = unsupportedClient('wails', 'accounts', wailsUnsupported);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    agents = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    iam = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    kms = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    secrets = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ca = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    trust = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    crypto = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    dek = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    dynamicSecrets = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    barrier = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    tenantBarrier = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ceremony = null;
-    // cluster status/management resolves through the REST transport in desktop
-    // mode (the embedded server runs in-process); no Wails Go binding yet.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    cluster = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    seal = null;
+    prompts = unsupportedClient('wails', 'prompts', wailsUnsupported);
+    agents = unsupportedClient('wails', 'agents', wailsUnsupported);
+    iam = unsupportedClient('wails', 'iam', wailsUnsupported);
+    kms = unsupportedClient('wails', 'kms', wailsUnsupported);
+    secrets = unsupportedClient('wails', 'secrets', wailsUnsupported);
+    ca = unsupportedClient('wails', 'ca', wailsUnsupported);
+    trust = unsupportedClient('wails', 'trust', wailsUnsupported);
+    crypto = unsupportedClient('wails', 'crypto', wailsUnsupported);
+    dek = unsupportedClient('wails', 'dek', wailsUnsupported);
+    entities = unsupportedClient('wails', 'entities', wailsUnsupported);
+    attestation = unsupportedClient('wails', 'attestation', wailsUnsupported);
+    xkmsKeys = unsupportedClient('wails', 'xkmsKeys', wailsUnsupported);
+    piv = unsupportedClient('wails', 'piv', wailsUnsupported);
+    xkms = unsupportedClient('wails', 'xkms', wailsUnsupported);
+    clusterNodes = unsupportedClient('wails', 'clusterNodes', wailsUnsupported);
+    kmsAdmin = unsupportedClient('wails', 'kmsAdmin', wailsUnsupported);
+    objectStorageAdmin = unsupportedClient('wails', 'objectStorageAdmin', wailsUnsupported);
+    parameters = unsupportedClient('wails', 'parameters', wailsUnsupported);
+    vectorAdmin = unsupportedClient('wails', 'vectorAdmin', wailsUnsupported);
+    xkmsFido2 = unsupportedClient('wails', 'xkmsFido2', wailsUnsupported);
+    registry = unsupportedClient('wails', 'registry', wailsUnsupported);
+    cache = unsupportedClient('wails', 'cache', wailsUnsupported);
+    dynamicSecrets = unsupportedClient('wails', 'dynamicSecrets', wailsUnsupported);
+    barrier = unsupportedClient('wails', 'barrier', wailsUnsupported);
+    tenantBarrier = unsupportedClient('wails', 'tenantBarrier', wailsUnsupported);
+    ceremony = unsupportedClient('wails', 'ceremony', wailsUnsupported);
+    cluster = unsupportedClient('wails', 'cluster', wailsUnsupported);
+    backups = unsupportedClient('wails', 'backups', wailsUnsupported);
     /**
      * sshKeys is the legacy backward-compat accessor.
      * Points to ssh.keys — the same WailsSSHKeysClient instance.

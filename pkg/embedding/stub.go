@@ -20,7 +20,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/inference"
+	"github.com/jeremyhahn/go-quicbaas/pkg/inference"
 )
 
 // OpenAI model constants.
@@ -129,6 +129,10 @@ type EmbeddingManagerInterface interface {
 	GetStats() Stats
 }
 
+// WithCacheTenant returns ctx unchanged: a build without vector support has no
+// embedding cache.
+func WithCacheTenant(ctx context.Context, _ string) context.Context { return ctx }
+
 // Manager stub for non-vector builds.
 type Manager struct{}
 
@@ -141,6 +145,9 @@ func (m *Manager) RegisterProvider(_ string, _ Provider) error { return ErrVecto
 func (m *Manager) GetProvider(_ string) (Provider, error)      { return nil, ErrVectorNotEnabled }
 func (m *Manager) Embed(_ context.Context, _ string) ([]float32, error) {
 	return nil, ErrVectorNotEnabled
+}
+func (m *Manager) EmbedWithCacheStatus(_ context.Context, _ string) ([]float32, bool, error) {
+	return nil, false, ErrVectorNotEnabled
 }
 func (m *Manager) EmbedBatch(_ context.Context, _ []string) ([][]float32, error) {
 	return nil, ErrVectorNotEnabled
@@ -283,7 +290,6 @@ type SecretResolver interface {
 // NPU provider defaults, mirrored from npu.go so that configuration code can
 // reference them in any build.
 const (
-	DefaultNPUURL          = "http://127.0.0.1:8077"
 	DefaultNPUModel        = "all-MiniLM-L6-v2"
 	DefaultNPUDimensions   = 384
 	DefaultNPUMaxTokens    = 512
@@ -296,7 +302,6 @@ var DefaultNPUTimeout = 30 * time.Second
 // DefaultNPUConfig returns the default NPU configuration.
 func DefaultNPUConfig() NPUConfig {
 	return NPUConfig{
-		BaseURL:      DefaultNPUURL,
 		Model:        DefaultNPUModel,
 		Dimensions:   DefaultNPUDimensions,
 		MaxTokens:    DefaultNPUMaxTokens,

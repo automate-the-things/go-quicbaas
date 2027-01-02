@@ -1,7 +1,7 @@
 # QuicBaaS Cluster Integration Test Configuration
 # Minimal config for 3-node Raft cluster tests.
-# Auth and mTLS are disabled so tests can hit the KV API directly
-# without bearer tokens or certificate material.
+# The nodes serve TLS only, with auth and IAM on: tests log in with PIV as the
+# fixture admin (test/integration/cluster-certs/admin.crt) and send its bearer.
 
 logging:
   level: info
@@ -9,6 +9,11 @@ logging:
 
 server:
   mode: cluster
+  # A node starts sealed and is unsealed over the API, through its published
+  # port: the sealed window must listen beyond the container's loopback, its
+  # default. The key belongs in this file: the daemon reads
+  # QUICBAAS_SERVER_SEALED_BIND_HOST only when the file has it.
+  sealed_bind_host: 0.0.0.0
   grpc:
     enabled: true
     port: 50051
@@ -31,44 +36,52 @@ server:
   shards:
     - 1
 
-# TLS disabled on the REST/gRPC server surface so tests can reach the API over
-# plain HTTP. The Raft inter-node transport still uses mTLS (required by quicraft).
+# The config loader forces TLS on for the REST/gRPC server surface, so this
+# key has no effect: the nodes serve HTTPS with the fixture certificates, and
+# host-side clients verify them with cluster-certs/ca.crt. The Raft inter-node
+# transport uses mTLS (required by quicraft).
 security:
   tls_enabled: false
+  # The client trust-anchor set: PIV login verifies the fixture admin
+  # certificate against the cluster CA (cluster-certs, mounted at
+  # /etc/quicbaas/certs).
+  tls_ca_file: /etc/quicbaas/certs/ca.crt
 
-# Auth disabled: tests hit KV API without bearer tokens.
+# Auth enabled, as on the standalone stack (quicbaas.yaml): the bootstrap
+# admin is the fixture admin certificate, which logs in with PIV.
 auth:
-  enabled: false
-  bootstrap_admin: false
+  enabled: true
+  token_ttl: 1h
+  refresh_token_ttl: 24h
+  bootstrap_admin: true
+  # The bootstrap admin identity comes exclusively from the cert bound here.
+  bootstrap_admin_piv_cert_path: /etc/quicbaas/certs/admin.crt
+  # Disable login attempt throttling for integration tests: failed probes
+  # must not lock the account out.
+  max_login_attempts: 0
 
 # Raft: mTLS enabled (quicraft requires it for multi-node QUIC transport).
 # Per-node node_id, raft_address, join_addresses, and TLS cert paths are
 # supplied via QUICBAAS_RAFT_* environment variables so the same config
 # file can be shared across all three nodes.
 raft:
-  mutual_tls: true
   tls_ca_file: /etc/quicbaas/certs/ca.crt
   tls_cert_file: /etc/quicbaas/certs/node1.crt
   tls_key_file: /etc/quicbaas/certs/node1.key
-  # More conservative Raft timing to prevent leader oscillation in Docker.
-  # election timeout = 30 * 200ms = 6000ms = 6s (enough slack for Docker network jitter)
-  # heartbeat interval = 3 * 200ms = 600ms
-  election_rtt: 30
-  heartbeat_rtt: 3
-  rtt_millisecond: 200
 
 # Storage
 storage:
   backend: pebble
 
-# Seal/barrier: enabled with passphrase strategy for at-rest encryption tests.
-# The passphrase is injected via QUICBAAS_SEAL_PASSPHRASE env var so the node
-# auto-initialises and unseals on startup without operator intervention.
-# QUICBAAS_SEAL_ENABLED / QUICBAAS_SEAL_STRATEGY env vars override these
-# values via viper bindings; they are provided here as documentation of intent.
+# Seal/barrier: enabled for at-rest encryption tests, under seal.strategy auto.
+# A node reads no seal credential (no file, no environment variable): a node
+# with a TPM unseals with no person; with none it boots sealed and is unsealed
+# over the API. QUICBAAS_SEAL_ENABLED / QUICBAAS_SEAL_STRATEGY env vars override
+# these values via viper bindings; they are provided here as documentation of
+# intent.
 seal:
   enabled: true
-  strategy: passphrase
+  strategy: auto
 
 # KMS disabled to keep the cluster startup fast and dependency-free.
 kms:
@@ -78,9 +91,23 @@ kms:
 secrets:
   enabled: false
 
-# IAM disabled: no PIV cert or CA file needed.
+# IAM enabled, as on the standalone stack (quicbaas.yaml): PIV login is how
+# the fixture admin gets a bearer.
 iam:
-  enabled: false
+  enabled: true
+  mode: primary
+  # Must equal IntegrationTrustDomain in test/integration/helpers/fixture_ca.go:
+  # login pins this trust domain against the fixture certificates' SANs.
+  spiffe_trust_domain: quicbaas.integration
+  piv_login:
+    enabled: true
+    # The fixtures are ordinary PKI client certificates with no smartcard
+    # attestation; tokens record attest_level=software. Never in a deployment.
+    allow_unattested: true
+  tenants:
+    default: "test-tenant"
+    isolation: strict
+    auto_create: true
 
 # TimeSeries disabled (not needed for cluster KV tests).
 timeseries:

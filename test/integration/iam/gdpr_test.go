@@ -19,16 +19,27 @@ package iam_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// gdprDefaultGracePeriodDays is the server's default deletion grace period
+// (iam.DefaultGracePeriodDays), which an omitted or zero grace period takes.
+const gdprDefaultGracePeriodDays = 30
+
+// gdprMaxGracePeriodDays is the longest grace period a deletion request may
+// ask for; a longer one is refused.
+const gdprMaxGracePeriodDays = 90
 
 // ConsentRequest represents a request to grant consent.
 type ConsentRequest struct {
@@ -98,6 +109,7 @@ type DeletionResponse struct {
 	Status             string           `json:"status"`
 	DeleteCategories   []string         `json:"delete_categories,omitempty"`
 	PreserveCategories []string         `json:"preserve_categories,omitempty"`
+	RequestedBy        string           `json:"requested_by"`
 	RequestedAt        time.Time        `json:"requested_at"`
 	GracePeriodEndsAt  *time.Time       `json:"grace_period_ends_at,omitempty"`
 	StartedAt          *time.Time       `json:"started_at,omitempty"`
@@ -218,9 +230,38 @@ type MFAInfoExport struct {
 	BackupCodes int        `json:"backup_codes_remaining"`
 }
 
-// generateGDPRUserID generates a unique user ID for GDPR tests.
+// generateGDPRUserID generates a unique user ID for GDPR tests, in the
+// decimal uint64 form the API reads a user ID in (since #389).
+// assertDeletionRequester asserts that a deletion request records its
+// requester as an account id.
+func assertDeletionRequester(t *testing.T, result DeletionResponse) {
+	t.Helper()
+	require.NotEmpty(t, result.RequestedBy, "Deletion should record its requester")
+	_, err := strconv.ParseUint(result.RequestedBy, 10, 64)
+	assert.NoError(t, err, "Requester should be an account id")
+}
+
+// bearerAccountID returns the account ID a quicbaas bearer names in its
+// signed uid claim.
+func bearerAccountID(t *testing.T, bearer string) string {
+	t.Helper()
+	parts := strings.Split(bearer, ".")
+	require.Len(t, parts, 3, "the bearer is a JWT")
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	require.NoError(t, err, "decode the bearer payload")
+	var claims struct {
+		UID string `json:"uid"`
+	}
+	require.NoError(t, json.Unmarshal(payload, &claims), "parse the bearer claims")
+	require.NotEmpty(t, claims.UID, "the bearer carries its uid claim")
+	id, err := strconv.ParseUint(claims.UID, 10, 64)
+	require.NoError(t, err, "the uid claim is a decimal account ID")
+	require.NotZero(t, id, "the uid claim names an account")
+	return claims.UID
+}
+
 func generateGDPRUserID() string {
-	return fmt.Sprintf("gdpr_user_%d", time.Now().UnixNano())
+	return generateUniqueUserID()
 }
 
 // ============================================================================
@@ -229,12 +270,13 @@ func generateGDPRUserID() string {
 
 // TestGDPR_GrantConsent_AllPurposes tests granting consent for each valid purpose.
 func TestGDPR_GrantConsent_AllPurposes(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := generateUniqueTenantID()
-	createTestTenant(t, cluster, tenantID)
+	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	purposes := []string{
 		"marketing",
@@ -253,14 +295,14 @@ func TestGDPR_GrantConsent_AllPurposes(t *testing.T) {
 			consent := ConsentRequest{
 				Purpose:   purpose,
 				Version:   "1.0",
-				IPAddress: "192.168.1.100",
+				IPAddress: "192.0.2.100",
 				UserAgent: "TestClient/1.0",
 			}
 
 			body, err := json.Marshal(consent)
 			require.NoError(t, err)
 
-			resp, err := cluster.client.Post(
+			resp, err := cluster.rawPost(
 				cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 				"application/json",
 				bytes.NewReader(body),
@@ -280,7 +322,7 @@ func TestGDPR_GrantConsent_AllPurposes(t *testing.T) {
 			assert.Equal(t, purpose, result.Purpose, "Purpose should match")
 			assert.Equal(t, "granted", result.Status, "Status should be granted")
 			assert.Equal(t, "1.0", result.Version, "Version should match")
-			assert.Equal(t, "192.168.1.100", result.IPAddress, "IPAddress should match")
+			assert.Equal(t, "192.0.2.100", result.IPAddress, "IPAddress should match")
 			assert.Equal(t, "TestClient/1.0", result.UserAgent, "UserAgent should match")
 			assert.NotNil(t, result.GrantedAt, "GrantedAt should be set")
 			assert.NotZero(t, result.Created, "Created timestamp should be set")
@@ -291,12 +333,13 @@ func TestGDPR_GrantConsent_AllPurposes(t *testing.T) {
 
 // TestGDPR_GrantConsent_WithExpiry tests granting consent with expiration time.
 func TestGDPR_GrantConsent_WithExpiry(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := generateUniqueTenantID()
-	createTestTenant(t, cluster, tenantID)
+	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	userID := generateGDPRUserID()
 	expiryTime := time.Now().Add(365 * 24 * time.Hour) // 1 year from now
@@ -311,7 +354,7 @@ func TestGDPR_GrantConsent_WithExpiry(t *testing.T) {
 	body, err := json.Marshal(consent)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -327,7 +370,7 @@ func TestGDPR_GrantConsent_WithExpiry(t *testing.T) {
 
 	assert.NotEmpty(t, result.ID)
 	assert.Equal(t, "granted", result.Status)
-	assert.NotNil(t, result.ExpiresAt, "ExpiresAt should be set")
+	require.NotNil(t, result.ExpiresAt, "ExpiresAt should be set")
 
 	// Verify expiry is approximately 1 year from now (within 1 minute tolerance)
 	expectedExpiry := expiryTime.UTC()
@@ -341,12 +384,13 @@ func TestGDPR_GrantConsent_WithExpiry(t *testing.T) {
 
 // TestGDPR_GrantConsent_UpdateExisting tests updating an existing consent with new version.
 func TestGDPR_GrantConsent_UpdateExisting(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := generateUniqueTenantID()
-	createTestTenant(t, cluster, tenantID)
+	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	userID := generateGDPRUserID()
 
@@ -359,7 +403,7 @@ func TestGDPR_GrantConsent_UpdateExisting(t *testing.T) {
 	body, err := json.Marshal(consent1)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -377,7 +421,7 @@ func TestGDPR_GrantConsent_UpdateExisting(t *testing.T) {
 	body, err = json.Marshal(consent2)
 	require.NoError(t, err)
 
-	resp, err = cluster.client.Post(
+	resp, err = cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -396,11 +440,12 @@ func TestGDPR_GrantConsent_UpdateExisting(t *testing.T) {
 	assert.Equal(t, "granted", result.Status)
 
 	// Verify only one consent exists (not duplicate)
-	resp, err = cluster.client.Get(
+	resp, err = cluster.rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/consents",
 	)
 	require.NoError(t, err)
 	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode, "list consents")
 
 	var consents []ConsentResponse
 	err = json.NewDecoder(resp.Body).Decode(&consents)
@@ -418,12 +463,13 @@ func TestGDPR_GrantConsent_UpdateExisting(t *testing.T) {
 
 // TestGDPR_WithdrawConsent_Success tests successfully withdrawing consent.
 func TestGDPR_WithdrawConsent_Success(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := generateUniqueTenantID()
-	createTestTenant(t, cluster, tenantID)
+	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	userID := generateGDPRUserID()
 
@@ -436,7 +482,7 @@ func TestGDPR_WithdrawConsent_Success(t *testing.T) {
 	body, err := json.Marshal(consent)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -453,7 +499,7 @@ func TestGDPR_WithdrawConsent_Success(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	resp, err = cluster.client.Do(req)
+	resp, err = cluster.rawDo(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
@@ -470,12 +516,13 @@ func TestGDPR_WithdrawConsent_Success(t *testing.T) {
 
 // TestGDPR_WithdrawConsent_NotFound tests withdrawing non-existent consent.
 func TestGDPR_WithdrawConsent_NotFound(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := generateUniqueTenantID()
-	createTestTenant(t, cluster, tenantID)
+	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	userID := generateGDPRUserID()
 
@@ -487,7 +534,7 @@ func TestGDPR_WithdrawConsent_NotFound(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Do(req)
+	resp, err := cluster.rawDo(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
@@ -501,12 +548,13 @@ func TestGDPR_WithdrawConsent_NotFound(t *testing.T) {
 
 // TestGDPR_GetConsent_Success tests getting a specific consent by purpose.
 func TestGDPR_GetConsent_Success(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := generateUniqueTenantID()
-	createTestTenant(t, cluster, tenantID)
+	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	userID := generateGDPRUserID()
 
@@ -521,7 +569,7 @@ func TestGDPR_GetConsent_Success(t *testing.T) {
 	body, err := json.Marshal(consent)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -531,7 +579,7 @@ func TestGDPR_GetConsent_Success(t *testing.T) {
 	require.Equal(t, http.StatusCreated, resp.StatusCode)
 
 	// Get consent by purpose
-	resp, err = cluster.client.Get(
+	resp, err = cluster.rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/consent/functional",
 	)
 	require.NoError(t, err)
@@ -555,17 +603,18 @@ func TestGDPR_GetConsent_Success(t *testing.T) {
 
 // TestGDPR_ListConsents_Empty tests listing consents for user with no consents.
 func TestGDPR_ListConsents_Empty(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := generateUniqueTenantID()
-	createTestTenant(t, cluster, tenantID)
+	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	userID := generateGDPRUserID()
 
 	// List consents for user that has none
-	resp, err := cluster.client.Get(
+	resp, err := cluster.rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/consents",
 	)
 	require.NoError(t, err)
@@ -583,12 +632,13 @@ func TestGDPR_ListConsents_Empty(t *testing.T) {
 
 // TestGDPR_ListConsents_Multiple tests listing multiple consents.
 func TestGDPR_ListConsents_Multiple(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := generateUniqueTenantID()
-	createTestTenant(t, cluster, tenantID)
+	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	userID := generateGDPRUserID()
 
@@ -603,7 +653,7 @@ func TestGDPR_ListConsents_Multiple(t *testing.T) {
 		body, err := json.Marshal(consent)
 		require.NoError(t, err)
 
-		resp, err := cluster.client.Post(
+		resp, err := cluster.rawPost(
 			cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 			"application/json",
 			bytes.NewReader(body),
@@ -614,7 +664,7 @@ func TestGDPR_ListConsents_Multiple(t *testing.T) {
 	}
 
 	// List all consents
-	resp, err := cluster.client.Get(
+	resp, err := cluster.rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/consents",
 	)
 	require.NoError(t, err)
@@ -648,20 +698,25 @@ func TestGDPR_ListConsents_Multiple(t *testing.T) {
 // TestGDPR_RequestExport_AllFormats tests that JSON, the only format the
 // export generator writes, is accepted and CSV and XML are refused (#1724).
 func TestGDPR_RequestExport_AllFormats(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := generateUniqueTenantID()
-	createTestTenant(t, cluster, tenantID)
+	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	sys := cluster
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	for _, format := range []string{"csv", "xml"} {
 		t.Run(format+"_refused", func(t *testing.T) {
+			// The format is checked after the caller (go-quicbaas#2945): the
+			// tenant admin's own export request is refused for its format.
+			caller, callerTenant, userID := ownExportCaller(t, sys)
 			body, err := json.Marshal(ExportRequest{Format: format})
 			require.NoError(t, err)
 
-			resp, err := cluster.client.Post(
-				cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+generateGDPRUserID()+"/gdpr/export",
+			resp, err := caller.rawPost(
+				caller.httpEndpoint+"/api/v1/tenants/"+callerTenant+"/users/"+userID+"/gdpr/export",
 				"application/json",
 				bytes.NewReader(body),
 			)
@@ -672,9 +727,35 @@ func TestGDPR_RequestExport_AllFormats(t *testing.T) {
 		})
 	}
 
+	// Another account's export request keeps the tenant-admin grant,
+	// tenants:delete in the URL tenant (owner ruling 361c): the tenant's own
+	// admin holds it and is accepted, and the system admin is refused outside
+	// its tenant (go-quicbaas#2945).
+	for name, want := range map[string]int{"tenant_admin": http.StatusAccepted, "system_admin": http.StatusForbidden} {
+		caller := cluster
+		if name == "system_admin" {
+			caller = sys
+		}
+		t.Run("another_account_"+name, func(t *testing.T) {
+			otherID := createTestUser(t, sys, tenantID, generateGDPRUserID())
+			body, err := json.Marshal(ExportRequest{Format: "json"})
+			require.NoError(t, err)
+
+			resp, err := caller.rawPost(
+				caller.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+otherID+"/gdpr/export",
+				"application/json",
+				bytes.NewReader(body),
+			)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+
+			assert.Equal(t, want, resp.StatusCode, "another account's export request as the %s", name)
+		})
+	}
+
 	for _, format := range []string{"json"} {
 		t.Run(format, func(t *testing.T) {
-			userID := generateGDPRUserID()
+			cluster, tenantID, userID := ownExportCaller(t, sys)
 
 			exportReq := ExportRequest{
 				Format: format,
@@ -683,7 +764,7 @@ func TestGDPR_RequestExport_AllFormats(t *testing.T) {
 			body, err := json.Marshal(exportReq)
 			require.NoError(t, err)
 
-			resp, err := cluster.client.Post(
+			resp, err := cluster.rawPost(
 				cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/export",
 				"application/json",
 				bytes.NewReader(body),
@@ -709,14 +790,11 @@ func TestGDPR_RequestExport_AllFormats(t *testing.T) {
 
 // TestGDPR_RequestExport_DuplicatePending tests rejecting duplicate pending export requests.
 func TestGDPR_RequestExport_DuplicatePending(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := generateUniqueTenantID()
-	createTestTenant(t, cluster, tenantID)
-	defer cleanupTestTenant(t, cluster, tenantID)
-
-	userID := generateGDPRUserID()
+	// The tenant's admin requests its own export (ownExportCaller).
+	cluster, tenantID, userID := ownExportCaller(t, cluster)
 
 	// Request first export
 	exportReq := ExportRequest{
@@ -726,7 +804,7 @@ func TestGDPR_RequestExport_DuplicatePending(t *testing.T) {
 	body, err := json.Marshal(exportReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/export",
 		"application/json",
 		bytes.NewReader(body),
@@ -736,7 +814,7 @@ func TestGDPR_RequestExport_DuplicatePending(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, resp.StatusCode)
 
 	// Request second export before first completes
-	resp, err = cluster.client.Post(
+	resp, err = cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/export",
 		"application/json",
 		bytes.NewReader(body),
@@ -754,14 +832,11 @@ func TestGDPR_RequestExport_DuplicatePending(t *testing.T) {
 
 // TestGDPR_GetExportStatus_Transitions tests export status transitions.
 func TestGDPR_GetExportStatus_Transitions(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := generateUniqueTenantID()
-	createTestTenant(t, cluster, tenantID)
-	defer cleanupTestTenant(t, cluster, tenantID)
-
-	userID := generateGDPRUserID()
+	// The tenant's admin requests its own export (ownExportCaller).
+	cluster, tenantID, userID := ownExportCaller(t, cluster)
 
 	// Request export
 	exportReq := ExportRequest{
@@ -771,7 +846,7 @@ func TestGDPR_GetExportStatus_Transitions(t *testing.T) {
 	body, err := json.Marshal(exportReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/export",
 		"application/json",
 		bytes.NewReader(body),
@@ -799,7 +874,7 @@ func TestGDPR_GetExportStatus_Transitions(t *testing.T) {
 	lastStatus := "pending"
 
 	for {
-		resp, err = cluster.client.Get(
+		resp, err = cluster.rawGet(
 			cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/export/" + exportID,
 		)
 		require.NoError(t, err)
@@ -831,17 +906,12 @@ func TestGDPR_GetExportStatus_Transitions(t *testing.T) {
 
 // TestGDPR_GenerateExport_AllCategories tests generating export with all data categories.
 func TestGDPR_GenerateExport_AllCategories(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := generateUniqueTenantID()
-	createTestTenant(t, cluster, tenantID)
-	defer cleanupTestTenant(t, cluster, tenantID)
-
-	userID := generateGDPRUserID()
-
-	// Create user with some data
-	createTestUser(t, cluster, tenantID, userID)
+	// The tenant's admin requests its own export (ownExportCaller); the
+	// consents below are its account's data.
+	cluster, tenantID, userID := ownExportCaller(t, cluster)
 
 	// Grant some consents
 	for _, purpose := range []string{"marketing", "analytics"} {
@@ -849,7 +919,7 @@ func TestGDPR_GenerateExport_AllCategories(t *testing.T) {
 		body, err := json.Marshal(consent)
 		require.NoError(t, err)
 
-		resp, err := cluster.client.Post(
+		resp, err := cluster.rawPost(
 			cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 			"application/json",
 			bytes.NewReader(body),
@@ -866,7 +936,7 @@ func TestGDPR_GenerateExport_AllCategories(t *testing.T) {
 	body, err := json.Marshal(exportReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/export",
 		"application/json",
 		bytes.NewReader(body),
@@ -884,7 +954,7 @@ func TestGDPR_GenerateExport_AllCategories(t *testing.T) {
 	exportData := waitForExportCompletion(t, cluster, tenantID, userID, exportResult.ID, 60*time.Second)
 
 	// Verify all categories are included
-	assert.NotNil(t, exportData, "Export data should not be nil")
+	require.NotNil(t, exportData, "Export data should not be nil")
 	assert.NotEmpty(t, exportData.ExportMetadata.ExportID)
 	assert.Equal(t, userID, exportData.ExportMetadata.UserID)
 	assert.Equal(t, tenantID, exportData.ExportMetadata.TenantID)
@@ -898,21 +968,18 @@ func TestGDPR_GenerateExport_AllCategories(t *testing.T) {
 
 // TestGDPR_GenerateExport_SelectiveCategories tests export with category filters.
 func TestGDPR_GenerateExport_SelectiveCategories(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := generateUniqueTenantID()
-	createTestTenant(t, cluster, tenantID)
-	defer cleanupTestTenant(t, cluster, tenantID)
-
-	userID := generateGDPRUserID()
-	createTestUser(t, cluster, tenantID, userID)
+	// The tenant's admin requests its own export (ownExportCaller).
+	sys := cluster
+	cluster, tenantID, userID := ownExportCaller(t, cluster)
 
 	// Grant consent
 	consent := ConsentRequest{Purpose: "marketing", Version: "1.0"}
 	body, err := json.Marshal(consent)
 	require.NoError(t, err)
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -929,7 +996,7 @@ func TestGDPR_GenerateExport_SelectiveCategories(t *testing.T) {
 		body, err := json.Marshal(exportReq)
 		require.NoError(t, err)
 
-		resp, err := cluster.client.Post(
+		resp, err := cluster.rawPost(
 			cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/export",
 			"application/json",
 			bytes.NewReader(body),
@@ -955,12 +1022,12 @@ func TestGDPR_GenerateExport_SelectiveCategories(t *testing.T) {
 		body, err := json.Marshal(exportReq)
 		require.NoError(t, err)
 
-		// Need different user to avoid duplicate pending conflict
-		userID2 := generateGDPRUserID()
-		createTestUser(t, cluster, tenantID, userID2)
+		// Another tenant's admin, so that IncludeOnly's pending export is
+		// not a duplicate: each admin exports only its own account.
+		cluster2, tenantID2, userID2 := ownExportCaller(t, sys)
 
-		resp, err := cluster.client.Post(
-			cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID2+"/gdpr/export",
+		resp, err := cluster2.rawPost(
+			cluster2.httpEndpoint+"/api/v1/tenants/"+tenantID2+"/users/"+userID2+"/gdpr/export",
 			"application/json",
 			bytes.NewReader(body),
 		)
@@ -983,15 +1050,16 @@ func TestGDPR_GenerateExport_SelectiveCategories(t *testing.T) {
 
 // TestGDPR_RequestDeletion_Success tests requesting data deletion.
 func TestGDPR_RequestDeletion_Success(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := generateUniqueTenantID()
-	createTestTenant(t, cluster, tenantID)
+	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
 
 	userID := generateGDPRUserID()
-	createTestUser(t, cluster, tenantID, userID)
+	userID = createTestUser(t, cluster, tenantID, userID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	deletionReq := DeletionRequest{
 		Reason:          "User requested account deletion",
@@ -1001,7 +1069,7 @@ func TestGDPR_RequestDeletion_Success(t *testing.T) {
 	body, err := json.Marshal(deletionReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
 		"application/json",
 		bytes.NewReader(body),
@@ -1020,7 +1088,7 @@ func TestGDPR_RequestDeletion_Success(t *testing.T) {
 	assert.Equal(t, tenantID, result.TenantID)
 	assert.Equal(t, "pending", result.Status)
 	assert.Equal(t, "User requested account deletion", result.Reason)
-	assert.NotNil(t, result.GracePeriodEndsAt, "Grace period end should be set")
+	require.NotNil(t, result.GracePeriodEndsAt, "Grace period end should be set")
 
 	// Verify grace period is approximately 7 days from now
 	expectedEnd := time.Now().Add(7 * 24 * time.Hour)
@@ -1033,27 +1101,32 @@ func TestGDPR_RequestDeletion_Success(t *testing.T) {
 
 // TestGDPR_RequestDeletion_CustomGracePeriod tests deletion with custom grace period.
 func TestGDPR_RequestDeletion_CustomGracePeriod(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := generateUniqueTenantID()
-	createTestTenant(t, cluster, tenantID)
+	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	sys := cluster
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	testCases := []struct {
 		name            string
 		gracePeriodDays int
+		wantDays        int
 	}{
-		{"ZeroDays_Immediate", 0},
-		{"OneDay", 1},
-		{"FourteenDays", 14},
-		{"ThirtyDays", 30},
+		{"ZeroDays_DefaultGrace", 0, gdprDefaultGracePeriodDays},
+		{"NegativeDays_DefaultGrace", -1, gdprDefaultGracePeriodDays},
+		{"OneDay", 1, 1},
+		{"FourteenDays", 14, 14},
+		{"ThirtyDays", 30, 30},
+		{"NinetyDays", gdprMaxGracePeriodDays, gdprMaxGracePeriodDays},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			userID := generateGDPRUserID()
-			createTestUser(t, cluster, tenantID, userID)
+			userID = createTestUser(t, sys, tenantID, userID)
 
 			deletionReq := DeletionRequest{
 				Reason:          "Custom grace period test",
@@ -1063,7 +1136,7 @@ func TestGDPR_RequestDeletion_CustomGracePeriod(t *testing.T) {
 			body, err := json.Marshal(deletionReq)
 			require.NoError(t, err)
 
-			resp, err := cluster.client.Post(
+			resp, err := cluster.rawPost(
 				cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
 				"application/json",
 				bytes.NewReader(body),
@@ -1071,42 +1144,76 @@ func TestGDPR_RequestDeletion_CustomGracePeriod(t *testing.T) {
 			require.NoError(t, err)
 			defer resp.Body.Close()
 
-			assert.Equal(t, http.StatusAccepted, resp.StatusCode)
+			require.Equal(t, http.StatusAccepted, resp.StatusCode)
 
 			var result DeletionResponse
 			err = json.NewDecoder(resp.Body).Decode(&result)
 			require.NoError(t, err)
 
-			if tc.gracePeriodDays == 0 {
-				// For immediate deletion, grace period should be now or very close
-				if result.GracePeriodEndsAt != nil {
-					diff := time.Until(*result.GracePeriodEndsAt)
-					assert.Less(t, diff, time.Minute, "Immediate deletion should have no grace period")
-				}
-			} else {
-				require.NotNil(t, result.GracePeriodEndsAt)
-				expectedEnd := time.Now().Add(time.Duration(tc.gracePeriodDays) * 24 * time.Hour)
-				diff := result.GracePeriodEndsAt.Sub(expectedEnd)
-				if diff < 0 {
-					diff = -diff
-				}
-				assert.Less(t, diff, 5*time.Minute, "Grace period should match requested days")
+			// A grace period of zero or less takes the default window; no
+			// request is erased at once.
+			assert.Equal(t, "pending", result.Status)
+			assertDeletionRequester(t, result)
+			wantDays := tc.wantDays
+			require.NotNil(t, result.GracePeriodEndsAt)
+			expectedEnd := time.Now().Add(time.Duration(wantDays) * 24 * time.Hour)
+			diff := result.GracePeriodEndsAt.Sub(expectedEnd)
+			if diff < 0 {
+				diff = -diff
 			}
+			assert.Less(t, diff, 5*time.Minute, "Grace period should match requested days")
+		})
+	}
+
+	// A grace period above the maximum is refused and records nothing.
+	for _, days := range []int{gdprMaxGracePeriodDays + 1, 106752} {
+		t.Run("AboveMaximum_"+strconv.Itoa(days), func(t *testing.T) {
+			userID := generateGDPRUserID()
+			userID = createTestUser(t, sys, tenantID, userID)
+
+			body, err := json.Marshal(DeletionRequest{
+				Reason:          "Custom grace period test",
+				GracePeriodDays: days,
+			})
+			require.NoError(t, err)
+
+			resp, err := cluster.rawPost(
+				cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
+				"application/json",
+				bytes.NewReader(body),
+			)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+
+			assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+
+			// The user is untouched, and a valid request is still accepted.
+			body, err = json.Marshal(DeletionRequest{Reason: "Custom grace period test", GracePeriodDays: 1})
+			require.NoError(t, err)
+			retry, err := cluster.rawPost(
+				cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
+				"application/json",
+				bytes.NewReader(body),
+			)
+			require.NoError(t, err)
+			defer retry.Body.Close()
+			assert.Equal(t, http.StatusAccepted, retry.StatusCode)
 		})
 	}
 }
 
 // TestGDPR_CancelDeletion_DuringGracePeriod tests cancelling deletion during grace period.
 func TestGDPR_CancelDeletion_DuringGracePeriod(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := generateUniqueTenantID()
-	createTestTenant(t, cluster, tenantID)
+	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
 
 	userID := generateGDPRUserID()
-	createTestUser(t, cluster, tenantID, userID)
+	userID = createTestUser(t, cluster, tenantID, userID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	// Request deletion with long grace period
 	deletionReq := DeletionRequest{
@@ -1117,7 +1224,7 @@ func TestGDPR_CancelDeletion_DuringGracePeriod(t *testing.T) {
 	body, err := json.Marshal(deletionReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
 		"application/json",
 		bytes.NewReader(body),
@@ -1140,7 +1247,7 @@ func TestGDPR_CancelDeletion_DuringGracePeriod(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	resp, err = cluster.client.Do(req)
+	resp, err = cluster.rawDo(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
@@ -1155,340 +1262,369 @@ func TestGDPR_CancelDeletion_DuringGracePeriod(t *testing.T) {
 	assert.NotNil(t, cancelResult.CancelledAt, "CancelledAt should be set")
 }
 
-// TestGDPR_CancelDeletion_AfterProcessing tests that cancellation fails after processing starts.
-func TestGDPR_CancelDeletion_AfterProcessing(t *testing.T) {
-	cluster := setupTestCluster(t)
+// TestGDPR_CancelDeletion_RecordsCallerAndRefusesSecondCancel tests that a deletion request is
+// not processed on submission, that cancelling it records the authenticated
+// caller, and that a request no longer pending cannot be cancelled again.
+func TestGDPR_CancelDeletion_RecordsCallerAndRefusesSecondCancel(t *testing.T) {
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := generateUniqueTenantID()
-	createTestTenant(t, cluster, tenantID)
+	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
 
 	userID := generateGDPRUserID()
-	createTestUser(t, cluster, tenantID, userID)
+	userID = createTestUser(t, cluster, tenantID, userID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
+	adminBearer, err := cluster.bearer(context.Background())
+	require.NoError(t, err, "tenant admin bearer")
+	adminID := bearerAccountID(t, adminBearer)
+	require.NotEqual(t, userID, adminID, "the tenant admin is not the target user")
 
-	// Request immediate deletion
+	// Request deletion with a zero grace period (takes the default window)
 	deletionReq := DeletionRequest{
 		Reason:          "Immediate deletion",
-		GracePeriodDays: 0, // Immediate
+		GracePeriodDays: 0,
 	}
 
 	body, err := json.Marshal(deletionReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
 		"application/json",
 		bytes.NewReader(body),
 	)
 	require.NoError(t, err)
 	defer resp.Body.Close()
+	require.Equal(t, http.StatusAccepted, resp.StatusCode)
 
 	var result DeletionResponse
 	err = json.NewDecoder(resp.Body).Decode(&result)
 	require.NoError(t, err)
 
 	deletionID := result.ID
+	require.NotEmpty(t, deletionID)
+	require.Equal(t, "pending", result.Status)
+	assertDeletionRequester(t, result)
+	require.NotEqual(t, result.RequestedBy, adminID,
+		"the system admin submits the request, not the tenant admin")
 
-	// Poll the current status until processing starts (the status leaves
-	// "pending"), for at most 5 seconds: processing may not start at all
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// Nothing processes the request on submission: for a short while it
+	// stays pending, with no processing timestamps.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	var statusResult DeletionResponse
+	deletionURL := cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/deletion/" + deletionID
 	for {
-		resp, err = cluster.client.Get(
-			cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/deletion/" + deletionID,
-		)
+		resp, err = cluster.rawGet(deletionURL)
 		require.NoError(t, err)
 
+		var statusResult DeletionResponse
 		err = json.NewDecoder(resp.Body).Decode(&statusResult)
 		resp.Body.Close()
 		require.NoError(t, err)
 
-		if statusResult.Status != "pending" || !pause(ctx, 250*time.Millisecond) {
+		require.Equal(t, "pending", statusResult.Status, "Deletion should not be processed on submission")
+		require.Nil(t, statusResult.StartedAt)
+		require.Nil(t, statusResult.CompletedAt)
+
+		if !pause(ctx, 250*time.Millisecond) {
 			break
 		}
 	}
 
-	// If already processing or completed, cancellation should fail
-	if statusResult.Status == "processing" || statusResult.Status == "completed" {
-		req, err := http.NewRequest(
-			http.MethodDelete,
-			cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion/"+deletionID,
-			nil,
-		)
-		require.NoError(t, err)
+	// Cancel it, naming another canceller in the query: the record names
+	// the authenticated caller instead. The DELETE runs as the tenant's
+	// admin (asGDPRCaller sends only POST and PUT as the system admin).
+	req, err := http.NewRequest(http.MethodDelete, deletionURL+"?cancelled_by="+userID, nil)
+	require.NoError(t, err)
 
-		resp, err = cluster.client.Do(req)
-		require.NoError(t, err)
-		defer resp.Body.Close()
+	resp, err = cluster.rawDo(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
 
-		assert.Equal(t, http.StatusConflict, resp.StatusCode, "Should not be able to cancel after processing")
-	}
+	var cancelResult DeletionResponse
+	err = json.NewDecoder(resp.Body).Decode(&cancelResult)
+	require.NoError(t, err)
+
+	assert.Equal(t, deletionID, cancelResult.ID)
+	assert.Equal(t, "cancelled", cancelResult.Status)
+	assert.NotNil(t, cancelResult.CancelledAt)
+	assert.Equal(t, adminID, cancelResult.CancelledBy, "Cancellation should record the tenant admin who sent the DELETE")
+	assert.NotEqual(t, userID, cancelResult.CancelledBy,
+		"Cancellation should not record the canceller named in the query")
+
+	// The stored request records the same canceller.
+	resp, err = cluster.rawGet(deletionURL)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	var storedResult DeletionResponse
+	err = json.NewDecoder(resp.Body).Decode(&storedResult)
+	require.NoError(t, err)
+	assert.Equal(t, "cancelled", storedResult.Status)
+	assert.Equal(t, adminID, storedResult.CancelledBy, "The stored request should record the tenant admin as canceller")
+
+	// The request is no longer pending, so it cannot be cancelled again.
+	req, err = http.NewRequest(http.MethodDelete, deletionURL, nil)
+	require.NoError(t, err)
+
+	resp, err = cluster.rawDo(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	assert.Equal(t, http.StatusConflict, resp.StatusCode, "Should not be able to cancel a request that is no longer pending")
 }
 
-// TestGDPR_ProcessDeletion_Success tests successful data deletion processing.
-func TestGDPR_ProcessDeletion_Success(t *testing.T) {
-	cluster := setupTestCluster(t)
+// TestGDPR_RequestDeletion_StaysPendingDuringGracePeriod files a deletion
+// request with a zero grace period: the request takes the default window and
+// stays pending, so the user and their consent stay in place.
+func TestGDPR_RequestDeletion_StaysPendingDuringGracePeriod(t *testing.T) {
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := generateUniqueTenantID()
-	createTestTenant(t, cluster, tenantID)
+	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
 
 	userID := generateGDPRUserID()
-	createTestUser(t, cluster, tenantID, userID)
+	userID = createTestUser(t, cluster, tenantID, userID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	// Create some data for the user
 	consent := ConsentRequest{Purpose: "marketing", Version: "1.0"}
 	body, err := json.Marshal(consent)
 	require.NoError(t, err)
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
 	)
 	require.NoError(t, err)
 	resp.Body.Close()
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
 
-	// Request immediate deletion
-	deletionReq := DeletionRequest{
-		Reason:          "Complete deletion test",
-		GracePeriodDays: 0,
-	}
-
-	body, err = json.Marshal(deletionReq)
+	// A deletion request with a zero grace period takes the default window,
+	// so it stays pending and the user's data stays in place. Processing
+	// after the window is covered by the pkg/iam ProcessDeletion tests. The
+	// body names another requester; the record names the authenticated
+	// caller instead.
+	body, err = json.Marshal(map[string]any{
+		"reason":            "Complete deletion test",
+		"grace_period_days": 0,
+		"requested_by":      userID,
+	})
 	require.NoError(t, err)
 
-	resp, err = cluster.client.Post(
+	resp, err = cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
 		"application/json",
 		bytes.NewReader(body),
 	)
 	require.NoError(t, err)
 	defer resp.Body.Close()
+	require.Equal(t, http.StatusAccepted, resp.StatusCode)
 
 	var result DeletionResponse
 	err = json.NewDecoder(resp.Body).Decode(&result)
 	require.NoError(t, err)
 
-	deletionID := result.ID
+	assert.Equal(t, "pending", result.Status, "Deletion should wait out its grace period")
+	require.NotNil(t, result.GracePeriodEndsAt, "Deletion should carry a grace window")
+	expectedEnd := time.Now().Add(gdprDefaultGracePeriodDays * 24 * time.Hour)
+	assert.WithinDuration(t, expectedEnd, *result.GracePeriodEndsAt, 5*time.Minute)
+	assertDeletionRequester(t, result)
+	assert.NotEqual(t, userID, result.RequestedBy,
+		"Deletion should not record the requester named in the body")
 
-	// Wait for deletion to complete
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	var finalStatus DeletionResponse
-	for {
-		resp, err = cluster.client.Get(
-			cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/deletion/" + deletionID,
-		)
-		require.NoError(t, err)
+	// The request is still pending when read back
+	resp, err = cluster.rawGet(
+		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/deletion/" + result.ID,
+	)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
 
-		err = json.NewDecoder(resp.Body).Decode(&finalStatus)
-		resp.Body.Close()
-		require.NoError(t, err)
+	var statusResult DeletionResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&statusResult))
+	assert.Equal(t, "pending", statusResult.Status)
+	assert.Nil(t, statusResult.StartedAt)
+	assert.Nil(t, statusResult.CompletedAt)
+	assert.Equal(t, result.RequestedBy, statusResult.RequestedBy)
 
-		if finalStatus.Status == "completed" || finalStatus.Status == "failed" {
-			break
-		}
-
-		if !pause(ctx, 250*time.Millisecond) {
-			break
-		}
-	}
-
-	assert.Equal(t, "completed", finalStatus.Status, "Deletion should complete successfully")
-	assert.NotNil(t, finalStatus.CompletedAt, "CompletedAt should be set")
-	assert.NotNil(t, finalStatus.DeletedDataSummary, "Deletion summary should be provided")
-
-	// Verify user data is actually deleted
-	resp, err = cluster.client.Get(
+	// The user still exists while the request is in its grace period
+	resp, err = cluster.rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID,
 	)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
-	assert.Equal(t, http.StatusNotFound, resp.StatusCode, "User should not exist after deletion")
+	assert.Equal(t, http.StatusOK, resp.StatusCode, "User should exist during the grace period")
+
+	// So does the data recorded for the user
+	resp, err = cluster.rawGet(
+		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/consent/marketing",
+	)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode, "Consent should remain during the grace period")
+
+	var consentResult ConsentResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&consentResult))
+	assert.Equal(t, "marketing", consentResult.Purpose)
+	assert.Equal(t, "granted", consentResult.Status)
 }
 
-// TestGDPR_ProcessDeletion_PartialCategories tests deleting specific categories only.
-func TestGDPR_ProcessDeletion_PartialCategories(t *testing.T) {
-	cluster := setupTestCluster(t)
+// TestGDPR_RequestDeletion_PartialCategoriesStayPending files a deletion of one category
+// with a zero grace period: the request takes the default window, records the
+// category asked for, and stays pending, so the user and their consents stay
+// in place. Processing after the window is covered by the pkg/iam
+// ProcessDeletion tests.
+func TestGDPR_RequestDeletion_PartialCategoriesStayPending(t *testing.T) {
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := generateUniqueTenantID()
-	createTestTenant(t, cluster, tenantID)
+	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
 
 	userID := generateGDPRUserID()
-	createTestUser(t, cluster, tenantID, userID)
+	userID = createTestUser(t, cluster, tenantID, userID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	// Create consent data
 	consent := ConsentRequest{Purpose: "analytics", Version: "1.0"}
 	body, err := json.Marshal(consent)
 	require.NoError(t, err)
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
 	)
 	require.NoError(t, err)
 	resp.Body.Close()
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
 
-	// Request deletion of only sessions category
+	// Request deletion of only the sessions category
 	deletionReq := DeletionRequest{
 		Reason:           "Partial deletion - sessions only",
 		DeleteCategories: []string{"sessions"},
 		GracePeriodDays:  0,
 	}
-
-	body, err = json.Marshal(deletionReq)
-	require.NoError(t, err)
-
-	resp, err = cluster.client.Post(
-		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
-		"application/json",
-		bytes.NewReader(body),
-	)
-	require.NoError(t, err)
-	defer resp.Body.Close()
-
-	assert.Equal(t, http.StatusAccepted, resp.StatusCode)
-
-	var result DeletionResponse
-	err = json.NewDecoder(resp.Body).Decode(&result)
-	require.NoError(t, err)
-
+	result := requestPendingDeletion(t, cluster, tenantID, userID, deletionReq)
 	assert.Equal(t, []string{"sessions"}, result.DeleteCategories)
 
-	// Wait for completion
-	deletionID := result.ID
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	for {
-		resp, err = cluster.client.Get(
-			cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/deletion/" + deletionID,
-		)
-		require.NoError(t, err)
-
-		var status DeletionResponse
-		json.NewDecoder(resp.Body).Decode(&status)
-		resp.Body.Close()
-
-		if status.Status == "completed" || status.Status == "failed" {
-			break
-		}
-		if !pause(ctx, 250*time.Millisecond) {
-			break
-		}
-	}
-
-	// Profile should still exist
-	resp, err = cluster.client.Get(
+	// The user's profile and consents stay in place during the grace period
+	resp, err = cluster.rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID,
 	)
 	require.NoError(t, err)
 	defer resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode, "User profile should exist during the grace period")
 
-	assert.Equal(t, http.StatusOK, resp.StatusCode, "User profile should still exist after partial deletion")
-
-	// Consents should still exist
-	resp, err = cluster.client.Get(
+	resp, err = cluster.rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/consents",
 	)
 	require.NoError(t, err)
 	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
 
 	var consents []ConsentResponse
-	json.NewDecoder(resp.Body).Decode(&consents)
-	assert.NotEmpty(t, consents, "Consents should still exist after partial deletion")
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&consents))
+	assert.NotEmpty(t, consents, "Consents should exist during the grace period")
 }
 
-// TestGDPR_ProcessDeletion_PreserveCategories tests preserving specific categories during deletion.
-func TestGDPR_ProcessDeletion_PreserveCategories(t *testing.T) {
-	cluster := setupTestCluster(t)
+// TestGDPR_RequestDeletion_PreserveCategoriesStayPending files a deletion that preserves
+// two categories with a zero grace period: the request takes the default
+// window, records the preserved categories, and stays pending, so the user's
+// consents stay in place. Processing after the window is covered by the
+// pkg/iam ProcessDeletion tests.
+func TestGDPR_RequestDeletion_PreserveCategoriesStayPending(t *testing.T) {
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := generateUniqueTenantID()
-	createTestTenant(t, cluster, tenantID)
+	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
 
 	userID := generateGDPRUserID()
-	createTestUser(t, cluster, tenantID, userID)
+	userID = createTestUser(t, cluster, tenantID, userID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
-	// Create consent and audit data
+	// Create consent data
 	consent := ConsentRequest{Purpose: "data_processing", Version: "1.0"}
 	body, err := json.Marshal(consent)
 	require.NoError(t, err)
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
 	)
 	require.NoError(t, err)
 	resp.Body.Close()
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
 
-	// Request deletion but preserve audit_logs (for legal compliance)
+	// Request deletion but preserve audit_logs and consents
 	deletionReq := DeletionRequest{
 		Reason:             "Deletion with preserved audit logs",
 		PreserveCategories: []string{"audit_logs", "consents"},
 		GracePeriodDays:    0,
 	}
+	result := requestPendingDeletion(t, cluster, tenantID, userID, deletionReq)
+	assert.Equal(t, []string{"audit_logs", "consents"}, result.PreserveCategories)
 
-	body, err = json.Marshal(deletionReq)
+	resp, err = cluster.rawGet(
+		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/consents",
+	)
 	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
 
-	resp, err = cluster.client.Post(
+	var consents []ConsentResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&consents))
+	assert.NotEmpty(t, consents, "Consents should exist during the grace period")
+}
+
+// requestPendingDeletion files req for the user and checks that the request
+// is accepted with the default grace window, names the authenticated caller,
+// and reads back as pending with no start or completion time.
+func requestPendingDeletion(t *testing.T, cluster *testCluster, tenantID, userID string, req DeletionRequest) DeletionResponse {
+	t.Helper()
+
+	body, err := json.Marshal(req)
+	require.NoError(t, err)
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
 		"application/json",
 		bytes.NewReader(body),
 	)
 	require.NoError(t, err)
 	defer resp.Body.Close()
-
-	assert.Equal(t, http.StatusAccepted, resp.StatusCode)
+	require.Equal(t, http.StatusAccepted, resp.StatusCode)
 
 	var result DeletionResponse
-	err = json.NewDecoder(resp.Body).Decode(&result)
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&result))
+	assert.Equal(t, "pending", result.Status, "Deletion should wait out its grace period")
+	require.NotNil(t, result.GracePeriodEndsAt, "Deletion should carry a grace window")
+	expectedEnd := time.Now().Add(gdprDefaultGracePeriodDays * 24 * time.Hour)
+	assert.WithinDuration(t, expectedEnd, *result.GracePeriodEndsAt, 5*time.Minute)
+	assertDeletionRequester(t, result)
+
+	statusResp, err := cluster.rawGet(
+		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/deletion/" + result.ID,
+	)
 	require.NoError(t, err)
+	defer statusResp.Body.Close()
+	require.Equal(t, http.StatusOK, statusResp.StatusCode)
 
-	assert.Equal(t, []string{"audit_logs", "consents"}, result.PreserveCategories)
-
-	deletionID := result.ID
-
-	// Wait for completion
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	for {
-		resp, err = cluster.client.Get(
-			cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/deletion/" + deletionID,
-		)
-		require.NoError(t, err)
-
-		var status DeletionResponse
-		json.NewDecoder(resp.Body).Decode(&status)
-		resp.Body.Close()
-
-		if status.Status == "completed" || status.Status == "failed" {
-			// Verify preserved data still exists
-			if status.Status == "completed" {
-				// Consents should be preserved
-				consResp, err := cluster.client.Get(
-					cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/consents",
-				)
-				if err == nil {
-					var consents []ConsentResponse
-					json.NewDecoder(consResp.Body).Decode(&consents)
-					consResp.Body.Close()
-					assert.NotEmpty(t, consents, "Preserved consents should still exist")
-				}
-			}
-			break
-		}
-		if !pause(ctx, 250*time.Millisecond) {
-			break
-		}
-	}
+	var status DeletionResponse
+	require.NoError(t, json.NewDecoder(statusResp.Body).Decode(&status))
+	assert.Equal(t, "pending", status.Status)
+	assert.Nil(t, status.StartedAt)
+	assert.Nil(t, status.CompletedAt)
+	return result
 }
 
 // ============================================================================
@@ -1497,23 +1633,25 @@ func TestGDPR_ProcessDeletion_PreserveCategories(t *testing.T) {
 
 // TestGDPR_GrantConsent tests granting user consent (legacy compatibility).
 func TestGDPR_GrantConsent(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := "test-tenant"
-	userID := "gdpr_user_1"
+	tenantID := sharedGDPRTenantID(t, cluster)
+	userID := createTestUser(t, cluster, tenantID, generateGDPRUserID())
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	consent := ConsentRequest{
 		Purpose:   "marketing",
 		Version:   "1.0",
-		IPAddress: "192.168.1.1",
+		IPAddress: "192.0.2.1",
 		UserAgent: "Test/1.0",
 	}
 
 	body, err := json.Marshal(consent)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -1536,11 +1674,13 @@ func TestGDPR_GrantConsent(t *testing.T) {
 
 // TestGDPR_WithdrawConsent tests withdrawing user consent (legacy compatibility).
 func TestGDPR_WithdrawConsent(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := "test-tenant"
-	userID := "gdpr_user_2"
+	tenantID := sharedGDPRTenantID(t, cluster)
+	userID := createTestUser(t, cluster, tenantID, generateGDPRUserID())
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	// First grant consent
 	consent := ConsentRequest{
@@ -1551,7 +1691,7 @@ func TestGDPR_WithdrawConsent(t *testing.T) {
 	body, err := json.Marshal(consent)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -1570,7 +1710,7 @@ func TestGDPR_WithdrawConsent(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	resp, err = cluster.client.Do(req)
+	resp, err = cluster.rawDo(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
@@ -1585,11 +1725,13 @@ func TestGDPR_WithdrawConsent(t *testing.T) {
 
 // TestGDPR_ListConsents tests listing user consents (legacy compatibility).
 func TestGDPR_ListConsents(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := "test-tenant"
-	userID := "gdpr_user_3"
+	tenantID := sharedGDPRTenantID(t, cluster)
+	userID := createTestUser(t, cluster, tenantID, generateGDPRUserID())
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	// Grant multiple consents
 	purposes := []string{"marketing", "analytics", "functional"}
@@ -1602,7 +1744,7 @@ func TestGDPR_ListConsents(t *testing.T) {
 		body, err := json.Marshal(consent)
 		require.NoError(t, err)
 
-		resp, err := cluster.client.Post(
+		resp, err := cluster.rawPost(
 			cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 			"application/json",
 			bytes.NewReader(body),
@@ -1612,7 +1754,7 @@ func TestGDPR_ListConsents(t *testing.T) {
 	}
 
 	// List consents
-	resp, err := cluster.client.Get(
+	resp, err := cluster.rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/consents",
 	)
 	require.NoError(t, err)
@@ -1629,11 +1771,11 @@ func TestGDPR_ListConsents(t *testing.T) {
 
 // TestGDPR_RequestDataExport tests requesting a data export (legacy compatibility).
 func TestGDPR_RequestDataExport(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := "test-tenant"
-	userID := "gdpr_user_4"
+	// The tenant's admin requests its own export (ownExportCaller).
+	cluster, tenantID, userID := ownExportCaller(t, cluster)
 
 	exportReq := ExportRequest{
 		Format: "json",
@@ -1642,7 +1784,7 @@ func TestGDPR_RequestDataExport(t *testing.T) {
 	body, err := json.Marshal(exportReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/export",
 		"application/json",
 		bytes.NewReader(body),
@@ -1663,11 +1805,11 @@ func TestGDPR_RequestDataExport(t *testing.T) {
 
 // TestGDPR_GetExportStatus tests getting the status of a data export (legacy compatibility).
 func TestGDPR_GetExportStatus(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := "test-tenant"
-	userID := "gdpr_user_5"
+	// The tenant's admin requests its own export (ownExportCaller).
+	cluster, tenantID, userID := ownExportCaller(t, cluster)
 
 	// Request export
 	exportReq := ExportRequest{
@@ -1677,7 +1819,7 @@ func TestGDPR_GetExportStatus(t *testing.T) {
 	body, err := json.Marshal(exportReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/export",
 		"application/json",
 		bytes.NewReader(body),
@@ -1689,10 +1831,12 @@ func TestGDPR_GetExportStatus(t *testing.T) {
 	err = json.NewDecoder(resp.Body).Decode(&result)
 	require.NoError(t, err)
 
-	exportID := result["id"].(string)
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, "export request should be accepted: %v", result)
+	exportID, ok := result["id"].(string)
+	require.True(t, ok, "export response should carry a string id: %v", result)
 
 	// Get export status
-	resp, err = cluster.client.Get(
+	resp, err = cluster.rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/export/" + exportID,
 	)
 	require.NoError(t, err)
@@ -1708,13 +1852,17 @@ func TestGDPR_GetExportStatus(t *testing.T) {
 
 // TestGDPR_RequestDataDeletion tests requesting data deletion (legacy compatibility).
 func TestGDPR_RequestDataDeletion(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	// Use a unique tenant ID to avoid conflicts with other GDPR tests that
-	// may leave deletion state in shared "test-tenant"
-	tenantID := fmt.Sprintf("deletion-test-tenant-%d", time.Now().UnixNano())
-	userID := generateGDPRUserID()
+	// Use a tenant of its own to avoid conflicts with other GDPR tests that
+	// may leave deletion state in the shared tenant
+	tenantID := generateUniqueTenantID()
+	createTestTenant(t, cluster, tenantID)
+	defer cleanupTestTenant(t, cluster, tenantID)
+	userID := createTestUser(t, cluster, tenantID, generateGDPRUserID())
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	deletionReq := DeletionRequest{
 		Reason:          "User requested account deletion",
@@ -1724,7 +1872,7 @@ func TestGDPR_RequestDataDeletion(t *testing.T) {
 	body, err := json.Marshal(deletionReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
 		"application/json",
 		bytes.NewReader(body),
@@ -1745,11 +1893,13 @@ func TestGDPR_RequestDataDeletion(t *testing.T) {
 
 // TestGDPR_CancelDeletion tests cancelling a deletion request (legacy compatibility).
 func TestGDPR_CancelDeletion(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := "test-tenant"
-	userID := generateGDPRUserID()
+	tenantID := sharedGDPRTenantID(t, cluster)
+	userID := createTestUser(t, cluster, tenantID, generateGDPRUserID())
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	// Request deletion
 	deletionReq := DeletionRequest{
@@ -1760,7 +1910,7 @@ func TestGDPR_CancelDeletion(t *testing.T) {
 	body, err := json.Marshal(deletionReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
 		"application/json",
 		bytes.NewReader(body),
@@ -1772,7 +1922,8 @@ func TestGDPR_CancelDeletion(t *testing.T) {
 	err = json.NewDecoder(resp.Body).Decode(&result)
 	require.NoError(t, err)
 
-	deletionID := result["id"].(string)
+	deletionID, ok := result["id"].(string)
+	require.True(t, ok, "deletion response should carry a string id: %v", result)
 
 	// Cancel deletion
 	req, err := http.NewRequest(
@@ -1782,7 +1933,7 @@ func TestGDPR_CancelDeletion(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	resp, err = cluster.client.Do(req)
+	resp, err = cluster.rawDo(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
@@ -1796,11 +1947,11 @@ func TestGDPR_CancelDeletion(t *testing.T) {
 
 // TestGDPR_SelectiveExport tests requesting a selective data export (legacy compatibility).
 func TestGDPR_SelectiveExport(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := "test-tenant"
-	userID := "gdpr_user_8"
+	// The tenant's admin requests its own export (ownExportCaller).
+	cluster, tenantID, userID := ownExportCaller(t, cluster)
 
 	// Request export with specific categories
 	exportReq := ExportRequest{
@@ -1812,7 +1963,7 @@ func TestGDPR_SelectiveExport(t *testing.T) {
 	body, err := json.Marshal(exportReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/export",
 		"application/json",
 		bytes.NewReader(body),
@@ -1831,24 +1982,26 @@ func TestGDPR_SelectiveExport(t *testing.T) {
 
 // TestGDPR_PartialDeletion tests requesting partial data deletion (legacy compatibility).
 func TestGDPR_PartialDeletion(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := "test-tenant"
-	userID := generateGDPRUserID()
+	tenantID := sharedGDPRTenantID(t, cluster)
+	userID := createTestUser(t, cluster, tenantID, generateGDPRUserID())
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	// Request partial deletion - delete sessions but preserve profile
 	deletionReq := DeletionRequest{
 		Reason:             "User requested session cleanup",
 		DeleteCategories:   []string{"sessions"},
 		PreserveCategories: []string{"profile"},
-		GracePeriodDays:    0, // Immediate
+		GracePeriodDays:    0, // takes the default window
 	}
 
 	body, err := json.Marshal(deletionReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
 		"application/json",
 		bytes.NewReader(body),
@@ -1867,11 +2020,13 @@ func TestGDPR_PartialDeletion(t *testing.T) {
 
 // TestGDPR_ConsentHistory tests viewing consent history (legacy compatibility).
 func TestGDPR_ConsentHistory(t *testing.T) {
-	cluster := setupTestCluster(t)
+	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
-	tenantID := "test-tenant"
-	userID := "gdpr_user_10"
+	tenantID := sharedGDPRTenantID(t, cluster)
+	userID := createTestUser(t, cluster, tenantID, generateGDPRUserID())
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	// Grant consent
 	consent := ConsentRequest{
@@ -1882,7 +2037,7 @@ func TestGDPR_ConsentHistory(t *testing.T) {
 	body, err := json.Marshal(consent)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -1895,7 +2050,7 @@ func TestGDPR_ConsentHistory(t *testing.T) {
 	body, err = json.Marshal(consent)
 	require.NoError(t, err)
 
-	resp, err = cluster.client.Post(
+	resp, err = cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -1904,7 +2059,7 @@ func TestGDPR_ConsentHistory(t *testing.T) {
 	resp.Body.Close()
 
 	// Get consent - should show latest version
-	resp, err = cluster.client.Get(
+	resp, err = cluster.rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/consent/marketing",
 	)
 	require.NoError(t, err)
@@ -1919,15 +2074,16 @@ func TestGDPR_ConsentHistory(t *testing.T) {
 
 // TestGDPR_ExportFormats tests that only JSON exports are accepted (#1724).
 func TestGDPR_ExportFormats(t *testing.T) {
-	cluster := setupTestCluster(t)
-	defer cluster.Close()
-
-	tenantID := "test-tenant"
+	sys := setupGDPRCluster(t)
+	defer sys.Close()
 
 	formats := []string{"json", "csv", "xml"}
 
-	for i, format := range formats {
-		userID := fmt.Sprintf("gdpr_export_user_%d", i)
+	for _, format := range formats {
+		// The format is checked after the caller (go-quicbaas#2945), so every
+		// format is the tenant admin's own export (ownExportCaller): a CSV or
+		// XML request is then refused for its format alone.
+		caller, callerTenant, userID := ownExportCaller(t, sys)
 
 		exportReq := ExportRequest{
 			Format: format,
@@ -1936,8 +2092,8 @@ func TestGDPR_ExportFormats(t *testing.T) {
 		body, err := json.Marshal(exportReq)
 		require.NoError(t, err)
 
-		resp, err := cluster.client.Post(
-			cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/export",
+		resp, err := caller.rawPost(
+			caller.httpEndpoint+"/api/v1/tenants/"+callerTenant+"/users/"+userID+"/gdpr/export",
 			"application/json",
 			bytes.NewReader(body),
 		)
@@ -1962,6 +2118,21 @@ func TestGDPR_ExportFormats(t *testing.T) {
 // Helper Functions
 // ============================================================================
 
+// setupGDPRCluster returns the fixture system admin's view of a test
+// cluster. Every call the GDPR tests make is the system admin's: the tenant
+// create and delete as system-tenant calls, the user create and the GDPR
+// calls in the tenant the URL names, through the tenant lift
+// (pkg/api/rest/tenant_target.go) when that is not the admin's own tenant.
+// Most tests create their own tenant; the legacy ones use the cluster's
+// default tenant. The base cluster is closed when t ends; closing the view
+// is a no-op.
+func setupGDPRCluster(t *testing.T) *testCluster {
+	t.Helper()
+	base := setupTestCluster(t)
+	t.Cleanup(base.Close)
+	return base.asSystemAdmin()
+}
+
 // createTestTenant creates a test tenant for GDPR tests.
 func createTestTenant(t *testing.T, cluster *testCluster, tenantID string) {
 	t.Helper()
@@ -1974,8 +2145,8 @@ func createTestTenant(t *testing.T, cluster *testCluster, tenantID string) {
 	body, err := json.Marshal(tenant)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
-		cluster.httpEndpoint+"/api/v1/tenants",
+	resp, err := cluster.rawPost(
+		helpers.TenantWriteEndpoint(context.Background(), cluster.httpEndpoint)+"/api/v1/tenants",
 		"application/json",
 		bytes.NewReader(body),
 	)
@@ -1989,20 +2160,50 @@ func createTestTenant(t *testing.T, cluster *testCluster, tenantID string) {
 	}
 }
 
+// sharedGDPRTenantID returns the package's shared GDPR tenant
+// (shared_tenant_test.go), created with createTestTenant on first use and
+// deleted after m.Run. Every GDPR assertion is about a user the test names
+// uniquely (generateGDPRUserID / createTestUser), so the GDPR tests share it.
+func sharedGDPRTenantID(t *testing.T, cluster *testCluster) string {
+	t.Helper()
+	return provisionSharedTenant(t, cluster.httpEndpoint, "gdpr", generateUniqueTenantID).id
+}
+
+// ownExportCaller returns the asGDPRCaller view of a fresh tenant, that
+// tenant and the account ID of its admin, the caller the view's export
+// requests run as. The system admin is refused a tenant's export requests
+// (go-quicbaas#2945), so the export tests run as the tenant's own admin and
+// export its own account, which needs only the route's users:read; another
+// account's export keeps the tenant-admin grant, tenants:delete in the URL
+// tenant (owner ruling 361c, TestGDPR_RequestExport_AllFormats). The
+// tenant is the test's own so that no other test's pending export makes its
+// request a duplicate; asTenantAdmin provisions it and deletes it when t
+// ends.
+func ownExportCaller(t *testing.T, cluster *testCluster) (*testCluster, string, string) {
+	t.Helper()
+	tenantID := generateUniqueTenantID()
+	view := cluster.asGDPRCaller(t, tenantID)
+	return view, tenantID, cluster.tenantAdminAccountID(t, tenantID)
+}
+
 // cleanupTestTenant removes a test tenant.
 func cleanupTestTenant(t *testing.T, cluster *testCluster, tenantID string) {
 	t.Helper()
+	if isSharedTenant(tenantID) {
+		// TestMain deletes the shared tenant after m.Run.
+		return
+	}
 
 	req, err := http.NewRequest(
 		http.MethodDelete,
-		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID,
+		helpers.TenantWriteEndpoint(context.Background(), cluster.httpEndpoint)+"/api/v1/tenants/"+tenantID,
 		nil,
 	)
 	if err != nil {
 		return
 	}
 
-	resp, err := cluster.client.Do(req)
+	resp, err := cluster.rawDo(req)
 	if err != nil {
 		return
 	}
@@ -2010,20 +2211,24 @@ func cleanupTestTenant(t *testing.T, cluster *testCluster, tenantID string) {
 }
 
 // createTestUser creates a test user for GDPR tests.
-func createTestUser(t *testing.T, cluster *testCluster, tenantID, userID string) {
+func createTestUser(t *testing.T, cluster *testCluster, tenantID, name string) string {
 	t.Helper()
 
+	// The request carries no id: the store mints the user ID (a decimal
+	// uint64) and ignores one sent here, so the caller must use the ID
+	// returned in the response.
 	user := map[string]interface{}{
-		"id":       userID,
-		"email":    userID + "@test.local",
-		"username": userID,
-		"name":     "GDPR Test User " + userID,
+		"email":    name + "@test.local",
+		"username": "gdpr-" + name,
+		"name":     "GDPR Test User " + name,
+		// A create must name at least one role (#75).
+		"roles": fixtureRoles(tenantID),
 	}
 
 	body, err := json.Marshal(user)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
+	resp, err := cluster.rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users",
 		"application/json",
 		bytes.NewReader(body),
@@ -2031,11 +2236,17 @@ func createTestUser(t *testing.T, cluster *testCluster, tenantID, userID string)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
-	// Accept 201 Created or 409 Conflict (if already exists)
-	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusConflict {
-		bodyBytes, _ := io.ReadAll(resp.Body)
-		t.Fatalf("Failed to create user: %d - %s", resp.StatusCode, string(bodyBytes))
-	}
+	bodyBytes, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusCreated, resp.StatusCode, "create user %s: %s", name, string(bodyBytes))
+
+	var created map[string]interface{}
+	require.NoError(t, json.Unmarshal(bodyBytes, &created), "create user response should parse: %s", string(bodyBytes))
+	id, ok := created["id"].(string)
+	require.True(t, ok, "create user response should carry a string id: %s", string(bodyBytes))
+	_, err = strconv.ParseUint(id, 10, 64)
+	require.NoError(t, err, "user id %q should be a decimal uint64", id)
+	return id
 }
 
 // waitForExportCompletion waits for an export to complete and returns the data.
@@ -2046,7 +2257,7 @@ func waitForExportCompletion(t *testing.T, cluster *testCluster, tenantID, userI
 	defer cancel()
 
 	for {
-		resp, err := cluster.client.Get(
+		resp, err := cluster.rawGet(
 			cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/export/" + exportID,
 		)
 		require.NoError(t, err)
@@ -2061,7 +2272,7 @@ func waitForExportCompletion(t *testing.T, cluster *testCluster, tenantID, userI
 			if status.DownloadURL != "" {
 				// DownloadURL is a relative path, construct full URL
 				fullURL := cluster.httpEndpoint + status.DownloadURL
-				dataResp, err := cluster.client.Get(fullURL)
+				dataResp, err := cluster.rawGet(fullURL)
 				if err != nil {
 					t.Fatalf("Failed to download export data: %v", err)
 				}

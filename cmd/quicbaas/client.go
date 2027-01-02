@@ -75,6 +75,9 @@ func createSDKClient() (quicbaas.Client, error) {
 		return nil, err
 	}
 
+	// --max-retries and --retry-backoff. The SDK refuses negative values.
+	opts = append(opts, quicbaas.WithRetry(maxRetries, retryBackoff))
+
 	// Create the SDK client
 	client, err := quicbaas.NewClient(address, opts...)
 	if err != nil {
@@ -108,6 +111,19 @@ func buildSDKClientOptions() ([]quicbaas.Option, error) {
 	return buildSDKClientOptionsWithToken(loadStoredAuthToken())
 }
 
+// sdkClientTenantID returns the tenant the CLI configures with the SDK's
+// WithTenant for transportName. A network transport gets the named tenant
+// only (namedTenantID), so --tenant left at its system default names no
+// tenant on the wire. The embedded transport keeps --tenant as is, its
+// in-process default: it names nothing on a wire, and its DEK and data
+// clients need a tenant to bind.
+func sdkClientTenantID(transportName string) string {
+	if transportName == "embedded" {
+		return globalTenantID
+	}
+	return namedTenantID()
+}
+
 // buildSDKClientOptionsWithToken builds the SDK client options with an
 // explicitly supplied bearer. An empty token yields an unauthenticated client,
 // which is what the session-renewal path needs (the refresh endpoint is public,
@@ -119,13 +135,16 @@ func buildSDKClientOptionsWithToken(authToken string) ([]quicbaas.Option, error)
 	// WebAuthn ceremony is mounted per tenant and its handler reads the tenant
 	// from the transport. Until this was wired, `auth factor add --tenant X`
 	// failed with "tenant is required; configure rest.WithDefaultTenant" — the
-	// flag was parsed and then had nowhere to go.
-	if globalTenantID != "" {
-		opts = append(opts, quicbaas.WithTenant(globalTenantID))
-	}
+	// flag was parsed and then had nowhere to go. --tenant left at its system
+	// default names no tenant (namedTenantID).
+	// Settle the transport from --transport and --address (selectTransport),
+	// and the address it dials: quic:// and mcp:// name the transport and are
+	// dropped here, before NewClient(address, ...) dials.
+	transport, address = selectTransport()
 
-	// Settle the transport from --transport and --address (selectTransport).
-	transport = selectTransport()
+	if tenantID := sdkClientTenantID(transport); tenantID != "" {
+		opts = append(opts, quicbaas.WithTenant(tenantID))
+	}
 
 	// Configure transport type
 	switch transport {
@@ -159,8 +178,8 @@ func buildSDKClientOptionsWithToken(authToken string) ([]quicbaas.Option, error)
 		}
 		opts = append(opts, quicbaas.WithEmbedded(es.service))
 		// Wire the qrdb sub-client to dispatch in-process against the
-		// embedded server's per-shard baasTransport (via the BaaS KV +
-		// Admin adapters) plus the bootstrap ceremony services. Without
+		// embedded server's qrdb node servicers (KV, Admin, User and
+		// Tenant) plus the bootstrap ceremony services. Without
 		// WithEmbeddedQRDB, the qrdb sub-client has no listener to dial
 		// in embedded mode and Security().Ceremony() / Security().Barrier()
 		// would fail with a "produced zero addresses" transport error.
@@ -200,6 +219,9 @@ func buildSDKClientOptionsWithToken(authToken string) ([]quicbaas.Option, error)
 // buildTLSConfig creates a TLS configuration from CLI flags.
 // If no explicit CA cert is provided, it attempts to auto-discover the CA
 // certificate from the server's data directory (data-dir/certs/ca-chain.crt).
+// A client certificate pair (--tls-cert/--tls-key) is loaded with or without
+// a CA file; without one, RootCAs stays nil and the system roots verify the
+// server.
 func buildTLSConfig() (*tls.Config, error) {
 	caFile := tlsCA
 
@@ -211,31 +233,38 @@ func buildTLSConfig() (*tls.Config, error) {
 		}
 	}
 
-	// No CA cert available - return nil to let the SDK use system defaults
-	if caFile == "" {
+	clientPair := tlsCert != "" && tlsKey != ""
+
+	// Neither a CA cert nor a client identity - return nil to let the SDK
+	// use system defaults
+	if caFile == "" && !clientPair {
 		return nil, nil
 	}
 
-	// Load CA certificate pool
-	caCert, err := os.ReadFile(caFile)
-	if err != nil {
-		return nil, errors.Wrapf(err, errors.ErrConfiguration, "buildTLSConfig",
-			"failed to read CA certificate")
-	}
-
-	caCertPool := x509.NewCertPool()
-	if !caCertPool.AppendCertsFromPEM(caCert) {
-		return nil, errors.New(errors.ErrConfiguration, "buildTLSConfig",
-			"failed to parse CA certificate")
-	}
-
+	// With no CA cert the server is verified against the system roots
+	// (RootCAs nil); a client identity is still presented.
 	tlsCfg := &tls.Config{
-		RootCAs:    caCertPool,
 		MinVersion: tls.VersionTLS13,
 	}
 
+	if caFile != "" {
+		// Load CA certificate pool
+		caCert, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, errors.Wrapf(err, errors.ErrConfiguration, "buildTLSConfig",
+				"failed to read CA certificate")
+		}
+
+		caCertPool := x509.NewCertPool()
+		if !caCertPool.AppendCertsFromPEM(caCert) {
+			return nil, errors.New(errors.ErrConfiguration, "buildTLSConfig",
+				"failed to parse CA certificate")
+		}
+		tlsCfg.RootCAs = caCertPool
+	}
+
 	// Load client certificate if both cert and key are provided (mTLS)
-	if tlsCert != "" && tlsKey != "" {
+	if clientPair {
 		cert, err := tls.LoadX509KeyPair(tlsCert, tlsKey)
 		if err != nil {
 			return nil, errors.Wrapf(err, errors.ErrConfiguration, "buildTLSConfig",

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -206,18 +207,17 @@ func (e *errorStateStorage) SaveState(ctx context.Context, state *LoginState) er
 	return e.saveErr
 }
 
-func (e *errorStateStorage) GetState(ctx context.Context, token string) (*LoginState, error) {
+func (e *errorStateStorage) TakeState(ctx context.Context, token string) (*LoginState, error) {
 	if e.getErr != nil {
 		return nil, e.getErr
+	}
+	if e.deleteErr != nil {
+		return nil, e.deleteErr
 	}
 	if e.state != nil {
 		return e.state, nil
 	}
 	return nil, ErrStateNotFound
-}
-
-func (e *errorStateStorage) DeleteState(ctx context.Context, token string) error {
-	return e.deleteErr
 }
 
 func (e *errorStateStorage) CleanupExpired(ctx context.Context) (int, error) {
@@ -250,6 +250,7 @@ func setupTestFederationManager(t *testing.T) (*DefaultFederationManager, *Memor
 		WithFederationAuditLogger(auditLogger),
 		WithClientCacheTTL(1*time.Hour),
 		WithStateExpiry(5*time.Minute),
+		WithFederationLinkTargetGuard(accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}}),
 	)
 	if err != nil {
 		t.Fatalf("failed to create federation manager: %v", err)
@@ -258,27 +259,155 @@ func setupTestFederationManager(t *testing.T) (*DefaultFederationManager, *Memor
 	return manager, providerStorage, linkStorage, stateStorage, identityStore, auditLogger
 }
 
+// TestGetOAuthConfig_ConcurrentDiscovery runs discovery-built configs while
+// another goroutine invalidates the client cache: getOAuthConfig must return
+// the config it built, never a map entry read after the lock was released.
+func TestGetOAuthConfig_ConcurrentDiscovery(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/.well-known/openid-configuration" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(OIDCDiscoveryDocument{
+			Issuer:                srv.URL,
+			AuthorizationEndpoint: srv.URL + "/authorize",
+			TokenEndpoint:         srv.URL + "/token",
+			JwksURI:               srv.URL + "/jwks",
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	manager, _, _, _, _, _ := setupTestFederationManager(t)
+	provider := &ExternalProvider{
+		ID:        "concurrent-discovery",
+		TenantID:  "tenant-a",
+		Type:      ProviderTypeOIDC,
+		IssuerURL: srv.URL,
+		ClientID:  "client",
+	}
+
+	stop := make(chan struct{})
+	invalidated := make(chan struct{})
+	go func() {
+		defer close(invalidated)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				manager.invalidateClientCache(provider.TenantID, provider.ID)
+			}
+		}
+	}()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				cfg, err := manager.getOAuthConfig(context.Background(), provider)
+				if err != nil {
+					errs <- err
+					return
+				}
+				if cfg == nil {
+					errs <- errors.New("nil config")
+					return
+				}
+				if cfg.Endpoint.AuthURL != srv.URL+"/authorize" || cfg.Endpoint.TokenURL != srv.URL+"/token" {
+					errs <- fmt.Errorf("endpoints = %q, %q", cfg.Endpoint.AuthURL, cfg.Endpoint.TokenURL)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(stop)
+	<-invalidated
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+}
+
+// TestProviderValidate_UnusableDomainRejected: an allowlist entry the login
+// check can never match is rejected, with or without linking.
+func TestProviderValidate_UnusableDomainRejected(t *testing.T) {
+	ctx := context.Background()
+	newProvider := func(id string, linking bool, domains []string) *ExternalProvider {
+		p := &ExternalProvider{
+			ID:                  id,
+			TenantID:            "tenant-a",
+			Name:                id,
+			Type:                ProviderTypeOIDC,
+			Enabled:             true,
+			ClientID:            "client",
+			IssuerURL:           "https://idp.example",
+			AllowLinking:        linking,
+			AllowedEmailDomains: domains,
+		}
+		p.ApplyDefaults()
+		return p
+	}
+
+	for _, bad := range []string{"exa mple.com", "bad/domain"} {
+		for _, linking := range []bool{true, false} {
+			name := fmt.Sprintf("%q linking=%v", bad, linking)
+			t.Run(name, func(t *testing.T) {
+				manager, _, _, _, _, _ := setupTestFederationManager(t)
+				err := manager.RegisterProvider(ctx, newProvider("p", linking, []string{bad}))
+				if !errors.Is(err, ErrProviderInvalid) {
+					t.Fatalf("RegisterProvider error = %v, want ErrProviderInvalid", err)
+				}
+				if err := manager.RegisterProvider(ctx, newProvider("p", false, []string{"acme.com"})); err != nil {
+					t.Fatalf("register valid provider: %v", err)
+				}
+				err = manager.UpdateProvider(ctx, newProvider("p", linking, []string{"acme.com", bad}))
+				if !errors.Is(err, ErrProviderInvalid) {
+					t.Fatalf("UpdateProvider error = %v, want ErrProviderInvalid", err)
+				}
+			})
+		}
+	}
+
+	t.Run("valid domain", func(t *testing.T) {
+		manager, _, _, _, _, _ := setupTestFederationManager(t)
+		if err := manager.RegisterProvider(ctx, newProvider("p", true, []string{"acme.com"})); err != nil {
+			t.Fatalf("RegisterProvider: %v", err)
+		}
+		if err := manager.UpdateProvider(ctx, withReadVersion(t, manager, newProvider("p", true, []string{"acme.com"}))); err != nil {
+			t.Fatalf("UpdateProvider: %v", err)
+		}
+	})
+}
+
 // createTestProvider creates a valid test provider.
 func createTestProvider(tenantID, name string) *ExternalProvider {
 	return &ExternalProvider{
-		TenantID:      tenantID,
-		Name:          name,
-		Type:          ProviderTypeOIDC,
-		Enabled:       true,
-		ClientID:      "test-client-id",
-		ClientSecret:  "test-client-secret",
-		IssuerURL:     "https://auth.example.com",
-		AuthURL:       "https://auth.example.com/authorize",
-		TokenURL:      "https://auth.example.com/token",
-		UserInfoURL:   "https://auth.example.com/userinfo",
-		Scopes:        []string{"openid", "email", "profile"},
-		AutoProvision: true,
-		AllowLinking:  true,
+		TenantID:            tenantID,
+		Name:                name,
+		Type:                ProviderTypeOIDC,
+		Enabled:             true,
+		ClientID:            "test-client-id",
+		ClientSecret:        "test-client-secret",
+		IssuerURL:           "https://auth.example.com",
+		AuthURL:             "https://auth.example.com/authorize",
+		TokenURL:            "https://auth.example.com/token",
+		UserInfoURL:         "https://auth.example.com/userinfo",
+		Scopes:              []string{"openid", "email", "profile"},
+		AutoProvision:       true,
+		AllowLinking:        true,
+		AllowedEmailDomains: []string{"example.com"},
 	}
 }
 
 // TestNewFederationManager tests the federation manager constructor.
 func TestNewFederationManager(t *testing.T) {
+	t.Parallel()
 	t.Run("success with all options", func(t *testing.T) {
 		providerStorage := NewMemoryProviderStorage()
 		linkStorage := NewMemoryFederationStorage()
@@ -387,6 +516,7 @@ func TestNewFederationManager(t *testing.T) {
 
 // TestRegisterProvider tests the RegisterProvider method.
 func TestRegisterProvider(t *testing.T) {
+	t.Parallel()
 	testCases := []struct {
 		name        string
 		provider    *ExternalProvider
@@ -466,6 +596,7 @@ func TestRegisterProvider(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			manager, providerStorage, _, _, _, _ := setupTestFederationManager(t)
 			ctx := context.Background()
 
@@ -502,6 +633,7 @@ func TestRegisterProvider(t *testing.T) {
 
 // TestGetProvider tests the GetProvider method.
 func TestGetProvider(t *testing.T) {
+	t.Parallel()
 	testCases := []struct {
 		name        string
 		tenantID    string
@@ -547,6 +679,7 @@ func TestGetProvider(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			manager, providerStorage, _, _, _, _ := setupTestFederationManager(t)
 			ctx := context.Background()
 
@@ -581,6 +714,7 @@ func TestGetProvider(t *testing.T) {
 
 // TestGetProviderByName tests the GetProviderByName method.
 func TestGetProviderByName(t *testing.T) {
+	t.Parallel()
 	testCases := []struct {
 		name         string
 		tenantID     string
@@ -625,6 +759,7 @@ func TestGetProviderByName(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			manager, providerStorage, _, _, _, _ := setupTestFederationManager(t)
 			ctx := context.Background()
 
@@ -655,6 +790,7 @@ func TestGetProviderByName(t *testing.T) {
 
 // TestUpdateProvider tests the UpdateProvider method.
 func TestUpdateProvider(t *testing.T) {
+	t.Parallel()
 	testCases := []struct {
 		name        string
 		setup       func(*DefaultFederationManager, *MemoryProviderStorage) *ExternalProvider
@@ -728,12 +864,17 @@ func TestUpdateProvider(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			manager, providerStorage, _, _, _, _ := setupTestFederationManager(t)
 			ctx := context.Background()
 
 			provider := tc.setup(manager, providerStorage)
 			if tc.update != nil {
 				tc.update(provider)
+			}
+			// The update carries the version its caller read.
+			if stored, err := providerStorage.GetProvider(ctx, provider.TenantID, provider.ID); err == nil {
+				provider.Created, provider.Updated = stored.Created, stored.Updated
 			}
 
 			err := manager.UpdateProvider(ctx, provider)
@@ -756,6 +897,7 @@ func TestUpdateProvider(t *testing.T) {
 
 // TestDeleteProvider tests the DeleteProvider method.
 func TestDeleteProvider(t *testing.T) {
+	t.Parallel()
 	testCases := []struct {
 		name        string
 		tenantID    string
@@ -801,6 +943,7 @@ func TestDeleteProvider(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			manager, providerStorage, _, _, _, _ := setupTestFederationManager(t)
 			ctx := context.Background()
 
@@ -809,7 +952,7 @@ func TestDeleteProvider(t *testing.T) {
 				providerID = tc.setup(manager, providerStorage)
 			}
 
-			err := manager.DeleteProvider(ctx, tc.tenantID, providerID)
+			err := manager.DeleteProvider(withRolesAssign(ctx), tc.tenantID, providerID)
 
 			if tc.wantErr {
 				if err == nil {
@@ -832,6 +975,7 @@ func TestDeleteProvider(t *testing.T) {
 
 // TestListProviders tests the ListProviders method.
 func TestListProviders(t *testing.T) {
+	t.Parallel()
 	testCases := []struct {
 		name          string
 		tenantID      string
@@ -888,6 +1032,7 @@ func TestListProviders(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			manager, providerStorage, _, _, _, _ := setupTestFederationManager(t)
 			ctx := context.Background()
 
@@ -915,6 +1060,7 @@ func TestListProviders(t *testing.T) {
 
 // TestBeginLogin tests the BeginLogin method.
 func TestBeginLogin(t *testing.T) {
+	t.Parallel()
 	testCases := []struct {
 		name         string
 		tenantID     string
@@ -978,6 +1124,7 @@ func TestBeginLogin(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			manager, providerStorage, _, _, _, _ := setupTestFederationManager(t)
 			ctx := context.Background()
 
@@ -1018,6 +1165,7 @@ func TestBeginLogin(t *testing.T) {
 
 // TestHandleCallback tests the HandleCallback method.
 func TestHandleCallback(t *testing.T) {
+	t.Parallel()
 	testCases := []struct {
 		name        string
 		stateToken  string
@@ -1074,6 +1222,7 @@ func TestHandleCallback(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			manager, providerStorage, _, stateStorage, _, _ := setupTestFederationManager(t)
 			ctx := context.Background()
 
@@ -1104,8 +1253,49 @@ func TestHandleCallback(t *testing.T) {
 	}
 }
 
+// TestHandleCallback_ExpiredStateIsRefusedAndConsumed pins the expiry guard
+// HandleCallback owns now that TakeState returns expired records: the first
+// callback is refused as expired before any provider lookup, and the state is
+// consumed, so a second callback with it finds nothing. Both state stores.
+func TestHandleCallback_ExpiredStateIsRefusedAndConsumed(t *testing.T) {
+	stores := map[string]func() StateStorage{
+		"memory":  func() StateStorage { return NewMemoryStateStorage() },
+		"backend": func() StateStorage { return NewBackendStateStorage(newRoutingTestKV(), nil) },
+	}
+	for name, newStore := range stores {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			states := newStore()
+			manager, providers := newOneTimeUseFederationManager(t, states)
+			state := &LoginState{
+				Nonce:      "expired-state",
+				TenantID:   "acme",
+				ProviderID: "provider-1",
+				ExpiresAt:  time.Now().Add(-time.Hour),
+			}
+			if err := states.SaveState(ctx, state); err != nil {
+				t.Fatalf("SaveState: %v", err)
+			}
+
+			if _, err := manager.HandleCallback(ctx, state.Nonce, "auth-code"); !errors.Is(err, ErrFederationStateExpired) {
+				t.Fatalf("first callback with an expired state: got %v, want ErrFederationStateExpired", err)
+			}
+			if n := providers.lookups.Load(); n != 0 {
+				t.Fatalf("an expired state reached the provider lookup %d times, want 0", n)
+			}
+			if _, err := manager.HandleCallback(ctx, state.Nonce, "auth-code"); !errors.Is(err, ErrFederationStateNotFound) {
+				t.Fatalf("second callback with the same expired state: got %v, want ErrFederationStateNotFound", err)
+			}
+			if n := providers.lookups.Load(); n != 0 {
+				t.Fatalf("a consumed state reached the provider lookup %d times, want 0", n)
+			}
+		})
+	}
+}
+
 // TestLinkAccount tests the LinkAccount method.
 func TestLinkAccount(t *testing.T) {
+	t.Parallel()
 	testCases := []struct {
 		name          string
 		userID        uint64
@@ -1212,6 +1402,7 @@ func TestLinkAccount(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			manager, providerStorage, linkStorage, _, identityStore, _ := setupTestFederationManager(t)
 			ctx := context.Background()
 
@@ -1245,6 +1436,7 @@ func TestLinkAccount(t *testing.T) {
 
 // TestUnlinkAccount tests the UnlinkAccount method.
 func TestUnlinkAccount(t *testing.T) {
+	t.Parallel()
 	testCases := []struct {
 		name        string
 		userID      uint64
@@ -1335,6 +1527,7 @@ func TestUnlinkAccount(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			manager, providerStorage, linkStorage, _, identityStore, _ := setupTestFederationManager(t)
 			ctx := context.Background()
 
@@ -1370,8 +1563,51 @@ func TestUnlinkAccount(t *testing.T) {
 	}
 }
 
+// TestUnlinkAccount_KeepsLinkOfAnotherTenant: user IDs are unique only
+// within a tenant, so a link of another tenant with the same user ID and
+// provider ID must survive an unlink in this tenant.
+func TestUnlinkAccount_KeepsLinkOfAnotherTenant(t *testing.T) {
+	manager, providerStorage, linkStorage, _, identityStore, _ := setupTestFederationManager(t)
+	ctx := context.Background()
+
+	user, err := identityStore.CreateUser(ctx, "acme", CreateUserOptions{
+		ID:       "user-123",
+		Email:    "user@example.com",
+		Username: "testuser",
+	})
+	require.NoError(t, err)
+
+	provider := createTestProvider("acme", "okta")
+	provider.ID = "provider-123"
+	require.NoError(t, providerStorage.CreateProvider(ctx, provider))
+
+	require.NoError(t, linkStorage.CreateLink(ctx, &FederatedIdentity{
+		ID:         "link-acme",
+		UserID:     user.ID,
+		TenantID:   "acme",
+		ProviderID: provider.ID,
+		ExternalID: "external-acme",
+	}))
+	require.NoError(t, linkStorage.CreateLink(ctx, &FederatedIdentity{
+		ID:         "link-globex",
+		UserID:     user.ID,
+		TenantID:   "globex",
+		ProviderID: provider.ID,
+		ExternalID: "external-globex",
+	}))
+
+	require.NoError(t, manager.UnlinkAccount(ctx, user.ID, "acme", provider.ID))
+
+	_, err = linkStorage.GetLink(ctx, "link-acme")
+	assert.ErrorIs(t, err, ErrLinkNotFound, "the link of the unlinking tenant is removed")
+	kept, err := linkStorage.GetLink(ctx, "link-globex")
+	require.NoError(t, err, "a link of another tenant must survive the unlink")
+	assert.Equal(t, "globex", kept.TenantID)
+}
+
 // TestGetUserLinks tests the GetUserLinks method.
 func TestGetUserLinks(t *testing.T) {
+	t.Parallel()
 	testCases := []struct {
 		name          string
 		userID        uint64
@@ -1479,6 +1715,7 @@ func TestGetUserLinks(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			manager, providerStorage, linkStorage, _, identityStore, _ := setupTestFederationManager(t)
 			ctx := context.Background()
 
@@ -1510,6 +1747,7 @@ func TestGetUserLinks(t *testing.T) {
 
 // TestOAuthClientCache tests the OAuth client caching functionality.
 func TestOAuthClientCache(t *testing.T) {
+	t.Parallel()
 	t.Run("cache hit", func(t *testing.T) {
 		manager, providerStorage, _, _, _, _ := setupTestFederationManager(t)
 		ctx := context.Background()
@@ -1525,9 +1763,7 @@ func TestOAuthClientCache(t *testing.T) {
 		}
 
 		// Verify cache entry exists
-		manager.clientCacheMu.RLock()
-		_, cached := manager.clientCache[provider.ID]
-		manager.clientCacheMu.RUnlock()
+		cached, _ := cachedForProvider(manager, provider.TenantID, provider.ID)
 
 		if !cached {
 			t.Error("expected OAuth config to be cached")
@@ -1553,12 +1789,10 @@ func TestOAuthClientCache(t *testing.T) {
 
 		// Update provider
 		provider.ClientSecret = "new-secret"
-		_ = manager.UpdateProvider(ctx, provider)
+		_ = manager.UpdateProvider(ctx, withReadVersion(t, manager, provider))
 
 		// Verify cache was invalidated
-		manager.clientCacheMu.RLock()
-		_, cached := manager.clientCache[provider.ID]
-		manager.clientCacheMu.RUnlock()
+		cached, _ := cachedForProvider(manager, provider.TenantID, provider.ID)
 
 		if cached {
 			t.Error("expected cache to be invalidated after update")
@@ -1577,12 +1811,10 @@ func TestOAuthClientCache(t *testing.T) {
 		_, _ = manager.BeginLogin(ctx, "tenant1", "okta", "https://app.example.com/callback")
 
 		// Delete provider
-		_ = manager.DeleteProvider(ctx, "tenant1", provider.ID)
+		_ = manager.DeleteProvider(withRolesAssign(ctx), "tenant1", provider.ID)
 
 		// Verify cache was invalidated
-		manager.clientCacheMu.RLock()
-		_, cached := manager.clientCache[provider.ID]
-		manager.clientCacheMu.RUnlock()
+		cached, _ := cachedForProvider(manager, provider.TenantID, provider.ID)
 
 		if cached {
 			t.Error("expected cache to be invalidated after delete")
@@ -1592,6 +1824,7 @@ func TestOAuthClientCache(t *testing.T) {
 
 // TestOIDCDiscovery tests the OIDC discovery functionality.
 func TestOIDCDiscovery(t *testing.T) {
+	t.Parallel()
 	t.Run("success", func(t *testing.T) {
 		discoveryDoc := &OIDCDiscoveryDocument{
 			Issuer:                "https://auth.example.com",
@@ -1680,6 +1913,7 @@ func TestOIDCDiscovery(t *testing.T) {
 
 // TestExtractClaim tests the extractClaim helper method.
 func TestExtractClaim(t *testing.T) {
+	t.Parallel()
 	manager, _, _, _, _, _ := setupTestFederationManager(t)
 
 	testCases := []struct {
@@ -1738,6 +1972,7 @@ func TestExtractClaim(t *testing.T) {
 
 // TestDecodeJWTPayload tests the post-verification payload decoder.
 func TestDecodeJWTPayload(t *testing.T) {
+	t.Parallel()
 	t.Run("success", func(t *testing.T) {
 		// Create a valid JWT structure (header.payload.signature)
 		claims := map[string]interface{}{
@@ -1784,6 +2019,7 @@ func TestDecodeJWTPayload(t *testing.T) {
 
 // TestAuditLogging tests that audit events are logged correctly.
 func TestAuditLogging(t *testing.T) {
+	t.Parallel()
 	t.Run("register provider logs event", func(t *testing.T) {
 		manager, _, _, _, _, auditLogger := setupTestFederationManager(t)
 		ctx := context.Background()
@@ -1820,7 +2056,7 @@ func TestAuditLogging(t *testing.T) {
 		auditLogger.clearEvents()
 
 		provider.Enabled = false
-		_ = manager.UpdateProvider(ctx, provider)
+		_ = manager.UpdateProvider(ctx, withReadVersion(t, manager, provider))
 
 		events := auditLogger.getEvents()
 		found := false
@@ -1846,7 +2082,7 @@ func TestAuditLogging(t *testing.T) {
 		// Clear existing events
 		auditLogger.clearEvents()
 
-		_ = manager.DeleteProvider(ctx, "tenant1", provider.ID)
+		_ = manager.DeleteProvider(withRolesAssign(ctx), "tenant1", provider.ID)
 
 		events := auditLogger.getEvents()
 		found := false
@@ -1905,6 +2141,7 @@ func TestAuditLogging(t *testing.T) {
 
 // TestGenerateSecureNonce tests the generateSecureNonce function.
 func TestGenerateSecureNonce(t *testing.T) {
+	t.Parallel()
 	t.Run("generates correct length", func(t *testing.T) {
 		nonce, err := generateSecureNonce(32)
 		if err != nil {
@@ -1934,6 +2171,7 @@ func TestGenerateSecureNonce(t *testing.T) {
 
 // TestFederationManagerWithErrorStorage tests error handling with failing storage.
 func TestFederationManagerWithErrorStorage(t *testing.T) {
+	t.Parallel()
 	t.Run("register provider storage error", func(t *testing.T) {
 		providerStorage := &errorProviderStorage{
 			createErr:    errors.New("storage error"),
@@ -2073,6 +2311,7 @@ func TestFederationManagerWithErrorStorage(t *testing.T) {
 
 // TestFederationManagerWithNilAuditLogger tests that operations work without audit logger.
 func TestFederationManagerWithNilAuditLogger(t *testing.T) {
+	t.Parallel()
 	providerStorage := NewMemoryProviderStorage()
 	linkStorage := NewMemoryFederationStorage()
 	stateStorage := NewMemoryStateStorage()
@@ -2099,12 +2338,12 @@ func TestFederationManagerWithNilAuditLogger(t *testing.T) {
 	}
 
 	provider.Enabled = false
-	err = manager.UpdateProvider(ctx, provider)
+	err = manager.UpdateProvider(ctx, withReadVersion(t, manager, provider))
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
 
-	err = manager.DeleteProvider(ctx, "tenant1", provider.ID)
+	err = manager.DeleteProvider(withRolesAssign(ctx), "tenant1", provider.ID)
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
@@ -2112,6 +2351,7 @@ func TestFederationManagerWithNilAuditLogger(t *testing.T) {
 
 // TestFederationManagerOptions tests individual option functions.
 func TestFederationManagerOptions(t *testing.T) {
+	t.Parallel()
 	t.Run("WithFederationHTTPClient", func(t *testing.T) {
 		client := &http.Client{Timeout: 30 * time.Second}
 		providerStorage := NewMemoryProviderStorage()
@@ -2162,6 +2402,7 @@ func TestFederationManagerOptions(t *testing.T) {
 
 // TestExternalProviderValidation tests ExternalProvider.Validate method.
 func TestExternalProviderValidation(t *testing.T) {
+	t.Parallel()
 	testCases := []struct {
 		name        string
 		provider    *ExternalProvider
@@ -2237,6 +2478,7 @@ func TestExternalProviderValidation(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			err := tc.provider.Validate()
 			if tc.wantErr {
 				if err == nil {
@@ -2256,6 +2498,7 @@ func TestExternalProviderValidation(t *testing.T) {
 
 // TestExternalProviderApplyDefaults tests ExternalProvider.ApplyDefaults method.
 func TestExternalProviderApplyDefaults(t *testing.T) {
+	t.Parallel()
 	t.Run("applies defaults to empty provider", func(t *testing.T) {
 		provider := &ExternalProvider{}
 		provider.ApplyDefaults()
@@ -2298,6 +2541,7 @@ func TestExternalProviderApplyDefaults(t *testing.T) {
 
 // TestFederatedIdentityValidation tests FederatedIdentity.Validate method.
 func TestFederatedIdentityValidation(t *testing.T) {
+	t.Parallel()
 	testCases := []struct {
 		name        string
 		identity    *FederatedIdentity
@@ -2374,6 +2618,7 @@ func TestFederatedIdentityValidation(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			err := tc.identity.Validate()
 			if tc.wantErr {
 				if err == nil {
@@ -2393,6 +2638,7 @@ func TestFederatedIdentityValidation(t *testing.T) {
 
 // TestFederationCallbackStateValidation tests FederationCallbackState.Validate method.
 func TestFederationCallbackStateValidation(t *testing.T) {
+	t.Parallel()
 	testCases := []struct {
 		name        string
 		state       *FederationCallbackState
@@ -2453,6 +2699,7 @@ func TestFederationCallbackStateValidation(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			err := tc.state.Validate()
 			if tc.wantErr {
 				if err == nil {
@@ -2472,6 +2719,7 @@ func TestFederationCallbackStateValidation(t *testing.T) {
 
 // TestFederationCallbackStateIsExpired tests FederationCallbackState.IsExpired method.
 func TestFederationCallbackStateIsExpired(t *testing.T) {
+	t.Parallel()
 	t.Run("not expired", func(t *testing.T) {
 		state := &FederationCallbackState{
 			ExpiresAt: time.Now().Add(5 * time.Minute),
@@ -2493,6 +2741,7 @@ func TestFederationCallbackStateIsExpired(t *testing.T) {
 
 // TestClaimMappingsApplyDefaults tests ClaimMappings.ApplyDefaults method.
 func TestClaimMappingsApplyDefaults(t *testing.T) {
+	t.Parallel()
 	t.Run("applies defaults to empty mappings", func(t *testing.T) {
 		mappings := &ClaimMappings{}
 		mappings.ApplyDefaults()
@@ -2556,6 +2805,7 @@ func makeOAuth2Token(accessToken, idToken string) *oauth2.Token {
 }
 
 func TestExtractClaims_UnsignedIDTokenRejected(t *testing.T) {
+	t.Parallel()
 	// Regression: the legacy parseIDToken base64-decoded the ID-token payload
 	// WITHOUT verifying the signature. extractClaims must now fail closed when
 	// the ID token cannot be verified against the provider JWKS — there is no
@@ -2582,6 +2832,7 @@ func TestExtractClaims_UnsignedIDTokenRejected(t *testing.T) {
 }
 
 func TestExtractClaims_NoIDToken_FetchesUserInfo(t *testing.T) {
+	t.Parallel()
 	userInfoClaims := map[string]interface{}{
 		"sub":   "ext-user-456",
 		"email": "ext@example.com",
@@ -2617,6 +2868,7 @@ func TestExtractClaims_NoIDToken_FetchesUserInfo(t *testing.T) {
 }
 
 func TestExtractClaims_NoUserInfoURL_Error(t *testing.T) {
+	t.Parallel()
 	manager, _, _, _, _, _ := setupTestFederationManager(t)
 	ctx := context.Background()
 
@@ -2633,6 +2885,7 @@ func TestExtractClaims_NoUserInfoURL_Error(t *testing.T) {
 }
 
 func TestExtractClaims_UserInfoBadStatus(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 	}))
@@ -2655,6 +2908,7 @@ func TestExtractClaims_UserInfoBadStatus(t *testing.T) {
 }
 
 func TestExtractClaims_UserInfoInvalidJSON(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -2684,6 +2938,7 @@ func TestExtractClaims_UserInfoInvalidJSON(t *testing.T) {
 // =============================================================================
 
 func TestProcessAuthentication_ExistingLink(t *testing.T) {
+	t.Parallel()
 	manager, _, linkStorage, _, identityStore, _ := setupTestFederationManager(t)
 	ctx := context.Background()
 
@@ -2730,13 +2985,15 @@ func TestProcessAuthentication_ExistingLink(t *testing.T) {
 }
 
 func TestProcessAuthentication_LinkByEmail(t *testing.T) {
-	manager, _, _, _, identityStore, _ := setupTestFederationManager(t)
+	t.Parallel()
+	manager, providerStorage, _, _, identityStore, _ := setupTestFederationManager(t)
 	ctx := context.Background()
 
 	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
-		Email:    "linkable@example.com",
-		Username: "linkable-user",
-		Name:     "Linkable User",
+		Lifecycle: LifecycleActive,
+		Email:     "linkable@example.com",
+		Username:  "linkable-user",
+		Name:      "Linkable User",
 	})
 	require.NoError(t, err)
 
@@ -2744,6 +3001,8 @@ func TestProcessAuthentication_LinkByEmail(t *testing.T) {
 	provider.ApplyDefaults()
 	provider.ID = "provider-link"
 	provider.AllowLinking = true
+	provider.AllowedEmailDomains = []string{"example.com"}
+	provider = persistTestProvider(t, providerStorage, provider)
 
 	claims := map[string]interface{}{
 		"sub":            "new-ext-id",
@@ -2766,7 +3025,8 @@ func TestProcessAuthentication_LinkByEmail(t *testing.T) {
 }
 
 func TestProcessAuthentication_JITProvision(t *testing.T) {
-	manager, _, _, _, _, _ := setupTestFederationManager(t)
+	t.Parallel()
+	manager, providerStorage, _, _, _, _ := setupTestFederationManager(t)
 	ctx := context.Background()
 
 	provider := createTestProvider("tenant1", "okta")
@@ -2774,6 +3034,7 @@ func TestProcessAuthentication_JITProvision(t *testing.T) {
 	provider.ID = "provider-jit"
 	provider.AutoProvision = true
 	provider.AllowLinking = false
+	provider = persistTestProvider(t, providerStorage, provider)
 
 	claims := map[string]interface{}{
 		"sub":            "brand-new-user",
@@ -2796,6 +3057,7 @@ func TestProcessAuthentication_JITProvision(t *testing.T) {
 }
 
 func TestProcessAuthentication_NoExternalID(t *testing.T) {
+	t.Parallel()
 	manager, _, _, _, _, _ := setupTestFederationManager(t)
 	ctx := context.Background()
 
@@ -2819,6 +3081,7 @@ func TestProcessAuthentication_NoExternalID(t *testing.T) {
 }
 
 func TestProcessAuthentication_JITDisabled(t *testing.T) {
+	t.Parallel()
 	manager, _, _, _, _, _ := setupTestFederationManager(t)
 	ctx := context.Background()
 
@@ -2849,6 +3112,7 @@ func TestProcessAuthentication_JITDisabled(t *testing.T) {
 // =============================================================================
 
 func TestProvisionUser_Success(t *testing.T) {
+	t.Parallel()
 	manager, _, _, _, _, _ := setupTestFederationManager(t)
 	ctx := context.Background()
 
@@ -2865,6 +3129,7 @@ func TestProvisionUser_Success(t *testing.T) {
 }
 
 func TestProvisionUser_NoEmail_Error(t *testing.T) {
+	t.Parallel()
 	manager, _, _, _, _, _ := setupTestFederationManager(t)
 	ctx := context.Background()
 
@@ -2880,6 +3145,7 @@ func TestProvisionUser_NoEmail_Error(t *testing.T) {
 }
 
 func TestProvisionUser_LongUsername_Truncated(t *testing.T) {
+	t.Parallel()
 	manager, _, _, _, _, _ := setupTestFederationManager(t)
 	ctx := context.Background()
 
@@ -2903,6 +3169,7 @@ func TestProvisionUser_LongUsername_Truncated(t *testing.T) {
 // TestProvisionUser_WithDefaultRoles: DefaultRoles is the whole provisioning
 // grant. quicbaas keeps no groups, so there is nothing else to join.
 func TestProvisionUser_WithDefaultRoles(t *testing.T) {
+	t.Parallel()
 	manager, _, _, _, identityStore, _ := setupTestFederationManager(t)
 	ctx := context.Background()
 
@@ -2940,6 +3207,7 @@ func TestProvisionUser_WithDefaultRoles(t *testing.T) {
 // =============================================================================
 
 func TestGenerateTokenResult_WithoutOIDCProvider(t *testing.T) {
+	t.Parallel()
 	manager, _, _, _, identityStore, _ := setupTestFederationManager(t)
 	ctx := context.Background()
 
@@ -2967,6 +3235,7 @@ func TestGenerateTokenResult_WithoutOIDCProvider(t *testing.T) {
 }
 
 func TestGenerateTokenResult_Provisioned(t *testing.T) {
+	t.Parallel()
 	manager, _, _, _, identityStore, _ := setupTestFederationManager(t)
 	ctx := context.Background()
 
@@ -2996,6 +3265,7 @@ func TestGenerateTokenResult_Provisioned(t *testing.T) {
 // =============================================================================
 
 func TestLogAuthEvent_Success(t *testing.T) {
+	t.Parallel()
 	manager, _, _, _, _, auditLogger := setupTestFederationManager(t)
 	ctx := context.Background()
 
@@ -3015,6 +3285,7 @@ func TestLogAuthEvent_Success(t *testing.T) {
 }
 
 func TestLogAuthEvent_Failure_WithDetails(t *testing.T) {
+	t.Parallel()
 	manager, _, _, _, _, auditLogger := setupTestFederationManager(t)
 	ctx := context.Background()
 
@@ -3034,6 +3305,7 @@ func TestLogAuthEvent_Failure_WithDetails(t *testing.T) {
 }
 
 func TestLogAuthEvent_NilAuditLogger(t *testing.T) {
+	t.Parallel()
 	manager, _, _, _, _, _ := setupTestFederationManager(t)
 	manager.auditLogger = nil
 	ctx := context.Background()
@@ -3047,6 +3319,7 @@ func TestLogAuthEvent_NilAuditLogger(t *testing.T) {
 // =============================================================================
 
 func TestMarkExportFailed_Success(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -3060,7 +3333,7 @@ func TestMarkExportFailed_Success(t *testing.T) {
 
 	manager.markExportFailed(exportReq.ID, "test failure reason")
 
-	updated, err := manager.GetExportStatus(ctx, exportReq.ID)
+	updated, err := manager.GetExportStatus(tenantCtx(tenantID), exportReq.ID)
 	require.NoError(t, err)
 	assert.Equal(t, DataExportStatusFailed, updated.Status)
 	assert.Equal(t, "test failure reason", updated.ErrorMessage)
@@ -3068,6 +3341,7 @@ func TestMarkExportFailed_Success(t *testing.T) {
 }
 
 func TestMarkExportFailed_NonexistentExport(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 
 	// Should not panic on a nonexistent export
@@ -3075,11 +3349,15 @@ func TestMarkExportFailed_NonexistentExport(t *testing.T) {
 }
 
 // =============================================================================
-// GDPR: markDeletionFailed tests
+// GDPR: a failed deletion is recorded failed
 // =============================================================================
 
+// TestMarkDeletionFailed_Success: a deletion whose erasure fails is recorded
+// failed, with the erasure's error and a completion time.
 func TestMarkDeletionFailed_Success(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
+	manager.deps.SessionStorage = &failingSessionListStorage{SessionStorage: manager.deps.SessionStorage}
 	ctx := context.Background()
 
 	tenantID := "tenant-mark-deletion"
@@ -3090,18 +3368,88 @@ func TestMarkDeletionFailed_Success(t *testing.T) {
 	delReq, err := manager.RequestDeletion(ctx, tenantID, userID, userID, "test reason", nil, nil, 30)
 	require.NoError(t, err)
 
-	manager.markDeletionFailed(delReq.ID, "test deletion failure")
+	_, err = manager.processDeletion(ctx, delReq.ID, time.Now().AddDate(0, 0, 31), false)
+	require.Error(t, err)
 
 	updated, err := manager.deps.DeletionStorage.GetDeletionRequest(ctx, delReq.ID)
 	require.NoError(t, err)
 	assert.Equal(t, DeletionStatusFailed, updated.Status)
-	assert.Equal(t, "test deletion failure", updated.ErrorMessage)
+	assert.Contains(t, updated.ErrorMessage, errInjectedSessionList.Error())
 	assert.NotNil(t, updated.CompletedAt)
 }
 
+// TestMarkDeletionFailed_NonexistentDeletion: processing an unknown deletion
+// id reports the lookup failure without a panic and writes nothing.
 func TestMarkDeletionFailed_NonexistentDeletion(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 
-	// Should not panic on a nonexistent deletion
-	manager.markDeletionFailed("nonexistent-deletion-id", "should not crash")
+	summary, err := manager.ProcessDeletion(context.Background(), "nonexistent-deletion-id")
+	require.Error(t, err)
+	assert.Nil(t, summary)
+	_, err = manager.deps.DeletionStorage.GetDeletionRequest(context.Background(), "nonexistent-deletion-id")
+	assert.Error(t, err, "processing an unknown id must not create a deletion request")
+}
+
+// TestHandleCallback_RefusesReplacedProviderBeforeExchange checks that a login
+// state carries the Created time of the provider BeginLogin used, and that the
+// callback refuses a provider replaced under the same ID before it sends the
+// authorization code to the token endpoint.
+func TestHandleCallback_RefusesReplacedProviderBeforeExchange(t *testing.T) {
+	ctx := context.Background()
+	m, ps, _, ss, _, _ := setupTestFederationManager(t)
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+
+	provider := createTestProvider("tenant1", "okta")
+	provider.ID = "provider-123"
+	provider.TokenURL = srv.URL
+	provider.Created = time.Now().Add(-time.Minute).UTC()
+	require.NoError(t, ps.CreateProvider(ctx, provider))
+
+	saveState := func(t *testing.T, nonce string, created time.Time) {
+		t.Helper()
+		require.NoError(t, ss.SaveState(ctx, &FederationCallbackState{
+			Nonce:           nonce,
+			ProviderID:      provider.ID,
+			ProviderCreated: created,
+			TenantID:        "tenant1",
+			RedirectURI:     "https://app.example.com/callback",
+			ExpiresAt:       time.Now().Add(5 * time.Minute),
+			OIDCNonce:       "n",
+		}))
+	}
+
+	saveState(t, "s1", provider.Created.Add(-time.Hour))
+	_, err := m.HandleCallback(ctx, "s1", "code")
+	requireProviderChanged(t, err)
+	assert.Equal(t, int32(0), hits.Load(), "the code must not reach a replaced provider's token endpoint")
+
+	t.Run("BeginLogin records the provider Created time", func(t *testing.T) {
+		redirect, err := m.BeginLogin(ctx, "tenant1", "okta", "https://app.example.com/callback")
+		require.NoError(t, err)
+		stored, err := ps.GetProvider(ctx, "tenant1", provider.ID)
+		require.NoError(t, err)
+		state, err := ss.TakeState(ctx, redirect.State)
+		require.NoError(t, err)
+		require.False(t, state.ProviderCreated.IsZero())
+		assert.True(t, state.ProviderCreated.Equal(stored.Created),
+			"state ProviderCreated %v, provider Created %v", state.ProviderCreated, stored.Created)
+	})
+
+	t.Run("a state without ProviderCreated still reaches the exchange", func(t *testing.T) {
+		before := hits.Load()
+		saveState(t, "s-legacy", time.Time{})
+		_, err := m.HandleCallback(ctx, "s-legacy", "code")
+		require.Error(t, err)
+		var changed *ProviderChangedError
+		assert.False(t, errors.As(err, &changed))
+		// oauth2's auth-style auto-detection may try the endpoint twice.
+		assert.Greater(t, hits.Load(), before, "a legacy state must reach the token endpoint")
+	})
 }

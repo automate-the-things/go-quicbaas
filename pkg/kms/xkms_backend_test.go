@@ -614,57 +614,6 @@ func TestXKMSBackend_Close_MultipleCallsIdempotent(t *testing.T) {
 }
 
 // =============================================================================
-// Helper Function Tests: formatKeyID
-// =============================================================================
-
-func TestXKMSBackend_formatKeyID_WithPrefix(t *testing.T) {
-	backend := &XKMSBackend{
-		backendType: config.BackendTypeSoftware,
-		logger:      &mockLogger{},
-		metadata:    make(map[string]*KeyMetadata),
-	}
-
-	// formatKeyID now returns key ID as-is (no transformation)
-	result := backend.formatKeyID("software:encryption:aes256-gcm:my-key")
-	assert.Equal(t, "software:encryption:aes256-gcm:my-key", result)
-}
-
-func TestXKMSBackend_formatKeyID_WithoutPrefix(t *testing.T) {
-	backend := &XKMSBackend{
-		backendType: config.BackendTypeSoftware,
-		logger:      &mockLogger{},
-		metadata:    make(map[string]*KeyMetadata),
-	}
-
-	// formatKeyID now returns key ID as-is (matching how keys are stored with attrs.CN)
-	result := backend.formatKeyID("my-key")
-	assert.Equal(t, "my-key", result)
-}
-
-func TestXKMSBackend_formatKeyID_TPM2Backend(t *testing.T) {
-	backend := &XKMSBackend{
-		backendType: config.BackendTypeTPM2,
-		logger:      &mockLogger{},
-		metadata:    make(map[string]*KeyMetadata),
-	}
-
-	// formatKeyID returns key ID as-is regardless of backend type
-	result := backend.formatKeyID("my-key")
-	assert.Equal(t, "my-key", result)
-}
-
-func TestXKMSBackend_formatKeyID_PKCS11Backend(t *testing.T) {
-	backend := &XKMSBackend{
-		backendType: config.BackendTypePKCS11,
-		logger:      &mockLogger{},
-		metadata:    make(map[string]*KeyMetadata),
-	}
-
-	// formatKeyID returns key ID as-is regardless of backend type
-	result := backend.formatKeyID("my-key")
-	assert.Equal(t, "my-key", result)
-}
-
 // Helper Function Tests: buildFullKeyID
 // =============================================================================
 
@@ -697,7 +646,8 @@ func TestXKMSBackend_buildFullKeyID_ChaCha20(t *testing.T) {
 		metadata:    make(map[string]*KeyMetadata),
 	}
 
-	result := backend.buildFullKeyID("my-key", "CHACHA20-POLY1305")
+	alg := "CHACHA20-POLY1305"
+	result := backend.buildFullKeyID("my-key", alg)
 	assert.Equal(t, "software:encryption:chacha20-poly1305:my-key", result)
 }
 
@@ -915,7 +865,8 @@ func TestXKMSBackend_algorithmToKeyAttributes_ChaCha20(t *testing.T) {
 		backendType: config.BackendTypeSoftware,
 	}
 
-	attrs := backend.algorithmToKeyAttributes("test-key", "ChaCha20-Poly1305")
+	alg := "ChaCha20-Poly1305"
+	attrs := backend.algorithmToKeyAttributes("test-key", alg)
 	require.NotNil(t, attrs)
 	assert.Equal(t, xkmssdk.SymmetricChaCha20Poly1305, attrs.SymmetricAlgorithm)
 }
@@ -925,7 +876,8 @@ func TestXKMSBackend_algorithmToKeyAttributes_XChaCha20(t *testing.T) {
 		backendType: config.BackendTypeSoftware,
 	}
 
-	attrs := backend.algorithmToKeyAttributes("test-key", "XChaCha20-Poly1305")
+	alg := "XChaCha20-Poly1305"
+	attrs := backend.algorithmToKeyAttributes("test-key", alg)
 	require.NotNil(t, attrs)
 	assert.Equal(t, xkmssdk.SymmetricXChaCha20Poly1305, attrs.SymmetricAlgorithm)
 }
@@ -1286,53 +1238,6 @@ func TestXKMSBackend_attrsToAlgorithmString_Default(t *testing.T) {
 
 	result := backend.attrsToAlgorithmString(attrs)
 	assert.Equal(t, AlgAES256GCM, result)
-}
-
-// =============================================================================
-// Helper Function Tests: normalizeAlgorithmForXKMS
-// =============================================================================
-
-func TestXKMSBackend_normalizeAlgorithmForXKMS(t *testing.T) {
-	backend := &XKMSBackend{}
-
-	// The function removes hyphens between letters and digits.
-	// "AES-256-GCM" -> 's' (letter) - '2' (digit) = remove hyphen -> "aes256-gcm"
-	// "RSA-4096" -> 'a' (letter) - '4' (digit) = remove hyphen -> "rsa4096"
-	// "ChaCha20-Poly1305" -> '0' (digit) - 'p' (letter) = keep hyphen -> "chacha20-poly1305"
-	// "ECDSA-P256" -> 'a' (letter) - 'p' (letter) = keep hyphen -> "ecdsa-p256"
-	testCases := []struct {
-		input    string
-		expected string
-	}{
-		{"AES-256-GCM", "aes256-gcm"},
-		{"AES-128-GCM", "aes128-gcm"},
-		{"RSA-4096", "rsa4096"},
-		{"RSA-2048", "rsa2048"},
-		{"ChaCha20-Poly1305", "chacha20-poly1305"},
-		{"ECDSA-P256", "ecdsa-p256"},
-		{"ED25519", "ed25519"},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.input, func(t *testing.T) {
-			result := backend.normalizeAlgorithmForXKMS(tc.input)
-			assert.Equal(t, tc.expected, result)
-		})
-	}
-}
-
-func TestXKMSBackend_normalizeAlgorithmForXKMS_AlreadyLowercase(t *testing.T) {
-	backend := &XKMSBackend{}
-
-	result := backend.normalizeAlgorithmForXKMS("aes256-gcm")
-	assert.Equal(t, "aes256-gcm", result)
-}
-
-func TestXKMSBackend_normalizeAlgorithmForXKMS_EmptyString(t *testing.T) {
-	backend := &XKMSBackend{}
-
-	result := backend.normalizeAlgorithmForXKMS("")
-	assert.Equal(t, "", result)
 }
 
 // =============================================================================

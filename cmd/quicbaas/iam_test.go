@@ -298,7 +298,7 @@ func TestIAMSessionListWithMock(t *testing.T) {
 					LastActive:  now,
 					ExpiresAt:   now.Add(24 * time.Hour),
 					MFAVerified: true,
-					IPAddress:   "192.168.1.1",
+					IPAddress:   "192.0.2.1",
 					UserAgent:   "Mozilla/5.0",
 				},
 			},
@@ -345,7 +345,7 @@ func TestIAMSessionListJSONFormat(t *testing.T) {
 					LastActive:  now,
 					ExpiresAt:   now.Add(24 * time.Hour),
 					MFAVerified: true,
-					IPAddress:   "192.168.1.1",
+					IPAddress:   "192.0.2.1",
 					UserAgent:   "Mozilla/5.0",
 				},
 			},
@@ -424,7 +424,7 @@ func TestIAMSessionGetWithMock(t *testing.T) {
 			LastActive:  now,
 			ExpiresAt:   now.Add(24 * time.Hour),
 			MFAVerified: true,
-			IPAddress:   "192.168.1.1",
+			IPAddress:   "192.0.2.1",
 			UserAgent:   "Mozilla/5.0",
 			DeviceInfo:  "Chrome on MacOS",
 		}, nil
@@ -565,7 +565,7 @@ func TestIAMAuditQueryWithMock(t *testing.T) {
 					EventType: iam.AuditEventTypeAuthentication,
 					Action:    "user.login",
 					Outcome:   iam.AuditOutcomeSuccess,
-					Actor:     &iam.AuditActor{ID: "user-456", Type: "user", IPAddress: "192.168.1.1", UserAgent: "Mozilla/5.0"},
+					Actor:     &iam.AuditActor{ID: "user-456", Type: "user", IPAddress: "192.0.2.1", UserAgent: "Mozilla/5.0"},
 					Resource:  &iam.AuditResource{ID: "session-789"},
 					Timestamp: now,
 				},
@@ -687,7 +687,7 @@ func TestIAMAuditGetWithMock(t *testing.T) {
 			EventType: iam.AuditEventTypeAuthentication,
 			Action:    "user.login",
 			Outcome:   iam.AuditOutcomeSuccess,
-			Actor:     &iam.AuditActor{ID: "user-456", Type: "user", IPAddress: "192.168.1.1", UserAgent: "Mozilla/5.0"},
+			Actor:     &iam.AuditActor{ID: "user-456", Type: "user", IPAddress: "192.0.2.1", UserAgent: "Mozilla/5.0"},
 			Resource:  &iam.AuditResource{ID: "session-789"},
 			Timestamp: now,
 		}, nil
@@ -893,7 +893,7 @@ func TestIAMPEPCheckWithContext(t *testing.T) {
 	testSubject := `{"id":"user1","roles":["developer"]}`
 	testAction := "write"
 	testResource := "orders/123"
-	testContext := `{"ip":"192.168.1.1","time":"2025-01-01T12:00:00Z"}`
+	testContext := `{"ip":"192.0.2.1","time":"2025-01-01T12:00:00Z"}`
 
 	cmd := newIAMPEPCheckCommand()
 	cmd.SetArgs([]string{"--subject", testSubject, "--action", testAction, "--resource", testResource, "--context", testContext})
@@ -2199,19 +2199,21 @@ func TestMFABackupCodesGenerateCommand_FactoryError(t *testing.T) {
 	cleanup := testInitLogger(t)
 	defer cleanup()
 
-	origFactory := iamClientFactory
-	defer func() { iamClientFactory = origFactory }()
+	origFactory, origForce := iamClientFactory, iamForce
+	defer func() { iamClientFactory, iamForce = origFactory, origForce }()
 
+	factoryErr := errors.New(errors.ErrUnavailable, "test", "connection failed")
 	iamClientFactory = func() (iam.Client, error) {
-		return nil, errors.New(errors.ErrUnavailable, "test", "connection failed")
+		return nil, factoryErr
 	}
 
 	cmd := newMFABackupCodesGenerateCommand()
 	mfaUserID = "user_test123"
 	globalTenantID = "tenant_test"
+	iamForce = true // Skip confirmation
 
 	err := runMFABackupCodesGenerateCommand(cmd, []string{})
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, factoryErr)
 }
 
 // =============================================================================
@@ -3361,7 +3363,7 @@ func TestIAMPEPCheck_WithContext(t *testing.T) {
 	pepSubject = `{"id":"user_001","roles":["developer"],"groups":["engineering"]}`
 	pepAction = "write"
 	pepResource = "orders://orders/123"
-	pepContext = `{"ip":"192.168.1.1","time":"2025-01-01T12:00:00Z"}`
+	pepContext = `{"ip":"192.0.2.1","time":"2025-01-01T12:00:00Z"}`
 	globalTenantID = "tenant_test"
 	iamOutputFormat = "table"
 
@@ -3465,7 +3467,7 @@ func TestIAMAuditQuery_WithAllFilters(t *testing.T) {
 
 	cmd := newIAMAuditQueryCommand()
 	globalTenantID = "tenant_test"
-	iamAuditEventType = "user.login"
+	iamAuditEventType = "authentication"
 	iamAuditCategory = "authentication"
 	iamAuditOutcome = "success"
 	iamAuditActor = "user_abc"
@@ -3506,6 +3508,22 @@ func TestIAMAuditQuery_WithFailureOutcome(t *testing.T) {
 	iamAuditOutcome = ""
 }
 
+func TestIAMAuditQuery_PendingOutcome(t *testing.T) {
+	_, cleanup := setupIAMMock(t)
+	defer cleanup()
+	cleanupLog := testInitLogger(t)
+	defer cleanupLog()
+
+	cmd := newIAMAuditQueryCommand()
+	globalTenantID = "tenant_test"
+	iamAuditOutcome = "pending"
+	iamOutputFormat = "table"
+
+	err := runIAMAuditQueryCommand(cmd, []string{})
+	assert.NoError(t, err)
+	iamAuditOutcome = ""
+}
+
 func TestIAMAuditQuery_InvalidOutcome(t *testing.T) {
 	_, cleanup := setupIAMMock(t)
 	defer cleanup()
@@ -3518,7 +3536,7 @@ func TestIAMAuditQuery_InvalidOutcome(t *testing.T) {
 
 	err := runIAMAuditQueryCommand(cmd, []string{})
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "--outcome must be 'success' or 'failure'")
+	assert.Contains(t, err.Error(), "--outcome must be one of: success, failure, denied, pending")
 	iamAuditOutcome = ""
 }
 
@@ -6347,6 +6365,102 @@ func TestIAMProviderUpdate_Success(t *testing.T) {
 
 	err := runIAMProviderUpdateCommand(cmd, []string{})
 	assert.NoError(t, err)
+}
+
+func TestIAMProviderUpdate_AllowedEmailDomains(t *testing.T) {
+	savedDomains := allowedEmailDomains
+	savedProvider, savedTenant, savedFormat := providerID, globalTenantID, iamOutputFormat
+	savedName := providerName
+	t.Cleanup(func() {
+		allowedEmailDomains = savedDomains
+		providerID, globalTenantID, iamOutputFormat = savedProvider, savedTenant, savedFormat
+		providerName = savedName
+	})
+
+	for _, tc := range []struct {
+		name    string
+		setFlag bool
+		value   string
+		setNil  bool
+		want    []string // nil means the list is left unchanged
+	}{
+		{"sets the list", true, "example.com", false, []string{"example.com"}},
+		{"clears the list", true, "", false, []string{}},
+		{"sends a nil list as an empty list", true, "", true, []string{}},
+		{"no flag leaves the list unchanged", false, "", false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock, cleanup := setupIAMMock(t)
+			defer cleanup()
+			cleanupLog := testInitLogger(t)
+			defer cleanupLog()
+
+			allowedEmailDomains = nil
+			cmd := newIAMProviderUpdateCommand()
+			if tc.setFlag {
+				require.NoError(t, cmd.Flags().Set("allowed-email-domains", tc.value))
+			} else {
+				// The command needs some update flag; change only the name.
+				require.NoError(t, cmd.Flags().Set("name", "Renamed Provider"))
+			}
+			if tc.setNil {
+				allowedEmailDomains = nil
+			}
+			providerID = "provider_001"
+			globalTenantID = "tenant_test"
+			iamOutputFormat = "table"
+
+			err := runIAMProviderUpdateCommand(cmd, []string{})
+			require.NoError(t, err)
+			require.NotNil(t, mock.LastUpdateProviderOpts)
+			got := mock.LastUpdateProviderOpts.AllowedEmailDomains
+			if tc.want == nil {
+				assert.Nil(t, got)
+				return
+			}
+			require.NotNil(t, got)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestIAMProviderUpdate_EveryFlag(t *testing.T) {
+	savedName, savedClientID, savedSecret, savedIssuer := providerName, providerClientID, providerSecret, providerIssuerURL
+	savedScopes, savedEnabled, savedAuto, savedLinking := providerScopes, providerEnabled, autoProvision, allowLinking
+	savedDomains, savedRoles, savedTenant := allowedEmailDomains, defaultRoles, globalTenantID
+	t.Cleanup(func() {
+		providerName, providerClientID, providerSecret, providerIssuerURL = savedName, savedClientID, savedSecret, savedIssuer
+		providerScopes, providerEnabled, autoProvision, allowLinking = savedScopes, savedEnabled, savedAuto, savedLinking
+		allowedEmailDomains, defaultRoles, globalTenantID = savedDomains, savedRoles, savedTenant
+	})
+	_, cleanup := setupIAMMock(t)
+	defer cleanup()
+	cleanupLog := testInitLogger(t)
+	defer cleanupLog()
+
+	cmd := newIAMProviderUpdateCommand()
+	for flag, value := range map[string]string{
+		"name":                  "Updated Provider",
+		"client-id":             "client-1",
+		"client-secret":         "secret-1",
+		"issuer-url":            "https://idp.example.com",
+		"scopes":                "openid,email",
+		"enabled":               "true",
+		"auto-provision":        "true",
+		"allow-linking":         "true",
+		"allowed-email-domains": "example.com",
+		"default-roles":         "user",
+	} {
+		require.NoError(t, cmd.Flags().Set(flag, value), flag)
+	}
+	providerID = "provider_001"
+	iamOutputFormat = "table"
+
+	globalTenantID = ""
+	assert.Error(t, runIAMProviderUpdateCommand(cmd, []string{}), "a missing tenant is refused")
+
+	globalTenantID = "tenant_test"
+	assert.NoError(t, runIAMProviderUpdateCommand(cmd, []string{}))
 }
 
 func TestIAMProviderDelete_Success(t *testing.T) {

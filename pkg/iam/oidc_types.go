@@ -455,12 +455,18 @@ type Claims struct {
 	// AuthMethod is the authentication method used
 	AuthMethod string `json:"auth_method,omitempty"`
 
-	// AMR is the Authentication Methods References (RFC 8176).
-	// Examples: ["webauthn","hwk"], ["smartcard","mfa"]
+	// AMR is the Authentication Methods References (RFC 8176) an access
+	// token carries. Only the access token of an mTLS service-account login
+	// (TokenService.IssueServiceAccountTokens) sets it, to the
+	// ServiceAccountAMR value, since that grant issues no ID token; every
+	// other access token, renewed ones included, leaves it empty and omits
+	// it. It is kept here so ValidateAccessToken decodes that evidence.
 	AMR []string `json:"amr,omitempty"`
 
-	// ACR is the Authentication Context Class Reference.
-	// For hardware-attested logins: "urn:quicbaas:auth:hardware-attested"
+	// ACR is the Authentication Context Class Reference. No access token
+	// carries it: it is set only on a hardware-attested login's ID token
+	// (IDTokenClaims.ACR). It is kept so existing consumers still compile,
+	// and decodes empty.
 	ACR string `json:"acr,omitempty"`
 
 	// AttestAAGUID is the hex-encoded FIDO2 authenticator model identifier of
@@ -488,6 +494,11 @@ type Claims struct {
 	// proof-of-possession key (DPoP jkt or mTLS x5t#S256). When set, the token
 	// is sender-constrained: a presenter must prove possession of the bound key.
 	Confirmation *ConfirmationClaim `json:"cnf,omitempty"`
+
+	// RevocationGeneration, when set, is the account revocation generation
+	// the stored token record is stamped with (see Token.RevocationGeneration).
+	// It is never a JWT claim; nil lets the token service read the current one.
+	RevocationGeneration *uint64 `json:"-"`
 }
 
 // IDTokenClaims represents OpenID Connect ID token claims.
@@ -539,10 +550,22 @@ type IDTokenClaims struct {
 
 	// AMR is the Authentication Methods References (RFC 8176).
 	// Examples: ["webauthn","hwk"], ["smartcard","mfa"]
+	// It is set on the ID token of every login TokenService.IssueHardwareTokens
+	// issues (the PIV/mTLS and passkey logins), attested or not, and names
+	// what was proven: an unattested PIV login the operator admitted through
+	// iam.piv_login.allow_unattested reports ["mtls"], an attested one
+	// ["smartcard","mfa"]. Every other ID token omits it (omitempty). The
+	// access token of an mTLS service-account login
+	// (TokenService.IssueServiceAccountTokens) carries the ServiceAccountAMR
+	// value, since that grant issues no ID token; every other access token,
+	// renewed ones included, omits it.
 	AMR []string `json:"amr,omitempty"`
 
 	// ACR is the Authentication Context Class Reference.
-	// For hardware-attested logins: "urn:quicbaas:auth:hardware-attested"
+	// It is set only on the ID token of a hardware-attested login
+	// (TokenService.IssueHardwareTokens), where it is ACRHardwareAttested
+	// ("urn:quicbaas:auth:hardware-attested"). Every other ID token omits it
+	// (omitempty), and no access token carries it, renewed ones included.
 	ACR string `json:"acr,omitempty"`
 
 	// AttestAAGUID is the FIDO2 authenticator AAGUID in hex string form (WebAuthn logins only).
@@ -660,6 +683,14 @@ type RegisterAppOptions struct {
 	// value must be one of the supported methods (see
 	// ValidateTokenEndpointAuthMethod).
 	TokenEndpointAuthMethod string
+
+	// JWKS is the JWK Set whose keys carry the client's certificates in x5c.
+	// self_signed_tls_client_auth requires JWKS or JWKSURI, never both; every
+	// other method refuses them.
+	JWKS string
+
+	// JWKSURI is the https address of such a JWK Set.
+	JWKSURI string
 }
 
 // UpdateAppOptions contains options for updating an OAuth2 application.
@@ -697,8 +728,18 @@ type UpdateAppOptions struct {
 	// write, so the old certificate stops binding at once. It must be the
 	// base64url SHA-256 digest CertThumbprintS256 produces. A pointer to the
 	// empty string clears the pin, which is refused for a
-	// self_signed_tls_client_auth client.
+	// self_signed_tls_client_auth client. A client that has registered JWKS or
+	// JWKSURI refuses a pin: its set is the only source of its certificates.
 	MTLSCertThumbprint *string
+
+	// JWKS replaces the registered JWK Set of a self_signed_tls_client_auth
+	// client in the same write, so a certificate that is not in the new set
+	// stops authenticating at once. It replaces a registered JWKSURI and a
+	// pinned thumbprint too. A pointer to the empty string removes the set.
+	JWKS *string
+
+	// JWKSURI replaces the registered address of the JWK Set in the same way.
+	JWKSURI *string
 
 	// The fields below are carried by the SDK's UpdateAppRequest but have no
 	// place in Application. An update that sets any of them is refused with
@@ -724,12 +765,6 @@ type UpdateAppOptions struct {
 
 	// TOSURI is the terms of service URL (not stored).
 	TOSURI *string
-
-	// JWKSURI is the JWKS URL (not stored).
-	JWKSURI *string
-
-	// JWKS is the inline JWKS (not stored).
-	JWKS *string
 
 	// AccessTokenTTL is the access token lifetime (not stored).
 	AccessTokenTTL *time.Duration
@@ -761,8 +796,6 @@ func (o UpdateAppOptions) unstoredFields() []string {
 		{"logo_uri", o.LogoURI != nil},
 		{"policy_uri", o.PolicyURI != nil},
 		{"tos_uri", o.TOSURI != nil},
-		{"jwks_uri", o.JWKSURI != nil},
-		{"jwks", o.JWKS != nil},
 		{"access_token_ttl", o.AccessTokenTTL != nil},
 		{"refresh_token_ttl", o.RefreshTokenTTL != nil},
 		{"id_token_ttl", o.IDTokenTTL != nil},

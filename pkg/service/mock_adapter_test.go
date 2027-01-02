@@ -365,6 +365,10 @@ func TestSchedulerAdapter_UpdateJob_Success(t *testing.T) {
 		Status:         scheduler.JobStatusPending,
 	}
 
+	// A handler or payload edit first reads the job: an internal handler's
+	// job is not user-editable.
+	mockEngine.On("GetJobWithTenant", ctx, uint64(100), "tenant-1").
+		Return(&scheduler.Job{ID: 100, Handler: "old-handler", TargetTenantID: "tenant-1"}, nil).Once()
 	mockEngine.On("UpdateJob", ctx, uint64(100), "tenant-1", mock.AnythingOfType("*scheduler.JobUpdateParams")).
 		Return(updatedJob, nil).Once()
 
@@ -397,6 +401,8 @@ func TestSchedulerAdapter_UpdateJob_Error(t *testing.T) {
 	}
 
 	expectedErr := errors.New("update failed")
+	mockEngine.On("GetJobWithTenant", ctx, uint64(100), "tenant-1").
+		Return(&scheduler.Job{ID: 100, Handler: "noop", TargetTenantID: "tenant-1"}, nil).Once()
 	mockEngine.On("UpdateJob", ctx, uint64(100), "tenant-1", mock.AnythingOfType("*scheduler.JobUpdateParams")).
 		Return(nil, expectedErr).Once()
 
@@ -422,6 +428,8 @@ func TestSchedulerAdapter_DeleteJob_Success(t *testing.T) {
 		Force:    true,
 	}
 
+	mockEngine.On("GetJobWithTenant", ctx, uint64(200), "tenant-1").
+		Return(&scheduler.Job{ID: 200, TargetTenantID: "tenant-1"}, nil).Once()
 	mockEngine.On("DeleteJob", ctx, uint64(200), "tenant-1", true).
 		Return(nil).Once()
 
@@ -457,6 +465,8 @@ func TestSchedulerAdapter_DeleteJob_Error(t *testing.T) {
 	}
 
 	expectedErr := errors.New("delete failed")
+	mockEngine.On("GetJobWithTenant", ctx, uint64(200), "tenant-1").
+		Return(&scheduler.Job{ID: 200, TargetTenantID: "tenant-1"}, nil).Once()
 	mockEngine.On("DeleteJob", ctx, uint64(200), "tenant-1", false).
 		Return(expectedErr).Once()
 
@@ -681,6 +691,8 @@ func TestSchedulerAdapter_PauseJob_Success(t *testing.T) {
 		TenantID: "tenant-1",
 	}
 
+	mockEngine.On("GetJobWithTenant", ctx, uint64(400), "tenant-1").
+		Return(&scheduler.Job{ID: 400, TargetTenantID: "tenant-1"}, nil).Once()
 	mockEngine.On("PauseJobWithStatus", ctx, uint64(400), "tenant-1").
 		Return(scheduler.JobStatusRunning, nil).Once()
 
@@ -715,6 +727,8 @@ func TestSchedulerAdapter_PauseJob_Error(t *testing.T) {
 	}
 
 	expectedErr := errors.New("pause failed")
+	mockEngine.On("GetJobWithTenant", ctx, uint64(400), "tenant-1").
+		Return(&scheduler.Job{ID: 400, TargetTenantID: "tenant-1"}, nil).Once()
 	mockEngine.On("PauseJobWithStatus", ctx, uint64(400), "tenant-1").
 		Return(scheduler.JobStatus(""), expectedErr).Once()
 
@@ -739,6 +753,8 @@ func TestSchedulerAdapter_ResumeJob_Success(t *testing.T) {
 		TenantID: "tenant-1",
 	}
 
+	mockEngine.On("GetJobWithTenant", ctx, uint64(500), "tenant-1").
+		Return(&scheduler.Job{ID: 500, TargetTenantID: "tenant-1"}, nil).Once()
 	mockEngine.On("ResumeJobWithStatus", ctx, uint64(500), "tenant-1").
 		Return(scheduler.JobStatusPaused, nil).Once()
 
@@ -773,6 +789,8 @@ func TestSchedulerAdapter_ResumeJob_Error(t *testing.T) {
 	}
 
 	expectedErr := errors.New("resume failed")
+	mockEngine.On("GetJobWithTenant", ctx, uint64(500), "tenant-1").
+		Return(&scheduler.Job{ID: 500, TargetTenantID: "tenant-1"}, nil).Once()
 	mockEngine.On("ResumeJobWithStatus", ctx, uint64(500), "tenant-1").
 		Return(scheduler.JobStatus(""), expectedErr).Once()
 
@@ -798,6 +816,8 @@ func TestSchedulerAdapter_CancelJob_Success(t *testing.T) {
 		Reason:   "No longer needed",
 	}
 
+	mockEngine.On("GetJobWithTenant", ctx, uint64(600), "tenant-1").
+		Return(&scheduler.Job{ID: 600, TargetTenantID: "tenant-1"}, nil).Once()
 	mockEngine.On("CancelJobWithTenant", ctx, uint64(600), "tenant-1", "No longer needed").
 		Return(scheduler.JobStatusPending, nil).Once()
 
@@ -833,6 +853,8 @@ func TestSchedulerAdapter_CancelJob_Error(t *testing.T) {
 	}
 
 	expectedErr := errors.New("cancel failed")
+	mockEngine.On("GetJobWithTenant", ctx, uint64(600), "tenant-1").
+		Return(&scheduler.Job{ID: 600, TargetTenantID: "tenant-1"}, nil).Once()
 	mockEngine.On("CancelJobWithTenant", ctx, uint64(600), "tenant-1", "No longer needed").
 		Return(scheduler.JobStatus(""), expectedErr).Once()
 
@@ -899,6 +921,29 @@ func TestSchedulerAdapter_GetJobHistory_Success(t *testing.T) {
 	}
 	if resp.Executions[1].Error != "connection timeout" {
 		t.Errorf("expected second execution error 'connection timeout', got '%s'", resp.Executions[1].Error)
+	}
+	mockEngine.AssertExpectations(t)
+}
+
+// TestSchedulerAdapter_GetJobHistoryCarriesResult keeps a run's output bytes,
+// which the engine stores apart from its message.
+func TestSchedulerAdapter_GetJobHistoryCarriesResult(t *testing.T) {
+	mockEngine := newTestMockSchedulerEngine()
+	adapter := NewSchedulerAdapter(mockEngine)
+
+	ctx := tenantctx.WithTenant(context.Background(), "tenant-1")
+	result := []byte{0x00, 0x01, 'o', 'k'}
+	mockEngine.On("GetJobHistory", ctx, uint64(701), "tenant-1", 10).
+		Return([]*scheduler.JobExecution{{
+			ID: 1, JobID: 701, Status: scheduler.JobStatusCompleted, Result: result,
+		}}, nil).Once()
+
+	resp, err := adapter.GetJobHistory(ctx, &GetSchedulerJobHistoryRequest{JobID: 701, TenantID: "tenant-1", Limit: 10})
+	if err != nil {
+		t.Fatalf("GetJobHistory: %v", err)
+	}
+	if len(resp.Executions) != 1 || string(resp.Executions[0].Result) != string(result) {
+		t.Fatalf("GetJobHistory executions %+v, want one carrying result %q", resp.Executions, result)
 	}
 	mockEngine.AssertExpectations(t)
 }

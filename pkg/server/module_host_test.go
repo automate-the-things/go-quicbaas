@@ -43,6 +43,8 @@ type hostTestRoute struct {
 	method  string
 	pattern string
 	public  bool
+	// perm is the route's permission; empty means "device:read".
+	perm string
 }
 
 func (m *hostTestModule) Name() string { return m.name }
@@ -54,7 +56,11 @@ func (m *hostTestModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
 			r.HandlePublic(rt.method, rt.pattern, h)
 			continue
 		}
-		r.Handle(rt.method, rt.pattern, qrdbsdk.Permission("device:read"), h)
+		perm := rt.perm
+		if perm == "" {
+			perm = "device:read"
+		}
+		r.Handle(rt.method, rt.pattern, qrdbsdk.Permission(perm), h)
 	}
 }
 
@@ -223,8 +229,8 @@ func TestAssertNoHostModuleRouteConflicts_CollidingRouteFailsConstruction(t *tes
 	require.ErrorAs(t, err, &conflict)
 	assert.Equal(t, http.MethodGet, conflict.Method)
 	assert.Equal(t, "/api/v1/shared", conflict.Pattern)
-	assert.Equal(t, "platform", conflict.Owner, "the first claimant owns the route")
-	assert.Equal(t, "fleet", conflict.Module, "the second claimant is reported as the offender")
+	assert.Equal(t, "fleet", conflict.Owner, "the claimant whose name sorts first owns the route")
+	assert.Equal(t, "platform", conflict.Module, "the other claimant is reported as the offender")
 	assert.Contains(t, err.Error(), "/api/v1/shared")
 }
 

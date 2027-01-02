@@ -22,12 +22,10 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 
-	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
-
+	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -63,6 +61,46 @@ type DataKeyRESTResponse struct {
 }
 
 // HandleCryptoEncrypt handles POST /v1/crypto/encrypt/{name} - Encrypt.
+// cryptoSubServiceProvider is the facade's accessor for its crypto
+// sub-service, which carries the crypto operations the facade does not
+// implement itself.
+type cryptoSubServiceProvider interface {
+	Crypto() service.CryptoService
+}
+
+// resolveCryptoMethod finds the implementation of a crypto operation T
+// (a one-method interface) on the server's service: first on the service
+// itself, then on its Crypto() sub-service. The assertions are checked, so a
+// service that implements neither never panics: the handler answers 501
+// through respondCryptoNotImplemented instead (go-quicbaas#3143).
+func resolveCryptoMethod[T any](s *Server) (T, bool) {
+	var zero T
+	if s == nil || s.service == nil {
+		return zero, false
+	}
+	if impl, ok := any(s.service).(T); ok {
+		return impl, true
+	}
+	if provider, ok := any(s.service).(cryptoSubServiceProvider); ok {
+		if sub := provider.Crypto(); sub != nil {
+			if impl, ok := any(sub).(T); ok {
+				return impl, true
+			}
+		}
+	}
+	return zero, false
+}
+
+// respondCryptoNotImplemented answers 501 not_implemented through the
+// standard error envelope for a crypto operation the service lacks.
+func respondCryptoNotImplemented(w http.ResponseWriter, r *http.Request, operation string) {
+	RespondError(w, r, http.StatusNotImplemented, &errors.QBError{
+		Code: errors.ErrNotImplemented,
+		Op:   "rest.crypto." + operation,
+		Err:  stderrors.New("crypto operation " + operation + " is not implemented by this service"),
+	})
+}
+
 func (s *Server) HandleCryptoEncrypt(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -102,9 +140,13 @@ func (s *Server) HandleCryptoEncrypt(w http.ResponseWriter, r *http.Request) {
 		Nonce:     reqBody.Nonce,
 	}
 
-	cryptoService := s.service.(interface {
+	cryptoService, ok := resolveCryptoMethod[interface {
 		Encrypt(ctx context.Context, req *service.EncryptRequest) (*service.EncryptResponse, error)
-	})
+	}](s)
+	if !ok {
+		respondCryptoNotImplemented(w, r, "Encrypt")
+		return
+	}
 
 	resp, err := cryptoService.Encrypt(ctx, req)
 	if err != nil {
@@ -157,9 +199,13 @@ func (s *Server) HandleCryptoDecrypt(w http.ResponseWriter, r *http.Request) {
 		KeyVersion: reqBody.KeyVersion,
 	}
 
-	cryptoService := s.service.(interface {
+	cryptoService, ok := resolveCryptoMethod[interface {
 		Decrypt(ctx context.Context, req *service.DecryptRequest) (*service.DecryptResponse, error)
-	})
+	}](s)
+	if !ok {
+		respondCryptoNotImplemented(w, r, "Decrypt")
+		return
+	}
 
 	resp, err := cryptoService.Decrypt(ctx, req)
 	if err != nil {
@@ -210,9 +256,13 @@ func (s *Server) HandleCryptoRewrap(w http.ResponseWriter, r *http.Request) {
 		Nonce:      reqBody.Nonce,
 	}
 
-	cryptoService := s.service.(interface {
+	cryptoService, ok := resolveCryptoMethod[interface {
 		Rewrap(ctx context.Context, req *service.RewrapRequest) (*service.RewrapResponse, error)
-	})
+	}](s)
+	if !ok {
+		respondCryptoNotImplemented(w, r, "Rewrap")
+		return
+	}
 
 	resp, err := cryptoService.Rewrap(ctx, req)
 	if err != nil {
@@ -241,9 +291,12 @@ func (s *Server) HandleCryptoSign(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 
 	var reqBody struct {
-		Message       []byte                `json:"message"`
-		HashAlgorithm service.HashAlgorithm `json:"hash_algorithm,omitempty"`
-		PreHashed     bool                  `json:"pre_hashed,omitempty"`
+		Message       []byte                   `json:"message"`
+		HashAlgorithm service.HashAlgorithm    `json:"hash_algorithm,omitempty"`
+		PreHashed     bool                     `json:"pre_hashed,omitempty"`
+		Padding       service.SignaturePadding `json:"padding,omitempty"`
+		PSSSaltLength int                      `json:"pss_salt_length,omitempty"`
+		MGF1Hash      service.HashAlgorithm    `json:"mgf1_hash,omitempty"`
 	}
 
 	if err := json.Unmarshal(body, &reqBody); err != nil {
@@ -261,11 +314,16 @@ func (s *Server) HandleCryptoSign(w http.ResponseWriter, r *http.Request) {
 		Message:       reqBody.Message,
 		HashAlgorithm: reqBody.HashAlgorithm,
 		PreHashed:     reqBody.PreHashed,
+		Padding:       reqBody.Padding,
+		PSSSaltLength: reqBody.PSSSaltLength,
+		MGF1Hash:      reqBody.MGF1Hash,
 	}
 
-	cryptoService := s.service.(interface {
-		Sign(ctx context.Context, req *service.SignRequest) (*service.SignResponse, error)
-	})
+	cryptoService := s.service.Crypto()
+	if cryptoService == nil {
+		RespondServiceUnavailable(w, r, "crypto service is not available")
+		return
+	}
 
 	resp, err := cryptoService.Sign(ctx, req)
 	if err != nil {
@@ -323,9 +381,13 @@ func (s *Server) HandleCryptoVerify(w http.ResponseWriter, r *http.Request) {
 		KeyVersion:    reqBody.KeyVersion,
 	}
 
-	cryptoService := s.service.(interface {
+	cryptoService, ok := resolveCryptoMethod[interface {
 		Verify(ctx context.Context, req *service.VerifyRequest) (*service.VerifyResponse, error)
-	})
+	}](s)
+	if !ok {
+		respondCryptoNotImplemented(w, r, "Verify")
+		return
+	}
 
 	resp, err := cryptoService.Verify(ctx, req)
 	if err != nil {
@@ -371,9 +433,13 @@ func (s *Server) HandleCryptoHash(w http.ResponseWriter, r *http.Request) {
 		Algorithm: reqBody.Algorithm,
 	}
 
-	cryptoService := s.service.(interface {
+	cryptoService, ok := resolveCryptoMethod[interface {
 		Hash(ctx context.Context, req *service.HashRequest) (*service.HashResponse, error)
-	})
+	}](s)
+	if !ok {
+		respondCryptoNotImplemented(w, r, "Hash")
+		return
+	}
 
 	resp, err := cryptoService.Hash(ctx, req)
 	if err != nil {
@@ -427,9 +493,13 @@ func (s *Server) HandleCryptoRandom(w http.ResponseWriter, r *http.Request) {
 		NumBytes: numBytes,
 	}
 
-	cryptoService := s.service.(interface {
+	cryptoService, ok := resolveCryptoMethod[interface {
 		GenerateRandom(ctx context.Context, req *service.GenerateRandomRequest) (*service.GenerateRandomResponse, error)
-	})
+	}](s)
+	if !ok {
+		respondCryptoNotImplemented(w, r, "GenerateRandom")
+		return
+	}
 
 	resp, err := cryptoService.GenerateRandom(ctx, req)
 	if err != nil {
@@ -441,7 +511,8 @@ func (s *Server) HandleCryptoRandom(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleCryptoDataKey handles POST /v1/crypto/datakey/{name} - Generate data encryption key.
-// This handler calls KMSManager().GenerateDataKey() directly using KeyAttributes.
+// The crypto service generates the key and wraps it under the named key, bound
+// to the request's context when it carries one.
 func (s *Server) HandleCryptoDataKey(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -478,32 +549,27 @@ func (s *Server) HandleCryptoDataKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get KMS manager
-	kmsMgr := s.service.KMSManager()
-	if kmsMgr == nil {
-		RespondError(w, r, http.StatusInternalServerError, ErrKMSServiceUnavailable)
+	cryptoSvc := s.service.Crypto()
+	if cryptoSvc == nil {
+		RespondError(w, r, http.StatusInternalServerError, ErrCryptoServiceUnavailable)
 		return
 	}
 
-	// Build KeyAttributes - CN specifies the KEK (key encryption key) for wrapping
-	attrs := &kctypes.KeyAttributes{
-		CN: keyName,
-	}
-
-	// Generate data key using KMS manager directly
-	plaintext, wrapped, err := kmsMgr.GenerateDataKey(ctx, attrs, keyBytes)
+	svcResp, err := cryptoSvc.GenerateDataKey(ctx, &service.GenerateDataKeyRequest{
+		KeyID:        keyName,
+		KeySizeBytes: keyBytes,
+		Context:      reqBody.Context,
+	})
 	if err != nil {
-		s.handleKMSError(w, r, err)
+		s.handleServiceError(w, r, err)
 		return
 	}
-
-	now := time.Now()
 
 	resp := &DataKeyRESTResponse{
 		KeyID:          keyName,
-		Plaintext:      plaintext,
-		CiphertextBlob: wrapped,
-		Timestamp:      now.Unix(),
+		Plaintext:      svcResp.Plaintext,
+		CiphertextBlob: svcResp.CiphertextBlob,
+		Timestamp:      svcResp.Timestamp.Unix(),
 	}
 
 	RespondJSON(w, r, http.StatusOK, resp)
@@ -545,9 +611,13 @@ func (s *Server) HandleCryptoBatchEncrypt(w http.ResponseWriter, r *http.Request
 		Items: reqBody.Items,
 	}
 
-	cryptoService := s.service.(interface {
+	cryptoService, ok := resolveCryptoMethod[interface {
 		EncryptBatch(ctx context.Context, req *service.EncryptBatchRequest) (*service.EncryptBatchResponse, error)
-	})
+	}](s)
+	if !ok {
+		respondCryptoNotImplemented(w, r, "EncryptBatch")
+		return
+	}
 
 	resp, err := cryptoService.EncryptBatch(ctx, req)
 	if err != nil {
@@ -594,9 +664,13 @@ func (s *Server) HandleCryptoBatchDecrypt(w http.ResponseWriter, r *http.Request
 		Items: reqBody.Items,
 	}
 
-	cryptoService := s.service.(interface {
+	cryptoService, ok := resolveCryptoMethod[interface {
 		DecryptBatch(ctx context.Context, req *service.DecryptBatchRequest) (*service.DecryptBatchResponse, error)
-	})
+	}](s)
+	if !ok {
+		respondCryptoNotImplemented(w, r, "DecryptBatch")
+		return
+	}
 
 	resp, err := cryptoService.DecryptBatch(ctx, req)
 	if err != nil {

@@ -27,13 +27,14 @@ import (
 	"sort"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/go-tpm/tpm2"
-	xkmsevidence "github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
-	xkmstpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
-	"github.com/jeremyhahn/go-xkms/pkg/types"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+	xkmsevidence "github.com/jeremyhahn/go-xkms/sdk/go/evidence"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -175,7 +176,7 @@ func encodeTPMSAttestSelections(t *testing.T, nonce []byte, selections []testSel
 
 	writeUint32(uint32(len(selections)))
 	for _, selection := range selections {
-		algID, err := xkmstpm2.ParsePCRBankAlgID(selection.bank)
+		algID, err := xkmssdk.ParsePCRBankAlgID(selection.bank)
 		if err != nil {
 			t.Fatalf("ParsePCRBankAlgID(%q): %v", selection.bank, err)
 		}
@@ -198,7 +199,7 @@ func encodeTPMSAttestSelections(t *testing.T, nonce []byte, selections []testSel
 func quotePCRDigest(t *testing.T, bank string, values [][]byte) []byte {
 	t.Helper()
 
-	hash, err := xkmstpm2.ParsePCRBankCryptoHash(bank)
+	hash, err := xkmssdk.ParsePCRBankCryptoHash(bank)
 	if err != nil {
 		t.Fatalf("ParsePCRBankCryptoHash(%q): %v", bank, err)
 	}
@@ -235,14 +236,14 @@ func (f *fakeHostTPM) pcr(index uint32) []byte {
 // quote is the fake TPM's quote path. It takes a *testing.T because a
 // synthesized TPMS_ATTEST is only meaningful when the encoding succeeds, and a
 // silent encoding failure would weaken every test that depends on it.
-func (f *fakeHostTPM) quote(t *testing.T, pcrs []uint, nonce []byte) (xkmstpm2.Quote, error) {
+func (f *fakeHostTPM) quote(t *testing.T, pcrs []uint, nonce []byte) (xkmssdk.Quote, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.quoteCalls++
 	f.lastQuoted = append([]uint(nil), pcrs...)
 	f.lastNonce = append([]byte(nil), nonce...)
 	if f.quoteErr != nil {
-		return xkmstpm2.Quote{}, f.quoteErr
+		return xkmssdk.Quote{}, f.quoteErr
 	}
 
 	indices := make([]uint32, 0, len(pcrs))
@@ -282,7 +283,7 @@ func (f *fakeHostTPM) quote(t *testing.T, pcrs []uint, nonce []byte) (xkmstpm2.Q
 
 	// No event log unless a test sets one: the Verifier skips an absent
 	// log, and a placeholder would be appraised as forged.
-	return xkmstpm2.Quote{
+	return xkmssdk.Quote{
 		Quoted:    quoted,
 		Signature: signature,
 		Nonce:     nonce,
@@ -306,7 +307,7 @@ func (f *fakeHostTPM) IAKCertificate() (*x509.Certificate, error) {
 // signedBank is the bank named inside the signed selection.
 // IAKAttributes reports the attestation key's hash algorithm. It names the
 // TPM's bank, as go-xkms does, unless iakBank overrides it.
-func (f *fakeHostTPM) IAKAttributes() (*types.KeyAttributes, error) {
+func (f *fakeHostTPM) IAKAttributes() (*xkmssdk.KeyAttributes, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.iakAttrsErr != nil {
@@ -316,11 +317,11 @@ func (f *fakeHostTPM) IAKAttributes() (*types.KeyAttributes, error) {
 	if bank == "" {
 		bank = f.bank
 	}
-	alg, err := xkmstpm2.ParsePCRBankAlgID(bank)
+	alg, err := xkmssdk.ParsePCRBankAlgID(bank)
 	if err != nil {
 		return nil, err
 	}
-	return &types.KeyAttributes{TPMAttributes: &types.TPMAttributes{HashAlg: tpm2.TPMIAlgHash(alg)}}, nil
+	return &xkmssdk.KeyAttributes{TPMAttributes: &xkmssdk.TPMAttributes{HashAlg: tpm2.TPMIAlgHash(alg)}}, nil
 }
 
 func (f *fakeHostTPM) signedBank() string {
@@ -333,8 +334,8 @@ func (f *fakeHostTPM) signedBank() string {
 // Quote satisfies HostTPM. It is only reachable through boundHostTPM, which
 // supplies the *testing.T the encoder needs; calling it directly is a test
 // wiring mistake and says so rather than producing an unverifiable quote.
-func (f *fakeHostTPM) Quote(pcrs []uint, nonce []byte) (xkmstpm2.Quote, error) {
-	return xkmstpm2.Quote{}, errors.New("fakeHostTPM must be wrapped with newBoundHostTPM to produce a signed quote")
+func (f *fakeHostTPM) Quote(pcrs []uint, nonce []byte) (xkmssdk.Quote, error) {
+	return xkmssdk.Quote{}, errors.New("fakeHostTPM must be wrapped with newBoundHostTPM to produce a signed quote")
 }
 
 // boundHostTPM binds a fakeHostTPM to a test so quotes can be synthesized.
@@ -350,11 +351,11 @@ func newBoundHostTPM(t *testing.T, inner *fakeHostTPM) *boundHostTPM {
 	return &boundHostTPM{t: t, inner: inner}
 }
 
-func (b *boundHostTPM) Quote(pcrs []uint, nonce []byte) (xkmstpm2.Quote, error) {
+func (b *boundHostTPM) Quote(pcrs []uint, nonce []byte) (xkmssdk.Quote, error) {
 	return b.inner.quote(b.t, pcrs, nonce)
 }
 
-func (b *boundHostTPM) ReadPCRs(pcrList []uint) ([]xkmstpm2.PCRBank, error) {
+func (b *boundHostTPM) ReadPCRs(pcrList []uint) ([]xkmssdk.PCRBank, error) {
 	return b.inner.ReadPCRs(pcrList)
 }
 
@@ -366,24 +367,24 @@ func (b *boundHostTPM) IAKCertificate() (*x509.Certificate, error) {
 	return b.inner.IAKCertificate()
 }
 
-func (b *boundHostTPM) IAKAttributes() (*types.KeyAttributes, error) {
+func (b *boundHostTPM) IAKAttributes() (*xkmssdk.KeyAttributes, error) {
 	return b.inner.IAKAttributes()
 }
 
-func (f *fakeHostTPM) ReadPCRs(pcrList []uint) ([]xkmstpm2.PCRBank, error) {
+func (f *fakeHostTPM) ReadPCRs(pcrList []uint) ([]xkmssdk.PCRBank, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.readErr != nil {
 		return nil, f.readErr
 	}
-	bank := xkmstpm2.PCRBank{Algorithm: f.bank}
+	bank := xkmssdk.PCRBank{Algorithm: f.bank}
 	for _, index := range pcrList {
-		bank.PCRs = append(bank.PCRs, xkmstpm2.PCR{
+		bank.PCRs = append(bank.PCRs, xkmssdk.PCR{
 			ID:    int32(index),
 			Value: append([]byte(nil), f.pcr(uint32(index))...),
 		})
 	}
-	return []xkmstpm2.PCRBank{bank}, nil
+	return []xkmssdk.PCRBank{bank}, nil
 }
 
 func (f *fakeHostTPM) ExtendPCR(pcrIndex int, hashAlg string, data []byte) error {
@@ -418,6 +419,11 @@ type recordingRuntime struct {
 	mu       sync.Mutex
 	runSpecs []*ContainerSpec
 	runErr   error
+	// nextID, when set, is the container ID Run returns instead of
+	// "container-1".
+	nextID string
+	// exited holds the interactive containers whose Wait has returned.
+	exited map[string]bool
 }
 
 func (r *recordingRuntime) Run(_ context.Context, spec *ContainerSpec) (string, error) {
@@ -426,6 +432,9 @@ func (r *recordingRuntime) Run(_ context.Context, spec *ContainerSpec) (string, 
 	r.runSpecs = append(r.runSpecs, spec)
 	if r.runErr != nil {
 		return "", r.runErr
+	}
+	if r.nextID != "" {
+		return r.nextID, nil
 	}
 	return "container-1", nil
 }
@@ -437,7 +446,27 @@ func (r *recordingRuntime) RunInteractive(_ context.Context, spec *ContainerSpec
 	if r.runErr != nil {
 		return nil, r.runErr
 	}
-	return &InteractiveProcess{ContainerID: "container-1"}, nil
+	id := r.nextID
+	if id == "" {
+		id = "container-1"
+	}
+	if r.exited != nil {
+		delete(r.exited, id)
+	}
+	return &InteractiveProcess{
+		ContainerID: id,
+		// The interactive container runs with --rm: once it exits it is
+		// gone.
+		Wait: func(context.Context) ContainerExit {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if r.exited == nil {
+				r.exited = make(map[string]bool)
+			}
+			r.exited[id] = true
+			return ContainerExit{Known: true}
+		},
+	}, nil
 }
 
 func (r *recordingRuntime) Stop(context.Context, string) error { return nil }
@@ -452,9 +481,13 @@ func (r *recordingRuntime) Remove(context.Context, string) error { return nil }
 func (r *recordingRuntime) Logs(context.Context, string) (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(nil)), nil
 }
-func (r *recordingRuntime) IsRunning(context.Context, string) (bool, error) { return true, nil }
-func (r *recordingRuntime) IsAvailable() bool                               { return true }
-func (r *recordingRuntime) Pull(context.Context, string) error              { return nil }
+func (r *recordingRuntime) IsRunning(_ context.Context, id string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !r.exited[id], nil
+}
+func (r *recordingRuntime) IsAvailable() bool                  { return true }
+func (r *recordingRuntime) Pull(context.Context, string) error { return nil }
 
 func (r *recordingRuntime) launchCount() int {
 	r.mu.Lock()
@@ -492,11 +525,321 @@ func newAttestingTestRuntimeDigests(t *testing.T, tpm HostTPM, reference []attes
 	}
 	base := &recordingRuntime{}
 	appraiser := NewTestHostAppraiser(t, akRoot, reference)
-	rt, err := NewTPMAttestingRuntime(base, tpm, appraiser, newContainerTestLogger(t))
+	rt, err := NewTPMAttestingRuntime(base, tpm, appraiser, newContainerTestLogger(t), WithImageVerifier(acceptingImageVerifier{}), WithProvenanceVerifier(acceptingProvenanceVerifier{}), WithClusterManifest(listingManifest{}))
 	if err != nil {
 		t.Fatalf("NewTPMAttestingRuntime: %v", err)
 	}
 	return rt, base
+}
+
+func TestAttest_UnsignedLaunchNotAttestedWithLaterSignedLaunch(t *testing.T) {
+	const grant = "tenant-a/legacy-ci"
+	signedSpec := measuredTestSpec("legacy")
+	unsignedSpec := measuredTestSpec("legacy")
+	unsignedSpec.ImageSignature = nil
+	granted, err := LaunchMeasurementUnder(unsignedSpec, measuredTestPolicy(unsignedSpec, grant))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := LaunchMeasurement(signedSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero := make([]byte, sha256.Size)
+	afterA := expectedExtend(zero, granted)
+	afterB := expectedExtend(afterA, signed)
+	pcr := uint32(MeasurementPCRDefault)
+	rt, base := newAttestingTestRuntimeDigests(t, newFakeHostTPM(), []attestationtest.PCRDigest{
+		{Index: 7, Hash: crypto.SHA256, Value: zero},
+		{Index: pcr, Hash: crypto.SHA256, Value: afterA},
+		{Index: pcr, Hash: crypto.SHA256, Value: expectedExtend(zero, signed)},
+		{Index: pcr, Hash: crypto.SHA256, Value: afterB},
+	})
+	WithUnsignedImagePolicy(UnsignedImageGrants{"tenant-a/legacy": grant})(rt)
+	ctx := tenantctx.WithTenant(t.Context(), "tenant-a")
+
+	base.nextID = "container-a"
+	if _, err := rt.Run(ctx, unsignedSpec); err != nil {
+		t.Fatalf("Run A (unsigned, granted): %v", err)
+	}
+	base.nextID = "container-b"
+	if _, err := rt.Run(ctx, signedSpec); err != nil {
+		t.Fatalf("Run B (signed): %v", err)
+	}
+	entries := rt.MeasurementLog().Entries()
+	var entryA *MeasurementLogEntry
+	for i := range entries {
+		if entries[i].Kind == MeasurementLogLaunch && entries[i].AllowUnsigned == grant {
+			entryA = &entries[i]
+		}
+	}
+	if entryA == nil {
+		t.Fatal("the log holds no launch entry for A's grant")
+	}
+
+	evidence, err := rt.Attest(t.Context(), signedSpec, "container-a")
+	if err != nil {
+		t.Fatalf("Attest A: %v", err)
+	}
+	if !bytes.Equal(evidence.LaunchMeasurement, entryA.Measurement) || !bytes.Equal(evidence.LaunchMeasurement, granted) {
+		t.Fatal("Attest of A must report A's own granted measurement, not B's later signed launch")
+	}
+	if evidence.ConfigDigest != entryA.ConfigDigest {
+		t.Fatalf("ConfigDigest = %q, want A's %q", evidence.ConfigDigest, entryA.ConfigDigest)
+	}
+
+	t.Run("OlderConfigDigestBindingIsRefused", func(t *testing.T) {
+		rt.launchedMu.Lock()
+		rt.launched["container-a"] = launchBinding{Chain: entryA.ConfigDigest, Tenant: SystemTenantID}
+		rt.launchedMu.Unlock()
+		if _, err := rt.Attest(t.Context(), signedSpec, "container-a"); err == nil {
+			t.Fatal("a binding that holds a config digest must be refused")
+		} else {
+			var unavailable *AttestationUnavailableError
+			if !errors.As(err, &unavailable) {
+				t.Fatalf("err = %v, want AttestationUnavailableError", err)
+			}
+		}
+	})
+}
+
+func TestAttest_LaunchBindingIsAttestedOnlyToItsLaunchingTenant(t *testing.T) {
+	spec := measuredTestSpec("legacy")
+	signed, err := LaunchMeasurement(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero := make([]byte, sha256.Size)
+	pcr := uint32(MeasurementPCRDefault)
+	rt, base := newAttestingTestRuntimeDigests(t, newFakeHostTPM(), []attestationtest.PCRDigest{
+		{Index: 7, Hash: crypto.SHA256, Value: zero},
+		{Index: pcr, Hash: crypto.SHA256, Value: expectedExtend(zero, signed)},
+	})
+	ctxA := tenantctx.WithTenant(t.Context(), "tenant-a")
+	base.nextID = "container-a"
+	if _, err := rt.Run(ctxA, spec); err != nil {
+		t.Fatalf("Run A: %v", err)
+	}
+
+	_, err = rt.Attest(tenantctx.WithTenant(t.Context(), "tenant-b"), spec, "container-a")
+	var unavailable *AttestationUnavailableError
+	if !errors.As(err, &unavailable) {
+		t.Fatalf("tenant B attesting A's container: err = %v, want AttestationUnavailableError", err)
+	}
+	if _, err := rt.Attest(ctxA, spec, "container-a"); err != nil {
+		t.Fatalf("tenant A attesting its own container: %v", err)
+	}
+}
+
+// TestRunInteractive_ExitedContainerLosesItsBinding checks that an
+// interactive container's measured identity ends when it exits (it runs
+// with --rm, so it is gone without Remove), and that a later launch reusing
+// its name binds only the new launch.
+func TestRunInteractive_ExitedContainerLosesItsBinding(t *testing.T) {
+	spec := measuredTestSpec("legacy")
+	signed, err := LaunchMeasurement(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero := make([]byte, sha256.Size)
+	pcr := uint32(MeasurementPCRDefault)
+	once := expectedExtend(zero, signed)
+	rt, base := newAttestingTestRuntimeDigests(t, newFakeHostTPM(), []attestationtest.PCRDigest{
+		{Index: 7, Hash: crypto.SHA256, Value: zero},
+		{Index: pcr, Hash: crypto.SHA256, Value: once},
+		{Index: pcr, Hash: crypto.SHA256, Value: expectedExtend(once, signed)},
+	})
+	base.nextID = "session-1"
+	first, err := rt.RunInteractive(t.Context(), spec)
+	if err != nil {
+		t.Fatalf("RunInteractive: %v", err)
+	}
+	if _, bound := rt.launchedConfig("session-1"); !bound {
+		t.Fatal("the running interactive container has no binding")
+	}
+	first.Wait(t.Context())
+	if _, bound := rt.launchedConfig("session-1"); bound {
+		t.Fatal("the exited interactive container kept its binding")
+	}
+	_, err = rt.Attest(t.Context(), spec, "session-1")
+	var unavailable *AttestationUnavailableError
+	if !errors.As(err, &unavailable) {
+		t.Fatalf("attest of an exited container: err = %v, want AttestationUnavailableError", err)
+	}
+
+	second, err := rt.RunInteractive(t.Context(), spec)
+	if err != nil {
+		t.Fatalf("second RunInteractive: %v", err)
+	}
+	entries := rt.MeasurementLog().Entries()
+	last := entries[len(entries)-1]
+	// The first process's late teardown must not drop the new binding.
+	first.Cleanup()
+	binding, bound := rt.launchedConfig("session-1")
+	if !bound || binding.Chain != last.Chain {
+		t.Fatalf("binding = %+v (bound %v), want the second launch's chain %s", binding, bound, last.Chain)
+	}
+	if _, err := rt.Attest(t.Context(), spec, "session-1"); err != nil {
+		t.Fatalf("attest of the second launch: %v", err)
+	}
+	second.Cleanup()
+	if _, bound := rt.launchedConfig("session-1"); bound {
+		t.Fatal("the second container's teardown kept its binding")
+	}
+}
+
+// launchDuringQuoteTPM starts a concurrent measured launch from inside the
+// first Quote and gives it time to land before the PCR read and log read.
+type launchDuringQuoteTPM struct {
+	HostTPM
+	once   sync.Once
+	launch func()
+}
+
+func (p *launchDuringQuoteTPM) Quote(pcrs []uint, nonce []byte) (xkmssdk.Quote, error) {
+	quote, err := p.HostTPM.Quote(pcrs, nonce)
+	p.once.Do(func() {
+		go p.launch()
+		time.Sleep(100 * time.Millisecond)
+	})
+	return quote, err
+}
+
+// TestAttest_ConcurrentLaunchDoesNotForgeAnHonestHost checks that the
+// quote, the PCR read and the measurement log are one capture: a launch that
+// races an attestation lands wholly before or after it, so the honest host
+// is not reported forged.
+func TestAttest_ConcurrentLaunchDoesNotForgeAnHonestHost(t *testing.T) {
+	spec := measuredTestSpec("legacy")
+	signed, err := LaunchMeasurement(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero := make([]byte, sha256.Size)
+	pcr := uint32(MeasurementPCRDefault)
+	once := expectedExtend(zero, signed)
+	rt, _ := newAttestingTestRuntimeDigests(t, newFakeHostTPM(), []attestationtest.PCRDigest{
+		{Index: 7, Hash: crypto.SHA256, Value: zero},
+		{Index: pcr, Hash: crypto.SHA256, Value: once},
+		{Index: pcr, Hash: crypto.SHA256, Value: expectedExtend(once, signed)},
+	})
+	if _, err := rt.Run(t.Context(), spec); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	done := make(chan error, 1)
+	rt.tpm = &launchDuringQuoteTPM{HostTPM: rt.tpm, launch: func() {
+		_, err := rt.Run(t.Context(), spec)
+		done <- err
+	}}
+	if _, err := rt.Attest(t.Context(), spec, "container-1"); err != nil {
+		t.Fatalf("attest racing a launch: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("concurrent Run: %v", err)
+	}
+}
+
+func TestLaunchBinding_RestoredBindingKeepsItsTenant(t *testing.T) {
+	rt := &TPMAttestingRuntime{}
+	stored := map[string]string{
+		"container-a":   launchBinding{Chain: "abcd", Tenant: "tenant-a"}.encode(),
+		"container-old": "abcd",
+	}
+	rt.adoptLaunchBindings(stored)
+	got, ok := rt.launchedConfig("container-a")
+	if !ok || got.Chain != "abcd" || got.Tenant != "tenant-a" {
+		t.Fatalf("restored binding = %+v, %v; want chain abcd for tenant-a", got, ok)
+	}
+	if _, ok := rt.launchedConfig("container-old"); ok {
+		t.Fatal("a stored binding without a tenant must be dropped")
+	}
+}
+
+func TestMeasuredLaunch_BankMismatchRefusedBeforeExtend(t *testing.T) {
+	tpm := newFakeHostTPM()
+	tpm.iakBank = "sha384"
+	zero := make([]byte, sha256.Size)
+	rt, base := newAttestingTestRuntime(t, tpm, map[uint32][]byte{7: zero})
+	spec := measuredTestSpec("bank-mismatch")
+	spec.MeasurementBank = "sha256"
+
+	_, err := rt.Run(t.Context(), spec)
+	var measurement *ContainerMeasurementError
+	if !errors.As(err, &measurement) {
+		t.Fatalf("Run error = %v, want ContainerMeasurementError", err)
+	}
+	var bank *PCRBankUnavailableError
+	if !errors.As(err, &bank) {
+		t.Fatalf("Run error = %v, want PCRBankUnavailableError", err)
+	}
+	if tpm.extendCalls != 0 {
+		t.Fatalf("extended %d times; a bank the attestation key does not quote must be refused before the extend", tpm.extendCalls)
+	}
+	if entries := rt.MeasurementLog().Entries(); len(entries) != 0 {
+		t.Fatalf("log holds %d entries, want none", len(entries))
+	}
+	if len(base.runSpecs) != 0 {
+		t.Fatal("the container must not start")
+	}
+}
+
+func TestMeasuredLaunch_RefusesBelowTrustFloor(t *testing.T) {
+	below := map[string]TrustLevel{
+		"Pinned":   TrustLevelPinned,
+		"Attested": TrustLevelAttested,
+		"Default":  TrustLevelDefault,
+	}
+	for name, level := range below {
+		t.Run(name, func(t *testing.T) {
+			tpm := newFakeHostTPM()
+			rt, base := newAttestingTestRuntime(t, tpm, map[uint32][]byte{7: make([]byte, sha256.Size)})
+			WithMinimumTrustLevel(TrustLevelMeasured)(rt)
+			spec := measuredTestSpec("floor")
+			spec.TrustLevel = level
+
+			_, err := rt.Run(t.Context(), spec)
+			var floor *LaunchTrustFloorError
+			if !errors.As(err, &floor) {
+				t.Fatalf("Run error = %v, want LaunchTrustFloorError", err)
+			}
+			if floor.Requested != level || floor.Floor != TrustLevelMeasured {
+				t.Fatalf("floor error = %+v, want requested %v below %v", floor, level, TrustLevelMeasured)
+			}
+			if _, err := rt.RunInteractive(t.Context(), spec); !errors.As(err, &floor) {
+				t.Fatalf("RunInteractive error = %v, want LaunchTrustFloorError", err)
+			}
+			if tpm.extendCalls != 0 {
+				t.Fatalf("extended %d times; a launch below the floor must not touch the TPM", tpm.extendCalls)
+			}
+			if entries := rt.MeasurementLog().Entries(); len(entries) != 0 {
+				t.Fatalf("log holds %d entries, want none", len(entries))
+			}
+			if len(base.runSpecs) != 0 {
+				t.Fatal("the container must not start")
+			}
+		})
+	}
+
+	t.Run("MeasuredStillRuns", func(t *testing.T) {
+		spec := measuredTestSpec("floor")
+		measurement, err := LaunchMeasurement(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zero := make([]byte, sha256.Size)
+		tpm := newFakeHostTPM()
+		rt, base := newAttestingTestRuntime(t, tpm, map[uint32][]byte{
+			7:                             zero,
+			uint32(MeasurementPCRDefault): expectedExtend(zero, measurement),
+		})
+		WithMinimumTrustLevel(TrustLevelMeasured)(rt)
+		if _, err := rt.Run(t.Context(), spec); err != nil {
+			t.Fatalf("a measured launch at the floor must run: %v", err)
+		}
+		if tpm.extendCalls != 1 || len(base.runSpecs) != 1 {
+			t.Fatalf("extends = %d, runs = %d; want 1 and 1", tpm.extendCalls, len(base.runSpecs))
+		}
+	})
 }
 
 // NewTestHostAppraiser builds the Verifier a runtime test appraises against:
@@ -796,12 +1139,12 @@ type pcrOmittingTPM struct {
 	inner *fakeHostTPM
 }
 
-func (p *pcrOmittingTPM) Quote(pcrs []uint, nonce []byte) (xkmstpm2.Quote, error) {
+func (p *pcrOmittingTPM) Quote(pcrs []uint, nonce []byte) (xkmssdk.Quote, error) {
 	return p.inner.quote(p.t, pcrs, nonce)
 }
 
-func (p *pcrOmittingTPM) ReadPCRs([]uint) ([]xkmstpm2.PCRBank, error) {
-	return []xkmstpm2.PCRBank{{Algorithm: DefaultMeasurementBank}}, nil
+func (p *pcrOmittingTPM) ReadPCRs([]uint) ([]xkmssdk.PCRBank, error) {
+	return []xkmssdk.PCRBank{{Algorithm: DefaultMeasurementBank}}, nil
 }
 
 func (p *pcrOmittingTPM) ExtendPCR(index int, alg string, data []byte) error {
@@ -812,7 +1155,7 @@ func (p *pcrOmittingTPM) IAKCertificate() (*x509.Certificate, error) {
 	return p.inner.IAKCertificate()
 }
 
-func (p *pcrOmittingTPM) IAKAttributes() (*types.KeyAttributes, error) {
+func (p *pcrOmittingTPM) IAKAttributes() (*xkmssdk.KeyAttributes, error) {
 	return p.inner.IAKAttributes()
 }
 
@@ -825,14 +1168,14 @@ func TestTPMAttestingRuntime_MeasuredLaunch(t *testing.T) {
 
 	t.Run("ExtendsMeasurementPCRBeforeLaunch", func(t *testing.T) {
 		tpm := newFakeHostTPM()
-		rt, base := newAttestingTestRuntime(t, tpm, reference)
-
 		spec := &ContainerSpec{
 			Image:           "alpine@" + testDigest,
 			TrustLevel:      TrustLevelMeasured,
+			ImageSignature:  testImageSignature(),
 			TrustLabel:      "prod-agent",
 			ReferenceValues: "golden",
 		}
+		rt, base := newAttestingTestRuntime(t, tpm, measuredReference(t, spec))
 
 		zero := make([]byte, sha256.Size)
 		measurement, err := LaunchMeasurement(spec)
@@ -869,6 +1212,7 @@ func TestTPMAttestingRuntime_MeasuredLaunch(t *testing.T) {
 		spec := &ContainerSpec{
 			Image:           "alpine@" + testDigest,
 			TrustLevel:      TrustLevelMeasured,
+			ImageSignature:  testImageSignature(),
 			ReferenceValues: "golden",
 		}
 
@@ -883,13 +1227,13 @@ func TestTPMAttestingRuntime_MeasuredLaunch(t *testing.T) {
 
 	t.Run("InteractiveIsMeasuredToo", func(t *testing.T) {
 		tpm := newFakeHostTPM()
-		rt, base := newAttestingTestRuntime(t, tpm, reference)
-
 		spec := &ContainerSpec{
 			Image:           "alpine@" + testDigest,
 			TrustLevel:      TrustLevelMeasured,
+			ImageSignature:  testImageSignature(),
 			ReferenceValues: "golden",
 		}
+		rt, base := newAttestingTestRuntime(t, tpm, measuredReference(t, spec))
 
 		if _, err := rt.RunInteractive(t.Context(), spec); err != nil {
 			t.Fatalf("RunInteractive: %v", err)
@@ -928,6 +1272,7 @@ func TestTPMAttestingRuntime_MeasuredLaunch(t *testing.T) {
 		spec := &ContainerSpec{
 			Image:           "alpine@" + testDigest,
 			TrustLevel:      TrustLevelMeasured,
+			ImageSignature:  testImageSignature(),
 			TrustLabel:      "prod-agent",
 			ReferenceValues: "golden",
 		}
@@ -983,14 +1328,14 @@ func TestTPMAttestingRuntime_MeasuredLaunch(t *testing.T) {
 
 	t.Run("CustomMeasurementPCR", func(t *testing.T) {
 		tpm := newFakeHostTPM()
-		rt, _ := newAttestingTestRuntime(t, tpm, reference)
-
 		spec := &ContainerSpec{
 			Image:           "alpine@" + testDigest,
 			TrustLevel:      TrustLevelMeasured,
+			ImageSignature:  testImageSignature(),
 			MeasurementPCR:  12,
 			ReferenceValues: "golden",
 		}
+		rt, _ := newAttestingTestRuntime(t, tpm, measuredReference(t, spec))
 
 		if _, err := rt.Run(t.Context(), spec); err != nil {
 			t.Fatalf("Run: %v", err)
@@ -1014,6 +1359,7 @@ func TestTPMAttestingRuntime_MeasuredLaunchWithBootLog(t *testing.T) {
 	spec := &ContainerSpec{
 		Image:           "alpine@" + testDigest,
 		TrustLevel:      TrustLevelMeasured,
+		ImageSignature:  testImageSignature(),
 		ReferenceValues: "golden",
 	}
 	measurement, err := LaunchMeasurement(spec)
@@ -1026,20 +1372,28 @@ func TestTPMAttestingRuntime_MeasuredLaunchWithBootLog(t *testing.T) {
 		{PCR: 7, Digest: digest(0x07)},
 	})
 
-	// measuredHost boots the fake TPM through the log, with pcr7 standing in
-	// for whatever PCR 7 holds, and launches the container.
-	measuredHost := func(t *testing.T, pcr7 []byte) (*TPMAttestingRuntime, *fakeHostTPM) {
+	// launchOnHost boots the fake TPM through the log, with pcr7 standing in
+	// for whatever PCR 7 holds (and the reference values holding pcr7), and
+	// launches the container, returning Run's error.
+	launchOnHost := func(t *testing.T, pcr7 []byte) (*TPMAttestingRuntime, *fakeHostTPM, *recordingRuntime, error) {
 		t.Helper()
 		tpm := newFakeHostTPM()
 		tpm.eventLog = bootLog
 		tpm.setPCR(0, boot[0])
 		tpm.setPCR(7, pcr7)
-		rt, _ := newAttestingTestRuntime(t, tpm, map[uint32][]byte{
+		rt, base := newAttestingTestRuntime(t, tpm, map[uint32][]byte{
 			0:                             boot[0],
 			7:                             pcr7,
 			uint32(MeasurementPCRDefault): expectedExtend(make([]byte, sha256.Size), measurement),
 		})
-		if _, err := rt.Run(t.Context(), spec); err != nil {
+		_, err := rt.Run(t.Context(), spec)
+		return rt, tpm, base, err
+	}
+	// measuredHost is launchOnHost for a launch that must start.
+	measuredHost := func(t *testing.T, pcr7 []byte) (*TPMAttestingRuntime, *fakeHostTPM) {
+		t.Helper()
+		rt, tpm, _, err := launchOnHost(t, pcr7)
+		if err != nil {
 			t.Fatalf("Run: %v", err)
 		}
 		return rt, tpm
@@ -1059,14 +1413,187 @@ func TestTPMAttestingRuntime_MeasuredLaunchWithBootLog(t *testing.T) {
 	t.Run("TamperedBootPCRIsRefused", func(t *testing.T) {
 		// The reference values were signed over the tampered value, so only
 		// the log replay can catch it.
-		rt, _ := measuredHost(t, digest(0xEE))
+		// The launch is refused before the container starts.
+		_, _, base, err := launchOnHost(t, digest(0xEE))
+		var appraisal *HostAppraisalError
+		if !errors.As(err, &appraisal) || !errors.Is(err, ErrHostNotVerified) {
+			t.Fatalf("Run = %v, want a *HostAppraisalError", err)
+		}
+		if !appraisal.CryptographicFailure || len(appraisal.Failures) != 1 || appraisal.Failures[0].Check != "event-log" {
+			t.Fatalf("failures = %+v, want only a forged event log", appraisal.Failures)
+		}
+		if n := base.launchCount(); n != 0 {
+			t.Fatalf("base runtime launched %d containers on a tampered host", n)
+		}
+	})
+
+	t.Run("TamperedAfterLaunchIsRefusedAtAttest", func(t *testing.T) {
+		rt, tpm := measuredHost(t, boot[7])
+		tpm.setPCR(7, digest(0xEE))
 		_, err := rt.Attest(t.Context(), spec, "container-1")
 		var appraisal *HostAppraisalError
 		if !errors.As(err, &appraisal) || !errors.Is(err, ErrHostNotVerified) {
 			t.Fatalf("Attest = %v, want a *HostAppraisalError", err)
 		}
-		if !appraisal.CryptographicFailure || len(appraisal.Failures) != 1 || appraisal.Failures[0].Check != "event-log" {
-			t.Fatalf("failures = %+v, want only a forged event log", appraisal.Failures)
+		// The reference values hold the clean PCR 7, so the baseline fails
+		// next to the forged event log: the event-log failure must be among
+		// the failures rather than the only one.
+		var eventLogFailure bool
+		for _, failure := range appraisal.Failures {
+			if failure.Check == "event-log" {
+				eventLogFailure = true
+			}
+		}
+		if !appraisal.CryptographicFailure || !eventLogFailure {
+			t.Fatalf("failures = %+v, want a forged event log among them", appraisal.Failures)
+		}
+	})
+}
+
+// assertHostRefusedAtLaunch checks that a launch was refused by the host
+// appraisal and that the base runtime never started a container.
+func assertHostRefusedAtLaunch(t *testing.T, err error, base *recordingRuntime) {
+	t.Helper()
+	var appraisal *HostAppraisalError
+	if !errors.As(err, &appraisal) || !errors.Is(err, ErrHostNotVerified) {
+		t.Fatalf("launch = %v, want a *HostAppraisalError", err)
+	}
+	if n := base.launchCount(); n != 0 {
+		t.Fatalf("base runtime launched %d containers on a host the Verifier refused", n)
+	}
+}
+
+// measuredReference returns reference values for a clean host (PCR 7 =
+// zero) after one measured launch of spec from a zero measurement PCR. The
+// Verifier compares equal sets, so a measured launch's reference values
+// carry the measurement PCR the launch produces.
+func measuredReference(t *testing.T, spec *ContainerSpec) map[uint32][]byte {
+	t.Helper()
+	measurement, err := LaunchMeasurement(spec)
+	if err != nil {
+		t.Fatalf("LaunchMeasurement: %v", err)
+	}
+	zero := make([]byte, sha256.Size)
+	return map[uint32][]byte{
+		7:                                      zero,
+		uint32(spec.EffectiveMeasurementPCR()): expectedExtend(zero, measurement),
+	}
+}
+
+// failingHostDigest is a PCR 7 value the "golden" reference values (PCR 7 =
+// zero) refuse.
+func failingHostDigest() []byte { return bytes.Repeat([]byte{0xEE}, sha256.Size) }
+
+func TestRun_RefusesWhenHostAppraisalFails(t *testing.T) {
+	tpm := newFakeHostTPM()
+	tpm.setPCR(7, failingHostDigest())
+	spec := measuredTestSpec("prod-agent")
+	rt, base := newAttestingTestRuntime(t, tpm, launchApprovedReference(t, spec))
+
+	_, err := rt.Run(t.Context(), spec)
+	assertHostRefusedAtLaunch(t, err, base)
+}
+
+func TestRunInteractive_RefusesWhenHostAppraisalFails(t *testing.T) {
+	tpm := newFakeHostTPM()
+	tpm.setPCR(7, failingHostDigest())
+	spec := measuredTestSpec("prod-agent")
+	rt, base := newAttestingTestRuntime(t, tpm, launchApprovedReference(t, spec))
+
+	proc, err := rt.RunInteractive(t.Context(), spec)
+	if proc != nil {
+		t.Fatal("RunInteractive returned a process on a host the Verifier refused")
+	}
+	assertHostRefusedAtLaunch(t, err, base)
+}
+
+// launchApprovedReference is a reference for the zero boot PCR 7 that also
+// approves spec's launch on the default application PCR, so a launch passes
+// the Verifier's pre-extend approval and reaches the host appraisal.
+func launchApprovedReference(t *testing.T, spec *ContainerSpec) map[uint32][]byte {
+	t.Helper()
+	measurement, err := LaunchMeasurement(spec)
+	if err != nil {
+		t.Fatalf("LaunchMeasurement: %v", err)
+	}
+	return map[uint32][]byte{
+		7:                             make([]byte, sha256.Size),
+		uint32(MeasurementPCRDefault): expectedExtend(make([]byte, sha256.Size), measurement),
+	}
+}
+
+func TestRun_AttestedTierRefusesWhenHostAppraisalFails(t *testing.T) {
+	tpm := newFakeHostTPM()
+	tpm.setPCR(7, failingHostDigest())
+	before := bytes.Clone(tpm.pcr(uint32(MeasurementPCRDefault)))
+	rt, base := newAttestingTestRuntime(t, tpm, map[uint32][]byte{7: make([]byte, sha256.Size)})
+
+	spec := &ContainerSpec{Image: "alpine@" + testDigest, TrustLevel: TrustLevelAttested, ReferenceValues: "golden"}
+	_, err := rt.Run(t.Context(), spec)
+	assertHostRefusedAtLaunch(t, err, base)
+	// Below the measured tier nothing is extended.
+	if after := tpm.pcr(uint32(MeasurementPCRDefault)); !bytes.Equal(before, after) {
+		t.Fatalf("measurement PCR changed from %x to %x for an attested, unmeasured launch", before, after)
+	}
+}
+
+func TestRun_MissingReferenceValuesRefused(t *testing.T) {
+	tpm := newFakeHostTPM()
+	rt, base := newAttestingTestRuntime(t, tpm, nil)
+
+	if _, err := rt.Run(t.Context(), measuredTestSpec("prod-agent")); err == nil {
+		t.Fatal("Run started a measured launch whose reference values do not exist")
+	}
+	if n := base.launchCount(); n != 0 {
+		t.Fatalf("base runtime launched %d containers without reference values", n)
+	}
+}
+
+func TestRun_AttestedLaunchAppraisesBeforeStart(t *testing.T) {
+	t.Run("PassingHostStarts", func(t *testing.T) {
+		spec := measuredTestSpec("prod-agent")
+		measurement, err := LaunchMeasurement(spec)
+		if err != nil {
+			t.Fatalf("LaunchMeasurement: %v", err)
+		}
+		zero := make([]byte, sha256.Size)
+		tpm := newFakeHostTPM()
+		rt, base := newAttestingTestRuntime(t, tpm, map[uint32][]byte{
+			7:                             zero,
+			uint32(MeasurementPCRDefault): expectedExtend(zero, measurement),
+		})
+
+		id, err := rt.Run(t.Context(), spec)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if id == "" {
+			t.Fatal("Run returned an empty container ID")
+		}
+		if n := base.launchCount(); n != 1 {
+			t.Fatalf("base runtime launched %d containers, want 1", n)
+		}
+		if tpm.quoteCalls == 0 {
+			t.Fatal("an attested launch started without a host quote")
+		}
+		if _, err := rt.Attest(t.Context(), spec, id); err != nil {
+			t.Fatalf("Attest after a verified launch: %v", err)
+		}
+	})
+
+	t.Run("Tier0StartsWithoutQuote", func(t *testing.T) {
+		tpm := newFakeHostTPM()
+		tpm.setPCR(7, failingHostDigest())
+		rt, base := newAttestingTestRuntime(t, tpm, map[uint32][]byte{7: make([]byte, sha256.Size)})
+
+		if _, err := rt.Run(t.Context(), &ContainerSpec{Image: "alpine:3.20"}); err != nil {
+			t.Fatalf("Run of a Tier 0 spec: %v", err)
+		}
+		if n := base.launchCount(); n != 1 {
+			t.Fatalf("base runtime launched %d containers, want 1", n)
+		}
+		if tpm.quoteCalls != 0 {
+			t.Fatalf("quoted %d times for a launch that requests no host TPM", tpm.quoteCalls)
 		}
 	})
 }
@@ -1157,9 +1684,9 @@ func TestQuotePCRIndices(t *testing.T) {
 
 func TestFlattenPCRBanks(t *testing.T) {
 	t.Run("SelectsRequestedBank", func(t *testing.T) {
-		banks := []xkmstpm2.PCRBank{
-			{Algorithm: "sha1", PCRs: []xkmstpm2.PCR{{ID: 7, Value: []byte{0x01}}}},
-			{Algorithm: "sha256", PCRs: []xkmstpm2.PCR{{ID: 7, Value: []byte{0x02}}}},
+		banks := []xkmssdk.PCRBank{
+			{Algorithm: "sha1", PCRs: []xkmssdk.PCR{{ID: 7, Value: []byte{0x01}}}},
+			{Algorithm: "sha256", PCRs: []xkmssdk.PCR{{ID: 7, Value: []byte{0x02}}}},
 		}
 		got, err := flattenPCRBanks(banks, "sha256")
 		if err != nil {
@@ -1185,9 +1712,9 @@ func TestFlattenPCRBanks(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				banks := []xkmstpm2.PCRBank{
-					{Algorithm: "SHA1", PCRs: []xkmstpm2.PCR{{ID: 7, Value: []byte{0x01}}}},
-					{Algorithm: tc.reported, PCRs: []xkmstpm2.PCR{{ID: 7, Value: []byte{0x02}}}},
+				banks := []xkmssdk.PCRBank{
+					{Algorithm: "SHA1", PCRs: []xkmssdk.PCR{{ID: 7, Value: []byte{0x01}}}},
+					{Algorithm: tc.reported, PCRs: []xkmssdk.PCR{{ID: 7, Value: []byte{0x02}}}},
 				}
 				got, err := flattenPCRBanks(banks, tc.requested)
 				if err != nil {
@@ -1204,8 +1731,8 @@ func TestFlattenPCRBanks(t *testing.T) {
 	// requested bank produced measurements from an unintended one with no
 	// error at all.
 	t.Run("AbsentBankIsAnErrorNotAFallback", func(t *testing.T) {
-		banks := []xkmstpm2.PCRBank{
-			{Algorithm: "SHA1", PCRs: []xkmstpm2.PCR{{ID: 7, Value: []byte{0x01}}}},
+		banks := []xkmssdk.PCRBank{
+			{Algorithm: "SHA1", PCRs: []xkmssdk.PCR{{ID: 7, Value: []byte{0x01}}}},
 		}
 		got, err := flattenPCRBanks(banks, "sha384")
 		if got != nil {
@@ -1243,8 +1770,8 @@ func TestFlattenPCRBanks(t *testing.T) {
 	})
 
 	t.Run("SkipsNegativeIndices", func(t *testing.T) {
-		banks := []xkmstpm2.PCRBank{
-			{Algorithm: "sha256", PCRs: []xkmstpm2.PCR{{ID: -1, Value: []byte{0x01}}}},
+		banks := []xkmssdk.PCRBank{
+			{Algorithm: "sha256", PCRs: []xkmssdk.PCR{{ID: -1, Value: []byte{0x01}}}},
 		}
 		got, err := flattenPCRBanks(banks, "sha256")
 		if err != nil {
@@ -1503,9 +2030,9 @@ func TestBindQuotedPCRs_RefusesQuotesNoSingleBankReferenceCanJudge(t *testing.T)
 	sha1Value := bytes.Repeat([]byte{0x11}, 20)
 	sha256Value := bytes.Repeat([]byte{0x22}, sha256.Size)
 	nonce := []byte("nonce-for-a-refused-quote")
-	banks := []xkmstpm2.PCRBank{
-		{Algorithm: "SHA1", PCRs: []xkmstpm2.PCR{{ID: 7, Value: sha1Value}}},
-		{Algorithm: "SHA256", PCRs: []xkmstpm2.PCR{{ID: 7, Value: sha256Value}}},
+	banks := []xkmssdk.PCRBank{
+		{Algorithm: "SHA1", PCRs: []xkmssdk.PCR{{ID: 7, Value: sha1Value}}},
+		{Algorithm: "SHA256", PCRs: []xkmssdk.PCR{{ID: 7, Value: sha256Value}}},
 	}
 
 	cases := map[string]struct {
@@ -1546,7 +2073,7 @@ func TestBindQuotedPCRs_ShortRegisterIsRejected(t *testing.T) {
 	quoted := encodeTPMSAttestSelections(t, nonce,
 		[]testSelection{{bank: "sha256", indices: []uint32{7}}},
 		quotePCRDigest(t, "sha256", [][]byte{short}))
-	banks := []xkmstpm2.PCRBank{{Algorithm: "SHA256", PCRs: []xkmstpm2.PCR{{ID: 7, Value: short}}}}
+	banks := []xkmssdk.PCRBank{{Algorithm: "SHA256", PCRs: []xkmssdk.PCR{{ID: 7, Value: short}}}}
 
 	_, err := bindQuotedPCRs("alpine", quoted, nonce, banks)
 	if !errors.Is(err, ErrQuotedPCRDigestMismatch) {
@@ -1564,7 +2091,7 @@ type extendBetweenQuoteAndReadTPM struct {
 	value []byte
 }
 
-func (p *extendBetweenQuoteAndReadTPM) Quote(pcrs []uint, nonce []byte) (xkmstpm2.Quote, error) {
+func (p *extendBetweenQuoteAndReadTPM) Quote(pcrs []uint, nonce []byte) (xkmssdk.Quote, error) {
 	quote, err := p.inner.quote(p.t, pcrs, nonce)
 	if err != nil {
 		return quote, err
@@ -1574,7 +2101,7 @@ func (p *extendBetweenQuoteAndReadTPM) Quote(pcrs []uint, nonce []byte) (xkmstpm
 	return quote, nil
 }
 
-func (p *extendBetweenQuoteAndReadTPM) ReadPCRs(pcrList []uint) ([]xkmstpm2.PCRBank, error) {
+func (p *extendBetweenQuoteAndReadTPM) ReadPCRs(pcrList []uint) ([]xkmssdk.PCRBank, error) {
 	return p.inner.ReadPCRs(pcrList)
 }
 
@@ -1586,7 +2113,7 @@ func (p *extendBetweenQuoteAndReadTPM) IAKCertificate() (*x509.Certificate, erro
 	return p.inner.IAKCertificate()
 }
 
-func (p *extendBetweenQuoteAndReadTPM) IAKAttributes() (*types.KeyAttributes, error) {
+func (p *extendBetweenQuoteAndReadTPM) IAKAttributes() (*xkmssdk.KeyAttributes, error) {
 	return p.inner.IAKAttributes()
 }
 
@@ -1596,7 +2123,7 @@ func (p *extendBetweenQuoteAndReadTPM) IAKAttributes() (*types.KeyAttributes, er
 func TestPCRBankName(t *testing.T) {
 	t.Run("EverySupportedBankRoundTrips", func(t *testing.T) {
 		for _, bank := range supportedPCRBankNames {
-			algID, err := xkmstpm2.ParsePCRBankAlgID(bank)
+			algID, err := xkmssdk.ParsePCRBankAlgID(bank)
 			if err != nil {
 				t.Fatalf("ParsePCRBankAlgID(%q): %v", bank, err)
 			}

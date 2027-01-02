@@ -27,7 +27,7 @@ func TestSessionManager_Create(t *testing.T) {
 			UserID:    10001,
 			TenantID:  "tenant-1",
 			TokenHash: hashToken("token-123"),
-			IPAddress: "192.168.1.1",
+			IPAddress: "192.0.2.1",
 			UserAgent: "Mozilla/5.0",
 		}
 
@@ -94,7 +94,7 @@ func TestSessionManager_Create(t *testing.T) {
 		session := &SessionExt{
 			UserID:    10001,
 			TenantID:  "tenant-1",
-			TokenHash: hashToken("<account>"),
+			TokenHash: hashToken("token-overflow"),
 		}
 		err = mgr.Create(ctx, session)
 		assert.Error(t, err)
@@ -334,8 +334,10 @@ func TestSessionManager_UpdateActivity(t *testing.T) {
 		err = mgr.Create(ctx, session)
 		require.NoError(t, err)
 
-		originalActivity := session.LastActive
-		time.Sleep(10 * time.Millisecond)
+		// The session was last active a minute ago
+		originalActivity := time.Now().Add(-1 * time.Minute)
+		session.LastActive = originalActivity
+		require.NoError(t, mgr.storage.Update(ctx, session))
 
 		err = mgr.UpdateActivity(ctx, session.ID)
 		require.NoError(t, err)
@@ -687,7 +689,7 @@ func TestSessionTenantIsolation(t *testing.T) {
 	session1 := &SessionExt{
 		UserID:    10001,
 		TenantID:  "tenant-1",
-		TokenHash: hashToken("<account>"),
+		TokenHash: hashToken("token-a"),
 	}
 	err = mgr.Create(ctx, session1)
 	require.NoError(t, err)
@@ -695,7 +697,7 @@ func TestSessionTenantIsolation(t *testing.T) {
 	session2 := &SessionExt{
 		UserID:    10001,
 		TenantID:  "tenant-2",
-		TokenHash: hashToken("<account>"),
+		TokenHash: hashToken("token-b"),
 	}
 	err = mgr.Create(ctx, session2)
 	require.NoError(t, err)
@@ -1237,7 +1239,7 @@ func TestSessionManager_GetByToken_IdleSessionFinal(t *testing.T) {
 	ctx := context.Background()
 
 	policy := &SessionPolicy{
-		IdleTimeout:     1 * time.Millisecond, // Very short idle timeout
+		IdleTimeout:     30 * time.Minute,
 		AbsoluteTimeout: 24 * time.Hour,
 	}
 	storage := NewMemorySessionExtStorage()
@@ -1251,14 +1253,19 @@ func TestSessionManager_GetByToken_IdleSessionFinal(t *testing.T) {
 		TenantID:   "tenant-idle",
 		TokenHash:  tokenHash,
 		Created:    time.Now().Add(-2 * time.Hour),
-		LastActive: time.Now().Add(-2 * time.Minute), // Last active 2 minutes ago
+		LastActive: time.Now().Add(-10 * time.Minute), // Within the idle timeout
 		ExpiresAt:  time.Now().Add(24 * time.Hour),
 	}
 	err = storage.Create(ctx, session)
 	require.NoError(t, err)
 
-	// Wait for idle timeout
-	time.Sleep(5 * time.Millisecond)
+	// Within the idle timeout the session is accepted
+	_, err = mgr.GetByToken(ctx, tokenHash)
+	require.NoError(t, err)
+
+	// Move the last activity past the idle timeout
+	session.LastActive = time.Now().Add(-1 * time.Hour)
+	require.NoError(t, storage.Update(ctx, session))
 
 	// GetByToken should return expired error due to idle
 	_, err = mgr.GetByToken(ctx, tokenHash)
@@ -1389,7 +1396,7 @@ func TestSessionManager_ValidateSession_IdleSessionFinal(t *testing.T) {
 	ctx := context.Background()
 
 	policy := &SessionPolicy{
-		IdleTimeout:     1 * time.Millisecond,
+		IdleTimeout:     30 * time.Minute,
 		AbsoluteTimeout: 24 * time.Hour,
 	}
 	storage := NewMemorySessionExtStorage()
@@ -1403,14 +1410,18 @@ func TestSessionManager_ValidateSession_IdleSessionFinal(t *testing.T) {
 		TenantID:   "tenant-validate",
 		TokenHash:  hashTokenForTestFinal("validate-token-final"),
 		Created:    time.Now().Add(-1 * time.Hour),
-		LastActive: time.Now().Add(-1 * time.Hour), // Idle
+		LastActive: time.Now().Add(-10 * time.Minute), // Within the idle timeout
 		ExpiresAt:  time.Now().Add(1 * time.Hour),
 	}
 	err = storage.Create(ctx, session)
 	require.NoError(t, err)
 
-	// Wait for idle timeout
-	time.Sleep(5 * time.Millisecond)
+	// Within the idle timeout the session is valid
+	require.NoError(t, mgr.ValidateSession(ctx, session.ID))
+
+	// Move the last activity past the idle timeout
+	session.LastActive = time.Now().Add(-1 * time.Hour)
+	require.NoError(t, storage.Update(ctx, session))
 
 	err = mgr.ValidateSession(ctx, session.ID)
 	assert.ErrorIs(t, err, ErrSessionExpired)
@@ -2131,7 +2142,7 @@ func TestBackendStorage_GetTokenByValueFinal(t *testing.T) {
 		JTI:       jti,
 		TokenType: TokenTypeRefresh,
 		Subject:   "user-token-value-123",
-		TenantID:  "tenant-<account>",
+		TenantID:  "tenant-a",
 		Expires:   time.Now().Add(24 * time.Hour),
 		ValueHash: HashTokenValue(secret),
 	}
@@ -2178,12 +2189,13 @@ func TestBackendStorage_DeleteExpiredTokensFinal(t *testing.T) {
 	err = storage.DeleteExpiredTokens(ctx)
 	require.NoError(t, err)
 
-	// Verify expired token is gone
-	_, err = storage.GetToken(ctx, expiredJTI)
+	// Verify expired token is gone (read under its own tenant: a token lives
+	// only under its tenant-scoped key)
+	_, err = storage.GetToken(withTokenTenant(ctx, expiredToken.TenantID), expiredJTI)
 	assert.Error(t, err)
 
 	// Verify valid token remains
-	retrieved, err := storage.GetToken(ctx, validJTI)
+	retrieved, err := storage.GetToken(withTokenTenant(ctx, validToken.TenantID), validJTI)
 	require.NoError(t, err)
 	assert.Equal(t, validJTI, retrieved.JTI)
 }
@@ -2259,7 +2271,7 @@ func TestBackendStorage_RevokeUserTokensFinal(t *testing.T) {
 
 	// Verify all tokens are revoked
 	for _, jti := range jtis {
-		token, err := storage.GetToken(ctx, jti)
+		token, err := storage.GetToken(withTokenTenant(ctx, "tenant-revoke-1"), jti)
 		require.NoError(t, err)
 		assert.True(t, token.Revoked)
 	}
@@ -2351,14 +2363,14 @@ func TestMemorySessionExtStorage_Update_SuccessFinal(t *testing.T) {
 
 	// Update session
 	session.LastActive = time.Now().Add(1 * time.Hour)
-	session.IPAddress = "192.168.1.100"
+	session.IPAddress = "192.0.2.100"
 	err = storage.Update(ctx, session)
 	require.NoError(t, err)
 
 	// Verify update
 	retrieved, err := storage.Get(ctx, session.ID)
 	require.NoError(t, err)
-	assert.Equal(t, "192.168.1.100", retrieved.IPAddress)
+	assert.Equal(t, "192.0.2.100", retrieved.IPAddress)
 }
 
 func TestMemorySessionExtStorage_CleanupExpired_WithExpiredSessionsFinal(t *testing.T) {

@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -29,19 +30,20 @@ import (
 
 var (
 	// Provider command flags.
-	providerID        string
-	providerName      string
-	providerType      string
-	providerClientID  string
-	providerSecret    string
-	providerIssuerURL string
-	providerScopes    []string
-	providerEnabled   bool
-	autoProvision     bool
-	allowLinking      bool
-	defaultRoles      []string
-	providerPreset    string
-	providerDomain    string
+	providerID          string
+	providerName        string
+	providerType        string
+	providerClientID    string
+	providerSecret      string
+	providerIssuerURL   string
+	providerScopes      []string
+	providerEnabled     bool
+	autoProvision       bool
+	allowLinking        bool
+	allowedEmailDomains []string
+	defaultRoles        []string
+	providerPreset      string
+	providerDomain      string
 
 	// Identity command flags.
 	identityUserID     string
@@ -120,7 +122,7 @@ var ProviderPresets = map[string]ProviderPreset{
 		IssuerURL:      "https://{domain}/realms/master",
 		Scopes:         []string{"openid", "email", "profile"},
 		RequiresDomain: true,
-		DomainHelp:     "Keycloak server URL and realm (e.g., 'keycloak.example.com/realms/myrealm')",
+		DomainHelp:     "Keycloak server, alone for the realm master or with a realm (e.g., 'keycloak.example.com' or 'keycloak.example.com/realms/myrealm')",
 	},
 }
 
@@ -196,7 +198,7 @@ Examples:
 
 	// Mirror the create command's flags so operators get the same ergonomics.
 	cmd.Flags().StringVar(&providerPreset, "provider", "", "Use preset configuration (google, microsoft, azure, okta, auth0, github, gitlab, keycloak)")
-	cmd.Flags().StringVar(&providerDomain, "domain", "", "Domain/tenant for provider (required for okta, auth0, azure, keycloak)")
+	cmd.Flags().StringVar(&providerDomain, "domain", "", "Domain/tenant for provider (required for okta, auth0, azure, keycloak); keycloak takes 'host' for the realm master or 'host/realms/myrealm'")
 	cmd.Flags().StringVar(&providerID, "provider-id", "", "Unique provider identifier (auto-generated from --provider if not set)")
 	cmd.Flags().StringVar(&providerName, "name", "", "Provider display name (auto-set from --provider if not set)")
 	cmd.Flags().StringVar(&providerType, "type", "", "Provider type: oidc, oauth2, saml (auto-set from --provider if not set)")
@@ -206,6 +208,7 @@ Examples:
 	cmd.Flags().StringSliceVar(&providerScopes, "scopes", nil, "OAuth2 scopes (auto-set from --provider if not set)")
 	cmd.Flags().BoolVar(&autoProvision, "auto-provision", false, "Enable JIT user provisioning")
 	cmd.Flags().BoolVar(&allowLinking, "allow-linking", false, "Allow linking to existing accounts by email")
+	cmd.Flags().StringSliceVar(&allowedEmailDomains, "allowed-email-domains", nil, "Email domains whose accounts may be linked (required with --allow-linking)")
 	cmd.Flags().StringSliceVar(&defaultRoles, "default-roles", nil, "Default roles for auto-provisioned operators")
 
 	return cmd
@@ -242,7 +245,7 @@ Examples:
     --provider google \
     --client-id "xxx.apps.googleusercontent.com" \
     --client-secret "secret" \
-    --auto-provision --allow-linking
+    --auto-provision --allow-linking --allowed-email-domains example.com
 
   # Create Okta provider using preset (requires --domain)
   quicbaas iam provider create --tenant acme-corp \
@@ -256,7 +259,7 @@ Examples:
     --provider azure --domain "your-tenant-id" \
     --client-id "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" \
     --client-secret "secret" \
-    --auto-provision --allow-linking
+    --auto-provision --allow-linking --allowed-email-domains example.com
 
   # Create custom OIDC provider (manual configuration)
   quicbaas iam provider create --tenant acme-corp \
@@ -270,7 +273,7 @@ Examples:
 
 	// Provider preset flags
 	cmd.Flags().StringVar(&providerPreset, "provider", "", "Use preset configuration (google, microsoft, azure, okta, auth0, github, gitlab, keycloak)")
-	cmd.Flags().StringVar(&providerDomain, "domain", "", "Domain/tenant for provider (required for okta, auth0, azure, keycloak)")
+	cmd.Flags().StringVar(&providerDomain, "domain", "", "Domain/tenant for provider (required for okta, auth0, azure, keycloak); keycloak takes 'host' for the realm master or 'host/realms/myrealm'")
 
 	// Manual configuration flags
 	cmd.Flags().StringVar(&providerID, "provider-id", "", "Unique provider identifier (auto-generated from --provider if not set)")
@@ -282,6 +285,7 @@ Examples:
 	cmd.Flags().StringSliceVar(&providerScopes, "scopes", nil, "OAuth2 scopes (auto-set from --provider if not set)")
 	cmd.Flags().BoolVar(&autoProvision, "auto-provision", false, "Enable JIT user provisioning")
 	cmd.Flags().BoolVar(&allowLinking, "allow-linking", false, "Allow linking to existing accounts by email")
+	cmd.Flags().StringSliceVar(&allowedEmailDomains, "allowed-email-domains", nil, "Email domains whose accounts may be linked (required with --allow-linking)")
 	cmd.Flags().StringSliceVar(&defaultRoles, "default-roles", nil, "Default roles for auto-provisioned users")
 
 	return cmd
@@ -347,17 +351,18 @@ func runIAMProviderCreate(cmd *cobra.Command, op string) error {
 	// Create provider
 	log.Infof("Creating provider: %s in tenant: %s", providerID, globalTenantID)
 	provider, err := iamClient.CreateProvider(ctx, &cli.CreateProviderOptions{
-		TenantID:      globalTenantID,
-		ProviderID:    providerID,
-		Name:          providerName,
-		Type:          providerType,
-		ClientID:      providerClientID,
-		ClientSecret:  providerSecret,
-		IssuerURL:     providerIssuerURL,
-		Scopes:        providerScopes,
-		AutoProvision: autoProvision,
-		AllowLinking:  allowLinking,
-		DefaultRoles:  defaultRoles,
+		TenantID:            globalTenantID,
+		ProviderID:          providerID,
+		Name:                providerName,
+		Type:                providerType,
+		ClientID:            providerClientID,
+		ClientSecret:        providerSecret,
+		IssuerURL:           providerIssuerURL,
+		Scopes:              providerScopes,
+		AutoProvision:       autoProvision,
+		AllowLinking:        allowLinking,
+		AllowedEmailDomains: allowedEmailDomains,
+		DefaultRoles:        defaultRoles,
 	})
 	if err != nil {
 		return formatError(err)
@@ -491,7 +496,7 @@ Examples:
 
   # Update auto-provision and linking settings
   quicbaas iam provider update --tenant acme-corp --provider-id google \
-    --auto-provision --allow-linking
+    --auto-provision --allow-linking --allowed-email-domains example.com
 
   # Rotate client secret
   quicbaas iam provider update --tenant acme-corp --provider-id google \
@@ -508,6 +513,7 @@ Examples:
 	cmd.Flags().BoolVar(&providerEnabled, "enabled", true, "Enable/disable provider")
 	cmd.Flags().BoolVar(&autoProvision, "auto-provision", false, "Enable JIT user provisioning")
 	cmd.Flags().BoolVar(&allowLinking, "allow-linking", false, "Allow linking to existing accounts")
+	cmd.Flags().StringSliceVar(&allowedEmailDomains, "allowed-email-domains", nil, "Email domains whose accounts may be linked (required with --allow-linking)")
 	cmd.Flags().StringSliceVar(&defaultRoles, "default-roles", nil, "Default roles for auto-provisioned users")
 
 	cmd.MarkFlagRequired("provider-id")
@@ -527,6 +533,7 @@ func runIAMProviderUpdateCommand(cmd *cobra.Command, args []string) error {
 		cmd.Flags().Changed("client-secret") || cmd.Flags().Changed("issuer-url") ||
 		cmd.Flags().Changed("scopes") || cmd.Flags().Changed("enabled") ||
 		cmd.Flags().Changed("auto-provision") || cmd.Flags().Changed("allow-linking") ||
+		cmd.Flags().Changed("allowed-email-domains") ||
 		cmd.Flags().Changed("default-roles")
 
 	if !hasUpdate {
@@ -573,6 +580,12 @@ func runIAMProviderUpdateCommand(cmd *cobra.Command, args []string) error {
 	}
 	if cmd.Flags().Changed("allow-linking") {
 		opts.AllowLinking = &allowLinking
+	}
+	if cmd.Flags().Changed("allowed-email-domains") {
+		opts.AllowedEmailDomains = allowedEmailDomains
+		if opts.AllowedEmailDomains == nil {
+			opts.AllowedEmailDomains = []string{}
+		}
 	}
 	if cmd.Flags().Changed("default-roles") {
 		opts.DefaultRoles = defaultRoles
@@ -1060,6 +1073,12 @@ func applyProviderPreset(cmd *cobra.Command) error {
 		if preset.RequiresDomain {
 			issuer = strings.ReplaceAll(issuer, "{domain}", providerDomain)
 		}
+		if strings.EqualFold(providerPreset, "keycloak") {
+			var err error
+			if issuer, err = keycloakIssuerURL(preset, providerDomain); err != nil {
+				return err
+			}
+		}
 		providerIssuerURL = issuer
 	}
 
@@ -1068,6 +1087,27 @@ func applyProviderPreset(cmd *cobra.Command) error {
 	}
 
 	return nil
+}
+
+// keycloakIssuerURL builds the issuer of the Keycloak preset. A domain that
+// names a realm (host[:port][/path]/realms/realm) is the issuer as written; any
+// other domain gets the realm of the preset. One trailing slash is dropped.
+func keycloakIssuerURL(preset ProviderPreset, domain string) (string, error) {
+	domain = strings.TrimSuffix(domain, "/")
+	segments := strings.Split(domain, "/")
+
+	// The first segment is the host, so a realm is looked for after it.
+	realms := slices.Index(segments[1:], "realms")
+	if realms < 0 {
+		return strings.ReplaceAll(preset.IssuerURL, "{domain}", domain), nil
+	}
+
+	realm := segments[realms+2:]
+	if segments[0] == "" || len(realm) != 1 || realm[0] == "" || strings.ContainsAny(realm[0], "?#") {
+		return "", errors.Newf(errors.ErrInvalidInput, "iam.provider.create",
+			"invalid --domain '%s' for provider 'keycloak'. %s", domain, preset.DomainHelp)
+	}
+	return "https://" + domain, nil
 }
 
 // getValidPresetNames returns a sorted list of valid provider preset names.

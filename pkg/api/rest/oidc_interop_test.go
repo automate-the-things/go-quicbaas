@@ -36,6 +36,8 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/clientcredentials"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
@@ -142,8 +144,7 @@ func newInteropRouter(t *testing.T, issuer string) (http.Handler, *iam.OIDCProvi
 	})
 	require.NoError(t, err)
 
-	auditLogger, err := iam.NewAuditLogger()
-	require.NoError(t, err)
+	auditLogger := iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000))
 
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 	require.NoError(t, err)

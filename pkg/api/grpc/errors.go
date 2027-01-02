@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginset"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -29,6 +30,10 @@ import (
 var (
 	// ErrRequestNil indicates a nil request was provided.
 	ErrRequestNil = stderrors.New("request cannot be nil")
+
+	// ErrPSSNotConfirmed is returned when a sign reply to an RSA-PSS
+	// request does not confirm PSS and the requested salt.
+	ErrPSSNotConfirmed = stderrors.New("server did not confirm RSA-PSS with the requested salt length")
 
 	// ErrSealNotInitialized indicates the seal manager is not initialized.
 	ErrSealNotInitialized = stderrors.New("not initialized")
@@ -63,6 +68,12 @@ func ToGRPCError(err error) error {
 	// Check if it's already a gRPC status error
 	if _, ok := status.FromError(err); ok {
 		return err
+	}
+
+	// A plugin compiled out answers Unimplemented with its id and tag,
+	// whatever wraps it (SPEC row distribution-plugins).
+	if pluginset.AsNotCompiled(err) != nil {
+		return status.Error(codes.Unimplemented, err.Error())
 	}
 
 	// Extract QuicBaaS error code

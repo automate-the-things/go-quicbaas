@@ -37,19 +37,20 @@ func TestIAMMFAStatus(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-status")
-		userID := UniqueKey("mfa-user")
+		tenantID := SharedTenantKey(t, "mfa-status")
 
-		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
+		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 
 		statusCmd := IAMMFAStatusCommand(tenantID, userID)
 		stdout, stderr, err := runner.Run(statusCmd)
 		if runner.IsSkipped(statusCmd) {
 			return
 		}
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
+			return
+		}
+		skipIfNoMFAService(t, err, stdout+stderr)
 		require.NoError(t, err, "iam mfa status should succeed: stdout=%s stderr=%s", stdout, stderr)
 
 		combined := stdout + stderr
@@ -66,13 +67,10 @@ func TestIAMMFAStatusJSON(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-json")
-		userID := UniqueKey("mfa-user")
+		tenantID := SharedTenantKey(t, "mfa-json")
 
-		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
+		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 
 		statusCmd := CommandDef{
 			Name:           "iam mfa status json",
@@ -85,6 +83,10 @@ func TestIAMMFAStatusJSON(t *testing.T) {
 		if runner.IsSkipped(statusCmd) {
 			return
 		}
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
+			return
+		}
+		skipIfNoMFAService(t, err, stdout+stderr)
 		require.NoError(t, err, "iam mfa status --output json should succeed: stdout=%s stderr=%s", stdout, stderr)
 
 		trimmed := strings.TrimSpace(stdout)
@@ -107,14 +109,13 @@ func TestIAMMFAEnroll(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-enroll")
-		userID := UniqueKey("mfa-user")
+		tenantID := SharedTenantKey(t, "mfa-enroll")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
+		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 		defer func() {
-			// Disable MFA before deleting tenant to clean up state
+			// Disable MFA to clean up state
 			runner.Run(IAMMFADisableCommand(tenantID, userID))
-			runner.Run(IAMTenantDeleteCommand(tenantID))
 		}()
 
 		enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
@@ -122,6 +123,10 @@ func TestIAMMFAEnroll(t *testing.T) {
 		if runner.IsSkipped(enrollCmd) {
 			return
 		}
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
+			return
+		}
+		skipIfNoMFAService(t, err, stdout+stderr)
 		require.NoError(t, err, "iam mfa enroll should succeed: stdout=%s stderr=%s", stdout, stderr)
 
 		combined := stdout + stderr
@@ -143,13 +148,12 @@ func TestIAMMFAEnrollWithMethod(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-method")
-		userID := UniqueKey("mfa-user")
+		tenantID := SharedTenantKey(t, "mfa-method")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
+		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 		defer func() {
 			runner.Run(IAMMFADisableCommand(tenantID, userID))
-			runner.Run(IAMTenantDeleteCommand(tenantID))
 		}()
 
 		enrollCmd := CommandDef{
@@ -164,6 +168,10 @@ func TestIAMMFAEnrollWithMethod(t *testing.T) {
 		if runner.IsSkipped(enrollCmd) {
 			return
 		}
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
+			return
+		}
+		skipIfNoMFAService(t, err, stdout+stderr)
 		require.NoError(t, err, "iam mfa enroll --method totp should succeed: stdout=%s stderr=%s", stdout, stderr)
 
 		combined := stdout + stderr
@@ -188,21 +196,24 @@ func TestIAMMFAVerifyInvalidCode(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-verify")
-		userID := UniqueKey("mfa-user")
+		tenantID := SharedTenantKey(t, "mfa-verify")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
+		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 		defer func() {
 			runner.Run(IAMMFADisableCommand(tenantID, userID))
-			runner.Run(IAMTenantDeleteCommand(tenantID))
 		}()
 
 		// Enroll first so we have a valid enrollment to verify against
 		enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
-		stdout, _, err := runner.Run(enrollCmd)
+		stdout, enrollStderr, err := runner.Run(enrollCmd)
 		if runner.IsSkipped(enrollCmd) {
 			return
 		}
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+enrollStderr) {
+			return
+		}
+		skipIfNoMFAService(t, err, stdout+enrollStderr)
 		require.NoError(t, err, "iam mfa enroll should succeed before verify test")
 
 		// Extract enrollment ID from output; use a placeholder if extraction fails
@@ -248,13 +259,10 @@ func TestIAMMFADisableNotEnrolled(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-dis-nop")
-		userID := UniqueKey("mfa-user")
+		tenantID := SharedTenantKey(t, "mfa-dis-nop")
 
-		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
+		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 
 		disableCmd := IAMMFADisableCommand(tenantID, userID)
 		disableCmd.ExpectSuccess = false // May fail for unenrolled user
@@ -262,6 +270,10 @@ func TestIAMMFADisableNotEnrolled(t *testing.T) {
 		if runner.IsSkipped(disableCmd) {
 			return
 		}
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
+			return
+		}
+		skipIfNoMFAService(t, err, stdout+stderr)
 
 		combined := stdout + stderr
 		if err != nil {
@@ -292,13 +304,12 @@ func TestIAMMFABackupCodesStatus(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-bcs")
-		userID := UniqueKey("mfa-user")
+		tenantID := SharedTenantKey(t, "mfa-bcs")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
+		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 		defer func() {
 			runner.Run(IAMMFADisableCommand(tenantID, userID))
-			runner.Run(IAMTenantDeleteCommand(tenantID))
 		}()
 
 		// Enroll user in MFA first (backup codes status requires MFA enrollment).
@@ -306,10 +317,14 @@ func TestIAMMFABackupCodesStatus(t *testing.T) {
 		// may require completed enrollment (verified TOTP code) before backup
 		// codes are available.
 		enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
-		_, _, enrollErr := runner.Run(enrollCmd)
+		enrollStdout, enrollStderr, enrollErr := runner.Run(enrollCmd)
 		if runner.IsSkipped(enrollCmd) {
 			return
 		}
+		if refusedAsUnmappedOnMCP(t, runner, enrollErr, enrollStdout+enrollStderr) {
+			return
+		}
+		skipIfNoMFAService(t, enrollErr, enrollStdout+enrollStderr)
 		require.NoError(t, enrollErr, "MFA enrollment should succeed before checking backup codes status")
 
 		statusCmd := IAMMFABackupCodesStatusCommand(tenantID, userID)
@@ -341,13 +356,10 @@ func TestIAMMFABackupCodesStatusJSON(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-bcj")
-		userID := UniqueKey("mfa-user")
+		tenantID := SharedTenantKey(t, "mfa-bcj")
 
-		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
+		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 
 		statusCmd := CommandDef{
 			Name:           "iam mfa backup-codes status json",
@@ -360,6 +372,7 @@ func TestIAMMFABackupCodesStatusJSON(t *testing.T) {
 		if runner.IsSkipped(statusCmd) {
 			return
 		}
+		skipIfNoMFAService(t, err, stdout+stderr)
 		require.NoError(t, err, "iam mfa backup-codes status --output json should succeed: stdout=%s stderr=%s", stdout, stderr)
 
 		trimmed := strings.TrimSpace(stdout)
@@ -374,59 +387,63 @@ func TestIAMMFABackupCodesStatusJSON(t *testing.T) {
 // IAM MFA Backup Codes Generate Tests
 // =============================================================================
 
-// TestIAMMFABackupCodesGenerate verifies that generating backup codes for a
-// user succeeds and returns code data in the output.
+// TestIAMMFABackupCodesGenerate verifies who may generate backup codes for
+// another user of the tenant. The system admin is refused on every
+// transport, before and independently of MFA enrollment: REST refuses it in
+// another tenant, MCP leaves the tool unmapped, and gRPC and the Unix socket
+// refuse it too (UNIMPLEMENTED on a node with no MFA manager). Once enrollment has begun, the tenant admin on REST, which holds
+// the tenant-admin grant (tenants:delete) in its tenant, is not refused for
+// the caller (go-quicbaas#2945, #3864).
 func TestIAMMFABackupCodesGenerate(t *testing.T) {
 	RunForTransports(t, "MFABackupCodesGenerate", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireIAMAvailable() {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-bcg")
-		userID := UniqueKey("mfa-user")
+		tenantID := SharedTenantKey(t, "mfa-bcg")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
+		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 		defer func() {
 			runner.Run(IAMMFADisableCommand(tenantID, userID))
-			runner.Run(IAMTenantDeleteCommand(tenantID))
 		}()
+
+		// Another tenant's recovery codes are its own: the system admin is
+		// refused, enrolled or not. On gRPC and the Unix socket a node with no
+		// MFA manager does not serve MFAService (skipIfNoMFAService), so the
+		// call is refused there as UNIMPLEMENTED and the test ends; every
+		// other refusal must be FORBIDDEN.
+		genCmd := IAMMFABackupCodesGenerateCommand(tenantID, userID)
+		genCmd.ExpectSuccess = false
+		expectBackupCodesRefusedToSystemAdmin(t, runner, genCmd)
 
 		// Enroll user in MFA first (backup codes typically require MFA enrollment).
 		// Note: BeginEnrollment starts MFA but does not complete it. The server
 		// may require completed enrollment (verified TOTP code) before backup
 		// codes can be generated.
 		enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
-		_, _, enrollErr := runner.Run(enrollCmd)
+		enrollStdout, enrollStderr, enrollErr := runner.Run(enrollCmd)
 		if runner.IsSkipped(enrollCmd) {
 			return
 		}
-		require.NoError(t, enrollErr, "MFA enrollment should succeed before generating backup codes")
-
-		genCmd := IAMMFABackupCodesGenerateCommand(tenantID, userID)
-		genCmd.ExpectSuccess = false // May fail if enrollment is not completed
-		stdout, stderr, err := runner.Run(genCmd)
-		if runner.IsSkipped(genCmd) {
+		if refusedAsUnmappedOnMCP(t, runner, enrollErr, enrollStdout+enrollStderr) {
 			return
 		}
+		skipIfNoMFAService(t, enrollErr, enrollStdout+enrollStderr)
+		require.NoError(t, enrollErr, "MFA enrollment should succeed before generating backup codes")
 
-		combined := stdout + stderr
-		if err != nil {
-			// Enrollment was begun but not completed; "not enrolled" is acceptable.
-			combinedLower := strings.ToLower(combined)
-			assert.True(t,
-				strings.Contains(combinedLower, "not enrolled") ||
-					strings.Contains(combinedLower, "not found") ||
-					strings.Contains(combinedLower, "not enabled"),
-				"backup codes generate error should indicate MFA not enrolled, got: %s", combined)
-		} else {
-			// Backup codes generation should return codes or a confirmation
-			hasCodeData := strings.Contains(combined, "code") ||
-				strings.Contains(combined, "Code") ||
-				strings.Contains(combined, "generated") ||
-				strings.Contains(combined, "Generated") ||
-				strings.Contains(combined, userID)
-			assert.True(t, hasCodeData,
-				"backup codes generate should return code data or confirmation, got: %s", combined)
+		// Another user's recovery codes keep the tenant-admin grant, which the
+		// tenant admin holds: on REST it is not refused for the caller. The
+		// enrollment above is begun but not verified, so the refusal is that
+		// the user is not enrolled.
+		stdout, stderr, ran, err := runDataOutAsTenantAdminOnREST(runner, genCmd)
+		if ran && !runner.IsSkipped(genCmd) {
+			require.Error(t, err, "[%s] backup codes need a completed enrollment: stdout=%s stderr=%s",
+				runner.transport, stdout, stderr)
+			assert.NotContains(t, stdout+stderr, "FORBIDDEN",
+				"[%s] the tenant admin passes the grant for another user's backup codes", runner.transport)
+			assert.Contains(t, stdout+stderr, "MFA not enrolled",
+				"[%s] the refusal names the missing enrollment", runner.transport)
 		}
 	})
 }
@@ -444,13 +461,10 @@ func TestIAMMFALifecycle(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-life")
-		userID := UniqueKey("mfa-user")
+		tenantID := SharedTenantKey(t, "mfa-life")
 
-		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
+		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 
 		// Step 1: Check initial MFA status (should not be enabled)
 		statusCmd := IAMMFAStatusCommand(tenantID, userID)
@@ -458,6 +472,10 @@ func TestIAMMFALifecycle(t *testing.T) {
 		if runner.IsSkipped(statusCmd) {
 			return
 		}
+		if refusedAsUnmappedOnMCP(t, runner, statusErr, statusStdout+statusStderr) {
+			return
+		}
+		skipIfNoMFAService(t, statusErr, statusStdout+statusStderr)
 		require.NoError(t, statusErr,
 			"initial MFA status check should succeed: stdout=%s stderr=%s", statusStdout, statusStderr)
 
@@ -544,4 +562,45 @@ func extractEnrollmentID(stdout string) string {
 	}
 
 	return ""
+}
+
+// The MFA tools carry no MCP permission registration on purpose
+// (pkg/api/mcp/authz_qrdb_unmapped.go), so each test first asserts that MCP
+// refuses its first MFA command and ends there on MCP.
+//
+// skipIfNoMFAService skips the test when the node does not serve the gRPC
+// MFAService: pkg/server registers it only on nodes with an MFA manager, and
+// the integration node has none, so gRPC/unix answer UNIMPLEMENTED. Any other
+// error is left for the caller's assertions.
+// expectBackupCodesRefusedToSystemAdmin runs cmd, which generates backup codes
+// for a user of the runner's tenant, as the system admin, selected explicitly,
+// and requires it to be refused: another tenant's recovery codes are that
+// tenant's own (go-quicbaas#2945). REST and MCP refuse it with FORBIDDEN. On
+// gRPC and the Unix socket a node with no MFA manager does not serve
+// MFAService, so the refusal is UNIMPLEMENTED and skipIfNoMFAService ends the
+// test; any other gRPC refusal must be FORBIDDEN as well.
+func expectBackupCodesRefusedToSystemAdmin(t *testing.T, runner *TestRunner, cmd CommandDef) {
+	t.Helper()
+	runner.AsSystemAdmin(func() {
+		stdout, stderr, err := runner.Run(cmd)
+		if runner.IsSkipped(cmd) {
+			return
+		}
+		require.Error(t, err, "[%s] %s: a system admin acting for another tenant must be refused: stdout=%s stderr=%s",
+			runner.transport, cmd.Name, stdout, stderr)
+		skipIfNoMFAService(t, err, stdout+stderr)
+		require.Contains(t, stdout+stderr, "FORBIDDEN", "[%s] %s should be refused with FORBIDDEN", runner.transport, cmd.Name)
+	})
+}
+
+func skipIfNoMFAService(t *testing.T, err error, output string) {
+	t.Helper()
+	if err == nil {
+		return
+	}
+	text := output + " " + err.Error()
+	if strings.Contains(strings.ToUpper(text), "UNIMPLEMENTED") &&
+		strings.Contains(text, "unknown service quicbaas.iam.v1.MFAService") {
+		t.Skip("node has no MFA manager: quicbaas.iam.v1.MFAService is not registered (UNIMPLEMENTED)")
+	}
 }

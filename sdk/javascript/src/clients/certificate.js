@@ -52,19 +52,6 @@ export const KeyAlgorithm = Object.freeze({
 });
 
 /**
- * TLS version enumeration.
- * Defines the minimum TLS version for TLS configuration.
- * @readonly
- * @enum {string}
- */
-export const TLSVersion = Object.freeze({
-  /** TLS 1.2 */
-  TLS_1_2: '1.2',
-  /** TLS 1.3 */
-  TLS_1_3: '1.3',
-});
-
-/**
  * @typedef {Object} IssueCertificateRequest
  * @property {string} commonName - Common name for the certificate subject (required)
  * @property {string} [organization] - Organization name
@@ -135,7 +122,9 @@ export const TLSVersion = Object.freeze({
  * @property {string} [serverName] - Server name for SNI
  * @property {boolean} [requireClientCert] - Whether to require client certificates
  * @property {boolean} [isServer] - Whether this is for a server configuration
- * @property {string} [minVersion] - Minimum TLS version: '1.2' or '1.3'
+ *
+ * The configuration is TLS 1.3 only, so the options name no version; a
+ * minVersion option is refused.
  */
 
 /**
@@ -143,7 +132,6 @@ export const TLSVersion = Object.freeze({
  * @property {string} serverName - Server name for SNI
  * @property {boolean} requireClientCert - Whether client certificates are required
  * @property {boolean} isServer - Whether this is a server configuration
- * @property {string} minVersion - Minimum TLS version
  */
 
 /**
@@ -454,8 +442,7 @@ class CertificateClient {
    * const tlsConfig = await certificate.getTLSConfig({
    *   serverName: 'api.example.com',
    *   isServer: true,
-   *   requireClientCert: true,
-   *   minVersion: TLSVersion.TLS_1_2
+   *   requireClientCert: true
    * });
    */
   async getTLSConfig(options = {}) {
@@ -473,10 +460,6 @@ class CertificateClient {
 
     if (options.isServer !== undefined) {
       body.is_server = options.isServer;
-    }
-
-    if (options.minVersion !== undefined) {
-      body.min_version = options.minVersion;
     }
 
     const response = await this.#transport.post(`${CERTIFICATE_API_PATH}/tls-config`, body);
@@ -604,8 +587,13 @@ class CertificateClient {
       throw new ValidationError('isServer must be a boolean', 'options.isServer');
     }
 
+    // The configuration is TLS 1.3 only and the server refuses min_version:
+    // refuse the option here rather than drop it in silence.
     if (options.minVersion !== undefined) {
-      oneOf(options.minVersion, [TLSVersion.TLS_1_2, TLSVersion.TLS_1_3], 'options.minVersion');
+      throw new ValidationError(
+        'minVersion is not supported: the TLS configuration is TLS 1.3 only',
+        'options.minVersion',
+      );
     }
   }
 
@@ -724,7 +712,6 @@ class CertificateClient {
       serverName: response?.server_name ?? response?.serverName ?? null,
       requireClientCert: response?.require_client_cert ?? response?.requireClientCert ?? false,
       isServer: response?.is_server ?? response?.isServer ?? false,
-      minVersion: response?.min_version ?? response?.minVersion ?? TLSVersion.TLS_1_2,
     };
   }
 }

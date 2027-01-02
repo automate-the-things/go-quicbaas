@@ -17,6 +17,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/fips140"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -309,11 +310,26 @@ func TestGenerateRequesterKey_KeysAreDistinct(t *testing.T) {
 // If Go later stops honouring the reader here too, this test fails. That is the
 // intent: the claim in pkg/xkms/keygen.go about where entropy comes from should
 // not be able to go stale in silence.
+//
+// In FIPS 140 mode (fips140=on or fips140=only) the Ed25519 path uses crypto/rand.Reader instead of the
+// resolver, so there the failing resolver must NOT break generation.
 func TestGenerateRequesterKey_XKMSResolverIsOnTheEd25519Path(t *testing.T) {
 	restore := swapRNGResolver(t, failingRandResolver{})
 	defer restore()
 
 	signer, alg, err := GenerateRequesterKey(KeyAlgorithmEd25519)
+	if fips140.Enabled() {
+		if err != nil {
+			t.Fatalf("in FIPS 140 mode Ed25519 generation should not use the xkms RNG, got %v", err)
+		}
+		if _, ok := signer.(ed25519.PrivateKey); !ok {
+			t.Fatalf("signer = %T, want ed25519.PrivateKey", signer)
+		}
+		if alg != x509.Ed25519 {
+			t.Fatalf("algorithm = %v, want Ed25519", alg)
+		}
+		return
+	}
 	if err == nil {
 		t.Fatal("expected Ed25519 key generation to fail when the xkms RNG fails")
 	}

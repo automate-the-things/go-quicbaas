@@ -1,13 +1,10 @@
-# Codex Agent Container
-# Alpine 3.21 + Node.js 20 LTS with @openai/codex CLI
-# Includes gopls (Go LSP) and Serena (semantic code MCP server)
-# Non-root agent user, workspace at /workspace
+# Codex agent container: Alpine, Node.js, the codex CLI, gopls and Serena; non-root, workspace at /workspace.
 
 # Build gopls binary in an isolated Go stage
-FROM golang:1.27.3-alpine AS gopls-builder
+FROM golang:1.27.5-alpine AS gopls-builder
 RUN go install golang.org/x/tools/gopls@latest
 
-FROM alpine:3.21 AS base
+FROM alpine:3.25 AS base
 
 # Install Node.js 20 LTS, Python 3, and runtime dependencies
 RUN apk add --no-cache \
@@ -21,9 +18,12 @@ RUN apk add --no-cache \
     && node --version \
     && npm --version
 
-# Install Codex CLI globally
-# Note: package name subject to change pending official OpenAI release
-RUN npm install -g @openai/codex@latest \
+# Codex CLI, installed globally.
+# The npm cache, when the build passes it as the devcache_npm_registry secret (go-quicbaas#3162).
+RUN --mount=type=secret,id=devcache_npm_registry \
+    set -e; \
+    if [ -s /run/secrets/devcache_npm_registry ]; then npm_config_registry="$(cat /run/secrets/devcache_npm_registry)"; export npm_config_registry; fi; \
+    npm install -g @openai/codex@latest \
     && codex --version
 
 # Install Serena MCP server for semantic code navigation via LSP
@@ -63,4 +63,4 @@ ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 LABEL org.opencontainers.image.title="QuicBaaS Codex Agent" \
       org.opencontainers.image.description="OpenAI Codex AI agent container for QuicBaaS integration testing" \
       org.opencontainers.image.vendor="QuicBaaS" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.licenses="AGPL-3.0-only"

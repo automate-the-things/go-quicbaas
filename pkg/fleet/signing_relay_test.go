@@ -38,6 +38,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -102,6 +103,8 @@ type relayHarness struct {
 func newRelayHarness(t *testing.T) *relayHarness {
 	t.Helper()
 	h := &relayHarness{audit: &recordingRelayAudit{}, spawned: map[string]*orchestration.SpawnRequest{}}
+	// Before every cleanup below, so the lines they cause are still written.
+	logger := newTestLogger(t)
 
 	// THE DAEMON'S SIDE: the session's signing agent, bound under the
 	// daemon's own sockets root exactly as forgeAccess.startSigning binds it.
@@ -143,7 +146,7 @@ func newRelayHarness(t *testing.T) *relayHarness {
 		Backends:      map[string]orchestration.AgentBackend{"acp": backend},
 		SandboxPolicy: orchestration.SandboxPolicyOptIn,
 		MountPolicy:   &orchestration.MountPolicy{SocketsRoot: h.agentRoot},
-		Logger:        &testLogger{t: t},
+		Logger:        logger,
 		SocketsRoot:   h.agentRoot,
 	})
 	if err != nil {
@@ -155,7 +158,7 @@ func newRelayHarness(t *testing.T) *relayHarness {
 
 	h.listener = bufconn.Listen(spawnServerBufSize)
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime: h.runtime, BindAddr: "bufnet", Logger: &testLogger{t: t}, ListenerOverride: h.listener,
+		Runtime: h.runtime, BindAddr: "bufnet", Logger: logger, InProcessListener: h.listener,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -169,13 +172,13 @@ func newRelayHarness(t *testing.T) *relayHarness {
 		Registration: &orchestration.FleetNode{
 			ID: "agent-relay", TenantID: "tenant-a", Name: "agent-02", Host: "bufnet", Backend: "acp",
 			Kind: orchestration.FleetNodeKindDaemon, Status: orchestration.FleetNodeStatusRunning,
-			Capabilities: []string{"acp", orchestration.FleetNodeTraitSigningRelay},
+			Capabilities: []string{"acp", fleetregistry.FleetNodeTraitSigningRelay},
 		},
-		Backend:      "acp",
-		Logger:       &testLogger{t: t},
-		ConnDialer:   h.dial,
-		SigningTrait: func() string { return orchestration.SigningAgentTrait("0123456789abcdef0123456789abcdef") },
-		SigningAudit: h.audit,
+		Backend:           "acp",
+		Logger:            logger,
+		InProcessListener: h.listener,
+		SigningTrait:      func() string { return fleetregistry.SigningAgentTrait("0123456789abcdef0123456789abcdef") },
+		SigningAudit:      h.audit,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -269,8 +272,8 @@ func signOver(t *testing.T, path string, data []byte) (*ssh.Signature, error) {
 
 // deliveryCommit is a commit object as git hands it to its signer.
 var deliveryCommit = []byte("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n" +
-	"author agent-go-quicbaas <agent-go-quicbaas@example.internal> 1790000000 +0000\n" +
-	"committer agent-go-quicbaas <agent-go-quicbaas@example.internal> 1790000000 +0000\n\n" +
+	"author agent-quicbaas <agent-quicbaas@example.com> 1790000000 +0000\n" +
+	"committer agent-quicbaas <agent-quicbaas@example.com> 1790000000 +0000\n\n" +
 	"delivery: relay the signing agent (#1013)\n")
 
 // =============================================================================
@@ -650,7 +653,7 @@ func TestRuntime_StartSigningRelayRefusesWhatItCannotServe(t *testing.T) {
 	good := &orchestration.SigningRelaySpec{PublicKeys: [][]byte{signer.PublicKey().Marshal()}}
 
 	rootless, err := NewRuntime(RuntimeConfig{
-		Backends: map[string]orchestration.AgentBackend{"acp": &spawnBackend{}}, Logger: &testLogger{t: t},
+		Backends: map[string]orchestration.AgentBackend{"acp": &spawnBackend{}}, Logger: newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -666,7 +669,7 @@ func TestRuntime_StartSigningRelayRefusesWhatItCannotServe(t *testing.T) {
 	}
 
 	rooted, err := NewRuntime(RuntimeConfig{
-		Backends: map[string]orchestration.AgentBackend{"acp": &spawnBackend{}}, Logger: &testLogger{t: t},
+		Backends: map[string]orchestration.AgentBackend{"acp": &spawnBackend{}}, Logger: newTestLogger(t),
 		SocketsRoot: shortDir(t, "qbr"),
 	})
 	if err != nil {
@@ -703,7 +706,7 @@ func TestRuntime_PrepareSigningRelayRootSweepsWhatAKilledAgentLeft(t *testing.T)
 		t.Fatal(err)
 	}
 	rt, err := NewRuntime(RuntimeConfig{
-		Backends: map[string]orchestration.AgentBackend{"acp": &spawnBackend{}}, Logger: &testLogger{t: t}, SocketsRoot: root,
+		Backends: map[string]orchestration.AgentBackend{"acp": &spawnBackend{}}, Logger: newTestLogger(t), SocketsRoot: root,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -721,7 +724,7 @@ func TestRuntime_PrepareSigningRelayRootSweepsWhatAKilledAgentLeft(t *testing.T)
 		t.Fatal(err)
 	}
 	unsafe, err := NewRuntime(RuntimeConfig{
-		Backends: map[string]orchestration.AgentBackend{"acp": &spawnBackend{}}, Logger: &testLogger{t: t}, SocketsRoot: shared,
+		Backends: map[string]orchestration.AgentBackend{"acp": &spawnBackend{}}, Logger: newTestLogger(t), SocketsRoot: shared,
 	})
 	if err != nil {
 		t.Fatal(err)

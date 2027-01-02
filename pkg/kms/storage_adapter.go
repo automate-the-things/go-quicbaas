@@ -48,7 +48,7 @@ const TenantKeyPrefix = "kms/tenant/"
 // compatibility with single-tenant deployments.
 type KVStoreStorageAdapter struct {
 	kvstore  interfaces.KVStore
-	tenantID string // empty = single-tenant (backward compatible)
+	tenantID string // empty = single-tenant: keys are stored without a tenant prefix
 
 	// putIfAbsentMu serializes the Exists+Put performed by PutIfAbsent within
 	// this process. The underlying interfaces.KVStore exposes no compare-and-swap
@@ -58,7 +58,7 @@ type KVStoreStorageAdapter struct {
 }
 
 // NewKVStoreStorageAdapter creates a new adapter wrapping QuicBaaS's KVStore interface.
-// This constructor creates a single-tenant adapter (backward compatible).
+// This constructor creates a single-tenant adapter, whose keys carry no tenant prefix.
 func NewKVStoreStorageAdapter(kvstore interfaces.KVStore) (xkms.StorageBackend, error) {
 	if kvstore == nil {
 		return nil, ErrNilStorage
@@ -80,24 +80,18 @@ func NewKVStoreStorageAdapterWithTenant(kvstore interfaces.KVStore, tenantID str
 // Single-tenant mode: "kms/keys/{key}".
 // Multi-tenant mode:  "kms/tenant/{tenantID}/keys/{key}".
 func (k *KVStoreStorageAdapter) buildKey(key string) string {
-	if k.tenantID == "" {
-		return KeyPrefix + key
-	}
-	return TenantKeyPrefix + k.tenantID + "/keys/" + key
+	return k.storagePrefix() + key
 }
 
 // buildListPrefix constructs the prefix for list operations.
 // Single-tenant mode: "kms/keys/{prefix}".
 // Multi-tenant mode:  "kms/tenant/{tenantID}/keys/{prefix}".
 func (k *KVStoreStorageAdapter) buildListPrefix(prefix string) string {
-	if k.tenantID == "" {
-		return KeyPrefix + prefix
-	}
-	return TenantKeyPrefix + k.tenantID + "/keys/" + prefix
+	return k.storagePrefix() + prefix
 }
 
 // storagePrefix returns the base storage prefix for this adapter.
-// Used internally for stripping prefixes from listed keys.
+// It builds the stored keys and is stripped from the listed ones.
 func (k *KVStoreStorageAdapter) storagePrefix() string {
 	if k.tenantID == "" {
 		return KeyPrefix

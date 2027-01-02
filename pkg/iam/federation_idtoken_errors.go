@@ -141,6 +141,15 @@ func (e *EmailDomainNotAllowedError) Error() string {
 	return "iam: federated login denied: email domain is not in the provider allowlist"
 }
 
+// LinkTargetIneligibleError is returned when a federated identity would be
+// linked to a local account that is not eligible for federated linking. The
+// message does not say which rule matched.
+type LinkTargetIneligibleError struct{}
+
+func (e *LinkTargetIneligibleError) Error() string {
+	return "iam: account linking denied: the account is not eligible for federated linking"
+}
+
 // NoRolesResolvableError is returned when the provider has
 // RequireExplicitRoleMapping set and a login resolves to no roles (neither a
 // GroupRoleMapping matched nor DefaultRoles are configured). The login is denied

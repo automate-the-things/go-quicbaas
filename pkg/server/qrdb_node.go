@@ -21,14 +21,18 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
+	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
+	qrdbrest "github.com/jeremyhahn/go-qrdb/pkg/api/rest"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/pkg/server"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
-	xkmslib "github.com/jeremyhahn/go-xkms/pkg/xkms"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	mcpapi "github.com/jeremyhahn/go-quicbaas/pkg/api/mcp"
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
+	"github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
 	"github.com/jeremyhahn/go-quicbaas/pkg/apimodule"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/routing"
@@ -209,7 +213,18 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 	// module surfaces answer Unavailable until quicbaasd finishes composing
 	// the QuicBaaS facade.
 	if cfg.NetworkServing() {
-		qcfg.Server.Host = cfg.Server.Host
+		// The node has one host for every listener; a per-protocol
+		// bind_address becomes it. Overrides that differ refuse the boot
+		// rather than falling back to server.host: a fallback would put a
+		// listener kept on private ingress onto every interface.
+		host, conflictKey, ok := cfg.Server.NodeListenHost()
+		if !ok {
+			return nil, &config.ValidationError{
+				Field:   conflictKey,
+				Message: "the REST, gRPC and MCP listeners share one bind host on the embedded qrdb node; set the same bind_address on every enabled protocol",
+			}
+		}
+		qcfg.Server.Host = host
 		qcfg.Server.AdminPort = cfg.Server.REST.Port
 		qcfg.Server.GRPCPort = cfg.Server.GRPC.Port
 		qcfg.Protocols.REST = cfg.Server.REST.Enabled
@@ -217,6 +232,14 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 		qcfg.Protocols.MCP = cfg.Server.MCP.Enabled
 		if qcfg.Protocols.MCP {
 			qcfg.MCP.Port = cfg.Server.MCP.Port
+		}
+		// The local Unix socket is the node's too: its Unix listener serves
+		// the node's services and the capability modules behind the SAME
+		// authentication middleware as its gRPC TCP listener, so a Unix
+		// caller is admitted or refused exactly as over TCP.
+		if cfg.Server.Unix.Socket != "" {
+			qcfg.Protocols.Unix = true
+			qcfg.Unix.SocketPath = cfg.Server.Unix.Socket
 		}
 	}
 
@@ -230,6 +253,12 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 	// Cluster mode: populate Raft address, shard/replica IDs, deployment
 	// ID, and peer list from the quicbaas Raft config.
 	// ------------------------------------------------------------------ //
+	if err := checkRaftTLSPaths(&cfg.Raft); err != nil {
+		return nil, err
+	}
+	if err := checkNoEffectKeys(cfg); err != nil {
+		return nil, err
+	}
 	qcfg.Raft.RaftAddress = cfg.Raft.RaftAddress
 	// The bind address comes from configuration: raft.listen_address when any
 	// layer set it, otherwise raft.listen_host on the advertised port.
@@ -264,6 +293,13 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 	// host.StartShard so quicraft marks the peer as a joiner and bypasses the
 	// "self must be present in members" validation.
 	qcfg.Raft.Join = cfg.Raft.Join
+
+	// The log settings: entries between two automatic snapshots, entries kept
+	// after one, and the bytes of log one shard may hold in memory. Zero keeps
+	// the node's own default.
+	qcfg.Raft.SnapshotEntries = cfg.Raft.SnapshotEntries
+	qcfg.Raft.CompactionOverhead = cfg.Raft.CompactionOverhead
+	qcfg.Raft.MaxInMemLogSize = cfg.Raft.MaxInMemLogSize
 
 	// Map the quicbaas static peer list (JoinAddresses) into the qrdb
 	// "replicaID=address" Peers format. quicbaas JoinAddresses carry raw
@@ -310,9 +346,6 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 	// Multicast discovery parameters.
 	if method == "multicast" {
 		qcfg.Discovery.MulticastSecret = cfg.Discovery.Multicast.ClusterSecret
-		if cfg.Discovery.Multicast.Group != "" {
-			qcfg.Discovery.MulticastGroup = cfg.Discovery.Multicast.Group
-		}
 	}
 
 	// DNS discovery parameters.
@@ -418,6 +451,20 @@ func (s *Server) buildSealStrategyOnce(sealEnabled bool) error {
 	return nil
 }
 
+// closeUnownedSealStrategy closes the seal strategy buildSealStrategyOnce
+// built when no node took ownership of it: after a failed node build, or at
+// stop when no node was ever built. It is a no-op when no strategy is held.
+func (s *Server) closeUnownedSealStrategy() error {
+	if s.sealStrategy == nil {
+		return s.closeHeldSealStrategy()
+	}
+	strategy := s.sealStrategy
+	s.sealStrategy = nil
+	// Same instance as inside the strategy -- never closed separately.
+	s.sealTPM2Backend = nil
+	return strategy.Close()
+}
+
 // buildXKMSFactors returns the go-xkms auth-factor plugins that are registered
 // into qrdb's FactorRegistry via WithFactorRegistry. These plugins power the
 // CUSTODIAN enrollment/challenge/verify surface (qrdb's unified
@@ -497,6 +544,17 @@ func (s *Server) serverTLSConfigRef() *tls.Config {
 	return s.tlsConfig
 }
 
+// publishTLSConfig makes cfg the runtime TLS configuration under the server
+// mutex, the lock serverTLSConfigRef reads it under, so a handshake already
+// being served (the unified listeners start before initializeCA) sees either
+// the previous configuration or the completed one. initializeCA publishes
+// only once every start-up check has passed.
+func (s *Server) publishTLSConfig(cfg *tls.Config) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tlsConfig = cfg
+}
+
 // unifiedServerTLSConfig builds the TLS configuration the embedded node's
 // unified transports serve with. The material is late-bound: initializeCA
 // composes s.tlsConfig AFTER node construction, so every handshake defers to
@@ -511,7 +569,9 @@ func (s *Server) unifiedServerTLSConfig() *tls.Config {
 			if cfg == nil {
 				return nil, &UnifiedTLSNotReadyError{}
 			}
-			return cfg, nil
+			// In cluster mode, also trust every member's published platform
+			// CA, so a principal one member enrolled logs in at any member.
+			return s.clusterClientCAConfig(cfg), nil
 		},
 	}
 }
@@ -578,7 +638,7 @@ func (s *Server) buildModuleShardRouter() (apimodule.ShardRouter, uint64, error)
 const defaultQRDBAuditRingCapacity = 1024
 
 // qrdbAuditLogSubdir is the subdirectory under Storage.DataDir holding the
-// node's HMAC-chained audit log, mirroring the "databases"/"barrier"
+// node's SHA-256 hash-chained audit log, mirroring the "databases"/"barrier"
 // subdirectory convention lifecycle.go/lifecycle_databases.go already use
 // and go-xkms's own Auth.Audit.Path pattern (a path under the existing
 // storage/data root, no new top-level config section).
@@ -589,9 +649,9 @@ const qrdbAuditLogSubdir = "audit"
 const qrdbAuditLogFile = "node-audit.log"
 
 // newQRDBAuditSink builds the ONE audit plane every module and quicbaas's
-// own audit emit sites (pkg/server/node_audit_logger.go's NodeAuditLogger)
+// own audit emit sites (pkg/iam/node_audit_logger.go's NodeAuditLogger)
 // write onto (P5.2 of the login-plane plan, qrdbsdk.WithAuditLogger below):
-// a durable, tamper-evident HMAC-chained file log under
+// a durable, tamper-evident SHA-256 hash-chained file log under
 // Storage.DataDir/audit/, mirroring go-xkms's own newQRDBAuditSink. An
 // in-memory ring buffer is used ONLY as a defensive fallback when
 // Storage.DataDir is empty or the file sink fails to open — logged loudly,
@@ -613,7 +673,7 @@ func (s *Server) newQRDBAuditSink() qrdbsdk.NodeAuditLogger {
 				s.logger.Error("qrdb node audit sink: failed to open chained file logger, falling back to in-memory ring buffer",
 					"path", path, "error", err)
 			} else {
-				s.logger.Info("qrdb node audit sink: HMAC-chained file logger", "path", path)
+				s.logger.Info("qrdb node audit sink: SHA-256 hash-chained file logger", "path", path)
 				return sink
 			}
 		}
@@ -624,17 +684,30 @@ func (s *Server) newQRDBAuditSink() qrdbsdk.NodeAuditLogger {
 	return qrdbsdk.NewAuditRingBuffer(defaultQRDBAuditRingCapacity)
 }
 
-func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdk.ServerOption) ([]qrdbsdk.ServerOption, error) {
+func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdk.ServerOption, sealEnabled bool) ([]qrdbsdk.ServerOption, error) {
 	// The ONE audit plane (P5.2): every capability module (quicbaas's own
 	// and go-xkms's) and, over the site-by-site migration, quicbaas's own
 	// IAM/OIDC/federation/orchestration/PIV-login/introspection auditing
 	// emit qrdbsdk.NodeAuditEvent onto this SAME sink via the node's
 	// Client().Audit(), instead of a parallel per-tenant KV logger or an
 	// in-memory gRPC fallback.
-	if s.qrdbAuditSink == nil {
-		s.qrdbAuditSink = s.newQRDBAuditSink()
-	}
-	serverOpts = append(serverOpts, qrdbsdk.WithAuditLogger(s.qrdbAuditSink))
+	sink := s.ensureQRDBAuditSink()
+	serverOpts = append(serverOpts, qrdbsdk.WithAuditLogger(sink))
+
+	// The caller's options come after the node's own, so this replaces the
+	// node's tenant servicer for REST, gRPC, QUIC, Unix and MCP, and
+	// GetQRDBTenantServicer hands the same router to the embedded transport:
+	// every native unseal goes through the hooked barrier facade
+	// (go-quicbaas 2212). The router's inner servicer is the node's own
+	// service, never GetQRDBTenantServicer, which returns the router.
+	s.tenantUnsealRouter = s.newNodeTenantRouter(s.rawQRDBTenantServicer)
+	serverOpts = append(serverOpts, qrdbserver.WithTenantService(s.tenantUnsealRouter))
+	serverOpts = append(serverOpts, s.nodeBarrierServerOptions(sealEnabled)...)
+	// Compose go-qrdb's embedding service on REST, gRPC, QUIC, Unix and MCP.
+	serverOpts = append(serverOpts, s.qrdbEmbeddingServerOptions()...)
+	// Compose go-qrdb's RAG service on REST, gRPC, QUIC, Unix and MCP, over
+	// the embedding service above.
+	serverOpts = append(serverOpts, s.qrdbRAGServerOptions()...)
 
 	module, err := s.newQuicBaaSModule()
 	if err != nil {
@@ -670,13 +743,7 @@ func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdk.ServerOption) (
 	s.warnSelfServiceRegistrationPosture()
 
 	xkmsModule, err := xkmssdk.NewServiceModule(
-		func() *xkmslib.XKMSService {
-			svc, getErr := xkmssdk.Get()
-			if getErr != nil {
-				return nil
-			}
-			return svc
-		},
+		s.xkmsServiceForModule,
 		// go-xkms v0.7.1-alpha: without these Host self-build options the
 		// module registered zero HTTP routes (RegisterHTTP returned
 		// immediately for lack of a REST resolver -- there is no SDK
@@ -685,10 +752,11 @@ func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdk.ServerOption) (
 		// (pkg/api/rest NewHostServer) around the resolved XKMSService when
 		// these options are supplied instead.
 		xkmssdk.WithServiceModuleQRDBClient(func() *qrdbsdk.Client { return s.GetQRDBNodeClient() }),
-		xkmssdk.WithServiceModuleWebAuthn(quicbaasWebAuthnConfigToXKMS(
-			s.config.IAM.WebAuthn, s.config.IAM.SelfServiceRegistration.Enabled)),
+		xkmssdk.WithServiceModuleWebAuthn(quicbaasWebAuthnConfigToXKMS(s.config.IAM.WebAuthn)),
 		xkmssdk.WithServiceModuleWebAuthnCredentialStoreDecorator(webauthnCredentialStoreDecorator),
-		xkmssdk.WithServiceModuleSession(&xkmssdk.ServiceModuleSessionOptions{}),
+		// The session options (issuer, token lifetimes, login rate) come
+		// from quicbaas config.
+		xkmssdk.WithServiceModuleSession(s.xkmsModuleSessionOptions()),
 		// The xkms module serves its OWN PIV login at /api/v1/auth/login/piv.
 		// Since go-xkms v0.49.0-alpha it checks the slot attestation itself,
 		// so it has to be told that the operator accepted unattested login.
@@ -739,12 +807,119 @@ func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdk.ServerOption) (
 		}
 	}
 
+	// The node's Unix socket keeps the legacy listener's modes: its
+	// directory is created 0750 before the node is built, and the
+	// unixSocketModeModule's Start hook sets the socket 0660 after every
+	// server start, recycles included.
+	if s.nodeServesUnixSocket() {
+		if err := prepareNodeUnixSocketDir(s.config.Server.Unix.Socket); err != nil {
+			return nil, &QRDBNodeError{Stage: "prepare unix socket directory", Cause: err}
+		}
+		serverOpts = append(serverOpts, qrdbsdk.WithModule(&unixSocketModeModule{socket: s.config.Server.Unix.Socket}))
+	}
+
 	// Unified API server TLS: qrdb's transports are TLS-only and take their
 	// material from the WithServerTLS option, not from the daemon config.
 	if s.config.NetworkServing() {
 		serverOpts = append(serverOpts, qrdbsdk.WithServerTLS(s.unifiedServerTLSConfig()))
 	}
 	return serverOpts, nil
+}
+
+// nodeBarrierServerOptions chooses the qrdb.v1 barrier service the node's
+// REST, gRPC, QUIC, Unix and MCP servers carry. With the seal enabled
+// go-qrdb registers the node's own barrier servicer, which reads the
+// transport caller's thumbprint for officer share claims, so nothing is
+// overridden. With the seal disabled the node has no barrier servicer, so
+// the proxy serves the direct servicer published on s.barrierServicer
+// (go-quicbaas #2488). The proxy brings the data-plane barrier's sealed
+// window with it: the sealed-window probe makes the native transports
+// answer data RPCs Unavailable once that barrier is sealed, as the
+// node's own servicer does with the seal enabled. The probe also installs
+// go-qrdb's outer REST sealed-window gate with its default allowlist, which
+// admits /v1/barrier/* but not the composed /api/v1/barrier/* routes, so the
+// composed list is merged into that default before the options are returned.
+// With the seal disabled the node also has no credential servicer, so the
+// credential proxy serves the bootstrap credential service startService
+// publishes. With the seal enabled the credential proxy replaces the node's
+// own credential servicer on the native listeners and serves it, once
+// published, behind the dynamic-credential lease check, so a native read of
+// an expired generated credential is refused before the reaper deletes it.
+func (s *Server) nodeBarrierServerOptions(sealEnabled bool) []qrdbsdk.ServerOption {
+	if sealEnabled {
+		return []qrdbsdk.ServerOption{
+			qrdbserver.WithCredentialService(newQRDBCredentialServicerProxy(s)),
+		}
+	}
+	installComposedRESTSealedAllowlist()
+	installComposedGRPCSealedAllowlist()
+	// startService builds and publishes the persistent data-plane barrier
+	// only after the native listeners are up. Until it does, the probe fails
+	// closed: on a restart the data dir may already hold an initialized,
+	// sealed barrier that nothing has loaded yet.
+	if s.config != nil && s.config.Storage.DataDir != "" {
+		s.dataPlaneBarrierPending.Store(true)
+	}
+	return []qrdbsdk.ServerOption{
+		qrdbserver.WithBarrierService(newQRDBBarrierServicerProxy(s)),
+		qrdbserver.WithSealedWindowProbe(s.SealedWindowProbe()),
+		qrdbserver.WithCredentialService(newQRDBCredentialServicerProxy(s)),
+	}
+}
+
+// composedRESTSealedAllowlistOnce guards installComposedRESTSealedAllowlist.
+var composedRESTSealedAllowlistOnce sync.Once
+
+// installComposedRESTSealedAllowlist widens go-qrdb's default REST
+// sealed-window allowlist (qrdbrest.SealedWindowAllowlist, used by the outer
+// gate the sealed-window probe installs, which is given a nil allowlist) to
+// the de-duplicated union of its entries and the composed go-quicbaas list
+// (sealedwindow.RESTAllowlist), so the /api/v1/barrier/* routes stay
+// reachable while the data-plane barrier is sealed. It runs once per process.
+func installComposedRESTSealedAllowlist() {
+	composedRESTSealedAllowlistOnce.Do(func() {
+		current := qrdbrest.SealedWindowAllowlist
+		composed := sealedwindow.RESTAllowlist()
+		merged := make([]string, 0, len(current)+len(composed))
+		seen := make(map[string]struct{}, len(current)+len(composed))
+		for _, list := range [][]string{current, composed} {
+			for _, entry := range list {
+				if _, ok := seen[entry]; ok {
+					continue
+				}
+				seen[entry] = struct{}{}
+				merged = append(merged, entry)
+			}
+		}
+		qrdbrest.SealedWindowAllowlist = merged
+	})
+}
+
+// composedGRPCSealedAllowlistOnce guards installComposedGRPCSealedAllowlist.
+var composedGRPCSealedAllowlistOnce sync.Once
+
+// installComposedGRPCSealedAllowlist widens go-qrdb's native gRPC sealed-window
+// allowlist, which names only qrdb.v1.QRDBService methods, with the composed
+// quicbaas full methods (sealedwindow.GRPCFullMethodAllowlist), so the quicbaas
+// liveness and unseal-flow RPCs stay reachable while the data-plane barrier is
+// sealed. It runs once per process.
+func installComposedGRPCSealedAllowlist() {
+	composedGRPCSealedAllowlistOnce.Do(func() {
+		current := qrdbgrpc.SealedWindowAllowlist
+		composed := sealedwindow.GRPCFullMethodAllowlist()
+		merged := make([]string, 0, len(current)+len(composed))
+		seen := make(map[string]struct{}, len(current)+len(composed))
+		for _, list := range [][]string{current, composed} {
+			for _, entry := range list {
+				if _, ok := seen[entry]; ok {
+					continue
+				}
+				seen[entry] = struct{}{}
+				merged = append(merged, entry)
+			}
+		}
+		qrdbgrpc.SealedWindowAllowlist = merged
+	})
 }
 
 // newQuicBaaSModule builds the quicbaas ServiceModule the unified server
@@ -781,6 +956,8 @@ func (s *Server) newQuicBaaSModule() (*apimodule.Module, error) {
 		apimodule.WithShardRouting(shardRouter, vectorShardID),
 		apimodule.WithSPIFFETrustDomain(s.config.IAM.SPIFFETrustDomain),
 		apimodule.WithHostGRPCServers(s.hostGRPCServers),
+		apimodule.WithRequestFieldAuthorizer(s.capturedNodeAuthorizer),
+		apimodule.WithSecurityOfficerRoles(s.securityOfficerRoleResolver),
 	)
 	if err != nil {
 		return nil, &QRDBNodeError{Stage: "new quicbaas module", Cause: err}
@@ -801,15 +978,15 @@ func (s *Server) newQuicBaaSModule() (*apimodule.Module, error) {
 // operator supplies none (see webauthnFactoryConfigFromOperator), but the
 // composed xkms module's separate surface is mounted only on an explicit
 // opt-in.
-func quicbaasWebAuthnConfigToXKMS(c config.IAMWebAuthnConfig, allowPublicRegistration bool) *xkmssdk.ServiceModuleWebAuthnConfig {
+func quicbaasWebAuthnConfigToXKMS(c config.IAMWebAuthnConfig) *xkmssdk.ServiceModuleWebAuthnConfig {
+	closed := false
 	return &xkmssdk.ServiceModuleWebAuthnConfig{
 		Enabled: c.RPID != "",
-		// ONE decision drives both relying parties. Without this the module's
-		// ceremony routes would refuse an unknown email on a node whose
-		// operator has switched self-service registration on, while
-		// quicbaas's own surface accepted it — the two registration lanes
-		// disagreeing again, which is the class of defect this PR closes.
-		AllowPublicRegistration: &allowPublicRegistration,
+		// The module's ceremony never creates an account, exactly as quicbaas's
+		// own relying party never does: accounts are the broker's, and a
+		// ceremony only binds a credential to one (ruling 189, #482). Written
+		// explicitly rather than left to go-xkms's nil default.
+		AllowPublicRegistration: &closed,
 		RPID:                    c.RPID,
 		RPOrigins:               c.RPOrigins,
 		RPDisplayName:           c.RPDisplayName,
@@ -842,6 +1019,24 @@ func (s *Server) initStandaloneQRDBNode() error {
 	ctx := context.Background()
 	s.logger.Info("Standalone mode: constructing real qrdb engine via NewStandaloneNode")
 
+	// One embedded node per process. Claimed before the seal strategy is
+	// built, so a refused second Server never opens a TPM session.
+	if err := currentNodeSlot().claim(s); err != nil {
+		return &QRDBNodeError{Stage: "claim embedded node", Cause: err}
+	}
+	nodeBuilt := false
+	defer func() {
+		if !nodeBuilt {
+			// Close the seal strategy (possibly an open TPM session) before
+			// the slot is freed, so no second Server can claim the slot and
+			// open the TPM while this one still holds it.
+			if err := s.closeUnownedSealStrategy(); err != nil {
+				s.logger.WithError(err).Warn("close seal strategy after failed node build")
+			}
+			currentNodeSlot().release(s)
+		}
+	}()
+
 	qcfg, qcfgErr := buildQRDBConfig(s.config, false)
 	if qcfgErr != nil {
 		return &QRDBNodeError{Stage: "build qrdb config", Cause: qcfgErr}
@@ -853,6 +1048,14 @@ func (s *Server) initStandaloneQRDBNode() error {
 	if err := s.buildSealStrategyOnce(qcfg.Seal.Enabled); err != nil {
 		return err
 	}
+	// Under seal.strategy auto a node whose TPM (or virtual TPM) was selected
+	// is configured with that strategy, so it unseals with no person.
+	nodeStrategy, err := autoSealNodeStrategy(s.config, qcfg.Seal.Strategy, s.sealStrategy)
+	if err != nil {
+		return &QRDBNodeError{Stage: "resolve auto seal strategy", Cause: err}
+	}
+	qcfg.Seal.Strategy = nodeStrategy
+	s.holdUnusedSealStrategy(nodeStrategy)
 
 	// First-boot TPM PIN enrollment: when the PIN backend is tpm2 and a TPM2
 	// seal is active, bind the operator passphrase as the PlatformSRK auth over
@@ -871,7 +1074,7 @@ func (s *Server) initStandaloneQRDBNode() error {
 	s.pinBackend = pinBackend
 
 	// Register the quicbaas ServiceModule (and unified TLS when enabled).
-	serverOpts, err = s.unifiedModuleServerOptions(serverOpts)
+	serverOpts, err = s.unifiedModuleServerOptions(serverOpts, qcfg.Seal.Enabled)
 	if err != nil {
 		return err
 	}
@@ -960,7 +1163,12 @@ func (s *Server) initStandaloneQRDBNode() error {
 		return &QRDBNodeError{Stage: "new standalone node", Cause: err}
 	}
 
+	nodeBuilt = true
 	s.setQRDBNode(node)
+	s.logRecordedStrategyUnavailable(ctx)
+	if s.tenantUnsealRouter != nil {
+		s.tenantUnsealRouter.bind()
+	}
 
 	s.logger.Info("Standalone qrdb node started; at-rest encryption and hardware crypto active")
 	return nil
@@ -994,9 +1202,7 @@ func (s *Server) stopQRDBNode() error {
 	//
 	// Closing the sink AFTER the node preserves the original ordering
 	// guarantee: no in-flight emit races the close.
-	if s.qrdbAuditSink != nil {
-		sink := s.qrdbAuditSink
-		s.qrdbAuditSink = nil
+	if sink := s.takeQRDBAuditSink(); sink != nil {
 		if err := sink.Close(); err != nil && closeErr == nil {
 			closeErr = err
 		}
@@ -1007,15 +1213,20 @@ func (s *Server) stopQRDBNode() error {
 	// required to be idempotent by the SealingStrategy contract, but
 	// staying off the node-owned path leaves a successful boot's teardown
 	// byte-for-byte as it was.
-	if node == nil && s.sealStrategy != nil {
-		strategy := s.sealStrategy
-		s.sealStrategy = nil
-		// Same instance as inside the strategy -- never closed separately.
-		s.sealTPM2Backend = nil
-		if err := strategy.Close(); err != nil && closeErr == nil {
+	if node == nil {
+		if err := s.closeUnownedSealStrategy(); err != nil && closeErr == nil {
 			closeErr = err
 		}
 	}
+	// A strategy the node was not given is never the node's to close.
+	if err := s.closeHeldSealStrategy(); err != nil && closeErr == nil {
+		closeErr = err
+	}
+
+	// The process's embedded-node slot stays held here: Shutdown releases
+	// it as its last step, after the process-global XKMS service this
+	// server may own is closed, so a successor never meets that service
+	// half torn down.
 
 	if closeErr != nil {
 		return &QRDBNodeError{Stage: "close", Cause: closeErr}
@@ -1052,6 +1263,23 @@ func (s *Server) initClusteredQRDBNode() error {
 	ctx := context.Background()
 	s.logger.Info("Cluster mode: constructing real qrdb clustered node via NewClusteredNode")
 
+	// One embedded node per process (see initStandaloneQRDBNode).
+	if err := currentNodeSlot().claim(s); err != nil {
+		return &QRDBNodeError{Stage: "claim embedded node", Cause: err}
+	}
+	nodeBuilt := false
+	defer func() {
+		if !nodeBuilt {
+			// Close the seal strategy (possibly an open TPM session) before
+			// the slot is freed, so no second Server can claim the slot and
+			// open the TPM while this one still holds it.
+			if err := s.closeUnownedSealStrategy(); err != nil {
+				s.logger.WithError(err).Warn("close seal strategy after failed node build")
+			}
+			currentNodeSlot().release(s)
+		}
+	}()
+
 	qcfg, qcfgErr := buildQRDBConfig(s.config, true)
 	if qcfgErr != nil {
 		return &QRDBNodeError{Stage: "build qrdb config", Cause: qcfgErr}
@@ -1068,6 +1296,14 @@ func (s *Server) initClusteredQRDBNode() error {
 	if err := s.buildSealStrategyOnce(qcfg.Seal.Enabled); err != nil {
 		return err
 	}
+	// Under seal.strategy auto a node whose TPM (or virtual TPM) was selected
+	// is configured with that strategy, so it unseals with no person.
+	nodeStrategy, err := autoSealNodeStrategy(s.config, qcfg.Seal.Strategy, s.sealStrategy)
+	if err != nil {
+		return &QRDBNodeError{Stage: "resolve auto seal strategy", Cause: err}
+	}
+	qcfg.Seal.Strategy = nodeStrategy
+	s.holdUnusedSealStrategy(nodeStrategy)
 
 	// First-boot TPM PIN enrollment: when the PIN backend is tpm2 and a TPM2
 	// seal is active, bind the operator passphrase as the PlatformSRK auth over
@@ -1086,7 +1322,7 @@ func (s *Server) initClusteredQRDBNode() error {
 	s.pinBackend = pinBackend
 
 	// Register the quicbaas ServiceModule (and unified TLS when enabled).
-	serverOpts, err = s.unifiedModuleServerOptions(serverOpts)
+	serverOpts, err = s.unifiedModuleServerOptions(serverOpts, qcfg.Seal.Enabled)
 	if err != nil {
 		return err
 	}
@@ -1184,7 +1420,12 @@ func (s *Server) initClusteredQRDBNode() error {
 		return &QRDBNodeError{Stage: "new clustered node", Cause: err}
 	}
 
+	nodeBuilt = true
 	s.setQRDBNode(node)
+	s.logRecordedStrategyUnavailable(ctx)
+	if s.tenantUnsealRouter != nil {
+		s.tenantUnsealRouter.bind()
+	}
 
 	s.logger.Infof("Clustered qrdb node started; members: %d, at-rest encryption and hardware crypto active",
 		len(members))
@@ -1271,22 +1512,12 @@ func buildRaftMTLSConfig(cfg *config.Config) (*qrdbnode.RaftMTLSConfig, error) {
 
 // newNodeBackedShardedClient returns a *ShardedClient backed by the qrdb
 // node's SDK client. All shard-ID lookups return the same client via the
-// nodeClient short-circuit in ShardedClient.ForShard.
-//
-// The factory is wired with the embedded transport config so IsEmbedded()
-// returns true — callers that check the transport type still see the correct
-// embedded indicator. The qrdb node owns all per-shard storage; quicbaas
-// does not manage separate per-shard stores.
-//
-// The node client's lifetime is owned by the qrdb node, not the ShardedClient.
-// When nodeOwned is true, Close() is a no-op on the ShardedClient side;
-// the node closes the client during node.Close().
+// nodeClient in ShardedClient.ForShard. The qrdb node owns all per-shard
+// storage and the client's lifetime: the node closes the client during
+// node.Close(), and ShardedClient.Close never does.
 func newNodeBackedShardedClient(node *qrdbnode.Node) *ShardedClient {
-	embeddedCfg := &config.QRDBConfig{Transport: config.QRDBTransportEmbedded}
 	return &ShardedClient{
-		factory:    newTransportFactory(embeddedCfg, nil, nil),
 		nodeClient: node.Client(),
-		nodeOwned:  true,
 	}
 }
 
@@ -1384,11 +1615,19 @@ func (s *Server) pivLoginModuleOptions() *xkmssdk.ServiceModulePIVLoginOptions {
 // route precedence (apimodule.XKMSRouteExclusions), then the tenant binding of
 // xkms's certificate login (apimodule.XKMSCertLoginRoutes), so a tenant
 // admin's certificate is looked up in the tenant its SPIFFE SAN names rather
-// than in the system tenant.
+// than in the system tenant. Both of xkms's login surfaces, the certificate
+// login and the passkey (FIDO2) login (xkmsPasskeyLoginRoutes), are then
+// answered on success with platform tokens the node's own OIDC provider
+// issues, so the node's current signing key signs every token it accepts and
+// every login token's kid is in the published JWKS.
 func (s *Server) hostXKMSModule(xkmsModule qrdbsdk.ServiceModule) (qrdbsdk.ServiceModule, error) {
 	hosted, err := apimodule.NewRouteExcludingModule(xkmsModule, apimodule.XKMSRouteExclusions)
 	if err != nil {
 		return nil, &QRDBNodeError{Stage: "compose xkms module route precedence", Cause: err}
+	}
+	hosted, err = newXKMSLoginPlatformTokenModule(s, hosted, apimodule.XKMSCertLoginRoutes, xkmsPasskeyLoginRoutes)
+	if err != nil {
+		return nil, &QRDBNodeError{Stage: "exchange xkms login for platform tokens", Cause: err}
 	}
 	hosted, err = apimodule.NewCertLoginTenantModule(hosted, s.config.IAM.SPIFFETrustDomain,
 		apimodule.XKMSCertLoginRoutes, &caRevocationChecker{server: s})

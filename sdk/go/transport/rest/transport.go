@@ -28,7 +28,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/query"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/images"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -38,39 +43,43 @@ var ErrStreamNotSupported = errors.New(errors.CodeUnimplemented, "rest",
 
 // Transport implements the transport.Transport interface for REST/HTTP.
 type Transport struct {
-	cfg                 *transport.Config
-	client              *http.Client
-	streamClient        *http.Client // lazily built by streamHTTPClient; no per-request timeout
-	baseURL             string
-	basePath            string // URL path prefix for all requests (from HTTP URL addresses)
-	headers             map[string]string
-	closed              atomic.Bool
-	lastHealth          atomic.Int64
-	authHandler         *authRESTHandler
-	iamHandler          *iamRESTHandler
-	kvHandler           *kvHandler
-	clusterHandler      *clusterHandler
-	vectorHandler       *vectorHandler
-	ragHandler          *ragHandler
-	embeddingHandler    *embeddingHandler
-	backupHandler       *backupHandler
-	orchestratorHandler *orchestratorHandler
-	projectHandler      *projectRESTHandler
-	sdlcHandler         *sdlcRESTHandler
-	promptHandler       *promptRESTHandler
-	accountHandler      *accountRESTHandler
-	sshHandler          *sshRESTHandler
-	certificateHandler  *certificateRESTHandler
-	kmsHandler          *kmsRESTHandler
-	dekHandler          *dekRESTHandler
-	secretsHandler      *secretsRESTHandler
-	dynSecretsHandler   *dynamicSecretsRESTHandler
-	cryptoHandler       *cryptoRESTHandler
-	messagingHandler    *messagingRESTHandler
-	timeseriesHandler   *timeseriesRESTHandler
-	securityHandler     *securityRESTHandler
-	schedulerHandler    *schedulerRESTHandler
-	rbacHandler         *rbacRESTHandler
+	cfg           *transport.Config
+	client        *http.Client
+	baseTransport *http.Transport // under client's SO PIN guard; Close closes its idle connections
+	// insecurePlaintextCredentials allows credential headers over plaintext http (#3200).
+	insecurePlaintextCredentials bool
+	streamClient                 *http.Client // lazily built by streamHTTPClient; no per-request timeout
+	baseURL                      string
+	basePath                     string // URL path prefix for all requests (from HTTP URL addresses)
+	headers                      map[string]string
+	closed                       atomic.Bool
+	lastHealth                   atomic.Int64
+	authHandler                  *authRESTHandler
+	iamHandler                   *iamRESTHandler
+	kvHandler                    *kvHandler
+	clusterHandler               *clusterHandler
+	vectorHandler                *vectorHandler
+	ragHandler                   *ragHandler
+	embeddingHandler             *embeddingHandler
+	backupHandler                *backupHandler
+	orchestratorHandler          *orchestratorHandler
+	projectHandler               *projectRESTHandler
+	sdlcHandler                  *sdlcRESTHandler
+	promptHandler                *promptRESTHandler
+	batchHandler                 *batchRESTHandler
+	accountHandler               *accountRESTHandler
+	sshHandler                   *sshRESTHandler
+	certificateHandler           *certificateRESTHandler
+	kmsHandler                   *kmsRESTHandler
+	dekHandler                   *dekRESTHandler
+	secretsHandler               *secretsRESTHandler
+	dynSecretsHandler            *dynamicSecretsRESTHandler
+	cryptoHandler                *cryptoRESTHandler
+	messagingHandler             *messagingRESTHandler
+	timeseriesHandler            *timeseriesRESTHandler
+	securityHandler              *securityRESTHandler
+	schedulerHandler             *schedulerRESTHandler
+	rbacHandler                  *rbacRESTHandler
 
 	// defaultTenant scopes tenant-bound Security() verbs (e.g. WebAuthn)
 	// whose SDK request structs do not themselves carry a tenant. It
@@ -102,6 +111,28 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 		opt(t)
 	}
 
+	// The bearer set in Config.AuthToken goes on every request, as on the
+	// other transports. An Authorization header set by an option, in any
+	// spelling, wins over it.
+	if cfg.AuthToken != "" {
+		set := false
+		for k := range t.headers {
+			if strings.EqualFold(k, "Authorization") {
+				set = true
+				break
+			}
+		}
+		if !set {
+			t.headers["Authorization"] = "Bearer " + cfg.AuthToken
+		}
+	}
+
+	// Build base URL. It comes before the HTTP client, whose SO PIN guard
+	// names the base URL's host as the only one a bound PIN may reach.
+	if t.baseURL == "" {
+		t.buildBaseURL()
+	}
+
 	// Build HTTP client if not provided via options
 	if t.client == nil {
 		client, err := t.buildHTTPClient()
@@ -109,11 +140,30 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 			return nil, err
 		}
 		t.client = client
-	}
-
-	// Build base URL
-	if t.baseURL == "" {
-		t.buildBaseURL()
+	} else {
+		// A client supplied WithHTTPClient (the QUIC transport builds its
+		// REST client this way) needs the same SO PIN guard as one built
+		// here, or a bound PIN would cross plaintext http, follow a
+		// redirect to another host, and never reach the X-QRDB-SO-PIN
+		// header. Wrap its transport on a shallow copy, keeping its
+		// Timeout, Jar and CheckRedirect and never mutating the caller's
+		// client. Requests without a bound PIN pass through unchanged.
+		// The secret-hop guard goes beneath it here too, so a QUIC
+		// client's secret-carrying barrier call refuses every redirect
+		// and every non-https hop.
+		c := *t.client
+		base := c.Transport
+		if base == nil {
+			base = transport.TLS13Transport()
+		} else if httpTransport, ok := base.(*http.Transport); ok {
+			// Close closed a supplied *http.Transport's idle connections
+			// before; it keeps doing so through the guard.
+			t.baseTransport = httpTransport
+		}
+		c.Transport = qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: t.credentialGuard(base)}, "rest", qrdbtransport.ConfiguredHost(t.baseURL))
+		// A request carrying credentials refuses plaintext and cross-host redirects; the caller's policy decides the rest.
+		c.CheckRedirect = transport.CredentialRedirectPolicy(c.CheckRedirect)
+		t.client = &c
 	}
 
 	// Initialize Auth handler
@@ -149,6 +199,7 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// Initialize SDLC project registration handler
 	t.sdlcHandler = newSDLCRESTHandler(t)
 	t.promptHandler = newPromptRESTHandler(t)
+	t.batchHandler = newBatchRESTHandler(t)
 
 	// Initialize pooled provider account handler
 	t.accountHandler = newAccountRESTHandler(t)
@@ -196,10 +247,9 @@ func (t *Transport) buildHTTPClient() (*http.Client, error) {
 	}
 
 	// Configure TLS. This transport speaks HTTP/1.1 only, so it offers only
-	// http/1.1 through ALPN.
-	if t.cfg.TLSConfig != nil {
-		httpTransport.TLSClientConfig = transport.HTTP1TLSConfig(t.cfg.TLSConfig)
-	}
+	// http/1.1 through ALPN. It accepts TLS 1.3 only, whatever the configuration
+	// names.
+	httpTransport.TLSClientConfig = transport.HTTP1TLSConfig(transport.TLS13ClientConfig(t.cfg.TLSConfig))
 
 	// Configure for Unix socket if needed
 	if parsed.IsUnix() {
@@ -218,9 +268,21 @@ func (t *Transport) buildHTTPClient() (*http.Client, error) {
 		timeout = 30 * time.Second
 	}
 
+	t.baseTransport = httpTransport
+
+	// Guard an SO PIN bound by qrdbtransport.WithSOPIN the way go-qrdb's own
+	// REST transport does: a PIN-bound request is refused before it is sent
+	// on any hop, redirects included, that is not https or that names a host
+	// other than the configured one. Requests without a bound PIN pass
+	// through unchanged. Beneath it, secretHopRoundTripper refuses any
+	// redirect hop and any non-https hop of a barrier call that carries a
+	// secret; it sits on every hop either way, and leaves a bound PIN's
+	// refusals to the SO PIN guard's typed errors.
 	return &http.Client{
-		Transport: httpTransport,
+		Transport: qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: t.credentialGuard(transport.RefuseBelowTLS13(httpTransport))}, "rest", qrdbtransport.ConfiguredHost(t.baseURL)),
 		Timeout:   timeout,
+		// A request carrying credentials refuses plaintext and cross-host redirects; others keep net/http's default.
+		CheckRedirect: transport.CredentialRedirectPolicy(nil),
 	}, nil
 }
 
@@ -231,8 +293,82 @@ func (t *Transport) buildBaseURL() {
 	t.basePath = transport.HTTPPath(t.cfg.Address)
 }
 
+// secretHopKey marks a request context as carrying a barrier secret (a
+// passphrase, Shamir share, recovery key or SO PIN in the request, or
+// shares, recovery keys or a root token in the response).
+type secretHopKey struct{}
+
+// withSecretHop marks ctx so secretHopRoundTripper guards every hop of
+// the request made with it. verb names the call in the refusal error.
+func withSecretHop(ctx context.Context, verb string) context.Context {
+	return context.WithValue(ctx, secretHopKey{}, verb)
+}
+
+// secretHopRoundTripper refuses, before anything is sent, any hop of a
+// request whose context withSecretHop marked when the hop is a redirect
+// (net/http sets Request.Response on every hop it follows) or is not
+// https. A secret must reach the configured https origin and nothing
+// else; go-qrdb's SOPINRoundTripper does the same for a bound SO PIN.
+// Credentials on a plaintext hop are left to base, the shared policy's
+// guard (see credentialGuard), which runs after these checks.
+type secretHopRoundTripper struct {
+	base http.RoundTripper
+}
+
+// RoundTrip implements http.RoundTripper.
+func (s secretHopRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if verb, secret := req.Context().Value(secretHopKey{}).(string); secret {
+		if req.Response != nil {
+			closeRequestBody(req)
+			return nil, errors.New(errors.CodeForbidden, "rest."+verb,
+				"refusing to follow a redirect for "+req.URL.Path+": the request carries a barrier secret")
+		}
+		if req.URL.Scheme != "https" {
+			closeRequestBody(req)
+			return nil, errors.New(errors.CodeForbidden, "rest."+verb,
+				"refusing to send "+req.URL.Path+" over "+req.URL.Scheme+": the request carries a barrier secret and needs https")
+		}
+	}
+	return s.base.RoundTrip(req)
+}
+
+// credentialGuard wraps base with the shared policy's plaintext refusal,
+// transport.PlaintextCredentialGuard, configured for REST: a credential
+// header on a hop that is not https, the first hop included, is refused
+// with ErrPlaintextBearer. The caller's WithInsecurePlaintextCredentials
+// (#3200) lets an unmarked hop through, but a hop withTenantBearerHop or
+// withSecretHop marked is refused whatever the caller's opt-in says: a
+// tenant barrier verb or a secret-carrying call never sends credentials in
+// plaintext.
+func (t *Transport) credentialGuard(base http.RoundTripper) http.RoundTripper {
+	return transport.PlaintextCredentialGuard(base, ErrPlaintextBearer,
+		transport.AllowPlaintextCredentials(t.insecurePlaintextCredentials),
+		transport.RefusePlaintextWhen(markedCredentialHop))
+}
+
+// markedCredentialHop reports whether req's context carries the
+// tenant-bearer mark (withTenantBearerHop) or the barrier-secret mark
+// (withSecretHop).
+func markedCredentialHop(req *http.Request) bool {
+	_, secret := req.Context().Value(secretHopKey{}).(string)
+	bearerMarked, _ := req.Context().Value(tenantBearerHopKey{}).(bool)
+	return secret || bearerMarked
+}
+
+// closeRequestBody honours the RoundTripper contract that RoundTrip
+// closes the request body, even on error.
+func closeRequestBody(req *http.Request) {
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
+}
+
 // Request sends a unary request and returns the response.
 func (t *Transport) Request(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+	if requestCarriesBodySecret(service, method) {
+		ctx = bodysecret.With(ctx)
+	}
+
 	// Route Auth requests through the Auth handler
 	if isAuthService(service) {
 		return t.authHandler.handleRequest(ctx, service, method, req)
@@ -295,6 +431,12 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	if isPromptsService(service) {
 		return t.promptHandler.handleRequest(ctx, method, req)
 	}
+	if isPolicyDocumentsService(service) {
+		return t.requestPolicyDocument(ctx, method, req)
+	}
+	if isBatchService(service) {
+		return t.batchHandler.handleRequest(ctx, method, req)
+	}
 
 	// Route SSH requests through the SSH handler. The routes it targets are
 	// the same /api/v1/ssh mount the go-xkms REST SSH client alias uses, so
@@ -318,6 +460,15 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	// {name} are substituted and responses are decoded into service types.
 	if isKMSService(service) {
 		return t.kmsHandler.handleRequest(ctx, method, req)
+	}
+
+	// The CLI's kms backend and safety verbs call their own services; route
+	// them to the /api/v1/kms backend and safety routes with typed replies.
+	if isKMSBackendService(service) {
+		return t.kmsHandler.handleBackendRequest(ctx, method, req)
+	}
+	if isKMSSafetyService(service) {
+		return t.kmsHandler.handleSafetyRequest(ctx, method, req)
 	}
 
 	// Route DEK requests through the DEK handler.
@@ -357,6 +508,15 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	if isRegistryService(service) {
 		return t.handleRegistryRequest(ctx, method, req)
 	}
+	// The service plane (#1687): its routes carry the service name in the
+	// path.
+	if isServicesService(service) {
+		return t.handleServicesRequest(ctx, method, req)
+	}
+	// The OCI registry's /v2 exchange, sent as the /v2 request itself.
+	if service == images.ServiceName {
+		return t.handleOCIRegistryRequest(ctx, method, req)
+	}
 
 	// Route Async().Scheduler() — jobs and workload placement — through the
 	// scheduler adapter, which reaches the /api/v1/scheduler routes in
@@ -382,6 +542,16 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	// storage and object-repair routes with typed replies.
 	if isObjectStorageAdminService(service) {
 		return t.handleObjectStorageAdminRequest(ctx, method, req)
+	}
+
+	// The cache client's methods go to the /api/v1/cache routes with typed
+	// replies; other Cache method names keep the generic mapping.
+	if handler, ok := cacheMethods[method]; ok && isCacheService(service) {
+		return handler(t, ctx, req)
+	}
+
+	if err := refuseQueryPaging(service, method, req); err != nil {
+		return nil, err
 	}
 
 	return t.requestWithRetry(ctx, service, method, req)
@@ -414,8 +584,10 @@ func (t *Transport) requestWithRetry(ctx context.Context, service, method string
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
+				// Name the attempt that led to this wait: without it the
+				// caller sees only the cancellation, not why it retried.
 				return nil, errors.Wrap(ctx.Err(), errors.CodeCanceled, "rest.Request",
-					"request canceled during retry")
+					canceledDuringRetryMessage(lastErr))
 			case <-time.After(backoff):
 				backoff = minDuration(backoff*2, t.cfg.MaxRetryBackoff)
 			}
@@ -434,6 +606,15 @@ func (t *Transport) requestWithRetry(ctx context.Context, service, method string
 	}
 
 	return nil, lastErr
+}
+
+// canceledDuringRetryMessage is the message of the error returned when the
+// context ends while waiting to retry; it names the last attempt's error.
+func canceledDuringRetryMessage(lastErr error) string {
+	if lastErr == nil {
+		return "request canceled during retry"
+	}
+	return "request canceled during retry; last attempt: " + lastErr.Error()
 }
 
 // doRequest executes a single HTTP request.
@@ -479,6 +660,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// Execute request
 	resp, err := t.client.Do(httpReq)
 	if err != nil {
+		err = bodysecret.SanitizeError(httpReq.Context(), err)
 		return nil, t.convertHTTPError(err, "rest.doRequest")
 	}
 	defer resp.Body.Close()
@@ -561,8 +743,24 @@ type rawResponse struct {
 // without JSON-decoding. The reqHeaders override the transport defaults
 // for the duration of the call. This is required for transports whose
 // server contract exchanges opaque WebAuthn ceremony JSON plus correlation
-// headers rather than a flat JSON envelope.
+// headers rather than a flat JSON envelope. A status >= 400 is returned as
+// the error parseErrorResponse builds.
 func (t *Transport) doRawRequest(ctx context.Context, httpMethod, endpoint string, reqBody []byte, reqHeaders map[string]string) (*rawResponse, error) {
+	resp, err := t.doRawRequestAnyStatus(ctx, httpMethod, endpoint, reqBody, reqHeaders)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		return nil, t.parseErrorResponse(resp.StatusCode, resp.Body)
+	}
+	return resp, nil
+}
+
+// doRawRequestAnyStatus is doRawRequest without the status check: it returns
+// the raw response for every HTTP status, so a caller can build its own error
+// from a refusal. The transport's health stamp is refreshed only for a
+// status < 400.
+func (t *Transport) doRawRequestAnyStatus(ctx context.Context, httpMethod, endpoint string, reqBody []byte, reqHeaders map[string]string) (*rawResponse, error) {
 	if t.closed.Load() {
 		return nil, errors.NewConnection("rest.doRawRequest", "transport is closed")
 	}
@@ -595,6 +793,7 @@ func (t *Transport) doRawRequest(ctx context.Context, httpMethod, endpoint strin
 
 	resp, err := t.client.Do(httpReq)
 	if err != nil {
+		err = bodysecret.SanitizeError(httpReq.Context(), err)
 		return nil, t.convertHTTPError(err, "rest.doRawRequest")
 	}
 	defer resp.Body.Close()
@@ -605,11 +804,9 @@ func (t *Transport) doRawRequest(ctx context.Context, httpMethod, endpoint strin
 			"failed to read response body")
 	}
 
-	if resp.StatusCode >= 400 {
-		return nil, t.parseErrorResponse(resp.StatusCode, respBody)
+	if resp.StatusCode < 400 {
+		t.lastHealth.Store(time.Now().UnixNano())
 	}
-
-	t.lastHealth.Store(time.Now().UnixNano())
 
 	return &rawResponse{
 		StatusCode: resp.StatusCode,
@@ -638,6 +835,8 @@ func (t *Transport) mapToEndpoint(service, method string) (string, string) {
 		return t.mapQueryMethod(method)
 	case "Cluster":
 		return t.mapClusterMethod(method)
+	case "Capabilities":
+		return t.mapCapabilitiesMethod(method)
 	case "Health":
 		return t.mapHealthMethod(method)
 	case "KMS":
@@ -744,6 +943,31 @@ func (t *Transport) mapQueryMethod(method string) (string, string) {
 		return "/api/v1/query/range", http.MethodPost
 	default:
 		return "/api/v1/query/" + strings.ToLower(method), http.MethodPost
+	}
+}
+
+// refuseQueryPaging refuses a Query Execute that asks for a page. The REST
+// server's query routes serve no page size or continuation token, so sending
+// Limit or Cursor would drop them and report a single page as complete.
+func refuseQueryPaging(service, method string, req interface{}) error {
+	r, ok := req.(*query.QueryRequest)
+	if !ok || service != "quicbaas.Query" || method != "Execute" {
+		return nil
+	}
+	if r.Limit != 0 || r.Cursor != "" {
+		return errors.NewUnimplemented("rest.Query.Execute",
+			"the REST query routes serve no paging: Limit and Cursor are not supported")
+	}
+	return nil
+}
+
+// mapCapabilitiesMethod maps Capabilities service methods to REST endpoints.
+func (t *Transport) mapCapabilitiesMethod(method string) (string, string) {
+	switch method {
+	case "Get":
+		return "/api/v1/server/capabilities", http.MethodGet
+	default:
+		return "/api/v1/server/capabilities/" + method, http.MethodPost
 	}
 }
 
@@ -1134,15 +1358,10 @@ func (t *Transport) mapEmbeddingMethod(method string) (string, string) {
 	case "BatchGenerate", "BatchGenerateEmbeddings":
 		return "/api/v1/embedding/batch", http.MethodPost
 
-	// Legacy CRUD operations (backward compatibility)
-	case "Search":
-		return "/api/v1/embedding/search", http.MethodPost
-	case "Upsert":
-		return "/api/v1/embedding/upsert", http.MethodPost
-	case "Delete":
-		return "/api/v1/embedding/delete", http.MethodPost
-	case "Get":
-		return "/api/v1/embedding/get", http.MethodPost
+	// The REST API has no route for these: the embedding handler refuses a
+	// method without an endpoint before a request is sent.
+	case "Search", "Upsert", "Delete", "Get":
+		return "", ""
 
 	// Provider management
 	case "ListProviders":
@@ -1203,6 +1422,12 @@ func (t *Transport) mapSchedulerMethod(method string) (string, string) {
 		return "/api/v1/scheduler/jobs/{id}/history", http.MethodGet
 	case "GetStatus":
 		return "/api/v1/scheduler/status", http.MethodGet
+
+	// Remote handlers (go-quicbaas#1955)
+	case "ListRemoteRuns":
+		return "/api/v1/scheduler/remote-runs", http.MethodGet
+	case "CompleteRemoteRun":
+		return "/api/v1/scheduler/remote-runs/complete", http.MethodPost
 
 	// Workload placement: nodes and placements
 	case "RegisterNode":
@@ -1286,6 +1511,8 @@ func (t *Transport) statusCodeToErrorCode(statusCode int) errors.ErrorCode {
 		return errors.CodeRateLimited
 	case http.StatusInternalServerError:
 		return errors.CodeInternal
+	case http.StatusNotImplemented:
+		return errors.CodeUnimplemented
 	case http.StatusBadGateway, http.StatusServiceUnavailable:
 		return errors.CodeUnavailable
 	case http.StatusGatewayTimeout:
@@ -1313,6 +1540,24 @@ func (t *Transport) convertHTTPError(err error, op string) error {
 	}
 	if stderrors.Is(err, context.DeadlineExceeded) {
 		return errors.Wrap(err, errors.CodeTimeout, op, "request timeout")
+	}
+
+	// A refusal from a guard beneath the client (secretHopRoundTripper,
+	// credentialGuard) or
+	// from a CheckRedirect policy reaches here wrapped in *url.Error, which
+	// is a net.Error: keep the guard's code (CodeForbidden, not retryable)
+	// instead of reporting a retryable network failure.
+	// The credential guards' plain errors (transport.CredentialRedirectPolicy on every
+	// request, the shared transport.PlaintextCredentialGuard on a marked request or on any credentialed plaintext hop unless WithInsecurePlaintextCredentials is set) are refusals too.
+	if stderrors.Is(err, transport.ErrInsecureRedirect) {
+		return errors.Wrap(err, errors.CodeForbidden, op, "refused an insecure redirect")
+	}
+	if stderrors.Is(err, ErrPlaintextBearer) {
+		return errors.Wrap(err, errors.CodeForbidden, op, "refused to send credentials over plaintext")
+	}
+	var qbErr *errors.QBError
+	if stderrors.As(err, &qbErr) {
+		return errors.Wrap(err, qbErr.Code, op, "request refused before it was sent")
 	}
 
 	// Check for network errors
@@ -1360,7 +1605,11 @@ func (t *Transport) streamHTTPClient() *http.Client {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.streamClient == nil {
-		t.streamClient = &http.Client{Transport: t.client.Transport}
+		// Streams follow the same credential redirect policy as every other request.
+		t.streamClient = &http.Client{
+			Transport:     t.client.Transport,
+			CheckRedirect: transport.CredentialRedirectPolicy(t.client.CheckRedirect),
+		}
 	}
 	return t.streamClient
 }
@@ -1376,8 +1625,11 @@ func (t *Transport) Close() error {
 		return nil
 	}
 
-	// Close idle connections
-	if t.client != nil && t.client.Transport != nil {
+	// Close idle connections. A client this transport built wraps its
+	// http.Transport in the SO PIN guard, so close the base directly.
+	if t.baseTransport != nil {
+		t.baseTransport.CloseIdleConnections()
+	} else if t.client != nil && t.client.Transport != nil {
 		if httpTransport, ok := t.client.Transport.(*http.Transport); ok {
 			httpTransport.CloseIdleConnections()
 		}

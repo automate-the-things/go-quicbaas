@@ -27,8 +27,10 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
 
@@ -126,11 +128,20 @@ func (h *IAMHandler) CreateTenant(w http.ResponseWriter, r *http.Request) {
 		IsolationType      qrdbsdk.TenantIsolationType `json:"isolation_type,omitempty"`
 		EngineQuotas       json.RawMessage             `json:"engine_quotas,omitempty"`
 		EngineEntitlements json.RawMessage             `json:"engine_entitlements,omitempty"`
+		// Description, Metadata and Status are not stored yet: they are
+		// parsed only so a create that sets one is refused (#3524).
+		Description string                 `json:"description,omitempty"`
+		Metadata    map[string]interface{} `json:"metadata,omitempty"`
+		Status      *json.RawMessage       `json:"status,omitempty"`
 	}
 
 	if err := json.Unmarshal(body, &req); err != nil {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, "invalid JSON body"))
+		return
+	}
+	if err := iam.CheckTenantFieldsStored(req.Description != "", len(req.Metadata) > 0, req.Status != nil); err != nil {
+		refuseUnstoredTenantFields(w, r, err)
 		return
 	}
 
@@ -302,6 +313,9 @@ func (h *IAMHandler) GetTenant(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
+	if !h.tenantByIDAllowed(w, r, tenantID) {
+		return
+	}
 
 	// Get tenant manager
 	tenantMgr, ok := h.server.service.(interface {
@@ -334,6 +348,15 @@ func (h *IAMHandler) GetTenant(w http.ResponseWriter, r *http.Request) {
 	RespondJSON(w, r, http.StatusOK, tenant)
 }
 
+// refuseUnstoredTenantFields answers a tenant create or update that sets a
+// field the tenant does not store with the coded refusal every other transport
+// returns, keeping the field names the sentinel alone does not carry (#1518).
+func refuseUnstoredTenantFields(w http.ResponseWriter, r *http.Request, err error) {
+	refused := iam.ErrTenantFieldNotStored
+	RespondError(w, r, refused.Code.HTTPStatus(),
+		&errors.QBError{Code: refused.Code, Op: refused.Op, Err: err})
+}
+
 // UpdateTenant handles PUT /api/v1/tenants/{tenant_id} - Update a tenant.
 func (h *IAMHandler) UpdateTenant(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -342,6 +365,9 @@ func (h *IAMHandler) UpdateTenant(w http.ResponseWriter, r *http.Request) {
 	if tenantID == "" {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
+		return
+	}
+	if !h.tenantByIDAllowed(w, r, tenantID) {
 		return
 	}
 
@@ -356,10 +382,10 @@ func (h *IAMHandler) UpdateTenant(w http.ResponseWriter, r *http.Request) {
 
 	// Parse request
 	var req struct {
-		Name        *string             `json:"name,omitempty"`
-		DisplayName *string             `json:"display_name,omitempty"`
-		Settings    *iam.TenantSettings `json:"settings,omitempty"`
-		Quotas      *iam.TenantQuotas   `json:"quotas,omitempty"`
+		Name        *string                   `json:"name,omitempty"`
+		DisplayName *string                   `json:"display_name,omitempty"`
+		Settings    *iam.TenantSettingsUpdate `json:"settings,omitempty"`
+		Quotas      *iam.TenantQuotas         `json:"quotas,omitempty"`
 		// Description, Metadata and Status are not stored yet: they are
 		// parsed only so an update that sets one is refused (#1518).
 		Description string                 `json:"description,omitempty"`
@@ -373,7 +399,7 @@ func (h *IAMHandler) UpdateTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := iam.CheckTenantFieldsStored(req.Description != "", len(req.Metadata) > 0, req.Status != nil); err != nil {
-		RespondIAMError(w, r, http.StatusBadRequest, NewIAMAPIError(ErrBadRequest, err.Error()))
+		refuseUnstoredTenantFields(w, r, err)
 		return
 	}
 
@@ -398,27 +424,20 @@ func (h *IAMHandler) UpdateTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// display_name lives in the tenant settings, which UpdateTenant replaces
-	// whole: apply it over the supplied settings, or over the stored ones
-	// when none are supplied, so no other setting is lost (#1518).
+	// display_name lives in the tenant settings. The settings the request does
+	// not name keep their stored values (#1518).
 	if req.DisplayName != nil {
 		if req.Settings == nil {
-			current, err := mgr.GetTenant(ctx, tenantID)
-			if err != nil {
-				h.server.handleServiceError(w, r, err)
-				return
-			}
-			settings := current.Settings
-			req.Settings = &settings
+			req.Settings = &iam.TenantSettingsUpdate{}
 		}
-		req.Settings.DisplayName = *req.DisplayName
+		req.Settings.DisplayName = req.DisplayName
 	}
 
 	// Update tenant
 	opts := iam.UpdateTenantOptions{
-		Name:     req.Name,
-		Settings: req.Settings,
-		Quotas:   req.Quotas,
+		Name:           req.Name,
+		SettingsUpdate: req.Settings,
+		Quotas:         req.Quotas,
 	}
 
 	tenant, err := mgr.UpdateTenant(ctx, tenantID, opts)
@@ -546,6 +565,9 @@ func (h *IAMHandler) DeleteTenant(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
+	if !h.tenantByIDAllowed(w, r, tenantID) {
+		return
+	}
 
 	// Get tenant manager
 	tenantMgr, ok := h.server.service.(interface {
@@ -575,6 +597,18 @@ func (h *IAMHandler) DeleteTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	RespondNoContent(w, r)
+}
+
+// tenantByIDAllowed checks that the caller may name tenantID: a system caller
+// names any tenant, a tenant caller only its own. The tenant record is read
+// from the system catalog, so without this check a tenant's admin could read,
+// update or delete another tenant. It answers the refusal and returns false.
+func (h *IAMHandler) tenantByIDAllowed(w http.ResponseWriter, r *http.Request, tenantID string) bool {
+	if _, _, err := tenantctx.AdminTarget(r.Context(), "rest.iam.tenant", tenantID); err != nil {
+		h.server.handleServiceError(w, r, err)
+		return false
+	}
+	return true
 }
 
 // jsonObjectPresent reports whether raw carries an actual object. A literal

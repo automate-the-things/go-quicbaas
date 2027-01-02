@@ -1,15 +1,8 @@
-# QuicBaaS File-Based Local Configuration - Docker Compose
-# Simple file-based storage with persistence
-# Each key-value pair is stored as a separate file
-# Best for: Development, debugging, low-volume deployments
+# One QuicBaaS node for development and low-volume deployments, without Raft.
 #
-# Usage:
-#   docker compose -f configs/docker/docker-compose.file-local.yaml up
-#   docker compose -f configs/docker/docker-compose.file-local.yaml up -d  # detached
-#
-# Access:
-#   REST API: http://localhost:8443
-#   gRPC:     localhost:9443
+# Runs `quicbaasd start` with the daemon's defaults and the settings below. It
+# reads no configuration file: configs/file-local.yaml is not mounted. The daemon stores
+# in PebbleDB, whatever QUICBAAS_STORAGE_BACKEND says.
 
 services:
   quicbaas:
@@ -21,11 +14,14 @@ services:
       - "8443:8443"   # REST API
       - "9443:9443"   # gRPC
     volumes:
-      - quicbaas-data:/data/quicbaas
+      - quicbaas-data:/data
+    command: ["start"]
     environment:
+      # A network listener needs TLS; the node makes its own CA and certificate.
+      - QUICBAAS_SECURITY_TLS_ENABLED=true
+      - QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN=quicbaas.local
       - QUICBAAS_SERVER_HOST=0.0.0.0
-      # Sealed-window (pre-unseal ceremony/unseal) listeners default to loopback;
-      # explicit opt-in so remote Shamir officers can reach the sealed surface.
+      # Sealed-window listeners default to loopback; this opts in so remote Shamir officers can reach them.
       - QUICBAAS_SERVER_SEALED_BIND_HOST=0.0.0.0
       - QUICBAAS_STORAGE_BACKEND=file
       - QUICBAAS_SERVER_GRPC_ENABLED=true
@@ -35,8 +31,12 @@ services:
       - QUICBAAS_STORAGE_DATA_DIR=/data/quicbaas/kv
       - QUICBAAS_LOGGING_LEVEL=debug
       - QUICBAAS_LOGGING_FORMAT=console
+      # Secrets require a seal. A node without a TPM starts sealed: unseal it with `quicbaas barrier init` the first time and `quicbaas barrier unseal` after each restart.
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=auto
     healthcheck:
-      test: ["CMD", "quicbaas", "health"]
+      # The probe asks the node itself over loopback, so it does not check the certificate.
+      test: ["CMD", "wget", "-q", "--no-check-certificate", "-O", "/dev/null", "https://127.0.0.1:8443/api/v1/health/live"]
       interval: 10s
       timeout: 5s
       retries: 3

@@ -10,6 +10,7 @@ package service
 
 import (
 	"context"
+
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -19,6 +20,7 @@ import (
 	stderrors "errors"
 	"math/big"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -38,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	"github.com/jeremyhahn/go-quicbaas/pkg/shards"
 	"github.com/jeremyhahn/go-quicbaas/pkg/storage"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 type mockLoggerForAdapter struct {
@@ -259,40 +262,33 @@ func TestOperationsService_UpgradeNode_NilRequest(t *testing.T) {
 	assert.Equal(t, dberrors.ErrInvalidInput, qbErr.Code)
 }
 
+// requireVerbRefused requires the typed not-implemented error, naming the verb.
+func requireVerbRefused(t *testing.T, err error, verb string) {
+	t.Helper()
+	var qbErr *dberrors.QBError
+	require.ErrorAs(t, err, &qbErr)
+	assert.Equal(t, dberrors.ErrUnimplemented, qbErr.Code)
+	assert.Contains(t, err.Error(), verb)
+}
+
 func TestOperationsService_GetUpgradeStatus_WrongJobType(t *testing.T) {
 	svc := createTestService(t)
 	defer svc.Close()
 
-	// Create a migration (not an upgrade)
-	_, err := svc.MigrateData(context.Background(), &MigrateDataRequest{
+	// No migration is started, so no migration job ID exists to confuse with
+	// an upgrade's.
+	migration, err := svc.MigrateData(context.Background(), &MigrateDataRequest{
 		SourceShard: 1,
 		TargetShard: 2,
 	})
-	require.NoError(t, err)
+	requireVerbRefused(t, err, "MigrateData")
+	assert.Nil(t, migration)
 
-	// Get the underlying operationsService to find the internal job ID
-	impl := svc.(*quicBaaS)
-	impl.operationsService.jobsMu.RLock()
-	var migrationJobID string
-	for id, job := range impl.operationsService.jobs {
-		if job.Type == "migration" {
-			migrationJobID = id
-			break
-		}
-	}
-	impl.operationsService.jobsMu.RUnlock()
-
-	require.NotEmpty(t, migrationJobID, "should have a migration job")
-
-	// Try to get upgrade status using the migration job ID - should fail with wrong type
 	resp, err := svc.GetUpgradeStatus(context.Background(), &GetUpgradeStatusRequest{
-		JobID: migrationJobID,
+		JobID: "migration-1",
 	})
-	require.Error(t, err)
+	requireVerbRefused(t, err, "GetUpgradeStatus")
 	assert.Nil(t, resp)
-	var qbErr *dberrors.QBError
-	require.ErrorAs(t, err, &qbErr)
-	assert.Equal(t, dberrors.ErrInvalidInput, qbErr.Code)
 }
 
 type covMockCAService struct {
@@ -997,8 +993,6 @@ func (m *cov90MockClosingQRDBProvider) ForShard(_ uint64) (*qrdbsdk.Client, erro
 	return nil, stderrors.New("not implemented")
 }
 
-func (m *cov90MockClosingQRDBProvider) IsEmbedded() bool { return true }
-
 type svcBoostUser struct {
 	id       string
 	username string
@@ -1362,7 +1356,7 @@ func TestQueryService_Query_Success(t *testing.T) {
 	}
 
 	go func() {
-		err := svc.Query(context.Background(), req, stream)
+		err := svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 		assert.NoError(t, err)
 	}()
 
@@ -1410,7 +1404,7 @@ func TestQueryService_Query_RaftError(t *testing.T) {
 		ShardID:    1,
 	}
 
-	err = svc.Query(context.Background(), req, stream)
+	err = svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 	require.Error(t, err)
 
 	var dErr *dberrors.QBError
@@ -1443,7 +1437,7 @@ func TestQueryService_Query_WithIndexFilter(t *testing.T) {
 	}
 
 	go func() {
-		err := svc.Query(context.Background(), req, stream)
+		err := svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 		assert.NoError(t, err)
 	}()
 
@@ -1479,7 +1473,7 @@ func TestQueryService_Query_DefaultShardID(t *testing.T) {
 	}
 
 	go func() {
-		_ = svc.Query(context.Background(), req, stream)
+		_ = svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 	}()
 
 	// Verify query completes successfully (shardID 0 defaults to 1 internally)
@@ -1513,7 +1507,7 @@ func TestQueryService_Query_WithMetrics(t *testing.T) {
 	}
 
 	go func() {
-		_ = svc.Query(context.Background(), req, stream)
+		_ = svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 	}()
 
 	// Wait for completion
@@ -1544,7 +1538,7 @@ func TestQueryService_Query_NilResult(t *testing.T) {
 	}
 
 	go func() {
-		err := svc.Query(context.Background(), req, stream)
+		err := svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 		assert.NoError(t, err)
 	}()
 
@@ -1579,7 +1573,7 @@ func TestQueryService_Query_InvalidIDParsing(t *testing.T) {
 	}
 
 	go func() {
-		err := svc.Query(context.Background(), req, stream)
+		err := svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 		assert.NoError(t, err)
 	}()
 
@@ -1617,7 +1611,7 @@ func TestQueryService_Query_EmptyValueIncluded(t *testing.T) {
 	}
 
 	go func() {
-		err := svc.Query(context.Background(), req, stream)
+		err := svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 		assert.NoError(t, err)
 	}()
 
@@ -1836,38 +1830,12 @@ func TestRBACServiceImpl_RevokeRole_InvalidInput(t *testing.T) {
 }
 
 // GetMigrationProgress Tests (60% -> 80%).
-func TestOperationsServiceImpl_GetMigrationProgress_Success(t *testing.T) {
-	svc := &quicBaaS{
-		logger: testLoggerCoverage(t),
-	}
-
-	opsSvc := newOperationsService(svc)
-
-	job := &operationJob{
-		ID:            "mig123",
-		Type:          "migration",
-		Status:        "running",
-		Progress:      0.5,
-		ItemsMigrated: 50,
-		TotalItems:    100,
-		StartTime:     time.Now(),
-	}
-
-	opsSvc.jobsMu.Lock()
-	opsSvc.jobs["mig123"] = job
-	opsSvc.jobsMu.Unlock()
-
-	req := &GetMigrationProgressRequest{
+func TestOperationsServiceImpl_GetMigrationProgress_Refused(t *testing.T) {
+	resp, err := newOperationsService().GetMigrationProgress(context.Background(), &GetMigrationProgressRequest{
 		MigrationID: "mig123",
-	}
-
-	resp, err := opsSvc.GetMigrationProgress(context.Background(), req)
-	require.NoError(t, err)
-	assert.Equal(t, "mig123", resp.MigrationID)
-	assert.Equal(t, 0.5, resp.Progress)
-	assert.Equal(t, "running", resp.Status)
-	assert.Equal(t, uint64(50), resp.ItemsMigrated)
-	assert.Equal(t, uint64(100), resp.TotalItems)
+	})
+	requireVerbRefused(t, err, "GetMigrationProgress")
+	assert.Nil(t, resp)
 }
 
 // Delegation Methods Tests - Coverage for wrapper methods.
@@ -2062,108 +2030,70 @@ func TestCacheService_UpdateCacheConfig_Success(t *testing.T) {
 	assert.True(t, resp.Updated)
 }
 
-func TestOperationsService_MigrateData_Success(t *testing.T) {
+func TestOperationsService_MigrateData_Refused(t *testing.T) {
 	mockRaft := &mockRaftNode{}
 	svc := createTestService(t, withMockRaftNode(mockRaft))
 	defer svc.Close()
 
-	req := &MigrateDataRequest{
+	resp, err := svc.MigrateData(context.Background(), &MigrateDataRequest{
 		SourceShard: 1,
 		TargetShard: 2,
 		Concurrency: 4,
-	}
-
-	resp, err := svc.MigrateData(context.Background(), req)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.NotEmpty(t, resp.MigrationID)
-	assert.Equal(t, "initiated", resp.Status)
+	})
+	requireVerbRefused(t, err, "MigrateData")
+	assert.Nil(t, resp)
 }
 
-func TestOperationsService_GetMigrationProgress_Success(t *testing.T) {
+func TestOperationsService_GetMigrationProgress_Refused(t *testing.T) {
 	mockRaft := &mockRaftNode{}
 	svc := createTestService(t, withMockRaftNode(mockRaft))
 	defer svc.Close()
 
-	// Create migration first
-	createReq := &MigrateDataRequest{
-		SourceShard: 1,
-		TargetShard: 2,
-	}
-	createResp, err := svc.MigrateData(context.Background(), createReq)
-	require.NoError(t, err)
-
-	// Get progress
-	req := &GetMigrationProgressRequest{
-		MigrationID: createResp.MigrationID,
-	}
-
-	resp, err := svc.GetMigrationProgress(context.Background(), req)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.Equal(t, createResp.MigrationID, resp.MigrationID)
-	assert.Equal(t, "initiated", resp.Status)
+	resp, err := svc.GetMigrationProgress(context.Background(), &GetMigrationProgressRequest{
+		MigrationID: "migration-1",
+	})
+	requireVerbRefused(t, err, "GetMigrationProgress")
+	assert.Nil(t, resp)
 }
 
-func TestOperationsService_ReplaceNode_Success(t *testing.T) {
+func TestOperationsService_ReplaceNode_Refused(t *testing.T) {
 	mockRaft := &mockRaftNode{}
 	svc := createTestService(t, withMockRaftNode(mockRaft))
 	defer svc.Close()
 
-	req := &ReplaceNodeRequest{
+	resp, err := svc.ReplaceNode(context.Background(), &ReplaceNodeRequest{
 		ShardID:    1,
 		OldNodeID:  2,
 		NewNodeID:  3,
 		NewAddress: "localhost:5003",
-	}
-
-	resp, err := svc.ReplaceNode(context.Background(), req)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.NotEmpty(t, resp.JobID)
-	assert.Equal(t, "initiated", resp.Status)
+	})
+	requireVerbRefused(t, err, "ReplaceNode")
+	assert.Nil(t, resp)
 }
 
-func TestOperationsService_UpgradeNode_Success(t *testing.T) {
+func TestOperationsService_UpgradeNode_Refused(t *testing.T) {
 	mockRaft := &mockRaftNode{}
 	svc := createTestService(t, withMockRaftNode(mockRaft))
 	defer svc.Close()
 
-	req := &UpgradeNodeRequest{
+	resp, err := svc.UpgradeNode(context.Background(), &UpgradeNodeRequest{
 		NodeID:        1,
 		TargetVersion: "2.0.0",
-	}
-
-	resp, err := svc.UpgradeNode(context.Background(), req)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.NotEmpty(t, resp.JobID)
-	assert.Equal(t, "initiated", resp.Status)
+	})
+	requireVerbRefused(t, err, "UpgradeNode")
+	assert.Nil(t, resp)
 }
 
-func TestOperationsService_GetUpgradeStatus_Success(t *testing.T) {
+func TestOperationsService_GetUpgradeStatus_Refused(t *testing.T) {
 	mockRaft := &mockRaftNode{}
 	svc := createTestService(t, withMockRaftNode(mockRaft))
 	defer svc.Close()
 
-	// Create upgrade first
-	createReq := &UpgradeNodeRequest{
-		NodeID:        1,
-		TargetVersion: "2.0.0",
-	}
-	createResp, err := svc.UpgradeNode(context.Background(), createReq)
-	require.NoError(t, err)
-
-	// Get status
-	req := &GetUpgradeStatusRequest{
-		JobID: createResp.JobID,
-	}
-
-	resp, err := svc.GetUpgradeStatus(context.Background(), req)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.Equal(t, createResp.JobID, resp.JobID)
-	assert.Equal(t, "initiated", resp.Status)
+	resp, err := svc.GetUpgradeStatus(context.Background(), &GetUpgradeStatusRequest{
+		JobID: "upgrade-1",
+	})
+	requireVerbRefused(t, err, "GetUpgradeStatus")
+	assert.Nil(t, resp)
 }
 
 func TestHealthService_Health_Success(t *testing.T) {
@@ -2401,7 +2331,7 @@ func TestQueryService_Query_EmptyEntityType(t *testing.T) {
 	}
 
 	stream := make(chan *QueryResponse, 1)
-	err := svc.queryService.Query(context.Background(), req, stream)
+	err := svc.queryService.Query(tenantctx.WithSystem(context.Background()), req, stream)
 
 	assert.Error(t, err)
 	qbErr, ok := err.(*dberrors.QBError)
@@ -2421,7 +2351,7 @@ func TestServiceImpl_Query_Delegation(t *testing.T) {
 	}
 
 	stream := make(chan *QueryResponse, 1)
-	err := svc.Query(context.Background(), req, stream)
+	err := svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 	assert.Error(t, err)
 }
 
@@ -2757,6 +2687,7 @@ type vecTransport struct {
 	deleteVectorFn       func(ctx context.Context, req *qrdbtransport.DeleteVectorRequest) (*qrdbtransport.DeleteVectorResponse, error)
 	batchUpsertFn        func(ctx context.Context, req *qrdbtransport.BatchUpsertRequest) (*qrdbtransport.BatchUpsertResponse, error)
 	batchDeleteVectorsFn func(ctx context.Context, req *qrdbtransport.BatchDeleteVectorsRequest) (*qrdbtransport.BatchDeleteVectorsResponse, error)
+	updateMetadataFn     func(*qrdbtransport.UpdateVectorMetadataRequest) (*qrdbtransport.UpdateVectorMetadataResponse, error)
 }
 
 func (v *vecTransport) CreateNamespace(ctx context.Context, req *qrdbtransport.CreateNamespaceRequest) (*qrdbtransport.CreateNamespaceResponse, error) {
@@ -2824,6 +2755,9 @@ func (v *vecTransport) ListVectors(_ context.Context, _ *qrdbtransport.ListVecto
 }
 
 func (v *vecTransport) UpdateMetadata(_ context.Context, req *qrdbtransport.UpdateVectorMetadataRequest) (*qrdbtransport.UpdateVectorMetadataResponse, error) {
+	if v.updateMetadataFn != nil {
+		return v.updateMetadataFn(req)
+	}
 	return &qrdbtransport.UpdateVectorMetadataResponse{ID: req.ID, Version: 1, Success: true}, nil
 }
 
@@ -2935,6 +2869,45 @@ func (f *vecMockVectorIndexFactory) CreateIndex(config *interfaces.VectorIndexCo
 }
 
 func newVecSvcWithSDK(t *testing.T, namespace string, dimension uint32) (*vectorService, *vecMockStorage, *vecTransport, *vecMockVectorIndex) {
+	return newVecSvcWithStoredCount(t, namespace, dimension, 0)
+}
+
+// setStoredVectorCount makes storage report namespace as holding count
+// vectors. A fixture's count must match what its scans return: an index load
+// refuses to finish short of the stored count.
+func setStoredVectorCount(storage *vecMockStorage, namespace string, dimension uint32, count uint64) {
+	storage.getNamespaceInfoFn = func(_ context.Context, ns string) (*interfaces.VectorNamespaceInfo, error) {
+		if ns == namespace {
+			return &interfaces.VectorNamespaceInfo{
+				Name: namespace, Dimension: dimension, VectorCount: count, DistanceMetric: "L2", IndexType: "HNSW",
+				CreatedAt: time.Now().UnixNano(), UpdatedAt: time.Now().UnixNano(),
+			}, nil
+		}
+		return nil, stderrors.New("namespace not found")
+	}
+}
+
+// namespaceInfoFromList makes storage's GetNamespaceInfo report the entry its
+// ListNamespaces fixture returns for a namespace, stored count included.
+func namespaceInfoFromList(storage *vecMockStorage) {
+	storage.getNamespaceInfoFn = func(ctx context.Context, ns string) (*interfaces.VectorNamespaceInfo, error) {
+		list, err := storage.ListNamespaces(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for i := range list {
+			if list[i].Name == ns {
+				info := list[i]
+				return &info, nil
+			}
+		}
+		return nil, &qrdbtransport.NamespaceNotFoundError{Namespace: ns}
+	}
+}
+
+// newVecSvcWithStoredCount is newVecSvcWithSDK with namespace reporting count
+// stored vectors.
+func newVecSvcWithStoredCount(t *testing.T, namespace string, dimension uint32, count uint64) (*vectorService, *vecMockStorage, *vecTransport, *vecMockVectorIndex) {
 	t.Helper()
 
 	storage := newVecMockStorage()
@@ -2951,15 +2924,7 @@ func newVecSvcWithSDK(t *testing.T, namespace string, dimension uint32) (*vector
 		}, nil
 	}
 
-	storage.getNamespaceInfoFn = func(_ context.Context, ns string) (*interfaces.VectorNamespaceInfo, error) {
-		if ns == namespace {
-			return &interfaces.VectorNamespaceInfo{
-				Name: namespace, Dimension: dimension, VectorCount: 5, DistanceMetric: "L2", IndexType: "HNSW",
-				CreatedAt: time.Now().UnixNano(), UpdatedAt: time.Now().UnixNano(),
-			}, nil
-		}
-		return nil, stderrors.New("namespace not found")
-	}
+	setStoredVectorCount(storage, namespace, dimension, count)
 
 	svc := &vectorService{
 		storage:        storage,
@@ -2972,7 +2937,14 @@ func newVecSvcWithSDK(t *testing.T, namespace string, dimension uint32) (*vector
 		indexFactory:   factory,
 	}
 	svc.initMetrics()
-	svc.indexes[namespace] = mockIndex
+	svc.indexes[vectorIndexKey("", namespace)] = mockIndex
+	// A namespace written as "tenant/<id>/<ns>" is what tenant <id>'s "<ns>"
+	// scopes to; tests reach it in that tenant, so seed that tenant's key too.
+	if rest, ok := strings.CutPrefix(namespace, "tenant/"); ok {
+		if tenantID, _, found := strings.Cut(rest, "/"); found {
+			svc.indexes[vectorIndexKey(tenantID, namespace)] = mockIndex
+		}
+	}
 
 	return svc, storage, vt, mockIndex
 }

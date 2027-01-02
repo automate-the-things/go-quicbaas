@@ -16,6 +16,7 @@
 package fleet_enrollment_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -40,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/iamtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/qrdbadapter"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
@@ -52,9 +54,6 @@ import (
 const (
 	enrollTenant = "automatethethings"
 	enrollAgent  = "agent-agent-04"
-	// fleetRegistrarOU is the Organizational Unit the register endpoint
-	// requires on an agent certificate.
-	fleetRegistrarOU = "agents"
 )
 
 // -----------------------------------------------------------------------------
@@ -117,6 +116,18 @@ func (s *tenantRoutingStore) PutIfAbsent(ctx context.Context, key string, value 
 		return false, nil
 	}
 	ns[key] = append([]byte(nil), value...)
+	return true, nil
+}
+
+// CompareAndSwap is the guarded edit the fleet node declarations require.
+func (s *tenantRoutingStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ns := s.namespaceFor(ctx)
+	if current, exists := ns[key]; !exists || !bytes.Equal(current, expected) {
+		return false, nil
+	}
+	ns[key] = append([]byte(nil), next...)
 	return true, nil
 }
 
@@ -194,6 +205,9 @@ type enrollmentService struct {
 	identityStore  *iam.IdentityStore
 	agentService   orchestration.AgentService
 	accountService service.AccountService
+	// nodeDeclarations serves fleet node declarations; a scenario binds it
+	// to a store (fleet_node_enrolment_test.go).
+	nodeDeclarations service.FleetNodeDeclarationService
 }
 
 var _ service.QuicBaaS = (*enrollmentService)(nil)
@@ -296,6 +310,10 @@ type enrollmentFixture struct {
 	// admin is the tenant admin's edge to the pool, minted on first use by
 	// adminEdge.
 	admin *httptest.Server
+
+	// nodeDeclarations is the facade's fleet node declaration service,
+	// unbound until a scenario binds it.
+	nodeDeclarations service.FleetNodeDeclarationService
 }
 
 // newEnrollmentFixture wires the control plane.
@@ -318,8 +336,9 @@ func newEnrollmentFixture(t *testing.T) *enrollmentFixture {
 	store := newTenantRoutingStore()
 	registry := orchestration.NewFleetRegistry(store)
 
+	agentStore := orchestration.NewInMemoryAgentStore()
 	agentSvc, err := orchestration.NewAgentService(
-		orchestration.NewInMemoryAgentStore(),
+		agentStore,
 		map[string]orchestration.AgentBackend{},
 		logger.NewAdapter(log),
 	)
@@ -333,7 +352,7 @@ func newEnrollmentFixture(t *testing.T) *enrollmentFixture {
 	// Pooled provider accounts, wired the way pkg/server wires them: an
 	// account metadata store, a barrier-shaped secret store over an in-memory
 	// backend, and the token manager the credential release resolves through.
-	secretsMgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	secretsMgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewMemoryBackend()})
 	require.NoError(t, err)
 	accountStore := orchestration.NewInMemoryAccountStore()
 	accountSecrets := orchestration.NewAccountSecretStore(secretsMgr)
@@ -345,13 +364,40 @@ func newEnrollmentFixture(t *testing.T) *enrollmentFixture {
 	accountWirer.SetTokenManager(
 		orchestration.NewAccountTokenManager(accountSecrets, accountStore, 0))
 
+	// The usage ledger and the session reservation table, bound to the
+	// account service as pkg/server binds them (lifecycle_orchestration.go:
+	// SetUsageTracker, SetSessionReserver). The daemon's resolver reads an
+	// account's usage before every release, for the spend verdict and the
+	// live-session count, and then claims a session slot in this table. A
+	// control plane without them answers both calls with 503, and no pooled
+	// credential reaches the daemon.
+	//
+	// The ledger is over a memory KV, which reports an absent counter as not
+	// found; the ledger reads that as zero usage. The reservation table counts
+	// the session records of the agent store above.
+	usageWirer, ok := accountSvc.(interface {
+		SetUsageTracker(orchestration.CostTracker)
+	})
+	require.True(t, ok, "the account service must accept a usage tracker, as server lifecycle wires it")
+	usageWirer.SetUsageTracker(
+		orchestration.NewCostTracker(kvstore.NewMemory(), logger.NewAdapter(log)))
+
+	sessionCounter, err := orchestration.NewAccountSessionCounter(agentStore)
+	require.NoError(t, err)
+	sessionWirer, ok := accountSvc.(interface {
+		SetSessionReserver(orchestration.AccountSessionReserver)
+	})
+	require.True(t, ok, "the account service must accept a session reserver, as server lifecycle wires it")
+	sessionWirer.SetSessionReserver(sessionCounter)
+
 	svc := &enrollmentService{
-		MockQuicBaaS:   testutil.NewMockQuicBaaS(),
-		appManager:     iam.NewAppManager(appStorage, &enrollmentTenants{}),
-		appStorage:     appStorage,
-		identityStore:  identityStore,
-		agentService:   agentSvc,
-		accountService: accountSvc,
+		MockQuicBaaS:     testutil.NewMockQuicBaaS(),
+		appManager:       iam.NewAppManager(appStorage, &enrollmentTenants{}),
+		appStorage:       appStorage,
+		identityStore:    identityStore,
+		agentService:     agentSvc,
+		accountService:   accountSvc,
+		nodeDeclarations: service.NewFleetNodeDeclarationService(),
 	}
 
 	cfg := restapi.DefaultConfig()
@@ -361,11 +407,12 @@ func newEnrollmentFixture(t *testing.T) *enrollmentFixture {
 	srv.SetFleetRegistrar(server.NewFleetRegistrar(registry))
 
 	return &enrollmentFixture{
-		server:       srv,
-		registry:     registry,
-		identity:     identityRecords,
-		store:        store,
-		accountStore: accountStore,
+		server:           srv,
+		registry:         registry,
+		identity:         identityRecords,
+		store:            store,
+		accountStore:     accountStore,
+		nodeDeclarations: svc.nodeDeclarations,
 	}
 }
 
@@ -384,8 +431,8 @@ func (m *enrollmentTenants) GetTenant(_ context.Context, id string) (*iam.Tenant
 func (m *enrollmentTenants) CheckQuota(_ context.Context, _, _ string) error { return nil }
 
 // agentCertificate mints the certificate the deploy service issues: the tenant
-// on Organization, OU=agents, ClientAuth EKU, and the tenant-scoped SPIFFE SAN
-// go-qrdb derives the identity's tenant from.
+// on Organization and OU (#1388), ClientAuth EKU, and the tenant-scoped SPIFFE
+// SAN of kind svc go-qrdb derives the identity's tenant from.
 func agentCertificate(t *testing.T, tenantID, commonName string) *x509.Certificate {
 	t.Helper()
 
@@ -396,7 +443,7 @@ func agentCertificate(t *testing.T, tenantID, commonName string) *x509.Certifica
 	require.NoError(t, err)
 
 	spiffeID, err := url.Parse("spiffe://burnin.example.internal/tenant/" +
-		tenantID + "/user/" + commonName)
+		tenantID + "/svc/" + commonName)
 	require.NoError(t, err)
 
 	tmpl := &x509.Certificate{
@@ -404,11 +451,14 @@ func agentCertificate(t *testing.T, tenantID, commonName string) *x509.Certifica
 		Subject: pkix.Name{
 			CommonName:         commonName,
 			Organization:       []string{tenantID},
-			OrganizationalUnit: []string{fleetRegistrarOU},
+			OrganizationalUnit: []string{tenantID},
 		},
-		NotBefore:   time.Now().Add(-time.Hour),
-		NotAfter:    time.Now().Add(24 * time.Hour),
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		NotBefore: time.Now().Add(-time.Hour),
+		NotAfter:  time.Now().Add(24 * time.Hour),
+		// A fleet node certificate serves the node link as well as enrolment:
+		// both key usages, and the node's name as its DNS name.
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
+		DNSNames:    []string{commonName},
 		URIs:        []*url.URL{spiffeID},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)

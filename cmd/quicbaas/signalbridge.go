@@ -30,7 +30,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -42,12 +41,11 @@ import (
 )
 
 var (
-	sbConfigPath   string
-	sbBotIdentity  string
-	sbGoSignalURL  string
-	sbDeviceName   string
-	sbPasswordSeed string
-	sbStatePath    string
+	sbConfigPath  string
+	sbBotIdentity string
+	sbGoSignalURL string
+	sbDeviceName  string
+	sbStatePath   string
 )
 
 // newSignalBridgeCommand builds the `quicbaas signalbridge` subtree.
@@ -85,7 +83,7 @@ func newSignalBridgeRegisterCmd() *cobra.Command {
 		RunE:  runSignalBridgeRegister,
 	}
 	cmd.Flags().StringVar(&sbBotIdentity, "bot-identity", "", "E.164 phone number or username for the bot")
-	cmd.Flags().StringVar(&sbGoSignalURL, "go-signal-url", "", "Base URL of the go-signal server")
+	cmd.Flags().StringVar(&sbGoSignalURL, "go-signal-url", "", "Base URL of the go-signal server (https://)")
 	cmd.Flags().StringVar(&sbDeviceName, "device-name", "orchestrator-bot", "Device name advertised to peers")
 	cmd.Flags().StringVar(&sbConfigPath, "config", "", "Config YAML path (required for --state-path default)")
 	cmd.Flags().StringVar(&sbStatePath, "state-path", "", "Override state directory")
@@ -115,8 +113,7 @@ func runSignalBridgeServe(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	statePath := filepath.Join(cfg.StatePath, "state.json")
-	store, err := signalbridge.NewFileStateStore(statePath, true)
+	store, err := signalbridge.NewFileStateStore(cfg.StatePath)
 	if err != nil {
 		return err
 	}
@@ -130,14 +127,17 @@ func runSignalBridgeServe(cmd *cobra.Command, args []string) error {
 		return errors.New("no registered account; run `quicbaas signalbridge register` first")
 	}
 
-	tlsCfg, err := buildSignalBridgeTLSConfig(cfg)
+	// Built before anything connects: a certificate file or an address the
+	// bridge cannot use stops it here.
+	sdkOpts, err := signalBridgeSDKOptions(cfg)
 	if err != nil {
 		return err
 	}
+	// The go-signal server gets none of the QuicBaaS credentials. It is
+	// verified against the system roots.
 	httpT, err := signalbridge.NewHTTPTransport(signalbridge.HTTPTransportConfig{
-		BaseURL:         cfg.GoSignalURL,
-		TLSClientConfig: tlsCfg,
-		Logger:          asInterfaceLogger(log),
+		BaseURL: cfg.GoSignalURL,
+		Logger:  asInterfaceLogger(log),
 	})
 	if err != nil {
 		return err
@@ -164,7 +164,7 @@ func runSignalBridgeServe(cmd *cobra.Command, args []string) error {
 	defer client.Close()
 
 	// Build orchestrator SDK client.
-	sdkClient, err := quicbaas.NewClient(cfg.QuicBaaSAddr)
+	sdkClient, err := quicbaas.NewClient(cfg.QuicBaaSAddr, sdkOpts...)
 	if err != nil {
 		return err
 	}
@@ -237,7 +237,7 @@ func runSignalBridgeRegister(cmd *cobra.Command, args []string) error {
 	if statePath == "" {
 		return errors.New("--state-path required when no --config")
 	}
-	store, err := signalbridge.NewFileStateStore(filepath.Join(statePath, "state.json"), true)
+	store, err := signalbridge.NewFileStateStore(statePath)
 	if err != nil {
 		return err
 	}
@@ -269,8 +269,8 @@ func runSignalBridgeRegister(cmd *cobra.Command, args []string) error {
 	if err == nil {
 		return errors.New("unexpected success without verification code")
 	}
-	bridgeErr, ok := err.(*signalbridge.Error)
-	if !ok || bridgeErr.Kind != signalbridge.ErrKindVerificationRequired {
+	var bridgeErr *signalbridge.Error
+	if !errors.As(err, &bridgeErr) || bridgeErr.Kind != signalbridge.ErrKindVerificationRequired {
 		return err
 	}
 	sessionID := bridgeErr.Msg
@@ -310,17 +310,19 @@ func runSignalBridgeStatus(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	statePath := filepath.Join(cfg.StatePath, "state.json")
-	store, err := signalbridge.NewFileStateStore(statePath, false)
+	store, err := signalbridge.NewFileStateStore(cfg.StatePath)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
 
 	account, err := store.LoadAccount()
-	if err != nil {
+	switch {
+	case signalbridge.IsKind(err, signalbridge.ErrKindNotFound):
 		fmt.Fprintf(os.Stdout, "account: (not registered)\n")
-	} else {
+	case err != nil:
+		return err
+	default:
 		fmt.Fprintf(os.Stdout, "account: aci=%s device=%d number=%s\n", account.ACI, account.DeviceID, account.Number)
 	}
 	convs, err := store.ListConversations()
@@ -335,26 +337,56 @@ func runSignalBridgeStatus(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// buildTLSConfig assembles a tls.Config from the bot config's CA/cert
-// paths. Returns nil when no TLS customization is requested.
-func buildSignalBridgeTLSConfig(cfg *signalbridge.BotConfig) (*tls.Config, error) {
-	if cfg.QuicBaaSCA == "" && cfg.QuicBaaSCert == "" {
-		return nil, nil
+// signalBridgeSDKOptions returns the SDK options that reach cfg.QuicBaaSAddr
+// over cfg.QuicBaaSTransport with the bridge's QuicBaaS TLS configuration. An
+// http:// address is refused.
+func signalBridgeSDKOptions(cfg *signalbridge.BotConfig) ([]quicbaas.Option, error) {
+	if strings.HasPrefix(strings.ToLower(cfg.QuicBaaSAddr), "http:") {
+		return nil, errors.New("signalbridge: quicbaasAddr must not be an http:// address; QuicBaaS is reached over TLS only")
 	}
-	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	tlsCfg, err := buildSignalBridgeTLSConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	opts := []quicbaas.Option{quicbaas.WithTLSConfig(tlsCfg)}
+	switch cfg.QuicBaaSTransport {
+	case "grpc", "":
+		// gRPC is the SDK's default transport.
+	case "rest":
+		opts = append(opts, quicbaas.WithREST())
+	case "quic":
+		opts = append(opts, quicbaas.WithQUIC())
+	case "mcp":
+		opts = append(opts, quicbaas.WithMCP())
+	case "unix":
+		opts = append(opts, quicbaas.WithUnix(cfg.QuicBaaSAddr))
+	default:
+		return nil, &UnsupportedTransportError{Transport: cfg.QuicBaaSTransport}
+	}
+	return opts, nil
+}
+
+// buildSignalBridgeTLSConfig assembles the TLS 1.3 tls.Config for the QuicBaaS
+// endpoint from the bot config's CA/cert paths. With no CA it trusts the
+// system roots. A CA, certificate or key it cannot use is an error, so the
+// bridge never connects without the client certificate its config names.
+func buildSignalBridgeTLSConfig(cfg *signalbridge.BotConfig) (*tls.Config, error) {
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS13}
 	if cfg.QuicBaaSCA != "" {
 		caBytes, err := os.ReadFile(cfg.QuicBaaSCA)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("signalbridge: read quicbaasCA: %w", err)
 		}
 		pool := x509.NewCertPool()
-		pool.AppendCertsFromPEM(caBytes)
+		if !pool.AppendCertsFromPEM(caBytes) {
+			return nil, fmt.Errorf("signalbridge: quicbaasCA file %s holds no certificate", cfg.QuicBaaSCA)
+		}
 		tlsCfg.RootCAs = pool
 	}
-	if cfg.QuicBaaSCert != "" && cfg.QuicBaaSKey != "" {
+	if cfg.QuicBaaSCert != "" || cfg.QuicBaaSKey != "" {
 		cert, err := tls.LoadX509KeyPair(cfg.QuicBaaSCert, cfg.QuicBaaSKey)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("signalbridge: load quicbaasCert and quicbaasKey: %w", err)
 		}
 		tlsCfg.Certificates = []tls.Certificate{cert}
 	}

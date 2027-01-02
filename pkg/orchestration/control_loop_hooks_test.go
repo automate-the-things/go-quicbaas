@@ -16,6 +16,7 @@ package orchestration
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -128,122 +129,48 @@ func (l *hookTestLogger) WithError(_ error) interfaces.Logger                   
 // HookCheckBudget Tests
 // =============================================================================
 
-func TestHookCheckBudget_OK(t *testing.T) {
-	tracker := &hookMockCostTracker{status: BudgetOK}
-	logger := &hookTestLogger{}
-	settings := CostControlSettings{BudgetAction: BudgetActionWarn}
+func TestHookCheckBudget_TrackerStatesAndActions(t *testing.T) {
+	tests := []struct {
+		name        string
+		tracker     *hookMockCostTracker
+		action      string
+		wantStatus  BudgetStatus
+		wantAction  string
+		wantWarnLog bool
+	}{
+		{"ok", &hookMockCostTracker{status: BudgetOK}, BudgetActionWarn, BudgetOK, "", false},
+		{"budget not set is ok", &hookMockCostTracker{statusErr: ErrBudgetNotSet}, "", BudgetOK, "", false},
+		{"warning", &hookMockCostTracker{status: BudgetWarning}, BudgetActionWarn, BudgetWarning, "", true},
+		{"exceeded shutdown", &hookMockCostTracker{status: BudgetExceeded}, BudgetActionShutdown, BudgetExceeded, BudgetActionShutdown, true},
+		{"exceeded pause", &hookMockCostTracker{status: BudgetExceeded}, BudgetActionPause, BudgetExceeded, BudgetActionPause, true},
+		{"exceeded warn", &hookMockCostTracker{status: BudgetExceeded}, BudgetActionWarn, BudgetExceeded, BudgetActionWarn, true},
+		{"exceeded defaults to warn", &hookMockCostTracker{status: BudgetExceeded}, "", BudgetExceeded, BudgetActionWarn, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logger := &hookTestLogger{}
+			settings := CostControlSettings{BudgetAction: tt.action}
 
-	result, err := HookCheckBudget(context.Background(), tracker, settings, "tenant-1", "job-1", logger)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if result == nil {
-		t.Fatal("expected non-nil result")
-	}
-	if result.Status != BudgetOK {
-		t.Errorf("expected status %q, got %q", BudgetOK, result.Status)
-	}
-	if result.Action != "" {
-		t.Errorf("expected empty action for ok status, got %q", result.Action)
-	}
-}
+			result, err := HookCheckBudget(context.Background(), tt.tracker, settings, "tenant-1", "job-1", logger)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if result == nil {
+				t.Fatal("expected non-nil result")
+			}
+			if result.Status != tt.wantStatus {
+				t.Errorf("expected status %q, got %q", tt.wantStatus, result.Status)
+			}
+			if result.Action != tt.wantAction {
+				t.Errorf("expected action %q, got %q", tt.wantAction, result.Action)
+			}
 
-func TestHookCheckBudget_Warning(t *testing.T) {
-	tracker := &hookMockCostTracker{status: BudgetWarning}
-	logger := &hookTestLogger{}
-	settings := CostControlSettings{BudgetAction: BudgetActionWarn}
-
-	result, err := HookCheckBudget(context.Background(), tracker, settings, "tenant-1", "job-1", logger)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if result == nil {
-		t.Fatal("expected non-nil result")
-	}
-	if result.Status != BudgetWarning {
-		t.Errorf("expected status %q, got %q", BudgetWarning, result.Status)
-	}
-
-	// Should have logged a warning.
-	logger.mu.Lock()
-	defer logger.mu.Unlock()
-	if len(logger.warnings) == 0 {
-		t.Error("expected at least one warning log for budget warning")
-	}
-}
-
-func TestHookCheckBudget_Exceeded_Shutdown(t *testing.T) {
-	tracker := &hookMockCostTracker{status: BudgetExceeded}
-	logger := &hookTestLogger{}
-	settings := CostControlSettings{BudgetAction: BudgetActionShutdown}
-
-	result, err := HookCheckBudget(context.Background(), tracker, settings, "tenant-1", "job-1", logger)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if result == nil {
-		t.Fatal("expected non-nil result")
-	}
-	if result.Status != BudgetExceeded {
-		t.Errorf("expected status %q, got %q", BudgetExceeded, result.Status)
-	}
-	if result.Action != BudgetActionShutdown {
-		t.Errorf("expected action %q, got %q", BudgetActionShutdown, result.Action)
-	}
-}
-
-func TestHookCheckBudget_Exceeded_Pause(t *testing.T) {
-	tracker := &hookMockCostTracker{status: BudgetExceeded}
-	logger := &hookTestLogger{}
-	settings := CostControlSettings{BudgetAction: BudgetActionPause}
-
-	result, err := HookCheckBudget(context.Background(), tracker, settings, "tenant-1", "job-1", logger)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if result == nil {
-		t.Fatal("expected non-nil result")
-	}
-	if result.Status != BudgetExceeded {
-		t.Errorf("expected status %q, got %q", BudgetExceeded, result.Status)
-	}
-	if result.Action != BudgetActionPause {
-		t.Errorf("expected action %q, got %q", BudgetActionPause, result.Action)
-	}
-}
-
-func TestHookCheckBudget_Exceeded_Warn(t *testing.T) {
-	tracker := &hookMockCostTracker{status: BudgetExceeded}
-	logger := &hookTestLogger{}
-	settings := CostControlSettings{BudgetAction: BudgetActionWarn}
-
-	result, err := HookCheckBudget(context.Background(), tracker, settings, "tenant-1", "job-1", logger)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if result == nil {
-		t.Fatal("expected non-nil result")
-	}
-	if result.Status != BudgetExceeded {
-		t.Errorf("expected status %q, got %q", BudgetExceeded, result.Status)
-	}
-	if result.Action != BudgetActionWarn {
-		t.Errorf("expected action %q, got %q", BudgetActionWarn, result.Action)
-	}
-}
-
-func TestHookCheckBudget_Exceeded_DefaultsToWarn(t *testing.T) {
-	tracker := &hookMockCostTracker{status: BudgetExceeded}
-	logger := &hookTestLogger{}
-	// Empty BudgetAction should default to "warn".
-	settings := CostControlSettings{}
-
-	result, err := HookCheckBudget(context.Background(), tracker, settings, "tenant-1", "job-1", logger)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if result.Action != BudgetActionWarn {
-		t.Errorf("expected default action %q, got %q", BudgetActionWarn, result.Action)
+			logger.mu.Lock()
+			defer logger.mu.Unlock()
+			if gotWarnLog := len(logger.warnings) > 0; gotWarnLog != tt.wantWarnLog {
+				t.Errorf("expected warning log %v, got %v", tt.wantWarnLog, gotWarnLog)
+			}
+		})
 	}
 }
 
@@ -397,13 +324,6 @@ func TestHookRecoveryBootstrap_StopOnError(t *testing.T) {
 	}
 }
 
-func TestHookRecoveryBootstrap_EmptySteps(t *testing.T) {
-	err := HookRecoveryBootstrap(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("unexpected error for empty steps: %v", err)
-	}
-}
-
 func TestHookRecoveryBootstrap_CancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // cancel immediately
@@ -427,55 +347,32 @@ func TestHookRecoveryBootstrap_CancelledContext(t *testing.T) {
 // HookTriggerReindex Tests
 // =============================================================================
 
-func TestHookTriggerReindex_IterationComplete(t *testing.T) {
-	var called bool
-	reindexFn := func(_ context.Context) error {
-		called = true
-		return nil
+func TestHookTriggerReindex_Triggers(t *testing.T) {
+	tests := []struct {
+		name       string
+		triggers   []string
+		wantCalled bool
+	}{
+		{"iteration complete", []string{"manual", "iteration_complete"}, true},
+		{"no triggers", nil, false},
+		{"iteration complete absent", []string{"manual", "on_demand"}, false},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var called bool
+			reindexFn := func(_ context.Context) error {
+				called = true
+				return nil
+			}
 
-	triggers := []string{"manual", "iteration_complete"}
-
-	err := HookTriggerReindex(context.Background(), reindexFn, triggers)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !called {
-		t.Error("expected reindexFn to be called")
-	}
-}
-
-func TestHookTriggerReindex_NoTrigger(t *testing.T) {
-	var called bool
-	reindexFn := func(_ context.Context) error {
-		called = true
-		return nil
-	}
-
-	err := HookTriggerReindex(context.Background(), reindexFn, nil)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if called {
-		t.Error("expected reindexFn NOT to be called with nil triggers")
-	}
-}
-
-func TestHookTriggerReindex_ManualOnly(t *testing.T) {
-	var called bool
-	reindexFn := func(_ context.Context) error {
-		called = true
-		return nil
-	}
-
-	triggers := []string{"manual", "on_demand"}
-
-	err := HookTriggerReindex(context.Background(), reindexFn, triggers)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if called {
-		t.Error("expected reindexFn NOT to be called when iteration_complete is absent")
+			err := HookTriggerReindex(context.Background(), reindexFn, tt.triggers)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if called != tt.wantCalled {
+				t.Errorf("expected reindexFn called %v, got %v", tt.wantCalled, called)
+			}
+		})
 	}
 }
 
@@ -502,22 +399,6 @@ func TestHookTriggerReindex_ReindexError(t *testing.T) {
 	}
 	if !errors.Is(err, ErrHookReindex) {
 		t.Errorf("expected error to wrap ErrHookReindex, got %v", err)
-	}
-}
-
-func TestHookTriggerReindex_EmptyTriggers(t *testing.T) {
-	var called bool
-	reindexFn := func(_ context.Context) error {
-		called = true
-		return nil
-	}
-
-	err := HookTriggerReindex(context.Background(), reindexFn, []string{})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if called {
-		t.Error("expected reindexFn NOT to be called with empty triggers")
 	}
 }
 
@@ -577,27 +458,25 @@ func TestHookStartPeerDelivery_Success(t *testing.T) {
 	cancels[0]()
 }
 
-func TestHookStartPeerDelivery_NilService(t *testing.T) {
-	deliverFn := func(_ context.Context, _ string, _ *PeerMessage) {}
-
-	cancels, err := HookStartPeerDelivery(context.Background(), nil, "tenant-1", []string{"agent-1"}, deliverFn)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+func TestHookStartPeerDelivery_NilDependenciesAreNoOp(t *testing.T) {
+	tests := []struct {
+		name      string
+		peerSvc   PeerMessagingService
+		deliverFn func(context.Context, string, *PeerMessage)
+	}{
+		{"nil service", nil, func(_ context.Context, _ string, _ *PeerMessage) {}},
+		{"nil deliverFn", &hookMockPeerMessaging{}, nil},
 	}
-	if cancels != nil {
-		t.Errorf("expected nil cancels for nil service, got %d", len(cancels))
-	}
-}
-
-func TestHookStartPeerDelivery_NilDeliverFn(t *testing.T) {
-	mockSvc := &hookMockPeerMessaging{}
-
-	cancels, err := HookStartPeerDelivery(context.Background(), mockSvc, "tenant-1", []string{"agent-1"}, nil)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cancels != nil {
-		t.Errorf("expected nil cancels for nil deliverFn, got %d", len(cancels))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cancels, err := HookStartPeerDelivery(context.Background(), tt.peerSvc, "tenant-1", []string{"agent-1"}, tt.deliverFn)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if cancels != nil {
+				t.Errorf("expected nil cancels, got %d", len(cancels))
+			}
+		})
 	}
 }
 
@@ -661,167 +540,35 @@ func TestHookStartPeerDelivery_MultipleAgents(t *testing.T) {
 	}
 }
 
-func TestHookStartPeerDelivery_ChannelClosed(t *testing.T) {
-	var delivered atomic.Int64
-
-	msgCh := make(chan *PeerMessage, 1)
-	mockSvc := &hookMockPeerMessaging{
-		subscribeFn: func(_ context.Context, _, _ string) (<-chan *PeerMessage, error) {
-			return msgCh, nil
-		},
-	}
-
-	deliverFn := func(_ context.Context, _ string, _ *PeerMessage) {
-		delivered.Add(1)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	cancels, err := HookStartPeerDelivery(ctx, mockSvc, "tenant-1", []string{"agent-1"}, deliverFn)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(cancels) != 1 {
-		t.Fatalf("expected 1 cancel function, got %d", len(cancels))
-	}
-
-	// Close channel to trigger goroutine exit.
-	close(msgCh)
-
-	// The goroutine should exit cleanly. No assertion needed beyond no panic.
-	cancel()
-}
-
-// =============================================================================
-// ControlLoop Setter Tests
-// =============================================================================
-
-func TestControlLoop_SetPeerMessaging(t *testing.T) {
-	cl := NewControlLoop(nil, &hookTestLogger{})
-	if cl.peerMessaging != nil {
-		t.Error("expected nil peerMessaging initially")
-	}
-
-	mockSvc := &hookMockPeerMessaging{}
-	cl.SetPeerMessaging(mockSvc)
-	if cl.peerMessaging == nil {
-		t.Error("expected non-nil peerMessaging after set")
-	}
-}
-
-func TestControlLoop_SetCostTracker(t *testing.T) {
-	cl := NewControlLoop(nil, &hookTestLogger{})
-	if cl.job.CostTracker != nil {
-		t.Error("expected nil costTracker initially")
-	}
-
-	tracker := &hookMockCostTracker{status: BudgetOK}
-	cl.SetCostTracker(tracker)
-	if cl.job.CostTracker == nil {
-		t.Error("expected non-nil costTracker after set")
-	}
-}
-
-func TestControlLoop_SetFileLocking(t *testing.T) {
-	cl := NewControlLoop(nil, &hookTestLogger{})
-	if cl.fileLocking != nil {
-		t.Error("expected nil fileLocking initially")
-	}
-
-	// FileLockService is an interface; just verify the setter works.
-	cl.SetFileLocking(nil)
-	if cl.fileLocking != nil {
-		t.Error("expected nil fileLocking after setting nil")
-	}
-}
-
-func TestControlLoop_SetReindexFn(t *testing.T) {
-	cl := NewControlLoop(nil, &hookTestLogger{})
-	if cl.reindexFn != nil {
-		t.Error("expected nil reindexFn initially")
-	}
-
-	cl.SetReindexFn(func(_ context.Context) error { return nil })
-	if cl.reindexFn == nil {
-		t.Error("expected non-nil reindexFn after set")
-	}
-}
-
 // =============================================================================
 // Error Type Tests
 // =============================================================================
 
-func TestHookBudgetCheckError_Unwrap(t *testing.T) {
-	cause := errors.New("timeout")
-	err := &HookBudgetCheckError{TenantID: "t1", JobID: "j1", Cause: cause}
-
-	if !errors.Is(err, ErrHookBudgetCheck) {
-		t.Error("expected error to unwrap to ErrHookBudgetCheck")
+func TestHookErrors_UnwrapAndMessage(t *testing.T) {
+	cause := errors.New("cause")
+	tests := []struct {
+		name     string
+		err      error
+		sentinel error
+	}{
+		{"budget check with cause", &HookBudgetCheckError{TenantID: "t1", JobID: "j1", Cause: cause}, ErrHookBudgetCheck},
+		{"budget check nil cause", &HookBudgetCheckError{TenantID: "t1", JobID: "j1"}, ErrHookBudgetCheck},
+		{"recovery bootstrap with cause", &HookRecoveryBootstrapError{Step: "scan_fleet", Cause: cause}, ErrHookRecoveryBootstrap},
+		{"recovery bootstrap nil cause", &HookRecoveryBootstrapError{Step: "scan_fleet"}, ErrHookRecoveryBootstrap},
+		{"peer delivery with cause", &HookPeerDeliveryError{AgentID: "agent-1", Cause: cause}, ErrHookPeerDelivery},
+		{"peer delivery nil cause", &HookPeerDeliveryError{AgentID: "agent-1"}, ErrHookPeerDelivery},
+		{"reindex with cause", &HookReindexError{Cause: cause}, ErrHookReindex},
+		{"reindex nil cause", &HookReindexError{}, ErrHookReindex},
 	}
-
-	msg := err.Error()
-	if msg == "" {
-		t.Error("expected non-empty error message")
-	}
-}
-
-func TestHookBudgetCheckError_NilCause(t *testing.T) {
-	err := &HookBudgetCheckError{TenantID: "t1", JobID: "j1"}
-	msg := err.Error()
-	if msg == "" {
-		t.Error("expected non-empty error message with nil cause")
-	}
-}
-
-func TestHookRecoveryBootstrapError_Unwrap(t *testing.T) {
-	cause := errors.New("step failed")
-	err := &HookRecoveryBootstrapError{Step: "scan_fleet", Cause: cause}
-
-	if !errors.Is(err, ErrHookRecoveryBootstrap) {
-		t.Error("expected error to unwrap to ErrHookRecoveryBootstrap")
-	}
-}
-
-func TestHookRecoveryBootstrapError_NilCause(t *testing.T) {
-	err := &HookRecoveryBootstrapError{Step: "scan_fleet"}
-	msg := err.Error()
-	if msg == "" {
-		t.Error("expected non-empty error message with nil cause")
-	}
-}
-
-func TestHookPeerDeliveryError_Unwrap(t *testing.T) {
-	cause := errors.New("subscribe failed")
-	err := &HookPeerDeliveryError{AgentID: "agent-1", Cause: cause}
-
-	if !errors.Is(err, ErrHookPeerDelivery) {
-		t.Error("expected error to unwrap to ErrHookPeerDelivery")
-	}
-}
-
-func TestHookPeerDeliveryError_NilCause(t *testing.T) {
-	err := &HookPeerDeliveryError{AgentID: "agent-1"}
-	msg := err.Error()
-	if msg == "" {
-		t.Error("expected non-empty error message with nil cause")
-	}
-}
-
-func TestHookReindexError_Unwrap(t *testing.T) {
-	cause := errors.New("indexing failed")
-	err := &HookReindexError{Cause: cause}
-
-	if !errors.Is(err, ErrHookReindex) {
-		t.Error("expected error to unwrap to ErrHookReindex")
-	}
-}
-
-func TestHookReindexError_NilCause(t *testing.T) {
-	err := &HookReindexError{}
-	msg := err.Error()
-	if msg == "" {
-		t.Error("expected non-empty error message with nil cause")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if !errors.Is(tt.err, tt.sentinel) {
+				t.Errorf("expected error to unwrap to %v", tt.sentinel)
+			}
+			if tt.err.Error() == "" {
+				t.Error("expected non-empty error message")
+			}
+		})
 	}
 }
 
@@ -1199,7 +946,7 @@ func TestLifecycle_PrepareWorkDirReachesEverySpawn(t *testing.T) {
 	config.LeadBackend = "claude"
 	run, err := runLaunch(t, jobLaunch{
 		Config: config, Agents: svc, Hooks: hooks,
-		// A REVIEWER IS NOT OPTIONAL ANY MORE. With none, handleReview falls
+		// A REVIEWER IS NOT OPTIONAL. With none, handleReview falls
 		// back to the lead's backend, and a claude lead reviewing is refused —
 		// claude reviews nothing in this fleet. The reviewer is on codex, which
 		// is also what makes this test cover all three spawn sites.
@@ -1338,10 +1085,9 @@ func TestLifecycle_DiscardHonoursItsTimeout(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}}
-	run, err := runLaunch(t, jobLaunch{
-		Agents: leadDrivenService(`{"approved": true}`), Hooks: hooks,
-		Policy: &JobLifecyclePolicy{StageTimeouts: StageTimeouts{Discard: 20 * time.Millisecond}},
-	})
+	svc := leadDrivenService(`{"approved": true}`)
+	svc.lifecyclePolicy = JobLifecyclePolicy{StageTimeouts: StageTimeouts{Discard: 20 * time.Millisecond}}
+	run, err := runLaunch(t, jobLaunch{Agents: svc, Hooks: hooks})
 	var hookErr *JobHookError
 	if !errors.As(err, &hookErr) || hookErr.Stage != JobStageDiscard || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("got %v, want JobHookError(discard) wrapping DeadlineExceeded", err)
@@ -1416,8 +1162,8 @@ func TestLifecycle_ReviewingCriteriaErrorFailsTheJob(t *testing.T) {
 func TestLifecycle_PolicyFromTheAgentService(t *testing.T) {
 	t.Parallel()
 	guard := guardAllowing(t, "make test")
-	svc := &policyProvidingService{controlLoopMockService: &controlLoopMockService{},
-		policy: JobLifecyclePolicy{Guard: guard, StageTimeouts: StageTimeouts{Prepare: time.Second}}}
+	svc := &controlLoopMockService{
+		lifecyclePolicy: JobLifecyclePolicy{Guard: guard, StageTimeouts: StageTimeouts{Prepare: time.Second}}}
 	cl := NewControlLoop(svc, &controlLoopMockLogger{})
 	policy := cl.lifecyclePolicy()
 	if err := policy.Guard.CheckCommand("c", "make test"); err != nil {
@@ -1435,13 +1181,57 @@ func TestLifecycle_PolicyFromTheAgentService(t *testing.T) {
 	}
 }
 
-// policyProvidingService is an agent service carrying a lifecycle policy.
-type policyProvidingService struct {
-	*controlLoopMockService
-	policy JobLifecyclePolicy
+// TestJobRunConfig_PolicyOnlyFromTheAgentService (#727): a run's lifecycle
+// policy and validator registry are not configuration — JobRunConfig has no
+// Policy or Validators field — and the policy the agent service carries is
+// the run's, with every stage bound the operator left unset at its default
+// (without the defaults, a policy that sets one bound would run every other
+// stage at zero).
+func TestJobRunConfig_PolicyOnlyFromTheAgentService(t *testing.T) {
+	t.Parallel()
+	cfgType := reflect.TypeOf(JobRunConfig{})
+	for _, name := range []string{"Policy", "Validators"} {
+		if _, ok := cfgType.FieldByName(name); ok {
+			t.Errorf("JobRunConfig.%s must not exist: the run resolves it, it is not configured", name)
+		}
+	}
+	svc := &controlLoopMockService{
+		lifecyclePolicy: JobLifecyclePolicy{StageTimeouts: StageTimeouts{Discard: 20 * time.Millisecond}}}
+	run := jobLaunch{Agents: svc}.newRun(t)
+	got := run.Policy().StageTimeouts
+	want := DefaultStageTimeouts
+	want.Discard = 20 * time.Millisecond
+	if got != want {
+		t.Fatalf("stage timeouts = %+v, want %+v", got, want)
+	}
+	if run.Validators() != validators {
+		t.Fatal("a run's validators are the engine's registry")
+	}
 }
 
-func (s *policyProvidingService) JobLifecyclePolicy() JobLifecyclePolicy { return s.policy }
+// TestJobRunConfig_TheOperatorPolicyHasOneSource: the operator's policy and
+// the validator registry are properties of the daemon, so a run reads them
+// from its agent service and the engine, never from its config. A config
+// field for either would be a second source, and a policy supplied that way
+// would skip the stage-timeout defaults the agent-service path applies.
+func TestJobRunConfig_TheOperatorPolicyHasOneSource(t *testing.T) {
+	t.Parallel()
+	config := reflect.TypeOf(JobRunConfig{})
+	for _, name := range []string{"Policy", "Validators"} {
+		if _, ok := config.FieldByName(name); ok {
+			t.Errorf("JobRunConfig.%s is a second source beside the agent service and the engine", name)
+		}
+	}
+	svc := &controlLoopMockService{lifecyclePolicy: JobLifecyclePolicy{StageTimeouts: StageTimeouts{Blocked: 3 * time.Second}}}
+	run := newJobRun(JobRunConfig{Agents: svc, Logger: &controlLoopMockLogger{}})
+	timeouts := run.Policy().StageTimeouts
+	if timeouts.Blocked != 3*time.Second || timeouts.Discard != DefaultStageTimeouts.Discard {
+		t.Fatalf("a partial operator policy keeps every other stage's default bound: %+v", timeouts)
+	}
+	if run.Validators() != validators {
+		t.Fatal("a run judges criteria through the engine's validator registry")
+	}
+}
 
 // TestControlLoop_HookSetFromTheEnvelopeAndTheOperatorPolicy: the loop runs
 // the moments of the hook set the envelope installed on the run it adopted,
@@ -1450,10 +1240,9 @@ func TestControlLoop_HookSetFromTheEnvelopeAndTheOperatorPolicy(t *testing.T) {
 	t.Parallel()
 	hooks := &recordingHooks{}
 	cl := NewControlLoop(&controlLoopMockService{}, &controlLoopMockLogger{})
-	cl.adopt(jobLaunch{
-		Hooks:  hooks,
-		Policy: &JobLifecyclePolicy{StageTimeouts: StageTimeouts{Blocked: 3 * time.Second}},
-	}.newRun(t))
+	operator := &controlLoopMockService{
+		lifecyclePolicy: JobLifecyclePolicy{StageTimeouts: StageTimeouts{Blocked: 3 * time.Second}}}
+	cl.adopt(jobLaunch{Agents: operator, Hooks: hooks}.newRun(t))
 	if cl.job.hooks != hooks {
 		t.Fatal("the envelope's hook set must reach the loop")
 	}
@@ -1461,7 +1250,7 @@ func TestControlLoop_HookSetFromTheEnvelopeAndTheOperatorPolicy(t *testing.T) {
 		t.Fatalf("an unnamed set is named explicit, got %q", cl.job.hooksName)
 	}
 	if cl.lifecyclePolicy().StageTimeouts.Blocked != 3*time.Second {
-		t.Fatal("the operator policy the envelope installed must reach the loop")
+		t.Fatal("the operator policy the agent service answers for must reach the loop")
 	}
 	if err := cl.enterStage(context.Background(), JobStateDecomposing); err != nil {
 		t.Fatalf("a state with no moment is a no-op: %v", err)
@@ -1478,11 +1267,11 @@ func TestControlLoop_HookSetFromTheEnvelopeAndTheOperatorPolicy(t *testing.T) {
 // pooledAndUnpooledBackends is a backend list with two persistent backends:
 // one the server pools accounts for and one it does not.
 //
-// THE UNPOOLED ONE IS "ollama", NOT "codex". codex became a pooled backend on
-// 2026-09-13: its credential is a ChatGPT subscription in a file, and an
-// unresolved account meant the reviewer spawned with none and died before its
-// first turn. ollama is local inference with no provider account to pool, so it
-// is the honest example of a backend the engine leaves alone.
+// THE UNPOOLED ONE IS "ollama", NOT "codex". codex is a pooled
+// backend: its credential is a ChatGPT subscription in a file, and a reviewer
+// spawned with no resolved account dies before its first turn. ollama is local
+// inference with no provider account to pool, so it is the honest example of a
+// backend the engine leaves alone.
 func pooledAndUnpooledBackends() []*AgentBackendInfo {
 	return []*AgentBackendInfo{
 		{Name: "claude", Type: "acp", Capabilities: BackendCapabilities{PersistentSessions: true, ToolUse: true}},
@@ -1494,15 +1283,14 @@ func pooledAndUnpooledBackends() []*AgentBackendInfo {
 	}
 }
 
-// threeRoleWorkflow spawns a lead, a reviewer and a worker on backend.
 // threeRoleWorkflow builds a lead/reviewer/worker workflow on one backend, with
 // the REVIEWER moved off any Claude Code backend.
 //
-// Claude reviews nothing in this fleet (owner ruling 2026-09-13), so handleReview
-// refuses a review that would land on claude — and a fixture that put all three
-// roles there was testing a topology the engine will not run. The lead and worker
-// stay on the named backend, which is what these tests are about; only the
-// reviewer moves, and it moves to what the fleet actually reviews with.
+// Claude reviews nothing, so handleReview refuses a review that would land on
+// claude — and a fixture that put all three roles there would test a topology
+// the engine will not run. The lead and worker stay on the named backend, which
+// is what these tests are about; only the reviewer moves, to a backend that may
+// review.
 func threeRoleWorkflow(backend string) *WorkflowDefinition {
 	return &WorkflowDefinition{
 		Name: "three", Mode: WorkflowModeConstrained,
@@ -1546,11 +1334,11 @@ func threeRoleService() *controlLoopMockService {
 func TestSpawn_EverySiteBindsAPooledAccount(t *testing.T) {
 	t.Parallel()
 	svc := credentialGuarded(threeRoleService())
+	svc.lifecyclePolicy = JobLifecyclePolicy{AgentConfigDir: "/var/lib/quicbaas/agents/claude"}
 	config := newTestConfig()
 	config.LeadBackend = "claude"
 	run, err := runLaunch(t, jobLaunch{
 		Config: config, Agents: svc, Workflow: threeRoleWorkflow("claude"),
-		Policy: &JobLifecyclePolicy{AgentConfigDir: "/var/lib/quicbaas/agents/claude"},
 	})
 	if err != nil {
 		t.Fatalf("run: %v", err)
@@ -1563,7 +1351,7 @@ func TestSpawn_EverySiteBindsAPooledAccount(t *testing.T) {
 		req := spawns[i]
 		// THE SUBJECT OF THIS TEST: every site names a pooled account. It holds
 		// for the codex reviewer too, because codex is pooled — its credential
-		// is a subscription file (go-quicbaas#945's sibling fix).
+		// is a subscription file.
 		if !req.AccountAuto {
 			t.Errorf("%s spawn names no account: %+v", site, req)
 		}
@@ -1593,11 +1381,11 @@ func TestSpawn_EverySiteBindsAPooledAccount(t *testing.T) {
 func TestSpawn_UnpooledBackendSpawnsAsItWas(t *testing.T) {
 	t.Parallel()
 	svc := credentialGuarded(threeRoleService())
+	svc.lifecyclePolicy = JobLifecyclePolicy{AgentConfigDir: "/var/lib/quicbaas/agents/claude"}
 	config := newTestConfig()
 	config.LeadBackend = "ollama"
 	if _, err := runLaunch(t, jobLaunch{
 		Config: config, Agents: svc, Workflow: threeRoleWorkflow("ollama"),
-		Policy: &JobLifecyclePolicy{AgentConfigDir: "/var/lib/quicbaas/agents/claude"},
 	}); err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -1627,8 +1415,8 @@ func TestSpawn_RefusingServiceRefusesAnUnboundAccount(t *testing.T) {
 	if _, err := svc.SpawnSession(context.Background(), &SpawnSessionRequest{Backend: "claude", AccountAuto: true}); err != nil {
 		t.Fatalf("a bound spawn must pass: %v", err)
 	}
-	// ollama, not codex: codex is pooled now (its credential is a subscription
-	// file), so it is no longer an example of a backend that needs no account.
+	// ollama, not codex: codex is pooled (its credential is a subscription
+	// file), so it is not an example of a backend that needs no account.
 	if _, err := svc.SpawnSession(context.Background(), &SpawnSessionRequest{Backend: "ollama"}); err != nil {
 		t.Fatalf("an unpooled backend needs no account: %v", err)
 	}

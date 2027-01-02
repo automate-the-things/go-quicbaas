@@ -18,7 +18,6 @@ import (
 	"errors"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -28,7 +27,7 @@ import (
 // TestProductionEnroller_BootstrapPersistsEventIngestAddr asserts that
 // the daemon's first-start registration captures the
 // "event_ingest_addr" field from the server response and persists it
-// to credentials.json. This is the contract the agent's
+// to the credentials record. This is the contract the agent's
 // EventForwarder relies on to dial the gRPC ingest URL the daemon
 // advertised — without it the agent would dial the REST host and
 // fail h2 ALPN.
@@ -73,7 +72,7 @@ func TestProductionEnroller_BootstrapPersistsEventIngestAddr(t *testing.T) {
 		t.Fatalf("enroll: %v", err)
 	}
 
-	got, err := enroller.EventIngestAddrFromDisk(cfg)
+	got, err := enroller.EventIngestAddrFromDisk(context.Background(), cfg)
 	if err != nil {
 		t.Fatalf("EventIngestAddrFromDisk: %v", err)
 	}
@@ -81,11 +80,11 @@ func TestProductionEnroller_BootstrapPersistsEventIngestAddr(t *testing.T) {
 		t.Fatalf("expected ingest addr %q persisted, got %q", ingestURL, got)
 	}
 
-	// Belt-and-suspenders: re-read credentials.json directly to
+	// Belt-and-suspenders: re-read the credentials record to
 	// confirm the on-disk JSON shape carries the field with the
 	// correct name. A schema drift here would silently disable
 	// event forwarding for every fielded daemon.
-	creds, ok, err := readCredentials(filepath.Join(cfg.WorkDir, credentialsFileName))
+	creds, ok, err := readCredentials(context.Background(), credentialsPath(cfg))
 	if err != nil || !ok {
 		t.Fatalf("readCredentials: ok=%v err=%v", ok, err)
 	}
@@ -134,7 +133,7 @@ func TestProductionEnroller_BootstrapAcceptsMissingEventIngestAddr(t *testing.T)
 		t.Fatalf("enroll: %v", err)
 	}
 
-	got, err := enroller.EventIngestAddrFromDisk(cfg)
+	got, err := enroller.EventIngestAddrFromDisk(context.Background(), cfg)
 	if err != nil {
 		t.Fatalf("EventIngestAddrFromDisk: %v", err)
 	}
@@ -148,8 +147,8 @@ func TestProductionEnroller_BootstrapAcceptsMissingEventIngestAddr(t *testing.T)
 // the daemon entrypoint before flag parsing has materialised a config.
 func TestEventIngestAddrFromDisk_NilConfig(t *testing.T) {
 	t.Parallel()
-	enroller := NewProductionEnroller(ProductionEnrollerDeps{Logger: &testLogger{t: t}})
-	_, err := enroller.EventIngestAddrFromDisk(nil)
+	enroller := NewProductionEnroller(ProductionEnrollerDeps{Logger: newTestLogger(t)})
+	_, err := enroller.EventIngestAddrFromDisk(context.Background(), nil)
 	if !errors.Is(err, ErrConfigNil) {
 		t.Fatalf("want ErrConfigNil, got %v", err)
 	}
@@ -167,8 +166,8 @@ func TestEventIngestAddrFromDisk_MissingCredentials(t *testing.T) {
 	if err := os.MkdirAll(cfg.WorkDir, 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	enroller := NewProductionEnroller(ProductionEnrollerDeps{Logger: &testLogger{t: t}})
-	_, err := enroller.EventIngestAddrFromDisk(cfg)
+	enroller := NewProductionEnroller(ProductionEnrollerDeps{Logger: newTestLogger(t)})
+	_, err := enroller.EventIngestAddrFromDisk(context.Background(), cfg)
 	if !errors.Is(err, ErrEnrollmentMissingCredentials) {
 		t.Fatalf("want ErrEnrollmentMissingCredentials, got %v", err)
 	}

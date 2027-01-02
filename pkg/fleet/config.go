@@ -30,6 +30,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/pinnedkey"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -44,6 +45,61 @@ const (
 	ContainerRuntimePodman ContainerRuntimeSelector = "podman"
 	ContainerRuntimeNone   ContainerRuntimeSelector = "none"
 )
+
+// PluginHostConfig switches the host for sandboxed plugins on.
+type PluginHostConfig struct {
+	// Enabled switches the plugin host on. A build without the build tag
+	// quicbaas_plugin_host refuses to start with it set.
+	// Default: false
+	Enabled bool `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+}
+
+// StaticUnitsConfig names the static set of the node: the signed package of
+// units, in the node's own image, that the node starts before the store is
+// reachable. With none of the three settings the node has no static set; with
+// one of them all three are required.
+type StaticUnitsConfig struct {
+	// Path is the absolute path of the package: a directory in the OCI image
+	// layout.
+	Path string `json:"path,omitempty" yaml:"path,omitempty"`
+
+	// ID is the plugin id of the set made for this node's role. A set with
+	// another id does not start here, whoever signed it.
+	ID string `json:"id,omitempty" yaml:"id,omitempty"`
+
+	// Trust is the public key of the set's publisher in PEM, or the two keys
+	// of a hybrid pair. Each key given must have signed the set.
+	Trust string `json:"trust,omitempty" yaml:"trust,omitempty"`
+}
+
+// Configured reports whether any of the three settings is present.
+func (c StaticUnitsConfig) Configured() bool { return c != StaticUnitsConfig{} }
+
+// Validate checks the three settings and nothing on the disk. A refusal is a
+// *StaticUnitsConfigError that names the setting.
+func (c StaticUnitsConfig) Validate() error {
+	if !c.Configured() {
+		return nil
+	}
+	for _, field := range []struct{ setting, value string }{
+		{staticUnitsPathSetting, c.Path},
+		{staticUnitsIDSetting, c.ID},
+		{staticUnitsTrustSetting, c.Trust},
+	} {
+		if strings.TrimSpace(field.value) == "" {
+			return &StaticUnitsConfigError{Setting: field.setting, Cause: ErrConfigFieldRequired}
+		}
+	}
+	// A relative path would name another directory when the daemon is started
+	// from another one.
+	if !filepath.IsAbs(c.Path) {
+		return &StaticUnitsConfigError{Setting: staticUnitsPathSetting, Cause: ErrStaticUnitsPathNotAbsolute}
+	}
+	if _, err := pinnedkey.Parse(c.Trust); err != nil {
+		return &StaticUnitsConfigError{Setting: staticUnitsTrustSetting, Cause: err}
+	}
+	return nil
+}
 
 // Config captures everything needed to start a daemon. Validate() must be
 // called before use. Fields are JSON/YAML serializable for config-file use.
@@ -82,6 +138,19 @@ type Config struct {
 	// ContainerRuntime selects which OCI runtime to use for sandboxed
 	// sessions. "auto" probes docker then podman.
 	ContainerRuntime ContainerRuntimeSelector `json:"container_runtime,omitempty" yaml:"container_runtime,omitempty"`
+
+	// Volumes configures the go-blockstore volumes this node attaches for
+	// workloads that declare them. Unset (no provider) means the node attaches
+	// none and refuses a spec that claims one.
+	Volumes VolumeConfig `json:"volumes,omitempty" yaml:"volumes,omitempty"`
+
+	// PluginHost switches the host for sandboxed plugins on. Off by default.
+	PluginHost PluginHostConfig `json:"plugin_host,omitempty" yaml:"plugin_host,omitempty"`
+
+	// StaticUnits names the units this node starts before the store is
+	// reachable. Unset means none. This build checks the settings and does not
+	// start the units yet, so `fleet serve` refuses a configured set.
+	StaticUnits StaticUnitsConfig `json:"static_units,omitempty" yaml:"static_units,omitempty"`
 
 	// ImageMap maps backend name ("claude-code", "codex", "opencode") to
 	// the fully qualified image reference the daemon spawns for
@@ -143,6 +212,13 @@ type Config struct {
 	// self-signed or private-CA deployments (typical for on-prem
 	// quicbaasd installations).
 	ServerCAFile string `json:"server_ca_file" yaml:"server_ca_file"`
+
+	// MemberCAFile is the path to a PEM-encoded bundle of the CA
+	// certificates of the cluster members that may dial this node's runtime
+	// link. The node verifies a runtime caller's client certificate against
+	// this bundle alone; the ServerCAFile roots are never consulted for it.
+	// Required to serve the runtime link.
+	MemberCAFile string `json:"member_ca_file,omitempty" yaml:"member_ca_file,omitempty"`
 
 	// HeartbeatInterval is how often the daemon heartbeats into the control plane
 	// fleet registry. Zero means 30 seconds.
@@ -304,6 +380,31 @@ type Config struct {
 	// unmodified and the spawned agent simply cannot reach the endpoint
 	// (current behavior, no regression).
 	MCPEndpoint string `json:"mcp_endpoint,omitempty" yaml:"mcp_endpoint,omitempty"`
+
+	// MCPCertFile and MCPKeyFile are the PEM-encoded client certificate and
+	// private key spawned agents present to MCPEndpoint. They are the
+	// workers' own credential, issued for client authentication only, never
+	// the node's enrollment certificate and key (NodeCertFile, NodeKeyFile),
+	// which also serve the node link. Without them the "quicbaas" preset is
+	// left unresolved.
+	MCPCertFile string `json:"mcp_cert_file,omitempty" yaml:"mcp_cert_file,omitempty"`
+	MCPKeyFile  string `json:"mcp_key_file,omitempty" yaml:"mcp_key_file,omitempty"`
+
+	// CRIEndpoint is the Unix socket this agent serves the Kubernetes CRI on:
+	// an absolute path, or unix:///path as a kubelet's containerRuntimeEndpoint
+	// writes it. Empty serves none. An agent built without the kubernetes
+	// build tag refuses to start with one set. Whoever can dial the socket
+	// controls this node's containers, so keep it outside every mount root.
+	CRIEndpoint string `json:"cri_endpoint,omitempty" yaml:"cri_endpoint,omitempty"`
+
+	// LegacyContainerOwners are owner label values an earlier quicbaasd on
+	// this host stamped on the sandbox containers it ran itself: its
+	// orchestration service's "orchestrator:<absolute storage.data_dir>" and
+	// its embedded node's embedded_fleet_node.data_dir, exactly as written.
+	// quicbaasd runs no containers now, so the agent sweeps these once at
+	// startup (Runtime.SweepLegacyContainers). Each entry is matched
+	// exactly; there is no wildcard, and a blank entry is skipped.
+	LegacyContainerOwners []string `json:"legacy_container_owners,omitempty" yaml:"legacy_container_owners,omitempty"`
 }
 
 // Validate checks that required fields are set and values are sane.
@@ -336,6 +437,9 @@ func (c *Config) Validate() error {
 		return &SentinelDetailError{Sentinel: ErrConfigFieldRequired, Detail: "server_ca_file"}
 	}
 	if err := c.validateBackends(); err != nil {
+		return err
+	}
+	if _, err := c.CRISocketPath(); err != nil {
 		return err
 	}
 	switch c.ContainerRuntime {
@@ -406,7 +510,7 @@ func (c *Config) Validate() error {
 	if err := c.GoBuildCache().Validate(c.MountPolicy()); err != nil {
 		return &SentinelDetailError{Sentinel: ErrConfigGoCacheDir, Detail: err.Error()}
 	}
-	return nil
+	return c.StaticUnits.Validate()
 }
 
 // defaultGoCacheDirName is the shared Go cache's directory under the work
@@ -660,6 +764,28 @@ var (
 	// control plane could never dial.
 	ErrConfigInvalidAdvertiseAddr = errors.New("agent: advertise address must be a dialable host:port")
 )
+
+// ErrConfigInvalidCRIEndpoint reports a cri_endpoint that does not name a Unix
+// socket this agent can bind.
+var ErrConfigInvalidCRIEndpoint = errors.New("agent: CRI endpoint must be an absolute unix socket path")
+
+// maxUnixSocketPath is the longest socket path linux binds (sun_path, less its
+// terminator).
+const maxUnixSocketPath = 107
+
+// CRISocketPath is the path of the Unix socket CRIEndpoint names, or empty
+// when no CRI endpoint is configured.
+func (c *Config) CRISocketPath() (string, error) {
+	endpoint := strings.TrimSpace(c.CRIEndpoint)
+	if endpoint == "" {
+		return "", nil
+	}
+	path := filepath.Clean(strings.TrimPrefix(endpoint, "unix://"))
+	if !filepath.IsAbs(path) || path == "/" || len(path) > maxUnixSocketPath {
+		return "", &SentinelDetailError{Sentinel: ErrConfigInvalidCRIEndpoint, Detail: fmt.Sprintf("cri_endpoint: %q", c.CRIEndpoint)}
+	}
+	return path, nil
+}
 
 // validateAdvertiseAddr refuses an advertised address the control plane could
 // never dial. An empty one is fine: the control plane derives the address.

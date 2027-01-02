@@ -48,36 +48,73 @@ type SessionListResponse struct {
 	Sessions []map[string]interface{} `json:"sessions"`
 }
 
-// setupUserForSessionTests creates a test tenant and user for session tests.
+// setupUserForSessionTests provisions a test tenant with its admin
+// (asTenantAdmin, which deletes the tenant when t ends) and creates a user in
+// it as the system admin, which reaches the tenant by the tenant lift. The
+// tenant admin is the one createMockSession runs as.
 func setupUserForSessionTests(t *testing.T, cluster *testCluster) (string, string) {
-	// Create tenant
+	tenantID := generateUniqueTenantID()
+	cluster.asTenantAdmin(t, tenantID)
+	return tenantID, createSessionUser(t, cluster, tenantID)
+}
+
+// sharedUserForSessionTests is setupUserForSessionTests on the package's
+// shared session tenant (shared_tenant_test.go): the user is the test's own,
+// so a session test that asserts only on its user's sessions shares the
+// tenant.
+func sharedUserForSessionTests(t *testing.T, cluster *testCluster) (string, string) {
+	tenantID := sharedSessionTenantID(t, cluster)
+	return tenantID, createSessionUser(t, cluster, tenantID)
+}
+
+// sharedSessionTenantID returns the shared session tenant, created with
+// its admin on first use (provisionSharedTenant), so createMockSession runs
+// as that admin, and deleted after m.Run.
+func sharedSessionTenantID(t *testing.T, cluster *testCluster) string {
+	t.Helper()
+	return provisionSharedTenant(t, cluster.httpEndpoint, "session", generateUniqueTenantID).id
+}
+
+// createSessionTenant creates a session test tenant as the fixture system
+// admin and returns its ID.
+func createSessionTenant(t *testing.T, cluster *testCluster) string {
+	t.Helper()
 	tenantID := generateUniqueTenantID()
 	createTenantReq := map[string]interface{}{
 		"id":   tenantID,
 		"name": "Session Test Tenant",
 	}
-	require.NoError(t, cluster.postJSON("/api/v1/tenants", createTenantReq, nil))
+	require.NoError(t, cluster.asSystemAdmin().postJSON("/api/v1/tenants", createTenantReq, nil))
+	return tenantID
+}
 
-	// Create user
+// createSessionUser creates a uniquely named user in tenantID as the fixture
+// system admin and returns its ID.
+func createSessionUser(t *testing.T, cluster *testCluster, tenantID string) string {
+	t.Helper()
 	email := generateUniqueEmail()
 	createUserReq := map[string]interface{}{
 		"email":    email,
 		"username": generateUniqueUsername(),
+		"roles":    fixtureRoles(tenantID),
 		"name":     "Session Test User",
 	}
 
 	var user struct {
 		ID string `json:"id"`
 	}
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, &user)
+	err := cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, &user)
 	require.NoError(t, err)
-
-	return tenantID, user.ID
+	return user.ID
 }
 
-// cleanupSessionTests cleans up test resources.
+// cleanupSessionTests deletes the test tenant as the system admin.
 func cleanupSessionTests(cluster *testCluster, tenantID string) {
-	cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+	if isSharedTenant(tenantID) {
+		// TestMain deletes the shared tenant after m.Run.
+		return
+	}
+	cluster.asSystemAdmin().deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
 }
 
 // createMockSession creates a mock session for testing purposes.
@@ -99,7 +136,7 @@ func createMockSession(t *testing.T, cluster *testCluster, tenantID, userID stri
 		"tenant_id":    tenantID,
 		"token_hash":   tokenHash,
 		"mfa_verified": false,
-		"ip_address":   "192.168.1.100",
+		"ip_address":   "192.0.2.100",
 		"user_agent":   "Mozilla/5.0 (Test)",
 		"device_info": map[string]interface{}{
 			"id":   uuid.New().String(),
@@ -108,28 +145,14 @@ func createMockSession(t *testing.T, cluster *testCluster, tenantID, userID stri
 		},
 	}
 
-	// Try to create session via REST API (if endpoint exists)
-	// Otherwise, return a mock session for testing purposes
+	// An admin-created session keeps the tenant-admin grant (tenants:delete
+	// in the tenant) and the system admin is refused it
+	// (TestSessionCreateRefusesSystemAdmin), so the tenant's own admin creates
+	// it. Setup must succeed: a session the server never stored proves nothing.
 	var session SessionResponse
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &session)
-
-	if err != nil {
-		// If session creation endpoint doesn't exist, return mock data
-		// This allows tests to verify endpoint behavior even if session creation is not exposed
-		t.Logf("Session creation endpoint not available: %v", err)
-		return &SessionResponse{
-			ID:          sessionID,
-			UserID:      userID,
-			TenantID:    tenantID,
-			MFAVerified: false,
-			IPAddress:   "192.168.1.100",
-			UserAgent:   "Mozilla/5.0 (Test)",
-			Created:     time.Now().Format(time.RFC3339),
-			LastActive:  time.Now().Format(time.RFC3339),
-			ExpiresAt:   time.Now().Add(24 * time.Hour).Format(time.RFC3339),
-		}
-	}
-
+	err := cluster.asTenantAdmin(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &session)
+	require.NoError(t, err, "tenant admin creates a session for user %s in tenant %s", userID, tenantID)
+	require.NotEmpty(t, session.ID, "created session has an ID")
 	return &session
 }
 
@@ -151,12 +174,12 @@ func TestSessionListEmpty(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, userID := setupUserForSessionTests(t, cluster)
+	tenantID, userID := sharedUserForSessionTests(t, cluster)
 	defer cleanupSessionTests(cluster, tenantID)
 
 	// Mock authentication context by using tenant/user-specific endpoint
 	var sessions SessionListResponse
-	err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), &sessions)
+	err := cluster.asSystemAdmin().getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), &sessions)
 
 	// Should succeed with empty list or not found
 	if err == nil {
@@ -172,7 +195,7 @@ func TestSessionCreate(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, userID := setupUserForSessionTests(t, cluster)
+	tenantID, userID := sharedUserForSessionTests(t, cluster)
 	defer cleanupSessionTests(cluster, tenantID)
 
 	// Create a mock session
@@ -185,12 +208,42 @@ func TestSessionCreate(t *testing.T) {
 	assert.NotEmpty(t, session.ExpiresAt, "Expiration should be set")
 }
 
+// TestSessionCreateRefusesSystemAdmin shows the system admin is refused an
+// admin-created session in another tenant: a session is the tenant's own
+// credential, so only its admin (createMockSession) creates one, and no
+// session is stored for the user.
+func TestSessionCreateRefusesSystemAdmin(t *testing.T) {
+	cluster := setupTestCluster(t)
+	defer cluster.Close()
+
+	tenantID, userID := sharedUserForSessionTests(t, cluster)
+
+	sessionReq := map[string]interface{}{
+		"id":         uuid.New().String(),
+		"user_id":    userID,
+		"tenant_id":  tenantID,
+		"token_hash": hex.EncodeToString(make([]byte, sha256.Size)),
+		"ip_address": "192.0.2.100",
+		"user_agent": "Mozilla/5.0 (Test)",
+	}
+	path := fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID)
+	var session SessionResponse
+	err := cluster.asSystemAdmin().postJSON(path, sessionReq, &session)
+	require.Error(t, err, "system admin must be refused a session in tenant %s", tenantID)
+	assert.Contains(t, err.Error(), "HTTP 403", "the refusal is a 403")
+	assert.Empty(t, session.ID, "no session is returned to the refused caller")
+
+	var sessions SessionListResponse
+	require.NoError(t, cluster.asTenantAdmin(t, tenantID).getJSON(path, &sessions))
+	assert.Empty(t, sessions.Sessions, "the refused create stored no session for the user")
+}
+
 // TestSessionListAfterCreate tests listing sessions after creating one.
 func TestSessionListAfterCreate(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, userID := setupUserForSessionTests(t, cluster)
+	tenantID, userID := sharedUserForSessionTests(t, cluster)
 	defer cleanupSessionTests(cluster, tenantID)
 
 	// Create a mock session
@@ -199,7 +252,7 @@ func TestSessionListAfterCreate(t *testing.T) {
 
 	// List sessions
 	var sessions SessionListResponse
-	err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), &sessions)
+	err := cluster.asSystemAdmin().getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), &sessions)
 
 	if err == nil {
 		assert.NotNil(t, sessions.Sessions, "Sessions list should not be nil")
@@ -216,7 +269,7 @@ func TestSessionGet(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, userID := setupUserForSessionTests(t, cluster)
+	tenantID, userID, self := sharedSessionSelf(t, cluster)
 	defer cleanupSessionTests(cluster, tenantID)
 
 	// Create a mock session
@@ -225,7 +278,7 @@ func TestSessionGet(t *testing.T) {
 
 	// Get session by ID
 	var retrievedSession SessionResponse
-	err := cluster.getJSON(fmt.Sprintf("/api/v1/iam/sessions/%s", session.ID), &retrievedSession)
+	err := self.getJSON(fmt.Sprintf("/api/v1/iam/sessions/%s", session.ID), &retrievedSession)
 
 	if err == nil {
 		assert.Equal(t, session.ID, retrievedSession.ID, "Session ID should match")
@@ -241,13 +294,13 @@ func TestSessionGetNonExistent(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, _ := setupUserForSessionTests(t, cluster)
+	tenantID, _, self := sharedSessionSelf(t, cluster)
 	defer cleanupSessionTests(cluster, tenantID)
 
 	nonExistentID := uuid.New().String()
 
 	var session SessionResponse
-	err := cluster.getJSON(fmt.Sprintf("/api/v1/iam/sessions/%s", nonExistentID), &session)
+	err := self.getJSON(fmt.Sprintf("/api/v1/iam/sessions/%s", nonExistentID), &session)
 
 	// Should return error for non-existent session
 	assert.Error(t, err, "Should return error for non-existent session")
@@ -258,7 +311,7 @@ func TestSessionRevoke(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, userID := setupUserForSessionTests(t, cluster)
+	tenantID, userID, self := sharedSessionSelf(t, cluster)
 	defer cleanupSessionTests(cluster, tenantID)
 
 	// Create a mock session
@@ -266,12 +319,12 @@ func TestSessionRevoke(t *testing.T) {
 	require.NotNil(t, session)
 
 	// Revoke the session
-	err := cluster.deleteJSON(fmt.Sprintf("/api/v1/iam/sessions/%s", session.ID))
+	err := self.deleteJSON(fmt.Sprintf("/api/v1/iam/sessions/%s", session.ID))
 
 	if err == nil {
 		// Verify session is revoked by trying to get it
 		var retrievedSession SessionResponse
-		getErr := cluster.getJSON(fmt.Sprintf("/api/v1/iam/sessions/%s", session.ID), &retrievedSession)
+		getErr := self.getJSON(fmt.Sprintf("/api/v1/iam/sessions/%s", session.ID), &retrievedSession)
 		assert.Error(t, getErr, "Should not be able to retrieve revoked session")
 	} else {
 		t.Logf("Session revoke endpoint not fully implemented: %v", err)
@@ -283,12 +336,12 @@ func TestSessionRevokeNonExistent(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, _ := setupUserForSessionTests(t, cluster)
+	tenantID, _, self := sharedSessionSelf(t, cluster)
 	defer cleanupSessionTests(cluster, tenantID)
 
 	nonExistentID := uuid.New().String()
 
-	err := cluster.deleteJSON(fmt.Sprintf("/api/v1/iam/sessions/%s", nonExistentID))
+	err := self.deleteJSON(fmt.Sprintf("/api/v1/iam/sessions/%s", nonExistentID))
 
 	// Should return error or succeed (implementation dependent)
 	if err != nil {
@@ -301,7 +354,7 @@ func TestSessionRevokeAll(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, userID := setupUserForSessionTests(t, cluster)
+	tenantID, userID, self := sharedSessionSelf(t, cluster)
 	defer cleanupSessionTests(cluster, tenantID)
 
 	// Create multiple mock sessions
@@ -311,12 +364,12 @@ func TestSessionRevokeAll(t *testing.T) {
 	require.NotNil(t, session2)
 
 	// Revoke all sessions
-	err := cluster.deleteJSON("/api/v1/iam/sessions")
+	err := self.deleteJSON("/api/v1/iam/sessions")
 
 	if err == nil {
 		// Verify all sessions are revoked
 		var sessions SessionListResponse
-		listErr := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), &sessions)
+		listErr := cluster.asSystemAdmin().getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), &sessions)
 		if listErr == nil {
 			assert.Equal(t, 0, len(sessions.Sessions), "Should have no active sessions")
 		}
@@ -330,7 +383,7 @@ func TestSessionRevokeAllExceptCurrent(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, userID := setupUserForSessionTests(t, cluster)
+	tenantID, userID, self := sharedSessionSelf(t, cluster)
 	defer cleanupSessionTests(cluster, tenantID)
 
 	// Create multiple mock sessions
@@ -342,17 +395,17 @@ func TestSessionRevokeAllExceptCurrent(t *testing.T) {
 	require.NotNil(t, currentSession)
 
 	// Revoke all sessions except current
-	err := cluster.deleteJSON(fmt.Sprintf("/api/v1/iam/sessions?except=%s", currentSession.ID))
+	err := self.deleteJSON(fmt.Sprintf("/api/v1/iam/sessions?except=%s", currentSession.ID))
 
 	if err == nil {
 		// Verify only current session remains
 		var retrievedSession SessionResponse
-		getErr := cluster.getJSON(fmt.Sprintf("/api/v1/iam/sessions/%s", currentSession.ID), &retrievedSession)
+		getErr := self.getJSON(fmt.Sprintf("/api/v1/iam/sessions/%s", currentSession.ID), &retrievedSession)
 		assert.NoError(t, getErr, "Current session should still exist")
 
 		// Verify other sessions are revoked
 		var session1Retrieved SessionResponse
-		err1 := cluster.getJSON(fmt.Sprintf("/api/v1/iam/sessions/%s", session1.ID), &session1Retrieved)
+		err1 := self.getJSON(fmt.Sprintf("/api/v1/iam/sessions/%s", session1.ID), &session1Retrieved)
 		assert.Error(t, err1, "Other sessions should be revoked")
 	} else {
 		t.Logf("Revoke all except current endpoint not fully implemented: %v", err)
@@ -364,7 +417,7 @@ func TestSessionRevokeOtherSessions(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, userID := setupUserForSessionTests(t, cluster)
+	tenantID, userID, self := sharedSessionSelf(t, cluster)
 	defer cleanupSessionTests(cluster, tenantID)
 
 	// Create multiple mock sessions
@@ -381,7 +434,7 @@ func TestSessionRevokeOtherSessions(t *testing.T) {
 	}
 
 	var response map[string]interface{}
-	err := cluster.postJSON("/api/v1/iam/sessions/revoke-others", revokeReq, &response)
+	err := self.postJSON("/api/v1/iam/sessions/revoke-others", revokeReq, &response)
 
 	if err == nil {
 		assert.NotNil(t, response, "Response should not be nil")
@@ -396,8 +449,16 @@ func TestSessionExpiration(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, userID := setupUserForSessionTests(t, cluster)
+	tenantID, userID, self := sharedSessionSelf(t, cluster)
 	defer cleanupSessionTests(cluster, tenantID)
+
+	// The same caller reads an unexpired session by its stored ID, so the
+	// refusal below is the expiry's, not the caller's or the ID's.
+	live := createMockSession(t, cluster, tenantID, userID)
+	var liveSession SessionResponse
+	require.NoError(t, self.getJSON(fmt.Sprintf("/api/v1/iam/sessions/%s", live.ID), &liveSession),
+		"the caller reads its own unexpired session")
+	require.Equal(t, live.ID, liveSession.ID)
 
 	// Create a session with short expiration
 	sessionID := uuid.New().String()
@@ -411,25 +472,25 @@ func TestSessionExpiration(t *testing.T) {
 		"tenant_id":    tenantID,
 		"token_hash":   tokenHash,
 		"expires_at":   time.Now().Add(-1 * time.Hour).Format(time.RFC3339), // Already expired
-		"ip_address":   "192.168.1.100",
+		"ip_address":   "192.0.2.100",
 		"user_agent":   "Mozilla/5.0 (Test)",
 		"mfa_verified": false,
 	}
 
 	var session SessionResponse
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &session)
+	err := cluster.asTenantAdmin(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &session)
+	require.NoError(t, err, "tenant admin creates an already-expired session")
+	require.NotEmpty(t, session.ID, "created session has an ID")
 
-	if err != nil {
-		t.Logf("Session creation with expiration not supported: %v", err)
-		return
-	}
-
-	// Try to get expired session
+	// Read it by the stored ID, which carries the tenant prefix: the bare
+	// sessionID names no record and would answer not found.
 	var retrievedSession SessionResponse
-	getErr := cluster.getJSON(fmt.Sprintf("/api/v1/iam/sessions/%s", sessionID), &retrievedSession)
+	getErr := self.getJSON(fmt.Sprintf("/api/v1/iam/sessions/%s", session.ID), &retrievedSession)
 
-	// Should fail because session is expired
-	assert.Error(t, getErr, "Should not be able to retrieve expired session")
+	// Refused because the session is expired
+	require.Error(t, getErr, "Should not be able to retrieve expired session")
+	assert.Contains(t, getErr.Error(), "HTTP 403")
+	assert.Contains(t, getErr.Error(), "session expired")
 }
 
 // TestSessionTenantIsolation tests that sessions are properly isolated by tenant.
@@ -439,10 +500,8 @@ func TestSessionTenantIsolation(t *testing.T) {
 
 	// Create two separate tenants and users
 	tenant1ID, user1ID := setupUserForSessionTests(t, cluster)
-	defer cleanupSessionTests(cluster, tenant1ID)
 
 	tenant2ID, user2ID := setupUserForSessionTests(t, cluster)
-	defer cleanupSessionTests(cluster, tenant2ID)
 
 	// Create session for user in tenant 1
 	session1 := createMockSession(t, cluster, tenant1ID, user1ID)
@@ -455,7 +514,7 @@ func TestSessionTenantIsolation(t *testing.T) {
 	// Try to access tenant1's session from tenant2's user context
 	// This should fail due to tenant isolation
 	var retrievedSession SessionResponse
-	err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions/%s", tenant2ID, user2ID, session1.ID), &retrievedSession)
+	err := cluster.asSystemAdmin().getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions/%s", tenant2ID, user2ID, session1.ID), &retrievedSession)
 
 	// Should fail with forbidden or not found
 	assert.Error(t, err, "Should not be able to access session from different tenant")
@@ -466,7 +525,7 @@ func TestSessionMultipleConcurrent(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, userID := setupUserForSessionTests(t, cluster)
+	tenantID, userID := sharedUserForSessionTests(t, cluster)
 	defer cleanupSessionTests(cluster, tenantID)
 
 	// Create multiple concurrent sessions
@@ -481,7 +540,7 @@ func TestSessionMultipleConcurrent(t *testing.T) {
 
 	// List all sessions
 	var sessionList SessionListResponse
-	err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), &sessionList)
+	err := cluster.asSystemAdmin().getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), &sessionList)
 
 	if err == nil {
 		assert.GreaterOrEqual(t, len(sessionList.Sessions), numSessions, "Should have at least the created sessions")
@@ -495,7 +554,7 @@ func TestSessionDeviceInfo(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, userID := setupUserForSessionTests(t, cluster)
+	tenantID, userID := sharedUserForSessionTests(t, cluster)
 	defer cleanupSessionTests(cluster, tenantID)
 
 	// Create session with detailed device info
@@ -523,18 +582,12 @@ func TestSessionDeviceInfo(t *testing.T) {
 	}
 
 	var session SessionResponse
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &session)
-
-	if err != nil {
-		t.Logf("Session creation with device info not supported: %v", err)
-		return
-	}
+	err := cluster.asTenantAdmin(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &session)
+	require.NoError(t, err, "create a session with device info as the tenant's own admin")
 
 	// Verify device info is returned
-	assert.NotNil(t, session.DeviceInfo, "Device info should be present")
-	if session.DeviceInfo != nil {
-		assert.Equal(t, "browser", session.DeviceInfo["type"], "Device type should match")
-	}
+	require.NotNil(t, session.DeviceInfo, "Device info should be present")
+	assert.Equal(t, "browser", session.DeviceInfo["type"], "Device type should match")
 }
 
 // TestSessionMFAStatus tests MFA verification status in sessions.
@@ -542,7 +595,7 @@ func TestSessionMFAStatus(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, userID := setupUserForSessionTests(t, cluster)
+	tenantID, userID := sharedUserForSessionTests(t, cluster)
 	defer cleanupSessionTests(cluster, tenantID)
 
 	// Create session without MFA
@@ -562,18 +615,14 @@ func TestSessionMFAStatus(t *testing.T) {
 		"tenant_id":    tenantID,
 		"token_hash":   tokenHash,
 		"mfa_verified": true, // MFA verified
-		"ip_address":   "192.168.1.100",
+		"ip_address":   "192.0.2.100",
 		"user_agent":   "Mozilla/5.0 (Test)",
 	}
 
 	var sessionMFA SessionResponse
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &sessionMFA)
-
-	if err == nil {
-		assert.True(t, sessionMFA.MFAVerified, "Session should have MFA verified")
-	} else {
-		t.Logf("Session creation with MFA status not supported: %v", err)
-	}
+	err := cluster.asTenantAdmin(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &sessionMFA)
+	require.NoError(t, err, "create an MFA-verified session as the tenant's own admin")
+	assert.True(t, sessionMFA.MFAVerified, "Session should have MFA verified")
 }
 
 // TestSessionEndpointAvailability tests that all session endpoints are available.
@@ -581,7 +630,7 @@ func TestSessionEndpointAvailability(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, _ := setupUserForSessionTests(t, cluster)
+	tenantID, _ := sharedUserForSessionTests(t, cluster)
 	defer cleanupSessionTests(cluster, tenantID)
 
 	tests := []struct {
@@ -642,7 +691,7 @@ func TestSessionListTenantEndpoint(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, userID := setupUserForSessionTests(t, cluster)
+	tenantID, userID := sharedUserForSessionTests(t, cluster)
 	defer cleanupSessionTests(cluster, tenantID)
 
 	// Create a session
@@ -651,7 +700,7 @@ func TestSessionListTenantEndpoint(t *testing.T) {
 
 	// List sessions via tenant-specific endpoint
 	var sessions SessionListResponse
-	err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), &sessions)
+	err := cluster.asSystemAdmin().getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), &sessions)
 
 	if err == nil {
 		assert.NotNil(t, sessions.Sessions, "Sessions list should not be nil")

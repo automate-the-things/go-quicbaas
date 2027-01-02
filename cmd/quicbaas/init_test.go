@@ -21,6 +21,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
@@ -142,8 +143,8 @@ func resetInitFlags() {
 	initUsername = ""
 	initCSRKeyPath = ""
 	initOutputPath = ""
-	initTLSCertPath = ""
-	initTLSKeyPath = ""
+	tlsCert = ""
+	tlsKey = ""
 	initSOPin = ""
 	initCSRPath = ""
 	initRole = ""
@@ -380,6 +381,62 @@ func TestInitClaimShare_Success(t *testing.T) {
 	assert.Contains(t, string(got), `"share"`)
 }
 
+// The officer proves their identity on the claim's mTLS handshake, so the
+// --tls-cert/--tls-key handed to claim-share must reach the transport config
+// the SDK client is built from (buildTLSConfig reads tlsCert/tlsKey), not
+// only the nonce signer.
+func TestInitClaimShare_OfficerCertificateReachesTransport(t *testing.T) {
+	defer resetInitFlags()
+	origCert, origKey := tlsCert, tlsKey
+	defer func() { tlsCert, tlsKey = origCert, origKey }()
+
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "alice.key")
+	certPath := filepath.Join(dir, "alice.crt")
+	writeSelfSignedKeyPair(t, certPath, keyPath)
+	// No --tls-ca and no data-dir CA: the server is trusted by the system
+	// roots, and the officer certificate must still be presented.
+	origCA, origDataDir := tlsCA, dataDir
+	defer func() { tlsCA, dataDir = origCA, origDataDir }()
+	tlsCA, dataDir = "", ""
+
+	var dialCert, dialKey string
+	var dialTLS *tls.Config
+	fc := &fakeCeremonyClient{}
+	orig := ceremonyClientFactory
+	ceremonyClientFactory = func() (CeremonyClient, error) {
+		dialCert, dialKey = tlsCert, tlsKey
+		cfg, err := buildTLSConfig()
+		if err != nil {
+			return nil, err
+		}
+		dialTLS = cfg
+		return fc, nil
+	}
+	defer func() { ceremonyClientFactory = orig }()
+
+	cmd := newInitClaimShareCommand()
+	cmd.SetArgs([]string{
+		"--username", "alice",
+		"--tls-cert", certPath,
+		"--tls-key", keyPath,
+		"--output", filepath.Join(dir, "alice.share.json"),
+	})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, certPath, dialCert, "the officer certificate must be the client's mTLS certificate")
+	assert.Equal(t, keyPath, dialKey, "the officer key must be the client's mTLS key")
+	require.NotNil(t, dialTLS, "the client's TLS config must carry the officer identity")
+	assert.Nil(t, dialTLS.RootCAs, "with no CA file the system roots verify the server")
+	require.Len(t, dialTLS.Certificates, 1, "the handshake must present the officer certificate")
+	want, err := tls.LoadX509KeyPair(certPath, keyPath)
+	require.NoError(t, err)
+	assert.Equal(t, want.Certificate, dialTLS.Certificates[0].Certificate)
+}
+
 // TestInitClaimShare_UnreadableKey rejects a signing key that cannot be
 // parsed instead of sending an unsigned complete request.
 func TestInitClaimShare_UnreadableKey(t *testing.T) {
@@ -459,8 +516,21 @@ func TestInitSignCSR_HappyPath(t *testing.T) {
 	csrPath := filepath.Join(dir, "alice.csr")
 	require.NoError(t, os.WriteFile(csrPath, []byte("-----BEGIN CERTIFICATE REQUEST-----\nx\n-----END CERTIFICATE REQUEST-----\n"), 0o600))
 
-	fc := &fakeCeremonyClient{}
+	called := false
+	fc := &fakeCeremonyClient{
+		signCSRFunc: func(ctx context.Context, _ *qrdbtransport.SignCSRInitRequest) (*qrdbtransport.SignCSRInitResponse, error) {
+			// The SO PIN travels only in the request's SOPin; the
+			// transport scopes it to the ceremony call, so the outer
+			// ctx must not carry it.
+			_, ok, err := qrdbtransport.SOPINFromContext(ctx)
+			assert.NoError(t, err)
+			assert.False(t, ok, "the SO PIN must not be bound to the outer call context")
+			called = true
+			return &qrdbtransport.SignCSRInitResponse{CertPEM: "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n"}, nil
+		},
+	}
 	defer withFakeCeremony(fc)()
+	t.Cleanup(func() { assert.True(t, called, "signCSRFunc must run") })
 
 	cmd := newInitSignCSRCommand()
 	cmd.SetArgs([]string{

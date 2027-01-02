@@ -85,6 +85,11 @@ func TestProjectBinding_ValidateRefusesEachMissingPart(t *testing.T) {
 		},
 		"module prefix is fine":    {func(b *ProjectBinding) { b.Modules.RewritePrefix = "https://github.com/acme/" }, nil, ""},
 		"no module prefix is fine": {func(b *ProjectBinding) { b.Modules.RewritePrefix = "" }, nil, ""},
+		// SF-TR-01: the open-PR cap is the repository's own number and has
+		// no default, so a missing, zero or negative cap is refused.
+		"no open-PR cap":       {func(b *ProjectBinding) { b.OpenPRCap = 0 }, ErrInvalidInput, "open_pr_cap"},
+		"negative open-PR cap": {func(b *ProjectBinding) { b.OpenPRCap = -3 }, ErrInvalidInput, "open_pr_cap"},
+		"open-PR cap of one":   {func(b *ProjectBinding) { b.OpenPRCap = 1 }, nil, ""},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
