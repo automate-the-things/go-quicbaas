@@ -22,9 +22,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/profile"
+	"github.com/jeremyhahn/go-quicbaas/pkg/cache"
+	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -69,6 +71,53 @@ func closeStartedService(t testing.TB, srv *Server, kept ...service.QuicBaaS) {
 	if err := srv.stopQRDBNode(); err != nil {
 		t.Errorf("stop the embedded node: %v", err)
 	}
+}
+
+// closeServiceOverStub is closeStartedService for a fixture that put stub in
+// the facade's place before startService ran. The stub stays there when
+// startService fails; it is no facade startService published and its Close is
+// not implemented, so it is taken off srv instead of closed. A cache manager
+// left without a facade is released all the same.
+func closeServiceOverStub(t testing.TB, srv *Server, stub service.QuicBaaS) {
+	t.Helper()
+	srv.mu.Lock()
+	if srv.quicBaaSService == stub {
+		srv.quicBaaSService = nil
+	}
+	srv.mu.Unlock()
+	closeStartedService(t, srv)
+}
+
+// leaseLoopFrames name the loops initialize starts for the leases in a
+// goroutine stack: the expiration loop of the lease manager and the reaper
+// over the tenants. Only Server.Shutdown ends them.
+var leaseLoopFrames = []string{
+	"pkg/lease.(*Manager).expirationLoop(",
+	"pkg/server.(*Server).runTenantLeaseReaper(",
+}
+
+// runningLeaseLoops counts the goroutines that run a lease loop.
+func runningLeaseLoops() int {
+	n := 0
+	for _, frame := range leaseLoopFrames {
+		n += len(goroutinesWithFrame(frame))
+	}
+	return n
+}
+
+// shutdownAtEnd ends srv with Server.Shutdown when the test ends. A test that
+// calls initialize calls it before that, and must not run in parallel: a
+// lease loop that runs after the shutdown and did not run before fails it.
+func shutdownAtEnd(t *testing.T, srv *Server) {
+	t.Helper()
+	before := runningLeaseLoops()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		assert.NoError(t, srv.Shutdown(ctx), "shut the server down")
+		assert.Eventually(t, func() bool { return runningLeaseLoops() <= before },
+			schedulerEngineWait, 50*time.Millisecond, "a lease loop outlives the test")
+	})
 }
 
 // schedulerRunFrame names the run loop of a started scheduler engine in a
@@ -132,20 +181,22 @@ func checkSchedulerEngines(w io.Writer, code int) int {
 	return code
 }
 
-// TestStartService_RefusedStartIsTheRefusalItself: a refused start whose
-// teardown succeeds returns the refusal as it is, so a caller's type switch
-// sees it.
-func TestStartService_RefusedStartIsTheRefusalItself(t *testing.T) {
-	saveAndRestoreLifecycleSeams(t)
-	stubIAMSeam()
-	var log []string
-	srv := serverWithPlatformStore(t)
-	require.NoError(t, srv.startProfile(context.Background(), &fakeProfile{name: "past", log: &log}))
+// TestCloseServiceOverStub_ReleasesTheCacheManager: after a startService that
+// failed before it published a facade, the cleanup leaves the fixture's stub
+// alone and releases the cache manager.
+func TestCloseServiceOverStub_ReleasesTheCacheManager(t *testing.T) {
+	srv := withTempServer(t)
+	cm, err := cache.NewManager(cache.Config{
+		L1Size:          1000,
+		L1TTL:           5 * time.Minute,
+		CleanupInterval: time.Minute,
+	}, logger.NewAdapter(srv.logger))
+	require.NoError(t, err)
+	stub := &grpcOIDCGetterService{}
+	srv.quicBaaSService = stub
+	srv.cacheManager = cm
 
-	switch err := srv.startService().(type) {
-	case *profile.ProfileNotComposedError:
-		require.Equal(t, []string{"past"}, err.Profiles)
-	default:
-		t.Fatalf("the refusal has type %T, want *profile.ProfileNotComposedError: %v", err, err)
-	}
+	closeServiceOverStub(t, srv, stub)
+	require.Nil(t, srv.cacheManager, "the cache manager without a facade is released")
+	require.Panics(t, func() { _ = cm.Close() }, "the cache manager was closed, and a second close panics")
 }

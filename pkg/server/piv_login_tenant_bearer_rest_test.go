@@ -45,7 +45,8 @@ func TestPIVLogin_TenantBearerReachesIAMAsItsTenant(t *testing.T) {
 	// the seal store itself, so the fixture's handle is closed first.
 	require.NoError(t, srv.dataPlaneBarrierCloser.Close(), "closing the fixture's data-plane barrier")
 	srv.dataPlaneBarrierCloser = nil
-	t.Cleanup(func() { closeStartedService(t, srv) })
+	stub := srv.quicBaaSService
+	t.Cleanup(func() { closeServiceOverStub(t, srv, stub) })
 	require.NoError(t, srv.startService(), "compose the quicbaas service")
 
 	// The node-level authenticator is what projects a qrdb identity for a
