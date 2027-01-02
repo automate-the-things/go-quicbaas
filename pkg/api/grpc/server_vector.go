@@ -1025,6 +1025,10 @@ func (s *Server) HybridSearch(req *pb.HybridSearchRequest, stream pb.VectorDB_Hy
 		return status.Error(codes.Unimplemented, "vector service not available")
 	}
 
+	if req.RerankingAlgorithm != "" && req.RerankingAlgorithm != "none" {
+		return status.Errorf(codes.InvalidArgument, "reranking_algorithm %q is not supported", req.RerankingAlgorithm)
+	}
+
 	metadataFilter, err := equalityFilters(req.MetadataFilters, req.FilterOperator, req.FilterExpression)
 	if err != nil {
 		return err
@@ -1084,16 +1088,13 @@ func (s *Server) HybridSearch(req *pb.HybridSearchRequest, stream pb.VectorDB_Hy
 		})
 	}
 
-	// Determine if reranking was applied
-	rerankingApplied := req.RerankingAlgorithm != "" && req.RerankingAlgorithm != "none"
-
 	// Send response
 	return stream.Send(&pb.HybridSearchResponse{
 		Results:          results,
 		TotalCandidates:  int64(resp.TotalCandidates),
 		TotalFiltered:    int64(resp.TotalFiltered),
 		SearchTimeMs:     searchDuration,
-		RerankingApplied: rerankingApplied,
+		RerankingApplied: false, // No algorithm is supported, and a request for one is refused.
 		NodeId:           s.nodeID,
 		IsFinal:          true,
 	})
