@@ -19,8 +19,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
+	schedulerstorage "github.com/jeremyhahn/go-quicbaas/pkg/scheduler/storage/quicbaas"
 )
 
 // =============================================================================
@@ -89,10 +93,95 @@ func TestQuicBaaS_Close_SchedulerStopError(t *testing.T) {
 		},
 	}
 
-	// Scheduler stop errors are logged but do not propagate as return errors
+	// The failed stop is reported, not only logged.
 	err := db.Close()
-	assert.NoError(t, err)
+	assert.ErrorContains(t, err, "scheduler failed to stop")
 	assert.True(t, db.closed)
+}
+
+// TestQuicBaaS_Close_SchedulerStopTimeout: a scheduler that did not stop in
+// time is in the returned error, next to the failure of a later component;
+// every component is still closed, and a second Close closes nothing again.
+func TestQuicBaaS_Close_SchedulerStopTimeout(t *testing.T) {
+	stops := 0
+	cacheErr := stderrors.New("cache close failed")
+	cacheMock := &closeCountingCache{kvAuthCacheMock: newKVAuthCacheMock(), err: cacheErr}
+	db := &quicBaaS{
+		logger:       createTestLogger(t),
+		cacheManager: cacheMock,
+		schedulerEngine: &closeTestSchedulerEngine{
+			stopFn: func(context.Context) error {
+				stops++
+				return context.DeadlineExceeded
+			},
+		},
+	}
+
+	var unclosed *api.ShutdownError
+	require.ErrorAs(t, db.Close(), &unclosed)
+	require.Len(t, unclosed.Errors, 2)
+	assert.ErrorIs(t, unclosed.Errors[0], context.DeadlineExceeded)
+	assert.ErrorIs(t, unclosed.Errors[1], cacheErr)
+
+	require.NoError(t, db.Close(), "a second Close has nothing left to close")
+	assert.Equal(t, 1, stops)
+	assert.Equal(t, 1, cacheMock.closes)
+}
+
+// closeCountingCache is a cache whose Close fails; it counts the calls.
+// TestQuicBaaS_Close_SchedulerNeverStarted: an engine that never ran left
+// nothing running, so Close has no stop to report. The stop is still recorded.
+func TestQuicBaaS_Close_SchedulerNeverStarted(t *testing.T) {
+	for name, withLogger := range map[string]bool{"logger": true, "nil logger": false} {
+		t.Run(name, func(t *testing.T) {
+			engine := scheduler.New(rotationSchedulerConfig(), schedulerstorage.NewStorage(kvstore.NewMemory()))
+			db := &quicBaaS{schedulerEngine: engine}
+			if withLogger {
+				db.logger = createTestLogger(t)
+			}
+
+			require.NoError(t, db.Close())
+			assert.True(t, db.closed)
+			assert.Error(t, engine.Start(context.Background()), "a closed service's engine must not start")
+		})
+	}
+}
+
+// TestQuicBaaS_Close_SchedulerAlreadyStopped: an engine its owner stopped
+// before Close is not a failed stop.
+func TestQuicBaaS_Close_SchedulerAlreadyStopped(t *testing.T) {
+	engine := scheduler.New(rotationSchedulerConfig(), schedulerstorage.NewStorage(kvstore.NewMemory()))
+	require.NoError(t, engine.Start(context.Background()))
+	require.NoError(t, engine.Stop(context.Background()))
+	db := &quicBaaS{logger: createTestLogger(t), schedulerEngine: engine}
+
+	require.NoError(t, db.Close())
+	assert.True(t, db.closed)
+}
+
+// TestQuicBaaS_Close_SchedulerOtherCode: only the "stopped" code is exempt; a
+// scheduler error with another code is reported.
+func TestQuicBaaS_Close_SchedulerOtherCode(t *testing.T) {
+	stopErr := &scheduler.SchedulerError{Code: "OTHER", Op: "Stop", Message: "scheduler is not running"}
+	db := &quicBaaS{schedulerEngine: &closeTestSchedulerEngine{
+		stopFn: func(context.Context) error { return stopErr },
+	}}
+
+	var unclosed *api.ShutdownError
+	require.ErrorAs(t, db.Close(), &unclosed)
+	require.Len(t, unclosed.Errors, 1)
+	assert.ErrorIs(t, unclosed.Errors[0], stopErr)
+}
+
+type closeCountingCache struct {
+	*kvAuthCacheMock
+	err    error
+	closes int
+}
+
+func (c *closeCountingCache) Close() error {
+	c.closes++
+	return c.err
 }
 
 func TestQuicBaaS_Close_SchedulerStopSuccess(t *testing.T) {
@@ -128,9 +217,9 @@ func TestQuicBaaS_Close_SchedulerStopError_NilLogger(t *testing.T) {
 		},
 	}
 
-	// Even with nil logger and scheduler error, Close should not panic
+	// Even with a nil logger, Close reports the error and does not panic.
 	err := db.Close()
-	assert.NoError(t, err)
+	assert.ErrorContains(t, err, "scheduler stop failed without logger")
 	assert.True(t, db.closed)
 }
 

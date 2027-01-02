@@ -14,13 +14,23 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/cache"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
+	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
+	schedulerstorage "github.com/jeremyhahn/go-quicbaas/pkg/scheduler/storage/quicbaas"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -65,6 +75,53 @@ func closeStartedService(t testing.TB, srv *Server, kept ...service.QuicBaaS) {
 	if err := srv.stopQRDBNode(); err != nil {
 		t.Errorf("stop the embedded node: %v", err)
 	}
+}
+
+// closeServiceOverStub is closeStartedService for a fixture that put stub in
+// the facade's place before startService ran. The stub stays there when
+// startService fails; it is no facade startService published and its Close is
+// not implemented, so it is taken off srv instead of closed. A cache manager
+// left without a facade is released all the same.
+func closeServiceOverStub(t testing.TB, srv *Server, stub service.QuicBaaS) {
+	t.Helper()
+	srv.mu.Lock()
+	if srv.quicBaaSService == stub {
+		srv.quicBaaSService = nil
+	}
+	srv.mu.Unlock()
+	closeStartedService(t, srv)
+}
+
+// leaseLoopFrames name the loops initialize starts for the leases in a
+// goroutine stack: the expiration loop of the lease manager and the reaper
+// over the tenants. Only Server.Shutdown ends them.
+var leaseLoopFrames = []string{
+	"pkg/lease.(*Manager).expirationLoop(",
+	"pkg/server.(*Server).runTenantLeaseReaper(",
+}
+
+// runningLeaseLoops counts the goroutines that run a lease loop.
+func runningLeaseLoops() int {
+	n := 0
+	for _, frame := range leaseLoopFrames {
+		n += len(goroutinesWithFrame(frame))
+	}
+	return n
+}
+
+// shutdownAtEnd ends srv with Server.Shutdown when the test ends. A test that
+// calls initialize calls it before that, and must not run in parallel: a
+// lease loop that runs after the shutdown and did not run before fails it.
+func shutdownAtEnd(t *testing.T, srv *Server) {
+	t.Helper()
+	before := runningLeaseLoops()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		assert.NoError(t, srv.Shutdown(ctx), "shut the server down")
+		assert.Eventually(t, func() bool { return runningLeaseLoops() <= before },
+			schedulerEngineWait, 50*time.Millisecond, "a lease loop outlives the test")
+	})
 }
 
 // schedulerRunFrame names the run loop of a started scheduler engine in a
@@ -126,4 +183,52 @@ func checkSchedulerEngines(w io.Writer, code int) int {
 		return 1
 	}
 	return code
+}
+
+// TestCloseServiceOverStub_ReleasesTheCacheManager: after a startService that
+// failed before it published a facade, the cleanup leaves the fixture's stub
+// alone and releases the cache manager.
+func TestCloseServiceOverStub_ReleasesTheCacheManager(t *testing.T) {
+	srv := withTempServer(t)
+	cm, err := cache.NewManager(cache.Config{
+		L1Size:          1000,
+		L1TTL:           5 * time.Minute,
+		CleanupInterval: time.Minute,
+	}, logger.NewAdapter(srv.logger))
+	require.NoError(t, err)
+	stub := &grpcOIDCGetterService{}
+	srv.quicBaaSService = stub
+	srv.cacheManager = cm
+
+	closeServiceOverStub(t, srv, stub)
+	require.Nil(t, srv.cacheManager, "the cache manager without a facade is released")
+	require.Panics(t, func() { _ = cm.Close() }, "the cache manager was closed, and a second close panics")
+}
+
+// TestCheckSchedulerEngines_FindsALiveEngine: the check of TestMain names an
+// engine that still runs and fails a passing binary, and leaves the code
+// alone once the engine is stopped. It is not parallel, so that no engine of
+// another test is running.
+func TestCheckSchedulerEngines_FindsALiveEngine(t *testing.T) {
+	engine := scheduler.New(scheduler.DefaultConfig(), schedulerstorage.NewStorage(kvstore.NewMemory()))
+	require.NoError(t, engine.Start(context.Background()))
+	stop := sync.OnceValue(func() error { return engine.Stop(context.Background()) })
+	t.Cleanup(func() { assert.NoError(t, stop()) })
+
+	// Start only launches the run loop; its frame shows once the goroutine
+	// has been scheduled.
+	require.Eventually(t, func() bool { return len(goroutinesWithFrame(schedulerRunFrame)) == 1 },
+		schedulerEngineWait, 5*time.Millisecond, "the run loop of the engine did not start")
+
+	var out strings.Builder
+	assert.NotZero(t, checkSchedulerEngines(&out, 0))
+	assert.Contains(t, out.String(), "FAIL: 1 scheduler engines still run after the tests")
+	assert.Contains(t, out.String(), schedulerRunFrame)
+
+	require.NoError(t, stop())
+	out.Reset()
+	for _, code := range []int{0, 3} {
+		assert.Equal(t, code, checkSchedulerEngines(&out, code))
+	}
+	assert.Empty(t, out.String())
 }
