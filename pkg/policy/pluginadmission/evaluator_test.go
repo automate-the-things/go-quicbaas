@@ -198,7 +198,10 @@ func TestValidate_EachField(t *testing.T) {
 			`[{"class":"dns"},{"class":"dns"}]`,
 		}},
 		{"attestation", []string{`"required"`, `"optional"`}, []string{`""`, `"never"`}},
-		{"launchSet", []string{`["hello","dns-sync"]`}, []string{`[]`, `[""]`, `["Hello World"]`, `["hello","hello"]`}},
+		{"launchSet", []string{`["quicbaas.okta","com.example.billing"]`}, []string{
+			`[]`, `[""]`, `["hello"]`, `["Hello World"]`, `["hello","hello"]`, `["com..billing"]`, `["com.Example.billing"]`,
+			`["quicbaas.okta","quicbaas.okta"]`,
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.field, func(t *testing.T) {
