@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -243,6 +245,78 @@ func TestAccountHandlers_OrphanedAdmissionsNeedDeletePermission(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("the service was reached for another tenant")
+	}
+}
+
+// admissionIdentity is an identity the embedding host verified.
+func admissionIdentity(tenant string) *qrdbsdk.Identity {
+	return auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "operator@example.com", TenantID: tenant}, 7)
+}
+
+// TestAccountHandlers_OrphanedAdmissionsTakeTheVerifiedIdentity pins that a
+// host which binds a verified identity acts as that identity, under the
+// permission and tenant checks of every caller, and that an explicit subject
+// is not replaced by it.
+func TestAccountHandlers_OrphanedAdmissionsTakeTheVerifiedIdentity(t *testing.T) {
+	var operators []interfaces.Subject
+	record := func(ctx context.Context) error {
+		subject, ok := auth.SubjectFromContext(ctx)
+		if !ok {
+			return orchestration.ErrTurnAdmissionOperatorRequired
+		}
+		operators = append(operators, subject)
+		return nil
+	}
+	svc := &mocks.MockAccountService{
+		ListOrphanedTurnAdmissionsFunc: func(ctx context.Context, _ *service.ListOrphanedTurnAdmissionsRequest) (*service.ListOrphanedTurnAdmissionsResponse, error) {
+			return &service.ListOrphanedTurnAdmissionsResponse{}, record(ctx)
+		},
+		ClearOrphanedTurnAdmissionFunc: func(ctx context.Context, _ *service.ClearOrphanedTurnAdmissionRequest) (*service.ClearOrphanedTurnAdmissionResponse, error) {
+			return &service.ClearOrphanedTurnAdmissionResponse{}, record(ctx)
+		},
+	}
+	with := newGrantedAccountTransport(t, svc, "agent_accounts:delete")
+	without := newGrantedAccountTransport(t, svc, "agent_accounts:read", "agent_accounts:write")
+	identity := qrdbsdk.WithIdentity(context.Background(), admissionIdentity("tenant-1"))
+	explicit := auth.SubjectIntoContext(identity, interfaces.Subject{ID: "explicit", TenantID: "tenant-1", Authenticated: true})
+
+	for name, tc := range map[string]struct {
+		tr       *Transport
+		ctx      context.Context
+		code     sdkerrors.ErrorCode
+		operator string
+		userID   uint64
+	}{
+		"identity with the permission":    {tr: with, ctx: identity, operator: "operator@example.com", userID: 7},
+		"explicit subject":                {tr: with, ctx: explicit, operator: "explicit"},
+		"identity without the permission": {tr: without, ctx: identity, code: sdkerrors.CodeForbidden},
+		"identity of another tenant": {
+			tr: with, ctx: qrdbsdk.WithIdentity(context.Background(), admissionIdentity("tenant-2")), code: sdkerrors.CodeForbidden,
+		},
+		"no caller": {tr: with, ctx: context.Background(), code: sdkerrors.CodeUnauthorized},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for method, req := range map[string]interface{}{
+				"ListOrphanedAdmissions": &accountSDK.ListOrphanedAdmissionsRequest{TenantID: "tenant-1"},
+				"ClearOrphanedAdmission": &accountSDK.ClearOrphanedAdmissionRequest{TenantID: "tenant-1", AccountID: "a", SessionID: "s"},
+			} {
+				operators = nil
+				_, err := tc.tr.Request(tc.ctx, accountServiceName, method, req)
+				if tc.operator == "" {
+					if sdkerrors.Code(err) != tc.code || len(operators) != 0 {
+						t.Errorf("%s = %v (code %v) with operators %v, want code %v", method, err, sdkerrors.Code(err), operators, tc.code)
+					}
+					continue
+				}
+				if err != nil || len(operators) != 1 {
+					t.Errorf("%s = %v with operators %v, want one", method, err, operators)
+					continue
+				}
+				if got := operators[0]; got.ID != tc.operator || got.UserID != tc.userID || got.TenantID != "tenant-1" || !got.Authenticated {
+					t.Errorf("%s ran as %+v, want %q with user ID %d", method, got, tc.operator, tc.userID)
+				}
+			}
+		})
 	}
 }
 
