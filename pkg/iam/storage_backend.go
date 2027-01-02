@@ -2056,7 +2056,8 @@ func (s *BackendStorage) ListApps(ctx context.Context, tenantID string, opts Lis
 // CountTenantAppIndex counts the tenant's application index entries,
 // including any whose record cannot be read, which ListApps skips. The
 // self-registration discard reads it so a live application never passes
-// as absent. An entry beside a deletion marker is no application.
+// as absent. An entry is left out only when reads that succeeded show that
+// there is no application behind it (tenantAppIndexStands).
 func (s *BackendStorage) CountTenantAppIndex(ctx context.Context, tenantID string) (int, error) {
 	appCtx := appTenantContext(ctx, tenantID)
 	values, err := s.list(appCtx, KeyPrefixTenant+tenantID+KeyPrefixApp)
@@ -2068,12 +2069,32 @@ func (s *BackendStorage) CountTenantAppIndex(ctx context.Context, tenantID strin
 	}
 	count := 0
 	for _, clientID := range values {
-		record, err := s.readAppRecord(appCtx, tenantID, string(clientID))
-		if err != nil || record.state != appRecordDeleted {
+		if s.tenantAppIndexStands(appCtx, tenantID, string(clientID)) {
 			count++
 		}
 	}
 	return count, nil
+}
+
+// tenantAppIndexStands reports whether the index entry of clientID in tenantID
+// can stand for an application: a live record, a full copy of this tenant under
+// the legacy key, or a value that cannot be read or does not decode. A deletion
+// marker as the record, or no record and no full copy of this tenant, is an
+// entry that a delete left behind.
+func (s *BackendStorage) tenantAppIndexStands(appCtx context.Context, tenantID, clientID string) bool {
+	const op = "iam.app.count_index"
+	record, err := s.readAppRecord(appCtx, tenantID, clientID)
+	if err != nil {
+		return true
+	}
+	if record.state != appRecordAbsent {
+		return record.state != appRecordDeleted
+	}
+	legacy, err := s.readLegacyApp(appCtx, op, clientID)
+	if err != nil || legacy.state == legacyAppCorrupt {
+		return true
+	}
+	return legacy.state == legacyAppFullCopy && legacy.of(tenantID, clientID)
 }
 
 // ValidateClientSecret validates a client secret against the stored digest.
