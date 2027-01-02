@@ -531,19 +531,16 @@ func TestObjectStorageAdminEnumConversion(t *testing.T) {
 	t.Run("backend types round trip", func(t *testing.T) {
 		for v := range pb.BackendType_name {
 			sdkType := osadmin.BackendType(v)
-			want := sdkType
-			if pb.BackendType(v) == pb.BackendType_BACKEND_TYPE_MINIO {
-				want = osadmin.BackendTypeUnspecified // the SDK has no MinIO type
-			}
 			got := osAdminBackendTypeFromProto(osAdminBackendTypeToProto(sdkType))
-			if got != want {
-				t.Errorf("backend type %d round-tripped to %d, want %d", sdkType, got, want)
+			if got != sdkType {
+				t.Errorf("backend type %d round-tripped to %d", sdkType, got)
 			}
 		}
 	})
 
 	t.Run("minio from an older server reads as unspecified", func(t *testing.T) {
-		if got := osAdminBackendTypeFromProto(pb.BackendType_BACKEND_TYPE_MINIO); got != osadmin.BackendTypeUnspecified {
+		// 5 was MinIO's number; the enum reserves it.
+		if got := osAdminBackendTypeFromProto(pb.BackendType(5)); got != osadmin.BackendTypeUnspecified {
 			t.Errorf("backend type minio = %d, want unspecified", got)
 		}
 	})

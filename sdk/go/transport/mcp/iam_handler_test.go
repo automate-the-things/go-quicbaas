@@ -417,6 +417,7 @@ func TestIsMCPIAMService(t *testing.T) {
 		{"quicbaas.IAM.MFA", true},
 		{"quicbaas.IAM.PEP", true},
 		{"quicbaas.IAM.GDPR", true},
+		{"quicbaas.RBAC", true},
 		{"quicbaas.KV", false},
 		{"quicbaas.Cluster", false},
 		{"", false},

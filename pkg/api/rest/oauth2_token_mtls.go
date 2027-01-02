@@ -215,16 +215,9 @@ func (h *IAMHandler) authenticateMTLSClient(ctx context.Context, cert *x509.Cert
 		}
 		return nil
 	}
-	// Neither authenticator configured — attempt to wire a temporary one via
-	// the service's app storage if the service exposes it.
-	type appStorageGetter interface {
-		GetAppStorage(ctx context.Context) iam.AppStorage
-	}
-	if sg, ok := h.server.service.(appStorageGetter); ok {
-		auth := iam.NewSelfSignedClientAuth(sg.GetAppStorage(ctx))
-		_, err := auth.AuthenticateClient(ctx, cert, clientID)
-		return err
-	}
+	// Neither authenticator is wired: the server wires them with
+	// SetMTLSAuthenticators on every REST server it builds, so a handler
+	// without them authenticates no certificate.
 	return iam.ErrMTLSNoCertificate
 }
 

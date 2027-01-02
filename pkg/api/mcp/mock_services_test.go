@@ -570,15 +570,15 @@ func (m *mockMessagingService) Start(ctx context.Context) error { return nil }
 func (m *mockMessagingService) Stop(ctx context.Context) error  { return nil }
 func (m *mockMessagingService) IsRunning() bool                 { return true }
 
-func (m *mockMessagingService) GetStats() *messaging.Stats {
+func (m *mockMessagingService) GetStats(_ context.Context) (*messaging.Stats, error) {
 	if m.statsResult != nil {
-		return m.statsResult
+		return m.statsResult, nil
 	}
 	return &messaging.Stats{
 		TotalChannels: 2, TotalSubscriptions: 5, MessagesPublished: 100,
 		MessagesDelivered: 95, DedupHits: 3, DroppedMessages: 2,
 		BufferUtilization: 0.45,
-	}
+	}, nil
 }
 
 // =============================================================================
