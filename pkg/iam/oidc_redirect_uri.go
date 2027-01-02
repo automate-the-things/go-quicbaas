@@ -1,6 +1,9 @@
 package iam
 
-import "net/url"
+import (
+	"strconv"
+	"strings"
+)
 
 // redirectURIMatches reports whether a requested redirect URI matches a
 // registered one. Matching is exact string comparison, except that a
@@ -21,21 +24,33 @@ func redirectURIMatches(registered, requested string) bool {
 }
 
 // loopbackRedirectURIWithoutPort returns raw with its port removed when raw is
-// an http URI on the loopback IP literal 127.0.0.1 or [::1].
+// an http URI on the loopback IP literal 127.0.0.1 or [::1]. It cuts the port
+// out of the text and never parses and prints the URI again: that would
+// normalize other parts too, and two different URIs would compare equal.
 func loopbackRedirectURIWithoutPort(raw string) (string, bool) {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "http" {
-		return "", false
+	for _, origin := range []string{"http://127.0.0.1", "http://[::1]"} {
+		if len(raw) < len(origin) || !strings.EqualFold(raw[:len(origin)], origin) {
+			continue
+		}
+		rest := raw[len(origin):]
+		if port, ok := strings.CutPrefix(rest, ":"); ok {
+			end := strings.IndexAny(port, "/?")
+			if end < 0 {
+				end = len(port)
+			}
+			if _, err := strconv.ParseUint(port[:end], 10, 16); err != nil {
+				return "", false
+			}
+			rest = port[end:]
+		}
+		// Anything else after the address, such as more host characters or an
+		// "@" that makes the address the user information, is another host.
+		if rest != "" && rest[0] != '/' && rest[0] != '?' {
+			return "", false
+		}
+		return raw[:len(origin)] + rest, true
 	}
-	switch u.Hostname() {
-	case "127.0.0.1":
-		u.Host = "127.0.0.1"
-	case "::1":
-		u.Host = "[::1]"
-	default:
-		return "", false
-	}
-	return u.String(), true
+	return "", false
 }
 
 // redirectURIRegistered reports whether requested matches any of the client's
