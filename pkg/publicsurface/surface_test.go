@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -183,6 +184,38 @@ func TestSurfaces_VersionsMatchWhatIsServed(t *testing.T) {
 
 // TestContracts_ListAndVersions checks the extension contracts against the list
 // SPEC row public-surface-stability gives, each at its version.
+// TestSurfaces_RouteGuardsCoverBothBuilds checks that the route goldens are
+// guarded in the build without the RAG routes and in the one with them: under
+// the tag rest alone those routes are compiled out, and the default build
+// serves them.
+func TestSurfaces_RouteGuardsCoverBothBuilds(t *testing.T) {
+	goldens := []string{"TestRouteSurfaceParity", "TestRoutes_FrozenPermissionsGolden"}
+	names := map[string]string{"rest": "without RAG", "rest,rag": "with RAG"}
+	seen := map[string]int{}
+	for _, s := range Surfaces() {
+		if s.Name != "rest-routes" {
+			continue
+		}
+		for _, g := range s.Guards {
+			if g.Package != "./pkg/api/rest" {
+				continue
+			}
+			seen[g.Tags]++
+			if !slices.Equal(g.Tests, goldens) {
+				t.Errorf("guard %q runs %v, want %v", g.Name, g.Tests, goldens)
+			}
+			if want, ok := names[g.Tags]; !ok || !strings.Contains(g.Name, want) {
+				t.Errorf("guard %q (tags %s) does not say which build it covers, want %q", g.Name, g.Tags, want)
+			}
+		}
+	}
+	for tags := range names {
+		if seen[tags] != 1 {
+			t.Errorf("%d route guards run with the tags %s, want 1", seen[tags], tags)
+		}
+	}
+}
+
 func TestContracts_ListAndVersions(t *testing.T) {
 	want := map[string]string{
 		"plugin-namespace-rules":         "v1",

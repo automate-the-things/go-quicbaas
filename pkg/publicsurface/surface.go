@@ -100,9 +100,15 @@ var surfaces = []Surface{
 		Version:     "v1",
 		Guards: []Guard{
 			{
-				Name:    "route goldens (route_surface.golden, route_permissions.golden)",
+				Name:    "route goldens of the build without RAG (route_surface.golden, route_permissions.golden)",
 				Package: "./pkg/api/rest",
 				Tags:    "rest",
+				Tests:   []string{"TestRouteSurfaceParity", "TestRoutes_FrozenPermissionsGolden"},
+			},
+			{
+				Name:    "route goldens of the build with RAG (the same and route_surface_rag.golden, route_permissions_rag.golden)",
+				Package: "./pkg/api/rest",
+				Tags:    "rest,rag",
 				Tests:   []string{"TestRouteSurfaceParity", "TestRoutes_FrozenPermissionsGolden"},
 			},
 			{Name: "payload shapes (scripts/verifyapishapes)", Make: "verify-api-shapes"},
