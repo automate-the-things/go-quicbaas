@@ -112,6 +112,10 @@ func (m *reencryptMockCatalog) ListByStore(ctx context.Context, store string, op
 func (m *reencryptMockCatalog) ListByTenant(ctx context.Context, tenant string, opts *ListOptions) (*ListResult, error) {
 	return nil, nil
 }
+func (m *reencryptMockCatalog) ListWithoutTenant(ctx context.Context, opts *ListOptions) (*ListResult, error) {
+	return nil, nil
+}
+
 func (m *reencryptMockCatalog) ListByPrefix(ctx context.Context, prefix string, opts *ListOptions) (*ListResult, error) {
 	return nil, nil
 }
@@ -148,6 +152,10 @@ func (m *reencryptMockCatalog) DequeueVerify(ctx context.Context, limit int) ([]
 func (m *reencryptMockCatalog) GetTenantUsage(ctx context.Context, tenant string) (*TenantUsage, error) {
 	return nil, nil
 }
+func (m *reencryptMockCatalog) GetUsageWithoutTenant(ctx context.Context) (*TenantUsage, error) {
+	return nil, nil
+}
+
 func (m *reencryptMockCatalog) GetStoreUsage(ctx context.Context, store string) (*StoreUsage, error) {
 	return nil, nil
 }

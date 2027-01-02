@@ -158,6 +158,10 @@ func (m *MockCatalogManager) ListByTenant(ctx context.Context, tenant string, op
 	return nil, nil
 }
 
+func (m *MockCatalogManager) ListWithoutTenant(ctx context.Context, opts *catalog.ListOptions) (*catalog.ListResult, error) {
+	return nil, nil
+}
+
 func (m *MockCatalogManager) ListByPrefix(ctx context.Context, prefix string, opts *catalog.ListOptions) (*catalog.ListResult, error) {
 	return nil, nil
 }
@@ -203,6 +207,10 @@ func (m *MockCatalogManager) DequeueVerify(ctx context.Context, limit int) ([]*c
 }
 
 func (m *MockCatalogManager) GetTenantUsage(ctx context.Context, tenant string) (*catalog.TenantUsage, error) {
+	return nil, nil
+}
+
+func (m *MockCatalogManager) GetUsageWithoutTenant(ctx context.Context) (*catalog.TenantUsage, error) {
 	return nil, nil
 }
 

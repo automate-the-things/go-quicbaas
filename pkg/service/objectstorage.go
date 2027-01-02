@@ -1448,7 +1448,13 @@ func (s *objectStorageService) ListByTenant(ctx context.Context, req *ListByTena
 		Cursor: req.Cursor,
 	}
 
-	result, err := s.catalogMgr.ListByTenant(ctx, req.TenantID, opts)
+	// The system tenant is the platform scope: its objects record no tenant.
+	var result *catalog.ListResult
+	if req.TenantID == "" {
+		result, err = s.catalogMgr.ListWithoutTenant(ctx, opts)
+	} else {
+		result, err = s.catalogMgr.ListByTenant(ctx, req.TenantID, opts)
+	}
 	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("list_by_tenant", "storage_error").Inc()
@@ -2632,7 +2638,7 @@ func (s *objectStorageService) GetTenantUsage(ctx context.Context, req *GetTenan
 		return nil, err
 	}
 
-	usage, err := s.catalogMgr.GetTenantUsage(ctx, req.TenantID)
+	usage, err := s.tenantUsage(ctx, req.TenantID)
 	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("get_tenant_usage", "storage_error").Inc()
@@ -2648,6 +2654,15 @@ func (s *objectStorageService) GetTenantUsage(ctx context.Context, req *GetTenan
 		ArchivedCount: usage.ArchivedCount,
 		Timestamp:     time.Now().UnixNano(),
 	}, nil
+}
+
+// tenantUsage returns the usage of the tenant objectStorageTenant resolved,
+// where "" is the platform scope, whose objects record no tenant.
+func (s *objectStorageService) tenantUsage(ctx context.Context, tenantID string) (*catalog.TenantUsage, error) {
+	if tenantID == "" {
+		return s.catalogMgr.GetUsageWithoutTenant(ctx)
+	}
+	return s.catalogMgr.GetTenantUsage(ctx, tenantID)
 }
 
 // GetTenantQuotas returns quota settings for a tenant.
@@ -2688,7 +2703,7 @@ func (s *objectStorageService) GetTenantQuotas(ctx context.Context, req *GetTena
 	}
 
 	// Get current usage
-	usage, _ := s.catalogMgr.GetTenantUsage(ctx, req.TenantID)
+	usage, _ := s.tenantUsage(ctx, req.TenantID)
 	var usedStorageBytes, usedObjectCount int64
 	if usage != nil {
 		usedStorageBytes = usage.TotalSize

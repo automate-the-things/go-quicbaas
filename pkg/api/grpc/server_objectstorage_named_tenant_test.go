@@ -196,6 +196,34 @@ func TestObjectStorageGRPC_SameKeyInTwoTenants(t *testing.T) {
 	}
 }
 
+// The system tenant puts an object beside one of another tenant under the same
+// key, and its listing by tenant returns its own object alone.
+func TestObjectStorageGRPC_SystemTenantListsItsOwnObjects(t *testing.T) {
+	c := dialObjectStorage(t, "tcp")
+	system := osCallAs(tenantctx.SystemTenantID, tenantctx.SystemTenantID)
+	for key, ctx := range map[string]context.Context{
+		"docs:shared": osCallAs("acme", "acme"), "docs:acme": osCallAs("acme", "acme"), "docs:system": system,
+	} {
+		_, err := c.PutObject(ctx, &pb.PutObjectRequest{Key: key, Value: []byte("value")})
+		require.NoError(t, err)
+	}
+	_, err := c.PutObject(system, &pb.PutObjectRequest{Key: "docs:shared", Value: []byte("the system's")})
+	require.NoError(t, err)
+
+	list, err := c.ListByTenant(system, &pb.ListByTenantRequest{TenantId: tenantctx.SystemTenantID})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"docs:shared", "docs:system"}, list.Keys)
+
+	usage, err := c.GetObjectStorageTenantUsage(system, &pb.GetObjectStorageTenantUsageRequest{TenantId: tenantctx.SystemTenantID})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), usage.Usage.ObjectCount)
+	assert.Equal(t, int64(len("the system's")+len("value")), usage.Usage.TotalBytes)
+
+	own, err := c.ListByTenant(osCallAs("acme", "acme"), &pb.ListByTenantRequest{TenantId: "acme"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"docs:acme", "docs:shared"}, own.Keys)
+}
+
 // objectRPC is one object RPC; call names tenantID in the request when the
 // request has a field for it.
 type objectRPC struct {
