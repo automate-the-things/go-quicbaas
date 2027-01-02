@@ -580,6 +580,17 @@ func TestNodePackage_RefusedWithoutClientCert(t *testing.T) {
 				}
 			}
 
+			// The CLI leaves out a certificate whose issuer the node does not
+			// name, and the foreign caller above is then an anonymous one. This
+			// client presents the certificate in any case, and the node refuses
+			// it in the handshake, over the Unix socket too.
+			if err := refusedByTLS(n.presentCert(t, transport, foreignCert, foreignKey)); err != nil {
+				t.Errorf("the certificate from another CA, presented over %s: %v", transport, err)
+			}
+			if err := n.presentCert(t, transport, n.adminCert(), n.adminKey()); err != nil {
+				t.Errorf("the administrator's certificate, presented over %s: %v", transport, err)
+			}
+
 			// The same calls over the same address are served with the
 			// administrator's certificate.
 			if transport != "mcp" {
@@ -595,13 +606,17 @@ func TestNodePackage_RefusedWithoutClientCert(t *testing.T) {
 		})
 	}
 
-	// A call the node did not answer is no refusal: refusedByNode rejects it.
+	// A call the node did not answer fails in its own way, and that is no
+	// refusal: refusedByNode rejects it.
 	noAnswer := func(name string, at *node, over ...string) {
 		t.Run(name, func(t *testing.T) {
 			for _, transport := range over {
 				t.Run(transport, func(t *testing.T) {
 					t.Parallel()
 					out, err := at.cli(t, client{home: t.TempDir()}, transport, "--timeout", "3s", "data", "get", "nodepackage", "refusal-"+transport)
+					if err := failedAs(name, transport, out, err); err != nil {
+						t.Errorf("not the failure of the case: %v\noutput:\n%s", err, out)
+					}
 					if refusedByNode(transport, out, err) == nil {
 						t.Errorf("taken as the node's refusal:\n%s", out)
 					}
@@ -617,16 +632,16 @@ func TestNodePackage_RefusedWithoutClientCert(t *testing.T) {
 	if err := os.Symlink(foreignCert, otherCA.caPath()); err != nil {
 		t.Fatalf("link the other CA: %v", err)
 	}
-	noAnswer("unknown CA", &otherCA, "rest", "grpc", "quic", "mcp") // a Unix socket has no TLS
+	noAnswer(unknownCA, &otherCA, transports...)
 	if err := n.cmd.Process.Signal(syscall.SIGSTOP); err != nil {
 		t.Fatalf("pause the node: %v", err)
 	}
-	noAnswer("timeout", n, transports...)
+	noAnswer(timeout, n, transports...)
 	if err := n.cmd.Process.Signal(syscall.SIGCONT); err != nil {
 		t.Fatalf("resume the node: %v", err)
 	}
 	n.stop()
-	noAnswer("refused connection", n, transports...)
+	noAnswer(refusedConnection, n, transports...)
 }
 
 // refusedByNode returns nil when a CLI call over transport failed with the
@@ -647,6 +662,71 @@ func refusedByNode(transport, out string, err error) error {
 		return fmt.Errorf("no gRPC status Unauthenticated from the node: %w", err)
 	}
 	return nil
+}
+
+// The calls a node never answers, each with a failure of its own.
+const (
+	unknownCA         = "unknown CA"
+	timeout           = "timeout"
+	refusedConnection = "refused connection"
+)
+
+// failedAs returns nil when a CLI call over transport failed with the failure
+// of the case: the CLI did not trust the node's certificate, got no answer in
+// time, or found nobody listening. A call that was served, or that failed
+// before it reached for the node, is none of them.
+func failedAs(failure, transport, out string, err error) error {
+	want := map[string][]string{
+		unknownCA: {"x509: certificate signed by unknown authority"},
+		// The TLS handshake has a limit of its own, which may end first; MCP
+		// prints it without the code.
+		timeout:           {"TIMEOUT: ", "net/http: TLS handshake timeout"},
+		refusedConnection: {"connect: connection refused"},
+	}[failure]
+	if failure == refusedConnection {
+		switch transport {
+		case "unix": // a node that stopped removed its socket
+			want = append(want, "connect: no such file or directory")
+		case "quic": // over UDP nobody refuses: the client waits in vain
+			want = []string{"TIMEOUT: "}
+		}
+	}
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return errors.New("the call was served")
+	case !errors.As(err, &exit):
+		return fmt.Errorf("the CLI did not run: %w", err)
+	}
+	for _, text := range want {
+		if strings.Contains(out, text) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s over %s: none of %q: %w", failure, transport, want, err)
+}
+
+// TestFailedAs: a call that was served, one that never ran and one that
+// failed before the dial are no refusal of the node, and no other case either.
+func TestFailedAs(t *testing.T) {
+	exit := &exec.ExitError{}
+	for _, failure := range []string{unknownCA, timeout, refusedConnection} {
+		for _, transport := range transports {
+			for _, tc := range []struct {
+				name, out string
+				err       error
+			}{
+				{"served", `{"value":"x"}`, nil},
+				{"never ran", "", exec.ErrNotFound},
+				{"failed before the dial", "Error: unknown flag: --timeout", exit},
+				{"refused by the node", "Error: UNAUTHORIZED: rpc error: code = Unauthenticated desc = no credential", exit},
+			} {
+				if failedAs(failure, transport, tc.out, tc.err) == nil {
+					t.Errorf("%s over %s: a call that %s was taken as the failure", failure, transport, tc.name)
+				}
+			}
+		}
+	}
 }
 
 // writeForeignClientCert writes a self-signed client certificate for "admin"
