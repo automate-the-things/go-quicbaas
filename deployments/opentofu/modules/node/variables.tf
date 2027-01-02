@@ -216,6 +216,14 @@ variable "members" {
     ])
     error_message = "Each member must be host:port with a host the other members reach, not a wildcard address."
   }
+
+  validation {
+    condition = alltrue([
+      for address in values(var.members) :
+      try(tonumber(regex(":([0-9]+)$", address)[0]) >= 1 && tonumber(regex(":([0-9]+)$", address)[0]) <= 65535, false)
+    ])
+    error_message = "The port of each member must be from 1 to 65535."
+  }
 }
 
 variable "join" {
