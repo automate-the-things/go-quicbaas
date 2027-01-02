@@ -44,7 +44,8 @@ type MergeCandidate struct {
 	// CodeReview is true when the pull request is on the code-review path
 	// (it carries the code-review label). Only then does the gate require a
 	// current approval on the head (SF-MR-01, SF-D-33); every pull request,
-	// on the path or not, is held while a REQUEST_CHANGES stands on its head.
+	// on the path or not, is held while a REQUEST_CHANGES or an errored
+	// review stands on its head.
 	CodeReview bool
 
 	// ReviewContext is the project's required review status context
@@ -191,18 +192,16 @@ func EvaluateMergeGate(c MergeCandidate) MergeGateDecision {
 		refuse(MergeBlockedCheckRed, "required check "+name+" did not succeed on the head")
 	}
 
-	if head != "" && !c.CodeReview {
+	if head != "" {
 		// Off the code-review path no approval is required, but a standing
-		// REQUEST_CHANGES on the head still holds the pull request.
-		for _, review := range latestVerdictsForHead(c.Review.Advisory.Binding(c.Review.Reviews), head) {
-			if review.Verdict == VerdictRequestChanges {
-				refuse(MergeBlockedChangesRequested, review.Reviewer+" requested changes")
+		// REQUEST_CHANGES or an errored review on the head still holds the
+		// pull request.
+		standing, refused := standingRefusals(c.Review, head)
+		decision.Refusals = append(decision.Refusals, standing...)
+		if c.CodeReview {
+			if detail := approvalRefusal(c.Review, head, c.Pull.Author, refused); detail != "" {
+				refuse(MergeBlockedApprovalNotOnHead, detail)
 			}
-		}
-	}
-	if head != "" && c.CodeReview {
-		for _, r := range reviewRefusals(c.Review, head, c.Pull.Author) {
-			refuse(r.Reason, r.Detail)
 		}
 	}
 	if decision.Clear() {
@@ -211,17 +210,12 @@ func EvaluateMergeGate(c MergeCandidate) MergeGateDecision {
 	return decision
 }
 
-// reviewRefusals judges the review half of a code-review pull request on
-// head: every standing request for changes, then every errored review, then
-// the review gate's answer on the approvals of the other reviewers. The first
-// two are collected here because the review gate stops at the first it meets.
-//
-// author is the opener the forge reports, and approvals are judged against
-// it. An opener recorded in the review input that differs can only add a
-// refusal, never lift one.
-func reviewRefusals(in GateInput, head, author string) []MergeGateRefusal {
+// standingRefusals lists every binding request for changes standing on head,
+// then every errored review, with the reviewers they came from. They are
+// collected here because the review gate stops at the first it meets.
+func standingRefusals(in GateInput, head string) (refusals []MergeGateRefusal, refused map[string]bool) {
 	var changes, errored []MergeGateRefusal
-	refused := map[string]bool{}
+	refused = map[string]bool{}
 	for _, review := range latestVerdictsForHead(in.Advisory.Binding(in.Reviews), head) {
 		switch review.Verdict {
 		case VerdictRequestChanges:
@@ -239,8 +233,17 @@ func reviewRefusals(in GateInput, head, author string) []MergeGateRefusal {
 		}
 		refused[review.Reviewer] = true
 	}
-	refusals := slices.Concat(changes, errored)
+	return slices.Concat(changes, errored), refused
+}
 
+// approvalRefusal is why the review gate does not find the approvals the
+// policy requires on head, empty when it does. The reviewers in refused are
+// set aside: standingRefusals reported them.
+//
+// author is the opener the forge reports, and approvals are judged against
+// it. An opener recorded in the review input that differs can only add a
+// refusal, never lift one.
+func approvalRefusal(in GateInput, head, author string, refused map[string]bool) string {
 	// The pull-request state, draft and checks are judged by the merge gate,
 	// so the review gate sees them as passing and reports the approvals alone.
 	in.Reviews = slices.DeleteFunc(slices.Clone(in.Reviews), func(r ReviewRecord) bool { return refused[r.Reviewer] })
@@ -254,12 +257,10 @@ func reviewRefusals(in GateInput, head, author string) []MergeGateRefusal {
 		in.AuthorLogin = author
 		decision = EvaluateReviewGate(in)
 	}
-	if !decision.Reason.Clear() {
-		refusals = append(refusals, MergeGateRefusal{
-			Reason: MergeBlockedApprovalNotOnHead, Detail: string(decision.Reason) + ": " + decision.Detail,
-		})
+	if decision.Reason.Clear() {
+		return ""
 	}
-	return refusals
+	return string(decision.Reason) + ": " + decision.Detail
 }
 
 // setAsideUnrequestedReview takes the review context out of the missing

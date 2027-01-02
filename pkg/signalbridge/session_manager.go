@@ -14,6 +14,7 @@
 package signalbridge
 
 import (
+	"maps"
 	"sync"
 	"time"
 )
@@ -71,6 +72,7 @@ func (m *SessionManager) getLocked(conversationID string, kind ConversationKind)
 				cp.InvocationTimestamps[k] = v
 			}
 		}
+		cp.EarlierDeliveredSeqs = maps.Clone(rec.EarlierDeliveredSeqs)
 		return &cp
 	}
 	fresh := &ConversationState{
@@ -96,10 +98,24 @@ func watermarkSession(rec *ConversationState) string {
 	return rec.AttachedSessionID
 }
 
+// raiseEarlier raises the sequence kept in rec for sessionID, a session that
+// the watermark does not belong to, to seq.
+func raiseEarlier(rec *ConversationState, sessionID string, seq uint64) bool {
+	if sessionID == "" || seq <= rec.EarlierDeliveredSeqs[sessionID] {
+		return false
+	}
+	if rec.EarlierDeliveredSeqs == nil {
+		rec.EarlierDeliveredSeqs = make(map[string]uint64)
+	}
+	rec.EarlierDeliveredSeqs[sessionID] = seq
+	return true
+}
+
 // Attach records that conversationID is now driving sessionID. Returns
 // an ErrKindConflict error when a different session is already
-// attached. The watermark is kept when it belongs to sessionID and
-// starts at 0 otherwise.
+// attached. Delivery goes on after the last event this conversation got
+// from sessionID, and starts at the first event of a session that is new
+// to it.
 func (m *SessionManager) Attach(conversationID, sessionID string, kind ConversationKind, operator OperatorIdentity) error {
 	const op = "signalbridge.SessionManager.Attach"
 	if sessionID == "" {
@@ -111,8 +127,10 @@ func (m *SessionManager) Attach(conversationID, sessionID string, kind Conversat
 	if rec.AttachedSessionID != "" && rec.AttachedSessionID != sessionID {
 		return &Error{Op: op, Kind: ErrKindConflict, Msg: "conversation already attached to session " + rec.AttachedSessionID}
 	}
-	if watermarkSession(rec) != sessionID {
-		rec.LastDeliveredSeq = 0
+	if previous := watermarkSession(rec); previous != sessionID {
+		raiseEarlier(rec, previous, rec.LastDeliveredSeq)
+		rec.LastDeliveredSeq = rec.EarlierDeliveredSeqs[sessionID]
+		delete(rec.EarlierDeliveredSeqs, sessionID)
 	}
 	rec.LastDeliveredSessionID = sessionID
 	rec.AttachedSessionID = sessionID
@@ -206,15 +224,22 @@ func (m *SessionManager) AdvanceWatermark(conversationID string, seq uint64) err
 }
 
 // advanceSessionWatermark is AdvanceWatermark for an event of sessionID.
-// It changes nothing when the watermark belongs to another session, so an
-// event whose delivery ends after a switch does not move the watermark of
-// the new session.
+// When the watermark belongs to another session, the sequence is kept for
+// sessionID alone, so an event whose delivery ends after a switch does not
+// move the watermark of the new session.
 func (m *SessionManager) advanceSessionWatermark(conversationID, sessionID string, seq uint64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rec, ok := m.cache[conversationID]
-	if !ok || watermarkSession(rec) != sessionID {
+	if !ok {
 		return nil
+	}
+	if watermarkSession(rec) != sessionID {
+		if !raiseEarlier(rec, sessionID, seq) {
+			return nil
+		}
+		rec.UpdatedAt = time.Now().UTC()
+		return m.store.SaveConversation(rec)
 	}
 	return m.advanceLocked(rec, seq)
 }
