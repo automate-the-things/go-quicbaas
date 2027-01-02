@@ -424,12 +424,6 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// barrier opens so its stored policies take over.
 	s.resyncABACOnTenantUnseal(policyEngine.SyncABAC)
 
-	// Create app manager
-	// The grantor gate on application updates reads the caller's qrdb
-	// effective permissions through the same late-bound resolver token
-	// issuance uses.
-	appManager := iam.NewAppManager(backendStorage, tenantManager, iam.WithGrantorPermissions(&serverPermissionResolver{server: s}), iam.WithGrantorUsers(identityStore))
-
 	// Create the audit logger backed by the embedded qrdb node's audit chain
 	// (node_audit_logger.go) — the ONE audit plane every subsystem emits
 	// onto (P5.2 of the login-plane plan): a durable, tamper-evident
@@ -440,6 +434,12 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// node wiring populates it (unifiedModuleServerOptions,
 	// qrdb_node.go) — both paths share the exact same sink instance.
 	auditLogger := iam.NewNodeAuditLogger(s.ensureQRDBAuditSink())
+
+	// Create app manager
+	// The grantor gate on application updates reads the caller's qrdb
+	// effective permissions through the same late-bound resolver token
+	// issuance uses.
+	appManager := iam.NewAppManager(backendStorage, tenantManager, iam.WithGrantorPermissions(&serverPermissionResolver{server: s}), iam.WithGrantorUsers(identityStore), iam.WithAppAuditLogger(auditLogger))
 
 	// Create session storage (WebAuthn sessions) and extended session manager.
 	// Both route through the per-tenant KVStore so a barrier-isolated tenant's
