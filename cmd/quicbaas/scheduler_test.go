@@ -321,18 +321,29 @@ func TestSchedulerJobHistory_PinsOutputAndResultKeys(t *testing.T) {
 	assert.NotContains(t, raw.Executions[0], "message")
 }
 
-func TestSchedulerJobHistory_NoCursorFlag(t *testing.T) {
-	withSchedulerCLI(t, "acme")
-	_, err := runScheduler(t, "job", "history", "42", "--cursor", "c1")
-	require.Error(t, err, "history has no cursor: the SDK cannot page it")
+func TestSchedulerJobHistory_PagesWithCursor(t *testing.T) {
+	jobs := withSchedulerCLI(t, "acme")
+
+	out, err := runScheduler(t, "job", "history", "42", "--cursor", "c1", "--output", "json")
+	require.NoError(t, err)
+
+	req, ok := jobs.Received("GetJobHistory").(*service.GetSchedulerJobHistoryRequest)
+	require.True(t, ok)
+	assert.Equal(t, "c1", req.Cursor)
+
+	var view schedulerJobHistoryView
+	require.NoError(t, json.Unmarshal([]byte(out), &view))
+	assert.True(t, view.HasMore)
+	assert.Equal(t, schedulertest.NextCursor, view.NextCursor)
 }
 
 func TestFormatSchedulerJobHistory_TruncatesErrors(t *testing.T) {
 	schedulerOutputFmt = "table"
 	t.Cleanup(func() { schedulerOutputFmt = "table" })
 	resp := &scheduler.JobHistoryResponse{
-		JobID:   42,
-		HasMore: true,
+		JobID:      42,
+		HasMore:    true,
+		NextCursor: "1",
 		Executions: []scheduler.JobExecution{{
 			ExecutionID: 1, Status: scheduler.JobStatusFailed,
 			Error: "0123456789012345678901234567890123456789012345678901234567890",
@@ -342,7 +353,7 @@ func TestFormatSchedulerJobHistory_TruncatesErrors(t *testing.T) {
 	require.NoError(t, formatSchedulerJobHistory(&out, resp))
 	assert.Contains(t, out.String(), "01234567890123456789012345678901234567890123456...")
 	assert.NotContains(t, out.String(), "4567890\n")
-	assert.Contains(t, out.String(), "Raise --limit")
+	assert.Contains(t, out.String(), "Next cursor: 1\n")
 }
 
 func TestSchedulerStatus(t *testing.T) {

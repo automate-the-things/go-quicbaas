@@ -79,11 +79,13 @@
 // Retrieve job execution history for monitoring and debugging:
 //
 //	history, err := client.GetJobHistory(ctx, jobID, &scheduler.HistoryOptions{
-//	    Limit:  100,
-//	    Offset: 0,
+//	    Limit: 100,
 //	})
 //	for _, exec := range history.Executions {
 //	    fmt.Printf("Execution %d: %s (duration: %v)\n",
 //	        exec.ExecutionID, exec.Status, exec.Duration)
 //	}
+//
+// While history.HasMore is true, pass history.NextCursor as
+// HistoryOptions.Cursor to read the next page.
 package scheduler
