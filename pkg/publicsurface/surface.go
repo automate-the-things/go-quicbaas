@@ -41,7 +41,7 @@ package publicsurface
 import "slices"
 
 // FreezeRelease is the platform release that froze the public surfaces (the
-// version 1 release candidate). It is empty until the freeze.
+// production release of version 1). It is empty until the freeze.
 const FreezeRelease = ""
 
 // Guard is one check that fails the build on an incompatible change. It is
