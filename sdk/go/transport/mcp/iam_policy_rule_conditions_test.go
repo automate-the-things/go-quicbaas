@@ -123,9 +123,9 @@ func TestTransport_PolicyCreate_UnknownRuleKeySendsNothing(t *testing.T) {
 	}
 
 	for key, extra := range map[string]map[string]interface{}{
-		"whn":   {"whn": []interface{}{map[string]interface{}{"expression": "a == 1"}}},
-		"expr":  {"when": []interface{}{map[string]interface{}{"expression": "a == 1", "expr": "b == 2"}}},
-		"negat": {"actions": []interface{}{map[string]interface{}{"pattern": "read", "negat": true}}},
+		"when_all": {"when_all": []interface{}{map[string]interface{}{"expression": "a == 1"}}},
+		"expr":     {"when": []interface{}{map[string]interface{}{"expression": "a == 1", "expr": "b == 2"}}},
+		"negat":    {"actions": []interface{}{map[string]interface{}{"pattern": "read", "negat": true}}},
 	} {
 		err := create(extra)
 		assert.True(t, errors.IsInvalidInput(err), "%s: err = %v", key, err)
