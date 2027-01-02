@@ -17,7 +17,12 @@ import (
 	"context"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
+
+// admissionScope is the permission the turn admission commands need.
+const admissionScope = "agent_accounts:delete"
 
 // admissionCallerContext returns ctx with the caller of the turn admission
 // commands. Over the network the server reads the caller from the request, so
@@ -25,7 +30,9 @@ import (
 // stored session token is verified by the embedded node as it verifies a
 // network bearer, and the identity it proves is the caller. Without a stored
 // token ctx stays without a caller and the service refuses the call; a token
-// that does not verify is an error.
+// that does not verify is an error, and so is one whose scopes do not cover
+// the commands, which the network refuses at its gate. The service then
+// decides on the user's current roles.
 func admissionCallerContext(ctx context.Context) (context.Context, error) {
 	if selected, _ := selectTransport(); selected != "embedded" {
 		return ctx, nil
@@ -40,6 +47,10 @@ func admissionCallerContext(ctx context.Context) (context.Context, error) {
 	}
 	identity, err := node.server.VerifyPlatformBearer(ctx, token)
 	if err != nil {
+		return nil, err
+	}
+	scopes := &platformtoken.AuthorizedContext{Scopes: identity.ScopePermissions}
+	if err := scopes.RequireScope(admissionScope); err != nil {
 		return nil, err
 	}
 	return qrdbsdk.WithIdentity(ctx, identity), nil

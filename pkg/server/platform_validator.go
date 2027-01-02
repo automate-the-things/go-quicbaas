@@ -178,8 +178,21 @@ func (a *platformBearerAuthenticator) authenticateBearer(ctx context.Context, au
 // for a bearer on the network (signature, liveness, tenant and certificate
 // binding) and returns the identity it proves. It is for an in-process caller,
 // whose transport carries no Authorization header.
+//
+// A user's identity carries the roles and attributes the user record holds
+// now, which go-qrdb's middleware loads for a network request, and the scopes
+// of the token, which stay the ceiling of what the caller may do.
 func (s *Server) VerifyPlatformBearer(ctx context.Context, token string) (*qrdbsdk.Identity, error) {
-	return (&platformBearerAuthenticator{server: s}).authenticateBearer(ctx, "Bearer "+token)
+	proven, err := (&platformBearerAuthenticator{server: s}).authenticateBearer(ctx, "Bearer "+token)
+	if err != nil {
+		return nil, err
+	}
+	identity, err := s.withStoredUserAttributes(ctx, proven)
+	if err != nil {
+		return nil, err
+	}
+	identity.ScopePermissions = proven.ScopePermissions
+	return identity, nil
 }
 
 // platformBearerStoreUnavailable reports whether the token could not be
