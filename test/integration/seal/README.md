@@ -2,155 +2,132 @@
 
 End-to-end integration tests for the cloud- and hardware-backed barrier
 sealing strategies that go-xkms supplies and quicbaas composes through the
-build-tagged seal factories (`pkg/server/seal_factory_<backend>.go`).
+seal factories (`pkg/server/seal_factory_<backend>.go`; for tpm2
+`pkg/server/seal_factories.go`).
 
-Each test boots a fresh `quicbaasd` configured with one cloud strategy
-pointed at an emulator, then drives the canonical barrier lifecycle through
-the CLI:
+Each test boots a fresh `quicbaasd` configured with one strategy pointed at an
+emulator, then drives the barrier lifecycle through the CLI over gRPC:
 
 ```
 barrier init  ->  barrier status  ->  barrier seal  ->  barrier unseal
 ```
 
-and asserts the seal blob round-trips through the KMS (the barrier comes back
-unsealed). The daemon binary under test MUST be built with the matching seal
-build tag so the factory is compiled in — `make integration-test-seal` does
-this (`-tags 'awskms vault'`).
+and asserts that the barrier comes back unsealed. The daemon binary under test
+must be built with the seal build tag of the backend, so that the factory is
+compiled in; the make targets below do this. Only the tpm2 factory is in every
+build.
 
-## How a cloud strategy is selected at runtime
+## How a strategy is selected at runtime
 
-The CLI `barrier init --barrier-strategy` flag only accepts
-`none|software|shamir` (client-side validation). Cloud strategies are
-selected at the **daemon** level via config (`cfg.Seal.Strategy`), not the
-CLI. The harness:
+The CLI flag `barrier init --barrier-strategy` accepts only
+`none`, `passphrase` or `shamir`. Cloud and hardware strategies are selected
+in the **daemon's** configuration (`seal.strategy`), not in the CLI. The
+harness (`harness_test.go`):
 
-1. runs `quicbaasd init --barrier-strategy none` (cheap first-boot bootstrap;
-   writes a `.quicbaasd_init_done` marker recording strategy=none), then
-2. runs `quicbaasd start --config seal.yaml` with the seal YAML selecting the
-   cloud strategy + `QUICBAAS_SEAL_STRATEGY=<id>` in the env. The env flips
-   `cfg.Seal.StrategyExplicit` on (`resolveBarrierStrategy` precedence) so the
-   configured cloud strategy wins over the "none" init marker.
+1. runs `quicbaasd init --barrier-strategy none --data-dir <dir>`, which
+   writes a `.quicbaasd_init_done` marker that records the strategy, then
+2. runs `quicbaasd start --config <dir>/seal.yaml` with the strategy in the
+   seal YAML and `QUICBAAS_SEAL_STRATEGY=<id>` in the environment. The
+   explicit setting wins over the strategy in the init marker.
 
-The server's `BarrierInitialize(ctx, secret)` ignores the request strategy and
-the secret; it uses whatever strategy the data-plane `StorageBarrier` was
-built with (`bestStrategy()` picks the single registered cloud strategy). The
-`CloudKMSStrategy` seals/unseals the root key autonomously via the KMS — no
-passphrase.
+`quicbaasd init` refuses to run without `iam.spiffe_trust_domain`. The harness
+gives the init step no configuration file and only `PATH` and `HOME` in its
+environment, so that setting is not there.
 
-## Backend status
+The CLI calls `barrier init` with `--barrier-strategy passphrase`. The server
+passes on only the secret of that request, not its strategy, and answers
+success when the barrier is already initialised.
 
-| Backend  | Tag       | Emulator                         | Status |
-|----------|-----------|----------------------------------|--------|
-| awskms   | `awskms`  | Floci KMS                        | docker-emulatable |
-| vault    | `vault`   | HashiCorp Vault dev server       | docker-emulatable |
-| gcpkms   | `gcpkms`  | none faithful                    | needs real GCP |
-| azurekv  | `azurekv` | none faithful                    | needs real Azure |
-| pkcs11   | `pkcs11`  | SoftHSM2 (CGO)                   | hardware follow-up |
-| tpm2     | (none)    | swtpm + tpm_simulator            | hardware follow-up |
+## Backends
 
-### awskms — Floci KMS
+| Backend  | Tag       | Runs against               | Test |
+|----------|-----------|----------------------------|------|
+| awskms   | `awskms`  | Floci KMS                  | `awskms_test.go` |
+| vault    | `vault`   | HashiCorp Vault dev server | `vault_test.go` |
+| pkcs11   | `pkcs11`  | SoftHSM2 (CGO)             | `pkcs11_test.go` |
+| tpm2     | `tpm2`    | swtpm                      | `tpm2_test.go` |
+| gcpkms   | `gcpkms`  | real Google Cloud only     | none |
+| azurekv  | `azurekv` | real Azure only            | none |
 
-`awskms_test.go` creates a symmetric AES-256 CMK in Floci via the AWS SDK,
-then points `seal.awskms.endpoint` at Floci. Pure docker, no real
-credentials (`AWS_ACCESS_KEY_ID=test`). Floci is MIT-licensed and needs no
-auth token. Compose service: `floci`
-(`SERVICES=kms`).
+### awskms: Floci KMS
 
-### vault — HashiCorp Vault dev server
+`awskms_test.go` creates a symmetric AES-256 key in Floci via the AWS SDK,
+then points `seal.awskms.endpoint` at Floci. It needs no real credentials.
+Compose service: `floci`.
+
+### vault: HashiCorp Vault dev server
 
 `vault_test.go` enables the Transit engine and creates an `aes256-gcm96`
 Transit key on a `vault server -dev` instance, then points `seal.vault.address`
-at it. Pure docker, fixed root token. Compose service: `vault`.
+at it. The root token is fixed. Compose service: `vault`.
 
-### gcpkms — needs real GCP
+### pkcs11: SoftHSM2
 
-There is no faithful local Google Cloud KMS emulator: `fake-gcs-server`
-emulates **Cloud Storage object** operations only, not the **Cloud KMS**
-`Encrypt`/`Decrypt` crypto-key operations the gcpkms seal backend invokes. To
-test against real GCP:
+`Dockerfile.seal-hardware` builds SoftHSM2 and sets `SOFTHSM2_LIB` to its
+library. `pkcs11_test.go` initialises its own token with `softhsm2-util` and
+sets `seal.pkcs11.{library, token_label, pin, key_label}`.
 
-1. Create a key ring + AES symmetric crypto key in Cloud KMS.
-2. Provide ADC credentials (`GOOGLE_APPLICATION_CREDENTIALS` -> a service-
-   account JSON with `cloudkms.cryptoKeyVersions.useToEncrypt/Decrypt`).
-3. Set `seal.gcpkms.{project_id, location_id, key_ring_id, key_id}` and run
-   the daemon with `-tags gcpkms`.
+### tpm2: swtpm software TPM
 
-A `gcpkms_test.go` modeled on `awskms_test.go` would slot in once a real
-project is wired into CI.
+The daemon's tpm2 factory has no build tag; the test file needs `tpm2`.
+`tpm2_test.go` provisions the software TPM at `SWTPM_HOST`:`SWTPM_PORT` and
+sets `seal.tpm2.{use_simulator, simulator_host, simulator_port, key_dir}`.
+Compose service: `swtpm1`, built from
+[`test/integration/docker/swtpm/Dockerfile`](../docker/swtpm/Dockerfile).
 
-### azurekv — needs real Azure
+### gcpkms: needs real Google Cloud
 
-Azurite emulates Azure **Blob/Queue/Table storage** only, not **Key Vault**
-key-wrap operations. To test against real Azure Key Vault:
+`fake-gcs-server` emulates **Cloud Storage object** operations only, not the
+**Cloud KMS** `Encrypt`/`Decrypt` operations the gcpkms seal backend invokes.
+To try the backend against Google Cloud:
 
-1. Create a Key Vault + an RSA/AES key.
+1. Create a key ring and a symmetric crypto key in Cloud KMS. The daemon looks
+   the key up when it starts and creates it if it is not there.
+2. Provide credentials (`GOOGLE_APPLICATION_CREDENTIALS` or
+   `seal.gcpkms.credentials_file` names a service account JSON file) that may
+   read the key, and encrypt and decrypt with it.
+3. Set `seal.gcpkms.{project_id, location_id, key_ring_id, key_id}` and use a
+   daemon built with `-tags gcpkms`.
+
+### azurekv: needs real Azure
+
+Azurite emulates Azure **Blob/Queue/Table storage** only, not **Key Vault**.
+The backend keeps its AES-256 wrapping key as a Key Vault **secret**, not as a
+Key Vault key. To try the backend against Azure Key Vault:
+
+1. Create a Key Vault. The daemon looks the secret for `key_name` up when it
+   starts and creates it if it is not there.
 2. Provide a service principal (`AZURE_TENANT_ID`/`AZURE_CLIENT_ID`/
-   `AZURE_CLIENT_SECRET`) or a managed identity with `wrapKey`/`unwrapKey`.
-3. Set `seal.azurekv.{vault_url, key_name}` and run with `-tags azurekv`.
-
-### pkcs11 — SoftHSM2 (CGO, hardware follow-up)
-
-The pkcs11 backend needs CGO + a PKCS#11 provider shared object. Exact image
-additions for `Dockerfile.seal`:
-
-```dockerfile
-# Runtime libs:
-RUN apk add --no-cache softhsm opensc      # (alpine) — or `softhsm2 opensc` on debian
-# Build with CGO + the pkcs11 tag:
-RUN CGO_ENABLED=1 go build -tags 'pkcs11 ...' -o bin/quicbaasd ./cmd/quicbaasd
-```
-
-Setup must initialise a token before the daemon starts:
-
-```sh
-softhsm2-util --init-token --slot 0 --label barrier --pin 1234 --so-pin 5678
-```
-
-then set `seal.pkcs11.{library: /usr/lib/softhsm/libsofthsm2.so,
-token_label: barrier, pin: 1234, key_label: barrier-root}`.
-
-### tpm2 — swtpm software TPM (hardware follow-up)
-
-The tpm2 strategy is build-tag-free but the simulator path needs the go-xkms
-`tpm_simulator` tag and a running software TPM. Exact additions:
-
-```dockerfile
-RUN apk add --no-cache swtpm tpm2-tools
-# Build with the simulator tag:
-RUN go build -tags 'tpm_simulator ...' -o bin/quicbaasd ./cmd/quicbaasd
-```
-
-Setup runs `swtpm socket --tpmstate dir=/tmp/swtpm --server type=tcp,port=2321
---ctrl type=tcp,port=2322 --tpm2 &`, provisions it, and sets
-`seal.tpm2.{use_simulator: true, simulator_host: localhost, simulator_port:
-2321}`.
+   `AZURE_CLIENT_SECRET`, or `seal.azurekv.{tenant_id, client_id,
+   client_secret}`) or a managed identity that may read and set secrets.
+3. Set `seal.azurekv.{vault_url, key_name}` and use a daemon built with
+   `-tags azurekv`.
 
 ## Running
 
 ```sh
+# awskms and vault
 make integration-test-seal
-# or directly with emulators up:
+
+# pkcs11 and tpm2
+make integration-test-seal-hardware
+```
+
+`make integration-test-seal` builds the daemon and the CLI with the tags
+`awskms vault` into the `seal-test` image, starts `floci` and `vault`
+([`docker-compose.seal.yml`](../docker-compose.seal.yml)) and runs the suite
+against them.
+
+`make integration-test-seal-hardware` builds them with `tpm2 pkcs11`
+([`Dockerfile.seal-hardware`](../Dockerfile.seal-hardware)), starts `swtpm1`
+([`docker-compose.seal-hardware.yml`](../docker-compose.seal-hardware.yml)) and
+runs the suite against it and SoftHSM2.
+
+To run the cloud tests directly, with both emulators up:
+
+```sh
 go test -v -tags 'integration awskms vault' ./test/integration/seal/...
 ```
 
-`make integration-test-seal` builds the seal-tagged daemon + CLI into the
-`seal-test` image, starts the `floci` + `vault` emulators, and runs the
-suite against them — no real cloud credentials required.
-
-## KNOWN BLOCKER (cloud factories)
-
-The cloud seal factories currently construct their go-xkms backend with a
-**fresh, empty in-process key-metadata store** (`storage.New()`) and never
-register the operator's pre-existing cloud key. At runtime,
-`CloudKMSStrategy.SealRootKey -> Backend.Seal -> Backend.SymmetricEncrypter`
-requires the key's metadata to be present in that in-process store, so
-`barrier init` fails with `ErrKeyNotFound` before any KMS call. The unit
-round-trip tests in `pkg/server` only pass because they explicitly call
-`backend.GenerateSymmetricKey(attrs)` (vault) / `backend.Save(...)` (awskms)
-first — a step the production factory omits.
-
-These tests are therefore **written and ready** but will fail end-to-end until
-the factory wiring is fixed (the fix is an architecture decision — auto-
-provision vs. register-existing, and idempotency across restarts — and must be
-approved before implementing). See the parent report for the exact one-call
-fix per backend.
+The tests read the binaries from `QUICBAASD_BINARY` and `QUICBAAS_BINARY`, and
+the emulators from `AWS_ENDPOINT_URL`, `VAULT_ADDR` and `VAULT_TOKEN`.

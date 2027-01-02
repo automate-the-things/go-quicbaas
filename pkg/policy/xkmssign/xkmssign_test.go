@@ -99,6 +99,37 @@ func TestDefaultKeyForIsTenantScoped(t *testing.T) {
 	}
 }
 
+func TestIsSigningKey(t *testing.T) {
+	sys := qrdbsdk.SystemTenantID
+	for id, want := range map[string]bool{
+		DefaultKeyFor("acme"):                    true,
+		VersionedKeyID(DefaultKeyFor("acme"), 2): true,
+		DefaultKeyFor(sys):                       true,
+		VersionedKeyID(DefaultKeyFor(sys), 3):    true,
+		"tenant/acme/policy-signing-other":       false,
+		"tenant/acme/release-signing":            false,
+		"tenant/acme":                            false,
+		KeyName("acme"):                          true,
+		VersionedKeyID(KeyName("acme"), 2):       true,
+		DefaultKeyFor("acme") + "_v2":            true,
+		DefaultKeyFor(sys) + "_v12":              true,
+		DefaultKeyFor("acme_v2"):                 true,
+		DefaultKeyFor("acme_v2") + "_v3":         true,
+		DefaultKeyFor("acme") + "_v1":            false,
+		DefaultKeyFor("acme") + "_v02x":          false,
+		DefaultKeyFor("acme") + "_v":             false,
+		"tenant/acme/policy-signing-other_v2":    false,
+		"tenant/acme/release-signing_v2":         false,
+		"policy-signing-":                        false,
+		"release-signing":                        false,
+		"":                                       false,
+	} {
+		if got := IsSigningKey(id); got != want {
+			t.Errorf("IsSigningKey(%q) = %v, want %v", id, got, want)
+		}
+	}
+}
+
 func TestRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	a := newAdapter(t, newFakeOps(t, DefaultKeyFor("acme")))

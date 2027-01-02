@@ -80,7 +80,7 @@ func TestProductionEnroller_NewNodeKeyEnrolsAgain(t *testing.T) {
 		Scopes:           []string{orchestration.AgentScopeRuntimeSpawn},
 	}
 	stampNodeKey(t, cfg, cached)
-	if err := writeCredentials(credentialsPath(cfg), cached); err != nil {
+	if err := writeCredentials(context.Background(), credentialsPath(cfg), cached); err != nil {
 		t.Fatalf("seed creds: %v", err)
 	}
 	enroller := newProdEnroller(t, srv.Client())
@@ -112,7 +112,7 @@ func TestProductionEnroller_NewNodeKeyEnrolsAgain(t *testing.T) {
 	if identity.ClientID != "client-new" {
 		t.Errorf("identity client = %q, want the freshly enrolled client-new", identity.ClientID)
 	}
-	stored, ok, err := readCredentials(credentialsPath(cfg))
+	stored, ok, err := readCredentials(context.Background(), credentialsPath(cfg))
 	if err != nil || !ok {
 		t.Fatalf("read stored credentials: ok=%v err=%v", ok, err)
 	}
@@ -150,19 +150,17 @@ func TestProductionEnroller_PreKeyBindingCredentialsEnrolAndPersistTheKey(t *tes
 	defer srv.Close()
 
 	cfg := newEnrollerConfig(t, srv.URL)
-	if err := os.MkdirAll(cfg.WorkDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	// The file exactly as a release before node key binding wrote it.
-	legacy := []byte(`{"client_id":"client-legacy","client_secret":"secret-legacy",` +
-		`"agent_id":"agent-legacy","service_account_id":"sa-legacy","role":"agent-runtime",` +
-		`"scopes":["` + orchestration.AgentScopeRuntimeSpawn + `"]}`)
-	if err := os.WriteFile(credentialsPath(cfg), legacy, 0o600); err != nil {
+	// Credentials with no bound key, as a release before node key binding had.
+	if err := writeCredentials(context.Background(), credentialsPath(cfg), &persistedCredentials{
+		ClientID: "client-legacy", ClientSecret: "secret-legacy",
+		AgentID: "agent-legacy", ServiceAccountID: "sa-legacy", Role: "agent-runtime",
+		Scopes: []string{orchestration.AgentScopeRuntimeSpawn},
+	}); err != nil {
 		t.Fatalf("seed legacy creds: %v", err)
 	}
-	seeded, ok, err := readCredentials(credentialsPath(cfg))
+	seeded, ok, err := readCredentials(context.Background(), credentialsPath(cfg))
 	if err != nil || !ok || seeded.NodeKeySPKI != "" || seeded.ClientID != "client-legacy" {
-		t.Fatalf("the seeded file must read as unbound legacy credentials: %+v ok=%v err=%v", seeded, ok, err)
+		t.Fatalf("the seeded record must read as unbound legacy credentials: %+v ok=%v err=%v", seeded, ok, err)
 	}
 	wantKey, err := nodeKeyThumbprint(cfg)
 	if err != nil || wantKey == "" {
@@ -179,7 +177,7 @@ func TestProductionEnroller_PreKeyBindingCredentialsEnrolAndPersistTheKey(t *tes
 	if identity.ClientID != "client-upgraded" {
 		t.Errorf("identity client = %q, want the re-enrolled client-upgraded", identity.ClientID)
 	}
-	stored, ok, err := readCredentials(credentialsPath(cfg))
+	stored, ok, err := readCredentials(context.Background(), credentialsPath(cfg))
 	if err != nil || !ok {
 		t.Fatalf("read stored credentials: ok=%v err=%v", ok, err)
 	}
@@ -261,7 +259,7 @@ func TestProductionEnroller_StoresTheKeyTheEnrolmentProved(t *testing.T) {
 	if got := seen.Load(); got == nil || qrdbsdk.ComputeSPKIThumbprint(got) != wantA {
 		t.Fatal("the server did not receive key A's certificate")
 	}
-	stored, ok, err := readCredentials(credentialsPath(cfg))
+	stored, ok, err := readCredentials(context.Background(), credentialsPath(cfg))
 	if err != nil || !ok {
 		t.Fatalf("read stored credentials: ok=%v err=%v", ok, err)
 	}

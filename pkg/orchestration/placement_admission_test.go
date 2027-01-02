@@ -78,12 +78,12 @@ func TestPlacementAdmission_MatchesANodeByHostWithoutItsPort(t *testing.T) {
 	}}
 
 	a := newTestPlacementAdmission(t, registry, staticLoad{"host-b:9443": 1}, now)
-	if err := a.AdmitPlacement(context.Background(), "tenant-a", "host-b"); err != nil {
+	if err := a.AdmitPlacement(context.Background(), "tenant-a", "host-b", nil); err != nil {
 		t.Fatalf("AdmitPlacement = %v, want admitted on the node with room", err)
 	}
 
 	a = newTestPlacementAdmission(t, registry, staticLoad{"host-b:9443": 1, "host-b:9444": 1}, now)
-	refused := wantAdmissionRefused(t, a.AdmitPlacement(context.Background(), "tenant-a", "host-b"))
+	refused := wantAdmissionRefused(t, a.AdmitPlacement(context.Background(), "tenant-a", "host-b", nil))
 	if len(refused.Refusals) != 2 {
 		t.Fatalf("refusals = %v, want one per full node", refused.Refusals)
 	}
@@ -96,8 +96,31 @@ func TestPlacementAdmission_AHealthyNodeWithRoomAdmits(t *testing.T) {
 		"tenant-a": {admissionNode("tenant-a", "n1", "host-b", 4, now)},
 	}}
 	a := newTestPlacementAdmission(t, registry, staticLoad{"host-b": 1}, now)
-	if err := a.AdmitPlacement(context.Background(), "tenant-a", "host-b"); err != nil {
+	if err := a.AdmitPlacement(context.Background(), "tenant-a", "host-b", nil); err != nil {
 		t.Fatalf("AdmitPlacement = %v, want admitted", err)
+	}
+}
+
+// A role's own resource profile sizes the destination: a node with room for
+// the fleet's average job has none for one far larger, and a profile nothing
+// can be divided by is refused.
+func TestPlacementAdmission_TheRolesProfileSizesTheRoom(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	registry := &staticFleetRegistry{byTenant: map[string][]*FleetNode{
+		"tenant-a": {admissionNode("tenant-a", "n1", "host-b", 4, now)},
+	}}
+	a := newTestPlacementAdmission(t, registry, staticLoad{}, now)
+	small := &FleetJobProfile{CPUCores: 0.01, MemoryBytes: 1 << 20}
+	if err := a.AdmitPlacement(context.Background(), "tenant-a", "host-b", small); err != nil {
+		t.Fatalf("small profile = %v, want admitted", err)
+	}
+	huge := &FleetJobProfile{CPUCores: 0.01, MemoryBytes: 1 << 50}
+	if refused := wantAdmissionRefused(t, a.AdmitPlacement(context.Background(), "tenant-a", "host-b", huge)); len(refused.Refusals) != 1 {
+		t.Fatalf("huge profile refusals = %v, want the node's own", refused.Refusals)
+	}
+	if refused := wantAdmissionRefused(t, a.AdmitPlacement(context.Background(), "tenant-a", "host-b", &FleetJobProfile{})); refused.Cause == nil {
+		t.Fatal("an invalid profile was refused without its cause")
 	}
 }
 
@@ -110,7 +133,7 @@ func TestPlacementAdmission_OneAdmittingNodeOnTheHostIsEnough(t *testing.T) {
 		"tenant-a": {stale, admissionNode("tenant-a", "n1", "host-b", 4, now)},
 	}}
 	a := newTestPlacementAdmission(t, registry, staticLoad{}, now)
-	if err := a.AdmitPlacement(context.Background(), "tenant-a", "host-b"); err != nil {
+	if err := a.AdmitPlacement(context.Background(), "tenant-a", "host-b", nil); err != nil {
 		t.Fatalf("AdmitPlacement = %v, want admitted", err)
 	}
 }
@@ -133,7 +156,7 @@ func TestPlacementAdmission_AnUnhealthyOrFullNodeIsRefusedWithItsReason(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			registry := &staticFleetRegistry{byTenant: map[string][]*FleetNode{"tenant-a": {tc.node}}}
 			a := newTestPlacementAdmission(t, registry, tc.load, now)
-			refused := wantAdmissionRefused(t, a.AdmitPlacement(context.Background(), "tenant-a", "host-b"))
+			refused := wantAdmissionRefused(t, a.AdmitPlacement(context.Background(), "tenant-a", "host-b", nil))
 			if len(refused.Refusals) != 1 || refused.Refusals[0].Reason != tc.want {
 				t.Fatalf("refusals = %+v, want one %s", refused.Refusals, tc.want)
 			}
@@ -151,19 +174,19 @@ func TestPlacementAdmission_AnUnknownHostIsRefused(t *testing.T) {
 		"tenant-a": {admissionNode("tenant-a", "n1", "host-b", 4, now)},
 	}}
 	a := newTestPlacementAdmission(t, registry, staticLoad{}, now)
-	refused := wantAdmissionRefused(t, a.AdmitPlacement(context.Background(), "tenant-a", "host-z"))
+	refused := wantAdmissionRefused(t, a.AdmitPlacement(context.Background(), "tenant-a", "host-z", nil))
 	if refused.Reason != "no registered node" || len(refused.Refusals) != 0 {
 		t.Fatalf("refused = %+v, want no registered node", refused)
 	}
-	wantAdmissionRefused(t, a.AdmitPlacement(context.Background(), "tenant-a", ""))
-	wantAdmissionRefused(t, a.AdmitPlacement(context.Background(), "", "host-b"))
+	wantAdmissionRefused(t, a.AdmitPlacement(context.Background(), "tenant-a", "", nil))
+	wantAdmissionRefused(t, a.AdmitPlacement(context.Background(), "", "host-b", nil))
 }
 
 func TestPlacementAdmission_ARegistryErrorIsARefusal(t *testing.T) {
 	t.Parallel()
 	boom := errors.New("registry down")
 	a := newTestPlacementAdmission(t, &erroringFleetRegistry{err: boom}, staticLoad{}, time.Now())
-	err := a.AdmitPlacement(context.Background(), "tenant-a", "host-b")
+	err := a.AdmitPlacement(context.Background(), "tenant-a", "host-b", nil)
 	wantAdmissionRefused(t, err)
 	if !errors.Is(err, boom) {
 		t.Fatalf("AdmitPlacement = %v, want it to carry the registry's error", err)
@@ -180,11 +203,11 @@ func TestPlacementAdmission_AnotherTenantsNodeNeverAdmits(t *testing.T) {
 		"tenant-b": {admissionNode("tenant-b", "n1", "host-b", 4, now)},
 	}}
 	a := newTestPlacementAdmission(t, registry, staticLoad{}, now)
-	refused := wantAdmissionRefused(t, a.AdmitPlacement(context.Background(), "tenant-a", "host-b"))
+	refused := wantAdmissionRefused(t, a.AdmitPlacement(context.Background(), "tenant-a", "host-b", nil))
 	if refused.Reason != "no registered node" {
 		t.Fatalf("refused = %+v, want no registered node", refused)
 	}
-	if err := a.AdmitPlacement(context.Background(), "tenant-b", "host-b"); err != nil {
+	if err := a.AdmitPlacement(context.Background(), "tenant-b", "host-b", nil); err != nil {
 		t.Fatalf("tenant-b AdmitPlacement = %v, want admitted", err)
 	}
 }

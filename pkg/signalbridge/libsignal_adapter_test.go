@@ -21,6 +21,7 @@ import (
 	"github.com/jeremyhahn/go-libsignal/pkg/keys/identity"
 	"github.com/jeremyhahn/go-libsignal/pkg/protocol"
 	"github.com/jeremyhahn/go-libsignal/pkg/state/store"
+	"github.com/jeremyhahn/go-signal/pkg/messages"
 )
 
 // TestLibSignalAdapter_GenerateIdentityKeyPair produces a 64-byte
@@ -228,6 +229,34 @@ func (p *bundlePair) roundTrip(t *testing.T) {
 	}
 	if msg.Body != "hello bob" {
 		t.Fatalf("body: %q", msg.Body)
+	}
+
+	// Bob's answer runs in the established session. The server's envelope
+	// names such a message with its own ciphertext type.
+	answers, err := p.bob.Encrypt(context.Background(), SignalAccount{ACI: bobACI, DeviceID: 1}, OutboundMessage{
+		ConversationID: aliceACI,
+		Body:           "hello alice",
+		Timestamp:      12346,
+	}, nil)
+	if err != nil {
+		t.Fatalf("encrypt answer: %v", err)
+	}
+	if len(answers) != 1 || answers[0].EnvelopeType != int32(protocol.WHISPER_TYPE) {
+		t.Fatalf("answer = %+v, want one session message", answers)
+	}
+	answer, err := p.alice.Decrypt(context.Background(), SignalAccount{ACI: aliceACI, DeviceID: 1}, InboundEnvelope{
+		ID:             2,
+		Type:           int32(messages.EnvelopeTypeCiphertext),
+		SourceACI:      bobACI,
+		SourceDeviceID: 1,
+		Content:        answers[0].Content,
+		Timestamp:      answers[0].Timestamp,
+	})
+	if err != nil {
+		t.Fatalf("decrypt answer: %v", err)
+	}
+	if answer.Body != "hello alice" {
+		t.Fatalf("answer body: %q", answer.Body)
 	}
 }
 

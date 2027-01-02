@@ -516,6 +516,15 @@ type ProjectBinding struct {
 	// every transport carries this field.
 	Hooks HookConfig `json:"hooks,omitempty"`
 
+	// Autonomy is the project's autonomy tier: how far the pipeline takes a
+	// reviewed change on its own. Empty merges it, as AutonomyMerge does.
+	//
+	// A bind replaces the whole record, so a bind without a tier clears it,
+	// and every transport carries this field: one that dropped it would let a
+	// project held at review merge again. Project.Autonomous stays the switch
+	// that turns the pipeline on or off.
+	Autonomy AutonomyTier `json:"autonomy,omitempty"`
+
 	// Epoch identifies this binding of the project: the store draws it at
 	// random when the project is bound, keeps it across updates, and draws a
 	// new one when the project is bound again after an unbind. A reviewer
