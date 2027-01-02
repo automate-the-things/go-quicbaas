@@ -22,7 +22,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
+	schedulerstorage "github.com/jeremyhahn/go-quicbaas/pkg/scheduler/storage/quicbaas"
 )
 
 // =============================================================================
@@ -127,6 +129,50 @@ func TestQuicBaaS_Close_SchedulerStopTimeout(t *testing.T) {
 }
 
 // closeCountingCache is a cache whose Close fails; it counts the calls.
+// TestQuicBaaS_Close_SchedulerNeverStarted: an engine that never ran left
+// nothing running, so Close has no stop to report. The stop is still recorded.
+func TestQuicBaaS_Close_SchedulerNeverStarted(t *testing.T) {
+	for name, withLogger := range map[string]bool{"logger": true, "nil logger": false} {
+		t.Run(name, func(t *testing.T) {
+			engine := scheduler.New(rotationSchedulerConfig(), schedulerstorage.NewStorage(kvstore.NewMemory()))
+			db := &quicBaaS{schedulerEngine: engine}
+			if withLogger {
+				db.logger = createTestLogger(t)
+			}
+
+			require.NoError(t, db.Close())
+			assert.True(t, db.closed)
+			assert.Error(t, engine.Start(context.Background()), "a closed service's engine must not start")
+		})
+	}
+}
+
+// TestQuicBaaS_Close_SchedulerAlreadyStopped: an engine its owner stopped
+// before Close is not a failed stop.
+func TestQuicBaaS_Close_SchedulerAlreadyStopped(t *testing.T) {
+	engine := scheduler.New(rotationSchedulerConfig(), schedulerstorage.NewStorage(kvstore.NewMemory()))
+	require.NoError(t, engine.Start(context.Background()))
+	require.NoError(t, engine.Stop(context.Background()))
+	db := &quicBaaS{logger: createTestLogger(t), schedulerEngine: engine}
+
+	require.NoError(t, db.Close())
+	assert.True(t, db.closed)
+}
+
+// TestQuicBaaS_Close_SchedulerOtherCode: only the "stopped" code is exempt; a
+// scheduler error with another code is reported.
+func TestQuicBaaS_Close_SchedulerOtherCode(t *testing.T) {
+	stopErr := &scheduler.SchedulerError{Code: "OTHER", Op: "Stop", Message: "scheduler is not running"}
+	db := &quicBaaS{schedulerEngine: &closeTestSchedulerEngine{
+		stopFn: func(context.Context) error { return stopErr },
+	}}
+
+	var unclosed *api.ShutdownError
+	require.ErrorAs(t, db.Close(), &unclosed)
+	require.Len(t, unclosed.Errors, 1)
+	assert.ErrorIs(t, unclosed.Errors[0], stopErr)
+}
+
 type closeCountingCache struct {
 	*kvAuthCacheMock
 	err    error

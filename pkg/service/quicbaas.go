@@ -5711,15 +5711,23 @@ func (s *quicBaaS) Close() error {
 	var errs []error
 
 	// Stop scheduler first to prevent new job executions. A scheduler that
-	// did not stop is reported, and the rest is closed all the same.
+	// did not stop is reported, and the rest is closed all the same. One that
+	// never ran or was already stopped left nothing running: that is no failure.
 	if s.schedulerEngine != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := s.schedulerEngine.Stop(ctx); err != nil {
-			if s.logger != nil {
-				s.logger.Warnf("Failed to stop scheduler gracefully: %v", err)
+			var schedErr *scheduler.SchedulerError
+			if stderrors.As(err, &schedErr) && schedErr.Code == scheduler.ErrCodeSchedulerStopped {
+				if s.logger != nil {
+					s.logger.Debugf("Scheduler was not running at close: %v", err)
+				}
+			} else {
+				if s.logger != nil {
+					s.logger.Warnf("Failed to stop scheduler gracefully: %v", err)
+				}
+				errs = append(errs, &api.OperationFailedError{Operation: "stop scheduler", Cause: err})
 			}
-			errs = append(errs, &api.OperationFailedError{Operation: "stop scheduler", Cause: err})
 		}
 	}
 
