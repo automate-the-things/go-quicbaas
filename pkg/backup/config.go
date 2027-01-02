@@ -125,3 +125,54 @@ func (c *Config) WithDefaults() *Config {
 
 	return &cfg
 }
+
+// storageSetting is the set of names one store setting is accepted under. The
+// first is the documented one, which errors use.
+type storageSetting []string
+
+var (
+	storageBucket    = storageSetting{"bucket"}
+	storageAccessKey = storageSetting{"access_key", "access_key_id", "accessKey"}
+	storageSecretKey = storageSetting{"secret_key", "secret_access_key", "secretKey"}
+)
+
+// requiredStorageSettings lists, per store type, the settings without which
+// the store cannot be used.
+var requiredStorageSettings = map[string][]storageSetting{
+	"local": {{"path"}},
+	"s3":    {storageBucket, {"region"}},
+	"minio": {{"endpoint"}, storageBucket, storageAccessKey, storageSecretKey},
+	"gcs":   {storageBucket},
+	"azure": {
+		{"container", "container_name", "containerName"},
+		{"account_name", "accountName"},
+		{"account_key", "accountKey"},
+	},
+}
+
+// isSet reports whether settings holds a value under any of the names.
+func (b storageSetting) isSet(settings map[string]string) bool {
+	for _, name := range b {
+		if settings[name] != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// MissingStorageSetting returns the documented name of the first setting the
+// store type requires that has no value in settings under any of its names,
+// or "" when none is missing or the store type is unknown.
+func MissingStorageSetting(storeType string, settings map[string]string) string {
+	required := requiredStorageSettings[storeType]
+	if storeType == "s3" && (storageAccessKey.isSet(settings) || storageSecretKey.isSet(settings)) {
+		// S3 takes both static keys, or neither and the AWS credential chain.
+		required = []storageSetting{storageBucket, {"region"}, storageAccessKey, storageSecretKey}
+	}
+	for _, setting := range required {
+		if !setting.isSet(settings) {
+			return setting[0]
+		}
+	}
+	return ""
+}
