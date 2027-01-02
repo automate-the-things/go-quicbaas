@@ -115,6 +115,14 @@ type DynamicClientRequest struct {
 	SoftwareStatement string `json:"software_statement,omitempty"`
 }
 
+// keySet returns the client's JWK Set, "" when the request has none.
+func (r *DynamicClientRequest) keySet() string {
+	if string(r.JWKS) == "null" {
+		return ""
+	}
+	return string(r.JWKS)
+}
+
 // DynamicClientResponse represents an RFC 7591 Dynamic Client Registration response.
 type DynamicClientResponse struct {
 	// ClientID is the unique client identifier issued by the server
@@ -152,6 +160,9 @@ type DynamicClientResponse struct {
 	JWKSURI                 string   `json:"jwks_uri,omitempty"`
 	SoftwareID              string   `json:"software_id,omitempty"`
 	SoftwareVersion         string   `json:"software_version,omitempty"`
+
+	// JWKS is the registered JWK Set with the client's certificates.
+	JWKS json.RawMessage `json:"jwks,omitempty"`
 }
 
 // DCRError represents an RFC 7591 Dynamic Client Registration error.
@@ -179,6 +190,10 @@ const (
 // returned for every RFC 7592 authorization failure. Distinguishing "unknown
 // client" from "wrong token" would turn the endpoint into a client-id oracle.
 const dcrInvalidTokenDescription = "invalid registration access token"
+
+// dcrConflictDescription answers an update that lost its guarded write to
+// another change of the client on every try. It names no storage detail.
+const dcrConflictDescription = "the client changed during the update; nothing was written, send the update again"
 
 // RegisterDynamicClient handles POST /oauth2/register for Dynamic Client
 // Registration (RFC 7591).
@@ -224,6 +239,8 @@ func (h *IAMHandler) RegisterDynamicClient(w http.ResponseWriter, r *http.Reques
 
 		// Register validates the method and defaults it to client_secret_basic.
 		TokenEndpointAuthMethod: req.TokenEndpointAuthMethod,
+		JWKSURI:                 req.JWKSURI,
+		JWKS:                    req.keySet(),
 	}
 
 	// Set defaults
@@ -262,7 +279,8 @@ func (h *IAMHandler) RegisterDynamicClient(w http.ResponseWriter, r *http.Reques
 		Contacts:                req.Contacts,
 		TOSURI:                  req.TOSURI,
 		PolicyURI:               req.PolicyURI,
-		JWKSURI:                 req.JWKSURI,
+		JWKSURI:                 app.JWKSURI,
+		JWKS:                    json.RawMessage(app.JWKS),
 		SoftwareID:              req.SoftwareID,
 		SoftwareVersion:         req.SoftwareVersion,
 	}
@@ -524,12 +542,19 @@ func respondDCRError(w http.ResponseWriter, statusCode int, errorCode, descripti
 
 // respondDCRAppError maps an AppManager register or update error to its RFC
 // 7591 answer. A metadata refusal is the client's: 400 invalid_client_metadata
-// with the refusal's message. Anything else is the server's: 500 server_error
-// with a generic description, so no storage or platform detail leaks.
+// with the refusal's message. An update that lost its guarded write to
+// another change on every try is a conflict: 409 with a fixed description.
+// Anything else is the server's: 500 server_error with a generic description,
+// so no storage or platform detail leaks.
 func respondDCRAppError(w http.ResponseWriter, err error) {
 	var metadataErr *iam.AppMetadataError
 	if errors.As(err, &metadataErr) {
 		respondDCRError(w, http.StatusBadRequest, DCRErrorInvalidClientMetadata, metadataErr.Error())
+		return
+	}
+	var conflictErr *iam.AppUpdateConflictError
+	if errors.As(err, &conflictErr) {
+		respondDCRError(w, http.StatusConflict, ErrConflict, dcrConflictDescription)
 		return
 	}
 	respondDCRError(w, http.StatusInternalServerError, ErrServerError, "client registration failed")
@@ -608,6 +633,8 @@ func (h *IAMHandler) GetDynamicClient(w http.ResponseWriter, r *http.Request) {
 		GrantTypes:              app.GrantTypes,
 		ResponseTypes:           app.ResponseTypes,
 		ClientName:              app.Name,
+		JWKSURI:                 app.JWKSURI,
+		JWKS:                    json.RawMessage(app.JWKS),
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -665,9 +692,30 @@ func (h *IAMHandler) UpdateDynamicClient(w http.ResponseWriter, r *http.Request)
 	if req.TokenEndpointAuthMethod != "" {
 		opts.TokenEndpointAuthMethod = &req.TokenEndpointAuthMethod
 	}
+	// RFC 7592 §2.2: the PUT carries the client's whole metadata, so the
+	// certificates it names replace the registered ones and an omitted field
+	// removes its value. A certificate that is no longer sent is no longer
+	// authorized. (The management API keeps partial updates.)
+	jwks := req.keySet()
+	opts.JWKS = &jwks
+	opts.JWKSURI = &req.JWKSURI
+	method := req.TokenEndpointAuthMethod
+	if method == "" {
+		method = current.TokenEndpointAuthMethod
+	}
+	if method == iam.AuthMethodSelfSignedTLSClientAuth && jwks == "" && req.JWKSURI == "" {
+		respondDCRError(w, http.StatusBadRequest, DCRErrorInvalidClientMetadata,
+			"token_endpoint_auth_method "+iam.AuthMethodSelfSignedTLSClientAuth+" requires jwks or jwks_uri")
+		return
+	}
 
-	// Update the application, scoped to the tenant that owns it.
-	app, err := appManager.UpdateAppInTenant(ctx, current.TenantID, clientID, opts)
+	// Update the application, scoped to the tenant that owns it, as the
+	// client's own update. A client registered with a certificate holds no
+	// secret: its own switch to a method that needs one would lock it out.
+	// UpdateAppByClient refuses it on the record its guarded write replaces,
+	// so a method changed meanwhile is the one decided on; an administrator
+	// can change the method and then rotate the secret.
+	app, err := appManager.UpdateAppByClient(ctx, current.TenantID, clientID, opts)
 	if err != nil {
 		respondDCRAppError(w, err)
 		return
@@ -698,7 +746,8 @@ func (h *IAMHandler) UpdateDynamicClient(w http.ResponseWriter, r *http.Request)
 		Contacts:                req.Contacts,
 		TOSURI:                  req.TOSURI,
 		PolicyURI:               req.PolicyURI,
-		JWKSURI:                 req.JWKSURI,
+		JWKSURI:                 app.JWKSURI,
+		JWKS:                    json.RawMessage(app.JWKS),
 		SoftwareID:              req.SoftwareID,
 		SoftwareVersion:         req.SoftwareVersion,
 	}

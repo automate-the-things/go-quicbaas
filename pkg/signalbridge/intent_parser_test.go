@@ -189,3 +189,16 @@ func assertEq(t *testing.T, want, got string) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+// TestSplitFirstToken holds what is trimmed and what is not.
+func TestSplitFirstToken(t *testing.T) {
+	for _, tc := range []struct{ in, first, rest string }{
+		{"", "", ""},
+		{"help", "help", ""},
+		{" \tspawn  claude \n", "spawn", "  claude \n"},
+	} {
+		if first, rest := splitFirstToken(tc.in); first != tc.first || rest != tc.rest {
+			t.Errorf("splitFirstToken(%q) = %q, %q, want %q, %q", tc.in, first, rest, tc.first, tc.rest)
+		}
+	}
+}
