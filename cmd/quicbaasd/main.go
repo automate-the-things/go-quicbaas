@@ -146,28 +146,35 @@ Examples:
 		Short: "Start as multi-node Raft cluster member",
 		Long: `Start QuicBaaS as a member of a multi-node Raft cluster.
 
-This is the production mode with full distributed consensus. Nodes discover
-each other using the configured discovery method (multicast by default).
+This is the production mode with full distributed consensus.
 
-Discovery methods:
-  - multicast  Zero-config LAN discovery via UDP multicast (default)
-  - static     Fixed peer list via --join-addresses
+The members of the cluster come from QUICBAAS_RAFT_JOIN_ADDRESSES (or
+raft.join_addresses in the config file): one id=host:port entry for each
+member, this node included, and the same list on every node. Without such an
+entry the node starts as a cluster of one, whatever the discovery method is.
+The nodes of one cluster also share raft.deployment_id, and each names the
+others in QUICBAAS_RAFT_MEMBER_IDENTITIES.
+
+Discovery methods (none of them adds a member):
+  - multicast  LAN discovery via UDP multicast (default)
+  - static     Fixed peer list; --join-addresses names only these peers
   - dns        DNS SRV record lookup
-  - kubernetes Uses the static peer list
+  - kubernetes Same as static, without --join-addresses
 
 Examples:
   # Start with multicast discovery (default)
   quicbaasd node --node-id 1
 
-  # Start with static peer list
-  quicbaasd node --node-id 1 --discovery static \
-    --join-addresses "192.0.2.2:63001,192.0.2.3:63002"
+  # Start member 1 of a static cluster of three
+  QUICBAAS_RAFT_JOIN_ADDRESSES="1=192.0.2.1:63000,2=192.0.2.2:63000,3=192.0.2.3:63000" \
+    quicbaasd node --node-id 1 --raft-address 192.0.2.1:63000 --discovery static
 
   # Start with DNS discovery
   quicbaasd node --node-id 1 --discovery dns
 
-  # Start on Kubernetes with the static peer list
-  quicbaasd node --node-id 1 --discovery kubernetes`,
+  # Start member 1 of a cluster of three on Kubernetes
+  QUICBAAS_RAFT_JOIN_ADDRESSES="1=192.0.2.1:63000,2=192.0.2.2:63000,3=192.0.2.3:63000" \
+    quicbaasd node --node-id 1 --raft-address 192.0.2.1:63000 --discovery kubernetes`,
 		RunE: runNode,
 	}
 
@@ -216,7 +223,7 @@ func init() {
 
 	// Discovery flags for node command only.
 	nodeCmd.Flags().StringVar(&discoveryType, "discovery", "multicast", "discovery method (multicast|static|dns|kubernetes)")
-	nodeCmd.Flags().StringVar(&joinAddresses, "join-addresses", "", "comma-separated peer addresses for static discovery")
+	nodeCmd.Flags().StringVar(&joinAddresses, "join-addresses", "", "comma-separated peers of the static discovery; adds no cluster member, QUICBAAS_RAFT_JOIN_ADDRESSES does")
 
 	// Bind flags to viper.
 	_ = viper.BindPFlag("logging.level", rootCmd.PersistentFlags().Lookup("log-level"))
