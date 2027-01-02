@@ -6596,6 +6596,15 @@ IT_BUILD_SERVICES := integration-test
 # make integration-images always has.
 IT_NODE_IMAGE ?= build
 
+# IT_TEST_ARCHIVE names a file the test-runner image is written to, as a docker
+# archive, in place of the daemon (#4661): a docker-container builder would
+# export the image, load it into the daemon, and a docker save would write it
+# out once more. Empty, compose builds the image into the daemon. The build is
+# the compose file's own: its context, Dockerfile, build arg, gocache context
+# and gomodauth secret. Writing an archive needs such a builder (docker buildx
+# create) or a daemon with the containerd image store.
+IT_TEST_ARCHIVE ?=
+
 .PHONY: it-fixture-tags
 it-fixture-tags: ## Print the fixture images' handover tags (#3463), as CI saves them with the test-runner image
 	@echo $(IT_FIXTURE_TAGS)
@@ -6607,10 +6616,21 @@ ifneq ($(IT_NODE_IMAGE),skip)
 endif
 	@$(MAKE) --no-print-directory it-fixtures
 	@$(MAKE) --no-print-directory stage-gomodauth
+ifneq ($(strip $(IT_TEST_ARCHIVE)),)
+	@set -o pipefail; \
+	trap '$(GOMODAUTH_CLEAR)' EXIT; \
+	echo "$(YELLOW)Building $(IT_TEST_IMAGE) into $(IT_TEST_ARCHIVE) (build tags: $(INTEGRATION_BUILD_TAGS))...$(NC)"; \
+	$(DOCKER) buildx build -f test/integration/Dockerfile -t "$(IT_TEST_IMAGE)" \
+		--build-arg BUILD_TAGS="$(strip $(INTEGRATION_BUILD_TAGS))" \
+		--build-context gocache='$(IT_GOCACHE_DIR)' \
+		--secret id=gomodauth,src='$(GOMODAUTH_ENV)' \
+		--output "type=docker,dest=$(IT_TEST_ARCHIVE),compression=gzip,compression-level=1" .
+else
 	@set -o pipefail; \
 	trap '$(GOMODAUTH_CLEAR)' EXIT; \
 	echo "$(YELLOW)Building $(IT_TEST_IMAGE) (build tags: $(INTEGRATION_BUILD_TAGS))...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $(COMPOSE_PROJECT_INTEGRATION) -f test/integration/docker-compose.integration.yml build --build-arg BUILD_TAGS="$(strip $(INTEGRATION_BUILD_TAGS))" $(IT_BUILD_SERVICES)
+endif
 
 # The fixture images under their handover tags (#3463), as integration-images
 # leaves them. A self-hosted CI shard that takes the run's test-runner image

@@ -498,7 +498,7 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		if strings.HasPrefix(s.Uses, downloadPin) && s.With["name"] == downloadName && strings.Contains(s.If, hosted) {
 			download = i
 		}
-		if strings.Contains(s.Run, "it-test.tar.gz") && strings.Contains(s.Run, "docker load") &&
+		if strings.Contains(s.Run, "handoff-it-test/it-*.tar") && strings.Contains(s.Run, "docker load -i ") &&
 			strings.Contains(s.Run, `docker tag "$SRC_TEST_IMAGE" "$IT_TEST_IMAGE"`) &&
 			strings.Contains(s.Run, `echo "IT_PREBUILT=1" >> "$GITHUB_ENV"`) && strings.Contains(s.If, hosted) {
 			load = i
@@ -517,7 +517,7 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		t.Errorf("integration does not download artifact %q with %s on a hosted runner", downloadName, downloadPin)
 	}
 	if load < 0 {
-		t.Error("integration does not load it-test.tar.gz, tag it as $IT_TEST_IMAGE and set IT_PREBUILT=1 on a hosted runner")
+		t.Error("integration does not load the artifact's it-*.tar files, tag the image as $IT_TEST_IMAGE and set IT_PREBUILT=1 on a hosted runner")
 	}
 	if run < 0 {
 		t.Errorf("integration does not run %s with IT_TEST_IMAGE=\"$IT_TEST_IMAGE\"", shardMake)
@@ -699,13 +699,16 @@ func TestCISelfHostedShardLoadsTestRunnerImage(t *testing.T) {
 
 	for _, c := range []struct {
 		name, once string
+		files      []string
 		loadRC     string
 		wantDocker string
 		wantOK     bool
 	}{
-		{"this job loads", `shift 3; exec "$@"`, "0", "load\ntag src:1 run:tt\nimage rm src:1\n", true},
-		{"another job loaded", `exit 0`, "0", "", true},
-		{"the load fails", `shift 3; exec "$@"`, "1", "load\n", false},
+		{"this job loads", `shift 3; exec "$@"`, []string{"it-test.tar.gz"}, "0", "load -i it-test.tar.gz\ntag src:1 run:tt\nimage rm src:1\n", true},
+		{"this job loads an archive and the fixtures", `shift 3; exec "$@"`, []string{"it-test.tar", "it-fixtures.tar.gz"}, "0", "load -i it-test.tar\nload -i it-fixtures.tar.gz\ntag src:1 run:tt\nimage rm src:1\n", true},
+		{"another job loaded", `exit 0`, []string{"it-test.tar.gz"}, "0", "", true},
+		{"the load fails", `shift 3; exec "$@"`, []string{"it-test.tar", "it-fixtures.tar.gz"}, "1", "load -i it-test.tar\n", false},
+		{"the artifact holds no archive", `shift 3; exec "$@"`, []string{"README"}, "0", "", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -720,9 +723,10 @@ func TestCISelfHostedShardLoadsTestRunnerImage(t *testing.T) {
 				}
 			}
 			write(0o755, "#!/bin/bash\necho \"$*\" | head -n 1 >> \"$CALLS.once\"\n"+c.once+"\n", "scripts", "ci-image-once.sh")
-			write(0o755, "#!/bin/bash\necho \"$*\" >> \"$CALLS\"\n[ \"$1\" != load ] || { cat > /dev/null; exit \"$LOAD_RC\"; }\n", "bin", "docker")
-			write(0o755, "#!/bin/bash\n[ \"$1\" = -c ] && exec cat \"$2\"\n", "bin", "gunzip")
-			write(0o600, "image", "tmp", "handoff-it-test", "it-test.tar.gz")
+			write(0o755, loadStubDocker, "bin", "docker")
+			for _, f := range c.files {
+				write(0o600, "image", "tmp", "handoff-it-test", f)
+			}
 			calls := filepath.Join(dir, "calls")
 			cmd := exec.Command("bash", "-e", "-c", ls.Run)
 			cmd.Dir = dir
@@ -733,8 +737,8 @@ func TestCISelfHostedShardLoadsTestRunnerImage(t *testing.T) {
 				t.Errorf("the load step ended with %v; want success %v\n%s", err, c.wantOK, out)
 			}
 			got, _ := os.ReadFile(calls)
-			if string(got) != c.wantDocker {
-				t.Errorf("docker calls %q; want %q", got, c.wantDocker)
+			if calls := strings.ReplaceAll(string(got), filepath.Join(dir, "tmp", "handoff-it-test")+"/", ""); calls != c.wantDocker {
+				t.Errorf("docker calls %q; want %q", calls, c.wantDocker)
 			}
 			once, _ := os.ReadFile(calls + ".once")
 			if !strings.HasPrefix(string(once), "build run:tt -- ") || strings.Count(string(once), "\n") != 1 {
@@ -744,6 +748,225 @@ func TestCISelfHostedShardLoadsTestRunnerImage(t *testing.T) {
 				t.Errorf("the downloaded file is still there (%v)", err)
 			}
 		})
+	}
+}
+
+// loadStubDocker is a docker that records its calls in $CALLS and ends a load
+// with $LOAD_RC.
+const loadStubDocker = "#!/bin/bash\necho \"$*\" >> \"$CALLS\"\n[ \"$1\" != load ] || exit \"$LOAD_RC\"\n"
+
+// ciRunStep is the part of a ci.yml step the tests below run or check.
+type ciRunStep struct {
+	ID   string         `yaml:"id"`
+	Name string         `yaml:"name"`
+	Uses string         `yaml:"uses"`
+	Run  string         `yaml:"run"`
+	With map[string]any `yaml:"with"`
+}
+
+// ciRunSteps returns the steps of a ci.yml job.
+func ciRunSteps(t *testing.T, job string) []ciRunStep {
+	t.Helper()
+	var wf struct {
+		Jobs map[string]struct {
+			Steps []ciRunStep `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(readCI(t), &wf); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	return wf.Jobs[job].Steps
+}
+
+// writeStubs writes each file of stubs, executable, under dir.
+func writeStubs(t *testing.T, dir string, stubs map[string]string) {
+	t.Helper()
+	for name, body := range stubs {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestCIHostedShardLoadsEveryArchive runs a hosted shard's load step against a
+// stub docker (#4661): it loads every archive of the artifact, whether the
+// image and the fixtures come in one file or in two, and fails on none.
+func TestCIHostedShardLoadsEveryArchive(t *testing.T) {
+	var load ciRunStep
+	for _, s := range ciRunSteps(t, "integration") {
+		if s.Name == "Take the run's test-runner image (#3002)" {
+			load = s
+		}
+	}
+	if load.Run == "" {
+		t.Fatal("integration has no step that takes the run's test-runner image on a hosted runner")
+	}
+	const tagged = "tag src:1 shard:1\nimage rm src:1\n"
+	for _, c := range []struct {
+		name   string
+		files  []string
+		loadRC string
+		want   string
+		wantOK bool
+	}{
+		{"one file", []string{"it-test.tar.gz"}, "0", "load -i it-test.tar.gz\n" + tagged, true},
+		{"two files", []string{"it-test.tar", "it-fixtures.tar.gz"}, "0", "load -i it-test.tar\nload -i it-fixtures.tar.gz\n" + tagged, true},
+		{"the load fails", []string{"it-test.tar", "it-fixtures.tar.gz"}, "1", "load -i it-test.tar\n", false},
+		{"no archive", []string{"README"}, "0", "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			stubs := map[string]string{"bin/docker": loadStubDocker}
+			for _, f := range c.files {
+				stubs["tmp/handoff-it-test/"+f] = "image"
+			}
+			writeStubs(t, dir, stubs)
+			cmd := exec.Command("bash", "-e", "-c", load.Run)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"), "CALLS="+filepath.Join(dir, "calls"),
+				"LOAD_RC="+c.loadRC, "RUNNER_TEMP="+filepath.Join(dir, "tmp"), "GITHUB_ENV="+filepath.Join(dir, "env"),
+				"SRC_TEST_IMAGE=src:1", "IT_TEST_IMAGE=shard:1")
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != c.wantOK {
+				t.Errorf("the load step ended with %v; want success %v\n%s", err, c.wantOK, out)
+			}
+			got, _ := os.ReadFile(filepath.Join(dir, "calls"))
+			if calls := strings.ReplaceAll(string(got), filepath.Join(dir, "tmp", "handoff-it-test")+"/", ""); calls != c.want {
+				t.Errorf("docker calls %q; want %q", calls, c.want)
+			}
+			env, _ := os.ReadFile(filepath.Join(dir, "env"))
+			if (string(env) == "IT_PREBUILT=1\n") != c.wantOK {
+				t.Errorf("the load step wrote %q to $GITHUB_ENV; want IT_PREBUILT=1 after a load alone", env)
+			}
+		})
+	}
+}
+
+// TestCITestRunnerImageIsWrittenOnce runs the build, check and save steps of
+// integration-test-image against stubs (#4661). On a self-hosted runner the
+// build writes the image to the archive that is handed over, the address check
+// reads that archive, and docker save writes the fixtures alone. On a hosted
+// runner the daemon holds the image: the check reads it there and docker save
+// writes it with the fixtures. A finding of the check ends the job before the
+// upload, which takes the whole directory.
+func TestCITestRunnerImageIsWrittenOnce(t *testing.T) {
+	steps := ciRunSteps(t, "integration-test-image")
+	build, check, save, upload := -1, -1, -1, -1
+	for i, s := range steps {
+		switch {
+		case s.ID == "test-runner":
+			build = i
+		case strings.Contains(s.Run, "scripts/ci-image-history.sh"):
+			check = i
+		case s.ID == "save":
+			save = i
+		case strings.HasPrefix(s.Uses, "actions/upload-artifact@"):
+			upload = i
+		}
+	}
+	if build < 0 || check <= build || save <= check || upload <= save {
+		t.Fatalf("integration-test-image steps: build %d, address check %d, save %d, upload %d; want all four in this order", build, check, save, upload)
+	}
+	if w := steps[upload].With; w["path"] != "${{ runner.temp }}/handoff-it" || w["compression-level"] != 0 || w["if-no-files-found"] != "error" {
+		t.Errorf("integration-test-image uploads with %v; want the directory handoff-it, compression-level 0 and an error on no files", w)
+	}
+
+	for _, c := range []struct {
+		runner, historyRC, want, files string
+	}{
+		{"self-hosted", "0", "make archive=TMP/it-test.tar\nhistory --archive TMP/it-test.tar\ndocker save fixture:a fixture:b\n", "it-fixtures.tar.gz it-test.tar"},
+		{"github-hosted", "0", "make archive=\nhistory src:1\ndocker save src:1 fixture:a fixture:b\n", "it-test.tar.gz"},
+		{"self-hosted", "1", "make archive=TMP/it-test.tar\nhistory --archive TMP/it-test.tar\n", "it-test.tar"},
+		{"github-hosted", "1", "make archive=\nhistory src:1\n", ""},
+	} {
+		t.Run(c.runner+" check "+c.historyRC, func(t *testing.T) {
+			dir := t.TempDir()
+			writeStubs(t, dir, map[string]string{
+				"bin/docker": "#!/bin/bash\necho \"docker $*\" >> \"$CALLS\"\n",
+				"bin/make": "#!/bin/bash\ncase \"$*\" in\n'-s it-fixture-tags') echo fixture:a fixture:b ;;\n" +
+					"integration-images\\ *) echo \"make archive=${IT_TEST_ARCHIVE:-}\" >> \"$CALLS\"\n" +
+					"[ -z \"${IT_TEST_ARCHIVE:-}\" ] || echo image > \"$IT_TEST_ARCHIVE\" ;;\n*) exit 2 ;;\nesac\n",
+				"scripts/ci-image-history.sh": "#!/bin/bash\necho \"history $*\" >> \"$CALLS\"\nexit \"$HISTORY_RC\"\n",
+				"tmp/.keep":                   "",
+			})
+			handoff := filepath.Join(dir, "tmp", "handoff-it")
+			for _, i := range []int{build, check, save} {
+				cmd := exec.Command("bash", "-e", "-c", steps[i].Run)
+				cmd.Dir = dir
+				cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"), "CALLS="+filepath.Join(dir, "calls"),
+					"HISTORY_RC="+c.historyRC, "RUNNER_TEMP="+filepath.Join(dir, "tmp"), "RUNNER_ENVIRONMENT="+c.runner,
+					"GITHUB_OUTPUT="+filepath.Join(dir, "output"), "GITHUB_RUN_ATTEMPT=1",
+					"IT_TEST_IMAGE=src:1", "IT_PROJECT=p", "GO_BUILD_TAGS=x", "IT_TEST_ARCHIVE=")
+				out, err := cmd.CombinedOutput()
+				if i == check && c.historyRC != "0" {
+					if err == nil {
+						t.Errorf("step %q passes although the address check fails", steps[i].Name)
+					}
+					break
+				}
+				if err != nil {
+					t.Fatalf("step %q: %v\n%s", steps[i].Name, err, out)
+				}
+			}
+			got, _ := os.ReadFile(filepath.Join(dir, "calls"))
+			if calls := strings.ReplaceAll(string(got), handoff, "TMP"); calls != c.want {
+				t.Errorf("calls %q; want %q", calls, c.want)
+			}
+			entries, _ := os.ReadDir(handoff)
+			var files []string
+			for _, e := range entries {
+				files = append(files, e.Name())
+			}
+			if strings.Join(files, " ") != c.files {
+				t.Errorf("the hand-off directory holds %q; want %q", files, c.files)
+			}
+		})
+	}
+}
+
+// TestIntegrationImagesArchiveBuild proves make integration-images with
+// IT_TEST_ARCHIVE builds the test-runner image once, with buildx, into that
+// file and into no daemon, from the inputs the compose file gives the build
+// (#4661), and that without the variable compose builds it as before.
+func TestIntegrationImagesArchiveBuild(t *testing.T) {
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Fatal("make not installed")
+	}
+	dryRun := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("make", append([]string{"-n", "--no-print-directory", "IT_PROJECT=buildgates-it", "integration-images",
+			"IT_NODE_IMAGE=skip", "IT_TEST_IMAGE=buildgates-it-test:1", "MODULE_ENV_FILE=/tmp/buildgates-mod.env", "IT_GOCACHE_DIR=/tmp/buildgates-gocache"}, args...)...)
+		cmd.Dir = repoRoot
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("make -n integration-images %v: %v\n%s", args, err, out)
+		}
+		return strings.Join(shellLogicalLines(string(out)), "\n")
+	}
+	const composeBuild = "docker-compose.integration.yml build "
+
+	plain := dryRun()
+	if strings.Count(plain, composeBuild) != 1 || strings.Contains(plain, "buildx build") {
+		t.Errorf("make integration-images without IT_TEST_ARCHIVE does not build with compose alone:\n%s", lastLine(plain))
+	}
+	tags, services := integrationImagesBuild(t)
+	if len(services) != 1 {
+		t.Errorf("compose builds the services %v; IT_TEST_ARCHIVE holds one image, so it would leave the others unbuilt", services)
+	}
+
+	out := dryRun("IT_TEST_ARCHIVE=/tmp/x.tar")
+	if strings.Count(out, "docker buildx build ") != 1 || strings.Contains(out, composeBuild) {
+		t.Errorf("make integration-images IT_TEST_ARCHIVE=/tmp/x.tar does not build with one buildx build alone:\n%s", lastLine(out))
+	}
+	want := `docker buildx build -f test/integration/Dockerfile -t "buildgates-it-test:1" --build-arg BUILD_TAGS="` + tags + `"` +
+		` --build-context gocache='/tmp/buildgates-gocache' --secret id=gomodauth,src='/tmp/buildgates-mod.env'` +
+		` --output "type=docker,dest=/tmp/x.tar,compression=gzip,compression-level=1" .`
+	if line := lastLine(out); !strings.HasSuffix(line, want) {
+		t.Errorf("make integration-images IT_TEST_ARCHIVE=/tmp/x.tar ends with\n%s\nwant\n%s", line, want)
 	}
 }
 
