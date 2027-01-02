@@ -332,7 +332,7 @@ func (a *LibSignalAdapter) Encrypt(ctx context.Context, account SignalAccount, m
 // public key: the type byte ecc.DjbType and the key. ok is false for any
 // other form.
 func djbPublicBytes(b []byte) (key [32]byte, ok bool) {
-	if len(b) != 33 || b[0] != ecc.DjbType {
+	if len(b) != ecc.KeySize || b[0] != ecc.DjbType {
 		return key, false
 	}
 	copy(key[:], b[1:])
@@ -352,17 +352,14 @@ func (a *LibSignalAdapter) buildOutgoingSession(addr *protocol.SignalAddress, bu
 		a.serializer,
 	)
 
-	idkBytes, ok := djbPublicBytes(bundle.IdentityKey)
-	if !ok {
-		return newError(op, ErrKindProtocol, "bundle identity key must be 33 bytes with the type byte")
+	theirIdentity, err := decodePublicKey(op, "bundle identity key", bundle.IdentityKey)
+	if err != nil {
+		return err
 	}
-	theirIdentity := identity.NewKeyFromBytes(idkBytes, 0)
-
-	spkBytes, ok := djbPublicBytes(bundle.SignedPreKeyPub)
-	if !ok {
-		return newError(op, ErrKindProtocol, "signed prekey public must be 33 bytes with the type byte")
+	theirSigned, err := decodePublicKey(op, "signed prekey public", bundle.SignedPreKeyPub)
+	if err != nil {
+		return err
 	}
-	theirSigned := ecc.NewDjbECPublicKey(spkBytes)
 
 	var spkSig [64]byte
 	if len(bundle.SignedPreKeySig) != 64 {
@@ -372,12 +369,12 @@ func (a *LibSignalAdapter) buildOutgoingSession(addr *protocol.SignalAddress, bu
 
 	var preKeyID *optional.Uint32
 	var theirOneTime ecc.ECPublicKeyable
+	// A recipient that has run out of one-time pre-keys sends none.
 	if len(bundle.PreKeyPub) > 0 {
-		otBytes, ok := djbPublicBytes(bundle.PreKeyPub)
-		if !ok {
-			return newError(op, ErrKindProtocol, "one-time prekey public must be 33 bytes with the type byte")
+		theirOneTime, err = decodePublicKey(op, "one-time prekey public", bundle.PreKeyPub)
+		if err != nil {
+			return err
 		}
-		theirOneTime = ecc.NewDjbECPublicKey(otBytes)
 		preKeyID = &optional.Uint32{Value: bundle.PreKeyID}
 	}
 
@@ -401,7 +398,7 @@ func (a *LibSignalAdapter) buildOutgoingSession(addr *protocol.SignalAddress, bu
 		theirOneTime,
 		theirSigned,
 		spkSig,
-		identity.NewKey(theirIdentity.PublicKey()),
+		identity.NewKey(theirIdentity),
 		&optional.Uint32{Value: bundle.KyberPreKeyID},
 		kyberPub,
 		bundle.KyberPreKeySig,
@@ -410,6 +407,16 @@ func (a *LibSignalAdapter) buildOutgoingSession(addr *protocol.SignalAddress, bu
 		return wrapError(op, ErrKindProtocol, err, "process bundle")
 	}
 	return nil
+}
+
+// decodePublicKey decodes a serialized Curve25519 public key: the type byte
+// (ecc.DjbType) and the 32 key bytes. name is the key's name in the error.
+func decodePublicKey(op, name string, serialized []byte) (ecc.ECPublicKeyable, error) {
+	key, ok := djbPublicBytes(serialized)
+	if !ok {
+		return nil, newError(op, ErrKindProtocol, fmt.Sprintf("%s must be %d bytes with the type byte, got %d bytes", name, ecc.KeySize, len(serialized)))
+	}
+	return ecc.NewDjbECPublicKey(key), nil
 }
 
 // Decrypt implements ProtocolAdapter.

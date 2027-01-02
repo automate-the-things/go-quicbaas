@@ -169,7 +169,7 @@ quicbaas orchestrator job cancel job_abc123
 `workflow list` reads the `./workflows/` directory you run it in. Ctrl+C in
 `run` cancels the job.
 
-The lead agent is an [Agent or pool](../software-factory/agents.md) of the
+The lead agent is an [Agent or pool](../software-factory/engineering.md#agents) of the
 system tenant, set on the server:
 
 ```bash

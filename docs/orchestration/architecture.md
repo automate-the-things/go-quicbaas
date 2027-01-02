@@ -1478,7 +1478,7 @@ it cannot be one.
 - Bind-mount allowlist — [Bind-Mount Allowlist Reference](../agent-fleet/engineering.md#bind-mount-allowlist)
 - Image integrity (a separate axis) — [Container Trust](#container-trust)
 - Where the checkout physically lives, and what bounds it —
-  [Workspace Storage Tiers](../software-factory/storage-tiers.md)
+  [Workspace Storage Tiers](../software-factory/architecture.md#workspace-storage-tiers)
 
 ### The rule
 
