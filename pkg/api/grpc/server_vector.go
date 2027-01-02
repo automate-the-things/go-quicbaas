@@ -549,31 +549,8 @@ func (s *Server) GetVector(ctx context.Context, req *pb.GetVectorRequest) (*pb.G
 		}, nil
 	}
 
-	// Extract original ID before filtering metadata
-	originalID := ""
-	if resp.Metadata != nil {
-		if val, ok := resp.Metadata[MetadataKeyOriginalID]; ok {
-			originalID = fmt.Sprintf("%v", val)
-		}
-	}
-
-	// Convert metadata, filtering out internal keys
-	metadata := make(map[string]string)
-	if resp.Metadata != nil {
-		for k, v := range resp.Metadata {
-			// Filter out internal metadata keys
-			if k == MetadataKeyOriginalID {
-				continue
-			}
-			metadata[k] = fmt.Sprintf("%v", v)
-		}
-	}
-
-	// Use original string ID if found, otherwise format the numeric ID
-	vectorIDStr := originalID
-	if originalID == "" {
-		vectorIDStr = strconv.FormatUint(resp.ID, 10)
-	}
+	vectorIDStr := vectorWireID(resp.ID, resp.OriginalID, resp.Metadata)
+	metadata := vectorWireMetadata(resp.Metadata)
 
 	// Convert timestamps
 	var createdAt, updatedAt *timestamppb.Timestamp
@@ -860,31 +837,8 @@ func (s *Server) SearchSimilar(req *pb.SearchSimilarRequest, stream pb.VectorDB_
 	// Convert results
 	results := make([]*pb.SimilarityResult, 0, len(resp.Results))
 	for _, res := range resp.Results {
-		// Extract original ID before filtering metadata
-		originalID := ""
-		if res.Metadata != nil {
-			if val, ok := res.Metadata[MetadataKeyOriginalID]; ok {
-				originalID = fmt.Sprintf("%v", val)
-			}
-		}
-
-		// Convert metadata, filtering out internal keys
-		metadata := make(map[string]string)
-		if res.Metadata != nil {
-			for k, v := range res.Metadata {
-				// Filter out internal metadata keys
-				if k == MetadataKeyOriginalID {
-					continue
-				}
-				metadata[k] = fmt.Sprintf("%v", v)
-			}
-		}
-
-		// Use original string ID if found, otherwise format the numeric ID
-		vectorIDStr := originalID
-		if originalID == "" {
-			vectorIDStr = strconv.FormatUint(res.ID, 10)
-		}
+		vectorIDStr := vectorWireID(res.ID, res.OriginalID, res.Metadata)
+		metadata := vectorWireMetadata(res.Metadata)
 
 		rank, err := conv.SafeIntToInt32(res.Rank)
 		if err != nil {
@@ -998,31 +952,8 @@ func (s *Server) SearchByID(req *pb.SearchByIDRequest, stream pb.VectorDB_Search
 			continue
 		}
 
-		// Extract original ID before filtering metadata
-		originalID := ""
-		if res.Metadata != nil {
-			if val, ok := res.Metadata[MetadataKeyOriginalID]; ok {
-				originalID = fmt.Sprintf("%v", val)
-			}
-		}
-
-		// Convert metadata, filtering out internal keys
-		metadata := make(map[string]string)
-		if res.Metadata != nil {
-			for k, v := range res.Metadata {
-				// Filter out internal metadata keys
-				if k == MetadataKeyOriginalID {
-					continue
-				}
-				metadata[k] = fmt.Sprintf("%v", v)
-			}
-		}
-
-		// Use original string ID if found, otherwise format the numeric ID
-		vectorIDStr := originalID
-		if originalID == "" {
-			vectorIDStr = strconv.FormatUint(res.ID, 10)
-		}
+		vectorIDStr := vectorWireID(res.ID, res.OriginalID, res.Metadata)
+		metadata := vectorWireMetadata(res.Metadata)
 
 		rank, err := conv.SafeIntToInt32(res.Rank)
 		if err != nil {
@@ -1134,31 +1065,8 @@ func (s *Server) HybridSearch(req *pb.HybridSearchRequest, stream pb.VectorDB_Hy
 	// Convert results
 	results := make([]*pb.SimilarityResult, 0, len(resp.Results))
 	for _, res := range resp.Results {
-		// Extract original ID before filtering metadata
-		originalID := ""
-		if res.Metadata != nil {
-			if val, ok := res.Metadata[MetadataKeyOriginalID]; ok {
-				originalID = fmt.Sprintf("%v", val)
-			}
-		}
-
-		// Convert metadata, filtering out internal keys
-		metadata := make(map[string]string)
-		if res.Metadata != nil {
-			for k, v := range res.Metadata {
-				// Filter out internal metadata keys
-				if k == MetadataKeyOriginalID {
-					continue
-				}
-				metadata[k] = fmt.Sprintf("%v", v)
-			}
-		}
-
-		// Use original string ID if found, otherwise format the numeric ID
-		vectorIDStr := originalID
-		if originalID == "" {
-			vectorIDStr = strconv.FormatUint(res.ID, 10)
-		}
+		vectorIDStr := vectorWireID(res.ID, res.OriginalID, res.Metadata)
+		metadata := vectorWireMetadata(res.Metadata)
 
 		rank, err := conv.SafeIntToInt32(res.Rank)
 		if err != nil {
@@ -1267,31 +1175,8 @@ func (s *Server) SearchByMetadata(req *pb.SearchByMetadataRequest, stream pb.Vec
 	// Convert results
 	results := make([]*pb.VectorEntity, 0, len(resp.Results))
 	for _, vec := range resp.Results {
-		// Extract original ID before filtering metadata
-		originalID := ""
-		if vec.Metadata != nil {
-			if val, ok := vec.Metadata[MetadataKeyOriginalID]; ok {
-				originalID = fmt.Sprintf("%v", val)
-			}
-		}
-
-		// Convert metadata, filtering out internal keys
-		metadata := make(map[string]string)
-		if vec.Metadata != nil {
-			for k, v := range vec.Metadata {
-				// Filter out internal metadata keys
-				if k == MetadataKeyOriginalID {
-					continue
-				}
-				metadata[k] = fmt.Sprintf("%v", v)
-			}
-		}
-
-		// Use original string ID if found, otherwise format the numeric ID
-		vectorIDStr := originalID
-		if originalID == "" {
-			vectorIDStr = strconv.FormatUint(vec.ID, 10)
-		}
+		vectorIDStr := vectorWireID(vec.ID, vec.OriginalID, vec.Metadata)
+		metadata := vectorWireMetadata(vec.Metadata)
 
 		results = append(results, &pb.VectorEntity{
 			Id:        vectorIDStr,
@@ -1384,31 +1269,8 @@ func (s *Server) ListVectors(req *pb.ListVectorsRequest, stream pb.VectorDB_List
 	// Convert results
 	vectors := make([]*pb.VectorEntity, 0, len(resp.Results))
 	for _, vec := range resp.Results {
-		// Extract original ID before filtering metadata
-		originalID := ""
-		if vec.Metadata != nil {
-			if val, ok := vec.Metadata[MetadataKeyOriginalID]; ok {
-				originalID = fmt.Sprintf("%v", val)
-			}
-		}
-
-		// Convert metadata, filtering out internal keys
-		metadata := make(map[string]string)
-		if vec.Metadata != nil {
-			for k, v := range vec.Metadata {
-				// Filter out internal metadata keys
-				if k == MetadataKeyOriginalID {
-					continue
-				}
-				metadata[k] = fmt.Sprintf("%v", v)
-			}
-		}
-
-		// Use original string ID if found, otherwise format the numeric ID
-		vectorIDStr := originalID
-		if originalID == "" {
-			vectorIDStr = strconv.FormatUint(vec.ID, 10)
-		}
+		vectorIDStr := vectorWireID(vec.ID, vec.OriginalID, vec.Metadata)
+		metadata := vectorWireMetadata(vec.Metadata)
 
 		vectors = append(vectors, &pb.VectorEntity{
 			Id:        vectorIDStr,
@@ -2010,7 +1872,7 @@ func (s *Server) ImportVectors(stream pb.VectorAdmin_ImportVectorsServer) error 
 
 const (
 	// MetadataKeyOriginalID is the metadata key for storing original string IDs.
-	MetadataKeyOriginalID = "__original_id"
+	MetadataKeyOriginalID = service.MetadataKeyOriginalID
 )
 
 // equalityFilters turns the filters of a search request into the map the vector
@@ -2064,6 +1926,32 @@ func formatVectorID(id uint64, metadata map[string]string) string {
 	}
 	// Fall back to numeric representation
 	return strconv.FormatUint(id, 10)
+}
+
+// vectorWireID forms the ID a client sees: the text ID the vector was stored
+// under, or else its number.
+func vectorWireID(id uint64, originalID string, metadata map[string]interface{}) string {
+	if originalID != "" {
+		return originalID
+	}
+	if val, ok := metadata[MetadataKeyOriginalID]; ok {
+		if stored := fmt.Sprintf("%v", val); stored != "" {
+			return stored
+		}
+	}
+	return formatVectorID(id, nil)
+}
+
+// vectorWireMetadata converts the metadata of a vector for a client, without
+// the internal key of its text ID.
+func vectorWireMetadata(metadata map[string]interface{}) map[string]string {
+	result := make(map[string]string, len(metadata))
+	for k, v := range metadata {
+		if k != MetadataKeyOriginalID {
+			result[k] = fmt.Sprintf("%v", v)
+		}
+	}
+	return result
 }
 
 // storeOriginalID stores the original string ID in metadata if it's not numeric.
