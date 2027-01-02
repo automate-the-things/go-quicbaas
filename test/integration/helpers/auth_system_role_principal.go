@@ -17,6 +17,7 @@ package helpers
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -86,8 +87,9 @@ type systemRolePrincipal struct {
 // enroll has the bootstrap system admin enrol the user. The role is looked
 // up by name rather than derived: a cluster upgraded from an earlier release
 // keeps a system role under the ID it was first stored with. A user created
-// and then not activated is returned with the error, so the registry keeps
-// it for release to delete.
+// and then not activated is deleted again; when that delete fails too, the
+// user is returned with the error, so the registry keeps it for release to
+// delete.
 func (p systemRolePrincipal) enroll(ctx context.Context, baseURL string) (*enrolledPrincipal, error) {
 	tenantID := qrdbsdk.SystemTenantID
 	failed := func(step string, cause error) error {
@@ -103,11 +105,17 @@ func (p systemRolePrincipal) enroll(ctx context.Context, baseURL string) (*enrol
 	}
 	userID, certPEM, keyPEM, err := p.steps.enrollUser(ctx, baseURL, tenantID, p.user, roleID, bearer)
 	if err != nil {
-		var partial *enrolledPrincipal
+		// A user created and then not activated is deleted at once: left in
+		// place it holds the fixture's name and every new try collides.
+		cause := err
+		var leftover *enrolledPrincipal
 		if userID != "" {
-			partial = &enrolledPrincipal{tenantID: tenantID, userID: userID}
+			if derr := deleteSystemUser(ctx, baseURL, bearer, userID); derr != nil {
+				cause = errors.Join(err, failed("roll back user "+userID, derr))
+				leftover = &enrolledPrincipal{tenantID: tenantID, userID: userID}
+			}
 		}
-		return partial, failed("enroll PIV user with "+p.roleName+" role "+roleID, err)
+		return leftover, failed("enroll PIV user with "+p.roleName+" role "+roleID, cause)
 	}
 	return &enrolledPrincipal{tenantID: tenantID, userID: userID, certPEM: certPEM, keyPEM: keyPEM}, nil
 }

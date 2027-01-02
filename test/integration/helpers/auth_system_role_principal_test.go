@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -118,11 +119,52 @@ func TestSystemAdminOnlyRelease_DeletesTheEnrolledUser(t *testing.T) {
 	require.Len(t, f.deletes, 1, "a second release deletes nothing")
 }
 
-// A user created and then not activated is kept by the registry, and release
-// deletes it. A failed deletion is returned, fails the suite's exit code, and
-// keeps the user for the next release.
+// A user created and then not activated is deleted at once, so the next try
+// creates the user again under the same name instead of colliding with it.
+func TestSystemAdminOnlyEnroll_FailedActivationLeavesTheNameFreeForTheNextTry(t *testing.T) {
+	f := &fakeSecurityOfficerCluster{roles: adminRolesJSON(t, adminTestLegacyRoleID)}
+	baseURL := f.start(t)
+	activation := errors.New("activation refused")
+	nameTaken := errors.New("user name already exists")
+	const firstUserID = "user-sysadmin-not-activated"
+	user := qrdbsdk.SystemTenantID + "/" + firstUserID
+
+	p := fakeSystemAdminOnly(&fakeSOEnrollment{})
+	enrollUser, calls := p.steps.enrollUser, 0
+	p.steps.enrollUser = func(ctx context.Context, clusterURL, tenantID, principal, roleID, bearer string) (string, []byte, []byte, error) {
+		calls++
+		if calls == 1 {
+			return firstUserID, nil, nil, activation
+		}
+		if !slices.Contains(f.deletes, user) {
+			return "", nil, nil, nameTaken
+		}
+		return enrollUser(ctx, clusterURL, tenantID, principal, roleID, bearer)
+	}
+	login := func(context.Context, string, []byte, []byte) (string, int, error) {
+		return "admin-only-bearer", 300, nil
+	}
+	registry := newPrincipalRegistry(systemAdminOnlyName, p.enroll, login)
+
+	_, err := registry.bearer(context.Background(), baseURL)
+	require.ErrorIs(t, err, activation)
+	var authErr *PrincipalAuthError
+	require.ErrorAs(t, err, &authErr)
+	require.True(t, strings.HasPrefix(authErr.Step, "enroll PIV user"), "step %q", authErr.Step)
+
+	bearer, err := registry.bearer(context.Background(), baseURL)
+	require.NoError(t, err, "the second try creates the user again")
+	require.Equal(t, "admin-only-bearer", bearer)
+	require.Equal(t, []string{user}, f.deletes, "the user the first try left is deleted once")
+	require.Empty(t, registry.leftovers, "a deleted user is not kept for release")
+	require.Equal(t, adminTestUserID, registry.principals[baseURL].userID)
+}
+
+// A user created and then not activated, whose deletion failed too, is kept
+// by the registry, and release deletes it. A failed deletion is returned,
+// fails the suite's exit code, and keeps the user for the next release.
 func TestSystemAdminOnlyRelease_DeletesTheUserAPartialEnrolmentLeft(t *testing.T) {
-	f := &fakeSecurityOfficerCluster{roles: adminRolesJSON(t, adminTestLegacyRoleID), failDeletes: 1}
+	f := &fakeSecurityOfficerCluster{roles: adminRolesJSON(t, adminTestLegacyRoleID), failDeletes: 2}
 	baseURL := f.start(t)
 	activation := errors.New("activation refused")
 	p := fakeSystemAdminOnly(&fakeSOEnrollment{userID: adminTestUserID, err: activation})
@@ -131,19 +173,20 @@ func TestSystemAdminOnlyRelease_DeletesTheUserAPartialEnrolmentLeft(t *testing.T
 
 	_, err := registry.bearer(context.Background(), baseURL)
 	require.ErrorIs(t, err, activation)
+	require.ErrorContains(t, err, "roll back user "+adminTestUserID)
 	require.Empty(t, registry.principals)
 	require.Len(t, registry.leftovers[baseURL], 1, "the partly enrolled user is kept")
 	require.Equal(t, adminTestUserID, registry.leftovers[baseURL][0].userID)
-	require.Empty(t, f.deletes)
+	require.Equal(t, []string{user}, f.deletes, "the deletion was tried at once")
 
 	releaseErr := registry.releaseEach(context.Background(), "delete user", p.deleteEnrolled)
 	var authErr *PrincipalAuthError
 	require.ErrorAs(t, releaseErr, &authErr)
 	require.Equal(t, "delete user", authErr.Step)
-	require.Equal(t, []string{user}, f.deletes)
+	require.Equal(t, []string{user, user}, f.deletes)
 	require.Equal(t, 1, ExitCodeAfterSecurityOfficerRelease(0, releaseErr), "a failed deletion fails a passing suite")
 
 	require.NoError(t, registry.releaseEach(context.Background(), "delete user", p.deleteEnrolled))
-	require.Equal(t, []string{user, user}, f.deletes, "a failed release keeps the user for the next")
+	require.Equal(t, []string{user, user, user}, f.deletes, "a failed release keeps the user for the next")
 	require.Empty(t, registry.leftovers)
 }
