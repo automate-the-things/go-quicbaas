@@ -18,7 +18,9 @@ package iam_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"sync"
 	"testing"
@@ -431,7 +433,7 @@ func TestPEPPolicySync(t *testing.T) {
 	assert.True(t, response2.Allowed, "Access should be allowed after policy update")
 }
 
-// TestPEPPerformance benchmarks policy evaluation performance.
+// TestPEPPerformance measures what a policy check takes beyond a plain request.
 func TestPEPPerformance(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
@@ -481,29 +483,67 @@ func TestPEPPerformance(t *testing.T) {
 		"resource": "data/test.txt",
 	}
 
+	// The check is measured against a plain request of the same run. An elapsed
+	// time alone also holds the load of the host, the network and the server's
+	// request handling, so on a shared host it grows without a slower policy
+	// check. Each iteration therefore sends a liveness request, a public route
+	// that never reaches the policy engine, right next to the check, over the
+	// same client, and the limit applies to the median of the differences.
+	const livenessPath = "/api/v1/health/live"
+	measurePlain := func() time.Duration {
+		elapsed, _ := measureRequest(t, resolver, http.MethodGet, livenessPath, nil)
+		return elapsed
+	}
+	measureCheck := func() time.Duration {
+		elapsed, body := measureRequest(t, resolver, http.MethodPost, "/api/v1/iam/check", checkReq)
+		var response iam.CheckResponse
+		require.NoError(t, json.Unmarshal(body, &response))
+		require.True(t, response.Allowed, "the policy allows the read")
+		return elapsed
+	}
+
 	// Warm up
 	for i := 0; i < 10; i++ {
 		var response iam.CheckResponse
-		resolver.postJSON("/api/v1/iam/check", checkReq, &response)
+		require.NoError(t, resolver.postJSON("/api/v1/iam/check", checkReq, &response))
+		measurePlain()
 	}
 
-	// Measure performance
+	// Measure performance. The order alternates, so neither kind always goes
+	// first.
 	const iterations = 100
-	start := time.Now()
-	for i := 0; i < iterations; i++ {
-		var response iam.CheckResponse
-		err := resolver.postJSON("/api/v1/iam/check", checkReq, &response)
-		require.NoError(t, err)
+	pairs := make([]latencyPair, iterations)
+	for i := range pairs {
+		if i%2 == 0 {
+			pairs[i].plain = measurePlain()
+			pairs[i].check = measureCheck()
+		} else {
+			pairs[i].check = measureCheck()
+			pairs[i].plain = measurePlain()
+		}
 	}
-	duration := time.Since(start)
 
-	avgLatency := duration / iterations
-	t.Logf("Average policy evaluation latency: %v", avgLatency)
-	t.Logf("Total time for %d iterations: %v", iterations, duration)
+	latency := summarizeCheckLatency(pairs)
+	t.Logf("Over %d iterations: median plain request %v, median policy check %v, median difference %v, largest difference %v",
+		iterations, latency.medianPlain, latency.medianCheck, latency.medianDifference, latency.maxDifference)
+	assert.True(t, latency.withinLimit(),
+		"the policy check takes %v longer than a plain request, the limit is %v", latency.medianDifference, maxPolicyCheckLatency)
+}
 
-	// Target: < 5ms average (including HTTP overhead)
-	// In production, local PEP library would be < 5us
-	assert.Less(t, avgLatency, 10*time.Millisecond, "Average latency should be reasonable")
+// measureRequest sends one request without a retry and returns its elapsed
+// time, up to the end of the response body, and the body. A failed request
+// fails the test.
+func measureRequest(t *testing.T, tc *testCluster, method, path string, body interface{}) (time.Duration, []byte) {
+	t.Helper()
+	start := time.Now()
+	resp, err := tc.doHTTPRequest(method, path, body)
+	require.NoError(t, err, "%s %s", method, path)
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	elapsed := time.Since(start)
+	require.NoError(t, err, "%s %s", method, path)
+	require.Equal(t, http.StatusOK, resp.StatusCode, "%s %s: %s", method, path, data)
+	return elapsed, data
 }
 
 // TestPEPConcurrency tests concurrent policy checks.
