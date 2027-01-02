@@ -25,6 +25,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -285,5 +287,110 @@ func TestNodePackage_ImageRestartKeepsState(t *testing.T) {
 	}
 	if got := docker(t, dockerTimeout, "exec", n.container, "cat", n.adminCert()); got != adminCert {
 		t.Error("the restart issued a new administrator certificate; first boot ran again")
+	}
+}
+
+// manifestProbe returns the command of one probe of the Kubernetes manifest and
+// the CA file that command verifies the server against.
+func manifestProbe(t *testing.T, probe string) (command []string, caFile string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "deployments", "kubernetes", "statefulset.yaml"))
+	if err != nil {
+		t.Fatalf("read the manifest: %v", err)
+	}
+	type container map[string]any
+	var manifest struct {
+		Spec struct {
+			Template struct {
+				Spec struct {
+					Containers []container `yaml:"containers"`
+				} `yaml:"spec"`
+			} `yaml:"template"`
+		} `yaml:"spec"`
+	}
+	if err := yaml.Unmarshal(raw, &manifest); err != nil {
+		t.Fatalf("decode the manifest: %v", err)
+	}
+	containers := manifest.Spec.Template.Spec.Containers
+	if len(containers) != 1 {
+		t.Fatalf("the manifest has %d containers, want 1", len(containers))
+	}
+	text, err := yaml.Marshal(containers[0][probe])
+	if err != nil {
+		t.Fatalf("encode %s: %v", probe, err)
+	}
+	var decoded struct {
+		Exec struct {
+			Command []string `yaml:"command"`
+		} `yaml:"exec"`
+	}
+	if err := yaml.Unmarshal(text, &decoded); err != nil {
+		t.Fatalf("decode %s: %v", probe, err)
+	}
+	command = decoded.Exec.Command
+	for _, arg := range command {
+		if file, ok := strings.CutPrefix(arg, "SSL_CERT_FILE="); ok {
+			caFile = file
+		}
+	}
+	if len(command) == 0 || caFile == "" {
+		t.Fatalf("%s runs %q, want a command that names its CA file", probe, command)
+	}
+	return command, caFile
+}
+
+// TestNodePackage_ImageAnswersTheProbeWhileSealed: the startup and liveness
+// commands of the Kubernetes manifest, run in the released image, succeed while
+// the node waits for its operator and again once it has booted in full. They
+// fail as long as the CA they name does not verify the node's certificate.
+func TestNodePackage_ImageAnswersTheProbeWhileSealed(t *testing.T) {
+	requireGate(t)
+	n := startImageNode(t)
+	anonymous := client{home: "/tmp"}
+	probes := []string{"startupProbe", "livenessProbe"}
+	run := func(command []string) (string, error) {
+		return tryDocker(dockerTimeout, append([]string{"exec", n.container}, command...)...)
+	}
+
+	if st := n.barrierStatus(t, anonymous, "rest"); !st.Sealed {
+		t.Fatalf("the image did not start sealed: %+v", st)
+	}
+	for _, probe := range probes {
+		command, _ := manifestProbe(t, probe)
+		if out, err := run(command); err == nil || !strings.Contains(out, "certificate verify failed") {
+			t.Errorf("%s without its CA: err = %v, want a refused certificate\noutput:\n%s", probe, err, out)
+		}
+	}
+
+	// The pod mounts the CA from a Secret. Here it is the node's own CA.
+	chain := docker(t, dockerTimeout, "exec", n.container, "cat", n.caPath())
+	for _, probe := range probes {
+		command, caFile := manifestProbe(t, probe)
+		// Readable by all: the image runs as a non-root user.
+		mount := filepath.Join(t.TempDir(), "mount")
+		if err := os.Mkdir(mount, 0o755); err != nil {
+			t.Fatalf("make the CA directory: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(mount, filepath.Base(caFile)), []byte(chain+"\n"), 0o644); err != nil {
+			t.Fatalf("write the CA: %v", err)
+		}
+		if err := n.stat(filepath.Dir(caFile)); err != nil {
+			docker(t, dockerTimeout, "cp", mount, n.container+":"+filepath.Dir(caFile))
+		}
+		if out, err := run(command); err != nil {
+			t.Errorf("%s while sealed: %v\noutput:\n%s", probe, err, out)
+		}
+	}
+	if st := n.barrierStatus(t, anonymous, "rest"); !st.Sealed {
+		t.Fatalf("the node was unsealed while the probes ran: %+v", st)
+	}
+
+	n.initImageBarrier(t, anonymous)
+	n.login(t, "rest") // served by the full boot alone
+	for _, probe := range probes {
+		command, _ := manifestProbe(t, probe)
+		if out, err := run(command); err != nil {
+			t.Errorf("%s after the unseal: %v\noutput:\n%s", probe, err, out)
+		}
 	}
 }

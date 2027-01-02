@@ -80,6 +80,10 @@ func TestManager_WithoutSealRefusesEveryWrite(t *testing.T) {
 			_, err := m.StoreVersionIfCurrent(ctx, "app/db", ReadVersion{Version: 1}, data(), nil)
 			return err
 		}},
+		{"StoreVersionIfAbsent", func() error {
+			_, err := m.StoreVersionIfAbsent(ctx, "app/db", data(), nil)
+			return err
+		}},
 	}
 	for _, w := range writes {
 		t.Run(w.name, func(t *testing.T) {

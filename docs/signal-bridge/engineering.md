@@ -125,7 +125,7 @@ Go structs.
 | Field | Default | Rule | Effect |
 |---|---|---|---|
 | `Enabled` | false | — | Required for the tenant |
-| `MaxAccounts` | 10000 | not negative | Account limit; each account counts twice, see [api.md](api.md#behavior) |
+| `MaxAccounts` | 10000 | not negative | Account limit; an account counts once: the index keys below `signal/accounts/`, `by-number/` and `by-pni/`, are not counted |
 | `MaxDevices` | 6 | not negative | Devices for each account; the service has no call that adds one |
 | `MessageRetention` | `30d` | number plus `d` or `h` | Stored only |
 | `FIDO2Enabled` | false | — | Stored only |

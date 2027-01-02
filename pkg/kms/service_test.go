@@ -194,7 +194,8 @@ func TestNewKMSService_NilRegistry(t *testing.T) {
 	manager, err := NewKMSService(opts)
 	require.Error(t, err)
 	assert.Nil(t, manager)
-	assert.Contains(t, err.Error(), "Registry is required")
+	assert.Contains(t, err.Error(), "registry is required")
+	assert.ErrorIs(t, err, ErrRegistryRequired)
 }
 
 // TestNewKMSService_EmptyRegistry tests error when registry has no backends.
@@ -206,7 +207,8 @@ func TestNewKMSService_EmptyRegistry(t *testing.T) {
 	manager, err := NewKMSService(opts)
 	require.Error(t, err)
 	assert.Nil(t, manager)
-	assert.Contains(t, err.Error(), "Registry must contain at least one backend")
+	assert.Contains(t, err.Error(), "registry must contain at least one backend")
+	assert.ErrorIs(t, err, ErrRegistryEmpty)
 }
 
 // TestNewKMSService_InvalidAlgorithm tests error with invalid default algorithm.

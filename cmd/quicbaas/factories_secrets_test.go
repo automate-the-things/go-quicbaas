@@ -242,8 +242,11 @@ func TestMCPSecretsClient_DeleteSecret_Error(t *testing.T) {
 }
 
 func TestMCPSecretsClient_ListSecrets(t *testing.T) {
-	client := newMockMCPSecretsClient(t, func(_ context.Context, _, method string, _ interface{}) (interface{}, error) {
+	client := newMockMCPSecretsClient(t, func(_ context.Context, _, method string, args interface{}) (interface{}, error) {
 		assert.Equal(t, "quicbaas_secrets_list", method)
+		assert.Equal(t, map[string]interface{}{
+			"limit": 10, "cursor": "abc", "filter": map[string]interface{}{"prefix": "db/"},
+		}, args)
 		return marshalResp(map[string]interface{}{
 			"secrets": []interface{}{
 				map[string]interface{}{"secret_id": "db/prod"},
@@ -252,6 +255,7 @@ func TestMCPSecretsClient_ListSecrets(t *testing.T) {
 	})
 
 	resp, err := client.ListSecrets(context.Background(), &service.ListSecretsRequest{
+		Prefix: "db/",
 		Limit:  10,
 		Cursor: "abc",
 	})
