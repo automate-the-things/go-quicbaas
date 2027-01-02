@@ -43,7 +43,8 @@ raft:
     - "1=node1:63000"
     - "2=node2:63000"
     - "3=node3:63000"
-  # Replace each <sha256-hex> with the identity of that node's certificate:
+  # Replace each whole value spki:<sha256-hex> with the output of this command
+  # for that node's certificate; the output begins with spki:
   # qrdbd node-identity --cert <node.crt>
   member_identities:
     - "1=spki:<sha256-hex>"

@@ -16,6 +16,7 @@ package config
 import (
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -143,6 +144,43 @@ func TestShippedConfigs_RaftNodesFormOneCluster(t *testing.T) {
 				identified = append(identified, member)
 			}
 			assert.ElementsMatch(t, others, identified)
+		})
+	}
+}
+
+// TestShippedConfigs_MemorySampleNamesNoDaemonCommand reads the header of
+// memory.yaml. The daemon commands store in PebbleDB and the memory Compose
+// file does not read the sample, so neither runs it in memory.
+func TestShippedConfigs_MemorySampleNamesNoDaemonCommand(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(shippedConfigsDir, "memory.yaml"))
+	require.NoError(t, err)
+	header, _, found := strings.Cut(string(raw), "\nserver:")
+	require.True(t, found, "memory.yaml has no server section")
+
+	for _, command := range []string{"quicbaasd start", "quicbaasd node", "quicbaasd cluster", "docker compose"} {
+		assert.NotContains(t, header, command)
+	}
+	assert.Contains(t, header, "a program that embeds the server")
+}
+
+// TestShippedConfigs_IdentityPlaceholderIsTheWholeValue checks that the files
+// under configs/ name the placeholder of a Raft identity with its prefix:
+// `qrdbd node-identity --cert` prints the prefix, so a step that replaces only
+// the digest gives `spki:spki:...`.
+func TestShippedConfigs_IdentityPlaceholderIsTheWholeValue(t *testing.T) {
+	for _, rel := range []string{
+		"README.md",
+		"raft-3-node/node1.yaml",
+		"raft-3-node/node2.yaml",
+		"raft-3-node/node3.yaml",
+	} {
+		t.Run(rel, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join(shippedConfigsDir, rel))
+			require.NoError(t, err)
+			text := string(raw)
+			require.Contains(t, text, "spki:<sha256-hex>")
+			assert.Equal(t, strings.Count(text, "spki:<sha256-hex>"), strings.Count(text, "<sha256-hex>"),
+				"a placeholder without its spki: prefix")
 		})
 	}
 }
