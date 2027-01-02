@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 )
 
 // errNoProvider marks noProviderLauncher's own refusal.
@@ -72,13 +74,13 @@ func TestAdmission_NoSandboxProviderStoresNothing(t *testing.T) {
 			f := newPlane(t, false)
 			m := validManifest()
 			m.IsolationClass = class
-			_, err := f.plane.Deploy(apiCtx(), "acme", f.sign(t, m))
+			_, err := f.plane.Deploy(callertest.APIContext(), "acme", f.sign(t, m))
 			refused(t, f, err, 0)
 			var se *ServiceError
 			if !errors.As(err, &se) || se.Sentinel != ErrSandboxProvider {
 				t.Errorf("error = %#v, want a ServiceError with sentinel ErrSandboxProvider", err)
 			}
-			if _, err := f.plane.Get(apiCtx(), "acme", m.Name); !errors.Is(err, ErrNotFound) {
+			if _, err := f.plane.Get(callertest.APIContext(), "acme", m.Name); !errors.Is(err, ErrNotFound) {
 				t.Errorf("Get after a refused deploy = %v, want ErrNotFound", err)
 			}
 		})
@@ -92,8 +94,8 @@ func TestAdmission_NoSandboxProviderStoresNothing(t *testing.T) {
 		rel := fillRelease("2.0.0")
 		rel.Manifest.IsolationClass = IsolationConfidentialVM
 		refused(t, f, f.plane.AdmitRelease("acme", rel), calls)
-		refused(t, f, f.plane.FillSlot(apiCtx(), 1, "a", rel), calls)
-		svc, err := f.plane.Get(apiCtx(), "acme", "web")
+		refused(t, f, f.plane.FillSlot(callertest.APIContext(), 1, "a", rel), calls)
+		svc, err := f.plane.Get(callertest.APIContext(), "acme", "web")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -113,9 +115,9 @@ func TestAdmission_NoSandboxProviderStoresNothing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = f.plane.DeployJob(apiCtx(), "acme", sj)
+		_, err = f.plane.DeployJob(callertest.APIContext(), "acme", sj)
 		refused(t, f, err, 0)
-		if _, err := f.plane.GetJob(apiCtx(), "acme", j.Name); !errors.Is(err, ErrNotFound) {
+		if _, err := f.plane.GetJob(callertest.APIContext(), "acme", j.Name); !errors.Is(err, ErrNotFound) {
 			t.Errorf("GetJob after a refused deploy = %v, want ErrNotFound", err)
 		}
 	})

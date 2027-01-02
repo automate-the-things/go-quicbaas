@@ -204,8 +204,9 @@ func TestSpawnSessionRequest_ForAgentAppliesEveryAgentSetting(t *testing.T) {
 		ExtraArgs: []string{"--flag"},
 		Env:       map[string]string{"A": "1"},
 		Workspace: &SessionWorkspace{Key: "k", Spec: &WorkspaceSpecFiles{Files: map[string][]byte{"token": []byte("secret")}}},
-		prepareCandidate: func(r *SpawnSessionRequest) {
+		prepareCandidate: func(r *SpawnSessionRequest) error {
 			prepared = r.Backend == "codex"
+			return nil
 		},
 	}
 	got, err := req.forAgent(agent)

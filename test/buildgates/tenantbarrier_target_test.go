@@ -11,8 +11,8 @@ import (
 )
 
 func TestTenantBarrierTargetPrintsTheNodeOnFailure(t *testing.T) {
-	const target = "integration-test-tenantbarrier:"
-	recipe := clusterTargetRecipe(t, target)
+	const target = "integration-test-tenantbarrier"
+	recipe := makefileRecipe(t, target)
 
 	compose := "$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"
 	pos := 0
