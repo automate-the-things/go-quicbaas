@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
@@ -687,7 +688,9 @@ func (p *Plane) RenewNames(ctx context.Context) ([]*Service, error) {
 }
 
 // RunningServices answers every tenant's running services, each with the
-// manifest of the instance it runs. It serves the node, which probes the
+// manifest of the instance it runs, and after each the instance of every
+// filled slot it does not run yet (with that slot, endpoint and manifest),
+// whose readiness a switch waits for. It serves the node, which probes the
 // instances it owns; a request never reads it.
 func (p *Plane) RunningServices(ctx context.Context) ([]*Service, error) {
 	all, err := p.store.listAll(asPlatform(ctx))
@@ -702,6 +705,12 @@ func (p *Plane) RunningServices(ctx context.Context) ([]*Service, error) {
 		running := *svc
 		running.Manifest = *activeManifest(svc)
 		out = append(out, &running)
+		for _, slot := range slices.Sorted(maps.Keys(svc.Slots)) {
+			if slot != svc.Slot {
+				rel := svc.Slots[slot]
+				out = append(out, slotInstance(svc, slot, &rel))
+			}
+		}
 	}
 	return out, nil
 }
@@ -1337,8 +1346,12 @@ func (p *Plane) publish(ctx context.Context, verb Verb, cur **stored, next *Serv
 // Service.Unready, and returns when it is ready again. ctx names the
 // instance's slot (WithSlot).
 //
+// A report for a filled slot the service does not run only records that
+// slot's readiness (Service.SlotUnready), which SwitchSlot waits for: it never
+// touches the registry.
+//
 // A report never waits for or overrides a verb: one for an instance that is
-// not the service's running one answers ErrTransition, and one that meets a
+// neither the service's running one nor a filled slot's answers ErrTransition, and one that meets a
 // renewal, or loses the record to a verb, answers ErrConflict. The caller
 // reports again. A registry that cannot be reached is ErrGrant.
 func (p *Plane) SetReady(ctx context.Context, tenant, name string, ready bool, reason string) error {
@@ -1348,6 +1361,11 @@ func (p *Plane) SetReady(ctx context.Context, tenant, name string, ready bool, r
 		return err
 	}
 	svc := cur.svc
+	if slot := SlotOf(ctx); slot != svc.Slot && svc.State != StateTransitioning {
+		if _, filled := svc.Slots[slot]; filled {
+			return p.recordSlotReady(ctx, cur, slot, ready, reason)
+		}
+	}
 	if slot := SlotOf(ctx); svc.State != StateRunning || slot != svc.Slot {
 		return p.fail(opReady, svc, ErrTransition, fmt.Errorf("the report is for slot %q; the service is %s in slot %q", slot, svc.State, svc.Slot))
 	}
@@ -1378,6 +1396,31 @@ func (p *Plane) SetReady(ctx context.Context, tenant, name string, ready bool, r
 		return p.enterRegistry(ctx, cur)
 	}
 	return p.leaveRegistry(ctx, cur)
+}
+
+// recordSlotReady records the readiness of the instance in slot, a filled
+// slot that is not the active one, and calls no grant. Like a report on the
+// active instance it loses to a live renewal's claim and to a verb that
+// takes the record meanwhile (ErrConflict).
+func (p *Plane) recordSlotReady(ctx context.Context, cur *stored, slot string, ready bool, reason string) error {
+	svc := cur.svc
+	switch {
+	case ready:
+		reason = ""
+	case reason == "":
+		reason = "not ready"
+	}
+	if svc.SlotUnready[slot] == reason {
+		return nil
+	}
+	now := p.now()
+	if c := svc.RenewClaim; c != nil && now.Sub(*c) < p.staleClaim {
+		return p.fail(opReady, svc, ErrConflict, errors.New("a renewal holds the record"))
+	}
+	next := *svc
+	next.SlotUnready, next.UpdatedAt = slotUnready(svc.SlotUnready, slot, reason), now
+	_, err := p.store.swap(ctx, opReady, cur, &next)
+	return err
 }
 
 // opReady names SetReady in the errors it answers.

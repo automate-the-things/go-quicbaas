@@ -253,11 +253,12 @@ enum BackendType {
   BACKEND_TYPE_S3 = 2;           // Amazon S3 or compatible
   BACKEND_TYPE_GCS = 3;          // Google Cloud Storage
   BACKEND_TYPE_AZURE = 4;        // Azure Blob Storage
-  BACKEND_TYPE_MINIO = 5;        // MinIO object storage
   BACKEND_TYPE_PEBBLE = 6;       // Embedded PebbleDB
   BACKEND_TYPE_RAFT = 7;         // Raft-replicated storage
 
-  reserved 8 to 15;
+  // 5 was MinIO: an S3-compatible server is BACKEND_TYPE_S3 with an endpoint.
+  reserved 5, 8 to 15;
+  reserved "BACKEND_TYPE_MINIO";
 }
 
 // StorageTier defines the storage tier for cost/performance optimization.

@@ -78,12 +78,20 @@ type InvalidRequestTypeError struct {
 	Method       string
 	ExpectedType string
 	ActualType   string
+
+	// cause is the refusal behind the error, when there is one.
+	cause error
 }
 
 // Error implements the error interface.
 func (e *InvalidRequestTypeError) Error() string {
 	return "INVALID_INPUT: embedded: invalid request type for " + e.Service + "/" + e.Method +
 		": expected " + e.ExpectedType + ", got " + e.ActualType
+}
+
+// Unwrap returns the refusal behind the error, nil when there is none.
+func (e *InvalidRequestTypeError) Unwrap() error {
+	return e.cause
 }
 
 // NewInvalidRequestTypeError creates a new InvalidRequestTypeError.

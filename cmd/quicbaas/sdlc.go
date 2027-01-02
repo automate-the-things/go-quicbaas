@@ -527,6 +527,9 @@ func formatSDLCBinding(binding *sdlcSDK.ProjectBinding, format string, w io.Writ
 		fmt.Fprintf(tw, "Issue clustering:\t%s\n", clusteringLabel(binding.Clustering))
 		fmt.Fprintf(tw, "Open-PR cap:\t%s\n", openPRCapLabel(binding.OpenPRCap))
 		fmt.Fprintf(tw, "Hooks:\t%s\n", hooksLabel(binding.Hooks))
+		fmt.Fprintf(tw, "Session telemetry:\t%s\n", telemetryLabel(binding.Telemetry))
+		fmt.Fprintf(tw, "Deny rules:\t%s\n", denyRulesLabel(binding.ManagedSettings))
+		fmt.Fprintf(tw, "Weekly security scan:\t%s\n", securityScanLabel(binding.SecurityScan))
 		fmt.Fprintf(tw, "Discovery:\t%s\n", discoveryLabel(binding.Discovery))
 		fmt.Fprintf(tw, "Rulers:\t%s\n", rulersLabel(binding))
 		fmt.Fprintf(tw, "Webhook:\t%s\n", boolWord(binding.Forge.WebhookSecretRef != ""))
@@ -737,6 +740,39 @@ func hooksLabel(hooks sdlcSDK.HookConfig) string {
 		return "not set"
 	}
 	return strings.Join(parts, " | ")
+}
+
+// telemetryLabel renders the session telemetry row: the collector and the
+// protocol, or "not set" for a binding that exports nothing.
+func telemetryLabel(telemetry sdlcSDK.SessionTelemetryPolicy) string {
+	if telemetry.Endpoint == "" {
+		return "not set"
+	}
+	protocol := telemetry.Protocol
+	if protocol == "" {
+		protocol = "default protocol"
+	}
+	return telemetry.Endpoint + " (" + protocol + ")"
+}
+
+// denyRulesLabel renders the deny rules row, or "not set" without any.
+func denyRulesLabel(settings sdlcSDK.ManagedSettingsPolicy) string {
+	if len(settings.Deny) == 0 {
+		return "not set"
+	}
+	return strings.Join(settings.Deny, "; ")
+}
+
+// securityScanLabel renders the weekly security scan row.
+func securityScanLabel(scan sdlcSDK.SecurityScanPolicy) string {
+	label := "off"
+	if scan.Weekly {
+		label = "on"
+	}
+	if len(scan.Labels) > 0 {
+		label += ", labels: " + strings.Join(scan.Labels, ", ")
+	}
+	return label
 }
 
 func reviewRoundsLabel(rounds int) string {
