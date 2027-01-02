@@ -204,6 +204,49 @@ func TestLoginServer_FinishLogin_MTLS_BindsVerifiedTLSState(t *testing.T) {
 	}
 }
 
+// TestLoginServer_FinishLogin_QUICStateIsRead asserts a caller whose transport
+// binds the TLS state to the context, as QUIC does, logs in with its verified
+// certificate like a gRPC caller.
+func TestLoginServer_FinishLogin_QUICStateIsRead(t *testing.T) {
+	cert := grpcTestCert(t)
+	wantKey := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	fake := &fakeLoginClient{finishResp: &qrdbtransport.FinishLoginResponse{Bearer: "ok", ExpiresAt: time.Now().Add(time.Minute)}}
+
+	ctx := qrdbauth.WithTLSState(context.Background(), &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{cert}}})
+	if _, err := newGRPCLoginServer(fake).FinishLogin(ctx, &pb.FinishLoginRequest{Type: string(qrdbtransport.FactorTypeMTLS)}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !bytes.Equal(fake.finishReq.LookupKey, wantKey[:]) {
+		t.Fatalf("lookup key = %x, want %x", fake.finishReq.LookupKey, wantKey[:])
+	}
+}
+
+// TestLoginServer_FinishLogin_UnverifiedCertIsRefused asserts a presented
+// certificate without a verified chain is refused for every factor, never
+// served as a caller without a certificate.
+func TestLoginServer_FinishLogin_UnverifiedCertIsRefused(t *testing.T) {
+	state := tls.ConnectionState{PeerCertificates: []*x509.Certificate{grpcTestCert(t)}}
+	contexts := map[string]context.Context{
+		"grpc": peer.NewContext(context.Background(), &peer.Peer{AuthInfo: credentials.TLSInfo{State: state}}),
+		"quic": qrdbauth.WithTLSState(context.Background(), &state),
+	}
+	for name, ctx := range contexts {
+		for _, factor := range []qrdbtransport.FactorType{qrdbtransport.FactorTypeMTLS, qrdbtransport.FactorTypePIV} {
+			fake := &fakeLoginClient{finishResp: &qrdbtransport.FinishLoginResponse{Bearer: "should-not-issue"}}
+			_, err := newGRPCLoginServer(fake).FinishLogin(ctx, &pb.FinishLoginRequest{Type: string(factor), LookupKey: []byte("k")})
+			if status.Code(err) != codes.Unauthenticated {
+				t.Fatalf("%s %s: got %v, want Unauthenticated", name, factor, err)
+			}
+			if fake.finishInvoked {
+				t.Fatalf("%s %s: the login client must not be reached", name, factor)
+			}
+		}
+		if _, err := TenantContextFromVerifiedPeer(ctx, "example.test"); err == nil {
+			t.Fatalf("%s: an unverified certificate must not pass as no certificate", name)
+		}
+	}
+}
+
 // TestLoginServer_FinishLogin_PIV_ForwardsUnchanged asserts PIV requests
 // forward the lookup key intact without any peer cert.
 func TestLoginServer_FinishLogin_PIV_ForwardsUnchanged(t *testing.T) {

@@ -31,9 +31,9 @@ func TestNewStorageBackend_Azure(t *testing.T) {
 			"endpoint":     "http://127.0.0.1:1/devstoreaccount1",
 			"container":    "backups",
 			"account_name": "devstoreaccount1",
-			"account_key":  "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==",
 			"use_emulator": "true",
 		},
+		StorageCredentials: credentialFiles(t, "", "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="),
 	})
 	require.NoError(t, err)
 	require.NotNil(t, backend)

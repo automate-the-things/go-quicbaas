@@ -32,7 +32,10 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	grpcclient "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
@@ -1380,6 +1383,12 @@ func (e ErrEmbeddedClientNotInitialized) Error() string {
 	return "embedded client not initialized"
 }
 
+// platformCaller returns ctx with an authenticated caller that acts for the
+// system tenant: an embedded secrets call carries its own identity.
+func platformCaller(ctx context.Context) context.Context {
+	return tenantctx.WithSystem(auth.SubjectIntoContext(ctx, interfaces.Subject{ID: "integration", Authenticated: true}))
+}
+
 type embeddedSecretsClient struct {
 	client quicbaas.Client
 }
@@ -1426,7 +1435,7 @@ func (c *embeddedSecretsClient) StoreSecret(ctx context.Context, req *service.St
 		Metadata: req.Metadata,
 	}
 
-	resp, err := c.client.Security().Secrets().Store(ctx, storeReq)
+	resp, err := c.client.Security().Secrets().Store(platformCaller(ctx), storeReq)
 	if err != nil {
 		return nil, err
 	}
@@ -1448,7 +1457,7 @@ func (c *embeddedSecretsClient) GetSecret(ctx context.Context, req *service.GetS
 		opts = append(opts, quicbaas.WithSecretVersion(int(req.Version)))
 	}
 
-	secret, err := c.client.Security().Secrets().Get(ctx, req.SecretID, opts...)
+	secret, err := c.client.Security().Secrets().Get(platformCaller(ctx), req.SecretID, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -1479,7 +1488,7 @@ func (c *embeddedSecretsClient) ListSecrets(ctx context.Context, req *service.Li
 		prefix = req.Filter["prefix"]
 	}
 
-	resp, err := c.client.Security().Secrets().List(ctx, prefix)
+	resp, err := c.client.Security().Secrets().List(platformCaller(ctx), prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -1514,7 +1523,7 @@ func (c *embeddedSecretsClient) DeleteSecret(ctx context.Context, req *service.D
 		return nil, ErrEmbeddedClientNotInitialized{}
 	}
 
-	err := c.client.Security().Secrets().Delete(ctx, req.SecretID)
+	err := c.client.Security().Secrets().Delete(platformCaller(ctx), req.SecretID)
 	if err != nil {
 		return nil, err
 	}
@@ -1552,7 +1561,7 @@ func (c *embeddedSecretsClient) Rotate(ctx context.Context, req *service.RotateS
 	}
 
 	// Get current version first
-	secret, err := c.client.Security().Secrets().Get(ctx, req.SecretID)
+	secret, err := c.client.Security().Secrets().Get(platformCaller(ctx), req.SecretID)
 	if err != nil {
 		return nil, err
 	}
@@ -1571,7 +1580,7 @@ func (c *embeddedSecretsClient) Rotate(ctx context.Context, req *service.RotateS
 		Metadata: req.Metadata,
 	}
 
-	resp, err := c.client.Security().Secrets().Store(ctx, storeReq)
+	resp, err := c.client.Security().Secrets().Store(platformCaller(ctx), storeReq)
 	if err != nil {
 		return nil, err
 	}

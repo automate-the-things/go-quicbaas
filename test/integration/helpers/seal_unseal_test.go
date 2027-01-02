@@ -35,17 +35,20 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
 )
 
-// stubBarrier answers the routes of go-qrdb's barrier client the way a node
-// does: status is open to anyone while sealed and asks for a credential (401)
-// once the node is unsealed and booted in full, and the version is served from
-// then on only.
+// stubBarrier answers the health and version routes and those of go-qrdb's
+// barrier client the way a node does: while sealed, status is open to anyone,
+// with the body quicbaasd gives, and health answers 503 with the code SEALED.
+// Once the node is unsealed and booted in full, status asks for a credential
+// (401), health answers 200 and the version is served. A sealed node reports
+// only whether it is sealed and initialized, no initialization time. With
+// maskedStatus set, status gives that answer while sealed.
 type stubBarrier struct {
-	mu          sync.Mutex
-	sealed      bool
-	initialized bool
-	secret      []byte
-	strategy    string
-	posts       []string
+	maskedStatus int
+	mu           sync.Mutex
+	sealed       bool
+	initialized  bool
+	secret       []byte
+	posts        []string
 	// handover is how many status answers the sealed window still gives,
 	// unsealed, after the unseal and before the node boots in full.
 	handover int
@@ -78,20 +81,20 @@ func (b *stubBarrier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		st := qrdbtransport.BarrierStatusResponse{Sealed: true, InitializedAt: "0001-01-01T00:00:00Z"}
-		if b.initialized {
-			st.InitializedAt = "2026-12-22T00:00:00Z"
-		}
-		_ = json.NewEncoder(w).Encode(st)
-	case "POST /v1/barrier/initialize":
-		b.posts = append(b.posts, "initialize")
-		var req qrdbtransport.BarrierInitializeRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || b.initialized {
-			w.WriteHeader(http.StatusBadRequest)
+		if b.maskedStatus != 0 {
+			w.WriteHeader(b.maskedStatus)
+			_, _ = w.Write([]byte(`{"sealed":false,"initialized":true}`))
 			return
 		}
-		b.initialized, b.sealed, b.secret, b.strategy = true, false, req.Secret, req.BarrierStrategy
-		w.WriteHeader(http.StatusNoContent)
+		_, _ = fmt.Fprintf(w, `{"sealed":true,"initialized":%t,"strategy":"","hardware_backed":false,`+
+			`"cluster_seal":{"active":false,"sealed":false,"epoch":0}}`+"\n", b.initialized)
+	case "GET " + livePath:
+		if b.sealed || b.handover > 0 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"barrier sealed","code":"SEALED"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"alive"}`))
 	case "POST /v1/barrier/unseal":
 		b.posts = append(b.posts, "unseal")
 		var req qrdbtransport.BarrierUnsealRequest
@@ -115,14 +118,16 @@ func unsealStub(t *testing.T, b *stubBarrier, passphrase string, timeout time.Du
 	return UnsealSystemBarrier(ctx, srv.Client(), srv.URL, []byte(passphrase))
 }
 
-// A first start initialises the barrier, after which the node serves its
-// version: that answer means booted, not a failure to retry.
-func TestUnsealSystemBarrier_FirstStartInitialises(t *testing.T) {
+// A node whose data directory was never initialised is an error at once, which
+// names the node, and no barrier route is called.
+func TestUnsealSystemBarrier_NeverInitialisedFailsAtOnce(t *testing.T) {
 	b := &stubBarrier{sealed: true}
-	require.NoError(t, unsealStub(t, b, "pass-0123456789", 10*time.Second))
-	assert.Equal(t, []string{"initialize"}, b.posts)
-	assert.Equal(t, "passphrase", b.strategy)
-	assert.Equal(t, []byte("pass-0123456789"), b.secret)
+	start := time.Now()
+	err := unsealStub(t, b, "pass-0123456789", 10*time.Second)
+	require.ErrorIs(t, err, ErrBarrierNeverInitialised)
+	assert.Contains(t, err.Error(), "http://127.0.0.1:")
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.Empty(t, b.posts)
 }
 
 func TestUnsealSystemBarrier_RestartUnseals(t *testing.T) {
@@ -149,6 +154,21 @@ func TestUnsealSystemBarrier_WrongPassphraseFails(t *testing.T) {
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Contains(t, err.Error(), "HTTP 500")
 	assert.True(t, b.sealed, "a wrong passphrase leaves the barrier sealed")
+}
+
+// A node whose health route answers SEALED is sealed, whatever its status route
+// says, so the helper does not return as if it were unsealed.
+func TestUnsealSystemBarrier_StatusAloneIsNoProof(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusOK} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			b := &stubBarrier{sealed: true, initialized: true, maskedStatus: status}
+			err := unsealStub(t, b, "pass-0123456789", 1500*time.Millisecond)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			assert.ErrorContains(t, err, "SEALED")
+			assert.Empty(t, b.posts)
+		})
+	}
 }
 
 // Only a positive answer means unsealed. A node that refuses the status route,
@@ -193,16 +213,20 @@ func TestBootedPath_IsNotServedSealed(t *testing.T) {
 // the request.
 func TestUnsealSystemBarrier_SecretStaysOutOfTheError(t *testing.T) {
 	const passphrase = "pass-0123456789"
-	for _, tc := range []struct{ name, initializedAt string }{
-		{"initialize", "0001-01-01T00:00:00Z"},
-		{"unseal", "2026-12-22T00:00:00Z"},
+	for _, tc := range []struct {
+		name, initializedAt, wantErr string
+		initialized                  bool
+	}{
+		// A node that was never initialised gets no call that carries the secret.
+		{"initialize", "0001-01-01T00:00:00Z", ErrBarrierNeverInitialised.Error(), false},
+		{"unseal", "2026-12-22T00:00:00Z", "HTTP 500", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case strings.HasSuffix(r.URL.Path, "/barrier/status"):
-					_ = json.NewEncoder(w).Encode(qrdbtransport.BarrierStatusResponse{Sealed: true, InitializedAt: tc.initializedAt})
+					_ = json.NewEncoder(w).Encode(qrdbtransport.BarrierStatusResponse{Sealed: true, Initialized: tc.initialized, InitializedAt: tc.initializedAt})
 				case strings.HasSuffix(r.URL.Path, "/barrier/"+tc.name):
 					body, _ := io.ReadAll(r.Body)
 					w.WriteHeader(http.StatusInternalServerError)
@@ -217,7 +241,7 @@ func TestUnsealSystemBarrier_SecretStaysOutOfTheError(t *testing.T) {
 
 			err := UnsealSystemBarrier(ctx, srv.Client(), srv.URL, []byte(passphrase))
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "HTTP 500")
+			assert.Contains(t, err.Error(), tc.wantErr)
 			assert.NotContains(t, err.Error(), passphrase)
 			assert.NotContains(t, err.Error(), base64.StdEncoding.EncodeToString([]byte(passphrase)))
 		})

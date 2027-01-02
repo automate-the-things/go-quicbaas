@@ -490,7 +490,7 @@ func TestPolicyConditions(t *testing.T) {
 						"resources": []string{"engineering/**"},
 						"when": []map[string]interface{}{
 							{
-								"expression": "subject.attributes.department == 'engineering'",
+								"expression": "subject.attributes.department == \"engineering\"",
 							},
 						},
 					},

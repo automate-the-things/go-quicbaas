@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"slices"
 	"testing"
 	"time"
 
@@ -65,6 +66,9 @@ type fakeScanVectorClient struct {
 	// gone, when set, names an id GetVector never finds, though
 	// ListVectors keeps serving it.
 	gone map[uint64]bool
+	// goneErr, when set, is the not-found error GetVector answers with
+	// instead of a gRPC NotFound status.
+	goneErr error
 	// nsUpdated is the namespace's stored update time, which every write
 	// moves.
 	nsUpdated int64
@@ -84,6 +88,9 @@ func (f *fakeScanVectorClient) GetVector(_ context.Context, req *qrdbtransport.G
 				return &qrdbtransport.GetVectorResponse{ID: id, Version: f.versions[id], UpdatedAt: f.updated[id], Found: true}, nil
 			}
 		}
+	}
+	if f.goneErr != nil {
+		return nil, f.goneErr
 	}
 	return nil, status.Error(codes.NotFound, "fake: vector not found")
 }
@@ -614,6 +621,33 @@ func TestListAllVectors_VerifyStopsOnCanceledContext(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.NotErrorIs(t, err, errIncompleteVectorScan)
 	require.Nil(t, all)
+}
+
+// TestListAllVectors_DeletedDuringVerifyRestarts deletes a listed vector while
+// the scan re-reads its vectors. Whichever not-found error the client answers
+// with, the scan starts again and returns the set without that vector.
+func TestListAllVectors_DeletedDuringVerifyRestarts(t *testing.T) {
+	for name, goneErr := range map[string]error{
+		"sdk typed error": &qrdbtransport.VectorNotFoundError{Namespace: "ns", ID: "7"},
+		"wrapped":         fmt.Errorf("get: %w", &qrdbtransport.VectorNotFoundError{Namespace: "ns", ID: "7"}),
+		"grpc status":     status.Error(codes.NotFound, "vector not found"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeScanVectorClient(1500)
+			f.goneErr = goneErr
+			f.getHook = func(f *fakeScanVectorClient, _ uint64) {
+				f.getHook = nil
+				f.ids = slices.DeleteFunc(f.ids, func(id uint64) bool { return id == 7 })
+			}
+
+			all, err := listAllVectors(context.Background(), f, &qrdbtransport.ListVectorsRequest{Namespace: "ns"}, nil)
+			require.NoError(t, err)
+			require.Len(t, all, 1499)
+			for _, v := range all {
+				require.NotEqual(t, uint64(7), v.ID, "the deleted vector is not returned")
+			}
+		})
+	}
 }
 
 // TestListAllVectors_VectorGoneEveryPassFails lists a vector that storage

@@ -22,26 +22,32 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	qrdbrest "github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest"
 )
 
-// SealPassphraseEnv names the passphrase a Docker harness initialises and
-// unseals its nodes' system barriers with over the API. A node reads no seal
-// credential (docs/SPEC.md, node-package): with no TPM it starts sealed under
-// seal.strategy auto, and the harness, acting as the operator, supplies the
-// passphrase over the API.
+// SealPassphraseEnv names the passphrase a Docker harness initialises its
+// nodes' system barriers with, and unseals them with over the API. A node reads
+// no seal credential (docs/SPEC.md, node-package): with no TPM it starts sealed
+// under seal.strategy auto, and the harness, acting as the operator, supplies
+// the passphrase over the API.
 const SealPassphraseEnv = "QUICBAAS_TEST_SEAL_PASSPHRASE"
 
 // bootedPath is the route whose answer says a node is unsealed and booted in
 // full. It is public, so it needs no credential, and it is not on the sealed
 // window's allowlist: the gate of a sealed node answers it 503 before any
-// handler runs. A readiness or health route cannot say it, because the sealed
-// window serves those too.
+// handler runs.
 const bootedPath = "/api/v1/version"
+
+// livePath is the node's health route. A sealed node answers it 503 with the
+// code SEALED.
+const livePath = "/api/v1/health/live"
+
+// ErrBarrierNeverInitialised reports a node that started on a data directory
+// without a barrier. Only quicbaasd init, run before the node starts, makes one.
+var ErrBarrierNeverInitialised = errors.New("the node's data directory was never initialised; run quicbaasd init on it before the node starts")
 
 // unsealRetryInterval is how long UnsealSystemBarrier waits between attempts.
 const unsealRetryInterval = time.Second
@@ -57,13 +63,14 @@ func SealPassphrase() ([]byte, error) {
 }
 
 // UnsealSystemBarrier brings the node at baseURL out of its sealed window over
-// REST, with go-qrdb's barrier client: a barrier that was never initialised is
-// initialised with passphrase (which unseals it), and an initialised, sealed
-// one is unsealed with it. It retries until the node has booted in full, which
-// only a positive answer of bootedPath shows, or until ctx ends, and then
-// returns the last failure. A refusal is no such answer. Nor is a barrier
-// status that says unsealed: it comes from the sealed window, which serves
-// until the node hands over to the full server.
+// REST, with go-qrdb's barrier client and passphrase. A node whose barrier was
+// never initialised cannot be initialised over the API, so that is an error at
+// once (ErrBarrierNeverInitialised). It retries until the node has booted in
+// full, or until ctx ends, and then returns the last failure. Only positive
+// answers show the full boot: livePath answers 200 and bootedPath gives the
+// version. A refusal is no such answer. Nor is a barrier status that says
+// unsealed: it comes from the sealed window, which serves until the node hands
+// over to the full server.
 func UnsealSystemBarrier(ctx context.Context, client *http.Client, baseURL string, passphrase []byte) error {
 	opts, err := barrierClientOptions(client, baseURL)
 	if err != nil {
@@ -75,6 +82,9 @@ func UnsealSystemBarrier(ctx context.Context, client *http.Client, baseURL strin
 			return nil
 		}
 		err := unsealAttempt(ctx, opts, passphrase)
+		if errors.Is(err, ErrBarrierNeverInitialised) {
+			return fmt.Errorf("unseal %s over the API: %w", baseURL, err)
+		}
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("unseal %s over the API: %w (last: %v; %v)", baseURL, ctx.Err(), booted, err)
@@ -83,24 +93,15 @@ func UnsealSystemBarrier(ctx context.Context, client *http.Client, baseURL strin
 	}
 }
 
-// nodeBooted returns nil when the node at baseURL answers bootedPath with its
-// version, which a sealed node cannot do.
+// nodeBooted returns nil when the node at baseURL answers livePath with 200 and
+// bootedPath with its version, neither of which a sealed node does.
 func nodeBooted(ctx context.Context, client *http.Client, baseURL string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+bootedPath, nil)
-	if err != nil {
-		return fmt.Errorf("GET %s: build request: %w", bootedPath, err)
+	if _, err := getOK(ctx, client, baseURL, livePath); err != nil {
+		return err
 	}
-	resp, err := client.Do(req)
+	body, err := getOK(ctx, client, baseURL, bootedPath)
 	if err != nil {
-		return fmt.Errorf("GET %s: %w", bootedPath, err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("GET %s: read body: %w", bootedPath, err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET %s: HTTP %d: %s", bootedPath, resp.StatusCode, body)
+		return err
 	}
 	var v struct {
 		Version string `json:"version"`
@@ -114,14 +115,36 @@ func nodeBooted(ctx context.Context, client *http.Client, baseURL string) error 
 	return nil
 }
 
+// getOK returns the body of the node's answer to path, which must be 200.
+func getOK(ctx context.Context, client *http.Client, baseURL, path string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+path, nil)
+	if err != nil {
+		return nil, fmt.Errorf("GET %s: build request: %w", path, err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("GET %s: %w", path, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("GET %s: read body: %w", path, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GET %s: HTTP %d: %s", path, resp.StatusCode, body)
+	}
+	return body, nil
+}
+
 // errNotHandedOver reports a barrier that is unsealed on a node that has not
 // booted in full: the sealed window still answers until the node hands over to
 // the full server, whose surface is not there yet.
 var errNotHandedOver = errors.New("barrier unsealed; the node has not booted in full yet")
 
-// unsealAttempt asks the node for its barrier status once, and initialises or
-// unseals a sealed barrier. What the initialise or unseal led to is for the
-// next attempt to see. A status that says unsealed is errNotHandedOver.
+// unsealAttempt asks the node for its barrier status once, and unseals a sealed
+// barrier. What the unseal led to is for the next attempt to see. A status that
+// says unsealed is errNotHandedOver, and a barrier that was never initialised
+// is ErrBarrierNeverInitialised.
 func unsealAttempt(ctx context.Context, opts []qrdbtransport.Option, passphrase []byte) error {
 	barrier, err := qrdbrest.New(opts...)
 	if err != nil {
@@ -137,10 +160,8 @@ func unsealAttempt(ctx context.Context, opts []qrdbtransport.Option, passphrase 
 		return fmt.Errorf("barrier status: %w", err)
 	case !st.Sealed:
 		return errNotHandedOver
-	case !barrierInitialized(*st):
-		return withoutAnswer("barrier initialize", barrier.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{
-			Secret: passphrase, BarrierStrategy: "passphrase",
-		}))
+	case !st.Initialized:
+		return ErrBarrierNeverInitialised
 	default:
 		return withoutAnswer("barrier unseal", barrier.BarrierUnseal(ctx, &qrdbtransport.BarrierUnsealRequest{
 			Secret: passphrase,
@@ -183,10 +204,4 @@ func barrierClientOptions(client *http.Client, baseURL string) ([]qrdbtransport.
 	default:
 		return nil, fmt.Errorf("the HTTP client's %T has no TLS configuration to take over", rt)
 	}
-}
-
-// barrierInitialized reports whether st's barrier was ever initialised: an
-// uninitialised barrier reports no time or the zero time.
-func barrierInitialized(st qrdbtransport.BarrierStatusResponse) bool {
-	return st.InitializedAt != "" && !strings.HasPrefix(st.InitializedAt, "0001-01-01")
 }

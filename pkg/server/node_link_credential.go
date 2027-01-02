@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
@@ -153,6 +154,9 @@ func (s *Server) issueNodeLinkClientCredential(ctx context.Context, ca xkmssdk.T
 		KeyUsage:        x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		ExtraExtensions: []pkix.Extension{fleet.NodeLinkControlPlaneExtension()},
+		// The control plane's node link credential belongs to the system
+		// tenant; the CA refuses a request that names none.
+		TenantID: qrdbsdk.SystemTenantID,
 	})
 	if err != nil {
 		return nil, &NodeLinkCredentialError{Op: "sign", Cause: err}

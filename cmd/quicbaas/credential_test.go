@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/sdk/go/secure"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -45,7 +46,7 @@ type fakeCredentialClient struct {
 	deleteFunc          func(ctx context.Context, name string) error
 	listFunc            func(ctx context.Context, req *qrdbtransport.CredentialListRequest) (*qrdbtransport.CredentialListResponse, error)
 	rotateFunc          func(ctx context.Context, req *qrdbtransport.CredentialRotateRequest) (*qrdbtransport.CredentialRotateResponse, error)
-	retrieveVersionFunc func(ctx context.Context, req *qrdbtransport.CredentialRetrieveVersionRequest) (*qrdbtransport.CredentialRetrieveVersionResponse, error)
+	retrieveVersionFunc func(ctx context.Context, req *qrdbtransport.CredentialRetrieveVersionRequest) (*secure.Buffer, error)
 	listVersionsFunc    func(ctx context.Context, req *qrdbtransport.CredentialListVersionsRequest) (*qrdbtransport.CredentialListVersionsResponse, error)
 	gcExpiredFunc       func(ctx context.Context, req *qrdbtransport.CredentialGCRequest) (*qrdbtransport.CredentialGCResponse, error)
 	storeFunc           func(ctx context.Context, name string, value []byte) error
@@ -106,12 +107,28 @@ func (f *fakeCredentialClient) CredentialRotate(ctx context.Context, req *qrdbtr
 	}, nil
 }
 
-func (f *fakeCredentialClient) CredentialRetrieveVersion(ctx context.Context, req *qrdbtransport.CredentialRetrieveVersionRequest) (*qrdbtransport.CredentialRetrieveVersionResponse, error) {
+func (f *fakeCredentialClient) CredentialRetrieveVersionBuffer(ctx context.Context, req *qrdbtransport.CredentialRetrieveVersionRequest) (*secure.Buffer, error) {
 	f.lastRetrieveReq = req
 	if f.retrieveVersionFunc != nil {
 		return f.retrieveVersionFunc(ctx, req)
 	}
-	return &qrdbtransport.CredentialRetrieveVersionResponse{Value: []byte("secret")}, nil
+	return secure.NewBufferFromBytes([]byte("secret"))
+}
+
+func (f *fakeCredentialClient) CredentialMigrationConflicts(_ context.Context) (*qrdbtransport.CredentialMigrationConflictsResponse, error) {
+	return &qrdbtransport.CredentialMigrationConflictsResponse{}, nil
+}
+
+func (f *fakeCredentialClient) CredentialResolveMigrationConflict(_ context.Context, _ *qrdbtransport.CredentialResolveMigrationConflictRequest) error {
+	return nil
+}
+
+func (f *fakeCredentialClient) CredentialSetRotationPolicy(_ context.Context, _ *qrdbtransport.CredentialSetRotationPolicyRequest) error {
+	return nil
+}
+
+func (f *fakeCredentialClient) CredentialRotationPolicy(_ context.Context, _ string) (*qrdbtransport.CredentialRotationPolicyResponse, error) {
+	return &qrdbtransport.CredentialRotationPolicyResponse{}, nil
 }
 
 func (f *fakeCredentialClient) CredentialListVersions(ctx context.Context, req *qrdbtransport.CredentialListVersionsRequest) (*qrdbtransport.CredentialListVersionsResponse, error) {
@@ -145,6 +162,14 @@ func (f *fakeCredentialClient) CredentialRetrieve(ctx context.Context, name stri
 		return f.retrieveFunc(ctx, name)
 	}
 	return []byte("secret"), nil
+}
+
+func (f *fakeCredentialClient) CredentialRetrieveBuffer(ctx context.Context, name string) (*secure.Buffer, error) {
+	value, err := f.CredentialRetrieve(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return secure.NewBufferFromBytes(value)
 }
 
 // withFakeCredentialFactory installs fc as the active credential factory
@@ -553,8 +578,8 @@ func TestCredentialRotate_JSON(t *testing.T) {
 func TestCredentialRetrieve_Current(t *testing.T) {
 	defer resetCredentialFlags()
 	fc := &fakeCredentialClient{
-		retrieveVersionFunc: func(_ context.Context, req *qrdbtransport.CredentialRetrieveVersionRequest) (*qrdbtransport.CredentialRetrieveVersionResponse, error) {
-			return &qrdbtransport.CredentialRetrieveVersionResponse{Value: []byte("current-value")}, nil
+		retrieveVersionFunc: func(_ context.Context, req *qrdbtransport.CredentialRetrieveVersionRequest) (*secure.Buffer, error) {
+			return secure.NewBufferFromBytes([]byte("current-value"))
 		},
 	}
 	defer withFakeCredentialFactory(fc)()
@@ -625,7 +650,7 @@ func TestCredentialRetrieve_TransportError(t *testing.T) {
 	defer resetCredentialFlags()
 	wantErr := stderrors.New("retrieve failed")
 	fc := &fakeCredentialClient{
-		retrieveVersionFunc: func(_ context.Context, _ *qrdbtransport.CredentialRetrieveVersionRequest) (*qrdbtransport.CredentialRetrieveVersionResponse, error) {
+		retrieveVersionFunc: func(_ context.Context, _ *qrdbtransport.CredentialRetrieveVersionRequest) (*secure.Buffer, error) {
 			return nil, wantErr
 		},
 	}

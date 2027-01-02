@@ -13,10 +13,10 @@
 
 // init_ceremony.go implements the two verbs that DRIVE the initialization
 // ceremony against a running daemon: officer registration and the ceremony
-// itself. Together with the existing claim verbs they complete go-qrdb's
-// Security Officer distribution model (docs/seal/shamir.md):
+// itself. They complete go-qrdb's Security Officer distribution model
+// (docs/seal/shamir.md):
 //
-//	register -> initialize -> claim-cert -> claim-share -> quorum unseal
+//	register -> initialize (one share sealed to each holder) -> quorum unseal
 //
 // None of this happens at `quicbaasd init` time. The M-of-N barrier is the
 // ceremony's job — go-qrdb's bootstrap orchestrator refuses to initialize a
@@ -44,6 +44,7 @@ import (
 	"github.com/spf13/cobra"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -60,7 +61,6 @@ var (
 	initHostname    string
 	initSANs        []string
 	initCredSeal    string
-	initAuthRef     string
 )
 
 // =============================================================================
@@ -105,9 +105,9 @@ func newInitInitializeCommand() *cobra.Command {
 
 With --threshold and one --so per officer this performs the M-of-N Shamir
 initialization: the barrier secret is split and ONE SHARE IS SEALED PER
-OFFICER into a memguard enclave inside the daemon. No share is returned by
-this call and no share is written to disk. Each officer then claims theirs
-live with 'quicbaas init claim-cert' followed by 'quicbaas init claim-share'.
+OFFICER to that officer's enrolled certificate inside the daemon. No share
+is returned by this call, travels on any request or response, or is
+written to disk.
 
 Register each officer first so their CSR is signed and bound:
   quicbaas init officer register --username alice --csr alice.csr
@@ -176,9 +176,12 @@ func runInitInitializeCommand(cmd *cobra.Command, _ []string) error {
 	// The SO PIN travels in the request's SOPin field only; the transport
 	// scopes it to this one ceremony call. Binding it to ctx would also put
 	// it on the handshake and login requests the transport makes first.
+	soPIN, userPIN := pins.secret(0), pins.secret(1)
+	defer secure.Wipe(soPIN)
+	defer secure.Wipe(userPIN)
 	resp, err := client.CeremonyInitialize(ctx, &qrdbtransport.CeremonyInitializeRequest{
-		SOPin:                  pins.field(0),
-		UserPin:                pins.field(1),
+		SOPin:                  soPIN,
+		UserPin:                userPIN,
 		CredentialSealStrategy: initCredSeal,
 		Threshold:              initThreshold,
 		Officers:               officers,
@@ -239,7 +242,6 @@ certificate and the officer's share index — never share bytes.`,
 	}
 	cmd.AddCommand(newInitOfficerRegisterCommand())
 	cmd.AddCommand(newInitOfficerListCommand())
-	cmd.AddCommand(newInitOfficerStatusCommand())
 	return cmd
 }
 
@@ -270,10 +272,6 @@ Example:
 		"Path to the officer's PEM-encoded CSR (required)")
 	cmd.Flags().StringVar(&initOutputPath, "output", "",
 		"Path where the issued officer certificate should be written (optional)")
-	cmd.Flags().StringVar(&initAuthFactor, "auth-factor", "",
-		"Authenticator type binding the officer (mtls | webauthn | piv)")
-	cmd.Flags().StringVar(&initAuthRef, "auth-ref", "",
-		"Authenticator reference (e.g. the security key or PIV slot identifier)")
 	return cmd
 }
 
@@ -285,12 +283,6 @@ func runInitOfficerRegisterCommand(cmd *cobra.Command, _ []string) error {
 	if initCSRPath == "" {
 		return errors.Newf(errors.ErrInvalidInput, "init.officer.register", "--csr is required")
 	}
-	if initAuthFactor != "" {
-		if _, ok := validAuthFactors[initAuthFactor]; !ok {
-			return formatError(&InitInvalidAuthFactorError{Got: initAuthFactor})
-		}
-	}
-
 	csrPEM, err := os.ReadFile(filepath.Clean(initCSRPath))
 	if err != nil {
 		return formatError(&InitReadCSRError{Path: initCSRPath, Err: err})
@@ -305,17 +297,15 @@ func runInitOfficerRegisterCommand(cmd *cobra.Command, _ []string) error {
 	defer cancel()
 
 	resp, err := client.OfficerRegister(ctx, &qrdbtransport.OfficerRegisterRequest{
-		Username:          initUsername,
-		CSRPEM:            csrPEM,
-		AuthenticatorType: initAuthFactor,
-		AuthenticatorRef:  initAuthRef,
+		Username: initUsername,
+		CSRPEM:   string(csrPEM),
 	})
 	if err != nil {
 		return formatError(err)
 	}
 
-	if initOutputPath != "" && len(resp.CertPEM) > 0 {
-		if werr := writeFileSecure(initOutputPath, resp.CertPEM); werr != nil {
+	if initOutputPath != "" && resp.CertPEM != "" {
+		if werr := writeFileSecure(initOutputPath, []byte(resp.CertPEM)); werr != nil {
 			return formatError(&InitWriteFileError{Path: initOutputPath, Err: werr})
 		}
 	}
@@ -356,39 +346,6 @@ func runInitOfficerListCommand(cmd *cobra.Command, _ []string) error {
 	return formatOfficerStatusList(officers, initOutputFmt, cmd.OutOrStdout())
 }
 
-// newInitOfficerStatusCommand builds 'quicbaas init officer status'.
-func newInitOfficerStatusCommand() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "status",
-		Short: "Show per-officer claim status",
-		Long: `Show per-officer enrolment and claim status.
-
-Use this to see which officers have claimed their certificate and share
-during the enrolling window. Share bytes are never reported.`,
-		RunE: runInitOfficerStatusCommand,
-	}
-	cmd.Flags().StringVar(&initServer, "server", "",
-		"Override the global --address for this call (optional)")
-	return cmd
-}
-
-// runInitOfficerStatusCommand executes 'init officer status'.
-func runInitOfficerStatusCommand(cmd *cobra.Command, _ []string) error {
-	client, err := barrierClientFactory()
-	if err != nil {
-		return formatError(err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
-	defer cancel()
-
-	officers, err := client.OfficerClaimStatus(ctx)
-	if err != nil {
-		return formatError(err)
-	}
-	return formatOfficerStatusList(officers, initOutputFmt, cmd.OutOrStdout())
-}
-
 // =============================================================================
 // Output formatting
 // =============================================================================
@@ -404,21 +361,29 @@ func runInitOfficerStatusCommand(cmd *cobra.Command, _ []string) error {
 // cannot reach stdout, where bootstrap and CI logs capture it. A field is
 // added here only when it is safe to print.
 type ceremonyInitializeSummary struct {
-	SPKIPin    string `json:"spki_pin"`
-	CACertPEM  string `json:"ca_cert_pem"`
-	TLSCertPEM string `json:"tls_cert_pem"`
-	State      string `json:"state"`
-	ShareCount int    `json:"share_count"`
+	SPKIPin               string                             `json:"spki_pin"`
+	CACertPEM             string                             `json:"ca_cert_pem"`
+	TLSCertPEM            string                             `json:"tls_cert_pem"`
+	State                 string                             `json:"state"`
+	ShareCount            int                                `json:"share_count"`
+	Holders               []qrdbtransport.CeremonyHolderCert `json:"holders"`
+	AdminCertPEM          string                             `json:"admin_cert_pem"`
+	AdminCredentialSource string                             `json:"admin_credential_source"`
+	SOCertPEM             string                             `json:"so_cert_pem"`
 }
 
 // newCeremonyInitializeSummary copies the public fields of resp.
 func newCeremonyInitializeSummary(resp *qrdbtransport.CeremonyInitializeResponse) ceremonyInitializeSummary {
 	return ceremonyInitializeSummary{
-		SPKIPin:    resp.SPKIPin,
-		CACertPEM:  resp.CACertPEM,
-		TLSCertPEM: resp.TLSCertPEM,
-		State:      resp.State,
-		ShareCount: resp.ShareCount,
+		SPKIPin:               resp.SPKIPin,
+		CACertPEM:             resp.CACertPEM,
+		TLSCertPEM:            resp.TLSCertPEM,
+		State:                 resp.State,
+		ShareCount:            resp.ShareCount,
+		Holders:               resp.Holders,
+		AdminCertPEM:          resp.AdminCertPEM,
+		AdminCredentialSource: resp.AdminCredentialSource,
+		SOCertPEM:             resp.SOCertPEM,
 	}
 }
 
@@ -455,9 +420,7 @@ func formatCeremonyInitializeResponse(
 	}
 	if resp.ShareCount > 0 {
 		fmt.Fprintln(w)
-		fmt.Fprintln(w, "Shares are held in memory and released ONCE, to each officer:")
-		fmt.Fprintln(w, "  quicbaas init claim-cert   --username <name> --csr-key <key> --output <cert>")
-		fmt.Fprintln(w, "  quicbaas init claim-share  --username <name> --cert <cert> --key <key>")
+		fmt.Fprintln(w, "Each share is sealed to its enrolled holder; no share leaves the daemon.")
 	}
 	return nil
 }
@@ -479,24 +442,28 @@ func formatOfficerRegisterResponse(
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(map[string]interface{}{
-			"username":    username,
-			"share_index": resp.ShareIndex,
-			"cert_pem":    string(resp.CertPEM),
+			"username":   username,
+			"role":       resp.Role,
+			"designated": resp.Designated,
+			"cert_pem":   resp.CertPEM,
 		})
 	}
 
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintf(tw, "Officer:\t%s\n", username)
-	fmt.Fprintf(tw, "Share Index:\t%d\n", resp.ShareIndex)
+	fmt.Fprintf(tw, "Role:\t%s\n", resp.Role)
+	if resp.Designated != "" {
+		fmt.Fprintf(tw, "Designated Factor:\t%s\n", resp.Designated)
+	}
 	if outputPath != "" {
 		fmt.Fprintf(tw, "Certificate:\t%s\n", outputPath)
 	}
 	if err := tw.Flush(); err != nil {
 		return err
 	}
-	if outputPath == "" && len(resp.CertPEM) > 0 {
+	if outputPath == "" && resp.CertPEM != "" {
 		fmt.Fprintln(w)
-		fmt.Fprint(w, string(resp.CertPEM))
+		fmt.Fprint(w, resp.CertPEM)
 	}
 	return nil
 }
@@ -527,7 +494,7 @@ func formatOfficerStatusList(
 			continue
 		}
 		fmt.Fprintf(tw, "%s\t%d\t%s\t%s\n",
-			o.Username, o.ShareIndex, o.AuthFactor, o.CertThumbprint)
+			o.Username, o.ShareIndex, o.Designated, o.CertThumbprint)
 	}
 	return tw.Flush()
 }

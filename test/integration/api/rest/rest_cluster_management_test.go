@@ -91,8 +91,8 @@ type RemoveNodeRestResponse struct {
 // The test validates the API is reachable and returns a parseable JSON response.
 func TestRESTClusterStatus(t *testing.T) {
 	baseURL := helpers.GetRESTEndpoints()[0]
-	// The route needs admin:status, which the tenant operator's Operator role holds.
-	client := helpers.NewTenantOperatorHTTPClient(t, 30*time.Second)
+	// The route needs a cross-tenant permission, which the system administrator holds.
+	client := helpers.NewSystemAdminHTTPClient(t, 30*time.Second)
 
 	resp, err := client.Get(baseURL + "/api/v1/cluster/status")
 	require.NoError(t, err)
@@ -114,8 +114,8 @@ func TestRESTClusterStatus(t *testing.T) {
 // In embedded/standalone mode, there may be no leader available.
 func TestRESTClusterLeader(t *testing.T) {
 	baseURL := helpers.GetRESTEndpoints()[0]
-	// The route needs admin:status, which the tenant operator's Operator role holds.
-	client := helpers.NewTenantOperatorHTTPClient(t, 30*time.Second)
+	// The route needs a cross-tenant permission, which the system administrator holds.
+	client := helpers.NewSystemAdminHTTPClient(t, 30*time.Second)
 
 	resp, err := client.Get(baseURL + "/api/v1/cluster/leader")
 	require.NoError(t, err)
@@ -152,8 +152,8 @@ func TestRESTClusterLeader(t *testing.T) {
 // In embedded/standalone mode, total_count may be 0 and nodes may be empty.
 func TestRESTClusterListNodes(t *testing.T) {
 	baseURL := helpers.GetRESTEndpoints()[0]
-	// The route needs admin:status, which the tenant operator's Operator role holds.
-	client := helpers.NewTenantOperatorHTTPClient(t, 30*time.Second)
+	// The route needs a cross-tenant permission, which the system administrator holds.
+	client := helpers.NewSystemAdminHTTPClient(t, 30*time.Second)
 
 	resp, err := client.Get(baseURL + "/api/v1/cluster/nodes")
 	require.NoError(t, err)

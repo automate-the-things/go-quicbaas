@@ -107,9 +107,12 @@ func pivCachedTokenUsable(tok pivCachedToken, now time.Time) bool {
 // admin.key, ca.crt} (the path the test runner container mounts them at).
 // Override via the QUICBAAS_TEST_PIV_CERT / _KEY / _CA env vars when running
 // outside the Docker test environment.
+//
+// A node that has just become ready can still answer a login with 503. Only
+// that answer is tried again, for systemAdminLoginRetryTimeout at most.
 func AuthPIV(t *testing.T, baseURL string) string {
 	t.Helper()
-	bearer, _, err := authPIV(context.Background(), baseURL, pivCertPath(), pivKeyPath(), pivCAFile())
+	bearer, err := AuthSystemAdminContext(context.Background(), baseURL)
 	if err != nil {
 		t.Fatalf("PIV authentication failed: %v", err)
 	}
@@ -215,14 +218,11 @@ func PIVMTLSClient(certPath, keyPath, caPath string) (*http.Client, error) {
 	}
 	return &http.Client{
 		Timeout: 30 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{
-				Certificates: []tls.Certificate{cert},
-				RootCAs:      roots,
-				MinVersion:   tls.VersionTLS13,
-			},
-			TLSHandshakeTimeout: 10 * time.Second,
-		},
+		Transport: newHelperTransport(&tls.Config{
+			Certificates: []tls.Certificate{cert},
+			RootCAs:      roots,
+			MinVersion:   tls.VersionTLS13,
+		}),
 	}, nil
 }
 
@@ -292,11 +292,8 @@ func authPIV(ctx context.Context, baseURL, certPath, keyPath, caPath string) (st
 	}
 
 	client := &http.Client{
-		Timeout: 30 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig:     tlsCfg,
-			TLSHandshakeTimeout: 10 * time.Second,
-		},
+		Timeout:   30 * time.Second,
+		Transport: newHelperTransport(tlsCfg),
 	}
 
 	endpoint := baseURL + "/api/v1/iam/login/piv"

@@ -45,7 +45,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
@@ -103,7 +103,7 @@ func newGRPCInteropHarness(t *testing.T) *grpcInteropHarness {
 		UnaryMetricsInterceptor(),
 		UnaryRecoveryInterceptor(log),
 		UnaryTenantInterceptor(""),
-		qrdbsdk.SealedWindowUnaryInterceptor(probe, allow),
+		qrdbserver.SealedWindowUnaryInterceptor(probe, allow),
 		UnaryAuthorizationInterceptor(validator, WithSealedWindowAuthBypass(bypass), WithRBACAuthorizer(allowRBAC{})),
 	}
 	stream := []grpc.StreamServerInterceptor{
@@ -112,7 +112,7 @@ func newGRPCInteropHarness(t *testing.T) *grpcInteropHarness {
 		StreamMetricsInterceptor(),
 		StreamRecoveryInterceptor(log),
 		StreamTenantInterceptor(""),
-		qrdbsdk.SealedWindowStreamInterceptor(probe, allow),
+		qrdbserver.SealedWindowStreamInterceptor(probe, allow),
 		StreamAuthorizationInterceptor(validator, WithSealedWindowAuthBypass(bypass), WithRBACAuthorizer(allowRBAC{})),
 	}
 

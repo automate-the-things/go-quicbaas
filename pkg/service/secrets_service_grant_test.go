@@ -52,7 +52,7 @@ func TestSecretsService_TheBoundWorkloadReadsItsGrantedSVID(t *testing.T) {
 		return auth.SubjectIntoContext(base, interfaces.Subject{ID: id, Authenticated: true})
 	}
 
-	got, err := svc.GetSecret(as(grants.SPIFFEID("quicbaas.test", m)), &GetSecretRequest{SecretID: "services/web/svid"})
+	got, err := svc.GetSecret(as(grants.SPIFFEID(m)), &GetSecretRequest{SecretID: "services/web/svid"})
 	require.NoError(t, err)
 	require.NotNil(t, got)
 	_, err = tls.X509KeyPair(got.Data, got.Data)

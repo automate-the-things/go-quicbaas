@@ -68,8 +68,11 @@ created after the first unseal.
 
 ```bash
 quicbaas init status
-quicbaas init officer status
+quicbaas init officer list
 ```
+
+This build's CLI has no `claim-cert`, `claim-share` or `enroll-external-officer`
+verb; an officer claims over the [API](api.md#ceremony).
 
 ### Let remote officers reach a sealed server
 
@@ -93,7 +96,7 @@ extra. `auto` tries them in that order and ends with `direct`.
 | Symptom | Cause and fix |
 |---|---|
 | Most API calls answer 503 on a new server | The barrier is sealed. Unseal it. |
-| `quicbaas init initialize`, `sign-csr` or `enroll-external-officer` is refused | These need an unsealed server and an authorized login. |
+| `quicbaas init initialize` or `sign-csr` is refused | These need an unsealed server and an authorized login. |
 | A remote officer cannot connect | `server.sealed_bind_host` is loopback by default. |
 | `iam.spiffe_trust_domain is required` | Set it in the configuration file. |
 | Init says it already ran | It runs once for each data directory. Use `quicbaas barrier status`. |

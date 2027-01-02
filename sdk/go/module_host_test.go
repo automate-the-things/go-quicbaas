@@ -100,6 +100,10 @@ func mountModule(m quicbaas.HostModule) (*chi.Mux, map[string]capturedRoute) {
 			seen[method+" "+pattern] = capturedRoute{public: true}
 			router.Method(method, pattern, h)
 		},
+		func(method, pattern string, h http.HandlerFunc) {
+			seen[method+" "+pattern] = capturedRoute{}
+			router.Method(method, pattern, h)
+		},
 	)
 	m.RegisterHTTP(reg)
 	return router, seen
@@ -213,6 +217,7 @@ func TestBaseHostModule_SuppliesEveryOtherHook(t *testing.T) {
 	// The no-op hooks must be callable without a live node.
 	m.RegisterHTTP(quicbaas.NewModuleHTTPRegistrar(chi.NewRouter(),
 		func(string, string, quicbaas.Permission, http.HandlerFunc) {},
+		func(string, string, http.HandlerFunc) {},
 		func(string, string, http.HandlerFunc) {}))
 	require.NoError(t, m.Start(context.Background()))
 	require.NoError(t, m.Stop(context.Background()))

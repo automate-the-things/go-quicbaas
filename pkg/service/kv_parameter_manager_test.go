@@ -29,28 +29,27 @@ import (
 
 	qkvstore "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // errParamStorage is the storage failure the parameter tests inject.
 var errParamStorage = errors.New("raft unavailable")
 
-// paramTransport is a client transport over go-qrdb's in-memory store. fail,
-// when set, may refuse a call by its verb; refuse, when set, may refuse a
-// write by the value written. Parameters declare no index, so the index client
-// is nil.
-type paramTransport struct {
-	qrdbtransport.IndexClient
+// paramStore is a parameter store over go-qrdb's in-memory store. fail, when
+// set, may refuse a call by its verb; refuse, when set, may refuse a write by
+// the value written. Like the node's store, it answers a missing key with a
+// not-found error.
+type paramStore struct {
 	mem    *qkvstore.MemoryKVStore
 	fail   func(verb string) error
 	refuse func(value []byte) error
 }
 
 // checkWrite applies fail to the verb and refuse to the value of a write.
-func (p *paramTransport) checkWrite(verb string, value []byte) error {
+func (p *paramStore) checkWrite(verb string, value []byte) error {
 	if err := p.check(verb); err != nil {
 		return err
 	}
@@ -71,99 +70,86 @@ func refuseParam(path string) func([]byte) error {
 	}
 }
 
-func (p *paramTransport) check(verb string) error {
+func (p *paramStore) check(verb string) error {
 	if p.fail == nil {
 		return nil
 	}
 	return p.fail(verb)
 }
 
-func (p *paramTransport) Connect(context.Context) error                   { return nil }
-func (p *paramTransport) Close() error                                    { return nil }
-func (p *paramTransport) Healthy(context.Context) bool                    { return true }
-func (p *paramTransport) Request(context.Context, string, any, any) error { return nil }
-
-func (p *paramTransport) Get(ctx context.Context, key string, _ ...qrdbtransport.ReadOption) ([]byte, error) {
+func (p *paramStore) Get(ctx context.Context, key string) ([]byte, error) {
 	if err := p.check("get"); err != nil {
 		return nil, err
 	}
 	value, err := p.mem.Get(ctx, key)
 	if err == nil && value == nil {
-		return nil, &qrdbtransport.KeyNotFoundError{Key: key}
+		return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "paramStore.Get"}
 	}
 	return value, err
 }
 
-func (p *paramTransport) Put(ctx context.Context, key string, value []byte, _ ...qrdbtransport.WriteOption) error {
+func (p *paramStore) Put(ctx context.Context, key string, value []byte) error {
 	if err := p.checkWrite("put", value); err != nil {
 		return err
 	}
 	return p.mem.Put(ctx, key, value)
 }
 
-func (p *paramTransport) Delete(ctx context.Context, key string, _ ...qrdbtransport.WriteOption) error {
-	if err := p.check("delete"); err != nil {
-		return err
-	}
-	return p.mem.Delete(ctx, key)
-}
-
-func (p *paramTransport) List(ctx context.Context, prefix string, _ ...qrdbtransport.ReadOption) ([]string, error) {
-	return p.mem.List(ctx, prefix)
-}
-
-func (p *paramTransport) Scan(ctx context.Context, prefix string, _ ...qrdbtransport.ReadOption) (map[string][]byte, error) {
-	if err := p.check("scan"); err != nil {
-		return nil, err
-	}
-	out := make(map[string][]byte)
-	err := p.mem.Scan(ctx, prefix, func(key string, value []byte) error {
-		out[key] = value
-		return nil
-	})
-	return out, err
-}
-
-func (p *paramTransport) Exists(ctx context.Context, key string, _ ...qrdbtransport.ReadOption) (bool, error) {
-	return p.mem.Exists(ctx, key)
-}
-
-func (p *paramTransport) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+func (p *paramStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
 	if err := p.checkWrite("putIfAbsent", value); err != nil {
 		return false, err
 	}
 	return p.mem.PutIfAbsent(ctx, key, value)
 }
 
-func (p *paramTransport) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
-	return p.mem.CompareAndDelete(ctx, key, expected)
-}
-
-func (p *paramTransport) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
-	return p.mem.CompareAndSwap(ctx, key, expected, next)
-}
-
-// paramProvider serves one transport's client for every shard.
-type paramProvider struct {
-	transport qrdbtransport.Transport
-	err       error
-}
-
-func (p *paramProvider) ForShard(uint64) (*qrdbsdk.Client, error) {
-	if p.err != nil {
-		return nil, p.err
+func (p *paramStore) Delete(ctx context.Context, key string) error {
+	if err := p.check("delete"); err != nil {
+		return err
 	}
-	return qrdbsdk.NewClient(p.transport)
+	return p.mem.Delete(ctx, key)
 }
 
-func (p *paramProvider) Close() error { return nil }
+func (p *paramStore) List(ctx context.Context, prefix string) ([]string, error) {
+	if err := p.check("list"); err != nil {
+		return nil, err
+	}
+	return p.mem.List(ctx, prefix)
+}
+
+func (p *paramStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
+	if err := p.check("scan"); err != nil {
+		return err
+	}
+	return p.mem.Scan(ctx, prefix, fn)
+}
+
+func (p *paramStore) Exists(ctx context.Context, key string) (bool, error) {
+	if err := p.check("exists"); err != nil {
+		return false, err
+	}
+	return p.mem.Exists(ctx, key)
+}
+
+// paramTestTenant is the tenant paramTestCtx's caller belongs to.
+const paramTestTenant = "tenant-a"
+
+// paramTestCtx is the context of an authenticated caller of paramTestTenant.
+func paramTestCtx() context.Context {
+	return paramCallerCtx(paramTestTenant)
+}
+
+// paramCallerCtx is the context of an authenticated caller of tenantID.
+func paramCallerCtx(tenantID string) context.Context {
+	return qrdbsdk.WithIdentity(tenantctx.WithTenant(context.Background(), tenantID),
+		&qrdbsdk.Identity{UserID: 7, TenantID: tenantID})
+}
 
 // openParams returns a parameter manager over an empty in-memory store, and
-// the transport that store is reached through.
-func openParams(t *testing.T) (*kvParameterManager, *paramTransport) {
+// that store.
+func openParams(t *testing.T) (*kvParameterManager, *paramStore) {
 	t.Helper()
-	tr := &paramTransport{mem: qkvstore.NewMemoryKVStore()}
-	return newKVParameterManager(&paramProvider{transport: tr}, 1, createTestLogger(t)), tr
+	store := &paramStore{mem: qkvstore.NewMemoryKVStore()}
+	return newKVParameterManager(store, createTestLogger(t)), store
 }
 
 // failOn refuses the calls of one verb.
@@ -181,12 +167,12 @@ func storeParams(t *testing.T, pm *kvParameterManager, tags map[string]string, p
 	t.Helper()
 	for _, path := range paths {
 		meta := &interfaces.ParameterMetadata{Type: "string", Tags: tags}
-		require.NoError(t, pm.Store(context.Background(), path, []byte(path), meta, false))
+		require.NoError(t, pm.Store(paramTestCtx(), path, []byte(path), meta, false))
 	}
 }
 
 // damage overwrites every stored parameter with bytes that are not a record.
-func damage(t *testing.T, tr *paramTransport) {
+func damage(t *testing.T, tr *paramStore) {
 	t.Helper()
 	keys, err := tr.mem.List(context.Background(), parameterEntityType)
 	require.NoError(t, err)
@@ -205,7 +191,7 @@ func requireParamCode(t *testing.T, err error, code dberrors.ErrorCode) {
 
 func TestKVParameterManager_StoreThenGet(t *testing.T) {
 	pm, _ := openParams(t)
-	ctx := context.Background()
+	ctx := paramTestCtx()
 	meta := &interfaces.ParameterMetadata{
 		Type:       "SecureString",
 		Tags:       map[string]string{"env": "prod"},
@@ -226,7 +212,7 @@ func TestKVParameterManager_StoreThenGet(t *testing.T) {
 func TestKVParameterManager_StoreWithoutMetadataUsesDefaults(t *testing.T) {
 	pm, _ := openParams(t)
 	pm.logger = nil // a manager without a logger works too
-	ctx := context.Background()
+	ctx := paramTestCtx()
 	require.NoError(t, pm.Store(ctx, "/a", []byte("v"), nil, false))
 	_, meta, err := pm.Get(ctx, "/a", false)
 	require.NoError(t, err)
@@ -237,12 +223,12 @@ func TestKVParameterManager_StoreWithoutMetadataUsesDefaults(t *testing.T) {
 
 func TestKVParameterManager_StoreRefusesAnEmptyPath(t *testing.T) {
 	pm, _ := openParams(t)
-	requireParamCode(t, pm.Store(context.Background(), "", []byte("v"), nil, false), dberrors.NewParameterNotFoundError("").Code)
+	requireParamCode(t, pm.Store(paramTestCtx(), "", []byte("v"), nil, false), dberrors.NewParameterNotFoundError("").Code)
 }
 
 func TestKVParameterManager_StoreOverwriteDecidesAnExistingPath(t *testing.T) {
 	pm, _ := openParams(t)
-	ctx := context.Background()
+	ctx := paramTestCtx()
 	require.NoError(t, pm.Store(ctx, "/a", []byte("one"), nil, false))
 
 	requireParamCode(t, pm.Store(ctx, "/a", []byte("two"), nil, false), dberrors.NewParameterExistsError("").Code)
@@ -260,7 +246,7 @@ func TestKVParameterManager_StoreOverwriteDecidesAnExistingPath(t *testing.T) {
 // others are told the parameter exists.
 func TestKVParameterManager_ConcurrentCreateHasOneWinner(t *testing.T) {
 	pm, _ := openParams(t)
-	ctx := context.Background()
+	ctx := paramTestCtx()
 	var winner atomic.Value
 	var wins atomic.Int32
 	var wg sync.WaitGroup
@@ -289,7 +275,7 @@ func TestKVParameterManager_ConcurrentCreateHasOneWinner(t *testing.T) {
 // A storage failure is an internal error: never "not found", an empty listing
 // or a write that goes ahead.
 func TestKVParameterManager_StorageFailureIsReported(t *testing.T) {
-	ctx := context.Background()
+	ctx := paramTestCtx()
 	calls := map[string]struct {
 		verb string
 		call func(pm *kvParameterManager) error
@@ -335,10 +321,10 @@ func TestKVParameterManager_StorageFailureIsReported(t *testing.T) {
 	}
 }
 
-// Every operation refuses once the manager is closed, and reports a client it
-// cannot get.
-func TestKVParameterManager_RefusesWhenClosedOrWithoutAClient(t *testing.T) {
-	ctx := context.Background()
+// Every operation refuses once the manager is closed, and reports a store it
+// cannot open.
+func TestKVParameterManager_RefusesWhenClosedOrWithoutAStore(t *testing.T) {
+	ctx := paramTestCtx()
 	calls := map[string]func(pm *kvParameterManager) error{
 		"store":  func(pm *kvParameterManager) error { return pm.Store(ctx, "/a", nil, nil, false) },
 		"delete": func(pm *kvParameterManager) error { return pm.Delete(ctx, "/a") },
@@ -362,8 +348,8 @@ func TestKVParameterManager_RefusesWhenClosedOrWithoutAClient(t *testing.T) {
 			require.NoError(t, pm.Close(), "a second Close is harmless")
 			requireParamCode(t, call(pm), dberrors.ErrUnavailable)
 
-			noClient := newKVParameterManager(&paramProvider{err: errParamStorage}, 1, createTestLogger(t))
-			err := call(noClient)
+			noStore := newKVParameterManager(&paramStore{fail: func(string) error { return errParamStorage }}, createTestLogger(t))
+			err := call(noStore)
 			requireParamCode(t, err, dberrors.ErrInternal)
 			assert.ErrorIs(t, err, errParamStorage)
 		})
@@ -372,7 +358,7 @@ func TestKVParameterManager_RefusesWhenClosedOrWithoutAClient(t *testing.T) {
 
 func TestKVParameterManager_MissingParameterIsNotFound(t *testing.T) {
 	pm, _ := openParams(t)
-	ctx := context.Background()
+	ctx := paramTestCtx()
 	want := dberrors.NewParameterNotFoundError("").Code
 	_, _, err := pm.Get(ctx, "/missing", false)
 	requireParamCode(t, err, want)
@@ -386,7 +372,7 @@ func TestKVParameterManager_MissingParameterIsNotFound(t *testing.T) {
 
 func TestKVParameterManager_ExpiredParameterIsRefusedAndNotFoundByTag(t *testing.T) {
 	pm, _ := openParams(t)
-	ctx := context.Background()
+	ctx := paramTestCtx()
 	past := time.Now().Add(-time.Hour)
 	meta := &interfaces.ParameterMetadata{Tags: map[string]string{"env": "prod"}, ExpiresAt: &past}
 	require.NoError(t, pm.Store(ctx, "/old", []byte("v"), meta, false))
@@ -403,7 +389,7 @@ func TestKVParameterManager_ExpiredParameterIsRefusedAndNotFoundByTag(t *testing
 // ones out of a listing.
 func TestKVParameterManager_DamagedRecord(t *testing.T) {
 	pm, tr := openParams(t)
-	ctx := context.Background()
+	ctx := paramTestCtx()
 	storeParams(t, pm, nil, "/bad")
 	damage(t, tr)
 	storeParams(t, pm, nil, "/good")
@@ -417,7 +403,7 @@ func TestKVParameterManager_DamagedRecord(t *testing.T) {
 
 func TestKVParameterManager_List(t *testing.T) {
 	pm, _ := openParams(t)
-	ctx := context.Background()
+	ctx := paramTestCtx()
 	storeParams(t, pm, nil, "/app/c", "/app/a", "/app/b", "/app/sub/d", "/other/e")
 	for name, tc := range map[string]struct {
 		prefix     string
@@ -449,7 +435,7 @@ func TestKVParameterManager_List(t *testing.T) {
 // one tenant's prefix holds none of the other's.
 func TestKVParameterManager_TenantsAreSeparate(t *testing.T) {
 	pm, _ := openParams(t)
-	ctx := context.Background()
+	ctx := paramTestCtx()
 	acme, acme2 := paramTenantScopedPath("acme", "/db"), paramTenantScopedPath("acme2", "/db")
 	storeParams(t, pm, nil, acme, acme2)
 
@@ -464,7 +450,7 @@ func TestKVParameterManager_TenantsAreSeparate(t *testing.T) {
 
 func TestKVParameterManager_Batches(t *testing.T) {
 	pm, tr := openParams(t)
-	ctx := context.Background()
+	ctx := paramTestCtx()
 	entries := []*interfaces.ParameterEntry{
 		{Path: "/a", Value: []byte("1")},
 		{Path: "/b", Value: []byte("2")},
@@ -494,7 +480,7 @@ func TestKVParameterManager_Batches(t *testing.T) {
 // the second failed and the third not tried, and leaves both unstored.
 func TestKVParameterManager_StoreBatchStopsAtFirstFailure(t *testing.T) {
 	pm, tr := openParams(t)
-	ctx := context.Background()
+	ctx := paramTestCtx()
 	tr.refuse = refuseParam("/b")
 	entries := []*interfaces.ParameterEntry{
 		{Path: "/a", Value: []byte("1")},
@@ -523,7 +509,7 @@ func TestKVParameterManager_StoreBatchStopsAtFirstFailure(t *testing.T) {
 // A path that occurs twice in one batch has an outcome at each position.
 func TestKVParameterManager_StoreBatchSamePathTwice(t *testing.T) {
 	pm, _ := openParams(t)
-	ctx := context.Background()
+	ctx := paramTestCtx()
 	entries := []*interfaces.ParameterEntry{
 		{Path: "/a", Value: []byte("first")},
 		{Path: "/a", Value: []byte("second")},
@@ -539,7 +525,7 @@ func TestKVParameterManager_StoreBatchSamePathTwice(t *testing.T) {
 
 func TestKVParameterManager_SearchByTags(t *testing.T) {
 	pm, _ := openParams(t)
-	ctx := context.Background()
+	ctx := paramTestCtx()
 	storeParams(t, pm, map[string]string{"env": "prod", "tier": "db"}, "/app/a", "/app/b")
 	storeParams(t, pm, map[string]string{"env": "prod", "tier": "web"}, "/app/c", "/other/d")
 	storeParams(t, pm, map[string]string{"env": "dev"}, "/app/e")
@@ -569,4 +555,84 @@ func TestKVParameterManager_SearchByTags(t *testing.T) {
 func TestKVParameterManager_GetBackendType(t *testing.T) {
 	pm, _ := openParams(t)
 	assert.Equal(t, "kv", pm.GetBackendType())
+}
+
+// Two callers' tenants share one store: each reads, lists, searches and deletes
+// its own record of a path only, a tenant whose ID extends the other's
+// included, and the paths it gets back do not name the tenant.
+func TestKVParameterManager_CallersTenantBoundsEveryVerb(t *testing.T) {
+	pm, _ := openParams(t)
+	tags := map[string]string{"env": "prod"}
+	tenants := []string{"acme", "acme2"}
+	for _, tenantID := range tenants {
+		meta := &interfaces.ParameterMetadata{Tags: tags}
+		require.NoError(t, pm.Store(paramCallerCtx(tenantID), "/db", []byte(tenantID), meta, false))
+	}
+	for _, tenantID := range tenants {
+		ctx := paramCallerCtx(tenantID)
+		value, _, err := pm.Get(ctx, "/db", false)
+		require.NoError(t, err)
+		assert.Equal(t, tenantID, string(value))
+		listed, _, err := pm.List(ctx, "", true, 10, "")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"/db"}, listed)
+		found, _, err := pm.SearchByTags(ctx, tags, "", 10, "")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"/db"}, found)
+	}
+	require.NoError(t, pm.Delete(paramCallerCtx("acme"), "/db"))
+	_, _, err := pm.Get(paramCallerCtx("acme2"), "/db", false)
+	require.NoError(t, err, "a delete reaches the caller's own record only")
+}
+
+// A call without an authenticated caller, or without a tenant, is refused
+// before the store is reached.
+func TestKVParameterManager_RefusesACallWithoutCallerOrTenant(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ctx  context.Context
+		code dberrors.ErrorCode
+	}{
+		"no caller": {tenantctx.WithTenant(context.Background(), paramTestTenant), dberrors.ErrUnauthorized},
+		"no tenant": {qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{UserID: 7}), dberrors.ErrForbidden},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pm, store := openParams(t)
+			store.fail = func(verb string) error {
+				t.Errorf("the store was reached: %s", verb)
+				return errParamStorage
+			}
+			_, _, getErr := pm.Get(tc.ctx, "/a", false)
+			_, _, listErr := pm.List(tc.ctx, "", true, 10, "")
+			_, _, searchErr := pm.SearchByTags(tc.ctx, nil, "", 10, "")
+			for _, err := range []error{
+				pm.Store(tc.ctx, "/a", nil, nil, false), pm.Store(tc.ctx, "/a", nil, nil, true),
+				pm.Delete(tc.ctx, "/a"), getErr, listErr, searchErr,
+			} {
+				requireParamCode(t, err, tc.code)
+			}
+		})
+	}
+}
+
+// A store failure keeps the code of its typed cause, and a sealed tenant's
+// store is unavailable.
+func TestKVParameterManager_StoreFailureKeepsItsCode(t *testing.T) {
+	refused := &dberrors.QBError{Code: dberrors.ErrForbidden, Op: "store"}
+	for cause, code := range map[error]dberrors.ErrorCode{
+		qrdbsdk.ErrTenantStoreSealed: dberrors.ErrUnavailable,
+		refused:                      dberrors.ErrForbidden,
+	} {
+		pm, store := openParams(t)
+		store.fail = func(string) error { return cause }
+		ctx := paramTestCtx()
+		_, _, getErr := pm.Get(ctx, "/a", false)
+		_, _, listErr := pm.List(ctx, "", true, 10, "")
+		for _, err := range []error{
+			pm.Store(ctx, "/a", nil, nil, false), pm.Store(ctx, "/a", nil, nil, true),
+			pm.Delete(ctx, "/a"), getErr, listErr,
+		} {
+			requireParamCode(t, err, code)
+			assert.ErrorIs(t, err, cause)
+		}
+	}
 }

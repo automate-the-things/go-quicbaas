@@ -9,7 +9,7 @@
 // arguments it sends and how it maps the reply.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { McpClient } from '../src/mcp';
+import { McpClient, McpNotImplementedError } from '../src/mcp';
 import { McpError, SOPINRequiresTLSError } from '../src/errors';
 import { jsonReply, scriptServer, toolCalls, toolText } from './mcp_server';
 
@@ -87,44 +87,12 @@ describe('McpBarrierClient tools', () => {
       want: undefined,
     },
     {
-      name: 'unsealWithShare',
-      call: (c) => c.barrier.unsealWithShare({ share: 'share-1' }),
-      tool: 'qrdb_barrier_shamir_unseal_share',
-      args: { share: 'share-1' },
-      reply: { required: 2, submitted: 1, complete: false },
-      want: { required: 2, submitted: 1, complete: false },
-    },
-    {
-      name: 'unsealWithShares',
-      call: (c) => c.barrier.unsealWithShares({ shares: ['share-1', 'share-2'] }),
-      tool: 'qrdb_barrier_shamir_unseal_shares',
-      args: { shares: ['share-1', 'share-2'] },
-      reply: { status: 'unsealed' },
-      want: undefined,
-    },
-    {
-      name: 'rekey',
-      call: (c) => c.barrier.rekey({ threshold: 3, total: 5 }),
-      tool: 'qrdb_barrier_rekey',
-      args: { threshold: 3, total: 5 },
-      reply: { threshold: 3, total_shares: 5, share_count: 5 },
-      want: { threshold: 3, total_shares: 5, share_count: 5 },
-    },
-    {
       name: 'generateRecoveryKeys',
       call: (c) => c.barrier.generateRecoveryKeys({ threshold: 2, total: 4 }),
       tool: 'qrdb_barrier_recovery_generate',
       args: { threshold: 2, total: 4 },
       reply: { threshold: 2, total: 4, share_count: 4 },
       want: { threshold: 2, total: 4, share_count: 4 },
-    },
-    {
-      name: 'recoverWithKeys',
-      call: (c) => c.barrier.recoverWithKeys({ keys: ['key-1', 'key-2'] }),
-      tool: 'qrdb_barrier_recovery_recover',
-      args: { keys: ['key-1', 'key-2'] },
-      reply: { status: 'recovered' },
-      want: undefined,
     },
     {
       name: 'deleteRecoveryKeys',
@@ -141,14 +109,6 @@ describe('McpBarrierClient tools', () => {
       args: {},
       reply: { has_recovery_keys: true },
       want: { has_keys: true },
-    },
-    {
-      name: 'generateRootToken',
-      call: (c) => c.barrier.generateRootToken({ shares: ['share-1', 'share-2'] }),
-      tool: 'qrdb_barrier_root_token',
-      args: { shares: ['share-1', 'share-2'] },
-      reply: { token: 'ab12', created_at: '2026-10-17T00:00:00Z' },
-      want: { token: 'ab12', created_at: '2026-10-17T00:00:00Z' },
     },
     {
       name: 'enableEncryption on the system barrier',
@@ -199,13 +159,25 @@ describe('McpBarrierClient tools', () => {
     await expect(new McpClient(endpoint).barrier.status()).rejects.toBeInstanceOf(McpError);
   });
 
+  it('refuses both quorum calls without a tool call', async () => {
+    scriptServer(fetchMock, (msg) => jsonReply(toolText(msg.id as number, {})));
+    const client = new McpClient(endpoint);
+    const round = { domain: 'unseal', op: 'unseal', username: 'officer-1' } as const;
+
+    await expect(client.barrier.quorumBegin(round)).rejects.toBeInstanceOf(McpNotImplementedError);
+    await expect(
+      client.barrier.quorumSubmit({
+        ...round,
+        challenge_id: 'challenge-1',
+        factor: 'piv',
+        response: new Uint8Array([1]),
+        share: new Uint8Array([2]),
+      }),
+    ).rejects.toBeInstanceOf(McpNotImplementedError);
+    expect(toolCalls(fetchMock)).toHaveLength(0);
+  });
+
   const soPINVerbs = [
-    [
-      'rekey',
-      'qrdb_barrier_rekey',
-      (c: McpClient, so_pin?: string) => c.barrier.rekey({ threshold: 2, total: 3, so_pin }),
-      { threshold: 2, total_shares: 3, share_count: 3 },
-    ],
     [
       'generateRecoveryKeys',
       'qrdb_barrier_recovery_generate',

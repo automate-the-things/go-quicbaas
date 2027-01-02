@@ -8,6 +8,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -97,7 +98,9 @@ func (v serviceConfigVersions) Version(ctx context.Context, svc *serviceplane.Se
 	if err != nil {
 		return "", unresolved(err)
 	}
-	tenantCtx := tenantctx.WithTenant(ctx, svc.Tenant)
+	// The node reads for the service it rolls out: no user is behind the call,
+	// and the service's own subject is checked before the read.
+	tenantCtx := auth.NewSystemContext(tenantctx.WithTenant(ctx, svc.Tenant))
 	if err := v.launcher.authorizer.Authorize(tenantCtx, subject, serviceConfigResource, serviceConfigAction); err != nil {
 		return "", unresolved(fmt.Errorf("role %q may not read parameters: %w", svc.Manifest.Role, err))
 	}

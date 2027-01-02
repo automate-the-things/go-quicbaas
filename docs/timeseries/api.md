@@ -34,18 +34,23 @@ operation. All REST paths start with `/api/v1/timeseries`.
 
 ## Permissions
 
-The permission names differ between the transports. All start with
-`timeseries:`. QUIC uses the REST column, the Unix socket the gRPC column.
+Each call needs the permission of the go-qrdb call it ends in, and it is the same
+on every transport. All start with `timeseries:`.
 
-| Capability | REST | gRPC | MCP |
-|---|---|---|---|
-| Write a point | `write` | `write_point` | `write` |
-| Write a batch | `write` | `write_batch` | `write` |
-| Query a range | `write` | `query` | `query` |
-| Set the retention policy | `write` | `set_retention` | `set_retention` |
-| Read the retention policy | `query` | `get_retention` | `get_retention` |
-| Delete a series | `delete_series` | `delete_series` | `delete_series` |
-| List metrics | `query` | `list_metrics` | `list_metrics` |
+| Capability | Permission |
+|---|---|
+| Write a point | `write_point` |
+| Write a batch | `write_batch` |
+| Query a range | `rich_query` |
+| Set the retention policy | `set_retention` |
+| Read the retention policy | `get_retention` |
+| Delete a series | `delete_series` |
+| List metrics | `list_metrics` |
+
+The entity verbs `Aggregate` and `TimeSeriesQuery` read stored entities by a key
+scan and need `kv:range`. The built-in Operator holds `timeseries:write_batch` and
+`kv:range`; the built-in Admin and Owner hold the others. A call that go-qrdb
+refuses answers `403` over REST and `PermissionDenied` over gRPC.
 
 ## Retention values
 

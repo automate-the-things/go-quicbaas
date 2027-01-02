@@ -19,6 +19,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/apimodule"
@@ -72,11 +73,11 @@ const (
 // the node accepts. The module still checks the certificate or the passkey
 // assertion; this wrapper only replaces the tokens of a login it accepted.
 type xkmsLoginPlatformTokenModule struct {
-	qrdbsdk.ServiceModule
-	qrdbsdk.ModuleMCPToolPermissioner
-	qrdbsdk.ModuleGRPCPublicMethodLister
+	qrdbsdksrv.ServiceModule
+	qrdbsdksrv.ModuleMCPToolPermissioner
+	qrdbsdksrv.ModuleGRPCPublicMethodLister
 
-	inner         qrdbsdk.ModuleAuthFallback
+	inner         qrdbsdksrv.ModuleAuthFallback
 	server        *Server
 	certRoutes    map[string]struct{}
 	passkeyRoutes map[string]struct{}
@@ -144,22 +145,22 @@ type xkmsLoginExchange struct {
 // of certRoutes (client certificate) or passkeyRoutes (go-xkms passkey)
 // answers with platform tokens issued by s's OIDC provider, and so that its
 // bearer fallback accepts platform tokens first.
-func newXKMSLoginPlatformTokenModule(s *Server, mod qrdbsdk.ServiceModule, certRoutes, passkeyRoutes []string) (qrdbsdk.ServiceModule, error) {
+func newXKMSLoginPlatformTokenModule(s *Server, mod qrdbsdksrv.ServiceModule, certRoutes, passkeyRoutes []string) (qrdbsdksrv.ServiceModule, error) {
 	if mod == nil {
 		return nil, &apimodule.NilModuleError{}
 	}
 	if s == nil {
 		return nil, &xkmsLoginPlatformTokenNilServerError{}
 	}
-	toolPermissions, ok := mod.(qrdbsdk.ModuleMCPToolPermissioner)
+	toolPermissions, ok := mod.(qrdbsdksrv.ModuleMCPToolPermissioner)
 	if !ok {
 		return nil, &apimodule.ModuleExtensionMissingError{Module: mod.Name(), Extension: "ModuleMCPToolPermissioner"}
 	}
-	authFallback, ok := mod.(qrdbsdk.ModuleAuthFallback)
+	authFallback, ok := mod.(qrdbsdksrv.ModuleAuthFallback)
 	if !ok {
 		return nil, &apimodule.ModuleExtensionMissingError{Module: mod.Name(), Extension: "ModuleAuthFallback"}
 	}
-	publicGRPC, ok := mod.(qrdbsdk.ModuleGRPCPublicMethodLister)
+	publicGRPC, ok := mod.(qrdbsdksrv.ModuleGRPCPublicMethodLister)
 	if !ok {
 		return nil, &apimodule.ModuleExtensionMissingError{Module: mod.Name(), Extension: "ModuleGRPCPublicMethodLister"}
 	}
@@ -186,11 +187,11 @@ func routeSet(routes []string) map[string]struct{} {
 
 // RegisterHTTP registers the module's routes, wrapping the public login
 // routes named at construction with the platform-token exchange.
-func (m *xkmsLoginPlatformTokenModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
+func (m *xkmsLoginPlatformTokenModule) RegisterHTTP(r *qrdbsdksrv.ModuleHTTPRegistrar) {
 	if r == nil {
 		return
 	}
-	bound := qrdbsdk.NewModuleHTTPRegistrar(
+	bound := qrdbsdksrv.NewModuleHTTPRegistrar(
 		r.Router,
 		func(method, pattern string, perm qrdbsdk.Permission, h http.HandlerFunc) {
 			r.Handle(method, pattern, perm, m.wrapLifecycleRoute(pattern, h))
@@ -223,6 +224,9 @@ func (m *xkmsLoginPlatformTokenModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistr
 				})
 			}
 			r.HandlePublic(method, pattern, h)
+		},
+		func(method, pattern string, h http.HandlerFunc) {
+			r.HandleOptional(method, pattern, m.wrapLifecycleRoute(pattern, h))
 		},
 	)
 	m.ServiceModule.RegisterHTTP(bound)

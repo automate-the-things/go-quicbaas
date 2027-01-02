@@ -43,9 +43,9 @@ func TestIAMGDPRByIDCrossTenant(t *testing.T) {
 	tenantB := provisionSharedTenant(t, base.httpEndpoint, "gdpr-other", generateUniqueTenantID).id
 	userID := createTestUser(t, admin, tenantA, generateGDPRUserID())
 
-	// File the export and the deletion in tenant A. Writes run as the
-	// system admin, reads as A's admin.
-	callerA := base.asGDPRCaller(t, tenantA)
+	// File the export and the deletion in tenant A. Every call inside the
+	// tenant is its own admin's.
+	callerA := base.asTenantAdmin(t, tenantA)
 	userURL := base.httpEndpoint + "/api/v1/tenants/" + tenantA + "/users/" + userID + "/gdpr"
 
 	body, err := json.Marshal(ExportRequest{Format: "json"})

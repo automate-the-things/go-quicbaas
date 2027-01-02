@@ -70,14 +70,19 @@ func (e *TenantUnresolvedError) Unwrap() error {
 func TenantFromPeerCert(ctx context.Context, cert *x509.Certificate, trustDomain string, hrd HomeRealmResolver, hints RealmHints) (string, error) {
 	// 1. SPIFFE SAN (pinned trust domain).
 	if cert != nil {
-		id, err := qrdbsdk.TenantFromCert(cert, trustDomain)
+		// qrdb names a tenant only when the SPIFFE ID's trust domain and the
+		// first Subject OU are both present and agree; any other shape is an
+		// error, never a tenant.
+		tenantID, err := qrdbsdk.TenantFromCert(cert, trustDomain)
 		switch {
-		case err == nil:
+		case err == nil && tenantID != "":
 			// The subject OU carries the tenant too, and must agree.
-			if ouErr := CheckCertOUTenant(cert, id.TenantID); ouErr != nil {
+			if ouErr := CheckCertOUTenant(cert, tenantID); ouErr != nil {
 				return "", &TenantUnresolvedError{Cause: ouErr}
 			}
-			return id.TenantID, nil
+			return tenantID, nil
+		case err == nil:
+			return "", &TenantUnresolvedError{Cause: qrdbsdk.ErrSpiffeNoTenantID}
 		case errors.Is(err, qrdbsdk.ErrSpiffeNoTenantID):
 			// No SPIFFE SAN on this cert: fall through to HRD (covers external
 			// PIV/CAC and browser/WebAuthn flows).
@@ -85,7 +90,7 @@ func TenantFromPeerCert(ctx context.Context, cert *x509.Certificate, trustDomain
 			// Foreign trust domain or malformed SAN: fail closed without
 			// consulting HRD, preserving the cause so a fail-closed caller can
 			// map it precisely.
-			return "", &TenantUnresolvedError{Cause: err}
+			return "", &TenantUnresolvedError{Cause: CertTenantError(err)}
 		}
 	}
 
@@ -117,6 +122,17 @@ func TenantFromSubjectOU(cert *x509.Certificate) string {
 		return ""
 	}
 	return strings.TrimSpace(cert.Subject.OrganizationalUnit[0])
+}
+
+// CertTenantError returns err, go-qrdb's refusal of a client certificate. When
+// go-qrdb refused it because its subject OU and its SPIFFE name carry
+// different tenants, a *CertOUTenantMismatchError is in the returned chain too.
+func CertTenantError(err error) error {
+	var names *qrdbsdk.ClientCertificateTenantNameMismatchError
+	if !errors.As(err, &names) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", &CertOUTenantMismatchError{OU: names.OU, Tenant: names.SPIFFETenant}, err)
 }
 
 // CertOUTenantMismatchError reports a certificate whose subject OU names a

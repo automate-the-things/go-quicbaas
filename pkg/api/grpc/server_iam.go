@@ -233,8 +233,8 @@ func (s *IAMServer) requireGrant(ctx context.Context, tenantID, perm, what strin
 // authenticated caller. The immutable user ID decides it: the subject strings
 // differ for one account across authenticators (a certificate caller is named
 // by its username, a session token by its email, a generated token by its
-// decimal user ID). A certificate caller carries no user ID, so its username
-// is resolved to one in the target tenant. When no user ID is known for both
+// decimal user ID). A caller named by a username alone, with no user ID, has
+// it resolved to one in the target tenant. When no user ID is known for both
 // sides, only equal subject strings match.
 func (s *IAMServer) samePrincipal(ctx context.Context, tenantID string, caller interfaces.Subject, granted *platformtoken.AuthorizedContext) bool {
 	callerUserID := caller.UserID

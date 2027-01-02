@@ -107,10 +107,12 @@ func (f *enrollmentFixture) registerRaw(t *testing.T, cert *x509.Certificate, ba
 func (f *enrollmentFixture) authorizedHeartbeat(t *testing.T) http.Handler {
 	t.Helper()
 
+	roles := &enrolledRoles{records: f.identity, tenant: enrollTenant}
 	authMiddleware := qrdbmiddleware.New(
-		qrdbrbac.New(&enrolledRoles{records: f.identity, tenant: enrollTenant}),
+		qrdbrbac.New(roles),
 		qrdbmiddleware.WithAuthenticator(qrdbauth.NewMTLSAuthenticator()),
 		qrdbmiddleware.WithUserService(&enrolledUsers{records: f.identity}),
+		qrdbmiddleware.WithRoleResolver(roles),
 	)
 
 	routes := qrdbmiddleware.NewRESTRouteRegistry()
@@ -410,15 +412,18 @@ func TestE2E_AgentEnrollment_ReRegisteringUnderAnotherPrincipalIsRefused(t *test
 
 // TestE2E_AgentEnrollment_HeartbeatWithoutEnrollmentIsRefused is the control:
 // the same heartbeat, from the same certificate, with no enrollment behind it.
-// It reproduces the live 403 exactly, which is what makes the passing case
-// above evidence rather than assertion.
+// The certificate names no account, and a certificate login is admitted only by
+// a certificate enrolled on the account it names, so the caller is
+// unauthenticated: the refusal is a 401, before any permission is looked at.
+// That refusal is what makes the passing case above evidence rather than
+// assertion.
 func TestE2E_AgentEnrollment_HeartbeatWithoutEnrollmentIsRefused(t *testing.T) {
 	f := newEnrollmentFixture(t)
 	cert := agentCertificate(t, enrollTenant, enrollAgent)
 
 	w := f.heartbeat(t, cert, iam.FleetNodeAppName(enrollTenant, enrollAgent), "enrollment-bearer")
-	require.Equal(t, http.StatusForbidden, w.Code)
-	require.Contains(t, w.Body.String(), "cannot agent_heartbeat on orchestrator")
+	require.Equal(t, http.StatusUnauthorized, w.Code, "heartbeat body: %s", w.Body.String())
+	require.Contains(t, w.Body.String(), "names no account")
 }
 
 // TestE2E_AgentEnrollment_ReRegistrationConverges covers the daemon's restart

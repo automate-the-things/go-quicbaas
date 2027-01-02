@@ -94,5 +94,8 @@
       "email": "admin@integration.test",
       "tenant_id": "system"
     }
+  ],
+  "dek_tenants": [
+    "dek-tenant"
   ]
 }

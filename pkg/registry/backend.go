@@ -41,7 +41,7 @@ func NewClientBackend(client *qrdbsdk.Client) Backend {
 // with RegistryRequiresRaftError, instead of failing on the first lease call
 // with the transport's not-configured error.
 func NewFromClient(ctx context.Context, client *qrdbsdk.Client) (*Registry, error) {
-	caps, err := client.Admin().Capabilities(ctx)
+	caps, err := nodeCapabilities(ctx, client)
 	if err != nil {
 		return nil, &RegistryError{Op: "capabilities", Err: err}
 	}
@@ -49,6 +49,17 @@ func NewFromClient(ctx context.Context, client *qrdbsdk.Client) (*Registry, erro
 		return nil, &RegistryRequiresRaftError{Mode: caps.Mode}
 	}
 	return New(NewClientBackend(client)), nil
+}
+
+// nodeCapabilities asks the node which planes it serves. That is the node's
+// own question and not the caller's: go-qrdb answers it to a holder of
+// admin:capabilities, which a tenant user is not. The question therefore
+// carries the system tenant and no caller, so an embedded node asks it as
+// itself. The context is derived from the caller's, so its deadline and
+// cancellation hold.
+func nodeCapabilities(ctx context.Context, client *qrdbsdk.Client) (*qrdbtransport.CapabilitiesResponse, error) {
+	nodeCtx := qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(ctx, qrdbsdk.SystemTenantID), nil)
+	return client.Admin().Capabilities(nodeCtx)
 }
 
 func (b *clientBackend) Grant(ctx context.Context, ttlSeconds int64) (int64, error) {

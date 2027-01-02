@@ -48,6 +48,22 @@ func TestQRDBVectorClient_EveryMethodKeepsTheWire(t *testing.T) {
 			},
 		},
 		{
+			name: "UpdateNamespace", method: http.MethodPost, path: "/vector/namespace/update",
+			query: "",
+			body:  `{"namespace":"n","dimension":3,"index_config":{"ef_search":"128"},"metadata":{"k":"v"}}`,
+			reply: `{"namespace":"n","requires_rebuild":true,"success":true}`,
+			want:  &qrdbtransport.UpdateNamespaceResponse{Namespace: "n", RequiresRebuild: true, Success: true},
+			call: func(ctx context.Context, c qrdbtransport.VectorClient) (any, error) {
+				return c.UpdateNamespace(ctx, &qrdbtransport.UpdateNamespaceRequest{
+					Namespace: "n", Dimension: 3, IndexConfig: map[string]string{"ef_search": "128"}, Metadata: map[string]any{"k": "v"},
+				})
+			},
+			callNil: func(ctx context.Context, c qrdbtransport.VectorClient) error {
+				_, err := c.UpdateNamespace(ctx, nil)
+				return err
+			},
+		},
+		{
 			name: "DeleteNamespace", method: http.MethodPost, path: "/vector/namespace/delete",
 			query: "",
 			body:  `{"namespace":"n","shard_id":2}`,

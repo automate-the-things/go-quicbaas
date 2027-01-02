@@ -38,7 +38,9 @@ import (
 // isStandaloneCluster queries the ClusterStatus API via a proto client to
 // determine whether the cluster is running in standalone/embedded mode. It
 // returns true when no node reports itself as leader, which indicates there
-// is no real Raft consensus and cross-node replication will not occur.
+// is no real Raft consensus and cross-node replication will not occur. An
+// error is not an answer: it fails the test. client must call as the system
+// administrator.
 func isStandaloneCluster(ctx context.Context, t *testing.T, client pb.QuicBaaSClient) bool {
 	t.Helper()
 
@@ -46,10 +48,7 @@ func isStandaloneCluster(ctx context.Context, t *testing.T, client pb.QuicBaaSCl
 	defer statusCancel()
 
 	statusResp, err := client.ClusterStatus(statusCtx, &pb.ClusterStatusRequest{})
-	if err != nil {
-		t.Logf("isStandaloneCluster: ClusterStatus returned error: %v (assuming standalone)", err)
-		return true
-	}
+	require.NoError(t, err, "isStandaloneCluster: the node gave no cluster status")
 
 	for _, node := range statusResp.Nodes {
 		if node.IsLeader {
@@ -122,11 +121,12 @@ func TestRaftClusterLeaderElection(t *testing.T) {
 	endpoints := helpers.GetClusterEndpoints()
 	tlsCfg2, tlsErr2 := helpers.IntegrationTLSConfig()
 	require.NoError(t, tlsErr2, "load integration TLS config")
-	// ClusterStatus requires admin:status, which the Operator role holds.
+	// ClusterStatus requires admin:topology, which only the system tenant's
+	// administrator holds.
 	conn, err := grpc.DialContext(ctx, endpoints[0],
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg2)),
 		grpc.WithBlock(),
-		grpc.WithPerRPCCredentials(helpers.TenantOperatorGRPCCredentials(t)),
+		grpc.WithPerRPCCredentials(helpers.SystemAdminGRPCCredentials(t)),
 	)
 	require.NoError(t, err)
 	defer conn.Close()
@@ -178,7 +178,7 @@ func TestRaftDataReplication(t *testing.T) {
 	client1 := pb.NewQuicBaaSClient(conn1)
 
 	// Detect standalone mode before writing data
-	standalone := isStandaloneCluster(ctx, t, client1)
+	standalone := isStandaloneCluster(ctx, t, dialRaftNodeAs(ctx, t, endpoints[0], helpers.SystemAdminGRPCCredentials(t)))
 	if standalone {
 		t.Logf("Cluster is in standalone/embedded mode: cross-node replication is not available")
 	}
@@ -285,13 +285,19 @@ const (
 // closed when the test ends.
 func dialRaftNode(ctx context.Context, t *testing.T, endpoint string) pb.QuicBaaSClient {
 	t.Helper()
+	return dialRaftNodeAs(ctx, t, endpoint, helpers.TenantOperatorGRPCCredentials(t))
+}
+
+// dialRaftNodeAs is dialRaftNode as the principal of creds.
+func dialRaftNodeAs(ctx context.Context, t *testing.T, endpoint string, creds credentials.PerRPCCredentials) pb.QuicBaaSClient {
+	t.Helper()
 
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
 	conn, err := grpc.DialContext(ctx, endpoint,
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
 		grpc.WithBlock(),
-		grpc.WithPerRPCCredentials(helpers.TenantOperatorGRPCCredentials(t)),
+		grpc.WithPerRPCCredentials(creds),
 	)
 	require.NoError(t, err, "Failed to connect to node %s", endpoint)
 	t.Cleanup(func() { _ = conn.Close() })

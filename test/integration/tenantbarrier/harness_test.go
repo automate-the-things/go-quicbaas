@@ -128,9 +128,9 @@ var (
 // unsealSystemBarrier leaves the node's sealed window once per run: the
 // tenantbarrier-node starts under seal.strategy auto with no TPM and reads no
 // seal credential, so it boots sealed and serves only the barrier surface
-// until the harness, acting as the operator, initialises it (first start) or
-// unseals it (a restart over kept data) over REST with the passphrase
-// helpers.SealPassphraseEnv names.
+// until the harness, acting as the operator, unseals it over REST with the
+// passphrase helpers.SealPassphraseEnv names. node-entrypoint.sh initialised
+// the barrier with the same passphrase before the first start.
 func unsealSystemBarrier(t *testing.T) {
 	t.Helper()
 	systemBarrierOnce.Do(func() {
@@ -221,6 +221,7 @@ func barrierPath(tenantID, verb string) string {
 }
 
 // tenantBarrierInitReq is the wire body for POST .../barrier/init.
+// Passphrase is base64-encoded by encoding/json, the encoding the route takes.
 type tenantBarrierInitReq struct {
 	Strategy string `json:"strategy,omitempty"`
 	// Passphrase is bytes, base64-encoded by encoding/json, as the node's

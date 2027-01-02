@@ -16,6 +16,8 @@ package server
 import (
 	"context"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
+
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
@@ -301,6 +303,24 @@ func (p *sealedAdminServicerProxy) Health(ctx context.Context) (*qrdbsdk.HealthS
 		return &qrdbsdk.HealthStatus{Status: "sealed"}, nil
 	}
 	return svc.Health(ctx)
+}
+
+// NodeCompaction forwards to the resolved AdminServicer.
+func (p *sealedAdminServicerProxy) NodeCompaction(ctx context.Context) (*compaction.Policy, error) {
+	svc, err := p.resolve()
+	if err != nil {
+		return nil, err
+	}
+	return svc.NodeCompaction(ctx)
+}
+
+// SetNodeCompaction forwards to the resolved AdminServicer.
+func (p *sealedAdminServicerProxy) SetNodeCompaction(ctx context.Context, policy *compaction.Policy) error {
+	svc, err := p.resolve()
+	if err != nil {
+		return err
+	}
+	return svc.SetNodeCompaction(ctx, policy)
 }
 
 func (p *sealedAdminServicerProxy) Status(ctx context.Context) (*qrdbsdk.StatusInfo, error) {

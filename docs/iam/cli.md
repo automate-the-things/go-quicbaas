@@ -23,7 +23,7 @@
 | `tenant update <id>` | `--name`, `--max-users`, `--mfa-required`; at least one is required |
 | `tenant delete <id>` | Deletes the tenant and its resources |
 | `tenant list` | |
-| `tenant barrier status`, `init`, `unseal`, `unseal-share`, `seal`, `officer list`, `officer status` | The tenant's own barrier; flags in [Multi-tenancy CLI](../multi-tenancy/cli.md#quicbaas-iam-tenant-barrier) |
+| `tenant barrier status`, `init`, `unseal`, `seal`, `officer list`, `officer status` | The tenant's own barrier; flags in [Multi-tenancy CLI](../multi-tenancy/cli.md#quicbaas-iam-tenant-barrier) |
 
 ```bash
 quicbaas iam tenant create acme-corp --name "Acme Corp" --max-users 1000 --mfa-required

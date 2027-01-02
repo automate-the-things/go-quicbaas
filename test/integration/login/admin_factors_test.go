@@ -24,9 +24,11 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -230,7 +232,8 @@ func TestAdminFactors_PasskeyEnrollsThenLogsIn(t *testing.T) {
 			require.NoError(t, err, "[%s] login with the enrolled passkey", tr)
 			require.NotEmpty(t, finish.Bearer, "[%s] login must mint a bearer", tr)
 			require.NotNil(t, finish.Identity, "[%s] login must resolve an identity", tr)
-			require.Equal(t, adminSubject, finish.Identity.Subject, "[%s] the passkey must log in as the admin", tr)
+			require.Equal(t, userIDString(admin), finish.Identity.Subject, "[%s] the passkey must log in as the admin", tr)
+			requireBearerNamesUser(t, finish.Bearer, admin, tr)
 			require.Equal(t, systemTenantID, finish.Identity.TenantID, "[%s] resolved tenant", tr)
 
 			_, err = c.Security().Auth().AdminFactors().Enroll(ctx, &quicbaas.AdminFactorEnrollRequest{
@@ -269,6 +272,25 @@ func resolveEnrolledAdmin(ctx context.Context, t *testing.T, c quicbaas.Client, 
 	return admin
 }
 
+// userIDString is the user's ID in decimal: the subject of a login response
+// and the uid claim of its bearer.
+func userIDString(user *quicbaas.QRDBUser) string {
+	return strconv.FormatUint(user.ID, 10)
+}
+
+// requireBearerNamesUser asserts that the session token names the enrolled
+// admin: uid is the ID in the user record, and sub is the username.
+func requireBearerNamesUser(t *testing.T, bearer string, admin *quicbaas.QRDBUser, tr loginTransport) {
+	t.Helper()
+
+	require.NotZero(t, admin.ID, "[%s] the enrolled admin must have a user ID", tr)
+	require.Equal(t, adminSubject, admin.Username, "[%s] the enrolled username", tr)
+	sub, uid, _, err := jwtSubject(bearer)
+	require.NoError(t, err, "[%s] bearer must be a decodable JWT", tr)
+	require.Equal(t, userIDString(admin), uid, "[%s] JWT uid must be the enrolled user's ID", tr)
+	require.Equal(t, adminSubject, sub, "[%s] JWT sub must be the enrolled username", tr)
+}
+
 // A PIV key the administrator enrolls through AdminFactors().Enroll holds a
 // certificate the server CA signed, and the unified login accepts a nonce
 // signed by that key, on every transport but MCP. Any other key is refused.
@@ -284,9 +306,15 @@ func TestAdminFactors_PIVEnrollsThenLogsIn(t *testing.T) {
 			require.NoError(t, err, "[%s] build client", tr)
 			defer c.Close()
 
-			mem, err := xkmssdk.NewMemoryBackend()
-			require.NoError(t, err, "memory backend")
-			slots, err := xkmssdk.NewPIVFileBackend(&xkmssdk.PIVFileStorageConfig{Backend: mem, PEMEnabled: true})
+			// The pinned go-xkms persists PIV slots through a go-qrdb DAO
+			// factory, which opens its "pivcert" database through the
+			// partitioned provider.
+			mem := kvstore.NewMemoryKVStore()
+			daos := qrdbsdk.NewDAOFactoryWithConfig(&qrdbsdk.DAOFactoryConfig{
+				KVStoreProvider:     func(uint64) kvstore.KVStore { return mem },
+				PartitionedProvider: func(string, uint64) kvstore.KVStore { return mem },
+			})
+			slots, err := xkmssdk.NewPIVFileBackend(&xkmssdk.PIVFileStorageConfig{DAOs: daos})
 			require.NoError(t, err, "PIV certificate store")
 			card := xkmssdk.NewSoftwarePIVKeyGenerator()
 
@@ -323,7 +351,9 @@ func TestAdminFactors_PIVEnrollsThenLogsIn(t *testing.T) {
 				lookupKey[:], signWith(signer), slotMeta)
 			require.NoError(t, err, "[%s] login with the enrolled PIV key", tr)
 			require.NotEmpty(t, res.bearer, "[%s] login must mint a bearer", tr)
-			require.Equal(t, adminSubject, res.subject, "[%s] the PIV key must log in as the admin", tr)
+			admin := resolveEnrolledAdmin(ctx, t, c, tr)
+			require.Equal(t, userIDString(admin), res.subject, "[%s] the PIV key must log in as the admin", tr)
+			requireBearerNamesUser(t, res.bearer, admin, tr)
 			require.Equal(t, systemTenantID, res.tenant, "[%s] resolved tenant", tr)
 
 			other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

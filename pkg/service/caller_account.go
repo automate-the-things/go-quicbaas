@@ -80,8 +80,8 @@ func (s *quicBaaS) ResolveCallerAccount(ctx context.Context, subject interfaces.
 // How each transport fills the subject it reads:
 //
 //   - REST and MCP project the verified qrdb identity (auth.SubjectFromIdentity).
-//     Over mTLS qrdb sets Identity.Subject to the USERNAME the client
-//     certificate is bound to, so an administrator arrives as "admin". A
+//     Over mTLS qrdb resolves the client certificate to its account, and the
+//     subject arrives with UserID set and the username as its ID. A
 //     quicbaas-issued bearer token (REST/MCP bearer, the OIDC session
 //     issuer, the platform bearer) carries the email or username the login
 //     authenticated as its sub, and the user's qrdb ID as its signed uid

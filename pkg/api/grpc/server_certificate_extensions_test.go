@@ -220,8 +220,8 @@ func TestServer_IssueDeviceIdentity_Errors(t *testing.T) {
 func TestCertificateExtensionGRPCPermissions(t *testing.T) {
 	cases := map[string]struct{ resource, action string }{
 		"/quicbaas.certificate.v1.CertificateService/CrossSign":           {"ca", "create"},
-		"/quicbaas.certificate.v1.CertificateService/Chain":               {"certs", "generate"},
-		"/quicbaas.certificate.v1.CertificateService/IssueDeviceIdentity": {"certs", "generate"},
+		"/quicbaas.certificate.v1.CertificateService/Chain":               {"trust", "write"},
+		"/quicbaas.certificate.v1.CertificateService/IssueDeviceIdentity": {"certs", "issue"},
 	}
 
 	for method, want := range cases {
@@ -235,7 +235,7 @@ func TestCertificateExtensionGRPCPermissions(t *testing.T) {
 }
 
 // TestCrossSignRequiresCAAuthority guards the boundary qrdb documents:
-// certs:generate must not imply the authority to mint a signing CA.
+// certs:issue must not imply the authority to mint a signing CA.
 func TestCrossSignRequiresCAAuthority(t *testing.T) {
 	crossSign := grpcMethodPermissions["/quicbaas.certificate.v1.CertificateService/CrossSign"]
 	issue := grpcMethodPermissions["/quicbaas.certificate.v1.CertificateService/IssueCertificate"]

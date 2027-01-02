@@ -68,10 +68,10 @@ const (
 // constructed (webauthn.Config.validate). Delegating keeps the validation
 // message and the runtime behaviour from ever drifting apart, and — as
 // important — keeps this validator from inventing a stricter rule than the
-// library's. It accepts an IP literal, for instance, which browsers reject but
-// the non-browser software authenticator does not; refusing it here would
-// break the explicit rp_id escape hatch that iam_init.go offers a node whose
-// issuer host is an IP address.
+// library's. Since go-webauthn v0.18 that rule refuses an IP literal too, as
+// browsers do: a node whose issuer host is an IP address must name a domain
+// in rp_id explicitly (iam_init.go), and this validator says so up front
+// rather than leaving it to the relying party's constructor.
 func ValidateRPID(rpID string) error {
 	if err := protocol.ValidateRPID(rpID); err != nil {
 		return &RPIDError{Cause: err}

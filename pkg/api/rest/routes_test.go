@@ -174,6 +174,9 @@ import (
 // public because the registry authenticates each request itself.
 // PLUS 1 for the namespace-less vector index progress poll
 // (GET /api/v1/vector/index/progress) under vector:get_rebuild_progress.
+// MINUS 21 for the routes of the RPCs go-qrdb v0.58.7 deleted (unseal share,
+// rekey, recovery recover, root token, claim cert, officer share, external
+// officer enrollment and tenant unseal share, across their mounts).
 // PLUS 3 for a user's role bindings (GET/POST .../users/{user_id}/role-bindings,
 // DELETE .../role-bindings/{role}, iam_user_role_bindings.go, go-quicbaas#1689)
 // under users:read, roles:assign and roles:unassign.
@@ -194,7 +197,7 @@ import (
 // and POST /v1/barrier/shamir/initialize), removed by #1830.
 // PLUS 4 for the fleet node declarations (POST and GET
 // /api/v1/fleet/declared-nodes, GET and DELETE .../{id}, go-quicbaas#3550).
-const baseRouteTableSize = 710
+const baseRouteTableSize = 689
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
@@ -556,15 +559,10 @@ func TestModuleRoutes_ExcludesInitOnly(t *testing.T) {
 		"GET /api/v1/barrier/status",
 		"POST /api/v1/barrier/unseal",
 		"POST /api/v1/barrier/seal",
-		"POST /api/v1/barrier/rekey",
 		"POST /api/v1/barrier/recovery/generate",
-		"POST /api/v1/barrier/recovery/recover",
 		"GET /api/v1/barrier/recovery/status",
 		"DELETE /api/v1/barrier/recovery",
-		"POST /api/v1/barrier/root-token",
 		"POST /api/v1/barrier/initialize",
-		"POST /api/v1/barrier/shamir/unseal-share",
-		"POST /api/v1/barrier/shamir/unseal-shares",
 		"POST /api/v1/barrier/enable-encryption",
 	} {
 		if _, ok := moduleSet[want]; !ok {

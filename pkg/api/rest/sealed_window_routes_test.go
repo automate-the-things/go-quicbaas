@@ -17,14 +17,13 @@ package rest
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -60,7 +59,7 @@ func newRealSealedWindowRESTServer(t *testing.T) (*Server, *reachedHandler) {
 		return &qrdbtransport.BarrierStatusResponse{Sealed: true, Strategy: "shamir"}, nil
 	}})
 	s.SetSealedWindowGate(probe, &restCeremonyStateProbe{}, sealedwindow.RESTAllowlist())
-	h := &reachedHandler{next: qrdbsdk.NewSealedWindowHandler(nil, nil, nil, qrdbsdk.NewSealedWindowListenerProbe(probe, nil))}
+	h := &reachedHandler{next: qrdbserver.NewSealedWindowHandler(nil, nil, nil, qrdbserver.NewSealedWindowListenerProbe(probe, nil))}
 	s.SetSealedWindowHandler(h)
 	return s, h
 }
@@ -100,30 +99,29 @@ func TestRESTSealedWindow_EveryAllowlistedRouteIsMounted(t *testing.T) {
 		assert.True(t, mounted, "allowlisted sealed REST route %q is not mounted", entry)
 	}
 
-	// Officer registration has no native quicbaas handler: it must reach
-	// the sealed-window handler, the one the unix and gRPC windows serve.
-	// go-qrdb answers it without a barrier service here, so only the
-	// routing is asserted.
-	h.reached = false
-	req := httptest.NewRequest(http.MethodPost, "/v1/barrier/officers", nil)
-	rec := httptest.NewRecorder()
-	s.router.ServeHTTP(rec, req)
-	assert.True(t, h.reached, "POST /v1/barrier/officers did not reach the sealed-window handler")
-
-	// A natively served allowlisted route keeps its native handler.
-	h.reached = false
-	req = httptest.NewRequest(http.MethodGet, "/v1/barrier/status", nil)
-	rec = httptest.NewRecorder()
-	s.router.ServeHTTP(rec, req)
-	assert.False(t, h.reached, "GET /v1/barrier/status reached the sealed-window handler")
-	assert.Equal(t, http.StatusOK, rec.Code, "body %q", rec.Body.String())
+	// Maintainer decision 2026-12-11: go-quicbaas conforms to go-qrdb
+	// v0.58.7, whose REST sealed-window gate refuses officer registration
+	// on this (already initialized) fixture, the verb being pre-operational
+	// only, and seals barrier status. Both stay mounted (asserted above) but
+	// are answered with the sealed envelope before any handler runs.
+	for _, probe := range []struct{ method, path string }{
+		{http.MethodPost, "/v1/barrier/officers"},
+		{http.MethodGet, "/v1/barrier/status"},
+	} {
+		h.reached = false
+		req := httptest.NewRequest(probe.method, probe.path, nil)
+		rec := httptest.NewRecorder()
+		s.router.ServeHTTP(rec, req)
+		assert.False(t, h.reached, "%s %s reached the sealed-window handler", probe.method, probe.path)
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, "%s %s body %q", probe.method, probe.path, rec.Body.String())
+	}
 }
 
-// TestRESTSealedWindow_HealthAndStatusAliasesAnswerWhileSealed: the sealed
-// listener answers the allowlisted health and status aliases itself, because
-// go-qrdb's sealed handler has no admin service. They serve only what
-// /api/v1/health and /v1/barrier/status already serve while sealed.
-func TestRESTSealedWindow_HealthAndStatusAliasesAnswerWhileSealed(t *testing.T) {
+// TestRESTSealedWindow_HealthAndStatusAliasesRefusedWhileSealed: the sealed
+// listener refuses the health and status aliases with the sealed envelope,
+// per the maintainer decision 2026-12-11 (go-qrdb v0.58.7 seals Health and
+// Status, and go-quicbaas conforms).
+func TestRESTSealedWindow_HealthAndStatusAliasesRefusedWhileSealed(t *testing.T) {
 	s, h := newRealSealedWindowRESTServer(t)
 	serve := func(method, path string) *httptest.ResponseRecorder {
 		h.reached = false
@@ -132,33 +130,22 @@ func TestRESTSealedWindow_HealthAndStatusAliasesAnswerWhileSealed(t *testing.T) 
 		return rec
 	}
 
-	for _, path := range []string{"/health", "/v1/health"} {
-		t.Run("GET "+path, func(t *testing.T) {
-			rec := serve(http.MethodGet, path)
-			require.Equal(t, http.StatusOK, rec.Code, "body %q", rec.Body.String())
-			assert.True(t, strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json"),
-				"Content-Type %q", rec.Header().Get("Content-Type"))
-			assert.False(t, h.reached, "%s reached the sealed-window handler", path)
-			var body HealthResponse
-			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-			assert.Equal(t, "healthy", body.Status)
+	// Maintainer decision 2026-12-11: go-quicbaas conforms to go-qrdb
+	// v0.58.7, whose sealed-window table seals Health and Status. Every alias
+	// (and the barrier status it mirrors) answers the sealed envelope, and
+	// the gate refuses before method routing, so POST /health is refused too.
+	for _, probe := range []struct{ method, path string }{
+		{http.MethodGet, "/health"},
+		{http.MethodGet, "/v1/health"},
+		{http.MethodGet, "/status"},
+		{http.MethodGet, "/v1/barrier/status"},
+		{http.MethodPost, "/health"},
+	} {
+		t.Run(probe.method+" "+probe.path, func(t *testing.T) {
+			rec := serve(probe.method, probe.path)
+			require.Equal(t, http.StatusServiceUnavailable, rec.Code, "body %q", rec.Body.String())
+			assert.JSONEq(t, `{"error":"barrier sealed","code":"SEALED"}`, rec.Body.String())
+			assert.False(t, h.reached, "%s %s reached the sealed-window handler", probe.method, probe.path)
 		})
 	}
-
-	t.Run("GET /status", func(t *testing.T) {
-		rec := serve(http.MethodGet, "/status")
-		require.Equal(t, http.StatusOK, rec.Code, "body %q", rec.Body.String())
-		assert.False(t, h.reached, "/status reached the sealed-window handler")
-		assert.JSONEq(t, `{"sealed":true,"strategy":"shamir","hardware_backed":false}`, rec.Body.String())
-
-		barrier := serve(http.MethodGet, "/v1/barrier/status")
-		require.Equal(t, http.StatusOK, barrier.Code, "body %q", barrier.Body.String())
-		assert.JSONEq(t, barrier.Body.String(), rec.Body.String())
-	})
-
-	t.Run("POST /health", func(t *testing.T) {
-		rec := serve(http.MethodPost, "/health")
-		assert.Equal(t, http.StatusMethodNotAllowed, rec.Code, "body %q", rec.Body.String())
-		assert.False(t, h.reached, "POST /health reached the sealed-window handler")
-	})
 }

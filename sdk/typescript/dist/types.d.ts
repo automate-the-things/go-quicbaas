@@ -1574,37 +1574,79 @@ export interface BarrierSealRequest {
     /** Security Officer PIN. Required when the server has a PIN backend with an SO PIN set. */
     so_pin?: string;
 }
-export interface BarrierUnsealShareRequest {
-    /** Single Shamir share. */
-    share: string;
+export interface BarrierQuorumBeginRequest {
+    /** Key domain the holder is enrolled in. */
+    domain: 'unseal' | 'recovery';
+    /** Operation the round authorises. */
+    op: 'unseal' | 'seal' | 'root-token' | 'rekey' | 'recover';
+    /** Holder that will submit the share. */
+    username: string;
+    /** Factor to challenge. The designated factor when absent. */
+    factor?: string;
 }
-export interface BarrierUnsealShareResponse {
-    /** Number of shares required to unseal. */
+export interface BarrierQuorumChallenge {
+    /** Identifier to return in the submission. */
+    challenge_id: string;
+    /** Key domain of the round. */
+    domain: string;
+    /** Operation the round authorises. */
+    op: string;
+    /** Holder the challenge was issued to. */
+    username: string;
+    /** Factor that must answer. */
+    factor: string;
+    /** Challenge nonce, base64-encoded. */
+    nonce: string;
+    /** Factor-specific data needed to answer, when the factor has any. */
+    method_data?: Record<string, string>;
+    /** RFC3339 timestamp after which the challenge is refused. */
+    expires_at: string;
+}
+export interface BarrierQuorumSubmitRequest {
+    /** Key domain of the round. */
+    domain: 'unseal' | 'recovery';
+    /** Operation the round authorises. */
+    op: 'unseal' | 'seal' | 'root-token' | 'rekey' | 'recover';
+    /** Holder that submits the share. */
+    username: string;
+    /** Identifier of the answered challenge. */
+    challenge_id: string;
+    /** Factor that answered. */
+    factor: string;
+    /** Factor response to the challenge. The REST client base64-encodes it. */
+    response: Uint8Array;
+    /** Factor-specific data that accompanies the response. */
+    response_metadata?: Record<string, string>;
+    /** Plaintext share of the holder. The REST client base64-encodes it. */
+    share: Uint8Array;
+}
+export interface BarrierQuorumOutcome {
+    /** Key domain of the round. */
+    domain: string;
+    /** Operation the round authorises. */
+    op: string;
+    /** Number of holders required. */
     required: number;
-    /** Number of shares submitted so far. */
+    /** Number of holders counted so far. */
     submitted: number;
-    /** True when the quorum threshold has been met. */
+    /** True when the threshold has been met and the operation has run. */
     complete: boolean;
+    /** Root token of a completed root-token round. */
+    root_token?: string;
+    /** RFC3339 timestamp of the root token; meaningful only beside root_token. */
+    root_token_created_at?: string;
+    /** New threshold after a completed rekey round. */
+    threshold?: number;
+    /** New total share count after a completed rekey round. */
+    total_shares?: number;
+    /** Shares sealed to enrolled holders by a completed rekey round. */
+    share_count?: number;
 }
-export interface BarrierUnsealSharesRequest {
-    /** Complete set of Shamir shares. */
-    shares: string[];
-}
-export interface BarrierRekeyRequest {
-    /** New threshold value. */
-    threshold: number;
-    /** New total share count. */
-    total: number;
-    /** Security Officer PIN. Required when the server has a PIN backend with an SO PIN set. */
-    so_pin?: string;
-}
-export interface BarrierRekeyResponse {
-    /** New threshold value. */
-    threshold: number;
-    /** New total share count. */
-    total_shares: number;
-    /** Shares go-qrdb sealed to enrolled officers; share material is never returned. */
-    share_count: number;
+export interface BarrierChangePassphraseRequest {
+    /** Passphrase that opens the barrier now, base64-encoded. */
+    current: string;
+    /** Passphrase that replaces it, base64-encoded. */
+    next: string;
 }
 /** TenantBarrierStrategy identifies how a tenant's barrier is sealed. */
 export type TenantBarrierStrategy = 'none' | 'passphrase' | 'shamir';
@@ -1674,23 +1716,9 @@ export interface BarrierRecoveryKeysResponse {
     /** Recovery shares go-qrdb sealed to officers; key material is never returned. */
     share_count: number;
 }
-export interface BarrierRecoverWithKeysRequest {
-    /** Recovery keys used to unseal. */
-    keys: string[];
-}
 export interface BarrierHasRecoveryKeysResponse {
     /** True when recovery keys have been generated. */
     has_keys: boolean;
-}
-export interface BarrierGenerateRootTokenRequest {
-    /** Shamir shares proving knowledge of the master key. */
-    shares: string[];
-}
-export interface BarrierRootTokenResponse {
-    /** Hex-encoded root token. */
-    token: string;
-    /** RFC3339 timestamp when the token was generated. */
-    created_at: string;
 }
 /**
  * BarrierEnableEncryptionRequest migrates a previously unencrypted barrier to a
@@ -1762,6 +1790,14 @@ export interface CeremonyStatusResponse {
     state: string;
     /** Optional base64-encoded SPKI pin once the CA is initialized. */
     spki_pin?: string;
+}
+export interface CeremonyHolderCert {
+    /** Holder username. */
+    username: string;
+    /** Role the certificate was issued for. */
+    role: string;
+    /** PEM-encoded certificate. */
+    cert_pem: string;
 }
 export interface CeremonyClaimCertBeginRequest {
     /** Officer username. */

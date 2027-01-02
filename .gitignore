@@ -173,6 +173,11 @@ __pycache__/
 # an unverifiable executable in a public repository is a supply-chain smell.
 /gen-certs
 
+# The tenant key files that tooling writes beside the certificates. They have
+# no extension, so the *.key pattern above does not cover them.
+/test/integration/certs/dek/
+/test/integration/cluster-certs/dek/
+
 # The release gate's private patterns (pkg/labstrings): the values this file
 # names are exactly what must never be published.
 .labstrings-patterns.json

@@ -27,6 +27,51 @@ type countingStorage struct {
 	gate atomic.Pointer[chan struct{}]
 }
 
+// errNoGuardedWrites is returned when the wrapped backend lacks an atomic
+// conditional write.
+var errNoGuardedWrites = errors.New("countingStorage: wrapped backend has no atomic conditional writes")
+
+// CompareAndSwap forwards to the wrapped backend: embedding the interface
+// alone would hide its atomic conditional writes.
+func (s *countingStorage) CompareAndSwap(ctx context.Context, key string, expected, new []byte) (bool, []byte, error) {
+	b, ok := s.StorageBackend.(interface {
+		CompareAndSwap(ctx context.Context, key string, expected, new []byte) (bool, []byte, error)
+	})
+	if !ok {
+		return false, nil, errNoGuardedWrites
+	}
+	return b.CompareAndSwap(ctx, key, expected, new)
+}
+
+// CompareAndDelete forwards to the wrapped backend.
+func (s *countingStorage) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	b, ok := s.StorageBackend.(interface {
+		CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
+	})
+	if !ok {
+		return false, errNoGuardedWrites
+	}
+	return b.CompareAndDelete(ctx, key, expected)
+}
+
+// PutIfAllAbsent forwards to the wrapped backend.
+func (s *countingStorage) PutIfAllAbsent(ctx context.Context, key string, value []byte, fences ...string) (bool, error) {
+	b, ok := s.StorageBackend.(interface {
+		PutIfAllAbsent(ctx context.Context, key string, value []byte, fences ...string) (bool, error)
+	})
+	if !ok {
+		return false, errNoGuardedWrites
+	}
+	return b.PutIfAllAbsent(ctx, key, value, fences...)
+}
+
+// GuardedWritesAvailable reports the wrapped backend's answer; a backend
+// that does not report is available, as go-xkms storage treats it.
+func (s *countingStorage) GuardedWritesAvailable() bool {
+	b, ok := s.StorageBackend.(interface{ GuardedWritesAvailable() bool })
+	return !ok || b.GuardedWritesAvailable()
+}
+
 // Get counts the read, waits on any gate, and delegates it.
 func (s *countingStorage) Get(ctx context.Context, key string) ([]byte, error) {
 	s.gets.Add(1)
@@ -65,7 +110,11 @@ func setupSharedSigningXKMS(t *testing.T) *countingStorage {
 		return ks
 	}
 	records := &countingStorage{StorageBackend: xkmssdk.NewStorageMemory()}
-	keyVersions, err := xkmssdk.NewKeyVersionStore(records)
+	versionDAOs, err := xkmssdk.NewBackendDAOFactory(records)
+	if err != nil {
+		t.Fatalf("key version DAO factory: %v", err)
+	}
+	keyVersions, err := xkmssdk.NewKeyVersionStore(versionDAOs)
 	if err != nil {
 		t.Fatalf("key version store: %v", err)
 	}

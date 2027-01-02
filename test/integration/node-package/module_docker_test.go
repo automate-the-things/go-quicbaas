@@ -114,7 +114,7 @@ func (d *tofuDir) run(t *testing.T, args ...string) string {
 // variables next to the name, the image and the trust domain.
 func startModuleNode(t *testing.T, image string, vars map[string]string) (*tofuDir, *node) {
 	t.Helper()
-	n := newContainerNode()
+	n := newContainerNode(image)
 	all := map[string]string{"name": n.container, "image": image, "trust_domain": trustDomain}
 	for name, value := range vars {
 		all[name] = value

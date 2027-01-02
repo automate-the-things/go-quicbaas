@@ -55,11 +55,12 @@ func (s *blockingEnableEncryptionService) EnableEncryption(ctx context.Context, 
 	}
 	var got []byte
 	if opts.Credentials.Secret != nil {
-		if plain, err := opts.Credentials.Secret.Open(); err == nil {
+		if plain, err := opts.Credentials.Secret.Open(context.Background()); err == nil {
 			defer plain.Destroy()
-			if b, openErr := plain.Open(); openErr == nil {
+			_ = plain.WithBytes(func(b []byte) error {
 				got = append([]byte(nil), b...)
-			}
+				return nil
+			})
 		}
 	}
 	s.secret <- got

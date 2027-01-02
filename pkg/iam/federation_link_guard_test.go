@@ -1297,7 +1297,10 @@ func TestLinkTargetGuard_PrivilegeLookupFailures(t *testing.T) {
 	user := &User{ID: 42, TenantID: tenant, Email: "alice@acme.com", Roles: []string{"role-nil"}}
 	nilRole := plainLinkDirectory(user)
 	nilRole.roles["role-nil"] = nil
-	plain := plainLinkDirectory(&User{ID: 42, TenantID: tenant, Email: user.Email})
+	// go-qrdb v0.58.7 resolves the owner role only for an account that holds
+	// a role, so the lookup-error row's account holds one (maintainer
+	// decision 2026-12-11).
+	plain := plainLinkDirectory(&User{ID: 42, TenantID: tenant, Email: user.Email}, &Role{ID: "role-plain"})
 	empty := &stubFactorChecker{}
 	factors := func() qrdbsdk.ActiveFactorChecker { return empty }
 

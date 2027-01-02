@@ -44,7 +44,11 @@ func (r *TestRunner) NewTenantOperatorSession() *tenantAdminSession {
 
 	ctx, cancel := context.WithTimeout(context.Background(), tenantAdminLoginTimeout)
 	defer cancel()
-	enrolled, err := helpers.EnrollTenantOperatorIn(ctx, rest[0], tenantID)
+	adminBearer, err := r.TenantAdminBearer(ctx)
+	if err != nil {
+		r.t.Fatalf("[%s] %v", r.transport, err)
+	}
+	enrolled, err := helpers.EnrollTenantOperatorIn(ctx, rest[0], tenantID, adminBearer)
 	if err != nil {
 		r.t.Fatalf("[%s] %v", r.transport, err)
 	}

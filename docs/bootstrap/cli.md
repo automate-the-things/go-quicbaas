@@ -140,47 +140,29 @@ officers, was removed (#1830), and a sealed server refuses
 is started this way. `quicbaas barrier init --barrier-strategy shamir` creates
 the barrier from one passphrase and opens it, without officers' shares.
 
-On a server whose shares are already sealed to officers:
+On a server whose shares are already sealed to officers, each officer claims
+their share and a quorum unseals over the API; see the [API page](api.md#ceremony).
+This build's CLI has no `claim-cert`, `claim-share`, `enroll-external-officer`
+or `officer status` verb, and no `quicbaas barrier unseal-shares`.
 
-```bash
-# 1. Each officer claims their share over mutual TLS. It is released once.
-quicbaas init claim-share --transport grpc \
-  --address quicbaas.example.com:<grpc-port> --tls-ca ca.pem \
-  --username alice --tls-cert alice.crt --tls-key alice.key \
-  --output alice.share.json
-
-# 2. A quorum unseals. First boot then runs.
-quicbaas barrier unseal-shares --share "$SHARE_1" --share "$SHARE_2" --share "$SHARE_3"
-```
-
-A claim does not work over the Unix socket, because the server identifies the
-officer by the TLS client certificate. The share for step 2 is the `value` field
-of the claimed JSON file. Give at least the threshold number of shares in one
-call; fewer are refused.
-
-`quicbaas init initialize`, `sign-csr` and `enroll-external-officer` do not work
+`quicbaas init initialize` and `sign-csr` do not work
 before the unseal: a sealed server refuses them. The
 [API page](api.md#the-sealed-window) lists what a sealed server answers.
 
 ## quicbaas init
 
-`quicbaas ceremony` has `status`, `claim-cert`, `claim-share`, `sign-csr` and
-`enroll-external-officer` with the same flags. `--output table|json|yaml` sets the
+`quicbaas ceremony` has `status` and `sign-csr` with the same flags. `--output table|json|yaml` sets the
 format. `yaml` does not print YAML: for `status` it prints the text of `table`
 without the heading, for the other verbs the same text as `table`. On
-`claim-cert`, `claim-share` and `officer register`, `--output` is a file path.
+`officer register`, `--output` is a file path.
 
 | Verb | Flags | While sealed |
 |---|---|---|
 | `status` | — | Yes |
 | `officer register` | `--username`, `--csr` (required), `--output`, `--auth-factor mtls\|webauthn\|piv`, `--auth-ref` | Yes |
-| `officer status` | — | Yes |
 | `officer list` | — | No |
-| `claim-cert` | `--username`, `--csr-key`, `--output` (required), `--spki-pin` (has no effect) | Yes |
-| `claim-share` | `--username`, `--tls-cert`, `--tls-key`, `--output` (required) | Yes |
 | `initialize` | `--so-pin`, `--user-pin`, `--threshold`, `--so user:/path.csr` (repeatable), `--hostname`, `--sans`, `--credential-seal-strategy manual\|barrier` | No |
 | `sign-csr` | `--username`, `--csr`, `--role`, `--so-pin`; writes the certificate to standard output | No |
-| `enroll-external-officer` | `--username`, one of `--cert` or `--pubkey`, `--share-index` (from 0), `--auth-factor` | No |
 
 Use the global `--address` and `--transport` to choose the server. Most verbs
 also accept `--server`, which has no effect; `sign-csr` does not accept it.

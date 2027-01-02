@@ -629,23 +629,10 @@ export class McpBarrierClient {
         requireTLSForSOPIN('mcp', this.session.endpoint, req?.so_pin);
         await this.session.callTool('qrdb_barrier_seal', req?.so_pin ? { so_pin: req.so_pin } : {});
     }
-    async unsealWithShare(req) {
-        return this.session.callTool('qrdb_barrier_shamir_unseal_share', { share: req.share });
-    }
-    async unsealWithShares(req) {
-        await this.session.callTool('qrdb_barrier_shamir_unseal_shares', { shares: req.shares });
-    }
-    // The rekey tool reports the new quorum but never returns share material:
-    // officers claim shares through the qrdb share-claim flow.
-    async rekey(req) {
-        requireTLSForSOPIN('mcp', this.session.endpoint, req.so_pin);
-        const reply = await this.session.callTool('qrdb_barrier_rekey', {
-            threshold: req.threshold,
-            total: req.total,
-            ...(req.so_pin ? { so_pin: req.so_pin } : {}),
-        });
-        return { threshold: reply.threshold ?? 0, total_shares: reply.total_shares ?? 0, share_count: reply.share_count ?? 0 };
-    }
+    // The server has no MCP tool for the holder quorum; the Go SDK's MCP
+    // transport refuses both calls too.
+    async quorumBegin(_req) { return notImpl('barrier.quorumBegin'); }
+    async quorumSubmit(_req) { return notImpl('barrier.quorumSubmit'); }
     // The recovery tool reports the quorum but never the recovery keys.
     async generateRecoveryKeys(req) {
         requireTLSForSOPIN('mcp', this.session.endpoint, req.so_pin);
@@ -656,9 +643,6 @@ export class McpBarrierClient {
         });
         return { threshold: reply.threshold ?? 0, total: reply.total ?? 0, share_count: reply.share_count ?? 0 };
     }
-    async recoverWithKeys(req) {
-        await this.session.callTool('qrdb_barrier_recovery_recover', { keys: req.keys });
-    }
     async deleteRecoveryKeys() {
         await this.session.callTool('qrdb_barrier_recovery_delete', {});
     }
@@ -666,10 +650,6 @@ export class McpBarrierClient {
     async recoveryStatus() {
         const reply = await this.session.callTool('qrdb_barrier_recovery_status', {});
         return { has_keys: reply.has_recovery_keys === true };
-    }
-    async generateRootToken(req) {
-        const reply = await this.session.callTool('qrdb_barrier_root_token', { shares: req.shares });
-        return { token: reply.token ?? '', created_at: reply.created_at ?? '' };
     }
     // A tenant request goes to the tenant tool: the system tool ignores
     // tenant_id and would migrate the system barrier. The tools do not report

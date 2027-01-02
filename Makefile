@@ -483,14 +483,14 @@ PROTOC := protoc
 PROTOC_PREFIX ?= $(HOME)/.local
 BUF := buf
 
-# PROTO_QRDB_DIR points at a go-qrdb source tree so the quicbaas protos can
-# import pkg/api/grpc/proto/qrdbv1/authz.proto (the qrdb.v1.permission method
+# PROTO_QRDB_DIR points at a go-qrdb/sdk/go source tree so the quicbaas protos
+# can import its proto/qrdb/v1/permission.proto (the qrdb.v1.permission method
 # option the unified server's reflection interceptor enforces). It defaults to
-# the go-qrdb release go.mod pins, read from the module cache, so generated code
+# the go-qrdb/sdk/go release go.mod pins, read from the module cache, so generated code
 # always matches the qrdb QuicBaaS builds and deploys with -- never a sibling
 # checkout's unreleased main. Override it only to test against a qrdb change
 # before that change is tagged.
-PROTO_QRDB_DIR ?= $(shell GOWORK=off $(GOCMD) list -m -f '{{.Dir}}' github.com/jeremyhahn/go-qrdb 2>/dev/null)
+PROTO_QRDB_DIR ?= $(shell GOWORK=off $(GOCMD) list -m -f '{{.Dir}}' github.com/jeremyhahn/go-qrdb/sdk/go 2>/dev/null)
 
 # Colors for output (using tput for portability)
 RED := $(shell tput setaf 1 2>/dev/null || echo "")
@@ -676,12 +676,12 @@ check-proto-tools: ## Fail unless protoc, protoc-gen-go and protoc-gen-go-grpc a
 .PHONY: proto-gen
 proto-gen: check-proto-tools ## Generate protobuf code from .proto files
 	@echo "$(BLUE)Generating protobuf code...$(NC)"
-	@if [ ! -f "$(PROTO_QRDB_DIR)/pkg/api/grpc/proto/qrdbv1/authz.proto" ]; then \
-		echo "$(RED)qrdb authz.proto not found under PROTO_QRDB_DIR=$(PROTO_QRDB_DIR)$(NC)"; \
-		echo "$(RED)Fetch the pinned release: go mod download github.com/jeremyhahn/go-qrdb$(NC)"; \
+	@if [ ! -f "$(PROTO_QRDB_DIR)/proto/qrdb/v1/permission.proto" ]; then \
+		echo "$(RED)qrdb permission.proto not found under PROTO_QRDB_DIR=$(PROTO_QRDB_DIR)$(NC)"; \
+		echo "$(RED)Fetch the pinned release: go mod download github.com/jeremyhahn/go-qrdb/sdk/go$(NC)"; \
 		exit 1; \
 	fi
-	@$(PROTOC) -I. -I$(PROTO_QRDB_DIR) \
+	@$(PROTOC) -I. -I$(PROTO_QRDB_DIR)/proto \
 		--go_out=. --go_opt=paths=source_relative \
 		--go-grpc_out=. --go-grpc_opt=paths=source_relative \
 		--go-grpc_opt=require_unimplemented_servers=false \
@@ -726,12 +726,12 @@ proto-format: ## Format proto files
 PROTO_PUBLISH_VERSION ?= $(VERSION)
 PROTO_PUBLISH_OUT ?= go-quicbaas-protos-$(PROTO_PUBLISH_VERSION).tgz
 proto-publish: check-proto-tools ## Pack the API protos and their imports as the release proto artifact
-	@if [ ! -f "$(PROTO_QRDB_DIR)/pkg/api/grpc/proto/qrdbv1/authz.proto" ]; then \
-		echo "$(RED)qrdb authz.proto not found under PROTO_QRDB_DIR=$(PROTO_QRDB_DIR)$(NC)"; \
-		echo "$(RED)Fetch the pinned release: go mod download github.com/jeremyhahn/go-qrdb$(NC)"; \
+	@if [ ! -f "$(PROTO_QRDB_DIR)/proto/qrdb/v1/permission.proto" ]; then \
+		echo "$(RED)qrdb permission.proto not found under PROTO_QRDB_DIR=$(PROTO_QRDB_DIR)$(NC)"; \
+		echo "$(RED)Fetch the pinned release: go mod download github.com/jeremyhahn/go-qrdb/sdk/go$(NC)"; \
 		exit 1; \
 	fi
-	@$(GOCMD) run ./scripts/release/protopack -root . -qrdb "$(PROTO_QRDB_DIR)" -protoc $(PROTOC) \
+	@$(GOCMD) run ./scripts/release/protopack -root . -qrdb "$(PROTO_QRDB_DIR)/proto" -protoc $(PROTOC) \
 		-version "$(PROTO_PUBLISH_VERSION)" -out "$(PROTO_PUBLISH_OUT)"
 
 .PHONY: proto-clean
@@ -2958,8 +2958,11 @@ integration-test-tenantbarrier: ## Run per-tenant barrier integration tests agai
 	echo "$(YELLOW)Building tenantbarrier images (seal-enabled quicbaasd node + test runner)...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE build tenantbarrier-node tenantbarrier-test 2>&1 | while IFS= read -r line; do echo "  $$line"; done; \
 	$(GOMODAUTH_CLEAR); \
-	echo "$(YELLOW)Starting seal-enabled node (starts sealed; the runner unseals it over the API)...$(NC)"; \
+	echo "$(YELLOW)Starting seal-enabled node (starts sealed; unsealed over the API before the runner waits for its health)...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d tenantbarrier-node; \
+	WAIT_COMPOSE="$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"; \
+	WAIT_STACK_SEAL_PASSPHRASE=tenantbarrier-integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh unseal-services /etc/quicbaas/certs/ca.crt 120 tenantbarrier-node || exit 1; \
 	echo "$(YELLOW)Running per-tenant barrier integration tests...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE run --rm -T tenantbarrier-test; \
 	RESULT=$$?; \
@@ -3336,6 +3339,21 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	PREBUILD_LOG=$$(mktemp); \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE run --rm -T --no-deps -e QUICBAAS_PREBUILD_ONLY=1 -e QUICBAAS_TEST_FILTER="$(QUICBAAS_TEST_FILTER)" -e QUICBAAS_TEST_SHARD="$(QUICBAAS_TEST_SHARD)" -e QUICBAAS_TEST_OLLAMA="$$OLLAMA_ENABLED" -e QUICBAAS_TEST_GPU="$$TEST_GPU" integration-test >"$$PREBUILD_LOG" 2>&1 & PREBUILD_PID=$$!; \
 	echo ""; \
+	WAIT_COMPOSE="$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"; \
+	echo "$(YELLOW)Unsealing test-node1..3 over the API (a sealed node is never healthy)...$(NC)"; \
+	WAIT_STACK_SEAL_PASSPHRASE=integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
+	COMPOSE="$$WAIT_COMPOSE"; export COMPOSE; \
+	if ! bash test/integration/wait_stack.sh unseal-services /etc/quicbaas/certs/ca.crt 120 test-node1 test-node2 test-node3; then \
+		echo "$(RED)  ✗ The cluster nodes were not unsealed$(NC)"; \
+		echo "$(YELLOW)Node status:$(NC)"; \
+		$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE ps; \
+		echo "$(YELLOW)Recent logs:$(NC)"; \
+		$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE logs --tail=20; \
+		$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local; \
+		TORN_DOWN=1; \
+		exit 1; \
+	fi; \
+	echo ""; \
 	echo "$(YELLOW)Waiting for cluster nodes to be healthy (checking every 5s, max 120s)...$(NC)"; \
 	WAIT_COUNT=0; \
 	MAX_WAIT=24; \
@@ -3367,11 +3385,6 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 		TORN_DOWN=1; \
 		exit 1; \
 	fi; \
-	echo ""; \
-	WAIT_COMPOSE="$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"; \
-	echo "$(YELLOW)Unsealing test-node1..3 over the API...$(NC)"; \
-	WAIT_STACK_SEAL_PASSPHRASE=integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
-	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh unseal-services /etc/quicbaas/certs/ca.crt 120 test-node1 test-node2 test-node3 || exit 1; \
 	echo ""; \
 	echo "$(YELLOW)Waiting for a raft leader on test-node1..3...$(NC)"; \
 	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh leader || exit 1; \
@@ -5199,13 +5212,14 @@ integration-bench: ## Run integration benchmarks
 	trap '$(GOMODAUTH_CLEAR); $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true' EXIT; \
 	echo "$(BLUE)Running integration benchmarks...$(NC)"; \
 	echo "$(YELLOW)Starting integration test cluster...$(NC)"; \
+	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d test-node1 test-node2 test-node3; \
+	WAIT_COMPOSE="$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"; \
+	WAIT_STACK_SEAL_PASSPHRASE=integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh unseal-services /etc/quicbaas/certs/ca.crt 120 test-node1 test-node2 test-node3 || exit 1; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d; \
 	$(GOMODAUTH_CLEAR); \
 	echo "$(YELLOW)Waiting for services to be ready...$(NC)"; \
 	sleep 10; \
-	WAIT_COMPOSE="$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"; \
-	WAIT_STACK_SEAL_PASSPHRASE=integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
-	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh unseal-services /etc/quicbaas/certs/ca.crt 120 test-node1 test-node2 test-node3 || exit 1; \
 	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh leader || exit 1; \
 	echo "$(BLUE)Running benchmarks...$(NC)"; \
 	$(GOTEST) -bench=. -benchmem ./test/integration/benchmarks/...; \
@@ -5637,9 +5651,13 @@ integration-test-agents: ## Run full E2E agent orchestration tests with real age
 	@if [ ! -d "$$HOME/.claude" ]; then \
 		echo "$(YELLOW)WARNING: ~/.claude not found - Claude Code agents may not authenticate$(NC)"; \
 	fi
-	@COMPOSE_FILE="deployments/agents/docker-compose.yml"; \
+	@$(MAKE) --no-print-directory stage-gomodauth
+	@COMPOSE_FILE="deployments/agents/docker-compose.yml -f deployments/agents/docker-compose.test.yml"; \
 	COMPOSE_PROJECT_NAME="$(COMPOSE_PROJECT_AGENT)"; \
-	trap '$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true' EXIT; \
+	WAIT_STACK_SEAL_PASSPHRASE=agents-integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
+	trap '$(GOMODAUTH_CLEAR); $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true' EXIT; \
+	echo "$(YELLOW)Issuing the node's TLS and PIV fixtures through the QuicBaaS CA...$(NC)"; \
+	$(GOCMD) run ./test/integration/certfixture/cmd test/integration/certs || exit 1; \
 	if command -v nvidia-smi > /dev/null 2>&1 && nvidia-smi > /dev/null 2>&1; then \
 		echo "$(GREEN)  ✓ GPU detected - enabling GPU acceleration$(NC)"; \
 		COMPOSE_FILE="$$COMPOSE_FILE -f deployments/agents/docker-compose.gpu.yml"; \
@@ -5648,12 +5666,14 @@ integration-test-agents: ## Run full E2E agent orchestration tests with real age
 	fi; \
 	echo "$(YELLOW)Building agent containers...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE build 2>&1 | tail -5; \
-	echo "$(YELLOW)Starting agent orchestration environment...$(NC)"; \
-	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d --wait quicbaas ollama 2>&1 | tail -10; \
+	$(GOMODAUTH_CLEAR); \
+	echo "$(YELLOW)Starting agent orchestration environment (the node initialises its barrier and starts sealed)...$(NC)"; \
+	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d quicbaas ollama 2>&1 | tail -10; \
 	echo "$(YELLOW)Unsealing the server over the API...$(NC)"; \
 	WAIT_COMPOSE="$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE"; \
-	WAIT_STACK_SEAL_PASSPHRASE=agents-integration-test-passphrase; export WAIT_STACK_SEAL_PASSPHRASE; \
-	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh unseal-services /data/certs/ca-chain.crt 120 quicbaas || exit 1; \
+	COMPOSE="$$WAIT_COMPOSE" bash test/integration/wait_stack.sh unseal-services /etc/quicbaas/certs/ca.crt 120 quicbaas || exit 1; \
+	echo "$(YELLOW)Waiting for the server and Ollama to be healthy...$(NC)"; \
+	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d --wait quicbaas ollama 2>&1 | tail -10; \
 	echo "$(YELLOW)Pulling Ollama models...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE exec -T ollama ollama pull all-minilm 2>&1 | tail -1; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE exec -T ollama ollama pull tinyllama 2>&1 | tail -1; \
@@ -5663,7 +5683,12 @@ integration-test-agents: ## Run full E2E agent orchestration tests with real age
 	OLLAMA_PORT=$${OLLAMA_ADDR##*:}; \
 	echo "$(GREEN)Environment ready$(NC)"; \
 	echo "$(BLUE)Running E2E agent orchestration tests...$(NC)"; \
-	QUICBAAS_URL=http://localhost:$$QUICBAAS_PORT \
+	QUICBAAS_URL=https://localhost:$$QUICBAAS_PORT \
+		QUICBAAS_NODE1_URL=https://localhost:$$QUICBAAS_PORT \
+		QUICBAAS_INTEGRATION_CA_FILE="$$PWD/test/integration/certs/ca.crt" \
+		QUICBAAS_TEST_PIV_CA="$$PWD/test/integration/certs/ca.crt" \
+		QUICBAAS_TEST_PIV_CERT="$$PWD/test/integration/certs/admin.crt" \
+		QUICBAAS_TEST_PIV_KEY="$$PWD/test/integration/certs/admin.key" \
 		OLLAMA_URL=http://localhost:$$OLLAMA_PORT \
 		GOTOOLCHAIN=go$(GO_VERSION) \
 		$(GOTEST) -v -tags 'integration agents' -timeout 600s \

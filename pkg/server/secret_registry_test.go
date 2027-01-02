@@ -24,6 +24,7 @@ import (
 	"context"
 	"testing"
 
+	qrdbsecure "github.com/jeremyhahn/go-qrdb/pkg/secure"
 	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
@@ -44,6 +45,20 @@ var _ secrets.SecretsClient = (*lazyKMSSecretsClient)(nil)
 // =============================================================================
 
 // srTestError is a typed error for secret-registry tests.
+// secretValueString copies a resolved secret's plaintext for an assertion;
+// SecretValue no longer has a String accessor.
+func secretValueString(t *testing.T, sv *qrdbsecret.SecretValue) string {
+	t.Helper()
+	var out string
+	if err := sv.WithBytes(context.Background(), func(b []byte) error {
+		out = string(b)
+		return nil
+	}); err != nil {
+		t.Fatalf("SecretValue.WithBytes: %v", err)
+	}
+	return out
+}
+
 type srTestError struct{ msg string }
 
 func (e *srTestError) Error() string { return e.msg }
@@ -161,7 +176,7 @@ func TestBuildSecretRegistry_NilNode_LiteralFallthrough(t *testing.T) {
 	// A plain string that is not a known URI resolves as literal.
 	sv, err := reg.Resolve(context.Background(), "plain-value")
 	require.NoError(t, err)
-	assert.Equal(t, "plain-value", sv.String())
+	assert.Equal(t, "plain-value", secretValueString(t, sv))
 	assert.Equal(t, qrdbsecret.StrategyLiteral, sv.Strategy)
 }
 
@@ -183,7 +198,7 @@ func TestBuildSecretRegistry_PlaceholderValuesResolveVerbatim(t *testing.T) {
 
 		sv, err := reg.Resolve(context.Background(), raw)
 		require.NoError(t, err)
-		assert.Equal(t, raw, sv.String(),
+		assert.Equal(t, raw, secretValueString(t, sv),
 			"%q must resolve verbatim through the literal fallback", raw)
 		assert.Equal(t, qrdbsecret.StrategyLiteral, sv.Strategy)
 	}
@@ -300,7 +315,7 @@ func TestInitializeCA_RootKeyPassword_ResolutionFailure_Propagates(t *testing.T)
 	// Register a credential resolver that claims and fails the URI so it is
 	// NOT treated as a literal and resolution returns a hard error.
 	reg := qrdbsecret.NewResolverRegistry()
-	reg.Register(qrdbsecret.NewCredentialResolver(func(_ context.Context, _ string) ([]byte, error) {
+	reg.Register(qrdbsecret.NewCredentialResolver(func(_ context.Context, _ string) (*qrdbsecure.Buffer, error) {
 		return nil, &srTestError{msg: "credential not found"}
 	}))
 	srv.secretRegistry = reg

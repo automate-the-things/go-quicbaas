@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -61,7 +62,7 @@ func (m *Module) RegisterMCP(srv *mcpserver.MCPServer) {
 
 // Compile-time check: the module declares its MCP tool permissions into the
 // unified server's single MCP authorization path.
-var _ qrdbsdk.ModuleMCPToolPermissioner = (*Module)(nil)
+var _ qrdbserver.ModuleMCPToolPermissioner = (*Module)(nil)
 
 // MCPToolPermissions declares every module tool's permission for the
 // unified server's MCP tool registry: permission-mapped tools carry their
@@ -86,9 +87,14 @@ func (m *Module) MCPToolPermissions() map[string]qrdbsdk.Permission {
 }
 
 // mcpToolHandler adapts one registry tool to an mcp-go tool handler with
-// lazy backend resolution.
+// lazy backend resolution. A client certificate the transport bound to the call
+// is resolved to its verified chain first, and refused when it does not resolve.
 func (m *Module) mcpToolHandler(spec mcpapi.ToolSpec) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+		ctx, err := resolvePeerChain(ctx, m.resolveIssuerVerifier)
+		if err != nil {
+			return mcpapi.ToolErrorResult(m.log, spec.Name, err), nil
+		}
 		if spec.Resource != "" && spec.Action != "" {
 			if err := m.requireSecurityOfficer(ctx, qrdbsdk.Permission(spec.Resource+":"+spec.Action)); err != nil {
 				return mcpapi.ToolErrorResult(m.log, spec.Name, securityOfficerToolError(err)), nil

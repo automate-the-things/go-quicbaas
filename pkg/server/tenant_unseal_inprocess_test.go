@@ -19,29 +19,12 @@ import (
 	"context"
 	"testing"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	pkgerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
-
-// subjectRecordingBarrier is a barrier facade that records the subject each
-// unseal-share is called with.
-type subjectRecordingBarrier struct {
-	service.TenantBarrierServicer
-	subjects []interfaces.Subject
-}
-
-func (b *subjectRecordingBarrier) TenantBarrierUnsealShare(ctx context.Context, tenantID, _ string) (*qrdbtransport.TenantBarrierUnsealProgress, error) {
-	subject, _ := auth.SubjectFromContext(ctx)
-	b.subjects = append(b.subjects, subject)
-	return &qrdbtransport.TenantBarrierUnsealProgress{TenantID: tenantID, Complete: true}, nil
-}
 
 // An in-process caller with no principal of its own unseals the tenant it
 // names on the context: the embedded CLI path. The tenant binding still
@@ -70,40 +53,6 @@ func TestHookedTenantServicer_InProcessCallerActsForTheTenantItNames(t *testing.
 
 	require.NoError(t, embedded.TenantBarrierUnseal(acme, "acme", key))
 	require.Equal(t, []string{"acme"}, seen())
-	require.Empty(t, raw.recorded())
-}
-
-// The in-process view binds its principal for unseal-share too, never
-// replaces a verified identity, and leaves the router's own calls alone.
-func TestHookedTenantServicer_InProcessUnsealShareBindsThePrincipal(t *testing.T) {
-	barrier := &subjectRecordingBarrier{}
-	raw := &fakeNodeTenantServicer{t: t}
-	router := newTenantUnsealRouter(
-		func() qrdbsdk.ServiceTenantServicer { return raw },
-		func() service.TenantBarrierServicer { return barrier },
-	)
-	embedded := hookedTenantServicer(raw, router)
-	require.NotNil(t, embedded)
-	acme := tenantctx.WithTenant(context.Background(), "acme")
-
-	progress, err := embedded.TenantBarrierUnsealShare(acme, "acme", "share")
-	require.NoError(t, err)
-	require.True(t, progress.Complete)
-
-	verified := qrdbsdk.WithIdentity(acme, &qrdbsdk.Identity{Subject: "admin", TenantID: "other"})
-	_, err = embedded.TenantBarrierUnsealShare(verified, "acme", "share")
-	require.NoError(t, err)
-
-	_, err = router.TenantBarrierUnsealShare(acme, "acme", "share")
-	require.NoError(t, err)
-
-	require.Len(t, barrier.subjects, 3)
-	require.Equal(t, interfaces.Subject{
-		ID: inProcessTenantPrincipal, Username: inProcessTenantPrincipal, TenantID: "acme", Authenticated: true,
-	}, barrier.subjects[0])
-	require.Equal(t, "other", barrier.subjects[1].TenantID, "a verified identity must not be replaced")
-	require.NotEqual(t, inProcessTenantPrincipal, barrier.subjects[1].ID)
-	require.False(t, barrier.subjects[2].Authenticated, "the router itself must not bind an in-process principal")
 	require.Empty(t, raw.recorded())
 }
 

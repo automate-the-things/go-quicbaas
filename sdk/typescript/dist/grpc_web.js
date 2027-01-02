@@ -177,14 +177,11 @@ export class GrpcWebBarrierClient {
     async initialize(_req) { return notImpl('barrier.initialize'); }
     async unseal(_req) { return notImpl('barrier.unseal'); }
     async seal(_req) { return notImpl('barrier.seal'); }
-    async unsealWithShare(_req) { return notImpl('barrier.unsealWithShare'); }
-    async unsealWithShares(_req) { return notImpl('barrier.unsealWithShares'); }
-    async rekey(_req) { return notImpl('barrier.rekey'); }
+    async quorumBegin(_req) { return notImpl('barrier.quorumBegin'); }
+    async quorumSubmit(_req) { return notImpl('barrier.quorumSubmit'); }
     async generateRecoveryKeys(_req) { return notImpl('barrier.generateRecoveryKeys'); }
-    async recoverWithKeys(_req) { return notImpl('barrier.recoverWithKeys'); }
     async deleteRecoveryKeys() { return notImpl('barrier.deleteRecoveryKeys'); }
     async recoveryStatus() { return notImpl('barrier.recoveryStatus'); }
-    async generateRootToken(_req) { return notImpl('barrier.generateRootToken'); }
     async enableEncryption(_req) { return notImpl('barrier.enableEncryption'); }
 }
 // GrpcWebCeremonyClient is a stub CeremonyClient that throws

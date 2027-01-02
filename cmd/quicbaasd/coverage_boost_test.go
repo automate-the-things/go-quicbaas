@@ -321,7 +321,9 @@ func TestPrintInitSummary_ShamirBranch(t *testing.T) {
 	assert.Contains(t, out, "node.example")
 	assert.Contains(t, out, "boots SEALED")
 	assert.Contains(t, out, "officer register")
-	assert.Contains(t, out, "claim-share")
+	assert.Contains(t, out, "quicbaas init initialize")
+	assert.NotContains(t, out, "claim-share",
+		"go-qrdb v0.58.7 removed the claim verbs: the summary must not name them")
 	assert.NotContains(t, out, "officers/",
 		"shamir init must never point the operator at an on-disk share bundle")
 }

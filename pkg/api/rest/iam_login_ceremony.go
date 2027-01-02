@@ -104,6 +104,13 @@ func verifiedPeerCertFromRequest(r *http.Request) *x509.Certificate {
 	return nil
 }
 
+// unverifiedClientCert reports a request that presents a client certificate
+// without a verified chain. Such a request is refused, never served as one
+// without a certificate.
+func unverifiedClientCert(r *http.Request) bool {
+	return r != nil && r.TLS != nil && len(r.TLS.PeerCertificates) > 0 && verifiedPeerCertFromRequest(r) == nil
+}
+
 // loginCeremony returns the facade or nil when not wired.
 func (h *IAMHandler) loginCeremony() service.LoginServicer {
 	if h.server == nil || h.server.service == nil {
@@ -208,6 +215,11 @@ func (h *IAMHandler) CeremonyFinishLogin(w http.ResponseWriter, r *http.Request)
 	if err := json.Unmarshal(body, &req); err != nil {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, "invalid request body"))
+		return
+	}
+
+	if unverifiedClientCert(r) {
+		RespondLoginRejected(w, r)
 		return
 	}
 

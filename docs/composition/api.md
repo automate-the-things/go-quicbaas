@@ -13,7 +13,7 @@ program that embeds the server are in [user.md](user.md).
 |---|---|---|
 | KMS service | QuicBaaS | [KMS](../kms/api.md) |
 | Certificate authority, ACME | QuicBaaS and go-xkms | [Certificate authority](../certificate-authority/api.md) |
-| Barrier: status, initialize, unseal, seal, rekey | go-qrdb's service on this server. The REST routes under `/api/v1/barrier/` are QuicBaaS's and pass each call to it | [Barrier](../barrier/api.md) |
+| Barrier: status, initialize, unseal, seal, recovery keys, encryption; share claims and the holder quorum | go-qrdb's service on this server. The REST routes under `/api/v1/barrier/` are QuicBaaS's and pass each call to it | [Barrier](../barrier/api.md) |
 | Ceremonies and first boot | go-qrdb's service. QuicBaaS serves its own `/api/v1/init/` routes only on the listener that runs while the barrier is sealed | [Bootstrap](../bootstrap/api.md) |
 | Named credentials | go-qrdb | [Credentials](../credentials/api.md) |
 | Attestation | QuicBaaS | [Attestation](../attestation/api.md) |

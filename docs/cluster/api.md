@@ -18,11 +18,11 @@ REST route over HTTP/3 on the REST port, served when TLS is configured; see
 
 | Capability | REST | gRPC / Unix | QUIC | MCP tool | Embedded SDK | Permission |
 |---|---|---|---|---|---|---|
-| Cluster status | `GET /api/v1/cluster/status` | `ClusterStatus` | as REST | `quicbaas_cluster_status` | `Status` | `admin:status` |
-| List nodes | `GET /api/v1/cluster/nodes/` | from `ClusterStatus` | as REST | from `quicbaas_cluster_status` | `Nodes` | `admin:status` |
-| List non-leader nodes | `GET /api/v1/cluster/nodes/non-leader` | MISSING | as REST | MISSING | MISSING | `admin:status` |
-| List shards | `GET /api/v1/cluster/shards` | from `ClusterStatus` | as REST | from `quicbaas_cluster_status` | from `Status` | `admin:status` |
-| Shard leader | `GET /api/v1/cluster/leader/{shardID}` | `GetLeader` | as REST | `quicbaas_get_leader` | `GetLeader` | `admin:status` |
+| Cluster status | `GET /api/v1/cluster/status` | `ClusterStatus` | as REST | `quicbaas_cluster_status` | `Status` | `admin:topology` |
+| List nodes | `GET /api/v1/cluster/nodes/` | from `ClusterStatus` | as REST | from `quicbaas_cluster_status` | `Nodes` | `admin:topology` |
+| List non-leader nodes | `GET /api/v1/cluster/nodes/non-leader` | MISSING | as REST | MISSING | MISSING | `admin:topology` |
+| List shards | `GET /api/v1/cluster/shards` | from `ClusterStatus` | as REST | from `quicbaas_cluster_status` | from `Status` | `admin:topology` |
+| Shard leader | `GET /api/v1/cluster/leader/{shardID}` | `GetLeader` | as REST | `quicbaas_get_leader` | `GetLeader` | `admin:shard_state` |
 | Add node | `POST /api/v1/cluster/nodes/` | `AddNode` | as REST | `quicbaas_add_node` | `AddNode` | `admin:add_member` |
 | Remove node | `DELETE /api/v1/cluster/nodes/{nodeId}?shard_id=` | `RemoveNode` | as REST | `quicbaas_remove_node` | `RemoveNode` | `admin:remove_member` |
 | Create shard | MISSING | `CreateShard` | MISSING | `quicbaas_create_shard` | `CreateShard` | `admin:start_shard` |
@@ -37,7 +37,7 @@ addresses. The SDK `RemoveNode` request names no shard, so the client sends
 shard 0, which the server refuses; call the REST, gRPC or MCP form with a shard
 ID instead.
 
-`GET /api/v1/cluster/leader` (`admin:status`) takes no shard ID: it returns one
+`GET /api/v1/cluster/leader` (`admin:topology`) takes no shard ID: it returns one
 node that leads a shard, or 503 when no node does.
 `POST /api/v1/cluster/secret` (`admin:add_member`) is REST only, and is served
 only when the cluster CA key strategy delivers material after enrollment

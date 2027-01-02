@@ -190,10 +190,15 @@ func (e *cachedAccountCredential) release() {
 // The returned bytes are the plaintext a spawn is handed; they are the one
 // unavoidable copy out of secure memory. The caller must hold a live reference.
 func (e *cachedAccountCredential) snapshot() []byte {
-	//secure:unborrowed injected-interface snapshot returns a caller-owned plaintext copy for container injection.
-	b := e.secret.Bytes()
-	out := make([]byte, len(b))
-	copy(out, b)
+	var out []byte
+	_ = e.secret.WithBytes(func(b []byte) error {
+		out = make([]byte, len(b))
+		copy(out, b)
+		return nil
+	})
+	if out == nil {
+		out = []byte{}
+	}
 	return out
 }
 

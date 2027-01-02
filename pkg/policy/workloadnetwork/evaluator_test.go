@@ -154,23 +154,25 @@ func TestDecisionsAreBoundToTheDocumentTenant(t *testing.T) {
 }
 
 // TestIdentityMatchesTheIssuedServiceIdentity pins that a rule naming a
-// service, in the policy model's short spelling or the issued one, matches
-// the SPIFFE ID the service plane issues to that service (grants.SPIFFEID).
+// service by its issued identity matches the SPIFFE ID the service plane
+// issues to that service (grants.SPIFFEID). The issued identity names the
+// tenant as its trust domain, so the peer carries the tenant its unit is
+// recorded with.
 func TestIdentityMatchesTheIssuedServiceIdentity(t *testing.T) {
 	ctx := context.Background()
-	issued := grants.SPIFFEID("td.example", &serviceplane.Manifest{Tenant: "acme", Name: "db", Namespace: "data"})
-	other := grants.SPIFFEID("td.example", &serviceplane.Manifest{Tenant: "acme", Name: "db", Namespace: "other"})
+	issued := grants.SPIFFEID(&serviceplane.Manifest{Tenant: "acme", Name: "db", Namespace: "data"})
+	other := grants.SPIFFEID(&serviceplane.Manifest{Tenant: "acme", Name: "db", Namespace: "other"})
 	api := Unit{Tenant: "acme", Labels: map[string]string{"app": "api"}}
-	for _, id := range []string{"spiffe://td.example/svc/db.data", "spiffe://td.example/tenant/acme/svc/db.data"} {
+	for _, id := range []string{"spiffe://acme/svc/db.data"} {
 		spec := `{"selector":{"matchLabels":{"app":"api"}},"egress":[{"peers":[{"identity":"` + id + `"}],"ports":[{"port":5432}]}]}`
 		if err := (Evaluator{}).ValidateFor("acme", json.RawMessage(spec)); err != nil {
 			t.Fatalf("ValidateFor(%s) = %v", id, err)
 		}
-		d, err := (Evaluator{}).EvaluateFor(ctx, "acme", json.RawMessage(spec), Flow{Direction: Egress, Unit: api, Peer: Unit{Identity: issued}, Port: 5432})
+		d, err := (Evaluator{}).EvaluateFor(ctx, "acme", json.RawMessage(spec), Flow{Direction: Egress, Unit: api, Peer: Unit{Tenant: "acme", Identity: issued}, Port: 5432})
 		if err != nil || !d.Allow {
 			t.Errorf("rule %s against issued %s = %+v, %v; want allow", id, issued, d, err)
 		}
-		d, err = (Evaluator{}).EvaluateFor(ctx, "acme", json.RawMessage(spec), Flow{Direction: Egress, Unit: api, Peer: Unit{Identity: other}, Port: 5432})
+		d, err = (Evaluator{}).EvaluateFor(ctx, "acme", json.RawMessage(spec), Flow{Direction: Egress, Unit: api, Peer: Unit{Tenant: "acme", Identity: other}, Port: 5432})
 		if err != nil || d.Allow {
 			t.Errorf("rule %s against %s = %+v, %v; want deny", id, other, d, err)
 		}

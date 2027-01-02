@@ -30,13 +30,14 @@ import (
 )
 
 // requireTimeseriesAvailableREST probes the timeseries service via the REST API
-// by issuing a lightweight list-metrics request. Fatals if the service is not available.
+// by issuing a lightweight list-metrics request as the tenant admin, who holds
+// timeseries:list_metrics. Fatals if the service is not available.
 func requireTimeseriesAvailableREST(t *testing.T) {
 	t.Helper()
 
 	endpoints := helpers.GetRESTEndpoints()
 	endpoint := endpoints[0]
-	probeClient := helpers.NewTenantOperatorHTTPClient(t, 15*time.Second)
+	probeClient := helpers.NewTenantHTTPClient(t, 15*time.Second)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -124,7 +125,7 @@ func (s *inMemoryTimeSeriesStorage) WritePoint(_ context.Context, point *interfa
 }
 
 // WriteBatch writes multiple data points atomically.
-func (s *inMemoryTimeSeriesStorage) WriteBatch(points []interfaces.DataPoint) error {
+func (s *inMemoryTimeSeriesStorage) WriteBatch(ctx context.Context, points []interfaces.DataPoint) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -209,7 +210,7 @@ func (s *inMemoryTimeSeriesStorage) DeleteSeries(_ context.Context, req *interfa
 }
 
 // GetRetentionPolicy retrieves the retention policy for a metric.
-func (s *inMemoryTimeSeriesStorage) GetRetentionPolicy(metric string) (*interfaces.RetentionPolicy, error) {
+func (s *inMemoryTimeSeriesStorage) GetRetentionPolicy(ctx context.Context, metric string) (*interfaces.RetentionPolicy, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -223,7 +224,7 @@ func (s *inMemoryTimeSeriesStorage) GetRetentionPolicy(metric string) (*interfac
 }
 
 // SetRetentionPolicy sets the retention policy for a metric.
-func (s *inMemoryTimeSeriesStorage) SetRetentionPolicy(metric string, policy *interfaces.RetentionPolicy) error {
+func (s *inMemoryTimeSeriesStorage) SetRetentionPolicy(ctx context.Context, metric string, policy *interfaces.RetentionPolicy) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -232,7 +233,7 @@ func (s *inMemoryTimeSeriesStorage) SetRetentionPolicy(metric string, policy *in
 }
 
 // ListMetrics returns metric names matching the optional prefix.
-func (s *inMemoryTimeSeriesStorage) ListMetrics(prefix string, limit int) ([]string, error) {
+func (s *inMemoryTimeSeriesStorage) ListMetrics(ctx context.Context, prefix string, limit int) ([]string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 

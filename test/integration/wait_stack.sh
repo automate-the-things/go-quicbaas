@@ -299,10 +299,10 @@ barrier_curl() {
 # barrier_status_body NODE prints the JSON body of NODE's
 # /api/v1/barrier/status. The sealed window serves that route to anyone; once
 # the barrier is unsealed the node boots in full and the route asks for a
-# credential. A 401 or 403 alone does not say so: it returns 2, "the node is
-# unsealed", only when the node also answers /api/v1/version, which is public
-# and which a sealed node answers 503 (readiness and health are served sealed
-# too, so they do not tell). Any other answer returns 1 and prints why instead:
+# credential. A 401 or 403 alone does not say so: it returns 2, "the node may
+# have booted", and prints "status CODE", only when the node also answers
+# /api/v1/version, which is public and which a sealed node answers 503;
+# node_live proves the rest. Any other answer returns 1 and prints why instead:
 # "status CODE" for its HTTP status, with "version CODE" after a refusal, or
 # "no-status(curl EXIT)" when barrier_curl failed. The body is not printed then.
 barrier_status_body() {
@@ -325,7 +325,10 @@ barrier_status_body() {
         if limit=$(probe_limit); then
             version=$(barrier_curl "$limit" "$1" /api/v1/version -o /dev/null -w '%{http_code}' </dev/null) || version=000
         fi
-        [ "$version" != 200 ] || return 2
+        if [ "$version" = 200 ]; then
+            echo "status ${status}"
+            return 2
+        fi
         echo "status ${status}, version ${version}"
         return 1
         ;;
@@ -334,6 +337,44 @@ barrier_status_body() {
         return 1
         ;;
     esac
+}
+
+# top_level BODY prints the members of the JSON object BODY without its nested
+# objects. The status of a node names the cluster seal's state in an object of
+# its own, whose "sealed" is not the node's.
+top_level() {
+    local body=${1#*\{}
+
+    body=${body%\}*}
+    while [[ $body =~ \{[^{}]*\} ]]; do
+        body=${body/"${BASH_REMATCH[0]}"/}
+    done
+    printf '%s' "$body"
+}
+
+# node_live NODE succeeds when NODE's /api/v1/health/live answers 200, which a
+# sealed node never does: it answers 503 with the code SEALED. It prints the
+# HTTP status, and SEALED when the answer has that code, or
+# "no-answer(curl EXIT)" when barrier_curl failed.
+node_live() {
+    local limit response status rc
+
+    if ! limit=$(probe_limit); then
+        echo "no-answer(no time left)"
+        return 1
+    fi
+    response=$(barrier_curl "$limit" "$1" /api/v1/health/live -w '\n%{http_code}' </dev/null) || {
+        rc=$?
+        echo "no-answer(curl ${rc})"
+        return 1
+    }
+    status=${response##*$'\n'}
+    if printf '%s' "${response%$'\n'*}" | grep -q '"code" *: *"SEALED"'; then
+        echo "${status} SEALED"
+        return 1
+    fi
+    echo "$status"
+    [ "$status" = 200 ]
 }
 
 # barrier_post NODE PATH posts the JSON on stdin to NODE's route PATH and prints
@@ -351,13 +392,19 @@ barrier_post() {
 }
 
 # barriers_unsealed NODE... succeeds when every NODE gives a positive answer that
-# its system barrier is unsealed; barrier_curl says what a NODE is. A node reads no seal credential
+# it is unsealed and booted, and then prints what each one answered; barrier_curl
+# says what a NODE is. The status route alone does not prove it, so a node counts
+# only when barrier_status_body does not say sealed and node_live succeeds. A
+# node reads no seal credential
 # (docs/SPEC.md, node-package): with no TPM it starts sealed, so this gate,
-# acting as the operator, initialises a barrier that never was with
-# WAIT_STACK_SEAL_PASSPHRASE and unseals an initialised one with it, over the
-# API. The passphrase reaches curl on stdin, never on its command line.
+# acting as the operator, unseals it over the API with WAIT_STACK_SEAL_PASSPHRASE.
+# Every sealed node gets its unseal in the same round, because one unsealed node
+# of a cluster has no quorum and does not serve. A barrier that was never
+# initialised cannot be initialised over the API, so the gate exits 1 at once
+# and names the node. The passphrase reaches curl on stdin, never on its command
+# line.
 barriers_unsealed() {
-    local node body code secret rc
+    local node body code secret rc live
     local ready=0
 
     secret=$(printf '%s' "$WAIT_STACK_SEAL_PASSPHRASE" | base64 | tr -d '\n')
@@ -365,30 +412,38 @@ barriers_unsealed() {
     for node in "$@"; do
         rc=0
         body=$(barrier_status_body "$node") || rc=$?
-        if [ "$rc" -eq 2 ]; then
-            ready=$((ready + 1))
-            PROGRESS="${PROGRESS} ${node}=unsealed(booted)"
-            continue
-        fi
-        if [ "$rc" -ne 0 ]; then
+        if [ "$rc" -eq 1 ]; then
             PROGRESS="${PROGRESS} ${node}=${body}"
             continue
         fi
-        if printf '%s' "$body" | grep -q '"sealed" *: *false'; then
-            ready=$((ready + 1))
-            PROGRESS="${PROGRESS} ${node}=unsealed"
+        if [ "$rc" -eq 0 ]; then
+            body=$(top_level "$body")
+            if printf '%s' "$body" | grep -q '"sealed" *: *false'; then
+                rc=2
+                body="status sealed=false"
+            fi
+        fi
+        if [ "$rc" -eq 2 ]; then
+            if live=$(node_live "$node"); then
+                ready=$((ready + 1))
+                PROGRESS="${PROGRESS} ${node}=unsealed(${body}, live ${live})"
+            else
+                PROGRESS="${PROGRESS} ${node}=not-ready(${body}, live ${live})"
+            fi
             continue
         fi
-        if printf '%s' "$body" | grep -q '"initialized_at" *: *"[1-9]'; then
+        # A sealed node says that it is initialised with a flag and gives no
+        # time; a node of an older version gives only the time.
+        if printf '%s' "$body" | grep -q -e '"initialized" *: *true' -e '"initialized_at" *: *"[1-9]'; then
             code=$(printf '{"secret":"%s"}' "$secret" | barrier_post "$node" /api/v1/barrier/unseal)
             PROGRESS="${PROGRESS} ${node}=unseal:${code}"
         else
-            code=$(printf '{"secret":"%s","barrier_strategy":"passphrase"}' "$secret" |
-                barrier_post "$node" /api/v1/barrier/initialize)
-            PROGRESS="${PROGRESS} ${node}=initialize:${code}"
+            echo "  ✗ ${node}: its data directory was never initialised; quicbaasd init must run on it before the node starts (test/integration/node-entrypoint.sh does that with QUICBAAS_TEST_SEAL_PASSPHRASE)"
+            exit 1
         fi
     done
-    [ "$ready" -eq $# ]
+    [ "$ready" -eq $# ] || return 1
+    echo "  answers: ${PROGRESS}"
 }
 
 usage() {

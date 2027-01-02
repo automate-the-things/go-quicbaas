@@ -143,6 +143,58 @@ func TestWebhookIngest_WipesTheSecretItWasHanded(t *testing.T) {
 	}
 }
 
+// nodeWorkMark is the context key the mark of TestWebhookIngest_NodeWork sets.
+type nodeWorkMark struct{}
+
+// markedNudger records whether each nudge ran with the mark.
+type markedNudger struct{ marked []bool }
+
+// NudgeProject implements ProjectNudger.
+func (n *markedNudger) NudgeProject(ctx context.Context, _, _ string) error {
+	n.marked = append(n.marked, ctx.Value(nodeWorkMark{}) != nil)
+	return nil
+}
+
+// TestWebhookIngest_NodeWork proves only a delivery whose signature was
+// verified and whose repository is the binding's runs as the node's own work.
+func TestWebhookIngest_NodeWork(t *testing.T) {
+	cases := map[string]struct {
+		mutate func(*webhookRig)
+		want   error
+	}{
+		"proven": {mutate: func(*webhookRig) {}},
+		"wrong signature": {func(r *webhookRig) {
+			r.forge.verifyErr = &WebhookUnverifiedError{Type: ForgeGitea, Reason: "hmac"}
+		}, ErrWebhookUnverified},
+		"another repository": {func(r *webhookRig) {
+			r.forge.parseEvent = &ForgeEvent{Kind: EventIssueOpened, Repo: RepoRef{Owner: "other", Repo: "repo"}}
+		}, ErrWebhookRepoMismatch},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			rig := newWebhookRig(t)
+			tc.mutate(rig)
+			nudger := &markedNudger{}
+			rig.ingestor.nudger = nudger
+			marks := 0
+			rig.ingestor.SetNodeWork(func(ctx context.Context) context.Context {
+				marks++
+				return context.WithValue(ctx, nodeWorkMark{}, true)
+			})
+			_, err := rig.ingestor.Ingest(context.Background(), delivery())
+			if tc.want != nil {
+				if !errors.Is(err, tc.want) || marks != 0 || len(nudger.marked) != 0 {
+					t.Fatalf("err = %v, marks = %d, nudges = %v; want %v and neither", err, marks, nudger.marked, tc.want)
+				}
+				return
+			}
+			if err != nil || marks != 1 || len(nudger.marked) != 1 || !nudger.marked[0] {
+				t.Fatalf("err = %v, marks = %d, nudges = %v; want one marked nudge", err, marks, nudger.marked)
+			}
+		})
+	}
+}
+
 func TestWebhookIngest_Refusals(t *testing.T) {
 	rig := newWebhookRig(t)
 	cases := map[string]struct {

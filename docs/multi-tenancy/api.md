@@ -50,12 +50,16 @@ client that `Client.TenantMgmt()` returns.
 | Barrier status | `GET /barrier/status` | `Status` | `qrdb_tenant_barrier_status` | MISSING | `tenant_barrier:status` |
 | Initialize the barrier | `POST /barrier/init` | `Init` | `qrdb_tenant_barrier_init` | MISSING | `tenant_barrier:init` |
 | Unseal | `POST /barrier/unseal` | `Unseal` | `qrdb_tenant_barrier_unseal` | MISSING | `tenant_barrier:unseal` |
-| Submit a Shamir share | `POST /barrier/unseal-share` | `UnsealShare` | `qrdb_tenant_barrier_unseal_share` | MISSING | `tenant_barrier:unseal` |
 | Seal | `POST /barrier/seal` | `Seal` | `qrdb_tenant_barrier_seal` | MISSING | `tenant_barrier:seal` |
 | Enable encryption | `POST /barrier/enable-encryption` | `EnableEncryption` | `qrdb_tenant_barrier_enable_encryption` | MISSING | `tenant_barrier:enable_encryption` |
 
 The verbs that change a tenant barrier accept only a principal of that tenant.
 A system principal is refused with 403 and may read the status only.
+
+`Unseal` does not take the shares of a Shamir barrier. Each holder submits
+their own share with go-qrdb's
+`POST /v1/tenants/{tenant_id}/barrier/quorum/begin` and
+`POST /v1/tenants/{tenant_id}/barrier/quorum/submit`.
 
 A successful `POST /barrier/init` with strategy `passphrase` leaves the barrier
 initialized and unsealed: `GET /barrier/status` then reports `sealed: false`,

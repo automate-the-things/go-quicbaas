@@ -478,7 +478,7 @@ func (s *Server) startSDLC() error {
 	if err != nil {
 		return &SDLCInitError{Component: "route index arbiter", Cause: err}
 	}
-	routes, err := sdlc.NewWebhookRouteIndex(transactor, shard.KV())
+	routes, err := sdlc.NewWebhookRouteIndex(transactor, newSystemKVClient(shard.KV()))
 	if err != nil {
 		return &SDLCInitError{Component: "webhook route index", Cause: err}
 	}
@@ -728,6 +728,8 @@ func (s *Server) startSDLC() error {
 	if err != nil {
 		return &SDLCInitError{Component: "webhook ingestor", Cause: err}
 	}
+	// A proven delivery has no caller: the jobs it starts are the node's own.
+	ingestor.SetNodeWork(nodeWorkContext)
 	// The floor under the dispatcher, driven by the same trigger the delivery
 	// path uses: a project whose hook is missing or broken is reviewed from
 	// the pass alone, and a backlog that accumulated while it was broken is
@@ -910,9 +912,10 @@ func (s *Server) stopSDLC() {
 // must reach the transaction plane, and failing to is fatal.
 func (s *Server) sdlcTransactor(shard *qrdbsdk.Client) (cas.Transactor, error) {
 	if !config.IsClusterLikeMode(s.getEffectiveMode()) {
-		return cas.NewLocalTransactor(shard.KV())
+		return cas.NewLocalTransactor(newSystemKVClient(shard.KV()))
 	}
-	tx := shard.Transaction()
+	// The keyspaces it arbitrates are the platform's, so it runs as the system tenant.
+	tx := newSystemTransactionClient(shard.Transaction())
 	if err := verifyTransactionPlane(context.Background(), tx); err != nil {
 		return nil, err
 	}

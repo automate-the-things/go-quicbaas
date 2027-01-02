@@ -102,8 +102,14 @@ type NodeInfo struct {
 }
 
 // httpClient returns an HTTP client with appropriate timeout that acts as the
-// tenant operator.
+// tenant admin, who holds timeseries:write_point and timeseries:rich_query.
 func httpClient(ctx context.Context) (*http.Client, error) {
+	return helpers.TenantHTTPClient(ctx, 30*time.Second)
+}
+
+// batchHTTPClient is httpClient acting as the tenant operator, who holds
+// timeseries:write_batch.
+func batchHTTPClient(ctx context.Context) (*http.Client, error) {
 	return helpers.TenantOperatorHTTPClient(ctx, 30*time.Second)
 }
 
@@ -160,7 +166,7 @@ func writeBatchREST(ctx context.Context, endpoint string, batch WriteBatchReques
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client, err := httpClient(ctx)
+	client, err := batchHTTPClient(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -271,15 +277,16 @@ func getLeaderNode(ctx context.Context, t *testing.T) (string, uint64) {
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
 
-	// ClusterStatus requires admin:status, which the Operator role holds.
-	operatorCreds := helpers.TenantOperatorGRPCCredentials(t)
+	// ClusterStatus requires admin:topology, which only the system tenant's
+	// administrator holds.
+	adminCreds := helpers.SystemAdminGRPCCredentials(t)
 
 	for _, endpoint := range endpoints {
 		connCtx, connCancel := context.WithTimeout(ctx, 10*time.Second)
 		conn, err := grpc.DialContext(connCtx, endpoint,
 			grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
 			grpc.WithBlock(),
-			grpc.WithPerRPCCredentials(operatorCreds),
+			grpc.WithPerRPCCredentials(adminCreds),
 		)
 		connCancel()
 

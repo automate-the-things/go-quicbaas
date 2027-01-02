@@ -116,6 +116,15 @@ func (p *qrdbVectorServicerProxy) CreateNamespace(ctx context.Context, req *qrdb
 	return svc.CreateNamespace(ctx, req)
 }
 
+// UpdateNamespace implements qrdbservice.VectorServicer.
+func (p *qrdbVectorServicerProxy) UpdateNamespace(ctx context.Context, req *qrdbservice.UpdateNamespaceRequest) (*qrdbservice.UpdateNamespaceResponse, error) {
+	ctx, svc, err := p.servicer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return svc.UpdateNamespace(ctx, req)
+}
+
 // DeleteNamespace implements qrdbservice.VectorServicer.
 func (p *qrdbVectorServicerProxy) DeleteNamespace(ctx context.Context, req *qrdbservice.DeleteNamespaceRequest) (*qrdbservice.DeleteNamespaceResponse, error) {
 	ctx, svc, err := p.servicer(ctx)

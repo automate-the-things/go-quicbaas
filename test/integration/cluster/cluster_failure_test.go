@@ -197,7 +197,7 @@ func TestLeaderElectionAfterLeaderFailure(t *testing.T) {
 	tlsCfg2 := requireTLSConfig(t)
 	conn, err := grpc.DialContext(connCtx, endpoints[0],
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg2)),
-		withTenantOperator(t),
+		withClusterPrincipals(t),
 		grpc.WithBlock(),
 	)
 	connCancel()
@@ -354,7 +354,7 @@ func TestNodeReplacement(t *testing.T) {
 	tlsCfg5 := requireTLSConfig(t)
 	conn, err := grpc.DialContext(connCtx, endpoints[0],
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg5)),
-		withTenantOperator(t),
+		withClusterPrincipals(t),
 		grpc.WithBlock(),
 	)
 	connCancel()

@@ -253,6 +253,8 @@ func createTestService(t *testing.T, opts ...func(*serviceBuilder)) QuicBaaS {
 		},
 		raftNode: &mockRaftNode{},
 		logger:   createTestLogger(t),
+
+		parameterStore: &mockKVTransport{},
 	}
 
 	// Apply options

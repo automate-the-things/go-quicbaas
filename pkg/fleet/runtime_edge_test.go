@@ -20,6 +20,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -189,8 +191,14 @@ func TestRuntime_LoadPersistedSessions_IgnoresNonJSONFiles(t *testing.T) {
 
 	workDir := t.TempDir()
 	sessionsDir := filepath.Join(workDir, "sessions")
-	if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
+	// The storage engine refuses a directory of files it did not create, so
+	// the store exists before the stray files do.
+	stg, err := qrdbstorage.NewFileStorage(sessionsDir)
+	if err != nil {
+		t.Fatalf("NewFileStorage: %v", err)
+	}
+	if err := stg.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
 	}
 	// Write files that must be ignored: non-.json extension and old .json.enc format.
 	for _, name := range []string{"README.txt", "sess-old.json.enc", "notes.bin"} {

@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	qrdbapigrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -49,7 +49,7 @@ func serveQRDBEmbeddingGRPC(t *testing.T, lis net.Listener) *bearerRecorder {
 	rec := &bearerRecorder{}
 	srv := grpc.NewServer(grpc.UnaryInterceptor(rec.intercept))
 	fake := &fakeEmbeddingServicer{}
-	qrdbsdk.RegisterGRPCService(srv, nil, nil, qrdbapigrpc.WithRegisterEmbedding(fake))
+	qrdbserver.RegisterGRPCService(srv, nil, nil, qrdbapigrpc.WithRegisterEmbedding(fake))
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(lis) }()
 	t.Cleanup(func() {

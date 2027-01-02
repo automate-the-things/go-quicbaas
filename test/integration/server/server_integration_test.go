@@ -168,9 +168,9 @@ func TestServerMetrics(t *testing.T) {
 // The test validates the API is reachable and returns parseable JSON.
 func TestServerClusterStatus(t *testing.T) {
 	baseURL := getRESTEndpoint()
-	// The cluster status route requires admin:status, which the Operator
-	// role holds.
-	client := helpers.NewTenantOperatorHTTPClient(t, 30*time.Second)
+	// The cluster status route requires admin:topology, which the system
+	// administrator holds.
+	client := helpers.NewSystemAdminHTTPClient(t, 30*time.Second)
 
 	resp, err := client.Get(baseURL + "/api/v1/cluster/status")
 	require.NoError(t, err)

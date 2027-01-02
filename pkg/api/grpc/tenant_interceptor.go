@@ -26,9 +26,9 @@ import (
 // tenantContextFromClientCert applies qrdb's canonical certificate-to-tenant
 // rule to a verified peer certificate and binds the normalized tenant.
 func tenantContextFromClientCert(ctx context.Context, cert *x509.Certificate, trustDomain string) (context.Context, error) {
-	tenantID, _, err := qrdbsdk.TenantFromClientCert(cert, trustDomain)
+	tenantID, err := qrdbsdk.TenantFromClientCert(cert, trustDomain)
 	if err != nil {
-		return ctx, err
+		return ctx, iam.CertTenantError(err)
 	}
 	if tenantID == "" {
 		return ctx, qrdbsdk.ErrInvalidClientCertificate
@@ -42,10 +42,14 @@ func tenantContextFromClientCert(ctx context.Context, cert *x509.Certificate, tr
 }
 
 // TenantContextFromVerifiedPeer binds the qrdb tenant of the caller's verified
-// mTLS peer certificate onto ctx. A call with no verified certificate returns
-// ctx unchanged; a present certificate that qrdb refuses returns qrdb's error.
+// mTLS peer certificate onto ctx. A call that presents no certificate returns
+// ctx unchanged; a presented certificate that carries no verified chain, or
+// that qrdb refuses, returns qrdb's error.
 func TenantContextFromVerifiedPeer(ctx context.Context, trustDomain string) (context.Context, error) {
-	cert := verifiedPeerCertFromGRPC(ctx)
+	cert, err := verifiedPeerCertFromGRPC(ctx)
+	if err != nil {
+		return ctx, err
+	}
 	if cert == nil {
 		return ctx, nil
 	}

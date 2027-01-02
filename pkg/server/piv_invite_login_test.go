@@ -28,7 +28,7 @@ import (
 
 func TestPIVInvite_ActivatedCertLogsInThroughXKMS(t *testing.T) {
 	ctx := context.Background()
-	root, leafPEM := newPIVRootAndLeaf(t)
+	root, leafPEM := newPIVRootAndLeaf(t, asSystemUser("piv-invitee"))
 	caPath := filepath.Join(t.TempDir(), "piv-ca.pem")
 	require.NoError(t, os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}), 0o600))
 

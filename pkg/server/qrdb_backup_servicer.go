@@ -107,7 +107,7 @@ func (*qrdbBackupNotDurableError) ErrorClass() errclass.Class {
 // ServiceNotConfiguredError; a create while no durable sink is configured is
 // refused and never reaches the node.
 func (p *qrdbBackupServicerProxy) CreateBackup(ctx context.Context, opts qrdbservice.BackupOptions) (*qrdbservice.BackupInfo, error) {
-	if (opts.Encryption != "" && opts.Encryption != qrdbservice.EncryptionNone) || len(opts.EncryptionKey) > 0 {
+	if (opts.Encryption != "" && opts.Encryption != qrdbservice.EncryptionNone) || opts.KeyProviderID != "" || opts.KeyRef != "" {
 		return nil, &qrdbBackupEncryptionUnsupportedError{Op: "create"}
 	}
 	svc, err := p.servicer()
@@ -150,7 +150,7 @@ func (p *qrdbBackupServicerProxy) DeleteBackup(ctx context.Context, id string) e
 // RestoreBackup delegates to the node's backup service. A request carrying a
 // decryption key is refused before the node is resolved.
 func (p *qrdbBackupServicerProxy) RestoreBackup(ctx context.Context, opts qrdbservice.RestoreOptions) (*qrdbservice.RestoreResult, error) {
-	if len(opts.DecryptionKey) > 0 {
+	if opts.DecryptionKeyRef != "" {
 		return nil, &qrdbBackupEncryptionUnsupportedError{Op: "restore"}
 	}
 	svc, err := p.servicer()

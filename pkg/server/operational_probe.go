@@ -116,10 +116,12 @@ func (p *serverOperationalProbe) IsOperational() bool {
 	return true
 }
 
-// barrierInitialized reports whether the barrier already carries a persisted
-// initialization timestamp. A missing barrier servicer or a failed status read
-// reports true (initialized) so the caller falls through to operational
-// semantics rather than granting an exemption it cannot justify.
+// barrierInitialized reports whether the barrier is already initialized: its
+// status carries the initialized flag or a persisted initialization timestamp.
+// A sealed node reports the flag and not the time. A missing barrier servicer
+// or a failed status read reports true (initialized) so the caller falls
+// through to operational semantics rather than granting an exemption it cannot
+// justify.
 func (p *serverOperationalProbe) barrierInitialized() bool {
 	if p.barrier == nil {
 		return true
@@ -128,7 +130,7 @@ func (p *serverOperationalProbe) barrierInitialized() bool {
 	if err != nil || status == nil {
 		return true
 	}
-	return !status.InitializedAt.IsZero()
+	return status.Initialized || !status.InitializedAt.IsZero()
 }
 
 // Compile-time check that the probe satisfies the sealed-window contract the

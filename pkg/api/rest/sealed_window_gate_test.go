@@ -64,13 +64,9 @@ func TestRESTSealedWindowGate_SealedAdmitDenyTable(t *testing.T) {
 		// bootstrap). The handlers themselves may fail (no barrier service
 		// wired in this fixture) but the request must NOT be rejected by the
 		// sealed gate.
-		{"barrier status (qrdb wire)", http.MethodGet, "/v1/barrier/status", false},
-		{"barrier status (api mirror)", http.MethodGet, "/api/v1/barrier/status", false},
 		{"barrier unseal (qrdb wire)", http.MethodPost, "/v1/barrier/unseal", false},
 		{"barrier initialize (api mirror)", http.MethodPost, "/api/v1/barrier/initialize", false},
-		{"shamir unseal-share", http.MethodPost, "/v1/barrier/shamir/unseal-share", false},
-		{"ceremony status (qrdb wire)", http.MethodGet, "/v1/ceremony/status", false},
-		{"init status (api mirror)", http.MethodGet, "/api/v1/init/status", false},
+		{"barrier status (api mirror)", http.MethodGet, "/api/v1/barrier/status", false},
 		{"bootstrap prefix", http.MethodPost, "/api/v1/bootstrap/auto", false},
 
 		// Off-allowlist surfaces: sealed envelope.
@@ -82,6 +78,12 @@ func TestRESTSealedWindowGate_SealedAdmitDenyTable(t *testing.T) {
 		{"barrier seal (deliberate exclusion)", http.MethodPost, "/v1/barrier/seal", true},
 		{"barrier enable-encryption (deliberate exclusion)", http.MethodPost, "/api/v1/barrier/enable-encryption", true},
 		{"iam users", http.MethodGet, "/api/v1/iam/users", true},
+		// Maintainer decision 2026-12-11: go-quicbaas conforms to go-qrdb
+		// v0.58.7: its sealed-window gate seals barrier status on the qrdb
+		// wire, and its table drops the ceremony status verb.
+		{"barrier status (qrdb wire)", http.MethodGet, "/v1/barrier/status", true},
+		{"ceremony status (qrdb wire)", http.MethodGet, "/v1/ceremony/status", true},
+		{"init status (api mirror)", http.MethodGet, "/api/v1/init/status", true},
 		{"user factors wire", http.MethodGet, "/v1/users/factors/list", true},
 
 		// The strict ceremony model (sealedwindow.StrictCeremonyExclusions)

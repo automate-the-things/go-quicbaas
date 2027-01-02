@@ -89,7 +89,8 @@ func (s *Server) taskClaimArbiter() (orchestration.TaskClaimArbiter, error) {
 	if client == nil {
 		return nil, ErrNoClaimArbiter
 	}
-	return orchestration.NewTransactionClaimArbiter(client.Transaction(), client.KV())
+	// The claim records are the platform's, so the arbiter runs as the system tenant.
+	return orchestration.NewTransactionClaimArbiter(newSystemTransactionClient(client.Transaction()), newSystemKVClient(client.KV()))
 }
 
 // startOrchestration initializes the agent orchestration service and attaches
@@ -772,7 +773,7 @@ func (s *Server) startOrchestration() error {
 			// Server.orchAccountStore.
 			s.orchAccountStore = accountStore
 			s.seedDefaultProviderAccounts(context.Background(), accountStore, accountProviders)
-			accountSecrets := orchestration.NewAccountSecretStore(s.secretsManager)
+			accountSecrets := newPooledAccountSecrets(s.secretsManager)
 			accountTokenOpts := []orchestration.AccountTokenManagerOption{
 				orchestration.WithAccountProviders(accountProviders),
 				orchestration.WithAccountTokenLogger(logAdapter),
@@ -1127,7 +1128,7 @@ func (s *Server) recoverOrchestrationJobs() {
 	if !ok {
 		return
 	}
-	recoverCtx, recoverCancel := context.WithTimeout(context.Background(), s.config.Server.ShutdownTimeout)
+	recoverCtx, recoverCancel := context.WithTimeout(nodeWorkContext(context.Background()), s.config.Server.ShutdownTimeout)
 	defer recoverCancel()
 	if err := recoverer.RecoverJobs(recoverCtx); err != nil {
 		s.logger.Warnf("Job recovery from KV store failed: %v", err)
@@ -1156,7 +1157,8 @@ func (s *Server) jobLeaseStore(ttl time.Duration) (orchestration.JobLeaseStore, 
 	if client == nil {
 		return nil, ErrNoJobLeaseStore
 	}
-	return orchestration.NewTransactionJobLeaseStore(client.Transaction(), client.KV(), ttl)
+	// The lease records are the platform's, so the store runs as the system tenant.
+	return orchestration.NewTransactionJobLeaseStore(newSystemTransactionClient(client.Transaction()), newSystemKVClient(client.KV()), ttl)
 }
 
 // jobSweeper runs one maintenance pass: the reaper over the fleet's leases
@@ -1177,7 +1179,7 @@ func (s *Server) startOrchestrationSweeps(sweeper jobSweeper, interval time.Dura
 	if interval <= 0 {
 		interval = orchestration.DefaultJobLeaseTTL / 3
 	}
-	ctx, stop := context.WithCancel(context.Background())
+	ctx, stop := context.WithCancel(nodeWorkContext(context.Background()))
 	sweeps := &orchestrationSweeps{stop: stop, done: make(chan struct{})}
 	s.orchSweeps = sweeps
 	if s.orchSweepStarting != nil {

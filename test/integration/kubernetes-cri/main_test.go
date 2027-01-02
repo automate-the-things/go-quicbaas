@@ -91,7 +91,7 @@ func startAgent(t *testing.T, env, socket string) *agent {
 
 	authority, err := certfixture.Open(ctx, certfixture.Config{Dir: filepath.Join(dir, "certs"), SPIFFETrustDomain: trustDomain})
 	require.NoError(t, err)
-	node, err := authority.IssueClient(ctx, certfixture.ClientFixture{File: "node", CommonName: "node@cri.test", TenantID: tenantID})
+	node, err := authority.IssueClient(ctx, certfixture.ClientFixture{File: "node", CommonName: "cri-node", TenantID: tenantID})
 	require.NoError(t, err)
 	caPEM, err := authority.CACertificatePEM()
 	require.NoError(t, err)

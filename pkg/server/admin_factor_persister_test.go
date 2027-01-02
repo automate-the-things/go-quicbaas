@@ -55,9 +55,9 @@ func (r *recordingFactorServicer) Add(_ context.Context, userID uint64, factor *
 }
 
 // TestPersistAdminFactor_FIDO2UsesTheCredentialID is the load-bearing test for
-// this file. qrdb indexes a fido2 factor by the credential ID verbatim, and a
-// login assertion reduces to that same value. Persisting anything else (the
-// COSE key, a hash) yields a credential that stores fine and can never
+// this file. qrdb indexes a fido2 factor by the raw credential ID, and a login
+// assertion reduces to that same value. Persisting anything else (the COSE key,
+// a hash, the base64url text) yields a credential that stores fine and can never
 // authenticate — an operator holding a passkey that silently does not work.
 func TestPersistAdminFactor_FIDO2UsesTheCredentialID(t *testing.T) {
 	svc := &recordingFactorServicer{}
@@ -76,8 +76,8 @@ func TestPersistAdminFactor_FIDO2UsesTheCredentialID(t *testing.T) {
 
 	require.Len(t, svc.added, 1)
 	assert.Equal(t, uint64(42), svc.userID)
-	assert.Equal(t, []byte("Y3JlZC1pZA"), svc.added[0].Credential,
-		"fido2 must be indexed by the credential ID, not the COSE key")
+	assert.Equal(t, []byte("cred-id"), svc.added[0].Credential,
+		"fido2 must be indexed by the raw credential ID, not its text or the COSE key")
 	assert.Equal(t, qrdbsdk.AuthFactorType("fido2"), svc.added[0].Type)
 	assert.Contains(t, svc.added[0].Label, "console.example.com")
 	assert.Equal(t, adminFactorCreatedBy, svc.added[0].CreatedBy)
@@ -96,6 +96,31 @@ func TestPersistAdminFactor_FIDO2WithoutCredentialIDFails(t *testing.T) {
 	var typed *AdminFactorCredentialError
 	require.ErrorAs(t, err, &typed)
 	assert.Empty(t, svc.added, "nothing may be stored when the credential cannot be derived")
+}
+
+// TestPersistAdminFactor_FIDO2UndecodableCredentialIDFails verifies that a
+// credential ID that is not unpadded base64url text stores nothing: no login
+// could ever present its raw bytes.
+func TestPersistAdminFactor_FIDO2UndecodableCredentialIDFails(t *testing.T) {
+	for name, credentialID := range map[string]string{
+		"padded":            "Y3JlZC1pZA==",
+		"standard alphabet": "+/8AAX4",
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := &recordingFactorServicer{}
+			p := newAdminFactorPersister(svc, 42, nil)
+
+			err := p.PersistAdminFactor(context.Background(), qrdbsdk.FactorFIDO2,
+				&qrdbsdk.AuthFactorEnrollment{
+					FactorName: "fido2",
+					Metadata:   map[string]string{"credential_id": credentialID},
+				})
+
+			var typed *AdminFactorCredentialError
+			assert.ErrorAs(t, err, &typed)
+			assert.Empty(t, svc.added, "nothing may be stored when the credential cannot be derived")
+		})
+	}
 }
 
 // TestPersistAdminFactor_PIVUsesThePublicKeyBlob verifies PIV persists the

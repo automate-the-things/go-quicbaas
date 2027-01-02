@@ -65,22 +65,18 @@ import type {
   AgentBackendInfo,
   JobRunnerInfo,
   BarrierGenerateRecoveryKeysRequest,
-  BarrierGenerateRootTokenRequest,
   BarrierEnableEncryptionRequest,
   BarrierEnableEncryptionResponse,
   BarrierHasRecoveryKeysResponse,
   BarrierInitRequest,
-  BarrierRecoverWithKeysRequest,
+  BarrierQuorumBeginRequest,
+  BarrierQuorumChallenge,
+  BarrierQuorumOutcome,
+  BarrierQuorumSubmitRequest,
   BarrierRecoveryKeysResponse,
-  BarrierRekeyRequest,
-  BarrierRekeyResponse,
-  BarrierRootTokenResponse,
   BarrierStatusResponse,
   BarrierUnsealRequest,
   BarrierSealRequest,
-  BarrierUnsealShareRequest,
-  BarrierUnsealShareResponse,
-  BarrierUnsealSharesRequest,
   CeremonyClaimCertBeginRequest,
   CeremonyClaimCertBeginResponse,
   CeremonyClaimCertCompleteRequest,
@@ -341,14 +337,11 @@ export class QuicBarrierClient implements BarrierClient {
   async initialize(_req: BarrierInitRequest): Promise<void> { return frameOnly('barrier', 'initialize'); }
   async unseal(_req: BarrierUnsealRequest): Promise<void> { return frameOnly('barrier', 'unseal'); }
   async seal(_req?: BarrierSealRequest): Promise<void> { return frameOnly('barrier', 'seal'); }
-  async unsealWithShare(_req: BarrierUnsealShareRequest): Promise<BarrierUnsealShareResponse> { return frameOnly('barrier', 'unsealWithShare'); }
-  async unsealWithShares(_req: BarrierUnsealSharesRequest): Promise<void> { return frameOnly('barrier', 'unsealWithShares'); }
-  async rekey(_req: BarrierRekeyRequest): Promise<BarrierRekeyResponse> { return frameOnly('barrier', 'rekey'); }
+  async quorumBegin(_req: BarrierQuorumBeginRequest): Promise<BarrierQuorumChallenge> { return frameOnly('barrier', 'quorumBegin'); }
+  async quorumSubmit(_req: BarrierQuorumSubmitRequest): Promise<BarrierQuorumOutcome> { return frameOnly('barrier', 'quorumSubmit'); }
   async generateRecoveryKeys(_req: BarrierGenerateRecoveryKeysRequest): Promise<BarrierRecoveryKeysResponse> { return frameOnly('barrier', 'generateRecoveryKeys'); }
-  async recoverWithKeys(_req: BarrierRecoverWithKeysRequest): Promise<void> { return frameOnly('barrier', 'recoverWithKeys'); }
   async deleteRecoveryKeys(): Promise<void> { return frameOnly('barrier', 'deleteRecoveryKeys'); }
   async recoveryStatus(): Promise<BarrierHasRecoveryKeysResponse> { return frameOnly('barrier', 'recoveryStatus'); }
-  async generateRootToken(_req: BarrierGenerateRootTokenRequest): Promise<BarrierRootTokenResponse> { return frameOnly('barrier', 'generateRootToken'); }
   async enableEncryption(_req: BarrierEnableEncryptionRequest): Promise<BarrierEnableEncryptionResponse> { return frameOnly('barrier', 'enableEncryption'); }
 }
 

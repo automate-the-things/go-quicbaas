@@ -58,10 +58,10 @@ import (
 // The lookup-key half is pinned from the storage side too:
 // sdk/go/factor_enroll_login_roundtrip_test.go
 // TestFactorEnrollment_FIDO2CredentialIDIsLookupKey stores a fido2 factor and
-// resolves it with []byte(credentialID) — the base64url STRING as bytes —
-// which is the same value this test asserts arrives on the wire, and the same
-// value pkg/iam webAuthnCredentialLookupKey writes at enrollment. Three
-// independent tests, one encoding.
+// resolves it with the decoded credential ID, which is the same value pkg/iam
+// webAuthnCredentialLookupKey writes at enrollment. The wire carries the
+// base64url STRING as bytes; the login facade decodes it, so the login client
+// behind the facade receives the raw bytes the factor is stored under.
 
 // webAuthnCredentialID is a realistic 32-byte credential id in the base64url
 // form an authenticator's rawId carries.
@@ -124,17 +124,19 @@ func TestCeremonyFinishLogin_FIDO2_SPAPayloadMatchesVerifierContract(t *testing.
 	assert.Equal(t, "ceremony-1", got.SessionID)
 	assert.Equal(t, qrdbtransport.FactorTypeFIDO2, got.Type)
 
-	// 1. The lookup key is the RAW BYTES OF THE BASE64URL CREDENTIAL ID —
-	//    byte-identical to what pkg/iam webAuthnCredentialLookupKey stores as
-	//    the factor's Credential at enrollment, which is what qrdb's login
-	//    resolver indexes on. Not the decoded credential bytes, and not
-	//    base64 of the string: those were the two wrong theories.
-	assert.Equal(t, []byte(webAuthnCredentialID), got.LookupKey,
-		"lookup key must be the base64url credential-id string as bytes")
+	// 1. The SPA sends the base64url credential-id string as bytes, and the
+	//    login facade decodes it. The login client receives the RAW
+	//    CREDENTIAL ID — byte-identical to what pkg/iam
+	//    webAuthnCredentialLookupKey stores as the factor's Credential at
+	//    enrollment, which is what qrdb's login resolver indexes on.
+	rawCredentialID, err := base64.RawURLEncoding.DecodeString(webAuthnCredentialID)
+	require.NoError(t, err)
+	assert.Equal(t, rawCredentialID, got.LookupKey,
+		"lookup key must be the decoded credential id")
 
-	// 2. The credential id metadata is the same string UNENCODED, because
-	//    go-xkms's verifier compares []byte(metadata["credential_id"])
-	//    against the stored factor Credential directly.
+	// 2. The credential id metadata is still the base64url string here:
+	//    pkg/server tenantWebAuthnVerifier decodes it just before go-xkms's
+	//    verifier compares it against the stored factor Credential.
 	assert.Equal(t, webAuthnCredentialID, got.MethodMetadata["credential_id"])
 
 	// 3. The relying-party session id rides in metadata under "session_id",
@@ -157,11 +159,11 @@ func TestCeremonyFinishLogin_FIDO2_SPAPayloadMatchesVerifierContract(t *testing.
 // TestCeremonyFinishLogin_FIDO2_NeverForwardsAKeyItWasNotGiven asserts the
 // handler adds nothing to the proof and drops nothing from it.
 //
-// The FIDO2 path is documented as "forward unchanged" (pkg/service
-// login_service.go finishCeremony) — the mTLS overwrite must not leak onto it,
-// and no server-side field may be injected into the caller's metadata. This is
-// the guard for that claim: it fails if a future change starts populating the
-// method metadata on the way through.
+// The FIDO2 path decodes the lookup key and forwards the rest of the proof as
+// it came (pkg/service login_service.go finishCeremony) — the mTLS overwrite
+// must not leak onto it, and no server-side field may be injected into the
+// caller's metadata. This is the guard for that claim: it fails if a future
+// change starts populating the method metadata on the way through.
 func TestCeremonyFinishLogin_FIDO2_NeverForwardsAKeyItWasNotGiven(t *testing.T) {
 	fake := &ceremonyFakeLoginClient{
 		finishResp: &qrdbtransport.FinishLoginResponse{Bearer: "b1"},

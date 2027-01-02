@@ -16,9 +16,7 @@
 package rest
 
 import (
-	"encoding/base64"
 	"net/http"
-	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -27,7 +25,7 @@ import (
 // Ceremony REST handlers — /api/v1/init surface.
 //
 // The QuicBaaS daemon exposes the ceremony lifecycle (M-of-N officer
-// enrollment, certificate claims, share distribution, CSR signing) under
+// enrollment, status, officer listing, CSR signing) under
 // /api/v1/init/* to match the qrdb sealed-window allowlist exactly.
 // =============================================================================
 
@@ -52,57 +50,12 @@ type ceremonyInitializeRequest struct {
 	SANs                   []string          `json:"sans,omitempty"`
 }
 
-// claimCertBeginRequest is the JSON payload for
-// POST /api/v1/init/claim-cert/begin.
-type claimCertBeginRequest struct {
-	Username string `json:"username"`
-}
-
-// claimCertCompleteRequest is the JSON payload for
-// POST /api/v1/init/claim-cert/complete.
-type claimCertCompleteRequest struct {
-	Username  string `json:"username"`
-	NonceHex  string `json:"nonce_hex"`
-	Signature string `json:"signature"` // base64-encoded
-}
-
-// beginClaimShareRequest is the JSON payload for
-// POST /api/v1/init/officer-share/begin.
-type beginClaimShareRequest struct {
-	Username string `json:"username"`
-}
-
-// completeClaimShareRequest is the JSON payload for
-// POST /api/v1/init/officer-share/complete.
-type completeClaimShareRequest struct {
-	Username  string `json:"username"`
-	NonceHex  string `json:"nonce_hex"`
-	Signature string `json:"signature"` // base64-encoded
-}
-
 // signCSRRequest is the JSON payload for POST /api/v1/init/sign-csr.
 type signCSRRequest struct {
 	Username string `json:"username"`
 	SOPin    string `json:"so_pin"`
 	CSRPEM   string `json:"csr_pem"`
 	Role     string `json:"role"`
-}
-
-// enrollExternalOfficerRequest is the JSON payload for
-// POST /api/v1/init/enroll-external-officer.
-type enrollExternalOfficerRequest struct {
-	Username   string `json:"username"`
-	CertPEM    string `json:"cert_pem,omitempty"`
-	PubKeyPEM  string `json:"pubkey_pem,omitempty"`
-	ShareIndex int    `json:"share_index"`
-	AuthFactor string `json:"auth_factor"`
-	ShareBytes []byte `json:"share_bytes,omitempty"`
-}
-
-// enrollExternalOfficerResponse is the JSON response for
-// POST /api/v1/init/enroll-external-officer.
-type enrollExternalOfficerResponse struct {
-	SealedShare string `json:"sealed_share,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
@@ -141,25 +94,6 @@ func ceremonyStatusToResponse(info *service.CeremonyStatusInfo) map[string]inter
 		resp["spki_pin"] = info.SPKIPin
 	}
 	return resp
-}
-
-// ceremonyChallengeToResponse maps a CeremonyChallenge to its JSON shape.
-func ceremonyChallengeToResponse(c *service.CeremonyChallenge) map[string]interface{} {
-	resp := map[string]interface{}{
-		"nonce_hex": c.NonceHex,
-	}
-	if !c.ExpiresAt.IsZero() {
-		resp["expires_at"] = c.ExpiresAt.UTC().Format(time.RFC3339)
-	}
-	return resp
-}
-
-// ceremonyClaimCertToResponse maps a CeremonyClaimCertResult to its JSON shape.
-func ceremonyClaimCertToResponse(r *service.CeremonyClaimCertResult) map[string]interface{} {
-	return map[string]interface{}{
-		"cert_pem":    string(r.CertPEM),
-		"ca_cert_pem": string(r.CACertPEM),
-	}
 }
 
 // ceremonySignCSRToResponse maps a CeremonySignCSRResult to its JSON shape.
@@ -224,133 +158,6 @@ func (s *Server) HandleCeremonyStatus(w http.ResponseWriter, r *http.Request) {
 	RespondJSON(w, r, http.StatusOK, ceremonyStatusToResponse(info))
 }
 
-// HandleCeremonyClaimCertBegin handles POST /api/v1/init/claim-cert/begin.
-func (s *Server) HandleCeremonyClaimCertBegin(w http.ResponseWriter, r *http.Request) {
-	if !s.requireCeremonyService(w, r) {
-		return
-	}
-
-	var req claimCertBeginRequest
-	if !readBarrierJSON(w, r, &req) {
-		return
-	}
-	if req.Username == "" {
-		RespondBadRequest(w, r, "username is required")
-		return
-	}
-
-	challenge, err := s.ceremonySvc.CeremonyBeginClaimCert(r.Context(), req.Username)
-	if err != nil {
-		s.handleServiceError(w, r, err)
-		return
-	}
-
-	RespondJSON(w, r, http.StatusOK, ceremonyChallengeToResponse(challenge))
-}
-
-// HandleCeremonyClaimCertComplete handles POST /api/v1/init/claim-cert/complete.
-func (s *Server) HandleCeremonyClaimCertComplete(w http.ResponseWriter, r *http.Request) {
-	if !s.requireCeremonyService(w, r) {
-		return
-	}
-
-	var req claimCertCompleteRequest
-	if !readBarrierJSON(w, r, &req) {
-		return
-	}
-	if req.Username == "" {
-		RespondBadRequest(w, r, "username is required")
-		return
-	}
-	if req.NonceHex == "" {
-		RespondBadRequest(w, r, "nonce_hex is required")
-		return
-	}
-	if req.Signature == "" {
-		RespondBadRequest(w, r, "signature is required")
-		return
-	}
-
-	result, err := s.ceremonySvc.CeremonyCompleteClaimCert(r.Context(), req.Username, req.NonceHex, req.Signature)
-	if err != nil {
-		s.handleServiceError(w, r, err)
-		return
-	}
-
-	RespondJSON(w, r, http.StatusOK, ceremonyClaimCertToResponse(result))
-}
-
-// HandleCeremonyBeginClaimShare handles
-// POST /api/v1/init/officer-share/begin (and the qrdb wire mirror
-// POST /v1/ceremony/officer-share/begin). The caller's certificate
-// thumbprint is derived by the qrdb node from the transport connection;
-// it never travels in the request body.
-func (s *Server) HandleCeremonyBeginClaimShare(w http.ResponseWriter, r *http.Request) {
-	if !s.requireCeremonyService(w, r) {
-		return
-	}
-
-	var req beginClaimShareRequest
-	if !readBarrierJSON(w, r, &req) {
-		return
-	}
-	if req.Username == "" {
-		RespondBadRequest(w, r, "username is required")
-		return
-	}
-
-	challenge, err := s.ceremonySvc.CeremonyBeginClaimShare(r.Context(), req.Username)
-	if err != nil {
-		s.handleServiceError(w, r, err)
-		return
-	}
-
-	RespondJSON(w, r, http.StatusOK, ceremonyChallengeToResponse(challenge))
-}
-
-// HandleCeremonyCompleteClaimShare handles
-// POST /api/v1/init/officer-share/complete (and the qrdb wire mirror
-// POST /v1/ceremony/officer-share/complete). The signed challenge nonce is
-// verified by the qrdb node and the share is released exactly once.
-func (s *Server) HandleCeremonyCompleteClaimShare(w http.ResponseWriter, r *http.Request) {
-	if !s.requireCeremonyService(w, r) {
-		return
-	}
-
-	var req completeClaimShareRequest
-	if !readBarrierJSON(w, r, &req) {
-		return
-	}
-	if req.Username == "" {
-		RespondBadRequest(w, r, "username is required")
-		return
-	}
-	if req.NonceHex == "" {
-		RespondBadRequest(w, r, "nonce_hex is required")
-		return
-	}
-	if req.Signature == "" {
-		RespondBadRequest(w, r, "signature is required")
-		return
-	}
-	sig, decErr := base64.StdEncoding.DecodeString(req.Signature)
-	if decErr != nil {
-		RespondBadRequest(w, r, "signature must be base64-encoded")
-		return
-	}
-
-	result, err := s.ceremonySvc.CeremonyCompleteClaimShare(r.Context(), req.Username, req.NonceHex, sig)
-	if err != nil {
-		s.handleServiceError(w, r, err)
-		return
-	}
-
-	RespondJSON(w, r, http.StatusOK, map[string]interface{}{
-		"share_index": result.ShareIndex,
-		"share_json":  result.ShareJSON,
-	})
-}
-
 // HandleCeremonySignCSR handles POST /api/v1/init/sign-csr.
 func (s *Server) HandleCeremonySignCSR(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCeremonyService(w, r) {
@@ -405,48 +212,4 @@ func (s *Server) HandleCeremonyListOfficers(w http.ResponseWriter, r *http.Reque
 	RespondJSON(w, r, http.StatusOK, map[string]interface{}{
 		"officers": []interface{}{},
 	})
-}
-
-// HandleCeremonyEnrollExternalOfficer handles
-// POST /api/v1/init/enroll-external-officer.
-func (s *Server) HandleCeremonyEnrollExternalOfficer(w http.ResponseWriter, r *http.Request) {
-	if !s.requireCeremonyService(w, r) {
-		return
-	}
-
-	var req enrollExternalOfficerRequest
-	if !readBarrierJSON(w, r, &req) {
-		return
-	}
-	if req.Username == "" {
-		RespondBadRequest(w, r, "username is required")
-		return
-	}
-	if req.CertPEM == "" && req.PubKeyPEM == "" {
-		RespondBadRequest(w, r, "exactly one of cert_pem or pubkey_pem is required")
-		return
-	}
-	if req.CertPEM != "" && req.PubKeyPEM != "" {
-		RespondBadRequest(w, r, "cert_pem and pubkey_pem are mutually exclusive")
-		return
-	}
-	if req.AuthFactor == "" {
-		RespondBadRequest(w, r, "auth_factor is required")
-		return
-	}
-
-	resp, err := s.ceremonySvc.CeremonyEnrollExternalOfficer(r.Context(), &service.CeremonyEnrollExternalOfficerRequest{
-		Username:   req.Username,
-		CertPEM:    req.CertPEM,
-		PubKeyPEM:  req.PubKeyPEM,
-		ShareIndex: req.ShareIndex,
-		AuthFactor: req.AuthFactor,
-		ShareBytes: req.ShareBytes,
-	})
-	if err != nil {
-		s.handleServiceError(w, r, err)
-		return
-	}
-
-	RespondJSON(w, r, http.StatusOK, enrollExternalOfficerResponse{SealedShare: resp.SealedShare})
 }

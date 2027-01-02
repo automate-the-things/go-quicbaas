@@ -79,7 +79,6 @@ signature, `ssh-rsa` with SHA-1. Name an `rsa-sha2` algorithm to avoid it.
 | `SSHNotConfiguredError` | The server has no SSH key store |
 | `SSHMissingDigestError` | A sign request without a digest |
 | `SSHPassphraseDecodeError` | The passphrase is not valid base64 |
-| `SSHStoreMigrationError` | The old plaintext store could not be moved; the server does not start |
 | `SSHStoreBuildError` | The key store client could not be built; the server does not start |
 
 ## Other SDK Security Services

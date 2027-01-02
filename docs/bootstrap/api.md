@@ -9,17 +9,26 @@
 | Status | `GET /api/v1/init/status` | `CeremonyStatus` | `qrdb_ceremony_status` | gRPC over the socket | `Security().Ceremony()` | `ceremony:status` |
 | List officers | `GET /api/v1/init/officers` | `CeremonyListOfficers` | `quicbaas_ceremony_list_officers` | gRPC over the socket | `Security().Ceremony()` | `ceremony:status` |
 | Initialize | `POST /api/v1/init/initialize` | `CeremonyInitialize` | `qrdb_ceremony_initialize` | gRPC over the socket | `Security().Ceremony()` | `ceremony:initialize` |
-| Claim a certificate | `POST /api/v1/init/claim-cert/begin`, `/complete` | `CeremonyClaimCertBegin`, `CeremonyClaimCertComplete` | `qrdb_ceremony_claim_cert_begin`, `_complete` | gRPC over the socket | `Security().Ceremony()` | `ceremony:claim_cert` |
 | Begin a share claim | `POST /api/v1/init/officer-share/begin` | `CeremonyBeginClaimShare` | `qrdb_ceremony_begin_claim_share` | gRPC over the socket | `Security().Ceremony()` | `ceremony:claim_share_begin` |
 | Complete a share claim | `POST /api/v1/init/officer-share/complete` | `CeremonyCompleteClaimShare` | `qrdb_ceremony_complete_claim_share` | gRPC over the socket | `Security().Ceremony()` | `ceremony:claim_share_complete` |
 | Sign a CSR | `POST /api/v1/init/sign-csr` | `CeremonySignCSR` | `qrdb_ceremony_sign_csr` | gRPC over the socket | `Security().Ceremony()` | `ceremony:sign_csr` |
-| Enroll an external officer | `POST /api/v1/init/enroll-external-officer` | `CeremonyEnrollExternalOfficer` | `qrdb_ceremony_enroll_external_officer` | gRPC over the socket | `Security().Ceremony()` | `ceremony:enroll_custodian` |
 
 QUIC has no column: it carries the REST routes over HTTP/3 on the REST port, once
 the server is unsealed. The gRPC operations are on
-`quicbaas.ceremony.v1.Ceremony`. All except `CeremonyListOfficers` are also on
-go-qrdb's `qrdb.v1.QRDBService`. go-qrdb's REST paths under `/v1/ceremony/` serve
-the same operations; external enrolment is at `/v1/init/enroll-external-officer`.
+`quicbaas.ceremony.v1.Ceremony`. Status, Initialize and Sign a CSR are also on
+go-qrdb's `qrdb.v1.QRDBService`, and on go-qrdb's REST paths `/v1/ceremony/status`,
+`/v1/ceremony/initialize` and `/v1/ceremony/sign-csr`.
+
+No transport of this server serves a certificate claim (`claim-cert`) or an
+external officer enrolment (`enroll-external-officer`). This repository's route
+table has neither (`pkg/api/rest/routes.go`, the `/api/v1/init/` entries), nor
+does its `Ceremony` gRPC service (`pkg/api/grpc/handler_ceremony.go`). The pinned
+go-qrdb registers only the three `/v1/ceremony/` routes above on REST (its
+`pkg/api/rest` `registerRoutes`) and has neither on `qrdb.v1.QRDBService`. The
+pinned go-xkms route table (`pkg/api/rest` `Routes`) has no `/init/` route. The
+sealed-window table still names `enroll-external-officer`
+(`pkg/api/sealedwindow/sealedwindow.go`, `VerbCeremonyEnrollExtOfficer`) only to
+keep it out of the window.
 
 A claim has two calls because the officer signs a challenge in between. The
 server returns a share once and then destroys its copy. Request and response
@@ -65,15 +74,14 @@ These operations answer while the barrier is sealed:
 - barrier status, initialize, unseal and the two Shamir unseal operations;
 - recovery with recovery shares, and the root token;
 - officer registration, officer claims and claim status;
-- ceremony status, ceremony officer list, certificate claim and share claim;
+- ceremony status, ceremony officer list and share claim;
 - `/api/v1/bootstrap/` and `/api/v1/cluster/secret`, on REST only.
 
-Officer registration, ceremony status, and the ceremony's certificate and share
-claims need no login only until the ceremony is finished. The barrier's officer
+Officer registration, ceremony status, and the ceremony's share claims need no
+login only until the ceremony is finished. The barrier's officer
 list is not in the window; use the claim status or the ceremony officer list.
 
-**Ceremony `initialize`, `sign-csr` and `enroll-external-officer` are not in the
-window.** While the server is sealed they are refused on every transport (`503`
+**Ceremony `initialize` and `sign-csr` are not in the window.** While the server is sealed they are refused on every transport (`503`
 on REST). After unseal they need a caller with the permission in the table.
 
 A daemon that starts sealed runs only its REST listener, its gRPC listener and the

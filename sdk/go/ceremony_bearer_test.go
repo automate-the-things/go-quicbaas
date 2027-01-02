@@ -96,48 +96,8 @@ func (f *fakeCeremonyClient) CeremonyStatus(ctx context.Context) (*qrdbtransport
 	return nil, nil
 }
 
-func (f *fakeCeremonyClient) CeremonyClaimCertBegin(ctx context.Context, _ *qrdbtransport.ClaimCertBeginRequest) (*qrdbtransport.ClaimCertBeginResponse, error) {
-	f.rec(ctx, "CeremonyClaimCertBegin")
-	return nil, nil
-}
-
-func (f *fakeCeremonyClient) CeremonyClaimCertComplete(ctx context.Context, _ *qrdbtransport.ClaimCertCompleteRequest) (*qrdbtransport.ClaimCertCompleteResponse, error) {
-	f.rec(ctx, "CeremonyClaimCertComplete")
-	return nil, nil
-}
-
-func (f *fakeCeremonyClient) CeremonyBeginClaimShare(ctx context.Context, _ *qrdbtransport.BeginClaimShareRequest) (*qrdbtransport.BeginClaimShareResponse, error) {
-	f.rec(ctx, "CeremonyBeginClaimShare")
-	return nil, nil
-}
-
-func (f *fakeCeremonyClient) CeremonyCompleteClaimShare(ctx context.Context, _ *qrdbtransport.CompleteClaimShareRequest) (*qrdbtransport.CompleteClaimShareResponse, error) {
-	f.rec(ctx, "CeremonyCompleteClaimShare")
-	return nil, nil
-}
-
 func (f *fakeCeremonyClient) CeremonySignCSR(ctx context.Context, _ *qrdbtransport.SignCSRInitRequest) (*qrdbtransport.SignCSRInitResponse, error) {
 	f.rec(ctx, "CeremonySignCSR")
-	return nil, nil
-}
-
-func (f *fakeCeremonyClient) CeremonyClaimShareBegin(ctx context.Context, _ *qrdbtransport.CeremonyClaimShareBeginRequest) (*qrdbtransport.CeremonyClaimShareBeginResponse, error) {
-	f.rec(ctx, "CeremonyClaimShareBegin")
-	return nil, nil
-}
-
-func (f *fakeCeremonyClient) CeremonyClaimShareComplete(ctx context.Context, _ *qrdbtransport.CeremonyClaimShareCompleteRequest) (*qrdbtransport.CeremonyCustodianInfo, error) {
-	f.rec(ctx, "CeremonyClaimShareComplete")
-	return nil, nil
-}
-
-func (f *fakeCeremonyClient) CeremonySubmitUnsealShare(ctx context.Context, _ *qrdbtransport.CeremonySubmitUnsealShareRequest) (*qrdbtransport.CeremonySubmitUnsealShareResponse, error) {
-	f.rec(ctx, "CeremonySubmitUnsealShare")
-	return nil, nil
-}
-
-func (f *fakeCeremonyClient) CeremonyEnrollExternalOfficer(ctx context.Context, _ *qrdbtransport.EnrollExternalOfficerRequest) (*qrdbtransport.EnrollExternalOfficerResponse, error) {
-	f.rec(ctx, "CeremonyEnrollExternalOfficer")
 	return nil, nil
 }
 
@@ -213,15 +173,7 @@ func TestCeremonyClient_GRPCAndUnix_SendPlatformBearer(t *testing.T) {
 	calls := []func() error{
 		func() error { _, err := b.CeremonyInitialize(ctx, nil); return err },
 		func() error { _, err := b.CeremonyStatus(ctx); return err },
-		func() error { _, err := b.CeremonyClaimCertBegin(ctx, nil); return err },
-		func() error { _, err := b.CeremonyClaimCertComplete(ctx, nil); return err },
-		func() error { _, err := b.CeremonyBeginClaimShare(ctx, nil); return err },
-		func() error { _, err := b.CeremonyCompleteClaimShare(ctx, nil); return err },
 		func() error { _, err := b.CeremonySignCSR(ctx, nil); return err },
-		func() error { _, err := b.CeremonyClaimShareBegin(ctx, nil); return err },
-		func() error { _, err := b.CeremonyClaimShareComplete(ctx, nil); return err },
-		func() error { _, err := b.CeremonySubmitUnsealShare(ctx, nil); return err },
-		func() error { _, err := b.CeremonyEnrollExternalOfficer(ctx, nil); return err },
 	}
 	for _, call := range calls {
 		require.NoError(t, call())

@@ -105,15 +105,28 @@ func NewHTTPClient(timeout time.Duration) *http.Client {
 		}
 	}
 	return &http.Client{
-		Timeout: timeout,
-		Transport: NewLeaderRetryTransport(&http.Transport{
-			TLSClientConfig:     tlsCfg,
-			TLSHandshakeTimeout: 10 * time.Second,
-			DialContext: (&net.Dialer{
-				Timeout:   10 * time.Second,
-				KeepAlive: 30 * time.Second,
-			}).DialContext,
-		}),
+		Timeout:   timeout,
+		Transport: NewLeaderRetryTransport(newHelperTransport(tlsCfg)),
+	}
+}
+
+// helperIdleConnTimeout is how long a helper client keeps an idle connection.
+// The helpers build many short-lived clients, and a node limits the open
+// connections of one peer address, so an idle one must not wait for the
+// server to close it.
+const helperIdleConnTimeout = time.Second
+
+// newHelperTransport returns the transport of the integration helpers' HTTP
+// clients: bounded dial and handshake, and idle connections closed soon.
+func newHelperTransport(tlsCfg *tls.Config) *http.Transport {
+	return &http.Transport{
+		TLSClientConfig:     tlsCfg,
+		TLSHandshakeTimeout: 10 * time.Second,
+		IdleConnTimeout:     helperIdleConnTimeout,
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
 	}
 }
 

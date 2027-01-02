@@ -67,6 +67,14 @@ func (h *IAMHandler) Introspect(w http.ResponseWriter, r *http.Request) {
 	// (verified peer certificate), then registered client credentials. The
 	// verified client certificate (when present) is also the SERVICE identity
 	// recorded on the dual-identity audit entry below.
+	// A certificate presented without a verified chain is refused here, so the
+	// caller never falls through to client credentials.
+	if unverifiedClientCert(r) {
+		challengeBasicClient(w, r)
+		RespondOAuthError(w, r, http.StatusUnauthorized,
+			&OAuthError{Code: ErrInvalidClient, ErrorDescription: "introspection caller authentication failed"})
+		return
+	}
 	peerCert := verifiedPeerCertFromRequest(r)
 	callerClientID, authErr := h.authenticateIntrospectionCaller(ctx, r, provider, peerCert)
 	if authErr != nil {

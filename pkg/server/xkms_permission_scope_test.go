@@ -112,6 +112,12 @@ func (r *scopeResolvingRBAC) Authorize(context.Context, *qrdbtransport.Identity,
 	return errAuthorizeOutsideFixture
 }
 
+// ListOwnPermissions implements qrdbtransport.RBACClient. No fixture reads
+// the caller's own permissions, so it refuses like Authorize.
+func (r *scopeResolvingRBAC) ListOwnPermissions(context.Context) ([]qrdbtransport.PermissionInfo, error) {
+	return nil, errAuthorizeOutsideFixture
+}
+
 // ListPermissions implements qrdbtransport.RBACClient, mirroring go-qrdb's
 // embedded implementation: resolve the identity's role permissions, sort them,
 // then project each with its declared scope — failing the entire call on the

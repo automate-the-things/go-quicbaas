@@ -102,6 +102,7 @@ func TestModuleAuthFallback_EndToEnd(t *testing.T) {
 	// AuthenticateHTTP attached as the route's fallback.
 	authorizer := rbac.New(roles)
 	am := middleware.New(authorizer,
+		middleware.WithRoleResolver(roles),
 		middleware.WithAuthenticator(neverAuthenticates{}),
 		middleware.WithUserService(users),
 	)

@@ -23,7 +23,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/cache"
@@ -43,7 +43,7 @@ type fakeProfile struct {
 	providers []orchestration.ProviderDescriptor
 	checker   service.ProjectInUseChecker
 	checkErr  error
-	modules   []qrdbsdk.ServiceModule
+	modules   []qrdbsdksrv.ServiceModule
 	startErr  error
 	log       *[]string
 }
@@ -53,7 +53,7 @@ func (p *fakeProfile) Enabled(*config.Config) bool                          { re
 func (p *fakeProfile) Registrations() profile.Registrations                 { return profile.Registrations{} }
 func (p *fakeProfile) Workflows() []*orchestration.WorkflowDefinition       { return p.workflows }
 func (p *fakeProfile) AccountProviders() []orchestration.ProviderDescriptor { return p.providers }
-func (p *fakeProfile) Modules() []qrdbsdk.ServiceModule                     { return p.modules }
+func (p *fakeProfile) Modules() []qrdbsdksrv.ServiceModule                  { return p.modules }
 
 func (p *fakeProfile) InUseChecker(profile.Host) (service.ProjectInUseChecker, error) {
 	return p.checker, p.checkErr
@@ -107,7 +107,7 @@ func TestWithProfile_RefusesDuplicateAndNil(t *testing.T) {
 // checks and the same mount as a host's.
 func TestWithProfile_MountsItsModules(t *testing.T) {
 	var nilModule *NilHostModuleError
-	_, err := NewServer(config.Default(), WithProfile(&fakeProfile{name: "a", modules: []qrdbsdk.ServiceModule{nil}}))
+	_, err := NewServer(config.Default(), WithProfile(&fakeProfile{name: "a", modules: []qrdbsdksrv.ServiceModule{nil}}))
 	require.ErrorAs(t, err, &nilModule)
 }
 

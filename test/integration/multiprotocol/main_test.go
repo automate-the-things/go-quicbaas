@@ -60,6 +60,7 @@ type daemon struct {
 	mcpPort  int
 	socket   string
 	certsDir string
+	dataDir  string
 
 	// extraConfig is appended to the rendered configuration: top-level YAML
 	// blocks a test's own daemon adds to the package daemon's settings.
@@ -110,11 +111,12 @@ func runWithDaemon(m *testing.M) int {
 
 // startDaemon writes the fixture certificates to certsDir (or adopts the set
 // already there) and starts quicbaasd with every transport on, on a fresh data
-// dir under root, with extraConfig appended to its configuration. No `quicbaasd init` runs: first boot
-// happens in start, which binds the fixture admin certificate through the
-// config's auth.bootstrap_admin_piv_cert_path, as the docker stack does. A non-nil daemon is returned
-// whenever the process was started, so the caller can stop it and print its
-// log even when readiness failed.
+// dir under root, with extraConfig appended to its configuration. initDataDir
+// runs `quicbaasd init` before the first start: it initialises the barrier,
+// issues the system admin's certificate from the platform's own CA and writes
+// it under the data dir (adminCertPath). A non-nil daemon is returned whenever the process was
+// started, so the caller can stop it and print its log even when readiness
+// failed.
 func startDaemon(root, certsDir, extraConfig string) (*daemon, error) {
 	binary, err := resolveDaemonBinary()
 	if err != nil {
@@ -150,6 +152,7 @@ func startDaemon(root, certsDir, extraConfig string) (*daemon, error) {
 		// well inside the Unix socket path limit.
 		socket:      filepath.Join(root, "qb.sock"),
 		certsDir:    certsDir,
+		dataDir:     dataDir,
 		extraConfig: extraConfig,
 		logPath:     filepath.Join(root, "quicbaasd.log"),
 		done:        make(chan struct{}),
@@ -158,6 +161,10 @@ func startDaemon(root, certsDir, extraConfig string) (*daemon, error) {
 	cfgPath := filepath.Join(root, "quicbaas.yaml")
 	if err := os.WriteFile(cfgPath, []byte(renderConfig(d)), 0o600); err != nil {
 		return nil, fmt.Errorf("write config: %w", err)
+	}
+
+	if err := d.initDataDir(ctx, binary, cfgPath); err != nil {
+		return nil, err
 	}
 
 	logFile, err := os.Create(d.logPath)
@@ -200,14 +207,48 @@ func startDaemon(root, certsDir, extraConfig string) (*daemon, error) {
 	return d, nil
 }
 
+// initDataDir runs `quicbaasd init` on the empty data dir with the daemon's own
+// configuration and environment. A barrier cannot be initialised over the API,
+// so a node that never ran init stays sealed. The output can hold credentials:
+// only its error line is reported.
+func (d *daemon) initDataDir(ctx context.Context, binary, cfgPath string) error {
+	cmd := exec.CommandContext(ctx, binary, // #nosec G204 -- test-built args
+		"init",
+		"--config", cfgPath,
+		"--data-dir", d.dataDir,
+		"--barrier-strategy", "passphrase",
+		"--so-pin", "12345678",
+		"--user-pin", "87654321",
+		"--passphrase", barrierPassphrase,
+	)
+	cmd.Env = daemonEnv(d, d.dataDir)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return nil
+	}
+	detail := "no error line"
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "Error: ") {
+			detail = line
+		}
+	}
+	return fmt.Errorf("quicbaasd init on %s: %w: %s", d.dataDir, err, detail)
+}
+
+// adminCertPath and adminKeyPath are the system admin's credential: init
+// issues it from the platform's own CA and writes it under the data dir. An
+// account is identified only by a certificate the platform issued, so a
+// fixture CA certificate cannot stand in for it.
+func (d *daemon) adminCertPath() string { return filepath.Join(d.dataDir, "admin", "admin.crt") }
+
+func (d *daemon) adminKeyPath() string { return filepath.Join(d.dataDir, "admin", "admin.key") }
+
 // renderConfig is the daemon's configuration: every transport on, PIV login
-// on, and the IAM trust domain and bootstrap admin as
-// test/integration/quicbaas.yaml sets them for the docker stack, followed by
-// the daemon's extraConfig. The fixture CA reaches TLS and PIV login through
-// security.tls_ca_file (daemonEnv's QUICBAAS_SECURITY_TLS_CA_FILE), the one
-// client trust-anchor set.
+// on, and the IAM trust domain as test/integration/quicbaas.yaml sets it for
+// the docker stack, followed by the daemon's extraConfig. The fixture CA
+// reaches TLS and PIV login through security.tls_ca_file (daemonEnv's
+// QUICBAAS_SECURITY_TLS_CA_FILE), the operator's client trust-anchor set.
 func renderConfig(d *daemon) string {
-	admin := filepath.Join(d.certsDir, fixtureAdminCertName+".crt")
 	return fmt.Sprintf(`server:
   grpc:
     enabled: true
@@ -229,7 +270,6 @@ auth:
   token_ttl: 1h
   refresh_token_ttl: 24h
   bootstrap_admin: true
-  bootstrap_admin_piv_cert_path: %q
   max_login_attempts: 0
 
 kms:
@@ -253,7 +293,7 @@ iam:
     allow_unattested: true
   tenants:
     isolation: strict
-`, d.grpcPort, d.restPort, d.mcpPort, d.socket, admin, helpers.IntegrationTrustDomain) + d.extraConfig
+`, d.grpcPort, d.restPort, d.mcpPort, d.socket, helpers.IntegrationTrustDomain) + d.extraConfig
 }
 
 // daemonEnv is the daemon's environment: loopback only, no discovery, the
@@ -282,7 +322,6 @@ func daemonEnv(d *daemon, dataDir string) []string {
 		"QUICBAAS_IAM_PIV_LOGIN_ALLOW_UNATTESTED=true",
 		"QUICBAAS_AUTH_ENABLED=true",
 		"QUICBAAS_AUTH_BOOTSTRAP_ADMIN=true",
-		"QUICBAAS_AUTH_BOOTSTRAP_ADMIN_PIV_CERT_PATH=" + filepath.Join(d.certsDir, fixtureAdminCertName+".crt"),
 		"QUICBAAS_KMS_ENABLED=true",
 		"QUICBAAS_KMS_BACKEND=software",
 		"QUICBAAS_SECRETS_ENABLED=true",
@@ -305,8 +344,8 @@ func exportEnvironment(d *daemon) error {
 		"QUICBAAS_NODE1_URL":         rest,
 		helpers.IntegrationCAFileEnv: ca,
 		"QUICBAAS_TEST_CERTS_DIR":    d.certsDir,
-		"QUICBAAS_TEST_PIV_CERT":     filepath.Join(d.certsDir, fixtureAdminCertName+".crt"),
-		"QUICBAAS_TEST_PIV_KEY":      filepath.Join(d.certsDir, fixtureAdminCertName+".key"),
+		"QUICBAAS_TEST_PIV_CERT":     d.adminCertPath(),
+		"QUICBAAS_TEST_PIV_KEY":      d.adminKeyPath(),
 		"QUICBAAS_TEST_PIV_CA":       ca,
 		"QUICBAAS_REST_ADDRESS":      rest,
 		"QUICBAAS_GRPC_ADDRESS":      fmt.Sprintf("127.0.0.1:%d", d.grpcPort),
@@ -360,7 +399,7 @@ func (d *daemon) waitReady(ctx context.Context) error {
 	}
 }
 
-// unsealBarrier initialises and unseals the daemon's system barrier over the
+// unsealBarrier unseals the daemon's system barrier over the
 // API, as an operator does for a node without a TPM: until then the daemon
 // serves only the barrier surface and is not ready. It stops at once when the
 // daemon exits.

@@ -30,11 +30,10 @@ func TestNewStorageBackend_S3(t *testing.T) {
 			"endpoint":       "http://127.0.0.1:1",
 			"bucket":         "backups",
 			"region":         "us-east-1",
-			"access_key":     "test",
-			"secret_key":     "test",
 			"use_path_style": "true",
 			"disable_ssl":    "true",
 		},
+		StorageCredentials: credentialFiles(t, "test", "test"),
 	})
 	require.NoError(t, err)
 	require.NotNil(t, backend)

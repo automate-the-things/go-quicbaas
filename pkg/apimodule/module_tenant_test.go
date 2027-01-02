@@ -48,8 +48,13 @@ import (
 const fixtureTrustDomain = "quicbaas.integration"
 
 // fixtureAdminSPIFFE is the tenant SAN the fixture's admin client certificate
-// carries: tenant "system", user admin@integration.test.
-const fixtureAdminSPIFFE = "spiffe://" + fixtureTrustDomain + "/tenant/system/user/admin@integration.test"
+// carries: tenant "system", user admin. The certificate also carries the
+// tenant as its first OU (fixtureAdminOU): a tenant SAN alone names no tenant
+// (maintainer decision 2026-12-11).
+const fixtureAdminSPIFFE = "spiffe://system/user/admin"
+
+// fixtureAdminOU is the first Subject OU of the fixture's admin certificate.
+const fixtureAdminOU = "system"
 
 // testCA signs the server and client certificates of one mTLS test.
 type testCA struct {
@@ -98,12 +103,12 @@ func (ca *testCA) issue(t *testing.T, tmpl *x509.Certificate) tls.Certificate {
 
 // clientCert issues a client certificate shaped like the fixture's admin
 // certificate, naming spiffeURI as its tenant SAN.
-func (ca *testCA) clientCert(t *testing.T, spiffeURI string) tls.Certificate {
+func (ca *testCA) clientCert(t *testing.T, spiffeURI string, ou ...string) tls.Certificate {
 	t.Helper()
 	uri, err := url.Parse(spiffeURI)
 	require.NoError(t, err)
 	return ca.issue(t, &x509.Certificate{
-		Subject:        pkix.Name{CommonName: "admin@integration.test"},
+		Subject:        pkix.Name{CommonName: "admin@integration.test", OrganizationalUnit: ou},
 		EmailAddresses: []string{"admin@integration.test"},
 		URIs:           []*url.URL{uri},
 		ExtKeyUsage:    []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
@@ -172,7 +177,7 @@ func schedulerModule(t *testing.T) (m *Module, systemJob, tenantBJob uint64) {
 func TestModule_UnifiedGRPC_FixtureAdminCertBindsItsTenant(t *testing.T) {
 	m, systemJob, tenantBJob := schedulerModule(t)
 	ca := newTestCA(t)
-	admin := ca.clientCert(t, fixtureAdminSPIFFE)
+	admin := ca.clientCert(t, fixtureAdminSPIFFE, fixtureAdminOU)
 	client := pb.NewSchedulerServiceClient(startMTLSModule(t, m, ca, &admin))
 	ctx := context.Background()
 
@@ -215,7 +220,7 @@ func TestModule_UnifiedGRPC_ForeignTrustDomainCertIsRefused(t *testing.T) {
 func TestModule_UnifiedGRPC_AuthenticatedTenantIsNotReplacedByCert(t *testing.T) {
 	m, systemJob, tenantBJob := schedulerModule(t)
 	ca := newTestCA(t)
-	admin := ca.clientCert(t, fixtureAdminSPIFFE)
+	admin := ca.clientCert(t, fixtureAdminSPIFFE, fixtureAdminOU)
 	client := pb.NewSchedulerServiceClient(startMTLSModule(t, m, ca, &admin, qrdbAuthenticated("tenant-b")))
 	ctx := context.Background()
 
@@ -259,7 +264,7 @@ func dynamicSecretsTenantModule(t *testing.T) (*Module, func() []string) {
 }
 
 func TestModule_UnifiedGRPC_DynamicSecretsGenerateSeesCallerTenant(t *testing.T) {
-	const tenantSPIFFE = "spiffe://quicbaas.integration/tenant/tenant-a/user/admin"
+	const tenantSPIFFE = "spiffe://tenant-a/user/admin"
 	cases := []struct {
 		name  string
 		extra []grpc.UnaryServerInterceptor
@@ -271,7 +276,7 @@ func TestModule_UnifiedGRPC_DynamicSecretsGenerateSeesCallerTenant(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			m, seen := dynamicSecretsTenantModule(t)
 			ca := newTestCA(t)
-			cert := ca.clientCert(t, tenantSPIFFE)
+			cert := ca.clientCert(t, tenantSPIFFE, "tenant-a")
 			client := pb.NewDynamicSecretsServiceClient(startMTLSModule(t, m, ca, &cert, tc.extra...))
 
 			resp, err := client.GenerateCredential(context.Background(), &pb.GenerateCredentialRequest{RoleName: "app-token"})
@@ -302,7 +307,7 @@ func TestModule_UnifiedGRPC_UnpinnedModuleBindsNoCertTenant(t *testing.T) {
 	}, testLogger(t))
 	require.NoError(t, err)
 	ca := newTestCA(t)
-	admin := ca.clientCert(t, fixtureAdminSPIFFE)
+	admin := ca.clientCert(t, fixtureAdminSPIFFE, fixtureAdminOU)
 	client := pb.NewSchedulerServiceClient(startMTLSModule(t, m, ca, &admin))
 
 	_, err = client.GetJob(context.Background(), &pb.GetJobRequest{JobId: systemJob})

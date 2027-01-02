@@ -16,6 +16,7 @@ package server
 import (
 	"context"
 	"encoding/base64"
+	"maps"
 	"sync/atomic"
 	"time"
 
@@ -99,6 +100,10 @@ func (v *tenantWebAuthnVerifier) BeginChallenge(ctx context.Context, tenantID st
 	if err != nil {
 		return nil, nil, time.Time{}, err
 	}
+	// The ceremony reads the login tenant's user records: it acts in that
+	// tenant, as go-qrdb's own login binds the session's tenant.
+	// Nobody is signed in yet, so it carries no principal either.
+	ctx = qrdbsdk.ContextWithTenant(withoutAnonymousPrincipal(ctx), tenantID)
 	return verifier.BeginChallenge(ctx, tenantID, factorType, hint)
 }
 
@@ -109,13 +114,17 @@ func (v *tenantWebAuthnVerifier) BeginChallenge(ctx context.Context, tenantID st
 // tenant is empty or the factory is unbound, and delegates the actual
 // verification crypto (including revoked-factor rejection) to the xkms verifier.
 //
-// The stored fido2 factor's Credential is the base64url text of the credential
-// ID (the form qrdb indexes and every client looks up by). A Credential that
-// does not decode to a non-empty credential ID is refused with
-// FIDO2CredentialEncodingError before any tenant verifier is resolved. The
-// pinned xkms verifier compares the challenge's credential_id metadata (the
-// base64url text the client sends) with the factor's Credential as stored, so
-// the factor is handed to it unchanged.
+// The stored fido2 factor's Credential is the raw credential-ID bytes: the
+// pinned go-qrdb indexes the factor by them and the pinned xkms verifier
+// compares the assertion's raw id to them byte for byte (maintainer decision
+// 2026-12-11). A factor with no Credential is refused with
+// FIDO2CredentialEncodingError before any tenant verifier is resolved; the
+// factor is handed to the verifier unchanged.
+//
+// The client names the credential in the credential_id metadata as unpadded
+// base64url text, so the verifier receives a copy of the challenge that holds
+// the decoded bytes. Text that does not decode is refused with
+// FIDO2CredentialIDEncodingError, also before any tenant verifier is resolved.
 func (v *tenantWebAuthnVerifier) VerifyTenant(ctx context.Context, tenantID string, factor *qrdbsdk.AuthFactor, challenge qrdbtransport.VerifyChallenge) error {
 	if tenantID == "" {
 		return &EmptyLoginTenantError{Op: "VerifyTenant"}
@@ -126,19 +135,38 @@ func (v *tenantWebAuthnVerifier) VerifyTenant(ctx context.Context, tenantID stri
 	if factor == nil {
 		return &FIDO2CredentialEncodingError{}
 	}
-	rawID, decErr := base64.RawURLEncoding.DecodeString(string(factor.Credential))
-	if decErr != nil {
-		return &FIDO2CredentialEncodingError{Cause: decErr}
-	}
-	if len(rawID) == 0 {
+	if len(factor.Credential) == 0 {
 		return &FIDO2CredentialEncodingError{}
+	}
+	challenge, err := withRawCredentialID(challenge)
+	if err != nil {
+		return err
 	}
 
 	verifier, err := v.tenantVerifier(ctx, tenantID, "VerifyTenant")
 	if err != nil {
 		return err
 	}
+	ctx = qrdbsdk.ContextWithTenant(withoutAnonymousPrincipal(ctx), tenantID)
 	return verifier.Verify(ctx, factor, challenge)
+}
+
+// withRawCredentialID returns the challenge with its credential_id metadata
+// decoded from base64url text to the raw credential ID. The caller's metadata
+// map is not changed. A challenge without a credential_id is returned as is;
+// the xkms verifier decides about it.
+func withRawCredentialID(challenge qrdbtransport.VerifyChallenge) (qrdbtransport.VerifyChallenge, error) {
+	text := challenge.MethodMetadata["credential_id"]
+	if text == "" {
+		return challenge, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(text)
+	if err != nil {
+		return challenge, &FIDO2CredentialIDEncodingError{Cause: err}
+	}
+	challenge.MethodMetadata = maps.Clone(challenge.MethodMetadata)
+	challenge.MethodMetadata["credential_id"] = string(raw)
+	return challenge, nil
 }
 
 // Verify is the non-tenant fallback entry point. WebAuthn verification REQUIRES

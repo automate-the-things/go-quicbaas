@@ -140,21 +140,22 @@ func TestQRDBRAG_SDKRESTThroughGoQRDBHandler(t *testing.T) {
 	}
 	assert.True(t, found, "query results %v carry no paragraph-2 chunk of %q", qrdbRAGResultTexts(q), docID)
 
-	// go-qrdb's REST handler starts from its default chunk config (overlap
-	// 50, minimum 100) and overrides the fields the request sets. With the
-	// fixed strategy, ChunkMinSize 1 cuts the text into 3 chunks and the
-	// default minimum into 2. Only the minimum differs between these two
-	// ingests, so the drop from 3 to 2 proves ChunkMinSize reached the
-	// pipeline over REST, and the second, shrinking ingest drops chunk 2.
+	// go-qrdb's REST handler builds the chunk config from the request's
+	// fields alone (an unset overlap is 0). The fixed strategy cuts the
+	// 77-rune text into windows of 30, 30 and 17 runes: ChunkMinSize 1
+	// keeps all 3, and ChunkMinSize 20 merges the 17-rune tail into chunk 1.
+	// Only the minimum differs between these two ingests, so the drop from
+	// 3 to 2 proves ChunkMinSize reached the pipeline over REST, and the
+	// second, shrinking ingest drops chunk 2.
 	ing, err = c.RAGIngestDocument(ctx, &qrdbtransport.RAGIngestRequest{
 		DocumentID: docID, Text: qrdbRAGThreeParagraphs, Namespace: "docs",
-		ChunkStrategy: "fixed", ChunkSize: 60, ChunkMinSize: 1,
+		ChunkStrategy: "fixed", ChunkSize: 30, ChunkMinSize: 1,
 	})
 	require.NoError(t, err)
 	require.Equal(t, 3, ing.ChunkCount)
 	ing, err = c.RAGIngestDocument(ctx, &qrdbtransport.RAGIngestRequest{
 		DocumentID: docID, Text: qrdbRAGThreeParagraphs, Namespace: "docs",
-		ChunkStrategy: "fixed", ChunkSize: 60,
+		ChunkStrategy: "fixed", ChunkSize: 30, ChunkMinSize: 20,
 	})
 	require.NoError(t, err)
 	require.Equal(t, 2, ing.ChunkCount)

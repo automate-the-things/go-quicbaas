@@ -205,17 +205,38 @@ func (e *NonTenantWebAuthnVerifyError) Error() string {
 }
 
 // FIDO2CredentialEncodingError is returned by the tenant-aware WebAuthn login
-// verifier when the fido2 factor's stored Credential is not the base64url
-// (unpadded, URL alphabet) text of a non-empty credential ID. The factor is
+// verifier when the fido2 factor carries no stored Credential (the raw
+// credential-ID bytes the pinned verifier compares). The factor is
 // refused before any relying-party verifier sees it.
 type FIDO2CredentialEncodingError struct {
-	// Cause is the decode failure; nil when the text decoded to zero bytes.
+	// Cause is the underlying failure, when there is one.
 	Cause error
 }
 
 // Error implements the error interface.
 func (e *FIDO2CredentialEncodingError) Error() string {
-	msg := "quicbaas/server: the fido2 factor's credential is not a base64url credential id"
+	msg := "quicbaas/server: the fido2 factor holds no credential id"
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the underlying failure.
+func (e *FIDO2CredentialEncodingError) Unwrap() error { return e.Cause }
+
+// FIDO2CredentialIDEncodingError is returned by the tenant-aware WebAuthn login
+// verifier when the client's credential_id metadata is not the unpadded
+// base64url text of a credential ID. The proof is refused before any
+// relying-party verifier sees it. The error does not name the credential ID.
+type FIDO2CredentialIDEncodingError struct {
+	// Cause is the decode failure.
+	Cause error
+}
+
+// Error implements the error interface.
+func (e *FIDO2CredentialIDEncodingError) Error() string {
+	msg := "quicbaas/server: the login's credential_id is not an unpadded base64url credential id"
 	if e.Cause != nil {
 		msg += ": " + e.Cause.Error()
 	}
@@ -223,7 +244,7 @@ func (e *FIDO2CredentialEncodingError) Error() string {
 }
 
 // Unwrap returns the decode failure.
-func (e *FIDO2CredentialEncodingError) Unwrap() error { return e.Cause }
+func (e *FIDO2CredentialIDEncodingError) Unwrap() error { return e.Cause }
 
 // UnboundPIVVerifierError is returned by the PIV login verifier when a
 // verification runs before the xkms PIV verifier has been built from the CA

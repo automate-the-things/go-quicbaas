@@ -69,35 +69,16 @@ type BarrierServicer interface {
 	// SO PIN; otherwise the seal is refused and the barrier keeps its state.
 	BarrierSeal(ctx context.Context, req *BarrierSealRequest) error
 
-	// BarrierUnsealWithShare submits a single Shamir share toward the unseal
-	// quorum.
-	BarrierUnsealWithShare(ctx context.Context, share string) (*transport.BarrierUnsealShareResponse, error)
-
-	// BarrierUnsealWithShares unseals the barrier using a complete set of
-	// Shamir shares in a single call.
-	BarrierUnsealWithShares(ctx context.Context, shares []string) error
-
-	// BarrierRekey generates new Shamir shares for the existing root key.
-	// The request (including SOPin) is forwarded unchanged.
-	BarrierRekey(ctx context.Context, req *transport.BarrierRekeyRequest) (*transport.BarrierRekeyResponse, error)
-
 	// BarrierGenerateRecoveryKeys generates recovery shares for disaster
 	// recovery.
 	// The request (including SOPin) is forwarded unchanged.
 	BarrierGenerateRecoveryKeys(ctx context.Context, req *transport.BarrierGenerateRecoveryKeysRequest) (*transport.BarrierRecoveryKeysResponse, error)
-
-	// BarrierRecoverWithKeys unseals the barrier using recovery shares.
-	BarrierRecoverWithKeys(ctx context.Context, keys []string) error
 
 	// BarrierDeleteRecoveryKeys removes recovery key metadata.
 	BarrierDeleteRecoveryKeys(ctx context.Context) error
 
 	// BarrierHasRecoveryKeys reports whether recovery key metadata exists.
 	BarrierHasRecoveryKeys(ctx context.Context) (bool, error)
-
-	// BarrierGenerateRootToken creates a new root token by proving knowledge
-	// of the master key through Shamir shares.
-	BarrierGenerateRootToken(ctx context.Context, shares []string) (*transport.BarrierRootTokenResponse, error)
 
 	// EnableEncryption migrates a barrier from none-strategy to a keyed
 	// strategy in place. An empty tenantID targets the system barrier;
@@ -133,10 +114,12 @@ func (e *BarrierInitializePINRefusedError) Error() string {
 }
 
 // refuseInitializePINs refuses an initialize that carries a PIN unless the
-// barrier was never initialized and no SO PIN is set. It fails closed: a nil
-// status response is a refusal, and a status error is returned.
-func (s *BarrierService) refuseInitializePINs(ctx context.Context, soPIN, userPIN string) error {
-	if soPIN == "" && userPIN == "" {
+// barrier was never initialized and no SO PIN is set. The initialized flag or a
+// time means initialized: a sealed barrier reports the flag without the time.
+// It fails closed: a nil status response is a refusal, and a status error is
+// returned.
+func (s *BarrierService) refuseInitializePINs(ctx context.Context, soPIN, userPIN transport.Secret) error {
+	if len(soPIN) == 0 && len(userPIN) == 0 {
 		return nil
 	}
 	refused := &dberrors.QBError{Code: dberrors.ErrForbidden, Op: "barrier.Initialize", Err: &BarrierInitializePINRefusedError{}}
@@ -147,7 +130,7 @@ func (s *BarrierService) refuseInitializePINs(ctx context.Context, soPIN, userPI
 	if err != nil {
 		return err
 	}
-	if status == nil || status.InitializedAt != "" {
+	if status == nil || status.Initialized || status.InitializedAt != "" {
 		return refused
 	}
 	return nil
@@ -177,8 +160,8 @@ func (s *BarrierService) refuseStrategyMismatch(ctx context.Context, requested s
 	if err != nil {
 		return err
 	}
-	// A fresh barrier reports no strategy yet; the node's configured
-	// strategy is the one its first Initialize must match.
+	// A fresh or sealed barrier reports no strategy; the node's configured
+	// strategy is the one an Initialize must match.
 	configured := s.configuredStrategy
 	if status != nil && status.Strategy != "" {
 		configured = status.Strategy
@@ -210,7 +193,7 @@ type BarrierService struct {
 
 	// configuredStrategy is the node's configured barrier strategy.
 	// Initialize checks a request against it while the barrier reports no
-	// strategy yet (a fresh barrier). Empty leaves that check to the status.
+	// strategy (a fresh or sealed barrier). Empty leaves that check to the status.
 	configuredStrategy string
 
 	// initMu serializes the first-init checks (refuseInitializePINs,
@@ -278,7 +261,7 @@ func (s *BarrierService) BarrierInitialize(ctx context.Context, req *transport.B
 		if err := s.refuseInitializePINs(ctx, req.SOPin, req.UserPin); err != nil {
 			return err
 		}
-		carriesPIN = req.SOPin != "" || req.UserPin != ""
+		carriesPIN = len(req.SOPin) > 0 || len(req.UserPin) > 0
 		if err := s.refuseStrategyMismatch(ctx, req.BarrierStrategy); err != nil {
 			return err
 		}
@@ -368,38 +351,6 @@ func VerifyBarrierSealSOPIN(backend qrdbsdk.PINBackend, soPIN []byte) error {
 	return nil
 }
 
-// BarrierUnsealWithShare submits a single Shamir share.
-func (s *BarrierService) BarrierUnsealWithShare(ctx context.Context, share string) (*transport.BarrierUnsealShareResponse, error) {
-	if s.client == nil {
-		return nil, &BarrierServiceMissingError{}
-	}
-	resp, err := s.client.BarrierUnsealWithShare(ctx, &transport.BarrierUnsealShareRequest{Share: share})
-	if err != nil {
-		return nil, err
-	}
-	return resp, nil
-}
-
-// BarrierUnsealWithShares unseals the barrier using a complete set of shares.
-func (s *BarrierService) BarrierUnsealWithShares(ctx context.Context, shares []string) error {
-	if s.client == nil {
-		return &BarrierServiceMissingError{}
-	}
-	return s.client.BarrierUnsealWithShares(ctx, &transport.BarrierUnsealSharesRequest{Shares: shares})
-}
-
-// BarrierRekey generates new Shamir shares for the existing root key.
-func (s *BarrierService) BarrierRekey(ctx context.Context, req *transport.BarrierRekeyRequest) (*transport.BarrierRekeyResponse, error) {
-	if s.client == nil {
-		return nil, &BarrierServiceMissingError{}
-	}
-	resp, err := s.client.BarrierRekey(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	return resp, nil
-}
-
 // BarrierGenerateRecoveryKeys generates recovery shares.
 func (s *BarrierService) BarrierGenerateRecoveryKeys(ctx context.Context, req *transport.BarrierGenerateRecoveryKeysRequest) (*transport.BarrierRecoveryKeysResponse, error) {
 	if s.client == nil {
@@ -410,14 +361,6 @@ func (s *BarrierService) BarrierGenerateRecoveryKeys(ctx context.Context, req *t
 		return nil, err
 	}
 	return resp, nil
-}
-
-// BarrierRecoverWithKeys unseals the barrier using recovery shares.
-func (s *BarrierService) BarrierRecoverWithKeys(ctx context.Context, keys []string) error {
-	if s.client == nil {
-		return &BarrierServiceMissingError{}
-	}
-	return s.client.BarrierRecoverWithKeys(ctx, &transport.BarrierRecoverWithKeysRequest{Keys: keys})
 }
 
 // BarrierDeleteRecoveryKeys removes recovery key metadata.
@@ -438,18 +381,6 @@ func (s *BarrierService) BarrierHasRecoveryKeys(ctx context.Context) (bool, erro
 		return false, err
 	}
 	return resp.HasKeys, nil
-}
-
-// BarrierGenerateRootToken creates a new root token from Shamir shares.
-func (s *BarrierService) BarrierGenerateRootToken(ctx context.Context, shares []string) (*transport.BarrierRootTokenResponse, error) {
-	if s.client == nil {
-		return nil, &BarrierServiceMissingError{}
-	}
-	resp, err := s.client.BarrierGenerateRootToken(ctx, &transport.BarrierGenerateRootTokenRequest{Shares: shares})
-	if err != nil {
-		return nil, err
-	}
-	return resp, nil
 }
 
 // SetMigrator installs the EncryptionMigrator used by EnableEncryption.

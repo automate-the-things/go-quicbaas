@@ -35,19 +35,30 @@ path in the record it found.
 - **Set with `overwrite: false`** is a conditional create that go-qrdb decides:
   of any number of concurrent callers, on any node, one stores its value and the
   others get `ParameterExistsError`.
-- **A storage failure** is an internal error. It is never reported as a missing
+- **A storage failure** keeps the code the store gave it; a sealed tenant is
+  unavailable, and a failure without a code is internal. It is never reported as a missing
   parameter or as an empty list.
 - **A record that cannot be decoded** is an error to read; a listing logs a
   warning and leaves it out.
 
 ## Tenant isolation
 
-The tenant comes from the authenticated caller, never from the path.
+The tenant comes from the authorized call, never from the path. The manager keeps
+each parameter in the store of that tenant (`tenantScope` in
+`pkg/service/kv_parameter_manager.go`). The tenant is part of the stored path as
+well, because tenants without a barrier of their own share one store:
 
-| Caller | Stored path for `/app/x` | What a list covers |
-|---|---|---|
-| A tenant | `tenant/{tenantID}//app/x` | That tenant's parameters |
-| The system tenant | `/app/x` | Every parameter when no prefix is given; with a prefix such as `/app`, its own |
+```
+_qb/parameters/{tenantID}/{path}
+```
+
+Every operation, listing and tag search included, reads and writes the
+parameters of that tenant only. The system tenant is no exception. Answers and
+the audit log carry the path as the caller gave it.
+
+A call with no authenticated caller, or with no tenant, is refused before a store
+is opened. The platform's own work is the exception to the first rule: it marks
+its context and names the tenant it works in.
 
 Permissions are the `parameters:*` strings in [api.md](api.md), checked by the
 transport before the service is called. See
@@ -60,13 +71,13 @@ tenant.
 - **Write.** The service checks the path and the value and works out the expiry
   time. The manager stores the value and its metadata as one JSON record.
 - **Read.** One record lookup. An expired parameter answers as not found.
-- **List.** There is no secondary index. A list reads every parameter record,
-  keeps those under the tenant's prefix that match, sorts them by path and
-  returns one page. The cursor is the last stored path of the page. Parameters returned with their values are in
+- **List.** There is no secondary index. A list reads every parameter record in
+  the store, keeps the tenant's own that match, sorts them by path and
+  returns one page. The cursor is the last path of the page. Parameters returned with their values are in
   no fixed order inside the page.
 - **Search.** Reads every parameter record in the same way and compares the tags
-  of those under the prefix. Its cost grows with the number of parameters
-  stored; a prefix narrows the answer, not the records read.
+  of the tenant's own under the prefix. Its cost grows with the number of
+  parameters in the store; a prefix narrows the answer, not the records read.
 - **Batch.** One operation after another, with no transaction around them. A
   batch set stops at the first parameter it cannot store and leaves the earlier
   ones stored. A batch get and a batch delete go on past a failure and report it

@@ -21,6 +21,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/permscope"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
@@ -167,7 +168,7 @@ func TestIAMServer_UpdateUserAttributesNeedRolesAssign(t *testing.T) {
 	assert.False(t, svc.updated)
 }
 
-func TestIAMServer_UpdateUserEmailNeedsTenantsCreate(t *testing.T) {
+func TestIAMServer_UpdateUserEmailNeedsTenantsDelete(t *testing.T) {
 	srv, svc := newArgumentIAMServer(t, newRecordingAuthorizer("users:update"))
 	_, err := srv.UpdateUser(argumentAuthzContext(), &iampb.UpdateUserRequest{
 		TenantId: argumentTenant, UserId: "7", Email: "new@example.com",
@@ -176,10 +177,10 @@ func TestIAMServer_UpdateUserEmailNeedsTenantsCreate(t *testing.T) {
 	assert.False(t, svc.updated)
 }
 
-// TestIAMServer_UpdateUserUsernameNeedsTenantsCreate proves a username
+// TestIAMServer_UpdateUserUsernameNeedsTenantsDelete proves a username
 // change, the password-login handle, is a credential change: users:update
 // alone is refused and the user is not written.
-func TestIAMServer_UpdateUserUsernameNeedsTenantsCreate(t *testing.T) {
+func TestIAMServer_UpdateUserUsernameNeedsTenantsDelete(t *testing.T) {
 	srv, svc := newArgumentIAMServer(t, newRecordingAuthorizer("users:update"))
 	_, err := srv.UpdateUser(argumentAuthzContext(), &iampb.UpdateUserRequest{
 		TenantId: argumentTenant, UserId: "7", Username: "renamed",
@@ -188,13 +189,72 @@ func TestIAMServer_UpdateUserUsernameNeedsTenantsCreate(t *testing.T) {
 	assert.False(t, svc.updated)
 }
 
-func TestIAMServer_UpdateUserAuthMethodsNeedTenantsCreate(t *testing.T) {
+func TestIAMServer_UpdateUserAuthMethodsNeedTenantsDelete(t *testing.T) {
 	srv, svc := newArgumentIAMServer(t, newRecordingAuthorizer("users:update"))
 	_, err := srv.UpdateUser(argumentAuthzContext(), &iampb.UpdateUserRequest{
 		TenantId: argumentTenant, UserId: "7", AuthMethods: &iampb.AuthMethodsUpdate{Values: []string{"password"}},
 	})
 	requireDenied(t, err)
 	assert.False(t, svc.updated)
+}
+
+// scopedAuthorizer is recordingAuthorizer under go-qrdb's declared tenancy
+// scopes: a cross-tenant permission counts only for a system-tenant identity,
+// whatever is granted.
+type scopedAuthorizer struct {
+	*recordingAuthorizer
+	t *testing.T
+}
+
+func (a *scopedAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	if err := a.recordingAuthorizer.Authorize(ctx, identity, resource, action); err != nil {
+		return err
+	}
+	resolver, err := permscope.New()
+	require.NoError(a.t, err)
+	scope, err := resolver.Scope(ctx, qrdbsdk.Permission(resource+":"+action))
+	require.NoError(a.t, err)
+	if scope == qrdbsdk.PermissionScopeCross && identity.TenantID != qrdbsdk.SystemTenantID {
+		return &qrdbsdk.PermissionDeniedError{}
+	}
+	return nil
+}
+
+// TestIAMServer_UpdateUserEmailUnderRealScopes: the tenant's administrator
+// changes the email of an account in its tenant; a profile editor, a holder
+// of tenants:create without tenants:delete and the administrator of another
+// tenant are refused before the write.
+func TestIAMServer_UpdateUserEmailUnderRealScopes(t *testing.T) {
+	admin := newRecordingAuthorizer("users:update", "tenants:create", "tenants:delete")
+	for _, tc := range []struct {
+		name    string
+		tenant  string
+		authz   qrdbsdk.Authorizer
+		allowed bool
+	}{
+		{"tenant administrator", argumentTenant, &scopedAuthorizer{admin, t}, true},
+		{"users:update only", argumentTenant, &scopedAuthorizer{newRecordingAuthorizer("users:update"), t}, false},
+		{"tenants:create without tenants:delete", argumentTenant, newRecordingAuthorizer("users:update", "tenants:create"), false},
+		{"administrator of another tenant", "tenant-b", &scopedAuthorizer{admin, t}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, svc := newArgumentIAMServer(t, tc.authz)
+			ctx := withArgumentBearer(auth.ContextWithIdentitySubject(qrdbsdk.WithIdentity(
+				tenantctx.WithTenant(context.Background(), tc.tenant),
+				&qrdbsdk.Identity{Subject: "admin", TenantID: tc.tenant})))
+
+			_, err := srv.UpdateUser(ctx, &iampb.UpdateUserRequest{
+				TenantId: argumentTenant, UserId: "7", Email: "new@example.com",
+			})
+
+			assert.Equal(t, tc.allowed, svc.updated)
+			if tc.allowed {
+				require.NoError(t, err)
+				return
+			}
+			requireDenied(t, err)
+		})
+	}
 }
 
 func TestIAMServer_UpdateUserLifecycleNeedsEnableOrDisable(t *testing.T) {

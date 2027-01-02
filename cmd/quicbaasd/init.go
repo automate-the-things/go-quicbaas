@@ -60,6 +60,20 @@ func (e *InvalidAdminFactorError) Error() string {
 // Unwrap returns the wrapped error.
 func (e *InvalidAdminFactorError) Unwrap() error { return e.Cause }
 
+// AdminFactorWithAdminCertError reports --admin-factor given beside a
+// configured administrator certificate (auth.bootstrap_admin_piv_cert_path).
+// First boot binds that certificate to the administrator and returns without
+// enrolling any login factor, so init refuses the pair rather than drop the flag.
+type AdminFactorWithAdminCertError struct {
+	CertPath string
+}
+
+// Error returns a human-readable description naming the flag and the setting.
+func (e *AdminFactorWithAdminCertError) Error() string {
+	return "init: --admin-factor cannot be used with auth.bootstrap_admin_piv_cert_path (" + e.CertPath +
+		"): first boot binds that certificate to the administrator and enrolls no login factor"
+}
+
 // barrierStrategyShamir is the operator-facing name of the M-of-N Shamir
 // barrier strategy. Its barrier is never initialized inline: qrdb's bootstrap
 // orchestrator defers it to the ceremony, so init treats it as the one
@@ -221,6 +235,14 @@ func validateInlineInitFlags(f *inlineInitFlags) error {
 	if factors, fromConfig := f.adminLoginFactors(cfg); len(factors) > 0 {
 		if _, err := qrdbsdk.ParseAdminFactors(factors); err != nil {
 			return &InvalidAdminFactorError{FromConfig: fromConfig, Cause: err}
+		}
+		// A configured administrator certificate is what first boot binds, and
+		// it returns there without enrolling a login factor: refuse the pair
+		// here, before any state exists, rather than drop the flag in silence.
+		// cfg is the loaded configuration, file and environment both, and it is
+		// the value buildInitConfig hands to first boot.
+		if path := cfg.Auth.BootstrapAdminPIVCertPath; path != "" {
+			return &AdminFactorWithAdminCertError{CertPath: path}
 		}
 	}
 
@@ -422,11 +444,12 @@ func runInitEmbeddedServer(
 }
 
 // buildInitConfig returns a *config.Config tailored for the init ceremony.
-// The config is deliberately minimal: standalone mode + embedded transport
-// (no listeners), PebbleDB storage rooted at dataDir, seal disabled or
-// enabled depending on the strategy, no orchestration / RAG / vector /
-// timeseries subsystems. The goal is to bring up just enough of the server
-// to drive the IAM bootstrap and persist its state.
+// The config is deliberately minimal: the operator's server mode (standalone
+// unless the configuration says cluster) + embedded transport (no listeners),
+// PebbleDB storage rooted at dataDir, seal disabled or enabled depending on
+// the strategy, no orchestration / RAG / vector / timeseries subsystems. The
+// goal is to bring up just enough of the server to drive the IAM bootstrap and
+// persist its state.
 func buildInitConfig(dataDir string, f *inlineInitFlags, barrierEnabled bool) *config.Config {
 	// operatorCfg is the daemon's loaded configuration (package-level `cfg`),
 	// aliased before the local shadow below so the settings that must survive
@@ -436,6 +459,13 @@ func buildInitConfig(dataDir string, f *inlineInitFlags, barrierEnabled bool) *c
 	cfg := config.Default()
 	cfg.Server.Embedded = true
 	cfg.Server.Mode = config.ServerModeStandalone
+	// A data directory belongs to one mode: the two keep separate stores, and a
+	// node refuses a directory the other mode wrote. An operator whose node runs
+	// Raft therefore gets a Raft init, as the member the configuration names.
+	if operatorCfg != nil && config.IsClusterLikeMode(operatorCfg.Server.Mode) {
+		cfg.Server.Mode = operatorCfg.Server.Mode
+		cfg.Raft = operatorCfg.Clone().Raft
+	}
 	cfg.Storage.DataDir = dataDir
 
 	// Honour the operator's storage backend. This function starts from
@@ -518,7 +548,8 @@ func buildInitConfig(dataDir string, f *inlineInitFlags, barrierEnabled bool) *c
 		cfg.Auth.BootstrapAdminCSRPath = operatorCfg.Auth.BootstrapAdminCSRPath
 	}
 	// First boot runs here, once, so a pre-provisioned PIV certificate is bound
-	// to the administrator in this run or not at all.
+	// to the administrator in this run or not at all: dropping the path would
+	// issue an administrator the later start would find and keep.
 	if operatorCfg != nil && operatorCfg.Auth.BootstrapAdminPIVCertPath != "" {
 		cfg.Auth.BootstrapAdminPIVCertPath = operatorCfg.Auth.BootstrapAdminPIVCertPath
 	}
@@ -587,14 +618,15 @@ func printInitSummary(cmd *cobra.Command, f *inlineInitFlags, dataDir string) {
 		fmt.Fprintf(out, "  3) Run the ceremony, with one --so for each of the %d officers:\n", f.shares)
 		fmt.Fprintln(out, "         quicbaas init initialize --so-pin-file <file> --user-pin-file <file> \\")
 		fmt.Fprintf(out, "           --threshold %d --so <name>:<csr-file> --so <name>:<csr-file> ...\n", f.threshold)
-		fmt.Fprintln(out, "  4) Each officer claims live, from their own host, with their own key:")
-		fmt.Fprintln(out, "         quicbaas init claim-cert --username <name> --csr-key <key-file> --output <cert-file>")
-		fmt.Fprintln(out, "         quicbaas init claim-share --username <name> --tls-cert <cert-file> \\")
-		fmt.Fprintln(out, "           --tls-key <key-file> --output <share-file>")
-		fmt.Fprintf(out, "  5) A quorum of %d submits shares, one per line, to unseal:\n", f.threshold)
-		fmt.Fprintln(out, "         quicbaas barrier unseal-shares --shares-file <file>")
+		fmt.Fprintln(out, "     The server splits the unseal key to the enrolled officers and seals one")
+		fmt.Fprintln(out, "     share to each: no share travels on a request or a response.")
+		fmt.Fprintf(out, "  4) A quorum of %d of the enrolled officers unseals the barrier.\n", f.threshold)
 	default:
 		fmt.Fprintln(out, "Next step:")
+		if cfg != nil && config.IsClusterLikeMode(cfg.Server.Mode) {
+			fmt.Fprintf(out, "  Start the daemon: quicbaasd node --data-dir %s\n", dataDir)
+			return
+		}
 		fmt.Fprintf(out, "  Start the daemon: quicbaasd start --data-dir %s\n", dataDir)
 	}
 }

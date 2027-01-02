@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -51,10 +53,10 @@ func seedPersistedSession(t *testing.T, rt *Runtime, tenantID, sessionID string)
 	}
 }
 
-func openTestSessionStore(t *testing.T) (*sessionStore, qrdbsdk.Storage) {
+func openTestSessionStore(t *testing.T) (*sessionStore, qrdbstorage.Storage) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "sessions")
-	stg, err := qrdbsdk.NewFileStorage(dir)
+	stg, err := qrdbstorage.NewFileStorage(dir)
 	if err != nil {
 		t.Fatalf("NewFileStorage: %v", err)
 	}
@@ -235,12 +237,8 @@ func TestSessionStore_AnUnreadableRecordIsReported(t *testing.T) {
 func TestSessionStore_UnopenableStoreIsTyped(t *testing.T) {
 	t.Parallel()
 	workDir := t.TempDir()
-	stg, err := qrdbsdk.NewFileStorage(workDir)
-	if err != nil {
-		t.Fatalf("NewFileStorage: %v", err)
-	}
-	if err := stg.Set([]byte("sessions"), []byte("a file, not a directory")); err != nil {
-		t.Fatalf("Set: %v", err)
+	if err := os.WriteFile(filepath.Join(workDir, "sessions"), []byte("a file, not a directory"), 0o600); err != nil {
+		t.Fatalf("write the sessions file: %v", err)
 	}
 	rt := newSessionStoreRuntime(t, workDir)
 
@@ -324,13 +322,13 @@ func (h *hookedKVStore) Scan(ctx context.Context, prefix string, fn func(key str
 // openHookedSessionStore opens a sessionStore over a hookedKVStore on a file
 // storage engine in a temporary directory. wrap, when not nil, wraps that
 // storage engine before the store is built on it.
-func openHookedSessionStore(t *testing.T, wrap func(qrdbsdk.Storage) qrdbsdk.Storage) (*sessionStore, *hookedKVStore, qrdbsdk.Storage) {
+func openHookedSessionStore(t *testing.T, wrap func(qrdbstorage.Storage) qrdbstorage.Storage) (*sessionStore, *hookedKVStore, qrdbstorage.Storage) {
 	t.Helper()
-	stg, err := qrdbsdk.NewFileStorage(t.TempDir())
+	stg, err := qrdbstorage.NewFileStorage(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewFileStorage: %v", err)
 	}
-	var used qrdbsdk.Storage = stg
+	var used qrdbstorage.Storage = stg
 	if wrap != nil {
 		used = wrap(stg)
 	}
@@ -551,7 +549,7 @@ func TestSessionStore_ListKeepsThePagesReadBeforeAFailure(t *testing.T) {
 
 // failingGetStorage is a storage engine whose Get fails for one key.
 type failingGetStorage struct {
-	qrdbsdk.Storage
+	qrdbstorage.Storage
 	failKey atomic.Pointer[string]
 	err     error
 }
@@ -564,7 +562,7 @@ func (f *failingGetStorage) Get(key []byte) ([]byte, error) {
 }
 
 // recordKey finds the storage key of sessionID's record.
-func recordKey(t *testing.T, stg qrdbsdk.Storage, sessionID string) []byte {
+func recordKey(t *testing.T, stg qrdbstorage.Storage, sessionID string) []byte {
 	t.Helper()
 	keys, err := stg.List(nil)
 	if err != nil {
@@ -586,7 +584,7 @@ func TestSessionStore_ListKeepsTheRecordsBesideAnUnreadableFile(t *testing.T) {
 	t.Parallel()
 	sentinel := errors.New("record file cannot be read")
 	failing := &failingGetStorage{err: sentinel}
-	store, _, stg := openHookedSessionStore(t, func(inner qrdbsdk.Storage) qrdbsdk.Storage {
+	store, _, stg := openHookedSessionStore(t, func(inner qrdbstorage.Storage) qrdbstorage.Storage {
 		failing.Storage = inner
 		return failing
 	})

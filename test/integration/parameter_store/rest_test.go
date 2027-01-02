@@ -147,13 +147,16 @@ func TestREST_DeleteParameter(t *testing.T) {
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode, "body: %s", body)
 
-	body, _ := io.ReadAll(resp.Body)
 	var deleteResp map[string]interface{}
-	require.NoError(t, json.Unmarshal(body, &deleteResp))
+	require.NoError(t, json.Unmarshal(body, &deleteResp), "body: %s", body)
 	assert.Equal(t, path, deleteResp["path"])
-	assert.True(t, deleteResp["deleted"].(bool))
+	deleted, ok := deleteResp["deleted"].(bool)
+	require.True(t, ok, "the reply has no boolean \"deleted\": %s", body)
+	assert.True(t, deleted, "body: %s", body)
 
 	// Verify parameter is gone
 	req, _ = http.NewRequest(http.MethodGet, base+"/api/v1/parameters"+path, nil)

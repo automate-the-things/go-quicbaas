@@ -24,7 +24,7 @@
 package proto
 
 import (
-	_ "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	_ "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	emptypb "google.golang.org/protobuf/types/known/emptypb"
@@ -261,144 +261,6 @@ func (x *TenantBarrierUnsealRequest) GetKey() []byte {
 	return nil
 }
 
-// TenantBarrierUnsealShareRequest carries one Shamir share.
-type TenantBarrierUnsealShareRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// tenant_id identifies the target tenant.
-	TenantId string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	// share is the Shamir share value.
-	Share         string `protobuf:"bytes,2,opt,name=share,proto3" json:"share,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *TenantBarrierUnsealShareRequest) Reset() {
-	*x = TenantBarrierUnsealShareRequest{}
-	mi := &file_api_proto_tenant_barrier_proto_msgTypes[3]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *TenantBarrierUnsealShareRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*TenantBarrierUnsealShareRequest) ProtoMessage() {}
-
-func (x *TenantBarrierUnsealShareRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_tenant_barrier_proto_msgTypes[3]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use TenantBarrierUnsealShareRequest.ProtoReflect.Descriptor instead.
-func (*TenantBarrierUnsealShareRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_tenant_barrier_proto_rawDescGZIP(), []int{3}
-}
-
-func (x *TenantBarrierUnsealShareRequest) GetTenantId() string {
-	if x != nil {
-		return x.TenantId
-	}
-	return ""
-}
-
-func (x *TenantBarrierUnsealShareRequest) GetShare() string {
-	if x != nil {
-		return x.Share
-	}
-	return ""
-}
-
-// TenantBarrierUnsealProgress reports quorum progress for a Shamir unseal.
-type TenantBarrierUnsealProgress struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// tenant_id echoes the target tenant.
-	TenantId string `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	// required is the number of shares required to reach the threshold.
-	Required int32 `protobuf:"varint,2,opt,name=required,proto3" json:"required,omitempty"`
-	// submitted is the number of distinct shares submitted so far.
-	Submitted int32 `protobuf:"varint,3,opt,name=submitted,proto3" json:"submitted,omitempty"`
-	// complete is true when the threshold has been reached and the barrier
-	// has been unsealed.
-	Complete bool `protobuf:"varint,4,opt,name=complete,proto3" json:"complete,omitempty"`
-	// sealed reflects whether the barrier is still sealed after this share.
-	Sealed        bool `protobuf:"varint,5,opt,name=sealed,proto3" json:"sealed,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *TenantBarrierUnsealProgress) Reset() {
-	*x = TenantBarrierUnsealProgress{}
-	mi := &file_api_proto_tenant_barrier_proto_msgTypes[4]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *TenantBarrierUnsealProgress) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*TenantBarrierUnsealProgress) ProtoMessage() {}
-
-func (x *TenantBarrierUnsealProgress) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_tenant_barrier_proto_msgTypes[4]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use TenantBarrierUnsealProgress.ProtoReflect.Descriptor instead.
-func (*TenantBarrierUnsealProgress) Descriptor() ([]byte, []int) {
-	return file_api_proto_tenant_barrier_proto_rawDescGZIP(), []int{4}
-}
-
-func (x *TenantBarrierUnsealProgress) GetTenantId() string {
-	if x != nil {
-		return x.TenantId
-	}
-	return ""
-}
-
-func (x *TenantBarrierUnsealProgress) GetRequired() int32 {
-	if x != nil {
-		return x.Required
-	}
-	return 0
-}
-
-func (x *TenantBarrierUnsealProgress) GetSubmitted() int32 {
-	if x != nil {
-		return x.Submitted
-	}
-	return 0
-}
-
-func (x *TenantBarrierUnsealProgress) GetComplete() bool {
-	if x != nil {
-		return x.Complete
-	}
-	return false
-}
-
-func (x *TenantBarrierUnsealProgress) GetSealed() bool {
-	if x != nil {
-		return x.Sealed
-	}
-	return false
-}
-
 // TenantBarrierSealRequest seals the barrier for tenant_id.
 type TenantBarrierSealRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -410,7 +272,7 @@ type TenantBarrierSealRequest struct {
 
 func (x *TenantBarrierSealRequest) Reset() {
 	*x = TenantBarrierSealRequest{}
-	mi := &file_api_proto_tenant_barrier_proto_msgTypes[5]
+	mi := &file_api_proto_tenant_barrier_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -422,7 +284,7 @@ func (x *TenantBarrierSealRequest) String() string {
 func (*TenantBarrierSealRequest) ProtoMessage() {}
 
 func (x *TenantBarrierSealRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_tenant_barrier_proto_msgTypes[5]
+	mi := &file_api_proto_tenant_barrier_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -435,7 +297,7 @@ func (x *TenantBarrierSealRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TenantBarrierSealRequest.ProtoReflect.Descriptor instead.
 func (*TenantBarrierSealRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_tenant_barrier_proto_rawDescGZIP(), []int{5}
+	return file_api_proto_tenant_barrier_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *TenantBarrierSealRequest) GetTenantId() string {
@@ -456,7 +318,7 @@ type TenantBarrierStatusRequest struct {
 
 func (x *TenantBarrierStatusRequest) Reset() {
 	*x = TenantBarrierStatusRequest{}
-	mi := &file_api_proto_tenant_barrier_proto_msgTypes[6]
+	mi := &file_api_proto_tenant_barrier_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -468,7 +330,7 @@ func (x *TenantBarrierStatusRequest) String() string {
 func (*TenantBarrierStatusRequest) ProtoMessage() {}
 
 func (x *TenantBarrierStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_tenant_barrier_proto_msgTypes[6]
+	mi := &file_api_proto_tenant_barrier_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -481,7 +343,7 @@ func (x *TenantBarrierStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TenantBarrierStatusRequest.ProtoReflect.Descriptor instead.
 func (*TenantBarrierStatusRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_tenant_barrier_proto_rawDescGZIP(), []int{6}
+	return file_api_proto_tenant_barrier_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *TenantBarrierStatusRequest) GetTenantId() string {
@@ -514,7 +376,7 @@ type TenantBarrierStatusResponse struct {
 
 func (x *TenantBarrierStatusResponse) Reset() {
 	*x = TenantBarrierStatusResponse{}
-	mi := &file_api_proto_tenant_barrier_proto_msgTypes[7]
+	mi := &file_api_proto_tenant_barrier_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -526,7 +388,7 @@ func (x *TenantBarrierStatusResponse) String() string {
 func (*TenantBarrierStatusResponse) ProtoMessage() {}
 
 func (x *TenantBarrierStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_tenant_barrier_proto_msgTypes[7]
+	mi := &file_api_proto_tenant_barrier_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -539,7 +401,7 @@ func (x *TenantBarrierStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TenantBarrierStatusResponse.ProtoReflect.Descriptor instead.
 func (*TenantBarrierStatusResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_tenant_barrier_proto_rawDescGZIP(), []int{7}
+	return file_api_proto_tenant_barrier_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *TenantBarrierStatusResponse) GetTenantId() string {
@@ -620,7 +482,7 @@ type TenantBarrierEnableEncryptionRequest struct {
 
 func (x *TenantBarrierEnableEncryptionRequest) Reset() {
 	*x = TenantBarrierEnableEncryptionRequest{}
-	mi := &file_api_proto_tenant_barrier_proto_msgTypes[8]
+	mi := &file_api_proto_tenant_barrier_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -632,7 +494,7 @@ func (x *TenantBarrierEnableEncryptionRequest) String() string {
 func (*TenantBarrierEnableEncryptionRequest) ProtoMessage() {}
 
 func (x *TenantBarrierEnableEncryptionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_tenant_barrier_proto_msgTypes[8]
+	mi := &file_api_proto_tenant_barrier_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -645,7 +507,7 @@ func (x *TenantBarrierEnableEncryptionRequest) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use TenantBarrierEnableEncryptionRequest.ProtoReflect.Descriptor instead.
 func (*TenantBarrierEnableEncryptionRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_tenant_barrier_proto_rawDescGZIP(), []int{8}
+	return file_api_proto_tenant_barrier_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *TenantBarrierEnableEncryptionRequest) GetTenantId() string {
@@ -743,7 +605,7 @@ type UpdateTenantQuotasRequest struct {
 
 func (x *UpdateTenantQuotasRequest) Reset() {
 	*x = UpdateTenantQuotasRequest{}
-	mi := &file_api_proto_tenant_barrier_proto_msgTypes[9]
+	mi := &file_api_proto_tenant_barrier_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -755,7 +617,7 @@ func (x *UpdateTenantQuotasRequest) String() string {
 func (*UpdateTenantQuotasRequest) ProtoMessage() {}
 
 func (x *UpdateTenantQuotasRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_tenant_barrier_proto_msgTypes[9]
+	mi := &file_api_proto_tenant_barrier_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -768,7 +630,7 @@ func (x *UpdateTenantQuotasRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateTenantQuotasRequest.ProtoReflect.Descriptor instead.
 func (*UpdateTenantQuotasRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_tenant_barrier_proto_rawDescGZIP(), []int{9}
+	return file_api_proto_tenant_barrier_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *UpdateTenantQuotasRequest) GetTenantId() string {
@@ -917,7 +779,7 @@ type UpdateTenantEntitlementsRequest struct {
 
 func (x *UpdateTenantEntitlementsRequest) Reset() {
 	*x = UpdateTenantEntitlementsRequest{}
-	mi := &file_api_proto_tenant_barrier_proto_msgTypes[10]
+	mi := &file_api_proto_tenant_barrier_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -929,7 +791,7 @@ func (x *UpdateTenantEntitlementsRequest) String() string {
 func (*UpdateTenantEntitlementsRequest) ProtoMessage() {}
 
 func (x *UpdateTenantEntitlementsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_tenant_barrier_proto_msgTypes[10]
+	mi := &file_api_proto_tenant_barrier_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -942,7 +804,7 @@ func (x *UpdateTenantEntitlementsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateTenantEntitlementsRequest.ProtoReflect.Descriptor instead.
 func (*UpdateTenantEntitlementsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_tenant_barrier_proto_rawDescGZIP(), []int{10}
+	return file_api_proto_tenant_barrier_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *UpdateTenantEntitlementsRequest) GetTenantId() string {
@@ -998,7 +860,7 @@ var File_api_proto_tenant_barrier_proto protoreflect.FileDescriptor
 
 const file_api_proto_tenant_barrier_proto_rawDesc = "" +
 	"\n" +
-	"\x1eapi/proto/tenant_barrier.proto\x12\x12quicbaas.tenant.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a%pkg/api/grpc/proto/qrdbv1/authz.proto\"\xa9\x01\n" +
+	"\x1eapi/proto/tenant_barrier.proto\x12\x12quicbaas.tenant.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x18qrdb/v1/permission.proto\"\xa9\x01\n" +
 	"\x18TenantBarrierInitRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1e\n" +
 	"\n" +
@@ -1015,16 +877,7 @@ const file_api_proto_tenant_barrier_proto_rawDesc = "" +
 	"\ftotal_shares\x18\x05 \x01(\x05R\vtotalShares\"K\n" +
 	"\x1aTenantBarrierUnsealRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x10\n" +
-	"\x03key\x18\x02 \x01(\fR\x03key\"T\n" +
-	"\x1fTenantBarrierUnsealShareRequest\x12\x1b\n" +
-	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x14\n" +
-	"\x05share\x18\x02 \x01(\tR\x05share\"\xa8\x01\n" +
-	"\x1bTenantBarrierUnsealProgress\x12\x1b\n" +
-	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1a\n" +
-	"\brequired\x18\x02 \x01(\x05R\brequired\x12\x1c\n" +
-	"\tsubmitted\x18\x03 \x01(\x05R\tsubmitted\x12\x1a\n" +
-	"\bcomplete\x18\x04 \x01(\bR\bcomplete\x12\x16\n" +
-	"\x06sealed\x18\x05 \x01(\bR\x06sealed\"7\n" +
+	"\x03key\x18\x02 \x01(\fR\x03key\"7\n" +
 	"\x18TenantBarrierSealRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\"9\n" +
 	"\x1aTenantBarrierStatusRequest\x12\x1b\n" +
@@ -1074,11 +927,10 @@ const file_api_proto_tenant_barrier_proto_rawDesc = "" +
 	"\x14allow_volume_storage\x18\x04 \x01(\bR\x12allowVolumeStorage\x12?\n" +
 	"\x1callow_system_managed_barrier\x18\x05 \x01(\bR\x19allowSystemManagedBarrier\x12.\n" +
 	"\x13allow_dedicated_wal\x18\x06 \x01(\bR\x11allowDedicatedWal\x122\n" +
-	"\x15allowed_barrier_modes\x18\a \x03(\tR\x13allowedBarrierModes2\xf6\a\n" +
+	"\x15allowed_barrier_modes\x18\a \x03(\tR\x13allowedBarrierModes2\xe5\x06\n" +
 	"\rTenantBarrier\x12|\n" +
 	"\x04Init\x12,.quicbaas.tenant.v1.TenantBarrierInitRequest\x1a-.quicbaas.tenant.v1.TenantBarrierInitResponse\"\x17\xc2\xf3\x18\x13tenant_barrier:init\x12k\n" +
-	"\x06Unseal\x12..quicbaas.tenant.v1.TenantBarrierUnsealRequest\x1a\x16.google.protobuf.Empty\"\x19\xc2\xf3\x18\x15tenant_barrier:unseal\x12\x8e\x01\n" +
-	"\vUnsealShare\x123.quicbaas.tenant.v1.TenantBarrierUnsealShareRequest\x1a/.quicbaas.tenant.v1.TenantBarrierUnsealProgress\"\x19\xc2\xf3\x18\x15tenant_barrier:unseal\x12e\n" +
+	"\x06Unseal\x12..quicbaas.tenant.v1.TenantBarrierUnsealRequest\x1a\x16.google.protobuf.Empty\"\x19\xc2\xf3\x18\x15tenant_barrier:unseal\x12e\n" +
 	"\x04Seal\x12,.quicbaas.tenant.v1.TenantBarrierSealRequest\x1a\x16.google.protobuf.Empty\"\x17\xc2\xf3\x18\x13tenant_barrier:seal\x12\x84\x01\n" +
 	"\x06Status\x12..quicbaas.tenant.v1.TenantBarrierStatusRequest\x1a/.quicbaas.tenant.v1.TenantBarrierStatusResponse\"\x19\xc2\xf3\x18\x15tenant_barrier:status\x12\x8a\x01\n" +
 	"\x10EnableEncryption\x128.quicbaas.tenant.v1.TenantBarrierEnableEncryptionRequest\x1a\x16.google.protobuf.Empty\"$\xc2\xf3\x18 tenant_barrier:enable_encryption\x12m\n" +
@@ -1097,43 +949,39 @@ func file_api_proto_tenant_barrier_proto_rawDescGZIP() []byte {
 	return file_api_proto_tenant_barrier_proto_rawDescData
 }
 
-var file_api_proto_tenant_barrier_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_api_proto_tenant_barrier_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_api_proto_tenant_barrier_proto_goTypes = []any{
 	(*TenantBarrierInitRequest)(nil),             // 0: quicbaas.tenant.v1.TenantBarrierInitRequest
 	(*TenantBarrierInitResponse)(nil),            // 1: quicbaas.tenant.v1.TenantBarrierInitResponse
 	(*TenantBarrierUnsealRequest)(nil),           // 2: quicbaas.tenant.v1.TenantBarrierUnsealRequest
-	(*TenantBarrierUnsealShareRequest)(nil),      // 3: quicbaas.tenant.v1.TenantBarrierUnsealShareRequest
-	(*TenantBarrierUnsealProgress)(nil),          // 4: quicbaas.tenant.v1.TenantBarrierUnsealProgress
-	(*TenantBarrierSealRequest)(nil),             // 5: quicbaas.tenant.v1.TenantBarrierSealRequest
-	(*TenantBarrierStatusRequest)(nil),           // 6: quicbaas.tenant.v1.TenantBarrierStatusRequest
-	(*TenantBarrierStatusResponse)(nil),          // 7: quicbaas.tenant.v1.TenantBarrierStatusResponse
-	(*TenantBarrierEnableEncryptionRequest)(nil), // 8: quicbaas.tenant.v1.TenantBarrierEnableEncryptionRequest
-	(*UpdateTenantQuotasRequest)(nil),            // 9: quicbaas.tenant.v1.UpdateTenantQuotasRequest
-	(*UpdateTenantEntitlementsRequest)(nil),      // 10: quicbaas.tenant.v1.UpdateTenantEntitlementsRequest
-	(*emptypb.Empty)(nil),                        // 11: google.protobuf.Empty
+	(*TenantBarrierSealRequest)(nil),             // 3: quicbaas.tenant.v1.TenantBarrierSealRequest
+	(*TenantBarrierStatusRequest)(nil),           // 4: quicbaas.tenant.v1.TenantBarrierStatusRequest
+	(*TenantBarrierStatusResponse)(nil),          // 5: quicbaas.tenant.v1.TenantBarrierStatusResponse
+	(*TenantBarrierEnableEncryptionRequest)(nil), // 6: quicbaas.tenant.v1.TenantBarrierEnableEncryptionRequest
+	(*UpdateTenantQuotasRequest)(nil),            // 7: quicbaas.tenant.v1.UpdateTenantQuotasRequest
+	(*UpdateTenantEntitlementsRequest)(nil),      // 8: quicbaas.tenant.v1.UpdateTenantEntitlementsRequest
+	(*emptypb.Empty)(nil),                        // 9: google.protobuf.Empty
 }
 var file_api_proto_tenant_barrier_proto_depIdxs = []int32{
-	0,  // 0: quicbaas.tenant.v1.TenantBarrier.Init:input_type -> quicbaas.tenant.v1.TenantBarrierInitRequest
-	2,  // 1: quicbaas.tenant.v1.TenantBarrier.Unseal:input_type -> quicbaas.tenant.v1.TenantBarrierUnsealRequest
-	3,  // 2: quicbaas.tenant.v1.TenantBarrier.UnsealShare:input_type -> quicbaas.tenant.v1.TenantBarrierUnsealShareRequest
-	5,  // 3: quicbaas.tenant.v1.TenantBarrier.Seal:input_type -> quicbaas.tenant.v1.TenantBarrierSealRequest
-	6,  // 4: quicbaas.tenant.v1.TenantBarrier.Status:input_type -> quicbaas.tenant.v1.TenantBarrierStatusRequest
-	8,  // 5: quicbaas.tenant.v1.TenantBarrier.EnableEncryption:input_type -> quicbaas.tenant.v1.TenantBarrierEnableEncryptionRequest
-	9,  // 6: quicbaas.tenant.v1.TenantBarrier.UpdateQuotas:input_type -> quicbaas.tenant.v1.UpdateTenantQuotasRequest
-	10, // 7: quicbaas.tenant.v1.TenantBarrier.UpdateEntitlements:input_type -> quicbaas.tenant.v1.UpdateTenantEntitlementsRequest
-	1,  // 8: quicbaas.tenant.v1.TenantBarrier.Init:output_type -> quicbaas.tenant.v1.TenantBarrierInitResponse
-	11, // 9: quicbaas.tenant.v1.TenantBarrier.Unseal:output_type -> google.protobuf.Empty
-	4,  // 10: quicbaas.tenant.v1.TenantBarrier.UnsealShare:output_type -> quicbaas.tenant.v1.TenantBarrierUnsealProgress
-	11, // 11: quicbaas.tenant.v1.TenantBarrier.Seal:output_type -> google.protobuf.Empty
-	7,  // 12: quicbaas.tenant.v1.TenantBarrier.Status:output_type -> quicbaas.tenant.v1.TenantBarrierStatusResponse
-	11, // 13: quicbaas.tenant.v1.TenantBarrier.EnableEncryption:output_type -> google.protobuf.Empty
-	11, // 14: quicbaas.tenant.v1.TenantBarrier.UpdateQuotas:output_type -> google.protobuf.Empty
-	11, // 15: quicbaas.tenant.v1.TenantBarrier.UpdateEntitlements:output_type -> google.protobuf.Empty
-	8,  // [8:16] is the sub-list for method output_type
-	0,  // [0:8] is the sub-list for method input_type
-	0,  // [0:0] is the sub-list for extension type_name
-	0,  // [0:0] is the sub-list for extension extendee
-	0,  // [0:0] is the sub-list for field type_name
+	0, // 0: quicbaas.tenant.v1.TenantBarrier.Init:input_type -> quicbaas.tenant.v1.TenantBarrierInitRequest
+	2, // 1: quicbaas.tenant.v1.TenantBarrier.Unseal:input_type -> quicbaas.tenant.v1.TenantBarrierUnsealRequest
+	3, // 2: quicbaas.tenant.v1.TenantBarrier.Seal:input_type -> quicbaas.tenant.v1.TenantBarrierSealRequest
+	4, // 3: quicbaas.tenant.v1.TenantBarrier.Status:input_type -> quicbaas.tenant.v1.TenantBarrierStatusRequest
+	6, // 4: quicbaas.tenant.v1.TenantBarrier.EnableEncryption:input_type -> quicbaas.tenant.v1.TenantBarrierEnableEncryptionRequest
+	7, // 5: quicbaas.tenant.v1.TenantBarrier.UpdateQuotas:input_type -> quicbaas.tenant.v1.UpdateTenantQuotasRequest
+	8, // 6: quicbaas.tenant.v1.TenantBarrier.UpdateEntitlements:input_type -> quicbaas.tenant.v1.UpdateTenantEntitlementsRequest
+	1, // 7: quicbaas.tenant.v1.TenantBarrier.Init:output_type -> quicbaas.tenant.v1.TenantBarrierInitResponse
+	9, // 8: quicbaas.tenant.v1.TenantBarrier.Unseal:output_type -> google.protobuf.Empty
+	9, // 9: quicbaas.tenant.v1.TenantBarrier.Seal:output_type -> google.protobuf.Empty
+	5, // 10: quicbaas.tenant.v1.TenantBarrier.Status:output_type -> quicbaas.tenant.v1.TenantBarrierStatusResponse
+	9, // 11: quicbaas.tenant.v1.TenantBarrier.EnableEncryption:output_type -> google.protobuf.Empty
+	9, // 12: quicbaas.tenant.v1.TenantBarrier.UpdateQuotas:output_type -> google.protobuf.Empty
+	9, // 13: quicbaas.tenant.v1.TenantBarrier.UpdateEntitlements:output_type -> google.protobuf.Empty
+	7, // [7:14] is the sub-list for method output_type
+	0, // [0:7] is the sub-list for method input_type
+	0, // [0:0] is the sub-list for extension type_name
+	0, // [0:0] is the sub-list for extension extendee
+	0, // [0:0] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_tenant_barrier_proto_init() }
@@ -1147,7 +995,7 @@ func file_api_proto_tenant_barrier_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_tenant_barrier_proto_rawDesc), len(file_api_proto_tenant_barrier_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   11,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

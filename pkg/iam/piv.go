@@ -316,7 +316,8 @@ func (a *PIVActivator) commitActivation(ctx context.Context, tenantID, token str
 	user.Lifecycle = LifecycleActive
 	user.SetPIVThumbprints(qrdbsdk.ComputeSPKIThumbprint(cert), xkmssdk.PIVThumbprintSHA256(cert))
 	// go-xkms's certificate login admits the bound certificate only when the
-	// policy permits mtls; piv stays (CA Decision 103).
+	// policy permits piv, and go-qrdb's mTLS login only when it permits mtls;
+	// both are permitted (CA Decision 103).
 	user.permitCertificateLogin()
 	user.Updated = time.Now().UTC()
 	if err := a.userStorage.UpdateUser(ctx, user); err != nil {
@@ -428,7 +429,7 @@ func (a *PIVActivator) checkLoginFactorOwner(ctx context.Context, tenantID strin
 // PIVCertTenantRefusedError; one that names a tenant other than the invite's
 // is a PIVCertTenantMismatchError.
 func (a *PIVActivator) certLoginTenant(invite *InviteRecord, cert *x509.Certificate) (string, error) {
-	named, _, err := qrdbsdk.TenantFromClientCert(cert, a.trustDomain)
+	named, err := qrdbsdk.TenantFromClientCert(cert, a.trustDomain)
 	if err == nil && named != "" {
 		err = CheckCertOUTenant(cert, named)
 	}

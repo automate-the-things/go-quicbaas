@@ -24,24 +24,24 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
-// tenantOperatorEnrolTimeout bounds the tenant operator's enrolment and login
-// on a client's first request. It is independent of that request's deadline, so
+// clusterPrincipalsEnrolTimeout bounds the tenant operator's enrolment and both
+// principals' logins on a client's first request. It is independent of that request's deadline, so
 // a short poll cannot abandon an enrolment half way.
-const tenantOperatorEnrolTimeout = 2 * time.Minute
+const clusterPrincipalsEnrolTimeout = 2 * time.Minute
 
-// deferredTenantOperatorTransport sends every request with the tenant
-// operator's bearer, enrolling the operator on the first request rather than
-// when the client is built. It serves clients built with no test to fail: a
+// deferredClusterPrincipalsTransport sends every request as the principal that
+// calls its route, as newClusterPrincipalsRESTClient does, enrolling the
+// operator on the first request rather than when the client is built. It serves clients built with no test to fail: a
 // package-level client or one built on another goroutine. A failed enrolment
 // is returned as that request's error and retried on the next request.
-type deferredTenantOperatorTransport struct {
+type deferredClusterPrincipalsTransport struct {
 	sync.Mutex
 	timeout time.Duration
 	base    http.RoundTripper
 }
 
-// RoundTrip forwards req through the tenant operator's transport.
-func (d *deferredTenantOperatorTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+// RoundTrip forwards req through the cluster principals' transport.
+func (d *deferredClusterPrincipalsTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	base, err := d.transport(req.Context())
 	if err != nil {
 		return nil, err
@@ -52,7 +52,7 @@ func (d *deferredTenantOperatorTransport) RoundTrip(req *http.Request) (*http.Re
 // transport returns the transport every request is forwarded to, building it
 // on first use. On the plain-HTTP cluster stack, which runs without IAM and so
 // has no principal to enrol, it is newInsecureHTTPClient's transport as before.
-func (d *deferredTenantOperatorTransport) transport(ctx context.Context) (http.RoundTripper, error) {
+func (d *deferredClusterPrincipalsTransport) transport(ctx context.Context) (http.RoundTripper, error) {
 	d.Lock()
 	defer d.Unlock()
 
@@ -64,24 +64,30 @@ func (d *deferredTenantOperatorTransport) transport(ctx context.Context) (http.R
 		return d.base, nil
 	}
 
-	enrolCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tenantOperatorEnrolTimeout)
+	enrolCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), clusterPrincipalsEnrolTimeout)
 	defer cancel()
-	client, err := helpers.TenantOperatorHTTPClient(enrolCtx, d.timeout)
+	tenantOperator, err := helpers.TenantOperatorHTTPClient(enrolCtx, d.timeout)
 	if err != nil {
 		return nil, err
 	}
-	d.base = client.Transport
+	systemAdmin, err := helpers.SystemAdminHTTPClient(enrolCtx, d.timeout)
+	if err != nil {
+		return nil, err
+	}
+	d.base = &clusterPrincipalTransport{
+		systemAdmin:    systemAdmin.Transport,
+		tenantOperator: tenantOperator.Transport,
+	}
 	return d.base, nil
 }
 
-// newDeferredTenantOperatorRESTClient returns an HTTP client whose every
-// request carries the tenant operator's bearer, for code with no test in hand
-// when the client is built. A test that has one uses
-// newTenantOperatorRESTClient, which fails the test at once if the operator
-// cannot be enrolled.
-func newDeferredTenantOperatorRESTClient(timeout time.Duration) *http.Client {
+// newDeferredClusterPrincipalsRESTClient is newClusterPrincipalsRESTClient for
+// code with no test in hand when the client is built. A test that has one uses
+// newClusterPrincipalsRESTClient, which fails the test at once if a principal
+// cannot log in.
+func newDeferredClusterPrincipalsRESTClient(timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: &deferredTenantOperatorTransport{timeout: timeout},
+		Transport: &deferredClusterPrincipalsTransport{timeout: timeout},
 	}
 }

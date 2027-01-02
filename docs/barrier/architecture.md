@@ -61,7 +61,7 @@ Configuration keys are in [engineering.md](engineering.md#configuration).
 
 ## Per-tenant barrier
 
-A tenant admin reaches their own tenant's barrier (init, unseal, unseal-share,
+A tenant admin reaches their own tenant's barrier (init, unseal,
 seal, status, enable-encryption) through the QuicBaaS front door, because the
 embedded go-qrdb node is in-process and has no listener of its own.
 
@@ -111,12 +111,9 @@ and seal; see [api.md](api.md#transport-matrix).
 | seal | `tenant_barrier:seal` |
 | enable-encryption (system) | `seal:enable_encryption` |
 | enable-encryption (tenant) | `tenant_barrier:enable_encryption` |
-| unseal-share / unseal-shares | `barrier:unseal-share` |
-| rekey | `seal:rekey` |
+| quorum begin / quorum submit | none: the quorum round checks each holder's factor; on gRPC an unsealed node also asks for an authenticated identity |
 | recovery generate / delete | `seal:generate_recovery` |
-| recovery recover | `seal:recover_with_keys` |
 | recovery status | `seal:status` |
-| root-token | `seal:bootstrap` |
 
 The maps are `pkg/api/grpc/authz_mapping.go`, `pkg/api/mcp/authz_qrdb.go` and
 `pkg/api/rest/routes_permissions_generated.go`. MCP has no prefix rule for

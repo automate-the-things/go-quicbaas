@@ -135,7 +135,7 @@ func boot(dir string) (*Node, error) {
 	cfg := &qrdbsdk.DaemonConfig{}
 	cfg.Raft.DataDir = dir
 	cfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
-		{Name: "default", Engine: "mvcc", Backend: "memory"},
+		{Name: "default", Backend: "memory"},
 	}
 	// Every listener off: only the embedded transport is needed.
 	cfg.Protocols.REST = false
@@ -143,6 +143,8 @@ func boot(dir string) (*Node, error) {
 	cfg.Protocols.QUIC = false
 	cfg.Protocols.Unix = false
 	cfg.Protocols.MCP = false
+	// Not an authorization test: auth off, as qrdb's own node fixtures do.
+	cfg.Auth.Enabled = qrdbsdk.BoolPtr(false)
 
 	cfg.Raft.ReplicaID = 1
 	cfg.Raft.ShardID = 1

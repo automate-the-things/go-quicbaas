@@ -31,7 +31,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -174,7 +176,9 @@ func TestStandalone_SecretsRoundTrip(t *testing.T) {
 		secrets := srv.Service().Secrets()
 		require.NotNil(t, secrets)
 		// Secrets are tenant-scoped; first boot creates the system tenant.
-		ctx := tenantctx.WithSystem(context.Background())
+		// A secrets call carries the identity of its caller.
+		ctx := tenantctx.WithSystem(auth.SubjectIntoContext(context.Background(),
+			interfaces.Subject{ID: "integration", Authenticated: true}))
 
 		stored, err := secrets.StoreSecret(ctx, &service.StoreSecretRequest{Name: "standalone-secret", Data: []byte("my-secret-value")})
 		require.NoError(t, err)

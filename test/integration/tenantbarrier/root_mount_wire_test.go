@@ -17,6 +17,8 @@ package tenantbarrier
 
 import (
 	"context"
+	"crypto"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -24,7 +26,10 @@ import (
 	"time"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	qrdbrest "github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
 // =============================================================================
@@ -32,7 +37,7 @@ import (
 //
 // go-qrdb's REST transport (the one `tenant barrier ... --transport rest`
 // drives) addresses the per-tenant barrier at
-// /v1/tenants/{tenant_id}/barrier/{init,status,unseal,unseal-share,seal},
+// /v1/tenants/{tenant_id}/barrier/{init/begin,init/complete,status,unseal,seal},
 // not at quicbaas's /api/v1 mirror. These cases send exactly what that
 // transport sends (its own DTOs, its own paths) to the daemon's REST
 // listener, so a 404 there is the defect #995 names.
@@ -82,26 +87,83 @@ func TestTenantBarrier_RootMountStatusMatchesAPIMirror(t *testing.T) {
 	require.Equal(t, api.Initialized, wire.Initialized, "root mount and /api/v1 mirror report the same initialized state")
 }
 
+// wireTenantAdminCertificate is the client certificate and key of tenantID's
+// own admin.
+func wireTenantAdminCertificate(t *testing.T, tenantID string) tls.Certificate {
+	t.Helper()
+	tenant := helpers.TenantAdmin(t, restBaseURL(), tenantID).Tenant()
+	cert, err := tls.X509KeyPair(tenant.AdminCertPEM, tenant.AdminKeyPEM)
+	require.NoErrorf(t, err, "load the admin certificate of %s", tenantID)
+	return cert
+}
+
+// wireTransport is go-qrdb's own REST transport to the node, presenting cert.
+func wireTransport(t *testing.T, cert tls.Certificate) *qrdbrest.Transport {
+	t.Helper()
+	tlsCfg, err := helpers.IntegrationTLSConfig()
+	require.NoError(t, err, "integration TLS config")
+	tlsCfg.Certificates = []tls.Certificate{cert}
+	client, err := qrdbrest.New(
+		qrdbtransport.WithAddress(restBaseURL()),
+		qrdbtransport.WithTLSConfig(tlsCfg),
+		qrdbtransport.WithTimeout(restTimeout),
+	)
+	require.NoError(t, err, "build go-qrdb's REST transport")
+	ctx, cancel := context.WithTimeout(context.Background(), restTimeout)
+	defer cancel()
+	require.NoErrorf(t, client.Connect(ctx), "connect go-qrdb's REST transport to %s", restBaseURL())
+	t.Cleanup(func() { require.NoError(t, client.Close(), "close go-qrdb's REST transport") })
+	return client
+}
+
 // TestTenantBarrier_RootMountInit proves `tenant barrier init --transport
-// rest` lands: an init sent the way go-qrdb's transport sends it initializes
-// the tenant's barrier.
+// rest` lands: an init sent by go-qrdb's own REST transport, which asks
+// init/begin for a nonce and signs it with the admin's key for init/complete,
+// initializes the tenant's barrier.
 func TestTenantBarrier_RootMountInit(t *testing.T) {
 	tenantID := fmt.Sprintf("tb-root-init-%d", time.Now().UnixNano())
 	bearer := tenantAdminBearer(t, tenantID)
 
 	ctx, cancel := context.WithTimeout(context.Background(), restTimeout)
 	defer cancel()
-	req := qrdbtransport.TenantBarrierInitRequest{TenantID: tenantID, Strategy: "none"}
-	status, body, err := doREST(ctx, http.MethodPost, wireTenantBarrierPath(tenantID, "init"), bearer, req)
-	require.NoError(t, err)
-	require.NotEqualf(t, http.StatusNotFound, status,
-		"POST %s 404'd: the per-tenant barrier is not mounted at the root /v1/tenants path (#995); body=%s",
-		wireTenantBarrierPath(tenantID, "init"), body)
-	require.Truef(t, status >= 200 && status < 300, "POST %s: got %d; body=%s",
-		wireTenantBarrierPath(tenantID, "init"), status, body)
+	admin := wireTenantAdminCertificate(t, tenantID)
+	signer, ok := admin.PrivateKey.(crypto.Signer)
+	require.Truef(t, ok, "the tenant admin's key %T signs", admin.PrivateKey)
+	client := wireTransport(t, admin)
+	resp, err := client.TenantBarrierInit(ctx, &qrdbtransport.TenantBarrierInitRequest{
+		TenantID: tenantID, Strategy: "none", Signer: signer,
+	})
+	require.NoErrorf(t, err, "init through the root mount at %s and %s",
+		wireTenantBarrierPath(tenantID, "init/begin"), wireTenantBarrierPath(tenantID, "init/complete"))
+	require.Equal(t, tenantID, resp.TenantID, "init through the root mount names the tenant")
+	require.Equal(t, "none", resp.Strategy, "init through the root mount: strategy")
 
 	wire := wireTenantBarrierStatus(t, tenantID, bearer)
 	require.True(t, wire.Initialized, "init through the root mount initializes the tenant's barrier")
+}
+
+// TestTenantBarrier_RootMountInitRefusesAnotherTenantsAdmin proves an init of a
+// tenant's barrier signed with the key of another tenant's admin is refused,
+// and leaves the barrier for the tenant's own admin to initialize.
+func TestTenantBarrier_RootMountInitRefusesAnotherTenantsAdmin(t *testing.T) {
+	ts := time.Now().UnixNano()
+	own := fmt.Sprintf("tb-root-signer-own-%d", ts)
+	other := fmt.Sprintf("tb-root-signer-other-%d", ts)
+	bearer := tenantAdminBearer(t, own)
+	otherAdmin := wireTenantAdminCertificate(t, other)
+	otherSigner, ok := otherAdmin.PrivateKey.(crypto.Signer)
+	require.Truef(t, ok, "the tenant admin's key %T signs", otherAdmin.PrivateKey)
+
+	ctx, cancel := context.WithTimeout(context.Background(), restTimeout)
+	defer cancel()
+	client := wireTransport(t, wireTenantAdminCertificate(t, own))
+	_, err := client.TenantBarrierInit(ctx, &qrdbtransport.TenantBarrierInitRequest{
+		TenantID: own, Strategy: "none", Signer: otherSigner,
+	})
+	require.ErrorContains(t, err, "key is not the first admin's")
+
+	wire := wireTenantBarrierStatus(t, own, bearer)
+	require.False(t, wire.Initialized, "a refused init leaves the tenant's barrier uninitialized")
 }
 
 // TestTenantBarrier_RootMountIsTenantIsolated proves one tenant's admin cannot

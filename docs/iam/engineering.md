@@ -891,7 +891,7 @@ spec:
       resources:
         - ${team_orders}
       when:
-        - expression: "'team-lead' in subject.roles"
+        - expression: '"team-lead" in subject.roles'
 
     # Support staff can read any order (business hours only)
     - name: support-read-all
@@ -900,7 +900,7 @@ spec:
       resources:
         - orders://orders/**
       when:
-        - expression: "'customer-support' in subject.groups"
+        - expression: '"customer-support" in subject.groups'
         - expression: "time.hour >= 8 && time.hour < 18"
 
     # Admins have full access with MFA
@@ -910,7 +910,7 @@ spec:
       resources:
         - orders://**
       when:
-        - expression: "'admin' in subject.roles"
+        - expression: '"admin" in subject.roles'
         - expression: "subject.mfa_verified == true"
 ```
 
@@ -928,7 +928,8 @@ The JWT issued by QuicBaaS IAM contains:
 {
   // Standard OIDC claims
   "iss": "https://iam.quicbaas.acme.com",
-  "sub": "user_abc123",
+  "sub": "alice",                 // username (unified login); the user ID in the authorization-code flow
+  "uid": "7301234567890123456",   // user ID
   "aud": ["app_ord_abc123xyz", "app_billing_def456"],
   "exp": 1735689600,
   "iat": 1735686000,
@@ -1610,13 +1611,23 @@ signed in and then dies at the 15-minute boundary.
 ```json
 {
   "bearer": "<jwt>",
-  "identity": { "subject": "...", "tenant_id": "...", "roles": ["..."] },
+  "identity": { "subject": "7301234567890123456", "tenant_id": "...", "roles": ["..."] },
   "expires_at": "2026-08-08T12:00:00Z",
   "factor_id": "...",
   "refresh_token": "<opaque>",
   "refresh_expires_at": "2026-08-15T11:45:00Z"
 }
 ```
+
+`identity.subject` is the account's user ID in decimal. It does not change when
+the account is renamed. The username is not in the response body; it is the
+`sub` claim of the bearer:
+
+| Value | Holds |
+|---|---|
+| `identity.subject` in the response | the user ID |
+| `uid` claim of the bearer | the user ID |
+| `sub` claim of the bearer | the username |
 
 `refresh_token` / `refresh_expires_at` are omitted when no refresh issuer is
 bound (early boot). The same two fields are carried by the gRPC
@@ -2324,7 +2335,7 @@ SDK (`sdk/typescript/src/rest.ts` `webAuthnFinishLogin`), the Go CLI
 
 | Field | Value |
 |---|---|
-| `lookup_key` | The **base64url credential-id string**, as bytes (so standard-base64 on the JSON wire). Byte-identical to what enrollment stores as the factor's `Credential`. Not the decoded credential bytes. |
+| `lookup_key` | The **base64url credential-id string**, as bytes (so standard-base64 on the JSON wire). Unpadded; any other text is refused. The server decodes it, because enrollment stores the raw credential-id bytes as the factor's `Credential`. A client never sends the decoded bytes. |
 | `signature` | The `navigator.credentials.get()` assertion **document** — the JSON go-webauthn's `ParseCredentialRequestResponseBytes` accepts. The verifier reads the assertion here when `method_metadata["assertion"]` is absent. |
 | `method_metadata` | `session_id` = the **relying-party** session id from `begin`'s `challenge_metadata` (not the ceremony `session_id`), and `credential_id` = the same base64url string, unencoded. |
 
@@ -2911,7 +2922,8 @@ claims, err := oidcProvider.ValidateAccessToken(ctx, accessToken)
 if err != nil {
     return err
 }
-log.Printf("User: %s", claims.Subject)   // a qrdb user ID
+log.Printf("User ID: %d", claims.UserID)    // the uid claim, a qrdb user ID
+log.Printf("Username: %s", claims.Subject)  // the sub claim of a login's bearer
 log.Printf("Roles: %v", claims.Roles)
 ```
 

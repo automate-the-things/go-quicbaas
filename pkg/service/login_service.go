@@ -16,6 +16,7 @@ package service
 import (
 	"context"
 	"crypto/x509"
+	"encoding/base64"
 	"sync/atomic"
 	"time"
 
@@ -69,7 +70,10 @@ import (
 //
 //	PIV and WebAuthn (fido2) factors carry their own cryptographic proof
 //	(signature / assertion) which the node's FactorVerifiers validate; no
-//	peer certificate is required and their requests are forwarded unchanged.
+//	peer certificate is required. A PIV request is forwarded unchanged. A
+//	fido2 client presents its credential ID as base64url text and the node
+//	indexes the factor by the raw credential ID, so the facade decodes the
+//	lookup key and drops any alternate keys.
 // =============================================================================
 
 // loginContextKey is the unexported type for login-related context keys so
@@ -135,6 +139,20 @@ func mtlsLookupKey(cert *x509.Certificate) []byte {
 // keeps resolving to its factor after the cert.Raw key changed.
 func mtlsSPKILookupKey(cert *x509.Certificate) []byte {
 	return iam.MTLSSPKICredentialKey(cert)
+}
+
+// fido2LookupKey returns the login lookup key for a fido2 factor: the raw
+// credential ID. A client presents the ID as unpadded base64url text; an empty
+// or undecodable key is refused with FIDO2LookupKeyEncodingError.
+func fido2LookupKey(presented []byte) ([]byte, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(string(presented))
+	if err != nil {
+		return nil, &FIDO2LookupKeyEncodingError{Cause: err}
+	}
+	if len(raw) == 0 {
+		return nil, &FIDO2LookupKeyEncodingError{}
+	}
+	return raw, nil
 }
 
 // SessionRefreshIssuer mints the renewal credential for a session whose bearer
@@ -302,7 +320,8 @@ func (s *LoginService) FinishLogin(ctx context.Context, req *qrdbtransport.Finis
 }
 
 // finishCeremony runs the qrdb half of the finish step, enforcing the mTLS
-// anti-spoofing model.
+// anti-spoofing model and reducing a fido2 lookup key to the raw credential ID.
+// It never changes req, so a rejection is reported with the key as presented.
 func (s *LoginService) finishCeremony(ctx context.Context, req *qrdbtransport.FinishLoginRequest) (*qrdbtransport.FinishLoginResponse, error) {
 	// mTLS: derive the lookup key from the verified peer certificate. Never
 	// trust the client-supplied LookupKey on a network transport.
@@ -326,8 +345,22 @@ func (s *LoginService) finishCeremony(ctx context.Context, req *qrdbtransport.Fi
 		}
 	}
 
-	// PIV / WebAuthn (fido2): the signature/assertion is the proof; the node's
-	// FactorVerifiers validate it. Forward the request unchanged.
+	// WebAuthn (fido2): the assertion is the proof and the node's
+	// FactorVerifier validates it. The node resolves the factor by the raw
+	// credential ID, so forward the decoded key and no alternates.
+	if req.Type == qrdbtransport.FactorTypeFIDO2 {
+		key, err := fido2LookupKey(req.LookupKey)
+		if err != nil {
+			return nil, err
+		}
+		out := *req
+		out.LookupKey = key
+		out.AltLookupKeys = nil
+		return s.client.FinishLogin(ctx, out)
+	}
+
+	// PIV: the signature is the proof; the node's FactorVerifier validates it.
+	// Forward the request unchanged.
 	return s.client.FinishLogin(ctx, *req)
 }
 

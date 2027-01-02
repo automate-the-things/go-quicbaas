@@ -24,8 +24,11 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 func members(n int, leader int) []cluster.ClusterMember {
@@ -220,6 +223,61 @@ func TestAwaitClusterMode_JoiningNodeSettlesToRaft(t *testing.T) {
 func TestAwaitClusterMode_NoEndpointsFails(t *testing.T) {
 	_, err := awaitClusterMode(t.Context(), nil, nil, time.Second, time.Millisecond)
 	require.ErrorContains(t, err, "no cluster endpoints configured")
+}
+
+// statusAnswer is what one endpoint answers to a cluster status call.
+type statusAnswer struct {
+	status *cluster.ClusterStatus
+	err    error
+}
+
+func TestStandaloneMode_AnErrorIsNotAnAnswer(t *testing.T) {
+	refused := statusAnswer{err: sdkerrors.NewForbidden("cluster.Status", "admin:topology not granted")}
+	refusedGRPC := statusAnswer{err: grpcstatus.Error(codes.PermissionDenied, "admin:topology not granted")}
+	down := statusAnswer{err: errors.New("connection refused")}
+	alone := statusAnswer{status: &cluster.ClusterStatus{Members: members(1, -1)}}
+	empty := statusAnswer{status: &cluster.ClusterStatus{}}
+	leaderless := statusAnswer{status: &cluster.ClusterStatus{Members: members(3, -1), LeaderID: "0"}}
+	led := statusAnswer{status: &cluster.ClusterStatus{Members: members(3, 1)}}
+	ledByID := statusAnswer{status: &cluster.ClusterStatus{Members: members(3, -1), LeaderID: "2"}}
+
+	cases := map[string]struct {
+		answers    []statusAnswer
+		standalone bool
+		errs       []string
+	}{
+		"every endpoint refuses":           {answers: []statusAnswer{refused, refused, refused}, errs: []string{"n0 refused", "admin:topology"}},
+		"every endpoint refuses over gRPC": {answers: []statusAnswer{refusedGRPC, refusedGRPC}, errs: []string{"n0 refused", "admin:topology"}},
+		"a refusal after a leaderless one": {answers: []statusAnswer{alone, refused}, errs: []string{"n1 refused"}},
+		"every endpoint is down":           {answers: []statusAnswer{down, down}, errs: []string{"n0: connection refused", "n1: connection refused"}},
+		"an empty answer is no status":     {answers: []statusAnswer{{}}, errs: []string{"n0: empty cluster status"}},
+		"no endpoints":                     {errs: []string{"none of the 0 endpoints"}},
+		"one alone":                        {answers: []statusAnswer{alone}, standalone: true},
+		"one without members":              {answers: []statusAnswer{empty}, standalone: true},
+		"one alone behind a dead endpoint": {answers: []statusAnswer{down, alone}, standalone: true},
+		"several with a leader":            {answers: []statusAnswer{led, led, led}},
+		"several with a leader ID":         {answers: []statusAnswer{leaderless, ledByID}},
+		"a leader behind a dead endpoint":  {answers: []statusAnswer{down, led}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			names := make([]string, len(tc.answers))
+			for i := range names {
+				names[i] = "n" + strconv.Itoa(i)
+			}
+			standalone, err := standaloneMode(names, func(i int) (*cluster.ClusterStatus, error) {
+				return tc.answers[i].status, tc.answers[i].err
+			})
+			require.Equal(t, tc.standalone, standalone)
+			if len(tc.errs) == 0 {
+				require.NoError(t, err)
+				return
+			}
+			for _, want := range tc.errs {
+				require.ErrorContains(t, err, want)
+			}
+		})
+	}
 }
 
 func TestGetClusterMemberEndpoints_IncludesTheJoinedFourthNode(t *testing.T) {

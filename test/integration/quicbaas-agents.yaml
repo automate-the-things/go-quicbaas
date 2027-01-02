@@ -1,0 +1,88 @@
+# QuicBaaS agent end-to-end test configuration
+#
+# The node of `make integration-test-agents` (deployments/agents with its
+# docker-compose.test.yml override), standalone: `quicbaasd init` marks its
+# data directory standalone. It runs the integration node image:
+# node-entrypoint.sh runs `quicbaasd init` on the empty data volume with the
+# harness's passphrase, the node boots sealed (seal.strategy auto, no TPM, no
+# seal credential) and the make target unseals it over the API.
+#
+# It serves TLS with the fixture certificates of test/integration/certs
+# (test/integration/certfixture), so the suite on the host and the health
+# check in the container verify the node against the fixture CA.
+
+logging:
+  level: info
+  format: json
+
+security:
+  # The default-deny scope -> RBAC gate is ON, as in production.
+  require_authz: true
+  tls_enabled: true
+  tls_cert_file: /etc/quicbaas/certs/node1.crt
+  tls_key_file: /etc/quicbaas/certs/node1.key
+  tls_ca_file: /etc/quicbaas/certs/ca.crt
+
+server:
+  grpc:
+    enabled: true
+    port: 50051
+  rest:
+    enabled: true
+    port: 8080
+  quic:
+    enabled: true
+    port: 4433
+  mcp:
+    enabled: true
+    port: 8888
+
+auth:
+  enabled: true
+  token_ttl: 1h
+  refresh_token_ttl: 24h
+  bootstrap_admin: true
+  bootstrap_admin_piv_cert_path: /etc/quicbaas/certs/admin.crt
+  # Protocol probes must not lock the suite's principals out.
+  max_login_attempts: 0
+
+storage:
+  backend: pebble
+
+# Under seal.strategy auto with no TPM the node boots sealed; node-entrypoint.sh
+# has initialised the barrier and the harness unseals it over the API. A node
+# reads no seal credential.
+seal:
+  enabled: true
+  strategy: auto
+
+iam:
+  enabled: true
+  mode: primary
+  # Required on a node with a CA; equal to IntegrationTrustDomain in
+  # test/integration/helpers/fixture_ca.go, which the fixture certificates carry.
+  spiffe_trust_domain: quicbaas.integration
+  piv_login:
+    enabled: true
+    # The fixtures are ordinary PKI client certificates with no smartcard
+    # attestation. Never in a deployment configuration.
+    allow_unattested: true
+  tenants:
+    default: "test-tenant"
+    isolation: strict
+    auto_create: true
+  policy:
+    default_effect: deny
+    cache_ttl: 5m
+
+# The agents drive the orchestrator.
+orchestration:
+  enabled: true
+
+scheduler:
+  enabled: true
+  tick_interval: 1s
+  max_concurrent_jobs: 10
+
+messaging:
+  enabled: true

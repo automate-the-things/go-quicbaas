@@ -89,15 +89,20 @@ func TestInstallComposedRESTSealedAllowlist_ContainsComposedEntries(t *testing.T
 
 // TestInstallComposedGRPCSealedAllowlist_ContainsComposedEntries pins that
 // nodeBarrierServerOptions(false) widens go-qrdb's native gRPC sealed-window
-// allowlist with every composed quicbaas full method (the liveness RPCs
-// included) while keeping every original qrdb entry, without duplicates.
+// allowlist with every composed quicbaas full method while keeping every
+// original qrdb entry, without duplicates. The quicbaas Health RPC is not
+// composed: per the maintainer decision 2026-12-11 go-quicbaas conforms to
+// go-qrdb v0.58.7, whose sealed-window table seals Health and Status.
 func TestInstallComposedGRPCSealedAllowlist_ContainsComposedEntries(t *testing.T) {
 	original := slices.Clone(qrdbgrpc.SealedWindowAllowlist)
 	s := &Server{logger: buildTestLogger(t)}
 	s.nodeBarrierServerOptions(false)
 	got := qrdbgrpc.SealedWindowAllowlist
 
-	want := append(sealedwindow.GRPCFullMethodAllowlist(), "/quicbaas.v1.QuicBaaS/Health")
+	want := sealedwindow.GRPCFullMethodAllowlist()
+	if slices.Contains(got, "/quicbaas.v1.QuicBaaS/Health") {
+		t.Errorf("qrdbgrpc.SealedWindowAllowlist admits %q while sealed; go-qrdb v0.58.7 seals it", "/quicbaas.v1.QuicBaaS/Health")
+	}
 	for _, entry := range want {
 		if !slices.Contains(got, entry) {
 			t.Errorf("qrdbgrpc.SealedWindowAllowlist missing composed entry %q", entry)
@@ -117,11 +122,13 @@ func TestInstallComposedGRPCSealedAllowlist_ContainsComposedEntries(t *testing.T
 	}
 }
 
-// TestNodeBarrierServerOptions_GRPCSealedGateAdmitsQuicBaaSHealth drives a
+// TestNodeBarrierServerOptions_GRPCSealedGateRefusesQuicBaaSHealth drives a
 // unary call through go-qrdb's native gRPC sealed-window interceptor (default
 // allowlist) after nodeBarrierServerOptions(false): the quicbaas liveness RPC
-// reaches its handler, a data RPC is refused with codes.Unavailable.
-func TestNodeBarrierServerOptions_GRPCSealedGateAdmitsQuicBaaSHealth(t *testing.T) {
+// and a data RPC are both refused with codes.Unavailable. Per the maintainer
+// decision 2026-12-11 go-quicbaas conforms to go-qrdb v0.58.7, whose
+// sealed-window table seals Health and Status.
+func TestNodeBarrierServerOptions_GRPCSealedGateRefusesQuicBaaSHealth(t *testing.T) {
 	s := &Server{logger: buildTestLogger(t)}
 	s.nodeBarrierServerOptions(false)
 	icpt := qrdbgrpc.SealedWindowUnaryInterceptor(alwaysSealedProbe{}, nil)
@@ -129,9 +136,9 @@ func TestNodeBarrierServerOptions_GRPCSealedGateAdmitsQuicBaaSHealth(t *testing.
 	handler := func(context.Context, any) (any, error) { return "ok", nil }
 	ctx := context.Background()
 
-	resp, err := icpt(ctx, nil, &grpc.UnaryServerInfo{FullMethod: "/quicbaas.v1.QuicBaaS/Health"}, handler)
-	if err != nil || resp != "ok" {
-		t.Errorf("Health while sealed: got (%v, %v), want handler reached", resp, err)
+	_, err := icpt(ctx, nil, &grpc.UnaryServerInfo{FullMethod: "/quicbaas.v1.QuicBaaS/Health"}, handler)
+	if status.Code(err) != codes.Unavailable {
+		t.Errorf("Health while sealed: got code %v (%v), want Unavailable", status.Code(err), err)
 	}
 
 	_, err = icpt(ctx, nil, &grpc.UnaryServerInfo{FullMethod: "/quicbaas.v1.QuicBaaS/Put"}, handler)

@@ -21,7 +21,39 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
 )
+
+// standaloneProbe is one node's answer to the cluster status probe, as the
+// cases of TestStandaloneVerdict state it.
+type standaloneProbe struct {
+	endpoint  string
+	err       error // connect or status error; nil when the node answered
+	hasLeader bool  // the answer named a leader
+	members   int   // how many members the answer listed
+}
+
+// standaloneVerdict asks standaloneMode about the nodes' answers: a probe
+// becomes the status it describes, with its first member the leader when it
+// names one.
+func standaloneVerdict(probes []standaloneProbe) (bool, error) {
+	names := make([]string, len(probes))
+	for i, p := range probes {
+		names[i] = p.endpoint
+	}
+	return standaloneMode(names, func(i int) (*cluster.ClusterStatus, error) {
+		p := probes[i]
+		if p.err != nil {
+			return nil, p.err
+		}
+		leader := -1
+		if p.hasLeader {
+			leader = 0
+		}
+		return &cluster.ClusterStatus{Members: members(p.members, leader)}, nil
+	})
+}
 
 func TestStandaloneVerdict(t *testing.T) {
 	errRefused := errors.New("connection refused")

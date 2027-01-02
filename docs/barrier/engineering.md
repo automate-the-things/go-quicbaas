@@ -24,7 +24,7 @@ handling and storage encryption are in go-qrdb's
 - A QuicBaaS REST handler registers the wipe of a credential before it decodes the body, so a
   later decode error does not leave the credential behind.
 - `UnaryBarrierSealSOPINInterceptor` (`pkg/api/grpc`) applies the seal PIN check
-  to go-qrdb's own `BarrierSeal`, `BarrierRekey` and `BarrierRecoveryGenerate`
+  to go-qrdb's own `BarrierSeal`, `BarrierRekeyStart` and `BarrierRecoveryGenerate`
   methods, with the same function the facade uses
   (`service.VerifyBarrierSealSOPIN`).
 - The go-xkms module's barrier and init routes are excluded from the shared REST
@@ -123,16 +123,20 @@ build tag of the same name.
 ## Sealed window
 
 A daemon that is sealed at start, with nothing to unseal itself, serves only the
-allowlist: barrier status, initialise and unseal, the share and recovery unseal
-calls, root token, officer registration and share claims, the init ceremony,
-the trust bootstrap routes (`/v1/bootstrap/`), the cluster secret route and
-health. Anything else gets
+allowlist: barrier status, initialise and unseal, quorum begin and submit, the
+cluster unseal, the registration of officers and recovery officers and their
+share claims, the trust bootstrap routes (`/v1/bootstrap/`) and the cluster
+secret route. Anything else gets
 `503 {"error":"barrier sealed","code":"SEALED"}` on REST, `Unavailable` on gRPC
 and an error on MCP. After an unseal the boot completes. A seal later narrows
 every transport to the same allowlist, without a restart.
 
-Never served while sealed: seal, rekey, enable-encryption, recovery generate,
-delete and status, and the tenant barrier.
+Never served while sealed: `barrier/seal`, enable-encryption, recovery generate,
+delete and status, the tenant barrier, the ceremony status and health.
+
+A Shamir barrier has no single unseal call. Each holder calls
+`POST /v1/barrier/quorum/begin` and then `POST /v1/barrier/quorum/submit`, both
+with `op` set to `unseal`; see [Holder quorum](api.md#holder-quorum).
 
 - The listeners bind `server.sealed_bind_host`, not `server.host`. Set it to a
   routable address only when officers must unseal from another host.
@@ -161,27 +165,22 @@ them from one derivation:
    `quicbaasd init --barrier-strategy shamir --shares 5 --threshold 3`, which
    records it for the next start.
 
-2. **Exemption scope.** The remaining self-authorizing ceremony routes are
-   still SERVED while sealed, but their AUTHENTICATION EXEMPTION is scoped:
+2. **Exemption scope.** The remaining self-authorizing routes are SERVED while
+   sealed, but their AUTHENTICATION EXEMPTION is scoped:
 
-   - `ScopeAlways` — barrier status/initialize/unseal, the Shamir and recovery
-     unseal flow, root-token, officer claim-status and share claims, the
-     ceremony officer list (quicbaas's own), submit-unseal-share and health. Exempt in EVERY ceremony state. A daemon restarted after a
-     completed ceremony is operational AND sealed, and these verbs are the
-     only way back to a usable data plane, so they must never depend on
-     ceremony state.
-   - `ScopePreOperational` — the ceremony claim handshakes
-     (`claim-cert/begin|complete`, `officer-share/begin|complete`,
-     `claim-share/begin|complete`), the registration of officers and recovery
-     officers, and the read-only `ceremony/status` probe.
-     The handshakes authenticate the caller against material submitted at enrollment (a
-     nonce signed by the key in the officer's CSR, or the mTLS thumbprint
-     recorded for that officer) rather than against an account that does not
-     exist yet — which is why they may skip ACCOUNT authentication at all, but
-     only while the ceremony they belong to is unfinished. Once the deployment
-     is operational the exemption expires and the routes require a token like
-     any other; they remain on the deny-gate allowlist, so the response is
-     `401`/`Unauthenticated` rather than the sealed envelope.
+   - `ScopeAlways` — barrier status and unseal, quorum begin and submit, and the
+     share claims of officers and recovery officers. Exempt in EVERY ceremony
+     state. A daemon restarted after a completed ceremony is operational AND
+     sealed, and these verbs are the only way back to a usable data plane, so
+     they must never depend on ceremony state.
+   - `ScopePreOperational` — barrier initialise and the registration of officers
+     and recovery officers. They are exempt only while the ceremony is
+     unfinished. Once the deployment is operational the exemption expires and
+     the routes require a token like any other; they remain on the deny-gate
+     allowlist, so the response is `401`/`Unauthenticated` rather than the
+     sealed envelope.
+
+   The cluster unseal is served while sealed and is never exempt.
 
 The ceremony state is supplied by `Server.OperationalProbe()`, installed on
 every transport gate next to the sealed probe. It **fails closed**: an absent
@@ -192,8 +191,7 @@ OPERATIONAL, so an unavailable probe narrows the unauthenticated surface to
 The probe combines two signals, because neither is sufficient:
 
 - the live in-process ceremony state — `enrolling` means Initialize ran in
-  THIS process, so the officer share enclaves that make the claim handshakes
-  meaningful are in memory and the ceremony is genuinely unfinished;
+  THIS process and the ceremony is genuinely unfinished;
 - the barrier's persisted initialization timestamp — qrdb's ceremony state is
   in-memory and resets to `awaiting_init` on every process start, so on its
   own it would re-open the pre-operational window on EVERY restart of an
@@ -224,9 +222,10 @@ the embedded node, for the system barrier or for one tenant's. `mechanism` is
 
 ## Lost shares
 
-- **The threshold can still be met:** unseal, then rekey. The new shares replace
-  all old ones.
-- **The threshold cannot be met:** use the recovery keys. With none, the data
+- **The threshold can still be met:** unseal, then rekey with a holder quorum
+  (`op` set to `rekey`). The new shares replace all old ones.
+- **The threshold cannot be met:** the recovery holders recover it with a quorum of
+  their own (`domain` set to `recovery`, `op` to `recover`). With none, the data
   cannot be decrypted.
 
 ## Tests

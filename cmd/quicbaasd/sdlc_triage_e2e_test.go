@@ -16,7 +16,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 const (
@@ -105,7 +104,7 @@ func startTriageFactory(t *testing.T, replies map[string]string) *triageRig {
 	backend := newE2EBackend()
 	projectID := registerFactoryProject(t, srv, backend, repo)
 
-	ctx := tenantctx.WithTenant(context.Background(), loopE2ETenant)
+	ctx := factoryUserCtx()
 	orchCtx := orchestration.ContextWithTenant(ctx, loopE2ETenant)
 	agents := srv.Service().Agent()
 	triage := &e2eTriageBackend{

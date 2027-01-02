@@ -33,6 +33,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbembedded "github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	clustercasdk "github.com/jeremyhahn/go-xkms/sdk/go/clusterca"
@@ -136,7 +137,7 @@ type serverOptions struct {
 	// unified qrdb node's module set after quicbaas's own module and
 	// go-xkms's, so one node serves all three across gRPC, unix, REST and
 	// MCP under a single authorizer. See module_host.go.
-	hostModules []qrdbsdk.ServiceModule
+	hostModules []qrdbsdksrv.ServiceModule
 
 	// profiles are the engine profiles this server is composed with, in
 	// registration order. See WithProfile.
@@ -392,6 +393,9 @@ type Server struct {
 
 	// Certificate Authority - manages TLS certificate issuance
 	xkmsCA xkmssdk.TrustedCA
+	// qrdbClusterCA is xkmsCA as go-qrdb's cluster CA (Key A), set when the
+	// qrdb node is built with it and bound by adoptCA (qrdb_cluster_ca.go).
+	qrdbClusterCA atomic.Pointer[qrdbClusterCAKeyProvider]
 
 	// caAdapter is the live CA service adapter wired into the QuicBaaS service
 	// at startService() time. Keeping a reference allows UpdateCA() to swap
@@ -710,13 +714,13 @@ type Server struct {
 	ceremonyServices *CeremonyServices
 
 	// ceremonyCA is the late-bound qrdbsdk.CeremonyCA supplied to the embedded
-	// qrdb node (via qrdbsdk.WithCeremonyCA) at construction time and resolved
+	// qrdb node (via qrdbsdksrv.WithCeremonyCA) at construction time and resolved
 	// to the platform xkms CA once initializeCA has run. See ceremony_ca.go for
 	// why the binding must be late.
 	ceremonyCA *lateBoundCeremonyCA
 
 	// pinBackend is the SO/user PIN backend injected into the embedded qrdb
-	// node (qrdbsdk.WithPINBackend). Held here so the init ceremony can enroll
+	// node (qrdbsdksrv.WithPINBackend). Held here so the init ceremony can enroll
 	// the operator-supplied PINs into the very backend the node verifies
 	// against — see EnrollInitPINs.
 	pinBackend qrdbsdk.PINBackend
@@ -774,6 +778,10 @@ type Server struct {
 	// the sealed window is being served.
 	sealedWindowFacade service.QuicBaaS
 
+	// sealedWindowGateProbe gates the listeners of the current sealed window
+	// (see sealedListenerProbe). Non-nil only while the window is being served.
+	sealedWindowGateProbe qrdbsdksrv.SealedWindowListenerProbe
+
 	// bootstrapAdminUserID and bootstrapAdminTenantID identify the pending
 	// admin user created by firstBootBootstrap, letting later admin binding
 	// paths find the right user without re-querying the identity store.
@@ -802,7 +810,7 @@ type Server struct {
 
 	// qrdbAuditSink is the compliance-grade audit sink injected into the
 	// embedded qrdb node (qrdb_node.go newQRDBAuditSink,
-	// qrdbsdk.WithAuditLogger) — the ONE audit plane every module/emit site
+	// qrdbsdksrv.WithAuditLogger) — the ONE audit plane every module/emit site
 	// (quicbaas's own IAM/OIDC/federation/orchestration/PIV-login/
 	// introspection auditing, and go-xkms's module) is migrating onto
 	// (P5.2 of the login-plane plan). Retained here so Shutdown can close it
@@ -881,6 +889,17 @@ type Server struct {
 	// seal strategy is not TPM-backed. Same instance as inside sealStrategy — not
 	// closed independently.
 	sealTPM2Backend *xkmssdk.TPM2Backend
+
+	// nodeSealEnabled records whether the qrdb node was built with its seal
+	// layer enabled: the config's seal.enabled, or the init marker's barrier
+	// strategy (buildQRDBConfig). go-qrdb sets a Barrier service on every
+	// node, seal-disabled ones included, so the node's services cannot tell.
+	nodeSealEnabled bool
+
+	// nodeVolumePools holds the volume pools the qrdb node was built with
+	// (buildQRDBConfig): nodeDefaultVolumePool reads them to tell the node's
+	// own default pool from a pool the operator names.
+	nodeVolumePools []qrdbsdk.DaemonVolumePoolConfig
 
 	// Service facade - used by all API servers
 	quicBaaSService service.QuicBaaS

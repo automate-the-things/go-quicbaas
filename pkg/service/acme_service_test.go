@@ -64,10 +64,12 @@ func (f *fakeACMECA) SignCSRPEM(_ context.Context, csrPEM []byte) ([]byte, []byt
 // integration suite.
 func newTestACMEService(issueCA ACMECA) *acmeService {
 	return &acmeService{
-		directoryURL: "https://acme.test.example/acme/directory",
-		issueCA:      issueCA,
-		challenge:    map[string]xkmsacme.ACMEChallengeVerifierFunc{},
-		canonical:    testCanonicalVerifiers(),
+		directoryURL:       "https://acme.test.example/acme/directory",
+		issueCA:            issueCA,
+		challenge:          map[string]xkmsacme.ACMEChallengeVerifierFunc{},
+		attesting:          map[string]xkmsacme.ACMEAttestingVerifier{},
+		canonical:          testCanonicalVerifiers(),
+		canonicalAttesting: canonicalAttestingVerifiers(xkmsacme.NewACMEChallengeClient(xkmsacme.ACMEChallengeClientConfig{})),
 	}
 }
 
@@ -136,6 +138,22 @@ func TestACMEService_RegisterChallenge(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, resp.Registered)
 	})
+
+	// go-xkms refuses an attestation challenge served from the ChallengeMap
+	// (go-xkms#828): enroll-01 and endorse-01 register as attesting verifiers.
+	for _, name := range []string{xkmsacme.ACMEChallengeTypeEnroll01, xkmsacme.ACMEChallengeTypeEndorse01} {
+		t.Run(name+" registers as an attesting verifier", func(t *testing.T) {
+			resp, err := svc.RegisterChallenge(ctx, &ACMERegisterChallengeRequest{Name: name})
+			require.NoError(t, err)
+			assert.True(t, resp.Registered)
+			svc.mu.Lock()
+			_, attesting := svc.attesting[name]
+			_, plain := svc.challenge[name]
+			svc.mu.Unlock()
+			assert.True(t, attesting, "verifier installed into the attesting map")
+			assert.False(t, plain, "attestation verifier kept out of the ChallengeMap")
+		})
+	}
 
 	t.Run("nil request rejected", func(t *testing.T) {
 		_, err := svc.RegisterChallenge(ctx, nil)
@@ -255,12 +273,14 @@ func (f *fakeACMECertResolver) RevokeBySerial(serialHex string, reason int) erro
 // and resolver capabilities for the client-verb tests.
 func newTestACMEServiceFull(issueCA ACMECA, resolver ACMECertResolver) *acmeService {
 	return &acmeService{
-		directoryURL: "https://acme.test.example/acme/directory",
-		baseURI:      "https://acme.test.example",
-		issueCA:      issueCA,
-		certResolver: resolver,
-		challenge:    map[string]xkmsacme.ACMEChallengeVerifierFunc{},
-		canonical:    testCanonicalVerifiers(),
+		directoryURL:       "https://acme.test.example/acme/directory",
+		baseURI:            "https://acme.test.example",
+		issueCA:            issueCA,
+		certResolver:       resolver,
+		challenge:          map[string]xkmsacme.ACMEChallengeVerifierFunc{},
+		attesting:          map[string]xkmsacme.ACMEAttestingVerifier{},
+		canonical:          testCanonicalVerifiers(),
+		canonicalAttesting: canonicalAttestingVerifiers(xkmsacme.NewACMEChallengeClient(xkmsacme.ACMEChallengeClientConfig{})),
 	}
 }
 

@@ -42,6 +42,8 @@ const (
 type (
 	QRDBCreateNamespaceRequest   = qrdbtransport.CreateNamespaceRequest
 	QRDBCreateNamespaceResponse  = qrdbtransport.CreateNamespaceResponse
+	QRDBUpdateNamespaceRequest   = qrdbtransport.UpdateNamespaceRequest
+	QRDBUpdateNamespaceResponse  = qrdbtransport.UpdateNamespaceResponse
 	QRDBDeleteNamespaceRequest   = qrdbtransport.DeleteNamespaceRequest
 	QRDBDeleteNamespaceResponse  = qrdbtransport.DeleteNamespaceResponse
 	QRDBListNamespacesRequest    = qrdbtransport.ListNamespacesRequest

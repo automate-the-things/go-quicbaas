@@ -46,7 +46,8 @@ func TestIAMGDPRConsentLifecycle(t *testing.T) {
 		// Step 1: Grant marketing consent
 		grantCmd := IAMGDPRConsentGrantCommand(tenantID, userID, "marketing", "1.0")
 		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, grantCmd) {
+		// The rest of the test runs as the tenant's own admin.
+		if expectUserWriteRefusedToSystemAdmin(t, runner, grantCmd) {
 			return
 		}
 		runner.RunAndAssert(grantCmd)
@@ -99,7 +100,8 @@ func TestIAMGDPRConsentGrant(t *testing.T) {
 
 		grantCmd := IAMGDPRConsentGrantCommand(tenantID, userID, "marketing", "1.0")
 		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, grantCmd) {
+		// The rest of the test runs as the tenant's own admin.
+		if expectUserWriteRefusedToSystemAdmin(t, runner, grantCmd) {
 			return
 		}
 		runner.RunAndAssert(grantCmd)
@@ -121,7 +123,8 @@ func TestIAMGDPRConsentGrantJSON(t *testing.T) {
 		// Grant consent
 		grantCmd := IAMGDPRConsentGrantCommand(tenantID, userID, "analytics", "2.0")
 		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, grantCmd) {
+		// The rest of the test runs as the tenant's own admin.
+		if expectUserWriteRefusedToSystemAdmin(t, runner, grantCmd) {
 			return
 		}
 		runner.RunAndAssert(grantCmd)
@@ -167,7 +170,8 @@ func TestIAMGDPRConsentGet(t *testing.T) {
 		// Grant consent for personalization
 		grantCmd := IAMGDPRConsentGrantCommand(tenantID, userID, "personalization", "1.0")
 		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, grantCmd) {
+		// The rest of the test runs as the tenant's own admin.
+		if expectUserWriteRefusedToSystemAdmin(t, runner, grantCmd) {
 			return
 		}
 		runner.RunAndAssert(grantCmd)
@@ -203,7 +207,8 @@ func TestIAMGDPRConsentWithdraw(t *testing.T) {
 		// Grant consent
 		grantCmd := IAMGDPRConsentGrantCommand(tenantID, userID, "data_processing", "1.0")
 		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, grantCmd) {
+		// The rest of the test runs as the tenant's own admin.
+		if expectUserWriteRefusedToSystemAdmin(t, runner, grantCmd) {
 			return
 		}
 		runner.RunAndAssert(grantCmd)
@@ -240,7 +245,8 @@ func TestIAMGDPRConsentList(t *testing.T) {
 
 		// Grant multiple purposes
 		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, IAMGDPRConsentGrantCommand(tenantID, userID, "marketing", "1.0")) {
+		// The rest of the test runs as the tenant's own admin.
+		if expectUserWriteRefusedToSystemAdmin(t, runner, IAMGDPRConsentGrantCommand(tenantID, userID, "marketing", "1.0")) {
 			return
 		}
 		purposes := []string{"marketing", "analytics", "functional"}
@@ -310,7 +316,8 @@ func TestIAMGDPRConsentMultiplePurposes(t *testing.T) {
 		// Grant marketing consent
 		marketingCmd := IAMGDPRConsentGrantCommand(tenantID, userID, "marketing", "1.0")
 		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, marketingCmd) {
+		// The rest of the test runs as the tenant's own admin.
+		if expectUserWriteRefusedToSystemAdmin(t, runner, marketingCmd) {
 			return
 		}
 		runner.RunAndAssert(marketingCmd)
@@ -510,7 +517,8 @@ func TestIAMGDPRDeletionRequest(t *testing.T) {
 		// Request deletion
 		deleteCmd := IAMGDPRDeletionRequestCommand(tenantID, userID, "user-requested-erasure")
 		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, deleteCmd) {
+		// The rest of the test runs as the tenant's own admin.
+		if expectUserWriteRefusedToSystemAdmin(t, runner, deleteCmd) {
 			return
 		}
 		stdout, _, err := runner.Run(deleteCmd)
@@ -554,7 +562,8 @@ func TestIAMGDPRDeletionRequestCustomGracePeriod(t *testing.T) {
 			SkipTransports: iamTransportsToSkip,
 		}
 		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, graceCmd) {
+		// The rest of the test runs as the tenant's own admin.
+		if expectUserWriteRefusedToSystemAdmin(t, runner, graceCmd) {
 			return
 		}
 		stdout, _, err := runner.Run(graceCmd)
@@ -582,7 +591,8 @@ func TestIAMGDPRDeletionCancel(t *testing.T) {
 		// Request deletion
 		deleteCmd := IAMGDPRDeletionRequestCommand(tenantID, userID, "testing-cancellation")
 		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, deleteCmd) {
+		// The rest of the test runs as the tenant's own admin.
+		if expectUserWriteRefusedToSystemAdmin(t, runner, deleteCmd) {
 			return
 		}
 		stdout, _, err := runner.Run(deleteCmd)
@@ -623,7 +633,8 @@ func TestIAMGDPRDeletionStatus(t *testing.T) {
 		// Request deletion
 		deleteCmd := IAMGDPRDeletionRequestCommand(tenantID, userID, "status-check-test")
 		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, deleteCmd) {
+		// The rest of the test runs as the tenant's own admin.
+		if expectUserWriteRefusedToSystemAdmin(t, runner, deleteCmd) {
 			return
 		}
 		stdout, _, err := runner.Run(deleteCmd)

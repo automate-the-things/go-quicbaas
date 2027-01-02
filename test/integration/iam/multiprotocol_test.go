@@ -1770,8 +1770,8 @@ func setupTenantClient(ctx context.Context, t *testing.T, protocol Protocol, clu
 }
 
 // tenantDataClient returns the client that reads and writes tenantID's own
-// data (its users and their MFA state). The system principal is refused a
-// tenant's data, so on REST and QUIC, whose client goes as the system admin,
+// data (its users, their MFA state and its roles). The system principal is
+// refused a tenant's data, so on REST and QUIC, whose client goes as the system admin,
 // it is a client as the tenant's admin; on the other protocols client already
 // acts in the tenant and is returned as is. Close the returned func when done.
 func tenantDataClient(ctx context.Context, t *testing.T, protocol Protocol, cluster *testCluster, client ProtocolClient, tenantID string) (ProtocolClient, func()) {
@@ -1917,10 +1917,9 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 			client, endTenant := setupTenantClient(ctx, t, protocol, cluster, client, tenantID, "User Test Tenant")
 			defer endTenant()
 
-			// The system principal is refused the tenant's user reads: the
-			// create, reads and delete act as the tenant's admin. The update's
-			// route is mapped to a system-only permission, so it acts as the
-			// system principal (client, on REST and QUIC).
+			// The tenant's users are its own: go-qrdb refuses every users:*
+			// call to the system admin, so all of them act as the tenant's
+			// admin.
 			admin, endAdmin := tenantDataClient(ctx, t, protocol, cluster, client, tenantID)
 			defer endAdmin()
 
@@ -1963,7 +1962,7 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 
 			// Update
 			t.Run("Update", func(t *testing.T) {
-				user, err := client.UpdateUser(ctx, tenantID, userID, "Updated Test User")
+				user, err := admin.UpdateUser(ctx, tenantID, userID, "Updated Test User")
 				require.NoError(t, err, "Failed to update user via %s", protocol)
 				assert.Equal(t, "Updated Test User", user.Name)
 			})
@@ -1995,15 +1994,19 @@ func TestRoleCRUD_AllProtocols(t *testing.T) {
 			tenantID := fmt.Sprintf("tenant-role-%s-%d", strings.ToLower(string(protocol)), time.Now().UnixNano())
 
 			// Setup: Create tenant
-			_, err := client.CreateTenant(ctx, tenantID, "Role Test Tenant", nil)
-			require.NoError(t, err)
-			defer client.DeleteTenant(ctx, tenantID)
+			client, endTenant := setupTenantClient(ctx, t, protocol, cluster, client, tenantID, "Role Test Tenant")
+			defer endTenant()
+
+			// The roles are the tenant's own: roles:* counts only in the
+			// caller's own tenant, so every role call acts as its admin.
+			admin, endAdmin := tenantDataClient(ctx, t, protocol, cluster, client, tenantID)
+			defer endAdmin()
 
 			roleID := fmt.Sprintf("role-%s-%d", strings.ToLower(string(protocol)), time.Now().UnixNano())
 
 			// The role RPCs carry no gRPC permission mapping on purpose.
 			if expectRefusedOnGRPC(t, protocol, func() error {
-				_, err := client.CreateRole(ctx, tenantID, roleID, "Test Role", "Test Description", []string{"kv:get", "kv:put"})
+				_, err := admin.CreateRole(ctx, tenantID, roleID, "Test Role", "Test Description", []string{dataplane.RolePermissionRead, dataplane.RolePermissionWrite})
 				return err
 			}) {
 				return
@@ -2011,23 +2014,23 @@ func TestRoleCRUD_AllProtocols(t *testing.T) {
 
 			// Create
 			t.Run("Create", func(t *testing.T) {
-				role, err := client.CreateRole(ctx, tenantID, roleID, "Test Role", "Test Description", []string{"kv:get", "kv:put"})
+				role, err := admin.CreateRole(ctx, tenantID, roleID, "Test Role", "Test Description", []string{dataplane.RolePermissionRead, dataplane.RolePermissionWrite})
 				require.NoError(t, err, "Failed to create role via %s", protocol)
 				assert.Equal(t, roleID, role.ID)
 				assert.Equal(t, "Test Role", role.Name)
-				assert.Equal(t, []string{"kv:get", "kv:put"}, role.Permissions)
+				assert.Equal(t, []string{dataplane.RolePermissionRead, dataplane.RolePermissionWrite}, role.Permissions)
 			})
 
 			// Get
 			t.Run("Get", func(t *testing.T) {
-				role, err := client.GetRole(ctx, tenantID, roleID)
+				role, err := admin.GetRole(ctx, tenantID, roleID)
 				require.NoError(t, err, "Failed to get role via %s", protocol)
 				assert.Equal(t, roleID, role.ID)
 			})
 
 			// List
 			t.Run("List", func(t *testing.T) {
-				roles, err := client.ListRoles(ctx, tenantID)
+				roles, err := admin.ListRoles(ctx, tenantID)
 				require.NoError(t, err, "Failed to list roles via %s", protocol)
 
 				found := false
@@ -2042,19 +2045,19 @@ func TestRoleCRUD_AllProtocols(t *testing.T) {
 
 			// Update
 			t.Run("Update", func(t *testing.T) {
-				role, err := client.UpdateRole(ctx, tenantID, roleID, "Updated Role", "Updated Description", []string{"kv:get", "kv:put", "kv:delete"})
+				role, err := admin.UpdateRole(ctx, tenantID, roleID, "Updated Role", "Updated Description", []string{dataplane.RolePermissionRead, dataplane.RolePermissionWrite, dataplane.RolePermissionDelete})
 				require.NoError(t, err, "Failed to update role via %s", protocol)
 				assert.Equal(t, "Updated Role", role.Name)
-				assert.Contains(t, role.Permissions, "kv:delete")
+				assert.Contains(t, role.Permissions, dataplane.RolePermissionDelete)
 			})
 
 			// Delete
 			t.Run("Delete", func(t *testing.T) {
-				err := client.DeleteRole(ctx, tenantID, roleID)
+				err := admin.DeleteRole(ctx, tenantID, roleID)
 				require.NoError(t, err, "Failed to delete role via %s", protocol)
 
 				// Verify deletion
-				_, err = client.GetRole(ctx, tenantID, roleID)
+				_, err = admin.GetRole(ctx, tenantID, roleID)
 				assert.Error(t, err, "Deleted role should not be found")
 			})
 		})
@@ -2152,16 +2155,16 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 			client, endTenant := setupTenantClient(ctx, t, protocol, cluster, client, tenantID, "MFA Test Tenant")
 			defer endTenant()
 
-			email := fmt.Sprintf("mfa-user-%s-%d@test.local", strings.ToLower(string(protocol)), time.Now().UnixNano())
-
-			user, err := client.CreateUser(ctx, tenantID, email, "MFA Test User")
-			require.NoError(t, err)
-			userID := strconv.FormatUint(user.ID, 10)
-
-			// The system principal is refused the tenant's MFA state: the
-			// status reads and the cancel act as the tenant's admin.
+			// The user and its MFA state are the tenant's own: the system
+			// admin is refused both, so every call acts as the tenant's admin.
 			admin, endAdmin := tenantDataClient(ctx, t, protocol, cluster, client, tenantID)
 			defer endAdmin()
+
+			email := fmt.Sprintf("mfa-user-%s-%d@test.local", strings.ToLower(string(protocol)), time.Now().UnixNano())
+
+			user, err := admin.CreateUser(ctx, tenantID, email, "MFA Test User")
+			require.NoError(t, err)
+			userID := strconv.FormatUint(user.ID, 10)
 
 			if expectMFARefusedOnGRPC(t, protocol, func() error {
 				_, _, err := admin.GetMFAStatus(ctx, tenantID, userID)
@@ -2181,7 +2184,7 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 			// Begin MFA Enrollment
 			var enrollmentID string
 			t.Run("BeginEnrollment", func(t *testing.T) {
-				id, secret, err := client.BeginMFAEnrollment(ctx, tenantID, userID, "totp")
+				id, secret, err := admin.BeginMFAEnrollment(ctx, tenantID, userID, "totp")
 				require.NoError(t, err, "Failed to begin MFA enrollment via %s", protocol)
 				assert.NotEmpty(t, id, "Enrollment ID should not be empty")
 				assert.NotEmpty(t, secret, "Secret should not be empty")

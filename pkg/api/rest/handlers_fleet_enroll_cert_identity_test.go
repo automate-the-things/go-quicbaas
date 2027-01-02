@@ -54,14 +54,15 @@ import (
 // (pkg/service/fleet_cert_issuer.go).
 func fleetNodeSPIFFEURI(t *testing.T, tenantID, commonName string) *url.URL {
 	t.Helper()
-	u, err := url.Parse("spiffe://burnin.example.internal/tenant/" + tenantID + "/svc/" + commonName)
+	u, err := url.Parse("spiffe://" + tenantID + "/svc/" + commonName)
 	require.NoError(t, err)
 	return u
 }
 
 // agentSPIFFEPeerCert mints an agent certificate shaped like the deploy
-// service's: Organization = tenant, OU = agents, ClientAuth EKU, and the
-// tenant-scoped SPIFFE SAN go-qrdb derives the identity's tenant from.
+// service's: Organization and OU = tenant, ClientAuth EKU, and the tenant
+// SPIFFE SAN (spiffe://<tenant>/svc/<cn>) go-qrdb derives the identity's
+// tenant from.
 func agentSPIFFEPeerCert(t *testing.T, certOrg, spiffeTenant, commonName string) *x509.Certificate {
 	t.Helper()
 
@@ -181,7 +182,7 @@ func TestHandleAgentRegister_RefusesAUserKindCertificate(t *testing.T) {
 	f := newAgentOAuthFixture(t)
 
 	cert := agentSPIFFEPeerCert(t, agentOAuthTestTenant, agentOAuthTestTenant, "agent-agent-05")
-	cert.URIs[0].Path = "/tenant/" + agentOAuthTestTenant + "/user/agent-agent-05"
+	cert.URIs[0].Path = "/user/agent-agent-05"
 
 	w := f.postRegister(t, cert)
 	require.Equal(t, http.StatusForbidden, w.Code, "register body: %s", w.Body.String())

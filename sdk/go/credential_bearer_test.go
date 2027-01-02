@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	qrdbsecure "github.com/jeremyhahn/go-qrdb/pkg/secure"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -111,9 +112,29 @@ func (f *fakeCredentialClient) CredentialRotate(ctx context.Context, _ *qrdbtran
 	return &qrdbtransport.CredentialRotateResponse{}, nil
 }
 
-func (f *fakeCredentialClient) CredentialRetrieveVersion(ctx context.Context, _ *qrdbtransport.CredentialRetrieveVersionRequest) (*qrdbtransport.CredentialRetrieveVersionResponse, error) {
-	f.rec(ctx, "CredentialRetrieveVersion")
-	return &qrdbtransport.CredentialRetrieveVersionResponse{}, nil
+func (f *fakeCredentialClient) CredentialRetrieveVersionBuffer(ctx context.Context, _ *qrdbtransport.CredentialRetrieveVersionRequest) (*qrdbsecure.Buffer, error) {
+	f.rec(ctx, "CredentialRetrieveVersionBuffer")
+	return nil, nil
+}
+
+func (f *fakeCredentialClient) CredentialSetRotationPolicy(ctx context.Context, _ *qrdbtransport.CredentialSetRotationPolicyRequest) error {
+	f.rec(ctx, "CredentialSetRotationPolicy")
+	return nil
+}
+
+func (f *fakeCredentialClient) CredentialRotationPolicy(ctx context.Context, _ string) (*qrdbtransport.CredentialRotationPolicyResponse, error) {
+	f.rec(ctx, "CredentialRotationPolicy")
+	return nil, nil
+}
+
+func (f *fakeCredentialClient) CredentialMigrationConflicts(ctx context.Context) (*qrdbtransport.CredentialMigrationConflictsResponse, error) {
+	f.rec(ctx, "CredentialMigrationConflicts")
+	return nil, nil
+}
+
+func (f *fakeCredentialClient) CredentialResolveMigrationConflict(ctx context.Context, _ *qrdbtransport.CredentialResolveMigrationConflictRequest) error {
+	f.rec(ctx, "CredentialResolveMigrationConflict")
+	return nil
 }
 
 func (f *fakeCredentialClient) CredentialListVersions(ctx context.Context, _ *qrdbtransport.CredentialListVersionsRequest) (*qrdbtransport.CredentialListVersionsResponse, error) {
@@ -131,8 +152,8 @@ func (f *fakeCredentialClient) CredentialStore(ctx context.Context, _ string, _ 
 	return nil
 }
 
-func (f *fakeCredentialClient) CredentialRetrieve(ctx context.Context, _ string) ([]byte, error) {
-	f.rec(ctx, "CredentialRetrieve")
+func (f *fakeCredentialClient) CredentialRetrieveBuffer(ctx context.Context, _ string) (*qrdbsecure.Buffer, error) {
+	f.rec(ctx, "CredentialRetrieveBuffer")
 	return nil, nil
 }
 
@@ -206,11 +227,15 @@ func TestCredentialClient_GRPCAndUnix_SendPlatformBearer(t *testing.T) {
 		func() error { return b.CredentialDelete(ctx, "n") },
 		func() error { _, err := b.CredentialList(ctx, nil); return err },
 		func() error { _, err := b.CredentialRotate(ctx, nil); return err },
-		func() error { _, err := b.CredentialRetrieveVersion(ctx, nil); return err },
+		func() error { _, err := b.CredentialRetrieveVersionBuffer(ctx, nil); return err },
+		func() error { return b.CredentialSetRotationPolicy(ctx, nil) },
+		func() error { _, err := b.CredentialRotationPolicy(ctx, "n"); return err },
+		func() error { _, err := b.CredentialMigrationConflicts(ctx); return err },
+		func() error { return b.CredentialResolveMigrationConflict(ctx, nil) },
 		func() error { _, err := b.CredentialListVersions(ctx, nil); return err },
 		func() error { _, err := b.CredentialGCExpired(ctx, nil); return err },
 		func() error { return b.CredentialStore(ctx, "n", []byte("v")) },
-		func() error { _, err := b.CredentialRetrieve(ctx, "n"); return err },
+		func() error { _, err := b.CredentialRetrieveBuffer(ctx, "n"); return err },
 	}
 	for _, call := range calls {
 		require.NoError(t, call())

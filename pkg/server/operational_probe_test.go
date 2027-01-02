@@ -48,6 +48,8 @@ func (s *stubCeremonyStateReader) CeremonyStatus(context.Context) (*qrdbsdk.Cere
 // stubBarrierStatusReader returns a fixed barrier status or error.
 type stubBarrierStatusReader struct {
 	initializedAt time.Time
+	initialized   bool
+	sealed        bool
 	nilStatus     bool
 	err           error
 }
@@ -59,7 +61,11 @@ func (s *stubBarrierStatusReader) BarrierStatus(context.Context) (*qrdbsdk.Barri
 	if s.nilStatus {
 		return nil, nil
 	}
-	return &qrdbsdk.BarrierStatusInfo{InitializedAt: s.initializedAt}, nil
+	return &qrdbsdk.BarrierStatusInfo{
+		Initialized:   s.initialized,
+		Sealed:        s.sealed,
+		InitializedAt: s.initializedAt,
+	}, nil
 }
 
 // initializedBarrier is a barrier that already carries a persisted
@@ -112,6 +118,16 @@ func TestServerOperationalProbe_StateMatrix(t *testing.T) {
 			probe: &serverOperationalProbe{
 				ceremony: &stubCeremonyStateReader{state: string(qrdbsdk.StateAwaitingInit)},
 				barrier:  initializedBarrier(),
+			},
+			wantOps: true,
+		},
+		{
+			name: "awaiting-init on a sealed barrier that reports no time is operational",
+			// A sealed node reports the initialized flag and withholds the
+			// timestamp, so the flag alone has to close the window.
+			probe: &serverOperationalProbe{
+				ceremony: &stubCeremonyStateReader{state: string(qrdbsdk.StateAwaitingInit)},
+				barrier:  &stubBarrierStatusReader{initialized: true, sealed: true},
 			},
 			wantOps: true,
 		},

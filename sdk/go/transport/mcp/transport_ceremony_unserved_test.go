@@ -72,18 +72,6 @@ func TestCeremonyVerbs_ToolNotServed_AllMapped(t *testing.T) {
 			_, err := tr.CeremonyStatus(ctx)
 			return err
 		}},
-		{"CeremonyClaimCertBegin", func() error {
-			_, err := tr.CeremonyClaimCertBegin(ctx, &qrdbtransport.ClaimCertBeginRequest{Username: "alice"})
-			return err
-		}},
-		{"CeremonyClaimCertComplete", func() error {
-			_, err := tr.CeremonyClaimCertComplete(ctx, &qrdbtransport.ClaimCertCompleteRequest{Username: "alice"})
-			return err
-		}},
-		{"CeremonyBeginClaimShare", func() error {
-			_, err := tr.CeremonyBeginClaimShare(ctx, &qrdbtransport.BeginClaimShareRequest{Username: "alice"})
-			return err
-		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

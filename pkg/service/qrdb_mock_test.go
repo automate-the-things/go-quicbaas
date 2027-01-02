@@ -206,6 +206,31 @@ func (t *svcBoostMockTransport) ExecuteTransaction(_ context.Context, req *trans
 func (t *svcBoostMockTransport) ImportFile(_ context.Context, _ string, _ io.Reader, _ transport.ImportOptions) (*transport.ImportResult, error) {
 	return nil, nil
 }
+func (t *svcBoostMockTransport) ImportBegin(_ context.Context, _ transport.ImportOptions) (string, error) {
+	return "", nil
+}
+func (t *svcBoostMockTransport) ImportAppend(_ context.Context, _ string, _ uint64, _ []byte) error {
+	return nil
+}
+func (t *svcBoostMockTransport) ImportCommit(_ context.Context, _ string) (*transport.ImportResult, error) {
+	return nil, nil
+}
+func (t *svcBoostMockTransport) ImportAbort(_ context.Context, _ string) error { return nil }
+func (t *svcBoostMockTransport) PromoteMember(_ context.Context, _, _ uint64) error {
+	return nil
+}
+func (t *svcBoostMockTransport) ReplicaStates(_ context.Context, _ uint64) (*transport.ReplicaStatesResponse, error) {
+	return nil, nil
+}
+func (t *svcBoostMockTransport) NodeCompaction(_ context.Context) (*transport.DatabaseCompactionConfig, error) {
+	return nil, nil
+}
+func (t *svcBoostMockTransport) SetNodeCompaction(_ context.Context, policy *transport.DatabaseCompactionConfig) (*transport.DatabaseCompactionConfig, error) {
+	return policy, nil
+}
+func (t *svcBoostMockTransport) RetireJoinIdentity(_ context.Context, _, _ string) error {
+	return nil
+}
 
 // svcBoostMockQRDBProvider implements QRDBClientProvider for unit tests.
 // It returns a qrdb SDK client backed by the mock transport above.

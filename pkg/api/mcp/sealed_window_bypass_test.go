@@ -99,20 +99,27 @@ func TestMCPSealedWindowAuthBypass_AdmitsAndAudits(t *testing.T) {
 			wantBypass: true,
 		},
 		{
-			name:       "sealed pre-operational ceremony status bypasses",
+			name:       "sealed pre-operational barrier initialize bypasses",
 			sealed:     true,
-			tool:       "qrdb_ceremony_status",
+			tool:       "qrdb_barrier_initialize",
 			wantBypass: true,
 		},
 		{
-			// The ceremony status / claim tools are ScopePreOperational. On an
-			// already-initialized (operational) sealed daemon the deny gate
-			// still SERVES them, but the bypass exemption has expired.
-			name:        "sealed operational ceremony status does not bypass",
+			// barrier initialize is PreOperationalOnly (go-qrdb v0.58.7). On an
+			// already-initialized (operational) sealed daemon its bypass
+			// exemption has expired.
+			name:        "sealed operational barrier initialize does not bypass",
 			sealed:      true,
 			operational: true,
-			tool:        "qrdb_ceremony_status",
+			tool:        "qrdb_barrier_initialize",
 			wantBypass:  false,
+		},
+		{
+			// go-qrdb v0.58.7 dropped ceremony status from the sealed window.
+			name:       "sealed ceremony status does not bypass",
+			sealed:     true,
+			tool:       "qrdb_ceremony_status",
+			wantBypass: false,
 		},
 		{
 			name:       "sealed non-allowlisted tool does not bypass",

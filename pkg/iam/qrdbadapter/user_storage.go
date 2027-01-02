@@ -118,7 +118,10 @@ func (s *QRDBUserStorage) CreateUser(ctx context.Context, u *iam.User) error {
 		return err
 	}
 
-	created, err := svc.CreateUser(ctx, &qrdbsdk.CreateUserRequest{
+	// The create runs in the record's tenant: go-qrdb refuses one that names
+	// another tenant than the context binds.
+	tctx := qrdbsdk.ContextWithTenant(ctx, tenantOf(u))
+	created, err := svc.CreateUser(tctx, &qrdbsdk.CreateUserRequest{
 		Username:             core.Username,
 		Email:                core.Email,
 		WithoutEmailLoginKey: core.Email == "",
@@ -262,7 +265,8 @@ func (s *QRDBUserStorage) GetUserByUsername(ctx context.Context, tenantID, usern
 	if err != nil {
 		return nil, err
 	}
-	core, err := svc.GetUserByUsername(ctx, tenantID, username)
+	tctx := qrdbsdk.ContextWithTenant(ctx, tenantID)
+	core, err := svc.GetUserByUsername(tctx, tenantID, username)
 	if err != nil {
 		return nil, mapQRDBUserError("get_by_username", err)
 	}
@@ -529,8 +533,11 @@ func (s *QRDBUserStorage) ListUsers(ctx context.Context, tenantID string, opts i
 	if err != nil {
 		return nil, err
 	}
+	// The listing acts in the tenant it names: go-qrdb takes the caller's
+	// tenant from the context and refuses a listing of any other.
+	tctx := qrdbsdk.ContextWithTenant(ctx, tenantID)
 	cores, err := iam.OffsetWindow(opts.Offset, opts.Limit, func(page, size int) ([]*qrdbsdk.User, error) {
-		resp, err := svc.ListUsers(ctx, &qrdbsdk.ListUsersRequest{
+		resp, err := svc.ListUsers(tctx, &qrdbsdk.ListUsersRequest{
 			TenantID: tenantID,
 			Page:     page,
 			PageSize: size,

@@ -202,10 +202,10 @@ func TestAuthorizeGRPCArguments_UpdateUserAttributesRequireRolesAssign(t *testin
 	})
 }
 
-// TestAuthorizeGRPCArguments_UpdateUserEmailOrAuthMethodsRequireTenantsCreate
+// TestAuthorizeGRPCArguments_UpdateUserEmailOrAuthMethodsRequireTenantsDelete
 // pins the REST twin: changing a user's email or auth methods needs
-// tenants:create besides users:update, with no self exemption.
-func TestAuthorizeGRPCArguments_UpdateUserEmailOrAuthMethodsRequireTenantsCreate(t *testing.T) {
+// tenants:delete besides users:update, with no self exemption.
+func TestAuthorizeGRPCArguments_UpdateUserEmailOrAuthMethodsRequireTenantsDelete(t *testing.T) {
 	method := iampb.IAMService_UpdateUser_FullMethodName
 	reqs := map[string]*iampb.UpdateUserRequest{
 		"email":                {Email: "new@example.com"},
@@ -220,12 +220,18 @@ func TestAuthorizeGRPCArguments_UpdateUserEmailOrAuthMethodsRequireTenantsCreate
 			require.Error(t, err)
 			assert.Equal(t, codes.PermissionDenied, status.Code(err))
 		})
-		t.Run(name+" with tenants:create is allowed", func(t *testing.T) {
+		t.Run(name+" with tenants:create but not tenants:delete is denied", func(t *testing.T) {
 			authz := &scopeSetAuthorizer{token: "tok", scp: map[string]bool{"users:update": true, "tenants:create": true}}
+			err := authorizeGRPCArguments(bearerContext("tok"), method, req, authz, authzInterceptorConfig{rbac: allowRBAC{}})
+			require.Error(t, err)
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		})
+		t.Run(name+" with tenants:delete is allowed", func(t *testing.T) {
+			authz := &scopeSetAuthorizer{token: "tok", scp: map[string]bool{"users:update": true, "tenants:delete": true}}
 			require.NoError(t, authorizeGRPCArguments(bearerContext("tok"), method, req, authz, authzInterceptorConfig{rbac: allowRBAC{}}))
 		})
-		t.Run(name+" asks tenants:create", func(t *testing.T) {
-			assert.Equal(t, []string{"tenants:create"}, argumentPermissions(t)(requireUserUpdateArguments(req)))
+		t.Run(name+" asks tenants:delete", func(t *testing.T) {
+			assert.Equal(t, []string{"tenants:delete"}, argumentPermissions(t)(requireUserUpdateArguments(req)))
 		})
 	}
 	t.Run("an update with no email and no auth methods asks nothing extra", func(t *testing.T) {

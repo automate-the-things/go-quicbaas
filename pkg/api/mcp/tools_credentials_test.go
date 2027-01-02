@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 )
@@ -48,8 +49,8 @@ func (m *mockCredentialServicer) CredentialStore(ctx context.Context, name strin
 	return nil
 }
 
-func (m *mockCredentialServicer) CredentialRetrieve(ctx context.Context, name string) ([]byte, error) {
-	return []byte("v"), nil
+func (m *mockCredentialServicer) CredentialRetrieveBuffer(ctx context.Context, name string) (*secure.Buffer, error) {
+	return secure.NewBufferFromBytes([]byte("v"))
 }
 
 func (m *mockCredentialServicer) CredentialSubmit(ctx context.Context, name string, value []byte) error {
@@ -66,11 +67,11 @@ func (m *mockCredentialServicer) CredentialDelete(ctx context.Context, name stri
 	return nil
 }
 
-func (m *mockCredentialServicer) CredentialStrategy() string {
+func (m *mockCredentialServicer) CredentialStrategy(ctx context.Context) (string, error) {
 	if m.strategyVal != "" {
-		return m.strategyVal
+		return m.strategyVal, nil
 	}
-	return "manual"
+	return "manual", nil
 }
 
 func (m *mockCredentialServicer) CredentialList(ctx context.Context) ([]string, error) {
@@ -90,11 +91,15 @@ func (m *mockCredentialServicer) CredentialRotate(ctx context.Context, name stri
 	}, nil
 }
 
-func (m *mockCredentialServicer) CredentialRetrieveVersion(ctx context.Context, name string, version uint64) ([]byte, error) {
+func (m *mockCredentialServicer) CredentialRetrieveVersionBuffer(ctx context.Context, name string, version uint64) (*secure.Buffer, error) {
 	if m.retrieveVerFn != nil {
-		return m.retrieveVerFn(ctx, name, version)
+		b, err := m.retrieveVerFn(ctx, name, version)
+		if err != nil {
+			return nil, err
+		}
+		return secure.NewBufferFromBytes(b)
 	}
-	return []byte("version-value"), nil
+	return secure.NewBufferFromBytes([]byte("version-value"))
 }
 
 func (m *mockCredentialServicer) CredentialListVersions(ctx context.Context, name string) ([]qrdbsdk.CredentialVersion, error) {
@@ -112,6 +117,22 @@ func (m *mockCredentialServicer) CredentialGCExpired(ctx context.Context, name s
 		return m.gcFn(ctx, name)
 	}
 	return 3, nil
+}
+
+func (m *mockCredentialServicer) CredentialSetRotationPolicy(ctx context.Context, name string, policy qrdbsdk.RotationPolicy) error {
+	return errors.New("not implemented")
+}
+
+func (m *mockCredentialServicer) CredentialRotationPolicy(ctx context.Context, name string) (*qrdbsdk.CredentialRotationPolicyStatus, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (m *mockCredentialServicer) CredentialMigrationConflicts(ctx context.Context) ([]qrdbsdk.CredentialMigrationConflictError, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (m *mockCredentialServicer) CredentialResolveMigrationConflict(ctx context.Context, name string, how qrdbsdk.MigrationResolution) error {
+	return errors.New("not implemented")
 }
 
 func newCredentialRegistry(t *testing.T, svc *mockCredentialServicer) *ToolRegistry {

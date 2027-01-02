@@ -30,8 +30,6 @@ import (
 //   - cmd/quicbaas/init_ceremony.go: newInitInitializeCommand,
 //     newInitOfficerRegisterCommand
 //   - cmd/quicbaas/pin_input.go: addPINFlags (the PIN flags of initialize)
-//   - cmd/quicbaas/init.go: newInitClaimCertCommand, newInitClaimShareCommand
-//   - cmd/quicbaas/barrier.go: newBarrierUnsealSharesCommand
 var clientVerbFlags = map[string][]string{
 	"init officer register": {
 		"server", "username", "csr", "output", "auth-factor", "auth-ref",
@@ -40,9 +38,6 @@ var clientVerbFlags = map[string][]string{
 		"server", "so-pin", "so-pin-file", "user-pin", "user-pin-file",
 		"threshold", "so", "hostname", "sans", "credential-seal-strategy",
 	},
-	"init claim-cert":       {"server", "spki-pin", "username", "csr-key", "output"},
-	"init claim-share":      {"server", "tls-cert", "tls-key", "username", "output"},
-	"barrier unseal-shares": {"share", "shares-file"},
 }
 
 // clientVerbRequiredFlags lists the flags each verb refuses to run without, from
@@ -50,9 +45,6 @@ var clientVerbFlags = map[string][]string{
 var clientVerbRequiredFlags = map[string][]string{
 	"init officer register": {"username", "csr"},
 	"init initialize":       {"so-pin-file", "user-pin-file", "threshold", "so"},
-	"init claim-cert":       {"username", "csr-key", "output"},
-	"init claim-share":      {"username", "tls-cert", "tls-key", "output"},
-	"barrier unseal-shares": {"shares-file"},
 }
 
 var (
@@ -156,13 +148,12 @@ func TestPrintInitSummary_ShamirStepsInOrder(t *testing.T) {
 		"start",
 		"init officer register",
 		"init initialize",
-		"init claim-cert",
-		"init claim-share",
-		"barrier unseal-shares",
 	}, verbs)
 	assert.Contains(t, summary, "--threshold 3")
 	assert.Contains(t, summary, "one --so for each of the 5 officers",
 		"the number of shares is the number of officers named")
+	assert.Contains(t, summary, "A quorum of 3 of the enrolled officers",
+		"the threshold is the quorum that unseals")
 }
 
 // TestPrintInitSummary_OnlyShamirPrintsTheCeremony verifies the strategies whose

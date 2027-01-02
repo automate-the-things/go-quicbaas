@@ -91,6 +91,10 @@ func (s *racingCredentialStore) Update(context.Context, *xkmssdk.WebAuthnCredent
 	return errors.New("Update not expected")
 }
 
+func (s *racingCredentialStore) UpdateSignCount(context.Context, *xkmssdk.WebAuthnCredential, uint32) error {
+	return errors.New("UpdateSignCount not expected")
+}
+
 func (s *racingCredentialStore) DeleteByUserID(context.Context, []byte) error {
 	return errors.New("DeleteByUserID not expected")
 }

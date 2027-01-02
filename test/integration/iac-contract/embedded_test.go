@@ -59,7 +59,7 @@ const conditionalPolicySpec = `rules:
     actions: ["read"]
     resources: ["keys/**"]
     when:
-      - expression: "subject.attributes.team == 'a'"
+      - expression: "subject.attributes.team == \"a\""
     unless:
       - expression: "resource.attributes.locked == true"
 `
@@ -81,7 +81,7 @@ func runConditionalPolicy(t *testing.T, c quicbaas.Client, tenant string) {
 		require.Len(t, parsed.Spec.Rules, 1, step)
 		rule := parsed.Spec.Rules[0]
 		require.Len(t, rule.When, 1, "%s: when lost", step)
-		assert.Equal(t, "subject.attributes.team == 'a'", rule.When[0].Expression, step)
+		assert.Equal(t, `subject.attributes.team == "a"`, rule.When[0].Expression, step)
 		require.Len(t, rule.Unless, 1, "%s: unless lost", step)
 		assert.Equal(t, "resource.attributes.locked == true", rule.Unless[0].Expression, step)
 	}

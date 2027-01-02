@@ -53,7 +53,7 @@ func TestQRDBFirstBootInitialize_ReExportCallsGoQRDB(t *testing.T) {
 // TestQRDBNewCeremonyService_ReExportCallsGoQRDB: the SDK's ceremony
 // constructor is go-qrdb's, and its sentinel matches.
 func TestQRDBNewCeremonyService_ReExportCallsGoQRDB(t *testing.T) {
-	_, err := QRDBNewCeremonyService(nil, nil, nil, nil)
+	_, err := QRDBNewCeremonyService(nil, nil, nil)
 	if !errors.Is(err, ErrQRDBCeremonyNilConfig) {
 		t.Fatalf("QRDBNewCeremonyService(nil...) = %v, want ErrQRDBCeremonyNilConfig", err)
 	}

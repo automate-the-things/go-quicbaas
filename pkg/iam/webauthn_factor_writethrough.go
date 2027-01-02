@@ -690,8 +690,10 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 // credential index, so it answers "already enrolled" for a credential the
 // registrant no longer holds. A listing that fails, or answers with no result, reports false
 // with the cause, so the caller fails closed: absence of the registrant's
-// factor has to be read, not inferred.
+// factor has to be read, not inferred. The factors are listed in this store's
+// tenant, where enrollFactor writes them.
 func (s *webAuthnFactorWriteThrough) registrantHoldsFactor(ctx context.Context, userID uint64, credentialID []byte) (bool, error) {
+	ctx = qrdbsdk.ContextWithTenant(ctx, s.tenantID)
 	list, err := s.factors.ListAuthFactors(ctx, &qrdbtransport.AuthFactorListRequest{UserID: userID})
 	if err != nil {
 		return false, err
@@ -994,14 +996,19 @@ func (s *webAuthnFactorWriteThrough) revokeFactor(ctx context.Context, cred *xkm
 }
 
 // enrollFactor writes the fido2 auth factor the login resolver reads. The
-// stored Credential and the login lookup key are both the base64url text of
-// the credential ID (webAuthnCredentialLookupKey).
+// stored Credential is the raw credential-ID bytes (webAuthnFactorCredential),
+// which the pinned qrdb verifier compares to the assertion's raw id.
+//
+// The factor is written in this store's tenant and not in the tenant the
+// caller's context carries: a self registration is answered before anyone is
+// logged in, so its context may carry none.
 func (s *webAuthnFactorWriteThrough) enrollFactor(
 	ctx context.Context,
 	userID uint64,
 	cred *xkmswebauthn.Credential,
 	attestation *AttestationResult,
 ) error {
+	ctx = qrdbsdk.ContextWithTenant(ctx, s.tenantID)
 	recorder := s.attestations()
 	if recorder == nil {
 		return &WebAuthnAttestationRecorderUnavailableError{TenantID: s.tenantID}
@@ -1137,10 +1144,15 @@ var errNoCredentialInLookup = errors.New("credential store answered the lookup w
 
 // webAuthnFactorCredential is the credential blob a fido2 factor is enrolled
 // with for a WebAuthn credential id — the bytes qrdb's fido2 lookup index is
-// keyed on. Enrollment and the ownership check both derive it here, so they
-// cannot compare different encodings.
+// keyed on. Enrollment, revocation and the ownership check all derive it here,
+// so they cannot compare different encodings.
+//
+// It is the raw credential-ID bytes, with no text encoding: the pinned qrdb
+// verifier compares the assertion's raw id to this byte for byte (maintainer
+// decision 2026-12-11; no migration of stored records). The result is a copy,
+// so a caller that keeps it does not alias the credential.
 func webAuthnFactorCredential(credentialID []byte) []byte {
-	return []byte(webAuthnCredentialLookupKey(credentialID))
+	return append([]byte(nil), credentialID...)
 }
 
 // errNoFactorListing is the cause recorded when the factor store answers a

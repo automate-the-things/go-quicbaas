@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -226,6 +227,65 @@ func TestNewFromClient_CapabilitiesError(t *testing.T) {
 	}
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want it to wrap the capabilities failure", err)
+	}
+}
+
+// callerRecordingTransport notes the context of the capabilities question and
+// of the lease call after it.
+type callerRecordingTransport struct {
+	*fakeTransport
+	capsCtx  context.Context
+	grantCtx context.Context
+}
+
+func (c *callerRecordingTransport) Capabilities(ctx context.Context) (*qrdbtransport.CapabilitiesResponse, error) {
+	c.capsCtx = ctx
+	return c.fakeTransport.Capabilities(ctx)
+}
+
+func (c *callerRecordingTransport) LeaseGrant(ctx context.Context, ttl int64) (*qrdbtransport.LeaseInfo, error) {
+	c.grantCtx = ctx
+	return c.fakeTransport.LeaseGrant(ctx, ttl)
+}
+
+// TestNewFromClient_AsksCapabilitiesAsTheNode proves the capabilities question
+// carries the system tenant, no caller and the caller's deadline and
+// cancellation, and that the lease call after it is still the caller's own.
+func TestNewFromClient_AsksCapabilitiesAsTheNode(t *testing.T) {
+	ft := &callerRecordingTransport{fakeTransport: &fakeTransport{}}
+	client, err := qrdbsdk.NewClient(ft)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	user := &qrdbsdk.Identity{Subject: "alice", TenantID: "acme"}
+	ctx, cancel := context.WithTimeout(qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(context.Background(), "acme"), user), time.Hour)
+	defer cancel()
+
+	r, err := NewFromClient(ctx, client)
+	if err != nil {
+		t.Fatalf("NewFromClient: %v", err)
+	}
+	if got := qrdbsdk.IdentityFromContext(ft.capsCtx); got != nil {
+		t.Errorf("the capabilities question carries the caller %q, want none", got.Subject)
+	}
+	if got, _ := qrdbsdk.TenantFromContext(ft.capsCtx); got != qrdbsdk.SystemTenantID {
+		t.Errorf("the capabilities question carries tenant %q, want %q", got, qrdbsdk.SystemTenantID)
+	}
+	want, _ := ctx.Deadline()
+	if got, ok := ft.capsCtx.Deadline(); !ok || !got.Equal(want) {
+		t.Errorf("the capabilities question's deadline = %v (set %v), want the caller's %v", got, ok, want)
+	}
+
+	if _, err := r.Register(ctx, ServiceInstance{ID: "a", Service: "web", Address: "10.0.0.1:8443"}, time.Minute); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if got := qrdbsdk.IdentityFromContext(ft.grantCtx); got != user {
+		t.Errorf("the lease call carries %v, want the user", got)
+	}
+
+	cancel()
+	if ft.capsCtx.Err() == nil {
+		t.Error("the capabilities question outlives the caller's cancellation")
 	}
 }
 

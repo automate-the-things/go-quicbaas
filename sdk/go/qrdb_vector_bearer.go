@@ -120,6 +120,14 @@ func (b *qrdbVectorBound) CreateNamespace(ctx context.Context, req *qrdbtranspor
 	return b.next.CreateNamespace(ctx, req)
 }
 
+func (b *qrdbVectorBound) UpdateNamespace(ctx context.Context, req *qrdbtransport.UpdateNamespaceRequest) (*qrdbtransport.UpdateNamespaceResponse, error) {
+	ctx, err := b.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return b.next.UpdateNamespace(ctx, req)
+}
+
 func (b *qrdbVectorBound) DeleteNamespace(ctx context.Context, req *qrdbtransport.DeleteNamespaceRequest) (*qrdbtransport.DeleteNamespaceResponse, error) {
 	ctx, err := b.bind(ctx)
 	if err != nil {

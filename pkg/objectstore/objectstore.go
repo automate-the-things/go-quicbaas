@@ -23,7 +23,7 @@ import (
 	"io"
 	"time"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 )
@@ -60,7 +60,7 @@ type MetadataReader interface {
 
 // QrdbStore adapts a go-qrdb storage engine to Store.
 type QrdbStore struct {
-	store qrdbsdk.Storage
+	store qrdbstorage.Storage
 }
 
 var _ Store = (*QrdbStore)(nil)
@@ -68,9 +68,10 @@ var _ Store = (*QrdbStore)(nil)
 // New opens a go-qrdb object-storage engine for provider (local and memory
 // always; s3, gcs, azure and minio only when built with their storage tag)
 // with the provider's settings. An untagged provider returns
-// *qrdbsdk.ObjStoreUnsupportedProviderError; the error is returned unwrapped.
-func New(provider string, settings map[string]string) (*QrdbStore, error) {
-	engine, err := qrdbsdk.NewObjStoreStorage(provider, settings)
+// *qrdbstorage.ObjStoreUnsupportedProviderError; the error is returned unwrapped.
+// opts carry the engine options, such as the object-store credential files.
+func New(provider string, settings map[string]string, opts ...qrdbstorage.ObjStoreOption) (*QrdbStore, error) {
+	engine, err := qrdbstorage.NewObjStoreStorage(provider, settings, opts...)
 	if err != nil {
 		return nil, err
 	}

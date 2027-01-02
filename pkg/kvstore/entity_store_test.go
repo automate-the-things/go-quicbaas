@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
@@ -110,7 +111,7 @@ func TestOpenFileDAO_PathIsAFile(t *testing.T) {
 // TestEntityStore_GuardedWrites drives each conditional write's refusal.
 func TestEntityStore_GuardedWrites(t *testing.T) {
 	t.Parallel()
-	stg, err := qrdbsdk.NewFileStorage(t.TempDir())
+	stg, err := qrdbstorage.NewFileStorage(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewFileStorage: %v", err)
 	}
@@ -159,7 +160,7 @@ func TestEntityStore_GuardedWrites(t *testing.T) {
 // declaration of one and every index query are refused, never silently empty.
 func TestEntityStore_RefusesIndexes(t *testing.T) {
 	t.Parallel()
-	stg, err := qrdbsdk.NewFileStorage(t.TempDir())
+	stg, err := qrdbstorage.NewFileStorage(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewFileStorage: %v", err)
 	}

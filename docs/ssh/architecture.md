@@ -51,26 +51,6 @@ No method exports a private key. Every item is addressed by scope (`user`,
 key store. Every call then fails with `SSHNotConfiguredError` (status 503).
 There is no file-backed fallback.
 
-### Migration from the plaintext store
-
-A sealed server without `xkms.url` that finds a store in `<data-dir>/xkms-ssh`
-moves it at start:
-
-1. It copies each record into the sealed store and reads it back.
-2. It proves each key: the public key and fingerprint must match, and a
-   signature made with the sealed key must verify against the old public key.
-3. It renames the directory to `xkms-ssh.wiping`, overwrites and removes each
-   file. A start after an interrupted wipe finishes the wipe.
-
-A failure stops the start with `SSHStoreMigrationError` and leaves the old store
-as it was. A record that the sealed store already holds with other bytes is a
-`RecordConflictError`; nothing is overwritten. A server that is not sealed warns
-and leaves the old store in place. With `xkms.url` set, the old store is neither
-read nor moved.
-
-Overwriting destroys the live copy only. Snapshots, backups and some file
-systems and disks can keep old blocks, so replace every migrated key.
-
 ## Signing
 
 ```

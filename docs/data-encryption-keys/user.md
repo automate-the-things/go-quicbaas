@@ -16,6 +16,15 @@ sealed under it can no longer be opened.
 - A principal in the tenant with the keyring permissions. They are per verb:
   `dek:status`, `dek:rotate`, `dek:retire`, `dek:encrypt`, `dek:decrypt` and
   `dek:rewrap`.
+- A key file for the tenant. An operator adds it to `storage.dek_key_dir` on every
+  node, also for a tenant created later:
+
+  ```bash
+  (umask 077 && head -c 32 /dev/urandom > /etc/quicbaas/dek/acme)
+  ```
+
+  Make it once and copy the same file to every node. The rules are in
+  [Tenant Key Directory](../data-services/architecture.md#tenant-key-directory).
 - For REST and MCP, an `https` server address (see
   [Troubleshooting](#troubleshooting)).
 
@@ -85,6 +94,7 @@ tenant's keyring.
 | Symptom | Likely cause |
 |---|---|
 | Every keyring command fails | The server is sealed. Check with `quicbaas barrier status`. |
+| Refused: the key reference could not be resolved to a usable key | The tenant has no key file in `storage.dek_key_dir` on this node, or it is not a readable 32-byte file. The server log names the cause. |
 | `encrypt` or `rewrap` refused on the embedded transport | Expected: by default the CLI's embedded node discards its keyring when the command exits, so the ciphertext could never be opened. The refusal holds also with `--data-dir`. Use a server transport. |
 | A verb refused over REST because of its address or a redirect | `encrypt`, `decrypt`, `rewrap`, `rotate` and `retire` need an `https` address and follow no redirect. `status` with a login token is refused on an address that is not `https`. |
 | Every verb refused over MCP before anything is sent | The MCP address is not `https`: the session sends your credentials from its first request. |

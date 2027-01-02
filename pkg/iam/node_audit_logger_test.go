@@ -467,6 +467,63 @@ func TestFromNodeAuditEvent_RoleAndIDFallbacks(t *testing.T) {
 	assert.Nil(t, bare.Resource)
 }
 
+// TestFromNodeAuditEvent_NamesTheTypeOfNodeRecords covers the records go-qrdb
+// writes itself, which carry no IAM type: the resource names it, a permission
+// decision stays one whatever permission it was about, and a type this package
+// stamped always wins.
+func TestFromNodeAuditEvent_NamesTheTypeOfNodeRecords(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		event    qrdbsdk.NodeAuditEvent
+		want     AuditEventType
+		category AuditCategory
+	}{
+		{"role", qrdbsdk.NodeAuditEvent{Action: "create", Resource: "role:r-1"}, AuditEventRoleManagement, AuditCategoryAdministration},
+		{"user", qrdbsdk.NodeAuditEvent{Action: "create", Resource: "user:42"}, AuditEventUserManagement, AuditCategoryAdministration},
+		{"login factor", qrdbsdk.NodeAuditEvent{Action: "delete", Resource: "authfactor:f-1"}, AuditEventUserManagement, AuditCategoryAdministration},
+		{"certificate with a serial", qrdbsdk.NodeAuditEvent{Action: "revoke", Resource: "cert:0a1b"}, AuditEventUserManagement, AuditCategoryAdministration},
+		{"certificate without a serial", qrdbsdk.NodeAuditEvent{Action: "enroll", Resource: "cert"}, AuditEventUserManagement, AuditCategoryAdministration},
+		{"tenant", qrdbsdk.NodeAuditEvent{Action: "tenant.onboard", Resource: "tenant"}, AuditEventTenantEvent, AuditCategoryAdministration},
+		{"decision about a user", qrdbsdk.NodeAuditEvent{Action: "auth.authorize", Resource: "user:read"}, AuditEventAuthorization, AuditCategoryAuthorization},
+		{"peer refused for a role permission", qrdbsdk.NodeAuditEvent{Action: "auth.peer_attestation", Resource: "role:assign"}, AuditEventAuthorization, AuditCategoryAuthorization},
+		{"unknown resource", qrdbsdk.NodeAuditEvent{Action: "create", Resource: "widget:1"}, AuditEventAuthorization, AuditCategoryAuthorization},
+		{"no resource", qrdbsdk.NodeAuditEvent{Action: "create"}, AuditEventAuthorization, AuditCategoryAuthorization},
+		{
+			"stamped type",
+			qrdbsdk.NodeAuditEvent{Action: "create", Resource: "role:r-1", Attributes: map[string]any{
+				"iam_event_type": string(AuditEventAuthentication),
+				"iam_category":   string(AuditCategorySecurity),
+			}},
+			AuditEventAuthentication, AuditCategorySecurity,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := fromNodeAuditEvent(&tc.event)
+			assert.Equal(t, tc.want, got.EventType)
+			assert.Equal(t, tc.category, got.Category)
+		})
+	}
+}
+
+// TestNodeAuditLogger_QueryByTypeFindsNodeRecords proves a query by event type
+// returns the role record go-qrdb wrote and not the decision beside it.
+func TestNodeAuditLogger_QueryByTypeFindsNodeRecords(t *testing.T) {
+	l := newTestNodeAuditLogger()
+	ctx := context.Background()
+	for _, ne := range []qrdbsdk.NodeAuditEvent{
+		{TenantID: "t1", Action: "create", Resource: "role:r-1", Outcome: "success", Timestamp: time.Now()},
+		{TenantID: "t1", Action: "auth.authorize", Resource: "role:create", Outcome: "success", Timestamp: time.Now()},
+	} {
+		require.NoError(t, l.sink.Emit(ctx, ne))
+	}
+
+	events, total, err := l.Query(ctx, &AuditFilter{TenantID: "t1", EventTypes: []AuditEventType{AuditEventRoleManagement}})
+	require.NoError(t, err)
+	require.Equal(t, 1, total)
+	assert.Equal(t, "create", events[0].Action)
+	assert.Equal(t, &AuditResource{Type: "role", ID: "r-1"}, events[0].Resource)
+}
+
 // TestNodeAuditContentID_UnencodableAttributeStillHashes proves an
 // attribute json cannot encode still yields a stable content ID.
 func TestNodeAuditContentID_UnencodableAttributeStillHashes(t *testing.T) {

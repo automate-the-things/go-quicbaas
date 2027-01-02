@@ -48,6 +48,10 @@ func everyQVecCall(ctx context.Context, vc QRDBVectorClient) []qvecCall {
 			_, err := vc.CreateNamespace(ctx, &qrdbtransport.CreateNamespaceRequest{})
 			return err
 		}},
+		{"UpdateNamespace", func() error {
+			_, err := vc.UpdateNamespace(ctx, &qrdbtransport.UpdateNamespaceRequest{})
+			return err
+		}},
 		{"DeleteNamespace", func() error {
 			_, err := vc.DeleteNamespace(ctx, &qrdbtransport.DeleteNamespaceRequest{})
 			return err

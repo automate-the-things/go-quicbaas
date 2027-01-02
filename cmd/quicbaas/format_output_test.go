@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -40,28 +41,6 @@ func TestFormatBarrierStatusResponse_JSONAndRawAndInvalid(t *testing.T) {
 
 	var badBuf bytes.Buffer
 	assert.Error(t, formatBarrierStatusResponse(resp, "not-a-format", &badBuf))
-}
-
-func TestFormatBarrierRekeyResult_JSONAndRawAndInvalid(t *testing.T) {
-	resp := &qrdbtransport.BarrierRekeyResponse{
-		Threshold:   2,
-		TotalShares: 2,
-		ShareCount:  2,
-	}
-
-	var jsonBuf bytes.Buffer
-	require.NoError(t, formatBarrierRekeyResult(resp, "json", &jsonBuf))
-	assert.Contains(t, jsonBuf.String(), `"threshold": 2`)
-	assert.Contains(t, jsonBuf.String(), `"share_count": 2`)
-	// Share-free contract: raw shares must never appear in CLI output.
-	assert.NotContains(t, jsonBuf.String(), `"shares"`)
-
-	var rawBuf bytes.Buffer
-	require.NoError(t, formatBarrierRekeyResult(resp, "raw", &rawBuf))
-	assert.Contains(t, rawBuf.String(), "New Threshold: 2 of 2")
-	assert.Contains(t, rawBuf.String(), "Shares sealed to officers: 2")
-
-	assert.Error(t, formatBarrierRekeyResult(resp, "bogus", &bytes.Buffer{}))
 }
 
 func TestFormatBarrierRecoveryKeys_JSONAndRawAndInvalid(t *testing.T) {
@@ -258,4 +237,25 @@ func TestFormatBarrierStatusResponse_TableNoInitializedAt(t *testing.T) {
 	got := buf.String()
 	assert.Contains(t, got, "unsealed")
 	assert.NotContains(t, got, "Initialized At")
+}
+
+// A sealed barrier answers only that it is sealed and initialized. Both
+// facts reach the reader, and the strategy stays empty.
+func TestFormatBarrierStatusResponse_SealedAndInitialized(t *testing.T) {
+	resp := &qrdbtransport.BarrierStatusResponse{Sealed: true, Initialized: true}
+
+	var jsonBuf bytes.Buffer
+	require.NoError(t, formatBarrierStatusResponse(resp, "json", &jsonBuf))
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(jsonBuf.Bytes(), &got))
+	assert.Equal(t, true, got["sealed"])
+	assert.Equal(t, true, got["initialized"])
+	assert.Equal(t, "", got["strategy"])
+	assert.Equal(t, "", got["initialized_at"])
+
+	var tableBuf bytes.Buffer
+	require.NoError(t, formatBarrierStatusResponse(resp, "table", &tableBuf))
+	assert.Regexp(t, `(?m)^State:\s+sealed$`, tableBuf.String())
+	assert.Regexp(t, `(?m)^Initialized:\s+true$`, tableBuf.String())
+	assert.NotContains(t, tableBuf.String(), "Initialized At")
 }

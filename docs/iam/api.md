@@ -318,7 +318,7 @@ Authorization: Bearer <access_token>
 Response:
 ```json
 {
-  "sub": "user_abc123",
+  "sub": "alice",
   "name": "Alice Smith",
   "email": "alice@acme.com",
   "email_verified": true,
@@ -327,6 +327,9 @@ Response:
   "groups": ["Developers", "Team Leads"]
 }
 ```
+
+`sub` is the `sub` claim of the presented token: the username for the bearer of
+a unified login, the user ID for a token of the authorization-code flow.
 
 `roles` carries the IDs of the roles the user is bound to; `groups` carries
 those roles' names. An account holds no group list of its own.
@@ -618,6 +621,11 @@ DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/roles/{role}
 
 ### Roles
 
+A role call is decided for the caller by go-qrdb's own permission: listing asks
+`roles:list`, reading one `roles:read`, creating and reconciling `roles:create`,
+updating `roles:update`. A caller grants a role only permissions it holds
+itself. Deleting a role asks `tenants:delete`.
+
 **List Roles**
 ```
 GET /api/v1/tenants/{tenant_id}/roles
@@ -647,7 +655,7 @@ custom roles are left untouched. It is the ONLY path that can re-permission a
 built-in role — every ordinary update refuses one — and it is idempotent, so a
 converged tenant reports no changed roles and nothing is written.
 
-Authorization is the role-CREATE grant, deliberately: a dedicated
+Authorization is the role-CREATE grant (`roles:create`), deliberately: a dedicated
 `roles:reconcile` verb would be absent from every role seeded before it existed,
 so nobody would hold the grant needed to repair that exact absence.
 

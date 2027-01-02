@@ -144,7 +144,7 @@ func TestTenantLift_AppDeleteIsAuthorizedInTheNamedTenant(t *testing.T) {
 			authz:         &scopeAuthorizerStub{err: errors.New(denyText)},
 			wantStatus:    http.StatusForbidden,
 			wantStored:    true,
-			wantDecisions: 1,
+			wantDecisions: 2, // the second is tenants:delete:cross, denied too
 		},
 		{
 			name:          "the named tenant allows",
@@ -182,6 +182,10 @@ func TestTenantLift_AppDeleteIsAuthorizedInTheNamedTenant(t *testing.T) {
 			require.Len(t, decisions, tc.wantDecisions)
 			assert.Equal(t, scopeDecision{tenant: liftTenant, resource: spec.Resource, action: spec.Action}, decisions[0],
 				"the route's own permission, with the URL's tenant as the target")
+			if len(decisions) == 2 {
+				assert.Equal(t, scopeDecision{tenant: systemTenantID(t), resource: spec.Resource, action: spec.Action + ":cross"},
+					decisions[1], "the cross-tenant form, asked in the system tenant")
+			}
 		})
 	}
 }

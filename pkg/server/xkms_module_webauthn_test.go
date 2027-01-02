@@ -24,6 +24,7 @@ import (
 	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/webauthnstores"
 )
 
 // newTestWebAuthnFactory builds a relying-party factory over the zero-value
@@ -70,7 +71,7 @@ func TestXKMSModuleWebAuthnDecorator_RefusesUntilBound(t *testing.T) {
 		t.Fatalf("xkmsModuleWebAuthnCredentialStoreDecorator: %v", err)
 	}
 
-	inner := xkmswebauthn.NewMemoryCredentialStore()
+	inner := webauthnstores.NewStores(t).Credentials
 	decorated := decorate(inner)
 	if decorated == nil {
 		t.Fatal("decorator returned nil for a valid store")

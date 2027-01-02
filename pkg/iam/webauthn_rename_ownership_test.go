@@ -14,18 +14,17 @@
 package iam
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"slices"
 	"sort"
-	"strings"
-	"sync"
 	"testing"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/webauthnstores"
 )
 
 // =============================================================================
@@ -46,288 +45,6 @@ import (
 // credentials, and the old address resolves to nothing.
 // =============================================================================
 
-// renameTestUserClient is an in-memory qrdbtransport.UserClient. It implements
-// the two behaviours the adapter depends on: an email lookup scoped to the
-// tenant, and an UpdateUser that MOVES that email index with the record, which
-// is what qrdb's own store does (pkg/user: TestUpdateUser_MovesTheEmailIndex).
-type renameTestUserClient struct {
-	mu     sync.Mutex
-	nextID uint64
-	users  map[uint64]*qrdbtransport.User
-}
-
-func newRenameTestUserClient() *renameTestUserClient {
-	return &renameTestUserClient{nextID: 1, users: map[uint64]*qrdbtransport.User{}}
-}
-
-// renameTestUserNotFoundError is the absent-record signal.
-//
-// IT IS THE TYPED qrdb ERROR, not a bare one with the right words in it. Until
-// xkms v0.12 its isUserNotFound also accepted any message CONTAINING "not
-// found", and this fake leaned on that; v0.12 replaced the substring match with
-// errors.As on *qrdbtransport.UserNotFoundError and *KeyNotFoundError, keeping
-// only a narrow prefix fallback for messages carried inside a *RequestError.
-// That is the better contract — a real qrdb returns the typed error — and it
-// makes an untyped stand-in unfaithful rather than merely loose.
-type renameTestUserNotFoundError struct{ lookup string }
-
-func (e *renameTestUserNotFoundError) Error() string {
-	return (&qrdbtransport.UserNotFoundError{Lookup: e.lookup}).Error()
-}
-
-// Unwrap hands classifiers the typed error this fake stands in for, so
-// errors.As finds it exactly as it would against a real qrdb.
-func (e *renameTestUserNotFoundError) Unwrap() error {
-	return &qrdbtransport.UserNotFoundError{Lookup: e.lookup}
-}
-
-// renameTestUnsupportedError reports a UserClient verb this fake does not
-// serve. The adapter under test never calls one; a test that starts to gets a
-// named failure instead of a silent zero value.
-type renameTestUnsupportedError struct{ Op string }
-
-func (e *renameTestUnsupportedError) Error() string {
-	return "renameTestUserClient: unsupported operation: " + e.Op
-}
-
-func (c *renameTestUserClient) CreateUser(_ context.Context, req *qrdbtransport.CreateUserRequest) (*qrdbtransport.User, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	id := c.nextID
-	c.nextID++
-	user := &qrdbtransport.User{
-		ID:        id,
-		Username:  req.Username,
-		Email:     req.Email,
-		Name:      req.Name,
-		TenantID:  req.TenantID,
-		Lifecycle: string(LifecycleActive),
-	}
-	c.users[id] = user
-	return cloneRenameTestUser(user), nil
-}
-
-func (c *renameTestUserClient) GetUser(_ context.Context, id uint64) (*qrdbtransport.User, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	user, ok := c.users[id]
-	if !ok {
-		return nil, &renameTestUserNotFoundError{}
-	}
-	return cloneRenameTestUser(user), nil
-}
-
-func (c *renameTestUserClient) GetUserByUsername(_ context.Context, tenantID, username string) (*qrdbtransport.User, error) {
-	return c.lookup(tenantID, func(u *qrdbtransport.User) bool { return u.Username == username })
-}
-
-func (c *renameTestUserClient) GetUserByEmail(_ context.Context, tenantID, email string) (*qrdbtransport.User, error) {
-	return c.lookup(tenantID, func(u *qrdbtransport.User) bool {
-		return strings.EqualFold(u.Email, email)
-	})
-}
-
-func (c *renameTestUserClient) GetUserByCertThumbprint(context.Context, string) (*qrdbtransport.User, error) {
-	return nil, &renameTestUserNotFoundError{}
-}
-
-func (c *renameTestUserClient) AddCertBinding(context.Context, uint64, string, int64) (*qrdbtransport.User, error) {
-	return nil, &renameTestUnsupportedError{Op: "AddCertBinding"}
-}
-
-func (c *renameTestUserClient) RemoveCertBinding(context.Context, uint64, string) (*qrdbtransport.User, error) {
-	return nil, &renameTestUnsupportedError{Op: "RemoveCertBinding"}
-}
-
-func (c *renameTestUserClient) UpdateUser(_ context.Context, req *qrdbtransport.UpdateUserRequest) (*qrdbtransport.User, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	user, ok := c.users[req.ID]
-	if !ok {
-		return nil, &renameTestUserNotFoundError{}
-	}
-	if req.Username != "" {
-		user.Username = req.Username
-	}
-	if req.Email != "" {
-		user.Email = req.Email
-	}
-	if req.Name != "" {
-		user.Name = req.Name
-	}
-	return cloneRenameTestUser(user), nil
-}
-
-func (c *renameTestUserClient) DeleteUser(_ context.Context, id uint64) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.users, id)
-	return nil
-}
-
-func (c *renameTestUserClient) ListUsers(_ context.Context, req *qrdbtransport.ListUsersRequest) (*qrdbtransport.ListUsersResponse, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	out := make([]*qrdbtransport.User, 0, len(c.users))
-	for _, user := range c.users {
-		if req.TenantID == "" || user.TenantID == req.TenantID {
-			out = append(out, cloneRenameTestUser(user))
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return &qrdbtransport.ListUsersResponse{Users: out, Total: len(out)}, nil
-}
-
-func (c *renameTestUserClient) EnableUser(_ context.Context, id uint64) error {
-	return c.setLifecycle(id, LifecycleActive)
-}
-
-func (c *renameTestUserClient) DisableUser(_ context.Context, id uint64) error {
-	return c.setLifecycle(id, LifecycleDisabled)
-}
-
-func (c *renameTestUserClient) setLifecycle(id uint64, state Lifecycle) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	user, ok := c.users[id]
-	if !ok {
-		return &renameTestUserNotFoundError{}
-	}
-	user.Lifecycle = string(state)
-	return nil
-}
-
-func (c *renameTestUserClient) lookup(tenantID string, match func(*qrdbtransport.User) bool) (*qrdbtransport.User, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, user := range c.users {
-		if tenantID != "" && user.TenantID != tenantID {
-			continue
-		}
-		if match(user) {
-			return cloneRenameTestUser(user), nil
-		}
-	}
-	return nil, &renameTestUserNotFoundError{}
-}
-
-// cloneRenameTestUser hands out a copy, so a caller mutating the record it read
-// cannot rewrite the store behind its own back.
-func cloneRenameTestUser(u *qrdbtransport.User) *qrdbtransport.User {
-	clone := *u
-	return &clone
-}
-
-var _ qrdbtransport.UserClient = (*renameTestUserClient)(nil)
-
-// renameTestKV is an in-memory qrdbtransport.KVClient. A missing key reports
-// *qrdbtransport.KeyNotFoundError, which is the typed signal xkms's adapter
-// classifies as "absent" — anything else it treats as a store failure.
-type renameTestKV struct {
-	mu   sync.Mutex
-	data map[string][]byte
-}
-
-func newRenameTestKV() *renameTestKV { return &renameTestKV{data: map[string][]byte{}} }
-
-func (k *renameTestKV) Put(_ context.Context, key string, value []byte, _ ...qrdbtransport.WriteOption) error {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	k.data[key] = append([]byte(nil), value...)
-	return nil
-}
-
-func (k *renameTestKV) Get(_ context.Context, key string, _ ...qrdbtransport.ReadOption) ([]byte, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	value, ok := k.data[key]
-	if !ok {
-		return nil, &qrdbtransport.KeyNotFoundError{Key: key}
-	}
-	return append([]byte(nil), value...), nil
-}
-
-func (k *renameTestKV) Delete(_ context.Context, key string, _ ...qrdbtransport.WriteOption) error {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	delete(k.data, key)
-	return nil
-}
-
-func (k *renameTestKV) List(_ context.Context, prefix string, _ ...qrdbtransport.ReadOption) ([]string, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	keys := make([]string, 0, len(k.data))
-	for key := range k.data {
-		if strings.HasPrefix(key, prefix) {
-			keys = append(keys, key)
-		}
-	}
-	sort.Strings(keys)
-	return keys, nil
-}
-
-func (k *renameTestKV) Scan(_ context.Context, prefix string, _ ...qrdbtransport.ReadOption) (map[string][]byte, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	out := map[string][]byte{}
-	for key, value := range k.data {
-		if strings.HasPrefix(key, prefix) {
-			out[key] = append([]byte(nil), value...)
-		}
-	}
-	return out, nil
-}
-
-func (k *renameTestKV) Exists(_ context.Context, key string, _ ...qrdbtransport.ReadOption) (bool, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	_, ok := k.data[key]
-	return ok, nil
-}
-
-// PutIfAbsent stores value only when key is unset: the guarded create the
-// go-xkms WebAuthn adapter claims a credential ID with.
-func (k *renameTestKV) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if _, ok := k.data[key]; ok {
-		return false, nil
-	}
-	k.data[key] = append([]byte(nil), value...)
-	return true, nil
-}
-
-// CompareAndSwap replaces key's value only when it still equals expected:
-// the guarded update the adapter writes credential counters with.
-func (k *renameTestKV) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	current, ok := k.data[key]
-	if !ok || !bytes.Equal(current, expected) {
-		return false, nil
-	}
-	k.data[key] = append([]byte(nil), next...)
-	return true, nil
-}
-
-// CompareAndDelete removes key only when it still equals expected.
-func (k *renameTestKV) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	current, ok := k.data[key]
-	if !ok || !bytes.Equal(current, expected) {
-		return false, nil
-	}
-	delete(k.data, key)
-	return true, nil
-}
-
-var (
-	_ qrdbtransport.KVClient        = (*renameTestKV)(nil)
-	_ qrdbtransport.GuardedKVClient = (*renameTestKV)(nil)
-)
-
 // =============================================================================
 // Fixture
 // =============================================================================
@@ -338,7 +55,7 @@ var (
 type renameFixture struct {
 	mgr     *XKMSWebAuthnManager
 	creds   xkmssdk.WebAuthnCredentialStore
-	users   *renameTestUserClient
+	users   *webauthnstores.UserClient
 	factors *reapableFactorClient
 	userID  uint64
 }
@@ -349,16 +66,8 @@ type renameFixture struct {
 func newRenameFixture(t *testing.T, email, displayName string) *renameFixture {
 	t.Helper()
 
-	userClient := newRenameTestUserClient()
-	kv := newRenameTestKV()
-	users, creds, err := xkmssdk.NewWebAuthnQRDBUserStoreAdapter(xkmssdk.WebAuthnQRDBUserStoreOptions{
-		Users:    userClient,
-		KV:       kv,
-		TenantID: testWriteThroughTenant,
-	})
-	if err != nil {
-		t.Fatalf("NewWebAuthnQRDBUserStoreAdapter: %v", err)
-	}
+	stores := webauthnstores.NewTenantStores(t, testWriteThroughTenant)
+	userClient, users, creds := stores.UserClient, stores.Users, stores.Credentials
 
 	created, err := users.Create(context.Background(), email, displayName)
 	if err != nil {
@@ -486,7 +195,9 @@ func (f *renameFixture) offeredCredentialIDs(t *testing.T, email string) []strin
 
 // factorCredentialIDs returns the credential ids of the qrdb fido2 login
 // factors enrolled for the account's USER ID — the records the unified login
-// ceremony resolves an assertion against.
+// ceremony resolves an assertion against. The factor stores the raw
+// credential-ID bytes (maintainer decision 2026-12-11), so each is encoded in
+// base64url, the form the enrollment reports.
 func (f *renameFixture) factorCredentialIDs(t *testing.T) []string {
 	t.Helper()
 	resp, err := f.factors.ListAuthFactors(context.Background(), &qrdbtransport.AuthFactorListRequest{UserID: f.userID})
@@ -495,7 +206,7 @@ func (f *renameFixture) factorCredentialIDs(t *testing.T) []string {
 	}
 	ids := make([]string, 0, len(resp.Factors))
 	for _, factor := range resp.Factors {
-		ids = append(ids, string(factor.Credential))
+		ids = append(ids, base64.RawURLEncoding.EncodeToString(factor.Credential))
 	}
 	sort.Strings(ids)
 	return ids

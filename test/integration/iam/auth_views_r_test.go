@@ -43,30 +43,31 @@ type pivUser struct {
 // forms): go-qrdb places it on none of its five built-in roles, so the
 // quicbaas module grants it to Admin (pkg/apimodule/module_grants.go,
 // registerRoleGrants). The permission is self-scoped, so the view checks
-// subjects of tenantID only. The user is created and bound by the system
-// admin through the tenant lift, then logs in once; tenantID's deletion
-// removes it. The view holds no gRPC connection, so closing it is a no-op.
+// subjects of tenantID only. The user is created and bound by the tenant's own
+// admin, then logs in once; tenantID's deletion removes it. The view holds no gRPC connection, so closing it is a no-op.
 func (tc *testCluster) asResolver(t *testing.T, tenantID string) *testCluster {
 	t.Helper()
 	user := enrollPIVUser(t, tc, tenantID, "resolver", builtInRoleID(t, tenantID, qrdbsdk.RoleNameAdmin))
 	return pivUserView(t, tc, user)
 }
 
-// enrollPIVUser has the system admin create a PIV user named after label in
-// tenantID and binds a fixture-CA client certificate to it through the invite
-// flow. The user holds no role.
+// enrollPIVUser has tenantID's own admin (asTenantAdmin, which provisions a
+// tenant that is not shared) create a PIV user named after label with the role
+// roleID, and binds a fixture-CA client certificate to it through the invite
+// flow.
 func enrollPIVUser(t *testing.T, tc *testCluster, tenantID, label, roleID string) pivUser {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
 
 	// The certificate's tenant-scoped SPIFFE SAN is what PIV login resolves
-	// the tenant from; its email and common name name this user.
+	// the tenant from; its common name is the username.
 	email := fmt.Sprintf("%s-user-%s@integration.test", label, tenantID)
+	username := generateUniqueUsername()
 	authority, err := helpers.FixtureAuthority(ctx)
 	require.NoError(t, err, "fixture CA for the %s user", label)
 	issued, err := authority.IssueClient(ctx, certfixture.ClientFixture{
-		CommonName:   email,
+		CommonName:   username,
 		Email:        email,
 		TenantID:     tenantID,
 		ValidityDays: 1,
@@ -77,9 +78,9 @@ func enrollPIVUser(t *testing.T, tc *testCluster, tenantID, label, roleID string
 		ID          string `json:"id"`
 		InviteToken string `json:"invite_token"`
 	}
-	require.NoError(t, tc.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), map[string]interface{}{
+	require.NoError(t, tc.asTenantAdmin(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), map[string]interface{}{
 		"email":        email,
-		"username":     generateUniqueUsername(),
+		"username":     username,
 		"name":         label + " test user",
 		"enabled":      true,
 		"auth_methods": []string{"piv"},

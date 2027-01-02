@@ -46,7 +46,8 @@ func writeBootstrapPIVCert(t *testing.T) (path, thumbprint string) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	now := time.Now()
-	certPEM := mustIssueSelfSignedCert(t, key, "break-glass-admin", now.Add(-time.Hour), now.Add(24*time.Hour))
+	certPEM := mustIssueSelfSignedCert(t, key, "break-glass-admin", now.Add(-time.Hour), now.Add(24*time.Hour),
+		asSystemUser("break-glass-admin"))
 
 	block, _ := pem.Decode(certPEM)
 	require.NotNil(t, block, "cert PEM must decode")

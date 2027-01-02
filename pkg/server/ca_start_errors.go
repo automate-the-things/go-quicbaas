@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"strings"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmsacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 
@@ -121,7 +122,7 @@ func (st caStore) configured(ctx context.Context) (caStoreLookup, error) {
 			continue
 		}
 		item := caStoreItem{kind: "key", identity: cn}
-		attrs, backend, err := st.keyBackend(id)
+		attrs, backend, err := st.keyBackend(ctx, id)
 		if err != nil {
 			return caStoreLookup{}, fmt.Errorf("look up the %s: %w", item, err)
 		}
@@ -143,8 +144,8 @@ func (st caStore) configured(ctx context.Context) (caStoreLookup, error) {
 
 // keyBackend returns the key attributes of an identity and the backend its
 // key is kept in.
-func (st caStore) keyBackend(id *xkmssdk.TrustedCAIdentity) (*xkmssdk.KeyAttributes, xkmssdk.ServiceBackend, error) {
-	attrs, err := id.ToKeyAttributes()
+func (st caStore) keyBackend(ctx context.Context, id *xkmssdk.TrustedCAIdentity) (*xkmssdk.KeyAttributes, xkmssdk.ServiceBackend, error) {
+	attrs, err := id.ToKeyAttributes(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -232,7 +233,7 @@ func (st caStore) verifySigners(ctx context.Context, certs map[string]*x509.Cert
 	for i := range st.identities {
 		id := &st.identities[i]
 		cn := id.Subject.CommonName
-		attrs, backend, err := st.keyBackend(id)
+		attrs, backend, err := st.keyBackend(ctx, id)
 		if err != nil {
 			return fmt.Errorf("look up the key backend of %q: %w", cn, err)
 		}
@@ -300,7 +301,7 @@ func (st caStore) strayKeys(ctx context.Context, configured map[string]bool) ([]
 	caKeyTypes := make(map[xkmssdk.KeyType]bool)
 	backends := make(map[xkmssdk.StoreType]xkmssdk.ServiceBackend)
 	for i := range st.identities {
-		attrs, backend, err := st.keyBackend(&st.identities[i])
+		attrs, backend, err := st.keyBackend(ctx, &st.identities[i])
 		if err != nil {
 			return nil, fmt.Errorf("look up the key backend of %q: %w", st.identities[i].Subject.CommonName, err)
 		}
@@ -361,6 +362,28 @@ func unescapeStoreID(id string) string {
 		return id
 	}
 	return name
+}
+
+// certStoreIDs returns the certIDs of a caStore over certs: it lists the name
+// the store keeps each certificate under (its Common Name, or the SPKI
+// thumbprint of a certificate without one), escaped as unescapeStoreID
+// expects. A certificate the store cannot read fails the listing.
+func certStoreIDs(certs xkmssdk.CertStore) func(context.Context) ([]string, error) {
+	return func(context.Context) ([]string, error) {
+		held, err := certs.ListCertificates()
+		if err != nil {
+			return nil, err
+		}
+		ids := make([]string, 0, len(held))
+		for _, cert := range held {
+			name := cert.Subject.CommonName
+			if name == "" {
+				name = qrdbsdk.ComputeSPKIThumbprint(cert)
+			}
+			ids = append(ids, url.PathEscape(name))
+		}
+		return ids, nil
+	}
 }
 
 // isCertNotFound reports whether a certificate lookup failed only because

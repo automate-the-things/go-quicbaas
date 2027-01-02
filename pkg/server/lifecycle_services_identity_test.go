@@ -195,7 +195,7 @@ func TestContainerLauncher_WorkloadIdentityAuthenticatesSecretsRead(t *testing.T
 	}
 	clientCAs := x509.NewCertPool()
 	clientCAs.AddCert(caCert)
-	want := grants.SPIFFEID(trustDomain, m)
+	want := grants.SPIFFEID(m)
 	api := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
 			http.Error(w, "unauthenticated", http.StatusUnauthorized)

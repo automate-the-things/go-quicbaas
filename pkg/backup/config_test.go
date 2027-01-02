@@ -432,10 +432,8 @@ func TestConfig_StorageConfig(t *testing.T) {
 	config := &Config{
 		StorageBackend: "s3",
 		StorageConfig: map[string]string{
-			"bucket":     "my-bucket",
-			"region":     "us-east-1",
-			"access_key": "key",
-			"secret_key": "secret",
+			"bucket": "my-bucket",
+			"region": "us-east-1",
 		},
 	}
 

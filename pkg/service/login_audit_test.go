@@ -145,7 +145,7 @@ func TestLoginService_FinishLogin_SuccessReportsNothing(t *testing.T) {
 
 	if _, err := svc.FinishLogin(context.Background(), &qrdbtransport.FinishLoginRequest{
 		Type:      qrdbtransport.FactorTypeFIDO2,
-		LookupKey: []byte("k"),
+		LookupKey: []byte("aw"),
 	}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestLoginService_FinishLogin_RefreshFailureReportsVerifiedRejection(t *test
 
 	if _, err := svc.FinishLogin(context.Background(), &qrdbtransport.FinishLoginRequest{
 		Type:      qrdbtransport.FactorTypeFIDO2,
-		LookupKey: []byte("k"),
+		LookupKey: []byte("aw"),
 	}); err == nil {
 		t.Fatal("expected the refresh failure to reject the login")
 	}
@@ -251,7 +251,7 @@ func TestLoginService_RejectionWithoutAuditorIsSafe(t *testing.T) {
 
 	if _, err := svc.FinishLogin(context.Background(), &qrdbtransport.FinishLoginRequest{
 		Type:      qrdbtransport.FactorTypeFIDO2,
-		LookupKey: []byte("k"),
+		LookupKey: []byte("aw"),
 	}); err == nil {
 		t.Fatal("expected the rejection to be returned")
 	}

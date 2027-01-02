@@ -56,7 +56,11 @@ func (s *OrchestratorServer) handleNodeRestartReport(
 	if event.NodeRestart != nil {
 		report.RunID = event.NodeRestart.RunID
 	}
-	if cert := verifiedPeerCertFromGRPC(ctx); cert != nil {
+	cert, err := verifiedPeerCertFromGRPC(ctx)
+	if err != nil {
+		return refuse(err)
+	}
+	if cert != nil {
 		report.NodePrincipal = cert.Subject.CommonName
 		report.NodeKey = qrdbsdk.ComputeSPKIThumbprint(cert)
 	}

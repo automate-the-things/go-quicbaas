@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
 )
@@ -101,7 +102,7 @@ func TestEmbeddingAdminTools_RealAuthorizer(t *testing.T) {
 				if err := authorizeEmbeddingAdminTool(t, svc, tool, "tenant-a", "tenant-a"); err == nil {
 					t.Errorf("%s admits a %s-only caller in its own tenant", tool, grant)
 				}
-				if err := authorizeEmbeddingAdminTool(t, svc, tool, tenant.SystemTenantID, tenant.SystemTenantID); err == nil {
+				if err := authorizeEmbeddingAdminTool(t, svc, tool, qrdbsdk.SystemTenantID, qrdbsdk.SystemTenantID); err == nil {
 					t.Errorf("%s admits a %s-only caller in the system tenant", tool, grant)
 				}
 			}
@@ -114,10 +115,10 @@ func TestEmbeddingAdminTools_RealAuthorizer(t *testing.T) {
 			if err := authorizeEmbeddingAdminTool(t, holder, tool, "tenant-a", "tenant-b"); err == nil {
 				t.Errorf("%s admits a tenant identity holding %s in another tenant", tool, shared)
 			}
-			if err := authorizeEmbeddingAdminTool(t, holder, tool, tenant.SystemTenantID, tenant.SystemTenantID); err != nil {
+			if err := authorizeEmbeddingAdminTool(t, holder, tool, qrdbsdk.SystemTenantID, qrdbsdk.SystemTenantID); err != nil {
 				t.Errorf("%s refuses a system-tenant caller holding %s: %v", tool, shared, err)
 			}
-			if err := authorizeEmbeddingAdminTool(t, embeddingFailingRoleServicer{}, tool, tenant.SystemTenantID, tenant.SystemTenantID); err == nil {
+			if err := authorizeEmbeddingAdminTool(t, embeddingFailingRoleServicer{}, tool, qrdbsdk.SystemTenantID, qrdbsdk.SystemTenantID); err == nil {
 				t.Errorf("%s admits a caller whose roles failed to resolve", tool)
 			}
 		})

@@ -118,7 +118,7 @@ func TestTPMPolicy_GRPC_EveryVerbReachesKeystoreService(t *testing.T) {
 		req    interface{}
 	}{
 		{"TPMPolicyCreate", &xkmstransport.TPMPolicyCreateRequest{Name: "policy-a"}},
-		{"TPMPolicyUpdate", named},
+		{"TPMPolicyUpdate", &xkmstransport.TPMPolicyUpdateRequest{Name: "policy-a"}},
 		{"TPMPolicyRevoke", named},
 		{"TPMPolicyVerify", named},
 		{"TPMPolicyDelete", &xkmstransport.TPMPolicyDeleteRequest{Name: "policy-a"}},

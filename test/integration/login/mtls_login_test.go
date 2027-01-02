@@ -134,6 +134,8 @@ func TestUnifiedLogin_MTLS_AcrossTransports(t *testing.T) {
 			"mtls factor enrollment must succeed or already exist, got: %v", eerr)
 	}
 
+	admin := resolveEnrolledAdmin(ctx, t, enrollClient, transportREST)
+
 	var (
 		firstSubject string
 		firstTenant  string
@@ -169,7 +171,7 @@ func TestUnifiedLogin_MTLS_AcrossTransports(t *testing.T) {
 			require.NoError(t, lerr, "[%s] mTLS unified login must succeed", tr)
 
 			require.NotEmpty(t, res.bearer, "[%s] login must mint a bearer", tr)
-			require.NotEmpty(t, res.subject, "[%s] login must resolve a subject", tr)
+			require.Equal(t, userIDString(admin), res.subject, "[%s] login must resolve the enrolled user's ID", tr)
 			require.Equal(t, systemTenantID, res.tenant, "[%s] resolved tenant must be the system tenant", tr)
 
 			// Cross-transport identity parity.
@@ -184,10 +186,11 @@ func TestUnifiedLogin_MTLS_AcrossTransports(t *testing.T) {
 			}
 
 			// The bearer's JWT claims must encode the resolved identity.
-			jwtSub, jwtTenant, jerr := jwtSubject(res.bearer)
+			_, jwtUID, jwtTenant, jerr := jwtSubject(res.bearer)
 			require.NoError(t, jerr, "[%s] bearer must be a decodable JWT", tr)
-			require.Equal(t, res.subject, jwtSub,
-				"[%s] JWT sub must match the resolved login subject", tr)
+			require.Equal(t, res.subject, jwtUID,
+				"[%s] JWT uid must match the resolved login subject", tr)
+			requireBearerNamesUser(t, res.bearer, admin, tr)
 			if jwtTenant != "" {
 				require.Equal(t, res.tenant, jwtTenant,
 					"[%s] JWT tenant claim must match the resolved tenant", tr)

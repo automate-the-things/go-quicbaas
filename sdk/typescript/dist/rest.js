@@ -13,7 +13,7 @@
 import { promptPath, promptScopeQuery } from './prompts.js';
 import { parseJSONPreservingLargeIntegers } from './json.js';
 import { adoptPage, appendCSVParam, appendListParam, appendPageParams, } from './page.js';
-import { APIError, ConnectionError, NotConnectedError, DeployNotSupportedError, SSHError, SSHNotFoundError, SSHDuplicateError, SSHInvalidError, SSHUnavailableError, SSHServerError, SSHHostMismatchError, } from './errors.js';
+import { APIError, BarrierShareRequiresTLSError, ConnectionError, NotConnectedError, DeployNotSupportedError, SSHError, SSHNotFoundError, SSHDuplicateError, SSHInvalidError, SSHUnavailableError, SSHServerError, SSHHostMismatchError, } from './errors.js';
 import { requireTLSForSOPIN } from './so_pin.js';
 // API base path for all orchestrator endpoints.
 const API_PREFIX = '/api/v1/orchestrator';
@@ -4679,23 +4679,27 @@ export class RestBarrierClient {
             body: JSON.stringify({ so_pin: req?.so_pin }),
         });
     }
-    async unsealWithShare(req) {
-        return this.http.fetchJSON('/api/v1/barrier/shamir/unseal-share', {
+    // quorumBegin and quorumSubmit post to the go-qrdb wire mount. A sealed node
+    // accepts both.
+    async quorumBegin(req) {
+        return this.http.fetchJSON('/v1/barrier/quorum/begin', {
             method: 'POST',
             body: JSON.stringify(req),
         });
     }
-    async unsealWithShares(req) {
-        await this.http.fetchVoid('/api/v1/barrier/shamir/unseal-shares', {
+    // The share is plaintext in the body, so a non-TLS endpoint is refused
+    // before any request, loopback included.
+    async quorumSubmit(req) {
+        if (!this.baseUrl.startsWith('https://')) {
+            throw new BarrierShareRequiresTLSError('rest');
+        }
+        return this.http.fetchJSON('/v1/barrier/quorum/submit', {
             method: 'POST',
-            body: JSON.stringify(req),
-        });
-    }
-    async rekey(req) {
-        requireTLSForSOPIN('rest', this.baseUrl, req.so_pin);
-        return this.http.fetchJSON('/api/v1/barrier/rekey', {
-            method: 'POST',
-            body: JSON.stringify(req),
+            body: JSON.stringify({
+                ...req,
+                response: bytesToBase64(req.response),
+                share: bytesToBase64(req.share),
+            }),
         });
     }
     async generateRecoveryKeys(req) {
@@ -4705,23 +4709,11 @@ export class RestBarrierClient {
             body: JSON.stringify(req),
         });
     }
-    async recoverWithKeys(req) {
-        await this.http.fetchVoid('/api/v1/barrier/recovery/recover', {
-            method: 'POST',
-            body: JSON.stringify(req),
-        });
-    }
     async deleteRecoveryKeys() {
         await this.http.fetchVoid('/api/v1/barrier/recovery', { method: 'DELETE' });
     }
     async recoveryStatus() {
         return this.http.fetchJSON('/api/v1/barrier/recovery/status');
-    }
-    async generateRootToken(req) {
-        return this.http.fetchJSON('/api/v1/barrier/root-token', {
-            method: 'POST',
-            body: JSON.stringify(req),
-        });
     }
     // enableEncryption posts to the go-qrdb wire mount, whose body is the
     // canonical transport.BarrierEnableEncryptionRequest: tenant_id there

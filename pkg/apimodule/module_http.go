@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 )
@@ -45,7 +46,10 @@ import (
 // mounts matched the bare path by dispatching it as "/", and the unified
 // server's flat registrar needs the alias spelled out to preserve that
 // contract.
-func (m *Module) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
+//
+// Every route runs with the client certificate resolved to its verified chain
+// (withResolvedChain), and refuses a certificate that does not resolve.
+func (m *Module) RegisterHTTP(r *qrdbserver.ModuleHTTPRegistrar) {
 	if m.resolveREST == nil {
 		return
 	}
@@ -66,14 +70,17 @@ func (m *Module) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
 	}
 
 	register := func(method, pattern string, lead restapi.RouteSpec, h http.HandlerFunc) {
+		resolved := func(next http.HandlerFunc) http.HandlerFunc {
+			return withResolvedChain(next, m.resolveIssuerVerifier)
+		}
 		switch lead.Auth {
 		case restapi.RouteAuthPublic:
-			r.HandlePublic(method, pattern, h)
+			r.HandlePublic(method, pattern, resolved(h))
 		case restapi.RouteAuthSession:
-			r.Handle(method, pattern, qrdbsdk.PermissionIdentityGated, h)
+			r.Handle(method, pattern, qrdbsdk.PermissionIdentityGated, resolved(h))
 		default:
 			perm := qrdbsdk.Permission(lead.Resource + ":" + lead.Action)
-			r.Handle(method, pattern, perm, m.securityOfficerHTTP(perm, h))
+			r.Handle(method, pattern, perm, resolved(m.securityOfficerHTTP(perm, h)))
 		}
 	}
 
@@ -96,7 +103,7 @@ func (m *Module) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
 // Compile-time proof the module implements qrdb's authentication fallback:
 // the unified server consults it when its own authenticators produce no
 // identity for a request on one of the module's non-public routes.
-var _ qrdbsdk.ModuleAuthFallback = (*Module)(nil)
+var _ qrdbserver.ModuleAuthFallback = (*Module)(nil)
 
 // AuthenticateHTTP authenticates a request with quicbaas's platform-token
 // (OIDC JWT/DPoP) session-vehicle chain (Server.AuthenticateHTTP,
@@ -104,7 +111,14 @@ var _ qrdbsdk.ModuleAuthFallback = (*Module)(nil)
 // after its own authenticators found no identity; the returned identity is
 // finalized and authorized by qrdb's single enrichment + authorizer path.
 // While the REST engine is still composing, authentication fails closed.
+//
+// A request that presented a client certificate yields no identity here,
+// whether or not the certificate resolves: the certificate decides, and a
+// bearer token never replaces a certificate qrdb's own authenticators refused.
 func (m *Module) AuthenticateHTTP(r *http.Request) (*qrdbsdk.Identity, error) {
+	if r.TLS != nil && (len(r.TLS.PeerCertificates) > 0 || len(r.TLS.VerifiedChains) > 0) {
+		return nil, nil
+	}
 	if m.resolveREST == nil {
 		return nil, &SurfaceComposingError{Surface: "authentication"}
 	}

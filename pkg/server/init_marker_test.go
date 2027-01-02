@@ -273,17 +273,22 @@ func TestBuildDataPlaneBarrierService_MarkerNoneRoundTrip(t *testing.T) {
 	cfg.Seal.StrategyExplicit = false
 	writeTestInitMarker(t, cfg.Storage.DataDir, "none", 0, 0)
 
-	svc, _, _, closer, err := buildDataPlaneBarrierService(cfg, nil)
+	svc, barrier, _, closer, err := buildDataPlaneBarrierService(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, svc)
+	require.NotNil(t, barrier)
 	require.NotNil(t, closer)
 	defer func() { require.NoError(t, closer.Close()) }()
 
 	ctx := t.Context()
 
-	// Empty-secret initialize succeeds ONLY for the none passthrough strategy.
-	require.NoError(t, svc.BarrierInitialize(ctx, nil),
-		"none strategy must accept an empty secret; software would reject it")
+	// Maintainer decision 2026-12-11: go-quicbaas conforms to go-qrdb
+	// v0.58.7, whose barrier service refuses "barrier init" on the system
+	// barrier (it is brought up by "qrdb init"), so the barrier is
+	// initialized directly. Empty credentials succeed ONLY for the none
+	// passthrough strategy.
+	require.NoError(t, barrier.Initialize(ctx, qrdbsdk.Credentials{}),
+		"none strategy must accept empty credentials; software would reject them")
 
 	info, statusErr := svc.BarrierStatus(ctx)
 	require.NoError(t, statusErr)

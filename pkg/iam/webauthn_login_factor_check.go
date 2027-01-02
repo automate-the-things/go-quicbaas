@@ -74,7 +74,7 @@ func (f *WebAuthnServiceFactory) CheckActiveLoginFactor(ctx context.Context, ten
 			Cause:        &WebAuthnFactoryConfigError{Field: "QRDB"},
 		}
 	}
-	return checkActiveWebAuthnLoginFactor(ctx, f.params.QRDB.UserAuthFactors(), tenantID, userID, credentialID)
+	return checkActiveWebAuthnLoginFactor(ctx, f.tenantClients(tenantID).factors(), tenantID, userID, credentialID)
 }
 
 // checkActiveWebAuthnLoginFactor lists userID's factors in tenantID and

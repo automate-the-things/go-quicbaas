@@ -103,6 +103,24 @@ quicbaas --tls --tls-ca ./ca-chain.crt --tls-cert ./client.crt --tls-key ./clien
          cluster status
 ```
 
+## The cluster CA of the go-qrdb node
+
+The embedded go-qrdb node accepts a client certificate only when its direct
+issuer is the node's cluster CA or the registered CA of the tenant it claims.
+The cluster CA is this server's own platform CA, and it is the only CA accepted
+for any tenant. Nothing is added to the listeners' `ClientCAs` for it, and
+`tls_ca_file` plays no part in it (`pkg/server/qrdb_cluster_ca.go`).
+
+- The node is built with a cluster CA provider (`WithClusterCAKeyProvider`),
+  which holds no CA until `adoptCA` binds the platform CA to it.
+- On a boot with sealing on, go-qrdb wires that provider into the node's client
+  trust itself and reads it on each use.
+- On every other boot the server sets the cluster CA on the node's client trust
+  pool (`SetClusterCA`): when the node is built if a CA is already bound, and
+  each time `adoptCA` binds one.
+- A replaced CA goes through `adoptCA` again, and the provider swaps to it
+  atomically.
+
 ## Raft between nodes
 
 A cluster with more than one node always uses mutual TLS. The first source that

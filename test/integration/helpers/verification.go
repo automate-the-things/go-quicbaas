@@ -30,7 +30,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/id"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
-	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	sdkcluster "github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 )
 
@@ -102,9 +102,9 @@ func WaitForLeaderElection(t *testing.T, cluster *TestCluster, timeout time.Dura
 func VerifyClusterSize(t *testing.T, cluster *TestCluster, expectedSize int) {
 	t.Helper()
 
-	for i, client := range cluster.Clients {
+	for i := range cluster.Clients {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		status, err := client.Cluster().Status(ctx)
+		status, err := cluster.statusClient(i).Cluster().Status(ctx)
 		cancel()
 
 		require.NoError(t, err, "Failed to get cluster status from node %d", i+1)
@@ -122,9 +122,9 @@ func VerifyClusterSize(t *testing.T, cluster *TestCluster, expectedSize int) {
 func VerifyClusterSizeAtLeast(t *testing.T, cluster *TestCluster, minSize int) {
 	t.Helper()
 
-	for i, client := range cluster.Clients {
+	for i := range cluster.Clients {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		status, err := client.Cluster().Status(ctx)
+		status, err := cluster.statusClient(i).Cluster().Status(ctx)
 		cancel()
 
 		require.NoError(t, err, "Failed to get cluster status from node %d", i+1)
@@ -146,9 +146,9 @@ func VerifyLeaderConsistency(t *testing.T, cluster *TestCluster) uint64 {
 	err := Poll(context.Background(), time.Second, 10*time.Second, func(ctx context.Context) (bool, error) {
 		leaders := make(map[string]int) // leaderID -> count
 
-		for i, client := range cluster.Clients {
+		for i := range cluster.Clients {
 			statusCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			status, err := client.Cluster().Status(statusCtx)
+			status, err := cluster.statusClient(i).Cluster().Status(statusCtx)
 			cancel()
 
 			if err != nil {
@@ -554,9 +554,9 @@ func VerifyShardDistribution(t *testing.T, tc *TestCluster, expectedShards []uin
 	// when different nodes hold stale election data.
 	var queryNodeIndex int
 	var queried bool
-	for i, client := range tc.Clients {
+	for i := range tc.Clients {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		status, err := client.Cluster().Status(ctx)
+		status, err := tc.statusClient(i).Cluster().Status(ctx)
 		cancel()
 
 		if err != nil {
@@ -697,9 +697,9 @@ func findMultiLeaderShards(shardMap map[uint64]*ShardInfo) []uint64 {
 func querySingleNodeShardLeaders(t *testing.T, tc *TestCluster, current map[uint64]*ShardInfo) map[uint64]*ShardInfo {
 	t.Helper()
 
-	for i, client := range tc.Clients {
+	for i := range tc.Clients {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		status, err := client.Cluster().Status(ctx)
+		status, err := tc.statusClient(i).Cluster().Status(ctx)
 		cancel()
 
 		if err != nil {
@@ -767,9 +767,9 @@ func WaitForAllShardLeaders(t *testing.T, tc *TestCluster, expectedShards []uint
 		// produced false "shard has no leader" timeouts even though writes
 		// to those shards succeeded. A shard counts as having a leader when
 		// ANY node reports one.
-		for _, client := range tc.Clients {
+		for i := range tc.Clients {
 			statusCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			status, err := client.Cluster().Status(statusCtx)
+			status, err := tc.statusClient(i).Cluster().Status(statusCtx)
 			cancel()
 
 			if err != nil {
@@ -948,138 +948,68 @@ func contains(slice []uint64, val uint64) bool {
 }
 
 // IsStandaloneMode probes the cluster to determine if it is running in
-// standalone/embedded mode (no real Raft consensus). It queries each node's
-// cluster status and checks whether any node reports a leader. If at least one
-// node answers and no answer names a leader, the cluster is considered to be in
-// standalone mode. A node that cannot be reached or returns a status error is
-// skipped, but the test fails when no node answers, or when an answer lists
-// several members and no leader (see standaloneVerdict).
+// standalone/embedded mode (no real Raft consensus): at least one node
+// answers the cluster status and no answer names a leader. A node that cannot
+// be reached or returns a status error is skipped, but the test fails when no
+// node answers, or when an answer lists several members and no leader.
+// standaloneMode decides.
 //
-// The probe acts as the tenant operator, whose Operator role holds
-// admin:status, the permission ClusterStatus requires. A node that refuses
-// the call as unauthenticated or forbidden says nothing about the cluster's
-// mode, so a refusal fails the test instead of answering standalone: a caller
-// that returns early on standalone must never pass because it was refused.
-// It must be called from the test goroutine.
+// The probe acts as the system administrator: ClusterStatus requires
+// admin:topology, which no tenant role opens. An error is not an answer, so a
+// refusal, or a cluster in which no endpoint gave a status, fails the test
+// instead of answering standalone: a caller that returns early on standalone
+// must never pass because it was refused. It must be called from the test
+// goroutine.
 func IsStandaloneMode(t *testing.T, endpoints []string) bool {
 	t.Helper()
 
-	bearer := tenantOperatorAuth.mustBearer(t, GetRESTEndpoints()[0])
-
-	probes := make([]standaloneProbe, 0, len(endpoints))
-	for _, endpoint := range endpoints {
-		client, err := connectToNode(context.Background(), endpoint, 10*time.Second, 1, 500*time.Millisecond,
-			quicbaas.WithAuthToken(bearer))
-		if err != nil {
-			t.Logf("IsStandaloneMode: could not connect to %s: %v", endpoint, err)
-			probes = append(probes, standaloneProbe{endpoint: endpoint, err: fmt.Errorf("connect: %w", err)})
-			continue
-		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		status, err := client.Cluster().Status(ctx)
-		cancel()
-		_ = client.Close()
-
-		if sdkerrors.IsUnauthorized(err) || sdkerrors.IsForbidden(err) {
-			t.Fatalf("IsStandaloneMode: %s refused the tenant operator's cluster status call: %v", endpoint, err)
-		}
-		if err != nil {
-			t.Logf("IsStandaloneMode: cluster status error from %s: %v", endpoint, err)
-			probes = append(probes, standaloneProbe{endpoint: endpoint, err: fmt.Errorf("cluster status: %w", err)})
-			continue
-		}
-
-		// The LeaderID field is a fallback for a member that reports as leader.
-		hasLeader := status.LeaderID != "" && status.LeaderID != "0"
-		for _, member := range status.Members {
-			if member.IsLeader {
-				hasLeader = true
-			}
-		}
-
-		probes = append(probes, standaloneProbe{endpoint: endpoint, hasLeader: hasLeader, members: len(status.Members)})
-		if hasLeader {
-			return false
-		}
+	bearer, err := systemAdminBearers.bearer(t.Context(), GetRESTEndpoints()[0])
+	if err != nil {
+		t.Fatalf("IsStandaloneMode: system administrator bearer: %v", err)
 	}
 
-	standalone, err := standaloneVerdict(probes)
+	standalone, err := standaloneMode(endpoints, func(i int) (*sdkcluster.ClusterStatus, error) {
+		client, err := connectToNode(t.Context(), endpoints[i], 10*time.Second, 1, 500*time.Millisecond,
+			quicbaas.WithAuthToken(bearer))
+		if err != nil {
+			return nil, fmt.Errorf("connect: %w", err)
+		}
+		defer func() { _ = client.Close() }()
+		return probeClusterStatus(t, endpoints[i], client)
+	})
 	if err != nil {
 		t.Fatalf("IsStandaloneMode: %v", err)
 	}
 	return standalone
 }
 
-// standaloneProbe is one node's answer to the cluster status probe.
-type standaloneProbe struct {
-	endpoint  string
-	err       error // connect or status error; nil when the node answered
-	hasLeader bool  // the answer named a leader
-	members   int   // how many members the answer listed
-}
-
-// standaloneVerdict decides from the nodes' answers whether the cluster runs
-// in standalone mode. One answer that names a leader means a cluster. When no
-// answer names one, the cluster is standalone, except in two cases that prove
-// nothing and return an error: no node answered, or an answer lists more than
-// one member, which is a cluster without a quorum.
-func standaloneVerdict(probes []standaloneProbe) (standalone bool, err error) {
-	if len(probes) == 0 {
-		return false, errors.New("no endpoints to probe")
-	}
-
-	answered := false
-	var errs []error
-	for _, p := range probes {
-		if p.err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", p.endpoint, p.err))
-			continue
-		}
-		if p.hasLeader {
-			return false, nil
-		}
-		answered = true
-	}
-	if !answered {
-		return false, fmt.Errorf("no node answered the cluster status probe: %w", errors.Join(errs...))
-	}
-
-	for _, p := range probes {
-		if p.err == nil && p.members > 1 {
-			return false, fmt.Errorf("%s lists %d members but no leader: quorum loss or an inconclusive probe",
-				p.endpoint, p.members)
-		}
-	}
-	return true, nil
-}
-
-// IsStandaloneModeFromCluster probes an already-connected TestCluster to
-// determine if it is running in standalone/embedded mode. Returns true if no
-// leader is found across all nodes.
+// IsStandaloneModeFromCluster is IsStandaloneMode for an already-connected
+// TestCluster.
 func IsStandaloneModeFromCluster(t *testing.T, tc *TestCluster) bool {
 	t.Helper()
 
-	for i, client := range tc.Clients {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		status, err := client.Cluster().Status(ctx)
-		cancel()
-
-		if err != nil {
-			t.Logf("IsStandaloneModeFromCluster: cluster status error from node %d: %v", i+1, err)
-			continue
-		}
-
-		for _, member := range status.Members {
-			if member.IsLeader {
-				return false
-			}
-		}
-
-		if status.LeaderID != "" && status.LeaderID != "0" {
-			return false
-		}
+	names := make([]string, len(tc.Clients))
+	for i := range names {
+		names[i] = fmt.Sprintf("node %d", i+1)
 	}
+	standalone, err := standaloneMode(names, func(i int) (*sdkcluster.ClusterStatus, error) {
+		return probeClusterStatus(t, names[i], tc.statusClient(i))
+	})
+	if err != nil {
+		t.Fatalf("IsStandaloneModeFromCluster: %v", err)
+	}
+	return standalone
+}
 
-	return true
+// probeClusterStatus asks one node for its cluster status and logs an error it
+// answers, which a later node's answer may leave without a consequence.
+func probeClusterStatus(t *testing.T, name string, client quicbaas.Client) (*sdkcluster.ClusterStatus, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	status, err := client.Cluster().Status(ctx)
+	if err != nil {
+		t.Logf("cluster status error from %s: %v", name, err)
+	}
+	return status, err
 }

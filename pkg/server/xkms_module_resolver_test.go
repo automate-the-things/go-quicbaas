@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/require"
@@ -24,7 +24,7 @@ func newResolverKeystoreModule(t *testing.T, srv *Server) capturedGRPCServices {
 		xkmssdk.WithServiceModuleSession(&xkmssdk.ServiceModuleSessionOptions{}),
 	)
 	require.NoError(t, err)
-	var _ qrdbsdk.ServiceModule = module
+	var _ qrdbsdksrv.ServiceModule = module
 	services := capturedGRPCServices{}
 	module.RegisterGRPC(services)
 	return services

@@ -144,7 +144,10 @@ func TestSDKAgentCertIssuer_PostsASignableCSRAndKeepsTheMatchingKey(t *testing.T
 	// 4. The key the CLI kept is the certificate's. This is the half the deploy
 	//    copies to the target host; a mismatch fails at the agent's first
 	//    handshake, nowhere near here.
-	assertDeployKeyMatchesCertificate(t, out.PrivateKey.Bytes(), leaf)
+	require.NoError(t, out.PrivateKey.WithBytes(func(key []byte) error {
+		assertDeployKeyMatchesCertificate(t, key, leaf)
+		return nil
+	}))
 
 	// And it is the key that signed the CSR, so nothing was swapped in between.
 	csrPub, err := x509.MarshalPKIXPublicKey(csr.PublicKey)
@@ -170,6 +173,9 @@ func TestSDKAgentCertIssuer_RefusesALeafWithoutAServiceSAN(t *testing.T) {
 		cert, signErr := ca.SignCSR(r.Context(), req.CSRPEM, &xkmssdk.TrustedCASignOptions{
 			ValidityDays: req.ValidityDays,
 			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+			// The CA requires a tenant; without a SPIFFE trust domain it
+			// adds no SPIFFE SAN.
+			TenantID: req.TenantID,
 		})
 		if signErr != nil {
 			http.Error(w, signErr.Error(), http.StatusUnprocessableEntity)

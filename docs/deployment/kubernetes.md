@@ -111,9 +111,11 @@ format matches `raft.member_identities` in
 No seal credential is created: a node has no credential file and no
 environment variable for the seal. Each node starts under `seal.strategy: auto`.
 A node with a TPM that is already provisioned for the seal unseals with no
-person; any other node starts sealed and is unsealed over the API
-(`quicbaas barrier init`, then `quicbaas barrier unseal` after each restart).
-See [A sealed pod](#a-sealed-pod).
+person; any other node starts sealed and refuses `quicbaas barrier init`.
+`quicbaasd init` initialises only a node that is the one member of its cluster:
+it runs that member alone, so with three members no Raft leader is elected and it
+fails. Run the three replicas of this guide on nodes with a provisioned TPM. A node
+that was sealed by hand is unsealed as in [A sealed pod](#a-sealed-pod).
 
 The SPIFFE trust domain is stamped into every certificate the cluster issues,
 and login resolves the tenant from it. First boot refuses to start without it,
@@ -205,19 +207,23 @@ Each `wget` leaves its TLS helper process behind. The pod sets
 
 While a node is sealed it serves REST and gRPC on `server.sealed_bind_host`,
 `127.0.0.1` by default, and on its Unix socket. The ConfigMap does not set that
-key, so nothing on the pod network can reach the calls that unseal a node.
+key, so nothing on the pod network can reach the calls that unseal a node, and
+the readiness probe keeps client traffic away from the pod.
 
-The startup and liveness probes run inside the pod and a sealed node answers
-them, so a pod waits for its operator as long as it takes and is not restarted.
-The readiness probe does not reach it, so the pod gets no client traffic.
-Unseal from inside the pod:
+A sealed node refuses the health routes: `GET /api/v1/health/live` answers 503.
+The startup probe runs inside the pod and asks that route, so it restarts a
+sealed container after 5 minutes, wherever the sealed listeners bind. Unseal
+from inside the pod before that:
 
 ```bash
 printf '%s' "$PP" | kubectl -n quicbaas exec -i quicbaas-<n> -- \
   quicbaas --address /var/run/quicbaas/quicbaas.sock barrier unseal --passphrase-stdin
 ```
 
-`$PP` holds the seal passphrase. On the first start run `barrier init` the same way first.
+`$PP` holds the seal passphrase of an initialised barrier. A running node does not
+initialise its own barrier; `quicbaasd init` does, before the first start. To
+read the state of a sealed node use `/api/v1/barrier/status`, which it does
+answer.
 
 After the unseal the node closes the sealed listeners and boots in full, and it
 listens again only when that boot is complete. The liveness probe allows

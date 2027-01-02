@@ -129,11 +129,13 @@ quicbaas iam tenant barrier status --tenant acme-corp
 
 ```bash
 printf '%s' "$PP" | quicbaas iam tenant barrier unseal --tenant acme-corp --passphrase-stdin
-
-# Or, with a Shamir quorum, once per officer:
-printf '%s' "$SHARE" | quicbaas iam tenant barrier unseal-share --tenant acme-corp --share-stdin
-quicbaas iam tenant barrier officer status --tenant acme-corp
 ```
+
+No verb takes the shares of a Shamir barrier. Each holder submits their own
+share with `POST /v1/tenants/{tenant_id}/barrier/quorum/begin` and
+`POST /v1/tenants/{tenant_id}/barrier/quorum/submit`, until the threshold is
+met. `quicbaas iam tenant barrier officer list --tenant acme-corp` shows who the
+officers are.
 
 A tenant barrier under a passphrase or a Shamir quorum is **sealed after every
 restart** until somebody unseals it. Its data is unreachable in the meantime.
@@ -173,7 +175,7 @@ cache is not separated by tenant; see
 | `iam tenant barrier` calls rejected | The tenant is on the shared barrier and has none of its own, or the credential belongs to another tenant. |
 | `iam tenant create` fails | `--name` is required. |
 | A tenant's data is unreachable after a restart | Its dedicated barrier is sealed. Unseal it. |
-| Unseal fails with a correct passphrase | The tenant's strategy is Shamir, not passphrase. Check `officer status` and collect a quorum with `unseal-share`. |
+| Unseal fails with a correct passphrase | The tenant's strategy is Shamir, not passphrase. See who the officers are with `officer list`, and have a quorum of them submit their shares through the API. |
 | A deleted tenant's ID is refused | A deleted ID is retired for good. Use another one. |
 
 ## What this feature does not do

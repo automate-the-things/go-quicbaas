@@ -60,10 +60,10 @@ func TestSignCSR_PropagatesTenantToTransport(t *testing.T) {
 	}
 }
 
-// TestSignCSR_NoTenantSingleDomain confirms that in single-domain mode (no
-// tenant on the context) the request carries an empty TenantID, so the CA
-// omits the SPIFFE SAN and behaviour is unchanged.
-func TestSignCSR_NoTenantSingleDomain(t *testing.T) {
+// TestSignCSR_SystemTenantIsNamed confirms that a system-tenant request names
+// tenantctx.SystemTenantID on the transport request: go-xkms v0.66 refuses a
+// CA request that names no tenant.
+func TestSignCSR_SystemTenantIsNamed(t *testing.T) {
 	var captured *xkmstransport.SignCSRRequest
 	mock := &mockCAService{
 		signCSRFunc: func(_ context.Context, req *xkmstransport.SignCSRRequest) (*xkmstransport.SignCSRResponse, error) {
@@ -80,8 +80,8 @@ func TestSignCSR_NoTenantSingleDomain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignCSR: %v", err)
 	}
-	if captured.TenantID != "" {
-		t.Fatalf("TenantID = %q, want empty in single-domain mode", captured.TenantID)
+	if captured.TenantID != tenantctx.SystemTenantID {
+		t.Fatalf("TenantID = %q, want %q", captured.TenantID, tenantctx.SystemTenantID)
 	}
 }
 

@@ -33,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -57,6 +58,19 @@ func sigkillEntityValue(i int) []byte {
 
 func sigkillUserEmail(i int) string {
 	return fmt.Sprintf("sigkill-user-%d@example.com", i)
+}
+
+// sigkillWriterContext returns the context of a request made by a user of
+// sigkillTenantID who holds the tenant's built-in Operator role, which grants
+// the entity permissions. The child writes the entities and the parent reads
+// them back as this user: a call without an identity may do neither.
+func sigkillWriterContext(ctx context.Context) context.Context {
+	ctx = qrdbsdk.WithIdentity(ctx, &qrdbsdk.Identity{
+		Subject:  "sigkill-writer",
+		TenantID: sigkillTenantID,
+		Roles:    []string{qrdbsdk.SystemRoleID(sigkillTenantID, qrdbsdk.RoleNameOperator)},
+	})
+	return tenantctx.WithTenant(ctx, sigkillTenantID)
 }
 
 // sigkillAck prints the child's "ACK <kind> <id>" line on stdout, which the
@@ -111,7 +125,7 @@ func TestSIGKILLChild(t *testing.T) {
 
 	_, err := iamSvc.CreateTenant(ctx, &service.CreateTenantRequest{ID: sigkillTenantID, Name: "SIGKILL Tenant"})
 	require.NoError(t, err, "create tenant")
-	kvCtx := tenantctx.WithTenant(ctx, sigkillTenantID)
+	kvCtx := sigkillWriterContext(ctx)
 
 	for i := 0; i < sigkillEntityCount; i++ {
 		resp, err := svc.Put(kvCtx, &service.PutRequest{
@@ -215,9 +229,10 @@ func TestSIGKILLAcknowledgedWritesSurvive(t *testing.T) {
 	defer shutdownServer(t, srv)
 	ctx := context.Background()
 	svc := srv.Service()
+	kvCtx := sigkillWriterContext(ctx)
 
 	for _, i := range entities {
-		got, err := svc.Get(tenantctx.WithTenant(ctx, sigkillTenantID), &service.GetRequest{EntityType: sigkillEntityType, ID: uint64(i + 1)})
+		got, err := svc.Get(kvCtx, &service.GetRequest{EntityType: sigkillEntityType, ID: uint64(i + 1)})
 		if !assert.NoError(t, err, "acknowledged entity %d must survive SIGKILL", i) {
 			continue
 		}

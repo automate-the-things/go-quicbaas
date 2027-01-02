@@ -26,7 +26,7 @@ import (
 	"strings"
 	"sync"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
@@ -319,9 +319,14 @@ func NewStorageBackend(config *Config) (ObjectStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	store, err := objectstore.New(backendType, settings)
+	store, err := objectstore.New(backendType, settings, qrdbstorage.WithObjStoreCredentialFiles(config.StorageCredentials))
 	if err != nil {
-		var unsupported *qrdbsdk.ObjStoreUnsupportedProviderError
+		var inline *qrdbstorage.ObjStoreCredentialSettingError
+		if errors.As(err, &inline) {
+			return nil, api.NewUnsupportedValueError("backup.NewStorageBackend", "storage config",
+				inline.Setting+" (credentials are referenced by file through StorageCredentials, never inline)")
+		}
+		var unsupported *qrdbstorage.ObjStoreUnsupportedProviderError
 		if errors.As(err, &unsupported) {
 			return nil, api.NewUnsupportedValueError("backup.NewStorageBackend", "storage backend",
 				backendType+" (not compiled into this build; build with its storage tag)")
@@ -336,12 +341,9 @@ func NewStorageBackend(config *Config) (ObjectStore, error) {
 // (docs/backup-restore, the CLI, the integration suite) to the camelCase keys
 // go-objstore's backends read.
 var objstoreKeyAliases = map[string][]string{
-	"accessKey":      {"access_key", "access_key_id"},
-	"secretKey":      {"secret_key", "secret_access_key"},
 	"useSSL":         {"use_ssl"},
 	"forcePathStyle": {"use_path_style", "force_path_style"},
 	"accountName":    {"account_name"},
-	"accountKey":     {"account_key"},
 	"containerName":  {"container", "container_name"},
 }
 
@@ -371,18 +373,10 @@ func objstoreSettings(settings map[string]string) map[string]string {
 	return out
 }
 
-// sessionTokenKeys are the config keys that carry a temporary-credential
-// session token.
-var sessionTokenKeys = []string{"session_token", "aws_session_token", "sessionToken"}
-
 // objstoreBackendSettings returns the settings handed to go-objstore for
 // backendType: the snake_case keys mapped by objstoreSettings, then, for s3
-// and minio, two checks the storage library does not make itself.
+// and minio, a check the storage library does not make itself.
 //
-//   - A session token next to static keys is refused: the library builds
-//     static credentials with an empty token, so the token would be dropped.
-//     For s3, without static keys the environment credential chain
-//     (including AWS_SESSION_TOKEN) is used; minio always needs static keys.
 //   - A bare endpoint (no scheme) gets http:// only when use_ssl is
 //     explicitly false, for s3 and minio alike; otherwise it stays bare so
 //     the storage library dials HTTPS. A use_ssl that is not a boolean is
@@ -405,19 +399,6 @@ func objstoreBackendSettings(backendType string, settings map[string]string) (ma
 	}
 	if backendType != "s3" && backendType != "minio" {
 		return out, nil
-	}
-
-	if out["accessKey"] != "" {
-		for _, key := range sessionTokenKeys {
-			if out[key] != "" {
-				hint := "omit the static keys to use the environment credential chain"
-				if backendType == "minio" {
-					hint = "minio requires static keys and does not support temporary credentials"
-				}
-				return nil, api.NewUnsupportedValueError("backup.NewStorageBackend", "storage config",
-					"session_token (temporary credentials are not supported by the storage library; "+hint+")")
-			}
-		}
 	}
 
 	useSSL, explicit := false, false

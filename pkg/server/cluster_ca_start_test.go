@@ -48,7 +48,15 @@ func newTestCertStore(t *testing.T, name string) xkmssdk.CertStore {
 	t.Helper()
 	storage, err := xkmssdk.NewFileStorageBackend(filepath.Join(t.TempDir(), name))
 	require.NoError(t, err)
-	certs, err := xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{CertStorage: xkmssdk.NewStorageCertAdapter(storage)})
+	return newCertStoreOver(t, storage)
+}
+
+// newCertStoreOver returns a certificate store kept in storage.
+func newCertStoreOver(t *testing.T, storage xkmssdk.StorageBackend) xkmssdk.CertStore {
+	t.Helper()
+	daos, err := xkmssdk.NewBackendDAOFactory(storage)
+	require.NoError(t, err)
+	certs, err := xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{DAOs: daos})
 	require.NoError(t, err)
 	return certs
 }
@@ -174,10 +182,8 @@ func (h *caStartHierarchy) useFreshCertStore(t *testing.T) {
 	t.Helper()
 	storage, err := xkmssdk.NewFileStorageBackend(filepath.Join(t.TempDir(), "joiner-certs"))
 	require.NoError(t, err)
-	adapter := xkmssdk.NewStorageCertAdapter(storage)
-	h.stores.certs, err = xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{CertStorage: adapter})
-	require.NoError(t, err)
-	h.stores.certIDs = adapter.ListCerts
+	h.stores.certs = newCertStoreOver(t, storage)
+	h.stores.certIDs = certStoreIDs(h.stores.certs)
 }
 
 // verifySigners checks candidate certificates against the hierarchy's

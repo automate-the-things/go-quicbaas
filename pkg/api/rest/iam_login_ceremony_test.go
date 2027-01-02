@@ -212,6 +212,25 @@ func TestCeremonyFinishLogin_MTLS_UnverifiedPeerNotBound(t *testing.T) {
 	assert.Nil(t, fake.finishTLS)
 }
 
+// TestCeremonyFinishLogin_PIV_UnverifiedPeerIsRefused asserts a presented
+// certificate without a verified chain is refused also for a factor that needs
+// no certificate: it is never served as a request without one.
+func TestCeremonyFinishLogin_PIV_UnverifiedPeerIsRefused(t *testing.T) {
+	fake := &ceremonyFakeLoginClient{finishResp: &qrdbtransport.FinishLoginResponse{Bearer: "x"}}
+	handler, cleanup := setupCeremonyLoginHandler(t, fake)
+	defer cleanup()
+
+	body, err := json.Marshal(ceremonyFinishLoginRequest{Type: string(qrdbtransport.FactorTypePIV), LookupKey: []byte("k")})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login/finish", bytes.NewReader(body))
+	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{ceremonyTestCert(t)}}
+	w := httptest.NewRecorder()
+	handler.CeremonyFinishLogin(w, req)
+
+	assert.Equal(t, http.StatusUnauthorized, w.Code)
+	assert.False(t, fake.finishInvoked)
+}
+
 // TestCeremonyFinishLogin_PIV_ForwardsUnchanged asserts a PIV request forwards
 // the lookup key intact (no peer cert needed).
 func TestCeremonyFinishLogin_PIV_ForwardsUnchanged(t *testing.T) {

@@ -258,14 +258,15 @@ func TestFIDO2_RegisterThenUnifiedLogin(t *testing.T) {
 
 	require.NotEmpty(t, finish.Bearer, "login must mint a bearer")
 	require.NotNil(t, finish.Identity, "login must resolve an identity")
-	require.Equal(t, adminSubject, finish.Identity.Subject,
-		"the resolved subject must be the registrant")
+	require.Equal(t, userIDString(admin), finish.Identity.Subject,
+		"the resolved subject must be the registrant's user ID")
 	require.Equal(t, systemTenantID, finish.Identity.TenantID,
 		"the resolved tenant must be the relying party's tenant")
 
-	jwtSub, jwtTenant, jerr := jwtSubject(finish.Bearer)
+	_, jwtUID, jwtTenant, jerr := jwtSubject(finish.Bearer)
 	require.NoError(t, jerr, "bearer must be a decodable JWT")
-	require.Equal(t, finish.Identity.Subject, jwtSub, "JWT sub must match the resolved subject")
+	require.Equal(t, finish.Identity.Subject, jwtUID, "JWT uid must match the resolved subject")
+	requireBearerNamesUser(t, finish.Bearer, admin, transportREST)
 	if jwtTenant != "" {
 		require.Equal(t, finish.Identity.TenantID, jwtTenant, "JWT tenant claim must match")
 	}

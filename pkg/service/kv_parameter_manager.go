@@ -21,22 +21,106 @@ import (
 	"sync/atomic"
 	"time"
 
+	qkvstore "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // parameterEntityType is the DAO entity type parameters are stored under.
 const parameterEntityType = "service_parameter"
 
+// parameterKeyRoot is the root of every parameter's record name. The tenant follows it,
+// because tenants without a barrier of their own share one store.
+const parameterKeyRoot = "_qb/parameters/"
+
+// parameterKeySeparator ends the tenant in a record name. No tenant ID can
+// contain it, so one tenant's root is never a prefix of another's.
+const parameterKeySeparator = "/"
+
+// ParameterKVStore is the store the parameters are kept in. Each operation
+// reaches the store of the tenant bound to its context, and is refused when
+// that store cannot be opened. PutIfAbsent is decided by the store itself, so
+// of two writers only one creates a key.
+type ParameterKVStore interface {
+	interfaces.KVStore
+	PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error)
+}
+
+// parameterDAOStore is a ParameterKVStore as the store of a go-qrdb DAO. A
+// missing key is an absent value there, not an error. Parameters declare no
+// index and the DAO makes no conditional edit, so those verbs are unsupported.
+type parameterDAOStore struct {
+	ParameterKVStore
+}
+
+// Get returns the value at key, or nil when there is none. Every failure but a
+// not-found answer is returned.
+func (s *parameterDAOStore) Get(ctx context.Context, key string) ([]byte, error) {
+	value, err := s.ParameterKVStore.Get(ctx, key)
+	if err != nil && errors.IsNotFound(err) {
+		return nil, nil
+	}
+	return value, err
+}
+
+// CompareAndDelete is not supported.
+func (s *parameterDAOStore) CompareAndDelete(context.Context, string, []byte) (bool, error) {
+	return false, qkvstore.ErrAtomicWriteUnsupported
+}
+
+// CompareAndSwap is not supported.
+func (s *parameterDAOStore) CompareAndSwap(context.Context, string, []byte, []byte) (bool, error) {
+	return false, qkvstore.ErrAtomicWriteUnsupported
+}
+
+// RegisterEntityIndexes is not supported.
+func (s *parameterDAOStore) RegisterEntityIndexes(string, []qkvstore.EntityIndex) error {
+	return qkvstore.ErrIndexUnsupported
+}
+
+// QueryIndex is not supported.
+func (s *parameterDAOStore) QueryIndex(context.Context, string, []byte) ([][]byte, error) {
+	return nil, qkvstore.ErrIndexUnsupported
+}
+
+// ScanIndex is not supported.
+func (s *parameterDAOStore) ScanIndex(context.Context, string, []byte, []byte) (map[string][][]byte, error) {
+	return nil, qkvstore.ErrIndexUnsupported
+}
+
+// QueryCompoundIndex is not supported.
+func (s *parameterDAOStore) QueryCompoundIndex(context.Context, string, [][]byte) ([][]byte, error) {
+	return nil, qkvstore.ErrIndexUnsupported
+}
+
+// ScanCompoundIndex is not supported.
+func (s *parameterDAOStore) ScanCompoundIndex(context.Context, string, [][]byte, []byte, []byte) (map[string][][]byte, error) {
+	return nil, qkvstore.ErrIndexUnsupported
+}
+
+// ParameterCallerRequiredError refuses a parameter operation whose context
+// carries no authenticated caller and is not marked as the platform's own work.
+type ParameterCallerRequiredError struct {
+	Operation string
+}
+
+// Error implements the error interface.
+func (e *ParameterCallerRequiredError) Error() string {
+	return e.Operation + ": the call carries no authenticated caller"
+}
+
 // kvParameterManager implements interfaces.ParameterManager over a go-qrdb
-// GenericDAO on the SDK client's store.
+// GenericDAO on the store of the tenant each call was authorized for.
 type kvParameterManager struct {
-	clientProvider QRDBClientProvider
-	shardID        uint64
-	logger         interfaces.Logger
-	closed         atomic.Bool
+	store  ParameterKVStore
+	logger interfaces.Logger
+	closed atomic.Bool
 }
 
 // parameterRecord is one stored parameter, named by its tenant-scoped path.
@@ -71,36 +155,75 @@ func (r *parameterRecord) hasTags(tags map[string]string) bool {
 	return true
 }
 
-// newKVParameterManager creates a new parameter manager backed by the qrdb SDK client.
-func newKVParameterManager(clientProvider QRDBClientProvider, shardID uint64, logger interfaces.Logger) *kvParameterManager {
-	return &kvParameterManager{
-		clientProvider: clientProvider,
-		shardID:        shardID,
-		logger:         logger,
-	}
+// newKVParameterManager creates a parameter manager over store.
+func newKVParameterManager(store ParameterKVStore, logger interfaces.Logger) *kvParameterManager {
+	return &kvParameterManager{store: store, logger: logger}
 }
 
-// records opens the parameter records on the configured shard's client.
-func (m *kvParameterManager) records(op string) (*kvstore.NamedDAO[*parameterRecord], error) {
-	client, err := m.clientProvider.ForShard(m.shardID)
-	if err != nil {
-		return nil, parameterOpError(op, "get client", err)
+// tenantScope returns the context the call reaches the store with and the
+// root of its tenant's record names. The tenant is the one the call was authorized
+// for. A call with no caller or no tenant is refused here, before any store is
+// opened.
+func (m *kvParameterManager) tenantScope(ctx context.Context, op string) (context.Context, string, error) {
+	if !CallerBound(ctx) {
+		return nil, "", &errors.QBError{Code: errors.ErrUnauthorized, Op: op, Err: &ParameterCallerRequiredError{Operation: op}}
 	}
-	d, err := kvstore.NewNamedDAO(kvstore.NewClientStore(client), parameterEntityType,
+	tenantID, err := tenantctx.FromContext(ctx, op)
+	if err != nil {
+		return nil, "", err
+	}
+	if !tenantctx.IsSystem(tenantID) {
+		if err := validateTenantID(tenantID); err != nil {
+			return nil, "", err
+		}
+	}
+	return tenantctx.WithTenant(ctx, tenantID), parameterKeyRoot + tenantID + parameterKeySeparator, nil
+}
+
+// CallerBound reports whether ctx carries an authenticated caller or is marked
+// as the platform's own work.
+func CallerBound(ctx context.Context) bool {
+	if qrdbsdk.IdentityFromContext(ctx) != nil || auth.IsSystemContext(ctx) {
+		return true
+	}
+	subject, ok := auth.SubjectFromContext(ctx)
+	return ok && subject.Authenticated
+}
+
+// nodeTaskContext marks work the node does for a tenant with no caller behind
+// it, such as a webhook check or a background clone, as the platform's own. A
+// context that carries a caller, or that has no tenant bound, is returned as
+// it is.
+func nodeTaskContext(ctx context.Context) context.Context {
+	if _, bound := tenantctx.Lookup(ctx); !bound || CallerBound(ctx) {
+		return ctx
+	}
+	return auth.NewSystemContext(ctx)
+}
+
+// records opens the parameter records on the manager's store.
+func (m *kvParameterManager) records(op string) (*kvstore.NamedDAO[*parameterRecord], error) {
+	d, err := kvstore.NewNamedDAO(&parameterDAOStore{ParameterKVStore: m.store}, parameterEntityType,
 		func() *parameterRecord { return &parameterRecord{} })
 	if err != nil {
-		return nil, parameterOpError(op, "open parameter records", err)
+		return nil, parameterStoreError(op, "open parameter records", err)
 	}
 	return d, nil
 }
 
-// parameterOpError reports a storage step that failed as an internal error.
-func parameterOpError(op, step string, cause error) error {
-	return &errors.QBError{
-		Code: errors.ErrInternal,
-		Op:   "kvParameterManager." + op,
-		Err:  &api.OperationFailedError{Operation: step, Cause: cause},
+// parameterStoreError reports a failed store operation. It keeps the code of
+// a typed cause; a sealed tenant is unavailable, and any other failure is
+// internal.
+func parameterStoreError(op, operation string, err error) error {
+	code := errors.ErrInternal
+	var typed *errors.QBError
+	switch {
+	case stderrors.Is(err, qrdbsdk.ErrTenantStoreSealed):
+		code = errors.ErrUnavailable
+	case stderrors.As(err, &typed):
+		code = typed.Code
 	}
+	return &errors.QBError{Code: code, Op: op, Err: &api.OperationFailedError{Operation: operation, Cause: err}}
 }
 
 // Store saves a parameter at the specified path.
@@ -118,7 +241,12 @@ func (m *kvParameterManager) StoreWithOptions(ctx context.Context, path string, 
 		return errors.NewParameterNotFoundError("")
 	}
 
-	records, err := m.records("StoreWithOptions")
+	const op = "kvParameterManager.StoreWithOptions"
+	ctx, root, err := m.tenantScope(ctx, op)
+	if err != nil {
+		return err
+	}
+	records, err := m.records(op)
 	if err != nil {
 		return err
 	}
@@ -148,7 +276,7 @@ func (m *kvParameterManager) StoreWithOptions(ctx context.Context, path string, 
 		metadata.ExpiresAt = &expiresAt
 	}
 
-	record := &parameterRecord{Path: path, Value: value, Metadata: metadata}
+	record := &parameterRecord{Path: root + path, Value: value, Metadata: metadata}
 	if overwrite {
 		err = records.Put(ctx, record)
 	} else {
@@ -159,7 +287,7 @@ func (m *kvParameterManager) StoreWithOptions(ctx context.Context, path string, 
 		}
 	}
 	if err != nil {
-		return parameterOpError("StoreWithOptions", "store parameter", err)
+		return parameterStoreError(op, "store parameter", err)
 	}
 
 	if m.logger != nil {
@@ -175,13 +303,18 @@ func (m *kvParameterManager) Get(ctx context.Context, path string, withDecryptio
 		return nil, nil, api.NewServiceClosedError("kvParameterManager.Get", "parameter manager")
 	}
 
-	records, err := m.records("Get")
+	const op = "kvParameterManager.Get"
+	ctx, root, err := m.tenantScope(ctx, op)
 	if err != nil {
 		return nil, nil, err
 	}
-	stored, found, err := records.Get(ctx, path)
+	records, err := m.records(op)
 	if err != nil {
-		return nil, nil, parameterOpError("Get", "read parameter", err)
+		return nil, nil, err
+	}
+	stored, found, err := records.Get(ctx, root+path)
+	if err != nil {
+		return nil, nil, parameterStoreError(op, "read parameter", err)
 	}
 	if !found {
 		return nil, nil, errors.NewParameterNotFoundError(path)
@@ -202,19 +335,24 @@ func (m *kvParameterManager) Delete(ctx context.Context, path string) error {
 		return api.NewServiceClosedError("kvParameterManager.Delete", "parameter manager")
 	}
 
-	records, err := m.records("Delete")
+	const op = "kvParameterManager.Delete"
+	ctx, root, err := m.tenantScope(ctx, op)
 	if err != nil {
 		return err
 	}
-	_, found, err := records.Get(ctx, path)
+	records, err := m.records(op)
 	if err != nil {
-		return parameterOpError("Delete", "read parameter", err)
+		return err
+	}
+	_, found, err := records.Get(ctx, root+path)
+	if err != nil {
+		return parameterStoreError(op, "read parameter", err)
 	}
 	if !found {
 		return errors.NewParameterNotFoundError(path)
 	}
-	if err := records.Delete(ctx, path); err != nil {
-		return parameterOpError("Delete", "delete parameter", err)
+	if err := records.Delete(ctx, root+path); err != nil {
+		return parameterStoreError(op, "delete parameter", err)
 	}
 
 	if m.logger != nil {
@@ -230,7 +368,7 @@ func (m *kvParameterManager) List(ctx context.Context, prefix string, recursive 
 		return nil, "", api.NewServiceClosedError("kvParameterManager.List", "parameter manager")
 	}
 
-	all, err := m.listRecords(ctx, "List", prefix)
+	all, err := m.listRecords(ctx, "kvParameterManager.List", prefix)
 	if err != nil {
 		return nil, "", err
 	}
@@ -251,10 +389,15 @@ func (m *kvParameterManager) List(ctx context.Context, prefix string, recursive 
 	return page, nextCursor, nil
 }
 
-// listRecords returns the records whose path starts with prefix. A record that
-// cannot be decoded is logged and left out, so that one damaged record does not
-// stop every tenant's listing; any other failure is returned.
+// listRecords returns the records of the call's tenant whose path starts with
+// prefix, each with its path inside the tenant. A record that cannot be decoded
+// is logged and left out, so that one damaged record does not stop the listing;
+// any other failure is returned.
 func (m *kvParameterManager) listRecords(ctx context.Context, op, prefix string) ([]*parameterRecord, error) {
+	ctx, root, err := m.tenantScope(ctx, op)
+	if err != nil {
+		return nil, err
+	}
 	records, err := m.records(op)
 	if err != nil {
 		return nil, err
@@ -265,11 +408,13 @@ func (m *kvParameterManager) listRecords(ctx context.Context, op, prefix string)
 			m.logger.Warnf("Parameter listing is incomplete: %v", err)
 		}
 	} else if err != nil {
-		return nil, parameterOpError(op, "list parameters", err)
+		return nil, parameterStoreError(op, "list parameters", err)
 	}
 	var matching []*parameterRecord
 	for _, record := range all {
-		if strings.HasPrefix(record.Path, prefix) {
+		path, own := strings.CutPrefix(record.Path, root)
+		if own && strings.HasPrefix(path, prefix) {
+			record.Path = path
 			matching = append(matching, record)
 		}
 	}
@@ -348,7 +493,7 @@ func (m *kvParameterManager) SearchByTags(ctx context.Context, tags map[string]s
 		return nil, "", api.NewServiceClosedError("kvParameterManager.SearchByTags", "parameter manager")
 	}
 
-	all, err := m.listRecords(ctx, "SearchByTags", prefix)
+	all, err := m.listRecords(ctx, "kvParameterManager.SearchByTags", prefix)
 	if err != nil {
 		return nil, "", err
 	}

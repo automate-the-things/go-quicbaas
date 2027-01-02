@@ -18,6 +18,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 )
 
 // serverSealedProbe is the single sealed-window probe that drives the
@@ -41,7 +42,7 @@ type serverSealedProbe struct {
 	server *Server
 }
 
-// IsSealed implements qrdbsdk.SealedWindowProbe (and, structurally, the
+// IsSealed implements qrdbsdksrv.SealedWindowProbe (and, structurally, the
 // probe contracts in pkg/api/{mcp,sealedwindow}).
 func (p *serverSealedProbe) IsSealed() bool {
 	s := p.server
@@ -86,12 +87,12 @@ func (p *serverSealedProbe) IsSealed() bool {
 
 // Compile-time check that the probe satisfies the SDK contract used by the
 // REST middleware and the gRPC interceptors.
-var _ qrdbsdk.SealedWindowProbe = (*serverSealedProbe)(nil)
+var _ qrdbsdksrv.SealedWindowProbe = (*serverSealedProbe)(nil)
 
 // SealedWindowProbe returns the server's canonical sealed-window probe. Each
 // call returns a new probe over the same server state; it is cheap (atomic
 // loads and a barrier metadata read bounded at two seconds) and safe to call at any lifecycle phase.
-func (s *Server) SealedWindowProbe() qrdbsdk.SealedWindowProbe {
+func (s *Server) SealedWindowProbe() qrdbsdksrv.SealedWindowProbe {
 	return &serverSealedProbe{server: s}
 }
 

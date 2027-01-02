@@ -265,10 +265,13 @@ func runCredentialRetrieve(cmd *cobra.Command, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
-	resp, err := client.CredentialRetrieveVersion(ctx, &qrdbtransport.CredentialRetrieveVersionRequest{
+	value, err := client.CredentialRetrieveVersionBuffer(ctx, &qrdbtransport.CredentialRetrieveVersionRequest{
 		Name:    name,
 		Version: credentialVersion,
 	})
+	if value != nil {
+		defer value.Destroy()
+	}
 	if err != nil {
 		return formatError(err)
 	}
@@ -276,7 +279,14 @@ func runCredentialRetrieve(cmd *cobra.Command, args []string) error {
 	// bytes so binary material round-trips, and Fprintln would render that as
 	// a decimal byte list ("[99 117 ...]") instead of the value. The trailing
 	// newline is the documented pipeline contract (docs/cli/credential.md).
-	fmt.Fprintf(cmd.OutOrStdout(), "%s\n", resp.Value)
+	// The value is written straight from protected memory, never copied to
+	// an unwiped Go slice.
+	if err := value.WithBytes(func(b []byte) error {
+		_, werr := fmt.Fprintf(cmd.OutOrStdout(), "%s\n", b)
+		return werr
+	}); err != nil {
+		return formatError(err)
+	}
 	return nil
 }
 

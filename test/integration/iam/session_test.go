@@ -50,8 +50,7 @@ type SessionListResponse struct {
 
 // setupUserForSessionTests provisions a test tenant with its admin
 // (asTenantAdmin, which deletes the tenant when t ends) and creates a user in
-// it as the system admin, which reaches the tenant by the tenant lift. The
-// tenant admin is the one createMockSession runs as.
+// it as that admin, the one createMockSession runs as.
 func setupUserForSessionTests(t *testing.T, cluster *testCluster) (string, string) {
 	tenantID := generateUniqueTenantID()
 	cluster.asTenantAdmin(t, tenantID)
@@ -75,21 +74,17 @@ func sharedSessionTenantID(t *testing.T, cluster *testCluster) string {
 	return provisionSharedTenant(t, cluster.httpEndpoint, "session", generateUniqueTenantID).id
 }
 
-// createSessionTenant creates a session test tenant as the fixture system
-// admin and returns its ID.
+// createSessionTenant provisions a session test tenant with its admin
+// (asTenantAdmin, which deletes the tenant when t ends) and returns its ID.
 func createSessionTenant(t *testing.T, cluster *testCluster) string {
 	t.Helper()
 	tenantID := generateUniqueTenantID()
-	createTenantReq := map[string]interface{}{
-		"id":   tenantID,
-		"name": "Session Test Tenant",
-	}
-	require.NoError(t, cluster.asSystemAdmin().postJSON("/api/v1/tenants", createTenantReq, nil))
+	cluster.asTenantAdmin(t, tenantID)
 	return tenantID
 }
 
-// createSessionUser creates a uniquely named user in tenantID as the fixture
-// system admin and returns its ID.
+// createSessionUser creates a uniquely named user in tenantID as the tenant's
+// own admin and returns its ID.
 func createSessionUser(t *testing.T, cluster *testCluster, tenantID string) string {
 	t.Helper()
 	email := generateUniqueEmail()
@@ -103,7 +98,7 @@ func createSessionUser(t *testing.T, cluster *testCluster, tenantID string) stri
 	var user struct {
 		ID string `json:"id"`
 	}
-	err := cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, &user)
+	err := cluster.asTenantAdmin(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, &user)
 	require.NoError(t, err)
 	return user.ID
 }

@@ -386,3 +386,47 @@ func TestBuildInitConfig_DefaultsToPebble(t *testing.T) {
 		t.Errorf("cfg.Storage.Backend = %q, want pebble", got.Storage.Backend)
 	}
 }
+
+// TestBuildInitConfig_HonoursTheOperatorServerMode: a data directory belongs to
+// one mode, so init runs in the mode the node runs in, as the Raft member the
+// configuration names. A configuration that names no mode, or no configuration,
+// gives a standalone init.
+func TestBuildInitConfig_HonoursTheOperatorServerMode(t *testing.T) {
+	origCfg := cfg
+	t.Cleanup(func() { cfg = origCfg })
+
+	for _, tc := range []struct {
+		name, mode, want string
+		raft             bool
+	}{
+		{"unset", "", config.ServerModeStandalone, false},
+		{"standalone", config.ServerModeStandalone, config.ServerModeStandalone, false},
+		{"cluster", config.ServerModeCluster, config.ServerModeCluster, true},
+		{"devcluster", config.ServerModeDevCluster, config.ServerModeDevCluster, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			operator := config.Default()
+			operator.Server.Mode = tc.mode
+			operator.Raft.NodeID = 7
+			operator.Raft.RaftAddress = "127.0.0.1:63107"
+			cfg = operator
+
+			got := buildInitConfig(t.TempDir(), &inlineInitFlags{barrierStrategy: "none"}, false)
+			if got.Server.Mode != tc.want {
+				t.Errorf("cfg.Server.Mode = %q, want %q", got.Server.Mode, tc.want)
+			}
+			if isOperators := got.Raft.NodeID == 7 && got.Raft.RaftAddress == "127.0.0.1:63107"; isOperators != tc.raft {
+				t.Errorf("init runs as Raft member %d at %s; carries the operator's member: %t, want %t",
+					got.Raft.NodeID, got.Raft.RaftAddress, isOperators, tc.raft)
+			}
+			if !got.Server.Embedded {
+				t.Error("init must stay embedded: it opens no client listener")
+			}
+		})
+	}
+
+	cfg = nil
+	if got := buildInitConfig(t.TempDir(), &inlineInitFlags{barrierStrategy: "none"}, false); got.Server.Mode != config.ServerModeStandalone {
+		t.Errorf("with no configuration cfg.Server.Mode = %q, want standalone", got.Server.Mode)
+	}
+}

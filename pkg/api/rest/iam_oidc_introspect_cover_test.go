@@ -132,6 +132,27 @@ func TestIntrospect_BasicAuthCaller(t *testing.T) {
 	assert.Equal(t, true, resp["active"])
 }
 
+// A presented certificate without a verified chain is refused even with valid
+// client credentials: it is never treated as a caller without a certificate.
+func TestIntrospect_UnverifiedCertificateIsRefused(t *testing.T) {
+	handler, provider, _, cleanup := setupIntrospectHandler(t)
+	defer cleanup()
+
+	form := url.Values{}
+	form.Set("token", mintToken(t, provider))
+	req := httptest.NewRequest(http.MethodPost, "/oauth2/introspect", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.SetBasicAuth(introspectClientID, introspectSecret)
+	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{Subject: pkix.Name{CommonName: "rs.example.com"}, SerialNumber: big.NewInt(8)}}}
+	w := httptest.NewRecorder()
+	handler.Introspect(w, req)
+
+	require.Equal(t, http.StatusUnauthorized, w.Code, "body: %s", w.Body.String())
+	var resp map[string]interface{}
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+	assert.Equal(t, "invalid_client", resp["error"])
+}
+
 // An unknown token_type_hint is tolerated; the provider still returns a result.
 func TestIntrospect_WithTokenTypeHint(t *testing.T) {
 	handler, provider, _, cleanup := setupIntrospectHandler(t)

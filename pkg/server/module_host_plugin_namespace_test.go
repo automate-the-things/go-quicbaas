@@ -24,7 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/pluginns"
@@ -63,7 +63,7 @@ func (m *surfaceTestModule) RegisterMCP(s *mcpserver.MCPServer) {
 func TestNewServer_RefusesHostModuleInPluginNamespace(t *testing.T) {
 	tests := []struct {
 		name    string
-		mod     qrdbsdk.ServiceModule
+		mod     qrdbsdksrv.ServiceModule
 		surface pluginns.Surface
 		bad     string
 	}{
@@ -126,7 +126,7 @@ func TestAssertNoHostModuleRouteConflicts_PluginNamespaceIsRefused(t *testing.T)
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := assertNoHostModuleRouteConflicts(nil, []qrdbsdk.ServiceModule{&hostTestModule{
+			err := assertNoHostModuleRouteConflicts(nil, []qrdbsdksrv.ServiceModule{&hostTestModule{
 				name: "platform", routes: []hostTestRoute{tc.route},
 			}})
 			var rn *pluginns.ReservedNameError

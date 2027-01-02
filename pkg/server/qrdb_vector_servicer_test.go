@@ -33,6 +33,10 @@ func TestQRDBVectorServicer_NoNodeUnavailable(t *testing.T) {
 			_, err := svc.CreateNamespace(ctx, &qrdbservice.CreateNamespaceRequest{})
 			return err
 		},
+		"UpdateNamespace": func() error {
+			_, err := svc.UpdateNamespace(ctx, &qrdbservice.UpdateNamespaceRequest{})
+			return err
+		},
 		"DeleteNamespace": func() error {
 			_, err := svc.DeleteNamespace(ctx, &qrdbservice.DeleteNamespaceRequest{})
 			return err

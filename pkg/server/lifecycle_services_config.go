@@ -14,6 +14,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -186,7 +187,9 @@ func (c *serviceConfig) resolve(ctx context.Context, refs []orchestration.Contai
 		return nil, err
 	}
 	out := &orchestration.ResolvedConfig{Env: map[string]string{}}
-	tenantCtx := tenantctx.WithTenant(ctx, c.svc.Tenant)
+	// The node reads for the service it launches: no user is behind the call,
+	// and the service's own subject is checked before each read.
+	tenantCtx := auth.NewSystemContext(tenantctx.WithTenant(ctx, c.svc.Tenant))
 	for i, ref := range refs {
 		unresolved := func(err error) error {
 			return &ConfigUnresolvedError{Tenant: c.svc.Tenant, Service: c.svc.Name, Source: ref.Source, Path: ref.Path, Err: err}

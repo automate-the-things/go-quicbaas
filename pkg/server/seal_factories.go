@@ -14,12 +14,14 @@
 package server
 
 import (
+	"context"
 	"crypto/x509"
 	"errors"
 	"log/slog"
 	"os"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	xkmstpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -286,7 +288,7 @@ func provisionTPM2Backend(cfg *xkmssdk.TPM2BackendConfig, keyDir string) (*xkmss
 		tpmConfig.PlatformPCRBank = xkmssdk.PCRBankSHA256
 	}
 	if tpmConfig.EK == nil {
-		hierarchyAuth, err := xkmssdk.NewLiteralSecretValue([]byte(xkmssdk.TPM_DEFAULT_PASSWORD))
+		hierarchyAuth, err := xkmssdk.NewLiteralSecretValue(context.Background(), []byte(xkmssdk.TPM_DEFAULT_PASSWORD))
 		if err != nil {
 			return nil, err
 		}
@@ -299,7 +301,7 @@ func provisionTPM2Backend(cfg *xkmssdk.TPM2BackendConfig, keyDir string) (*xkmss
 		}
 	}
 	if tpmConfig.SSRK == nil {
-		hierarchyAuth, err := xkmssdk.NewLiteralSecretValue([]byte(xkmssdk.TPM_DEFAULT_PASSWORD))
+		hierarchyAuth, err := xkmssdk.NewLiteralSecretValue(context.Background(), []byte(xkmssdk.TPM_DEFAULT_PASSWORD))
 		if err != nil {
 			return nil, err
 		}
@@ -331,9 +333,8 @@ func provisionTPM2Backend(cfg *xkmssdk.TPM2BackendConfig, keyDir string) (*xkmss
 	}
 
 	params := &xkmssdk.TPMParams{
-		Config:    tpmConfig,
-		BlobStore: storageFactory.BlobStore(),
-		Backend:   storageFactory.KeyBackend(),
+		Config:  tpmConfig,
+		Backend: storageFactory.KeyBackend(),
 	}
 
 	tpm, newErr := xkmssdk.NewTPM2(params)
@@ -375,14 +376,26 @@ func tpm2KeyDir(c config.TPM2SealConfig) string {
 // PCR policy (go-xkms#681), so there is no per-deployment switch for it.
 func tpm2BackendFields(c config.TPM2SealConfig) *xkmssdk.TPM2BackendConfig {
 	return &xkmssdk.TPM2BackendConfig{
-		Device:          c.Device,
-		UseSimulator:    c.UseSimulator,
-		SimulatorHost:   c.SimulatorHost,
-		SimulatorPort:   c.SimulatorPort,
-		SRKHandle:       c.SRKHandle,
-		PlatformPCR:     c.PCR,
-		PlatformPCRBank: c.PCRBank,
+		Device:        c.Device,
+		UseSimulator:  c.UseSimulator,
+		SimulatorHost: c.SimulatorHost,
+		SimulatorPort: c.SimulatorPort,
+		SRKHandle:     c.SRKHandle,
+		PlatformPCRSelection: xkmstpm2.PlatformPCRSelection{
+			PlatformPCRs:    tpmPlatformPCRs(c.PCR),
+			PlatformPCRBank: c.PCRBank,
+		},
 	}
+}
+
+// tpmPlatformPCRs maps seal.tpm2.pcr onto go-xkms's platform PCR set. go-xkms
+// replaced the single platform PCR with a PCR set; an unset (zero) pcr leaves
+// the set empty so go-xkms applies its default set.
+func tpmPlatformPCRs(pcr uint) xkmssdk.TPMPCRSet {
+	if pcr == 0 {
+		return nil
+	}
+	return xkmssdk.TPMPCRSet{pcr}
 }
 
 // newTPM2BackendConfig builds the go-xkms TPM2 backend config from seal.tpm2,
@@ -398,7 +411,11 @@ func newTPM2BackendConfig(c config.TPM2SealConfig) (*xkmssdk.TPM2BackendConfig, 
 		return nil, err
 	}
 	backendCfg := tpm2BackendFields(c)
-	backendCfg.KeyStorage = keyStorage
+	keys, err := xkmssdk.NewTPMBackendBlobStore(slog.Default(), keyStorage)
+	if err != nil {
+		return nil, err
+	}
+	backendCfg.Keys = keys
 	return backendCfg, nil
 }
 

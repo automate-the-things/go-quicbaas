@@ -320,11 +320,7 @@ func newCAStartHierarchy(t *testing.T) *caStartHierarchy {
 		return st
 	}
 	certStorage := newStorage("certs")
-	certAdapter := xkmssdk.NewStorageCertAdapter(certStorage)
-	certs, err := xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{
-		CertStorage: certAdapter,
-	})
-	require.NoError(t, err)
+	certs := newCertStoreOver(t, certStorage)
 	pkcs8, err := xkmssdk.NewPKCS8Backend(&xkmssdk.PKCS8BackendConfig{
 		KeyStorage:         newStorage("keys"),
 		AllowPlaintextKeys: true,
@@ -343,7 +339,7 @@ func newCAStartHierarchy(t *testing.T) *caStartHierarchy {
 		cfg: caConfig,
 		stores: clusterCAStores{
 			certs:       certs,
-			certIDs:     certAdapter.ListCerts,
+			certIDs:     certStoreIDs(certs),
 			keys:        backend,
 			leafKeys:    backend,
 			serials:     newStorage("serials"),
@@ -430,10 +426,8 @@ func TestInitializeCA_ClusterJoinerWithSharedKeyRefused(t *testing.T) {
 
 	joinerStorage, err := xkmssdk.NewFileStorageBackend(filepath.Join(t.TempDir(), "joiner-certs"))
 	require.NoError(t, err)
-	joinerAdapter := xkmssdk.NewStorageCertAdapter(joinerStorage)
-	h.stores.certs, err = xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{CertStorage: joinerAdapter})
-	require.NoError(t, err)
-	h.stores.certIDs = joinerAdapter.ListCerts
+	h.stores.certs = newCertStoreOver(t, joinerStorage)
+	h.stores.certIDs = certStoreIDs(h.stores.certs)
 
 	joiner := h.newCA(t)
 	created, startErr := loadOrCreateCA(ctx, joiner, h.store)
@@ -510,7 +504,7 @@ func (h *caStartHierarchy) identityKeyAttrs(t *testing.T, cn string) *xkmssdk.Ke
 	t.Helper()
 	for i := range h.cfg.Identity {
 		if h.cfg.Identity[i].Subject.CommonName == cn {
-			attrs, err := h.cfg.Identity[i].ToKeyAttributes()
+			attrs, err := h.cfg.Identity[i].ToKeyAttributes(context.Background())
 			require.NoError(t, err)
 			return attrs
 		}
@@ -612,10 +606,8 @@ func TestInitializeCA_RenamedHierarchyWithOnlyKeysRefused(t *testing.T) {
 
 	emptyStorage, err := xkmssdk.NewFileStorageBackend(filepath.Join(t.TempDir(), "lost-certs"))
 	require.NoError(t, err)
-	emptyAdapter := xkmssdk.NewStorageCertAdapter(emptyStorage)
-	h.stores.certs, err = xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{CertStorage: emptyAdapter})
-	require.NoError(t, err)
-	h.stores.certIDs = emptyAdapter.ListCerts
+	h.stores.certs = newCertStoreOver(t, emptyStorage)
+	h.stores.certIDs = certStoreIDs(h.stores.certs)
 
 	renamed := *h.cfg
 	renamed.Identity = append([]xkmssdk.TrustedCAIdentity(nil), h.cfg.Identity...)

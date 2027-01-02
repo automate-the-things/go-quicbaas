@@ -188,13 +188,15 @@ Deploy and undeploy take `services:deploy`; get and list take
    This grant comes first, so the namespace is reserved before a credential is
    written into it.
 2. **Identity.** An x509-svid (`ProfileNameX509SVID`) for
-   `spiffe://<trust domain>/tenant/<tenant>/svc/<name>.<namespace>`, issued by
-   go-xkms from a fresh P-256 key. The trust domain is the deployment's
-   `iam.spiffe_trust_domain`. The namespace is `default` when the manifest
+   `spiffe://<tenant>/svc/<name>.<namespace>`, issued by go-xkms from a fresh
+   P-256 key. The tenant is the ID's trust domain, go-qrdb's own form, so mTLS
+   login reads the tenant from it. `iam.spiffe_trust_domain` is the cluster's
+   trust domain; it is still required, but is never part of this ID. The namespace is `default` when the manifest
    names none; a tenant's own manifest may not use one that begins `sys-` or
    `ext-`.
 3. **Certificate.** An ACME leaf for `<name>.<tenant>.<domain>`. The domain is
-   `ServicePlaneRuntime.Domain`, by default the trust domain.
+   `ServicePlaneRuntime.Domain`, by default the cluster's trust
+   domain.
 4. **Name.** A lease in `pkg/registry`.
 5. **RBAC.** `iam.WorkloadRoleBinder` makes the SPIFFE ID a machine principal
    that logs in by mTLS only, holding the tenant's stored role the manifest's

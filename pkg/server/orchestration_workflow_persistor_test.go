@@ -135,9 +135,11 @@ func newPersistorNode(t *testing.T) (*kvWorkflowPersistor, *qrdbsdk.Client) {
 	t.Helper()
 	ctx := context.Background()
 	qcfg := &qrdbsdk.DaemonConfig{}
+	// Not an authorization test: these tests hold the persistor's KV contract, and the embedded transport authorizes every call when auth is on.
+	qcfg.Auth.Enabled = qrdbsdk.BoolPtr(false)
 	qcfg.Raft.DataDir = t.TempDir() // vector storage requires a data dir
 	qcfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
-		{Name: "default", Engine: "mvcc", Backend: "memory"},
+		{Name: "default", Backend: "memory"},
 	}
 	node, err := qrdbnode.NewStandaloneNode(ctx, qcfg, nil)
 	require.NoError(t, err)
@@ -200,9 +202,11 @@ func TestKVWorkflowPersistor_RoundTrip(t *testing.T) {
 	// transport; the qrdb node is required for all embedded mode operations.
 	ctx := context.Background()
 	qcfg := &qrdbsdk.DaemonConfig{}
+	// Not an authorization test: these tests hold the persistor's KV contract, and the embedded transport authorizes every call when auth is on.
+	qcfg.Auth.Enabled = qrdbsdk.BoolPtr(false)
 	qcfg.Raft.DataDir = t.TempDir() // vector storage requires a data dir
 	qcfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
-		{Name: "default", Engine: "mvcc", Backend: "memory"},
+		{Name: "default", Backend: "memory"},
 	}
 	node, err := qrdbnode.NewStandaloneNode(ctx, qcfg, nil)
 	require.NoError(t, err)
@@ -248,9 +252,11 @@ func TestKVWorkflowPersistor_LoadAll_SkipsMalformedEntries(t *testing.T) {
 	// Phase E: use a real qrdb standalone node.
 	ctx := context.Background()
 	qcfg := &qrdbsdk.DaemonConfig{}
+	// Not an authorization test: these tests hold the persistor's KV contract, and the embedded transport authorizes every call when auth is on.
+	qcfg.Auth.Enabled = qrdbsdk.BoolPtr(false)
 	qcfg.Raft.DataDir = t.TempDir() // vector storage requires a data dir
 	qcfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
-		{Name: "default", Engine: "mvcc", Backend: "memory"},
+		{Name: "default", Backend: "memory"},
 	}
 	node, nodeErr := qrdbnode.NewStandaloneNode(ctx, qcfg, nil)
 	require.NoError(t, nodeErr)
@@ -285,9 +291,11 @@ func newClosedPersistorClient(t *testing.T) *kvWorkflowPersistor {
 	t.Helper()
 	ctx := context.Background()
 	qcfg := &qrdbsdk.DaemonConfig{}
+	// Not an authorization test: these tests hold the persistor's KV contract, and the embedded transport authorizes every call when auth is on.
+	qcfg.Auth.Enabled = qrdbsdk.BoolPtr(false)
 	qcfg.Raft.DataDir = t.TempDir() // vector storage requires a data dir
 	qcfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
-		{Name: "default", Engine: "mvcc", Backend: "memory"},
+		{Name: "default", Backend: "memory"},
 	}
 	node, err := qrdbnode.NewStandaloneNode(ctx, qcfg, nil)
 	require.NoError(t, err)
@@ -338,9 +346,11 @@ func TestKVWorkflowPersistor_LoadAll_ScanError(t *testing.T) {
 func TestKVWorkflowPersistor_LoadAll_SkipsEmptyName(t *testing.T) {
 	ctx := context.Background()
 	qcfg := &qrdbsdk.DaemonConfig{}
+	// Not an authorization test: these tests hold the persistor's KV contract, and the embedded transport authorizes every call when auth is on.
+	qcfg.Auth.Enabled = qrdbsdk.BoolPtr(false)
 	qcfg.Raft.DataDir = t.TempDir() // vector storage requires a data dir
 	qcfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
-		{Name: "default", Engine: "mvcc", Backend: "memory"},
+		{Name: "default", Backend: "memory"},
 	}
 	node, err := qrdbnode.NewStandaloneNode(ctx, qcfg, nil)
 	require.NoError(t, err)

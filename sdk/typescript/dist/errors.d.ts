@@ -32,6 +32,15 @@ export declare class SOPINRequiresTLSError extends QuicBaaSError {
     readonly transport: string;
     constructor(transport: string);
 }
+/**
+ * BarrierShareRequiresTLSError is thrown before any request is sent when a
+ * call carries a barrier share and the endpoint is not https://. The share
+ * never travels in plaintext, loopback included.
+ */
+export declare class BarrierShareRequiresTLSError extends QuicBaaSError {
+    readonly transport: string;
+    constructor(transport: string);
+}
 export declare class McpError extends QuicBaaSError {
     readonly tool: string;
     readonly code?: number;

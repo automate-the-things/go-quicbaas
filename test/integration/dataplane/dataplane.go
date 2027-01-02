@@ -17,11 +17,15 @@
 // Every data-plane RPC and route is permission-gated: a call with no bearer is
 // refused as unauthenticated before any handler runs, and a bearer whose scp
 // lacks the RPC's permission is refused as denied. The suites therefore act as
-// a real tenant user whose only role holds exactly Permissions, never as an
-// anonymous caller or the system admin.
+// a real tenant user, never as an anonymous caller or the system admin. The
+// user holds its tenant's built-in Operator role: a tenant's admin may assign
+// that role, but cannot put Permissions into a role of its own, because it
+// holds none of them. Operator holds every entry of Permissions and more, so a
+// suite that needs a caller refused for a missing permission must act as
+// another principal.
 //
 // The package carries no build tag so the unit tier can pin Permissions to the
-// server's authorization mapping; the enrollment that mints the bearer lives
+// server's authorization mapping and to the Operator role; the enrollment that mints the bearer lives
 // in test/integration/helpers.
 package dataplane
 
@@ -31,26 +35,15 @@ import (
 	"net/http"
 )
 
-// RoleID names the tenant role the data-plane principal is bound to. It is
-// the role's name; its id is TenantRoleID, because qrdb claims a role id
-// across ALL tenants, so one fixed id would collide in every tenant after the
-// first.
-const RoleID = "integration-data-plane"
-
-// TenantRoleID returns the id of the data-plane role in tenantID: RoleID
-// suffixed with the tenant, so each suite process's tenant claims its own id.
-func TenantRoleID(tenantID string) string {
-	return RoleID + "-" + tenantID
-}
-
 // TenantPrefix prefixes the tenant each suite process provisions for its
 // data-plane principal.
 const TenantPrefix = "itest-dp"
 
-// Permissions is the complete permission set of the data-plane role: the
-// entity CRUD, list and range verbs and the batch verb. It is what the server's
-// authorization mapping requires for Get, Put, Delete, List, Query, the Batch*
-// RPCs, StreamBatchPut and the REST entity and batch routes.
+// Permissions is what the server's authorization mapping requires for Get,
+// Put, Delete, List, Query, the Batch* RPCs, StreamBatchPut and the REST entity
+// and batch routes: the entity CRUD, list and range verbs and the batch verb.
+// The data-plane principal holds each of them through the Operator role, which
+// holds more than these.
 var Permissions = []string{
 	"kv:get",
 	"kv:put",
