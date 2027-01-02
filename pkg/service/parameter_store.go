@@ -545,7 +545,6 @@ func (s *parameterStoreService) SetParameters(ctx context.Context, req *interfac
 
 	// Convert requests to entries with tenant-scoped paths
 	entries := make([]*interfaces.ParameterEntry, len(req.Parameters))
-	var hasEncryption bool
 	var opts *interfaces.StoreOptions
 
 	for i, p := range req.Parameters {
@@ -565,7 +564,6 @@ func (s *parameterStoreService) SetParameters(ctx context.Context, req *interfac
 		}
 
 		if p.KMSKeyID != "" {
-			hasEncryption = true
 			// Use the first key ID for the batch (simplified)
 			if opts == nil {
 				opts = &interfaces.StoreOptions{
@@ -581,24 +579,22 @@ func (s *parameterStoreService) SetParameters(ctx context.Context, req *interfac
 	outcomes, err := s.paramManager.StoreBatch(ctx, entries, true, opts)
 
 	// Build results (return original paths to caller)
-	results, stored, storedBytes := s.batchSetResults(req.Parameters, entries, outcomes, err)
+	batch := s.batchSetResults(req.Parameters, entries, outcomes, err)
 
 	if s.metrics != nil {
 		if err != nil {
 			s.metrics.operationErrors.WithLabelValues("batch_set", "storage").Inc()
 		}
-		s.metrics.parametersSet.Add(float64(stored))
-		s.metrics.bytesWritten.Add(float64(storedBytes))
-		if hasEncryption {
-			s.metrics.encryptedOps.Add(float64(stored))
-		}
+		s.metrics.parametersSet.Add(float64(batch.stored))
+		s.metrics.bytesWritten.Add(float64(batch.storedBytes))
+		s.metrics.encryptedOps.Add(float64(batch.encrypted))
 	}
 
 	resp := &interfaces.SetParametersResponse{
-		Results:   results,
+		Results:   batch.results,
 		Timestamp: time.Now(),
 	}
-	if err != nil && stored == 0 {
+	if err != nil && batch.stored == 0 {
 		// Nothing was stored: the batch failed as a whole.
 		return resp, err
 	}
@@ -610,6 +606,15 @@ func (s *parameterStoreService) SetParameters(ctx context.Context, req *interfac
 // batchSetNotTried is the error of a batch-set result the batch stopped before.
 const batchSetNotTried = "not tried: an earlier parameter of the batch failed"
 
+// batchSetSummary is what became of the parameters of a batch set.
+type batchSetSummary struct {
+	// results holds the result of each parameter, by position.
+	results []*interfaces.SetParameterResult
+	// stored and storedBytes count the stored parameters and their values;
+	// encrypted counts the stored ones whose own metadata says encrypted.
+	stored, storedBytes, encrypted int
+}
+
 // batchSetResults builds the result of each parameter of a batch set from the
 // outcomes StoreBatch reported, by position, and counts the parameters and
 // bytes that were stored. A manager that reports fewer outcomes than entries
@@ -619,8 +624,8 @@ func (s *parameterStoreService) batchSetResults(
 	entries []*interfaces.ParameterEntry,
 	outcomes []interfaces.StoreBatchOutcome,
 	batchErr error,
-) (results []*interfaces.SetParameterResult, stored, storedBytes int) {
-	results = make([]*interfaces.SetParameterResult, len(params))
+) batchSetSummary {
+	batch := batchSetSummary{results: make([]*interfaces.SetParameterResult, len(params))}
 	failureReported := false
 	for i, p := range params {
 		status := interfaces.StoreBatchStored
@@ -633,10 +638,13 @@ func (s *parameterStoreService) batchSetResults(
 		result := &interfaces.SetParameterResult{Path: p.Path}
 		switch status {
 		case interfaces.StoreBatchStored:
-			result.Created = true
+			result.Created = i < len(outcomes) && outcomes[i].Created
 			result.Success = true
-			stored++
-			storedBytes += len(p.Value)
+			batch.stored++
+			batch.storedBytes += len(p.Value)
+			if meta := entries[i].Metadata; meta != nil && meta.IsEncrypted {
+				batch.encrypted++
+			}
 		case interfaces.StoreBatchFailed:
 			if cause == nil {
 				cause = batchErr
@@ -646,19 +654,19 @@ func (s *parameterStoreService) batchSetResults(
 		default:
 			result.Error = batchSetNotTried
 		}
-		results[i] = result
+		batch.results[i] = result
 	}
 	if batchErr != nil && !failureReported {
 		// The manager named no failed parameter: give its reason to every
 		// parameter that was not stored.
 		reason := s.batchSetFailureReason(batchErr, "", "")
-		for _, result := range results {
+		for _, result := range batch.results {
 			if !result.Success {
 				result.Error = reason
 			}
 		}
 	}
-	return results, stored, storedBytes
+	return batch
 }
 
 // batchSetFailureReason is the error text of the batch-set result of the

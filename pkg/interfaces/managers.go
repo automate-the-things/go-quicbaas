@@ -438,6 +438,11 @@ type StoreBatchOutcome struct {
 	// Status says whether the parameter was stored, failed or not tried.
 	Status StoreBatchStatus
 
+	// Created reports, for a stored parameter, whether the store created it;
+	// false means it replaced one. The store's own decision at the write sets
+	// it, not a read before the write.
+	Created bool
+
 	// Err is the failure, set only when Status is StoreBatchFailed.
 	Err error
 }
