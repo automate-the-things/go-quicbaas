@@ -60,8 +60,8 @@ Almost all of hardening is configuration, not command line:
   enabled REST, gRPC and MCP listeners must resolve to the same host; a start
   with two different hosts is refused and names the first disagreeing key.
 - `server.sealed_bind_host` — the pre-unseal surface, bound independently and
-  defaulting to loopback. `QUICBAAS_SERVER_SEALED_BIND_HOST` overrides it only
-  when the configuration file sets the key. See
+  defaulting to loopback. `QUICBAAS_SERVER_SEALED_BIND_HOST` overrides it,
+  whether or not the configuration file sets the key. See
   [`../bootstrap/user.md`](../bootstrap/user.md).
 - `raft.tls_cert_file`, `raft.tls_key_file`, `raft.tls_ca_file`
   (`QUICBAAS_RAFT_TLS_CERT_FILE`, `QUICBAAS_RAFT_TLS_KEY_FILE`,

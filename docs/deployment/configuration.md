@@ -53,7 +53,7 @@ The loader reads these keys and `quicbaasd` does not pass them on, so setting th
 | `server.host` | `string` | `"127.0.0.1"` | `QUICBAAS_SERVER_HOST` |
 | `server.expose_shard_header` | `bool` | `true` | `QUICBAAS_SERVER_EXPOSE_SHARD_HEADER` ¹ |
 | `server.trusted_proxies` | `[]string` |  | `QUICBAAS_SERVER_TRUSTED_PROXIES` ¹ |
-| `server.sealed_bind_host` | `string` | `"127.0.0.1"` | `QUICBAAS_SERVER_SEALED_BIND_HOST` ¹ |
+| `server.sealed_bind_host` | `string` | `"127.0.0.1"` | `QUICBAAS_SERVER_SEALED_BIND_HOST` |
 | `server.additional_san_dns` | `[]string` |  | `QUICBAAS_SERVER_ADDITIONAL_SAN_DNS` ¹ |
 | `server.additional_san_ips` | `[]string` |  | `QUICBAAS_SERVER_ADDITIONAL_SAN_IPS` ¹ |
 | `server.embedded` | `bool` | `false` | `QUICBAAS_SERVER_EMBEDDED` ¹ |
