@@ -476,7 +476,11 @@ func newKMSKeyDeleteCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "delete <key-name>",
 		Short: "Delete a cryptographic key",
-		Long: `Schedule a cryptographic key for deletion.
+		Long: `Delete a cryptographic key.
+
+The key is destroyed at once: there is no recovery window, and data encrypted
+under it can no longer be decrypted. A key with deletion protection is refused
+and kept, unless --force is given.
 
 Examples:
   quicbaas kms key delete mykey
@@ -486,7 +490,7 @@ Examples:
 	}
 
 	cmd.Flags().BoolVar(&kmsForce, "force", false, "Bypass deletion protection")
-	cmd.Flags().BoolVar(&kmsPurge, "purge", false, "Permanently delete key")
+	cmd.Flags().BoolVar(&kmsPurge, "purge", false, "Permanently delete key (every delete is permanent; kept for compatibility)")
 
 	return cmd
 }
@@ -504,14 +508,9 @@ func runKMSKeyDeleteCommand(cmd *cobra.Command, args []string) error {
 	ctx, cancel := stdcontext.WithTimeout(stdcontext.Background(), globalTimeout)
 	defer cancel()
 
-	pendingDays := 30
-	if kmsPurge {
-		pendingDays = 0
-	}
 	req := &service.DeleteKeyRequest{
-		KeyID:             keyName,
-		PendingWindowDays: pendingDays,
-		Force:             kmsForce,
+		KeyID: keyName,
+		Force: kmsForce,
 	}
 
 	resp, err := client.KMSDeleteKey(ctx, req)

@@ -226,7 +226,7 @@ func TestGenerateKey(t *testing.T) {
 					KeySize:            256,
 					Usage:              []pb.KeyUsage{pb.KeyUsage_KEY_USAGE_ENCRYPT, pb.KeyUsage_KEY_USAGE_DECRYPT},
 					Exportable:         false,
-					DeletionProtection: true,
+					DeletionProtection: false,
 				},
 				Tags:  map[string]string{"env": "test"},
 				Owner: "test-user",
@@ -671,9 +671,8 @@ func TestDeleteKey(t *testing.T) {
 		{
 			name: "successful_key_deletion",
 			request: &pb.DeleteKeyRequest{
-				KeyId:             "key-12345",
-				PendingWindowDays: 7,
-				Force:             false,
+				KeyId: "key-12345",
+				Force: true,
 			},
 			disableFunc: func(ctx context.Context, keyID string) error {
 				return nil
@@ -694,6 +693,9 @@ func TestDeleteKey(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mockMgr := &mockKMSManager{
+				getKeyFunc: func(context.Context, string) (interface{}, error) {
+					return &kms.KeyMetadata{}, nil
+				},
 				disableKeyFunc: tt.disableFunc,
 				deleteKeyFunc:  tt.deleteFunc,
 			}
@@ -709,7 +711,7 @@ func TestDeleteKey(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 				require.NotNil(t, resp)
-				assert.Equal(t, pb.KeyStatus_KEY_STATUS_PENDING_DELETION, resp.Status)
+				assert.Equal(t, pb.KeyStatus_KEY_STATUS_DELETED, resp.Status)
 			}
 		})
 	}

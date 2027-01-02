@@ -731,6 +731,9 @@ func TestKMSServer_DeleteKey_ManagerDeleteError(t *testing.T) {
 	log, _ := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 
 	mockMgr := &mockKMSManager{
+		getKeyFunc: func(context.Context, string) (interface{}, error) {
+			return nil, kms.ErrKeyNotFound
+		},
 		deleteKeyFunc: func(ctx context.Context, keyID string) error {
 			return errors.New(errors.ErrNotFound, "DeleteKey", "key not found")
 		},
@@ -752,6 +755,9 @@ func TestKMSServer_DeleteKey_DisableError(t *testing.T) {
 	log, _ := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 
 	mockMgr := &mockKMSManager{
+		getKeyFunc: func(context.Context, string) (interface{}, error) {
+			return nil, kms.ErrKeyNotFound
+		},
 		disableKeyFunc: func(ctx context.Context, keyID string) error {
 			return errors.New(errors.ErrInternal, "DisableKey", "disable failed")
 		},
@@ -769,30 +775,86 @@ func TestKMSServer_DeleteKey_DisableError(t *testing.T) {
 	assert.Equal(t, codes.Internal, st.Code())
 }
 
-func TestKMSServer_DeleteKey_DefaultPendingWindow(t *testing.T) {
+func TestKMSServer_DeleteKey_NoWindowReportsDeleted(t *testing.T) {
 	log, _ := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 
 	mockMgr := &mockKMSManager{
+		getKeyFunc: func(context.Context, string) (interface{}, error) {
+			return &kms.KeyMetadata{}, nil
+		},
 		deleteKeyFunc: func(ctx context.Context, keyID string) error {
 			return nil
 		},
 	}
 	server := NewKMSServer(mockMgr, log)
 
+	before := time.Now().Unix()
 	resp, err := server.DeleteKey(context.Background(), &pb.DeleteKeyRequest{
-		KeyId:             "default-window-key",
-		Force:             true,
-		PendingWindowDays: 0, // triggers default 7-day pending window
+		KeyId: "no-window-key",
+		Force: true,
 	})
 
 	require.NoError(t, err)
 	require.NotNil(t, resp)
-	assert.Equal(t, pb.KeyStatus_KEY_STATUS_PENDING_DELETION, resp.Status)
-	// Deletion date should be approximately 7 days from now
-	expectedMin := time.Now().AddDate(0, 0, 6).Unix()
-	expectedMax := time.Now().AddDate(0, 0, 8).Unix()
-	assert.Greater(t, resp.DeletionDate, expectedMin)
-	assert.Less(t, resp.DeletionDate, expectedMax)
+	assert.Equal(t, pb.KeyStatus_KEY_STATUS_DELETED, resp.Status)
+	assert.GreaterOrEqual(t, resp.DeletionDate, before)
+	assert.LessOrEqual(t, resp.DeletionDate, time.Now().Unix())
+}
+
+func TestKMSServer_DeleteKey_WindowRefused(t *testing.T) {
+	log, _ := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+
+	touched := false
+	touch := func(context.Context, string) error {
+		touched = true
+		return nil
+	}
+	server := NewKMSServer(&mockKMSManager{disableKeyFunc: touch, deleteKeyFunc: touch}, log)
+
+	for _, days := range []int32{-1, 7, 31} {
+		resp, err := server.DeleteKey(context.Background(), &pb.DeleteKeyRequest{
+			KeyId:             "window-key",
+			PendingWindowDays: days,
+		})
+
+		assert.Nil(t, resp)
+		assert.Equal(t, codes.Unimplemented, status.Code(err), "window %d", days)
+	}
+	assert.False(t, touched, "a refused deletion must not disable or delete the key")
+}
+
+func TestKMSServer_DeleteKey_ProtectionRefused(t *testing.T) {
+	log, _ := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+
+	tests := []struct {
+		name string
+		meta interface{}
+		err  error
+		want codes.Code
+	}{
+		{name: "protected", meta: &kms.KeyMetadata{DeletionProtection: true}, want: codes.PermissionDenied},
+		{name: "lookup fails", err: errors.New(errors.ErrInternal, "GetKey", "down"), want: codes.Internal},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			touched := false
+			touch := func(context.Context, string) error {
+				touched = true
+				return nil
+			}
+			server := NewKMSServer(&mockKMSManager{
+				getKeyFunc:     func(context.Context, string) (interface{}, error) { return tt.meta, tt.err },
+				disableKeyFunc: touch,
+				deleteKeyFunc:  touch,
+			}, log)
+
+			for _, force := range []bool{false, true} {
+				_, err := server.DeleteKey(context.Background(), &pb.DeleteKeyRequest{KeyId: "guarded-key", Force: force})
+				assert.Equal(t, tt.want, status.Code(err), "force=%v", force)
+				assert.False(t, touched, "a refused deletion must not disable or delete the key")
+			}
+		})
+	}
 }
 
 // =============================================================================

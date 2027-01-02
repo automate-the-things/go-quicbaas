@@ -1485,12 +1485,12 @@ func TestRunKMSKeyDeleteCommand(t *testing.T) {
 				return &MockKMSClient{
 					KMSDeleteKeyFunc: func(ctx context.Context, req *service.DeleteKeyRequest) (*service.DeleteKeyResponse, error) {
 						assert.Equal(t, "test-key", req.KeyID)
-						assert.Equal(t, 30, req.PendingWindowDays)
+						assert.Equal(t, 0, req.PendingWindowDays)
 						assert.False(t, req.Force)
 						return &service.DeleteKeyResponse{
 							KeyID:        "test-key",
 							Status:       service.KeyStatusDeleted,
-							DeletionDate: time.Now().Add(30 * 24 * time.Hour),
+							DeletionDate: time.Now(),
 							Timestamp:    time.Now(),
 						}, nil
 					},
@@ -1562,7 +1562,7 @@ func TestRunKMSKeyDeleteCommand(t *testing.T) {
 						return &service.DeleteKeyResponse{
 							KeyID:        "test-key",
 							Status:       service.KeyStatusDeleted,
-							DeletionDate: time.Now().Add(30 * 24 * time.Hour),
+							DeletionDate: time.Now(),
 							Timestamp:    time.Now(),
 						}, nil
 					},
@@ -2492,7 +2492,7 @@ func TestFormatKMSDeleteResponse(t *testing.T) {
 	resp := &service.DeleteKeyResponse{
 		KeyID:        "deleted-key-123",
 		Status:       service.KeyStatusDeleted,
-		DeletionDate: time.Now().Add(30 * 24 * time.Hour),
+		DeletionDate: time.Now(),
 		Timestamp:    time.Now(),
 	}
 

@@ -167,7 +167,7 @@ func (c *mcpKMSClient) KMSDeleteKey(ctx context.Context, req *service.DeleteKeyR
 	args := map[string]interface{}{
 		"key_id": req.KeyID,
 	}
-	if req.PendingWindowDays > 0 {
+	if req.PendingWindowDays != 0 {
 		args["pending_window_days"] = req.PendingWindowDays
 	}
 	if req.Force {
@@ -596,9 +596,10 @@ func parseKMSDeleteKeyResponse(result interface{}) (*service.DeleteKeyResponse, 
 	}
 
 	resp := &service.DeleteKeyResponse{
-		KeyID:     getString(data, "key_id"),
-		Status:    service.KeyStatus(getString(data, "status")),
-		Timestamp: time.Now(),
+		KeyID:        getString(data, "key_id"),
+		Status:       service.KeyStatus(getString(data, "status")),
+		DeletionDate: parseTimestamp(getInt64(data, "deletion_date")),
+		Timestamp:    parseTimestamp(getInt64(data, "timestamp")),
 	}
 	return resp, nil
 }

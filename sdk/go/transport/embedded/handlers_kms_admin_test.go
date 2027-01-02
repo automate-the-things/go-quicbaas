@@ -43,6 +43,12 @@ type recordingKMSService struct {
 	lastSetRotation *service.SetKeyRotationPolicyRequest
 	lastGetRotation *service.GetKeyRotationPolicyRequest
 	lastDelRotation *service.DeleteKeyRotationPolicyRequest
+	lastDelete      *service.DeleteKeyRequest
+}
+
+func (m *recordingKMSService) DeleteKey(ctx context.Context, req *service.DeleteKeyRequest) (*service.DeleteKeyResponse, error) {
+	m.lastDelete = req
+	return &service.DeleteKeyResponse{KeyID: req.KeyID}, nil
 }
 
 func (m *recordingKMSService) RevokeKey(ctx context.Context, req *service.RevokeKeyRequest) (*service.RevokeKeyResponse, error) {
@@ -289,6 +295,21 @@ func TestHandleKMSGetKeyRotationPolicy_InvalidType(t *testing.T) {
 
 	_, err := tr.Request(context.Background(), "quicbaas.KMS", "GetKeyRotationPolicy", 42)
 	require.Error(t, err)
+}
+
+// A requested window must reach the service in every request form: dropped, the
+// service would destroy a key the caller asked to keep for a time.
+func TestHandleKMSDeleteKey_PassesWindowAndForce(t *testing.T) {
+	req := service.DeleteKeyRequest{KeyID: "k1", PendingWindowDays: 7, Force: true}
+	for name, form := range map[string]interface{}{"pointer": &req, "value": req} {
+		t.Run(name, func(t *testing.T) {
+			tr, rec := newRecordingKMSTransport(t)
+			_, err := tr.Request(context.Background(), "quicbaas.KMS", "DeleteKey", form)
+			require.NoError(t, err)
+			require.NotNil(t, rec.lastDelete)
+			assert.Equal(t, req, *rec.lastDelete)
+		})
+	}
 }
 
 func TestHandleKMSDeleteKeyRotationPolicy_SDKShape(t *testing.T) {

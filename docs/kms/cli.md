@@ -31,7 +31,7 @@ one of the other four for them. `crypto encrypt` and `crypto decrypt` work over
 | `key get` | `<key-name>` | `--version` (0 = current) |
 | `key list` | `[prefix]` | `--limit` (default 100) |
 | `key rotate` | `<key-name>` | `--grace-period` (for example `30m`, `24h`, `7d`); the old version is disabled after it. Without it the old version stays enabled |
-| `key delete` | `<key-name>` | `--force` (bypass deletion protection), `--purge` (delete permanently). Without `--purge` the key is pending deletion for 30 days |
+| `key delete` | `<key-name>` | `--force` (delete a key whose deletion protection is not known), `--purge` (no further effect). The key is destroyed at once, with no recovery window. A key with deletion protection is refused and kept, with `--force` too. A key without a protection record, such as one made by an earlier release, is refused and kept unless `--force` is given. A server without the KMS service keeps no records, so it needs `--force` for every key |
 | `key import` | `<key-name>` | `--material` (base64 or a file path, required), `--algorithm` (default `AES-256-GCM`), `--description`, `--exportable` |
 | `key enable` | `<key-name>` | `--version` (0 = all versions) |
 | `key disable` | `<key-name>` | `--version` (0 = all versions) |

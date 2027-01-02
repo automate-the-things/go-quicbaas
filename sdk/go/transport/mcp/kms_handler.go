@@ -21,6 +21,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -58,7 +59,7 @@ var kmsVerbs = map[string]toolVerb{
 		check: requireResultFields("key_id", "new_version"), decode: decodeKMSRotateKey,
 	},
 	"DeleteKey": {
-		tool: "quicbaas_kms_delete_key", args: kmsKeyIDArgs("mcp.kms.DeleteKey"),
+		tool: "quicbaas_kms_delete_key", args: kmsDeleteKeyArgs,
 		check: requireResultFields("key_id"), decode: decodeKMSDeleteKey,
 	},
 	"SetKeyPolicy":            {tool: "quicbaas_kms_set_policy", args: kmsSetKeyPolicyArgs, decode: decodeKMSSetKeyPolicy},
@@ -190,6 +191,34 @@ func kmsKeyIDArgs(op string) func(req interface{}) (map[string]interface{}, erro
 		}
 		return map[string]interface{}{"key_id": r.KeyID}, nil
 	}
+}
+
+// kmsDeleteKeyArgs also sends a requested pending window: the server decides
+// on it, and dropping it would destroy a key the caller asked to keep for a
+// time. It reads every request form the key_id is read from.
+func kmsDeleteKeyArgs(req interface{}) (map[string]interface{}, error) {
+	const op = "mcp.kms.DeleteKey"
+	args, err := kmsKeyIDArgs(op)(req)
+	if err != nil {
+		return nil, err
+	}
+	// UntaggedWindow is the window of a request type without JSON tags; an
+	// untagged Force already matches force, because names ignore case.
+	var options struct {
+		PendingWindowDays int  `json:"pending_window_days"`
+		UntaggedWindow    int  `json:"PendingWindowDays"`
+		Force             bool `json:"force"`
+	}
+	if err := readKMSRequest(req, &options); err != nil {
+		return nil, errors.NewInvalidInput(op, "invalid pending_window_days or force: "+err.Error())
+	}
+	if days := cmp.Or(options.PendingWindowDays, options.UntaggedWindow); days != 0 {
+		args["pending_window_days"] = days
+	}
+	if options.Force {
+		args["force"] = true
+	}
+	return args, nil
 }
 
 // readKMSRequest reads a request's fields through its JSON form, which

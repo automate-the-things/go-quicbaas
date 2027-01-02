@@ -692,7 +692,8 @@ func TestMCPKMSClientMethods(t *testing.T) {
 			"key_id": "key-001", "new_version": float64(2), "rotated_at": now,
 		}),
 		"quicbaas_kms_delete_key": toolResp(map[string]interface{}{
-			"key_id": "key-001", "status": "pending_deletion", "scheduled_at": now,
+			"key_id": "key-001", "status": "deleted",
+			"deletion_date": float64(1700000000), "timestamp": float64(1700000005),
 		}),
 		"quicbaas_kms_key_status_update": toolResp(map[string]interface{}{
 			"key_id": "key-001", "status": "disabled",
@@ -785,8 +786,11 @@ func TestMCPKMSClientMethods(t *testing.T) {
 			PendingWindowDays: 7,
 			Force:             true,
 		})
-		assert.NoError(t, err)
-		assert.NotNil(t, resp)
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		assert.Equal(t, service.KeyStatusDeleted, resp.Status)
+		assert.Equal(t, int64(1700000000), resp.DeletionDate.Unix())
+		assert.Equal(t, int64(1700000005), resp.Timestamp.Unix())
 	})
 
 	t.Run("UpdateKeyStatus", func(t *testing.T) {

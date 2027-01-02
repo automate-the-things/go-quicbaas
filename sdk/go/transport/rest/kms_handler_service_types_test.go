@@ -272,6 +272,49 @@ func TestKMSRESTHandler_ServiceExportKey_EmptyKeyIDRefused(t *testing.T) {
 	}
 }
 
+// A requested window must reach the server: dropped, the server would destroy
+// a key the caller asked to keep for a time.
+func TestKMSRESTHandler_ServiceDeleteKey_SendsPendingWindow(t *testing.T) {
+	tests := []struct {
+		name string
+		req  interface{}
+		want map[string]interface{}
+	}{
+		{"pointer", &service.DeleteKeyRequest{KeyID: "key-1", PendingWindowDays: 7}, map[string]interface{}{"pending_window_days": float64(7)}},
+		{"value", service.DeleteKeyRequest{KeyID: "key-1", PendingWindowDays: 7}, map[string]interface{}{"pending_window_days": float64(7)}},
+		{"value with force", service.DeleteKeyRequest{KeyID: "key-1", PendingWindowDays: -1, Force: true}, map[string]interface{}{"pending_window_days": float64(-1), "force": true}},
+		{"force only", &service.DeleteKeyRequest{KeyID: "key-1", Force: true}, map[string]interface{}{"force": true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			called := false
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = true
+				checkKMSTestRoute(t, r, http.MethodDelete, "/api/v1/kms/keys/key-1")
+				var body map[string]interface{}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode: %v", err)
+				}
+				if !reflect.DeepEqual(body, tt.want) {
+					t.Errorf("body = %v, want %v", body, tt.want)
+				}
+				writeKMSTestJSON(w, http.StatusOK, kmsDeleteKeyWire{KeyID: "key-1", Status: "deleted"})
+			}))
+			defer server.Close()
+
+			tr := newTestTransport(t, server)
+			defer tr.Close()
+
+			if _, err := tr.Request(context.Background(), "quicbaas.KMS", "DeleteKey", tt.req); err != nil {
+				t.Fatalf("Request: %v", err)
+			}
+			if !called {
+				t.Error("the server was not called")
+			}
+		})
+	}
+}
+
 func TestKMSRESTHandler_ServiceSetKeyPolicy_ReachesServer(t *testing.T) {
 	maxUsage := uint64(10)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

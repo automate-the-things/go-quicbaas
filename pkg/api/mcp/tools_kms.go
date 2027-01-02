@@ -28,6 +28,7 @@ import (
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/kmsdelete"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
@@ -70,8 +71,8 @@ func (r *ToolRegistry) registerKMSTools() {
 				},
 				"deletion_protection": map[string]interface{}{
 					"type":        "boolean",
-					"description": "Prevent accidental key deletion",
-					"default":     true,
+					"description": "Refuse every deletion of the key; needs the KMS service",
+					"default":     false,
 				},
 				"description": map[string]interface{}{
 					"type":        "string",
@@ -122,6 +123,11 @@ func (r *ToolRegistry) registerKMSTools() {
 				"exportable": map[string]interface{}{
 					"type":    "boolean",
 					"default": false,
+				},
+				"deletion_protection": map[string]interface{}{
+					"type":        "boolean",
+					"description": "Refuse every deletion of the key; needs the KMS service",
+					"default":     false,
 				},
 				"description": map[string]interface{}{
 					"type": "string",
@@ -236,7 +242,7 @@ func (r *ToolRegistry) registerKMSTools() {
 
 	r.addTool(ToolDefinition{
 		Name:        "quicbaas_kms_delete_key",
-		Description: "Permanently remove a key and all its versions",
+		Description: "Permanently remove a key and all its versions, at once",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -246,14 +252,12 @@ func (r *ToolRegistry) registerKMSTools() {
 				},
 				"pending_window_days": map[string]interface{}{
 					"type":        "integer",
-					"description": "Days before permanent deletion (7-30)",
-					"minimum":     7,
-					"maximum":     30,
-					"default":     30,
+					"description": "Recovery window in days. Not implemented: any value but 0 is refused and the key is kept",
+					"default":     0,
 				},
 				"force": map[string]interface{}{
 					"type":        "boolean",
-					"description": "Bypass deletion protection",
+					"description": "Delete a key whose deletion protection is not known. A key with deletion protection is refused with force too",
 					"default":     false,
 				},
 			},
@@ -803,6 +807,11 @@ func mcpArgsToTags(args map[string]interface{}) map[string]string {
 // =============================================================================
 
 func (r *ToolRegistry) executeKMSGenerateKey(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	protected, err := getStrictBool(args, "deletion_protection")
+	if err != nil {
+		return nil, err
+	}
+
 	// Route through the service layer for tenant-aware key generation
 	kmsSvc, svcErr := r.getKMSService()
 	if svcErr == nil {
@@ -813,7 +822,7 @@ func (r *ToolRegistry) executeKMSGenerateKey(ctx context.Context, args map[strin
 			Description:        getString(args, "description"),
 			Usage:              mcpArgsToUsage(args),
 			Exportable:         getBool(args, "exportable"),
-			DeletionProtection: getBool(args, "deletion_protection"),
+			DeletionProtection: protected,
 			Tags:               mcpArgsToTags(args),
 			Owner:              getString(args, "owner"),
 		}
@@ -833,6 +842,10 @@ func (r *ToolRegistry) executeKMSGenerateKey(ctx context.Context, args map[strin
 	// Fallback: call KMS manager directly (no tenant isolation)
 	kmsMgr, err := r.getKMSManager()
 	if err != nil {
+		return nil, err
+	}
+
+	if err := kmsdelete.RefuseProtection(protected); err != nil {
 		return nil, err
 	}
 
@@ -879,19 +892,24 @@ func (r *ToolRegistry) executeKMSImportKey(ctx context.Context, args map[string]
 	if err != nil {
 		return nil, api.NewInvalidBase64Error("key_material", err)
 	}
+	protected, err := getStrictBool(args, "deletion_protection")
+	if err != nil {
+		return nil, err
+	}
 
 	// Route through the service layer for tenant-aware key import
 	kmsSvc, svcErr := r.getKMSService()
 	if svcErr == nil {
 		attrs := mcpArgsToKeyAttributes(args)
 		svcReq := &service.ImportKeyRequest{
-			KeyMaterial:   keyMaterial,
-			WrappingKeyID: getString(args, "wrapping_key_id"),
-			KeyAttributes: attrs,
-			Name:          getString(args, "name"),
-			Description:   getString(args, "description"),
-			Usage:         mcpArgsToUsage(args),
-			Tags:          mcpArgsToTags(args),
+			KeyMaterial:        keyMaterial,
+			WrappingKeyID:      getString(args, "wrapping_key_id"),
+			KeyAttributes:      attrs,
+			Name:               getString(args, "name"),
+			Description:        getString(args, "description"),
+			Usage:              mcpArgsToUsage(args),
+			DeletionProtection: protected,
+			Tags:               mcpArgsToTags(args),
 		}
 
 		svcResp, err := kmsSvc.ImportKey(ctx, svcReq)
@@ -909,6 +927,10 @@ func (r *ToolRegistry) executeKMSImportKey(ctx context.Context, args map[string]
 	// Fallback: call KMS manager directly (no tenant isolation)
 	kmsMgr, err := r.getKMSManager()
 	if err != nil {
+		return nil, err
+	}
+
+	if err := kmsdelete.RefuseProtection(protected); err != nil {
 		return nil, err
 	}
 
@@ -1196,9 +1218,8 @@ func (r *ToolRegistry) executeKMSDeleteKey(ctx context.Context, args map[string]
 	if keyID == "" {
 		return nil, api.NewRequiredFieldError("key_id")
 	}
-	ints := newIntArgReader(args)
-	pendingDays := ints.IntOr("pending_window_days", 7)
-	if err := ints.Err(); err != nil {
+	pendingDays, err := pendingWindowArg(args)
+	if err != nil {
 		return nil, err
 	}
 
@@ -1230,7 +1251,15 @@ func (r *ToolRegistry) executeKMSDeleteKey(ctx context.Context, args map[string]
 		return nil, err
 	}
 
+	if err := kmsdelete.RefuseWindow(pendingDays); err != nil {
+		return nil, err
+	}
+
 	force := getBool(args, "force")
+
+	if err := kmsdelete.RefuseUnrecorded(ctx, kmsMgr, keyID, force); err != nil {
+		return nil, err
+	}
 
 	if !force {
 		if err := kmsMgr.DisableKey(ctx, keyID); err != nil {
@@ -1244,12 +1273,11 @@ func (r *ToolRegistry) executeKMSDeleteKey(ctx context.Context, args map[string]
 	}
 
 	now := time.Now()
-	deletionDate := now.AddDate(0, 0, pendingDays)
 
 	return marshalResult(map[string]interface{}{
 		"key_id":        keyID,
-		"status":        string(kms.KeyStatePendingDeletion),
-		"deletion_date": deletionDate.Unix(),
+		"status":        string(kms.KeyStateDeleted),
+		"deletion_date": now.Unix(),
 		"timestamp":     now.Unix(),
 	})
 }

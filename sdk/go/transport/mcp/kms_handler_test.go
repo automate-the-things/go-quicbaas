@@ -1141,6 +1141,60 @@ func TestKMSMCP_DeleteKey(t *testing.T) {
 	}
 }
 
+// A requested window must reach the server: dropped, the server would destroy
+// a key the caller asked to keep for a time.
+func TestKMSMCP_DeleteKey_SendsPendingWindow(t *testing.T) {
+	window := map[string]interface{}{"key_id": "key-1", "pending_window_days": float64(7)}
+	tests := []struct {
+		name string
+		req  interface{}
+		want map[string]interface{}
+	}{
+		{"pointer", &service.DeleteKeyRequest{KeyID: "key-1", PendingWindowDays: 7}, window},
+		{"value", service.DeleteKeyRequest{KeyID: "key-1", PendingWindowDays: 7}, window},
+		{"map", map[string]interface{}{"key_id": "key-1", "pending_window_days": 7}, window},
+		{"map with force", map[string]interface{}{"key_id": "key-1", "force": true}, map[string]interface{}{"key_id": "key-1", "force": true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			called := false
+			tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
+				wantTool: "quicbaas_kms_delete_key",
+				assertArgs: func(t *testing.T, args map[string]interface{}) {
+					called = true
+					if !reflect.DeepEqual(args, tt.want) {
+						t.Errorf("tool arguments = %v, want %v", args, tt.want)
+					}
+				},
+				result: map[string]interface{}{"key_id": "key-1", "status": "deleted"},
+			})
+			defer cleanup()
+
+			if _, err := tr.Request(context.Background(), kmsServiceName, "DeleteKey", tt.req); err != nil {
+				t.Fatalf("Request: %v", err)
+			}
+			if !called {
+				t.Error("the tool was not called")
+			}
+		})
+	}
+}
+
+// A window that cannot be read is refused, not dropped.
+func TestKMSMCP_DeleteKey_UnreadableWindow(t *testing.T) {
+	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
+		wantTool:   "quicbaas_kms_delete_key",
+		assertArgs: refuseKMSCall,
+	})
+	defer cleanup()
+
+	_, err := tr.Request(context.Background(), kmsServiceName, "DeleteKey",
+		map[string]interface{}{"key_id": "key-1", "pending_window_days": "7"})
+	if sdkerrors.Code(err) != sdkerrors.CodeInvalidInput {
+		t.Errorf("err = %v, want InvalidInput", err)
+	}
+}
+
 func TestKMSMCP_DeleteKey_MissingKeyID(t *testing.T) {
 	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
 		wantTool: "quicbaas_kms_delete_key",

@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +34,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/kmsdelete"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
@@ -563,6 +565,11 @@ func (s *Server) HandleGenerateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := kmsdelete.RefuseProtection(req.KeyAttributes.DeletionProtection); err != nil {
+		s.handleKMSError(w, r, err)
+		return
+	}
+
 	keyID := req.Name
 	if keyID == "" {
 		keyID = fmt.Sprintf("key-%d", time.Now().UnixNano())
@@ -686,6 +693,10 @@ func (s *Server) HandleImportKey(w http.ResponseWriter, r *http.Request) {
 
 	// Without the tenant-scoped KMS service there is no tenant isolation, so
 	// the import is refused rather than sent to the KMS manager directly.
+	if err := kmsdelete.RefuseProtection(req.KeyAttributes != nil && req.KeyAttributes.DeletionProtection); err != nil {
+		s.handleKMSError(w, r, err)
+		return
+	}
 	RespondError(w, r, http.StatusInternalServerError, ErrKMSServiceUnavailable)
 }
 
@@ -982,7 +993,7 @@ func (s *Server) HandleDeleteKey(w http.ResponseWriter, r *http.Request) {
 
 	// Parse optional body for force and pending window
 	force := false
-	pendingDays := 7
+	pendingDays := 0
 	if len(body) > 0 {
 		var reqBody struct {
 			Force             bool `json:"force"`
@@ -993,9 +1004,18 @@ func (s *Server) HandleDeleteKey(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		force = reqBody.Force
-		if reqBody.PendingWindowDays > 0 {
-			pendingDays = reqBody.PendingWindowDays
-		}
+		pendingDays = reqBody.PendingWindowDays
+	}
+
+	// Older clients ask for the window in the query string. Dropping it would
+	// destroy a key the caller asked to keep for a time.
+	queryDays, err := queryPendingWindowDays(r)
+	if err != nil {
+		RespondBadRequest(w, r, "pending_window_days must be an integer")
+		return
+	}
+	if queryDays != 0 {
+		pendingDays = queryDays
 	}
 
 	// Route through the service layer for tenant-aware key deletion
@@ -1028,6 +1048,16 @@ func (s *Server) HandleDeleteKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := kmsdelete.RefuseWindow(pendingDays); err != nil {
+		s.handleKMSError(w, r, err)
+		return
+	}
+
+	if err := kmsdelete.RefuseUnrecorded(ctx, kmsMgr, keyID, force); err != nil {
+		s.handleKMSError(w, r, err)
+		return
+	}
+
 	if !force {
 		if err := kmsMgr.DisableKey(ctx, keyID); err != nil {
 			s.handleKMSError(w, r, err)
@@ -1042,16 +1072,36 @@ func (s *Server) HandleDeleteKey(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now()
-	deletionDate := now.AddDate(0, 0, pendingDays)
 
 	resp := &DeleteKeyRESTResponse{
 		KeyID:        keyID,
-		Status:       "pending_deletion",
-		DeletionDate: deletionDate.Unix(),
+		Status:       string(service.KeyStatusDeleted),
+		DeletionDate: now.Unix(),
 		Timestamp:    now.Unix(),
 	}
 
 	RespondJSON(w, r, http.StatusOK, resp)
+}
+
+// queryPendingWindowDays returns the first nonzero pending_window_days of the
+// query string, or 0 when it asks for no window. A query or a value that cannot
+// be parsed is an error, so it is never taken for "no window".
+func queryPendingWindowDays(r *http.Request) (int, error) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return 0, err
+	}
+	window := 0
+	for _, value := range query["pending_window_days"] {
+		days, err := strconv.Atoi(value)
+		if err != nil {
+			return 0, err
+		}
+		if window == 0 {
+			window = days
+		}
+	}
+	return window, nil
 }
 
 // HandleUpdateKeyStatus handles PUT /v1/kms/keys/{name}/status - Update key status.
@@ -2246,6 +2296,8 @@ func (s *Server) handleKMSError(w http.ResponseWriter, r *http.Request, err erro
 		RespondError(w, r, http.StatusTooManyRequests, dErr)
 	case errors.ErrUnavailable:
 		RespondError(w, r, http.StatusServiceUnavailable, dErr)
+	case errors.ErrNotImplemented:
+		RespondError(w, r, http.StatusNotImplemented, dErr)
 	default:
 		RespondError(w, r, http.StatusInternalServerError, dErr)
 	}

@@ -381,7 +381,17 @@ func handleKMSDeleteKey(ctx context.Context, svc service.QuicBaaS, req interface
 		return nil, NewInvalidRequestTypeError("quicbaas.KMS", "DeleteKey", "struct{KeyID string}", typeNameOf(req))
 	}
 
-	return kms.DeleteKey(ctx, &service.DeleteKeyRequest{KeyID: keyIDField.String()})
+	// Dropping a requested window would destroy a key the caller asked to keep
+	// for a time.
+	days, force, err := kmsDeleteOptions("embedded.kms.DeleteKey", req)
+	if err != nil {
+		return nil, err
+	}
+	return kms.DeleteKey(ctx, &service.DeleteKeyRequest{
+		KeyID:             keyIDField.String(),
+		PendingWindowDays: days,
+		Force:             force,
+	})
 }
 
 func handleKMSGetKeyMetadata(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {

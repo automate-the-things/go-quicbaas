@@ -400,7 +400,7 @@ func TestKMSKeyDeletion(t *testing.T) {
 	// Verify KMS service is available
 	requireKMSAvailable(t, client, ctx)
 
-	t.Run("schedule key deletion", func(t *testing.T) {
+	t.Run("delete key and refuse a window", func(t *testing.T) {
 		// Create a test key
 		keyName := fmt.Sprintf("test-delete-key-%d", time.Now().UnixNano())
 		genReq := &service.GenerateKeyRequest{
@@ -414,19 +414,18 @@ func TestKMSKeyDeletion(t *testing.T) {
 		require.NoError(t, err)
 		keyID := genResp.Key.KeyID
 
-		// Schedule deletion
-		deleteReq := &service.DeleteKeyRequest{
-			KeyID:             keyID,
-			PendingWindowDays: 7,
-			Force:             false,
-		}
+		// No window is implemented: asking for one is refused and keeps the key.
+		_, err = client.KMSDeleteKey(ctx, &service.DeleteKeyRequest{KeyID: keyID, PendingWindowDays: 7})
+		require.Error(t, err)
+		_, err = client.KMSGetKey(ctx, &service.GetKeyRequest{KeyID: keyID})
+		require.NoError(t, err, "a refused deletion must keep the key")
 
-		resp, err := client.KMSDeleteKey(ctx, deleteReq)
+		resp, err := client.KMSDeleteKey(ctx, &service.DeleteKeyRequest{KeyID: keyID})
 		require.NoError(t, err)
 		require.NotNil(t, resp)
 		assert.Equal(t, keyID, resp.KeyID)
-		assert.Equal(t, service.KeyStatusPendingDeletion, resp.Status)
-		assert.True(t, resp.DeletionDate.After(time.Now()))
+		assert.Equal(t, service.KeyStatusDeleted, resp.Status)
+		assert.WithinDuration(t, time.Now(), resp.DeletionDate, time.Minute)
 	})
 
 	t.Run("force delete key", func(t *testing.T) {

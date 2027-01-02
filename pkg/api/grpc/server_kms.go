@@ -31,6 +31,7 @@ import (
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/kmsdelete"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -124,6 +125,9 @@ func (s *KMSServer) GenerateKey(ctx context.Context, req *pb.GenerateKeyRequest)
 	}
 
 	// Fallback: call KMS manager directly (no tenant isolation)
+	if err := kmsdelete.RefuseProtection(req.KeySpec.DeletionProtection); err != nil {
+		return nil, convertKMSError(err)
+	}
 	attrs, err := protoToKeyAttributes(keyID, req)
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
@@ -176,6 +180,9 @@ func (s *KMSServer) ImportKey(ctx context.Context, req *pb.ImportKeyRequest) (*p
 	// The service layer scopes the key name to the caller's tenant. The
 	// manager takes the name verbatim, so it is never called from here.
 	if s.kmsSvc == nil {
+		if err := kmsdelete.RefuseProtection(req.KeySpec.DeletionProtection); err != nil {
+			return nil, convertKMSError(err)
+		}
 		return nil, status.Error(codes.FailedPrecondition, ErrKMSServiceRequired.Error())
 	}
 
@@ -582,6 +589,14 @@ func (s *KMSServer) DeleteKey(ctx context.Context, req *pb.DeleteKeyRequest) (*p
 	}
 
 	// Fallback: call KMS manager directly (no tenant isolation).
+	if err := kmsdelete.RefuseWindow(int(req.PendingWindowDays)); err != nil {
+		return nil, convertKMSError(err)
+	}
+
+	if err := kmsdelete.RefuseUnrecorded(ctx, s.kmsMgr, req.KeyId, req.Force); err != nil {
+		return nil, convertKMSError(err)
+	}
+
 	// Disable key first if not forcing
 	if !req.Force {
 		if err := s.kmsMgr.DisableKey(ctx, req.KeyId); err != nil {
@@ -597,17 +612,10 @@ func (s *KMSServer) DeleteKey(ctx context.Context, req *pb.DeleteKeyRequest) (*p
 
 	now := time.Now()
 
-	// Calculate deletion date based on pending window
-	pendingDays := int(req.PendingWindowDays)
-	if pendingDays == 0 {
-		pendingDays = 7 // Default pending window
-	}
-	deletionDate := now.AddDate(0, 0, pendingDays)
-
 	return &pb.DeleteKeyResponse{
 		KeyId:        req.KeyId,
-		Status:       pb.KeyStatus_KEY_STATUS_PENDING_DELETION,
-		DeletionDate: deletionDate.Unix(),
+		Status:       pb.KeyStatus_KEY_STATUS_DELETED,
+		DeletionDate: now.Unix(),
 		Timestamp:    now.Unix(),
 	}, nil
 }

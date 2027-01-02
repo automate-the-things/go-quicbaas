@@ -465,7 +465,7 @@ func testRotateKey(t *testing.T, ctx context.Context, protocol kmsProtocol, pref
 func testDeleteKey(t *testing.T, ctx context.Context, protocol kmsProtocol, prefix string) {
 	t.Helper()
 
-	t.Run("soft delete", func(t *testing.T) {
+	t.Run("delete without force", func(t *testing.T) {
 		keyName := fmt.Sprintf("%s-soft", prefix)
 		genReq := &service.GenerateKeyRequest{
 			Name: keyName,
@@ -479,20 +479,17 @@ func testDeleteKey(t *testing.T, ctx context.Context, protocol kmsProtocol, pref
 		require.NoError(t, err)
 		keyID := genResp.Key.KeyID
 
-		// Soft delete
-		deleteReq := &service.DeleteKeyRequest{
-			KeyID:             keyID,
-			PendingWindowDays: 7,
-			Force:             false,
-		}
+		// No window is implemented: asking for one is refused and keeps the key.
+		_, err = protocol.DeleteKey(ctx, &service.DeleteKeyRequest{KeyID: keyID, PendingWindowDays: 7})
+		require.Error(t, err, "%s accepted a deletion window", protocol.Name())
+		_, err = protocol.GetKey(ctx, &service.GetKeyRequest{KeyID: keyID})
+		require.NoError(t, err, "a refused deletion must keep the key")
 
-		resp, err := protocol.DeleteKey(ctx, deleteReq)
-		require.NoError(t, err, "DeleteKey (soft) failed for %s", protocol.Name())
-		assert.NotNil(t, resp)
+		resp, err := protocol.DeleteKey(ctx, &service.DeleteKeyRequest{KeyID: keyID})
+		require.NoError(t, err, "DeleteKey failed for %s", protocol.Name())
+		require.NotNil(t, resp)
 		assert.Equal(t, keyID, resp.KeyID)
-		assert.Equal(t, service.KeyStatusPendingDeletion, resp.Status)
-
-		t.Logf("[%s] Soft deleted key: %s", protocol.Name(), keyID)
+		assert.Equal(t, service.KeyStatusDeleted, resp.Status)
 	})
 
 	t.Run("force delete", func(t *testing.T) {

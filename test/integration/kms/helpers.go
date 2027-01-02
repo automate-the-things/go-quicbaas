@@ -956,22 +956,20 @@ func (c *RESTClient) RotateKey(ctx context.Context, req *service.RotateKeyReques
 func (c *RESTClient) DeleteKey(ctx context.Context, req *service.DeleteKeyRequest) (*service.DeleteKeyResponse, error) {
 	url := fmt.Sprintf("%s/api/v1/kms/keys/%s", c.baseURL, req.KeyID)
 
-	// Add query parameters for force and purge
-	params := []string{}
-	if req.Force {
-		params = append(params, "force=true")
-	}
-	if req.PendingWindowDays > 0 {
-		params = append(params, fmt.Sprintf("pending_window_days=%d", req.PendingWindowDays))
-	}
-	if len(params) > 0 {
-		url += "?" + strings.Join(params, "&")
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodDelete, url, nil)
+	// The server reads force and the window from the body, not the query.
+	bodyBytes, err := json.Marshal(map[string]interface{}{
+		"force":               req.Force,
+		"pending_window_days": req.PendingWindowDays,
+	})
 	if err != nil {
 		return nil, err
 	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodDelete, url, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {

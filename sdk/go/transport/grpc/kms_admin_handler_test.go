@@ -44,6 +44,15 @@ type fakeKMSAdminServer struct {
 	lastMetadataName string
 	lastPolicyKeyID  string
 	lastRotationReq  *pb.SetKeyRotationPolicyRequest
+	lastDeleteReq    *pb.DeleteKeyRequest
+}
+
+func (f *fakeKMSAdminServer) DeleteKey(_ context.Context, req *pb.DeleteKeyRequest) (*pb.DeleteKeyResponse, error) {
+	if err := failErr(f.fail); err != nil {
+		return nil, err
+	}
+	f.lastDeleteReq = req
+	return &pb.DeleteKeyResponse{KeyId: req.KeyId, Status: pb.KeyStatus_KEY_STATUS_DELETED, DeletionDate: 1, Timestamp: 1}, nil
 }
 
 func (f *fakeKMSAdminServer) GetPublicKey(_ context.Context, req *pb.GetPublicKeyRequest) (*pb.GetPublicKeyResponse, error) {
@@ -394,6 +403,24 @@ func TestKMSHandler_GetKeyRotationPolicy_InvalidRequestType(t *testing.T) {
 	h, _ := newKMSAdminHandlerWithServer(t, false)
 	if _, err := h.handleRequest(context.Background(), "quicbaas.KMS", "GetKeyRotationPolicy", 1); err == nil {
 		t.Fatal("expected error for invalid request type")
+	}
+}
+
+// A requested window must reach the server in every request form: dropped, the
+// server would destroy a key the caller asked to keep for a time.
+func TestKMSHandler_DeleteKey_SendsWindowAndForce(t *testing.T) {
+	req := service.DeleteKeyRequest{KeyID: "k1", PendingWindowDays: 7, Force: true}
+	for name, form := range map[string]interface{}{"pointer": &req, "value": req} {
+		t.Run(name, func(t *testing.T) {
+			h, srv := newKMSAdminHandlerWithServer(t, false)
+			if _, err := h.handleRequest(context.Background(), "quicbaas.KMS", "DeleteKey", form); err != nil {
+				t.Fatalf("DeleteKey: %v", err)
+			}
+			got := srv.lastDeleteReq
+			if got == nil || got.KeyId != "k1" || got.PendingWindowDays != 7 || !got.Force {
+				t.Errorf("request = %+v, want the key, window 7 and force", got)
+			}
+		})
 	}
 }
 

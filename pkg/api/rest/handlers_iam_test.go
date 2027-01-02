@@ -1048,6 +1048,7 @@ func TestHandleDeleteKeyDisableErrorBoost(t *testing.T) {
 	defer cleanup()
 
 	mockKMSMgr := &MockKMSManager{}
+	mockKMSMgr.On("GetKey", mock.Anything, "test-key").Return(nil, kms.ErrKeyNotFound)
 	mockKMSMgr.On("DisableKey", mock.Anything, "test-key").Return(&errors.QBError{
 		Code: errors.ErrNotFound,
 		Op:   "DisableKey",

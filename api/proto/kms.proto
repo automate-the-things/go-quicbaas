@@ -610,12 +610,16 @@ message RevokeKeyResponse {
   int64 timestamp = 3;
 }
 
+// DeleteKeyRequest destroys a key at once. No pending window is implemented: a
+// pending_window_days other than 0 is refused and the key is kept.
 message DeleteKeyRequest {
   string key_id = 1;
   int32 pending_window_days = 2;
   bool force = 3;
 }
 
+// DeleteKeyResponse reports the destroyed key; deletion_date is when it was
+// destroyed.
 message DeleteKeyResponse {
   string key_id = 1;
   KeyStatus status = 2;
