@@ -295,7 +295,7 @@ func TestIAMHandler_Authorize_MissingClientID(t *testing.T) {
 }
 
 // A missing response_type from a validated client is redirected to the
-// client (draft-ietf-oauth-v2-1-16 §4.1.2.1), not answered with a 400.
+// client (draft-ietf-oauth-v2-1-18 §4.1.2.1), not answered with a 400.
 func TestIAMHandler_Authorize_MissingResponseType(t *testing.T) {
 	handler := setupAuthorizeHandler(t)
 
@@ -975,6 +975,7 @@ func TestIAMHandler_CreateUser_NoRolesRefused(t *testing.T) {
 			handler.CreateUser(w, req)
 			require.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
 			assert.Contains(t, w.Body.String(), "at least one role is required")
+			assert.Contains(t, w.Body.String(), "an account with no role is permitted nothing")
 
 			_, err := memStorage.GetUserByEmail(ctx, "tenant1", email)
 			assert.Error(t, err, "a refused create must write no user")

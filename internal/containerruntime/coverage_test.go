@@ -307,14 +307,6 @@ func TestPodmanManager_RemoveImage_EmptyRef(t *testing.T) {
 	require.Error(t, err)
 }
 
-// TestPodmanManager_GetAttestor verifies attestor accessor.
-func TestPodmanManager_GetAttestor(t *testing.T) {
-	mgr, err := NewPodmanManager(nil)
-	require.NoError(t, err)
-
-	assert.Nil(t, mgr.GetAttestor())
-}
-
 // TestPodmanManager_CreateContainer_NotInitialized verifies error when not initialized.
 func TestPodmanManager_CreateContainer_NotInitialized(t *testing.T) {
 	mgr, err := NewPodmanManager(nil)

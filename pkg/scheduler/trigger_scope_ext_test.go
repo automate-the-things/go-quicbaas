@@ -19,6 +19,7 @@ package scheduler_test
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -128,9 +129,19 @@ func TestRetriggerStrandedFiring_IsBoundToTheObservedFiring(t *testing.T) {
 	engine := scheduler.New(scheduler.DefaultConfig(), storage)
 	var runs atomic.Int32
 	release := make(chan struct{})
-	if err := engine.RegisterHandler("stranded-handler", func(context.Context, *scheduler.Job) (*scheduler.JobResult, error) {
+	// The first execution is the live one, started by the engine itself and
+	// held until the test releases it; runs counts every execution after it.
+	var calls atomic.Int32
+	live := newHeldHandler()
+	if err := engine.RegisterHandler("stranded-handler", func(ctx context.Context, j *scheduler.Job) (*scheduler.JobResult, error) {
+		if calls.Add(1) == 1 {
+			return live.run(ctx, j)
+		}
 		runs.Add(1)
-		<-release
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
 		return &scheduler.JobResult{}, nil
 	}); err != nil {
 		t.Fatalf("RegisterHandler: %v", err)
@@ -139,6 +150,7 @@ func TestRetriggerStrandedFiring_IsBoundToTheObservedFiring(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 	defer func() {
+		live.release()
 		close(release)
 		_ = engine.Stop(context.Background())
 	}()
@@ -152,16 +164,25 @@ func TestRetriggerStrandedFiring_IsBoundToTheObservedFiring(t *testing.T) {
 		t.Fatal("a repair bound to no firing was accepted")
 	}
 
-	// Stale at EXECUTION time: accepted while pending on the firing, but the
-	// job moves before the dispatch drains — the binding must decline.
-	job.Status = scheduler.JobStatusRunning
-	if err := storage.UpdateJob(ctx, job); err != nil {
-		t.Fatalf("UpdateJob: %v", err)
+	// The firing's execution begins: the engine itself runs the job. It is
+	// not stored as Running before Start, nor written Running by the test:
+	// the run loop's first step ends every run this engine did not start, and
+	// would put such a job back to Pending at a moment the test does not
+	// control. A repair observed before the execution began is refused at
+	// queue time, where the job is seen Running; the binding in executeJob is
+	// not reached here.
+	if err := engine.TriggerJob(ctx, job.ID, ""); err != nil {
+		t.Fatalf("TriggerJob (live execution): %v", err)
 	}
-	// (queue-time check sees Running and refuses too — both gates agree)
+	live.waitStarted(t, "live")
 	if err := engine.RetriggerStrandedFiring(ctx, job.ID, "", firing); err == nil {
 		t.Fatal("a repair for a job already running was accepted")
 	}
+	if got := runs.Load(); got != 0 {
+		t.Fatalf("the handler ran %d time(s) beside the live execution", got)
+	}
+	live.release()
+	waitNotRunning(t, storage, job.ID)
 	if got := runs.Load(); got != 0 {
 		t.Fatalf("the handler ran %d time(s) beside the live execution", got)
 	}
@@ -188,40 +209,171 @@ func TestRetriggerStrandedFiring_IsBoundToTheObservedFiring(t *testing.T) {
 
 // TestManualTrigger_NeverRunsBesideALiveExecution: an operator's "run now"
 // carries no firing, and used to slip past every status gate onto a job whose
-// execution had begun after the trigger-time precheck. The Running refusal in
-// executeJob closes it.
+// execution had begun after the trigger-time precheck. Both gates are driven
+// here against an execution the engine itself is running, its handler held
+// until the test releases it:
+//
+//   - TriggerJob's precheck refuses a trigger for the running job;
+//   - a trigger whose precheck passed while the job was still Pending reaches
+//     executeJob only after the live execution has begun, and the Running
+//     refusal there declines it as a stale dispatch.
+//
+// The engine runs the execution itself, and does not find it stored as
+// running, because the run loop's first step ends every run this engine did
+// not start: a job stored as Running before Start is a run an earlier process
+// left, and it goes back to Pending at a moment the test does not control.
 func TestManualTrigger_NeverRunsBesideALiveExecution(t *testing.T) {
 	storage := quicbaasstorage.NewStorage(kvstore.NewMemory())
 	ctx := context.Background()
 	far := time.Now().Add(24 * time.Hour)
 	job := &scheduler.Job{
 		Name: "busy", Type: scheduler.JobTypeRecurring, Schedule: "*/5 * * * *", Handler: "busy-handler",
-		Status: scheduler.JobStatusRunning, OwnerType: scheduler.OwnerTypeSystem, NextRun: far, UpdatedAt: far,
+		Status: scheduler.JobStatusPending, OwnerType: scheduler.OwnerTypeSystem, NextRun: far, UpdatedAt: far,
 	}
 	if err := storage.CreateJob(ctx, job); err != nil {
 		t.Fatalf("CreateJob: %v", err)
 	}
-	engine := scheduler.New(scheduler.DefaultConfig(), storage)
-	var runs atomic.Int32
-	if err := engine.RegisterHandler("busy-handler", func(context.Context, *scheduler.Job) (*scheduler.JobResult, error) {
-		runs.Add(1)
-		return &scheduler.JobResult{}, nil
-	}); err != nil {
-		t.Fatalf("RegisterHandler: %v", err)
+	// Two hold jobs fill both execution slots, so that both triggers for the
+	// busy job are queued while it is still Pending and nothing can run it.
+	holdA := &scheduler.Job{
+		Name: "hold-a", Type: scheduler.JobTypeOneShot, Handler: "hold-a-handler",
+		Status: scheduler.JobStatusPending, OwnerType: scheduler.OwnerTypeSystem, NextRun: far, ExecuteAt: far,
+	}
+	holdB := &scheduler.Job{
+		Name: "hold-b", Type: scheduler.JobTypeOneShot, Handler: "hold-b-handler",
+		Status: scheduler.JobStatusPending, OwnerType: scheduler.OwnerTypeSystem, NextRun: far, ExecuteAt: far,
+	}
+	for _, j := range []*scheduler.Job{holdA, holdB} {
+		if err := storage.CreateJob(ctx, j); err != nil {
+			t.Fatalf("CreateJob(%s): %v", j.Name, err)
+		}
+	}
+
+	config := scheduler.DefaultConfig()
+	config.MaxConcurrentJobs = 2
+	engine := scheduler.New(config, storage)
+	busy, gateA, gateB := newHeldHandler(), newHeldHandler(), newHeldHandler()
+	for name, h := range map[string]*heldHandler{"busy-handler": busy, "hold-a-handler": gateA, "hold-b-handler": gateB} {
+		if err := engine.RegisterHandler(name, h.run); err != nil {
+			t.Fatalf("RegisterHandler(%s): %v", name, err)
+		}
 	}
 	if err := engine.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	defer func() { _ = engine.Stop(context.Background()) }()
+	// Every handler is released whatever assertion fails, before Stop waits
+	// for them.
+	defer func() {
+		gateA.release()
+		gateB.release()
+		busy.release()
+		_ = engine.Stop(context.Background())
+	}()
 
-	// TriggerJob's own precheck refuses Running; the executeJob gate is the
-	// authoritative one for the race window, driven here directly through
-	// the queue the way a stale precheck would reach it.
+	for _, j := range []*scheduler.Job{holdA, holdB} {
+		if err := engine.TriggerJob(ctx, j.ID, ""); err != nil {
+			t.Fatalf("TriggerJob(%s): %v", j.Name, err)
+		}
+	}
+	gateA.waitStarted(t, "hold-a")
+	gateB.waitStarted(t, "hold-b")
+
+	// Both triggers pass the precheck: the job is Pending and no slot is free
+	// to run it. The second is the stale one.
+	if err := engine.TriggerJob(ctx, job.ID, ""); err != nil {
+		t.Fatalf("TriggerJob (live): %v", err)
+	}
+	if err := engine.TriggerJob(ctx, job.ID, ""); err != nil {
+		t.Fatalf("TriggerJob (stale precheck): %v", err)
+	}
+
+	// Freeing one slot starts the live execution; the stale dispatch waits
+	// for the other.
+	gateA.release()
+	busy.waitStarted(t, "busy")
+
 	if err := engine.TriggerJob(ctx, job.ID, ""); err == nil {
 		t.Fatal("a manual trigger for a running job was accepted at the precheck")
 	}
-	time.Sleep(50 * time.Millisecond)
-	if got := runs.Load(); got != 0 {
-		t.Fatalf("the handler ran %d time(s) beside the live execution", got)
+
+	// The stale dispatch reaches executeJob while the execution is live.
+	gateB.release()
+	deadline := time.Now().Add(5 * time.Second)
+	for engine.StaleDispatches() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the dispatch whose precheck went stale never reached the executeJob gate")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := engine.StaleDispatches(); got != 1 {
+		t.Fatalf("%d stale dispatches declined, want 1", got)
+	}
+	if got := busy.calls.Load(); got != 1 {
+		t.Fatalf("the handler ran %d time(s) beside the live execution", got-1)
+	}
+
+	busy.release()
+	waitNotRunning(t, storage, job.ID)
+	if got := busy.calls.Load(); got != 1 {
+		t.Fatalf("the handler ran %d time(s), want 1", got)
+	}
+	if err := engine.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+}
+
+// heldHandler is a job handler that holds every execution until it is
+// released, or the engine cancels the execution.
+type heldHandler struct {
+	calls    atomic.Int32
+	started  chan struct{}
+	released chan struct{}
+	once     sync.Once
+}
+
+func newHeldHandler() *heldHandler {
+	return &heldHandler{started: make(chan struct{}, 1), released: make(chan struct{})}
+}
+
+func (h *heldHandler) run(ctx context.Context, _ *scheduler.Job) (*scheduler.JobResult, error) {
+	h.calls.Add(1)
+	select {
+	case h.started <- struct{}{}:
+	default:
+	}
+	select {
+	case <-h.released:
+	case <-ctx.Done():
+	}
+	return &scheduler.JobResult{}, nil
+}
+
+func (h *heldHandler) release() { h.once.Do(func() { close(h.released) }) }
+
+func (h *heldHandler) waitStarted(t *testing.T, what string) {
+	t.Helper()
+	select {
+	case <-h.started:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the %s handler never started", what)
+	}
+}
+
+// waitNotRunning waits, bounded, until the job's record no longer says Running.
+func waitNotRunning(t *testing.T, storage *quicbaasstorage.Storage, id uint64) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		current, err := storage.GetJob(context.Background(), id, "")
+		if err != nil {
+			t.Fatalf("GetJob: %v", err)
+		}
+		if current.Status != scheduler.JobStatusRunning {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the released execution never concluded")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

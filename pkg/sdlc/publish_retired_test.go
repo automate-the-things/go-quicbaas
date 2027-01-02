@@ -29,11 +29,10 @@ import (
 // The trusted signing history — a rotation does not orphan a pull request
 // =============================================================================
 //
-// Measured on go-luks2 PR #210 and #194 (2026-09-25): every factory pull
-// request opened before the signing keys moved into the KMS carried commits
-// the retired key signed, and the publisher, holding them to the NEW key,
-// refused every push and every train that carried one — for ever, because
-// the factory never rewrites a pushed branch.
+// The factory never rewrites a pushed branch, so a pull request opened before
+// a rotation keeps the commits the retired key signed. The publisher must
+// accept those commits: holding them to the current key alone would refuse
+// every later push and every train that carries one, for ever.
 
 // retiredSigningKey is the project's pre-rotation key: a real ed25519 key
 // from a seed no other fixture uses.

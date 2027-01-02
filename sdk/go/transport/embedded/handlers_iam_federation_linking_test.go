@@ -171,3 +171,65 @@ func TestEmbeddedFederationLinkingNeedsPermission(t *testing.T) {
 		assert.Equal(t, issuer, stored.IssuerURL)
 	})
 }
+
+// linkRoleAuthorizer grants federation:link to the admin role only.
+type linkRoleAuthorizer struct{}
+
+func (linkRoleAuthorizer) Authorize(_ context.Context, s *iam.Subject, resource, action string) error {
+	if resource == "federation" && action == "link" && s != nil && slices.Contains(s.Roles, "admin") {
+		return nil
+	}
+	return errors.New("denied")
+}
+
+// TestEmbeddedLinkIdentityNeedsPermission pins that linking an identity asks
+// federation:link of a bound subject, for its own account and for another,
+// and that a refused link never reaches the manager.
+func TestEmbeddedLinkIdentityNeedsPermission(t *testing.T) {
+	const own, another = "30001", "30002"
+	engine := iam.NewPolicyEngine(iam.PolicyEngineOptions{RBACAuthorizer: linkRoleAuthorizer{}})
+	// as binds a caller of tenant-a whose account is own.
+	as := func(role string) context.Context {
+		ctx := linkingSubject(role)
+		subject, bound := auth.SubjectFromContext(ctx)
+		require.True(t, bound)
+		subject.ID = own
+		return auth.SubjectIntoContext(ctx, subject)
+	}
+
+	tests := []struct {
+		name    string
+		ctx     context.Context
+		policy  *iam.PolicyEngine
+		userID  string
+		allowed bool
+	}{
+		{"user links own account", as("user"), engine, own, false},
+		{"user links another account", as("user"), engine, another, false},
+		{"user manager links own account", as("user_manager"), engine, own, false},
+		{"user manager links another account", as("user_manager"), engine, another, false},
+		{"admin links own account", as("admin"), engine, own, true},
+		{"admin links another account", as("admin"), engine, another, true},
+		{"bound subject without a policy engine", as("admin"), nil, another, false},
+		{"no bound subject", tenantctx.WithTenant(context.Background(), "tenant-a"), engine, another, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := &federationManagerDouble{}
+			svc := &federationPolicyMock{mockQuicBaaS: &mockQuicBaaS{}, mgr: mgr, policy: tc.policy}
+
+			_, err := handleIAMIdentityLink(tc.ctx, svc, &cli.LinkIdentityOptions{
+				TenantID: "tenant-a", UserID: tc.userID, ProviderID: "okta", AuthCode: "code-1",
+			})
+			if tc.allowed {
+				require.NoError(t, err)
+				assert.Equal(t, "code-1", mgr.token, "the link reaches the manager")
+				return
+			}
+			var denied *PermissionDeniedError
+			require.ErrorAs(t, err, &denied)
+			assert.Equal(t, "LinkIdentity", denied.Method)
+			assert.Empty(t, mgr.token, "a refused link must not reach the manager")
+		})
+	}
+}

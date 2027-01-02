@@ -1,107 +1,107 @@
 # Vector — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> Implementation contract for the vector service surface. Feature folder:
-> `docs/vector/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 
-## Ownership: this repository owns the service, not the index
+## Code map
 
-The vector **primitive** — storage and the index — belongs to go-qrdb and is
-consumed through `go-qrdb/sdk/go`. What lives here is the tenanted, API-fronted
-service surface over it, plus the local support packages
-`pkg/vector/autoindex` and `pkg/vector/filter`.
-
-The rule that follows from that, and the one most likely to be broken by a
-well-meaning change: **never build an in-memory index in this repository.** A
-local index would be a second implementation of a capability another project
-owns, and it would silently diverge from the persisted one.
-
-## Exported surface
-
-`quicbaas.Vector` (`sdk/go/client/vector`), 22 methods:
-
-| Group | Methods |
+| Part | Place |
 |---|---|
-| Namespaces | `CreateNamespace`, `DeleteNamespace`, `ListNamespaces`, `GetNamespaceInfo` |
-| Records | `Upsert`, `BatchUpsert`, `Get`, `Delete`, `BatchDelete`, `List`, `UpdateMetadata` |
-| Search | `SearchSimilar`, `SearchByID`, `SearchByMetadata`, `HybridSearch` |
-| Index | `RebuildIndex`, `GetIndexProgress`, `Compact`, `GetCompactionProgress` |
-| Bulk | `Import`, `Export` |
-| Stats | `GetStats` |
+| Service | `pkg/service/vector.go`, `pkg/service/vector_tenant.go`, `pkg/service/vector_export.go` |
+| Start of the service | `pkg/server/lifecycle_vector.go` |
+| Index construction | `pkg/server/index_factory.go`, over go-qrdb's index code |
+| Configuration | `pkg/config/vector_config.go` |
+| Command | `cmd/quicbaas/vector.go` |
+| SDK client | `sdk/go/client/vector` |
 
-`api.md` maps every one to its REST route, permission and transport support.
+The build tag `vector` compiles the feature. `make build` sets it unless
+`WITH_VECTOR=0`, which also needs `WITH_RAG=0`. `make build-gpu` adds the tag `gpu`, but the server never asks
+for a GPU index.
 
-## Index backends — what is actually implemented
+### go-qrdb's client beside it
 
-**`auto` and `hnsw` both resolve to in-memory brute-force search today.** There
-is no HNSW graph. A namespace created with `--index hnsw` will answer queries
-correctly and will do so by scanning, which means recall is perfect and latency
-is linear in the namespace size.
+`Search().QRDBVector()` returns go-qrdb's own `VectorClient` and is not a second
+implementation: go-qrdb serves the calls and holds the index.
 
-The GPU CAGRA backend returns `GPUUnavailableError`; it is a stub.
+| Transport | How the call travels |
+|---|---|
+| REST, QUIC | `sdk/go/transport/rest/qrdb_vector_client.go` keeps go-qrdb's routes and bodies and rides this SDK's transport |
+| MCP | `sdk/go/transport/mcp/qrdb_vector_client.go` calls the `qrdb_vector_*` tools and refuses what they cannot carry |
+| gRPC, Unix socket | go-qrdb's client, with the platform bearer as each call's only `authorization` value (`sdk/go/qrdb_vector_bearer.go`) |
+| Embedded | `Server.QRDBVectorServicer()` (`pkg/server/qrdb_vector_servicer.go`), which resolves the node's scoped registry from the caller's tenant on each call and refuses every call while the server is sealed |
 
-This is stated plainly because the alternative — documenting HNSW as though it
-were built — produces capacity plans that are wrong by orders of magnitude at
-exactly the size where it matters. Sizing must assume a scan.
+On the embedded transport `sdk/go/qrdb_vector_bearer.go` binds the tenant
+before the call reaches the servicer, as [the API page](api.md) describes; a
+handle used after `Close()` returns `*transport.ClosedError` before any tenant
+is read. The two clients name their namespaces under different scopes, so
+neither lists the other's vectors.
 
-## Invariants
+## Rules
 
-- **Dimension is fixed at namespace creation.** Upserting a vector of a
-  different dimension is an error, not a coercion. Getting this wrong is the
-  most common integration failure, and it usually traces to an embedding
-  provider change (`../embeddings/`).
-- **Namespace deletion is not reversible** and drops every record in it.
-- **Metadata updates do not re-embed.** `UpdateMetadata` changes the payload
-  beside the vector; the vector is unchanged.
-- **Batch operations are not transactional across the batch** unless the
-  underlying qrdb call is. Do not assume all-or-nothing.
+- Do not write an index algorithm here. Use go-qrdb's.
+- The dimension is fixed when the namespace is created. A single write of a
+  vector of another dimension is refused with both numbers. This service does
+  not check the dimension in a batch; it passes the batch to go-qrdb. The usual
+  cause is a change of [embedding model](../embeddings/architecture.md).
+- A namespace cannot be changed in place. `UpdateNamespace` is refused on every
+  transport, because deleting and creating it again would destroy its vectors.
+- Deleting a namespace deletes all its vectors and cannot be undone.
+- `UpdateMetadata` never changes the vector.
 
-## Progress-reporting operations
+## Jobs
 
-`RebuildIndex` and `Compact` are asynchronous and paired with
-`GetIndexProgress` and `GetCompactionProgress`. The same rule applies as
-everywhere else in this codebase: the start call returns acceptance, not
-completion. Automation must poll.
+Rebuild and compaction can run in the background. The start call then returns
+an ID, not a result; ask for the progress with that ID. The job list is in the
+memory of the node that started the job, so ask the same node. A restart loses
+the list.
 
 ## Errors
 
-- Dimension mismatch on upsert: rejected, with the expected and supplied
-  dimensions.
-- Unknown namespace: not-found, distinct from an empty namespace.
-- GPU backend requested: `GPUUnavailableError`. This is a stub, not a
-  misconfiguration, and no configuration change fixes it.
+| Case | Code |
+|---|---|
+| Empty namespace or vector, dimension 0, ID 0, `k` below 1, wrong dimension in a single write | `ErrInvalidInput` |
+| Unknown namespace on a write, rebuild or statistics call | `ErrNotFound` |
+| Namespace already exists | `ErrAlreadyExists` |
+| go-qrdb refuses or fails a write | `ErrRaft` |
 
 ## Configuration
 
-`pkg/config/vector_config.go` carries `cache_enabled`, `cache_ttl`,
-`cache_max_size` and `filter_cache_size`. Config-file only — no vector key
-appears in the explicit environment-variable list `pkg/config/loader.go` reads.
+Block `vector` of the server configuration:
 
-RAG's own vector settings are separate (`pkg/config/rag_config.go`:
-`num_centroids`, `dimensions`, `nprobe`, `metric`) and belong to
-[`../rag/`](../rag/engineering.md). Two blocks, two features; do not tune one
-expecting the other to change.
+| Key | Default | Effect |
+|---|---|---|
+| `enabled` | on in the default server configuration; environment variable `QUICBAAS_VECTOR_ENABLED` | Starts the service |
+| `shard_id` | `200` when zero | The shard for all writes |
 
-## Test strategy
+The block also accepts `storage_path`, `default_index_type`, `hnsw`, `flat`,
+`ivf`, `gpu`, `quantization`, `cache_enabled`, `cache_ttl`, `cache_max_size`,
+`filter_cache_size` and `scalar_indexes`. No code outside the configuration
+package reads them, so they have no effect. RAG has its own settings; see
+[the RAG page](../rag/engineering.md).
 
-- Unit tests cover namespace lifecycle, dimension validation and the filter
-  package.
-- **A performance test written against the documented HNSW behaviour will
-  mislead.** Benchmark against a scan, because that is what runs.
-- Integration coverage belongs with the multiprotocol parity suite; every verb
-  in `cli.md` needs a `CommandDefinition`.
-- Tenant isolation and per-verb grant enforcement over gRPC are covered by
-  `test/integration/vector/grpcauthz` (`make integration-test-vector`). It
-  boots `pkg/server` in-process with `RequireAuthz=true` and mints bearers from
-  the server's own `iam.OIDCProvider` (client_credentials against real tenant
-  applications). It drives the Unix-socket gRPC listener, because that is the
-  listener that serves `quicbaas.vector.v1.VectorDB` behind `pkg/api/grpc`'s
-  authorization interceptor. Network gRPC serves qrdb's own vector plane
-  behind qrdb's reflection interceptor.
+## Metrics
 
-## Observability
+| Metric | Labels |
+|---|---|
+| `quicbaas_vector_namespaces_created_total`, `quicbaas_vector_namespaces_deleted_total` | none |
+| `quicbaas_vector_vectors_upserted_total`, `quicbaas_vector_vectors_deleted_total` | none |
+| `quicbaas_vector_searches_total` | none |
+| `quicbaas_vector_operation_duration_seconds` | `operation` |
+| `quicbaas_vector_operation_errors_total` | `operation`, `error_type` |
+| `quicbaas_vector_index_size_bytes`, `quicbaas_vector_vector_count` | `namespace` |
 
-`GetStats` reports namespace-level counts. Vector health has its own route,
-`GET /api/v1/vector/health`, separate from the process health endpoint so a
-degraded vector subsystem does not take the whole server out of a load-balancer
-pool. See [`../observability/`](../observability/architecture.md).
+`quicbaas_vector_index_size_bytes` is registered but never set. `GetIndexStats`
+returns zeros for all search times; the service does not measure them there.
+
+## Tests
+
+| Target | What it runs |
+|---|---|
+| `make integration-test-vector` | `test/integration/vector`, with tenant isolation and permissions over gRPC in `grpcauthz`; `qrdb_reexport_test.go` drives `Search().QRDBVector()` on all six transports |
+| `make test-vector-filter` | The filter expression package |
+| `make test-vector-autoindex` | The index recommender |
+| `make test-vector-distributed` | The distributed search code |
+| `make test-vector-compaction` | The compaction state machine, which no server path uses |
+| `make coverage-vector` | Coverage of the filter, recommender, compaction and distributed search code |
+
+The HNSW, scalar index, quantization and bloom filter tests are in go-qrdb. The
+targets with those names here only say so.

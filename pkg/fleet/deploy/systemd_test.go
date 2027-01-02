@@ -245,3 +245,18 @@ func TestRenderUnit_SignalsTheDaemonAloneSoItCanDrain(t *testing.T) {
 		t.Errorf("[Service] must set KillMode=mixed so the daemon drains before its workers are signalled:\n%s", unit)
 	}
 }
+
+// TestRenderUnit_DelegatesItsControlGroup pins that the agent owns the control
+// group tree below its service: without Delegate= systemd keeps that tree to
+// itself and the agent has nowhere to set the limits of its units.
+func TestRenderUnit_DelegatesItsControlGroup(t *testing.T) {
+	unit := RenderUnit(DefaultSpec())
+	_, rest, ok := strings.Cut(unit, "[Service]\n")
+	if !ok {
+		t.Fatalf("unit has no [Service] section:\n%s", unit)
+	}
+	serviceSection, _, _ := strings.Cut(rest, "\n[")
+	if !strings.Contains(serviceSection, "\nDelegate=yes\n") {
+		t.Errorf("[Service] must set Delegate=yes so the agent can set the limits of its units:\n%s", unit)
+	}
+}
