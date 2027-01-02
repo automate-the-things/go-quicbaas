@@ -14,6 +14,8 @@
 package mcp
 
 import (
+	"encoding/json"
+
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/rbac"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
@@ -41,7 +43,7 @@ type roleVerb struct {
 var roleVerbs = map[string]roleVerb{
 	"CreateRole": {
 		args:   createRoleArgs,
-		check:  requireResultFields("RoleID", "Timestamp"),
+		check:  requireCreatedRole,
 		decode: decodeCreateRole,
 	},
 	"DeleteRole": {
@@ -116,8 +118,8 @@ func deleteRoleArgs(req interface{}) (map[string]interface{}, error) {
 }
 
 // listRolesArgs refuses a limit or an offset: the tool takes no arguments
-// and always answers with the server's first page, so a window would be
-// dropped without a word.
+// and always answers with every role, so a window would be dropped without a
+// word.
 func listRolesArgs(req interface{}) (map[string]interface{}, error) {
 	const op = "mcp.rbac.ListRoles"
 	r, err := typedVerbRequest[rbac.ListRolesRequest](op, req)
@@ -156,11 +158,34 @@ func requireRoleOutcome(op string, m map[string]interface{}) error {
 	return nil
 }
 
+// requireCreatedRole refuses a result without a role ID or without the time
+// of the creation as an integer that fits int64.
+func requireCreatedRole(op string, m map[string]interface{}) error {
+	if id, ok := m["RoleID"].(string); !ok || id == "" {
+		return errors.New(errors.CodeInternal, op, "tool result has no RoleID")
+	}
+	if at, ok := roleInteger(m["Timestamp"]); !ok || at == 0 {
+		return errors.New(errors.CodeInternal, op, "tool result has no Timestamp")
+	}
+	return nil
+}
+
+// roleInteger returns an integer of a role result. The role tools are called
+// with exact numbers, so a fraction or a value beyond int64 is not one.
+func roleInteger(value interface{}) (int64, bool) {
+	number, ok := value.(json.Number)
+	if !ok {
+		return 0, false
+	}
+	integer, err := number.Int64()
+	return integer, err == nil
+}
+
 // requireRoleList refuses a result without a count or whose roles are not a
-// list of named roles. The server sends null for a list without roles.
+// list of whole roles. The server sends null for a list without roles.
 func requireRoleList(op string, m map[string]interface{}) error {
-	if err := requireCacheCount("TotalCount")(op, m); err != nil {
-		return err
+	if count, ok := roleInteger(m["TotalCount"]); !ok || count < 0 {
+		return errors.New(errors.CodeInternal, op, "tool result has no TotalCount")
 	}
 	roles, present := m["Roles"]
 	if !present {
@@ -177,6 +202,30 @@ func requireRoleList(op string, m map[string]interface{}) error {
 		role, ok := row.(map[string]interface{})
 		if !ok || getResultString(role, "RoleName") == "" {
 			return errors.New(errors.CodeInternal, op, "tool result has a role without a RoleName")
+		}
+		if err := requireListedRole(op, role); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// requireListedRole refuses a listed role whose fields the decoding would
+// have to leave out. The server sends null for a role without permissions.
+func requireListedRole(op string, role map[string]interface{}) error {
+	if id, ok := role["RoleID"].(string); !ok || id == "" {
+		return errors.New(errors.CodeInternal, op, "tool result has a role without a RoleID")
+	}
+	if _, ok := roleInteger(role["CreatedAt"]); !ok {
+		return errors.New(errors.CodeInternal, op, "tool result has a role without a CreatedAt")
+	}
+	permissions, ok := role["Permissions"].([]interface{})
+	if !ok && role["Permissions"] != nil {
+		return errors.New(errors.CodeInternal, op, "tool result has a role whose Permissions are not a list")
+	}
+	for _, permission := range permissions {
+		if _, ok := permission.(string); !ok {
+			return errors.New(errors.CodeInternal, op, "tool result has a role with a permission that is not a string")
 		}
 	}
 	return nil

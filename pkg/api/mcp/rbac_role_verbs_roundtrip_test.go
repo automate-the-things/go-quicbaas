@@ -25,9 +25,9 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/rbac"
 )
 
-// roleVerbsTimestamp is a nanosecond time a float64 holds exactly, since the
-// tool result carries its numbers as float64.
-const roleVerbsTimestamp int64 = 1_760_000_000_000_000_000
+// roleVerbsTimestamp is a nanosecond time no float64 holds, so a reply that
+// passes through one anywhere between the service and the client is rounded.
+const roleVerbsTimestamp int64 = 1_760_000_000_000_000_001
 
 // roleVerbsService answers the role verbs and records what each one was
 // asked for. err, when set, is the answer of every verb.
