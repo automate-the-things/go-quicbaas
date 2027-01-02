@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -55,13 +56,13 @@ func (l strictNoopLogger) WithError(error) interfaces.Logger { return l }
 // strictMockRegistry is a minimal FleetRegistry for strict-mode tests. Only
 // ListFleetNodes is exercised; the other interface methods are stubs.
 type strictMockRegistry struct {
-	agents []*orchestration.FleetNode
+	agents []*fleetregistry.FleetNode
 }
 
-func (m *strictMockRegistry) RegisterFleetNode(context.Context, *orchestration.FleetNode) error {
+func (m *strictMockRegistry) RegisterFleetNode(context.Context, *fleetregistry.FleetNode) error {
 	return nil
 }
-func (m *strictMockRegistry) GetFleetNode(_ context.Context, _ string, nodeID string) (*orchestration.FleetNode, error) {
+func (m *strictMockRegistry) GetFleetNode(_ context.Context, _ string, nodeID string) (*fleetregistry.FleetNode, error) {
 	for _, a := range m.agents {
 		if a.ID == nodeID {
 			return a, nil
@@ -69,8 +70,8 @@ func (m *strictMockRegistry) GetFleetNode(_ context.Context, _ string, nodeID st
 	}
 	return nil, nil
 }
-func (m *strictMockRegistry) ListFleetNodes(_ context.Context, _ string, filter *orchestration.FleetNodeFilter) ([]*orchestration.FleetNode, error) {
-	out := make([]*orchestration.FleetNode, 0, len(m.agents))
+func (m *strictMockRegistry) ListFleetNodes(_ context.Context, _ string, filter *fleetregistry.FleetNodeFilter) ([]*fleetregistry.FleetNode, error) {
+	out := make([]*fleetregistry.FleetNode, 0, len(m.agents))
 	for _, a := range m.agents {
 		// Status filter: callers in resolve() walk Running/Idle/Registered;
 		// emit each agent only when its Status matches the filter.
@@ -94,14 +95,14 @@ func (m *strictMockRegistry) ListFleetNodes(_ context.Context, _ string, filter 
 	}
 	return out, nil
 }
-func (m *strictMockRegistry) UpdateFleetNode(context.Context, *orchestration.FleetNode) error {
+func (m *strictMockRegistry) UpdateFleetNode(context.Context, *fleetregistry.FleetNode) error {
 	return nil
 }
-func (m *strictMockRegistry) RefreshFleetNode(context.Context, *orchestration.FleetNode) error {
+func (m *strictMockRegistry) RefreshFleetNode(context.Context, *fleetregistry.FleetNode) error {
 	return nil
 }
 func (m *strictMockRegistry) RemoveFleetNode(context.Context, string, string) error { return nil }
-func (m *strictMockRegistry) Heartbeat(context.Context, string, string, *orchestration.FleetNodeObservation) error {
+func (m *strictMockRegistry) Heartbeat(context.Context, string, string, *fleetregistry.FleetNodeObservation) error {
 	return nil
 }
 func (m *strictMockRegistry) DeleteTenantFleetNodes(context.Context, string) error { return nil }
@@ -110,7 +111,7 @@ func (m *strictMockRegistry) DeleteTenantFleetNodes(context.Context, string) err
 // the supplied operator default, and a no-op logger. It does NOT install a
 // centralCred / tokenURL since the tests only exercise the filter path —
 // pickDaemon never reaches backendFor when the host is offline.
-func newStrictTestPool(operatorMode string, agents ...*orchestration.FleetNode) *remoteBackendPool {
+func newStrictTestPool(operatorMode string, agents ...*fleetregistry.FleetNode) *remoteBackendPool {
 	return &remoteBackendPool{
 		registry:        &strictMockRegistry{agents: agents},
 		hostAffinityCfg: config.SchedulerHostAffinityConfig{Mode: operatorMode},
@@ -124,14 +125,14 @@ func newStrictTestPool(operatorMode string, agents ...*orchestration.FleetNode) 
 // "this host exists" fixture in strict-mode tests. It heartbeated just now:
 // a registration with no sign of life is not dispatched to at all
 // (liveRegistrations), which is not what these tests are about.
-func onlineDaemon(name, host, backend string) *orchestration.FleetNode {
-	return &orchestration.FleetNode{
+func onlineDaemon(name, host, backend string) *fleetregistry.FleetNode {
+	return &fleetregistry.FleetNode{
 		ID:       name + "-id",
 		Name:     name,
 		Host:     host,
 		Backend:  backend,
-		Kind:     orchestration.FleetNodeKindDaemon,
-		Status:   orchestration.FleetNodeStatusIdle,
+		Kind:     fleetregistry.FleetNodeKindDaemon,
+		Status:   fleetregistry.FleetNodeStatusIdle,
 		LastSeen: time.Now().UnixNano(),
 	}
 }
@@ -255,18 +256,18 @@ func TestPickDaemon_OperatorDefaultHard_OverridesPerRequest(t *testing.T) {
 func TestPickDaemon_EmbeddedKind_IsAccepted(t *testing.T) {
 	t.Parallel()
 
-	embedded := &orchestration.FleetNode{
+	embedded := &fleetregistry.FleetNode{
 		ID:      "embedded-host-abc",
 		Name:    "embedded-host-abc",
 		Host:    "agent-02",
 		Backend: "ollama",
-		Kind:    orchestration.FleetNodeKindEmbedded,
-		Status:  orchestration.FleetNodeStatusIdle,
+		Kind:    fleetregistry.FleetNodeKindEmbedded,
+		Status:  fleetregistry.FleetNodeStatusIdle,
 	}
 
 	pool := newStrictTestPool(config.HostAffinityModeSoft, embedded)
 
-	got, constraint := pool.pickDaemon([]*orchestration.FleetNode{embedded}, "ollama", "", false, "")
+	got, constraint := pool.pickDaemon([]*fleetregistry.FleetNode{embedded}, "ollama", "", false, "")
 	if got == nil {
 		t.Fatalf("pickDaemon must accept FleetNodeKindEmbedded: constraint=%q", constraint)
 	}
@@ -281,18 +282,18 @@ func TestPickDaemon_EmbeddedKind_IsAccepted(t *testing.T) {
 func TestPickDaemon_ExternalKind_IsRejected(t *testing.T) {
 	t.Parallel()
 
-	external := &orchestration.FleetNode{
+	external := &fleetregistry.FleetNode{
 		ID:      "ext-agent-1",
 		Name:    "ext-agent-1",
 		Host:    "host-x",
 		Backend: "ollama",
-		Kind:    orchestration.FleetNodeKindExternal,
-		Status:  orchestration.FleetNodeStatusIdle,
+		Kind:    fleetregistry.FleetNodeKindExternal,
+		Status:  fleetregistry.FleetNodeStatusIdle,
 	}
 
 	pool := newStrictTestPool(config.HostAffinityModeSoft, external)
 
-	got, _ := pool.pickDaemon([]*orchestration.FleetNode{external}, "ollama", "", false, "")
+	got, _ := pool.pickDaemon([]*fleetregistry.FleetNode{external}, "ollama", "", false, "")
 	if got != nil {
 		t.Fatalf("pickDaemon must reject FleetNodeKindExternal; got %+v", got)
 	}
@@ -314,17 +315,17 @@ func TestBackendFor_EmbeddedDialer_SkipsTokenSource(t *testing.T) {
 	t.Cleanup(func() { _ = lis.Close() })
 	registry.Register("agent-02", lis)
 
-	embedded := &orchestration.FleetNode{
+	embedded := &fleetregistry.FleetNode{
 		ID:      "embedded-host-abc",
 		Name:    "embedded-host-abc",
 		Host:    "agent-02",
 		Backend: "ollama",
-		Kind:    orchestration.FleetNodeKindEmbedded,
-		Status:  orchestration.FleetNodeStatusIdle,
+		Kind:    fleetregistry.FleetNodeKindEmbedded,
+		Status:  fleetregistry.FleetNodeStatusIdle,
 	}
 
 	pool := &remoteBackendPool{
-		registry:        &strictMockRegistry{agents: []*orchestration.FleetNode{embedded}},
+		registry:        &strictMockRegistry{agents: []*fleetregistry.FleetNode{embedded}},
 		embeddedDialers: registry,
 		logger:          strictNoopLogger{},
 		entries:         map[string]*pooledDaemon{},
@@ -350,17 +351,17 @@ func TestBackendFor_EmbeddedDialer_SkipsTokenSource(t *testing.T) {
 func TestBackendFor_RemoteDaemon_UsesTokenSource(t *testing.T) {
 	t.Parallel()
 
-	remote := &orchestration.FleetNode{
+	remote := &fleetregistry.FleetNode{
 		ID:      "daemon-remote-1",
 		Name:    "daemon-remote-1",
 		Host:    "10.0.0.5:9090",
 		Backend: "ollama",
-		Kind:    orchestration.FleetNodeKindDaemon,
-		Status:  orchestration.FleetNodeStatusIdle,
+		Kind:    fleetregistry.FleetNodeKindDaemon,
+		Status:  fleetregistry.FleetNodeStatusIdle,
 	}
 
 	pool := &remoteBackendPool{
-		registry:    &strictMockRegistry{agents: []*orchestration.FleetNode{remote}},
+		registry:    &strictMockRegistry{agents: []*fleetregistry.FleetNode{remote}},
 		centralCred: &OrchestratorDaemonClient{ClientID: "test-id", ClientSecret: "test-secret"},
 		tokenURL:    "https://127.0.0.1:19999/oauth2/token", // unreachable — construction only
 		logger:      strictNoopLogger{},

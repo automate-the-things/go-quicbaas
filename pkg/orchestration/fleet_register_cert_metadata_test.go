@@ -19,6 +19,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // A registration stores none of the cert_ metadata keys a caller sends; those
@@ -30,12 +32,12 @@ func TestRegisterFleetNode_StoresNoCallerCertMetadata(t *testing.T) {
 	impl.SetFleetRegistry(registry)
 	ctx := context.Background()
 
-	resp, err := impl.RegisterFleetNode(ctx, &RegisterFleetNodeRequest{
+	resp, err := impl.RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 		TenantID: "tenant-1", Name: "n", Host: "n:1", NodeType: "agent-runtime",
 		Metadata: map[string]string{
-			FleetNodePrincipalMetadataKey: "agent-forged",
-			"cert_fingerprint":            "forged",
-			"zone":                        "a",
+			fleetregistry.FleetNodePrincipalMetadataKey: "agent-forged",
+			"cert_fingerprint":                          "forged",
+			"zone":                                      "a",
 		},
 	})
 	require.NoError(t, err)

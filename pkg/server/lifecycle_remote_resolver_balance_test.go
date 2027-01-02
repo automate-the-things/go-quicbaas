@@ -26,7 +26,7 @@ import (
 
 // balancingPool is a placement pool that can construct backends (so resolve
 // runs end to end) and reports the given live load.
-func balancingPool(load map[string]int, agents ...*orchestration.FleetNode) *remoteBackendPool {
+func balancingPool(load map[string]int, agents ...*fleetregistry.FleetNode) *remoteBackendPool {
 	pool := placementPool(agents...)
 	pool.centralCred = &OrchestratorDaemonClient{ClientID: "test-id", ClientSecret: "test-secret"}
 	pool.tokenURL = "https://127.0.0.1:19999/oauth2/token" // construction only, never dialled
@@ -55,7 +55,7 @@ func placeOnce(t *testing.T, pool *remoteBackendPool, ctx context.Context) strin
 // tie-break — rather than onto one host.
 func TestRemoteResolver_SpawnsSpreadAcrossEveryEligibleAgent(t *testing.T) {
 	t.Parallel()
-	agents := []*orchestration.FleetNode{
+	agents := []*fleetregistry.FleetNode{
 		seenAgo("agent-02", "vs02:9091", time.Second),
 		seenAgo("agent-03", "vs03:9091", time.Second),
 		seenAgo("agent-05", "vs05:9091", time.Second),
@@ -85,7 +85,7 @@ func TestRemoteResolver_TheLeastLoadedAgentRelativeToItsCapacityWins(t *testing.
 	big.MaxConcurrentJobs = 8
 	pool := balancingPool(map[string]int{"small:9091": 1, "big:9091": 3}, small, big)
 
-	got, constraint := pool.pickDaemon([]*orchestration.FleetNode{small, big}, "codex", "", false, "")
+	got, constraint := pool.pickDaemon([]*fleetregistry.FleetNode{small, big}, "codex", "", false, "")
 	if got != big || constraint != "" {
 		t.Fatalf("picked %v (%q), want big: 3/8 is emptier than 1/2", got, constraint)
 	}
@@ -102,12 +102,12 @@ func TestRemoteResolver_AFullAgentIsSkipped(t *testing.T) {
 	free.MaxConcurrentJobs = 2
 	pool := balancingPool(map[string]int{"full:9091": 2, "free:9091": 1}, full, free)
 
-	if got, _ := pool.pickDaemon([]*orchestration.FleetNode{full, free}, "codex", "", false, ""); got != free {
+	if got, _ := pool.pickDaemon([]*fleetregistry.FleetNode{full, free}, "codex", "", false, ""); got != free {
 		t.Fatalf("picked %v, want the agent with a free slot", got)
 	}
 
 	pool.liveLoad = func() map[string]int { return map[string]int{"full:9091": 2, "free:9091": 2} }
-	got, constraint := pool.pickDaemon([]*orchestration.FleetNode{full, free}, "codex", "", false, "")
+	got, constraint := pool.pickDaemon([]*fleetregistry.FleetNode{full, free}, "codex", "", false, "")
 	if got != nil || constraint != "capacity" {
 		t.Fatalf("picked %v (%q), want nothing and the capacity constraint", got, constraint)
 	}
@@ -118,7 +118,7 @@ func TestRemoteResolver_AFullAgentIsSkipped(t *testing.T) {
 	// An agent that advertises no capacity is never full.
 	unbounded := seenAgo("unbounded", "unbounded:9091", time.Second)
 	pool.liveLoad = func() map[string]int { return map[string]int{"unbounded:9091": 50} }
-	if got, _ := pool.pickDaemon([]*orchestration.FleetNode{unbounded}, "codex", "", false, ""); got != unbounded {
+	if got, _ := pool.pickDaemon([]*fleetregistry.FleetNode{unbounded}, "codex", "", false, ""); got != unbounded {
 		t.Fatalf("an agent with no advertised capacity was skipped: %v", got)
 	}
 }
@@ -134,7 +134,7 @@ func TestRemoteResolver_HostAffinityStillPinsAFullAgent(t *testing.T) {
 	idle.MaxConcurrentJobs = 4
 	pool := balancingPool(map[string]int{"vs03:9091": 1}, pinned, idle)
 
-	got, constraint := pool.pickDaemon([]*orchestration.FleetNode{pinned, idle}, "codex", "agent-03", false, "")
+	got, constraint := pool.pickDaemon([]*fleetregistry.FleetNode{pinned, idle}, "codex", "agent-03", false, "")
 	if got != pinned || constraint != "" {
 		t.Fatalf("picked %v (%q), want the pinned host even at capacity", got, constraint)
 	}
@@ -145,17 +145,17 @@ func TestRemoteResolver_HostAffinityStillPinsAFullAgent(t *testing.T) {
 func TestRemoteResolver_EmbeddedAndRemoteAreBalancedAlike(t *testing.T) {
 	t.Parallel()
 	embedded := onlineDaemon("embedded", "agent-04", "codex")
-	embedded.Kind = orchestration.FleetNodeKindEmbedded
+	embedded.Kind = fleetregistry.FleetNodeKindEmbedded
 	embedded.MaxConcurrentJobs = 4
 	remote := seenAgo("agent-02", "vs02:9091", time.Second)
 	remote.MaxConcurrentJobs = 4
 
 	pool := balancingPool(map[string]int{"agent-04": 3}, embedded, remote)
-	if got, _ := pool.pickDaemon([]*orchestration.FleetNode{embedded, remote}, "codex", "", false, ""); got != remote {
+	if got, _ := pool.pickDaemon([]*fleetregistry.FleetNode{embedded, remote}, "codex", "", false, ""); got != remote {
 		t.Fatalf("picked %v, want the idle remote over the busy embedded agent", got)
 	}
 	pool.liveLoad = func() map[string]int { return map[string]int{"vs02:9091": 3} }
-	if got, _ := pool.pickDaemon([]*orchestration.FleetNode{embedded, remote}, "codex", "", false, ""); got != embedded {
+	if got, _ := pool.pickDaemon([]*fleetregistry.FleetNode{embedded, remote}, "codex", "", false, ""); got != embedded {
 		t.Fatalf("picked %v, want the idle embedded agent over the busy remote", got)
 	}
 }
@@ -182,13 +182,13 @@ func TestRemoteResolver_ASigningSpawnIsPlacedOnARelayCapableAgent(t *testing.T) 
 		t.Fatalf("localSigningTrait = %q, want %q", got, trait)
 	}
 
-	got, constraint := pool.pickDaemon([]*orchestration.FleetNode{cannot, busyRelay, idleRelay}, "codex", "", false, trait)
+	got, constraint := pool.pickDaemon([]*fleetregistry.FleetNode{cannot, busyRelay, idleRelay}, "codex", "", false, trait)
 	if got != idleRelay || constraint != "" {
 		t.Fatalf("picked %v (%q), want the idle relay-capable agent", got, constraint)
 	}
 
 	// An agent that can neither mount nor relay is never placed on.
-	got, constraint = pool.pickDaemon([]*orchestration.FleetNode{cannot}, "codex", "", false, trait)
+	got, constraint = pool.pickDaemon([]*fleetregistry.FleetNode{cannot}, "codex", "", false, trait)
 	if got != nil || constraint != "signing_agent" {
 		t.Fatalf("picked %v (%q), want nothing and the signing_agent constraint", got, constraint)
 	}
@@ -241,7 +241,7 @@ func TestRemoteResolver_RecentPlacementsAgeOut(t *testing.T) {
 func TestRemoteResolver_ConcurrentPlacementsSpreadEvenly(t *testing.T) {
 	t.Parallel()
 	const perAgent = 4
-	agents := []*orchestration.FleetNode{
+	agents := []*fleetregistry.FleetNode{
 		seenAgo("agent-02", "vs02:9091", time.Second),
 		seenAgo("agent-03", "vs03:9091", time.Second),
 		seenAgo("agent-05", "vs05:9091", time.Second),
@@ -301,10 +301,10 @@ func TestRemoteResolver_ASpawnGoesOnlyWhereItsImageIs(t *testing.T) {
 	}
 
 	unknown := seenAgo("agent-05", "vs05:9091", time.Second)
-	if reg, constraint, _ := pool.chooseDaemon([]*orchestration.FleetNode{unknown}, "codex", "", false, "", image, nil, false); reg == nil {
+	if reg, constraint, _ := pool.chooseDaemon([]*fleetregistry.FleetNode{unknown}, "codex", "", false, "", image, nil, false); reg == nil {
 		t.Fatalf("an agent that never reported its images was refused (%s); unknown is not empty", constraint)
 	}
-	if reg, constraint, _ := pool.chooseDaemon([]*orchestration.FleetNode{lacking}, "codex", "", false, "", image, nil, false); reg != nil || constraint != "image" {
+	if reg, constraint, _ := pool.chooseDaemon([]*fleetregistry.FleetNode{lacking}, "codex", "", false, "", image, nil, false); reg != nil || constraint != "image" {
 		t.Fatalf("chooseDaemon = (%v, %q), want no agent and the image constraint", reg, constraint)
 	}
 }

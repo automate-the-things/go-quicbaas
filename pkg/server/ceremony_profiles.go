@@ -23,7 +23,7 @@ import (
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -181,7 +181,7 @@ type fleetNodeProfile struct {
 // control-plane name.
 func (p *fleetNodeProfile) ValidateTemplate(template *x509.Certificate) error {
 	if template == nil {
-		return &orchestration.FleetNodeNameTakenError{Holder: orchestration.FleetNodeNameHolderControlPlane}
+		return &fleetregistry.FleetNodeNameTakenError{Holder: fleetregistry.FleetNodeNameHolderControlPlane}
 	}
 	names, err := fleetNodeTemplateNames(template)
 	if err != nil {
@@ -207,7 +207,7 @@ func (p *fleetNodeProfile) ValidateTemplate(template *x509.Certificate) error {
 	}
 	for _, name := range names {
 		if _, hit := taken[fleetNodeNameKey(name)]; hit {
-			return &orchestration.FleetNodeNameTakenError{Name: name, Holder: orchestration.FleetNodeNameHolderControlPlane}
+			return &fleetregistry.FleetNodeNameTakenError{Name: name, Holder: fleetregistry.FleetNodeNameHolderControlPlane}
 		}
 	}
 	return nil

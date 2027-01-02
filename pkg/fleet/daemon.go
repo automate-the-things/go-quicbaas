@@ -74,7 +74,7 @@ type HeartbeatStatus struct {
 	// the control plane's fleet capacity tracks a host being drained or added
 	// with nothing to keep in step by hand; zero reports nothing, which is not
 	// the same as reporting no slots. See
-	// orchestration.FleetNode.MaxConcurrentJobs.
+	// fleetregistry.FleetNode.MaxConcurrentJobs.
 	MaxConcurrentJobs int
 
 	// BindAddr is the daemon's reachable spawn-server address

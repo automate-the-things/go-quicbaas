@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
@@ -39,7 +40,7 @@ type tenantPlacementSweeper interface {
 // newFleetPlacementSweep builds the sweep over the same stores the facade
 // serves. Agent work is never moved by it: the actuator raises a consent
 // request for it and stops there.
-func newFleetPlacementSweep(kv interfaces.KVStore, registry orchestration.FleetRegistry, sessions orchestration.AgentStore,
+func newFleetPlacementSweep(kv interfaces.KVStore, registry fleetregistry.FleetRegistry, sessions orchestration.AgentStore,
 	load orchestration.FleetLoadReporter, staleAfter time.Duration, leader func() bool) (*orchestration.PlacementSweep, error) {
 	parts, err := newFleetPlacementParts(kv, registry, sessions)
 	if err != nil {

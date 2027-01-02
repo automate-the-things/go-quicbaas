@@ -128,7 +128,7 @@ each backend it serves.
 **Every fleet node record carries `backends`**: each name the node is
 matched on, primary backend first, then each capability, each name once.
 It is `[]` for a node that serves nothing, never `null`. One renderer,
-`orchestration.FleetNode.ServedBackends`, produces it for every transport:
+`fleetregistry.FleetNode.ServedBackends`, produces it for every transport:
 REST and QUIC (`GET /api/v1/fleet`, `GET /api/v1/fleet/{nodeID}`), gRPC and
 Unix (`FleetNode.backends`), MCP (`quicbaas_fleet_list`,
 `quicbaas_fleet_status`), the embedded transport, the Go SDK

@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
@@ -65,11 +66,11 @@ func controlPlaneTLS(t *testing.T) *tls.Config {
 func reservedNamesServer(t *testing.T) *Server {
 	t.Helper()
 	registry := orchestration.NewFleetRegistry(orchestration.NewMemoryTaskKV())
-	for _, node := range []*orchestration.FleetNode{
-		{ID: "n1", Host: "node-1.example:7443", Metadata: map[string]string{orchestration.FleetNodePrincipalMetadataKey: "agent-node-1"}},
-		{ID: "n2", Host: "node-2.example:7443", Metadata: map[string]string{orchestration.FleetNodePrincipalMetadataKey: "agent-node-2"}},
+	for _, node := range []*fleetregistry.FleetNode{
+		{ID: "n1", Host: "node-1.example:7443", Metadata: map[string]string{fleetregistry.FleetNodePrincipalMetadataKey: "agent-node-1"}},
+		{ID: "n2", Host: "node-2.example:7443", Metadata: map[string]string{fleetregistry.FleetNodePrincipalMetadataKey: "agent-node-2"}},
 	} {
-		node.TenantID, node.Name, node.NodeType, node.Status = "acme", node.ID, "worker", orchestration.FleetNodeStatusRunning
+		node.TenantID, node.Name, node.NodeType, node.Status = "acme", node.ID, "worker", fleetregistry.FleetNodeStatusRunning
 		if err := registry.RegisterFleetNode(context.Background(), node); err != nil {
 			t.Fatalf("RegisterFleetNode: %v", err)
 		}

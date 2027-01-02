@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -317,9 +318,9 @@ func TestResumeSession_ANodeOfAnOlderVersionIsUnsupported(t *testing.T) {
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(srv.Stop)
 	remote, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
-		Registration: &orchestration.FleetNode{
+		Registration: &fleetregistry.FleetNode{
 			ID: "agent-old", TenantID: "tenant-a", Name: "old", Host: "bufnet", Backend: "acp",
-			Kind: orchestration.FleetNodeKindDaemon, Status: orchestration.FleetNodeStatusRunning,
+			Kind: fleetregistry.FleetNodeKindDaemon, Status: fleetregistry.FleetNodeStatusRunning,
 		},
 		Backend: "acp", Logger: newTestLogger(t), InProcessListener: lis,
 	})

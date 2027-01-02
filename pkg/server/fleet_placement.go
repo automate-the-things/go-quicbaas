@@ -14,6 +14,7 @@
 package server
 
 import (
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -54,7 +55,7 @@ type fleetPlacementParts struct {
 
 // newFleetPlacementParts builds the stores over kv and the drift reporter
 // over the fleet registry and the session store.
-func newFleetPlacementParts(kv interfaces.KVStore, registry orchestration.FleetRegistry, sessions orchestration.AgentStore) (*fleetPlacementParts, error) {
+func newFleetPlacementParts(kv interfaces.KVStore, registry fleetregistry.FleetRegistry, sessions orchestration.AgentStore) (*fleetPlacementParts, error) {
 	specs, err := orchestration.NewPlacementStore(kv)
 	if err != nil {
 		return nil, err
@@ -88,7 +89,7 @@ func newFleetPlacementParts(kv interfaces.KVStore, registry orchestration.FleetR
 // bindFleetPlacement binds the facade's fleet placement service to a spec
 // store over kv and a drift reporter over the fleet registry and the
 // session store. A facade that serves no fleet placement is left alone.
-func bindFleetPlacement(svc any, kv interfaces.KVStore, registry orchestration.FleetRegistry, sessions orchestration.AgentStore) error {
+func bindFleetPlacement(svc any, kv interfaces.KVStore, registry fleetregistry.FleetRegistry, sessions orchestration.AgentStore) error {
 	provider, ok := svc.(service.FleetPlacementProvider)
 	if !ok {
 		return nil

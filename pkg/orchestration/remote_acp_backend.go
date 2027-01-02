@@ -38,6 +38,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -202,7 +203,7 @@ func (e *RemoteBackendMismatchError) Error() string {
 // — the same type pkg/server's resolver raises when no daemon satisfies the
 // backend constraint — so the refusal reaches the public API as the
 // no_matching_agent it is, rather than as a new parallel class.
-func newUnservedBackendError(reg *FleetNode, requested string) *NoMatchingFleetNodeError {
+func newUnservedBackendError(reg *fleetregistry.FleetNode, requested string) *NoMatchingFleetNodeError {
 	detail := "agent " + reg.ID + " (" + reg.Host + ") does not serve backend=" + requested +
 		"; it serves primary=" + reg.Backend
 	if len(reg.Capabilities) > 0 {
@@ -220,7 +221,7 @@ type RemoteACPBackendDeps struct {
 	//
 	// Registration.Backend is the daemon's PRIMARY backend and is NOT what
 	// travels on the wire — see Backend below.
-	Registration *FleetNode
+	Registration *fleetregistry.FleetNode
 
 	// Backend is the backend name this instance serves: the name stamped on
 	// every RPC it makes. Required, and it must be one the registration
@@ -296,7 +297,7 @@ type RemoteACPBackendDeps struct {
 // is scoped to a single FleetNode; callers route to the right
 // registration via the BackendDispatcher's remote resolver.
 type RemoteACPBackend struct {
-	registration *FleetNode
+	registration *fleetregistry.FleetNode
 
 	// backend is the backend name this instance serves. It is the SINGLE
 	// source of the name on every RPC and on the Session that Spawn returns,
@@ -426,7 +427,7 @@ func NewRemoteACPBackend(deps RemoteACPBackendDeps) (*RemoteACPBackend, error) {
 		return nil, ErrRemoteBackendNoHost
 	}
 	kind := deps.Registration.EffectiveKind()
-	if kind != FleetNodeKindDaemon && kind != FleetNodeKindEmbedded {
+	if kind != fleetregistry.FleetNodeKindDaemon && kind != fleetregistry.FleetNodeKindEmbedded {
 		return nil, ErrRemoteBackendNotDaemon
 	}
 	served := strings.TrimSpace(deps.Backend)
@@ -438,7 +439,7 @@ func NewRemoteACPBackend(deps RemoteACPBackendDeps) (*RemoteACPBackend, error) {
 	// selected daemon does not serve produced a working session on some other
 	// backend. Comparing them at the one point that builds the routing object
 	// means no instance can exist that names a backend its daemon cannot run.
-	if !FleetNodeServesBackend(deps.Registration, served) {
+	if !fleetregistry.FleetNodeServesBackend(deps.Registration, served) {
 		return nil, newUnservedBackendError(deps.Registration, served)
 	}
 
@@ -507,7 +508,7 @@ func inProcessDialer(lis *bufconn.Listener) func(context.Context, string) (*grpc
 
 // Registration returns the backend's bound FleetNode. Exposed for
 // diagnostics and for the BackendDispatcher's routing decisions.
-func (b *RemoteACPBackend) Registration() *FleetNode {
+func (b *RemoteACPBackend) Registration() *fleetregistry.FleetNode {
 	return b.registration
 }
 
@@ -1587,7 +1588,7 @@ func (e *RemoteBackendNodeKeyError) Error() string {
 // (FleetNodePrincipalKeyMetadataKey); a registration that records an identity
 // but no key is refused. A registration that records no identity (one an
 // operator created) is checked by the address it records.
-func nodeLinkClientTLS(reg *FleetNode, base *tls.Config, current func() *x509.CertPool) (*tls.Config, error) {
+func nodeLinkClientTLS(reg *fleetregistry.FleetNode, base *tls.Config, current func() *x509.CertPool) (*tls.Config, error) {
 	host := reg.Host
 	if base == nil {
 		return nil, &RemoteBackendTLSRequiredError{Host: host, Missing: "a client TLS configuration"}
@@ -1602,13 +1603,13 @@ func nodeLinkClientTLS(reg *FleetNode, base *tls.Config, current func() *x509.Ce
 	if cfg.MinVersion < tls.VersionTLS13 {
 		cfg.MinVersion = tls.VersionTLS13
 	}
-	want := strings.TrimSpace(FleetNodePrincipal(reg))
+	want := strings.TrimSpace(fleetregistry.FleetNodePrincipal(reg))
 	if want != "" {
 		cfg.ServerName = want
 	}
 	wantKey := ""
 	if reg != nil && reg.Metadata != nil {
-		wantKey = strings.TrimSpace(reg.Metadata[FleetNodePrincipalKeyMetadataKey])
+		wantKey = strings.TrimSpace(reg.Metadata[fleetregistry.FleetNodePrincipalKeyMetadataKey])
 	}
 	prior := base.VerifyConnection
 	priorPeer := base.VerifyPeerCertificate

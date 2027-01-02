@@ -30,6 +30,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -254,14 +255,14 @@ func spawnBoundary(t *testing.T, workDir string) (*orchestration.RemoteACPBacken
 	require.NoError(t, server.Start(context.Background()))
 
 	central, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
-		Registration: &orchestration.FleetNode{
+		Registration: &fleetregistry.FleetNode{
 			ID:       "agent-spawn",
 			TenantID: spawnContainerTest,
 			Name:     "spawn-daemon",
 			Host:     "bufnet",
 			Backend:  "acp",
-			Kind:     orchestration.FleetNodeKindDaemon,
-			Status:   orchestration.FleetNodeStatusRunning,
+			Kind:     fleetregistry.FleetNodeKindDaemon,
+			Status:   fleetregistry.FleetNodeStatusRunning,
 		},
 		Backend:           "acp",
 		Logger:            spawnLogger(t),

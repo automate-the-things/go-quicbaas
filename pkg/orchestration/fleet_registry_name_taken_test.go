@@ -20,20 +20,22 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // nameTakenRegistry returns an in-memory fleet registry whose control plane
 // serves a certificate for control.example and 192.0.2.1.
-func nameTakenRegistry() FleetRegistry {
+func nameTakenRegistry() fleetregistry.FleetRegistry {
 	return NewFleetRegistry(NewMemoryTaskKV(), WithFleetControlPlaneNames(func() ([]string, error) {
 		return []string{"control.example", "192.0.2.1"}, nil
 	}))
 }
 
 // certAgent is an enrolled record whose certificate also names altNames.
-func certAgent(nodeID, principal, host, altNames string) *FleetNode {
+func certAgent(nodeID, principal, host, altNames string) *fleetregistry.FleetNode {
 	agent := enrolledAgent("acme", nodeID, principal, host, "claude")
-	agent.Metadata[FleetNodeCertNamesMetadataKey] = altNames
+	agent.Metadata[fleetregistry.FleetNodeCertNamesMetadataKey] = altNames
 	return agent
 }
 
@@ -61,14 +63,14 @@ func TestRegisterFleetNode_RefusesANameAnotherNodeHolds(t *testing.T) {
 
 			err := registry.RegisterFleetNode(ctx,
 				certAgent("agent-acme-agent-node-2.example", "agent-node-2.example", "198.51.100.8:9091", "node-2.example,"+tc.altName))
-			var taken *FleetNodeNameTakenError
+			var taken *fleetregistry.FleetNodeNameTakenError
 			require.True(t, errors.As(err, &taken), "err = %v, want *FleetNodeNameTakenError", err)
-			assert.True(t, errors.Is(err, ErrFleetNodeNameTaken))
+			assert.True(t, errors.Is(err, fleetregistry.ErrFleetNodeNameTaken))
 			assert.Equal(t, tc.altName, taken.Name)
 			assert.Equal(t, "agent-acme-agent-node-1.example", taken.Holder)
 
 			_, getErr := registry.GetFleetNode(ctx, "acme", "agent-acme-agent-node-2.example")
-			assert.True(t, errors.Is(getErr, ErrFleetNodeNotFound), "a refused node was registered: %v", getErr)
+			assert.True(t, errors.Is(getErr, fleetregistry.ErrFleetNodeNotFound), "a refused node was registered: %v", getErr)
 		})
 	}
 }
@@ -93,10 +95,10 @@ func TestRegisterFleetNode_RefusesTheControlPlanesName(t *testing.T) {
 			registry := nameTakenRegistry()
 			err := registry.RegisterFleetNode(context.Background(),
 				certAgent("agent-acme-node-3", tc.principal, "198.51.100.9:9091", tc.altNames))
-			var taken *FleetNodeNameTakenError
+			var taken *fleetregistry.FleetNodeNameTakenError
 			require.True(t, errors.As(err, &taken), "err = %v, want *FleetNodeNameTakenError", err)
 			assert.Equal(t, tc.taken, taken.Name)
-			assert.Equal(t, FleetNodeNameHolderControlPlane, taken.Holder)
+			assert.Equal(t, fleetregistry.FleetNodeNameHolderControlPlane, taken.Holder)
 		})
 	}
 }
@@ -107,13 +109,13 @@ func TestRegisterFleetNode_SameNodeReRegisters(t *testing.T) {
 	t.Parallel()
 	registry := nameTakenRegistry()
 	ctx := context.Background()
-	node := func() *FleetNode {
+	node := func() *fleetregistry.FleetNode {
 		return certAgent("agent-acme-agent-node-4.example", "agent-node-4.example", "198.51.100.10:9091", "node-4.example,198.51.100.10")
 	}
 	require.NoError(t, registry.RegisterFleetNode(ctx, node()))
 
 	err := registry.RegisterFleetNode(ctx, node())
-	var exists *FleetNodeAlreadyExistsError
+	var exists *fleetregistry.FleetNodeAlreadyExistsError
 	require.True(t, errors.As(err, &exists), "err = %v, want *FleetNodeAlreadyExistsError", err)
 	require.NoError(t, registry.RefreshFleetNode(ctx, node()))
 }
@@ -124,7 +126,7 @@ func TestRegisterFleetNode_NameCheckScope(t *testing.T) {
 	t.Parallel()
 	registry := nameTakenRegistry()
 	ctx := context.Background()
-	operator := &FleetNode{ID: "op-1", TenantID: "acme", Name: "op-1", Host: "control.example:9091", NodeType: "agent-runtime"}
+	operator := &fleetregistry.FleetNode{ID: "op-1", TenantID: "acme", Name: "op-1", Host: "control.example:9091", NodeType: "agent-runtime"}
 	require.NoError(t, registry.RegisterFleetNode(ctx, operator))
 
 	want := errors.New("server certificate unreadable")

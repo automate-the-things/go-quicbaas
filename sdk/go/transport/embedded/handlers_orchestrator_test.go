@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/agents"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/spend"
@@ -331,7 +332,7 @@ func newProjectTestHarness(t *testing.T) *mockQuicBaaSForProject {
 
 	fleet := orchestration.NewInMemoryFleetRegistry()
 	for host, tenantID := range map[string]string{"host-east": "tenant-a", "host-west": "tenant-b"} {
-		require.NoError(t, fleet.RegisterFleetNode(context.Background(), &orchestration.FleetNode{
+		require.NoError(t, fleet.RegisterFleetNode(context.Background(), &fleetregistry.FleetNode{
 			ID: "node-" + host, TenantID: tenantID, Name: host, Host: host, NodeType: "worker",
 		}))
 	}

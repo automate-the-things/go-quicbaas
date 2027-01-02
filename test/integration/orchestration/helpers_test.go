@@ -26,6 +26,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/ollama"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -136,7 +137,7 @@ func getJSON(ctx context.Context, url string, result interface{}) (*http.Respons
 type agentServiceWirer interface {
 	SetTaskStore(store orchestration.TaskStore)
 	SetTenantGuard(guard *orchestration.TenantGuard)
-	SetFleetRegistry(registry orchestration.FleetRegistry)
+	SetFleetRegistry(registry fleetregistry.FleetRegistry)
 	SetAgentDirectory(directory *orchestration.AgentDirectory)
 }
 

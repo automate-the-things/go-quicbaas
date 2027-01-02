@@ -22,7 +22,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // TestListFleetNodes_RendersTheServedBackends proves the REST fleet listing
@@ -31,7 +31,7 @@ import (
 func TestListFleetNodes_RendersTheServedBackends(t *testing.T) {
 	server, agentSvc, cleanup := setupOrchestratorMockServer(t)
 	defer cleanup()
-	agentSvc.listAgents = []*orchestration.FleetNode{
+	agentSvc.listAgents = []*fleetregistry.FleetNode{
 		{ID: "agent-04", Backend: "claude", Capabilities: []string{"claude", "codex", "opencode"}, RegisteredAt: 2},
 		{ID: "unknown", RegisteredAt: 1},
 	}
@@ -68,7 +68,7 @@ func TestListFleetNodes_RendersTheServedBackends(t *testing.T) {
 func TestListFleetNodes_RefusalRendersNoNodes(t *testing.T) {
 	server, agentSvc, cleanup := setupOrchestratorMockServer(t)
 	defer cleanup()
-	agentSvc.listAgentsErr = orchestration.ErrFleetNodeNotFound
+	agentSvc.listAgentsErr = fleetregistry.ErrFleetNodeNotFound
 
 	w := httptest.NewRecorder()
 	server.HandleListFleetNodes(w, orchReq(http.MethodGet, "/api/v1/fleet?tenant_id=acme", nil, nil))

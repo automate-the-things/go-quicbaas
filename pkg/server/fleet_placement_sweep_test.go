@@ -166,9 +166,9 @@ func TestNewFleetPlacementSweep_MovesReviewWorkAndAsksForAgentWork(t *testing.T)
 	now := time.Now()
 	registry := orchestration.NewInMemoryFleetRegistry()
 	for _, host := range []string{"h1", "h2"} {
-		if err := registry.RegisterFleetNode(ctx, &orchestration.FleetNode{
+		if err := registry.RegisterFleetNode(ctx, &fleetregistry.FleetNode{
 			ID: host, TenantID: "acme", Name: host, Host: host + ":9091", NodeType: "worker",
-			Status: orchestration.FleetNodeStatusRunning, MaxConcurrentJobs: 4, LastSeen: now.UnixNano(),
+			Status: fleetregistry.FleetNodeStatusRunning, MaxConcurrentJobs: 4, LastSeen: now.UnixNano(),
 			HostMetrics: &fleetregistry.HostMetrics{
 				CollectedAt: now, CPUUtilization: measure.Derived(0.1), CPUCount: measure.Measured(32),
 				Load1: measure.Measured(1), Load5: measure.Measured(1), Load15: measure.Measured(1),

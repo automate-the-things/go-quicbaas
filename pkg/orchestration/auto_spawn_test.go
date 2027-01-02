@@ -19,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // =============================================================================
@@ -123,14 +125,14 @@ func TestCreateTask_AutoSpawnTrue_BackendFilterNoMatch(t *testing.T) {
 	registry := NewInMemoryFleetRegistry()
 
 	// Register a live agent that uses a DIFFERENT backend (anthropic).
-	onlineAgent := &FleetNode{
+	onlineAgent := &fleetregistry.FleetNode{
 		ID:       "agent-1",
 		TenantID: "tenant-1",
 		Name:     "worker-1",
 		Host:     "host-1",
 		Backend:  "anthropic",
 		NodeType: "worker",
-		Status:   FleetNodeStatusIdle,
+		Status:   fleetregistry.FleetNodeStatusIdle,
 	}
 	if regErr := registry.RegisterFleetNode(context.Background(), onlineAgent); regErr != nil {
 		t.Fatalf("failed to register agent: %v", regErr)
@@ -173,14 +175,14 @@ func TestCreateTask_AutoSpawnTrue_BackendFilterMatch(t *testing.T) {
 	registry := NewInMemoryFleetRegistry()
 
 	// Register a live agent that uses ollama.
-	onlineAgent := &FleetNode{
+	onlineAgent := &fleetregistry.FleetNode{
 		ID:       "agent-ollama",
 		TenantID: "tenant-1",
 		Name:     "ollama-worker",
 		Host:     "host-1",
 		Backend:  "ollama",
 		NodeType: "worker",
-		Status:   FleetNodeStatusIdle,
+		Status:   fleetregistry.FleetNodeStatusIdle,
 	}
 	if regErr := registry.RegisterFleetNode(context.Background(), onlineAgent); regErr != nil {
 		t.Fatalf("failed to register agent: %v", regErr)
@@ -222,14 +224,14 @@ func TestCreateTask_AutoSpawnTrue_NoOnlineAgents(t *testing.T) {
 	registry := NewInMemoryFleetRegistry()
 
 	// Register an agent that is offline.
-	offlineAgent := &FleetNode{
+	offlineAgent := &fleetregistry.FleetNode{
 		ID:       "agent-offline",
 		TenantID: "tenant-1",
 		Name:     "worker-1",
 		Host:     "host-1",
 		Backend:  "ollama",
 		NodeType: "worker",
-		Status:   FleetNodeStatusOffline,
+		Status:   fleetregistry.FleetNodeStatusOffline,
 	}
 	if regErr := registry.RegisterFleetNode(context.Background(), offlineAgent); regErr != nil {
 		t.Fatalf("failed to register agent: %v", regErr)
@@ -269,14 +271,14 @@ func TestCreateTask_AutoSpawnTrue_GpuRequired_NoGpuAgents(t *testing.T) {
 	registry := NewInMemoryFleetRegistry()
 
 	// Register an idle non-GPU agent.
-	nonGPUAgent := &FleetNode{
+	nonGPUAgent := &fleetregistry.FleetNode{
 		ID:           "agent-cpu",
 		TenantID:     "tenant-1",
 		Name:         "cpu-worker",
 		Host:         "host-cpu",
 		Backend:      "ollama",
 		NodeType:     "worker",
-		Status:       FleetNodeStatusIdle,
+		Status:       fleetregistry.FleetNodeStatusIdle,
 		Capabilities: []string{"inference"},
 	}
 	if regErr := registry.RegisterFleetNode(context.Background(), nonGPUAgent); regErr != nil {
@@ -319,14 +321,14 @@ func TestCreateTask_AutoSpawnTrue_Success(t *testing.T) {
 	registry := NewInMemoryFleetRegistry()
 
 	// Register an idle agent.
-	idleAgent := &FleetNode{
+	idleAgent := &fleetregistry.FleetNode{
 		ID:       "agent-idle",
 		TenantID: "tenant-1",
 		Name:     "worker-gpu",
 		Host:     "host-gpu",
 		Backend:  "ollama",
 		NodeType: "worker",
-		Status:   FleetNodeStatusIdle,
+		Status:   fleetregistry.FleetNodeStatusIdle,
 	}
 	if regErr := registry.RegisterFleetNode(context.Background(), idleAgent); regErr != nil {
 		t.Fatalf("failed to register agent: %v", regErr)

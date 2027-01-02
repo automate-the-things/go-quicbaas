@@ -28,6 +28,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -147,16 +148,16 @@ func startDialNode(t *testing.T, srv *Server, clientCAs *x509.CertPool) *dialNod
 func dialNodeLink(t *testing.T, node *dialNode, principal, keyPin string, linkTLS *tls.Config) *orchestration.RemoteACPBackend {
 	t.Helper()
 	b, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
-		Registration: &orchestration.FleetNode{
+		Registration: &fleetregistry.FleetNode{
 			ID:       principal,
 			TenantID: dialNodeTenant,
 			Name:     principal,
 			Host:     node.addr,
 			Backend:  dialNodeBackend,
-			Kind:     orchestration.FleetNodeKindDaemon,
+			Kind:     fleetregistry.FleetNodeKindDaemon,
 			Metadata: map[string]string{
-				orchestration.FleetNodePrincipalMetadataKey:    principal,
-				orchestration.FleetNodePrincipalKeyMetadataKey: keyPin,
+				fleetregistry.FleetNodePrincipalMetadataKey:    principal,
+				fleetregistry.FleetNodePrincipalKeyMetadataKey: keyPin,
 			},
 		},
 		Backend:         dialNodeBackend,

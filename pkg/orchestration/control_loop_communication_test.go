@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // communicationLookupService is the control loop's mock agent service with a
@@ -33,9 +35,9 @@ func (s *communicationLookupService) TenantCommunicationLookup() TenantCommunica
 func communicationLoop(lookup TenantCommunicationLookup) (*ControlLoop, *controlLoopMockService) {
 	mock := &controlLoopMockService{
 		backends: newTestBackendsWithPersistent(),
-		agents: []*FleetNode{{
+		agents: []*fleetregistry.FleetNode{{
 			ID: "agent-1", TenantID: "test-tenant", Name: "claude-worker",
-			Backend: "claude", Status: FleetNodeStatusIdle,
+			Backend: "claude", Status: fleetregistry.FleetNodeStatusIdle,
 		}},
 	}
 	cl := NewControlLoop(&communicationLookupService{controlLoopMockService: mock, lookup: lookup}, &controlLoopMockLogger{})

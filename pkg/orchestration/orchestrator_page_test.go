@@ -18,6 +18,8 @@ import (
 	"errors"
 	"strconv"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // pagedTestService builds a service with an in-memory agent store, which is
@@ -192,7 +194,7 @@ func TestListAgentsPage_PropagatesTheRegistryRefusal(t *testing.T) {
 	if page != nil {
 		t.Error("ListFleetNodesPage() returned a page with no registry configured")
 	}
-	if !errors.Is(err, ErrFleetRegistryRequired) {
+	if !errors.Is(err, fleetregistry.ErrFleetRegistryRequired) {
 		t.Errorf("error = %v, want ErrFleetRegistryRequired", err)
 	}
 }

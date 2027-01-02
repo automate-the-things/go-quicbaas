@@ -33,6 +33,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 const remoteBackendBufSize = 1024 * 1024
@@ -275,15 +276,15 @@ func (d *bufconnDaemon) dialer() func(ctx context.Context, target string) (*grpc
 	}
 }
 
-func newDaemonRegistration() *FleetNode {
-	return &FleetNode{
+func newDaemonRegistration() *fleetregistry.FleetNode {
+	return &fleetregistry.FleetNode{
 		ID:       "agent-remote",
 		TenantID: "tenant-a",
 		Name:     "remote-daemon",
 		Host:     "daemon.test:9091",
 		Backend:  "acp",
-		Kind:     FleetNodeKindDaemon,
-		Status:   FleetNodeStatusRunning,
+		Kind:     fleetregistry.FleetNodeKindDaemon,
+		Status:   fleetregistry.FleetNodeStatusRunning,
 	}
 }
 
@@ -324,7 +325,7 @@ func TestNewRemoteACPBackend_RequiresHost(t *testing.T) {
 func TestNewRemoteACPBackend_RejectsNonDaemonKind(t *testing.T) {
 	t.Parallel()
 	reg := newDaemonRegistration()
-	reg.Kind = FleetNodeKindContainerScript
+	reg.Kind = fleetregistry.FleetNodeKindContainerScript
 	_, err := NewRemoteACPBackend(RemoteACPBackendDeps{
 		Registration: reg,
 		Backend:      "acp",
@@ -338,7 +339,7 @@ func TestNewRemoteACPBackend_RejectsNonDaemonKind(t *testing.T) {
 func TestNewRemoteACPBackend_AcceptsEmbeddedKind(t *testing.T) {
 	t.Parallel()
 	reg := newDaemonRegistration()
-	reg.Kind = FleetNodeKindEmbedded
+	reg.Kind = fleetregistry.FleetNodeKindEmbedded
 	_, err := NewRemoteACPBackend(RemoteACPBackendDeps{
 		Registration: reg,
 		Backend:      "acp",

@@ -43,6 +43,7 @@ import (
 	"google.golang.org/grpc/metadata"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -50,24 +51,24 @@ import (
 // id, serving the backends its capability set names. The primary is the first
 // one, exactly as a daemon's heartbeat reconciliation sets it (see
 // orchestration.reconcileFleetNodeBackends).
-func remoteDaemonReg(id, host string, backends ...string) *orchestration.FleetNode {
+func remoteDaemonReg(id, host string, backends ...string) *fleetregistry.FleetNode {
 	if len(backends) == 0 {
 		backends = []string{"ollama"}
 	}
-	return &orchestration.FleetNode{
+	return &fleetregistry.FleetNode{
 		ID:           id,
 		Name:         id,
 		Host:         host,
 		Backend:      backends[0],
 		Capabilities: append([]string(nil), backends...),
-		Kind:         orchestration.FleetNodeKindDaemon,
-		Status:       orchestration.FleetNodeStatusIdle,
+		Kind:         fleetregistry.FleetNodeKindDaemon,
+		Status:       fleetregistry.FleetNodeStatusIdle,
 	}
 }
 
 // cachePool builds a pool over the given registrations with no embedded
 // dialers, so every lookup takes the remote-daemon construction path.
-func cachePool(regs ...*orchestration.FleetNode) *remoteBackendPool {
+func cachePool(regs ...*fleetregistry.FleetNode) *remoteBackendPool {
 	return &remoteBackendPool{
 		registry:    &strictMockRegistry{agents: regs},
 		centralCred: &OrchestratorDaemonClient{ClientID: "id", ClientSecret: "sec"},
@@ -85,7 +86,7 @@ func cacheCtx() context.Context {
 
 // reRegister makes reg the registry's current record for its node id, as a
 // re-enrolment does.
-func reRegister(pool *remoteBackendPool, reg *orchestration.FleetNode) {
+func reRegister(pool *remoteBackendPool, reg *fleetregistry.FleetNode) {
 	registry := pool.registry.(*strictMockRegistry)
 	for i, a := range registry.agents {
 		if a.ID == reg.ID {
@@ -101,7 +102,7 @@ func reRegister(pool *remoteBackendPool, reg *orchestration.FleetNode) {
 func remoteBackendOrFail(
 	t *testing.T,
 	pool *remoteBackendPool,
-	reg *orchestration.FleetNode,
+	reg *fleetregistry.FleetNode,
 	backend string,
 ) *orchestration.RemoteACPBackend {
 	t.Helper()
@@ -397,8 +398,8 @@ func TestBackendFor_ReEnrolmentUnderANewKeyRebuilds(t *testing.T) {
 	const host = "10.0.0.15:9090"
 	reg := remoteDaemonReg("daemon-rekeyed", host, "claude", "codex")
 	reg.Metadata = map[string]string{
-		orchestration.FleetNodePrincipalMetadataKey:    "agent-rekeyed",
-		orchestration.FleetNodePrincipalKeyMetadataKey: "key-before",
+		fleetregistry.FleetNodePrincipalMetadataKey:    "agent-rekeyed",
+		fleetregistry.FleetNodePrincipalKeyMetadataKey: "key-before",
 	}
 	pool := cachePool(reg)
 	before := remoteBackendOrFail(t, pool, reg, "claude")
@@ -409,15 +410,15 @@ func TestBackendFor_ReEnrolmentUnderANewKeyRebuilds(t *testing.T) {
 
 	rekeyed := *reg
 	rekeyed.Metadata = map[string]string{
-		orchestration.FleetNodePrincipalMetadataKey:    "agent-rekeyed",
-		orchestration.FleetNodePrincipalKeyMetadataKey: "key-after",
+		fleetregistry.FleetNodePrincipalMetadataKey:    "agent-rekeyed",
+		fleetregistry.FleetNodePrincipalKeyMetadataKey: "key-after",
 	}
 	reRegister(pool, &rekeyed)
 	after := remoteBackendOrFail(t, pool, &rekeyed, "claude")
 	if after == before {
 		t.Fatal("a re-enrolment under a new key must rebuild the backend that pins the old key")
 	}
-	if after.Registration().Metadata[orchestration.FleetNodePrincipalKeyMetadataKey] != "key-after" {
+	if after.Registration().Metadata[fleetregistry.FleetNodePrincipalKeyMetadataKey] != "key-after" {
 		t.Fatal("the rebuilt backend must be bound to the new key")
 	}
 	if codex := remoteBackendOrFail(t, pool, &rekeyed, "codex"); codex == beforeCodex {
@@ -426,8 +427,8 @@ func TestBackendFor_ReEnrolmentUnderANewKeyRebuilds(t *testing.T) {
 
 	renamed := rekeyed
 	renamed.Metadata = map[string]string{
-		orchestration.FleetNodePrincipalMetadataKey:    "agent-renamed",
-		orchestration.FleetNodePrincipalKeyMetadataKey: "key-after",
+		fleetregistry.FleetNodePrincipalMetadataKey:    "agent-renamed",
+		fleetregistry.FleetNodePrincipalKeyMetadataKey: "key-after",
 	}
 	reRegister(pool, &renamed)
 	if got := remoteBackendOrFail(t, pool, &renamed, "claude"); got == after {
@@ -466,7 +467,7 @@ func TestBackendFor_TrustChangeRebuilds(t *testing.T) {
 // store landed.
 func newPooledRemoteBackend(
 	t *testing.T,
-	reg *orchestration.FleetNode,
+	reg *fleetregistry.FleetNode,
 	backend string,
 ) *orchestration.RemoteACPBackend {
 	t.Helper()
@@ -617,9 +618,9 @@ func TestStoreBackend_OlderSnapshotDoesNotRetireTheNewerBinding(t *testing.T) {
 
 	const host = "10.0.0.17:9090"
 	regA := remoteDaemonReg("daemon-rekeyed", host, "claude")
-	regA.Metadata = map[string]string{orchestration.FleetNodePrincipalKeyMetadataKey: "key-a"}
+	regA.Metadata = map[string]string{fleetregistry.FleetNodePrincipalKeyMetadataKey: "key-a"}
 	regB := remoteDaemonReg("daemon-rekeyed", host, "claude")
-	regB.Metadata = map[string]string{orchestration.FleetNodePrincipalKeyMetadataKey: "key-b"}
+	regB.Metadata = map[string]string{fleetregistry.FleetNodePrincipalKeyMetadataKey: "key-b"}
 	pool := cachePool(regB)
 
 	// The build for A starts from a lookup that found nothing...

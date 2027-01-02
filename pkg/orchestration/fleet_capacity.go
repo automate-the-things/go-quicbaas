@@ -17,6 +17,8 @@ import (
 	"context"
 	"strconv"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // =============================================================================
@@ -169,7 +171,7 @@ const DefaultFleetNodeStaleAfter = DefaultFleetHeartbeatTimeout
 // registryFleetCapacity sums the slots the live daemons of every tenant report.
 type registryFleetCapacity struct {
 	tenants    TenantLister
-	agents     FleetRegistry
+	agents     fleetregistry.FleetRegistry
 	staleAfter time.Duration
 }
 
@@ -178,7 +180,7 @@ var _ FleetCapacityReader = (*registryFleetCapacity)(nil)
 
 // NewRegistryFleetCapacity returns the reader that measures the fleet from its own
 // daemons. A zero staleAfter takes DefaultFleetNodeStaleAfter.
-func NewRegistryFleetCapacity(tenants TenantLister, agents FleetRegistry, staleAfter time.Duration) (FleetCapacityReader, error) {
+func NewRegistryFleetCapacity(tenants TenantLister, agents fleetregistry.FleetRegistry, staleAfter time.Duration) (FleetCapacityReader, error) {
 	switch {
 	case tenants == nil:
 		return nil, &AdmissionConfigError{Field: "tenants", Message: "the fleet is measured across every tenant's daemons"}
@@ -253,13 +255,13 @@ func (c *registryFleetCapacity) FleetCapacity(ctx context.Context, now time.Time
 // crashed daemon offline — it cannot say so itself — so a record whose last
 // heartbeat is older than the bound still reads "running"; the dispatcher that
 // trusted the status routed every review to a connection that was refused.
-func FleetNodeAlive(agent *FleetNode, now time.Time, staleAfter time.Duration) bool {
+func FleetNodeAlive(agent *fleetregistry.FleetNode, now time.Time, staleAfter time.Duration) bool {
 	switch {
 	case agent == nil:
 		return false
-	case agent.DisabledAt != 0, agent.Status == FleetNodeStatusDisabled:
+	case agent.DisabledAt != 0, agent.Status == fleetregistry.FleetNodeStatusDisabled:
 		return false
-	case agent.Status == FleetNodeStatusOffline, agent.Status == FleetNodeStatusError:
+	case agent.Status == fleetregistry.FleetNodeStatusOffline, agent.Status == fleetregistry.FleetNodeStatusError:
 		return false
 	case agent.LastSeen <= 0:
 		return false

@@ -37,6 +37,7 @@ import (
 	"testing"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
 
@@ -44,22 +45,22 @@ import (
 // registers with claude as its primary and advertises codex and opencode
 // beside it, exactly as a daemon started with several ACP backends heartbeats
 // (see reconcileFleetNodeBackends).
-func multiBackendRegistration() *FleetNode {
-	return &FleetNode{
+func multiBackendRegistration() *fleetregistry.FleetNode {
+	return &fleetregistry.FleetNode{
 		ID:           "agent-04-id",
 		TenantID:     "tenant-a",
 		Name:         "agent-04",
 		Host:         "daemon.test:9091",
 		Backend:      "claude",
 		Capabilities: []string{"claude", "codex", "opencode"},
-		Kind:         FleetNodeKindDaemon,
-		Status:       FleetNodeStatusRunning,
+		Kind:         fleetregistry.FleetNodeKindDaemon,
+		Status:       fleetregistry.FleetNodeStatusRunning,
 	}
 }
 
 // routedBackend builds a RemoteACPBackend bound to the given backend name and
 // wired to a bufconn daemon whose captured requests the caller inspects.
-func routedBackend(t *testing.T, reg *FleetNode, backend string) (*RemoteACPBackend, *fakeDaemonServer) {
+func routedBackend(t *testing.T, reg *fleetregistry.FleetNode, backend string) (*RemoteACPBackend, *fakeDaemonServer) {
 	t.Helper()
 
 	daemon := startBufconnDaemon(t, &fakeDaemonServer{})

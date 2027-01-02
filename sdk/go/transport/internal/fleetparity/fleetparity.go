@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
@@ -82,7 +83,7 @@ func derived(v float64) orchestrator.FleetReading {
 
 // Reference is what the REST heartbeat body decodes the observation to: the
 // answer every other transport must reproduce.
-func Reference(t testing.TB, observation *orchestrator.FleetNodeObservation) *orchestration.FleetNodeObservation {
+func Reference(t testing.TB, observation *orchestrator.FleetNodeObservation) *fleetregistry.FleetNodeObservation {
 	t.Helper()
 	body, err := json.Marshal(observation)
 	if err != nil {
@@ -96,7 +97,7 @@ func Reference(t testing.TB, observation *orchestrator.FleetNodeObservation) *or
 }
 
 // RequireParity fails the test unless got is the fixture's REST decoding.
-func RequireParity(t testing.TB, got *orchestration.FleetNodeObservation) {
+func RequireParity(t testing.TB, got *fleetregistry.FleetNodeObservation) {
 	t.Helper()
 	want := Reference(t, Observation())
 	if !reflect.DeepEqual(got, want) {
@@ -115,7 +116,7 @@ type Recorder struct {
 func NewRecorder() *Recorder {
 	return &Recorder{
 		MockQuicBaaS: testutil.NewMockQuicBaaS(),
-		agent:        &recordingAgent{observed: make(chan *orchestration.FleetNodeObservation, 1)},
+		agent:        &recordingAgent{observed: make(chan *fleetregistry.FleetNodeObservation, 1)},
 	}
 }
 
@@ -126,7 +127,7 @@ func (r *Recorder) Agent() orchestration.AgentService {
 
 // Observed returns the observation the last heartbeat delivered, failing the
 // test if no heartbeat reached the service.
-func (r *Recorder) Observed(t testing.TB) *orchestration.FleetNodeObservation {
+func (r *Recorder) Observed(t testing.TB) *fleetregistry.FleetNodeObservation {
 	t.Helper()
 	select {
 	case observed := <-r.agent.observed:
@@ -141,10 +142,10 @@ func (r *Recorder) Observed(t testing.TB) *orchestration.FleetNodeObservation {
 // is nil, so any other call fails the test loudly with a nil dereference.
 type recordingAgent struct {
 	orchestration.AgentService
-	observed chan *orchestration.FleetNodeObservation
+	observed chan *fleetregistry.FleetNodeObservation
 }
 
-func (a *recordingAgent) FleetNodeHeartbeat(_ context.Context, _, _ string, observed *orchestration.FleetNodeObservation) error {
+func (a *recordingAgent) FleetNodeHeartbeat(_ context.Context, _, _ string, observed *fleetregistry.FleetNodeObservation) error {
 	a.observed <- observed
 	return nil
 }

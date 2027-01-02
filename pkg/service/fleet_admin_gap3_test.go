@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -35,29 +36,29 @@ type erroringRegistry struct {
 	listErr error
 }
 
-func (r *erroringRegistry) RegisterFleetNode(_ context.Context, _ *orchestration.FleetNode) error {
+func (r *erroringRegistry) RegisterFleetNode(_ context.Context, _ *fleetregistry.FleetNode) error {
 	return nil
 }
 
-func (r *erroringRegistry) GetFleetNode(_ context.Context, _, _ string) (*orchestration.FleetNode, error) {
+func (r *erroringRegistry) GetFleetNode(_ context.Context, _, _ string) (*fleetregistry.FleetNode, error) {
 	return nil, r.getErr
 }
 
-func (r *erroringRegistry) ListFleetNodes(_ context.Context, _ string, _ *orchestration.FleetNodeFilter) ([]*orchestration.FleetNode, error) {
+func (r *erroringRegistry) ListFleetNodes(_ context.Context, _ string, _ *fleetregistry.FleetNodeFilter) ([]*fleetregistry.FleetNode, error) {
 	return nil, r.listErr
 }
 
-func (r *erroringRegistry) UpdateFleetNode(_ context.Context, _ *orchestration.FleetNode) error {
+func (r *erroringRegistry) UpdateFleetNode(_ context.Context, _ *fleetregistry.FleetNode) error {
 	return nil
 }
 
-func (r *erroringRegistry) RefreshFleetNode(_ context.Context, _ *orchestration.FleetNode) error {
+func (r *erroringRegistry) RefreshFleetNode(_ context.Context, _ *fleetregistry.FleetNode) error {
 	return nil
 }
 
 func (r *erroringRegistry) RemoveFleetNode(_ context.Context, _, _ string) error { return nil }
 
-func (r *erroringRegistry) Heartbeat(_ context.Context, _, _ string, _ *orchestration.FleetNodeObservation) error {
+func (r *erroringRegistry) Heartbeat(_ context.Context, _, _ string, _ *fleetregistry.FleetNodeObservation) error {
 	return nil
 }
 
@@ -90,7 +91,7 @@ func TestGetAgentRegistration_ValidationAndErrors(t *testing.T) {
 
 	t.Run("registry not-found is translated", func(t *testing.T) {
 		svc := &fleetAdminService{registry: &erroringRegistry{
-			getErr: &orchestration.FleetNodeNotFoundError{TenantID: "t1", NodeID: "a1"},
+			getErr: &fleetregistry.FleetNodeNotFoundError{TenantID: "t1", NodeID: "a1"},
 		}}
 		_, err := svc.GetFleetNodeRegistration(ctx, &GetFleetNodeRegistrationRequest{TenantID: "t1", NodeID: "a1"})
 		require.Error(t, err)

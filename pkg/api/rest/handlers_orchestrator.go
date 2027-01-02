@@ -32,6 +32,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -1531,7 +1532,7 @@ func (s *Server) HandleRegisterFleetNode(w http.ResponseWriter, r *http.Request)
 	}
 	defer r.Body.Close()
 
-	var req orchestration.RegisterFleetNodeRequest
+	var req fleetregistry.RegisterFleetNodeRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		RespondBadRequest(w, r, "invalid JSON body")
 		return
@@ -1579,7 +1580,7 @@ func (s *Server) HandleListFleetNodes(w http.ResponseWriter, r *http.Request) {
 	tenantID := r.URL.Query().Get("tenant_id")
 	ctx = orchestration.ContextWithTenant(ctx, tenantID)
 
-	filter := &orchestration.FleetNodeFilter{
+	filter := &fleetregistry.FleetNodeFilter{
 		Host:     r.URL.Query().Get("host"),
 		NodeType: r.URL.Query().Get("node_type"),
 		Backend:  r.URL.Query().Get("backend"),
@@ -1587,7 +1588,7 @@ func (s *Server) HandleListFleetNodes(w http.ResponseWriter, r *http.Request) {
 
 	statusParam := r.URL.Query().Get("status")
 	if statusParam != "" {
-		filter.Status = orchestration.FleetNodeStatus(statusParam)
+		filter.Status = fleetregistry.FleetNodeStatus(statusParam)
 	}
 
 	page, err := pageFromRequest(r)
@@ -1766,7 +1767,7 @@ type heartbeatBody struct {
 
 // observation returns what the daemon reported about itself on this
 // heartbeat, or nil when it reported nothing at all.
-func (b *heartbeatBody) observation() *orchestration.FleetNodeObservation {
+func (b *heartbeatBody) observation() *fleetregistry.FleetNodeObservation {
 	if b == nil {
 		return nil
 	}
@@ -1846,7 +1847,7 @@ func isGRPCPermissionDenied(err error) bool {
 func isOrchNotFoundError(err error) bool {
 	var taskNotFound *orchestration.TaskNotFoundError
 	var projectNotFound *orchestration.ProjectNotFoundError
-	var agentNotFound *orchestration.FleetNodeNotFoundError
+	var agentNotFound *fleetregistry.FleetNodeNotFoundError
 	var jobNotFound *orchestration.JobNotFoundError
 	var backendNotFound *orchestration.BackendNotFoundError
 	var workflowNotFound *orchestration.WorkflowNotFoundError
@@ -1856,7 +1857,7 @@ func isOrchNotFoundError(err error) bool {
 	return stderrors.Is(err, orchestration.ErrTaskNotFound) ||
 		stderrors.Is(err, orchestration.ErrProjectNotFound) ||
 		stderrors.Is(err, orchestration.ErrAgentStoreNotFound) ||
-		stderrors.Is(err, orchestration.ErrFleetNodeNotFound) ||
+		stderrors.Is(err, fleetregistry.ErrFleetNodeNotFound) ||
 		stderrors.Is(err, orchestration.ErrJobNotFound) ||
 		stderrors.Is(err, orchestration.ErrBackendNotFound) ||
 		stderrors.Is(err, orchestration.ErrWorkflowNotFound) ||
@@ -1915,10 +1916,10 @@ func isOrchInvalidInputError(err error) bool {
 		stderrors.Is(err, orchestration.ErrProjectPathRequired) ||
 		stderrors.Is(err, orchestration.ErrTaskRequired) ||
 		stderrors.Is(err, orchestration.ErrTaskStoreInvalidInput) ||
-		stderrors.Is(err, orchestration.ErrFleetNodeNameRequired) ||
-		stderrors.Is(err, orchestration.ErrFleetNodeHostRequired) ||
-		stderrors.Is(err, orchestration.ErrFleetNodeTypeRequired) ||
-		stderrors.Is(err, orchestration.ErrFleetRegistryInvalidInput) ||
+		stderrors.Is(err, fleetregistry.ErrFleetNodeNameRequired) ||
+		stderrors.Is(err, fleetregistry.ErrFleetNodeHostRequired) ||
+		stderrors.Is(err, fleetregistry.ErrFleetNodeTypeRequired) ||
+		stderrors.Is(err, fleetregistry.ErrFleetRegistryInvalidInput) ||
 		stderrors.Is(err, orchestration.ErrTenantRequired) ||
 		stderrors.Is(err, orchestration.ErrUnsupportedOperation) ||
 		stderrors.Is(err, orchestration.ErrNoMatchingFleetNode) ||
@@ -1930,7 +1931,7 @@ func isOrchConflictError(err error) bool {
 	var alreadyClaimed *orchestration.TaskAlreadyClaimedError
 	var alreadyExists *orchestration.TaskAlreadyExistsError
 	var versionConflict *orchestration.TaskVersionConflictError
-	var agentAlreadyExists *orchestration.FleetNodeAlreadyExistsError
+	var agentAlreadyExists *fleetregistry.FleetNodeAlreadyExistsError
 	var workflowAlreadyExists *orchestration.WorkflowAlreadyExistsError
 	// A session that may not rotate is a state conflict, not a bad request:
 	// the caller named a real session and only its policy stands in the way.
@@ -1955,7 +1956,7 @@ func isOrchConflictError(err error) bool {
 		stderrors.Is(err, orchestration.ErrTaskAlreadyClaimed) ||
 		stderrors.Is(err, orchestration.ErrTaskAlreadyExists) ||
 		stderrors.Is(err, orchestration.ErrTaskVersionConflict) ||
-		stderrors.Is(err, orchestration.ErrFleetNodeAlreadyExists) ||
+		stderrors.Is(err, fleetregistry.ErrFleetNodeAlreadyExists) ||
 		stderrors.Is(err, orchestration.ErrJobAlreadyRunning) ||
 		stderrors.Is(err, orchestration.ErrWorkflowAlreadyExists) ||
 		stderrors.As(err, &alreadyClaimed) ||

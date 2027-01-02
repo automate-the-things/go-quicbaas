@@ -20,6 +20,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // =============================================================================
@@ -28,12 +30,12 @@ import (
 
 // enrolledAgent builds the registration the mTLS register handler produces for
 // a daemon: a record owned by the certificate CommonName it authenticated as.
-func enrolledAgent(tenantID, nodeID, principal, host string, backends ...string) *FleetNode {
+func enrolledAgent(tenantID, nodeID, principal, host string, backends ...string) *fleetregistry.FleetNode {
 	primary := ""
 	if len(backends) > 0 {
 		primary = backends[0]
 	}
-	return &FleetNode{
+	return &fleetregistry.FleetNode{
 		ID:           nodeID,
 		TenantID:     tenantID,
 		Name:         nodeID,
@@ -41,10 +43,10 @@ func enrolledAgent(tenantID, nodeID, principal, host string, backends ...string)
 		Backend:      primary,
 		Capabilities: backends,
 		NodeType:     "agent-runtime",
-		Kind:         FleetNodeKindDaemon,
-		Status:       FleetNodeStatusRegistered,
+		Kind:         fleetregistry.FleetNodeKindDaemon,
+		Status:       fleetregistry.FleetNodeStatusRegistered,
 		Metadata: map[string]string{
-			FleetNodePrincipalMetadataKey: principal,
+			fleetregistry.FleetNodePrincipalMetadataKey: principal,
 		},
 	}
 }
@@ -79,7 +81,7 @@ func TestRefreshAgent_ReRegistrationConvergesTheRecord(t *testing.T) {
 	again := enrolledAgent("automatethethings", "agent-att-agent-04",
 		"agent-agent-04", "10.0.0.9:9091", "claude", "codex", "opencode")
 	again.Metadata["oauth2_client_id"] = "client-2"
-	require.ErrorIs(t, registry.RegisterFleetNode(ctx, again), ErrFleetNodeAlreadyExists,
+	require.ErrorIs(t, registry.RegisterFleetNode(ctx, again), fleetregistry.ErrFleetNodeAlreadyExists,
 		"registration must still never overwrite; the refresh is the second verb")
 	require.NoError(t, registry.RefreshFleetNode(ctx, again))
 
@@ -91,7 +93,7 @@ func TestRefreshAgent_ReRegistrationConvergesTheRecord(t *testing.T) {
 	assert.Equal(t, []string{"claude", "codex", "opencode"}, stored.Capabilities)
 	assert.Equal(t, "client-2", stored.Metadata["oauth2_client_id"],
 		"the client an operator revokes through must be the one the daemon now uses")
-	assert.Equal(t, FleetNodeStatusRegistered, stored.Status)
+	assert.Equal(t, fleetregistry.FleetNodeStatusRegistered, stored.Status)
 
 	// Identity and history survive: the record is the same record.
 	assert.Equal(t, "agent-att-agent-04", stored.ID)
@@ -99,11 +101,11 @@ func TestRefreshAgent_ReRegistrationConvergesTheRecord(t *testing.T) {
 	assert.Greater(t, stored.Version, first.Version)
 
 	// The property the dispatcher actually depends on.
-	matched, err := registry.ListFleetNodes(ctx, "automatethethings", &FleetNodeFilter{Backend: "claude"})
+	matched, err := registry.ListFleetNodes(ctx, "automatethethings", &fleetregistry.FleetNodeFilter{Backend: "claude"})
 	require.NoError(t, err)
 	require.Len(t, matched, 1, "a backend the daemon serves must find it")
 
-	stale, err := registry.ListFleetNodes(ctx, "automatethethings", &FleetNodeFilter{Backend: "acp"})
+	stale, err := registry.ListFleetNodes(ctx, "automatethethings", &fleetregistry.FleetNodeFilter{Backend: "acp"})
 	require.NoError(t, err)
 	assert.Empty(t, stale, "the transport name it no longer advertises must find nothing")
 }
@@ -148,9 +150,9 @@ func TestRefreshAgent_RefusesADifferentPrincipal(t *testing.T) {
 	// "a b" and "a.b" both sanitise to the same agent id.
 	intruder := enrolledAgent("t", "agent-a-b", "a b", "10.6.6.6:9090", "codex")
 	err := registry.RefreshFleetNode(ctx, intruder)
-	require.ErrorIs(t, err, ErrFleetNodePrincipalMismatch)
+	require.ErrorIs(t, err, fleetregistry.ErrFleetNodePrincipalMismatch)
 
-	var mismatch *FleetNodePrincipalMismatchError
+	var mismatch *fleetregistry.FleetNodePrincipalMismatchError
 	require.ErrorAs(t, err, &mismatch)
 	assert.Equal(t, "a.b", mismatch.Recorded)
 	assert.Equal(t, "a b", mismatch.Presented)
@@ -171,14 +173,14 @@ func TestRefreshAgent_RefusesARecordThatNamesNoPrincipal(t *testing.T) {
 	registry := NewInMemoryFleetRegistry()
 	ctx := context.Background()
 
-	operatorMade := &FleetNode{
+	operatorMade := &fleetregistry.FleetNode{
 		ID: "agent-1", TenantID: "t", Name: "agent-1",
 		Host: "10.0.0.1:9090", Backend: "ollama",
 	}
 	require.NoError(t, registry.RegisterFleetNode(ctx, operatorMade))
 
 	err := registry.RefreshFleetNode(ctx, enrolledAgent("t", "agent-1", "cn-1", "10.6.6.6:9090", "claude"))
-	require.ErrorIs(t, err, ErrFleetNodePrincipalMismatch)
+	require.ErrorIs(t, err, fleetregistry.ErrFleetNodePrincipalMismatch)
 
 	stored, getErr := registry.GetFleetNode(ctx, "t", "agent-1")
 	require.NoError(t, getErr)
@@ -197,16 +199,16 @@ func TestRefreshAgent_RefusesADisabledAgent(t *testing.T) {
 	agent := enrolledAgent("t", "agent-1", "cn-1", "10.0.0.1:9090", "claude")
 	require.NoError(t, registry.RegisterFleetNode(ctx, agent))
 
-	agent.Status = FleetNodeStatusDisabled
+	agent.Status = fleetregistry.FleetNodeStatusDisabled
 	agent.DisabledAt = 42
 	require.NoError(t, registry.UpdateFleetNode(ctx, agent))
 
 	err := registry.RefreshFleetNode(ctx, enrolledAgent("t", "agent-1", "cn-1", "10.0.0.2:9090", "codex"))
-	require.ErrorIs(t, err, ErrFleetNodeDisabled)
+	require.ErrorIs(t, err, fleetregistry.ErrFleetNodeDisabled)
 
 	stored, getErr := registry.GetFleetNode(ctx, "t", "agent-1")
 	require.NoError(t, getErr)
-	assert.Equal(t, FleetNodeStatusDisabled, stored.Status)
+	assert.Equal(t, fleetregistry.FleetNodeStatusDisabled, stored.Status)
 	assert.Equal(t, "claude", stored.Backend)
 }
 
@@ -217,29 +219,29 @@ func TestRefreshAgent_BadInput(t *testing.T) {
 	ctx := context.Background()
 
 	tests := map[string]struct {
-		registry FleetRegistry
-		agent    *FleetNode
+		registry fleetregistry.FleetRegistry
+		agent    *fleetregistry.FleetNode
 		sentinel error
 	}{
 		"nil record": {
 			registry: NewInMemoryFleetRegistry(),
 			agent:    nil,
-			sentinel: ErrFleetRegistryInvalidInput,
+			sentinel: fleetregistry.ErrFleetRegistryInvalidInput,
 		},
 		"no store": {
 			registry: NewFleetRegistry(nil),
 			agent:    enrolledAgent("t", "agent-1", "cn-1", "h", "claude"),
-			sentinel: ErrFleetRegistryRequired,
+			sentinel: fleetregistry.ErrFleetRegistryRequired,
 		},
 		"unusable agent id": {
 			registry: NewInMemoryFleetRegistry(),
 			agent:    enrolledAgent("t", "", "cn-1", "h", "claude"),
-			sentinel: ErrFleetRegistryInvalidInput,
+			sentinel: fleetregistry.ErrFleetRegistryInvalidInput,
 		},
 		"agent that was never registered": {
 			registry: NewInMemoryFleetRegistry(),
 			agent:    enrolledAgent("t", "ghost", "cn-1", "h", "claude"),
-			sentinel: ErrFleetNodeNotFound,
+			sentinel: fleetregistry.ErrFleetNodeNotFound,
 		},
 	}
 
@@ -306,21 +308,21 @@ func TestHeartbeat_ReconcilesTheBackendAxis(t *testing.T) {
 	registry := NewInMemoryFleetRegistry()
 	ctx := context.Background()
 
-	agent := enrolledAgent("t", "agent-1", "cn-1", "10.0.0.1:9090", "acp", FleetNodeTraitGPU)
+	agent := enrolledAgent("t", "agent-1", "cn-1", "10.0.0.1:9090", "acp", fleetregistry.FleetNodeTraitGPU)
 	require.NoError(t, registry.RegisterFleetNode(ctx, agent))
 
 	// Runtime.Backends() names backends only; the gpu trait rides on the
 	// register payload alone.
-	observed := &FleetNodeObservation{Backends: []string{"claude", "codex", "opencode"}}
+	observed := &fleetregistry.FleetNodeObservation{Backends: []string{"claude", "codex", "opencode"}}
 	require.NoError(t, registry.Heartbeat(ctx, "t", "agent-1", observed))
 
 	stored, err := registry.GetFleetNode(ctx, "t", "agent-1")
 	require.NoError(t, err)
 	assert.Equal(t, "claude", stored.Backend)
-	assert.Equal(t, []string{"claude", "codex", "opencode", FleetNodeTraitGPU}, stored.Capabilities,
+	assert.Equal(t, []string{"claude", "codex", "opencode", fleetregistry.FleetNodeTraitGPU}, stored.Capabilities,
 		"the gpu trait must survive a reconciliation that rewrites the backend axis")
 
-	matched, err := registry.ListFleetNodes(ctx, "t", &FleetNodeFilter{Backend: "opencode"})
+	matched, err := registry.ListFleetNodes(ctx, "t", &fleetregistry.FleetNodeFilter{Backend: "opencode"})
 	require.NoError(t, err)
 	assert.Len(t, matched, 1)
 }
@@ -337,14 +339,14 @@ func TestHeartbeat_ReconcilesBothWays(t *testing.T) {
 	require.NoError(t, registry.RegisterFleetNode(ctx,
 		enrolledAgent("t", "agent-1", "cn-1", "h", "claude", "codex", "opencode")))
 
-	require.NoError(t, registry.Heartbeat(ctx, "t", "agent-1", &FleetNodeObservation{Backends: []string{"ollama"}}))
+	require.NoError(t, registry.Heartbeat(ctx, "t", "agent-1", &fleetregistry.FleetNodeObservation{Backends: []string{"ollama"}}))
 
 	stored, err := registry.GetFleetNode(ctx, "t", "agent-1")
 	require.NoError(t, err)
 	assert.Equal(t, "ollama", stored.Backend)
 	assert.Equal(t, []string{"ollama"}, stored.Capabilities)
 
-	dropped, err := registry.ListFleetNodes(ctx, "t", &FleetNodeFilter{Backend: "claude"})
+	dropped, err := registry.ListFleetNodes(ctx, "t", &fleetregistry.FleetNodeFilter{Backend: "claude"})
 	require.NoError(t, err)
 	assert.Empty(t, dropped, "a backend it no longer serves must not match")
 }
@@ -364,7 +366,7 @@ func TestHeartbeat_IdenticalListWritesNoBackendChange(t *testing.T) {
 	before, err := registry.GetFleetNode(ctx, "t", "agent-1")
 	require.NoError(t, err)
 
-	observed := &FleetNodeObservation{Backends: []string{"claude", "codex"}}
+	observed := &fleetregistry.FleetNodeObservation{Backends: []string{"claude", "codex"}}
 	require.NoError(t, registry.Heartbeat(ctx, "t", "agent-1", observed))
 
 	after, err := registry.GetFleetNode(ctx, "t", "agent-1")
@@ -388,15 +390,15 @@ func TestHeartbeat_NilObservationReconcilesNothing(t *testing.T) {
 	ctx := context.Background()
 
 	require.NoError(t, registry.RegisterFleetNode(ctx,
-		enrolledAgent("t", "agent-1", "cn-1", "h", "claude", FleetNodeTraitGPU)))
+		enrolledAgent("t", "agent-1", "cn-1", "h", "claude", fleetregistry.FleetNodeTraitGPU)))
 
 	require.NoError(t, registry.Heartbeat(ctx, "t", "agent-1", nil))
 
 	stored, err := registry.GetFleetNode(ctx, "t", "agent-1")
 	require.NoError(t, err)
 	assert.Equal(t, "claude", stored.Backend)
-	assert.Equal(t, []string{"claude", FleetNodeTraitGPU}, stored.Capabilities)
-	assert.Equal(t, FleetNodeStatusRunning, stored.Status, "liveness is still recorded")
+	assert.Equal(t, []string{"claude", fleetregistry.FleetNodeTraitGPU}, stored.Capabilities)
+	assert.Equal(t, fleetregistry.FleetNodeStatusRunning, stored.Status, "liveness is still recorded")
 }
 
 // TestHeartbeat_RefusesAnObservationThatServesNothing surfaces the fault
@@ -413,7 +415,7 @@ func TestHeartbeat_RefusesAnObservationThatServesNothing(t *testing.T) {
 	before, err := registry.GetFleetNode(ctx, "t", "agent-1")
 	require.NoError(t, err)
 
-	for name, observed := range map[string]*FleetNodeObservation{
+	for name, observed := range map[string]*fleetregistry.FleetNodeObservation{
 		"an empty list":      {Backends: []string{}},
 		"a nil list":         {Backends: nil},
 		"a blank entry":      {Backends: []string{"claude", "  "}},
@@ -421,7 +423,7 @@ func TestHeartbeat_RefusesAnObservationThatServesNothing(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			hbErr := registry.Heartbeat(ctx, "t", "agent-1", observed)
-			require.ErrorIs(t, hbErr, ErrFleetRegistryInvalidInput)
+			require.ErrorIs(t, hbErr, fleetregistry.ErrFleetRegistryInvalidInput)
 		})
 	}
 
@@ -435,11 +437,11 @@ func TestHeartbeat_RefusesAnObservationThatServesNothing(t *testing.T) {
 func TestAgentPrincipal(t *testing.T) {
 	t.Parallel()
 
-	assert.Empty(t, FleetNodePrincipal(nil))
-	assert.Empty(t, FleetNodePrincipal(&FleetNode{}))
-	assert.Empty(t, FleetNodePrincipal(&FleetNode{Metadata: map[string]string{"other": "x"}}))
-	assert.Equal(t, "cn-1", FleetNodePrincipal(&FleetNode{
-		Metadata: map[string]string{FleetNodePrincipalMetadataKey: "cn-1"},
+	assert.Empty(t, fleetregistry.FleetNodePrincipal(nil))
+	assert.Empty(t, fleetregistry.FleetNodePrincipal(&fleetregistry.FleetNode{}))
+	assert.Empty(t, fleetregistry.FleetNodePrincipal(&fleetregistry.FleetNode{Metadata: map[string]string{"other": "x"}}))
+	assert.Equal(t, "cn-1", fleetregistry.FleetNodePrincipal(&fleetregistry.FleetNode{
+		Metadata: map[string]string{fleetregistry.FleetNodePrincipalMetadataKey: "cn-1"},
 	}))
 }
 
@@ -448,8 +450,8 @@ func TestAgentPrincipal(t *testing.T) {
 func TestAgentPrincipalMismatchError_Message(t *testing.T) {
 	t.Parallel()
 
-	err := &FleetNodePrincipalMismatchError{TenantID: "t", NodeID: "a", Recorded: "", Presented: "cn-1"}
+	err := &fleetregistry.FleetNodePrincipalMismatchError{TenantID: "t", NodeID: "a", Recorded: "", Presented: "cn-1"}
 	assert.Contains(t, err.Error(), "recorded=(none)")
 	assert.Contains(t, err.Error(), `presented="cn-1"`)
-	assert.True(t, errors.Is(err, ErrFleetNodePrincipalMismatch))
+	assert.True(t, errors.Is(err, fleetregistry.ErrFleetNodePrincipalMismatch))
 }

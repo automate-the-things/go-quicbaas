@@ -18,6 +18,8 @@ import (
 	"slices"
 	"sync"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // secondMember returns another cluster member over the store of h that reaches
@@ -254,7 +256,7 @@ func TestCloseSession_OfANodeThatLeftTheFleet(t *testing.T) {
 	h, sessionID := nodeSession(t, true)
 	h.service.sessions.Delete(sessionID)
 	h.service.SetRemoteBackendResolver(func(context.Context, string, string) (AgentBackend, bool) { return nil, false })
-	h.service.fleetRegistry = &staticFleetRegistry{byTenant: map[string][]*FleetNode{restartTenant: {
+	h.service.fleetRegistry = &staticFleetRegistry{byTenant: map[string][]*fleetregistry.FleetNode{restartTenant: {
 		enrolledAgent(restartTenant, "node-b", "cn-node-b", "node-b.example:9090", "mock")}}}
 	if err := closeSession(h, sessionID); err != nil {
 		t.Fatalf("CloseSession: %v", err)

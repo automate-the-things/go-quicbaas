@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -384,9 +385,9 @@ func TestListSessions_AnswersTheFacetCounts(t *testing.T) {
 func TestListAgents_NarrowsOnServedBackendAndCountsThem(t *testing.T) {
 	server, agentSvc, cleanup := setupOrchestratorMockServer(t)
 	defer cleanup()
-	agentSvc.listAgents = []*orchestration.FleetNode{
-		{ID: "a1", Name: "one", Backend: "acp", Capabilities: []string{"claude", "codex"}, Status: orchestration.FleetNodeStatusRunning},
-		{ID: "a2", Name: "two", Backend: "codex", Status: orchestration.FleetNodeStatusOffline},
+	agentSvc.listAgents = []*fleetregistry.FleetNode{
+		{ID: "a1", Name: "one", Backend: "acp", Capabilities: []string{"claude", "codex"}, Status: fleetregistry.FleetNodeStatusRunning},
+		{ID: "a2", Name: "two", Backend: "codex", Status: fleetregistry.FleetNodeStatusOffline},
 	}
 
 	w := httptest.NewRecorder()

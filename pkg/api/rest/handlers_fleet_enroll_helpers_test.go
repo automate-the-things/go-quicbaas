@@ -26,7 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 func TestSanitizeAppName(t *testing.T) {
@@ -133,6 +133,6 @@ func TestDialableAgentHost(t *testing.T) {
 func TestIsAgentAlreadyExistsError(t *testing.T) {
 	assert.False(t, isFleetNodeAlreadyExistsError(nil))
 	assert.False(t, isFleetNodeAlreadyExistsError(errors.New("other")))
-	assert.True(t, isFleetNodeAlreadyExistsError(orchestration.ErrFleetNodeAlreadyExists))
-	assert.True(t, isFleetNodeAlreadyExistsError(&orchestration.FleetNodeAlreadyExistsError{NodeID: "a1"}))
+	assert.True(t, isFleetNodeAlreadyExistsError(fleetregistry.ErrFleetNodeAlreadyExists))
+	assert.True(t, isFleetNodeAlreadyExistsError(&fleetregistry.FleetNodeAlreadyExistsError{NodeID: "a1"}))
 }

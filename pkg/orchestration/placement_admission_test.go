@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // staticLoad is a FleetLoadReporter with a fixed answer.
@@ -17,13 +19,13 @@ type staticLoad map[string]int
 func (l staticLoad) LiveJobsByHost() map[string]int { return l }
 
 // admissionNode is a healthy, measured node of tenant on host.
-func admissionNode(tenant, id, host string, width int, now time.Time) *FleetNode {
+func admissionNode(tenant, id, host string, width int, now time.Time) *fleetregistry.FleetNode {
 	node := measuredNode(id, now)
 	node.TenantID, node.Host, node.MaxConcurrentJobs = tenant, host, width
 	return node
 }
 
-func newTestPlacementAdmission(t *testing.T, registry FleetRegistry, load FleetLoadReporter, now time.Time) *FleetPlacementAdmission {
+func newTestPlacementAdmission(t *testing.T, registry fleetregistry.FleetRegistry, load FleetLoadReporter, now time.Time) *FleetPlacementAdmission {
 	t.Helper()
 	a, err := NewFleetPlacementAdmission(registry, defaultAdmission(t), load, func() time.Time { return now })
 	if err != nil {
@@ -70,7 +72,7 @@ func TestPlacementAdmission_NewRefusesANilArgument(t *testing.T) {
 func TestPlacementAdmission_MatchesANodeByHostWithoutItsPort(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
-	registry := &staticFleetRegistry{byTenant: map[string][]*FleetNode{
+	registry := &staticFleetRegistry{byTenant: map[string][]*fleetregistry.FleetNode{
 		"tenant-a": {
 			admissionNode("tenant-a", "n1", "host-b:9443", 1, now),
 			admissionNode("tenant-a", "n2", "host-b:9444", 1, now),
@@ -92,7 +94,7 @@ func TestPlacementAdmission_MatchesANodeByHostWithoutItsPort(t *testing.T) {
 func TestPlacementAdmission_AHealthyNodeWithRoomAdmits(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
-	registry := &staticFleetRegistry{byTenant: map[string][]*FleetNode{
+	registry := &staticFleetRegistry{byTenant: map[string][]*fleetregistry.FleetNode{
 		"tenant-a": {admissionNode("tenant-a", "n1", "host-b", 4, now)},
 	}}
 	a := newTestPlacementAdmission(t, registry, staticLoad{"host-b": 1}, now)
@@ -107,7 +109,7 @@ func TestPlacementAdmission_AHealthyNodeWithRoomAdmits(t *testing.T) {
 func TestPlacementAdmission_TheRolesProfileSizesTheRoom(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
-	registry := &staticFleetRegistry{byTenant: map[string][]*FleetNode{
+	registry := &staticFleetRegistry{byTenant: map[string][]*fleetregistry.FleetNode{
 		"tenant-a": {admissionNode("tenant-a", "n1", "host-b", 4, now)},
 	}}
 	a := newTestPlacementAdmission(t, registry, staticLoad{}, now)
@@ -129,7 +131,7 @@ func TestPlacementAdmission_OneAdmittingNodeOnTheHostIsEnough(t *testing.T) {
 	now := time.Now()
 	stale := admissionNode("tenant-a", "n0", "host-b", 4, now)
 	stale.HostMetrics = nil
-	registry := &staticFleetRegistry{byTenant: map[string][]*FleetNode{
+	registry := &staticFleetRegistry{byTenant: map[string][]*fleetregistry.FleetNode{
 		"tenant-a": {stale, admissionNode("tenant-a", "n1", "host-b", 4, now)},
 	}}
 	a := newTestPlacementAdmission(t, registry, staticLoad{}, now)
@@ -145,7 +147,7 @@ func TestPlacementAdmission_AnUnhealthyOrFullNodeIsRefusedWithItsReason(t *testi
 	unhealthy.HostMetrics = nil
 	cases := []struct {
 		name string
-		node *FleetNode
+		node *fleetregistry.FleetNode
 		load staticLoad
 		want FleetAdmissionReason
 	}{
@@ -154,7 +156,7 @@ func TestPlacementAdmission_AnUnhealthyOrFullNodeIsRefusedWithItsReason(t *testi
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			registry := &staticFleetRegistry{byTenant: map[string][]*FleetNode{"tenant-a": {tc.node}}}
+			registry := &staticFleetRegistry{byTenant: map[string][]*fleetregistry.FleetNode{"tenant-a": {tc.node}}}
 			a := newTestPlacementAdmission(t, registry, tc.load, now)
 			refused := wantAdmissionRefused(t, a.AdmitPlacement(context.Background(), "tenant-a", "host-b", nil))
 			if len(refused.Refusals) != 1 || refused.Refusals[0].Reason != tc.want {
@@ -170,7 +172,7 @@ func TestPlacementAdmission_AnUnhealthyOrFullNodeIsRefusedWithItsReason(t *testi
 func TestPlacementAdmission_AnUnknownHostIsRefused(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
-	registry := &staticFleetRegistry{byTenant: map[string][]*FleetNode{
+	registry := &staticFleetRegistry{byTenant: map[string][]*fleetregistry.FleetNode{
 		"tenant-a": {admissionNode("tenant-a", "n1", "host-b", 4, now)},
 	}}
 	a := newTestPlacementAdmission(t, registry, staticLoad{}, now)
@@ -198,7 +200,7 @@ func TestPlacementAdmission_AnotherTenantsNodeNeverAdmits(t *testing.T) {
 	now := time.Now()
 	// A registry that leaks tenant-b's node into tenant-a's list still does
 	// not make host-b a destination for tenant-a.
-	registry := &staticFleetRegistry{byTenant: map[string][]*FleetNode{
+	registry := &staticFleetRegistry{byTenant: map[string][]*fleetregistry.FleetNode{
 		"tenant-a": {admissionNode("tenant-b", "n1", "host-b", 4, now)},
 		"tenant-b": {admissionNode("tenant-b", "n1", "host-b", 4, now)},
 	}}

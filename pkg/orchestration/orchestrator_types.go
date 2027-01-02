@@ -19,6 +19,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 )
 
@@ -206,20 +207,20 @@ type AgentService interface {
 
 	// RegisterFleetNode registers an agent with the fleet registry.
 	// Requires permission: agent:admin
-	RegisterFleetNode(ctx context.Context, req *RegisterFleetNodeRequest) (*RegisterFleetNodeResponse, error)
+	RegisterFleetNode(ctx context.Context, req *fleetregistry.RegisterFleetNodeRequest) (*fleetregistry.RegisterFleetNodeResponse, error)
 
 	// GetFleetNode retrieves a registered agent by ID.
 	// Requires permission: agent:read
-	GetFleetNode(ctx context.Context, tenantID, agentID string) (*FleetNode, error)
+	GetFleetNode(ctx context.Context, tenantID, agentID string) (*fleetregistry.FleetNode, error)
 
 	// ListFleetNodes lists all registered agents for a tenant.
 	// Requires permission: agent:read
-	ListFleetNodes(ctx context.Context, tenantID string, filter *FleetNodeFilter) ([]*FleetNode, error)
+	ListFleetNodes(ctx context.Context, tenantID string, filter *fleetregistry.FleetNodeFilter) ([]*fleetregistry.FleetNode, error)
 
 	// ListFleetNodesPage returns ONE PAGE of the tenant's matching agents,
 	// searched and ordered per FleetNodePageSpec.
 	// Requires permission: agent:read
-	ListFleetNodesPage(ctx context.Context, tenantID string, filter *FleetNodeFilter, page *Page) (*PageResult[*FleetNode], error)
+	ListFleetNodesPage(ctx context.Context, tenantID string, filter *fleetregistry.FleetNodeFilter, page *Page) (*PageResult[*fleetregistry.FleetNode], error)
 
 	// RemoveFleetNode removes an agent from the fleet registry.
 	// Requires permission: agent:admin
@@ -228,7 +229,7 @@ type AgentService interface {
 	// FleetNodeHeartbeat updates an agent's last seen timestamp and reconciles
 	// the agent's backend axis against observed, what the daemon reports it
 	// is serving right now. A nil observation reconciles nothing.
-	FleetNodeHeartbeat(ctx context.Context, tenantID, agentID string, observed *FleetNodeObservation) error
+	FleetNodeHeartbeat(ctx context.Context, tenantID, agentID string, observed *fleetregistry.FleetNodeObservation) error
 
 	// CreateTask creates a new orchestration task.
 	// Requires permission: agent:task

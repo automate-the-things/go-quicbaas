@@ -22,6 +22,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // stubTokenSource answers every Token call with token and err.
@@ -55,13 +57,13 @@ func (wedgedTokenSource) Token(ctx context.Context) (*oauth2.Token, error) {
 func newTokenTestBackend(t *testing.T, ts RemoteTokenSource) *RemoteACPBackend {
 	t.Helper()
 	b, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: &FleetNode{
+		Registration: &fleetregistry.FleetNode{
 			ID:       "token-agent",
 			TenantID: "token-tenant",
 			Name:     "token-agent",
 			Host:     "daemon.invalid:9443",
 			Backend:  "acp",
-			Kind:     FleetNodeKindDaemon,
+			Kind:     fleetregistry.FleetNodeKindDaemon,
 		},
 		Backend:     "acp",
 		Logger:      &peerTestLogger{},
@@ -145,13 +147,13 @@ func TestNewRemoteACPBackend_RefusesNetworkDialWithoutTokenSource(t *testing.T) 
 	t.Parallel()
 	deps := func(ts RemoteTokenSource) RemoteACPBackendDeps {
 		return RemoteACPBackendDeps{
-			Registration: &FleetNode{
+			Registration: &fleetregistry.FleetNode{
 				ID:       "token-agent",
 				TenantID: "token-tenant",
 				Name:     "token-agent",
 				Host:     "daemon.invalid:9443",
 				Backend:  "acp",
-				Kind:     FleetNodeKindDaemon,
+				Kind:     fleetregistry.FleetNodeKindDaemon,
 			},
 			Backend:         "acp",
 			Logger:          &peerTestLogger{},

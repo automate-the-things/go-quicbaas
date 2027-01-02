@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -168,8 +169,8 @@ func TestStartAndStopEmbeddedAgent_OllamaBackend(t *testing.T) {
 	ctx := context.Background()
 	reg, err := srv.fleetRegistry.GetFleetNode(ctx, embeddedFleetNodeTenantID, nodeID)
 	require.NoError(t, err, "agent must appear in fleet registry")
-	assert.Equal(t, orchestration.FleetNodeKindEmbedded, reg.Kind)
-	assert.Equal(t, orchestration.FleetNodeStatusIdle, reg.Status)
+	assert.Equal(t, fleetregistry.FleetNodeKindEmbedded, reg.Kind)
+	assert.Equal(t, fleetregistry.FleetNodeStatusIdle, reg.Status)
 	assert.Contains(t, reg.Capabilities, "ollama", "capabilities must include ollama")
 	assert.Equal(t, "true", reg.Metadata["embedded"], "metadata must mark agent as embedded")
 
@@ -325,7 +326,7 @@ func TestInstallEmbeddedBackendDialer_WiresDialerRegistry(t *testing.T) {
 	srv := withTempServer(t)
 	srv.embeddedDialerRegistry = NewEmbeddedDialerRegistry()
 
-	reg := &orchestration.FleetNode{
+	reg := &fleetregistry.FleetNode{
 		ID:   "embedded-test-001",
 		Host: "test-embedded-host",
 	}
@@ -344,7 +345,7 @@ func TestInstallEmbeddedBackendDialer_InitializesMap(t *testing.T) {
 	// embeddedBackendDialers is nil by default.
 	assert.Nil(t, srv.embeddedBackendDialers)
 
-	reg := &orchestration.FleetNode{
+	reg := &fleetregistry.FleetNode{
 		ID:   "embedded-init-test",
 		Host: "host-x",
 	}
@@ -555,7 +556,7 @@ func TestEmbeddedAgent_StopIsIdempotent(t *testing.T) {
 
 // removeErrRegistry embeds a FleetRegistry but makes RemoveFleetNode fail, so the
 // deregister-error warning branch of stopEmbeddedFleetNode runs.
-type removeErrRegistry struct{ orchestration.FleetRegistry }
+type removeErrRegistry struct{ fleetregistry.FleetRegistry }
 
 func (removeErrRegistry) RemoveFleetNode(context.Context, string, string) error {
 	return errors.New("registry deregister refused")

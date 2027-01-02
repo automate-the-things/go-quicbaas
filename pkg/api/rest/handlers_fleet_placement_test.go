@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -50,9 +51,9 @@ func setupFleetPlacementServer(t *testing.T) (*Server, orchestration.AgentStore)
 	t.Helper()
 	ctx := context.Background()
 	registry := orchestration.NewInMemoryFleetRegistry()
-	for _, node := range []*orchestration.FleetNode{
-		{ID: "n1", TenantID: "acme", Name: "n1", Host: "h1", NodeType: "worker", Status: orchestration.FleetNodeStatusRunning, Capabilities: []string{"gpu"}},
-		{ID: "n2", TenantID: "acme", Name: "n2", Host: "h2", NodeType: "worker", Status: orchestration.FleetNodeStatusRunning},
+	for _, node := range []*fleetregistry.FleetNode{
+		{ID: "n1", TenantID: "acme", Name: "n1", Host: "h1", NodeType: "worker", Status: fleetregistry.FleetNodeStatusRunning, Capabilities: []string{"gpu"}},
+		{ID: "n2", TenantID: "acme", Name: "n2", Host: "h2", NodeType: "worker", Status: fleetregistry.FleetNodeStatusRunning},
 	} {
 		require.NoError(t, registry.RegisterFleetNode(ctx, node))
 	}

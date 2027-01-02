@@ -24,6 +24,7 @@ import (
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -49,7 +50,7 @@ var _ AttentionTaskService = (orchestration.AgentService)(nil)
 // AttentionFleetReader lists fleet nodes, for the agent_offline alert.
 // orchestration.AgentService satisfies it.
 type AttentionFleetReader interface {
-	ListFleetNodesPage(ctx context.Context, tenantID string, filter *orchestration.FleetNodeFilter, page *orchestration.Page) (*orchestration.PageResult[*orchestration.FleetNode], error)
+	ListFleetNodesPage(ctx context.Context, tenantID string, filter *fleetregistry.FleetNodeFilter, page *orchestration.Page) (*orchestration.PageResult[*fleetregistry.FleetNode], error)
 }
 
 var _ AttentionFleetReader = (orchestration.AgentService)(nil)
@@ -357,9 +358,9 @@ func (s *AttentionService) projectName(ctx context.Context, tenantID, projectID 
 // or erroring: work routed to it will not run until a person repairs it.
 func (s *AttentionService) agentOfflineAlerts(ctx context.Context, tenantID string) ([]*AttentionItem, error) {
 	var alerts []*AttentionItem
-	for _, status := range []orchestration.FleetNodeStatus{orchestration.FleetNodeStatusOffline, orchestration.FleetNodeStatusError} {
-		page, err := s.fleet.ListFleetNodesPage(ctx, tenantID, &orchestration.FleetNodeFilter{Status: status}, nil)
-		if errors.Is(err, orchestration.ErrFleetRegistryRequired) {
+	for _, status := range []fleetregistry.FleetNodeStatus{fleetregistry.FleetNodeStatusOffline, fleetregistry.FleetNodeStatusError} {
+		page, err := s.fleet.ListFleetNodesPage(ctx, tenantID, &fleetregistry.FleetNodeFilter{Status: status}, nil)
+		if errors.Is(err, fleetregistry.ErrFleetRegistryRequired) {
 			// A node with no fleet registry configured (an embedded,
 			// single-process deployment, some test rigs) has simply never
 			// had a fleet to go offline. Degrading here is what keeps this

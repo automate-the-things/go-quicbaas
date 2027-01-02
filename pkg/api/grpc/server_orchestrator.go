@@ -26,6 +26,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -1553,7 +1554,7 @@ func (s *OrchestratorServer) RegisterFleetNode(ctx context.Context, req *pb.Regi
 		return nil, err
 	}
 
-	svcReq := &orchestration.RegisterFleetNodeRequest{
+	svcReq := &fleetregistry.RegisterFleetNodeRequest{
 		TenantID:     tenantID,
 		Name:         req.Name,
 		Host:         req.Host,
@@ -1603,9 +1604,9 @@ func (s *OrchestratorServer) GetFleetNode(ctx context.Context, req *pb.GetFleetN
 func (s *OrchestratorServer) ListFleetNodes(ctx context.Context, req *pb.ListFleetNodesRequest) (*pb.ListFleetNodesResponse, error) {
 	s.logger.Debug("Processing ListFleetNodes request")
 
-	var filter *orchestration.FleetNodeFilter
+	var filter *fleetregistry.FleetNodeFilter
 	if req.Filter != nil {
-		filter = &orchestration.FleetNodeFilter{
+		filter = &fleetregistry.FleetNodeFilter{
 			Host:     req.Filter.Host,
 			Status:   protoFleetNodeStatusToService(req.Filter.Status),
 			NodeType: req.Filter.NodeType,
@@ -1841,18 +1842,18 @@ func taskSourceToProto(src *orchestration.TaskSourceRef) *pb.TaskSource {
 }
 
 // protoFleetNodeStatusToService converts a proto FleetNodeStatus to the domain FleetNodeStatus.
-func protoFleetNodeStatusToService(as pb.FleetNodeStatus) orchestration.FleetNodeStatus {
+func protoFleetNodeStatusToService(as pb.FleetNodeStatus) fleetregistry.FleetNodeStatus {
 	switch as {
 	case pb.FleetNodeStatus_FLEET_NODE_STATUS_ONLINE:
-		return orchestration.FleetNodeStatusRunning
+		return fleetregistry.FleetNodeStatusRunning
 	case pb.FleetNodeStatus_FLEET_NODE_STATUS_OFFLINE:
-		return orchestration.FleetNodeStatusOffline
+		return fleetregistry.FleetNodeStatusOffline
 	case pb.FleetNodeStatus_FLEET_NODE_STATUS_BUSY:
-		return orchestration.FleetNodeStatusRunning
+		return fleetregistry.FleetNodeStatusRunning
 	case pb.FleetNodeStatus_FLEET_NODE_STATUS_ERROR:
-		return orchestration.FleetNodeStatusError
+		return fleetregistry.FleetNodeStatusError
 	case pb.FleetNodeStatus_FLEET_NODE_STATUS_DRAINING:
-		return orchestration.FleetNodeStatusIdle
+		return fleetregistry.FleetNodeStatusIdle
 	default:
 		return ""
 	}
@@ -1903,17 +1904,17 @@ func serviceTaskStatusToProto(ts orchestration.TaskStatus) pb.TaskStatus {
 }
 
 // serviceFleetNodeStatusToProto converts a domain FleetNodeStatus to proto FleetNodeStatus.
-func serviceFleetNodeStatusToProto(as orchestration.FleetNodeStatus) pb.FleetNodeStatus {
+func serviceFleetNodeStatusToProto(as fleetregistry.FleetNodeStatus) pb.FleetNodeStatus {
 	switch as {
-	case orchestration.FleetNodeStatusRegistered:
+	case fleetregistry.FleetNodeStatusRegistered:
 		return pb.FleetNodeStatus_FLEET_NODE_STATUS_ONLINE
-	case orchestration.FleetNodeStatusRunning:
+	case fleetregistry.FleetNodeStatusRunning:
 		return pb.FleetNodeStatus_FLEET_NODE_STATUS_BUSY
-	case orchestration.FleetNodeStatusIdle:
+	case fleetregistry.FleetNodeStatusIdle:
 		return pb.FleetNodeStatus_FLEET_NODE_STATUS_ONLINE
-	case orchestration.FleetNodeStatusOffline:
+	case fleetregistry.FleetNodeStatusOffline:
 		return pb.FleetNodeStatus_FLEET_NODE_STATUS_OFFLINE
-	case orchestration.FleetNodeStatusError:
+	case fleetregistry.FleetNodeStatusError:
 		return pb.FleetNodeStatus_FLEET_NODE_STATUS_ERROR
 	default:
 		return pb.FleetNodeStatus_FLEET_NODE_STATUS_UNSPECIFIED
@@ -2111,7 +2112,7 @@ func serviceHealthReportToProto(report *orchestration.HealthCheckReport) (*pb.He
 }
 
 // serviceFleetNodeToProto converts a domain FleetNode to proto FleetNode.
-func serviceFleetNodeToProto(agent *orchestration.FleetNode) *pb.FleetNode {
+func serviceFleetNodeToProto(agent *fleetregistry.FleetNode) *pb.FleetNode {
 	if agent == nil {
 		return nil
 	}
@@ -2167,12 +2168,12 @@ func convertOrchestratorError(err error) error {
 	}
 
 	// Check orchestration-specific typed errors
-	var agentNotFoundErr *orchestration.FleetNodeNotFoundError
+	var agentNotFoundErr *fleetregistry.FleetNodeNotFoundError
 	if stderrors.As(err, &agentNotFoundErr) {
 		return status.Error(codes.NotFound, agentNotFoundErr.Error())
 	}
 
-	var agentAlreadyExistsErr *orchestration.FleetNodeAlreadyExistsError
+	var agentAlreadyExistsErr *fleetregistry.FleetNodeAlreadyExistsError
 	if stderrors.As(err, &agentAlreadyExistsErr) {
 		return status.Error(codes.AlreadyExists, agentAlreadyExistsErr.Error())
 	}
@@ -2311,7 +2312,7 @@ func convertOrchestratorError(err error) error {
 		return status.Error(codes.Internal, agentStoreErr.Error())
 	}
 
-	var agentRegistryErr *orchestration.FleetRegistryError
+	var agentRegistryErr *fleetregistry.FleetRegistryError
 	if stderrors.As(err, &agentRegistryErr) {
 		return status.Error(codes.Internal, agentRegistryErr.Error())
 	}
@@ -2340,20 +2341,20 @@ func convertOrchestratorError(err error) error {
 		stderrors.Is(err, orchestration.ErrTaskIDRequired) ||
 		stderrors.Is(err, orchestration.ErrAgentIDRequired) ||
 		stderrors.Is(err, orchestration.ErrAgentStoreInvalidInput) ||
-		stderrors.Is(err, orchestration.ErrFleetRegistryInvalidInput) ||
+		stderrors.Is(err, fleetregistry.ErrFleetRegistryInvalidInput) ||
 		stderrors.Is(err, orchestration.ErrTaskStoreInvalidInput) {
 		return status.Error(codes.InvalidArgument, err.Error())
 	}
 
 	if stderrors.Is(err, orchestration.ErrAgentStoreNotFound) ||
-		stderrors.Is(err, orchestration.ErrFleetNodeNotFound) ||
+		stderrors.Is(err, fleetregistry.ErrFleetNodeNotFound) ||
 		stderrors.Is(err, orchestration.ErrTaskNotFound) ||
 		stderrors.Is(err, orchestration.ErrProjectNotFound) ||
 		stderrors.Is(err, orchestration.ErrJobNotFound) {
 		return status.Error(codes.NotFound, err.Error())
 	}
 
-	if stderrors.Is(err, orchestration.ErrFleetNodeAlreadyExists) ||
+	if stderrors.Is(err, fleetregistry.ErrFleetNodeAlreadyExists) ||
 		stderrors.Is(err, orchestration.ErrTaskAlreadyExists) {
 		return status.Error(codes.AlreadyExists, err.Error())
 	}

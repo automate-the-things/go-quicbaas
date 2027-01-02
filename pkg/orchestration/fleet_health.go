@@ -166,7 +166,7 @@ func (j *FleetHealthJudge) Thresholds() FleetHealthThresholds { return j.thresho
 // ORDER MATTERS and it is fail-closed first: measurability, validity and
 // freshness are settled before any bound is read, so no bound is ever
 // compared against a signal nobody has.
-func (j *FleetHealthJudge) Judge(node *FleetNode, now time.Time) FleetNodeHealth {
+func (j *FleetHealthJudge) Judge(node *fleetregistry.FleetNode, now time.Time) FleetNodeHealth {
 	if node == nil {
 		return FleetNodeHealth{Reason: FleetNodeHealthUnmeasured, Detail: "no node record"}
 	}
@@ -202,8 +202,8 @@ func (j *FleetHealthJudge) Judge(node *FleetNode, now time.Time) FleetNodeHealth
 }
 
 // HealthyNodes returns the nodes judged healthy at now, in the order given.
-func (j *FleetHealthJudge) HealthyNodes(nodes []*FleetNode, now time.Time) []*FleetNode {
-	healthy := make([]*FleetNode, 0, len(nodes))
+func (j *FleetHealthJudge) HealthyNodes(nodes []*fleetregistry.FleetNode, now time.Time) []*fleetregistry.FleetNode {
+	healthy := make([]*fleetregistry.FleetNode, 0, len(nodes))
 	for _, node := range nodes {
 		if j.Judge(node, now).Healthy {
 			healthy = append(healthy, node)
@@ -223,7 +223,7 @@ func (j *FleetHealthJudge) HealthyNodes(nodes []*FleetNode, now time.Time) []*Fl
 // count as fresh for a further full window purely because it turned up now.
 // The maximum is the fail-closed answer to both. A node never heard from
 // (LastSeen zero) is as old as the epoch.
-func fleetSampleAge(node *FleetNode, now time.Time) time.Duration {
+func fleetSampleAge(node *fleetregistry.FleetNode, now time.Time) time.Duration {
 	age := now.Sub(time.Unix(0, node.LastSeen))
 	if collected := now.Sub(node.HostMetrics.CollectedAt); collected > age {
 		age = collected

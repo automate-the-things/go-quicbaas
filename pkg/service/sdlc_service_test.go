@@ -26,6 +26,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	quicbaaserrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/giteafake"
@@ -133,8 +134,8 @@ func (a *sdlcFakeAgents) ListTasksPage(context.Context, string, *orchestration.T
 // agentServiceImpl answers when no fleet registry is configured — this rig
 // wires no fleet, and the attention inbox's agent_offline alert already
 // degrades on that sentinel (see AttentionService.agentOfflineAlerts).
-func (a *sdlcFakeAgents) ListFleetNodesPage(context.Context, string, *orchestration.FleetNodeFilter, *orchestration.Page) (*orchestration.PageResult[*orchestration.FleetNode], error) {
-	return nil, orchestration.ErrFleetRegistryRequired
+func (a *sdlcFakeAgents) ListFleetNodesPage(context.Context, string, *fleetregistry.FleetNodeFilter, *orchestration.Page) (*orchestration.PageResult[*fleetregistry.FleetNode], error) {
+	return nil, fleetregistry.ErrFleetRegistryRequired
 }
 
 func (a *sdlcFakeAgents) RegisterWorkflow(ctx context.Context, def *orchestration.WorkflowDefinition) error {

@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // TestPromptSession_ResumeAppliesTenantNetworkPolicy pins that a resumed
@@ -214,7 +216,7 @@ func TestAuthorizeSandboxLaunch_FleetSpawnDecidesTheLaunchNodeNetwork(t *testing
 		policies := &networkLookupPolicies{decision: &SandboxNetworkDecision{Reason: "only bridge is kept"}}
 		svc := &agentServiceImpl{}
 		svc.tenantPolicies = policies
-		backend := &RemoteACPBackend{registration: &FleetNode{ID: "agent-01", Metadata: tc.metadata}}
+		backend := &RemoteACPBackend{registration: &fleetregistry.FleetNode{ID: "agent-01", Metadata: tc.metadata}}
 
 		_, err := svc.authorizeSandboxLaunch(ctx, backend, sandboxLaunch{mode: SandboxModeRequired})
 		var denied *TenantSandboxNetworkDeniedError

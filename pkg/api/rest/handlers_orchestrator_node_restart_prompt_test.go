@@ -31,6 +31,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	quiclogger "github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -106,17 +107,17 @@ func (s currentToken) ForgeCredential(context.Context, orchestration.ForgeCreden
 
 // oneNodeRegistry holds the one enrolled node.
 type oneNodeRegistry struct {
-	orchestration.FleetRegistry
-	node *orchestration.FleetNode
+	fleetregistry.FleetRegistry
+	node *fleetregistry.FleetNode
 }
 
-func (r oneNodeRegistry) GetFleetNode(context.Context, string, string) (*orchestration.FleetNode, error) {
+func (r oneNodeRegistry) GetFleetNode(context.Context, string, string) (*fleetregistry.FleetNode, error) {
 	return r.node, nil
 }
 
 func (r oneNodeRegistry) ListFleetNodes(
-	context.Context, string, *orchestration.FleetNodeFilter) ([]*orchestration.FleetNode, error) {
-	return []*orchestration.FleetNode{r.node}, nil
+	context.Context, string, *fleetregistry.FleetNodeFilter) ([]*fleetregistry.FleetNode, error) {
+	return []*fleetregistry.FleetNode{r.node}, nil
 }
 
 // restartedControl is the control plane's agent service with what its wiring
@@ -124,7 +125,7 @@ func (r oneNodeRegistry) ListFleetNodes(
 type restartedControl interface {
 	orchestration.AgentService
 	SetSessionEventLog(orchestration.SessionEventLog)
-	SetFleetRegistry(orchestration.FleetRegistry)
+	SetFleetRegistry(fleetregistry.FleetRegistry)
 	SetRemoteBackendResolver(orchestration.RemoteBackendResolver)
 	SetForgeCredentialSource(orchestration.ForgeCredentialSource)
 	LoadPersistedSessions(context.Context) error
@@ -159,10 +160,10 @@ func controlOfRestartedNode(ctx context.Context, t *testing.T, record *orchestra
 		defer cancel()
 		_ = node.Stop(stopCtx)
 	})
-	registration := &orchestration.FleetNode{ID: restartedNode, TenantID: restartedTenant, Name: restartedNode,
-		Host: "bufnet", Backend: "mock", Kind: orchestration.FleetNodeKindDaemon, Status: orchestration.FleetNodeStatusRunning,
-		Metadata: map[string]string{orchestration.FleetNodePrincipalMetadataKey: "cn-node-a",
-			orchestration.FleetNodePrincipalKeyMetadataKey: "key-node-a"}}
+	registration := &fleetregistry.FleetNode{ID: restartedNode, TenantID: restartedTenant, Name: restartedNode,
+		Host: "bufnet", Backend: "mock", Kind: fleetregistry.FleetNodeKindDaemon, Status: fleetregistry.FleetNodeStatusRunning,
+		Metadata: map[string]string{fleetregistry.FleetNodePrincipalMetadataKey: "cn-node-a",
+			fleetregistry.FleetNodePrincipalKeyMetadataKey: "key-node-a"}}
 	remote, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
 		Registration: registration, Backend: "mock", Logger: logger, InProcessListener: calls})
 	require.NoError(t, err)

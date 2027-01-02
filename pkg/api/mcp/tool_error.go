@@ -21,6 +21,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -200,7 +201,7 @@ var domainSentinelClasses = []struct {
 	{orchestration.ErrProjectNotFound, qberrors.ErrNotFound},
 	{orchestration.ErrTaskNotFound, qberrors.ErrNotFound},
 	{orchestration.ErrWorkflowNotFound, qberrors.ErrNotFound},
-	{orchestration.ErrFleetNodeNotFound, qberrors.ErrNotFound},
+	{fleetregistry.ErrFleetNodeNotFound, qberrors.ErrNotFound},
 	{orchestration.ErrBackendNotFound, qberrors.ErrNotFound},
 	{orchestration.ErrWorkflowAlreadyExists, qberrors.ErrAlreadyExists},
 	{sdlc.ErrAlreadyExists, qberrors.ErrAlreadyExists},

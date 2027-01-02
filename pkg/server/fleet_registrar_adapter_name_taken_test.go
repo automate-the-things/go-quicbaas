@@ -23,12 +23,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // The registry's refusal of a colliding certificate name reaches the enrol
-// handler through the registrar as *orchestration.FleetNodeNameTakenError,
+// handler through the registrar as *fleetregistry.FleetNodeNameTakenError,
 // not turned into a refresh or anything else.
 func TestFleetRegistrarAdapter_CarriesTheNameTakenRefusal(t *testing.T) {
 	registry := orchestration.NewFleetRegistry(orchestration.NewMemoryTaskKV(),
@@ -41,12 +42,12 @@ func TestFleetRegistrarAdapter_CarriesTheNameTakenRefusal(t *testing.T) {
 		Name:     "agent-default-agent-node-1",
 		Host:     "198.51.100.7:9091",
 		Metadata: map[string]string{
-			orchestration.FleetNodePrincipalMetadataKey: "agent-node-1",
-			orchestration.FleetNodeCertNamesMetadataKey: "node-1.example,control.example",
+			fleetregistry.FleetNodePrincipalMetadataKey: "agent-node-1",
+			fleetregistry.FleetNodeCertNamesMetadataKey: "node-1.example,control.example",
 		},
 	})
-	var taken *orchestration.FleetNodeNameTakenError
+	var taken *fleetregistry.FleetNodeNameTakenError
 	require.True(t, errors.As(err, &taken), "err = %v, want *FleetNodeNameTakenError", err)
 	assert.Equal(t, "control.example", taken.Name)
-	assert.Equal(t, orchestration.FleetNodeNameHolderControlPlane, taken.Holder)
+	assert.Equal(t, fleetregistry.FleetNodeNameHolderControlPlane, taken.Holder)
 }

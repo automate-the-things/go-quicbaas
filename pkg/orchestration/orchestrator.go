@@ -45,14 +45,14 @@ type agentServiceImpl struct {
 	projects         sync.Map // map[string]*RegisteredProject
 	sessions         sync.Map // map[string]*sessionRecord
 	tenantGuard      *TenantGuard
-	taskStore        TaskStore          // distributed task store
-	channelServer    *ChannelServer     // MCP channel for Claude Code events
-	containerRuntime ContainerRuntime   // OCI container runtime
-	messaging        MessagingPublisher // pub/sub for cross-host coordination
-	leadAgent        *LeadAgentConfig   // optional lead agent for auto-orchestration
-	leadSessionID    string             // session ID for the lead agent
-	fleetRegistry    FleetRegistry      // fleet node registry
-	jobs             sync.Map           // map[string]*runningJob
+	taskStore        TaskStore                   // distributed task store
+	channelServer    *ChannelServer              // MCP channel for Claude Code events
+	containerRuntime ContainerRuntime            // OCI container runtime
+	messaging        MessagingPublisher          // pub/sub for cross-host coordination
+	leadAgent        *LeadAgentConfig            // optional lead agent for auto-orchestration
+	leadSessionID    string                      // session ID for the lead agent
+	fleetRegistry    fleetregistry.FleetRegistry // fleet node registry
+	jobs             sync.Map                    // map[string]*runningJob
 
 	// resumedSettled closes once every job the last recovery resumed has
 	// settled its lease; see ResumedJobsSettled. Nil before any recovery.
@@ -758,7 +758,7 @@ func (s *agentServiceImpl) SetLeadSessionID(id string) {
 // SetFleetRegistry configures the fleet registry for tracking
 // and managing agents across hosts. When set, agent registration,
 // heartbeat, and fleet management operations become available.
-func (s *agentServiceImpl) SetFleetRegistry(registry FleetRegistry) {
+func (s *agentServiceImpl) SetFleetRegistry(registry fleetregistry.FleetRegistry) {
 	s.fleetRegistry = registry
 }
 
@@ -4230,7 +4230,7 @@ func (s *agentServiceImpl) matchFleetNodeForTaskScoped(ctx context.Context, task
 		item.RequiredCapabilities = []string{"gpu"}
 	}
 
-	agents, listErr := s.fleetRegistry.ListFleetNodes(ctx, task.TenantID, &FleetNodeFilter{})
+	agents, listErr := s.fleetRegistry.ListFleetNodes(ctx, task.TenantID, &fleetregistry.FleetNodeFilter{})
 	if listErr != nil {
 		return "", &NoMatchingFleetNodeError{
 			Constraint: "agent_list",
@@ -4239,9 +4239,9 @@ func (s *agentServiceImpl) matchFleetNodeForTaskScoped(ctx context.Context, task
 	}
 
 	// Filter to online agents only.
-	online := make([]*FleetNode, 0, len(agents))
+	online := make([]*fleetregistry.FleetNode, 0, len(agents))
 	for _, a := range agents {
-		if a.Status != FleetNodeStatusOffline && a.Status != FleetNodeStatusError {
+		if a.Status != fleetregistry.FleetNodeStatusOffline && a.Status != fleetregistry.FleetNodeStatusError {
 			online = append(online, a)
 		}
 	}
@@ -4288,12 +4288,12 @@ func (s *agentServiceImpl) matchFleetNodeForTaskScoped(ctx context.Context, task
 // that simply admits none of the online agents surfaces a NoMatchingFleetNodeError
 // naming that constraint, so the task's recorded dispatch reason says the role
 // matrix refused rather than blaming routing.
-func (s *agentServiceImpl) projectEligibleAgents(ctx context.Context, task *Task, online []*FleetNode) ([]*FleetNode, error) {
+func (s *agentServiceImpl) projectEligibleAgents(ctx context.Context, task *Task, online []*fleetregistry.FleetNode) ([]*fleetregistry.FleetNode, error) {
 	if s.projectAuthz == nil || task.ProjectID == "" {
 		return online, nil
 	}
 
-	eligible := make([]*FleetNode, 0, len(online))
+	eligible := make([]*fleetregistry.FleetNode, 0, len(online))
 	var unresolved *ProjectUnresolvedError
 	for _, agent := range online {
 		if agent == nil {
@@ -5974,21 +5974,21 @@ func extractJSON(text string) string {
 }
 
 // RegisterFleetNode registers an agent with the fleet registry.
-func (s *agentServiceImpl) RegisterFleetNode(ctx context.Context, req *RegisterFleetNodeRequest) (*RegisterFleetNodeResponse, error) {
+func (s *agentServiceImpl) RegisterFleetNode(ctx context.Context, req *fleetregistry.RegisterFleetNodeRequest) (*fleetregistry.RegisterFleetNodeResponse, error) {
 	if err := s.validateTenant(ctx); err != nil {
 		return nil, err
 	}
 	if s.fleetRegistry == nil {
-		return nil, &AgentServiceError{Sentinel: ErrFleetRegistryRequired, Message: "agent registry not configured"}
+		return nil, &AgentServiceError{Sentinel: fleetregistry.ErrFleetRegistryRequired, Message: "agent registry not configured"}
 	}
 	if req.Name == "" {
-		return nil, &AgentServiceError{Sentinel: ErrFleetNodeNameRequired}
+		return nil, &AgentServiceError{Sentinel: fleetregistry.ErrFleetNodeNameRequired}
 	}
 	if req.Host == "" {
-		return nil, &AgentServiceError{Sentinel: ErrFleetNodeHostRequired}
+		return nil, &AgentServiceError{Sentinel: fleetregistry.ErrFleetNodeHostRequired}
 	}
 	if req.NodeType == "" {
-		return nil, &AgentServiceError{Sentinel: ErrFleetNodeTypeRequired}
+		return nil, &AgentServiceError{Sentinel: fleetregistry.ErrFleetNodeTypeRequired}
 	}
 	if err := s.requireRegistrationTenant(ctx, req.TenantID); err != nil {
 		return nil, err
@@ -6002,7 +6002,7 @@ func (s *agentServiceImpl) RegisterFleetNode(ctx context.Context, req *RegisterF
 		}
 	}
 
-	agent := &FleetNode{
+	agent := &fleetregistry.FleetNode{
 		ID:           id,
 		TenantID:     req.TenantID,
 		Name:         req.Name,
@@ -6012,7 +6012,7 @@ func (s *agentServiceImpl) RegisterFleetNode(ctx context.Context, req *RegisterF
 		NodeType:     req.NodeType,
 		Capabilities: req.Capabilities,
 		WorkDir:      req.WorkDir,
-		Status:       FleetNodeStatusRegistered,
+		Status:       fleetregistry.FleetNodeStatusRegistered,
 		// The cert_ keys are the enrolling certificate's to fill; a caller
 		// never sets one.
 		Metadata: fleetnodecert.CallerMetadata(req.Metadata),
@@ -6032,7 +6032,7 @@ func (s *agentServiceImpl) RegisterFleetNode(ctx context.Context, req *RegisterF
 		"agent_type": agent.NodeType,
 	})
 
-	return &RegisterFleetNodeResponse{Node: agent}, nil
+	return &fleetregistry.RegisterFleetNodeResponse{Node: agent}, nil
 }
 
 // SetTenantResolver attaches the tenant directory a fleet registration's
@@ -6052,12 +6052,12 @@ func (s *agentServiceImpl) requireRegistrationTenant(ctx context.Context, tenant
 }
 
 // GetFleetNode retrieves a registered agent by ID.
-func (s *agentServiceImpl) GetFleetNode(ctx context.Context, tenantID, agentID string) (*FleetNode, error) {
+func (s *agentServiceImpl) GetFleetNode(ctx context.Context, tenantID, agentID string) (*fleetregistry.FleetNode, error) {
 	if err := s.validateTenant(ctx); err != nil {
 		return nil, err
 	}
 	if s.fleetRegistry == nil {
-		return nil, &AgentServiceError{Sentinel: ErrFleetRegistryRequired, Message: "agent registry not configured"}
+		return nil, &AgentServiceError{Sentinel: fleetregistry.ErrFleetRegistryRequired, Message: "agent registry not configured"}
 	}
 	return s.fleetRegistry.GetFleetNode(ctx, tenantID, agentID)
 }
@@ -6068,7 +6068,7 @@ func (s *agentServiceImpl) GetFleetNode(ctx context.Context, tenantID, agentID s
 // check runs before the scan because the store does not refuse a foreign
 // prefix: it scans within the caller's own keyspace and finds nothing there,
 // which read as "this tenant has no fleet nodes".
-func (s *agentServiceImpl) ListFleetNodes(ctx context.Context, tenantID string, filter *FleetNodeFilter) ([]*FleetNode, error) {
+func (s *agentServiceImpl) ListFleetNodes(ctx context.Context, tenantID string, filter *fleetregistry.FleetNodeFilter) ([]*fleetregistry.FleetNode, error) {
 	if err := s.validateTenant(ctx); err != nil {
 		return nil, err
 	}
@@ -6076,7 +6076,7 @@ func (s *agentServiceImpl) ListFleetNodes(ctx context.Context, tenantID string, 
 		return nil, err
 	}
 	if s.fleetRegistry == nil {
-		return nil, &AgentServiceError{Sentinel: ErrFleetRegistryRequired, Message: "agent registry not configured"}
+		return nil, &AgentServiceError{Sentinel: fleetregistry.ErrFleetRegistryRequired, Message: "agent registry not configured"}
 	}
 	return s.fleetRegistry.ListFleetNodes(ctx, tenantID, filter)
 }
@@ -6087,7 +6087,7 @@ func (s *agentServiceImpl) RemoveFleetNode(ctx context.Context, tenantID, agentI
 		return err
 	}
 	if s.fleetRegistry == nil {
-		return &AgentServiceError{Sentinel: ErrFleetRegistryRequired, Message: "agent registry not configured"}
+		return &AgentServiceError{Sentinel: fleetregistry.ErrFleetRegistryRequired, Message: "agent registry not configured"}
 	}
 	// The registration is read BEFORE it is removed: the sessions pinned to an
 	// agent are found by the host names the registration carries, and once it
@@ -6126,12 +6126,12 @@ func (s *agentServiceImpl) RemoveFleetNode(ctx context.Context, tenantID, agentI
 // the transport carries no served list, which reconciles nothing. See
 // FleetNodeObservation for why an observation that reports NO served backend is
 // refused rather than applied.
-func (s *agentServiceImpl) FleetNodeHeartbeat(ctx context.Context, tenantID, agentID string, observed *FleetNodeObservation) error {
+func (s *agentServiceImpl) FleetNodeHeartbeat(ctx context.Context, tenantID, agentID string, observed *fleetregistry.FleetNodeObservation) error {
 	if err := s.validateTenant(ctx); err != nil {
 		return err
 	}
 	if s.fleetRegistry == nil {
-		return &AgentServiceError{Sentinel: ErrFleetRegistryRequired, Message: "agent registry not configured"}
+		return &AgentServiceError{Sentinel: fleetregistry.ErrFleetRegistryRequired, Message: "agent registry not configured"}
 	}
 	if err := s.fleetRegistry.Heartbeat(ctx, tenantID, agentID, observed); err != nil {
 		return err

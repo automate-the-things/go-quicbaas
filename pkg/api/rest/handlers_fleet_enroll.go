@@ -541,7 +541,7 @@ func sanitizeAppName(cn string) string {
 // An absent or empty key yields nil, and the record is written naming no
 // backend. That is not a placeholder waiting to be filled in: the heartbeat
 // DOES reconcile a record's backend axis now (go-quicbaas#699,
-// orchestration.FleetNodeObservation), but it refuses an observation that reports
+// fleetregistry.FleetNodeObservation), but it refuses an observation that reports
 // no served backend, so a daemon that advertises nothing here stays
 // advertising nothing until it serves something. A daemon whose runtime
 // constructed no backend can honour no task, and the empty record is how that
@@ -576,18 +576,18 @@ func backendsFromRegisterMetadata(meta map[string]string) []string {
 // backslash to "-"), so two distinct subjects can address one record -- and an
 // fleet node an operator disabled must not re-enroll its way back into service.
 // A certificate naming the control plane or a name another registered node
-// holds is refused too (orchestration.ErrFleetNodeNameTaken): the node link
+// holds is refused too (fleetregistry.ErrFleetNodeNameTaken): the node link
 // verifies a dialed node by name, so a colliding name would let one node
 // answer for another.
 //
 // Everything else is operational and stays non-fatal to the registration.
 func fleetRegistrarRefusal(err error) (status int, code string, refused bool) {
 	switch {
-	case errors.Is(err, orchestration.ErrFleetNodePrincipalMismatch):
+	case errors.Is(err, fleetregistry.ErrFleetNodePrincipalMismatch):
 		return http.StatusConflict, "agent_id_conflict", true
-	case errors.Is(err, orchestration.ErrFleetNodeNameTaken):
+	case errors.Is(err, fleetregistry.ErrFleetNodeNameTaken):
 		return http.StatusConflict, "agent_name_conflict", true
-	case errors.Is(err, orchestration.ErrFleetNodeDisabled):
+	case errors.Is(err, fleetregistry.ErrFleetNodeDisabled):
 		return http.StatusForbidden, "agent_disabled", true
 	default:
 		return 0, "", false
@@ -636,8 +636,8 @@ func mergeRegisterMetadata(req *fleetEnrollRequest, cert *x509.Certificate) map[
 	if cert != nil && cert.Subject.CommonName != "" {
 		// The record's OWNER. A re-registration may refresh this record only
 		// when it presents the same principal, so this is load-bearing rather
-		// than decorative (orchestration.FleetNodePrincipalMetadataKey).
-		out[orchestration.FleetNodePrincipalMetadataKey] = cert.Subject.CommonName
+		// than decorative (fleetregistry.FleetNodePrincipalMetadataKey).
+		out[fleetregistry.FleetNodePrincipalMetadataKey] = cert.Subject.CommonName
 	}
 	if cert != nil {
 		// The KEY that principal presented, in the stack's one canonical mTLS
@@ -646,12 +646,12 @@ func mergeRegisterMetadata(req *fleetEnrollRequest, cert *x509.Certificate) map[
 		// compared: a re-keyed renewal legitimately changes it, which is
 		// exactly why EnrollFleetNodeCertIdentity re-pins the binding instead of
 		// checking it.
-		out[orchestration.FleetNodePrincipalKeyMetadataKey] = qrdbsdk.ComputeSPKIThumbprint(cert)
+		out[fleetregistry.FleetNodePrincipalKeyMetadataKey] = qrdbsdk.ComputeSPKIThumbprint(cert)
 		// The other names the certificate answers to. Registration refuses a
 		// certificate naming the control plane or another node
-		// (orchestration.ErrFleetNodeNameTaken).
+		// (fleetregistry.ErrFleetNodeNameTaken).
 		if names := fleetNodeCertAltNames(cert); names != "" {
-			out[orchestration.FleetNodeCertNamesMetadataKey] = names
+			out[fleetregistry.FleetNodeCertNamesMetadataKey] = names
 		}
 	}
 	// The cert_ keys are the certificate's to fill: a body never sets one,
@@ -975,4 +975,4 @@ func dialableEventIngestAddr(configured string, r *http.Request) string {
 
 // Compile-time interface checks so a refactor of iam's types is caught
 // before runtime.
-var _ = orchestration.FleetNodeStatusRegistered
+var _ = fleetregistry.FleetNodeStatusRegistered

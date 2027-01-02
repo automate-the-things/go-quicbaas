@@ -18,12 +18,12 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // adminWithDoubles builds a fleet admin service over an in-memory registry
 // holding agent, with a recording revoker and audit logger wired in.
-func adminWithDoubles(t *testing.T, agent *orchestration.FleetNode) (*fleetAdminService, *mockAppRevoker, *mockAuditLogger) {
+func adminWithDoubles(t *testing.T, agent *fleetregistry.FleetNode) (*fleetAdminService, *mockAppRevoker, *mockAuditLogger) {
 	t.Helper()
 	svc := buildAdminSvcInternal(t, agent)
 	revoker := &mockAppRevoker{}
@@ -56,8 +56,8 @@ func TestDisableAgent_RegistrationReadsDisabledAndAuditNamesTheAgent(t *testing.
 	if err != nil {
 		t.Fatalf("GetFleetNodeRegistration: %v", err)
 	}
-	if got.Agent.Status != orchestration.FleetNodeStatusDisabled {
-		t.Fatalf("status = %q, want %q", got.Agent.Status, orchestration.FleetNodeStatusDisabled)
+	if got.Agent.Status != fleetregistry.FleetNodeStatusDisabled {
+		t.Fatalf("status = %q, want %q", got.Agent.Status, fleetregistry.FleetNodeStatusDisabled)
 	}
 
 	for _, ev := range audit.events {
@@ -74,7 +74,7 @@ func TestDisableAgent_RegistrationReadsDisabledAndAuditNamesTheAgent(t *testing.
 
 func TestDisableAgent_AlreadyDisabledErrorNamesTheNode(t *testing.T) {
 	agent := newAgentWithMeta("t1", "agent-twice", nil)
-	agent.Status = orchestration.FleetNodeStatusDisabled
+	agent.Status = fleetregistry.FleetNodeStatusDisabled
 	svc, _, _ := adminWithDoubles(t, agent)
 
 	_, err := svc.DisableFleetNode(context.Background(), &DisableFleetNodeRequest{TenantID: "t1", NodeID: "agent-twice"})

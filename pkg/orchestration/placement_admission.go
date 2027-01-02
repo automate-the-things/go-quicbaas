@@ -8,6 +8,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // ErrPlacementAdmissionRefused is the sentinel every placement admission
@@ -55,7 +57,7 @@ func (e *PlacementAdmissionRefusedError) Unwrap() []error {
 // the tenant's nodes on it would take one more job. Anything it cannot read
 // is a refusal; it never admits on an assumption.
 type FleetPlacementAdmission struct {
-	registry  FleetRegistry
+	registry  fleetregistry.FleetRegistry
 	admission *FleetAdmission
 	load      FleetLoadReporter
 	now       func() time.Time
@@ -65,7 +67,7 @@ var _ PlacementAdmission = (*FleetPlacementAdmission)(nil)
 
 // NewFleetPlacementAdmission returns the adapter; a nil registry, admission
 // or load reporter is refused, and a nil now is time.Now.
-func NewFleetPlacementAdmission(registry FleetRegistry, admission *FleetAdmission, load FleetLoadReporter, now func() time.Time) (*FleetPlacementAdmission, error) {
+func NewFleetPlacementAdmission(registry fleetregistry.FleetRegistry, admission *FleetAdmission, load FleetLoadReporter, now func() time.Time) (*FleetPlacementAdmission, error) {
 	switch {
 	case registry == nil:
 		return nil, errors.New("placement admission: nil fleet registry")

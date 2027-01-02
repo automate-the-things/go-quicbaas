@@ -32,6 +32,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // =============================================================================
@@ -114,26 +115,26 @@ func TestTypedErrors(t *testing.T) {
 		},
 		{
 			name:        "FleetNodeNotFound",
-			err:         &FleetNodeNotFoundError{TenantID: "tenant-x", NodeID: "agent-y"},
+			err:         &fleetregistry.FleetNodeNotFoundError{TenantID: "tenant-x", NodeID: "agent-y"},
 			wantSubstrs: []string{"tenant-x", "agent-y"},
-			wantIs:      []error{ErrFleetNodeNotFound},
+			wantIs:      []error{fleetregistry.ErrFleetNodeNotFound},
 		},
 		{
 			name:        "FleetNodeAlreadyExists",
-			err:         &FleetNodeAlreadyExistsError{NodeID: "agent-dup"},
+			err:         &fleetregistry.FleetNodeAlreadyExistsError{NodeID: "agent-dup"},
 			wantSubstrs: []string{"agent-dup"},
-			wantIs:      []error{ErrFleetNodeAlreadyExists},
+			wantIs:      []error{fleetregistry.ErrFleetNodeAlreadyExists},
 		},
 		{
 			name:        "FleetRegistry/WithMessage",
-			err:         &FleetRegistryError{Sentinel: ErrFleetNodeNotFound, Message: "extra detail"},
+			err:         &fleetregistry.FleetRegistryError{Sentinel: fleetregistry.ErrFleetNodeNotFound, Message: "extra detail"},
 			wantSubstrs: []string{"extra detail"},
-			wantIs:      []error{ErrFleetNodeNotFound},
+			wantIs:      []error{fleetregistry.ErrFleetNodeNotFound},
 		},
 		{
 			name:   "FleetRegistry/WithoutMessage",
-			err:    &FleetRegistryError{Sentinel: ErrFleetNodeNotFound},
-			wantIs: []error{ErrFleetNodeNotFound},
+			err:    &fleetregistry.FleetRegistryError{Sentinel: fleetregistry.ErrFleetNodeNotFound},
+			wantIs: []error{fleetregistry.ErrFleetNodeNotFound},
 		},
 		{
 			name:        "ProjectNotFound",
@@ -143,14 +144,14 @@ func TestTypedErrors(t *testing.T) {
 		},
 		{
 			name:        "AgentStore/WithMessage",
-			err:         &AgentStoreError{Sentinel: ErrFleetNodeNotFound, Message: "store detail"},
+			err:         &AgentStoreError{Sentinel: fleetregistry.ErrFleetNodeNotFound, Message: "store detail"},
 			wantSubstrs: []string{"store detail"},
-			wantIs:      []error{ErrFleetNodeNotFound},
+			wantIs:      []error{fleetregistry.ErrFleetNodeNotFound},
 		},
 		{
 			name:   "AgentStore/WithoutMessage",
-			err:    &AgentStoreError{Sentinel: ErrFleetNodeNotFound},
-			wantIs: []error{ErrFleetNodeNotFound},
+			err:    &AgentStoreError{Sentinel: fleetregistry.ErrFleetNodeNotFound},
+			wantIs: []error{fleetregistry.ErrFleetNodeNotFound},
 		},
 		{
 			name:        "RemoteBackendDial",
@@ -420,7 +421,7 @@ func TestOrchestrator_FleetNode_NoRegistry(t *testing.T) {
 		{
 			name: "RegisterFleetNode",
 			call: func(ctx context.Context, impl *agentServiceImpl) error {
-				_, err := impl.RegisterFleetNode(ctx, &RegisterFleetNodeRequest{
+				_, err := impl.RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 					Name:     "agent-1",
 					Host:     "localhost:9090",
 					NodeType: "claude-code",
@@ -460,7 +461,7 @@ func TestOrchestrator_FleetNode_NoRegistry(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			err := tt.call(context.Background(), newTestService(t))
-			if !errors.Is(err, ErrFleetRegistryRequired) {
+			if !errors.Is(err, fleetregistry.ErrFleetRegistryRequired) {
 				t.Fatalf("expected ErrFleetRegistryRequired, got %v", err)
 			}
 		})
@@ -474,23 +475,23 @@ func TestOrchestrator_RegisterAgent_MissingField(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		req     *RegisterFleetNodeRequest
+		req     *fleetregistry.RegisterFleetNodeRequest
 		wantErr error
 	}{
 		{
 			name:    "Name",
-			req:     &RegisterFleetNodeRequest{Host: "localhost:9090", NodeType: "claude-code"},
-			wantErr: ErrFleetNodeNameRequired,
+			req:     &fleetregistry.RegisterFleetNodeRequest{Host: "localhost:9090", NodeType: "claude-code"},
+			wantErr: fleetregistry.ErrFleetNodeNameRequired,
 		},
 		{
 			name:    "Host",
-			req:     &RegisterFleetNodeRequest{Name: "agent-1", NodeType: "claude-code"},
-			wantErr: ErrFleetNodeHostRequired,
+			req:     &fleetregistry.RegisterFleetNodeRequest{Name: "agent-1", NodeType: "claude-code"},
+			wantErr: fleetregistry.ErrFleetNodeHostRequired,
 		},
 		{
 			name:    "Type",
-			req:     &RegisterFleetNodeRequest{Name: "agent-1", Host: "localhost:9090"},
-			wantErr: ErrFleetNodeTypeRequired,
+			req:     &fleetregistry.RegisterFleetNodeRequest{Name: "agent-1", Host: "localhost:9090"},
+			wantErr: fleetregistry.ErrFleetNodeTypeRequired,
 		},
 	}
 
@@ -515,7 +516,7 @@ func TestOrchestrator_RegisterAndGetAgent(t *testing.T) {
 	impl.SetFleetRegistry(NewInMemoryFleetRegistry())
 	ctx := context.Background()
 
-	resp, err := impl.RegisterFleetNode(ctx, &RegisterFleetNodeRequest{
+	resp, err := impl.RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 		TenantID: "tenant-1",
 		Name:     "worker-agent",
 		Host:     "worker.host:9090",
@@ -548,7 +549,7 @@ func TestOrchestrator_ListAgents(t *testing.T) {
 
 	// Register a couple of agents.
 	for i := 0; i < 3; i++ {
-		_, err := impl.RegisterFleetNode(ctx, &RegisterFleetNodeRequest{
+		_, err := impl.RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 			TenantID: "tenant-1",
 			Name:     "agent-" + itoa(i),
 			Host:     "host-" + itoa(i) + ":9090",
@@ -575,7 +576,7 @@ func TestOrchestrator_RemoveAgent(t *testing.T) {
 	impl.SetFleetRegistry(NewInMemoryFleetRegistry())
 	ctx := context.Background()
 
-	resp, err := impl.RegisterFleetNode(ctx, &RegisterFleetNodeRequest{
+	resp, err := impl.RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 		TenantID: "tenant-1",
 		Name:     "removable-agent",
 		Host:     "host:9090",
@@ -603,7 +604,7 @@ func TestOrchestrator_AgentHeartbeat(t *testing.T) {
 	impl.SetFleetRegistry(NewInMemoryFleetRegistry())
 	ctx := context.Background()
 
-	resp, err := impl.RegisterFleetNode(ctx, &RegisterFleetNodeRequest{
+	resp, err := impl.RegisterFleetNode(ctx, &fleetregistry.RegisterFleetNodeRequest{
 		TenantID: "tenant-1",
 		Name:     "heartbeat-agent",
 		Host:     "host:9090",
@@ -617,8 +618,8 @@ func TestOrchestrator_AgentHeartbeat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetFleetNode before the heartbeat: %v", err)
 	}
-	if before.Status != FleetNodeStatusRegistered {
-		t.Fatalf("status before the heartbeat = %v, want %v", before.Status, FleetNodeStatusRegistered)
+	if before.Status != fleetregistry.FleetNodeStatusRegistered {
+		t.Fatalf("status before the heartbeat = %v, want %v", before.Status, fleetregistry.FleetNodeStatusRegistered)
 	}
 	beatAt := time.Now().UnixNano()
 
@@ -630,8 +631,8 @@ func TestOrchestrator_AgentHeartbeat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetFleetNode after the heartbeat: %v", err)
 	}
-	if after.Status != FleetNodeStatusRunning {
-		t.Errorf("status after the heartbeat = %v, want %v", after.Status, FleetNodeStatusRunning)
+	if after.Status != fleetregistry.FleetNodeStatusRunning {
+		t.Errorf("status after the heartbeat = %v, want %v", after.Status, fleetregistry.FleetNodeStatusRunning)
 	}
 	if after.LastSeen < beatAt {
 		t.Errorf("last seen = %d, want the heartbeat's time, %d or later", after.LastSeen, beatAt)
@@ -944,24 +945,24 @@ func TestControlLoop_CheckBudget_WithTracker(t *testing.T) {
 }
 
 // =============================================================================
-// Tier 2: EffectiveKind — fleet_registry_types.go line 66
+// Tier 2: EffectiveKind — pkg/fleetregistry/registry_types.go
 // =============================================================================
 
 func TestAgentRegistration_EffectiveKind(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		kind FleetNodeKind
-		want FleetNodeKind
+		kind fleetregistry.FleetNodeKind
+		want fleetregistry.FleetNodeKind
 	}{
-		{FleetNodeKindDaemon, FleetNodeKindDaemon},
-		{FleetNodeKindContainerScript, FleetNodeKindContainerScript},
-		{FleetNodeKindEmbedded, FleetNodeKindEmbedded},
-		{"", FleetNodeKindExternal}, // empty kind should default to External
+		{fleetregistry.FleetNodeKindDaemon, fleetregistry.FleetNodeKindDaemon},
+		{fleetregistry.FleetNodeKindContainerScript, fleetregistry.FleetNodeKindContainerScript},
+		{fleetregistry.FleetNodeKindEmbedded, fleetregistry.FleetNodeKindEmbedded},
+		{"", fleetregistry.FleetNodeKindExternal}, // empty kind should default to External
 	}
 
 	for _, tc := range tests {
-		reg := &FleetNode{Kind: tc.kind}
+		reg := &fleetregistry.FleetNode{Kind: tc.kind}
 		got := reg.EffectiveKind()
 		if got != tc.want {
 			t.Errorf("EffectiveKind() with Kind=%q = %q, want %q", tc.kind, got, tc.want)
@@ -1475,10 +1476,10 @@ func TestControlLoop_FindAgentByBackend(t *testing.T) {
 
 	cl := newMinimalControlLoop(t)
 
-	agents := []*FleetNode{
-		{ID: "a1", Backend: "acp", Status: FleetNodeStatusRunning},
-		{ID: "a2", Backend: "acp", Status: FleetNodeStatusIdle},
-		{ID: "a3", Backend: "ollama", Status: FleetNodeStatusIdle},
+	agents := []*fleetregistry.FleetNode{
+		{ID: "a1", Backend: "acp", Status: fleetregistry.FleetNodeStatusRunning},
+		{ID: "a2", Backend: "acp", Status: fleetregistry.FleetNodeStatusIdle},
+		{ID: "a3", Backend: "ollama", Status: fleetregistry.FleetNodeStatusIdle},
 	}
 
 	t.Run("PrefersIdle", func(t *testing.T) {
@@ -1492,8 +1493,8 @@ func TestControlLoop_FindAgentByBackend(t *testing.T) {
 	})
 
 	t.Run("FallsBackToRunning", func(t *testing.T) {
-		runningAgents := []*FleetNode{
-			{ID: "a1", Backend: "acp", Status: FleetNodeStatusRunning},
+		runningAgents := []*fleetregistry.FleetNode{
+			{ID: "a1", Backend: "acp", Status: fleetregistry.FleetNodeStatusRunning},
 		}
 		id, backend := cl.findFleetNodeByBackend("acp", runningAgents)
 		if id != "a1" {
@@ -1521,10 +1522,10 @@ func TestControlLoop_FindAgentWithPersistentSessions(t *testing.T) {
 		"acp": {PersistentSessions: true},
 	}
 
-	agents := []*FleetNode{
-		{ID: "a1", Backend: "acp", Status: FleetNodeStatusRunning},
-		{ID: "a2", Backend: "acp", Status: FleetNodeStatusIdle},
-		{ID: "a3", Backend: "ollama", Status: FleetNodeStatusIdle},
+	agents := []*fleetregistry.FleetNode{
+		{ID: "a1", Backend: "acp", Status: fleetregistry.FleetNodeStatusRunning},
+		{ID: "a2", Backend: "acp", Status: fleetregistry.FleetNodeStatusIdle},
+		{ID: "a3", Backend: "ollama", Status: fleetregistry.FleetNodeStatusIdle},
 	}
 
 	t.Run("PrefersIdleWithPersistentSessions", func(t *testing.T) {
@@ -1548,8 +1549,8 @@ func TestControlLoop_FindAgentWithPersistentSessions(t *testing.T) {
 	})
 
 	t.Run("FallbackToRunning", func(t *testing.T) {
-		runningOnly := []*FleetNode{
-			{ID: "a1", Backend: "acp", Status: FleetNodeStatusRunning},
+		runningOnly := []*fleetregistry.FleetNode{
+			{ID: "a1", Backend: "acp", Status: fleetregistry.FleetNodeStatusRunning},
 		}
 		id, backend := cl.findAgentWithPersistentSessions(runningOnly, backendCaps)
 		if id != "a1" {
@@ -1567,9 +1568,9 @@ func TestControlLoop_FindBestAvailableAgent(t *testing.T) {
 	cl := newMinimalControlLoop(t)
 
 	t.Run("PrefersIdle", func(t *testing.T) {
-		agents := []*FleetNode{
-			{ID: "a1", Backend: "acp", Status: FleetNodeStatusRunning},
-			{ID: "a2", Backend: "acp", Status: FleetNodeStatusIdle},
+		agents := []*fleetregistry.FleetNode{
+			{ID: "a1", Backend: "acp", Status: fleetregistry.FleetNodeStatusRunning},
+			{ID: "a2", Backend: "acp", Status: fleetregistry.FleetNodeStatusIdle},
 		}
 		id, backend := cl.findBestAvailableFleetNode(agents)
 		if id != "a2" {
@@ -1581,8 +1582,8 @@ func TestControlLoop_FindBestAvailableAgent(t *testing.T) {
 	})
 
 	t.Run("FallbackToRunning", func(t *testing.T) {
-		agents := []*FleetNode{
-			{ID: "a1", Backend: "acp", Status: FleetNodeStatusRunning},
+		agents := []*fleetregistry.FleetNode{
+			{ID: "a1", Backend: "acp", Status: fleetregistry.FleetNodeStatusRunning},
 		}
 		id, _ := cl.findBestAvailableFleetNode(agents)
 		if id != "a1" {
@@ -1814,7 +1815,7 @@ func TestAgentRegistry_RemoveAgent_NotFound(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for nonexistent agent")
 	}
-	var notFound *FleetNodeNotFoundError
+	var notFound *fleetregistry.FleetNodeNotFoundError
 	if !errors.As(err, &notFound) {
 		t.Fatalf("expected *FleetNodeNotFoundError, got %T: %v", err, err)
 	}
@@ -1955,14 +1956,14 @@ func TestAgentRegistry_UpdateAgent_Success(t *testing.T) {
 	reg := NewInMemoryFleetRegistry()
 	ctx := context.Background()
 
-	agent := &FleetNode{
+	agent := &fleetregistry.FleetNode{
 		ID:       "update-1",
 		TenantID: "tenant-upd",
 		Name:     "update-agent",
 		Host:     "localhost",
 		Backend:  "acp",
 		NodeType: "worker",
-		Status:   FleetNodeStatusIdle,
+		Status:   fleetregistry.FleetNodeStatusIdle,
 		Version:  0,
 	}
 	if err := reg.RegisterFleetNode(ctx, agent); err != nil {
@@ -1970,7 +1971,7 @@ func TestAgentRegistry_UpdateAgent_Success(t *testing.T) {
 	}
 
 	// UpdateFleetNode must use Version=0 to match the stored version.
-	agent.Status = FleetNodeStatusRunning
+	agent.Status = fleetregistry.FleetNodeStatusRunning
 	if err := reg.UpdateFleetNode(ctx, agent); err != nil {
 		t.Fatalf("UpdateFleetNode: %v", err)
 	}
@@ -1979,7 +1980,7 @@ func TestAgentRegistry_UpdateAgent_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetFleetNode: %v", err)
 	}
-	if got.Status != FleetNodeStatusRunning {
+	if got.Status != fleetregistry.FleetNodeStatusRunning {
 		t.Errorf("status = %q, want Running", got.Status)
 	}
 }
@@ -1990,14 +1991,14 @@ func TestAgentRegistry_UpdateAgent_VersionConflict(t *testing.T) {
 	reg := NewInMemoryFleetRegistry()
 	ctx := context.Background()
 
-	agent := &FleetNode{
+	agent := &fleetregistry.FleetNode{
 		ID:       "conflict-1",
 		TenantID: "tenant-conflict",
 		Name:     "conflict-agent",
 		Host:     "localhost",
 		Backend:  "acp",
 		NodeType: "worker",
-		Status:   FleetNodeStatusIdle,
+		Status:   fleetregistry.FleetNodeStatusIdle,
 		Version:  0,
 	}
 	if err := reg.RegisterFleetNode(ctx, agent); err != nil {
@@ -2010,7 +2011,7 @@ func TestAgentRegistry_UpdateAgent_VersionConflict(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for version conflict")
 	}
-	if !errors.Is(err, ErrFleetRegistryInvalidInput) {
+	if !errors.Is(err, fleetregistry.ErrFleetRegistryInvalidInput) {
 		t.Errorf("expected ErrFleetRegistryInvalidInput, got %v", err)
 	}
 }
@@ -2023,7 +2024,7 @@ func TestAgentRegistry_UpdateAgent_NilAgent(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for nil agent")
 	}
-	if !errors.Is(err, ErrFleetRegistryInvalidInput) {
+	if !errors.Is(err, fleetregistry.ErrFleetRegistryInvalidInput) {
 		t.Errorf("expected ErrFleetRegistryInvalidInput, got %v", err)
 	}
 }
@@ -2032,7 +2033,7 @@ func TestAgentRegistry_UpdateAgent_NotFound(t *testing.T) {
 	t.Parallel()
 
 	reg := NewInMemoryFleetRegistry()
-	err := reg.UpdateFleetNode(context.Background(), &FleetNode{
+	err := reg.UpdateFleetNode(context.Background(), &fleetregistry.FleetNode{
 		ID:       "ghost-agent",
 		TenantID: "tenant-ghost",
 		Version:  0,
@@ -2040,7 +2041,7 @@ func TestAgentRegistry_UpdateAgent_NotFound(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for non-existent agent")
 	}
-	if !errors.Is(err, ErrFleetNodeNotFound) {
+	if !errors.Is(err, fleetregistry.ErrFleetNodeNotFound) {
 		t.Errorf("expected ErrFleetNodeNotFound, got %v", err)
 	}
 }
@@ -2057,7 +2058,7 @@ func TestAgentRegistry_ListAgents_EmptyTenantID(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for empty tenantID")
 	}
-	if !errors.Is(err, ErrFleetRegistryInvalidInput) {
+	if !errors.Is(err, fleetregistry.ErrFleetRegistryInvalidInput) {
 		t.Errorf("expected ErrFleetRegistryInvalidInput, got %v", err)
 	}
 }
@@ -2073,14 +2074,14 @@ func TestAgentRegistry_DeleteTenantAgents(t *testing.T) {
 	ctx := context.Background()
 
 	for i := 0; i < 3; i++ {
-		if err := reg.RegisterFleetNode(ctx, &FleetNode{
+		if err := reg.RegisterFleetNode(ctx, &fleetregistry.FleetNode{
 			ID:       "del-" + itoa(i),
 			TenantID: "tenant-del",
 			Name:     "agent-del-" + itoa(i),
 			Host:     "h",
 			Backend:  "acp",
 			NodeType: "worker",
-			Status:   FleetNodeStatusIdle,
+			Status:   fleetregistry.FleetNodeStatusIdle,
 		}); err != nil {
 			t.Fatalf("RegisterFleetNode: %v", err)
 		}
@@ -2107,7 +2108,7 @@ func TestAgentRegistry_DeleteTenantAgents_EmptyTenantID(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for empty tenantID")
 	}
-	if !errors.Is(err, ErrFleetRegistryInvalidInput) {
+	if !errors.Is(err, fleetregistry.ErrFleetRegistryInvalidInput) {
 		t.Errorf("expected ErrFleetRegistryInvalidInput, got %v", err)
 	}
 }
@@ -2122,14 +2123,14 @@ func TestAgentRegistry_Heartbeat_Success(t *testing.T) {
 	reg := NewInMemoryFleetRegistry()
 	ctx := context.Background()
 
-	if err := reg.RegisterFleetNode(ctx, &FleetNode{
+	if err := reg.RegisterFleetNode(ctx, &fleetregistry.FleetNode{
 		ID:       "hb-1",
 		TenantID: "tenant-hb",
 		Name:     "hb-agent",
 		Host:     "h",
 		Backend:  "acp",
 		NodeType: "worker",
-		Status:   FleetNodeStatusIdle,
+		Status:   fleetregistry.FleetNodeStatusIdle,
 	}); err != nil {
 		t.Fatalf("RegisterFleetNode: %v", err)
 	}
@@ -2142,7 +2143,7 @@ func TestAgentRegistry_Heartbeat_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetFleetNode: %v", err)
 	}
-	if got.Status != FleetNodeStatusRunning {
+	if got.Status != fleetregistry.FleetNodeStatusRunning {
 		t.Errorf("status after heartbeat = %q, want Running", got.Status)
 	}
 }
@@ -2155,7 +2156,7 @@ func TestAgentRegistry_Heartbeat_NotFound(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for missing agent")
 	}
-	if !errors.Is(err, ErrFleetNodeNotFound) {
+	if !errors.Is(err, fleetregistry.ErrFleetNodeNotFound) {
 		t.Errorf("expected ErrFleetNodeNotFound, got %v", err)
 	}
 }
@@ -2668,7 +2669,7 @@ func TestOrchestrator_AgentHeartbeat_NotFound(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for missing agent")
 	}
-	if !errors.Is(err, ErrFleetNodeNotFound) {
+	if !errors.Is(err, fleetregistry.ErrFleetNodeNotFound) {
 		t.Errorf("expected ErrFleetNodeNotFound, got %v", err)
 	}
 }
@@ -3324,7 +3325,7 @@ func TestAgentRegistry_GetAgent_EmptyAgentID(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for empty agentID")
 	}
-	if !errors.Is(err, ErrFleetRegistryInvalidInput) {
+	if !errors.Is(err, fleetregistry.ErrFleetRegistryInvalidInput) {
 		t.Errorf("expected ErrFleetRegistryInvalidInput, got %v", err)
 	}
 }
@@ -3337,7 +3338,7 @@ func TestAgentRegistry_RemoveAgent_EmptyTenantID(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for empty tenantID")
 	}
-	if !errors.Is(err, ErrFleetRegistryInvalidInput) {
+	if !errors.Is(err, fleetregistry.ErrFleetRegistryInvalidInput) {
 		t.Errorf("expected ErrFleetRegistryInvalidInput, got %v", err)
 	}
 }
@@ -3745,10 +3746,10 @@ func TestAgentRegistry_ListAgents_WithFilters(t *testing.T) {
 	reg := NewInMemoryFleetRegistry()
 	ctx := context.Background()
 
-	agents := []*FleetNode{
-		{ID: "ar-fil-1", TenantID: "t-filter", Name: "alpha", Host: "host-a", NodeType: "worker", Backend: "acp", Status: FleetNodeStatusRunning},
-		{ID: "ar-fil-2", TenantID: "t-filter", Name: "beta", Host: "host-b", NodeType: "lead", Backend: "ollama", Status: FleetNodeStatusIdle},
-		{ID: "ar-fil-3", TenantID: "t-filter", Name: "gamma", Host: "host-a", NodeType: "worker", Backend: "acp", Status: FleetNodeStatusRunning, Model: "gpt4"},
+	agents := []*fleetregistry.FleetNode{
+		{ID: "ar-fil-1", TenantID: "t-filter", Name: "alpha", Host: "host-a", NodeType: "worker", Backend: "acp", Status: fleetregistry.FleetNodeStatusRunning},
+		{ID: "ar-fil-2", TenantID: "t-filter", Name: "beta", Host: "host-b", NodeType: "lead", Backend: "ollama", Status: fleetregistry.FleetNodeStatusIdle},
+		{ID: "ar-fil-3", TenantID: "t-filter", Name: "gamma", Host: "host-a", NodeType: "worker", Backend: "acp", Status: fleetregistry.FleetNodeStatusRunning, Model: "gpt4"},
 	}
 	for _, a := range agents {
 		if err := reg.RegisterFleetNode(ctx, a); err != nil {
@@ -3757,7 +3758,7 @@ func TestAgentRegistry_ListAgents_WithFilters(t *testing.T) {
 	}
 
 	t.Run("FilterByHost", func(t *testing.T) {
-		results, err := reg.ListFleetNodes(ctx, "t-filter", &FleetNodeFilter{Host: "host-a"})
+		results, err := reg.ListFleetNodes(ctx, "t-filter", &fleetregistry.FleetNodeFilter{Host: "host-a"})
 		if err != nil {
 			t.Fatalf("ListFleetNodes: %v", err)
 		}
@@ -3772,7 +3773,7 @@ func TestAgentRegistry_ListAgents_WithFilters(t *testing.T) {
 	})
 
 	t.Run("FilterByStatus", func(t *testing.T) {
-		results, err := reg.ListFleetNodes(ctx, "t-filter", &FleetNodeFilter{Status: FleetNodeStatusIdle})
+		results, err := reg.ListFleetNodes(ctx, "t-filter", &fleetregistry.FleetNodeFilter{Status: fleetregistry.FleetNodeStatusIdle})
 		if err != nil {
 			t.Fatalf("ListFleetNodes: %v", err)
 		}
@@ -3782,7 +3783,7 @@ func TestAgentRegistry_ListAgents_WithFilters(t *testing.T) {
 	})
 
 	t.Run("FilterByBackend", func(t *testing.T) {
-		results, err := reg.ListFleetNodes(ctx, "t-filter", &FleetNodeFilter{Backend: "ollama"})
+		results, err := reg.ListFleetNodes(ctx, "t-filter", &fleetregistry.FleetNodeFilter{Backend: "ollama"})
 		if err != nil {
 			t.Fatalf("ListFleetNodes: %v", err)
 		}
@@ -3792,7 +3793,7 @@ func TestAgentRegistry_ListAgents_WithFilters(t *testing.T) {
 	})
 
 	t.Run("FilterByModel", func(t *testing.T) {
-		results, err := reg.ListFleetNodes(ctx, "t-filter", &FleetNodeFilter{Model: "gpt4"})
+		results, err := reg.ListFleetNodes(ctx, "t-filter", &fleetregistry.FleetNodeFilter{Model: "gpt4"})
 		if err != nil {
 			t.Fatalf("ListFleetNodes: %v", err)
 		}
@@ -3802,7 +3803,7 @@ func TestAgentRegistry_ListAgents_WithFilters(t *testing.T) {
 	})
 
 	t.Run("FilterByAgentType", func(t *testing.T) {
-		results, err := reg.ListFleetNodes(ctx, "t-filter", &FleetNodeFilter{NodeType: "lead"})
+		results, err := reg.ListFleetNodes(ctx, "t-filter", &fleetregistry.FleetNodeFilter{NodeType: "lead"})
 		if err != nil {
 			t.Fatalf("ListFleetNodes: %v", err)
 		}
@@ -3812,7 +3813,7 @@ func TestAgentRegistry_ListAgents_WithFilters(t *testing.T) {
 	})
 
 	t.Run("FilterByLimit", func(t *testing.T) {
-		results, err := reg.ListFleetNodes(ctx, "t-filter", &FleetNodeFilter{Limit: 1})
+		results, err := reg.ListFleetNodes(ctx, "t-filter", &fleetregistry.FleetNodeFilter{Limit: 1})
 		if err != nil {
 			t.Fatalf("ListFleetNodes: %v", err)
 		}
@@ -3834,36 +3835,36 @@ func TestAgentRegistry_EmptyArgument(t *testing.T) {
 
 	tests := []struct {
 		name string
-		call func(ctx context.Context, reg FleetRegistry) error
+		call func(ctx context.Context, reg fleetregistry.FleetRegistry) error
 	}{
 		{
 			name: "RemoveFleetNode empty agentID",
-			call: func(ctx context.Context, reg FleetRegistry) error {
+			call: func(ctx context.Context, reg fleetregistry.FleetRegistry) error {
 				return reg.RemoveFleetNode(ctx, "t-rem", "")
 			},
 		},
 		{
 			name: "Heartbeat empty tenantID",
-			call: func(ctx context.Context, reg FleetRegistry) error {
+			call: func(ctx context.Context, reg fleetregistry.FleetRegistry) error {
 				return reg.Heartbeat(ctx, "", "agent-x", nil)
 			},
 		},
 		{
 			name: "Heartbeat empty agentID",
-			call: func(ctx context.Context, reg FleetRegistry) error {
+			call: func(ctx context.Context, reg fleetregistry.FleetRegistry) error {
 				return reg.Heartbeat(ctx, "t-hb", "", nil)
 			},
 		},
 		{
 			name: "UpdateFleetNode empty ID",
-			call: func(ctx context.Context, reg FleetRegistry) error {
-				return reg.UpdateFleetNode(ctx, &FleetNode{ID: "", TenantID: "t1"})
+			call: func(ctx context.Context, reg fleetregistry.FleetRegistry) error {
+				return reg.UpdateFleetNode(ctx, &fleetregistry.FleetNode{ID: "", TenantID: "t1"})
 			},
 		},
 		{
 			name: "UpdateFleetNode empty tenantID",
-			call: func(ctx context.Context, reg FleetRegistry) error {
-				return reg.UpdateFleetNode(ctx, &FleetNode{ID: "agent-1", TenantID: ""})
+			call: func(ctx context.Context, reg fleetregistry.FleetRegistry) error {
+				return reg.UpdateFleetNode(ctx, &fleetregistry.FleetNode{ID: "agent-1", TenantID: ""})
 			},
 		},
 	}
@@ -3872,7 +3873,7 @@ func TestAgentRegistry_EmptyArgument(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			err := tt.call(context.Background(), NewInMemoryFleetRegistry())
-			if !errors.Is(err, ErrFleetRegistryInvalidInput) {
+			if !errors.Is(err, fleetregistry.ErrFleetRegistryInvalidInput) {
 				t.Fatalf("expected ErrFleetRegistryInvalidInput, got %v", err)
 			}
 		})
@@ -4793,14 +4794,14 @@ func TestAgentRegistry_RegisterAgent_Duplicate(t *testing.T) {
 	reg := NewInMemoryFleetRegistry()
 	ctx := context.Background()
 
-	a := &FleetNode{
+	a := &fleetregistry.FleetNode{
 		ID:       "dup-agent-1",
 		TenantID: "t-dup",
 		Name:     "dup-agent",
 		Host:     "host-x",
 		NodeType: "worker",
 		Backend:  "acp",
-		Status:   FleetNodeStatusRegistered,
+		Status:   fleetregistry.FleetNodeStatusRegistered,
 	}
 	if err := reg.RegisterFleetNode(ctx, a); err != nil {
 		t.Fatalf("RegisterFleetNode first: %v", err)
@@ -4809,7 +4810,7 @@ func TestAgentRegistry_RegisterAgent_Duplicate(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for duplicate agent")
 	}
-	if !errors.Is(err, ErrFleetNodeAlreadyExists) {
+	if !errors.Is(err, fleetregistry.ErrFleetNodeAlreadyExists) {
 		t.Errorf("expected ErrFleetNodeAlreadyExists, got %v", err)
 	}
 }
@@ -4941,8 +4942,8 @@ func TestNewExecContainerRuntime_Default(t *testing.T) {
 func TestAgentRegistration_EffectiveKind_NilReceiver(t *testing.T) {
 	t.Parallel()
 
-	var a *FleetNode
-	if kind := a.EffectiveKind(); kind != FleetNodeKindExternal {
+	var a *fleetregistry.FleetNode
+	if kind := a.EffectiveKind(); kind != fleetregistry.FleetNodeKindExternal {
 		t.Errorf("expected FleetNodeKindExternal for nil, got %s", kind)
 	}
 }
@@ -6236,7 +6237,7 @@ func TestOrchestrator_RegisterAgent_ValidateTenantFail(t *testing.T) {
 	t.Parallel()
 	impl := newGuardedService(t)
 	impl.SetFleetRegistry(NewInMemoryFleetRegistry())
-	_, err := impl.RegisterFleetNode(context.Background(), &RegisterFleetNodeRequest{
+	_, err := impl.RegisterFleetNode(context.Background(), &fleetregistry.RegisterFleetNodeRequest{
 		Name: "a", Host: "h:9090", NodeType: "worker",
 	})
 	if err == nil {

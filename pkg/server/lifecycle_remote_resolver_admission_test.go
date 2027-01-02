@@ -112,7 +112,7 @@ func TestRemoteResolver_ASpawnWhoseJobHoldsASlotIsJudgedOnHealth(t *testing.T) {
 	full.MaxConcurrentJobs = 1
 	pool := balancingPool(map[string]int{"vs03:9091": 1}, full)
 	slots := orchestration.JobSlotHosts{"vs03:9091": {}}
-	got, constraint, refusals := pool.chooseDaemon([]*orchestration.FleetNode{full}, "codex", "agent-03", false, "", "", slots, true)
+	got, constraint, refusals := pool.chooseDaemon([]*fleetregistry.FleetNode{full}, "codex", "agent-03", false, "", "", slots, true)
 	if got != full || constraint != "" || refusals != nil {
 		t.Fatalf("chooseDaemon = (%v, %q, %+v), want the job's healthy agent at its width", got, constraint, refusals)
 	}
@@ -120,7 +120,7 @@ func TestRemoteResolver_ASpawnWhoseJobHoldsASlotIsJudgedOnHealth(t *testing.T) {
 	unmeasured := seenAgo("agent-05", "vs05:9091", time.Second)
 	unmeasured.HostMetrics = nil
 	slots = orchestration.JobSlotHosts{"vs05:9091": {}}
-	got, constraint, refusals = pool.chooseDaemon([]*orchestration.FleetNode{unmeasured}, "codex", "agent-05", false, "", "", slots, true)
+	got, constraint, refusals = pool.chooseDaemon([]*fleetregistry.FleetNode{unmeasured}, "codex", "agent-05", false, "", "", slots, true)
 	if got != nil || constraint != "capacity" || len(refusals) != 1 || refusals[0].Health != orchestration.FleetNodeHealthUnmeasured {
 		t.Fatalf("chooseDaemon = (%v, %q, %+v), want the job's unmeasured agent refused", got, constraint, refusals)
 	}
@@ -133,7 +133,7 @@ func TestRemoteResolver_AnAffinityAloneDoesNotBypassCapacity(t *testing.T) {
 	full := seenAgo("agent-03", "vs03:9091", time.Second)
 	full.MaxConcurrentJobs = 1
 	pool := balancingPool(map[string]int{"vs03:9091": 1}, full)
-	got, constraint, refusals := pool.chooseDaemon([]*orchestration.FleetNode{full}, "codex", "agent-03", false, "", "", nil, true)
+	got, constraint, refusals := pool.chooseDaemon([]*fleetregistry.FleetNode{full}, "codex", "agent-03", false, "", "", nil, true)
 	if got != nil || constraint != "capacity" || len(refusals) != 1 || refusals[0].Reason != orchestration.FleetAdmissionAtWidth {
 		t.Fatalf("chooseDaemon = (%v, %q, %+v), want the full agent refused at its width", got, constraint, refusals)
 	}
@@ -160,7 +160,7 @@ func TestRemoteResolver_SelectionWithoutPlacementIsNotAdmitted(t *testing.T) {
 	agent := seenAgo("agent-02", "vs02:9091", time.Second)
 	agent.HostMetrics = nil
 	pool := balancingPool(map[string]int{}, agent)
-	if got, constraint := pool.pickDaemon([]*orchestration.FleetNode{agent}, "codex", "", false, ""); got != agent {
+	if got, constraint := pool.pickDaemon([]*fleetregistry.FleetNode{agent}, "codex", "", false, ""); got != agent {
 		t.Fatalf("pickDaemon = (%v, %q), want the agent", got, constraint)
 	}
 }
@@ -168,11 +168,11 @@ func TestRemoteResolver_SelectionWithoutPlacementIsNotAdmitted(t *testing.T) {
 func TestRemoteResolver_TheEmbeddedAgentIsMeasuredByThisHost(t *testing.T) {
 	t.Parallel()
 	embedded := onlineDaemon("embedded", "agent-04", "codex")
-	embedded.Kind = orchestration.FleetNodeKindEmbedded
+	embedded.Kind = fleetregistry.FleetNodeKindEmbedded
 	pool := balancingPool(map[string]int{})
 	ctx := context.Background()
 
-	regs := pool.measureEmbedded(ctx, []*orchestration.FleetNode{embedded})
+	regs := pool.measureEmbedded(ctx, []*fleetregistry.FleetNode{embedded})
 	if got, _, refusals := pool.chooseDaemon(regs, "codex", "", false, "", "", nil, true); got != nil || len(refusals) != 1 {
 		t.Fatalf("chooseDaemon without a sampler = (%v, %+v), want the unmeasured embedded agent refused", got, refusals)
 	}
@@ -180,7 +180,7 @@ func TestRemoteResolver_TheEmbeddedAgentIsMeasuredByThisHost(t *testing.T) {
 	pool.embeddedMetrics = func(context.Context) *fleetregistry.HostMetrics {
 		return roomyHostMetrics(placementClock)
 	}
-	regs = pool.measureEmbedded(ctx, []*orchestration.FleetNode{embedded, nil})
+	regs = pool.measureEmbedded(ctx, []*fleetregistry.FleetNode{embedded, nil})
 	got, constraint, _ := pool.chooseDaemon(regs, "codex", "", false, "", "", nil, true)
 	if got == nil || got.ID != embedded.ID {
 		t.Fatalf("chooseDaemon with a sampler = (%v, %q), want the embedded agent", got, constraint)
@@ -196,7 +196,7 @@ func TestRemoteResolver_PlacementRecalibratesTheJobProfile(t *testing.T) {
 	// 25% of 16 cores and 16 GiB in use across 8 jobs: half a core, 2 GiB.
 	agent := seenAgo("agent-02", "vs02:9091", time.Second)
 	pool := balancingPool(map[string]int{"vs02:9091": 8}, agent)
-	if got, _, _ := pool.chooseDaemon([]*orchestration.FleetNode{agent}, "codex", "", false, "", "", nil, true); got != agent {
+	if got, _, _ := pool.chooseDaemon([]*fleetregistry.FleetNode{agent}, "codex", "", false, "", "", nil, true); got != agent {
 		t.Fatalf("chooseDaemon = %v, want the agent", got)
 	}
 	profile := pool.admission.Profile()
@@ -213,7 +213,7 @@ func TestRemoteResolver_RecalibrationSkipsAHostPlacedOnSinceItsSample(t *testing
 	agent := seenAgo("agent-02", "vs02:9091", time.Second)
 	pool := balancingPool(map[string]int{"vs02:9091": 8}, agent)
 	pool.placements = map[string][]time.Time{agent.Host: {placementClock}}
-	if got, _, _ := pool.chooseDaemon([]*orchestration.FleetNode{agent}, "codex", "", false, "", "", nil, true); got != agent {
+	if got, _, _ := pool.chooseDaemon([]*fleetregistry.FleetNode{agent}, "codex", "", false, "", "", nil, true); got != agent {
 		t.Fatalf("chooseDaemon = %v, want the agent", got)
 	}
 	if profile := pool.admission.Profile(); profile.Measured {
@@ -223,7 +223,7 @@ func TestRemoteResolver_RecalibrationSkipsAHostPlacedOnSinceItsSample(t *testing
 
 func TestRemoteResolver_AdmissionUnavailableRefusesEveryAgent(t *testing.T) {
 	t.Parallel()
-	agents := []*orchestration.FleetNode{
+	agents := []*fleetregistry.FleetNode{
 		seenAgo("agent-02", "vs02:9091", time.Second),
 		seenAgo("agent-03", "vs03:9091", time.Second),
 	}
