@@ -116,16 +116,15 @@ func newPagedRoleStoreService(t *testing.T, tenantID string, count int) (QuicBaa
 // itself: the double must actually hide the role, or every test below would
 // pass against the list-and-filter this change removed.
 func TestRoleStore_PagingDoubleHidesRolesPastTheFirstPage(t *testing.T) {
-	svc, ctx, _ := newPagedRoleStoreService(t, "tenant-paged", 150)
+	_, ctx, storage := newPagedRoleStoreService(t, "tenant-paged", 150)
 
-	listResp, err := svc.ListAuthRoles(ctx, &AuthListRolesRequest{})
+	page, err := (&qrdbPagedRoleStorage{RoleStorage: storage}).ListRoles(ctx, "tenant-paged", iam.ListOptions{})
 	require.NoError(t, err)
-	require.NotNil(t, listResp)
-	assert.Len(t, listResp.Roles, qrdbDefaultPageSize, "an unset limit must yield one page, as qrdb does")
+	assert.Len(t, page, qrdbDefaultPageSize, "an unset limit must yield one page, as qrdb does")
 
-	seen := make(map[string]struct{}, len(listResp.Roles))
-	for _, role := range listResp.Roles {
-		seen[role.RoleName] = struct{}{}
+	seen := make(map[string]struct{}, len(page))
+	for _, role := range page {
+		seen[role.Name] = struct{}{}
 	}
 	assert.NotContains(t, seen, roleName(140),
 		"the fixture is void unless the page genuinely hides the role the tests below resolve")
