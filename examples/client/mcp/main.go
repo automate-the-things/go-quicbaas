@@ -489,15 +489,13 @@ func main() {
 	}
 	fmt.Println()
 
-	// Step 7: Invoke cluster status tool.
-	fmt.Println("Step 7: Invoking cluster status tool...")
-	clusterResult, err := client.CallTool("quicbaas_cluster_status", map[string]interface{}{
-		"includeDetails": true,
-	})
+	// Step 7: Invoke go-qrdb's peers tool, which lists each shard's members and leader.
+	fmt.Println("Step 7: Invoking cluster peers tool...")
+	clusterResult, err := client.CallTool("qrdb_peers", map[string]interface{}{})
 	if err != nil {
-		log.Printf("  Warning: Cluster status failed: %v", err)
+		log.Printf("  Warning: Cluster peers failed: %v", err)
 	} else {
-		displayToolResult("Cluster Status", clusterResult)
+		displayToolResult("Cluster Peers", clusterResult)
 	}
 	fmt.Println()
 

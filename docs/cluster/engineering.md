@@ -11,18 +11,19 @@
 | Raft mTLS sources (`raft` build tag) | `pkg/server/qrdb_node_cluster.go` |
 | Client CA exchange between members | `pkg/server/cluster_client_cas.go` |
 | Development cluster | `pkg/server/devcluster`, `pkg/config/devcluster.go` |
-| Service calls | `pkg/service/quicbaas.go` |
+| Replace, migrate and upgrade calls | `pkg/service/quicbaas.go` |
 | REST | `pkg/api/rest/handlers_cluster.go` |
-| gRPC | `pkg/api/grpc/server_cluster.go`, `server_operations.go` |
-| SDK | `sdk/go/client/cluster`, `sdk/go/client/operations`, `sdk/go/qrdb_cluster.go` |
+| gRPC | `pkg/api/grpc/server_operations.go` |
+| SDK | `sdk/go/client/operations`, `sdk/go/qrdb_cluster.go`, `sdk/go/qrdbcluster` |
+| SDK cluster client on REST, QUIC and MCP | `sdk/go/transport/rest/qrdb_cluster_client.go`, `sdk/go/transport/mcp/qrdb_cluster_client.go`, `sdk/go/transport/internal/qrdbclusterwire` |
 | CLI | `cmd/quicbaas`, `cmd/quicbaasd` |
 
 ## Invariants
 
 - One embedded node per process.
 - A member is `<node ID>=<host:port>`. A shard ID or node ID of zero is refused.
-- `AddNode` and `RemoveNode` change one shard. A cluster with several shards
-  needs one call for each shard.
+- `AddReplica` and `RemoveReplica` change one shard. A cluster with several
+  shards needs one call for each shard.
 - Every multi-member cluster uses mTLS and member identities.
 - No default binds every interface for Raft: see
   [Raft addresses](architecture.md#raft-addresses).
@@ -51,20 +52,20 @@ production.
 - A failed node start returns `QRDBNodeError` with the stage that failed.
 - An advertised address without a host is refused with
   `RaftAdvertisedHostError`.
-- Creating a shard returns not implemented. Rebalance progress returns not
-  found.
+- The SDK's `QRDBCluster().Membership` returns `ShardNotFoundError`,
+  `NoLeaderError` or `LeaderEndpointUnknownError` (`sdk/go/qrdbcluster`).
 
 ## Persistence
 
-Cluster state is in go-qrdb. Migrate, replace and upgrade jobs of the
-`Operations` service are in process memory and are lost on restart.
+Cluster state is in go-qrdb. The `Operations` service stores nothing: migrate,
+replace and upgrade are refused as not implemented, and no job is recorded.
 
 ## Observability
 
 `/api/v1/health/live` and `/api/v1/health/ready` answer without credentials.
 `/metrics` serves Prometheus metrics. No metric reports the leader, node health
-or replication lag: read those from `quicbaas cluster status` and from the
-go-qrdb node.
+or replication lag: read the leader from `quicbaas cluster status` and the rest
+from the go-qrdb node.
 
 ## Tests
 

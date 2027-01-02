@@ -50,7 +50,7 @@ The commands of the `quicbaas` client are in the [command reference](cli.md#comm
 
 | Service | What it does | Pages |
 |---------|--------------|-------|
-| Cluster | Nodes, shards, rebalance. Migration, node replacement and upgrade are not implemented; they refuse every valid request | [operations](../cluster/api.md), [commands](../cluster/cli.md), [guide](../cluster/user.md) |
+| Cluster | Membership and rebalance (served by go-qrdb). Migration, [node replacement](../cluster/user.md#replace-a-failed-node) and upgrade are not implemented; they refuse every valid request | [operations](../cluster/api.md), [commands](../cluster/cli.md), [guide](../cluster/user.md) |
 | Health and metrics | Health, liveness, readiness | [operations](../observability/api.md), [commands](../observability/cli.md), [guide](../observability/user.md) |
 | Cache | Statistics, configuration, invalidation | [operations](../cache/api.md), [commands](../cache/cli.md), [guide](../cache/user.md) |
 | Backup | Create, list, restore, delete, verify | [operations](../backup-restore/api.md), [commands](../backup-restore/cli.md), [guide](../backup-restore/user.md) |
@@ -98,7 +98,7 @@ The Go SDK groups the services by area. IAM, for example, is reached with `Ident
 
 ## Call the services from an AI assistant
 
-The MCP server offers operations as tools. Each call is authorized against the permission of its tool, and a tool without a permission mapping is refused. See [connecting an assistant](../mcp-server/user.md#connecting-an-assistant) and the [tool list by category](../mcp-server/api.md#available-tools).
+The MCP server offers operations as tools. Each call is authorized against the permission of its tool, and a tool without a permission mapping is refused. See [connecting an assistant](../mcp-server/user.md#connect-an-assistant) and the [tool list by category](../mcp-server/api.md#available-tools).
 
 ## Source files
 

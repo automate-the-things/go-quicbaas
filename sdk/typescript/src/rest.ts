@@ -271,10 +271,6 @@ import type {
 } from './xkms.js';
 import type {
   ClusterNodesClient,
-  ListClusterNodesResponse,
-  AddNodeRequest,
-  AddNodeResponse,
-  RemoveNodeResponse,
   ReplaceNodeRequest,
   ReplaceNodeResponse,
 } from './cluster_nodes.js';
@@ -571,12 +567,11 @@ import type {
   BootstrapBundleRequest,
   BootstrapBundleResponse,
   ClusterStatusResponse,
-  ClusterLeaderResponse,
-  ShardLeaderResponse,
-  RebalanceRequest,
-  RebalanceResponse,
-  RebalanceStatusResponse,
-  RebalancePlanResponse,
+  ClusterPeersResponse,
+  ClusterTopologyResponse,
+  ClusterAddMemberRequest,
+  ClusterRemoveMemberRequest,
+  ClusterMembershipResponse,
   MigrationRequest,
   MigrationResponse,
   MigrationStatusResponse,
@@ -651,6 +646,7 @@ import {
   SSHUnavailableError,
   SSHServerError,
   SSHHostMismatchError,
+  QuicBaaSError,
 } from './errors.js';
 import { requireTLSForSOPIN } from './so_pin.js';
 
@@ -6006,40 +6002,14 @@ export class RestPIVClient implements PIVClient {
 }
 
 /**
- * RestClusterNodesClient manages cluster node membership over REST.
- * Distinct from RestClusterClient (client.cluster).
+ * RestClusterNodesClient replaces a node over REST. Membership reads and
+ * replica changes are client.cluster's (go-qrdb's own routes).
  */
 export class RestClusterNodesClient implements ClusterNodesClient {
   private readonly http: FetchHelper;
 
   constructor(baseUrl: string, config: ClientConfig = {}) {
     this.http = newFetchHelper(baseUrl, config);
-  }
-
-  // Maps to GET /api/v1/cluster/nodes/ (the trailing slash is part of the route).
-  async listNodes(): Promise<ListClusterNodesResponse> {
-    return this.http.fetchJSON<ListClusterNodesResponse>('/api/v1/cluster/nodes/');
-  }
-
-  // Maps to POST /api/v1/cluster/nodes/ (the trailing slash is part of the route).
-  async addNode(req: AddNodeRequest): Promise<AddNodeResponse> {
-    return this.http.fetchJSON<AddNodeResponse>('/api/v1/cluster/nodes/', {
-      method: 'POST',
-      body: JSON.stringify(req),
-    });
-  }
-
-  // Maps to GET /api/v1/cluster/nodes/non-leader.
-  async listNonLeaderNodes(): Promise<ListClusterNodesResponse> {
-    return this.http.fetchJSON<ListClusterNodesResponse>('/api/v1/cluster/nodes/non-leader');
-  }
-
-  // Maps to DELETE /api/v1/cluster/nodes/{nodeId}?shard_id= (shard_id is required).
-  async removeNode(nodeId: number, shardId: number): Promise<RemoveNodeResponse> {
-    return this.http.fetchJSON<RemoveNodeResponse>(
-      `/api/v1/cluster/nodes/${encodeURIComponent(String(nodeId))}?shard_id=${encodeURIComponent(String(shardId))}`,
-      { method: 'DELETE' },
-    );
   }
 
   // Maps to PUT /api/v1/cluster/nodes/{nodeId}/replace.
@@ -7044,13 +7014,48 @@ export class RestCeremonyClient implements CeremonyClient {
 }
 
 // ---------------------------------------------------------------------------
-// RestClusterClient — /api/v1/cluster surface.
+// RestClusterClient — go-qrdb's membership routes and /api/v1/cluster/migrate.
 // ---------------------------------------------------------------------------
 
-// RestClusterClient implements ClusterClient against the QuicBaaS Raft cluster
-// REST endpoints. status() issues an authenticated GET so the bearer token is
-// attached via the shared FetchHelper (the same auth path every other
-// authenticated client uses) — a raw fetch() would omit the token and 401.
+// ClusterMembershipReply is a membership reply before it is checked: a failed
+// change says why in message or error.
+type ClusterMembershipReply = Partial<ClusterMembershipResponse> & { message?: string; error?: string };
+
+// requireMembershipIds refuses a shard or replica id that is not a safe
+// integer before the request is sent: JSON.stringify would send an id above
+// 2^53 already rounded, so the change would name another replica.
+function requireMembershipIds(call: string, req: { shard_id: number; replica_id: number }): void {
+  for (const [name, id] of [
+    ['shard_id', req.shard_id],
+    ['replica_id', req.replica_id],
+  ] as const) {
+    if (!Number.isSafeInteger(id)) {
+      throw new QuicBaaSError(`${call}: ${name} must be a safe integer: ${String(id)}`);
+    }
+  }
+}
+
+// requireMembershipOk returns the reply of a membership change that reports
+// success. A missing reply and any status other than ok throw a QuicBaaSError,
+// not an APIError: the HTTP status was a success, and a caller that reads the
+// status of an APIError must not take a change that did not happen as done.
+function requireMembershipOk(
+  call: string,
+  reply: ClusterMembershipReply | null | undefined,
+): ClusterMembershipResponse {
+  if (reply?.status === 'ok') {
+    return { ...reply, status: reply.status };
+  }
+  const reason =
+    reply?.message ||
+    reply?.error ||
+    (reply?.status ? `status ${reply.status}` : 'the reply has no status');
+  throw new QuicBaaSError(`${call} did not happen: the reply did not report success: ${reason}`);
+}
+
+// RestClusterClient implements ClusterClient. Every call goes through the
+// shared FetchHelper, so the bearer token is attached (a raw fetch() would
+// omit it and 401).
 export class RestClusterClient implements ClusterClient {
   private readonly http: FetchHelper;
 
@@ -7058,49 +7063,47 @@ export class RestClusterClient implements ClusterClient {
     this.http = newFetchHelper(baseUrl, config);
   }
 
+  // Maps to GET /status.
   async status(): Promise<ClusterStatusResponse> {
-    return this.http.fetchJSON<ClusterStatusResponse>('/api/v1/cluster/status', {
+    const resp = await this.http.fetchJSON<ClusterStatusResponse>('/status', { method: 'GET' });
+    // A node that hosts no shard encodes a nil Go slice as null.
+    return { ...resp, shards: resp.shards ?? [] };
+  }
+
+  // Maps to GET /peers.
+  async peers(): Promise<ClusterPeersResponse> {
+    const resp = await this.http.fetchJSON<ClusterPeersResponse>('/peers', { method: 'GET' });
+    return {
+      shards: (resp.shards ?? []).map((s) => ({ ...s, peers: s.peers ?? [] })),
+    };
+  }
+
+  // Maps to GET /admin/topology.
+  async topology(): Promise<ClusterTopologyResponse> {
+    const resp = await this.http.fetchJSON<ClusterTopologyResponse>('/admin/topology', {
       method: 'GET',
     });
+    return { ...resp, shards: resp.shards ?? [] };
   }
 
-  // Maps to GET /api/v1/cluster/leader.
-  async leader(): Promise<ClusterLeaderResponse> {
-    return this.http.fetchJSON<ClusterLeaderResponse>('/api/v1/cluster/leader', {
-      method: 'GET',
-    });
-  }
-
-  // Maps to GET /api/v1/cluster/leader/{shardID}.
-  async shardLeader(shardID: number): Promise<ShardLeaderResponse> {
-    return this.http.fetchJSON<ShardLeaderResponse>(
-      `/api/v1/cluster/leader/${encodeURIComponent(String(shardID))}`,
-      { method: 'GET' },
-    );
-  }
-
-  // Maps to POST /api/v1/cluster/rebalance/.
-  async startRebalance(req?: RebalanceRequest): Promise<RebalanceResponse> {
-    return this.http.fetchJSON<RebalanceResponse>('/api/v1/cluster/rebalance/', {
+  // Maps to POST /membership/add.
+  async addMember(req: ClusterAddMemberRequest): Promise<ClusterMembershipResponse> {
+    requireMembershipIds('addMember', req);
+    const resp = await this.http.fetchJSON<ClusterMembershipReply | undefined>('/membership/add', {
       method: 'POST',
-      body: JSON.stringify(req ?? {}),
+      body: JSON.stringify(req),
     });
+    return requireMembershipOk('addMember', resp);
   }
 
-  // Maps to GET /api/v1/cluster/rebalance/status[?operation_id=].
-  async rebalanceStatus(operationID?: string): Promise<RebalanceStatusResponse> {
-    const query = operationID ? `?operation_id=${encodeURIComponent(operationID)}` : '';
-    return this.http.fetchJSON<RebalanceStatusResponse>(
-      `/api/v1/cluster/rebalance/status${query}`,
-      { method: 'GET' },
-    );
-  }
-
-  // Maps to GET /api/v1/cluster/rebalance/plan.
-  async rebalancePlan(): Promise<RebalancePlanResponse> {
-    return this.http.fetchJSON<RebalancePlanResponse>('/api/v1/cluster/rebalance/plan', {
-      method: 'GET',
+  // Maps to POST /membership/remove.
+  async removeMember(req: ClusterRemoveMemberRequest): Promise<ClusterMembershipResponse> {
+    requireMembershipIds('removeMember', req);
+    const resp = await this.http.fetchJSON<ClusterMembershipReply | undefined>('/membership/remove', {
+      method: 'POST',
+      body: JSON.stringify(req),
     });
+    return requireMembershipOk('removeMember', resp);
   }
 
   // Maps to POST /api/v1/cluster/migrate/.
@@ -7125,15 +7128,6 @@ export class RestClusterClient implements ClusterClient {
       `/api/v1/cluster/migrate/?operation_id=${encodeURIComponent(operationID)}`,
       { method: 'DELETE' },
     );
-  }
-
-  // Maps to GET /api/v1/cluster/nodes.
-  async listNodes(): Promise<ListClusterNodesResponse> {
-    const resp = await this.http.fetchJSON<ListClusterNodesResponse>('/api/v1/cluster/nodes', {
-      method: 'GET',
-    });
-    // A nil Go slice encodes as null; callers always get an array.
-    return { ...resp, nodes: resp.nodes ?? [] };
   }
 }
 

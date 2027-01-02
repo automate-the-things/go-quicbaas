@@ -42,6 +42,8 @@ type svcBoostMockTransport struct {
 	shardStateErr    error
 	addMemberErr     error
 	removeMemberErr  error
+	peersResult      *transport.PeersResponse
+	peersErr         error
 	// scanByPrefix makes Scan return only the scanResult keys under the
 	// requested prefix, like the real store. Off by default.
 	scanByPrefix bool
@@ -124,6 +126,9 @@ func (t *svcBoostMockTransport) Status(_ context.Context) (*transport.StatusResp
 	return &transport.StatusResponse{}, nil
 }
 func (t *svcBoostMockTransport) Peers(_ context.Context) (*transport.PeersResponse, error) {
+	if t.peersErr != nil || t.peersResult != nil {
+		return t.peersResult, t.peersErr
+	}
 	return &transport.PeersResponse{}, nil
 }
 func (t *svcBoostMockTransport) AddMember(_ context.Context, _, _ uint64, _, _ string) error {
@@ -257,33 +262,6 @@ func newSvcBoostMockQRDBProviderWithGet(getData []byte, getErr error) *svcBoostM
 	return &svcBoostMockQRDBProvider{
 		client:    client,
 		transport: mockTransport,
-	}
-}
-
-// newSvcBoostMockQRDBProviderWithTopology creates a QRDBClientProvider that
-// returns canned Scan results and a canned GetTopology response. This is
-// used by ClusterStatus tests that call client.Admin().GetTopology().
-func newSvcBoostMockQRDBProviderWithTopology(
-	scanData map[string][]byte,
-	scanErr error,
-	topology *transport.TopologyResponse,
-	topologyErr error,
-) *svcBoostMockQRDBProvider {
-	mockTransport := &svcBoostMockTransport{
-		scanResult:     scanData,
-		scanErr:        scanErr,
-		topologyResult: topology,
-		topologyErr:    topologyErr,
-	}
-	client, err := qrdbsdk.NewClient(mockTransport)
-	if err != nil {
-		panic(fmt.Sprintf("failed to create mock qrdb client: %v", err))
-	}
-	return &svcBoostMockQRDBProvider{
-		scanResult: scanData,
-		scanErr:    scanErr,
-		client:     client,
-		transport:  mockTransport,
 	}
 }
 

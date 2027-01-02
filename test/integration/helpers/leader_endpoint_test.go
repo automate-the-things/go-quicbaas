@@ -48,7 +48,7 @@ func hostOf(baseURL string) string { return strings.TrimPrefix(baseURL, "https:/
 // milliseconds. The admin's login stays on the test's node.
 func TestTenantLifecycle_WritesGoToTheTenantShardLeader(t *testing.T) {
 	fake := &fakeTenantSetupServer{
-		clusterStatus: `{"leader_id":"2","shards":[{"shard_id":200,"leader_id":2},{"shard_id":1,"leader_id":3}]}`,
+		clusterStatus: `{"leader_id":2,"shards":[{"shard_id":200,"leader_id":2},{"shard_id":1,"leader_id":3}]}`,
 	}
 	node1, node3 := startFakeCluster(t, fake)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -59,10 +59,10 @@ func TestTenantLifecycle_WritesGoToTheTenantShardLeader(t *testing.T) {
 	require.NoError(t, DeleteTenant(ctx, node1, "t1", "system-bearer"))
 
 	require.Equal(t, []string{
-		"GET " + hostOf(node1) + " /api/v1/cluster/status",
+		"GET " + hostOf(node1) + " /status",
 		"POST " + hostOf(node3) + " /api/v1/tenants/t1/provision",
 		"POST " + hostOf(node1) + " /api/v1/iam/login/piv",
-		"GET " + hostOf(node1) + " /api/v1/cluster/status",
+		"GET " + hostOf(node1) + " /status",
 		"DELETE " + hostOf(node3) + " /api/v1/tenants/t1",
 	}, fake.requests.matching())
 	require.Equal(t, node3, TenantWriteEndpoint(ctx, node1))
@@ -106,7 +106,7 @@ func TestTenantWriteEndpoint_KeepsTheNodeWhenTheLoginFails(t *testing.T) {
 
 	require.Equal(t, node1, TenantWriteEndpoint(ctx, node1))
 	require.NotZero(t, fake.logins.Load(), "the login was never tried")
-	require.Empty(t, fake.requests.matching("/api/v1/cluster/status"))
+	require.Empty(t, fake.requests.matching(" /status"))
 }
 
 func TestTenantWriteEndpoint_StandaloneServerIsNotAsked(t *testing.T) {

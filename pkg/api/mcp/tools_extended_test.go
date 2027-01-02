@@ -22,93 +22,24 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	mcptransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 )
 
 // =============================================================================
 // executeCreateShard Tests
 // =============================================================================
 
-func TestExecuteCreateShard_WithInitialMembers(t *testing.T) {
-	svc := &mockService{}
-	log, _ := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
-	reg := NewToolRegistry(svc, log)
-
-	result, err := reg.ExecuteTool(context.Background(), "quicbaas_create_shard", map[string]interface{}{
-		"shardID": float64(1),
-		"initialMembers": map[string]interface{}{
-			"1": "localhost:8001",
-			"2": "localhost:8002",
-		},
-	})
-	require.NoError(t, err)
-	_ = result
-}
-
-func TestExecuteCreateShard_Error(t *testing.T) {
-	svc := &createShardErrorMock{}
-	log, _ := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
-	reg := NewToolRegistry(svc, log)
-
-	_, err := reg.ExecuteTool(context.Background(), "quicbaas_create_shard", map[string]interface{}{
-		"shardID": float64(99),
-	})
-	require.Error(t, err)
-}
-
-type createShardErrorMock struct {
-	mockService
-}
-
-func (m *createShardErrorMock) CreateShard(_ context.Context, _ *service.CreateShardRequest) (*service.CreateShardResponse, error) {
-	return nil, errors.New("shard creation failed")
-}
-
 // =============================================================================
 // executeRebalanceCluster Tests
 // =============================================================================
 
-type rebalanceErrorMock struct {
-	mockService
-}
-
-func (m *rebalanceErrorMock) RebalanceCluster(_ context.Context, _ *service.RebalanceClusterRequest) (*service.RebalanceClusterResponse, error) {
-	return nil, errors.New("rebalance failed")
-}
-
-func TestExecuteRebalanceCluster_Error(t *testing.T) {
-	svc := &rebalanceErrorMock{}
-	log, _ := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
-	reg := NewToolRegistry(svc, log)
-
-	_, err := reg.ExecuteTool(context.Background(), "quicbaas_rebalance_cluster", map[string]interface{}{
-		"targetShardCount": float64(3),
-		"strategy":         "balanced",
-	})
-	require.Error(t, err)
-}
-
 // =============================================================================
 // executeRebalanceStatus Tests
 // =============================================================================
-
-type rebalanceStatusErrorMock struct {
-	mockService
-}
-
-func (m *rebalanceStatusErrorMock) GetRebalanceProgress(_ context.Context, _ *service.GetRebalanceProgressRequest) (*service.GetRebalanceProgressResponse, error) {
-	return nil, errors.New("rebalance status failed")
-}
-
-func TestExecuteRebalanceStatus_Error(t *testing.T) {
-	svc := &rebalanceStatusErrorMock{}
-	log, _ := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
-	reg := NewToolRegistry(svc, log)
-
-	_, err := reg.ExecuteTool(context.Background(), "quicbaas_rebalance_status", map[string]interface{}{})
-	require.Error(t, err)
-}
 
 // =============================================================================
 // executeBackupCreate Tests
@@ -179,6 +110,45 @@ func TestExecuteReplaceNode_Error(t *testing.T) {
 		"newAddress": "localhost:9001",
 	})
 	require.Error(t, err)
+}
+
+type replaceNodeRefusedMock struct {
+	mockService
+}
+
+func (m *replaceNodeRefusedMock) ReplaceNode(_ context.Context, _ *service.ReplaceNodeRequest) (*service.ReplaceNodeResponse, error) {
+	return nil, api.NewUnimplementedOperationError("service.ReplaceNode", "ReplaceNode")
+}
+
+// A refused node replacement is a tool error with the unimplemented code, and
+// the tool's description says so and names the calls to make instead.
+func TestExecuteReplaceNode_NotImplemented(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
+	require.NoError(t, err)
+	reg := NewToolRegistry(&replaceNodeRefusedMock{}, log)
+
+	result, err := reg.ExecuteTool(context.Background(), "quicbaas_replace_node", map[string]interface{}{
+		"shardID":    float64(1),
+		"oldNodeID":  float64(2),
+		"newNodeID":  float64(3),
+		"newAddress": "localhost:9001",
+	})
+	require.Error(t, err)
+	require.Nil(t, result)
+	require.Equal(t, mcptransport.MCPUnimplemented, toolErrorCode(err))
+	var refusal *qberrors.QBError
+	require.ErrorAs(t, err, &refusal)
+	require.Equal(t, qberrors.ErrUnimplemented, refusal.Code)
+
+	var description string
+	for _, tool := range reg.tools {
+		if tool.Name == "quicbaas_replace_node" {
+			description = tool.Description
+		}
+	}
+	require.Contains(t, description, "Not implemented")
+	require.Contains(t, description, "qrdb_add_member")
+	require.Contains(t, description, "qrdb_remove_member")
 }
 
 // =============================================================================

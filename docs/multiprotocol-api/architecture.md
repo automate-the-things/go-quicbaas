@@ -36,7 +36,7 @@ The API layer provides clean separation between network protocols and business l
 │  • BatchService                               │
 │  • TransactionService                         │
 │  • QueryService                               │
-│  • ClusterService                             │
+│  • OperationsService                          │
 │  • VectorService                              │
 │  • OllamaService                              │
 │  • KMS, Secrets, Certificate, Scheduler, …    │
@@ -555,7 +555,7 @@ adds its services, handlers and modules to that node.
                                        |
 +--------------------------------------+--------------------------------------+
 |                        Service Facade Layer                              |
-|   KVService | VectorService | TransactionService | ClusterService       |
+|   KVService | VectorService | TransactionService | OperationsService    |
 +--------------------------------------+--------------------------------------+
                                        |
 +--------------------------------------+--------------------------------------+

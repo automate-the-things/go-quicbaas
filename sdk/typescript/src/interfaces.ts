@@ -52,7 +52,7 @@ import type { AttestationClient } from './attestation.js';
 import type { XKMSKeysClient } from './xkms_keys.js';
 import type { PIVClient } from './piv.js';
 import type { XKMSClient } from './xkms.js';
-import type { ClusterNodesClient, ListClusterNodesResponse } from './cluster_nodes.js';
+import type { ClusterNodesClient } from './cluster_nodes.js';
 import type { EntitiesClient } from './entities.js';
 import type { KMSAdminClient } from './kms_admin.js';
 import type { ObjectStorageAdminClient } from './objectstorage_admin.js';
@@ -212,12 +212,11 @@ import type {
   BootstrapBundleRequest,
   BootstrapBundleResponse,
   ClusterStatusResponse,
-  ClusterLeaderResponse,
-  ShardLeaderResponse,
-  RebalanceRequest,
-  RebalanceResponse,
-  RebalanceStatusResponse,
-  RebalancePlanResponse,
+  ClusterPeersResponse,
+  ClusterTopologyResponse,
+  ClusterAddMemberRequest,
+  ClusterRemoveMemberRequest,
+  ClusterMembershipResponse,
   MigrationRequest,
   MigrationResponse,
   MigrationStatusResponse,
@@ -2519,42 +2518,31 @@ export interface CeremonyClient {
 // BootstrapClient retrieves the CA certificate bundle through one of the
 // supported trust bootstrap methods (auto, dane, noise, spki). The methods
 // are intended for first-contact use before TLS is available; each one
-// ClusterClient exposes the Raft cluster control plane. Mirrors the Go SDK
-// cluster.Client (sdk/go/client/cluster). It reads the cluster status and
-// the cluster and shard leaders, and starts, tracks and cancels shard
-// migrations and rebalances. Path: /api/v1/cluster.
+// ClusterClient reads and changes the node's Raft membership through
+// go-qrdb's own REST routes, which the node serves (QuicBaaS has no cluster
+// service of its own), and starts, tracks and cancels shard migrations.
+// The Go SDK reaches the same services through ClusterMgmt().QRDBCluster().
 export interface ClusterClient {
-  // status returns the current cluster status (node id, leadership, shards,
-  // health). In standalone (non-Raft) mode `shards` is empty and total_nodes
-  // is 1. Maps to GET /api/v1/cluster/status.
+  // status returns the node's id, Raft address, leadership, drain state and
+  // the shards it hosts. Maps to GET /status (admin:status).
   status(): Promise<ClusterStatusResponse>;
-  // listNodes returns the cluster's members with their address, Raft
-  // address, leadership, health, version and uptime. `nodes` is always an
-  // array (empty when the server reports none). Maps to
-  // GET /api/v1/cluster/nodes.
-  listNodes(): Promise<ListClusterNodesResponse>;
 
-  // leader returns the cluster's leader node; it rejects with a 503
-  // APIError when the cluster has no leader.
-  // Maps to GET /api/v1/cluster/leader.
-  leader(): Promise<ClusterLeaderResponse>;
+  // peers returns the members and leader of every shard the node hosts.
+  // Maps to GET /peers (admin:peers).
+  peers(): Promise<ClusterPeersResponse>;
 
-  // shardLeader returns the leader of one shard.
-  // Maps to GET /api/v1/cluster/leader/{shardID}.
-  shardLeader(shardID: number): Promise<ShardLeaderResponse>;
+  // topology returns the shards the node hosts with their members.
+  // Maps to GET /admin/topology (admin:topology).
+  topology(): Promise<ClusterTopologyResponse>;
 
-  // startRebalance starts a shard rebalance; with no request the server's
-  // defaults apply. Maps to POST /api/v1/cluster/rebalance/.
-  startRebalance(req?: RebalanceRequest): Promise<RebalanceResponse>;
+  // addMember adds a replica to a shard. Maps to POST /membership/add.
+  // It throws QuicBaaSError unless the reply reports success.
+  addMember(req: ClusterAddMemberRequest): Promise<ClusterMembershipResponse>;
 
-  // rebalanceStatus returns the progress of a rebalance (the current one
-  // when operationID is omitted).
-  // Maps to GET /api/v1/cluster/rebalance/status[?operation_id=].
-  rebalanceStatus(operationID?: string): Promise<RebalanceStatusResponse>;
-
-  // rebalancePlan returns the plan a rebalance would follow.
-  // Maps to GET /api/v1/cluster/rebalance/plan.
-  rebalancePlan(): Promise<RebalancePlanResponse>;
+  // removeMember removes a replica from a shard.
+  // Maps to POST /membership/remove.
+  // It throws QuicBaaSError unless the reply reports success.
+  removeMember(req: ClusterRemoveMemberRequest): Promise<ClusterMembershipResponse>;
 
   // startMigration starts moving data from one shard to another.
   // Maps to POST /api/v1/cluster/migrate/.
@@ -2810,8 +2798,8 @@ export interface Client {
    */
   readonly xkms: XKMSClient;
   /**
-   * Cluster node membership: list nodes, add, remove and replace them.
-   * Paths: /api/v1/cluster/nodes/*. Distinct from `cluster` (status).
+   * Cluster node replacement (/api/v1/cluster/nodes/{nodeId}/replace).
+   * Listing, adding and removing members are on `cluster`.
    */
   readonly clusterNodes: ClusterNodesClient;
   /**
@@ -2883,8 +2871,8 @@ export interface Client {
    */
   readonly ceremony: CeremonyClient;
   /**
-   * cluster exposes the Raft cluster control plane (status today; membership
-   * and rebalance writes when a caller needs them). Path: /api/v1/cluster.
+   * cluster reads and changes the node's Raft membership through go-qrdb's
+   * node routes, and runs shard migrations (/api/v1/cluster/migrate/).
    */
   readonly cluster: ClusterClient;
   /** Path: /api/v1/backups */

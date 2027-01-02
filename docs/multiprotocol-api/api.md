@@ -24,7 +24,7 @@ certificate.
 
 ```bash
 curl --cacert ca-chain.crt -H "Authorization: Bearer $TOKEN" \
-  https://localhost:8443/api/v1/cluster/status
+  https://localhost:8443/status
 ```
 
 ### Mutual TLS
@@ -33,7 +33,7 @@ curl --cacert ca-chain.crt -H "Authorization: Bearer $TOKEN" \
 curl --cert client.crt \
      --key client.key \
      --cacert ca-chain.crt \
-     https://localhost:8443/api/v1/cluster/status
+     https://localhost:8443/status
 ```
 
 ### Token Introspection
@@ -471,30 +471,40 @@ curl https://localhost:8443/api/v1/backups/$BACKUP_ID/status
 
 ### Cluster Status
 
-`GET /api/v1/cluster/status`
+Cluster status and membership are go-qrdb's; QuicBaaS serves no
+status or membership route under `/api/v1/cluster/`. go-qrdb answers `GET /status` on the node:
+
 ```bash
-curl https://localhost:8443/api/v1/cluster/status
+curl https://localhost:8443/status
 ```
 
 Response:
 ```json
 {
-  "node_id": 1,
-  "raft_address": "",
-  "leader_id": "1",
-  "total_nodes": 3,
-  "members": [1, 2, 3],
+  "node_id": "1",
+  "raft_address": "127.0.0.1:7000",
+  "is_leader": true,
+  "leader_id": 1,
+  "shard_count": 1,
+  "is_draining": false,
   "shards": [
-    {"shard_id": 1, "leader_id": 1, "is_leader": false, "members": [1, 2, 3], "state": "healthy"}
-  ],
-  "healthy": true,
-  "timestamp": "2026-10-12T12:00:00Z"
+    {
+      "shard_id": 1,
+      "replica_id": 1,
+      "leader_id": 1,
+      "term": 2,
+      "is_leader": true,
+      "is_observer": false,
+      "is_witness": false,
+      "nodes": { "1": "127.0.0.1:7000" },
+      "health": "healthy"
+    }
+  ]
 }
 ```
 
-`raft_address` is always empty and `is_leader` always `false`; compare
-`leader_id` with the node ID. `leader_id` and `members` at the top level are
-those of the first shard. `healthy` means that at least one shard is listed.
+`GET /peers`, `GET /admin/topology` and `POST /membership/add|remove` cover
+the members; see [../cluster/api.md](../cluster/api.md).
 
 ### Health Check
 
@@ -1024,10 +1034,6 @@ service QuicBaaS {
   rpc Query(QueryRequest) returns (stream QueryResponse);
   rpc ScanIndex(ScanRequest) returns (stream ScanResponse);
 
-  // Cluster Management
-  rpc ClusterStatus(ClusterStatusRequest) returns (ClusterStatusResponse);
-  rpc GetLeader(GetLeaderRequest) returns (GetLeaderResponse);
-
   // Time-Series Operations
   rpc Aggregate(AggregateRequest) returns (AggregateResponse);
   rpc TimeSeriesQuery(TimeSeriesQueryRequest) returns (stream TimeSeriesQueryResponse);
@@ -1047,7 +1053,7 @@ service QuicBaaS {
 
 This is a selection. The service also has `ListEntityTypes`, `Watch`,
 `BatchExecute`, `StreamBatchPut`, the `TS*` time-series calls, and the backup,
-authentication, role, node, shard, migration, rebalance, upgrade and cache
+authentication, role, node replacement, migration, upgrade and cache
 calls. The proto file is the full list; `api/proto` holds the protos of the
 other services.
 
@@ -1362,28 +1368,8 @@ Query is an equality lookup: the range and paging fields do not narrow it.
 
 #### Cluster Status
 
-```go
-req := &proto.ClusterStatusRequest{
-    IncludeMetrics: true,
-}
-
-resp, err := client.ClusterStatus(ctx, req)
-if err != nil {
-    log.Fatal(err)
-}
-
-fmt.Printf("Cluster ID: %s\n", resp.ClusterId)
-for _, node := range resp.Nodes {
-    fmt.Printf("Node %d (Leader: %v, Health: %s)\n",
-        node.NodeId, node.IsLeader, node.HealthStatus)
-}
-```
-
-**Response Fields:**
-- `cluster_id` (string) - Unique cluster identifier
-- `nodes` ([]NodeInfo) - Information about all nodes; `address` is always empty
-- `shards` ([]ShardInfo) - Information about all shards
-- `timestamp` (int64) - Status collection time (Unix nanoseconds)
+The `QuicBaaS` gRPC service has no cluster call. Cluster status and membership
+are go-qrdb's; see [Cluster Operations](#cluster-operations).
 
 #### Batch Put
 

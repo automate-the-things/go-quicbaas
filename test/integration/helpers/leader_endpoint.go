@@ -27,6 +27,10 @@ import (
 // tenantShardID is the raft shard the nodes keep tenants, users and roles in.
 const tenantShardID = 1
 
+// clusterStatusPath is go-qrdb's node status route. QuicBaaS serves no cluster
+// status of its own.
+const clusterStatusPath = "/status"
+
 // leaderLookupTimeout bounds leaderEndpoint's status call, so a node that does
 // not answer costs a tenant's setup this long at most. It is a var so a test
 // can shorten it.
@@ -89,13 +93,14 @@ func tenantWriteEndpoint(ctx context.Context, baseURL, bearer string) string {
 	return leader
 }
 
-// leaderEndpoint asks baseURL's cluster status which node leads the tenant
-// shard and returns that node's entry of nodes, where node N is entry N-1.
+// leaderEndpoint asks go-qrdb's GET /status on baseURL which node leads the
+// tenant shard and returns that node's entry of nodes, where node N is entry
+// N-1. The route needs admin:status, which the system admin holds.
 func leaderEndpoint(ctx context.Context, baseURL, bearer string, nodes []string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, leaderLookupTimeout)
 	defer cancel()
 
-	endpoint := baseURL + "/api/v1/cluster/status"
+	endpoint := baseURL + clusterStatusPath
 	body, err := getJSON(ctx, endpoint, bearer)
 	if err != nil {
 		return "", err

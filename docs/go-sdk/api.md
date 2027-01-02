@@ -16,10 +16,11 @@ A client is built over one transport, chosen at `NewClient`. Every accessor belo
 |---|---|---|---|---|---|---|---|
 | Every client accessor below (the accessor exists; a verb the transport does not serve returns `CodeUnimplemented`) | yes | yes | yes | yes | yes | yes | the verb's permission, checked by the server; see the feature's `api.md` |
 | `Agents()`, `Prompts()`, `SDLC()`, `PolicyDocuments()` | yes | yes | yes (through REST) | yes | yes | yes | as above |
-| `ClusterMgmt().QRDBCluster()`, `QRDBRebalance()` with a bearer (`WithAuthToken` or `WithMCPAuthToken`) | MISSING | yes | MISSING | MISSING | yes | yes, with `WithEmbeddedQRDB` | as above |
+| `ClusterMgmt().QRDBCluster()` with a bearer (`WithAuthToken` or `WithMCPAuthToken`) | yes | yes | yes | yes | yes | yes, with `WithEmbeddedQRDB` | as above |
+| `QRDBRebalance()` with a bearer (`WithAuthToken` or `WithMCPAuthToken`) | MISSING | yes | MISSING | MISSING | yes | yes, with `WithEmbeddedQRDB` | as above |
 | `Security().TenantDEK()` on a client from `NewClientWithTransport` | MISSING | MISSING | MISSING | MISSING | MISSING | MISSING | as above |
 
-`QRDBCluster()` and `QRDBRebalance()` with a bearer token on REST, QUIC or MCP return an invalid-input error that names gRPC and Unix. `QRDBRebalance()` returns `QRDBRebalanceUnsupportedError` when the embedded go-qrdb services have no rebalance service.
+`QRDBCluster()` carries the bearer token on REST, QUIC and MCP; over MCP a client with a password and no token is refused before anything is sent. `QRDBRebalance()` with a bearer token on REST, QUIC or MCP returns an invalid-input error that names gRPC and Unix. It returns `QRDBRebalanceUnsupportedError` when the embedded go-qrdb services have no rebalance service.
 
 | Constant | Transport | Option |
 |---|---|---|
@@ -127,9 +128,9 @@ client, err := quicbaas.NewClient("host", quicbaas.WithHostSocket())
 
 | Group | Methods |
 |---|---|
-| `Client` | `CoreData()`, `ClusterMgmt()`, `Security()`, `Identity()`, `Search()`, `Storage()`, `Async()`, `AI()`, `BarrierCeremonyMgmt()`, `TenantMgmtService()`, `Compute()`, `KV()`, `Batch()`, `Transaction()`, `Query()`, `Cluster()`, `Health()`, `Operations()`, `Cache()`, `Vector()`, `TimeSeries()`, `Backup()`, `ObjectStorage()`, `ObjectStorageAdmin()`, `ObjectTransfer()`, `ParameterStore()`, `Scheduler()`, `Messaging()`, `Embedding()`, `Ollama()`, `RAG()`, `Project()`, `SDLC()`, `Prompts()`, `PolicyDocuments()`, `Agents()`, `Account()`, `Orchestrator()`, `SealStore()`, `TenantMgmt()`, `CustodianGroup()`, `Share()`, `QRDBMembership()`, `QRDBRebalance()`, `Registry()`, `Services()`, `DataStore()`, `QRDBData()`, `Transport()`, `Close()` |
+| `Client` | `CoreData()`, `ClusterMgmt()`, `Security()`, `Identity()`, `Search()`, `Storage()`, `Async()`, `AI()`, `BarrierCeremonyMgmt()`, `TenantMgmtService()`, `Compute()`, `KV()`, `Batch()`, `Transaction()`, `Query()`, `Health()`, `Operations()`, `Cache()`, `Vector()`, `TimeSeries()`, `Backup()`, `ObjectStorage()`, `ObjectStorageAdmin()`, `ObjectTransfer()`, `ParameterStore()`, `Scheduler()`, `Messaging()`, `Embedding()`, `Ollama()`, `RAG()`, `Project()`, `SDLC()`, `Prompts()`, `PolicyDocuments()`, `Agents()`, `Account()`, `Orchestrator()`, `SealStore()`, `TenantMgmt()`, `CustodianGroup()`, `Share()`, `QRDBMembership()`, `QRDBRebalance()`, `Registry()`, `Services()`, `DataStore()`, `QRDBData()`, `Transport()`, `Close()` |
 | `CoreData()` | `KV()`, `Batch()`, `Transaction()`, `Query()` |
-| `ClusterMgmt()` | `Cluster()`, `Health()`, `Operations()`, `Cache()`, `Registry()`, `QRDBCluster()`, `Services()` |
+| `ClusterMgmt()` | `Health()`, `Operations()`, `Cache()`, `Registry()`, `QRDBCluster()`, `Services()` |
 | `Security()` | `Auth()`, `KMS()`, `Secrets()`, `Crypto()`, `Certificate()`, `CertificateExt()`, `DEK()`, `DynamicSecrets()`, `RBAC()`, `SealStore()`, `TenantDEK()`, `ACME()`, `Trust()`, `Attestation()`, `TPMPolicy()`, `SSH()`, `Barrier()`, `Ceremony()`, `Credentials()`, `QRDBAudit()`, `SecretResolver()` |
 | `Identity()` | `IAM()` |
 | `Search()` | `Vector()`, `TimeSeries()`, `QRDBTimeSeries()`, `QRDBVector()` |
@@ -291,18 +292,14 @@ type Client interface {
 
 ### cluster
 
-`client.Cluster()`: Cluster status and membership.
+`client.ClusterMgmt().QRDBCluster()`: go-qrdb's membership and rebalance clients. It returns `*qrdbcluster.Clients` (package `sdk/go/qrdbcluster`):
 
-```go
-type Client interface {
-    Status(ctx context.Context) (*ClusterStatus, error)
-    Nodes(ctx context.Context) (*NodesResponse, error)
-    AddNode(ctx context.Context, req *AddNodeRequest) error
-    RemoveNode(ctx context.Context, req *RemoveNodeRequest) error
-    RebalanceCluster(ctx context.Context, req *RebalanceClusterRequest) (*RebalanceClusterResponse, error)
-    GetRebalanceProgress(ctx context.Context, req *GetRebalanceProgressRequest) (*GetRebalanceProgressResponse, error)
-}
-```
+| Field | Methods |
+|---|---|
+| `Membership` | `Members`, `Leader`, `LeaderEndpoint`, `AddReplica`, `RemoveReplica`, `WatchMembership` |
+| `Rebalance` | `GetShardStats`, `CreateRebalancePlan`, `ExecuteRebalance`, `GetImbalanceReport` |
+
+`Rebalance` is nil when the transport has no rebalance service. What each transport serves: [cluster/api.md](../cluster/api.md).
 
 ### crypto
 
@@ -762,7 +759,9 @@ type Client interface {
 
 ### operations
 
-`client.Operations()`: Data migration, node replacement and upgrades.
+`client.Operations()`: Data migration and upgrades. `ReplaceNode` is refused as
+not implemented: add the new member, then remove the old one, with
+`ClusterMgmt().QRDBCluster()`.
 
 ```go
 type Client interface {

@@ -58,7 +58,6 @@ The KV, batch, transaction and query services build their keys with the keyspace
 | `BatchService` | `BatchPut`, `BatchGet`, `BatchDelete`, `BatchExecute` |
 | `TransactionService` | `Transaction` |
 | `QueryService` | `Query`, `ScanIndex` |
-| `ClusterService` | `ClusterStatus`, `GetLeader`, `AddNode`, `RemoveNode`, `CreateShard`, `RebalanceCluster`, `GetRebalanceProgress` |
 | `BackupService` | `CreateBackup`, `ListBackups`, `RestoreBackup`, `DeleteBackup`, `VerifyBackup` |
 | `AuthService` | `Login`, `Logout`, `RefreshToken`, `ValidateToken`, `IntrospectToken` |
 | `RBACService` | `CreateAuthRole`, `DeleteAuthRole`, `ListAuthRoles`, `AssignRole`, `RevokeRole` |
@@ -66,6 +65,8 @@ The KV, batch, transaction and query services build their keys with the keyspace
 | `HealthService` | `Health`, `Liveness`, `Readiness` |
 | `TimeSeriesService` | `Aggregate`, `TimeSeriesQuery`, `WritePoint`, `WriteBatch`, `TSQuery`, `DeleteSeries`, `GetRetentionPolicy`, `SetRetentionPolicy`, `ListMetrics` |
 | `OperationsService` | `MigrateData`, `GetMigrationProgress`, `ReplaceNode`, `UpgradeNode`, `GetUpgradeStatus` |
+
+There is no cluster service. Membership and rebalancing are go-qrdb's, reached through the Go SDK's `ClusterMgmt().QRDBCluster()`; see [cluster/api.md](../cluster/api.md). `ReplaceNode` is refused as not implemented.
 
 Every other service has an accessor method, for example `Vector()`, `KMSManager()`, `Secrets()`, `Crypto()`, `Certificate()`, `Scheduler()`, `ObjectStorageService()`, `ParameterStoreService()`, `Agent()` and `SDLC()`. Many accessors return `nil` when the service is not configured, so a caller checks the result before it uses it.
 

@@ -49,15 +49,10 @@ type resourceEntry struct {
 // resourceTable holds the addresses a client can read. The tools named here
 // scope themselves to the caller's tenant, so no entry names a tenant.
 //
-// quicbaas://cluster/nodes, quicbaas://cluster/shards and
-// quicbaas://metrics/summary are absent because no tool returns those objects.
+// quicbaas://cluster/status, quicbaas://cluster/nodes, quicbaas://cluster/shards
+// and quicbaas://metrics/summary are absent because no tool returns those
+// objects.
 var resourceTable = []resourceEntry{
-	{
-		address:     "quicbaas://cluster/status",
-		name:        "Cluster status",
-		description: "The status of the cluster, with its nodes and shards",
-		tool:        "quicbaas_cluster_status",
-	},
 	{
 		address:     "quicbaas://cache/stats",
 		name:        "Cache statistics",

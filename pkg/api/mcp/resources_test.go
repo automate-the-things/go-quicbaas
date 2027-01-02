@@ -41,11 +41,7 @@ func (s *resourceTestService) IAM() service.IAMService { return s.iamSvc }
 // call, so a resource and its tool can be compared.
 func newResourceTestServer(t *testing.T) (*Server, *mockService, *mockIAMService) {
 	t.Helper()
-	svc := &mockService{
-		clusterStatusFunc: func(context.Context, *service.ClusterStatusRequest) (*service.ClusterStatusResponse, error) {
-			return &service.ClusterStatusResponse{ClusterID: "c1", Nodes: []*service.NodeInfo{{NodeID: 7}}}, nil
-		},
-	}
+	svc := &mockService{}
 	iamSvc := &mockIAMService{
 		listUsersFunc: func(context.Context, *service.IAMListUsersRequest) (*service.IAMListUsersResponse, error) {
 			return &service.IAMListUsersResponse{TotalCount: 3}, nil
@@ -92,7 +88,6 @@ func TestResources_EveryAddressNamesATool(t *testing.T) {
 		assert.Equal(t, action, spec.Action, spec.Address)
 	}
 	assert.ElementsMatch(t, []string{
-		"quicbaas://cluster/status",
 		"quicbaas://cache/stats",
 		"quicbaas://health",
 		"quicbaas://backups",
@@ -121,7 +116,6 @@ func TestResources_ReadReturnsWhatTheToolReturns(t *testing.T) {
 		tool    string
 		args    map[string]interface{}
 	}{
-		{"quicbaas://cluster/status", "quicbaas_cluster_status", nil},
 		{"quicbaas://cache/stats", "quicbaas_cache_stats", nil},
 		{"quicbaas://health", "qrdb_health", nil},
 		{"quicbaas://backups", "quicbaas_backup_list", nil},
@@ -202,6 +196,7 @@ func TestResources_UnknownAddressNotFound(t *testing.T) {
 		"quicbaas://",
 		"quicbaas://unknown",
 		"quicbaas://cluster",
+		"quicbaas://cluster/status",
 		"quicbaas://users/",
 		"quicbaas://users/1",
 		"quicbaas://user%73",

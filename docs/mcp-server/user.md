@@ -6,7 +6,7 @@
 
 MCP lets an AI assistant call QuicBaaS operations as tools. Each tool has a
 name and an argument schema the assistant can read. A default build registers
-491 QuicBaaS tools (496 with RAG); the server's own `qrdb_*` tools are served
+488 QuicBaaS tools (493 with RAG); the server's own `qrdb_*` tools are served
 alongside them.
 
 ## Prerequisites

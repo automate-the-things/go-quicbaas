@@ -24,14 +24,12 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
 )
 
-func members(n int, leader int) []cluster.ClusterMember {
-	out := make([]cluster.ClusterMember, n)
+func members(n int, leader int) []MemberView {
+	out := make([]MemberView, n)
 	for i := range out {
-		out[i] = cluster.ClusterMember{ID: string(rune('1' + i)), IsLeader: i == leader}
+		out[i] = MemberView{ID: string(rune('1' + i)), IsLeader: i == leader}
 	}
 	return out
 }
@@ -39,14 +37,14 @@ func members(n int, leader int) []cluster.ClusterMember {
 // view is the answer of replica self whose cluster has n members, member
 // leader (or none, when out of range) the leader.
 func view(self uint64, n, leader int) nodeClusterView {
-	return nodeClusterView{SelfID: self, Status: &cluster.ClusterStatus{Members: members(n, leader)}}
+	return nodeClusterView{SelfID: self, Status: &ClusterView{Members: members(n, leader)}}
 }
 
 // soleView is the answer of replica self that is the only member of its
 // cluster.
 func soleView(self uint64) nodeClusterView {
-	return nodeClusterView{SelfID: self, Status: &cluster.ClusterStatus{
-		Members: []cluster.ClusterMember{{ID: strconv.FormatUint(self, 10), IsLeader: true}},
+	return nodeClusterView{SelfID: self, Status: &ClusterView{
+		Members: []MemberView{{ID: strconv.FormatUint(self, 10), IsLeader: true}},
 	}}
 }
 
@@ -63,21 +61,21 @@ func replicaOf(t *testing.T, endpoint string) uint64 {
 func TestClusterModeOf_OnlyASoleMemberIsStandalone(t *testing.T) {
 	cases := map[string]struct {
 		self   uint64
-		status *cluster.ClusterStatus
+		status *ClusterView
 		want   ClusterMode
 	}{
 		"nil status":                      {1, nil, ClusterModeUnknown},
-		"no members, no leader":           {1, &cluster.ClusterStatus{}, ClusterModeUnknown},
-		"no members, leader id":           {1, &cluster.ClusterStatus{LeaderID: "1"}, ClusterModeUnknown},
-		"sole member, leader":             {1, &cluster.ClusterStatus{Members: members(1, 0)}, ClusterModeStandalone},
-		"sole member, no leader":          {1, &cluster.ClusterStatus{Members: members(1, -1)}, ClusterModeStandalone},
-		"sole member is self":             {1, &cluster.ClusterStatus{Members: members(1, 0)}, ClusterModeStandalone},
-		"sole member is another node":     {2, &cluster.ClusterStatus{Members: members(1, 0)}, ClusterModeUnknown},
-		"sole member, self unknown":       {0, &cluster.ClusterStatus{Members: members(1, 0)}, ClusterModeUnknown},
-		"three members, no leader":        {1, &cluster.ClusterStatus{Members: members(3, -1)}, ClusterModeUnknown},
-		"three members, leader id zero":   {1, &cluster.ClusterStatus{Members: members(3, -1), LeaderID: "0"}, ClusterModeUnknown},
-		"three members, member is leader": {1, &cluster.ClusterStatus{Members: members(3, 1)}, ClusterModeRaft},
-		"four members, leader id":         {1, &cluster.ClusterStatus{Members: members(4, -1), LeaderID: "2"}, ClusterModeRaft},
+		"no members, no leader":           {1, &ClusterView{}, ClusterModeUnknown},
+		"no members, leader id":           {1, &ClusterView{LeaderID: "1"}, ClusterModeUnknown},
+		"sole member, leader":             {1, &ClusterView{Members: members(1, 0)}, ClusterModeStandalone},
+		"sole member, no leader":          {1, &ClusterView{Members: members(1, -1)}, ClusterModeStandalone},
+		"sole member is self":             {1, &ClusterView{Members: members(1, 0)}, ClusterModeStandalone},
+		"sole member is another node":     {2, &ClusterView{Members: members(1, 0)}, ClusterModeUnknown},
+		"sole member, self unknown":       {0, &ClusterView{Members: members(1, 0)}, ClusterModeUnknown},
+		"three members, no leader":        {1, &ClusterView{Members: members(3, -1)}, ClusterModeUnknown},
+		"three members, leader id zero":   {1, &ClusterView{Members: members(3, -1), LeaderID: "0"}, ClusterModeUnknown},
+		"three members, member is leader": {1, &ClusterView{Members: members(3, 1)}, ClusterModeRaft},
+		"four members, leader id":         {1, &ClusterView{Members: members(4, -1), LeaderID: "2"}, ClusterModeRaft},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
