@@ -43,6 +43,8 @@ var integrationTaggedOutsideLeg = map[string]string{
 	"internal/containerruntime": "",
 	// Benchmarks only: it has no test for a CI job to run.
 	"test/benchmark": "",
+	// The arm-node-roles job runs this test on Linux ARM64.
+	"test/arm64-node-roles": "",
 }
 
 // testFuncDecl captures the name of a top-level test function.

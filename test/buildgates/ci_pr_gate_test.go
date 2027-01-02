@@ -34,6 +34,7 @@ var queueTermJobs = map[string]bool{
 	"integration-image":            true,
 	"integration-test-image":       true,
 	"containerruntime-integration": true,
+	arm64NodeRolesJob:              true,
 }
 
 // parseCI parses ci.yml once: these tests evaluate it for many runs.

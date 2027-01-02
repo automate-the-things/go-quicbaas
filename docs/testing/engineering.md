@@ -224,6 +224,28 @@ client, err := quicbaas.NewClient("embedded://local", quicbaas.WithEmbedded(svc)
 
 See also the [integration test overview](../../test/integration/README.md).
 
+## ARM64 node roles
+
+The `arm-node-roles` job in `ci.yml` runs the Raspberry Pi control-plane,
+compute, and gateway cases on native Linux ARM64. It starts a fresh embedded
+QuicBaaS node for each role using the file-backed standalone profile shared by
+the Pi templates. Each node must start, expose its datastore, and pass the
+embedded readiness check. [Raspberry Pi 4 role templates](https://github.com/automate-the-things/go-trusted-platform/tree/main/configs/platform/templates/dedicated/raspberrypi/rpi4)
+
+From the repository root, run this with the project's Go toolchain on a Linux
+ARM64 machine:
+
+```sh
+make integration-test-arm64-node-roles
+```
+
+On Linux x86-64 with `qemu-aarch64` installed, run the same ARM64 build under
+user-mode emulation:
+
+```sh
+GOFLAGS=-exec=qemu-aarch64 make integration-test-arm64-node-roles
+```
+
 ## Phase F Integration Tests: Standalone + Cluster + Seal/Hardware
 
 These suites run quicbaas on go-qrdb with real services.

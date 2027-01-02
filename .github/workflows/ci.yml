@@ -6139,6 +6139,43 @@ jobs:
           "$RUNNER_TEMP/gitleaks/gitleaks" git --no-banner --redact --exit-code 1 \
             --log-opts="--no-merges $base..$head" .
 
+  arm-node-roles:
+    name: ARM64 node roles
+    needs: [preflight]
+    runs-on: ubuntu-24.04-arm  # native ARM64 for the Pi profiles
+    # Run on GitHub in the full CI tier.
+    if: ${{ !cancelled() && github.server_url == 'https://github.com' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && needs.preflight.outputs.go_paths != 'false' && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The script masks the addresses in the runner's environment and prints nothing on a GitHub-hosted runner.
+      - name: Mask the LAN addresses
+        env:
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      # The toolchain image is amd64 only, so this job runs in the multi-arch Go image it is built from.
+      - name: Start the Pi node roles and check readiness
+        run: |
+          set -euo pipefail
+          version=$(make -s --no-print-directory print-GO_VERSION)
+          digest=$(make -s --no-print-directory print-GO_IMAGE_DIGEST)
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::GO_VERSION in pkg/version/toolchain.mk is not a Go version: $version"
+            exit 1
+          fi
+          if ! [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::GO_IMAGE_DIGEST in pkg/version/toolchain.mk is not a sha256 digest: $digest"
+            exit 1
+          fi
+          image="golang:${version}-trixie@${digest}"
+          IN_IMAGE_NETWORK=bridge scripts/in-toolchain-image.sh "$image" "make integration-test-arm64-node-roles"
+
   # The in-process runtime harness needs its own privileged container and
   # registry. Run it on an isolated hosted VM for every Go code change,
   # including changes to dependencies of internal/containerruntime.
@@ -6242,7 +6279,7 @@ jobs:
     # the matrix, needs.integration.result is failure if any shard fails.
     # go-quicbaas (#3507): integration-test-image builds the test-runner image.
     # #3518: integration-shards selects the shards a pull request runs.
-    needs: [preflight, template-tests, toolchain, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-shards, integration-image, integration-test-image, integration, containerruntime-integration, gitleaks]
+    needs: [preflight, template-tests, toolchain, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-shards, integration-image, integration-test-image, integration, containerruntime-integration, arm-node-roles, gitleaks]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -6365,7 +6402,7 @@ jobs:
           # short pull request run.
           queue_runs() {
             local q
-            for q in lint-secure-analyzer lint-vet coverage unit-pass unit-passes lint-gates integration-shards integration-image integration-test-image integration containerruntime-integration; do
+            for q in lint-secure-analyzer lint-vet coverage unit-pass unit-passes lint-gates integration-shards integration-image integration-test-image integration containerruntime-integration arm-node-roles; do
               [ "$q" != "$1" ] || return 0
             done
             return 1
@@ -6386,6 +6423,8 @@ jobs:
                   echo "SKIP $1 (tree tested by pull_request run ${MQ_PROOF})"
                 elif [ "$3" = diff ] && [ "${DIFF_EVENT}" != true ]; then
                   echo "SKIP $1 (pull_request and merge_group only)"
+                elif [ "$1" = arm-node-roles ] && [ -n "${SERVER_URL}" ] && [ "${SERVER_URL}" != https://github.com ]; then
+                  echo "SKIP $1 (native ARM64 job runs on GitHub)"
                 elif [ "$3" = code ] && [ "${DOCS_ONLY}" = true ]; then
                   echo "SKIP $1 (docs-only pull request)"
                 elif [ "$3" = code ] && [ "${PULL}" = true ] && [ "${CODE_SEL}" != true ]; then
@@ -6454,6 +6493,7 @@ jobs:
           # ci:full one, and the shards integration-shards selects on the rest.
           check integration "${{ needs.integration.result }}" selected
           check containerruntime-integration "${{ needs.containerruntime-integration.result }}" code
+          check arm-node-roles "${{ needs.arm-node-roles.result }}" code
           # v1.80: gitleaks runs on pull_request and merge_group, so it is diff.
           check gitleaks    "${{ needs.gitleaks.result }}" diff
           exit $BAD
@@ -6540,7 +6580,7 @@ jobs:
     name: Failure issue (schedule, v1.81)
     # go-quicbaas (#3507): integration-test-image is a job above; (#3518)
     # integration-shards picks the integration matrix.
-    needs: [preflight, template-tests, toolchain, publish-images, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-image, integration-test-image, integration-shards, integration, containerruntime-integration, gitleaks, ci-gate, queue-sweep]   # v1.86.0: queue-sweep
+    needs: [preflight, template-tests, toolchain, publish-images, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-image, integration-test-image, integration-shards, integration, containerruntime-integration, arm-node-roles, gitleaks, ci-gate, queue-sweep]   # v1.86.0: queue-sweep
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write

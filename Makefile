@@ -2188,7 +2188,7 @@ integration-test-orchestration-gpu: ## Run GPU-accelerated orchestration integra
 # not in INTEGRATION_UNTARGETED_PATHS, a feature has no integration target,
 # or a path matches no tracked file. A change to a path no row owns runs
 # every feature.
-INTEGRATION_FEATURES := account agent agents api attestation auth backup barrier batch \
+INTEGRATION_FEATURES := account agent agents api arm64-node-roles attestation auth backup barrier batch \
 	cache-redis cli cluster containerruntime dataplane durability embedded \
 	fleet-enrollment fleet-runtime forge-gitea forge-github iac-contract iam init kms lifecycle login mcp merge-result messaging \
 	multiprotocol observability openapi-generated orchestration orchestration-gpu orchestrator parameter_store \
@@ -2200,6 +2200,7 @@ FEATURE_PATHS_account           := test/integration/cli/account_test.go
 FEATURE_PATHS_agent             := test/integration/agent/
 FEATURE_PATHS_agents            := test/integration/agents/
 FEATURE_PATHS_api               := test/integration/api/
+FEATURE_PATHS_arm64-node-roles  := test/arm64-node-roles/
 FEATURE_PATHS_attestation       := test/integration/cli/attestation_verifier_test.go
 FEATURE_PATHS_auth              := test/integration/auth/
 FEATURE_PATHS_backup            := test/integration/backup/
@@ -2307,6 +2308,10 @@ print-feature-map: ## Print the feature mapping table: one "<feature> <path>..."
 #   - sdk/go/test/integration/<pkg>_test.go
 #   - sdk/javascript/test/integration/<pkg>.integration.test.js
 # ==============================================================================
+
+.PHONY: integration-test-arm64-node-roles
+integration-test-arm64-node-roles: ## Start the Raspberry Pi node roles from a linux/arm64 embedded build
+	$(TEST_CPU_ENV) CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GOTEST) $(TEST_CPU_FLAGS) -tags 'gms_pure_go integration' -count=1 -timeout=5m ./test/arm64-node-roles
 
 # Core integration tests: test/integration/<pkg>/
 integration-test-%: ## Run integration tests for a specific package in Docker (e.g., make integration-test-scheduler)

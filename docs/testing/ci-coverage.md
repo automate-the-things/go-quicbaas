@@ -42,8 +42,15 @@ diff needs.
 | Go SDK, tooling and worker image unit tests (`unit-pass`, `unit-passes`) | When touched, in `image` | Yes | Yes | Yes | No |
 | Integration, 18 shards (`integration`, with `integration-shards`, `integration-image` and `integration-test-image`) | No | Yes | Yes | Yes | No |
 | Container runtime integration (`containerruntime-integration`) | No | Yes | Yes | Yes | Yes |
+| ARM64 node roles (`arm-node-roles`) | No | Yes | Yes | Yes | No |
 | Secrets in the diff (`gitleaks`) | Yes | Yes | Yes | No | No |
 | FIPS, tenant barrier, Go SDK integration, three-node deployment proof, the state backend and node package make targets, scans (`nightly.yml`) | No | No | No | No | Yes |
+
+- **ARM64 node roles.** On GitHub, `arm-node-roles` builds and runs the
+  `test/arm64-node-roles` suite on a native Linux ARM64 runner.
+  It checks startup and readiness for the Raspberry Pi control-plane, compute,
+  and gateway roles. Run `make integration-test-arm64-node-roles` locally.
+  [Local prerequisites and emulation instructions](engineering.md#arm64-node-roles).
 
 - **Paths.** On a pull request a job also skips when the diff cannot reach it: a
   short run of a docs-only change holds `preflight`, `template-tests`, `lint` and
@@ -56,7 +63,7 @@ diff needs.
 - **Proof.** A `merge_group` run skips a job that already passed in full on the
   same tree in the pull request's run. A job that ran on a selection is never
   such a proof, and `template-tests`, `lint-secure-analyzer`, `lint-vet`,
-  `gitleaks` and `containerruntime-integration` always run. A push to main skips every suite but
+  `gitleaks`, `containerruntime-integration` and `arm-node-roles` always run. A push to main skips every suite but
   `preflight` and `template-tests` when the `merge_group` run of the same commit passed.
 
 Nightly runs two suites through their own make targets. The state backend tests
