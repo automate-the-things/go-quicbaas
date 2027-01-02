@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	mcptransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 )
 
@@ -32,7 +33,7 @@ import (
 func TestHandleMsgChannelStats_ChannelFigures(t *testing.T) {
 	log := newTestLogger(t)
 	ps := messaging.NewPushService(log, nil)
-	ctx := context.Background()
+	ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
 	require.NoError(t, ps.Start(ctx))
 	t.Cleanup(func() {
 		assert.NoError(t, ps.Stop(context.Background()))

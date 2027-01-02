@@ -441,6 +441,13 @@ func spawnSealDaemonWithEnv(t *testing.T, strategyID, cfgYAML string, extraEnv [
 	return daemon
 }
 
+// TestSealHarness_DaemonBootsWithoutEmulator runs the harness's own init and
+// start with the "none" strategy. It needs no KMS emulator, so a failure here
+// is a fault of the harness and not of a sealing backend.
+func TestSealHarness_DaemonBootsWithoutEmulator(t *testing.T) {
+	spawnSealDaemon(t, "none", "seal:\n  strategy: none\n")
+}
+
 // startSealDaemonProcess launches `quicbaasd start --config <cfgPath>` with
 // REST + gRPC + Unix enabled and the cloud seal strategy override in the env.
 // extraEnv is an optional slice of "KEY=VALUE" strings appended after the base

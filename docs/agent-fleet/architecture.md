@@ -386,8 +386,11 @@ recalibrated.
 An agent host needs AI-account credentials of its own with strict refresh
 rotation: one refresh lineage per host, started by a human login. A host that
 cannot hold the credential cannot carry the `agent` role, however much room it
-has. go-xkms is the owner of that custody; go-quicbaas keeps no credential
-store of its own for it ([Boundaries](../SPEC.md#boundaries)).
+has. go-xkms is the owner of that custody: its row `oidc-credentials` holds the
+login and alone refreshes it, and its row `oidc-credential-release` (planned)
+gives the access token to the one host. go-quicbaas keeps no credential store
+of its own for it ([Boundaries](../SPEC.md#boundaries)). What a go-quicbaas unit
+may read of a tenant's credentials is stated by row `system-units`.
 
 Agent placement stays report-only until per-host custody exists. A spec for
 the `agent` role is accepted and its drift is reported, but no agent session
@@ -559,8 +562,6 @@ matching it.
 1. Which session records a `ci` run?
 2. Is a spec per tenant with hosts shared across tenants, or system-scoped?
    This decides whether the inventory reads one tenant or all of them.
-3. Which go-xkms feature holds per-host credential custody with refresh
-   rotation?
 
 ## See also
 

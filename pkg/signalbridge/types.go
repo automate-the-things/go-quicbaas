@@ -229,6 +229,10 @@ type ConversationState struct {
 	// before the field existed; the sequence then belongs to the attached
 	// session.
 	LastDeliveredSessionID string `json:"last_delivered_session_id,omitempty"`
+	// EarlierDeliveredSeqs maps each session attached before
+	// LastDeliveredSessionID to the highest sequence delivered from it, so
+	// attaching it again repeats nothing.
+	EarlierDeliveredSeqs map[string]uint64 `json:"earlier_delivered_seqs,omitempty"`
 	// RollingMsgTimestamp is the Signal timestamp of the in-progress
 	// assistant message being coalesced via Edit. Zero means no rolling
 	// message active.
