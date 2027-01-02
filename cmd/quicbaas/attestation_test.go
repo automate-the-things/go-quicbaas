@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/measurementlogtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
@@ -51,6 +52,7 @@ func withEmbeddedAttestation(t *testing.T) *attestationtest.MemoryStore {
 		attestationKind, attestationCertFile, attestationKeyFile, attestationCoRIMFile = "", "", "", ""
 		attestationAKCertFile, attestationQuoteFile, attestationSigFile, attestationNonceHex = "", "", "", ""
 		attestationEventLog, attestationRefValues, attestationPCRs, attestationCoRIMOutput = "", "", nil, ""
+		attestationLaunchLog, attestationPCRBank = "", ""
 		if err := client.Close(); err != nil {
 			t.Errorf("close: %v", err)
 		}
@@ -157,25 +159,105 @@ func TestAttestationCLI_EndToEnd(t *testing.T) {
 	}
 }
 
+// TestAttestationCLI_AppraiseQuoteLaunchLog appraises a register two approved
+// launches extended: it verifies with --launch-log and not without.
+func TestAttestationCLI_AppraiseQuoteLaunchLog(t *testing.T) {
+	withEmbeddedAttestation(t)
+	dir := t.TempDir()
+	akCA, err := attestationtest.NewAuthority("AK CA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rvCA, err := attestationtest.NewAuthority("RV CA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, key, err := attestationtest.SignerUnder(rvCA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ak, err := attestationtest.IssueAttestationKey(akCA, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, approved, quoted, err := measurementlogtest.RepeatedLaunch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	corim, err := attestationtest.SignCoRIM(map[uint32][]byte{measurementlogtest.LaunchPCR: approved}, key, []*x509.Certificate{cert})
+	if err != nil {
+		t.Fatal(err)
+	}
+	quote, err := attestationtest.SignQuote(ak, map[uint32][]byte{measurementlogtest.LaunchPCR: quoted}, []byte("nonce"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logJSON, err := json.Marshal(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"endorsement", "put", "ak-ca", "--kind", "ak-root", "--certificate", writeFixture(t, dir, "ak-ca.pem", akCA.CertificatePEM())},
+		{"endorsement", "put", "rv-ca", "--kind", "reference-signer", "--certificate", writeFixture(t, dir, "rv-ca.pem", rvCA.CertificatePEM())},
+		{"reference-values", "put", "golden", "--corim", writeFixture(t, dir, "golden.corim", corim)},
+	} {
+		if out, err := runAttestationCLI(t, args...); err != nil {
+			t.Fatalf("%v: %q, %v", args, out, err)
+		}
+	}
+	args := []string{"appraise-quote", "--output", "json",
+		"--ak-cert", writeFixture(t, dir, "ak.pem", ak.CertificatePEM()),
+		"--quote", writeFixture(t, dir, "quote.bin", quote.Attest),
+		"--signature", writeFixture(t, dir, "quote.sig", quote.Signature),
+		"--nonce", hex.EncodeToString([]byte("nonce")), "--reference-values", "golden",
+		"--pcr", strconv.Itoa(measurementlogtest.LaunchPCR) + "=" + hex.EncodeToString(quoted)}
+	appraise := func(extra ...string) bool {
+		t.Helper()
+		out, err := runAttestationCLI(t, append(append([]string(nil), args...), extra...)...)
+		if err != nil {
+			t.Fatalf("appraise-quote: %q, %v", out, err)
+		}
+		var result quicbaas.AttestationResult
+		if err := json.Unmarshal([]byte(out), &result); err != nil {
+			t.Fatalf("result %q: %v", out, err)
+		}
+		return result.Verified
+	}
+	if appraise() {
+		t.Fatal("the cumulative register verified without its launch log")
+	}
+	if !appraise("--pcr-bank", measurementlogtest.LaunchBank, "--launch-log", writeFixture(t, dir, "log.json", logJSON)) {
+		t.Fatal("the cumulative register did not verify with its launch log")
+	}
+
+	_, err = runAttestationCLI(t, appraiseArgs(t, dir, "--launch-log", writeFixture(t, dir, "none.json", []byte("[]")))...)
+	if err == nil || !strings.Contains(err.Error(), errEmptyLaunchLog.Error()) {
+		t.Fatalf("a log with no entries = %v, want it refused", err)
+	}
+}
+
 func TestAttestationCLI_Errors(t *testing.T) {
 	store := withEmbeddedAttestation(t)
 	dir := t.TempDir()
 
 	for name, args := range map[string][]string{
-		"missing corim file":   {"reference-values", "put", "x"},
-		"unreadable corim":     {"reference-values", "put", "x", "--corim", filepath.Join(dir, "nope")},
-		"bad kind":             {"endorsement", "put", "x", "--kind", "nope", "--certificate", writeFixture(t, dir, "c.pem", []byte("junk"))},
-		"unreadable cert":      {"endorsement", "put", "x", "--kind", "ak-root", "--certificate", filepath.Join(dir, "nope")},
-		"unreadable key":       {"endorsement", "put", "x", "--kind", "reference-signer", "--public-key", filepath.Join(dir, "nope")},
-		"missing ak cert":      {"appraise-quote", "--reference-values", "g"},
-		"bad nonce":            appraiseArgs(t, dir, "--nonce", "zz"),
-		"bad pcr":              appraiseArgs(t, dir, "--pcr", "seven=00"),
-		"bad pcr digest":       appraiseArgs(t, dir, "--pcr", "7=zz"),
-		"pcr without digest":   appraiseArgs(t, dir, "--pcr", "7"),
-		"unreadable event log": appraiseArgs(t, dir, "--event-log", filepath.Join(dir, "nope")),
-		"unknown output":       {"endorsement", "list", "--output", "xml"},
-		"missing refvals":      {"reference-values", "get", "nope"},
-		"delete missing":       {"endorsement", "delete", "nope"},
+		"missing corim file":    {"reference-values", "put", "x"},
+		"unreadable corim":      {"reference-values", "put", "x", "--corim", filepath.Join(dir, "nope")},
+		"bad kind":              {"endorsement", "put", "x", "--kind", "nope", "--certificate", writeFixture(t, dir, "c.pem", []byte("junk"))},
+		"unreadable cert":       {"endorsement", "put", "x", "--kind", "ak-root", "--certificate", filepath.Join(dir, "nope")},
+		"unreadable key":        {"endorsement", "put", "x", "--kind", "reference-signer", "--public-key", filepath.Join(dir, "nope")},
+		"missing ak cert":       {"appraise-quote", "--reference-values", "g"},
+		"bad nonce":             appraiseArgs(t, dir, "--nonce", "zz"),
+		"bad pcr":               appraiseArgs(t, dir, "--pcr", "seven=00"),
+		"bad pcr digest":        appraiseArgs(t, dir, "--pcr", "7=zz"),
+		"pcr without digest":    appraiseArgs(t, dir, "--pcr", "7"),
+		"unreadable event log":  appraiseArgs(t, dir, "--event-log", filepath.Join(dir, "nope")),
+		"unreadable launch log": appraiseArgs(t, dir, "--launch-log", filepath.Join(dir, "nope")),
+		"malformed launch log":  appraiseArgs(t, dir, "--launch-log", writeFixture(t, dir, "bad.json", []byte("{"))),
+		"empty launch log file": appraiseArgs(t, dir, "--launch-log", writeFixture(t, dir, "zero.json", nil)),
+		"unknown output":        {"endorsement", "list", "--output", "xml"},
+		"missing refvals":       {"reference-values", "get", "nope"},
+		"delete missing":        {"endorsement", "delete", "nope"},
 	} {
 		if _, err := runAttestationCLI(t, args...); err == nil {
 			t.Fatalf("%s: no error", name)

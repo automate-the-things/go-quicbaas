@@ -730,6 +730,10 @@ func (s *SDLCService) Unbind(ctx context.Context, tenantID, projectID string) er
 	if err := s.store.DeleteReviewerOverrides(ctx, tenantID, projectID); err != nil {
 		return err
 	}
+	// The record of the week's security scan is the binding's too.
+	if err := s.store.DeleteSecurityScanFiling(ctx, tenantID, projectID); err != nil {
+		return err
+	}
 	return s.routes.Forget(ctx, projectID, tenantID)
 }
 

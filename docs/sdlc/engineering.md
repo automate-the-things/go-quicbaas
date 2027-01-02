@@ -113,6 +113,9 @@ the work, and how its pull requests are judged. It is `sdlc.ProjectBinding`
 | `verification` | Shell commands that must pass before review, run in the worker's checkout | [Verification](architecture.md#verification-judges-the-merge-result-not-the-branch-tree) |
 | `review`, `reviewer`, `reviewers` | The review gate, the default review seat and the alternate profiles | [Review](#review) |
 | `modules` | How the worker reaches private Go modules | [below](#modulesrewrite_prefix--private-go-modules-resolve-at-the-forge) |
+| `telemetry` | Where the project's agent sessions export OpenTelemetry metrics and events | [below](#telemetry--agent-sessions-export-opentelemetry) |
+| `managed_settings` | Claude Code permission rules every agent session of the project is denied | [below](#managed_settings--what-agent-sessions-may-never-do) |
+| `security_scan` | Whether the project's repository gets a weekly security scan issue, and its labels | [below](#security_scan--a-weekly-security-scan-issue) |
 | `max_review_rounds` | Review rounds before escalation to a person; zero takes 3 | [Review](#review) |
 | `ranking` | The project's contribution to task ordering | [Issue priority](architecture.md#issue-priority-blast-radius-shifted-by-priority-labels) |
 | `triage`, `triage_prompt_append`, `triage_may_close` | The triage Agent (empty takes `sdlc.triage_agent`, then the worker), its prompt material, and whether it may close an already-done issue | [Triage](#triage) |
@@ -279,6 +282,107 @@ project whose `git.repo_url` carries no owner segment to derive the target
 from is refused at spawn, before a worker is charged. An empty policy injects
 nothing, so a project with no private modules gets the image's Go untouched.
 
+### `telemetry` — agent sessions export OpenTelemetry
+
+`telemetry.endpoint` names an OTLP collector; the project's worker, reviewer
+and triage sessions then export their metrics and events to it. The agent
+runtime does the exporting: Claude Code behind `CLAUDE_CODE_ENABLE_TELEMETRY`,
+any OpenTelemetry SDK behind the standard `OTEL_*` variables. Nothing is
+relayed through the daemon.
+
+```json
+"telemetry": {"endpoint": "https://otel.example.com:4318", "protocol": "http/protobuf"}
+```
+
+| Variable | Value |
+| --- | --- |
+| `CLAUDE_CODE_ENABLE_TELEMETRY` | `1` |
+| `OTEL_METRICS_EXPORTER`, `OTEL_LOGS_EXPORTER` | `otlp` |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `protocol`: `grpc`, `http/protobuf` (the default) or `http/json` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `endpoint` |
+| `OTEL_RESOURCE_ATTRIBUTES` | `quicbaas.project_id`, `quicbaas.session_role` (`coding`, `review`, `triage`) and `quicbaas.tenant_id`, percent-encoded |
+| `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_TOOL_CONTENT`, `OTEL_LOG_RAW_API_BODIES` | `0` |
+
+Prompt text, tool input, tool output and API bodies stay out: the four
+switches that would export them are stated as `0`, so a value the session
+would inherit does not turn one on. The endpoint must be an https URL
+with no credentials, query or fragment, because the spawn environment is
+recorded with the session; a collector that needs authentication is reached
+over the network (a private address, an mTLS sidecar). Preflight
+sessions are never prompted and export nothing. An empty policy
+sets nothing.
+
+### `security_scan` — a weekly security scan issue
+
+`security_scan.weekly` files one issue a week on the project's repository,
+titled `Weekly security scan, YYYY-Www` for the ISO week (UTC):
+
+```json
+"security_scan": {"weekly": true, "labels": ["security"]}
+```
+
+The issue names the scanners to run (dependency vulnerabilities, static
+analysis, committed secrets) and asks for each finding to be fixed or listed
+with the reason it is not. The factory then handles it like any other issue.
+`labels` are put on the issue and must already exist in the repository;
+naming the forge's `trigger_label` hands the scan straight to a worker. A
+binding with an empty or repeated label, or with labels but no `weekly`, is
+refused. Off by default.
+
+The pass runs on every node each `sdlc.security_scan_sweep_interval` (1h; more
+than 24h is refused at start), over the projects of every tenant, the system
+tenant included. One record per project, in the tenant's SDLC store and shared
+by all nodes, decides whether a week is filed:
+
+- **Claim.** A node claims the week in the record before it files. Only one
+  node can hold the claim; the others do nothing.
+- **Filed.** The node then writes the new issue's number into the record. The
+  week counts as filed while the forge still has that issue, open or closed.
+  If the issue was deleted, the scan is filed again. An issue that only has the
+  same title does not count, because anybody may open one.
+- **Takeover.** A node that stops between the claim and the number, or gets no
+  answer from the forge, leaves its claim. After 10 minutes another pass takes
+  over. The body of each scan issue ends with an HTML comment that names its
+  claim. The pass looks for that comment in the issues updated since Monday
+  00:00 UTC: it records the issue that has it, and files a new one only when
+  none has.
+
+When the forge cannot list its issues, or cannot say whether the recorded issue
+exists, the pass files nothing, logs the failure and tries again next time.
+Unbinding the project removes the record.
+
+### `managed_settings` — what agent sessions may never do
+
+`managed_settings.deny` lists Claude Code permission rules the project's
+worker, reviewer and triage sessions are refused, whatever the repository or
+the session's grant says:
+
+```json
+"managed_settings": {"deny": ["Read(./.env)", "Bash(curl *)", "WebFetch"]}
+```
+
+The engine renders them into a settings document,
+`{"permissions":{"deny":[...]}}`, and hands it to the session as
+`--settings`. Claude Code loads that above the checkout's own
+`.claude/settings*.json` and the agent configuration directory's
+`settings.json`, unions permission rules across them and lets a deny rule win
+over an allow rule, so neither the repository under work nor anything the
+agent edits can widen what the session may do. The list is deny only: it
+narrows the grant the engine states per isolation and never widens it.
+
+A rule is `Tool` or `Tool(specifier)`: a tool name (`Bash`, `Read`,
+`WebFetch`, `mcp__server__tool`) and an optional non-empty specifier. A
+project states at most 256 rules, each at most 1024 bytes and each once; a
+binding with a malformed rule is refused. The rendered document is one
+argument of the session's command, which Linux limits to 128 KiB, so a
+binding whose rules render to more than 131071 bytes is refused on
+`managed_settings.deny`. The size is that of the JSON, where `<`, `>` and `&`
+take six bytes each and a quote or a backslash two. A binding stored with a
+longer list is refused when a Claude Code session would start. Only the backends that run Claude
+Code (`claude`, `claude-code`) are handed the document: another CLI does not
+take `--settings` and would fail at exec, so a project relying on these
+rules runs its seats on Claude Code. An empty policy adds nothing.
+
 ## Configuration
 
 The module is configured under `sdlc:`. Everything generic about a job —
@@ -319,6 +423,7 @@ sdlc:
   triage_sweep_interval: 15m        # re-triage every bound project
   review_sweep_interval: 5m         # review green, unjudged pull requests
   unblock_sweep_interval: 10m       # readmit blocked tasks whose condition cleared
+  security_scan_sweep_interval: 1h  # file the week's scan issue where a binding opts in; at most 24h
   worker_image:                     # the scheduled, gated refresh; see "The worker image"
     enabled: true
     repository: quicbaas-software-factory-worker
@@ -332,6 +437,27 @@ sdlc:
     smoke_backend: claude
     smoke_model: claude-opus-5-5
     smoke_host: ""
+  first_responder:                  # pushes each new attention inbox item to operators
+    enabled: false                  # env: QUICBAAS_SDLC_FIRST_RESPONDER_ENABLED
+    interval: 1m                    # per-tenant sweep; at least 5s. env: ..._INTERVAL
+    tenants:                        # file-only; one notifier per tenant
+      - tenant_id: example-tenant   # each tenant needs Slack, Signal, or both
+        slack_webhook_secret: notify/slack   # a tenant secret holding the https webhook URL
+        signal_recipients:          # preferred: end-to-end encrypted, so it alone gets details.
+                                    # Needs a quicbaasd built with -tags quicbaas_signal: any
+                                    # other refuses to start the module while a tenant lists
+                                    # recipients. Slack works in every build
+          - aci: 00000000-0000-0000-0000-000000000000  # the recipient's Signal ACI: a UUID
+                                    # with hyphens. Any other form, or a PNI, is refused
+            subject: alice          # their QuicBaaS username or login email; sent only
+                                    # while their stored roles grant sdlc:read in the tenant
+                                    # and no attribute policy denies it to them. Each
+                                    # recipient is retried alone until they have the item;
+                                    # one the check refuses is asked again on each sweep
+    signal:                         # the account Signal is sent from; needed with signal_recipients
+      go_signal_url: https://signal.example.test   # https only
+      state_path: /var/lib/quicbaas/first-responder-signal  # from `quicbaas signalbridge register`
+      ca_file: ""                   # PEM trusted for go-signal; empty uses system roots
   inference:                        # the providers and model families; the factory names none
     providers:                      # at least one, or the module refuses to start
       - {id: ollama, local: true, reviewer_backend: opencode, display_name: Ollama}

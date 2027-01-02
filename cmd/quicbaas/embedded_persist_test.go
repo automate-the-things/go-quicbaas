@@ -63,7 +63,7 @@ func TestEmbeddedCLI_PolicyPutGetAcrossInvocations(t *testing.T) {
 		require.NoError(t, shutdownEmbeddedServer())
 	}
 	endInvocation()
-	store := t.TempDir()
+	store := ownerOnlyDir(t)
 	t.Setenv(embeddedDataDirEnv, store)
 
 	origTransport := transport

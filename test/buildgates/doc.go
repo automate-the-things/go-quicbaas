@@ -12,6 +12,8 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package buildgates holds repository-level structural tests: assertions
-// about the CI workflows themselves, which no Go package owns. The tests read
-// files only and run in `make test`.
+// about the CI workflows, the Makefile and the scripts, which no Go package
+// owns. The tests read the repository's files, and some run make, a shell or
+// git on them, with local fakes in place of tools such as docker and of the
+// services a script calls. They run in `make test`.
 package buildgates

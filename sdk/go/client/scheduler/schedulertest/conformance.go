@@ -156,12 +156,15 @@ func RunJobConformance(t *testing.T, client scheduler.Client, jobs *Jobs) {
 		t.Errorf("CancelJob decoded %+v", cancel)
 	}
 
-	history, err := client.GetJobHistory(ctx, 42, &scheduler.HistoryOptions{Limit: 5})
+	history, err := client.GetJobHistory(ctx, 42, &scheduler.HistoryOptions{Limit: 5, Cursor: "page-1"})
 	if err != nil {
 		t.Fatalf("GetJobHistory: %v", err)
 	}
-	if r, _ := jobs.Received("GetJobHistory").(*service.GetSchedulerJobHistoryRequest); r == nil || r.JobID != 42 || r.Limit != 5 {
+	if r, _ := jobs.Received("GetJobHistory").(*service.GetSchedulerJobHistoryRequest); r == nil || r.JobID != 42 || r.Limit != 5 || r.Cursor != "page-1" {
 		t.Errorf("server received GetJobHistory %+v", jobs.Received("GetJobHistory"))
+	}
+	if history.NextCursor != NextCursor || !history.HasMore {
+		t.Errorf("GetJobHistory decoded next cursor %q, has more %t", history.NextCursor, history.HasMore)
 	}
 	if len(history.Executions) != 1 || history.Executions[0].ExecutionID != 7 || history.Executions[0].Status != scheduler.JobStatusCompleted {
 		t.Errorf("GetJobHistory decoded %+v", history)
