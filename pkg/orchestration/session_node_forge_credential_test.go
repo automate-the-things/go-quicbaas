@@ -314,6 +314,11 @@ func TestPromptSession_ASpecThatDoesNotPlaceItsForgeCredentialIsRefused(t *testi
 		{"the field of an earlier version", `{"forge_token_file":"` + forgeFile + `"}`, "forge_token_file"},
 		{"the field of an earlier version beside a file", `{"forge_token_file":"` + forgeFile +
 			`","credential_files":[{"name":"checkout","path":"` + forgeFile + `"}]}`, "forge_token_file"},
+		{"the empty field of an earlier version", `{"forge_token_file":""}`, "forge_token_file"},
+		{"the null field of an earlier version", `{"forge_token_file":null}`, "forge_token_file"},
+		{"the field of an earlier version with another type", `{"forge_token_file":{}}`, "forge_token_file"},
+		{"the empty field of an earlier version beside a file",
+			`{"forge_token_file":"","credential_files":[{"name":"checkout","path":"` + forgeFile + `"}]}`, "forge_token_file"},
 		{"a path outside the credential tier",
 			`{"credential_files":[{"name":"checkout","path":"/workspace/checkout"}]}`, `"/workspace/checkout"`},
 		{"a name that leaves the credential tier", `{"credential_files":[{"name":"../checkout","path":"` +
