@@ -413,43 +413,92 @@ func BindIAMScalarEnv(v *viper.Viper) {
 	}
 }
 
-// ObjectStorageEnabledEnv is the one environment variable that turns the
-// object storage service on (object_storage.enabled). Its name is the key
-// under the QUICBAAS prefix with "." replaced by "_", as for every key.
-//
-// It is read in one place, ApplyObjectStorageEnv, which both loaders of the
-// daemon call: pkg/config's Loader and quicbaasd's own global viper. Both call
-// NormalizeObjectStorageEnv before they decode. Before,
-// only the Loader read it (and under another spelling,
-// QUICBAAS_OBJECTSTORAGE_ENABLED), so a node configured by environment alone
-// started with object storage off.
-const ObjectStorageEnabledEnv = "QUICBAAS_OBJECT_STORAGE_ENABLED"
+// The object storage service is turned on by environment
+// (object_storage.enabled) with either of two variables. Both are read in one
+// place, objectStorageEnabledFromEnv, through NormalizeObjectStorageEnv and
+// ApplyObjectStorageEnv, which both loaders of the daemon call: pkg/config's
+// Loader and quicbaasd's own global viper.
+const (
+	// ObjectStorageEnabledEnv is the key under the QUICBAAS prefix with "."
+	// replaced by "_", as for every key.
+	ObjectStorageEnabledEnv = "QUICBAAS_OBJECT_STORAGE_ENABLED"
 
-// ApplyObjectStorageEnv sets cfg.ObjectStorage.Enabled from
-// ObjectStorageEnabledEnv when it is set, over the configuration file. A
-// value that is not a boolean returns an InvalidEnvValueError naming it.
+	// ObjectStorageEnabledShortEnv is the other documented name.
+	ObjectStorageEnabledShortEnv = "QUICBAAS_OBJECTSTORAGE_ENABLED"
+)
+
+// ErrConflictingEnv is the sentinel matched by errors.Is when two environment
+// variables of one setting hold different values.
+var ErrConflictingEnv = errors.New("config: environment variables of one setting disagree")
+
+// ConflictingEnvError names two environment variables that set the same
+// setting to different values. Neither wins: the load fails, so a node cannot
+// start with the value its operator did not mean.
+type ConflictingEnvError struct {
+	Name, Value           string
+	OtherName, OtherValue string
+}
+
+// Error implements the error interface.
+func (e *ConflictingEnvError) Error() string {
+	return ErrConflictingEnv.Error() + ": " + e.Name + "=" + strconv.Quote(e.Value) +
+		" and " + e.OtherName + "=" + strconv.Quote(e.OtherValue) + "; set one of them, or both to the same value"
+}
+
+// Unwrap returns the sentinel for errors.Is support.
+func (e *ConflictingEnvError) Unwrap() error { return ErrConflictingEnv }
+
+// objectStorageEnabledFromEnv sets *dst from the variables of
+// object_storage.enabled that are set. A value that is not a boolean returns
+// an InvalidEnvValueError naming its variable, and two different booleans
+// return a ConflictingEnvError; *dst is then left as it was.
+func objectStorageEnabledFromEnv(dst *bool) error {
+	long, short := *dst, *dst
+	if err := errors.Join(
+		EnvBool(ObjectStorageEnabledEnv, &long),
+		EnvBool(ObjectStorageEnabledShortEnv, &short),
+	); err != nil {
+		return err
+	}
+	longValue, shortValue := os.Getenv(ObjectStorageEnabledEnv), os.Getenv(ObjectStorageEnabledShortEnv)
+	switch {
+	case longValue != "" && shortValue != "" && long != short:
+		return &ConflictingEnvError{
+			Name: ObjectStorageEnabledShortEnv, Value: shortValue,
+			OtherName: ObjectStorageEnabledEnv, OtherValue: longValue,
+		}
+	case longValue != "":
+		*dst = long
+	case shortValue != "":
+		*dst = short
+	}
+	return nil
+}
+
+// ApplyObjectStorageEnv sets cfg.ObjectStorage.Enabled from the environment
+// over the configuration file: from ObjectStorageEnabledEnv or
+// ObjectStorageEnabledShortEnv, whichever is set. A value that is not a
+// boolean returns an InvalidEnvValueError naming the variable, and two names
+// with different values a ConflictingEnvError.
 func ApplyObjectStorageEnv(cfg *Config) error {
-	return EnvBool(ObjectStorageEnabledEnv, &cfg.ObjectStorage.Enabled)
+	return objectStorageEnabledFromEnv(&cfg.ObjectStorage.Enabled)
 }
 
 // NormalizeObjectStorageEnv rewrites ObjectStorageEnabledEnv, when it is set,
 // to the true or false EnvBool reads from it. Both loaders of the daemon call
-// it before they decode: viper's decoder reads the variable too once a
+// it before they decode: viper's decoder reads that variable too once a
 // configuration file names object_storage.enabled, and it refuses the words
-// yes, on, no and off that EnvBool accepts. No other setting is touched. A
-// value that is not a boolean is left as it is and returns an
-// InvalidEnvValueError naming the variable.
+// yes, on, no and off that EnvBool accepts. The decoder never reads
+// ObjectStorageEnabledShortEnv, which therefore stays as it is, as does every
+// other setting. The errors are those of ApplyObjectStorageEnv, and neither
+// variable is changed then.
 func NormalizeObjectStorageEnv() error {
-	val := os.Getenv(ObjectStorageEnabledEnv)
-	if val == "" {
-		return nil
-	}
 	var enabled bool
-	if err := EnvBool(ObjectStorageEnabledEnv, &enabled); err != nil {
+	if err := objectStorageEnabledFromEnv(&enabled); err != nil {
 		return err
 	}
-	word := strconv.FormatBool(enabled)
-	if word == val {
+	val, word := os.Getenv(ObjectStorageEnabledEnv), strconv.FormatBool(enabled)
+	if val == "" || val == word {
 		return nil
 	}
 	if err := os.Setenv(ObjectStorageEnabledEnv, word); err != nil {
@@ -1549,17 +1598,6 @@ func (e *RemovedKeyError) Error() string {
 // name instead of ignoring it.
 var RemovedEnvBlocks = []string{"qrdb"}
 
-// RemovedEnvVariables are the environment variables that were renamed while
-// the key they set stayed, each with the old key it spelled and the variable to
-// set in its place. They are refused by presence, an empty one included: a node
-// that still sets one would start without the setting. A configuration file is
-// not looked at for them.
-var RemovedEnvVariables = map[string]RemovedKeyError{
-	"QUICBAAS_OBJECTSTORAGE_ENABLED": {
-		Key: "objectstorage.enabled", Variable: "QUICBAAS_OBJECTSTORAGE_ENABLED", Replacement: ObjectStorageEnabledEnv,
-	},
-}
-
 // removedKeyEnvPrefix is the environment prefix both configuration loaders
 // bind (config.Loader and quicbaasd's initConfig).
 const removedKeyEnvPrefix = "QUICBAAS_"
@@ -1590,8 +1628,7 @@ func (e *RemovedKeyError) Unwrap() error { return ErrRemovedKey }
 // RefuseRemovedKeys returns a typed error for the first removed key the
 // loaded configuration (file or environment) sets, in key order so the
 // refusal is deterministic. A removed block (RemovedEnvBlocks) is refused
-// for any QUICBAAS_ variable under it too, not only for the block itself, and
-// a renamed variable (RemovedEnvVariables) after the keys, in name order.
+// for any QUICBAAS_ variable under it too, not only for the block itself.
 func RefuseRemovedKeys(v *viper.Viper) error {
 	keys := make([]string, 0, len(RemovedKeys))
 	for key := range RemovedKeys {
@@ -1612,17 +1649,6 @@ func RefuseRemovedKeys(v *viper.Viper) error {
 		}
 		if name := variableUnderRemovedBlock(key, environ); name != "" {
 			return &RemovedKeyError{Key: key, Variable: name, Replacement: RemovedKeys[key]}
-		}
-	}
-	names := make([]string, 0, len(RemovedEnvVariables))
-	for name := range RemovedEnvVariables {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		if _, set := os.LookupEnv(name); set {
-			removed := RemovedEnvVariables[name]
-			return &removed
 		}
 	}
 	return nil
@@ -2209,8 +2235,8 @@ type WatchBridgeMappingConfig struct {
 // ObjectStorageConfig defines named storage backends that can be referenced by components.
 type ObjectStorageConfig struct {
 	// Enabled enables the object storage service.
-	// When enabled (also by QUICBAAS_OBJECT_STORAGE_ENABLED, see
-	// ApplyObjectStorageEnv) without backends configured,
+	// When enabled (also by environment, see ApplyObjectStorageEnv) without
+	// backends configured,
 	// a default in-memory backend named "default" is created automatically.
 	// Default: false
 	Enabled bool `mapstructure:"enabled"`
