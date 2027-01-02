@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
 	"github.com/jeremyhahn/go-quicbaas/pkg/storage/file"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	mcptransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 )
 
@@ -76,7 +77,7 @@ func TestHandleMsgDedupStats_ChannelFigures(t *testing.T) {
 	stor, err := file.New(storCfg, log)
 	require.NoError(t, err)
 	ps := messaging.NewPushService(log, stor, messaging.WithDedup(true))
-	ctx := context.Background()
+	ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
 	require.NoError(t, ps.Start(ctx))
 	t.Cleanup(func() {
 		assert.NoError(t, ps.Stop(context.Background()))

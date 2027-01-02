@@ -126,7 +126,9 @@ func TestIAMAdminAssignmentUpdate_Success(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestIAMAdminAssignmentUpdate_SuccessWithRole(t *testing.T) {
+// TestIAMAdminAssignmentUpdate_ValidRoleRefused: an update request has no role,
+// so a valid one is refused too, never reported as updated.
+func TestIAMAdminAssignmentUpdate_ValidRoleRefused(t *testing.T) {
 	_, cleanup := setupIAMMock(t)
 	defer cleanup()
 	cleanupLog := testInitLogger(t)
@@ -141,7 +143,7 @@ func TestIAMAdminAssignmentUpdate_SuccessWithRole(t *testing.T) {
 	iamOutputFormat = "json"
 
 	err := runIAMAdminAssignmentUpdateCommand(cmd, []string{})
-	assert.NoError(t, err)
+	assert.ErrorContains(t, err, "--role cannot be updated")
 }
 
 func TestIAMAdminAssignmentDelete_Success(t *testing.T) {
