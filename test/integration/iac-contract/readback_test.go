@@ -19,7 +19,9 @@ import (
 // lookup by name, delete, not found. A kind whose writes run as the system
 // admin (CLIOps.SystemAdminWrites) must instead have its create refused as
 // FORBIDDEN on gRPC, the Unix socket and MCP, which refuse a system admin
-// acting for another tenant; REST drives its whole lifecycle. Refusals of what cannot be stored are
+// acting for another tenant; REST drives its whole lifecycle. Where the
+// create is refused, the tenant admin looks up an object the tenant has from
+// the start (CLIOps.ExistingName). Refusals of what cannot be stored are
 // driven by TestIaCContractReadBackEmbedded: the CLI's inputs have no form
 // for them.
 func TestIaCContractReadBack(t *testing.T) {
@@ -66,6 +68,9 @@ func runCLI(t *testing.T, k Kind, runner *cli.TestRunner) {
 	req, err := k.CreateRequest(name, tenant)
 	require.NoError(t, err)
 	if k.CLI.SystemAdminWrites && cli.ExpectCrossTenantRefusal(t, runner, command("create", k.CLI.Create(t, tenant, req))) {
+		if k.CLI.ExistingName != "" {
+			lookupExisting(t, k, runner, tenant, command, decode)
+		}
 		return
 	}
 	created := decode("create", run("create", k.CLI.Create(t, tenant, req)))
@@ -91,4 +96,30 @@ func runCLI(t *testing.T, k Kind, runner *cli.TestRunner) {
 	stdout, stderr, err := runner.Run(command("get", k.CLI.Get(tenant, id)))
 	require.Error(t, err, "%s: a deleted object is not found", k.Name)
 	assert.Contains(t, stderr, "NOT_FOUND", "%s: a get of a deleted object answers not found: stdout=%s", k.Name, stdout)
+}
+
+// lookupExisting looks up k's ExistingName by name as the tenant admin. A
+// transport in ExistingNameRefused must refuse it as FORBIDDEN; any other must
+// return the object of that name in tenant.
+func lookupExisting(t *testing.T, k Kind, runner *cli.TestRunner, tenant string,
+	command func(verb string, args []string) cli.CommandDef, decode func(verb, stdout string) any) {
+	t.Helper()
+	const verb = "get by name"
+	var stdout, stderr string
+	var err error
+	runner.AsTenantAdminOnly(func() {
+		stdout, stderr, err = runner.Run(command(verb, k.CLI.GetByName(tenant, k.CLI.ExistingName)))
+	})
+	if runner.IsSkipped(cli.CommandDef{SkipTransports: k.CLI.ExistingNameRefused}) {
+		require.Error(t, err, "%s: the lookup of %q must be refused: stdout=%s", k.Name, k.CLI.ExistingName, stdout)
+		require.Contains(t, stdout+stderr, "FORBIDDEN", "%s: the lookup of %q is refused as FORBIDDEN", k.Name, k.CLI.ExistingName)
+		return
+	}
+	require.NoError(t, err, "%s %s %q: %s", k.Noun, verb, k.CLI.ExistingName, stderr)
+	found := reflect.ValueOf(decode(verb, stdout))
+	for path, want := range map[string]string{"Name": k.CLI.ExistingName, k.Scope: tenant} {
+		got, err := lookup(found, path)
+		require.NoError(t, err)
+		assert.Equal(t, want, got.String(), "%s: %s of the object looked up by name", k.Name, path)
+	}
 }
