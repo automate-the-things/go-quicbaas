@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 )
 
 // gatedManifest is validManifest whose container has a readiness probe.
@@ -17,7 +19,7 @@ func gatedManifest() *Manifest {
 
 func deployManifest(t *testing.T, f *fixture, m *Manifest) *Service {
 	t.Helper()
-	svc, err := f.plane.Deploy(apiCtx(), "acme", f.sign(t, m))
+	svc, err := f.plane.Deploy(callertest.APIContext(), "acme", f.sign(t, m))
 	if err != nil {
 		t.Fatalf("deploy %s: %v", m.Name, err)
 	}
@@ -26,7 +28,7 @@ func deployManifest(t *testing.T, f *fixture, m *Manifest) *Service {
 
 func getWeb(t *testing.T, f *fixture) *Service {
 	t.Helper()
-	svc, err := f.plane.Get(apiCtx(), "acme", "web")
+	svc, err := f.plane.Get(callertest.APIContext(), "acme", "web")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +37,7 @@ func getWeb(t *testing.T, f *fixture) *Service {
 
 func setReady(t *testing.T, f *fixture, slot string, ready bool, reason string) {
 	t.Helper()
-	if err := f.plane.SetReady(WithSlot(apiCtx(), slot), "acme", "web", ready, reason); err != nil {
+	if err := f.plane.SetReady(WithSlot(callertest.APIContext(), slot), "acme", "web", ready, reason); err != nil {
 		t.Fatalf("SetReady(%q, %v): %v", slot, ready, err)
 	}
 }
@@ -49,11 +51,11 @@ func nameGrants(f *fixture) int {
 // slot's instance reported ready, as a switch waits for.
 func switchToSlot(t *testing.T, f *fixture, slot string, m *Manifest) {
 	t.Helper()
-	if err := f.plane.FillSlot(apiCtx(), 1, slot, &Release{Kind: ReleaseService, Version: slot, Manifest: *m}); err != nil {
+	if err := f.plane.FillSlot(callertest.APIContext(), 1, slot, &Release{Kind: ReleaseService, Version: slot, Manifest: *m}); err != nil {
 		t.Fatalf("fill slot %s: %v", slot, err)
 	}
 	setReady(t, f, slot, true, "")
-	if err := f.plane.SwitchSlot(apiCtx(), 1, "acme", "web", slot); err != nil {
+	if err := f.plane.SwitchSlot(callertest.APIContext(), 1, "acme", "web", slot); err != nil {
 		t.Fatalf("switch to slot %s: %v", slot, err)
 	}
 }
@@ -103,7 +105,7 @@ func TestPlane_NameWaitsForFirstReady(t *testing.T) {
 		setReady(t, f, "", true, "")
 		held := getWeb(t, f).Grants[GrantName]
 		f.ledger.reset()
-		if _, err := f.plane.Restart(apiCtx(), "acme", "web"); err != nil {
+		if _, err := f.plane.Restart(callertest.APIContext(), "acme", "web"); err != nil {
 			t.Fatal(err)
 		}
 		svc := getWeb(t, f)
@@ -120,7 +122,7 @@ func TestPlane_NameWaitsForFirstReady(t *testing.T) {
 		setReady(t, f, "", true, "")
 		held := getWeb(t, f).Grants[GrantName]
 		f.grants[GrantName].revoked = errors.New("registry unavailable")
-		_, err := f.plane.Restart(apiCtx(), "acme", "web")
+		_, err := f.plane.Restart(callertest.APIContext(), "acme", "web")
 		wantErr(t, err, ErrGrant)
 		svc := getWeb(t, f)
 		if svc.State != StateHalted || svc.Grants[GrantName] != held {
@@ -175,7 +177,7 @@ func TestPlane_UnreadyInstanceLeavesTheRegistry(t *testing.T) {
 	// A revoke that fails keeps the reference for the next report.
 	setReady(t, f, "", true, "")
 	f.grants[GrantName].revoked = errors.New("registry unavailable")
-	err := f.plane.SetReady(apiCtx(), "acme", "web", false, "")
+	err := f.plane.SetReady(callertest.APIContext(), "acme", "web", false, "")
 	wantErr(t, err, ErrGrant)
 	svc = getWeb(t, f)
 	if svc.Grants[GrantName] != held || svc.Unready != "not ready" || svc.RenewClaim != nil {
@@ -238,7 +240,7 @@ func TestPlane_ReadyInstanceReturns(t *testing.T) {
 	// A registration that fails leaves the service waiting, with no claim.
 	setReady(t, f, "a", false, "down")
 	f.grants[GrantName].fail = errors.New("registry unavailable")
-	wantErr(t, f.plane.SetReady(WithSlot(apiCtx(), "a"), "acme", "web", true, ""), ErrGrant)
+	wantErr(t, f.plane.SetReady(WithSlot(callertest.APIContext(), "a"), "acme", "web", true, ""), ErrGrant)
 	if svc := getWeb(t, f); svc.Unready != "down" || svc.RenewClaim != nil || svc.Grants[GrantName] != "" {
 		t.Fatalf("after a failed grant: unready %q, claim %v, name %q", svc.Unready, svc.RenewClaim, svc.Grants[GrantName])
 	}
@@ -274,7 +276,7 @@ func TestPlane_RenewNamesSkipsUnready(t *testing.T) {
 	renew := func() {
 		t.Helper()
 		f.ledger.reset()
-		if _, err := f.plane.RenewNames(apiCtx()); err != nil {
+		if _, err := f.plane.RenewNames(callertest.APIContext()); err != nil {
 			t.Fatal(err)
 		}
 		if n := nameGrants(f); n != 0 {
@@ -288,7 +290,7 @@ func TestPlane_RenewNamesSkipsUnready(t *testing.T) {
 	// Nor when a failed revoke left the reference on the record.
 	setReady(t, f, "", true, "")
 	f.grants[GrantName].revoked = errors.New("registry unavailable")
-	wantErr(t, f.plane.SetReady(apiCtx(), "acme", "web", false, "down"), ErrGrant)
+	wantErr(t, f.plane.SetReady(callertest.APIContext(), "acme", "web", false, "down"), ErrGrant)
 	if getWeb(t, f).Grants[GrantName] == "" {
 		t.Fatal("the failed revoke dropped the name: the test needs it held")
 	}
@@ -298,7 +300,7 @@ func TestPlane_RenewNamesSkipsUnready(t *testing.T) {
 // TestPlane_SetReadyLosesToAVerbInFlight: a report never changes a record a
 // verb or a renewal holds, nor one that runs another instance.
 func TestPlane_SetReadyLosesToAVerbInFlight(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	refused := func(t *testing.T, f *fixture, c context.Context, want error) {
 		t.Helper()
 		before := f.ledger.String()
@@ -438,7 +440,7 @@ func TestSwitchSlot_ReadinessFollowsTheSlot(t *testing.T) {
 	}
 	setReady(t, f, "a", false, "down")
 	f.ledger.reset()
-	if err := f.plane.SwitchSlot(apiCtx(), 1, "acme", "web", "a"); err != nil {
+	if err := f.plane.SwitchSlot(callertest.APIContext(), 1, "acme", "web", "a"); err != nil {
 		t.Fatalf("switch back: %v", err)
 	}
 	svc = getWeb(t, f)
@@ -453,12 +455,12 @@ func TestPlane_RunningServices(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
 	f.deploy(t, "idle")
-	if _, err := f.plane.Stop(apiCtx(), "acme", "idle"); err != nil {
+	if _, err := f.plane.Stop(callertest.APIContext(), "acme", "idle"); err != nil {
 		t.Fatal(err)
 	}
 	other := validManifest()
 	other.Tenant = "globex"
-	if _, err := f.plane.Deploy(apiCtx(), "globex", f.sign(t, other)); err != nil {
+	if _, err := f.plane.Deploy(callertest.APIContext(), "globex", f.sign(t, other)); err != nil {
 		t.Fatal(err)
 	}
 	m := validManifest()
@@ -521,7 +523,7 @@ func TestRenewNames_ACancelledRenewalStoresWhatItRenewed(t *testing.T) {
 			}
 		})
 		f.deploy(t, "web")
-		ctx, cancel := context.WithCancel(apiCtx())
+		ctx, cancel := context.WithCancel(callertest.APIContext())
 		t.Cleanup(cancel)
 		g.cancel = cancel
 		return f, g, ctx
@@ -543,7 +545,7 @@ func TestRenewNames_ACancelledRenewalStoresWhatItRenewed(t *testing.T) {
 	t.Run("lost to a verb", func(t *testing.T) {
 		f, g, ctx := setup(t)
 		g.during = func() {
-			if _, err := f.plane.Stop(apiCtx(), "acme", "web"); err != nil {
+			if _, err := f.plane.Stop(callertest.APIContext(), "acme", "web"); err != nil {
 				t.Errorf("stop: %v", err)
 			}
 		}
@@ -578,13 +580,13 @@ func TestDeployJob_RefusesProbes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = f.plane.DeployJob(apiCtx(), "acme", sj)
+			_, err = f.plane.DeployJob(callertest.APIContext(), "acme", sj)
 			wantErr(t, err, ErrInvalidManifest)
 			var pe *ProbeError
 			if !errors.As(err, &pe) || pe.Field != "containers[0]."+name {
 				t.Fatalf("error = %v, want a ProbeError on containers[0].%s", err, name)
 			}
-			if _, err := f.plane.GetJob(apiCtx(), "acme", j.Name); !errors.Is(err, ErrNotFound) {
+			if _, err := f.plane.GetJob(callertest.APIContext(), "acme", j.Name); !errors.Is(err, ErrNotFound) {
 				t.Fatalf("GetJob after a refused deploy = %v, want ErrNotFound", err)
 			}
 			if got := f.ledger.String(); got != "" {
