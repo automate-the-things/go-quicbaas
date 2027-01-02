@@ -56,7 +56,7 @@ TLS-only.
 
 Choose a 3-of-5 Shamir split with `quicbaasd init`, before the first start. The
 `barrier init-shamir` verb was removed (#1830); see
-[the Shamir flow](../bootstrap/cli.md#shamir-the-ceremony-flow).
+[the Shamir flow](../bootstrap/cli.md#shamir-flow).
 
 ```bash
 quicbaasd init --barrier-strategy shamir --shares 5 --threshold 3 \
