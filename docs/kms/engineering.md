@@ -78,10 +78,6 @@ does not decide export: it can be stale or rebuilt without the flag. A key with
 no record, written before the record existed, is answered from go-xkms's key
 listing.
 
-`ExportKey` does not return the source key's own material. It generates a random
-32-byte data key under the source key, encrypts that under the wrapping key and
-returns the result as the wrapped key.
-
 No export returns a key today. go-xkms lists the symmetric keys this backend
 stores without their algorithm and exportable flag, so its own wrapped exports
 (`ExportKey`, `WrapKeyByID`) refuse them. An `ExportKey` that passes every check
