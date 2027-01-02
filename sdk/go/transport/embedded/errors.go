@@ -483,6 +483,9 @@ func domainErrorCode(err error) (errors.ErrorCode, bool) {
 		stderrors.As(err, &policyField), stderrors.As(err, &nested),
 		stderrors.As(err, &policyYAML):
 		return errors.CodeInvalidInput, true
+	case orchestration.IsListParamError(err):
+		// A page, sort or filter parameter the service refused.
+		return errors.CodeInvalidInput, true
 	}
 	for _, class := range domainSentinelCodes {
 		if stderrors.Is(err, class.sentinel) {

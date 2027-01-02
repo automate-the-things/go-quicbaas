@@ -244,6 +244,23 @@ func TestOpenAPIDocument_ConvertsChiPatterns(t *testing.T) {
 	assert.Equal(t, "get_api_v1_metrics", parsed.Paths["/api/v1/metrics"]["get"].OperationID)
 }
 
+// TestOpenAPIDocument_AdmissionListNamesItsTenant checks that the orphaned
+// admission list documents the query parameter without which it answers 400.
+func TestOpenAPIDocument_AdmissionListNamesItsTenant(t *testing.T) {
+	checkedIn, err := os.ReadFile(openAPIDocumentFile)
+	require.NoError(t, err)
+	var parsed struct {
+		Paths map[string]map[string]openAPIOp `yaml:"paths"`
+	}
+	require.NoError(t, yaml.Unmarshal(checkedIn, &parsed))
+
+	list, ok := parsed.Paths["/api/v1/agent-accounts/admissions"]["get"]
+	require.True(t, ok, "the admission list is not in the document")
+	assert.Equal(t, []openAPIParam{{
+		Name: "tenant_id", In: "query", Required: true, Schema: map[string]string{"type": "string"},
+	}}, list.Parameters)
+}
+
 // TestOpenAPIDocument_RefusesRoutesItCannotDescribe drives every refusal:
 // a route the document cannot hold fails generation instead of being
 // dropped, which would let the document and the table differ.
@@ -255,6 +272,8 @@ func TestOpenAPIDocument_RefusesRoutesItCannotDescribe(t *testing.T) {
 	}{
 		{"unknown method", []RouteSpec{{Method: "CONNECT", Pattern: "/ui/*"}}, `method "CONNECT" has no OpenAPI operation`},
 		{"empty method", []RouteSpec{{Method: "", Pattern: "/x"}}, `method "" has no OpenAPI operation`},
+		{"empty query parameter", []RouteSpec{{Method: "GET", Pattern: "/x", Query: []string{""}}}, `query parameter "" is empty or named twice`},
+		{"repeated query parameter", []RouteSpec{{Method: "GET", Pattern: "/x", Query: []string{"a", "a"}}}, `query parameter "a" is empty or named twice`},
 		{"relative pattern", []RouteSpec{{Method: "GET", Pattern: "x"}}, "does not start with /"},
 		{"unclosed parameter", []RouteSpec{{Method: "GET", Pattern: "/x/{id"}}, "unclosed path parameter"},
 		{"unopened parameter", []RouteSpec{{Method: "GET", Pattern: "/x/id}"}}, "unopened path parameter"},

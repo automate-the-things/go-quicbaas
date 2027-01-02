@@ -218,6 +218,10 @@ type RouteSpec struct {
 	Resource string
 	Action   string
 
+	// Query names the query parameters the route answers 400 without. The
+	// OpenAPI document lists them as required; the handler enforces them.
+	Query []string
+
 	// Enabled reports whether the route's backing subsystem is configured
 	// on s; nil means always enabled. The legacy server skips disabled
 	// routes; the module registers the full surface and answers 501 for
@@ -298,7 +302,7 @@ func rawRouteSpecs() []RouteSpec {
 		{Method: "GET", Pattern: "/api/v1/agent-accounts/", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleListAccounts }},
 		{Method: "POST", Pattern: "/api/v1/agent-accounts/", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleCreateAccount }},
 		{Method: "DELETE", Pattern: "/api/v1/agent-accounts/{id}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleDeleteAccount }},
-		{Method: "GET", Pattern: "/api/v1/agent-accounts/admissions", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleListOrphanedTurnAdmissions }},
+		{Method: "GET", Pattern: "/api/v1/agent-accounts/admissions", Group: GroupAPI, Query: []string{"tenant_id"}, Handler: func(s *Server) http.HandlerFunc { return s.HandleListOrphanedTurnAdmissions }},
 		{Method: "GET", Pattern: "/api/v1/agent-accounts/{id}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetAccount }},
 		{Method: "PUT", Pattern: "/api/v1/agent-accounts/{id}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleUpdateAccount }},
 		{Method: "DELETE", Pattern: "/api/v1/agent-accounts/{id}/admissions/{sid}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleClearOrphanedTurnAdmission }},

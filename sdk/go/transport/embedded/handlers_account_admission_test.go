@@ -357,6 +357,35 @@ func TestAccountClient_OrphanedAdmissionErrorCodes(t *testing.T) {
 	}
 }
 
+// TestAccountClient_RefusedListParameterIsInvalidInput pins that a list
+// parameter the service refuses is the caller's mistake, as it is over REST,
+// and that the answer names the parameter.
+func TestAccountClient_RefusedListParameterIsInvalidInput(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"page number":  {&orchestration.InvalidPageParamError{Param: "offset", Value: "-1"}, `offset="-1"`},
+		"sort field":   {fmt.Errorf("list: %w", &orchestration.UnknownSortFieldError{Field: "color", Allowed: []string{"node"}}), "color (allowed: node)"},
+		"filter value": {fmt.Errorf("list: %w", orchestration.ErrFilterParamInvalid), orchestration.ErrFilterParamInvalid.Error()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := accountSDK.NewClient(newAccountTransport(t, &mocks.MockAccountService{
+				ListOrphanedTurnAdmissionsFunc: func(context.Context, *service.ListOrphanedTurnAdmissionsRequest) (*service.ListOrphanedTurnAdmissionsResponse, error) {
+					return nil, tc.err
+				},
+			}))
+			_, err := client.ListOrphanedAdmissions(context.Background(), &accountSDK.ListOrphanedAdmissionsRequest{TenantID: "t"})
+			if got := sdkerrors.Code(err); got != sdkerrors.CodeInvalidInput {
+				t.Fatalf("list = %v (code %v), want code %v", err, got, sdkerrors.CodeInvalidInput)
+			}
+			if !strings.Contains(err.Error(), tc.want) || !errors.Is(err, tc.err) {
+				t.Errorf("list = %v, want it to name %q and keep its cause", err, tc.want)
+			}
+		})
+	}
+}
+
 // TestAccountClient_AuditFailureHidesTheSinkError pins that a clear refused
 // for want of an audit record answers the sentinel's own text: the write
 // error it wraps, which can name a file, does not reach the caller.
