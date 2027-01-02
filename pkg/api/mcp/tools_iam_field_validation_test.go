@@ -53,11 +53,13 @@ func TestMCP_UserCreateMalformedEmailNamesTheField(t *testing.T) {
 		},
 	}
 	reg := newIAMTestRegistry(mock)
+	reg.SetRoleAssignmentAuthorizer(resolveTo(&rolesAssignAuthorizer{allow: true}))
 
-	_, err := reg.executeIAMUserCreate(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMUserCreate(callerContext(), map[string]interface{}{
 		"tenant_id": "acme",
 		"email":     "not-an-email",
 		"username":  "bob",
+		"roles":     []interface{}{"member"},
 	})
 	require.Error(t, err)
 	var verr *iam.ValidationError

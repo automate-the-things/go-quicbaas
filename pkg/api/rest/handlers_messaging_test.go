@@ -920,7 +920,7 @@ func (s *stubMessagingService) IsRunning() bool {
 	return true
 }
 
-func (s *stubMessagingService) GetStats() *messaging.Stats {
+func (s *stubMessagingService) GetStats(_ context.Context) (*messaging.Stats, error) {
 	return &messaging.Stats{
 		TotalChannels:      5,
 		TotalSubscriptions: 10,
@@ -929,5 +929,5 @@ func (s *stubMessagingService) GetStats() *messaging.Stats {
 		DedupHits:          50,
 		DroppedMessages:    2,
 		BufferUtilization:  0.75,
-	}
+	}, nil
 }

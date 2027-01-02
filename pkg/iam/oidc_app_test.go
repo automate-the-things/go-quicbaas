@@ -65,6 +65,36 @@ func (m *mockAppStorage) UpdateApp(ctx context.Context, app *Application) error 
 	return nil
 }
 
+// ReplaceAppIf stores a copy of next while owned accepts a copy of the stored
+// record, as MemoryStorage does.
+func (m *mockAppStorage) ReplaceAppIf(_ context.Context, tenantID, clientID string, owned func(*Application) bool, next *Application) (bool, error) {
+	current, ok := m.apps[clientID]
+	if !ok || current.TenantID != tenantID {
+		return false, nil
+	}
+	shown := *current
+	if !owned(&shown) {
+		return false, nil
+	}
+	stored := *next
+	m.apps[clientID] = &stored
+	return true, nil
+}
+
+// DeleteAppIf removes the record while owned accepts a copy of it.
+func (m *mockAppStorage) DeleteAppIf(_ context.Context, tenantID, clientID string, owned func(*Application) bool) (bool, error) {
+	current, ok := m.apps[clientID]
+	if !ok || current.TenantID != tenantID {
+		return false, nil
+	}
+	shown := *current
+	if !owned(&shown) {
+		return false, nil
+	}
+	delete(m.apps, clientID)
+	return true, nil
+}
+
 func (m *mockAppStorage) DeleteApp(ctx context.Context, clientID string) error {
 	if _, ok := m.apps[clientID]; !ok {
 		return ErrUserNotFound

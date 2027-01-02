@@ -1045,7 +1045,7 @@ func TestBackendType_String(t *testing.T) {
 		{BackendTypeS3, "S3"},
 		{BackendTypeGCS, "GCS"},
 		{BackendTypeAzure, "AZURE"},
-		{BackendTypeMinio, "MINIO"},
+		{BackendType(5), "UNSPECIFIED"},
 		{BackendTypePebble, "PEBBLE"},
 		{BackendTypeRaft, "RAFT"},
 		{BackendType(99), "UNSPECIFIED"},
@@ -1055,6 +1055,31 @@ func TestBackendType_String(t *testing.T) {
 		t.Run(tt.expected, func(t *testing.T) {
 			if got := tt.bt.String(); got != tt.expected {
 				t.Errorf("BackendType.String() = %q, want %q", got, tt.expected)
+			}
+		})
+	}
+}
+
+// TestBackendType_Numbers pins the number of every backend type. The number 5
+// belonged to MinIO and stays unused, so the types after it keep theirs.
+func TestBackendType_Numbers(t *testing.T) {
+	tests := []struct {
+		bt     BackendType
+		number int32
+	}{
+		{BackendTypeUnspecified, 0},
+		{BackendTypeLocal, 1},
+		{BackendTypeS3, 2},
+		{BackendTypeGCS, 3},
+		{BackendTypeAzure, 4},
+		{BackendTypePebble, 6},
+		{BackendTypeRaft, 7},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.bt.String(), func(t *testing.T) {
+			if got := int32(tt.bt); got != tt.number {
+				t.Errorf("BackendType %s = %d, want %d", tt.bt, got, tt.number)
 			}
 		})
 	}

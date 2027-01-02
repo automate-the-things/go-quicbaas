@@ -11,6 +11,18 @@
 # a live item is: a container, a volume, a buildx builder and an image whose
 # creation or tag time cannot be read. What the budget leaves is the next
 # job's reap. Either is a warning, never a failure: the reaper exits 0.
+#
+# Run tags: the runs' own image tags, <image>-r<run id>-<attempt>
+# (scripts/ci-image-once.sh `tag`), of the toolchain image
+# (<repository>-toolchain, or REAP_TOOLCHAIN_REPO), the integration image and the test-runner image
+# (<prefix>it-test). Such a tag goes when it is REAP_IMAGE_MIN_AGE old and no
+# container carries the label ci.run-image=<tag>: the run's record, its jobs'
+# marks and its leases carry it, and are removed by age like every other
+# container named <prefix>... A stale image lock that `docker rm` cannot
+# remove waits a second like any other round, and its reason is printed once.
+# The run tags go under a registry name too, <registry>/<owner>/<image>: a job
+# that sets IMAGE_REGISTRY builds under that name. Under a registry name only
+# run tags go.
 set -u
 
 prefix=${1:-}
@@ -86,7 +98,7 @@ stale() {
 lock="${prefix}image-lock"
 lock_id=
 image_lock() {
-  local base="$lock:base" held at t i
+  local base="$lock:base" held at t i err said=
   for ((i = 0; i < lock_wait; i++)); do
     in_budget || return 1
     dk image inspect "$base" >/dev/null 2>&1 ||
@@ -95,9 +107,14 @@ image_lock() {
     lock_id=
     if read -r held at < <(dk inspect -f '{{.Id}} {{.Created}}' "$lock" 2>/dev/null) &&
       t=$(date -d "$at" +%s 2>/dev/null) && [ $(($(date +%s) - t)) -ge 600 ]; then
-      echo "lock  removing the stale $lock (created $at)"
-      dk rm "$held" >/dev/null 2>&1
-      continue
+      # v7: only a removal that worked goes round at once; a failed one says
+      # why, once, and waits like any other round.
+      if err=$(dk rm "$held" 2>&1 >/dev/null); then
+        echo "lock  removed the stale $lock (created $at)"
+        continue
+      fi
+      [ -n "$said" ] || echo "warn  the stale $lock (created $at) could not be removed: $err"
+      said=1
     fi
     sleep 1
   done
@@ -217,16 +234,36 @@ for vol in $(dk volume ls -q --filter "name=$bx"); do
   run docker volume rm "$vol" || echo "warn  volume $vol not removed"
 done
 
-# Content-addressed integration images (v2, above), under the image lock (v5).
+# Content-addressed integration images (v2, above) and the runs' own tags (v8),
+# under the image lock (v5).
 images=0
+tc_repo=${REAP_TOOLCHAIN_REPO:-}
+if [ -n "$tc_repo" ]; then
+  :
+elif [ -n "${GITHUB_REPOSITORY:-}" ]; then
+  tc_repo="${GITHUB_REPOSITORY##*/}-toolchain"
+else
+  case $prefix in ?*-ci-) tc_repo="${prefix%ci-}toolchain" ;; esac
+fi
+# is_run_tag <ref>: a name ci-image-once.sh gave one run, <image>-r<run>-<attempt>.
+is_run_tag() { [[ $1 =~ -r[0-9]+-[0-9]+$ ]]; }
 refs=
 if [ "${REAP_DRY_RUN:-0}" = 1 ] || image_lock; then
-  refs=$(dk images --filter "reference=${prefix}it" --format '{{.Repository}}:{{.Tag}}')
+  refs=$(dk images --filter "reference=${prefix}it" --filter "reference=*/*/${prefix}it" --format '{{.Repository}}:{{.Tag}}')
+  refs+=" $(dk images --filter "reference=${prefix}it-test" --filter "reference=*/*/${prefix}it-test" --format '{{.Repository}}:{{.Tag}}')"
+  [ -z "$tc_repo" ] || refs+=" $(dk images --filter "reference=$tc_repo" --filter "reference=*/*/$tc_repo" --format '{{.Repository}}:{{.Tag}}')"
 else
   echo "keep  every ${prefix}it image (the image lock was not free within ${lock_wait}s)"
 fi
 for ref in $refs; do
-  case $ref in "${prefix}it:"*) ;; *) continue ;; esac
+  name=${ref%:*}
+  case $name in
+    "${prefix}it") ;;
+    */"${prefix}it") is_run_tag "$ref" || continue ;;
+    "${prefix}it-test" | */"${prefix}it-test") is_run_tag "$ref" || continue ;;
+    "${tc_repo:-/}" | */"${tc_repo:-/}") is_run_tag "$ref" || continue ;;   # the shared toolchain tag is not this script's
+    *) continue ;;
+  esac
   in_budget || break
   id='' created=''
   read -r id created < <(dk image inspect -f '{{.Id}} {{.Created}}' "$ref" 2>/dev/null)
@@ -255,6 +292,27 @@ for ref in $refs; do
     echo "keep  image $ref (created or tagged within ${image_min_age}s)"
     continue
   fi
+  # v8: a run's own tag. Several runs' tags may name one id, so the id's
+  # containers say nothing about this one; the label on the run's record, its
+  # jobs' marks and its leases does. A job may ask for the tag while it goes:
+  # then its label is there afterwards, and the tag is set again.
+  if is_run_tag "$ref"; then
+    if ! users=$(dk ps -a -q --filter "label=ci.run-image=$ref" 2>/dev/null); then
+      echo "keep  image $ref (could not list its run's containers)"
+    elif [ -n "$users" ]; then
+      echo "keep  image $ref (in use: $(echo "$users" | wc -l) container(s) of its run)"
+    else
+      echo "reap  image $ref"
+      if ! run docker image rm "$ref"; then
+        echo "warn  image $ref not removed (in use?)"
+      elif [ "${REAP_DRY_RUN:-0}" != 1 ] && [ -n "$(dk ps -a -q --filter "label=ci.run-image=$ref" 2>/dev/null)" ]; then
+        dk tag "$id" "$ref" && echo "keep  image $ref (its run asked for it meanwhile)"
+      else
+        images=$((images + 1))
+      fi
+    fi
+    continue
+  fi
   # v4: a container on the id (a lease or a stack) keeps every tag of it.
   if ! users=$(dk ps -a -q --filter "ancestor=$id" 2>/dev/null); then
     echo "keep  image $ref (could not list the containers on $id)"
@@ -272,3 +330,4 @@ image_unlock
 if [ "${REAP_DRY_RUN:-0}" = 1 ]; then done_as="would be removed"; else done_as=removed; fi
 echo "reaper: $reaped compose project(s) and $images image(s) $done_as for prefix '$prefix'"
 exit 0
+

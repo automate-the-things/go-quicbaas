@@ -12,8 +12,8 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package sdlc is the SDLC module of the Software Factory: git-based delivery
-// automation against a forge (Gitea today), plugged into the generic
-// orchestration engine through its four seams.
+// automation against a forge (Gitea, GitHub or GitLab), plugged into the
+// generic orchestration engine through its four seams.
 //
 // The engine owns the loop. Tenant → Project → Workflow → Job → Task →
 // Session is orchestration's model, and the durable job lease, the attempt
