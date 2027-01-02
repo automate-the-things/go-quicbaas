@@ -18,6 +18,7 @@ package cli
 import (
 	"crypto"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"os"
@@ -31,6 +32,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/measurementlogtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
 )
@@ -165,5 +167,78 @@ func TestAttestationVerifierGoldenValuesImport(t *testing.T) {
 		require.NoError(t, err)
 		_, err = runVerifier(t, runner, "endorsement delete", "attestation", "endorsement", "delete", rvName)
 		require.NoError(t, err)
+	})
+}
+
+// TestAttestationVerifierLaunchLog drives --launch-log and --pcr-bank through
+// the CLI on every transport: a launch register two approved launches extended
+// verifies with the node measurement log, and neither without it nor with an
+// altered one.
+func TestAttestationVerifierLaunchLog(t *testing.T) {
+	RunForAllTransports(t, "AttestationVerifierLaunchLog", func(t *testing.T, runner *TestRunner) {
+		dir := t.TempDir()
+		suffix := verifierSuffix(runner)
+		akName, rvName, golden := "ak-"+suffix, "rv-"+suffix, "launch-"+suffix
+
+		log, approved, quoted, err := measurementlogtest.RepeatedLaunch()
+		require.NoError(t, err)
+		akCA, err := attestationtest.NewAuthority("integration launch-log AK CA")
+		require.NoError(t, err)
+		rvCA, err := attestationtest.NewAuthority("integration launch-log RV CA")
+		require.NoError(t, err)
+		ak, err := attestationtest.IssueAttestationKey(akCA, true)
+		require.NoError(t, err)
+		quote, err := attestationtest.SignQuote(ak, map[uint32][]byte{measurementlogtest.LaunchPCR: quoted}, []byte("nonce"))
+		require.NoError(t, err)
+		corim := signGolden(t, golden, map[uint32][]byte{measurementlogtest.LaunchPCR: approved}, rvCA)
+		writeLog := func(name string) string {
+			data, err := json.Marshal(log)
+			require.NoError(t, err)
+			return writeTempFile(t, dir, name, data)
+		}
+		genuineLog := writeLog("log.json")
+		log[2].TrustLabel = "someone-else"
+		alteredLog := writeLog("altered.json")
+
+		for _, args := range [][]string{
+			{"attestation", "endorsement", "put", akName, "--kind", "ak-root", "--certificate", writeTempFile(t, dir, "ak-ca.pem", akCA.CertificatePEM())},
+			{"attestation", "endorsement", "put", rvName, "--kind", "reference-signer", "--certificate", writeTempFile(t, dir, "rv-ca.pem", rvCA.CertificatePEM())},
+			{"attestation", "reference-values", "put", golden, "--corim", writeTempFile(t, dir, "golden.corim", corim)},
+		} {
+			_, err := runVerifier(t, runner, strings.Join(args[1:3], " "), args...)
+			require.NoError(t, err, "[%s]", runner.transport)
+		}
+
+		base := []string{"attestation", "appraise-quote", "--output", "json",
+			"--ak-cert", writeTempFile(t, dir, "ak.pem", ak.CertificatePEM()),
+			"--quote", writeTempFile(t, dir, "quote.bin", quote.Attest),
+			"--signature", writeTempFile(t, dir, "quote.sig", quote.Signature),
+			"--nonce", hex.EncodeToString([]byte("nonce")), "--reference-values", golden,
+			"--pcr", strconv.Itoa(measurementlogtest.LaunchPCR) + "=" + hex.EncodeToString(quoted),
+			"--pcr-bank", measurementlogtest.LaunchBank}
+		for _, tc := range []struct {
+			name     string
+			extra    []string
+			verified bool
+		}{
+			{"with the log", []string{"--launch-log", genuineLog}, true},
+			{"without the log", nil, false},
+			{"with an altered log", []string{"--launch-log", alteredLog}, false},
+		} {
+			out, err := runVerifier(t, runner, "appraise "+tc.name, append(slices.Clone(base), tc.extra...)...)
+			require.NoError(t, err, "[%s] %s", runner.transport, tc.name)
+			var result verifierResult
+			require.NoError(t, json.Unmarshal([]byte(out), &result), "[%s] %s", runner.transport, out)
+			assert.Equal(t, tc.verified, result.Verified, "[%s] %s: %s", runner.transport, tc.name, out)
+		}
+
+		for _, args := range [][]string{
+			{"attestation", "reference-values", "delete", golden},
+			{"attestation", "endorsement", "delete", akName},
+			{"attestation", "endorsement", "delete", rvName},
+		} {
+			_, err := runVerifier(t, runner, strings.Join(args[1:3], " "), args...)
+			require.NoError(t, err, "[%s]", runner.transport)
+		}
 	})
 }
