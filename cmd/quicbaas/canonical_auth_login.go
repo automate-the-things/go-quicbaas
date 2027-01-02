@@ -357,7 +357,7 @@ or any CTAP2 / NIST SP 800-73-4 device works.`,
 	if err := cmd.Flags().MarkDeprecated("save-token", "the session token is always stored; the flag is ignored"); err != nil {
 		panic("auth login: cannot deprecate --save-token: " + err.Error())
 	}
-	cmd.Flags().StringVar(&opts.tokenPath, "token-path", "", "Where to write the session token (default: ~/.quicbaas/token)")
+	cmd.Flags().StringVar(&opts.tokenPath, "token-path", "", "Directory to store the session token in (default: ~/.quicbaas/token)")
 	return cmd
 }
 

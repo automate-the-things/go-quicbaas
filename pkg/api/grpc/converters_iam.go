@@ -85,7 +85,7 @@ func convertTenantToProto(t *iam.Tenant) (*iampb.Tenant, error) {
 
 	// Convert settings. A response always carries every setting, so each
 	// optional scalar is present.
-	mfaRequired := t.Settings.MFAPolicy != nil && t.Settings.MFAPolicy.Required
+	mfaRequired := t.Settings.RequiresMFA()
 	displayName := t.Settings.DisplayName
 	settings := &iampb.TenantSettings{
 		MaxUsers:      &maxUsers,
@@ -374,6 +374,8 @@ func convertApplicationToProto(a *iam.Application) *iampb.Application {
 		CreatedAt:               timestamppb.New(a.Created),
 		UpdatedAt:               timestamppb.New(a.Updated),
 		TokenEndpointAuthMethod: a.TokenEndpointAuthMethod,
+		JwksUri:                 a.JWKSURI,
+		Jwks:                    a.JWKS,
 	}
 }
 

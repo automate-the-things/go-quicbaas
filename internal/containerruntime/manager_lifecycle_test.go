@@ -22,17 +22,16 @@ import (
 )
 
 // newTestManager returns an initialized manager over a runtime with doubles.
-func newTestManager(t *testing.T) (*podmanManager, *testBackends, *testAttestor) {
+func newTestManager(t *testing.T) (*podmanManager, *testBackends) {
 	t.Helper()
 	rt, doubles := newTestRuntimeWithBackends(t)
-	attestor := &testAttestor{}
-	m := &podmanManager{config: DefaultManagerConfig(), logger: rt.logger, runtime: rt, attestor: attestor}
+	m := &podmanManager{config: DefaultManagerConfig(), logger: rt.logger, runtime: rt}
 	m.initialized.Store(true)
-	return m, doubles, attestor
+	return m, doubles
 }
 
 func TestManager_ContainerLifecycle(t *testing.T) {
-	m, doubles, attestor := newTestManager(t)
+	m, doubles := newTestManager(t)
 	doubles.engine.initResult = &fakeResult{stdout: "done\n", exitCode: 5}
 	ctx := context.Background()
 
@@ -41,7 +40,6 @@ func TestManager_ContainerLifecycle(t *testing.T) {
 	assert.Equal(t, ContainerStateCreated, created.State)
 
 	require.NoError(t, m.StartContainer(ctx, "web"))
-	assert.True(t, attestor.startCalled)
 
 	code, err := m.WaitContainer(ctx, created.ID)
 	require.NoError(t, err)
@@ -67,8 +65,8 @@ func TestManager_ContainerLifecycle(t *testing.T) {
 	assert.False(t, ok)
 }
 
-func TestManager_StopRecordsTheStopAndAttests(t *testing.T) {
-	m, _, attestor := newTestManager(t)
+func TestManager_StopRecordsTheStop(t *testing.T) {
+	m, _ := newTestManager(t)
 	ctx := context.Background()
 	created, err := m.CreateContainer(ctx, &ContainerConfig{Name: "stop", Image: "alpine:latest"})
 	require.NoError(t, err)
@@ -77,7 +75,6 @@ func TestManager_StopRecordsTheStopAndAttests(t *testing.T) {
 	timeout := 5
 	require.NoError(t, m.StopContainer(ctx, created.ID, &timeout))
 
-	assert.True(t, attestor.stopCalled)
 	cached, ok := m.cachedContainer(created.ID)
 	require.True(t, ok)
 	assert.Equal(t, ContainerStateStopped, cached.State)
@@ -85,7 +82,7 @@ func TestManager_StopRecordsTheStopAndAttests(t *testing.T) {
 }
 
 func TestManager_CreateFailures(t *testing.T) {
-	m, doubles, _ := newTestManager(t)
+	m, doubles := newTestManager(t)
 	ctx := context.Background()
 
 	_, err := m.CreateContainer(ctx, nil)
@@ -101,7 +98,7 @@ func TestManager_CreateFailures(t *testing.T) {
 }
 
 func TestManager_CreateHonoursTheContainerLimit(t *testing.T) {
-	m, _, _ := newTestManager(t)
+	m, _ := newTestManager(t)
 	m.config.MaxContainers = 1
 	ctx := context.Background()
 
@@ -112,7 +109,7 @@ func TestManager_CreateHonoursTheContainerLimit(t *testing.T) {
 }
 
 func TestManager_OperationsOnAMissingContainer(t *testing.T) {
-	m, _, attestor := newTestManager(t)
+	m, _ := newTestManager(t)
 	ctx := context.Background()
 
 	for _, id := range []string{"", "ghost"} {
@@ -124,12 +121,10 @@ func TestManager_OperationsOnAMissingContainer(t *testing.T) {
 		_, err = m.WaitContainer(ctx, id)
 		require.ErrorIs(t, err, ErrContainerNotFound, "wait %q", id)
 	}
-	assert.False(t, attestor.startCalled)
-	assert.False(t, attestor.stopCalled)
 }
 
 func TestManager_RemoveOfARunningContainer(t *testing.T) {
-	m, _, _ := newTestManager(t)
+	m, _ := newTestManager(t)
 	ctx := context.Background()
 	created, err := m.CreateContainer(ctx, &ContainerConfig{Name: "busy", Image: "alpine:latest"})
 	require.NoError(t, err)
@@ -140,7 +135,7 @@ func TestManager_RemoveOfARunningContainer(t *testing.T) {
 }
 
 func TestManager_ResourceStats(t *testing.T) {
-	m, _, _ := newTestManager(t)
+	m, _ := newTestManager(t)
 	ctx := context.Background()
 	created, err := m.CreateContainer(ctx, &ContainerConfig{Name: "stats", Image: "alpine:latest"})
 	require.NoError(t, err)
@@ -160,24 +155,10 @@ func TestManager_ResourceStats(t *testing.T) {
 	require.ErrorIs(t, err, ErrClientNotConnected)
 }
 
-// failingAttestor is a ContainerAttestor whose start and stop hooks fail.
-type failingAttestor struct {
-	testAttestor
-}
-
-func (a *failingAttestor) OnContainerStart(ctx context.Context, container *Container) error {
-	return errTestBackend
-}
-
-func (a *failingAttestor) OnContainerStop(ctx context.Context, container *Container) error {
-	return errTestBackend
-}
-
-func TestManager_AttestationFailureDoesNotFailTheLifecycle(t *testing.T) {
-	m, _, _ := newTestManager(t)
-	m.attestor = &failingAttestor{}
+func TestManager_StopWithoutATimeout(t *testing.T) {
+	m, _ := newTestManager(t)
 	ctx := context.Background()
-	created, err := m.CreateContainer(ctx, &ContainerConfig{Name: "attest", Image: "alpine:latest"})
+	created, err := m.CreateContainer(ctx, &ContainerConfig{Name: "default-timeout", Image: "alpine:latest"})
 	require.NoError(t, err)
 
 	require.NoError(t, m.StartContainer(ctx, created.ID))
@@ -185,7 +166,7 @@ func TestManager_AttestationFailureDoesNotFailTheLifecycle(t *testing.T) {
 }
 
 func TestManager_PullImage(t *testing.T) {
-	m, doubles, _ := newTestManager(t)
+	m, doubles := newTestManager(t)
 	ctx := context.Background()
 
 	require.NoError(t, m.PullImage(ctx, "busybox:latest"))
@@ -196,7 +177,7 @@ func TestManager_PullImage(t *testing.T) {
 }
 
 func TestManager_ExecAndAttachNeedAContainerID(t *testing.T) {
-	m, _, _ := newTestManager(t)
+	m, _ := newTestManager(t)
 
 	_, err := m.ExecContainer(context.Background(), "", ExecOptions{Command: []string{"true"}})
 	require.ErrorIs(t, err, ErrContainerNotFound)
