@@ -191,7 +191,7 @@ func (h *cryptoHandler) handleHash(ctx context.Context, req interface{}) (interf
 // carries its error in its own result; the other items keep theirs.
 func (h *cryptoHandler) handleEncryptBatch(ctx context.Context, req interface{}) (interface{}, error) {
 	r, ok := req.(*service.EncryptBatchRequest)
-	if !ok {
+	if !ok || r == nil {
 		return nil, errors.NewInvalidInput("cryptoHandler.handleEncryptBatch",
 			"invalid request type, expected *service.EncryptBatchRequest")
 	}
@@ -223,7 +223,7 @@ func (h *cryptoHandler) handleEncryptBatch(ctx context.Context, req interface{})
 // carries its error in its own result; the other items keep theirs.
 func (h *cryptoHandler) handleDecryptBatch(ctx context.Context, req interface{}) (interface{}, error) {
 	r, ok := req.(*service.DecryptBatchRequest)
-	if !ok {
+	if !ok || r == nil {
 		return nil, errors.NewInvalidInput("cryptoHandler.handleDecryptBatch",
 			"invalid request type, expected *service.DecryptBatchRequest")
 	}
@@ -248,7 +248,7 @@ func (h *cryptoHandler) handleDecryptBatch(ctx context.Context, req interface{})
 
 func (h *cryptoHandler) handleGenerateWrappedDataKey(ctx context.Context, req interface{}) (interface{}, error) {
 	r, ok := req.(*service.GenerateWrappedDataKeyRequest)
-	if !ok {
+	if !ok || r == nil {
 		return nil, errors.NewInvalidInput("cryptoHandler.handleGenerateWrappedDataKey",
 			"invalid request type, expected *service.GenerateWrappedDataKeyRequest")
 	}

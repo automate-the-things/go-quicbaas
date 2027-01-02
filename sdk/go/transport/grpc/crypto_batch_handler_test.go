@@ -282,3 +282,29 @@ func TestCryptoHandler_BatchVerbs_Errors(t *testing.T) {
 		})
 	}
 }
+
+// TestCryptoHandler_BatchVerbs_NilRequest passes a nil pointer of the type each
+// handler expects: the type check alone lets it through.
+func TestCryptoHandler_BatchVerbs_NilRequest(t *testing.T) {
+	h := newServedCryptoHandler(t, &mocks.MockCryptoService{})
+
+	tests := []struct {
+		method string
+		req    interface{}
+	}{
+		{method: "EncryptBatch", req: (*service.EncryptBatchRequest)(nil)},
+		{method: "DecryptBatch", req: (*service.DecryptBatchRequest)(nil)},
+		{method: "GenerateWrappedDataKey", req: (*service.GenerateWrappedDataKeyRequest)(nil)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.method, func(t *testing.T) {
+			resp, err := h.handleRequest(context.Background(), cryptoServicePrefix, tt.method, tt.req)
+			if !errors.IsInvalidInput(err) {
+				t.Errorf("error = %v, want invalid input", err)
+			}
+			if resp != nil {
+				t.Errorf("response = %+v, want none", resp)
+			}
+		})
+	}
+}
