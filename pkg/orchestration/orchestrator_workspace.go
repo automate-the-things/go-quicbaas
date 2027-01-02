@@ -253,8 +253,8 @@ func (r *SessionRecord) forgeCredentialPath() (path, refusal string, err error) 
 		// longer reads it, so a credential written there would serve nobody.
 		Superseded string `json:"forge_token_file"`
 	}
-	if err = json.Unmarshal(content, &spec); err != nil {
-		return "", "", err
+	if decodeErr := json.Unmarshal(content, &spec); decodeErr != nil {
+		return "", "", decodeErr
 	}
 	if spec.Superseded != "" {
 		return "", "its workspace spec names its credential in forge_token_file, which this version does not read; " +
