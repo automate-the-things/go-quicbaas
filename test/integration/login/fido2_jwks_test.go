@@ -39,6 +39,10 @@ import (
 // key, for a caller in the system tenant.
 const oidcSigningKeyRotatePath = "/api/v1/xkms/keys/oidc-replicated:::oidc-signing/rotate"
 
+// signingKeySpread is how long the nodes have to publish a rotated signing key.
+// Each node rereads the key versions every second.
+const signingKeySpread = 15 * time.Second
+
 // jwksSource is one transport that serves the published key set.
 type jwksSource struct {
 	transport loginTransport
@@ -123,7 +127,7 @@ func verifyWithJWKS(token string, keys *jose.JSONWebKeySet) (string, error) {
 // TestFIDO2_LoginTokenVerifiesFromPublishedJWKS proves that a passkey login's
 // bearer verifies with the published key set alone, over both transports that
 // serve it, and that one rotation of the signing key breaks neither a token
-// signed before it nor a token signed after it.
+// signed before it nor a token signed after it, with the key set of any node.
 //
 // It is not parallel and rotates exactly once: the key manager keeps one
 // superseded key, so a second rotation would invalidate the live tokens of
@@ -168,6 +172,7 @@ func TestFIDO2_LoginTokenVerifiesFromPublishedJWKS(t *testing.T) {
 	require.NoError(t, err, "passkey login after the rotation")
 	require.NotEmpty(t, second.Bearer, "login must mint a bearer")
 
+	var rotatedKID string
 	for _, src := range sources {
 		keys, err := fetchPublishedJWKS(ctx, src.client, src.baseURL)
 		require.NoError(t, err, "[%s] fetch the key set after the rotation", src.transport)
@@ -179,6 +184,22 @@ func TestFIDO2_LoginTokenVerifiesFromPublishedJWKS(t *testing.T) {
 		kid, err := verifyWithJWKS(first.Bearer, keys)
 		require.NoError(t, err, "[%s] the bearer signed before the rotation must still verify", src.transport)
 		require.Equal(t, oldKID, kid, "[%s] the first bearer keeps its kid", src.transport)
+		rotatedKID = newKID
+	}
+
+	// The rotation ran on the first node. Every node must take the new key: one
+	// that does not refuses each bearer signed after the rotation.
+	require.NoError(t, helpers.WaitForSigningKeyOnEveryNode(ctx, rotatedKID, signingKeySpread))
+	rest := sources[0].client
+	for _, node := range helpers.GetRESTEndpoints() {
+		keys, err := fetchPublishedJWKS(ctx, rest, node)
+		require.NoError(t, err, "[%s] fetch the node's key set after the rotation", node)
+		kid, err := verifyWithJWKS(second.Bearer, keys)
+		require.NoError(t, err, "[%s] the first node's new bearer must verify from this node's key set", node)
+		require.Equal(t, rotatedKID, kid, "[%s] the new bearer keeps its kid", node)
+		kid, err = verifyWithJWKS(first.Bearer, keys)
+		require.NoError(t, err, "[%s] the bearer signed before the rotation must still verify from this node's key set", node)
+		require.Equal(t, oldKID, kid, "[%s] the first bearer keeps its kid", node)
 	}
 
 	// Control: the key set from before the rotation does not hold the new key,

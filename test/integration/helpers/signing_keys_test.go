@@ -29,10 +29,11 @@ import (
 )
 
 // signingKeysNode is a node that answers every provision call with status and
-// publishes jwks.
+// publishes jwks, or next from its second listing on when next is set.
 type signingKeysNode struct {
 	status     int
 	jwks       string
+	next       string
 	provisions atomic.Int32
 	fetches    atomic.Int32
 }
@@ -40,8 +41,11 @@ type signingKeysNode struct {
 func (n *signingKeysNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/.well-known/jwks.json":
-		n.fetches.Add(1)
-		_, _ = io.WriteString(w, n.jwks)
+		jwks := n.jwks
+		if n.fetches.Add(1) > 1 && n.next != "" {
+			jwks = n.next
+		}
+		_, _ = io.WriteString(w, jwks)
 	case strings.HasSuffix(r.URL.Path, "/provision"):
 		n.provisions.Add(1)
 		w.WriteHeader(n.status)
@@ -128,4 +132,57 @@ func TestWithSigningKeys_StandaloneServerIsAskedAlone(t *testing.T) {
 	require.Len(t, refused.Nodes, 1)
 	require.Equal(t, node, refused.Nodes[0].URL)
 	require.ErrorContains(t, refused.Nodes[0].Err, "decode JWKS")
+}
+
+// TestWaitForSigningKeyOnEveryNode_WaitsForTheLastNode proves the wait ends
+// only once the slowest node publishes the key too.
+func TestWaitForSigningKeyOnEveryNode_WaitsForTheLastNode(t *testing.T) {
+	startFakeTenantSetupServer(t, &fakeTenantSetupServer{})
+	const both, old = `{"keys":[{"kid":"kid-new"},{"kid":"kid-old"}]}`, `{"keys":[{"kid":"kid-old"}]}`
+	slow := &signingKeysNode{jwks: old, next: both}
+	t.Setenv("QUICBAAS_NODE1_URL", startSigningKeysNode(t, &signingKeysNode{jwks: both}))
+	t.Setenv("QUICBAAS_NODE2_URL", startSigningKeysNode(t, &signingKeysNode{jwks: both}))
+	t.Setenv("QUICBAAS_NODE3_URL", startSigningKeysNode(t, slow)+"/")
+
+	require.NoError(t, WaitForSigningKeyOnEveryNode(context.Background(), "kid-new", 15*time.Second))
+	require.Equal(t, int32(2), slow.fetches.Load())
+}
+
+// TestWaitForSigningKeyOnEveryNode_NamesEachNodesKeys proves one node that
+// keeps the old key, or that does not answer, fails the wait, and that the
+// error names the keys of every node.
+func TestWaitForSigningKeyOnEveryNode_NamesEachNodesKeys(t *testing.T) {
+	startFakeTenantSetupServer(t, &fakeTenantSetupServer{})
+	rotated := startSigningKeysNode(t, &signingKeysNode{jwks: `{"keys":[{"kid":"kid-new"},{"kid":"kid-old"}]}`})
+	stale := startSigningKeysNode(t, &signingKeysNode{jwks: `{"keys":[{"kid":"kid-old"}]}`})
+	const down = "https://127.0.0.1:1"
+	t.Setenv("QUICBAAS_NODE1_URL", rotated)
+
+	for name, third := range map[string]string{"stale": stale, "down": down} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("QUICBAAS_NODE2_URL", rotated)
+			t.Setenv("QUICBAAS_NODE3_URL", third)
+			err := WaitForSigningKeyOnEveryNode(context.Background(), "kid-new", time.Second)
+			var missing *SigningKeyNotEverywhereError
+			require.ErrorAs(t, err, &missing)
+			require.Equal(t, "kid-new", missing.KID)
+			require.Len(t, missing.Nodes, 3)
+			require.Contains(t, err.Error(), "\n  "+rotated+" signing keys: [kid-new kid-old]")
+			require.Contains(t, err.Error(), "\n  "+missing.Nodes[2].String())
+			require.Equal(t, third, missing.Nodes[2].URL)
+			require.Equal(t, third == down, missing.Nodes[2].Err != nil)
+		})
+	}
+}
+
+// TestWaitForSigningKeyOnEveryNode_EndsWithTheContext proves a cancelled
+// caller does not wait out the limit.
+func TestWaitForSigningKeyOnEveryNode_EndsWithTheContext(t *testing.T) {
+	startFakeTenantSetupServer(t, &fakeTenantSetupServer{})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	var missing *SigningKeyNotEverywhereError
+	require.ErrorAs(t, WaitForSigningKeyOnEveryNode(ctx, "kid-new", time.Hour), &missing)
+	require.Less(t, time.Since(start), time.Minute)
 }
