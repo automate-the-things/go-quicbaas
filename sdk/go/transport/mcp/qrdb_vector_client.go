@@ -21,9 +21,10 @@ const qvecMaxExactID = uint64(1) << 53
 
 // QRDBVectorClient is go-qrdb's VectorClient served over this quicbaas MCP
 // transport. It calls go-qrdb's native qrdb_vector_* tools through the
-// transport's own MCP session, so it reuses the transport's MCP token or
-// login credentials and opens no second session. Tool and argument names
-// follow go-qrdb's own MCP transport (sdk/go/transport/mcp).
+// transport's own MCP session, so it reuses the transport's MCP token and
+// opens no second session. A transport with a password and no token is refused
+// before anything is sent. Tool and argument names follow go-qrdb's own MCP
+// transport (sdk/go/transport/mcp).
 //
 // go-qrdb's tools take fewer options than its other transports. A request
 // that sets an option its tool cannot carry is refused before the call:

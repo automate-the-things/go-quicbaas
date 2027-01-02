@@ -16,10 +16,11 @@ A client is built over one transport, chosen at `NewClient`. Every accessor belo
 |---|---|---|---|---|---|---|---|
 | Every client accessor below (the accessor exists; a verb the transport does not serve returns `CodeUnimplemented`) | yes | yes | yes | yes | yes | yes | the verb's permission, checked by the server; see the feature's `api.md` |
 | `Agents()`, `Prompts()`, `SDLC()`, `PolicyDocuments()` | yes | yes | yes (through REST) | yes | yes | yes | as above |
-| `ClusterMgmt().QRDBCluster()`, `QRDBRebalance()` with a bearer (`WithAuthToken` or `WithMCPAuthToken`) | MISSING | yes | MISSING | MISSING | yes | yes, with `WithEmbeddedQRDB` | as above |
+| `ClusterMgmt().QRDBCluster()` with a bearer (`WithAuthToken` or `WithMCPAuthToken`) | yes | yes | yes | yes | yes | yes, with `WithEmbeddedQRDB` | as above |
+| `QRDBRebalance()` with a bearer (`WithAuthToken` or `WithMCPAuthToken`) | MISSING | yes | MISSING | MISSING | yes | yes, with `WithEmbeddedQRDB` | as above |
 | `Security().TenantDEK()` on a client from `NewClientWithTransport` | MISSING | MISSING | MISSING | MISSING | MISSING | MISSING | as above |
 
-`QRDBCluster()` and `QRDBRebalance()` with a bearer token on REST, QUIC or MCP return an invalid-input error that names gRPC and Unix. `QRDBRebalance()` returns `QRDBRebalanceUnsupportedError` when the embedded go-qrdb services have no rebalance service.
+`QRDBCluster()` carries the bearer token on REST, QUIC and MCP; over MCP a client with a password and no token is refused before anything is sent. `QRDBRebalance()` with a bearer token on REST, QUIC or MCP returns an invalid-input error that names gRPC and Unix. It returns `QRDBRebalanceUnsupportedError` when the embedded go-qrdb services have no rebalance service.
 
 | Constant | Transport | Option |
 |---|---|---|

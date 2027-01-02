@@ -765,9 +765,9 @@ func (c *client) QRDBBackup() (QRDBBackupClient, error) {
 //     polls included, as authorization metadata.
 //   - REST and QUIC: the REST transport's QRDBClusterClient, whose requests
 //     carry the transport's bearer. MCP: the MCP transport's
-//     QRDBClusterClient, whose tool calls carry the MCP token or log in with
-//     the MCP username first. Both serve Membership and Rebalance on the
-//     transport's own session; their Members carry no APIEndpoints (go-qrdb
+//     QRDBClusterClient, whose tool calls carry the MCP token only: a client with
+//     a password and no token is refused before anything is sent. Both serve
+//     Membership and Rebalance on the transport's own session; their Members carry no APIEndpoints (go-qrdb
 //     serves no endpoint registry over REST or MCP), so LeaderEndpoint
 //     answers LeaderEndpointUnknownError for an elected leader.
 //   - A client with credentials whose transport is none of these (it holds

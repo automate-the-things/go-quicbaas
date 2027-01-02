@@ -19,7 +19,8 @@ import (
 // QRDBTimeSeriesClient is go-qrdb's TimeSeriesClient served over this
 // quicbaas MCP transport. It calls go-qrdb's native qrdb_ts_* tools on the
 // unified server through the transport's own MCP session, so it reuses the
-// transport's MCP token or login credentials and opens no second session.
+// transport's MCP token and opens no second session. A transport with a
+// password and no token is refused before anything is sent.
 // Tool names, argument names and response decoding follow go-qrdb's own
 // MCP transport (sdk/go/transport/mcp/transport_timeseries.go).
 type QRDBTimeSeriesClient struct {
