@@ -137,7 +137,7 @@ type.
 | Scheduler | `scheduler_tenant.go` | One job store namespace per tenant |
 | Dynamic secrets | — | The caller's tenant is bound (`bindCallerTenant`) and selects the store |
 | Certificate | `certificate_tenant.go` | Each certificate is bound to the tenant it was issued for, and that tenant is checked |
-| Embedding | `embedding_tenant.go` | The context's tenant is validated; the cache is not separated by tenant |
+| Embedding | `embedding_tenant.go`, `pkg/embedding/manager.go` | The context's tenant is validated; each cache entry belongs to one tenant, keyed by the tenant's ID with its length in front, then the text |
 | Object storage | `objectstorage_tenant.go` | Catalog keys under `tenant/{tenantID}/`; `objectStorageTenant` (`tenantctx.Target`) resolves the tenant |
 | Account, agent catalog, cost settings, spend policy | `tenant_target.go` | `targetTenantContext` (`tenantctx.Target`) |
 | IAM | — | The transports check the tenant a request names (below) |
