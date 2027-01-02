@@ -20,7 +20,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -826,40 +825,22 @@ func TestPushService_GetStats(t *testing.T) {
 		ps := NewPushService(log, nil)
 
 		ctx := tenantTestContext(testTenantA)
-		ps.Start(ctx)
+		if err := ps.Start(ctx); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
 		defer ps.Stop(ctx)
 
-		// Create channels and subscriptions
-		ps.CreateChannel(ctx, "stats-channel-1")
-		ps.CreateChannel(ctx, "stats-channel-2")
+		// CreateChannel and Subscribe return only after the hub has answered
+		// and the service has stored the result, so one call of GetStats must
+		// see all of it.
+		for _, name := range []string{"stats-channel-1", "stats-channel-2"} {
+			if _, err := ps.CreateChannel(ctx, name); err != nil {
+				t.Fatalf("CreateChannel(%q): %v", name, err)
+			}
+		}
 		mustSubscribe(ctx, t, ps, "stats-channel-1")
 		mustSubscribe(ctx, t, ps, "stats-channel-1")
 		mustSubscribe(ctx, t, ps, "stats-channel-2")
-
-		// The hub processes registrations on its own goroutine (Run consumes
-		// h.register), so these counts are eventually consistent -- reading
-		// them straight after Subscribe assumes the hub has already been
-		// scheduled, which holds on an idle machine and not on a loaded
-		// runner. Poll to the expected state instead, and report whatever it
-		// last saw if it never gets there (testing-guidelines.md: never treat
-		// elapsed time as a synchronization primitive).
-		//
-		// The last error is kept atomically: a condition that is still running
-		// when the wait ends runs beside the code below.
-		var lastErr atomic.Pointer[error]
-		if !assert.Eventually(t, func() bool {
-			s, err := ps.GetStats(ctx)
-			if err != nil {
-				lastErr.Store(&err)
-				return false
-			}
-			lastErr.Store(nil)
-			return s != nil && s.TotalChannels == 2 && s.TotalSubscriptions == 3
-		}, 5*time.Second, testPollInterval) {
-			if err := lastErr.Load(); err != nil {
-				t.Errorf("last GetStats error: %v", *err)
-			}
-		}
 
 		stats, err := ps.GetStats(ctx)
 		if err != nil {
