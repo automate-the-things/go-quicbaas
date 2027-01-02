@@ -28,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // serveMessagingWatch posts body to the watch handler of a server backed by
@@ -39,6 +40,7 @@ func serveMessagingWatch(t *testing.T, svc messaging.Service, body string) *http
 	mock.On("Messaging").Return(svc)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/messaging/watch", strings.NewReader(body))
+	req = req.WithContext(tenantctx.WithTenant(req.Context(), "tenant-a"))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	server.HandleMessagingWatch(w, req)
@@ -121,7 +123,7 @@ func (r *subscriptionRecorder) Subscribe(ctx context.Context, channel string, op
 // service creates.
 func TestHandleMessagingSubscribe_KeyPrefixReachesService(t *testing.T) {
 	svc := newWatchPushService(t)
-	_, err := svc.CreateChannel(context.Background(), "orders")
+	_, err := svc.CreateChannel(tenantctx.WithTenant(context.Background(), "tenant-a"), "orders")
 	require.NoError(t, err)
 	recorder := &subscriptionRecorder{Service: svc, subscriptions: make(chan *messaging.Subscription, 1)}
 
@@ -130,6 +132,7 @@ func TestHandleMessagingSubscribe_KeyPrefixReachesService(t *testing.T) {
 	mock.On("Messaging").Return(recorder)
 	body := `{"channel":"orders","event_types":["PUT"],"key_prefix":"orders/eu/"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/messaging/subscribe", strings.NewReader(body))
+	req = req.WithContext(tenantctx.WithTenant(req.Context(), "tenant-a"))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	server.HandleMessagingSubscribe(w, req)
