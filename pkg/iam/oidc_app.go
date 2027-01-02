@@ -14,10 +14,12 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/base32"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"slices"
@@ -57,6 +59,9 @@ type AppManager struct {
 	// rule to a caller. When it is nil, a deny rule that no list of
 	// permissions answers refuses a wildcard scope for every caller.
 	grantorDenyRuleAuthorizer func(policy *qrdbsdk.ABACPolicy) (qrdbsdk.Authorizer, error)
+	// auditLogger records each change of a client's certificates. Nil records
+	// none.
+	auditLogger AuditLogger
 }
 
 // NewAppManager creates a new application manager.
@@ -165,26 +170,28 @@ func (m *AppManager) RegisterAgentAppRecorded(ctx context.Context, tenantID, com
 // heartbeat (go-quicbaas#653); and a build that narrows the agent grant would
 // leave every existing daemon holding the wider one.
 func (m *AppManager) rotateAgentCredential(ctx context.Context, clientID string, scopes []string, beforeWrite func(*Application)) (*Application, error) {
-	app, err := m.storage.GetApp(ctx, clientID)
-	if err != nil {
-		return nil, err
-	}
-
+	// One secret per call: a try that loses its write sets the same one on
+	// the record it reads again.
 	clientSecret, hashedSecret, err := generateClientSecret()
 	if err != nil {
 		return nil, &IAMContextError{Message: "failed to generate client secret", Cause: err}
 	}
 
-	app.ClientSecret = hashedSecret
-	app.Scopes = scopes
-	app.Updated = time.Now()
-
-	if beforeWrite != nil {
-		stored := *app
-		beforeWrite(&stored)
-	}
-	if err := m.storage.UpdateApp(ctx, app); err != nil {
-		return nil, &IAMContextError{Message: "failed to update application", Cause: err}
+	app, err := m.replaceAppGuarded(ctx, clientID, func() (*Application, error) {
+		return m.storage.GetApp(ctx, clientID)
+	}, func(app *Application) (bool, error) {
+		app.ClientSecret = hashedSecret
+		app.Scopes = scopes
+		app.Updated = time.Now()
+		// beforeWrite sees the record this try writes, on every try.
+		if beforeWrite != nil {
+			stored := *app
+			beforeWrite(&stored)
+		}
+		return true, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	result := *app
@@ -265,29 +272,44 @@ func (m *AppManager) registerAppWithClientID(ctx context.Context, tenantID, clie
 		Updated:               now,
 	}
 
-	// Set defaults
-	app.GrantTypes = effectiveGrantTypes(app.GrantTypes)
-	if len(app.ResponseTypes) == 0 {
+	// Set defaults. A client of a certificate method gets client_credentials
+	// alone and no response type: it has no secret, and the token endpoint
+	// grants it nothing else.
+	app.TokenEndpointAuthMethod = registeredAuthMethod(opts.TokenEndpointAuthMethod)
+	app.GrantTypes = effectiveGrantTypes(registeredGrantTypes(app.TokenEndpointAuthMethod, app.GrantTypes))
+	if len(app.ResponseTypes) == 0 && methodAcceptsSecret(app.TokenEndpointAuthMethod) {
 		app.ResponseTypes = []string{ResponseTypeCode}
 	}
-	app.TokenEndpointAuthMethod = opts.TokenEndpointAuthMethod
-	if app.TokenEndpointAuthMethod == "" {
-		app.TokenEndpointAuthMethod = AuthMethodClientSecretBasic
-	}
+	app.JWKS = opts.JWKS
+	app.JWKSURI = opts.JWKSURI
 
 	// Store application
 	if beforeWrite != nil {
 		stored := *app
 		beforeWrite(&stored)
 	}
+	// The attempt to set the client's certificates is recorded before the
+	// client is stored, so a client never authenticates with certificates
+	// the audit chain does not name; a second record states the result.
+	event := m.clientCertificatesEvent(ctx, auditActionClientCertificatesSet, app, clientCertificates{})
+	if err := m.recordClientCertificates(ctx, event); err != nil {
+		return nil, "", err
+	}
 	if err := m.storage.CreateApp(ctx, app); err != nil {
+		m.resolveClientCertificates(ctx, event, AuditOutcomeFailure, "the application was not stored")
 		return nil, "", &IAMContextError{Message: "failed to store application", Cause: err}
 	}
+	m.resolveClientCertificates(ctx, event, AuditOutcomeSuccess, "")
 
 	// Return application with plaintext secret (only time it's visible). The
-	// registration token hash never leaves the manager.
+	// registration token hash never leaves the manager. A client registered to
+	// authenticate with a certificate gets no secret: the store refuses one for
+	// it, and the digest kept is of a value nobody holds.
 	result := *app
 	result.ClientSecret = clientSecret
+	if !methodAcceptsSecret(app.TokenEndpointAuthMethod) {
+		result.ClientSecret = ""
+	}
 	result.RegistrationTokenHash = ""
 
 	return &result, registrationToken, nil
@@ -349,17 +371,17 @@ func redactAppSecrets(app *Application) *Application {
 // a caller may grant only permissions its own qrdb identity holds, so "update
 // my app" never becomes "grant my app any permission I can name".
 func (m *AppManager) GrantScopes(ctx context.Context, tenantID, clientID string, scopes []string) (*Application, error) {
-	app, err := m.resolveApp(ctx, tenantID, clientID)
+	app, err := m.replaceAppGuarded(ctx, clientID, func() (*Application, error) {
+		return m.resolveApp(ctx, tenantID, clientID)
+	}, func(app *Application) (bool, error) {
+		if !applyScopeGrant(app, scopes) {
+			return false, nil
+		}
+		app.Updated = time.Now()
+		return true, nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	if !applyScopeGrant(app, scopes) {
-		return redactAppSecrets(app), nil
-	}
-
-	app.Updated = time.Now()
-	if err := m.storage.UpdateApp(ctx, app); err != nil {
-		return nil, &IAMContextError{Message: "failed to update application", Cause: err}
 	}
 	return redactAppSecrets(app), nil
 }
@@ -385,6 +407,9 @@ func (m *AppManager) UpdateApp(ctx context.Context, clientID string, opts Update
 // An empty tenantID falls back to the unscoped lookup. Submitted scopes must
 // pass authorizeScopeGrant for the caller. It is for a request no permission
 // was asked for; a transport that authorized one uses UpdateAppForRoute.
+//
+// It is the update of an administrator, who may switch a certificate client to
+// a method that needs a secret and then rotate the secret.
 func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions) (*Application, error) {
 	return m.UpdateAppForRoute(ctx, tenantID, clientID, "", opts)
 }
@@ -395,7 +420,7 @@ func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID s
 // no policy change between the transport's decision and this one splits the
 // two. The transport names route, never the caller.
 func (m *AppManager) UpdateAppForRoute(ctx context.Context, tenantID, clientID string, route qrdbsdk.Permission, opts UpdateAppOptions) (*Application, error) {
-	return m.updateApp(ctx, tenantID, clientID, opts, m.scopeGrantAuthorizer(route))
+	return m.updateApp(ctx, tenantID, clientID, opts, false, m.scopeGrantAuthorizer(route))
 }
 
 // UpdateAppEmbedded updates an application of tenantID for the in-process
@@ -404,7 +429,7 @@ func (m *AppManager) UpdateAppForRoute(ctx context.Context, tenantID, clientID s
 // reads the application, but asks for no permission.
 //
 // Only the in-process transport may call it: every transport a remote caller
-// reaches must use UpdateAppForRoute or UpdateAppInTenant.
+// reaches must use UpdateAppForRoute, UpdateAppInTenant or UpdateAppByClient.
 func (m *AppManager) UpdateAppEmbedded(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions) (*Application, error) {
 	if err := requireAppTenant("iam.app.update", tenantID); err != nil {
 		return nil, err
@@ -412,13 +437,26 @@ func (m *AppManager) UpdateAppEmbedded(ctx context.Context, tenantID, clientID s
 	if err := requireCallerIdentity(ctx, tenantID, clientID, nil); err != nil {
 		return nil, err
 	}
-	return m.updateApp(ctx, tenantID, clientID, opts, requireCallerIdentity)
+	return m.updateApp(ctx, tenantID, clientID, opts, false, requireCallerIdentity)
 }
 
-// updateApp applies opts to an application once authorize, called with the
-// application's tenant, client ID and the submitted scopes (none when the
-// update leaves them alone), allows it.
-func (m *AppManager) updateApp(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions, authorize appAuthorizer) (*Application, error) {
+// UpdateAppByClient is the update a client makes of its own registration
+// (RFC 7592), requiring it to belong to tenantID. It is UpdateAppInTenant,
+// except that it refuses an update that switches a record of a certificate
+// method to a method that needs a client secret, with *AppMetadataError
+// wrapping *CertificateClientSecretMethodError. A certificate client holds no
+// secret, so its own switch would lock it out. The check runs on the record
+// the guarded write replaces, before any field is applied, so a method changed
+// meanwhile is the one decided on.
+func (m *AppManager) UpdateAppByClient(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions) (*Application, error) {
+	return m.updateApp(ctx, tenantID, clientID, opts, true, m.scopeGrantAuthorizer(""))
+}
+
+// updateApp is the body of every update. byClient marks the client's own
+// update. authorize is called with the application's tenant, client ID and the
+// submitted scopes (none when the update leaves them alone); opts is applied
+// only once it allows them.
+func (m *AppManager) updateApp(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions, byClient bool, authorize appAuthorizer) (*Application, error) {
 	// A field Application cannot store is refused, never dropped.
 	if fields := opts.unstoredFields(); len(fields) > 0 {
 		return nil, &AppMetadataError{Cause: &AppFieldNotStoredError{Fields: fields}}
@@ -432,26 +470,120 @@ func (m *AppManager) updateApp(ctx context.Context, tenantID, clientID string, o
 		}
 	}
 
-	// Get existing application
-	app, err := m.resolveApp(ctx, tenantID, clientID)
-	if err != nil {
-		return nil, err
-	}
-
-	// authorize runs before any field is applied: a submitted scope the
-	// caller cannot grant refuses the whole update.
+	// An update that leaves the scopes alone submits none to authorize.
 	var submitted []string
 	if opts.Scopes != nil {
 		submitted = *opts.Scopes
 	}
-	if err := authorize(ctx, app.TenantID, app.ClientID, submitted); err != nil {
+	app, err := m.replaceAppGuarded(ctx, clientID, func() (*Application, error) {
+		return m.resolveApp(ctx, tenantID, clientID)
+	}, func(app *Application) (bool, error) {
+		// authorize runs on every try, before any field is applied: a
+		// submitted scope the caller cannot grant refuses the whole update.
+		if err := authorize(ctx, app.TenantID, app.ClientID, submitted); err != nil {
+			return false, err
+		}
+		if err := applyAppUpdate(app, opts, byClient); err != nil {
+			return false, err
+		}
+		app.Updated = time.Now()
+		return true, nil
+	})
+	if err != nil {
 		return nil, err
 	}
+	return redactAppSecrets(app), nil
+}
 
-	// Apply updates. Every field, the scope grant included, is applied to
-	// this in-memory copy and committed by the single storage write below,
-	// so an update is either refused before that write with the application
-	// unchanged, or lands whole.
+// replaceAppGuarded is the one writer of a stored application record after
+// its registration. Each try reads the record with lookup, lets change edit a
+// copy of it, and writes that copy under the record's own tenant with
+// ReplaceAppIf, which lands only while the store still holds the record this
+// try read. A try that loses its write to another writer reads again and
+// changes that record, so a change committed meanwhile (a certificate
+// rotation) is kept. change reports whether the copy is to be written; a copy
+// it leaves unchanged is returned unwritten. The whole record is written, so a
+// store without a conditional replace is refused, never written over.
+func (m *AppManager) replaceAppGuarded(ctx context.Context, clientID string, lookup func() (*Application, error), change func(*Application) (bool, error)) (*Application, error) {
+	guarded, ok := m.storage.(ConditionalAppStorage)
+	if !ok {
+		return nil, &IAMContextError{Message: "failed to update application", Cause: &guardedDeleteUnsupportedError{op: "iam.app.update"}}
+	}
+
+	for try := 0; try < appUpdateTries; try++ {
+		stored, err := lookup()
+		if err != nil {
+			return nil, err
+		}
+		// Fields are changed on a copy, so a store that hands out its own
+		// record is not changed before the guarded write decides.
+		app := cloneApplication(stored)
+		read, err := json.Marshal(app)
+		if err != nil {
+			return nil, &IAMContextError{Message: "failed to update application", Cause: err}
+		}
+		certificatesBefore := clientCertificatesOf(app)
+		write, err := change(app)
+		if err != nil {
+			return nil, err
+		}
+		if !write {
+			return app, nil
+		}
+
+		unchanged := func(current *Application) bool {
+			raw, err := json.Marshal(current)
+			return err == nil && bytes.Equal(raw, read)
+		}
+		// The attempt to change the certificates is recorded before it is
+		// written: a sink failure refuses the update, and a retry records
+		// it again. A second record states the result of each try.
+		event := m.clientCertificatesEvent(ctx, auditActionClientCertificatesChanged, app, certificatesBefore)
+		if err := m.recordClientCertificates(ctx, event); err != nil {
+			return nil, err
+		}
+		won, err := guarded.ReplaceAppIf(ctx, app.TenantID, app.ClientID, unchanged, app)
+		if err != nil {
+			m.resolveClientCertificates(ctx, event, AuditOutcomeFailure, "the application was not written")
+			return nil, &IAMContextError{Message: "failed to update application", Cause: err}
+		}
+		if !won {
+			m.resolveClientCertificates(ctx, event, AuditOutcomeFailure, "another change of the application came first")
+			continue
+		}
+		m.resolveClientCertificates(ctx, event, AuditOutcomeSuccess, "")
+		return app, nil
+	}
+	return nil, &AppUpdateConflictError{ClientID: clientID, Tries: appUpdateTries}
+}
+
+// cloneApplication returns a copy of app that shares no slice with it.
+func cloneApplication(app *Application) *Application {
+	c := *app
+	c.RedirectURIs = slices.Clone(app.RedirectURIs)
+	c.Scopes = slices.Clone(app.Scopes)
+	c.GrantTypes = slices.Clone(app.GrantTypes)
+	c.ResponseTypes = slices.Clone(app.ResponseTypes)
+	return &c
+}
+
+// appUpdateTries bounds the tries of an application update that loses its
+// conditional write to another writer.
+const appUpdateTries = 4
+
+// applyAppUpdate applies the requested fields of opts to app. A refused field
+// returns an error with app possibly part-changed: the caller then writes
+// nothing. byClient marks the client's own update, which may not switch a
+// certificate method to a method that needs a secret.
+func applyAppUpdate(app *Application, opts UpdateAppOptions, byClient bool) error {
+	// app is the record the guarded write replaces, so the method it holds
+	// now is the one the switch is decided on.
+	if byClient && opts.TokenEndpointAuthMethod != nil &&
+		!methodAcceptsSecret(app.TokenEndpointAuthMethod) && methodNeedsSecret(*opts.TokenEndpointAuthMethod) {
+		return &AppMetadataError{Cause: &CertificateClientSecretMethodError{
+			From: app.TokenEndpointAuthMethod, To: *opts.TokenEndpointAuthMethod,
+		}}
+	}
 	if opts.Name != nil {
 		app.Name = *opts.Name
 	}
@@ -463,14 +595,14 @@ func (m *AppManager) updateApp(ctx context.Context, tenantID, clientID string, o
 	}
 	if opts.DefaultAudience != nil {
 		if err := ValidateDefaultAudience(*opts.DefaultAudience); err != nil {
-			return nil, &AppMetadataError{Cause: &IAMContextError{Message: "invalid default audience", Cause: err}}
+			return &AppMetadataError{Cause: &IAMContextError{Message: "invalid default audience", Cause: err}}
 		}
 		app.DefaultAudience = *opts.DefaultAudience
 	}
 	if opts.GrantTypes != nil {
 		for _, gt := range *opts.GrantTypes {
 			if !isValidGrantType(gt) {
-				return nil, &AppMetadataError{Cause: newInvalidGrantTypeError(gt)}
+				return &AppMetadataError{Cause: newInvalidGrantTypeError(gt)}
 			}
 		}
 		app.GrantTypes = *opts.GrantTypes
@@ -478,7 +610,7 @@ func (m *AppManager) updateApp(ctx context.Context, tenantID, clientID string, o
 	if opts.ResponseTypes != nil {
 		// app.GrantTypes already holds any grant types this update sets.
 		if err := validateResponseTypes(*opts.ResponseTypes, app.GrantTypes); err != nil {
-			return nil, &AppMetadataError{Cause: err}
+			return &AppMetadataError{Cause: err}
 		}
 		app.ResponseTypes = *opts.ResponseTypes
 	}
@@ -486,25 +618,65 @@ func (m *AppManager) updateApp(ctx context.Context, tenantID, clientID string, o
 		applyScopeGrant(app, *opts.Scopes)
 	}
 	if err := applyMTLSUpdate(app, opts); err != nil {
-		return nil, &AppMetadataError{Cause: err}
+		return &AppMetadataError{Cause: err}
 	}
-
-	app.Updated = time.Now()
-
-	// Update storage
-	if err := m.storage.UpdateApp(ctx, app); err != nil {
-		return nil, &IAMContextError{Message: "failed to update application", Cause: err}
+	// A client set to a certificate method is granted client_credentials
+	// alone, so a response type it does not name again is not kept.
+	if opts.TokenEndpointAuthMethod != nil && opts.ResponseTypes == nil && !methodAcceptsSecret(app.TokenEndpointAuthMethod) {
+		app.ResponseTypes = nil
 	}
-
-	return redactAppSecrets(app), nil
+	// The grant rule of a certificate method is checked on the resulting
+	// record, but only by an update that sets the method or the grant types:
+	// renaming a record an older build registered keeps working.
+	if opts.TokenEndpointAuthMethod != nil || opts.GrantTypes != nil {
+		if err := validateCertificateClientGrants(app.TokenEndpointAuthMethod, app.GrantTypes); err != nil {
+			return &AppMetadataError{Cause: err}
+		}
+	}
+	return nil
 }
 
-// applyMTLSUpdate applies the token endpoint auth method and certificate pin
-// an update carries. The new pin replaces the old one in the same write, so
-// the old certificate stops binding at once. A self_signed_tls_client_auth
-// client may not be left without a pin.
+// registeredAuthMethod is the token endpoint auth method a registration
+// records: the one it names, client_secret_basic when it names none.
+func registeredAuthMethod(method string) string {
+	if method == "" {
+		return AuthMethodClientSecretBasic
+	}
+	return method
+}
+
+// registeredGrantTypes is the grant types a registration of method submits,
+// with client_credentials for a certificate client that names none: such a
+// client has no secret, and the token endpoint grants it nothing else.
+func registeredGrantTypes(method string, grantTypes []string) []string {
+	if len(grantTypes) == 0 && !methodAcceptsSecret(method) {
+		return []string{GrantTypeClientCredentials}
+	}
+	return grantTypes
+}
+
+// validateCertificateClientGrants refuses, for a client of a certificate
+// method, any grant type but client_credentials. Clients of the secret
+// methods and of none are not checked here.
+func validateCertificateClientGrants(method string, grantTypes []string) error {
+	if methodAcceptsSecret(method) {
+		return nil
+	}
+	for _, gt := range grantTypes {
+		if gt != GrantTypeClientCredentials {
+			return &CertificateClientGrantError{Method: method, GrantType: gt}
+		}
+	}
+	return nil
+}
+
+// applyMTLSUpdate applies the token endpoint auth method and the certificates
+// an update carries. The new certificates replace the old ones in the same
+// write, so an old certificate stops binding at once. A
+// self_signed_tls_client_auth client may not be left without a certificate.
 func applyMTLSUpdate(app *Application, opts UpdateAppOptions) error {
-	if opts.TokenEndpointAuthMethod == nil && opts.MTLSCertThumbprint == nil {
+	if opts.TokenEndpointAuthMethod == nil && opts.MTLSCertThumbprint == nil &&
+		opts.JWKS == nil && opts.JWKSURI == nil {
 		return nil
 	}
 	if opts.TokenEndpointAuthMethod != nil {
@@ -513,16 +685,58 @@ func applyMTLSUpdate(app *Application, opts UpdateAppOptions) error {
 		}
 		app.TokenEndpointAuthMethod = *opts.TokenEndpointAuthMethod
 	}
+	// A client with a registered set refuses a pin, and the set it has
+	// before this update counts: clearing it in the same update must not
+	// make a new pin authoritative.
+	hadKeySet := app.JWKS != "" || app.JWKSURI != ""
+	if err := applyKeySetUpdate(app, opts); err != nil {
+		return err
+	}
 	if opts.MTLSCertThumbprint != nil {
 		if *opts.MTLSCertThumbprint != "" {
 			if err := ValidateCertThumbprint(*opts.MTLSCertThumbprint); err != nil {
 				return err
 			}
+			if hadKeySet || app.JWKS != "" || app.JWKSURI != "" {
+				return ErrMTLSPinWithKeySet
+			}
 		}
 		app.MTLSCertThumbprint = *opts.MTLSCertThumbprint
 	}
-	if app.TokenEndpointAuthMethod == AuthMethodSelfSignedTLSClientAuth && app.MTLSCertThumbprint == "" {
+	if app.TokenEndpointAuthMethod == AuthMethodSelfSignedTLSClientAuth &&
+		app.JWKS == "" && app.JWKSURI == "" && app.MTLSCertThumbprint == "" {
 		return ErrMTLSThumbprintRequired
+	}
+	return nil
+}
+
+// applyKeySetUpdate applies the jwks and jwks_uri an update carries. Either one
+// replaces the other and a pinned thumbprint. A client that leaves
+// self_signed_tls_client_auth leaves its set too, so the certificates do not
+// return with the method.
+func applyKeySetUpdate(app *Application, opts UpdateAppOptions) error {
+	jwks, jwksURI := app.JWKS, app.JWKSURI
+	if app.TokenEndpointAuthMethod != AuthMethodSelfSignedTLSClientAuth {
+		jwks, jwksURI = "", ""
+	}
+	if opts.JWKS != nil {
+		jwks = *opts.JWKS
+		if jwks != "" {
+			jwksURI = ""
+		}
+	}
+	if opts.JWKSURI != nil {
+		jwksURI = *opts.JWKSURI
+		if jwksURI != "" && opts.JWKS == nil {
+			jwks = ""
+		}
+	}
+	if err := validateClientKeySet(app.TokenEndpointAuthMethod, jwks, jwksURI); err != nil {
+		return err
+	}
+	app.JWKS, app.JWKSURI = jwks, jwksURI
+	if jwks != "" || jwksURI != "" {
+		app.MTLSCertThumbprint = ""
 	}
 	return nil
 }
@@ -637,27 +851,27 @@ func requireCallerIdentity(ctx context.Context, _, clientID string, _ []string) 
 // rotateSecret replaces the client secret of an application once authorize,
 // called with the application's tenant, client ID and stored scopes, allows it.
 func (m *AppManager) rotateSecret(ctx context.Context, tenantID, clientID string, authorize appAuthorizer) (*Application, error) {
-	// Get existing application
-	app, err := m.resolveApp(ctx, tenantID, clientID)
-	if err != nil {
-		return nil, err
-	}
-	if err := authorize(ctx, app.TenantID, app.ClientID, app.Scopes); err != nil {
-		return nil, err
-	}
-
-	// Generate new secret
+	// One secret per call: a try that loses its write sets the same one on
+	// the record it reads again.
 	clientSecret, hashedSecret, err := generateClientSecret()
 	if err != nil {
 		return nil, &IAMContextError{Message: "failed to generate client secret", Cause: err}
 	}
 
-	// Update application
-	app.ClientSecret = hashedSecret
-	app.Updated = time.Now()
-
-	if err := m.storage.UpdateApp(ctx, app); err != nil {
-		return nil, &IAMContextError{Message: "failed to update application", Cause: err}
+	app, err := m.replaceAppGuarded(ctx, clientID, func() (*Application, error) {
+		return m.resolveApp(ctx, tenantID, clientID)
+	}, func(app *Application) (bool, error) {
+		// authorize runs on every try, with the scopes of the record this try
+		// replaces: scopes granted meanwhile count.
+		if err := authorize(ctx, app.TenantID, app.ClientID, app.Scopes); err != nil {
+			return false, err
+		}
+		app.ClientSecret = hashedSecret
+		app.Updated = time.Now()
+		return true, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	// Return application with plaintext secret (only time it's visible)
@@ -713,7 +927,9 @@ func (m *AppManager) validateRegisterOptions(opts RegisterAppOptions) error {
 	// code, implicit, hybrid). A client configured exclusively for
 	// non-interactive grants (client_credentials, device, JWT bearer) does
 	// not use redirect URIs at all — per RFC 6749 §4.4 they are irrelevant.
-	if appRequiresRedirectURIs(opts.GrantTypes) {
+	method := registeredAuthMethod(opts.TokenEndpointAuthMethod)
+	grants := registeredGrantTypes(method, opts.GrantTypes)
+	if appRequiresRedirectURIs(grants) {
 		if err := validateRedirectURIs(opts.RedirectURIs); err != nil {
 			return err
 		}
@@ -725,10 +941,13 @@ func (m *AppManager) validateRegisterOptions(opts RegisterAppOptions) error {
 			return newInvalidGrantTypeError(gt)
 		}
 	}
+	if err := validateCertificateClientGrants(method, grants); err != nil {
+		return err
+	}
 
 	// Submitted response types are checked against the grant types the app
 	// will hold, the defaults included; empty takes the default "code".
-	if err := validateResponseTypes(opts.ResponseTypes, effectiveGrantTypes(opts.GrantTypes)); err != nil {
+	if err := validateResponseTypes(opts.ResponseTypes, effectiveGrantTypes(grants)); err != nil {
 		return err
 	}
 
@@ -737,19 +956,15 @@ func (m *AppManager) validateRegisterOptions(opts RegisterAppOptions) error {
 		return &IAMContextError{Message: "invalid default audience", Cause: err}
 	}
 
-	// The method is checked by the same rules an update applies. Registration
-	// carries no certificate thumbprint, so self_signed_tls_client_auth is
-	// refused here exactly as an update that leaves it unpinned is.
-	if opts.TokenEndpointAuthMethod != "" {
-		if err := ValidateTokenEndpointAuthMethod(opts.TokenEndpointAuthMethod); err != nil {
-			return err
-		}
-		if opts.TokenEndpointAuthMethod == AuthMethodSelfSignedTLSClientAuth {
-			return ErrMTLSThumbprintRequired
-		}
+	// The method and the client's certificates are checked by the same rules
+	// an update applies.
+	if err := ValidateTokenEndpointAuthMethod(method); err != nil {
+		return err
 	}
-
-	return nil
+	if method == AuthMethodSelfSignedTLSClientAuth && opts.JWKS == "" && opts.JWKSURI == "" {
+		return ErrMTLSThumbprintRequired
+	}
+	return validateClientKeySet(method, opts.JWKS, opts.JWKSURI)
 }
 
 // appRequiresRedirectURIs reports whether any of the provided grant types is
