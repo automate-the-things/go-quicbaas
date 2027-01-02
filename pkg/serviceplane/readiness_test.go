@@ -45,12 +45,14 @@ func nameGrants(f *fixture) int {
 	return strings.Count(f.ledger.String(), "grant "+string(GrantName)+" ")
 }
 
-// switchToSlot fills slot with m and makes it the active one.
+// switchToSlot fills slot with m and makes it the active one, once the
+// slot's instance reported ready, as a switch waits for.
 func switchToSlot(t *testing.T, f *fixture, slot string, m *Manifest) {
 	t.Helper()
 	if err := f.plane.FillSlot(apiCtx(), 1, slot, &Release{Kind: ReleaseService, Version: slot, Manifest: *m}); err != nil {
 		t.Fatalf("fill slot %s: %v", slot, err)
 	}
+	setReady(t, f, slot, true, "")
 	if err := f.plane.SwitchSlot(apiCtx(), 1, "acme", "web", slot); err != nil {
 		t.Fatalf("switch to slot %s: %v", slot, err)
 	}

@@ -4,10 +4,11 @@
 # Best for: Testing Raft behavior, development, CI/CD
 #
 # Usage:
-#   quicbaasd --config configs/raft-single-node.yaml
+#   quicbaasd cluster --config configs/raft-single-node.yaml
 #   docker compose -f configs/docker/docker-compose.raft-single-node.yaml up
 
 server:
+  mode: "cluster"  # Raft consensus; storage.backend picks the engine
   host: "127.0.0.1"
   # Bind host for the sealed-window (pre-unseal ceremony/unseal) listeners;
   # loopback by default — set to 0.0.0.0 only when remote Shamir officers
@@ -19,9 +20,6 @@ server:
   rest:
     enabled: true
     port: 8443
-  quic:
-    enabled: true
-    port: 10443
   mcp:
     enabled: true
     port: 11443
@@ -46,7 +44,7 @@ raft:
 
 # PebbleDB storage configuration
 storage:
-  backend: "raft"
+  backend: "pebble"
   data_dir: "./data"
   wal_dir: "./data/wal"
   cache_size: 134217728  # 128MB
@@ -75,8 +73,6 @@ object_storage:
 
 # Minimal security for development
 security:
-  tls_enabled: false
-  api_key_enabled: false
   fips_mode: false
   authorization:
     provider: "rbac"
@@ -88,7 +84,6 @@ security:
 kms:
   enabled: true
   backend: software
-  auto_generate_key: true
   raft:
     shard_id: 1000
 
