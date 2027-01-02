@@ -622,7 +622,7 @@ HOSTED_BUILD_JOBS = {("ci.yml", "toolchain"), ("ci.yml", "integration-test-image
 # make targets that build none of these images.
 NO_IMAGE_TARGETS = re.compile(r"(cluster-down-integration|it-fixtures|-s it-fixture-tags|integration-test-containerruntime"
                               r"|test-fips-shard|check-worker-toolchain-currency"
-                              r"|integration-test-kubernetes-cri|-s (--no-print-directory )?print-[A-Z_]+)(?=[\s)\";|]|$)")
+                              r"|integration-test-kubernetes-cri|integration-test-unit|-s (--no-print-directory )?print-[A-Z_]+)(?=[\s)\";|]|$)")
 
 # Test targets that build their own images, each in a nightly job
 # that runs on a GitHub-hosted runner alone (o21 checks the runs-on).
