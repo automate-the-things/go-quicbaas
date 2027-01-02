@@ -3,18 +3,13 @@ package serviceplane
 import (
 	"bytes"
 	"crypto"
-	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/robfig/cron/v3"
-
-	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
 )
 
 // RestartPolicy says what becomes of a failed instance. For a job, an
@@ -51,7 +46,9 @@ const jobDomain = "quicbaas.serviceplane.job.v1\n"
 var jobCron = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
 
 // JobManifest is what a tenant signs to deploy a job: the unit a service
-// manifest describes, and how many times and how widely it runs.
+// manifest describes, and how many times and how widely it runs. The unit's
+// FullName is the group every instance of every run is placed in, so spread
+// and anti-affinity count every instance of the job.
 type JobManifest struct {
 	// Manifest is the unit: its tenant, name, namespace, image, policies,
 	// resources, volumes, role and placement, checked as a service's are.
@@ -106,19 +103,6 @@ func (j *JobManifest) restartPolicyOrDefault() RestartPolicy {
 		return RestartOnFailure
 	}
 	return j.RestartPolicy
-}
-
-// FullName is the job's name qualified by its namespace, <name>.<namespace>:
-// the group every instance of every run is placed in.
-func (j *JobManifest) FullName() string {
-	return j.Manifest.FullName()
-}
-
-// PlacementRequest is the request that places one instance of a run: the
-// unit's resources and placement, with the job's full name as the group,
-// so spread and anti-affinity count every instance of the job.
-func (j *JobManifest) PlacementRequest(instance string) (*placement.PlacementRequest, error) {
-	return j.Manifest.PlacementRequest(instance)
 }
 
 // Validate refuses the service-only scale and rollout, checks the unit as
@@ -177,44 +161,26 @@ func (j *JobManifest) Validate() error {
 	return nil
 }
 
-// SignedJob is a job manifest exactly as it was signed: the payload bytes
-// are kept, so verification never depends on re-encoding.
-type SignedJob struct {
-	// Payload is the job manifest's JSON encoding the signature covers
-	// (after the job domain prefix).
-	Payload []byte `json:"payload"`
-	// KeyID names the signing key in the verifier's keyring.
-	KeyID string `json:"key_id"`
-	// Signature is the signature over the job domain prefix and Payload.
-	Signature []byte `json:"signature"`
-}
+// SignedJob is a job manifest as signed, under the job domain.
+type SignedJob Envelope
 
 // SignJob validates j and signs it with signer under keyID, as Sign signs a
 // service manifest but under the job domain.
 func SignJob(j *JobManifest, keyID string, signer crypto.Signer) (*SignedJob, error) {
-	if signer == nil || strings.TrimSpace(keyID) == "" {
-		return nil, fmt.Errorf("%w: a signer and a key id are required", ErrConfig)
-	}
-	if j == nil {
-		return nil, &ManifestError{Field: "job", Reason: "is missing"}
-	}
-	if err := j.Validate(); err != nil {
-		return nil, err
-	}
-	body, err := json.Marshal(j)
-	if err != nil {
-		return nil, &ManifestError{Field: "job", Reason: "does not encode: " + err.Error()}
-	}
-	msg := append([]byte(jobDomain), body...)
-	data, opts, err := digestFor(signer.Public(), msg)
-	if err != nil {
-		return nil, &SignatureError{KeyID: keyID, Reason: err.Error()}
-	}
-	sig, err := signer.Sign(rand.Reader, data, opts)
-	if err != nil {
-		return nil, &SignatureError{KeyID: keyID, Reason: "signing failed: " + err.Error()}
-	}
-	return &SignedJob{Payload: body, KeyID: keyID, Signature: sig}, nil
+	env, err := signEnvelope(jobDomain, keyID, signer, func() ([]byte, error) {
+		if j == nil {
+			return nil, &ManifestError{Field: "job", Reason: "is missing"}
+		}
+		if err := j.Validate(); err != nil {
+			return nil, err
+		}
+		body, err := json.Marshal(j)
+		if err != nil {
+			return nil, &ManifestError{Field: "job", Reason: "does not encode: " + err.Error()}
+		}
+		return body, nil
+	})
+	return (*SignedJob)(env), err
 }
 
 // VerifyJob checks the signature against the key sj names, under the job
@@ -246,13 +212,8 @@ func (k Keyring) VerifyJob(sj *SignedJob) (*JobManifest, error) {
 // included, refuses it.
 func decodeJobManifest(payload []byte) (*JobManifest, error) {
 	var j JobManifest
-	dec := json.NewDecoder(bytes.NewReader(payload))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&j); err != nil {
-		return nil, &ManifestError{Field: "job", Reason: "does not decode: " + err.Error()}
-	}
-	if !errors.Is(dec.Decode(&struct{}{}), io.EOF) {
-		return nil, &ManifestError{Field: "job", Reason: "trailing data after the job"}
+	if err := decodeStrict(payload, &j, "job", manifestRefusal); err != nil {
+		return nil, err
 	}
 	if err := checkJobLimits(payload); err != nil {
 		return nil, err
@@ -316,7 +277,7 @@ func checkJobLimits(payload []byte) error {
 			return &ManifestError{Field: field, Reason: "is given more than once"}
 		}
 		seen[field] = true
-		if bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+		if isJSONNull(v) {
 			return &ManifestError{Field: field, Reason: "is null; omit it for the default"}
 		}
 	}
