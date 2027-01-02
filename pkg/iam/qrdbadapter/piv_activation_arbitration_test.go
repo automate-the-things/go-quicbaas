@@ -16,12 +16,14 @@
 package qrdbadapter
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"strconv"
 	"sync"
@@ -107,6 +109,13 @@ func newPIVArbitration(t *testing.T) *pivArbitration {
 // leaf issues a client certificate chaining to the test CA.
 func (p *pivArbitration) leaf(t *testing.T) (*x509.Certificate, []byte) {
 	t.Helper()
+	return p.leafNamed(t, "PIV Arbitration Client "+strconv.FormatInt(p.serial+1, 10))
+}
+
+// leafNamed issues a client certificate chaining to the test CA whose subject
+// common name is cn and which names no tenant.
+func (p *pivArbitration) leafNamed(t *testing.T, cn string) (*x509.Certificate, []byte) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("generate leaf key: %v", err)
@@ -114,7 +123,7 @@ func (p *pivArbitration) leaf(t *testing.T) (*x509.Certificate, []byte) {
 	p.serial++
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(p.serial),
-		Subject:      pkix.Name{CommonName: "PIV Arbitration Client " + strconv.FormatInt(p.serial, 10)},
+		Subject:      pkix.Name{CommonName: cn},
 		NotBefore:    time.Now().Add(-time.Minute),
 		NotAfter:     time.Now().Add(time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
@@ -237,4 +246,93 @@ func TestPIVActivate_RetriedProvisioningLeavesOneLoginPath(t *testing.T) {
 		t.Fatalf("Activate with the earlier invite = %v, want the user-not-pending conflict", err)
 	}
 	p.requireOneLoginPath(t, u.ID, first, second)
+}
+
+// requireNameRefused fails unless err is the certificate name conflict and the
+// user is still pending with no login factor enrolled.
+func (p *pivArbitration) requireNameRefused(t *testing.T, err error, userID uint64) {
+	t.Helper()
+	var nameErr *iam.PIVCertNameTakenError
+	if !errors.As(err, &nameErr) {
+		t.Fatalf("Activate = %T: %v, want a PIVCertNameTakenError", err, err)
+	}
+	ctx := tenantContext(testTenant)
+	factors, err := p.factors.List(ctx, userID)
+	if err != nil {
+		t.Fatalf("List factors: %v", err)
+	}
+	if len(factors) != 0 {
+		t.Fatalf("factors = %+v, want none after a refused activation", factors)
+	}
+	u, err := p.users.GetUser(ctx, testTenant, userID)
+	if err != nil {
+		t.Fatalf("GetUser: %v", err)
+	}
+	if u.Lifecycle != iam.LifecyclePending {
+		t.Fatalf("lifecycle = %q, want pending after a refused activation", u.Lifecycle)
+	}
+}
+
+// createNodeUser stores an active user of tenantID with the given username.
+func (p *pivArbitration) createNodeUser(t *testing.T, ctx context.Context, tenantID, username string) {
+	t.Helper()
+	u := newNodeUser(uniqueSubject())
+	u.TenantID = tenantID
+	u.Username = username
+	if err := p.users.CreateUser(ctx, u); err != nil {
+		t.Fatalf("CreateUser in %s: %v", tenantID, err)
+	}
+}
+
+// TestPIVActivate_CertNameOfSystemUserRefused presents, for an invite of the
+// test tenant, a certificate that names no tenant, so logs in to the system
+// tenant, and whose common name is a system user's username. The node refuses
+// a lookup by username in another tenant than the context's, so the check must
+// ask the system tenant in its own context: the activation is refused as a
+// name conflict, not as a store failure, and leaves the invite usable.
+func TestPIVActivate_CertNameOfSystemUserRefused(t *testing.T) {
+	p := newPIVArbitration(t)
+	sysName := "system-user-" + uniqueSubject()
+	p.createNodeUser(t, tenantContext(qrdbsdk.SystemTenantID), qrdbsdk.SystemTenantID, sysName)
+	u, tokens := p.pendingUser(t, 1)
+	ctx := tenantContext(testTenant)
+
+	taken, takenPEM := p.leafNamed(t, sysName)
+	err := p.act.Activate(ctx, testTenant, tokens[0], takenPEM)
+	p.requireNameRefused(t, err, u.ID)
+
+	free, freePEM := p.leafNamed(t, "free-name-"+uniqueSubject())
+	if err := p.act.Activate(ctx, testTenant, tokens[0], freePEM); err != nil {
+		t.Fatalf("Activate with a free name after the refusal: %v", err)
+	}
+	p.requireOneLoginPath(t, u.ID, free, taken)
+}
+
+// TestPIVActivate_CertNameOfTenantUserRefused presents a certificate whose
+// common name is another user's username in the invite's own tenant.
+func TestPIVActivate_CertNameOfTenantUserRefused(t *testing.T) {
+	p := newPIVArbitration(t)
+	ctx := tenantContext(testTenant)
+	otherName := "tenant-user-" + uniqueSubject()
+	p.createNodeUser(t, ctx, testTenant, otherName)
+	u, tokens := p.pendingUser(t, 1)
+
+	_, takenPEM := p.leafNamed(t, otherName)
+	err := p.act.Activate(ctx, testTenant, tokens[0], takenPEM)
+	p.requireNameRefused(t, err, u.ID)
+}
+
+// TestPIVActivate_CertNameOfInvitedUserActivates presents a certificate whose
+// common name is the invited user's own username, which no system user holds.
+func TestPIVActivate_CertNameOfInvitedUserActivates(t *testing.T) {
+	p := newPIVArbitration(t)
+	ctx := tenantContext(testTenant)
+	u, tokens := p.pendingUser(t, 1)
+
+	own, ownPEM := p.leafNamed(t, u.Username)
+	unused, _ := p.leaf(t)
+	if err := p.act.Activate(ctx, testTenant, tokens[0], ownPEM); err != nil {
+		t.Fatalf("Activate with the invited user's own name: %v", err)
+	}
+	p.requireOneLoginPath(t, u.ID, own, unused)
 }

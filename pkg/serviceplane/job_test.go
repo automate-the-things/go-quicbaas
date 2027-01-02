@@ -10,6 +10,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 )
 
 func validJob() *JobManifest {
@@ -370,7 +371,7 @@ func TestJobManifest_RestartPolicyIsTheJobs(t *testing.T) {
 }
 
 func TestStore_JobRunRoundTrip(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	g := &memGuard{kv: kvstore.NewMemory()}
 	store, err := NewStore(g, g.kv)
 	if err != nil {
@@ -539,7 +540,7 @@ func TestRunIDOf_RefusesOtherGeneration(t *testing.T) {
 // TestStore_RefusesRunOfAnotherGeneration: the store refuses a run whose ID
 // is of another generation, even one its own generation prefixes.
 func TestStore_RefusesRunOfAnotherGeneration(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	g := &memGuard{kv: kvstore.NewMemory()}
 	store, err := NewStore(g, g.kv)
 	if err != nil {
@@ -565,16 +566,16 @@ func TestJobVerbs_RefuseMissingCapability(t *testing.T) {
 	cases := map[string]func(t *testing.T, p *Plane) error{
 		"verifier without jobs": func(t *testing.T, p *Plane) error {
 			p.verifier = bareVerifier{}
-			_, err := p.DeployJob(apiCtx(), "acme", &SignedJob{})
+			_, err := p.DeployJob(callertest.APIContext(), "acme", &SignedJob{})
 			return err
 		},
 		"launcher without exits": func(t *testing.T, p *Plane) error {
 			p.launcher = bareLauncher{}
 			run := &JobRun{Tenant: "acme", Name: "nightly", ID: runID("a", 1), Generation: "a", Phase: runRunning, StartedAt: time.Now().UTC()}
-			if _, err := p.store.createRun(apiCtx(), run); err != nil {
+			if _, err := p.store.createRun(callertest.APIContext(), run); err != nil {
 				t.Fatal(err)
 			}
-			return p.reconcileRun(apiCtx(), run.Tenant, run.Name, run.ID)
+			return p.reconcileRun(callertest.APIContext(), run.Tenant, run.Name, run.ID)
 		},
 	}
 	for name, call := range cases {
@@ -595,7 +596,7 @@ func TestJobVerbs_RefuseMissingCapability(t *testing.T) {
 // TestStore_RunUpdateKeepsItsIdentity pins #3735 and #3743: an update can
 // change a run's state, never its tenant, job name, ID or generation.
 func TestStore_RunUpdateKeepsItsIdentity(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	g := &memGuard{kv: kvstore.NewMemory()}
 	store, err := NewStore(g, g.kv)
 	if err != nil {

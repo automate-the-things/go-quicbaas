@@ -15,13 +15,11 @@ package signalbridge
 
 import (
 	"context"
-	"errors"
-	"strconv"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/notify"
 )
 
-// notifyChannelName is the Name of every NotifyChannel.
+// notifyChannelName is the Name of a NotifyChannel configured without one.
 const notifyChannelName = "signal"
 
 // NotifySender sends one Signal message. SignalClient implements it.
@@ -54,21 +52,28 @@ type NotifyChannelConfig struct {
 	// Sender sends the messages. Required.
 	Sender NotifySender
 
-	// Targets are the direct-message recipients of notifications. At
-	// least one is required; a group target is refused, so list each
-	// member as a direct-message target.
-	Targets []NotifyTarget
+	// Name is the channel's name, which a dispatcher writes into the text
+	// other channels carry: it must not hold the subject or the ACI. Empty
+	// means "signal"; two channels of one dispatcher need different names.
+	Name string
 
-	// Authorizer decides whether a target's subject may receive a
+	// Target is the direct-message recipient of the notifications.
+	// Required; a group target is refused, so give each member a channel.
+	Target NotifyTarget
+
+	// Authorizer decides whether the target's subject may receive a
 	// tenant's notifications. Required.
 	Authorizer notify.RecipientAuthorizer
 }
 
-// NotifyChannel delivers notifications over Signal, the end-to-end
-// encrypted channel the dispatcher always tries first.
+// NotifyChannel delivers notifications to one recipient over Signal, the
+// end-to-end encrypted channel the dispatcher always tries first. One channel
+// has one recipient, so its result is that recipient's own and a caller can
+// retry a failed recipient without sending to the others again.
 type NotifyChannel struct {
 	sender     NotifySender
-	targets    []NotifyTarget
+	name       string
+	target     NotifyTarget
 	authorizer notify.RecipientAuthorizer
 }
 
@@ -79,81 +84,58 @@ func NewNotifyChannel(cfg NotifyChannelConfig) (*NotifyChannel, error) {
 	if cfg.Sender == nil {
 		return nil, newError(op, ErrKindInvalidInput, "sender is required")
 	}
-	if len(cfg.Targets) == 0 {
-		return nil, newError(op, ErrKindInvalidInput, "at least one target is required")
+	if cfg.Target == (NotifyTarget{}) {
+		return nil, newError(op, ErrKindInvalidInput, "a target is required")
 	}
-	for i, t := range cfg.Targets {
-		at := "target " + strconv.Itoa(i)
-		if t.ConversationID == "" {
-			return nil, newError(op, ErrKindInvalidInput, at+": conversation id is required")
-		}
-		switch t.Kind {
-		case ConversationDM:
-			if t.SubjectID == "" {
-				return nil, newError(op, ErrKindInvalidInput, at+": a direct-message target needs a subject id")
-			}
-			if cfg.Authorizer == nil {
-				return nil, newError(op, ErrKindInvalidInput, at+": a direct-message target needs a recipient authorizer")
-			}
-		case ConversationGroup:
-			return nil, newError(op, ErrKindInvalidInput, at+": group delivery is not supported; list each member as a direct-message target")
-		default:
-			return nil, newError(op, ErrKindInvalidInput, at+": kind must be direct message")
-		}
+	if cfg.Target.ConversationID == "" {
+		return nil, newError(op, ErrKindInvalidInput, "target: conversation id is required")
 	}
-	return &NotifyChannel{
-		sender:     cfg.Sender,
-		targets:    append([]NotifyTarget(nil), cfg.Targets...),
-		authorizer: cfg.Authorizer,
-	}, nil
+	switch cfg.Target.Kind {
+	case ConversationDM:
+		if cfg.Target.SubjectID == "" {
+			return nil, newError(op, ErrKindInvalidInput, "target: a direct-message target needs a subject id")
+		}
+		if cfg.Authorizer == nil {
+			return nil, newError(op, ErrKindInvalidInput, "target: a direct-message target needs a recipient authorizer")
+		}
+	case ConversationGroup:
+		return nil, newError(op, ErrKindInvalidInput, "target: group delivery is not supported; give each member a channel of its own")
+	default:
+		return nil, newError(op, ErrKindInvalidInput, "target: kind must be direct message")
+	}
+	name := cfg.Name
+	if name == "" {
+		name = notifyChannelName
+	}
+	return &NotifyChannel{sender: cfg.Sender, name: name, target: cfg.Target, authorizer: cfg.Authorizer}, nil
 }
 
-// Name returns "signal".
-func (c *NotifyChannel) Name() string { return notifyChannelName }
+// Name returns the configured name, "signal" by default.
+func (c *NotifyChannel) Name() string { return c.name }
 
 // Secure returns true: Signal is end-to-end encrypted.
 func (c *NotifyChannel) Secure() bool { return true }
 
-// Deliver sends notify.Text(n) as a direct message to every target in
-// order; ConversationID is the recipient's ACI. A target whose subject the
-// authorizer does not permit, or whose check errors, is skipped (fail
-// closed). Deliver returns nil when at least one target received the
-// message; otherwise an *Error of kind ErrKindUnauthorized when every target
-// was refused by the authorizer, else ErrKindTransport. Errors name the
+// Deliver sends notify.Text(n) to the target as a direct message. The
+// authorizer is asked first, each time: a target whose subject it does not
+// permit, or whose check errors, is not sent to (fail closed) and the error is
+// an *Error of kind ErrKindUnauthorized. A failed send is one of kind
+// ErrKindTransport that wraps the sender's. The channel's messages name the
 // subject, never the recipient's ACI.
 func (c *NotifyChannel) Deliver(ctx context.Context, n notify.Notification) error {
 	const op = "signalbridge.NotifyChannel.Deliver"
-	body := notify.Text(n)
-	var errs []error
-	delivered := 0
-	refused := 0
-	for i, t := range c.targets {
-		ok, err := c.authorizer.MayReceive(ctx, n.TenantID, t.SubjectID)
-		if err != nil {
-			refused++
-			errs = append(errs, wrapError(op, ErrKindUnauthorized, err,
-				"subject "+t.SubjectID+" could not be checked for tenant notifications"))
-			continue
-		}
-		if !ok {
-			refused++
-			errs = append(errs, newError(op, ErrKindUnauthorized,
-				"subject "+t.SubjectID+" may not receive tenant notifications"))
-			continue
-		}
-		err = c.sender.Send(ctx, OutboundMessage{ConversationID: t.ConversationID, Kind: ConversationDM, Body: body})
-		if err != nil {
-			errs = append(errs, wrapError(op, ErrKindTransport, err, "target "+strconv.Itoa(i)+": send failed"))
-			continue
-		}
-		delivered++
+	ok, err := c.authorizer.MayReceive(ctx, n.TenantID, c.target.SubjectID)
+	if err != nil {
+		return wrapError(op, ErrKindUnauthorized, err,
+			"subject "+c.target.SubjectID+" could not be checked for tenant notifications")
 	}
-	if delivered > 0 {
-		return nil
+	if !ok {
+		return newError(op, ErrKindUnauthorized,
+			"subject "+c.target.SubjectID+" may not receive tenant notifications")
 	}
-	kind := ErrKindTransport
-	if refused == len(c.targets) {
-		kind = ErrKindUnauthorized
+	err = c.sender.Send(ctx, OutboundMessage{ConversationID: c.target.ConversationID, Kind: ConversationDM, Body: notify.Text(n)})
+	if err != nil {
+		return wrapError(op, ErrKindTransport, err, "send to subject "+c.target.SubjectID+" failed")
 	}
-	return &Error{Op: op, Kind: kind, Msg: "no target received the notification", Cause: errors.Join(errs...)}
+	return nil
 }
