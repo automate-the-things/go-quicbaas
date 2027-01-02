@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,6 +46,10 @@ var variantSteps = []string{
 	"Push and check the digest resolves",
 	"Move current to this variant",
 }
+
+// variantPromotedIf is the `if:` of the step that moves a variant's `current`:
+// it runs only when the base job found the base image promoted.
+const variantPromotedIf = "${{ needs.base.outputs.promoted == 'true' }}"
 
 // variantNotPublishedIf is the `if:` of every step that builds, scans or
 // pushes: they run only when the existence check found no published tag.
@@ -139,9 +144,19 @@ esac
 echo "fake trivy: unexpected $*" >&2; exit 2
 `
 
-// fakeVariantGh stands in for gh api: FAKE_GH is the packages API's answer.
+// fakeVariantGh stands in for gh: FAKE_GH is the packages API's answer, and
+// run download writes FAKE_ARTIFACT as the digest artifact, or fails as gh does
+// when the run has no such artifact.
 const fakeVariantGh = `#!/usr/bin/env bash
 echo "gh $*" >> "$FAKE_LOG"
+if [ "$1 ${2:-}" = "run download" ]; then
+  out=""
+  while [ $# -gt 0 ]; do if [ "$1" = --dir ]; then out="$2"; fi; shift; done
+  if [ -z "${FAKE_ARTIFACT:-}" ]; then echo "no artifact matches any of the names" >&2; exit 1; fi
+  mkdir -p "$out"
+  printf '%s\n' "$FAKE_ARTIFACT" > "$out/worker-image-digest.txt"
+  exit 0
+fi
 case "${FAKE_GH:-}" in
   404) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
   200) exit 0 ;;
@@ -308,7 +323,7 @@ func cleanWritable(t *testing.T, dir string) {
 type variantCase struct {
 	name                                  string
 	tag, gh, trivy, push, resolve         string
-	folderModes                           bool
+	folderModes, unpromoted               bool // unpromoted: the base job's promoted output is false
 	wantPass, wantBuild, wantPush         bool
 	wantFailStep, wantGhPath, wantCurrent string
 }
@@ -386,6 +401,10 @@ func runVariantJob(t *testing.T, c variantCase) variantResult {
 			if outputs["existing"]["exists"] == "true" {
 				continue
 			}
+		case variantPromotedIf:
+			if c.unpromoted {
+				continue
+			}
 		default:
 			t.Fatalf("step %q has `if: %s`, which the test does not model", d.name, d.ifExpr)
 		}
@@ -460,12 +479,15 @@ func runVariantJob(t *testing.T, c variantCase) variantResult {
 // not-found answer, or a denial the packages API confirms with a 404) is
 // built, that every failed scan, push or digest check stops the job before a
 // push or before `current` moves, and that an existing tag is never pushed
-// again.
+// again. For a base that is not promoted the variant is built, scanned and
+// pushed, and `current` does not move.
 func TestWorkerImageVariantsPublishPath(t *testing.T) {
 	cases := []variantCase{
 		{name: "new tag", tag: "absent", wantPass: true, wantBuild: true, wantPush: true, wantCurrent: variantPushedDigest},
 		{name: "new tag, layer folders of mode 0644 and 0555", tag: "absent", folderModes: true, wantPass: true, wantBuild: true, wantPush: true, wantCurrent: variantPushedDigest},
 		{name: "existing tag", tag: "present", wantPass: true, wantCurrent: variantExistingDigest},
+		{name: "new tag, base not promoted", tag: "absent", unpromoted: true, wantPass: true, wantBuild: true, wantPush: true},
+		{name: "existing tag, base not promoted", tag: "present", unpromoted: true, wantPass: true},
 		{name: "denied, package 404", tag: "denied", gh: "404", wantPass: true, wantBuild: true, wantPush: true, wantGhPath: variantPkgPath, wantCurrent: variantPushedDigest},
 		{name: "denied, package exists", tag: "denied", gh: "200", wantFailStep: variantSteps[0], wantGhPath: variantPkgPath},
 		{name: "denied, packages API 403", tag: "denied", gh: "403", wantFailStep: variantSteps[0], wantGhPath: variantPkgPath},
@@ -532,6 +554,285 @@ func TestWorkerImageVariantsPublishPath(t *testing.T) {
 				t.Errorf("gh calls %q, want none", ghCalls)
 			}
 		})
+	}
+}
+
+const (
+	variantBaseRepo    = "ghcr.io/owner/quicbaas-software-factory-worker"
+	variantOtherDigest = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+	baseDigestStep     = "Resolve the base digest"
+	variantResolveStep = "Resolve the base digest and the variant tag"
+)
+
+// variantWorkflowRun is one run of the workflow up to the matrix: the base
+// job's digest step and the resolve step of matrix entries share the fakes and
+// the state folder whose file `current` is what the base's `current` names.
+type variantWorkflowRun struct {
+	dir   string
+	env   []string
+	exprs map[string]string
+}
+
+// newVariantWorkflowRun prepares a run for event (workflow_run or
+// workflow_dispatch). artifact is the first line of the digest artifact of the
+// worker-image run, empty for none; current is the digest the base's `current`
+// names, empty when its lookup fails.
+func newVariantWorkflowRun(t *testing.T, event, input, artifact, current string) *variantWorkflowRun {
+	t.Helper()
+	w := &variantWorkflowRun{dir: t.TempDir()}
+	for _, d := range []string{"bin", "state", "runner"} {
+		if err := os.Mkdir(filepath.Join(w.dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, body := range map[string]string{"docker": fakeVariantDocker, "gh": fakeVariantGh} {
+		if err := os.WriteFile(filepath.Join(w.dir, "bin", name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.setCurrent(t, current)
+	w.env = []string{
+		"PATH=" + filepath.Join(w.dir, "bin") + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"HOME=" + w.dir,
+		"RUNNER_TEMP=" + filepath.Join(w.dir, "runner"),
+		"GITHUB_REPOSITORY_OWNER=Owner",
+		"GITHUB_REPOSITORY=Owner/repo",
+		"GITHUB_EVENT_NAME=" + event,
+		"FAKE_LOG=" + filepath.Join(w.dir, "calls.log"),
+		"FAKE_STATE=" + filepath.Join(w.dir, "state"),
+		"FAKE_ARTIFACT=" + artifact,
+		"FAKE_TAG=other",
+	}
+	w.exprs = map[string]string{
+		"${{ secrets.GITHUB_TOKEN }}":            "fake-token",
+		"${{ github.event.inputs.base_digest }}": input,
+		"${{ github.event.workflow_run.id }}":    "",
+	}
+	if event == "workflow_run" {
+		w.exprs["${{ github.event.workflow_run.id }}"] = "4242"
+	}
+	return w
+}
+
+// setCurrent makes the base's `current` name digest; empty removes the tag.
+func (w *variantWorkflowRun) setCurrent(t *testing.T, digest string) {
+	t.Helper()
+	path := filepath.Join(w.dir, "state", "current")
+	err := os.Remove(path)
+	if digest != "" {
+		err = os.WriteFile(path, []byte(digest), 0o644)
+	}
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+}
+
+// step runs the named step of a job with the job's and the step's env, and
+// returns its id and outputs.
+func (w *variantWorkflowRun) step(t *testing.T, jobName, stepName string) (id string, outputs map[string]string, out string, err error) {
+	t.Helper()
+	job := ciJobNode([]byte(readFile(t, variantsWorkflowPath)), jobName)
+	if job == nil {
+		t.Fatalf("%s has no job %q", variantsWorkflowPath, jobName)
+	}
+	var step *yaml.Node
+	for _, n := range mapValue(job, "steps").Content {
+		if v := mapValue(n, "name"); v != nil && v.Value == stepName {
+			step = n
+		}
+	}
+	if step == nil || mapValue(step, "run") == nil || mapValue(step, "id") == nil {
+		t.Fatalf("the %s job has no step %q with an id and a run body", jobName, stepName)
+	}
+	ghOut, script := filepath.Join(w.dir, "output"), filepath.Join(w.dir, "step.sh")
+	for path, body := range map[string]string{ghOut: "", script: mapValue(step, "run").Value} {
+		if werr := os.WriteFile(path, []byte(body), 0o644); werr != nil {
+			t.Fatal(werr)
+		}
+	}
+	env := append(slices.Clone(w.env), "GITHUB_OUTPUT="+ghOut)
+	for _, n := range []*yaml.Node{mapValue(job, "env"), mapValue(step, "env")} {
+		if n == nil {
+			continue
+		}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k, v := n.Content[i].Value, n.Content[i+1].Value
+			if strings.Contains(v, "${{") {
+				got, ok := w.exprs[v]
+				if !ok {
+					t.Fatalf("step %q sets %s from %q, which the test does not model", stepName, k, v)
+				}
+				v = got
+			}
+			env = append(env, k+"="+v)
+		}
+	}
+	root, aerr := filepath.Abs(repoRoot)
+	if aerr != nil {
+		t.Fatal(aerr)
+	}
+	cmd := exec.Command("bash", "-e", script)
+	cmd.Dir, cmd.Env = root, env
+	b, err := cmd.CombinedOutput()
+	outputs = map[string]string{}
+	for _, line := range strings.Split(readFile(t, ghOut), "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			outputs[k] = v
+		}
+	}
+	return mapValue(step, "id").Value, outputs, string(b), err
+}
+
+// base runs the base job's digest step and returns the job's outputs, which the
+// resolve step of a matrix entry then reads through `needs`.
+func (w *variantWorkflowRun) base(t *testing.T) (digest, promoted, out string, err error) {
+	t.Helper()
+	id, outputs, out, err := w.step(t, "base", baseDigestStep)
+	declared := mapValue(ciJobNode([]byte(readFile(t, variantsWorkflowPath)), "base"), "outputs")
+	for _, name := range []string{"digest", "promoted"} {
+		want := "${{ steps." + id + ".outputs." + name + " }}"
+		if n := mapValue(declared, name); n == nil || n.Value != want {
+			t.Fatalf("the base job's output %s is not %s", name, want)
+		}
+		w.exprs["${{ needs.base.outputs."+name+" }}"] = outputs[name]
+	}
+	return outputs["digest"], outputs["promoted"], out, err
+}
+
+// variant runs the resolve step of one matrix entry and returns its outputs.
+func (w *variantWorkflowRun) variant(t *testing.T, name string) map[string]string {
+	t.Helper()
+	w.exprs["${{ matrix.variant }}"] = name
+	_, outputs, out, err := w.step(t, "variant", variantResolveStep)
+	if err != nil {
+		t.Fatalf("variant %s: %v\n%s", name, err, out)
+	}
+	return outputs
+}
+
+// TestWorkerImageVariantsShareOneBase proves every matrix entry of a run is
+// built from the digest the base job resolved, also when the base's `current`
+// moves between two entries.
+func TestWorkerImageVariantsShareOneBase(t *testing.T) {
+	artifact := "WORKER-IMAGE-DIGEST " + variantBaseRepo + ":1.0-n20270102@" + variantBaseDigest + " published=true"
+	for _, c := range []struct{ name, event, input, artifact string }{
+		{name: "after a worker-image run", event: "workflow_run", artifact: artifact},
+		{name: "dispatch with a digest", event: "workflow_dispatch", input: variantBaseDigest},
+		{name: "dispatch without a digest", event: "workflow_dispatch"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newVariantWorkflowRun(t, c.event, c.input, c.artifact, variantBaseDigest)
+			if _, _, out, err := w.base(t); err != nil {
+				t.Fatalf("base job: %v\n%s", err, out)
+			}
+			for _, name := range []string{"go-xkms", "xkey-android"} {
+				got := w.variant(t, name)
+				if want := variantBaseRepo + "@" + variantBaseDigest; got["base"] != want {
+					t.Errorf("variant %s is built from %q, want %q", name, got["base"], want)
+				}
+				if got["tag"] != variantTag {
+					t.Errorf("variant %s has the tag %q, want %q", name, got["tag"], variantTag)
+				}
+				w.setCurrent(t, variantOtherDigest)
+			}
+		})
+	}
+}
+
+// TestWorkerImageVariantsBaseDigest runs the base job's digest step: where the
+// digest comes from, when the base counts as promoted, and every input that
+// must fail the job and give no output.
+func TestWorkerImageVariantsBaseDigest(t *testing.T) {
+	line := func(repo, digest string) string {
+		return "WORKER-IMAGE-DIGEST " + repo + ":1.0-n20270102@" + digest + " published=false"
+	}
+	good := line(variantBaseRepo, variantBaseDigest)
+	for _, c := range []struct {
+		name, event, input, artifact, current string
+		wantDigest, wantPromoted              string // both empty: the job fails
+	}{
+		{name: "run that moved current", event: "workflow_run", artifact: good, current: variantBaseDigest, wantDigest: variantBaseDigest, wantPromoted: "true"},
+		{name: "run that did not move current", event: "workflow_run", artifact: good, current: variantOtherDigest, wantDigest: variantBaseDigest, wantPromoted: "false"},
+		{name: "dispatch with the promoted digest", event: "workflow_dispatch", input: variantBaseDigest, current: variantBaseDigest, wantDigest: variantBaseDigest, wantPromoted: "true"},
+		{name: "dispatch with another digest", event: "workflow_dispatch", input: variantBaseDigest, current: variantOtherDigest, wantDigest: variantBaseDigest, wantPromoted: "false"},
+		{name: "dispatch without a digest", event: "workflow_dispatch", current: variantOtherDigest, wantDigest: variantOtherDigest, wantPromoted: "true"},
+		{name: "artifact of another owner", event: "workflow_run", artifact: line("ghcr.io/other/quicbaas-software-factory-worker", variantBaseDigest), current: variantBaseDigest},
+		{name: "artifact of another image", event: "workflow_run", artifact: line(variantBaseRepo+"-go-xkms", variantBaseDigest), current: variantBaseDigest},
+		{name: "artifact with a short digest", event: "workflow_run", artifact: line(variantBaseRepo, "sha256:0123"), current: variantBaseDigest},
+		{name: "artifact with a digest that is not hex", event: "workflow_run", artifact: line(variantBaseRepo, "sha256:"+strings.Repeat("z", 64)), current: variantBaseDigest},
+		{name: "artifact without a digest", event: "workflow_run", artifact: line(variantBaseRepo, ""), current: variantBaseDigest},
+		{name: "artifact that is no digest line", event: "workflow_run", artifact: "unexpected", current: variantBaseDigest},
+		{name: "run without an artifact", event: "workflow_run", current: variantBaseDigest},
+		{name: "dispatch with a malformed digest", event: "workflow_dispatch", input: "latest", current: variantBaseDigest},
+		{name: "run, lookup of current fails", event: "workflow_run", artifact: good},
+		{name: "dispatch with a digest, lookup of current fails", event: "workflow_dispatch", input: variantBaseDigest},
+		{name: "dispatch without a digest, lookup of current fails", event: "workflow_dispatch"},
+		{name: "current names no digest", event: "workflow_run", artifact: good, current: "null"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newVariantWorkflowRun(t, c.event, c.input, c.artifact, c.current)
+			digest, promoted, out, err := w.base(t)
+			if (err == nil) != (c.wantDigest != "") {
+				t.Fatalf("base job error %v, want success=%v\n%s", err, c.wantDigest != "", out)
+			}
+			if digest != c.wantDigest || promoted != c.wantPromoted {
+				t.Errorf("digest=%q promoted=%q, want %q and %q\n%s", digest, promoted, c.wantDigest, c.wantPromoted, out)
+			}
+			if c.wantDigest == "" {
+				return
+			}
+			var downloads []string
+			inspects := 0
+			for _, call := range strings.Split(readFile(t, filepath.Join(w.dir, "calls.log")), "\n") {
+				switch {
+				case strings.HasPrefix(call, "gh "):
+					downloads = append(downloads, call)
+				case strings.HasPrefix(call, "docker buildx imagetools inspect "+variantBaseRepo+":current "):
+					inspects++
+				}
+			}
+			if inspects != 1 {
+				t.Errorf("current was read %d times, want once", inspects)
+			}
+			if c.event == "workflow_run" {
+				if len(downloads) != 1 || !strings.HasPrefix(downloads[0], "gh run download 4242 --repo Owner/repo --name worker-image-digest --dir ") {
+					t.Errorf("gh calls %q, want one download of the digest artifact of run 4242", downloads)
+				}
+			} else if len(downloads) != 0 {
+				t.Errorf("gh calls %q, want none for a dispatch", downloads)
+			}
+		})
+	}
+}
+
+// TestWorkerImageVariantsJobPermissions pins the token of both jobs: the base
+// job only reads, and only the variant job writes packages. No script takes a
+// value by interpolation; values reach it through env.
+func TestWorkerImageVariantsJobPermissions(t *testing.T) {
+	body := []byte(readFile(t, variantsWorkflowPath))
+	for name, want := range map[string]map[string]string{
+		"base":    {"contents": "read", "packages": "read", "actions": "read"},
+		"variant": {"contents": "read", "packages": "write"},
+	} {
+		job := ciJobNode(body, name)
+		if job == nil {
+			t.Errorf("%s has no job %q", variantsWorkflowPath, name)
+			continue
+		}
+		got := map[string]string{}
+		if n := mapValue(job, "permissions"); n != nil {
+			if err := n.Decode(&got); err != nil {
+				t.Fatalf("permissions of %s: %v", name, err)
+			}
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("the %s job has the permissions %v, want %v", name, got, want)
+		}
+		for _, step := range mapValue(job, "steps").Content {
+			if run := mapValue(step, "run"); run != nil && strings.Contains(run.Value, "${{") {
+				t.Errorf("a script of the %s job takes a value by interpolation:\n%s", name, run.Value)
+			}
+		}
 	}
 }
 
@@ -604,17 +905,22 @@ func TestWorkerImageVariantsFollowEveryBaseRunOnMain(t *testing.T) {
 		}
 		return values
 	}
-	job := ciJobNode(body, "variant")
+	job, baseJob := ciJobNode(body, "variant"), ciJobNode(body, "base")
 
 	const wantIf = "${{ github.event_name == 'workflow_dispatch' || " +
 		"(github.event.workflow_run.conclusion == 'success' && " +
 		"github.event.workflow_run.head_branch == 'main' && " +
 		"github.event.workflow_run.head_repository.full_name == github.repository && " +
 		"(github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')) }}"
-	if n := mapValue(job, "if"); n == nil {
-		t.Error("the variant job has no `if:`")
-	} else if n.Value != wantIf {
-		t.Errorf("the variant job's if is\n%s\nwant\n%s", n.Value, wantIf)
+	for name, j := range map[string]*yaml.Node{"base": baseJob, "variant": job} {
+		if n := mapValue(j, "if"); n == nil {
+			t.Errorf("the %s job has no `if:`", name)
+		} else if n.Value != wantIf {
+			t.Errorf("the %s job's if is\n%s\nwant\n%s", name, n.Value, wantIf)
+		}
+	}
+	if n := mapValue(job, "needs"); n == nil || n.Value != "base" {
+		t.Error("the variant job does not need the base job")
 	}
 
 	matrix := list("the variant matrix", mapValue(mapValue(mapValue(job, "strategy"), "matrix"), "variant"))
