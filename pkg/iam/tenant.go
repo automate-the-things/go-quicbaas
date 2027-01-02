@@ -1302,17 +1302,18 @@ type deprovisionOptions struct {
 }
 
 // tenantDeletionChecker is the capability of a TenantStorage that can tell
-// whether its store has the guarded writes the deletion of a tenant needs. A
-// storage that wraps one with this capability passes the question on.
+// whether the store of a tenant has the guarded writes the deletion of that
+// tenant needs. A storage that wraps one with this capability passes the
+// question on.
 type tenantDeletionChecker interface {
-	requireGuardedWrites(op string) error
+	requireDeletableTenant(ctx context.Context, op, tenantID string) error
 }
 
 func (m *DefaultTenantManager) deprovisionTenantWith(ctx context.Context, id string, opts deprovisionOptions) error {
 	// A storage that cannot delete a tenant refuses before anything of the
 	// tenant is removed: none of the steps below can be taken back.
 	if checker, ok := m.storage.(tenantDeletionChecker); ok {
-		if err := checker.requireGuardedWrites("iam.DeleteTenant"); err != nil {
+		if err := checker.requireDeletableTenant(ctx, "iam.DeleteTenant", id); err != nil {
 			return err
 		}
 	}
