@@ -40,7 +40,7 @@ func TestStartOrchestration_WiresTheOrphanedAdmissionCommand(t *testing.T) {
 	srv.config.Server.Embedded = true
 	srv.config.Orchestration.Enabled = true
 	require.NoError(t, srv.initStandaloneQRDBNode())
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 	require.NoError(t, srv.startService())
 	require.NoError(t, srv.startOrchestration())
 	t.Cleanup(func() { srv.stopTaskSourcePoller(); srv.stopTaskDispatcher(); srv.stopOrchestrationSweeps() })
@@ -75,7 +75,7 @@ func startOrphanServer(t *testing.T, broken bool) (*Server, service.AccountServi
 		require.NoError(t, os.MkdirAll(filepath.Join(srv.config.Storage.DataDir, qrdbAuditLogSubdir, qrdbAuditLogFile), 0o750))
 	}
 	require.NoError(t, srv.initStandaloneQRDBNode())
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 	require.NoError(t, srv.startService())
 	require.NoError(t, srv.startOrchestration())
 	t.Cleanup(func() { srv.stopTaskSourcePoller(); srv.stopTaskDispatcher(); srv.stopOrchestrationSweeps() })
