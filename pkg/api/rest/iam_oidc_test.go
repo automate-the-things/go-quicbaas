@@ -86,7 +86,7 @@ func TestAuthorize(t *testing.T) {
 
 		handler.Authorize(w, req)
 
-		// draft-ietf-oauth-v2-1-16 §4.1.2.1: redirected to the client, and
+		// draft-ietf-oauth-v2-1-18 §4.1.2.1: redirected to the client, and
 		// no state because the request carried none.
 		assertAuthorizeErrorRedirect(t, w, ErrInvalidRequest, "")
 		assert.NotContains(t, w.Header().Get("Location"), "state=")

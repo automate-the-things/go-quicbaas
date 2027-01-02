@@ -38,11 +38,10 @@ func TestApplicationClientTrustPool_TrustsTheCurrentClusterMemberCAs(t *testing.
 	fake.bundlePEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: local.cert.Raw})
 
 	// Building the pool starts a background refresh when none ran within the
-	// refresh interval. One that finishes after the member CA is set below
-	// replaces it with the fake source's set, which lacks it. Marking the set as
-	// just checked keeps the refresh away.
+	// refresh interval. The cache counts as checked for the whole test, however
+	// slowly it runs, so the only refresh is the one this test runs.
 	s.clusterClientCAs.mu.Lock()
-	s.clusterClientCAs.checked = time.Now()
+	s.clusterClientCAs.checked = time.Now().Add(time.Hour)
 	s.clusterClientCAs.mu.Unlock()
 
 	pool := s.applicationClientTrustPool()
@@ -65,9 +64,14 @@ func TestApplicationClientTrustPool_TrustsTheCurrentClusterMemberCAs(t *testing.
 	require.ErrorAs(t, err, &verifyErr, "no member has published that CA yet")
 
 	// The member publishes its platform CA; the refresh admits it.
-	s.clusterClientCAs.mu.Lock()
-	s.clusterClientCAs.bundles = [][]byte{pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: member.cert.Raw})}
-	s.clusterClientCAs.mu.Unlock()
+	const memberID = 2
+	src, ok := s.clusterClientCAs.source.(*fakeClusterClientCASource)
+	require.True(t, ok)
+	src.set(func(f *fakeClusterClientCASource) {
+		f.entries[clusterClientCAKey(memberID)] = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: member.cert.Raw})
+		f.ids[memberID] = true
+	})
+	require.NoError(t, s.refreshClusterClientCAs(ctx))
 
 	got, err := auth.AuthenticateClient(ctx, leaf, app.ClientID)
 	require.NoError(t, err, "a client the handshake accepts from a member CA is accepted")

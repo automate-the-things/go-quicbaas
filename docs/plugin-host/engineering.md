@@ -179,7 +179,9 @@ A sandboxed instance has one route to anything: the plugin channel.
 Identity:
 
 - The instance's key is generated inside its sandbox or guest and never
-  leaves it. The host writes no key into the sandbox. The node agent obtains
+  leaves it. The host writes no key into the sandbox. (Any other native unit
+  gets its key from the node agent, as files: go-xkms
+  `docs/attested-workload-identity/engineering.md` §5.) The node agent obtains
   the instance's certificate for that key (`unit-identity`, go-xkms
   `attested-workload-identity`); it lives one hour.
 - The instance asks for it on the channel, under the TLS server name
@@ -307,12 +309,17 @@ Rules:
   and error are log lines as well.
 - The host writes those labels itself and drops any of those names the
   plugin set. For an instance shared by tenants the tenant comes from the
-  call a record belongs to; a record that belongs to no call is the
-  operator's only. Audit records are written by the host, never sent by the
+  call a record belongs to; a record that belongs to no call carries no
+  content: its time, kind, size and instance are kept. Audit records are written by the host, never sent by the
   plugin.
-- A plugin's metrics appear on the daemon's metrics route; its traces and
-  logs go where the daemon's own go. A build without tracing drops a
-  plugin's traces and says so in the status.
+- A tenant's log lines and traces go to that tenant: to its own store, and to
+  the destination its administrator names. They never go into the daemon's
+  own log, which gets the plugin's id, the instance and counts. What waits on
+  a node's disk is encrypted under a key of the tenant. A build without
+  tracing drops a plugin's traces and says so in the status.
+- A plugin's metrics appear on the daemon's metrics route under the host's
+  labels and the names its package declares (manifest field `metrics`). Every
+  other series and label goes to the tenant alone.
 - Defaults an operator's policy changes: an instance sends at most 1 MiB of
   telemetry a second and holds at most 2000 metric series; over a limit
   records are dropped and counted.
@@ -625,6 +632,6 @@ Row `plugin-metering`, plan [3576](../plans/3576.md).
   with a typed error.
 - The tenant comes from the call context or the tenant handle (§5). A report
   carries an identifier, and a retry is counted once.
-- Counts are kept per tenant, dimension and hour, and every record says the
-  plugin reported it. What the platform measures itself is not reported by
+- go-qrdb keeps the counts per tenant, dimension and hour (go-qrdb
+  `tenant-usage-record`), and every record says the plugin reported it. What the platform measures itself is not reported by
   a plugin.

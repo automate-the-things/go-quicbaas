@@ -12,8 +12,9 @@ var (
 	// ErrPolicyExceeded reports a template that asks for more than its
 	// signed policy grants.
 	ErrPolicyExceeded = errors.New("processunit: template asks for more than its policy grants")
-	// ErrPolicyUnverified reports a policy whose signature was not verified.
-	ErrPolicyUnverified = errors.New("processunit: policy signature not verified")
+	// ErrNotSystemTenant reports a policy document of a tenant other than
+	// the system tenant.
+	ErrNotSystemTenant = errors.New("processunit: only the system tenant holds process unit policies")
 	// ErrBinaryMismatch reports a binary that does not match its digest.
 	ErrBinaryMismatch = errors.New("processunit: binary does not match its digest")
 )
@@ -34,6 +35,18 @@ func (e *FieldError) Unwrap() error { return ErrInvalidTemplate }
 func fieldErr(field, format string, args ...any) error {
 	return &FieldError{Field: field, Message: fmt.Sprintf(format, args...)}
 }
+
+// TenantError names the tenant whose document was refused.
+type TenantError struct {
+	Tenant string
+}
+
+func (e *TenantError) Error() string {
+	return fmt.Sprintf("processunit: policy document of tenant %q: only the system tenant may hold one", e.Tenant)
+}
+
+// Unwrap lets errors.Is match ErrNotSystemTenant.
+func (e *TenantError) Unwrap() error { return ErrNotSystemTenant }
 
 // PolicyExceededError names what a template asked for beyond its policy.
 type PolicyExceededError struct {

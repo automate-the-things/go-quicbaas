@@ -1,6 +1,6 @@
 # OAuth 2.1 / OIDC — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-29
 > Every verb and flag, with runnable examples. Feature folder: `docs/oauth2-oidc/`.
 
 `quicbaas oauth2 client` manages OAuth clients. `quicbaas iam app` manages the same
@@ -25,7 +25,7 @@ and defaults to `system`.
 | `client show <client-id>` | Show one client |
 | `client update <client-id>` | Change a client |
 | `client rotate-secret <client-id>` | Issue a new client secret |
-| `client pin-cert <client-id>` | Replace the certificate of an mTLS client |
+| `client pin-cert <client-id>` | Replace the certificates of a self-signed mTLS client |
 | `client delete <client-id>` | Delete a client |
 
 ## quicbaas oauth2 client register
@@ -37,7 +37,10 @@ and defaults to `system`.
 | `--redirect-uri <uri>` | Redirect URI, repeatable; required for `authorization_code`, and for every client over `--transport rest` or `quic` |
 | `--response-type <type>` | Response type, repeatable (`code`) |
 | `--resource-prefix <prefix>` | Resource namespace of the client, for attribute policies |
-| `--auth-method <method>` | `client_secret_basic` (default), `client_secret_post`, `tls_client_auth` or `self_signed_tls_client_auth`; the last two need `--cert-pem` or `--cert-thumbprint` |
+| `--auth-method <method>` | `client_secret_basic` (default), `client_secret_post`, `tls_client_auth` or `self_signed_tls_client_auth`; `tls_client_auth` needs `--cert-pem`, `self_signed_tls_client_auth` one of the three flags below |
+| `--cert-pem <file>` | PEM file with the client's certificate |
+| `--jwks <file>` | JSON file with a JWK Set that carries the client's certificates in `x5c` |
+| `--jwks-uri <uri>` | HTTPS address where the client publishes that set |
 
 The server accepts the grant types `authorization_code`, `client_credentials`,
 `refresh_token` and `urn:ietf:params:oauth:grant-type:device_code`. It refuses
@@ -55,10 +58,39 @@ quicbaas oauth2 client register --tenant acme --name "portal" \
   --response-type code
 ```
 
-Registration does not store `--scope`, `--cert-pem` or `--cert-thumbprint`. Set
-the scopes with `client update` after registration. Registration with
-`--auth-method self_signed_tls_client_auth` is refused for the same reason: see
-[client update](#quicbaas-oauth2-client-update) for the way to set that method.
+Registration does not store `--scope`. Set the scopes with `client update` after
+registration. For a `tls_client_auth` client it does not store the subject of the
+certificate either.
+
+### A client with its own certificate
+
+A `self_signed_tls_client_auth` client (RFC 8705) registers the certificates that it
+authenticates with. Give one of `--cert-pem`, `--jwks` and `--jwks-uri`. The
+server's listener must trust the certificate, or its issuer, as a client CA. Otherwise
+the TLS handshake refuses the certificate before the token endpoint sees it.
+Such a client gets no secret.
+
+```bash
+# One certificate
+quicbaas oauth2 client register --tenant acme --name "gpu-agent" \
+  --auth-method self_signed_tls_client_auth --cert-pem ./client.pem \
+  --redirect-uri https://gpu-agent.example.com/callback \
+  --grant-type authorization_code --grant-type client_credentials \
+  --response-type code
+
+# Certificates that the client publishes and changes itself
+quicbaas oauth2 client register --tenant acme --name "gpu-agent" \
+  --auth-method self_signed_tls_client_auth \
+  --jwks-uri https://gpu-agent.example.com/jwks.json \
+  --redirect-uri https://gpu-agent.example.com/callback \
+  --grant-type authorization_code --grant-type client_credentials \
+  --response-type code
+```
+
+`--cert-pem` takes a file with one certificate. To register several, for example the
+old and the new one during a change, use `--jwks`. The rules for the set and for the
+address are in [`api.md`](api.md#client-certificates). A client that authenticates
+with a secret refuses the three flags.
 
 ### The client secret is shown once
 
@@ -68,7 +100,8 @@ only a digest, so the secret cannot be shown again. If it is lost, rotate it.
 ## quicbaas oauth2 client update
 
 `update` takes `--name`, `--grant-type`, `--redirect-uri`, `--response-type`,
-`--resource-prefix` and `--scope`. Only the flags that you pass are applied. A
+`--resource-prefix`, `--scope`, `--auth-method`, `--cert-pem`, `--jwks` and
+`--jwks-uri`. Only the flags that you pass are applied. A
 repeatable flag **replaces** the stored list.
 
 ```bash
@@ -78,24 +111,22 @@ quicbaas oauth2 client update app_acme_ABC123 --name "Portal"
 quicbaas oauth2 client update app_acme_ABC123 --scope projects:read
 ```
 
-The command cannot change the authentication method. To change a client to a
-self-signed client certificate (RFC 8705), send
-`PUT /api/v1/tenants/{tenant_id}/apps/{client_id}` with both fields:
+To change a client to its own certificate, give the method and the certificate in one
+command:
 
-```json
-{
-  "token_endpoint_auth_method": "self_signed_tls_client_auth",
-  "mtls_cert_thumbprint": "<thumbprint>"
-}
+```bash
+quicbaas oauth2 client update app_acme_ABC123 \
+  --auth-method self_signed_tls_client_auth --cert-pem ./client.pem
 ```
 
-The thumbprint is the unpadded base64url SHA-256 of the DER certificate.
+A certificate, a set or an address replaces what the client had. A change to another
+authentication method removes the client's certificates.
 
 ## quicbaas oauth2 client pin-cert
 
-Replaces the pinned certificate of a client that already uses an mTLS method.
-Give `--cert-pem`, or `--cert-thumbprint` with the unpadded base64url SHA-256 of
-the certificate.
+Replaces all certificates of a `self_signed_tls_client_auth` client. Give one of
+`--cert-pem`, `--jwks` and `--jwks-uri`. A client whose certificate was pinned by its
+thumbprint keeps working until you replace it here.
 
 ```bash
 quicbaas oauth2 client pin-cert app_acme_ABC123 --cert-pem ./client-new.pem
@@ -136,7 +167,7 @@ The commands act in the tenant that `--tenant` names (default `system`);
 | `create` flag | Description |
 |---|---|
 | `--provider <preset>` | `google`, `microsoft`, `azure`, `okta`, `auth0`, `github`, `gitlab` or `keycloak`; fills in the type, issuer and scopes |
-| `--domain <domain>` | Provider domain; required for `okta`, `auth0`, `azure` and `keycloak` |
+| `--domain <domain>` | Provider domain; required for `okta`, `auth0`, `azure` and `keycloak`. `keycloak` takes the server alone (`keycloak.example.com`, realm `master`) or with a realm (`keycloak.example.com/realms/myrealm`) |
 | `--provider-id <id>`, `--name <name>` | Identifier and display name |
 | `--type <type>` | `oidc` or `oauth2`, without a preset |
 | `--client-id <id>`, `--client-secret <secret>` | Credentials from the provider; the id is required |
@@ -151,7 +182,7 @@ that list, and REST cannot store it, so these two flags work only with
 
 ```bash
 quicbaas iam provider create --tenant acme \
-  --provider okta --domain example.okta.com \
+  --provider okta --domain example \
   --client-id "$OKTA_CLIENT_ID" --client-secret "$OKTA_CLIENT_SECRET" \
   --auto-provision --default-roles <role>
 ```
