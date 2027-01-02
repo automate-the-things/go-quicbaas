@@ -14,6 +14,7 @@
 package orchestrator
 
 import (
+	"encoding/json"
 	"testing"
 )
 
@@ -67,6 +68,24 @@ func TestSessionEventEnvelope_Event(t *testing.T) {
 		}
 	})
 
+	t.Run("session process gone", func(t *testing.T) {
+		env := &SessionEventEnvelope{PayloadJSON: []byte(`{"session_id":"s1","tenant_id":"t1","kind":"session_process_gone",` +
+			`"node_restart":{"run_id":"run-1"}}`)}
+		evt, err := env.Event()
+		if err != nil {
+			t.Fatalf("Event: %v", err)
+		}
+		if evt.Kind != KindSessionProcessGone {
+			t.Errorf("Kind = %q", evt.Kind)
+		}
+		if evt.NodeRestart == nil {
+			t.Fatal("NodeRestart is nil")
+		}
+		if evt.NodeRestart.RunID != "run-1" {
+			t.Errorf("RunID = %q", evt.NodeRestart.RunID)
+		}
+	})
+
 	t.Run("unknown kind", func(t *testing.T) {
 		env := &SessionEventEnvelope{PayloadJSON: []byte(`{"sequence":3,"kind":"from_the_future"}`)}
 		evt, err := env.Event()
@@ -97,6 +116,50 @@ func TestSessionEventEnvelope_EventRefusesBadInput(t *testing.T) {
 			}
 			if evt != nil {
 				t.Errorf("Event() returned an event with the error: %+v", evt)
+			}
+		})
+	}
+}
+
+// TestSessionEvent_EventID holds the event ID the server sends: it reaches the
+// client, and an event without one is written without the key.
+func TestSessionEvent_EventID(t *testing.T) {
+	t.Run("decodes", func(t *testing.T) {
+		env := &SessionEventEnvelope{PayloadJSON: []byte(`{"sequence":4,"event_id":"evt-1","session_id":"s1",` +
+			`"kind":"system_message"}`)}
+		evt, err := env.Event()
+		if err != nil {
+			t.Fatalf("Event: %v", err)
+		}
+		if evt.EventID != "evt-1" {
+			t.Errorf("EventID = %q, want %q", evt.EventID, "evt-1")
+		}
+	})
+
+	encodes := []struct {
+		name    string
+		eventID string
+		wantKey bool
+	}{
+		{"encodes with the key when set", "evt-1", true},
+		{"encodes without the key when empty", "", false},
+	}
+	for _, tc := range encodes {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(SessionEvent{Sequence: 4, EventID: tc.eventID, SessionID: "s1", Kind: KindSystemMessage})
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			var keys map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &keys); err != nil {
+				t.Fatalf("Unmarshal: %v", err)
+			}
+			got, ok := keys["event_id"]
+			if ok != tc.wantKey {
+				t.Fatalf("event_id present = %t, want %t in %s", ok, tc.wantKey, raw)
+			}
+			if tc.wantKey && string(got) != `"evt-1"` {
+				t.Errorf("event_id = %s", got)
 			}
 		})
 	}

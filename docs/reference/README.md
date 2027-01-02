@@ -12,14 +12,14 @@ Not listed here:
 
 The set is not complete. Among the standards implemented here without a copy are the OCI Distribution Specification (`pkg/ociregistry/distribution`) and RFC 9207, the `iss` parameter in authorization responses (`pkg/iam`, `oidc.go`).
 
-Each copy is the published text as fetched, with one exception: line 757 of `mqtt-v5.0-os.html`, a CSS font declaration, carries a `lab-string-ok` comment so that the `pkg/labstrings` publication gate accepts the font name.
+Each copy is the published text as fetched, with two exceptions: line 757 of `mqtt-v5.0-os.html`, a CSS font declaration, carries a `lab-string-ok` comment so that the `pkg/labstrings` publication gate accepts the font name; and in `draft-ietf-oauth-v2-1-18.txt`, lines 1480, 1504, 1861 and 2656, the example refresh token the draft prints is replaced by a placeholder of the same length (`xxxxxxxxxxxxxxxxxxxxxx`) so that the secret scan passes. The line and page layout is unchanged.
 
 ## OAuth 2.0, OAuth 2.1 and OpenID Connect
 
 | File | Standard | Revision | Implementing package |
 |---|---|---|---|
 | [rfc6749.txt](rfc6749.txt) | The OAuth 2.0 Authorization Framework | RFC 6749, October 2012. Updated by [RFC 8252](rfc8252.txt) (native apps), RFC 8996 (no TLS 1.0 or 1.1) and RFC 9700 (security best current practice). No verified technical erratum. [RFC Editor](https://www.rfc-editor.org/info/rfc6749) | `pkg/iam` (`oidc.go`), `pkg/api/rest` (`iam_oidc.go`) |
-| [draft-ietf-oauth-v2-1-16.txt](draft-ietf-oauth-v2-1-16.txt) | The OAuth 2.1 Authorization Framework | Internet-Draft, **pinned at -16** (2026-09-03) | `pkg/iam` (`oidc_app.go` grant profile, `oidc.go` S256-only metadata) |
+| [draft-ietf-oauth-v2-1-18.txt](draft-ietf-oauth-v2-1-18.txt) | The OAuth 2.1 Authorization Framework | Internet-Draft, **pinned at -18** (2026-12-11) | `pkg/iam` (`oidc_app.go` grant profile, `oidc.go` S256-only metadata) |
 | [rfc7636.txt](rfc7636.txt) | Proof Key for Code Exchange (PKCE) | RFC 7636, September 2015. No updating RFC. Verified technical erratum 5687 (section 5: the authorization request carries `code_challenge`, not `code_verifier`). [RFC Editor](https://www.rfc-editor.org/info/rfc7636) | `pkg/iam` (`oidc_tokens.go`, `oidc_types.go`) |
 | [rfc7009.txt](rfc7009.txt) | OAuth 2.0 Token Revocation | RFC 7009, August 2013 | `pkg/iam` (`oidc.go`), `pkg/api/rest` (`iam_oidc.go`) |
 | [rfc7662.txt](rfc7662.txt) | OAuth 2.0 Token Introspection | RFC 7662, October 2015 | `pkg/iam` (`oidc.go`), `pkg/api/rest` (`iam_oidc_introspect.go`), `sdk/go/platformtoken` |
@@ -60,6 +60,12 @@ Each copy is the published text as fetched, with one exception: line 757 of `mqt
 | [stomp-1.2.txt](stomp-1.2.txt) | STOMP Protocol Specification | 1.2 | `pkg/api/websocket/subprotocol` (`stomp.go`, build tag `quicbaas_stomp`) |
 | [mqtt-v3.1.1-errata01-os-complete.html](mqtt-v3.1.1-errata01-os-complete.html) | MQTT Version 3.1.1 Plus Errata 01 | OASIS Standard Incorporating Approved Errata 01, 10 December 2015. MQTT 5.0 is the later standard; 3.1.1 stays for 3.1.1 clients | `pkg/api/websocket/subprotocol` (`mqtt.go`, build tag `quicbaas_mqtt`; the packet codec is mochi-mqtt's) |
 | [mqtt-v5.0-os.html](mqtt-v5.0-os.html) | MQTT Version 5.0 | OASIS Standard, 7 March 2019 | `pkg/api/websocket/subprotocol` (`mqtt.go`, build tag `quicbaas_mqtt`) |
+
+## Device statements
+
+| File | Standard | Revision | Implementing package |
+|---|---|---|---|
+| [dmtf.md](dmtf.md) | Security Protocol and Data Model (SPDM), DMTF DSP0274, and Data Object Exchange of the PCI Express Base Specification: named by version, a description and not a copy | DSP0274 1.1.5, 1.2.4, 1.3.3 and 1.4.1; PCI Express 6.0, section 6.30 | planned, row `device-attestation` |
 
 ## Model Context Protocol
 

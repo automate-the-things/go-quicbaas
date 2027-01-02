@@ -10,6 +10,7 @@ no network.
       still waiting fail and name the image; the builder keeps its status.
   O5  a lock whose holder died is removed; a live holder's lock is not,
       however long its build takes.
+  O5b: the stub docker gives one lock to one job, also when mkdir exits 0 for several callers.
   O6  --own takes the tag off another run's image in a main or merge_group
       run before the build, and leaves it in a pull request run.
   O7  a build that leaves no image fails; no lock is left behind by any path.
@@ -87,8 +88,10 @@ def check(cond, msg):
         failures.append(msg)
 
 
-# State: img/<tag> holds an image id; ctr/<name> is a directory (mkdir is
-# atomic, as a container name is) holding id, image, created and label.
+# State: img/<tag> holds an image id; ctr/<name> is a directory holding id,
+# image, created and label. The stub takes a lock around each mkdir that must
+# have one winner, as a container name has, because mkdir of uutils coreutils
+# (Ubuntu 26.04) can exit 0 for two callers at the same time.
 # STUB_AFTER_LOOK: a command that runs once, after the second look for a run's
 # record and before that look returns.
 DOCKER = r"""#!/bin/bash
@@ -126,8 +129,8 @@ case $1 in
     [ -z "${STUB_TAG_FAILS:-}" ] || exit 1
     if [ -n "${STUB_TAG_RACE:-}" ]; then   # deletes the tag, then creates it; the second at it fails
       rm -f "$S/img/$(enc "$3")"
-      mkdir "$S/tagging" 2>/dev/null || { echo "AlreadyExists" >&2; exit 1; }
-      sleep 0.2; rmdir "$S/tagging"
+      exec 8>> "$S/tagging"; flock -n 8 || { echo "AlreadyExists" >&2; exit 1; }
+      sleep 0.2; exec 8>&-
     fi
     id=$2; [ -f "$S/img/$(enc "$2")" ] && id=$(cat "$S/img/$(enc "$2")")
     t=$(mktemp "$S/tmp.XXXXXX"); echo "$id" > "$t"; mv "$t" "$S/img/$(enc "$3")" ;;
@@ -135,7 +138,7 @@ case $1 in
     shift; while :; do case $1 in --pull) shift 2 ;; --name) n=$2; shift 2 ;; --label) l=$2; shift 2 ;; *) break ;; esac; done
     img=$1; [ -f "$S/img/$(enc "$1")" ] && img=$(cat "$S/img/$(enc "$1")")
     case $n in *build-lock*-beat) ;; *build-lock*) sleep "${STUB_LOCK_DELAY:-0}" ;; esac
-    mkdir "$S/ctr/$n" 2>/dev/null || exit 1
+    exec 9>> "$S/creating"; flock 9; mkdir "$S/ctr/$n" 2>/dev/null || exit 1; exec 9>&-
     date -u +%Y-%m-%dT%H:%M:%SZ > "$S/ctr/$n/created"; echo "$img" > "$S/ctr/$n/image"
     echo "${l:-}" > "$S/ctr/$n/label"
     echo "c-$n-$BASHPID" | tee "$S/ctr/$n/id" ;;
@@ -308,6 +311,21 @@ def o5(h):
     res = finish([h.start("build", "r:2", "build", "r:2", "sha256:c", "9") for _ in range(2)])
     check(all(rc == 0 and "removing" not in out for out, rc in res), f"O5 a live holder lost its lock: {res}")
     check(h.builds().count("start r:2") == 1, f"O5 the slow build ran twice: {h.builds()}")
+
+
+# A mkdir that exits 0 for each caller that looked before the directory was
+# there, which gives what uutils mkdir does now and then on every run.
+LATE_MKDIR = r"""#!/bin/bash
+[ ! -e "${!#}" ] || exit 1
+sleep 0.3; PATH=/usr/bin:/bin mkdir -p -- "${!#}"
+"""
+
+
+def o5b(h):
+    h.write("bin/mkdir", LATE_MKDIR)
+    res = finish([h.start("build", "r:1", "build", "r:1", "sha256:a", "3") for _ in range(4)])
+    check(all(rc == 0 for _, rc in res) and h.builds() == ["start r:1", "end r:1"],
+          f"O5b the stub gave one lock to several jobs: {h.builds()} {res}")
 
 
 def o6(h):
@@ -606,11 +624,13 @@ NO_IMAGE_TARGETS = re.compile(r"(cluster-down-integration|it-fixtures|-s it-fixt
                               r"|test-fips-shard|check-worker-toolchain-currency"
                               r"|integration-test-kubernetes-cri|-s (--no-print-directory )?print-[A-Z_]+)(?=[\s)\";|]|$)")
 
-# Compose test targets that build their own images, each in a nightly job
+# Test targets that build their own images, each in a nightly job
 # that runs on a GitHub-hosted runner alone (o21 checks the runs-on).
 HOSTED_TEST_TARGETS = {("nightly.yml", "tenantbarrier-integration"): "integration-test-tenantbarrier",
                        ("nightly.yml", "sdk-go-integration"): "integration-test-sdk-go",
-                       ("nightly.yml", "deployment-proof"): "integration-test-cluster-failover"}
+                       ("nightly.yml", "deployment-proof"): "integration-test-cluster-failover",
+                       ("nightly.yml", "state-backend-integration"): "integration-test-state-backend",
+                       ("nightly.yml", "node-package-integration"): "integration-test-node-package"}
 
 
 def prerequisite_problems(name, text):
@@ -700,7 +720,7 @@ def o10():
     check(n == 12, f"O10 {n} builds through the helper, want 12")
 
 
-for t in (o1, o2, o3, o4, o4b, o5, o6, o7, o8, o9, o11, o12, o13, o14, o15, o16, o17, o18, o19, o20, o22, o23):
+for t in (o1, o2, o3, o4, o4b, o5, o5b, o6, o7, o8, o9, o11, o12, o13, o14, o15, o16, o17, o18, o19, o20, o22, o23):
     host(t)
 o10()
 o21()
