@@ -1669,10 +1669,17 @@ func (e *adminCertRecoveryPendingError) Error() string {
 // enrollFirstBootAdminCert sweeps nothing and the grant would otherwise
 // proceed while a superseded factor may still log in.
 //
-// Recovery is pending when the admin is bound to a certificate (an earlier
-// boot issued one) and a strict enumeration of its factors either fails or
-// finds an active first-boot mtls factor that is not the bound one. A boot
-// that never issued a certificate has no binding and is not affected.
+// Recovery is pending when a strict enumeration of the admin's factors either
+// fails or finds an active first-boot mtls factor that is not the one bound to
+// the admin. An admin with an empty binding is not exempt: no factor matches
+// an empty binding, so any active first-boot mtls factor refuses.
+//
+// An admin with an empty binding and no active factor at all is the deployment
+// that never issued a certificate. Nothing can log in as it, so it needs no
+// enumeration and is not affected. That answer comes from the store's own
+// fail-closed check, and a check that is missing or fails refuses. On a store
+// with no strict enumeration, an admin with an empty binding and any active
+// factor is therefore refused.
 func refuseCALessReEntryWhileRecoveryPending(
 	ctx context.Context,
 	c *iamComponents,
@@ -1682,14 +1689,24 @@ func refuseCALessReEntryWhileRecoveryPending(
 	boundThumbprint string,
 	result *qrdbsdk.FirstBootResult,
 ) error {
-	if deps == nil || deps.CA != nil || boundThumbprint == "" {
+	if deps == nil || deps.CA != nil {
 		return nil
 	}
 	if result != nil && (result.AdminCreated || len(result.AdminCertPEM) > 0) {
 		return nil
 	}
 	const op = "verify superseded admin login factors"
-	factors, err := c.certLoginFactors.ListStrict(qrdbsdk.ContextWithTenant(ctx, tenantID), userID)
+	tctx := qrdbsdk.ContextWithTenant(ctx, tenantID)
+	if boundThumbprint == "" {
+		active, err := c.certLoginFactors.HasActiveFactor(tctx, userID)
+		if err != nil {
+			return &FirstBootBootstrapError{Op: op, Cause: err}
+		}
+		if !active {
+			return nil
+		}
+	}
+	factors, err := c.certLoginFactors.ListStrict(tctx, userID)
 	if err != nil {
 		return &FirstBootBootstrapError{Op: op, Cause: err}
 	}
