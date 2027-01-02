@@ -376,7 +376,10 @@ For the owner or the CA. None is decided here.
    the sweep visits every tenant.
 5. **Permissions.** Are `placement:read`/`write`/`consent` the right names?
    Which built-in roles hold them? Which duty does `placement:consent` belong
-   to (governance, or undeclared)?
+   to (governance, or undeclared)? **Answered**: the permissions
+   are `placement:read`, `placement:place`, `placement:manage` and
+   `placement:consent` (`pkg/permission`). The built-in Admin holds all four and
+   the Operator the first two. All are outside the Security Officer's duties.
 6. **Who hosts the actuator sweep**, at what interval, and is it
    leader-elected (scheduler leader) or run by every control-plane replica
    (which the derived request ids would tolerate)? **Answered**: the server
