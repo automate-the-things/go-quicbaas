@@ -446,6 +446,14 @@ func Derive(id string, publisher Publisher) (Names, error) {
 	return n, nil
 }
 
+// ValidateID checks the form of a plugin id and nothing else: not its
+// publisher, and not whether the name is reserved. It refuses one with
+// *InvalidIDError.
+func ValidateID(id string) error {
+	_, err := parseID(id)
+	return err
+}
+
 // parseID checks the id form: at least two labels, each a DNS label in lower
 // case.
 func parseID(id string) ([]string, error) {

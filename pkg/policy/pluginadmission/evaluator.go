@@ -44,6 +44,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginns"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 )
 
@@ -534,7 +535,7 @@ func (s Spec) checkEvidenceSources(*rules) error {
 }
 
 func (s Spec) checkLaunchSet(*rules) error {
-	return checkList("launchSet", s.LaunchSet, namePattern.MatchString)
+	return checkList("launchSet", s.LaunchSet, func(id string) bool { return pluginns.ValidateID(id) == nil })
 }
 
 // providerClass refuses the provider points no package is ever admitted for.

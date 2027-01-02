@@ -301,7 +301,7 @@ written twice are refused.
 | `conformance` | `results` (`release-pipeline`, `operator`), `suites` (versions, `v1.2.0`). A publisher's own result never counts | none stated |
 | `providers` | `class`, and `custody` `provider-envelope` for `secret-store`. `key-store`, `seal-strategy`, `verifier-format` and `storage` are refused | none stated |
 | `attestation` | `required` or `optional` | none stated |
-| `launchSet` | Plugin IDs | none stated |
+| `launchSet` | Plugin IDs in the form of the [plugin manifest](../plugin-manifest/engineering.md) §4, such as `quicbaas.okta` | none stated |
 
 A document raises an isolation floor and never lowers one:
 
