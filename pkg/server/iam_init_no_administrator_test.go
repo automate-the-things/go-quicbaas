@@ -73,7 +73,7 @@ func serverReadyForIAMInit(t *testing.T) *Server {
 	t.Helper()
 	srv := withTempServer(t)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 	return srv
 }
 

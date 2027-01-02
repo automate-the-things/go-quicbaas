@@ -863,7 +863,7 @@ func handleProjectError(w http.ResponseWriter, r *http.Request, err error) {
 	var roleInvalid *service.ProjectRoleInvalidError
 
 	switch {
-	case isPageInputError(err):
+	case orchestration.IsListParamError(err):
 		RespondError(w, r, http.StatusBadRequest, err)
 	case errors.As(err, &notFound):
 		RespondError(w, r, http.StatusNotFound, err)

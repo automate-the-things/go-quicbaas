@@ -352,8 +352,11 @@ func TestIAMServer_PlainUserWritesAskOnlyTheMethodPermission(t *testing.T) {
 	_, err = srv.CreateUser(argumentAuthzContext(), &iampb.CreateUserRequest{
 		TenantId: argumentTenant, Email: "bob@example.com",
 	})
-	require.NoError(t, err)
-	assert.True(t, svc.created)
+	// A create that names no role asks no more than that either, and is then
+	// refused for the role it lacks, not for a permission.
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err), "got %v", err)
+	assert.False(t, svc.created, "a create that names no role must not reach the service")
 	assert.Equal(t, []string{"users:update", "users:create"}, authz.asked)
 
 	// Without an authorizer the unified path now has nothing to ask the

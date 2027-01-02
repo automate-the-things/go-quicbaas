@@ -91,9 +91,9 @@ Prefer the CSR path in production: the private key never reaches the server. An
 unreadable or empty CSR fails first boot; it does not fall back to a generated key.
 The existing-certificate path binds the SPKI thumbprint and the SHA-256 of the
 certificate, and makes the user active. It does not enrol `auth.admin_factors` and
-prints no banner. `quicbaasd init` does not read this key, so it applies only when
-first boot runs in `quicbaasd start`. `quicbaasd init` takes the extra factors and the
-passkey device from its flags, not from `auth.admin_factors` and
+prints no banner. `quicbaasd init` reads this key too, and binds the certificate
+in its own first boot. It takes the extra factors and the passkey device from its
+flags when they are given, else from `auth.admin_factors` and
 `auth.passkey_device`.
 
 The directory has mode `0700` and its files `0600`. The SPKI binding survives a

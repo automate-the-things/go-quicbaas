@@ -741,7 +741,7 @@ func TestOrchestratorCreateTask_Success(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	req := systemRequest(http.MethodPost, "/api/v1/orchestrator/tasks", bytes.NewReader(body))
+	req := tenantRequest("tenant-1", http.MethodPost, "/api/v1/orchestrator/tasks", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
@@ -754,6 +754,30 @@ func TestOrchestratorCreateTask_Success(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "task-001", resp.ID)
 	assert.Equal(t, "implement feature X", resp.Subject)
+}
+
+// TestOrchestratorCreateTask_OtherTenantRefused pins that the tenant a request
+// names never replaces the one the caller authenticated to.
+func TestOrchestratorCreateTask_OtherTenantRefused(t *testing.T) {
+	const target = "/api/v1/orchestrator/tasks"
+	const body = `{"tenant_id":"tenant-1","subject":"work"}`
+	callers := map[string]*http.Request{
+		"another tenant": tenantRequest("tenant-2", http.MethodPost, target, bytes.NewBufferString(body)),
+		"no tenant":      httptest.NewRequest(http.MethodPost, target, bytes.NewBufferString(body)),
+	}
+	for name, req := range callers {
+		t.Run(name, func(t *testing.T) {
+			server, agentSvc, cleanup := setupOrchestratorMockServer(t)
+			defer cleanup()
+			agentSvc.createTaskFunc = func(context.Context, *orchestration.CreateTaskRequest) (*orchestration.Task, error) {
+				t.Error("the service was asked to create the task")
+				return &orchestration.Task{}, nil
+			}
+			rec := httptest.NewRecorder()
+			server.HandleOrchestratorCreateTask(rec, req)
+			assert.Equal(t, http.StatusForbidden, rec.Code, "body: %s", rec.Body.String())
+		})
+	}
 }
 
 func TestOrchestratorCreateTask_InvalidPayload(t *testing.T) {
@@ -1760,7 +1784,7 @@ func TestOrchestratorCreateTask_WithHostAffinityAndGPU(t *testing.T) {
 		"host_affinity": "gpu-node-01",
 		"gpu_required": true
 	}`
-	req := systemRequest(http.MethodPost, "/api/v1/orchestrator/tasks", bytes.NewBufferString(body))
+	req := tenantRequest("default", http.MethodPost, "/api/v1/orchestrator/tasks", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
