@@ -28,7 +28,8 @@ diff needs.
 
 | Suite (ci.yml job) | Short pull request run | `ci:full` pull request | `merge_group` | Push to main | Nightly |
 |---|---|---|---|---|---|
-| Architecture gate and CI script tests (`preflight`) | Yes | Yes | Yes | Yes | No |
+| Architecture gate and integration shard script tests (`preflight`) | Yes | Yes | Yes | Yes | No |
+| Workflow self-tests (`preflight`) | When a CI file changes | When a CI file changes | Yes | Yes | No |
 | CI template tests that need PyYAML (`template-tests`) | Yes | Yes | Yes | Yes | No |
 | Format, naming, actionlint, golangci-lint (`lint`) | Affected packages | Affected packages | Yes | Yes | No |
 | secure-analyzer, unit tag sets (`lint-secure-analyzer`) | No | Yes | Yes | Yes | No |
@@ -50,6 +51,9 @@ diff needs.
   `gitleaks` only.
   "Affected packages" are the changed packages and those that import them. A
   change that the selection cannot place runs every package.
+- **Workflow self-tests.** The Python tests of the workflow files run on a pull
+  request only when its diff has a path under `.github/` or `scripts/ci-*`, or
+  when the diff cannot be read or is empty. Every other event runs all of them.
 - **Docs-only push.** A push to main that changes documentation only runs only
   the docs checks: `preflight`, `template-tests` and `lint`, which there runs no
   toolchain stage. Every other suite skips.
