@@ -185,3 +185,69 @@ func TestOCIRegistryHandler_RedirectFollowsCredentialPolicy(t *testing.T) {
 		})
 	}
 }
+
+// The refusal of a redirect names the target's origin only. A registry may
+// redirect a blob request to a signed URL, whose userinfo, path and query are
+// secrets that must not reach a caller's log.
+func TestOCIRegistryHandler_RedirectRefusalNamesOnlyTheOrigin(t *testing.T) {
+	const (
+		user  = "signeduser"
+		path  = "signedpath"
+		query = "signedvalue"
+	)
+	reg := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://"+user+":pw@example.com/"+path+"?sig="+query, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(reg.Close)
+	tr, err := New(&transport.Config{Address: reg.URL, MaxRetries: 0}, WithHTTPClient(reg.Client()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tr.Close() })
+
+	_, err = tr.Request(context.Background(), images.ServiceName, images.ExchangeMethod, &images.ExchangeRequest{
+		Method: http.MethodGet,
+		Path:   "/v2/team/app/blobs/sha256:abc",
+		Header: http.Header{"Authorization": []string{"Bearer t1"}},
+	})
+	require.ErrorIs(t, err, transport.ErrInsecureRedirect)
+	require.Contains(t, err.Error(), "https://example.com")
+	for _, secret := range []string{user, path, query} {
+		require.NotContains(t, err.Error(), secret)
+	}
+}
+
+// A request that cannot be built or sent fails with an error that names
+// neither its path nor its query.
+func TestOCIRegistryHandler_RequestErrorNamesNoPathOrQuery(t *testing.T) {
+	const (
+		path  = "signedpath"
+		query = "signedvalue"
+	)
+	srv := httptest.NewServer(http.NotFoundHandler())
+	address := srv.URL
+	srv.Close()
+	tr, err := New(&transport.Config{Address: address, MaxRetries: 0})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tr.Close() })
+
+	for _, tc := range []struct {
+		name string
+		path string
+		op   string
+	}{
+		{name: "connection refused", path: "/v2/" + path, op: "Get"},
+		{name: "URL does not parse", path: "/v2/" + path + "\x7f", op: "parse"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tr.Request(context.Background(), images.ServiceName, images.ExchangeMethod, &images.ExchangeRequest{
+				Method:   http.MethodGet,
+				Path:     tc.path,
+				RawQuery: "sig=" + query,
+			})
+			var urlErr *url.Error
+			require.ErrorAs(t, err, &urlErr)
+			require.Equal(t, tc.op, urlErr.Op)
+			require.NotContains(t, err.Error(), path)
+			require.NotContains(t, err.Error(), query)
+		})
+	}
+}
