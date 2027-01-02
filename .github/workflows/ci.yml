@@ -5452,39 +5452,56 @@ jobs:
       # image); every merge_group run on hosted runners still builds and hands
       # over both. go-quicbaas (#4661): on both runner kinds, so no shard
       # spends its own limit on this build; a self-hosted host loads the image
-      # once for the run's shards there.
+      # once for the run's shards there. On a self-hosted runner the builder
+      # writes the image straight to the file that is handed over, and no
+      # daemon holds it here; on a hosted runner the daemon builds and holds it.
       - name: Build the test-runner image once (#3002)
         id: test-runner
         if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
         run: |
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            mkdir -p "$RUNNER_TEMP/handoff-it"
+            export IT_TEST_ARCHIVE="$RUNNER_TEMP/handoff-it/it-test.tar"
+          fi
           make integration-images MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_TEST_IMAGE="$IT_TEST_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" IT_NODE_IMAGE=skip
           rm -f "$RUNNER_TEMP/gomodauth.env"
 
       # go-quicbaas (#3507): the private-address check, on the image this
-      # job built.
+      # job built: in its archive where the build wrote one (#4661).
       - name: Check the test-runner image carries no private address
         if: ${{ !cancelled() && steps.test-runner.outcome == 'success' }}
-        run: scripts/ci-image-history.sh "$IT_TEST_IMAGE"
+        run: |
+          archive="$RUNNER_TEMP/handoff-it/it-test.tar"
+          if [ -f "$archive" ]; then
+            scripts/ci-image-history.sh --archive "$archive"
+          else
+            scripts/ci-image-history.sh "$IT_TEST_IMAGE"
+          fi
 
       # go-quicbaas (#3507): the hand-off, guarded on this job's own build.
       - name: Hand the test-runner image to the run's jobs (#3002)
         id: save
         if: ${{ steps.test-runner.outcome == 'success' }}
-        # The fixture images go with it (#3463), so a shard pulls nothing.
+        # The fixture images go with it (#3463), so a shard pulls nothing. An
+        # image the build wrote to its archive is not written again (#4661).
         run: |
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/handoff-it"
           tags=$(make -s it-fixture-tags)
           read -ra fixtures <<< "$tags"
-          docker save "$IT_TEST_IMAGE" "${fixtures[@]}" | gzip -1 > "$RUNNER_TEMP/handoff-it/it-test.tar.gz"
+          if [ -f "$RUNNER_TEMP/handoff-it/it-test.tar" ]; then
+            docker save "${fixtures[@]}" | gzip -1 > "$RUNNER_TEMP/handoff-it/it-fixtures.tar.gz"
+          else
+            docker save "$IT_TEST_IMAGE" "${fixtures[@]}" | gzip -1 > "$RUNNER_TEMP/handoff-it/it-test.tar.gz"
+          fi
           { echo "image=$IT_TEST_IMAGE"; echo "artifact=integration-test-image-$GITHUB_RUN_ATTEMPT"; } >> "$GITHUB_OUTPUT"
 
       - if: ${{ steps.save.outputs.artifact != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: integration-test-image-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/handoff-it/it-test.tar.gz
+          path: ${{ runner.temp }}/handoff-it
           retention-days: 1
           compression-level: 0
           if-no-files-found: error
@@ -5997,7 +6014,11 @@ jobs:
         env:
           SRC_TEST_IMAGE: ${{ needs.integration-test-image.outputs.image }}
         run: |
-          gunzip -c "$RUNNER_TEMP/handoff-it-test/it-test.tar.gz" | docker load
+          # The image and the fixtures come in one file or in two (#4661).
+          shopt -s nullglob
+          archives=("$RUNNER_TEMP"/handoff-it-test/it-*.tar "$RUNNER_TEMP"/handoff-it-test/it-*.tar.gz)
+          [ "${#archives[@]}" -gt 0 ] || { echo "::error::the artifact holds no image archive"; exit 1; }
+          for f in "${archives[@]}"; do docker load -i "$f"; done
           docker tag "$SRC_TEST_IMAGE" "$IT_TEST_IMAGE"
           docker image rm "$SRC_TEST_IMAGE" >/dev/null
           rm -rf "$RUNNER_TEMP/handoff-it-test"
@@ -6066,7 +6087,10 @@ jobs:
           trap 'rm -rf "${RUNNER_TEMP:?}/handoff-it-test"' EXIT
           # shellcheck disable=SC2016 # the inner shell expands the names
           scripts/ci-image-once.sh build "$tt" -- bash -euo pipefail -c '
-            gunzip -c "$RUNNER_TEMP/handoff-it-test/it-test.tar.gz" | docker load
+            shopt -s nullglob
+            archives=("$RUNNER_TEMP"/handoff-it-test/it-*.tar "$RUNNER_TEMP"/handoff-it-test/it-*.tar.gz)
+            [ "${#archives[@]}" -gt 0 ] || { echo "::error::the artifact holds no image archive"; exit 1; }
+            for f in "${archives[@]}"; do docker load -i "$f"; done
             docker tag "$SRC_TEST_IMAGE" "$tt"
             docker image rm "$SRC_TEST_IMAGE" >/dev/null'
 
