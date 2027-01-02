@@ -509,9 +509,10 @@ func TestVectorDBWrapper_HybridSearch_Delegation(t *testing.T) {
 	var wrapper pb.VectorDBServer = NewVectorDBWrapper(srv)
 	stream := NewMockHybridSearchStream(tenantctx.WithSystem(context.Background()))
 	err := wrapper.HybridSearch(&pb.HybridSearchRequest{
-		Namespace:   "test-ns",
-		QueryVector: []float32{1.0},
-		K:           10,
+		Namespace:       "test-ns",
+		QueryVector:     []float32{1.0},
+		K:               10,
+		IncludeMetadata: true,
 	}, stream)
 
 	require.NoError(t, err)
