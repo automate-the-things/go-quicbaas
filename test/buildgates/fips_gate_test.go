@@ -159,9 +159,16 @@ func TestFIPSGateExclusionCheckSeesEverySpelling(t *testing.T) {
 // under GODEBUG=fips140=only, uncached, and passes the exclusions to go list.
 func TestFIPSGateRunsUnderFIPSOnly(t *testing.T) {
 	makefile := filepath.Join(repoRoot, "Makefile")
+	// The Makefile's own default, whatever the caller sets: nightly's shard runs
+	// this test under a make whose MAKEFLAGS carries FIPS_TEST_MODULE down.
+	t.Setenv("MAKEFLAGS", "")
+	t.Setenv("FIPS_TEST_MODULE", "")
+	if err := os.Unsetenv("FIPS_TEST_MODULE"); err != nil {
+		t.Fatal(err)
+	}
 	out := makeDryRun(t, makefile, fipsGateTarget, "SHARDS=1")
 	want := []string{
-		"GOFIPS140=latest GODEBUG=fips140=only",
+		"GOFIPS140=" + fipsModulePin(t) + " GODEBUG=fips140=only",
 		"-count=1",
 	}
 	if paths, _ := fipsExcludeEntries(readFile(t, makefile)); len(paths) > 0 {
@@ -171,6 +178,12 @@ func TestFIPSGateRunsUnderFIPSOnly(t *testing.T) {
 		if !strings.Contains(out, w) {
 			t.Errorf("make -n test-fips-gate does not contain %q:\n%s", w, out)
 		}
+	}
+
+	t.Setenv("FIPS_TEST_MODULE", "latest")
+	out = makeDryRun(t, makefile, fipsGateTarget, "SHARDS=1")
+	if w := "GOFIPS140=latest GODEBUG=fips140=only"; !strings.Contains(out, w) {
+		t.Errorf("FIPS_TEST_MODULE=latest make -n test-fips-gate does not contain %q:\n%s", w, out)
 	}
 }
 

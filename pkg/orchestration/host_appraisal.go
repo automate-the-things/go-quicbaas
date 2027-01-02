@@ -172,10 +172,6 @@ func validateReferenceValuesName(name string) error {
 	return nil
 }
 
-// HostAppraisalError indicates the Verifier did not verify a host's
-// evidence against the named reference values. It carries the failing
-// checks, never secret material. It unwraps to ErrHostNotVerified and, when
-// a quoted PCR diverges from the reference values, to ErrPCRMismatch.
 // ReferenceBankUncoveredError indicates the named reference values hold no
 // PCR digest in the bank the host quotes, so there is nothing to quote or
 // appraise. Digests in other banks never stand in for the quoted one.
@@ -195,6 +191,10 @@ func (e *ReferenceBankUncoveredError) Unwrap() error {
 	return ErrReferenceBankUncovered
 }
 
+// HostAppraisalError indicates the Verifier did not verify a host's
+// evidence against the named reference values. It carries the failing
+// checks, never secret material. It unwraps to ErrHostNotVerified and, when
+// a quoted PCR diverges from the reference values, to ErrPCRMismatch.
 type HostAppraisalError struct {
 	Image                string
 	ReferenceValues      string

@@ -15,6 +15,7 @@ package grpc
 
 import (
 	"context"
+	"maps"
 	"time"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -111,10 +112,20 @@ func (c *Client) ListSecrets(ctx context.Context, req *service.ListSecretsReques
 
 	secretsClient := pb.NewSecretsManagementClient(c.conn)
 
+	// The message has no prefix field, so the filter carries it.
+	filter := req.Filter
+	if req.Prefix != "" {
+		filter = maps.Clone(req.Filter)
+		if filter == nil {
+			filter = make(map[string]string, 1)
+		}
+		filter[service.ListSecretsFilterPrefix] = req.Prefix
+	}
+
 	pbReq := &pb.ListSecretsRequest{
 		Limit:  limit,
 		Cursor: req.Cursor,
-		Filter: req.Filter,
+		Filter: filter,
 	}
 
 	pbResp, err := secretsClient.ListSecrets(ctx, pbReq)
