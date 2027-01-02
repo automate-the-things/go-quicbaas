@@ -137,14 +137,16 @@ func TestGRPCExportKey(t *testing.T) {
 }
 
 // requireExportNotImplemented requires the answer of an export that passed
-// every check: the not-implemented code with its reason, and no key.
+// every check: no key, the code and the reason. The service refuses with
+// ErrNotImplemented, which travels as the gRPC status Unimplemented. That status
+// stands for ErrUnimplemented too, and the client reads it back as that code.
 func requireExportNotImplemented(t *testing.T, resp *service.ExportKeyResponse, err error) {
 	t.Helper()
 	require.Error(t, err)
 	require.Nil(t, resp)
 	var qbErr *errors.QBError
 	require.ErrorAs(t, err, &qbErr)
-	require.Equal(t, errors.ErrNotImplemented, qbErr.Code)
+	require.Equal(t, errors.ErrUnimplemented, qbErr.Code)
 	require.ErrorContains(t, err, "cannot return the wrapped material of a stored key")
 }
 
