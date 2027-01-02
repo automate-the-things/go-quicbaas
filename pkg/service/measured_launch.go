@@ -12,8 +12,9 @@ import (
 // MeasuredLaunchConfig is what a host supplies for measured container
 // launches: its TPM (go-trusted-platform implements HostTPM) and the
 // runtime the launches run on. The Verifier side — appraisal, image
-// signatures, provenance and the cluster manifest — is wired by
-// NewMeasuredLaunchRuntime over the Verifier's own store.
+// signatures and provenance — is wired by NewMeasuredLaunchRuntime over the
+// Verifier's own store, and the measurement log, the launch bindings and the
+// cluster manifest over the launch store.
 type MeasuredLaunchConfig struct {
 	// TPM records and extends each launch measurement. Required.
 	TPM orchestration.HostTPM
@@ -43,14 +44,14 @@ type MeasuredLaunchConfig struct {
 	// selects the host name.
 	Node string
 
-	// LogStore persists the node measurement log. Nil selects the
-	// Verifier's go-qrdb store (NewMeasurementLogStore) under Node.
+	// LogStore persists the node measurement log. Nil selects the launch
+	// store (NewMeasurementLogStore) under Node.
 	LogStore orchestration.MeasurementLogStore
 }
 
 // ErrMeasuredLaunchConfig is returned by NewMeasuredLaunchRuntime when the
-// configuration lacks a TPM, a store or a logger.
-var ErrMeasuredLaunchConfig = stderrors.New("measured launch: a TPM, an attestation store and a logger are required")
+// configuration lacks a TPM, one of the two stores or a logger.
+var ErrMeasuredLaunchConfig = stderrors.New("measured launch: a TPM, an attestation store, a launch store and a logger are required")
 
 // ErrMeasuredLaunchWithAttestor is returned when a service is built with
 // both WithMeasuredLaunch and WithContainerAttestor: each fills the one
@@ -58,17 +59,17 @@ var ErrMeasuredLaunchConfig = stderrors.New("measured launch: a TPM, an attestat
 var ErrMeasuredLaunchWithAttestor = stderrors.New("measured launch and a container attestor are exclusive")
 
 // resolveContainerAttestor returns the attestor behind AttestContainer:
-// the measured-launch runtime over store when WithMeasuredLaunch was set,
+// the measured-launch runtime over the two stores when WithMeasuredLaunch was set,
 // else the application's own attestor (or none), and the runtime it built
 // (nil without measured launch).
-func (b *serviceBuilder) resolveContainerAttestor(store AttestationStore, logger interfaces.Logger) (ContainerAttestor, *orchestration.TPMAttestingRuntime, error) {
+func (b *serviceBuilder) resolveContainerAttestor(store AttestationStore, launches *LaunchStore, logger interfaces.Logger) (ContainerAttestor, *orchestration.TPMAttestingRuntime, error) {
 	if b.measuredLaunch == nil {
 		return b.containerAttestor, nil, nil
 	}
 	if b.containerAttestor != nil {
 		return nil, nil, ErrMeasuredLaunchWithAttestor
 	}
-	rt, err := NewMeasuredLaunchRuntime(store, *b.measuredLaunch, logger)
+	rt, err := NewMeasuredLaunchRuntime(store, launches, *b.measuredLaunch, logger)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -98,12 +99,14 @@ func (s *quicBaaS) MeasuredLaunchRuntime() *orchestration.TPMAttestingRuntime {
 // signature verifies (NewImageVerifier), its provenance verifies
 // (NewProvenanceVerifier) and the signed cluster manifest lists it
 // (NewClusterManifests), or when cfg.Unsigned grants an audited exception.
+// store holds the Verifier's endorsements and reference values; launches holds
+// the node's log, its launch bindings and the cluster manifest.
 // The runtime's trust floor is TrustLevelMeasured: every launch through it
 // must ask for the measured tier, and a spec asking for a lower tier (or
 // TrustLevelDefault) is refused with orchestration.LaunchTrustFloorError
 // instead of running unmeasured.
-func NewMeasuredLaunchRuntime(store AttestationStore, cfg MeasuredLaunchConfig, logger interfaces.Logger, opts ...AttestationOption) (*orchestration.TPMAttestingRuntime, error) {
-	if store == nil || cfg.TPM == nil || logger == nil {
+func NewMeasuredLaunchRuntime(store AttestationStore, launches *LaunchStore, cfg MeasuredLaunchConfig, logger interfaces.Logger, opts ...AttestationOption) (*orchestration.TPMAttestingRuntime, error) {
+	if store == nil || launches == nil || cfg.TPM == nil || logger == nil {
 		return nil, ErrMeasuredLaunchConfig
 	}
 	base := cfg.Runtime
@@ -122,7 +125,7 @@ func NewMeasuredLaunchRuntime(store AttestationStore, cfg MeasuredLaunchConfig, 
 	if err != nil {
 		return nil, err
 	}
-	manifests, err := NewClusterManifests(store, opts...)
+	manifests, err := NewClusterManifests(store, launches, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +152,7 @@ func NewMeasuredLaunchRuntime(store AttestationStore, cfg MeasuredLaunchConfig, 
 				return nil, fmt.Errorf("measured launch: node name: %w", err)
 			}
 		}
-		if logStore, err = NewMeasurementLogStore(store, node); err != nil {
+		if logStore, err = NewMeasurementLogStore(launches, node); err != nil {
 			return nil, err
 		}
 	}

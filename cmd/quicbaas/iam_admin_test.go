@@ -513,3 +513,74 @@ func TestIAMAdminAssignmentUpdate_SendsTenantIDs(t *testing.T) {
 	require.NotNil(t, captured)
 	assert.Equal(t, []string{"t1"}, captured.TenantIDs)
 }
+
+// runAdminAssignment runs "iam admin assignment" with args against a mock
+// client and returns the request that reached it, nil when none did.
+func runAdminAssignment(t *testing.T, args ...string) (create *iam.CreateAdminAssignmentRequest, update *iam.UpdateAdminAssignmentRequest, err error) {
+	t.Helper()
+	mock, cleanup := setupIAMMock(t)
+	defer cleanup()
+	defer testInitLogger(t)()
+	defer func() {
+		adminRole, adminExpiresAt, adminUserID, adminGrantedBy, adminAssignmentID = "", "", "", "", ""
+		adminTenantIDs, adminPermissions, adminDeniedPermissions = nil, nil, nil
+	}()
+	mock.adminClient.CreateAssignmentFunc = func(_ context.Context, req *iam.CreateAdminAssignmentRequest) (*iam.AdminAssignment, error) {
+		create = req
+		return &iam.AdminAssignment{ID: "adm_1"}, nil
+	}
+	mock.adminClient.UpdateAssignmentFunc = func(_ context.Context, _ string, req *iam.UpdateAdminAssignmentRequest) (*iam.AdminAssignment, error) {
+		update = req
+		return &iam.AdminAssignment{ID: "adm_1"}, nil
+	}
+
+	cmd := newIAMAdminAssignmentCommand()
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	cmd.SetArgs(args)
+	err = cmd.Execute()
+	return create, update, err
+}
+
+func TestIAMAdminAssignment_SendsDeniedPermissions(t *testing.T) {
+	// Not parallel - modifies global state
+
+	want := &iam.AdminConstraints{DeniedOperations: []string{"user:delete", "role:write"}}
+
+	create, _, err := runAdminAssignment(t, "create", "--user", "7", "--role", "tenant_admin",
+		"--granted-by", "1", "--denied-permissions", "user:delete,role:write")
+	require.NoError(t, err)
+	require.NotNil(t, create)
+	assert.Equal(t, want, create.Constraints)
+	assert.Equal(t, "tenant_admin", create.RoleID)
+
+	_, update, err := runAdminAssignment(t, "update", "--assignment-id", "adm_1",
+		"--denied-permissions", "user:delete,role:write")
+	require.NoError(t, err)
+	require.NotNil(t, update)
+	assert.Equal(t, want, update.Constraints)
+
+	_, update, err = runAdminAssignment(t, "update", "--assignment-id", "adm_1", "--permissions", "user:read")
+	require.NoError(t, err)
+	require.NotNil(t, update)
+	assert.Nil(t, update.Constraints, "an update without the flag must not name constraints")
+}
+
+// TestIAMAdminAssignmentUpdate_RefusesFlagsItCannotSend: an update request has
+// no role, and an empty list in it means unchanged, so the command says so and
+// sends nothing.
+func TestIAMAdminAssignmentUpdate_RefusesFlagsItCannotSend(t *testing.T) {
+	// Not parallel - modifies global state
+
+	for flag, value := range map[string]string{
+		"--role": "policy_admin", "--tenant-ids": "", "--permissions": "", "--denied-permissions": ",",
+	} {
+		t.Run(flag, func(t *testing.T) {
+			_, update, err := runAdminAssignment(t, "update", "--assignment-id", "adm_1", "--active=false", flag, value)
+			var refused *errors.QBError
+			require.ErrorAs(t, err, &refused)
+			assert.Equal(t, errors.ErrInvalidInput, refused.Code)
+			assert.Contains(t, err.Error(), flag)
+			assert.Nil(t, update, "a refused update must not be sent")
+		})
+	}
+}

@@ -25,8 +25,11 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/cache"
 	"github.com/jeremyhahn/go-quicbaas/pkg/cas"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/profile"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -129,6 +132,48 @@ func TestNewServer_RecordedProfileNotComposedRefusesStart(t *testing.T) {
 	require.Nil(t, srv.quicBaaSService, "a refused server must not publish its facade")
 
 	require.NoError(t, started(withProfiles(&fakeProfile{name: "past"})).startService())
+}
+
+// unclosableL2 is an L2 cache whose Close fails; it counts the calls.
+type unclosableL2 struct {
+	*cache.MockL2Cache
+	err    error
+	closes int
+}
+
+func (c *unclosableL2) Close() error {
+	c.closes++
+	return c.err
+}
+
+// TestStartService_RefusedStartReportsAFailedClose: a refused start closes
+// the service it built once, and a failure of that close is reported next to
+// the refusal, not in place of it.
+func TestStartService_RefusedStartReportsAFailedClose(t *testing.T) {
+	saveAndRestoreLifecycleSeams(t)
+	stubIAMSeam()
+	l2 := &unclosableL2{MockL2Cache: cache.NewMockL2Cache(), err: errors.New("l2 close failed")}
+	seamMu.Lock()
+	newCacheManagerFn = func(cfg cache.Config, log interfaces.Logger) (*cache.CacheManager, error) {
+		cfg.L2Cache = l2
+		cfg.WritePolicy = cache.WriteThroughSync
+		return cache.NewManager(cfg, log)
+	}
+	seamMu.Unlock()
+
+	var log []string
+	srv := serverWithPlatformStore(t)
+	require.NoError(t, srv.startProfile(context.Background(), &fakeProfile{name: "past", log: &log}))
+
+	err := srv.startService()
+	var missing *profile.ProfileNotComposedError
+	require.ErrorAs(t, err, &missing)
+	var unclosed *api.ShutdownError
+	require.ErrorAs(t, err, &unclosed)
+	require.Contains(t, unclosed.Error(), l2.err.Error())
+	require.Equal(t, 1, l2.closes)
+	require.Nil(t, srv.quicBaaSService, "a refused server must not publish its facade")
+	require.Nil(t, srv.cacheManager, "Shutdown would close the cache manager a second time")
 }
 
 func TestCheckRecordedProfiles_NoStoreRecordsNothing(t *testing.T) {

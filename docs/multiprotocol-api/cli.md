@@ -46,7 +46,7 @@ quicbaas data delete user john --yes
 | `cluster` | Cluster status and monitoring | `status` |
 | `node` | Cluster node management | `add`, `list`, `remove`, `replace` |
 | `rebalance` | Shard rebalancing | `plan`, `start`, `status` |
-| `upgrade` | Rolling upgrades | `start`, `status` |
+| `upgrade` | Rolling upgrades; not implemented, the server refuses both | `start`, `status` |
 | `version` | Version of this binary | - |
 | `completion` | Shell completion scripts | - |
 
