@@ -111,6 +111,57 @@ func TestLRUCache_Remove(t *testing.T) {
 	})
 }
 
+func TestLRUCache_AddIfAbsent(t *testing.T) {
+	now := time.Now()
+	live := &Entry{Value: []byte("live"), ExpiresAt: now.Add(time.Hour)}
+	forever := &Entry{Value: []byte("forever")}
+	expired := &Entry{Value: []byte("expired"), ExpiresAt: now.Add(-time.Second)}
+	other := &Entry{Value: []byte("other")}
+	added := &Entry{Value: []byte("added")}
+
+	type item struct {
+		key   string
+		entry *Entry
+	}
+	tests := []struct {
+		name    string
+		before  []item // in the order of use, oldest first; the capacity is 2
+		stored  bool
+		want    *Entry
+		oldest  string
+		keys    []string
+		evicted []string
+	}{
+		{"no entry", []item{{"other", other}}, true, added, "other", []string{"key", "other"}, nil},
+		{"live entry", []item{{"key", live}, {"other", other}}, false, live, "key", []string{"key", "other"}, nil},
+		{"entry without expiry", []item{{"key", forever}, {"other", other}}, false, forever, "key", []string{"key", "other"}, nil},
+		{"expired entry", []item{{"key", expired}, {"other", other}}, true, added, "other", []string{"key", "other"}, nil},
+		{"full cache", []item{{"first", other}, {"second", other}}, true, added, "second", []string{"key", "second"}, []string{"first"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cache := NewLRUCache(2)
+			var evicted []string
+			cache.SetEvictCallback(func(key string, _ *Entry) { evicted = append(evicted, key) })
+			for _, b := range tt.before {
+				cache.Add(b.key, b.entry)
+			}
+
+			assert.Equal(t, tt.stored, cache.addIfAbsent("key", added))
+
+			got, ok := cache.Peek("key")
+			require.True(t, ok)
+			assert.Same(t, tt.want, got)
+			oldest, _, ok := cache.GetOldest()
+			require.True(t, ok)
+			assert.Equal(t, tt.oldest, oldest)
+			assert.ElementsMatch(t, tt.keys, cache.Keys())
+			assert.Equal(t, tt.evicted, evicted)
+			assert.Equal(t, int64(len(tt.evicted)), cache.EvictionCount())
+		})
+	}
+}
+
 func TestLRUCache_RemoveIfExpired(t *testing.T) {
 	cache := NewLRUCache(3)
 	now := time.Now()
