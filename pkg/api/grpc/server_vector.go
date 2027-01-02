@@ -1094,10 +1094,9 @@ func (s *Server) HybridSearch(req *pb.HybridSearchRequest, stream pb.VectorDB_Hy
 		return status.Error(codes.Unimplemented, "vector service not available")
 	}
 
-	// Convert metadata filters to map
-	metadataFilter := make(map[string]interface{})
-	for _, filter := range req.MetadataFilters {
-		metadataFilter[filter.Key] = filter.Value
+	metadataFilter, err := equalityFilters(req.MetadataFilters, req.FilterOperator, req.FilterExpression)
+	if err != nil {
+		return err
 	}
 
 	// Convert consistency level
@@ -1202,7 +1201,12 @@ func (s *Server) SearchByMetadata(req *pb.SearchByMetadataRequest, stream pb.Vec
 		return status.Error(codes.InvalidArgument, "namespace is required")
 	}
 
-	if len(req.MetadataFilters) == 0 {
+	filters, err := equalityFilters(req.MetadataFilters, req.FilterOperator, req.FilterExpression)
+	if err != nil {
+		return err
+	}
+
+	if len(filters) == 0 {
 		return status.Error(codes.InvalidArgument, "at least one metadata filter is required")
 	}
 
@@ -1229,12 +1233,6 @@ func (s *Server) SearchByMetadata(req *pb.SearchByMetadataRequest, stream pb.Vec
 	vectorService := s.service.Vector()
 	if vectorService == nil {
 		return status.Error(codes.Unimplemented, "vector service not available")
-	}
-
-	// Convert metadata filters to map
-	filters := make(map[string]interface{})
-	for _, filter := range req.MetadataFilters {
-		filters[filter.Key] = filter.Value
 	}
 
 	// Convert consistency level
@@ -2014,6 +2012,42 @@ const (
 	// MetadataKeyOriginalID is the metadata key for storing original string IDs.
 	MetadataKeyOriginalID = "__original_id"
 )
+
+// equalityFilters turns the filters of a search request into the map the vector
+// service matches: every key must equal its value. The service can do nothing
+// else, so any other form is refused with InvalidArgument and the name of its
+// field.
+func equalityFilters(filters []*pb.MetadataFilter, operator, expression string) (map[string]interface{}, error) {
+	if expression != "" {
+		return nil, status.Error(codes.InvalidArgument, "filter_expression is not supported")
+	}
+	if operator != "" && operator != "AND" {
+		return nil, status.Errorf(codes.InvalidArgument, "filter_operator %q is not supported: only AND is", operator)
+	}
+
+	result := make(map[string]interface{}, len(filters))
+	for i, filter := range filters {
+		if filter.GetFilterExpression() != "" {
+			return nil, status.Errorf(codes.InvalidArgument, "metadata_filters[%d].filter_expression is not supported", i)
+		}
+		if op := filter.GetOperator(); op != pb.FilterOperator_FILTER_OPERATOR_UNSPECIFIED &&
+			op != pb.FilterOperator_FILTER_OPERATOR_EQUALS {
+			return nil, status.Errorf(codes.InvalidArgument, "metadata_filters[%d].operator %s is not supported: only equality is", i, op)
+		}
+		if len(filter.GetValues()) > 0 {
+			return nil, status.Errorf(codes.InvalidArgument, "metadata_filters[%d].values is not supported", i)
+		}
+		key := filter.GetKey()
+		if key == "" {
+			return nil, status.Errorf(codes.InvalidArgument, "metadata_filters[%d].key is required", i)
+		}
+		if _, ok := result[key]; ok {
+			return nil, status.Errorf(codes.InvalidArgument, "metadata_filters[%d].key %q is used twice", i, key)
+		}
+		result[key] = filter.GetValue()
+	}
+	return result, nil
+}
 
 // parseVectorID converts a string ID to uint64 and stores the original in metadata.
 func parseVectorID(id string) uint64 {
