@@ -60,6 +60,32 @@ func jsonNamesBackendInfo() *service.BackendInfo {
 	}
 }
 
+// jsonNamesBackendInfoWithoutHealth is a backend of a list without health.
+func jsonNamesBackendInfoWithoutHealth() *service.BackendInfo {
+	info := jsonNamesBackendInfo()
+	info.Health = nil
+	return info
+}
+
+// jsonNamesHealthyBackendInfo is a healthy backend, which has no error.
+func jsonNamesHealthyBackendInfo() *service.BackendInfo {
+	info := jsonNamesBackendInfo()
+	info.Health.Healthy = true
+	info.Health.Error = ""
+	return info
+}
+
+// jsonNamesWithout returns keys without the key drop.
+func jsonNamesWithout(keys []string, drop string) []string {
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if k != drop {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
 // requireExactJSONKeys fails unless m has exactly the keys want.
 func requireExactJSONKeys(t *testing.T, m map[string]any, want []string) {
 	t.Helper()
@@ -171,6 +197,80 @@ func TestHandlerRepliesUseSnakeCaseJSONNames(t *testing.T) {
 			require.NoError(t, json.Unmarshal(resp, &m), string(resp))
 			requireExactJSONKeys(t, m, tc.keys)
 			tc.checkSub(t, m)
+		})
+	}
+}
+
+// An absent health and an empty error are left out of the reply, not sent as
+// null or "".
+func TestHandlerRepliesOmitAbsentHealthAndError(t *testing.T) {
+	objSvc := &mockObjectStorageService{
+		listBackendsFunc: func(_ context.Context, req *service.ListBackendsRequest) (*service.ListBackendsResponse, error) {
+			info := jsonNamesBackendInfoWithoutHealth()
+			if req.IncludeHealth {
+				info = jsonNamesHealthyBackendInfo()
+			}
+			return &service.ListBackendsResponse{Backends: []*service.BackendInfo{info}, Timestamp: 8}, nil
+		},
+		getBackendHealthFunc: func(_ context.Context, _ *service.GetBackendHealthRequest) (*service.GetBackendHealthResponse, error) {
+			return &service.GetBackendHealthResponse{
+				Name: "b1", Healthy: true, Latency: 7, LastCheck: 9, Status: "healthy",
+			}, nil
+		},
+	}
+	handler, err := NewHandler(objSvc, &mockAdminService{}, &testLogger{})
+	require.NoError(t, err)
+
+	cases := []struct {
+		name     string
+		op       byte
+		req      any
+		keys     []string
+		checkSub func(t *testing.T, m map[string]any)
+	}{
+		{
+			name: "list backends without health",
+			op:   OpListBackends,
+			req:  &service.ListBackendsRequest{},
+			keys: []string{"backends", "timestamp"},
+			checkSub: func(t *testing.T, m map[string]any) {
+				backend := requireFirstJSONObject(t, m, "backends")
+				requireExactJSONKeys(t, backend, jsonNamesWithout(jsonNamesBackendInfoKeys, "health"))
+			},
+		},
+		{
+			name: "list with a healthy backend",
+			op:   OpListBackends,
+			req:  &service.ListBackendsRequest{IncludeHealth: true},
+			keys: []string{"backends", "timestamp"},
+			checkSub: func(t *testing.T, m map[string]any) {
+				backend := requireFirstJSONObject(t, m, "backends")
+				requireExactJSONKeys(t, backend, jsonNamesBackendInfoKeys)
+				requireExactJSONKeys(t, requireJSONObject(t, backend, "health"),
+					jsonNamesWithout(jsonNamesBackendHealthKeys, "error"))
+			},
+		},
+		{
+			name: "health of a healthy backend",
+			op:   OpGetBackendHealth,
+			req:  &service.GetBackendHealthRequest{Name: "b1"},
+			keys: []string{"name", "healthy", "latency", "last_check", "status"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reqPayload, err := EncodePayload(tc.req)
+			require.NoError(t, err)
+
+			resp, err := handler.Handle(context.Background(), tc.op, reqPayload)
+			require.NoError(t, err)
+
+			var m map[string]any
+			require.NoError(t, json.Unmarshal(resp, &m), string(resp))
+			requireExactJSONKeys(t, m, tc.keys)
+			if tc.checkSub != nil {
+				tc.checkSub(t, m)
+			}
 		})
 	}
 }
