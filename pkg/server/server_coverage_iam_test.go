@@ -187,14 +187,6 @@ func TestHealthChecker_GetOverallHealth_BothComponentsReportUnhealthy(t *testing
 }
 
 // =============================================================================
-// file_kv_store.go — error paths and directory-filtering branches
-// =============================================================================
-// TODO Phase F: PebbleKVStore was removed in Phase E (the dead embedded
-// transport path that used it has been deleted). Add Phase F integration tests
-// that assert the qrdb node's embedded engine handles on-disk persistence
-// correctly across restart cycles.
-
-// =============================================================================
 // lifecycle.go — issueTLSCertFromExternalCA pre-issued cert path
 //
 // When WithTLSCertificate(...) is supplied the issuer short-circuits with the

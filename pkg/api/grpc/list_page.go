@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	stderrors "errors"
 	"strconv"
 
 	"google.golang.org/grpc/codes"
@@ -52,19 +51,11 @@ func pageFromRPC(limit, offset int32, sortField, query string) (*orchestration.P
 	return page, nil
 }
 
-// isPageInputError reports whether err is a refused list parameter — an
-// unreadable limit or offset, or a sort field the endpoint does not order by.
-// Each is the caller's mistake and answers InvalidArgument.
-func isPageInputError(err error) bool {
-	return stderrors.Is(err, orchestration.ErrPageParamInvalid) ||
-		stderrors.Is(err, orchestration.ErrPageSortFieldUnknown)
-}
-
-// convertListError maps a list RPC's service error: a refused paging
-// parameter is InvalidArgument, anything else goes through the service's own
-// converter.
+// convertListError maps a list RPC's service error: a refused list
+// parameter — page, sort or filter — is InvalidArgument, anything else goes
+// through the service's own converter.
 func convertListError(err error, convert func(error) error) error {
-	if isPageInputError(err) {
+	if orchestration.IsListParamError(err) {
 		return status.Error(codes.InvalidArgument, err.Error())
 	}
 	return convert(err)

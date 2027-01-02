@@ -42,6 +42,8 @@ const (
 type (
 	QRDBCreateNamespaceRequest   = qrdbtransport.CreateNamespaceRequest
 	QRDBCreateNamespaceResponse  = qrdbtransport.CreateNamespaceResponse
+	QRDBUpdateNamespaceRequest   = qrdbtransport.UpdateNamespaceRequest
+	QRDBUpdateNamespaceResponse  = qrdbtransport.UpdateNamespaceResponse
 	QRDBDeleteNamespaceRequest   = qrdbtransport.DeleteNamespaceRequest
 	QRDBDeleteNamespaceResponse  = qrdbtransport.DeleteNamespaceResponse
 	QRDBListNamespacesRequest    = qrdbtransport.ListNamespacesRequest
@@ -51,6 +53,9 @@ type (
 	QRDBNamespaceInfo            = qrdbtransport.NamespaceInfo
 	QRDBNamespaceExistsError     = qrdbtransport.NamespaceExistsError
 	QRDBNamespaceNotFoundError   = qrdbtransport.NamespaceNotFoundError
+	// QRDBKeyNotFoundError is go-qrdb's answer over gRPC and the Unix socket
+	// for any record that does not exist, a namespace or a vector included.
+	QRDBKeyNotFoundError = qrdbtransport.KeyNotFoundError
 )
 
 // Vectors.

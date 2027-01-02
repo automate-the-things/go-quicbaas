@@ -22,8 +22,10 @@ import (
 )
 
 // serverSealedProbe is the single sealed-window probe that drives the
-// sealed-window gates on all five quicbaas transports (REST, gRPC, Unix,
-// QUIC, MCP). One probe instance means the transports can never disagree
+// sealed-window gates on the REST routes, the gRPC methods (served on TCP and
+// on the Unix socket), the MCP tools and the tenant DEK servicer, and, on
+// seal-disabled boots, on the embedded qrdb node's native listeners. Every
+// probe reads the state of the one server, so the gates can never disagree
 // about the sealed state.
 //
 // Seal-enabled boots (embedded qrdb node owns the barrier): the probe is
@@ -41,7 +43,7 @@ type serverSealedProbe struct {
 }
 
 // IsSealed implements qrdbsdksrv.SealedWindowProbe (and, structurally, the
-// per-transport probe contracts in pkg/api/{rest,quic,mcp}).
+// probe contracts in pkg/api/{mcp,sealedwindow}).
 func (p *serverSealedProbe) IsSealed() bool {
 	s := p.server
 
@@ -87,8 +89,8 @@ func (p *serverSealedProbe) IsSealed() bool {
 // REST middleware and the gRPC interceptors.
 var _ qrdbsdksrv.SealedWindowProbe = (*serverSealedProbe)(nil)
 
-// SealedWindowProbe returns the server's canonical sealed-window probe. The
-// same instance is installed on every transport gate; it is cheap (atomic
+// SealedWindowProbe returns the server's canonical sealed-window probe. Each
+// call returns a new probe over the same server state; it is cheap (atomic
 // loads and a barrier metadata read bounded at two seconds) and safe to call at any lifecycle phase.
 func (s *Server) SealedWindowProbe() qrdbsdksrv.SealedWindowProbe {
 	return &serverSealedProbe{server: s}

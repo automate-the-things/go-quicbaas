@@ -164,6 +164,7 @@ func adminBearer(t *testing.T) string {
 // provisioning and the system-admin posture checks.
 func tenantAdminBearer(t *testing.T, tenantID string) string {
 	t.Helper()
+	unsealSystemBarrier(t)
 	token := helpers.AuthTenantAdmin(t, restBaseURL(), tenantID)
 	require.NotEmptyf(t, token, "tenant-admin bearer for %s must not be empty", tenantID)
 	return token
@@ -222,7 +223,9 @@ func barrierPath(tenantID, verb string) string {
 // tenantBarrierInitReq is the wire body for POST .../barrier/init.
 // Passphrase is base64-encoded by encoding/json, the encoding the route takes.
 type tenantBarrierInitReq struct {
-	Strategy   string `json:"strategy,omitempty"`
+	Strategy string `json:"strategy,omitempty"`
+	// Passphrase is bytes, base64-encoded by encoding/json, as the node's
+	// init body and tenantBarrierUnsealReq.Key are.
 	Passphrase []byte `json:"passphrase,omitempty"`
 	Threshold  int    `json:"threshold,omitempty"`
 	Shares     int    `json:"shares,omitempty"`

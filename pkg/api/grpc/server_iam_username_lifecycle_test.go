@@ -44,6 +44,8 @@ func newRealIAMGRPCStack(t *testing.T) (*IAMServer, *iam.MemoryStorage) {
 	tenants := iam.NewDefaultTenantManager(mem)
 	_, err = tenants.CreateTenant(callerContext("acme"), iam.CreateTenantOptions{ID: "acme", Name: "Acme"})
 	require.NoError(t, err)
+	// Every create names a role, so the tenant holds one to name.
+	require.NoError(t, mem.CreateRole(callerContext("acme"), &iam.Role{ID: "member", TenantID: "acme", Name: "member"}))
 
 	store := iam.NewIdentityStore(iam.IdentityStoreOptions{
 		UserStorage: mem,
@@ -65,7 +67,7 @@ func newRealIAMGRPCStack(t *testing.T) (*IAMServer, *iam.MemoryStorage) {
 // on the wire underneath it.
 func TestGRPC_CreateUserCarriesTheRequestedUsername(t *testing.T) {
 	srv, mem := newRealIAMGRPCStack(t)
-	ctx := callerContext("acme")
+	ctx := authenticatedCallerContext("acme")
 
 	created, err := srv.CreateUser(ctx, &iampb.CreateUserRequest{
 		TenantId: "acme",
@@ -77,6 +79,7 @@ func TestGRPC_CreateUserCarriesTheRequestedUsername(t *testing.T) {
 		Username:  "grace",
 		Name:      "Grace Hopper",
 		Lifecycle: string(iam.LifecycleActive),
+		Roles:     []string{"member"},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "grace", created.Username, "the response dropped the username")
@@ -93,18 +96,49 @@ func TestGRPC_CreateUserCarriesTheRequestedUsername(t *testing.T) {
 	assert.Error(t, err, "the display name must not resolve as a username")
 }
 
+// TestCreateUser_NoRoleRefused proves a create that names no role is refused as
+// an invalid argument that says what follows from it, and writes no user.
+func TestCreateUser_NoRoleRefused(t *testing.T) {
+	for name, roles := range map[string][]string{
+		"absent or empty list": nil,
+		"empty name":           {""},
+		"blank names":          {" ", "\t"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, mem := newRealIAMGRPCStack(t)
+			ctx := authenticatedCallerContext("acme")
+
+			_, err := srv.CreateUser(ctx, &iampb.CreateUserRequest{
+				TenantId:  "acme",
+				Email:     "norole@acme.test",
+				Username:  "norole",
+				Lifecycle: string(iam.LifecycleActive),
+				Roles:     roles,
+			})
+			require.Error(t, err)
+			assert.Equal(t, codes.InvalidArgument, status.Code(err), "got %v", err)
+			assert.Contains(t, err.Error(), "at least one role is required")
+			assert.Contains(t, err.Error(), "an account with no role is permitted nothing")
+
+			_, err = mem.GetUserByEmail(ctx, "acme", "norole@acme.test")
+			assert.Error(t, err, "a refused create must write no user")
+		})
+	}
+}
+
 // TestGRPC_CreateUserWithoutAUsernameStillDerivesOne pins the behaviour a caller
 // that names no username relies on — this transport has always supplied one, and
 // making the field carryable must not make it mandatory.
 func TestGRPC_CreateUserWithoutAUsernameStillDerivesOne(t *testing.T) {
 	srv, mem := newRealIAMGRPCStack(t)
-	ctx := callerContext("acme")
+	ctx := authenticatedCallerContext("acme")
 
 	created, err := srv.CreateUser(ctx, &iampb.CreateUserRequest{
 		TenantId:  "acme",
 		Email:     "heidi@acme.test",
 		Name:      "Heidi",
 		Lifecycle: string(iam.LifecycleActive),
+		Roles:     []string{"member"},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "heidi", created.Username, "an omitted username must be derived from the email")
@@ -116,7 +150,7 @@ func TestGRPC_CreateUserWithoutAUsernameStillDerivesOne(t *testing.T) {
 // TestGRPC_UpdateUserChangesTheUsername proves the update message carries it too.
 func TestGRPC_UpdateUserChangesTheUsername(t *testing.T) {
 	srv, mem := newRealIAMGRPCStack(t)
-	ctx := callerContext("acme")
+	ctx := authenticatedCallerContext("acme")
 
 	created, err := srv.CreateUser(ctx, &iampb.CreateUserRequest{
 		TenantId:  "acme",
@@ -124,6 +158,7 @@ func TestGRPC_UpdateUserChangesTheUsername(t *testing.T) {
 		Username:  "ada",
 		Name:      "Ada One",
 		Lifecycle: string(iam.LifecycleActive),
+		Roles:     []string{"member"},
 	})
 	require.NoError(t, err)
 
@@ -157,6 +192,7 @@ func TestGRPC_UpdateUserRefusesTheDeletingLifecycle(t *testing.T) {
 		Username:  "ivan",
 		Name:      "Ivan",
 		Lifecycle: string(iam.LifecycleActive),
+		Roles:     []string{"member"},
 	})
 	require.NoError(t, err)
 

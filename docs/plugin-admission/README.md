@@ -1,13 +1,20 @@
 # Plugin admission
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-19
-> Conflicts with this document are defects. Fix them here first.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Planned. Only the part under [On main](#on-main) exists.
 
 ## Scope
 
 Trust in a plugin comes from its publisher's signature, its measurement, its isolation class and its grant, decided by a signed admission policy at install and at every launch.
 
+## On main
+
+- `pkg/policy` stores and verifies signed policy documents ([Policy model](../service-policy/engineering.md)), but it has no `plugin-admission` kind.
+- Launch measurement and image admission are in `pkg/orchestration`. They know images, not plugin packages.
+
 ## Acceptance
+
+This feature is done when all of the following hold.
 
 A package is installed and launched only when its signature chains to a publisher the admission policy allows, its release is in the transparency log, its provenance and SBOM meet the policy and its isolation class meets the floor for its publisher class; each refusal is typed. Admission is an operator's act; enabling for a tenant is `plugin-capabilities`. With no admission policy written, packages of ours only are admitted. A node cut off from every control-plane member restarts what it was already running and launches nothing else, and applies the deny list and the holds of `plugin-revocation` before any launch when it reaches a member again
 

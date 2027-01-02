@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -38,15 +39,22 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 )
 
-// InvalidAdminFactorError reports an --admin-factor value outside the
+// InvalidAdminFactorError reports an administrator login factor outside the
 // canonical go-qrdb vocabulary.
 type InvalidAdminFactorError struct {
-	Cause error
+	// FromConfig is true when the value came from auth.admin_factors rather
+	// than from --admin-factor.
+	FromConfig bool
+	Cause      error
 }
 
 // Error returns a human-readable description.
 func (e *InvalidAdminFactorError) Error() string {
-	return "init: invalid --admin-factor (must be one of mtls, fido2, piv): " + e.Cause.Error()
+	setting := "--admin-factor"
+	if e.FromConfig {
+		setting = "auth.admin_factors"
+	}
+	return "init: invalid " + setting + " (must be one of mtls, fido2, piv): " + e.Cause.Error()
 }
 
 // Unwrap returns the wrapped error.
@@ -121,6 +129,37 @@ type inlineInitFlags struct {
 	credentialStrategy string
 	adminFactors       []string
 	passkeyDevice      string
+
+	// adminFactorsSet and passkeyDeviceSet report that the flag was given, so
+	// a flag given empty is told apart from one not given. An empty value that
+	// was given still wins over the operator's configuration.
+	adminFactorsSet  bool
+	passkeyDeviceSet bool
+}
+
+// recordExplicitAdminLogin notes which administrator login flags were given.
+func (f *inlineInitFlags) recordExplicitAdminLogin(cmd *cobra.Command) {
+	f.adminFactorsSet = cmd.Flags().Changed("admin-factor")
+	f.passkeyDeviceSet = cmd.Flags().Changed("passkey-device")
+}
+
+// adminLoginFactors returns the administrator's login factors for this init:
+// the flag when it was given, else the operator's configuration. fromConfig
+// tells which one, so a refusal can name the setting to correct.
+func (f *inlineInitFlags) adminLoginFactors(operatorCfg *config.Config) (factors []string, fromConfig bool) {
+	if f.adminFactorsSet || len(f.adminFactors) > 0 || operatorCfg == nil {
+		return f.adminFactors, false
+	}
+	return slices.Clone(operatorCfg.Auth.AdminFactors), true
+}
+
+// adminPasskeyDevice returns the authenticator to enroll with: the flag when it
+// was given, else the operator's configuration.
+func (f *inlineInitFlags) adminPasskeyDevice(operatorCfg *config.Config) string {
+	if f.passkeyDeviceSet || f.passkeyDevice != "" || operatorCfg == nil {
+		return f.passkeyDevice
+	}
+	return operatorCfg.Auth.PasskeyDevice
 }
 
 // wireInlineInitFlags attaches the full init flag set onto cmd. The canonical
@@ -189,13 +228,13 @@ func validateInlineInitFlags(f *inlineInitFlags) error {
 	if isPassphraseStrategy(f.barrierStrategy) && f.secret == "" {
 		return ErrSecretRequiredForSoftware
 	}
-	// Reject an unknown --admin-factor here, in the validation seam, so the
-	// failure lands BEFORE any state exists. go-qrdb owns the vocabulary, so
+	// Reject an unknown login factor here, from the flag or the configuration, in
+	// the validation seam, so the failure lands BEFORE any state exists. go-qrdb owns the vocabulary, so
 	// parsing through its canonical parser keeps all three daemons in step
 	// rather than each maintaining its own list.
-	if len(f.adminFactors) > 0 {
-		if _, err := qrdbsdk.ParseAdminFactors(f.adminFactors); err != nil {
-			return &InvalidAdminFactorError{Cause: err}
+	if factors, fromConfig := f.adminLoginFactors(cfg); len(factors) > 0 {
+		if _, err := qrdbsdk.ParseAdminFactors(factors); err != nil {
+			return &InvalidAdminFactorError{FromConfig: fromConfig, Cause: err}
 		}
 		// A configured administrator certificate is what first boot binds, and
 		// it returns there without enrolling a login factor: refuse the pair
@@ -263,6 +302,7 @@ func runInlineInit(cmd *cobra.Command, f *inlineInitFlags) error {
 		}
 	}
 
+	f.recordExplicitAdminLogin(cmd)
 	if err := validateInlineInitFlags(f); err != nil {
 		return err
 	}
@@ -484,8 +524,9 @@ func buildInitConfig(dataDir string, f *inlineInitFlags, barrierEnabled bool) *c
 	// the administrator with the credentials they asked for. Without this the
 	// admin would silently fall back to the mTLS baseline and an operator who
 	// requested a passkey would discover it only at their first login attempt.
-	cfg.Auth.AdminFactors = f.adminFactors
-	cfg.Auth.PasskeyDevice = f.passkeyDevice
+	// A flag that was given wins; otherwise the configured value is used.
+	cfg.Auth.AdminFactors, _ = f.adminLoginFactors(operatorCfg)
+	cfg.Auth.PasskeyDevice = f.adminPasskeyDevice(operatorCfg)
 
 	// Propagate the operator's SPIFFE trust domain into the init run. This is
 	// load-bearing, not cosmetic: the xkms CAAdapter stamps the tenant-scoped
@@ -506,8 +547,9 @@ func buildInitConfig(dataDir string, f *inlineInitFlags, barrierEnabled bool) *c
 	if operatorCfg != nil && operatorCfg.Auth.BootstrapAdminCSRPath != "" {
 		cfg.Auth.BootstrapAdminCSRPath = operatorCfg.Auth.BootstrapAdminCSRPath
 	}
-	// First boot runs once, here: dropping the path would issue an
-	// administrator, and the later start would never bind the operator's own.
+	// First boot runs here, once, so a pre-provisioned PIV certificate is bound
+	// to the administrator in this run or not at all: dropping the path would
+	// issue an administrator the later start would find and keep.
 	if operatorCfg != nil && operatorCfg.Auth.BootstrapAdminPIVCertPath != "" {
 		cfg.Auth.BootstrapAdminPIVCertPath = operatorCfg.Auth.BootstrapAdminPIVCertPath
 	}
@@ -571,12 +613,14 @@ func printInitSummary(cmd *cobra.Command, f *inlineInitFlags, dataDir string) {
 		fmt.Fprintln(out, "The Shamir barrier is NOT initialized yet, by design: it is the M-of-N")
 		fmt.Fprintln(out, "ceremony's job, and shares are never written to disk. Next steps:")
 		fmt.Fprintf(out, "  1) Start the daemon: quicbaasd start --data-dir %s (boots SEALED)\n", dataDir)
-		fmt.Fprintln(out, "  2) Register each officer's CSR:  quicbaas init officer register \\")
-		fmt.Fprintln(out, "         --username <name> --csr <file>   (returns their signed certificate)")
-		fmt.Fprintf(out, "  3) Run the ceremony:  quicbaas init initialize --threshold %d --shares %d\n", f.threshold, f.shares)
+		fmt.Fprintln(out, "  2) Register each officer's CSR (returns their signed certificate):")
+		fmt.Fprintln(out, "         quicbaas init officer register --username <name> --csr <file>")
+		fmt.Fprintf(out, "  3) Run the ceremony, with one --so for each of the %d officers:\n", f.shares)
+		fmt.Fprintln(out, "         quicbaas init initialize --so-pin-file <file> --user-pin-file <file> \\")
+		fmt.Fprintf(out, "           --threshold %d --so <name>:<csr-file> --so <name>:<csr-file> ...\n", f.threshold)
 		fmt.Fprintln(out, "     The server splits the unseal key to the enrolled officers and seals one")
 		fmt.Fprintln(out, "     share to each: no share travels on a request or a response.")
-		fmt.Fprintln(out, "  4) A quorum of the enrolled officers unseals the barrier.")
+		fmt.Fprintf(out, "  4) A quorum of %d of the enrolled officers unseals the barrier.\n", f.threshold)
 	default:
 		fmt.Fprintln(out, "Next step:")
 		if cfg != nil && config.IsClusterLikeMode(cfg.Server.Mode) {

@@ -38,9 +38,28 @@ probe_limit() {
     echo "$left"
 }
 
+# diagnose prints the state of every container of the stack and the last 60 log
+# lines of each service in WAIT_STACK_DIAGNOSE, for a target whose clean-up
+# removes the containers as soon as it fails. It does nothing when that list is
+# empty, and a compose call that fails or hangs is named, not fatal: the gate's
+# own failure is what the caller reports.
+diagnose() {
+    local service
+
+    [ -n "${WAIT_STACK_DIAGNOSE:-}" ] || return 0
+    echo "  --- container state"
+    # shellcheck disable=SC2086 # COMPOSE is a command with its flags.
+    timeout 30 $COMPOSE ps -a 2>&1 || echo "  (compose ps failed)"
+    for service in $WAIT_STACK_DIAGNOSE; do
+        echo "  --- last 60 log lines of ${service}"
+        # shellcheck disable=SC2086
+        timeout 30 $COMPOSE logs --no-color --tail 60 "$service" 2>&1 || echo "  (compose logs ${service} failed)"
+    done
+}
+
 # wait_for NAME TIMEOUT STEP PROBE [ARGS...] runs PROBE every STEP seconds until
 # it succeeds, and exits 1 naming NAME once TIMEOUT seconds of wall-clock time
-# pass first. The time spent probing counts against TIMEOUT, a probe that
+# pass first, after diagnose. The time spent probing counts against TIMEOUT, a probe that
 # succeeds only after the deadline is a timeout, and no sleep runs past it.
 wait_for() {
     local name=$1
@@ -71,6 +90,7 @@ wait_for() {
     done
 
     echo "  ✗ Timeout after ${timeout}s waiting for ${name}: ${PROGRESS}"
+    diagnose
     exit 1
 }
 
@@ -277,14 +297,16 @@ barrier_curl() {
 }
 
 # barrier_status_body NODE prints the JSON body of NODE's
-# /api/v1/barrier/status. The sealed window serves that route to anyone; a node
-# booted in full asks for a credential there, so a 401 or 403 answer returns 2
-# and prints "status CODE": the node may have booted, which node_live proves.
-# Any other answer returns 1 and prints why instead: "status CODE" for its HTTP
-# status, "no-status(curl EXIT)" when barrier_curl failed. The body is not
-# printed then.
+# /api/v1/barrier/status. The sealed window serves that route to anyone; once
+# the barrier is unsealed the node boots in full and the route asks for a
+# credential. A 401 or 403 alone does not say so: it returns 2, "the node may
+# have booted", and prints "status CODE", only when the node also answers
+# /api/v1/version, which is public and which a sealed node answers 503;
+# node_live proves the rest. Any other answer returns 1 and prints why instead:
+# "status CODE" for its HTTP status, with "version CODE" after a refusal, or
+# "no-status(curl EXIT)" when barrier_curl failed. The body is not printed then.
 barrier_status_body() {
-    local limit response status rc
+    local limit response status version rc
 
     if ! limit=$(probe_limit); then
         echo "no-status(no time left)"
@@ -299,8 +321,16 @@ barrier_status_body() {
     case $status in
     200) printf '%s' "${response%$'\n'*}" ;;
     401 | 403)
-        echo "status ${status}"
-        return 2
+        version=000
+        if limit=$(probe_limit); then
+            version=$(barrier_curl "$limit" "$1" /api/v1/version -o /dev/null -w '%{http_code}' </dev/null) || version=000
+        fi
+        if [ "$version" = 200 ]; then
+            echo "status ${status}"
+            return 2
+        fi
+        echo "status ${status}, version ${version}"
+        return 1
         ;;
     *)
         echo "status ${status}"
@@ -361,10 +391,11 @@ barrier_post() {
     echo "${code:-000}"
 }
 
-# barriers_unsealed NODE... succeeds when every NODE is unsealed and booted, and
-# then prints what each one answered; barrier_curl says what a NODE is. The
-# status route alone does not prove it, so a node counts only when its status
-# does not say sealed and node_live succeeds. A node reads no seal credential
+# barriers_unsealed NODE... succeeds when every NODE gives a positive answer that
+# it is unsealed and booted, and then prints what each one answered; barrier_curl
+# says what a NODE is. The status route alone does not prove it, so a node counts
+# only when barrier_status_body does not say sealed and node_live succeeds. A
+# node reads no seal credential
 # (docs/SPEC.md, node-package): with no TPM it starts sealed, so this gate,
 # acting as the operator, unseals it over the API with WAIT_STACK_SEAL_PASSPHRASE.
 # Every sealed node gets its unseal in the same round, because one unsealed node

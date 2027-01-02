@@ -633,6 +633,11 @@ func TestBuildInitConfig_PropagatesBootstrapAdminPIVCertPath(t *testing.T) {
 	got = buildInitConfig(t.TempDir(), &inlineInitFlags{barrierStrategy: "none"}, false)
 	assert.Equal(t, config.Default().Auth.BootstrapAdminPIVCertPath, got.Auth.BootstrapAdminPIVCertPath,
 		"no configured certificate leaves the default")
+
+	cfg = nil
+	got = buildInitConfig(t.TempDir(), &inlineInitFlags{barrierStrategy: "none"}, false)
+	assert.Equal(t, config.Default().Auth.BootstrapAdminPIVCertPath, got.Auth.BootstrapAdminPIVCertPath,
+		"no loaded configuration leaves the default")
 }
 
 // TestRunInlineInit_BindsConfiguredAdminCert runs init with a certificate the

@@ -83,7 +83,7 @@ func ownStoreKeys(t *testing.T, srv *Server, prefix string) []string {
 // nodeParameterKeys returns every parameter key in those stores.
 func nodeParameterKeys(t *testing.T, srv *Server) []string {
 	t.Helper()
-	return ownStoreKeys(t, srv, "_qb/parameters/")
+	return ownStoreKeys(t, srv, "service_parameter/")
 }
 
 // TestParameterStore_CallerWithoutKVPermission proves a user who holds no

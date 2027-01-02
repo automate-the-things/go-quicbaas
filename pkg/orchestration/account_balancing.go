@@ -29,12 +29,11 @@ import (
 // =============================================================================
 //
 // A POOL OF EQUIVALENT ACCOUNTS IS ONLY A POOL IF WORK SPREADS ACROSS IT. The
-// static strategy answers the scope's default account every time, so a tenant
-// with three pooled Claude accounts ran every worker on one of them until the
-// provider refused it, and the other two were never selected (burn-in,
-// 2026-09-22, go-quicbaas#1046). This file supplies what selection was
-// missing: how many sessions each account is serving right now, and whether
-// the operator capped that number.
+// static strategy answers the scope's default account every time, so on its own
+// it runs every worker of a tenant with several pooled accounts on one of them
+// until the provider refuses it, and never selects the others. This file
+// supplies what selection needs to spread the work: how many sessions each
+// account is serving right now, and whether the operator capped that number.
 //
 // THE COUNT IS READ FROM THE SESSION RECORDS, NOT FROM THE DELIVERY LEASES.
 // The leases looked like the obvious signal: one is written per credential
@@ -139,10 +138,9 @@ type SessionRecordLister interface {
 // COUNTING RECORDS ALONE LAGS THE TRUTH. A session record is written only after
 // the spawn it describes has succeeded, so a burst of resolutions all read the
 // pre-spawn count: every one of them passes a cap of one, and every one of them
-// picks the same "least busy" account (Codex, go-quicbaas#1047 rounds 2-3). The
-// fix is the ordinary one: every resolution CLAIMS a slot on the account it
-// chose, under one lock with the count it checks, and the claim is counted by
-// every reader before the spawn has produced anything.
+// picks the same "least busy" account. So every resolution CLAIMS a slot on the
+// account it chose, under one lock with the count it checks, and the claim is
+// counted by every reader before the spawn has produced anything.
 //
 // OCCUPANCY IS TRACKED FOR EVERY ACCOUNT; THE CAP IS ENFORCED ONLY WHERE ONE IS
 // SET. An unmetered account is reserved like any other, because balancing needs
@@ -213,8 +211,8 @@ type SessionReservationRequest struct {
 	// record must not count against the slot it is claiming. After a daemon
 	// restart a persistent session keeps its durable idle status while it has
 	// no process; its resume re-claims the same pinned account, and counting
-	// its own record there made a session on a cap-one account refuse itself
-	// as saturated (Codex, #1047 round 4). Empty excludes nothing.
+	// its own record there would make a session on a cap-one account refuse
+	// itself as saturated. Empty excludes nothing.
 	ReplacesSessionID string
 }
 

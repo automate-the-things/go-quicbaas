@@ -15,6 +15,7 @@ package grpc
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -75,6 +76,58 @@ func TestQRDBDataTenantGuard_TenantDEKMethods(t *testing.T) {
 			assert.True(t, ran)
 		})
 	}
+}
+
+// TestQRDBDataTenantGuard_VectorMethods pins that the 20 vector RPCs the Unix
+// socket serves through the scoped registry are refused before dispatch
+// without a bound tenant (go-qrdb would act on the system tenant's
+// namespaces), and pass with a tenant or an explicit system binding. The set
+// is every qrdb.v1 vector method the permission mapping admits.
+func TestQRDBDataTenantGuard_VectorMethods(t *testing.T) {
+	want := map[string]bool{}
+	for method := range grpcMethodPermissions {
+		if strings.HasPrefix(method, "/qrdb.v1.QRDBService/Vector") {
+			want[method] = true
+		}
+	}
+	require.Len(t, want, 20)
+	assert.Equal(t, want, qrdbVectorDataMethods)
+
+	call := func(ctx context.Context, method string) (bool, error) {
+		ran := false
+		_, err := UnaryQRDBDataTenantInterceptor()(ctx, nil,
+			&grpc.UnaryServerInfo{FullMethod: method},
+			func(context.Context, interface{}) (interface{}, error) { ran = true; return nil, nil })
+		return ran, err
+	}
+	for method := range want {
+		t.Run(method, func(t *testing.T) {
+			resource, _, mapped := grpcResourceAndAction(method)
+			require.True(t, mapped, method)
+			assert.Equal(t, "vector", resource)
+
+			ran, err := call(context.Background(), method)
+			require.Error(t, err)
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+			assert.False(t, ran, "the vector handler must not run without a bound tenant")
+
+			ran, err = call(tenantctx.WithTenant(context.Background(), "acme"), method)
+			require.NoError(t, err)
+			assert.True(t, ran)
+
+			ran, err = call(tenantctx.WithSystem(context.Background()), method)
+			require.NoError(t, err)
+			assert.True(t, ran, "an explicit system binding passes")
+		})
+	}
+
+	ran := false
+	err := StreamQRDBDataTenantInterceptor()(nil, &fakeServerStream{ctx: context.Background()},
+		&grpc.StreamServerInfo{FullMethod: "/qrdb.v1.QRDBService/VectorBatchUpsert"},
+		func(interface{}, grpc.ServerStream) error { ran = true; return nil })
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.False(t, ran)
 }
 
 // qrdbDataGuardFullChain runs the authorization interceptor with a token

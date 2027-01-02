@@ -45,12 +45,14 @@ func TestMCP_UserCreateCarriesTheUsername(t *testing.T) {
 		},
 	}
 	reg := newIAMTestRegistry(mock)
+	reg.SetRoleAssignmentAuthorizer(resolveTo(&rolesAssignAuthorizer{allow: true}))
 
-	_, err := reg.executeIAMUserCreate(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMUserCreate(callerContext(), map[string]interface{}{
 		"tenant_id": "acme",
 		"email":     "jules@acme.test",
 		"username":  "jules",
 		"name":      "Jules Verne",
+		"roles":     []interface{}{"member"},
 	})
 	require.NoError(t, err)
 	require.NotNil(t, captured)

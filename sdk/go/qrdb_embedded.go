@@ -96,6 +96,11 @@ type QRDBTenantServicer = qrdbsdk.ServiceTenantServicer
 // Search().QRDBTimeSeries() through the embedded transport.
 type QRDBTimeSeriesServicer = qrdbtimeseries.TimeSeriesServicer
 
+// QRDBVectorServicer is a re-export of the qrdb service.VectorServicer
+// interface. Required to serve Search().QRDBVector() through the embedded
+// transport.
+type QRDBVectorServicer = qrdbservice.VectorServicer
+
 // QRDBUserAuthFactorServicer is a re-export of the qrdb
 // service.UserAuthFactorServicer interface. Required to enable per-user
 // multi-factor auth operations through the embedded transport.
@@ -262,6 +267,12 @@ type QRDBEmbeddedServicers struct {
 	// Search().QRDBTimeSeries(). Optional: without it the time-series
 	// calls return an error.
 	TimeSeries QRDBTimeSeriesServicer
+
+	// Vector exposes the qrdb vector and HNSW service that backs
+	// Search().QRDBVector(). Optional: without it the vector calls return
+	// an error.
+	Vector QRDBVectorServicer
+
 	// Audit is the node's audit sink. When it is set, Security().QRDBAudit()
 	// emits to and queries this sink on the embedded transport. When it is
 	// nil, Security().QRDBAudit() answers Unavailable.

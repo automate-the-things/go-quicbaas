@@ -61,6 +61,10 @@ their own share with go-qrdb's
 `POST /v1/tenants/{tenant_id}/barrier/quorum/begin` and
 `POST /v1/tenants/{tenant_id}/barrier/quorum/submit`.
 
+A successful `POST /barrier/init` with strategy `passphrase` leaves the barrier
+initialized and unsealed: `GET /barrier/status` then reports `sealed: false`,
+`initialized: true` and strategy `passphrase`.
+
 `GET` and `PUT /api/v1/tenants/{tenant}/quotas`, and
 `GET /api/v1/tenants/{tenant}/usage`, are object storage quotas and usage, not
 engine quotas.
