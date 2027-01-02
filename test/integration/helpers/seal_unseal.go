@@ -29,10 +29,10 @@ import (
 )
 
 // SealPassphraseEnv names the passphrase a Docker harness initialises its
-// nodes' system barriers with, and unseals them with over the API. A node reads no seal
-// credential (docs/SPEC.md, node-package; ruling 2112): with no TPM it starts
-// sealed under seal.strategy auto, and the harness, acting as the operator,
-// supplies the passphrase over the API.
+// nodes' system barriers with, and unseals them with over the API. A node reads
+// no seal credential (docs/SPEC.md, node-package): with no TPM it starts sealed
+// under seal.strategy auto, and the harness, acting as the operator, supplies
+// the passphrase over the API.
 const SealPassphraseEnv = "QUICBAAS_TEST_SEAL_PASSPHRASE"
 
 // errBarrierAsksCredential reports that /api/v1/barrier/status asked for a

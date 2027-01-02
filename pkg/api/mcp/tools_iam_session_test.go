@@ -260,7 +260,7 @@ func noCallerContexts() map[string]context.Context {
 // TestSelfServiceSessionTools_DeclareAuthSessionGrant pins the four
 // self-service tools to the grant the embedded transport's quicbaas.Auth
 // session verbs declare (sdk/go/transport/embedded/authorize.go): one
-// authorization semantics per operation on every transport (ruling 207).
+// authorization semantics per operation on every transport.
 func TestSelfServiceSessionTools_DeclareAuthSessionGrant(t *testing.T) {
 	tools := []string{
 		"quicbaas_iam_session_get",

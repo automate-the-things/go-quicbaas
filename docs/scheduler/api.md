@@ -142,7 +142,9 @@ The SDK's `scheduler.NewWorker` does both calls in a loop.
 | Malformed body, job ID or missing required field | 400 | InvalidArgument |
 | No such job | 404 | NotFound |
 | No tenant, another tenant, or a reserved handler | 403 | PermissionDenied |
-| Schedule, time or delay the job type does not allow; an operation the job's status does not allow; engine stopped | 500 | Internal |
+| Schedule, time or delay the job type does not allow | 400 | Internal |
+| An operation the job's status does not allow, for example resuming a job that is not paused | 409 | Internal |
+| Engine stopped | 503 | Internal |
 | Store lost its leader (retry) | 503 | Unavailable |
 | Scheduler not enabled | 500 | Unavailable |
 
