@@ -34,9 +34,11 @@ quicbaas iam tenant provision acme-corp --isolation-type prefix --admin-enrollme
 
 A new user is `pending` until they enroll a hardware authenticator (passkey, security key or PIV card); there is no password.
 
+A user create names at least one role on every transport. An account with no role is permitted nothing, so the server refuses a create that names none, and no user is written.
+
 | Verb | Flags |
 |------|-------|
-| `user create <email>` | `--name` (required), `--roles a,b`, `--role` (one role, instead of `--roles`) |
+| `user create <email>` | `--name` (required), and at least one role: `--roles a,b` or `--role` (one role, instead of `--roles`) |
 | `user get <user-id>` | |
 | `user update <user-id>` | `--name`, `--roles a,b` (replaces the user's roles); at least one is required |
 | `user delete <user-id>` | |
