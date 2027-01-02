@@ -51,7 +51,17 @@ also use a hardware seal, which needs no passphrase. See
 
 ## Connect a client to it
 
+Do this after `srv.Start()` has returned. Before that the database services do
+not exist yet:
+
 ```go
+servicers := quicbaas.QRDBEmbeddedServicers{
+    KV:      srv.GetQRDBKVServicer(),
+    Admin:   srv.GetQRDBAdminServicer(),
+    Barrier: srv.GetDataPlaneBarrierService(),
+    Tenant:  srv.GetQRDBTenantServicer(),
+}
+
 client, err := quicbaas.NewClient("embedded",
     quicbaas.WithEmbedded(srv.Service()),
     quicbaas.WithEmbeddedQRDB(servicers),
@@ -64,6 +74,9 @@ The address must not be empty; the embedded client does not use it.
 - `WithEmbeddedQRDB` covers the barrier, ceremonies, credentials, tenants, vector
   search and the other database services. Its `KV` and `Admin` fields are
   required. A call to a service you left out returns an error that names it.
+- `Barrier` must be the server's own barrier, which is kept on disk when the
+  server has a data directory. Take it from `GetDataPlaneBarrierService`; do not
+  build another one. See [Barrier](../barrier/architecture.md#boot).
 
 Without `WithEmbeddedQRDB`, the first call to a database service fails with a
 configuration error.
