@@ -228,6 +228,12 @@ variable "join" {
     condition     = !var.join || var.node_id != null
     error_message = "join is set together with node_id."
   }
+
+  # A node that is its own only member has no Raft transport and joins nothing.
+  validation {
+    condition     = !var.join || length(var.members) > 1
+    error_message = "join needs the other members: members must hold more than the joining node."
+  }
 }
 
 variable "member_identities" {

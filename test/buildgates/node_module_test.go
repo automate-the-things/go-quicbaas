@@ -163,6 +163,7 @@ func TestNodeModuleClusterRules(t *testing.T) {
 	blockRe := regexp.MustCompile(`(?m)^(?:variable|output)\s+"(\w+)"\s*\{`)
 	for _, rule := range []struct{ file, block, want string }{
 		{"variables.tf", "raft_tls_certificate_path", `condition = length(var.members) <= 1 || var.raft_tls_certificate_path != null error_message =`},
+		{"variables.tf", "join", `condition = !var.join || length(var.members) > 1 error_message =`},
 	} {
 		t.Run(rule.block, func(t *testing.T) {
 			blocks := tfBlocks(tfWithoutComments(readFile(t, filepath.Join(dir, rule.file))), blockRe)
