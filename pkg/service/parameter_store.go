@@ -606,6 +606,10 @@ func (s *parameterStoreService) SetParameters(ctx context.Context, req *interfac
 // batchSetNotTried is the error of a batch-set result the batch stopped before.
 const batchSetNotTried = "not tried: an earlier parameter of the batch failed"
 
+// batchSetUnconfirmed is the error of a batch-set result whose write ended
+// without an answer that says whether the store holds the value.
+const batchSetUnconfirmed = "not confirmed: the parameter may have been stored; read it before you try again"
+
 // batchSetSummary is what became of the parameters of a batch set.
 type batchSetSummary struct {
 	// results holds the result of each parameter, by position.
@@ -651,6 +655,10 @@ func (s *parameterStoreService) batchSetResults(
 			}
 			result.Error = s.batchSetFailureReason(cause, p.Path, entries[i].Path)
 			failureReported = true
+		case interfaces.StoreBatchUnconfirmed:
+			s.logBatchSetFailure(cause, p.Path, "write of a batch set parameter was not confirmed")
+			result.Error = batchSetUnconfirmed
+			failureReported = true
 		default:
 			result.Error = batchSetNotTried
 		}
@@ -687,11 +695,17 @@ func (s *parameterStoreService) batchSetFailureReason(err error, path, scopedPat
 		}
 		return msg
 	}
+	s.logBatchSetFailure(err, path, "parameter of a batch set was not stored")
+	return qberrors.ServerFailureMessage
+}
+
+// logBatchSetFailure logs the full cause behind the result of the parameter
+// at path.
+func (s *parameterStoreService) logBatchSetFailure(err error, path, message string) {
 	s.logger.WithFields(map[string]interface{}{
 		"path":  path,
 		"error": err,
-	}).Warn("parameter of a batch set was not stored")
-	return qberrors.ServerFailureMessage
+	}).Warn(message)
 }
 
 // DeleteParameters removes multiple parameters (batch delete).

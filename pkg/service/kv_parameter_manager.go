@@ -21,6 +21,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	qkvstore "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -324,7 +327,7 @@ func (m *kvParameterManager) GetBatch(ctx context.Context, paths []string, withD
 
 // StoreBatch stores multiple parameters one at a time; it stops at the first
 // failure and leaves the ones before it stored. It reports the outcome of each
-// parameter by position: stored, failed, or not tried.
+// parameter by position: stored, failed, unconfirmed, or not tried.
 func (m *kvParameterManager) StoreBatch(ctx context.Context, params []*interfaces.ParameterEntry, overwrite bool, opts *interfaces.StoreOptions) ([]interfaces.StoreBatchOutcome, error) {
 	outcomes := make([]interfaces.StoreBatchOutcome, len(params))
 	for i, p := range params {
@@ -355,10 +358,42 @@ func (m *kvParameterManager) storeBatchEntry(ctx context.Context, p *interfaces.
 		err = records.Put(ctx, record)
 	}
 	if err != nil {
-		return failed(parameterOpError("StoreBatch", "store parameter", err))
+		outcome := failed(parameterOpError("StoreBatch", "store parameter", err))
+		if !provesNotStored(err) {
+			outcome.Status = interfaces.StoreBatchUnconfirmed
+		}
+		return outcome
 	}
 	m.logStored(p.Path)
 	return interfaces.StoreBatchOutcome{Status: interfaces.StoreBatchStored, Created: created}
+}
+
+// provesNotStored reports whether an error of a write proves that the store
+// does not hold the value: the store marks it so, another name holds the
+// record, or its class refuses the request before any write. Every other
+// error, a deadline, a cancellation, a transport or storage failure, can
+// come after the store applied the write.
+func provesNotStored(err error) bool {
+	if stderrors.Is(err, qrdbservice.ErrNotStored) ||
+		stderrors.Is(err, qkvstore.ErrNotApplied) ||
+		stderrors.Is(err, kvstore.ErrNameCollision) {
+		return true
+	}
+	if stderrors.Is(err, qrdbservice.ErrOutcomeUnknown) {
+		return false
+	}
+	var qbErr *errors.QBError
+	if !stderrors.As(err, &qbErr) {
+		return false
+	}
+	switch qbErr.Code {
+	case errors.ErrInvalidInput, errors.ErrValidation, errors.ErrUnauthorized,
+		errors.ErrForbidden, errors.ErrNotAllowed, errors.ErrCrossTenantAccess,
+		errors.ErrAlreadyExists:
+		return true
+	default:
+		return false
+	}
 }
 
 // DeleteBatch removes multiple parameters.

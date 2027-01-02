@@ -40,13 +40,15 @@ var errParamStorage = errors.New("raft unavailable")
 
 // paramTransport is a client transport over go-qrdb's in-memory store. fail,
 // when set, may refuse a call by its verb; refuse, when set, may refuse a
-// write by the value written. Parameters declare no index, so the index client
+// write by the value written; lose, when set, may return an error for a write
+// by its value after the store applied it. Parameters declare no index, so the index client
 // is nil.
 type paramTransport struct {
 	qrdbtransport.IndexClient
 	mem    *qkvstore.MemoryKVStore
 	fail   func(verb string) error
 	refuse func(value []byte) error
+	lose   func(value []byte) error
 }
 
 // checkWrite applies fail to the verb and refuse to the value of a write.
@@ -60,15 +62,31 @@ func (p *paramTransport) checkWrite(verb string, value []byte) error {
 	return p.refuse(value)
 }
 
-// refuseParam refuses every write of the record of the parameter at path.
-func refuseParam(path string) func([]byte) error {
+// answer is the store's answer to a write it applied: nil, or the error lose
+// puts in its place.
+func (p *paramTransport) answer(value []byte) error {
+	if p.lose == nil {
+		return nil
+	}
+	return p.lose(value)
+}
+
+// errorForParam returns cause for every write of the record of the parameter
+// at path.
+func errorForParam(path string, cause error) func([]byte) error {
 	marker := []byte(`"path":"` + path + `"`)
 	return func(value []byte) error {
 		if bytes.Contains(value, marker) {
-			return errParamStorage
+			return cause
 		}
 		return nil
 	}
+}
+
+// refuseParam refuses every write of the record of the parameter at path, and
+// marks the refusal as one that proves nothing was written.
+func refuseParam(path string) func([]byte) error {
+	return errorForParam(path, fmt.Errorf("%w: %w", errParamStorage, qkvstore.ErrNotApplied))
 }
 
 func (p *paramTransport) check(verb string) error {
@@ -98,7 +116,10 @@ func (p *paramTransport) Put(ctx context.Context, key string, value []byte, _ ..
 	if err := p.checkWrite("put", value); err != nil {
 		return err
 	}
-	return p.mem.Put(ctx, key, value)
+	if err := p.mem.Put(ctx, key, value); err != nil {
+		return err
+	}
+	return p.answer(value)
 }
 
 func (p *paramTransport) Delete(ctx context.Context, key string, _ ...qrdbtransport.WriteOption) error {
@@ -132,7 +153,14 @@ func (p *paramTransport) PutIfAbsent(ctx context.Context, key string, value []by
 	if err := p.checkWrite("putIfAbsent", value); err != nil {
 		return false, err
 	}
-	return p.mem.PutIfAbsent(ctx, key, value)
+	stored, err := p.mem.PutIfAbsent(ctx, key, value)
+	if err != nil || !stored {
+		return stored, err
+	}
+	if err := p.answer(value); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (p *paramTransport) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
@@ -541,6 +569,89 @@ func TestKVParameterManager_StoreBatchSamePathTwice(t *testing.T) {
 	value, _, err := pm.Get(ctx, "/a", false)
 	require.NoError(t, err)
 	assert.Equal(t, []byte("second"), value)
+}
+
+// An error of the write itself leaves the parameter unconfirmed, whether the
+// write creates it or replaces one: here the store holds the value.
+func TestKVParameterManager_StoreBatchLostAnswerIsUnconfirmed(t *testing.T) {
+	for name, cause := range map[string]error{
+		"deadline":  context.DeadlineExceeded,
+		"cancelled": context.Canceled,
+		"storage":   errParamStorage,
+		"timeout":   &dberrors.QBError{Code: dberrors.ErrTimeout, Op: "raft.Propose"},
+	} {
+		for _, replaces := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s replaces=%t", name, replaces), func(t *testing.T) {
+				pm, tr := openParams(t)
+				ctx := context.Background()
+				if replaces {
+					storeParams(t, pm, nil, "/b")
+				}
+				tr.lose = errorForParam("/b", cause)
+				outcomes, err := pm.StoreBatch(ctx, []*interfaces.ParameterEntry{
+					{Path: "/a", Value: []byte("1")},
+					{Path: "/b", Value: []byte("2")},
+					{Path: "/c", Value: []byte("3")},
+				}, true, nil)
+				require.ErrorIs(t, err, cause)
+				require.Len(t, outcomes, 3)
+				assert.Equal(t, interfaces.StoreBatchStored, outcomes[0].Status)
+				assert.Equal(t, interfaces.StoreBatchUnconfirmed, outcomes[1].Status)
+				assert.ErrorIs(t, outcomes[1].Err, cause)
+				assert.Equal(t, interfaces.StoreBatchNotTried, outcomes[2].Status)
+
+				value, _, err := pm.Get(ctx, "/b", false)
+				require.NoError(t, err)
+				assert.Equal(t, []byte("2"), value, "the store applied the write")
+			})
+		}
+	}
+}
+
+// An error that proves nothing was written is a failure, not an unconfirmed
+// write.
+func TestKVParameterManager_StoreBatchRefusalIsFailed(t *testing.T) {
+	entries := func(path string) []*interfaces.ParameterEntry {
+		return []*interfaces.ParameterEntry{{Path: path, Value: []byte("new")}}
+	}
+	requireFailed := func(t *testing.T, outcomes []interfaces.StoreBatchOutcome, err error) {
+		t.Helper()
+		require.Error(t, err)
+		require.Len(t, outcomes, 1)
+		assert.Equal(t, interfaces.StoreBatchFailed, outcomes[0].Status)
+	}
+	for name, cause := range map[string]error{
+		"not applied":  qkvstore.ErrNotApplied,
+		"forbidden":    &dberrors.QBError{Code: dberrors.ErrForbidden, Op: "tenant.guard"},
+		"unauthorized": &dberrors.QBError{Code: dberrors.ErrUnauthorized, Op: "auth"},
+		"cross tenant": &dberrors.QBError{Code: dberrors.ErrCrossTenantAccess, Op: "tenant.guard"},
+		"validation":   &dberrors.QBError{Code: dberrors.ErrValidation, Op: "kv.Put"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pm, tr := openParams(t)
+			tr.refuse = errorForParam("/a", cause)
+			outcomes, err := pm.StoreBatch(context.Background(), entries("/a"), true, nil)
+			requireFailed(t, outcomes, err)
+		})
+	}
+	t.Run("the parameter exists", func(t *testing.T) {
+		pm, _ := openParams(t)
+		storeParams(t, pm, nil, "/a")
+		outcomes, err := pm.StoreBatch(context.Background(), entries("/a"), false, nil)
+		requireFailed(t, outcomes, err)
+		requireParamCode(t, err, dberrors.ErrAlreadyExists)
+	})
+	t.Run("no path", func(t *testing.T) {
+		pm, _ := openParams(t)
+		outcomes, err := pm.StoreBatch(context.Background(), entries(""), true, nil)
+		requireFailed(t, outcomes, err)
+	})
+	t.Run("closed manager", func(t *testing.T) {
+		pm, _ := openParams(t)
+		require.NoError(t, pm.Close())
+		outcomes, err := pm.StoreBatch(context.Background(), entries("/a"), true, nil)
+		requireFailed(t, outcomes, err)
+	})
 }
 
 func TestKVParameterManager_SearchByTags(t *testing.T) {
