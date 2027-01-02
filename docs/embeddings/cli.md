@@ -26,9 +26,11 @@ see [the multiprotocol CLI page](../multiprotocol-api/cli.md).
 - `providers` leaves out a provider that is turned off. With
   `--include-unavailable` it is listed with the status `unavailable`.
   `provider info` always shows it, with the last error `disabled`.
-- `--cache-bypass` is sent to the server, which ignores it.
-- `cache clear` prints the number of cached entries. It removes none, and
-  ignores `--provider`.
+- `--cache-bypass` sends the request to the provider. The cache is neither read
+  nor written.
+- `cache clear` is not supported yet. It fails with a "not supported" error (HTTP
+  501, gRPC `Unimplemented`) and removes no entry, with or without `--provider`.
+  An entry leaves the cache when it expires or when the cache is full.
 
 ## Flags of the group
 
