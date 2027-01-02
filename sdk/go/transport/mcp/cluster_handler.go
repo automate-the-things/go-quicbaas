@@ -229,6 +229,39 @@ func clusterArguments(method string, req interface{}, generic func(interface{}) 
 // convertMCPRebalanceClusterResponse converts a raw map response to the SDK RebalanceClusterResponse.
 // The MCP server marshals service.RebalanceClusterResponse which uses JSON tags:
 // job_id, progress, estimated_completion.
+// clusterResultFloat returns the number under the first of keys that holds
+// one. The transport decodes cluster results with exact numbers, so a number
+// is a json.Number.
+func clusterResultFloat(data map[string]interface{}, keys ...string) (float64, bool) {
+	for _, key := range keys {
+		switch v := data[key].(type) {
+		case json.Number:
+			if f, err := v.Float64(); err == nil {
+				return f, true
+			}
+		case float64:
+			return v, true
+		}
+	}
+	return 0, false
+}
+
+// clusterResultInt is clusterResultFloat for a whole number: an integer keeps
+// every digit, and a number with a fraction loses the fraction.
+func clusterResultInt(data map[string]interface{}, keys ...string) (int64, bool) {
+	for _, key := range keys {
+		if v, ok := data[key].(json.Number); ok {
+			if n, err := v.Int64(); err == nil {
+				return n, true
+			}
+		}
+		if f, ok := clusterResultFloat(data, key); ok {
+			return int64(f), true
+		}
+	}
+	return 0, false
+}
+
 func convertMCPRebalanceClusterResponse(data map[string]interface{}) *cluster.RebalanceClusterResponse {
 	resp := &cluster.RebalanceClusterResponse{}
 
@@ -250,13 +283,13 @@ func convertMCPRebalanceClusterResponse(data map[string]interface{}) *cluster.Re
 	}
 
 	// Service type uses "estimated_completion" JSON tag
-	if v, ok := data["estimated_completion"].(float64); ok {
-		resp.Started = int64(v)
+	if v, ok := clusterResultInt(data, "estimated_completion"); ok {
+		resp.Started = v
 	}
 	// PascalCase fallback
 	if resp.Started == 0 {
-		if v, ok := data["EstimatedCompletion"].(float64); ok {
-			resp.Started = int64(v)
+		if v, ok := clusterResultInt(data, "EstimatedCompletion"); ok {
+			resp.Started = v
 		}
 	}
 
@@ -281,30 +314,22 @@ func convertMCPGetRebalanceProgressResponse(data map[string]interface{}) *cluste
 		resp.Status = v
 	}
 
-	if v, ok := data["progress"].(float64); ok {
-		resp.PercentComplete = v
-	} else if v, ok := data["Progress"].(float64); ok {
+	if v, ok := clusterResultFloat(data, "progress", "Progress"); ok {
 		resp.PercentComplete = v
 	}
 
-	if v, ok := data["shards_moved"].(float64); ok {
-		resp.ShardsMoved = int32(v)
-	} else if v, ok := data["ShardsMoved"].(float64); ok {
+	if v, ok := clusterResultInt(data, "shards_moved", "ShardsMoved"); ok {
 		resp.ShardsMoved = int32(v)
 	}
 
-	if v, ok := data["total_shards"].(float64); ok {
-		resp.TotalShards = int32(v)
-	} else if v, ok := data["TotalShards"].(float64); ok {
+	if v, ok := clusterResultInt(data, "total_shards", "TotalShards"); ok {
 		resp.TotalShards = int32(v)
 	}
 
-	if v, ok := data["elapsed_seconds"].(float64); ok {
+	if v, ok := clusterResultFloat(data, "elapsed_seconds", "ElapsedSeconds"); ok {
 		resp.ElapsedTime = int64(v * 1e9) // Convert seconds to nanoseconds
-	} else if v, ok := data["ElapsedSeconds"].(float64); ok {
-		resp.ElapsedTime = int64(v * 1e9)
-	} else if v, ok := data["elapsed_time"].(float64); ok {
-		resp.ElapsedTime = int64(v)
+	} else if v, ok := clusterResultInt(data, "elapsed_time"); ok {
+		resp.ElapsedTime = v
 	}
 
 	return resp
