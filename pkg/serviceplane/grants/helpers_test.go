@@ -13,6 +13,7 @@ import (
 
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 )
 
 // stubSecrets answers fixed Get and Destroy results and records stores.
@@ -41,7 +42,7 @@ func (s *stubSecrets) List(context.Context, string) ([]string, error) { return n
 // customer tenant, destroyAbsent and replaced on a missing, failing and held
 // secret, and wrapNonNil.
 func TestSecretHelpers_ErrorPaths(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	if got := secretPath(&serviceplane.Manifest{Tenant: "acme"}, "svc/web"); got != "tenant/acme/svc/web" {
 		t.Errorf("secretPath(acme) = %q", got)
 	}
@@ -117,12 +118,24 @@ func TestSVIDFresh(t *testing.T) {
 	}
 }
 
+// TestClock: a grant's own clock is used as given, and none is time.Now.
+func TestClock(t *testing.T) {
+	at := time.Unix(1_800_000_000, 0)
+	if got := clock(func() time.Time { return at })(); !got.Equal(at) {
+		t.Errorf("clock(now)() = %v, want %v", got, at)
+	}
+	before := time.Now()
+	if got := clock(nil)(); got.Before(before) || got.After(time.Now()) {
+		t.Errorf("clock(nil)() = %v, want the present, from %v", got, before)
+	}
+}
+
 // TestRBACRevoke_RefusesAMalformedRef: a reference without role@principal is
 // refused before any role store call.
 func TestRBACRevoke_RefusesAMalformedRef(t *testing.T) {
 	g := &RBAC{}
 	var refErr *RefError
-	if err := g.revoke(apiCtx(), &serviceplane.Manifest{Tenant: "acme"}, "no-principal"); !errors.As(err, &refErr) {
+	if err := g.revoke(callertest.APIContext(), &serviceplane.Manifest{Tenant: "acme"}, "no-principal"); !errors.As(err, &refErr) {
 		t.Fatalf("revoke = %v, want RefError", err)
 	}
 }

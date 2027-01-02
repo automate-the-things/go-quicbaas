@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -441,9 +442,15 @@ func WorkerSpawnAccountAuto(backend, model string) bool {
 // writes nothing — states its own --permission-mode, and this leaves it alone.
 // That is the opt-out, and it is deliberately explicit: a role that says
 // nothing gets the grant its isolation earns.
-func ApplyWorkerSpawnEnvironment(req *SpawnSessionRequest, configDir string) {
+//
+// A managed settings document too long to start a session with is refused here,
+// before anything is spawned, and the request is left as it was.
+func ApplyWorkerSpawnEnvironment(req *SpawnSessionRequest, configDir string) error {
 	if req == nil {
-		return
+		return nil
+	}
+	if err := checkManagedSettingsSize(req.Backend, req.ManagedSettings); err != nil {
+		return err
 	}
 	sandboxed := req.EffectiveSandboxMode() == SandboxModeRequired
 	if !hasPermissionGrant(req.ExtraArgs) {
@@ -457,6 +464,12 @@ func ApplyWorkerSpawnEnvironment(req *SpawnSessionRequest, configDir string) {
 	if !hasMCPConfig(req.ExtraArgs) {
 		req.ExtraArgs = append(req.ExtraArgs, WorkerMCPArgs(req.Backend, sandboxed)...)
 	}
+	// Managed settings are NOT behind either check: a caller that states its
+	// own grant or its own MCP set has not stated the project's policy, and
+	// the policy is what a session may never run without.
+	if args := ManagedSettingsArgs(req.Backend, req.ManagedSettings); args != nil && !hasArgPair(req.ExtraArgs, args) {
+		req.ExtraArgs = append(req.ExtraArgs, args...)
+	}
 	for k, v := range WorkerSpawnEnv(req.Backend, configDir) {
 		if req.Env == nil {
 			req.Env = make(map[string]string)
@@ -466,6 +479,7 @@ func ApplyWorkerSpawnEnvironment(req *SpawnSessionRequest, configDir string) {
 	if WorkerSpawnAccountAuto(req.Backend, req.Model) && req.AccountID == "" {
 		req.AccountAuto = true
 	}
+	return nil
 }
 
 // hasPermissionGrant reports whether argv already states a permission grant,
@@ -487,6 +501,53 @@ func hasPermissionGrant(args []string) bool {
 func hasMCPConfig(args []string) bool {
 	for _, a := range args {
 		if a == "--mcp-config" || a == "--strict-mcp-config" {
+			return true
+		}
+	}
+	return false
+}
+
+// ManagedSettingsArgs is the argv that runs a session under a managed
+// settings document, or nil when there is none or the backend does not read
+// Claude Code settings.
+//
+// --settings LOADS ABOVE EVERY FILE THE SESSION CAN EDIT. Claude Code merges
+// the document over the user's settings.json in CLAUDE_CONFIG_DIR and the
+// project's .claude/settings*.json in the checkout, and it unions permission
+// rules across them, so a deny rule given here stays in force whatever the
+// repository under work says about itself.
+func ManagedSettingsArgs(backend string, settings json.RawMessage) []string {
+	if !claudeCodeBackends[backend] || len(settings) == 0 {
+		return nil
+	}
+	return []string{"--settings", string(settings)}
+}
+
+// MaxManagedSettingsBytes is the longest managed settings document a session
+// can be started with. The document travels as one argument, and Linux refuses
+// to start a process with an argument over 128 KiB, its terminating NUL
+// included.
+const MaxManagedSettingsBytes = 128*1024 - 1
+
+// checkManagedSettingsSize refuses a document the backend would be handed and
+// could not be started with. A binding is refused one when it is stored; a
+// record stored before that check existed reaches this one.
+func checkManagedSettingsSize(backend string, settings json.RawMessage) error {
+	if !claudeCodeBackends[backend] || len(settings) <= MaxManagedSettingsBytes {
+		return nil
+	}
+	return &InputValidationError{
+		Field: "managed_settings.deny",
+		Message: fmt.Sprintf("renders to %d bytes; a session starts with at most %d",
+			len(settings), MaxManagedSettingsBytes),
+	}
+}
+
+// hasArgPair reports whether argv already holds the flag and value of pair,
+// adjacent, so applying the environment twice states them once.
+func hasArgPair(args, pair []string) bool {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == pair[0] && args[i+1] == pair[1] {
 			return true
 		}
 	}

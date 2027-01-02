@@ -163,10 +163,9 @@ func TestRecordTurnUsageIsIdempotentOnTheTurnIdentity(t *testing.T) {
 	}
 }
 
-// TestRecordTurnUsageLedgersAnUnpooledTurnOffTheQuotaPlane is the owner's
-// 2026-09-23 requirement (go-quicbaas#1058): local inference draws on no pooled
-// account and must still be tracked. It is attributed and reported, and it is
-// never counted against an account's allowance.
+// TestRecordTurnUsageLedgersAnUnpooledTurnOffTheQuotaPlane: local inference draws
+// on no pooled account and must still be tracked (go-quicbaas#1058). It is
+// attributed and reported, and it is never counted against an account's allowance.
 func TestRecordTurnUsageLedgersAnUnpooledTurnOffTheQuotaPlane(t *testing.T) {
 	svc, ledger, _ := newConsumptionRecorder(t)
 	ctx := ContextWithTenant(context.Background(), "t1")
@@ -389,10 +388,10 @@ func TestFailedTurnUsageReportsNothingWhenNothingWasReported(t *testing.T) {
 	}
 }
 
-// TestRecordTurnUsageKeepsEveryDimensionApart: the cache dimensions used to
-// be folded into InputTokens, which left a cached turn impossible to price.
-// Each dimension has its own field and the total is unchanged, so no quota
-// window moves. go-quicbaas#1058.
+// TestRecordTurnUsageKeepsEveryDimensionApart: folding the cache dimensions into
+// InputTokens would leave a cached turn impossible to price. Each dimension has
+// its own field and the total counts them all, so no quota window depends on the
+// split (go-quicbaas#1058).
 func TestRecordTurnUsageKeepsEveryDimensionApart(t *testing.T) {
 	svc, ledger, _ := newConsumptionRecorder(t)
 	ctx := ContextWithTenant(context.Background(), "t1")
@@ -561,10 +560,9 @@ func (a *attributionCapturingAgents) PromptSession(ctx context.Context, _ *Promp
 }
 
 // TestRecordTurnUsageLedgersAnUnmeasuredSuccess is the success side of the
-// occurrence rule, and it exists because its absence was a live defect: the
-// empty-usage early return skipped the ledger as well as the counters, so a
-// backend that publishes no token counts recorded failures and never
-// successes.
+// occurrence rule: the empty-usage check skips the counters and never the
+// ledger, or a backend that publishes no token counts would record failures and
+// never successes.
 func TestRecordTurnUsageLedgersAnUnmeasuredSuccess(t *testing.T) {
 	svc, ledger, _ := newConsumptionRecorder(t)
 	ctx := ContextWithTenant(context.Background(), "t1")
@@ -600,14 +598,14 @@ func TestRecordTurnUsageLedgersAnUnmeasuredSuccess(t *testing.T) {
 	}
 }
 
-// TestUnmeasuredSuccessUntripsTheBreaker is the property the fix above exists
-// for, asserted end to end rather than on the recording call alone.
+// TestUnmeasuredSuccessUntripsTheBreaker is the property the ledger entry above
+// exists for, asserted end to end rather than on the recording call alone.
 //
 // The breaker is tripped by failures and released by a success recorded AFTER
 // the latest one. On a backend that publishes no token counts every success
-// is unmeasured, so dropping those from the ledger left an account that could
-// trip and could never be talked out of it by the very turn that proved it
-// had recovered — it would stay parked until the failures aged out.
+// is unmeasured, so dropping those from the ledger would leave an account that
+// can trip and can never be talked out of it by the very turn that proves it
+// has recovered — it would stay parked until the failures aged out.
 func TestUnmeasuredSuccessUntripsTheBreaker(t *testing.T) {
 	svc, ledger, _ := newConsumptionRecorder(t)
 	ctx := ContextWithTenant(context.Background(), "t1")
@@ -630,7 +628,7 @@ func TestUnmeasuredSuccessUntripsTheBreaker(t *testing.T) {
 		t.Fatalf("the breaker admits after %d failures; it should be tripped", verdict.Failures)
 	}
 
-	// The recovery turn, reporting nothing — the case that used to vanish.
+	// The recovery turn, reporting nothing: it must still count as a success.
 	svc.recordTurnUsage(ctx, turn("s1"), nil)
 
 	verdict, err = breaker.Evaluate(ctx, "t1", "a1", policy, time.Now().UTC())

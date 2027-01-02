@@ -275,19 +275,12 @@ func (s *runnerRun) guardPushedDiff(ctx context.Context) (state orchestration.Jo
 		s.job.Audit(auditVerification, "diff guard: failed: "+err.Error())
 		return "", true, err
 	}
-	// The head is the commit the daemon published, never the worker's HEAD.
-	head := s.delivery.HeadSHA
-	if head == "" {
-		published, err := s.publisher(ctx).Head(s.publishPlan())
-		if err != nil {
-			s.job.Audit(auditVerification, "diff guard: failed: the published head could not be read: "+err.Error())
-			return "", true, err
-		}
-		head = published
+	head, err := s.judgedHead(ctx)
+	if err != nil {
+		s.job.Audit(auditVerification, "diff guard: failed: the branch head could not be read: "+err.Error())
+		return "", true, err
 	}
-	// The base is the commit the daemon's own fetch landed on, never the
-	// worker's origin/<base>.
-	base, err := s.publisher(ctx).FetchBase(s.publishPlan())
+	base, err := s.judgedBase(ctx)
 	if err != nil {
 		s.job.Audit(auditVerification, "diff guard: failed: the base could not be fetched: "+err.Error())
 		return "", true, err
@@ -414,16 +407,52 @@ func underTestPath(file string, testPaths []string) bool {
 	return false
 }
 
+// judgedRange is the range one validation pass judges. Each end is read once,
+// when the first guard needs it, and every guard of the pass is held to it, so
+// no two of them judge different commits. validate starts each pass with an
+// empty one.
+type judgedRange struct {
+	base string
+	head string
+}
+
+// judgedBase is the pass's base: the commit the daemon's own fetch landed on,
+// never the worker's origin/<base>.
+func (s *runnerRun) judgedBase(ctx context.Context) (string, error) {
+	if s.judged.base == "" {
+		base, err := s.publisher(ctx).FetchBase(s.publishPlan())
+		if err != nil {
+			return "", err
+		}
+		s.judged.base = base
+	}
+	return s.judged.base, nil
+}
+
+// judgedHead is the pass's head: the tip of the delivery's branch, which is
+// what a push publishes, never the worker's HEAD. The delivery's own HeadSHA is
+// the last push's and may be an earlier round's.
+func (s *runnerRun) judgedHead(ctx context.Context) (string, error) {
+	if s.judged.head == "" {
+		head, err := s.publisher(ctx).Head(s.publishPlan())
+		if err != nil {
+			return "", err
+		}
+		s.judged.head = head
+	}
+	return s.judged.head, nil
+}
+
 // judgedCommits are the commits that carry the work now: the branch head, and,
 // when the checkout holds work no commit carries, a snapshot of it. The last
 // entry is the tree as the worker left it. The checkout must be loaded
 // (guardCheckout).
 func (s *runnerRun) judgedCommits(ctx context.Context) ([]string, error) {
-	pub, plan := s.publisher(ctx), s.publishPlan()
-	head, err := pub.Head(plan)
+	head, err := s.judgedHead(ctx)
 	if err != nil {
 		return nil, err
 	}
+	pub, plan := s.publisher(ctx), s.publishPlan()
 	changed, err := pub.HasChanges(plan)
 	if err != nil {
 		return nil, err
@@ -482,9 +511,7 @@ func (s *runnerRun) guardLockedTests(ctx context.Context) (state orchestration.J
 	if err := checkGuardBase(s.delivery.Base); err != nil {
 		return failed(err)
 	}
-	// The base is the commit the daemon's own fetch landed on, never the
-	// worker's origin/<base>.
-	base, err := s.publisher(ctx).FetchBase(s.publishPlan())
+	base, err := s.judgedBase(ctx)
 	if err != nil {
 		return failed(err)
 	}

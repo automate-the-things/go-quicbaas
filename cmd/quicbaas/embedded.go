@@ -15,9 +15,11 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -102,11 +104,14 @@ func (e *EmbeddedDataDirRefusedError) Error() string {
 func (e *EmbeddedDataDirRefusedError) Unwrap() error { return e.Cause }
 
 // claimEmbeddedDataDir makes dir the embedded CLI's store, or refuses it. The
-// directory is created if missing and narrowed to 0700 either way, since it
-// holds the node's CA, admin credential and KMS keys. A non-empty directory
-// without the marker holds some other store (a server's, say) and is refused;
-// one whose marker names another trust domain is refused; and one another
-// invocation is using (its marker locked) is refused.
+// directory holds the node's CA, admin credential and KMS keys, so it is
+// created with mode 0700 if missing. One whose mode is not exactly 0700, be it
+// open to group or others or, as a umask can leave a new one, closed to its
+// owner, is refused before anything in it is read or written: the mode is the
+// owner's to change, never the CLI's, and the refusal names the command. A
+// non-empty directory without the marker holds some other store (a server's,
+// say) and is refused; one whose marker names another trust domain is refused;
+// and one another invocation is using (its marker locked) is refused.
 func claimEmbeddedDataDir(dir string) error {
 	refuse := func(reason string, cause error) error {
 		return &EmbeddedDataDirRefusedError{Dir: dir, Reason: reason, Cause: cause}
@@ -114,8 +119,23 @@ func claimEmbeddedDataDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return refuse("create", err)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return refuse("restrict permissions", err)
+	info, err := os.Stat(dir)
+	if err != nil {
+		return refuse("read permissions", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o700 {
+		why := "its owner cannot use it"
+		if mode&0o077 != 0 {
+			why = "group or others can reach it"
+		}
+		// The command can be pasted whatever the path holds: single quotes
+		// for the shell, and no leading dash chmod would read as an option.
+		path := dir
+		if strings.HasPrefix(path, "-") {
+			path = "./" + path
+		}
+		quoted := "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+		return refuse(fmt.Sprintf("its mode is %04o, so %s; run: chmod 700 %s", mode, why, quoted), nil)
 	}
 	marker := filepath.Join(dir, embeddedDataDirMarker)
 	content, err := os.ReadFile(marker)

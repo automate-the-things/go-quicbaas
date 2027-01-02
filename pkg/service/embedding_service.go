@@ -91,14 +91,14 @@ type EmbeddingService interface {
 	//   - error: ErrTimeout
 	GetCacheStats(ctx context.Context, req *GetEmbeddingCacheStatsRequest) (*GetEmbeddingCacheStatsResponse, error)
 
-	// ClearCache invalidates all or specific embedding cache entries.
-	// This can be scoped to a specific provider or clear the entire cache.
+	// ClearCache is refused: the embedding engine has no way to clear its cache,
+	// whole or for one provider. No entry is removed.
 	// Parameters:
 	//   - ctx: Request context with timeout and metadata
 	//   - req: Clear cache request with optional provider filter
 	// Returns:
-	//   - ClearEmbeddingCacheResponse: Contains number of entries cleared
-	//   - error: ErrTimeout
+	//   - ClearEmbeddingCacheResponse: Always nil
+	//   - error: ErrUnimplemented
 	ClearCache(ctx context.Context, req *ClearEmbeddingCacheRequest) (*ClearEmbeddingCacheResponse, error)
 
 	// SetProviderStatus enables or disables an embedding provider.
@@ -133,7 +133,7 @@ const (
 	EmbeddingProviderLMStudio EmbeddingProvider = "lmstudio"
 
 	// EmbeddingProviderNPU uses an Intel NPU through the OpenVINO embedding
-	// sidecar. See docs/embeddings/npu.md.
+	// sidecar. See docs/embeddings/engineering.md#npu-embedding-provider.
 	EmbeddingProviderNPU EmbeddingProvider = "npu"
 )
 
@@ -295,7 +295,8 @@ type GenerateEmbeddingRequest struct {
 	// Language is the programming or natural language
 	Language string `json:"language,omitempty"`
 
-	// CacheBypass forces generation even if cached
+	// CacheBypass sends the request to the provider even if the answer is
+	// cached. The cache is neither read nor written.
 	CacheBypass bool `json:"cache_bypass,omitempty"`
 }
 
@@ -344,7 +345,8 @@ type BatchGenerateEmbeddingsRequest struct {
 	// Provider optionally specifies which provider to use
 	Provider EmbeddingProvider `json:"provider,omitempty"`
 
-	// CacheBypass forces generation even if cached
+	// CacheBypass sends the request to the provider even if the answer is
+	// cached. The cache is neither read nor written.
 	CacheBypass bool `json:"cache_bypass,omitempty"`
 }
 

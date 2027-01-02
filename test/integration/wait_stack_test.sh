@@ -68,10 +68,11 @@ EOF
 # The stub compose answers `exec -T NODE sh -c "nc -z localhost PORT"`,
 # `exec -T ollama ollama list` and `ps -q SERVICE`, and runs the curl stub for
 # `exec -T SERVICE curl ARGS...` as that service, its arguments recorded in
-# $STUB_EXECS. It answers no other command.
+# $STUB_EXECS. `ps -a` and `logs` print their arguments, and fail for the
+# service STUB_DOWN names. It answers no other command.
 cat >"$tmp/bin/compose" <<'EOF'
 #!/bin/sh
-while [ $# -gt 0 ] && [ "$1" != exec ] && [ "$1" != ps ]; do
+while [ $# -gt 0 ] && [ "$1" != exec ] && [ "$1" != ps ] && [ "$1" != logs ]; do
 	shift
 done
 case $1 in
@@ -92,7 +93,18 @@ exec)
 	fi
 	[ "$target" != "${STUB_DOWN:-}" ] || exit 1
 	;;
-ps) echo "id-$3" ;;
+ps)
+	if [ "$2" = -a ]; then
+		echo "stub $*"
+	else
+		echo "id-$3"
+	fi
+	;;
+logs)
+	for service; do :; done
+	[ "$service" != "${STUB_DOWN:-}" ] || exit 1
+	echo "stub $*"
+	;;
 *)
 	echo "compose stub: unexpected command" >&2
 	exit 1
@@ -119,8 +131,11 @@ EOF
 # where NODE is the service the call runs in, or the port of the URL for a call
 # from the host. The state is
 # "new" (never initialised), "sealed" (initialised), "open" (unsealed), "booted"
-# (the status route asks for a credential), "stuck" (refuses to unseal), "error"
-# (the status route answers 503) or "exit-N" (curl fails with exit code N).
+# (the status route asks for a credential, and the version route answers),
+# "refused" and "forbidden" (the status route answers 401 or 403, and the
+# version route 503, as a sealed node's does), "stuck" (refuses to unseal),
+# "error" (the status route answers 503) or "exit-N" (curl fails with exit code
+# N).
 # initialize opens a new barrier, unseal a sealed one, and each appends its name,
 # NODE and the body it read to $STUB_BARRIER/posts. In a service the CA file
 # exists from STUB_CA_AT on; before that curl exits 77, as for a missing file.
@@ -140,7 +155,7 @@ echo "${limit:?curl ran without --max-time}" >>"$STUB_LIMITS"
 	exit 28
 }
 case $url in
-*/api/v1/barrier/*)
+*/api/v1/barrier/* | */api/v1/version)
 	ca=
 	prev=
 	for arg; do
@@ -171,7 +186,8 @@ case $url in
 	new) printf '{"sealed":true,"initialized_at":"0001-01-01T00:00:00Z"}\n200' ;;
 	sealed | stuck) printf '{"sealed":true,"initialized_at":"2026-01-02T03:04:05Z"}\n200' ;;
 	open) printf '{"sealed":false,"initialized_at":"2026-01-02T03:04:05Z"}\n200' ;;
-	booted) printf '{"error":"unauthorized"}\n401' ;;
+	booted | refused) printf '{"error":"unauthorized"}\n401' ;;
+	forbidden) printf '{"error":"forbidden"}\n403' ;;
 	error) printf '{"error":"stub-status-body"}\n503' ;;
 	exit-*)
 		printf '\n000'
@@ -189,6 +205,7 @@ case $url in
 	*) printf 403 ;;
 	esac
 	;;
+*/api/v1/version) if [ "$state" = booted ]; then printf 200; else printf 503; fi ;;
 "${STUB_DOWN:-none}"*) printf 503 ;;
 */api/v1/iam/login/piv) printf '{"access_token":"stub-token"}\n200' ;;
 *) if [ "$(cat "$STUB_CLOCK")" -lt "${STUB_UP_AT:-0}" ]; then printf 503; else printf 200; fi ;;
@@ -509,7 +526,7 @@ expect_reasons() {
 }
 
 # A status call that fails names its reason: curl's exit code (7 refused, 60
-# certificate rejected), or an HTTP status that is not 200, 401 or 403.
+# certificate rejected), or an HTTP status that is not 200.
 barrier_states exit-7 exit-60 error
 # shellcheck disable=SC2086
 expect_reasons "unseal-services reasons" \
@@ -521,6 +538,20 @@ WAIT_STACK_CA=/stub/ca.crt expect_reasons "unseal reasons" \
 	"https://localhost:31080=no-status(curl 7) https://localhost:32080=no-status(curl 60) https://localhost:33080=status 503" \
 	unseal "cluster nodes" 3 $host_urls
 expect_verified "unseal reasons" /stub/ca.crt
+
+# A node that refuses the status and serves no version gave no positive answer:
+# it is not unsealed.
+barrier_states booted refused forbidden
+# shellcheck disable=SC2086
+expect_reasons "unseal-services refusals" \
+	"test-node1=unsealed(booted) test-node2=status 401, version 503 test-node3=status 403, version 503" \
+	unseal-services "$ca_path" 3 $nodes
+expect_inside "unseal-services refusals"
+# shellcheck disable=SC2086
+WAIT_STACK_CA=/stub/ca.crt expect_reasons "unseal refusals" \
+	"https://localhost:31080=unsealed(booted) https://localhost:32080=status 401, version 503 https://localhost:33080=status 403, version 503" \
+	unseal "cluster nodes" 3 $host_urls
+expect_verified "unseal refusals" /stub/ca.crt
 
 # The CA appears in the containers only at the second try.
 barrier_states open open open
@@ -564,6 +595,38 @@ grep -qF 'COMPOSE is not set' "$tmp/out" || fail "unseal-services without COMPOS
 status=0
 run_gate unseal-services "$ca_path" 6 || status=$?
 [ "$status" = 2 ] || fail "unseal-services without a service: exit $status, want 2"
+
+# (xi-d) With WAIT_STACK_DIAGNOSE set, a gate that times out prints the state of
+# every container and the last 60 log lines of each named service after its
+# timeout line, and still exits 1; a log that cannot be read does not hide the
+# others. A gate that passes prints none of it, nor does one without the list.
+diagnosis() {
+	grep -e '✗ Timeout' -e '^  ---' -e '^stub ' -e 'failed)$' "$tmp/out" | cut -d: -f1
+}
+STUB_DOWN=https://test-node4 WAIT_STACK_DIAGNOSE="quicbaas-node1 quicbaas-node4" expect_timeout "diagnosis" 1 \
+	"✗ Timeout after 3s waiting for node4" ready node4 3 https://test-node4:8080
+want="  ✗ Timeout after 3s waiting for node4 to report /api/v1/health/ready
+  --- container state
+stub ps -a
+  --- last 60 log lines of quicbaas-node1
+stub logs --no-color --tail 60 quicbaas-node1
+  --- last 60 log lines of quicbaas-node4
+stub logs --no-color --tail 60 quicbaas-node4"
+[ "$(diagnosis)" = "$want" ] || fail "diagnosis: got: $(diagnosis)"
+
+barrier_states open stuck open
+# shellcheck disable=SC2086
+STUB_DOWN=test-node1 WAIT_STACK_DIAGNOSE="$nodes" expect_timeout "diagnosis without a log" 1 \
+	"✗ Timeout after 3s" unseal-services "$ca_path" 3 $nodes
+grep -qF '(compose logs test-node1 failed)' "$tmp/out" || fail "diagnosis without a log: the failure is not named"
+grep -qF 'stub logs --no-color --tail 60 test-node3' "$tmp/out" || fail "diagnosis without a log: test-node3's log is missing"
+
+WAIT_STACK_DIAGNOSE=quicbaas-node4 expect_ready "no diagnosis on success" ready node4 3 https://test-node4:8080
+[ -z "$(diagnosis)" ] || fail "no diagnosis on success: got: $(diagnosis)"
+STUB_DOWN=https://test-node4 expect_timeout "no diagnosis without services" 1 \
+	"✗ Timeout after 3s" ready node4 3 https://test-node4:8080
+[ "$(diagnosis)" = "  ✗ Timeout after 3s waiting for node4 to report /api/v1/health/ready" ] ||
+	fail "no diagnosis without services: got: $(diagnosis)"
 
 # (xii) Every Makefile call stops its target when the gate times out: each is
 # followed by `|| exit 1` or is the condition of an `if !` that exits 1.

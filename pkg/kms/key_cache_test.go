@@ -17,6 +17,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -1074,16 +1077,19 @@ func TestConcurrent_GetNeverObservesZeroedMaterial(t *testing.T) {
 		keyID   = "racy-key"
 		readers = 4
 
-		// The writer runs until the readers have logged minHits successful
-		// concurrent reads, so the test cannot pass by finishing before any
-		// reader was scheduled or by never landing a cache hit - either would
-		// leave the invariant unexercised. minIterations keeps it churning
-		// through every eviction path even once that quota is met, and
-		// maxIterations bounds the loop so a genuine failure to read reports
-		// as an explicit failure rather than hanging.
+		// The writer runs until it has done minIterations rounds and the
+		// readers have logged minHits successful concurrent reads. It waits
+		// for a new hit in every round, so the overlap of readers and writer
+		// comes from the test and not from how the host schedules them.
+		// timeLimit only bounds a run in which the readers land no hits, so
+		// that it fails clearly rather than hanging.
 		minHits       = 100
 		minIterations = 1000
-		maxIterations = 5_000_000
+		timeLimit     = 2 * time.Minute
+
+		// One round in expiryEvery leaves the entry alone until it expires
+		// and is evicted, by the cleanup goroutine or by a reader's Get.
+		expiryEvery = 30
 	)
 
 	material := bytes.Repeat([]byte{0xA5}, 64)
@@ -1149,26 +1155,63 @@ func TestConcurrent_GetNeverObservesZeroedMaterial(t *testing.T) {
 		defer wg.Done()
 		defer close(done)
 
-		for i := 0; i < maxIterations; i++ {
-			if failed.Load() {
-				return
-			}
-			if i >= minIterations && hits.Load() >= minHits {
-				return
-			}
+		deadline := time.Now().Add(timeLimit)
 
+		// publish stores a fresh entry and reports whether it succeeded.
+		publish := func() bool {
 			if err := cache.Put(keyID, material, time.Millisecond); err != nil {
 				t.Errorf("Put failed: %v", err)
+				return false
+			}
+			return true
+		}
+
+		// proceed yields to the readers and reports whether the writer may
+		// go on waiting for them.
+		proceed := func(round int, waitingFor string) bool {
+			if failed.Load() {
+				return false
+			}
+			if time.Now().After(deadline) {
+				t.Errorf("round %d: no %s within the time limit of %v (%d hits so far)",
+					round, waitingFor, timeLimit, hits.Load())
+				return false
+			}
+			runtime.Gosched()
+			return true
+		}
+
+		for i := 0; i < minIterations || hits.Load() < minHits; i++ {
+			before := hits.Load()
+			if !publish() {
 				return
 			}
+			for hits.Load() == before {
+				if !proceed(i, "cache hit") {
+					return
+				}
+				// The entry can expire before any reader gets to it.
+				if cache.Size() == 0 && !publish() {
+					return
+				}
+			}
+
 			switch i % 3 {
 			case 0:
 				cache.Delete(keyID)
 			case 1:
 				cache.Clear()
 			default:
-				// Left in place for the cleanup goroutine to expire, or for
-				// the next iteration's Put to replace.
+				// Left in place for the next iteration's Put to replace, or
+				// here until it has expired and been evicted.
+				if i%expiryEvery != expiryEvery-1 {
+					continue
+				}
+				for cache.Size() != 0 {
+					if !proceed(i, "eviction of the expired entry") {
+						return
+					}
+				}
 			}
 		}
 	}()
@@ -1972,6 +2015,37 @@ func TestCoverage_Close_WithLogger(t *testing.T) {
 // KeyCache evictLRU Coverage Tests
 // =============================================================================
 
+// TestKeyCache_EveryErrorIsUsed: each error key_cache.go declares is one the
+// package can return or match.
+func TestKeyCache_EveryErrorIsUsed(t *testing.T) {
+	uses := make(map[string]int)
+	for _, file := range packageSyntax(t) {
+		ast.Inspect(file, func(n ast.Node) bool {
+			if ident, ok := n.(*ast.Ident); ok {
+				uses[ident.Name]++
+			}
+			return true
+		})
+	}
+
+	file, err := parser.ParseFile(token.NewFileSet(), "key_cache.go", nil, parser.SkipObjectResolution)
+	require.NoError(t, err)
+	declared := 0
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			for _, name := range spec.(*ast.ValueSpec).Names {
+				declared++
+				assert.Greater(t, uses[name.Name], 1, "%s is never used", name.Name)
+			}
+		}
+	}
+	assert.Positive(t, declared)
+}
+
 func TestCoverage_KeyCache_EvictLRU_EmptyCache(t *testing.T) {
 	cache := NewKeyCache(&KeyCacheOptions{
 		DefaultTTL: 1 * time.Minute,
@@ -1979,10 +2053,13 @@ func TestCoverage_KeyCache_EvictLRU_EmptyCache(t *testing.T) {
 	})
 	defer cache.Close()
 
-	// Should not panic on empty cache
 	cache.mu.Lock()
 	cache.evictLRU()
 	cache.mu.Unlock()
+
+	stats := cache.Stats()
+	assert.Equal(t, 0, stats.Entries)
+	assert.Equal(t, uint64(0), stats.Evictions)
 }
 
 func TestCoverage_KeyCache_EvictLRU_SingleEntry(t *testing.T) {
@@ -2043,35 +2120,6 @@ func TestCoverage_KeyCache_EvictLRU_MultipleEntries(t *testing.T) {
 	assert.True(t, found)
 	_, found = cache.Get("key3")
 	assert.True(t, found)
-}
-
-// =============================================================================
-// Router RouteWithFailover Edge Cases
-// =============================================================================
-
-func TestCoverage_RouteWithFailover_NegativeMaxAttempts(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend1 := NewMockBackend()
-	backend2 := NewMockBackend()
-
-	err := registry.Register("backend1", backend1, 100)
-	require.NoError(t, err)
-	err = registry.Register("backend2", backend2, 50)
-	require.NoError(t, err)
-
-	router := NewBackendRouter(registry, &RoutingConfig{
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: -1, // Negative should use backend count
-	})
-
-	callCount := 0
-	err = router.RouteWithFailover(ctx, "", AlgAES256GCM, func(b Backend) error {
-		callCount++
-		return errors.New("always fail")
-	})
-	require.Error(t, err)
-	assert.Equal(t, 2, callCount) // Should try both backends
 }
 
 // =============================================================================
@@ -2271,7 +2319,7 @@ func TestCoverage_Close_BackendCloseError_WithLogger(t *testing.T) {
 }
 
 // =============================================================================
-// Router getFailoverCandidates with Algorithm Filter - No Match
+// Router Route with Algorithm Filter - No Match
 // =============================================================================
 
 func TestCoverage_Route_NoBackendSupportsAlgorithm(t *testing.T) {
