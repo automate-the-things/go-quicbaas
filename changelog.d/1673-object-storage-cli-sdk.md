@@ -24,6 +24,8 @@
   SDK's gRPC object calls refuse it before they send.
 - The SDK's MCP object calls act in the tenant bound to the context, and a
   request that names another one is refused.
+- Listing by tenant and the tenant usage work for the system tenant, which got
+  an error: they cover its own objects and no other tenant's.
 - The SDK's MCP batch put refuses a batch whose objects name different tenants
   or target backends before it sends anything.
 - With `--transport embedded` the caller of the object verbs is the node's local

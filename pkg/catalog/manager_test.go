@@ -819,6 +819,74 @@ func TestManagerListByTenant(t *testing.T) {
 	})
 }
 
+// The listing and the usage without a tenant cover the same entries: those of
+// the platform scope, never a tenant's, whether the entry names the tenant or
+// only its key lies in the tenant's namespace.
+func TestManagerWithoutTenant(t *testing.T) {
+	manager, cleanup := setupTestManager(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	empty, err := manager.ListWithoutTenant(ctx, nil)
+	if err != nil || len(empty.Keys) != 0 || empty.HasMore {
+		t.Fatalf("empty catalog: got %+v, %v", empty, err)
+	}
+
+	for _, e := range []struct {
+		key, tenant string
+		size        int64
+		status      EntryStatus
+	}{
+		{"docs:a", "", 1, StatusActive},
+		{"docs:b", "", 2, StatusArchived},
+		{"docs:c", "", 4, StatusActive},
+		{"docs:owned", "acme", 100, StatusActive},
+		{"tenant/acme/docs:a", "acme", 1000, StatusActive},
+		{"tenant/acme/docs:unnamed", "", 10000, StatusActive},
+	} {
+		entry := createTestEntry(e.key)
+		entry.TenantID, entry.Size, entry.Status = e.tenant, e.size, e.status
+		if err := manager.Put(ctx, entry); err != nil {
+			t.Fatalf("Put %s: %v", e.key, err)
+		}
+	}
+
+	var pages []string
+	opts := &ListOptions{Limit: 2}
+	for {
+		page, err := manager.ListWithoutTenant(ctx, opts)
+		if err != nil {
+			t.Fatalf("ListWithoutTenant: %v", err)
+		}
+		pages = append(pages, strings.Join(page.Keys, " "))
+		if !page.HasMore {
+			break
+		}
+		opts.Cursor = page.NextCursor
+	}
+	if got := strings.Join(pages, " | "); got != "docs:a docs:b | docs:c" {
+		t.Errorf("pages: got %q", got)
+	}
+
+	usage, err := manager.GetUsageWithoutTenant(ctx)
+	if err != nil {
+		t.Fatalf("GetUsageWithoutTenant: %v", err)
+	}
+	if want := (TenantUsage{ObjectCount: 3, TotalSize: 7, ActiveCount: 2, ArchivedCount: 1}); *usage != want {
+		t.Errorf("usage: got %+v, want %+v", *usage, want)
+	}
+
+	if err := manager.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := manager.ListWithoutTenant(ctx, nil); err == nil {
+		t.Error("ListWithoutTenant on a closed catalog: want an error")
+	}
+	if _, err := manager.GetUsageWithoutTenant(ctx); err == nil {
+		t.Error("GetUsageWithoutTenant on a closed catalog: want an error")
+	}
+}
+
 func TestManagerListByStatus(t *testing.T) {
 	manager, cleanup := setupTestManager(t)
 	defer cleanup()

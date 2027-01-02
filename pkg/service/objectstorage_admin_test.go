@@ -279,6 +279,10 @@ func (m *adminMockCatalogManager) ListByTenant(ctx context.Context, tenant strin
 	return &catalog.ListResult{Keys: []string{}}, nil
 }
 
+func (m *adminMockCatalogManager) ListWithoutTenant(ctx context.Context, opts *catalog.ListOptions) (*catalog.ListResult, error) {
+	return &catalog.ListResult{Keys: []string{}}, nil
+}
+
 func (m *adminMockCatalogManager) ListByPrefix(ctx context.Context, prefix string, opts *catalog.ListOptions) (*catalog.ListResult, error) {
 	if m.listByPrefixFn != nil {
 		return m.listByPrefixFn(ctx, prefix, opts)
@@ -328,6 +332,10 @@ func (m *adminMockCatalogManager) DequeueVerify(ctx context.Context, limit int) 
 
 func (m *adminMockCatalogManager) GetTenantUsage(ctx context.Context, tenant string) (*catalog.TenantUsage, error) {
 	return &catalog.TenantUsage{TenantID: tenant}, nil
+}
+
+func (m *adminMockCatalogManager) GetUsageWithoutTenant(ctx context.Context) (*catalog.TenantUsage, error) {
+	return &catalog.TenantUsage{}, nil
 }
 
 func (m *adminMockCatalogManager) GetStoreUsage(ctx context.Context, store string) (*catalog.StoreUsage, error) {

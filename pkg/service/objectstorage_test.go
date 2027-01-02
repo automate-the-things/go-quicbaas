@@ -20,6 +20,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -266,6 +267,18 @@ func (m *objstoreMockCatalogManager) ListByTenant(ctx context.Context, tenant st
 	return &catalog.ListResult{Keys: keys}, nil
 }
 
+func (m *objstoreMockCatalogManager) ListWithoutTenant(ctx context.Context, opts *catalog.ListOptions) (*catalog.ListResult, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var keys []string
+	for key, entry := range m.entries {
+		if entry.TenantID == "" && !strings.HasPrefix(key, catalog.TenantNamespacePrefix) {
+			keys = append(keys, key)
+		}
+	}
+	return &catalog.ListResult{Keys: keys}, nil
+}
+
 func (m *objstoreMockCatalogManager) ListByPrefix(ctx context.Context, prefix string, opts *catalog.ListOptions) (*catalog.ListResult, error) {
 	if m.listByPrefixFn != nil {
 		return m.listByPrefixFn(ctx, prefix, opts)
@@ -351,6 +364,19 @@ func (m *objstoreMockCatalogManager) GetTenantUsage(ctx context.Context, tenant 
 			} else if entry.Status == catalog.StatusArchived {
 				usage.ArchivedCount++
 			}
+		}
+	}
+	return usage, nil
+}
+
+func (m *objstoreMockCatalogManager) GetUsageWithoutTenant(ctx context.Context) (*catalog.TenantUsage, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	usage := &catalog.TenantUsage{}
+	for key, entry := range m.entries {
+		if entry.TenantID == "" && !strings.HasPrefix(key, catalog.TenantNamespacePrefix) {
+			usage.ObjectCount++
+			usage.TotalSize += entry.Size
 		}
 	}
 	return usage, nil
