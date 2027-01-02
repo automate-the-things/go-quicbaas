@@ -229,4 +229,4 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - Seam waits on go-qrdb `separation-of-duties` (go-qrdb#1129): the compliance-mode switch, read through sdk/go, that the iam row's SO separation of duties follows
 - Seam waits on the pin move ([#3027](../../pulls/3027)) to a go-xkms release with row `release-signing-key` (go-xkms#1749): the per-repository signing-key binding, tenant release key by default, that the release-signing-key row re-exports
 - Standards watch: draft-ietf-oauth-v2-1 (The OAuth 2.1 Authorization Framework), pinned at revision -18, implemented by `pkg/iam` ([copy and index](docs/reference/README.md))
-- Standards watch: draft-ietf-webtrans-http3 (WebTransport over HTTP/3), pinned at revision -16, for the server endpoint and the sdk/typescript QUIC client (#1534) ([copy and index](docs/reference/README.md))
+- Standards watch: draft-ietf-webtrans-http3 (WebTransport over HTTP/3), pinned at revision -17, for the server endpoint and the sdk/typescript QUIC client (#1534) ([copy and index](docs/reference/README.md))
