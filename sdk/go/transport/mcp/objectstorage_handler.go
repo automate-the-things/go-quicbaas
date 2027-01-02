@@ -33,6 +33,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"strconv"
+	"strings"
 
 	os "github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -78,11 +79,28 @@ func isMCPObjectStorageRead(method string) bool {
 	return false
 }
 
-// isMCPObjectStorageMutation reports whether service and method name an
-// ObjectStorage verb that is sent at most once: any verb that is not one of
-// mcpObjectStorageReads.
-func isMCPObjectStorageMutation(service, method string) bool {
-	return isMCPObjectStorageService(service) && !isMCPObjectStorageRead(method)
+// isMCPObjectTool reports whether tool, a resolved tool name, is one of the
+// ObjectStorage service. The admin and the object transfer tools share the
+// prefix but belong to other services.
+func isMCPObjectTool(tool string) bool {
+	return strings.HasPrefix(tool, "quicbaas_object_") &&
+		!strings.HasPrefix(tool, "quicbaas_object_admin_") &&
+		!strings.HasPrefix(tool, "quicbaas_object_transfer_")
+}
+
+// mayRepeatMCPTool reports whether a call of tool, a resolved tool name, may
+// be sent again after a lost reply. Of the object tools only those of
+// mcpObjectStorageReads may; the other tools keep the retry policy.
+func mayRepeatMCPTool(tool string) bool {
+	if !isMCPObjectTool(tool) {
+		return true
+	}
+	for method, name := range objectStorageMethodToTool {
+		if name == tool {
+			return isMCPObjectStorageRead(method)
+		}
+	}
+	return false
 }
 
 // objectStorageMethodToTool maps ObjectStorage SDK method names onto

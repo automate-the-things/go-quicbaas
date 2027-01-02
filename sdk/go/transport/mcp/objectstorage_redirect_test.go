@@ -199,6 +199,32 @@ func TestObjectHop_RedirectThatChangesMethodRefused(t *testing.T) {
 	}
 }
 
+// An object put by full tool name, under a service name that is not
+// ObjectStorage, stays on the origin as one by service and method does.
+func TestObjectHop_FullToolNameRedirectToAnotherOriginRefused(t *testing.T) {
+	foreign := &pinCounter{}
+	foreignSrv := httptest.NewTLSServer(foreign)
+	t.Cleanup(foreignSrv.Close)
+	srv, _ := newMultiToolServer(t, objectPutTools, nil)
+	var puts atomic.Int32
+	tlsSrv := httptest.NewTLSServer(redirectObjectPut(mcpserver.NewStreamableHTTPServer(srv), http.StatusTemporaryRedirect, &puts,
+		func(r *http.Request) string { return foreignSrv.URL + r.URL.Path }))
+	t.Cleanup(tlsSrv.Close)
+	tr := newObjectRedirectTransport(t, tlsSrv, false)
+
+	_, err := tr.Request(context.Background(), "quicbaas.Tools", "quicbaas_object_put",
+		map[string]interface{}{"key": "ns:a", "value": "b2JqZWN0IGRhdGE="})
+	if n := foreign.all.Load(); n != 0 {
+		t.Errorf("foreign server received %d requests, want 0", n)
+	}
+	if !sdkerrors.IsForbidden(err) || !strings.Contains(err.Error(), "stays on its origin") {
+		t.Errorf("err = %v, want the Forbidden object origin refusal", err)
+	}
+	if n := puts.Load(); n != 1 {
+		t.Errorf("origin received %d puts, want 1", n)
+	}
+}
+
 // One object call may send a POST and then a GET that resumes its reply
 // stream. That GET is a request of its own, not a redirected hop: it is
 // sent, and a redirect of it on the origin is followed.
