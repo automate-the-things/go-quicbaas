@@ -41,7 +41,7 @@ func TestListAuditEvents(t *testing.T) {
 
 		handler.ListAuditEvents(w, req)
 
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		assert.Contains(t, w.Body.String(), "audit logger not available")
 	})
 
@@ -55,7 +55,7 @@ func TestListAuditEvents(t *testing.T) {
 
 		handler.ListAuditEvents(w, req)
 
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		assert.Contains(t, w.Body.String(), "audit logger not available")
 	})
 
@@ -69,7 +69,7 @@ func TestListAuditEvents(t *testing.T) {
 
 		handler.ListAuditEvents(w, req)
 
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		assert.Contains(t, w.Body.String(), "audit logger not available")
 	})
 
@@ -135,7 +135,7 @@ func TestGetAuditEvent(t *testing.T) {
 
 		handler.GetAuditEvent(w, req)
 
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		assert.Contains(t, w.Body.String(), "audit logger not available")
 	})
 
@@ -153,7 +153,7 @@ func TestGetAuditEvent(t *testing.T) {
 
 		handler.GetAuditEvent(w, req)
 
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		assert.Contains(t, w.Body.String(), "audit logger not available")
 	})
 }
@@ -233,7 +233,7 @@ func TestDeleteOldAuditEvents(t *testing.T) {
 
 		handler.DeleteOldAuditEvents(w, req)
 
-		assert.Equal(t, http.StatusInternalServerError, w.Code)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		assert.Contains(t, w.Body.String(), "admin manager not available")
 	})
 }

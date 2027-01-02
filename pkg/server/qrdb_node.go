@@ -544,6 +544,17 @@ func (s *Server) serverTLSConfigRef() *tls.Config {
 	return s.tlsConfig
 }
 
+// publishTLSConfig makes cfg the runtime TLS configuration under the server
+// mutex, the lock serverTLSConfigRef reads it under, so a handshake already
+// being served (the unified listeners start before initializeCA) sees either
+// the previous configuration or the completed one. initializeCA publishes
+// only once every start-up check has passed.
+func (s *Server) publishTLSConfig(cfg *tls.Config) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tlsConfig = cfg
+}
+
 // unifiedServerTLSConfig builds the TLS configuration the embedded node's
 // unified transports serve with. The material is late-bound: initializeCA
 // composes s.tlsConfig AFTER node construction, so every handshake defers to
@@ -627,7 +638,7 @@ func (s *Server) buildModuleShardRouter() (apimodule.ShardRouter, uint64, error)
 const defaultQRDBAuditRingCapacity = 1024
 
 // qrdbAuditLogSubdir is the subdirectory under Storage.DataDir holding the
-// node's HMAC-chained audit log, mirroring the "databases"/"barrier"
+// node's SHA-256 hash-chained audit log, mirroring the "databases"/"barrier"
 // subdirectory convention lifecycle.go/lifecycle_databases.go already use
 // and go-xkms's own Auth.Audit.Path pattern (a path under the existing
 // storage/data root, no new top-level config section).
@@ -638,9 +649,9 @@ const qrdbAuditLogSubdir = "audit"
 const qrdbAuditLogFile = "node-audit.log"
 
 // newQRDBAuditSink builds the ONE audit plane every module and quicbaas's
-// own audit emit sites (pkg/server/node_audit_logger.go's NodeAuditLogger)
+// own audit emit sites (pkg/iam/node_audit_logger.go's NodeAuditLogger)
 // write onto (P5.2 of the login-plane plan, qrdbsdk.WithAuditLogger below):
-// a durable, tamper-evident HMAC-chained file log under
+// a durable, tamper-evident SHA-256 hash-chained file log under
 // Storage.DataDir/audit/, mirroring go-xkms's own newQRDBAuditSink. An
 // in-memory ring buffer is used ONLY as a defensive fallback when
 // Storage.DataDir is empty or the file sink fails to open — logged loudly,
@@ -663,7 +674,7 @@ func (s *Server) newQRDBAuditSink() (sink qrdbsdk.NodeAuditLogger, durable bool)
 				s.logger.Error("qrdb node audit sink: failed to open chained file logger, falling back to in-memory ring buffer",
 					"path", path, "error", err)
 			} else {
-				s.logger.Info("qrdb node audit sink: HMAC-chained file logger", "path", path)
+				s.logger.Info("qrdb node audit sink: SHA-256 hash-chained file logger", "path", path)
 				return fileSink, true
 			}
 		}

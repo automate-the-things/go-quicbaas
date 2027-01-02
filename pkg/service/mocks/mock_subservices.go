@@ -871,7 +871,7 @@ type MockMessagingService struct {
 	StartFunc         func(ctx context.Context) error
 	StopFunc          func(ctx context.Context) error
 	IsRunningFunc     func() bool
-	GetStatsFunc      func() *messaging.Stats
+	GetStatsFunc      func(ctx context.Context) (*messaging.Stats, error)
 }
 
 var _ messaging.Service = (*MockMessagingService)(nil)
@@ -960,11 +960,11 @@ func (m *MockMessagingService) IsRunning() bool {
 	return true
 }
 
-func (m *MockMessagingService) GetStats() *messaging.Stats {
+func (m *MockMessagingService) GetStats(ctx context.Context) (*messaging.Stats, error) {
 	if m.GetStatsFunc != nil {
-		return m.GetStatsFunc()
+		return m.GetStatsFunc(ctx)
 	}
-	return &messaging.Stats{}
+	return &messaging.Stats{}, nil
 }
 
 // =============================================================================
