@@ -19,9 +19,9 @@ import (
 )
 
 // IAM invitations take the tenant and the user from the authenticated
-// principal and the invite record, never from a request body (#1832, #1836,
-// owner ruling 133). A body that names another tenant or user is ignored on
-// create, and an invite resolves only under the tenant it was issued in.
+// principal and the invite record, never from a request body (#1832, #1836). A
+// body that names another tenant or user is ignored on create, and an invite
+// resolves only under the tenant it was issued in.
 func TestCreateInvite_TenantAndUserComeFromPrincipalNotBody(t *testing.T) {
 	handler, mem, cleanup := setupUserReadHandler(t)
 	defer cleanup()

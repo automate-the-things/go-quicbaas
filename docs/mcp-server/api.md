@@ -288,19 +288,21 @@ base64 `value`. They have no `entityType`, `id` or `expectedVersion`.
 
 - `quicbaas_cluster_status` — cluster status
 - `quicbaas_get_leader` — shard leader
-- `quicbaas_add_node`, `quicbaas_remove_node`, `quicbaas_replace_node`,
-  `quicbaas_upgrade_node` — shard membership and rolling upgrade
+- `quicbaas_add_node`, `quicbaas_remove_node` — shard membership
+- `quicbaas_replace_node`, `quicbaas_upgrade_node` — not implemented; every
+  valid call is refused
 - `quicbaas_create_shard` — create a shard
 - `quicbaas_rebalance_cluster`, `quicbaas_rebalance_status` — rebalance and
   its progress
-- `quicbaas_migrate_data`, `quicbaas_migration_progress` — data migration and
-  its progress
+- `quicbaas_migrate_data`, `quicbaas_migration_progress` — not implemented;
+  every valid call is refused
 - `quicbaas_backup_*` — create, list, restore, verify and delete backups
 - `quicbaas_fleet_*` — fleet nodes and placement declarations
 - `quicbaas_scheduler_*` — scheduler nodes, jobs and placements
 - `quicbaas_registry_*` — service registry: register, renew, resolve, watch
 - `quicbaas_services_*` — the service plane: deploy, redeploy, undeploy,
-  start, stop, resume and restart a tenant's signed services
+  start, stop, resume and restart a tenant's signed services; deploy_job,
+  undeploy_job, get_job and list_jobs for its signed jobs
 
 ### Identity, sessions and access
 

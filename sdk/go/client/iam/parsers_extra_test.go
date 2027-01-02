@@ -341,8 +341,8 @@ func TestParseAuditEventTypeFromString(t *testing.T) {
 		"unknown":           AuditEventTypeSystem,
 	}
 	for in, want := range cases {
-		if got := parseAuditEventTypeFromString(in); got != want {
-			t.Errorf("parseAuditEventTypeFromString(%q) = %v, want %v", in, got, want)
+		if got := ParseAuditEventType(in); got != want {
+			t.Errorf("ParseAuditEventType(%q) = %v, want %v", in, got, want)
 		}
 	}
 }
@@ -354,11 +354,12 @@ func TestParseAuditOutcomeFromString(t *testing.T) {
 		"denied":  AuditOutcomeDenied,
 		"error":   AuditOutcomeError,
 		"pending": AuditOutcomePending,
-		"other":   AuditOutcomeSuccess,
+		"other":   AuditOutcomeUnknown,
+		"":        AuditOutcomeUnknown,
 	}
 	for in, want := range cases {
-		if got := parseAuditOutcomeFromString(in); got != want {
-			t.Errorf("parseAuditOutcomeFromString(%q) = %v, want %v", in, got, want)
+		if got := ParseAuditOutcome(in); got != want {
+			t.Errorf("ParseAuditOutcome(%q) = %v, want %v", in, got, want)
 		}
 	}
 }

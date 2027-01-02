@@ -49,6 +49,9 @@ func (v *scopeOnlyValidator) Authorize(context.Context, string, string, string, 
 // must need no permission the caller does not hold.
 func TestGRPCTransaction_ExecuteGrantAloneReportsVersions(t *testing.T) {
 	s := withTempServer(t)
+	// The test config turns authorization off, and the node follows it. With it
+	// off, a read behind the verb that needed more than the grant would pass.
+	s.config.Security.RequireAuthz = true
 	require.NoError(t, s.initStandaloneQRDBNode())
 	t.Cleanup(func() { assert.NoError(t, s.stopQRDBNode()) })
 	s.qrdbClient = newNodeBackedShardedClient(s.qrdbNode)

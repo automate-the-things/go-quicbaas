@@ -297,7 +297,7 @@ func (p *OIDCProvider) GetOAuthASMetadata() *OAuthASMetadata {
 
 // Authorize processes an OAuth2 authorization request.
 // ErrPKCEMethodRequired is returned when an authorization request omits
-// code_challenge_method. draft-ietf-oauth-v2-1-16 §4.1.1 makes it REQUIRED, so
+// code_challenge_method. draft-ietf-oauth-v2-1-18 §4.1.1 makes it REQUIRED, so
 // a missing method is refused rather than defaulted to S256.
 var ErrPKCEMethodRequired = &OAuthError{
 	ErrorCode:        ErrOAuthInvalidRequest,
@@ -306,7 +306,7 @@ var ErrPKCEMethodRequired = &OAuthError{
 
 func (p *OIDCProvider) Authorize(ctx context.Context, req *AuthorizeRequest) (*AuthorizeResponse, error) {
 	// The client and its redirect URI are validated first: until they are,
-	// errors must not be redirected (draft-ietf-oauth-v2-1-16 §4.1.2.1).
+	// errors must not be redirected (draft-ietf-oauth-v2-1-18 §4.1.2.1).
 	app, err := p.validateAuthorizeClient(ctx, req)
 	if err != nil {
 		return nil, err
@@ -1137,7 +1137,7 @@ func (p *OIDCProvider) requireGrantType(ctx context.Context, clientID, grantType
 
 // validateAuthorizeClient checks that the authorization request names a
 // registered client and one of that client's registered redirect URIs. Its
-// errors are *AuthorizeDirectError: draft-ietf-oauth-v2-1-16 §4.1.2.1 forbids
+// errors are *AuthorizeDirectError: draft-ietf-oauth-v2-1-18 §4.1.2.1 forbids
 // redirecting to a redirect URI that has not been validated.
 func (p *OIDCProvider) validateAuthorizeClient(ctx context.Context, req *AuthorizeRequest) (*Application, error) {
 	if req.ClientID == "" {
@@ -1172,7 +1172,7 @@ var ErrRedirectURIRequired = &OAuthError{
 
 // resolveRedirectURI returns the redirect URI for an authorization request
 // that omitted redirect_uri: the client's sole registered URI
-// (draft-ietf-oauth-v2-1-16 §4.1.1), or ErrRedirectURIRequired when the
+// (draft-ietf-oauth-v2-1-18 §4.1.1), or ErrRedirectURIRequired when the
 // client registered none or several.
 func resolveRedirectURI(app *Application) (string, *OAuthError) {
 	if len(app.RedirectURIs) != 1 {
@@ -1198,7 +1198,7 @@ func (p *OIDCProvider) handleAuthorizationCodeGrant(ctx context.Context, req *To
 	}
 
 	// redirect_uri is compared only when the client sends it, against the
-	// value the authorize step resolved (draft-ietf-oauth-v2-1-16 §4.1.3).
+	// value the authorize step resolved (draft-ietf-oauth-v2-1-18 §4.1.3).
 	if req.RedirectURI != "" && authCode.RedirectURI != req.RedirectURI {
 		return nil, NewOAuthError(ErrOAuthInvalidGrant, "redirect_uri mismatch")
 	}
@@ -1446,7 +1446,7 @@ func (p *OIDCProvider) handleRefreshTokenGrant(ctx context.Context, req *TokenRe
 	}
 
 	// Rotate last: the presented credential is consumed, so a captured refresh
-	// token cannot be replayed for the rest of its TTL (OAuth 2.1 §4.13.2). It
+	// token cannot be replayed for the rest of its TTL (OAuth 2.1 §4.3.1). It
 	// is consumed only while still live, so of concurrent redemptions of one
 	// credential exactly one is granted, and every other one revokes what it
 	// minted.
@@ -1558,7 +1558,7 @@ type grantSession struct {
 
 	// RefreshScopes is the scope the rotated refresh token carries when it
 	// differs from the access token's. A refresh that narrows the access token
-	// keeps the presented refresh token's scope (draft-ietf-oauth-v2-1-16
+	// keeps the presented refresh token's scope (draft-ietf-oauth-v2-1-18
 	// §4.3.3). Nil means the refresh token carries the access token's scope.
 	RefreshScopes []string
 

@@ -577,6 +577,7 @@ The loader reads these keys and `quicbaasd` does not pass them on, so setting th
 | `messaging.watch_bridge.mappings` | `[]WatchBridgeMappingConfig` |  | — |
 | `messaging.watch_bridge.mappings[].key_prefix` | `string` |  | — |
 | `messaging.watch_bridge.mappings[].channel_prefix` | `string` |  | — |
+| `messaging.watch_bridge.mappings[].tenant_id` | `string` |  | — |
 | `messaging.watch_bridge.mappings[].filter_put` | `bool` |  | — |
 | `messaging.watch_bridge.mappings[].filter_delete` | `bool` |  | — |
 
@@ -651,6 +652,8 @@ The loader reads these keys and `quicbaasd` does not pass them on, so setting th
 | `orchestration.pricing.tenants.<name>.engine_power_watts` | `map[string]float64` |  | — |
 
 ### sdlc
+
+`sdlc.worker_image.npm_registry_url` must be an absolute `https` URL; any other value is refused at load.
 
 | Key | Type | Default | Environment |
 |---|---|---|---|

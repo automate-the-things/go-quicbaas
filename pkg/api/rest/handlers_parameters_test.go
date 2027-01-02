@@ -710,6 +710,38 @@ func TestHandleSetParametersBatch(t *testing.T) {
 			},
 		},
 		{
+			// A batch that stored its first parameter before the second
+			// failed answers 200 with the outcome of each path.
+			name: "partly stored batch answers each result",
+			body: map[string]interface{}{
+				"parameters": []map[string]interface{}{
+					{"path": "/app/a", "value": []byte("1")},
+					{"path": "/app/b", "value": []byte("2")},
+					{"path": "/app/c", "value": []byte("3")},
+				},
+			},
+			setupMock: func(m *MockParameterStoreService) {
+				m.On("SetParameters", mock.Anything, mock.Anything).Return(&interfaces.SetParametersResponse{
+					Results: []*interfaces.SetParameterResult{
+						{Path: "/app/a", Created: true, Success: true},
+						{Path: "/app/b", Error: "the request could not be completed"},
+						{Path: "/app/c", Error: "not tried: an earlier parameter of the batch failed"},
+					},
+					Timestamp: time.Now(),
+				}, nil).Once()
+			},
+			expectedStatus: http.StatusOK,
+			checkResponse: func(t *testing.T, w *httptest.ResponseRecorder) {
+				var resp interfaces.SetParametersResponse
+				require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+				assert.Equal(t, []*interfaces.SetParameterResult{
+					{Path: "/app/a", Created: true, Success: true},
+					{Path: "/app/b", Error: "the request could not be completed"},
+					{Path: "/app/c", Error: "not tried: an earlier parameter of the batch failed"},
+				}, resp.Results)
+			},
+		},
+		{
 			name:           "invalid JSON body",
 			body:           "invalid-json",
 			setupMock:      func(m *MockParameterStoreService) {},

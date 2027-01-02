@@ -87,7 +87,10 @@ type ParameterStoreService interface {
 	//
 	// Returns:
 	//   - SetParametersResponse with per-path results.
-	//   - Atomic: all succeed or all fail.
+	//   - Not atomic: the parameters are stored in order and the batch stops
+	//     at the first failure. A batch that stored nothing returns the
+	//     error; one that stored some returns no error, and Success of each
+	//     result says whether its path was stored.
 	SetParameters(ctx context.Context, req *interfaces.SetParametersRequest) (*interfaces.SetParametersResponse, error)
 
 	// DeleteParameters removes multiple parameters (batch delete).
