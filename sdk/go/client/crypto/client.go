@@ -17,6 +17,8 @@ import (
 	"context"
 	"encoding/json"
 
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -260,7 +262,9 @@ type GenerateWrappedDataKeyRequest struct {
 	// KeyID is the master key for wrapping.
 	KeyID string
 
-	// KeySize is the desired data key size in bits (e.g., 256).
+	// KeySize is the size of the AES data key in bits: 128, 192 or 256. Zero
+	// leaves the choice to the server, which generates a 256-bit key. Any
+	// other size is refused as invalid input.
 	KeySize int
 
 	// Context is optional additional authenticated data.
@@ -762,9 +766,15 @@ func (c *client) GenerateWrappedDataKey(ctx context.Context, req *GenerateWrappe
 		return nil, errors.NewInvalidInput("crypto.GenerateWrappedDataKey", "context is required")
 	}
 
+	attrs, err := wrappedDataKeyAttributes(req.KeySize)
+	if err != nil {
+		return nil, err
+	}
+
 	svcReq := &service.GenerateWrappedDataKeyRequest{
-		KeyID:   req.KeyID,
-		Context: req.Context,
+		KeyID:         req.KeyID,
+		KeyAttributes: attrs,
+		Context:       req.Context,
 	}
 
 	resp, err := c.transport.Request(ctx, serviceName, "GenerateWrappedDataKey", svcReq)
@@ -960,6 +970,24 @@ func (c *client) Hash(ctx context.Context, req *HashRequest) (*HashResponse, err
 // =============================================================================
 // Validation functions
 // =============================================================================
+
+// wrappedDataKeyAttributes returns the attributes that ask for an AES-GCM data
+// key of the given size in bits, or nil for zero. They carry the symmetric
+// algorithm only: the MCP transport refuses any other attribute.
+func wrappedDataKeyAttributes(bits int) (*xkmssdk.KeyAttributes, error) {
+	switch bits {
+	case 0:
+		return nil, nil
+	case 128:
+		return &xkmssdk.KeyAttributes{SymmetricAlgorithm: xkmssdk.SymmetricAES128GCM}, nil
+	case 192:
+		return &xkmssdk.KeyAttributes{SymmetricAlgorithm: xkmssdk.SymmetricAES192GCM}, nil
+	case 256:
+		return &xkmssdk.KeyAttributes{SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM}, nil
+	default:
+		return nil, errors.NewInvalidInput("crypto.GenerateWrappedDataKey", "key size must be 128, 192 or 256 bits")
+	}
+}
 
 func validateEncryptRequest(req *EncryptRequest) error {
 	if req == nil {
