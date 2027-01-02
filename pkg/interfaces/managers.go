@@ -429,13 +429,19 @@ const (
 	// StoreBatchStored marks a parameter that was stored.
 	StoreBatchStored
 
-	// StoreBatchFailed marks the parameter whose store failed.
+	// StoreBatchFailed marks the parameter whose store failed, where it is
+	// known that nothing was written.
 	StoreBatchFailed
+
+	// StoreBatchUnconfirmed marks the parameter whose write ended in an error
+	// that leaves it open whether the store holds the value.
+	StoreBatchUnconfirmed
 )
 
 // StoreBatchOutcome is the outcome of one parameter of a StoreBatch call.
 type StoreBatchOutcome struct {
-	// Status says whether the parameter was stored, failed or not tried.
+	// Status says whether the parameter was stored, failed, not tried or left
+	// unconfirmed.
 	Status StoreBatchStatus
 
 	// Created reports, for a stored parameter, whether the store created it;
@@ -443,7 +449,8 @@ type StoreBatchOutcome struct {
 	// it, not a read before the write.
 	Created bool
 
-	// Err is the failure, set only when Status is StoreBatchFailed.
+	// Err is the failure, set only when Status is StoreBatchFailed or
+	// StoreBatchUnconfirmed.
 	Err error
 }
 

@@ -221,6 +221,30 @@ func TestSetParameters_CountsEncryptionPerStoredParameter(t *testing.T) {
 	}
 }
 
+// A write the store applied and whose answer was lost is reported as
+// unconfirmed: the result tells the caller to read the parameter first.
+func TestSetParameters_LostAnswerIsReportedUnconfirmed(t *testing.T) {
+	pm, tr := openParams(t)
+	tr.lose = errorForParam("/app/b", context.DeadlineExceeded)
+	svc, err := NewParameterStoreService(pm, newParamStoreLoggerMock())
+	require.NoError(t, err)
+	ctx := tenantctx.WithSystem(context.Background())
+	before := readBatchSetCounters(t, svc)
+
+	resp, err := svc.SetParameters(ctx, batchOf("/app/a", "/app/b", "/app/c"))
+	require.NoError(t, err)
+	assert.Equal(t, []*interfaces.SetParameterResult{
+		{Path: "/app/a", Created: true, Success: true},
+		{Path: "/app/b", Error: batchSetUnconfirmed},
+		{Path: "/app/c", Error: batchSetNotTried},
+	}, resp.Results)
+	assert.Equal(t, batchSetCounters{set: 1, bytes: 1, storageErrors: 1}, readBatchSetCounters(t, svc).since(before))
+
+	value, _, err := pm.Get(ctx, "/app/b", false)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("2"), value, "the store applied the write")
+}
+
 // The reason of a failure that describes the request names the caller's path,
 // never the tenant-scoped storage path.
 func TestSetParameters_FailureReasonNamesCallerPath(t *testing.T) {
