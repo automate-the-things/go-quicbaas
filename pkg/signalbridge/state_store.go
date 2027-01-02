@@ -16,6 +16,7 @@ package signalbridge
 import (
 	"context"
 	"errors"
+	"maps"
 	"path/filepath"
 	"sync"
 	"time"
@@ -220,6 +221,7 @@ func (s *MemoryStateStore) LoadConversation(conversationID string) (*Conversatio
 			cp.InvocationTimestamps[k] = v
 		}
 	}
+	cp.EarlierDeliveredSeqs = maps.Clone(rec.EarlierDeliveredSeqs)
 	return &cp, nil
 }
 

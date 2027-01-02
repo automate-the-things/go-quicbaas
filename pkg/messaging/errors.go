@@ -287,10 +287,11 @@ func (e *ClientNotRegisteredError) Error() string {
 	return "push client not registered: " + e.ClientID
 }
 
-// NewChannelNotFoundError creates a new QBError for channel not found.
+// NewChannelNotFoundError creates a new QBError for channel not found. It
+// carries the shared not-found code, which every transport answers as such.
 func NewChannelNotFoundError(op, channel string) *errors.QBError {
 	return &errors.QBError{
-		Code: ErrCodePushChannelNotFound,
+		Code: errors.ErrNotFound,
 		Op:   op,
 		Err: &ChannelNotFoundError{
 			Channel: channel,
@@ -378,10 +379,11 @@ func NewInvalidCodecError(op, codec string) *errors.QBError {
 	}
 }
 
-// NewSubscriptionNotFoundError creates a new QBError for subscription not found.
+// NewSubscriptionNotFoundError creates a new QBError for subscription not
+// found. It carries the shared not-found code, as NewChannelNotFoundError does.
 func NewSubscriptionNotFoundError(op, subscriptionID string) *errors.QBError {
 	return &errors.QBError{
-		Code: ErrCodePushSubscriptionNotFound,
+		Code: errors.ErrNotFound,
 		Op:   op,
 		Err: &SubscriptionNotFoundError{
 			SubscriptionID: subscriptionID,
