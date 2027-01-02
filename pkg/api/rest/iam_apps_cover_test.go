@@ -64,7 +64,7 @@ func setupAppHandler(t *testing.T) (*IAMHandler, func()) {
 	manager := iam.NewAppManager(iam.NewBackendStorage(newIntrospectMemKV()), tenantMgr,
 		iam.WithGrantorPermissions(rbactest.New(map[string][]string{
 			appsKVReaderRole:   {"kv:read"},
-			appsCredentialRole: {iam.AppCredentialPermission},
+			appsCredentialRole: {iam.AppCredentialUpdatePermission},
 		})))
 
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
