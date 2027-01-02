@@ -55,7 +55,8 @@ var declaredFaults struct {
 // RegisterFaultClass adds class to the ones the engine classifies. It is
 // called from a package init function, so a stored task that carries the class
 // is explained on a node whose module is switched off. A class with a missing
-// part, and a name the engine already knows, are refused.
+// part, and a name the engine already gives a fault or a job failure of its own,
+// are refused.
 func RegisterFaultClass(class FaultClass) error {
 	for _, part := range []struct {
 		name    string
@@ -70,7 +71,7 @@ func RegisterFaultClass(class FaultClass) error {
 			return &FaultClassInvalidError{Name: class.Name, Reason: "it has no " + part.name}
 		}
 	}
-	if engineFaultClass(class.Name) {
+	if engineFaultClass(class.Name) || jobFailureClasses[class.Name] {
 		return &FaultClassInvalidError{Name: class.Name, Reason: "the engine has a class of that name"}
 	}
 	declaredFaults.mu.Lock()

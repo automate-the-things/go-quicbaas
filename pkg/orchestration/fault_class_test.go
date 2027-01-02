@@ -170,3 +170,34 @@ func TestRegisterFaultClass_Refusals(t *testing.T) {
 		})
 	}
 }
+
+// TestRegisterFaultClass_RefusesTheEnginesJobFailureClasses: the engine acts
+// on these names, so a fault declared under one would be charged, dropped or
+// explained as something it is not.
+func TestRegisterFaultClass_RefusesTheEnginesJobFailureClasses(t *testing.T) {
+	for _, name := range []string{
+		JobFailureClassAbandoned, JobFailureClassSuperseded, JobFailureClassStalled, FailureClassHook, FailureClassPanic,
+	} {
+		if !jobFailureClasses[name] {
+			t.Errorf("the engine writes the class %q, and its set does not hold it", name)
+		}
+	}
+	for name := range jobFailureClasses {
+		t.Run(name, func(t *testing.T) {
+			before := len(declaredFaults.classes)
+			t.Cleanup(func() { declaredFaults.classes = declaredFaults.classes[:before] })
+			sentinel := stderrors.New("test: a fault under the engine's name")
+			err := RegisterFaultClass(FaultClass{Name: name, Meaning: "m", Reason: "r", Match: sentinel})
+			var refused *FaultClassInvalidError
+			if !stderrors.As(err, &refused) || refused.Name != name {
+				t.Fatalf("err = %v, want *FaultClassInvalidError for %q", err, name)
+			}
+			if _, ok := DeclaredFault(sentinel); ok {
+				t.Error("the refused class is classified")
+			}
+			if KnownFaultClass(name) {
+				t.Error("the class is known as an environment fault")
+			}
+		})
+	}
+}
