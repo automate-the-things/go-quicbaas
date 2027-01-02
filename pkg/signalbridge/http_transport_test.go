@@ -370,6 +370,47 @@ func TestHTTPTransport_UploadPreKeys_Unreachable(t *testing.T) {
 	}
 }
 
+// TestHTTPTransport_RateLimited_KeepsKind answers every request with a 429:
+// the error each method returns is itself rate_limited, so a caller that
+// reads only the first *Error sees it.
+func TestHTTPTransport_RateLimited_KeepsKind(t *testing.T) {
+	ctx := context.Background()
+	account := SignalAccount{ACI: "a"}
+	tr, _ := newTransport(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	for method, call := range map[string]func() error{
+		"CreateVerificationSession": func() error {
+			_, err := tr.CreateVerificationSession(ctx, "+1")
+			return err
+		},
+		"RequestVerificationCode": func() error { return tr.RequestVerificationCode(ctx, "sid", "sms", "") },
+		"SubmitVerificationCode":  func() error { return tr.SubmitVerificationCode(ctx, "sid", "123456") },
+		"CompleteRegistration": func() error {
+			_, err := tr.CompleteRegistration(ctx, RegistrationRequest{})
+			return err
+		},
+		"UploadPreKeys": func() error { return tr.UploadPreKeys(ctx, account, PreKeyBundleUpload{}) },
+		"PreKeyCount": func() error {
+			_, err := tr.PreKeyCount(ctx, account)
+			return err
+		},
+		"FetchPreKeyBundle": func() error {
+			_, err := tr.FetchPreKeyBundle(ctx, account, "r", 1)
+			return err
+		},
+		"SendEnvelope": func() error {
+			_, err := tr.SendEnvelope(ctx, account, OutboundEnvelope{DestinationACI: "d"})
+			return err
+		},
+		"AckInbound": func() error { return tr.AckInbound(ctx, account, testServerGUID) },
+	} {
+		t.Run(method, func(t *testing.T) {
+			requireTyped(t, call(), "signalbridge.HTTPTransport."+method, ErrKindRateLimited)
+		})
+	}
+}
+
 // TestHTTPTransport_Do_TypedErrors covers each way a request can fail before,
 // during and after the exchange.
 func TestHTTPTransport_Do_TypedErrors(t *testing.T) {
