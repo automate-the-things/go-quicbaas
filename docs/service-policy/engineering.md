@@ -56,6 +56,9 @@ on a node that has no key service as on a member (plan [1686](../plans/1686.md))
   `document-signing`: extended key usage `id-kp-documentSigning` (RFC 9336) and
   no other, common name `policy-signing`, the tenant as the only organizational
   unit.
+- The document is signed as a JWS (RFC 7515), and as a COSE_Sign1 (RFC 9052)
+  for a microcontroller, in the one form go-xkms makes for every policy document
+  of the stack (go-xkms `policy-document-signature`).
 - A served document carries the certificate chain of each key that signed it.
 - The verifier checks the chain to the tenant's anchor it holds, the usage, the
   name, that the organizational unit is the document's tenant, and then the

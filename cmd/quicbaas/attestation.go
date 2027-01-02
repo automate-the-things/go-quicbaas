@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -65,10 +66,16 @@ var (
 	attestationSigFile     string
 	attestationNonceHex    string
 	attestationEventLog    string
+	attestationLaunchLog   string
+	attestationPCRBank     string
 	attestationRefValues   string
 	attestationPCRs        []string
 	attestationCoRIMOutput string
 )
+
+// errEmptyLaunchLog refuses a --launch-log file that holds no entries: it
+// would be appraised as evidence without a log.
+var errEmptyLaunchLog = errors.New("the measurement log has no entries")
 
 // InvalidPCRFlagError reports a --pcr value that is not index=hexdigest.
 type InvalidPCRFlagError struct {
@@ -199,6 +206,8 @@ func newAttestationAppraiseQuoteCommand() *cobra.Command {
 	cmd.Flags().StringVar(&attestationNonceHex, "nonce", "", "Qualifying data the quote must carry, hex")
 	cmd.Flags().StringArrayVar(&attestationPCRs, "pcr", nil, "Quoted PCR value as index=hexdigest (repeatable)")
 	cmd.Flags().StringVar(&attestationEventLog, "event-log", "", "TCG event log file (optional)")
+	cmd.Flags().StringVar(&attestationLaunchLog, "launch-log", "", "Node measurement log file, a JSON array of entries (optional)")
+	cmd.Flags().StringVar(&attestationPCRBank, "pcr-bank", "", "Bank the PCRs were quoted in, such as sha256 (read with --launch-log)")
 	cmd.Flags().StringVar(&attestationRefValues, "reference-values", "", "Name of the stored reference values (required)")
 	return cmd
 }
@@ -339,7 +348,7 @@ func runAttestationAppraiseQuote(cmd *cobra.Command, _ []string) error {
 
 // appraiseQuoteRequestFromFlags reads the evidence files and PCR flags.
 func appraiseQuoteRequestFromFlags() (*quicbaas.AttestationAppraiseQuoteRequest, error) {
-	req := &quicbaas.AttestationAppraiseQuoteRequest{ReferenceValues: attestationRefValues, PCRs: map[uint32][]byte{}}
+	req := &quicbaas.AttestationAppraiseQuoteRequest{ReferenceValues: attestationRefValues, PCRBank: attestationPCRBank, PCRs: map[uint32][]byte{}}
 	var err error
 	if req.AKCertificatePEM, err = readRequiredFile("ak-cert", attestationAKCertFile); err != nil {
 		return nil, err
@@ -352,6 +361,18 @@ func appraiseQuoteRequestFromFlags() (*quicbaas.AttestationAppraiseQuoteRequest,
 	}
 	if req.EventLog, err = readOptionalFile("event-log", attestationEventLog); err != nil {
 		return nil, err
+	}
+	launchLog, err := readOptionalFile("launch-log", attestationLaunchLog)
+	if err != nil {
+		return nil, err
+	}
+	if attestationLaunchLog != "" {
+		if err := json.Unmarshal(launchLog, &req.LaunchLog); err != nil {
+			return nil, &AttestationFileError{Flag: "launch-log", Cause: err}
+		}
+		if len(req.LaunchLog) == 0 {
+			return nil, &AttestationFileError{Flag: "launch-log", Cause: errEmptyLaunchLog}
+		}
 	}
 	if req.Nonce, err = hex.DecodeString(attestationNonceHex); err != nil {
 		return nil, &AttestationFileError{Flag: "nonce", Cause: err}
