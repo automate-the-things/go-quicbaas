@@ -23,6 +23,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 )
 
 // probePorts are the ports the probe tests name: a tcp port and a udp one.
@@ -510,9 +512,9 @@ func wantAdmitRefusal(t *testing.T, err error) {
 // grant issued, and the corrected deploy of the same name succeeds.
 func TestDeploy_LauncherRefusalStoresNothing(t *testing.T) {
 	f, adm := admitFixture(t, false)
-	_, err := f.plane.Deploy(apiCtx(), "acme", f.sign(t, readinessProbed("web")))
+	_, err := f.plane.Deploy(callertest.APIContext(), "acme", f.sign(t, readinessProbed("web")))
 	wantAdmitRefusal(t, err)
-	if _, err := f.plane.Get(apiCtx(), "acme", "web"); !errors.Is(err, ErrNotFound) {
+	if _, err := f.plane.Get(callertest.APIContext(), "acme", "web"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Get after a refused deploy = %v, want ErrNotFound", err)
 	}
 	if got := f.ledger.String(); got != "" {
@@ -537,9 +539,9 @@ func TestReplace_LauncherRefusalKeepsTheService(t *testing.T) {
 	before := f.deploy(t, "web")
 	f.ledger.reset()
 	calls := len(f.launcher.calls)
-	_, err := f.plane.replace(apiCtx(), "acme", f.sign(t, readinessProbed("web")))
+	_, err := f.plane.replace(callertest.APIContext(), "acme", f.sign(t, readinessProbed("web")))
 	wantAdmitRefusal(t, err)
-	after, err := f.plane.Get(apiCtx(), "acme", "web")
+	after, err := f.plane.Get(callertest.APIContext(), "acme", "web")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -563,8 +565,8 @@ func TestSlots_LauncherRefusalWritesNoSlot(t *testing.T) {
 	rel := &Release{Kind: ReleaseService, Version: "2.0.0", Manifest: *readinessProbed("web")}
 	wantAdmitRefusal(t, f.plane.AdmitRelease("acme", rel))
 	calls := len(f.launcher.calls)
-	wantAdmitRefusal(t, f.plane.FillSlot(apiCtx(), 1, "a", rel))
-	svc, err := f.plane.Get(apiCtx(), "acme", "web")
+	wantAdmitRefusal(t, f.plane.FillSlot(callertest.APIContext(), 1, "a", rel))
+	svc, err := f.plane.Get(callertest.APIContext(), "acme", "web")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -591,9 +593,9 @@ func TestDeployJob_LauncherRefusalStoresNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = f.plane.DeployJob(apiCtx(), "acme", sj)
+	_, err = f.plane.DeployJob(callertest.APIContext(), "acme", sj)
 	wantAdmitRefusal(t, err)
-	if _, err := f.plane.GetJob(apiCtx(), "acme", j.Name); !errors.Is(err, ErrNotFound) {
+	if _, err := f.plane.GetJob(callertest.APIContext(), "acme", j.Name); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetJob after a refused deploy = %v, want ErrNotFound", err)
 	}
 	if got := f.ledger.String(); got != "" {

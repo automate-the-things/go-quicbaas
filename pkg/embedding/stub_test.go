@@ -69,6 +69,10 @@ func TestStub_ManagerMethods(t *testing.T) {
 	_, err = m.Embed(ctx, "t")
 	assert.ErrorIs(t, err, ErrVectorNotEnabled)
 
+	_, hit, err := m.EmbedWithCacheStatus(ctx, "t")
+	assert.ErrorIs(t, err, ErrVectorNotEnabled)
+	assert.False(t, hit)
+
 	_, err = m.EmbedBatch(ctx, []string{"t"})
 	assert.ErrorIs(t, err, ErrVectorNotEnabled)
 

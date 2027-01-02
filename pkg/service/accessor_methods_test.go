@@ -202,7 +202,9 @@ func (m *mockMessagingService) WatchChannel(_ context.Context, _ string, _ ...me
 func (m *mockMessagingService) Start(_ context.Context) error { return nil }
 func (m *mockMessagingService) Stop(_ context.Context) error  { return nil }
 func (m *mockMessagingService) IsRunning() bool               { return false }
-func (m *mockMessagingService) GetStats() *messaging.Stats    { return nil }
+func (m *mockMessagingService) GetStats(_ context.Context) (*messaging.Stats, error) {
+	return nil, nil
+}
 
 func TestQuicBaaS_SetMessagingService_SetsService(t *testing.T) {
 	svc := createTestService(t)
