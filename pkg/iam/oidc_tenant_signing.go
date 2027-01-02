@@ -313,15 +313,85 @@ func (r *TenantSigningKeyResolver) heldPublicForKID(ctx context.Context, kid str
 	return nil, false, nil
 }
 
-// PublicForKID returns the public key for kid from the aggregated key set
-// (the global key and every dedicated tenant key). A kid none of them
-// publishes may name a key a peer sharing the backend has just rotated in,
-// so each manager is then asked through its refresh-aware lookup, which
-// re-reads its version record at most once per unknownKIDRefreshInterval;
-// only then is the kid an UnknownKeyIDError.
+// PublicForKID returns the public key for kid from the global key and every
+// dedicated tenant key. A manager that holds the kid first takes its routine,
+// rate-limited refresh, so a key a peer has rotated out of the overlap stops
+// verifying; when that refresh does not end in time the key held answers.
+//
+// A kid none of them holds may name a key a peer sharing the backend has just
+// rotated in, so every manager then starts to re-read its version record, at
+// most once per unknownKIDRefreshInterval, and the first that holds the kid
+// afterwards answers. When none does, the first error of a manager that could
+// not read its stored keys is returned, since the kid may be one of those
+// keys; the kid is an UnknownKeyIDError only when every manager read its keys.
+//
+// All the refreshes together are waited for no longer than one
+// unknownKIDRefreshBound, however many managers there are. A manager still
+// reading then counts as one that could not read its keys, with
+// *UnknownKIDRefreshTimeoutError, and a later one that has read them can
+// still answer. The end of ctx ends the lookup with its error.
 func (r *TenantSigningKeyResolver) PublicForKID(ctx context.Context, kid string) (crypto.PublicKey, error) {
-	if pub := publicForKIDInJWKS(r.JWKS(ctx), kid); pub != nil {
-		return pub, nil
+	bound := unknownKIDRefreshBound
+	waitCtx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	managers := r.builtManagers(waitCtx)
+
+	for _, mgr := range managers {
+		if _, err := mgr.publicForKID(kid); err != nil {
+			continue
+		}
+		if err := mgr.maybeRefresh(waitCtx, signingKeyRefreshInterval); err != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if pub, err := mgr.publicForKID(kid); err == nil {
+			return pub, nil
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	// The unknown-kid refresh reads all the routine one does.
+	flights := make([]*unknownKIDFlight, len(managers))
+	errs := make([]error, len(managers))
+	for i, mgr := range managers {
+		flights[i], errs[i] = mgr.startUnknownKIDRefresh(ctx, bound)
+	}
+	var readErr error
+	for i, mgr := range managers {
+		err := errs[i]
+		if flights[i] != nil {
+			err = mgr.awaitUnknownKIDRefresh(ctx, waitCtx.Done(), bound, flights[i])
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if err == nil {
+			var pub crypto.PublicKey
+			if pub, err = mgr.rereadPublicForKID(ctx, kid); err == nil {
+				return pub, nil
+			}
+		}
+		if readErr == nil && !errors.As(err, new(*UnknownKeyIDError)) {
+			readErr = err
+		}
+	}
+	if readErr != nil {
+		return nil, readErr
+	}
+	return nil, &UnknownKeyIDError{KID: kid}
+}
+
+// builtManagers returns the global manager and every dedicated tenant's,
+// building those not built yet. A tenant whose manager cannot be built is left
+// out, as in JWKS; its issuance still fails closed via ManagerFor.
+func (r *TenantSigningKeyResolver) builtManagers(ctx context.Context) []*SigningKeyManager {
+	if r.settings != nil {
+		if ids, err := r.settings.DedicatedSigningTenants(ctx); err == nil {
+			for _, id := range ids {
+				_, _ = r.managerForDedicated(id)
+			}
+		}
 	}
 	managers := []*SigningKeyManager{r.global}
 	r.managers.Range(func(_, v any) bool {
@@ -330,16 +400,7 @@ func (r *TenantSigningKeyResolver) PublicForKID(ctx context.Context, kid string)
 		}
 		return true
 	})
-	for _, mgr := range managers {
-		pub, err := mgr.PublicForKID(ctx, kid)
-		if err == nil {
-			return pub, nil
-		}
-		if !errors.As(err, new(*UnknownKeyIDError)) {
-			return nil, err
-		}
-	}
-	return nil, &UnknownKeyIDError{KID: kid}
+	return managers
 }
 
 // TenantSigningKeyUnavailableError is returned when a dedicated tenant's signing

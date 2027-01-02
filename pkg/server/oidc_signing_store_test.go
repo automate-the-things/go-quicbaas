@@ -20,10 +20,14 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
@@ -549,4 +553,39 @@ func TestOIDCSigningStore_TenantAdoptsExistingDefaultKey(t *testing.T) {
 	ecPub, ok := pub.(*ecdsa.PublicKey)
 	require.True(t, ok)
 	require.True(t, ecdsa.VerifyASN1(ecPub, digest[:], sig))
+}
+
+// TestInitializeIAMComponents_SigningKeyWarningsReachNodeLog proves the
+// signing key managers of a booted node warn in the node's own log, in the
+// level form its console format has.
+func TestInitializeIAMComponents_SigningKeyWarningsReachNodeLog(t *testing.T) {
+	setupOIDCTestXKMS(t)
+	srv := withTempServer(t)
+	path := filepath.Join(t.TempDir(), "node.log")
+	log, err := logger.New(logger.LogConfig{Level: "info", Format: "console", Output: "file", File: path, NoColor: true})
+	require.NoError(t, err)
+	srv.logger = log
+	require.NoError(t, srv.initStandaloneQRDBNode())
+	t.Cleanup(func() { assert.NoError(t, srv.stopQRDBNode()) })
+	srv.qrdbClient = newNodeBackedShardedClient(srv.qrdbNode)
+	t.Cleanup(func() { iam.SetSigningKeyLogger(oidcSigningBackendName, nil) })
+
+	components, err := srv.initializeIAMComponents()
+	require.NoError(t, err)
+	require.NotNil(t, components.GetOIDCProvider())
+	m, err := newOIDCSigningKeyManager(oidcSigningBackendName)
+	require.NoError(t, err)
+	_, err = m.PublicForKID(context.Background(), "never-issued")
+	require.ErrorAs(t, err, new(*iam.UnknownKeyIDError))
+
+	written, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var refusals []string
+	for line := range strings.Lines(string(written)) {
+		if strings.Contains(line, "refused_kid=never-issued") {
+			refusals = append(refusals, line)
+		}
+	}
+	require.Len(t, refusals, 1)
+	require.Contains(t, refusals[0], "level=WARN")
 }

@@ -446,6 +446,8 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	var signingKeyManager *iam.SigningKeyManager
 	storeType, err := s.oidcSigningStoreType()
 	if err == nil {
+		// The signing key managers log through the node's logger.
+		iam.SetSigningKeyLogger(storeType, s.logger.Slog())
 		signingKeyManager, err = newOIDCSigningKeyManager(storeType)
 	}
 	if err != nil {

@@ -20,6 +20,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -72,6 +73,7 @@ func TestProvisionTenant_UnauthorizedNamesEveryNodesKeys(t *testing.T) {
 	t.Setenv("QUICBAAS_NODE1_URL", url1)
 	t.Setenv("QUICBAAS_NODE2_URL", down)
 	t.Setenv("QUICBAAS_NODE3_URL", url3+"/")
+	t.Setenv("QUICBAAS_NODE4_URL", "")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -128,4 +130,40 @@ func TestWithSigningKeys_StandaloneServerIsAskedAlone(t *testing.T) {
 	require.Len(t, refused.Nodes, 1)
 	require.Equal(t, node, refused.Nodes[0].URL)
 	require.ErrorContains(t, refused.Nodes[0].Err, "decode JWKS")
+}
+
+// TestWithSigningKeys_FourthNodeIsAskedWhenSet proves the optional fourth node
+// is named with its keys when QUICBAAS_NODE4_URL is set, also when it is the
+// node that refused the call, and that only three nodes are asked otherwise.
+func TestWithSigningKeys_FourthNodeIsAskedWhenSet(t *testing.T) {
+	startFakeTenantSetupServer(t, &fakeTenantSetupServer{})
+	node := startSigningKeysNode(t, &signingKeysNode{jwks: `{"keys":[{"kid":"kid-a"}]}`})
+	fourth := startSigningKeysNode(t, &signingKeysNode{jwks: `{"keys":[{"kid":"kid-d"}]}`})
+	for _, name := range []string{"QUICBAAS_NODE1_URL", "QUICBAAS_NODE2_URL", "QUICBAAS_NODE3_URL"} {
+		t.Setenv(name, node)
+	}
+	three := []NodeSigningKeys{
+		{URL: node, KIDs: []string{"kid-a"}},
+		{URL: node, KIDs: []string{"kid-a"}},
+		{URL: node, KIDs: []string{"kid-a"}},
+	}
+	four := append(slices.Clone(three), NodeSigningKeys{URL: fourth, KIDs: []string{"kid-d"}})
+	for name, tc := range map[string]struct {
+		node4, refusing string
+		want            []NodeSigningKeys
+	}{
+		"set":                     {node4: fourth + "/", refusing: node, want: four},
+		"set and refusing":        {node4: fourth, refusing: fourth, want: four},
+		"not set":                 {refusing: node, want: three},
+		"not set, another server": {refusing: fourth, want: four[3:]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("QUICBAAS_NODE4_URL", tc.node4)
+			err := withSigningKeys(context.Background(), tc.refusing, &AuthBadStatusError{URL: tc.refusing, Status: http.StatusUnauthorized})
+			var refused *UnauthorizedError
+			require.ErrorAs(t, err, &refused)
+			require.Equal(t, tc.want, refused.Nodes)
+			require.Len(t, GetRESTEndpoints(), 3)
+		})
+	}
 }
