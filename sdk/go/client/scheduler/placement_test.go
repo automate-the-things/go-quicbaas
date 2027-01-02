@@ -174,6 +174,9 @@ func TestConversions_NilAndEmptyInputs(t *testing.T) {
 	if r := SchedulerStatusFromService(nil, time.Now()); r.Healthy {
 		t.Error("nil status reported healthy")
 	}
+	if HistoryCursor(nil) != "" || HistoryCursor(&HistoryOptions{Cursor: "c"}) != "c" {
+		t.Error("HistoryCursor does not return the options' cursor")
+	}
 	if HistoryLimit(nil) != 0 || HistoryLimit(&HistoryOptions{Limit: 4}) != 4 {
 		t.Error("HistoryLimit")
 	}
