@@ -38,18 +38,29 @@
 - **Deleting, updating or rotating the secret of an application changes one
   tenant only (go-quicbaas#1665).** When two tenants have an application with
   the same client ID, each keeps its own record and its place in the tenant's
-  application list. A delete that cannot be completed answers an error, where
-  it could answer success before; repeat it once the store is healthy. A
-  repeated delete never removes the application of another tenant: until the
-  delete is finished, the client ID stays taken, and another tenant's
+  application list. A delete that names the tenant and cannot be completed
+  answers an error, where it could answer success before; repeat it once the
+  store is healthy. It never touches the application of another tenant. A
+  delete by the client ID alone answers an error only while a repeat is sure to
+  reach the same application. When only an entry of the deleted application may
+  be left, it answers success and the server logs a warning that names the
+  client ID and the tenant; the application no longer authenticates. Do not
+  repeat such a delete by the client ID alone, which can belong to another
+  tenant by then: repeat it with the tenant, which removes the entry. While a
+  marker of the unfinished delete stands under the client ID, another tenant's
   registration of it answers a conflict.
+- **An entry that a delete left does not stop the discard of a self-registered
+  tenant (go-quicbaas#1665).** The discard took such an entry for an
+  application and was refused. It is still refused when an application, or an
+  entry whose application cannot be read, is there.
 - **The secret of an application is stored once (go-quicbaas#1665).** The
   record of the tenant is the only place that holds an application. The entry
   under the client ID alone, which held a copy with the secret before, now only
   names the tenant. A rotation that fails leaves the old secret valid and no
   other, and a deleted application does not authenticate again. A copy that an
   older release wrote is not used for an application that has its record or
-  that its tenant no longer lists, and is removed with the application.
+  that its tenant no longer lists, and is removed with the application. A
+  registration that fails does not make such a copy valid again.
 - **A registration that could not read whose a client ID is fails
   (go-quicbaas#1665).** It answered success before, with an application that
   the client ID alone did not find. It now leaves nothing; repeat it.
@@ -57,7 +68,9 @@
   (go-quicbaas#1665).** An update of the metadata could bring the old secret
   back before. An update, a rotation and a grant of scopes now apply to the
   application as it is stored, and answer a conflict when other writes keep
-  changing it; repeat them then.
+  changing it; repeat them then. An application that is stored only as the copy
+  of an older release cannot be edited: the edit answers not found and changes
+  nothing.
 - **Deleting a tenant deletes its own applications only (go-quicbaas#1665).**
   An application of another tenant with the same client ID stays and still
   authenticates. A delete that the store could not complete answers its error;
