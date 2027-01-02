@@ -78,18 +78,18 @@ func TestNewNotifyChannel_Refuses(t *testing.T) {
 		name string
 		cfg  NotifyChannelConfig
 	}{
-		{"nil sender", NotifyChannelConfig{Targets: []NotifyTarget{opsTarget()}, Authorizer: auth}},
-		{"no targets", NotifyChannelConfig{Sender: &fakeSender{}}},
+		{"nil sender", NotifyChannelConfig{Target: opsTarget(), Authorizer: auth}},
+		{"no target", NotifyChannelConfig{Sender: &fakeSender{}}},
 		{"empty conversation", NotifyChannelConfig{Sender: &fakeSender{}, Authorizer: auth,
-			Targets: []NotifyTarget{{Kind: ConversationDM, SubjectID: "user-1"}}}},
+			Target: NotifyTarget{Kind: ConversationDM, SubjectID: "user-1"}}},
 		{"bad kind", NotifyChannelConfig{Sender: &fakeSender{}, Authorizer: auth,
-			Targets: []NotifyTarget{{ConversationID: "c", Kind: ConversationKind(9), SubjectID: "user-1"}}}},
+			Target: NotifyTarget{ConversationID: "c", Kind: ConversationKind(9), SubjectID: "user-1"}}},
 		{"group target refused", NotifyChannelConfig{Sender: &fakeSender{}, Authorizer: auth,
-			Targets: []NotifyTarget{{ConversationID: "group-ops", Kind: ConversationGroup, SubjectID: "user-1"}}}},
+			Target: NotifyTarget{ConversationID: "group-ops", Kind: ConversationGroup, SubjectID: "user-1"}}},
 		{"dm without subject", NotifyChannelConfig{Sender: &fakeSender{}, Authorizer: auth,
-			Targets: []NotifyTarget{{ConversationID: "aci-1", Kind: ConversationDM}}}},
+			Target: NotifyTarget{ConversationID: "aci-1", Kind: ConversationDM}}},
 		{"dm without authorizer", NotifyChannelConfig{Sender: &fakeSender{},
-			Targets: []NotifyTarget{opsTarget()}}},
+			Target: opsTarget()}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -104,7 +104,7 @@ func TestNewNotifyChannel_Refuses(t *testing.T) {
 func TestNotifyChannel_DeliversThroughSignalClient(t *testing.T) {
 	c, ft, fa := newTestSignalClient(t)
 	c.account = SignalAccount{ACI: "aci", DeviceID: 1, Password: "pw"}
-	ch, err := NewNotifyChannel(NotifyChannelConfig{Sender: c, Targets: []NotifyTarget{opsTarget()}, Authorizer: opsAuthorizer()})
+	ch, err := NewNotifyChannel(NotifyChannelConfig{Sender: c, Target: opsTarget(), Authorizer: opsAuthorizer()})
 	if err != nil {
 		t.Fatalf("NewNotifyChannel: %v", err)
 	}
@@ -125,18 +125,23 @@ func TestNotifyChannel_DeliversThroughSignalClient(t *testing.T) {
 func TestNotifyChannel_DMNeedsAuthorizedSubject(t *testing.T) {
 	sender := &fakeSender{}
 	auth := &fakeAuthorizer{allowed: map[string]bool{"user-allowed": true}}
-	ch, err := NewNotifyChannel(NotifyChannelConfig{
-		Sender:     sender,
-		Authorizer: auth,
-		Targets: []NotifyTarget{
-			{ConversationID: "aci-denied", Kind: ConversationDM, SubjectID: "user-denied"},
-			{ConversationID: "aci-allowed", Kind: ConversationDM, SubjectID: "user-allowed"},
-		},
-	})
-	if err != nil {
-		t.Fatalf("NewNotifyChannel: %v", err)
+	deliver := func(target NotifyTarget) error {
+		t.Helper()
+		ch, err := NewNotifyChannel(NotifyChannelConfig{Sender: sender, Authorizer: auth, Target: target})
+		if err != nil {
+			t.Fatalf("NewNotifyChannel: %v", err)
+		}
+		return ch.Deliver(context.Background(), testNotification())
 	}
-	if err := ch.Deliver(context.Background(), testNotification()); err != nil {
+	err := deliver(NotifyTarget{ConversationID: "aci-denied", Kind: ConversationDM, SubjectID: "user-denied"})
+	var serr *Error
+	if !errors.As(err, &serr) || serr.Kind != ErrKindUnauthorized {
+		t.Fatalf("want *Error unauthorized for a refused subject, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "user-denied") || strings.Contains(err.Error(), "aci-denied") {
+		t.Fatalf("want the subject and not the ACI in the error: %v", err)
+	}
+	if err := deliver(NotifyTarget{ConversationID: "aci-allowed", Kind: ConversationDM, SubjectID: "user-allowed"}); err != nil {
 		t.Fatalf("Deliver: %v", err)
 	}
 	if len(sender.sends) != 1 || sender.sends[0].ConversationID != "aci-allowed" {
@@ -150,7 +155,7 @@ func TestNotifyChannel_AuthorizerErrorFailsClosed(t *testing.T) {
 	ch, err := NewNotifyChannel(NotifyChannelConfig{
 		Sender:     sender,
 		Authorizer: &fakeAuthorizer{err: errAuth},
-		Targets:    []NotifyTarget{{ConversationID: "aci-secret-1", Kind: ConversationDM, SubjectID: "user-1"}},
+		Target:     NotifyTarget{ConversationID: "aci-secret-1", Kind: ConversationDM, SubjectID: "user-1"},
 	})
 	if err != nil {
 		t.Fatalf("NewNotifyChannel: %v", err)
@@ -176,7 +181,7 @@ func TestNotifyChannel_AuthorizerErrorFailsClosed(t *testing.T) {
 
 func TestNotifyChannel_SendFailureIsTransport(t *testing.T) {
 	sender := &fakeSender{failSends: true}
-	ch, err := NewNotifyChannel(NotifyChannelConfig{Sender: sender, Targets: []NotifyTarget{opsTarget()}, Authorizer: opsAuthorizer()})
+	ch, err := NewNotifyChannel(NotifyChannelConfig{Sender: sender, Target: opsTarget(), Authorizer: opsAuthorizer()})
 	if err != nil {
 		t.Fatalf("NewNotifyChannel: %v", err)
 	}
@@ -185,21 +190,31 @@ func TestNotifyChannel_SendFailureIsTransport(t *testing.T) {
 	if !errors.As(err, &serr) || serr.Kind != ErrKindTransport {
 		t.Fatalf("want *Error transport, got %v", err)
 	}
+	if serr.Cause == nil || !strings.Contains(err.Error(), "user-ops") || strings.Contains(err.Error(), "aci-ops") {
+		t.Fatalf("want the cause and the subject, and not the ACI, in the error: %v", err)
+	}
 }
 
 func TestNotifyChannel_IsSecure(t *testing.T) {
-	ch, err := NewNotifyChannel(NotifyChannelConfig{Sender: &fakeSender{}, Targets: []NotifyTarget{opsTarget()}, Authorizer: opsAuthorizer()})
+	ch, err := NewNotifyChannel(NotifyChannelConfig{Sender: &fakeSender{}, Target: opsTarget(), Authorizer: opsAuthorizer()})
 	if err != nil {
 		t.Fatalf("NewNotifyChannel: %v", err)
 	}
 	if !ch.Secure() || ch.Name() != "signal" {
 		t.Fatalf("secure=%v name=%q", ch.Secure(), ch.Name())
 	}
+	named, err := NewNotifyChannel(NotifyChannelConfig{Sender: &fakeSender{}, Name: "signal-2", Target: opsTarget(), Authorizer: opsAuthorizer()})
+	if err != nil {
+		t.Fatalf("NewNotifyChannel: %v", err)
+	}
+	if !named.Secure() || named.Name() != "signal-2" {
+		t.Fatalf("secure=%v name=%q", named.Secure(), named.Name())
+	}
 }
 
 func TestNotifyChannel_WithDispatcherCarriesSensitiveBody(t *testing.T) {
 	sender := &fakeSender{}
-	signal, err := NewNotifyChannel(NotifyChannelConfig{Sender: sender, Targets: []NotifyTarget{opsTarget()}, Authorizer: opsAuthorizer()})
+	signal, err := NewNotifyChannel(NotifyChannelConfig{Sender: sender, Target: opsTarget(), Authorizer: opsAuthorizer()})
 	if err != nil {
 		t.Fatalf("NewNotifyChannel: %v", err)
 	}

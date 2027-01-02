@@ -43,7 +43,7 @@ const nodeAuditMaxScan = 5000
 // qrdb_node.go newQRDBAuditSink) — the ONE audit plane every subsystem in
 // this daemon emits onto (P5.2 of the login-plane plan). There is no parallel logger anywhere in the stack, and no
 // record is lost on restart — the sink itself is the durable, tamper-evident
-// HMAC-chained file logger (or, in embedded/test contexts without a
+// SHA-256 hash-chained file logger (or, in embedded/test contexts without a
 // persistent path, the queryable in-memory ring the sink construction
 // already falls back to).
 //
@@ -116,7 +116,8 @@ func stampAuditEvent(event *AuditEvent) {
 // lists) — so Query walks the chain via cursor chaining (bounded by
 // nodeAuditMaxScan), applies the full AuditFilter server-side after
 // translating each event back, and then applies Offset/Limit to the
-// post-filter result set.
+// post-filter result set. An Offset below zero reads from the start, and a
+// Limit of zero or less reads the default page.
 func (l *NodeAuditLogger) Query(ctx context.Context, filter *AuditFilter) ([]*AuditEvent, int, error) {
 	if filter == nil {
 		filter = &AuditFilter{}
@@ -147,7 +148,7 @@ func (l *NodeAuditLogger) Query(ctx context.Context, filter *AuditFilter) ([]*Au
 	}
 
 	total := len(matched)
-	offset := filter.Offset
+	offset := max(filter.Offset, 0)
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = 100
@@ -155,11 +156,9 @@ func (l *NodeAuditLogger) Query(ctx context.Context, filter *AuditFilter) ([]*Au
 	if offset >= total {
 		return []*AuditEvent{}, total, nil
 	}
-	end := offset + limit
-	if end > total {
-		end = total
-	}
-	return matched[offset:end], total, nil
+	// Bound the limit by what is left, so offset+limit cannot overflow.
+	limit = min(limit, total-offset)
+	return matched[offset : offset+limit], total, nil
 }
 
 // GetEvent retrieves a specific audit event by ID. The node chain has no

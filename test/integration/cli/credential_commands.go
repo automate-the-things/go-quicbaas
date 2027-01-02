@@ -439,8 +439,9 @@ func CredentialVersionsMissingNameCommand() CommandDef {
 // credential delete
 // =============================================================================
 
-// CredentialDeleteCommand returns a command that deletes a credential
-// and all of its historical versions.
+// CredentialDeleteCommand returns a command that deletes a credential.
+// Under the barrier strategy a version still in its grace window outlives
+// the delete; only gc after the window removes it.
 func CredentialDeleteCommand(name string) CommandDef {
 	return CommandDef{
 		Name:          fmt.Sprintf("credential delete %s", name),
@@ -476,6 +477,16 @@ func CredentialGCCommand(name string) CommandDef {
 		ExpectOutput:  []string{"reaped"},
 		Timeout:       10 * time.Second,
 	}
+}
+
+// CredentialGCReapsCommand returns a gc command that must report exactly
+// reaped versions removed. A version past its grace window is unreadable
+// before gc too, so only the count proves that gc removed it.
+func CredentialGCReapsCommand(name string, reaped int) CommandDef {
+	cmd := CredentialGCCommand(name)
+	cmd.Name = fmt.Sprintf("credential gc %s reaps %d", name, reaped)
+	cmd.ExpectOutput = []string{fmt.Sprintf("reaped %d expired version(s)", reaped)}
+	return cmd
 }
 
 // CredentialGCMissingNameCommand returns a gc command missing the
