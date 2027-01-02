@@ -69,7 +69,7 @@ func TestAppWriters_KeepACertificateChangeBetweenReadAndWrite(t *testing.T) {
 		},
 		"rotateAgentCredential": func(t *testing.T, m *AppManager, clientID string) func(*testing.T, *Application, *Application) {
 			var seen []*Application
-			if _, err := m.rotateAgentCredential(context.Background(), clientID, []string{"agent"}, func(app *Application) {
+			if _, err := m.rotateAgentCredential(context.Background(), "tenant-1", clientID, []string{"agent"}, func(app *Application) {
 				seen = append(seen, app)
 			}); err != nil {
 				t.Fatalf("rotateAgentCredential: %v", err)

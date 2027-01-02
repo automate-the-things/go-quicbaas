@@ -351,8 +351,8 @@ func TestHashClientSecret_WrongSecretRejected(t *testing.T) {
 // one costs pbkdf2Iterations. That latency difference tells an unauthenticated
 // caller which client IDs exist and how their secrets are stored.
 //
-// Asserted by counting derivations through the verifySecret seam and checking
-// the work factor of what was compared against, not by stopwatch: a timing
+// Asserted by counting derivations through the deriveKey seam and checking the
+// work factor of each (countDerivations), not by stopwatch: a timing
 // assertion on a shared runner is flaky, and PBKDF2 cost is determined entirely
 // by the iteration count, so this measures the same property deterministically.
 func TestValidateClientSecret_CostsTheSameWhateverTheStoredState(t *testing.T) {
@@ -375,35 +375,13 @@ func TestValidateClientSecret_CostsTheSameWhateverTheStoredState(t *testing.T) {
 		}
 	}
 
-	real := verifySecret
-	t.Cleanup(func() { verifySecret = real })
-
 	for _, clientID := range []string{"app_current", "app_legacy", "app_garbage", "app_empty", "app_does_not_exist"} {
 		t.Run(clientID, func(t *testing.T) {
-			calls := 0
-			var comparedAgainst []string
-			verifySecret = func(stored, secret string) bool {
-				calls++
-				comparedAgainst = append(comparedAgainst, stored)
-				return real(stored, secret)
-			}
-
-			_, _ = store.ValidateClientSecret(ctx, clientID, "sk_guess")
-
+			calls := countDerivations(t, func() {
+				_, _ = store.ValidateClientSecret(ctx, clientID, "sk_guess")
+			})
 			if calls != 1 {
 				t.Fatalf("expected exactly 1 key derivation, got %d", calls)
-			}
-			// Whatever was compared against must carry the accepted work
-			// factor, or this record answers at a different speed than the
-			// others and its state leaks. parseSecretHash succeeding IS that
-			// assertion: it rejects any count other than pbkdf2Iterations
-			// (secret_kdf.go, "iteration count is not the accepted work
-			// factor"), so a separate digest.iterations comparison here could
-			// never fire and only read as coverage it did not provide.
-			for _, stored := range comparedAgainst {
-				if _, err := parseSecretHash(stored); err != nil {
-					t.Fatalf("compared against %q, which is not a digest at the accepted work factor: %v", stored, err)
-				}
 			}
 		})
 	}
@@ -484,26 +462,11 @@ func (f *failingKVStore) Get(context.Context, string) ([]byte, error) { return n
 // authentication — amplifying the incident it is reacting to. Neither case
 // hides anything either, since a backend failure is not a per-client signal.
 func TestBackendStorage_ValidateClientSecret_EqualizesOnlyNotFound(t *testing.T) {
-	real := verifySecret
-	t.Cleanup(func() { verifySecret = real })
-
-	count := func(t *testing.T, run func()) int {
-		t.Helper()
-		calls := 0
-		verifySecret = func(stored, secret string) bool {
-			calls++
-			return real(stored, secret)
-		}
-		run()
-		verifySecret = real
-		return calls
-	}
-
 	outage := &dberrors.QBError{Code: dberrors.ErrInternal, Op: "mock.get"}
 
 	t.Run("not found derives", func(t *testing.T) {
 		store := NewBackendStorage(newMockKVStore())
-		got := count(t, func() {
+		got := countDerivations(t, func() {
 			_, _ = store.ValidateClientSecret(context.Background(), "app_t1_absent", "sk_guess")
 		})
 		if got != 1 {
@@ -516,7 +479,7 @@ func TestBackendStorage_ValidateClientSecret_EqualizesOnlyNotFound(t *testing.T)
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		var err error
-		got := count(t, func() {
+		got := countDerivations(t, func() {
 			_, err = store.ValidateClientSecret(ctx, "app_t1_absent", "sk_guess")
 		})
 		if got != 0 {
@@ -530,7 +493,7 @@ func TestBackendStorage_ValidateClientSecret_EqualizesOnlyNotFound(t *testing.T)
 	t.Run("backend outage does not derive", func(t *testing.T) {
 		store := NewBackendStorage(&failingKVStore{KVStore: newMockKVStore(), err: outage})
 		var err error
-		got := count(t, func() {
+		got := countDerivations(t, func() {
 			_, err = store.ValidateClientSecret(context.Background(), "app_t1_absent", "sk_guess")
 		})
 		if got != 0 {
@@ -557,18 +520,13 @@ func TestMemoryStorage_ValidateClientSecret_CancelledContext(t *testing.T) {
 		t.Fatalf("CreateApp: %v", err)
 	}
 
-	real := verifySecret
-	t.Cleanup(func() { verifySecret = real })
-	calls := 0
-	verifySecret = func(stored, secret string) bool {
-		calls++
-		return real(stored, secret)
-	}
-
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	ok, err := store.ValidateClientSecret(ctx, "app_t1_cancel", "sk_present")
+	var ok bool
+	calls := countDerivations(t, func() {
+		ok, err = store.ValidateClientSecret(ctx, "app_t1_cancel", "sk_present")
+	})
 	if ok {
 		t.Fatal("a cancelled request must not authenticate")
 	}

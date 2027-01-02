@@ -26,6 +26,14 @@ type mockKVStore struct {
 	data map[string][]byte
 }
 
+// swaplessKV is a store with the guarded create and delete but without the
+// guarded swap.
+type swaplessKV struct {
+	interfaces.KVStore
+	tenantCreator
+	linkIndexConditionalDeleter
+}
+
 func newMockKVStore() interfaces.KVStore {
 	return &mockKVStore{
 		data: make(map[string][]byte),
@@ -62,6 +70,17 @@ func (m *mockKVStore) CompareAndDelete(_ context.Context, key string, expected [
 		return false, nil
 	}
 	delete(m.data, key)
+	return true, nil
+}
+
+// CompareAndSwap is the guarded replace the server's stores have: it replaces
+// the value of key only while it holds expected.
+func (m *mockKVStore) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	cur, ok := m.data[key]
+	if !ok || !bytes.Equal(cur, expected) {
+		return false, nil
+	}
+	m.data[key] = bytes.Clone(next)
 	return true, nil
 }
 

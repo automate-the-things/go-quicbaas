@@ -417,8 +417,13 @@ type AppClient interface {
     Delete(ctx context.Context, tenantID, clientID string) error
     List(ctx context.Context, tenantID string) (*ListAppsResponse, error)
     RotateSecret(ctx context.Context, tenantID, clientID string) (*RotateSecretResponse, error)
+    ValidateCredentials(ctx context.Context, tenantID, clientID, clientSecret string) (bool, error)
 }
 ```
+
+`ValidateCredentials` checks a client ID and secret. A wrong secret, an unknown
+client and a client of another tenant all return `false` with no error; an
+error means the check was not made.
 
 ```go
 type AuditClient interface {

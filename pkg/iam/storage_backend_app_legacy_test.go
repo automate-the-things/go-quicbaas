@@ -79,8 +79,8 @@ func TestBackendStorage_LostScopedSwapServesTheCommittedRecord(t *testing.T) {
 	}
 }
 
-// A won replacement brings the legacy copy up to date, and GetApp without a
-// tenant serves the scoped record even when the legacy copy lags behind it.
+// A won replacement leaves only the owner entry under the legacy key, and GetApp
+// without a tenant serves the scoped record even when a stale full copy is there.
 func TestBackendStorage_GetAppServesTheScopedRecordOverTheLegacyCopy(t *testing.T) {
 	ctx := guardCtx()
 	storage := NewBackendStorage(newRoutingTestKV())
@@ -91,8 +91,15 @@ func TestBackendStorage_GetAppServesTheScopedRecordOverTheLegacyCopy(t *testing.
 		t.Fatalf("ReplaceAppIf = (%v, %v), want true", ok, err)
 	}
 	legacy, err := storage.get(ctx, legacyAppKey(plainClientID))
-	if err != nil || string(legacy) != string(mustMarshalApp(t, plainApp("replaced"))) {
-		t.Fatalf("the legacy copy did not follow the replace: %s, %v", legacy, err)
+	if err != nil {
+		t.Fatalf("get legacy: %v", err)
+	}
+	var entry map[string]any
+	if err := json.Unmarshal(legacy, &entry); err != nil {
+		t.Fatalf("decode the legacy value %s: %v", legacy, err)
+	}
+	if len(entry) != 3 || entry["tenant_id"] != guardTenant || entry["client_id"] != plainClientID || entry["owner_entry"] != true {
+		t.Fatalf("the legacy key holds %s, want the owner entry of %s and nothing else", legacy, guardTenant)
 	}
 
 	if err := storage.put(ctx, legacyAppKey(plainClientID), mustMarshalApp(t, plainApp("stale"))); err != nil {

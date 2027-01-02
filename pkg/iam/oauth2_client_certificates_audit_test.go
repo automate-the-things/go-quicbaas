@@ -16,6 +16,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // requireResolvedCertificateRecords requires events to be one attempt record
@@ -142,6 +144,38 @@ func TestClientCertificatesAudit_PendingThenResult(t *testing.T) {
 		}
 		requireResolves(t, events[0], events[1], AuditOutcomeFailure)
 		requireResolves(t, events[2], events[3], AuditOutcomeSuccess)
+	})
+
+	t.Run("update without a record", func(t *testing.T) {
+		t.Parallel()
+		log := &recordingAuditLogger{}
+		kv := newMockKVStore()
+		mgr := NewAppManager(NewBackendStorage(kv), nil, WithAppAuditLogger(log))
+		app, err := mgr.RegisterApp(ctx, "tenant-1", selfSignedOptions(jwksOf(t, validClientCert(t, "old")), ""))
+		if err != nil {
+			t.Fatalf("RegisterApp: %v", err)
+		}
+		log.take()
+		// What an older build stored: the whole application under the client
+		// ID alone, and no record of the tenant.
+		appCtx, record := appTenantContext(ctx, "tenant-1"), appKey("tenant-1", app.ClientID)
+		stored, err := kv.Get(appCtx, record)
+		if err != nil {
+			t.Fatalf("Get the record: %v", err)
+		}
+		putRaw(t, kv, "tenant-1", legacyAppKey(app.ClientID), stored)
+		if err := kv.Delete(appCtx, record); err != nil {
+			t.Fatalf("Delete the record: %v", err)
+		}
+		jwks := jwksOf(t, validClientCert(t, "new"))
+		if _, err := mgr.UpdateAppInTenant(ctx, "tenant-1", app.ClientID, UpdateAppOptions{JWKS: &jwks}); !dberrors.IsNotFound(err) {
+			t.Fatalf("UpdateAppInTenant: err = %v, want not found", err)
+		}
+		events := log.take()
+		requireResolvedCertificateRecords(t, events, AuditOutcomeFailure)
+		if got := events[1].Details["failure"]; got != "the application has no record" {
+			t.Errorf("failure = %v, want that the application has no record", got)
+		}
 	})
 }
 

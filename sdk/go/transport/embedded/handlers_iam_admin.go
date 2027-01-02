@@ -15,10 +15,13 @@ package embedded
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strconv"
 	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/adminlimits"
@@ -179,6 +182,73 @@ func requireSubjectPermission(ctx context.Context, svc service.QuicBaaS, service
 			"subject lacks "+resource+":"+action)
 	}
 	return nil
+}
+
+// requireCallerPermission is requireSubjectPermission for a handler that also
+// serves callers known by their verified identity alone. A bound subject
+// decides, whatever identity stands beside it. Without one, the identity is
+// asked as it stands, in tenantID when that is not empty; one that names no
+// subject is a caller still, and is refused. A call with neither is the
+// program that embeds the server. Every failure refuses the call: a denial as a
+// permission denial, a call that was cancelled or ran out of time with the
+// error of its context, and a decision that could not be made as unavailable,
+// with a text that does not carry the cause.
+func requireCallerPermission(ctx context.Context, svc service.QuicBaaS, tenantID, serviceName, method, resource, action string) error {
+	if _, bound := auth.SubjectFromContext(ctx); bound {
+		return requireSubjectPermission(ctx, svc, serviceName, method, resource, action)
+	}
+	identity := qrdbsdk.IdentityFromContext(ctx)
+	if identity == nil {
+		return nil
+	}
+	if tenantID != "" {
+		ctx = qrdbsdk.ContextWithTenant(ctx, tenantID)
+	}
+	err := askAboutIdentity(ctx, svc, identity, resource, action)
+	if err == nil {
+		return nil
+	}
+	if isIdentityDenial(err) {
+		return NewPermissionDeniedError(serviceName, method,
+			"identity lacks "+resource+":"+action)
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	return &authorizationUnavailableError{service: serviceName, method: method}
+}
+
+// identityDecider is the capability of a service that decides for a verified
+// identity with everything it carries. It is asserted by its method alone, so
+// this module needs no package of the server for it.
+type identityDecider interface {
+	AuthorizeIdentity(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error
+}
+
+// askAboutIdentity returns nil when next decides that identity may perform
+// action on resource in the tenant bound to ctx. An identity that is nil or
+// names no subject is refused and next is not asked. A next that cannot decide
+// for an identity makes the decision unavailable.
+func askAboutIdentity(ctx context.Context, next any, identity *qrdbsdk.Identity, resource, action string) error {
+	if identity == nil || identity.Subject == "" {
+		return &identityRequiredError{}
+	}
+	authorizer, ok := next.(identityDecider)
+	if !ok {
+		return &identityDeciderMissingError{}
+	}
+	return authorizer.AuthorizeIdentity(ctx, identity, resource, action)
+}
+
+// isIdentityDenial reports whether err is the decision that an identity may
+// not act, as opposed to a decision that was not made.
+func isIdentityDenial(err error) bool {
+	var (
+		role     *qrdbsdk.PermissionDeniedError
+		policy   *qrdbsdk.ABACPolicyDeniedError
+		required *identityRequiredError
+	)
+	return errors.As(err, &role) || errors.As(err, &policy) || errors.As(err, &required)
 }
 
 type adminManagerProvider interface {

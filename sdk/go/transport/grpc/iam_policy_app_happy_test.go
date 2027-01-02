@@ -120,6 +120,12 @@ func (f *fakeIAMServer) RotateAppSecret(context.Context, *iampb.RotateAppSecretR
 	}
 	return sampleApp(), nil
 }
+func (f *fakeIAMServer) ValidateAppCredentials(context.Context, *iampb.ValidateAppCredentialsRequest) (*iampb.ValidateAppCredentialsResponse, error) {
+	if err := f.err(); err != nil {
+		return nil, err
+	}
+	return &iampb.ValidateAppCredentialsResponse{Valid: true}, nil
+}
 
 var iamPolicyAppCases = []iamCase{
 	{"CreatePolicy", "quicbaas.IAM.Policy", "Create", map[string]interface{}{"tenant_id": "t1", "request": map[string]interface{}{"name": "p1", "spec_yaml": []byte(sampleSpecYAML)}}},
@@ -136,6 +142,7 @@ var iamPolicyAppCases = []iamCase{
 	{"DeleteApp", "quicbaas.IAM.App", "Delete", map[string]interface{}{"tenant_id": "t1", "client_id": "c1"}},
 	{"ListApps", "quicbaas.IAM.App", "List", map[string]interface{}{"tenant_id": "t1", "request": map[string]interface{}{"page_size": 5}}},
 	{"RotateAppSecret", "quicbaas.IAM.App", "RotateSecret", map[string]interface{}{"tenant_id": "t1", "client_id": "c1"}},
+	{"ValidateAppCredentials", "quicbaas.IAM.App", "ValidateCredentials", map[string]interface{}{"tenant_id": "t1", "client_id": "c1", "client_secret": "s1"}},
 }
 
 func init() {

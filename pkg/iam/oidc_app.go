@@ -120,7 +120,7 @@ func (m *AppManager) RegisterAgentAppRecorded(ctx context.Context, tenantID, com
 
 	clientID := FleetNodeClientID(tenantID, commonName)
 	if _, err := m.storage.GetAppByTenant(ctx, tenantID, clientID); err == nil {
-		return m.rotateAgentCredential(ctx, clientID, opts.Scopes, beforeWrite)
+		return m.rotateAgentCredential(ctx, tenantID, clientID, opts.Scopes, beforeWrite)
 	} else if !dberrors.IsNotFound(err) {
 		return nil, &IAMContextError{Message: "failed to resolve agent application", Cause: err}
 	}
@@ -138,7 +138,7 @@ func (m *AppManager) RegisterAgentAppRecorded(ctx context.Context, tenantID, com
 	// record, whichever layer raised it -- and the response to all of them is
 	// the same: adopt the existing client rather than mint a second one.
 	if errors.Is(err, ErrAlreadyExists) {
-		return m.rotateAgentCredential(ctx, clientID, opts.Scopes, beforeWrite)
+		return m.rotateAgentCredential(ctx, tenantID, clientID, opts.Scopes, beforeWrite)
 	}
 	return nil, err
 }
@@ -153,7 +153,7 @@ func (m *AppManager) RegisterAgentAppRecorded(ctx context.Context, tenantID, com
 // enrolled once could rotate its secret forever and still be refused on every
 // heartbeat (go-quicbaas#653); and a build that narrows the agent grant would
 // leave every existing daemon holding the wider one.
-func (m *AppManager) rotateAgentCredential(ctx context.Context, clientID string, scopes []string, beforeWrite func(*Application)) (*Application, error) {
+func (m *AppManager) rotateAgentCredential(ctx context.Context, tenantID, clientID string, scopes []string, beforeWrite func(*Application)) (*Application, error) {
 	// One secret per call: a try that loses its write sets the same one on
 	// the record it reads again.
 	clientSecret, hashedSecret, err := generateClientSecret()
@@ -161,9 +161,7 @@ func (m *AppManager) rotateAgentCredential(ctx context.Context, clientID string,
 		return nil, &IAMContextError{Message: "failed to generate client secret", Cause: err}
 	}
 
-	app, err := m.replaceAppGuarded(ctx, clientID, func() (*Application, error) {
-		return m.storage.GetApp(ctx, clientID)
-	}, func(app *Application) (bool, error) {
+	app, err := m.replaceAppGuarded(ctx, tenantID, clientID, func(app *Application) (bool, error) {
 		app.ClientSecret = hashedSecret
 		app.Scopes = scopes
 		app.Updated = time.Now()
@@ -355,9 +353,7 @@ func redactAppSecrets(app *Application) *Application {
 // a caller may grant only permissions its own qrdb identity holds, so "update
 // my app" never becomes "grant my app any permission I can name".
 func (m *AppManager) GrantScopes(ctx context.Context, tenantID, clientID string, scopes []string) (*Application, error) {
-	app, err := m.replaceAppGuarded(ctx, clientID, func() (*Application, error) {
-		return m.resolveApp(ctx, tenantID, clientID)
-	}, func(app *Application) (bool, error) {
+	app, err := m.replaceAppGuarded(ctx, tenantID, clientID, func(app *Application) (bool, error) {
 		if !applyScopeGrant(app, scopes) {
 			return false, nil
 		}
@@ -423,17 +419,14 @@ func (m *AppManager) updateApp(ctx context.Context, tenantID, clientID string, o
 		}
 	}
 
-	authorized := false
-	app, err := m.replaceAppGuarded(ctx, clientID, func() (*Application, error) {
-		return m.resolveApp(ctx, tenantID, clientID)
-	}, func(app *Application) (bool, error) {
+	app, err := m.replaceAppGuarded(ctx, tenantID, clientID, func(app *Application) (bool, error) {
 		// The grantor gate runs before any field is applied: a submitted
-		// scope the caller cannot grant refuses the whole update.
-		if opts.Scopes != nil && !authorized {
+		// scope the caller cannot grant refuses the whole update. It runs on
+		// every try, so a role that ended meanwhile grants nothing.
+		if opts.Scopes != nil {
 			if err := m.authorizeScopeGrant(ctx, app.TenantID, app.ClientID, *opts.Scopes); err != nil {
 				return false, err
 			}
-			authorized = true
 		}
 		if err := applyAppUpdate(app, opts, byClient); err != nil {
 			return false, err
@@ -448,25 +441,33 @@ func (m *AppManager) updateApp(ctx context.Context, tenantID, clientID string, o
 }
 
 // replaceAppGuarded is the one writer of a stored application record after
-// its registration. Each try reads the record with lookup, lets change edit a
+// its registration. Each try reads the record (resolveApp), lets change edit a
 // copy of it, and writes that copy under the record's own tenant with
 // ReplaceAppIf, which lands only while the store still holds the record this
 // try read. A try that loses its write to another writer reads again and
 // changes that record, so a change committed meanwhile (a certificate
-// rotation) is kept. change reports whether the copy is to be written; a copy
+// rotation) is kept and a record deleted meanwhile is not found; losing every
+// try is an *AppUpdateConflictError. A write that the store refuses without
+// comparing a record has no record to replace, as for an application that
+// exists only as a full copy of an older build: it is not found, and no repeat
+// is asked for. A later try stays with the tenant the
+// first one found. change therefore runs once a try, makes all its checks on
+// the record it is given, and reports whether the copy is to be written; a copy
 // it leaves unchanged is returned unwritten. The whole record is written, so a
-// store without a conditional replace is refused, never written over.
-func (m *AppManager) replaceAppGuarded(ctx context.Context, clientID string, lookup func() (*Application, error), change func(*Application) (bool, error)) (*Application, error) {
+// store without a conditional replace is refused, never written over. The
+// returned record still carries its credential hashes.
+func (m *AppManager) replaceAppGuarded(ctx context.Context, tenantID, clientID string, change func(*Application) (bool, error)) (*Application, error) {
 	guarded, ok := m.storage.(ConditionalAppStorage)
 	if !ok {
 		return nil, &IAMContextError{Message: "failed to update application", Cause: &guardedDeleteUnsupportedError{op: "iam.app.update"}}
 	}
 
 	for try := 0; try < appUpdateTries; try++ {
-		stored, err := lookup()
+		stored, err := m.resolveApp(ctx, tenantID, clientID)
 		if err != nil {
 			return nil, err
 		}
+		tenantID = stored.TenantID
 		// Fields are changed on a copy, so a store that hands out its own
 		// record is not changed before the guarded write decides.
 		app := cloneApplication(stored)
@@ -483,7 +484,9 @@ func (m *AppManager) replaceAppGuarded(ctx context.Context, clientID string, loo
 			return app, nil
 		}
 
+		compared := false
 		unchanged := func(current *Application) bool {
+			compared = true
 			raw, err := json.Marshal(current)
 			return err == nil && bytes.Equal(raw, read)
 		}
@@ -498,6 +501,10 @@ func (m *AppManager) replaceAppGuarded(ctx context.Context, clientID string, loo
 		if err != nil {
 			m.resolveClientCertificates(ctx, event, AuditOutcomeFailure, "the application was not written")
 			return nil, &IAMContextError{Message: "failed to update application", Cause: err}
+		}
+		if !won && !compared {
+			m.resolveClientCertificates(ctx, event, AuditOutcomeFailure, "the application has no record")
+			return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.app.update"}
 		}
 		if !won {
 			m.resolveClientCertificates(ctx, event, AuditOutcomeFailure, "another change of the application came first")
@@ -709,18 +716,33 @@ func (m *AppManager) DeleteApp(ctx context.Context, clientID string) error {
 	return m.DeleteAppInTenant(ctx, "", clientID)
 }
 
-// DeleteAppInTenant deletes an application, requiring it to belong to tenantID.
-// An empty tenantID falls back to the unscoped delete.
+// DeleteAppInTenant deletes the application tenantID holds under clientID. An
+// application of another tenant is not found, also when it has the same client
+// ID. A store that cannot delete within a tenant is refused. An empty tenantID
+// falls back to the unscoped delete.
 func (m *AppManager) DeleteAppInTenant(ctx context.Context, tenantID, clientID string) error {
+	var err error
 	if tenantID != "" {
-		if _, err := m.storage.GetAppByTenant(ctx, tenantID, clientID); err != nil {
+		err = m.deleteAppInTenant(ctx, tenantID, clientID)
+		if dberrors.IsNotFound(err) {
 			return err
 		}
+	} else {
+		err = m.storage.DeleteApp(ctx, clientID)
 	}
-	if err := m.storage.DeleteApp(ctx, clientID); err != nil {
+	if err != nil {
 		return &IAMContextError{Message: "failed to delete application", Cause: err}
 	}
 	return nil
+}
+
+// deleteAppInTenant asks the store for its tenant-scoped delete.
+func (m *AppManager) deleteAppInTenant(ctx context.Context, tenantID, clientID string) error {
+	deleter, ok := m.storage.(tenantAppDeleter)
+	if !ok {
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.app.delete", Err: &tenantDeleteUnsupportedError{}}
+	}
+	return deleter.DeleteAppByTenant(ctx, tenantID, clientID)
 }
 
 // ListApps lists applications for a tenant.
@@ -755,9 +777,7 @@ func (m *AppManager) RotateSecretInTenant(ctx context.Context, tenantID, clientI
 		return nil, &IAMContextError{Message: "failed to generate client secret", Cause: err}
 	}
 
-	app, err := m.replaceAppGuarded(ctx, clientID, func() (*Application, error) {
-		return m.resolveApp(ctx, tenantID, clientID)
-	}, func(app *Application) (bool, error) {
+	app, err := m.replaceAppGuarded(ctx, tenantID, clientID, func(app *Application) (bool, error) {
 		app.ClientSecret = hashedSecret
 		app.Updated = time.Now()
 		return true, nil
@@ -778,13 +798,13 @@ func (m *AppManager) RotateSecretInTenant(ctx context.Context, tenantID, clientI
 //
 // The secret is checked before the app is read, so an unknown client, a record
 // that does not decode and a known client each pay exactly one derivation, and
-// client ids cannot be told apart by latency. A store outage is reported as an
-// error wrapping clientStoreUnavailableError; every other failure is the one
-// opaque "invalid client credentials".
+// client ids cannot be told apart by latency. A store outage and a failed key
+// derivation are reported as "client authentication unavailable"; every other
+// failure is the one opaque "invalid client credentials".
 func (m *AppManager) ValidateClient(ctx context.Context, clientID, clientSecret string) (*Application, error) {
 	valid, err := m.storage.ValidateClientSecret(ctx, clientID, clientSecret)
 	if err != nil || !valid {
-		if errors.As(err, new(*clientStoreUnavailableError)) {
+		if clientAuthUnavailable(err) {
 			return nil, &IAMContextError{Message: "client authentication unavailable", Cause: err}
 		}
 		return nil, &IAMMessageError{Message: "invalid client credentials"}
@@ -806,6 +826,46 @@ func (m *AppManager) ValidateClientCredentials(ctx context.Context, clientID, cl
 		return false, err
 	}
 	return true, nil
+}
+
+// ValidateClientCredentialsInTenant reports whether clientSecret is the
+// current secret of the client clientID in tenantID. An empty tenantID is
+// refused as invalid input: the caller resolves the tenant, and no client is
+// ever checked in a tenant nobody named.
+//
+// It answers false with no error for a wrong secret, an unknown client, a
+// client of another tenant and a client whose stored record or secret cannot
+// be used, so a caller cannot tell those apart; each costs one derivation, so
+// neither can the latency. An error means the check was not made: the store or
+// the key derivation failed, the context ended or no secret was given. It
+// never names the secret.
+func (m *AppManager) ValidateClientCredentialsInTenant(ctx context.Context, tenantID, clientID, clientSecret string) (bool, error) {
+	if tenantID == "" {
+		return false, dberrors.New(dberrors.ErrInvalidInput, "iam.app.validate_credentials", "tenant_id is required")
+	}
+	ctx = appTenantContext(ctx, tenantID)
+	if err := clientSecretCheckable(ctx, clientSecret); err != nil {
+		return false, clientCheckError(clientID, err)
+	}
+
+	// The secret is compared with the record this read returned: a second read
+	// by client ID could find another tenant's record, or a newer one.
+	app, err := m.storage.GetAppByTenant(ctx, tenantID, clientID)
+	// A caller that left during the read must not buy a derivation, whatever
+	// the read returned: the derivation cannot be cancelled.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return false, clientCheckError(clientID, ctxErr)
+	}
+	valid, reason, err := checkRecordSecret(app, err, clientID, clientSecret)
+	if !valid {
+		if l, ok := m.storage.(clientAuthRefusalLogger); ok {
+			l.logClientAuthRefusal(clientID, tenantID, reason, err)
+		}
+	}
+	if err != nil && !isClientCredentialRefusal(err) {
+		return false, clientCheckError(clientID, err)
+	}
+	return err == nil && valid, nil
 }
 
 // Helper methods
@@ -1078,10 +1138,97 @@ func verifyClientSecret(stored, plaintext string) (bool, error) {
 	// the enumeration channel secret_kdf.go refuses for the work factor, and
 	// collapsing the error text alone does not close it (Codex review of #118).
 	if isLegacySecretHash(stored) {
-		_ = verifySecret(timingEqualizerDigest, plaintext)
+		if err := equalizeSecretCheck(plaintext); err != nil {
+			return false, err
+		}
 		return false, &SecretRotationRequiredError{}
 	}
-	return verifySecret(stored, plaintext), nil
+	return checkSecretHash(stored, plaintext)
+}
+
+// equalizeSecretCheck pays the one derivation a real comparison costs, for a
+// client that has no usable digest. It fails when that derivation fails, as
+// the comparison for a known client does: a client that has a usable digest
+// must not be told from one that has none while the KDF is failing.
+func equalizeSecretCheck(plaintext string) error {
+	_, err := checkSecretHash(timingEqualizerDigest, plaintext)
+	return err
+}
+
+// clientSecretCheckable reports why a presented client secret must not be
+// checked at all. Neither answer depends on stored state, so neither probes
+// for a client ID and neither costs a derivation. The derivation cannot be
+// cancelled, so a caller that has already gone away must not buy one.
+func clientSecretCheckable(ctx context.Context, clientSecret string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if clientSecret == "" {
+		return ErrSecretEmpty
+	}
+	return nil
+}
+
+// clientAuthRefusalLogger is a storage that writes the reason a client
+// authentication was refused to the operator's log. reason is one of the
+// clientAuthReason constants, or empty when the store failed; err is the error
+// of the check, if any.
+type clientAuthRefusalLogger interface {
+	logClientAuthRefusal(clientID, tenantID, reason string, err error)
+}
+
+// checkRecordSecret checks clientSecret against the application record a
+// lookup of clientID returned, app or readErr. It holds every rule on such a
+// record, so the storages, which look a client up by its ID, and the
+// AppManager, which looks it up in a tenant, cannot differ. reason names the
+// refusal for the operator's log.
+//
+// ONLY a genuine not-found and a record that does not decode are equalized: a
+// lookup miss that answered without deriving would leak which client IDs
+// exist, and so would a broken record, so each pays the cost of a real
+// verification. Every other lookup error -- cancellation, deadline, a backend
+// outage -- is returned at once. Deriving for those would burn 600,000
+// uncancellable iterations for a caller that has already left, and during a
+// storage incident it would add that cost to every failing authentication,
+// amplifying the outage it is reacting to. Nor is there anything to hide: a
+// backend failure is not a per-client signal (Codex review of #118).
+//
+// A store outage is returned as clientStoreUnavailableError, so the token
+// endpoint can answer server_error instead of telling the client its
+// credentials are wrong.
+func checkRecordSecret(app *Application, readErr error, clientID, clientSecret string) (valid bool, reason string, err error) {
+	switch {
+	case readErr == nil:
+	case dberrors.IsNotFound(readErr):
+		reason = clientAuthReasonUnknownClient
+	case errors.As(readErr, new(*appRecordCorruptError)):
+		reason = clientAuthReasonRecordCorrupt
+	case errors.Is(readErr, context.Canceled) || errors.Is(readErr, context.DeadlineExceeded):
+		return false, "", readErr
+	default:
+		return false, "", &clientStoreUnavailableError{ClientID: clientID, Cause: readErr}
+	}
+	if readErr != nil {
+		if err := equalizeSecretCheck(clientSecret); err != nil {
+			return false, clientAuthReasonDerivationFailed, err
+		}
+		return false, reason, readErr
+	}
+
+	valid, err = verifyClientSecret(app.ClientSecret, clientSecret)
+	switch {
+	case errors.As(err, new(*secretDerivationError)):
+		return false, clientAuthReasonDerivationFailed, err
+	case err != nil:
+		return false, clientAuthReasonSecretUnusable, err
+	case !valid:
+		return false, clientAuthReasonSecretMismatch, nil
+	// The derivation above ran whatever the method, so a certificate client
+	// answers in the same time as a secret one.
+	case !methodAcceptsSecret(app.TokenEndpointAuthMethod):
+		return false, clientAuthReasonCertificateMethod, nil
+	}
+	return true, "", nil
 }
 
 // StorageOption configures an IAM storage implementation. It is variadic on

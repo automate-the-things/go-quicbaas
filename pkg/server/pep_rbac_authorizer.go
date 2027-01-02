@@ -19,6 +19,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/identityauthz"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
@@ -49,8 +50,11 @@ func newQRDBPEPRBACAuthorizer(s *Server) *qrdbPEPRBACAuthorizer {
 	return &qrdbPEPRBACAuthorizer{server: s}
 }
 
-// Compile-time interface check.
-var _ iam.RBACAuthorizer = (*qrdbPEPRBACAuthorizer)(nil)
+// Compile-time interface checks.
+var (
+	_ iam.RBACAuthorizer       = (*qrdbPEPRBACAuthorizer)(nil)
+	_ identityauthz.Authorizer = (*qrdbPEPRBACAuthorizer)(nil)
+)
 
 // QRDBNodeClientUnavailableError is returned when the embedded qrdb node's
 // client is not yet available (server still composing). RBAC fails closed
@@ -76,6 +80,18 @@ func (a *qrdbPEPRBACAuthorizer) Authorize(ctx context.Context, subject *iam.Subj
 	}
 	identity := subjectToQRDBIdentity(subject)
 	return node.RBAC().Authorize(ctx, identity, resource, action)
+}
+
+// AuthorizeIdentity implements identityauthz.Authorizer with the decision gRPC
+// makes: the node's composed authorizer is asked with the identity as
+// presented and, for a user identity, again with the stored user's current
+// roles and attributes. Before the node exists the call is refused.
+func (a *qrdbPEPRBACAuthorizer) AuthorizeIdentity(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	authz := a.server.capturedNodeAuthorizer()
+	if authz == nil {
+		return &QRDBNodeClientUnavailableError{}
+	}
+	return a.server.authorizeTokenAndStoredUser(ctx, authz, identity, resource, action)
 }
 
 // Labels AllowedBy reports in place of the policy name when the granting

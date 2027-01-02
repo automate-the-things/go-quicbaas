@@ -214,6 +214,30 @@ type AppStorage interface {
 	ValidateClientSecret(ctx context.Context, clientID, clientSecret string) (bool, error)
 }
 
+// tenantAppDeleter is the application store that can delete within a tenant.
+// MemoryStorage and BackendStorage do.
+type tenantAppDeleter interface {
+	// DeleteAppByTenant removes the application tenantID holds under clientID
+	// and nothing of another tenant. It is not found when tenantID holds none.
+	DeleteAppByTenant(ctx context.Context, tenantID, clientID string) error
+}
+
+// Compile-time interface checks.
+var (
+	_ tenantAppDeleter = (*MemoryStorage)(nil)
+	_ tenantAppDeleter = (*BackendStorage)(nil)
+)
+
+// tenantDeleteUnsupportedError reports an application store that cannot
+// delete within a tenant. The delete that looks a client up by its ID alone
+// never takes its place: it could find another tenant's application.
+type tenantDeleteUnsupportedError struct{}
+
+// Error implements the error interface.
+func (e *tenantDeleteUnsupportedError) Error() string {
+	return "iam: the application store cannot delete within a tenant"
+}
+
 // guardedDeleteUnsupportedError reports a store without a guarded write an
 // operation needs: a delete, create or replace that acts only while the key
 // holds what the caller expects. A one-time record is never taken from such a

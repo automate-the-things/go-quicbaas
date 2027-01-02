@@ -1123,6 +1123,21 @@ func (m *MemoryStorage) DeleteApp(ctx context.Context, clientID string) error {
 	return nil
 }
 
+// DeleteAppByTenant removes the application while tenantID owns it, checked
+// and deleted in one hold of the storage lock.
+func (m *MemoryStorage) DeleteAppByTenant(_ context.Context, tenantID, clientID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	app, exists := m.apps[clientID]
+	if !exists || app.TenantID != tenantID {
+		return &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.app.deletebytenant"}
+	}
+
+	delete(m.apps, clientID)
+	return nil
+}
+
 // ReplaceAppIf stores a copy of next over (tenantID, clientID) while owned
 // accepts a copy of the stored record, checked and written in one hold of the
 // storage lock.
@@ -1201,55 +1216,24 @@ func (m *MemoryStorage) ListApps(ctx context.Context, tenantID string, opts List
 }
 
 func (m *MemoryStorage) ValidateClientSecret(ctx context.Context, clientID, clientSecret string) (bool, error) {
-	// Same reason as BackendStorage: the derivations below are not cancellable,
-	// so a departed caller must not buy one. There is no equivalent
-	// classification to make here -- this store's miss is a map lookup, so a
-	// miss really is not-found and nothing else can fail.
-	if err := ctx.Err(); err != nil {
+	if err := clientSecretCheckable(ctx, clientSecret); err != nil {
 		return false, err
 	}
 
-	m.mu.RLock()
-	app, exists := m.apps[clientID]
-	stored, method := "", ""
-	if exists {
-		stored, method = app.ClientSecret, app.TokenEndpointAuthMethod
+	app, err := m.GetApp(ctx, clientID)
+	valid, reason, err := checkRecordSecret(app, err, clientID, clientSecret)
+	if !valid {
+		m.logClientAuthRefusal(clientID, "", reason, err)
 	}
-	m.mu.RUnlock()
+	return valid, err
+}
 
-	// An empty credential is a malformed request rather than a guess, and both
-	// this check and the one it mirrors in BackendStorage are independent of
-	// stored state, so neither can probe for a client ID.
-	if clientSecret == "" {
-		return false, ErrSecretEmpty
+// logClientAuthRefusal implements clientAuthRefusalLogger. This store reports
+// only a secret that must be rotated.
+func (m *MemoryStorage) logClientAuthRefusal(clientID, _, _ string, err error) {
+	if errors.Is(err, ErrSecretRotationRequired) {
+		warnRotationRequired(m.logger, clientID)
 	}
-
-	if !exists {
-		// Pay a derivation before answering: an unknown client ID that returned
-		// immediately would be distinguishable from a known one by latency, which
-		// is the same enumeration channel verifyClientSecret closes for records
-		// with no usable digest.
-		_ = verifySecret(timingEqualizerDigest, clientSecret)
-		return false, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.app.validate"}
-	}
-
-	// Only the current PBKDF2 form is verified. A pre-#37 bcrypt record is
-	// refused with ErrSecretRotationRequired rather than migrated: since the
-	// legacy path no longer authenticates anything, there is no successful
-	// login left to rehash on, and the record is cleared by rotation instead
-	// (owner-ruled 2026-08-25).
-	ok, err := verifyClientSecret(stored, clientSecret)
-	if err != nil {
-		if errors.Is(err, ErrSecretRotationRequired) {
-			warnRotationRequired(m.logger, clientID)
-		}
-		return false, err
-	}
-	// Refused after the derivation, so the method does not change the latency.
-	if ok && !methodAcceptsSecret(method) {
-		return false, nil
-	}
-	return ok, nil
 }
 
 // TokenStorage implementation

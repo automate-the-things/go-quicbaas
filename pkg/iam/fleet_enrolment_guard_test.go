@@ -164,13 +164,9 @@ func TestBackendStorage_ConditionalChangeKeepsACompetingWrite(t *testing.T) {
 			if secret, _ := storedSecret(t, storage, app.ClientID); secret != "competitor" {
 				t.Fatalf("the store holds %q, want the competing write kept", secret)
 			}
-			legacy, err := storage.get(ctx, legacyAppKey(app.ClientID))
-			if err != nil {
-				t.Fatalf("the legacy copy is gone: %v", err)
-			}
-			current, _ := storage.get(ctx, appKey(guardTenant, app.ClientID))
-			if string(legacy) != string(current) {
-				t.Fatal("the legacy copy no longer matches the competing write")
+			legacy, err := storage.readLegacyApp(ctx, "test", app.ClientID)
+			if err != nil || legacy.state != legacyAppOwnerEntry || !legacy.of(guardTenant, app.ClientID) {
+				t.Fatalf("the legacy key = %+v, %v, want the owner entry", legacy, err)
 			}
 		})
 	}
@@ -203,8 +199,9 @@ func TestMemoryStorage_ConditionalChangeKeepsACompetingWrite(t *testing.T) {
 	}
 }
 
-// The legacy copy follows a conditional change; a legacy copy holding other
-// bytes is left as it is.
+// A conditional change leaves the owner entry as it is, so the client ID alone
+// leads to the replaced record; a legacy copy holding other bytes is left as it
+// is.
 func TestBackendStorage_ConditionalChangeFollowsTheLegacyCopy(t *testing.T) {
 	ctx := guardCtx()
 	storage := NewBackendStorage(newRoutingTestKV())
@@ -215,10 +212,11 @@ func TestBackendStorage_ConditionalChangeFollowsTheLegacyCopy(t *testing.T) {
 	if ok, err := storage.ReplaceAppIf(ctx, guardTenant, app.ClientID, holdsSecret("written"), guardApp("restored")); err != nil || !ok {
 		t.Fatalf("ReplaceAppIf = (%v, %v), want true", ok, err)
 	}
-	primary, _ := storage.get(ctx, appKey(guardTenant, app.ClientID))
-	legacy, _ := storage.get(ctx, legacyAppKey(app.ClientID))
-	if string(primary) != string(legacy) {
-		t.Fatal("the legacy copy did not follow the replace")
+	if legacy, err := storage.readLegacyApp(ctx, "test", app.ClientID); err != nil || legacy.state != legacyAppOwnerEntry {
+		t.Fatalf("the legacy key = %+v, %v, want the owner entry", legacy, err)
+	}
+	if found, err := storage.locateLegacyApp(ctx, "test", app.ClientID); err != nil || found.app == nil || found.app.ClientSecret != "restored" {
+		t.Fatalf("the legacy key leads to %+v, %v, want the replaced record", found.app, err)
 	}
 
 	other := []byte(`{"client_id":"someone else's"}`)
@@ -236,23 +234,23 @@ func TestBackendStorage_ConditionalChangeFollowsTheLegacyCopy(t *testing.T) {
 	}
 }
 
-// failingPrimaryDeleteKV fails the first guarded delete of one key.
+// failingPrimaryDeleteKV fails the first two guarded deletes of one key: the
+// removal and its confirmation.
 type failingPrimaryDeleteKV struct {
 	*routingTestKV
-	key    string
-	failed atomic.Bool
+	key   string
+	calls atomic.Int32
 }
 
 func (k *failingPrimaryDeleteKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
-	if key == k.key && k.failed.CompareAndSwap(false, true) {
+	if key == k.key && k.calls.Add(1) <= 2 {
 		return false, errors.New("the store did not answer the delete")
 	}
 	return k.routingTestKV.CompareAndDelete(ctx, key, expected)
 }
 
-// A delete that fails on the primary key, once the legacy copy is gone, and
-// is then repeated leaves neither copy: GetApp never falls back to a legacy
-// record the primary no longer has.
+// A delete that fails on the deletion marker, its last step, leaves no
+// application, and its repeat leaves neither key.
 func TestBackendStorage_RepeatedDeleteAfterAPrimaryFailureLeavesNoCopy(t *testing.T) {
 	ctx := guardCtx()
 	app := guardApp("written")
@@ -264,8 +262,11 @@ func TestBackendStorage_RepeatedDeleteAfterAPrimaryFailureLeavesNoCopy(t *testin
 	if _, err := storage.DeleteAppIf(ctx, guardTenant, app.ClientID, holdsSecret("written")); err == nil {
 		t.Fatal("DeleteAppIf over a failing primary delete returned no error")
 	}
-	if secret, found := storedSecret(t, storage, app.ClientID); !found || secret != "written" {
-		t.Fatalf("after the failed delete the primary = (%q, %v), want it still there", secret, found)
+	if secret, found := storedSecret(t, storage, app.ClientID); found {
+		t.Fatalf("after the failed delete the primary holds %q, want no application", secret)
+	}
+	if record, err := storage.readAppRecord(ctx, guardTenant, app.ClientID); err != nil || record.state != appRecordDeleted {
+		t.Fatalf("after the failed delete the primary = %+v, %v, want the deletion marker", record, err)
 	}
 	if ok, err := storage.DeleteAppIf(ctx, guardTenant, app.ClientID, holdsSecret("written")); err != nil || !ok {
 		t.Fatalf("the repeated DeleteAppIf = (%v, %v), want true", ok, err)
@@ -293,7 +294,7 @@ func TestBackendStorage_RefusesGuardedWritesWithoutTheVerbs(t *testing.T) {
 	inner := newRoutingTestKV()
 	storage := NewBackendStorage(verbsOnlyKV{KVStore: inner})
 	app := guardApp("written")
-	if err := storage.CreateApp(ctx, app); err != nil {
+	if err := NewBackendStorage(inner).CreateApp(ctx, app); err != nil {
 		t.Fatalf("CreateApp: %v", err)
 	}
 	before := inner.shared.keyCount()

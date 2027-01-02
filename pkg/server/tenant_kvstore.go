@@ -395,6 +395,15 @@ func (s *tenantRoutingKVStore) guarded(ctx context.Context) (atomicStore, error)
 	return atomic, nil
 }
 
+// RequireGuardedWrites reports whether the context tenant's store can decide a
+// contested write, with the error a guarded write would end with. The router
+// has the three verbs for every tenant, so a caller that must know before its
+// first step asks here.
+func (s *tenantRoutingKVStore) RequireGuardedWrites(ctx context.Context) error {
+	_, err := s.guarded(ctx)
+	return err
+}
+
 // PutIfAbsent routes a guarded create to the context tenant's store.
 //
 // The tenant stores decide this inside go-qrdb's state machine — a Raft

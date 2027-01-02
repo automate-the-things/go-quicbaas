@@ -423,6 +423,12 @@ func (h *IAMHandler) RotateSecret(w http.ResponseWriter, r *http.Request) {
 }
 
 // ValidateClient handles POST /api/v1/iam/validate-client - Validate OAuth2 client credentials.
+//
+// The body may name the tenant that must own the client; without it that is the
+// caller's own tenant, for the system tenant too. A system caller that names
+// another tenant must be allowed the route's permission there. Every
+// invalid pair answers one 401, whatever the reason; a check that could not be
+// made answers a server error instead.
 func (h *IAMHandler) ValidateClient(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -437,6 +443,7 @@ func (h *IAMHandler) ValidateClient(w http.ResponseWriter, r *http.Request) {
 
 	// Parse request
 	var req struct {
+		TenantID     string `json:"tenant_id"`
 		ClientID     string `json:"client_id"`
 		ClientSecret string `json:"client_secret"`
 	}
@@ -480,12 +487,23 @@ func (h *IAMHandler) ValidateClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ctx, tenantID, ok := h.server.namedTenant(w, r, "rest.IAM", req.TenantID)
+	if !ok {
+		return
+	}
+
 	// Validate client credentials
-	valid, err := mgr.ValidateClientCredentials(ctx, req.ClientID, req.ClientSecret)
-	if err != nil || !valid {
-		// Return 401 for invalid credentials (don't reveal why it failed for security)
+	valid, err := mgr.ValidateClientCredentialsInTenant(ctx, tenantID, req.ClientID, req.ClientSecret)
+	if err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+	if !valid {
+		// Return 401 for invalid credentials (don't reveal why it failed for
+		// security). The invalid_client code is what tells a client this
+		// verdict on the pair from the unauthorized every refused caller gets.
 		RespondIAMError(w, r, http.StatusUnauthorized,
-			NewIAMAPIError(ErrUnauthorized, "invalid client credentials"))
+			NewIAMAPIError(ErrInvalidClient, "invalid client credentials"))
 		return
 	}
 

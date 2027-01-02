@@ -111,6 +111,9 @@
 //	// Rotate client secret
 //	rotated, err := client.App().RotateSecret(ctx, tenantID, app.ClientID)
 //
+//	// Check a client ID and secret
+//	valid, err := client.App().ValidateCredentials(ctx, tenantID, app.ClientID, rotated.ClientSecret)
+//
 // # Session Management
 //
 // Manage user sessions across devices and applications:

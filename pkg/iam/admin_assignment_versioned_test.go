@@ -175,7 +175,7 @@ func TestNewAdminManager_RefusesStoreWithoutConditionalWrites(t *testing.T) {
 	}{
 		"no capability":   {struct{ AdminStorage }{NewMemoryAdminStorage()}, true},
 		"KV with neither": {NewBackendAdminStorage(struct{ interfaces.KVStore }{kv}), true},
-		"KV without swap": {NewBackendAdminStorage(kv), true},
+		"KV without swap": {NewBackendAdminStorage(swaplessKV{kv, kv, kv}), true},
 		"KV without delete": {NewBackendAdminStorage(struct {
 			interfaces.KVStore
 			swapper

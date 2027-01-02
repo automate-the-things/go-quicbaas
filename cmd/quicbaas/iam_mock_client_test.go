@@ -522,6 +522,10 @@ func (m *testMockAppClient) RotateSecret(ctx context.Context, tenantID, clientID
 	return &iam.RotateSecretResponse{ClientID: clientID, ClientSecret: "new_secret_xyz"}, nil
 }
 
+func (m *testMockAppClient) ValidateCredentials(_ context.Context, _, _, _ string) (bool, error) {
+	return true, nil
+}
+
 // testMockAuditClient implements iam.AuditClient for testing.
 type testMockAuditClient struct {
 	QueryFunc       func(ctx context.Context, filter *iam.AuditFilter) (*iam.AuditQueryResponse, error)

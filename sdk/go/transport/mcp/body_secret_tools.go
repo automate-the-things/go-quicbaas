@@ -62,6 +62,9 @@ var bodySecretTools = func() map[string]bool {
 	sdk("quicbaas.IAM.Identity", "LinkIdentity")
 	sdk("quicbaas.IAM.Federation", "CreateProvider", "UpdateProvider", "HandleCallback", "LinkAccount")
 
+	// Applications: the client secret being checked.
+	sdk("quicbaas.IAM.App", "ValidateCredentials")
+
 	// Invites: every call carries the one-time invite token.
 	sdk("quicbaas.IAM.Invite", "GetInvite", "ActivateFIDO2Begin", "ActivateFIDO2Finish", "ActivatePIV")
 

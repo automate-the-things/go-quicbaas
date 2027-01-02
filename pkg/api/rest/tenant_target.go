@@ -65,7 +65,14 @@ func routePermissionFromContext(ctx context.Context) (routePermission, bool) {
 // handleServiceError, or as authorizeTenantLift answers, returns ok=false
 // and leaves r's context unresolved.
 func (s *Server) urlTenant(w http.ResponseWriter, r *http.Request, op, param string) (context.Context, string, bool) {
-	ctx, tenantID, err := tenantctx.AdminTarget(r.Context(), op, chi.URLParam(r, param))
+	return s.namedTenant(w, r, op, chi.URLParam(r, param))
+}
+
+// namedTenant is urlTenant for a route that names its tenant outside the URL.
+// The requested tenant is as caller-supplied as a URL parameter and is
+// resolved by the same rules; empty means the caller's own tenant.
+func (s *Server) namedTenant(w http.ResponseWriter, r *http.Request, op, requested string) (context.Context, string, bool) {
+	ctx, tenantID, err := tenantctx.AdminTarget(r.Context(), op, requested)
 	if err != nil {
 		s.handleServiceError(w, r, err)
 		return nil, "", false

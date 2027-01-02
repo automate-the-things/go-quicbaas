@@ -34,10 +34,11 @@ func (s createOnlyStore) PutIfAbsent(ctx context.Context, key string, value []by
 // The constructor refuses a non-nil store that lacks the guarded verbs with a
 // typed error and no directory, so registration never runs without them.
 func TestNewHomeRealmDirectory_RejectsUnguardedStore(t *testing.T) {
+	mock := newMockKVStore().(*mockKVStore)
 	for name, store := range map[string]interfaces.KVStore{
 		"KVStore only":          kvOnlyStore{KVStore: newHRDStore()},
 		"PutIfAbsent, no swap":  createOnlyStore{KVStore: newHRDStore()},
-		"mock without the swap": newMockKVStore(),
+		"mock without the swap": swaplessKV{mock, mock, mock},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir, err := NewHomeRealmDirectory(store)

@@ -97,6 +97,8 @@ var iamUnaryHandlers = map[string]handlerFunc{
 	"quicbaas.IAM.App/Delete":       handleIAMAppDelete,
 	"quicbaas.IAM.App/RotateSecret": handleIAMAppRotateSecret,
 
+	"quicbaas.IAM.App/ValidateCredentials": handleIAMAppValidateCredentials,
+
 	// Session. RevokeOther is the spelling the gRPC transport also accepts.
 	// Touch stamps server time through SessionManager.UpdateActivity, as the
 	// MCP transport does; the client's Timestamp field is not carried.

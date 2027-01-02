@@ -256,6 +256,8 @@ func (h *iamHandler) handleAppRequest(ctx context.Context, method string, req in
 		return h.handleListApps(ctx, client, req)
 	case "RotateSecret":
 		return h.handleRotateAppSecret(ctx, client, req)
+	case "ValidateCredentials":
+		return h.handleValidateAppCredentials(ctx, client, req)
 	default:
 		return nil, errors.NewUnimplemented("iamHandler.handleAppRequest",
 			"unsupported method: "+method)

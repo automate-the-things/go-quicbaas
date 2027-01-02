@@ -176,6 +176,13 @@ func TestMapIAMToolName(t *testing.T) {
 			expected: "quicbaas_iam_app_rotate_secret",
 			found:    true,
 		},
+		{
+			name:     "App.ValidateCredentials",
+			service:  "quicbaas.IAM.App",
+			method:   "ValidateCredentials",
+			expected: "quicbaas_iam_app_validate_credentials",
+			found:    true,
+		},
 		// Unknown method
 		{
 			name:     "UnknownMethod",
