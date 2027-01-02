@@ -217,8 +217,9 @@ func (cm *CacheManager) Get(ctx context.Context, key string) ([]byte, error) {
 			cm.incrementMetric("l2_hits")
 			cm.logger.WithField("key", key).Debug("L2 cache hit, warming L1")
 
-			// Warm L1 cache with L2 value
-			cm.setL1(key, value)
+			// Warm L1 cache with L2 value, unless a newer value was stored
+			// there while L2 was read
+			cm.l1Cache.addIfAbsent(key, cm.newL1Entry(value))
 			return value, nil
 		}
 
@@ -506,6 +507,11 @@ func (cm *CacheManager) Close() error {
 
 // setL1 stores a value in L1 cache with TTL.
 func (cm *CacheManager) setL1(key string, value []byte) {
+	cm.l1Cache.Add(key, cm.newL1Entry(value))
+}
+
+// newL1Entry returns an entry for value that expires after the L1 TTL.
+func (cm *CacheManager) newL1Entry(value []byte) *Entry {
 	entry := &Entry{
 		Value:    value,
 		CachedAt: time.Now(),
@@ -519,7 +525,7 @@ func (cm *CacheManager) setL1(key string, value []byte) {
 		entry.ExpiresAt = time.Now().Add(ttl)
 	}
 
-	cm.l1Cache.Add(key, entry)
+	return entry
 }
 
 // setL2 synchronously writes to L2 cache.

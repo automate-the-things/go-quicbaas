@@ -89,7 +89,29 @@ func (c *LRUCache) Get(key string) (*Entry, bool) {
 func (c *LRUCache) Add(key string, value *Entry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.store(key, value)
+}
 
+// addIfAbsent stores value and reports true when key has no entry or an
+// expired one. A live entry stays as it is, and so does the order of use. The
+// check and the store happen under one lock, so a value stored in the meantime
+// is never replaced. If the cache is full, it evicts as Add does.
+func (c *LRUCache) addIfAbsent(key string, value *Entry) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if elem, exists := c.items[key]; exists {
+		if entry, ok := elem.Value.(*lruEntry); ok && !entry.value.IsExpired() {
+			return false
+		}
+	}
+	c.store(key, value)
+	return true
+}
+
+// store adds or updates the entry of key and evicts if over capacity.
+// Must be called with lock held.
+func (c *LRUCache) store(key string, value *Entry) {
 	// If key exists, update it
 	if elem, exists := c.items[key]; exists {
 		c.lruList.MoveToFront(elem)
