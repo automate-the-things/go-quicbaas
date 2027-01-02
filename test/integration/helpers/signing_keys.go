@@ -26,9 +26,13 @@ import (
 	"time"
 )
 
-// signingKeysTimeout bounds the JWKS fetches withSigningKeys makes, which run
-// at the same time. It is a var so a test can shorten it.
+// signingKeysTimeout bounds one round of JWKS fetches, which run at the same
+// time. It is a var so a test can shorten it.
 var signingKeysTimeout = 5 * time.Second
+
+// signingKeyPollInterval is the pause between two rounds of
+// WaitForSigningKeyOnEveryNode.
+const signingKeyPollInterval = 250 * time.Millisecond
 
 // NodeSigningKeys is what one node publishes at /.well-known/jwks.json.
 type NodeSigningKeys struct {
@@ -81,16 +85,71 @@ func withSigningKeys(ctx context.Context, baseURL string, err error) error {
 		return err
 	}
 	baseURL = strings.TrimRight(baseURL, "/")
-	urls := GetRESTEndpoints()
-	for i := range urls {
-		urls[i] = strings.TrimRight(urls[i], "/")
-	}
+	urls := nodeBaseURLs()
 	if !slices.Contains(urls, baseURL) {
 		urls = []string{baseURL}
 	}
 
 	// The call may have used up its deadline; the fetches have their own.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), signingKeysTimeout)
+	return &UnauthorizedError{Nodes: fetchSigningKeys(context.WithoutCancel(ctx), urls), Cause: err}
+}
+
+// SigningKeyNotEverywhereError is a signing key that a node of the integration
+// cluster does not publish.
+type SigningKeyNotEverywhereError struct {
+	// KID is the awaited key.
+	KID string
+
+	// Waited is how long the nodes had to publish it.
+	Waited time.Duration
+
+	// Nodes is what every node published last, in node order.
+	Nodes []NodeSigningKeys
+}
+
+func (e *SigningKeyNotEverywhereError) Error() string {
+	var b strings.Builder
+	b.WriteString("signing key " + e.KID + " is not published by every node after " + e.Waited.String())
+	for _, n := range e.Nodes {
+		b.WriteString("\n  " + n.String())
+	}
+	return b.String()
+}
+
+// WaitForSigningKeyOnEveryNode waits until every node of the integration
+// cluster publishes the signing key kid. It starts no round of fetches later
+// than limit, and returns a SigningKeyNotEverywhereError with the keys of each
+// node when the last round still missed the key on one of them.
+func WaitForSigningKeyOnEveryNode(ctx context.Context, kid string, limit time.Duration) error {
+	urls := nodeBaseURLs()
+	start := time.Now()
+	for {
+		nodes := fetchSigningKeys(ctx, urls)
+		if !slices.ContainsFunc(nodes, func(n NodeSigningKeys) bool { return !slices.Contains(n.KIDs, kid) }) {
+			return nil
+		}
+		waited := time.Since(start)
+		if ctx.Err() != nil || waited+signingKeyPollInterval > limit {
+			return &SigningKeyNotEverywhereError{KID: kid, Waited: waited.Round(time.Millisecond), Nodes: nodes}
+		}
+		time.Sleep(signingKeyPollInterval)
+	}
+}
+
+// nodeBaseURLs returns the base URL of every node of the integration cluster,
+// without a trailing slash.
+func nodeBaseURLs() []string {
+	urls := GetRESTEndpoints()
+	for i := range urls {
+		urls[i] = strings.TrimRight(urls[i], "/")
+	}
+	return urls
+}
+
+// fetchSigningKeys returns what each node of urls publishes, in the order of
+// urls. It asks them at the same time, for signingKeysTimeout at most.
+func fetchSigningKeys(ctx context.Context, urls []string) []NodeSigningKeys {
+	ctx, cancel := context.WithTimeout(ctx, signingKeysTimeout)
 	defer cancel()
 	nodes := make([]NodeSigningKeys, len(urls))
 	var wg sync.WaitGroup
@@ -103,7 +162,7 @@ func withSigningKeys(ctx context.Context, baseURL string, err error) error {
 		}()
 	}
 	wg.Wait()
-	return &UnauthorizedError{Nodes: nodes, Cause: err}
+	return nodes
 }
 
 // publishedKIDs returns the key IDs of the JWKS the node at baseURL publishes.
