@@ -291,8 +291,8 @@ func TestReleaseImagesFollowTheToolchain(t *testing.T) {
 		t.Fatal("toolchain.mk has no TRIVY_VERSION")
 	}
 	for name, want := range map[string]string{
-		"TRIVY_IMAGE":    "aquasec/trivy:" + trivy + "@sha256:",
-		"GO_BUILD_IMAGE": "golang:" + toolchainGoVersion(t) + "-bookworm@sha256:",
+		"TRIVY_IMAGE":        "aquasec/trivy:" + trivy + "@sha256:",
+		"GO_TOOLCHAIN_IMAGE": "golang:" + toolchainGoVersion(t) + "-alpine@sha256:",
 	} {
 		if !strings.HasPrefix(env[name], want) {
 			t.Errorf("release.yml %s is %q, want %s<digest>", name, env[name], want)
