@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 )
 
 func TestManifest_ScaleDefaults(t *testing.T) {
@@ -149,13 +150,13 @@ func TestPlane_VerifyRefusesScaleNotYetServed(t *testing.T) {
 			f := newFixture(t)
 			m := validManifest()
 			m.Scale, m.Rollout = tc.scale, tc.ro
-			_, err := f.plane.Deploy(apiCtx(), "acme", f.sign(t, m))
+			_, err := f.plane.Deploy(callertest.APIContext(), "acme", f.sign(t, m))
 			wantErr(t, err, ErrInvalidManifest)
 			var me *ManifestError
 			if !errors.As(err, &me) || me.Field != tc.field {
 				t.Fatalf("Deploy = %v, want a ManifestError on %s", err, tc.field)
 			}
-			if _, err := f.plane.Get(apiCtx(), "acme", m.Name); !errors.Is(err, ErrNotFound) {
+			if _, err := f.plane.Get(callertest.APIContext(), "acme", m.Name); !errors.Is(err, ErrNotFound) {
 				t.Fatalf("Get after a refused deploy = %v, want ErrNotFound", err)
 			}
 			if got := f.launcher.running(); len(got) != 0 {
@@ -164,7 +165,7 @@ func TestPlane_VerifyRefusesScaleNotYetServed(t *testing.T) {
 
 			// A redeploy of a deployed service is refused the same way.
 			f.deploy(t, m.Name)
-			_, err = f.plane.replace(apiCtx(), "acme", f.sign(t, m))
+			_, err = f.plane.replace(callertest.APIContext(), "acme", f.sign(t, m))
 			wantErr(t, err, ErrInvalidManifest)
 			if !errors.As(err, &me) || me.Field != tc.field {
 				t.Fatalf("replace = %v, want a ManifestError on %s", err, tc.field)
@@ -186,7 +187,7 @@ func TestPlane_VerifyRefusesScaleNotYetServed(t *testing.T) {
 			f := newFixture(t)
 			m := validManifest()
 			m.Scale, m.Rollout = tc.scale, tc.ro
-			if _, err := f.plane.Deploy(apiCtx(), "acme", f.sign(t, m)); err != nil {
+			if _, err := f.plane.Deploy(callertest.APIContext(), "acme", f.sign(t, m)); err != nil {
 				t.Fatalf("Deploy: %v", err)
 			}
 		})

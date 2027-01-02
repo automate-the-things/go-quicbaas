@@ -15,6 +15,7 @@ package orchestration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -839,6 +840,14 @@ type SpawnSessionRequest struct {
 	Persistent      bool              `json:"persistent,omitempty"`       // persistent session with context across prompts
 	ExtraArgs       []string          `json:"extra_args,omitempty"`       // Additional CLI args for the agent command
 
+	// ManagedSettings is a Claude Code settings document the session runs
+	// under, set by the engine from the project's policy and never by an API
+	// caller (it has no JSON name). ApplyWorkerSpawnEnvironment hands it to
+	// the CLI as --settings once the backend is known, and only to a backend
+	// that reads Claude Code settings: the flag kills any other CLI at exec.
+	// See ManagedSettingsArgs.
+	ManagedSettings json.RawMessage `json:"-"`
+
 	// Keep marks a session bound to no job as one the operator means to keep,
 	// and is persisted on its record (SessionRecord.Keep). Reconciliation
 	// concludes every other job-less session once it has been quiet past the
@@ -925,8 +934,9 @@ type SpawnSessionRequest struct {
 
 	// prepareCandidate is applied to each Agent a reference resolves to,
 	// after the Agent's own settings: the job envelope's per-backend worker
-	// environment, which cannot be decided before the backend is known.
-	prepareCandidate func(*SpawnSessionRequest)
+	// environment, which cannot be decided before the backend is known. An
+	// error refuses the spawn.
+	prepareCandidate func(*SpawnSessionRequest) error
 
 	// resolvedAgentID is the tenant Agent this request spawns as, set by
 	// forAgent once a reference has resolved. Unexported: the Agent a session

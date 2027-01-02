@@ -29,6 +29,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	xkmsresolver "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/trust/resolver"
 )
@@ -1161,6 +1163,10 @@ func (v *Validator) validateSDLC(cfg *SDLCConfig) {
 		v.addError("sdlc.label_reconcile.forge_interval",
 			"must not be negative; zero takes the default and a negative spacing paces nothing")
 	}
+	if cfg.SecurityScanSweepInterval > SDLCSecurityScanMaxSweepInterval {
+		v.addError("sdlc.security_scan_sweep_interval",
+			"must be at most 24h; a longer one can pass over a whole week's scan. Zero takes the default (1h)")
+	}
 	v.validateSDLCForge(&cfg.Forge)
 	// NEGATIVE IS REFUSED, ZERO IS NOT: zero takes the module's defaults
 	// layer, while a negative value would abandon a parked task's question
@@ -1185,10 +1191,99 @@ func (v *Validator) validateSDLC(cfg *SDLCConfig) {
 			"a single post allowed more than a day is not a deadline; zero takes the default")
 	}
 	v.validateSDLCWorkerImage(&cfg.WorkerImage)
+	v.validateSDLCFirstResponder(&cfg.FirstResponder)
 	// sdlc.inference is not checked here. The module checks it as it starts
 	// (sdlc.Inference.Validate), which is the one place the refusal of a node
 	// with no provider is sdlc.ErrNoInferenceProvider; a check here would
 	// refuse the boot first with a message that carries neither.
+}
+
+// SDLCSecurityScanMaxSweepInterval is the longest accepted interval between
+// two weekly security scan passes. Each week then gets several passes, so one
+// that fails does not cost the week.
+const SDLCSecurityScanMaxSweepInterval = 24 * time.Hour
+
+// SDLCFirstResponderMinInterval mirrors sdlc.MinFirstResponderInterval: the
+// shortest sweep interval the first responder accepts.
+const SDLCFirstResponderMinInterval = 5 * time.Second
+
+// validateSDLCFirstResponder validates the first responder when it is
+// enabled: a sweep interval it accepts, and each tenant named once with
+// somewhere to send its notifications. The secret reference's own shape is
+// checked where it is resolved, at startup, against the one rule every
+// tenant secret reference follows.
+func (v *Validator) validateSDLCFirstResponder(cfg *SDLCFirstResponder) {
+	if !cfg.Enabled {
+		return
+	}
+	if cfg.Interval < 0 || (cfg.Interval > 0 && cfg.Interval < SDLCFirstResponderMinInterval) {
+		v.addError("sdlc.first_responder.interval", "must be at least 5s; zero takes the default (1m)")
+	}
+	if len(cfg.Tenants) == 0 {
+		v.addError("sdlc.first_responder.tenants", "an enabled first responder needs at least one tenant to notify")
+		return
+	}
+	seen := make(map[string]struct{}, len(cfg.Tenants))
+	usesSignal := false
+	for i, tenant := range cfg.Tenants {
+		key := "sdlc.first_responder.tenants[" + strconv.Itoa(i) + "]"
+		id := strings.TrimSpace(tenant.TenantID)
+		if id == "" {
+			v.addError(key+".tenant_id", "is required")
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			v.addError(key+".tenant_id", "names tenant "+id+" a second time")
+		}
+		seen[id] = struct{}{}
+		if strings.TrimSpace(tenant.SlackWebhookSecret) == "" && len(tenant.SignalRecipients) == 0 {
+			v.addError(key, "needs a channel: slack_webhook_secret, signal_recipients, or both")
+		}
+		for j, recipient := range tenant.SignalRecipients {
+			rkey := key + ".signal_recipients[" + strconv.Itoa(j) + "]"
+			if aci := strings.TrimSpace(recipient.ACI); aci == "" {
+				v.addError(rkey+".aci", "is required")
+			} else if !isHyphenatedUUID(aci) {
+				v.addError(rkey+".aci", "must be a Signal account ID (a UUID with hyphens)")
+			}
+			if strings.TrimSpace(recipient.Subject) == "" {
+				v.addError(rkey+".subject", "must name the QuicBaaS user the ACI belongs to")
+			}
+		}
+		if len(tenant.SignalRecipients) > 0 {
+			usesSignal = true
+		}
+	}
+	if usesSignal {
+		v.validateSDLCFirstResponderSignal(&cfg.Signal)
+	}
+}
+
+// isHyphenatedUUID reports whether s is a UUID in its 36-character form with
+// hyphens, the one form of a Signal ACI. uuid.Parse alone also takes a URN, a
+// UUID in braces and one without hyphens. The Signal library's own parser is
+// not used: the Go SDK links this package and must not link that library.
+func isHyphenatedUUID(s string) bool {
+	const hyphenatedLen = 36
+	if len(s) != hyphenatedLen {
+		return false
+	}
+	_, err := uuid.Parse(s)
+	return err == nil
+}
+
+// validateSDLCFirstResponderSignal checks the Signal account a tenant's
+// signal_recipients are sent from.
+func (v *Validator) validateSDLCFirstResponderSignal(cfg *SDLCFirstResponderSignal) {
+	raw := strings.TrimSpace(cfg.GoSignalURL)
+	if raw == "" {
+		v.addError("sdlc.first_responder.signal.go_signal_url", "is required when a tenant lists signal_recipients")
+	} else if u, err := url.Parse(raw); err != nil || u.Scheme != "https" || u.Host == "" {
+		v.addError("sdlc.first_responder.signal.go_signal_url", "must be an https URL")
+	}
+	if strings.TrimSpace(cfg.StatePath) == "" {
+		v.addError("sdlc.first_responder.signal.state_path", "must name the directory of the account registered with `quicbaas signalbridge register`")
+	}
 }
 
 // validateSDLCWorkerImageCredential validates the push credential: a registry

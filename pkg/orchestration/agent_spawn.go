@@ -170,7 +170,12 @@ func (r *SpawnSessionRequest) forAgent(agent Agent) (*SpawnSessionRequest, error
 		candidate.Workspace = r.Workspace.clone()
 	}
 	if r.prepareCandidate != nil {
-		r.prepareCandidate(&candidate)
+		if err := r.prepareCandidate(&candidate); err != nil {
+			if candidate.Workspace != nil {
+				candidate.Workspace.Spec.Wipe()
+			}
+			return nil, err
+		}
 	}
 	candidate.prepareCandidate = nil
 	return &candidate, nil
