@@ -298,10 +298,14 @@ want_run=$(sh "$here/shard_packages.sh" --run cli-2)
 grep -qF -- " -run $want_run example/integration/cli" "$tmp/ran.args" ||
 	fail "cli-2 shard: go test did not carry shard_packages.sh --run cli-2"
 
-# (xviii-b) An iam-N or secrets-N shard runs its package with that shard's
-# -run, like cli-N; a shard of another package's split adds no -run.
-for s in iam-1 iam-2 secrets-1 secrets-2; do
-	pkg=example/integration/${s%-*}
+# (xviii-b) An iam-N shard runs iam, and a core-N shard cluster, with that
+# shard's -run, like cli-N; a shard of another package's split adds no -run,
+# and a package shard (rest2-2 with secrets) none either.
+for s in iam-1 iam-2 core-1 core-2 core-3; do
+	case "$s" in
+	core-*) pkg=example/integration/cluster ;;
+	*) pkg=example/integration/${s%-*} ;;
+	esac
 	run_shard "$s" "" "$pkg" || fail "$s shard: exit $?, want 0"
 	want_run=$(sh "$here/shard_packages.sh" --run "$s")
 	grep -qF -- " -run $want_run $pkg" "$tmp/ran.args" ||
@@ -314,6 +318,12 @@ fi
 run_shard iam-1 "" || fail "iam-1 over cli: exit $?, want 0"
 if grep -qF -- '-run' "$tmp/ran.args"; then
 	fail "iam-1 over cli: a -run flag was passed: '$(cat "$tmp/ran.args")'"
+fi
+run_shard rest2-2 "" example/integration/secrets || fail "rest2-2 over secrets: exit $?, want 0"
+grep -qF -- ' example/integration/secrets' "$tmp/ran.args" ||
+	fail "rest2-2 over secrets: ran '$(cat "$tmp/ran.args")', want the secrets package"
+if grep -qF -- '-run' "$tmp/ran.args"; then
+	fail "rest2-2 over secrets: a -run flag was passed: '$(cat "$tmp/ran.args")'"
 fi
 
 # (xix) Shard rest1-2, and no shard, run the cli package with no -run.

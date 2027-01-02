@@ -231,14 +231,14 @@ for pkg in "$@"; do
 		pkg_kill_timeout=$CLUSTER_PACKAGE_KILL_TIMEOUT
 		;;
 	esac
-	# A file-split shard (cli-N, iam-N, secrets-N) runs only the Test funcs
+	# A file-split shard (cli-N, iam-N, core-N) runs only the Test funcs
 	# of its own files in the package it splits, unless FLAGS already holds
 	# a -run (filter mode, Phase 2b).
 	split=
 	case "${QUICBAAS_TEST_SHARD:-}" in
 	cli-*) split=cli ;;
 	iam-*) split=iam ;;
-	secrets-*) split=secrets ;;
+	core-*) split=cluster ;;
 	esac
 	if [ -n "$split" ] && ! flags_have_run "$flags"; then
 		case "$pkg" in

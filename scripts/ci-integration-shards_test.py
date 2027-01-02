@@ -37,8 +37,8 @@ spec.loader.exec_module(ca)
 
 M = "github.com/jeremyhahn/go-quicbaas"
 CLI = ["cli-1", "cli-2", "cli-3", "cli-4", "cli-5", "cli-6", "cli-7"]
-EVERY = CLI + ["iam-1", "iam-2", "core-1", "core-2", "secrets-1", "secrets-2",
-               "rest1-1", "rest1-2", "rest2-1", "rest2-2", "rest2-3"]
+EVERY = CLI + ["iam-1", "iam-2", "core-1", "core-2", "core-3",
+               "rest1-1", "rest1-2", "rest1-3", "rest2-1", "rest2-2", "rest2-3"]
 
 
 def entry(path, *deps, incomplete="false"):
@@ -81,7 +81,7 @@ class Selection(unittest.TestCase):
         self.assertPick(["cmd/quicbaas/rebalance.go"], CLI + ["iam-1", "iam-2", "rest2-2"])
 
     def test_cluster_tests_select_core(self):
-        self.assertPick(["test/integration/cluster/rebalance_test.go"], ["core-1"])
+        self.assertPick(["test/integration/cluster/rebalance_test.go"], ["core-1", "core-2", "core-3"])
 
     def test_raft_tests_select_rest1(self):
         self.assertPick(["test/integration/raft/leader_election_test.go"], ["rest1-1"])
@@ -96,7 +96,7 @@ class Selection(unittest.TestCase):
             "test/integration/cluster/rebalance_test.go",
             "test/integration/raft/leader_election_test.go",
         ])
-        for s in ("cli-3", "core-1", "rest1-1"):
+        for s in ("cli-3", "core-1", "core-2", "core-3", "rest1-1"):
             self.assertIn(s, got)
 
     # The cli shards split one package by file, but share its TestMain and
@@ -109,10 +109,10 @@ class Selection(unittest.TestCase):
 
     # A package an integration package imports selects its shards.
     def test_a_transitive_import_selects_its_importers(self):
-        self.assertPick(["sdk/go/qrdb.go"], CLI + ["iam-1", "iam-2", "core-1", "rest1-1", "rest2-2"])
+        self.assertPick(["sdk/go/qrdb.go"], CLI + ["iam-1", "iam-2", "core-1", "core-2", "core-3", "rest1-1", "rest2-2"])
 
     def test_testdata_belongs_to_its_package(self):
-        self.assertPick(["sdk/go/testdata/x.json"], CLI + ["iam-1", "iam-2", "core-1", "rest1-1", "rest2-2"])
+        self.assertPick(["sdk/go/testdata/x.json"], CLI + ["iam-1", "iam-2", "core-1", "core-2", "core-3", "rest1-1", "rest2-2"])
 
     def test_a_test_file_of_a_package_no_shard_runs_selects_none(self):
         self.assertPick(["sdk/go/qrdb_test.go"], [])
@@ -265,7 +265,8 @@ class CliTestFile(unittest.TestCase):
     def test_a_cli_test_file_selects_the_cli_shard_that_lists_it(self):
         self.assertPick(["test/integration/cli/backup_test.go"], ["cli-1"])
         self.assertPick(["test/integration/cli/barrier_test.go"], ["cli-6"])
-        self.assertPick(["test/integration/cli/backup_test.go", "test/integration/cluster/a_test.go"], ["cli-1", "core-1"])
+        self.assertPick(["test/integration/cli/backup_test.go", "test/integration/cluster/a_test.go"],
+                        ["cli-1", "core-1", "core-2", "core-3"])
 
     def test_a_cli_test_file_another_file_calls_selects_every_cli_shard(self):
         self.assertPick(["test/integration/cli/cache_test.go"], CLI)
@@ -302,7 +303,7 @@ class CommandLine(unittest.TestCase):
             with open(g, "w") as f:
                 f.write(graph())
             p = self.run_script("integration", "--files", files, "--graph", g)
-        self.assertEqual((p.returncode, p.stdout), (0, "core-1\nrest1-1\n"), p.stderr)
+        self.assertEqual((p.returncode, p.stdout), (0, "core-1\ncore-2\ncore-3\nrest1-1\n"), p.stderr)
 
     def test_an_unreadable_diff_selects_every_shard(self):
         p = self.run_script("integration", "--files", "/nonexistent/files", "--graph", "/nonexistent/graph")
