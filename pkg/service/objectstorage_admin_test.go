@@ -17,6 +17,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -938,6 +939,30 @@ func TestGetStorageStats_WithBackendDetails(t *testing.T) {
 	assert.NotNil(t, resp.BackendStats)
 	assert.Len(t, resp.BackendStats, 1)
 	assert.Equal(t, "test-backend", resp.BackendStats[0].Name)
+}
+
+// A request without options answers empty breakdowns, which go out as [] and
+// not as null.
+func TestGetStorageStats_DefaultRequestHasEmptyBreakdowns(t *testing.T) {
+	svc, _, backendMgr := createTestAdminService(t)
+	ctx := tenantctx.WithSystem(context.Background())
+
+	backendMgr.AddBackend("test-backend", nil, &catalog.BackendConfig{
+		Type:    "local",
+		Enabled: true,
+		Tier:    catalog.TierHot,
+	})
+
+	resp, err := svc.GetStorageStats(ctx, &GetStorageStatsRequest{})
+	require.NoError(t, err)
+	require.Equal(t, int32(1), resp.TotalBackends)
+
+	raw, err := json.Marshal(resp)
+	require.NoError(t, err)
+	var reply map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &reply))
+	assert.Equal(t, "[]", string(reply["backend_stats"]))
+	assert.Equal(t, "[]", string(reply["tenant_stats"]))
 }
 
 func TestGetStorageStats_ServiceClosed(t *testing.T) {
