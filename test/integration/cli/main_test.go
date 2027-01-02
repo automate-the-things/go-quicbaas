@@ -19,11 +19,14 @@ import (
 	"fmt"
 	"os"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
 // TestMain runs the package's tests, then deletes the shared fixture tenants
-// they provisioned, once, at package end. A failed deletion fails a run whose
-// tests passed.
+// they provisioned and the Security Officer fixture the cache-clear cases
+// enrolled, once, at package end. A failed deletion fails a run whose tests
+// passed.
 func TestMain(m *testing.M) {
 	code := m.Run()
 	if err := DeleteFixtureTenants(); err != nil {
@@ -32,5 +35,9 @@ func TestMain(m *testing.M) {
 			code = 1
 		}
 	}
-	os.Exit(code)
+	soErr := helpers.ReleaseSecurityOfficer()
+	if soErr != nil {
+		fmt.Fprintln(os.Stderr, soErr)
+	}
+	os.Exit(helpers.ExitCodeAfterSecurityOfficerRelease(code, soErr))
 }

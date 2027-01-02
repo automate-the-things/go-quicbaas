@@ -14,139 +14,64 @@
 package benchmark
 
 import (
-	"context"
 	"fmt"
-	"sync"
-	"sync/atomic"
+	"math"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
+
+// concurrentValueSize is the size, in bytes, of each value of the concurrent
+// benchmarks.
+const concurrentValueSize = 1024
 
 // BenchmarkConcurrentReads measures read scalability with multiple clients.
 func BenchmarkConcurrentReads(b *testing.B) {
-	concurrencyLevels := []int{1, 10, 50, 100, 500, 1000}
+	const numKeys = 10000
+	s := startEmbeddedServer(b)
+	s.populate(b, 0, numKeys, generateTestData(concurrentValueSize))
 
-	for _, concurrency := range concurrencyLevels {
+	for _, concurrency := range []int{1, 10, 50, 100, 500, 1000} {
 		b.Run(fmt.Sprintf("Clients-%d", concurrency), func(b *testing.B) {
-			benchmarkConcurrentReads(b, concurrency)
+			run := runWorkers(b, concurrency, concurrentValueSize, func(_, i int) error {
+				_, err := s.get(b.Context(), uint64(i%numKeys))
+				return err
+			})
+			run.reportThroughput(b)
+			run.reportLatency(b)
+			b.ReportMetric(float64(concurrency), "concurrency")
 		})
 	}
-}
-
-func benchmarkConcurrentReads(b *testing.B, concurrency int) {
-	_ = setupBenchmarkServer(b) // TODO: use server
-	ctx := context.Background()
-
-	// Pre-populate database
-	numKeys := 10000
-	testData := generateTestData(1024)
-
-	for i := 0; i < numKeys; i++ {
-		key := fmt.Sprintf("bench-concurrent-read-%d", i)
-		// TODO: Implement Put operation
-		_ = key
-		_ = testData
-		_ = ctx
-	}
-
-	runner := NewConcurrentRunner(concurrency, b.N/concurrency)
-	tracker := NewThroughputTracker()
-	latencyTracker := NewLatencyTracker()
-
-	b.ResetTimer()
-
-	err := runner.Run(func(workerID, iteration int) error {
-		keyIdx := (workerID*10000 + iteration) % numKeys
-		key := fmt.Sprintf("bench-concurrent-read-%d", keyIdx)
-
-		start := time.Now()
-
-		// TODO: Implement Get operation
-		_ = key
-		_ = ctx
-
-		latency := time.Since(start)
-		latencyTracker.Record(latency)
-		tracker.RecordOp(1024, true)
-		return nil
-	})
-
-	b.StopTimer()
-
-	if err != nil {
-		b.Fatalf("concurrent execution failed: %v", err)
-	}
-
-	stats := tracker.GetStats()
-	latencyStats := latencyTracker.GetStats()
-
-	reportThroughputStats(b, stats)
-	reportLatencyStats(b, latencyStats)
-
-	// Calculate scalability metric
-	b.ReportMetric(float64(concurrency), "concurrency")
-	b.Logf("Concurrent reads (%d clients): %.2f ops/sec, P99: %v",
-		concurrency, stats.OpsPerSec, latencyStats.P99)
 }
 
 // BenchmarkConcurrentWrites measures write scalability with multiple clients.
+// Each write stores a new key.
 func BenchmarkConcurrentWrites(b *testing.B) {
-	concurrencyLevels := []int{1, 10, 50, 100, 500}
+	s := startEmbeddedServer(b)
+	testData := generateTestData(concurrentValueSize)
 
-	for _, concurrency := range concurrencyLevels {
+	for _, concurrency := range []int{1, 10, 50, 100, 500} {
 		b.Run(fmt.Sprintf("Clients-%d", concurrency), func(b *testing.B) {
-			benchmarkConcurrentWrites(b, concurrency)
+			first := s.newKeys(b.N)
+			run := runWorkers(b, concurrency, concurrentValueSize, func(_, i int) error {
+				return s.put(b.Context(), first+uint64(i), testData)
+			})
+			run.reportThroughput(b)
+			run.reportLatency(b)
+			b.ReportMetric(float64(concurrency), "concurrency")
 		})
 	}
 }
 
-func benchmarkConcurrentWrites(b *testing.B, concurrency int) {
-	_ = setupBenchmarkServer(b) // TODO: use server
-	ctx := context.Background()
-
-	testData := generateTestData(1024)
-	runner := NewConcurrentRunner(concurrency, b.N/concurrency)
-	tracker := NewThroughputTracker()
-	latencyTracker := NewLatencyTracker()
-
-	b.ResetTimer()
-
-	err := runner.Run(func(workerID, iteration int) error {
-		key := fmt.Sprintf("bench-concurrent-write-%d-%d", workerID, iteration)
-
-		start := time.Now()
-
-		// TODO: Implement Put operation
-		_ = key
-		_ = testData
-		_ = ctx
-
-		latency := time.Since(start)
-		latencyTracker.Record(latency)
-		tracker.RecordOp(len(testData), true)
-		return nil
-	})
-
-	b.StopTimer()
-
-	if err != nil {
-		b.Fatalf("concurrent execution failed: %v", err)
-	}
-
-	stats := tracker.GetStats()
-	latencyStats := latencyTracker.GetStats()
-
-	reportThroughputStats(b, stats)
-	reportLatencyStats(b, latencyStats)
-
-	b.ReportMetric(float64(concurrency), "concurrency")
-	b.Logf("Concurrent writes (%d clients): %.2f ops/sec, P99: %v",
-		concurrency, stats.OpsPerSec, latencyStats.P99)
-}
-
-// BenchmarkConcurrentMixed measures mixed read/write scalability.
+// BenchmarkConcurrentMixed measures reads and writes at the same time.
 func BenchmarkConcurrentMixed(b *testing.B) {
-	configurations := []struct {
+	const numKeys = 10000
+	s := startEmbeddedServer(b)
+	testData := generateTestData(concurrentValueSize)
+	s.populate(b, 0, numKeys, testData)
+
+	for _, config := range []struct {
 		concurrency int
 		readPct     int
 	}{
@@ -156,426 +81,228 @@ func BenchmarkConcurrentMixed(b *testing.B) {
 		{10, 90},
 		{50, 90},
 		{100, 90},
-	}
-
-	for _, config := range configurations {
+	} {
 		b.Run(fmt.Sprintf("C%d-R%d", config.concurrency, config.readPct), func(b *testing.B) {
-			benchmarkConcurrentMixed(b, config.concurrency, config.readPct)
+			first := s.newKeys(b.N)
+			run := runWorkers(b, config.concurrency, concurrentValueSize, func(worker, i int) error {
+				// The workers start at different points of the pattern, so
+				// reads and writes overlap from the start.
+				if (worker*37+i/config.concurrency)%100 < config.readPct {
+					_, err := s.get(b.Context(), uint64(i%numKeys))
+					return err
+				}
+				return s.put(b.Context(), first+uint64(i), testData)
+			})
+			run.reportThroughput(b)
+			b.ReportMetric(float64(config.concurrency), "concurrency")
 		})
 	}
 }
 
-func benchmarkConcurrentMixed(b *testing.B, concurrency, readPercentage int) {
-	_ = setupBenchmarkServer(b) // TODO: use server
-	ctx := context.Background()
-
-	// Pre-populate database
-	numKeys := 10000
-	testData := generateTestData(1024)
-
-	for i := 0; i < numKeys; i++ {
-		key := fmt.Sprintf("bench-mixed-%d", i)
-		// TODO: Implement Put operation
-		_ = key
-		_ = testData
-		_ = ctx
-	}
-
-	runner := NewConcurrentRunner(concurrency, b.N/concurrency)
-	tracker := NewThroughputTracker()
-	var readCount, writeCount atomic.Int64
-
-	b.ResetTimer()
-
-	err := runner.Run(func(workerID, iteration int) error {
-		isRead := (iteration % 100) < readPercentage
-
-		if isRead {
-			keyIdx := (workerID*10000 + iteration) % numKeys
-			key := fmt.Sprintf("bench-mixed-%d", keyIdx)
-
-			// TODO: Implement Get operation
-			_ = key
-			_ = ctx
-
-			readCount.Add(1)
-		} else {
-			key := fmt.Sprintf("bench-mixed-write-%d-%d", workerID, iteration)
-
-			// TODO: Implement Put operation
-			_ = key
-			_ = testData
-			_ = ctx
-
-			writeCount.Add(1)
-		}
-
-		tracker.RecordOp(1024, true)
-		return nil
-	})
-
-	b.StopTimer()
-
-	if err != nil {
-		b.Fatalf("concurrent execution failed: %v", err)
-	}
-
-	stats := tracker.GetStats()
-	reportThroughputStats(b, stats)
-
-	b.ReportMetric(float64(concurrency), "concurrency")
-	b.ReportMetric(float64(readCount.Load()), "reads")
-	b.ReportMetric(float64(writeCount.Load()), "writes")
-}
-
-// BenchmarkScalability measures throughput scaling with client count.
+// BenchmarkScalability measures how the read throughput grows with the number
+// of clients. The scale factor and the efficiency compare a client count with
+// one client, so they are reported only when the run includes C1.
 func BenchmarkScalability(b *testing.B) {
-	_ = setupBenchmarkServer(b) // TODO: use server
-	ctx := context.Background()
+	const numKeys = 10000
+	s := startEmbeddedServer(b)
+	s.populate(b, 0, numKeys, generateTestData(concurrentValueSize))
 
-	// Pre-populate database
-	numKeys := 10000
-	testData := generateTestData(1024)
-
-	for i := 0; i < numKeys; i++ {
-		key := fmt.Sprintf("bench-scale-%d", i)
-		// TODO: Implement Put operation
-		_ = key
-		_ = testData
-		_ = ctx
-	}
-
-	concurrencyLevels := []int{1, 2, 4, 8, 16, 32, 64, 128}
 	baselineOps := 0.0
-
-	for _, concurrency := range concurrencyLevels {
+	for _, concurrency := range []int{1, 2, 4, 8, 16, 32, 64, 128} {
 		b.Run(fmt.Sprintf("C%d", concurrency), func(b *testing.B) {
-			runner := NewConcurrentRunner(concurrency, b.N/concurrency)
-			tracker := NewThroughputTracker()
-
-			b.ResetTimer()
-
-			err := runner.Run(func(workerID, iteration int) error {
-				keyIdx := (workerID*10000 + iteration) % numKeys
-				key := fmt.Sprintf("bench-scale-%d", keyIdx)
-
-				// TODO: Implement Get operation
-				_ = key
-				_ = ctx
-
-				tracker.RecordOp(1024, true)
-				return nil
+			run := runWorkers(b, concurrency, concurrentValueSize, func(_, i int) error {
+				_, err := s.get(b.Context(), uint64(i%numKeys))
+				return err
 			})
+			run.reportThroughput(b)
 
-			b.StopTimer()
-
-			if err != nil {
-				b.Fatalf("concurrent execution failed: %v", err)
-			}
-
-			stats := tracker.GetStats()
-			reportThroughputStats(b, stats)
-
-			// Calculate scalability factor
 			if concurrency == 1 {
-				baselineOps = stats.OpsPerSec
+				baselineOps = run.throughput.OpsPerSec
 			}
-			scaleFactor := stats.OpsPerSec / baselineOps
-			efficiency := scaleFactor / float64(concurrency) * 100
-
-			b.ReportMetric(scaleFactor, "scale-factor")
-			b.ReportMetric(efficiency, "efficiency-%")
-
-			b.Logf("Concurrency %d: %.2f ops/sec, %.2fx scaling, %.1f%% efficiency",
-				concurrency, stats.OpsPerSec, scaleFactor, efficiency)
+			if baselineOps > 0 {
+				scaleFactor := run.throughput.OpsPerSec / baselineOps
+				b.ReportMetric(scaleFactor, "scale-factor")
+				b.ReportMetric(scaleFactor/float64(concurrency)*100, "efficiency-%")
+			}
 		})
 	}
 }
 
-// BenchmarkContentionLevels measures performance under different contention levels.
+// BenchmarkContentionLevels measures 100 clients that overwrite keys of a key
+// space that gets smaller: the fewer keys, the more writes of the same key
+// overlap.
 func BenchmarkContentionLevels(b *testing.B) {
-	contentionLevels := []struct {
-		name        string
-		keySpace    int
-		concurrency int
+	const (
+		concurrency = 100
+		maxKeySpace = 100000
+	)
+	s := startEmbeddedServer(b)
+	testData := generateTestData(concurrentValueSize)
+	s.populate(b, 0, maxKeySpace, testData)
+
+	for _, level := range []struct {
+		name     string
+		keySpace int
 	}{
-		{"NoContention", 100000, 100},
-		{"LowContention", 10000, 100},
-		{"MediumContention", 1000, 100},
-		{"HighContention", 100, 100},
-		{"ExtremeContention", 10, 100},
-	}
-
-	for _, level := range contentionLevels {
+		{"NoContention", maxKeySpace},
+		{"LowContention", 10000},
+		{"MediumContention", 1000},
+		{"HighContention", 100},
+		{"ExtremeContention", 10},
+	} {
 		b.Run(level.name, func(b *testing.B) {
-			benchmarkContentionLevel(b, level.keySpace, level.concurrency)
-		})
-	}
-}
-
-func benchmarkContentionLevel(b *testing.B, keySpace, concurrency int) {
-	_ = setupBenchmarkServer(b) // TODO: use server
-	ctx := context.Background()
-
-	// Pre-populate key space
-	testData := generateTestData(1024)
-	for i := 0; i < keySpace; i++ {
-		key := fmt.Sprintf("bench-contention-%d", i)
-		// TODO: Implement Put operation
-		_ = key
-		_ = testData
-		_ = ctx
-	}
-
-	runner := NewConcurrentRunner(concurrency, b.N/concurrency)
-	tracker := NewThroughputTracker()
-	latencyTracker := NewLatencyTracker()
-	var conflicts atomic.Int64
-
-	b.ResetTimer()
-
-	err := runner.Run(func(workerID, iteration int) error {
-		keyIdx := (workerID*iteration + iteration) % keySpace
-		key := fmt.Sprintf("bench-contention-%d", keyIdx)
-
-		start := time.Now()
-
-		// TODO: Implement Put operation with optimistic locking
-		// Track conflicts
-		_ = key
-		_ = testData
-		_ = ctx
-
-		latency := time.Since(start)
-		latencyTracker.Record(latency)
-		tracker.RecordOp(len(testData), true)
-		return nil
-	})
-
-	b.StopTimer()
-
-	if err != nil {
-		b.Fatalf("concurrent execution failed: %v", err)
-	}
-
-	stats := tracker.GetStats()
-	latencyStats := latencyTracker.GetStats()
-
-	reportThroughputStats(b, stats)
-	reportLatencyStats(b, latencyStats)
-
-	conflictRate := float64(conflicts.Load()) / float64(b.N) * 100
-	b.ReportMetric(float64(conflicts.Load()), "conflicts")
-	b.ReportMetric(conflictRate, "conflict-rate-%")
-
-	b.Logf("Key space: %d, Conflicts: %d (%.2f%%)",
-		keySpace, conflicts.Load(), conflictRate)
-}
-
-// BenchmarkLockContention measures lock contention impact.
-func BenchmarkLockContention(b *testing.B) {
-	_ = setupBenchmarkServer(b) // TODO: use server
-	ctx := context.Background()
-
-	// Use small key space to force contention
-	numKeys := 10
-	testData := generateTestData(1024)
-
-	for i := 0; i < numKeys; i++ {
-		key := fmt.Sprintf("bench-lock-%d", i)
-		// TODO: Implement Put operation
-		_ = key
-		_ = testData
-		_ = ctx
-	}
-
-	concurrencyLevels := []int{1, 10, 50, 100}
-
-	for _, concurrency := range concurrencyLevels {
-		b.Run(fmt.Sprintf("C%d", concurrency), func(b *testing.B) {
-			runner := NewConcurrentRunner(concurrency, b.N/concurrency)
-			latencyTracker := NewLatencyTracker()
-
-			b.ResetTimer()
-
-			err := runner.Run(func(workerID, iteration int) error {
-				keyIdx := iteration % numKeys
-				key := fmt.Sprintf("bench-lock-%d", keyIdx)
-
-				start := time.Now()
-
-				// TODO: Implement Put operation (forces lock contention)
-				_ = key
-				_ = testData
-				_ = ctx
-
-				latency := time.Since(start)
-				latencyTracker.Record(latency)
-				return nil
+			run := runWorkers(b, concurrency, concurrentValueSize, func(_, i int) error {
+				return s.put(b.Context(), scatter(i, level.keySpace), testData)
 			})
-
-			b.StopTimer()
-
-			if err != nil {
-				b.Fatalf("concurrent execution failed: %v", err)
-			}
-
-			stats := latencyTracker.GetStats()
-			reportLatencyStats(b, stats)
-
-			b.Logf("Concurrency %d under high contention: P99=%v",
-				concurrency, stats.P99)
+			run.reportThroughput(b)
+			run.reportLatency(b)
+			b.ReportMetric(float64(level.keySpace), "key-space")
 		})
 	}
 }
 
-// BenchmarkParallelism measures CPU parallelism efficiency.
+// BenchmarkLockContention measures clients that all overwrite the same key at
+// the same time and move on to the next of ten keys together.
+func BenchmarkLockContention(b *testing.B) {
+	const numKeys = 10
+	s := startEmbeddedServer(b)
+	testData := generateTestData(concurrentValueSize)
+	s.populate(b, 0, numKeys, testData)
+
+	for _, concurrency := range []int{1, 10, 50, 100} {
+		b.Run(fmt.Sprintf("C%d", concurrency), func(b *testing.B) {
+			run := runWorkers(b, concurrency, concurrentValueSize, func(_, i int) error {
+				return s.put(b.Context(), uint64(i/concurrency%numKeys), testData)
+			})
+			run.reportLatency(b)
+		})
+	}
+}
+
+// BenchmarkParallelism measures reads from GOMAXPROCS goroutines.
 func BenchmarkParallelism(b *testing.B) {
-	_ = setupBenchmarkServer(b) // TODO: use server
-	ctx := context.Background()
+	const numKeys = 10000
+	s := startEmbeddedServer(b)
+	s.populate(b, 0, numKeys, generateTestData(concurrentValueSize))
 
-	// Pre-populate database
-	numKeys := 10000
-	testData := generateTestData(1024)
-
-	for i := 0; i < numKeys; i++ {
-		key := fmt.Sprintf("bench-parallel-%d", i)
-		// TODO: Implement Put operation
-		_ = key
-		_ = testData
-		_ = ctx
-	}
-
+	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
-		i := 0
-		for pb.Next() {
-			keyIdx := i % numKeys
-			key := fmt.Sprintf("bench-parallel-%d", keyIdx)
-
-			// TODO: Implement Get operation
-			_ = key
-			_ = ctx
-
-			i++
-		}
-	})
-}
-
-// BenchmarkConcurrentBatch measures concurrent batch operation performance.
-func BenchmarkConcurrentBatch(b *testing.B) {
-	_ = setupBenchmarkServer(b) // TODO: use server
-	ctx := context.Background()
-
-	concurrency := 50
-	batchSize := 100
-	testData := generateTestData(1024)
-
-	runner := NewConcurrentRunner(concurrency, b.N/(concurrency*batchSize))
-	tracker := NewThroughputTracker()
-
-	b.ResetTimer()
-
-	err := runner.Run(func(workerID, iteration int) error {
-		// Prepare batch
-		keys := make([]string, batchSize)
-		values := make([][]byte, batchSize)
-
-		for i := 0; i < batchSize; i++ {
-			keys[i] = fmt.Sprintf("bench-concurrent-batch-%d-%d-%d", workerID, iteration, i)
-			values[i] = testData
-		}
-
-		// TODO: Implement BatchPut operation
-		_ = keys
-		_ = values
-		_ = ctx
-
-		tracker.RecordOp(batchSize*len(testData), true)
-		return nil
-	})
-
-	b.StopTimer()
-
-	if err != nil {
-		b.Fatalf("concurrent execution failed: %v", err)
-	}
-
-	stats := tracker.GetStats()
-	reportThroughputStats(b, stats)
-}
-
-// BenchmarkFairness measures operation fairness under load.
-func BenchmarkFairness(b *testing.B) {
-	_ = setupBenchmarkServer(b) // TODO: use server
-	ctx := context.Background()
-
-	// Pre-populate database
-	numKeys := 1000
-	testData := generateTestData(1024)
-
-	for i := 0; i < numKeys; i++ {
-		key := fmt.Sprintf("bench-fairness-%d", i)
-		// TODO: Implement Put operation
-		_ = key
-		_ = testData
-		_ = ctx
-	}
-
-	concurrency := 10
-	workerLatencies := make([][]time.Duration, concurrency)
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-
-	opsPerWorker := b.N / concurrency
-
-	b.ResetTimer()
-
-	wg.Add(concurrency)
-	for w := 0; w < concurrency; w++ {
-		go func(workerID int) {
-			defer wg.Done()
-
-			latencies := make([]time.Duration, 0, opsPerWorker)
-
-			for i := 0; i < opsPerWorker; i++ {
-				keyIdx := (workerID*opsPerWorker + i) % numKeys
-				key := fmt.Sprintf("bench-fairness-%d", keyIdx)
-
-				start := time.Now()
-
-				// TODO: Implement Get operation
-				_ = key
-				_ = ctx
-
-				latency := time.Since(start)
-				latencies = append(latencies, latency)
+		for i := 0; pb.Next(); i++ {
+			if _, err := s.get(b.Context(), uint64(i%numKeys)); err != nil {
+				b.Errorf("read %d: %v", i, err)
+				return
 			}
+		}
+	})
+}
 
-			mu.Lock()
-			workerLatencies[workerID] = latencies
-			mu.Unlock()
-		}(w)
-	}
+// BenchmarkConcurrentBatch measures 50 clients that each write batches of 100
+// new keys. One operation is one batch.
+func BenchmarkConcurrentBatch(b *testing.B) {
+	const (
+		concurrency = 50
+		batchSize   = 100
+	)
+	s := startEmbeddedServer(b)
+	testData := generateTestData(concurrentValueSize)
+	first := s.newKeys(b.N * batchSize)
 
-	wg.Wait()
-	b.StopTimer()
+	run := runWorkers(b, concurrency, batchSize*concurrentValueSize, func(_, i int) error {
+		return s.putBatch(b.Context(), first+uint64(i*batchSize), batchSize, testData)
+	})
+	run.reportThroughput(b)
+	b.ReportMetric(batchSize, "keys/op")
+}
 
-	// Analyze fairness: compare P99 latencies across workers
-	for workerID, latencies := range workerLatencies {
+// BenchmarkFairness measures whether clients that read at the same time are
+// served alike: fairness-cv is the coefficient of variation of their P99
+// latencies, and 0 means that all clients see the same P99.
+func BenchmarkFairness(b *testing.B) {
+	const (
+		concurrency = 10
+		numKeys     = 1000
+	)
+	s := startEmbeddedServer(b)
+	s.populate(b, 0, numKeys, generateTestData(concurrentValueSize))
+
+	run := runWorkers(b, concurrency, concurrentValueSize, func(_, i int) error {
+		_, err := s.get(b.Context(), uint64(i%numKeys))
+		return err
+	})
+
+	var p99s []time.Duration
+	for worker, latencies := range run.latencies {
+		if len(latencies) == 0 {
+			continue // fewer operations than workers
+		}
 		stats := calculateLatencyStats(latencies)
-		b.Logf("Worker %d: P50=%v, P99=%v", workerID, stats.P50, stats.P99)
+		b.Logf("Worker %d: P50=%v, P99=%v", worker, stats.P50, stats.P99)
+		p99s = append(p99s, stats.P99)
 	}
+	b.ReportMetric(coefficientOfVariation(p99s), "fairness-cv")
+}
 
-	// Calculate fairness metric (coefficient of variation of P99 latencies)
-	var p99Values []time.Duration
-	for _, latencies := range workerLatencies {
-		stats := calculateLatencyStats(latencies)
-		p99Values = append(p99Values, stats.P99)
+// scatter maps operation i to a key below keySpace that looks chosen at random
+// but is the same in each run (the SplitMix64 generator). Workers meet on a key
+// by chance, more often the smaller the key space is.
+func scatter(i, keySpace int) uint64 {
+	z := uint64(i+1) * 0x9E3779B97F4A7C15
+	z = (z ^ z>>30) * 0xBF58476D1CE4E5B9
+	z = (z ^ z>>27) * 0x94D049BB133111EB
+	return (z ^ z>>31) % uint64(keySpace)
+}
+
+// coefficientOfVariation returns the standard deviation of values divided by
+// their mean, or 0 when there is nothing to compare.
+func coefficientOfVariation(values []time.Duration) float64 {
+	var sum float64
+	for _, v := range values {
+		sum += float64(v)
 	}
+	if sum == 0 {
+		return 0
+	}
+	mean := sum / float64(len(values))
+	var squares float64
+	for _, v := range values {
+		squares += (float64(v) - mean) * (float64(v) - mean)
+	}
+	return math.Sqrt(squares/float64(len(values))) / mean
+}
 
-	fairnessStats := calculateLatencyStats(p99Values)
-	fairnessCV := float64(fairnessStats.Avg) / float64(fairnessStats.P50)
-	b.ReportMetric(fairnessCV, "fairness-cv")
+func TestCoefficientOfVariation(t *testing.T) {
+	require.Zero(t, coefficientOfVariation(nil))
+	require.Zero(t, coefficientOfVariation([]time.Duration{0, 0}))
+	require.Zero(t, coefficientOfVariation([]time.Duration{7, 7, 7}), "equal values do not vary")
+	require.InDelta(t, 0.5, coefficientOfVariation([]time.Duration{1, 3}), 1e-9)
+}
 
-	b.Logf("Fairness coefficient of variation: %.2f (lower is more fair)", fairnessCV)
+// TestScatterStaysInTheKeySpace: scatter returns only keys that populate has
+// written, and it uses the whole of a small key space.
+func TestScatterStaysInTheKeySpace(t *testing.T) {
+	for _, keySpace := range []int{10, 100, 1000} {
+		seen := map[uint64]bool{}
+		for i := range keySpace * 20 {
+			id := scatter(i, keySpace)
+			require.Less(t, id, uint64(keySpace))
+			seen[id] = true
+		}
+		require.Len(t, seen, keySpace)
+	}
+}
+
+// TestScatterRepeatsKeysAsChanceDoes: 100 picks out of 100 keys leave about 37
+// keys out. A spread that is too even would leave out almost none, and then
+// 100 workers on 100 keys would hardly ever meet.
+func TestScatterRepeatsKeysAsChanceDoes(t *testing.T) {
+	const picks, rounds = 100, 100
+	distinct := 0
+	for round := range rounds {
+		seen := map[uint64]bool{}
+		for i := range picks {
+			seen[scatter(round*picks+i, picks)] = true
+		}
+		distinct += len(seen)
+	}
+	require.InDelta(t, 63.4, float64(distinct)/rounds, 2)
 }

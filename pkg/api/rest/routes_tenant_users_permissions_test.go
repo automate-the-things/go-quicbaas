@@ -16,8 +16,20 @@
 package rest
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // tenantUsersPrefix is the URL subtree of the routes that operate on one
@@ -63,13 +75,14 @@ func TestTenantUserRoutesNeverTakeATenantPermission(t *testing.T) {
 	}
 }
 
-// tenantAdminUserRoutes are the user routes that keep a tenants:* grant: an
-// account link, and fetching an export record. Generating backup codes and
-// requesting an export are the tenant's own: they take users:update and
+// tenantAdminUserRoutes are the user routes that take neither a users:* nor a
+// roles:* grant: creating an account link takes its own permission,
+// federation:link, and fetching an export record keeps tenants:read.
+// Generating backup codes and requesting an export are the tenant's own: they take users:update and
 // users:read, and a system caller naming another tenant is refused
 // (go-quicbaas#2945).
 var tenantAdminUserRoutes = map[string]string{
-	"POST " + tenantUsersPrefix + "{user_id}/links/":                          "tenants:create",
+	"POST " + tenantUsersPrefix + "{user_id}/links/":                          "federation:link",
 	"GET " + tenantUsersPrefix + "{user_id}/gdpr/export/{export_id}":          "tenants:read",
 	"GET " + tenantUsersPrefix + "{user_id}/gdpr/export/{export_id}/download": "tenants:read",
 }
@@ -102,7 +115,7 @@ func TestTenantUserPermissionsMatchOtherTransports(t *testing.T) {
 		"DELETE " + user + "/sessions/": perm("users", "update"),
 
 		// FederationService LinkAccount / GetUserLinks / UnlinkAccount.
-		"POST " + user + "/links/":                perm("tenants", "create"),
+		"POST " + user + "/links/":                perm("federation", "link"),
 		"GET " + user + "/links/":                 perm("users", "read"),
 		"DELETE " + user + "/links/{provider_id}": perm("users", "update"),
 
@@ -147,6 +160,96 @@ func TestTenantUserPermissionsMatchOtherTransports(t *testing.T) {
 			t.Errorf("route %q is gated %s:%s, want %s:%s (the grant the same verb "+
 				"carries on MCP and gRPC)", key, got.resource, got.action,
 				expected.resource, expected.action)
+		}
+	}
+}
+
+// fixedGrantAuthorizer allows exactly the permission it holds and records
+// what it was asked.
+type fixedGrantAuthorizer struct {
+	granted string
+	asked   []string
+}
+
+func (a *fixedGrantAuthorizer) Authorize(_ context.Context, _ *qrdbsdk.Identity, resource, action string) error {
+	perm := resource + ":" + action
+	a.asked = append(a.asked, perm)
+	if perm != a.granted {
+		return &qrdbsdk.PermissionDeniedError{}
+	}
+	return nil
+}
+
+// mountLinkRoute mounts the production account-link create route through
+// BindRoute, behind authz deciding the route's own permission, as the unified
+// server does before a route's handler runs.
+func mountLinkRoute(t *testing.T, authz qrdbsdk.Authorizer, fedMgr *mockFederationManager) http.Handler {
+	t.Helper()
+	server, _, _, _, cleanup := setupIAMTestServer(t)
+	t.Cleanup(cleanup)
+	server.service = &mockServiceWithFederation{fedMgr: fedMgr, auditLogger: &mockAuditLogger{}}
+
+	const pattern = tenantUsersPrefix + "{user_id}/links/"
+	r := chi.NewRouter()
+	mounted := 0
+	for _, spec := range Routes() {
+		if spec.Method != http.MethodPost || spec.Pattern != pattern {
+			continue
+		}
+		bound := server.BindRoute(spec)
+		r.Method(spec.Method, spec.Pattern, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			identity := qrdbsdk.IdentityFromContext(req.Context())
+			if err := authz.Authorize(req.Context(), identity, spec.Resource, spec.Action); err != nil {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			bound.ServeHTTP(w, req)
+		}))
+		mounted++
+	}
+	require.Equal(t, 1, mounted, "expected the account-link create route in the production table")
+	return r
+}
+
+// TestLinkAccountREST_PermissionTable pins who may create an account link
+// over REST: the holder of federation:link alone, whether the target is the
+// caller's own account or another.
+func TestLinkAccountREST_PermissionTable(t *testing.T) {
+	callers := []struct {
+		name    string
+		granted string
+		allowed bool
+	}{
+		{"user", "users:read", false},
+		{"user manager", "users:update", false},
+		{"administrator", string(quicbaaspermission.FederationLink), true},
+		{"tenants:create only", "tenants:create", false},
+	}
+	targets := map[string]string{"own account": "30001", "another account": "30002"}
+	for _, caller := range callers {
+		for target, userID := range targets {
+			t.Run(caller.name+"/"+target, func(t *testing.T) {
+				fedMgr := newMockFederationManager()
+				authz := &fixedGrantAuthorizer{granted: caller.granted}
+				router := mountLinkRoute(t, authz, fedMgr)
+
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/acme/users/"+userID+"/links/",
+					strings.NewReader(`{"provider_id":"okta","access_token":"tok"}`))
+				req.Header.Set("Content-Type", "application/json")
+				req = req.WithContext(qrdbsdk.WithIdentity(tenantctx.WithTenant(req.Context(), "acme"),
+					&qrdbsdk.Identity{Subject: "30001", TenantID: "acme"}))
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+
+				assert.Equal(t, []string{string(quicbaaspermission.FederationLink)}, authz.asked)
+				if caller.allowed {
+					require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+					assert.Equal(t, "tok", fedMgr.linkAccountToken, "the link reaches the manager")
+					return
+				}
+				require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+				assert.Empty(t, fedMgr.linkAccountToken, "a refused caller must not reach the manager")
+			})
 		}
 	}
 }

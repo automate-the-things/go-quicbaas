@@ -18,6 +18,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"testing"
 )
 
@@ -280,8 +281,8 @@ func TestGitLabBackend_RepoFiles_ListsTheDirectory(t *testing.T) {
 		t.Fatalf("RepoFiles: %v", err)
 	}
 	want := []ForgeFile{
-		{Path: ".factory/lanes", Name: "lanes", IsDir: true},
-		{Path: ".factory/policy.yaml", Name: "policy.yaml"},
+		{Path: ".factory/lanes", Name: "lanes", IsDir: true, ID: "a1"},
+		{Path: ".factory/policy.yaml", Name: "policy.yaml", ID: "b2"},
 	}
 	if !slices.Equal(files, want) {
 		t.Fatalf("files = %+v, want %+v", files, want)
@@ -289,6 +290,41 @@ func TestGitLabBackend_RepoFiles_ListsTheDirectory(t *testing.T) {
 	query := gitlabQuery(t, stub.requests("GET " + glTree)[0])
 	if query.Get("path") != ".factory" || query.Get("ref") != "main" {
 		t.Fatalf("tree query = %v", query)
+	}
+}
+
+func TestGitLabRepoFiles_CarryTheObjectID(t *testing.T) {
+	backend, stub := newGitLabStub(t)
+	stub.handle("GET "+glTree, gitlabPaged(
+		[]any{map[string]any{"id": "b10b", "name": "a.md", "path": "docs/a.md", "type": "blob"}},
+		[]any{map[string]any{"id": "73ee", "name": "adr", "path": "docs/adr", "type": "tree"}},
+	))
+
+	files, err := backend.RepoFiles(context.Background(), gitlabRepo, "main", "docs")
+	if err != nil {
+		t.Fatalf("RepoFiles: %v", err)
+	}
+	want := []ForgeFile{
+		{Path: "docs/a.md", Name: "a.md", ID: "b10b"},
+		{Path: "docs/adr", Name: "adr", IsDir: true, ID: "73ee"},
+	}
+	if !slices.Equal(files, want) {
+		t.Fatalf("files = %+v, want %+v", files, want)
+	}
+}
+
+// TestGitLabRepoFiles_AListingThatNeverEndsIsAnError: the pages the adapter
+// gave up on may hold the path a caller looks for.
+func TestGitLabRepoFiles_AListingThatNeverEndsIsAnError(t *testing.T) {
+	backend, stub := newGitLabStub(t)
+	stub.handle("GET "+glTree, func(w http.ResponseWriter, r *http.Request) {
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		w.Header().Set(gitlabNextPageHeader, strconv.Itoa(max(page, 1)+1))
+		forgeJSON(http.StatusOK, []any{map[string]any{"id": "b10b", "name": "a.md", "path": "a.md", "type": "blob"}})(w, r)
+	})
+	files, err := backend.RepoFiles(context.Background(), gitlabRepo, "main", "")
+	if !errors.Is(err, ErrIncompleteResponse) || files != nil {
+		t.Fatalf("RepoFiles = %d files, %v, want ErrIncompleteResponse", len(files), err)
 	}
 }
 
