@@ -711,6 +711,11 @@ func TestOIDCRotation_EveryPeerTakesTheRotatedKey(t *testing.T) {
 	})
 
 	t.Run("the callers are bound to a tenant", func(t *testing.T) {
+		// A peer re-reads the version record for an unknown kid at most once
+		// per 100 ms, and the subtest before made it do so. It publishes this
+		// key only by its routine refresh, a second after its last read, so
+		// that limit has passed when the rotation under test runs.
+		requirePeersTake(t, rotateOn(t, first, &rotationPeerRequest{}), peers...)
 		tok := rotateOn(t, first, &rotationPeerRequest{})
 		for _, peer := range peers {
 			_, err := peer.call(&rotationPeerRequest{
