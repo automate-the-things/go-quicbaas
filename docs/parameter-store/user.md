@@ -46,12 +46,13 @@ parameter to remove it from lists.
 ### List a subtree
 
 ```bash
-curl -s "$BASE/?prefix=/app/prod&with_values=true&limit=100" \
+curl -s "$BASE/?prefix=/app/prod/&with_values=true&limit=100" \
   -H "Authorization: Bearer $TOKEN"
 ```
 
 When `has_more` is true, send `next_cursor` back as `cursor`. Add
-`recursive=false` for the direct children only.
+`recursive=false` for the direct children only. The prefix is compared as text,
+so end it with `/`: `/app/prod` also reaches `/app/production`.
 
 ### Read several at once
 
@@ -69,10 +70,11 @@ in `parameters`.
 ```bash
 curl -s -X POST "$BASE/search" \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"tags": {"env": "prod"}, "prefix": "/app", "with_values": true}'
+  -d '{"tags": {"env": "prod"}, "prefix": "/app/", "with_values": true}'
 ```
 
-A parameter must carry every tag you name.
+A parameter must carry every tag you name. A tag named with an empty value also
+matches the parameters that do not have that tag.
 
 ### Set several at once
 
@@ -84,6 +86,9 @@ curl -s -X POST "$BASE/batch/set" \
         {"path": "/app/database/port", "value": "NTQzMg==", "type": "number"},
         {"path": "/app/database/name", "value": "bXlhcHA="}]}'
 ```
+
+Every entry is checked before the first write. If a path or a value is not
+valid, the whole batch is refused and nothing is stored.
 
 A batch set is not atomic: the parameters are stored one after the other and
 the first failure stops the batch. If the first parameter fails, nothing is
@@ -104,7 +109,9 @@ result:
 }
 ```
 
-Send the parameters that were not stored again once the failure is resolved.
+Once the failure is resolved, read the latest state of the paths that were not
+stored, then send only the writes you still want. Another writer may have changed
+a path since, and a batch set always overwrites.
 
 ### Delete
 
@@ -120,6 +127,6 @@ curl -X DELETE "$BASE/app/prod/db/host" -H "Authorization: Bearer $TOKEN"
 | `404` for a parameter that is in the list | It has expired |
 | A list shows only paths | Add `with_values=true` |
 | `403` | The token lacks the permission in [api.md](api.md) |
-| Part of a batch set is missing | A write failed part way and the ones after it were not made. Read `success` of each result, and send the ones that were not stored again |
+| Part of a batch set is missing | A write failed part way and the ones after it were not made. Read `success` of each result, then the latest state of the paths that were not stored, and send only the writes you still want |
 | A value set through MCP reads back as base64 | MCP stores the text as sent; do not encode it |
 | A gRPC list shows only the first level | `recursive` is false when it is absent; set it |

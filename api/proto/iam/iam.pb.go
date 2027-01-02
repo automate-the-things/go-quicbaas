@@ -972,8 +972,12 @@ type Application struct {
 	UpdatedAt      *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
 	// token_endpoint_auth_method is the RFC 7591 §2 client authentication method.
 	TokenEndpointAuthMethod string `protobuf:"bytes,11,opt,name=token_endpoint_auth_method,json=tokenEndpointAuthMethod,proto3" json:"token_endpoint_auth_method,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// The registered certificates of a self_signed_tls_client_auth client: the
+	// address of its JWK Set, or the set itself as JSON.
+	JwksUri       string `protobuf:"bytes,12,opt,name=jwks_uri,json=jwksUri,proto3" json:"jwks_uri,omitempty"`
+	Jwks          string `protobuf:"bytes,13,opt,name=jwks,proto3" json:"jwks,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Application) Reset() {
@@ -1079,6 +1083,20 @@ func (x *Application) GetUpdatedAt() *timestamppb.Timestamp {
 func (x *Application) GetTokenEndpointAuthMethod() string {
 	if x != nil {
 		return x.TokenEndpointAuthMethod
+	}
+	return ""
+}
+
+func (x *Application) GetJwksUri() string {
+	if x != nil {
+		return x.JwksUri
+	}
+	return ""
+}
+
+func (x *Application) GetJwks() string {
+	if x != nil {
+		return x.Jwks
 	}
 	return ""
 }
@@ -4542,8 +4560,13 @@ type RegisterAppRequest struct {
 	// token_endpoint_auth_method is the RFC 7591 §2 client authentication
 	// method; empty registers the default, client_secret_basic.
 	TokenEndpointAuthMethod string `protobuf:"bytes,7,opt,name=token_endpoint_auth_method,json=tokenEndpointAuthMethod,proto3" json:"token_endpoint_auth_method,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// jwks_uri is the https address of the JWK Set with the certificates of a
+	// self_signed_tls_client_auth client; jwks is the set itself, as JSON.
+	// Never both (RFC 7591 §2).
+	JwksUri       string `protobuf:"bytes,8,opt,name=jwks_uri,json=jwksUri,proto3" json:"jwks_uri,omitempty"`
+	Jwks          string `protobuf:"bytes,9,opt,name=jwks,proto3" json:"jwks,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RegisterAppRequest) Reset() {
@@ -4621,6 +4644,20 @@ func (x *RegisterAppRequest) GetResponseTypes() []string {
 func (x *RegisterAppRequest) GetTokenEndpointAuthMethod() string {
 	if x != nil {
 		return x.TokenEndpointAuthMethod
+	}
+	return ""
+}
+
+func (x *RegisterAppRequest) GetJwksUri() string {
+	if x != nil {
+		return x.JwksUri
+	}
+	return ""
+}
+
+func (x *RegisterAppRequest) GetJwks() string {
+	if x != nil {
+		return x.Jwks
 	}
 	return ""
 }
@@ -14206,7 +14243,7 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"created_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
 	"\n" +
 	"updated_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x12/\n" +
-	"\x13retired_permissions\x18\b \x03(\tR\x12retiredPermissions\"\xc9\x03\n" +
+	"\x13retired_permissions\x18\b \x03(\tR\x12retiredPermissions\"\xf8\x03\n" +
 	"\vApplication\x12\x1b\n" +
 	"\tclient_id\x18\x01 \x01(\tR\bclientId\x12#\n" +
 	"\rclient_secret\x18\x02 \x01(\tR\fclientSecret\x12\x1b\n" +
@@ -14222,7 +14259,9 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\n" +
 	"updated_at\x18\n" +
 	" \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x12;\n" +
-	"\x1atoken_endpoint_auth_method\x18\v \x01(\tR\x17tokenEndpointAuthMethod\"\xc3\x03\n" +
+	"\x1atoken_endpoint_auth_method\x18\v \x01(\tR\x17tokenEndpointAuthMethod\x12\x19\n" +
+	"\bjwks_uri\x18\f \x01(\tR\ajwksUri\x12\x12\n" +
+	"\x04jwks\x18\r \x01(\tR\x04jwks\"\xc3\x03\n" +
 	"\x06Policy\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12 \n" +
@@ -14497,7 +14536,7 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\x16ReconcileRolesResponse\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12:\n" +
 	"\x05roles\x18\x02 \x03(\v2$.quicbaas.iam.v1.RoleReconcileResultR\x05roles\x12\x18\n" +
-	"\achanged\x18\x03 \x01(\bR\achanged\"\x98\x02\n" +
+	"\achanged\x18\x03 \x01(\bR\achanged\"\xc7\x02\n" +
 	"\x12RegisterAppRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12#\n" +
@@ -14506,7 +14545,9 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\vgrant_types\x18\x05 \x03(\tR\n" +
 	"grantTypes\x12%\n" +
 	"\x0eresponse_types\x18\x06 \x03(\tR\rresponseTypes\x12;\n" +
-	"\x1atoken_endpoint_auth_method\x18\a \x01(\tR\x17tokenEndpointAuthMethod\"I\n" +
+	"\x1atoken_endpoint_auth_method\x18\a \x01(\tR\x17tokenEndpointAuthMethod\x12\x19\n" +
+	"\bjwks_uri\x18\b \x01(\tR\ajwksUri\x12\x12\n" +
+	"\x04jwks\x18\t \x01(\tR\x04jwks\"I\n" +
 	"\rGetAppRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1b\n" +
 	"\tclient_id\x18\x02 \x01(\tR\bclientId\"\xa4\t\n" +
