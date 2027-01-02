@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/appcredtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/rbactest"
 )
 
@@ -62,6 +63,36 @@ func TestUpdateApp_CredentialChangeNeedsTheGrant(t *testing.T) {
 	w, app := grantorUpdate(t, map[string]interface{}{"token_endpoint_auth_method": "client_secret_post"}, appsKVReaderRole)
 	require.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
 	assert.Equal(t, iam.AuthMethodClientSecretBasic, app.TokenEndpointAuthMethod)
+}
+
+// TestUpdateApp_CredentialChangeTakesTenantsCreate: a change of how a client
+// logs in reaches the app for a caller that holds tenants:create, and is
+// answered 403 for one that holds only apps:update and tenants:update.
+func TestUpdateApp_CredentialChangeTakesTenantsCreate(t *testing.T) {
+	for _, change := range appcredtest.Changes(t) {
+		for role, allowed := range map[string]bool{appcredtest.AllowedRole: true, appcredtest.RefusedRole: false} {
+			t.Run(change.Field+"/"+role, func(t *testing.T) {
+				handler, cleanup := setupAppHandler(t)
+				defer cleanup()
+				client := appcredtest.New(t)
+				handler.server.service.(*appMockService).manager = client.Apps
+				before := client.Stored(t)
+
+				req := appRequest(t, http.MethodPut, map[string]interface{}{change.Field: change.Value},
+					map[string]string{"tenant_id": appcredtest.Tenant, "client_id": client.ClientID})
+				w := httptest.NewRecorder()
+				handler.UpdateApp(w, req.WithContext(appcredtest.Caller(req.Context(), role)))
+
+				if allowed {
+					require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+					assert.Equal(t, change.Value, change.Read(client.Stored(t)))
+					return
+				}
+				require.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+				assert.Equal(t, before, client.Stored(t), "a refused update must not land")
+			})
+		}
+	}
 }
 
 // TestUpdateApp_StoredFieldReachesApp sends each stored field on its own and

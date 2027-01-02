@@ -21,10 +21,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/appcredtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/rbactest"
 )
 
@@ -76,4 +78,42 @@ func TestIAMServer_UpdateApp_UngrantableScopeIsPermissionDenied(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "MyApp", app.Name)
 	assert.Empty(t, app.Scopes)
+}
+
+// TestIAMServer_UpdateApp_CredentialChangeTakesTenantsCreate: a change of how
+// a client logs in reaches the app for a caller that holds tenants:create, and
+// is answered PermissionDenied for one that holds only apps:update and
+// tenants:update.
+func TestIAMServer_UpdateApp_CredentialChangeTakesTenantsCreate(t *testing.T) {
+	t.Parallel()
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	set := map[string]func(*iampb.UpdateAppRequest, string){
+		"token_endpoint_auth_method": func(r *iampb.UpdateAppRequest, v string) { r.TokenEndpointAuthMethod = proto.String(v) },
+		"mtls_cert_thumbprint":       func(r *iampb.UpdateAppRequest, v string) { r.MtlsCertThumbprint = proto.String(v) },
+		"jwks":                       func(r *iampb.UpdateAppRequest, v string) { r.Jwks = proto.String(v) },
+		"jwks_uri":                   func(r *iampb.UpdateAppRequest, v string) { r.JwksUri = proto.String(v) },
+	}
+	for _, change := range appcredtest.Changes(t) {
+		for role, allowed := range map[string]bool{appcredtest.AllowedRole: true, appcredtest.RefusedRole: false} {
+			t.Run(change.Field+"/"+role, func(t *testing.T) {
+				t.Parallel()
+				client := appcredtest.New(t)
+				before := client.Stored(t)
+				srv := NewIAMServer(NewIAMServiceAdapter(nil, nil, nil, client.Apps, nil, nil), log)
+				req := &iampb.UpdateAppRequest{TenantId: appcredtest.Tenant, ClientId: client.ClientID}
+				require.Contains(t, set, change.Field)
+				set[change.Field](req, change.Value)
+
+				_, err := srv.UpdateApp(appcredtest.Caller(callerContext(appcredtest.Tenant), role), req)
+				if allowed {
+					require.NoError(t, err)
+					assert.Equal(t, change.Value, change.Read(client.Stored(t)))
+					return
+				}
+				assert.Equal(t, codes.PermissionDenied, status.Code(err), "got %v", err)
+				assert.Equal(t, before, client.Stored(t), "a refused update must not land")
+			})
+		}
+	}
 }
