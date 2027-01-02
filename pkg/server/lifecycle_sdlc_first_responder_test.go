@@ -167,7 +167,8 @@ func guardedTaskInbox(t *testing.T, subjects map[string]string) *sdlc.AttentionS
 		}
 	}
 	inbox, err := sdlc.NewAttentionService(sdlc.AttentionServiceConfig{
-		Tasks: tasks, Bindings: stubSDLCPorts{}, Forges: stubSDLCPorts{}, Projects: stubSDLCPorts{},
+		Tasks: tasks, Deliveries: stubSDLCPorts{}, Bindings: stubSDLCPorts{},
+		Forges: stubSDLCPorts{}, Projects: stubSDLCPorts{},
 	})
 	if err != nil {
 		t.Fatalf("NewAttentionService: %v", err)
