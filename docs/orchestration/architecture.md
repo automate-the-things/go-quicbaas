@@ -286,7 +286,7 @@ its plan are records in `pkg/orchestration`, one of each per tenant.
 - The Software Factory modules: [SDLC](../sdlc/architecture.md),
   [projects](../projects/architecture.md),
   [pooled accounts](../accounts/architecture.md) and
-  [prompt sets](../software-factory/prompt-sets.md).
+  [prompt sets](../software-factory/engineering.md#prompt-sets).
 
 
 ---
@@ -1740,7 +1740,7 @@ repository at the launched digest. Without one, or when the image is not
 listed, the launch fails with `ErrReleaseNotListed`. The Verifier's is
 `service.ClusterManifests`: one current manifest per tenant, a DSSE envelope
 (payload type `application/vnd.quicbaas.cluster-manifest.v1+json`, made by
-`service.SignClusterManifest`) stored in the Verifier's go-qrdb store. `Put`
+`service.SignClusterManifest`) stored in the launch store. `Put`
 anchors the signer at the tenant's `manifest-signer` endorsements (CA
 certificates) with the go-xkms attestation verifier and refuses a version
 that does not advance the stored one, so an old manifest cannot be replayed.
@@ -1884,12 +1884,15 @@ Two seams exist for it to fill:
   seam exactly: QuicBaaS declares the interface, ships a nil default, and returns
   `ErrAttestationNoAttestor` until an embedder registers one.
   `NewRuntimeContainerAttestor` fills the seam with the standalone tiers for
-  deployments that do not need a fleet. `quicbaas.WithMeasuredLaunch` fills
+  deployments that do not need a fleet. Those tiers make their own nonce, so
+  they refuse a request that names one with `ErrAttestationNonceUnsupported`
+  (unimplemented) instead of answering with evidence that does not carry it.
+  `quicbaas.WithMeasuredLaunch` fills
   it with the measured-launch runtime instead (`service.NewMeasuredLaunchRuntime`):
   the host supplies its `HostTPM` and runtime, and the Verifier's appraiser,
-  image verifier, provenance verifier and signed cluster manifest run over the
-  server's go-qrdb attestation store, default deny. The two options are
-  exclusive. The response carries the quoted PCR bank and the node measurement
+  image verifier and provenance verifier run over the server's go-qrdb
+  attestation store, the measurement log and the signed cluster manifest over
+  the launch store, default deny. The two options are exclusive. The response carries the quoted PCR bank and the node measurement
   log. Implementations **must** fail closed: a host that cannot prove its state
   returns an error, never an unattested success.
 
@@ -3056,7 +3059,7 @@ Each session starts with its charter from the job's `workflow` prompt set,
 chosen by what the session does (every worker role, whatever its name, gets
 `charter_worker`); an `agent` validator prompts with `charter_validator`. A
 role definition carries no `system_prompt` — the loader refuses one. See
-[../software-factory/prompt-sets.md](../software-factory/prompt-sets.md#role-charters).
+[prompt sets](../software-factory/engineering.md#role-charters).
 
 ### Defining Custom Scopes in Workflow YAML
 

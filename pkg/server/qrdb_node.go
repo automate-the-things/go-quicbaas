@@ -260,6 +260,12 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 	// Cluster mode: populate Raft address, shard/replica IDs, deployment
 	// ID, and peer list from the quicbaas Raft config.
 	// ------------------------------------------------------------------ //
+	if err := checkRaftTLSPaths(&cfg.Raft); err != nil {
+		return nil, err
+	}
+	if err := checkNoEffectKeys(cfg); err != nil {
+		return nil, err
+	}
 	qcfg.Raft.RaftAddress = cfg.Raft.RaftAddress
 	// The bind address comes from configuration: raft.listen_address when any
 	// layer set it, otherwise raft.listen_host on the advertised port.
@@ -294,6 +300,13 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 	// host.StartShard so quicraft marks the peer as a joiner and bypasses the
 	// "self must be present in members" validation.
 	qcfg.Raft.Join = cfg.Raft.Join
+
+	// The log settings: entries between two automatic snapshots, entries kept
+	// after one, and the bytes of log one shard may hold in memory. Zero keeps
+	// the node's own default.
+	qcfg.Raft.SnapshotEntries = cfg.Raft.SnapshotEntries
+	qcfg.Raft.CompactionOverhead = cfg.Raft.CompactionOverhead
+	qcfg.Raft.MaxInMemLogSize = cfg.Raft.MaxInMemLogSize
 
 	// Map the quicbaas static peer list (JoinAddresses) into the qrdb
 	// "replicaID=address" Peers format. quicbaas JoinAddresses carry raw
@@ -340,9 +353,6 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 	// Multicast discovery parameters.
 	if method == "multicast" {
 		qcfg.Discovery.MulticastSecret = cfg.Discovery.Multicast.ClusterSecret
-		if cfg.Discovery.Multicast.Group != "" {
-			qcfg.Discovery.MulticastGroup = cfg.Discovery.Multicast.Group
-		}
 	}
 
 	// DNS discovery parameters.
@@ -453,7 +463,7 @@ func (s *Server) buildSealStrategyOnce(sealEnabled bool) error {
 // stop when no node was ever built. It is a no-op when no strategy is held.
 func (s *Server) closeUnownedSealStrategy() error {
 	if s.sealStrategy == nil {
-		return nil
+		return s.closeHeldSealStrategy()
 	}
 	strategy := s.sealStrategy
 	s.sealStrategy = nil
@@ -541,6 +551,17 @@ func (s *Server) serverTLSConfigRef() *tls.Config {
 	return s.tlsConfig
 }
 
+// publishTLSConfig makes cfg the runtime TLS configuration under the server
+// mutex, the lock serverTLSConfigRef reads it under, so a handshake already
+// being served (the unified listeners start before initializeCA) sees either
+// the previous configuration or the completed one. initializeCA publishes
+// only once every start-up check has passed.
+func (s *Server) publishTLSConfig(cfg *tls.Config) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tlsConfig = cfg
+}
+
 // unifiedServerTLSConfig builds the TLS configuration the embedded node's
 // unified transports serve with. The material is late-bound: initializeCA
 // composes s.tlsConfig AFTER node construction, so every handshake defers to
@@ -625,7 +646,7 @@ func (s *Server) buildModuleShardRouter() (apimodule.ShardRouter, uint64, error)
 const defaultQRDBAuditRingCapacity = 1024
 
 // qrdbAuditLogSubdir is the subdirectory under Storage.DataDir holding the
-// node's HMAC-chained audit log, mirroring the "databases"/"barrier"
+// node's SHA-256 hash-chained audit log, mirroring the "databases"/"barrier"
 // subdirectory convention lifecycle.go/lifecycle_databases.go already use
 // and go-xkms's own Auth.Audit.Path pattern (a path under the existing
 // storage/data root, no new top-level config section).
@@ -636,9 +657,9 @@ const qrdbAuditLogSubdir = "audit"
 const qrdbAuditLogFile = "node-audit.log"
 
 // newQRDBAuditSink builds the ONE audit plane every module and quicbaas's
-// own audit emit sites (pkg/server/node_audit_logger.go's NodeAuditLogger)
+// own audit emit sites (pkg/iam/node_audit_logger.go's NodeAuditLogger)
 // write onto (P5.2 of the login-plane plan, qrdbsdkserver.WithAuditLogger below):
-// a durable, tamper-evident HMAC-chained file log under
+// a durable, tamper-evident SHA-256 hash-chained file log under
 // Storage.DataDir/audit/, mirroring go-xkms's own newQRDBAuditSink. An
 // in-memory ring buffer is used ONLY as a defensive fallback when
 // Storage.DataDir is empty or the file sink fails to open — logged loudly,
@@ -660,7 +681,7 @@ func (s *Server) newQRDBAuditSink() qrdbsdk.NodeAuditLogger {
 				s.logger.Error("qrdb node audit sink: failed to open chained file logger, falling back to in-memory ring buffer",
 					"path", path, "error", err)
 			} else {
-				s.logger.Info("qrdb node audit sink: HMAC-chained file logger", "path", path)
+				s.logger.Info("qrdb node audit sink: SHA-256 hash-chained file logger", "path", path)
 				return sink
 			}
 		}
@@ -1053,6 +1074,7 @@ func (s *Server) initStandaloneQRDBNode() error {
 		return &QRDBNodeError{Stage: "resolve auto seal strategy", Cause: err}
 	}
 	qcfg.Seal.Strategy = nodeStrategy
+	s.holdUnusedSealStrategy(nodeStrategy)
 
 	// First-boot TPM PIN enrollment: when the PIN backend is tpm2 and a TPM2
 	// seal is active, bind the operator passphrase as the PlatformSRK auth over
@@ -1172,6 +1194,7 @@ func (s *Server) initStandaloneQRDBNode() error {
 
 	nodeBuilt = true
 	s.setQRDBNode(node)
+	s.logRecordedStrategyUnavailable(ctx)
 	if s.tenantUnsealRouter != nil {
 		s.tenantUnsealRouter.bind()
 	}
@@ -1223,6 +1246,10 @@ func (s *Server) stopQRDBNode() error {
 		if err := s.closeUnownedSealStrategy(); err != nil && closeErr == nil {
 			closeErr = err
 		}
+	}
+	// A strategy the node was not given is never the node's to close.
+	if err := s.closeHeldSealStrategy(); err != nil && closeErr == nil {
+		closeErr = err
 	}
 
 	// The process's embedded-node slot stays held here: Shutdown releases
@@ -1305,6 +1332,7 @@ func (s *Server) initClusteredQRDBNode() error {
 		return &QRDBNodeError{Stage: "resolve auto seal strategy", Cause: err}
 	}
 	qcfg.Seal.Strategy = nodeStrategy
+	s.holdUnusedSealStrategy(nodeStrategy)
 
 	// First-boot TPM PIN enrollment: when the PIN backend is tpm2 and a TPM2
 	// seal is active, bind the operator passphrase as the PlatformSRK auth over
@@ -1433,6 +1461,7 @@ func (s *Server) initClusteredQRDBNode() error {
 
 	nodeBuilt = true
 	s.setQRDBNode(node)
+	s.logRecordedStrategyUnavailable(ctx)
 	if s.tenantUnsealRouter != nil {
 		s.tenantUnsealRouter.bind()
 	}

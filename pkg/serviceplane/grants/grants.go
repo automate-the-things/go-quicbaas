@@ -41,7 +41,6 @@ import (
 	"math/big"
 	"net"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -270,6 +269,14 @@ func tenantCtx(ctx context.Context, m *serviceplane.Manifest) context.Context {
 // ---------------------------------------------------------------------------
 // identity
 
+// clock is now, or time.Now when now is nil.
+func clock(now func() time.Time) func() time.Time {
+	if now == nil {
+		return time.Now
+	}
+	return now
+}
+
 // Identity grants the workload identity, an X.509-SVID.
 type Identity struct {
 	CA      CA
@@ -299,11 +306,7 @@ func (g *Identity) Grant(ctx context.Context, m *serviceplane.Manifest, prior st
 		// the store, and revoke it below. The RBAC grant then rebinds the
 		// principal to the new key.
 		cert, err := storedSVID(tenantCtx(ctx, m), g.Secrets, m)
-		now := time.Now
-		if g.Now != nil {
-			now = g.Now
-		}
-		if err == nil && svidFresh(cert, held, now()) {
+		if err == nil && svidFresh(cert, held, clock(g.Now)()) {
 			return prior, nil
 		}
 	}
@@ -387,12 +390,8 @@ func (g *Certificate) Grant(ctx context.Context, m *serviceplane.Manifest, prior
 		// Keep the leaf while it is the stored one, for this name, and
 		// not yet due for renewal; otherwise issue its successor, which
 		// replaces its key and certificate in the store, and revoke it.
-		now := time.Now
-		if g.Now != nil {
-			now = g.Now
-		}
 		cert, err := storedCert(tctx, g.Secrets, tlsPath(m))
-		if err == nil && svidFresh(cert, prior, now()) && cert.Subject.CommonName == dns {
+		if err == nil && svidFresh(cert, prior, clock(g.Now)()) && cert.Subject.CommonName == dns {
 			return prior, nil
 		}
 	}
@@ -622,9 +621,6 @@ type Name struct {
 // Kind answers name.
 func (*Name) Kind() serviceplane.GrantKind { return serviceplane.GrantName }
 
-// slotLabel is the DNS label a slot must be to form a slot host.
-var slotLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-
 // Grant registers the name at the slot host of the slot the instance runs
 // in (serviceplane.SlotHost) under the domain, with the first port:
 // <name>.<tenant>.<domain>:<port> for the deployed instance and
@@ -645,7 +641,7 @@ func (g *Name) Grant(ctx context.Context, m *serviceplane.Manifest, prior string
 		return "", err
 	}
 	slot := serviceplane.SlotOf(ctx)
-	if slot != "" && !slotLabel.MatchString(slot) {
+	if slot != "" && !serviceplane.IsDNSLabel(slot) {
 		return "", &ConfigError{Kind: serviceplane.GrantName, Reason: "slot is not a DNS label"}
 	}
 	// The name points at the endpoint the launch published the instance

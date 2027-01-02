@@ -435,9 +435,9 @@ func TestStartKMS_Enabled(t *testing.T) {
 // Secrets Lifecycle Tests
 // =============================================================================
 
-// Per operator decision (2026-04-22), Secrets is always-on when compiled into
-// the binary; cfg.Secrets.Enabled is no longer consulted by startSecrets.
-// startSecrets initializes secretsManager regardless of the flag.
+// Secrets is always-on when compiled into the binary: startSecrets does not
+// consult cfg.Secrets.Enabled and initializes secretsManager regardless of the
+// flag.
 func TestStartSecrets_AlwaysOn(t *testing.T) {
 	t.Run("initializes secrets manager regardless of Enabled flag", func(t *testing.T) {
 		srv, cleanup := createTestServerWithConfig(t, func(cfg *config.Config) {
@@ -499,7 +499,7 @@ func TestStartMessaging_Enabled(t *testing.T) {
 
 		// Set raft node required by service builder
 		require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-		t.Cleanup(func() { _ = srv.stopQRDBNode() })
+		t.Cleanup(func() { closeStartedService(t, srv) })
 
 		// Initialize the service (required for messaging to be attached)
 		err = srv.startService()
@@ -526,7 +526,7 @@ func TestStartMessaging_Enabled(t *testing.T) {
 		require.NoError(t, err)
 
 		require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-		t.Cleanup(func() { _ = srv.stopQRDBNode() })
+		t.Cleanup(func() { closeStartedService(t, srv) })
 
 		err = srv.startService()
 		require.NoError(t, err)
@@ -550,7 +550,7 @@ func TestStartMessaging_Enabled(t *testing.T) {
 		require.NoError(t, err)
 
 		require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-		t.Cleanup(func() { _ = srv.stopQRDBNode() })
+		t.Cleanup(func() { closeStartedService(t, srv) })
 
 		err = srv.startService()
 		require.NoError(t, err)

@@ -885,7 +885,7 @@ func TestFT2_StartService_WithTimeSeries(t *testing.T) {
 
 	// Standalone raft node required by service builder
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.startService()
 	assert.NoError(t, err)
@@ -924,7 +924,7 @@ func TestFT2_StartService_WithEmbedding(t *testing.T) {
 
 	// Standalone raft node required by service builder
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.startService()
 	assert.NoError(t, err)
@@ -951,7 +951,7 @@ func TestFT2_StartService_WithMessaging(t *testing.T) {
 
 	// Standalone raft node required by service builder
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.startService()
 	assert.NoError(t, err)
@@ -1167,7 +1167,7 @@ func TestFT2_InitializeIAMComponents_Full(t *testing.T) {
 
 	// Standalone raft node required by service builder
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	// Start service to create qrdbClient
 	require.NoError(t, srv.startService())
@@ -1220,7 +1220,7 @@ func TestFT2_InitializeIAMComponents_NoPasswordAuth(t *testing.T) {
 	// production startup order (as TestFT2_InitializeIAMComponents_Full does).
 	require.NoError(t, srv.startKMS(), "KMS init must succeed for OIDC signing key")
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 	require.NoError(t, srv.startService())
 
 	components, iamErr := srv.initializeIAMComponents()

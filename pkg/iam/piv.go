@@ -24,6 +24,8 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // PIVActivatorDependencies contains required dependencies for PIVActivator.
@@ -61,6 +63,12 @@ type PIVActivatorDependencies struct {
 	// issuer must match (case-insensitive per RFC 4514). When empty, any issuer
 	// that validates against the CA pool is accepted.
 	TrustedIssuers []string
+
+	// TrustDomain is the SPIFFE trust domain the daemon pins for client
+	// certificates, the one direct mTLS passes to qrdb's certificate-to-tenant
+	// rule. An activation resolves the tenant the certificate logs in to by
+	// the same rule, so the certificate is checked in that tenant.
+	TrustDomain string
 }
 
 // PIVActivator handles the PIV certificate activation flow.
@@ -76,6 +84,7 @@ type PIVActivator struct {
 	claims         *UserActivationClaims
 	auditLogger    AuditLogger
 	trustedIssuers []string
+	trustDomain    string
 }
 
 // trustedRoots returns the pool an activation's chain is verified against:
@@ -116,6 +125,7 @@ func NewPIVActivator(deps PIVActivatorDependencies) (*PIVActivator, error) {
 		claims:         deps.ActivationClaims,
 		auditLogger:    deps.AuditLogger,
 		trustedIssuers: deps.TrustedIssuers,
+		trustDomain:    deps.TrustDomain,
 	}, nil
 }
 
@@ -182,6 +192,15 @@ func (a *PIVActivator) ActivateUser(ctx context.Context, tenantID, token string,
 		return 0, err
 	}
 
+	// 3b. Resolve the tenant the certificate logs in to over direct mTLS. A
+	// certificate the rule refuses, or one that names another tenant than
+	// the invite's, is refused before anything is written, so the invite
+	// stays unspent.
+	loginTenant, err := a.certLoginTenant(invite, cert)
+	if err != nil {
+		return 0, err
+	}
+
 	// 4. Compute both PIV thumbprints. The primary is the canonical SPKI
 	// thumbprint (SHA-256 over SubjectPublicKeyInfo, base64url) that qrdb's
 	// UserByCertThumbprint resolves; the fallback is the legacy hex SHA-256 of
@@ -201,7 +220,16 @@ func (a *PIVActivator) ActivateUser(ctx context.Context, tenantID, token string,
 		return 0, ErrUserNotPending
 	}
 
-	// Steps 5a-8 run in the order check -> claim -> redeem -> enroll ->
+	// 5a. Reject a certificate whose common name is another user's username
+	// in the invite's tenant or in the tenant the certificate logs in to.
+	// Direct mTLS resolves a certificate by its common name, so a certificate
+	// naming user A must not be enrolled for user B. The check runs before
+	// anything is written, so the invite stays unspent.
+	if err := a.checkCertNameOwner(ctx, invite, cert, loginTenant); err != nil {
+		return 0, err
+	}
+
+	// Steps 5b-8 run in the order check -> claim -> redeem -> enroll ->
 	// update, chosen so a factor exists only for the one activation that won
 	// both the user and the invite:
 	//
@@ -235,13 +263,13 @@ func (a *PIVActivator) ActivateUser(ctx context.Context, tenantID, token string,
 	// A factor that existed before this call (the same certificate already
 	// enrolled for this user) is never revoked here: it is not this call's.
 
-	// 5a. Reject a certificate enrolled as another user's login factor while
+	// 5b. Reject a certificate enrolled as another user's login factor while
 	// the invite is still unspent. Enrollment re-checks it after the redeem.
 	if err := a.checkLoginFactorOwner(ctx, invite.TenantID, invite.UserID, cert); err != nil {
 		return 0, &PIVActivationLoginFactorError{UserID: invite.UserID, Cause: err}
 	}
 
-	// 5b. Claim the user before anything is written.
+	// 5c. Claim the user before anything is written.
 	claim, err := a.claims.Claim(ctx, invite.TenantID, invite.UserID, user.Updated)
 	if err != nil {
 		return 0, err
@@ -393,6 +421,92 @@ func (a *PIVActivator) checkLoginFactorOwner(ctx context.Context, tenantID strin
 	return a.loginFactors.CheckOwner(qrdbsdk.ContextWithTenant(ctx, tenantID), userID, cert)
 }
 
+// certLoginTenant returns the tenant cert logs in to over direct mTLS: the
+// tenant qrdb's certificate-to-tenant rule names, pinned to the daemon's trust
+// domain and normalized. The rule refuses a certificate that names no tenant
+// and one whose subject OU and SPIFFE SAN disagree. A refused certificate is a
+// PIVCertTenantRefusedError; one that names a tenant other than the invite's
+// is a PIVCertTenantMismatchError.
+func (a *PIVActivator) certLoginTenant(invite *InviteRecord, cert *x509.Certificate) (string, error) {
+	named, err := qrdbsdk.TenantFromClientCert(cert, a.trustDomain)
+	if err != nil {
+		return "", &dberrors.QBError{
+			Code: dberrors.ErrInvalidInput,
+			Op:   "iam.piv.activate",
+			Err:  &PIVCertTenantRefusedError{Cause: err},
+		}
+	}
+	tenant := qrdbsdk.NormalizeTenantID(named)
+	if tenant != qrdbsdk.NormalizeTenantID(invite.TenantID) {
+		return "", &dberrors.QBError{
+			Code: dberrors.ErrInvalidInput,
+			Op:   "iam.piv.activate",
+			Err:  &PIVCertTenantMismatchError{},
+		}
+	}
+	return tenant, nil
+}
+
+// checkCertNameOwner refuses a certificate whose subject common name is the
+// username of another user of the invite's tenant, or of any user of
+// loginTenant, the tenant the certificate logs in to, when that is another
+// tenant. The invited user owns its name only in the invite's own tenant: user
+// IDs of two tenants are not comparable. An empty common name, or one that no
+// such user holds, is allowed: the certificate need not name the invited
+// user, it only must not name someone else. A store failure refuses the
+// activation rather than letting an unchecked name through.
+func (a *PIVActivator) checkCertNameOwner(ctx context.Context, invite *InviteRecord, cert *x509.Certificate, loginTenant string) error {
+	cn := cert.Subject.CommonName
+	if cn == "" {
+		return nil
+	}
+	taken, err := a.certNameTaken(ctx, invite.TenantID, cn, invite.UserID, true)
+	if err != nil || taken {
+		return certNameOwnerResult(taken, err)
+	}
+	if loginTenant != qrdbsdk.NormalizeTenantID(invite.TenantID) {
+		taken, err = a.certNameTaken(ctx, loginTenant, cn, 0, false)
+	}
+	return certNameOwnerResult(taken, err)
+}
+
+// certNameTaken reports whether username belongs to a user of tenantID other
+// than userID; with exempt false, any user holding it takes it.
+//
+// The lookup runs in a context bound to tenantID, not in the caller's, which
+// carries the invite's tenant: the store refuses a read by username in another
+// tenant than the context's, and the login tenant of a certificate that names
+// no tenant is the system tenant. The lookup is the server's own check before
+// the activation writes anything; its result reaches the caller only as the
+// name conflict, so no answer names the other tenant's users.
+func (a *PIVActivator) certNameTaken(ctx context.Context, tenantID, username string, userID uint64, exempt bool) (bool, error) {
+	tenantID = qrdbsdk.NormalizeTenantID(tenantID)
+	owner, err := a.userStorage.GetUserByUsername(qrdbsdk.ContextWithTenant(ctx, tenantID), tenantID, username)
+	if err != nil {
+		if IsUserNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return !exempt || owner.ID != userID, nil
+}
+
+// certNameOwnerResult renders a name check: the store failure, a conflict
+// when the name is taken, or nil.
+func certNameOwnerResult(taken bool, err error) error {
+	if err != nil {
+		return err
+	}
+	if !taken {
+		return nil
+	}
+	return &dberrors.QBError{
+		Code: dberrors.ErrAlreadyExists,
+		Op:   "iam.piv.activate",
+		Err:  &PIVCertNameTakenError{},
+	}
+}
+
 // enrollLoginFactor enrolls cert as userID's mtls login factor, recording the
 // tenant and the invite activation as its provenance. The factor store routes
 // by the context tenant, and the activation runs on a pre-authentication
@@ -475,6 +589,46 @@ type PIVCertDecodeError struct {
 // Error implements the error interface.
 func (e *PIVCertDecodeError) Error() string {
 	return "piv certificate decode error: " + e.Reason
+}
+
+// PIVCertNameTakenError is returned when a certificate presented for
+// activation names, in its subject common name, another user of the tenant.
+// It carries neither that user's ID nor any other attribute of that user.
+type PIVCertNameTakenError struct{}
+
+// Error implements the error interface.
+func (e *PIVCertNameTakenError) Error() string {
+	return "piv certificate common name belongs to another user of the tenant"
+}
+
+// PIVCertTenantRefusedError is returned when qrdb's certificate-to-tenant
+// rule refuses the certificate presented for activation (a SPIFFE SAN from
+// another trust domain, a malformed or ambiguous one, or a subject OU that
+// disagrees with the SAN), so it could not log in over direct mTLS. Cause is
+// the refusal; the message names no tenant.
+type PIVCertTenantRefusedError struct {
+	Cause error
+}
+
+// Error implements the error interface.
+func (e *PIVCertTenantRefusedError) Error() string {
+	return "piv certificate names no tenant it can log in to"
+}
+
+// Unwrap returns the refusal.
+func (e *PIVCertTenantRefusedError) Unwrap() error {
+	return e.Cause
+}
+
+// PIVCertTenantMismatchError is returned when the certificate presented for
+// activation names, by its SPIFFE SAN or its subject OU, a tenant other than
+// the invite's, so over direct mTLS it would log in to another tenant. It
+// names neither tenant.
+type PIVCertTenantMismatchError struct{}
+
+// Error implements the error interface.
+func (e *PIVCertTenantMismatchError) Error() string {
+	return "piv certificate logs in to another tenant than the invite's"
 }
 
 // PIVActivationUpdateError is returned when the user update fails after the

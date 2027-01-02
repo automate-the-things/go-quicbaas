@@ -63,20 +63,42 @@ func TestDaemon_SendHeartbeat_NilIdentityIsNoOp(t *testing.T) {
 // =============================================================================
 
 // TestRuntime_RemovePersistedSession_EmptyIDIsNoOp verifies that
-// removePersistedSession with an empty session ID is a no-op.
+// removePersistedSession with an empty session ID is a no-op: every record,
+// one stored under the empty ID included, stays, and nothing is logged.
 func TestRuntime_RemovePersistedSession_EmptyIDIsNoOp(t *testing.T) {
 	t.Parallel()
-	workDir := t.TempDir()
+	logger := &capturingLogger{}
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		Logger:   newTestLogger(t),
-		WorkDir:  workDir,
+		Logger:   logger,
+		WorkDir:  t.TempDir(),
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
 	}
-	// Must not panic.
+	seedPersistedSession(t, rt, "tenant-a", "keep")
+	// persistSession refuses an empty ID, so this record goes to the store
+	// directly. It is the one a remove of the empty ID would delete.
+	store, err := rt.sessionRecords()
+	if err != nil {
+		t.Fatalf("sessionRecords: %v", err)
+	}
+	if err := store.put(context.Background(), &sessionRecord{TenantID: "tenant-a", Backend: "acp"}); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	logged := logger.joined()
+
 	rt.removePersistedSession("")
+
+	got := persistedSessionIDs(t, rt)
+	_, keptNamed := got["keep"]
+	_, keptEmpty := got[""]
+	if len(got) != 2 || !keptNamed || !keptEmpty {
+		t.Errorf("after removing the empty ID the store holds %+v, want both records", got)
+	}
+	if after := logger.joined(); after != logged {
+		t.Errorf("removing the empty ID logged:\n%s", after)
+	}
 }
 
 // warnRecorder is a testLogger that keeps the warnings it is given.

@@ -16,8 +16,8 @@ package rollout
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,7 +26,10 @@ import (
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
+	"github.com/jeremyhahn/go-quicbaas/pkg/transparency"
+	"github.com/jeremyhahn/go-quicbaas/pkg/transparency/transparencytest"
 )
 
 // memGuard arbitrates writes to an in-memory store, as cas.Writer does to
@@ -88,29 +91,9 @@ type slotRig struct {
 	failRestore bool
 	filling     chan struct{}
 	block       chan struct{}
-	// logDown fails every transparency-log append; records are the
-	// appends the log accepted.
-	logDown bool
-	records []Record
-}
-
-// Append is the rig's transparency log: it keeps every record it accepts
-// and answers a receipt, or fails every append while logDown is set. It
-// adds nothing to Calls, which list the slot and name side effects.
-func (r *slotRig) Append(_ context.Context, rec Record) (Receipt, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.logDown {
-		return Receipt{}, errors.New("transparency log unavailable")
-	}
-	r.records = append(r.records, rec)
-	return Receipt{ID: fmt.Sprintf("entry-%d", len(r.records))}, nil
-}
-
-func (r *slotRig) Records() []Record {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]Record(nil), r.records...)
+	// transparency is the rig's transparency log. Its appends are not in
+	// Calls, which list the slot and name side effects.
+	transparency transparencytest.Log
 }
 
 func (r *slotRig) log(s string) {
@@ -212,7 +195,7 @@ func newWorld(t *testing.T) *world {
 func (w *world) controller(id string, rig *slotRig, isLeader bool) *Controller {
 	return &Controller{
 		ID: id, Guard: w.guard, KV: w.kv, Leader: leader(isLeader), Verifier: w.rt.Verifier,
-		Strategy: ABSwitch{Slots: rig, Appraiser: rig, Names: rig, Log: rig},
+		Strategy: ABSwitch{Slots: rig, Appraiser: rig, Names: rig, Log: &rig.transparency},
 	}
 }
 
@@ -241,7 +224,7 @@ func wantCalls(t *testing.T, rig *slotRig, want ...string) {
 func TestABSwitch_FillsTheInactiveSlotAndSwitchesTheName(t *testing.T) {
 	w, rig := newWorld(t), &slotRig{}
 	c := w.controller("node-1", rig, true)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 
 	slots, err := c.Roll(ctx, "acme", w.release(t, "acme", "1", serviceplane.ReleaseService))
 	if err != nil {
@@ -270,7 +253,7 @@ func TestABSwitch_FillsTheInactiveSlotAndSwitchesTheName(t *testing.T) {
 func TestABSwitch_AnAppraisalFailureRollsBack(t *testing.T) {
 	w, rig := newWorld(t), &slotRig{failAppraise: "2"}
 	c := w.controller("node-1", rig, true)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	if _, err := c.Roll(ctx, "acme", w.release(t, "acme", "1", serviceplane.ReleaseService)); err != nil {
 		t.Fatal(err)
 	}
@@ -300,11 +283,11 @@ func TestABSwitch_AnAppraisalFailureRollsBack(t *testing.T) {
 func TestABSwitch_AFailedRollbackIsRecorded(t *testing.T) {
 	w, rig := newWorld(t), &slotRig{failAppraise: "1", failDrain: true}
 	c := w.controller("node-1", rig, true)
-	_, err := c.Roll(apiCtx(), "acme", w.release(t, "acme", "1", serviceplane.ReleaseService))
+	_, err := c.Roll(callertest.APIContext(), "acme", w.release(t, "acme", "1", serviceplane.ReleaseService))
 	if !errors.Is(err, ErrRollback) {
 		t.Fatalf("roll = %v", err)
 	}
-	stored, _ := c.Slots(apiCtx(), "acme", "web")
+	stored, _ := c.Slots(callertest.APIContext(), "acme", "web")
 	if stored.Rollout.Phase != PhaseFailed || stored.Active != "" {
 		t.Fatalf("after failed rollback: %+v", stored.Rollout)
 	}
@@ -313,7 +296,7 @@ func TestABSwitch_AFailedRollbackIsRecorded(t *testing.T) {
 func TestABSwitch_AFailedSwitchPointsTheNameBack(t *testing.T) {
 	w, rig := newWorld(t), &slotRig{}
 	c := w.controller("node-1", rig, true)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	if _, err := c.Roll(ctx, "acme", w.release(t, "acme", "1", serviceplane.ReleaseService)); err != nil {
 		t.Fatal(err)
 	}
@@ -338,16 +321,28 @@ func TestABSwitch_AFailedSwitchPointsTheNameBack(t *testing.T) {
 func TestABSwitch_SwitchAppendsTheRecordsWithAReceipt(t *testing.T) {
 	w, rig := newWorld(t), &slotRig{}
 	c := w.controller("node-1", rig, true)
-	if _, err := c.Roll(apiCtx(), "acme", w.release(t, "acme", "1", serviceplane.ReleaseService)); err != nil {
+	if _, err := c.Roll(callertest.APIContext(), "acme", w.release(t, "acme", "1", serviceplane.ReleaseService)); err != nil {
 		t.Fatal(err)
 	}
-	recs := rig.Records()
-	if len(recs) != 2 || recs[0].Kind != RecordDeployment || recs[1].Kind != RecordSlotSwitch {
-		t.Fatalf("records = %+v", recs)
+	entries := rig.transparency.Entries()
+	if len(entries) != 2 || entries[0].Event != transparency.EventDeployment || entries[1].Event != transparency.EventSlotSwitch {
+		t.Fatalf("records = %+v", entries)
 	}
-	for _, rec := range recs {
-		if rec.Tenant != "acme" || rec.Service != "web" || rec.To != SlotA || rec.Version != "1" || rec.KeyID == "" {
-			t.Fatalf("record = %+v", rec)
+	for _, entry := range entries {
+		var got struct {
+			Tenant string `json:"tenant"`
+			Record struct {
+				Service string `json:"service"`
+				To      Slot   `json:"to"`
+				Version string `json:"version"`
+				KeyID   string `json:"key_id"`
+			} `json:"record"`
+		}
+		if err := json.Unmarshal(entry.Data, &got); err != nil {
+			t.Fatal(err)
+		}
+		if rec := got.Record; got.Tenant != "acme" || rec.Service != "web" || rec.To != SlotA || rec.Version != "1" || rec.KeyID == "" {
+			t.Fatalf("record = %s", entry.Data)
 		}
 	}
 }
@@ -358,16 +353,14 @@ func TestABSwitch_SwitchAppendsTheRecordsWithAReceipt(t *testing.T) {
 func TestABSwitch_AnUnavailableLogLeavesThePriorRouteWithoutAReceipt(t *testing.T) {
 	w, rig := newWorld(t), &slotRig{}
 	c := w.controller("node-1", rig, true)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	if _, err := c.Roll(ctx, "acme", w.release(t, "acme", "1", serviceplane.ReleaseService)); err != nil {
 		t.Fatal(err)
 	}
-	rig.mu.Lock()
-	rig.logDown = true
-	rig.mu.Unlock()
+	rig.transparency.Fail(errors.New("transparency log unavailable"))
 	_, err := c.Roll(ctx, "acme", w.release(t, "acme", "2", serviceplane.ReleaseService))
 	var step *StepError
-	if !errors.Is(err, ErrRolledBack) || !errors.As(err, &step) || step.Phase != PhaseSwitch || !errors.Is(step, ErrNoReceipt) {
+	if !errors.Is(err, ErrRolledBack) || !errors.As(err, &step) || step.Phase != PhaseSwitch || !errors.Is(step, transparency.ErrNoReceipt) {
 		t.Fatalf("roll = %v", err)
 	}
 	wantCalls(t, rig, "fill a 1", "appraise a 1", "switch a", "fill b 2", "appraise b 2", "switch a", "drain b")
@@ -389,9 +382,9 @@ func TestABSwitch_NoLogRefusesTheSwitch(t *testing.T) {
 	w, rig := newWorld(t), &slotRig{}
 	c := w.controller("node-1", rig, true)
 	c.Strategy = ABSwitch{Slots: rig, Appraiser: rig, Names: rig}
-	_, err := c.Roll(apiCtx(), "acme", w.release(t, "acme", "1", serviceplane.ReleaseService))
+	_, err := c.Roll(callertest.APIContext(), "acme", w.release(t, "acme", "1", serviceplane.ReleaseService))
 	var step *StepError
-	if !errors.As(err, &step) || step.Phase != PhaseSwitch || !errors.Is(step, ErrNoReceipt) {
+	if !errors.As(err, &step) || step.Phase != PhaseSwitch || !errors.Is(step, transparency.ErrNoReceipt) {
 		t.Fatalf("roll = %v", err)
 	}
 	if rig.Routed() != "" {
@@ -404,7 +397,7 @@ func TestABSwitch_NoLogRefusesTheSwitch(t *testing.T) {
 func TestABSwitch_AFailedFirstSwitchPointsTheNameBackAtTheDeployedInstance(t *testing.T) {
 	w, rig := newWorld(t), &slotRig{}
 	c := w.controller("node-1", rig, true)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	rig.failSwitch = "a"
 	_, err := c.Roll(ctx, "acme", w.release(t, "acme", "1", serviceplane.ReleaseService))
 	var step *StepError
@@ -417,7 +410,7 @@ func TestABSwitch_AFailedFirstSwitchPointsTheNameBackAtTheDeployedInstance(t *te
 func TestABSwitch_AFailedRestoreKeepsTheTargetRunning(t *testing.T) {
 	w, rig := newWorld(t), &slotRig{}
 	c := w.controller("node-1", rig, true)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	if _, err := c.Roll(ctx, "acme", w.release(t, "acme", "1", serviceplane.ReleaseService)); err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +435,7 @@ func TestController_ASecondControllerNeverRuns(t *testing.T) {
 	first := &slotRig{filling: make(chan struct{}, 1), block: make(chan struct{})}
 	second := &slotRig{}
 	c1, c2 := w.controller("node-1", first, true), w.controller("node-2", second, true)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 
 	done := make(chan error, 1)
 	go func() {
@@ -470,7 +463,7 @@ func TestController_ATakenOverRolloutStopsTheFirstController(t *testing.T) {
 	first := &slotRig{filling: make(chan struct{}, 1), block: make(chan struct{})}
 	second := &slotRig{}
 	c1, c2 := w.controller("node-1", first, true), w.controller("node-2", second, true)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 
 	done := make(chan error, 1)
 	go func() {
@@ -508,7 +501,7 @@ func TestController_ASupersededStepThatFailsNeverRollsBack(t *testing.T) {
 	first := &slotRig{filling: make(chan struct{}, 1), block: make(chan struct{}), failFill: true}
 	second := &slotRig{}
 	c1, c2 := w.controller("node-1", first, true), w.controller("node-2", second, true)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 
 	done := make(chan error, 1)
 	go func() {
@@ -544,10 +537,10 @@ func TestController_ADelayedSwitchOfASupersededLeaderNeverRoutes(t *testing.T) {
 	late := delayedSwitch{slotRig: shared, switching: make(chan struct{}, 1), release: make(chan struct{})}
 	c1 := &Controller{
 		ID: "node-1", Guard: w.guard, KV: w.kv, Leader: leader(true), Verifier: w.rt.Verifier,
-		Strategy: ABSwitch{Slots: shared, Appraiser: shared, Names: late, Log: shared},
+		Strategy: ABSwitch{Slots: shared, Appraiser: shared, Names: late, Log: &shared.transparency},
 	}
 	c2 := w.controller("node-2", shared, true)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 
 	done := make(chan error, 1)
 	go func() {
@@ -609,7 +602,7 @@ func (s *stepDown) IsLeader() (bool, error) { return s.checks.Add(1) == 1, nil }
 
 func TestController_ConcurrentResumesRunEachPhaseOnce(t *testing.T) {
 	w := newWorld(t)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	if _, err := w.controller("node-0", &slotRig{}, true).Roll(ctx, "acme", w.release(t, "acme", "1", serviceplane.ReleaseService)); err != nil {
 		t.Fatal(err)
 	}
@@ -652,7 +645,7 @@ func TestController_ResumeDuringRollIsBusy(t *testing.T) {
 	w := newWorld(t)
 	rig := &slotRig{filling: make(chan struct{}, 1), block: make(chan struct{})}
 	c := w.controller("node-1", rig, true)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	done := make(chan error, 1)
 	go func() {
 		_, err := c.Roll(ctx, "acme", w.release(t, "acme", "1", serviceplane.ReleaseService))
@@ -676,10 +669,10 @@ func TestController_ResumeDuringRollIsBusy(t *testing.T) {
 func TestController_RefusesWhenNotLeader(t *testing.T) {
 	w, rig := newWorld(t), &slotRig{}
 	c := w.controller("node-2", rig, false)
-	if _, err := c.Roll(apiCtx(), "acme", w.release(t, "acme", "1", serviceplane.ReleaseService)); !errors.Is(err, ErrNotLeader) {
+	if _, err := c.Roll(callertest.APIContext(), "acme", w.release(t, "acme", "1", serviceplane.ReleaseService)); !errors.Is(err, ErrNotLeader) {
 		t.Fatalf("roll = %v", err)
 	}
-	if _, err := c.Resume(apiCtx(), "acme", "web"); !errors.Is(err, ErrNotLeader) {
+	if _, err := c.Resume(callertest.APIContext(), "acme", "web"); !errors.Is(err, ErrNotLeader) {
 		t.Fatalf("resume = %v", err)
 	}
 	wantCalls(t, rig)
@@ -688,7 +681,7 @@ func TestController_RefusesWhenNotLeader(t *testing.T) {
 func TestController_RefusesReleasesItMustNotRoll(t *testing.T) {
 	w, rig := newWorld(t), &slotRig{}
 	c := w.controller("node-1", rig, true)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 
 	forged := w.release(t, "acme", "1", serviceplane.ReleaseService)
 	forged.Signature[0] ^= 0xff
@@ -731,7 +724,7 @@ func (w *world) releaseOf(t *testing.T, service, version string) *serviceplane.S
 // out, then a leader that steps down after its first check starts version 2.
 func (w *world) strand(t *testing.T, service string) {
 	t.Helper()
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	if _, err := w.controller("node-0", &slotRig{}, true).Roll(ctx, "acme", w.releaseOf(t, service, "1")); err != nil {
 		t.Fatal(err)
 	}
@@ -744,7 +737,7 @@ func (w *world) strand(t *testing.T, service string) {
 
 func TestController_ResumeAllTakesOverEveryRolloutInFlight(t *testing.T) {
 	w := newWorld(t)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	w.strand(t, "web")
 	w.strand(t, "api")
 
@@ -772,7 +765,7 @@ func TestController_ResumeAllTakesOverEveryRolloutInFlight(t *testing.T) {
 
 func TestController_ResumeAllSkipsFinishedRollouts(t *testing.T) {
 	w := newWorld(t)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	if _, err := w.controller("node-0", &slotRig{}, true).Roll(ctx, "acme", w.releaseOf(t, "web", "1")); err != nil {
 		t.Fatal(err)
 	}
@@ -786,7 +779,7 @@ func TestController_ResumeAllSkipsFinishedRollouts(t *testing.T) {
 
 func TestController_ResumeAllNotLeaderTouchesNothing(t *testing.T) {
 	w := newWorld(t)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	w.strand(t, "web")
 	reader := w.controller("node-1", &slotRig{}, true)
 	before, err := reader.Slots(ctx, "acme", "web")
@@ -813,7 +806,7 @@ func TestController_ResumeAllSkipsARolloutItDrives(t *testing.T) {
 	w := newWorld(t)
 	rig := &slotRig{filling: make(chan struct{}, 1), block: make(chan struct{})}
 	c := w.controller("node-1", rig, true)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	done := make(chan error, 1)
 	go func() {
 		_, err := c.Roll(ctx, "acme", w.releaseOf(t, "web", "1"))
@@ -833,7 +826,7 @@ func TestController_ResumeAllSkipsARolloutItDrives(t *testing.T) {
 
 func TestController_ResumeAllRecordsARolledBackResume(t *testing.T) {
 	w := newWorld(t)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	w.strand(t, "web")
 
 	c := w.controller("node-1", &slotRig{failAppraise: "2"}, true)

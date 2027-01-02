@@ -577,12 +577,8 @@ func TestCovPush_StartBackupManager_UnknownEncryption(t *testing.T) {
 	srv.raftNode = newStandaloneRaftNode(1, "127.0.0.1:0")
 
 	err = srv.startBackupManager()
-	assert.NoError(t, err)
-	assert.NotNil(t, srv.backupManager)
-
-	if srv.backupManager != nil {
-		_ = srv.backupManager.Close()
-	}
+	require.ErrorContains(t, err, "unsupported backup.default_encryption: unknown-enc")
+	assert.Nil(t, srv.backupManager)
 }
 
 func TestCovPush_StartBackupManager_DefaultWorkDir(t *testing.T) {
@@ -895,6 +891,7 @@ func TestCovPush_StartService_CacheConfigPaths(t *testing.T) {
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.initialize()
 	assert.NoError(t, err)
@@ -918,6 +915,7 @@ func TestCovPush_StartService_WithBackupManager(t *testing.T) {
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.initialize()
 	assert.NoError(t, err)

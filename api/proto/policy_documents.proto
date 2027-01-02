@@ -21,11 +21,11 @@ service PolicyDocumentService {
   // PutPolicyDocument signs the document with the tenant's policy key and
   // stores it. A lower version than the stored one is refused.
   rpc PutPolicyDocument(PutPolicyDocumentRequest) returns (PolicyDocumentResponse) {
-    option (qrdb.v1.permission) = "policy_documents:write";
+    option (qrdb.v1.permission) = "policies:write";
   }
   // GetPolicyDocument reads a stored document back, verified.
   rpc GetPolicyDocument(GetPolicyDocumentRequest) returns (PolicyDocumentResponse) {
-    option (qrdb.v1.permission) = "policy_documents:read";
+    option (qrdb.v1.permission) = "policies:read";
   }
 }
 

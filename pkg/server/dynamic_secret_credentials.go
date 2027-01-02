@@ -23,6 +23,8 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/credentials"
 	"github.com/jeremyhahn/go-quicbaas/pkg/credentials/credstore"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/lease"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -467,7 +469,7 @@ func (g *leaseGuardedCredentialServicer) generatedCredentialContext(ctx context.
 	scope := func(context.Context) (string, error) { return tid, nil }
 	minted, err := dynamicCredentialLease(ctx, g.validator, scope, credentialTenantScope, credentialID)
 	if err != nil {
-		return nil, err
+		return nil, goneCredentialNotFound(name, err)
 	}
 	if tid == "" {
 		return ctx, nil
@@ -475,7 +477,7 @@ func (g *leaseGuardedCredentialServicer) generatedCredentialContext(ctx context.
 	tctx := tenantctx.WithTenant(ctx, tid)
 	if !minted {
 		if _, err := dynamicCredentialLease(ctx, g.validator, systemCredentialScope, nil, credentialID); err != nil {
-			return nil, err
+			return nil, goneCredentialNotFound(name, err)
 		}
 		return tctx, nil
 	}
@@ -488,6 +490,24 @@ func (g *leaseGuardedCredentialServicer) generatedCredentialContext(ctx context.
 		return nil, err
 	}
 	return tctx, nil
+}
+
+// goneCredentialNotFound gives a lease check's answer for a generated
+// credential that is gone the class the credential store gives a name it does
+// not hold: a revoked or expired lease, or a destroyed credential, is
+// qrdbsdk.ErrCredentialNotFound, which every transport answers as not found.
+// Any other error, a failed lease or storage read among them, keeps its own
+// class.
+func goneCredentialNotFound(name string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var revoked *lease.LeaseRevokedError
+	var expired *lease.LeaseExpiredError
+	if errors.As(err, &revoked) || errors.As(err, &expired) || qberrors.IsNotFound(err) {
+		return fmt.Errorf("%w: %s", qrdbsdk.ErrCredentialNotFound, name)
+	}
+	return err
 }
 
 func (g *leaseGuardedCredentialServicer) CredentialRetrieveBuffer(ctx context.Context, name string) (*qrdbsecure.Buffer, error) {

@@ -21,7 +21,8 @@
 // Run by `make integration-test-node-package`, which builds the binaries and
 // sets QUICBAASD_BINARY (the release build), QUICBAASD_TPMSIM_BINARY (the same
 // daemon with the in-process TPM simulator) and QUICBAAS_BINARY (the CLI).
-// The image tests (image_test.go) also need a docker engine with buildx.
+// The image tests (image_test.go) also need a docker engine with buildx, and
+// the module tests (module_docker_test.go) the tofu program.
 // The integration stack's test runner also runs these tests, with the
 // binaries test/integration/Dockerfile builds into its image.
 package nodepackage
@@ -79,6 +80,7 @@ type node struct {
 
 	dir     string // the node's root: config.yaml, the data dir, HOME
 	dataDir string
+	ca      string // the CA the CLI trusts; empty: the chain of the node's own CA
 	rest    int
 	grpc    int
 	mcp     int
@@ -246,7 +248,13 @@ func (n *node) dumpLog(t *testing.T) {
 	t.Logf("node log tail:\n%s", strings.Join(lines, "\n"))
 }
 
-func (n *node) caPath() string    { return filepath.Join(n.dataDir, "certs", "ca-chain.crt") }
+func (n *node) caPath() string {
+	if n.ca != "" {
+		return n.ca
+	}
+	return filepath.Join(n.dataDir, "certs", "ca-chain.crt")
+}
+
 func (n *node) adminCert() string { return filepath.Join(n.dataDir, "admin", "admin.crt") }
 func (n *node) adminKey() string  { return filepath.Join(n.dataDir, "admin", "admin.key") }
 
@@ -277,7 +285,7 @@ type client struct {
 func (n *node) admin() client { return client{home: n.dir, cert: n.adminCert(), key: n.adminKey()} }
 
 // cli runs the quicbaas CLI against the node over transport, trusting only
-// the node's own CA chain.
+// the CA at caPath.
 func (n *node) cli(t *testing.T, c client, transport string, args ...string) (string, error) {
 	t.Helper()
 	full := append([]string{"--transport", transport, "--address", n.address(transport), "--tls-ca", n.caPath()}, args...)
@@ -524,6 +532,8 @@ func TestNodePackage_NoHardwareStartsSealed(t *testing.T) {
 // TestNodePackage_RefusedWithoutClientCert: a first-started node refuses a
 // caller with no client certificate, and one whose certificate its CA did not
 // issue, on every transport — while the administrator's certificate is served.
+// The refusal is the node's own answer, by its typed code: a node that is down
+// or unreachable does not pass.
 func TestNodePackage_RefusedWithoutClientCert(t *testing.T) {
 	requireGate(t)
 	n := startNode(t, requireBinary(t, "QUICBAASD_TPMSIM_BINARY"), true)
@@ -542,16 +552,20 @@ func TestNodePackage_RefusedWithoutClientCert(t *testing.T) {
 				t.Fatalf("admin data put over %s: %v\noutput:\n%s", transport, err, out)
 			}
 
+			// claims is the certificate the login names. It is public, so a
+			// caller can name the administrator's without presenting it: only
+			// the node can refuse that.
 			for _, caller := range []struct {
-				name string
-				c    client
+				name   string
+				c      client
+				claims string
 			}{
-				{name: "no client certificate", c: client{home: t.TempDir()}},
-				{name: "a certificate from another CA", c: client{home: t.TempDir(), cert: foreignCert, key: foreignKey}},
+				{name: "no client certificate", c: client{home: t.TempDir()}, claims: n.adminCert()},
+				{name: "a certificate from another CA", c: client{home: t.TempDir(), cert: foreignCert, key: foreignKey}, claims: foreignCert},
 			} {
 				out, err := n.cli(t, caller.c, transport, "data", "get", "nodepackage", key, "--output", "json")
-				if err == nil {
-					t.Errorf("%s: data get over %s was served:\n%s", caller.name, transport, out)
+				if err := refusedByNode(transport, out, err); err != nil {
+					t.Errorf("%s: data get over %s: %v\noutput:\n%s", caller.name, transport, err, out)
 				}
 				if strings.Contains(strings.ReplaceAll(out, `\"`, `"`), value) || strings.Contains(out, base64Std(value)) {
 					t.Errorf("%s: data get over %s returned the value:\n%s", caller.name, transport, out)
@@ -560,13 +574,79 @@ func TestNodePackage_RefusedWithoutClientCert(t *testing.T) {
 					continue // MCP has no login of its own (see login)
 				}
 				out, err = n.cli(t, caller.c, transport, "auth", "login", "--method", "mtls",
-					"--client-cert", caller.c.cert, "--username", "admin")
-				if err == nil {
-					t.Errorf("%s: mTLS login as admin over %s succeeded:\n%s", caller.name, transport, out)
+					"--client-cert", caller.claims, "--username", "admin")
+				if err := refusedByNode(transport, out, err); err != nil {
+					t.Errorf("%s: mTLS login as admin over %s: %v\noutput:\n%s", caller.name, transport, err, out)
 				}
+			}
+
+			// The same calls over the same address are served with the
+			// administrator's certificate.
+			if transport != "mcp" {
+				if out, err := n.cli(t, n.admin(), transport, "auth", "login", "--method", "mtls",
+					"--client-cert", n.adminCert(), "--username", "admin"); err != nil {
+					t.Errorf("admin mTLS login over %s after the refusals: %v\noutput:\n%s", transport, err, out)
+				}
+			}
+			out, err := n.cli(t, n.admin(), transport, "data", "get", "nodepackage", key, "--output", "json")
+			if err != nil || (!strings.Contains(strings.ReplaceAll(out, `\"`, `"`), value) && !strings.Contains(out, base64Std(value))) {
+				t.Errorf("admin data get over %s after the refusals: %v\noutput:\n%s", transport, err, out)
 			}
 		})
 	}
+
+	// A call the node did not answer is no refusal: refusedByNode rejects it.
+	noAnswer := func(name string, at *node, over ...string) {
+		t.Run(name, func(t *testing.T) {
+			for _, transport := range over {
+				t.Run(transport, func(t *testing.T) {
+					t.Parallel()
+					out, err := at.cli(t, client{home: t.TempDir()}, transport, "--timeout", "3s", "data", "get", "nodepackage", "refusal-"+transport)
+					if refusedByNode(transport, out, err) == nil {
+						t.Errorf("taken as the node's refusal:\n%s", out)
+					}
+				})
+			}
+		})
+	}
+	otherCA := *n
+	otherCA.dataDir = t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(otherCA.caPath()), 0o700); err != nil {
+		t.Fatalf("make the other CA's directory: %v", err)
+	}
+	if err := os.Symlink(foreignCert, otherCA.caPath()); err != nil {
+		t.Fatalf("link the other CA: %v", err)
+	}
+	noAnswer("unknown CA", &otherCA, "rest", "grpc", "quic", "mcp") // a Unix socket has no TLS
+	if err := n.cmd.Process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatalf("pause the node: %v", err)
+	}
+	noAnswer("timeout", n, transports...)
+	if err := n.cmd.Process.Signal(syscall.SIGCONT); err != nil {
+		t.Fatalf("resume the node: %v", err)
+	}
+	n.stop()
+	noAnswer("refused connection", n, transports...)
+}
+
+// refusedByNode returns nil when a CLI call over transport failed with the
+// typed code of the node's own refusal of a caller without a credential:
+// UNAUTHORIZED, which the client makes of an HTTP 401 (REST, QUIC, MCP) and of
+// the gRPC status Unauthenticated (gRPC, Unix). A call that never got an answer
+// from the node carries another code, or none.
+func refusedByNode(transport, out string, err error) error {
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return errors.New("the call was served")
+	case !errors.As(err, &exit):
+		return fmt.Errorf("the CLI did not run: %w", err)
+	case !strings.Contains("\n"+out, "\nError: UNAUTHORIZED: "):
+		return fmt.Errorf("no UNAUTHORIZED from the node: %w", err)
+	case (transport == "grpc" || transport == "unix") && !strings.Contains(out, "rpc error: code = Unauthenticated "):
+		return fmt.Errorf("no gRPC status Unauthenticated from the node: %w", err)
+	}
+	return nil
 }
 
 // writeForeignClientCert writes a self-signed client certificate for "admin"

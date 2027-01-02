@@ -3381,7 +3381,8 @@ export interface CostSettings {
 }
 
 // =============================================================================
-// The Software Factory worker image refresh (docs/agent-fleet/worker-image.md)
+// The Software Factory worker image refresh (docs/agent-fleet/engineering.md,
+// section "The worker image refresh")
 // =============================================================================
 
 // WorkerImageAgents are the two agent CLI versions an image carries.

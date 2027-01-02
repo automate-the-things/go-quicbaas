@@ -133,7 +133,6 @@ func createTestConfig(t *testing.T) *config.Config {
 	// boot is refused (TestFirstBootBootstrap_NoCAIsRefused). Every test that
 	// starts a server from this config therefore gets the CA through TLS.
 	cfg.Security.TLSEnabled = true
-	cfg.Raft.MutualTLS = false
 	// Unit tests exercise handlers via the in-process/anonymous path. The
 	// default-deny scope -> RBAC gate (now the secure default in config.Default)
 	// has its own dedicated unit tests; keep it OFF here so handler tests are not
@@ -334,13 +333,15 @@ func createMinTestCfg(tmpDir string) *config.Config {
 			RaftAddress:         "127.0.0.1:63001",
 			ElectionRTT:         10,
 			HeartbeatRTT:        1,
-			RTTMillisecond:      100,
+			RTTMillisecond:      200,
 			SnapshotEntries:     10000,
 			CompactionOverhead:  1000,
 			MaxInMemLogSize:     1024 * 1024,
 			MaxSendQueueSize:    1024,
 			MaxReceiveQueueSize: 1024,
-			MutualTLS:           false,
+			MutualTLS:           true,
+			NotifyCommit:        true,
+			EnableMetrics:       true,
 			EnableBootstrap:     false,
 			JoinAddresses:       []string{},
 		},

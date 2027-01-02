@@ -588,8 +588,9 @@ func (i *SDKFleetNodeCertIssuer) fetchCABundle(ctx context.Context, tenantID str
 	return resp.BundlePEM, nil
 }
 
-// parseLeafCertPEM decodes the first CERTIFICATE block in the supplied
-// PEM bytes. Returns a typed error when the PEM is empty or malformed.
+// parseLeafCertPEM parses the certificate in the first PEM block of certPEM.
+// Later blocks are ignored. Input without a PEM block is an error, and a first
+// block of any type other than CERTIFICATE is an *UnexpectedPEMTypeError.
 func parseLeafCertPEM(certPEM []byte) (*x509.Certificate, error) {
 	block, _ := pem.Decode(certPEM)
 	if block == nil {

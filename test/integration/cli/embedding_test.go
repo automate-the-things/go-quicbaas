@@ -17,13 +17,19 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	quicli "github.com/jeremyhahn/go-quicbaas/pkg/cli"
+	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
 // =============================================================================
@@ -506,12 +512,14 @@ func EmbeddingCacheStatsTableCommand() CommandDef {
 // Embedding Cache Clear Command Definitions
 // =============================================================================
 
-// EmbeddingCacheClearCommand returns a command to clear the entire cache.
+// EmbeddingCacheClearCommand returns a command to clear the entire cache. The
+// engine cannot clear its cache, so every form of the command is refused.
 func EmbeddingCacheClearCommand() CommandDef {
 	return CommandDef{
 		Name:           "embedding cache clear",
 		Args:           []string{"embedding", "cache", "clear"},
-		ExpectSuccess:  true,
+		ExpectSuccess:  false,
+		ExpectError:    []string{"not supported"},
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: embeddingTransportsToSkip,
@@ -523,7 +531,8 @@ func EmbeddingCacheClearProviderCommand(provider string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("embedding cache clear provider=%s", provider),
 		Args:           []string{"embedding", "cache", "clear", "--provider", provider},
-		ExpectSuccess:  true,
+		ExpectSuccess:  false,
+		ExpectError:    []string{"not supported"},
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: embeddingTransportsToSkip,
@@ -535,7 +544,8 @@ func EmbeddingCacheClearJSONCommand() CommandDef {
 	return CommandDef{
 		Name:           "embedding cache clear output=json",
 		Args:           []string{"embedding", "cache", "clear", "--output", "json"},
-		ExpectSuccess:  true,
+		ExpectSuccess:  false,
+		ExpectError:    []string{"not supported"},
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: embeddingTransportsToSkip,
@@ -547,7 +557,8 @@ func EmbeddingCacheClearYAMLCommand() CommandDef {
 	return CommandDef{
 		Name:           "embedding cache clear output=yaml",
 		Args:           []string{"embedding", "cache", "clear", "--output", "yaml"},
-		ExpectSuccess:  true,
+		ExpectSuccess:  false,
+		ExpectError:    []string{"not supported"},
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: embeddingTransportsToSkip,
@@ -559,11 +570,39 @@ func EmbeddingCacheClearTableCommand() CommandDef {
 	return CommandDef{
 		Name:           "embedding cache clear output=table",
 		Args:           []string{"embedding", "cache", "clear", "--output", "table"},
-		ExpectSuccess:  true,
+		ExpectSuccess:  false,
+		ExpectError:    []string{"not supported"},
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: embeddingTransportsToSkip,
 	}
+}
+
+// asSecurityOfficer returns cmd sent as the Security Officer fixture
+// (helpers.SecurityOfficerGRPCCredentials) on whichever transport the runner
+// drives. The cache every tenant shares is flushed by the system Security
+// Officer alone (shared_state:manage), so a flush the bootstrap admin
+// manages proves nothing about the role. As for the data-plane principal
+// (ActAsDataPlane), the CLI's one bearer source is the session file under
+// HOME: the officer's current bearer is written to a session home of its
+// own, and the command's HOME, set on top of the runner's environment,
+// names it. The bearer is fetched per command, so one the registry renewed
+// is picked up.
+func asSecurityOfficer(t *testing.T, cmd CommandDef) CommandDef {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	md, err := helpers.SecurityOfficerGRPCCredentials(t).GetRequestMetadata(ctx)
+	require.NoError(t, err, "security officer bearer")
+	bearer, ok := strings.CutPrefix(md["authorization"], "Bearer ")
+	require.True(t, ok && bearer != "", "the Security Officer's credentials carry a bearer")
+
+	home := t.TempDir()
+	token := &quicli.TokenData{AccessToken: bearer, ExpiresAt: time.Now().Add(5 * time.Minute), TokenType: "Bearer"}
+	require.NoError(t, quicli.SaveToken(filepath.Join(home, ".quicbaas", "token"), token), "security officer session token")
+
+	cmd.Env = append(append([]string{}, cmd.Env...), "HOME="+home)
+	return cmd
 }
 
 // =============================================================================
@@ -1293,32 +1332,86 @@ func TestEmbeddingCacheStatsOutputFormats(t *testing.T) {
 	})
 }
 
-// TestEmbeddingCacheClear tests cache clear command.
+// requireCacheClearRefused runs a cache clear as the system tenant's Security
+// Officer, the one principal holding shared_state:manage, and asserts that it
+// is refused as not supported and reports no removed entries. A transport
+// that does not serve the command enrols nothing.
+func requireCacheClearRefused(t *testing.T, runner *TestRunner, cmd CommandDef) {
+	t.Helper()
+	if runner.IsSkipped(cmd) {
+		return
+	}
+	stdout, stderr, err := runner.Run(asSecurityOfficer(t, cmd))
+	require.Error(t, err)
+	assert.Contains(t, stderr, "not supported")
+	requireNoCacheEntriesRemoved(t, stdout)
+}
+
+// requireNoCacheEntriesRemoved asserts that a cache clear's output reports no
+// removed entries in any output format.
+func requireNoCacheEntriesRemoved(t *testing.T, stdout string) {
+	t.Helper()
+	assert.NotContains(t, stdout, "entries removed")
+	assert.NotContains(t, stdout, "entries_cleared")
+	assert.NotContains(t, stdout, "entriescleared")
+}
+
+// requireCacheClearPermissionDenied runs a cache clear as the runner's system
+// admin, who holds the Admin role and not shared_state:manage, and asserts
+// that it is refused with permission denied: FORBIDDEN where the SDK names
+// the code, PermissionDenied on gRPC. The refusal is not the not-supported
+// one, and the output reports no removed entries.
+func requireCacheClearPermissionDenied(t *testing.T, runner *TestRunner, cmd CommandDef) {
+	t.Helper()
+	stdout, stderr, err := runner.Run(cmd)
+	if runner.IsSkipped(cmd) {
+		return
+	}
+	combined := stdout + stderr
+	require.Error(t, err, "[%s] %s: the system admin must be refused: stdout=%s stderr=%s",
+		runner.transport, cmd.Name, stdout, stderr)
+	assert.True(t, strings.Contains(combined, "FORBIDDEN") || strings.Contains(combined, "PermissionDenied"),
+		"[%s] %s should be refused with permission denied: %s", runner.transport, cmd.Name, combined)
+	assert.NotContains(t, combined, "not supported")
+	requireNoCacheEntriesRemoved(t, stdout)
+}
+
+// TestEmbeddingCacheClear tests that the cache clear command is refused.
 func TestEmbeddingCacheClear(t *testing.T) {
 	RunForAllTransports(t, "CacheClearAll", func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireEmbeddingAvailable() {
 			return
 		}
-		cmd := EmbeddingCacheClearCommand()
-		stdout, _, err := runner.Run(cmd)
-		if runner.IsSkipped(cmd) {
-			return
-		}
-		require.NoError(t, err)
-		assert.NotEmpty(t, stdout)
+		requireCacheClearRefused(t, runner, EmbeddingCacheClearCommand())
 	})
 
 	RunForAllTransports(t, "CacheClearProvider", func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireEmbeddingAvailable() {
 			return
 		}
-		cmd := EmbeddingCacheClearProviderCommand("voyage")
-		stdout, _, err := runner.Run(cmd)
-		if runner.IsSkipped(cmd) {
+		requireCacheClearRefused(t, runner, EmbeddingCacheClearProviderCommand("voyage"))
+	})
+}
+
+// TestEmbeddingCacheClearRefusedToSystemAdmin tests that the system admin,
+// who does not hold shared_state:manage, is refused the cache clear with
+// permission denied on every transport that serves the command, in every
+// form of it.
+func TestEmbeddingCacheClearRefusedToSystemAdmin(t *testing.T) {
+	commands := []CommandDef{
+		EmbeddingCacheClearCommand(),
+		EmbeddingCacheClearProviderCommand("voyage"),
+		EmbeddingCacheClearJSONCommand(),
+		EmbeddingCacheClearYAMLCommand(),
+		EmbeddingCacheClearTableCommand(),
+	}
+	RunForAllTransports(t, "CacheClearSystemAdmin", func(t *testing.T, runner *TestRunner) {
+		if !runner.RequireEmbeddingAvailable() {
 			return
 		}
-		// May succeed or fail depending on provider availability
-		t.Logf("Cache clear provider result: stdout=%s, err=%v", stdout, err)
+		for _, cmd := range commands {
+			requireCacheClearPermissionDenied(t, runner, cmd)
+		}
 	})
 }
 
@@ -1328,42 +1421,21 @@ func TestEmbeddingCacheClearOutputFormats(t *testing.T) {
 		if !runner.RequireEmbeddingAvailable() {
 			return
 		}
-		cmd := EmbeddingCacheClearJSONCommand()
-		stdout, _, err := runner.Run(cmd)
-		if runner.IsSkipped(cmd) {
-			return
-		}
-		require.NoError(t, err)
-
-		var resp map[string]interface{}
-		err = json.Unmarshal([]byte(stdout), &resp)
-		require.NoError(t, err, "Output should be valid JSON")
+		requireCacheClearRefused(t, runner, EmbeddingCacheClearJSONCommand())
 	})
 
 	RunForAllTransports(t, "CacheClearYAML", func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireEmbeddingAvailable() {
 			return
 		}
-		cmd := EmbeddingCacheClearYAMLCommand()
-		stdout, _, err := runner.Run(cmd)
-		if runner.IsSkipped(cmd) {
-			return
-		}
-		require.NoError(t, err)
-		assert.NotEmpty(t, stdout)
+		requireCacheClearRefused(t, runner, EmbeddingCacheClearYAMLCommand())
 	})
 
 	RunForAllTransports(t, "CacheClearTable", func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireEmbeddingAvailable() {
 			return
 		}
-		cmd := EmbeddingCacheClearTableCommand()
-		stdout, _, err := runner.Run(cmd)
-		if runner.IsSkipped(cmd) {
-			return
-		}
-		require.NoError(t, err)
-		assert.NotEmpty(t, stdout)
+		requireCacheClearRefused(t, runner, EmbeddingCacheClearTableCommand())
 	})
 }
 
@@ -1454,11 +1526,8 @@ func TestEmbeddingLifecycle(t *testing.T) {
 		require.NoError(t, err)
 		t.Logf("Cache stats after: %s", stdout)
 
-		// 7. Clear cache
-		clearCmd := EmbeddingCacheClearCommand()
-		stdout, _, err = runner.Run(clearCmd)
-		require.NoError(t, err)
-		t.Logf("Cache cleared: %s", stdout)
+		// 7. Clearing the cache is refused
+		requireCacheClearRefused(t, runner, EmbeddingCacheClearCommand())
 	})
 }
 
@@ -1524,12 +1593,14 @@ func EmbeddingProviderSuite(providerName string) []CommandDef {
 	}
 }
 
-// EmbeddingCacheSuite returns commands for testing cache operations.
-func EmbeddingCacheSuite() []CommandDef {
+// EmbeddingCacheSuite returns commands for testing cache operations. The
+// cache clear is sent as the Security Officer (asSecurityOfficer).
+func EmbeddingCacheSuite(t *testing.T) []CommandDef {
+	t.Helper()
 	return []CommandDef{
 		EmbeddingCacheStatsCommand(),
 		EmbeddingCacheStatsJSONCommand(),
-		EmbeddingCacheClearCommand(),
+		asSecurityOfficer(t, EmbeddingCacheClearCommand()),
 	}
 }
 

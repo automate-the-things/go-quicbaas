@@ -15,12 +15,14 @@ package embedded
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/auditcategory"
 )
 
 // auditServiceName is the service the SDK audit client dispatches on.
@@ -179,25 +181,10 @@ func validateAuditEventForAsync(event *iam.AuditEvent) error {
 	return probe.Validate()
 }
 
-// auditCategoryByEventType maps each event type pkg/iam declares to its
-// category. A type outside the map is filed under security.
-var auditCategoryByEventType = map[iam.AuditEventType]iam.AuditCategory{
-	iam.AuditEventAuthentication: iam.AuditCategoryAuthentication,
-	iam.AuditEventMFAEvent:       iam.AuditCategoryAuthentication,
-	iam.AuditEventSessionEvent:   iam.AuditCategoryAuthentication,
-	iam.AuditEventAuthorization:  iam.AuditCategoryAuthorization,
-	iam.AuditEventPolicyChange:   iam.AuditCategoryAuthorization,
-	iam.AuditEventUserManagement: iam.AuditCategoryAdministration,
-	iam.AuditEventRoleManagement: iam.AuditCategoryAdministration,
-	iam.AuditEventTenantEvent:    iam.AuditCategoryAdministration,
-	iam.AuditEventAppEvent:       iam.AuditCategoryAdministration,
-}
-
+// auditCategoryFor returns the category the event type is filed under, the
+// same one the REST and gRPC transports send.
 func auditCategoryFor(t iam.AuditEventType) iam.AuditCategory {
-	if category, ok := auditCategoryByEventType[t]; ok {
-		return category
-	}
-	return iam.AuditCategorySecurity
+	return iam.AuditCategory(auditcategory.ForEventType(string(t)))
 }
 
 // auditRecordInput resolves the logger and the service-shaped event for the
@@ -318,10 +305,28 @@ func auditFilterToService(f *iamsdk.AuditFilter, tenantID string) (*iam.AuditFil
 	for _, t := range f.EventTypes {
 		out.EventTypes = append(out.EventTypes, iam.AuditEventType(t.String()))
 	}
+	for _, c := range f.Categories {
+		category, ok := auditCategoryToService(c)
+		if !ok {
+			return nil, &InvalidAuditRequestError{Method: "Query", Reason: "unknown category " + strconv.Quote(c)}
+		}
+		out.Categories = append(out.Categories, category)
+	}
 	if f.Outcome != nil {
 		out.Outcomes = []iam.AuditOutcome{iam.AuditOutcome(f.Outcome.String())}
 	}
 	return out, nil
+}
+
+// auditCategoryToService returns the service category named name, and false
+// when name is none of the service's categories.
+func auditCategoryToService(name string) (iam.AuditCategory, bool) {
+	switch category := iam.AuditCategory(name); category {
+	case iam.AuditCategoryAuthentication, iam.AuditCategoryAuthorization,
+		iam.AuditCategoryAdministration, iam.AuditCategorySecurity:
+		return category, true
+	}
+	return "", false
 }
 
 // unsupportedAuditFilterField names the first set SDK filter field the

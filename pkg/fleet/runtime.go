@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -59,6 +60,12 @@ type Runtime struct {
 	// with. The workspace itself stays for the job's next session.
 	sessionWorkspaces sync.Map
 
+	// resuming tracks {sessionID -> *sessionResume}: the Resume at work on a
+	// session. resumed keeps the finished one for as long as the session is
+	// here, so a caller that lost the answer gets it again.
+	resuming sync.Map
+	resumed  sync.Map
+
 	// sessionContainers tracks {sessionID -> sessionContainer}: the container
 	// each session this daemon spawned runs in, and the tenant it belongs to.
 	// It is what ExecSession resolves a session to — the control plane names
@@ -74,6 +81,14 @@ type Runtime struct {
 	// whose work directory cannot hold it still spawns.
 	sessionStoreMu sync.Mutex
 	sessionStore   *sessionStore
+
+	// persistMu orders the write of a session's record against its removal
+	// once a report that its process is gone was taken (node_restart.go).
+	persistMu sync.Mutex
+
+	// lostSessions is what the last start found and has not reported yet.
+	lostSessionsMu sync.Mutex
+	lostSessions   lostSessions
 
 	// sessionTenants tracks {sessionID -> tenantID} so Close can decrement the
 	// ActiveSessions gauge against the same label series Spawn incremented.
@@ -350,6 +365,21 @@ func (r *Runtime) forgetSessionBackend(sessionID string) {
 // Spawn dispatches to the named backend after resolving the SandboxMode
 // against the active policy and the tenant override.
 func (r *Runtime) Spawn(ctx context.Context, tenantID string, tenantOverride *orchestration.SandboxPolicy, backendName string, req *orchestration.SpawnRequest) (*orchestration.Session, error) {
+	return r.startSession(ctx, tenantID, tenantOverride, backendName, req,
+		func(ctx context.Context, backend orchestration.AgentBackend) (*orchestration.Session, error) {
+			return backend.Spawn(ctx, req)
+		})
+}
+
+// startSession runs start, which puts a session's agent process up on the
+// named backend, between the checks and the bookkeeping every session of this
+// daemon has: its sandbox, workspace, signing relay, mounts and image before,
+// and its records after. Spawn and Resume differ in start alone.
+func (r *Runtime) startSession(
+	ctx context.Context, tenantID string, tenantOverride *orchestration.SandboxPolicy, backendName string,
+	req *orchestration.SpawnRequest,
+	start func(context.Context, orchestration.AgentBackend) (*orchestration.Session, error),
+) (*orchestration.Session, error) {
 	if req == nil {
 		return nil, &orchestration.InputValidationError{Field: "request", Message: "cannot be nil"}
 	}
@@ -428,7 +458,7 @@ func (r *Runtime) Spawn(ctx context.Context, tenantID string, tenantOverride *or
 	// the daemon knows the tenant, but only as an argument.
 	ctx = orchestration.ContextWithTenant(ctx, tenantID)
 
-	sess, spawnErr := backend.Spawn(ctx, req)
+	sess, spawnErr := start(ctx, backend)
 	if spawnErr != nil {
 		return nil, spawnErr
 	}
@@ -448,10 +478,6 @@ func (r *Runtime) Spawn(ctx context.Context, tenantID string, tenantOverride *or
 		r.sessionWorkspaces.Store(sess.ID, workspace)
 	}
 
-	// Remember the backend for this session so Prompt can tag outbound
-	// events with the correct producer when callers don't re-supply it.
-	r.rememberBackendForSession(sess.ID, backendName)
-
 	// Persist session state + increment metrics on success. Persistence
 	// errors are logged but not propagated: the backend has already claimed
 	// the session and returning an error here would orphan it.
@@ -459,12 +485,23 @@ func (r *Runtime) Spawn(ctx context.Context, tenantID string, tenantOverride *or
 		r.logger.Warnf("agent runtime: persist session %s: %v", sess.ID, persistErr)
 	}
 	SpawnsTotal.WithLabelValues(tenantID, backendName, sandboxLabel(req.Sandboxed)).Inc()
-	ActiveSessions.WithLabelValues(tenantID, backendName).Inc()
-	r.sessionTenantsMu.Lock()
-	r.sessionTenants[sess.ID] = tenantID
-	r.sessionTenantsMu.Unlock()
+	r.recordSessionOwner(tenantID, backendName, sess.ID)
 
 	return sess, nil
+}
+
+// recordSessionOwner records the tenant and the backend of a session this
+// daemon holds. Prompt names both on the events it forwards, and Close takes
+// the session out of the gauge it is counted in here, once.
+func (r *Runtime) recordSessionOwner(tenantID, backendName, sessionID string) {
+	r.rememberBackendForSession(sessionID, backendName)
+	r.sessionTenantsMu.Lock()
+	_, counted := r.sessionTenants[sessionID]
+	r.sessionTenants[sessionID] = tenantID
+	r.sessionTenantsMu.Unlock()
+	if !counted {
+		ActiveSessions.WithLabelValues(tenantID, backendName).Inc()
+	}
 }
 
 // sessionContainer is the container a spawned session runs in.
@@ -633,10 +670,17 @@ func (r *Runtime) Prompt(ctx context.Context, backendName string, req *orchestra
 		return nil, &SentinelDetailError{Sentinel: ErrRuntimeUnknownBackend, Detail: fmt.Sprintf("%q", backendName)}
 	}
 
+	// The control plane says where the session's log ends, and has recorded
+	// the prompt there itself: the events of this turn go after it.
+	logged := req != nil && req.LogEnd > 0
+	if r.eventForwarder != nil && logged {
+		r.eventForwarder.StartAfter(req.SessionID, req.LogEnd)
+	}
+
 	// Record a PromptSubmitted event up front so attachers see the prompt
 	// even when the backend call fails. Tenant is the session's recorded
 	// tenant from Spawn; we fall back to "" when the session is unknown.
-	if r.eventForwarder != nil && req != nil && req.Prompt != "" {
+	if r.eventForwarder != nil && req != nil && req.Prompt != "" && !logged {
 		r.sessionTenantsMu.Lock()
 		tenantID := r.sessionTenants[req.SessionID]
 		r.sessionTenantsMu.Unlock()
@@ -655,21 +699,37 @@ func (r *Runtime) Prompt(ctx context.Context, backendName string, req *orchestra
 
 	// Install a callback that forwards every backend-emitted event to the
 	// control plane. Wrap any caller-supplied callback so both paths see events.
+	// textForwarded is set once the session's log gets assistant text this way:
+	// the control plane refuses an event that names no tenant, and files one
+	// that names another session elsewhere.
+	var textForwarded atomic.Bool
 	if r.eventForwarder != nil {
 		r.sessionTenantsMu.Lock()
 		tenantID := r.sessionTenants[req.SessionID]
 		r.sessionTenantsMu.Unlock()
 		forwardCB := r.eventForwarder.CallbackFor(tenantID, backendName)
 		existing := req.EventCallback
+		sessionID := req.SessionID
 		req.EventCallback = func(ev *orchestration.SessionEvent) {
 			forwardCB(ev)
+			if ev != nil && ev.TenantID != "" && ev.SessionID == sessionID &&
+				ev.AssistantChunk != nil && ev.AssistantChunk.Text != "" {
+				textForwarded.Store(true)
+			}
 			if existing != nil {
 				existing(ev)
 			}
 		}
 	}
 
-	return backend.Prompt(ctx, req)
+	resp, err := backend.Prompt(ctx, req)
+	if r.eventForwarder != nil && logged {
+		r.eventForwarder.Flush(ctx, req.SessionID)
+	}
+	if resp != nil {
+		resp.TextForwarded = textForwarded.Load()
+	}
+	return resp, err
 }
 
 // Infer runs a stateless prompt against the named backend without creating a
@@ -781,6 +841,7 @@ func (r *Runtime) Close(ctx context.Context, backendName, sessionID string) erro
 	// answer, reported below.
 	r.forgetSessionBackend(sessionID)
 	r.removePersistedSession(sessionID)
+	r.resumed.Delete(sessionID)
 	err := backend.Close(ctx, sessionID)
 	// The spec directory goes whether or not the backend's teardown did: it
 	// holds the forge token, and the session it was written for is one the
@@ -1260,6 +1321,8 @@ func (r *Runtime) persistSession(tenantID, backendName string, sess *orchestrati
 	if err != nil {
 		return err
 	}
+	r.persistMu.Lock()
+	defer r.persistMu.Unlock()
 	return store.put(context.Background(), record)
 }
 
