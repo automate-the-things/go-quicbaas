@@ -21,7 +21,7 @@ import (
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
@@ -70,7 +70,7 @@ type Attachment struct {
 // validate checks the declared fields. The name, the size and the replicas
 // follow the rules of the claim the volume is attached by.
 func (s Spec) validate() error {
-	claim := orchestration.VolumeClaim{Name: s.Name, SizeBytes: s.SizeBytes, Replicas: s.Replicas}
+	claim := container.VolumeClaim{Name: s.Name, SizeBytes: s.SizeBytes, Replicas: s.Replicas}
 	if err := claim.Validate(); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalid, err)
 	}

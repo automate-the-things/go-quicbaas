@@ -24,8 +24,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/iamtest"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
@@ -192,7 +192,7 @@ func TestStore_CreateRefusesBadSpecAndTakenName(t *testing.T) {
 		change(&spec)
 		_, err := store.Create(ctx, spec)
 		require.ErrorIs(t, err, ErrInvalid, name)
-		require.ErrorIs(t, err, orchestration.ErrVolumeClaim, name)
+		require.ErrorIs(t, err, container.ErrVolumeClaim, name)
 	}
 
 	first, err := store.Create(ctx, testSpec("data"))
