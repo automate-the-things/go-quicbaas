@@ -362,12 +362,6 @@ func coverageOf(expr constraint.Expr, passes []pass, freeTags map[string]bool) (
 	return best, by
 }
 
-// coveredBySomePass reports whether any pass reaches the constraint at all.
-func coveredBySomePass(expr constraint.Expr, passes []pass, freeTags map[string]bool) bool {
-	got, _ := coverageOf(expr, passes, freeTags)
-	return got != notCovered
-}
-
 // negatedTagsIn returns every tag the constraint mentions under a negation.
 //
 // Under a NotExpr, at any depth: `!rag`, `rest && !rag` and

@@ -785,7 +785,18 @@ func (s *Server) startSDLC() error {
 	s.startSDLCLabelReconcile(hooks, sdlcService)
 	// The backstops start last, for the same reason: all three start work
 	// through the engine that runs this module's own runners.
-	s.startSDLCBackstops(triageJobs, reviewFloor, unblock)
+	// The weekly security scan files through each binding's own forge
+	// adapter, so it is built from the same service the review floor reads.
+	scan, err := newSDLCSecurityScan(sdlcService, sdlcService, store)
+	if err != nil {
+		return err
+	}
+	s.startSDLCBackstops(triageJobs, reviewFloor, unblock, scan)
+	// The first responder reads the attention inbox the module serves, so it
+	// too starts once the module is live.
+	if err := s.startSDLCFirstResponders(sdlcService.Attention()); err != nil {
+		return err
+	}
 	// The worker image refresh rebinds projects through the binding service,
 	// and smokes candidates through the engine, so it too starts once both
 	// are live.
@@ -837,6 +848,17 @@ func newSDLCTriage(cfg sdlc.TriageRunnerConfig, jobs sdlc.TriageJobStarter, stor
 		return nil, nil, &SDLCInitError{Component: "triage scheduler", Cause: err}
 	}
 	return runner, scheduler, nil
+}
+
+// newSDLCSecurityScan builds the weekly security scan's sweeper. Its filing
+// records live in the module's store, which every node shares: with a store of
+// its own, each node would file its own scan.
+func newSDLCSecurityScan(bindings sdlc.BindingReader, forges sdlc.ForgeResolver, store *sdlc.Store) (*sdlc.SecurityScanSweeper, error) {
+	scan, err := sdlc.NewSecurityScanSweeper(sdlc.SecurityScanSweeperConfig{Bindings: bindings, Forges: forges, Filings: store})
+	if err != nil {
+		return nil, &SDLCInitError{Component: "security scan", Cause: err}
+	}
+	return scan, nil
 }
 
 // newSDLCForgeTokenSources builds one command token source per forge type in
@@ -894,6 +916,7 @@ func (s *Server) stopSDLC() {
 	// whose stores are on their way down.
 	s.stopSDLCLabelReconcile()
 	s.stopSDLCBackstops()
+	s.stopSDLCFirstResponders()
 	s.stopSDLCWorkerImage()
 	sdlcModule.live.CompareAndSwap(s.sdlc, nil)
 	s.sdlc = nil

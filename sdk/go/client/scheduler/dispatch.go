@@ -264,6 +264,7 @@ func dispatchGetJobHistory(ctx context.Context, b Backends, req any) (any, error
 		JobID:    r.JobID,
 		TenantID: r.TenantID,
 		Limit:    HistoryLimit(r.Options),
+		Cursor:   HistoryCursor(r.Options),
 	})
 	if err != nil {
 		return nil, err
