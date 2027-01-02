@@ -2273,9 +2273,11 @@ func (r *ToolRegistry) executeIAMPolicyCreate(ctx context.Context, args map[stri
 	var name string
 	if policy.APIVersion == "" {
 		policy, name, err = buildPolicyFromSDKFormat(policyRaw, tenantID)
-		if err != nil {
-			return nil, err
-		}
+	} else {
+		policy, err = decodePolicyDocument(policyRaw)
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	req := &service.CreatePolicyRequest{
@@ -2341,6 +2343,10 @@ func buildPolicyFromStructuredRules(policyRaw map[string]interface{}, tenantID s
 	if err != nil {
 		return nil, "", err
 	}
+	priority, err := getStrictInt(policyRaw, "priority")
+	if err != nil {
+		return nil, "", err
+	}
 	name, _ := policyRaw["name"].(string)
 	desc, _ := policyRaw["description"].(string)
 	return &iam.Policy{
@@ -2351,7 +2357,7 @@ func buildPolicyFromStructuredRules(policyRaw map[string]interface{}, tenantID s
 			Tenant:      tenantID,
 			Description: desc,
 			Labels:      getStringMap(policyRaw, "labels"),
-			Priority:    getInt(policyRaw, "priority"),
+			Priority:    priority,
 		},
 		Spec: iam.PolicySpec{Rules: rules},
 	}, name, nil
@@ -2375,16 +2381,61 @@ func decodeStructuredRules(raw interface{}) ([]iam.Rule, error) {
 	if len(rules) == 0 {
 		return nil, api.NewRequiredFieldError("policy.rules")
 	}
-	for i := range rules {
-		at := "policy.rules[" + strconv.Itoa(i) + "]."
-		if err := refuseEmptyConditions(at+"when", rules[i].When); err != nil {
-			return nil, err
-		}
-		if err := refuseEmptyConditions(at+"unless", rules[i].Unless); err != nil {
-			return nil, err
-		}
+	if err := refuseEmptyRuleConditions("policy.rules", rules); err != nil {
+		return nil, err
 	}
 	return rules, nil
+}
+
+// decodePolicyDocument decodes a full policy document (one with apiVersion)
+// strictly: a key the engine's policy does not define, at any level, and a
+// condition that says nothing are refused, since a policy stored without them
+// would permit more than its author wrote. Two keys the document does not
+// define are read beside it: a version, which is refused unless it is zero,
+// and enabled, which is refused unless it is true.
+func decodePolicyDocument(policyRaw map[string]interface{}) (*iam.Policy, error) {
+	if err := iam.RefusePolicyVersion(policyRaw["version"]); err != nil {
+		return nil, err
+	}
+	if enabled, ok := policyRaw["enabled"]; ok && enabled != true {
+		return nil, api.NewInvalidFormatMessageError("policy.enabled",
+			"stored policies are enabled and deny by default")
+	}
+	document := make(map[string]interface{}, len(policyRaw))
+	for key, value := range policyRaw {
+		if key != "version" && key != "enabled" {
+			document[key] = value
+		}
+	}
+	data, err := json.Marshal(document)
+	if err != nil {
+		return nil, api.NewInvalidFormatError("policy", err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	policy := &iam.Policy{}
+	if err := decoder.Decode(policy); err != nil {
+		return nil, api.NewInvalidFormatError("policy", err)
+	}
+	if err := refuseEmptyRuleConditions("policy.spec.rules", policy.Spec.Rules); err != nil {
+		return nil, err
+	}
+	return policy, nil
+}
+
+// refuseEmptyRuleConditions refuses a rule of list with a when or unless
+// entry that sets nothing.
+func refuseEmptyRuleConditions(list string, rules []iam.Rule) error {
+	for i := range rules {
+		at := list + "[" + strconv.Itoa(i) + "]."
+		if err := refuseEmptyConditions(at+"when", rules[i].When); err != nil {
+			return err
+		}
+		if err := refuseEmptyConditions(at+"unless", rules[i].Unless); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // refuseEmptyConditions refuses a condition list with an entry that sets
@@ -2472,13 +2523,17 @@ func isZeroNumber(v interface{}) bool {
 // parseSDKPolicySpec parses an SDK-format spec_yaml under the request's
 // metadata.
 func parseSDKPolicySpec(policyRaw map[string]interface{}, tenantID, name, specYAML string) (*iam.Policy, error) {
+	priority, err := getStrictInt(policyRaw, "priority")
+	if err != nil {
+		return nil, err
+	}
 	desc, _ := policyRaw["description"].(string)
 	policy, err := iam.ParsePolicyYAML([]byte(specYAML), iam.PolicyMetadata{
 		Name:        name,
 		Tenant:      tenantID,
 		Description: desc,
 		Labels:      getStringMap(policyRaw, "labels"),
-		Priority:    getInt(policyRaw, "priority"),
+		Priority:    priority,
 	})
 	if err != nil {
 		return nil, api.NewInvalidFormatError("spec_yaml", err)
@@ -2547,7 +2602,10 @@ func patchPolicyFromSDKFormat(ctx context.Context, iamSvc service.IAMService, po
 		policy.Metadata.Labels = getStringMap(policyRaw, "labels")
 	}
 	if _, ok := policyRaw["priority"]; ok {
-		policy.Metadata.Priority = getInt(policyRaw, "priority")
+		policy.Metadata.Priority, err = getStrictInt(policyRaw, "priority")
+		if err != nil {
+			return nil, err
+		}
 	}
 	policy.Metadata.Created = base.Metadata.Created
 	policy.Metadata.Tenant = tenantID
@@ -2600,9 +2658,11 @@ func (r *ToolRegistry) executeIAMPolicyUpdate(ctx context.Context, args map[stri
 	// than store the empty document the server-format decode produced.
 	if policy.APIVersion == "" {
 		policy, err = patchPolicyFromSDKFormat(ctx, iamSvc, policyRaw, tenantID, name)
-		if err != nil {
-			return nil, err
-		}
+	} else {
+		policy, err = decodePolicyDocument(policyRaw)
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	req := &service.UpdatePolicyRequest{
@@ -3009,6 +3069,8 @@ func (r *ToolRegistry) executeIAMPolicyValidate(ctx context.Context, args map[st
 		if name == "" {
 			name = bodyName
 		}
+	} else if policy, err = decodePolicyDocument(policyRaw); err != nil {
+		return nil, err
 	}
 
 	req := &service.ValidatePolicyRequest{
