@@ -751,7 +751,8 @@ func (h *NotificationHub) DeleteChannel(name string) error {
 	return err
 }
 
-// Broadcast sends a message to all subscribers or to a specific channel.
+// Broadcast sends a message to the subscribers of its channel or, when it names
+// none, to the clients that belong to no tenant.
 // This is a non-blocking operation with backpressure handling.
 func (h *NotificationHub) Broadcast(msg *Message) error {
 	if msg == nil {
