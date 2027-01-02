@@ -90,8 +90,8 @@ func TestRegisterDynamicClient_StoresAuthMethod(t *testing.T) {
 
 // TestRegisterDynamicClient_RefusesUnsupportedAuthMethod proves a method the
 // register validator refuses yields RFC 7591 invalid_client_metadata (400) and
-// stores nothing. self_signed_tls_client_auth is refused because a
-// registration carries no certificate thumbprint to pin.
+// stores nothing. self_signed_tls_client_auth is refused because the request
+// has neither jwks nor jwks_uri.
 func TestRegisterDynamicClient_RefusesUnsupportedAuthMethod(t *testing.T) {
 	methods := []string{
 		"invalid_method",
