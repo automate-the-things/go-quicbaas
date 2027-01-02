@@ -836,6 +836,12 @@ paths:
       operationId: get_api_v1_agent_accounts_admissions
       tags:
         - agent-accounts
+      parameters:
+        - name: tenant_id
+          in: query
+          required: true
+          schema:
+            type: string
       security:
         - bearerAuth: []
       responses:
