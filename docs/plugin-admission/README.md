@@ -9,7 +9,7 @@ Trust in a plugin comes from its publisher's signature, its measurement, its iso
 
 ## On main
 
-- `pkg/policy` stores and verifies signed policy documents ([Policy model](../service-policy/engineering.md)), but it has no `plugin-admission` kind.
+- `pkg/policy` stores and verifies signed policy documents ([Policy model](../service-policy/engineering.md)), the kind `plugin-admission` among them ([§9](../service-policy/engineering.md#9-the-plugin-admission-kind)). No install or launch reads such a document yet.
 - Launch measurement and image admission are in `pkg/orchestration`. They know images, not plugin packages.
 
 ## Acceptance
