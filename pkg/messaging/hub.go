@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // DefaultBufferSize is the default channel buffer size for the hub.
@@ -1174,6 +1175,21 @@ func (h *NotificationHub) handleSubscribe(req *SubscribeRequest) {
 	// Before any refusal below: a client refused its channel stays registered.
 	if req.Client.tenant == "" {
 		req.Client.tenant = parseHubKey(req.Channel).tenant
+	}
+
+	// A client of one tenant gets no channel of another. A channel of no tenant
+	// is open to every client.
+	if tenant := parseHubKey(req.Channel).tenant; tenant != "" && tenant != req.Client.tenant {
+		req.Response <- &errors.QBError{
+			Code: errors.ErrForbidden,
+			Op:   "push.handleSubscribe",
+			Err: &tenantctx.CrossTenantError{
+				Operation:    "push.handleSubscribe",
+				CallerTenant: req.Client.tenant,
+				TargetTenant: tenant,
+			},
+		}
+		return
 	}
 
 	// Auto-create channel if it doesn't exist
