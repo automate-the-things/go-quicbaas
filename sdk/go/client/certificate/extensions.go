@@ -86,7 +86,8 @@ type DeviceIdentityRequest struct {
 	// AKPub is the AK public key PEM (required for AK certificates).
 	AKPub []byte `json:"ak_pub,omitempty"`
 
-	// QualifyingData optionally binds the certificate to a TPM quote.
+	// QualifyingData is refused by the server when it is not empty: no
+	// certificate is bound to it.
 	QualifyingData []byte `json:"qualifying_data,omitempty"`
 
 	// ValidityDays overrides the profile default validity period.

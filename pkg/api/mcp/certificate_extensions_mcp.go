@@ -101,7 +101,7 @@ var (
 				},
 				"qualifying_data": {
 					Type:        "string",
-					Description: "Base64-encoded qualifying data binding the certificate to a TPM quote",
+					Description: "Not supported: a request with a non-empty value is refused",
 				},
 				"validity_days": {
 					Type:        "string",
