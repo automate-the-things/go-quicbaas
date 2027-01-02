@@ -1,6 +1,6 @@
 # Projects — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Task-oriented walkthroughs for the Project record. Every flag is in
 > [cli.md](cli.md), every route in [api.md](api.md), the design in
 > [architecture.md](architecture.md). Conflicts with this document are defects.
@@ -10,11 +10,17 @@ workspace, fleet-node roles and limits together. Tasks and jobs name it by its
 id. The examples use the CLI against tenant `acme`; set `PROJECT_ID` to the id
 `create` prints.
 
+## Prerequisites
+
+- A running server, and a CLI signed in to the tenant with the `project:*`
+  permissions of the operations you use ([api.md](api.md#operations-and-permissions)).
+- For signed commits, a signing key in the KMS.
+
 ## Create a project
 
 ```bash
 quicbaas project create --tenant acme --name backend-service \
-  --git-repo https://git.quicbaas.example.com/acme/backend.git --git-branch main \
+  --git-repo https://git.example.com/acme/backend.git --git-branch main \
   --git-author-name agent-backend --git-author-email agent-backend@quicbaas.example.com \
   --git-signing --git-signing-key backend-signing \
   --git-signing-key-scope tenant --git-signing-key-owner acme
@@ -58,7 +64,7 @@ quicbaas project update "$PROJECT_ID" --autonomous
 
 What autonomy turns on, and how `--max-concurrency` and `--context-repo`
 bound it, is in
-[autonomy and dispatch](../orchestration/engineering.md#autonomous-projects).
+[autonomy and dispatch](../orchestration/engineering.md#the-dispatcher).
 
 ## Grant fleet nodes a role
 
@@ -67,11 +73,10 @@ quicbaas project grant-role "$PROJECT_ID" --node node-lead-01 --role lead
 quicbaas project grant-role "$PROJECT_ID" --node node-build-02 --role worker
 ```
 
-A project with no grants admits every fleet node as `lead`. **The first grant
-closes the project to every node you did not list**, so grant all the nodes
-that should work on it in one sitting. `revoke-role` writes `denied`, which
-also counts as a grant: revoking on an ungranted project closes it to every
-other node too. Roles are explained in
+**A project with no grants admits no fleet node**, and a node you did not grant
+is refused, so grant every node that should work on the project. `lead` and
+`worker` can both claim and receive tasks; `observer` and `denied` cannot.
+`revoke-role` writes `denied`. Roles are explained in
 [architecture.md](architecture.md#permission-matrix).
 
 ## Park and resume
@@ -106,9 +111,11 @@ quicbaas project update "$PROJECT_ID" \
   naming the current signing key, is refused. Retiring a key twice keeps the
   first retirement.
 
-A job escalated as `untrusted_signer` carries a commit no trusted key signed;
-add the signer to the history with the retirement flags, or replace the
-commit, then readmit it. Why the history is checked this way is in
+A job escalated as `untrusted_signer` carries a commit no trusted key signed,
+or a commit message with an AI attribution trailer; the block reason says
+which. For an untrusted key, add the signer to the history with the retirement
+flags, or replace the commit, then readmit it. A trailer needs the commit
+replaced. Why the history is checked this way is in
 [architecture.md](architecture.md#git-identity-and-signing-history).
 
 ## Session rotation
@@ -118,14 +125,14 @@ persistent worker session keeps when the runner replaces it for a reason that
 is not the work's:
 
 - the pooled provider account under it rotates its credential;
-- the provider refuses the account for a usage limit and the session moves to
-  another account;
+- the provider refuses the account, for a usage limit or a rejected login, and
+  the session moves to another account;
 - its container was released while its pull request was reviewed and the
   review asked for another round.
 
 | Value | The replacement session |
 | --- | --- |
-| `resume` (default) | continues the same conversation; the old transcript is carried into its first prompt |
+| `resume` (default) | continues the same conversation; the old transcript is carried into its first prompt; if the service keeps no session log, or the log does not answer, the session starts as `fresh` does |
 | `fresh` | starts a new conversation on the same branch, told only why it is new |
 
 ```bash
@@ -167,7 +174,7 @@ a project by a substring of its name.
 | `TaskSourceRepoMismatchError` | the task's source issue is in a repository the project is not bound to | adopt the issue under the project bound to that repository, or fix the binding |
 | `ProjectParkedError` | the project is parked and the task has not started | `quicbaas project resume` |
 | `ProjectUnresolvedError` (`403`) | the server could not read the project record | check the project exists in the tenant; the check never fails open |
-| `ProjectWorkspaceNotReadyError` | the managed workspace is still cloning or failed | wait for the clone to finish; a failed clone is recorded on the stored record, which no transport returns yet ([known gaps](engineering.md#known-gaps)) |
+| `ProjectWorkspaceNotReadyError` | the managed workspace is still cloning or failed | read the project with `GET /api/v1/projects/{id}`: `provisioning_state` is `pending`, `cloning`, `ready` or `failed`, and `provisioning_error` says why a clone failed |
 | refused naming `project_role` | no online fleet node holds at least `worker` on the project | grant a role to an online node |
 
 ## Delete a project
