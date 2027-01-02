@@ -15,6 +15,7 @@ package orchestration
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -208,7 +209,7 @@ func TestSandboxModeViolationError_Message(t *testing.T) {
 	}
 	msg := err.Error()
 	for _, want := range []string{"required", "opt-in", "no container runtime"} {
-		if !contains(msg, want) {
+		if !strings.Contains(msg, want) {
 			t.Errorf("error message %q missing %q", msg, want)
 		}
 	}
@@ -256,18 +257,4 @@ func TestSpawnSessionRequest_EffectiveSandboxMode(t *testing.T) {
 			}
 		})
 	}
-}
-
-// contains is a local substring helper that avoids pulling in strings just
-// for test assertions.
-func contains(haystack, needle string) bool {
-	if len(needle) == 0 {
-		return true
-	}
-	for i := 0; i+len(needle) <= len(haystack); i++ {
-		if haystack[i:i+len(needle)] == needle {
-			return true
-		}
-	}
-	return false
 }

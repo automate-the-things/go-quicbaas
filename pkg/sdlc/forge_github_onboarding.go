@@ -157,11 +157,16 @@ func (g *GitHubBackend) DeleteWebhook(ctx context.Context, repo RepoRef, hookURL
 	return nil
 }
 
+// githubMaxDirEntries is the most entries GitHub's contents route lists of one
+// directory, however many it holds.
+const githubMaxDirEntries = 1000
+
 // githubContent is one entry of GitHub's contents listing.
 type githubContent struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
 	Type string `json:"type"`
+	SHA  string `json:"sha"`
 }
 
 // RepoFiles implements ForgeOnboarding. Like Gitea's, GitHub's contents route
@@ -203,6 +208,14 @@ func (g *GitHubBackend) RepoFiles(ctx context.Context, repo RepoRef, ref, dir st
 		}
 		entries = []githubContent{single}
 	}
+	// GitHub stops the listing at its cap without saying so: a listing that
+	// reaches it may be missing entries.
+	if len(entries) >= githubMaxDirEntries {
+		return nil, &IncompleteResponseError{
+			Op:      "ListContents " + repo.String(),
+			Missing: "entries beyond " + strconv.Itoa(githubMaxDirEntries),
+		}
+	}
 
 	files := make([]ForgeFile, 0, len(entries))
 	for _, entry := range entries {
@@ -210,6 +223,7 @@ func (g *GitHubBackend) RepoFiles(ctx context.Context, repo RepoRef, ref, dir st
 			Path:  entry.Path,
 			Name:  entry.Name,
 			IsDir: entry.Type == "dir",
+			ID:    entry.SHA,
 		})
 	}
 	return files, nil
