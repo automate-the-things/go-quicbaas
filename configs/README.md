@@ -1,36 +1,39 @@
 # QuicBaaS configuration files
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 
 This directory holds example configuration files for `quicbaasd`. The [annotated example configuration](../.quicbaas.example.yaml) explains the keys.
 
 ## Files
 
-| File | `storage.backend` | Starts as shipped | Written for |
-|---|---|---|---|
-| `memory.yaml` | `memory` | No | Tests |
-| `file-local.yaml` | `file` | No | Development |
-| `pebble-local.yaml` | `pebble` | No | One node with PebbleDB |
-| `raft-single-node.yaml` | `raft` | No | One Raft node |
-| `raft-3-node/node1.yaml` … `node3.yaml` | `raft` | No | Three Raft nodes |
+| File | `server.mode` | `storage.backend` | Starts as shipped | Written for |
+|---|---|---|---|---|
+| `memory.yaml` | not set (`standalone`) | `memory` | No | Tests |
+| `file-local.yaml` | not set (`standalone`) | `file` | No | Development |
+| `pebble-local.yaml` | not set (`standalone`) | `pebble` | No | One node with PebbleDB |
+| `raft-single-node.yaml` | `cluster` | `pebble` | No | One Raft node |
+| `raft-3-node/node1.yaml` … `node3.yaml` | `cluster` | `pebble` | No | Three Raft nodes |
 
-Every file sets `security.tls_enabled: false` and enables REST, gRPC or MCP. `quicbaasd` validates the configuration at start and refuses that pair with `network serving requires TLS`. Change these keys before you use a file:
+Every file passes the configuration validator, and every key in it is a key of the configuration. A file still needs values from you before the node starts:
 
-- `security.tls_enabled`: `true`.
 - `iam.spiffe_trust_domain`: your trust domain. The first start issues the administrator's certificate under it.
 - `backup.storage_backend`: `local`. The files that enable backups say `primary`, which is not a backup backend.
-- `trust.scopes.default.strategies` in `memory.yaml` and `pebble-local.yaml`: without `tofu`, which needs a pin store.
+- The single-node files set `storage.data_dir` to a relative path or leave it empty. Give an absolute path in the file or with `--data-dir`.
+- The 3-node files hold placeholders. Replace each `<sha256-hex>` in `raft.member_identities` with the identity of that node's certificate, and put the certificate, the key and the CA at the `raft.tls_*_file` paths. The [cluster guide](../docs/cluster/user.md#start-a-cluster) has the steps.
 
-The command picks the server mode and the storage backend: `start`, `node` and `cluster` each store in PebbleDB, whatever `server.mode` and `storage.backend` say. `raft` is not a storage backend.
+TLS is always on for REST, gRPC and MCP: no key turns it off. HTTP/3 comes up with REST on the same port.
 
-The files also carry blocks that are not keys of the configuration (`server.quic`, and `cluster` and `membership` in the 3-node files). The loader ignores them.
+The command picks the server mode and the storage backend: `start`, `node` and `cluster` each store in PebbleDB, whatever `server.mode` and `storage.backend` say. `raft` is not a storage backend: `server.mode: cluster` turns Raft on.
 
 ## Start a node
 
 ```bash
-quicbaasd start --config configs/pebble-local.yaml        # one node, no Raft
-quicbaasd cluster --config configs/raft-single-node.yaml   # one Raft node
+quicbaasd start --config configs/pebble-local.yaml --data-dir /var/lib/quicbaas        # one node, no Raft
+quicbaasd cluster --config configs/raft-single-node.yaml --data-dir /var/lib/quicbaas   # one Raft node
+quicbaasd node --config configs/raft-3-node/node1.yaml --discovery static              # node 1 of three
 ```
+
+The `node` command uses `multicast` discovery unless `--discovery` is given, whatever `discovery.type` in the file says, so the three-node command needs `--discovery static`.
 
 `quicbaasd` without a command starts no node. Without `--config`, `quicbaasd` looks for `quicbaas.yaml` or `config.yaml` in `/etc/quicbaas`, `$HOME/.quicbaas` and `.`, and uses its defaults when it finds none.
 
@@ -107,7 +110,7 @@ The 3-node Compose file sets REST 8443 and gRPC 9443 in every container, over th
 - `storage.data_dir`: data directory (`--data-dir` sets it too); when it is set and `storage.wal_dir` is not, the write-ahead log goes to `<data_dir>/wal`.
 - `storage.cache_size`: cache size in bytes (default 256 MiB).
 - `logging.level`: `debug`, `info`, `warn` or `error`.
-- `security.*`: TLS files, client authentication and authorization. A server with a network listener does not start with TLS off.
+- `security.*`: TLS files, client authentication and authorization.
 
 ## See also
 

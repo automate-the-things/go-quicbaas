@@ -218,8 +218,8 @@ func (m *mockMessagingService) WatchChannel(ctx context.Context, keyPrefix strin
 	return m.Subscribe(ctx, "watch:"+keyPrefix, opts...)
 }
 
-func (m *mockMessagingService) GetStats() *messaging.Stats {
-	return &messaging.Stats{}
+func (m *mockMessagingService) GetStats(_ context.Context) (*messaging.Stats, error) {
+	return &messaging.Stats{}, nil
 }
 
 func (m *mockMessagingService) GetPublishedMessages(channel string) []*publishedMessage {
