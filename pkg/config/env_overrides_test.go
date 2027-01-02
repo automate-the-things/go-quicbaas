@@ -58,6 +58,7 @@ var parsedEnvOverrides = []parsedEnvOverride{
 	{"QUICBAAS_ORCHESTRATION_ENABLED", "true", "orchestrate", true, func(c *Config) any { return c.Orchestration.Enabled }},
 	{"QUICBAAS_ORCHESTRATION_HEARTBEAT_TIMEOUT", "11s", "eleven", 11 * time.Second, func(c *Config) any { return c.Orchestration.HeartbeatTimeout }},
 	{ObjectStorageEnabledEnv, "true", "s3", true, func(c *Config) any { return c.ObjectStorage.Enabled }},
+	{"QUICBAAS_OBJECTSTORAGE_ENABLED", "true", "s3", true, func(c *Config) any { return c.ObjectStorage.Enabled }},
 	{"QUICBAAS_BACKUP_ENABLED", "true", "nightly", true, func(c *Config) any { return c.Backup.Enabled }},
 	{"QUICBAAS_BACKUP_TIMEOUT", "2h", "2 hours", 2 * time.Hour, func(c *Config) any { return c.Backup.Timeout }},
 	{"QUICBAAS_OLLAMA_ENABLED", "true", "llm", true, func(c *Config) any { return c.Ollama.Enabled }},

@@ -33,10 +33,12 @@ import (
 // shards drive.
 const integrationComposeFile = "../../test/integration/docker-compose.integration.yml"
 
-// TestObjectStorageEnabledEnv_Name pins the one name of the setting: the key
-// object_storage.enabled under the QUICBAAS prefix, "." replaced by "_".
+// TestObjectStorageEnabledEnv_Name pins the two names of the setting: the key
+// object_storage.enabled under the QUICBAAS prefix, "." replaced by "_", and
+// the short one.
 func TestObjectStorageEnabledEnv_Name(t *testing.T) {
 	assert.Equal(t, "QUICBAAS_OBJECT_STORAGE_ENABLED", config.ObjectStorageEnabledEnv)
+	assert.Equal(t, "QUICBAAS_OBJECTSTORAGE_ENABLED", config.ObjectStorageEnabledShortEnv)
 }
 
 // TestInitConfig_ObjectStorageEnabledFromEnvironment starts the daemon's
@@ -135,28 +137,49 @@ func TestInitConfig_MalformedObjectStorageEnvRefusesBoot(t *testing.T) {
 	assert.Contains(t, string(output), config.ObjectStorageEnabledEnv+`="maybe"`)
 }
 
-// TestInitConfig_OldObjectStorageEnvRefusesBoot drives initConfig with the old
-// spelling of the variable alone, in a subprocess because that path exits. The
-// refusal names the variable to set in its place.
-func TestInitConfig_OldObjectStorageEnvRefusesBoot(t *testing.T) {
+// startInitConfig runs initConfig in a subprocess of the named test over a
+// file that turns object storage off, with env added to the environment. It
+// returns what the process printed and its exit error.
+func startInitConfig(t *testing.T, env ...string) (string, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "quicbaas.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("logging:\n  level: error\n  output: stdout\nobject_storage:\n  enabled: false\n"), 0o600))
+	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(append(os.Environ(), "TEST_SUBPROCESS=1", "TEST_SUBPROCESS_CONFIG="+path), env...)
+	output, err := cmd.CombinedOutput()
+	return string(output), err
+}
+
+// TestInitConfig_ShortObjectStorageEnvStarts starts the daemon's configuration
+// with QUICBAAS_OBJECTSTORAGE_ENABLED, the name the deployment guide gives, in
+// a subprocess because a refusal exits: the daemon starts, object storage on.
+func TestInitConfig_ShortObjectStorageEnvStarts(t *testing.T) {
+	if os.Getenv("TEST_SUBPROCESS") == "1" {
+		cfgFile = os.Getenv("TEST_SUBPROCESS_CONFIG")
+		initConfig()
+		fmt.Printf("object storage enabled: %t\n", cfg.ObjectStorage.Enabled)
+		return
+	}
+	output, err := startInitConfig(t, "QUICBAAS_OBJECTSTORAGE_ENABLED=true")
+	require.NoError(t, err, "the daemon refused the documented name: %s", output)
+	assert.Contains(t, output, "object storage enabled: true")
+}
+
+// TestInitConfig_ConflictingObjectStorageEnvRefusesBoot gives the two names
+// different values: the daemon refuses to start and names both.
+func TestInitConfig_ConflictingObjectStorageEnvRefusesBoot(t *testing.T) {
 	if os.Getenv("TEST_SUBPROCESS") == "1" {
 		cfgFile = os.Getenv("TEST_SUBPROCESS_CONFIG")
 		initConfig()
 		return
 	}
-
-	path := filepath.Join(t.TempDir(), "quicbaas.yaml")
-	require.NoError(t, os.WriteFile(path, []byte("databases:\n  max_per_tenant: 7\n"), 0o600))
-
-	cmd := exec.Command(os.Args[0], "-test.run=^TestInitConfig_OldObjectStorageEnvRefusesBoot$")
-	cmd.Env = append(os.Environ(), "TEST_SUBPROCESS=1", "TEST_SUBPROCESS_CONFIG="+path, "QUICBAAS_OBJECTSTORAGE_ENABLED=true")
-	output, err := cmd.CombinedOutput()
-
+	output, err := startInitConfig(t, "QUICBAAS_OBJECTSTORAGE_ENABLED=true", "QUICBAAS_OBJECT_STORAGE_ENABLED=false")
 	var exitErr *exec.ExitError
-	require.ErrorAs(t, err, &exitErr, "the daemon started with the old name")
+	require.ErrorAs(t, err, &exitErr, "the daemon started with two different values")
 	assert.Equal(t, 1, exitErr.ExitCode())
-	assert.Contains(t, string(output), "QUICBAAS_OBJECTSTORAGE_ENABLED")
-	assert.Contains(t, string(output), config.ObjectStorageEnabledEnv)
+	assert.Contains(t, output, "Invalid configuration: ")
+	assert.Contains(t, output, `QUICBAAS_OBJECTSTORAGE_ENABLED="true"`)
+	assert.Contains(t, output, `QUICBAAS_OBJECT_STORAGE_ENABLED="false"`)
 }
 
 // TestParseSpecialEnvVars_ObjectStorage covers the parse: truthy, falsy and a

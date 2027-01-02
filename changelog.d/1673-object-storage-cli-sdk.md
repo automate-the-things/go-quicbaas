@@ -1,9 +1,5 @@
 ### Breaking
 
-- The node's environment variable for object storage is
-  `QUICBAAS_OBJECT_STORAGE_ENABLED` and no other (#1673). The spelling
-  `QUICBAAS_OBJECTSTORAGE_ENABLED` is no longer read. A node that still sets
-  it, even empty, does not start; the error names the variable to set. Rename it in the node's environment.
 - `quicbaas object` changes with the move to the Go SDK (#1673):
   - `object delete` needs `--permanent`. The server keeps no soft-deleted
     copy, so a delete without the flag is refused before anything is deleted.
@@ -23,6 +19,9 @@
   the stored object is unchanged.
 - The SDK's object client refuses a delete whose `Permanent` is false before it
   sends anything.
+- The gRPC object calls act for the tenant named in `x-tenant-id` metadata. A
+  request whose tenant field names another one is an invalid argument, and the
+  SDK's gRPC object calls refuse it before they send.
 - The SDK's MCP object calls act in the tenant bound to the context, and a
   request that names another one is refused.
 - With `--transport embedded` the caller of the object verbs is the node's local
@@ -59,6 +58,9 @@
   once and retry only reads.
 - MCP `object_delete` refuses a `permanent` argument that is present and not
   `true`.
-- `QUICBAAS_OBJECT_STORAGE_ENABLED` accepts `yes`, `on`, `no` and `off` in any
-  case besides `true`, `1`, `false` and `0`, also over a config file that sets
-  `object_storage.enabled`. Any other value refuses the start.
+- `QUICBAAS_OBJECT_STORAGE_ENABLED` turns object storage on by environment as
+  `QUICBAAS_OBJECTSTORAGE_ENABLED` does. A node that sets both to different
+  values does not start; the error names both. Each accepts `yes`, `on`, `no`
+  and `off` in any case besides `true`, `1`, `false` and `0`, also over a
+  config file that sets `object_storage.enabled`. Any other value refuses the
+  start.
