@@ -19,28 +19,9 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"testing"
+	"testing/fstest"
 )
-
-// firstHashedAsset returns the first content-hashed script index.html
-// references, so the test exercises a real asset path.
-func firstHashedAsset(t *testing.T) string {
-	t.Helper()
-	sub, err := fs.Sub(bundleFS, "dist")
-	if err != nil {
-		t.Fatalf("sub: %v", err)
-	}
-	index, err := fs.ReadFile(sub, "index.html")
-	if err != nil {
-		t.Fatalf("read index.html: %v", err)
-	}
-	m := regexp.MustCompile(`assets/index-[A-Za-z0-9_-]+\.js`).Find(index)
-	if m == nil {
-		t.Fatal("index.html names no hashed index asset")
-	}
-	return string(m)
-}
 
 func serveUI(t *testing.T, path string) *httptest.ResponseRecorder {
 	t.Helper()
@@ -50,9 +31,9 @@ func serveUI(t *testing.T, path string) *httptest.ResponseRecorder {
 }
 
 // TestUI_TheEntryPageIsNeverCachedStale: index.html names the current
-// asset hashes, so a browser must revalidate it on every load — the
-// 2026-09-22 stale-bundle report was a browser heuristically caching it in
-// the absence of any directive.
+// asset hashes, so a browser must revalidate it on every load. Without a
+// directive a browser caches it heuristically and keeps the previous bundle
+// after a deploy.
 func TestUI_TheEntryPageIsNeverCachedStale(t *testing.T) {
 	// http.FileServer canonicalises "/index.html" to "./" with a redirect, so
 	// the entry page is reached as "/" (200) and an unknown client route
@@ -71,10 +52,23 @@ func TestUI_TheEntryPageIsNeverCachedStale(t *testing.T) {
 }
 
 // TestUI_HashedAssetsAreImmutable: an asset URL changes with its content,
-// so the one it names may be cached indefinitely.
+// so the one it names may be cached indefinitely. The embedded placeholder
+// carries no assets, so the test serves a bundle shaped like a built
+// console through the same fs.Sub, spaHandler and StripPrefix chain that
+// Handler builds from the embedded FS.
 func TestUI_HashedAssetsAreImmutable(t *testing.T) {
-	asset := firstHashedAsset(t)
-	rec := serveUI(t, "/"+asset)
+	const asset = "assets/index-abc123.js"
+	bundle := fstest.MapFS{
+		"dist/index.html": {Data: []byte(`<!doctype html><script type="module" src="./assets/index-abc123.js"></script>`)},
+		"dist/" + asset:   {Data: []byte("export {};\n")},
+	}
+	sub, err := fs.Sub(bundle, "dist")
+	if err != nil {
+		t.Fatalf("sub: %v", err)
+	}
+	handler := http.StripPrefix("/ui", spaHandler(sub, http.FileServer(http.FS(sub))))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ui/"+asset, nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("%s: status %d", asset, rec.Code)
 	}

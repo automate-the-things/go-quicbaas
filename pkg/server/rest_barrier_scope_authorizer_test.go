@@ -21,9 +21,69 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
+
+// revokedRoleWriter is the role carol's token was minted with. The fixture
+// node defines it with kv:put; her stored record no longer holds it.
+const revokedRoleWriter = "kv-writer"
+
+// revokedRoleToken returns carol's token, minted with the kv-writer role and
+// kv:put before the role was revoked: her stored record holds no role, while
+// the node still defines the role the token names.
+func revokedRoleToken(t *testing.T, f attributeDenyFixture) *qrdbsdk.Identity {
+	t.Helper()
+	ctx := context.Background()
+	roles := iam.NewIdentityStore(iam.IdentityStoreOptions{
+		UserStorage: iam.NewMemoryStorage(),
+		RoleStorage: iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(newNodeBackedShardedClient(f.s.qrdbNode))),
+	})
+	_, err := roles.CreateRole(ctx, "acme", iam.CreateRoleOptions{
+		ID: revokedRoleWriter, Name: revokedRoleWriter, Permissions: []string{"kv:put"},
+	})
+	require.NoError(t, err)
+	carol, err := f.store.CreateUser(ctx, "acme", iam.CreateUserOptions{
+		Username: "carol", Name: "carol", Email: "carol@example.test",
+		Lifecycle: iam.LifecycleActive,
+	})
+	require.NoError(t, err)
+	return auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "carol", TenantID: "acme",
+		Roles: []string{revokedRoleWriter}, ScopePermissions: []string{"kv:put"}}, carol.ID)
+}
+
+func TestRESTBarrierScopeAuthorizer_RevokedRoleNoLongerAuthorizes(t *testing.T) {
+	f := newAttributeDenyFixture(t)
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), "acme")
+	token := revokedRoleToken(t, f)
+	require.NoError(t, f.s.capturedNodeAuthorizer().Authorize(ctx, token, "kv", "put"),
+		"the token as presented still carries the grant")
+
+	err := (&restBarrierScopeAuthorizer{server: f.s}).Authorize(ctx, token, "kv", "put")
+	require.Error(t, err, "the revoked role no longer authorizes the user token")
+	assert.True(t, isQRDBDenial(err), "the refusal is go-qrdb's typed denial: %v", err)
+	assert.Equal(t, []string{revokedRoleWriter}, token.Roles, "the caller's identity is not mutated")
+}
+
+func TestMCPRoleAssignmentAuthorizer_RevokedRoleNoLongerAuthorizes(t *testing.T) {
+	assert.Nil(t, (&Server{}).mcpRoleAssignmentAuthorizer(), "no authorizer before the node authorizer is captured")
+
+	f := newAttributeDenyFixture(t)
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), "acme")
+	token := revokedRoleToken(t, f)
+	require.NoError(t, f.s.capturedNodeAuthorizer().Authorize(ctx, token, "kv", "put"),
+		"the token as presented still carries the grant")
+
+	authz := f.s.mcpRoleAssignmentAuthorizer()
+	require.NotNil(t, authz)
+	err := authz.Authorize(ctx, token, "kv", "put")
+	require.Error(t, err, "the revoked role no longer authorizes the user token")
+	assert.True(t, isQRDBDenial(err), "the refusal is go-qrdb's typed denial: %v", err)
+}
 
 // These are the unit-tier tests of the adapter: its delegation and its
 // failure handling, decided in memory against an authorizer double. What the
@@ -119,6 +179,24 @@ func TestRESTBarrierScopeAuthorizer_DenialPassesThrough(t *testing.T) {
 	var unavailable *restapi.BarrierScopeAuthorizerUnavailableError
 	if errors.As(err, &unavailable) {
 		t.Fatalf("a node denial was reported as the authorizer unavailable: %v", err)
+	}
+}
+
+// TestRESTBarrierScopeAuthorizer_StoredUserOutageIsUnavailable pins that a
+// user identity whose stored record cannot be read (no identity store) is
+// refused as unavailable (REST 503), not as a permission denial (403).
+func TestRESTBarrierScopeAuthorizer_StoredUserOutageIsUnavailable(t *testing.T) {
+	inner := &recordingAuthorizer{}
+	authz := &restBarrierScopeAuthorizer{server: serverWithNodeAuthorizer(inner)}
+	identity := auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "carol", TenantID: "acme"}, 42)
+	if auth.SubjectFromIdentity(identity).UserID == 0 {
+		t.Fatal("fixture identity carries no user ID")
+	}
+
+	err := authz.Authorize(context.Background(), identity, "seal", "enable_encryption")
+	var unavailable *restapi.BarrierScopeAuthorizerUnavailableError
+	if !errors.As(err, &unavailable) {
+		t.Fatalf("Authorize = %v, want BarrierScopeAuthorizerUnavailableError", err)
 	}
 }
 

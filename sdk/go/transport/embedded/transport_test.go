@@ -31,7 +31,6 @@ import (
 
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/watch"
 	healthclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/health"
@@ -105,6 +104,10 @@ type mockQuicBaaS struct {
 	addNodeFunc           func(ctx context.Context, req *service.AddNodeRequest) (*service.AddNodeResponse, error)
 	clusterStatusFunc     func(ctx context.Context, req *service.ClusterStatusRequest) (*service.ClusterStatusResponse, error)
 	writePointFunc        func(ctx context.Context, req *service.WritePointRequest) (*service.WritePointResponse, error)
+	tsQueryFunc           func(ctx context.Context, req *service.TSQueryRequest) (*service.TSQueryResponse, error)
+	removeNodeFunc        func(ctx context.Context, req *service.RemoveNodeRequest) (*service.RemoveNodeResponse, error)
+	rebalanceFunc         func(ctx context.Context, req *service.RebalanceClusterRequest) (*service.RebalanceClusterResponse, error)
+	rebalanceProgressFunc func(ctx context.Context, req *service.GetRebalanceProgressRequest) (*service.GetRebalanceProgressResponse, error)
 	putFunc               func(ctx context.Context, req *service.PutRequest) (*service.PutResponse, error)
 	getFunc               func(ctx context.Context, req *service.GetRequest) (*service.GetResponse, error)
 	deleteFunc            func(ctx context.Context, req *service.DeleteRequest) (*service.DeleteResponse, error)
@@ -114,6 +117,7 @@ type mockQuicBaaS struct {
 	batchPutFunc          func(ctx context.Context, req *service.BatchPutRequest) (*service.BatchPutResponse, error)
 	batchGetFunc          func(ctx context.Context, req *service.BatchGetRequest) (*service.BatchGetResponse, error)
 	batchDeleteFunc       func(ctx context.Context, req *service.BatchDeleteRequest) (*service.BatchDeleteResponse, error)
+	batchExecuteFunc      func(ctx context.Context, req *service.BatchExecuteRequest) (*service.BatchExecuteResponse, error)
 	transactionFunc       func(ctx context.Context, req *service.TransactionRequest) (*service.TransactionResponse, error)
 	healthFunc            func(ctx context.Context, req *service.HealthRequest) (*service.HealthResponse, error)
 	livenessFunc          func(ctx context.Context, req *service.LivenessRequest) (*service.LivenessResponse, error)
@@ -121,8 +125,19 @@ type mockQuicBaaS struct {
 	queryFunc             func(ctx context.Context, req *service.QueryRequest, stream chan<- *service.QueryResponse) error
 	scanIndexFunc         func(ctx context.Context, req *service.ScanRequest, stream chan<- *service.ScanResponse) error
 	timeSeriesQueryFunc   func(ctx context.Context, req *service.TimeSeriesQueryRequest, stream chan<- *service.TimeSeriesQueryResponse) error
+	loginFunc             func(ctx context.Context, req *service.LoginRequest) (*service.LoginResponse, error)
 	validateTokenFunc     func(ctx context.Context, req *service.ValidateTokenRequest) (*service.ValidateTokenResponse, error)
 	introspectTokenFunc   func(ctx context.Context, req *service.IntrospectTokenRequest) (*service.TokenIntrospection, error)
+	createAuthRoleFunc    func(ctx context.Context, req *service.AuthCreateRoleRequest) (*service.AuthCreateRoleResponse, error)
+	deleteAuthRoleFunc    func(ctx context.Context, req *service.AuthDeleteRoleRequest) (*service.AuthDeleteRoleResponse, error)
+	listAuthRolesFunc     func(ctx context.Context, req *service.AuthListRolesRequest) (*service.AuthListRolesResponse, error)
+	assignRoleFunc        func(ctx context.Context, req *service.AuthAssignRoleRequest) (*service.AuthAssignRoleResponse, error)
+	revokeRoleFunc        func(ctx context.Context, req *service.AuthRevokeRoleRequest) (*service.AuthRevokeRoleResponse, error)
+	migrateDataFunc       func(ctx context.Context, req *service.MigrateDataRequest) (*service.MigrateDataResponse, error)
+	migrationProgressFunc func(ctx context.Context, req *service.GetMigrationProgressRequest) (*service.GetMigrationProgressResponse, error)
+	replaceNodeFunc       func(ctx context.Context, req *service.ReplaceNodeRequest) (*service.ReplaceNodeResponse, error)
+	upgradeNodeFunc       func(ctx context.Context, req *service.UpgradeNodeRequest) (*service.UpgradeNodeResponse, error)
+	upgradeStatusFunc     func(ctx context.Context, req *service.GetUpgradeStatusRequest) (*service.GetUpgradeStatusResponse, error)
 	kmsService            service.KMSService
 	secretsService        service.SecretsService
 	parameterStoreService service.ParameterStoreService
@@ -199,6 +214,13 @@ func (m *mockQuicBaaS) BatchDelete(ctx context.Context, req *service.BatchDelete
 	return &service.BatchDeleteResponse{}, nil
 }
 
+func (m *mockQuicBaaS) BatchExecute(ctx context.Context, req *service.BatchExecuteRequest) (*service.BatchExecuteResponse, error) {
+	if m.batchExecuteFunc != nil {
+		return m.batchExecuteFunc(ctx, req)
+	}
+	return &service.BatchExecuteResponse{}, nil
+}
+
 // Transaction operations
 func (m *mockQuicBaaS) Transaction(ctx context.Context, req *service.TransactionRequest) (*service.TransactionResponse, error) {
 	if m.transactionFunc != nil {
@@ -246,6 +268,9 @@ func (m *mockQuicBaaS) AddNode(ctx context.Context, req *service.AddNodeRequest)
 }
 
 func (m *mockQuicBaaS) RemoveNode(ctx context.Context, req *service.RemoveNodeRequest) (*service.RemoveNodeResponse, error) {
+	if m.removeNodeFunc != nil {
+		return m.removeNodeFunc(ctx, req)
+	}
 	return &service.RemoveNodeResponse{Success: true}, nil
 }
 
@@ -254,10 +279,16 @@ func (m *mockQuicBaaS) CreateShard(ctx context.Context, req *service.CreateShard
 }
 
 func (m *mockQuicBaaS) RebalanceCluster(ctx context.Context, req *service.RebalanceClusterRequest) (*service.RebalanceClusterResponse, error) {
+	if m.rebalanceFunc != nil {
+		return m.rebalanceFunc(ctx, req)
+	}
 	return &service.RebalanceClusterResponse{JobID: "job1"}, nil
 }
 
 func (m *mockQuicBaaS) GetRebalanceProgress(ctx context.Context, req *service.GetRebalanceProgressRequest) (*service.GetRebalanceProgressResponse, error) {
+	if m.rebalanceProgressFunc != nil {
+		return m.rebalanceProgressFunc(ctx, req)
+	}
 	return &service.GetRebalanceProgressResponse{Status: "completed"}, nil
 }
 
@@ -284,6 +315,9 @@ func (m *mockQuicBaaS) VerifyBackup(ctx context.Context, req *service.VerifyBack
 
 // Auth operations
 func (m *mockQuicBaaS) Login(ctx context.Context, req *service.LoginRequest) (*service.LoginResponse, error) {
+	if m.loginFunc != nil {
+		return m.loginFunc(ctx, req)
+	}
 	return &service.LoginResponse{AccessToken: "token"}, nil
 }
 
@@ -312,22 +346,37 @@ func (m *mockQuicBaaS) IntrospectToken(ctx context.Context, req *service.Introsp
 // RBAC operations
 
 func (m *mockQuicBaaS) CreateAuthRole(ctx context.Context, req *service.AuthCreateRoleRequest) (*service.AuthCreateRoleResponse, error) {
+	if m.createAuthRoleFunc != nil {
+		return m.createAuthRoleFunc(ctx, req)
+	}
 	return &service.AuthCreateRoleResponse{}, nil
 }
 
 func (m *mockQuicBaaS) DeleteAuthRole(ctx context.Context, req *service.AuthDeleteRoleRequest) (*service.AuthDeleteRoleResponse, error) {
+	if m.deleteAuthRoleFunc != nil {
+		return m.deleteAuthRoleFunc(ctx, req)
+	}
 	return &service.AuthDeleteRoleResponse{}, nil
 }
 
 func (m *mockQuicBaaS) ListAuthRoles(ctx context.Context, req *service.AuthListRolesRequest) (*service.AuthListRolesResponse, error) {
+	if m.listAuthRolesFunc != nil {
+		return m.listAuthRolesFunc(ctx, req)
+	}
 	return &service.AuthListRolesResponse{}, nil
 }
 
 func (m *mockQuicBaaS) AssignRole(ctx context.Context, req *service.AuthAssignRoleRequest) (*service.AuthAssignRoleResponse, error) {
+	if m.assignRoleFunc != nil {
+		return m.assignRoleFunc(ctx, req)
+	}
 	return &service.AuthAssignRoleResponse{}, nil
 }
 
 func (m *mockQuicBaaS) RevokeRole(ctx context.Context, req *service.AuthRevokeRoleRequest) (*service.AuthRevokeRoleResponse, error) {
+	if m.revokeRoleFunc != nil {
+		return m.revokeRoleFunc(ctx, req)
+	}
 	return &service.AuthRevokeRoleResponse{}, nil
 }
 
@@ -396,6 +445,9 @@ func (m *mockQuicBaaS) WriteBatch(ctx context.Context, req *service.WriteBatchRe
 }
 
 func (m *mockQuicBaaS) TSQuery(ctx context.Context, req *service.TSQueryRequest) (*service.TSQueryResponse, error) {
+	if m.tsQueryFunc != nil {
+		return m.tsQueryFunc(ctx, req)
+	}
 	return &service.TSQueryResponse{}, nil
 }
 
@@ -417,22 +469,37 @@ func (m *mockQuicBaaS) ListMetrics(ctx context.Context, req *service.TSListMetri
 
 // Operations
 func (m *mockQuicBaaS) MigrateData(ctx context.Context, req *service.MigrateDataRequest) (*service.MigrateDataResponse, error) {
+	if m.migrateDataFunc != nil {
+		return m.migrateDataFunc(ctx, req)
+	}
 	return &service.MigrateDataResponse{MigrationID: "mig1"}, nil
 }
 
 func (m *mockQuicBaaS) GetMigrationProgress(ctx context.Context, req *service.GetMigrationProgressRequest) (*service.GetMigrationProgressResponse, error) {
+	if m.migrationProgressFunc != nil {
+		return m.migrationProgressFunc(ctx, req)
+	}
 	return &service.GetMigrationProgressResponse{Progress: 50.0}, nil
 }
 
 func (m *mockQuicBaaS) ReplaceNode(ctx context.Context, req *service.ReplaceNodeRequest) (*service.ReplaceNodeResponse, error) {
+	if m.replaceNodeFunc != nil {
+		return m.replaceNodeFunc(ctx, req)
+	}
 	return &service.ReplaceNodeResponse{JobID: "replace1"}, nil
 }
 
 func (m *mockQuicBaaS) UpgradeNode(ctx context.Context, req *service.UpgradeNodeRequest) (*service.UpgradeNodeResponse, error) {
+	if m.upgradeNodeFunc != nil {
+		return m.upgradeNodeFunc(ctx, req)
+	}
 	return &service.UpgradeNodeResponse{JobID: "upgrade1"}, nil
 }
 
 func (m *mockQuicBaaS) GetUpgradeStatus(ctx context.Context, req *service.GetUpgradeStatusRequest) (*service.GetUpgradeStatusResponse, error) {
+	if m.upgradeStatusFunc != nil {
+		return m.upgradeStatusFunc(ctx, req)
+	}
 	return &service.GetUpgradeStatusResponse{Status: "completed"}, nil
 }
 
@@ -448,6 +515,7 @@ func (m *mockQuicBaaS) Certificate() service.CertificateService       { return n
 func (m *mockQuicBaaS) Trust() service.TrustService                   { return nil }
 func (m *mockQuicBaaS) Attestation() service.AttestationService       { return nil }
 func (m *mockQuicBaaS) Registry() service.RegistryService             { return nil }
+func (m *mockQuicBaaS) Services() service.ServicesService             { return nil }
 func (m *mockQuicBaaS) PIV() service.PIVService                       { return nil }
 func (m *mockQuicBaaS) FIDO2() service.FIDO2Service                   { return nil }
 func (m *mockQuicBaaS) ACME() service.ACMEServicer                    { return nil }
@@ -473,7 +541,7 @@ func (m *mockQuicBaaS) SDLC() *service.SDLCService                              
 func (m *mockQuicBaaS) SetSDLCService(*service.SDLCService)                        {}
 func (m *mockQuicBaaS) Prompts() *service.PromptService                            { return nil }
 func (m *mockQuicBaaS) SetPromptService(*service.PromptService)                    {}
-func (m *mockQuicBaaS) SetProjectBindingReader(sdlc.BindingReader)                 {}
+func (m *mockQuicBaaS) SetProjectBindingReader(service.ProjectInUseChecker)        {}
 func (m *mockQuicBaaS) WatchManager() *watch.Manager                               { return nil }
 func (m *mockQuicBaaS) SetQRDBClient(provider service.QRDBClientProvider)          {}
 func (m *mockQuicBaaS) Database() service.DatabaseService                          { return nil }
@@ -1441,160 +1509,6 @@ func TestTransport_AllKMSOperations(t *testing.T) {
 		var invalidReqErr *InvalidRequestTypeError
 		assert.True(t, errors.As(err, &invalidReqErr))
 	})
-
-	t.Run("CreateDEK", func(t *testing.T) {
-		req := &service.CreateDEKRequest{Path: "dek1"}
-		resp, err := transport.Request(ctx, "quicbaas.KMS", "CreateDEK", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("CreateDEK with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.KMS", "CreateDEK", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("GetDEK", func(t *testing.T) {
-		req := &service.GetDEKRequest{Path: "dek1"}
-		resp, err := transport.Request(ctx, "quicbaas.KMS", "GetDEK", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("GetDEK with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.KMS", "GetDEK", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("ListDEKs", func(t *testing.T) {
-		req := &service.ListDEKsRequest{}
-		resp, err := transport.Request(ctx, "quicbaas.KMS", "ListDEKs", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("ListDEKs with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.KMS", "ListDEKs", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("RotateDEK", func(t *testing.T) {
-		req := &service.RotateDEKRequest{Path: "dek1"}
-		resp, err := transport.Request(ctx, "quicbaas.KMS", "RotateDEK", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("RotateDEK with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.KMS", "RotateDEK", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("DeleteDEK", func(t *testing.T) {
-		req := &service.DeleteDEKRequest{Path: "dek1"}
-		resp, err := transport.Request(ctx, "quicbaas.KMS", "DeleteDEK", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("DeleteDEK with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.KMS", "DeleteDEK", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("GetDEKStatus", func(t *testing.T) {
-		req := &service.GetDEKStatusRequest{Path: "dek1"}
-		resp, err := transport.Request(ctx, "quicbaas.KMS", "GetDEKStatus", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("GetDEKStatus with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.KMS", "GetDEKStatus", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("SetDefaultDEK", func(t *testing.T) {
-		req := &service.SetDefaultDEKRequest{Path: "dek1"}
-		resp, err := transport.Request(ctx, "quicbaas.KMS", "SetDefaultDEK", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("SetDefaultDEK with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.KMS", "SetDefaultDEK", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("SetDEKSafety", func(t *testing.T) {
-		req := &service.SetDEKSafetyRequest{Path: "dek1"}
-		resp, err := transport.Request(ctx, "quicbaas.KMS", "SetDEKSafety", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("SetDEKSafety with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.KMS", "SetDEKSafety", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("ClearDEKSafety", func(t *testing.T) {
-		req := &service.ClearDEKSafetyRequest{Path: "dek1"}
-		resp, err := transport.Request(ctx, "quicbaas.KMS", "ClearDEKSafety", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("ClearDEKSafety with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.KMS", "ClearDEKSafety", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("StartReencryption", func(t *testing.T) {
-		req := &service.StartReencryptionRequest{Path: "dek1", FromVersion: 1, ToVersion: 2}
-		resp, err := transport.Request(ctx, "quicbaas.KMS", "StartReencryption", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("StartReencryption with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.KMS", "StartReencryption", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("GetReencryptionProgress", func(t *testing.T) {
-		req := &service.GetReencryptionProgressRequest{OperationID: "job1"}
-		resp, err := transport.Request(ctx, "quicbaas.KMS", "GetReencryptionProgress", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("GetReencryptionProgress with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.KMS", "GetReencryptionProgress", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
 }
 
 func TestFactory(t *testing.T) {
@@ -1909,7 +1823,7 @@ func TestTransport_AllAuthOperations(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("Login", func(t *testing.T) {
-		req := &service.LoginRequest{}
+		req := &service.ExtendedLoginRequest{Username: "alice"}
 		resp, err := transport.Request(ctx, "quicbaas.Auth", "Login", req)
 		require.NoError(t, err)
 		assert.NotNil(t, resp)

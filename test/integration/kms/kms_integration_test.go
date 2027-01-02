@@ -30,7 +30,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	kctypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	grpcclient "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -50,7 +50,7 @@ func TestKMSKeyGeneration(t *testing.T) {
 
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC server must be available at %s", serverAddr)
 	defer client.Close()
 
@@ -61,8 +61,8 @@ func TestKMSKeyGeneration(t *testing.T) {
 		req := &service.GenerateKeyRequest{
 			Name:        fmt.Sprintf("test-aes-key-%s", uniqueSuffix),
 			Description: "Integration test AES key",
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
@@ -81,9 +81,9 @@ func TestKMSKeyGeneration(t *testing.T) {
 		req := &service.GenerateKeyRequest{
 			Name:        fmt.Sprintf("test-rsa-key-%s", uniqueSuffix),
 			Description: "Integration test RSA key",
-			KeyAttributes: &kctypes.KeyAttributes{
+			KeyAttributes: &xkmssdk.KeyAttributes{
 				KeyAlgorithm:  x509.RSA,
-				RSAAttributes: &kctypes.RSAAttributes{KeySize: 4096},
+				RSAAttributes: &xkmssdk.RSAAttributes{KeySize: 4096},
 			},
 			Usage: []service.KeyUsage{service.KeyUsageSign, service.KeyUsageVerify},
 		}
@@ -99,9 +99,9 @@ func TestKMSKeyGeneration(t *testing.T) {
 		req := &service.GenerateKeyRequest{
 			Name:        fmt.Sprintf("test-ecdsa-key-%s", uniqueSuffix),
 			Description: "Integration test ECDSA key",
-			KeyAttributes: &kctypes.KeyAttributes{
+			KeyAttributes: &xkmssdk.KeyAttributes{
 				KeyAlgorithm:  x509.ECDSA,
-				ECCAttributes: &kctypes.ECCAttributes{Curve: elliptic.P256()},
+				ECCAttributes: &xkmssdk.ECCAttributes{Curve: elliptic.P256()},
 			},
 			Usage: []service.KeyUsage{service.KeyUsageSign, service.KeyUsageVerify},
 		}
@@ -116,8 +116,8 @@ func TestKMSKeyGeneration(t *testing.T) {
 		req := &service.GenerateKeyRequest{
 			Name:        fmt.Sprintf("test-chacha-key-%s", uniqueSuffix),
 			Description: "Integration test ChaCha20 key",
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricChaCha20Poly1305,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricChaCha20Poly1305,
 			},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
@@ -132,8 +132,8 @@ func TestKMSKeyGeneration(t *testing.T) {
 		req := &service.GenerateKeyRequest{
 			Name:        fmt.Sprintf("test-xchacha-key-%s", uniqueSuffix),
 			Description: "Integration test XChaCha20 key with extended nonce",
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricXChaCha20Poly1305,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricXChaCha20Poly1305,
 			},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
@@ -148,8 +148,8 @@ func TestKMSKeyGeneration(t *testing.T) {
 		req := &service.GenerateKeyRequest{
 			Name:        fmt.Sprintf("test-exportable-key-%s", uniqueSuffix),
 			Description: "Exportable test key",
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 				Exportable:         true,
 			},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
@@ -172,7 +172,7 @@ func TestKMSKeyRetrieval(t *testing.T) {
 
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC server must be available at %s", serverAddr)
 	defer client.Close()
 
@@ -184,8 +184,8 @@ func TestKMSKeyRetrieval(t *testing.T) {
 	genReq := &service.GenerateKeyRequest{
 		Name:        keyName,
 		Description: "Key for retrieval test",
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
@@ -246,7 +246,7 @@ func TestKMSKeyListing(t *testing.T) {
 
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC server must be available at %s", serverAddr)
 	defer client.Close()
 
@@ -259,8 +259,8 @@ func TestKMSKeyListing(t *testing.T) {
 		req := &service.GenerateKeyRequest{
 			Name:        fmt.Sprintf("%s-key-%d", prefix, i),
 			Description: fmt.Sprintf("List test key %d", i),
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
@@ -324,7 +324,7 @@ func TestKMSKeyRotation(t *testing.T) {
 
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC server must be available at %s", serverAddr)
 	defer client.Close()
 
@@ -336,8 +336,8 @@ func TestKMSKeyRotation(t *testing.T) {
 	genReq := &service.GenerateKeyRequest{
 		Name:        keyName,
 		Description: "Key for rotation test",
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
@@ -393,7 +393,7 @@ func TestKMSKeyDeletion(t *testing.T) {
 
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC server must be available at %s", serverAddr)
 	defer client.Close()
 
@@ -405,8 +405,8 @@ func TestKMSKeyDeletion(t *testing.T) {
 		keyName := fmt.Sprintf("test-delete-key-%d", time.Now().UnixNano())
 		genReq := &service.GenerateKeyRequest{
 			Name: keyName,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
 
@@ -434,8 +434,8 @@ func TestKMSKeyDeletion(t *testing.T) {
 		keyName := fmt.Sprintf("test-force-delete-key-%d", time.Now().UnixNano())
 		genReq := &service.GenerateKeyRequest{
 			Name: keyName,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
 
@@ -475,7 +475,7 @@ func TestKMSEncryptionDecryption(t *testing.T) {
 
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC server must be available at %s", serverAddr)
 	defer client.Close()
 
@@ -487,8 +487,8 @@ func TestKMSEncryptionDecryption(t *testing.T) {
 	genReq := &service.GenerateKeyRequest{
 		Name:        keyName,
 		Description: "Key for encryption test",
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
@@ -607,7 +607,7 @@ func TestKMSKeyImport(t *testing.T) {
 
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC server must be available at %s", serverAddr)
 	defer client.Close()
 
@@ -626,8 +626,8 @@ func TestKMSKeyImport(t *testing.T) {
 			Name:        keyName,
 			Description: "Imported test key",
 			KeyMaterial: keyMaterial,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
 
@@ -659,8 +659,8 @@ func TestKMSKeyImport(t *testing.T) {
 		req := &service.ImportKeyRequest{
 			Name:        fmt.Sprintf("invalid-import-%d", time.Now().UnixNano()),
 			KeyMaterial: keyMaterial,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
 
@@ -672,8 +672,8 @@ func TestKMSKeyImport(t *testing.T) {
 		req := &service.ImportKeyRequest{
 			Name:        "empty-key",
 			KeyMaterial: []byte{},
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
 
@@ -692,7 +692,7 @@ func TestKMSKeyMetadata(t *testing.T) {
 
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC server must be available at %s", serverAddr)
 	defer client.Close()
 
@@ -704,8 +704,8 @@ func TestKMSKeyMetadata(t *testing.T) {
 	genReq := &service.GenerateKeyRequest{
 		Name:        keyName,
 		Description: "Original description",
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		Tags: map[string]string{
@@ -757,7 +757,7 @@ func TestKMSKeyVersioning(t *testing.T) {
 
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC server must be available at %s", serverAddr)
 	defer client.Close()
 
@@ -768,8 +768,8 @@ func TestKMSKeyVersioning(t *testing.T) {
 	keyName := fmt.Sprintf("test-version-key-%d", time.Now().UnixNano())
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
 
@@ -846,7 +846,7 @@ func TestKMSErrorConditions(t *testing.T) {
 
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC server must be available at %s", serverAddr)
 	defer client.Close()
 
@@ -856,7 +856,7 @@ func TestKMSErrorConditions(t *testing.T) {
 	t.Run("invalid algorithm", func(t *testing.T) {
 		req := &service.GenerateKeyRequest{
 			Name: "invalid-algo-key",
-			KeyAttributes: &kctypes.KeyAttributes{
+			KeyAttributes: &xkmssdk.KeyAttributes{
 				// Use an invalid public key algorithm value
 				KeyAlgorithm: x509.PublicKeyAlgorithm(999),
 			},
@@ -876,8 +876,8 @@ func TestKMSErrorConditions(t *testing.T) {
 	t.Run("empty key name", func(t *testing.T) {
 		req := &service.GenerateKeyRequest{
 			Name: "",
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt},
 		}
 
@@ -890,8 +890,8 @@ func TestKMSErrorConditions(t *testing.T) {
 
 		req := &service.GenerateKeyRequest{
 			Name: keyName,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
 
@@ -909,8 +909,8 @@ func TestKMSErrorConditions(t *testing.T) {
 		// Create a key
 		genReq := &service.GenerateKeyRequest{
 			Name: fmt.Sprintf("test-invalid-ct-%d", time.Now().UnixNano()),
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
 
@@ -941,7 +941,7 @@ func TestKMSConcurrentOperations(t *testing.T) {
 
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC server must be available at %s", serverAddr)
 	defer client.Close()
 
@@ -952,8 +952,8 @@ func TestKMSConcurrentOperations(t *testing.T) {
 	keyName := fmt.Sprintf("concurrent-test-key-%d", time.Now().UnixNano())
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
 
@@ -1033,8 +1033,8 @@ func TestKMSConcurrentOperations(t *testing.T) {
 			go func(idx int) {
 				req := &service.GenerateKeyRequest{
 					Name: fmt.Sprintf("concurrent-gen-%d-%d", time.Now().UnixNano(), idx),
-					KeyAttributes: &kctypes.KeyAttributes{
-						SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+					KeyAttributes: &xkmssdk.KeyAttributes{
+						SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 					Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 				}
 
@@ -1079,7 +1079,7 @@ func TestKMSDataKeyGeneration(t *testing.T) {
 
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC server must be available at %s", serverAddr)
 	defer client.Close()
 
@@ -1090,8 +1090,8 @@ func TestKMSDataKeyGeneration(t *testing.T) {
 	keyName := fmt.Sprintf("master-key-%d", time.Now().UnixNano())
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt, service.KeyUsageWrapKey},
 	}
 
@@ -1105,8 +1105,8 @@ func TestKMSDataKeyGeneration(t *testing.T) {
 	t.Run("generate data key", func(t *testing.T) {
 		req := &service.GenerateDataKeyRequest{
 			KeyID: masterKeyID,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 		}
 
@@ -1135,8 +1135,8 @@ func TestKMSDataKeyGeneration(t *testing.T) {
 
 		req := &service.GenerateDataKeyRequest{
 			KeyID: masterKeyID,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 			Context: encContext,
 		}
@@ -1181,7 +1181,7 @@ func TestKMSClusterConsistency(t *testing.T) {
 	// Connect to first node
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client1, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg))
+	client1, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC node 1 must be available at %s", endpoints[0])
 	defer client1.Close()
 
@@ -1189,7 +1189,7 @@ func TestKMSClusterConsistency(t *testing.T) {
 	requireKMSAvailable(t, client1, ctx)
 
 	// Connect to second node
-	client2, err := grpcclient.NewClient(endpoints[1], grpcclient.WithTLSConfig(tlsCfg))
+	client2, err := grpcclient.NewClient(endpoints[1], grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC node 2 must be available at %s", endpoints[1])
 	defer client2.Close()
 
@@ -1201,8 +1201,8 @@ func TestKMSClusterConsistency(t *testing.T) {
 		genReq := &service.GenerateKeyRequest{
 			Name:        keyName,
 			Description: "Single node consistency test key",
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
 
@@ -1223,8 +1223,8 @@ func TestKMSClusterConsistency(t *testing.T) {
 		keyName := fmt.Sprintf("kms-encrypt-node-%d", time.Now().UnixNano())
 		genReq := &service.GenerateKeyRequest{
 			Name: keyName,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
 
@@ -1262,8 +1262,8 @@ func TestKMSClusterConsistency(t *testing.T) {
 
 		genReq := &service.GenerateKeyRequest{
 			Name: keyName,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
 
@@ -1290,7 +1290,7 @@ func TestKMSLargeDataEncryption(t *testing.T) {
 
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC server must be available at %s", serverAddr)
 	defer client.Close()
 
@@ -1301,8 +1301,8 @@ func TestKMSLargeDataEncryption(t *testing.T) {
 	keyName := fmt.Sprintf("large-data-key-%d", time.Now().UnixNano())
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
 
@@ -1361,7 +1361,7 @@ func TestKMSKeyUsageTracking(t *testing.T) {
 
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC server must be available at %s", serverAddr)
 	defer client.Close()
 
@@ -1372,8 +1372,8 @@ func TestKMSKeyUsageTracking(t *testing.T) {
 	keyName := fmt.Sprintf("usage-tracking-key-%d", time.Now().UnixNano())
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
 
@@ -1417,7 +1417,7 @@ func TestKMSHexEncodedCiphertext(t *testing.T) {
 
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(serverAddr, grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC server must be available at %s", serverAddr)
 	defer client.Close()
 
@@ -1428,8 +1428,8 @@ func TestKMSHexEncodedCiphertext(t *testing.T) {
 	keyName := fmt.Sprintf("hex-test-key-%d", time.Now().UnixNano())
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
 

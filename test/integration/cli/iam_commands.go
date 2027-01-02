@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
 // =============================================================================
@@ -72,6 +74,13 @@ func (r *TestRunner) RequireIAMAvailable() bool {
 // IAM Tenant Commands
 // =============================================================================
 
+// tenantCreateTimeout is the CLI call timeout for `iam tenant create`. One
+// tenant create through the CLI measured about 9-10s on every transport in
+// CI, while CreateTenant itself measured under 100ms in process
+// (pkg/server/tenant_create_timing_test.go), so the 10s every other IAM
+// command uses left no headroom. 30s covers the measured time three times.
+const tenantCreateTimeout = 30 * time.Second
+
 // IAMTenantCreateCommand returns a command to create an IAM tenant.
 // IAM operations are supported via gRPC, REST, Unix, and MCP transports.
 func IAMTenantCreateCommand(tenantID, name string) CommandDef {
@@ -80,7 +89,7 @@ func IAMTenantCreateCommand(tenantID, name string) CommandDef {
 		Args:           []string{"iam", "tenant", "create", tenantID, "--name", name, "--yes"},
 		ExpectSuccess:  true,
 		ExpectOutput:   []string{tenantID},
-		Timeout:        10 * time.Second,
+		Timeout:        tenantCreateTimeout,
 		SkipTransports: iamTransportsToSkip,
 	}
 }
@@ -101,7 +110,7 @@ func IAMTenantCreateWithOptionsCommand(tenantID, name string, maxUsers int, mfaR
 		Args:           args,
 		ExpectSuccess:  true,
 		ExpectOutput:   []string{tenantID},
-		Timeout:        10 * time.Second,
+		Timeout:        tenantCreateTimeout,
 		SkipTransports: iamTransportsToSkip,
 	}
 }
@@ -186,6 +195,13 @@ func IAMTenantListJSONCommand() CommandDef {
 // IAM User Commands
 // =============================================================================
 
+// fixtureRoleID is the role a fixture user is created with: the tenant's
+// built-in Auditor role, under the identifier go-qrdb seeds it with. A user
+// create must name at least one role.
+func fixtureRoleID(tenantID string) string {
+	return qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameAuditor)
+}
+
 // IAMUserCreateCommand returns a command to create an IAM user within a tenant.
 // IAM operations are supported via gRPC, REST, Unix, and MCP transports.
 // QuicBaaS is passwordless: the new user is created in the pending state and
@@ -193,7 +209,7 @@ func IAMTenantListJSONCommand() CommandDef {
 func IAMUserCreateCommand(tenantID, email, name string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("iam user create %s", email),
-		Args:           []string{"iam", "user", "create", email, "--tenant", tenantID, "--name", name},
+		Args:           []string{"iam", "user", "create", email, "--tenant", tenantID, "--name", name, "--role", fixtureRoleID(tenantID)},
 		ExpectSuccess:  true,
 		ExpectOutput:   []string{email},
 		Timeout:        10 * time.Second,
@@ -851,12 +867,12 @@ func IAMAdminAssignmentGetCommand(assignmentID string) CommandDef {
 	}
 }
 
-// IAMAdminAssignmentUpdateCommand returns a command to update an admin role assignment.
+// IAMAdminAssignmentUpdateCommand returns a command to deny an admin role assignment a permission.
 // IAM operations are supported via gRPC, REST, Unix, and MCP transports.
-func IAMAdminAssignmentUpdateCommand(assignmentID, role string) CommandDef {
+func IAMAdminAssignmentUpdateCommand(assignmentID, deniedPermission string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("iam admin assignment update %s", assignmentID),
-		Args:           []string{"iam", "admin", "assignment", "update", "--assignment-id", assignmentID, "--role", role},
+		Args:           []string{"iam", "admin", "assignment", "update", "--assignment-id", assignmentID, "--denied-permissions", deniedPermission},
 		ExpectSuccess:  true,
 		ExpectOutput:   []string{assignmentID},
 		Timeout:        10 * time.Second,

@@ -18,11 +18,12 @@ projects_root: /srv/quicbaas/projects
 node_cert_file: /home/agent/.quicbaas/agent/agent.crt
 node_key_file: /home/agent/.quicbaas/agent/agent.key
 server_ca_file: /home/agent/.quicbaas/agent/server-ca.crt
+member_ca_file: /home/agent/.quicbaas/agent/member-ca.crt
 heartbeat_interval: 15s
 max_concurrent_jobs: 4
 sandbox_network: bridge
-ollama_base_url: http://gpu-host.internal:11434
-vllm_base_url: http://gpu-host.internal:11435
+ollama_base_url: http://gpu-01.internal:11434
+vllm_base_url: http://gpu-01.internal:11435
 vllm_model: qwen3-coder
 vllm_context_tokens: 32768
 allowed_mount_roots:

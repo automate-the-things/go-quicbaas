@@ -154,7 +154,8 @@ func TestDataDistributionRebalancing(t *testing.T) {
 	// Connect to node 1 via gRPC
 	tlsCfg := requireTLSConfig(t)
 	conn, err := grpc.NewClient("test-node1:50051",
-		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)))
+		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
+		withClusterPrincipals(t))
 	require.NoError(t, err, "Failed to connect to node1")
 	defer conn.Close()
 
@@ -263,6 +264,11 @@ func TestDataDistributionRebalancing(t *testing.T) {
 
 // TestRebalancingWithConcurrentWrites tests rebalancing behavior while
 // concurrent write operations are happening. Validates consistency.
+// writeConsistencyTimeout bounds how long Phase 3 of
+// TestRebalancingWithConcurrentWrites waits for the writers to land more than
+// 20 successful writes before it fails.
+const writeConsistencyTimeout = 90 * time.Second
+
 func TestRebalancingWithConcurrentWrites(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -270,7 +276,8 @@ func TestRebalancingWithConcurrentWrites(t *testing.T) {
 	// Connect to node 1 via gRPC
 	tlsCfg := requireTLSConfig(t)
 	conn, err := grpc.NewClient("test-node1:50051",
-		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)))
+		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
+		withClusterPrincipals(t))
 	require.NoError(t, err, "Failed to connect to node1")
 	defer conn.Close()
 
@@ -286,6 +293,13 @@ func TestRebalancingWithConcurrentWrites(t *testing.T) {
 	var transientErrors atomic.Int64
 	var wg sync.WaitGroup
 	stopWriters := make(chan struct{})
+	// stopAndWait stops the writers once and waits for them, so a phase that
+	// fails early still ends the writers before the connection closes.
+	stopAndWait := sync.OnceFunc(func() {
+		close(stopWriters)
+		wg.Wait()
+	})
+	defer stopAndWait()
 
 	// Phase 1: Start concurrent writers with retry logic
 	t.Run("Phase1_StartConcurrentWrites", func(t *testing.T) {
@@ -371,8 +385,13 @@ func TestRebalancingWithConcurrentWrites(t *testing.T) {
 
 	// Phase 3: Stop writers and verify consistency
 	t.Run("Phase3_VerifyWriteConsistency", func(t *testing.T) {
-		close(stopWriters)
-		wg.Wait()
+		// The writers keep running through the rebalance. How long the
+		// rebalance takes (or whether a progress poll fails early) must not
+		// decide how many writes land, so wait until more than 20 writes have
+		// succeeded before stopping them.
+		pollUntil(t, writeConsistencyTimeout, "concurrent writers land more than 20 successful writes",
+			func(context.Context) (bool, error) { return writeCount.Load() > 20, nil })
+		stopAndWait()
 
 		totalWrites := writeCount.Load()
 		totalErrors := writeErrors.Load()
@@ -401,7 +420,8 @@ func TestRebalancingMultipleShards(t *testing.T) {
 	// Connect to node 1 via gRPC
 	tlsCfg := requireTLSConfig(t)
 	conn, err := grpc.NewClient("test-node1:50051",
-		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)))
+		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
+		withClusterPrincipals(t))
 	require.NoError(t, err, "Failed to connect to node1")
 	defer conn.Close()
 
@@ -495,7 +515,8 @@ func TestRebalancingIdempotency(t *testing.T) {
 	// Connect to node 1 via gRPC
 	tlsCfg := requireTLSConfig(t)
 	conn, err := grpc.NewClient("test-node1:50051",
-		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)))
+		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
+		withClusterPrincipals(t))
 	require.NoError(t, err, "Failed to connect to node1")
 	defer conn.Close()
 

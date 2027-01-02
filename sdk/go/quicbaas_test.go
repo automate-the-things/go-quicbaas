@@ -835,6 +835,14 @@ func (m *mockTimeSeriesClientForCoverage) Query(ctx context.Context, req *timese
 	return nil, nil
 }
 
+func (m *mockTimeSeriesClientForCoverage) SetRetention(ctx context.Context, req *timeseries.SetRetentionRequest) error {
+	return nil
+}
+
+func (m *mockTimeSeriesClientForCoverage) GetRetention(ctx context.Context, req *timeseries.GetRetentionRequest) (*timeseries.GetRetentionResponse, error) {
+	return nil, nil
+}
+
 type mockBackupClientForCoverage struct{}
 
 func (m *mockBackupClientForCoverage) Create(ctx context.Context, req *backup.BackupRequest) (*backup.BackupResponse, error) {
@@ -846,11 +854,20 @@ func (m *mockBackupClientForCoverage) Restore(ctx context.Context, req *backup.R
 func (m *mockBackupClientForCoverage) List(ctx context.Context) (*backup.ListBackupsResponse, error) {
 	return nil, nil
 }
+func (m *mockBackupClientForCoverage) Delete(ctx context.Context, req *backup.DeleteRequest) (*backup.DeleteResponse, error) {
+	return nil, nil
+}
+func (m *mockBackupClientForCoverage) Verify(ctx context.Context, req *backup.VerifyRequest) (*backup.VerifyResponse, error) {
+	return nil, nil
+}
 
 type mockIAMClientForCoverage struct{}
 
-func (m *mockIAMClientForCoverage) Tenant() iam.TenantClient   { return nil }
-func (m *mockIAMClientForCoverage) User() iam.UserClient       { return nil }
+func (m *mockIAMClientForCoverage) Tenant() iam.TenantClient { return nil }
+func (m *mockIAMClientForCoverage) User() iam.UserClient     { return nil }
+func (m *mockIAMClientForCoverage) UserRoleBindings() iam.UserRoleBindingClient {
+	return nil
+}
 func (m *mockIAMClientForCoverage) Role() iam.RoleClient       { return nil }
 func (m *mockIAMClientForCoverage) Policy() iam.PolicyClient   { return nil }
 func (m *mockIAMClientForCoverage) PEP() iam.PEPClient         { return nil }

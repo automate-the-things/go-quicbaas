@@ -94,7 +94,7 @@ func TestResolveDeploySpec_SpecOverridesFlagDefaults(t *testing.T) {
 func TestResolveDeploySpec_ExplicitFlagsOverrideSpec(t *testing.T) {
 	cmd := underRoot(t, newFleetDeployCommand(),
 		"--spec", writeNodeSpec(t, nodeSpecBody),
-		"--ssh", "root@agent-02.internal:2222",
+		"--ssh", "root@agent-02.example.com:2222",
 		"--tenant", "flag-tenant",
 		"--max-concurrent-jobs", "2",
 		"--backend", "acp",
@@ -106,7 +106,7 @@ func TestResolveDeploySpec_ExplicitFlagsOverrideSpec(t *testing.T) {
 
 	spec, err := resolveDeploySpec(cmd.Flags())
 	require.NoError(t, err)
-	assert.Equal(t, "agent-02.internal:2222", spec.Host)
+	assert.Equal(t, "agent-02.example.com:2222", spec.Host)
 	assert.Equal(t, "root", spec.SSHUser)
 	assert.Equal(t, "flag-tenant", spec.Tenant)
 	assert.Equal(t, 2, spec.Node.MaxConcurrentJobs)
@@ -197,8 +197,9 @@ func TestSpecRelaxesRequiredFlags(t *testing.T) {
 func installFullStub(t *testing.T, stub *stubDeployService) {
 	t.Helper()
 	orig := fleetDeployServiceFactory
-	fleetDeployServiceFactory = func() (service.FleetDeployService, error) { return stub, nil }
+	fleetDeployServiceFactory = func([]byte) (service.FleetDeployService, error) { return stub, nil }
 	t.Cleanup(func() { fleetDeployServiceFactory = orig })
+	installStubNodeLinkTrust(t)
 }
 
 // TestRunAgentDeploy_PreflightOnly: --preflight reports and never deploys;
@@ -288,7 +289,7 @@ func TestLifecycleCommands_PropagateErrors(t *testing.T) {
 	require.Error(t, cmd.RunE(cmd, nil))
 
 	orig := fleetDeployServiceFactory
-	fleetDeployServiceFactory = func() (service.FleetDeployService, error) { return nil, errors.New("no issuer") }
+	fleetDeployServiceFactory = func([]byte) (service.FleetDeployService, error) { return nil, errors.New("no issuer") }
 	t.Cleanup(func() { fleetDeployServiceFactory = orig })
 	cmd = underRoot(t, newFleetStopCommand(), "--spec", writeNodeSpec(t, nodeSpecBody))
 	require.Error(t, cmd.RunE(cmd, nil))

@@ -35,6 +35,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
@@ -124,7 +125,7 @@ func TestTokenMTLS_Success(t *testing.T) {
 	server.service = mockSvc
 
 	handler := NewIAMHandler(IAMHandlerDependencies{Server: server})
-	handler.selfSignedAuth = iam.NewSelfSignedClientAuth(backend)
+	handler.SetMTLSAuthenticators(nil, iam.NewSelfSignedClientAuth(backend))
 
 	form := url.Values{
 		"grant_type": {"client_credentials"},
@@ -141,8 +142,8 @@ func TestTokenMTLS_Success(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "access_token")
 }
 
-// authenticateMTLSClient returns the no-cert sentinel when no authenticator and
-// no app-storage getter are wired.
+// authenticateMTLSClient returns the no-cert sentinel when no authenticator is
+// wired.
 func TestAuthenticateMTLSClient_NoAuthenticators(t *testing.T) {
 	handler, _, cleanup := setupIAMHandler(t)
 	defer cleanup()
@@ -242,7 +243,7 @@ func setupMTLSFullHandler(t *testing.T, tenant, clientID string, cert *x509.Cert
 	require.NoError(t, err)
 	server.service = mockSvc
 	h := NewIAMHandler(IAMHandlerDependencies{Server: server})
-	h.selfSignedAuth = iam.NewSelfSignedClientAuth(backend)
+	h.SetMTLSAuthenticators(nil, iam.NewSelfSignedClientAuth(backend))
 	return h
 }
 
@@ -264,4 +265,36 @@ func TestTokenMTLS_ProviderOAuthError(t *testing.T) {
 	handler.TokenMTLS(w, req)
 
 	assert.GreaterOrEqual(t, w.Code, 400)
+}
+
+// failingMTLSApps is an AppStorage whose client reads fail with a store fault.
+type failingMTLSApps struct {
+	iam.AppStorage
+}
+
+func (failingMTLSApps) GetApp(context.Context, string) (*iam.Application, error) {
+	return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "test"}
+}
+
+// A client-store outage during mTLS client authentication answers 503
+// server_error, not 401 invalid_client: it says nothing about the client.
+func TestTokenMTLS_ClientStoreOutageIs503(t *testing.T) {
+	const tenant = "tenant-out"
+	const clientID = "app_tenant-out_agent"
+	cert := mtlsSpiffeCert(t, tenant)
+	handler := setupMTLSFullHandler(t, tenant, clientID, cert)
+	handler.selfSignedAuth = iam.NewSelfSignedClientAuth(failingMTLSApps{AppStorage: newTestMemAppStorage()})
+
+	form := url.Values{
+		"grant_type": {"client_credentials"},
+		"client_id":  {clientID},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/oauth2/token-mtls", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}}
+	w := httptest.NewRecorder()
+	handler.TokenMTLS(w, req)
+
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+	assert.Contains(t, w.Body.String(), "server_error")
 }

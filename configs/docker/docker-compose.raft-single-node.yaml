@@ -1,16 +1,8 @@
-# QuicBaaS Single-Node Raft Configuration - Docker Compose
-# Single-node Raft cluster for development and testing
-# Provides Raft consensus semantics without multi-node complexity
-# Best for: Testing Raft behavior, development, CI/CD
+# QuicBaaS single-node Raft cluster, for testing Raft behavior.
 #
-# Usage:
-#   docker compose -f configs/docker/docker-compose.raft-single-node.yaml up
-#   docker compose -f configs/docker/docker-compose.raft-single-node.yaml up -d  # detached
-#
-# Access:
-#   REST API: http://localhost:8443
-#   gRPC:     localhost:9443
-#   Raft:     localhost:63000 (internal)
+# Runs `quicbaasd cluster` with the daemon's defaults and the settings below. It
+# reads no configuration file: configs/raft-single-node.yaml is not mounted. The daemon stores
+# in PebbleDB, whatever QUICBAAS_STORAGE_BACKEND says.
 
 services:
   quicbaas:
@@ -21,13 +13,16 @@ services:
     ports:
       - "8443:8443"   # REST API
       - "9443:9443"   # gRPC
-      - "63000:63000" # Raft (for debugging)
+      - "63000:63000/udp" # Raft (for debugging)
     volumes:
-      - quicbaas-data:/data/quicbaas
+      - quicbaas-data:/data
+    command: ["cluster"]
     environment:
+      # A network listener needs TLS; the node makes its own CA and certificate.
+      - QUICBAAS_SECURITY_TLS_ENABLED=true
+      - QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN=quicbaas.local
       - QUICBAAS_SERVER_HOST=0.0.0.0
-      # Sealed-window (pre-unseal ceremony/unseal) listeners default to loopback;
-      # explicit opt-in so remote Shamir officers can reach the sealed surface.
+      # Sealed-window listeners default to loopback; this opts in so remote Shamir officers can reach them.
       - QUICBAAS_SERVER_SEALED_BIND_HOST=0.0.0.0
       - QUICBAAS_STORAGE_BACKEND=raft
       - QUICBAAS_SERVER_GRPC_ENABLED=true
@@ -41,8 +36,12 @@ services:
       - QUICBAAS_STORAGE_WAL_DIR=/data/quicbaas/wal
       - QUICBAAS_LOGGING_LEVEL=info
       - QUICBAAS_LOGGING_FORMAT=console
+      # Secrets require a seal. A node without a TPM starts sealed: unseal it with `quicbaas barrier init` the first time and `quicbaas barrier unseal` after each restart.
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=auto
     healthcheck:
-      test: ["CMD", "quicbaas", "health"]
+      # The probe asks the node itself over loopback, so it does not check the certificate.
+      test: ["CMD", "wget", "-q", "--no-check-certificate", "-O", "/dev/null", "https://127.0.0.1:8443/api/v1/health/live"]
       interval: 10s
       timeout: 5s
       retries: 3

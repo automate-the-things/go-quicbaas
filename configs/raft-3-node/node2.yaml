@@ -3,10 +3,11 @@
 # Tolerates 1 node failure while maintaining quorum
 #
 # Usage:
-#   quicbaasd --config configs/raft-3-node/node2.yaml
+#   quicbaasd node --config configs/raft-3-node/node2.yaml
 #   docker compose -f configs/docker/docker-compose.raft-3-node.yaml up
 
 server:
+  mode: "cluster"  # Raft consensus; storage.backend picks the engine
   host: "0.0.0.0"
   # Bind host for the sealed-window (pre-unseal ceremony/unseal) listeners;
   # loopback by default — set to 0.0.0.0 only when remote Shamir officers
@@ -18,9 +19,6 @@ server:
   rest:
     enabled: true
     port: 8082
-  quic:
-    enabled: true
-    port: 10082
   mcp:
     enabled: true
     port: 11082
@@ -37,42 +35,34 @@ server:
 # Raft consensus configuration
 raft:
   node_id: 2
-  election_rtt: 10
-  heartbeat_rtt: 1
+  deployment_id: 42  # the same value on every node of this cluster
   snapshot_entries: 10000
   compaction_overhead: 5000
-  request_timeout: 5s
-  rtt_millisecond: 200
   raft_address: "node2:63000"
+  join_addresses:
+    - "1=node1:63000"
+    - "2=node2:63000"
+    - "3=node3:63000"
+  # Replace each <sha256-hex> with the identity of that node's certificate:
+  # qrdbd node-identity --cert <node.crt>
+  member_identities:
+    - "1=spki:<sha256-hex>"
+    - "3=spki:<sha256-hex>"
+  # Certificate, key and CA of this node for node-to-node traffic.
+  tls_cert_file: "/etc/quicbaas/raft/node.crt"
+  tls_key_file: "/etc/quicbaas/raft/node.key"
+  tls_ca_file: "/etc/quicbaas/raft/ca.crt"
   listen_address: "0.0.0.0:63000"
-  mutual_tls: false
   max_in_mem_log_size: 67108864  # 64MB
-  max_send_queue_size: 1024
-  max_receive_queue_size: 1024
-  enable_metrics: true
 
-# Static peer discovery
+# The member list is raft.join_addresses
 discovery:
   enabled: true
   type: "static"
-  static:
-    peers:
-      - "1:node1:63000"
-      - "2:node2:63000"
-      - "3:node3:63000"
-
-# Cluster membership settings
-cluster:
-  min_quorum: 2
-
-membership:
-  lease_ttl: 10s
-  keep_alive_interval: 5s
-  health_check_interval: 15s
 
 # PebbleDB storage configuration
 storage:
-  backend: "raft"
+  backend: "pebble"
   data_dir: "/data/quicbaas"
   wal_dir: "/data/quicbaas/wal"
   cache_size: 134217728  # 128MB
@@ -101,8 +91,6 @@ object_storage:
 
 # Security configuration
 security:
-  tls_enabled: false
-  api_key_enabled: false
   fips_mode: false
   authorization:
     provider: "rbac"
@@ -114,9 +102,13 @@ security:
 kms:
   enabled: true
   backend: software
-  auto_generate_key: true
   raft:
     shard_id: 1000
+
+# Secrets require a seal. A node without a TPM starts sealed: unseal it with `quicbaas barrier init` the first time and `quicbaas barrier unseal` after each restart.
+seal:
+  enabled: true
+  strategy: auto
 
 secrets:
   enabled: true

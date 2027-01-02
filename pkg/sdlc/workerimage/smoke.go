@@ -29,13 +29,12 @@ import (
 //
 // THE PROBES PROVE THE IMAGE; THE SMOKE PROVES THE PROMOTION. A CLI can print
 // its version and still refuse the model a binding names — which is the exact
-// failure this refresh exists to end (Claude Code 2.1.278 rejects
-// claude-opus-5-5). So every agent the promotion would put into the new image
-// is asked one question in it, the way a worker is: through the orchestrator's
-// own spawn path, sandboxed in the candidate, with the worker's own argv and
-// the tenant's POOLED credential (ApplyWorkerSpawnEnvironment). Nothing about
-// the session is special-cased for the gate, so what passes here is what a job
-// will run.
+// failure this refresh exists to end. So every agent the promotion would put
+// into the new image is asked one question in it, the way a worker is:
+// through the orchestrator's own spawn path, sandboxed in the candidate, with
+// the worker's own argv and the tenant's POOLED credential
+// (ApplyWorkerSpawnEnvironment). Nothing about the session is special-cased
+// for the gate, so what passes here is what a job will run.
 
 // SmokePrompt is the one question a smoke session is asked.
 const SmokePrompt = "This is an automated health check of a new worker image. " +
@@ -56,11 +55,13 @@ type SmokeRequest struct {
 	Backend string
 	Model   string
 
-	// Image is the candidate's reference.
+	// Image is the candidate's local image ID: content-addressed, so an
+	// engine that does not hold the build cannot pull a substitute.
 	Image string
 
-	// Host pins the session to the host whose engine holds the candidate.
-	// Empty lets the orchestrator place it.
+	// Host pins the session to the host whose engine should hold the
+	// candidate; the spawn fails there if it does not. Empty lets the
+	// orchestrator place it.
 	Host string
 }
 
@@ -117,7 +118,9 @@ func (s *SessionSmoker) Smoke(ctx context.Context, req SmokeRequest) (reply stri
 		HostAffinity:       req.Host,
 		HostAffinityStrict: req.Host != "",
 	}
-	orchestration.ApplyWorkerSpawnEnvironment(spawn, "")
+	if err := orchestration.ApplyWorkerSpawnEnvironment(spawn, ""); err != nil {
+		return "", &SmokeError{Backend: req.Backend, Model: req.Model, Stage: "spawn", Cause: err}
+	}
 	if req.Host != "" {
 		ctx = orchestration.WithHostAffinityStrict(ctx)
 	}

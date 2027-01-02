@@ -27,6 +27,7 @@ import (
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam/iamtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -90,7 +91,7 @@ func sessionOwnershipFixture(t *testing.T) (*SessionServer, *iam.MemorySessionSt
 		require.NoError(t, storage.CreateSession(context.Background(), s))
 	}
 	callers := fakeCallerAccounts{"t1/alice": ownerUserID}
-	return NewSessionServer(NewSessionServiceAdapter(storage), callers, newTestSessionLogger()), storage
+	return NewSessionServer(NewSessionServiceAdapter(storage), callers, newTestSessionLogger()).WithCredentialRevoker(&recordingCredentialRevoker{}), storage
 }
 
 // sessionCallerContext is what the authorization interceptor leaves for the
@@ -185,6 +186,35 @@ func TestSessionOwnership_RevokeOtherSessions(t *testing.T) {
 	requireSessionKept(t, storage, ownSessionID, otherUserSessionID, otherTenantSessionID)
 }
 
+// TestSessionOwnership_RevokeOtherSessions_KeepsUnstoredCurrentSession: login
+// mints the session ID into the token but stores no record for it, so a kept
+// ID with no record revokes every stored session of the caller and nobody
+// else's.
+// keptBearerRevoker records the kept session and revokes no bearer.
+type keptBearerRevoker struct{ keep string }
+
+func (k *keptBearerRevoker) RevokeOwnerBearers(_ context.Context, _ string, _ uint64, keepSessionID string) (int, error) {
+	k.keep = keepSessionID
+	return 0, nil
+}
+
+func TestSessionOwnership_RevokeOtherSessions_KeepsUnstoredCurrentSession(t *testing.T) {
+	server, storage := sessionOwnershipFixture(t)
+	bearers := &keptBearerRevoker{}
+	server = server.WithBearerRevoker(bearers)
+	ctx := sessionCallerContext("t1", "alice")
+
+	resp, err := server.RevokeOtherSessions(ctx, &iampb.RevokeOtherSessionsRequest{TenantId: "t1", KeepSessionId: "token-sid-not-stored"})
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), resp.RevokedCount)
+	assert.Equal(t, "token-sid-not-stored", bearers.keep)
+	for _, id := range []string{ownSessionID, ownSecondSessionID} {
+		_, err := storage.GetSession(context.Background(), id)
+		assert.Error(t, err, "session %s should be revoked", id)
+	}
+	requireSessionKept(t, storage, otherUserSessionID, otherTenantSessionID)
+}
+
 func TestSessionOwnership_ListSessions(t *testing.T) {
 	server, _ := sessionOwnershipFixture(t)
 	ctx := sessionCallerContext("t1", "alice")
@@ -217,4 +247,68 @@ func TestSessionOwnership_Unauthenticated(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, codes.Unauthenticated, status.Code(err))
 	requireSessionKept(t, storage, ownSessionID)
+}
+
+// A caller names its kept session by the raw sid its token carries; the session manager stored it tenant-encoded.
+func TestSessionOwnership_RevokeOtherSessions_TokenSID(t *testing.T) {
+	kv := iamtest.NewTenantRoutingKV()
+	kv.BarrierTenant("acme")
+	ext := iam.NewBackendSessionExtStorage(kv, nil)
+	store := iam.NewBackendSessionStorage(kv, nil)
+	ctx := sessionOwnerContext("acme", ownerUserID)
+
+	now := time.Now()
+	require.NoError(t, ext.Create(ctx, &iam.SessionExt{
+		ID: "0a1b2c3d", UserID: ownerUserID, TenantID: "acme", TokenHash: "h-own",
+		Created: now, LastActive: now, ExpiresAt: now.Add(time.Hour),
+	}))
+	require.NoError(t, ext.Create(ctx, &iam.SessionExt{
+		ID: "0a1b2c3e", UserID: ownerUserID, TenantID: "acme", TokenHash: "h-other",
+		Created: now, LastActive: now, ExpiresAt: now.Add(time.Hour),
+	}))
+
+	server := NewSessionServer(NewSessionServiceAdapter(store), userIDCallerAccounts{}, newTestSessionLogger()).WithCredentialRevoker(&recordingCredentialRevoker{})
+
+	resp, err := server.RevokeOtherSessions(ctx, &iampb.RevokeOtherSessionsRequest{TenantId: "acme", KeepSessionId: "0a1b2c3d"})
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), resp.RevokedCount)
+
+	left, err := store.GetSessionsByUser(ctx, "acme", ownerUserID)
+	require.NoError(t, err)
+	require.Len(t, left, 1, "revoke-others keeps exactly the caller's session")
+	assert.Equal(t, "acme.0a1b2c3d", left[0].ID)
+}
+
+// A caller revokes one session by the raw sid its token carries; the session
+// manager stored it tenant-encoded.
+func TestSessionOwnership_RevokeSession_TokenSID(t *testing.T) {
+	kv := iamtest.NewTenantRoutingKV()
+	kv.BarrierTenant("acme")
+	ext := iam.NewBackendSessionExtStorage(kv, nil)
+	store := iam.NewBackendSessionStorage(kv, nil)
+	ctx := sessionOwnerContext("acme", ownerUserID)
+
+	now := time.Now()
+	require.NoError(t, ext.Create(ctx, &iam.SessionExt{
+		ID: "0a1b2c3d", UserID: ownerUserID, TenantID: "acme", TokenHash: "h-own",
+		Created: now, LastActive: now, ExpiresAt: now.Add(time.Hour),
+	}))
+	require.NoError(t, ext.Create(ctx, &iam.SessionExt{
+		ID: "0a1b2c3e", UserID: ownerUserID, TenantID: "acme", TokenHash: "h-other",
+		Created: now, LastActive: now, ExpiresAt: now.Add(time.Hour),
+	}))
+
+	server := NewSessionServer(NewSessionServiceAdapter(store), userIDCallerAccounts{}, newTestSessionLogger()).WithCredentialRevoker(&recordingCredentialRevoker{})
+
+	resp, err := server.RevokeSession(ctx, &iampb.RevokeSessionRequest{SessionId: "0a1b2c3d"})
+	require.NoError(t, err)
+	assert.True(t, resp.Success)
+
+	_, err = store.GetSession(ctx, "acme.0a1b2c3d")
+	require.Error(t, err, "the revoked session's record is gone")
+
+	left, err := store.GetSessionsByUser(ctx, "acme", ownerUserID)
+	require.NoError(t, err)
+	require.Len(t, left, 1, "revoke keeps the caller's other session")
+	assert.Equal(t, "acme.0a1b2c3e", left[0].ID)
 }

@@ -28,6 +28,13 @@ func (m *coverageEmbeddingManager) Embed(ctx context.Context, text string) ([]fl
 	}
 	return nil, args.Error(1)
 }
+func (m *coverageEmbeddingManager) EmbedWithCacheStatus(ctx context.Context, text string) ([]float32, bool, error) {
+	args := m.Called(ctx, text)
+	if v := args.Get(0); v != nil {
+		return v.([]float32), args.Bool(1), args.Error(2)
+	}
+	return nil, args.Bool(1), args.Error(2)
+}
 func (m *coverageEmbeddingManager) EmbedBatch(ctx context.Context, texts []string) ([][]float32, error) {
 	args := m.Called(ctx, texts)
 	if v := args.Get(0); v != nil {
@@ -226,8 +233,7 @@ func (p *vecSDKProvider) ForShard(shardID uint64) (*qrdbsdk.Client, error) {
 	}
 	return qrdbsdk.NewClient(p.transport)
 }
-func (p *vecSDKProvider) Close() error     { return nil }
-func (p *vecSDKProvider) IsEmbedded() bool { return false }
+func (p *vecSDKProvider) Close() error { return nil }
 
 // covKeyspaceError implements error
 func (e *covKeyspaceError) Error() string { return e.msg }

@@ -1,10 +1,5 @@
 #!/bin/bash
-# Health check script for integration test environment
-# Verifies that the QuicBaaS cluster is fully operational before running tests:
-# every node is live and ready, accepts a PIV login with the integration admin
-# certificate, and listens on its gRPC and MCP ports. Any failure exits 1.
-#
-# Exercised without Docker by health_check_test.sh (`make check-workspace-script`).
+# Health check for the integration cluster: every node live and ready, PIV login works, gRPC and MCP ports listen.
 
 set -e
 
@@ -60,7 +55,7 @@ piv_login() {
     response=$(curl -s --connect-timeout "${MAX_RETRIES}" --max-time "${MAX_RETRIES}" \
         --cacert "${PIV_CA}" --cert "${PIV_CERT}" --key "${PIV_KEY}" \
         -X POST -w '\n%{http_code}' \
-        "${node_url}/api/v1/auth/login/piv" 2>/dev/null) || rc=$?
+        "${node_url}/api/v1/iam/login/piv" 2>/dev/null) || rc=$?
     if [ "$rc" = "28" ]; then
         echo "✗ PIV login failed on ${node_name} (${node_url}): no answer within ${MAX_RETRIES}s" >&2
         return 1

@@ -62,6 +62,26 @@ func IsUserNotFound(err error) bool {
 	return errors.As(err, &target)
 }
 
+// TenantAbsentError reports that a tenant is absent. It is the inner error of
+// ErrTenantNotFound, so it identifies that sentinel specifically rather than
+// every not-found the identity path can raise.
+type TenantAbsentError struct{}
+
+// Error implements the error interface.
+func (e *TenantAbsentError) Error() string { return "tenant not found" }
+
+// IsTenantNotFound reports whether err is (or wraps) ErrTenantNotFound or a
+// *TenantNotFoundError -- the tenant is absent, for example deleted -- as
+// opposed to any other not-found the lookup can raise.
+func IsTenantNotFound(err error) bool {
+	var absent *TenantAbsentError
+	if errors.As(err, &absent) {
+		return true
+	}
+	var typed *TenantNotFoundError
+	return errors.As(err, &typed)
+}
+
 // RoleNotFoundError reports that a role record is absent. It is the inner
 // error of ErrRoleNotFound.
 type RoleNotFoundError struct{}
@@ -156,6 +176,21 @@ func (e *UserNotPendingError) Error() string { return "user is not in pending st
 // IsUserNotPending reports whether err is (or wraps) ErrUserNotPending.
 func IsUserNotPending(err error) bool {
 	var target *UserNotPendingError
+	return errors.As(err, &target)
+}
+
+// GracePeriodActiveError reports that a deletion request's grace window has
+// not ended. It is the inner error of ErrGracePeriodActive.
+type GracePeriodActiveError struct{}
+
+// Error implements the error interface.
+func (e *GracePeriodActiveError) Error() string { return "grace period still active" }
+
+// IsGracePeriodActive reports whether err is (or wraps) ErrGracePeriodActive.
+// It matches only that condition, not every Forbidden error:
+// ErrDeletionCancelled shares the code.
+func IsGracePeriodActive(err error) bool {
+	var target *GracePeriodActiveError
 	return errors.As(err, &target)
 }
 

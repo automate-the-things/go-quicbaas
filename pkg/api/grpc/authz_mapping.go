@@ -45,11 +45,11 @@ var brokerServiceDescs = []grpc.ServiceDesc{
 	pb.KeyManagement_ServiceDesc,
 	pb.SecretsManagement_ServiceDesc,
 	pb.Crypto_ServiceDesc,
-	pb.DEKManagement_ServiceDesc,
 	pb.CertificateService_ServiceDesc,
 	pb.TrustService_ServiceDesc,
 	pb.AttestationService_ServiceDesc,
 	pb.RegistryService_ServiceDesc,
+	pb.ServicesService_ServiceDesc,
 	pb.FIDO2Service_ServiceDesc,
 	pb.PIVService_ServiceDesc,
 	pb.VectorDB_ServiceDesc,
@@ -60,6 +60,7 @@ var brokerServiceDescs = []grpc.ServiceDesc{
 	pb.OrchestratorService_ServiceDesc,
 	pb.SDLCService_ServiceDesc,
 	pb.AgentCatalogService_ServiceDesc,
+	pb.PolicyDocumentService_ServiceDesc,
 	pb.MessagingService_ServiceDesc,
 	pb.SchedulerService_ServiceDesc,
 	pb.ParameterStore_ServiceDesc,
@@ -70,6 +71,7 @@ var brokerServiceDescs = []grpc.ServiceDesc{
 	pb.SSHService_ServiceDesc,
 	pb.OllamaService_ServiceDesc,
 	pb.EmbeddingService_ServiceDesc,
+	pb.OCIRegistryService_ServiceDesc,
 }
 
 // This file maps gRPC FullMethod names onto qrdb-canonical (resource, action)
@@ -112,6 +114,9 @@ var publicGRPCMethods = map[string]bool{
 	"/quicbaas.login.v1.Login/BeginLogin":  true,
 	"/quicbaas.login.v1.Login/FinishLogin": true,
 
+	// Public like the /v2 REST routes: the registry gates each request itself.
+	"/quicbaas.ociregistry.v1.OCIRegistryService/Exchange": true,
+
 	// FIDO2 authentication ceremony: WebAuthn IS the authentication
 	// mechanism — the caller holds no token until FinishAuthentication
 	// mints one. This mirrors the pre-auth posture of the REST
@@ -143,6 +148,55 @@ var publicGRPCMethods = map[string]bool{
 	// qrdb SDK's gRPC and Unix transports probe it when building a client
 	// (sdk/go/qrdb.go buildQRDBClient), before any token exists.
 	"/qrdb.v1.QRDBService/Health": true,
+}
+
+// iamServiceRefusedMethods names the quicbaas.iam.v1 methods (every service in
+// api/proto/iam/iam.proto) that have no grant and are refused by the
+// default-deny gate on purpose (UnmappedMethodError). Each entry names why it
+// stays refused. A method is moved out of this list only by mapping it in
+// grpcMethodPermissions or making it public in publicGRPCMethods; the
+// classification test fails on an iam.proto method that is in none, or more
+// than one, of the three lists. Nothing outside the
+// tests reads this map: refusal comes from the method being unmapped.
+var iamServiceRefusedMethods = map[string]string{
+	// Role administration on IAMService.
+	"/quicbaas.iam.v1.IAMService/CreateRole": "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.IAMService/GetRole":    "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.IAMService/UpdateRole": "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.IAMService/DeleteRole": "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.IAMService/ListRoles":  "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
+
+	// Role assignment.
+	"/quicbaas.iam.v1.IAMService/AssignRole": "role assignment awaits an owner decision on its grant",
+	"/quicbaas.iam.v1.IAMService/RevokeRole": "role assignment awaits an owner decision on its grant",
+
+	// CheckAdminPermission, the parallel admin-assignment engine's check.
+	"/quicbaas.iam.v1.IAMService/CheckAdminPermission": "the parallel admin-assignment engine, which the authorization row removes",
+
+	// Impersonation end and list.
+	"/quicbaas.iam.v1.IAMService/EndImpersonation":        "the manager confines the session to the caller's tenant; the grant awaits an owner decision",
+	"/quicbaas.iam.v1.IAMService/GetActiveImpersonations": "the manager confines the session to the caller's tenant; the grant awaits an owner decision",
+
+	// Refused on every transport.
+	"/quicbaas.iam.v1.IAMService/RequestExport":   "refused on every transport by owner decision",
+	"/quicbaas.iam.v1.IAMService/GenerateExport":  "refused on every transport by owner decision",
+	"/quicbaas.iam.v1.IAMService/ProcessDeletion": "refused on every transport by owner decision",
+
+	// PEPService.
+	"/quicbaas.iam.v1.PEPService/Subscribe": "the policy stream has no grant; it stays default-denied",
+
+	// MFAService.
+	"/quicbaas.iam.v1.MFAService/BeginEnrollment":     "no gRPC grant is defined for MFAService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.MFAService/CompleteEnrollment":  "no gRPC grant is defined for MFAService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.MFAService/CancelEnrollment":    "no gRPC grant is defined for MFAService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.MFAService/BeginChallenge":      "no gRPC grant is defined for MFAService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.MFAService/VerifyChallenge":     "no gRPC grant is defined for MFAService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.MFAService/VerifyCode":          "no gRPC grant is defined for MFAService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.MFAService/GetStatus":           "no gRPC grant is defined for MFAService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.MFAService/Disable":             "no gRPC grant is defined for MFAService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.MFAService/GenerateBackupCodes": "no gRPC grant is defined for MFAService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.MFAService/VerifyBackupCode":    "no gRPC grant is defined for MFAService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.MFAService/GetBackupCodeStatus": "no gRPC grant is defined for MFAService; mapping one is a new gRPC capability awaiting an owner decision",
 }
 
 // methodPermission is a qrdb-canonical (resource, action) tuple.
@@ -180,11 +234,94 @@ type methodPermission struct {
 // permissions, and quicbaas already maps the identical verbs on its own
 // quicbaas.ceremony.v1.Ceremony surface to those permissions, so the qrdb.v1
 // mirror carries the same (strictly narrower than qrdb) scope requirement.
+// systemTenantOnlyGRPCMethods are the gRPC methods only a system-tenant
+// identity may call, whatever permissions a token carries. go-qrdb registers
+// the backup permissions as cross-tenant scope: a qrdb backup holds every
+// tenant's shard data and a restore rolls back every tenant, so a tenant that
+// grants itself backup:read or backup:restore must still be refused.
+var systemTenantOnlyGRPCMethods = map[string]struct{}{
+	"/qrdb.v1.QRDBService/BackupCreate":  {},
+	"/qrdb.v1.QRDBService/BackupList":    {},
+	"/qrdb.v1.QRDBService/BackupGet":     {},
+	"/qrdb.v1.QRDBService/BackupDelete":  {},
+	"/qrdb.v1.QRDBService/BackupRestore": {},
+	"/qrdb.v1.QRDBService/BackupVerify":  {},
+}
+
+// isSystemTenantOnlyGRPCMethod reports whether fullMethod may only be called
+// by a system-tenant identity.
+func isSystemTenantOnlyGRPCMethod(fullMethod string) bool {
+	if _, ok := systemTenantOnlyGRPCMethods[fullMethod]; ok {
+		return true
+	}
+	_, ok := systemTenantOnlyClusterGRPCMethods[fullMethod]
+	return ok
+}
+
+// systemTenantOnlyClusterGRPCMethods are the qrdb.v1 cluster membership and
+// rebalance RPCs whose permissions go-qrdb's cluster-admin cross scope
+// reserves for a system-tenant identity: they change or report on the whole
+// cluster, not one tenant. Peers (admin:peers) is deliberately absent, as it
+// is from go-qrdb's cross scope.
+var systemTenantOnlyClusterGRPCMethods = map[string]struct{}{
+	"/qrdb.v1.QRDBService/AddMember":                   {},
+	"/qrdb.v1.QRDBService/RemoveMember":                {},
+	"/qrdb.v1.QRDBService/GetShardState":               {},
+	"/qrdb.v1.QRDBService/RebalanceGetShardStats":      {},
+	"/qrdb.v1.QRDBService/RebalanceCreatePlan":         {},
+	"/qrdb.v1.QRDBService/RebalanceExecute":            {},
+	"/qrdb.v1.QRDBService/RebalanceGetImbalanceReport": {},
+}
+
 var qrdbIdentityGatedMethods = map[string]bool{
 	"/qrdb.v1.QRDBService/BarrierShareClaimBegin":            true,
 	"/qrdb.v1.QRDBService/BarrierShareClaimComplete":         true,
 	"/qrdb.v1.QRDBService/BarrierRecoveryShareClaimBegin":    true,
 	"/qrdb.v1.QRDBService/BarrierRecoveryShareClaimComplete": true,
+}
+
+// providerSettingsPermissions is the further grant a federation provider
+// create or update takes for its provisioning, account-linking and
+// default-role settings: roles:assign when any of them is set, none
+// otherwise.
+func providerSettingsPermissions(autoProvision, allowLinking bool, defaultRoles []string) []methodPermission {
+	if autoProvision || allowLinking || len(defaultRoles) > 0 {
+		return []methodPermission{{"roles", "assign"}}
+	}
+	return nil
+}
+
+// providerRequestPermissions is the further grant a federation provider
+// create or update takes for its settings: federation_linking:manage when it
+// sets allow_linking, then the roles:assign providerSettingsPermissions asks.
+func providerRequestPermissions(autoProvision, allowLinking bool, defaultRoles []string) []methodPermission {
+	perms := providerSettingsPermissions(autoProvision, allowLinking, defaultRoles)
+	if allowLinking {
+		return append([]methodPermission{federationLinkingPermission}, perms...)
+	}
+	return perms
+}
+
+// federationLinkingPermission is federation_linking:manage
+// (permission.FederationLinkingManage), the permission a request needs to
+// turn federated account linking on.
+var federationLinkingPermission = methodPermission{"federation_linking", "manage"}
+
+// RequestFieldPermissions returns the further "resource:action" permissions
+// req's own fields demand for fullMethod (grpcArgumentPermissions), on top of
+// the method's own grant. ok is false when fullMethod has no entry. A non-nil
+// error means req is not the type the entry reads; the caller refuses the call.
+// The unified server's module (pkg/apimodule) applies the same table the
+// legacy interceptor does (authorizeGRPCArguments).
+func RequestFieldPermissions(fullMethod string, req interface{}) (perms []string, ok bool, err error) {
+	if _, ok := grpcArgumentPermissions[fullMethod]; !ok {
+		return nil, false, nil
+	}
+	perms, err = grpcArgumentPermissionsFor(fullMethod, req)
+	if err != nil {
+		return nil, true, err
+	}
+	return perms, true, nil
 }
 
 // grpcMethodPermissions maps each protected gRPC FullMethod to the qrdb-canonical
@@ -201,6 +338,7 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.v1.QuicBaaS/BatchGet":       {"batch", "execute"},
 	"/quicbaas.v1.QuicBaaS/BatchPut":       {"batch", "execute"},
 	"/quicbaas.v1.QuicBaaS/BatchDelete":    {"batch", "execute"},
+	"/quicbaas.v1.QuicBaaS/BatchExecute":   {"batch", "execute"},
 	"/quicbaas.v1.QuicBaaS/StreamBatchPut": {"batch", "execute"},
 	"/quicbaas.v1.QuicBaaS/Transaction":    {"transaction", "execute"},
 	"/quicbaas.v1.QuicBaaS/Watch":          {"watch", "watch"},
@@ -220,11 +358,14 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.v1.QuicBaaS/UpgradeNode":          {"admin", "drain"},
 	"/quicbaas.v1.QuicBaaS/GetUpgradeStatus":     {"admin", "status"},
 
-	// ---- quicbaas.v1.QuicBaaS: cache (admin capabilities) ----
-	"/quicbaas.v1.QuicBaaS/GetCacheStats":     {"admin", "status"},
-	"/quicbaas.v1.QuicBaaS/GetCacheConfig":    {"admin", "status"},
-	"/quicbaas.v1.QuicBaaS/ClearCache":        {"admin", "capabilities"},
-	"/quicbaas.v1.QuicBaaS/UpdateCacheConfig": {"admin", "capabilities"},
+	// ---- quicbaas.v1.QuicBaaS: cache ----
+	"/quicbaas.v1.QuicBaaS/GetCacheStats":  {"admin", "status"},
+	"/quicbaas.v1.QuicBaaS/GetCacheConfig": {"admin", "status"},
+	// The cache is one store every tenant shares, so its flush and its config
+	// update are cross-tenant operations on shared state: the Security
+	// Officer's alone (permission.SharedStateManage, #1656, #3156).
+	"/quicbaas.v1.QuicBaaS/ClearCache":        {"shared_state", "manage"},
+	"/quicbaas.v1.QuicBaaS/UpdateCacheConfig": {"shared_state", "manage"},
 
 	// ---- quicbaas.v1.QuicBaaS: backup ----
 	"/quicbaas.v1.QuicBaaS/CreateBackup":  {"backup", "create"},
@@ -242,11 +383,14 @@ var grpcMethodPermissions = map[string]methodPermission{
 
 	// ---- quicbaas.iam.v1.IAMService: WebAuthn credential administration ----
 	//
-	// These three are the ONLY IAMService methods mapped here, and that needs
-	// saying out loud: the rest of quicbaas.iam.v1.IAMService is absent from
-	// brokerServiceDescs and unmapped, so under RequireAuthz it is denied
-	// wholesale. Mapping these three does not carve an exception into that
-	// posture — it is the minimum needed for the surface to exist at all.
+	// IAMService is absent from brokerServiceDescs, so a method of it that is
+	// not mapped in this table is denied wholesale under RequireAuthz. The
+	// methods mapped are ApproveUser, CreateUser, UpdateUser, GetUser,
+	// GetUserByUsername, the WebAuthn credential verbs here, ReconcileRoles,
+	// and the tenant verbs (CreateTenant, GetTenant, ListTenants, UpdateTenant,
+	// DeleteTenant, ProvisionTenant) below. Mapping the WebAuthn verbs does not
+	// carve an exception into that posture — it is the minimum needed for the
+	// surface to exist.
 	// They are the operator's ONLY recovery path for a WebAuthn credential
 	// stranded by a deleted user (go-quicbaas#273): the credential blocks its
 	// email from ever registering an authenticator again, and every other way
@@ -264,14 +408,50 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// also outside brokerServiceDescs; they are mapped below by REST parity,
 	// each taking the grant its REST twin requires (go-quicbaas#1624).
 	//
-	// Mapping the REST of IAMService is an authorization-policy decision for
-	// the owner, not a wiring change; it is tracked separately. Until then it
-	// stays unmapped and default-denied.
+	// A method is mapped only by REST parity, taking exactly its REST twin's
+	// grant; every other IAMService method stays unmapped and default-denied.
+	// GenerateExport and ProcessDeletion stay unmapped by owner ruling: export
+	// generation and erasure processing are refused on every transport.
+	// RequestExport stays unmapped with them: the request starts export
+	// generation in the background with no further check.
+	// CheckAdminPermission, EndImpersonation and GetActiveImpersonations stay
+	// unmapped pending an owner decision.
+	// AssignRole and RevokeRole stay unmapped pending the owner's ruling on
+	// their grant. UpdateUser is mapped below; requireUserUpdateArguments
+	// adds roles:assign/unassign for a role list, users:enable/disable for a
+	// lifecycle and tenants:create for an email or auth-method change.
 	// Mirrors REST POST /api/v1/iam/users/{user_id}/approve (users:enable).
-	"/quicbaas.iam.v1.IAMService/ApproveUser":               {"users", "enable"},
+	"/quicbaas.iam.v1.IAMService/ApproveUser": {"users", "enable"},
+	// User create and update take the grants their REST twins require
+	// (POST and PUT /api/v1/iam/users), so the roles:assign argument check
+	// in authz_interceptor.go is reached on a write that carries roles
+	// (go-quicbaas#2064).
+	"/quicbaas.iam.v1.IAMService/CreateUser": {"users", "create"},
+	"/quicbaas.iam.v1.IAMService/UpdateUser": {"users", "update"},
+	// Mirror QRDBService GetUser/GetUserByUsername (users:read).
+	"/quicbaas.iam.v1.IAMService/GetUser":           {"users", "read"},
+	"/quicbaas.iam.v1.IAMService/GetUserByUsername": {"users", "read"},
+	// Listing a user's role bindings is a user read; adding and removing one
+	// take the REST routes' roles:assign and roles:unassign (docs/SPEC.md
+	// go-sdk: all six transports).
+	"/quicbaas.iam.v1.IAMService/ListUserRoleBindings":  {"users", "read"},
+	"/quicbaas.iam.v1.IAMService/AddUserRoleBinding":    {"roles", "assign"},
+	"/quicbaas.iam.v1.IAMService/RemoveUserRoleBinding": {"roles", "unassign"},
+	// Mirror QRDBService ListUsers (users:list).
+	"/quicbaas.iam.v1.IAMService/ListUsers": {"users", "list"},
+	// Mirror QRDBService DeleteUser (users:delete).
+	"/quicbaas.iam.v1.IAMService/DeleteUser":                {"users", "delete"},
 	"/quicbaas.iam.v1.IAMService/ListWebAuthnCredentials":   {"users", "read"},
 	"/quicbaas.iam.v1.IAMService/DeleteWebAuthnCredential":  {"users", "delete"},
 	"/quicbaas.iam.v1.IAMService/DeleteWebAuthnCredentials": {"users", "delete"},
+
+	// ---- quicbaas.iam.v1.AuditService ----
+	// The same permissions REST and MCP require for these verbs (#1751):
+	// GET /api/v1/iam/audit (audit:query), GET /api/v1/iam/audit/{id}
+	// (audit:read) and POST /api/v1/iam/audit (audit_events:record).
+	"/quicbaas.iam.v1.AuditService/QueryAuditEvents": {"audit", "query"},
+	"/quicbaas.iam.v1.AuditService/GetAuditEvent":    {"audit", "read"},
+	"/quicbaas.iam.v1.AuditService/RecordAuditEvent": {"audit_events", "record"},
 
 	// ---- quicbaas.iam.v1.IAMService: built-in role reconciliation ----
 	//
@@ -290,6 +470,86 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// tenant-create family, the same grant REST's
 	// POST /api/v1/tenants/{tenant_id}/provision requires (go-quicbaas#358).
 	"/quicbaas.iam.v1.IAMService/ProvisionTenant": {"tenants", "create"},
+	// The tenant CRUD verbs the CLI calls over gRPC take their REST twin's
+	// grant (pkg/api/rest/routes_permissions_generated.go): POST
+	// /api/v1/tenants/ tenants:create, GET /api/v1/tenants/{tenant_id}
+	// tenants:read, GET /api/v1/tenants/ tenants:list, PUT
+	// /api/v1/tenants/{tenant_id} tenants:create, DELETE
+	// /api/v1/tenants/{tenant_id} tenants:delete.
+	"/quicbaas.iam.v1.IAMService/CreateTenant": {"tenants", "create"},
+	"/quicbaas.iam.v1.IAMService/GetTenant":    {"tenants", "read"},
+	"/quicbaas.iam.v1.IAMService/ListTenants":  {"tenants", "list"},
+	"/quicbaas.iam.v1.IAMService/UpdateTenant": {"tenants", "create"},
+	"/quicbaas.iam.v1.IAMService/DeleteTenant": {"tenants", "delete"},
+
+	// ---- IAMService apps, policies, impersonation, gdpr ----
+	//
+	// By owner ruling each takes exactly its REST route's grant
+	// (pkg/api/rest/routes_permissions_generated.go), nothing wider. Paths
+	// under .../ are /api/v1/tenants/{tenant_id}/.
+
+	// Mirrors REST POST .../apps/ (tenants:create).
+	"/quicbaas.iam.v1.IAMService/RegisterApp": {"tenants", "create"},
+	// Mirrors REST GET .../apps/{client_id} (tenants:read).
+	"/quicbaas.iam.v1.IAMService/GetApp": {"tenants", "read"},
+	// Mirrors REST GET .../apps/ (tenants:read).
+	"/quicbaas.iam.v1.IAMService/ListApps": {"tenants", "read"},
+	// Mirrors REST PUT .../apps/{client_id} (tenants:create).
+	"/quicbaas.iam.v1.IAMService/UpdateApp": {"tenants", "create"},
+	// Mirrors REST DELETE .../apps/{client_id} (tenants:delete).
+	"/quicbaas.iam.v1.IAMService/DeleteApp": {"tenants", "delete"},
+	// Mirrors REST POST .../apps/{client_id}/rotate-secret (tenants:create).
+	"/quicbaas.iam.v1.IAMService/RotateAppSecret": {"tenants", "create"},
+
+	// Mirrors REST POST .../policies/ (tenants:create).
+	"/quicbaas.iam.v1.IAMService/CreatePolicy": {"tenants", "create"},
+	// Mirrors REST GET .../policies/{policy_name} (tenants:read).
+	"/quicbaas.iam.v1.IAMService/GetPolicy": {"tenants", "read"},
+	// Mirrors REST GET .../policies/ (tenants:read).
+	"/quicbaas.iam.v1.IAMService/ListPolicies": {"tenants", "read"},
+	// Mirrors REST PUT .../policies/{policy_name} (tenants:create).
+	"/quicbaas.iam.v1.IAMService/UpdatePolicy": {"tenants", "create"},
+	// Mirrors REST DELETE .../policies/{policy_name} (tenants:delete).
+	"/quicbaas.iam.v1.IAMService/DeletePolicy": {"tenants", "delete"},
+	// Mirrors REST POST .../policies/test (tenants:create).
+	"/quicbaas.iam.v1.IAMService/TestPolicy": {"tenants", "create"},
+	// Mirrors REST POST .../policies/validate (tenants:create).
+	"/quicbaas.iam.v1.IAMService/ValidatePolicy": {"tenants", "create"},
+
+	// Mirrors REST POST /api/v1/admin/impersonation/start (users:update).
+	"/quicbaas.iam.v1.IAMService/StartImpersonation": {"users", "update"},
+
+	// Mirrors REST POST /api/v1/admin/assignments/ (roles:assign).
+	"/quicbaas.iam.v1.IAMService/CreateAdminAssignment": {"roles", "assign"},
+	// Mirrors REST GET /api/v1/admin/assignments/{assignment_id} (roles:read).
+	"/quicbaas.iam.v1.IAMService/GetAdminAssignment": {"roles", "read"},
+	// Mirrors REST PUT /api/v1/admin/assignments/{assignment_id} (roles:assign).
+	"/quicbaas.iam.v1.IAMService/UpdateAdminAssignment": {"roles", "assign"},
+	// Mirrors REST DELETE /api/v1/admin/assignments/{assignment_id} (roles:unassign).
+	"/quicbaas.iam.v1.IAMService/DeleteAdminAssignment": {"roles", "unassign"},
+	// Mirrors REST GET /api/v1/admin/assignments/ (roles:list).
+	"/quicbaas.iam.v1.IAMService/ListAdminAssignments": {"roles", "list"},
+
+	// Mirrors REST POST .../users/{user_id}/gdpr/consent (users:update).
+	"/quicbaas.iam.v1.IAMService/GrantConsent": {"users", "update"},
+	// Mirrors REST PUT .../users/{user_id}/gdpr/consent/{purpose}/withdraw (users:update).
+	"/quicbaas.iam.v1.IAMService/WithdrawConsent": {"users", "update"},
+	// Mirrors REST GET .../users/{user_id}/gdpr/consent/{purpose} (users:read).
+	"/quicbaas.iam.v1.IAMService/GetConsent": {"users", "read"},
+	// Mirrors REST GET .../users/{user_id}/gdpr/consents (users:read).
+	"/quicbaas.iam.v1.IAMService/ListUserConsents": {"users", "read"},
+
+	// Mirrors REST POST .../users/{user_id}/gdpr/deletion (users:delete).
+	"/quicbaas.iam.v1.IAMService/RequestDeletion": {"users", "delete"},
+
+	// Mirrors REST GET .../users/{user_id}/gdpr/export/{export_id} (tenants:read).
+	"/quicbaas.iam.v1.IAMService/GetExportStatus": {"tenants", "read"},
+
+	// Mirrors REST DELETE .../users/{user_id}/gdpr/deletion/{deletion_id} (users:delete).
+	"/quicbaas.iam.v1.IAMService/CancelDeletion": {"users", "delete"},
+
+	// Mirrors REST GET .../users/{user_id}/gdpr/deletion/{deletion_id} (users:read).
+	"/quicbaas.iam.v1.IAMService/GetDeletionStatus": {"users", "read"},
 
 	// ---- quicbaas.iam.v1.FederationService: providers and account links ----
 	//
@@ -297,22 +557,45 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// BeginFederatedLogin and HandleFederatedCallback are public
 	// (publicGRPCMethods) and carry no grant.
 	//
-	// POST /api/v1/tenants/{tenant_id}/providers/
+	// POST /api/v1/tenants/{tenant_id}/providers/ — a request setting
+	// provisioning, account linking or default roles also takes
+	// roles:assign (grpcArgumentPermissions).
 	"/quicbaas.iam.v1.FederationService/CreateProvider": {"tenants", "create"},
 	// GET /api/v1/tenants/{tenant_id}/providers/{provider_id}
 	"/quicbaas.iam.v1.FederationService/GetProvider": {"tenants", "read"},
 	// GET /api/v1/tenants/{tenant_id}/providers/
 	"/quicbaas.iam.v1.FederationService/ListProviders": {"tenants", "read"},
 	// PUT /api/v1/tenants/{tenant_id}/providers/{provider_id} — REST gates the
-	// update with tenants:create, and gRPC mirrors it.
+	// update with tenants:create, and gRPC mirrors it. A request setting
+	// provisioning, account linking or default roles also takes roles:assign
+	// (grpcArgumentPermissions). An update that rebinds a stored provider
+	// which grants roles or has linked accounts also takes roles:assign,
+	// decided by the handler from stored state
+	// (FederationServer.requireProviderRebindGrant).
 	"/quicbaas.iam.v1.FederationService/UpdateProvider": {"tenants", "create"},
-	// DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id}
+	// DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id} — deleting a
+	// provider that has linked accounts removes those links and also takes
+	// roles:assign, decided from stored state by the federation manager
+	// with the grant checker the interceptor binds.
 	"/quicbaas.iam.v1.FederationService/DeleteProvider": {"tenants", "delete"},
+	// An account link is a user credential (it lets an external identity log
+	// in as the user). Reading and removing a link take users:* grants
+	// (go-quicbaas#341), but creating one is a credential-administration act:
+	// it takes its own grant, which only administrators hold, so a
+	// user-profile editor cannot attach a foreign credential to an account
+	// (go-quicbaas#1665).
+	//
 	// POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/
-	"/quicbaas.iam.v1.FederationService/LinkAccount": {"tenants", "create"},
+	"/quicbaas.iam.v1.FederationService/LinkAccount": {"federation", "link"},
 	// GET /api/v1/tenants/{tenant_id}/users/{user_id}/links/
-	"/quicbaas.iam.v1.FederationService/GetUserLinks": {"tenants", "read"},
+	"/quicbaas.iam.v1.FederationService/GetUserLinks": {"users", "read"},
 	// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}
+	// Removing a federated sign-in is a credential change. REST's route grant
+	// is users:update and its handler admits the verified account owner, then
+	// asks main's tenant-admin delete grant (tenants:delete) for another
+	// user's link, so a user-profile editor (users:update) is still refused.
+	// gRPC has no verified-self exemption (as for UpdateUser's credential
+	// fields), so the method asks tenants:delete outright.
 	"/quicbaas.iam.v1.FederationService/UnlinkAccount": {"tenants", "delete"},
 
 	// ---- quicbaas.iam.v1.SessionService ----
@@ -330,6 +613,16 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// POST /api/v1/iam/sessions/revoke-others
 	"/quicbaas.iam.v1.SessionService/RevokeOtherSessions": {"users", "update"},
 
+	// ---- quicbaas.iam.v1.PEPService ----
+	//
+	// Each RPC takes the grant its REST twin requires. Subscribe stays
+	// unmapped, so it is default-denied on the node.
+	//
+	// POST /api/v1/iam/check
+	"/quicbaas.iam.v1.PEPService/Check": {"permissions", "resolve"},
+	// POST /api/v1/iam/check/batch
+	"/quicbaas.iam.v1.PEPService/CheckBatch": {"permissions", "resolve"},
+
 	// ---- quicbaas.v1.QuicBaaS: auth (token lifecycle) ----
 	"/quicbaas.v1.QuicBaaS/Logout":        {"user_authfactors", "login"},
 	"/quicbaas.v1.QuicBaaS/RefreshToken":  {"user_authfactors", "login"},
@@ -338,13 +631,6 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// /oauth2/introspect refuses an unauthenticated caller; here the auth
 	// interceptor does, before this grant is checked.
 	"/quicbaas.v1.QuicBaaS/IntrospectToken": {"user_authfactors", "login"},
-
-	// ---- quicbaas.v1.QuicBaaS: seal ----
-	"/quicbaas.v1.QuicBaaS/Seal":       {"seal", "seal"},
-	"/quicbaas.v1.QuicBaaS/Unseal":     {"seal", "unseal"},
-	"/quicbaas.v1.QuicBaaS/SealInit":   {"seal", "bootstrap"},
-	"/quicbaas.v1.QuicBaaS/SealRekey":  {"seal", "rekey"},
-	"/quicbaas.v1.QuicBaaS/SealStatus": {"seal", "status"},
 
 	// ---- quicbaas.v1.QuicBaaS: time-series ----
 	"/quicbaas.v1.QuicBaaS/Aggregate":            {"timeseries", "aggregate"},
@@ -400,19 +686,6 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.kms.v1.Crypto/VerifyHMAC":             {"keys", "verify"},
 	"/quicbaas.kms.v1.Crypto/Hash":                   {"keys", "sign"},
 	"/quicbaas.kms.v1.Crypto/GenerateRandom":         {"keys", "derive"},
-
-	// ---- quicbaas.kms.v1.DEKManagement ----
-	"/quicbaas.kms.v1.DEKManagement/CreateDEK":               {"keys", "create"},
-	"/quicbaas.kms.v1.DEKManagement/GetDEK":                  {"keys", "get"},
-	"/quicbaas.kms.v1.DEKManagement/ListDEKs":                {"keys", "list"},
-	"/quicbaas.kms.v1.DEKManagement/RotateDEK":               {"keys", "rotate"},
-	"/quicbaas.kms.v1.DEKManagement/DeleteDEK":               {"keys", "delete"},
-	"/quicbaas.kms.v1.DEKManagement/SetDefaultDEK":           {"keys", "rotate"},
-	"/quicbaas.kms.v1.DEKManagement/GetDEKStatus":            {"keys", "get"},
-	"/quicbaas.kms.v1.DEKManagement/SetDEKSafety":            {"keys", "rotate"},
-	"/quicbaas.kms.v1.DEKManagement/ClearDEKSafety":          {"keys", "rotate"},
-	"/quicbaas.kms.v1.DEKManagement/StartReencryption":       {"keys", "rotate"},
-	"/quicbaas.kms.v1.DEKManagement/GetReencryptionProgress": {"keys", "get"},
 
 	// ---- quicbaas.kms.v1.SecretsManagement (the tenant secret vault) ----
 	//
@@ -520,6 +793,26 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.registry.v1.RegistryService/Resolve":    {"service_registry", "read"},
 	"/quicbaas.registry.v1.RegistryService/Watch":      {"service_registry", "read"},
 
+	// ---- quicbaas.services.v1.ServicesService ----
+	//
+	// The service plane's own family (pkg/permission): deploy, redeploy and
+	// undeploy change which signed code runs and carry services:deploy; the
+	// state verbs carry services:control; get and list only read.
+	"/quicbaas.services.v1.ServicesService/Deploy":   {"services", "deploy"},
+	"/quicbaas.services.v1.ServicesService/Redeploy": {"services", "deploy"},
+	"/quicbaas.services.v1.ServicesService/Undeploy": {"services", "deploy"},
+	"/quicbaas.services.v1.ServicesService/Start":    {"services", "control"},
+	"/quicbaas.services.v1.ServicesService/Stop":     {"services", "control"},
+	"/quicbaas.services.v1.ServicesService/Resume":   {"services", "control"},
+	"/quicbaas.services.v1.ServicesService/Restart":  {"services", "control"},
+
+	// The plane's jobs take the same two permissions: reading a job carries
+	// services:control, as the state verbs do.
+	"/quicbaas.services.v1.ServicesService/DeployJob":   {"services", "deploy"},
+	"/quicbaas.services.v1.ServicesService/UndeployJob": {"services", "deploy"},
+	"/quicbaas.services.v1.ServicesService/GetJob":      {"services", "control"},
+	"/quicbaas.services.v1.ServicesService/ListJobs":    {"services", "control"},
+
 	// The Verifier: reading endorsements and reference values, and appraising
 	// evidence against them, are reads (attestation:verify); storing or
 	// deleting what the Verifier trusts is attestation:provision (Admin).
@@ -574,7 +867,6 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryGenerate":   {"seal", "generate_recovery"},
 	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryRecover":    {"seal", "recover_with_keys"},
 	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryDelete":     {"seal", "generate_recovery"},
-	"/quicbaas.barrier.v1.Barrier/BarrierShamirInitialize":   {"seal", "initialize_shamir"},
 	"/quicbaas.barrier.v1.Barrier/BarrierShamirUnsealShare":  {"barrier", "unseal-share"},
 	"/quicbaas.barrier.v1.Barrier/BarrierShamirUnsealShares": {"barrier", "unseal-share"},
 	"/quicbaas.barrier.v1.Barrier/BarrierEnableEncryption":   {"seal", "enable_encryption"},
@@ -691,48 +983,56 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// different account's credential. Mirrored on REST
 	// (/api/v1/orchestrator/.../rotate-account), QUIC (rotateSubOpPermissions)
 	// and MCP (quicbaas_orchestrator_rotate_account).
-	"/quicbaas.orchestrator.v1.OrchestratorService/RotateSessionAccount":   {"orchestrator", "spawn"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/SubscribeSessionEvents": {"orchestrator", "status"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/GetSessionConversation": {"orchestrator", "status"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/GetSpendReport":         {"spend_report", "read"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/GetTenantSpendPolicy":   {"orchestrator", "status"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/SetTenantSpendPolicy":   {"spend_policy", "write"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/GetCostSettings":        {"orchestrator", "status"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/SetCostSettings":        {"cost_settings", "write"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/CreateTask":             {"orchestrator", "task_create"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/GetTask":                {"orchestrator", "task_read"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/ListTasks":              {"orchestrator", "task_list"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/ClaimTask":              {"orchestrator", "task_claim"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/CompleteTask":           {"orchestrator", "task_complete"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/BlockTask":              {"orchestrator", "task_block"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/ReadmitTask":            {"orchestrator", "task_readmit"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/DeleteTask":             {"orchestrator", "task_create"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/DecomposeTask":          {"orchestrator", "task_decompose"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/SubmitTaskArtifacts":    {"orchestrator", "artifact_submit"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/GetTaskArtifact":        {"orchestrator", "artifact_read"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/ListTaskArtifacts":      {"orchestrator", "artifact_read"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/StartJob":               {"orchestrator", "job_start"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/GetJobStatus":           {"orchestrator", "job_read"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/ListJobs":               {"orchestrator", "job_list"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/CancelJob":              {"orchestrator", "job_cancel"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/SubscribeJobEvents":     {"orchestrator", "job_read"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/ListBackends":           {"orchestrator", "backend_list"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/ListRunners":            {"orchestrator", "status"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/ListWorkflows":          {"orchestrator", "workflow_read"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/CreateWorkflow":         {"orchestrator", "workflow_write"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/GetWorkflow":            {"orchestrator", "workflow_read"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/UpdateWorkflow":         {"orchestrator", "workflow_write"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/DeleteWorkflow":         {"orchestrator", "workflow_write"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/Health":                 {"orchestrator", "health"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/Inference":              {"orchestrator", "inference"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/InferenceStream":        {"orchestrator", "inference"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/RegisterFleetNode":      {"orchestrator", "agent_register"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/GetFleetNode":           {"orchestrator", "agent_read"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/ListFleetNodes":         {"orchestrator", "agent_list"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/RemoveFleetNode":        {"orchestrator", "agent_remove"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/FleetNodeHeartbeat":     {"orchestrator", "agent_heartbeat"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/ListBackendModels":      {"orchestrator", "backend_list"},
-	"/quicbaas.orchestrator.v1.OrchestratorService/PushEvents":             {"orchestrator", "hook"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/RotateSessionAccount":         {"orchestrator", "spawn"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/SubscribeSessionEvents":       {"orchestrator", "status"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/GetSessionConversation":       {"orchestrator", "status"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/GetSpendReport":               {"spend_report", "read"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/GetTenantSpendPolicy":         {"orchestrator", "status"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/SetTenantSpendPolicy":         {"spend_policy", "write"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/GetCostSettings":              {"orchestrator", "status"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/DeclareFleetPlacementSpec":    {"placement", "manage"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/GetFleetPlacementSpec":        {"placement", "read"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/ListFleetPlacementSpecs":      {"placement", "read"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/WithdrawFleetPlacementSpec":   {"placement", "manage"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/GetFleetPlacementDrift":       {"placement", "read"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/ListFleetPlacementConsents":   {"placement", "read"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/AnswerFleetPlacementConsent":  {"placement", "consent"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/ListFleetPlacementActuations": {"placement", "read"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/SetCostSettings":              {"cost_settings", "write"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/CreateTask":                   {"orchestrator", "task_create"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/GetTask":                      {"orchestrator", "task_read"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/ListTasks":                    {"orchestrator", "task_list"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/ClaimTask":                    {"orchestrator", "task_claim"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/CompleteTask":                 {"orchestrator", "task_complete"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/BlockTask":                    {"orchestrator", "task_block"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/ReadmitTask":                  {"orchestrator", "task_readmit"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/DeleteTask":                   {"orchestrator", "task_create"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/DecomposeTask":                {"orchestrator", "task_decompose"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/SubmitTaskArtifacts":          {"orchestrator", "artifact_submit"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/GetTaskArtifact":              {"orchestrator", "artifact_read"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/ListTaskArtifacts":            {"orchestrator", "artifact_read"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/StartJob":                     {"orchestrator", "job_start"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/GetJobStatus":                 {"orchestrator", "job_read"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/ListJobs":                     {"orchestrator", "job_list"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/CancelJob":                    {"orchestrator", "job_cancel"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/SubscribeJobEvents":           {"orchestrator", "job_read"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/ListBackends":                 {"orchestrator", "backend_list"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/ListRunners":                  {"orchestrator", "status"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/ListWorkflows":                {"orchestrator", "workflow_read"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/CreateWorkflow":               {"orchestrator", "workflow_write"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/GetWorkflow":                  {"orchestrator", "workflow_read"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/UpdateWorkflow":               {"orchestrator", "workflow_write"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/DeleteWorkflow":               {"orchestrator", "workflow_write"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/Health":                       {"orchestrator", "health"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/Inference":                    {"orchestrator", "inference"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/InferenceStream":              {"orchestrator", "inference"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/RegisterFleetNode":            {"orchestrator", "agent_register"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/GetFleetNode":                 {"orchestrator", "agent_read"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/ListFleetNodes":               {"orchestrator", "agent_list"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/RemoveFleetNode":              {"orchestrator", "agent_remove"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/FleetNodeHeartbeat":           {"orchestrator", "agent_heartbeat"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/ListBackendModels":            {"orchestrator", "backend_list"},
+	"/quicbaas.orchestrator.v1.OrchestratorService/PushEvents":                   {"orchestrator", "hook"},
 
 	// ---- quicbaas.messaging.v1.MessagingService ----
 	"/quicbaas.messaging.v1.MessagingService/CreateChannel":       {"messaging", "channel_create"},
@@ -761,6 +1061,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.scheduler.v1.SchedulerService/CancelJob":          {"scheduler", "cancel"},
 	"/quicbaas.scheduler.v1.SchedulerService/GetJobHistory":      {"scheduler", "history"},
 	"/quicbaas.scheduler.v1.SchedulerService/GetSchedulerStatus": {"scheduler", "status"},
+	"/quicbaas.scheduler.v1.SchedulerService/ListRemoteRuns":     {"scheduler", "read"},
+	"/quicbaas.scheduler.v1.SchedulerService/CompleteRemoteRun":  {"scheduler", "trigger"},
 
 	// Workload placement rides the SchedulerService but carries its own
 	// "placement" family: qrdb owns "scheduler" (see pkg/permission).
@@ -817,6 +1119,12 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.agents.v1.AgentCatalogService/CreateAgentPool": {"agents", "write"},
 	"/quicbaas.agents.v1.AgentCatalogService/UpdateAgentPool": {"agents", "write"},
 	"/quicbaas.agents.v1.AgentCatalogService/DeleteAgentPool": {"agents", "write"},
+
+	// ---- quicbaas.policydocs.v1.PolicyDocumentService ----
+	// A tenant's signed policy documents, mirroring the REST rules for
+	// /api/v1/policy-documents/{kind}/{name} and the MCP policy_documents tools.
+	"/quicbaas.policydocs.v1.PolicyDocumentService/PutPolicyDocument": {"policies", "write"},
+	"/quicbaas.policydocs.v1.PolicyDocumentService/GetPolicyDocument": {"policies", "read"},
 
 	// ---- quicbaas.sdlc.v1.SDLCService ----
 	// The SDLC module's verbs, mirroring the REST rules for the binding,
@@ -961,13 +1269,21 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.ollama.v1.OllamaService/EmbedBatch":     {"ollama", "embed"},
 	"/quicbaas.ollama.v1.OllamaService/EmbedWithModel": {"ollama", "embed"},
 
+	// ---- quicbaas.rag.v1.RAGService ----
+	// rag:query, as REST /api/v1/rag/{query,context} and the MCP RAG tools
+	// require (#1611: one RAG service on every transport).
+	"/quicbaas.rag.v1.RAGService/Query":        {"rag", "query"},
+	"/quicbaas.rag.v1.RAGService/BuildContext": {"rag", "query"},
+
 	// ---- quicbaas.embedding.v1.EmbeddingService ----
+	// The cache flush and the default-provider change act on state every
+	// tenant shares: shared_state:manage, system tenant only (#3156).
 	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGenerate":           {"embedding", "embed"},
 	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingBatchGenerate":      {"embedding", "embed"},
-	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingClearCache":         {"embedding", "embed"},
+	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingClearCache":         {"shared_state", "manage"},
 	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingListProviders":      {"embedding", "list_models"},
 	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGetProviderInfo":    {"embedding", "list_models"},
-	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingSetDefaultProvider": {"embedding", "list_models"},
+	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingSetDefaultProvider": {"shared_state", "manage"},
 	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGetCacheStats":      {"embedding", "list_models"},
 
 	// ==== qrdb.v1 composition surface ====
@@ -976,19 +1292,23 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// qrdb.v1.UserAuthFactorService) on the SAME grpc.Server as the quicbaas
 	// services (pkg/server/grpc_qrdb_service.go), so the qrdb SDK's gRPC and
 	// Unix transports (go-qrdb sdk/go buildQRDBTransport) can dial the
-	// barrier / ceremony / credential / user / user-auth-factor surfaces
-	// through the broker listener. The entries below mirror go-qrdb's OWN
-	// gRPC permission map (go-qrdb/pkg/auth/middleware/mapping.go
-	// grpcPermissions) verbatim, so a permission grant authorizes the same
-	// verb identically on a direct qrdb node and through the broker.
+	// barrier / ceremony / credential / user / user-auth-factor /
+	// time-series surfaces through the broker listener. The entries below
+	// mirror go-qrdb's OWN gRPC permission map (go-qrdb/pkg/auth/middleware/
+	// mapping.go grpcPermissions, and the (qrdb.v1.permission) method
+	// options) verbatim, so a permission grant authorizes the same verb
+	// identically on a direct qrdb node and through the broker.
 	//
 	// Scope: ONLY the families whose servicers buildQRDBRegisterOptions
-	// actually wires — barrier, ceremony, credential, user, user-auth-factor
-	// — plus Health (public, above) and Status. Every other qrdb.v1 method
-	// (KV, lease, lock, index, timeseries, vector, ...) dispatches to
-	// codes.Unimplemented server-side and stays default-denied here; the
-	// quicbaas-namespaced services are the canonical broker surface for
-	// those capabilities.
+	// actually wires — barrier, backup, ceremony, credential, user,
+	// user-auth-factor, timeseries, tenant DEK — plus Health (public, above), Status, and
+	// the audit query service registerQRDBService wires next to them.
+	// The KV, MVCC, batch, transaction, collection and index methods dispatch
+	// through the node's registry, and time-series and vector through its
+	// scoped registry. Every other qrdb.v1 method (lease, lock, watch, ...)
+	// is refused server-side and stays default-denied here; the
+	// quicbaas-namespaced services are the canonical broker surface for those
+	// capabilities.
 	//
 	// These mappings apply POST-unseal. While the daemon is sealed the authz
 	// gate is not in force and the sealed-window allowlist governs instead.
@@ -998,12 +1318,84 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// AdminStatus entry and the broker's own ClusterStatus mapping.
 	"/qrdb.v1.QRDBService/Status": {"admin", "status"},
 
+	// ---- qrdb.v1.QRDBService: cluster membership and rebalance ----
+	// The RPCs the SDK's QRDBCluster membership and rebalance clients call,
+	// with go-qrdb's own permissions. All but Peers are system-tenant only
+	// (see systemTenantOnlyClusterGRPCMethods). Other admin RPCs stay
+	// unmapped and so stay denied.
+	"/qrdb.v1.QRDBService/Peers":                       {"admin", "peers"},
+	"/qrdb.v1.QRDBService/AddMember":                   {"admin", "add_member"},
+	"/qrdb.v1.QRDBService/RemoveMember":                {"admin", "remove_member"},
+	"/qrdb.v1.QRDBService/GetShardState":               {"admin", "shard_state"},
+	"/qrdb.v1.QRDBService/RebalanceGetShardStats":      {"rebalance", "stats"},
+	"/qrdb.v1.QRDBService/RebalanceCreatePlan":         {"rebalance", "plan"},
+	"/qrdb.v1.QRDBService/RebalanceExecute":            {"rebalance", "execute"},
+	"/qrdb.v1.QRDBService/RebalanceGetImbalanceReport": {"rebalance", "report"},
+
+	// ---- qrdb.v1.AuditService ----
+	// Query mirrors go-qrdb's own audit:query permission option and the
+	// broker's QueryAuditEvents mapping. go-qrdb confines the query to the
+	// caller's tenant (bound by this interceptor), so the grant reads only
+	// that tenant's events.
+	"/qrdb.v1.AuditService/Query": {"audit", "query"},
+
+	// ---- qrdb.v1.QRDBService: time-series ----
+	// Each RPC carries the narrowest permission go-qrdb itself enforces, its
+	// (qrdb.v1.permission) method option in qrdbv1/qrdb.proto.
+	"/qrdb.v1.QRDBService/TSWrite":        {"timeseries", "write"},
+	"/qrdb.v1.QRDBService/TSWriteBatch":   {"timeseries", "write_batch"},
+	"/qrdb.v1.QRDBService/TSQuery":        {"timeseries", "query"},
+	"/qrdb.v1.QRDBService/TSAggregate":    {"timeseries", "aggregate"},
+	"/qrdb.v1.QRDBService/TSWritePoint":   {"timeseries", "write_point"},
+	"/qrdb.v1.QRDBService/TSRichQuery":    {"timeseries", "rich_query"},
+	"/qrdb.v1.QRDBService/TSDeleteSeries": {"timeseries", "delete_series"},
+	"/qrdb.v1.QRDBService/TSGetRetention": {"timeseries", "get_retention"},
+	"/qrdb.v1.QRDBService/TSSetRetention": {"timeseries", "set_retention"},
+	"/qrdb.v1.QRDBService/TSListMetrics":  {"timeseries", "list_metrics"},
+
+	// ---- qrdb.v1.QRDBService: vector ----
+	// Each RPC carries the narrowest permission go-qrdb itself enforces, its
+	// (qrdb.v1.permission) method option in qrdbv1/qrdb.proto.
+	"/qrdb.v1.QRDBService/VectorCreateNamespace":       {"vector", "namespace_create"},
+	"/qrdb.v1.QRDBService/VectorDeleteNamespace":       {"vector", "namespace_delete"},
+	"/qrdb.v1.QRDBService/VectorListNamespaces":        {"vector", "namespace_list"},
+	"/qrdb.v1.QRDBService/VectorGetNamespaceInfo":      {"vector", "namespace_info"},
+	"/qrdb.v1.QRDBService/VectorUpsert":                {"vector", "upsert"},
+	"/qrdb.v1.QRDBService/VectorGet":                   {"vector", "get"},
+	"/qrdb.v1.QRDBService/VectorDelete":                {"vector", "delete"},
+	"/qrdb.v1.QRDBService/VectorBatchUpsert":           {"vector", "batch_upsert"},
+	"/qrdb.v1.QRDBService/VectorBatchDelete":           {"vector", "batch_delete"},
+	"/qrdb.v1.QRDBService/VectorList":                  {"vector", "list"},
+	"/qrdb.v1.QRDBService/VectorUpdateMetadata":        {"vector", "update_metadata"},
+	"/qrdb.v1.QRDBService/VectorSearchSimilar":         {"vector", "search_similar"},
+	"/qrdb.v1.QRDBService/VectorSearchByMetadata":      {"vector", "search_by_metadata"},
+	"/qrdb.v1.QRDBService/VectorHybridSearch":          {"vector", "hybrid_search"},
+	"/qrdb.v1.QRDBService/VectorSearchByID":            {"vector", "search_by_id"},
+	"/qrdb.v1.QRDBService/VectorRebuildIndex":          {"vector", "rebuild_index"},
+	"/qrdb.v1.QRDBService/VectorGetRebuildProgress":    {"vector", "get_rebuild_progress"},
+	"/qrdb.v1.QRDBService/VectorGetIndexStats":         {"vector", "get_index_stats"},
+	"/qrdb.v1.QRDBService/VectorCompactNamespace":      {"vector", "compact"},
+	"/qrdb.v1.QRDBService/VectorGetCompactionProgress": {"vector", "get_compaction_progress"},
+
+	// ---- qrdb.v1.QRDBService: tenant DEK keyring ----
+	// Each RPC carries the narrowest permission go-qrdb itself enforces, its
+	// (qrdb.v1.permission) method option in qrdbv1/qrdb.proto.
+	"/qrdb.v1.QRDBService/TenantDEKStatus":  {"dek", "status"},
+	"/qrdb.v1.QRDBService/TenantDEKRotate":  {"dek", "rotate"},
+	"/qrdb.v1.QRDBService/TenantDEKRetire":  {"dek", "retire"},
+	"/qrdb.v1.QRDBService/TenantDEKEncrypt": {"dek", "encrypt"},
+	"/qrdb.v1.QRDBService/TenantDEKDecrypt": {"dek", "decrypt"},
+	"/qrdb.v1.QRDBService/TenantDEKRewrap":  {"dek", "rewrap"},
+
 	// ---- qrdb.v1.QRDBService: system barrier lifecycle ----
+	// BarrierShamirInitialize stays unmapped, so it is default-denied: the
+	// system init-shamir verb is removed from every transport (#1830).
+	// Shamir initialisation runs in-process during
+	// `quicbaasd init --barrier-strategy shamir`.
 	"/qrdb.v1.QRDBService/BarrierInitialize":        {"seal", "bootstrap"},
 	"/qrdb.v1.QRDBService/BarrierUnseal":            {"seal", "unseal"},
 	"/qrdb.v1.QRDBService/BarrierSeal":              {"seal", "seal"},
 	"/qrdb.v1.QRDBService/BarrierStatus":            {"seal", "status"},
-	"/qrdb.v1.QRDBService/BarrierShamirInitialize":  {"seal", "initialize_shamir"},
 	"/qrdb.v1.QRDBService/BarrierShamirUnsealShare": {"barrier", "unseal-share"},
 	// UnsealShares (plural) submits a batch of shares toward the same quorum.
 	"/qrdb.v1.QRDBService/BarrierShamirUnsealShares": {"barrier", "unseal-share"},
@@ -1072,6 +1464,63 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/ListUsers":               {"users", "list"},
 	"/qrdb.v1.QRDBService/EnableUser":              {"users", "enable"},
 	"/qrdb.v1.QRDBService/DisableUser":             {"users", "disable"},
+
+	// ---- qrdb.v1.QRDBService: backup ----
+	// The same permissions the quicbaas.v1 backup RPCs (above) and go-qrdb's
+	// own transports use for these verbs.
+	"/qrdb.v1.QRDBService/BackupCreate":  {"backup", "create"},
+	"/qrdb.v1.QRDBService/BackupList":    {"backup", "list"},
+	"/qrdb.v1.QRDBService/BackupGet":     {"backup", "read"},
+	"/qrdb.v1.QRDBService/BackupDelete":  {"backup", "delete"},
+	"/qrdb.v1.QRDBService/BackupRestore": {"backup", "restore"},
+	"/qrdb.v1.QRDBService/BackupVerify":  {"backup", "verify"},
+
+	// ---- qrdb.v1.QRDBService: data services (registry-backed) ----
+	// Served on the Unix socket through the data-registry proxy. Each
+	// entry is the permission qrdb declares in the method's
+	// (qrdb.v1.permission) proto option.
+	"/qrdb.v1.QRDBService/Put":               {"kv", "put"},
+	"/qrdb.v1.QRDBService/PutIfAbsent":       {"kv", "put"},
+	"/qrdb.v1.QRDBService/CompareAndSwap":    {"kv", "put"},
+	"/qrdb.v1.QRDBService/Get":               {"kv", "get"},
+	"/qrdb.v1.QRDBService/Delete":            {"kv", "delete"},
+	"/qrdb.v1.QRDBService/CompareAndDelete":  {"kv", "delete"},
+	"/qrdb.v1.QRDBService/List":              {"kv", "list"},
+	"/qrdb.v1.QRDBService/Scan":              {"kv", "range"},
+	"/qrdb.v1.QRDBService/PutWithLease":      {"mvcc", "put_with_lease"},
+	"/qrdb.v1.QRDBService/GetRevision":       {"mvcc", "get_revision"},
+	"/qrdb.v1.QRDBService/GetAtRevision":     {"mvcc", "get_at_revision"},
+	"/qrdb.v1.QRDBService/Range":             {"mvcc", "range"},
+	"/qrdb.v1.QRDBService/Compact":           {"mvcc", "compact"},
+	"/qrdb.v1.QRDBService/CurrentRevision":   {"mvcc", "current_revision"},
+	"/qrdb.v1.QRDBService/RestoreToRevision": {"mvcc", "restore"},
+	"/qrdb.v1.QRDBService/Transaction":       {"transaction", "execute"},
+	"/qrdb.v1.QRDBService/Batch":             {"batch", "execute"},
+	"/qrdb.v1.QRDBService/BatchImport":       {"batch", "execute"},
+	"/qrdb.v1.QRDBService/IndexCreate":       {"index", "create"},
+	"/qrdb.v1.QRDBService/IndexDrop":         {"index", "drop"},
+	"/qrdb.v1.QRDBService/IndexQuery":        {"index", "query"},
+	"/qrdb.v1.QRDBService/IndexScan":         {"index", "scan"},
+	"/qrdb.v1.QRDBService/IndexList":         {"index", "list"},
+	"/qrdb.v1.QRDBService/CreateCollection":  {"collections", "create"},
+	"/qrdb.v1.QRDBService/GetCollectionInfo": {"collections", "read"},
+	"/qrdb.v1.QRDBService/ListCollections":   {"collections", "list"},
+	"/qrdb.v1.QRDBService/DropCollection":    {"collections", "drop"},
+	"/qrdb.v1.QRDBService/InsertDocument":    {"collections", "insert"},
+	"/qrdb.v1.QRDBService/GetDocument":       {"collections", "read"},
+	"/qrdb.v1.QRDBService/UpdateDocument":    {"collections", "update"},
+	"/qrdb.v1.QRDBService/DeleteDocument":    {"collections", "delete"},
+	"/qrdb.v1.QRDBService/ListDocuments":     {"collections", "list"},
+
+	// ---- qrdb.v1.QRDBService: RAG ----
+	// Served on the Unix socket with the in-process RAG servicer. Each entry
+	// is the permission qrdb.proto declares in the method's
+	// (qrdb.v1.permission) option, and the one REST requires for the same
+	// verb (pkg/api/rest/testdata/route_permissions_rag.golden).
+	"/qrdb.v1.QRDBService/RAGIngestDocument": {"rag", "ingest"},
+	"/qrdb.v1.QRDBService/RAGQuery":          {"rag", "query"},
+	"/qrdb.v1.QRDBService/RAGDeleteDocument": {"rag", "delete_document"},
+	"/qrdb.v1.QRDBService/RAGListDocuments":  {"rag", "list_documents"},
 
 	// ---- qrdb.v1.UserAuthFactorService (user-login factor surface) ----
 	// Registered as a separate proto service by qrdbsdk.RegisterGRPCService

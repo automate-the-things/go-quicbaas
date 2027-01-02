@@ -28,6 +28,8 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/api/rest/internal/stdmethod"
 )
 
 //go:embed dist
@@ -37,7 +39,7 @@ var bundleFS embed.FS
 // The default file is index.html; unknown-path requests fall through to
 // index.html so client-side routing works.
 func RegisterUI(r chi.Router) {
-	r.Handle("/ui/*", Handler())
+	stdmethod.Handle(r, "/ui/*", Handler())
 	r.Get("/ui", func(w http.ResponseWriter, req *http.Request) {
 		http.Redirect(w, req, "/ui/", http.StatusFound)
 	})
@@ -67,11 +69,10 @@ func Handler() http.Handler {
 // whose content changes under a fixed URL, because it is what names the
 // current hashes. The embedded FS carries no modification times, so
 // http.FileServer sends neither Last-Modified nor ETag, and a browser with
-// no cache directive falls back to heuristic caching of index.html — on
-// 2026-09-22 the operator's browser kept the previous bundle for hours after
-// a deploy and read the new features as missing. no-cache makes the browser
-// revalidate the entry page on every load; immutable lets it never re-ask
-// for an asset it already holds.
+// no cache directive falls back to heuristic caching of index.html: it keeps
+// the previous bundle after a deploy, and the new features read as missing.
+// no-cache makes the browser revalidate the entry page on every load;
+// immutable lets it never re-ask for an asset it already holds.
 const (
 	cacheControlEntry = "no-cache"
 	cacheControlAsset = "public, max-age=31536000, immutable"

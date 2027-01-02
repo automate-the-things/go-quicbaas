@@ -25,7 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	kctypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	grpcclient "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
@@ -60,7 +60,7 @@ func testGRPCGracePeriodWorkflow(t *testing.T, ctx context.Context) {
 	grpcEndpoints := getGRPCEndpoints()
 	tlsCfg1, tlsErr1 := helpers.IntegrationTLSConfig()
 	require.NoError(t, tlsErr1, "load integration TLS config")
-	grpcClient, err := grpcclient.NewClient(grpcEndpoints[0], grpcclient.WithTLSConfig(tlsCfg1))
+	grpcClient, err := grpcclient.NewClient(grpcEndpoints[0], grpcclient.WithTLSConfig(tlsCfg1), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC server must be available")
 	defer grpcClient.Close()
 
@@ -79,8 +79,8 @@ func testGRPCGracePeriodWorkflow(t *testing.T, ctx context.Context) {
 	genReq := &service.GenerateKeyRequest{
 		Name:        keyName,
 		Description: "Grace period integration test key",
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		Tags: map[string]string{
@@ -181,7 +181,7 @@ func testRESTGracePeriodWorkflow(t *testing.T, ctx context.Context) {
 	grpcEndpoints := getGRPCEndpoints()
 	tlsCfg2, tlsErr2 := helpers.IntegrationTLSConfig()
 	require.NoError(t, tlsErr2, "load integration TLS config")
-	grpcClient, err := grpcclient.NewClient(grpcEndpoints[0], grpcclient.WithTLSConfig(tlsCfg2))
+	grpcClient, err := grpcclient.NewClient(grpcEndpoints[0], grpcclient.WithTLSConfig(tlsCfg2), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC server must be available")
 	defer grpcClient.Close()
 
@@ -199,8 +199,8 @@ func testRESTGracePeriodWorkflow(t *testing.T, ctx context.Context) {
 	genReq := &service.GenerateKeyRequest{
 		Name:        keyName,
 		Description: "REST grace period integration test key",
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
@@ -269,7 +269,7 @@ func TestGracePeriodJobCancellation(t *testing.T) {
 	grpcEndpoints := getGRPCEndpoints()
 	tlsCfg3, tlsErr3 := helpers.IntegrationTLSConfig()
 	require.NoError(t, tlsErr3, "load integration TLS config")
-	grpcClient, err := grpcclient.NewClient(grpcEndpoints[0], grpcclient.WithTLSConfig(tlsCfg3))
+	grpcClient, err := grpcclient.NewClient(grpcEndpoints[0], grpcclient.WithTLSConfig(tlsCfg3), kmsGRPCAuth(t))
 	require.NoError(t, err, "must connect to gRPC server for cancellation test")
 	defer grpcClient.Close()
 
@@ -289,8 +289,8 @@ func TestGracePeriodJobCancellation(t *testing.T) {
 	genReq := &service.GenerateKeyRequest{
 		Name:        keyName,
 		Description: "Grace period cancellation test key",
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		Tags: map[string]string{
@@ -373,7 +373,7 @@ func TestMultipleGracePeriodRotations(t *testing.T) {
 	grpcEndpoints := getGRPCEndpoints()
 	tlsCfg4, tlsErr4 := helpers.IntegrationTLSConfig()
 	require.NoError(t, tlsErr4, "load integration TLS config")
-	grpcClient, err := grpcclient.NewClient(grpcEndpoints[0], grpcclient.WithTLSConfig(tlsCfg4))
+	grpcClient, err := grpcclient.NewClient(grpcEndpoints[0], grpcclient.WithTLSConfig(tlsCfg4), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC server must be available")
 	defer grpcClient.Close()
 
@@ -390,8 +390,8 @@ func TestMultipleGracePeriodRotations(t *testing.T) {
 	keyName := generateUniqueKeyName("multi-rotate-test")
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
@@ -484,7 +484,7 @@ func TestGracePeriodWithEncryption(t *testing.T) {
 	grpcEndpoints := getGRPCEndpoints()
 	tlsCfg5, tlsErr5 := helpers.IntegrationTLSConfig()
 	require.NoError(t, tlsErr5, "load integration TLS config")
-	grpcClient, err := grpcclient.NewClient(grpcEndpoints[0], grpcclient.WithTLSConfig(tlsCfg5))
+	grpcClient, err := grpcclient.NewClient(grpcEndpoints[0], grpcclient.WithTLSConfig(tlsCfg5), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC server must be available")
 	defer grpcClient.Close()
 
@@ -501,8 +501,8 @@ func TestGracePeriodWithEncryption(t *testing.T) {
 	keyName := generateUniqueKeyName("encrypt-grace-test")
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}

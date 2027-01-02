@@ -24,6 +24,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -260,8 +261,9 @@ func newFleetEnrollTestServer(t *testing.T, eventIngestURL string) *Server {
 }
 
 // agentRegisterTestPeerCert mints a self-signed certificate carrying
-// the OU=agents stamp + ClientAuth EKU + Organization=tenant the
-// register handler validates. Self-signed is fine here — the handler
+// OU=tenant (#1388) + Organization=tenant, clientAuth and serverAuth EKUs,
+// the CN as a name, and the tenant-scoped svc SPIFFE SAN the register handler
+// validates. Self-signed is fine here — the handler
 // authenticates by inspecting the parsed cert directly, not by
 // verifying the chain.
 func agentRegisterTestPeerCert(t *testing.T, tenantID, cn string) *x509.Certificate {
@@ -271,11 +273,12 @@ func agentRegisterTestPeerCert(t *testing.T, tenantID, cn string) *x509.Certific
 		Subject: pkix.Name{
 			CommonName:         cn,
 			Organization:       []string{tenantID},
-			OrganizationalUnit: []string{fleetRegistrarOU},
+			OrganizationalUnit: []string{tenantID},
 		},
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		URIs:        []*url.URL{fleetNodeSPIFFEURI(t, tenantID, cn)},
 	}
-	return tmpl
+	return asFleetNodeCert(tmpl)
 }
 
 // TestHandleAgentRegister_AdvertisesEventIngestAddr asserts the
@@ -288,7 +291,7 @@ func TestHandleAgentRegister_AdvertisesEventIngestAddr(t *testing.T) {
 	const ingestURL = "https://198.51.100.91:19090"
 	srv := newFleetEnrollTestServer(t, ingestURL)
 
-	body := `{"tenant_id":"acme","bind_addr":"192.168.1.50:9091","hostname":"agent01"}`
+	body := `{"tenant_id":"acme","bind_addr":"192.0.2.50:9091","hostname":"agent01"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/fleet/enroll", strings.NewReader(body))
 	req.Host = "198.51.100.91:18080"
 	req.Header.Set("Content-Type", "application/json")
@@ -393,7 +396,7 @@ func TestHandleAgentRegister_OmitsEventIngestAddr(t *testing.T) {
 // enrollWithCN posts an enrollment whose client certificate carries cn.
 func enrollWithCN(t *testing.T, srv *Server, cn string) *httptest.ResponseRecorder {
 	t.Helper()
-	body := `{"tenant_id":"acme","bind_addr":"192.168.1.50:9091","hostname":"agent01"}`
+	body := `{"tenant_id":"acme","bind_addr":"192.0.2.50:9091","hostname":"agent01"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/fleet/enroll", strings.NewReader(body))
 	req.Host = "198.51.100.91:18080"
 	req.Header.Set("Content-Type", "application/json")

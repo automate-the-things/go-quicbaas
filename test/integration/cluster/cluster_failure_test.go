@@ -106,6 +106,7 @@ func TestNodeFailureAndRecovery(t *testing.T) {
 		tlsCfg1 := requireTLSConfig(t)
 		conn, err := grpc.DialContext(connCtx, endpoint,
 			grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg1)),
+			withTenantOperator(t),
 			grpc.WithBlock(),
 		)
 		connCancel()
@@ -124,27 +125,29 @@ func TestNodeFailureAndRecovery(t *testing.T) {
 		Data:       testValue,
 	}
 
-	// Find and write to leader
+	// Write through the first node that accepts the write. It is not
+	// necessarily the raft leader: any node forwards a write to the leader.
 	var leaderClient pb.QuicBaaSClient
+	writerIdx := -1
 	for i, client := range clients {
 		putCtx, putCancel := context.WithTimeout(ctx, 5*time.Second)
 		_, err := client.Put(putCtx, putReq)
 		putCancel()
 		if err == nil {
 			leaderClient = client
-			t.Logf("Found leader at node %d", i+1)
+			writerIdx = i
+			t.Logf("node %d accepted the write", i+1)
 			break
 		}
 	}
 	require.NotNil(t, leaderClient, "Failed to find leader")
 
-	// Simulate node failure by closing connection to one follower
+	// Simulate a node failure by closing the connection to a node other than
+	// the one the test writes through, so the test keeps its own client.
 	// In real deployment, you'd kill the process
-	followerIdx := 1 // Assume node 1 is a follower
-	if followerIdx < len(conns) {
-		t.Logf("Simulating failure of node %d", followerIdx)
-		conns[followerIdx].Close()
-	}
+	failedIdx := (writerIdx + 1) % len(conns)
+	t.Logf("closing the connection to node %d", failedIdx+1)
+	conns[failedIdx].Close()
 
 	// Cluster should still be operational
 	// Try to write more data
@@ -194,6 +197,7 @@ func TestLeaderElectionAfterLeaderFailure(t *testing.T) {
 	tlsCfg2 := requireTLSConfig(t)
 	conn, err := grpc.DialContext(connCtx, endpoints[0],
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg2)),
+		withTenantOperator(t),
 		grpc.WithBlock(),
 	)
 	connCancel()
@@ -242,6 +246,7 @@ func TestLeaderElectionAfterLeaderFailure(t *testing.T) {
 		tlsCfg3 := requireTLSConfig(t)
 		conn2, err2 := grpc.DialContext(connCtx2, endpoints[1],
 			grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg3)),
+			withTenantOperator(t),
 			grpc.WithBlock(),
 		)
 		connCancel2()
@@ -271,6 +276,7 @@ func TestNetworkPartition(t *testing.T) {
 	tlsCfg4 := requireTLSConfig(t)
 	conn1, err := grpc.DialContext(connCtx, endpoints[0],
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg4)),
+		withTenantOperator(t),
 		grpc.WithBlock(),
 	)
 	connCancel()
@@ -348,6 +354,7 @@ func TestNodeReplacement(t *testing.T) {
 	tlsCfg5 := requireTLSConfig(t)
 	conn, err := grpc.DialContext(connCtx, endpoints[0],
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg5)),
+		withTenantOperator(t),
 		grpc.WithBlock(),
 	)
 	connCancel()
@@ -423,6 +430,7 @@ func TestSlowNode(t *testing.T) {
 	tlsCfg6 := requireTLSConfig(t)
 	conn, err := grpc.DialContext(connCtx, endpoints[0],
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg6)),
+		withTenantOperator(t),
 		grpc.WithBlock(),
 	)
 	connCancel()
@@ -486,6 +494,7 @@ func TestRecoveryAfterCompleteClusterFailure(t *testing.T) {
 	tlsCfg7 := requireTLSConfig(t)
 	conn, err := grpc.DialContext(connCtx, endpoints[0],
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg7)),
+		withTenantOperator(t),
 		grpc.WithBlock(),
 	)
 	connCancel()
@@ -523,6 +532,7 @@ func TestRecoveryAfterCompleteClusterFailure(t *testing.T) {
 	tlsCfg8 := requireTLSConfig(t)
 	conn2, err := grpc.DialContext(connCtx2, endpoints[0],
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg8)),
+		withTenantOperator(t),
 		grpc.WithBlock(),
 	)
 	connCancel2()
@@ -535,6 +545,7 @@ func TestRecoveryAfterCompleteClusterFailure(t *testing.T) {
 		tlsCfg9 := requireTLSConfig(t)
 		conn2, err = grpc.DialContext(connCtx3, endpoints[0],
 			grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg9)),
+			withTenantOperator(t),
 			grpc.WithBlock(),
 		)
 		connCancel3()
@@ -578,6 +589,7 @@ func TestConcurrentFailuresAndWrites(t *testing.T) {
 	tlsCfg10 := requireTLSConfig(t)
 	conn, err := grpc.DialContext(connCtx, endpoints[0],
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg10)),
+		withTenantOperator(t),
 		grpc.WithBlock(),
 	)
 	connCancel()

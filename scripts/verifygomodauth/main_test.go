@@ -41,13 +41,12 @@ const repoRoot = "../.."
 var fixtureFiles = []string{
 	"Makefile",
 	"pkg/version/toolchain.mk",
+	"deployments/agents/software-factory-worker/versions.lock",
 	"test/integration/docker-compose.integration.yml",
 	"test/integration/docker-compose.seal.yml",
 	"test/integration/Dockerfile",
 	"test/integration/Dockerfile.node",
 	"test/integration/Dockerfile.seal",
-	"test/e2e/docker-compose.e2e.yml",
-	"test/e2e/Dockerfile",
 }
 
 // mutatedRepo copies fixtureFiles into a fixture tree after applying one
@@ -103,7 +102,7 @@ func workspace(t *testing.T) string {
 
 func TestCheckPassesOnThisRepository(t *testing.T) {
 	var stdout, stderr strings.Builder
-	failures, err := check(repoRoot, workspace(t), &stdout, &stderr)
+	failures, err := check(repoRoot, workspace(t), testTokenFile, &stdout, &stderr)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -126,77 +125,54 @@ func TestCheckFailsOnEachWayTheContractCanBreak(t *testing.T) {
 		want        string
 	}{
 		{
-			// #1031 itself: a host with only a tokens file stages nothing.
-			name:        "ignoring the agent tokens file",
+			name:        "staging the forge token",
 			file:        "Makefile",
-			old:         "GOMODAUTH_TOKENS_FILE ?= $(HOME)/.agent-identity/tokens.env",
-			replacement: "GOMODAUTH_TOKENS_FILE ?= /nonexistent/tokens.env",
-			want:        "not the section-6 variables built from the tokens file",
+			old:         `@umask 077; : > "$(GOMODAUTH_ENV)" && chmod 600 "$(GOMODAUTH_ENV)"`,
+			replacement: `@umask 077; printf '%s' "$${FORGE_READ_TOKEN}" > "$(GOMODAUTH_ENV)" && chmod 600 "$(GOMODAUTH_ENV)"`,
+			want:        "a FORGE_READ_TOKEN: the staged file is missing or not empty",
 		},
 		{
-			// go-quicbaas#1130: the tree must name no forge.
-			name:        "a default forge origin",
+			name:        "a build that receives the forge token",
 			file:        "Makefile",
-			old:         "GITEA_HTTP_ORIGIN ?=\n",
-			replacement: "GITEA_HTTP_ORIGIN ?= http://forge.invalid:3001\n",
-			want:        "a token with no origin was staged against a default forge",
+			old:         `@umask 077; : > "$(GOMODAUTH_ENV)" && chmod 600 "$(GOMODAUTH_ENV)"`,
+			replacement: `@umask 077; printf '%s' "$${FORGE_READ_TOKEN}" > "$(GOMODAUTH_ENV)" && chmod 600 "$(GOMODAUTH_ENV)"`,
+			want:        "bytes in the secret file; the build must see an empty file",
 		},
 		{
-			name:        "ignoring the tokens file's origin",
+			name:        "staging a runner's GIT_CONFIG variables",
 			file:        "Makefile",
-			old:         `if [ -z "$$origin" ] && [ -r "$(GOMODAUTH_TOKENS_FILE)" ]; then \`,
-			replacement: `if false; then \`,
-			want:        "the tokens file's GITEA_HTTP_ORIGIN was not used",
+			old:         `@umask 077; : > "$(GOMODAUTH_ENV)" && chmod 600 "$(GOMODAUTH_ENV)"`,
+			replacement: `@umask 077; printf '%s\n' "$${GIT_CONFIG_KEY_0:-}" > "$(GOMODAUTH_ENV)" && chmod 600 "$(GOMODAUTH_ENV)"`,
+			want:        "a runner's GIT_CONFIG_* variables: the staged file is missing or not empty",
+		},
+		{
+			name:        "printing the token",
+			file:        "Makefile",
+			old:         `@umask 077; : > "$(GOMODAUTH_ENV)" && chmod 600 "$(GOMODAUTH_ENV)"`,
+			replacement: `@echo "$${FORGE_READ_TOKEN:-}"; umask 077; : > "$(GOMODAUTH_ENV)" && chmod 600 "$(GOMODAUTH_ENV)"`,
+			want:        "the token reached the log",
+		},
+		{
+			// The review finding: truncating keeps an existing file's mode.
+			name:        "staging into an existing file without fixing its mode",
+			file:        "Makefile",
+			old:         `@umask 077; : > "$(GOMODAUTH_ENV)" && chmod 600 "$(GOMODAUTH_ENV)"`,
+			replacement: `@umask 077; : > "$(GOMODAUTH_ENV)"`,
+			want:        "an existing 0644 file that holds text: the staged file was left with mode",
+		},
+		{
+			name:        "a target that never stages",
+			file:        "Makefile",
+			old:         "\t@$(MAKE) --no-print-directory stage-gomodauth\n\t@COMPOSE_FILE=\"test/integration/docker-compose.seal.yml\"; \\\n\tCOMPOSE_PROJECT_NAME=\"$(COMPOSE_PROJECT_SEAL)\"; \\",
+			replacement: "\t@COMPOSE_FILE=\"test/integration/docker-compose.seal.yml\"; \\\n\tCOMPOSE_PROJECT_NAME=\"$(COMPOSE_PROJECT_SEAL)\"; \\",
+			want:        "integration-test-seal never staged the secret file",
 		},
 		{
 			name:        "never clearing the staged file",
 			file:        "Makefile",
 			old:         `GOMODAUTH_CLEAR = { umask 077; : > "$(GOMODAUTH_ENV)"; } 2>/dev/null || true`,
 			replacement: "GOMODAUTH_CLEAR = true",
-			want:        "left the credentials in the staged file",
-		},
-		{
-			name:        "printing the token",
-			file:        "Makefile",
-			old:         `origin="$(GITEA_HTTP_ORIGIN)"; \`,
-			replacement: `echo "$$token"; origin="$(GITEA_HTTP_ORIGIN)"; \`,
-			want:        "the token reached the log",
-		},
-		{
-			name:        "a target that never stages",
-			file:        "Makefile",
-			old:         "\t@$(MAKE) --no-print-directory stage-gomodauth\n\t@COMPOSE_FILE=\"test/e2e/docker-compose.e2e.yml\"; \\",
-			replacement: "\t@COMPOSE_FILE=\"test/e2e/docker-compose.e2e.yml\"; \\",
-			want:        "test-e2e-docker never staged the credentials",
-		},
-		{
-			name:        "staging world-readable",
-			file:        "Makefile",
-			old:         "\tumask 077; \\\n\t{ \\\n\t\tprintf 'export GOPRIVATE=%s\\n' \"$${GOPRIVATE:-github.com/$(GOMODAUTH_OWNER)/*}\"",
-			replacement: "\tchmod 644 \"$(GOMODAUTH_ENV)\"; \\\n\t{ \\\n\t\tprintf 'export GOPRIVATE=%s\\n' \"$${GOPRIVATE:-github.com/$(GOMODAUTH_OWNER)/*}\"",
-			want:        "want 0600",
-		},
-		{
-			// The review finding: truncating keeps an existing file's mode.
-			name:        "writing the token into an existing file without fixing its mode",
-			file:        "Makefile",
-			old:         `@umask 077; : > "$(GOMODAUTH_ENV)" && chmod 600 "$(GOMODAUTH_ENV)"`,
-			replacement: `@umask 077; : > "$(GOMODAUTH_ENV)"`,
-			want:        "staging over an existing 0644 file left mode",
-		},
-		{
-			name:        "clearing under the caller's umask",
-			file:        "Makefile",
-			old:         `GOMODAUTH_CLEAR = { umask 077; : > "$(GOMODAUTH_ENV)"; }`,
-			replacement: `GOMODAUTH_CLEAR = { : > "$(GOMODAUTH_ENV)"; }`,
-			want:        "clear-gomodauth created the file with mode",
-		},
-		{
-			name:        "integration-bench clearing only on the normal path",
-			file:        "Makefile",
-			old:         "\ttrap '$(GOMODAUTH_CLEAR); $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true' EXIT; \\",
-			replacement: "\ttrap '$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true' EXIT; \\",
-			want:        "integration-bench left the credentials in the staged file when interrupted",
+			want:        "clear-gomodauth did not leave an empty file",
 		},
 		{
 			name:        "a built service Compose never hands the secret",
@@ -217,7 +193,7 @@ func TestCheckFailsOnEachWayTheContractCanBreak(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var stdout, stderr strings.Builder
-			failures, err := check(mutatedRepo(t, tc.file, tc.old, tc.replacement), workspace(t), &stdout, &stderr)
+			failures, err := check(mutatedRepo(t, tc.file, tc.old, tc.replacement), workspace(t), testTokenFile, &stdout, &stderr)
 			if err != nil {
 				t.Fatalf("check: %v", err)
 			}
@@ -233,18 +209,19 @@ func TestCheckFailsOnEachWayTheContractCanBreak(t *testing.T) {
 
 func TestCheckReportsAToolErrorWithoutAMakefile(t *testing.T) {
 	var stdout, stderr strings.Builder
-	if _, err := check(t.TempDir(), workspace(t), &stdout, &stderr); err == nil {
+	if _, err := check(t.TempDir(), workspace(t), testTokenFile, &stdout, &stderr); err == nil {
 		t.Fatal("a tree without a Makefile must be a tool error, not a verdict")
 	}
 }
 
 func TestRunReportsTheVerdictAndTheStatus(t *testing.T) {
+	t.Setenv(decoyPathEnv, testTokenFile)
 	t.Run("this repository", func(t *testing.T) {
 		var stdout, stderr strings.Builder
 		if status := run([]string{"-root", repoRoot}, &stdout, &stderr); status != gate.ExitClean {
 			t.Fatalf("run exited %d, want %d\nstderr: %s", status, gate.ExitClean, stderr.String())
 		}
-		if !strings.Contains(stdout.String(), "cleared after every build") {
+		if !strings.Contains(stdout.String(), "no credential reaches an image build") {
 			t.Fatalf("the pass was not reported: %q", stdout.String())
 		}
 	})
@@ -275,21 +252,50 @@ func TestRunReportsTheVerdictAndTheStatus(t *testing.T) {
 	})
 }
 
-func TestSectionSixBuildsTheRewriteFromTheOrigin(t *testing.T) {
-	got := sectionSix("tok", "https://gitea.invalid:8443/")
-	want := "export GOPRIVATE=github.com/jeremyhahn/*\n" +
-		"export GIT_CONFIG_COUNT=1\n" +
-		"export GIT_CONFIG_KEY_0=url.https://x:tok@gitea.invalid:8443/jeremyhahn/.insteadOf\n" +
-		"export GIT_CONFIG_VALUE_0=https://github.com/jeremyhahn/\n"
-	if got != want {
-		t.Fatalf("sectionSix = %q, want %q", got, want)
+// testTokenFile is where the tests plant the decoy tokens file, relative to
+// each case's throwaway HOME.
+const testTokenFile = ".gate/tokens.env"
+
+func TestDecoyTokenFileRefusesUnsetBlankAndNonLocal(t *testing.T) {
+	lookup := func(v string, set bool) func(string) (string, bool) {
+		return func(name string) (string, bool) {
+			if name != decoyPathEnv {
+				t.Fatalf("looked up %q, want %q", name, decoyPathEnv)
+			}
+			return v, set
+		}
+	}
+	if _, err := decoyTokenFile(lookup("", false)); err == nil {
+		t.Errorf("an unset %s was accepted", decoyPathEnv)
+	}
+	for _, v := range []string{"", "  ", "/abs/t.env", "../t.env"} {
+		if got, err := decoyTokenFile(lookup(v, true)); err == nil {
+			t.Errorf("%s=%q was accepted as %q", decoyPathEnv, v, got)
+		}
+	}
+	for _, v := range []string{"tokens.env", "a/b.env"} {
+		got, err := decoyTokenFile(lookup(v, true))
+		if err != nil || got != v {
+			t.Errorf("%s=%q: got %q, %v; want it accepted", decoyPathEnv, v, got, err)
+		}
+	}
+}
+
+func TestRunRefusesWithoutTheTokenFile(t *testing.T) {
+	t.Setenv(decoyPathEnv, "")
+	var stdout, stderr strings.Builder
+	if status := run([]string{"-root", repoRoot}, &stdout, &stderr); status != gate.ExitToolError {
+		t.Fatalf("run exited %d, want %d", status, gate.ExitToolError)
+	}
+	if !strings.Contains(stderr.String(), decoyPathEnv) {
+		t.Fatalf("stderr does not name %s: %q", decoyPathEnv, stderr.String())
 	}
 }
 
 func TestStripEnvDropsTheCallersCredentials(t *testing.T) {
 	got := stripEnv([]string{
-		"PATH=/bin", "GIT_CONFIG_KEY_0=secret", "GITEA_READ_TOKEN=secret",
-		"HOME=/root", "GOPRIVATE=x", "GIT_CONFIG_KEY_00=kept",
+		"PATH=/bin", "GIT_CONFIG_KEY_0=secret", "FORGE_READ_TOKEN=secret",
+		"HOME=/root", "GIT_CONFIG_KEY_00=kept",
 	})
 	want := []string{"PATH=/bin", "GIT_CONFIG_KEY_00=kept"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
@@ -328,25 +334,25 @@ func TestCheckTargetReportsCredentialsStillPresentAfterTheBuild(t *testing.T) {
 	fail := func(format string, args ...any) { reported = append(reported, format) }
 	checkTarget(targetCase{target: "t", build: "build x", after: "run x"}, outcome{
 		stagedExists: true,
-		watch:        []watchedCall{{call: "compose build x", size: stagedSize}, {call: "compose run x", size: stagedSize}},
+		watch:        []watchedCall{{call: "compose build x", size: 0}, {call: "compose run x", size: 12}},
 	}, fail)
-	if len(reported) != 1 || !strings.Contains(reported[0], "still held the credentials") {
-		t.Fatalf("reported %q, want one still-held finding", reported)
+	if len(reported) != 1 || !strings.Contains(reported[0], "was not empty at %q, after its build") {
+		t.Fatalf("reported %q, want one not-empty-after finding", reported)
 	}
 }
 
-// stage-gomodauth is silent, so staging is judged by what the image build saw:
-// an empty file means the target never staged, and a file of any other size is
-// not the section-6 file stage-gomodauth writes. A target that stages passes.
+// Staging is judged by what the image build saw: a missing file means the
+// target never staged, and a file with any bytes in it means a credential
+// reached the build. A target whose build sees an empty file passes.
 func TestCheckTargetJudgesStagingByTheFileItsBuildSaw(t *testing.T) {
 	cases := []struct {
 		name      string
 		buildSize int64
 		want      string
 	}{
-		{name: "staged", buildSize: stagedSize},
-		{name: "never staged", buildSize: 0, want: "never staged the credentials"},
-		{name: "not the section-6 file", buildSize: stagedSize + 1, want: "not the %d-byte section-6 file"},
+		{name: "staged empty", buildSize: 0},
+		{name: "never staged", buildSize: -1, want: "never staged the secret file"},
+		{name: "a credential reached the build", buildSize: 12, want: "the build must see an empty file"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -404,7 +410,7 @@ func TestRunLeavesTheHostsGomodBackupsUntouched(t *testing.T) {
 	before := snapshot()
 
 	var stdout, stderr strings.Builder
-	failures, err := check(mutatedRepo(t, "Makefile", "GOMODAUTH_OWNER ?= jeremyhahn", "GOMODAUTH_OWNER ?= jeremyhahn"), workspace(t), &stdout, &stderr)
+	failures, err := check(mutatedRepo(t, "Makefile", ".PHONY: stage-gomodauth", ".PHONY: stage-gomodauth"), workspace(t), testTokenFile, &stdout, &stderr)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -424,7 +430,7 @@ func TestInterruptReportsATargetThatNeverReachesTheCall(t *testing.T) {
 	// A hang that never matches must not block the gate: make exits on its
 	// own, and the case reports the call as never reached.
 	ic := interruptCase{target: "stage-gomodauth", hang: "a docker call no recipe makes"}
-	out, reached, err := interrupt(repoRoot, workspace(t), ic, "")
+	out, reached, err := interrupt(repoRoot, workspace(t), testTokenFile, ic, "")
 	if err != nil {
 		t.Fatalf("interrupt: %v", err)
 	}
@@ -478,14 +484,14 @@ func TestCheckWiringReportsAnUnreadableComposeFile(t *testing.T) {
 }
 
 func TestCheckWiringReportsAShorthandBuild(t *testing.T) {
-	root := mutatedRepo(t, "test/e2e/docker-compose.e2e.yml",
-		"    build:\n      context: ../..\n      dockerfile: test/e2e/Dockerfile\n",
-		"    build: ../..\n    x-unused:\n      dockerfile: test/e2e/Dockerfile\n")
+	root := mutatedRepo(t, "test/integration/docker-compose.integration.yml",
+		"    build:\n      context: ../..\n      dockerfile: test/integration/Dockerfile\n",
+		"    build: ../..\n    x-unused:\n      dockerfile: test/integration/Dockerfile\n")
 	findings, err := checkWiring(root)
 	if err != nil {
 		t.Fatalf("checkWiring: %v", err)
 	}
-	if len(findings) != 1 || !strings.Contains(findings[0], "service e2e builds without declaring the gomodauth secret") {
+	if len(findings) != 1 || !strings.Contains(findings[0], "service integration-test builds without declaring the gomodauth secret") {
 		t.Fatalf("findings = %q, want the shorthand build reported", findings)
 	}
 }

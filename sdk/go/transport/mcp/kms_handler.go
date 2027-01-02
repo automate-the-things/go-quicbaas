@@ -156,6 +156,9 @@ var kmsWireUsages = map[kmsclient.KeyUsage]service.KeyUsage{
 	kmsclient.KeyUsageVerify:  service.KeyUsageVerify,
 	kmsclient.KeyUsageWrap:    service.KeyUsageWrapKey,
 	kmsclient.KeyUsageUnwrap:  service.KeyUsageWrapKey,
+
+	kmsclient.KeyUsageGenerateMAC: service.KeyUsageGenerateMAC,
+	kmsclient.KeyUsageVerifyMAC:   service.KeyUsageVerifyMAC,
 }
 
 // invertKMSMap returns the inverse of a one-to-one lookup map.
@@ -224,6 +227,9 @@ func kmsImportKeyArgs(req interface{}) (map[string]interface{}, error) {
 	}
 	if r.Description != "" {
 		args["description"] = r.Description
+	}
+	if r.Exportable {
+		args["exportable"] = true
 	}
 	if len(r.Usage) > 0 {
 		usage := make([]string, 0, len(r.Usage))
@@ -346,6 +352,15 @@ func kmsGenerateKeyArgs(req interface{}) (map[string]interface{}, error) {
 	}
 	if r.DeletionProtection {
 		args["deletion_protection"] = true
+	}
+	if r.Description != "" {
+		args["description"] = r.Description
+	}
+	if len(r.Tags) > 0 {
+		args["tags"] = r.Tags
+	}
+	if r.Owner != "" {
+		args["owner"] = r.Owner
 	}
 	return args, nil
 }
@@ -501,6 +516,9 @@ func kmsUnwrapKeyArgs(req interface{}) (map[string]interface{}, error) {
 	}
 	if r.SourceKeyID != "" {
 		args["source_key_id"] = r.SourceKeyID
+	}
+	if r.Exportable {
+		args["exportable"] = true
 	}
 	if r.SourceVersion > 0 {
 		args["source_version"] = r.SourceVersion
@@ -870,6 +888,13 @@ func (t *Transport) requestKMSPublicKey(ctx context.Context, req interface{}) (i
 	arguments, err := kmsKeyIDArgs(op)(req)
 	if err != nil {
 		return nil, err
+	}
+	// An optional version asks for that version's key; 0 is the base key.
+	var v struct {
+		Version int `json:"version"`
+	}
+	if err := readKMSRequest(req, &v); err == nil && v.Version > 0 {
+		arguments["version"] = v.Version
 	}
 	result, err := t.callTool(ctx, kmsPublicKeyTool, arguments)
 	if err != nil {

@@ -33,9 +33,6 @@ import (
 	xkmsbackend "github.com/jeremyhahn/go-xkms/pkg/xkms"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
-	quicbaasseal "github.com/jeremyhahn/go-quicbaas/pkg/seal"
 )
 
 // =============================================================================
@@ -72,219 +69,6 @@ func TestGetCertificateAuthority_ReturnsCAWhenSet(t *testing.T) {
 	result := srv.GetCertificateAuthority()
 	assert.NotNil(t, result)
 	assert.Equal(t, mockCA, result)
-}
-
-// =============================================================================
-// GetBarrierManager Tests
-// =============================================================================
-
-func TestGetSealManager_NilWhenSealDisabled(t *testing.T) {
-	t.Parallel()
-
-	cfg := createTestConfig(t)
-	t.Cleanup(func() { cleanupTestData(t, cfg) })
-	cfg.Seal.Enabled = false
-
-	srv, err := NewServer(cfg)
-	require.NoError(t, err)
-
-	result := srv.GetBarrierManager()
-	assert.Nil(t, result, "seal manager should be nil when seal is disabled")
-}
-
-func TestGetSealManager_ReturnsSealManagerWhenSet(t *testing.T) {
-	t.Parallel()
-
-	cfg := createTestConfig(t)
-	t.Cleanup(func() { cleanupTestData(t, cfg) })
-
-	srv, err := NewServer(cfg)
-	require.NoError(t, err)
-
-	mockSM := &mockSealManager{}
-	srv.barrierManager = mockSM
-
-	result := srv.GetBarrierManager()
-	assert.NotNil(t, result)
-	assert.Equal(t, mockSM, result)
-}
-
-// =============================================================================
-// initBarrier Tests
-// =============================================================================
-
-func TestInitBarrier_SealDisabled_Skips(t *testing.T) {
-	t.Parallel()
-
-	cfg := createTestConfig(t)
-	t.Cleanup(func() { cleanupTestData(t, cfg) })
-	cfg.Seal.Enabled = false
-
-	srv, err := NewServer(cfg)
-	require.NoError(t, err)
-
-	err = srv.initBarrier()
-	require.NoError(t, err)
-	assert.Nil(t, srv.barrierManager, "seal manager should remain nil when seal is disabled")
-}
-
-func TestInitBarrier_SealEnabled_Success(t *testing.T) {
-	cfg := createTestConfig(t)
-	t.Cleanup(func() { cleanupTestData(t, cfg) })
-	cfg.Seal.Enabled = true
-	cfg.Seal.Mode = "manual"
-	cfg.Seal.Threshold = 2
-	cfg.Seal.TotalShares = 3
-
-	srv, err := NewServer(cfg)
-	require.NoError(t, err)
-
-	// Override the seam to inject a mock seal manager
-	seamMu.Lock()
-	origFn := newBarrierManagerFn
-	newBarrierManagerFn = func(cfg *quicbaasseal.Config, log *logger.Logger, dataDir string) (interfaces.BarrierManager, error) {
-		return &mockSealManager{}, nil
-	}
-	seamMu.Unlock()
-	defer func() {
-		seamMu.Lock()
-		newBarrierManagerFn = origFn
-		seamMu.Unlock()
-	}()
-
-	err = srv.initBarrier()
-	require.NoError(t, err)
-	assert.NotNil(t, srv.barrierManager, "seal manager should be set after initBarrier succeeds")
-}
-
-func TestInitBarrier_SealEnabled_CreationError(t *testing.T) {
-	cfg := createTestConfig(t)
-	t.Cleanup(func() { cleanupTestData(t, cfg) })
-	cfg.Seal.Enabled = true
-	cfg.Seal.Mode = "manual"
-	cfg.Seal.Threshold = 2
-	cfg.Seal.TotalShares = 3
-
-	srv, err := NewServer(cfg)
-	require.NoError(t, err)
-
-	// Override the seam to return an error
-	seamMu.Lock()
-	origFn := newBarrierManagerFn
-	newBarrierManagerFn = func(cfg *quicbaasseal.Config, log *logger.Logger, dataDir string) (interfaces.BarrierManager, error) {
-		return nil, &dberrors.MessageError{Message: "seal manager init failed"}
-	}
-	seamMu.Unlock()
-	defer func() {
-		seamMu.Lock()
-		newBarrierManagerFn = origFn
-		seamMu.Unlock()
-	}()
-
-	err = srv.initBarrier()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "create seal manager")
-	assert.Nil(t, srv.barrierManager, "seal manager should remain nil on error")
-}
-
-func TestInitBarrier_DefaultBarrierDir(t *testing.T) {
-	cfg := createTestConfig(t)
-	t.Cleanup(func() { cleanupTestData(t, cfg) })
-	cfg.Seal.Enabled = true
-	cfg.Seal.Mode = "manual"
-	cfg.Seal.Threshold = 2
-	cfg.Seal.TotalShares = 3
-	cfg.Seal.BarrierDir = "" // empty triggers default
-
-	srv, err := NewServer(cfg)
-	require.NoError(t, err)
-
-	var capturedDataDir string
-	seamMu.Lock()
-	origFn := newBarrierManagerFn
-	newBarrierManagerFn = func(cfg *quicbaasseal.Config, log *logger.Logger, dataDir string) (interfaces.BarrierManager, error) {
-		capturedDataDir = dataDir
-		return &mockSealManager{}, nil
-	}
-	seamMu.Unlock()
-	defer func() {
-		seamMu.Lock()
-		newBarrierManagerFn = origFn
-		seamMu.Unlock()
-	}()
-
-	err = srv.initBarrier()
-	require.NoError(t, err)
-	assert.Equal(t, srv.config.Storage.DataDir, capturedDataDir,
-		"should pass server data dir to seal manager constructor")
-}
-
-func TestInitBarrier_CustomBarrierDir(t *testing.T) {
-	cfg := createTestConfig(t)
-	t.Cleanup(func() { cleanupTestData(t, cfg) })
-	cfg.Seal.Enabled = true
-	cfg.Seal.Mode = "manual"
-	cfg.Seal.Threshold = 2
-	cfg.Seal.TotalShares = 3
-	cfg.Seal.BarrierDir = "/tmp/custom-barrier-dir"
-
-	srv, err := NewServer(cfg)
-	require.NoError(t, err)
-
-	var capturedCfg *quicbaasseal.Config
-	seamMu.Lock()
-	origFn := newBarrierManagerFn
-	newBarrierManagerFn = func(cfg *quicbaasseal.Config, log *logger.Logger, dataDir string) (interfaces.BarrierManager, error) {
-		capturedCfg = cfg
-		return &mockSealManager{}, nil
-	}
-	seamMu.Unlock()
-	defer func() {
-		seamMu.Lock()
-		newBarrierManagerFn = origFn
-		seamMu.Unlock()
-	}()
-
-	err = srv.initBarrier()
-	require.NoError(t, err)
-	assert.Equal(t, quicbaasseal.SealMode("manual"), capturedCfg.Mode)
-	assert.Equal(t, 2, capturedCfg.Threshold)
-	assert.Equal(t, 3, capturedCfg.TotalShares)
-}
-
-func TestInitBarrier_RecoveryConfigPropagated(t *testing.T) {
-	cfg := createTestConfig(t)
-	t.Cleanup(func() { cleanupTestData(t, cfg) })
-	cfg.Seal.Enabled = true
-	cfg.Seal.Mode = "manual"
-	cfg.Seal.Threshold = 3
-	cfg.Seal.TotalShares = 5
-	cfg.Seal.RecoveryEnabled = true
-	cfg.Seal.RecoveryThreshold = 2
-	cfg.Seal.RecoveryTotal = 4
-
-	srv, err := NewServer(cfg)
-	require.NoError(t, err)
-
-	var capturedCfg *quicbaasseal.Config
-	seamMu.Lock()
-	origFn := newBarrierManagerFn
-	newBarrierManagerFn = func(cfg *quicbaasseal.Config, log *logger.Logger, dataDir string) (interfaces.BarrierManager, error) {
-		capturedCfg = cfg
-		return &mockSealManager{}, nil
-	}
-	seamMu.Unlock()
-	defer func() {
-		seamMu.Lock()
-		newBarrierManagerFn = origFn
-		seamMu.Unlock()
-	}()
-
-	err = srv.initBarrier()
-	require.NoError(t, err)
-	assert.True(t, capturedCfg.RecoveryKeysEnabled)
-	assert.Equal(t, 2, capturedCfg.RecoveryThreshold)
-	assert.Equal(t, 4, capturedCfg.RecoveryTotalKeys)
 }
 
 // =============================================================================
@@ -385,7 +169,7 @@ func TestInitializeCA_InitError_NotAlreadyInitialized(t *testing.T) {
 	origFn := newCAFn
 	newCAFn = func(_ *xkmsca.Params) (xkmsca.TrustedCA, error) {
 		return &mockCertificateAuthority{
-			loadErr: &dberrors.MessageError{Message: "load failed"},
+			loadErr: xkmsca.ErrCertificateNotFound, // an empty store: Init runs
 			initErr: &dberrors.MessageError{Message: "some other init error"},
 		}, nil
 	}
@@ -413,7 +197,7 @@ func TestInitializeCA_LoadError_InitAlsoFails(t *testing.T) {
 	origFn := newCAFn
 	newCAFn = func(_ *xkmsca.Params) (xkmsca.TrustedCA, error) {
 		return &mockCertificateAuthority{
-			loadErr: &dberrors.MessageError{Message: "load failed"},
+			loadErr: xkmsca.ErrCertificateNotFound, // an empty store: Init runs
 			initErr: &dberrors.MessageError{Message: "init also failed"},
 		}, nil
 	}
@@ -458,14 +242,16 @@ func TestInitializeCA_IssueCertificateError(t *testing.T) {
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 
-	mockCA := &mockCertificateAuthority{
-		issueCertErr: &dberrors.MessageError{Message: "cert issuance failed"},
-	}
-
+	// The real CA over the server's stores, so start-up loads it, whose
+	// certificate issuance fails.
 	seamMu.Lock()
 	origFn := newCAFn
-	newCAFn = func(_ *xkmsca.Params) (xkmsca.TrustedCA, error) {
-		return mockCA, nil
+	newCAFn = func(p *xkmsca.Params) (xkmsca.TrustedCA, error) {
+		inner, err := origFn(p)
+		if err != nil {
+			return nil, err
+		}
+		return issueFailingCA{TrustedCA: inner, err: &dberrors.MessageError{Message: "cert issuance failed"}}, nil
 	}
 	seamMu.Unlock()
 	defer func() {
@@ -477,6 +263,16 @@ func TestInitializeCA_IssueCertificateError(t *testing.T) {
 	err = srv.initializeCA()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "issue server TLS certificate")
+}
+
+// issueFailingCA is a CA whose certificate issuance fails.
+type issueFailingCA struct {
+	xkmsca.TrustedCA
+	err error
+}
+
+func (c issueFailingCA) IssueCertificate(context.Context, *xkmsca.CertificateRequest) (*xkmsca.IssuedCertificate, error) {
+	return nil, c.err
 }
 
 func TestInitializeCA_CustomKeysDir(t *testing.T) {
@@ -652,57 +448,6 @@ func (m *mockCertificateAuthority) CertStore() xkmscertstore.CertStore { return 
 // Configuration
 func (m *mockCertificateAuthority) Config() *xkmsca.Identity { return nil }
 func (m *mockCertificateAuthority) Identity() string         { return "mock-ca" }
-
-// mockSealManager implements interfaces.BarrierManager for testing.
-type mockSealManager struct{}
-
-func (m *mockSealManager) Status(_ context.Context) (interface{}, error) {
-	return nil, nil
-}
-
-func (m *mockSealManager) IsSealed() bool {
-	return false
-}
-
-func (m *mockSealManager) IsInitialized() bool {
-	return false
-}
-
-func (m *mockSealManager) Initialize(_ context.Context, _, _ int) (interface{}, error) {
-	return nil, nil
-}
-
-func (m *mockSealManager) Unseal(_ context.Context, _ []byte) (interface{}, error) {
-	return nil, nil
-}
-
-func (m *mockSealManager) Seal(_ context.Context) error {
-	return nil
-}
-
-func (m *mockSealManager) Rekey(_ context.Context, _, _ int) (interface{}, error) {
-	return nil, nil
-}
-
-func (m *mockSealManager) GenerateRecoveryKeys(_ context.Context, _, _ int) ([][]byte, error) {
-	return nil, nil
-}
-
-func (m *mockSealManager) DeleteRecoveryKeys(_ context.Context) error {
-	return nil
-}
-
-func (m *mockSealManager) GenerateRootToken(_ context.Context, _ string, _ [][]byte) (string, error) {
-	return "", nil
-}
-
-func (m *mockSealManager) RotateRootKey(_ context.Context) error {
-	return nil
-}
-
-func (m *mockSealManager) Close() error {
-	return nil
-}
 
 // =============================================================================
 // UpdateCA Tests

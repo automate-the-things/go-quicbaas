@@ -15,14 +15,13 @@ package fleet
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -30,6 +29,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
 
 // Runtime is the daemon-side agent runtime. It wraps pkg/orchestration
@@ -39,7 +39,7 @@ import (
 type Runtime struct {
 	mu               sync.RWMutex
 	backends         map[string]orchestration.AgentBackend
-	resolver         *SandboxResolver
+	resolver         *sandbox.Resolver
 	imageMap         map[string]string
 	imageRegistry    string
 	autoPull         bool
@@ -60,17 +60,35 @@ type Runtime struct {
 	// with. The workspace itself stays for the job's next session.
 	sessionWorkspaces sync.Map
 
+	// resuming tracks {sessionID -> *sessionResume}: the Resume at work on a
+	// session. resumed keeps the finished one for as long as the session is
+	// here, so a caller that lost the answer gets it again.
+	resuming sync.Map
+	resumed  sync.Map
+
 	// sessionContainers tracks {sessionID -> sessionContainer}: the container
 	// each session this daemon spawned runs in, and the tenant it belongs to.
 	// It is what ExecSession resolves a session to — the control plane names
 	// a session, never a container.
 	sessionContainers sync.Map
 
-	// workDir is the parent for <workDir>/sessions. Session records are
-	// persisted as plaintext JSON; at-rest confidentiality is provided by
-	// qrdb's StorageBarrier. Tenants needing cryptographic isolation may
-	// configure a dedicated per-tenant barrier.
+	// workDir is the parent for <workDir>/sessions, the node's persisted
+	// session records: sessionRecord entities read and written through a
+	// go-qrdb GenericDAO over go-qrdb's file storage engine (session_store.go).
 	workDir string
+
+	// sessionStoreMu guards sessionStore, opened on first use so a runtime
+	// whose work directory cannot hold it still spawns.
+	sessionStoreMu sync.Mutex
+	sessionStore   *sessionStore
+
+	// persistMu orders the write of a session's record against its removal
+	// once a report that its process is gone was taken (node_restart.go).
+	persistMu sync.Mutex
+
+	// lostSessions is what the last start found and has not reported yet.
+	lostSessionsMu sync.Mutex
+	lostSessions   lostSessions
 
 	// sessionTenants tracks {sessionID -> tenantID} so Close can decrement the
 	// ActiveSessions gauge against the same label series Spawn incremented.
@@ -241,26 +259,27 @@ func NewRuntime(cfg RuntimeConfig) (*Runtime, error) {
 		}
 	}
 
-	// Give every ACP backend the pooled-account resolver so a spawn naming
-	// AccountID / AccountAuto resolves against the tenant's central pool
-	// instead of failing with AccountResolverNotConfiguredError. This mirrors
-	// the orchestrator-side wiring in pkg/server/lifecycle_orchestration.go —
-	// which attaches by backend name — but attaches to EVERY ACP backend the
+	// Give every backend that can draw an account — ACP or codex exec — the
+	// pooled-account resolver so a spawn naming AccountID / AccountAuto
+	// resolves against the tenant's central pool instead of failing with
+	// AccountResolverNotConfiguredError. This mirrors the orchestrator-side
+	// wiring in pkg/server/lifecycle_account_backends.go —
+	// which attaches by backend name — but attaches to EVERY such backend the
 	// daemon serves: the daemon's own backend set is already the operator's
 	// choice, and a name list here would silently exclude a backend the
 	// control plane pools (the "claude-code" alias problem that wiring
 	// documents).
 	if cfg.AccountResolver != nil {
 		for _, b := range backends {
-			if acp, ok := b.(*orchestration.ACPBackend); ok {
-				acp.SetAccountResolver(cfg.AccountResolver)
+			if pooled, ok := b.(accountResolverSetter); ok {
+				pooled.SetAccountResolver(cfg.AccountResolver)
 			}
 		}
 	}
 
 	return &Runtime{
 		backends:         backends,
-		resolver:         NewSandboxResolver(cfg.SandboxPolicy, hasRT),
+		resolver:         sandbox.NewResolver(cfg.SandboxPolicy, hasRT),
 		imageMap:         cloneStringMap(cfg.ImageMap),
 		imageRegistry:    cfg.ImageRegistry,
 		autoPull:         cfg.AutoPull,
@@ -287,7 +306,8 @@ func (r *Runtime) SetEventForwarder(f *EventForwarder) {
 }
 
 // SetAccountResolver installs (or replaces) the pooled provider account
-// resolver on every ACP backend this runtime serves.
+// resolver on every backend this runtime serves that can draw an account,
+// ACP or codex exec.
 //
 // It exists for the same reason SetEventForwarder does: the resolver's
 // dependencies are the daemon's control-plane HTTP client and token source,
@@ -306,10 +326,16 @@ func (r *Runtime) SetAccountResolver(resolver orchestration.AccountResolver) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, b := range r.backends {
-		if acp, ok := b.(*orchestration.ACPBackend); ok {
-			acp.SetAccountResolver(resolver)
+		if pooled, ok := b.(accountResolverSetter); ok {
+			pooled.SetAccountResolver(resolver)
 		}
 	}
+}
+
+// accountResolverSetter is a backend that can draw a pooled provider account
+// at spawn: an ACP backend or the codex exec backend.
+type accountResolverSetter interface {
+	SetAccountResolver(orchestration.AccountResolver)
 }
 
 // rememberBackendForSession records which backend owns a session so that
@@ -339,6 +365,21 @@ func (r *Runtime) forgetSessionBackend(sessionID string) {
 // Spawn dispatches to the named backend after resolving the SandboxMode
 // against the active policy and the tenant override.
 func (r *Runtime) Spawn(ctx context.Context, tenantID string, tenantOverride *orchestration.SandboxPolicy, backendName string, req *orchestration.SpawnRequest) (*orchestration.Session, error) {
+	return r.startSession(ctx, tenantID, tenantOverride, backendName, req,
+		func(ctx context.Context, backend orchestration.AgentBackend) (*orchestration.Session, error) {
+			return backend.Spawn(ctx, req)
+		})
+}
+
+// startSession runs start, which puts a session's agent process up on the
+// named backend, between the checks and the bookkeeping every session of this
+// daemon has: its sandbox, workspace, signing relay, mounts and image before,
+// and its records after. Spawn and Resume differ in start alone.
+func (r *Runtime) startSession(
+	ctx context.Context, tenantID string, tenantOverride *orchestration.SandboxPolicy, backendName string,
+	req *orchestration.SpawnRequest,
+	start func(context.Context, orchestration.AgentBackend) (*orchestration.Session, error),
+) (*orchestration.Session, error) {
 	if req == nil {
 		return nil, &orchestration.InputValidationError{Field: "request", Message: "cannot be nil"}
 	}
@@ -417,7 +458,7 @@ func (r *Runtime) Spawn(ctx context.Context, tenantID string, tenantOverride *or
 	// the daemon knows the tenant, but only as an argument.
 	ctx = orchestration.ContextWithTenant(ctx, tenantID)
 
-	sess, spawnErr := backend.Spawn(ctx, req)
+	sess, spawnErr := start(ctx, backend)
 	if spawnErr != nil {
 		return nil, spawnErr
 	}
@@ -437,10 +478,6 @@ func (r *Runtime) Spawn(ctx context.Context, tenantID string, tenantOverride *or
 		r.sessionWorkspaces.Store(sess.ID, workspace)
 	}
 
-	// Remember the backend for this session so Prompt can tag outbound
-	// events with the correct producer when callers don't re-supply it.
-	r.rememberBackendForSession(sess.ID, backendName)
-
 	// Persist session state + increment metrics on success. Persistence
 	// errors are logged but not propagated: the backend has already claimed
 	// the session and returning an error here would orphan it.
@@ -448,12 +485,23 @@ func (r *Runtime) Spawn(ctx context.Context, tenantID string, tenantOverride *or
 		r.logger.Warnf("agent runtime: persist session %s: %v", sess.ID, persistErr)
 	}
 	SpawnsTotal.WithLabelValues(tenantID, backendName, sandboxLabel(req.Sandboxed)).Inc()
-	ActiveSessions.WithLabelValues(tenantID, backendName).Inc()
-	r.sessionTenantsMu.Lock()
-	r.sessionTenants[sess.ID] = tenantID
-	r.sessionTenantsMu.Unlock()
+	r.recordSessionOwner(tenantID, backendName, sess.ID)
 
 	return sess, nil
+}
+
+// recordSessionOwner records the tenant and the backend of a session this
+// daemon holds. Prompt names both on the events it forwards, and Close takes
+// the session out of the gauge it is counted in here, once.
+func (r *Runtime) recordSessionOwner(tenantID, backendName, sessionID string) {
+	r.rememberBackendForSession(sessionID, backendName)
+	r.sessionTenantsMu.Lock()
+	_, counted := r.sessionTenants[sessionID]
+	r.sessionTenants[sessionID] = tenantID
+	r.sessionTenantsMu.Unlock()
+	if !counted {
+		ActiveSessions.WithLabelValues(tenantID, backendName).Inc()
+	}
 }
 
 // sessionContainer is the container a spawned session runs in.
@@ -622,10 +670,17 @@ func (r *Runtime) Prompt(ctx context.Context, backendName string, req *orchestra
 		return nil, &SentinelDetailError{Sentinel: ErrRuntimeUnknownBackend, Detail: fmt.Sprintf("%q", backendName)}
 	}
 
+	// The control plane says where the session's log ends, and has recorded
+	// the prompt there itself: the events of this turn go after it.
+	logged := req != nil && req.LogEnd > 0
+	if r.eventForwarder != nil && logged {
+		r.eventForwarder.StartAfter(req.SessionID, req.LogEnd)
+	}
+
 	// Record a PromptSubmitted event up front so attachers see the prompt
 	// even when the backend call fails. Tenant is the session's recorded
 	// tenant from Spawn; we fall back to "" when the session is unknown.
-	if r.eventForwarder != nil && req != nil && req.Prompt != "" {
+	if r.eventForwarder != nil && req != nil && req.Prompt != "" && !logged {
 		r.sessionTenantsMu.Lock()
 		tenantID := r.sessionTenants[req.SessionID]
 		r.sessionTenantsMu.Unlock()
@@ -644,21 +699,37 @@ func (r *Runtime) Prompt(ctx context.Context, backendName string, req *orchestra
 
 	// Install a callback that forwards every backend-emitted event to the
 	// control plane. Wrap any caller-supplied callback so both paths see events.
+	// textForwarded is set once the session's log gets assistant text this way:
+	// the control plane refuses an event that names no tenant, and files one
+	// that names another session elsewhere.
+	var textForwarded atomic.Bool
 	if r.eventForwarder != nil {
 		r.sessionTenantsMu.Lock()
 		tenantID := r.sessionTenants[req.SessionID]
 		r.sessionTenantsMu.Unlock()
 		forwardCB := r.eventForwarder.CallbackFor(tenantID, backendName)
 		existing := req.EventCallback
+		sessionID := req.SessionID
 		req.EventCallback = func(ev *orchestration.SessionEvent) {
 			forwardCB(ev)
+			if ev != nil && ev.TenantID != "" && ev.SessionID == sessionID &&
+				ev.AssistantChunk != nil && ev.AssistantChunk.Text != "" {
+				textForwarded.Store(true)
+			}
 			if existing != nil {
 				existing(ev)
 			}
 		}
 	}
 
-	return backend.Prompt(ctx, req)
+	resp, err := backend.Prompt(ctx, req)
+	if r.eventForwarder != nil && logged {
+		r.eventForwarder.Flush(ctx, req.SessionID)
+	}
+	if resp != nil {
+		resp.TextForwarded = textForwarded.Load()
+	}
+	return resp, err
 }
 
 // Infer runs a stateless prompt against the named backend without creating a
@@ -770,6 +841,7 @@ func (r *Runtime) Close(ctx context.Context, backendName, sessionID string) erro
 	// answer, reported below.
 	r.forgetSessionBackend(sessionID)
 	r.removePersistedSession(sessionID)
+	r.resumed.Delete(sessionID)
 	err := backend.Close(ctx, sessionID)
 	// The spec directory goes whether or not the backend's teardown did: it
 	// holds the forge token, and the session it was written for is one the
@@ -808,7 +880,7 @@ func (r *Runtime) Close(ctx context.Context, backendName, sessionID string) erro
 // cannot list them or the listing failed. Nil means "not reported", which the
 // control plane reads as unknown rather than as a host with no images.
 func (r *Runtime) Images(ctx context.Context) []string {
-	lister, ok := r.containerRuntime.(orchestration.ImageLister)
+	lister, ok := orchestration.RuntimeAs[orchestration.ImageLister](r.containerRuntime)
 	if !ok {
 		return nil
 	}
@@ -822,7 +894,7 @@ func (r *Runtime) Images(ctx context.Context) []string {
 	return images
 }
 
-func (r *Runtime) SandboxResolver() *SandboxResolver {
+func (r *Runtime) SandboxResolver() *sandbox.Resolver {
 	return r.resolver
 }
 
@@ -928,7 +1000,7 @@ func (r *Runtime) ensureImage(ctx context.Context, image string) error {
 	if r.containerRuntime == nil {
 		return nil
 	}
-	if inspector, ok := r.containerRuntime.(imageInspector); ok {
+	if inspector, ok := orchestration.RuntimeAs[imageInspector](r.containerRuntime); ok {
 		_, err := inspector.InspectImage(ctx, image)
 		if err == nil {
 			return nil
@@ -961,11 +1033,64 @@ func (r *Runtime) SweepOrphanContainers(ctx context.Context) (orchestration.Cont
 	if r.containerRuntime == nil || r.workDir == "" {
 		return orchestration.ContainerSweep{}, nil
 	}
-	sweeper, ok := r.containerRuntime.(orchestration.ContainerOwnerSweeper)
+	sweeper, ok := orchestration.RuntimeAs[orchestration.ContainerOwnerSweeper](r.containerRuntime)
 	if !ok {
 		return orchestration.ContainerSweep{}, nil
 	}
-	return sweeper.SweepOwned(ctx, r.workDir)
+	sweep, err := sweeper.SweepOwned(ctx, r.workDir)
+	if err != nil {
+		return sweep, err
+	}
+	// The volumes the swept containers held were recovered from the staging
+	// dir's state file; release them now their containers are gone. What
+	// fails stays pending and reserved, and is retried before the next
+	// launch. Without a sweeper they stay reserved, which is the safe failure.
+	if rel, ok := orchestration.RuntimeAs[orchestration.RecoveredVolumeReleaser](r.containerRuntime); ok {
+		if rerr := rel.ReleaseRecovered(ctx); rerr != nil {
+			r.logger.Warnf("fleet volumes: release volumes of swept containers: %v", rerr)
+		}
+	}
+	return sweep, nil
+}
+
+// legacyContainerSweepTimeout bounds each legacy owner's sweep, so an
+// engine that hangs cannot hold up startup.
+const legacyContainerSweepTimeout = 30 * time.Second
+
+// SweepLegacyContainers removes, once at startup, the containers an earlier
+// quicbaasd left under each of owners (Config.LegacyContainerOwners), and
+// reports the sweeps that ran. Each owner is claimed by its exact label
+// value. A blank owner, or this daemon's own work dir (SweepOrphanContainers
+// already swept it), is skipped. It is best effort: these containers are
+// not this daemon's, so a sweep that fails is logged and the next owner is
+// tried; startup never fails on it.
+func (r *Runtime) SweepLegacyContainers(ctx context.Context, owners []string) []orchestration.ContainerSweep {
+	if r.containerRuntime == nil || len(owners) == 0 {
+		return nil
+	}
+	sweeper, ok := orchestration.RuntimeAs[orchestration.ContainerOwnerSweeper](r.containerRuntime)
+	if !ok {
+		return nil
+	}
+	own := strings.TrimSpace(r.workDir)
+	var sweeps []orchestration.ContainerSweep
+	for _, owner := range owners {
+		if strings.TrimSpace(owner) == "" || strings.TrimSpace(owner) == own {
+			continue
+		}
+		sweepCtx, cancel := context.WithTimeout(ctx, legacyContainerSweepTimeout)
+		sweep, err := sweeper.SweepOwned(sweepCtx, owner)
+		cancel()
+		if err != nil {
+			r.logger.Warnf("fleet node daemon: leftover containers of earlier owner %q not removed: %v", owner, err)
+			continue
+		}
+		if len(sweep.Removed) > 0 {
+			r.logger.Infof("fleet node daemon: removed %d container(s) an earlier quicbaasd left under owner %q", len(sweep.Removed), owner)
+		}
+		sweeps = append(sweeps, sweep)
+	}
+	return sweeps
 }
 
 // ContainerReaper returns the running reaper for this daemon's sandbox
@@ -977,17 +1102,86 @@ func (r *Runtime) ContainerReaper(grace time.Duration) (*orchestration.Container
 	if r.containerRuntime == nil || r.workDir == "" {
 		return nil, nil
 	}
-	lister, ok := r.containerRuntime.(orchestration.OwnedContainerLister)
+	lister, ok := orchestration.RuntimeAs[orchestration.OwnedContainerLister](r.containerRuntime)
 	if !ok {
 		return nil, nil
 	}
 	return orchestration.NewContainerReaper(orchestration.ContainerReaperConfig{
-		Runtime: lister,
+		Runtime: &ownedListerVia{OwnedContainerLister: lister, rt: r.containerRuntime, logger: r.logger},
 		Owner:   r.workDir,
 		Live:    r.HoldsSession,
 		Grace:   grace,
 		Logger:  r.logger,
 	})
+}
+
+// ownedListerVia lists through the runtime that can, removes through the
+// outermost runtime: a VolumeRuntime wrapping the lister then still releases
+// a reaped container's volumes. The listing gives full container IDs while
+// an interactive launch files its volumes under the container's name, so
+// Remove also releases the volumes filed under the name it last listed for
+// the ID.
+type ownedListerVia struct {
+	orchestration.OwnedContainerLister
+	rt     orchestration.ContainerRuntime
+	logger interfaces.Logger
+
+	mu    sync.Mutex
+	names map[string]string // container ID -> name, from the last listing
+}
+
+// ListOwned first retries the volume releases that failed earlier, then lists
+// through the inner lister and remembers each container's name. A container
+// whose volumes failed to release is gone from the list, so the retry cannot
+// hang off it: it runs on every reaper pass instead. When the runtime
+// reconciles volumes, the listing goes through it, so the volumes of a
+// container gone before any pass listed it (an interactive container removed
+// by --rm) are released too.
+func (o *ownedListerVia) ListOwned(ctx context.Context, owner string) ([]orchestration.OwnedContainer, error) {
+	if p, ok := orchestration.RuntimeAs[orchestration.PendingVolumeReleaser](o.rt); ok {
+		if err := p.RetryPendingReleases(ctx); err != nil && o.logger != nil {
+			o.logger.Warnf("fleet reaper: retry volume releases: %v", err)
+		}
+	}
+	var cs []orchestration.OwnedContainer
+	var err error
+	if rc, ok := orchestration.RuntimeAs[orchestration.ContainerVolumeReconciler](o.rt); ok {
+		cs, err = rc.ReconcileVolumes(ctx, owner, o.OwnedContainerLister)
+	} else {
+		cs, err = o.OwnedContainerLister.ListOwned(ctx, owner)
+	}
+	if err != nil {
+		return cs, err
+	}
+	names := make(map[string]string, len(cs))
+	for _, c := range cs {
+		names[c.ID] = c.Name
+	}
+	o.mu.Lock()
+	o.names = names
+	o.mu.Unlock()
+	return cs, nil
+}
+
+// Remove removes the container through the outermost runtime, then releases
+// the volumes filed under its listed name when that differs from its ID.
+func (o *ownedListerVia) Remove(ctx context.Context, containerID string) error {
+	err := o.rt.Remove(ctx, containerID)
+	var notFound *orchestration.ContainerNotFoundError
+	if err != nil && !errors.As(err, &notFound) {
+		return err
+	}
+	o.mu.Lock()
+	name := o.names[containerID]
+	o.mu.Unlock()
+	if name != "" && name != containerID {
+		if rel, ok := orchestration.RuntimeAs[orchestration.ContainerVolumeReleaser](o.rt); ok {
+			if rerr := rel.ReleaseContainer(ctx, name); rerr != nil {
+				return rerr
+			}
+		}
+	}
+	return err
 }
 
 // HoldsSession reports whether any backend this daemon serves holds a live
@@ -1046,48 +1240,19 @@ func (r *Runtime) RemoveWorkspace(tenantID string, ws *orchestration.SessionWork
 	return r.workspaces.RemoveSessionWorkspace(ws.TenantID, ws.ProjectID, ws.Key)
 }
 
-// LoadPersistedSessions reads every session record under <workDir>/sessions
-// and returns the decoded entries. Records that cannot be decoded are moved to
-// "<name>.corrupt" and surfaced via PersistedSessionCorruptError so an
-// operator can investigate; the scan continues with the remaining records.
+// LoadPersistedSessions returns every session record this node persisted.
+// It is a no-op when the runtime has no WorkDir. When a record cannot be
+// read it returns the readable records with *PersistSessionDecodeError, so
+// the caller learns the records are not all there.
 func (r *Runtime) LoadPersistedSessions(ctx context.Context) ([]PersistedSession, error) {
 	if r.workDir == "" {
 		return nil, nil
 	}
-	dir := filepath.Join(r.workDir, "sessions")
-	entries, err := os.ReadDir(dir)
+	store, err := r.sessionRecords()
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, &PersistSessionIOError{Op: "read-dir", Path: dir, Err: err}
+		return nil, err
 	}
-	var out []PersistedSession
-	var corruptCount int
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if !strings.HasSuffix(name, ".json") {
-			continue
-		}
-		path := filepath.Join(dir, name)
-		sess, loadErr := r.loadSessionFile(path)
-		if loadErr != nil {
-			corruptCount++
-			r.logger.Warnf("agent runtime: load session %q: %v; moving to .corrupt", path, loadErr)
-			if mvErr := os.Rename(path, path+".corrupt"); mvErr != nil {
-				r.logger.Errorf("agent runtime: rename corrupt session %q: %v", path, mvErr)
-			}
-			continue
-		}
-		out = append(out, sess)
-	}
-	if corruptCount > 0 {
-		return out, &PersistedSessionCorruptError{Count: corruptCount}
-	}
-	return out, nil
+	return store.list(ctx)
 }
 
 // PersistedSession is a minimal, on-disk-safe record of a live session.
@@ -1118,14 +1283,29 @@ func (r *Runtime) imageFor(backendName string) (string, bool) {
 	return qualifyImage(img, r.imageRegistry), true
 }
 
-// persistSession serializes a PersistedSession and writes it to disk under
-// <workDir>/sessions/<session_id>.json. At-rest confidentiality is provided
-// by qrdb's StorageBarrier; no application-level encryption is applied here.
+// sessionRecords returns the node's session store, opening it under
+// <workDir>/sessions on first use. A failed open is not cached, so a later
+// call retries it.
+func (r *Runtime) sessionRecords() (*sessionStore, error) {
+	r.sessionStoreMu.Lock()
+	defer r.sessionStoreMu.Unlock()
+	if r.sessionStore != nil {
+		return r.sessionStore, nil
+	}
+	store, err := openSessionStore(filepath.Join(r.workDir, "sessions"))
+	if err != nil {
+		return nil, err
+	}
+	r.sessionStore = store
+	return store, nil
+}
+
+// persistSession records sess in the node's session store.
 func (r *Runtime) persistSession(tenantID, backendName string, sess *orchestration.Session) error {
 	if r.workDir == "" || sess == nil || sess.ID == "" {
 		return nil
 	}
-	record := PersistedSession{
+	record := &sessionRecord{
 		SessionID:     sess.ID,
 		TenantID:      tenantID,
 		Backend:       backendName,
@@ -1135,75 +1315,28 @@ func (r *Runtime) persistSession(tenantID, backendName string, sess *orchestrati
 	if record.CreatedAt.IsZero() {
 		record.CreatedAt = time.Now()
 	}
-	payload, err := json.Marshal(record)
+	store, err := r.sessionRecords()
 	if err != nil {
-		return &PersistSessionEncodeError{SessionID: sess.ID, Err: err}
+		return err
 	}
-	dir := filepath.Join(r.workDir, "sessions")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return &PersistSessionIOError{Op: "mkdir", Path: dir, Err: err}
-	}
-	path := filepath.Join(dir, sess.ID+".json")
-	return writeAtomic(path, payload)
+	r.persistMu.Lock()
+	defer r.persistMu.Unlock()
+	return store.put(context.Background(), record)
 }
 
-// removePersistedSession deletes the persisted record for a session.
-// Missing files are ignored.
+// removePersistedSession deletes the persisted record for a session. A
+// failure is logged: Close has already ended the session.
 func (r *Runtime) removePersistedSession(sessionID string) {
 	if r.workDir == "" || sessionID == "" {
 		return
 	}
-	path := filepath.Join(r.workDir, "sessions", sessionID+".json")
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		r.logger.Warnf("agent runtime: remove persisted session %q: %v", path, err)
+	store, err := r.sessionRecords()
+	if err == nil {
+		err = store.remove(context.Background(), sessionID)
 	}
-}
-
-// loadSessionFile decodes a plaintext JSON session record.
-func (r *Runtime) loadSessionFile(path string) (PersistedSession, error) {
-	raw, err := os.ReadFile(path)
 	if err != nil {
-		return PersistedSession{}, &PersistSessionIOError{Op: "read", Path: path, Err: err}
+		r.logger.Warnf("agent runtime: remove persisted session %q: %v", sessionID, err)
 	}
-	if len(raw) == 0 {
-		return PersistedSession{}, &PersistSessionDecodeError{Path: path, Err: errors.New("empty file")}
-	}
-	var rec PersistedSession
-	if uErr := json.Unmarshal(raw, &rec); uErr != nil {
-		return PersistedSession{}, &PersistSessionDecodeError{Path: path, Err: uErr}
-	}
-	return rec, nil
-}
-
-// writeAtomic writes data to path via a rename from a sibling temp file so
-// readers never observe a half-written record.
-func writeAtomic(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp.*")
-	if err != nil {
-		return &PersistSessionIOError{Op: "temp-create", Path: path, Err: err}
-	}
-	tmpPath := tmp.Name()
-	// Best-effort cleanup on any pre-rename error path.
-	cleanup := func() { _ = os.Remove(tmpPath) }
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return &PersistSessionIOError{Op: "temp-write", Path: path, Err: err}
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return &PersistSessionIOError{Op: "chmod", Path: path, Err: err}
-	}
-	if err := tmp.Close(); err != nil {
-		cleanup()
-		return &PersistSessionIOError{Op: "temp-close", Path: path, Err: err}
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		cleanup()
-		return &PersistSessionIOError{Op: "rename", Path: path, Err: err}
-	}
-	return nil
 }
 
 // qualifyImage prefixes an image reference with registry when the image
@@ -1269,21 +1402,7 @@ func (e *PersistSessionIOError) Error() string {
 // Unwrap supports errors.Is/As traversal.
 func (e *PersistSessionIOError) Unwrap() error { return e.Err }
 
-// PersistSessionEncodeError wraps a JSON marshal failure.
-type PersistSessionEncodeError struct {
-	SessionID string
-	Err       error
-}
-
-// Error implements the error interface.
-func (e *PersistSessionEncodeError) Error() string {
-	return "agent: persist session encode " + e.SessionID + ": " + e.Err.Error()
-}
-
-// Unwrap supports errors.Is/As traversal.
-func (e *PersistSessionEncodeError) Unwrap() error { return e.Err }
-
-// PersistSessionDecodeError wraps a JSON unmarshal or plaintext-parse failure.
+// PersistSessionDecodeError wraps a failure to read the persisted session records.
 type PersistSessionDecodeError struct {
 	Path string
 	Err  error
@@ -1296,15 +1415,3 @@ func (e *PersistSessionDecodeError) Error() string {
 
 // Unwrap supports errors.Is/As traversal.
 func (e *PersistSessionDecodeError) Unwrap() error { return e.Err }
-
-// PersistedSessionCorruptError signals that one or more records on disk
-// could not be decoded and have been renamed to ".corrupt". Returned
-// alongside the successfully-decoded records so startup can continue.
-type PersistedSessionCorruptError struct {
-	Count int
-}
-
-// Error implements the error interface.
-func (e *PersistedSessionCorruptError) Error() string {
-	return fmt.Sprintf("agent: %d persisted session(s) unreadable; moved to .corrupt", e.Count)
-}

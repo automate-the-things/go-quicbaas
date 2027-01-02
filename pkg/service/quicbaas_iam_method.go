@@ -566,7 +566,7 @@ func (w *iamServiceWrapper) ReconcileBuiltInRoles(ctx context.Context, req *IAMR
 	return &IAMReconcileRolesResponse{
 		TenantID:  report.TenantID,
 		Roles:     report.Roles,
-		Changed:   report.Changed(),
+		Changed:   iam.RoleReconcileChanged(report),
 		Timestamp: time.Now(),
 	}, nil
 }
@@ -615,6 +615,8 @@ func (w *iamServiceWrapper) RegisterApp(ctx context.Context, req *RegisterAppReq
 		TokenEndpointAuthMethod: req.TokenEndpointAuthMethod,
 		ResponseTypes:           req.ResponseTypes,
 		ResourcePrefix:          req.ResourcePrefix,
+		JWKSURI:                 req.JWKSURI,
+		JWKS:                    req.JWKS,
 	}
 
 	tenantID, err := tenantctx.Target(ctx, "iam.RegisterApp", req.TenantID)

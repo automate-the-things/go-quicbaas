@@ -16,18 +16,21 @@
 package rest
 
 import (
+	"encoding/base64"
+
+	"github.com/stretchr/testify/require"
+
 	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
-
-	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -333,6 +336,26 @@ func TestHandleCryptoSign(t *testing.T) {
 			expectedStatus: http.StatusOK,
 		},
 		{
+			name:    "sign passes RSA-PSS padding through",
+			keyName: "test-key",
+			body: map[string]interface{}{
+				"message":         []byte("message-to-sign"),
+				"hash_algorithm":  "SHA256",
+				"padding":         "PSS",
+				"pss_salt_length": 32,
+				"mgf1_hash":       "SHA256",
+			},
+			setupMock: func(m *testutil.MockQuicBaaS) {
+				m.On("Sign", mock.Anything, mock.MatchedBy(func(req *service.SignRequest) bool {
+					return req.Padding == service.SignaturePaddingPSS && req.PSSSaltLength == 32 && req.MGF1Hash == "SHA256"
+				})).Return(&service.SignResponse{
+					Signature:  []byte("signature-data"),
+					KeyVersion: 1,
+				}, nil).Once()
+			},
+			expectedStatus: http.StatusOK,
+		},
+		{
 			name:           "missing key name",
 			keyName:        "",
 			body:           map[string]interface{}{"message": []byte("message-to-sign")},
@@ -396,6 +419,59 @@ func TestHandleCryptoSign(t *testing.T) {
 			mockService.AssertExpectations(t)
 		})
 	}
+}
+
+// cryptoOnlyQuicBaaS exposes Sign only through Crypto(), as the real
+// service.QuicBaaS does: the embedded interface promotes no Sign method.
+type cryptoOnlyQuicBaaS struct {
+	service.QuicBaaS
+	crypto service.CryptoService
+}
+
+func (c cryptoOnlyQuicBaaS) Crypto() service.CryptoService { return c.crypto }
+
+// TestHandleCryptoSign_UsesCryptoService proves the sign handler reaches
+// Sign through Crypto(), and answers 503 when no crypto service is wired.
+func TestHandleCryptoSign_UsesCryptoService(t *testing.T) {
+	newReq := func() *http.Request {
+		body, _ := json.Marshal(map[string]interface{}{
+			"message":        []byte("message-to-sign"),
+			"hash_algorithm": "SHA256",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/crypto/sign/test-key", bytes.NewReader(body))
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("name", "test-key")
+		return req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+	}
+
+	t.Run("signs through Crypto()", func(t *testing.T) {
+		server, mockService, cleanup := setupMockServer(t)
+		defer cleanup()
+		mockService.On("Sign", mock.Anything, mock.Anything).Return(&service.SignResponse{
+			Signature:  []byte("signature-data"),
+			KeyVersion: 1,
+		}, nil).Once()
+		server.service = cryptoOnlyQuicBaaS{QuicBaaS: mockService, crypto: mockService}
+
+		w := httptest.NewRecorder()
+		server.HandleCryptoSign(w, newReq())
+
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		assert.Contains(t, w.Body.String(), base64.StdEncoding.EncodeToString([]byte("signature-data")))
+		mockService.AssertExpectations(t)
+	})
+
+	t.Run("no crypto service is 503", func(t *testing.T) {
+		server, mockService, cleanup := setupMockServer(t)
+		defer cleanup()
+		server.service = cryptoOnlyQuicBaaS{QuicBaaS: mockService}
+
+		w := httptest.NewRecorder()
+		server.HandleCryptoSign(w, newReq())
+
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+		mockService.AssertNotCalled(t, "Sign", mock.Anything, mock.Anything)
+	})
 }
 
 func TestHandleCryptoVerify(t *testing.T) {
@@ -722,11 +798,13 @@ func TestHandleCryptoDataKey(t *testing.T) {
 				},
 			},
 			setupMock: func(m *testutil.MockQuicBaaS) {
-				mockKMSMgr := &MockKMSManager{}
-				mockKMSMgr.On("GenerateDataKey", mock.Anything, mock.MatchedBy(func(attrs *xkmssdk.KeyAttributes) bool {
-					return attrs.CN == "test-key"
-				}), 32).Return([]byte("plaintext-key"), []byte("wrapped-key"), nil).Once()
-				m.On("KMSManager").Return(mockKMSMgr)
+				m.On("GenerateDataKey", mock.Anything, &service.GenerateDataKeyRequest{KeyID: "test-key", KeySizeBytes: 32}).
+					Return(&service.GenerateDataKeyResponse{
+						KeyID:          "test-key",
+						Plaintext:      []byte("plaintext-key"),
+						CiphertextBlob: []byte("wrapped-key"),
+						Timestamp:      time.Now(),
+					}, nil).Once()
 			},
 			expectedStatus: http.StatusOK,
 		},
@@ -749,13 +827,11 @@ func TestHandleCryptoDataKey(t *testing.T) {
 			keyName: "test-key",
 			body:    map[string]interface{}{},
 			setupMock: func(m *testutil.MockQuicBaaS) {
-				mockKMSMgr := &MockKMSManager{}
-				mockKMSMgr.On("GenerateDataKey", mock.Anything, mock.Anything, mock.Anything).Return(nil, nil, &errors.QBError{
+				m.On("GenerateDataKey", mock.Anything, mock.Anything).Return(nil, &errors.QBError{
 					Code: errors.ErrInternal,
 					Op:   "GenerateDataKey",
 					Err:  assert.AnError,
 				}).Once()
-				m.On("KMSManager").Return(mockKMSMgr)
 			},
 			expectedStatus: http.StatusInternalServerError,
 		},

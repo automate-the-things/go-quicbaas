@@ -26,7 +26,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
-	quicbaasseal "github.com/jeremyhahn/go-quicbaas/pkg/seal"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -51,8 +50,6 @@ func saveAndRestoreLifecycleSeams(t *testing.T) {
 
 	seamMu.Lock()
 	origInitializeCAFn := initializeCAFn
-	origNewBarrierManagerFn := newBarrierManagerFn
-	origInitSealManagerFn := initSealManagerFn
 	origNewCacheManagerFn := newCacheManagerFn
 	origInitIAMComponentsFn := initIAMComponentsFn
 	origPushServiceStartFn := pushServiceStartFn
@@ -64,8 +61,6 @@ func saveAndRestoreLifecycleSeams(t *testing.T) {
 	t.Cleanup(func() {
 		seamMu.Lock()
 		initializeCAFn = origInitializeCAFn
-		newBarrierManagerFn = origNewBarrierManagerFn
-		initSealManagerFn = origInitSealManagerFn
 		newCacheManagerFn = origNewCacheManagerFn
 		initIAMComponentsFn = origInitIAMComponentsFn
 		pushServiceStartFn = origPushServiceStartFn
@@ -125,26 +120,8 @@ func TestLC_RegisterOllamaService_NoopDoesNotPanic(t *testing.T) {
 }
 
 // =============================================================================
-// server.go: SetBarrierManager, GetRaftNode, TriggerShutdown
+// server.go: GetRaftNode, TriggerShutdown
 // =============================================================================
-
-func TestLC_SetSealManager(t *testing.T) {
-	t.Run("sets and retrieves seal manager", func(t *testing.T) {
-		srv := withTempServer(t)
-		assert.Nil(t, srv.GetBarrierManager())
-
-		// Reuse the mockSealManager from new_methods_test.go (same package, no build tag)
-		mock := &mockSealManager{}
-		srv.SetBarrierManager(mock)
-		assert.Equal(t, mock, srv.GetBarrierManager())
-	})
-
-	t.Run("sets nil seal manager", func(t *testing.T) {
-		srv := withTempServer(t)
-		srv.SetBarrierManager(nil)
-		assert.Nil(t, srv.GetBarrierManager())
-	})
-}
 
 func TestLC_GetRaftNode_NilBeforeInit(t *testing.T) {
 	t.Parallel()
@@ -182,21 +159,6 @@ func TestLC_ValidateFIPSMode_NoError(t *testing.T) {
 	// validateFIPSMode should not fail even if FIPS is not compiled in
 	err := validateFIPSMode(log)
 	assert.NoError(t, err)
-}
-
-// =============================================================================
-// lifecycle.go: defaultNewBarrierManager
-// =============================================================================
-
-func TestLC_DefaultNewSealManager_ReturnsManager(t *testing.T) {
-	t.Parallel()
-	log := mustCreateLogger()
-	sealCfg := &quicbaasseal.Config{
-		Mode: quicbaasseal.SealModeAuto,
-	}
-	mgr, err := defaultNewBarrierManager(sealCfg, log, t.TempDir())
-	assert.NoError(t, err)
-	assert.NotNil(t, mgr)
 }
 
 // =============================================================================
@@ -289,10 +251,10 @@ func TestLC_StartKMS_Disabled(t *testing.T) {
 
 // TestLC_StartSecrets_Disabled verifies that startSecrets is always-on: even when
 // Secrets.Enabled is false in config, the secrets manager is initialized because
-// the operator decision (2026-04-22) is "if compiled in, it's enabled".
+// the rule is "if compiled in, it's enabled".
 func TestLC_StartSecrets_Disabled(t *testing.T) {
 	t.Parallel()
-	srv := withTempServer(t)
+	srv := withSecretsTestNode(t, withTempServer(t))
 	srv.config.Secrets.Enabled = false
 	assert.NoError(t, srv.startSecrets())
 	// always-on: manager is initialized regardless of the config flag
@@ -301,7 +263,7 @@ func TestLC_StartSecrets_Disabled(t *testing.T) {
 
 func TestLC_StartSecrets_Enabled(t *testing.T) {
 	t.Parallel()
-	srv := withTempServer(t)
+	srv := withSecretsTestNode(t, withTempServer(t))
 	srv.config.Secrets.Enabled = true
 	assert.NoError(t, srv.startSecrets())
 	assert.NotNil(t, srv.secretsManager)
@@ -401,7 +363,7 @@ func TestLC_StartMessaging_WithService(t *testing.T) {
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	// Create service first (messaging needs it)
 	require.NoError(t, srv.startService())
@@ -442,7 +404,7 @@ func TestLC_StartService_StandaloneMemory(t *testing.T) {
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.startService()
 	assert.NoError(t, err)
@@ -464,7 +426,7 @@ func TestLC_StartService_InvalidMode(t *testing.T) {
 	// Phase E: startService requires a real qrdb node. An unrecognised mode
 	// string is treated as standalone for node construction purposes.
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.startService()
 	assert.NoError(t, err, "bogus mode string is now accepted by the service builder")
@@ -487,7 +449,7 @@ func TestLC_StartService_WithCacheEnabled(t *testing.T) {
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.startService()
 	assert.NoError(t, err)
@@ -552,7 +514,7 @@ func TestLC_StartDatabases_WithService(t *testing.T) {
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	require.NoError(t, srv.startService())
 	require.NotNil(t, srv.quicBaaSService)
@@ -577,51 +539,12 @@ func TestLC_StartDatabases_DefaultDataDir(t *testing.T) {
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	require.NoError(t, srv.startService())
 
 	err = srv.startDatabases()
 	assert.NoError(t, err)
-}
-
-// =============================================================================
-// lifecycle.go: initBarrier
-// =============================================================================
-
-func TestLC_InitBarrier_Disabled(t *testing.T) {
-	t.Parallel()
-	srv := withTempServer(t)
-	srv.config.Seal.Enabled = false
-	assert.NoError(t, srv.initBarrier())
-	assert.Nil(t, srv.barrierManager)
-}
-
-func TestLC_InitBarrier_Enabled(t *testing.T) {
-	saveAndRestoreLifecycleSeams(t)
-
-	srv := withTempServer(t)
-	srv.config.Seal.Enabled = true
-	srv.config.Seal.Mode = "auto"
-	srv.config.Storage.DataDir = t.TempDir()
-
-	err := srv.initBarrier()
-	assert.NoError(t, err)
-	assert.NotNil(t, srv.barrierManager)
-}
-
-func TestLC_InitBarrier_CustomBarrierDir(t *testing.T) {
-	saveAndRestoreLifecycleSeams(t)
-
-	srv := withTempServer(t)
-	srv.config.Seal.Enabled = true
-	srv.config.Seal.Mode = "auto"
-	srv.config.Seal.BarrierDir = filepath.Join(t.TempDir(), "custom-barrier")
-	srv.config.Storage.DataDir = t.TempDir()
-
-	err := srv.initBarrier()
-	assert.NoError(t, err)
-	assert.NotNil(t, srv.barrierManager)
 }
 
 // =============================================================================
@@ -772,7 +695,7 @@ func TestLC_StartBackupManager_CustomWorkDir(t *testing.T) {
 	assert.NotNil(t, srv.backupManager)
 
 	// Verify work directory was created
-	_, statErr := os.Stat(filepath.Join(workDir, "storage"))
+	_, statErr := os.Stat(workDir)
 	assert.NoError(t, statErr)
 
 	require.NoError(t, srv.stopBackupManager())
@@ -817,7 +740,7 @@ func TestLC_StartBackupManager_UnknownCompressionDefaultsZstd(t *testing.T) {
 	srv := withTempServer(t)
 	srv.config.Backup.Enabled = true
 	srv.config.Backup.DefaultCompression = "unknown-algo"
-	srv.config.Backup.DefaultEncryption = "unknown-enc" // defaults to none
+	srv.config.Backup.DefaultEncryption = "none"
 	srv.config.Storage.DataDir = t.TempDir()
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
@@ -966,7 +889,7 @@ func TestLC_StartService_WithScheduler(t *testing.T) {
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.startService()
 	assert.NoError(t, err)
@@ -1031,7 +954,7 @@ func TestLC_StartMessaging_WithBufferConfig(t *testing.T) {
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	require.NoError(t, srv.startService())
 	require.NotNil(t, srv.quicBaaSService)
@@ -1060,7 +983,7 @@ func TestLC_StartService_WithVectorEnabled(t *testing.T) {
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.startService()
 	assert.NoError(t, err)
@@ -1082,7 +1005,7 @@ func TestLC_StartService_WithTimeSeriesEnabled(t *testing.T) {
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.startService()
 	assert.NoError(t, err)

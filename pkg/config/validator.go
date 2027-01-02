@@ -14,6 +14,9 @@
 package config
 
 import (
+	"bytes"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -25,6 +28,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	xkmsresolver "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/trust/resolver"
@@ -127,6 +132,22 @@ func (v *Validator) Validate(cfg *Config) error {
 		return api.NewNilConfigError("config.Validator.Validate")
 	}
 
+	// Each call reports the configuration it is given: errors recorded by
+	// an earlier call on this validator are dropped, so they neither reach
+	// this result nor stop the sections below from being checked.
+	v.errors = make(ValidationErrors, 0)
+
+	// The bootstrap block is checked first, and a refusal returns before
+	// any other section: validateStorage creates directories and probes
+	// them with a write, and a node refusing its seed writes nothing
+	// (docs/SPEC.md, bootstrap.seed). The return rests on this call's
+	// bootstrap check alone.
+	before := len(v.errors)
+	v.validateBootstrap(cfg.Bootstrap)
+	if len(v.errors) > before {
+		return v.errors
+	}
+
 	// Validate each section
 	v.validateServer(&cfg.Server)
 	v.validateStorage(&cfg.Storage)
@@ -137,12 +158,14 @@ func (v *Validator) Validate(cfg *Config) error {
 	v.validateAuth(&cfg.Auth)
 	v.validateLogging(&cfg.Logging)
 	v.validateKMS(&cfg.KMS)
+	v.validateCA(&cfg.CA)
 	v.validateCrypto(&cfg.Crypto)
 	v.validateOrchestration(&cfg.Orchestration)
 	v.validateSDLC(&cfg.SDLC)
 	v.validateTrust(cfg.Trust)
 	v.validateIAM(&cfg.IAM)
 	v.validateAddressBindings(cfg)
+	v.validateWebAuthnRPIDSource(cfg)
 
 	// Return errors if any
 	if len(v.errors) > 0 {
@@ -194,6 +217,12 @@ func (v *Validator) validateServer(cfg *ServerConfig) {
 		if cfg.MCP.Port < 1 || cfg.MCP.Port > 65535 {
 			v.addError("server.mcp.port", fmt.Sprintf("MCP port must be between 1 and 65535, got %d", cfg.MCP.Port))
 		}
+	}
+
+	// The embedded qrdb node binds every listener on one host, so the
+	// enabled protocols' bind_address overrides must agree.
+	if _, key, ok := cfg.NodeListenHost(); !ok {
+		v.addError(key, "the REST, gRPC and MCP listeners share one bind host on the embedded qrdb node; set the same bind_address on every enabled protocol")
 	}
 
 	// Validate port conflicts when both REST and gRPC are enabled
@@ -447,7 +476,11 @@ func (v *Validator) validateSecurity(cfg *SecurityConfig) {
 			v.addError("security.tls_ca_file", "TLS CA file is required when client auth is enabled")
 		}
 
-		if cfg.TLSCAFile != "" && !v.fileExists(cfg.TLSCAFile) {
+		// An auto-provisioned node (no operator cert/key) writes its CA chain
+		// to TLSCAFile on every boot (pkg/server/lifecycle.go), so the file
+		// need not exist yet. Operator-supplied material must be complete.
+		autoProvisioned := cfg.TLSCertFile == "" && cfg.TLSKeyFile == ""
+		if cfg.TLSCAFile != "" && !autoProvisioned && !v.fileExists(cfg.TLSCAFile) {
 			v.addError("security.tls_ca_file", fmt.Sprintf("TLS CA file does not exist: %s", cfg.TLSCAFile))
 		}
 	}
@@ -599,6 +632,151 @@ func (v *Validator) validateTrust(cfg *xkmsresolver.Config) {
 	}
 }
 
+// The refusals of a ca.tcg.trust_anchor_paths entry. Each is reachable with
+// errors.Is from the error Validate returns.
+var (
+	// ErrTCGAnchorUnreadable: the anchor path is empty or cannot be read.
+	ErrTCGAnchorUnreadable = errors.New("config: TCG EK trust anchor file cannot be read")
+	// ErrTCGAnchorNoCertificate: the file holds no PEM certificate, a block
+	// that is not a certificate, or a certificate that does not parse.
+	ErrTCGAnchorNoCertificate = errors.New("config: TCG EK trust anchor file holds no valid certificate")
+	// ErrTCGAnchorNotCA: a certificate in the file is not a CA certificate.
+	ErrTCGAnchorNotCA = errors.New("config: TCG EK trust anchor is not a CA certificate")
+	// ErrTCGAnchorIsPlatformRoot: a certificate in the file is the
+	// go-quicbaas root, which is never an EK anchor (TCG EK Credential
+	// Profile v2.6 §2.2: the EK issuer is not the root).
+	ErrTCGAnchorIsPlatformRoot = errors.New("config: the go-quicbaas root CA is never a TCG EK trust anchor")
+)
+
+// validateCA checks the ca section. Each ca.tcg.trust_anchor_paths entry
+// must name a readable PEM file of CA certificates, none of which is the
+// go-quicbaas root: a self-issued certificate whose subject is the
+// configured root subject (ca.root_common_name, ca.root_organization) or
+// the default one. An empty list is accepted: with no anchors every EK
+// chain check is refused downstream.
+func (v *Validator) validateCA(cfg *CAConfig) {
+	if cfg == nil {
+		return
+	}
+	roots := caRootSubjects(cfg)
+	for i, path := range cfg.TCG.TrustAnchorPaths {
+		if err := checkTCGTrustAnchorFile(path, roots); err != nil {
+			v.errors = append(v.errors, ValidationError{
+				Field:   fmt.Sprintf("ca.tcg.trust_anchor_paths[%d]", i),
+				Message: err.Error(),
+				Cause:   err,
+			})
+		}
+	}
+}
+
+// caRootSubject is the common name and organization of a go-quicbaas root.
+// An empty organization is a root whose subject names none.
+type caRootSubject struct {
+	commonName   string
+	organization string
+}
+
+// caRootSubjects returns the root subjects the server creates from cfg and
+// the default root subject. An empty name takes the default. An empty
+// organization takes the default on a standalone start, and is left out of
+// the subject when a cluster's first node creates the root, so both forms
+// are returned.
+func caRootSubjects(cfg *CAConfig) []caRootSubject {
+	def := DefaultCAConfig()
+	configured := caRootSubject{commonName: cfg.RootCommonName, organization: cfg.RootOrganization}
+	if configured.commonName == "" {
+		configured.commonName = def.RootCommonName
+	}
+	if configured.organization == "" {
+		configured.organization = def.RootOrganization
+	}
+	roots := []caRootSubject{
+		configured,
+		{commonName: def.RootCommonName, organization: def.RootOrganization},
+	}
+	if cfg.RootOrganization == "" {
+		roots = append(roots, caRootSubject{commonName: configured.commonName})
+	}
+	return roots
+}
+
+// checkTCGTrustAnchorFile reads one anchor file and checks every PEM block
+// in it. Any block that is not an acceptable anchor refuses the whole file.
+func checkTCGTrustAnchorFile(path string, roots []caRootSubject) error {
+	if path == "" {
+		return fmt.Errorf("%w: the path is empty", ErrTCGAnchorUnreadable)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrTCGAnchorUnreadable, path, err)
+	}
+	count := 0
+	for rest := data; ; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		count++
+		if block.Type != "CERTIFICATE" {
+			return fmt.Errorf("%w: %s: block %d is %q, not CERTIFICATE", ErrTCGAnchorNoCertificate, path, count, block.Type)
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return fmt.Errorf("%w: %s: block %d: %w", ErrTCGAnchorNoCertificate, path, count, err)
+		}
+		if isCARootSubject(cert, roots) {
+			return fmt.Errorf("%w: %s: block %d is the self-issued root %q", ErrTCGAnchorIsPlatformRoot, path, count, cert.Subject.String())
+		}
+		if !cert.BasicConstraintsValid || !cert.IsCA {
+			return fmt.Errorf("%w: %s: block %d (%q)", ErrTCGAnchorNotCA, path, count, cert.Subject.String())
+		}
+	}
+	if count == 0 {
+		return fmt.Errorf("%w: %s: no PEM block found", ErrTCGAnchorNoCertificate, path)
+	}
+	return nil
+}
+
+// isCARootSubject reports whether cert is self-issued (its subject is its
+// issuer) and its subject is one of the go-quicbaas root subjects. The
+// signature is not checked: a self-issued certificate with the root's
+// subject is refused whether or not its signature verifies.
+func isCARootSubject(cert *x509.Certificate, roots []caRootSubject) bool {
+	if !bytes.Equal(cert.RawSubject, cert.RawIssuer) {
+		return false
+	}
+	for _, r := range roots {
+		if cert.Subject.CommonName != r.commonName {
+			continue
+		}
+		if r.organization == "" && len(cert.Subject.Organization) == 0 {
+			return true
+		}
+		if slices.Contains(cert.Subject.Organization, r.organization) {
+			return true
+		}
+	}
+	return false
+}
+
+// validateBootstrap checks the bootstrap block, so a node refuses to start
+// with a seed that has no pinned public key or with a seed_trust that is
+// not one. A well-formed seed is refused too (errSeedNotApplied): this
+// build does not apply a seed at first boot yet, and starting without it
+// would initialise a cluster that silently ignores the configured seed.
+// The typed error stays reachable through errors.Is.
+func (v *Validator) validateBootstrap(cfg BootstrapConfig) {
+	if err := cfg.checkStartup(); err != nil {
+		v.errors = append(v.errors, ValidationError{
+			Field:   "bootstrap",
+			Message: err.Error(),
+			Cause:   err,
+		})
+	}
+}
+
 // validateIAM validates the IAM section. It is always run: the sub-sections it
 // covers have no "enabled" flag to gate on, because the IAM surface is mounted
 // whenever IAM is compiled in.
@@ -615,6 +793,10 @@ func (v *Validator) validateIAM(cfg *IAMConfig) {
 	v.addSectionError(cfg.WebAuthn.Validate(), "iam.webauthn")
 	v.addSectionError(cfg.SelfServiceRegistration.Validate(), "iam.self_service_registration")
 	v.addSectionError(cfg.DynamicClientRegistration.Validate(), "iam.dynamic_client_registration")
+	if cfg.LoginRatePerMin < 0 {
+		v.addError("iam.login_rate_per_min", "must not be negative; zero takes the module default")
+	}
+	v.addSectionError(cfg.GDPR.Validate(), "iam.gdpr")
 }
 
 // addSectionError records err from a section's own Validate method. A
@@ -887,9 +1069,10 @@ func Validate(cfg *Config) error {
 // validateSDLCPublicURL refuses a node that could onboard a project into the
 // void.
 //
-// Onboarding provisions a forge webhook pointing at this node's public
-// origin. An absent or malformed one is refused AT LOAD rather than at the
-// first onboarding, because the alternative is twenty-eight repositories
+// The value is OPTIONAL: an empty one means this node takes no webhook
+// deliveries, and only poll-only bindings onboard on it (go-quicbaas#2225).
+// A non-empty but malformed one is refused AT LOAD rather than at the first
+// onboarding, because the alternative is twenty-eight repositories
 // configured to deliver somewhere that does not answer, each reported
 // provisioned.
 func (v *Validator) validateSDLCPublicURL(public string) {
@@ -904,12 +1087,13 @@ func (v *Validator) validateSDLCPublicURL(public string) {
 // drift test pin it against the module's own refusal
 // (sdlc.NormalizeWebhookPublicURL). pkg/config cannot import pkg/sdlc, so the
 // rule is stated twice and the drift test is what keeps the two the same.
+//
+// An empty (all-space) value is valid: it means the node takes no webhook
+// deliveries, so only poll-only bindings onboard (go-quicbaas#2225).
 func ValidateSDLCWebhookPublicURL(public string) error {
 	trimmed := strings.TrimSpace(public)
 	if trimmed == "" {
-		return &SDLCWebhookPublicURLError{
-			Reason: "required when the module is enabled; onboarding provisions forge webhooks pointing at this node, and it cannot guess the node's public origin",
-		}
+		return nil
 	}
 	parsed, err := url.Parse(trimmed)
 	switch {
@@ -963,11 +1147,6 @@ func (v *Validator) validateSDLC(cfg *SDLCConfig) {
 		v.addError("sdlc.webhook.max_body", "must be positive; verification buffers the whole body, so an unbounded one is an unauthenticated memory sink")
 	}
 	v.validateSDLCPublicURL(cfg.Webhook.PublicURL)
-	for i, command := range cfg.VerificationCommands {
-		if strings.TrimSpace(command) == "" {
-			v.addError("sdlc.verification_commands["+strconv.Itoa(i)+"]", "must not be empty; an empty criterion runs the empty command")
-		}
-	}
 	for i, host := range cfg.RepoHosts {
 		if strings.TrimSpace(host) == "" {
 			v.addError("sdlc.repo_hosts["+strconv.Itoa(i)+"]", "must not be empty; an empty entry matches no host and hides a typo")
@@ -983,6 +1162,10 @@ func (v *Validator) validateSDLC(cfg *SDLCConfig) {
 	if cfg.LabelReconcile.ForgeInterval < 0 {
 		v.addError("sdlc.label_reconcile.forge_interval",
 			"must not be negative; zero takes the default and a negative spacing paces nothing")
+	}
+	if cfg.SecurityScanSweepInterval > SDLCSecurityScanMaxSweepInterval {
+		v.addError("sdlc.security_scan_sweep_interval",
+			"must be at most 24h; a longer one can pass over a whole week's scan. Zero takes the default (1h)")
 	}
 	v.validateSDLCForge(&cfg.Forge)
 	// NEGATIVE IS REFUSED, ZERO IS NOT: zero takes the module's defaults
@@ -1008,6 +1191,99 @@ func (v *Validator) validateSDLC(cfg *SDLCConfig) {
 			"a single post allowed more than a day is not a deadline; zero takes the default")
 	}
 	v.validateSDLCWorkerImage(&cfg.WorkerImage)
+	v.validateSDLCFirstResponder(&cfg.FirstResponder)
+	// sdlc.inference is not checked here. The module checks it as it starts
+	// (sdlc.Inference.Validate), which is the one place the refusal of a node
+	// with no provider is sdlc.ErrNoInferenceProvider; a check here would
+	// refuse the boot first with a message that carries neither.
+}
+
+// SDLCSecurityScanMaxSweepInterval is the longest accepted interval between
+// two weekly security scan passes. Each week then gets several passes, so one
+// that fails does not cost the week.
+const SDLCSecurityScanMaxSweepInterval = 24 * time.Hour
+
+// SDLCFirstResponderMinInterval mirrors sdlc.MinFirstResponderInterval: the
+// shortest sweep interval the first responder accepts.
+const SDLCFirstResponderMinInterval = 5 * time.Second
+
+// validateSDLCFirstResponder validates the first responder when it is
+// enabled: a sweep interval it accepts, and each tenant named once with
+// somewhere to send its notifications. The secret reference's own shape is
+// checked where it is resolved, at startup, against the one rule every
+// tenant secret reference follows.
+func (v *Validator) validateSDLCFirstResponder(cfg *SDLCFirstResponder) {
+	if !cfg.Enabled {
+		return
+	}
+	if cfg.Interval < 0 || (cfg.Interval > 0 && cfg.Interval < SDLCFirstResponderMinInterval) {
+		v.addError("sdlc.first_responder.interval", "must be at least 5s; zero takes the default (1m)")
+	}
+	if len(cfg.Tenants) == 0 {
+		v.addError("sdlc.first_responder.tenants", "an enabled first responder needs at least one tenant to notify")
+		return
+	}
+	seen := make(map[string]struct{}, len(cfg.Tenants))
+	usesSignal := false
+	for i, tenant := range cfg.Tenants {
+		key := "sdlc.first_responder.tenants[" + strconv.Itoa(i) + "]"
+		id := strings.TrimSpace(tenant.TenantID)
+		if id == "" {
+			v.addError(key+".tenant_id", "is required")
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			v.addError(key+".tenant_id", "names tenant "+id+" a second time")
+		}
+		seen[id] = struct{}{}
+		if strings.TrimSpace(tenant.SlackWebhookSecret) == "" && len(tenant.SignalRecipients) == 0 {
+			v.addError(key, "needs a channel: slack_webhook_secret, signal_recipients, or both")
+		}
+		for j, recipient := range tenant.SignalRecipients {
+			rkey := key + ".signal_recipients[" + strconv.Itoa(j) + "]"
+			if aci := strings.TrimSpace(recipient.ACI); aci == "" {
+				v.addError(rkey+".aci", "is required")
+			} else if !isHyphenatedUUID(aci) {
+				v.addError(rkey+".aci", "must be a Signal account ID (a UUID with hyphens)")
+			}
+			if strings.TrimSpace(recipient.Subject) == "" {
+				v.addError(rkey+".subject", "must name the QuicBaaS user the ACI belongs to")
+			}
+		}
+		if len(tenant.SignalRecipients) > 0 {
+			usesSignal = true
+		}
+	}
+	if usesSignal {
+		v.validateSDLCFirstResponderSignal(&cfg.Signal)
+	}
+}
+
+// isHyphenatedUUID reports whether s is a UUID in its 36-character form with
+// hyphens, the one form of a Signal ACI. uuid.Parse alone also takes a URN, a
+// UUID in braces and one without hyphens. The Signal library's own parser is
+// not used: the Go SDK links this package and must not link that library.
+func isHyphenatedUUID(s string) bool {
+	const hyphenatedLen = 36
+	if len(s) != hyphenatedLen {
+		return false
+	}
+	_, err := uuid.Parse(s)
+	return err == nil
+}
+
+// validateSDLCFirstResponderSignal checks the Signal account a tenant's
+// signal_recipients are sent from.
+func (v *Validator) validateSDLCFirstResponderSignal(cfg *SDLCFirstResponderSignal) {
+	raw := strings.TrimSpace(cfg.GoSignalURL)
+	if raw == "" {
+		v.addError("sdlc.first_responder.signal.go_signal_url", "is required when a tenant lists signal_recipients")
+	} else if u, err := url.Parse(raw); err != nil || u.Scheme != "https" || u.Host == "" {
+		v.addError("sdlc.first_responder.signal.go_signal_url", "must be an https URL")
+	}
+	if strings.TrimSpace(cfg.StatePath) == "" {
+		v.addError("sdlc.first_responder.signal.state_path", "must name the directory of the account registered with `quicbaas signalbridge register`")
+	}
 }
 
 // validateSDLCWorkerImageCredential validates the push credential: a registry
@@ -1048,11 +1324,16 @@ func (v *Validator) validateSDLCWorkerImage(cfg *SDLCWorkerImage) {
 		v.addError("sdlc.worker_image.registry", "must be host[:port]/owner/name, with no tag or digest")
 	}
 	v.validateSDLCWorkerImageCredential(cfg)
-	if u, err := url.Parse(cfg.NPMRegistryURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		v.addError("sdlc.worker_image.npm_registry_url", "must be an absolute http(s) URL")
+	// Hostname, not Host: "https://:443" has a Host of ":443" and no host.
+	if u, err := url.Parse(strings.TrimSpace(cfg.NPMRegistryURL)); err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		v.addError("sdlc.worker_image.npm_registry_url",
+			"must be an absolute https URL: the versions read become image tags and build arguments")
+	}
+	if strings.TrimSpace(cfg.SmokeBackend) == "" {
+		v.addError("sdlc.worker_image.smoke_backend", "must name the agent backend every refresh's default smoke runs on")
 	}
 	if strings.TrimSpace(cfg.SmokeModel) == "" {
-		v.addError("sdlc.worker_image.smoke_model", "must name the Claude model every refresh proves the new image runs")
+		v.addError("sdlc.worker_image.smoke_model", "must name the model every refresh proves the new image runs")
 	}
 	// Zero takes the module's default; negative would make a ticker the
 	// runtime panics on.
@@ -1083,6 +1364,99 @@ func (v *Validator) validateSDLCForge(cfg *SDLCForge) {
 	for _, field := range fields {
 		if field.negative {
 			v.addError(field.key, "must not be negative; zero takes the default")
+		}
+	}
+	for forgeType, command := range cfg.TokenCommands {
+		v.validateSDLCForgeTokenCommand("sdlc.forge.token_commands."+forgeType, forgeType, command)
+	}
+}
+
+// sdlcTokenCommandForgeTypes are the forge types a token command may serve.
+var sdlcTokenCommandForgeTypes = map[string]bool{"github": true, "gitea": true}
+
+func (v *Validator) validateSDLCForgeTokenCommand(key, forgeType string, cmd SDLCForgeTokenCommand) {
+	if !sdlcTokenCommandForgeTypes[forgeType] {
+		v.addError(key, "is not a forge type with a token command; use github or gitea")
+		return
+	}
+	switch {
+	case len(cmd.Argv) == 0 || cmd.Argv[0] == "":
+		v.addError(key+".argv", "must name a command")
+	case !filepath.IsAbs(cmd.Argv[0]):
+		v.addError(key+".argv", "must start with an absolute path; no shell runs it")
+	}
+	if cmd.RefreshBefore < 0 {
+		v.addError(key+".refresh_before", "must not be negative; zero takes 5m")
+	}
+	if cmd.Timeout < 0 {
+		v.addError(key+".timeout", "must not be negative; zero takes 30s")
+	}
+	if len(cmd.AllowedBaseURLs) == 0 {
+		v.addError(key+".allowed_base_urls", "must name the forge API origins the command may be run for")
+	}
+	for _, raw := range cmd.AllowedBaseURLs {
+		u, err := url.Parse(raw)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" ||
+			u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			v.addError(key+".allowed_base_urls", "must hold absolute http(s) URLs with no credentials, query or fragment")
+			return
+		}
+	}
+	v.validateSDLCForgeTokenGrants(key+".grants", cmd.Grants, cmd.AllowedBaseURLs)
+}
+
+// normalizeSDLCForgeBaseURL is the form forge API origins are compared in,
+// the same as sdlc.normalizeForgeBaseURL: scheme and host lower-cased, no
+// trailing slash. ok is false for anything that is not an absolute http(s)
+// URL without credentials, query or fragment.
+func normalizeSDLCForgeBaseURL(raw string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && scheme != "http" {
+		return "", false
+	}
+	return scheme + "://" + strings.ToLower(u.Host) + strings.TrimRight(u.EscapedPath(), "/"), true
+}
+
+// validateSDLCForgeTokenGrants requires at least one grant, each naming a
+// tenant, a base_url among the command's allowed_base_urls and at least
+// one "owner/repo" or "owner/*" repository. The repository rule matches
+// sdlc.ValidForgeTokenGrantRepo, which the service applies; the origin is
+// compared normalized, as sdlc.ForgeTokenGrants.AllowsAt compares it.
+func (v *Validator) validateSDLCForgeTokenGrants(key string, grants []SDLCForgeTokenGrant, allowedBaseURLs []string) {
+	allowed := make(map[string]bool, len(allowedBaseURLs))
+	for _, raw := range allowedBaseURLs {
+		if norm, ok := normalizeSDLCForgeBaseURL(raw); ok {
+			allowed[norm] = true
+		}
+	}
+	if len(grants) == 0 {
+		v.addError(key, "must name the tenants and repositories the node's forge token may serve")
+		return
+	}
+	for i, grant := range grants {
+		gkey := fmt.Sprintf("%s[%d]", key, i)
+		if strings.TrimSpace(grant.Tenant) == "" {
+			v.addError(gkey+".tenant", "must name a tenant")
+		}
+		if strings.TrimSpace(grant.BaseURL) == "" {
+			v.addError(gkey+".base_url", "must name the forge API origin the grant holds on")
+		} else if norm, ok := normalizeSDLCForgeBaseURL(grant.BaseURL); !ok || !allowed[norm] {
+			v.addError(gkey+".base_url", "must be one of the command's allowed_base_urls")
+		}
+		if len(grant.Repositories) == 0 {
+			v.addError(gkey+".repositories", "must name at least one owner/repo or owner/*")
+		}
+		for _, repo := range grant.Repositories {
+			owner, name, ok := strings.Cut(repo, "/")
+			if !ok || owner == "" || owner == "*" || name == "" || strings.Contains(name, "/") ||
+				strings.TrimSpace(repo) != repo {
+				v.addError(gkey+".repositories", "must hold owner/repo or owner/* names")
+				break
+			}
 		}
 	}
 }

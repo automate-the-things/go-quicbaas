@@ -1,100 +1,151 @@
 # Certificate Authority — API
 
-> **Status: NORMATIVE** · Last verified: 2026-10-14
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > The capability on every transport, with permissions. Feature folder: `docs/certificate-authority/`.
 
-The CA, ACME and trust APIs are go-xkms's and are documented there:
-[Certificate Authority — API](../../../go-xkms/docs/certificate-authority/api.md),
-[ACME Issuance — API](../../../go-xkms/docs/acme-issuance/api.md),
-[Trust Bootstrap — API](../../../go-xkms/docs/trust-bootstrap/api.md). This
-page records only how QuicBaaS's `sdk/go` reaches them on each transport.
+The CA, ACME and trust services belong to go-xkms and are documented there:
+[Certificate Authority — API](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/api.md),
+[ACME Issuance — API](https://github.com/automate-the-things/go-xkms/blob/main/docs/acme-issuance/api.md),
+[Trust Bootstrap — API](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/api.md).
+This page lists how a QuicBaaS client reaches them on each transport. The
+mounted go-xkms routes under `/api/v1/xkms/ca/*` are in
+[Composition — API](../composition/api.md).
 
-> **Being removed.** `quicbaas.Certificate` (`/api/v1/certificate`) and
-> `quicbaas.ACME` (`/api/v1/acme/*`) below are QuicBaaS's own certificate
-> service and ACME handling, a parallel implementation removed on the owner's
-> word ([SPEC](../SPEC.md) rows `certificate-authority` and `acme`). The
-> matrix records the code as it stands until the go-xkms re-export replaces it.
+> **To be removed.** `/api/v1/certificate` and `/api/v1/acme/*` below are
+> QuicBaaS's own certificate service and ACME verbs, a parallel implementation
+> that the go-xkms re-export replaces ([SPEC](../SPEC.md) rows
+> `certificate-authority` and `acme`). Do not build new clients on them.
 
-## Transport matrix
+In the tables:
 
-Every row below is derived from source, not from prose. The columns mean:
+- **REST and QUIC** share one column: QUIC is the REST API over HTTP/3.
+- **gRPC and Unix** share one column: the Unix socket carries gRPC.
+- `MISSING` means that the transport does not serve the capability.
+- The permission is in brackets where the transports differ.
 
-- **SDK method** — the method name `sdk/go/client/<pkg>` passes to
-  `transport.Request(ctx, serviceName, "<method>", req)`.
-- **REST route (transport)** — where `sdk/go/transport/rest` sends it.
-- **Served?** — whether that exact method+path pair is registered in the
-  server's route table (`pkg/api/rest/*.go`). A **no** is a live SDK-to-server
-  mismatch, not a documentation gap.
-- **gRPC** — whether `sdk/go/transport/grpc` routes the service through a typed
-  handler. **Unix inherits this column exactly**: the Unix transport is gRPC
-  over `AF_UNIX` and delegates every `Request` to it
-  (`sdk/go/transport/unix/transport.go:114`).
-- **QUIC** is likewise not a separate column: `sdk/go/transport/quic` embeds
-  `*rest.Transport` and swaps only the `http.Client` for an `http3.Transport`
-  (`sdk/go/transport/quic/transport.go:86`), so every QUIC row is its REST row
-  carried over HTTP/3. See the caveat in
-  [../multiprotocol-api/architecture.md](../multiprotocol-api/architecture.md):
-  **no component in this repository serves HTTP/3 today.**
-- **MCP** — whether the SDK routes the service to an MCP tool; the registered
-  server-side tool names are listed above the table.
-- **Embedded** — the `service/method` key registered in
-  `sdk/go/transport/embedded/transport.go`.
-- **Permission** — `resource:action` from
-  `pkg/api/rest/routes_permissions_generated.go`.
+## Certificates
 
-### `quicbaas.Certificate` — SDK package `sdk/go/client/certificate`
+SDK: `Security().Certificate()`; `Chain`, `CrossSign` and
+`IssueDeviceIdentity` are on `Security().CertificateExt()`. REST paths start
+with `/api/v1/certificate`. gRPC service: `CertificateService`. MCP tools start
+with `quicbaas_certificate_`.
 
-Dedicated transport handlers: rest=yes, grpc=yes, mcp=yes; embedded routes registered: 15; MCP tools registered server-side: 6.
+| Capability (SDK and embedded) | REST and QUIC | gRPC and Unix | MCP | Permission |
+|---|---|---|---|---|
+| `IssueCertificate` | `POST /issue` | `IssueCertificate` | `issue` | `certs:generate` |
+| `SignCSR` | `POST /sign-csr` | `SignCSR` | `sign_csr` | `certs:generate` |
+| `Chain` | `POST /chain` | `Chain` | `chain` | `certs:generate` |
+| `IssueDeviceIdentity` | `POST /device-identity` | `IssueDeviceIdentity` | `issue_device_identity` | `certs:generate` |
+| `CrossSign` | `POST /cross-sign` | `CrossSign` | `cross_sign` | `ca:create` |
+| `RevokeCertificate` | `POST /revoke` [`certs:generate`] | `RevokeCertificate` [`certs:revoke`] | `revoke` [`certs:revoke`] | differs |
+| `VerifyCertificate` | `POST /verify` [`certs:generate`] | `VerifyCertificate` [`certs:read`] | `verify` [`certs:read`] | differs |
+| `GetTLSConfig` | `POST /tls-config` [`certs:generate`] | `GetTLSConfig` [`certs:read`] | `get_tls_config` [`certs:read`] | differs |
+| `GetCACertificate` | `GET /ca` | `GetCACertificate` | `get_ca` | `certs:read` |
+| `GetCABundle` | `GET /ca/bundle` | `MISSING` | `MISSING` | `certs:read` |
+| `CAInfo` | `GET /ca/info` | `MISSING` | `MISSING` | `certs:read` |
+| `ListCertificates` | `GET /ca/list` | `MISSING` | `MISSING` | `certs:read` |
+| `GenerateCRL` | `POST /api/v1/xkms/ca/crl` | `MISSING` | `MISSING` | `certs:revoke` |
+| `IsInitialized` | `GET /ca` | `MISSING` | `MISSING` | `certs:read` |
+| `IsRevoked` | `MISSING` | `MISSING` | `MISSING` | embedded only |
 
-MCP tools: `quicbaas_certificate_get_ca`, `quicbaas_certificate_get_tls_config`, `quicbaas_certificate_issue`, `quicbaas_certificate_revoke`, `quicbaas_certificate_sign_csr`, `quicbaas_certificate_verify`
+For a CRL or a revocation check over the network, use the go-xkms routes
+`POST /api/v1/xkms/ca/crl` and `GET /api/v1/xkms/ca/revoked/{serial}`.
 
-| SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
-|---|---|---|---|---|---|---|
-| `CAInfo` | `GET /api/v1/certificate/ca/info` | yes | yes | yes | yes | `certs:read` |
-| `GenerateCRL` | `POST /api/v1/certificate/generatecrl` *(default branch)* | **no** | yes | yes | yes | — |
-| `GetCABundle` | `GET /api/v1/certificate/ca/bundle` | yes | yes | yes | yes | `certs:read` |
-| `GetCACertificate` | `GET /api/v1/certificate/ca` | yes | yes | yes | yes | `certs:read` |
-| `GetTLSConfig` | `POST /api/v1/certificate/tls-config` | yes | yes | yes | yes | `certs:generate` |
-| `IsInitialized` | `POST /api/v1/certificate/isinitialized` *(default branch)* | **no** | yes | yes | yes | — |
-| `IsRevoked` | `POST /api/v1/certificate/isrevoked` *(default branch)* | **no** | yes | yes | yes | — |
-| `IssueCertificate` | `POST /api/v1/certificate/issue` | yes | yes | yes | yes | `certs:generate` |
-| `ListCertificates` | `GET /api/v1/certificate/ca/list` | yes | yes | yes | yes | `certs:read` |
-| `RevokeCertificate` | `POST /api/v1/certificate/revoke` | yes | yes | yes | yes | `certs:generate` |
-| `SignCSR` | `POST /api/v1/certificate/sign-csr` | yes | yes | yes | yes | `certs:generate` |
-| `VerifyCertificate` | `POST /api/v1/certificate/verify` | yes | yes | yes | yes | `certs:generate` |
+`IssueCertificate` returns the certificate and its private key. The server does
+not keep the key. It uses the common name, the organization, the DNS and IP
+names, the validity, the usage and the key algorithm of the request; the key
+size and the other subject fields have no effect. A tenant lists and revokes only the certificates that were
+issued for it.
 
-### `quicbaas.ACME` — SDK package `sdk/go/client/acme`
+`GetTLSConfig` returns a TLS 1.3 configuration only, so neither the request nor
+the response names a version. A request that names `min_version` is refused:
+400 on REST, `InvalidArgument` on gRPC, an unknown-argument error on MCP.
 
-Dedicated transport handlers: rest=no, grpc=no, mcp=no; embedded routes registered: 5; MCP tools registered server-side: 0.
+## ACME
 
-| SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
-|---|---|---|---|---|---|---|
+### ACME protocol (RFC 8555)
 
-### `quicbaas.Trust` — SDK package `sdk/go/client/trust`
+When a CA and the REST listener are configured, the node serves go-xkms's
+RFC 8555 handlers under `/acme/*` on the REST listener (HTTPS and HTTP/3):
+`directory`, `new-nonce`, `new-account`, `account/{id}`, `new-order`,
+`order/{id}`, `order/{id}/finalize`, `orders/{id}`, `authz/{id}`,
+`challenge/{id}`, `cert/{id}`, `revoke-cert`, `key-change` and `ca-bundle`.
+Requests are authenticated by the ACME account key, not by a QuicBaaS
+permission. The routes answer 503 when ACME is not configured. RFC 8555 is an
+HTTP protocol, so gRPC, MCP and the Unix socket do not carry it.
 
-Dedicated transport handlers: rest=no, grpc=yes, mcp=no; embedded routes registered: 3; MCP tools registered server-side: 3.
+### ACME control verbs
 
-MCP tools: `quicbaas_trust_auto_import_aia`, `quicbaas_trust_cross_signed_root_pool`, `quicbaas_trust_publish_dane`
+SDK: `Security().ACME()`; `Server()` for the first two, `Client()` for the
+rest. Permission: `acme:write`.
 
-| SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
-|---|---|---|---|---|---|---|
+| Capability | REST and QUIC | gRPC and Unix | MCP | Embedded |
+|---|---|---|---|---|
+| Enable a challenge type | `POST /api/v1/acme/register-challenge` | `MISSING` | `MISSING` | `RegisterChallenge` |
+| Issue from a CSR | `POST /api/v1/acme/issue` | `MISSING` | `MISSING` | `Issue` |
+| Create an order | `POST /api/v1/acme/new-order` | `MISSING` | `MISSING` | `NewOrder` |
+| Finalize an order | `POST /api/v1/acme/finalize` | `MISSING` | `MISSING` | `FinalizeOrder` |
+| Renew | `POST /api/v1/acme/renew` | `MISSING` | `MISSING` | `Renew` |
 
-### `quicbaas.Attestation` — SDK package `sdk/go/client/attestation`
+A client on gRPC, QUIC, MCP or the Unix socket opens a separate REST connection
+to the same address for these verbs.
 
-The attestation service — statement and chain verification, the container
-attestation seam, and the RFC 9334 Verifier (endorsements, signed reference
-values, quote appraisal) — has its own feature folder:
-[docs/attestation/api.md](../attestation/api.md). Dedicated transport handlers:
-rest=yes, grpc=yes, mcp=yes; embedded routes registered: 11; MCP tools
-registered server-side: 11.
+The server starts with `http-01` enabled. `register-challenge` also enables
+`dns-01`, `endorse-01` or `enroll-01`, until the server restarts. `renew`
+always fails: a new CSR is needed, so create and finalize a new order instead.
 
+`http-01` and `enroll-01` validation refuses reserved and private addresses
+unless `server.acme.allow_private_challenge_targets` is `true` (default
+`false`).
 
+## Trust
 
+SDK: `Security().Trust()`. REST paths start with `/api/v1/trust`. gRPC service:
+`TrustService`.
+
+| Capability | REST and QUIC | gRPC and Unix | MCP tool | Embedded |
+|---|---|---|---|---|
+| Read the cross-signed roots | `GET /cross-signed-roots` [`trust:read`] | `CrossSignedRootPool` [`certs:read`] | `quicbaas_trust_cross_signed_root_pool` [`certs:read`] | `CrossSignedRootPool`, `CrossSignedRoots` |
+| Import CAs named by AIA | `POST /auto-import-aia` [`trust:write`] | `AutoImportAIA` [`trust:write`] | `quicbaas_trust_auto_import_aia` [`certs:generate`] | `AutoImportAIA` |
+| Publish DANE records | `POST /publish-dane` [`trust:write`] | `PublishDANE` [`trust:write`] | `quicbaas_trust_publish_dane` [`certs:generate`] | `PublishDANE` |
+
+- An MCP client calls the three tools directly. The SDK and the CLI do not read
+  the roots or import a chain over their MCP transport: they do not use the
+  tools' argument and result formats.
+- `PublishDANE` needs a DANE publisher, which the embedding application
+  registers. Without one it returns `ErrTrustNoDANEPublisher`.
+
+## go-xkms ACME for Go clients — `sdk/go/xkms/acme`
+
+Every name in `sdk/go/xkms/acme` and its sub-packages is an alias of the
+go-xkms name. Behaviour, routes and permissions are go-xkms's:
+[ACME Issuance — API](https://github.com/automate-the-things/go-xkms/blob/main/docs/acme-issuance/api.md).
+
+| Package | What it re-exports |
+|---|---|
+| `sdk/go/xkms/acme` | The RFC 8555 model, the client and its options, the problem types, external account binding, the CAA validator, the pre-issuance and order-finalize hook registries, the challenge verifiers and the ACME admin clients |
+| `sdk/go/xkms/acme/client` | The RFC 8555 client, renewal information (RFC 9773) and the cross-signing client |
+| `sdk/go/xkms/acme/deviceattest01` | The device-attest-01 verifier and the device-side setup |
+| `sdk/go/xkms/acme/dns01`, `sdk/go/xkms/acme/http01` | The DNS-01 solver and the client-side HTTP-01 responder |
+| `sdk/go/xkms/acme/transport` | The client transport types, address and TLS helpers |
+| `sdk/go/xkms/acme/workflow` | The register, request-certificate and revoke workflow |
+
+`TransportType` selects the client's transport: `TransportREST`,
+`TransportGRPC`, `TransportQUIC`, `TransportMCP`, `TransportUnix` or
+`TransportEmbedded`. `WithEmbedded` gives the embedded transport its in-process
+service. The transports must be served by a go-xkms ACME service. A QuicBaaS
+node serves only the `/acme/*` routes above, not go-xkms's ACME admin server.
 
 ## Certificate profiles
 
-Profiles, including `ipsec-vtep` and `x509-svid` and the name-constrained
-subordinate CA they are issued under, are go-xkms's. `sdk/go/xkms/ca`
-re-exports their `ProfileName*` constants unchanged. See
-[Certificate Authority — API](../../../go-xkms/docs/certificate-authority/api.md)
-and [Certificate types](../../../go-xkms/docs/ca/certificate-types.md).
+Profiles, including `ipsec-vtep` and `x509-svid`, are go-xkms's.
+`sdk/go/xkms/ca` re-exports their `ProfileName*` constants. See
+[Certificate types](https://github.com/automate-the-things/go-xkms/blob/main/docs/ca/certificate-types.md).
+
+### Service-kind SPIFFE identities
+
+When a SPIFFE trust domain is configured, `POST /api/v1/xkms/ca/issue`,
+`POST /api/v1/xkms/ca/sign` and the MCP tools `xkms.ca.issueCert` and
+`xkms.ca.signCSR` refuse a tenant's request whose profile would stamp a
+service-kind (`svc`) SPIFFE ID, such as `server`, with 403 (MCP: forbidden).
+Client certificates still issue.

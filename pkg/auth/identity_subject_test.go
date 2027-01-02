@@ -115,6 +115,22 @@ func TestMarkTokenSubject_NilIdentity(t *testing.T) {
 	}
 }
 
+func TestIsTokenSubject(t *testing.T) {
+	if IsTokenSubject(nil) {
+		t.Fatal("IsTokenSubject(nil) = true, want false")
+	}
+	foreign := &qrdbsdk.Identity{Subject: "admin", Metadata: map[string]string{"tenant_source": "ou"}}
+	if IsTokenSubject(foreign) {
+		t.Fatal("IsTokenSubject(unmarked) = true, want false")
+	}
+	for _, uid := range []uint64{0, 42} {
+		id := MarkTokenSubject(&qrdbsdk.Identity{Subject: "alice"}, uid)
+		if !IsTokenSubject(id) {
+			t.Fatalf("IsTokenSubject(MarkTokenSubject(uid %d)) = false, want true", uid)
+		}
+	}
+}
+
 func TestSubjectIDKindOf(t *testing.T) {
 	cases := map[string]interfaces.SubjectIDKind{
 		"alice@example.com": interfaces.SubjectIDEmail,

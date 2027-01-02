@@ -1107,9 +1107,10 @@ func TestHandleBatchPut(t *testing.T) {
 		assert.Len(t, resp.Responses, 2)
 		assert.Equal(t, uint64(1), resp.Responses[0].ID)
 		assert.Equal(t, "user", resp.Responses[0].EntityType)
-		assert.True(t, resp.Responses[0].Created)
+		assert.Equal(t, int64(12345), resp.Responses[0].Timestamp.UnixNano())
 		assert.Equal(t, uint64(2), resp.Responses[1].ID)
-		assert.True(t, resp.Responses[1].Created)
+		assert.Equal(t, "user", resp.Responses[1].EntityType)
+		assert.Equal(t, int64(12346), resp.Responses[1].Timestamp.UnixNano())
 	})
 
 	t.Run("empty operations", func(t *testing.T) {
@@ -3055,41 +3056,6 @@ func TestHandleSearchParametersByTags_ServiceErrors(t *testing.T) {
 // KMS DEK Handlers - Coverage Boost Tests
 // =============================================================================
 
-// TestHandleSetDefaultDEKFromBody_EdgeCases tests edge cases for setting default DEK from body.
-func TestHandleSetDefaultDEKFromBody_EdgeCases(t *testing.T) {
-	t.Parallel()
-
-	t.Run("invalid JSON body returns 400", func(t *testing.T) {
-		server, _, cleanup := setupMockServer(t)
-		defer cleanup()
-
-		body := `{invalid json`
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/kms/deks/default", strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-
-		server.HandleSetDefaultDEKFromBody(w, req)
-
-		assert.Equal(t, http.StatusBadRequest, w.Code)
-		assert.Contains(t, w.Body.String(), "invalid JSON")
-	})
-
-	t.Run("empty path returns 400", func(t *testing.T) {
-		server, _, cleanup := setupMockServer(t)
-		defer cleanup()
-
-		body := `{"path": ""}`
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/kms/deks/default", strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-
-		server.HandleSetDefaultDEKFromBody(w, req)
-
-		assert.Equal(t, http.StatusBadRequest, w.Code)
-		assert.Contains(t, w.Body.String(), "path is required")
-	})
-}
-
 // =============================================================================
 // Cluster Handlers - Coverage Boost Tests
 // =============================================================================
@@ -3238,49 +3204,6 @@ func createCoverageTestLogger(t *testing.T) *logger.Logger {
 	})
 	require.NoError(t, err)
 	return log
-}
-
-// TestRESTClient_KMSDeleteDEK_Errors tests error paths for KMS delete DEK.
-func TestRESTClient_KMSDeleteDEK_Errors(t *testing.T) {
-	t.Parallel()
-
-	t.Run("server returns not found", func(t *testing.T) {
-		testServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(ErrorResponse{Error: "DEK not found"})
-		}))
-		defer testServer.Close()
-
-		log := createCoverageTestLogger(t)
-		client, err := NewRESTClient(testServer.URL, log)
-		require.NoError(t, err)
-		defer client.Close()
-
-		_, err = client.KMSDeleteDEK(context.Background(), &service.DeleteDEKRequest{
-			Path: "/deks/nonexistent",
-		})
-
-		assert.Error(t, err)
-	})
-
-	t.Run("server returns error", func(t *testing.T) {
-		testServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusInternalServerError)
-			_ = json.NewEncoder(w).Encode(ErrorResponse{Error: "internal error"})
-		}))
-		defer testServer.Close()
-
-		log := createCoverageTestLogger(t)
-		client, err := NewRESTClient(testServer.URL, log)
-		require.NoError(t, err)
-		defer client.Close()
-
-		_, err = client.KMSDeleteDEK(context.Background(), &service.DeleteDEKRequest{
-			Path: "/deks/test",
-		})
-
-		assert.Error(t, err)
-	})
 }
 
 // TestRESTClient_WatchSecretsByPrefix_Errors tests error paths for watch secrets.
@@ -4399,53 +4322,53 @@ func TestGetClientIPFunction_EdgeCases(t *testing.T) {
 		{
 			name: "XForwardedFor_Single",
 			setupReq: func(r *http.Request) {
-				r.Header.Set("X-Forwarded-For", "192.168.1.100")
+				r.Header.Set("X-Forwarded-For", "192.0.2.100")
 			},
-			expectedIP: "192.168.1.100",
+			expectedIP: "192.0.2.100",
 		},
 		{
 			name: "XForwardedFor_Multiple",
 			setupReq: func(r *http.Request) {
-				r.Header.Set("X-Forwarded-For", "192.168.1.100, 10.0.0.1, 172.16.0.1")
+				r.Header.Set("X-Forwarded-For", "192.0.2.100, 10.0.0.1, 172.16.0.1")
 			},
-			expectedIP: "192.168.1.100", // Should take first IP
+			expectedIP: "192.0.2.100", // Should take first IP
 		},
 		{
 			name: "XRealIP",
 			setupReq: func(r *http.Request) {
-				r.Header.Set("X-Real-IP", "192.168.1.200")
+				r.Header.Set("X-Real-IP", "192.0.2.200")
 			},
-			expectedIP: "192.168.1.200",
+			expectedIP: "192.0.2.200",
 		},
 		{
 			name: "RemoteAddr_WithPort",
 			setupReq: func(r *http.Request) {
-				r.RemoteAddr = "192.168.1.50:12345"
+				r.RemoteAddr = "192.0.2.50:12345"
 			},
-			expectedIP: "192.168.1.50",
+			expectedIP: "192.0.2.50",
 		},
 		{
 			name: "RemoteAddr_NoPort",
 			setupReq: func(r *http.Request) {
-				r.RemoteAddr = "192.168.1.75"
+				r.RemoteAddr = "192.0.2.75"
 			},
-			expectedIP: "192.168.1.75",
+			expectedIP: "192.0.2.75",
 		},
 		{
 			name: "PreferXForwardedForOverXRealIP",
 			setupReq: func(r *http.Request) {
-				r.Header.Set("X-Forwarded-For", "192.168.1.10")
-				r.Header.Set("X-Real-IP", "192.168.1.20")
+				r.Header.Set("X-Forwarded-For", "192.0.2.10")
+				r.Header.Set("X-Real-IP", "192.0.2.20")
 			},
-			expectedIP: "192.168.1.10",
+			expectedIP: "192.0.2.10",
 		},
 		{
 			name: "PreferXRealIPOverRemoteAddr",
 			setupReq: func(r *http.Request) {
-				r.Header.Set("X-Real-IP", "192.168.1.30")
-				r.RemoteAddr = "192.168.1.40:8080"
+				r.Header.Set("X-Real-IP", "192.0.2.30")
+				r.RemoteAddr = "192.0.2.40:8080"
 			},
-			expectedIP: "192.168.1.30",
+			expectedIP: "192.0.2.30",
 		},
 	}
 
@@ -4752,34 +4675,6 @@ func TestHandleWatchSecretsMissingPrefix(t *testing.T) {
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
 
 	server.HandleWatchSecrets(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-}
-
-func TestHandleSetDefaultDEKFromBodyInvalidJSON(t *testing.T) {
-	server, _, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	body := `not-json`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/kms/dek/default", bytes.NewReader([]byte(body)))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	server.HandleSetDefaultDEKFromBody(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-}
-
-func TestHandleSetDefaultDEKFromBodyMissingDEKID(t *testing.T) {
-	server, _, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	body := `{}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/kms/dek/default", bytes.NewReader([]byte(body)))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	server.HandleSetDefaultDEKFromBody(w, req)
 
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
@@ -5499,7 +5394,7 @@ func TestRemaining91_HandleUpdateNamespace_NilVectorService(t *testing.T) {
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
-func TestRemaining91_HandleUpdateNamespace_Success(t *testing.T) {
+func TestRemaining91_HandleUpdateNamespace_RefusedNotImplemented(t *testing.T) {
 	server, mockService, cleanup := setupMockServerWithFuncMock(t)
 	defer cleanup()
 
@@ -5518,7 +5413,7 @@ func TestRemaining91_HandleUpdateNamespace_Success(t *testing.T) {
 	w := httptest.NewRecorder()
 	server.HandleUpdateNamespace(w, req)
 
-	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, http.StatusNotImplemented, w.Code)
 }
 
 func TestRemaining91_HandleDeleteNamespace_NilVectorService(t *testing.T) {
@@ -6009,7 +5904,7 @@ func TestRemaining91_HandleGetIndexProgress_NilVectorService(t *testing.T) {
 	w := httptest.NewRecorder()
 	server.HandleGetIndexProgress(w, req)
 
-	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestRemaining91_HandleGetGlobalStats_NilVectorService(t *testing.T) {
@@ -6032,7 +5927,7 @@ func TestRemaining91_HandleCompactNamespace_NilVectorService(t *testing.T) {
 	w := httptest.NewRecorder()
 	server.HandleCompactNamespace(w, req)
 
-	assert.Equal(t, http.StatusAccepted, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestRemaining91_HandleGetCompactionProgress_NilVectorService(t *testing.T) {
@@ -6043,7 +5938,7 @@ func TestRemaining91_HandleGetCompactionProgress_NilVectorService(t *testing.T) 
 	w := httptest.NewRecorder()
 	server.HandleGetCompactionProgress(w, req)
 
-	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestRemaining91_HandleUpdateMetadata_NilVectorService(t *testing.T) {
@@ -6582,8 +6477,8 @@ func TestRemaining91_HandleMessagingStats_Success(t *testing.T) {
 	defer cleanup()
 
 	mockMsgSvc := &mocks.MockMessagingService{
-		GetStatsFunc: func() *messaging.Stats {
-			return &messaging.Stats{TotalChannels: 3, MessagesPublished: 100}
+		GetStatsFunc: func(context.Context) (*messaging.Stats, error) {
+			return &messaging.Stats{TotalChannels: 3, MessagesPublished: 100}, nil
 		},
 	}
 	mockService.MockMessagingService = mockMsgSvc
@@ -7775,159 +7670,6 @@ func TestGetKeyPolicyEmptyName(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "key name is required")
 }
 
-func TestSetDefaultDEKFromBodyMissingPath(t *testing.T) {
-	server, _, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	body := `{}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/kms/dek/default", bytes.NewReader([]byte(body)))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	server.HandleSetDefaultDEKFromBody(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-	assert.Contains(t, w.Body.String(), "path is required")
-}
-
-func TestRotateDEKMissingPath(t *testing.T) {
-	server, _, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/kms/deks//rotate", nil)
-	w := httptest.NewRecorder()
-
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("*", "")
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-
-	server.HandleRotateDEK(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-	assert.Contains(t, w.Body.String(), "path is required")
-}
-
-func TestDeleteDEKMissingPath(t *testing.T) {
-	server, _, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/kms/deks/", nil)
-	w := httptest.NewRecorder()
-
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("*", "")
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-
-	server.HandleDeleteDEK(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-	assert.Contains(t, w.Body.String(), "path is required")
-}
-
-func TestGetDEKStatusMissingPath(t *testing.T) {
-	server, _, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/kms/deks//status", nil)
-	w := httptest.NewRecorder()
-
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("*", "")
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-
-	server.HandleGetDEKStatus(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-	assert.Contains(t, w.Body.String(), "path is required")
-}
-
-func TestSetDefaultDEKMissingPath(t *testing.T) {
-	server, _, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/kms/deks//default", nil)
-	w := httptest.NewRecorder()
-
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("*", "")
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-
-	server.HandleSetDefaultDEK(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-	assert.Contains(t, w.Body.String(), "path is required")
-}
-
-func TestSetDEKSafetyMissingPath(t *testing.T) {
-	server, _, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	body := `{}`
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/kms/deks//safety", bytes.NewReader([]byte(body)))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("*", "")
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-
-	server.HandleSetDEKSafety(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-	assert.Contains(t, w.Body.String(), "path is required")
-}
-
-func TestClearDEKSafetyMissingPath(t *testing.T) {
-	server, _, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/kms/deks//safety", nil)
-	w := httptest.NewRecorder()
-
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("*", "")
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-
-	server.HandleClearDEKSafety(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-	assert.Contains(t, w.Body.String(), "path is required")
-}
-
-func TestStartReencryptionMissingPath(t *testing.T) {
-	server, _, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/kms/deks//reencrypt", nil)
-	w := httptest.NewRecorder()
-
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("*", "")
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-
-	server.HandleStartReencryption(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-	assert.Contains(t, w.Body.String(), "path is required")
-}
-
-func TestGetReencryptionProgressMissingPath(t *testing.T) {
-	server, _, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/kms/deks//reencrypt/progress", nil)
-	w := httptest.NewRecorder()
-
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("*", "")
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-
-	server.HandleGetReencryptionProgress(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-	assert.Contains(t, w.Body.String(), "path is required")
-}
-
 func TestSetParametersBatchValidations(t *testing.T) {
 	server, _, cleanup := setupMockServer(t)
 	defer cleanup()
@@ -8194,62 +7936,6 @@ func TestNewPhase4Handler_QA90(t *testing.T) {
 	require.NotNil(t, handler)
 	assert.Nil(t, handler.backupMgr)
 	assert.Nil(t, handler.cacheMgr)
-}
-
-func TestDetectPreferredCodec_QA90(t *testing.T) {
-	tests := []struct {
-		name      string
-		acceptHdr string
-		query     string
-		expected  string
-	}{
-		{
-			name:      "msgpack from accept header",
-			acceptHdr: "application/msgpack",
-			expected:  "msgpack",
-		},
-		{
-			name:      "yaml from accept header",
-			acceptHdr: "application/yaml",
-			expected:  "yaml",
-		},
-		{
-			name:      "json from accept header",
-			acceptHdr: "application/json",
-			expected:  "json",
-		},
-		{
-			name:      "json matches first in list",
-			acceptHdr: "text/html, application/msgpack, application/json",
-			expected:  "json",
-		},
-		{
-			name:      "default to json for unknown",
-			acceptHdr: "text/html",
-			expected:  "json",
-		},
-		{
-			name:     "query param overrides",
-			query:    "codec=msgpack",
-			expected: "msgpack",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			url := "/test"
-			if tt.query != "" {
-				url = "/test?" + tt.query
-			}
-			req := httptest.NewRequest(http.MethodGet, url, nil)
-			if tt.acceptHdr != "" {
-				req.Header.Set("Accept", tt.acceptHdr)
-			}
-
-			result := detectPreferredCodec(req)
-			assert.Equal(t, tt.expected, result)
-		})
-	}
 }
 
 func TestConversionHelpers_QA90(t *testing.T) {

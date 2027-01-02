@@ -18,12 +18,15 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
 	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
@@ -64,6 +67,15 @@ type ExecContainerRuntime struct {
 	// container_image.go). A field for the same reason inspect is one; nil
 	// means exec the real engine.
 	runImageCommand imageCommandRunner
+
+	// keptMu guards keptIDRefs, each image ID this runtime's builds returned
+	// mapped to the build-ID references (see BuildImage) those builds
+	// applied, one per build, until ReleaseImage removes them; and
+	// pendingRefs, the references whose removal the engine refused, retried
+	// by the next BuildImage or ReleaseImage.
+	keptMu      sync.Mutex
+	keptIDRefs  map[string][]string
+	pendingRefs []string
 }
 
 // inspectFunc runs a docker/podman inspect query and returns its trimmed
@@ -274,7 +286,8 @@ func (r *ExecContainerRuntime) RunInteractive(ctx context.Context, spec *Contain
 		if closeErr != nil {
 			r.logger.Debugf("container interactive: failed to close stdin pipe: %v", closeErr)
 		}
-		return nil, err
+		// The container was started: name it so the caller can remove it.
+		return nil, &ContainerLaunchedError{ContainerID: containerName, Cause: err}
 	}
 
 	return &InteractiveProcess{
@@ -334,24 +347,41 @@ func (r *ExecContainerRuntime) Stop(ctx context.Context, containerID string) err
 
 	r.logger.Debugf("container stop: %s", truncateID(containerID))
 
-	cmd := exec.CommandContext(ctx, r.command, "stop", containerID)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-
-	if err := cmd.Run(); err != nil {
-		stderrStr := strings.TrimSpace(stderr.String())
-		if isNotFoundOutput(stderrStr) {
-			return &ContainerNotFoundError{ContainerID: containerID}
-		}
-		return &ContainerStopError{
-			ContainerID: containerID,
-			Cause:       &CommandError{Command: r.command, Op: "stop", Output: stderrStr},
-		}
+	result, err := r.imageRunner()(ctx, r.command, imageCommand{Args: []string{"stop", containerID}})
+	if err == nil && result.ExitCode == 0 {
+		return nil
 	}
-	return nil
+	stderrStr := strings.TrimSpace(result.Stderr)
+	if isNotFoundOutput(stderrStr) {
+		return &ContainerNotFoundError{ContainerID: containerID}
+	}
+	return &ContainerStopError{
+		ContainerID: containerID,
+		Cause:       &CommandError{Command: r.command, Op: "stop", Output: stderrStr},
+	}
 }
 
+// containerRemovalWaitBound bounds how long Remove waits for a removal the
+// daemon already has in progress to finish.
+const containerRemovalWaitBound = 30 * time.Second
+
+// containerRemovalPollInterval is how often Remove asks whether a container
+// whose removal is in progress is gone yet.
+const containerRemovalPollInterval = 250 * time.Millisecond
+
 // Remove removes a container (force removes if running).
+//
+// A container that is already gone is reported as ContainerNotFoundError,
+// which every caller treats as done.
+//
+// A REMOVAL ALREADY IN PROGRESS IS NOT A FAILURE. The interactive sandbox
+// runs `docker run -i --rm`; `rm -f` kills its process, and the exit fires
+// the daemon's own --rm removal, which races this one. The loser is told
+// "removal of container ... is already in progress" and exits non-zero, which
+// would fail the Close of every such sandbox. The container is going away,
+// which is what Remove was asked for: it waits, bounded, until the runtime no
+// longer knows the container, and only a container still there at the bound is
+// a failure.
 func (r *ExecContainerRuntime) Remove(ctx context.Context, containerID string) error {
 	if containerID == "" {
 		return &InputValidationError{Field: "containerID", Message: "cannot be empty"}
@@ -359,21 +389,53 @@ func (r *ExecContainerRuntime) Remove(ctx context.Context, containerID string) e
 
 	r.logger.Debugf("container remove: %s", truncateID(containerID))
 
-	cmd := exec.CommandContext(ctx, r.command, "rm", "-f", containerID)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	result, err := r.imageRunner()(ctx, r.command, imageCommand{Args: []string{"rm", "-f", containerID}})
+	if err == nil && result.ExitCode == 0 {
+		return nil
+	}
+	stderrStr := strings.TrimSpace(result.Stderr)
+	if isNotFoundOutput(stderrStr) {
+		return &ContainerNotFoundError{ContainerID: containerID}
+	}
+	if err == nil && isRemovalInProgressOutput(stderrStr) && r.waitContainerGone(ctx, containerID) {
+		return nil
+	}
+	return &ContainerStopError{
+		ContainerID: containerID,
+		Cause:       &CommandError{Command: r.command, Op: "rm", Output: stderrStr},
+	}
+}
 
-	if err := cmd.Run(); err != nil {
-		stderrStr := strings.TrimSpace(stderr.String())
-		if isNotFoundOutput(stderrStr) {
-			return &ContainerNotFoundError{ContainerID: containerID}
+// waitContainerGone polls the runtime until it no longer knows containerID,
+// bounded by containerRemovalWaitBound and ctx. It reports whether the
+// container was seen gone.
+func (r *ExecContainerRuntime) waitContainerGone(ctx context.Context, containerID string) bool {
+	waitCtx, cancel := context.WithTimeout(ctx, containerRemovalWaitBound)
+	defer cancel()
+	ticker := time.NewTicker(containerRemovalPollInterval)
+	defer ticker.Stop()
+	for {
+		result, err := r.imageRunner()(waitCtx, r.command, imageCommand{
+			Args: []string{"container", "inspect", "--format", "{{.Id}}", containerID},
+		})
+		if err == nil && result.ExitCode != 0 && isNotFoundOutput(result.Stderr) {
+			return true
 		}
-		return &ContainerStopError{
-			ContainerID: containerID,
-			Cause:       &CommandError{Command: r.command, Op: "rm", Output: stderrStr},
+		select {
+		case <-waitCtx.Done():
+			return false
+		case <-ticker.C:
 		}
 	}
-	return nil
+}
+
+// isRemovalInProgressOutput reports whether a runtime's stderr says the
+// container's removal is already under way — docker's "removal of container
+// X is already in progress", podman's "container X is being removed".
+func isRemovalInProgressOutput(stderr string) bool {
+	lower := strings.ToLower(stderr)
+	return (strings.Contains(lower, "removal of container") && strings.Contains(lower, "already in progress")) ||
+		strings.Contains(lower, "is being removed")
 }
 
 // Logs returns the container's stdout/stderr logs.
@@ -429,6 +491,45 @@ func (r *ExecContainerRuntime) IsRunning(ctx context.Context, containerID string
 	}
 
 	return strings.TrimSpace(stdout.String()) == "true", nil
+}
+
+// ExitCode reports whether a container has exited and, once it has, its
+// process's exit status. A container still created, running, paused,
+// restarting or being removed has not exited. A container that is gone
+// answers ContainerNotFoundError, never exited zero, so a caller cannot
+// read a removed container as a success; a state the engine reports that
+// is neither answers a TransportError.
+func (r *ExecContainerRuntime) ExitCode(ctx context.Context, containerID string) (code int, exited bool, err error) {
+	if containerID == "" {
+		return 0, false, &InputValidationError{Field: "containerID", Message: "cannot be empty"}
+	}
+	result, runErr := r.imageRunner()(ctx, r.command, imageCommand{
+		Args: []string{"container", "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", containerID},
+	})
+	stderrStr := strings.TrimSpace(result.Stderr)
+	if runErr != nil || result.ExitCode != 0 {
+		if isNotFoundOutput(stderrStr) {
+			return 0, false, &ContainerNotFoundError{ContainerID: containerID}
+		}
+		cause := error(&CommandError{Command: r.command, Op: "inspect", Output: stderrStr})
+		if runErr != nil {
+			cause = errors.Join(runErr, cause)
+		}
+		return 0, false, &TransportError{Operation: "inspect", Cause: cause}
+	}
+	out := strings.TrimSpace(result.Stdout)
+	status, codeText, ok := strings.Cut(out, " ")
+	n, convErr := strconv.Atoi(codeText)
+	if !ok || convErr != nil {
+		return 0, false, &TransportError{Operation: "inspect", Cause: fmt.Errorf("container %s: unreadable state %q", containerID, out)}
+	}
+	switch status {
+	case "exited", "stopped", "dead":
+		return n, true, nil
+	case "created", "configured", "running", "paused", "restarting", "removing":
+		return 0, false, nil
+	}
+	return 0, false, &TransportError{Operation: "inspect", Cause: fmt.Errorf("container %s: unknown state %q", containerID, status)}
 }
 
 // IsAvailable checks if the container runtime (docker/podman) is installed.
@@ -554,6 +655,12 @@ func (r *ExecContainerRuntime) appendCommonRunArgs(args []string, spec *Containe
 	if spec.MemoryBytes > 0 {
 		args = append(args, "--memory", strconv.FormatInt(spec.MemoryBytes, 10))
 	}
+	if spec.MilliCPU > 0 {
+		args = append(args, "--cpus", strconv.FormatFloat(float64(spec.MilliCPU)/1000, 'f', 3, 64))
+	}
+	if spec.ReadOnlyRootfs {
+		args = append(args, "--read-only")
+	}
 
 	args = append(args, spec.PrivilegeRunArgs()...)
 
@@ -643,6 +750,9 @@ func (s *ContainerSpec) PrivilegeRunArgs() []string {
 	for _, u := range sortedUlimits(s.Ulimits) {
 		args = append(args, "--ulimit", u.RunArg())
 	}
+	for _, d := range s.Devices {
+		args = append(args, "--device", d.RunArg())
+	}
 	return args
 }
 
@@ -676,10 +786,9 @@ func isNotFoundOutput(stderr string) bool {
 	// THE RUNTIME'S OWN WORDS, NOT THE COMMAND'S. The stderr an exec returns
 	// is mostly the COMMAND's — a compiler, a test runner, make — and "not
 	// found" is what half of them say about a symbol, a file or a module.
-	// Matched loosely, a failed `make build` whose diagnostics said "not
-	// found" was reported as the container having vanished, and the job
-	// that had just fixed a review finding was failed and charged for it
-	// (go-quicbaas PR #970, 2026-09-21). Docker and podman announce a
+	// Matched loosely, a failed `make build` whose diagnostics say "not
+	// found" would be reported as the container having vanished, and the
+	// job would be failed and charged for it. Docker and podman announce a
 	// missing container in exactly these shapes; nothing else is one.
 	return strings.Contains(lower, "no such container") ||
 		strings.Contains(lower, "no such object") ||
@@ -713,12 +822,10 @@ type CommandError struct {
 	// at length (errors.go): an error's string reaches every %v, %s, structured
 	// logger field and wrapped-error chain in the process, so a redaction
 	// applied at one call site is a redaction the next call site does not have.
-	// This type was the second instance of that — measured 2026-08-27 (review
-	// 1330): Error() returned this field verbatim, and go-quicbaas#198's
-	// surfacing path then published a parked item's failure text as a COMMENT
-	// ON A FORGE ISSUE. A container command prints whatever it prints, and a
-	// build or verification step that echoes a token before dying puts that
-	// token here.
+	// The string also travels outside the process: a parked item's failure
+	// text is published as a COMMENT ON A FORGE ISSUE. A container command
+	// prints whatever it prints, and a build or verification step that echoes
+	// a token before dying puts that token here.
 	//
 	// The bytes stay ON THE FIELD for callers with somewhere safe to put them
 	// and the sense to ask by name — a classifier, or an operator surface

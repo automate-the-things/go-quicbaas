@@ -42,6 +42,18 @@ func TenantOperatorGRPCCredentials(t *testing.T) credentials.PerRPCCredentials {
 	return tenantOperatorAuth.grpcCredentials(t)
 }
 
+// TenantOperatorGRPCCredentialsAt is TenantOperatorGRPCCredentials with every
+// bearer logged in at loginURL, the REST endpoint of the node the client
+// calls.
+func TenantOperatorGRPCCredentialsAt(t *testing.T, loginURL string) credentials.PerRPCCredentials {
+	t.Helper()
+	creds, err := tenantOperatorAuth.newGRPCCredentialsAt(context.Background(), loginURL)
+	if err != nil {
+		t.Fatalf("%s gRPC credentials at %s: %v", tenantOperatorAuth.name, loginURL, err)
+	}
+	return creds
+}
+
 // NewTenantOperatorHTTPClient returns NewHTTPClient's client with every
 // request carrying the tenant operator's bearer of the first REST endpoint's
 // cluster.
@@ -56,26 +68,42 @@ func TenantOperatorHTTPClient(ctx context.Context, timeout time.Duration) (*http
 	return tenantOperatorAuth.newHTTPClient(ctx, timeout)
 }
 
-// enrollTenantOperator has the tenant principal, the admin of this suite
-// process's tenant, enrol a PIV user in that tenant and bind it to go-qrdb's
-// built-in Operator role. The tenant is provisioned first if it is not yet.
+// ExportTenantOperator returns the tenant and the PIV certificate and key of
+// the tenant operator enrolled for the cluster at baseURL, or an error when
+// none is enrolled.
+func ExportTenantOperator(baseURL string) (tenantID string, certPEM, keyPEM []byte, err error) {
+	return tenantOperatorAuth.export(baseURL)
+}
+
+// AdoptTenantOperator is for a later process of a multi-process proof, which
+// reuses an earlier process's tenant operator instead of enrolling a new one.
+// It adopts the operator under every REST endpoint, logging in at loginURL.
+func AdoptTenantOperator(loginURL, tenantID string, certPEM, keyPEM []byte) {
+	tenantOperatorAuth.adopt(GetRESTEndpoints(), loginURL, tenantID, certPEM, keyPEM)
+}
+
+// enrollTenantOperator has the system admin enrol a PIV user in this suite
+// process's tenant (the tenant principal's, provisioned first if it is not
+// yet) and bind it to go-qrdb's built-in Operator role. The tenant's own admin
+// cannot: every tenant-nested IAM write requires tenants:create, a
+// cross-scope permission only a system-tenant identity holds (go-quicbaas#2342).
 func enrollTenantOperator(ctx context.Context, baseURL string) (*enrolledPrincipal, error) {
-	adminBearer, err := tenantPrincipalAuth.bearer(ctx, baseURL)
-	if err != nil {
+	if _, err := tenantPrincipalAuth.bearer(ctx, baseURL); err != nil {
 		return nil, &PrincipalAuthError{Principal: tenantOperatorName, Step: "tenant admin login", Cause: err}
 	}
 	tenantID := tenantPrincipalAuth.tenantID(baseURL)
 
-	userID, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, adminBearer)
+	systemBearer, _, err := authPIV(ctx, baseURL, pivCertPath(), pivKeyPath(), pivCAFile())
 	if err != nil {
-		return nil, &PrincipalAuthError{Principal: tenantOperatorName, Step: "enroll PIV user", TenantID: tenantID, Cause: err}
+		return nil, &PrincipalAuthError{Principal: tenantOperatorName, Step: "system admin login", TenantID: tenantID, Cause: err}
 	}
 
 	// The tenant is fresh, so its Operator role carries the identifier go-qrdb
-	// seeds it under.
-	binding := map[string]interface{}{"role_id": qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameOperator)}
-	if _, err := postJSON(ctx, baseURL+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/roles", adminBearer, binding); err != nil {
-		return nil, &PrincipalAuthError{Principal: tenantOperatorName, Step: "bind Operator role to user " + userID, TenantID: tenantID, Cause: err}
+	// seeds it under. The user is created holding it.
+	operatorRoleID := qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameOperator)
+	_, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, tenantAdminPrincipal, operatorRoleID, systemBearer)
+	if err != nil {
+		return nil, &PrincipalAuthError{Principal: tenantOperatorName, Step: "enroll PIV user", TenantID: tenantID, Cause: err}
 	}
 
 	return &enrolledPrincipal{tenantID: tenantID, certPEM: certPEM, keyPEM: keyPEM}, nil

@@ -17,27 +17,27 @@
 // contract every caller path shares — a qrdb-authenticated request, whether
 // qrdb resolved the identity through its own mTLS chain or through the
 // module's AuthenticateHTTP fallback (below) for a quicbaas platform-token
-// caller qrdb's own authenticators do not understand. It replaces the
-// per-request middleware chain (Authorize / AuthorizeViaValidator /
-// EnforceTokenBinding / EnforceDefaultDeny) that used to live in
-// authz_middleware.go and friends: that machinery only ever gated the
-// legacy in-process chi router, which the unified-API-server architecture
-// never starts a listener for (see pkg/server/lifecycle_rest.go's
-// startRESTServer doc comment), so it was dead code on the live path. What
-// actually mattered from it — identity injection and the bearer-token
-// contract — lives here; AuthenticateHTTP (below) is now the ONLY place a
-// platform token is verified: go-qrdb's own middleware authenticates AND
-// authorizes every request before BindRoute (module_support.go) ever runs.
+// caller qrdb's own authenticators do not understand. Identity injection and
+// the bearer-token contract live here. AuthenticateHTTP (below) is the ONLY
+// place a platform token is verified: go-qrdb's own middleware authenticates
+// AND authorizes every request before BindRoute (module_support.go) ever runs.
 package rest
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
+	qrdbmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	qrdbseal "github.com/jeremyhahn/go-qrdb/pkg/seal"
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
@@ -238,11 +238,9 @@ func (s *Server) AuthenticateHTTP(r *http.Request) (*qrdbsdk.Identity, error) {
 		// indistinguishable from any other 401, but its cause is a
 		// deployment-configuration gap (RequireAuthz=false, or the gate
 		// never finished construction) rather than anything about the
-		// token presented. Before this line the two were impossible to
-		// tell apart from quicbaasd.out: every AuthenticateHTTP rejection
-		// on this branch was silent, so a session that died on every
-		// protected route (this one included) left no trace pointing back
-		// here (go-quicbaas UI-login-refused investigation, 2026-09-25).
+		// token presented. Left silent, a session that dies on every
+		// protected route (this one included) leaves no trace in the log
+		// pointing back here.
 		err := &ModuleAuthorizerRequiredError{}
 		s.logBearerRefusal(r, err)
 		return nil, err
@@ -251,8 +249,8 @@ func (s *Server) AuthenticateHTTP(r *http.Request) (*qrdbsdk.Identity, error) {
 	if err != nil {
 		// A missing/malformed Authorization header is refused before the
 		// validator ever runs, and is just as worth tracing as a validator
-		// refusal: logging only the branch below made "no header" and "bad
-		// signature" equally silent from the log's point of view.
+		// refusal: logging only the branch below would leave "no header"
+		// silent in the log.
 		s.logBearerRefusal(r, err)
 		return nil, err
 	}
@@ -264,6 +262,9 @@ func (s *Server) AuthenticateHTTP(r *http.Request) (*qrdbsdk.Identity, error) {
 		// reason. The browser only sees "401"; without this line a session
 		// that dies on one endpoint cannot be traced to that endpoint.
 		s.logBearerRefusal(r, err)
+		if bearerCheckStoreUnavailable(err) {
+			return nil, &qrdbmw.StoreUnavailableError{Err: err}
+		}
 		return nil, err
 	}
 	if ac.TenantID == "" {
@@ -342,4 +343,41 @@ func (s *Server) logBearerRefusal(r *http.Request, err error) {
 		"path", r.URL.Path,
 		"request_id", GetRequestID(r.Context()),
 		"error", err.Error())
+}
+
+// bearerCheckStoreUnavailable reports whether err means the token could not
+// be checked because the store did not answer (a liveness lookup or a
+// signing-key refresh failed). The request is still refused, but as
+// unavailable so the caller retries, not as a bad credential.
+func bearerCheckStoreUnavailable(err error) bool {
+	var liveness *platformtoken.LivenessCheckError
+	if errors.As(err, &liveness) && !livenessCauseIsNotFound(liveness.Cause) {
+		return true
+	}
+	var keyRefresh *iam.SigningKeyRefreshTimeoutError
+	var kidRefresh *iam.UnknownKIDRefreshTimeoutError
+	return errors.As(err, &keyRefresh) || errors.As(err, &kidRefresh)
+}
+
+// livenessCauseIsNotFound reports whether a liveness check failed because
+// the token's tenant, user or record no longer exists (or the tenant is
+// deleted or sealed). Such a bearer is refused as unauthenticated rather
+// than reported as a store outage.
+func livenessCauseIsNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	if dberrors.IsNotFound(err) || iam.IsUserNotFound(err) {
+		return true
+	}
+	if errors.Is(err, qrdbtenant.ErrTenantNotFound) || errors.Is(err, qrdbtenant.ErrTenantSealed) ||
+		errors.Is(err, qrdbseal.ErrTenantNotFound) || errors.Is(err, qrdbseal.ErrTenantSealed) {
+		return true
+	}
+	var tenantNotFound *iam.TenantNotFoundError
+	var tenantDeleted *qrdbtenant.TenantDeletedError
+	var dekNotFound *qrdbseal.TenantDEKNotFoundError
+	var registryNotFound *qrdbservice.TenantNotFoundError
+	return errors.As(err, &tenantNotFound) || errors.As(err, &tenantDeleted) ||
+		errors.As(err, &dekNotFound) || errors.As(err, &registryNotFound)
 }

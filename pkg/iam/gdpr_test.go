@@ -15,7 +15,9 @@ package iam
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"testing"
 	"time"
@@ -83,6 +85,19 @@ func createTestGDPRManager(t *testing.T) (*GDPRManager, *MockGDPRAuditLogger) {
 	return manager, auditLogger
 }
 
+// endGracePeriod moves a pending deletion request's grace period into the
+// past, so ProcessDeletion accepts it. RequestDeletion always sets a grace
+// period, so a test that processes a deletion ends the window this way.
+func endGracePeriod(t *testing.T, manager *GDPRManager, request *DataDeletionRequest) {
+	t.Helper()
+
+	stored, err := manager.deps.DeletionStorage.GetDeletionRequest(context.Background(), request.ID)
+	require.NoError(t, err)
+	ended := time.Now().Add(-time.Minute)
+	stored.GracePeriodEndsAt = &ended
+	require.NoError(t, manager.deps.DeletionStorage.UpdateDeletionRequest(context.Background(), stored))
+}
+
 func createTestUser(t *testing.T, userStorage UserStorage, tenantID string, userID uint64) *User {
 	t.Helper()
 
@@ -112,7 +127,7 @@ func createTestSession(t *testing.T, sessionStorage SessionStorage, tenantID str
 		Created:      time.Now(),
 		Expires:      time.Now().Add(24 * time.Hour),
 		LastActivity: time.Now(),
-		IPAddress:    "192.168.1.1",
+		IPAddress:    "192.0.2.1",
 		UserAgent:    "Mozilla/5.0",
 		AuthMethod:   "password",
 	}
@@ -126,6 +141,7 @@ func createTestSession(t *testing.T, sessionStorage SessionStorage, tenantID str
 // ==================== GDPRManager Constructor Tests ====================
 
 func TestNewGDPRManager_Success(t *testing.T) {
+	t.Parallel()
 	deps := GDPRManagerDependencies{
 		ConsentStorage:    NewMemoryConsentStorage(),
 		DataExportStorage: NewMemoryDataExportStorage(),
@@ -140,7 +156,56 @@ func TestNewGDPRManager_Success(t *testing.T) {
 	assert.Equal(t, DefaultExportDownloadTTL, manager.exportDownloadTTL)
 }
 
+func TestNewGDPRManager_DefaultDeletionGracePeriodOption(t *testing.T) {
+	newDeps := func() GDPRManagerDependencies {
+		return GDPRManagerDependencies{
+			ConsentStorage:    NewMemoryConsentStorage(),
+			DataExportStorage: NewMemoryDataExportStorage(),
+			DeletionStorage:   NewMemoryDeletionStorage(),
+			UserStorage:       NewMemoryStorage(),
+		}
+	}
+
+	accepted := []struct {
+		name string
+		days int
+		want time.Duration
+	}{
+		{"zero keeps the built-in default", 0, DefaultGracePeriodDays * 24 * time.Hour},
+		{"one day", 1, 24 * time.Hour},
+		{"configured value", 14, 14 * 24 * time.Hour},
+		{"maximum", MaxGracePeriodDays, MaxGracePeriodDays * 24 * time.Hour},
+	}
+	for _, tc := range accepted {
+		t.Run(tc.name, func(t *testing.T) {
+			manager, err := NewGDPRManager(newDeps(), WithDefaultDeletionGracePeriodDays(tc.days))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, manager.defaultGracePeriod)
+		})
+	}
+
+	refused := []struct {
+		name string
+		days int
+	}{
+		{"negative", -1},
+		{"above the maximum", MaxGracePeriodDays + 1},
+	}
+	for _, tc := range refused {
+		t.Run(tc.name+" is refused", func(t *testing.T) {
+			manager, err := NewGDPRManager(newDeps(), WithDefaultDeletionGracePeriodDays(tc.days))
+			require.Error(t, err)
+			assert.Nil(t, manager)
+			assert.Equal(t, dberrors.ErrValidation, dberrors.Code(err))
+			var rangeErr *GracePeriodOutOfRangeError
+			require.ErrorAs(t, err, &rangeErr)
+			assert.Equal(t, tc.days, rangeErr.Days)
+		})
+	}
+}
+
 func TestNewGDPRManager_MissingConsentStorage(t *testing.T) {
+	t.Parallel()
 	deps := GDPRManagerDependencies{
 		DataExportStorage: NewMemoryDataExportStorage(),
 		DeletionStorage:   NewMemoryDeletionStorage(),
@@ -154,6 +219,7 @@ func TestNewGDPRManager_MissingConsentStorage(t *testing.T) {
 }
 
 func TestNewGDPRManager_MissingDataExportStorage(t *testing.T) {
+	t.Parallel()
 	deps := GDPRManagerDependencies{
 		ConsentStorage:  NewMemoryConsentStorage(),
 		DeletionStorage: NewMemoryDeletionStorage(),
@@ -167,6 +233,7 @@ func TestNewGDPRManager_MissingDataExportStorage(t *testing.T) {
 }
 
 func TestNewGDPRManager_MissingDeletionStorage(t *testing.T) {
+	t.Parallel()
 	deps := GDPRManagerDependencies{
 		ConsentStorage:    NewMemoryConsentStorage(),
 		DataExportStorage: NewMemoryDataExportStorage(),
@@ -180,6 +247,7 @@ func TestNewGDPRManager_MissingDeletionStorage(t *testing.T) {
 }
 
 func TestNewGDPRManager_MissingUserStorage(t *testing.T) {
+	t.Parallel()
 	deps := GDPRManagerDependencies{
 		ConsentStorage:    NewMemoryConsentStorage(),
 		DataExportStorage: NewMemoryDataExportStorage(),
@@ -195,6 +263,7 @@ func TestNewGDPRManager_MissingUserStorage(t *testing.T) {
 // ==================== Consent Management Tests ====================
 
 func TestGDPRManager_GrantConsent_Success(t *testing.T) {
+	t.Parallel()
 	manager, auditLogger := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -203,7 +272,7 @@ func TestGDPRManager_GrantConsent_Success(t *testing.T) {
 	purpose := ConsentPurposeMarketing
 	version := "1.0"
 	expiresAt := time.Now().Add(365 * 24 * time.Hour)
-	ipAddress := "192.168.1.1"
+	ipAddress := "192.0.2.1"
 	userAgent := "Mozilla/5.0"
 
 	consent, err := manager.GrantConsent(ctx, tenantID, userID, purpose, version, &expiresAt, ipAddress, userAgent)
@@ -230,6 +299,7 @@ func TestGDPRManager_GrantConsent_Success(t *testing.T) {
 }
 
 func TestGDPRManager_GrantConsent_InvalidPurpose(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -243,6 +313,7 @@ func TestGDPRManager_GrantConsent_InvalidPurpose(t *testing.T) {
 }
 
 func TestGDPRManager_GrantConsent_AllPurposes(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -263,6 +334,7 @@ func TestGDPRManager_GrantConsent_AllPurposes(t *testing.T) {
 }
 
 func TestGDPRManager_WithdrawConsent_Success(t *testing.T) {
+	t.Parallel()
 	manager, auditLogger := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -271,7 +343,7 @@ func TestGDPRManager_WithdrawConsent_Success(t *testing.T) {
 	purpose := ConsentPurposeMarketing
 
 	// Grant consent first
-	consent, err := manager.GrantConsent(ctx, tenantID, userID, purpose, "1.0", nil, "192.168.1.1", "Mozilla")
+	consent, err := manager.GrantConsent(ctx, tenantID, userID, purpose, "1.0", nil, "192.0.2.1", "Mozilla")
 	require.NoError(t, err)
 	require.NotNil(t, consent.GrantedAt)
 	assert.Nil(t, consent.WithdrawnAt)
@@ -279,7 +351,7 @@ func TestGDPRManager_WithdrawConsent_Success(t *testing.T) {
 	auditLogger.Clear()
 
 	// Withdraw consent
-	err = manager.WithdrawConsent(ctx, tenantID, userID, purpose, "192.168.1.2", "Chrome")
+	err = manager.WithdrawConsent(ctx, tenantID, userID, purpose, "192.0.2.2", "Chrome")
 	require.NoError(t, err)
 
 	// Verify withdrawal
@@ -295,6 +367,7 @@ func TestGDPRManager_WithdrawConsent_Success(t *testing.T) {
 }
 
 func TestGDPRManager_WithdrawConsent_NotFound(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -304,6 +377,7 @@ func TestGDPRManager_WithdrawConsent_NotFound(t *testing.T) {
 }
 
 func TestGDPRManager_GetConsent_Found(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -323,6 +397,7 @@ func TestGDPRManager_GetConsent_Found(t *testing.T) {
 }
 
 func TestGDPRManager_GetConsent_NotFound(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -336,6 +411,7 @@ func TestGDPRManager_GetConsent_NotFound(t *testing.T) {
 }
 
 func TestGDPRManager_ListUserConsents(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -370,6 +446,7 @@ func TestGDPRManager_ListUserConsents(t *testing.T) {
 }
 
 func TestGDPRManager_ListUserConsents_Empty(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -381,6 +458,7 @@ func TestGDPRManager_ListUserConsents_Empty(t *testing.T) {
 // ==================== Data Export Tests ====================
 
 func TestGDPRManager_RequestExport_Success(t *testing.T) {
+	t.Parallel()
 	manager, auditLogger := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -409,6 +487,7 @@ func TestGDPRManager_RequestExport_Success(t *testing.T) {
 }
 
 func TestGDPRManager_RequestExport_InvalidCategory(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -420,6 +499,7 @@ func TestGDPRManager_RequestExport_InvalidCategory(t *testing.T) {
 }
 
 func TestGDPRManager_RequestExport_PendingExists(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -438,6 +518,7 @@ func TestGDPRManager_RequestExport_PendingExists(t *testing.T) {
 }
 
 func TestGDPRManager_GetExportStatus(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -446,15 +527,16 @@ func TestGDPRManager_GetExportStatus(t *testing.T) {
 	require.NoError(t, err)
 
 	// Get status
-	status, err := manager.GetExportStatus(ctx, original.ID)
+	status, err := manager.GetExportStatus(tenantCtx("tenant1"), original.ID)
 	require.NoError(t, err)
 	assert.Equal(t, original.ID, status.ID)
 	assert.Equal(t, DataExportStatusPending, status.Status)
 }
 
 func TestGDPRManager_GetExportStatus_NotFound(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
-	ctx := context.Background()
+	ctx := tenantCtx("tenant1")
 
 	status, err := manager.GetExportStatus(ctx, "nonexistent")
 	require.Error(t, err)
@@ -462,6 +544,7 @@ func TestGDPRManager_GetExportStatus_NotFound(t *testing.T) {
 }
 
 func TestGDPRManager_GenerateExport_ProfileOnly(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -490,7 +573,7 @@ func TestGDPRManager_GenerateExport_ProfileOnly(t *testing.T) {
 	assert.Nil(t, export.Consents)
 
 	// Verify export request updated to completed
-	status, err := manager.GetExportStatus(ctx, request.ID)
+	status, err := manager.GetExportStatus(tenantCtx("tenant1"), request.ID)
 	require.NoError(t, err)
 	assert.Equal(t, DataExportStatusCompleted, status.Status)
 	assert.NotNil(t, status.CompletedAt)
@@ -499,6 +582,7 @@ func TestGDPRManager_GenerateExport_ProfileOnly(t *testing.T) {
 }
 
 func TestGDPRManager_GenerateExport_AllCategories(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -530,6 +614,7 @@ func TestGDPRManager_GenerateExport_AllCategories(t *testing.T) {
 }
 
 func TestGDPRManager_GenerateExport_WithExclusions(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -554,6 +639,7 @@ func TestGDPRManager_GenerateExport_WithExclusions(t *testing.T) {
 }
 
 func TestGDPRManager_GenerateExport_UserNotFound(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -568,7 +654,7 @@ func TestGDPRManager_GenerateExport_UserNotFound(t *testing.T) {
 	assert.Nil(t, export)
 
 	// Verify request marked as failed
-	status, err := manager.GetExportStatus(ctx, request.ID)
+	status, err := manager.GetExportStatus(tenantCtx("tenant1"), request.ID)
 	require.NoError(t, err)
 	assert.Equal(t, DataExportStatusFailed, status.Status)
 	assert.NotEmpty(t, status.ErrorMessage)
@@ -577,6 +663,7 @@ func TestGDPRManager_GenerateExport_UserNotFound(t *testing.T) {
 // ==================== Data Deletion Tests ====================
 
 func TestGDPRManager_RequestDeletion_Success(t *testing.T) {
+	t.Parallel()
 	manager, auditLogger := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -609,6 +696,7 @@ func TestGDPRManager_RequestDeletion_Success(t *testing.T) {
 }
 
 func TestGDPRManager_RequestDeletion_DefaultGracePeriod(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -621,19 +709,84 @@ func TestGDPRManager_RequestDeletion_DefaultGracePeriod(t *testing.T) {
 	assert.WithinDuration(t, expectedEnd, *request.GracePeriodEndsAt, 5*time.Second)
 }
 
-func TestGDPRManager_RequestDeletion_ImmediateDeletion(t *testing.T) {
+func TestGDPRManager_RequestDeletion_ZeroTakesDefaultGracePeriod(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
-	// Pass 0 for immediate deletion (no grace period)
-	request, err := manager.RequestDeletion(ctx, "tenant1", 20002, 2, "", nil, nil, 0)
+	// 0 asks for no particular grace period, so the default applies: the
+	// request stays pending and nothing is erased at request time.
+	request, err := manager.RequestDeletion(withDeletionGrant(ctx), "tenant1", 20002, 2, "", nil, nil, 0)
+	require.NoError(t, err)
+	assert.Equal(t, DeletionStatusPending, request.Status)
+	require.NotNil(t, request.GracePeriodEndsAt)
+	expectedEnd := time.Now().Add(DefaultGracePeriodDays * 24 * time.Hour)
+	assert.WithinDuration(t, expectedEnd, *request.GracePeriodEndsAt, 5*time.Second)
+
+	summary, err := manager.ProcessDeletion(ctx, request.ID)
+	require.ErrorIs(t, err, ErrGracePeriodActive)
+	assert.Nil(t, summary)
+}
+
+func TestGDPRManager_RequestDeletion_ConfiguredDefaultGracePeriod(t *testing.T) {
+	manager, err := NewGDPRManager(GDPRManagerDependencies{
+		ConsentStorage:    NewMemoryConsentStorage(),
+		DataExportStorage: NewMemoryDataExportStorage(),
+		DeletionStorage:   NewMemoryDeletionStorage(),
+		UserStorage:       NewMemoryStorage(),
+	}, WithDefaultDeletionGracePeriodDays(14))
 	require.NoError(t, err)
 
-	// For immediate deletion (0 days), GracePeriodEndsAt should be nil
-	assert.Nil(t, request.GracePeriodEndsAt, "Immediate deletion should have no grace period")
+	for _, days := range []int{0, -1} {
+		t.Run(strconv.Itoa(days), func(t *testing.T) {
+			userID := uint64(20010 + days + 1)
+			request, err := manager.RequestDeletion(context.Background(), "tenant1", userID, userID, "", nil, nil, days)
+			require.NoError(t, err)
+			require.NotNil(t, request.GracePeriodEndsAt)
+			expectedEnd := time.Now().Add(14 * 24 * time.Hour)
+			assert.WithinDuration(t, expectedEnd, *request.GracePeriodEndsAt, 5*time.Second)
+		})
+	}
+}
+
+func TestGDPRManager_RequestDeletion_GracePeriodBounds(t *testing.T) {
+	accepted := []int{1, 7, MaxGracePeriodDays}
+	for _, days := range accepted {
+		t.Run(strconv.Itoa(days)+" is accepted", func(t *testing.T) {
+			manager, _ := createTestGDPRManager(t)
+			request, err := manager.RequestDeletion(context.Background(), "tenant1", 11, 11, "", nil, nil, days)
+			require.NoError(t, err)
+			require.NotNil(t, request.GracePeriodEndsAt)
+			expectedEnd := time.Now().Add(time.Duration(days) * 24 * time.Hour)
+			assert.WithinDuration(t, expectedEnd, *request.GracePeriodEndsAt, 5*time.Second)
+		})
+	}
+
+	refused := []int{MaxGracePeriodDays + 1, 106752, math.MaxInt32, math.MaxInt64}
+	for _, days := range refused {
+		t.Run(strconv.Itoa(days)+" is refused", func(t *testing.T) {
+			manager, _ := createTestGDPRManager(t)
+			request, err := manager.RequestDeletion(context.Background(), "tenant1", 11, 11, "", nil, nil, days)
+			require.Error(t, err)
+			assert.Nil(t, request)
+			assert.Equal(t, dberrors.ErrValidation, dberrors.Code(err))
+			var rangeErr *GracePeriodOutOfRangeError
+			require.ErrorAs(t, err, &rangeErr)
+			assert.Equal(t, days, rangeErr.Days)
+			assert.Equal(t, MaxGracePeriodDays, rangeErr.Max)
+
+			// Nothing was stored: a later valid request is not refused as pending.
+			pending, err := manager.deps.DeletionStorage.ListDeletionRequests(context.Background(), ListDeletionRequestsOptions{
+				UserID: 11, TenantID: "tenant1", Status: DeletionStatusPending,
+			})
+			require.NoError(t, err)
+			assert.Empty(t, pending)
+		})
+	}
 }
 
 func TestGDPRManager_RequestDeletion_InvalidCategory(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -644,7 +797,67 @@ func TestGDPRManager_RequestDeletion_InvalidCategory(t *testing.T) {
 	assert.Contains(t, err.Error(), "invalid delete category")
 }
 
+// TestRequestDeletion_RefusesUnerasableCategories pins that a delete category
+// the worker has no erasure for is refused at request time instead of
+// completing having erased nothing.
+func TestRequestDeletion_RefusesUnerasableCategories(t *testing.T) {
+	for _, cat := range []string{"roles", "mfa", "audit_logs"} {
+		t.Run(cat, func(t *testing.T) {
+			manager, _ := createTestGDPRManager(t)
+			request, err := manager.RequestDeletion(context.Background(), "tenant1", 11, 11, "",
+				[]string{"sessions", cat}, nil, 7)
+			require.Error(t, err)
+			assert.Nil(t, request)
+			assert.True(t, errors.Is(err, ErrDeletionInvalid), "err = %v, want ErrDeletionInvalid", err)
+			assert.Contains(t, err.Error(), cat)
+		})
+	}
+
+	t.Run("profile and sessions accepted", func(t *testing.T) {
+		manager, _ := createTestGDPRManager(t)
+		request, err := manager.RequestDeletion(context.Background(), "tenant1", 11, 11, "",
+			[]string{"profile", "sessions"}, nil, 7)
+		require.NoError(t, err)
+		assert.NotNil(t, request)
+	})
+}
+
+// TestProcessDeletion_StoredUnerasableCategoryFails pins that a stored
+// request naming a category the worker cannot erase fails at processing
+// instead of reaching Completed with nothing erased.
+func TestProcessDeletion_StoredUnerasableCategoryFails(t *testing.T) {
+	manager, _ := createTestGDPRManager(t)
+	ctx := context.Background()
+
+	tenantID := "tenant1"
+	userID := uint64(11)
+	createTestUser(t, manager.deps.UserStorage, tenantID, userID)
+
+	request, err := manager.RequestDeletion(ctx, tenantID, userID, userID, "",
+		[]string{"sessions"}, nil, 1)
+	require.NoError(t, err)
+	// A request stored before the request-time check existed.
+	stored, err := manager.deps.DeletionStorage.GetDeletionRequest(ctx, request.ID)
+	require.NoError(t, err)
+	stored.DeleteCategories = []string{"roles"}
+	require.NoError(t, manager.deps.DeletionStorage.UpdateDeletionRequest(ctx, stored))
+	endGracePeriod(t, manager, request)
+
+	_, err = manager.ProcessDeletion(ctx, request.ID)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrDeletionInvalid), "err = %v, want ErrDeletionInvalid", err)
+
+	after, err := manager.deps.DeletionStorage.GetDeletionRequest(ctx, request.ID)
+	require.NoError(t, err)
+	assert.NotEqual(t, DeletionStatusCompleted, after.Status)
+
+	user, err := manager.deps.UserStorage.GetUser(ctx, tenantID, userID)
+	require.NoError(t, err)
+	assert.NotNil(t, user)
+}
+
 func TestGDPRManager_RequestDeletion_InvalidPreserveCategory(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -656,6 +869,7 @@ func TestGDPRManager_RequestDeletion_InvalidPreserveCategory(t *testing.T) {
 }
 
 func TestGDPRManager_RequestDeletion_PendingExists(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -674,6 +888,7 @@ func TestGDPRManager_RequestDeletion_PendingExists(t *testing.T) {
 }
 
 func TestGDPRManager_CancelDeletion_Success(t *testing.T) {
+	t.Parallel()
 	manager, auditLogger := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -687,11 +902,11 @@ func TestGDPRManager_CancelDeletion_Success(t *testing.T) {
 	auditLogger.Clear()
 
 	// Cancel deletion
-	err = manager.CancelDeletion(ctx, request.ID, strconv.FormatUint(userID, 10))
+	err = manager.CancelDeletion(tenantCtx("tenant1"), request.ID, strconv.FormatUint(userID, 10))
 	require.NoError(t, err)
 
 	// Verify cancellation
-	cancelled, err := manager.GetDeletionStatus(ctx, request.ID)
+	cancelled, err := manager.GetDeletionStatus(tenantCtx("tenant1"), request.ID)
 	require.NoError(t, err)
 	assert.Equal(t, DeletionStatusCancelled, cancelled.Status)
 	assert.NotNil(t, cancelled.CancelledAt)
@@ -704,8 +919,9 @@ func TestGDPRManager_CancelDeletion_Success(t *testing.T) {
 }
 
 func TestGDPRManager_CancelDeletion_NotFound(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
-	ctx := context.Background()
+	ctx := tenantCtx("tenant1")
 
 	err := manager.CancelDeletion(ctx, "nonexistent", "11")
 	require.Error(t, err)
@@ -713,6 +929,7 @@ func TestGDPRManager_CancelDeletion_NotFound(t *testing.T) {
 }
 
 func TestGDPRManager_CancelDeletion_AlreadyProcessing(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -726,12 +943,13 @@ func TestGDPRManager_CancelDeletion_AlreadyProcessing(t *testing.T) {
 	require.NoError(t, err)
 
 	// Try to cancel
-	err = manager.CancelDeletion(ctx, request.ID, "11")
+	err = manager.CancelDeletion(tenantCtx("tenant1"), request.ID, "11")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrDeletionInProgress)
 }
 
 func TestGDPRManager_ProcessDeletion_GracePeriodActive(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -753,6 +971,7 @@ func TestGDPRManager_ProcessDeletion_GracePeriodActive(t *testing.T) {
 }
 
 func TestGDPRManager_ProcessDeletion_Success(t *testing.T) {
+	t.Parallel()
 	manager, auditLogger := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -765,13 +984,14 @@ func TestGDPRManager_ProcessDeletion_Success(t *testing.T) {
 	_, err := manager.GrantConsent(ctx, tenantID, userID, ConsentPurposeMarketing, "1.0", nil, "", "")
 	require.NoError(t, err)
 
-	// Create deletion request with immediate deletion (0 days grace period)
-	request, err := manager.RequestDeletion(ctx, tenantID, userID, userID, "", nil, nil, 0)
+	// Create deletion request, then let its grace period end
+	request, err := manager.RequestDeletion(ctx, tenantID, userID, userID, "", nil, nil, 1)
 	require.NoError(t, err)
+	endGracePeriod(t, manager, request)
 
 	auditLogger.Clear()
 
-	// Process deletion - should succeed immediately since grace period is 0
+	// Process deletion - succeeds now that the grace period has ended
 	summary, err := manager.ProcessDeletion(ctx, request.ID)
 	require.NoError(t, err)
 	require.NotNil(t, summary)
@@ -782,7 +1002,7 @@ func TestGDPRManager_ProcessDeletion_Success(t *testing.T) {
 	assert.Equal(t, 1, summary.ConsentsDeleted)
 
 	// Verify deletion request updated
-	deleted, err := manager.GetDeletionStatus(ctx, request.ID)
+	deleted, err := manager.GetDeletionStatus(tenantCtx("tenant1"), request.ID)
 	require.NoError(t, err)
 	assert.Equal(t, DeletionStatusCompleted, deleted.Status)
 	assert.NotNil(t, deleted.CompletedAt)
@@ -798,6 +1018,7 @@ func TestGDPRManager_ProcessDeletion_Success(t *testing.T) {
 }
 
 func TestGDPRManager_ProcessDeletion_PartialDeletion(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -810,8 +1031,9 @@ func TestGDPRManager_ProcessDeletion_PartialDeletion(t *testing.T) {
 
 	// Request deletion of sessions only, preserve profile
 	request, err := manager.RequestDeletion(ctx, tenantID, userID, userID, "",
-		[]string{"sessions"}, []string{"profile"}, 0)
+		[]string{"sessions"}, []string{"profile"}, 1)
 	require.NoError(t, err)
+	endGracePeriod(t, manager, request)
 
 	// Process deletion
 	summary, err := manager.ProcessDeletion(ctx, request.ID)
@@ -827,6 +1049,7 @@ func TestGDPRManager_ProcessDeletion_PartialDeletion(t *testing.T) {
 }
 
 func TestGDPRManager_ProcessDeletion_DeleteAll(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -838,8 +1061,9 @@ func TestGDPRManager_ProcessDeletion_DeleteAll(t *testing.T) {
 	createTestSession(t, manager.deps.SessionStorage, tenantID, userID)
 
 	// Request complete deletion (empty delete list means delete all)
-	request, err := manager.RequestDeletion(ctx, tenantID, userID, userID, "", nil, nil, 0)
+	request, err := manager.RequestDeletion(ctx, tenantID, userID, userID, "", nil, nil, 1)
 	require.NoError(t, err)
+	endGracePeriod(t, manager, request)
 
 	// Process deletion
 	summary, err := manager.ProcessDeletion(ctx, request.ID)
@@ -851,6 +1075,7 @@ func TestGDPRManager_ProcessDeletion_DeleteAll(t *testing.T) {
 }
 
 func TestGDPRManager_GetDeletionStatus(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -859,15 +1084,16 @@ func TestGDPRManager_GetDeletionStatus(t *testing.T) {
 	require.NoError(t, err)
 
 	// Get status
-	status, err := manager.GetDeletionStatus(ctx, original.ID)
+	status, err := manager.GetDeletionStatus(tenantCtx("tenant1"), original.ID)
 	require.NoError(t, err)
 	assert.Equal(t, original.ID, status.ID)
 	assert.Equal(t, DeletionStatusPending, status.Status)
 }
 
 func TestGDPRManager_GetDeletionStatus_NotFound(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
-	ctx := context.Background()
+	ctx := tenantCtx("tenant1")
 
 	status, err := manager.GetDeletionStatus(ctx, "nonexistent")
 	require.Error(t, err)
@@ -877,6 +1103,7 @@ func TestGDPRManager_GetDeletionStatus_NotFound(t *testing.T) {
 // ==================== Helper Function Tests ====================
 
 func TestIsValidConsentPurpose(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		purpose ConsentPurpose
 		valid   bool
@@ -893,12 +1120,14 @@ func TestIsValidConsentPurpose(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(string(tt.purpose), func(t *testing.T) {
+			t.Parallel()
 			assert.Equal(t, tt.valid, IsValidConsentPurpose(tt.purpose))
 		})
 	}
 }
 
 func TestIsValidConsentStatus(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		status ConsentStatus
 		valid  bool
@@ -913,12 +1142,14 @@ func TestIsValidConsentStatus(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(string(tt.status), func(t *testing.T) {
+			t.Parallel()
 			assert.Equal(t, tt.valid, IsValidConsentStatus(tt.status))
 		})
 	}
 }
 
 func TestIsValidDataCategory(t *testing.T) {
+	t.Parallel()
 	validCategories := []string{
 		"profile", "sessions", "consents",
 		"roles", "audit_logs", "credentials", "mfa",
@@ -926,6 +1157,7 @@ func TestIsValidDataCategory(t *testing.T) {
 
 	for _, cat := range validCategories {
 		t.Run(cat, func(t *testing.T) {
+			t.Parallel()
 			assert.True(t, IsValidDataCategory(cat))
 		})
 	}
@@ -934,12 +1166,14 @@ func TestIsValidDataCategory(t *testing.T) {
 	invalidCategories := []string{"invalid", "", "unknown", "groups"}
 	for _, cat := range invalidCategories {
 		t.Run(cat, func(t *testing.T) {
+			t.Parallel()
 			assert.False(t, IsValidDataCategory(cat))
 		})
 	}
 }
 
 func TestConsent_Validate_Success(t *testing.T) {
+	t.Parallel()
 	consent := &Consent{
 		UserID:   11,
 		TenantID: "tenant1",
@@ -952,6 +1186,7 @@ func TestConsent_Validate_Success(t *testing.T) {
 }
 
 func TestConsent_Validate_MissingUserID(t *testing.T) {
+	t.Parallel()
 	consent := &Consent{
 		TenantID: "tenant1",
 		Purpose:  ConsentPurposeMarketing,
@@ -964,6 +1199,7 @@ func TestConsent_Validate_MissingUserID(t *testing.T) {
 }
 
 func TestConsent_Validate_MissingTenantID(t *testing.T) {
+	t.Parallel()
 	consent := &Consent{
 		UserID:  11,
 		Purpose: ConsentPurposeMarketing,
@@ -976,6 +1212,7 @@ func TestConsent_Validate_MissingTenantID(t *testing.T) {
 }
 
 func TestConsent_Validate_MissingPurpose(t *testing.T) {
+	t.Parallel()
 	consent := &Consent{
 		UserID:   11,
 		TenantID: "tenant1",
@@ -988,6 +1225,7 @@ func TestConsent_Validate_MissingPurpose(t *testing.T) {
 }
 
 func TestConsent_Validate_MissingVersion(t *testing.T) {
+	t.Parallel()
 	consent := &Consent{
 		UserID:   11,
 		TenantID: "tenant1",
@@ -1002,6 +1240,7 @@ func TestConsent_Validate_MissingVersion(t *testing.T) {
 // ==================== MemoryConsentStorage Tests ====================
 
 func TestMemoryConsentStorage_CreateConsent_Success(t *testing.T) {
+	t.Parallel()
 	storage := NewMemoryConsentStorage()
 	ctx := context.Background()
 
@@ -1011,7 +1250,7 @@ func TestMemoryConsentStorage_CreateConsent_Success(t *testing.T) {
 		Purpose:   ConsentPurposeMarketing,
 		Status:    ConsentStatusGranted,
 		Version:   "1.0",
-		IPAddress: "192.168.1.1",
+		IPAddress: "192.0.2.1",
 		UserAgent: "Mozilla/5.0",
 		Metadata:  map[string]string{"key": "value"},
 	}
@@ -1026,6 +1265,7 @@ func TestMemoryConsentStorage_CreateConsent_Success(t *testing.T) {
 }
 
 func TestMemoryConsentStorage_CreateConsent_DuplicatePurpose(t *testing.T) {
+	t.Parallel()
 	storage := NewMemoryConsentStorage()
 	ctx := context.Background()
 
@@ -1051,6 +1291,7 @@ func TestMemoryConsentStorage_CreateConsent_DuplicatePurpose(t *testing.T) {
 }
 
 func TestMemoryConsentStorage_CreateConsent_ValidationErrors(t *testing.T) {
+	t.Parallel()
 	storage := NewMemoryConsentStorage()
 	ctx := context.Background()
 
@@ -1107,6 +1348,7 @@ func TestMemoryConsentStorage_CreateConsent_ValidationErrors(t *testing.T) {
 }
 
 func TestMemoryConsentStorage_GetUserConsents(t *testing.T) {
+	t.Parallel()
 	storage := NewMemoryConsentStorage()
 	ctx := context.Background()
 
@@ -1134,6 +1376,7 @@ func TestMemoryConsentStorage_GetUserConsents(t *testing.T) {
 }
 
 func TestMemoryConsentStorage_ListConsents_WithFilters(t *testing.T) {
+	t.Parallel()
 	storage := NewMemoryConsentStorage()
 	ctx := context.Background()
 
@@ -1172,6 +1415,7 @@ func TestMemoryConsentStorage_ListConsents_WithFilters(t *testing.T) {
 }
 
 func TestMemoryConsentStorage_ListConsents_Pagination(t *testing.T) {
+	t.Parallel()
 	storage := NewMemoryConsentStorage()
 	ctx := context.Background()
 
@@ -1205,6 +1449,7 @@ func TestMemoryConsentStorage_ListConsents_Pagination(t *testing.T) {
 }
 
 func TestMemoryConsentStorage_DeleteConsent(t *testing.T) {
+	t.Parallel()
 	storage := NewMemoryConsentStorage()
 	ctx := context.Background()
 
@@ -1231,6 +1476,7 @@ func TestMemoryConsentStorage_DeleteConsent(t *testing.T) {
 // ==================== MemoryDataExportStorage Tests ====================
 
 func TestMemoryDataExportStorage_CreateExportRequest_Success(t *testing.T) {
+	t.Parallel()
 	storage := NewMemoryDataExportStorage()
 	ctx := context.Background()
 
@@ -1253,6 +1499,7 @@ func TestMemoryDataExportStorage_CreateExportRequest_Success(t *testing.T) {
 }
 
 func TestMemoryDataExportStorage_CreateExportRequest_ValidationErrors(t *testing.T) {
+	t.Parallel()
 	storage := NewMemoryDataExportStorage()
 	ctx := context.Background()
 
@@ -1297,6 +1544,7 @@ func TestMemoryDataExportStorage_CreateExportRequest_ValidationErrors(t *testing
 }
 
 func TestMemoryDataExportStorage_ListExportRequests_WithFilters(t *testing.T) {
+	t.Parallel()
 	storage := NewMemoryDataExportStorage()
 	ctx := context.Background()
 
@@ -1326,6 +1574,7 @@ func TestMemoryDataExportStorage_ListExportRequests_WithFilters(t *testing.T) {
 // ==================== MemoryDeletionStorage Tests ====================
 
 func TestMemoryDeletionStorage_CreateDeletionRequest_Success(t *testing.T) {
+	t.Parallel()
 	storage := NewMemoryDeletionStorage()
 	ctx := context.Background()
 
@@ -1350,6 +1599,7 @@ func TestMemoryDeletionStorage_CreateDeletionRequest_Success(t *testing.T) {
 }
 
 func TestMemoryDeletionStorage_CreateDeletionRequest_ValidationErrors(t *testing.T) {
+	t.Parallel()
 	storage := NewMemoryDeletionStorage()
 	ctx := context.Background()
 
@@ -1394,6 +1644,7 @@ func TestMemoryDeletionStorage_CreateDeletionRequest_ValidationErrors(t *testing
 }
 
 func TestMemoryDeletionStorage_ListDeletionRequests_WithFilters(t *testing.T) {
+	t.Parallel()
 	storage := NewMemoryDeletionStorage()
 	ctx := context.Background()
 
@@ -1422,6 +1673,7 @@ func TestMemoryDeletionStorage_ListDeletionRequests_WithFilters(t *testing.T) {
 // ==================== Edge Cases and Concurrency Tests ====================
 
 func TestGDPRManager_ConcurrentConsentGrants(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -1460,6 +1712,7 @@ func TestGDPRManager_ConcurrentConsentGrants(t *testing.T) {
 }
 
 func TestGDPRManager_ExportWithNoOptionalDeps(t *testing.T) {
+	t.Parallel()
 	// Create manager without optional dependencies
 	deps := GDPRManagerDependencies{
 		ConsentStorage:    NewMemoryConsentStorage(),
@@ -1491,6 +1744,7 @@ func TestGDPRManager_ExportWithNoOptionalDeps(t *testing.T) {
 }
 
 func TestGDPRManager_ProcessDeletion_NotFound(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -1502,6 +1756,7 @@ func TestGDPRManager_ProcessDeletion_NotFound(t *testing.T) {
 }
 
 func TestGDPRManager_ProcessDeletion_NotPending(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -1528,6 +1783,7 @@ func TestGDPRManager_ProcessDeletion_NotPending(t *testing.T) {
 }
 
 func TestGDPRManager_ProcessDeletion_AlreadyProcessing(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -1554,6 +1810,7 @@ func TestGDPRManager_ProcessDeletion_AlreadyProcessing(t *testing.T) {
 }
 
 func TestGDPRManager_determineCategories(t *testing.T) {
+	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 	ctx := context.Background()
 
@@ -1594,6 +1851,7 @@ func TestGDPRManager_determineCategories(t *testing.T) {
 // =============================================================================
 
 func TestExportFailedError_Error(t *testing.T) {
+	t.Parallel()
 	t.Run("includes message", func(t *testing.T) {
 		err := &ExportFailedError{Message: "disk full"}
 		expected := "export request failed: disk full"

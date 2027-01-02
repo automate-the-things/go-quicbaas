@@ -117,7 +117,7 @@ func TestServer_BuildBarrierCeremonyServices_NonNilClient(t *testing.T) {
 	srv := withTempServer(t)
 	// Construct a ShardedClient and assign it. The platform shard lookup
 	// returns a non-nil client; the Barrier and Ceremony facades use it.
-	srv.qrdbClient = NewShardedClient(nil)
+	srv.qrdbClient = newDetachedShardedClient()
 	t.Cleanup(func() { _ = srv.qrdbClient.Close() })
 
 	barrier, ceremony := srv.buildBarrierCeremonyServices()
@@ -154,9 +154,9 @@ func TestServer_QRDBCredentialServicer_NilWhenCeremonyServicesUnset(t *testing.T
 func TestServer_BuildQRDBRegisterOptions_EmptyWhenNoServices(t *testing.T) {
 	srv := withTempServer(t)
 	opts := srv.buildQRDBRegisterOptions()
-	// The user + user-auth-factor lazy proxies are always registered; the
-	// conditional credential/ceremony/barrier options are absent.
-	assert.Len(t, opts, 2, "only the always-on user-surface options expected when ceremonyServices is nil")
+	// The barrier, user, user-auth-factor, backup, DEK and time-series lazy proxies
+	// are always registered; the conditional credential/ceremony options are absent.
+	assert.Len(t, opts, 6+len(srv.qrdbRAGRegisterOptions()), "only the always-on barrier/user-surface/backup/dek/timeseries proxy options expected when ceremonyServices is nil")
 }
 
 func TestServer_RegisterQRDBService_RegistersWithoutPanic(t *testing.T) {
@@ -185,14 +185,6 @@ func TestHealthChecker_GetOverallHealth_BothComponentsReportUnhealthy(t *testing
 	assert.Equal(t, HealthStatusUnhealthy, overall.Components["rest"].Status)
 	assert.NotZero(t, overall.Timestamp)
 }
-
-// =============================================================================
-// file_kv_store.go — error paths and directory-filtering branches
-// =============================================================================
-// TODO Phase F: PebbleKVStore was removed in Phase E (the dead embedded
-// transport path that used it has been deleted). Add Phase F integration tests
-// that assert the qrdb node's embedded engine handles on-disk persistence
-// correctly across restart cycles.
 
 // =============================================================================
 // lifecycle.go — issueTLSCertFromExternalCA pre-issued cert path
@@ -412,8 +404,7 @@ func TestIAMComponents_GetSessionStorage_NonNilIAMVariant(t *testing.T) {
 }
 
 func TestIAMComponents_GetAuditLogger_NonNilIAMVariant(t *testing.T) {
-	al, err := iam.NewAuditLogger()
-	require.NoError(t, err)
+	al := iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000))
 	c := &iamComponents{auditLogger: al}
 	assert.NotNil(t, c.GetAuditLogger())
 }

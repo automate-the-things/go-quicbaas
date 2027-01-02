@@ -1,6 +1,6 @@
 # Accounts — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Exported surface, invariants, errors, configuration, tests and known gaps. Feature folder: `docs/accounts/`. Conflicts with this document are defects.
 
 The design is in [architecture.md](architecture.md). This page is the
@@ -15,40 +15,40 @@ says otherwise.
 | --- | --- | --- |
 | `Account`, `AccountStatus`, `AccountRefreshPolicy` | `account_types.go` | Metadata only; no credential field. `MarshalJSON` adds the derived `credential_health`. |
 | `AccountCredential` | `account_types.go` | The envelope. `Generation` names the copy. |
-| `AccountCredentialExpiryWarning` | `account_types.go:126` | 24h: the `expiring` health threshold |
+| `AccountCredentialExpiryWarning` | `account_types.go` | 24h: the `expiring` health threshold |
 | `AccountStore`, `UpdateIfUnchanged` | `account_store.go` | Compare-and-swap writes; five re-apply attempts in the service |
 | `AccountSecretStore` | `account_secret_store.go` | `Replace` stamps the generation |
-| `AccountResolver`, `ResolvedAccountCredential` | `account_resolver.go:146` | `maxClaimAttempts` = 8 (`:210`) |
-| `AccountStrategyRegistry`, `NewBalancedAccountStrategyRegistry` | `account_strategy*.go` | `least_usage` (default), `static` |
-| `AccountSessionReserver`, `NewAccountSessionCounter` | `account_balancing.go:223` | `AccountSessionReservationTTL` 15m (`:188`), `AccountCredentialExpiryBuffer` 2m (`:59`) |
-| `AccountTokenManager`, `RegisterOAuthRefreshers`, `WithAccountProviders` | `account_token_manager.go` | Single-flight renewal per tenant and account |
+| `AccountResolver`, `ResolvedAccountCredential` | `account_resolver.go` | `maxClaimAttempts` = 8 |
+| `AccountStrategyRegistry`, `NewBalancedAccountStrategyRegistry` | `account_strategy.go` | `least_usage` (default), `static` |
+| `AccountSessionReserver`, `NewAccountSessionCounter` | `account_balancing.go` | `AccountSessionReservationTTL` 15m, `AccountCredentialExpiryBuffer` 2m |
+| `AccountTokenManager`, `RegisterOAuthRefreshers`, `WithAccountProviders` | `account_refresher.go` | Single-flight renewal per tenant and account |
 | `OAuth2TokenRefresher` | `account_refresher_oauth2.go` | RFC 6749 §6 |
-| `AccountCredentialLeaser`, `AccountDeliveryGrantor`, `DefaultAccountDeliveryTTL` | `account_lease.go` | 1h (`:88`) |
-| `AccountLimitClassifier`, `DefaultAccountLimitBackoff`, `MaxAccountLimitBackoff` | `account_limit_classifier.go` | 5h (`:73`), 24h (`:78`) |
-| `TurnAccountAuthRejectedError` | `account_auth_rejection.go:175` | |
-| `RotateSessionAccount` | `orchestrator_account_rotation.go:333` | |
-| `SessionRecord.CanRotateAccount`, `OpenAccountSegment` | `session_store.go:378`, `:444` | |
-| `reportAccountPoolExhausted` | `account_pool_exhaustion.go:92` | Audit, metric, log |
+| `AccountCredentialLeaser`, `AccountDeliveryGrantor`, `DefaultAccountDeliveryTTL` | `account_lease.go` | 1h |
+| `AccountLimitClassifier`, `DefaultAccountLimitBackoff`, `MaxAccountLimitBackoff` | `account_limit_classifier.go` | 5h, 24h |
+| `TurnAccountAuthRejectedError` | `account_auth_rejection.go` | |
+| `RotateSessionAccount` | `orchestrator_account_rotation.go` | |
+| `SessionRecord.CanRotateAccount`, `OpenAccountSegment` | `session_store.go` | |
+| `reportAccountPoolExhausted` | `account_pool_exhaustion.go` | Audit, metric, log |
 | `service.AccountService` | `pkg/service/account_service.go` | Tenant-enforced CRUD, release, reservations |
-| `service.NewAccountSecretResolver` | `pkg/service/account_secret_ref.go:49` | Resolves in the account's tenant |
-| `materialize` | `pkg/service/account_materialize.go:301` | The release verb's body |
-| `agent.NewAccountPool` | `pkg/agent` | The daemon's resolver over `pkg/fleet` |
+| `service.NewAccountSecretResolver` | `pkg/service/account_secret_ref.go` | Resolves in the account's tenant |
+| `materialize` | `pkg/service/account_materialize.go` | The release verb's body |
+| `fleet.NewAccountPool` | `pkg/fleet/account_pool.go` | The daemon's resolver |
 
 ### Spend and cost
 
 | Symbol | File | Notes |
 | --- | --- | --- |
 | `ConsumptionLedger`, `ConsumptionEntry` | `account_ledger.go` | Guarded-create writes; `SpendUnattributed` is `-` |
-| `AccountSpendPolicy` | `account_spend_policy.go:43` | `Quota`, `Breaker` |
-| `SpendLimits`, `QuotaWindow`, `QuotaAuthority` | `account_quota.go:125`, `:89` | Sliding windows |
-| `BreakerPolicy` | `account_breaker.go:80` | |
-| `SpendAuthority` | `account_spend_authority.go:87` | `spendProbeTTL` 1m (`:69`) |
-| `TenantSpendPolicy`, `TenantSpendPolicyStore` | `tenant_spend_policy.go:46` | `orch/spendpolicy/{tenant}` |
-| `ScopeSpendReader`, `NewScopeSpendAdmission`, `WithScopeSpendReporting` | `admission_spend.go:80`, `:117`, `:105` | |
-| `AdmissionAxisProjectSpend`, `AdmissionAxisTenantSpend` | `admission_spend.go:53`, `:57` | `project_spend`, `tenant_spend` |
+| `AccountSpendPolicy` | `account_spend_policy.go` | `Quota`, `Breaker` |
+| `SpendLimits`, `QuotaWindow`, `QuotaAuthority` | `account_quota.go` | Sliding windows |
+| `BreakerPolicy` | `account_breaker.go` | |
+| `SpendAuthority` | `account_spend_authority.go` | `spendProbeTTL` 1m |
+| `TenantSpendPolicy`, `TenantSpendPolicyStore` | `tenant_spend_policy.go` | `orch/spendpolicy/{tenant}` |
+| `ScopeSpendReader`, `NewScopeSpendAdmission`, `WithScopeSpendReporting` | `admission_spend.go` | |
+| `AdmissionAxisProjectSpend`, `AdmissionAxisTenantSpend` | `admission_spend.go` | `project_spend`, `tenant_spend` |
 | `PriceBook` | `price_book.go` | `Stamp`, `Lists` |
-| `AccountBilling`, `FeeShare` | `account_billing.go:92`, `:136` | 30.436875-day month |
-| `CostSettings` | `cost_settings.go:48` | `orch/costsettings/{tenant}` |
+| `AccountBilling`, `FeeShare` | `account_billing.go` | 30.436875-day month |
+| `CostSettings` | `cost_settings.go` | `orch/costsettings/{tenant}` |
 | `ReadSpendReport` | `spend_report.go` | |
 | `config.PricingConfig` | `pkg/config/pricing.go` | |
 
@@ -56,20 +56,20 @@ says otherwise.
 
 | Symbol | File | Notes |
 | --- | --- | --- |
-| `JobLease`, `DefaultJobLeaseTTL` | `job_lease.go:91`, `:75` | 90s |
-| `CountsAgainstBudget`, `HoldsSlot`, `HoldsWorker`, `ClaimsWorker` | `job_lease.go:215`, `:231`, `:241`, `:255` | |
-| `NewTransactionJobLeaseStore`, `NewProcessJobLeaseStore`, `NewProjectCapacityJobLeaseStore` | `job_lease.go:441`, `:703`, `:872` | |
-| `JobLeaseStore.Rebudget` | `job_lease.go:904` (project), `:1036` (fleet), `job_lease_backend_capacity.go:135` (backend) | |
-| `CountLiveJobLeases` | `task_dispatcher.go:971` | A budget count |
-| `JobRun.Park` | `job_run.go:1308` | |
-| `operatorFaultClasses`, `OperatorFaultClass`, `ParkAwaitsAnAnswer` | `task_attempt.go:322`, `:352`, `:340` | |
-| `resolverFaultClasses` | `task_attempt.go:359` | |
-| `DefaultAttemptBudget`, `MaxConsecutiveEnvironmentFaults` | `task_attempt.go:919`, `:930` | Both 3 |
-| `Task.ChargedAttempts`, `Task.BudgetExhausted`, `Task.AttemptHistory` | `task_attempt.go:943`, `:962`, `:1535` | |
-| `NewJobReaper` | `job_reaper.go:137` | |
-| `NewJobStallDetector`, `DefaultJobIdleThresholds`, `JobIdleThresholdsFrom` | `job_stall.go:292`, `:74`, `:182` | |
-| `KnownJobStates` | `job_runner.go:347` | |
-| `DefaultShutdownDrainTimeout` | `shutdown.go:30` | 10s |
+| `JobLease`, `DefaultJobLeaseTTL` | `job_lease.go` | 90s |
+| `CountsAgainstBudget`, `HoldsSlot`, `HoldsWorker`, `ClaimsWorker` | `job_lease.go` | |
+| `NewTransactionJobLeaseStore`, `NewProcessJobLeaseStore`, `NewProjectCapacityJobLeaseStore` | `job_lease.go` | |
+| `JobLeaseStore.Rebudget` | `job_lease.go` (project and fleet), `job_lease_backend_capacity.go` (backend) | |
+| `CountLiveJobLeases` | `task_dispatcher.go` | A budget count |
+| `JobRun.Park` | `job_run.go` | |
+| `operatorFaultClasses`, `OperatorFaultClass`, `ParkAwaitsAnAnswer` | `task_attempt.go` | |
+| `resolverFaultClasses` | `task_attempt.go` | |
+| `DefaultAttemptBudget`, `MaxConsecutiveEnvironmentFaults` | `task_attempt.go` | Both 3 |
+| `Task.ChargedAttempts`, `Task.BudgetExhausted`, `Task.AttemptHistory` | `task_attempt.go` | |
+| `NewJobReaper` | `job_reaper.go` | |
+| `NewJobStallDetector`, `DefaultJobIdleThresholds`, `JobIdleThresholdsFrom` | `job_stall.go` | |
+| `KnownJobStates` | `job_runner.go` | |
+| `DefaultShutdownDrainTimeout` | `shutdown.go` | 10s |
 
 ## Invariants
 
@@ -126,19 +126,23 @@ A change that breaks one of these is a defect, whatever its tests say.
 Every error is a typed struct with a sentinel reachable through `errors.Is`.
 
 **Transport mapping.** REST maps service errors in `accountErrorStatus`
-(`pkg/api/rest/handlers_account.go:774`) and gRPC in `convertAccountError`
-(`pkg/api/grpc/server_account.go:499`):
+(`pkg/api/rest/handlers_account.go`) and gRPC in `convertAccountError`
+(`pkg/api/grpc/server_account.go`):
 
 | Error | REST | gRPC |
 | --- | --- | --- |
 | `service.AccountNotFoundError` | 404 | `NotFound` |
-| `service.AccountInvalidError` (every write-time validation failure) | 400 | `InvalidArgument` |
+| `service.AccountInvalidError` (every write-time validation failure); a refused list parameter (`ErrPageParamInvalid`, `ErrPageSortFieldUnknown`) | 400 | `InvalidArgument` |
 | `AccountSessionCountChangedError` (`ErrAccountSessionCountChanged`) | 412 | `Aborted` |
 | `AccountsSaturatedError` (`ErrAccountsSaturated`) | 409 | `ResourceExhausted` |
 | `service.AccountNotReleasableError` (revoked, errored or held account) | 409 | `FailedPrecondition` |
 | `AccountSecretRefUnresolvedError` | 409, `fault_class: credential_not_found` | `FailedPrecondition` |
-| `lease.LeaseRevokedError` (a revoked delivery grant presented) | 409 | `Internal` (see Known gaps) |
-| `service.AccountProjectScopeError` | 403 | `PermissionDenied` |
+| `lease.LeaseRevokedError` (a revoked delivery grant presented) | 409 | `FailedPrecondition` |
+| `AccountQuotaExhaustedError` (a spent spend window) | 409 | `ResourceExhausted` |
+| `AccountBreakerOpenError`, `AccountBreakerTrialHeldError` | 409 | `Unavailable` |
+| `AccountLimitedError` | 409 | `FailedPrecondition` |
+| `AccountSpendUnknownVerdictError`, `SpendAuthorityConfigError` (the spend authority cannot decide) | 503 | `Unavailable` |
+| `service.AccountProjectScopeError`, `ErrAccountTenantScope`, `tenantctx.MissingTenantError` (the caller carries no tenant) | 403 | `PermissionDenied` |
 | `AccountVersionConflictError` (`ErrAccountVersionConflict`), including an overtaken rotation | 409 | `Aborted` |
 | `service.AccountUsageTrackerNotConfiguredError`, `AccountTokenManagerNotConfiguredError`, `AccountSessionReserverNotConfiguredError`, `AccountSecretResolverNotConfiguredError` | 503 | `Unavailable` |
 | Anything else | 500 | `Internal` |
@@ -161,10 +165,10 @@ transport statuses:
 | `NoAccountAvailableError` | `no_provider_account` | Refunded, blocked |
 | `AccountRefresherNotConfiguredError` | `account_refresher_missing` | Refunded, blocked |
 | `AccountSecretRefUnresolvedError` (`ErrAccountCredentialNotFound`) | `account_credential_missing` | Refunded, blocked; the account goes to `error` |
-| `AccountsCoolingDownError` (`account_errors.go:336`) | `accounts_cooling_down` | Refunded, requeued at `AvailableAt` |
-| `AccountsSaturatedError` (`:379`) | `accounts_saturated` | Refunded, requeued |
-| `AccountsSpentError` (`:416`) | `accounts_spent` | Refunded, requeued at `AvailableAt` |
-| `AccountLimitedError` (`:561`), `TurnAccountLimitedError` | `account_limited` | Refunded, requeued |
+| `AccountsCoolingDownError` (`account_errors.go`) | `accounts_cooling_down` | Refunded, requeued at `AvailableAt` |
+| `AccountsSaturatedError` | `accounts_saturated` | Refunded, requeued |
+| `AccountsSpentError` | `accounts_spent` | Refunded, requeued at `AvailableAt` |
+| `AccountLimitedError`, `TurnAccountLimitedError` | `account_limited` | Refunded, requeued |
 | `TurnAccountAuthRejectedError` (`ErrAccountAuthRejected`) | `account_auth_rejected` | Refunded, requeued; the account goes to `error` |
 | `AccountQuotaExhaustedError` | `account_quota_exhausted` | Requeued until the window frees |
 | `AccountBreakerOpenError`, `AccountBreakerTrialHeldError` | `account_breaker_tripped` | Requeued |
@@ -177,8 +181,8 @@ spend policy or window that could not be read).
 
 **Job admission**: `JobLeaseError` (`ErrJobLeaseInvalidInput`,
 `ErrJobLeaseUnreadable`, `ErrJobLeaseSubjectMismatch`, `ErrJobLeaseBackend`),
-`JobLeaseTakenError` (`:1158`), `JobSupersededError` (`:1194`),
-`JobLeaseNotFoundError`, `ProjectCapacityExceededError` (`:1228`, also a refused
+`JobLeaseTakenError`, `JobSupersededError`,
+`JobLeaseNotFoundError`, `ProjectCapacityExceededError` (`job_lease.go`, also a refused
 `Rebudget`, on which the job waits), `FleetCapacityExceededError`
 (`ErrFleetCapacityExceeded`), `AttemptConcludedError`, `JobStalledError`,
 `JobIdleThresholdError`, `DrainTimeoutError` (`ErrDrainTimeout`),
@@ -191,8 +195,8 @@ All keys are under `orchestration` in `quicbaas.yaml` (`pkg/config/config.go`).
 
 ```yaml
 orchestration:
-  account_delivery_ttl: 1h        # config.go:1439; delivery-lease backstop
-  account_providers:              # config.go:1509
+  account_delivery_ttl: 1h  # delivery-lease backstop
+  account_providers:
     - name: claude
       override: true              # required to override a built-in
       token_endpoint: https://auth.example.com/v1/oauth/token
@@ -202,11 +206,11 @@ orchestration:
       token_endpoint: https://id.acme.example/oauth2/token
       access_token_env_key: ACME_LLM_TOKEN
       scopes: [inference]
-  reap_lease_ttl: 90s             # config.go:1517; 0 = default
-  idle_thresholds:                # config.go:1525; 0 = default, negative = do not watch
+  reap_lease_ttl: 90s  # 0 = default
+  idle_thresholds:  # 0 = default, negative = do not watch
     executing: 3h
     reviewing: 30m
-  pricing:                        # config.go:1589; config.PricingConfig
+  pricing:  # config.PricingConfig
     version: "v1"                 # required once any model is priced
     models:
       - model: claude-opus-4-5-20251101
@@ -220,14 +224,14 @@ orchestration:
         engine: openvino          # engine-specific beats the generic entry
         provider: local
         power_watts: 12
-    electricity_price_per_kwh: 0.12   # pricing.go:82; default 0.12
-    engine_power_watts:               # pricing.go:87
+    electricity_price_per_kwh: 0.12  # default 0.12
+    engine_power_watts:
       ollama: 250
-    engine_devices:                   # pricing.go:97; no default binding
+    engine_devices:  # no default binding
       ollama: gpu
       openvino: npu
-    telemetry_retention: 336h         # pricing.go:103; 14 days, zero is the default
-    tenants:                          # pricing.go:108
+    telemetry_retention: 336h  # 14 days, zero is the default
+    tenants:
       acme:
         electricity_price_per_kwh: 0.30
         models:
@@ -252,8 +256,9 @@ they are KV records set through the API ([api.md](api.md)).
 
 | Metric | Labels |
 | --- | --- |
-| `quicbaas_orch_account_pool_exhausted_total` (`pkg/metrics/metrics.go:342`) | `tenant`, `provider`, `reason` (`cooling_down`, `saturated`, `spent`, …) |
-| `quicbaas_orch_account_limit_holds_total` | per hold |
+| `quicbaas_orch_account_pool_exhausted_total` (`pkg/metrics/metrics.go`) | `tenant`, `provider`, `reason` (`cooling_down`, `saturated`, `spent`, …) |
+| `quicbaas_orch_account_limit_holds_total` | `tenant`, `provider` |
+| `quicbaas_orch_account_refresh_stamp_failures_total` | `tenant`, `outcome` |
 | `quicbaas_factory_tokens_total` | `tenant`, `project`, `kind`, `provider`, `backend`, `model`, `direction` (`input`, `output`, `cache_read`, `cache_write`) |
 | `quicbaas_factory_cost_micros_total` | the same, with `basis` = `equivalent` or `billed` |
 | `quicbaas_factory_spend_deferrals_total` | `tenant`, `project`, `axis` (`project_spend`, `tenant_spend`), `reason` (`token_limit`, `cost_limit`, `provider_hold`; any other quota reason, empty or `within_limits` is `other`), counted when a deferral starts or changes |
@@ -276,17 +281,25 @@ same turns.
 - builds the ledger over the tenant-routed orchestration KV, so entries live
   inside the owning tenant's barrier, and attaches the spend authority to both
   release paths (`WithSpendAuthority` on the resolver, `SetSpendAuthority` on
-  the account service);
-- wires the scope spend reader into admission (`:618`);
+  the account service) and to every turn (`SetSpendAuthority` on the agent
+  service, asked in `runPromptTurn`);
+- wires the scope spend reader into admission;
 - selects the job lease store, starts the sweep goroutine and registers the
   drain step.
 
 `pkg/server/ledger_pricing.go` registers the `ledger.pricing` system job
 (`pkg/scheduler/handlers/ledger_pricing.go`).
 
+The control plane attaches the resolver and the credential leaser to the
+`claude`, `codex` and `opencode` backends with `attachAccountResolver`
+(`pkg/server/lifecycle_account_backends.go`). `codex` is the server-local
+`CodexExecBackend`: it folds an environment credential into the session and
+names a file credential's `.codex` directory through `CODEX_HOME`.
+
 On a worker, `cmd/quicbaas/fleet_serve.go` composes the resolver with
-`agent.NewAccountPool` and attaches it to every ACP backend with
-`Runtime.SetAccountResolver`.
+`fleet.NewAccountPool` and attaches it with `Runtime.SetAccountResolver` to
+every backend that can draw an account, ACP or codex exec. The embedded fleet
+node's codex gets it the same way.
 
 ## Tests
 
@@ -295,6 +308,7 @@ On a worker, `cmd/quicbaas/fleet_serve.go` composes the resolver with
 | Store, defaults, locking | `pkg/orchestration/account_store*_test.go`, including `TestAccountStore_SetDefault_ConcurrentMutualDisplacement_DoesNotDeadlock` |
 | End-to-end pool | `pkg/orchestration/account_spawn_e2e_test.go`: `TestAccountPool_Anthropic_StaticToken_EndToEnd`, `TestAccountPool_OpenAI_StaticToken_EndToEnd`, `TestAccountPool_OAuthRefresh_EndToEnd` (against a live local token endpoint) |
 | Provider registry | `TestBuiltinAccountProviders_*`: fails if a vendor endpoint or client id is hardcoded |
+| Codex exec backend | `pkg/orchestration/codex_exec_backend_account_test.go`: `TestCodexExecBackend_Spawn_*` (pinned env account, file account and `CODEX_HOME`, fail-closed, no account available, env conflicts); `TestAttachAccountResolver_ReachesCodexAndACP`; `TestRuntime_SetAccountResolverReachesCodexExec` |
 | Delivery leases | `TestAccountCredentialLeaser_NoSecretInLeaseOrAudit` |
 | Release verb | `TestMaterialize_AuditNamesTheGrantAndNeverTheCredential` |
 | REST | `pkg/api/rest/handlers_account*_test.go` |
@@ -305,66 +319,31 @@ On a worker, `cmd/quicbaas/fleet_serve.go` composes the resolver with
 | CLI | `cmd/quicbaas/account_test.go` |
 | Integration | `test/integration/cli/account_test.go`, `test/integration/fleet_enrollment/account_release_test.go` |
 
-Run a package's unit tests with `make test-orchestration` (or the matching
-`test-$PACKAGE` target) and integration tests with
-`make integration-test-cli`.
+Run the unit tests of a package with
+`make test-unit GO_TEST_PKGS="./pkg/orchestration/..."`, and the CLI integration
+tests on every transport with `make integration-test-account`.
 
 ## Known gaps
 
-Each item is a defect or limitation in the code, recorded here rather than
-fixed in a docs change.
+What the code does not do today:
 
-1. **Stale spend-policy help.** The CLI help
-   (`cmd/quicbaas/orchestrator_spend_policy.go:50-51`) and the MCP tool
-   description (`pkg/api/mcp/orchestrator_tools.go:331`) say a tenant's limits
-   are not enforced at admission. They are (`admission_spend.go:132`, wired at
-   `pkg/server/lifecycle_orchestration.go:618`).
-2. **A proto comment cites a missing document.** `account.proto:70` points at
-   `docs/agent-orchestration/accounts.md`, which does not exist. The page is
-   now [architecture.md](architecture.md#the-release-verb).
-3. **The reservation table is per control-plane node.** It lives in process
+1. **The reservation table is per control-plane node.** It lives in process
    memory, so `max_concurrent_sessions` holds per node in a deployment with
    more than one control-plane node.
-4. **No inbox reason for an exhausted pool.** Exhaustion is audited, counted
+2. **No inbox reason for an exhausted pool.** Exhaustion is audited, counted
    and logged, but the attention inbox has no `account_pool_exhausted` reason.
-5. **`CodexExecBackend` has no account resolver.** `SetAccountResolver` exists
-   only on `ACPBackend` (`acp_backend.go:272`), so a codex spawn on the control
-   plane cannot use the pool.
-6. **Usage needs orchestration.** `GetAccountUsage` answers 503
+3. **Usage needs orchestration.** `GetAccountUsage` answers 503
    (`AccountUsageTrackerNotConfiguredError`) when orchestration is disabled,
    although the account CRUD verbs work.
-7. **Limit detection falls back to a text heuristic** when the CLI emits no
+4. **Limit detection falls back to a text heuristic** when the CLI emits no
    structured signal. QuicBaaS does not sit between the CLI and the provider.
-8. **No interactive OAuth enrollment, and no vendor endpoint or client id is
+5. **No interactive OAuth enrollment, and no vendor endpoint or client id is
    shipped.** `oauth2` renewal needs both values supplied by the operator.
-9. **Telemetry retention is not enforced by the engine.** The retention policy
+6. **Telemetry retention is not enforced by the engine.** The retention policy
    is set on every `fleet.device.*` series, but the time-series engine stores
    it without expiring points.
-10. **`quicbaas orchestrator rotate-account` lacks `--available-at`.** The
-    request field `available_at_unix` is reachable from REST, gRPC, MCP and the
-    SDK only.
-11. **TypeScript SDK gaps.** `AccountsClient` (`accounts.ts`) has no
-    materialize, reserve or release. The non-REST TypeScript transports return
-    `notImpl` for rotate-account, the spend report, the spend policy and cost
-    settings.
-12. **Web UI gaps.** The spawn dialog's `account_allow` takes effect only
-    alongside a pin; there is no allow-list picker and no rotate action.
-13. **A lab host in CLI help.** `cmd/quicbaas/orchestrator_cost.go:78` uses a
-    real-looking host and port as its `--host` example; it should use a
-    placeholder such as `gpu-host.internal`. The `SpendHost.Host` comment
-    (`pkg/orchestration/spend_report.go:297`) has the same problem.
-14. **gRPC does not map a revoked delivery grant.** REST answers a presented
-    revoked lease with 409 so a daemon drops the grant and asks for a fresh
-    one. `convertAccountError` has no case for `lease.LeaseRevokedError`, so the
-    same refusal over gRPC is `Internal`.
-15. **A spend-capped release answers 500.** The release verb checks spend
-    before it resolves the credential (`pkg/service/account_materialize.go:364-368`).
-    The refusals it can return (`AccountQuotaExhaustedError`,
-    `AccountBreakerOpenError`, `AccountBreakerTrialHeldError`,
-    `AccountLimitedError`, `AccountSpendUnknownVerdictError`,
-    `SpendAuthorityConfigError`) have no case in `accountErrorStatus`
-    (`pkg/api/rest/handlers_account.go:842`) or `convertAccountError`, so a
-    daemon sees 500 or `Internal` instead of a conflict it could back off from.
-16. **A handler comment names the wrong permission.**
-    `pkg/api/rest/handlers_orchestrator_spend_policy.go:60` says
-    `orchestrator:spend_policy`; the route requires `spend_policy:write`.
+7. **TypeScript SDK gaps.** `AccountsClient` (`accounts.ts`) has no
+   materialize, reserve or release. The gRPC-Web, QUIC and Unix-socket
+   TypeScript transports do not implement rotate-account, the spend report,
+   the spend policy and cost settings. The Wails transport does not implement
+   rotate-account. Only REST and MCP implement all of them.

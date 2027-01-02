@@ -111,6 +111,7 @@ const (
 	ErrConflict              = "conflict"
 	ErrRateLimited           = "rate_limited"
 	ErrInternalError         = "internal_error"
+	ErrNotImplemented        = "not_implemented"
 	ErrPIVLoginDisabled      = "piv_login_disabled"
 	ErrClientCertRequired    = "client_cert_required"
 	ErrPIVCertIssuerRejected = "piv_cert_issuer_rejected"
@@ -179,7 +180,7 @@ const basicAuthChallenge = `Basic realm="oauth2"`
 
 // challengeBasicClient sets the WWW-Authenticate Basic challenge when the
 // request attempted HTTP Basic client authentication. Per
-// draft-ietf-oauth-v2-1-16 §3.2.4 an invalid_client response to such a request
+// draft-ietf-oauth-v2-1-18 §3.2.4 an invalid_client response to such a request
 // must be a 401 that names the scheme the client used. Call it before writing
 // the 401.
 func challengeBasicClient(w http.ResponseWriter, r *http.Request) {

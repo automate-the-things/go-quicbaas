@@ -142,6 +142,10 @@ type CreateAdminAssignmentRequest struct {
 	// TenantID is the tenant context (if applicable).
 	TenantID string `json:"tenant_id,omitempty"`
 
+	// TenantIDs are the tenants the assignment applies to. They are distinct
+	// from TenantID, which is only the request's tenant context.
+	TenantIDs []string `json:"tenant_ids,omitempty"`
+
 	// Scope is the administrative scope.
 	Scope AdminScope `json:"admin_role"`
 
@@ -160,13 +164,16 @@ type CreateAdminAssignmentRequest struct {
 	// ExpiresAt is when the assignment expires (optional).
 	ExpiresAt time.Time `json:"expires_at"`
 
-	// RequiresMFA indicates if MFA is required for this assignment.
+	// RequiresMFA is not stored by an assignment: a create that sets it is
+	// refused with AdminAssignmentFieldNotStoredError.
 	RequiresMFA bool `json:"requires_mfa,omitempty"`
 
-	// RequiresApproval indicates if approval is needed.
+	// RequiresApproval is not stored by an assignment: a create that sets it
+	// is refused with AdminAssignmentFieldNotStoredError.
 	RequiresApproval bool `json:"requires_approval,omitempty"`
 
-	// ApproverIDs are the IDs of users who can approve.
+	// ApproverIDs is not stored by an assignment: a create that sets it is
+	// refused with AdminAssignmentFieldNotStoredError.
 	ApproverIDs []string `json:"approver_ids,omitempty"`
 
 	// GrantedBy is the user ID of the admin granting this assignment.
@@ -181,26 +188,36 @@ type CreateAdminAssignmentRequest struct {
 
 // UpdateAdminAssignmentRequest contains parameters for updating an admin assignment.
 type UpdateAdminAssignmentRequest struct {
+	// TenantIDs are the new tenants the assignment applies to (replaces
+	// existing). Nil leaves the tenant scope unchanged.
+	TenantIDs []string `json:"tenant_ids,omitempty"`
+
 	// Permissions are the new permissions (replaces existing).
 	Permissions []string `json:"permissions,omitempty"`
 
-	// Constraints are the new constraints.
+	// Constraints are the new constraints. Denied operations and resource
+	// filters that are not set stay unchanged.
 	Constraints *AdminConstraints `json:"constraints,omitempty"`
 
-	// ExpiresAt is the new expiration time.
+	// ExpiresAt is the new expiration time. The zero time leaves it unchanged.
 	ExpiresAt time.Time `json:"expires_at,omitempty"`
 
-	// RequiresMFA is the new MFA requirement.
+	// RequiresMFA is not stored by an assignment: an update that sets it to
+	// true is refused with AdminAssignmentFieldNotStoredError.
 	RequiresMFA *bool `json:"requires_mfa,omitempty"`
 
-	// Status is the new status.
+	// Status is the new status: active, or any other for inactive. Nil leaves
+	// it unchanged.
 	Status *AdminAssignmentStatus `json:"status,omitempty"`
 
 	// Metadata contains updated metadata.
 	Metadata map[string]string `json:"metadata,omitempty"`
 }
 
-// AdminConstraints defines constraints on administrative permissions.
+// AdminConstraints defines constraints on administrative permissions. A server
+// stores DeniedOperations and the type and pattern of ResourceFilters; a
+// request that sets any other field is refused with
+// AdminAssignmentFieldNotStoredError.
 type AdminConstraints struct {
 	// TimeWindows limits when permissions are active.
 	TimeWindows []TimeWindow `json:"time_windows,omitempty"`
@@ -286,7 +303,8 @@ type AdminAssignment struct {
 	// RoleName is the admin role name.
 	RoleName string `json:"role_name,omitempty"`
 
-	// Constraints are the permission constraints.
+	// Constraints are the limits stored with the assignment: its denied
+	// operations and resource filters. Nil when it has neither.
 	Constraints *AdminConstraints `json:"constraints,omitempty"`
 
 	// Status is the assignment status.
@@ -655,6 +673,10 @@ func (c *adminClient) UpdateAssignment(ctx context.Context, assignmentID string,
 	if req == nil {
 		return nil, errors.NewInvalidInput("iam.admin.UpdateAssignment", "request is required")
 	}
+	requiresMFA := req.RequiresMFA != nil && *req.RequiresMFA
+	if err := checkAdminAssignmentFieldsStored("iam.admin.UpdateAssignment", requiresMFA, false, nil, req.Constraints); err != nil {
+		return nil, err
+	}
 
 	if ctx == nil {
 		return nil, errors.NewInvalidInput("iam.admin.UpdateAssignment", "context is required")
@@ -901,7 +923,8 @@ func validateCreateAdminAssignmentRequest(req *CreateAdminAssignmentRequest) err
 	if req.Scope != AdminScopeGlobal && req.ScopeID == "" {
 		return errors.NewInvalidInput("iam.admin.CreateAssignment", "scope ID is required for non-global scope")
 	}
-	return nil
+	return checkAdminAssignmentFieldsStored("iam.admin.CreateAssignment",
+		req.RequiresMFA, req.RequiresApproval, req.ApproverIDs, req.Constraints)
 }
 
 func validateAdminCheckRequest(req *AdminCheckRequest) error {

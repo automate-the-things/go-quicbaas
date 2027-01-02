@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -87,13 +88,13 @@ type HeartbeatStatus struct {
 	// Devices is the host's accelerator telemetry at this heartbeat
 	// (DeviceSampler), nil when the daemon samples none. The control plane
 	// files it per node and costs local turns from it.
-	Devices []orchestration.DeviceSample
+	Devices []fleetregistry.DeviceSample
 
 	// HostMetrics is the host's CPU, load, memory and disk at this heartbeat
 	// (HostMetricsSampler), nil when the daemon samples none. The control
 	// plane judges the node's health from it; a node that reports none is
 	// unmeasured and so unhealthy.
-	HostMetrics *orchestration.HostMetrics
+	HostMetrics *fleetregistry.HostMetrics
 }
 
 // SpawnServer exposes the FleetRuntime gRPC service on the daemon's bind
@@ -269,6 +270,10 @@ func (d *Daemon) Start(ctx context.Context) error {
 			d.logger.Infof("fleet node daemon: swept %d orphaned worker container(s) left by a previous run",
 				len(sweep.Removed))
 		}
+		// AND, ONCE, THE OWNERS AN EARLIER QUICBAASD RAN CONTAINERS UNDER
+		// (Config.LegacyContainerOwners). They are not this daemon's, so a
+		// failure is logged and startup goes on.
+		d.runtime.SweepLegacyContainers(ctx, d.cfg.LegacyContainerOwners)
 		// AND THE RUNNING REAPER, started once the daemon is running: the
 		// sweep above covers a daemon that died, the reaper a container that
 		// came loose from its session while the daemon kept running.
@@ -304,6 +309,18 @@ func (d *Daemon) Start(ctx context.Context) error {
 		}
 		if len(relays.Removed) > 0 {
 			d.logger.Infof("fleet node daemon: swept %d orphaned signing relay socket(s) under %s", len(relays.Removed), relays.Root)
+		}
+
+		// WHAT IS LEFT OF THE PREVIOUS RUN'S SESSIONS IS THEIR RECORDS. They are
+		// read before the spawn server accepts anything and reported once the
+		// connection to the control plane is up. A record that cannot be read
+		// costs its own report, not the start.
+		lost, lostErr := d.runtime.FindSessionsLostToRestart(ctx)
+		if lostErr != nil {
+			d.logger.Errorf("fleet node daemon: some session records could not be read: %v", lostErr)
+		}
+		if lost > 0 {
+			d.logger.Infof("fleet node daemon: %d session(s) of a previous run lost their process", lost)
 		}
 
 		if err := d.spawnServer.Start(ctx); err != nil {
@@ -526,8 +543,7 @@ func (d *Daemon) sendHeartbeat(ctx context.Context) {
 		// exit so systemd restarts the unit from a fresh process state.
 		// All other errors are transient; the next tick retries.
 		if errors.Is(err, ErrNodeReRegisterFailed) {
-			d.recordRunErr(err)
-			d.signalReregisterFailure()
+			d.signalReregisterFailure(err)
 		}
 	}
 }
@@ -548,11 +564,20 @@ func (d *Daemon) dialAddr() string {
 // (Stop's own stopOnce stays intact). State transitions to "failed"
 // for diagnostic visibility — operators see the daemon entered the
 // terminal state from the run-error path, not a clean stop.
-func (d *Daemon) signalReregisterFailure() {
+func (d *Daemon) signalReregisterFailure(err error) {
+	signalled := false
 	d.failOnce.Do(func() {
+		// The failed state goes in before the run error (#2327): a
+		// reader that sees RunError() non-nil must read State()=="failed".
 		d.state.Store(int32(stateFailed))
+		d.recordRunErr(err)
 		close(d.stopCh)
+		signalled = true
 	})
+	if !signalled {
+		// Stop already closed stopCh; keep the error visible in RunError.
+		d.recordRunErr(err)
+	}
 }
 
 func (d *Daemon) recordRunErr(err error) {

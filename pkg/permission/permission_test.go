@@ -351,8 +351,18 @@ func TestContributions_DeclareARolePlacementAndADuty(t *testing.T) {
 	}
 
 	for _, c := range contributions {
-		require.NotEmptyf(t, c.roles, "permission %q declares no built-in role",
-			c.permission)
+		if c.noBuiltInRole {
+			require.Emptyf(t, c.roles, "permission %q is marked as held by no "+
+				"built-in role but declares %v", c.permission, c.roles)
+			for role := range builtIn {
+				assert.Falsef(t, qrdbsdk.HasPermissionRoleGrant(role, c.permission),
+					"built-in role %q holds %q, which is marked as held by no built-in role",
+					role, c.permission)
+			}
+		} else {
+			require.NotEmptyf(t, c.roles, "permission %q declares no built-in role",
+				c.permission)
+		}
 		for _, role := range c.roles {
 			_, ok := builtIn[role]
 			assert.Truef(t, ok, "permission %q names role %q, which is not one of "+
@@ -377,6 +387,63 @@ func TestContributions_DeclareARolePlacementAndADuty(t *testing.T) {
 		}
 		assert.Equalf(t, qrdbDuty, qrdbsdk.LookupPermissionDuty(c.permission),
 			"Register did not declare the stated duty of %q to qrdb", c.permission)
+	}
+}
+
+// TestAgentRuntime_NoBuiltInRoleHoldsIt pins SPEC D6: the agent runtime
+// permissions are granted only through the tenant "agent-runtime" role, never
+// through a built-in role, Admin included.
+func TestAgentRuntime_NoBuiltInRoleHoldsIt(t *testing.T) {
+	Register()
+
+	for _, role := range []string{
+		qrdbsdk.PermissionRoleSO,
+		qrdbsdk.PermissionRoleAdmin,
+		qrdbsdk.PermissionRoleOperator,
+		qrdbsdk.PermissionRoleUser,
+		qrdbsdk.PermissionRoleAuditor,
+	} {
+		for _, perm := range []qrdbsdk.Permission{
+			AgentRuntimeSpawn, AgentRuntimePrompt, AgentRuntimeStatus, AgentRuntimeInfer,
+		} {
+			assert.Falsef(t, qrdbsdk.HasPermissionRoleGrant(role, perm),
+				"built-in role %q holds %q; only the agent-runtime role grants it", role, perm)
+		}
+	}
+}
+
+// TestVolumes_NinePermissionsInNoBuiltInRole pins the volume service's
+// permissions: one per verb, on the caller's own tenant, held by no built-in
+// role.
+func TestVolumes_NinePermissionsInNoBuiltInRole(t *testing.T) {
+	Register()
+
+	declared := map[qrdbsdk.Permission]contribution{}
+	for _, c := range contributions {
+		if strings.HasPrefix(string(c.permission), "volumes:") {
+			declared[c.permission] = c
+		}
+	}
+	want := []qrdbsdk.Permission{
+		"volumes:create", "volumes:read", "volumes:list", "volumes:grow", "volumes:delete",
+		"volumes:attach", "volumes:detach", "volumes:fence", "volumes:move",
+	}
+	require.Len(t, declared, len(want))
+	for _, perm := range want {
+		c, ok := declared[perm]
+		require.Truef(t, ok, "%s is not declared", perm)
+		assert.Truef(t, c.noBuiltInRole, "%s is marked as held by no built-in role", perm)
+		assert.Equalf(t, scopeSelf, c.scope, "%s scope", perm)
+		assert.Equalf(t, dutyOutsideSecurityOfficer, c.duty, "%s duty", perm)
+		for _, role := range []string{
+			qrdbsdk.PermissionRoleSO,
+			qrdbsdk.PermissionRoleAdmin,
+			qrdbsdk.PermissionRoleOperator,
+			qrdbsdk.PermissionRoleUser,
+			qrdbsdk.PermissionRoleAuditor,
+		} {
+			assert.Falsef(t, qrdbsdk.HasPermissionRoleGrant(role, perm), "built-in role %q holds %q", role, perm)
+		}
 	}
 }
 
@@ -542,7 +609,7 @@ func TestPlacement_PermissionsAreRegisteredWithTheRightRolePlacement(t *testing.
 	for _, c := range contributions {
 		contributed[c.permission] = c
 	}
-	for _, perm := range []qrdbsdk.Permission{PlacementRead, PlacementPlace, PlacementManage} {
+	for _, perm := range []qrdbsdk.Permission{PlacementRead, PlacementPlace, PlacementManage, PlacementConsent} {
 		c, ok := contributed[perm]
 		require.Truef(t, ok, "%s is not contributed", perm)
 		assert.Equalf(t, dutyOutsideSecurityOfficer, c.duty, "%s carries a governance or crypto duty", perm)
@@ -554,6 +621,26 @@ func TestPlacement_PermissionsAreRegisteredWithTheRightRolePlacement(t *testing.
 	assert.Contains(t, contributed[PlacementPlace].roles, qrdbsdk.PermissionRoleOperator)
 	assert.NotContainsf(t, contributed[PlacementManage].roles, qrdbsdk.PermissionRoleOperator,
 		"placement:manage reshapes the node pool and must not be Operator's")
+	assert.Equal(t, []string{qrdbsdk.PermissionRoleAdmin}, contributed[PlacementConsent].roles,
+		"placement:consent lets custody-bearing work leave its host and must be Admin's alone")
+	assert.NotContainsf(t, contributed[PlacementConsent].roles, qrdbsdk.PermissionRoleOperator,
+		"placement:consent must not be Operator's")
+}
+
+// TestFederationLink_IsTheAdministratorsAlone pins that creating a federated
+// account link is held by Admin alone among the built-in roles, carries no
+// Security Officer duty, and acts on the identity's own tenant.
+func TestFederationLink_IsTheAdministratorsAlone(t *testing.T) {
+	contributed := make(map[qrdbsdk.Permission]contribution)
+	for _, c := range contributions {
+		contributed[c.permission] = c
+	}
+	c, ok := contributed[FederationLink]
+	require.Truef(t, ok, "%s is not contributed", FederationLink)
+	assert.Equal(t, []string{qrdbsdk.PermissionRoleAdmin}, c.roles,
+		"federation:link attaches a sign-in to an account and must be Admin's alone")
+	assert.Equal(t, dutyOutsideSecurityOfficer, c.duty)
+	assert.Equal(t, scopeSelf, c.scope)
 }
 
 // TestAgentAccountWrites_AreTheTenantAdminsAlone pins the go-quicbaas#1355
@@ -632,4 +719,49 @@ func TestPrompts_PermissionsAreRegisteredWithTheRightRolePlacement(t *testing.T)
 		"an oversight role must never edit what it oversees")
 	_, wildcard := contributed["prompts:*"]
 	assert.False(t, wildcard, "prompts:* must not be contributed")
+}
+
+// TestPolicyDocumentsGrants pins the signed policy document grants: Admin and
+// Operator read, only Admin writes, both on the caller's own tenant only.
+func TestPolicyDocumentsGrants(t *testing.T) {
+	contributed := map[qrdbsdk.Permission]contribution{}
+	for _, c := range contributions {
+		contributed[c.permission] = c
+	}
+	cases := []struct {
+		perm  qrdbsdk.Permission
+		roles []string
+	}{
+		{PolicyDocumentsRead, []string{qrdbsdk.PermissionRoleAdmin}},
+		{PolicyDocumentsWrite, []string{qrdbsdk.PermissionRoleAdmin}},
+	}
+	for _, tc := range cases {
+		c, ok := contributed[tc.perm]
+		if !assert.Truef(t, ok, "%s is not contributed", tc.perm) {
+			continue
+		}
+		assert.Equalf(t, tc.roles, c.roles, "%s roles", tc.perm)
+		assert.Equalf(t, scopeSelf, c.scope, "%s scope", tc.perm)
+		assert.Equalf(t, dutyOutsideSecurityOfficer, c.duty, "%s duty", tc.perm)
+	}
+}
+
+// TestWithheldFromTenantAdmin_NamesTheDeclaredExceptions pins which declared
+// permissions a host without Register keeps from Admin. A new cross-tenant
+// or Admin-less declaration joins the list by its declaration alone.
+func TestWithheldFromTenantAdmin_NamesTheDeclaredExceptions(t *testing.T) {
+	var withheld []qrdbsdk.Permission
+	for _, p := range All() {
+		if WithheldFromTenantAdmin(p) {
+			withheld = append(withheld, p)
+		}
+	}
+	assert.ElementsMatch(t, []qrdbsdk.Permission{
+		WorkerImageRead, WorkerImageRefresh, SharedStateManage,
+		AgentRuntimeSpawn, AgentRuntimePrompt, AgentRuntimeStatus, AgentRuntimeInfer,
+		VolumesCreate, VolumesRead, VolumesList, VolumesGrow, VolumesDelete,
+		VolumesAttach, VolumesDetach, VolumesFence, VolumesMove,
+	}, withheld)
+	assert.False(t, WithheldFromTenantAdmin("embedding:embed"),
+		"a permission QuicBaaS does not declare is not withheld")
 }

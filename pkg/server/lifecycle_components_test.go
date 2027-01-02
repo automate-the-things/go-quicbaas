@@ -51,7 +51,7 @@ func TestStartKMSLifecycle_EmptyBackendDefaults(t *testing.T) {
 }
 
 func TestStartCatalogManagerLifecycle_WithBackends(t *testing.T) {
-	t.Parallel()
+	useMemoryCatalogKV(t)
 
 	cfg := createTestConfig(t)
 	t.Cleanup(func() { cleanupTestData(t, cfg) })
@@ -80,7 +80,7 @@ func TestStartCatalogManagerLifecycle_WithBackends(t *testing.T) {
 }
 
 func TestStopCatalogManagerLifecycle_WithManager(t *testing.T) {
-	t.Parallel()
+	useMemoryCatalogKV(t)
 
 	cfg := createTestConfig(t)
 	t.Cleanup(func() { cleanupTestData(t, cfg) })
@@ -107,7 +107,7 @@ func TestStopCatalogManagerLifecycle_WithManager(t *testing.T) {
 }
 
 func TestStopBackendManagerLifecycle_WithManager(t *testing.T) {
-	t.Parallel()
+	useMemoryCatalogKV(t)
 
 	cfg := createTestConfig(t)
 	t.Cleanup(func() { cleanupTestData(t, cfg) })
@@ -135,7 +135,7 @@ func TestStopBackendManagerLifecycle_WithManager(t *testing.T) {
 }
 
 func TestStopWorkerManagerLifecycle_WithManager(t *testing.T) {
-	t.Parallel()
+	useMemoryCatalogKV(t)
 
 	cfg := createTestConfig(t)
 	t.Cleanup(func() { cleanupTestData(t, cfg) })
@@ -175,7 +175,7 @@ func TestStartMessagingLifecycle_WithService(t *testing.T) {
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	// Need a service first
 	require.NoError(t, srv.startService())
@@ -202,7 +202,7 @@ func TestStartMessagingLifecycle_WithBufferConfig(t *testing.T) {
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	require.NoError(t, srv.startService())
 
@@ -229,7 +229,7 @@ func TestStartMessagingLifecycle_WithStorage(t *testing.T) {
 	// service before starting messaging.
 	require.NoError(t, srv.startStorage())
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 	require.NoError(t, srv.startService())
 
 	err = srv.startMessaging()
@@ -261,7 +261,7 @@ func TestStartWatchBridgeLifecycle_WithService(t *testing.T) {
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	require.NoError(t, srv.startService())
 

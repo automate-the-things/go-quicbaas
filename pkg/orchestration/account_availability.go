@@ -25,10 +25,10 @@ import (
 // Account availability — can an Agent draw a usable account at all?
 //
 // A caller about to create work whose ONLY possible outcome is a failed spawn
-// asks this first. The review dispatcher is the case that motivated it: with
-// the reviewer's only codex login dead, every sweep started a review job that
-// failed at resolution, every five minutes, for as long as nobody re-logged it
-// (go-codec watcher, 2026-09-28).
+// asks this first. The review dispatcher is such a caller: when the reviewer's
+// only login is dead, a sweep that did not ask would start a review job that
+// fails at resolution, and so would every sweep after it until somebody logs
+// the account in again.
 //
 // "USABLE" IS NARROWER THAN "HAS HEADROOM". An account that is merely busy (at
 // its session cap) or cooling down from a limit returns on its own, and the
@@ -83,7 +83,7 @@ func (h *accountPoolHeadroom) AccountAvailability(ctx context.Context, query Acc
 	if err != nil {
 		return AccountAvailability{}, err
 	}
-	var relogin, errored, revoked, spent int
+	var relogin, errored, revoked, awaiting, spent int
 	candidates := 0
 	for _, account := range pooled {
 		if account.Provider != query.Provider || (len(query.Allow) > 0 && !slices.Contains(query.Allow, account.ID)) {
@@ -93,6 +93,9 @@ func (h *accountPoolHeadroom) AccountAvailability(ctx context.Context, query Acc
 		switch account.Status {
 		case AccountStatusRevoked:
 			revoked++
+			continue
+		case AccountStatusAwaitingCredential:
+			awaiting++
 			continue
 		case AccountStatusError:
 			errored++
@@ -118,11 +121,11 @@ func (h *accountPoolHeadroom) AccountAvailability(ctx context.Context, query Acc
 	if candidates == 0 {
 		return AccountAvailability{Reason: "no pooled " + string(query.Provider) + " account is defined for this project"}, nil
 	}
-	return AccountAvailability{Reason: unusablePoolReason(query.Provider, relogin, errored, revoked, spent)}, nil
+	return AccountAvailability{Reason: unusablePoolReason(query.Provider, relogin, errored, revoked, awaiting, spent)}, nil
 }
 
 // unusablePoolReason says, most actionable first, why no account can serve.
-func unusablePoolReason(provider AccountProvider, relogin, errored, revoked, spent int) string {
+func unusablePoolReason(provider AccountProvider, relogin, errored, revoked, awaiting, spent int) string {
 	var parts []string
 	if relogin > 0 {
 		parts = append(parts, "re-login needed on "+strconv.Itoa(relogin))
@@ -132,6 +135,9 @@ func unusablePoolReason(provider AccountProvider, relogin, errored, revoked, spe
 	}
 	if revoked > 0 {
 		parts = append(parts, strconv.Itoa(revoked)+" revoked")
+	}
+	if awaiting > 0 {
+		parts = append(parts, strconv.Itoa(awaiting)+" awaiting a credential")
 	}
 	if spent > 0 {
 		parts = append(parts, strconv.Itoa(spent)+" over budget")

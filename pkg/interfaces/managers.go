@@ -72,6 +72,28 @@ type BackupManager interface {
 	Close() error
 }
 
+// PSSSigner is implemented by KMS managers that can sign a pre-hashed digest
+// with RSA-PSS padding. A saltLength of 0 means the salt length equals the
+// hash length and -1 lets the signer choose (rsa.PSSSaltLengthAuto). SignPSS
+// signs with the key's current version and returns that version.
+type PSSSigner interface {
+	SignPSS(ctx context.Context, keyID string, digest []byte, hash crypto.Hash, saltLength int) ([]byte, int, error)
+}
+
+// VersionVerifier is implemented by KMS managers that verify a signature
+// against a specific key version. digest is the pre-hashed message and
+// version is the key version the signature was made with; a version the key
+// does not have is an error, never a fallback to another version.
+type VersionVerifier interface {
+	VerifyVersion(ctx context.Context, keyID string, version int, digest, signature []byte, algorithm string) (bool, error)
+}
+
+// PublicKeyVersionExporter is implemented by KMS managers that export the
+// public key of a specific key version.
+type PublicKeyVersionExporter interface {
+	GetPublicKeyVersion(ctx context.Context, keyID string, version int) ([]byte, error)
+}
+
 // KMSManager defines the interface for Key Management Service operations.
 // This interface provides a unified abstraction over various KMS backends
 // (local, Vault, AWS KMS, Azure Key Vault, GCP Cloud KMS, HSM, TPM).
@@ -88,8 +110,9 @@ type KMSManager interface {
 
 	// ImportKey imports an existing key into the KMS.
 	// material contains the raw key bytes (will be encrypted at rest).
+	// exportable is recorded by the crypto backend, which enforces it on export.
 	// Returns key metadata.
-	ImportKey(ctx context.Context, keyID string, material []byte, algorithm string) (interface{}, error)
+	ImportKey(ctx context.Context, keyID string, material []byte, algorithm string, exportable bool) (interface{}, error)
 
 	// GetKey retrieves key metadata by ID.
 	// Never returns raw key material.
@@ -203,6 +226,10 @@ type SecretVersionMetadata struct {
 
 	// DeletedAt is when this version was destroyed (nil if not destroyed).
 	DeletedAt *time.Time
+
+	// Pruned marks the creation-time tombstone retention keeps: never a
+	// read or rollback target, so it is not listed publicly.
+	Pruned bool
 }
 
 // SecretsManager defines the interface for secret storage and retrieval.
@@ -290,64 +317,6 @@ type CryptoManager interface {
 	Close() error
 }
 
-// BarrierManager defines the interface for cryptographic barrier operations.
-// The barrier protects the master encryption key at rest using a strategy
-// chain (software passphrase, Shamir secret sharing, TPM2, PKCS#11, AWS
-// KMS, GCP KMS, Azure Key Vault, HashiCorp Vault). Concrete implementations
-// live in pkg/barrier and forward to a go-qrdb StorageBarrier.
-type BarrierManager interface {
-	// Status returns the current barrier status. The returned value carries
-	// the active strategy ID so that callers can distinguish software,
-	// shamir, and hardware-backed deployments without further probing.
-	Status(ctx context.Context) (interface{}, error)
-
-	// IsSealed returns true if the barrier is currently sealed.
-	IsSealed() bool
-
-	// IsInitialized returns true if the barrier has been initialized.
-	IsInitialized() bool
-
-	// Initialize sets up the barrier with the specified number of shares
-	// and threshold. Returns the key shares (which must be distributed to
-	// operators). The barrier is left in the sealed state so the caller
-	// must drive an explicit unseal flow.
-	Initialize(ctx context.Context, shares, threshold int) (interface{}, error)
-
-	// Unseal submits a key share toward the quorum threshold and returns
-	// progress information.
-	Unseal(ctx context.Context, share []byte) (interface{}, error)
-
-	// Seal re-seals the barrier, clearing the master key from memory.
-	Seal(ctx context.Context) error
-
-	// Rekey generates new key shares with potentially different parameters.
-	// Requires the barrier to be unsealed.
-	Rekey(ctx context.Context, shares, threshold int) (interface{}, error)
-
-	// GenerateRecoveryKeys generates new recovery keys using Shamir secret
-	// sharing. Recovery keys provide an emergency unseal path if the
-	// primary key shares are lost. threshold is the minimum keys needed
-	// and totalKeys is the total number of recovery keys to generate.
-	GenerateRecoveryKeys(ctx context.Context, threshold, totalKeys int) ([][]byte, error)
-
-	// DeleteRecoveryKeys removes all stored recovery key metadata. This is
-	// a destructive operation that cannot be undone.
-	DeleteRecoveryKeys(ctx context.Context) error
-
-	// GenerateRootToken derives a new root token by proving knowledge of
-	// the master key through key shares. strategy selects between
-	// "recovery_keys" and "shamir_shares".
-	GenerateRootToken(ctx context.Context, strategy string, shares [][]byte) (string, error)
-
-	// RotateRootKey rotates the root encryption key used to protect master
-	// key shares. Returns an error if the underlying barrier does not
-	// support a standalone rotation primitive.
-	RotateRootKey(ctx context.Context) error
-
-	// Close releases any resources held by the barrier manager.
-	Close() error
-}
-
 // ParameterManager defines the interface for parameter storage operations.
 // Parameters are tenant-scoped key-value pairs with optional encryption, TTL, and tagging.
 // This interface provides low-level storage operations used by the ParameterStoreService.
@@ -379,9 +348,12 @@ type ParameterManager interface {
 	// Returns a map of path to value/metadata, and a map of failed paths to errors.
 	GetBatch(ctx context.Context, paths []string, withDecryption bool) (results map[string]*ParameterResult, errors map[string]error, err error)
 
-	// StoreBatch stores multiple parameters atomically.
-	// All succeed or all fail.
-	StoreBatch(ctx context.Context, params []*ParameterEntry, overwrite bool, opts *StoreOptions) error
+	// StoreBatch stores multiple parameters one after the other, in the order
+	// given. It is not atomic: it stops at the first failure, and the entries
+	// before it stay stored. The outcomes hold one entry per parameter, by
+	// position (a path may occur twice); the error is the first failure, nil
+	// when every parameter was stored.
+	StoreBatch(ctx context.Context, params []*ParameterEntry, overwrite bool, opts *StoreOptions) ([]StoreBatchOutcome, error)
 
 	// DeleteBatch removes multiple parameters.
 	// Returns a map of path to deletion success/error.
@@ -444,6 +416,30 @@ type ParameterResult struct {
 
 	// Metadata contains the parameter metadata.
 	Metadata *ParameterMetadata
+}
+
+// StoreBatchStatus is what became of one parameter of a StoreBatch call.
+type StoreBatchStatus int
+
+const (
+	// StoreBatchNotTried marks a parameter after the first failure: the batch
+	// stopped before it.
+	StoreBatchNotTried StoreBatchStatus = iota
+
+	// StoreBatchStored marks a parameter that was stored.
+	StoreBatchStored
+
+	// StoreBatchFailed marks the parameter whose store failed.
+	StoreBatchFailed
+)
+
+// StoreBatchOutcome is the outcome of one parameter of a StoreBatch call.
+type StoreBatchOutcome struct {
+	// Status says whether the parameter was stored, failed or not tried.
+	Status StoreBatchStatus
+
+	// Err is the failure, set only when Status is StoreBatchFailed.
+	Err error
 }
 
 // ParameterEntry represents a parameter to store in batch operations.

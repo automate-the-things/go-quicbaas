@@ -21,6 +21,8 @@ import (
 
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	qrdbembedded "github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
@@ -139,7 +141,9 @@ func (stubAdminService) GetTopology(context.Context) (*qrdbsdk.TopologyResponse,
 // stubBarrierService implements service.BarrierServicer with a single
 // deterministic BarrierStatus and stub errors for every other method.
 type stubBarrierService struct {
-	status *qrdbsdk.BarrierStatusInfo
+	status   *qrdbsdk.BarrierStatusInfo
+	rekey    *qrdbsdk.ShamirInitInfo
+	recovery *qrdbsdk.RecoveryKeysInfo
 }
 
 func (s *stubBarrierService) BarrierInitialize(context.Context, []byte) error { return stubErr }
@@ -156,10 +160,16 @@ func (s *stubBarrierService) BarrierUnsealWithShare(context.Context, string) (*q
 }
 func (s *stubBarrierService) BarrierUnsealWithShares(context.Context, []string) error { return stubErr }
 func (s *stubBarrierService) BarrierRekey(context.Context, int, int) (*qrdbsdk.ShamirInitInfo, error) {
-	return nil, stubErr
+	if s.rekey == nil {
+		return nil, stubErr
+	}
+	return s.rekey, nil
 }
 func (s *stubBarrierService) BarrierGenerateRecoveryKeys(context.Context, int, int) (*qrdbsdk.RecoveryKeysInfo, error) {
-	return nil, stubErr
+	if s.recovery == nil {
+		return nil, stubErr
+	}
+	return s.recovery, nil
 }
 func (s *stubBarrierService) BarrierRecoverWithKeys(context.Context, []string) error { return stubErr }
 func (s *stubBarrierService) BarrierDeleteRecoveryKeys(context.Context) error        { return stubErr }
@@ -358,17 +368,108 @@ func buildEmbeddedQRDBClient(t *testing.T, servicers QRDBEmbeddedServicers) *cli
 	}
 }
 
+// isQRDBClosed reports whether err is go-qrdb's closed-client or
+// closed-transport error.
+func isQRDBClosed(err error) bool {
+	var closedTransport *qrdbtransport.ClosedError
+	var closedClient *qrdbsdk.ClientClosedError
+	return errors.As(err, &closedTransport) || errors.As(err, &closedClient)
+}
+
+// TestQRDBEmbedded_CloseReleasesQRDBSubClient pins that the parent client's
+// Close closes the qrdb sub-client QRDBData built: a held data service stops
+// serving and QRDBData refuses to build a new one.
+func TestQRDBEmbedded_CloseReleasesQRDBSubClient(t *testing.T) {
+	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{KV: &recordingKVService{}, Admin: stubAdminService{}})
+	data, err := c.QRDBData()
+	if err != nil {
+		t.Fatalf("QRDBData(): %v", err)
+	}
+	if err := data.KV().Put(context.Background(), "row1652/close", []byte("v")); err != nil {
+		t.Fatalf("KV().Put before Close: %v", err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := data.KV().Put(context.Background(), "row1652/close", []byte("w")); !isQRDBClosed(err) {
+		t.Errorf("KV().Put after Close: err %v, want go-qrdb's closed error", err)
+	}
+	if got, err := c.QRDBData(); err == nil {
+		t.Errorf("QRDBData() after Close = %T, want an error", got)
+	}
+}
+
+// TestQRDBEmbedded_CloseBeforeQRDBData pins that a Close before the first
+// QRDBData call leaves no sub-client to leak: QRDBData then fails as
+// Unavailable and builds nothing.
+func TestQRDBEmbedded_CloseBeforeQRDBData(t *testing.T) {
+	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{KV: &recordingKVService{}, Admin: stubAdminService{}})
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if data, err := c.QRDBData(); !sdkerrors.IsUnavailable(err) || data != nil {
+		t.Errorf("QRDBData() after Close = %v, %v, want a nil service and Unavailable", data, err)
+	}
+	if _, err := c.qrdbClient(); !sdkerrors.IsUnavailable(err) {
+		t.Errorf("qrdbClient() after Close: err %v, want Unavailable", err)
+	}
+	if c.qrdb.client != nil {
+		t.Error("Close before first use left a built qrdb sub-client")
+	}
+}
+
+// TestQRDBEmbedded_CloseLeavesCallerNodeOpen pins that Close never closes
+// what the caller passed in: the node client given as
+// QRDBEmbeddedServicers.Data, and the servicers behind it, still serve.
+func TestQRDBEmbedded_CloseLeavesCallerNodeOpen(t *testing.T) {
+	kv := &recordingKVService{}
+	tr, err := qrdbembedded.New(kv, stubAdminService{})
+	if err != nil {
+		t.Fatalf("embedded.New: %v", err)
+	}
+	node, err := qrdbsdk.NewClient(tr)
+	if err != nil {
+		t.Fatalf("qrdbsdk.NewClient: %v", err)
+	}
+	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{KV: kv, Admin: stubAdminService{}, Data: node})
+	data, err := c.QRDBData()
+	if err != nil {
+		t.Fatalf("QRDBData(): %v", err)
+	}
+	if err := data.KV().Put(context.Background(), "row1652/node", []byte("v")); err != nil {
+		t.Fatalf("KV().Put before Close: %v", err)
+	}
+	if _, err := c.qrdbClient(); err != nil {
+		t.Fatalf("qrdbClient(): %v", err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := node.KV().Put(context.Background(), "row1652/node", []byte("w")); err != nil {
+		t.Fatalf("caller's node KV().Put after Close: %v", err)
+	}
+	if got, err := kv.get("row1652/node"); err != nil || string(got) != "w" {
+		t.Errorf("caller's servicer holds %q (err %v) after Close, want %q", got, err, "w")
+	}
+}
+
 func TestSecurityBarrier_RoutesThroughEmbeddedTransport(t *testing.T) {
 	want := &qrdbsdk.BarrierStatusInfo{
-		Sealed:         false,
-		Strategy:       "software-stub",
-		HardwareBacked: false,
-		InitializedAt:  time.Date(2026, 5, 24, 12, 0, 0, 0, time.UTC),
+		Sealed:          false,
+		Strategy:        "software-stub",
+		HardwareBacked:  false,
+		InitializedAt:   time.Date(2026, 5, 24, 12, 0, 0, 0, time.UTC),
+		ShamirThreshold: 2,
+		ShamirTotal:     3,
 	}
 	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{
-		KV:      stubKVService{},
-		Admin:   stubAdminService{},
-		Barrier: &stubBarrierService{status: want},
+		KV:    stubKVService{},
+		Admin: stubAdminService{},
+		Barrier: &stubBarrierService{
+			status:   want,
+			rekey:    &qrdbsdk.ShamirInitInfo{Threshold: 2, TotalShares: 3, ShareCount: 3},
+			recovery: &qrdbsdk.RecoveryKeysInfo{Threshold: 2, Total: 4, ShareCount: 4},
+		},
 	})
 
 	barrier, err := c.Security().Barrier()
@@ -397,6 +498,25 @@ func TestSecurityBarrier_RoutesThroughEmbeddedTransport(t *testing.T) {
 	}
 	if resp.InitializedAt == "" {
 		t.Error("expected InitializedAt to round-trip through the embedded transport")
+	}
+	if resp.ShamirThreshold != 2 || resp.ShamirTotal != 3 {
+		t.Errorf("Shamir quorum: got %d of %d, want 2 of 3", resp.ShamirThreshold, resp.ShamirTotal)
+	}
+
+	rekey, err := barrier.BarrierRekey(context.Background(), &qrdbtransport.BarrierRekeyRequest{Threshold: 2, Total: 3})
+	if err != nil {
+		t.Fatalf("BarrierRekey: %v", err)
+	}
+	if rekey.Threshold != 2 || rekey.TotalShares != 3 || rekey.ShareCount != 3 {
+		t.Errorf("BarrierRekey: got %+v, want 2 of 3 with share_count 3", rekey)
+	}
+	rec, err := barrier.BarrierGenerateRecoveryKeys(context.Background(),
+		&qrdbtransport.BarrierGenerateRecoveryKeysRequest{Threshold: 2, Total: 4})
+	if err != nil {
+		t.Fatalf("BarrierGenerateRecoveryKeys: %v", err)
+	}
+	if rec.Threshold != 2 || rec.Total != 4 || rec.ShareCount != 4 {
+		t.Errorf("BarrierGenerateRecoveryKeys: got %+v, want 2 of 4 with share_count 4", rec)
 	}
 }
 

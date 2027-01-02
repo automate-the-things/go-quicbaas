@@ -77,35 +77,51 @@ func (h *IAMHandler) ListAuditEvents(w http.ResponseWriter, r *http.Request) {
 		filter.ResourceID = resourceID
 	}
 
-	// Parse time range
+	// Parse time range. A bound that cannot be read is refused: dropping it
+	// would answer for more time than the caller asked about.
 	if startTime := r.URL.Query().Get("start_time"); startTime != "" {
 		t, err := time.Parse(time.RFC3339, startTime)
-		if err == nil {
-			filter.StartTime = &t
+		if err != nil {
+			RespondIAMError(w, r, http.StatusBadRequest,
+				NewIAMAPIError(ErrBadRequest, "start_time must be an RFC 3339 timestamp"))
+			return
 		}
+		filter.StartTime = &t
 	}
 
 	if endTime := r.URL.Query().Get("end_time"); endTime != "" {
 		t, err := time.Parse(time.RFC3339, endTime)
-		if err == nil {
-			filter.EndTime = &t
+		if err != nil {
+			RespondIAMError(w, r, http.StatusBadRequest,
+				NewIAMAPIError(ErrBadRequest, "end_time must be an RFC 3339 timestamp"))
+			return
 		}
+		filter.EndTime = &t
 	}
 
-	// Parse pagination
+	// Parse pagination. An absent or empty value keeps its default; one that
+	// cannot be read or is out of range is refused.
 	limit := 100
 	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
-		if l, err := strconv.Atoi(limitStr); err == nil && l > 0 && l <= 1000 {
-			limit = l
+		l, err := strconv.Atoi(limitStr)
+		if err != nil || l < 1 || l > 1000 {
+			RespondIAMError(w, r, http.StatusBadRequest,
+				NewIAMAPIError(ErrBadRequest, "limit must be a number from 1 to 1000"))
+			return
 		}
+		limit = l
 	}
 	filter.Limit = limit
 
 	offset := 0
 	if offsetStr := r.URL.Query().Get("offset"); offsetStr != "" {
-		if o, err := strconv.Atoi(offsetStr); err == nil && o >= 0 {
-			offset = o
+		o, err := strconv.Atoi(offsetStr)
+		if err != nil || o < 0 {
+			RespondIAMError(w, r, http.StatusBadRequest,
+				NewIAMAPIError(ErrBadRequest, "offset must be a number of 0 or more"))
+			return
 		}
+		offset = o
 	}
 	filter.Offset = offset
 
@@ -114,7 +130,7 @@ func (h *IAMHandler) ListAuditEvents(w http.ResponseWriter, r *http.Request) {
 		GetAuditLogger(ctx context.Context) (iam.AuditLogger, error)
 	})
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "audit logger not available"))
 		return
 	}
@@ -125,7 +141,7 @@ func (h *IAMHandler) ListAuditEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if logger == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "audit logger not initialized"))
 		return
 	}
@@ -173,7 +189,7 @@ func (h *IAMHandler) GetAuditEvent(w http.ResponseWriter, r *http.Request) {
 		GetAuditLogger(ctx context.Context) (iam.AuditLogger, error)
 	})
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "audit logger not available"))
 		return
 	}
@@ -184,7 +200,7 @@ func (h *IAMHandler) GetAuditEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if logger == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "audit logger not initialized"))
 		return
 	}
@@ -242,7 +258,7 @@ func (h *IAMHandler) DeleteOldAuditEvents(w http.ResponseWriter, r *http.Request
 
 	// Tenant scoping mirrors ListAuditEvents/GetAuditEvent
 	// (iam.ResolveRequestTenant): the caller's own tenant only — no
-	// caller identity lifts it. This runs BEFORE the audit:delete
+	// caller identity lifts it. This runs BEFORE the audit_events:delete
 	// permission check below so a caller targeting another tenant never
 	// reaches storage, exactly like the read path.
 	tenantID, err := iam.ResolveRequestTenant(ctx, query.Get("tenant_id"))
@@ -266,7 +282,7 @@ func (h *IAMHandler) DeleteOldAuditEvents(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Authorization check - only admins with audit:delete permission can
+	// Authorization check - only admins with audit_events:delete permission can
 	// delete audit events. The principal is the canonical Subject injected
 	// by the authz middleware chain (injectPrincipal); the former
 	// ContextKeyUser read had no producer on the production middleware
@@ -281,7 +297,7 @@ func (h *IAMHandler) DeleteOldAuditEvents(w http.ResponseWriter, r *http.Request
 		GetAdminManager(ctx context.Context) (*iam.AdminManager, error)
 	})
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "admin manager not available"))
 		return
 	}
@@ -292,12 +308,14 @@ func (h *IAMHandler) DeleteOldAuditEvents(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if manager == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "admin manager not initialized"))
 		return
 	}
 
-	// Check if user has audit:delete permission
+	// Check that the user holds audit_events:delete on the target tenant. The
+	// route already requires audit_events:delete; this check against the resolved
+	// tenant is defence in depth.
 	checkResp, err := manager.CheckPermission(ctx, &iam.AdminCheckRequest{
 		UserID:       subject.UserID,
 		Permission:   iam.PermAuditDelete,
@@ -320,7 +338,7 @@ func (h *IAMHandler) DeleteOldAuditEvents(w http.ResponseWriter, r *http.Request
 		GetAuditLogger(ctx context.Context) (iam.AuditLogger, error)
 	})
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "audit logger not available"))
 		return
 	}
@@ -331,20 +349,19 @@ func (h *IAMHandler) DeleteOldAuditEvents(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if logger == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "audit logger not initialized"))
 		return
 	}
 
-	// Delete old events
-	count, err := logger.DeleteOlderThan(ctx, tenantID, before)
-	if err != nil {
-		h.server.handleServiceError(w, r, err)
-		return
-	}
-
+	// The audit record is append-only (pkg/server/node_audit_logger.go
+	// DeleteOlderThan is a no-op on the node's chain), so an authorized
+	// delete removes nothing on every transport, whichever logger the
+	// service provides: a logger that really deletes must not be reached
+	// from here. Retention is the operator's storage policy, not an API verb.
+	_ = logger
 	resp := map[string]interface{}{
-		"deleted_count": count,
+		"deleted_count": 0,
 		"before":        before,
 	}
 
@@ -446,7 +463,7 @@ func (h *IAMHandler) RecordAuditEvent(w http.ResponseWriter, r *http.Request) {
 		GetAuditLogger(ctx context.Context) (iam.AuditLogger, error)
 	})
 	if !ok {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "audit logger not available"))
 		return
 	}
@@ -456,7 +473,7 @@ func (h *IAMHandler) RecordAuditEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if logger == nil {
-		RespondIAMError(w, r, http.StatusInternalServerError,
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
 			NewIAMAPIError(ErrInternalError, "audit logger not initialized"))
 		return
 	}

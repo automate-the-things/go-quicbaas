@@ -19,8 +19,9 @@
 // Every test runs across all enabled transports via RunForAllTransports.
 // The credential CLI delegates to Security().Credentials() over the
 // active SDK transport (rest / grpc / quic / mcp / unix / embedded —
-// every transport ships a real-wire implementation), so no
-// SkipTransports filter is required.
+// every transport ships a real-wire implementation). Each server-touching
+// test first calls RequireCredentialAvailable, which fails the leg if the
+// node answers not-configured.
 package cli
 
 import (
@@ -38,6 +39,8 @@ import (
 // set/replace path.
 func TestCredentialSubmit(t *testing.T) {
 	RunForAllTransports(t, "Submit", func(t *testing.T, runner *TestRunner) {
+		runner.RequireCredentialAvailable()
+
 		name := UniqueKey("submit-cred")
 		value := "submit-value-" + name
 
@@ -54,6 +57,8 @@ func TestCredentialSubmit(t *testing.T) {
 // disclosed by enumeration.
 func TestCredentialList(t *testing.T) {
 	RunForAllTransports(t, "List", func(t *testing.T, runner *TestRunner) {
+		runner.RequireCredentialAvailable()
+
 		name := UniqueKey("list-cred")
 		value := "list-value"
 
@@ -68,6 +73,8 @@ func TestCredentialList(t *testing.T) {
 // a JSON {"names":[...]} envelope across every enabled transport.
 func TestCredentialListJSON(t *testing.T) {
 	RunForAllTransports(t, "ListJSON", func(t *testing.T, runner *TestRunner) {
+		runner.RequireCredentialAvailable()
+
 		name := UniqueKey("listjson-cred")
 
 		runner.RunAndAssert(CredentialSubmitCommand(name, "listjson-value"))
@@ -84,6 +91,8 @@ func TestCredentialListJSON(t *testing.T) {
 // renders the default table format across every enabled transport.
 func TestCredentialListTable(t *testing.T) {
 	RunForAllTransports(t, "ListTable", func(t *testing.T, runner *TestRunner) {
+		runner.RequireCredentialAvailable()
+
 		name := UniqueKey("listtable-cred")
 
 		runner.RunAndAssert(CredentialSubmitCommand(name, "listtable-value"))
@@ -98,6 +107,8 @@ func TestCredentialListTable(t *testing.T) {
 // previous version immediately.
 func TestCredentialRotate(t *testing.T) {
 	RunForAllTransports(t, "Rotate", func(t *testing.T, runner *TestRunner) {
+		runner.RequireCredentialAvailable()
+
 		name := UniqueKey("rotate-cred")
 
 		runner.RunAndAssert(CredentialSubmitCommand(name, "initial"))
@@ -113,6 +124,8 @@ func TestCredentialRotate(t *testing.T) {
 // transport.
 func TestCredentialRotateJSON(t *testing.T) {
 	RunForAllTransports(t, "RotateJSON", func(t *testing.T, runner *TestRunner) {
+		runner.RequireCredentialAvailable()
+
 		name := UniqueKey("rotatejson-cred")
 
 		runner.RunAndAssert(CredentialSubmitCommand(name, "initial"))
@@ -127,6 +140,8 @@ func TestCredentialRotateJSON(t *testing.T) {
 // value when --version is omitted.
 func TestCredentialRetrieve(t *testing.T) {
 	RunForAllTransports(t, "Retrieve", func(t *testing.T, runner *TestRunner) {
+		runner.RequireCredentialAvailable()
+
 		name := UniqueKey("retrieve-cred")
 		value := "retrieve-value-" + name
 
@@ -142,6 +157,8 @@ func TestCredentialRetrieve(t *testing.T) {
 // during the grace window) across every enabled transport.
 func TestCredentialRetrieveVersion(t *testing.T) {
 	RunForAllTransports(t, "RetrieveVersion", func(t *testing.T, runner *TestRunner) {
+		runner.RequireCredentialAvailable()
+
 		name := UniqueKey("retrievever-cred")
 
 		runner.RunAndAssert(CredentialSubmitCommand(name, "v1-value"))
@@ -164,6 +181,8 @@ func TestCredentialRetrieveVersion(t *testing.T) {
 // are never disclosed.
 func TestCredentialVersions(t *testing.T) {
 	RunForAllTransports(t, "Versions", func(t *testing.T, runner *TestRunner) {
+		runner.RequireCredentialAvailable()
+
 		name := UniqueKey("versions-cred")
 
 		runner.RunAndAssert(CredentialSubmitCommand(name, "v1-value"))
@@ -182,6 +201,8 @@ func TestCredentialVersions(t *testing.T) {
 // across every enabled transport.
 func TestCredentialVersionsJSON(t *testing.T) {
 	RunForAllTransports(t, "VersionsJSON", func(t *testing.T, runner *TestRunner) {
+		runner.RequireCredentialAvailable()
+
 		name := UniqueKey("versionsjson-cred")
 
 		runner.RunAndAssert(CredentialSubmitCommand(name, "v1"))
@@ -196,6 +217,8 @@ func TestCredentialVersionsJSON(t *testing.T) {
 // transport.
 func TestCredentialVersionsTable(t *testing.T) {
 	RunForAllTransports(t, "VersionsTable", func(t *testing.T, runner *TestRunner) {
+		runner.RequireCredentialAvailable()
+
 		name := UniqueKey("versionstable-cred")
 
 		runner.RunAndAssert(CredentialSubmitCommand(name, "v1"))
@@ -210,6 +233,8 @@ func TestCredentialVersionsTable(t *testing.T) {
 // the name must no longer appear in list output.
 func TestCredentialDelete(t *testing.T) {
 	RunForAllTransports(t, "Delete", func(t *testing.T, runner *TestRunner) {
+		runner.RequireCredentialAvailable()
+
 		name := UniqueKey("delete-cred")
 
 		runner.RunAndAssert(CredentialSubmitCommand(name, "delete-me"))
@@ -225,6 +250,8 @@ func TestCredentialDelete(t *testing.T) {
 // succeeds and reports zero reaped.
 func TestCredentialGC(t *testing.T) {
 	RunForAllTransports(t, "GC", func(t *testing.T, runner *TestRunner) {
+		runner.RequireCredentialAvailable()
+
 		name := UniqueKey("gc-cred")
 
 		runner.RunAndAssert(CredentialSubmitCommand(name, "gc-value"))
@@ -319,6 +346,8 @@ func TestCredentialGCMissingName(t *testing.T) {
 // non-versioned write/read/delete path.
 func TestCredentialRoundTrip(t *testing.T) {
 	RunForAllTransports(t, "RoundTrip", func(t *testing.T, runner *TestRunner) {
+		runner.RequireCredentialAvailable()
+
 		name := UniqueKey("roundtrip-cred")
 		value := "roundtrip-value-" + name
 
@@ -347,44 +376,88 @@ func TestCredentialRoundTrip(t *testing.T) {
 }
 
 // TestCredentialVersionedRoundTrip exercises the versioned-rotation
-// lifecycle across every enabled transport:
+// lifecycle across every enabled transport with two credentials per
+// transport, so no read that must land inside a grace window depends on how
+// fast the CLI commands run.
 //
-//	submit (v1) -> rotate (v2, grace=N) -> retrieve current (v2 value)
-//	-> retrieve --version 1 (v1 still graced) -> wait > grace -> gc
-//	-> retrieve --version 1 (expired, fails)
+// The open-window credential is rotated with openGrace, which the commands
+// that need the window cannot outlast: each is killed, and fails the test,
+// at its own deadline.
 //
-// The wait step uses a channel-driven timer (time.After), not
-// time.Sleep, per project conventions.
+//	submit (v1) -> rotate (v2, grace=openGrace) -> retrieve --version 1
+//	(v1 value) -> gc (reaps 0, window open) -> retrieve --version 1
+//	(v1 value) -> retrieve current (v2)
+//
+// The expired-window credential is rotated with a short window:
+//
+//	submit (v1) -> rotate (v2, grace=expiredGrace) -> retrieve current (v2)
+//	-> wait > grace -> gc (reaps 1) -> retrieve --version 1 (fails) -> delete
+//
+// The open-window credentials are torn down last. On a barrier-backed node
+// delete leaves a version that is still in its window, and only gc after the
+// window removes it, so the teardown waits once for the windows of all
+// transports to end, then on each: gc (reaps 1) -> retrieve --version 1
+// (fails) -> delete.
+//
+// The waits use a channel-driven timer (waitPastGrace), not time.Sleep.
 func TestCredentialVersionedRoundTrip(t *testing.T) {
-	RunForAllTransports(t, "VersionedRoundTrip", func(t *testing.T, runner *TestRunner) {
-		name := UniqueKey("verroundtrip-cred")
-		const grace = 2 * time.Second
+	const (
+		// The window opens inside the rotate call and three more calls need
+		// it: four calls, each with a 10-second timeout and callKillGrace
+		// on top. 30 seconds more cover one renewal of the system admin's
+		// session.
+		openGrace    = 4*(10*time.Second+callKillGrace) + 30*time.Second
+		expiredGrace = 2 * time.Second
+		graceMargin  = 500 * time.Millisecond
+	)
 
-		// 1. submit (v1)
+	// The credentials rotated with openGrace, and when the last of their
+	// windows has closed. The transports run one after another.
+	openNames := make(map[Transport]string)
+	var openUntil time.Time
+
+	RunForAllTransports(t, "VersionedOpenWindow", func(t *testing.T, runner *TestRunner) {
+		runner.RequireCredentialAvailable()
+
+		name := UniqueKey("verroundtrip-open-cred")
 		runner.RunAndAssert(CredentialSubmitCommand(name, "v1-value"))
+		runner.RunAndAssert(CredentialRotateCommand(name, "v2-value", openGrace))
+		openNames[runner.transport] = name
+		openUntil = time.Now().Add(openGrace)
 
-		// 2. rotate (v2, grace=N)
-		runner.RunAndAssert(CredentialRotateCommand(name, "v2-value", grace))
-
-		// 3. retrieve current — must be v2
-		runner.RunAndAssert(CredentialRetrieveExpectingValueCommand(name, "v2-value"))
-
-		// 4. retrieve --version 1 — v1 still inside grace window
 		runner.RunAndAssert(CredentialRetrieveVersionExpectingValueCommand(name, 1, "v1-value"))
 
-		// 5. wait past grace window without time.Sleep — use a
-		// channel-based timer with a small safety margin so reads
-		// after this point observe v1 as expired.
-		waitPastGrace(t, grace+500*time.Millisecond)
+		// gc keeps a version whose window is still open.
+		runner.RunAndAssert(CredentialGCReapsCommand(name, 0))
+		runner.RunAndAssert(CredentialRetrieveVersionExpectingValueCommand(name, 1, "v1-value"))
 
-		// 6. gc — reaps the expired v1 entry.
-		runner.RunAndAssert(CredentialGCCommand(name))
+		runner.RunAndAssert(CredentialRetrieveExpectingValueCommand(name, "v2-value"))
+	})
 
-		// 7. retrieve --version 1 must now fail (entry was reaped).
+	RunForAllTransports(t, "VersionedExpiredWindow", func(t *testing.T, runner *TestRunner) {
+		name := UniqueKey("verroundtrip-expired-cred")
+		runner.RunAndAssert(CredentialSubmitCommand(name, "v1-value"))
+		runner.RunAndAssert(CredentialRotateCommand(name, "v2-value", expiredGrace))
+		runner.RunAndAssert(CredentialRetrieveExpectingValueCommand(name, "v2-value"))
+
+		waitPastGrace(t, expiredGrace+graceMargin)
+		runner.RunAndAssert(CredentialGCReapsCommand(name, 1))
 		runner.RunAndAssert(CredentialRetrieveVersionExpectFailCommand(name, 1))
+		runner.RunAndAssert(CredentialDeleteCommand(name))
+	})
 
-		// Cleanup.
-		runner.Run(CredentialDeleteCommand(name))
+	if len(openNames) == 0 {
+		return // no rotation succeeded; the legs above have failed
+	}
+	waitPastGrace(t, time.Until(openUntil)+graceMargin)
+	RunForAllTransports(t, "VersionedOpenWindowTeardown", func(t *testing.T, runner *TestRunner) {
+		name, rotated := openNames[runner.transport]
+		if !rotated {
+			return // this transport's open-window leg has failed
+		}
+		runner.RunAndAssert(CredentialGCReapsCommand(name, 1))
+		runner.RunAndAssert(CredentialRetrieveVersionExpectFailCommand(name, 1))
+		runner.RunAndAssert(CredentialDeleteCommand(name))
 	})
 }
 
@@ -397,6 +470,8 @@ func TestCredentialVersionedRoundTrip(t *testing.T) {
 // RunSuite across every enabled transport.
 func TestCredentialSuite(t *testing.T) {
 	RunForAllTransports(t, "Suite", func(t *testing.T, runner *TestRunner) {
+		runner.RequireCredentialAvailable()
+
 		name := UniqueKey("suite-cred")
 		runner.RunSuite(CredentialSuite(name, "suite-value-"+name))
 	})

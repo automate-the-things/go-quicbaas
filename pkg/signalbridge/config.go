@@ -62,7 +62,7 @@ type BotConfig struct {
 	ServiceAccount string `yaml:"serviceAccount"`
 
 	// StatePath is the filesystem directory for persisted state. The
-	// state file lives at "{StatePath}/state.json".
+	// bot's records live under "{StatePath}/state", one file per record.
 	StatePath string `yaml:"statePath"`
 
 	// VerbosityDefaults are the out-of-the-box presentation prefs

@@ -464,14 +464,29 @@ func TestVectorDeleteNamespace_Success(t *testing.T) {
 	}
 }
 
-func TestVectorDeleteNamespace_MissingNamespace(t *testing.T) {
+func TestVectorTools_MissingNamespace(t *testing.T) {
 	registry := newVectorRegistry(t)
 	ctx := context.Background()
 
-	result, err := registry.ExecuteTool(ctx, "qrdb_vector_delete_namespace", map[string]interface{}{})
-	require.Error(t, err)
-	assert.Nil(t, result)
-	assert.Contains(t, err.Error(), "namespace")
+	tools := []string{
+		"qrdb_vector_delete_namespace",
+		"qrdb_vector_get_namespace_info",
+		"quicbaas_vector_update_namespace",
+		"qrdb_vector_list",
+		"qrdb_vector_rebuild_index",
+		"quicbaas_vector_get_index_progress",
+		"quicbaas_vector_admin_compact_namespace",
+		"quicbaas_vector_admin_get_compaction_progress",
+	}
+
+	for _, toolName := range tools {
+		t.Run(toolName, func(t *testing.T) {
+			result, err := registry.ExecuteTool(ctx, toolName, map[string]interface{}{})
+			require.Error(t, err)
+			assert.Nil(t, result)
+			assert.Contains(t, err.Error(), "namespace")
+		})
+	}
 }
 
 func TestVectorListNamespaces_Success(t *testing.T) {
@@ -537,24 +552,34 @@ func TestVectorGetNamespaceInfo_MissingNamespace(t *testing.T) {
 	assert.Contains(t, err.Error(), "namespace")
 }
 
-func TestVectorUpdateNamespace_Success(t *testing.T) {
+func TestVectorUpdateNamespace_RefusedNotImplemented(t *testing.T) {
 	registry := newVectorRegistry(t)
 	ctx := context.Background()
 
 	result, err := registry.ExecuteTool(ctx, "quicbaas_vector_update_namespace", map[string]interface{}{
 		"namespace": "test-ns",
 	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-}
-
-func TestVectorUpdateNamespace_MissingNamespace(t *testing.T) {
-	registry := newVectorRegistry(t)
-	ctx := context.Background()
-
-	result, err := registry.ExecuteTool(ctx, "quicbaas_vector_update_namespace", map[string]interface{}{})
 	require.Error(t, err)
 	assert.Nil(t, result)
+	var unsupported *VectorNamespaceUpdateUnsupportedError
+	require.ErrorAs(t, err, &unsupported)
+	assert.Equal(t, "test-ns", unsupported.Namespace)
+}
+
+func TestVectorUpdateNamespace_UnknownNamespaceIsNotFound(t *testing.T) {
+	notFound := &errors.QBError{Code: errors.ErrNotFound, Op: "get", Err: &errors.MessageError{Message: "not found"}}
+	registry := newVectorRegistryWithMock(t, &mockVectorService{
+		getNamespaceInfoFunc: func(ctx context.Context, req *service.GetNamespaceInfoRequest) (*service.GetNamespaceInfoResponse, error) {
+			return nil, notFound
+		},
+	})
+
+	result, err := registry.ExecuteTool(context.Background(), "quicbaas_vector_update_namespace", map[string]interface{}{
+		"namespace": "missing-ns",
+	})
+	require.Error(t, err)
+	assert.Nil(t, result)
+	assert.ErrorIs(t, err, notFound)
 }
 
 // =============================================================================
@@ -569,22 +594,6 @@ func TestVectorUpsert_Success(t *testing.T) {
 		name string
 		args map[string]interface{}
 	}{
-		{
-			name: "with string vector",
-			args: map[string]interface{}{
-				"namespace": "test-ns",
-				"id":        "vec-1",
-				"vector":    "[0.1, 0.2, 0.3]",
-			},
-		},
-		{
-			name: "with array vector",
-			args: map[string]interface{}{
-				"namespace": "test-ns",
-				"id":        "vec-2",
-				"vector":    []interface{}{0.1, 0.2, 0.3},
-			},
-		},
 		{
 			name: "with metadata string",
 			args: map[string]interface{}{
@@ -1016,6 +1025,106 @@ func TestVectorBatchDelete_Success(t *testing.T) {
 	assert.Contains(t, resultMap, "deleted_count")
 }
 
+// TestVectorBatchDelete_StopsAtFirstFailure checks that a failed deletion
+// ends the batch with an error naming the failing ID, rather than success.
+func TestVectorBatchDelete_StopsAtFirstFailure(t *testing.T) {
+	failID := hashStringToID("vec-2")
+	var calls []uint64
+	registry := newVectorRegistryWithMock(t, &mockVectorService{
+		deleteVectorFunc: func(_ context.Context, req *service.DeleteVectorRequest) (*service.DeleteVectorResponse, error) {
+			calls = append(calls, req.ID)
+			if req.ID == failID {
+				return nil, fmt.Errorf("storage unavailable")
+			}
+			return &service.DeleteVectorResponse{Success: true}, nil
+		},
+	})
+
+	idsJSON, _ := json.Marshal([]string{"vec-1", "vec-2", "vec-3"})
+	result, err := registry.ExecuteTool(context.Background(), "qrdb_vector_batch_delete", map[string]interface{}{
+		"namespace": "test-ns",
+		"ids":       string(idsJSON),
+	})
+	require.Error(t, err)
+	assert.Nil(t, result)
+	assert.Contains(t, err.Error(), "vec-2")
+	assert.Contains(t, err.Error(), "1 deleted")
+	assert.Contains(t, err.Error(), "storage unavailable")
+	assert.Len(t, calls, 2, "the batch stops at the failing ID")
+}
+
+// TestVectorBatchDelete_CancelledContext checks that a cancelled request is
+// reported as an error, not as a completed batch.
+func TestVectorBatchDelete_CancelledContext(t *testing.T) {
+	deleted := 0
+	registry := newVectorRegistryWithMock(t, &mockVectorService{
+		deleteVectorFunc: func(_ context.Context, _ *service.DeleteVectorRequest) (*service.DeleteVectorResponse, error) {
+			deleted++
+			return &service.DeleteVectorResponse{Success: true}, nil
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	idsJSON, _ := json.Marshal([]string{"vec-1", "vec-2"})
+	_, err := registry.ExecuteTool(ctx, "qrdb_vector_batch_delete", map[string]interface{}{
+		"namespace": "test-ns",
+		"ids":       string(idsJSON),
+	})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Zero(t, deleted)
+}
+
+// TestVectorBatchDelete_AllSucceedCountsEach checks the all-success result.
+func TestVectorBatchDelete_AllSucceedCountsEach(t *testing.T) {
+	registry := newVectorRegistryWithMock(t, &mockVectorService{})
+	idsJSON, _ := json.Marshal([]string{"vec-1", "vec-2", "vec-3"})
+	result, err := registry.ExecuteTool(context.Background(), "qrdb_vector_batch_delete", map[string]interface{}{
+		"namespace": "test-ns",
+		"ids":       string(idsJSON),
+	})
+	require.NoError(t, err)
+	resultMap, ok := result.(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, 3, resultMap["deleted_count"])
+	assert.Equal(t, 3, resultMap["total_ids"])
+}
+
+// TestVectorCreateNamespace_ForwardsIndexConfig checks that the requested
+// index settings reach the vector service.
+func TestVectorCreateNamespace_ForwardsIndexConfig(t *testing.T) {
+	var got *service.CreateNamespaceRequest
+	registry := newVectorRegistryWithMock(t, &mockVectorService{
+		createNamespaceFunc: func(_ context.Context, req *service.CreateNamespaceRequest) (*service.CreateNamespaceResponse, error) {
+			got = req
+			return &service.CreateNamespaceResponse{Namespace: req.Namespace, Dimension: req.Dimension, Success: true}, nil
+		},
+	})
+
+	_, err := registry.ExecuteTool(context.Background(), "quicbaas_vector_create_namespace", map[string]interface{}{
+		"namespace":  "ns-hnsw",
+		"dimension":  float64(8),
+		"index_type": "HNSW",
+		"index_config": map[string]interface{}{
+			"m":               "32",
+			"ef_construction": float64(200),
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, map[string]string{"m": "32", "ef_construction": "200"}, got.IndexConfig)
+
+	got = nil
+	_, err = registry.ExecuteTool(context.Background(), "quicbaas_vector_create_namespace", map[string]interface{}{
+		"namespace": "ns-default",
+		"dimension": float64(8),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Nil(t, got.IndexConfig, "no index_config leaves the service default")
+}
+
 func TestVectorBatchDelete_Errors(t *testing.T) {
 	ctx := context.Background()
 
@@ -1053,28 +1162,174 @@ func TestVectorBatchDelete_Errors(t *testing.T) {
 }
 
 func TestVectorList_Success(t *testing.T) {
-	registry := newVectorRegistry(t)
+	var got *service.ListVectorsRequest
+	registry := newVectorRegistryWithMock(t, &mockVectorService{
+		listVectorsFunc: func(_ context.Context, req *service.ListVectorsRequest) (*service.ListVectorsResponse, error) {
+			got = req
+			return &service.ListVectorsResponse{
+				Vectors: []*service.VectorData{
+					{ID: 7, Vector: []float32{0.1, 0.2}, Metadata: map[string]interface{}{"_original_id": "doc-a", "kind": "x"}},
+					{ID: 9, Vector: []float32{0.3, 0.4}},
+				},
+				TotalCount: 5,
+				NextCursor: "cursor-2",
+			}, nil
+		},
+	})
 	ctx := context.Background()
 
 	result, err := registry.ExecuteTool(ctx, "qrdb_vector_list", map[string]interface{}{
-		"namespace": "test-ns",
+		"namespace":        "test-ns",
+		"page_size":        float64(2),
+		"page_token":       "cursor-1",
+		"include_vectors":  true,
+		"include_metadata": true,
 	})
 	require.NoError(t, err)
-	require.NotNil(t, result)
+	require.NotNil(t, got, "the list must read the vectors through ListVectors")
+	assert.Equal(t, "test-ns", got.Namespace)
+	assert.Equal(t, 2, got.Limit)
+	assert.Equal(t, "cursor-1", got.Cursor)
+	assert.True(t, got.IncludeVectors)
+	assert.True(t, got.IncludeMetadata)
 
 	resultMap, ok := result.(map[string]interface{})
 	require.True(t, ok)
-	assert.Contains(t, resultMap, "vector_count")
+	assert.EqualValues(t, 5, resultMap["total_count"])
+	assert.Equal(t, "cursor-2", resultMap["next_page_token"])
+	entries, ok := resultMap["vectors"].([]map[string]interface{})
+	require.True(t, ok, "vectors must be a list of entries")
+	require.Len(t, entries, 2)
+	assert.Equal(t, "doc-a", entries[0]["id"])
+	assert.Equal(t, "test-ns", entries[0]["namespace"])
+	assert.Equal(t, []float32{0.1, 0.2}, entries[0]["vector"])
+	assert.Equal(t, map[string]string{"kind": "x"}, entries[0]["metadata"])
+	assert.Equal(t, "9", entries[1]["id"])
 }
 
-func TestVectorList_MissingNamespace(t *testing.T) {
-	registry := newVectorRegistry(t)
-	ctx := context.Background()
+// newVectorListGetRegistry serves one vector stored under the hash of
+// "doc-a". Like the service, ListVectors strips metadata (and with it
+// _original_id) unless the request asks for it, and GetVector resolves the
+// hashed ID.
+func newVectorListGetRegistry(t *testing.T) *ToolRegistry {
+	t.Helper()
+	storedID := hashStringToID("doc-a")
+	storedMeta := func() map[string]interface{} {
+		return map[string]interface{}{"_original_id": "doc-a", "kind": "x"}
+	}
+	return newVectorRegistryWithMock(t, &mockVectorService{
+		listVectorsFunc: func(_ context.Context, req *service.ListVectorsRequest) (*service.ListVectorsResponse, error) {
+			v := &service.VectorData{ID: storedID, Vector: []float32{0.1, 0.2}}
+			if req.IncludeMetadata {
+				v.Metadata = storedMeta()
+			}
+			return &service.ListVectorsResponse{Vectors: []*service.VectorData{v}, TotalCount: 1}, nil
+		},
+		getVectorFunc: func(_ context.Context, req *service.GetVectorRequest) (*service.GetVectorResponse, error) {
+			if req.ID != storedID {
+				return &service.GetVectorResponse{Found: false}, nil
+			}
+			return &service.GetVectorResponse{Vector: []float32{0.1, 0.2}, Metadata: storedMeta(), Found: true}, nil
+		},
+	})
+}
 
-	result, err := registry.ExecuteTool(ctx, "qrdb_vector_list", map[string]interface{}{})
-	require.Error(t, err)
-	assert.Nil(t, result)
-	assert.Contains(t, err.Error(), "namespace")
+func vectorListEntries(t *testing.T, registry *ToolRegistry, args map[string]interface{}) []map[string]interface{} {
+	t.Helper()
+	result, err := registry.ExecuteTool(context.Background(), "qrdb_vector_list", args)
+	require.NoError(t, err)
+	resultMap, ok := result.(map[string]interface{})
+	require.True(t, ok)
+	entries, ok := resultMap["vectors"].([]map[string]interface{})
+	require.True(t, ok, "vectors must be a list of entries")
+	require.Len(t, entries, 1)
+	return entries
+}
+
+func TestVectorList_WithoutMetadataReturnsOriginalID(t *testing.T) {
+	registry := newVectorListGetRegistry(t)
+	entries := vectorListEntries(t, registry, map[string]interface{}{"namespace": "test-ns"})
+	assert.Equal(t, "doc-a", entries[0]["id"], "the list must return the original string ID")
+	assert.Nil(t, entries[0]["metadata"], "metadata was not requested")
+
+	// The listed ID addresses the same vector through the get tool.
+	result, err := registry.ExecuteTool(context.Background(), "qrdb_vector_get", map[string]interface{}{
+		"namespace": "test-ns",
+		"id":        entries[0]["id"],
+	})
+	require.NoError(t, err)
+	got, ok := result.(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, true, got["found"], "the listed ID must fetch the vector")
+	assert.Equal(t, "doc-a", got["id"])
+}
+
+func TestVectorList_WithMetadataOmitsOriginalID(t *testing.T) {
+	registry := newVectorListGetRegistry(t)
+	entries := vectorListEntries(t, registry, map[string]interface{}{
+		"namespace":        "test-ns",
+		"include_metadata": true,
+	})
+	assert.Equal(t, "doc-a", entries[0]["id"])
+	assert.Equal(t, map[string]string{"kind": "x"}, entries[0]["metadata"])
+}
+
+// TestVectorBatchUpsert_MixedNamespacesRejected: an item naming a namespace
+// other than the batch's fails the whole call, and nothing is written.
+func TestVectorBatchUpsert_MixedNamespacesRejected(t *testing.T) {
+	cases := map[string]map[string]interface{}{
+		"top-level namespace": {
+			"namespace": "ns-a",
+			"vectors": []interface{}{
+				map[string]interface{}{"id": "v1", "vector": []interface{}{0.1}, "namespace": "ns-a"},
+				map[string]interface{}{"id": "v2", "vector": []interface{}{0.2}, "namespace": "ns-b"},
+			},
+		},
+		"first item's namespace": {
+			"vectors": []interface{}{
+				map[string]interface{}{"id": "v1", "vector": []interface{}{0.1}, "namespace": "ns-a"},
+				map[string]interface{}{"id": "v2", "vector": []interface{}{0.2}, "namespace": "ns-b"},
+			},
+		},
+	}
+	for name, args := range cases {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			registry := newVectorRegistryWithMock(t, &mockVectorService{
+				batchUpsertFunc: func(_ context.Context, req *service.BatchUpsertRequest) (*service.BatchUpsertResponse, error) {
+					calls++
+					return &service.BatchUpsertResponse{InsertedCount: len(req.Vectors), Success: true}, nil
+				},
+			})
+			_, err := registry.ExecuteTool(context.Background(), "qrdb_vector_batch_upsert", args)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "ns-b")
+			assert.Zero(t, calls, "a mixed-namespace batch must write nothing")
+		})
+	}
+}
+
+// TestVectorBatchUpsert_SameNamespaceAccepted: items naming the batch
+// namespace, or none, are written to it.
+func TestVectorBatchUpsert_SameNamespaceAccepted(t *testing.T) {
+	var got *service.BatchUpsertRequest
+	registry := newVectorRegistryWithMock(t, &mockVectorService{
+		batchUpsertFunc: func(_ context.Context, req *service.BatchUpsertRequest) (*service.BatchUpsertResponse, error) {
+			got = req
+			return &service.BatchUpsertResponse{InsertedCount: len(req.Vectors), Success: true}, nil
+		},
+	})
+	_, err := registry.ExecuteTool(context.Background(), "qrdb_vector_batch_upsert", map[string]interface{}{
+		"vectors": []interface{}{
+			map[string]interface{}{"id": "v1", "vector": []interface{}{0.1}, "namespace": "ns-a"},
+			map[string]interface{}{"id": "v2", "vector": []interface{}{0.2}, "namespace": "ns-a"},
+			map[string]interface{}{"id": "v3", "vector": []interface{}{0.3}},
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "ns-a", got.Namespace)
+	assert.Len(t, got.Vectors, 3)
 }
 
 // =============================================================================
@@ -1095,14 +1350,6 @@ func TestVectorSearchSimilar_Success(t *testing.T) {
 				"namespace":    "test-ns",
 				"query_vector": "[0.1, 0.2, 0.3]",
 				"k":            float64(5),
-			},
-		},
-		{
-			name: "with array query_vector",
-			args: map[string]interface{}{
-				"namespace":    "test-ns",
-				"query_vector": []interface{}{0.1, 0.2, 0.3},
-				"k":            float64(10),
 			},
 		},
 		{
@@ -1386,10 +1633,6 @@ func TestVectorRebuildIndex_Success(t *testing.T) {
 			args: map[string]interface{}{"namespace": "test-ns"},
 		},
 		{
-			name: "explicit async true",
-			args: map[string]interface{}{"namespace": "test-ns", "async": true},
-		},
-		{
 			name: "async false",
 			args: map[string]interface{}{"namespace": "test-ns", "async": false},
 		},
@@ -1409,16 +1652,6 @@ func TestVectorRebuildIndex_Success(t *testing.T) {
 	}
 }
 
-func TestVectorRebuildIndex_MissingNamespace(t *testing.T) {
-	registry := newVectorRegistry(t)
-	ctx := context.Background()
-
-	result, err := registry.ExecuteTool(ctx, "qrdb_vector_rebuild_index", map[string]interface{}{})
-	require.Error(t, err)
-	assert.Nil(t, result)
-	assert.Contains(t, err.Error(), "namespace")
-}
-
 func TestVectorGetIndexProgress_Success(t *testing.T) {
 	registry := newVectorRegistry(t)
 	ctx := context.Background()
@@ -1434,16 +1667,6 @@ func TestVectorGetIndexProgress_Success(t *testing.T) {
 	require.True(t, ok)
 	assert.Contains(t, resultMap, "status")
 	assert.Contains(t, resultMap, "percent_complete")
-}
-
-func TestVectorGetIndexProgress_MissingNamespace(t *testing.T) {
-	registry := newVectorRegistry(t)
-	ctx := context.Background()
-
-	result, err := registry.ExecuteTool(ctx, "quicbaas_vector_get_index_progress", map[string]interface{}{})
-	require.Error(t, err)
-	assert.Nil(t, result)
-	assert.Contains(t, err.Error(), "namespace")
 }
 
 // =============================================================================
@@ -1462,10 +1685,6 @@ func TestVectorCompactNamespace_Success(t *testing.T) {
 			name: "default async",
 			args: map[string]interface{}{"namespace": "test-ns"},
 		},
-		{
-			name: "explicit async",
-			args: map[string]interface{}{"namespace": "test-ns", "async": true},
-		},
 	}
 
 	for _, tc := range tests {
@@ -1479,16 +1698,6 @@ func TestVectorCompactNamespace_Success(t *testing.T) {
 			assert.Contains(t, resultMap, "operation_id")
 		})
 	}
-}
-
-func TestVectorCompactNamespace_MissingNamespace(t *testing.T) {
-	registry := newVectorRegistry(t)
-	ctx := context.Background()
-
-	result, err := registry.ExecuteTool(ctx, "quicbaas_vector_admin_compact_namespace", map[string]interface{}{})
-	require.Error(t, err)
-	assert.Nil(t, result)
-	assert.Contains(t, err.Error(), "namespace")
 }
 
 func TestVectorGetCompactionProgress_Success(t *testing.T) {
@@ -1506,16 +1715,6 @@ func TestVectorGetCompactionProgress_Success(t *testing.T) {
 	require.True(t, ok)
 	assert.Contains(t, resultMap, "percent_complete")
 	assert.Contains(t, resultMap, "in_progress")
-}
-
-func TestVectorGetCompactionProgress_MissingNamespace(t *testing.T) {
-	registry := newVectorRegistry(t)
-	ctx := context.Background()
-
-	result, err := registry.ExecuteTool(ctx, "quicbaas_vector_admin_get_compaction_progress", map[string]interface{}{})
-	require.Error(t, err)
-	assert.Nil(t, result)
-	assert.Contains(t, err.Error(), "namespace")
 }
 
 // =============================================================================

@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	quictransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/quic"
+	"github.com/jeremyhahn/go-quicbaas/test/integration/dataplane"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
@@ -165,6 +166,7 @@ func (c *RESTClient) CreateUser(ctx context.Context, tenantID, email, name strin
 	req := map[string]interface{}{
 		"email":    email,
 		"username": fmt.Sprintf("user_%d", time.Now().UnixNano()%1000000),
+		"roles":    fixtureRoles(tenantID),
 		"name":     name,
 	}
 
@@ -319,8 +321,10 @@ type GRPCClient struct {
 	protocol  Protocol
 }
 
-// NewGRPCClient creates a new gRPC protocol client.
-func NewGRPCClient(endpoint string) (*GRPCClient, error) {
+// NewGRPCClient creates a new gRPC protocol client that sends creds on every
+// RPC. The gRPC server authenticates every IAM call, so a client without a
+// bearer is refused before any method runs.
+func NewGRPCClient(endpoint string, creds credentials.PerRPCCredentials) (*GRPCClient, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -330,6 +334,7 @@ func NewGRPCClient(endpoint string) (*GRPCClient, error) {
 	}
 	conn, err := grpc.DialContext(ctx, endpoint,
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
+		grpc.WithPerRPCCredentials(creds),
 		grpc.WithBlock(),
 	)
 	if err != nil {
@@ -424,6 +429,7 @@ func (c *GRPCClient) CreateUser(ctx context.Context, tenantID, email, name strin
 		TenantId: tenantID,
 		Email:    email,
 		Name:     name,
+		Roles:    fixtureRoles(tenantID),
 	}
 
 	resp, err := c.iamClient.CreateUser(ctx, req)
@@ -810,8 +816,9 @@ type UnixSocketClient struct {
 	*GRPCClient // Embed GRPCClient for all method implementations
 }
 
-// NewUnixSocketClient creates a new Unix socket protocol client.
-func NewUnixSocketClient(socketPath string) (*UnixSocketClient, error) {
+// NewUnixSocketClient creates a new Unix socket protocol client that sends
+// creds on every RPC, as NewGRPCClient does.
+func NewUnixSocketClient(socketPath string, creds credentials.PerRPCCredentials) (*UnixSocketClient, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -821,6 +828,7 @@ func NewUnixSocketClient(socketPath string) (*UnixSocketClient, error) {
 	}
 	conn, err := grpc.DialContext(ctx, "unix://"+socketPath,
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
+		grpc.WithPerRPCCredentials(creds),
 		grpc.WithBlock(),
 	)
 	if err != nil {
@@ -850,13 +858,20 @@ type QUICClient struct {
 	protocol  Protocol
 }
 
-// NewQUICClient creates a new QUIC protocol client.
-func NewQUICClient(endpoint string) (*QUICClient, error) {
+// NewQUICClient creates a new QUIC protocol client that sends authToken as
+// its bearer. Calls name services the way the SDK clients do
+// ("quicbaas.IAM.Tenant", not "IAM.Tenant") and shape requests as the SDK's
+// REST IAM handler reads them (tenant_id/user_id/role_id keys, the body
+// under "request"): an unqualified service name skips that handler and falls
+// to the generic /api/v1/{service}/{method} mapping, which the server does not
+// route and answers 404. The SDK QUIC transport fixes the bearer when it is built, so a
+// client speaks for one principal only.
+func NewQUICClient(endpoint, authToken string) (*QUICClient, error) {
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	if err != nil {
 		return nil, &qberrors.WrappedMessageError{Message: "load integration TLS config", Cause: err}
 	}
-	tlsCfg.NextProtos = []string{"quicbaas-quic"}
+	tlsCfg = helpers.QUICTLSConfig(tlsCfg)
 	cfg := &transport.Config{
 		Address:         endpoint,
 		Timeout:         30 * time.Second,
@@ -864,6 +879,7 @@ func NewQUICClient(endpoint string) (*QUICClient, error) {
 		MaxRetries:      3,
 		RetryBackoff:    100 * time.Millisecond,
 		MaxRetryBackoff: 5 * time.Second,
+		AuthToken:       authToken,
 	}
 
 	t, err := quictransport.New(cfg)
@@ -904,7 +920,7 @@ func (c *QUICClient) CreateTenant(ctx context.Context, id, name string, settings
 		req["settings"] = settings
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.Tenant", "Create", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.Tenant", "Create", req)
 	if err != nil {
 		return nil, err
 	}
@@ -914,10 +930,10 @@ func (c *QUICClient) CreateTenant(ctx context.Context, id, name string, settings
 
 func (c *QUICClient) GetTenant(ctx context.Context, id string) (*iam.Tenant, error) {
 	req := map[string]interface{}{
-		"id": id,
+		"tenant_id": id,
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.Tenant", "Get", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.Tenant", "Get", req)
 	if err != nil {
 		return nil, err
 	}
@@ -927,14 +943,14 @@ func (c *QUICClient) GetTenant(ctx context.Context, id string) (*iam.Tenant, err
 
 func (c *QUICClient) UpdateTenant(ctx context.Context, id, name string, settings map[string]interface{}) (*iam.Tenant, error) {
 	req := map[string]interface{}{
-		"id":   id,
-		"name": name,
+		"tenant_id": id,
+		"name":      name,
 	}
 	if settings != nil {
 		req["settings"] = settings
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.Tenant", "Update", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.Tenant", "Update", req)
 	if err != nil {
 		return nil, err
 	}
@@ -944,15 +960,15 @@ func (c *QUICClient) UpdateTenant(ctx context.Context, id, name string, settings
 
 func (c *QUICClient) DeleteTenant(ctx context.Context, id string) error {
 	req := map[string]interface{}{
-		"id": id,
+		"tenant_id": id,
 	}
 
-	_, err := c.transport.Request(ctx, "IAM.Tenant", "Delete", req)
+	_, err := c.transport.Request(ctx, "quicbaas.IAM.Tenant", "Delete", req)
 	return err
 }
 
 func (c *QUICClient) ListTenants(ctx context.Context) ([]iam.Tenant, error) {
-	resp, err := c.transport.Request(ctx, "IAM.Tenant", "List", map[string]interface{}{})
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.Tenant", "List", map[string]interface{}{})
 	if err != nil {
 		return nil, err
 	}
@@ -963,12 +979,18 @@ func (c *QUICClient) ListTenants(ctx context.Context) ([]iam.Tenant, error) {
 func (c *QUICClient) CreateUser(ctx context.Context, tenantID, email, name string) (*iam.User, error) {
 	req := map[string]interface{}{
 		"tenant_id": tenantID,
-		"email":     email,
-		"name":      name,
-		"username":  fmt.Sprintf("user_%d", time.Now().UnixNano()%1000000),
+		"request": map[string]interface{}{
+			"email":        email,
+			"display_name": name,
+			"username":     fmt.Sprintf("user_%d", time.Now().UnixNano()%1000000),
+			// QUIC is the REST transport over HTTP/3, so a create must name
+			// a role there too (#75). The SDK's create mapping forwards a
+			// []interface{} roles value only.
+			"roles": []interface{}{fixtureRoleID(tenantID)},
+		},
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.User", "Create", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.User", "Create", req)
 	if err != nil {
 		return nil, err
 	}
@@ -982,7 +1004,7 @@ func (c *QUICClient) GetUser(ctx context.Context, tenantID, userID string) (*iam
 		"user_id":   userID,
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.User", "Get", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.User", "Get", req)
 	if err != nil {
 		return nil, err
 	}
@@ -994,10 +1016,12 @@ func (c *QUICClient) UpdateUser(ctx context.Context, tenantID, userID, name stri
 	req := map[string]interface{}{
 		"tenant_id": tenantID,
 		"user_id":   userID,
-		"name":      name,
+		"request": map[string]interface{}{
+			"display_name": name,
+		},
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.User", "Update", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.User", "Update", req)
 	if err != nil {
 		return nil, err
 	}
@@ -1011,7 +1035,7 @@ func (c *QUICClient) DeleteUser(ctx context.Context, tenantID, userID string) er
 		"user_id":   userID,
 	}
 
-	_, err := c.transport.Request(ctx, "IAM.User", "Delete", req)
+	_, err := c.transport.Request(ctx, "quicbaas.IAM.User", "Delete", req)
 	return err
 }
 
@@ -1020,7 +1044,7 @@ func (c *QUICClient) ListUsers(ctx context.Context, tenantID string) ([]iam.User
 		"tenant_id": tenantID,
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.User", "List", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.User", "List", req)
 	if err != nil {
 		return nil, err
 	}
@@ -1030,14 +1054,16 @@ func (c *QUICClient) ListUsers(ctx context.Context, tenantID string) ([]iam.User
 
 func (c *QUICClient) CreateRole(ctx context.Context, tenantID, id, name, description string, permissions []string) (*iam.Role, error) {
 	req := map[string]interface{}{
-		"tenant_id":   tenantID,
-		"id":          id,
-		"name":        name,
-		"description": description,
-		"permissions": permissions,
+		"tenant_id": tenantID,
+		"request": map[string]interface{}{
+			"id":          id,
+			"name":        name,
+			"description": description,
+			"permissions": permissions,
+		},
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.Role", "Create", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.Role", "Create", req)
 	if err != nil {
 		return nil, err
 	}
@@ -1051,7 +1077,7 @@ func (c *QUICClient) GetRole(ctx context.Context, tenantID, roleID string) (*iam
 		"role_id":   roleID,
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.Role", "Get", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.Role", "Get", req)
 	if err != nil {
 		return nil, err
 	}
@@ -1061,14 +1087,16 @@ func (c *QUICClient) GetRole(ctx context.Context, tenantID, roleID string) (*iam
 
 func (c *QUICClient) UpdateRole(ctx context.Context, tenantID, roleID, name, description string, permissions []string) (*iam.Role, error) {
 	req := map[string]interface{}{
-		"tenant_id":   tenantID,
-		"role_id":     roleID,
-		"name":        name,
-		"description": description,
-		"permissions": permissions,
+		"tenant_id": tenantID,
+		"role_id":   roleID,
+		"request": map[string]interface{}{
+			"name":        name,
+			"description": description,
+			"permissions": permissions,
+		},
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.Role", "Update", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.Role", "Update", req)
 	if err != nil {
 		return nil, err
 	}
@@ -1082,7 +1110,7 @@ func (c *QUICClient) DeleteRole(ctx context.Context, tenantID, roleID string) er
 		"role_id":   roleID,
 	}
 
-	_, err := c.transport.Request(ctx, "IAM.Role", "Delete", req)
+	_, err := c.transport.Request(ctx, "quicbaas.IAM.Role", "Delete", req)
 	return err
 }
 
@@ -1091,7 +1119,7 @@ func (c *QUICClient) ListRoles(ctx context.Context, tenantID string) ([]iam.Role
 		"tenant_id": tenantID,
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.Role", "List", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.Role", "List", req)
 	if err != nil {
 		return nil, err
 	}
@@ -1126,10 +1154,10 @@ func (c *QUICClient) CreatePolicy(ctx context.Context, tenantID, name, descripti
 
 	req := map[string]interface{}{
 		"tenant_id": tenantID,
-		"policy":    policySpec,
+		"request":   policySpec,
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.Policy", "Create", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.Policy", "Create", req)
 	if err != nil {
 		return nil, err
 	}
@@ -1143,7 +1171,7 @@ func (c *QUICClient) GetPolicy(ctx context.Context, tenantID, policyName string)
 		"policy_name": policyName,
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.Policy", "Get", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.Policy", "Get", req)
 	if err != nil {
 		return nil, err
 	}
@@ -1157,7 +1185,7 @@ func (c *QUICClient) DeletePolicy(ctx context.Context, tenantID, policyName stri
 		"policy_name": policyName,
 	}
 
-	_, err := c.transport.Request(ctx, "IAM.Policy", "Delete", req)
+	_, err := c.transport.Request(ctx, "quicbaas.IAM.Policy", "Delete", req)
 	return err
 }
 
@@ -1166,7 +1194,7 @@ func (c *QUICClient) ListPolicies(ctx context.Context, tenantID string) ([]iam.P
 		"tenant_id": tenantID,
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.Policy", "List", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.Policy", "List", req)
 	if err != nil {
 		return nil, err
 	}
@@ -1180,7 +1208,7 @@ func (c *QUICClient) GetMFAStatus(ctx context.Context, tenantID, userID string) 
 		"user_id":   userID,
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.MFA", "GetStatus", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.MFA", "GetStatus", req)
 	if err != nil {
 		return false, "", err
 	}
@@ -1202,7 +1230,7 @@ func (c *QUICClient) BeginMFAEnrollment(ctx context.Context, tenantID, userID, m
 		"method":    method,
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.MFA", "BeginEnrollment", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.MFA", "BeginEnrollment", req)
 	if err != nil {
 		return "", "", err
 	}
@@ -1224,7 +1252,7 @@ func (c *QUICClient) CancelMFAEnrollment(ctx context.Context, tenantID, userID, 
 		"enrollment_id": enrollmentID,
 	}
 
-	_, err := c.transport.Request(ctx, "IAM.MFA", "CancelEnrollment", req)
+	_, err := c.transport.Request(ctx, "quicbaas.IAM.MFA", "CancelEnrollment", req)
 	return err
 }
 
@@ -1655,32 +1683,110 @@ func requireProtocolClient(t *testing.T, protocol Protocol, cluster *testCluster
 		return client
 
 	case ProtocolREST:
-		// REST is always available via the test cluster
-		return NewRESTClient(cluster)
+		// REST is always available via the test cluster. Every test here
+		// creates its own tenant and works inside it, so REST calls go as the
+		// system admin: tenant routes in the system tenant, the rest through
+		// the tenant lift.
+		return NewRESTClient(cluster.asSystemAdmin())
 
 	case ProtocolGRPC:
-		// Try to create gRPC client - fail if not available
-		grpcClient, err := NewGRPCClient(cluster.grpcEndpoint)
+		// The gRPC client goes as the system admin too, sending the same
+		// bearer as the REST and QUIC clients as "authorization" metadata.
+		grpcClient, err := NewGRPCClient(cluster.grpcEndpoint, systemAdminGRPCCredentials(t, cluster))
 		require.NoError(t, err, "gRPC protocol must be available - ensure the test cluster is properly configured with gRPC endpoint")
 		return grpcClient
 
 	case ProtocolQUIC:
 		// QUIC client - uses SDK QUIC transport
 		require.NotEmpty(t, cluster.quicEndpoint, "QUIC endpoint must be configured for test cluster")
-		quicClient, err := NewQUICClient(cluster.quicEndpoint)
+		// The QUIC transport carries the same REST routes, so it also goes as
+		// the system admin, with the bearer fixed when the client is built.
+		bearer, err := cluster.asSystemAdmin().bearer(context.Background())
+		require.NoError(t, err, "system admin bearer for the QUIC client")
+		quicClient, err := NewQUICClient(cluster.quicEndpoint, bearer)
 		require.NoError(t, err, "QUIC protocol must be available - ensure the test cluster is properly configured with QUIC endpoint")
 		return quicClient
 
 	case ProtocolUnixSocket:
 		// Unix socket client - gRPC over Unix domain socket
 		require.NotEmpty(t, cluster.unixSocket, "Unix socket must be configured for test cluster")
-		unixClient, err := NewUnixSocketClient(cluster.unixSocket)
+		unixClient, err := NewUnixSocketClient(cluster.unixSocket, systemAdminGRPCCredentials(t, cluster))
 		require.NoError(t, err, "Unix socket protocol must be available - ensure the test cluster is properly configured with Unix socket")
 		return unixClient
 
 	default:
 		require.Fail(t, "Unknown protocol: %s", protocol)
 		return nil
+	}
+}
+
+// systemAdminGRPCCredentials returns per-RPC credentials that send the bearer
+// of cluster's fixture system admin, the principal the REST and QUIC clients
+// act as, on every gRPC call.
+func systemAdminGRPCCredentials(t *testing.T, cluster *testCluster) credentials.PerRPCCredentials {
+	t.Helper()
+	creds, err := dataplane.NewBearerCredentials(cluster.asSystemAdmin().bearer)
+	require.NoError(t, err, "system admin gRPC credentials")
+	return creds
+}
+
+// setupTenantClient creates tenantID for a test that works inside it and
+// returns the client that acts there, with the function that ends the
+// tenant's use; the caller defers it.
+//
+// REST, QUIC and Embedded: client creates tenantID as the system admin and
+// stays the client. The REST IAM routes act for the tenant the URL names
+// (tenantctx.AdminTarget); ending deletes the tenant.
+//
+// gRPC and the Unix socket: the IAM handlers resolve tenant_id with
+// tenantctx.Target, which refuses a system caller naming another tenant
+// (#1150). The test therefore acts as the tenant's own admin, as a
+// production caller does: helpers.TenantAdmin provisions tenantID with its
+// admin and deletes it when t ends, and the returned client sends that
+// admin's bearer. Ending closes that client.
+func setupTenantClient(ctx context.Context, t *testing.T, protocol Protocol, cluster *testCluster, client ProtocolClient, tenantID, name string) (ProtocolClient, func()) {
+	t.Helper()
+	if protocol != ProtocolGRPC && protocol != ProtocolUnixSocket {
+		_, err := client.CreateTenant(ctx, tenantID, name, nil)
+		require.NoError(t, err, "[%s] create tenant %s", protocol, tenantID)
+		return client, func() { _ = client.DeleteTenant(ctx, tenantID) }
+	}
+
+	session := helpers.TenantAdmin(t, cluster.httpEndpoint, tenantID)
+	creds, err := dataplane.NewBearerCredentials(session.Bearer)
+	require.NoError(t, err, "[%s] tenant admin gRPC credentials for %s", protocol, tenantID)
+
+	var tenantClient ProtocolClient
+	if protocol == ProtocolUnixSocket {
+		unixClient, dialErr := NewUnixSocketClient(cluster.unixSocket, creds)
+		require.NoError(t, dialErr, "[%s] dial as the admin of %s", protocol, tenantID)
+		tenantClient = unixClient
+	} else {
+		grpcClient, dialErr := NewGRPCClient(cluster.grpcEndpoint, creds)
+		require.NoError(t, dialErr, "[%s] dial as the admin of %s", protocol, tenantID)
+		tenantClient = grpcClient
+	}
+	return tenantClient, func() { _ = tenantClient.Close() }
+}
+
+// tenantDataClient returns the client that reads and writes tenantID's own
+// data (its users and their MFA state). The system principal is refused a
+// tenant's data, so on REST and QUIC, whose client goes as the system admin,
+// it is a client as the tenant's admin; on the other protocols client already
+// acts in the tenant and is returned as is. Close the returned func when done.
+func tenantDataClient(ctx context.Context, t *testing.T, protocol Protocol, cluster *testCluster, client ProtocolClient, tenantID string) (ProtocolClient, func()) {
+	t.Helper()
+	switch protocol {
+	case ProtocolREST:
+		return NewRESTClient(cluster.asTenantAdmin(t, tenantID)), func() {}
+	case ProtocolQUIC:
+		bearer, err := cluster.asTenantAdmin(t, tenantID).bearer(ctx)
+		require.NoError(t, err, "[%s] tenant admin bearer for %s", protocol, tenantID)
+		quicClient, err := NewQUICClient(cluster.quicEndpoint, bearer)
+		require.NoError(t, err, "[%s] QUIC client as the admin of %s", protocol, tenantID)
+		return quicClient, func() { _ = quicClient.Close() }
+	default:
+		return client, func() {}
 	}
 }
 
@@ -1807,10 +1913,16 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 			ctx := context.Background()
 			tenantID := fmt.Sprintf("tenant-user-%s-%d", strings.ToLower(string(protocol)), time.Now().UnixNano())
 
-			// Setup: Create tenant
-			_, err := client.CreateTenant(ctx, tenantID, "User Test Tenant", nil)
-			require.NoError(t, err)
-			defer client.DeleteTenant(ctx, tenantID)
+			// Setup: create the tenant and act inside it
+			client, endTenant := setupTenantClient(ctx, t, protocol, cluster, client, tenantID, "User Test Tenant")
+			defer endTenant()
+
+			// The system principal is refused the tenant's user reads: the
+			// create, reads and delete act as the tenant's admin. The update's
+			// route is mapped to a system-only permission, so it acts as the
+			// system principal (client, on REST and QUIC).
+			admin, endAdmin := tenantDataClient(ctx, t, protocol, cluster, client, tenantID)
+			defer endAdmin()
 
 			email := fmt.Sprintf("user-%s-%d@test.local", strings.ToLower(string(protocol)), time.Now().UnixNano())
 
@@ -1818,7 +1930,7 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 
 			// Create
 			t.Run("Create", func(t *testing.T) {
-				user, err := client.CreateUser(ctx, tenantID, email, "Test User")
+				user, err := admin.CreateUser(ctx, tenantID, email, "Test User")
 				require.NoError(t, err, "Failed to create user via %s", protocol)
 				assert.Equal(t, email, user.Email)
 				assert.Equal(t, "Test User", user.Name)
@@ -1828,7 +1940,7 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 
 			// Get
 			t.Run("Get", func(t *testing.T) {
-				user, err := client.GetUser(ctx, tenantID, userID)
+				user, err := admin.GetUser(ctx, tenantID, userID)
 				require.NoError(t, err, "Failed to get user via %s", protocol)
 				assert.Equal(t, userID, strconv.FormatUint(user.ID, 10))
 				assert.Equal(t, email, user.Email)
@@ -1836,7 +1948,7 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 
 			// List
 			t.Run("List", func(t *testing.T) {
-				users, err := client.ListUsers(ctx, tenantID)
+				users, err := admin.ListUsers(ctx, tenantID)
 				require.NoError(t, err, "Failed to list users via %s", protocol)
 
 				found := false
@@ -1858,11 +1970,11 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 
 			// Delete
 			t.Run("Delete", func(t *testing.T) {
-				err := client.DeleteUser(ctx, tenantID, userID)
+				err := admin.DeleteUser(ctx, tenantID, userID)
 				require.NoError(t, err, "Failed to delete user via %s", protocol)
 
 				// Verify deletion
-				_, err = client.GetUser(ctx, tenantID, userID)
+				_, err = admin.GetUser(ctx, tenantID, userID)
 				assert.Error(t, err, "Deleted user should not be found")
 			})
 		})
@@ -1888,6 +2000,14 @@ func TestRoleCRUD_AllProtocols(t *testing.T) {
 			defer client.DeleteTenant(ctx, tenantID)
 
 			roleID := fmt.Sprintf("role-%s-%d", strings.ToLower(string(protocol)), time.Now().UnixNano())
+
+			// The role RPCs carry no gRPC permission mapping on purpose.
+			if expectRefusedOnGRPC(t, protocol, func() error {
+				_, err := client.CreateRole(ctx, tenantID, roleID, "Test Role", "Test Description", []string{"kv:get", "kv:put"})
+				return err
+			}) {
+				return
+			}
 
 			// Create
 			t.Run("Create", func(t *testing.T) {
@@ -1954,12 +2074,23 @@ func TestPolicyCRUD_AllProtocols(t *testing.T) {
 			ctx := context.Background()
 			tenantID := fmt.Sprintf("tenant-policy-%s-%d", strings.ToLower(string(protocol)), time.Now().UnixNano())
 
-			// Setup: Create tenant
-			_, err := client.CreateTenant(ctx, tenantID, "Policy Test Tenant", nil)
-			require.NoError(t, err)
-			defer client.DeleteTenant(ctx, tenantID)
+			// Setup: create the tenant and act inside it
+			client, endTenant := setupTenantClient(ctx, t, protocol, cluster, client, tenantID, "Policy Test Tenant")
+			defer endTenant()
 
 			policyName := fmt.Sprintf("policy-%s-%d", strings.ToLower(string(protocol)), time.Now().UnixNano())
+
+			// The gRPC policy RPCs take tenants:create/read/delete, a
+			// cross-scope grant only the system tenant holds, and the gRPC
+			// handlers give the system tenant no lift into another tenant
+			// (tenantctx.Target, #1150). The tenant's own admin is refused,
+			// as TestCLIPolicyApply asserts for a tenant session.
+			if expectCrossScopeRefusedOnGRPC(t, protocol, func() error {
+				_, err := client.CreatePolicy(ctx, tenantID, policyName, "Test Policy")
+				return err
+			}) {
+				return
+			}
 
 			// Create
 			t.Run("Create", func(t *testing.T) {
@@ -2017,10 +2148,9 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 			ctx := context.Background()
 			tenantID := fmt.Sprintf("tenant-mfa-%s-%d", strings.ToLower(string(protocol)), time.Now().UnixNano())
 
-			// Setup: Create tenant and user
-			_, err := client.CreateTenant(ctx, tenantID, "MFA Test Tenant", nil)
-			require.NoError(t, err)
-			defer client.DeleteTenant(ctx, tenantID)
+			// Setup: create the tenant, act inside it, and create a user
+			client, endTenant := setupTenantClient(ctx, t, protocol, cluster, client, tenantID, "MFA Test Tenant")
+			defer endTenant()
 
 			email := fmt.Sprintf("mfa-user-%s-%d@test.local", strings.ToLower(string(protocol)), time.Now().UnixNano())
 
@@ -2028,9 +2158,21 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 			require.NoError(t, err)
 			userID := strconv.FormatUint(user.ID, 10)
 
+			// The system principal is refused the tenant's MFA state: the
+			// status reads and the cancel act as the tenant's admin.
+			admin, endAdmin := tenantDataClient(ctx, t, protocol, cluster, client, tenantID)
+			defer endAdmin()
+
+			if expectMFARefusedOnGRPC(t, protocol, func() error {
+				_, _, err := admin.GetMFAStatus(ctx, tenantID, userID)
+				return err
+			}) {
+				return
+			}
+
 			// Get MFA Status (not enrolled)
 			t.Run("StatusNotEnrolled", func(t *testing.T) {
-				enabled, method, err := client.GetMFAStatus(ctx, tenantID, userID)
+				enabled, method, err := admin.GetMFAStatus(ctx, tenantID, userID)
 				require.NoError(t, err, "Failed to get MFA status via %s", protocol)
 				assert.False(t, enabled, "MFA should not be enabled initially")
 				assert.Empty(t, method, "MFA method should be empty")
@@ -2048,11 +2190,11 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 
 			// Cancel MFA Enrollment
 			t.Run("CancelEnrollment", func(t *testing.T) {
-				err := client.CancelMFAEnrollment(ctx, tenantID, userID, enrollmentID)
+				err := admin.CancelMFAEnrollment(ctx, tenantID, userID, enrollmentID)
 				require.NoError(t, err, "Failed to cancel MFA enrollment via %s", protocol)
 
 				// Verify still not enrolled
-				enabled, _, err := client.GetMFAStatus(ctx, tenantID, userID)
+				enabled, _, err := admin.GetMFAStatus(ctx, tenantID, userID)
 				require.NoError(t, err)
 				assert.False(t, enabled, "MFA should not be enabled after cancellation")
 			})
@@ -2068,8 +2210,8 @@ func TestProtocolConsistency(t *testing.T) {
 	ctx := context.Background()
 	tenantID := fmt.Sprintf("tenant-consistency-%d", time.Now().UnixNano())
 
-	// Create tenant via REST
-	restClient := NewRESTClient(cluster)
+	// Create tenant via REST, as the system admin
+	restClient := NewRESTClient(cluster.asSystemAdmin())
 	defer restClient.Close()
 
 	tenant, err := restClient.CreateTenant(ctx, tenantID, "Consistency Test", nil)

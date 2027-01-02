@@ -20,8 +20,12 @@ package mcp
 
 import (
 	"encoding/base64"
+	"errors"
+	"reflect"
 	"testing"
+	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -578,6 +582,91 @@ func TestTransformIAMToolArguments(t *testing.T) {
 	})
 }
 
+func TestIAMHandler_AdminAssignmentTenantIDsFromSDKRequest(t *testing.T) {
+	h := newIAMHandlerForTest(t)
+
+	assertTenantIDs := func(t *testing.T, args map[string]interface{}, want string) {
+		t.Helper()
+		got, ok := args["tenant_ids"].([]interface{})
+		if !ok || len(got) != 1 || got[0] != want {
+			t.Fatalf("expected top-level tenant_ids [%s], got %v", want, args["tenant_ids"])
+		}
+	}
+
+	t.Run("create", func(t *testing.T) {
+		args, err := h.transformRequest("quicbaas.IAM.Admin", "CreateAssignment", &iam.CreateAdminAssignmentRequest{
+			AdminID:   "u1",
+			RoleID:    "tenant_admin",
+			GrantedBy: "admin",
+			TenantID:  "ctx",
+			TenantIDs: []string{"t1"},
+		})
+		if err != nil {
+			t.Fatalf("transformRequest: %v", err)
+		}
+		assertTenantIDs(t, args, "t1")
+	})
+
+	t.Run("update", func(t *testing.T) {
+		// The SDK admin client sends a struct envelope; mirror its JSON shape.
+		args, err := h.transformRequest("quicbaas.IAM.Admin", "UpdateAssignment", &struct {
+			AssignmentID string                            `json:"assignment_id"`
+			Update       *iam.UpdateAdminAssignmentRequest `json:"update"`
+		}{
+			AssignmentID: "a1",
+			Update:       &iam.UpdateAdminAssignmentRequest{TenantIDs: []string{"t2"}},
+		})
+		if err != nil {
+			t.Fatalf("transformRequest: %v", err)
+		}
+		assertTenantIDs(t, args, "t2")
+	})
+}
+
+// TestIAMHandler_AdminAssignmentLimitsFromSDKRequest: the constraints of a
+// create and of an update reach the tool under the names it reads, and one no
+// server stores is refused.
+func TestIAMHandler_AdminAssignmentLimitsFromSDKRequest(t *testing.T) {
+	h := newIAMHandlerForTest(t)
+	request := func(method string, c *iam.AdminConstraints) interface{} {
+		if method == "CreateAssignment" {
+			return &iam.CreateAdminAssignmentRequest{AdminID: "u1", RoleID: "tenant_admin", Constraints: c}
+		}
+		return &struct {
+			AssignmentID string                            `json:"assignment_id"`
+			Update       *iam.UpdateAdminAssignmentRequest `json:"update"`
+		}{"a1", &iam.UpdateAdminAssignmentRequest{Constraints: c}}
+	}
+	for _, method := range []string{"CreateAssignment", "UpdateAssignment"} {
+		t.Run(method, func(t *testing.T) {
+			args, err := h.transformRequest("quicbaas.IAM.Admin", method, request(method, &iam.AdminConstraints{
+				DeniedOperations: []string{"user:delete"},
+				ResourceFilters:  []iam.ResourceFilter{{Type: "user", Pattern: "user:eng-*"}},
+			}))
+			if err != nil {
+				t.Fatalf("transformRequest: %v", err)
+			}
+			if want := []interface{}{"user:delete"}; !reflect.DeepEqual(args["denied_permissions"], want) {
+				t.Errorf("denied_permissions = %#v, want %#v", args["denied_permissions"], want)
+			}
+			want := []interface{}{map[string]interface{}{"resource_type": "user", "resource_pattern": "user:eng-*"}}
+			if !reflect.DeepEqual(args["resource_scopes"], want) {
+				t.Errorf("resource_scopes = %#v, want %#v", args["resource_scopes"], want)
+			}
+			for _, key := range []string{"constraints", "active", "expires_at"} {
+				if v, ok := args[key]; ok {
+					t.Errorf("%s = %v, want absent", key, v)
+				}
+			}
+
+			_, err = h.transformRequest("quicbaas.IAM.Admin", method, request(method, &iam.AdminConstraints{RequireTicket: true}))
+			if !errors.Is(err, iam.ErrAdminAssignmentFieldNotStored) {
+				t.Errorf("err = %v, want ErrAdminAssignmentFieldNotStored", err)
+			}
+		})
+	}
+}
+
 // TestTransformIAMToolArguments_UserCreate verifies the SDK->server field
 // renames for the create-user tool: the SDK CreateUserRequest serializes
 // display_name and metadata, but the canonical create-user contract (REST
@@ -637,6 +726,66 @@ func TestTransformIAMToolArguments_UserCreate(t *testing.T) {
 			})
 		if roles := out["roles"].([]interface{}); len(roles) != 1 || roles[0] != "role-a" {
 			t.Errorf("roles = %v", out["roles"])
+		}
+	})
+}
+
+// TestTransformIAMToolArguments_GDPRDeletion pins that the deletion tool
+// receives the retain list as preserve_categories and the deadline as
+// grace_period_days, the fields the server tool reads.
+func TestTransformIAMToolArguments_GDPRDeletion(t *testing.T) {
+	const tool = "quicbaas_iam_gdpr_deletion_request"
+
+	t.Run("retain_categories becomes preserve_categories", func(t *testing.T) {
+		out := transformIAMToolArguments(tool, map[string]interface{}{
+			"user_id":           "u1",
+			"retain_categories": []interface{}{"consents"},
+		})
+		if _, ok := out["retain_categories"]; ok {
+			t.Error("retain_categories should be removed")
+		}
+		got, ok := out["preserve_categories"].([]interface{})
+		if !ok || len(got) != 1 || got[0] != "consents" {
+			t.Errorf("preserve_categories = %v", out["preserve_categories"])
+		}
+	})
+
+	t.Run("explicit preserve_categories wins", func(t *testing.T) {
+		out := transformIAMToolArguments(tool, map[string]interface{}{
+			"preserve_categories": []interface{}{"sessions"},
+			"retain_categories":   []interface{}{"consents"},
+		})
+		got, ok := out["preserve_categories"].([]interface{})
+		if !ok || len(got) != 1 || got[0] != "sessions" {
+			t.Errorf("preserve_categories = %v", out["preserve_categories"])
+		}
+	})
+
+	t.Run("scheduled_for becomes grace_period_days", func(t *testing.T) {
+		out := transformIAMToolArguments(tool, map[string]interface{}{
+			"scheduled_for": time.Now().Add(60 * 24 * time.Hour).Format(time.RFC3339Nano),
+		})
+		if got, ok := out["grace_period_days"].(int); !ok || got != 60 {
+			t.Errorf("grace_period_days = %#v, want int 60", out["grace_period_days"])
+		}
+	})
+
+	t.Run("explicit grace_period_days is kept", func(t *testing.T) {
+		out := transformIAMToolArguments(tool, map[string]interface{}{
+			"grace_period_days": 14,
+			"scheduled_for":     time.Now().Add(60 * 24 * time.Hour).Format(time.RFC3339Nano),
+		})
+		if got := out["grace_period_days"]; got != 14 {
+			t.Errorf("grace_period_days = %#v, want 14", got)
+		}
+	})
+
+	t.Run("past scheduled_for adds nothing", func(t *testing.T) {
+		out := transformIAMToolArguments(tool, map[string]interface{}{
+			"scheduled_for": time.Now().Add(-time.Hour).Format(time.RFC3339Nano),
+		})
+		if got, ok := out["grace_period_days"]; ok {
+			t.Errorf("grace_period_days = %#v, want absent", got)
 		}
 	})
 }

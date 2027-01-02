@@ -71,6 +71,9 @@ func setupGDPRHandler(t *testing.T) (*IAMHandler, func()) {
 	server, err := NewServer(mockSvc.MockQuicBaaS, cfg, log)
 	require.NoError(t, err)
 	server.service = mockSvc
+	// The caller holds every permission it is asked for; tests of a denial
+	// bind their own authorizer.
+	server.SetBarrierScopeAuthorizer(&deleteGrantAuthorizer{allow: true})
 
 	handler := NewIAMHandler(IAMHandlerDependencies{Server: server})
 	return handler, func() { server.Close() }
@@ -157,8 +160,8 @@ func TestGDPRExportLifecycle(t *testing.T) {
 
 	// Request export -> 202
 	w := httptest.NewRecorder()
-	handler.RequestDataExport(w, gdprRequest(t, http.MethodPost,
-		map[string]interface{}{"format": "json"}, userParams))
+	handler.RequestDataExport(w, asAccountOwner(gdprRequest(t, http.MethodPost,
+		map[string]interface{}{"format": "json"}, userParams)))
 	require.Equal(t, http.StatusAccepted, w.Code, "body: %s", w.Body.String())
 	var exp map[string]interface{}
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&exp))
@@ -187,8 +190,8 @@ func TestGDPRDeletionLifecycle(t *testing.T) {
 
 	// Request deletion -> 202
 	w := httptest.NewRecorder()
-	handler.RequestDeletion(w, gdprRequest(t, http.MethodPost,
-		map[string]interface{}{"reason": "user request", "grace_period_days": 30}, userParams))
+	handler.RequestDeletion(w, gdprCallerRequest(t, http.MethodPost,
+		map[string]interface{}{"reason": "user request", "grace_period_days": 30}, userParams, gdprCallerID))
 	require.Equal(t, http.StatusAccepted, w.Code, "body: %s", w.Body.String())
 	var del map[string]interface{}
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&del))
@@ -204,7 +207,7 @@ func TestGDPRDeletionLifecycle(t *testing.T) {
 
 	// Cancel -> 200
 	w = httptest.NewRecorder()
-	handler.CancelDeletion(w, gdprRequest(t, http.MethodDelete, nil, delParams))
+	handler.CancelDeletion(w, gdprCallerRequest(t, http.MethodDelete, nil, delParams, gdprCallerID))
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 }
 

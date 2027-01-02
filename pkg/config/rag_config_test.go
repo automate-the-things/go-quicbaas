@@ -14,6 +14,12 @@
 package config
 
 import (
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +32,7 @@ func TestDefaultRAGConfig(t *testing.T) {
 
 	assert.False(t, cfg.Enabled)
 	assert.Equal(t, "./data/rag_index", cfg.IndexPath)
+	assert.Empty(t, cfg.IngestRoot)
 	assert.NotEmpty(t, cfg.Embedding.Provider)
 	assert.NotEmpty(t, cfg.Embedding.Model)
 	assert.Greater(t, cfg.Vector.NumCentroids, 0)
@@ -463,6 +470,30 @@ func TestRankingConfig_Validate(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "negative rrf_k",
+			config: RankingConfig{
+				Strategy:      "hybrid",
+				BM25K1:        1.2,
+				BM25B:         0.75,
+				VectorWeight:  0.7,
+				KeywordWeight: 0.3,
+				RRFK:          -1,
+			},
+			wantErr: true,
+		},
+		{
+			name: "omitted rrf_k",
+			config: RankingConfig{
+				Strategy:      "hybrid",
+				BM25K1:        1.2,
+				BM25B:         0.75,
+				VectorWeight:  0.7,
+				KeywordWeight: 0.3,
+				RRFK:          0,
+			},
+			wantErr: false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -522,9 +553,121 @@ func TestContextConfig_Validate(t *testing.T) {
 	}
 }
 
+// embeddingPageReference matches a reference to a page of docs/embeddings, with
+// the anchor of a heading when it has one. The page is named from the root of
+// the repository, or by a link relative to the file that holds it.
+var embeddingPageReference = regexp.MustCompile(`(docs/|(?:\.\./)+)embeddings/([a-z-]+\.md)(?:#([a-z0-9-]+))?`)
+
+// headingAnchors returns the anchors a Markdown page offers: each heading in
+// lower case, without punctuation, its spaces turned into hyphens.
+func headingAnchors(page string) []string {
+	punctuation := regexp.MustCompile(`[^a-z0-9 _-]`)
+	var anchors []string
+	for _, line := range strings.Split(page, "\n") {
+		title := strings.TrimLeft(line, "#")
+		if title == line || !strings.HasPrefix(title, " ") {
+			continue
+		}
+		title = punctuation.ReplaceAllString(strings.ToLower(strings.TrimSpace(title)), "")
+		anchors = append(anchors, strings.ReplaceAll(title, " ", "-"))
+	}
+	return anchors
+}
+
+// checkEmbeddingReferences follows every reference to an embeddings page in the
+// content of file, a path from root. It returns how many references there are,
+// and a fault for each one that names a missing page or a missing heading.
+func checkEmbeddingReferences(root, file, content string) (int, []string) {
+	var faults []string
+	references := embeddingPageReference.FindAllStringSubmatch(content, -1)
+	for _, reference := range references {
+		directory := reference[1]
+		if strings.HasPrefix(directory, "..") {
+			directory = path.Join(path.Dir(file), directory)
+		}
+		page, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(directory), "embeddings", reference[2]))
+		if err != nil {
+			faults = append(faults, reference[0]+" names a page that does not exist: "+err.Error())
+			continue
+		}
+		if reference[3] != "" && !slices.Contains(headingAnchors(string(page)), reference[3]) {
+			faults = append(faults, reference[0]+" names a heading the page does not have")
+		}
+	}
+	return len(references), faults
+}
+
+// TestNPUReferencesLeadToAPage follows every reference to an embeddings page in
+// the files that describe the NPU provider: the page exists, and so does the
+// heading the reference names.
+func TestNPUReferencesLeadToAPage(t *testing.T) {
+	root := filepath.Join("..", "..")
+	for _, file := range []string{
+		"pkg/config/rag_config.go",
+		"pkg/config/rag_config_test.go",
+		"pkg/service/embedding_service.go",
+		"sdk/go/client/embedding/client.go",
+		"sidecar/npu-embedding/deploy/npu-embedding.service",
+		"docs/plans/3819.md",
+	} {
+		t.Run(file, func(t *testing.T) {
+			content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file)))
+			require.NoError(t, err)
+			count, faults := checkEmbeddingReferences(root, file, string(content))
+			require.NotZero(t, count, "the file names no embeddings page")
+			assert.Empty(t, faults)
+		})
+	}
+}
+
+// TestCheckEmbeddingReferences proves that a reference to a missing page and one
+// to a missing heading are faults, in the long form and in the relative one. The
+// references are put together from parts, because TestNPUReferencesLeadToAPage
+// reads this file too.
+func TestCheckEmbeddingReferences(t *testing.T) {
+	const (
+		long     = "docs/" + "embeddings/"
+		relative = "../" + "embeddings/"
+		plan     = "docs/plans/3819.md"
+	)
+	tests := []struct {
+		name      string
+		file      string
+		reference string
+		wantCount int
+		wantFault string
+	}{
+		{"long form, page", plan, long + "engineering.md", 1, ""},
+		{"long form, heading", plan, long + "engineering.md#why-a-sidecar-and-not-cgo", 1, ""},
+		{"long form, missing page", plan, long + "missing.md", 1, "a page that does not exist"},
+		{"long form, missing heading", plan, long + "engineering.md#missing", 1, "a heading the page does not have"},
+		{"relative link, page", plan, relative + "engineering.md", 1, ""},
+		{"relative link, heading", plan, relative + "engineering.md#why-a-sidecar-and-not-cgo", 1, ""},
+		{"relative link, missing page", plan, relative + "missing.md", 1, "a page that does not exist"},
+		{"relative link, missing heading", plan, relative + "engineering.md#missing", 1, "a heading the page does not have"},
+		{"relative link, one level too many", plan, "../" + relative + "engineering.md", 1, "a page that does not exist"},
+		{"relative link, from outside docs", "pkg/config/rag_config.go", relative + "engineering.md", 1, "a page that does not exist"},
+		{"no reference", plan, "engineering.md", 0, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			count, faults := checkEmbeddingReferences(filepath.Join("..", ".."), tt.file, "See ("+tt.reference+").")
+			assert.Equal(t, tt.wantCount, count)
+			if tt.wantFault == "" {
+				assert.Empty(t, faults)
+				return
+			}
+			require.Len(t, faults, 1)
+			assert.Contains(t, faults[0], tt.wantFault)
+		})
+	}
+}
+
 // TestEmbeddingConfigValidatesAdditionalProviders covers the extra-provider list
 // that lets a provider go-qrdb will not accept as a manager default -- "npu" --
-// be registered and used. See docs/embeddings/npu.md and go-qrdb#528.
+// be registered and used. See
+// docs/embeddings/engineering.md#current-limitation-npu-cannot-be-named-in-configuration
+// and go-qrdb#528.
 func TestEmbeddingConfigValidatesAdditionalProviders(t *testing.T) {
 	base := EmbeddingConfig{
 		Provider:   "ollama",
@@ -537,7 +680,7 @@ func TestEmbeddingConfigValidatesAdditionalProviders(t *testing.T) {
 		cfg := base
 		cfg.Additional = []EmbeddingConfig{{
 			Provider:   "npu",
-			APIURL:     "http://gpu-host.internal:8077",
+			APIURL:     "http://gpu-01.internal:8077",
 			Model:      "all-MiniLM-L6-v2",
 			Dimensions: 384,
 		}}

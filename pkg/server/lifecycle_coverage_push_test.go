@@ -35,7 +35,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
-	quicbaasseal "github.com/jeremyhahn/go-quicbaas/pkg/seal"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 	"github.com/jeremyhahn/go-quicbaas/pkg/watch"
@@ -51,26 +50,6 @@ type covPushError struct {
 }
 
 func (e *covPushError) Error() string { return e.msg }
-
-// =============================================================================
-// defaultNewBarrierManager (lifecycle.go:407) - currently 0%
-// =============================================================================
-
-func TestCovPush_DefaultNewSealManager(t *testing.T) {
-	t.Parallel()
-	cfg := &quicbaasseal.Config{Threshold: 2, TotalShares: 3}
-	mgr, err := defaultNewBarrierManager(cfg, mustCreateLogger(), t.TempDir())
-	assert.NoError(t, err)
-	assert.NotNil(t, mgr)
-}
-
-func TestCovPush_DefaultNewSealManager_ZeroValues(t *testing.T) {
-	t.Parallel()
-	cfg := &quicbaasseal.Config{}
-	mgr, err := defaultNewBarrierManager(cfg, mustCreateLogger(), t.TempDir())
-	assert.NoError(t, err)
-	assert.NotNil(t, mgr)
-}
 
 // =============================================================================
 // stopWorkerManager (lifecycle.go:860) - currently 25%
@@ -200,9 +179,7 @@ func TestCovPush_StartDatabases_WithService(t *testing.T) {
 	srv.config.Databases.DataDir = filepath.Join(t.TempDir(), "databases")
 	srv.quicBaaSService = testutil.NewMockQuicBaaS()
 
-	srv.qrdbClient = NewShardedClient(nil,
-		WithStorageConfig(&srv.config.Storage),
-	)
+	srv.qrdbClient = newDetachedShardedClient()
 
 	err = srv.startDatabases()
 	assert.NoError(t, err)
@@ -219,9 +196,7 @@ func TestCovPush_StartDatabases_DefaultDataDir(t *testing.T) {
 	srv.config.Storage.DataDir = t.TempDir()
 	srv.quicBaaSService = testutil.NewMockQuicBaaS()
 
-	srv.qrdbClient = NewShardedClient(nil,
-		WithStorageConfig(&srv.config.Storage),
-	)
+	srv.qrdbClient = newDetachedShardedClient()
 
 	err = srv.startDatabases()
 	assert.NoError(t, err)
@@ -602,12 +577,8 @@ func TestCovPush_StartBackupManager_UnknownEncryption(t *testing.T) {
 	srv.raftNode = newStandaloneRaftNode(1, "127.0.0.1:0")
 
 	err = srv.startBackupManager()
-	assert.NoError(t, err)
-	assert.NotNil(t, srv.backupManager)
-
-	if srv.backupManager != nil {
-		_ = srv.backupManager.Close()
-	}
+	require.ErrorContains(t, err, "unsupported backup.default_encryption: unknown-enc")
+	assert.Nil(t, srv.backupManager)
 }
 
 func TestCovPush_StartBackupManager_DefaultWorkDir(t *testing.T) {
@@ -844,6 +815,7 @@ func TestCovPush_StartCatalogManager_Disabled(t *testing.T) {
 
 func TestCovPush_StartCatalogManager_EnabledNoBackends(t *testing.T) {
 	saveAndRestoreSeams(t)
+	useMemoryCatalogKV(t)
 	cfg := createFTConfig(t)
 	cfg.ObjectStorage.Enabled = true
 	cfg.ObjectStorage.Backends = nil
@@ -865,6 +837,7 @@ func TestCovPush_StartCatalogManager_EnabledNoBackends(t *testing.T) {
 
 func TestCovPush_StartCatalogManager_WorkerCreationErrors(t *testing.T) {
 	saveAndRestoreSeams(t)
+	useMemoryCatalogKV(t)
 	cfg := createFTConfig(t)
 	cfg.ObjectStorage.Enabled = true
 	cfg.ObjectStorage.Backends = map[string]*config.StorageBackendConfig{
@@ -918,6 +891,7 @@ func TestCovPush_StartService_CacheConfigPaths(t *testing.T) {
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.initialize()
 	assert.NoError(t, err)
@@ -941,6 +915,7 @@ func TestCovPush_StartService_WithBackupManager(t *testing.T) {
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.initialize()
 	assert.NoError(t, err)

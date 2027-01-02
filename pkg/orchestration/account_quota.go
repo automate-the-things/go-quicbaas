@@ -312,6 +312,13 @@ func evaluateWindows(limits SpendLimits, estimatedTokens int64, now time.Time, r
 	return &QuotaDecision{Allowed: true, Reason: QuotaReasonWithinLimits}, nil
 }
 
+// EvaluateSpendLimits is evaluateWindows, exported for the policy engine's
+// spend kind (pkg/policy/spend): the same comparison, unchanged. A read error
+// is no decision.
+func EvaluateSpendLimits(limits SpendLimits, estimatedTokens int64, now time.Time, read func(from, to time.Time) (*ConsumptionRollup, error)) (*QuotaDecision, error) {
+	return evaluateWindows(limits, estimatedTokens, now, read)
+}
+
 // quotaRefusal builds a refusing decision, including when the window next
 // frees up.
 func quotaRefusal(reason QuotaReason, window QuotaWindow, used, limit int64, oldest, now time.Time) *QuotaDecision {

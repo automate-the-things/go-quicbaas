@@ -49,6 +49,7 @@ import (
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -66,7 +67,7 @@ const (
 // one of the Security() surface services routed through this handler.
 func isSecurityService(service string) bool {
 	switch trimRESTServicePrefix(service) {
-	case "ACME", "Trust", "FIDO2", "PIV", "Attestation":
+	case "ACME", "Trust", "FIDO2", "PIV", "TPMPolicy", "Attestation":
 		return true
 	default:
 		return false
@@ -93,6 +94,8 @@ func (h *securityRESTHandler) handleRequest(ctx context.Context, service, method
 		return h.handleFIDO2(ctx, method, req)
 	case "PIV":
 		return h.handlePIV(ctx, method, req)
+	case "TPMPolicy":
+		return h.handleTPMPolicy(ctx, method, req)
 	case "ACME":
 		return h.handleACME(ctx, method, req)
 	case "Trust":
@@ -204,6 +207,8 @@ func (h *securityRESTHandler) fido2FinishRegistration(ctx context.Context, req i
 		return nil, errors.Wrap(err, errors.CodeInvalidInput,
 			"rest.security.FIDO2.FinishRegistration", "failed to encode request")
 	}
+	// The session id and the attestation are in the body (#3153).
+	ctx = bodysecret.With(ctx)
 	resp, err := h.transport.doRawRequest(ctx, http.MethodPost,
 		fido2FinishRegistrationPath+"?tenant_id="+url.QueryEscape(tenant), body, nil)
 	if err != nil {
@@ -293,6 +298,9 @@ func (h *securityRESTHandler) fido2FinishAuthentication(ctx context.Context, req
 			"session_id and assertion_json are required")
 	}
 
+	// The session id travels in a header that is not a credential header,
+	// the assertion in the body and the login token in the answer (#3153).
+	ctx = bodysecret.With(ctx)
 	resp, err := h.transport.doRawRequest(ctx, http.MethodPost,
 		webAuthnPath(tenant, "/login/finish"), []byte(r.AssertionJSON),
 		map[string]string{webauthnhttp.HeaderSessionID: r.SessionID})

@@ -19,7 +19,6 @@ import (
 	"errors"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -384,6 +383,37 @@ func TestBot_ExactlyOnceWatermark(t *testing.T) {
 	}
 }
 
+// A failed session stream stops the forwarder, even with the channel left
+// open, and nothing is sent to the attached conversation.
+func TestBot_ForwardLoopStopsOnStreamError(t *testing.T) {
+	bot, signal, _, mgr := newTestBot(t)
+	_ = mgr.Attach("c", "sess-X", ConversationDM, OperatorIdentity{TenantID: "t", SubjectID: "bot"})
+
+	ch := make(chan *orchestratorSDK.SessionEventEnvelope, 1)
+	ch <- &orchestratorSDK.SessionEventEnvelope{SessionID: "sess-X", Err: errors.New("boom")}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	bot.wg.Add(1)
+	go func() {
+		defer close(done)
+		bot.forwardLoop(ctx, "sess-X", ch)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("forwardLoop did not stop after a stream error")
+	}
+
+	signal.mu.Lock()
+	defer signal.mu.Unlock()
+	if len(signal.sends) != 0 {
+		t.Fatalf("a stream error must not be forwarded; got %d sends", len(signal.sends))
+	}
+}
+
 // TestNewOrchestratorBot_Errors rejects missing required fields.
 func TestNewOrchestratorBot_Errors(t *testing.T) {
 	if _, err := NewOrchestratorBot(BotConfigRuntime{}); err == nil {
@@ -396,18 +426,66 @@ func TestBot_DoubleRun(t *testing.T) {
 	bot, signal, _, _ := newTestBot(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	var ran atomic.Bool
-	go func() {
-		ran.Store(true)
-		_ = bot.Run(ctx)
-	}()
-	waitFor(t, func() bool { return ran.Load() })
+	firstRun := make(chan error, 1)
+	go func() { firstRun <- bot.Run(ctx) }()
+	// Wait until the first Run counts as running, not merely until its
+	// goroutine started: otherwise the second Run below can win the race,
+	// and it then blocks on ctx, which is only cancelled on return.
+	waitFor(t, func() bool { return bot.running.Load() })
 	err := bot.Run(ctx)
 	if !IsKind(err, ErrKindConflict) {
 		t.Fatalf("want conflict got %v", err)
 	}
 	_ = bot.Stop()
+	select {
+	case err := <-firstRun:
+		if err != nil {
+			t.Fatalf("first run: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("first Run did not return after Stop")
+	}
 	close(signal.in)
+}
+
+// TestBot_StopAsSoonAsRunning lands a Stop at the instant Run marks the
+// bot running, with a parent context that is never cancelled: Run must
+// still return.
+func TestBot_StopAsSoonAsRunning(t *testing.T) {
+	bot, signal, _, _ := newTestBot(t)
+	defer close(signal.in)
+	stopErr := make(chan error, 1)
+	// The hook fires once the bot counts as running and before Run has
+	// stored its cancel func, and issues a concurrent Stop there. While
+	// Run still holds cancelMu the Stop must wait for the lock, so the
+	// hook returns and lets Run store the cancel func first. If the lock
+	// is free, the window is open to Stop: the hook holds Run back until
+	// Stop has returned, so a Stop that finds no cancel func is lost.
+	bot.onRunning = func() {
+		go func() { stopErr <- bot.Stop() }()
+		if bot.cancelMu.TryLock() {
+			bot.cancelMu.Unlock()
+			if err := <-stopErr; err != nil {
+				t.Errorf("stop: %v", err)
+			}
+			stopErr <- nil
+		}
+	}
+
+	runErr := make(chan error, 1)
+	go func() { runErr <- bot.Run(context.Background()) }()
+
+	select {
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("run: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after a Stop landed between running and the cancel func")
+	}
+	if err := <-stopErr; err != nil {
+		t.Fatalf("stop: %v", err)
+	}
 }
 
 // contains is a tiny substring helper.

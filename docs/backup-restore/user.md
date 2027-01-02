@@ -1,267 +1,82 @@
 # Backup & Restore — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Task-oriented usage, in the order tasks are done. Feature folder: `docs/backup-restore/`.
 
-QuicBaaS supports a credentials file for managing multiple storage backend profiles.
+## What a backup contains
 
-## Credentials File Location
+A backup holds the embedded qrdb node's platform keyspace: every key and value
+the node stores, tenant data included, written as one shard. A restore writes
+those keys back and overwrites their current values. Keys created after the
+backup stay in place; a restore does not delete them.
 
-Default location: `~/.quicbaas/backup-credentials.yaml`
+## Prerequisites
 
-Override with: `--credentials-file /path/to/credentials.yaml`
+- A running node with `backup.enabled: true` (`quicbaasd` defaults to `false`). See the
+  configuration keys in [cli.md](cli.md#server-configuration).
+- To encrypt backups, `backup.encryption_key` set to a 32-byte key. Without it
+  the node writes unencrypted backups and logs a warning.
+- A token with the permission for each task: `backup:create`, `backup:list`,
+  `backup:read` (status), `backup:delete`, and for restore and verify
+  `backup:create` over REST or `backup:restore` / `backup:verify` over gRPC and
+  MCP. See [api.md](api.md).
 
-## File Format
-
-```yaml
-# Default profile when --profile is not specified
-default_profile: production-s3
-
-profiles:
-  # Profile name
-  production-s3:
-    type: s3
-    bucket: quicbaas-backups
-    region: us-west-2
-    credentials:
-      access_key: ${AWS_ACCESS_KEY_ID}
-      secret_key: ${AWS_SECRET_ACCESS_KEY}
-    config:
-      endpoint: https://s3.example.com  # Optional
-```
-
-## Profile Configuration
-
-### Common Fields
-
-| Field | Required | Description |
-|-------|----------|-------------|
-| `type` | Yes | Storage type (local, s3, azure, gcs, minio) |
-| `bucket` | Varies | Bucket name (s3, gcs, minio) |
-| `container` | Varies | Container name (azure) |
-| `region` | No | Region (s3, minio) |
-| `credentials` | No | Credential key-value pairs |
-| `config` | No | Additional configuration |
-
-### S3 Profile
-
-```yaml
-production-s3:
-  type: s3
-  bucket: quicbaas-backups
-  region: us-west-2
-  credentials:
-    access_key: ${AWS_ACCESS_KEY_ID}
-    secret_key: ${AWS_SECRET_ACCESS_KEY}
-    session_token: ${AWS_SESSION_TOKEN}  # Optional
-  config:
-    endpoint: https://s3.custom.com  # Optional
-```
-
-### Azure Profile
-
-```yaml
-staging-azure:
-  type: azure
-  container: quicbaas-backups
-  credentials:
-    account_name: ${AZURE_STORAGE_ACCOUNT}
-    account_key: ${AZURE_STORAGE_KEY}
-    # Or use connection string:
-    # connection_string: ${AZURE_STORAGE_CONNECTION_STRING}
-```
-
-### GCS Profile
-
-```yaml
-production-gcs:
-  type: gcs
-  bucket: quicbaas-backups
-  credentials:
-    credentials_file: ${GOOGLE_APPLICATION_CREDENTIALS}
-  config:
-    project_id: my-gcp-project
-```
-
-### MinIO Profile
-
-```yaml
-local-minio:
-  type: minio
-  bucket: quicbaas-backups
-  region: us-east-1
-  credentials:
-    access_key: ${MINIO_ACCESS_KEY}
-    secret_key: ${MINIO_SECRET_KEY}
-  config:
-    endpoint: localhost:9000
-    use_ssl: false
-```
-
-### Local Profile
-
-```yaml
-local-dev:
-  type: local
-  config:
-    base_path: /var/lib/quicbaas/backups
-```
-
-## Environment Variable Expansion
-
-Credentials support environment variable references using `${VAR}` or `$VAR` syntax.
-
-```yaml
-credentials:
-  access_key: ${AWS_ACCESS_KEY_ID}      # Recommended
-  secret_key: $AWS_SECRET_ACCESS_KEY    # Also works
-```
-
-Variables are expanded at runtime, allowing secure credential management through environment variables.
-
-## Profile Selection
-
-### Via CLI Flag
+## First run
 
 ```bash
-quicbaas backup create my-backup --profile production-s3
+quicbaas backup create first-backup
+quicbaas backup list
 ```
 
-### Via Default Profile
+`create` prints the new backup's ID. `list` shows it with its size and time.
 
-Set `default_profile` in the credentials file:
+## Common tasks
 
-```yaml
-default_profile: production-s3
-```
-
-Then use without `--profile`:
-```bash
-quicbaas backup create my-backup --credentials-file ~/.quicbaas/backup-credentials.yaml
-```
-
-## Credential Resolution Priority
-
-When multiple credential sources exist, QuicBaaS resolves them in order:
-
-1. **CLI flags** (highest priority)
-2. **Environment variables**
-3. **Credentials file profile**
-4. **Cloud provider defaults** (AWS chain, Azure DefaultCredential, GCP ADC)
-
-Example: If `--bucket` is specified on CLI, it overrides the profile's bucket setting.
-
-## Security Best Practices
-
-### File Permissions
-
-Restrict access to the credentials file:
+### Take a backup
 
 ```bash
-chmod 600 ~/.quicbaas/backup-credentials.yaml
+quicbaas backup create nightly
 ```
 
-### Never Store Raw Credentials
+The node chooses compression and encryption from its configuration, and every
+backup holds the whole keyspace. The name is not stored: keep the backup ID.
 
-Use environment variable references instead of hardcoded values:
-
-```yaml
-# Good - uses environment variable
-credentials:
-  access_key: ${AWS_ACCESS_KEY_ID}
-
-# Bad - hardcoded credential
-credentials:
-  access_key: AKIAIOSFODNN7EXAMPLE
-```
-
-### Use Secrets Management
-
-Populate environment variables from a secrets manager:
+### Check a backup
 
 ```bash
-export AWS_ACCESS_KEY_ID=$(vault kv get -field=access_key secret/quicbaas)
-export AWS_SECRET_ACCESS_KEY=$(vault kv get -field=secret_key secret/quicbaas)
-
-quicbaas backup create my-backup --profile production-s3
+quicbaas backup verify <backup-id>
 ```
 
-### Separate Profiles for Environments
+### Restore a backup
 
-Use distinct profiles for different environments:
-
-```yaml
-profiles:
-  production-s3:
-    type: s3
-    bucket: quicbaas-prod-backups
-    # ...
-
-  staging-s3:
-    type: s3
-    bucket: quicbaas-staging-backups
-    # ...
+```bash
+quicbaas backup restore <backup-id>
 ```
 
-### Use Temporary Credentials
+The node verifies the backup's checksums first, then writes every key in it.
 
-For AWS, prefer temporary credentials with session tokens:
+### Delete a backup
 
-```yaml
-credentials:
-  access_key: ${AWS_ACCESS_KEY_ID}
-  secret_key: ${AWS_SECRET_ACCESS_KEY}
-  session_token: ${AWS_SESSION_TOKEN}
+```bash
+quicbaas backup delete <backup-id> --yes
 ```
 
-## Complete Example
+### Back up on a schedule
 
-```yaml
-# ~/.quicbaas/backup-credentials.yaml
-default_profile: production-s3
+The node has no backup schedule of its own. Run `quicbaas backup create`
+from cron or another scheduler.
 
-profiles:
-  production-s3:
-    type: s3
-    bucket: quicbaas-prod-backups
-    region: us-west-2
-    credentials:
-      access_key: ${AWS_ACCESS_KEY_ID}
-      secret_key: ${AWS_SECRET_ACCESS_KEY}
+## Troubleshooting
 
-  staging-azure:
-    type: azure
-    container: quicbaas-staging
-    credentials:
-      account_name: ${AZURE_STORAGE_ACCOUNT}
-      account_key: ${AZURE_STORAGE_KEY}
+| Symptom | Cause and fix |
+|---|---|
+| `backup store unavailable: no qrdb node is running` | The node's qrdb node is not up. Start it and retry; nothing was changed. |
+| A backup call fails because the `backup manager` service is not configured | `backup.enabled` is `false` on the node. |
+| A command fails with `--<flag> is not supported` | The node uses its own backup settings, and the command did nothing. Leave the flag out; the refused flags are in [cli.md](cli.md#errors). |
+| A restore left keys that were not in the backup | A restore overwrites the keys in the backup and does not delete other keys. |
 
-  production-gcs:
-    type: gcs
-    bucket: quicbaas-gcs-backups
-    credentials:
-      credentials_file: ${GOOGLE_APPLICATION_CREDENTIALS}
-    config:
-      project_id: my-gcp-project
+## See also
 
-  local-minio:
-    type: minio
-    bucket: quicbaas-local
-    credentials:
-      access_key: ${MINIO_ACCESS_KEY}
-      secret_key: ${MINIO_SECRET_KEY}
-    config:
-      endpoint: localhost:9000
-      use_ssl: false
-
-  local-dev:
-    type: local
-    config:
-      base_path: /var/lib/quicbaas/backups
-```
-
-## See Also
-
-- [Backup CLI Commands](cli.md)
-- Backup Storage Backends
-- Backup and Recovery Operations
+- [CLI reference](cli.md)
+- [API](api.md)
+- [Architecture](architecture.md)

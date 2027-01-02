@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/iamtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
@@ -55,15 +56,46 @@ type testTenantManager struct {
 	// the way production's DefaultTenantManager does (iam_init.go
 	// SetRoleSeeder). Nil leaves the tenant without roles.
 	roleSeeder iam.TenantRoleSeeder
+
+	// onUpdate, when set, is called first by UpdateTenant, so a test can
+	// observe the state at the moment of a tenant write.
+	onUpdate func(id string, opts iam.UpdateTenantOptions)
+
+	// onFinish, when set, is called first by FinishSelfRegistration, so a
+	// test can observe the state at the moment the record is cleared.
+	onFinish func(id string)
+}
+
+// FinishSelfRegistration and DiscardSelfRegistration run production's fenced
+// swap over the same storage, so the REST finish and cleanup are refused
+// exactly as DefaultTenantManager refuses a holder whose claim was taken over.
+func (m *testTenantManager) FinishSelfRegistration(ctx context.Context, id string, fence iam.SelfRegistrationFence) (*iam.Tenant, error) {
+	if m.onFinish != nil {
+		m.onFinish(id)
+	}
+	return iam.NewDefaultTenantManager(m.storage).FinishSelfRegistration(ctx, id, fence)
+}
+
+func (m *testTenantManager) DiscardSelfRegistration(ctx context.Context, id string, fence iam.SelfRegistrationFence) error {
+	return iam.NewDefaultTenantManager(m.storage).DiscardSelfRegistration(ctx, id, fence)
+}
+
+func (m *testTenantManager) RecordSelfRegistrant(ctx context.Context, id, registrationID string, userID uint64) error {
+	return iam.NewDefaultTenantManager(m.storage).RecordSelfRegistrant(ctx, id, registrationID, userID)
+}
+
+func (m *testTenantManager) CommitSelfRegistrationDiscard(ctx context.Context, id string, fence iam.SelfRegistrationFence) error {
+	return iam.NewDefaultTenantManager(m.storage).CommitSelfRegistrationDiscard(ctx, id, fence)
 }
 
 func (m *testTenantManager) CreateTenant(ctx context.Context, opts iam.CreateTenantOptions) (*iam.Tenant, error) {
 	m.lastCreateOpts = opts
 	tenant := &iam.Tenant{
-		ID:      opts.ID,
-		Name:    opts.Name,
-		Created: time.Now(),
-		Updated: time.Now(),
+		ID:               opts.ID,
+		Name:             opts.Name,
+		SelfRegistration: opts.SelfRegistration,
+		Created:          time.Now(),
+		Updated:          time.Now(),
 	}
 	if opts.Settings != nil {
 		tenant.Settings = *opts.Settings
@@ -86,7 +118,16 @@ func (m *testTenantManager) GetTenant(ctx context.Context, id string) (*iam.Tena
 	return m.storage.GetTenant(ctx, id)
 }
 
+// ClaimSelfRegistration takes the claim through the in-memory storage, as
+// production's DefaultTenantManager does through its storage.
+func (m *testTenantManager) ClaimSelfRegistration(ctx context.Context, id string, claim iam.SelfRegistrationClaim) (*iam.Tenant, error) {
+	return m.storage.ClaimSelfRegistration(ctx, id, claim)
+}
+
 func (m *testTenantManager) UpdateTenant(ctx context.Context, id string, opts iam.UpdateTenantOptions) (*iam.Tenant, error) {
+	if m.onUpdate != nil {
+		m.onUpdate(id, opts)
+	}
 	tenant, err := m.storage.GetTenant(ctx, id)
 	if err != nil {
 		return nil, err
@@ -254,7 +295,7 @@ func TestIAMHandler_Authorize_MissingClientID(t *testing.T) {
 }
 
 // A missing response_type from a validated client is redirected to the
-// client (draft-ietf-oauth-v2-1-16 §4.1.2.1), not answered with a 400.
+// client (draft-ietf-oauth-v2-1-18 §4.1.2.1), not answered with a 400.
 func TestIAMHandler_Authorize_MissingResponseType(t *testing.T) {
 	handler := setupAuthorizeHandler(t)
 
@@ -452,6 +493,8 @@ func TestIAMHandler_GetTenant_Success(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/tenant1", nil)
 	req = withChiParams(req, map[string]string{"tenant_id": "tenant1"})
+	// GetTenant refuses a caller with no tenant bound; the system admin names any tenant.
+	req = req.WithContext(tenantctx.WithSystem(req.Context()))
 	w := httptest.NewRecorder()
 
 	handler.GetTenant(w, req)
@@ -533,15 +576,17 @@ func TestIAMHandler_ListUsers_Success(t *testing.T) {
 // "groups" key in the body is not part of the user schema, so it does not come
 // back on the response.
 func TestIAMHandler_CreateUser_GroupsIsNotAUserField(t *testing.T) {
-	_, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+	server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
 	defer cleanup()
 
 	ctx := context.Background()
 	_ = memStorage.CreateTenant(ctx, &iam.Tenant{ID: "tenant1", Name: "Tenant 1"})
+	require.NoError(t, memStorage.CreateRole(ctx, &iam.Role{ID: "role-member", TenantID: "tenant1", Name: "member"}))
 
-	body := `{"email": "withgroups@example.com", "username": "withgroups", "name": "With Groups", "groups": ["group-ops"]}`
+	body := `{"email": "withgroups@example.com", "username": "withgroups", "name": "With Groups", "groups": ["group-ops"], "roles": ["role-member"]}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tenant1/users", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
+	req = withRoleAssignCaller(server, req)
 	req = withChiParams(req, map[string]string{"tenant_id": "tenant1"})
 	w := httptest.NewRecorder()
 
@@ -555,15 +600,17 @@ func TestIAMHandler_CreateUser_GroupsIsNotAUserField(t *testing.T) {
 }
 
 func TestIAMHandler_CreateUser_Success(t *testing.T) {
-	_, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+	server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
 	defer cleanup()
 
 	ctx := context.Background()
 	_ = memStorage.CreateTenant(ctx, &iam.Tenant{ID: "tenant1", Name: "Tenant 1"})
+	require.NoError(t, memStorage.CreateRole(ctx, &iam.Role{ID: "role-member", TenantID: "tenant1", Name: "member"}))
 
-	body := `{"email": "newuser@example.com", "username": "newuser", "name": "New User"}`
+	body := `{"email": "newuser@example.com", "username": "newuser", "name": "New User", "roles": ["role-member"]}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tenant1/users", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
+	req = withRoleAssignCaller(server, req)
 	req = withChiParams(req, map[string]string{"tenant_id": "tenant1"})
 	w := httptest.NewRecorder()
 
@@ -579,15 +626,17 @@ func TestIAMHandler_CreateUser_Success(t *testing.T) {
 // the response MUST carry those fields. invite_token, invite_expires_at, and
 // invite_url must be present so the caller can deliver the invite.
 func TestIAMHandler_CreateUser_ResponseShape(t *testing.T) {
-	_, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+	server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
 	defer cleanup()
 
 	ctx := context.Background()
 	_ = memStorage.CreateTenant(ctx, &iam.Tenant{ID: "tenant1", Name: "Tenant 1"})
+	require.NoError(t, memStorage.CreateRole(ctx, &iam.Role{ID: "role-member", TenantID: "tenant1", Name: "member"}))
 
-	body := `{"email": "shape@example.com", "username": "shape-user", "name": "Shape Test User"}`
+	body := `{"email": "shape@example.com", "username": "shape-user", "name": "Shape Test User", "roles": ["role-member"]}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tenant1/users", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
+	req = withRoleAssignCaller(server, req)
 	req = withChiParams(req, map[string]string{"tenant_id": "tenant1"})
 	w := httptest.NewRecorder()
 
@@ -666,7 +715,7 @@ func TestIAMHandler_DeleteUser_Success(t *testing.T) {
 }
 
 func TestIAMHandler_AssignRole_Success(t *testing.T) {
-	_, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+	server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
 	defer cleanup()
 
 	ctx := context.Background()
@@ -678,6 +727,7 @@ func TestIAMHandler_AssignRole_Success(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tenant1/users/user1/roles", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
 	req = withChiParams(req, map[string]string{"tenant_id": "tenant1", "user_id": "11"})
+	req = withRoleAssignCaller(server, req)
 	w := httptest.NewRecorder()
 
 	handler.AssignRole(w, req)
@@ -686,7 +736,7 @@ func TestIAMHandler_AssignRole_Success(t *testing.T) {
 }
 
 func TestIAMHandler_RevokeRole_Success(t *testing.T) {
-	_, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+	server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
 	defer cleanup()
 
 	ctx := context.Background()
@@ -696,6 +746,7 @@ func TestIAMHandler_RevokeRole_Success(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodDelete, "/api/v1/tenants/tenant1/users/user1/roles/admin", nil)
 	req = withChiParams(req, map[string]string{"tenant_id": "tenant1", "user_id": "11", "role": "admin"})
+	req = withRoleAssignCaller(server, req)
 	w := httptest.NewRecorder()
 
 	handler.RevokeRole(w, req)
@@ -726,7 +777,7 @@ func TestIAMHandler_ListRoles_Success(t *testing.T) {
 }
 
 func TestIAMHandler_CreateRole_Success(t *testing.T) {
-	_, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+	server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
 	defer cleanup()
 
 	ctx := context.Background()
@@ -736,6 +787,7 @@ func TestIAMHandler_CreateRole_Success(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tenant1/roles", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
 	req = withChiParams(req, map[string]string{"tenant_id": "tenant1"})
+	req = withRoleAssignCaller(server, req)
 	w := httptest.NewRecorder()
 
 	handler.CreateRole(w, req)
@@ -869,7 +921,7 @@ func TestIAMMiddleware_TenantContext(t *testing.T) {
 // "roles" list and forwards it through the shared IdentityStore seam: the
 // created user carries the role and the persisted record matches.
 func TestIAMHandler_CreateUser_WithRoles(t *testing.T) {
-	_, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+	server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
 	defer cleanup()
 
 	ctx := context.Background()
@@ -879,7 +931,9 @@ func TestIAMHandler_CreateUser_WithRoles(t *testing.T) {
 	body := `{"email": "withroles@example.com", "username": "withroles", "name": "With Roles", "roles": ["role-auditor"]}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tenant1/users", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
+	req = withRoleAssignCaller(server, req)
 	req = withChiParams(req, map[string]string{"tenant_id": "tenant1"})
+	req = asRoleAssigner(handler, req)
 	w := httptest.NewRecorder()
 
 	handler.CreateUser(w, req)
@@ -895,11 +949,45 @@ func TestIAMHandler_CreateUser_WithRoles(t *testing.T) {
 	assert.Equal(t, []string{"role-auditor"}, stored.Roles)
 }
 
+// A user with no roles would authenticate into an authorization vacuum, so
+// the create is refused with 400 and nothing is written (#75).
+func TestIAMHandler_CreateUser_NoRolesRefused(t *testing.T) {
+	server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	_ = memStorage.CreateTenant(ctx, &iam.Tenant{ID: "tenant1", Name: "Tenant 1"})
+
+	for name, roles := range map[string]string{
+		"omitted": ``,
+		"empty":   `, "roles": []`,
+		"blank":   `, "roles": ["", "  "]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			email := "noroles-" + name + "@example.com"
+			body := `{"email": "` + email + `", "username": "noroles` + name + `"` + roles + `}`
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tenant1/users", bytes.NewReader([]byte(body)))
+			req.Header.Set("Content-Type", "application/json")
+			req = withRoleAssignCaller(server, req)
+			req = withChiParams(req, map[string]string{"tenant_id": "tenant1"})
+			w := httptest.NewRecorder()
+
+			handler.CreateUser(w, req)
+			require.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
+			assert.Contains(t, w.Body.String(), "at least one role is required")
+			assert.Contains(t, w.Body.String(), "an account with no role is permitted nothing")
+
+			_, err := memStorage.GetUserByEmail(ctx, "tenant1", email)
+			assert.Error(t, err, "a refused create must write no user")
+		})
+	}
+}
+
 // TestIAMHandler_CreateUser_UnknownRole_NotFoundNoUser proves the REST
 // transport inherits the validate-before-create contract: an unknown role
 // reference returns 404 and NO user record is written (retry-safe).
 func TestIAMHandler_CreateUser_UnknownRole_NotFoundNoUser(t *testing.T) {
-	_, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+	server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
 	defer cleanup()
 
 	ctx := context.Background()
@@ -908,7 +996,9 @@ func TestIAMHandler_CreateUser_UnknownRole_NotFoundNoUser(t *testing.T) {
 	body := `{"email": "phantom@example.com", "username": "phantom", "name": "Phantom", "roles": ["no-such-role"]}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tenant1/users", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
+	req = withRoleAssignCaller(server, req)
 	req = withChiParams(req, map[string]string{"tenant_id": "tenant1"})
+	req = asRoleAssigner(handler, req)
 	w := httptest.NewRecorder()
 
 	handler.CreateUser(w, req)

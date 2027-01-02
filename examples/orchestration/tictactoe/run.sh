@@ -1,19 +1,5 @@
 #!/bin/bash
-# Tic-Tac-Toe Orchestration Example
-#
-# Fully automated: starts the server, runs the workflow, monitors progress,
-# and cleans up on exit. Supports GPU profile and model family selection.
-#
-# Prerequisites:
-#   - make build (from repo root)
-#   - ollama running (model auto-pulled if missing)
-#   - opencode installed (for the coder agent)
-#
-# Usage:
-#   ./run.sh                                              # defaults: gpu-lite + llama
-#   ./run.sh --gpu-profile cpu                            # CPU only, tinyllama
-#   ./run.sh --gpu-profile gpu-power --model-family qwen  # RTX 4090 / A6000
-#   ./run.sh --gpu-profile gpu-max --model-family deepseek # RTX 6000 Pro
+# Tic-tac-toe orchestration example.
 
 set -euo pipefail
 
@@ -40,7 +26,7 @@ Options:
 GPU Profiles:
   cpu        0 GB VRAM  - tinyllama (all families)
   gpu-lite   ~8 GB VRAM - llama3 / qwen2.5-coder:7b / deepseek-coder-v2:16b
-  gpu-power  ~48 GB VRAM - llama3.3:70b / qwen2.5-coder:72b / deepseek-coder-v2:236b
+  gpu-power  ~48 GB VRAM - llama3.3:70b / qwen2.5-coder:72b / deepseek-r1:70b
   gpu-max    ~90 GB VRAM - same models as gpu-power, higher limits
 
 Examples:
@@ -153,8 +139,14 @@ QUICBAAS="$REPO_ROOT/bin/quicbaas"
 QUICBAASD="$REPO_ROOT/bin/quicbaasd"
 DATA_DIR="$SCRIPT_DIR/data"
 SOCKET="$SCRIPT_DIR/quicbaas.sock"
+SECRETS_DIR="$DATA_DIR/example-secrets"
+TENANT_ID="example"
+GRPC_PORT="${QUICBAAS_EXAMPLE_GRPC_PORT:-18443}"
 TEMPLATE="$SCRIPT_DIR/workflow-template.yaml"
-GENERATED_WORKFLOW="$REPO_ROOT/workflows/tictactoe-${GPU_PROFILE}.yaml"
+# The server keeps every workflow by its name and refuses another definition under
+# the same name, so the name holds the model family as well as the profile.
+WORKFLOW_NAME="tictactoe-${GPU_PROFILE}-${MODEL_FAMILY}"
+GENERATED_WORKFLOW="$REPO_ROOT/workflows/${WORKFLOW_NAME}.yaml"
 WORKSPACE_PATH="$SCRIPT_DIR/output"
 SERVER_PID=""
 
@@ -168,6 +160,10 @@ for bin in "$QUICBAAS" "$QUICBAASD"; do
     exit 1
   fi
 done
+if ! command -v openssl > /dev/null 2>&1; then
+  echo "ERROR: openssl not found. The script makes the tenant admin's key with it."
+  exit 1
+fi
 
 if [ ! -f "$TEMPLATE" ]; then
   echo "ERROR: Workflow template not found at $TEMPLATE"
@@ -181,7 +177,7 @@ cleanup() {
   echo ""
   if [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
     echo "Stopping server (PID $SERVER_PID)..."
-    kill "$SERVER_PID" 2>/dev/null
+    kill "$SERVER_PID" 2>/dev/null || true
     wait "$SERVER_PID" 2>/dev/null || true
   fi
   # Kill any orphaned claude/codex processes spawned by the server
@@ -192,10 +188,34 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 # ---------------------------------------------------------------------------
-# Helper: all client calls go through the local unix socket
+# Helpers: client calls
 # ---------------------------------------------------------------------------
+# Client calls. HOME is the data directory, so a login of your own is never
+# used against the example's server.
+#
+# Only the seal is handled over the local unix socket. The socket carries no
+# client certificate, so every other call uses the loopback gRPC port.
+qb_socket() {
+  HOME="$DATA_DIR" "$QUICBAAS" --address "$SOCKET" --transport grpc --data-dir "$DATA_DIR" "$@"
+}
+
+# qb_as <tenant> <certificate> <key> <command...>
+qb_as() {
+  local tenant="$1" cert="$2" key="$3"
+  shift 3
+  HOME="$DATA_DIR" "$QUICBAAS" --address "127.0.0.1:$GRPC_PORT" --transport grpc --data-dir "$DATA_DIR" \
+    --tls --tls-ca "$DATA_DIR/certs/ca-chain.crt" --tls-cert "$cert" --tls-key "$key" \
+    --tenant "$tenant" "$@"
+}
+
+# The administrator of the server, who only makes the tenant.
+qb_admin() {
+  qb_as system "$DATA_DIR/admin/admin.crt" "$DATA_DIR/admin/admin.key" "$@"
+}
+
+# The administrator of the tenant, who runs the orchestration.
 qb() {
-  $QUICBAAS --address "$SOCKET" --transport grpc --data-dir "$DATA_DIR" "$@"
+  qb_as "$TENANT_ID" "$SECRETS_DIR/tenant-admin.crt" "$SECRETS_DIR/tenant-admin.key" "$@"
 }
 
 # ---------------------------------------------------------------------------
@@ -262,7 +282,7 @@ echo "Generating workflow from template..."
 mkdir -p "$REPO_ROOT/workflows" "$WORKSPACE_PATH"
 sed \
   -e "s|{{OLLAMA_MODEL}}|${OLLAMA_MODEL}|g" \
-  -e "s|{{PROFILE}}|${GPU_PROFILE}|g" \
+  -e "s|{{WORKFLOW_NAME}}|${WORKFLOW_NAME}|g" \
   -e "s|{{PROFILE_DESC}}|${DESCRIPTION}|g" \
   -e "s|{{MAX_ITERATIONS}}|${MAX_ITERATIONS}|g" \
   -e "s|{{TOTAL_TIMEOUT}}|${TOTAL_TIMEOUT}|g" \
@@ -279,13 +299,15 @@ echo ""
 # ---------------------------------------------------------------------------
 # Start the server
 # ---------------------------------------------------------------------------
-echo "Starting quicbaasd..."
 mkdir -p "$DATA_DIR"
 rm -f "$SOCKET"
 
-# Create minimal config that disables network listeners (Unix socket only)
+# The unix socket and gRPC on the loopback address are the only listeners.
 cat > "$SCRIPT_DIR/config.yaml" << EOF
 server:
+  host: localhost
+  grpc:
+    bind_address: 127.0.0.1
   quic:
     enabled: false
   mcp:
@@ -296,14 +318,59 @@ server:
     enabled: false
   stomp:
     enabled: false
+iam:
+  spiffe_trust_domain: tictactoe.example.test
+# The lead agent of this example runs on the local Ollama.
+ollama:
+  enabled: true
+  base_url: http://localhost:11434
+orchestration:
+  ollama_chat_model: ${OLLAMA_MODEL}
 EOF
 
+# The first run initialises the server. Its storage is sealed with a
+# passphrase, which is needed again at every start. The passphrase and the two
+# PINs are kept in the data directory, in files only their owner can read.
+new_secret() {
+  if [ ! -s "$1" ]; then
+    (umask 077 && openssl rand -hex 16 > "$1")
+  fi
+}
+
+if [ ! -e "$DATA_DIR/.quicbaasd_init_done" ]; then
+  echo "Initialising quicbaasd..."
+  (umask 077 && mkdir -p "$SECRETS_DIR")
+  chmod 700 "$SECRETS_DIR"
+  new_secret "$SECRETS_DIR/passphrase"
+  new_secret "$SECRETS_DIR/so-pin"
+  new_secret "$SECRETS_DIR/user-pin"
+  if ! (umask 077 &&
+    QUICBAAS_SO_PIN="$(< "$SECRETS_DIR/so-pin")" \
+    QUICBAAS_USER_PIN="$(< "$SECRETS_DIR/user-pin")" \
+    "$QUICBAASD" init \
+      --data-dir "$DATA_DIR" \
+      --config "$SCRIPT_DIR/config.yaml" \
+      --hostname localhost \
+      --barrier-strategy passphrase \
+      --passphrase "$(< "$SECRETS_DIR/passphrase")" \
+      --credential-strategy barrier \
+      > "$SECRETS_DIR/init.log" 2>&1); then
+    echo "ERROR: quicbaasd init failed. Check $SECRETS_DIR/init.log"
+    exit 1
+  fi
+elif [ ! -s "$SECRETS_DIR/passphrase" ]; then
+  echo "ERROR: $DATA_DIR is initialised, but its passphrase is not in $SECRETS_DIR."
+  echo "Remove $DATA_DIR to start over."
+  exit 1
+fi
+
 # Start server from repo root so it finds the workflows/ directory.
+echo "Starting quicbaasd..."
 cd "$REPO_ROOT"
-$QUICBAASD start \
+"$QUICBAASD" start \
   --data-dir "$DATA_DIR" \
   --unix-socket "$SOCKET" \
-  --grpc-port 0 \
+  --grpc-port "$GRPC_PORT" \
   --http-port 0 \
   --config "$SCRIPT_DIR/config.yaml" \
   > "$SCRIPT_DIR/server.log" 2>&1 &
@@ -312,31 +379,48 @@ SERVER_PID=$!
 echo "Server PID: $SERVER_PID"
 echo "Server log: $SCRIPT_DIR/server.log"
 
-# Wait for server to be ready
-echo "Waiting for server to be ready..."
-WAIT=0
-MAX_WAIT=30
-while [ $WAIT -lt $MAX_WAIT ]; do
-  if qb orchestrator health > /dev/null 2>&1; then
-    echo "Server ready after ${WAIT}s"
-    break
-  fi
-  if ! kill -0 "$SERVER_PID" 2>/dev/null; then
-    echo "ERROR: Server exited unexpectedly. Check $SCRIPT_DIR/server.log"
-    tail -20 "$SCRIPT_DIR/server.log"
-    exit 1
-  fi
-  sleep 1
-  WAIT=$((WAIT + 1))
-done
+# wait_for <what> <command...>: repeat the command until it succeeds.
+MAX_WAIT=60
+wait_for() {
+  local what="$1" waited=0
+  shift
+  echo "Waiting for $what..."
+  until "$@" > /dev/null 2>&1; do
+    if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+      echo "ERROR: Server exited unexpectedly. Check $SCRIPT_DIR/server.log"
+      tail -20 "$SCRIPT_DIR/server.log"
+      exit 1
+    fi
+    if [ "$waited" -ge "$MAX_WAIT" ]; then
+      echo "ERROR: No $what within ${MAX_WAIT}s. Last 20 lines of $SCRIPT_DIR/server.log:"
+      tail -20 "$SCRIPT_DIR/server.log"
+      exit 1
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
 
-if [ $WAIT -ge $MAX_WAIT ]; then
-  echo "ERROR: Server failed to start within ${MAX_WAIT}s"
-  echo "Last 20 lines of server log:"
-  tail -20 "$SCRIPT_DIR/server.log"
-  exit 1
+# The server starts sealed and serves nothing else until it is unsealed.
+wait_for "the sealed server" qb_socket barrier status
+qb_socket barrier unseal --passphrase-stdin < "$SECRETS_DIR/passphrase"
+wait_for "the unsealed server" qb_admin orchestrator health
+
+# Orchestration belongs to a tenant, so the first run also makes one.
+if [ ! -s "$SECRETS_DIR/tenant-admin.crt" ]; then
+  echo "Making the tenant '$TENANT_ID'..."
+  (umask 077 && openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+    -subj "/CN=admin" \
+    -keyout "$SECRETS_DIR/tenant-admin.key" \
+    -out "$SECRETS_DIR/tenant-admin.csr" 2> /dev/null)
+  qb_admin iam tenant provision "$TENANT_ID" \
+    --isolation-type prefix \
+    --admin-csr "$SECRETS_DIR/tenant-admin.csr" \
+    --admin-cert-out "$SECRETS_DIR/tenant-admin.crt"
 fi
 
+echo "Server health:"
+qb orchestrator health
 echo ""
 
 # Show available backends
@@ -346,7 +430,6 @@ echo ""
 
 # Load workflow
 echo "Loading workflow..."
-WORKFLOW_NAME="tictactoe-${GPU_PROFILE}"
 cd "$REPO_ROOT"
 qb orchestrator workflow show "$WORKFLOW_NAME"
 echo ""
@@ -359,37 +442,45 @@ echo "Press Ctrl+C to cancel and stop server"
 echo ""
 
 # The CLI handles event streaming and display via --verbosity.
-qb --timeout 45m orchestrator run \
+# The workflow names the backend and the model of each agent, so the command
+# gets neither. --timeout is the limit of one request; the workflow names the
+# same limit for the whole job.
+JOB_STATUS=0
+qb --timeout "$TOTAL_TIMEOUT" orchestrator run \
   "Create a tic-tac-toe game in JavaScript with HTML/CSS frontend, game logic, win detection, and a simple AI opponent" \
   --workflow "$WORKFLOW_NAME" \
   --workflow-file "$GENERATED_WORKFLOW" \
-  --backend ollama \
-  --model "$OLLAMA_MODEL" \
-  --project tictactoe \
   --poll-interval 5s \
-  --verbosity debug || true
+  --verbosity debug || JOB_STATUS=$?
 
 echo ""
-echo "=== Job finished ==="
+if [ "$JOB_STATUS" -eq 0 ]; then
+  echo "=== Job finished ==="
+else
+  echo "=== Job failed (exit code $JOB_STATUS) ==="
+fi
 echo ""
 
-# Show full audit trail
+# Show full audit trail. A search that finds nothing does not end the script.
 echo "=== Orchestration Audit Trail ==="
-grep "orchestration: \[" "$SCRIPT_DIR/server.log" 2>/dev/null | sed 's/.*orchestration: \[/  [/' | sed 's/","component.*//'
+{ grep "orchestration: \[" "$SCRIPT_DIR/server.log" 2>/dev/null || true; } | sed 's/.*orchestration: \[/  [/' | sed 's/","component.*//'
 echo ""
 
 # Show errors/warnings
-ERRORS=$(grep "WARN" "$SCRIPT_DIR/server.log" 2>/dev/null | grep -v "TLS.*SNI" | sed 's/.*"msg":"/  /' | sed 's/","component.*//')
+ERRORS=$({ grep "WARN" "$SCRIPT_DIR/server.log" 2>/dev/null || true; } | { grep -v "TLS.*SNI" || true; } | sed 's/.*"msg":"/  /' | sed 's/","component.*//')
 if [ -n "$ERRORS" ]; then
   echo "=== Warnings ==="
   echo "$ERRORS"
   echo ""
 fi
 
-# Show generated files
+# Show the first generated files. sed reads the whole list, so find is never cut off.
 if [ -d "$WORKSPACE_PATH" ] && [ "$(ls -A "$WORKSPACE_PATH" 2>/dev/null)" ]; then
   echo "=== Generated files in $WORKSPACE_PATH ==="
-  find "$WORKSPACE_PATH" -type f -printf "  %p (%s bytes)\n" | head -20
+  find "$WORKSPACE_PATH" -type f -printf "  %p (%s bytes)\n" | sed -n '1,20p'
 else
   echo "No output files generated in $WORKSPACE_PATH"
 fi
+
+# The script ends with the exit code of the job.
+exit "$JOB_STATUS"

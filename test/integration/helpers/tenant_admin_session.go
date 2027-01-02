@@ -56,6 +56,21 @@ func newTenantAdminSession(baseURL string, tenant *ProvisionedTenant, login tena
 	}
 }
 
+// NewProvisionedTenantAdminSession is NewTenantAdminSession that starts with
+// the bearer ProvisionTenant logged in for, so it logs in only when that
+// bearer nears expiry: every login is a replicated write. The session shares
+// that bearer with every other holder of tenant.AdminBearer, so a caller that
+// logs it out uses NewTenantAdminSession.
+func NewProvisionedTenantAdminSession(baseURL string, tenant *ProvisionedTenant) *TenantAdminSession {
+	return newProvisionedTenantAdminSession(baseURL, tenant, LoginWithCertSession, time.Now)
+}
+
+func newProvisionedTenantAdminSession(baseURL string, tenant *ProvisionedTenant, login tenantAdminLogin, now func() time.Time) *TenantAdminSession {
+	session := newTenantAdminSession(baseURL, tenant, login, now)
+	session.token = pivCachedToken{Bearer: tenant.AdminBearer, ExpiresAt: tenant.AdminBearerExpiresAt}
+	return session
+}
+
 // Tenant is the provisioned tenant and its admin credential.
 func (s *TenantAdminSession) Tenant() *ProvisionedTenant { return s.tenant }
 
@@ -72,7 +87,7 @@ func (s *TenantAdminSession) BearerSession(ctx context.Context) (string, time.Ti
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.token.Bearer != "" && s.now().Before(s.token.ExpiresAt) {
+	if pivCachedTokenUsable(s.token, s.now()) {
 		return s.token.Bearer, s.token.ExpiresAt, nil
 	}
 

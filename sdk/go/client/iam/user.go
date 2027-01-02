@@ -15,6 +15,7 @@ package iam
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -511,6 +512,12 @@ func (c *userClient) GetByEmail(ctx context.Context, tenantID, email string) (*U
 		return nil, errors.NewInvalidInput("iam.user.GetByEmail", "email is required")
 	}
 
+	// A server may route an identifier without "@" to a user-ID lookup, so
+	// a non-email is refused here, on every transport.
+	if !strings.Contains(email, "@") {
+		return nil, errors.NewInvalidInput("iam.user.GetByEmail", "email must contain @")
+	}
+
 	if ctx == nil {
 		return nil, errors.NewInvalidInput("iam.user.GetByEmail", "context is required")
 	}
@@ -714,6 +721,9 @@ func (c *userClient) List(ctx context.Context, tenantID string, req *ListUsersRe
 			}
 			if v, ok := pagination["next_page_token"].(string); ok {
 				result.Pagination.NextPageToken = v
+			}
+			if v, ok := pagination["has_more"].(bool); ok {
+				result.Pagination.HasMore = v
 			}
 		}
 	}

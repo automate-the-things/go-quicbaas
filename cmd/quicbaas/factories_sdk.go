@@ -81,6 +81,9 @@ func (c *sdkCryptoClient) KMSSign(ctx context.Context, req *service.SignRequest)
 	if !ok {
 		return nil, sdkerrors.NewInternal("sdkCryptoClient.KMSSign", "unexpected response type")
 	}
+	if err := checkPSSReply("sdkCryptoClient.KMSSign", req, result); err != nil {
+		return nil, err
+	}
 	return result, nil
 }
 
@@ -779,6 +782,21 @@ func (c *sdkOrchestratorClient) DecomposeTask(ctx context.Context, req *orchestr
 	return c.sdk.Orchestrator().DecomposeTask(ctx, req)
 }
 
+// CreateWorkflow registers a workflow definition for the tenant.
+func (c *sdkOrchestratorClient) CreateWorkflow(ctx context.Context, req *orchestratorSDK.CreateWorkflowRequest) (*orchestratorSDK.WorkflowDefinition, error) {
+	return c.sdk.Orchestrator().CreateWorkflow(ctx, req)
+}
+
+// UpdateWorkflow replaces the tenant's workflow definition of the same name.
+func (c *sdkOrchestratorClient) UpdateWorkflow(ctx context.Context, req *orchestratorSDK.UpdateWorkflowRequest) (*orchestratorSDK.WorkflowDefinition, error) {
+	return c.sdk.Orchestrator().UpdateWorkflow(ctx, req)
+}
+
+// GetWorkflow returns the tenant's workflow definition of the given name.
+func (c *sdkOrchestratorClient) GetWorkflow(ctx context.Context, req *orchestratorSDK.GetWorkflowRequest) (*orchestratorSDK.WorkflowDefinition, error) {
+	return c.sdk.Orchestrator().GetWorkflow(ctx, req)
+}
+
 // StartJob starts an autonomous orchestration job.
 func (c *sdkOrchestratorClient) StartJob(ctx context.Context, req *orchestratorSDK.StartJobRequest) (*orchestratorSDK.StartJobResponse, error) {
 	return c.sdk.Orchestrator().StartJob(ctx, req)
@@ -833,6 +851,57 @@ func (c *sdkOrchestratorClient) InferenceStream(ctx context.Context, req *orches
 }
 
 // Close closes the underlying SDK client.
+// The fleet placement verbs (go-quicbaas#1681), the fleetPlacementClient
+// surface the fleet placement commands assert.
+
+func (c *sdkOrchestratorClient) DeclareFleetPlacementSpec(ctx context.Context, req *orchestratorSDK.DeclareFleetPlacementSpecRequest) (*orchestratorSDK.FleetPlacementSpec, error) {
+	return c.sdk.Orchestrator().DeclareFleetPlacementSpec(ctx, req)
+}
+
+func (c *sdkOrchestratorClient) GetFleetPlacementSpec(ctx context.Context, req *orchestratorSDK.FleetPlacementSpecRequest) (*orchestratorSDK.FleetPlacementSpec, error) {
+	return c.sdk.Orchestrator().GetFleetPlacementSpec(ctx, req)
+}
+
+func (c *sdkOrchestratorClient) ListFleetPlacementSpecs(ctx context.Context, req *orchestratorSDK.ListFleetPlacementSpecsRequest) (*orchestratorSDK.ListFleetPlacementSpecsResponse, error) {
+	return c.sdk.Orchestrator().ListFleetPlacementSpecs(ctx, req)
+}
+
+func (c *sdkOrchestratorClient) WithdrawFleetPlacementSpec(ctx context.Context, req *orchestratorSDK.FleetPlacementSpecRequest) (*orchestratorSDK.WithdrawFleetPlacementSpecResponse, error) {
+	return c.sdk.Orchestrator().WithdrawFleetPlacementSpec(ctx, req)
+}
+
+func (c *sdkOrchestratorClient) GetFleetPlacementDrift(ctx context.Context, req *orchestratorSDK.FleetPlacementSpecRequest) (*orchestratorSDK.FleetPlacementDrift, error) {
+	return c.sdk.Orchestrator().GetFleetPlacementDrift(ctx, req)
+}
+
+func (c *sdkOrchestratorClient) ListFleetPlacementConsents(ctx context.Context, req *orchestratorSDK.ListFleetPlacementConsentsRequest) (*orchestratorSDK.ListFleetPlacementConsentsResponse, error) {
+	return c.sdk.Orchestrator().ListFleetPlacementConsents(ctx, req)
+}
+
+func (c *sdkOrchestratorClient) ListFleetPlacementActuations(ctx context.Context, req *orchestratorSDK.ListFleetPlacementActuationsRequest) (*orchestratorSDK.ListFleetPlacementActuationsResponse, error) {
+	return c.sdk.Orchestrator().ListFleetPlacementActuations(ctx, req)
+}
+
+func (c *sdkOrchestratorClient) AnswerFleetPlacementConsent(ctx context.Context, req *orchestratorSDK.AnswerFleetPlacementConsentRequest) (*orchestratorSDK.FleetPlacementConsentRequest, error) {
+	return c.sdk.Orchestrator().AnswerFleetPlacementConsent(ctx, req)
+}
+
+func (c *sdkOrchestratorClient) DeclareFleetNode(ctx context.Context, req *orchestratorSDK.DeclareFleetNodeRequest) (*orchestratorSDK.FleetNodeDeclaration, error) {
+	return c.sdk.Orchestrator().DeclareFleetNode(ctx, req)
+}
+
+func (c *sdkOrchestratorClient) GetFleetNodeDeclaration(ctx context.Context, req *orchestratorSDK.GetFleetNodeDeclarationRequest) (*orchestratorSDK.FleetNodeDeclaration, error) {
+	return c.sdk.Orchestrator().GetFleetNodeDeclaration(ctx, req)
+}
+
+func (c *sdkOrchestratorClient) ListFleetNodeDeclarations(ctx context.Context, req *orchestratorSDK.ListFleetNodeDeclarationsRequest) (*orchestratorSDK.ListFleetNodeDeclarationsResponse, error) {
+	return c.sdk.Orchestrator().ListFleetNodeDeclarations(ctx, req)
+}
+
+func (c *sdkOrchestratorClient) DeleteFleetNodeDeclaration(ctx context.Context, req *orchestratorSDK.DeleteFleetNodeDeclarationRequest) (*orchestratorSDK.DeleteFleetNodeDeclarationResponse, error) {
+	return c.sdk.Orchestrator().DeleteFleetNodeDeclaration(ctx, req)
+}
+
 func (c *sdkOrchestratorClient) GetCostSettings(ctx context.Context, req *orchestratorSDK.GetCostSettingsRequest) (*orchestratorSDK.CostSettings, error) {
 	return c.sdk.Orchestrator().GetCostSettings(ctx, req)
 }
@@ -856,7 +925,7 @@ func (c *sdkOrchestratorClient) Close() error {
 // sdkOperationsClient implements the OperationsClient interface using the
 // SDK transport. Every method delegates to sdk.Operations(), which routes
 // the request through the active transport (rest / grpc / quic / mcp /
-// unix / embedded) so the migrate / node / upgrade verbs are no longer
+// unix / embedded) so the node / upgrade verbs are no longer
 // pinned to a hardcoded gRPC connection.
 type sdkOperationsClient struct {
 	sdk quicbaas.Client

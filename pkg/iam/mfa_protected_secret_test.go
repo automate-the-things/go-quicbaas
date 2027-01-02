@@ -15,6 +15,7 @@ package iam
 
 import (
 	"context"
+	"crypto/fips140"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +50,7 @@ func newProtectedSecretTestManager(t *testing.T) *DefaultMFAManager {
 // right size, and an authenticator built on that key derives exactly the code
 // an authenticator app derives from the same base32 text.
 func TestProtectedSharedSecretDecodesIntoEnclave(t *testing.T) {
+	t.Parallel()
 	key, err := protectedSharedSecret("test.protected", testTOTPSecret)
 	require.NoError(t, err)
 	require.NotNil(t, key)
@@ -57,7 +59,7 @@ func TestProtectedSharedSecretDecodesIntoEnclave(t *testing.T) {
 	// enclave, not stored as its encoded text.
 	assert.Equal(t, 20, key.Size())
 
-	algorithm, err := convertAlgorithm("test.protected", MFAAlgorithmSHA1)
+	algorithm, err := convertAlgorithm("test.protected", wantDefaultMFAAlgorithm())
 	require.NoError(t, err)
 
 	auth, err := otp.NewAuthenticator(otp.Config{
@@ -84,7 +86,7 @@ func TestProtectedSharedSecretDecodesIntoEnclave(t *testing.T) {
 	fromApp := totpCodesForBracket(t, testTOTPSecret, MFAConfig{
 		Digits:    6,
 		Period:    30,
-		Algorithm: MFAAlgorithmSHA1,
+		Algorithm: wantDefaultMFAAlgorithm(),
 	}, before, after)
 	assert.Contains(t, fromApp, fromEnclave,
 		"the sealed key must derive the same code the enrolled authenticator app shows")
@@ -108,7 +110,8 @@ func TestProtectedSharedSecretDecodesIntoEnclave(t *testing.T) {
 // later in the next step fails while nothing is wrong. The third assertion is
 // the other half, that bracketing does not degrade into accepting anything.
 func TestTOTPCodesForBracketCoversATimeStepBoundary(t *testing.T) {
-	config := MFAConfig{Digits: 6, Period: 30, Algorithm: MFAAlgorithmSHA1}
+	t.Parallel()
+	config := MFAConfig{Digits: 6, Period: 30, Algorithm: wantDefaultMFAAlgorithm()}
 
 	// 1700000010 is a multiple of 30, so it is exactly a step boundary.
 	boundary := time.Unix(1700000010, 0).UTC()
@@ -136,6 +139,7 @@ func TestTOTPCodesForBracketCoversATimeStepBoundary(t *testing.T) {
 // protectedSharedSecret: a stored value that is not base32 is reported as a
 // typed IAM error tagged with the operation, not silently turned into a key.
 func TestProtectedSharedSecretRejectsMalformedSecret(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		secret string
@@ -148,6 +152,7 @@ func TestProtectedSharedSecretRejectsMalformedSecret(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			key, err := protectedSharedSecret("iam.mfa.verify", tc.secret)
 			require.Error(t, err)
 			assert.Nil(t, key)
@@ -185,8 +190,10 @@ var truncatedBase32Tails = []struct {
 // A remainder of 1, 3 or 6 is not a recoverable encoding, it is a corrupt
 // stored value, so it is refused rather than normalised.
 func TestProtectedSharedSecretRejectsTruncatedBase32Tail(t *testing.T) {
+	t.Parallel()
 	for _, tc := range truncatedBase32Tails {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			malformed := testTOTPSecret + tc.tail
 			require.Contains(t, []int{1, 3, 6}, len(malformed)%8,
 				"the test input must actually end in an incomplete group")
@@ -210,17 +217,19 @@ func TestProtectedSharedSecretRejectsTruncatedBase32Tail(t *testing.T) {
 // identical to the real one, so before the length check this code verified
 // successfully against a secret nobody enrolled.
 func TestVerifyCodeRejectsStoredSecretWithTruncatedBase32Tail(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	for _, tc := range truncatedBase32Tails {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			m := newProtectedSecretTestManager(t)
 			stored := &MFASecret{
 				ID:          uuid.New().String(),
 				UserID:      40050,
 				TenantID:    "tenant-truncated",
 				Secret:      testTOTPSecret + tc.tail,
-				Algorithm:   MFAAlgorithmSHA1,
+				Algorithm:   wantDefaultMFAAlgorithm(),
 				Digits:      6,
 				Period:      30,
 				Issuer:      "QuicBaaS",
@@ -257,7 +266,7 @@ func storeCorruptSecretWithChallenge(t *testing.T, m *DefaultMFAManager, stored 
 		UserID:      40003,
 		TenantID:    "tenant-corrupt",
 		Secret:      stored,
-		Algorithm:   MFAAlgorithmSHA1,
+		Algorithm:   wantDefaultMFAAlgorithm(),
 		Digits:      6,
 		Period:      30,
 		Issuer:      "QuicBaaS",
@@ -280,6 +289,7 @@ func storeCorruptSecretWithChallenge(t *testing.T, m *DefaultMFAManager, stored 
 // attempts spent. The operator saw a bad login, the user was rate-limited for
 // a fault that was not theirs, and the corrupt enrollment stayed invisible.
 func TestVerifyChallengeSurfacesCorruptSecret(t *testing.T) {
+	t.Parallel()
 	// Every way a stored secret fails to become a key, not only the incomplete
 	// terminal group. The length case is the one the decoder does not report;
 	// the rest are what it does report, and they were falling through to the
@@ -300,6 +310,7 @@ func TestVerifyChallengeSurfacesCorruptSecret(t *testing.T) {
 
 	for _, tc := range corruptions {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := context.Background()
 			m := newProtectedSecretTestManager(t)
 			challenge := storeCorruptSecretWithChallenge(t, m, tc.stored)
@@ -333,6 +344,7 @@ func TestVerifyChallengeSurfacesCorruptSecret(t *testing.T) {
 // reported that the stored TOTP secret was unusable. The guard was defeated at
 // exactly the layer that matters.
 func TestVerifyChallengeDoesNotHideCorruptSecretBehindBackupCode(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m := newProtectedSecretTestManager(t)
 
@@ -340,7 +352,7 @@ func TestVerifyChallengeDoesNotHideCorruptSecretBehindBackupCode(t *testing.T) {
 	// corrupt the stored secret underneath them.
 	require.NoError(t, m.storage.SaveSecret(ctx, &MFASecret{
 		ID: uuid.New().String(), UserID: 40003, TenantID: "tenant-corrupt",
-		Secret: testTOTPSecret, Algorithm: MFAAlgorithmSHA1, Digits: 6, Period: 30,
+		Secret: testTOTPSecret, Algorithm: wantDefaultMFAAlgorithm(), Digits: 6, Period: 30,
 		Issuer: "QuicBaaS", AccountName: "corrupt@example.com", Verified: true, Created: time.Now(),
 	}))
 	codes, err := m.GenerateBackupCodes(ctx, 40003, "tenant-corrupt")
@@ -392,9 +404,15 @@ func TestVerifyChallengeKeepsBackupRecoveryForDisallowedAlgorithm(t *testing.T) 
 	// enrollment already in place — the migration case, not a fresh enrollment.
 	// Derived while SHA-1 is still allowed, because the generator applies the
 	// same policy and would refuse to produce it afterwards.
-	totpCode := generateValidTOTPCode(t, testTOTPSecret, MFAConfig{
-		Digits: 6, Period: 30, Algorithm: MFAAlgorithmSHA1,
-	})
+	// Under FIPS 140-only mode the generator already refuses SHA-1, and
+	// VerifyCode rejects the algorithm before it compares any code, so any
+	// well-formed 6-digit code exercises the same path there.
+	totpCode := "000000"
+	if !fips140.Enabled() {
+		totpCode = generateValidTOTPCode(t, testTOTPSecret, MFAConfig{
+			Digits: 6, Period: 30, Algorithm: MFAAlgorithmSHA1,
+		})
+	}
 
 	forceFIPSPolicy(t)
 
@@ -426,12 +444,13 @@ func TestVerifyChallengeKeepsBackupRecoveryForDisallowedAlgorithm(t *testing.T) 
 // a code that was correct a moment earlier rather than falling back to some
 // other copy of the secret.
 func TestDestroyedSharedSecretFailsClosed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	key, err := protectedSharedSecret("test.protected", testTOTPSecret)
 	require.NoError(t, err)
 
-	algorithm, err := convertAlgorithm("test.protected", MFAAlgorithmSHA1)
+	algorithm, err := convertAlgorithm("test.protected", wantDefaultMFAAlgorithm())
 	require.NoError(t, err)
 
 	auth, err := otp.NewAuthenticator(otp.Config{
@@ -446,7 +465,7 @@ func TestDestroyedSharedSecretFailsClosed(t *testing.T) {
 	code := generateValidTOTPCode(t, testTOTPSecret, MFAConfig{
 		Digits:    6,
 		Period:    30,
-		Algorithm: MFAAlgorithmSHA1,
+		Algorithm: wantDefaultMFAAlgorithm(),
 	})
 	submitted, err := enclave.NewMemoryEnclaveFromString(code)
 	require.NoError(t, err)
@@ -465,10 +484,11 @@ func TestDestroyedSharedSecretFailsClosed(t *testing.T) {
 // verifies, a wrong code is ErrMFACodeInvalid, and a corrupt stored secret is
 // a typed malformed-secret fault rather than a wrong code.
 func TestCheckTOTPCode(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m := newProtectedSecretTestManager(t)
-	provisioned := mfaProvisioningParams{Algorithm: MFAAlgorithmSHA1, Digits: 6, Period: 30}
-	config := MFAConfig{Algorithm: MFAAlgorithmSHA1, Digits: 6, Period: 30}
+	provisioned := mfaProvisioningParams{Algorithm: wantDefaultMFAAlgorithm(), Digits: 6, Period: 30}
+	config := MFAConfig{Algorithm: wantDefaultMFAAlgorithm(), Digits: 6, Period: 30}
 
 	code := generateValidTOTPCode(t, testTOTPSecret, config)
 	require.NoError(t, m.checkTOTPCode(ctx, "test.check", testTOTPSecret, code, provisioned))
@@ -491,6 +511,7 @@ func TestCheckTOTPCode(t *testing.T) {
 // string — and the code is derived by the authenticator app's implementation.
 // A user enrolled the old way must keep authenticating.
 func TestVerifyCodeAcceptsSecretEnrolledBeforeProtectedMemory(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m := newProtectedSecretTestManager(t)
 
@@ -499,7 +520,7 @@ func TestVerifyCodeAcceptsSecretEnrolledBeforeProtectedMemory(t *testing.T) {
 		UserID:      40002,
 		TenantID:    "tenant-legacy",
 		Secret:      testTOTPSecret,
-		Algorithm:   MFAAlgorithmSHA1,
+		Algorithm:   wantDefaultMFAAlgorithm(),
 		Digits:      6,
 		Period:      30,
 		Issuer:      "QuicBaaS",
@@ -539,6 +560,7 @@ func TestVerifyCodeAcceptsSecretEnrolledBeforeProtectedMemory(t *testing.T) {
 // into the provisioning URI the user scans, and the code their app derives
 // from it completes enrollment and then authenticates.
 func TestCompleteEnrollmentAcceptsCodeFromProvisionedSecret(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m := newProtectedSecretTestManager(t)
 
@@ -564,6 +586,7 @@ func TestCompleteEnrollmentAcceptsCodeFromProvisionedSecret(t *testing.T) {
 // refused and consumes an attempt, so the enclave is not accepting any code
 // that merely parses.
 func TestCompleteEnrollmentRejectsCodeFromAnotherSecret(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m := newProtectedSecretTestManager(t)
 
@@ -584,6 +607,7 @@ func TestCompleteEnrollmentRejectsCodeFromAnotherSecret(t *testing.T) {
 // IAM error naming the verify operation, rather than being handed to the OTP
 // library as a string.
 func TestVerifyCodeRejectsCorruptStoredSecret(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m := newProtectedSecretTestManager(t)
 
@@ -592,7 +616,7 @@ func TestVerifyCodeRejectsCorruptStoredSecret(t *testing.T) {
 		UserID:    40003,
 		TenantID:  "tenant-corrupt",
 		Secret:    "not a base32 secret!!",
-		Algorithm: MFAAlgorithmSHA1,
+		Algorithm: wantDefaultMFAAlgorithm(),
 		Digits:    6,
 		Period:    30,
 		Issuer:    "QuicBaaS",

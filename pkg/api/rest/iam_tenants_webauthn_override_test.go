@@ -28,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
@@ -67,7 +68,7 @@ func putTenant(handler *IAMHandler, tenantID, body string) *httptest.ResponseRec
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("tenant_id", tenantID)
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/"+tenantID, strings.NewReader(body))
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+	req = req.WithContext(context.WithValue(tenantctx.WithTenant(req.Context(), tenantID), chi.RouteCtxKey, rctx))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	handler.UpdateTenant(w, req)
@@ -118,6 +119,54 @@ func TestUpdateTenant_StoresAValidWebAuthnOverride(t *testing.T) {
 	require.NotNil(t, stored.Settings.WebAuthn)
 	assert.Equal(t, "acme.example.com", stored.Settings.WebAuthn.RPID)
 	assert.Equal(t, []string{"https://acme.example.com"}, stored.Settings.WebAuthn.RPOrigins)
+}
+
+// TestUpdateTenant_NullClearsTheWebAuthnOverride proves an explicit null
+// clears the override and that an update that does not name it keeps it.
+func TestUpdateTenant_NullClearsTheWebAuthnOverride(t *testing.T) {
+	handler, tenants := newRealTenantManagerHandler(t)
+	stored := func(body string) iam.TenantSettings {
+		w := putTenant(handler, "acme", body)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		tenant, err := tenants.GetTenant(context.Background(), "acme")
+		require.NoError(t, err)
+		return tenant.Settings
+	}
+
+	require.NotNil(t, stored(`{"settings":{"webauthn":{"rp_id":"acme.example.com"}}}`).WebAuthn)
+	kept := stored(`{"settings":{"max_users":7}}`)
+	require.NotNil(t, kept.WebAuthn)
+	assert.Equal(t, "acme.example.com", kept.WebAuthn.RPID)
+	cleared := stored(`{"settings":{"webauthn":null}}`)
+	assert.Nil(t, cleared.WebAuthn)
+	assert.Equal(t, 7, cleared.MaxUsers)
+}
+
+// TestUpdateTenant_KeepsTheSettingsItDoesNotName proves an update of one
+// setting keeps the others, and that a present 0 is applied.
+func TestUpdateTenant_KeepsTheSettingsItDoesNotName(t *testing.T) {
+	handler, tenants := newRealTenantManagerHandler(t)
+	ctx := context.Background()
+
+	for _, body := range []string{
+		`{"settings":{"max_users":42,"mfa_required":true}}`,
+		`{"settings":{"authz_mode":"rbac"}}`,
+	} {
+		w := putTenant(handler, "acme", body)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	}
+	stored, err := tenants.GetTenant(ctx, "acme")
+	require.NoError(t, err)
+	assert.Equal(t, 42, stored.Settings.MaxUsers)
+	assert.True(t, stored.Settings.MFARequired)
+	assert.Equal(t, "rbac", stored.Settings.AuthzMode)
+
+	w := putTenant(handler, "acme", `{"settings":{"max_users":0}}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	stored, err = tenants.GetTenant(ctx, "acme")
+	require.NoError(t, err)
+	assert.Zero(t, stored.Settings.MaxUsers)
+	assert.Equal(t, "rbac", stored.Settings.AuthzMode)
 }
 
 // TestUpdateTenant_StoresDisplayNameInSettings proves a display_name update

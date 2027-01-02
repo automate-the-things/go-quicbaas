@@ -562,7 +562,7 @@ func TestCreateSessionDeviceInfoVariationsFinal(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		// Will fail at session manager check, but validates JSON parsing
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
@@ -580,7 +580,7 @@ func TestCreateSessionDeviceInfoVariationsFinal(t *testing.T) {
 		body := `{
 			"token_hash": "abc123",
 			"mfa_verified": true,
-			"ip_address": "192.168.1.1",
+			"ip_address": "192.0.2.1",
 			"user_agent": "TestAgent/1.0",
 			"device_info": {
 				"id": "device-001",
@@ -596,7 +596,7 @@ func TestCreateSessionDeviceInfoVariationsFinal(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})
@@ -619,7 +619,7 @@ func TestCreateSessionDeviceInfoVariationsFinal(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		// Should continue with default expiration
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
@@ -643,7 +643,7 @@ func TestCreateSessionDeviceInfoVariationsFinal(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})
@@ -668,7 +668,7 @@ func TestCreateSessionDeviceInfoVariationsFinal(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})
@@ -694,7 +694,7 @@ func TestCreateSessionDeviceInfoVariationsFinal(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})

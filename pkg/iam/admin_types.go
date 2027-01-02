@@ -14,6 +14,8 @@
 package iam
 
 import (
+	"maps"
+	"slices"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -113,7 +115,7 @@ const (
 	// Audit permissions.
 	PermAuditRead   AdminPermission = "audit:read"
 	PermAuditExport AdminPermission = "audit:export"
-	PermAuditDelete AdminPermission = "audit:delete"
+	PermAuditDelete AdminPermission = "audit_events:delete"
 
 	// Session permissions.
 	PermSessionRead   AdminPermission = "session:read"
@@ -135,6 +137,31 @@ const (
 	PermAgentCacheWrite AdminPermission = "agent:cache:write"
 	PermAgentAdmin      AdminPermission = "agent:admin"
 )
+
+// legacyAdminPermissionNames maps a permission to the older names it was
+// stored under before a rename. These older names are matched for denials
+// only: a stored denial under an old name still denies, and an old name in
+// granted permissions never grants the renamed permission.
+var legacyAdminPermissionNames = map[AdminPermission][]AdminPermission{
+	PermAuditDelete: {"audit:delete"},
+}
+
+// permissionDenied reports whether denied holds perm, or one of the older
+// names perm was stored under before a rename.
+func permissionDenied(denied []AdminPermission, perm AdminPermission) bool {
+	legacy := legacyAdminPermissionNames[perm]
+	for _, d := range denied {
+		if d == perm {
+			return true
+		}
+		for _, old := range legacy {
+			if d == old {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // AdminAssignment represents a user's administrative assignment.
 type AdminAssignment struct {
@@ -185,6 +212,63 @@ type AdminAssignment struct {
 
 	// Metadata contains additional context.
 	Metadata map[string]string `json:"metadata,omitempty" yaml:"metadata,omitempty"`
+
+	// DeletedAt, when set, makes the record a revocation marker: the
+	// assignment was deleted, and the marker stays in its place so a copy
+	// of it left in a tenant's store never grants again. The AdminManager
+	// answers a marker as a missing assignment.
+	DeletedAt *time.Time `json:"deleted_at,omitempty" yaml:"deleted_at,omitempty"`
+
+	// DeletePending is set on a revocation marker while part of the delete
+	// (its audit outcome, a tenant copy) is unfinished: deleting the
+	// assignment again finishes it.
+	DeletePending bool `json:"delete_pending,omitempty" yaml:"delete_pending,omitempty"`
+}
+
+// clone returns a copy of a that shares no storage with it.
+func (a *AdminAssignment) clone() *AdminAssignment {
+	c := *a
+	c.TenantIDs = slices.Clone(a.TenantIDs)
+	c.Permissions = slices.Clone(a.Permissions)
+	c.DeniedPermissions = slices.Clone(a.DeniedPermissions)
+	c.ResourceScopes = slices.Clone(a.ResourceScopes)
+	c.Metadata = maps.Clone(a.Metadata)
+	c.ExpiresAt = cloneTime(a.ExpiresAt)
+	c.LastUsedAt = cloneTime(a.LastUsedAt)
+	c.DeletedAt = cloneTime(a.DeletedAt)
+	return &c
+}
+
+func cloneTime(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	c := *t
+	return &c
+}
+
+// assignmentMatchesList reports whether a passes the filters of opts at now.
+// The tenant filter is CheckPermission's rule (assignmentMatchesTenant,
+// #357): it matches only assignments that name that tenant; empty TenantIDs
+// is system-tenant scope, so a tenant-filtered listing never surfaces
+// system-scope grants.
+func assignmentMatchesList(a *AdminAssignment, opts ListAdminAssignmentsOptions, now time.Time) bool {
+	if a.DeletedAt != nil && !opts.IncludeDeleted {
+		return false
+	}
+	if opts.UserID != 0 && a.UserID != opts.UserID {
+		return false
+	}
+	if opts.AdminRole != "" && a.AdminRole != opts.AdminRole {
+		return false
+	}
+	if !assignmentMatchesTenant(a, opts.TenantID) {
+		return false
+	}
+	if opts.ActiveOnly && (!a.Active || (a.ExpiresAt != nil && now.After(*a.ExpiresAt))) {
+		return false
+	}
+	return true
 }
 
 // ResourceScope defines a scope limitation for admin access.
@@ -303,6 +387,11 @@ type ListAdminAssignmentsOptions struct {
 	ActiveOnly bool      `json:"active_only,omitempty"`
 	Limit      int       `json:"limit,omitempty"`
 	Offset     int       `json:"offset,omitempty"`
+
+	// IncludeDeleted asks an AdminStorage for its revocation markers
+	// (AdminAssignment.DeletedAt) too. It is the AdminManager's own: no
+	// request carries it, and the manager never returns a marker.
+	IncludeDeleted bool `json:"-"`
 }
 
 // StartImpersonationOptions contains options for starting impersonation.

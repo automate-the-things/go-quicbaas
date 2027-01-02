@@ -134,21 +134,22 @@ func newCallbackHarness(t *testing.T, mappings []GroupRoleMapping, defaults []st
 	manager.now = func() time.Time { return now }
 
 	provider := &ExternalProvider{
-		ID:            "acme-okta",
-		TenantID:      "tenant-acme",
-		Name:          "okta",
-		Type:          ProviderTypeOIDC,
-		Enabled:       true,
-		ClientID:      clientID,
-		ClientSecret:  "secret",
-		IssuerURL:     idp.issuer(),
-		AuthURL:       idp.issuer() + "/authorize",
-		TokenURL:      idp.issuer() + "/token",
-		JWKSURL:       idp.issuer() + "/jwks",
-		Scopes:        []string{"openid", "email", "profile", "groups"},
-		AutoProvision: true,
-		AllowLinking:  true,
-		DefaultRoles:  defaults,
+		ID:                  "acme-okta",
+		TenantID:            "tenant-acme",
+		Name:                "okta",
+		Type:                ProviderTypeOIDC,
+		Enabled:             true,
+		ClientID:            clientID,
+		ClientSecret:        "secret",
+		IssuerURL:           idp.issuer(),
+		AuthURL:             idp.issuer() + "/authorize",
+		TokenURL:            idp.issuer() + "/token",
+		JWKSURL:             idp.issuer() + "/jwks",
+		Scopes:              []string{"openid", "email", "profile", "groups"},
+		AutoProvision:       true,
+		AllowLinking:        true,
+		AllowedEmailDomains: []string{"acme.com"},
+		DefaultRoles:        defaults,
 		ClaimMappings: &ClaimMappings{
 			Subject:           "sub",
 			Email:             "email",
@@ -215,6 +216,7 @@ func (h *callbackHarness) begin(t *testing.T) (stateToken, nonce string) {
 }
 
 func TestHandleCallback_ForgedIDTokenRejected(t *testing.T) {
+	t.Parallel()
 	h := newCallbackHarness(t, []GroupRoleMapping{{Group: "Acme Administrators", RoleID: "role-admin"}}, nil)
 	stateToken, nonce := h.begin(t)
 
@@ -235,6 +237,7 @@ func TestHandleCallback_ForgedIDTokenRejected(t *testing.T) {
 }
 
 func TestHandleCallback_NonceMismatchRejected(t *testing.T) {
+	t.Parallel()
 	h := newCallbackHarness(t, nil, []string{"role-default"})
 	stateToken, _ := h.begin(t)
 
@@ -250,6 +253,7 @@ func TestHandleCallback_NonceMismatchRejected(t *testing.T) {
 }
 
 func TestHandleCallback_ValidTokenJITWithMappedRoles(t *testing.T) {
+	t.Parallel()
 	h := newCallbackHarness(t, []GroupRoleMapping{
 		{Group: "Acme Administrators", RoleID: "role-admin"},
 		{Group: "Acme Auditors", RoleID: "role-auditor"},
@@ -278,6 +282,7 @@ func TestHandleCallback_ValidTokenJITWithMappedRoles(t *testing.T) {
 }
 
 func TestHandleCallback_FailClosedNoGroupMatch(t *testing.T) {
+	t.Parallel()
 	h := newCallbackHarness(t, []GroupRoleMapping{
 		{Group: "Acme Administrators", RoleID: "role-admin"},
 	}, []string{"role-default"})
@@ -300,6 +305,7 @@ func TestHandleCallback_FailClosedNoGroupMatch(t *testing.T) {
 }
 
 func TestHandleCallback_DefaultRolesFallback(t *testing.T) {
+	t.Parallel()
 	h := newCallbackHarness(t, nil, []string{"role-default"})
 	stateToken, nonce := h.begin(t)
 
@@ -321,6 +327,7 @@ func TestHandleCallback_DefaultRolesFallback(t *testing.T) {
 }
 
 func TestHandleCallback_ReSyncRolesOnRepeatLogin(t *testing.T) {
+	t.Parallel()
 	mappings := []GroupRoleMapping{
 		{Group: "Acme Administrators", RoleID: "role-admin"},
 		{Group: "Acme Auditors", RoleID: "role-auditor"},

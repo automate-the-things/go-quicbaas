@@ -1,43 +1,26 @@
-# QuicBaaS Integration Test Runner Dockerfile
-# Runs the integration test binary with the cluster.
-#
-# Build model: first-party dependencies resolve from Gitea as tagged modules,
-# exactly as they do for `go build` on a developer machine and in every other
-# job (dependency-resolution.md §1). go.mod is the single source of truth.
-#
-# Until 2026-08-14 this image instead copied nine sibling repos out of a
-# `workspace` named build context (`../../..` on the host) and generated a
-# go.work inside the image. That model was abolished by §2, could not work on
-# a CI runner -- where the parent directory holds no siblings, so the build
-# died on `COPY --from=workspace go-xkms: "/go-xkms": not found` -- and had
-# rotted unnoticed: the generated file pinned go-codec v1.3.0, listed go-frost
-# twice at two different versions, and the build then deleted go.sum and ran
-# with GOSUMDB=off GOFLAGS=-insecure, which is not a defensible way to build a
-# security product.
-#
-# What the suite tests is unchanged. Only module resolution moved.
+# QuicBaaS integration test runner image.
 
 ARG BUILD_TAGS="local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio"
 
-# ============================================================================
-# Stage 1: Build the server binary
-# ============================================================================
-FROM golang:1.27.3-alpine AS builder
+# The Go build cache the builds below start from (#3481): empty here; the
+# Makefile passes IT_GOCACHE_DIR in its place as the `gocache` build context
+# (CI restores it from the hosted Go cache main saved). It holds compile
+# results only: every binary is built from this build's sources.
+FROM scratch AS gocache
+
+# Stage 1: build the server binary.
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 
 ARG BUILD_TAGS
 
-RUN apk add --no-cache git make bash ca-certificates
+RUN apk add --no-cache git make bash ca-certificates gcc musl-dev openssl-dev
 
 WORKDIR /workspace/go-quicbaas
 
 COPY go.mod go.sum ./
 COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
 
-# Gitea credentials arrive as a BuildKit secret, mounted on tmpfs for this RUN
-# alone and sourced rather than exported, so the token reaches neither a layer,
-# image metadata, nor a command line (dependency-resolution.md §6). The mount
-# is optional: on GitHub no secret is supplied and these modules resolve from
-# the public proxy once tags are mirrored.
+# Module credentials arrive as a BuildKit secret on tmpfs, sourced for this run only, so the token reaches no layer or command line.
 RUN --mount=type=secret,id=gomodauth \
     set -eu; \
     if [ -f /run/secrets/gomodauth ]; then set -a; . /run/secrets/gomodauth; set +a; fi; \
@@ -48,21 +31,35 @@ COPY . .
 # Remove any stale debug files
 RUN rm -f pkg/api/rest/debug_integration.go pkg/api/rest/debug_noop.go || true
 
-RUN CGO_ENABLED=0 GOOS=linux \
+# The Go build cache is a BuildKit cache mount, so a rebuild on the same
+# builder compiles only the packages whose inputs changed (#3002). It starts
+# from the gocache context, so a fresh builder does too (#3481).
+RUN --mount=type=cache,id=quicbaas-it-gobuild,target=/root/.cache/go-build \
+    --mount=type=bind,from=gocache,target=/tmp/gocache-seed \
+    cp -a /tmp/gocache-seed/. /root/.cache/go-build/ && \
+    CGO_ENABLED=0 GOOS=linux \
     go build -tags "${BUILD_TAGS}" -buildvcs=false -ldflags "-w -s" -o bin/quicbaasd ./cmd/quicbaasd
 
-# The CLI the tests dispatch through. It used to be built on the host by
-# `make integration-test` and bind-mounted in; it is built from tracked source,
-# so it belongs in the image -- and a bind mount cannot work here anyway, since
-# the source path would be resolved by the host daemon, which cannot see the
-# job container's workspace.
-RUN CGO_ENABLED=0 GOOS=linux \
+# The CLI the tests dispatch through. -n keeps the entries the build above
+# wrote to the cache mount.
+RUN --mount=type=cache,id=quicbaas-it-gobuild,target=/root/.cache/go-build \
+    --mount=type=bind,from=gocache,target=/tmp/gocache-seed \
+    cp -an /tmp/gocache-seed/. /root/.cache/go-build/ && \
+    CGO_ENABLED=0 GOOS=linux \
     go build -tags "${BUILD_TAGS}" -buildvcs=false -ldflags "-w -s" -o bin/quicbaas ./cmd/quicbaas
 
-# ============================================================================
-# Stage 2: Test runtime — full Go toolchain plus the built server binary
-# ============================================================================
-FROM golang:1.27.3-alpine
+# The daemon with the in-process TPM simulator, which the node-package
+# tests start as a node with a virtual TPM (#3522). The simulator needs
+# cgo; netgo and osusergo keep the pure Go resolver and user lookup of
+# the CGO_ENABLED=0 daemon above.
+RUN --mount=type=cache,id=quicbaas-it-gobuild,target=/root/.cache/go-build \
+    --mount=type=bind,from=gocache,target=/tmp/gocache-seed \
+    cp -an /tmp/gocache-seed/. /root/.cache/go-build/ && \
+    CGO_ENABLED=1 GOOS=linux \
+    go build -tags "${BUILD_TAGS} tpm_simulator netgo osusergo" -buildvcs=false -ldflags "-w -s" -o bin/quicbaasd-tpmsim ./cmd/quicbaasd
+
+# Stage 2: test runtime, the Go toolchain and the built server binary.
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa
 
 ARG BUILD_TAGS
 
@@ -81,28 +78,53 @@ RUN apk add --no-cache \
     netcat-openbsd \
     bind-tools \
     git \
+    # git-daemon provides git-http-backend for the SDLC e2e test forge.
+    git-daemon \
     openssh-keygen \
+    # openssh (sshd and the ssh client) for the fleet_enrollment SSH checkout
+    # test: its fixture forge runs on this image, so no package is fetched
+    # while the test runs (#3575).
+    openssh \
     make \
     docker-cli \
+    # docker-cli-buildx for the node-package image tests (#3522): they build
+    # the released image's runtime stage with --build-context.
+    docker-cli-buildx \
     docker-cli-compose
 
-# golangci-lint at the repository's pin, read from the one copy of it
-# (pkg/version/toolchain.mk) so this image lints with the version CI does
-# (go-quicbaas#391).
-COPY pkg/version/toolchain.mk /tmp/toolchain.mk
+# gotestsum for the test runs. golangci-lint is not installed here: no
+# integration test or script runs it, and compiling it from source took over
+# two minutes of every CI run's image build (the toolchain image carries it).
+RUN go install gotest.tools/gotestsum@v1.13.0
+
+# OpenTofu for the state-backend tests (#3548): the stock release binary,
+# pinned and checked against the release's SHA256 sums, so the tests drive the
+# http backend exactly as an operator's tofu does. The version is OPENTOFU_VERSION
+# of pkg/version/toolchain.mk, whose image builds that release from source.
+ARG TARGETARCH
+ARG TOFU_VERSION=1.13.14
+ARG TOFU_SHA256_amd64=6edc1135bf241ebed97821e0e818fdc0ce4e374e1650af6591002811b3a8b09c
+ARG TOFU_SHA256_arm64=e266cf6a58b8e03c4ea49c1a8e56b764864f95ce2235cfbd56bf67478bf112fa
 RUN set -eu; \
-    golangci_version=$(sed -n 's/^GOLANGCI_VERSION := //p' /tmp/toolchain.mk); \
-    test -n "$golangci_version" || { echo "GOLANGCI_VERSION missing from toolchain.mk" >&2; exit 1; }; \
-    go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${golangci_version}"; \
-    go install gotest.tools/gotestsum@latest; \
-    rm -f /tmp/toolchain.mk
+    arch="${TARGETARCH:-}"; \
+    if [ -z "$arch" ]; then \
+        case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) arch="$(uname -m)" ;; esac; \
+    fi; \
+    case "$arch" in \
+        amd64) sum="$TOFU_SHA256_amd64" ;; \
+        arm64) sum="$TOFU_SHA256_arm64" ;; \
+        *) echo "no pinned tofu checksum for $arch" >&2; exit 1 ;; \
+    esac; \
+    tarball="tofu_${TOFU_VERSION}_linux_${arch}.tar.gz"; \
+    curl -fsSL -o "/tmp/$tarball" "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/$tarball"; \
+    echo "$sum  /tmp/$tarball" | sha256sum -c -; \
+    tar -xzf "/tmp/$tarball" -C /usr/local/bin tofu; \
+    rm "/tmp/$tarball"; \
+    tofu version
 
 WORKDIR /workspace/go-quicbaas
 
-# The tests compile in this stage, so its module cache is populated here --
-# `go mod download` covers the packages and tests of the main module, which is
-# what `go test ./test/integration/...` needs. Warming it at build time is what
-# lets the container run the suite without credentials of its own.
+# The tests compile in this stage, so its module cache is filled here.
 COPY go.mod go.sum ./
 COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
 
@@ -113,19 +135,41 @@ RUN --mount=type=secret,id=gomodauth \
 
 COPY . .
 
-# Binaries built in stage 1. The CLI lands on the PATH the tests already expect
-# (/workspace/go-quicbaas/bin, first entry below) instead of arriving as a bind
-# mount.
+# Binaries built in stage 1.
 COPY --from=builder /workspace/go-quicbaas/bin/quicbaasd /usr/local/bin/quicbaasd
+COPY --from=builder /workspace/go-quicbaas/bin/quicbaasd-tpmsim /usr/local/bin/quicbaasd-tpmsim
 COPY --from=builder /workspace/go-quicbaas/bin/quicbaas /workspace/go-quicbaas/bin/quicbaas
 
 # Health check script comes from the project context
 COPY test/integration/health_check.sh /usr/local/bin/health_check.sh
-RUN chmod +x /usr/local/bin/health_check.sh /usr/local/bin/quicbaasd /workspace/go-quicbaas/bin/quicbaas
+RUN chmod +x /usr/local/bin/health_check.sh /usr/local/bin/quicbaasd /usr/local/bin/quicbaasd-tpmsim /workspace/go-quicbaas/bin/quicbaas
 
-# GOSUMDB=off and GOINSECURE are deliberately absent: the module cache is
-# warmed above, and go.sum is the integrity record rather than something to
-# delete. TEST_BUILD_TAGS persists BUILD_TAGS to runtime for test execution.
+# Every integration package's test binary is compiled here, once per CI run,
+# into /go-build-cache: the compose stack mounts its empty named volume there,
+# so Docker seeds the volume from this layer and each shard only links (#3002).
+# The tags and packages are the compose command's Phase 1 set. -exec /bin/true
+# runs no test. A compile error does not fail the image: the shard's own run
+# reports it against its package. An empty package list (go list failed or
+# the filter dropped everything) fails the build: nothing would be pre-built.
+# The cache starts from the gocache context (#3481), so on an unchanged
+# dependency set only the changed packages compile; CI saves this directory
+# from main's image as the next runs' gocache context.
+ARG PREBUILD_PARALLEL=4
+RUN --mount=type=bind,from=gocache,target=/tmp/gocache-seed \
+    set -u; \
+    mkdir -p /go-build-cache; \
+    cp -a /tmp/gocache-seed/. /go-build-cache/ || exit 1; \
+    tags=$(echo "integration ${BUILD_TAGS}" | tr ' ' '\n' | grep -vx -e rag -e gpu | tr '\n' ' '); \
+    pkgs=$(go list -tags "$tags" ./test/integration/... ./cmd/quicbaasd | grep -vE '/(agent|orchestration|orchestration_gpu|rag|embedding|tenantbarrier)$'); \
+    if [ -z "$pkgs" ]; then echo "integration test pre-build: go list found no package (tags: $tags)" >&2; exit 1; fi; \
+    if GOCACHE=/go-build-cache go test -p "${PREBUILD_PARALLEL}" -tags "$tags" -exec /bin/true $pkgs >/tmp/prebuild.log 2>&1; then \
+      echo "pre-built $(echo $pkgs | wc -w) integration test binaries"; \
+    else \
+      tail -n 40 /tmp/prebuild.log; echo "integration test pre-build failed; each package's run reports its own error"; \
+    fi; \
+    rm -f /tmp/prebuild.log; mkdir -p /go-build-cache
+
+# GOSUMDB=off and GOINSECURE are deliberately absent; go.sum is the integrity record.
 ENV QUICBAAS_TEST_MODE=integration \
     QUICBAAS_LOG_LEVEL=debug \
     QUICBAAS_LOG_FORMAT=text \

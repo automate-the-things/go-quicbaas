@@ -17,15 +17,19 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	mcpserver "github.com/mark3labs/mcp-go/server"
+	"google.golang.org/grpc"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/apimodule"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginns"
 )
 
 // This file owns the module-host seam: the ONE way a downstream host
@@ -218,6 +222,18 @@ func (e *HostModuleRouterInspectionError) Error() string {
 // Unwrap returns the underlying cause for errors.Is/As traversal.
 func (e *HostModuleRouterInspectionError) Unwrap() error { return e.Cause }
 
+// HostModuleProbeError reports that a host module panicked while its gRPC or
+// MCP registration was dry-run for the plugin namespace check at NewServer.
+type HostModuleProbeError struct {
+	Module  string
+	Surface string
+	Reason  string
+}
+
+func (e *HostModuleProbeError) Error() string {
+	return fmt.Sprintf("host module %q: %s registration failed during the namespace check: %s", e.Module, e.Surface, e.Reason)
+}
+
 // WithModule returns a ServerOption that mounts a host-supplied capability
 // module onto the unified qrdb node this server builds, alongside quicbaas's
 // own module and go-xkms's. The module's gRPC services, REST routes and MCP
@@ -388,8 +404,87 @@ func validateHostModules(modules []qrdbsdk.ServiceModule) error {
 			return &HostModuleNameConflictError{Name: name, Owner: owner}
 		}
 		seen[name] = "an earlier WithModule registration"
+		if err := checkHostModuleNamespaces(m); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// checkHostModuleNamespaces refuses a host module whose name, gRPC packages
+// (and so QUIC keys, which RegisterQUIC projects from the same descriptors)
+// or MCP tools fall inside a reserved plugin namespace (SPEC row
+// plugin-namespace, pkg/pluginns). Host modules are composed at run time, so
+// the check sits at NewServer: each registration is dry-run against a
+// recording registrar, as the route guard dry-runs RegisterHTTP. Its routes
+// and route permissions are checked by the route guard
+// (assertNoHostModuleRouteConflicts).
+func checkHostModuleNamespaces(m qrdbsdk.ServiceModule) error {
+	name := m.Name()
+	owner := "host module " + name
+	if err := pluginns.CheckCore(pluginns.SurfaceModule, name, owner); err != nil {
+		return err
+	}
+	services, err := captureModuleGRPCServices(m)
+	if err != nil {
+		return err
+	}
+	for _, svc := range services {
+		pkg := svc
+		if i := strings.LastIndexByte(svc, '.'); i >= 0 {
+			pkg = svc[:i]
+		}
+		if err := pluginns.CheckCore(pluginns.SurfaceGRPC, pkg, owner); err != nil {
+			return err
+		}
+	}
+	tools, err := captureModuleMCPTools(m)
+	if err != nil {
+		return err
+	}
+	for _, tool := range tools {
+		if err := pluginns.CheckCore(pluginns.SurfaceMCP, tool, owner); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// grpcServiceRecorder records the service names a module registers.
+type grpcServiceRecorder struct{ names []string }
+
+func (r *grpcServiceRecorder) RegisterService(desc *grpc.ServiceDesc, _ any) {
+	r.names = append(r.names, desc.ServiceName)
+}
+
+// captureModuleGRPCServices dry-runs m.RegisterGRPC and returns the full
+// service names it registers. A panic in the registration is a typed error.
+func captureModuleGRPCServices(m qrdbsdk.ServiceModule) (names []string, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			names, err = nil, &HostModuleProbeError{Module: m.Name(), Surface: "gRPC", Reason: fmt.Sprint(rec)}
+		}
+	}()
+	rec := &grpcServiceRecorder{}
+	m.RegisterGRPC(rec)
+	return rec.names, nil
+}
+
+// captureModuleMCPTools dry-runs m.RegisterMCP on a scratch MCP server and
+// returns the tool names it adds, sorted. A panic is a typed error.
+func captureModuleMCPTools(m qrdbsdk.ServiceModule) (names []string, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			names, err = nil, &HostModuleProbeError{Module: m.Name(), Surface: "MCP", Reason: fmt.Sprint(rec)}
+		}
+	}()
+	probe := mcpserver.NewMCPServer("quicbaas-module-host-probe", "0", mcpserver.WithToolCapabilities(false))
+	m.RegisterMCP(probe)
+	for tool := range probe.ListTools() {
+		names = append(names, tool)
+	}
+	sort.Strings(names)
+	return names, nil
 }
 
 // moduleRoute is one REST registration observed while dry-running a module.
@@ -401,10 +496,14 @@ type moduleRoute struct {
 // moduleRoutes is what a dry run of one module's RegisterHTTP produced.
 // declared routes went through the permission-recording Handle/HandlePublic;
 // bypassed routes were put straight onto the embedded chi.Router and carry no
-// permission declaration at all.
+// permission declaration at all. bypassed is sorted by (pattern, method), so
+// the route a refusal names does not depend on chi's walk order.
 type moduleRoutes struct {
 	declared []moduleRoute
 	bypassed []moduleRoute
+	// permissions are the permissions the declared routes carry, in
+	// registration order (public routes carry none).
+	permissions []string
 }
 
 // captureModuleRoutes dry-runs one module's RegisterHTTP and reports what it
@@ -448,8 +547,13 @@ func captureModuleRoutes(m qrdbsdk.ServiceModule, routesAlreadyMounted bool) (ou
 			moduleRoute{method: strings.ToUpper(method), pattern: pattern})
 	}
 	reg := qrdbsdk.NewModuleHTTPRegistrar(probe,
-		func(method, pattern string, _ qrdbsdk.Permission, _ http.HandlerFunc) {
+		func(method, pattern string, perm qrdbsdk.Permission, _ http.HandlerFunc) {
 			record(method, pattern)
+			// An empty permission is go-qrdb's default-deny assertion to
+			// refuse; only a stated one has a namespace to check.
+			if perm != "" {
+				out.permissions = append(out.permissions, string(perm))
+			}
 		},
 		func(method, pattern string, _ http.HandlerFunc) {
 			record(method, pattern)
@@ -488,6 +592,16 @@ func captureModuleRoutes(m qrdbsdk.ServiceModule, routesAlreadyMounted bool) (ou
 	if walkErr != nil {
 		return moduleRoutes{}, &HostModuleRouterInspectionError{Module: name, Cause: walkErr}
 	}
+	// chi.Walk visits a node's methods in map order, so two methods put
+	// directly on one path come back in either order. Sort by (pattern,
+	// method) so the first bypass route, which names the refusal, is stable.
+	sort.Slice(out.bypassed, func(i, j int) bool {
+		a, b := out.bypassed[i], out.bypassed[j]
+		if a.pattern != b.pattern {
+			return a.pattern < b.pattern
+		}
+		return a.method < b.method
+	})
 	return out, nil
 }
 
@@ -566,15 +680,42 @@ func (c *routeClaims) insert(module string, r moduleRoute) (err error) {
 
 // seed records a route already mounted on the node. Overlap between the
 // modules quicbaas itself composes predates the host seam and is go-qrdb's to
-// police, so a seeded route never fails: the FIRST claimant keeps ownership
-// and later ones are silently absorbed.
+// police, so a seeded overlap never fails: the claimant first in claim
+// precedence (inClaimPrecedence) keeps ownership, also when chi folds a
+// renamed parameter into its shape, and later ones are silently absorbed.
 func (c *routeClaims) seed(module string, r moduleRoute) error {
+	before, err := c.routeSet()
+	if err != nil {
+		return &HostModuleRouterInspectionError{Module: module, Cause: err}
+	}
 	if err := c.insert(module, r); err != nil {
 		return err
 	}
+	after, err := c.routeSet()
+	if err != nil {
+		return &HostModuleRouterInspectionError{Module: module, Cause: err}
+	}
+
 	key := r.method + " " + r.pattern
-	if _, taken := c.owners[key]; !taken {
+	if len(after) > len(before) {
 		c.owners[key] = moduleClaim{module: module, pattern: r.pattern}
+		return nil
+	}
+
+	// chi folded this registration into a shape the shadow already held
+	// (e.g. /devices/{name} onto /devices/{id}) and kept this spelling. The
+	// earlier module still owns the shape: carry its claim from the key
+	// that vanished over to the surviving key. An identical spelling
+	// vanishes nothing and keeps its owner as is.
+	for k := range before {
+		if _, survived := after[k]; survived {
+			continue
+		}
+		if prior, ok := c.owners[k]; ok {
+			delete(c.owners, k)
+			c.owners[key] = prior
+		}
+		break
 	}
 	return nil
 }
@@ -642,6 +783,8 @@ func (c *routeClaims) claim(module string, r moduleRoute) error {
 // composition that boots today, and it is never something a downstream host
 // can act on. The mounted modules therefore seed the claim set first-wins, and
 // only host registrations are checked — against them and against each other.
+// Both sets are claimed in inClaimPrecedence order, so the outcome does not
+// depend on the order the composition declared its modules in.
 // The whole check runs ONLY when a host module is present, so the default
 // composition keeps precisely the behavior it has today.
 //
@@ -667,10 +810,7 @@ func (c *routeClaims) claim(module string, r moduleRoute) error {
 func assertNoHostModuleRouteConflicts(mounted, hosts []qrdbsdk.ServiceModule) error {
 	claims := newRouteClaims()
 
-	for _, m := range mounted {
-		if isNilModule(m) {
-			continue
-		}
+	for _, m := range inClaimPrecedence(mounted) {
 		name := m.Name()
 		routes, err := captureModuleRoutes(m, false)
 		if err != nil {
@@ -686,10 +826,7 @@ func assertNoHostModuleRouteConflicts(mounted, hosts []qrdbsdk.ServiceModule) er
 		}
 	}
 
-	for _, m := range hosts {
-		if isNilModule(m) {
-			continue
-		}
+	for _, m := range inClaimPrecedence(hosts) {
 		name := m.Name()
 		routes, err := captureModuleRoutes(m, true)
 		if err != nil {
@@ -701,7 +838,16 @@ func assertNoHostModuleRouteConflicts(mounted, hosts []qrdbsdk.ServiceModule) er
 				Module: name, Method: r.method, Pattern: r.pattern,
 			}
 		}
+		owner := "host module " + name
+		for _, perm := range routes.permissions {
+			if err := pluginns.CheckCore(pluginns.SurfacePermission, perm, owner); err != nil {
+				return err
+			}
+		}
 		for _, r := range routes.declared {
+			if err := pluginns.CheckCore(pluginns.SurfaceREST, r.pattern, owner); err != nil {
+				return err
+			}
 			if isReservedRoute(r.pattern) {
 				return &HostModuleReservedRouteError{
 					Module: name, Method: r.method, Pattern: r.pattern,
@@ -714,4 +860,24 @@ func assertNoHostModuleRouteConflicts(mounted, hosts []qrdbsdk.ServiceModule) er
 		}
 	}
 	return nil
+}
+
+// inClaimPrecedence returns the non-nil modules of mods ordered by module
+// name. The route guard claims routes in this order, so its verdict, the
+// owner and the offender a conflict names, and which of several faults it
+// reports first are a function of the module set, never of the order the
+// composition declared the modules in. Module names are unique by the time
+// the guard runs (validateHostModules rejects a duplicate at NewServer), so
+// the order is total. The stated precedence is: mounted modules before host
+// modules, and within each set the module whose name sorts first owns a
+// contested route.
+func inClaimPrecedence(mods []qrdbsdk.ServiceModule) []qrdbsdk.ServiceModule {
+	out := make([]qrdbsdk.ServiceModule, 0, len(mods))
+	for _, m := range mods {
+		if !isNilModule(m) {
+			out = append(out, m)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Name() < out[j].Name() })
+	return out
 }

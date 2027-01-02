@@ -24,8 +24,11 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
 var errAuditStore = errors.New("audit store unavailable")
@@ -245,13 +248,13 @@ func auditCtx() context.Context {
 	return transport.ContextWithTenant(context.Background(), auditTenant)
 }
 
-// auditAdminCtx binds an authenticated subject; grant gives it audit:delete
+// auditAdminCtx binds an authenticated subject; grant gives it audit_events:delete
 // in the audit tenant.
 func auditAdminCtx(t *testing.T, mgr *iam.AdminManager, grant bool) context.Context {
 	t.Helper()
 	const userID = uint64(42)
 	if grant {
-		if _, err := mgr.CreateAssignment(context.Background(), iam.CreateAdminAssignmentOptions{
+		if _, err := mgr.CreateAssignment(tenantctx.WithSystem(context.Background()), iam.CreateAdminAssignmentOptions{
 			UserID:      userID,
 			AdminRole:   iam.AdminRoleAuditAdmin,
 			TenantIDs:   []string{auditTenant},
@@ -321,6 +324,89 @@ func TestIAMAuditQuery_UnsupportedFilterFieldRefused(t *testing.T) {
 	}
 }
 
+// TestIAMAuditQuery_FiltersByCategory logs one event of each service category
+// into a real node audit chain and queries each category over the embedded
+// transport: only the event of that category comes back.
+func TestIAMAuditQuery_FiltersByCategory(t *testing.T) {
+	logger := iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(16))
+	categories := []iam.AuditCategory{
+		iam.AuditCategoryAuthentication, iam.AuditCategoryAuthorization,
+		iam.AuditCategoryAdministration, iam.AuditCategorySecurity,
+	}
+	for _, c := range categories {
+		if err := logger.Log(context.Background(), &iam.AuditEvent{
+			TenantID: auditTenant, Category: c, Action: "action-" + string(c),
+			Outcome: iam.AuditOutcomeSuccess,
+		}); err != nil {
+			t.Fatalf("Log(%s): %v", c, err)
+		}
+	}
+	client := newAuditClient(t, &mockQuicBaaSWithAudit{logger: logger})
+	for _, c := range categories {
+		t.Run(string(c), func(t *testing.T) {
+			resp, err := client.Query(auditCtx(), &iamsdk.AuditFilter{Categories: []string{string(c)}})
+			if err != nil {
+				t.Fatalf("Query: %v", err)
+			}
+			if len(resp.Events) != 1 || resp.Events[0].Action != "action-"+string(c) || resp.TotalCount != 1 {
+				t.Fatalf("Query(category %s) returned %d of %d events %+v, want only action-%s",
+					c, len(resp.Events), resp.TotalCount, resp.Events, c)
+			}
+		})
+	}
+}
+
+// TestIAMAuditQuery_UnknownCategoryRefused: a name that is none of the
+// service's categories, such as the SDK's management, is refused and never
+// reaches the service as a filter without that category.
+func TestIAMAuditQuery_UnknownCategoryRefused(t *testing.T) {
+	for _, name := range []string{"management", "data_access", "Authentication", ""} {
+		t.Run(name, func(t *testing.T) {
+			logger, svc := newAuditFixture(t)
+			_, err := newAuditClient(t, svc).Query(auditCtx(), &iamsdk.AuditFilter{Categories: []string{name}})
+			if err == nil {
+				t.Fatalf("Query with category %q succeeded", name)
+			}
+			_, err = handleIAMAuditQuery(inProcessTenant(auditCtx()), svc,
+				&struct{ Filter *iamsdk.AuditFilter }{Filter: &iamsdk.AuditFilter{Categories: []string{name}}})
+			var invalid *InvalidAuditRequestError
+			if !errors.As(err, &invalid) {
+				t.Fatalf("err = %v, want InvalidAuditRequestError", err)
+			}
+			if logger.filter != nil {
+				t.Fatal("an unknown category reached the service")
+			}
+		})
+	}
+}
+
+// TestIAMAuditQuery_FiltersByKeyUse logs a key_use event and another one into
+// a real node audit chain: the query by key_use returns only the first.
+func TestIAMAuditQuery_FiltersByKeyUse(t *testing.T) {
+	logger := iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(16))
+	for _, eventType := range []iam.AuditEventType{iam.AuditEventKeyUse, iam.AuditEventAppEvent} {
+		if err := logger.Log(context.Background(), &iam.AuditEvent{
+			TenantID: auditTenant, EventType: eventType, Category: iam.AuditCategorySecurity,
+			Action: "action-" + string(eventType), Outcome: iam.AuditOutcomeSuccess,
+		}); err != nil {
+			t.Fatalf("Log(%s): %v", eventType, err)
+		}
+	}
+	client := newAuditClient(t, &mockQuicBaaSWithAudit{logger: logger})
+	keyUse := iamsdk.ParseAuditEventType(string(iam.AuditEventKeyUse))
+	resp, err := client.Query(auditCtx(), &iamsdk.AuditFilter{EventTypes: []iamsdk.AuditEventType{keyUse}})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(resp.Events) != 1 || resp.Events[0].Action != "action-key_use" || resp.TotalCount != 1 {
+		t.Fatalf("Query(key_use) returned %d of %d events %+v, want only action-key_use",
+			len(resp.Events), resp.TotalCount, resp.Events)
+	}
+	if got := resp.Events[0].EventType.String(); got != "key_use" {
+		t.Fatalf("event type = %s, want key_use", got)
+	}
+}
+
 func TestIAMAuditGet(t *testing.T) {
 	_, svc := newAuditFixture(t)
 	event, err := newAuditClient(t, svc).Get(auditCtx(), auditTenant, "evt-1")
@@ -372,8 +458,33 @@ func TestIAMAuditDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	if len(logger.deleted) != 1 || logger.deleted[0] != auditTenant || !logger.deleteAt.Equal(before) {
-		t.Fatalf("deleted %v before %v", logger.deleted, logger.deleteAt)
+	// The audit record is append-only: an authorized delete never reaches
+	// the logger's DeleteOlderThan.
+	if len(logger.deleted) != 0 {
+		t.Fatalf("an authorized Delete reached the service: deleted %v", logger.deleted)
+	}
+}
+
+// TestIAMAuditDelete_EventSurvives: with a logger that records every
+// DeleteOlderThan call, an authorized Delete answers deleted_count 0 and
+// never reaches the logger's delete.
+func TestIAMAuditDelete_EventSurvives(t *testing.T) {
+	logger := newAuditLoggerDouble()
+	svc := &mockQuicBaaSWithAudit{logger: logger, admin: newAdminTestManager(t)}
+	type deleteEnvelope struct{ Request *iamsdk.AuditDeleteRequest }
+	resp, err := handleIAMAuditDelete(inProcessTenant(auditAdminCtx(t, svc.admin, true)), svc, &deleteEnvelope{
+		Request: &iamsdk.AuditDeleteRequest{TenantID: auditTenant, Before: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Confirm: true},
+	})
+	if err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if m, ok := resp.(map[string]interface{}); !ok || m["deleted_count"] != 0 {
+		t.Fatalf("Delete answered %#v, want deleted_count 0", resp)
+	}
+	logger.mu.Lock()
+	defer logger.mu.Unlock()
+	if len(logger.deleted) != 0 {
+		t.Fatalf("the handler deleted audit events for %v", logger.deleted)
 	}
 }
 
@@ -384,7 +495,7 @@ func TestIAMAuditDelete_Refused(t *testing.T) {
 		ctx  func(t *testing.T, mgr *iam.AdminManager) context.Context
 	}{
 		{"no subject bound", func(*testing.T, *iam.AdminManager) context.Context { return auditCtx() }},
-		{"subject without audit:delete", func(t *testing.T, mgr *iam.AdminManager) context.Context {
+		{"subject without audit_events:delete", func(t *testing.T, mgr *iam.AdminManager) context.Context {
 			return auditAdminCtx(t, mgr, false)
 		}},
 	}

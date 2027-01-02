@@ -65,6 +65,36 @@ func (m *mockAppStorage) UpdateApp(ctx context.Context, app *Application) error 
 	return nil
 }
 
+// ReplaceAppIf stores a copy of next while owned accepts a copy of the stored
+// record, as MemoryStorage does.
+func (m *mockAppStorage) ReplaceAppIf(_ context.Context, tenantID, clientID string, owned func(*Application) bool, next *Application) (bool, error) {
+	current, ok := m.apps[clientID]
+	if !ok || current.TenantID != tenantID {
+		return false, nil
+	}
+	shown := *current
+	if !owned(&shown) {
+		return false, nil
+	}
+	stored := *next
+	m.apps[clientID] = &stored
+	return true, nil
+}
+
+// DeleteAppIf removes the record while owned accepts a copy of it.
+func (m *mockAppStorage) DeleteAppIf(_ context.Context, tenantID, clientID string, owned func(*Application) bool) (bool, error) {
+	current, ok := m.apps[clientID]
+	if !ok || current.TenantID != tenantID {
+		return false, nil
+	}
+	shown := *current
+	if !owned(&shown) {
+		return false, nil
+	}
+	delete(m.apps, clientID)
+	return true, nil
+}
+
 func (m *mockAppStorage) DeleteApp(ctx context.Context, clientID string) error {
 	if _, ok := m.apps[clientID]; !ok {
 		return ErrUserNotFound
@@ -654,5 +684,43 @@ func TestConstantTimeCompare(t *testing.T) {
 				t.Errorf("constantTimeCompare(%q, %q) = %v, want %v", tt.a, tt.b, got, tt.want)
 			}
 		})
+	}
+}
+
+// RegisterAgentAppRecorded hands its observer the record it asks the store to
+// write, with the secret already hashed, both when it creates the application
+// and when it rotates the secret of an existing one.
+func TestRegisterAgentAppRecorded_PassesTheStoredRecord(t *testing.T) {
+	t.Parallel()
+
+	const tenantID = "automatethethings"
+	storage := NewMemoryStorage()
+	mgr := NewAppManager(storage, nil)
+	var recorded []*Application
+	record := func(stored *Application) { recorded = append(recorded, stored) }
+
+	for i, step := range []string{"create", "rotate"} {
+		app, err := mgr.RegisterAgentAppRecorded(context.Background(), tenantID, "agent-gpu-01",
+			agentAppOptions(tenantID, "agent-gpu-01"), record)
+		if err != nil {
+			t.Fatalf("%s: RegisterAgentAppRecorded: %v", step, err)
+		}
+		if len(recorded) != i+1 {
+			t.Fatalf("%s: observer called %d times in all, want %d", step, len(recorded), i+1)
+		}
+		got := recorded[i]
+		if got.ClientSecret == "" || got.ClientSecret == app.ClientSecret {
+			t.Fatalf("%s: the observer got secret %q, want the hash, not the returned plaintext", step, got.ClientSecret)
+		}
+		stored, err := storage.GetApp(context.Background(), app.ClientID)
+		if err != nil {
+			t.Fatalf("%s: GetApp: %v", step, err)
+		}
+		if stored.ClientSecret != got.ClientSecret {
+			t.Fatalf("%s: the observer got secret %q, the store holds %q", step, got.ClientSecret, stored.ClientSecret)
+		}
+		if got.ClientID != app.ClientID || got.TenantID != tenantID {
+			t.Fatalf("%s: the observer got client %q in tenant %q", step, got.ClientID, got.TenantID)
+		}
 	}
 }

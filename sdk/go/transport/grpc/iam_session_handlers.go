@@ -16,12 +16,14 @@ package grpc
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	iam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/auditcategory"
 )
 
 // handleListSessions handles ListSessions requests.
@@ -167,24 +169,26 @@ func (h *iamHandler) handleQueryAuditEvents(ctx context.Context, client iampb.Au
 		reqMap = nested
 	}
 
-	tenantID, _ := getString(reqMap, "tenant_id")
-	eventTypes, _ := getStringSlice(reqMap, "event_types")
-	categories, _ := getStringSlice(reqMap, "categories")
-	outcomes, _ := getStringSlice(reqMap, "outcomes")
-	actorID, _ := getString(reqMap, "actor_id")
-	resourceID, _ := getString(reqMap, "resource_id")
-	limit, _ := getInt(reqMap, "limit")
-	offset, _ := getInt(reqMap, "offset")
+	query, err := iam.NewAuditQuery("gRPC", reqMap)
+	if err != nil {
+		return nil, err
+	}
 
 	pbReq := &iampb.QueryAuditEventsRequest{
-		TenantId:   tenantID,
-		EventTypes: eventTypes,
-		Categories: categories,
-		Outcomes:   outcomes,
-		ActorId:    actorID,
-		ResourceId: resourceID,
-		Limit:      int32(limit),
-		Offset:     int32(offset),
+		TenantId:   query.TenantID,
+		EventTypes: query.EventTypes,
+		Categories: query.Categories,
+		Outcomes:   query.Outcomes,
+		ActorId:    query.ActorID,
+		ResourceId: query.ResourceID,
+		Limit:      int32(query.Limit),
+		Offset:     int32(query.Offset),
+	}
+	if query.StartTime != nil {
+		pbReq.StartTime = timestamppb.New(*query.StartTime)
+	}
+	if query.EndTime != nil {
+		pbReq.EndTime = timestamppb.New(*query.EndTime)
 	}
 
 	resp, err := client.QueryAuditEvents(ctx, pbReq)
@@ -255,9 +259,14 @@ func (h *iamHandler) handleRecordAuditEvent(ctx context.Context, client iampb.Au
 		return nil, errors.NewInvalidInput("handleRecordAuditEvent", "event is required")
 	}
 
+	pbEvent, err := convertSDKAuditEventToProto(wire.Event)
+	if err != nil {
+		return nil, err
+	}
+
 	pbReq := &iampb.RecordAuditEventRequest{
 		TenantId: wire.Event.TenantID,
-		Event:    convertSDKAuditEventToProto(wire.Event),
+		Event:    pbEvent,
 		Async:    wire.Async,
 	}
 
@@ -272,15 +281,20 @@ func (h *iamHandler) handleRecordAuditEvent(ctx context.Context, client iampb.Au
 // convertSDKAuditEventToProto converts an SDK AuditEvent to a proto
 // AuditEvent — the reverse of convertProtoAuditEventToSDK above, used by
 // the Record/RecordAsync remote-write path.
-func convertSDKAuditEventToProto(e *iam.AuditEvent) *iampb.AuditEvent {
+//
+// The proto carries Details as map<string,string>. A non-string value
+// cannot travel, so the conversion refuses it (naming the key) rather than
+// recording an event that silently lost part of its details.
+func convertSDKAuditEventToProto(e *iam.AuditEvent) (*iampb.AuditEvent, error) {
 	if e == nil {
-		return nil
+		return nil, nil
 	}
 
 	pb := &iampb.AuditEvent{
 		Id:        e.ID,
 		TenantId:  e.TenantID,
 		EventType: e.EventType.String(),
+		Category:  auditcategory.ForEventType(e.EventType.String()),
 		Action:    e.Action,
 		Outcome:   e.Outcome.String(),
 	}
@@ -298,16 +312,19 @@ func convertSDKAuditEventToProto(e *iam.AuditEvent) *iampb.AuditEvent {
 	if len(e.Details) > 0 {
 		details := make(map[string]string, len(e.Details))
 		for k, v := range e.Details {
-			if s, ok := v.(string); ok {
-				details[k] = s
+			s, ok := v.(string)
+			if !ok {
+				return nil, errors.NewInvalidInput("convertSDKAuditEventToProto",
+					fmt.Sprintf("audit detail %q has a %T value; the gRPC transport carries only string details", k, v))
 			}
+			details[k] = s
 		}
 		pb.Details = details
 	}
 	if !e.Timestamp.IsZero() {
 		pb.Timestamp = timestamppb.New(e.Timestamp)
 	}
-	return pb
+	return pb, nil
 }
 
 // convertProtoSessionToSDK converts a protobuf Session to SDK Session.
@@ -347,18 +364,24 @@ func convertProtoAuditEventToSDK(e *iampb.AuditEvent) *iam.AuditEvent {
 	}
 
 	resp := &iam.AuditEvent{
-		ID:       e.Id,
-		TenantID: e.TenantId,
-		Action:   e.Action,
-		Actor: &iam.AuditActor{
+		ID:        e.Id,
+		TenantID:  e.TenantId,
+		EventType: iam.ParseAuditEventType(e.EventType),
+		Action:    e.Action,
+		Outcome:   iam.ParseAuditOutcome(e.Outcome),
+	}
+
+	if e.ActorId != "" || e.ActorType != "" || e.IpAddress != "" || e.UserAgent != "" {
+		resp.Actor = &iam.AuditActor{
 			ID:        e.ActorId,
 			Type:      e.ActorType,
 			IPAddress: e.IpAddress,
 			UserAgent: e.UserAgent,
-		},
-		Target: &iam.AuditTarget{
-			ID: e.ResourceId,
-		},
+		}
+	}
+
+	if e.ResourceId != "" {
+		resp.Resource = &iam.AuditResource{ID: e.ResourceId}
 	}
 
 	if e.Details != nil {

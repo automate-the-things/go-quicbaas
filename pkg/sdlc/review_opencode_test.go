@@ -30,12 +30,12 @@ import (
 
 const (
 	reviewQ8      = "ollama/review-q8:latest"
-	reviewQ8Host  = "http://gpu-host.internal:11434"
-	gpuHostAffine = "gpu-host"
+	reviewQ8Host  = "http://gpu-01.internal:11434"
+	gpuHostAffine = "gpu-01"
 )
 
-// localQwenReviewer is the qwen seat on gpu-host: its Agent runs opencode on
-// the review model gpu-host's ollama serves, and the seat pins it to that host
+// localQwenReviewer is the qwen seat on gpu-01: its Agent runs opencode on
+// the review model gpu-01's ollama serves, and the seat pins it to that host
 // and hands it that server.
 func localQwenReviewer() ReviewerConfig {
 	return ReviewerConfig{
@@ -63,8 +63,8 @@ func TestReviewerConfig_ValidateEndpoint(t *testing.T) {
 		t.Fatalf("a seat with an http(s) endpoint is valid: %v", err)
 	}
 	for name, endpoint := range map[string]string{
-		"endpoint that is not a URL": "gpu-host:11434",
-		"endpoint on another scheme": "ftp://gpu-host:11434",
+		"endpoint that is not a URL": "gpu-01:11434",
+		"endpoint on another scheme": "ftp://gpu-01:11434",
 	} {
 		t.Run(name, func(t *testing.T) {
 			reviewer := localQwenReviewer()
@@ -72,6 +72,9 @@ func TestReviewerConfig_ValidateEndpoint(t *testing.T) {
 			var invalid *InvalidInputError
 			if err := reviewer.Validate(); !errors.As(err, &invalid) || invalid.Field != "reviewer.endpoint" {
 				t.Fatalf("Validate() = %v, want a refusal of reviewer.endpoint", err)
+			}
+			if !strings.Contains(invalid.Message, "inference.example") {
+				t.Errorf("message %q does not show the public example endpoint", invalid.Message)
 			}
 		})
 	}
@@ -115,9 +118,9 @@ func TestProjectBinding_CheckAgentsDecidesTheEndpoint(t *testing.T) {
 // TestOpencodeProviderConfig_PinsTheModelAndFencesEverythingElse reads the
 // rendered configuration the way opencode would: only the endpoint's
 // provider is enabled, every model slot and every built-in agent is the
-// review model, and delegation is denied.
+// review model, and delegation and opencode's own API are denied.
 func TestOpencodeProviderConfig_PinsTheModelAndFencesEverythingElse(t *testing.T) {
-	raw, err := opencodeProviderConfig(reviewQ8Host+"/", "review-q8:latest")
+	raw, err := opencodeProviderConfig(fixtureInference().Providers[0], reviewQ8Host+"/", "review-q8:latest")
 	if err != nil {
 		t.Fatalf("opencodeProviderConfig: %v", err)
 	}
@@ -150,6 +153,9 @@ func TestOpencodeProviderConfig_PinsTheModelAndFencesEverythingElse(t *testing.T
 	}
 	if config.Permission["task"] != "deny" || config.Tools["task"] {
 		t.Fatalf("delegation is not denied: permission=%v tools=%v", config.Permission, config.Tools)
+	}
+	if config.Permission["opencode_api"] != "deny" {
+		t.Fatalf("opencode's own API is not denied: permission=%v", config.Permission)
 	}
 	ollama := config.Provider["ollama"]
 	if ollama.Options["baseURL"] != reviewQ8Host+"/v1" {
@@ -191,10 +197,11 @@ func TestPlaceReviewer(t *testing.T) {
 			t.Fatalf("a codex reviewer with no pin was narrowed: %+v", req)
 		}
 	})
-	t.Run("a seat whose Agent is not defined is handed nothing", func(t *testing.T) {
+	t.Run("an endpoint seat whose Agent is not defined is refused, never spawned off its endpoint", func(t *testing.T) {
 		req := &orchestration.SpawnSessionRequest{AgentID: "gone"}
-		if err := placeReviewer(req, localQwenReviewer(), orchestration.Agent{}); err != nil {
-			t.Fatalf("placeReviewer: %v", err)
+		var mismatch *SeatEndpointMismatchError
+		if err := placeReviewer(req, localQwenReviewer(), orchestration.Agent{}); !errors.As(err, &mismatch) || !mismatch.HasEndpoint {
+			t.Fatalf("placeReviewer = %v, want the pinned endpoint refused", err)
 		}
 		if req.Env != nil {
 			t.Fatalf("an undefined Agent was handed a provider config: %+v", req.Env)

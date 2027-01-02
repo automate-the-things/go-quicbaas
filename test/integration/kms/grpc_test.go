@@ -23,7 +23,7 @@ import (
 	"testing"
 	"time"
 
-	kctypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -40,7 +40,7 @@ func TestGRPCKeyGeneration(t *testing.T) {
 	endpoints := getGRPCEndpoints()
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	if err != nil {
 		require.NoError(t, err, "gRPC server must be available for integration tests")
 	}
@@ -50,59 +50,59 @@ func TestGRPCKeyGeneration(t *testing.T) {
 
 	tests := []struct {
 		name              string
-		attrs             *kctypes.KeyAttributes
+		attrs             *xkmssdk.KeyAttributes
 		expectedAlgorithm service.KeyAlgorithm
 	}{
 		// All 5 symmetric algorithms
 		{
 			name: "AES-128-GCM",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES128GCM,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES128GCM,
 			},
 			expectedAlgorithm: service.KeyAlgAES128GCM,
 		},
 		{
 			name: "AES-192-GCM",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES192GCM,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES192GCM,
 			},
 			expectedAlgorithm: service.KeyAlgAES192GCM,
 		},
 		{
 			name: "AES-256-GCM",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 			expectedAlgorithm: service.KeyAlgAES256GCM,
 		},
 		{
 			name: "ChaCha20-Poly1305",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricChaCha20Poly1305,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricChaCha20Poly1305,
 			},
 			expectedAlgorithm: service.KeyAlgChaCha20Poly1305,
 		},
 		{
 			name: "XChaCha20-Poly1305",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricXChaCha20Poly1305,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricXChaCha20Poly1305,
 			},
 			expectedAlgorithm: service.KeyAlgXChaCha20Poly1305,
 		},
 		// Asymmetric algorithms
 		{
 			name: "RSA-4096",
-			attrs: &kctypes.KeyAttributes{
+			attrs: &xkmssdk.KeyAttributes{
 				KeyAlgorithm:  x509.RSA,
-				RSAAttributes: &kctypes.RSAAttributes{KeySize: 4096},
+				RSAAttributes: &xkmssdk.RSAAttributes{KeySize: 4096},
 			},
 			expectedAlgorithm: service.KeyAlgRSA4096,
 		},
 		{
 			name: "ECDSA-P256",
-			attrs: &kctypes.KeyAttributes{
+			attrs: &xkmssdk.KeyAttributes{
 				KeyAlgorithm:  x509.ECDSA,
-				ECCAttributes: &kctypes.ECCAttributes{Curve: elliptic.P256()},
+				ECCAttributes: &xkmssdk.ECCAttributes{Curve: elliptic.P256()},
 			},
 			expectedAlgorithm: service.KeyAlgECDSAP256,
 		},
@@ -139,7 +139,7 @@ func TestGRPCKeyRetrieval(t *testing.T) {
 	endpoints := getGRPCEndpoints()
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	if err != nil {
 		require.NoError(t, err, "gRPC server must be available for integration tests")
 	}
@@ -151,8 +151,8 @@ func TestGRPCKeyRetrieval(t *testing.T) {
 	keyName := generateUniqueKeyName("grpc-retrieval-test")
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 	}
 
@@ -212,7 +212,7 @@ func TestGRPCKeyListing(t *testing.T) {
 	endpoints := getGRPCEndpoints()
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	if err != nil {
 		require.NoError(t, err, "gRPC server must be available for integration tests")
 	}
@@ -227,8 +227,8 @@ func TestGRPCKeyListing(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		req := &service.GenerateKeyRequest{
 			Name: fmt.Sprintf("%s-key-%d", prefix, i),
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 		}
 
@@ -288,7 +288,7 @@ func TestGRPCKeyRotation(t *testing.T) {
 	endpoints := getGRPCEndpoints()
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	if err != nil {
 		require.NoError(t, err, "gRPC server must be available for integration tests")
 	}
@@ -299,8 +299,8 @@ func TestGRPCKeyRotation(t *testing.T) {
 	keyName := generateUniqueKeyName("grpc-rotation-test")
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 	}
 
@@ -354,7 +354,7 @@ func TestGRPCKeyDeletion(t *testing.T) {
 	endpoints := getGRPCEndpoints()
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	if err != nil {
 		require.NoError(t, err, "gRPC server must be available for integration tests")
 	}
@@ -366,8 +366,8 @@ func TestGRPCKeyDeletion(t *testing.T) {
 		keyName := generateUniqueKeyName("grpc-delete-test")
 		genReq := &service.GenerateKeyRequest{
 			Name: keyName,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 		}
 
@@ -392,8 +392,8 @@ func TestGRPCKeyDeletion(t *testing.T) {
 		keyName := generateUniqueKeyName("grpc-force-delete")
 		genReq := &service.GenerateKeyRequest{
 			Name: keyName,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 		}
 
@@ -433,7 +433,7 @@ func TestGRPCEncryptionDecryption(t *testing.T) {
 	endpoints := getGRPCEndpoints()
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	if err != nil {
 		require.NoError(t, err, "gRPC server must be available for integration tests")
 	}
@@ -445,8 +445,8 @@ func TestGRPCEncryptionDecryption(t *testing.T) {
 	keyName := generateUniqueKeyName("grpc-encrypt-test")
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 	}
 
@@ -600,7 +600,7 @@ func TestGRPCConcurrentOperations(t *testing.T) {
 	endpoints := getGRPCEndpoints()
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg))
+	client, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	if err != nil {
 		require.NoError(t, err, "gRPC server must be available for integration tests")
 	}
@@ -612,8 +612,8 @@ func TestGRPCConcurrentOperations(t *testing.T) {
 	keyName := generateUniqueKeyName("grpc-concurrent-test")
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 	}
 
@@ -691,8 +691,8 @@ func TestGRPCConcurrentOperations(t *testing.T) {
 			go func(idx int) {
 				req := &service.GenerateKeyRequest{
 					Name: generateUniqueKeyName(fmt.Sprintf("grpc-concurrent-gen-%d", idx)),
-					KeyAttributes: &kctypes.KeyAttributes{
-						SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+					KeyAttributes: &xkmssdk.KeyAttributes{
+						SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 					},
 				}
 
@@ -745,13 +745,13 @@ func TestGRPCClusterConsistency(t *testing.T) {
 
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	client1, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg))
+	client1, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC node 1 must be available at %s", endpoints[0])
 	defer client1.Close()
 
 	requireKMSAvailable(t, client1, ctx)
 
-	client2, err := grpcclient.NewClient(endpoints[1], grpcclient.WithTLSConfig(tlsCfg))
+	client2, err := grpcclient.NewClient(endpoints[1], grpcclient.WithTLSConfig(tlsCfg), kmsGRPCAuth(t))
 	require.NoError(t, err, "gRPC node 2 must be available at %s", endpoints[1])
 	defer client2.Close()
 
@@ -761,8 +761,8 @@ func TestGRPCClusterConsistency(t *testing.T) {
 
 		genReq := &service.GenerateKeyRequest{
 			Name: keyName,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 		}
 
@@ -782,8 +782,8 @@ func TestGRPCClusterConsistency(t *testing.T) {
 		keyName := generateUniqueKeyName("grpc-encrypt-node")
 		genReq := &service.GenerateKeyRequest{
 			Name: keyName,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 		}
 
@@ -820,8 +820,8 @@ func TestGRPCClusterConsistency(t *testing.T) {
 
 		genReq := &service.GenerateKeyRequest{
 			Name: keyName,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 		}
 

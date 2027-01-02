@@ -14,7 +14,9 @@
 package sdlc
 
 import (
+	"errors"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -223,10 +225,25 @@ func (p *preflight) verifyBranch(root string) error {
 func WorkspaceUnfitParkReason(set prompts.Renderer, fault error) (string, error) {
 	detail := "the workspace was refused before anything was prompted"
 	if fault != nil {
-		detail = fault.Error()
+		detail = publicWorkspaceFault(fault)
 	}
 	return ComposeBlockedReason(UnblockCondition{Kind: UnblockOperatorRepair},
 		set.MustRender("workspace_unfit", prompts.Vars{"fault": detail}))
+}
+
+// publicWorkspaceFault is what a park may say about a workspace fault. A git
+// command's output can carry anything its remote printed, so it is never
+// published: it stays on the job's audit trail (public_reason.go). A
+// *CheckoutCommandError is published as its exit status alone: its command,
+// the subcommand included, is on that trail and in no public text. Any other
+// fault answers its own Error().
+func publicWorkspaceFault(fault error) string {
+	var cmdErr *CheckoutCommandError
+	if !errors.As(fault, &cmdErr) {
+		return fault.Error()
+	}
+	return "the checkout's git command exited " + strconv.Itoa(cmdErr.ExitCode) +
+		"; the details are on the job's audit trail"
 }
 
 // displayOrigin renders a repository's origin for a person, including the case

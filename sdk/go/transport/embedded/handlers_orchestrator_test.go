@@ -320,12 +320,14 @@ func (k projectRefKeys) GetKey(_ context.Context, req xkmsssh.GetKeyRequest) (*x
 
 // newProjectTestHarness builds a fresh, isolated harness with an in-memory
 // ProjectStore so Create / Get / Update round-trips are deterministic. The
-// project service verifies references on save, so the harness also attaches
+// store sits on a test transaction (projectTransactionKV), so the renames the
+// update round-trips make run: a store with no transaction refuses a rename.
+// The project service verifies references on save, so the harness also attaches
 // the fleet nodes and SSH keys the round-trip tests name, and a tenant agent
 // catalog that defines every Agent.
 func newProjectTestHarness(t *testing.T) *mockQuicBaaSForProject {
 	t.Helper()
-	projectSvc := service.NewProjectService(orchestration.NewInMemoryProjectStore())
+	projectSvc := service.NewProjectService(orchestration.NewProjectStore(newProjectTransactionKV()))
 
 	fleet := orchestration.NewInMemoryFleetRegistry()
 	for host, tenantID := range map[string]string{"host-east": "tenant-a", "host-west": "tenant-b"} {
@@ -685,7 +687,7 @@ func TestHandleProject_DefaultWorkflowAndGitIdentityRoundTrip(t *testing.T) {
 	updated, err := handleProjectUpdate(ctx, svc, &projectSDK.UpdateProjectRequest{
 		TenantID: "tenant-a", ProjectID: info.ID,
 		GitSigningEnabled: &off,
-		GitAuthorEmail:    "agent-api@example.internal",
+		GitAuthorEmail:    "agent-api@example.com",
 		GitSSHKeyName:     "rotated",
 	})
 	require.NoError(t, err)
@@ -693,7 +695,7 @@ func TestHandleProject_DefaultWorkflowAndGitIdentityRoundTrip(t *testing.T) {
 	require.True(t, ok)
 	assert.False(t, uinfo.Git.Signing.Enabled)
 	assert.Equal(t, "api-signing", uinfo.Git.Signing.Key.Name, "turning signing off keeps the key reference")
-	assert.Equal(t, "agent-api@example.internal", uinfo.Git.Author.Email)
+	assert.Equal(t, "agent-api@example.com", uinfo.Git.Author.Email)
 	assert.Equal(t, "rotated", uinfo.Git.SSHKey.Name)
 	assert.Equal(t, "service", uinfo.Git.SSHKey.Scope, "an unset scope leaves the stored scope")
 
@@ -869,6 +871,50 @@ func TestArtifactToSDK_ZeroRefStaysNil(t *testing.T) {
 	if artifactRefToDomain(nil) != (orchestration.ArtifactRef{}) {
 		t.Fatal("a nil ref must convert to the zero ref rather than panicking")
 	}
+}
+
+// mockAgentSvcForSubmit records whether SubmitTaskArtifacts reached the
+// orchestration AgentService.
+type mockAgentSvcForSubmit struct {
+	orchestration.AgentService
+	submitted []orchestration.Artifact
+	called    bool
+}
+
+func (m *mockAgentSvcForSubmit) SubmitTaskArtifacts(_ context.Context, _, _ string, artifacts []orchestration.Artifact) error {
+	m.called = true
+	m.submitted = artifacts
+	return nil
+}
+
+// TestEmbeddedSubmitTaskArtifacts_RefusesTheRunSummaryName: the run summary
+// is the runner's to record, so the embedded path refuses it as gRPC and REST
+// do, before the agent service stores anything; other names still go through.
+func TestEmbeddedSubmitTaskArtifacts_RefusesTheRunSummaryName(t *testing.T) {
+	agent := &mockAgentSvcForSubmit{}
+	svc := &mockQuicBaaSForInfer{agentSvc: agent}
+
+	_, err := handleOrchestratorSubmitTaskArtifacts(context.Background(), svc, &orchestratorSDK.SubmitTaskArtifactsRequest{
+		TenantID: "tenant-a", TaskID: "task-1",
+		Artifacts: []*orchestratorSDK.TaskArtifact{
+			{Name: "log.txt", Content: []byte("ok")},
+			{Name: orchestration.RunSummaryArtifactName, Content: []byte("{}")},
+		},
+	})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, orchestration.ErrInvalidInput)
+	assert.False(t, agent.called, "a refused submission must not reach the agent service")
+
+	result, err := handleOrchestratorSubmitTaskArtifacts(context.Background(), svc, &orchestratorSDK.SubmitTaskArtifactsRequest{
+		TenantID: "tenant-a", TaskID: "task-1",
+		Artifacts: []*orchestratorSDK.TaskArtifact{{Name: "log.txt", Content: []byte("ok")}},
+	})
+	require.NoError(t, err)
+	assert.True(t, agent.called)
+	require.Len(t, agent.submitted, 1)
+	resp, ok := result.(*orchestratorSDK.SubmitTaskArtifactsResponse)
+	require.True(t, ok, "expected *SubmitTaskArtifactsResponse, got %T", result)
+	assert.Equal(t, 1, resp.Stored)
 }
 
 // TestHandleProject_ParkAndResumeRoundTrip drives park and resume through

@@ -1,9 +1,6 @@
-# OpenCode Agent Container
-# Uses the official install script for the latest OpenCode with ACP support.
-# Includes gopls for Go language server and Serena for semantic code navigation.
-# Non-root agent user, workspace at /workspace
+# OpenCode agent container, from the official install script.
 
-FROM alpine:3.21 AS installer
+FROM alpine:3.25 AS installer
 
 # Install dependencies for the install script and gopls build
 RUN apk add --no-cache \
@@ -21,7 +18,7 @@ RUN curl -fsSL https://opencode.ai/install | bash \
 # gopls installed separately if needed at runtime
 
 # Runtime stage - minimal Alpine
-FROM alpine:3.21
+FROM alpine:3.25
 
 # Install only runtime dependencies (includes Python 3 for Serena)
 RUN apk add --no-cache \
@@ -40,9 +37,12 @@ RUN pip3 install --break-system-packages serena
 COPY --from=installer /root/.opencode/bin/opencode /usr/local/bin/opencode
 # gopls is optional for LSP support
 
-# Install the OpenAI-compatible AI SDK package required for Ollama provider.
-# OpenCode dynamically loads this when opencode.json configures ollama.
-RUN apk add --no-cache nodejs npm \
+# The OpenAI-compatible AI SDK package the Ollama provider needs.
+# The npm cache, when the build passes it as the devcache_npm_registry secret (go-quicbaas#3162).
+RUN --mount=type=secret,id=devcache_npm_registry \
+    set -e; \
+    if [ -s /run/secrets/devcache_npm_registry ]; then npm_config_registry="$(cat /run/secrets/devcache_npm_registry)"; export npm_config_registry; fi; \
+    apk add --no-cache nodejs npm \
     && mkdir -p /opt/opencode-providers \
     && cd /opt/opencode-providers \
     && npm init -y > /dev/null 2>&1 \
@@ -81,4 +81,4 @@ ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 LABEL org.opencontainers.image.title="QuicBaaS OpenCode Agent" \
       org.opencontainers.image.description="OpenCode AI agent with ACP support for QuicBaaS orchestration" \
       org.opencontainers.image.vendor="QuicBaaS" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.licenses="AGPL-3.0-only"

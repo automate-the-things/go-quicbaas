@@ -18,8 +18,13 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
+
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
+	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcp-go/server/servertest"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -163,10 +168,10 @@ func TestTransport_MapToToolName(t *testing.T) {
 		expected string
 	}{
 		// KV operations
-		{"quicbaas.KV", "Put", "qrdb_put"},
-		{"quicbaas.KV", "Get", "qrdb_get"},
-		{"quicbaas.KV", "Delete", "qrdb_delete"},
-		{"quicbaas.KV", "List", "qrdb_list"},
+		{"quicbaas.KV", "Put", "quicbaas_kv_put"},
+		{"quicbaas.KV", "Get", "quicbaas_kv_get"},
+		{"quicbaas.KV", "Delete", "quicbaas_kv_delete"},
+		{"quicbaas.KV", "List", "quicbaas_kv_list"},
 
 		// Batch operations
 		{"quicbaas.Batch", "Put", "quicbaas_batch_put"},
@@ -180,7 +185,9 @@ func TestTransport_MapToToolName(t *testing.T) {
 
 		// Cluster operations
 		{"quicbaas.Cluster", "Status", "quicbaas_cluster_status"},
-		{"quicbaas.Cluster", "AddNode", "quicbaas_cluster_add_node"},
+		{"quicbaas.Cluster", "Nodes", "quicbaas_cluster_status"},
+		{"quicbaas.Cluster", "AddNode", "quicbaas_add_node"},
+		{"quicbaas.Cluster", "RemoveNode", "quicbaas_remove_node"},
 
 		// KMS operations
 		{"quicbaas.KMS", "GenerateKey", "quicbaas_kms_generate_key"},
@@ -213,7 +220,9 @@ func TestTransport_MapToToolName(t *testing.T) {
 		{"quicbaas.Cache", "Clear", "quicbaas_cache_clear"},
 
 		// Vector operations
-		{"quicbaas.Vector", "Upsert", "qrdb_vector_upsert"},
+		{"quicbaas.Vector", "Upsert", "quicbaas_vector_upsert"},
+		{"quicbaas.Vector", "CreateNamespace", "quicbaas_vector_create_namespace"},
+		{"quicbaas.Vector", "SearchByID", "quicbaas_vector_search_by_id"},
 		{"quicbaas.Vector", "Search", "quicbaas_vector_search"},
 
 		// Embedding operations
@@ -297,7 +306,7 @@ func TestTransport_MapToToolName(t *testing.T) {
 		{"quicbaas.IAM.Audit", "Log", "quicbaas_iam_audit_log"},
 
 		// Without package prefix
-		{"KV", "Put", "qrdb_put"},
+		{"KV", "Put", "quicbaas_kv_put"},
 		{"Health", "Check", "qrdb_health"},
 
 		// Unknown service (default mapping)
@@ -595,8 +604,11 @@ func TestOptions(t *testing.T) {
 		}
 		defer tr.Close()
 
-		if tr.client != customClient {
-			t.Error("expected custom HTTP client to be set")
+		if tr.client.Timeout != 60*time.Second {
+			t.Error("expected custom HTTP client's Timeout to be kept")
+		}
+		if customClient.Transport != nil {
+			t.Error("expected the caller's HTTP client Transport to be unchanged")
 		}
 	})
 
@@ -701,6 +713,50 @@ func TestMinDuration(t *testing.T) {
 		if result != tc.expected {
 			t.Errorf("minDuration(%v, %v) = %v, expected %v", tc.a, tc.b, result, tc.expected)
 		}
+	}
+}
+
+// TestRequestWithRetry_ContextEndsDuringBackoffKeepsLastError checks that a
+// retry ended by its context still reports why the attempt before it failed:
+// the error keeps CodeCanceled and names the last attempt's error.
+func TestRequestWithRetry_ContextEndsDuringBackoffKeepsLastError(t *testing.T) {
+	const attemptMsg = "shard-7 leader unreachable"
+
+	srv := mcpserver.NewMCPServer("TestServer", "1.0.0")
+	// Register the tool under the name the transport routes KV/Get to, so
+	// the call reaches this handler and the retry loop runs.
+	srv.AddTool(mcpgo.NewTool(ToolName("quicbaas.KV", "Get")), func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+		res := mcpgo.NewToolResultError(attemptMsg)
+		res.StructuredContent = ToolError{Code: MCPServiceUnavailable}
+		return res, nil
+	})
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
+	defer httpSrv.Close()
+
+	tr, err := New(&transport.Config{
+		Address:         httpSrv.URL,
+		Timeout:         time.Second,
+		MaxRetries:      10,
+		RetryBackoff:    5 * time.Second, // the context ends during this wait
+		MaxRetryBackoff: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer tr.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	_, err = tr.Request(ctx, "quicbaas.KV", "Get", map[string]interface{}{"id": 123})
+	if err == nil {
+		t.Fatal("expected an error once the context ended")
+	}
+	if got := errors.Code(err); got != errors.CodeCanceled {
+		t.Errorf("errors.Code(err) = %v, want %v (err: %v)", got, errors.CodeCanceled, err)
+	}
+	if !strings.Contains(err.Error(), attemptMsg) {
+		t.Errorf("error %q does not name the last attempt's error %q", err.Error(), attemptMsg)
 	}
 }
 

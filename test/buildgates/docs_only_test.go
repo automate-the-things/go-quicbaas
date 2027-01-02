@@ -9,9 +9,10 @@ import (
 	"testing"
 )
 
-// docsOnlyScript is the filter ci.yml's changes job runs. A docs-only pull
+// docsOnlyScript is the filter ci.yml's preflight job runs. A docs-only pull
 // request skips build, unit tests, SDK tests, security scans and the
-// integration job, so a wrong "true" ships untested code (Codex 6488).
+// integration job, and a docs-only push to main skips the lint that needs the
+// toolchain image too, so a wrong "true" ships untested code (Codex 6488).
 var docsOnlyScript = filepath.Join(repoRoot, "scripts", "docs-only.sh")
 
 // gitEnv isolates git from the host: no global or system config, a HOME of
@@ -88,9 +89,10 @@ func commitChange(t *testing.T, change docsOnlyChange) (dir, baseSHA string) {
 	return dir, baseSHA
 }
 
-// runDocsOnly runs the filter in dir with the given event and base and
-// returns its stdout, stderr and whether it exited zero.
-func runDocsOnly(t *testing.T, dir, event, baseSHA string) (stdout, stderr string, ok bool) {
+// runDocsOnly runs the filter in dir with the given event, base and further
+// NAME=value variables, and returns its stdout, stderr and whether it exited
+// zero.
+func runDocsOnly(t *testing.T, dir, event, baseSHA string, env ...string) (stdout, stderr string, ok bool) {
 	t.Helper()
 	script, err := filepath.Abs(docsOnlyScript)
 	if err != nil {
@@ -100,6 +102,7 @@ func runDocsOnly(t *testing.T, dir, event, baseSHA string) (stdout, stderr strin
 	cmd.Dir = dir
 	// ci.yml always sets BASE_SHA; outside a pull request it is empty.
 	cmd.Env = append(gitEnv(dir), "EVENT="+event, "BASE_SHA="+baseSHA)
+	cmd.Env = append(cmd.Env, env...)
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	runErr := cmd.Run()
@@ -159,12 +162,99 @@ func TestDocsOnlyFilterClassifiesTheChangeSet(t *testing.T) {
 			if !ok {
 				t.Fatalf("docs-only.sh failed:\n%s", stderr)
 			}
-			if stdout != tc.want+"\n" {
+			if want := tc.want + "\ndocs_push=false\n"; stdout != want {
 				t.Errorf("stdout = %q, want %q. Only a pull request whose every "+
 					"changed file is documentation may skip the build, test, "+
-					"security and integration stages; stdout is appended to "+
-					"$GITHUB_OUTPUT, so it must be that one line.\nstderr:\n%s",
-					stdout, tc.want+"\n", stderr)
+					"security and integration stages, and a pull request is never "+
+					"a docs-only push; stdout is appended to $GITHUB_OUTPUT, so "+
+					"it must be those two lines.\nstderr:\n%s",
+					stdout, want, stderr)
+			}
+		})
+	}
+}
+
+// TestDocsOnlyFilterClassifiesAPush pins the push to main: docs_only and
+// docs_push are both true only when every file between the previous tip and
+// HEAD is documentation. Every doubt answers false for both and exits zero, so
+// the run tests everything (#4279).
+func TestDocsOnlyFilterClassifiesAPush(t *testing.T) {
+	const (
+		mainRef = "refs/heads/main"
+		absent  = "0123456789abcdef0123456789abcdef01234567"
+	)
+	docs := docsOnlyChange{base: []string{"docs/x.md"}, write: []string{"docs/x.md"}}
+	is := func(sha string) *string { return &sha }
+	cases := []struct {
+		name  string
+		event string // default push
+		ref   string // default refs/heads/main
+		// before replaces the push's previous commit when it is set.
+		before *string
+		change docsOnlyChange
+		// then is what a second commit of the same push writes.
+		then   []string
+		want   bool
+		notice bool
+	}{
+		{name: "docs file changed", change: docs, want: true},
+		{name: "every kind of documentation",
+			change: docsOnlyChange{write: []string{"docs/a.png", "changelog.d/x.md", "NOTES.md", "sdk/go/README.md"}}, want: true},
+		{name: "two documentation commits", change: docs, then: []string{"changelog.d/x.md"}, want: true},
+		{name: "one file is code",
+			change: docsOnlyChange{write: []string{"docs/x.md", "pkg/x/x.go"}}},
+		{name: "markdown embedded in a package",
+			change: docsOnlyChange{write: []string{"pkg/x/prompt.md"}}},
+		{name: "code commit below a documentation commit",
+			change: docsOnlyChange{write: []string{"pkg/x/x.go"}}, then: []string{"docs/x.md"}},
+		{name: "code moved into docs",
+			change: docsOnlyChange{base: []string{"pkg/x/x.go"}, moves: [][2]string{{"pkg/x/x.go", "docs/x.go"}}}},
+		{name: "no files changed", change: docsOnlyChange{}, notice: true},
+		{name: "no previous commit", change: docs, before: is(""), notice: true},
+		{name: "previous commit is all zeros", change: docs, before: is(strings.Repeat("0", 40)), notice: true},
+		{name: "previous commit is an option", change: docs, before: is("--upload-pack=x"), notice: true},
+		{name: "previous commit is a ref", change: docs, before: is("HEAD~1"), notice: true},
+		{name: "previous commit is not in the repository", change: docs, before: is(absent), notice: true},
+		{name: "push to another branch", ref: "refs/heads/feature", change: docs},
+		{name: "push of a tag named main", ref: "refs/tags/main", change: docs},
+		{name: "merge queue", event: "merge_group", change: docs},
+		{name: "schedule", event: "schedule", change: docs},
+		{name: "dispatch", event: "workflow_dispatch", change: docs},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, before := commitChange(t, tc.change)
+			if tc.then != nil {
+				for _, path := range tc.then {
+					writeRepoFile(t, dir, path, "then\n")
+				}
+				runGit(t, dir, "add", "-A")
+				runGit(t, dir, "commit", "-q", "-m", "then")
+			}
+			if tc.before != nil {
+				before = *tc.before
+			}
+			event, ref := tc.event, tc.ref
+			if event == "" {
+				event = "push"
+			}
+			if ref == "" {
+				ref = mainRef
+			}
+			stdout, stderr, ok := runDocsOnly(t, dir, event, "", "REF="+ref, "BEFORE="+before)
+			if !ok {
+				t.Fatalf("docs-only.sh failed; a push it cannot judge must run everything, not fail:\n%s", stderr)
+			}
+			want := "docs_only=false\ndocs_push=false\n"
+			if tc.want {
+				want = "docs_only=true\ndocs_push=true\n"
+			}
+			if stdout != want {
+				t.Errorf("stdout = %q, want %q\nstderr:\n%s", stdout, want, stderr)
+			}
+			if got := strings.Contains(stderr, "::notice"); got != tc.notice {
+				t.Errorf("a ::notice in stderr = %t, want %t: the log says why a push whose "+
+					"files cannot be listed runs everything\nstderr:\n%s", got, tc.notice, stderr)
 			}
 		})
 	}
@@ -243,95 +333,140 @@ func stepIf(step string) string {
 	return ""
 }
 
-func TestChangesJobRunsTheDocsOnlyScript(t *testing.T) {
+func TestPreflightRunsTheDocsOnlyScript(t *testing.T) {
 	_, jobs := ciJobs(t, readFile(t, ciWorkflowPath))
-	changes, ok := jobs["changes"]
+	preflight, ok := jobs["preflight"]
 	if !ok {
-		t.Fatalf("%s has no changes job. Every docs-only skip reads its output.", ciWorkflowPath)
+		t.Fatalf("%s has no preflight job. Every docs-only skip reads its output.", ciWorkflowPath)
 	}
 	for _, want := range []string{
-		"docs_only: ${{ steps.filter.outputs.docs_only }}",
-		"id: filter",
+		"docs_only: ${{ steps.diff.outputs.docs_only }}",
+		"id: diff",
 		"EVENT: ${{ github.event_name }}",
 		"BASE_SHA: ${{ github.event.pull_request.base.sha }}",
-		`run: scripts/docs-only.sh >> "$GITHUB_OUTPUT"`,
+		"docs_push: ${{ steps.diff.outputs.docs_push }}",
+		"REF: ${{ github.ref }}",
+		"BEFORE: ${{ github.event.before }}",
+		`scripts/docs-only.sh >> "$GITHUB_OUTPUT"`,
 	} {
-		if !strings.Contains(changes, want) {
-			t.Errorf("changes job lacks %q. The classification is tested in "+
+		if !strings.Contains(preflight, want) {
+			t.Errorf("preflight job lacks %q. The classification is tested in "+
 				"scripts/docs-only.sh; a filter written inline in the job, or one "+
 				"fed other inputs, is not the one the tests prove.", want)
 		}
 	}
 }
 
+// docsOnlySkip is the job-level condition term every code job carries, so a
+// docs-only pull request skips it and CI Gate reads the skip as `code`.
+const docsOnlySkip = "needs.preflight.outputs.docs_only != 'true'"
+
+// jobIf returns a job's job-level `if:` condition, or "" when it has none.
+func jobIf(job string) string {
+	for _, line := range strings.Split(job, "\n") {
+		if cond, ok := strings.CutPrefix(line, "    if: "); ok {
+			return cond
+		}
+	}
+	return ""
+}
+
 func TestOnlyLintRunsForADocsOnlyPullRequest(t *testing.T) {
 	_, jobs := ciJobs(t, readFile(t, ciWorkflowPath))
-	image := jobs["image"]
-	if !strings.Contains(image, "DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}") {
-		t.Errorf("image job does not set DOCS_ONLY from the changes job; every " +
-			"stage guard below would compare an empty value and never skip")
-	}
-	const guard = "env.DOCS_ONLY != 'true'"
-	stages := 0
-	for _, step := range ciSteps(image) {
-		if !strings.Contains(step, "scripts/in-toolchain-image.sh") {
+	// #3000: lint-secure-analyzer and lint-vet run the rest of make lint.
+	for _, name := range []string{"lint", "lint-secure-analyzer", "lint-vet"} {
+		job, ok := jobs[name]
+		if !ok {
+			t.Errorf("ci.yml has no %s job", name)
 			continue
 		}
-		stages++
-		name, cond := stepName(step), stepIf(step)
-		if name == "make lint" {
-			if strings.Contains(cond, "DOCS_ONLY") {
-				t.Errorf("make lint is guarded by DOCS_ONLY (if: %s). Lint is the "+
-					"one stage a docs-only pull request still runs.", cond)
+		if cond := jobIf(job); strings.Contains(cond, "docs_only") {
+			t.Errorf("the %s job is skipped on docs_only (if: %s). Lint is the one "+
+				"stage a docs-only pull request still runs.", name, cond)
+		}
+	}
+	tiers := gateChecks(jobs[gateJobName])
+	for _, name := range []string{"image", "integration-image", "unit", "coverage", "unit-passes", "integration"} {
+		job, ok := jobs[name]
+		if !ok {
+			t.Errorf("ci.yml has no %s job", name)
+			continue
+		}
+		if cond := jobIf(job); !strings.Contains(cond, docsOnlySkip) {
+			t.Errorf("job %q runs on a docs-only pull request (if: %s); it must "+
+				"carry %q", name, cond, docsOnlySkip)
+		}
+		if nonGatingJobs[name] {
+			continue
+		}
+		// Integration runs the selected shards
+		// (TestIntegrationRunsTheSelectedShards); every other job here is
+		// gated as `code`.
+		want := "code"
+		if name == "integration" {
+			want = "selected"
+		}
+		if tiers[name] != want {
+			t.Errorf("job %q skips on a docs-only pull request, so its check line "+
+				"in %s must be `%s`, not %q", name, gateJobName, want, tiers[name])
+		}
+	}
+}
+
+func TestLintBuildsTheToolchainImageAlone(t *testing.T) {
+	_, jobs := ciJobs(t, readFile(t, ciWorkflowPath))
+	step := func(job, name string) string {
+		for _, s := range ciSteps(jobs[job]) {
+			if stepName(s) == name {
+				return s
 			}
-			continue
 		}
-		if !strings.Contains(cond, guard) {
-			t.Errorf("step %q runs in the toolchain image without %q in its if: "+
-				"(if: %s). A docs-only pull request builds only the toolchain "+
-				"image, so the stage would fail, or run for nothing.", name, guard, cond)
+		t.Fatalf("%s job has no %q step", job, name)
+		return ""
+	}
+	// #3000: the jobs make lint fans out to build the same image.
+	for _, job := range []string{"lint", "lint-secure-analyzer", "lint-vet"} {
+		if lint := step(job, "Build the toolchain image"); !strings.Contains(lint, "make docker-build-toolchain MODULE_ENV_FILE=") {
+			t.Errorf("the %s job must build the toolchain image alone (make docker-build-toolchain):\n%s", job, lint)
 		}
 	}
-	if stages < 2 {
-		t.Fatalf("found %d toolchain-image steps in the image job; step discovery "+
-			"has broken and the guard check passed over nothing", stages)
+	// ci-template v1.85.0: the image job builds the toolchain image alone
+	// (on a pool miss), and the integration-image job builds the integration
+	// image alone, once per run, for the integration shards.
+	if image := step("image", "Build the toolchain image"); !strings.Contains(image, "make docker-build-toolchain MODULE_ENV_FILE=") {
+		t.Errorf("the image job must build the toolchain image alone (make docker-build-toolchain):\n%s", image)
+	}
+	if it := step("integration-image", "Build the integration image once"); !strings.Contains(it, "make docker-build-integration-image MODULE_ENV_FILE=") {
+		t.Errorf("the integration-image job must build the integration image alone (make docker-build-integration-image):\n%s", it)
 	}
 }
 
-func TestDocsOnlyBuildsTheToolchainImageAlone(t *testing.T) {
-	_, jobs := ciJobs(t, readFile(t, ciWorkflowPath))
-	var build string
-	for _, step := range ciSteps(jobs["image"]) {
-		if stepName(step) == "Build the devcontainer images" {
-			build = step
-		}
-	}
-	if build == "" {
-		t.Fatalf("image job has no \"Build the devcontainer images\" step")
-	}
-	const choice = `if [ "$DOCS_ONLY" = true ]; then target=docker-build-toolchain-image; fi`
-	if !strings.Contains(build, "target=docker-build\n") || !strings.Contains(build, choice) {
-		t.Errorf("the build step must default to docker-build and choose "+
-			"docker-build-toolchain-image only through %q: any other pull request "+
-			"needs the integration image its stages scan and test", choice)
-	}
-	if n := strings.Count(build, "docker-build-toolchain-image"); n != 1 {
-		t.Errorf("docker-build-toolchain-image appears %d times in the build step, "+
-			"want 1 (the DOCS_ONLY branch). A second use could build the "+
-			"toolchain image alone for a code change.", n)
-	}
-}
+// TestIntegrationRunsTheSelectedShards pins the integration job's events:
+// merge_group, a push to main and a dispatch on main run it; a pull request
+// runs it only when integration-shards selected a shard (#3518; every shard
+// under ci:full), and a docs-only pull request never. CI Gate checks it as
+// `selected`, so its skip on a pull request passes only when no shard was
+// selected or the diff misses INTEGRATION_PATTERN.
+// integrationNeedsSucceeded is the integration job's status function
+// (ci-template v1.85.2): it names the success of each need, so the shards
+// never skip silently on Actions' implicit success() up the needs chain.
+const integrationNeedsSucceeded = "!cancelled() && needs.preflight.result == 'success' && needs.integration-shards.result == 'success' && needs.integration-image.result == 'success' && needs.integration-test-image.result == 'success'"
 
-func TestIntegrationSkipsOnlyForADocsOnlyPullRequest(t *testing.T) {
+func TestIntegrationRunsTheSelectedShards(t *testing.T) {
 	_, jobs := ciJobs(t, readFile(t, ciWorkflowPath))
-	const cond = "if: ${{ needs.changes.outputs.docs_only != 'true' }}"
+	// v1.76 (item 412): a ci:full pull request also needs a changed file
+	// matching INTEGRATION_PATTERN (preflight's integration_paths).
+	const cond = "if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && " + integrationSelectedIf + " && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && " + docsOnlySkip + " && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') && needs.integration-image.outputs.it_shards != '[]' && " + integrationNeedsSucceeded + " }}"
 	if !strings.Contains(jobs["integration"], "\n    "+cond+"\n") {
-		t.Errorf("integration job lacks %q. It must skip for a docs-only pull "+
-			"request and run for every other change.", cond)
+		t.Errorf("integration job lacks %q. It runs on merge_group, a push or "+
+			"dispatch on main, and a pull request whose diff needs an integration shard.", cond)
+	}
+	if tier := gateChecks(jobs[gateJobName])["integration"]; tier != "selected" {
+		t.Errorf("%s checks integration as %q, want selected", gateJobName, tier)
 	}
 	needs := gateNeeds(t, jobs[gateJobName])
-	if missing([]string{"changes"}, needs) != nil {
-		t.Errorf("%s needs %v, want changes among them: a failed filter must "+
+	if missing([]string{"preflight"}, needs) != nil {
+		t.Errorf("%s needs %v, want preflight among them: a failed filter must "+
 			"fail the gate, not leave every stage skipped and green", gateJobName, needs)
 	}
 }

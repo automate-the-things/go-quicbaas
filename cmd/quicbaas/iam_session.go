@@ -219,31 +219,22 @@ func runIAMSessionGetCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	// Format output
-	format, err := cli.ParseOutputFormat(iamOutputFormat)
-	if err != nil {
+	if done, err := writeStructured(session, iamOutputFormat, os.Stdout); done {
 		return err
 	}
 
-	switch format {
-	case cli.OutputFormatJSON:
-		encoder := json.NewEncoder(os.Stdout)
-		encoder.SetIndent("", "  ")
-		return encoder.Encode(session)
-
-	default:
-		fmt.Println("Session Details:")
-		fmt.Printf("  ID: %s\n", session.ID)
-		fmt.Printf("  User ID: %s\n", session.UserID)
-		fmt.Printf("  Tenant: %s\n", session.TenantID)
-		fmt.Printf("  Created: %s\n", session.Created.Format("2006-01-02 15:04:05"))
-		fmt.Printf("  Last Active: %s\n", session.LastActive.Format("2006-01-02 15:04:05"))
-		fmt.Printf("  Expires At: %s\n", session.ExpiresAt.Format("2006-01-02 15:04:05"))
-		fmt.Printf("  MFA Verified: %t\n", session.MFAVerified)
-		fmt.Printf("  IP Address: %s\n", session.IPAddress)
-		fmt.Printf("  User Agent: %s\n", session.UserAgent)
-		if session.DeviceInfo != "" {
-			fmt.Printf("  Device Info: %s\n", session.DeviceInfo)
-		}
+	fmt.Println("Session Details:")
+	fmt.Printf("  ID: %s\n", session.ID)
+	fmt.Printf("  User ID: %s\n", session.UserID)
+	fmt.Printf("  Tenant: %s\n", session.TenantID)
+	fmt.Printf("  Created: %s\n", session.Created.Format("2006-01-02 15:04:05"))
+	fmt.Printf("  Last Active: %s\n", session.LastActive.Format("2006-01-02 15:04:05"))
+	fmt.Printf("  Expires At: %s\n", session.ExpiresAt.Format("2006-01-02 15:04:05"))
+	fmt.Printf("  MFA Verified: %t\n", session.MFAVerified)
+	fmt.Printf("  IP Address: %s\n", session.IPAddress)
+	fmt.Printf("  User Agent: %s\n", session.UserAgent)
+	if session.DeviceInfo != "" {
+		fmt.Printf("  Device Info: %s\n", session.DeviceInfo)
 	}
 
 	return nil
@@ -395,7 +386,7 @@ func runIAMSessionRevokeAllCommand(cmd *cobra.Command, args []string) error {
 			return errors.Newf(errors.ErrInvalidInput, "iam.session.revoke-all", "no current session found; cannot use --keep-current")
 		}
 
-		if err := iamClient.Session().RevokeOthers(ctx, currentSessionID); err != nil {
+		if err := iamClient.Session().RevokeOthers(ctx, globalTenantID, currentSessionID); err != nil {
 			return formatError(err)
 		}
 		fmt.Println("Successfully revoked all other sessions")

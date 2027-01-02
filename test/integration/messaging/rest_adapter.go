@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -53,9 +54,15 @@ func (a *restAdapter) Name() string {
 	return "REST"
 }
 
-// Setup initializes the REST client.
+// Setup builds the HTTP client that sends the tenant operator's bearer on
+// every request. The Operator role holds the messaging permissions the
+// /api/v1/messaging routes require.
 func (a *restAdapter) Setup(ctx context.Context) error {
-	// REST client doesn't require explicit setup
+	client, err := helpers.TenantOperatorHTTPClient(ctx, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	a.httpClient = client
 	return nil
 }
 
@@ -192,7 +199,10 @@ func (a *restAdapter) ListChannels(ctx context.Context, req *grpc.MessagingListC
 			if req.Limit > 0 {
 				path += "&"
 			}
-			path += "prefix=" + req.NamePrefix
+			// The REST handler reads the prefix from name_prefix
+			// (pkg/api/rest/handlers_messaging.go); any other name is
+			// ignored and the whole tenant's channels come back.
+			path += "name_prefix=" + url.QueryEscape(req.NamePrefix)
 		}
 	}
 

@@ -55,6 +55,9 @@ var dispatchers = map[string]dispatchFunc{
 	"GetJobHistory": dispatchGetJobHistory,
 	"GetStatus":     dispatchGetStatus,
 
+	"ListRemoteRuns":    dispatchListRemoteRuns,
+	"CompleteRemoteRun": dispatchCompleteRemoteRun,
+
 	"RegisterNode":   dispatchRegisterNode,
 	"RenewNode":      dispatchRenewNode,
 	"DeregisterNode": dispatchDeregisterNode,
@@ -261,6 +264,7 @@ func dispatchGetJobHistory(ctx context.Context, b Backends, req any) (any, error
 		JobID:    r.JobID,
 		TenantID: r.TenantID,
 		Limit:    HistoryLimit(r.Options),
+		Cursor:   HistoryCursor(r.Options),
 	})
 	if err != nil {
 		return nil, err

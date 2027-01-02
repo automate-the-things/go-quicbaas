@@ -25,7 +25,7 @@
 //	            ×
 //	{ rest, grpc, quic, mcp, unix }   transport under test
 //
-// for a total of 15 software-only combinations. Hardware-backed
+// for 13 software-only combinations (shamir runs no mcp or quic cell). Hardware-backed
 // strategies (pkcs11/tpm2/awskms/gcpkms/azurekv/vault) are NOT exercised
 // here — their factory wiring is gated on operator-supplied hardware that
 // belongs in dedicated env-gated suites.
@@ -39,8 +39,10 @@ package init
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -169,7 +171,9 @@ func findRepoRoot() (string, error) {
 
 // PortBundle holds every port the daemon needs to bring up the requested
 // transport. Each field is unique per subtest. Zero indicates "the
-// transport is disabled for this combination".
+// transport is disabled for this combination". QUIC is the one port that is
+// not its own: quicbaasd serves QUIC as REST over HTTP/3 on the UDP side of
+// the REST port, so on the QUIC row it equals REST.
 //
 // Unix socket transport replaces tcpListener-based ports with a tempdir-
 // rooted socket path that lives until t.Cleanup removes the data dir.
@@ -218,7 +222,12 @@ func allocPortBundle(t *testing.T, transport string, dataDir string) PortBundle 
 	case "grpc":
 		bundle.GRPC = netport.MustReserveOne(t)
 	case "quic":
-		bundle.QUIC = netport.MustReserveOne(t)
+		// quicbaasd starts no QUIC listener of its own: it serves QUIC as
+		// REST over HTTP/3 on the REST port (pkg/server
+		// TestBuildQRDBConfig_NoNativeQUICListener), and no config key gives
+		// QUIC a port. The QUIC row is therefore the UDP side of the port
+		// REST already reserved, which netport proved free on UDP too.
+		bundle.QUIC = bundle.REST
 	case "mcp":
 		bundle.MCP = netport.MustReserveOne(t)
 	default:
@@ -317,7 +326,7 @@ func (d *DaemonProcess) Stop() error {
 			// Graceful drain timed out; force-kill.
 			_ = d.cmd.Process.Signal(syscall.SIGKILL)
 			<-d.doneCh
-			d.stopErr = fmt.Errorf("daemon SIGTERM exceeded %s; SIGKILL applied; wait err=%v",
+			d.stopErr = fmt.Errorf("daemon SIGTERM exceeded %s; SIGKILL applied; wait err=%w",
 				daemonShutdownTimeout, d.WaitErr())
 		}
 		if d.logFile != nil {
@@ -336,7 +345,8 @@ func sanitizeWaitErr(waitErr error, signalled bool) error {
 	if waitErr == nil {
 		return nil
 	}
-	exitErr, ok := waitErr.(*exec.ExitError)
+	var exitErr *exec.ExitError
+	ok := errors.As(waitErr, &exitErr)
 	if !ok {
 		return waitErr
 	}
@@ -444,21 +454,44 @@ func splitLines(data []byte) []string {
 	return out
 }
 
+// testSecretBytes is how many random bytes a generated test credential carries.
+const testSecretBytes = 16
+
+// newTestSecret returns prefix followed by testSecretBytes bytes from
+// crypto/rand, hex-encoded. The init tests generate every passphrase, PIN and
+// token at run time, so no credential value lives in the source; each one
+// reaches only the test's own throwaway daemon under t.TempDir(). prefix only
+// names the value's role.
+func newTestSecret(prefix string) (string, error) {
+	buf := make([]byte, testSecretBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("newTestSecret: %w", err)
+	}
+	return prefix + hex.EncodeToString(buf), nil
+}
+
+// testSecret is newTestSecret for a test body; it fails t if it cannot generate one.
+func testSecret(t testing.TB, prefix string) string {
+	t.Helper()
+	secret, err := newTestSecret(prefix)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	return secret
+}
+
 // ---------------------------------------------------------------------------
 // Init invocation
 // ---------------------------------------------------------------------------
 
 // runInit invokes `quicbaasd init` with the given strategy + data dir.
-// PINs are supplied for strategies that require them; absent for "none".
+// For "passphrase", init seals with passphrase (the caller hands start the
+// same value) and gets SO and user PINs generated per call; "none" gets neither.
 // The function blocks until the init subcommand exits and returns the
 // process's combined output for assertion / diagnostic use.
 //
 // We deliberately use a fresh exec.Cmd (not spawnDaemon) because init is
 // short-lived and must exit cleanly before the test moves to start.
-// matrixPassphrase is the admin-supplied barrier passphrase shared between
-// the init phase (--passphrase) and the start phase
-// (QUICBAAS_SEAL_PASSPHRASE auto-unseal) of the passphrase matrix cells.
-const matrixPassphrase = "init-matrix-passphrase-2026"
 
 // matrixTrustDomain is the SPIFFE trust domain every matrix init runs under.
 // It is mandatory: the CA stamps spiffe://<trust-domain>/tenant/system/user/admin
@@ -504,7 +537,7 @@ func writeBackendConfig(dataDir, backend string) (string, error) {
 	return path, nil
 }
 
-func runInit(ctx context.Context, binary string, strategy string, dataDir string) (string, error) {
+func runInit(ctx context.Context, binary, strategy, dataDir, passphrase string) (string, error) {
 	if err := os.MkdirAll(dataDir, 0o750); err != nil {
 		return "", fmt.Errorf("runInit: mkdir data dir: %w", err)
 	}
@@ -520,8 +553,19 @@ func runInit(ctx context.Context, binary string, strategy string, dataDir string
 		// The passphrase barrier is sealed with an admin-supplied
 		// passphrase at init (security hardening removed the
 		// deployment-derived default), so --passphrase is REQUIRED.
-		args = append(args, "--so-pin", "so-pin-1234", "--user-pin", "user-pin-1234",
-			"--passphrase", matrixPassphrase)
+		if passphrase == "" {
+			return "", errors.New("runInit: the passphrase strategy needs a passphrase")
+		}
+		soPIN, err := newTestSecret("so-")
+		if err != nil {
+			return "", err
+		}
+		userPIN, err := newTestSecret("user-")
+		if err != nil {
+			return "", err
+		}
+		args = append(args, "--so-pin", soPIN, "--user-pin", userPIN,
+			"--passphrase", passphrase)
 	case "shamir":
 		// For shamir we expect officers + threshold/shares. The matrix
 		// drives this through the dedicated runShamirInit helper below
@@ -554,12 +598,20 @@ func runShamirInit(ctx context.Context, binary string, dataDir string) (string, 
 	if cfgErr != nil {
 		return "", cfgErr
 	}
+	soPIN, err := newTestSecret("so-")
+	if err != nil {
+		return "", err
+	}
+	userPIN, err := newTestSecret("user-")
+	if err != nil {
+		return "", err
+	}
 	args := []string{
 		"init",
 		"--config", cfgPath,
 		"--barrier-strategy", "shamir",
-		"--so-pin", "so-pin-1234",
-		"--user-pin", "user-pin-1234",
+		"--so-pin", soPIN,
+		"--user-pin", userPIN,
 		"--shares", "3",
 		"--threshold", "2",
 		"--data-dir", dataDir,
@@ -585,6 +637,9 @@ func runShamirInit(ctx context.Context, binary string, dataDir string) (string, 
 // explicitly disable the Unix socket only when our target transport is
 // gRPC or none of the gRPC-bearing transports; otherwise unix lives on a
 // per-subtest path under the data dir.
+//
+// It starts a strategy that needs no seal passphrase; a passphrase cell calls
+// startDaemonWithConfig.
 func startDaemon(t *testing.T, binary string, dataDir string, strategy string, transport string, ports PortBundle) *DaemonProcess {
 	t.Helper()
 	return startDaemonWithConfig(t, binary, dataDir, "", strategy, transport, ports)
@@ -626,7 +681,9 @@ func daemonStartArgs(dataDir, cfgPath, transport string, ports PortBundle) ([]st
 }
 
 // startDaemonWithConfig is startDaemon with an optional config file: a
-// non-empty cfgPath is handed to `quicbaasd start --config`.
+// non-empty cfgPath is handed to `quicbaasd start --config`. A passphrase
+// daemon reads no seal passphrase: it boots sealed and is unsealed over the
+// API (unsealOverAPI).
 func startDaemonWithConfig(
 	t *testing.T,
 	binary, dataDir, cfgPath, strategy, transport string,
@@ -641,8 +698,9 @@ func startDaemonWithConfig(
 
 	// Build the env-var override set that turns each transport on/off
 	// at the listener layer. The CLI flag set covers REST + gRPC + unix;
-	// QUIC and MCP have no CLI flags so we drive them through the
-	// canonical env-var contract (pkg/config/loader.go applyEnvironmentOverrides).
+	// MCP has no CLI flag so we drive it through its env-var binding
+	// (cmd/quicbaasd/main.go bindEnvVars). QUIC has no switch at all: the
+	// daemon reads no server.quic key, and HTTP/3 comes up with REST.
 	env := []string{
 		// HOME isolates xkms key material under the data dir.
 		"HOME=" + dataDir,
@@ -650,22 +708,13 @@ func startDaemonWithConfig(
 	if strategy == "passphrase" {
 		// Init ran with seal enabled and an initialized passphrase barrier,
 		// so the data plane on disk is encrypted (encfs over the barrier
-		// KEK). Start must boot with the SAME seal posture and auto-unseal
-		// with the admin passphrase — there is no deployment-derived
-		// default (security hardening).
+		// KEK). Start must boot with the SAME seal posture. No passphrase
+		// reaches the daemon (a node reads no seal credential, docs/SPEC.md
+		// node-package), so it boots sealed until unsealOverAPI.
 		env = append(env,
 			"QUICBAAS_SEAL_ENABLED=true",
 			"QUICBAAS_SEAL_STRATEGY=passphrase",
-			"QUICBAAS_SEAL_PASSPHRASE="+matrixPassphrase,
 		)
-	}
-	if transport == "quic" {
-		env = append(env,
-			"QUICBAAS_SERVER_QUIC_ENABLED=true",
-			fmt.Sprintf("QUICBAAS_SERVER_QUIC_PORT=%d", ports.QUIC),
-		)
-	} else {
-		env = append(env, "QUICBAAS_SERVER_QUIC_ENABLED=false")
 	}
 	if transport == "mcp" {
 		env = append(env,
@@ -685,6 +734,46 @@ func startDaemonWithConfig(
 		"QUICBAAS_ENABLE_SCHEDULER=false",
 	)
 	return spawnDaemon(t, binary, dataDir, args, env)
+}
+
+// unsealOverAPI unseals a passphrase daemon that booted sealed, the way an
+// operator does: `quicbaas barrier unseal --passphrase` over REST, which the
+// sealed window serves. It retries until the sealed window answers (its CA
+// chain lands on disk first) and fails fast when the daemon exits. The full
+// boot then runs; waitForTransportReady waits for it.
+func unsealOverAPI(ctx context.Context, t *testing.T, cliBinary string, d *DaemonProcess, ports PortBundle, dataDir, passphrase string) {
+	t.Helper()
+	deadline, cancel := context.WithTimeout(ctx, daemonStartTimeout)
+	defer cancel()
+
+	ticker := time.NewTicker(transportProbeInterval)
+	defer ticker.Stop()
+
+	var lastOut string
+	var lastErr error
+	for {
+		select {
+		case <-deadline.Done():
+			t.Fatalf("barrier unseal over REST never succeeded within %s: %v\noutput:\n%s", daemonStartTimeout, lastErr, lastOut)
+		case <-d.Done():
+			t.Fatalf("daemon exited before it was unsealed: wait_err=%v", d.WaitErr())
+		case <-ticker.C:
+			if _, err := os.Stat(caChainPath(dataDir)); err != nil {
+				continue
+			}
+			cmd := exec.CommandContext(deadline, cliBinary, // #nosec G204 - test-controlled
+				"--transport", "rest",
+				"--address", fmt.Sprintf("https://127.0.0.1:%d", ports.REST),
+				"--tls-ca", caChainPath(dataDir),
+				"barrier", "unseal", "--passphrase", passphrase)
+			cmd.Env = append(os.Environ(), "HOME="+dataDir)
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				return
+			}
+			lastOut, lastErr = string(out), err
+		}
+	}
 }
 
 // waitForTransportReady blocks until both readiness gates fire or the
@@ -717,7 +806,7 @@ func waitForTransportReady(ctx context.Context, t *testing.T, d *DaemonProcess, 
 		case <-deadline.Done():
 			return fmt.Errorf("transport %q not ready within %s: %w", transport, daemonStartTimeout, deadline.Err())
 		case <-d.Done():
-			return fmt.Errorf("daemon exited while waiting for transport %q: wait_err=%v", transport, d.WaitErr())
+			return fmt.Errorf("daemon exited while waiting for transport %q: wait_err=%w", transport, d.WaitErr())
 		case <-ticker.C:
 			// The daemon auto-issues its OWN CA chain during first-boot. Until
 			// that lands on disk we cannot verify its TLS listeners, so a

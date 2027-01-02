@@ -25,6 +25,8 @@ coverage.html
 
 # Ignore Docker files
 Dockerfile*
+# The integration test runner's node-package tests build this one (#3522).
+!Dockerfile
 docker-compose*.yml
 .dockerignore
 
@@ -39,6 +41,9 @@ docker-compose*.yml
 # Build outputs (binaries are built inside the Docker image)
 bin/
 build/
+# The toolchain stage of build/docker/devcontainer/Dockerfile copies these two.
+!build/docker/devcontainer/npm-tar-stream.js
+!build/docker/devcontainer/npm-tar-stream_test.js
 dist/
 
 # Coverage outputs
@@ -46,10 +51,6 @@ coverage/
 
 # Local .log files (CI/test logs from prior runs)
 *.log
-
-# Frontend Node dependencies (rebuilt inside image when frontend is needed)
-cmd/quicbaas/frontend/node_modules/
-cmd/quicbaas/frontend/dist/
 
 # Loose binaries left at project root from prior dev sessions
 quicbaas
@@ -67,3 +68,7 @@ gomodauth*
 **/AGENTS.md
 **/.claude
 **/.serena
+
+# The release gate's private patterns (pkg/labstrings) name private values,
+# so they never enter an image build context.
+.labstrings-patterns.json

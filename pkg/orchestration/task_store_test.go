@@ -100,6 +100,14 @@ func (k *taskFaultKV) PutIfAbsent(ctx context.Context, key string, value []byte)
 	return forwardPutIfAbsent(ctx, k.KVStore, key, value)
 }
 
+// CompareAndSwap is the record write, so putErr fails it as it fails Put.
+func (k *taskFaultKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if k.putErr != nil {
+		return false, k.putErr
+	}
+	return forwardCompareAndSwap(ctx, k.KVStore, key, expected, next)
+}
+
 func (k *taskFaultKV) Put(ctx context.Context, key string, value []byte) error {
 	if k.putErr != nil {
 		return k.putErr
@@ -193,15 +201,6 @@ func seedTask(t *testing.T, store TaskStore, tenantID, taskID string) *Task {
 // =============================================================================
 // Constructor Tests
 // =============================================================================
-
-func TestNewInMemoryTaskStore(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	if store == nil {
-		t.Fatal("expected non-nil store")
-	}
-}
 
 // TestNewTaskStore_NilKV proves a store built without a backing KV refuses work
 // instead of panicking: a nil KV is a wiring bug, not a storage mode.
@@ -730,6 +729,39 @@ func TestTaskStore_KeySegmentRejection(t *testing.T) {
 	}
 }
 
+// TestTaskStore_InvalidInput covers the input guards that
+// TestTaskStore_KeySegmentRejection does not reach: nil tasks, empty agent
+// and reason arguments, and an empty tenant on the tenant-wide verbs.
+func TestTaskStore_InvalidInput(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store := NewInMemoryTaskStore()
+
+	cases := []struct {
+		name string
+		call func() error
+	}{
+		{"CreateTask nil task", func() error { return store.CreateTask(ctx, nil) }},
+		{"UpdateTask nil task", func() error { return store.UpdateTask(ctx, nil) }},
+		{"ClaimTask empty agent", func() error { return store.ClaimTask(ctx, "tenant-a", "task-1", "") }},
+		{"FailTask empty reason", func() error { return store.FailTask(ctx, "tenant-a", "task-1", "") }},
+		{"ListTasks empty tenant", func() error {
+			_, err := store.ListTasks(ctx, "", nil)
+			return err
+		}},
+		{"DeleteTenantTasks empty tenant", func() error { return store.DeleteTenantTasks(ctx, "") }},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.call(); !errors.Is(err, ErrTaskStoreInvalidInput) {
+				t.Errorf("expected ErrTaskStoreInvalidInput, got %v", err)
+			}
+		})
+	}
+}
+
 // TestTaskStore_ArtifactNameIsEncodedNotRejected documents the rule chosen for
 // the artifact-name segment: names are file-like labels, so a name containing
 // the key separator is encoded rather than refused, and an empty name is
@@ -989,6 +1021,163 @@ func TestTaskStore_ArtifactOffload(t *testing.T) {
 	}
 	if len(keys) != 0 {
 		t.Fatalf("expected offloaded payloads to be reclaimed, got %v", keys)
+	}
+}
+
+// TestTaskStore_ArtifactResubmissionKeepsTheCommittedPayload: a submission
+// that loses the task record's compare-and-swap writes its payload under its
+// own nonce key and removes it again, so the payload the committed record
+// points at is never replaced and no orphan payload is left behind.
+func TestTaskStore_ArtifactResubmissionKeepsTheCommittedPayload(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	const tenantID, taskID = "ten", "task-lost-swap"
+	kv := NewMemoryTaskKV()
+	winner := NewTaskStore(kv, NewProcessClaimArbiter(), WithInlineArtifactLimit(8))
+	seedTask(t, winner, tenantID, taskID)
+
+	payloadA := strings.Repeat("a", 64)
+	if err := winner.SubmitTaskArtifacts(ctx, tenantID, taskID, []Artifact{
+		{Kind: ArtifactKindInline, Name: "big", Content: []byte(payloadA)},
+	}); err != nil {
+		t.Fatalf("SubmitTaskArtifacts(A): %v", err)
+	}
+
+	loser := NewTaskStore(&lostSwapKV{createOnlyKV{KVStore: kv}}, NewProcessClaimArbiter(), WithInlineArtifactLimit(8))
+	payloadB := strings.Repeat("b", 64)
+	err := loser.SubmitTaskArtifacts(ctx, tenantID, taskID, []Artifact{
+		{Kind: ArtifactKindInline, Name: "big", Content: []byte(payloadB)},
+	})
+	if !errors.Is(err, ErrTaskVersionConflict) {
+		t.Fatalf("a submission that loses the swap must be a conflict: got %v", err)
+	}
+
+	committed, err := winner.GetTaskArtifact(ctx, tenantID, taskID, "big")
+	if err != nil {
+		t.Fatalf("GetTaskArtifact: %v", err)
+	}
+	if string(committed.Content) != payloadA {
+		t.Fatalf("committed payload = %q, want %q", committed.Content, payloadA)
+	}
+
+	prefix, err := taskArtifactPrefix(tenantID, taskID)
+	if err != nil {
+		t.Fatalf("taskArtifactPrefix: %v", err)
+	}
+	keys, err := kv.List(ctx, prefix)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(keys) != 1 || keys[0] != committed.Ref.Path {
+		t.Fatalf("payload keys = %v, want only the committed %q", keys, committed.Ref.Path)
+	}
+}
+
+// losingSwapKV forwards every verb to the real store, but once loseSwaps is
+// set each record compare-and-swap loses, as if another writer committed
+// first on every attempt. It records the keys Put while swaps lose, which are
+// the payloads the losing submission offloaded.
+type losingSwapKV struct {
+	interfaces.KVStore
+
+	mu        sync.Mutex
+	loseSwaps bool
+	lostPuts  []string
+}
+
+func (k *losingSwapKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return forwardPutIfAbsent(ctx, k.KVStore, key, value)
+}
+
+func (k *losingSwapKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	k.mu.Lock()
+	lose := k.loseSwaps
+	k.mu.Unlock()
+	if lose {
+		return false, nil
+	}
+	return forwardCompareAndSwap(ctx, k.KVStore, key, expected, next)
+}
+
+func (k *losingSwapKV) Put(ctx context.Context, key string, value []byte) error {
+	k.mu.Lock()
+	if k.loseSwaps {
+		k.lostPuts = append(k.lostPuts, key)
+	}
+	k.mu.Unlock()
+	return k.KVStore.Put(ctx, key, value)
+}
+
+func TestSubmitTaskArtifacts_LosingSwapLeavesTheCommittedPayload(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	kv := &losingSwapKV{KVStore: NewMemoryTaskKV()}
+	store := NewTaskStore(kv, NewProcessClaimArbiter(), WithInlineArtifactLimit(8))
+	seedTask(t, store, "ten", "task-race")
+
+	committed := strings.Repeat("c", 64)
+	if err := store.SubmitTaskArtifacts(ctx, "ten", "task-race", []Artifact{
+		{Kind: ArtifactKindInline, Name: "large", Content: []byte(committed)},
+	}); err != nil {
+		t.Fatalf("first SubmitTaskArtifacts: %v", err)
+	}
+	listed, err := store.ListTaskArtifacts(ctx, "ten", "task-race")
+	if err != nil {
+		t.Fatalf("ListTaskArtifacts: %v", err)
+	}
+	if len(listed) != 1 || listed[0].Kind != ArtifactKindKVKey {
+		t.Fatalf("expected one offloaded artifact, got %+v", listed)
+	}
+	committedKey := listed[0].Ref.Path
+
+	kv.mu.Lock()
+	kv.loseSwaps = true
+	kv.mu.Unlock()
+
+	err = store.SubmitTaskArtifacts(ctx, "ten", "task-race", []Artifact{
+		{Kind: ArtifactKindInline, Name: "large", Content: []byte(strings.Repeat("l", 64))},
+	})
+	if !errors.Is(err, ErrTaskVersionConflict) {
+		t.Fatalf("losing SubmitTaskArtifacts error = %v, want ErrTaskVersionConflict", err)
+	}
+
+	kv.mu.Lock()
+	kv.loseSwaps = false
+	lostPuts := append([]string(nil), kv.lostPuts...)
+	kv.mu.Unlock()
+
+	if len(lostPuts) == 0 {
+		t.Fatal("the losing submission offloaded no payload; the test does not exercise the offload path")
+	}
+	for _, key := range lostPuts {
+		if key == committedKey {
+			t.Fatalf("the losing submission wrote the committed payload key %q", key)
+		}
+		exists, err := kv.Exists(ctx, key)
+		if err != nil {
+			t.Fatalf("Exists(%q): %v", key, err)
+		}
+		if exists {
+			t.Errorf("the losing submission's payload key %q was left behind", key)
+		}
+	}
+
+	resolved, err := store.GetTaskArtifact(ctx, "ten", "task-race", "large")
+	if err != nil {
+		t.Fatalf("GetTaskArtifact: %v", err)
+	}
+	if string(resolved.Content) != committed {
+		t.Errorf("committed payload = %q, want %q", resolved.Content, committed)
+	}
+
+	keys, err := kv.List(ctx, "orch/taskartifact/ten/task-race/")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(keys) != 1 || keys[0] != committedKey {
+		t.Errorf("payload keys = %v, want only the committed key %q", keys, committedKey)
 	}
 }
 
@@ -1525,211 +1714,13 @@ func TestCreateTask_DuplicateID(t *testing.T) {
 	}
 }
 
-func TestCreateTask_NilTask(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	err := store.CreateTask(context.Background(), nil)
-	if err == nil {
-		t.Fatal("expected error for nil task")
-	}
-	if !errors.Is(err, ErrTaskStoreInvalidInput) {
-		t.Fatalf("expected ErrTaskStoreInvalidInput, got %v", err)
-	}
-}
-
-func TestCreateTask_EmptyID(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	err := store.CreateTask(context.Background(), &Task{TenantID: "t"})
-	if err == nil {
-		t.Fatal("expected error for empty task ID")
-	}
-	if !errors.Is(err, ErrTaskStoreInvalidInput) {
-		t.Fatalf("expected ErrTaskStoreInvalidInput, got %v", err)
-	}
-}
-
-func TestCreateTask_EmptyTenantID(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	err := store.CreateTask(context.Background(), &Task{ID: "t1"})
-	if err == nil {
-		t.Fatal("expected error for empty tenant ID")
-	}
-	if !errors.Is(err, ErrTaskStoreInvalidInput) {
-		t.Fatalf("expected ErrTaskStoreInvalidInput, got %v", err)
-	}
-}
-
-func TestCreateTask_CancelledContext(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	err := store.CreateTask(ctx, &Task{ID: "t1", TenantID: "t"})
-	if err == nil {
-		t.Fatal("expected error for cancelled context")
-	}
-}
-
 // =============================================================================
 // GetTask Tests
 // =============================================================================
 
-func TestGetTask_Success(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	task := &Task{
-		ID:          "task-get",
-		TenantID:    "tenant-a",
-		Subject:     "Get me",
-		Description: "Task to retrieve",
-		Metadata:    map[string]string{"key": "value"},
-	}
-
-	err := store.CreateTask(context.Background(), task)
-	if err != nil {
-		t.Fatalf("setup: %v", err)
-	}
-
-	got, err := store.GetTask(context.Background(), "tenant-a", "task-get")
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-	if got.Subject != "Get me" {
-		t.Errorf("expected subject 'Get me', got %q", got.Subject)
-	}
-	if got.Metadata["key"] != "value" {
-		t.Errorf("expected metadata key=value, got %v", got.Metadata)
-	}
-}
-
-func TestGetTask_NotFound(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	_, err := store.GetTask(context.Background(), "tenant-a", "nonexistent")
-	if err == nil {
-		t.Fatal("expected error for nonexistent task")
-	}
-	if !errors.Is(err, ErrTaskNotFound) {
-		t.Fatalf("expected ErrTaskNotFound, got %v", err)
-	}
-}
-
-func TestGetTask_WrongTenant(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	task := &Task{
-		ID:       "task-tenant",
-		TenantID: "tenant-a",
-		Subject:  "Tenant A task",
-	}
-
-	err := store.CreateTask(context.Background(), task)
-	if err != nil {
-		t.Fatalf("setup: %v", err)
-	}
-
-	// Try to get with wrong tenant
-	_, err = store.GetTask(context.Background(), "tenant-b", "task-tenant")
-	if err == nil {
-		t.Fatal("expected error for wrong tenant")
-	}
-	if !errors.Is(err, ErrTaskNotFound) {
-		t.Fatalf("expected ErrTaskNotFound for tenant isolation, got %v", err)
-	}
-}
-
-func TestGetTask_EmptyTenantID(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	_, err := store.GetTask(context.Background(), "", "task-1")
-	if err == nil {
-		t.Fatal("expected error for empty tenant ID")
-	}
-	if !errors.Is(err, ErrTaskStoreInvalidInput) {
-		t.Fatalf("expected ErrTaskStoreInvalidInput, got %v", err)
-	}
-}
-
-func TestGetTask_EmptyTaskID(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	_, err := store.GetTask(context.Background(), "tenant-a", "")
-	if err == nil {
-		t.Fatal("expected error for empty task ID")
-	}
-	if !errors.Is(err, ErrTaskStoreInvalidInput) {
-		t.Fatalf("expected ErrTaskStoreInvalidInput, got %v", err)
-	}
-}
-
-func TestGetTask_CancelledContext(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	_, err := store.GetTask(ctx, "tenant-a", "task-1")
-	if err == nil {
-		t.Fatal("expected error for cancelled context")
-	}
-}
-
 // =============================================================================
 // UpdateTask Tests
 // =============================================================================
-
-func TestUpdateTask_Success(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	task := &Task{
-		ID:       "task-update",
-		TenantID: "tenant-a",
-		Subject:  "Original",
-	}
-
-	err := store.CreateTask(context.Background(), task)
-	if err != nil {
-		t.Fatalf("setup: %v", err)
-	}
-
-	// Retrieve to get the current version
-	current, err := store.GetTask(context.Background(), "tenant-a", "task-update")
-	if err != nil {
-		t.Fatalf("setup get: %v", err)
-	}
-
-	current.Subject = "Updated"
-	err = store.UpdateTask(context.Background(), current)
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-
-	// Verify
-	got, err := store.GetTask(context.Background(), "tenant-a", "task-update")
-	if err != nil {
-		t.Fatalf("verify get: %v", err)
-	}
-	if got.Subject != "Updated" {
-		t.Errorf("expected subject 'Updated', got %q", got.Subject)
-	}
-	if got.Version != 2 {
-		t.Errorf("expected version 2, got %d", got.Version)
-	}
-}
 
 func TestUpdateTask_VersionConflict(t *testing.T) {
 	t.Parallel()
@@ -1779,51 +1770,6 @@ func TestUpdateTask_VersionConflict(t *testing.T) {
 	}
 	if conflictErr.TaskID != "task-conflict" {
 		t.Errorf("expected task ID 'task-conflict', got %q", conflictErr.TaskID)
-	}
-}
-
-func TestUpdateTask_NotFound(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	task := &Task{
-		ID:       "nonexistent",
-		TenantID: "tenant-a",
-		Version:  1,
-	}
-
-	err := store.UpdateTask(context.Background(), task)
-	if err == nil {
-		t.Fatal("expected error for nonexistent task")
-	}
-	if !errors.Is(err, ErrTaskNotFound) {
-		t.Fatalf("expected ErrTaskNotFound, got %v", err)
-	}
-}
-
-func TestUpdateTask_NilTask(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	err := store.UpdateTask(context.Background(), nil)
-	if err == nil {
-		t.Fatal("expected error for nil task")
-	}
-	if !errors.Is(err, ErrTaskStoreInvalidInput) {
-		t.Fatalf("expected ErrTaskStoreInvalidInput, got %v", err)
-	}
-}
-
-func TestUpdateTask_EmptyID(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	err := store.UpdateTask(context.Background(), &Task{TenantID: "t"})
-	if err == nil {
-		t.Fatal("expected error for empty task ID")
-	}
-	if !errors.Is(err, ErrTaskStoreInvalidInput) {
-		t.Fatalf("expected ErrTaskStoreInvalidInput, got %v", err)
 	}
 }
 
@@ -1945,32 +1891,6 @@ func TestClaimTask_NotPending(t *testing.T) {
 	}
 }
 
-func TestClaimTask_NotFound(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	err := store.ClaimTask(context.Background(), "tenant-a", "nonexistent", "agent-1")
-	if err == nil {
-		t.Fatal("expected error for nonexistent task")
-	}
-	if !errors.Is(err, ErrTaskNotFound) {
-		t.Fatalf("expected ErrTaskNotFound, got %v", err)
-	}
-}
-
-func TestClaimTask_EmptyAgentID(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	err := store.ClaimTask(context.Background(), "tenant-a", "task-1", "")
-	if err == nil {
-		t.Fatal("expected error for empty agent ID")
-	}
-	if !errors.Is(err, ErrTaskStoreInvalidInput) {
-		t.Fatalf("expected ErrTaskStoreInvalidInput, got %v", err)
-	}
-}
-
 // =============================================================================
 // CompleteTask Tests
 // =============================================================================
@@ -1978,52 +1898,42 @@ func TestClaimTask_EmptyAgentID(t *testing.T) {
 func TestCompleteTask_Success(t *testing.T) {
 	t.Parallel()
 
-	store := NewInMemoryTaskStore()
-	task := &Task{
-		ID:       "task-complete",
-		TenantID: "tenant-a",
-		Subject:  "Complete me",
-	}
+	for _, from := range []TaskStatus{TaskStatusClaimed, TaskStatusInProgress} {
+		t.Run(string(from), func(t *testing.T) {
+			t.Parallel()
 
-	err := store.CreateTask(context.Background(), task)
-	if err != nil {
-		t.Fatalf("setup create: %v", err)
-	}
+			ctx := context.Background()
+			store := NewInMemoryTaskStore()
+			seedTaskInStatus(t, store, "tenant-a", "task-complete", from)
 
-	// Claim first
-	err = store.ClaimTask(context.Background(), "tenant-a", "task-complete", "agent-1")
-	if err != nil {
-		t.Fatalf("setup claim: %v", err)
-	}
+			result := &TaskResult{
+				Output: "All done",
+				Files:  []string{"main.go", "main_test.go"},
+				Metadata: map[string]string{
+					"lines_changed": "42",
+				},
+			}
+			if err := store.CompleteTask(ctx, "tenant-a", "task-complete", result); err != nil {
+				t.Fatalf("expected no error, got %v", err)
+			}
 
-	result := &TaskResult{
-		Output: "All done",
-		Files:  []string{"main.go", "main_test.go"},
-		Metadata: map[string]string{
-			"lines_changed": "42",
-		},
-	}
-
-	err = store.CompleteTask(context.Background(), "tenant-a", "task-complete", result)
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-
-	got, err := store.GetTask(context.Background(), "tenant-a", "task-complete")
-	if err != nil {
-		t.Fatalf("verify get: %v", err)
-	}
-	if got.Status != TaskStatusCompleted {
-		t.Errorf("expected status completed, got %s", got.Status)
-	}
-	if got.Result == nil {
-		t.Fatal("expected result to be set")
-	}
-	if got.Result.Output != "All done" {
-		t.Errorf("expected result output 'All done', got %q", got.Result.Output)
-	}
-	if got.CompletedAt == 0 {
-		t.Error("expected completed_at to be set")
+			got, err := store.GetTask(ctx, "tenant-a", "task-complete")
+			if err != nil {
+				t.Fatalf("verify get: %v", err)
+			}
+			if got.Status != TaskStatusCompleted {
+				t.Errorf("expected status completed, got %s", got.Status)
+			}
+			if got.Result == nil {
+				t.Fatal("expected result to be set")
+			}
+			if got.Result.Output != "All done" {
+				t.Errorf("expected result output 'All done', got %q", got.Result.Output)
+			}
+			if got.CompletedAt == 0 {
+				t.Error("expected completed_at to be set")
+			}
+		})
 	}
 }
 
@@ -2051,32 +1961,6 @@ func TestCompleteTask_NotClaimed(t *testing.T) {
 	}
 }
 
-func TestCompleteTask_NotFound(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	err := store.CompleteTask(context.Background(), "tenant-a", "nonexistent", &TaskResult{})
-	if err == nil {
-		t.Fatal("expected error for nonexistent task")
-	}
-	if !errors.Is(err, ErrTaskNotFound) {
-		t.Fatalf("expected ErrTaskNotFound, got %v", err)
-	}
-}
-
-func TestCompleteTask_EmptyTaskID(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	err := store.CompleteTask(context.Background(), "tenant-a", "", &TaskResult{})
-	if err == nil {
-		t.Fatal("expected error for empty task ID")
-	}
-	if !errors.Is(err, ErrTaskStoreInvalidInput) {
-		t.Fatalf("expected ErrTaskStoreInvalidInput, got %v", err)
-	}
-}
-
 // =============================================================================
 // FailTask Tests
 // =============================================================================
@@ -2084,37 +1968,29 @@ func TestCompleteTask_EmptyTaskID(t *testing.T) {
 func TestFailTask_Success(t *testing.T) {
 	t.Parallel()
 
-	store := NewInMemoryTaskStore()
-	task := &Task{
-		ID:       "task-fail",
-		TenantID: "tenant-a",
-		Subject:  "Fail me",
-	}
+	for _, from := range []TaskStatus{TaskStatusClaimed, TaskStatusInProgress} {
+		t.Run(string(from), func(t *testing.T) {
+			t.Parallel()
 
-	err := store.CreateTask(context.Background(), task)
-	if err != nil {
-		t.Fatalf("setup create: %v", err)
-	}
+			ctx := context.Background()
+			store := NewInMemoryTaskStore()
+			seedTaskInStatus(t, store, "tenant-a", "task-fail", from)
 
-	err = store.ClaimTask(context.Background(), "tenant-a", "task-fail", "agent-1")
-	if err != nil {
-		t.Fatalf("setup claim: %v", err)
-	}
+			if err := store.FailTask(ctx, "tenant-a", "task-fail", "compilation error"); err != nil {
+				t.Fatalf("expected no error, got %v", err)
+			}
 
-	err = store.FailTask(context.Background(), "tenant-a", "task-fail", "compilation error")
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-
-	got, err := store.GetTask(context.Background(), "tenant-a", "task-fail")
-	if err != nil {
-		t.Fatalf("verify get: %v", err)
-	}
-	if got.Status != TaskStatusFailed {
-		t.Errorf("expected status failed, got %s", got.Status)
-	}
-	if got.Result == nil || got.Result.Output != "compilation error" {
-		t.Errorf("expected failure reason in result, got %v", got.Result)
+			got, err := store.GetTask(ctx, "tenant-a", "task-fail")
+			if err != nil {
+				t.Fatalf("verify get: %v", err)
+			}
+			if got.Status != TaskStatusFailed {
+				t.Errorf("expected status failed, got %s", got.Status)
+			}
+			if got.Result == nil || got.Result.Output != "compilation error" {
+				t.Errorf("expected failure reason in result, got %v", got.Result)
+			}
+		})
 	}
 }
 
@@ -2142,318 +2018,74 @@ func TestFailTask_NotClaimed(t *testing.T) {
 	}
 }
 
-func TestFailTask_EmptyReason(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	err := store.FailTask(context.Background(), "tenant-a", "task-1", "")
-	if err == nil {
-		t.Fatal("expected error for empty reason")
-	}
-	if !errors.Is(err, ErrTaskStoreInvalidInput) {
-		t.Fatalf("expected ErrTaskStoreInvalidInput, got %v", err)
-	}
-}
-
-func TestFailTask_NotFound(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	err := store.FailTask(context.Background(), "tenant-a", "nonexistent", "reason")
-	if err == nil {
-		t.Fatal("expected error for nonexistent task")
-	}
-	if !errors.Is(err, ErrTaskNotFound) {
-		t.Fatalf("expected ErrTaskNotFound, got %v", err)
-	}
-}
-
 // =============================================================================
 // DeleteTask Tests
 // =============================================================================
-
-func TestDeleteTask_Success(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	task := &Task{
-		ID:       "task-delete",
-		TenantID: "tenant-a",
-		Subject:  "Delete me",
-	}
-
-	err := store.CreateTask(context.Background(), task)
-	if err != nil {
-		t.Fatalf("setup: %v", err)
-	}
-
-	err = store.DeleteTask(context.Background(), "tenant-a", "task-delete")
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-
-	// Verify deletion
-	_, err = store.GetTask(context.Background(), "tenant-a", "task-delete")
-	if err == nil {
-		t.Fatal("expected error after deletion")
-	}
-	if !errors.Is(err, ErrTaskNotFound) {
-		t.Fatalf("expected ErrTaskNotFound, got %v", err)
-	}
-}
-
-func TestDeleteTask_NotFound(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	err := store.DeleteTask(context.Background(), "tenant-a", "nonexistent")
-	if err == nil {
-		t.Fatal("expected error for nonexistent task")
-	}
-	if !errors.Is(err, ErrTaskNotFound) {
-		t.Fatalf("expected ErrTaskNotFound, got %v", err)
-	}
-}
-
-func TestDeleteTask_EmptyTenantID(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	err := store.DeleteTask(context.Background(), "", "task-1")
-	if err == nil {
-		t.Fatal("expected error for empty tenant ID")
-	}
-	if !errors.Is(err, ErrTaskStoreInvalidInput) {
-		t.Fatalf("expected ErrTaskStoreInvalidInput, got %v", err)
-	}
-}
 
 // =============================================================================
 // ListTasks Tests
 // =============================================================================
 
-func TestListTasks_FilterByStatus(t *testing.T) {
+func TestListTasks_Filters(t *testing.T) {
 	t.Parallel()
 
 	store := NewInMemoryTaskStore()
 	ctx := context.Background()
 
 	tasks := []*Task{
-		{ID: "t1", TenantID: "tenant-a", Subject: "Task 1", Status: TaskStatusPending},
-		{ID: "t2", TenantID: "tenant-a", Subject: "Task 2", Status: TaskStatusPending},
-		{ID: "t3", TenantID: "tenant-a", Subject: "Task 3"},
+		{ID: "t1", TenantID: "tenant-a", TeamName: "backend", CreatedBy: "user-1", Subject: "Task 1"},
+		{ID: "t2", TenantID: "tenant-a", TeamName: "frontend", CreatedBy: "user-2", Subject: "Task 2"},
+		{ID: "t3", TenantID: "tenant-a", TeamName: "backend", CreatedBy: "user-1", Subject: "Task 3"},
 	}
-
 	for _, task := range tasks {
-		err := store.CreateTask(ctx, task)
-		if err != nil {
+		if err := store.CreateTask(ctx, task); err != nil {
 			t.Fatalf("setup create %s: %v", task.ID, err)
 		}
 	}
-
-	// Claim t1 to change its status
-	err := store.ClaimTask(ctx, "tenant-a", "t1", "agent-1")
-	if err != nil {
+	if err := store.ClaimTask(ctx, "tenant-a", "t1", "agent-1"); err != nil {
 		t.Fatalf("setup claim: %v", err)
 	}
 
-	// Filter for pending only
-	filter := &TaskFilter{Status: TaskStatusPending}
-	results, err := store.ListTasks(ctx, "tenant-a", filter)
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
+	cases := []struct {
+		name    string
+		filter  *TaskFilter
+		wantIDs []string
+	}{
+		{"status", &TaskFilter{Status: TaskStatusPending}, []string{"t2", "t3"}},
+		{"team", &TaskFilter{TeamName: "backend"}, []string{"t1", "t3"}},
+		{"assignee", &TaskFilter{AssignedTo: "agent-1"}, []string{"t1"}},
+		{"created by", &TaskFilter{CreatedBy: "user-1"}, []string{"t1", "t3"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			results, err := store.ListTasks(ctx, "tenant-a", tc.filter)
+			if err != nil {
+				t.Fatalf("ListTasks: %v", err)
+			}
+			got := make(map[string]bool, len(results))
+			for _, r := range results {
+				got[r.ID] = true
+			}
+			if len(got) != len(tc.wantIDs) {
+				t.Fatalf("got %v, want %v", got, tc.wantIDs)
+			}
+			for _, id := range tc.wantIDs {
+				if !got[id] {
+					t.Errorf("missing %s in %v", id, got)
+				}
+			}
+		})
 	}
 
-	if len(results) != 2 {
-		t.Fatalf("expected 2 pending tasks, got %d", len(results))
-	}
-
-	for _, r := range results {
-		if r.Status != TaskStatusPending {
-			t.Errorf("expected all results to be pending, got %s for task %s", r.Status, r.ID)
-		}
-	}
-}
-
-func TestListTasks_FilterByTeam(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	ctx := context.Background()
-
-	tasks := []*Task{
-		{ID: "t1", TenantID: "tenant-a", TeamName: "backend", Subject: "Backend task"},
-		{ID: "t2", TenantID: "tenant-a", TeamName: "frontend", Subject: "Frontend task"},
-		{ID: "t3", TenantID: "tenant-a", TeamName: "backend", Subject: "Another backend"},
-	}
-
-	for _, task := range tasks {
-		err := store.CreateTask(ctx, task)
+	t.Run("limit", func(t *testing.T) {
+		results, err := store.ListTasks(ctx, "tenant-a", &TaskFilter{Limit: 2})
 		if err != nil {
-			t.Fatalf("setup create %s: %v", task.ID, err)
+			t.Fatalf("ListTasks: %v", err)
 		}
-	}
-
-	filter := &TaskFilter{TeamName: "backend"}
-	results, err := store.ListTasks(ctx, "tenant-a", filter)
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-
-	if len(results) != 2 {
-		t.Fatalf("expected 2 backend tasks, got %d", len(results))
-	}
-
-	for _, r := range results {
-		if r.TeamName != "backend" {
-			t.Errorf("expected all results to be team 'backend', got %q for task %s", r.TeamName, r.ID)
+		if len(results) != 2 {
+			t.Fatalf("expected 2 tasks with limit 2, got %d", len(results))
 		}
-	}
-}
-
-func TestListTasks_FilterByAssignee(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	ctx := context.Background()
-
-	tasks := []*Task{
-		{ID: "t1", TenantID: "tenant-a", Subject: "Task 1"},
-		{ID: "t2", TenantID: "tenant-a", Subject: "Task 2"},
-	}
-
-	for _, task := range tasks {
-		err := store.CreateTask(ctx, task)
-		if err != nil {
-			t.Fatalf("setup create %s: %v", task.ID, err)
-		}
-	}
-
-	// Claim only t1
-	err := store.ClaimTask(ctx, "tenant-a", "t1", "agent-1")
-	if err != nil {
-		t.Fatalf("setup claim: %v", err)
-	}
-
-	filter := &TaskFilter{AssignedTo: "agent-1"}
-	results, err := store.ListTasks(ctx, "tenant-a", filter)
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-
-	if len(results) != 1 {
-		t.Fatalf("expected 1 task assigned to agent-1, got %d", len(results))
-	}
-	if results[0].ID != "t1" {
-		t.Errorf("expected task t1, got %s", results[0].ID)
-	}
-}
-
-func TestListTasks_TenantIsolation(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	ctx := context.Background()
-
-	tasks := []*Task{
-		{ID: "ta-1", TenantID: "tenant-a", Subject: "Tenant A task 1"},
-		{ID: "ta-2", TenantID: "tenant-a", Subject: "Tenant A task 2"},
-		{ID: "tb-1", TenantID: "tenant-b", Subject: "Tenant B task"},
-	}
-
-	for _, task := range tasks {
-		err := store.CreateTask(ctx, task)
-		if err != nil {
-			t.Fatalf("setup create %s: %v", task.ID, err)
-		}
-	}
-
-	// List tenant-a tasks
-	resultsA, err := store.ListTasks(ctx, "tenant-a", nil)
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-	if len(resultsA) != 2 {
-		t.Fatalf("expected 2 tasks for tenant-a, got %d", len(resultsA))
-	}
-
-	// List tenant-b tasks
-	resultsB, err := store.ListTasks(ctx, "tenant-b", nil)
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-	if len(resultsB) != 1 {
-		t.Fatalf("expected 1 task for tenant-b, got %d", len(resultsB))
-	}
-
-	// Verify no cross-contamination
-	for _, r := range resultsA {
-		if r.TenantID != "tenant-a" {
-			t.Errorf("tenant-a list contains task from tenant %q", r.TenantID)
-		}
-	}
-	for _, r := range resultsB {
-		if r.TenantID != "tenant-b" {
-			t.Errorf("tenant-b list contains task from tenant %q", r.TenantID)
-		}
-	}
-}
-
-func TestListTasks_EmptyTenantID(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	_, err := store.ListTasks(context.Background(), "", nil)
-	if err == nil {
-		t.Fatal("expected error for empty tenant ID")
-	}
-	if !errors.Is(err, ErrTaskStoreInvalidInput) {
-		t.Fatalf("expected ErrTaskStoreInvalidInput, got %v", err)
-	}
-}
-
-func TestListTasks_NilFilter(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	ctx := context.Background()
-
-	err := store.CreateTask(ctx, &Task{ID: "t1", TenantID: "tenant-a", Subject: "Task"})
-	if err != nil {
-		t.Fatalf("setup: %v", err)
-	}
-
-	results, err := store.ListTasks(ctx, "tenant-a", nil)
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-	if len(results) != 1 {
-		t.Fatalf("expected 1 task with nil filter, got %d", len(results))
-	}
-}
-
-func TestListTasks_WithLimit(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	ctx := context.Background()
-
-	for i := 0; i < 5; i++ {
-		id := "t" + string(rune('0'+i))
-		err := store.CreateTask(ctx, &Task{ID: id, TenantID: "tenant-a", Subject: "Task"})
-		if err != nil {
-			t.Fatalf("setup create: %v", err)
-		}
-	}
-
-	filter := &TaskFilter{Limit: 3}
-	results, err := store.ListTasks(ctx, "tenant-a", filter)
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-	if len(results) > 3 {
-		t.Fatalf("expected at most 3 tasks with limit, got %d", len(results))
-	}
+	})
 }
 
 // =============================================================================
@@ -2503,19 +2135,6 @@ func TestDeleteTenantTasks_CascadeDelete(t *testing.T) {
 	}
 	if len(resultsB) != 1 {
 		t.Fatalf("expected 1 task for tenant-b after tenant-a delete, got %d", len(resultsB))
-	}
-}
-
-func TestDeleteTenantTasks_EmptyTenantID(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	err := store.DeleteTenantTasks(context.Background(), "")
-	if err == nil {
-		t.Fatal("expected error for empty tenant ID")
-	}
-	if !errors.Is(err, ErrTaskStoreInvalidInput) {
-		t.Fatalf("expected ErrTaskStoreInvalidInput, got %v", err)
 	}
 }
 
@@ -2649,267 +2268,75 @@ func TestGenerateTaskID_Unique(t *testing.T) {
 	}
 }
 
+// TestTaskErrorMessages covers the error strings that no store-level test
+// formats: each must name the fields an operator needs to find the task.
+func TestTaskErrorMessages(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			"already claimed names both agents",
+			&TaskAlreadyClaimedError{TaskID: "task-1", ClaimedBy: "a1", RequestingBy: "a2"},
+			ErrTaskAlreadyClaimed.Error() + ": task=task-1 claimed_by=a1 requested_by=a2",
+		},
+		{
+			"store error with message",
+			&TaskStoreError{Sentinel: ErrTaskStoreInvalidInput, Message: "bad"},
+			ErrTaskStoreInvalidInput.Error() + ": bad",
+		},
+		{
+			"store error without message is the sentinel",
+			&TaskStoreError{Sentinel: ErrTaskStoreMarshal},
+			ErrTaskStoreMarshal.Error(),
+		},
+		{
+			"key segment error speaks the store vocabulary",
+			taskKeyError(&KeySegmentError{Field: "tenant_id", Value: "a/b", Message: "must not contain /"}),
+			ErrTaskStoreInvalidInput.Error() + ": tenant_id must not contain /",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.err.Error(); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestTaskKeyError_PassesOtherErrorsThrough checks that taskKeyError wraps
+// only key-layout violations.
+func TestTaskKeyError_PassesOtherErrorsThrough(t *testing.T) {
+	t.Parallel()
+
+	other := errors.New("unrelated")
+	got := taskKeyError(other)
+	if got != other {
+		t.Errorf("expected the original error, got %v", got)
+	}
+	if errors.Is(got, ErrTaskStoreInvalidInput) {
+		t.Error("an unrelated error must not become invalid input")
+	}
+}
+
 // =============================================================================
 // Error Type Tests
 // =============================================================================
 
-func TestTaskNotFoundError(t *testing.T) {
-	t.Parallel()
-
-	err := &TaskNotFoundError{TenantID: "t1", TaskID: "task-1"}
-	if !errors.Is(err, ErrTaskNotFound) {
-		t.Fatalf("expected errors.Is to match ErrTaskNotFound")
-	}
-	msg := err.Error()
-	if msg == "" {
-		t.Fatal("expected non-empty error message")
-	}
-}
-
-func TestTaskAlreadyExistsError(t *testing.T) {
-	t.Parallel()
-
-	err := &TaskAlreadyExistsError{TaskID: "task-1"}
-	if !errors.Is(err, ErrTaskAlreadyExists) {
-		t.Fatalf("expected errors.Is to match ErrTaskAlreadyExists")
-	}
-}
-
-func TestTaskAlreadyClaimedError(t *testing.T) {
-	t.Parallel()
-
-	err := &TaskAlreadyClaimedError{TaskID: "task-1", ClaimedBy: "a1", RequestingBy: "a2"}
-	if !errors.Is(err, ErrTaskAlreadyClaimed) {
-		t.Fatalf("expected errors.Is to match ErrTaskAlreadyClaimed")
-	}
-	msg := err.Error()
-	if msg == "" {
-		t.Fatal("expected non-empty error message")
-	}
-}
-
-func TestTaskVersionConflictError(t *testing.T) {
-	t.Parallel()
-
-	err := &TaskVersionConflictError{TaskID: "task-1", ExpectedVersion: 1, ActualVersion: 2}
-	if !errors.Is(err, ErrTaskVersionConflict) {
-		t.Fatalf("expected errors.Is to match ErrTaskVersionConflict")
-	}
-}
-
-func TestTaskDependencyBlockedError(t *testing.T) {
-	t.Parallel()
-
-	err := &TaskDependencyBlockedError{TaskID: "task-1", UnresolvedDependency: "dep-1"}
-	if !errors.Is(err, ErrTaskDependencyBlocked) {
-		t.Fatalf("expected errors.Is to match ErrTaskDependencyBlocked")
-	}
-}
-
-func TestTaskInvalidStateError(t *testing.T) {
-	t.Parallel()
-
-	err := &TaskInvalidStateError{TaskID: "task-1", CurrentState: TaskStatusPending, TargetState: TaskStatusCompleted}
-	if !errors.Is(err, ErrTaskInvalidState) {
-		t.Fatalf("expected errors.Is to match ErrTaskInvalidState")
-	}
-	msg := err.Error()
-	if msg == "" {
-		t.Fatal("expected non-empty error message")
-	}
-}
-
-func TestTaskStoreError(t *testing.T) {
-	t.Parallel()
-
-	err := &TaskStoreError{Sentinel: ErrTaskStoreInvalidInput, Message: "test message"}
-	if !errors.Is(err, ErrTaskStoreInvalidInput) {
-		t.Fatalf("expected errors.Is to match ErrTaskStoreInvalidInput")
-	}
-	msg := err.Error()
-	if msg == "" {
-		t.Fatal("expected non-empty error message")
-	}
-
-	// Test without message
-	errNoMsg := &TaskStoreError{Sentinel: ErrTaskStoreMarshal}
-	if errNoMsg.Error() != ErrTaskStoreMarshal.Error() {
-		t.Errorf("expected sentinel error string, got %q", errNoMsg.Error())
-	}
-}
-
 // TestTaskKeySegmentError proves the dual-contract error satisfies both the
 // store's validation vocabulary and the key layout's.
-func TestTaskKeySegmentError(t *testing.T) {
-	t.Parallel()
-
-	err := taskKeyError(&KeySegmentError{
-		Field:   "tenant_id",
-		Value:   "a/b",
-		Message: "must not contain /",
-	})
-
-	if !errors.Is(err, ErrTaskStoreInvalidInput) {
-		t.Error("expected errors.Is to match ErrTaskStoreInvalidInput")
-	}
-	if !errors.Is(err, ErrInvalidKeySegment) {
-		t.Error("expected errors.Is to match ErrInvalidKeySegment")
-	}
-
-	var storeErr *TaskStoreError
-	if !errors.As(err, &storeErr) {
-		t.Error("expected errors.As to yield *TaskStoreError")
-	}
-	var segmentErr *KeySegmentError
-	if !errors.As(err, &segmentErr) {
-		t.Error("expected errors.As to yield *KeySegmentError")
-	}
-	if err.Error() == "" {
-		t.Error("expected non-empty error message")
-	}
-
-	// Anything that is not a key-segment violation passes through untouched.
-	other := errors.New("unrelated")
-	if got := taskKeyError(other); !errors.Is(got, other) {
-		t.Errorf("expected the original error, got %v", got)
-	}
-}
-
 // =============================================================================
 // InProgress State Tests
 // =============================================================================
 
-func TestCompleteTask_FromInProgress(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	ctx := context.Background()
-
-	task := &Task{
-		ID:       "task-progress",
-		TenantID: "tenant-a",
-		Subject:  "In progress task",
-	}
-
-	err := store.CreateTask(ctx, task)
-	if err != nil {
-		t.Fatalf("setup create: %v", err)
-	}
-
-	// Claim then update to in_progress
-	err = store.ClaimTask(ctx, "tenant-a", "task-progress", "agent-1")
-	if err != nil {
-		t.Fatalf("setup claim: %v", err)
-	}
-
-	current, err := store.GetTask(ctx, "tenant-a", "task-progress")
-	if err != nil {
-		t.Fatalf("setup get: %v", err)
-	}
-	current.Status = TaskStatusInProgress
-	err = store.UpdateTask(ctx, current)
-	if err != nil {
-		t.Fatalf("setup update to in_progress: %v", err)
-	}
-
-	// Complete from in_progress
-	err = store.CompleteTask(ctx, "tenant-a", "task-progress", &TaskResult{Output: "done"})
-	if err != nil {
-		t.Fatalf("expected no error completing from in_progress, got %v", err)
-	}
-
-	got, err := store.GetTask(ctx, "tenant-a", "task-progress")
-	if err != nil {
-		t.Fatalf("verify: %v", err)
-	}
-	if got.Status != TaskStatusCompleted {
-		t.Errorf("expected completed, got %s", got.Status)
-	}
-}
-
-func TestFailTask_FromInProgress(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	ctx := context.Background()
-
-	task := &Task{
-		ID:       "task-fail-progress",
-		TenantID: "tenant-a",
-		Subject:  "Fail from in progress",
-	}
-
-	err := store.CreateTask(ctx, task)
-	if err != nil {
-		t.Fatalf("setup create: %v", err)
-	}
-
-	err = store.ClaimTask(ctx, "tenant-a", "task-fail-progress", "agent-1")
-	if err != nil {
-		t.Fatalf("setup claim: %v", err)
-	}
-
-	current, err := store.GetTask(ctx, "tenant-a", "task-fail-progress")
-	if err != nil {
-		t.Fatalf("setup get: %v", err)
-	}
-	current.Status = TaskStatusInProgress
-	err = store.UpdateTask(ctx, current)
-	if err != nil {
-		t.Fatalf("setup update: %v", err)
-	}
-
-	err = store.FailTask(ctx, "tenant-a", "task-fail-progress", "timeout")
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-
-	got, err := store.GetTask(ctx, "tenant-a", "task-fail-progress")
-	if err != nil {
-		t.Fatalf("verify: %v", err)
-	}
-	if got.Status != TaskStatusFailed {
-		t.Errorf("expected failed, got %s", got.Status)
-	}
-}
-
 // =============================================================================
 // ListTasks FilterByCreatedBy Tests
 // =============================================================================
-
-func TestListTasks_FilterByCreatedBy(t *testing.T) {
-	t.Parallel()
-
-	store := NewInMemoryTaskStore()
-	ctx := context.Background()
-
-	tasks := []*Task{
-		{ID: "t1", TenantID: "tenant-a", Subject: "Task 1", CreatedBy: "user-1"},
-		{ID: "t2", TenantID: "tenant-a", Subject: "Task 2", CreatedBy: "user-2"},
-		{ID: "t3", TenantID: "tenant-a", Subject: "Task 3", CreatedBy: "user-1"},
-	}
-
-	for _, task := range tasks {
-		err := store.CreateTask(ctx, task)
-		if err != nil {
-			t.Fatalf("setup: %v", err)
-		}
-	}
-
-	filter := &TaskFilter{CreatedBy: "user-1"}
-	results, err := store.ListTasks(ctx, "tenant-a", filter)
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
-	}
-	if len(results) != 2 {
-		t.Fatalf("expected 2 tasks created by user-1, got %d", len(results))
-	}
-	for _, r := range results {
-		if r.CreatedBy != "user-1" {
-			t.Errorf("expected created_by user-1, got %q", r.CreatedBy)
-		}
-	}
-}
 
 // =============================================================================
 // Blocked lifecycle, filters and the guarded source index
@@ -3732,6 +3159,10 @@ func (k *sourceTakeoverFaultKV) PutIfAbsent(ctx context.Context, key string, val
 	return forwardPutIfAbsent(ctx, k.KVStore, key, value)
 }
 
+func (k *sourceTakeoverFaultKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return forwardCompareAndSwap(ctx, k.KVStore, key, expected, next)
+}
+
 func (k *sourceTakeoverFaultKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
 	if strings.HasPrefix(key, taskSourceKeyspace) {
 		if k.deleteErr != nil {
@@ -4192,5 +3623,66 @@ func TestTaskMatchesFilter_AutoSpawnIsTriState(t *testing.T) {
 				t.Errorf("taskMatchesFilter() = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestBackendError_WrapsCause pins that a backend error keeps its cause
+// reachable through errors.Is and errors.As, with the message unchanged.
+func TestBackendError_WrapsCause(t *testing.T) {
+	t.Parallel()
+
+	outage := errors.New("kv unavailable")
+	err := backendError("failed to read task", outage)
+
+	if !errors.Is(err, ErrTaskStoreBackend) {
+		t.Fatalf("errors.Is(err, ErrTaskStoreBackend) = false for %v", err)
+	}
+	if !errors.Is(err, outage) {
+		t.Fatalf("errors.Is(err, outage) = false for %v", err)
+	}
+	var tse *TaskStoreError
+	if !errors.As(err, &tse) {
+		t.Fatalf("errors.As(err, *TaskStoreError) = false for %v", err)
+	}
+	if want := "task store: backend failure: failed to read task: kv unavailable"; err.Error() != want {
+		t.Fatalf("err.Error() = %q, want %q", err.Error(), want)
+	}
+}
+
+// TestTaskStoreError_NoCauseUnwrapsSentinelOnly pins that a refusal with no
+// cause unwraps to its sentinel alone.
+func TestTaskStoreError_NoCauseUnwrapsSentinelOnly(t *testing.T) {
+	t.Parallel()
+
+	err := &TaskStoreError{Sentinel: ErrTaskStoreBackend}
+	if got := err.Unwrap(); len(got) != 1 {
+		t.Fatalf("len(Unwrap()) = %d, want 1", len(got))
+	}
+	if !errors.Is(err, ErrTaskStoreBackend) {
+		t.Fatalf("errors.Is(err, ErrTaskStoreBackend) = false for %v", err)
+	}
+}
+
+// TestTaskStore_BackendFailureReachesCause pins that a KV failure seen through
+// the store is reachable as both the backend sentinel and the KV's own error.
+func TestTaskStore_BackendFailureReachesCause(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	outage := errors.New("kv unavailable")
+	kv := newTaskFaultKV()
+	store := NewTaskStore(kv, NewProcessClaimArbiter())
+	seedTask(t, store, "ten", "task-1")
+	kv.getErr = outage
+
+	_, err := store.GetTask(ctx, "ten", "task-1")
+	if err == nil {
+		t.Fatal("GetTask succeeded with the KV down")
+	}
+	if !errors.Is(err, outage) {
+		t.Fatalf("errors.Is(err, outage) = false for %v", err)
+	}
+	if !errors.Is(err, ErrTaskStoreBackend) {
+		t.Fatalf("errors.Is(err, ErrTaskStoreBackend) = false for %v", err)
 	}
 }

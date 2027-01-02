@@ -104,7 +104,7 @@ func TestApproveUser_RejectsBadRequests(t *testing.T) {
 }
 
 // ApproveUser carries REST's users:enable grant through the real
-// authorization interceptor, and UpdateUser stays unmapped.
+// authorization interceptor.
 func TestApproveUser_Authorization(t *testing.T) {
 	info := &grpc.UnaryServerInfo{FullMethod: approveUserMethod}
 	for _, tc := range []struct {
@@ -123,7 +123,7 @@ func TestApproveUser_Authorization(t *testing.T) {
 			called := false
 			handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
 
-			_, err := UnaryAuthorizationInterceptor(authorizer)(ctxWithBearer("good"), nil, info, handler)
+			_, err := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("good"), nil, info, handler)
 			assert.Equal(t, "users:enable", authorizer.lastPerm)
 			assert.Equal(t, tc.allowed, called)
 			if tc.allowed {
@@ -134,6 +134,6 @@ func TestApproveUser_Authorization(t *testing.T) {
 		})
 	}
 
-	_, mapped := grpcMethodPermissions["/quicbaas.iam.v1.IAMService/UpdateUser"]
-	assert.False(t, mapped, "UpdateUser stays unmapped; approving goes through ApproveUser")
+	assert.Equal(t, methodPermission{"users", "update"}, grpcMethodPermissions["/quicbaas.iam.v1.IAMService/UpdateUser"],
+		"UpdateUser takes users:update, never users:enable; approving goes through ApproveUser")
 }

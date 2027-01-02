@@ -137,7 +137,7 @@ func TestRuntime_ImageFor_ResolutionTable(t *testing.T) {
 				Backends:      map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
 				ImageMap:      tc.mapping,
 				ImageRegistry: tc.registry,
-				Logger:        &testLogger{t: t},
+				Logger:        newTestLogger(t),
 			})
 			if err != nil {
 				t.Fatalf("NewRuntime: %v", err)
@@ -163,7 +163,7 @@ func TestRuntime_Spawn_MissingImageMappingErrors(t *testing.T) {
 		Backends:         map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
 		SandboxPolicy:    orchestration.SandboxPolicyRequired,
 		ContainerRuntime: &fakeContainerRuntime{available: true},
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
@@ -187,7 +187,7 @@ func TestRuntime_PrepareImages_AutoPullInvokesRuntime(t *testing.T) {
 		ImageMap:         map[string]string{"acp": "claude-code:v1", "ollama": "ollama/ollama:latest"},
 		ImageRegistry:    "ghcr.io/example",
 		ContainerRuntime: cr,
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
@@ -218,7 +218,7 @@ func TestRuntime_PrepareImages_ErrorsLoggedNotPropagated(t *testing.T) {
 		Backends:         map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
 		ImageMap:         map[string]string{"acp": "claude-code:v1"},
 		ContainerRuntime: cr,
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
@@ -240,7 +240,7 @@ func TestRuntime_PrepareImages_AutoPullDisabledSkips(t *testing.T) {
 		Backends:         map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
 		ImageMap:         map[string]string{"acp": "claude-code:v1"},
 		ContainerRuntime: cr,
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
@@ -261,7 +261,7 @@ func TestRuntime_PrepareImages_NilContainerRuntimeSkips(t *testing.T) {
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
 		ImageMap: map[string]string{"acp": "claude-code:v1"},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
@@ -284,7 +284,7 @@ func TestRuntime_Spawn_BumpsMetrics(t *testing.T) {
 		Backends: map[string]orchestration.AgentBackend{
 			backend: &metricsBackend{spawnCalls: &spawnCalls},
 		},
-		Logger: &testLogger{t: t},
+		Logger: newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
@@ -362,7 +362,7 @@ func TestNewRuntime_SandboxRequiredWithoutRuntime(t *testing.T) {
 				Backends:         map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
 				ContainerRuntime: tc.containerRuntime,
 				SandboxPolicy:    orchestration.SandboxPolicyRequired,
-				Logger:           &testLogger{t: t},
+				Logger:           newTestLogger(t),
 			})
 			if rt != nil {
 				t.Fatal("expected no runtime when the sandbox policy cannot be satisfied")
@@ -390,7 +390,7 @@ func TestNewRuntime_SandboxNotRequiredWithoutRuntimeStarts(t *testing.T) {
 			rt, err := NewRuntime(RuntimeConfig{
 				Backends:      map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
 				SandboxPolicy: policy,
-				Logger:        &testLogger{t: t},
+				Logger:        newTestLogger(t),
 			})
 			if err != nil {
 				t.Fatalf("NewRuntime(%s): %v", policy, err)
@@ -416,7 +416,7 @@ func TestRuntime_Spawn_ContainerRuntimeReachesResolver(t *testing.T) {
 		ContainerRuntime: &fakeContainerRuntime{available: true},
 		SandboxPolicy:    orchestration.SandboxPolicyRequired,
 		ImageMap:         map[string]string{"acp": "quicbaas/acp:test"},
-		Logger:           &testLogger{t: t},
+		Logger:           newTestLogger(t),
 		MountPolicy:      &orchestration.MountPolicy{AllowedRoots: []string{t.TempDir()}},
 	})
 	if err != nil {
@@ -447,5 +447,54 @@ func TestRuntime_Spawn_ContainerRuntimeReachesResolver(t *testing.T) {
 	}
 	if got.ContainerImage != "quicbaas/acp:test" {
 		t.Fatalf("container image = %q, want %q", got.ContainerImage, "quicbaas/acp:test")
+	}
+}
+
+// pinnedCodexAccountResolver is an AccountResolver that answers every request
+// with one env-credential codex account.
+type pinnedCodexAccountResolver struct{}
+
+func (pinnedCodexAccountResolver) Resolve(_ context.Context, req orchestration.AccountResolveRequest) (*orchestration.ResolvedAccountCredential, error) {
+	return &orchestration.ResolvedAccountCredential{
+		AccountID: req.AccountID,
+		Strategy:  "pinned",
+		Env:       map[string]string{"OPENAI_API_KEY": "sk-test"},
+	}, nil
+}
+
+// TestRuntime_SetAccountResolverReachesCodexExec pins that the daemon's
+// late-bound resolver reaches a codex exec backend, not only ACP ones: the
+// embedded fleet node serves codex that way.
+func TestRuntime_SetAccountResolverReachesCodexExec(t *testing.T) {
+	t.Parallel()
+
+	codex := orchestration.NewCodexExecBackend(orchestration.CodexExecBackendConfig{Command: "codex"})
+	rt, err := NewRuntime(RuntimeConfig{
+		Backends: map[string]orchestration.AgentBackend{"codex": codex},
+		Logger:   newTestLogger(t),
+	})
+	if err != nil {
+		t.Fatalf("NewRuntime: %v", err)
+	}
+
+	req := &orchestration.SpawnRequest{WorkDir: t.TempDir(), AccountID: "acct-cx"}
+	_, spawnErr := codex.Spawn(context.Background(), req)
+	var notConfigured *orchestration.AccountResolverNotConfiguredError
+	if !errors.As(spawnErr, &notConfigured) {
+		t.Fatalf("Spawn before SetAccountResolver: error = %v, want AccountResolverNotConfiguredError", spawnErr)
+	}
+
+	rt.SetAccountResolver(pinnedCodexAccountResolver{})
+
+	sess, spawnErr := codex.Spawn(context.Background(), &orchestration.SpawnRequest{WorkDir: t.TempDir(), AccountID: "acct-cx"})
+	if errors.As(spawnErr, &notConfigured) {
+		t.Fatalf("Spawn after SetAccountResolver still fails closed: %v", spawnErr)
+	}
+	if spawnErr != nil {
+		t.Fatalf("Spawn after SetAccountResolver: %v", spawnErr)
+	}
+	defer codex.Close(context.Background(), sess.ID)
+	if sess.AccountID != "acct-cx" {
+		t.Fatalf("Session.AccountID = %q, want acct-cx", sess.AccountID)
 	}
 }

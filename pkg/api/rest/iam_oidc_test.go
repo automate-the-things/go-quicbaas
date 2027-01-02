@@ -86,7 +86,7 @@ func TestAuthorize(t *testing.T) {
 
 		handler.Authorize(w, req)
 
-		// draft-ietf-oauth-v2-1-16 §4.1.2.1: redirected to the client, and
+		// draft-ietf-oauth-v2-1-18 §4.1.2.1: redirected to the client, and
 		// no state because the request carried none.
 		assertAuthorizeErrorRedirect(t, w, ErrInvalidRequest, "")
 		assert.NotContains(t, w.Header().Get("Location"), "state=")
@@ -575,7 +575,7 @@ func TestCreateSessionWithDeviceInfo(t *testing.T) {
 		body := `{
 			"token_hash": "abc123",
 			"mfa_verified": true,
-			"ip_address": "192.168.1.1",
+			"ip_address": "192.0.2.1",
 			"user_agent": "Mozilla/5.0",
 			"device_info": {
 				"id": "device-123",
@@ -591,7 +591,7 @@ func TestCreateSessionWithDeviceInfo(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		// Will fail because session manager is not available
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
@@ -617,7 +617,7 @@ func TestCreateSessionWithDeviceInfo(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})
@@ -639,7 +639,7 @@ func TestCreateSessionWithDeviceInfo(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})
@@ -661,7 +661,7 @@ func TestCreateSessionWithDeviceInfo(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})

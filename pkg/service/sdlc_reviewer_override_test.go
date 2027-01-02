@@ -188,6 +188,24 @@ func TestSDLCService_UnbindForgetsTheOverrides(t *testing.T) {
 	}
 }
 
+// TestSDLCService_UnbindForgetsTheSecurityScanFiling: the record of the week's
+// scan goes with the project's binding.
+func TestSDLCService_UnbindForgetsTheSecurityScanFiling(t *testing.T) {
+	rig := profiledRig(t)
+	ctx := context.Background()
+	filing := &sdlc.SecurityScanFiling{ProjectID: sdlcTestProject, Repository: "r", Week: "2026-W50", Token: "t", Issue: 7}
+	if won, err := rig.store.SwapSecurityScanFiling(ctx, sdlcTestTenant, nil, filing); err != nil || !won {
+		t.Fatalf("SwapSecurityScanFiling = %v, %v", won, err)
+	}
+	if err := rig.svc.Unbind(ctx, sdlcTestTenant, sdlcTestProject); err != nil {
+		t.Fatal(err)
+	}
+	got, err := rig.store.GetSecurityScanFiling(ctx, sdlcTestTenant, sdlcTestProject)
+	if err != nil || got != nil {
+		t.Fatalf("filing after the unbind = %+v, %v, want none", got, err)
+	}
+}
+
 // An override whose binding check passed before an unbind, and whose write
 // lands after the unbind cleared the overrides, must not reach the project's
 // next binding: an override chooses among one binding's reviewers only.
@@ -312,9 +330,9 @@ func TestSDLCService_ReviewerOverrideStartsTheChosenSeat(t *testing.T) {
 	}
 }
 
-// TestSDLCService_ReviewerOverrideNeverCancelsARunningReview is owner ruling
-// 2026-09-25: switching reviewer cancels nothing. The running review keeps the
-// pull request, the switch is recorded, and it reports that nothing started.
+// TestSDLCService_ReviewerOverrideNeverCancelsARunningReview: switching reviewer
+// cancels nothing. The running review keeps the pull request, the switch is
+// recorded, and it reports that nothing started.
 func TestSDLCService_ReviewerOverrideNeverCancelsARunningReview(t *testing.T) {
 	rig := profiledRig(t)
 	ctx := context.Background()

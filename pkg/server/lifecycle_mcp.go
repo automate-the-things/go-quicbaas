@@ -18,6 +18,9 @@ package server
 import (
 	mcpapi "github.com/jeremyhahn/go-quicbaas/pkg/api/mcp"
 	qbsealedwindow "github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
+	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
+
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // newMCP is a seam injection point for unit testing buildMCPServer.
@@ -74,6 +77,30 @@ func (s *Server) buildMCPServer() (*mcpapi.Server, error) {
 	mcpServer.SetTenantBarrierService(s.buildTenantBarrierService())
 	s.logger.Info("Tenant barrier service wired into MCP server")
 
+	// Wire the embedded TrustedCA behind the xkms.ca.* tools through the
+	// same xkmsca adapter the REST CA routes use (go-quicbaas#1631).
+	if ca := s.clientCASnapshot().ca; ca != nil {
+		mcpServer.SetCAService(xkmsca.New(ca, s.config.IAM.SPIFFETrustDomain,
+			xkmsca.RefuseServiceKind(),
+			// The MCP server is memoized, so it resolves the CA per call
+			// and follows UpdateCA's rotation instead of keeping the old CA.
+			xkmsca.WithCAResolver(func() xkmssdk.TrustedCA {
+				if s.caAdapter != nil {
+					if ca := s.caAdapter.getCA(); ca != nil {
+						return ca
+					}
+				}
+				return s.CA()
+			})))
+		s.logger.Info("CA service wired into MCP server")
+	}
+	// Further caller permissions (roles:assign for a linked provider delete)
+	// are decided by the same node authorizer REST uses.
+	mcpServer.SetCallerGrantAuthorizer(&mcpCallerGrantAuthorizer{server: s})
+
+	// The RAG index tools read only below the configured ingest root.
+	mcpServer.SetRAGIngestRoot(s.config.RAG.IngestRoot)
+
 	// Wire the qrdb user + user auth-factor lazy proxies into the MCP
 	// server so the qrdb_user_get* / qrdb_user_authfactor_* tools serve
 	// real responses. The proxies resolve the embedded node's servicers
@@ -82,6 +109,9 @@ func (s *Server) buildMCPServer() (*mcpapi.Server, error) {
 	// calls fail closed with the typed QRDBUserServiceUnavailableError.
 	mcpServer.SetUserService(newQRDBUserServicerProxy(s))
 	mcpServer.SetUserAuthFactorService(newQRDBUserAuthFactorServicerProxy(s))
+	mcpServer.SetRoleAssignmentAuthorizer(s.mcpRoleAssignmentAuthorizer)
+	// Signed policy documents: the same service REST and gRPC serve.
+	mcpServer.SetPolicyDocumentService(s.policyDocuments())
 	s.logger.Info("User and UserAuthFactor services wired into MCP server")
 
 	return mcpServer, nil
@@ -91,28 +121,35 @@ func (s *Server) buildMCPServer() (*mcpapi.Server, error) {
 // module's real MCP tools (pkg/apimodule RegisterMCP). It lazily constructs
 // the tool registry (buildMCPServer) on first use, once, and memoizes it —
 // every module tool call after that shares the SAME registry state. Returns
-// nil while the QuicBaaS facade is still composing — module tools answer a
-// tool error until then.
+// nil while the QuicBaaS facade is still composing, before IAM is attached,
+// or after a failed construction — module tools answer a tool error until a
+// later call builds it.
 func (s *Server) ModuleMCPServer() *mcpapi.Server {
 	s.mu.RLock()
 	composing := s.quicBaaSService == nil
 	s.mu.RUnlock()
-	if composing {
+	// As ModuleRESTServer: build nothing before IAM is attached, and never
+	// cache a failed build.
+	if composing || !s.iamReady.Load() {
 		return nil
 	}
 
-	s.moduleMCPOnce.Do(func() {
-		srv, err := s.buildMCPServer()
-		if err != nil {
-			s.logger.Errorf("module MCP binding: server construction failed: %v", err)
-			return
-		}
-		s.mu.Lock()
-		s.moduleMCP = srv
-		s.mu.Unlock()
-	})
-
+	s.moduleMCPMu.Lock()
+	defer s.moduleMCPMu.Unlock()
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.moduleMCP
+	built := s.moduleMCP
+	s.mu.RUnlock()
+	if built != nil {
+		return built
+	}
+	srv, err := s.buildMCPServer()
+	if err != nil {
+		// Not cached: the next module tool call tries again.
+		s.logger.Errorf("module MCP binding: server construction failed: %v", err)
+		return nil
+	}
+	s.mu.Lock()
+	s.moduleMCP = srv
+	s.mu.Unlock()
+	return srv
 }

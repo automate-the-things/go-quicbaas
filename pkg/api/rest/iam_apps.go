@@ -18,6 +18,7 @@ package rest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -30,15 +31,13 @@ import (
 
 // ListApps handles GET /api/v1/tenants/{tenant_id}/apps - List OAuth applications in a tenant.
 func (h *IAMHandler) ListApps(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
 	tenantID := chi.URLParam(r, "tenant_id")
 	if tenantID == "" {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -104,15 +103,13 @@ func (h *IAMHandler) ListApps(w http.ResponseWriter, r *http.Request) {
 
 // RegisterApp handles POST /api/v1/tenants/{tenant_id}/apps - Register a new OAuth application.
 func (h *IAMHandler) RegisterApp(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
 	tenantID := chi.URLParam(r, "tenant_id")
 	if tenantID == "" {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -135,6 +132,8 @@ func (h *IAMHandler) RegisterApp(w http.ResponseWriter, r *http.Request) {
 		ResponseTypes           []string `json:"response_types,omitempty"`
 		PKCERequired            bool     `json:"pkce_required"`
 		TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method,omitempty"`
+		JWKSURI                 string   `json:"jwks_uri,omitempty"`
+		JWKS                    string   `json:"jwks,omitempty"`
 	}
 
 	if err := json.Unmarshal(body, &req); err != nil {
@@ -147,12 +146,6 @@ func (h *IAMHandler) RegisterApp(w http.ResponseWriter, r *http.Request) {
 	if req.Name == "" {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, "application name is required"))
-		return
-	}
-
-	if len(req.RedirectURIs) == 0 {
-		RespondIAMError(w, r, http.StatusBadRequest,
-			NewIAMAPIError(ErrBadRequest, "at least one redirect URI is required"))
 		return
 	}
 
@@ -186,6 +179,8 @@ func (h *IAMHandler) RegisterApp(w http.ResponseWriter, r *http.Request) {
 		ResponseTypes:           req.ResponseTypes,
 		PKCERequired:            req.PKCERequired,
 		TokenEndpointAuthMethod: req.TokenEndpointAuthMethod,
+		JWKSURI:                 req.JWKSURI,
+		JWKS:                    req.JWKS,
 	}
 
 	app, err := mgr.RegisterApp(ctx, tenantID, opts)
@@ -199,15 +194,13 @@ func (h *IAMHandler) RegisterApp(w http.ResponseWriter, r *http.Request) {
 
 // GetApp handles GET /api/v1/tenants/{tenant_id}/apps/{client_id} - Get a specific OAuth application.
 func (h *IAMHandler) GetApp(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
 	tenantID := chi.URLParam(r, "tenant_id")
 	if tenantID == "" {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	callerTenant, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, callerTenant, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -252,15 +245,13 @@ func (h *IAMHandler) GetApp(w http.ResponseWriter, r *http.Request) {
 
 // UpdateApp handles PUT /api/v1/tenants/{tenant_id}/apps/{client_id} - Update an OAuth application.
 func (h *IAMHandler) UpdateApp(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
 	tenantID := chi.URLParam(r, "tenant_id")
 	if tenantID == "" {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	callerTenant, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, callerTenant, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -315,6 +306,14 @@ func (h *IAMHandler) UpdateApp(w http.ResponseWriter, r *http.Request) {
 	// Update app
 	app, err := mgr.UpdateAppInTenant(ctx, callerTenant, clientID, req.Options())
 	if err != nil {
+		// The refusal names the first scope the caller does not hold: the
+		// scope is the caller's own input, so naming it discloses nothing.
+		// The status stays 403; every other error keeps the existing path.
+		var notGrantable *iam.ScopeNotGrantableError
+		if errors.As(err, &notGrantable) {
+			RespondForbidden(w, r, iam.ErrScopeNotGrantable.Err.Error()+": "+notGrantable.Scope)
+			return
+		}
 		h.server.handleServiceError(w, r, err)
 		return
 	}
@@ -324,15 +323,13 @@ func (h *IAMHandler) UpdateApp(w http.ResponseWriter, r *http.Request) {
 
 // DeleteApp handles DELETE /api/v1/tenants/{tenant_id}/apps/{client_id} - Delete an OAuth application.
 func (h *IAMHandler) DeleteApp(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
 	tenantID := chi.URLParam(r, "tenant_id")
 	if tenantID == "" {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	callerTenant, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, callerTenant, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -376,15 +373,13 @@ func (h *IAMHandler) DeleteApp(w http.ResponseWriter, r *http.Request) {
 
 // RotateSecret handles POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret - Rotate OAuth application client secret.
 func (h *IAMHandler) RotateSecret(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
 	tenantID := chi.URLParam(r, "tenant_id")
 	if tenantID == "" {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	callerTenant, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, callerTenant, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
