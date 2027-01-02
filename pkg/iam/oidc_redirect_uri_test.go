@@ -39,6 +39,23 @@ func TestRedirectURIMatches(t *testing.T) {
 		{"requested not loopback", "http://127.0.0.1/cb", "http://app.example:5000/cb", false},
 		{"unparseable requested", "http://127.0.0.1/cb", "http://127.0.0.1:5000/%zz", false},
 		{"empty requested", "http://127.0.0.1/cb", "", false},
+		{"ipv4 loopback no path", "http://127.0.0.1", "http://127.0.0.1:5000", true},
+		{"ipv4 loopback query without path", "http://127.0.0.1?a=1", "http://127.0.0.1:5000?a=1", true},
+		{"ipv4 loopback highest port", "http://127.0.0.1/cb", "http://127.0.0.1:65535/cb", true},
+		// Only the port may differ: no other part is normalized.
+		{"scheme case differs", "http://127.0.0.1/cb", "HTTP://127.0.0.1:5000/cb", false},
+		{"empty fragment added", "http://127.0.0.1/cb", "http://127.0.0.1:5000/cb#", false},
+		{"path needs escaping", "http://127.0.0.1/a%20b", "http://127.0.0.1:5000/a b", false},
+		{"path escaped differently", "http://127.0.0.1/a%22b", "http://127.0.0.1:5000/a\"b", false},
+		{"empty query added", "http://127.0.0.1/cb", "http://127.0.0.1:5000/cb?", false},
+		{"trailing slash added", "http://127.0.0.1", "http://127.0.0.1:5000/", false},
+		{"empty userinfo added", "http://127.0.0.1/cb", "http://@127.0.0.1:5000/cb", false},
+		// Text after the address that is not a port.
+		{"empty port", "http://127.0.0.1/cb", "http://127.0.0.1:/cb", false},
+		{"port out of range", "http://127.0.0.1/cb", "http://127.0.0.1:65536/cb", false},
+		{"port not a number", "http://127.0.0.1/cb", "http://127.0.0.1:+80/cb", false},
+		{"address is the userinfo", "http://127.0.0.1/cb", "http://127.0.0.1:5000@evil.example/cb", false},
+		{"address is a host prefix", "http://127.0.0.1/cb", "http://127.0.0.1.evil.example/cb", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -95,6 +112,16 @@ func TestOIDCAuthorizeLoopbackRedirectPort(t *testing.T) {
 		}
 		if resp.RedirectURI != "http://127.0.0.1:49152/callback" {
 			t.Errorf("Authorize() redirect_uri = %q, want the requested port", resp.RedirectURI)
+		}
+	})
+
+	t.Run("loopback IP accepts no difference but the port", func(t *testing.T) {
+		req := authorizeRedirectTestApp(t, appStorage, "native-ip-strict", "http://127.0.0.1/call%20back")
+		req.RedirectURI = "http://127.0.0.1:49152/call back"
+		_, err := provider.Authorize(ctx, req)
+		var directErr *AuthorizeDirectError
+		if !errors.As(err, &directErr) || directErr.ErrorCode != ErrOAuthInvalidRequest {
+			t.Fatalf("Authorize() error = %v, want direct invalid_request", err)
 		}
 	})
 
