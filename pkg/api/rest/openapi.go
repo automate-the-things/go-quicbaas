@@ -18,6 +18,7 @@ package rest
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -99,8 +100,9 @@ type openAPIRsp struct {
 // output is deterministic (paths, methods and keys sorted), so the
 // checked-in document can be compared byte for byte with the route table
 // it was generated from. It refuses a route it cannot describe: an unknown
-// method, an unbalanced or empty path parameter, an auth posture it does
-// not know, or two routes that map onto the same OpenAPI operation.
+// method, an unbalanced or empty path parameter, an empty or repeated query
+// parameter, an auth posture it does not know, or two routes that map onto
+// the same OpenAPI operation.
 func OpenAPIDocument(specs []RouteSpec) ([]byte, error) {
 	doc := openAPIDoc{
 		OpenAPI: "3.0.3",
@@ -129,6 +131,13 @@ func OpenAPIDocument(specs []RouteSpec) ([]byte, error) {
 		path, params, err := openAPIPath(spec.Pattern)
 		if err != nil {
 			return nil, fmt.Errorf("openapi: route %q: %w", route, err)
+		}
+		for i, name := range spec.Query {
+			if name == "" || slices.Contains(spec.Query[:i], name) {
+				return nil, fmt.Errorf("openapi: route %q: query parameter %q is empty or named twice", route, name)
+			}
+			params = append(params, openAPIParam{Name: name, In: "query", Required: true,
+				Schema: map[string]string{"type": "string"}})
 		}
 		op := openAPIOp{
 			OperationID: openAPIOperationID(spec.Method, spec.Pattern),

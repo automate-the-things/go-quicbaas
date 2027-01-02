@@ -28,6 +28,8 @@ The design is in [architecture.md](architecture.md) and the wire surface in
 | `revoke <accountID>` | Revoke the account |
 | `set-default <accountID>` | Make this the default of its scope |
 | `usage <accountID>` | Tokens, live sessions and spend headroom |
+| `admission list` | List the turn admissions whose holding node is gone |
+| `admission clear <accountID> <sessionID>` | Clear one of them. Refused while its holder is live. |
 
 ### create
 
@@ -148,6 +150,34 @@ quicbaas --tenant acme account set-default acct_abc123
 quicbaas --tenant acme account usage acct_abc123
 quicbaas --tenant acme account delete acct_abc123
 ```
+
+### admission list, admission clear
+
+A running turn holds an admission record on its account. When the node that runs
+the turn is killed, the record can stay and refuse further turns on the account.
+These two commands find and clear such records. Both need
+`agent_accounts:delete`, which the tenant admin holds; when to use them is in
+[user.md](user.md#9-recover-an-account).
+
+| Command | Flags |
+| --- | --- |
+| `admission list` | Covers every account in the tenant. The paging flags `--search`, `--sort`, `--limit`, `--offset`, `--all`. Sorts by `account_id` (default), `session_id`, `admitted_at` or `expires_at`. |
+| `admission clear <accountID> <sessionID>` | None |
+
+```bash
+quicbaas --tenant acme account admission list
+quicbaas --tenant acme account admission list --output json
+quicbaas --tenant acme account admission clear acct_abc123 sess_def456
+```
+
+With `--transport embedded` the caller is the user of the stored session token,
+which the embedded node verifies first. The token's scopes and the user's
+current roles must both allow `agent_accounts:delete`. Without a token, or with
+one that does not verify, both commands are refused.
+
+The table shows the account, session, node, turn, and when the turn was admitted
+and its record expired. `--output json` also carries the holder and whether the
+turn's consumption was recorded.
 
 The release, reserve and release-reservation verbs are for worker daemons and
 have no CLI command.

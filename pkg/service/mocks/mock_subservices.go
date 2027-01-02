@@ -1828,6 +1828,9 @@ type MockAccountService struct {
 	MaterializeAccountCredentialFunc func(ctx context.Context, req *service.MaterializeAccountCredentialRequest) (*service.MaterializeAccountCredentialResponse, error)
 	ReserveAccountSessionFunc        func(ctx context.Context, req *service.ReserveAccountSessionRequest) (*service.ReserveAccountSessionResponse, error)
 	ReleaseAccountSessionFunc        func(ctx context.Context, req *service.ReleaseAccountSessionRequest) (*service.ReleaseAccountSessionResponse, error)
+
+	ListOrphanedTurnAdmissionsFunc func(ctx context.Context, req *service.ListOrphanedTurnAdmissionsRequest) (*service.ListOrphanedTurnAdmissionsResponse, error)
+	ClearOrphanedTurnAdmissionFunc func(ctx context.Context, req *service.ClearOrphanedTurnAdmissionRequest) (*service.ClearOrphanedTurnAdmissionResponse, error)
 }
 
 var _ service.AccountService = (*MockAccountService)(nil)
@@ -1935,6 +1938,26 @@ func (m *MockAccountService) ReleaseAccountSession(ctx context.Context, req *ser
 		return m.ReleaseAccountSessionFunc(ctx, req)
 	}
 	return &service.ReleaseAccountSessionResponse{ReservationID: req.ReservationID}, nil
+}
+
+// ListOrphanedTurnAdmissions delegates to ListOrphanedTurnAdmissionsFunc when
+// set, and otherwise answers an empty listing.
+func (m *MockAccountService) ListOrphanedTurnAdmissions(ctx context.Context, req *service.ListOrphanedTurnAdmissionsRequest) (*service.ListOrphanedTurnAdmissionsResponse, error) {
+	if m.ListOrphanedTurnAdmissionsFunc != nil {
+		return m.ListOrphanedTurnAdmissionsFunc(ctx, req)
+	}
+	return &service.ListOrphanedTurnAdmissionsResponse{Admissions: []service.OrphanedTurnAdmission{}}, nil
+}
+
+// ClearOrphanedTurnAdmission delegates to ClearOrphanedTurnAdmissionFunc when
+// set.
+func (m *MockAccountService) ClearOrphanedTurnAdmission(ctx context.Context, req *service.ClearOrphanedTurnAdmissionRequest) (*service.ClearOrphanedTurnAdmissionResponse, error) {
+	if m.ClearOrphanedTurnAdmissionFunc != nil {
+		return m.ClearOrphanedTurnAdmissionFunc(ctx, req)
+	}
+	return &service.ClearOrphanedTurnAdmissionResponse{Admission: service.OrphanedTurnAdmission{
+		TenantID: req.TenantID, AccountID: req.AccountID, SessionID: req.SessionID,
+	}}, nil
 }
 
 // =============================================================================

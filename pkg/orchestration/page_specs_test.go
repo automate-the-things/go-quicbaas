@@ -45,6 +45,7 @@ func TestPageSpecs_DefaultSortIsAllowListed(t *testing.T) {
 		{name: "workflows", defaultSort: workflowPageSpec.DefaultSort, fields: WorkflowPageSpec().SortFields()},
 		{name: "projects", defaultSort: projectPageSpec.DefaultSort, fields: ProjectPageSpec().SortFields()},
 		{name: "accounts", defaultSort: accountPageSpec.DefaultSort, fields: AccountPageSpec().SortFields()},
+		{name: "orphaned turn admissions", defaultSort: orphanedTurnAdmissionPageSpec.DefaultSort, fields: OrphanedTurnAdmissionPageSpec().SortFields()},
 	}
 
 	for _, tc := range tests {
@@ -423,5 +424,48 @@ func TestPageSpecs_RefuseAnUnknownFieldNamingTheirOwnAllowList(t *testing.T) {
 	_, err = ApplyPage([]*Task{{ID: "t"}}, &Page{Sort: "runner"}, taskPageSpec)
 	if err == nil || !strings.Contains(err.Error(), "subject") {
 		t.Errorf("tasks refusal = %v, want it to name the tasks allow-list", err)
+	}
+}
+
+// TestOrphanedTurnAdmissionPageSpec_OrdersAndSearches covers the orphaned
+// turn admissions listing: by account, equal accounts by session, with `q`
+// reaching account, session, node and turn ID.
+func TestOrphanedTurnAdmissionPageSpec_OrdersAndSearches(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	orphans := []OrphanedTurnAdmission{
+		{AccountID: "acct-b", SessionID: "sess-1", Node: "node-x", TurnID: "turn-1", AdmittedAt: start, ExpiresAt: start.Add(4 * time.Hour)},
+		{AccountID: "acct-a", SessionID: "sess-3", Node: "node-y", TurnID: "turn-2", AdmittedAt: start.Add(2 * time.Hour), ExpiresAt: start.Add(3 * time.Hour)},
+		{AccountID: "acct-a", SessionID: "sess-2", Node: "node-z", TurnID: "turn-3", AdmittedAt: start.Add(time.Hour), ExpiresAt: start.Add(5 * time.Hour)},
+	}
+
+	for sortField, want := range map[string][]string{
+		"":                 {"sess-2", "sess-3", "sess-1"},
+		"account_id":       {"sess-2", "sess-3", "sess-1"},
+		"session_id":       {"sess-1", "sess-2", "sess-3"},
+		"admitted_at:desc": {"sess-3", "sess-2", "sess-1"},
+		"expires_at":       {"sess-3", "sess-1", "sess-2"},
+	} {
+		page, err := ApplyPage(orphans, &Page{Sort: sortField}, orphanedTurnAdmissionPageSpec)
+		if err != nil {
+			t.Fatalf("ApplyPage(sort=%q) error = %v", sortField, err)
+		}
+		var got []string
+		for _, o := range page.Items {
+			got = append(got, o.SessionID)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("sort=%q ordered %v, want %v", sortField, got, want)
+		}
+	}
+	for query, want := range map[string]int{"acct-a": 2, "sess-1": 1, "NODE-Y": 1, "turn-3": 1, "nothing": 0} {
+		page, err := ApplyPage(orphans, &Page{Query: query}, orphanedTurnAdmissionPageSpec)
+		if err != nil {
+			t.Fatalf("ApplyPage(q=%q) error = %v", query, err)
+		}
+		if page.Total != want {
+			t.Errorf("q=%q matched %d admissions, want %d", query, page.Total, want)
+		}
 	}
 }

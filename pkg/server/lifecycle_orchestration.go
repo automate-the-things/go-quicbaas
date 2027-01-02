@@ -111,7 +111,9 @@ func (s *Server) startOrchestration() error {
 	// The audit sink every orchestration store — and every credential delivery
 	// grant — is recorded on. Named rather than inlined because the delivery
 	// leaser takes it directly as well as through the option list.
-	storeAuditor := newOrchestrationStoreAuditor(s.auditLoggerForStores)
+	// Its durable records, which a turn admission's clear is refused
+	// without, are accepted only on the chained file sink.
+	storeAuditor := newDurableOrchestrationStoreAuditor(s.auditLoggerForStores, s.qrdbAuditSinkIsDurable)
 	orchStoreOpts := []orchestration.StoreOption{
 		orchestration.WithStoreAuditor(storeAuditor),
 	}
@@ -725,6 +727,19 @@ func (s *Server) startOrchestration() error {
 				SetSessionReserver(orchestration.AccountSessionReserver)
 			}); sessionOK {
 				sessionWirer.SetSessionReserver(sessionCounter)
+			}
+			// The operator command over turn admissions a dead node left
+			// behind: the agent service owns the records and decides whether
+			// their holder is live.
+			if orphanWirer, orphanOK := s.quicBaaSService.Account().(interface {
+				SetTurnAdmissionOrphans(orchestration.TurnAdmissionOrphanService)
+			}); orphanOK {
+				orphans, orphansErr := orchestration.TurnAdmissionOrphansFrom(agentSvc, "account service")
+				if orphansErr != nil {
+					s.logger.Warnf("Orphaned turn admissions cannot be listed or cleared: %v", orphansErr)
+				} else {
+					orphanWirer.SetTurnAdmissionOrphans(orphans)
+				}
 			}
 			// The REMOTE half of the cap. MaterializeAccountCredential hands
 			// a live paid credential to a host the central does not run, so

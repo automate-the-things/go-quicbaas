@@ -54,13 +54,14 @@ func TestAccountMethodMapIsComplete(t *testing.T) {
 		"Create", "Get", "List", "Update", "Delete",
 		"RotateCredential", "Revoke", "SetDefault", "Usage", "Materialize",
 		"ReserveSession", "ReleaseSession",
+		"ListOrphanedAdmissions", "ClearOrphanedAdmission",
 	} {
 		if _, ok := accountMethodMap[method]; !ok {
 			t.Errorf("account method %q has no gRPC handler", method)
 		}
 	}
-	if len(accountMethodMap) != 12 {
-		t.Errorf("dispatch table has %d entries, want 12", len(accountMethodMap))
+	if len(accountMethodMap) != 14 {
+		t.Errorf("dispatch table has %d entries, want 14", len(accountMethodMap))
 	}
 }
 
@@ -170,6 +171,7 @@ func TestAccountGRPCSDKTypesCarryNoCredential(t *testing.T) {
 		reflect.TypeOf(account.DeleteAccountResponse{}),
 		reflect.TypeOf(account.AccountAckResponse{}),
 		reflect.TypeOf(account.UsageReport{}),
+		reflect.TypeOf(account.ListOrphanedAdmissionsResponse{}),
 	} {
 		if grpcReachesType(rt, credentialType, make(map[reflect.Type]bool)) {
 			t.Errorf("returned type %s reaches the credential shape", rt)

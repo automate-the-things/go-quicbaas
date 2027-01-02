@@ -677,6 +677,8 @@ func TestAccountRESTResponseTypesHaveNoCredentialField(t *testing.T) {
 		reflect.TypeOf(DeleteAccountRESTResponse{}),
 		reflect.TypeOf(GetAccountUsageRESTResponse{}),
 		reflect.TypeOf(AccountUsageRESTResponse{}),
+		reflect.TypeOf(ListOrphanedTurnAdmissionsRESTResponse{}),
+		reflect.TypeOf(ClearOrphanedTurnAdmissionRESTResponse{}),
 	}
 	for _, rt := range responseTypes {
 		if containsCredentialType(rt, credentialType, make(map[reflect.Type]bool)) {

@@ -83,6 +83,7 @@ func TestAccountHandlersAreRegistered(t *testing.T) {
 		"Create", "Get", "List", "Update", "Delete",
 		"RotateCredential", "Revoke", "SetDefault", "Usage", "Materialize",
 		"ReserveSession", "ReleaseSession",
+		"ListOrphanedAdmissions", "ClearOrphanedAdmission",
 	} {
 		if _, ok := unaryHandlers[accountServiceName+"/"+method]; !ok {
 			t.Errorf("quicbaas.Account/%s is not registered in the embedded transport", method)
@@ -257,6 +258,9 @@ func TestAccountHandlers_ServiceUnavailable(t *testing.T) {
 		"Revoke":           &accountSDK.RevokeAccountRequest{TenantID: "t", AccountID: "a"},
 		"SetDefault":       &accountSDK.SetDefaultAccountRequest{TenantID: "t", AccountID: "a"},
 		"Usage":            &accountSDK.GetAccountUsageRequest{TenantID: "t", AccountID: "a"},
+
+		"ListOrphanedAdmissions": &accountSDK.ListOrphanedAdmissionsRequest{TenantID: "t"},
+		"ClearOrphanedAdmission": &accountSDK.ClearOrphanedAdmissionRequest{TenantID: "t", AccountID: "a", SessionID: "s"},
 	}
 	for method, req := range calls {
 		if _, err := tr.Request(context.Background(), accountServiceName, method, req); err == nil {

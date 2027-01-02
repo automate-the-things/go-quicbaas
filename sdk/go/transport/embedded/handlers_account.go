@@ -16,6 +16,7 @@ package embedded
 import (
 	"context"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	accountSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/account"
@@ -492,6 +493,97 @@ func handleAccountReleaseSession(ctx context.Context, svc service.QuicBaaS, req 
 		return nil, err
 	}
 	return &accountSDK.SessionReservation{ReservationID: resp.ReservationID}, nil
+}
+
+// admissionCaller binds the verified identity the host put on ctx as the
+// authenticated subject, as the network transports do. A subject bound
+// explicitly is kept, and a context with neither stays without a caller.
+func admissionCaller(ctx context.Context) context.Context {
+	if _, bound := auth.SubjectFromContext(ctx); bound {
+		return ctx
+	}
+	return auth.ContextWithIdentitySubject(ctx)
+}
+
+// requireAdmissionPermission asks agent_accounts:delete of an authenticated
+// caller, the permission the network routes ask for both admission verbs.
+func requireAdmissionPermission(ctx context.Context, svc service.QuicBaaS, method string) error {
+	return requireSubjectPermission(ctx, svc, accountServiceName, method, "agent_accounts", "delete")
+}
+
+// handleAccountListOrphanedAdmissions lists the orphaned turn admissions
+// in-process. The service takes the operator from the context, so a call with
+// no authenticated subject is refused here as on every other transport.
+func handleAccountListOrphanedAdmissions(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
+	const method = "ListOrphanedAdmissions"
+	r, ok := req.(*accountSDK.ListOrphanedAdmissionsRequest)
+	if !ok {
+		return nil, NewInvalidRequestTypeError(accountServiceName, method,
+			"*account.ListOrphanedAdmissionsRequest", typeNameOf(req))
+	}
+	ctx = admissionCaller(ctx)
+	tenantID, err := reservationTenant(ctx, r.TenantID, method)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireAdmissionPermission(ctx, svc, method); err != nil {
+		return nil, err
+	}
+	accountSvc, err := accountService(svc, method)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := accountSvc.ListOrphanedTurnAdmissions(ctx, &service.ListOrphanedTurnAdmissionsRequest{
+		TenantID: tenantID, Page: pageFromSDK(r.Params),
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := &accountSDK.ListOrphanedAdmissionsResponse{
+		Admissions: make([]*accountSDK.OrphanedAdmission, 0, len(resp.Admissions)),
+		Envelope: page.Envelope{
+			Total:      resp.Total,
+			Limit:      resp.Limit,
+			Offset:     resp.Offset,
+			NextOffset: resp.NextOffset,
+		},
+	}
+	for _, a := range resp.Admissions {
+		admission := accountSDK.OrphanedAdmission(a)
+		out.Admissions = append(out.Admissions, &admission)
+	}
+	return out, nil
+}
+
+// handleAccountClearOrphanedAdmission clears one orphaned turn admission
+// in-process, under the authenticated subject of the context.
+func handleAccountClearOrphanedAdmission(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
+	const method = "ClearOrphanedAdmission"
+	r, ok := req.(*accountSDK.ClearOrphanedAdmissionRequest)
+	if !ok {
+		return nil, NewInvalidRequestTypeError(accountServiceName, method,
+			"*account.ClearOrphanedAdmissionRequest", typeNameOf(req))
+	}
+	ctx = admissionCaller(ctx)
+	tenantID, err := reservationTenant(ctx, r.TenantID, method)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireAdmissionPermission(ctx, svc, method); err != nil {
+		return nil, err
+	}
+	accountSvc, err := accountService(svc, method)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := accountSvc.ClearOrphanedTurnAdmission(ctx, &service.ClearOrphanedTurnAdmissionRequest{
+		TenantID: tenantID, AccountID: r.AccountID, SessionID: r.SessionID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	admission := accountSDK.OrphanedAdmission(resp.Admission)
+	return &admission, nil
 }
 
 // releasedCredentialFromOrchestration converts a released envelope to the SDK

@@ -53,6 +53,8 @@ func TestTransport_Account_Delegates(t *testing.T) {
 		{"usage", "Usage", &accountclient.GetAccountUsageRequest{TenantID: "t1", AccountID: "a1"}},
 		{"reserve-session", "ReserveSession", &accountclient.ReserveSessionRequest{TenantID: "t1", AccountID: "a1"}},
 		{"release-session", "ReleaseSession", &accountclient.ReleaseSessionRequest{TenantID: "t1", AccountID: "a1", ReservationID: "r1"}},
+		{"list-orphaned-admissions", "ListOrphanedAdmissions", &accountclient.ListOrphanedAdmissionsRequest{TenantID: "t1"}},
+		{"clear-orphaned-admission", "ClearOrphanedAdmission", &accountclient.ClearOrphanedAdmissionRequest{TenantID: "t1", AccountID: "a1", SessionID: "s1"}},
 	}
 
 	for _, tc := range cases {

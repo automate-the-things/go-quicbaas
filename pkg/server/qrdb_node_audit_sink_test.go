@@ -35,7 +35,7 @@ func TestNewQRDBAuditSink_LogNamesTheChainAsItIs(t *testing.T) {
 	s := &Server{config: &config.Config{}, logger: log}
 	s.config.Storage.DataDir = t.TempDir()
 
-	sink := s.newQRDBAuditSink()
+	sink, _ := s.newQRDBAuditSink()
 	require.NoError(t, sink.Close())
 
 	out, err := os.ReadFile(logPath)

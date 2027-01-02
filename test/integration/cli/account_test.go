@@ -491,6 +491,51 @@ func TestAgentAccountUsage(t *testing.T) {
 	})
 }
 
+// AccountAdmissionListCommand lists the tenant's orphaned turn admissions.
+func AccountAdmissionListCommand() CommandDef {
+	return CommandDef{
+		Name:          "account admission list",
+		Args:          []string{"account", "admission", "list", "--output", "json"},
+		ExpectSuccess: true,
+		Timeout:       20 * time.Second,
+	}
+}
+
+// TestAgentAccountAdmissions proves the orphaned-admission commands reach the
+// server on every transport: a tenant with no turns lists none, and clearing
+// an admission no session holds is refused as not found.
+func TestAgentAccountAdmissions(t *testing.T) {
+	RunForAllTransports(t, "AgentAccountAdmissions", func(t *testing.T, runner *TestRunner) {
+		runner.ActAsTenantAdmin(UniqueKey("acctadm"))
+
+		list := AccountAdmissionListCommand()
+		stdout, stderr, err := runner.Run(list)
+		if runner.IsSkipped(list) {
+			return
+		}
+		require.NoError(t, err, "[%s] admission list failed: stdout=%s stderr=%s", runner.transport, stdout, stderr)
+		var listed struct {
+			Admissions []json.RawMessage `json:"admissions"`
+			Total      int               `json:"total"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(stdout), &listed),
+			"[%s] admission list output is not JSON: %s", runner.transport, stdout)
+		assert.NotNil(t, listed.Admissions, "[%s] admission list has no admissions array: %s", runner.transport, stdout)
+		assert.Empty(t, listed.Admissions, "[%s] a new tenant has orphaned admissions", runner.transport)
+		assert.Zero(t, listed.Total, "[%s] a new tenant counts orphaned admissions", runner.transport)
+
+		stdout, stderr, err = runner.Run(CommandDef{
+			Name:          "account admission clear",
+			Args:          []string{"account", "admission", "clear", "acct-does-not-exist", "sess-does-not-exist"},
+			ExpectSuccess: false,
+			Timeout:       20 * time.Second,
+		})
+		require.Error(t, err, "[%s] clearing an unknown admission succeeded: %s", runner.transport, stdout)
+		assert.Contains(t, strings.ToLower(stdout+stderr), "not found",
+			"[%s] clearing an unknown admission failed for another reason", runner.transport)
+	})
+}
+
 // TestAgentAccountInvalidInput proves the CLI rejects bad input before it
 // reaches the server, identically on every transport.
 func TestAgentAccountInvalidInput(t *testing.T) {

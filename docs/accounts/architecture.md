@@ -993,7 +993,12 @@ check, and is refused while any of them still fails.
 A turn on a pooled account also holds `orch/turnadmit/{tenant}/{account}/{session}`
 from before its spend check until its consumption is in the ledger or on the
 pending list, and renews the record while it runs; a turn on the same session
-through another node waits for it, then checks the updated total. The record
+through another node waits for it, then checks the updated total. A turn whose
+record was cleared, or could not be renewed until shortly before it expires, is
+stopped; its consumption is recorded as for any failed turn. Stopping cancels
+the turn's context: an agent started for the one turn ends with it, while an
+agent in a persistent session is not told to stop and can finish the prompt it
+was given. The record
 carries its turn ID and admission time from the start. When neither the ledger
 write nor the pending marker lands, the record is kept, marked unrecorded, with
 the turn's consumption entry. Before every admission, any node reconciles the
@@ -1002,6 +1007,8 @@ ID), or finds the turn's entry in the ledger, then deletes the record. An
 expired record whose turn is in neither, an unrecorded record not yet expired,
 and a record that cannot be read refuse the account's turns on every node.
 Nothing is reclaimed by age.
+An operator lists the records whose holding node is gone and clears a named one
+with `quicbaas account admission` (see [cli.md](cli.md#admission-list-admission-clear)).
 
 The rule: admission across nodes persists its recovery data, any node can
 reconcile it, and it fails closed.

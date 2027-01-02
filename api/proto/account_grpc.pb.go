@@ -46,6 +46,8 @@ const (
 	AccountService_MaterializeAccountCredential_FullMethodName = "/quicbaas.account.v1.AccountService/MaterializeAccountCredential"
 	AccountService_ReserveAccountSession_FullMethodName        = "/quicbaas.account.v1.AccountService/ReserveAccountSession"
 	AccountService_ReleaseAccountSession_FullMethodName        = "/quicbaas.account.v1.AccountService/ReleaseAccountSession"
+	AccountService_ListOrphanedTurnAdmissions_FullMethodName   = "/quicbaas.account.v1.AccountService/ListOrphanedTurnAdmissions"
+	AccountService_ClearOrphanedTurnAdmission_FullMethodName   = "/quicbaas.account.v1.AccountService/ClearOrphanedTurnAdmission"
 )
 
 // AccountServiceClient is the client API for AccountService service.
@@ -87,6 +89,15 @@ type AccountServiceClient interface {
 	ReserveAccountSession(ctx context.Context, in *ReserveAccountSessionRequest, opts ...grpc.CallOption) (*ReserveAccountSessionResponse, error)
 	// ReleaseAccountSession gives a reservation back, for a spawn that failed.
 	ReleaseAccountSession(ctx context.Context, in *ReleaseAccountSessionRequest, opts ...grpc.CallOption) (*ReleaseAccountSessionResponse, error)
+	// ListOrphanedTurnAdmissions lists the turn admissions whose holding node
+	// is gone. Such a record can refuse the session's next turn until an
+	// operator clears it. It takes the permission of the clear, not
+	// agent_accounts:list: every fleet node daemon holds that one.
+	ListOrphanedTurnAdmissions(ctx context.Context, in *ListOrphanedTurnAdmissionsRequest, opts ...grpc.CallOption) (*ListOrphanedTurnAdmissionsResponse, error)
+	// ClearOrphanedTurnAdmission clears one orphaned turn admission and records
+	// the clear in the audit log under the authenticated caller. An admission
+	// whose holder is live answers FAILED_PRECONDITION and is left alone.
+	ClearOrphanedTurnAdmission(ctx context.Context, in *ClearOrphanedTurnAdmissionRequest, opts ...grpc.CallOption) (*ClearOrphanedTurnAdmissionResponse, error)
 }
 
 type accountServiceClient struct {
@@ -217,6 +228,26 @@ func (c *accountServiceClient) ReleaseAccountSession(ctx context.Context, in *Re
 	return out, nil
 }
 
+func (c *accountServiceClient) ListOrphanedTurnAdmissions(ctx context.Context, in *ListOrphanedTurnAdmissionsRequest, opts ...grpc.CallOption) (*ListOrphanedTurnAdmissionsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListOrphanedTurnAdmissionsResponse)
+	err := c.cc.Invoke(ctx, AccountService_ListOrphanedTurnAdmissions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *accountServiceClient) ClearOrphanedTurnAdmission(ctx context.Context, in *ClearOrphanedTurnAdmissionRequest, opts ...grpc.CallOption) (*ClearOrphanedTurnAdmissionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ClearOrphanedTurnAdmissionResponse)
+	err := c.cc.Invoke(ctx, AccountService_ClearOrphanedTurnAdmission_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AccountServiceServer is the server API for AccountService service.
 // All implementations should embed UnimplementedAccountServiceServer
 // for forward compatibility.
@@ -256,6 +287,15 @@ type AccountServiceServer interface {
 	ReserveAccountSession(context.Context, *ReserveAccountSessionRequest) (*ReserveAccountSessionResponse, error)
 	// ReleaseAccountSession gives a reservation back, for a spawn that failed.
 	ReleaseAccountSession(context.Context, *ReleaseAccountSessionRequest) (*ReleaseAccountSessionResponse, error)
+	// ListOrphanedTurnAdmissions lists the turn admissions whose holding node
+	// is gone. Such a record can refuse the session's next turn until an
+	// operator clears it. It takes the permission of the clear, not
+	// agent_accounts:list: every fleet node daemon holds that one.
+	ListOrphanedTurnAdmissions(context.Context, *ListOrphanedTurnAdmissionsRequest) (*ListOrphanedTurnAdmissionsResponse, error)
+	// ClearOrphanedTurnAdmission clears one orphaned turn admission and records
+	// the clear in the audit log under the authenticated caller. An admission
+	// whose holder is live answers FAILED_PRECONDITION and is left alone.
+	ClearOrphanedTurnAdmission(context.Context, *ClearOrphanedTurnAdmissionRequest) (*ClearOrphanedTurnAdmissionResponse, error)
 }
 
 // UnimplementedAccountServiceServer should be embedded to have
@@ -300,6 +340,12 @@ func (UnimplementedAccountServiceServer) ReserveAccountSession(context.Context, 
 }
 func (UnimplementedAccountServiceServer) ReleaseAccountSession(context.Context, *ReleaseAccountSessionRequest) (*ReleaseAccountSessionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReleaseAccountSession not implemented")
+}
+func (UnimplementedAccountServiceServer) ListOrphanedTurnAdmissions(context.Context, *ListOrphanedTurnAdmissionsRequest) (*ListOrphanedTurnAdmissionsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListOrphanedTurnAdmissions not implemented")
+}
+func (UnimplementedAccountServiceServer) ClearOrphanedTurnAdmission(context.Context, *ClearOrphanedTurnAdmissionRequest) (*ClearOrphanedTurnAdmissionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ClearOrphanedTurnAdmission not implemented")
 }
 func (UnimplementedAccountServiceServer) testEmbeddedByValue() {}
 
@@ -537,6 +583,42 @@ func _AccountService_ReleaseAccountSession_Handler(srv interface{}, ctx context.
 	return interceptor(ctx, in, info, handler)
 }
 
+func _AccountService_ListOrphanedTurnAdmissions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListOrphanedTurnAdmissionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).ListOrphanedTurnAdmissions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AccountService_ListOrphanedTurnAdmissions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).ListOrphanedTurnAdmissions(ctx, req.(*ListOrphanedTurnAdmissionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AccountService_ClearOrphanedTurnAdmission_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ClearOrphanedTurnAdmissionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AccountServiceServer).ClearOrphanedTurnAdmission(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AccountService_ClearOrphanedTurnAdmission_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AccountServiceServer).ClearOrphanedTurnAdmission(ctx, req.(*ClearOrphanedTurnAdmissionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // AccountService_ServiceDesc is the grpc.ServiceDesc for AccountService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -591,6 +673,14 @@ var AccountService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReleaseAccountSession",
 			Handler:    _AccountService_ReleaseAccountSession_Handler,
+		},
+		{
+			MethodName: "ListOrphanedTurnAdmissions",
+			Handler:    _AccountService_ListOrphanedTurnAdmissions_Handler,
+		},
+		{
+			MethodName: "ClearOrphanedTurnAdmission",
+			Handler:    _AccountService_ClearOrphanedTurnAdmission_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

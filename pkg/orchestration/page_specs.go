@@ -261,3 +261,29 @@ var actuationPageSpec = PageSpec[*ActuationRecord]{
 // ActuationPageSpec returns how the placement actuations listing is ordered
 // and searched.
 func ActuationPageSpec() PageSpec[*ActuationRecord] { return actuationPageSpec }
+
+// orphanedTurnAdmissionPageSpec orders and searches a tenant's orphaned turn
+// admissions. The natural order is by account, and by session within one.
+var orphanedTurnAdmissionPageSpec = PageSpec[OrphanedTurnAdmission]{
+	Sorts: map[string]func(a, b OrphanedTurnAdmission) int{
+		"account_id": func(a, b OrphanedTurnAdmission) int {
+			if c := compareStrings(a.AccountID, b.AccountID); c != 0 {
+				return c
+			}
+			return compareStrings(a.SessionID, b.SessionID)
+		},
+		"session_id":  func(a, b OrphanedTurnAdmission) int { return compareStrings(a.SessionID, b.SessionID) },
+		"admitted_at": func(a, b OrphanedTurnAdmission) int { return a.AdmittedAt.Compare(b.AdmittedAt) },
+		"expires_at":  func(a, b OrphanedTurnAdmission) int { return a.ExpiresAt.Compare(b.ExpiresAt) },
+	},
+	DefaultSort: "account_id",
+	Text: func(o OrphanedTurnAdmission) []string {
+		return []string{o.AccountID, o.SessionID, o.Node, o.TurnID}
+	},
+}
+
+// OrphanedTurnAdmissionPageSpec returns how the orphaned turn admissions
+// listing is ordered and searched.
+func OrphanedTurnAdmissionPageSpec() PageSpec[OrphanedTurnAdmission] {
+	return orphanedTurnAdmissionPageSpec
+}
