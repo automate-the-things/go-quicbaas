@@ -738,6 +738,7 @@ func TestP10_Initialize_StartStorageError(t *testing.T) {
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
+	shutdownAtEnd(t, srv)
 
 	err = srv.initialize()
 	assert.Error(t, err) // startStorage fails => covers L290-292
@@ -779,7 +780,7 @@ func TestP10_Initialize_StartGRPCError(t *testing.T) {
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
-	t.Cleanup(func() { closeStartedService(t, srv) })
+	shutdownAtEnd(t, srv)
 
 	err = srv.initialize()
 	assert.Error(t, err) // startGRPCServer's Unix-socket listenFunc fails => initialize must propagate it
@@ -1078,6 +1079,7 @@ func TestP15_Initialize_StartSecretsError(t *testing.T) {
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
+	shutdownAtEnd(t, srv)
 
 	err = srv.initialize()
 	assert.Error(t, err)
@@ -1107,6 +1109,7 @@ func TestP15_Initialize_StartCatalogManagerError(t *testing.T) {
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
+	shutdownAtEnd(t, srv)
 
 	err = srv.initialize()
 	assert.Error(t, err)
@@ -1267,6 +1270,7 @@ func TestP15_StartService_FileStorageCreationError(t *testing.T) {
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
+	shutdownAtEnd(t, srv)
 
 	err = srv.initialize()
 	// Should fail when trying to create the file store at an invalid path
@@ -1319,7 +1323,7 @@ func TestP15_StartService_CacheManagerPath(t *testing.T) {
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
-	t.Cleanup(func() { closeStartedService(t, srv) })
+	shutdownAtEnd(t, srv)
 
 	err = srv.initialize()
 	if err != nil {
