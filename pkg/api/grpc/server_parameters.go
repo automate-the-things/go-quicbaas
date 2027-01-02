@@ -170,7 +170,9 @@ func (s *ParameterStoreServer) GetParameters(
 	}, nil
 }
 
-// SetParameters creates or updates multiple parameters atomically.
+// SetParameters creates or updates multiple parameters. The batch is not
+// atomic: a batch that stored some parameters before one failed answers the
+// result of each path, and the caller reads Success of each.
 func (s *ParameterStoreServer) SetParameters(
 	ctx context.Context,
 	req *pb.SetParametersRequest,

@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -93,7 +94,7 @@ func TestPushService_StartStop(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 
 		// Start service
 		err := ps.Start(ctx)
@@ -119,7 +120,7 @@ func TestPushService_StartStop(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 
 		err := ps.Start(ctx)
 		if err != nil {
@@ -140,7 +141,7 @@ func TestPushService_StartStop(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 
 		// Stop without start should be no-op
 		err := ps.Stop(ctx)
@@ -167,7 +168,7 @@ func TestPushService_CreateChannel(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -188,7 +189,7 @@ func TestPushService_CreateChannel(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -216,7 +217,7 @@ func TestPushService_CreateChannel(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 
 		_, err := ps.CreateChannel(ctx, "test-channel")
 		if err == nil {
@@ -232,7 +233,7 @@ func TestPushService_CreateChannel(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -250,7 +251,7 @@ func TestPushService_CreateChannel(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -268,7 +269,7 @@ func TestPushService_CreateChannel(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -298,7 +299,7 @@ func TestPushService_DeleteChannel(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -324,7 +325,7 @@ func TestPushService_DeleteChannel(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 
 		err := ps.DeleteChannel(ctx, "test-channel")
 		if !IsServiceNotRunning(err) {
@@ -337,7 +338,7 @@ func TestPushService_DeleteChannel(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -360,7 +361,7 @@ func TestPushService_GetChannel(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -383,7 +384,7 @@ func TestPushService_GetChannel(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 
 		_, err := ps.GetChannel(ctx, "test-channel")
 		if !IsServiceNotRunning(err) {
@@ -396,7 +397,7 @@ func TestPushService_GetChannel(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -415,7 +416,7 @@ func TestPushService_ListChannels(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -433,7 +434,7 @@ func TestPushService_ListChannels(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -455,7 +456,7 @@ func TestPushService_ListChannels(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 
 		_, err := ps.ListChannels(ctx)
 		if !IsServiceNotRunning(err) {
@@ -472,7 +473,7 @@ func TestPushService_Subscribe(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -501,7 +502,7 @@ func TestPushService_Subscribe(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -526,7 +527,7 @@ func TestPushService_Subscribe(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 
 		_, err := ps.Subscribe(ctx, "test-channel")
 		if !IsServiceNotRunning(err) {
@@ -539,7 +540,7 @@ func TestPushService_Subscribe(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -558,7 +559,7 @@ func TestPushService_Unsubscribe(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -577,7 +578,7 @@ func TestPushService_Unsubscribe(t *testing.T) {
 		}
 
 		// Verify subscription is gone
-		_, found := ps.GetSubscription(sub.ID)
+		_, found := ps.GetSubscription(ctx, sub.ID)
 		if found {
 			t.Error("expected subscription to be removed")
 		}
@@ -588,7 +589,7 @@ func TestPushService_Unsubscribe(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 
 		err := ps.Unsubscribe(ctx, "sub-123")
 		if !IsServiceNotRunning(err) {
@@ -601,7 +602,7 @@ func TestPushService_Unsubscribe(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -616,7 +617,7 @@ func TestPushService_Unsubscribe(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -635,7 +636,7 @@ func TestPushService_Publish(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -643,7 +644,7 @@ func TestPushService_Publish(t *testing.T) {
 		sub := mustSubscribe(ctx, t, ps, "pub-channel")
 
 		// Get the client to receive messages
-		client, found := ps.GetSubscriptionClient(sub.ID)
+		client, found := ps.GetSubscriptionClient(ctx, sub.ID)
 		if !found {
 			t.Fatal("subscription client not found")
 		}
@@ -670,7 +671,7 @@ func TestPushService_Publish(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -687,7 +688,7 @@ func TestPushService_Publish(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -704,7 +705,7 @@ func TestPushService_Publish(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 
 		_, err := ps.Publish(ctx, "test-channel", "payload")
 		if !IsServiceNotRunning(err) {
@@ -717,7 +718,7 @@ func TestPushService_Publish(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -736,14 +737,14 @@ func TestPushService_PublishDelta(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
 		ps.CreateChannel(ctx, "delta-channel")
 		sub := mustSubscribe(ctx, t, ps, "delta-channel")
 
-		client := mustSubscriptionClient(t, ps, sub.ID)
+		client := mustSubscriptionClient(ctx, t, ps, sub.ID)
 
 		oldEntity := &testEntity{ID: "1", Name: "Old", Age: 25}
 		newEntity := &testEntity{ID: "1", Name: "New", Age: 25}
@@ -769,7 +770,7 @@ func TestPushService_PublishDelta(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 
 		_, err := ps.PublishDelta(ctx, "test-channel", nil, &testEntity{})
 		if !IsServiceNotRunning(err) {
@@ -786,7 +787,7 @@ func TestPushService_WatchChannel(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -807,7 +808,7 @@ func TestPushService_WatchChannel(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 
 		_, err := ps.WatchChannel(ctx, "/users/")
 		if !IsServiceNotRunning(err) {
@@ -824,7 +825,7 @@ func TestPushService_GetStats(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -842,12 +843,28 @@ func TestPushService_GetStats(t *testing.T) {
 		// runner. Poll to the expected state instead, and report whatever it
 		// last saw if it never gets there (testing-guidelines.md: never treat
 		// elapsed time as a synchronization primitive).
-		assert.Eventually(t, func() bool {
-			s := ps.GetStats()
+		//
+		// The last error is kept atomically: a condition that is still running
+		// when the wait ends runs beside the code below.
+		var lastErr atomic.Pointer[error]
+		if !assert.Eventually(t, func() bool {
+			s, err := ps.GetStats(ctx)
+			if err != nil {
+				lastErr.Store(&err)
+				return false
+			}
+			lastErr.Store(nil)
 			return s != nil && s.TotalChannels == 2 && s.TotalSubscriptions == 3
-		}, 5*time.Second, testPollInterval)
+		}, 5*time.Second, testPollInterval) {
+			if err := lastErr.Load(); err != nil {
+				t.Errorf("last GetStats error: %v", *err)
+			}
+		}
 
-		stats := ps.GetStats()
+		stats, err := ps.GetStats(ctx)
+		if err != nil {
+			t.Fatalf("GetStats: %v", err)
+		}
 		if stats == nil {
 			t.Fatal("expected non-nil stats")
 		}
@@ -894,9 +911,9 @@ func mustSubscribe(ctx context.Context, t *testing.T, ps *PushService, channel s
 }
 
 // mustSubscriptionClient resolves a subscription's client, for the same reason.
-func mustSubscriptionClient(t *testing.T, ps *PushService, subscriptionID string) *Client {
+func mustSubscriptionClient(ctx context.Context, t *testing.T, ps *PushService, subscriptionID string) *Client {
 	t.Helper()
-	client, found := ps.GetSubscriptionClient(subscriptionID)
+	client, found := ps.GetSubscriptionClient(ctx, subscriptionID)
 	if !found {
 		t.Fatalf("GetSubscriptionClient(%q): subscription client not found", subscriptionID)
 	}
@@ -914,14 +931,14 @@ func TestPushService_GetSubscription(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
 		ps.CreateChannel(ctx, "getsub-channel")
 		sub := mustSubscribe(ctx, t, ps, "getsub-channel")
 
-		found, ok := ps.GetSubscription(sub.ID)
+		found, ok := ps.GetSubscription(ctx, sub.ID)
 		if !ok {
 			t.Error("expected to find subscription")
 		}
@@ -935,11 +952,11 @@ func TestPushService_GetSubscription(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
-		_, ok := ps.GetSubscription("nonexistent")
+		_, ok := ps.GetSubscription(ctx, "nonexistent")
 		if ok {
 			t.Error("expected subscription not to be found")
 		}
@@ -1088,7 +1105,7 @@ func TestPushService_DeleteChannelWithSubscriptions(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -1104,8 +1121,8 @@ func TestPushService_DeleteChannelWithSubscriptions(t *testing.T) {
 		}
 
 		// Verify subscriptions are gone
-		_, found1 := ps.GetSubscription(sub1.ID)
-		_, found2 := ps.GetSubscription(sub2.ID)
+		_, found1 := ps.GetSubscription(ctx, sub1.ID)
+		_, found2 := ps.GetSubscription(ctx, sub2.ID)
 		if found1 || found2 {
 			t.Error("expected subscriptions to be removed")
 		}
@@ -1116,7 +1133,7 @@ func TestPushService_DeleteChannelWithSubscriptions(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -1135,12 +1152,12 @@ func TestPushService_GetChannelFromHub(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
 		// Create channel directly via hub with options
-		hubChannel, err := ps.GetHub().CreateChannel("hub-only-channel", WithBufferSize(256))
+		hubChannel, err := ps.GetHub().CreateChannel(tenantKey{tenant: testTenantA, name: "hub-only-channel"}.hubKey(), WithBufferSize(256))
 		if err != nil {
 			t.Fatalf("failed to create hub channel: %v", err)
 		}
@@ -1163,7 +1180,7 @@ func TestPushService_GetChannelFromHub(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -1178,7 +1195,7 @@ func TestPushService_GetChannelFromHub(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -1208,7 +1225,7 @@ func TestPushService_PublishWithStructPayload(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -1230,7 +1247,7 @@ func TestPushService_PublishWithStructPayload(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -1251,7 +1268,7 @@ func TestPushService_WatchChannelAdditional(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -1273,7 +1290,7 @@ func TestPushService_WatchChannelAdditional(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -1303,7 +1320,7 @@ func TestPushService_StartStopAdditional(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 
 		if ps.IsRunning() {
 			t.Error("expected service not running initially")
@@ -1329,7 +1346,7 @@ func TestPushService_SubscribeWithOptions(t *testing.T) {
 		log := newServiceTestLogger(t)
 		ps := NewPushService(log, nil)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		ps.Start(ctx)
 		defer ps.Stop(ctx)
 
@@ -1670,7 +1687,7 @@ func TestPushService_PublishDeltaServiceState(t *testing.T) {
 
 	t.Run("publish delta when service not running", func(t *testing.T) {
 		ps := NewPushService(log, nil)
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 
 		_, err := ps.PublishDelta(ctx, "test-channel", &testEntity{Name: "old"}, &testEntity{Name: "new"})
 		assert.Error(t, err)
@@ -1679,10 +1696,10 @@ func TestPushService_PublishDeltaServiceState(t *testing.T) {
 
 	t.Run("publish delta with invalid channel", func(t *testing.T) {
 		ps := NewPushService(log, nil)
-		require.NoError(t, ps.Start(context.Background()))
-		defer ps.Stop(context.Background())
+		require.NoError(t, ps.Start(tenantTestContext(testTenantA)))
+		defer ps.Stop(tenantTestContext(testTenantA))
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		_, err := ps.PublishDelta(ctx, "", &testEntity{Name: "old"}, &testEntity{Name: "new"})
 		assert.Error(t, err)
 	})
@@ -1690,13 +1707,13 @@ func TestPushService_PublishDeltaServiceState(t *testing.T) {
 	t.Run("publish delta with nil delta computer falls back to publish", func(t *testing.T) {
 		ps := NewPushService(log, nil)
 		ps.deltaComputer = nil
-		require.NoError(t, ps.Start(context.Background()))
-		defer ps.Stop(context.Background())
+		require.NoError(t, ps.Start(tenantTestContext(testTenantA)))
+		defer ps.Stop(tenantTestContext(testTenantA))
 
-		_, err := ps.CreateChannel(context.Background(), "delta-channel")
+		_, err := ps.CreateChannel(tenantTestContext(testTenantA), "delta-channel")
 		require.NoError(t, err)
 
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		_, err = ps.PublishDelta(ctx, "delta-channel", &testEntity{Name: "old"}, &testEntity{Name: "new"})
 		assert.NoError(t, err)
 	})
@@ -1708,10 +1725,10 @@ func TestPushService_GetSubscriptionClientErrors(t *testing.T) {
 
 	t.Run("returns false when subscription does not exist", func(t *testing.T) {
 		ps := NewPushService(log, nil)
-		require.NoError(t, ps.Start(context.Background()))
-		defer ps.Stop(context.Background())
+		require.NoError(t, ps.Start(tenantTestContext(testTenantA)))
+		defer ps.Stop(tenantTestContext(testTenantA))
 
-		client, found := ps.GetSubscriptionClient("nonexistent-sub")
+		client, found := ps.GetSubscriptionClient(tenantTestContext(testTenantA), "nonexistent-sub")
 		assert.Nil(t, client)
 		assert.False(t, found)
 	})
@@ -1828,7 +1845,7 @@ func TestPushService_Publish_WhenNotRunning(t *testing.T) {
 	log := newTestLogger(t)
 	ps := NewPushService(log, nil)
 
-	_, err := ps.Publish(context.Background(), "test", "data")
+	_, err := ps.Publish(tenantTestContext(testTenantA), "test", "data")
 	assert.Error(t, err)
 	assert.True(t, IsServiceNotRunning(err))
 }
@@ -1869,7 +1886,7 @@ func TestNotificationHub_RegisterAndSubscribe_IsOrderedWithTheWindowForcedOpen(t
 		hub := NewNotificationHub(log)
 		client := NewClient("racer", DefaultBufferSize)
 
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(tenantTestContext(testTenantA))
 
 		// A running hub that cannot service anything, so the work below is
 		// admitted for real and still waits.
@@ -1931,7 +1948,7 @@ func TestPushService_Subscribe_NeverReportsItsOwnClientUnregistered(t *testing.T
 
 	log := newServiceTestLogger(t)
 	ps := NewPushService(log, nil)
-	ctx := context.Background()
+	ctx := tenantTestContext(testTenantA)
 	if err := ps.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -1978,7 +1995,7 @@ func TestNotificationHub_RegisterAndSubscribe_KeepsTheStrictFormStrict(t *testin
 
 	log := newServiceTestLogger(t)
 	hub := NewNotificationHub(log)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(tenantTestContext(testTenantA))
 	defer cancel()
 	go hub.Run(ctx)
 	require.Eventually(t, hub.IsRunning, testTimeout, testPollInterval)
@@ -2022,7 +2039,7 @@ func TestNotificationHub_RegisterAndSubscribe_DoesNotResurrectAnUnregisteredClie
 
 	log := newServiceTestLogger(t)
 	hub := NewNotificationHub(log)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(tenantTestContext(testTenantA))
 	defer cancel()
 	go hub.Run(ctx)
 	for !hub.IsRunning() {
@@ -2090,7 +2107,7 @@ func TestNotificationHub_UnregisterClosesClientBeforeUncountingIt(t *testing.T) 
 		}
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(tenantTestContext(testTenantA))
 	defer cancel()
 	go hub.Run(ctx)
 	for !hub.IsRunning() {
@@ -2135,7 +2152,7 @@ func TestNotificationHub_CleanupClosesEveryClientItStopsCounting(t *testing.T) {
 
 	log := newServiceTestLogger(t)
 	hub := NewNotificationHub(log)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(tenantTestContext(testTenantA))
 	defer cancel()
 	go hub.Run(ctx)
 	for !hub.IsRunning() {
@@ -2191,10 +2208,10 @@ func TestPushService_StoppedHubIsDistinguishableFromEmptyHub(t *testing.T) {
 		t.Helper()
 		ps := NewPushService(newServiceTestLogger(t), nil)
 
-		hubCtx, cancelHub := context.WithCancel(context.Background())
+		hubCtx, cancelHub := context.WithCancel(tenantTestContext(testTenantA))
 		require.NoError(t, ps.Start(hubCtx))
-		t.Cleanup(func() { _ = ps.Stop(context.Background()) })
-		_, err := ps.CreateChannel(context.Background(), "cached-channel")
+		t.Cleanup(func() { _ = ps.Stop(tenantTestContext(testTenantA)) })
+		_, err := ps.CreateChannel(tenantTestContext(testTenantA), "cached-channel")
 		require.NoError(t, err)
 
 		cancelHub()
@@ -2209,7 +2226,7 @@ func TestPushService_StoppedHubIsDistinguishableFromEmptyHub(t *testing.T) {
 		t.Parallel()
 		ps := runningServiceWithStoppedHub(t)
 
-		channels, err := ps.ListChannels(context.Background())
+		channels, err := ps.ListChannels(tenantTestContext(testTenantA))
 
 		require.Error(t, err, "a stopped hub must not be reported as a successful listing")
 		require.ErrorIs(t, err, ErrHubStopped)
@@ -2219,7 +2236,7 @@ func TestPushService_StoppedHubIsDistinguishableFromEmptyHub(t *testing.T) {
 	t.Run("a healthy empty hub still lists successfully", func(t *testing.T) {
 		t.Parallel()
 		ps := NewPushService(newServiceTestLogger(t), nil)
-		ctx := context.Background()
+		ctx := tenantTestContext(testTenantA)
 		require.NoError(t, ps.Start(ctx))
 		defer func() { _ = ps.Stop(ctx) }()
 
@@ -2235,7 +2252,7 @@ func TestPushService_StoppedHubIsDistinguishableFromEmptyHub(t *testing.T) {
 		t.Parallel()
 		ps := runningServiceWithStoppedHub(t)
 
-		channel, err := ps.GetChannel(context.Background(), "never-created")
+		channel, err := ps.GetChannel(tenantTestContext(testTenantA), "never-created")
 
 		require.Error(t, err)
 		require.ErrorIs(t, err, ErrHubStopped)
@@ -2248,7 +2265,7 @@ func TestPushService_StoppedHubIsDistinguishableFromEmptyHub(t *testing.T) {
 		t.Parallel()
 		ps := runningServiceWithStoppedHub(t)
 
-		channel, err := ps.GetChannel(context.Background(), "cached-channel")
+		channel, err := ps.GetChannel(tenantTestContext(testTenantA), "cached-channel")
 
 		require.Error(t, err, "cached metadata is not evidence that the hub is up")
 		require.ErrorIs(t, err, ErrHubStopped)
@@ -2259,7 +2276,7 @@ func TestPushService_StoppedHubIsDistinguishableFromEmptyHub(t *testing.T) {
 		t.Parallel()
 		ps := runningServiceWithStoppedHub(t)
 
-		result, err := ps.Publish(context.Background(), "cached-channel", []byte("payload"))
+		result, err := ps.Publish(tenantTestContext(testTenantA), "cached-channel", []byte("payload"))
 
 		require.Error(t, err)
 		require.ErrorIs(t, err, ErrHubStopped)
@@ -2290,12 +2307,12 @@ func newReleaseObservingService(t *testing.T, capacity int) (*PushService, <-cha
 		uncounted <- c.ID
 	}
 
-	ctx := context.Background()
+	ctx := tenantTestContext(testTenantA)
 	if err := ps.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	t.Cleanup(func() {
-		if err := ps.Stop(context.Background()); err != nil {
+		if err := ps.Stop(tenantTestContext(testTenantA)); err != nil {
 			t.Errorf("Stop during cleanup: %v", err)
 		}
 	})
@@ -2333,7 +2350,7 @@ func TestPushService_DeleteChannelUnregistersItsSubscribersFromTheHub(t *testing
 	t.Parallel()
 
 	ps, uncounted := newReleaseObservingService(t, 8)
-	ctx := context.Background()
+	ctx := tenantTestContext(testTenantA)
 
 	for _, name := range []string{"doomed", "surviving"} {
 		if _, err := ps.CreateChannel(ctx, name); err != nil {
@@ -2347,7 +2364,7 @@ func TestPushService_DeleteChannelUnregistersItsSubscribersFromTheHub(t *testing
 	if got := ps.hub.ClientCount(); got != 3 {
 		t.Fatalf("client count = %d, want 3 before the delete", got)
 	}
-	survivorClient, ok := ps.GetSubscriptionClient(survivor.ID)
+	survivorClient, ok := ps.GetSubscriptionClient(ctx, survivor.ID)
 	if !ok {
 		t.Fatal("the surviving subscription has no client")
 	}
@@ -2375,7 +2392,7 @@ func TestPushService_DeleteChannelUnregistersItsSubscribersFromTheHub(t *testing
 	if !survivorClient.IsConnected() {
 		t.Error("the surviving subscription's client was closed by an unrelated delete")
 	}
-	if _, found := ps.GetSubscription(survivor.ID); !found {
+	if _, found := ps.GetSubscription(ctx, survivor.ID); !found {
 		t.Error("the surviving subscription was removed by an unrelated delete")
 	}
 }
@@ -2393,7 +2410,7 @@ func TestPushService_DeleteChannelWithNoSubscribersUnregistersNothing(t *testing
 	t.Parallel()
 
 	ps, uncounted := newReleaseObservingService(t, 8)
-	ctx := context.Background()
+	ctx := tenantTestContext(testTenantA)
 
 	for _, name := range []string{"deserted", "occupied"} {
 		if _, err := ps.CreateChannel(ctx, name); err != nil {
@@ -2428,7 +2445,7 @@ func TestPushService_DeleteChannelOnAMissingChannelReleasesNoClient(t *testing.T
 	t.Parallel()
 
 	ps, uncounted := newReleaseObservingService(t, 8)
-	ctx := context.Background()
+	ctx := tenantTestContext(testTenantA)
 
 	if _, err := ps.CreateChannel(ctx, "occupied"); err != nil {
 		t.Fatalf("CreateChannel: %v", err)
@@ -2564,7 +2581,7 @@ func TestPushService_StopReleasesEverySubscriptionClientToTheHub(t *testing.T) {
 	t.Parallel()
 
 	ps := NewPushService(newServiceTestLogger(t), nil)
-	ctx := context.Background()
+	ctx := tenantTestContext(testTenantA)
 	if err := ps.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -2581,7 +2598,7 @@ func TestPushService_StopReleasesEverySubscriptionClientToTheHub(t *testing.T) {
 	}
 	clients := make([]*Client, 0, len(subs))
 	for _, sub := range subs {
-		client, ok := ps.GetSubscriptionClient(sub.ID)
+		client, ok := ps.GetSubscriptionClient(ctx, sub.ID)
 		if !ok {
 			t.Fatalf("subscription %s has no client", sub.ID)
 		}
@@ -2639,7 +2656,7 @@ func TestPushService_StopHandsEveryClientToAHubThatIsStillRunning(t *testing.T) 
 
 	ps := NewPushService(newServiceTestLogger(t), nil)
 	park := armHubPark(t, ps)
-	ctx := context.Background()
+	ctx := tenantTestContext(testTenantA)
 	if err := ps.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -2650,14 +2667,14 @@ func TestPushService_StopHandsEveryClientToAHubThatIsStillRunning(t *testing.T) 
 	}
 	clients := make([]*Client, 0, len(subs))
 	for _, sub := range subs {
-		clients = append(clients, mustSubscriptionClient(t, ps, sub.ID))
+		clients = append(clients, mustSubscriptionClient(ctx, t, ps, sub.ID))
 	}
 
 	park.hold(t, ps)
 
 	// A cancelled context, so Stop gives up on the parked loop at once instead
 	// of holding the test for its five-second default.
-	stopCtx, cancel := context.WithCancel(context.Background())
+	stopCtx, cancel := context.WithCancel(tenantTestContext(testTenantA))
 	cancel()
 	if err := ps.Stop(stopCtx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Stop = %v, want context.Canceled; abandoning a hub is not a clean stop", err)
@@ -2688,7 +2705,7 @@ func TestPushService_StopWhenAlreadyStoppedReleasesNothingFurther(t *testing.T) 
 	t.Parallel()
 
 	ps := NewPushService(newServiceTestLogger(t), nil)
-	ctx := context.Background()
+	ctx := tenantTestContext(testTenantA)
 	if err := ps.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -2696,7 +2713,7 @@ func TestPushService_StopWhenAlreadyStoppedReleasesNothingFurther(t *testing.T) 
 		t.Fatalf("CreateChannel: %v", err)
 	}
 	sub := mustSubscribe(ctx, t, ps, "alpha")
-	client := mustSubscriptionClient(t, ps, sub.ID)
+	client := mustSubscriptionClient(ctx, t, ps, sub.ID)
 
 	if err := ps.Stop(ctx); err != nil {
 		t.Fatalf("first Stop: %v", err)
@@ -2708,7 +2725,7 @@ func TestPushService_StopWhenAlreadyStoppedReleasesNothingFurther(t *testing.T) 
 	if client.IsConnected() {
 		t.Fatalf("the first Stop left %s connected", sub.ClientID)
 	}
-	if _, found := ps.GetSubscriptionClient(sub.ID); found {
+	if _, found := ps.GetSubscriptionClient(ctx, sub.ID); found {
 		t.Fatalf("the first Stop left subscription %s in place", sub.ID)
 	}
 
@@ -2733,7 +2750,7 @@ func TestPushService_StopWithoutStartReleasesNothing(t *testing.T) {
 
 	ps := NewPushService(newServiceTestLogger(t), nil)
 
-	if err := ps.Stop(context.Background()); err != nil {
+	if err := ps.Stop(tenantTestContext(testTenantA)); err != nil {
 		t.Errorf("Stop without Start: got %v, want nil", err)
 	}
 	if got := ps.hub.ClientCount(); got != 0 {
@@ -2763,7 +2780,7 @@ func TestPushService_StopWhoseContextExpiresStillFinishesTheTeardown(t *testing.
 
 	ps := NewPushService(newServiceTestLogger(t), nil)
 	park := armHubPark(t, ps)
-	ctx := context.Background()
+	ctx := tenantTestContext(testTenantA)
 	if err := ps.Start(ctx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -2775,14 +2792,14 @@ func TestPushService_StopWhoseContextExpiresStillFinishesTheTeardown(t *testing.
 	}
 	clients := make([]*Client, 0, len(subs))
 	for _, sub := range subs {
-		clients = append(clients, mustSubscriptionClient(t, ps, sub.ID))
+		clients = append(clients, mustSubscriptionClient(ctx, t, ps, sub.ID))
 	}
 
 	// The hub cannot leave, so Stop's wait must give up on it — which is the
 	// only way to reach the arm under test.
 	park.hold(t, ps)
 
-	stopCtx, cancel := context.WithCancel(context.Background())
+	stopCtx, cancel := context.WithCancel(tenantTestContext(testTenantA))
 	cancel()
 	err := ps.Stop(stopCtx)
 
@@ -2812,16 +2829,16 @@ func TestPushService_StopWhoseContextExpiresStillFinishesTheTeardown(t *testing.
 		testTimeout, testPollInterval, "the hub's loop never left after the park was released")
 
 	// The flag is not cosmetic: it is what the service's own admission reads.
-	if _, err := ps.CreateChannel(context.Background(), "after-the-stop"); !IsServiceNotRunning(err) {
+	if _, err := ps.CreateChannel(tenantTestContext(testTenantA), "after-the-stop"); !IsServiceNotRunning(err) {
 		t.Errorf("CreateChannel after the stop = %v, want service-not-running", err)
 	}
 
 	// And the service is not wedged: Start returns early on the running flag,
 	// so a Stop that never cleared it made a restart impossible.
-	if err := ps.Start(context.Background()); err != nil {
+	if err := ps.Start(tenantTestContext(testTenantA)); err != nil {
 		t.Fatalf("Start after an expired Stop: %v", err)
 	}
-	t.Cleanup(func() { _ = ps.Stop(context.Background()) })
+	t.Cleanup(func() { _ = ps.Stop(tenantTestContext(testTenantA)) })
 	if !ps.IsRunning() {
 		t.Error("the restarted service does not report running")
 	}
@@ -2835,14 +2852,14 @@ func TestPushService_StopNamesTheHubItAbandonedAtTheDeadline(t *testing.T) {
 
 	ps := NewPushService(newServiceTestLogger(t), nil)
 	park := armHubPark(t, ps)
-	if err := ps.Start(context.Background()); err != nil {
+	if err := ps.Start(tenantTestContext(testTenantA)); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	park.hold(t, ps)
 
 	// A deadline already in the past makes the timeout arm the first one Stop
 	// reaches, so no clock is waited on.
-	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	ctx, cancel := context.WithDeadline(tenantTestContext(testTenantA), time.Now().Add(-time.Second))
 	defer cancel()
 	err := ps.Stop(ctx)
 
@@ -2871,11 +2888,11 @@ func TestPushService_StopReturnsNilWhenTheHubStopsInTime(t *testing.T) {
 	t.Parallel()
 
 	ps := NewPushService(newServiceTestLogger(t), nil)
-	if err := ps.Start(context.Background()); err != nil {
+	if err := ps.Start(tenantTestContext(testTenantA)); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	ctx, cancel := context.WithTimeout(tenantTestContext(testTenantA), testTimeout)
 	defer cancel()
 	if err := ps.Stop(ctx); err != nil {
 		t.Errorf("Stop of a healthy hub = %v, want nil", err)

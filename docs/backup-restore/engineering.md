@@ -55,10 +55,28 @@ scheduled backups only).
 The server (`startBackupManager` in `pkg/server/lifecycle.go`) fills `Config`
 from the `backup` configuration section and never sets `Schedule`, so a
 server runs no scheduled backups. When the manager cannot start, the server
-does not start. It gives the store only `path`
-(`backup.work_dir`, or `<storage.data_dir>/backups`) and `prefix` (`backups`):
-no bucket, container, region, endpoint or credential.
-The configuration keys are listed in [cli.md](cli.md#server-configuration).
+does not start.
+
+`backupDestination` (`pkg/server/backup_destination.go`) gives it the store
+type and `StorageConfig`:
+
+- every setting of `backup.storage_config` when `backup.storage_backend` is a
+  store type, or every setting of the `config` of the `object_storage.backends`
+  entry it names: bucket or container, region, endpoint, credentials and any
+  other key. `storage_config` next to a named entry is refused. `local` is
+  always the type, never an entry;
+- `prefix`, `backups` when it is not set;
+- `path`, for the type `local` without `storage_config.path`: `backup.work_dir`,
+  or `<storage.data_dir>/backups`;
+- `use_ssl`, `use_path_style` and `force_path_style` as `true` or `false`,
+  because a YAML boolean loads as `1` or `0`.
+
+A missing required setting is an `api.NewRequiredFieldError` that names the key;
+no error of `backupDestination` holds the value of a setting. An unknown
+`backup.default_encryption` is an `api.NewUnsupportedValueError`. Both stop the
+start.
+The configuration keys and the settings each type requires are listed in
+[cli.md](cli.md#server-configuration).
 
 ## Storage backends
 
@@ -93,6 +111,7 @@ restore, delete and verify to `ErrInvalidInput` and other manager failures to
 
 - Unit tests: `pkg/backup`; `pkg/server` (`backup_live_storage_test.go`,
   `backup_storage_adapter_test.go`, `backup_sdk_roundtrip_test.go`,
+  `backup_destination_test.go`, `backup_destination_start_test.go`,
   `qrdb_backup_servicer_test.go`); `cmd/quicbaas` (`backup_test.go`,
   `backup_storage_test.go`, `factories_mcp_backup_test.go`,
   `factories_mcp_backup_methods_test.go`).

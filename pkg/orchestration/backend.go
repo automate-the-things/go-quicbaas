@@ -254,6 +254,11 @@ type PromptRequest struct {
 	Model         string               `json:"model,omitempty"`
 	SystemPrompt  string               `json:"system_prompt,omitempty"`
 	EventCallback SessionEventCallback `json:"-"` // Real-time event streaming (not serialized)
+
+	// LogEnd is the sequence of the last event in the session's log when the
+	// prompt was sent to a fleet node, which numbers the session's events
+	// after it. Zero when it is not known.
+	LogEnd uint64 `json:"-"`
 }
 
 // PromptResponse contains the agent's response.
@@ -288,6 +293,11 @@ type PromptResponse struct {
 	// output carries no tool record, and the fleet wire does not carry the
 	// daemon's census.
 	ToolUse *ToolUseCensus `json:"tool_use,omitempty"`
+
+	// TextForwarded says that the turn's assistant text went to the session's
+	// log from the fleet node that ran it. Content still holds the text, and
+	// nobody else puts it in the log.
+	TextForwarded bool `json:"-"`
 }
 
 // ToolUseCensus counts the tool invocations an agent published in one turn.

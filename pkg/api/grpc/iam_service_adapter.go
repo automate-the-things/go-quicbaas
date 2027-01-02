@@ -250,6 +250,11 @@ func (a *IAMServiceAdapter) UpdateTenant(ctx context.Context, tenant *iam.Tenant
 	return a.tenantManager.UpdateTenant(ctx, tenant.ID, opts)
 }
 
+// patchTenant implements tenantPatcher.
+func (a *IAMServiceAdapter) patchTenant(ctx context.Context, id string, opts iam.UpdateTenantOptions) (*iam.Tenant, error) {
+	return a.tenantManager.UpdateTenant(ctx, id, opts)
+}
+
 // DeleteTenant deletes a tenant.
 func (a *IAMServiceAdapter) DeleteTenant(ctx context.Context, id string) error {
 	return a.tenantManager.DeleteTenant(ctx, id)
@@ -641,6 +646,8 @@ func (a *IAMServiceAdapter) RegisterApp(ctx context.Context, app *iam.Applicatio
 		GrantTypes:              app.GrantTypes,
 		ResponseTypes:           app.ResponseTypes,
 		TokenEndpointAuthMethod: app.TokenEndpointAuthMethod,
+		JWKSURI:                 app.JWKSURI,
+		JWKS:                    app.JWKS,
 	}
 
 	return a.appManager.RegisterApp(ctx, app.TenantID, opts)

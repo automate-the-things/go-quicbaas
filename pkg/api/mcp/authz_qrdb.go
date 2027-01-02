@@ -637,6 +637,11 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_fleet_placement_consent_answer": toolPerm(quicbaaspermission.PlacementConsent),
 	"quicbaas_fleet_placement_actuation_list": toolPerm(quicbaaspermission.PlacementRead),
 
+	"quicbaas_fleet_node_declare":            {"orchestrator", "agent_register"},
+	"quicbaas_fleet_node_declaration_get":    {"orchestrator", "status"},
+	"quicbaas_fleet_node_declaration_list":   {"orchestrator", "status"},
+	"quicbaas_fleet_node_declaration_delete": {"orchestrator", "agent_remove"},
+
 	// PEP access checks -> permissions:resolve, matching the REST rules for
 	// POST /api/v1/iam/check and /check/batch.
 	"quicbaas_pep_check":       {"permissions", "resolve"},
@@ -874,10 +879,13 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_iam_app_register": toolPerm(qrdbsdk.PermissionTenantsCreate),
 	"quicbaas_iam_app_get":      {"tenants", "read"},
 	"quicbaas_iam_app_list":     {"tenants", "list"},
-	"quicbaas_iam_app_update":   {"tenants", "update"},
-	// REST POST .../apps/{client_id}/rotate-secret and gRPC RotateAppSecret
-	// take tenants:create, the stricter grant (#2865): in the built-in roles
-	// it takes effect only for the system tenant's Admin.
+	"quicbaas_iam_app_update":   toolPerm(qrdbsdk.PermissionTenantsCreate),
+	// Update and secret rotation both change how a client logs in: an update
+	// can replace the certificates it presents, a rotation its secret. Their
+	// REST routes (PUT .../apps/{client_id}, POST .../rotate-secret) and gRPC
+	// twins (UpdateApp, RotateAppSecret) take tenants:create, the stricter
+	// grant (#2865), and so do these tools: in the built-in roles it takes
+	// effect only for the system tenant's Admin.
 	"quicbaas_iam_app_rotate_secret": toolPerm(qrdbsdk.PermissionTenantsCreate),
 	"quicbaas_iam_app_delete":        {"tenants", "delete"},
 
