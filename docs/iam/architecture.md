@@ -282,10 +282,12 @@ curl -X POST https://quicbaas:8080/api/v1/admin/assignments \
 
 # CLI
 quicbaas iam admin assignment create \
-  --user-id admin_user_123 \
+  --user admin_user_123 \
   --role tenant_admin \
-  --tenants acme-corp,widgets-inc \
-  --expires 2026-01-01
+  --tenant-ids acme-corp,widgets-inc \
+  --denied-permissions user:delete \
+  --granted-by super_admin_001 \
+  --expires-at 2026-01-01T00:00:00Z
 ```
 
 #### Assignment Options
@@ -300,6 +302,39 @@ quicbaas iam admin assignment create \
 | `resource_scopes` | Limit access to specific resources |
 | `expires_at` | When the assignment expires |
 | `granted_by` | Admin who created the assignment |
+
+An update changes only the fields it carries. A field that is left out keeps its
+stored value, including `active`, `expires_at` and `tenant_ids`. The one
+exception is `active` in a gRPC update without a mask, described below.
+
+An update cannot clear `tenant_ids`: an assignment with no tenants has the scope
+of the system tenant. An empty list is refused as invalid input, for a caller of
+the system tenant too, and the stored assignment stays as it was. `metadata`
+entries are merged into the stored ones.
+
+On gRPC, `update_mask` names the fields an update changes. A named list that is
+empty clears the stored one, except `tenant_ids`, which is refused. A mask that
+names `metadata` without an entry is refused, because it would change nothing.
+The Go SDK always sends the mask. An update without a mask, from a client built
+before the mask existed, always applies `active`, and an absent `active` is
+`false`: it deactivates the assignment.
+
+Upgrade the servers before the Go SDK and the CLI. A server built before the
+mask existed ignores it and applies the absent `active` as `false`, so an
+ordinary gRPC update from a new client deactivates the assignment.
+
+The Go SDK sets `denied_permissions` and `resource_scopes` through
+`AdminConstraints.DeniedOperations` and `AdminConstraints.ResourceFilters`, and
+returns the stored ones in the same two fields. An assignment stores no other
+constraint. The SDK refuses a create or update that sets `RequiresMFA`,
+`RequiresApproval`, `ApproverIDs`, a time window, an IP allowlist, a daily limit,
+a ticket requirement, allowed operations or resource filter tags, with an
+`AdminAssignmentFieldNotStoredError` that names the fields. The error matches
+`ErrAdminAssignmentFieldNotStored` and is an invalid-input error. Nothing is sent.
+
+A request passed to a transport as a map can also name `denied_permissions` and
+`resource_scopes` directly. It is refused when it has a constraint with an
+unknown name, or both forms of a limit and they differ.
 
 #### Resource Scoping
 
@@ -325,6 +360,10 @@ Patterns support:
 - Prefix wildcard: `user:engineering-*`
 - Suffix wildcard: `*-admin`
 
+Impersonation is checked against the target user as resource type `user` and the
+target's user ID. An assignment with resource scopes allows it only when a `user`
+scope matches that ID, for example `user:50001` or `user:*`.
+
 #### Managing Assignments
 
 ```bash
@@ -336,11 +375,16 @@ quicbaas iam admin assignment get --assignment-id adm_abc123
 
 # Update assignment
 quicbaas iam admin assignment update --assignment-id adm_abc123 \
-  --role user_admin --active false
+  --denied-permissions user:delete --active=false
 
 # Delete assignment
 quicbaas iam admin assignment delete --assignment-id adm_abc123
 ```
+
+The CLI and the Go SDK do not change the role of an assignment: `update` refuses
+`--role`. Delete the assignment and create one with the new role. `update` also refuses an empty
+`--tenant-ids`, `--permissions` or `--denied-permissions`, because its request
+cannot clear a list.
 
 #### Check Permission
 
@@ -627,35 +671,17 @@ Service accounts (non-human identities) authenticate via **mTLS with a bound acc
 
 #### Register a Service Account with Self-Signed TLS
 
-Registration does not accept a certificate. Register the client first:
+Register the client with its certificate:
 
 ```bash
-quicbaas oauth2 client register --tenant acme --name "my-app"
+quicbaas oauth2 client register --tenant acme --name "my-app" \
+  --auth-method self_signed_tls_client_auth --cert-pem /path/to/client.crt \
+  --redirect-uri https://my-app.example.com/callback \
+  --grant-type authorization_code --grant-type client_credentials \
+  --response-type code
 ```
 
-Then compute the thumbprint of the certificate, and set the authentication
-method and the thumbprint in one update:
-
-```bash
-THUMBPRINT=$(openssl x509 -in /path/to/client.crt -outform DER \
-  | openssl dgst -sha256 -binary | basenc --base64url | tr -d '=')
-
-curl -X PUT https://quicbaas.example.com/api/v1/tenants/acme/apps/app_acme_ABC123 \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d "{\"token_endpoint_auth_method\": \"self_signed_tls_client_auth\", \"mtls_cert_thumbprint\": \"$THUMBPRINT\"}"
-```
-
-The response is the application. It contains:
-```json
-{
-  "client_id": "app_acme_ABC123",
-  "token_endpoint_auth_method": "self_signed_tls_client_auth",
-  "mtls_cert_thumbprint": "dBjftJeZ4CVP-mB92K27uhbUJU6OvF..."
-}
-```
-
-`mtls_cert_thumbprint` is the unpadded base64url SHA-256 thumbprint of the certificate. Access tokens carry it as `cnf.x5t#S256` (RFC 8705 §3.1). Every mTLS connection must present this certificate.
+The listener must trust the certificate, or its issuer, as a client CA: the TLS handshake refuses any other before the token endpoint sees it. Such a client gets no client secret. Every mTLS connection must present a registered certificate. Access tokens carry its unpadded base64url SHA-256 thumbprint as `cnf.x5t#S256` (RFC 8705 §3.1). The other ways to register certificates are in [`../oauth2-oidc/api.md`](../oauth2-oidc/api.md#client-certificates).
 
 #### Known limits
 

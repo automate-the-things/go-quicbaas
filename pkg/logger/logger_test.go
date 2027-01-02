@@ -14,7 +14,9 @@
 package logger
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -614,6 +616,50 @@ func TestNew_WithComponent(t *testing.T) {
 	// The component name is embedded in the logger's internal slog handler;
 	// creation success (no error, non-nil logger) is sufficient here.
 	_ = logger
+}
+
+// TestLogger_EmitsFilteredJSONRecords reads the log file back: a record below
+// the configured level is left out, and a record at or above it is one JSON
+// line with its level, message and component.
+func TestLogger_EmitsFilteredJSONRecords(t *testing.T) {
+	logFile := filepath.Join(t.TempDir(), "records.log")
+
+	logger, err := New(LogConfig{
+		Level:     "warn",
+		Format:    "json",
+		Output:    "file",
+		File:      logFile,
+		Component: "test-component",
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v, want nil", err)
+	}
+
+	logger.Info("filtered message")
+	logger.Error("written message")
+
+	data, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("read log file: %v", err)
+	}
+	line, rest, terminated := bytes.Cut(data, []byte("\n"))
+	if !terminated || len(rest) != 0 {
+		t.Fatalf("log file holds %q, want exactly one line", data)
+	}
+
+	var record map[string]any
+	if err := json.Unmarshal(line, &record); err != nil {
+		t.Fatalf("log line %q is not JSON: %v", line, err)
+	}
+	for key, want := range map[string]string{
+		slog.LevelKey:   slog.LevelError.String(),
+		slog.MessageKey: "written message",
+		"component":     "test-component",
+	} {
+		if got := record[key]; got != want {
+			t.Errorf("record[%q] = %v, want %q", key, got, want)
+		}
+	}
 }
 
 // TestLogger_WithFieldChaining tests chaining WithField calls.
