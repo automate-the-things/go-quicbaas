@@ -95,11 +95,12 @@ These directories are not feature folders:
 | [service-jobs/](service-jobs/) | Units that run to completion: completions, parallelism, retry limit, schedule |
 | [service-scale/](service-scale/) | A replica count or one instance per node for a service |
 | [native-descriptor/](native-descriptor/) | The signed service manifest, the deployment descriptor the service plane stores |
+| [reverse-proxy/](reverse-proxy/) | One reverse proxy for the HTTP routes a service declares, with a certificate for each host |
 | [unit-composition/](unit-composition/) | A unit: one sandbox holding several containers |
 | [unit-config/](unit-config/) | Configuration and secrets for unit containers, resolved at launch |
 | [unit-health/](unit-health/) | Probes and restart policy for unit containers |
 | [unit-identity/](unit-identity/) | A unit instance's x509-SVID and the secrets it references |
-| [unit-isolation/](unit-isolation/) | The isolation class of a unit: a tenant-dedicated node or a confidential VM |
+| [unit-isolation/](unit-isolation/) | The isolation class of a unit, a node or a confidential VM of its own, and whose node it runs on |
 | [image-encryption/](image-encryption/) | Encrypted images, pulled inside the node agent's boundary |
 | [kubernetes-cri/](kubernetes-cri/) | The Kubernetes CRI served by the node agent |
 | [kubernetes-build-tag/](kubernetes-build-tag/) | The `kubernetes` build tag that gates every Kubernetes-specific part |

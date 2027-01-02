@@ -16,23 +16,21 @@
 package apimodule
 
 import (
-	mcpapi "github.com/jeremyhahn/go-quicbaas/pkg/api/mcp"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
 // init registers this build's MCP-tool permission contribution
 // (module_grants.go's mcpToolContributor) so registerRoleGrants derives from
-// the full MCP tool table whenever the mcp tag is compiled in. Public tools
-// carry qrdbsdk.PermissionIdentityGated, which contributeGRPCPermissions'
-// sibling logic already excludes; ToolSpec.Public is skipped directly here
-// for the same reason.
+// the full MCP tool table whenever the mcp tag is compiled in. It reads the
+// map the module declares to the unified server (MCPToolPermissions), so the
+// grants cannot drift from what is enforced, and leaves out the
+// identity-gated sentinel public tools carry: it is no permission a role can
+// hold.
 func init() {
 	mcpToolContributor = func(set map[string]struct{}) {
-		for _, spec := range mcpapi.ModuleTools() {
-			if spec.Public {
-				continue
-			}
-			if spec.Resource != "" && spec.Action != "" {
-				set[spec.Resource+":"+spec.Action] = struct{}{}
+		for _, perm := range (&Module{}).MCPToolPermissions() {
+			if perm != qrdbsdk.PermissionIdentityGated {
+				set[string(perm)] = struct{}{}
 			}
 		}
 	}

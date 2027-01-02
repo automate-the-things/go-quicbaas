@@ -569,10 +569,6 @@ func TestQRDBDataRegistryProxy_RefusesOutOfRowServices(t *testing.T) {
 	var unavailable *QRDBUserServiceUnavailableError
 	require.True(t, errors.As(err, &unavailable), "time-series: %v", err)
 
-	vec, err := p.VectorService("system", "system")
-	require.Nil(t, vec)
-	require.True(t, errors.As(err, &unsupported), "vector: %v", err)
-
 	table, err := p.TableService("system", "system")
 	require.Nil(t, table)
 	require.True(t, errors.As(err, &unsupported), "table: %v", err)
@@ -584,6 +580,16 @@ func TestQRDBDataRegistryProxy_RefusesOutOfRowServices(t *testing.T) {
 	privilege, err := p.PrivilegeService("system", "system")
 	require.Nil(t, privilege)
 	require.True(t, errors.As(err, &unsupported), "privilege: %v", err)
+}
+
+// TestQRDBDataRegistryProxy_VectorFailsClosedWithoutNode proves the vector
+// service is refused, naming its own surface, while the node is absent.
+func TestQRDBDataRegistryProxy_VectorFailsClosedWithoutNode(t *testing.T) {
+	vec, err := newQRDBDataRegistryProxy(&Server{}).VectorService("acme", tenant.DefaultDatabase)
+	require.Nil(t, vec)
+	var unavailable *QRDBUserServiceUnavailableError
+	require.True(t, errors.As(err, &unavailable), "vector: %v", err)
+	require.Equal(t, qrdbVectorSurface, unavailable.Surface)
 }
 
 // TestQRDBDataRegistryProxy_ColdCacheBuildsOneRegistry pins that concurrent

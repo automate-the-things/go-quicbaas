@@ -92,7 +92,7 @@ func opencodeModelRef(provider InferenceProvider, model string) string {
 // "general" subagent, or any custom one — may carry its own model, say
 // one on a hosted provider, and do delegated review work while the verdict is
 // attributed to the review model. Pinning the agents we know of cannot reach
-// the ones we do not, so three fences hold together:
+// the ones we do not, so four fences hold together:
 //
 //   - enabled_providers is ONLY the endpoint's provider, and
 //     disabled_providers is cleared so a host cannot switch that one off in
@@ -101,6 +101,8 @@ func opencodeModelRef(provider InferenceProvider, model string) string {
 //   - every built-in agent — primary, subagent and hidden — is pinned to the
 //     declared model, so none falls back to a host default.
 //   - the task tool is denied, so the session cannot delegate to a subagent.
+//   - opencode_api is denied, so a Code Mode script cannot drive opencode's
+//     own API (open a session, change an agent) from inside the review.
 func opencodeProviderConfig(local InferenceProvider, endpoint, model string) (string, error) {
 	provider := normalizeProviderID(local.ID)
 	ref := opencodeModelRef(local, model)
@@ -120,7 +122,7 @@ func opencodeProviderConfig(local InferenceProvider, endpoint, model string) (st
 		"enabled_providers":  []string{provider},
 		"disabled_providers": []string{},
 		"agent":              agents,
-		"permission":         map[string]any{"task": "deny"},
+		"permission":         map[string]any{"task": "deny", "opencode_api": "deny"},
 		"tools":              map[string]any{"task": false},
 		"provider": map[string]any{
 			provider: map[string]any{

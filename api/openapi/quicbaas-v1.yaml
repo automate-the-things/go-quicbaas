@@ -1293,7 +1293,7 @@ paths:
         default:
           description: Response of POST /api/v1/backups/{id}/restore
       x-quicbaas-auth: permission
-      x-quicbaas-permission: backup:create
+      x-quicbaas-permission: backup:restore
   /api/v1/backups/{id}/status:
     get:
       operationId: get_api_v1_backups_id_status
@@ -1329,7 +1329,7 @@ paths:
         default:
           description: Response of POST /api/v1/backups/{id}/verify
       x-quicbaas-auth: permission
-      x-quicbaas-permission: backup:create
+      x-quicbaas-permission: backup:verify
   /api/v1/barrier/enable-encryption:
     post:
       operationId: post_api_v1_barrier_enable_encryption
@@ -1616,7 +1616,7 @@ paths:
         default:
           description: Response of PUT /api/v1/cache/config
       x-quicbaas-auth: permission
-      x-quicbaas-permission: admin:capabilities
+      x-quicbaas-permission: shared_state:manage
   /api/v1/cache/stats:
     get:
       operationId: get_api_v1_cache_stats
@@ -2219,7 +2219,7 @@ paths:
         default:
           description: Response of DELETE /api/v1/embedding/cache
       x-quicbaas-auth: permission
-      x-quicbaas-permission: admin:capabilities
+      x-quicbaas-permission: shared_state:manage
   /api/v1/embedding/cache/stats:
     get:
       operationId: get_api_v1_embedding_cache_stats
@@ -2273,7 +2273,7 @@ paths:
         default:
           description: Response of PUT /api/v1/embedding/providers/{name}/status
       x-quicbaas-auth: permission
-      x-quicbaas-permission: admin:capabilities
+      x-quicbaas-permission: shared_state:manage
   /api/v1/embedding/providers/{provider}:
     get:
       operationId: get_api_v1_embedding_providers_provider
@@ -2303,7 +2303,7 @@ paths:
         default:
           description: Response of PUT /api/v1/embedding/providers/default
       x-quicbaas-auth: permission
-      x-quicbaas-permission: admin:capabilities
+      x-quicbaas-permission: shared_state:manage
   /api/v1/entities/{type}/:
     get:
       operationId: get_api_v1_entities_type_slash
@@ -2553,6 +2553,64 @@ paths:
           description: Response of POST /api/v1/fleet/{nodeID}/heartbeat
       x-quicbaas-auth: permission
       x-quicbaas-permission: orchestrator:agent_heartbeat
+  /api/v1/fleet/declared-nodes:
+    get:
+      operationId: get_api_v1_fleet_declared_nodes
+      tags:
+        - fleet
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of GET /api/v1/fleet/declared-nodes
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: orchestrator:status
+    post:
+      operationId: post_api_v1_fleet_declared_nodes
+      tags:
+        - fleet
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of POST /api/v1/fleet/declared-nodes
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: orchestrator:agent_register
+  /api/v1/fleet/declared-nodes/{id}:
+    delete:
+      operationId: delete_api_v1_fleet_declared_nodes_id
+      tags:
+        - fleet
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of DELETE /api/v1/fleet/declared-nodes/{id}
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: orchestrator:agent_remove
+    get:
+      operationId: get_api_v1_fleet_declared_nodes_id
+      tags:
+        - fleet
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of GET /api/v1/fleet/declared-nodes/{id}
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: orchestrator:status
   /api/v1/fleet/enroll:
     post:
       operationId: post_api_v1_fleet_enroll
@@ -5138,7 +5196,7 @@ paths:
         default:
           description: Response of GET /api/v1/policy-documents/{kind}/{name}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: policy_documents:read
+      x-quicbaas-permission: policies:read
     put:
       operationId: put_api_v1_policy_documents_kind_name
       tags:
@@ -5160,7 +5218,7 @@ paths:
         default:
           description: Response of PUT /api/v1/policy-documents/{kind}/{name}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: policy_documents:write
+      x-quicbaas-permission: policies:write
   /api/v1/projects/:
     get:
       operationId: get_api_v1_projects_slash
@@ -8330,7 +8388,7 @@ paths:
         default:
           description: Response of POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:create
+      x-quicbaas-permission: federation:link
   /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}:
     delete:
       operationId: delete_api_v1_tenants_tenant_id_users_user_id_links_provider_id

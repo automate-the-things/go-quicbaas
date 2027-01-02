@@ -16,6 +16,7 @@
 package fleet_enrollment_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -118,6 +119,18 @@ func (s *tenantRoutingStore) PutIfAbsent(ctx context.Context, key string, value 
 	return true, nil
 }
 
+// CompareAndSwap is the guarded edit the fleet node declarations require.
+func (s *tenantRoutingStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ns := s.namespaceFor(ctx)
+	if current, exists := ns[key]; !exists || !bytes.Equal(current, expected) {
+		return false, nil
+	}
+	ns[key] = append([]byte(nil), next...)
+	return true, nil
+}
+
 // Get reads from the context tenant's namespace.
 func (s *tenantRoutingStore) Get(ctx context.Context, key string) ([]byte, error) {
 	s.mu.Lock()
@@ -192,6 +205,9 @@ type enrollmentService struct {
 	identityStore  *iam.IdentityStore
 	agentService   orchestration.AgentService
 	accountService service.AccountService
+	// nodeDeclarations serves fleet node declarations; a scenario binds it
+	// to a store (fleet_node_enrolment_test.go).
+	nodeDeclarations service.FleetNodeDeclarationService
 }
 
 var _ service.QuicBaaS = (*enrollmentService)(nil)
@@ -294,6 +310,10 @@ type enrollmentFixture struct {
 	// admin is the tenant admin's edge to the pool, minted on first use by
 	// adminEdge.
 	admin *httptest.Server
+
+	// nodeDeclarations is the facade's fleet node declaration service,
+	// unbound until a scenario binds it.
+	nodeDeclarations service.FleetNodeDeclarationService
 }
 
 // newEnrollmentFixture wires the control plane.
@@ -371,12 +391,13 @@ func newEnrollmentFixture(t *testing.T) *enrollmentFixture {
 	sessionWirer.SetSessionReserver(sessionCounter)
 
 	svc := &enrollmentService{
-		MockQuicBaaS:   testutil.NewMockQuicBaaS(),
-		appManager:     iam.NewAppManager(appStorage, &enrollmentTenants{}),
-		appStorage:     appStorage,
-		identityStore:  identityStore,
-		agentService:   agentSvc,
-		accountService: accountSvc,
+		MockQuicBaaS:     testutil.NewMockQuicBaaS(),
+		appManager:       iam.NewAppManager(appStorage, &enrollmentTenants{}),
+		appStorage:       appStorage,
+		identityStore:    identityStore,
+		agentService:     agentSvc,
+		accountService:   accountSvc,
+		nodeDeclarations: service.NewFleetNodeDeclarationService(),
 	}
 
 	cfg := restapi.DefaultConfig()
@@ -386,11 +407,12 @@ func newEnrollmentFixture(t *testing.T) *enrollmentFixture {
 	srv.SetFleetRegistrar(server.NewFleetRegistrar(registry))
 
 	return &enrollmentFixture{
-		server:       srv,
-		registry:     registry,
-		identity:     identityRecords,
-		store:        store,
-		accountStore: accountStore,
+		server:           srv,
+		registry:         registry,
+		identity:         identityRecords,
+		store:            store,
+		accountStore:     accountStore,
+		nodeDeclarations: svc.nodeDeclarations,
 	}
 }
 

@@ -39,6 +39,9 @@ const (
 	// or closed). It is distinct from KindAdmission, which is reserved for
 	// the node agent's image launch admission decision.
 	KindIntake Kind = "intake"
+	// KindProcessUnit is what a unit of class process may have (package
+	// processunit). Only the system tenant holds its documents.
+	KindProcessUnit Kind = "process-unit"
 	// KindPluginAdmission decides whether a plugin's package may be
 	// admitted: its publisher, its evidence and the isolation it runs in
 	// (docs/plugin-capabilities/engineering.md §7).
