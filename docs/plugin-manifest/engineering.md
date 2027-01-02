@@ -203,8 +203,9 @@ A catalog shows the full id.
 
 ## 5. Signature chain
 
-go-xkms is the only verifier. go-quicbaas calls it for every check below and
-verifies no package signature, certificate or log proof itself.
+Images and packages have one verifier (row `pq-image-admission`). It calls
+go-xkms for every signature, certificate and log proof below and holds no code
+of its own for them.
 
 - The publisher certificate names a DNS name and is issued only after a
   DNS-01 challenge for it, for a key held in a KMS backend or a hardware
@@ -212,8 +213,9 @@ verifies no package signature, certificate or log proof itself.
   policy names.
 - The package's manifest digest is signed by the publisher's key. Layers and
   referrers are bound by digest, so one signature covers the package. The
-  signature and the provenance verify through the same service as an image's
-  (go-xkms `package-signing`).
+  signature and the provenance verify through the same verifier as an image's
+  (`pq-image-admission`, over go-xkms `package-signing`). The provenance may be
+  signed under another trusted certificate than the package.
 - Each release has a transparency-log entry; admission requires its inclusion
   proof (go-xkms `transparency-log`).
 - The publisher is read from the signature: an outside id's domain equals the
