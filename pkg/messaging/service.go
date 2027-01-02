@@ -929,7 +929,8 @@ func (ps *PushService) GetSubscriptionClient(ctx context.Context, subscriptionID
 }
 
 // GetDedupStats returns the deduplication statistics of a channel of the
-// caller's tenant. The counts are zero when deduplication is not enabled.
+// caller's tenant, and GetChannel's error for a channel the caller does not
+// have. The counts are zero when deduplication is not enabled.
 func (ps *PushService) GetDedupStats(ctx context.Context, channel string) (*DedupStats, error) {
 	tenant, err := tenantctx.FromContext(ctx, "push.GetDedupStats")
 	if err != nil {
@@ -937,6 +938,9 @@ func (ps *PushService) GetDedupStats(ctx context.Context, channel string) (*Dedu
 	}
 	if channel == "" {
 		return nil, ErrEmptyChannelName
+	}
+	if _, err := ps.GetChannel(ctx, channel); err != nil {
+		return nil, err
 	}
 	if ps.dedup == nil {
 		return &DedupStats{Channel: channel}, nil
