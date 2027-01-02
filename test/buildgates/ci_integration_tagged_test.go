@@ -164,9 +164,9 @@ func liveForgeSkipFindings(skip *regexp.Regexp, testsByFile map[string][]string)
 			found[test] = true
 			switch skipped := skip.MatchString(test); {
 			case skipped && !live:
-				findings = append(findings, fmt.Sprintf("INTEGRATION_TAGGED_SKIP leaves out %s of %s, which needs no forge", test, file))
+				findings = append(findings, fmt.Sprintf("the leg's -skip leaves out %s of %s, which needs no forge", test, file))
 			case !skipped && live:
-				findings = append(findings, fmt.Sprintf("INTEGRATION_TAGGED_SKIP does not leave out %s of %s: skip it, or add it to offlineForgeTests if it needs no forge", test, file))
+				findings = append(findings, fmt.Sprintf("the leg's -skip does not leave out %s of %s: skip it, or add it to offlineForgeTests if it needs no forge", test, file))
 			}
 		}
 	}
@@ -179,16 +179,105 @@ func liveForgeSkipFindings(skip *regexp.Regexp, testsByFile map[string][]string)
 	return findings
 }
 
-// TestIntegrationTaggedLegSkipsOnlyLiveForgeTests proves the leg's -skip
-// pattern leaves out every live forge test of pkg/sdlc and no other test of
-// INTEGRATION_TAGGED_PKGS (#3438).
-func TestIntegrationTaggedLegSkipsOnlyLiveForgeTests(t *testing.T) {
-	skip, err := regexp.Compile(makeVar(t, "INTEGRATION_TAGGED_SKIP"))
+// goTestRun is what one go test command runs.
+type goTestRun struct {
+	tags, skip string
+	pkgs       []string
+}
+
+// goTestSwitches are the go test flags that take no value of their own.
+var goTestSwitches = []string{"race", "v", "short", "json", "cover", "failfast", "a", "x", "trimpath"}
+
+// recipeGoTest reads the one go test command of an expanded recipe. A skip
+// that matches no test stands for a command without -skip.
+func recipeGoTest(recipe string) (goTestRun, error) {
+	var tests [][]string
+	for _, words := range runCommands(recipe) {
+		if len(words) > 2 && words[0] == "go" && words[1] == "test" {
+			tests = append(tests, words[2:])
+		}
+	}
+	if len(tests) != 1 {
+		return goTestRun{}, fmt.Errorf("the recipe runs %d go test commands; want one", len(tests))
+	}
+	run := goTestRun{skip: "^$"}
+	for args := tests[0]; len(args) > 0; args = args[1:] {
+		flag, isFlag := strings.CutPrefix(args[0], "-")
+		if !isFlag {
+			run.pkgs = append(run.pkgs, args[0])
+			continue
+		}
+		name, value, hasValue := strings.Cut(strings.TrimPrefix(flag, "-"), "=")
+		if !hasValue && !slices.Contains(goTestSwitches, name) {
+			if len(args) < 2 {
+				return goTestRun{}, fmt.Errorf("go test -%s has no value", name)
+			}
+			args = args[1:]
+			value = args[0]
+		}
+		switch name {
+		case "tags":
+			run.tags = value
+		case "skip":
+			run.skip = value
+		case "run", "list", "args":
+			return goTestRun{}, fmt.Errorf("go test -%s %s chooses tests this gate does not compare", name, value)
+		}
+	}
+	return run, nil
+}
+
+// integrationTaggedLeg reads what the recipe of unit-pass-integration-tagged
+// runs in a makefile.
+func integrationTaggedLeg(t *testing.T, makefile string) goTestRun {
+	t.Helper()
+	run, err := recipeGoTest(makeDryRun(t, makefile, "unit-pass-integration-tagged", "GO_BUILD_TAGS="))
 	if err != nil {
-		t.Fatalf("INTEGRATION_TAGGED_SKIP: %v", err)
+		t.Fatalf("unit-pass-integration-tagged: %v", err)
+	}
+	return run
+}
+
+func TestRecipeGoTest(t *testing.T) {
+	cases := map[string]struct {
+		recipe  string
+		want    goTestRun
+		wantErr string
+	}{
+		"a command": {"echo \"go test ./x/\"\nGOMAXPROCS=4 go test -p 2 -race -tags 'a b' -timeout=20m -skip '^A|B$' ./x/ ./y/",
+			goTestRun{"a b", "^A|B$", []string{"./x/", "./y/"}}, ""},
+		"no -skip":           {"go test ./x/", goTestRun{"", "^$", []string{"./x/"}}, ""},
+		"no command":         {"echo 'go test ./x/'", goTestRun{}, "0 go test commands"},
+		"two commands":       {"go test ./x/; go test ./y/", goTestRun{}, "2 go test commands"},
+		"chosen tests":       {"go test -run TestA ./x/", goTestRun{}, "-run TestA"},
+		"flag without value": {"go test ./x/ -skip", goTestRun{}, "-skip has no value"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, err := recipeGoTest(tc.recipe)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("error = %v; want one with %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || got.tags != tc.want.tags || got.skip != tc.want.skip || !slices.Equal(got.pkgs, tc.want.pkgs) {
+				t.Errorf("run = %+v, error %v; want %+v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// legSkipFindings compares the tests the leg leaves out of its packages with
+// the live forge tests.
+func legSkipFindings(t *testing.T, leg goTestRun) []string {
+	t.Helper()
+	skip, err := regexp.Compile(leg.skip)
+	if err != nil {
+		t.Fatalf("the -skip of unit-pass-integration-tagged: %v", err)
 	}
 	testsByFile := map[string][]string{}
-	for _, p := range strings.Fields(makeVar(t, "INTEGRATION_TAGGED_PKGS")) {
+	for _, p := range leg.pkgs {
 		files, err := filepath.Glob(filepath.Join(repoRoot, filepath.FromSlash(p), "*_test.go"))
 		if err != nil || len(files) == 0 {
 			t.Fatalf("list the test files of %s: %d found, error %v", p, len(files), err)
@@ -206,9 +295,51 @@ func TestIntegrationTaggedLegSkipsOnlyLiveForgeTests(t *testing.T) {
 			}
 		}
 	}
-	for _, finding := range liveForgeSkipFindings(skip, testsByFile) {
+	return liveForgeSkipFindings(skip, testsByFile)
+}
+
+// TestIntegrationTaggedLegSkipsOnlyLiveForgeTests proves the -skip pattern in
+// the leg's recipe leaves out every live forge test of pkg/sdlc and no other
+// test of the packages the recipe names (#3438).
+func TestIntegrationTaggedLegSkipsOnlyLiveForgeTests(t *testing.T) {
+	for _, finding := range legSkipFindings(t, integrationTaggedLeg(t, makefilePath)) {
 		t.Error(finding)
 	}
+}
+
+// TestIntegrationTaggedLegReadsTheRecipe changes the recipe and leaves its
+// variables alone: the gate reads the command that runs.
+func TestIntegrationTaggedLegReadsTheRecipe(t *testing.T) {
+	const skipFlag, pkgsArg = "-skip '$(INTEGRATION_TAGGED_SKIP)'", "$(INTEGRATION_TAGGED_PKGS)\n"
+	changed := func(t *testing.T, old, repl string) goTestRun {
+		t.Helper()
+		makefile := readFile(t, makefilePath)
+		if n := strings.Count(makefile, old); n != 1 {
+			t.Fatalf("the Makefile holds %q %d times; want once", old, n)
+		}
+		scratch := filepath.Join(t.TempDir(), "Makefile")
+		if err := os.WriteFile(scratch, []byte(strings.Replace(makefile, old, repl, 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return integrationTaggedLeg(t, scratch)
+	}
+	for name, tc := range map[string]struct{ repl, want string }{
+		"every test skipped": {"-skip .", "leaves out TestGitHubLabelName_FitsGitHubsLimit"},
+		"a second -skip":     {skipFlag + " -skip=.", "leaves out TestGitHubLabelName_FitsGitHubsLimit"},
+		"no test skipped":    {"", "does not leave out TestLive"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			findings := strings.Join(legSkipFindings(t, changed(t, skipFlag, tc.repl)), "\n")
+			if !strings.Contains(findings, tc.want) {
+				t.Errorf("findings = %q; want one with %q", findings, tc.want)
+			}
+		})
+	}
+	t.Run("one package", func(t *testing.T) {
+		if got := changed(t, pkgsArg, "./pkg/sdlc/\n").pkgs; !slices.Equal(got, []string{"./pkg/sdlc/"}) {
+			t.Errorf("packages = %v; want ./pkg/sdlc/ alone", got)
+		}
+	})
 }
 
 func TestLiveForgeSkipFindings(t *testing.T) {
@@ -297,15 +428,16 @@ func TestIntegrationTaggedPackagesRunInCI(t *testing.T) {
 	}
 
 	var leg []string
-	for _, p := range strings.Fields(makeVar(t, "INTEGRATION_TAGGED_PKGS")) {
+	run := integrationTaggedLeg(t, makefilePath)
+	for _, p := range run.pkgs {
 		leg = append(leg, strings.TrimSuffix(strings.TrimPrefix(p, "./"), "/"))
 	}
 	if !slices.Contains(strings.Fields(makeVar(t, "UNIT_PASSES")), "unit-pass-integration-tagged") {
 		t.Error("UNIT_PASSES has no unit-pass-integration-tagged leg: no CI job runs INTEGRATION_TAGGED_PKGS")
 	}
-	tags := strings.Fields(makeVar(t, "INTEGRATION_TAGGED_TEST_TAGS"))
+	tags := strings.Fields(run.tags)
 	if !slices.Contains(tags, "integration") || slices.Contains(tags, "!integration") {
-		t.Errorf("INTEGRATION_TAGGED_TEST_TAGS = %v; want integration and no !integration", tags)
+		t.Errorf("unit-pass-integration-tagged tests with the tags %v; want integration and no !integration", tags)
 	}
 
 	compose := readFile(t, filepath.Join(repoRoot, "test", "integration", "docker-compose.integration.yml"))
