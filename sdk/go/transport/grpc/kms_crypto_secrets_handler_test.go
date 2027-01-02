@@ -228,8 +228,9 @@ func TestCryptoHandler_InvalidRequestType(t *testing.T) {
 
 func TestCryptoHandler_UnimplementedMethod(t *testing.T) {
 	h, _ := newCryptoHandlerWithServer(t, false)
-	if _, err := h.handleRequest(context.Background(), "quicbaas.Crypto", "EncryptBatch", nil); err == nil {
-		t.Fatal("expected unimplemented error for EncryptBatch")
+	_, err := h.handleRequest(context.Background(), "quicbaas.Crypto", "NoSuchVerb", nil)
+	if !errors.IsUnimplemented(err) {
+		t.Fatalf("unknown verb error = %v, want Unimplemented", err)
 	}
 }
 

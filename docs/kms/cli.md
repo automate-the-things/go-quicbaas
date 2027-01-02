@@ -77,6 +77,11 @@ quicbaas kms key rotate prod/api-key --grace-period 24h
 | `random` | — | `--bytes` (default 32), `--format` (`base64`, `hex`; default `base64`) |
 | `datakey` | `<key-name>` | `--bits` (128, 192, 256; default 256) |
 
+`sign`, `verify` and `hash` accept these `--algorithm` names, in any case:
+`SHA256`, `SHA384`, `SHA512`, `SHA3-256`, `SHA3-384`, `SHA3-512`,
+`BLAKE2B-256`, `BLAKE2B-512`. Any other name is refused before a request is
+sent.
+
 An explicit `--padding` needs `SHA256`, `SHA384` or `SHA512`. `crypto verify`
 has no padding flag and checks PKCS#1 v1.5, ECDSA and Ed25519 signatures only.
 
