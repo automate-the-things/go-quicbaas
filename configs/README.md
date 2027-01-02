@@ -8,7 +8,7 @@ This directory holds example configuration files for `quicbaasd`. The [annotated
 
 | File | `server.mode` | `storage.backend` | Starts as shipped | Written for |
 |---|---|---|---|---|
-| `memory.yaml` | not set (`standalone`) | `memory` | No | Tests |
+| `memory.yaml` | not set (`standalone`) | `memory` | No | A program that embeds the server |
 | `file-local.yaml` | not set (`standalone`) | `file` | No | Development |
 | `pebble-local.yaml` | not set (`standalone`) | `pebble` | No | One node with PebbleDB |
 | `raft-single-node.yaml` | `cluster` | `pebble` | No | One Raft node |
@@ -19,7 +19,7 @@ Every file passes the configuration validator, and every key in it is a key of t
 - `iam.spiffe_trust_domain`: your trust domain. The first start issues the administrator's certificate under it.
 - `backup.storage_backend`: `local`. The files that enable backups say `primary`, which is not a backup backend.
 - The single-node files set `storage.data_dir` to a relative path or leave it empty. Give an absolute path in the file or with `--data-dir`.
-- The 3-node files hold placeholders. Replace each `<sha256-hex>` in `raft.member_identities` with the identity of that node's certificate, and put the certificate, the key and the CA at the `raft.tls_*_file` paths. The [cluster guide](../docs/cluster/user.md#start-a-cluster) has the steps.
+- The 3-node files hold placeholders. In `raft.member_identities`, replace each whole value `spki:<sha256-hex>` with the output of `qrdbd node-identity --cert <node.crt>` for that node's certificate; the output already begins with `spki:`. Put the certificate, the key and the CA at the `raft.tls_*_file` paths. The [cluster guide](../docs/cluster/user.md#start-a-cluster) has the steps.
 
 TLS is always on for REST, gRPC and MCP: no key turns it off. HTTP/3 comes up with REST on the same port.
 

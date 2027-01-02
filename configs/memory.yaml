@@ -2,9 +2,8 @@
 # In-memory storage for testing and development
 # Data is NOT persisted - all data is lost on restart
 #
-# Usage:
-#   quicbaasd start --config configs/memory.yaml
-#   docker compose -f configs/docker/docker-compose.memory.yaml up
+# This file is a configuration sample for a program that embeds the server.
+# The quicbaasd commands always store in PebbleDB, whatever storage.backend says.
 
 server:
   host: "127.0.0.1"

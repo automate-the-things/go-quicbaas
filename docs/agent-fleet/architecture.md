@@ -525,7 +525,9 @@ The tests run with `make test-fleet-placement` and
 
 None of this is in the code:
 
-- a recorded `ci` role, without which `ci` drift is not observed;
+- a recorded `ci` run: the session whose container runs the project's
+  verification commands records it, once, with its job and its host
+  ([plan 1681](../plans/1681.md)); until then `ci` drift is not observed;
 - moving a review after its first prompt;
 - per-host credential custody, after which a granted `agent` move is carried
   out.
@@ -541,8 +543,7 @@ matching it.
 
 ### Open questions
 
-1. Which session records a `ci` run?
-2. Is a spec per tenant with hosts shared across tenants, or system-scoped?
+1. Is a spec per tenant with hosts shared across tenants, or system-scoped?
    This decides whether the inventory reads one tenant or all of them.
 
 ## See also
