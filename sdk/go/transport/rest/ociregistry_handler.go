@@ -11,6 +11,7 @@ import (
 	"net/http"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/images"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -33,9 +34,12 @@ func (t *Transport) handleOCIRegistryRequest(ctx context.Context, method string,
 	if r.Body != nil {
 		body = bytes.NewReader(r.Body)
 	}
+	// The errors of this request may name a signed URL, so only the context
+	// given to SanitizeError is marked. The request keeps ctx: it carries a
+	// credential only when its headers say so.
 	httpReq, err := http.NewRequestWithContext(ctx, r.Method, target, body)
 	if err != nil {
-		return nil, err
+		return nil, bodysecret.SanitizeError(bodysecret.With(ctx), err)
 	}
 	for name, values := range r.Header {
 		for _, v := range values {
@@ -44,12 +48,12 @@ func (t *Transport) handleOCIRegistryRequest(ctx context.Context, method string,
 	}
 	resp, err := sameOriginClient(t.client).Do(httpReq)
 	if err != nil {
-		return nil, err
+		return nil, bodysecret.SanitizeError(bodysecret.With(ctx), err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, images.ExchangeMaxBody+1))
 	if err != nil {
-		return nil, err
+		return nil, bodysecret.SanitizeError(bodysecret.With(ctx), err)
 	}
 	if len(data) > images.ExchangeMaxBody {
 		return nil, fmt.Errorf("OCI registry exchange: response body exceeds %d bytes", images.ExchangeMaxBody)
