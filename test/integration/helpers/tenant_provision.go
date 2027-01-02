@@ -102,6 +102,9 @@ var tenantProvisionRetryTimeout = 2 * time.Minute
 // tenantProvisionRetryTimeout when ctx has none (AuthDataPlane passes
 // context.Background()), so a persistent outage fails setup instead of
 // hanging until the package timeout.
+//
+// A provision call answered 401 is not retried; its error names the signing
+// keys every cluster node publishes (UnauthorizedError).
 func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string) (*ProvisionedTenant, error) {
 	ctx, cancel := withDefaultDeadline(ctx, tenantProvisionRetryTimeout)
 	defer cancel()
@@ -126,7 +129,8 @@ func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string
 		return postErr
 	})
 	if err != nil {
-		return nil, &TenantProvisionError{Step: "provision", TenantID: tenantID, Cause: err}
+		return nil, &TenantProvisionError{Step: "provision", TenantID: tenantID,
+			Cause: withSigningKeys(ctx, baseURL, err)}
 	}
 
 	var resp struct {

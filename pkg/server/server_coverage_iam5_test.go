@@ -42,7 +42,7 @@ import (
 func TestServer_StartService_HappyPath(t *testing.T) {
 	srv := withTempServer(t)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	require.NoError(t, srv.startService())
 	assert.NotNil(t, srv.quicBaaSService, "startService must wire the QuicBaaS facade")
@@ -54,7 +54,7 @@ func TestServer_StartService_WithKMSAndSecrets(t *testing.T) {
 	srv.config.KMS.Backend = config.BackendTypeSoftware
 	require.NoError(t, srv.startKMS())
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	require.NoError(t, srv.startService())
 	require.NotNil(t, srv.quicBaaSService)
@@ -66,7 +66,7 @@ func TestServer_StartService_WithVectorEnabledAddsShard(t *testing.T) {
 	srv.config.Vector.ShardID = 0
 	srv.config.Server.Shards = []uint64{1}
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	require.NoError(t, srv.startService())
 }
@@ -77,7 +77,7 @@ func TestServer_StartService_WithTimeSeriesEnabledAddsShard(t *testing.T) {
 	srv.config.TimeSeries.ShardID = 0
 	srv.config.Server.Shards = []uint64{1}
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	require.NoError(t, srv.startService())
 }
