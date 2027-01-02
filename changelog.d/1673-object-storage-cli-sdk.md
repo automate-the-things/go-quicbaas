@@ -18,7 +18,7 @@
   creates objects; for a key that exists it gets an already-exists error and
   the stored object is unchanged.
 - The SDK's object client refuses a delete whose `Permanent` is false before it
-  sends anything.
+  sends anything, and so do its gRPC, REST and QUIC transports.
 - The gRPC object calls act for the tenant named in `x-tenant-id` metadata. A
   request whose tenant field names another one is an invalid argument, and the
   SDK's gRPC object calls refuse it before they send.

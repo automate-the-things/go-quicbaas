@@ -363,10 +363,20 @@ func handleObjectStorageGetObject(t *Transport, ctx context.Context, req interfa
 	}, nil
 }
 
+// errSoftDeleteUnsupported refuses a DeleteObject without Permanent: the
+// server keeps no soft-deleted copy.
+var errSoftDeleteUnsupported = errors.NewInvalidInput("rest.objectstorage.DeleteObject",
+	"soft delete is not supported: set Permanent to delete the object and its backend copies")
+
 func handleObjectStorageDeleteObject(t *Transport, ctx context.Context, req interface{}) (interface{}, error) {
 	r, ok := req.(*objectstorage.DeleteObjectRequest)
 	if !ok || r == nil {
 		return nil, objectStorageInvalidRequest("DeleteObject")
+	}
+	// The DELETE route has no field for it and always deletes for good, so the
+	// soft delete is refused here, before any request is sent.
+	if !r.Permanent {
+		return nil, errSoftDeleteUnsupported
 	}
 	endpoint, err := objectStorageKeyPath("DeleteObject", http.MethodDelete, r.Key)
 	if err != nil {
