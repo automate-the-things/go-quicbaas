@@ -115,18 +115,6 @@ func (k *introspectMemKV) Delete(_ context.Context, key string) error {
 	return nil
 }
 
-// PutIfAbsent stores value only when key is absent, as the server's stores do;
-// an application record is created with it.
-func (k *introspectMemKV) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if _, ok := k.data[key]; ok {
-		return false, nil
-	}
-	k.data[key] = bytes.Clone(value)
-	return true, nil
-}
-
 // CompareAndDelete removes key only while it holds expected, as the server's
 // stores do; one-time records such as authorization codes are taken with it.
 func (k *introspectMemKV) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
