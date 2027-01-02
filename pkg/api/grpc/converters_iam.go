@@ -384,6 +384,8 @@ func convertApplicationToProto(a *iam.Application) *iampb.Application {
 		CreatedAt:               timestamppb.New(a.Created),
 		UpdatedAt:               timestamppb.New(a.Updated),
 		TokenEndpointAuthMethod: a.TokenEndpointAuthMethod,
+		JwksUri:                 a.JWKSURI,
+		Jwks:                    a.JWKS,
 	}
 }
 
