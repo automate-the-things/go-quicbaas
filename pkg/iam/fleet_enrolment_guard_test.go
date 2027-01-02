@@ -234,15 +234,16 @@ func TestBackendStorage_ConditionalChangeFollowsTheLegacyCopy(t *testing.T) {
 	}
 }
 
-// failingPrimaryDeleteKV fails the first guarded delete of one key.
+// failingPrimaryDeleteKV fails the first two guarded deletes of one key: the
+// removal and its confirmation.
 type failingPrimaryDeleteKV struct {
 	*routingTestKV
-	key    string
-	failed atomic.Bool
+	key   string
+	calls atomic.Int32
 }
 
 func (k *failingPrimaryDeleteKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
-	if key == k.key && k.failed.CompareAndSwap(false, true) {
+	if key == k.key && k.calls.Add(1) <= 2 {
 		return false, errors.New("the store did not answer the delete")
 	}
 	return k.routingTestKV.CompareAndDelete(ctx, key, expected)
