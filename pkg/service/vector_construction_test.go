@@ -37,7 +37,7 @@ import (
 type vecMockStorage struct {
 	getVectorFn          func(ctx context.Context, namespace string, id uint64) (*interfaces.VectorValue, error)
 	batchDeleteVectorsFn func(ctx context.Context, namespace string, ids []uint64) error
-	scanByMultiFiltersFn func(ctx context.Context, namespace string, filters []interfaces.VectorMetadataFilter, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error)
+	scanByMultiFiltersFn func(ctx context.Context, namespace string, filters []interfaces.VectorMetadataFilter, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, uint64, error)
 	scanNamespaceFn      func(ctx context.Context, namespace string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error)
 	listNamespacesFn     func(ctx context.Context) ([]interfaces.VectorNamespaceInfo, error)
 	getNamespaceInfoFn   func(ctx context.Context, namespace string) (*interfaces.VectorNamespaceInfo, error)
@@ -64,11 +64,11 @@ func (m *vecMockStorage) BatchDeleteVectors(ctx context.Context, namespace strin
 	return nil
 }
 
-func (m *vecMockStorage) ScanByMultipleFilters(ctx context.Context, namespace string, filters []interfaces.VectorMetadataFilter, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+func (m *vecMockStorage) ScanByMultipleFilters(ctx context.Context, namespace string, filters []interfaces.VectorMetadataFilter, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, uint64, error) {
 	if m.scanByMultiFiltersFn != nil {
 		return m.scanByMultiFiltersFn(ctx, namespace, filters, opts)
 	}
-	return nil, nil
+	return nil, 0, nil
 }
 
 func (m *vecMockStorage) ScanNamespace(ctx context.Context, namespace string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {

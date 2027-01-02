@@ -176,8 +176,16 @@ type VectorStorage interface {
 	// ScanNamespace lists vectors in a namespace with optional pagination.
 	ScanNamespace(ctx context.Context, namespace string, opts *VectorScanOptions) ([]*VectorValue, error)
 
-	// ScanByMultipleFilters scans vectors matching multiple metadata filters.
-	ScanByMultipleFilters(ctx context.Context, namespace string, filters []VectorMetadataFilter, opts *VectorScanOptions) ([]*VectorValue, error)
+	// ScanByMultipleFilters returns one page of the vectors whose metadata has
+	// every filter field with an equal value, compared as strings, and the
+	// number of all vectors that match. Without filters every vector matches.
+	// The vectors are ordered by ID, each once, so consecutive pages neither
+	// repeat nor miss a vector that stays stored; the page is cut by
+	// opts.Offset and opts.Limit (0: no limit), and an offset at or past the
+	// end gives an empty page with the full number. The vectors hold
+	// embeddings when opts.IncludeVectors is set or opts is nil, and always
+	// hold metadata. A namespace that does not exist has no vectors.
+	ScanByMultipleFilters(ctx context.Context, namespace string, filters []VectorMetadataFilter, opts *VectorScanOptions) ([]*VectorValue, uint64, error)
 
 	// GetStats returns storage statistics for a namespace.
 	GetStats(ctx context.Context, namespace string) (*VectorStorageStats, error)
