@@ -21,11 +21,13 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
+	"github.com/jeremyhahn/go-quicbaas/pkg/common/safeconv"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -45,6 +47,24 @@ func RegisterObjectStorageServer(server *grpc.Server, svc service.ObjectStorageS
 	pb.RegisterObjectStorageServiceServer(server, NewObjectStorageServer(svc))
 }
 
+// objectTenantContext is namedTenantContext for an object call, whose request
+// can name a tenant too. A request that names another tenant than the
+// x-tenant-id metadata contradicts itself and is refused with InvalidArgument,
+// whoever the caller is; the metadata is then resolved as on every other call.
+// requested holds the request's tenant fields, and an empty one names nothing.
+func objectTenantContext(ctx context.Context, op string, requested ...string) (context.Context, error) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	if values := md.Get(namedTenantMetadataKey); len(values) > 0 && values[0] != "" {
+		for _, tenantID := range requested {
+			if tenantID != "" && tenantID != values[0] {
+				return ctx, status.Errorf(codes.InvalidArgument,
+					"%s: x-tenant-id names tenant %q and the request names tenant %q", op, values[0], tenantID)
+			}
+		}
+	}
+	return namedTenantContext(ctx, op)
+}
+
 // =============================================================================
 // Object CRUD Operations
 // =============================================================================
@@ -61,6 +81,11 @@ func (s *objectStorageServer) PutObject(ctx context.Context, req *pb.PutObjectRe
 
 	if req.Key == "" {
 		return nil, status.Error(codes.InvalidArgument, "key is required")
+	}
+
+	ctx, err := objectTenantContext(ctx, "grpc.PutObject", req.TenantId)
+	if err != nil {
+		return nil, err
 	}
 
 	svcReq := &service.PutObjectRequest{
@@ -107,9 +132,15 @@ func (s *objectStorageServer) GetObject(ctx context.Context, req *pb.GetObjectRe
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
 
+	ctx, err := objectTenantContext(ctx, "grpc.GetObject", req.TenantId)
+	if err != nil {
+		return nil, err
+	}
+
 	svcReq := &service.GetObjectRequest{
-		Key:      req.Key,
-		TenantID: req.TenantId,
+		Key:             req.Key,
+		TenantID:        req.TenantId,
+		IncludeMetadata: req.IncludeMetadata,
 	}
 
 	resp, err := s.service.GetObject(ctx, svcReq)
@@ -126,6 +157,10 @@ func (s *objectStorageServer) GetObject(ctx context.Context, req *pb.GetObjectRe
 		Version:     resp.Version,
 		Tags:        resp.Tags,
 		Found:       true,
+		TenantId:    resp.TenantID,
+		CreatedAt:   unixNanoTimestamp(resp.CreatedAt),
+		ModifiedAt:  unixNanoTimestamp(resp.ModifiedAt),
+		Backend:     resp.Backend,
 	}, nil
 }
 
@@ -143,6 +178,18 @@ func (s *objectStorageServer) DeleteObject(ctx context.Context, req *pb.DeleteOb
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
 
+	// The contract reads permanent=false as a soft delete, and the service
+	// keeps no soft-deleted copy: it removes the catalog entry and the backend
+	// copies. Refuse the soft delete before anything is removed.
+	if !req.Permanent {
+		return nil, status.Error(codes.FailedPrecondition, "soft delete is not supported: set permanent to delete the object and its backend copies")
+	}
+
+	ctx, err := objectTenantContext(ctx, "grpc.DeleteObject", req.TenantId)
+	if err != nil {
+		return nil, err
+	}
+
 	svcReq := &service.DeleteObjectRequest{
 		Key:      req.Key,
 		TenantID: req.TenantId,
@@ -157,6 +204,8 @@ func (s *objectStorageServer) DeleteObject(ctx context.Context, req *pb.DeleteOb
 		Key:       resp.Key,
 		Deleted:   resp.Success,
 		DeletedAt: timestamppb.New(time.Unix(0, resp.Timestamp)),
+		Permanent: resp.Permanent,
+		Size:      resp.Size,
 	}, nil
 }
 
@@ -174,6 +223,11 @@ func (s *objectStorageServer) HeadObject(ctx context.Context, req *pb.HeadObject
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
 
+	ctx, err := objectTenantContext(ctx, "grpc.HeadObject", req.TenantId)
+	if err != nil {
+		return nil, err
+	}
+
 	svcReq := &service.HeadObjectRequest{
 		Key:      req.Key,
 		TenantID: req.TenantId,
@@ -185,15 +239,19 @@ func (s *objectStorageServer) HeadObject(ctx context.Context, req *pb.HeadObject
 	}
 
 	return &pb.HeadObjectResponse{
-		Key:         resp.Key,
-		Exists:      resp.Exists,
-		Size:        resp.Size,
-		Checksum:    resp.Checksum,
-		ContentType: resp.ContentType,
-		Version:     resp.Version,
-		ModifiedAt:  timestamppb.New(time.Unix(0, resp.ModifiedAt)),
-		Tags:        resp.Tags,
-		Status:      stringToObjectStatus(resp.Status),
+		Key:          resp.Key,
+		Exists:       resp.Exists,
+		Size:         resp.Size,
+		Checksum:     resp.Checksum,
+		ContentType:  resp.ContentType,
+		Version:      resp.Version,
+		ModifiedAt:   timestamppb.New(time.Unix(0, resp.ModifiedAt)),
+		Tags:         resp.Tags,
+		Status:       stringToObjectStatus(resp.Status),
+		TenantId:     resp.TenantID,
+		Backend:      resp.Backend,
+		ReplicaCount: safeconv.IntToInt32(resp.ReplicaCount),
+		CreatedAt:    unixNanoTimestamp(resp.CreatedAt),
 	}, nil
 }
 
@@ -211,11 +269,17 @@ func (s *objectStorageServer) ListObjects(ctx context.Context, req *pb.ListObjec
 		return nil, status.Error(codes.Unavailable, "object storage service not available")
 	}
 
+	ctx, err := objectTenantContext(ctx, "grpc.ListObjects", req.TenantId)
+	if err != nil {
+		return nil, err
+	}
+
 	svcReq := &service.ListObjectsRequest{
-		Prefix:   req.Prefix,
-		TenantID: req.TenantId,
-		Limit:    int(req.Limit),
-		Cursor:   req.Cursor,
+		Prefix:      req.Prefix,
+		TenantID:    req.TenantId,
+		Limit:       int(req.Limit),
+		Cursor:      req.Cursor,
+		IncludeTags: req.IncludeMetadata,
 	}
 
 	resp, err := s.service.ListObjects(ctx, svcReq)
@@ -248,6 +312,11 @@ func (s *objectStorageServer) ListByTag(ctx context.Context, req *pb.ListByTagRe
 
 	if req.Tag == "" {
 		return nil, status.Error(codes.InvalidArgument, "tag is required")
+	}
+
+	ctx, err := objectTenantContext(ctx, "grpc.ListByTag", req.TenantId)
+	if err != nil {
+		return nil, err
 	}
 
 	svcReq := &service.ListByTagRequest{
@@ -290,10 +359,16 @@ func (s *objectStorageServer) ListByTenant(ctx context.Context, req *pb.ListByTe
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
 	}
 
+	ctx, err := objectTenantContext(ctx, "grpc.ListByTenant", req.TenantId)
+	if err != nil {
+		return nil, err
+	}
+
 	svcReq := &service.ListByTenantRequest{
-		TenantID: req.TenantId,
-		Limit:    int(req.Limit),
-		Cursor:   req.Cursor,
+		TenantID:    req.TenantId,
+		Limit:       int(req.Limit),
+		Cursor:      req.Cursor,
+		IncludeTags: req.IncludeMetadata,
 	}
 
 	resp, err := s.service.ListByTenant(ctx, svcReq)
@@ -306,12 +381,21 @@ func (s *objectStorageServer) ListByTenant(ctx context.Context, req *pb.ListByTe
 		keys[i] = obj.Key
 	}
 
-	return &pb.ListByTenantResponse{
+	out := &pb.ListByTenantResponse{
 		Keys:       keys,
 		NextCursor: resp.NextCursor,
 		HasMore:    resp.HasMore,
 		Total:      resp.TotalCount,
-	}, nil
+	}
+	// With include_metadata each object's summary, tags included, goes
+	// with its key.
+	if req.IncludeMetadata {
+		out.Objects = make([]*pb.ObjectInfo, len(resp.Objects))
+		for i, obj := range resp.Objects {
+			out.Objects[i] = objectSummaryToProto(obj)
+		}
+	}
+	return out, nil
 }
 
 // =============================================================================
@@ -334,6 +418,11 @@ func (s *objectStorageServer) CopyObject(ctx context.Context, req *pb.CopyObject
 
 	if req.DestKey == "" {
 		return nil, status.Error(codes.InvalidArgument, "dest_key is required")
+	}
+
+	ctx, err := objectTenantContext(ctx, "grpc.CopyObject", req.TenantId)
+	if err != nil {
+		return nil, err
 	}
 
 	svcReq := &service.CopyObjectRequest{
@@ -371,6 +460,11 @@ func (s *objectStorageServer) ReplicateObject(ctx context.Context, req *pb.Repli
 
 	if len(req.TargetStores) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "target_stores is required")
+	}
+
+	ctx, err := objectTenantContext(ctx, "grpc.ReplicateObject")
+	if err != nil {
+		return nil, err
 	}
 
 	svcReq := &service.ReplicateObjectRequest{
@@ -423,6 +517,11 @@ func (s *objectStorageServer) MigrateObject(ctx context.Context, req *pb.Migrate
 		return nil, status.Error(codes.InvalidArgument, "target_backend is required")
 	}
 
+	ctx, err := objectTenantContext(ctx, "grpc.MigrateObject")
+	if err != nil {
+		return nil, err
+	}
+
 	svcReq := &service.MigrateObjectRequest{
 		Key:              req.Key,
 		TargetBackend:    req.TargetBackend,
@@ -455,6 +554,11 @@ func (s *objectStorageServer) ArchiveObject(ctx context.Context, req *pb.Archive
 
 	if req.Key == "" {
 		return nil, status.Error(codes.InvalidArgument, "key is required")
+	}
+
+	ctx, err := objectTenantContext(ctx, "grpc.ArchiveObject")
+	if err != nil {
+		return nil, err
 	}
 
 	svcReq := &service.ArchiveObjectRequest{
@@ -490,6 +594,11 @@ func (s *objectStorageServer) RestoreObject(ctx context.Context, req *pb.Restore
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
 
+	ctx, err := objectTenantContext(ctx, "grpc.RestoreObject")
+	if err != nil {
+		return nil, err
+	}
+
 	svcReq := &service.RestoreObjectRequest{
 		Key:           req.Key,
 		TargetBackend: req.TargetBackend,
@@ -519,6 +628,11 @@ func (s *objectStorageServer) VerifyObject(ctx context.Context, req *pb.VerifyOb
 
 	if req.Key == "" {
 		return nil, status.Error(codes.InvalidArgument, "key is required")
+	}
+
+	ctx, err := objectTenantContext(ctx, "grpc.VerifyObject")
+	if err != nil {
+		return nil, err
 	}
 
 	svcReq := &service.VerifyObjectRequest{
@@ -566,6 +680,11 @@ func (s *objectStorageServer) SetObjectPolicy(ctx context.Context, req *pb.SetOb
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
 
+	ctx, err := objectTenantContext(ctx, "grpc.SetObjectPolicy")
+	if err != nil {
+		return nil, err
+	}
+
 	svcReq := &service.SetObjectPolicyRequest{
 		Key:               req.Key,
 		ReplicationPolicy: protoToReplicationPolicy(req.ReplicationPolicy),
@@ -597,6 +716,11 @@ func (s *objectStorageServer) GetObjectPolicy(ctx context.Context, req *pb.GetOb
 
 	if req.Key == "" {
 		return nil, status.Error(codes.InvalidArgument, "key is required")
+	}
+
+	ctx, err := objectTenantContext(ctx, "grpc.GetObjectPolicy")
+	if err != nil {
+		return nil, err
 	}
 
 	svcReq := &service.GetObjectPolicyRequest{
@@ -632,6 +756,11 @@ func (s *objectStorageServer) ListBackends(ctx context.Context, req *pb.ListBack
 		return nil, status.Error(codes.Unavailable, "object storage service not available")
 	}
 
+	ctx, err := objectTenantContext(ctx, "grpc.ListBackends")
+	if err != nil {
+		return nil, err
+	}
+
 	svcReq := &service.ListBackendsRequest{
 		IncludeHealth: req.IncludeHealth,
 	}
@@ -664,6 +793,11 @@ func (s *objectStorageServer) GetBackendHealth(ctx context.Context, req *pb.GetB
 
 	if req.Name == "" {
 		return nil, status.Error(codes.InvalidArgument, "name is required")
+	}
+
+	ctx, err := objectTenantContext(ctx, "grpc.GetBackendHealth")
+	if err != nil {
+		return nil, err
 	}
 
 	svcReq := &service.GetBackendHealthRequest{
@@ -702,6 +836,11 @@ func (s *objectStorageServer) GetObjectStorageTenantUsage(ctx context.Context, r
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
 	}
 
+	ctx, err := objectTenantContext(ctx, "grpc.GetObjectStorageTenantUsage", req.TenantId)
+	if err != nil {
+		return nil, err
+	}
+
 	svcReq := &service.GetTenantUsageRequest{
 		TenantID: req.TenantId,
 	}
@@ -732,6 +871,11 @@ func (s *objectStorageServer) GetObjectStorageTenantQuotas(ctx context.Context, 
 
 	if req.TenantId == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
+	}
+
+	ctx, err := objectTenantContext(ctx, "grpc.GetObjectStorageTenantQuotas", req.TenantId)
+	if err != nil {
+		return nil, err
 	}
 
 	svcReq := &service.GetTenantQuotasRequest{
@@ -776,6 +920,11 @@ func (s *objectStorageServer) SetObjectStorageTenantQuotas(ctx context.Context, 
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
 	}
 
+	ctx, err := objectTenantContext(ctx, "grpc.SetObjectStorageTenantQuotas", req.Quotas.TenantId)
+	if err != nil {
+		return nil, err
+	}
+
 	svcReq := &service.SetTenantQuotasRequest{
 		TenantID:        req.Quotas.TenantId,
 		MaxStorageBytes: req.Quotas.MaxStorageBytes,
@@ -812,7 +961,10 @@ func (s *objectStorageServer) StreamGetObject(req *pb.GetObjectRequest, stream g
 		return status.Error(codes.InvalidArgument, "key is required")
 	}
 
-	ctx := stream.Context()
+	ctx, err := objectTenantContext(stream.Context(), "grpc.StreamGetObject", req.TenantId)
+	if err != nil {
+		return err
+	}
 
 	svcReq := &service.GetObjectRequest{
 		Key:      req.Key,
@@ -867,7 +1019,6 @@ func (s *objectStorageServer) StreamPutObject(stream grpc.ClientStreamingServer[
 	}
 
 	ctx := stream.Context()
-
 	var key string
 	var contentType string
 	var tenantID string
@@ -889,6 +1040,11 @@ func (s *objectStorageServer) StreamPutObject(stream grpc.ClientStreamingServer[
 			contentType = metadata.ContentType
 			tenantID = metadata.TenantId
 			tags = metadata.Tags
+			// The tenant is decided here, once the request names its own,
+			// before the object's data is read and before any storage call.
+			if ctx, err = objectTenantContext(ctx, "grpc.StreamPutObject", tenantID); err != nil {
+				return err
+			}
 		}
 
 		// Accumulate data from data payloads
@@ -943,6 +1099,15 @@ func (s *objectStorageServer) BatchPutObjects(ctx context.Context, req *pb.Batch
 		return nil, status.Error(codes.InvalidArgument, "objects is required")
 	}
 
+	tenants := make([]string, len(req.Objects))
+	for i, obj := range req.Objects {
+		tenants[i] = obj.GetTenantId()
+	}
+	ctx, err := objectTenantContext(ctx, "grpc.BatchPutObjects", tenants...)
+	if err != nil {
+		return nil, err
+	}
+
 	objects := make([]*service.PutObjectRequest, len(req.Objects))
 	for i, obj := range req.Objects {
 		objects[i] = &service.PutObjectRequest{
@@ -993,6 +1158,11 @@ func (s *objectStorageServer) BatchGetObjects(ctx context.Context, req *pb.Batch
 		return nil, status.Error(codes.InvalidArgument, "keys is required")
 	}
 
+	ctx, err := objectTenantContext(ctx, "grpc.BatchGetObjects", req.TenantId)
+	if err != nil {
+		return nil, err
+	}
+
 	svcReq := &service.BatchGetObjectsRequest{
 		Keys:     req.Keys,
 		TenantID: req.TenantId,
@@ -1041,6 +1211,11 @@ func (s *objectStorageServer) BatchDeleteObjects(ctx context.Context, req *pb.Ba
 
 	if len(req.Keys) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "keys is required")
+	}
+
+	ctx, err := objectTenantContext(ctx, "grpc.BatchDeleteObjects", req.TenantId)
+	if err != nil {
+		return nil, err
 	}
 
 	svcReq := &service.BatchDeleteObjectsRequest{

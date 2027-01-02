@@ -28,6 +28,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
@@ -57,6 +58,9 @@ type objectStorageService struct {
 	workerMgr      *catalog.WorkerManager
 	logger         interfaces.Logger
 	metrics        *objectStorageMetrics
+	// overwriteAuthz decides whether a caller may replace an existing
+	// object (WithObjectOverwriteAuthorizer).
+	overwriteAuthz qrdbsdk.Authorizer
 	closed         atomic.Bool
 	mu             sync.RWMutex
 	objectIDGen    atomic.Uint64
@@ -86,6 +90,7 @@ func NewObjectStorageService(
 	configResolver config.ObjectStoreConfigResolver,
 	workerMgr *catalog.WorkerManager,
 	logger interfaces.Logger,
+	opts ...ObjectStorageOption,
 ) (ObjectStorageService, error) {
 	if catalogMgr == nil {
 		return nil, api.NewNilFieldError("service.NewObjectStorageService", "catalog manager")
@@ -109,6 +114,10 @@ func NewObjectStorageService(
 		configResolver: configResolver,
 		workerMgr:      workerMgr,
 		logger:         logger.WithField("component", "objectstorage_service"),
+	}
+
+	for _, opt := range opts {
+		opt(svc)
 	}
 
 	// Initialize metrics (only once across all instances)
@@ -344,6 +353,11 @@ func (s *objectStorageService) putObject(ctx context.Context, req *PutObjectRequ
 		return nil, err
 	}
 
+	overwrite, err := s.mayOverwrite(ctx, "objectstorage.PutObject", req.TenantID)
+	if err != nil {
+		return nil, err
+	}
+
 	// The catalog key and the object ref live in the caller's tenant
 	// namespace; the response carries the caller's unscoped key.
 	catalogKey := osTenantScopedKey(req.TenantID, req.Key)
@@ -427,6 +441,10 @@ func (s *objectStorageService) putObject(ctx context.Context, req *PutObjectRequ
 		}
 		return nil, api.NewCrossTenantAccessError("objectstorage.PutObject")
 	}
+	if previous != nil && !overwrite {
+		discardStreamed()
+		return nil, s.refuseOverwrite("objectstorage.PutObject", req.Key)
+	}
 
 	var objectRef string
 	if streamed != nil {
@@ -488,8 +506,14 @@ func (s *objectStorageService) putObject(ctx context.Context, req *PutObjectRequ
 		return nil, err
 	}
 
-	// Store catalog entry
-	if err := s.catalogMgr.Put(ctx, entry); err != nil {
+	// Store catalog entry. The object exists once its entry commits, so a
+	// caller that may not overwrite commits it only while the key is absent:
+	// a writer on another node that was first keeps its object.
+	commitCtx := ctx
+	if !overwrite {
+		commitCtx = catalog.WithCreateOnly(ctx)
+	}
+	if err := s.catalogMgr.Put(commitCtx, entry); err != nil {
 		// The blob is discarded only when the catalog surely did not commit
 		// the entry that references it: a transaction whose answer was lost
 		// may have committed, and its blob is then the object's content.
@@ -497,6 +521,9 @@ func (s *objectStorageService) putObject(ctx context.Context, req *PutObjectRequ
 			s.discardBackendObject(ctx, backend, objectRef, "failed to clean up backend object after catalog error")
 		} else {
 			s.logger.WithError(err).WithField("object_ref", objectRef).Warn("catalog put outcome unknown: backend object kept")
+		}
+		if catalog.IsEntryExists(err) {
+			return nil, s.refuseOverwrite("objectstorage.PutObject", req.Key)
 		}
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("put_object", "catalog_error").Inc()
@@ -667,13 +694,13 @@ func (s *objectStorageService) writeStream(ctx context.Context, req *PutObjectRe
 const discardTimeout = 10 * time.Second
 
 // catalogPutRejected reports whether a catalog Put that returned putErr
-// surely committed nothing. Only a failed commit expectation is such a
-// refusal. Any other error leaves the outcome open: a transaction whose
+// surely committed nothing. Only a failed commit expectation and the refusal
+// of a create-only put (catalog.WithCreateOnly) are. Any other error leaves the outcome open: a transaction whose
 // answer was lost can still commit after the error, even after a read
 // that sees no entry. The caller then keeps the blob, which at worst stays
 // unreferenced.
 func catalogPutRejected(putErr error) bool {
-	return errors.Is(putErr, catalog.ErrCommitExpectationFailed)
+	return errors.Is(putErr, catalog.ErrCommitExpectationFailed) || catalog.IsEntryExists(putErr)
 }
 
 // discardBackendObject deletes objectRef from backend, logging a failure
@@ -820,7 +847,9 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 	// Get primary backend. The object is read by the reference of the
 	// location actually selected: a replica holds its copy under its own
 	// ObjectRef, not the primary's.
+	// The response reports servedStore, the store the bytes come from.
 	objectRef := entry.PrimaryStore.ObjectRef
+	servedStore := entry.PrimaryStore.Store
 	backend, err := s.backendMgr.GetBackend(entry.PrimaryStore.Store)
 	if err != nil {
 		// Try replicas if primary is unavailable
@@ -829,6 +858,7 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 				backend, err = s.backendMgr.GetBackend(replica.Store)
 				if err == nil {
 					objectRef = replica.ObjectRef
+					servedStore = replica.Store
 					break
 				}
 			}
@@ -894,7 +924,7 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 		TenantID:    entry.TenantID,
 		CreatedAt:   entry.CreatedAt,
 		ModifiedAt:  entry.ModifiedAt,
-		Backend:     entry.PrimaryStore.Store,
+		Backend:     servedStore,
 	}
 
 	if req.IncludeMetadata {
@@ -965,8 +995,6 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 		return nil, api.NewCrossTenantAccessError("objectstorage.DeleteObject")
 	}
 
-	size := entry.Size
-
 	// A caller's commit check (objectscope.WithCommitCheck) runs just
 	// before the catalog entry is removed: a failed check removes nothing.
 	if err := objectscope.CommitCheck(ctx); err != nil {
@@ -975,18 +1003,29 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 
 	// Delete the catalog entry first: a deadline or failure after it leaves
 	// at most an unreferenced blob, never an entry pointing at a deleted one.
-	if err := s.catalogMgr.Delete(ctx, osTenantScopedKey(req.TenantID, req.Key)); err != nil {
+	entry, err = s.removeCatalogEntry(ctx, osTenantScopedKey(req.TenantID, req.Key), entry)
+	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("delete_object", "catalog_error").Inc()
 		}
 		return nil, api.NewStorageOperationError("objectstorage.DeleteObject", "delete catalog entry", err)
 	}
+	if entry == nil {
+		// Another caller removed it after the read above.
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("delete_object", "not_found").Inc()
+		}
+		return nil, api.NewNotFoundWithCauseError("objectstorage.DeleteObject", "object", catalog.NewEntryNotFoundError(req.Key))
+	}
+	size := entry.Size
 
 	// Delete from all backends
+	permanent := true
 	allLocations := entry.GetAllLocations()
 	for _, loc := range allLocations {
 		backend, err := s.backendMgr.GetBackend(loc.Store)
 		if err != nil {
+			permanent = false
 			s.logger.WithFields(map[string]interface{}{
 				"key":   req.Key,
 				"store": loc.Store,
@@ -996,6 +1035,7 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 		}
 
 		if err := backend.DeleteWithContext(ctx, loc.ObjectRef); err != nil {
+			permanent = false
 			s.logger.WithFields(map[string]interface{}{
 				"key":   req.Key,
 				"store": loc.Store,
@@ -1019,7 +1059,22 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 		Success:   true,
 		Size:      size,
 		Timestamp: time.Now().UnixNano(),
+		Permanent: permanent,
 	}, nil
+}
+
+// removeCatalogEntry removes the catalog entry under key and returns the
+// entry it removed, nil when there was none. Another node may add a copy
+// between the caller's read and the removal; the removed entry names it. A
+// manager that does not return the removed entry leaves read, the caller's.
+func (s *objectStorageService) removeCatalogEntry(ctx context.Context, key string, read *catalog.CatalogEntry) (*catalog.CatalogEntry, error) {
+	if remover, ok := s.catalogMgr.(catalog.EntryRemover); ok {
+		return remover.Remove(ctx, key)
+	}
+	if err := s.catalogMgr.Delete(ctx, key); err != nil {
+		return nil, err
+	}
+	return read, nil
 }
 
 // HeadObject retrieves object metadata without the data.
@@ -1414,7 +1469,13 @@ func (s *objectStorageService) ListByTenant(ctx context.Context, req *ListByTena
 		Cursor: req.Cursor,
 	}
 
-	result, err := s.catalogMgr.ListByTenant(ctx, req.TenantID, opts)
+	// The system tenant is the platform scope: its objects record no tenant.
+	var result *catalog.ListResult
+	if req.TenantID == "" {
+		result, err = s.catalogMgr.ListWithoutTenant(ctx, opts)
+	} else {
+		result, err = s.catalogMgr.ListByTenant(ctx, req.TenantID, opts)
+	}
 	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("list_by_tenant", "storage_error").Inc()
@@ -2598,7 +2659,7 @@ func (s *objectStorageService) GetTenantUsage(ctx context.Context, req *GetTenan
 		return nil, err
 	}
 
-	usage, err := s.catalogMgr.GetTenantUsage(ctx, req.TenantID)
+	usage, err := s.tenantUsage(ctx, req.TenantID)
 	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("get_tenant_usage", "storage_error").Inc()
@@ -2614,6 +2675,15 @@ func (s *objectStorageService) GetTenantUsage(ctx context.Context, req *GetTenan
 		ArchivedCount: usage.ArchivedCount,
 		Timestamp:     time.Now().UnixNano(),
 	}, nil
+}
+
+// tenantUsage returns the usage of the tenant objectStorageTenant resolved,
+// where "" is the platform scope, whose objects record no tenant.
+func (s *objectStorageService) tenantUsage(ctx context.Context, tenantID string) (*catalog.TenantUsage, error) {
+	if tenantID == "" {
+		return s.catalogMgr.GetUsageWithoutTenant(ctx)
+	}
+	return s.catalogMgr.GetTenantUsage(ctx, tenantID)
 }
 
 // GetTenantQuotas returns quota settings for a tenant.
@@ -2654,7 +2724,7 @@ func (s *objectStorageService) GetTenantQuotas(ctx context.Context, req *GetTena
 	}
 
 	// Get current usage
-	usage, _ := s.catalogMgr.GetTenantUsage(ctx, req.TenantID)
+	usage, _ := s.tenantUsage(ctx, req.TenantID)
 	var usedStorageBytes, usedObjectCount int64
 	if usage != nil {
 		usedStorageBytes = usage.TotalSize

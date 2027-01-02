@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -410,6 +411,100 @@ func BindIAMScalarEnv(v *viper.Viper) {
 	for _, key := range IAMScalarEnvKeys {
 		_ = v.BindEnv(key)
 	}
+}
+
+// The object storage service is turned on by environment
+// (object_storage.enabled) with either of two variables. Both are read in one
+// place, objectStorageEnabledFromEnv, through NormalizeObjectStorageEnv and
+// ApplyObjectStorageEnv, which both loaders of the daemon call: pkg/config's
+// Loader and quicbaasd's own global viper.
+const (
+	// ObjectStorageEnabledEnv is the key under the QUICBAAS prefix with "."
+	// replaced by "_", as for every key.
+	ObjectStorageEnabledEnv = "QUICBAAS_OBJECT_STORAGE_ENABLED"
+
+	// ObjectStorageEnabledShortEnv is the other documented name.
+	ObjectStorageEnabledShortEnv = "QUICBAAS_OBJECTSTORAGE_ENABLED"
+)
+
+// ErrConflictingEnv is the sentinel matched by errors.Is when two environment
+// variables of one setting hold different values.
+var ErrConflictingEnv = errors.New("config: environment variables of one setting disagree")
+
+// ConflictingEnvError names two environment variables that set the same
+// setting to different values. Neither wins: the load fails, so a node cannot
+// start with the value its operator did not mean.
+type ConflictingEnvError struct {
+	Name, Value           string
+	OtherName, OtherValue string
+}
+
+// Error implements the error interface.
+func (e *ConflictingEnvError) Error() string {
+	return ErrConflictingEnv.Error() + ": " + e.Name + "=" + strconv.Quote(e.Value) +
+		" and " + e.OtherName + "=" + strconv.Quote(e.OtherValue) + "; set one of them, or both to the same value"
+}
+
+// Unwrap returns the sentinel for errors.Is support.
+func (e *ConflictingEnvError) Unwrap() error { return ErrConflictingEnv }
+
+// objectStorageEnabledFromEnv sets *dst from the variables of
+// object_storage.enabled that are set. A value that is not a boolean returns
+// an InvalidEnvValueError naming its variable, and two different booleans
+// return a ConflictingEnvError; *dst is then left as it was.
+func objectStorageEnabledFromEnv(dst *bool) error {
+	long, short := *dst, *dst
+	if err := errors.Join(
+		EnvBool(ObjectStorageEnabledEnv, &long),
+		EnvBool(ObjectStorageEnabledShortEnv, &short),
+	); err != nil {
+		return err
+	}
+	longValue, shortValue := os.Getenv(ObjectStorageEnabledEnv), os.Getenv(ObjectStorageEnabledShortEnv)
+	switch {
+	case longValue != "" && shortValue != "" && long != short:
+		return &ConflictingEnvError{
+			Name: ObjectStorageEnabledShortEnv, Value: shortValue,
+			OtherName: ObjectStorageEnabledEnv, OtherValue: longValue,
+		}
+	case longValue != "":
+		*dst = long
+	case shortValue != "":
+		*dst = short
+	}
+	return nil
+}
+
+// ApplyObjectStorageEnv sets cfg.ObjectStorage.Enabled from the environment
+// over the configuration file: from ObjectStorageEnabledEnv or
+// ObjectStorageEnabledShortEnv, whichever is set. A value that is not a
+// boolean returns an InvalidEnvValueError naming the variable, and two names
+// with different values a ConflictingEnvError.
+func ApplyObjectStorageEnv(cfg *Config) error {
+	return objectStorageEnabledFromEnv(&cfg.ObjectStorage.Enabled)
+}
+
+// NormalizeObjectStorageEnv rewrites ObjectStorageEnabledEnv, when it is set,
+// to the true or false EnvBool reads from it. Both loaders of the daemon call
+// it before they decode: viper's decoder reads that variable too once a
+// configuration file names object_storage.enabled, and it refuses the words
+// yes, on, no and off that EnvBool accepts. The decoder never reads
+// ObjectStorageEnabledShortEnv, which therefore stays as it is, as does every
+// other setting. The errors are those of ApplyObjectStorageEnv, and neither
+// variable is changed then.
+func NormalizeObjectStorageEnv() error {
+	var enabled bool
+	if err := objectStorageEnabledFromEnv(&enabled); err != nil {
+		return err
+	}
+	val, word := os.Getenv(ObjectStorageEnabledEnv), strconv.FormatBool(enabled)
+	if val == "" || val == word {
+		return nil
+	}
+	if err := os.Setenv(ObjectStorageEnabledEnv, word); err != nil {
+		return fmt.Errorf("set %s: %w", ObjectStorageEnabledEnv, err)
+	}
+	return nil
 }
 
 // ConfigValidationError is a typed error for configuration validation failures.
@@ -2244,7 +2339,8 @@ type WatchBridgeMappingConfig struct {
 // ObjectStorageConfig defines named storage backends that can be referenced by components.
 type ObjectStorageConfig struct {
 	// Enabled enables the object storage service.
-	// When enabled via environment variable without backends configured,
+	// When enabled (also by environment, see ApplyObjectStorageEnv) without
+	// backends configured,
 	// a default in-memory backend named "default" is created automatically.
 	// Default: false
 	Enabled bool `mapstructure:"enabled"`
@@ -2287,7 +2383,20 @@ type StorageBackendConfig struct {
 
 	// Description is an optional human-readable description of this backend.
 	Description string `mapstructure:"description"`
+
+	// encryptionKey names the KMS key the backend's objects are encrypted
+	// with. It is unexported so that no config file can set or clear it.
+	encryptionKey string
 }
+
+// SetEncryptionKey makes the node encrypt the backend's objects with the KMS
+// key keyID, which it creates at start when the KMS does not have it. The node
+// refuses to start when it cannot.
+func (c *StorageBackendConfig) SetEncryptionKey(keyID string) { c.encryptionKey = keyID }
+
+// EncryptionKey returns the KMS key the backend's objects are encrypted with,
+// or "" when the node does not encrypt them.
+func (c *StorageBackendConfig) EncryptionKey() string { return c.encryptionKey }
 
 // BackupConfig contains backup and restore configuration.
 type BackupConfig struct {

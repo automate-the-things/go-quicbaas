@@ -103,9 +103,16 @@ backend and maintenance routes.
 
 ## Encryption
 
-Object storage writes bytes as it receives them. `EncryptionManager` and the
-re-encrypt worker exist in `pkg/catalog`, but no put uses them. Use a backend
-that encrypts at rest, or encrypt before you store.
+A server writes object bytes as it receives them. `EncryptionManager` and the
+re-encrypt worker exist in `pkg/catalog`, but no put on a configured backend uses
+them, and no configuration key turns them on. Use a backend that encrypts at
+rest, or encrypt before you store.
+
+The CLI's persistent embedded store is the exception: it is always encrypted
+(`encryptingStore` in `pkg/catalog/encrypting_store.go`). The encryption metadata
+precedes the ciphertext in the stored object. This format serves the embedded
+store on disk only, and is replaced when objects are stored through go-qrdb. See
+[cli.md](cli.md#embedded-store).
 
 ## Key Storage
 

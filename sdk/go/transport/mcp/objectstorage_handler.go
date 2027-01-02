@@ -29,17 +29,78 @@
 package mcp
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"strconv"
+	"strings"
 
 	os "github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // isMCPObjectStorageService reports whether service resolves to the
 // ObjectStorage service.
 func isMCPObjectStorageService(service string) bool {
 	return trimServiceName(service) == "ObjectStorage"
+}
+
+// mcpObjectStorageReads are the ObjectStorage verbs that may be retried:
+// each only reads, so a replay after a lost reply changes nothing.
+// VerifyObject is one: the service reads every copy under a shared lock
+// and repairs nothing. Every other ObjectStorage verb, every mutation and
+// any name not listed here, is sent at most once: replaying a copy,
+// migration, archive, policy or quota change, batch or single put or delete
+// after a lost reply can undo or repeat a write the server already made.
+var mcpObjectStorageReads = []string{
+	"GetObject",
+	"HeadObject",
+	"ListObjects",
+	"ListByTag",
+	"ListByTenant",
+	"VerifyObject",
+	"GetObjectPolicy",
+	"ListBackends",
+	"GetBackendHealth",
+	"GetTenantUsage",
+	"GetTenantQuotas",
+	"BatchGetObjects",
+}
+
+// isMCPObjectStorageRead reports whether method is one of
+// mcpObjectStorageReads.
+func isMCPObjectStorageRead(method string) bool {
+	for _, read := range mcpObjectStorageReads {
+		if method == read {
+			return true
+		}
+	}
+	return false
+}
+
+// isMCPObjectTool reports whether tool, a resolved tool name, is one of the
+// ObjectStorage service. The admin and the object transfer tools share the
+// prefix but belong to other services.
+func isMCPObjectTool(tool string) bool {
+	return strings.HasPrefix(tool, "quicbaas_object_") &&
+		!strings.HasPrefix(tool, "quicbaas_object_admin_") &&
+		!strings.HasPrefix(tool, "quicbaas_object_transfer_")
+}
+
+// mayRepeatMCPTool reports whether a call of tool, a resolved tool name, may
+// be sent again after a lost reply. Of the object tools only those of
+// mcpObjectStorageReads may; the other tools keep the retry policy.
+func mayRepeatMCPTool(tool string) bool {
+	if !isMCPObjectTool(tool) {
+		return true
+	}
+	for method, name := range objectStorageMethodToTool {
+		if name == tool {
+			return isMCPObjectStorageRead(method)
+		}
+	}
+	return false
 }
 
 // objectStorageMethodToTool maps ObjectStorage SDK method names onto
@@ -79,6 +140,27 @@ func mapObjectStorageMethodToTool(method string) (string, bool) {
 
 // objectStorageHandler transforms ObjectStorage SDK requests/responses for
 // the MCP transport.
+// bindObjectTenant resolves the tenant of an ObjectStorage call from its
+// request and the context, as the REST handler does: the request's tenant
+// must equal the bound one, and a request that names none carries the bound
+// one to the server. ListBackends and GetBackendHealth act on no tenant.
+func bindObjectTenant(ctx context.Context, method string, args map[string]any) error {
+	if method == "ListBackends" || method == "GetBackendHealth" {
+		return nil
+	}
+	bound := transport.TenantFromContext(ctx)
+	if bound == "" {
+		return nil
+	}
+	named, _ := args["tenant_id"].(string)
+	if named != "" && named != bound {
+		return errors.NewInvalidInput("mcp.objectstorage."+method,
+			"the request names tenant "+strconv.Quote(named)+" and the context is bound to tenant "+strconv.Quote(bound))
+	}
+	args["tenant_id"] = bound
+	return nil
+}
+
 type objectStorageHandler struct {
 	transport *Transport
 }
@@ -324,6 +406,9 @@ func (h *objectStorageHandler) transformDelete(req interface{}) (map[string]inte
 	}
 	args := map[string]interface{}{"key": r.Key}
 	putStringArg(args, "tenant_id", r.TenantID)
+	if r.Permanent {
+		args["permanent"] = true
+	}
 	return args, nil
 }
 
@@ -337,6 +422,7 @@ func (h *objectStorageHandler) decodeDelete(resp interface{}) (interface{}, erro
 		Success:   getResultBool(m, "success"),
 		Size:      getResultInt64(m, "size"),
 		Timestamp: getResultInt64(m, "timestamp"),
+		Permanent: getResultBool(m, "permanent"),
 	}, nil
 }
 
@@ -942,16 +1028,23 @@ func (h *objectStorageHandler) transformBatchPut(req interface{}) (map[string]in
 		return nil, newObjectStorageInvalidInput("BatchPutObjects", "*objectstorage.BatchPutObjectsRequest")
 	}
 	objects := make([]interface{}, 0, len(r.Objects))
-	var tenantID, targetBackend string
+	// The tool takes one tenant and one target backend for the whole batch, so
+	// a batch whose objects differ in either cannot be sent: one of them would
+	// be stored in another's place. An object that names none differs from one
+	// that does.
+	var first *os.PutObjectRequest
 	for _, obj := range r.Objects {
 		if obj == nil {
 			continue
 		}
-		if tenantID == "" {
-			tenantID = obj.TenantID
+		if first == nil {
+			first = obj
 		}
-		if targetBackend == "" {
-			targetBackend = obj.TargetBackend
+		if obj.TenantID != first.TenantID {
+			return nil, newMixedBatchError("tenant", first.Key, first.TenantID, obj.Key, obj.TenantID)
+		}
+		if obj.TargetBackend != first.TargetBackend {
+			return nil, newMixedBatchError("target backend", first.Key, first.TargetBackend, obj.Key, obj.TargetBackend)
 		}
 		item := map[string]interface{}{
 			"key":   obj.Key,
@@ -964,9 +1057,19 @@ func (h *objectStorageHandler) transformBatchPut(req interface{}) (map[string]in
 		objects = append(objects, item)
 	}
 	args := map[string]interface{}{"objects": objects}
-	putStringArg(args, "tenant_id", tenantID)
-	putStringArg(args, "target_backend", targetBackend)
+	if first != nil {
+		putStringArg(args, "tenant_id", first.TenantID)
+		putStringArg(args, "target_backend", first.TargetBackend)
+	}
 	return args, nil
+}
+
+// newMixedBatchError refuses a batch put whose objects name different values
+// of what, which the tool takes once for the whole batch.
+func newMixedBatchError(what, firstKey, firstValue, key, value string) error {
+	return errors.NewInvalidInput("mcp.objectstorage.BatchPutObjects",
+		"the batch names more than one "+what+": "+strconv.Quote(firstValue)+" for "+strconv.Quote(firstKey)+
+			" and "+strconv.Quote(value)+" for "+strconv.Quote(key)+"; send one batch for each")
 }
 
 func (h *objectStorageHandler) decodeBatchPut(resp interface{}) (interface{}, error) {

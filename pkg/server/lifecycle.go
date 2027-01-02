@@ -1621,7 +1621,19 @@ func (s *Server) startCatalogManager() error {
 			Enabled:  true,
 			Settings: backendConfig.Config,
 		}
+		// A backend that must encrypt is never left out with a warning: the
+		// start is refused.
+		keyID := backendConfig.EncryptionKey()
+		if keyID != "" {
+			cfg.Encryption, err = s.objectStoreEncryption(context.Background(), catalogKV, name, backendConfig, logAdapter)
+			if err != nil {
+				return errors.Join(api.NewOperationFailedError("prepare encryption of storage backend "+name, err), backendMgr.Close())
+			}
+		}
 		if err := backendMgr.RegisterBackend(name, cfg); err != nil {
+			if keyID != "" {
+				return errors.Join(api.NewOperationFailedError("register encrypted storage backend "+name, err), backendMgr.Close())
+			}
 			s.logger.WithFields(map[string]interface{}{
 				"backend": name,
 				"type":    backendConfig.Type,
@@ -2125,6 +2137,12 @@ func (s *Server) startService() error {
 	// A secret read for a caller, as for a backend's credential references,
 	// is decided by the node authorizer with the stored-user re-check.
 	builder = builder.WithSecretReadAuthorizer(s.secretReadAuthorizer())
+
+	// Whether a put may replace an object is decided per caller. Where the
+	// transports check no permission, neither does the service.
+	if s.config.Security.RequireAuthz {
+		builder = builder.WithObjectOverwriteAuthorizer(&objectOverwriteAuthorizer{server: s})
+	}
 
 	// Add KMS manager if initialized
 	if s.kmsManager != nil {

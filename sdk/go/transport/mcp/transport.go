@@ -21,6 +21,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -173,7 +174,12 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	base = transport.PlaintextCredentialGuard(transport.RefuseBelowTLS13(base), ErrPlaintextBearer,
 		transport.AllowPlaintextCredentials(t.insecurePlaintextCredentials))
 	base = &statusRoundTripper{base: base}
-	c.Transport = qrdbtransport.SOPINRoundTripper(&pinHopRoundTripper{base: base, host: host}, "mcp", host)
+	// An endpoint that does not parse leaves no origin: object calls are refused.
+	endpoint, err := url.Parse(t.endpoint)
+	if err != nil {
+		endpoint = nil
+	}
+	c.Transport = qrdbtransport.SOPINRoundTripper(&pinHopRoundTripper{base: base, host: host, endpoint: endpoint}, "mcp", host)
 	// A request carrying a credential header (the bearer from
 	// WithAuthToken or login, or one set through SetHeader) never follows
 	// a redirect to http or to another host:port. c is the built client or
@@ -255,6 +261,14 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	if isSecretsGetData(service, method) {
 		return nil, newSecretsGetDataUnsupportedError()
 	}
+	// Only an object read is retried (mcpObjectStorageReads); every other
+	// object verb is sent once: a retry after a lost reply could repeat a
+	// mutation the server already committed, overwriting or deleting a
+	// replacement written under the same key since. The tool decides, so a
+	// call by full tool name is held to it whatever service it names.
+	if !mayRepeatMCPTool(t.mapToToolName(service, method)) {
+		return t.doRequest(ctx, service, method, req)
+	}
 	return t.requestWithRetry(ctx, service, method, req)
 }
 
@@ -267,9 +281,6 @@ func (t *Transport) requestWithRetry(ctx context.Context, service, method string
 	}
 
 	maxRetries := t.cfg.MaxRetries
-	if maxRetries == 0 {
-		maxRetries = 3
-	}
 
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
@@ -661,6 +672,9 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		if err != nil {
 			return nil, err
 		}
+		if err := bindObjectTenant(ctx, method, arguments); err != nil {
+			return nil, err
+		}
 	} else if isDynamicSecrets {
 		// The dynamic secrets tool schema is string-typed: durations travel as
 		// Go duration strings and the generator config as a JSON string, so
@@ -729,13 +743,22 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		arguments = t.convertToArguments(reqBody)
 	}
 
-	// Call the tool via JSON-RPC. Entity KV results carry uint64 IDs, so
-	// their numbers keep their exact tokens.
+	// Call the tool via JSON-RPC. Entity KV and object results carry uint64
+	// IDs, so their numbers keep their exact tokens.
 	call := t.callTool
-	if isMCPKVService(service) || (isOrchestrator && method == "GetJobStatus") {
+	isObjectTool := isMCPObjectTool(toolName)
+	if isMCPKVService(service) || isObjectTool || (isOrchestrator && method == "GetJobStatus") {
 		call = t.callToolExact
 	}
-	result, err := call(ctx, toolName, arguments)
+	// An object tool call carries the object body and tenant in its
+	// arguments; the mark keeps every redirect of it on the origin of the
+	// hop it came from (pinHopRoundTripper), whether or not it carries a
+	// credential header.
+	callCtx := ctx
+	if isObjectTool {
+		callCtx = withObjectHopGuard(ctx)
+	}
+	result, err := call(callCtx, toolName, arguments)
 	if err != nil {
 		return nil, err
 	}
@@ -1739,8 +1762,9 @@ func (t *Transport) convertHTTPError(err error, op string) error {
 		return errors.Wrap(err, errors.CodeUnauthorized, op, "unauthorized")
 	}
 
-	// A refusal of the shared credential policy is a policy decision: it is
-	// forbidden, and never retried as a network failure (#3153).
+	// A refusal of the shared credential policy or of the object hop guard is
+	// a policy decision: it is forbidden, and never retried as a network
+	// failure (#3153).
 	if stderrors.Is(err, transport.ErrInsecureRedirect) || stderrors.Is(err, ErrPlaintextBearer) {
 		return errors.Wrap(err, errors.CodeForbidden, op, "refused to send credentials")
 	}

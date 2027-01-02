@@ -26,7 +26,11 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,6 +40,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/netport"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -316,6 +322,128 @@ func TestTransport_SOPINRefusesForeignRedirect(t *testing.T) {
 	}
 }
 
+// An object put that the server redirects, with 307 or 308, to another
+// https origin is refused with Forbidden before anything reaches it, though
+// the request carries no credential header, and is not retried.
+func TestTransport_ObjectPutRefusesForeignRedirect(t *testing.T) {
+	for _, code := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			var foreignHits sync.Map
+			foreignAddr, shutdownForeign := startTestHTTP3Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				foreignHits.Store(r.URL.Path, true)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			defer shutdownForeign()
+
+			var originCount int32
+			var mu sync.Mutex
+			addr, shutdown := startTestHTTP3Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				originCount++
+				mu.Unlock()
+				http.Redirect(w, r, "https://"+foreignAddr+r.URL.RequestURI(), code)
+			}))
+			defer shutdown()
+
+			cfg := testTransportConfig(t, addr)
+			cfg.MaxRetries = 3
+			cfg.RetryBackoff = time.Millisecond
+			tr, err := New(cfg)
+			require.NoError(t, err)
+			defer tr.Close()
+
+			_, err = objectstorage.NewClient(tr).PutObject(context.Background(), &objectstorage.PutObjectRequest{
+				Key: "docs:secret", Value: []byte("object data"), TenantID: "acme",
+			})
+			require.Error(t, err)
+			assert.True(t, sdkerrors.IsForbidden(err), "want Forbidden, got %v", err)
+			assert.Contains(t, err.Error(), "stays on its origin")
+
+			mu.Lock()
+			n := originCount
+			mu.Unlock()
+			assert.Equal(t, int32(1), n, "a refused redirect is not retried")
+			foreignHits.Range(func(k, _ any) bool {
+				t.Fatalf("the redirect target received an object request for %v", k)
+				return false
+			})
+		})
+	}
+}
+
+// A delete without Permanent is refused before anything is sent, so the
+// object stays in the store.
+func TestTransport_ObjectNotPermanentDeleteKeepsObject(t *testing.T) {
+	var kept atomic.Bool
+	kept.Store(true)
+	addr, shutdown := startTestHTTP3Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			kept.Store(false)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"key":"docs:a","success":true,"permanent":true}`))
+	}))
+	defer shutdown()
+	tr, err := New(testTransportConfig(t, addr))
+	require.NoError(t, err)
+	defer tr.Close()
+
+	_, err = objectstorage.NewClient(tr).DeleteObject(context.Background(), &objectstorage.DeleteObjectRequest{Key: "docs:a", TenantID: "acme"})
+	assert.True(t, sdkerrors.IsInvalidInput(err), "want an invalid-input refusal, got %v", err)
+	assert.True(t, kept.Load(), "the refused delete removed the object")
+}
+
+// A key with a dot segment reaches the object another transport stored under
+// it, on every object verb: the path names the key as it is, not the one its
+// segments resolve to.
+func TestTransport_ObjectKeyWithDotSegment(t *testing.T) {
+	const key = "docs:reports/./final"
+	var mu sync.Mutex
+	stored := map[string]string{key: "dotted", "docs:reports/final": "resolved"}
+	addr, shutdown := startTestHTTP3Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		// An escaped path is what the server routes on and decodes the key from.
+		name, err := url.PathUnescape(strings.TrimPrefix(r.URL.EscapedPath(), "/api/v1/objects/"))
+		if err != nil || strings.Contains(r.URL.EscapedPath(), "/./") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		body, ok := stored[name]
+		switch {
+		case !ok:
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodDelete:
+			delete(stored, name)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":true,"permanent":true}`))
+		default:
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+			_, _ = w.Write([]byte(body))
+		}
+	}))
+	defer shutdown()
+	tr, err := New(testTransportConfig(t, addr))
+	require.NoError(t, err)
+	defer tr.Close()
+	client := objectstorage.NewClient(tr)
+	ctx := context.Background()
+
+	got, err := client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: key, TenantID: "acme"})
+	require.NoError(t, err)
+	assert.Equal(t, "dotted", string(got.Value))
+	head, err := client.HeadObject(ctx, &objectstorage.HeadObjectRequest{Key: key, TenantID: "acme"})
+	require.NoError(t, err)
+	assert.True(t, head.Exists)
+	_, err = client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: key, TenantID: "acme", Permanent: true})
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, map[string]string{"docs:reports/final": "resolved"}, stored)
+}
+
 func TestTransport_SOPINUnboundPassesThrough(t *testing.T) {
 	gotPIN := make(chan []string, 1)
 	addr, shutdown := startTestHTTP3Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -425,4 +553,29 @@ func TestFactory_Create(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, tr)
 	assert.NoError(t, tr.Close())
+}
+
+// The transport itself refuses a delete without Permanent, not only the
+// client over it: nothing is sent.
+func TestTransport_NotPermanentObjectDeleteSendsNothing(t *testing.T) {
+	var requests atomic.Int32
+	addr, shutdown := startTestHTTP3Server(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"key":"docs:a","success":true,"permanent":true}`))
+	}))
+	defer shutdown()
+	tr, err := New(testTransportConfig(t, addr))
+	require.NoError(t, err)
+	defer tr.Close()
+
+	_, err = tr.Request(context.Background(), "quicbaas.ObjectStorage", "DeleteObject",
+		&objectstorage.DeleteObjectRequest{Key: "docs:a", TenantID: "acme"})
+	assert.True(t, sdkerrors.IsInvalidInput(err), "want an invalid-input refusal, got %v", err)
+	assert.Zero(t, requests.Load(), "the refused delete reached the server")
+
+	_, err = tr.Request(context.Background(), "quicbaas.ObjectStorage", "DeleteObject",
+		&objectstorage.DeleteObjectRequest{Key: "docs:a", TenantID: "acme", Permanent: true})
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), requests.Load())
 }

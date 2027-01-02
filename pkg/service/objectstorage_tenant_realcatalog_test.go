@@ -74,6 +74,44 @@ func TestObjectStorage_TenantOnRealCatalog_PutGetListDelete(t *testing.T) {
 		"tenant-a's delete leaves tenant-b's object")
 }
 
+// The system tenant lists and counts its own objects, which record no tenant,
+// and none of another tenant's.
+func TestObjectStorage_SystemTenantOnRealCatalog_ListsAndCountsItsOwn(t *testing.T) {
+	svc, _ := createRealCatalogObjstoreService(t)
+	isoPut(t, svc, "tenant-a", "docs:a.txt", "tenant-a's value", nil)
+	isoPut(t, svc, qrdbsdk.SystemTenantID, "docs:s1.txt", "one", nil)
+	isoPut(t, svc, qrdbsdk.SystemTenantID, "docs:s2.txt", "three", nil)
+	system := callerOf(qrdbsdk.SystemTenantID)
+
+	list, err := svc.ListByTenant(system, &ListByTenantRequest{TenantID: qrdbsdk.SystemTenantID})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"docs:s1.txt", "docs:s2.txt"}, isoKeys(list.Objects))
+
+	page, err := svc.ListByTenant(system, &ListByTenantRequest{TenantID: qrdbsdk.SystemTenantID, Limit: 1})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"docs:s1.txt"}, isoKeys(page.Objects))
+	require.True(t, page.HasMore)
+	page, err = svc.ListByTenant(system, &ListByTenantRequest{TenantID: qrdbsdk.SystemTenantID, Limit: 1, Cursor: page.NextCursor})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"docs:s2.txt"}, isoKeys(page.Objects))
+	assert.False(t, page.HasMore)
+
+	usage, err := svc.GetTenantUsage(system, &GetTenantUsageRequest{TenantID: qrdbsdk.SystemTenantID})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), usage.ObjectCount)
+	assert.Equal(t, int64(len("one")+len("three")), usage.TotalSize)
+	quotas, err := svc.GetTenantQuotas(system, &GetTenantQuotasRequest{TenantID: qrdbsdk.SystemTenantID})
+	require.NoError(t, err)
+	assert.Equal(t, usage.ObjectCount, quotas.UsedObjectCount)
+	assert.Equal(t, usage.TotalSize, quotas.UsedStorageBytes)
+
+	own, err := svc.ListByTenant(callerOf("tenant-a"), &ListByTenantRequest{TenantID: "tenant-a"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"docs:a.txt"}, isoKeys(own.Objects))
+	_, err = svc.ListByTenant(system, &ListByTenantRequest{TenantID: "tenant-a"})
+	require.Error(t, err, "the system tenant names only itself")
+}
+
 func TestObjectStorage_TenantOnRealCatalog_ScopedKeyParses(t *testing.T) {
 	_, err := catalog.ParseKey(osTenantScopedKey("tenant-premium", "premium:data/important.bin"))
 	assert.NoError(t, err)

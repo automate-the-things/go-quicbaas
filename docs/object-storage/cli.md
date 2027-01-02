@@ -3,10 +3,14 @@
 > **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every verb and flag. Feature folder: `docs/object-storage/`.
 
-**No verb reaches a server.** Every `quicbaas object` command (aliases `obj`,
-`os`) checks its arguments and then ends with `unsupported transport`, whatever
-`--transport` names. Use the REST, gRPC or MCP forms in [api.md](api.md). This
-page describes the arguments the commands accept.
+`quicbaas object` (aliases `obj`, `os`) has two groups of verbs:
+
+- `put`, `get`, `delete`, `head`, `list` and `list-by-tenant` run over the
+  active `--transport`.
+- **No other verb reaches a server yet.** The others check their arguments and
+  then end with `unsupported transport`, whatever `--transport` names. Use the
+  REST, gRPC or MCP forms in [api.md](api.md). For these verbs this page describes the
+  arguments they accept.
 
 An object argument is one key. It is written `<bucket>/<key>` by convention;
 there are no buckets.
@@ -51,6 +55,36 @@ Persistent on `object` and every subcommand:
 Global options that apply: `--transport` (default `unix`), `--address`,
 `--tenant`, `--timeout` (default `30s`).
 
+## Embedded store
+
+With `--transport embedded` the verbs that run keep their objects in the store that
+`--data-dir` or `QUICBAAS_EMBEDDED_DATA_DIR` names, else under `embedded` in the
+configured `storage.data_dir`.
+
+The store is refused when its directory belongs to another user or when other
+users can write to it, and when its marker file `.quicbaas-embedded-cli` is a
+link. A refused directory is not changed.
+
+The caller is the operator of the local node, who acts for the system tenant.
+`--tenant` does not change the caller: a verb that names another tenant is
+refused, as a server refuses it.
+
+Every object in that store is encrypted (AES-256-GCM) before it is written under
+`objects/`. Each object has its own data key, which the KMS key
+`embedded-object-store` wraps. The node creates that key for a new store only. A
+store that was used before and whose key is missing, as after a restore that left
+the key out, refuses the start: restore the `data/` directory from the backup
+`objects/` belongs to. On any other KMS error the node does not start either.
+
+- The KMS key is kept under the store's own `data/` directory. Copy or back up
+  the whole store: `objects/` cannot be read without it. The encryption protects
+  a copy of `objects/` alone, not one of the whole store.
+- Object sizes are not hidden, and the catalog under `data/`, which holds object
+  keys and tags, is not part of this encryption.
+- A put without a usable key fails and writes nothing.
+- An object that is not encrypted, was altered, or was moved to another key is
+  refused on read.
+
 ## Object Commands
 
 ### object put
@@ -86,10 +120,13 @@ quicbaas object get docs/report.pdf -o report.pdf
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `--permanent` | No effect: every delete is permanent | `false` |
+| `--permanent` | Required. Confirms that the object is removed for good; permanent deletion is the only supported operation | `false` |
+
+The server keeps no soft-deleted copy. Without `--permanent` the command is
+refused and the object stays.
 
 ```bash
-quicbaas object delete docs/report.pdf
+quicbaas object delete docs/report.pdf --permanent
 ```
 
 ### object head
@@ -241,4 +278,4 @@ quicbaas object stats --output json
 | Error | Meaning |
 |-------|------------|
 | `no data provided` | Pass `--file` or pipe data to stdin |
-| `unsupported transport` | The command cannot reach a server; use the [API](api.md) |
+| `unsupported transport` | The verb does not reach a server yet; use the [API](api.md) |

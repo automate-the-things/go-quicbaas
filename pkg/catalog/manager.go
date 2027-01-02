@@ -16,6 +16,7 @@ package catalog
 import (
 	"context"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -43,6 +44,9 @@ type CatalogManager interface {
 	// Query operations
 	ListByStore(ctx context.Context, store string, opts *ListOptions) (*ListResult, error)
 	ListByTenant(ctx context.Context, tenant string, opts *ListOptions) (*ListResult, error)
+	// ListWithoutTenant lists the entries that belong to no tenant, which are
+	// those of the platform scope. ListByTenant refuses an empty tenant.
+	ListWithoutTenant(ctx context.Context, opts *ListOptions) (*ListResult, error)
 	ListByPrefix(ctx context.Context, prefix string, opts *ListOptions) (*ListResult, error)
 	ListByStatus(ctx context.Context, status EntryStatus, opts *ListOptions) (*ListResult, error)
 	ListByTag(ctx context.Context, tag, value string, opts *ListOptions) (*ListResult, error)
@@ -59,6 +63,8 @@ type CatalogManager interface {
 
 	// Stats operations
 	GetTenantUsage(ctx context.Context, tenant string) (*TenantUsage, error)
+	// GetUsageWithoutTenant counts the entries ListWithoutTenant lists.
+	GetUsageWithoutTenant(ctx context.Context) (*TenantUsage, error)
 	GetStoreUsage(ctx context.Context, store string) (*StoreUsage, error)
 	UpdateAccessTime(ctx context.Context, key string) error
 
@@ -260,6 +266,49 @@ func (m *manager) Delete(ctx context.Context, key string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.storage.DeleteEntry(ctx, key)
+}
+
+// EntryRemover is the removal a CatalogManager may offer beyond the
+// interface; the manager NewCatalogManager returns does. A caller that also
+// removes what the entry points at must use the entry it returns: one read
+// before the removal may lack a location another writer added since.
+type EntryRemover interface {
+	// Remove removes a catalog entry and all its indexes and returns the
+	// entry it removed, or nil when there was none.
+	Remove(ctx context.Context, key string) (*CatalogEntry, error)
+}
+
+var _ EntryRemover = (*manager)(nil)
+
+// Remove implements EntryRemover. On a storage that offers the removal (the
+// KV storage does) the entry is the one the committed transaction deleted,
+// whichever manager sharing the store wrote it last. On any other storage it
+// is the entry read just before the removal, which holds against the writes
+// of this manager only.
+func (m *manager) Remove(ctx context.Context, key string) (*CatalogEntry, error) {
+	if err := m.checkClosed(); err != nil {
+		return nil, err
+	}
+	if key == "" {
+		return nil, NewKeyEmptyError()
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if r, ok := m.storage.(entryRemover); ok {
+		return r.RemoveEntry(ctx, key)
+	}
+	entry, err := m.storage.GetEntry(ctx, key)
+	if IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := m.storage.DeleteEntry(ctx, key); err != nil {
+		return nil, err
+	}
+	return entry, nil
 }
 
 // Update performs an atomic update on a catalog entry. On a storage that
@@ -528,6 +577,56 @@ func (m *manager) ListByTenant(ctx context.Context, tenant string, opts *ListOpt
 	}
 
 	return m.storage.Indexes().ListByTenant(ctx, tenant, opts)
+}
+
+// ListWithoutTenant returns keys for entries that belong to no tenant, in
+// ascending key order.
+func (m *manager) ListWithoutTenant(ctx context.Context, opts *ListOptions) (*ListResult, error) {
+	if err := m.checkClosed(); err != nil {
+		return nil, err
+	}
+
+	limit, cursor := 100, ""
+	if opts != nil {
+		cursor = opts.Cursor
+		if opts.Limit > 0 {
+			limit = opts.Limit
+		}
+	}
+
+	result := &ListResult{
+		Keys:  make([]string, 0, limit),
+		Total: -1,
+	}
+	err := m.iterateWithoutTenant(ctx, func(entry *CatalogEntry) bool {
+		if cursor != "" && entry.Key <= cursor {
+			return true
+		}
+		if len(result.Keys) == limit {
+			result.HasMore = true
+			result.NextCursor = result.Keys[limit-1]
+			return false
+		}
+		result.Keys = append(result.Keys, entry.Key)
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// iterateWithoutTenant calls fn for every entry that belongs to no tenant,
+// until fn returns false. An entry whose key lies in a tenant's namespace is
+// that tenant's, whatever owner it records: the tenant reads it under its own
+// key.
+func (m *manager) iterateWithoutTenant(ctx context.Context, fn func(*CatalogEntry) bool) error {
+	return m.storage.Iterate(ctx, "", func(entry *CatalogEntry) bool {
+		if entry.TenantID != "" || strings.HasPrefix(entry.Key, TenantNamespacePrefix) {
+			return true
+		}
+		return fn(entry)
+	})
 }
 
 // ListByPrefix returns keys matching a prefix.
@@ -928,18 +1027,41 @@ func (m *manager) GetTenantUsage(ctx context.Context, tenant string) (*TenantUsa
 			return nil, err
 		}
 
-		usage.ObjectCount++
-		usage.TotalSize += entry.Size
-
-		switch entry.Status {
-		case StatusActive:
-			usage.ActiveCount++
-		case StatusArchived:
-			usage.ArchivedCount++
-		}
+		usage.add(entry)
 	}
 
 	return usage, nil
+}
+
+// GetUsageWithoutTenant returns usage statistics for the entries that belong
+// to no tenant.
+func (m *manager) GetUsageWithoutTenant(ctx context.Context) (*TenantUsage, error) {
+	if err := m.checkClosed(); err != nil {
+		return nil, err
+	}
+
+	usage := &TenantUsage{}
+	err := m.iterateWithoutTenant(ctx, func(entry *CatalogEntry) bool {
+		usage.add(entry)
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	return usage, nil
+}
+
+// add counts entry.
+func (u *TenantUsage) add(entry *CatalogEntry) {
+	u.ObjectCount++
+	u.TotalSize += entry.Size
+
+	switch entry.Status {
+	case StatusActive:
+		u.ActiveCount++
+	case StatusArchived:
+		u.ArchivedCount++
+	}
 }
 
 // GetStoreUsage returns usage statistics for a storage backend.

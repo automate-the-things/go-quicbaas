@@ -189,6 +189,68 @@ func TestEmbeddedDataDir_Refusals(t *testing.T) {
 	assert.Contains(t, refused.Reason, "example.org")
 }
 
+// A refused directory is not the CLI's to change: it keeps the permissions it
+// had, whichever check refuses it, so --data-dir naming a shared directory by
+// mistake does not lock its other users out. A shared one is refused for its
+// mode, whatever it holds; the other checks see only one of mode 0700.
+func TestEmbeddedDataDir_RefusalKeepsPermissions(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		prepare func(t *testing.T, dir string)
+		reason  string
+	}{
+		{
+			name: "holds other data",
+			prepare: func(t *testing.T, dir string) {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("x"), 0o600))
+			},
+			reason: "not an embedded CLI store",
+		},
+		{
+			name: "marked for another trust domain",
+			prepare: func(t *testing.T, dir string) {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, embeddedDataDirMarker), []byte("example.org"), 0o600))
+			},
+			reason: "example.org",
+		},
+		{
+			name: "used by another invocation",
+			prepare: func(t *testing.T, dir string) {
+				holder, err := os.Create(filepath.Join(dir, embeddedDataDirMarker))
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = holder.Close() })
+				_, err = holder.WriteString(embeddedCLITrustDomain)
+				require.NoError(t, err)
+				require.NoError(t, lockEmbeddedMarker(holder))
+			},
+			reason: "another invocation",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Cleanup(releaseEmbeddedDataDir)
+			dir := t.TempDir()
+			tt.prepare(t, dir)
+			for _, step := range []struct {
+				mode   os.FileMode
+				reason string
+			}{
+				{0o755, "its mode is 0755, so group or others can reach it"},
+				{0o700, tt.reason},
+			} {
+				require.NoError(t, os.Chmod(dir, step.mode))
+
+				_, _, err := embeddedDataDirFrom(dir)
+				var refused *EmbeddedDataDirRefusedError
+				require.ErrorAs(t, err, &refused)
+				assert.Contains(t, refused.Reason, step.reason)
+				info, err := os.Stat(dir)
+				require.NoError(t, err)
+				assert.Equal(t, step.mode, info.Mode().Perm(), "the refused directory is unchanged")
+			}
+		})
+	}
+}
+
 // TestEmbeddedDataDir_RefusalKeepsMode proves a refused directory is left as
 // it was, and that its mode is judged before anything in it is read: open to
 // group or others, a directory is refused for its mode and not for what it

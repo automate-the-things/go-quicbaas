@@ -262,7 +262,7 @@ func TestClientObjectStorageDeleteObject_Connected(t *testing.T) {
 	defer server.Stop()
 	defer client.conn.Close()
 
-	resp, err := client.ObjectStorageDeleteObject(context.Background(), &pb.DeleteObjectRequest{Key: "test-key"})
+	resp, err := client.ObjectStorageDeleteObject(context.Background(), &pb.DeleteObjectRequest{Permanent: true, Key: "test-key"})
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	assert.True(t, resp.Deleted)
