@@ -2509,7 +2509,10 @@ func (s *Server) startService() error {
 		// closes a cache manager left without a facade, and closing one
 		// twice panics, so the server drops its reference.
 		s.cacheManager = nil
-		return errors.Join(err, svc.Close())
+		if closeErr := svc.Close(); closeErr != nil {
+			return errors.Join(err, closeErr)
+		}
+		return err
 	}
 
 	// Publish the facade under s.mu so unified-server request goroutines
