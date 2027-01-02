@@ -205,15 +205,22 @@ type StrictUserAuthFactorLister interface {
 // StrictUserAuthFactorLister). go-qrdb's UserAuthFactor service has none yet.
 var ErrStrictFactorListingUnavailable = errors.New("iam.certfactor: the auth-factor store has no strict per-user factor enumeration")
 
+// ErrActiveFactorCheckUnavailable is the cause of a
+// CertLoginFactorEnumerationError when the auth-factor store has no
+// fail-closed active-factor check (it does not implement
+// qrdbsdk.ActiveFactorChecker).
+var ErrActiveFactorCheckUnavailable = errors.New("iam.certfactor: the auth-factor store has no fail-closed active-factor check")
+
 // CertLoginFactorEnumerationError reports that a user's auth factors could
-// not be enumerated completely, so superseded certificate login factors
+// not be enumerated or checked completely, so superseded certificate login factors
 // cannot be shown to be revoked. Nothing was revoked; the caller fails
 // closed.
 type CertLoginFactorEnumerationError struct {
 	// UserID is the qrdb numeric user whose factors were being enumerated.
 	UserID uint64
 
-	// Cause is the enumeration failure, or ErrStrictFactorListingUnavailable.
+	// Cause is the enumeration or check failure,
+	// ErrStrictFactorListingUnavailable or ErrActiveFactorCheckUnavailable.
 	Cause error
 }
 
@@ -530,6 +537,29 @@ func (e *CertLoginFactorEnroller) ListStrict(ctx context.Context, userID uint64)
 		return nil, &CertLoginFactorEnumerationError{UserID: userID, Cause: err}
 	}
 	return factors, nil
+}
+
+// HasActiveFactor reports whether userID has an active auth factor of any
+// type, from the servicer's own fail-closed check (qrdbsdk.ActiveFactorChecker).
+// A servicer without that check, or a check that fails, returns false and a
+// *CertLoginFactorEnumerationError: the answer is unknown and the caller fails
+// closed. It never falls back to the lenient List.
+func (e *CertLoginFactorEnroller) HasActiveFactor(ctx context.Context, userID uint64) (bool, error) {
+	if e == nil || e.factors == nil {
+		return false, &CertLoginFactorConfigError{Field: "UserAuthFactorServicer"}
+	}
+	if userID == 0 {
+		return false, &CertLoginFactorConfigError{Field: "UserID"}
+	}
+	checker, ok := e.factors.(qrdbsdk.ActiveFactorChecker)
+	if !ok {
+		return false, &CertLoginFactorEnumerationError{UserID: userID, Cause: ErrActiveFactorCheckUnavailable}
+	}
+	active, err := checker.HasActiveFactor(ctx, userID)
+	if err != nil {
+		return false, &CertLoginFactorEnumerationError{UserID: userID, Cause: err}
+	}
+	return active, nil
 }
 
 // RevokeBoundCertFactor revokes the mtls login factor indexed under the SPKI

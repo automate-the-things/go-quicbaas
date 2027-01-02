@@ -855,6 +855,61 @@ func mustPrepareSweep(t *testing.T, ctx context.Context, enroller *iam.CertLogin
 	return sweep
 }
 
+// checkFailingFactorStore is a factor store whose active-factor check fails
+// while its lenient List still answers.
+type checkFailingFactorStore struct {
+	*testutil.MemoryUserAuthFactors
+}
+
+func (checkFailingFactorStore) HasActiveFactor(context.Context, uint64) (bool, error) {
+	return true, errUnreadableFactor
+}
+
+// TestCertLoginFactorEnroller_HasActiveFactor pins that the check answers only
+// from the store's own fail-closed check and never guesses.
+func TestCertLoginFactorEnroller_HasActiveFactor(t *testing.T) {
+	ctx := context.Background()
+	enroller, factors := newTestEnroller(t)
+
+	if active, err := enroller.HasActiveFactor(ctx, testAdminQRDBUserID); err != nil || active {
+		t.Fatalf("HasActiveFactor without a factor = (%v, %v), want (false, nil)", active, err)
+	}
+	id := enrollWithSource(t, enroller, testAdminQRDBUserID, newTestCert(t, "admin", nil), "first_boot_admin_cert")
+	if active, err := enroller.HasActiveFactor(ctx, testAdminQRDBUserID); err != nil || !active {
+		t.Fatalf("HasActiveFactor with an active factor = (%v, %v), want (true, nil)", active, err)
+	}
+
+	for name, tc := range map[string]struct {
+		store qrdbsdk.UserAuthFactorServicer
+		want  error
+	}{
+		"failing check":         {checkFailingFactorStore{factors}, errUnreadableFactor},
+		"store without a check": {listOnlyFactors{factors}, iam.ErrActiveFactorCheckUnavailable},
+	} {
+		refusing, err := iam.NewCertLoginFactorEnroller(tc.store)
+		if err != nil {
+			t.Fatalf("%s: NewCertLoginFactorEnroller: %v", name, err)
+		}
+		active, err := refusing.HasActiveFactor(ctx, testAdminQRDBUserID)
+		if active || !errors.As(err, new(*iam.CertLoginFactorEnumerationError)) || !errors.Is(err, tc.want) {
+			t.Fatalf("%s: HasActiveFactor = (%v, %v), want false and *CertLoginFactorEnumerationError wrapping %v", name, active, err, tc.want)
+		}
+	}
+
+	_, err := enroller.HasActiveFactor(ctx, 0)
+	requireSweepConfigError(t, err, "UserID", "zero user")
+	var none *iam.CertLoginFactorEnroller
+	_, err = none.HasActiveFactor(ctx, testAdminQRDBUserID)
+	requireSweepConfigError(t, err, "UserAuthFactorServicer", "nil enroller")
+
+	if err := factors.Remove(ctx, id, true); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if active, err := enroller.HasActiveFactor(ctx, testAdminQRDBUserID); err != nil || active {
+		t.Fatalf("HasActiveFactor with only a revoked factor = (%v, %v), want (false, nil)", active, err)
+	}
+}
+
 // lookupFailingFactors is a factor store whose credential-key lookups always
 // fail, as a store that cannot read the indexed factor does.
 type lookupFailingFactors struct {
