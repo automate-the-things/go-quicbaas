@@ -857,6 +857,11 @@ func runAccountAdmissionList(cmd *cobra.Command, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
 
+	ctx, err = admissionCallerContext(ctx)
+	if err != nil {
+		return formatError(err)
+	}
+
 	admissions, env, err := fetchPages(&accountAdmissionPage, func(params page.Params) ([]*accountSDK.OrphanedAdmission, page.Envelope, error) {
 		resp, err := client.ListOrphanedAdmissions(ctx, &accountSDK.ListOrphanedAdmissionsRequest{
 			TenantID: globalTenantID,
@@ -908,6 +913,11 @@ func runAccountAdmissionClear(cmd *cobra.Command, args []string) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
+
+	ctx, err = admissionCallerContext(ctx)
+	if err != nil {
+		return formatError(err)
+	}
 
 	admission, err := client.ClearOrphanedAdmission(ctx, &accountSDK.ClearOrphanedAdmissionRequest{
 		TenantID:  globalTenantID,

@@ -174,6 +174,14 @@ func (a *platformBearerAuthenticator) authenticateBearer(ctx context.Context, au
 	}, ac.UserID), nil
 }
 
+// VerifyPlatformBearer validates a raw platform session token as the node does
+// for a bearer on the network (signature, liveness, tenant and certificate
+// binding) and returns the identity it proves. It is for an in-process caller,
+// whose transport carries no Authorization header.
+func (s *Server) VerifyPlatformBearer(ctx context.Context, token string) (*qrdbsdk.Identity, error) {
+	return (&platformBearerAuthenticator{server: s}).authenticateBearer(ctx, "Bearer "+token)
+}
+
 // platformBearerStoreUnavailable reports whether the token could not be
 // checked because the store did not answer in time (a signing-key refresh
 // timeout or a liveness backend failure). The request is still refused, but
