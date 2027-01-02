@@ -44,10 +44,11 @@ chat command reaches the bot.
 
 State is one file, `state.json` (mode 0600), in the state directory: the account
 with its identity key pair and password, the conversations, and the last
-delivered event sequence of each. After a restart the bot subscribes again to
+delivered event sequence of each session they had attached. After a restart the bot subscribes again to
 each attached session, from the event after the highest sequence delivered to a
-conversation of that session. `detach` keeps the sequence of the conversation,
-and a later `attach` to another session starts after it too.
+conversation of that session. `detach` keeps the sequences. A later `attach`
+goes on after the last event the conversation got from that session, and starts
+at the first event of a session that is new to it.
 
 Signal ratchet sessions and the private halves of the pre-keys are in memory
 only, so the keys that `register` uploads are not available to `serve`.

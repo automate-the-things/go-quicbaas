@@ -170,6 +170,7 @@ jobs:
             i=$((i + 1))
             mkdir -p "$work/layers/$i"
             tar -xf "$work/image/$layer" -C "$work/layers/$i" --no-same-owner --no-same-permissions
+            chmod -R u+rwX "$work/layers/$i"
           done <<< "$layers"
           config="$(jq -r '.[0].Config' "$work/image/manifest.json")"
           if [ -z "$config" ] || [ "$config" = "null" ]; then
