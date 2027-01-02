@@ -1,0 +1,42 @@
+# Rendered by the OpenTofu module deployments/opentofu/modules/node.
+# The image sets the data directory and the Unix socket.
+server:
+  mode: cluster
+  host: "0.0.0.0"
+  sealed_bind_host: "127.0.0.1"
+  rest:
+    enabled: true
+    port: 8080
+  grpc:
+    enabled: true
+    port: 9090
+  unix:
+    enabled: true
+  mcp:
+    enabled: true
+    port: 8888
+storage:
+  backend: pebble
+seal:
+  enabled: true
+  strategy: auto
+iam:
+  spiffe_trust_domain: "example.org"
+logging:
+  level: "info"
+raft:
+  node_id: 2
+  deployment_id: 42
+  raft_address: "node-2:63001"
+  join: false
+  join_addresses:
+    - "1=node-1:63001"
+    - "2=node-2:63001"
+    - "3=node-3:63001"
+  member_identities:
+    - "1=spki:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    - "2=spki:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+    - "3=spki:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+  tls_cert_file: "/etc/quicbaas/raft/node.crt"
+  tls_key_file: "/etc/quicbaas/raft/node.key"
+  tls_ca_file: "/etc/quicbaas/raft/ca.crt"

@@ -124,3 +124,236 @@ run "refuses_a_certificate_without_its_key" {
 
   expect_failures = [output.config_yaml]
 }
+
+# A member of a cluster of three. tests/testdata/cluster.yaml is also loaded by
+# the daemon's own configuration loader (test/buildgates).
+
+run "cluster_member" {
+  command = plan
+
+  variables {
+    node_id       = 2
+    deployment_id = 42
+    members = {
+      "1" = "node-1:63001"
+      "2" = "node-2:63001"
+      "3" = "node-3:63001"
+    }
+    member_identities = {
+      "1" = "spki:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      "2" = "spki:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+      "3" = "spki:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+    }
+    raft_tls_certificate_path = "/etc/quicbaas/raft/node.crt"
+    raft_tls_private_key_path = "/etc/quicbaas/raft/node.key"
+    raft_tls_ca_path          = "/etc/quicbaas/raft/ca.crt"
+  }
+
+  assert {
+    condition     = output.config_yaml == file("./tests/testdata/cluster.yaml")
+    error_message = "A cluster member does not render tests/testdata/cluster.yaml."
+  }
+
+  assert {
+    condition     = join(",", keys(output.files)) == "/etc/quicbaas/config.yaml" && length(output.secret_files) == 0
+    error_message = "The Raft certificate and key are paths: the module places no file for them."
+  }
+
+  assert {
+    condition     = length(output.raft_ports) == 1 && output.raft_ports[0].port == 63001 && output.raft_ports[0].protocol == "udp"
+    error_message = "The Raft port is not the port of the node's entry in members."
+  }
+}
+
+run "no_cluster_input_renders_no_raft_block" {
+  command = plan
+
+  assert {
+    condition     = !strcontains(output.config_yaml, "raft") && !strcontains(output.config_yaml, "mode:") && length(output.raft_ports) == 0
+    error_message = "Without a cluster input the file has a raft block or a server mode."
+  }
+}
+
+run "member_of_one" {
+  command = plan
+
+  variables {
+    node_id       = 1
+    deployment_id = 42
+    members       = { "1" = "node-1:63001" }
+  }
+
+  assert {
+    condition     = length(output.raft_ports) == 0
+    error_message = "A cluster of one member has no Raft listener, but raft_ports names a port."
+  }
+
+  assert {
+    condition     = strcontains(output.config_yaml, "  join: false\n") && !strcontains(output.config_yaml, "member_identities") && !strcontains(output.config_yaml, "tls_cert_file")
+    error_message = "A member without identities or Raft files does not render as given."
+  }
+}
+
+run "joining_member" {
+  command = plan
+
+  variables {
+    node_id       = 2
+    deployment_id = 42
+    join          = true
+    members = {
+      "1" = "node-1:63001"
+      "2" = "node-2:63001"
+    }
+    member_identities = {
+      "1" = "spki:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      "2" = "spki:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+    }
+    raft_tls_certificate_path = "/etc/quicbaas/raft/node.crt"
+    raft_tls_private_key_path = "/etc/quicbaas/raft/node.key"
+    raft_tls_ca_path          = "/etc/quicbaas/raft/ca.crt"
+  }
+
+  assert {
+    condition     = strcontains(output.config_yaml, "  join: true\n")
+    error_message = "A node that joins a running cluster does not render raft.join."
+  }
+}
+
+run "refuses_a_joining_node_without_other_members" {
+  command = plan
+
+  variables {
+    node_id       = 4
+    deployment_id = 42
+    join          = true
+    members       = { "4" = "node-4:63001" }
+  }
+
+  expect_failures = [var.join]
+}
+
+run "refuses_a_node_number_missing_from_the_members" {
+  command = plan
+
+  variables {
+    node_id       = 4
+    deployment_id = 42
+    members = {
+      "1" = "node-1:63001"
+      "2" = "node-2:63001"
+      "3" = "node-3:63001"
+    }
+    member_identities = {
+      "1" = "spki:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      "2" = "spki:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+      "3" = "spki:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+    }
+    raft_tls_certificate_path = "/etc/quicbaas/raft/node.crt"
+    raft_tls_private_key_path = "/etc/quicbaas/raft/node.key"
+    raft_tls_ca_path          = "/etc/quicbaas/raft/ca.crt"
+  }
+
+  expect_failures = [var.node_id]
+}
+
+run "refuses_a_cluster_without_raft_files" {
+  command = plan
+
+  variables {
+    node_id       = 1
+    deployment_id = 42
+    members = {
+      "1" = "node-1:63001"
+      "2" = "node-2:63001"
+    }
+    member_identities = {
+      "1" = "spki:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      "2" = "spki:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+    }
+  }
+
+  expect_failures = [var.raft_tls_certificate_path]
+}
+
+run "refuses_a_raft_certificate_without_its_key" {
+  command = plan
+
+  variables {
+    node_id                   = 1
+    deployment_id             = 42
+    members                   = { "1" = "node-1:63001" }
+    raft_tls_certificate_path = "/etc/quicbaas/raft/node.crt"
+    raft_tls_ca_path          = "/etc/quicbaas/raft/ca.crt"
+  }
+
+  expect_failures = [var.raft_tls_private_key_path]
+}
+
+run "refuses_members_without_their_identities" {
+  command = plan
+
+  variables {
+    node_id       = 1
+    deployment_id = 42
+    members = {
+      "1" = "node-1:63001"
+      "2" = "node-2:63001"
+    }
+    member_identities         = { "1" = "spki:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1" }
+    raft_tls_certificate_path = "/etc/quicbaas/raft/node.crt"
+    raft_tls_private_key_path = "/etc/quicbaas/raft/node.key"
+    raft_tls_ca_path          = "/etc/quicbaas/raft/ca.crt"
+  }
+
+  expect_failures = [var.member_identities]
+}
+
+run "refuses_a_member_without_a_node_number" {
+  command = plan
+
+  variables {
+    members = { "1" = "node-1:63001" }
+  }
+
+  expect_failures = [var.node_id]
+}
+
+run "refuses_a_member_with_port_zero" {
+  command = plan
+
+  variables {
+    node_id       = 1
+    deployment_id = 42
+    members       = { "1" = "node-1:0" }
+  }
+
+  expect_failures = [var.members]
+}
+
+run "refuses_a_member_with_a_port_above_the_range" {
+  command = plan
+
+  variables {
+    node_id       = 1
+    deployment_id = 42
+    members       = { "1" = "node-1:65536" }
+  }
+
+  expect_failures = [var.members]
+}
+
+run "member_with_the_highest_port" {
+  command = plan
+
+  variables {
+    node_id       = 1
+    deployment_id = 42
+    members       = { "1" = "node-1:65535" }
+  }
+
+  assert {
+    condition     = strcontains(output.config_yaml, "  raft_address: \"node-1:65535\"\n")
+    error_message = "The highest port does not render as given."
+  }
+}
