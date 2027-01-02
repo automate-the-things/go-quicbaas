@@ -378,6 +378,30 @@ func TestEvaluate_PublisherNotAllowedRefused(t *testing.T) {
 			wantDenied(t, d, "publisher")
 		})
 	}
+
+	// A package whose signature did not verify carries no key, and no document
+	// admits it, whatever else its facts say.
+	const noSignature = "publisher: the package has no verified signature"
+	for _, tc := range []struct {
+		name  string
+		spec  Spec
+		facts Facts
+	}{
+		{"outside class", byOutside, theirs},
+		{"verified class", byVerified, verified},
+		{"certificate and its root", byCert, theirs},
+	} {
+		for form, key := range map[string][]byte{"nil key": nil, "empty key": {}} {
+			t.Run(tc.name+", "+form, func(t *testing.T) {
+				f := tc.facts
+				f.Key = key
+				d := evaluate(t, e, specJSON(t, tc.spec), f)
+				if d.Allow || !strings.HasPrefix(d.Reason, noSignature) {
+					t.Errorf("decision = %+v, want a refusal beginning with %q", d, noSignature)
+				}
+			})
+		}
+	}
 }
 
 // TestEvaluate_EachRequirement: a document raises or lifts each requirement

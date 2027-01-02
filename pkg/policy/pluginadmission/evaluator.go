@@ -242,12 +242,17 @@ func (e Evaluator) EvaluateDefault(facts Facts) (policy.Decision, error) {
 
 // decide applies r to facts and names the first requirement not met.
 func (e Evaluator) decide(r rules, f Facts) (policy.Decision, error) {
+	refuse := func(format string, args ...any) (policy.Decision, error) {
+		return policy.Decision{Reason: fmt.Sprintf(format, args...)}, nil
+	}
+	// A package has a publisher only through its signature, so no document
+	// decides about one whose signature did not verify.
+	if len(f.Key) == 0 {
+		return refuse("publisher: the package has no verified signature")
+	}
 	class, err := e.classOf(f)
 	if err != nil {
 		return policy.Decision{}, err
-	}
-	refuse := func(format string, args ...any) (policy.Decision, error) {
-		return policy.Decision{Reason: fmt.Sprintf(format, args...)}, nil
 	}
 	if !r.admitsPublisher(class, f) {
 		return refuse("publisher: the package's publisher (class %s) is not allowed", class)
