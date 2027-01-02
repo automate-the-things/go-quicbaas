@@ -673,7 +673,7 @@ func (restartingLauncher) RestartContainer(context.Context, *serviceplane.Servic
 // node that does not lead too; a rollout in flight refuses the replacement,
 // which the next report makes, and one of an earlier deployment does not.
 func TestController_ReplacesAFailedInstance(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	for _, tc := range []struct {
 		name       string
 		inFlight   bool
