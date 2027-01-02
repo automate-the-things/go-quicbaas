@@ -26,7 +26,7 @@ import (
 func clientCheckStores() map[string]AppStorage {
 	return map[string]AppStorage{
 		"memory":  NewMemoryStorage(),
-		"backend": NewBackendStorage(newMockKVStore()),
+		"backend": NewBackendStorage(newRoutingTestKV()),
 	}
 }
 
