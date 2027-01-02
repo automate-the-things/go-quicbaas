@@ -165,7 +165,7 @@ jobs:
           cat CHANGELOG.md
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           body_path: CHANGELOG.md
           draft: false
@@ -347,7 +347,7 @@ jobs:
           ls -lh quicbaasd-* quicbaas-*
 
       - name: Upload release assets
-        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           files: |
             quicbaasd-${{ needs.create-release.outputs.version }}-linux-${{ matrix.arch }}${{ matrix.variant == 'fips' && '-fips' || '' }}
@@ -434,7 +434,7 @@ jobs:
           ls -lh quicbaasd-* quicbaas-*
 
       - name: Upload release assets
-        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           files: |
             quicbaasd-${{ needs.create-release.outputs.version }}-darwin-${{ matrix.arch }}
@@ -774,7 +774,7 @@ jobs:
             -out "go-quicbaas-sdk-${VERSION}.tgz"
 
       - name: Upload SDK tarball
-        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           files: |
             go-quicbaas-sdk-${{ needs.create-release.outputs.version }}.tgz
@@ -818,7 +818,7 @@ jobs:
         run: make proto-publish
 
       - name: Upload proto artifact
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           files: |
             go-quicbaas-protos-${{ needs.create-release.outputs.version }}.tgz
@@ -874,7 +874,7 @@ jobs:
           cat checksums.txt
 
       - name: Upload master checksums to release
-        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           files: checksums.txt
 
