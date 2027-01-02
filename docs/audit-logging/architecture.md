@@ -36,7 +36,7 @@ logger at `audit/node-audit.log` under the storage data directory.
 
 | Property | Behavior |
 |---|---|
-| Integrity | Each record carries the SHA-256 hash of the previous record's hash and its own content |
+| Integrity | Each record carries the SHA-256 hash of the record before it, computed over that record's previous hash and content |
 | Durability | Synced to disk on every write |
 | Rotation | At 100 MiB, to `node-audit-YYYY-MM-DD-NNN.log`; the chain continues in the new file |
 | Retention | Rotated files older than 90 days are removed when the server starts |

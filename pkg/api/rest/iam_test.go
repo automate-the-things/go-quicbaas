@@ -570,7 +570,7 @@ func TestDeep_CreatePolicy_NilEngine(t *testing.T) {
 	r = withChiParams(r, map[string]string{"tenant_id": "t1"})
 	w := httptest.NewRecorder()
 	h.CreatePolicy(w, r)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestDeep_CreatePolicy_EngineError(t *testing.T) {
@@ -590,7 +590,7 @@ func TestDeep_GetPolicy_NilEngine(t *testing.T) {
 	r = withChiParams(r, map[string]string{"tenant_id": "t1", "policy_name": "p1"})
 	w := httptest.NewRecorder()
 	h.GetPolicy(w, r)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestDeep_GetPolicy_EngineError(t *testing.T) {
@@ -610,7 +610,7 @@ func TestDeep_UpdatePolicy_NilEngine(t *testing.T) {
 	r = withChiParams(r, map[string]string{"tenant_id": "t1", "policy_name": "p1"})
 	w := httptest.NewRecorder()
 	h.UpdatePolicy(w, r)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestDeep_UpdatePolicy_EngineError(t *testing.T) {
@@ -630,7 +630,7 @@ func TestDeep_DeletePolicy_NilEngine(t *testing.T) {
 	r = withChiParams(r, map[string]string{"tenant_id": "t1", "policy_name": "p1"})
 	w := httptest.NewRecorder()
 	h.DeletePolicy(w, r)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestDeep_DeletePolicy_EngineError(t *testing.T) {
@@ -650,7 +650,7 @@ func TestDeep_ValidatePolicy_NilEngine(t *testing.T) {
 	r = withChiParams(r, map[string]string{"tenant_id": "t1"})
 	w := httptest.NewRecorder()
 	h.ValidatePolicy(w, r)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestDeep_ValidatePolicy_EngineError(t *testing.T) {
@@ -670,7 +670,7 @@ func TestDeep_TestPolicy_NilEngine(t *testing.T) {
 	r = withChiParams(r, map[string]string{"tenant_id": "t1"})
 	w := httptest.NewRecorder()
 	h.TestPolicy(w, r)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestDeep_TestPolicy_EngineError(t *testing.T) {
@@ -690,7 +690,7 @@ func TestDeep_CheckAccess_NilEngine(t *testing.T) {
 	r = withChiParams(r, map[string]string{"tenant_id": "t1"})
 	w := httptest.NewRecorder()
 	h.CheckAccess(w, r)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestDeep_CheckAccess_EngineError(t *testing.T) {
@@ -710,7 +710,7 @@ func TestDeep_BatchCheckAccess_NilEngine(t *testing.T) {
 	r = withChiParams(r, map[string]string{"tenant_id": "t1"})
 	w := httptest.NewRecorder()
 	h.BatchCheckAccess(w, r)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestDeep_BatchCheckAccess_EngineError(t *testing.T) {
@@ -730,7 +730,7 @@ func TestDeep_SimulatePolicy_NilEngine(t *testing.T) {
 	r = withChiParams(r, map[string]string{"tenant_id": "t1"})
 	w := httptest.NewRecorder()
 	h.SimulatePolicy(w, r)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestDeep_SimulatePolicy_EngineError(t *testing.T) {
@@ -750,7 +750,7 @@ func TestDeep_GetEffectivePermissions_NilEngine(t *testing.T) {
 	r = withChiParams(r, map[string]string{"tenant_id": "t1"})
 	w := httptest.NewRecorder()
 	h.GetEffectivePermissions(w, r)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestDeep_GetEffectivePermissions_EngineError(t *testing.T) {
@@ -770,7 +770,7 @@ func TestDeep_ListPolicies_NilEngine(t *testing.T) {
 	r = withChiParams(r, map[string]string{"tenant_id": "t1"})
 	w := httptest.NewRecorder()
 	h.ListPolicies(w, r)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestDeep_ListSessions_NilManager(t *testing.T) {
@@ -1581,7 +1581,7 @@ func TestDeep_GetAuditEvent_NilLogger(t *testing.T) {
 	r = r.WithContext(tenantctx.WithTenant(r.Context(), "t1"))
 	w := httptest.NewRecorder()
 	h.GetAuditEvent(w, r)
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestDeep_GetAuditEvent_LoggerError(t *testing.T) {

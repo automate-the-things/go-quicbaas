@@ -117,16 +117,8 @@ func TestClusterNodeImageCarriesTheVersion(t *testing.T) {
 // TestClusterFailoverTargetStopsTheLeader: the failover target runs the
 // formation proof, stops the leader it recorded, then checks the survivors.
 func TestClusterFailoverTargetStopsTheLeader(t *testing.T) {
-	const target = "integration-test-cluster-failover:"
-	makefile := readRepoFile(t, "Makefile")
-	start := strings.Index(makefile, "\n"+target)
-	if start < 0 {
-		t.Fatalf("Makefile has no %s target", target)
-	}
-	recipe := makefile[start+1+len(target):]
-	if end := strings.Index(recipe, "\n\n"); end >= 0 {
-		recipe = recipe[:end]
-	}
+	const target = "integration-test-cluster-failover"
+	recipe := makefileRecipe(t, target)
 
 	pos := 0
 	for _, step := range []string{
@@ -172,16 +164,8 @@ func TestClusterFailoverTargetStopsTheLeader(t *testing.T) {
 // proof logs in as the fixture admin the cluster nodes bind, before its first
 // phase runs.
 func TestClusterFailoverTargetLogsInAsTheFixtureAdmin(t *testing.T) {
-	const target = "integration-test-cluster-failover:"
-	makefile := readRepoFile(t, "Makefile")
-	start := strings.Index(makefile, "\n"+target)
-	if start < 0 {
-		t.Fatalf("Makefile has no %s target", target)
-	}
-	recipe := makefile[start+1+len(target):]
-	if end := strings.Index(recipe, "\n\n"); end >= 0 {
-		recipe = recipe[:end]
-	}
+	const target = "integration-test-cluster-failover"
+	recipe := makefileRecipe(t, target)
 
 	formation := strings.Index(recipe, "-run '^TestDeploymentProof_OneBuildFormsAndServes$$'")
 	if formation < 0 {
@@ -208,16 +192,8 @@ func TestClusterFailoverTargetLogsInAsTheFixtureAdmin(t *testing.T) {
 // reads only the leader's node ID from the Go-written state file and checks
 // it, rather than running the file (unquoted paths included) as shell.
 func TestClusterFailoverTargetReadsTheStateAsData(t *testing.T) {
-	const target = "integration-test-cluster-failover:"
-	makefile := readRepoFile(t, "Makefile")
-	start := strings.Index(makefile, "\n"+target)
-	if start < 0 {
-		t.Fatalf("Makefile has no %s target", target)
-	}
-	recipe := makefile[start+1+len(target):]
-	if end := strings.Index(recipe, "\n\n"); end >= 0 {
-		recipe = recipe[:end]
-	}
+	const target = "integration-test-cluster-failover"
+	recipe := makefileRecipe(t, target)
 	if strings.Contains(recipe, `. "$$STATE_FILE"`) {
 		t.Errorf("%s recipe sources the state file as shell", target)
 	}
@@ -364,22 +340,6 @@ func TestClusterFailoverTargetPrintsNodeLogsOnFailure(t *testing.T) {
 	}
 }
 
-// clusterTargetRecipe returns the recipe of the Makefile target named target
-// (with its trailing colon), up to the first blank line.
-func clusterTargetRecipe(t *testing.T, target string) string {
-	t.Helper()
-	makefile := readRepoFile(t, "Makefile")
-	start := strings.Index(makefile, "\n"+target)
-	if start < 0 {
-		t.Fatalf("Makefile has no %s target", target)
-	}
-	recipe := makefile[start+1+len(target):]
-	if end := strings.Index(recipe, "\n\n"); end >= 0 {
-		recipe = recipe[:end]
-	}
-	return recipe
-}
-
 // TestClusterComposeHealthchecksVerifyTLS pins that the cluster stack's
 // healthchecks speak the TLS the nodes serve, verified against the fixture CA
 // and never with verification switched off.
@@ -411,8 +371,8 @@ func TestClusterComposeHealthchecksVerifyTLS(t *testing.T) {
 // the nodes over HTTPS.
 func TestClusterTargetsUseHTTPS(t *testing.T) {
 	const certfixture = "$(GOCMD) run ./test/integration/certfixture/cmd test/integration/cluster-certs"
-	for _, target := range []string{"integration-test-cluster:", "integration-test-cluster-scheduler:"} {
-		recipe := clusterTargetRecipe(t, target)
+	for _, target := range []string{"integration-test-cluster", "integration-test-cluster-scheduler"} {
+		recipe := makefileRecipe(t, target)
 		if strings.Contains(recipe, "http://localhost:") {
 			t.Errorf("%s recipe reaches a node over plain HTTP", target)
 		}
