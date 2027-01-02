@@ -14,6 +14,7 @@
 package mcp
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"math"
@@ -759,8 +760,9 @@ type policyRuleArg struct {
 // policyRulesToServer replaces the SDK rules in args by the server's shape,
 // or removes the key when the list is empty. Call it after
 // policyfields.RefuseUnstorable: what the engine cannot store is refused
-// there. A nested or empty condition is sent as it is, for the server to
-// refuse.
+// there. A rule key the SDK does not define is refused here, since the server
+// would never see it. A nested or empty condition is sent as it is, for the
+// server to refuse.
 func policyRulesToServer(op string, args map[string]interface{}) error {
 	raw, ok := args["rules"]
 	if !ok {
@@ -770,8 +772,10 @@ func policyRulesToServer(op string, args map[string]interface{}) error {
 	if err != nil {
 		return errors.Wrap(err, errors.CodeInvalidInput, op, "policy rules are not JSON-encodable")
 	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
 	var sdkRules []iamsdk.Rule
-	if err := json.Unmarshal(data, &sdkRules); err != nil {
+	if err := decoder.Decode(&sdkRules); err != nil {
 		return errors.Wrap(err, errors.CodeInvalidInput, op, "policy rules are not valid rules")
 	}
 	if len(sdkRules) == 0 {

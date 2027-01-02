@@ -14,7 +14,9 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -91,6 +93,48 @@ func TestIAMHandler_PolicyWrite_RulesRefusals(t *testing.T) {
 	args, err = policyWriteArgs(t, "Create", map[string]interface{}{"name": "p", "spec_yaml": "rules: []", "rules": []interface{}{}})
 	require.NoError(t, err)
 	assert.NotContains(t, args["policy"], "rules")
+}
+
+// TestTransport_PolicyCreate_UnknownRuleKeySendsNothing: a key of a rule the
+// SDK does not define refuses the create with its name and no tool call is
+// made, since the server could not refuse a key it never sees.
+func TestTransport_PolicyCreate_UnknownRuleKeySendsNothing(t *testing.T) {
+	var calls atomic.Int32
+	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
+		wantTool:   "quicbaas_iam_policy_create",
+		assertArgs: func(*testing.T, map[string]interface{}) { calls.Add(1) },
+		result:     map[string]interface{}{"policy": map[string]interface{}{"name": "p"}},
+	})
+	defer cleanup()
+	create := func(extra map[string]interface{}) error {
+		rule := map[string]interface{}{
+			"name": "r1", "effect": 1,
+			"actions":   []interface{}{map[string]interface{}{"pattern": "read"}},
+			"resources": []interface{}{map[string]interface{}{"pattern": "doc/*"}},
+		}
+		for key, value := range extra {
+			rule[key] = value
+		}
+		_, err := tr.Request(context.Background(), "quicbaas.IAM.Policy", "Create", map[string]interface{}{
+			"tenant_id": "t1",
+			"request":   map[string]interface{}{"name": "p", "rules": []interface{}{rule}},
+		})
+		return err
+	}
+
+	for key, extra := range map[string]map[string]interface{}{
+		"whn":   {"whn": []interface{}{map[string]interface{}{"expression": "a == 1"}}},
+		"expr":  {"when": []interface{}{map[string]interface{}{"expression": "a == 1", "expr": "b == 2"}}},
+		"negat": {"actions": []interface{}{map[string]interface{}{"pattern": "read", "negat": true}}},
+	} {
+		err := create(extra)
+		assert.True(t, errors.IsInvalidInput(err), "%s: err = %v", key, err)
+		assert.ErrorContains(t, err, `"`+key+`"`)
+		assert.Zero(t, calls.Load(), "%s: a refused create reached the server", key)
+	}
+
+	require.NoError(t, create(map[string]interface{}{"when": []interface{}{map[string]interface{}{"expression": "a == 1"}}}))
+	assert.EqualValues(t, 1, calls.Load(), "a known rule must reach the server")
 }
 
 // TestTransformMCPServerRulesToSDK_KeepsConditions: a policy read over MCP
