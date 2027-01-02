@@ -88,9 +88,9 @@ func SignClusterManifest(m *ClusterManifest, signer crypto.Signer, chain []*x509
 }
 
 var (
-	// ErrClusterManifestConfig is returned by NewClusterManifests without a
-	// store, or with one that has no conditional writes.
-	ErrClusterManifestConfig = stderrors.New("cluster manifests: an atomic attestation store is required")
+	// ErrClusterManifestConfig is returned by NewClusterManifests without
+	// the Verifier's store or without a launch store.
+	ErrClusterManifestConfig = stderrors.New("cluster manifests: an attestation store and a launch store are required")
 
 	// ErrClusterManifestRollback is returned when a manifest's version is
 	// not higher than the stored manifest's.
@@ -101,15 +101,15 @@ var (
 	ErrNoClusterManifest = stderrors.New("no signed cluster manifest is stored")
 )
 
-// ClusterManifests stores the signed cluster manifest in the Verifier's
-// go-qrdb store, one current manifest per tenant, and is the
+// ClusterManifests stores the signed cluster manifest in the launch store, one
+// current manifest per tenant, and is the
 // orchestration.ClusterManifest a measured launch checks. The signature is
 // verified with the go-xkms attestation verifier against the tenant's
 // manifest-signer endorsements when the manifest is stored and again each
 // time it is read, so a record altered in the store is refused.
 type ClusterManifests struct {
 	svc   *attestationService
-	store AtomicAttestationStore
+	store *LaunchStore
 }
 
 var _ orchestration.ClusterManifest = (*ClusterManifests)(nil)
@@ -118,23 +118,20 @@ var _ orchestration.ClusterManifest = (*ClusterManifests)(nil)
 // write it lost to a concurrent writer.
 const clusterManifestPutAttempts = 8
 
-// NewClusterManifests returns the cluster manifests over store. The store
-// must be an AtomicAttestationStore: a manifest is replaced only by a
+// NewClusterManifests returns the cluster manifests kept in launches, whose
+// signers are checked against the manifest-signer endorsements of the
+// Verifier's store, endorsements. A manifest is replaced only by a
 // compare-and-swap, so concurrent writers cannot roll it back.
-func NewClusterManifests(store AttestationStore, opts ...AttestationOption) (*ClusterManifests, error) {
-	if store == nil {
-		return nil, ErrClusterManifestConfig
-	}
-	atomic, ok := store.(AtomicAttestationStore)
-	if !ok {
+func NewClusterManifests(endorsements AttestationStore, launches *LaunchStore, opts ...AttestationOption) (*ClusterManifests, error) {
+	if endorsements == nil || launches == nil {
 		return nil, ErrClusterManifestConfig
 	}
 	svc := &attestationService{now: time.Now}
 	for _, opt := range opts {
 		opt(svc)
 	}
-	svc.store = store
-	return &ClusterManifests{svc: svc, store: atomic}, nil
+	svc.store = endorsements
+	return &ClusterManifests{svc: svc, store: launches}, nil
 }
 
 // Put verifies signed and stores it as the tenant's current manifest. The
@@ -168,9 +165,9 @@ func (c *ClusterManifests) Put(ctx context.Context, signed *provenance.Signed) (
 		}
 		var written bool
 		if !found {
-			written, err = c.store.PutIfAbsent(ctx, key, record)
+			written, err = c.store.kv.PutIfAbsent(ctx, key, record)
 		} else {
-			written, err = c.store.CompareAndSwap(ctx, key, raw, record)
+			written, err = c.store.kv.CompareAndSwap(ctx, key, raw, record)
 		}
 		if err != nil {
 			return nil, err
@@ -197,7 +194,7 @@ func (c *ClusterManifests) Current(ctx context.Context) (*ClusterManifest, error
 // carries, without checking its signature: Put uses it only to order writes.
 // An undecodable record is an error.
 func (c *ClusterManifests) storedVersion(ctx context.Context, key string) (raw []byte, version uint64, found bool, err error) {
-	raw, found, err = c.store.Get(ctx, key)
+	raw, found, err = c.store.kv.Get(ctx, key)
 	if err != nil || !found {
 		return nil, 0, false, err
 	}
@@ -217,7 +214,7 @@ func (c *ClusterManifests) storedVersion(ctx context.Context, key string) (raw [
 // ErrNoClusterManifest; a record that does not verify returns its raw bytes
 // and the verification error.
 func (c *ClusterManifests) stored(ctx context.Context, key string) ([]byte, *ClusterManifest, error) {
-	raw, found, err := c.store.Get(ctx, key)
+	raw, found, err := c.store.kv.Get(ctx, key)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -153,6 +153,21 @@ and the embedded stream `quicbaas.Query/ScanIndex` all answer with a
 not-implemented error. The embedded transport also serves the stream
 `quicbaas.Query/Query`.
 
+## REST replies of the KV routes
+
+- `PUT` and `POST /api/v1/kv/{type}/{key}` take a JSON body: an object with a
+  `value` field, or the value itself. A body that is not JSON is answered 400
+  with the reason, and nothing is stored.
+- `POST /api/v1/batch/put` answers `success` once every entity is stored, and
+  one item per entity with `id`, `entity_type` and `timestamp`. An item has no
+  `created` field: the store does not report whether the entity was new.
+- An item of `GET /api/v1/entities/{type}/` and `GET
+  /api/v1/query/{type}/{index}` has `id`, `entity_type` and `data`. Its
+  `timestamp`, the time of the last change, is absent where the store reports
+  no such time, which is the case for both routes today. `POST
+  /api/v1/query/range` builds its items the same way, but today answers with
+  the not-implemented error above and returns none.
+
 ## Related
 
 - [Data Services CLI](cli.md)

@@ -181,12 +181,16 @@ func TestFloorBuildProblems_NamesEachBrokenRecipe(t *testing.T) {
 }
 
 // openTofuBuildSteps are the steps of the toolchain image's OpenTofu build, in
-// their order: the pinned commit, checked, then the floors applied together,
-// the tool resolved again, and the release build's flags (#4663).
+// their order: the pinned commit, checked and tagged with its release, then the
+// floors applied together, the tool resolved again, and the release build's
+// flags. Without the tag Go stamps the binary v0.0.0, which the image scan
+// reports for every advisory OpenTofu ever fixed (#4663).
 var openTofuBuildSteps = []string{
 	`tofu_commit="$(pin OPENTOFU_COMMIT)"`,
 	`git fetch -q --depth 1 https://github.com/opentofu/opentofu.git "${tofu_commit}";`,
 	`[ "$(git rev-parse HEAD)" = "${tofu_commit}" ] || {`,
+	`[ "$(cat version/VERSION)" = "${tofu_version#v}" ] || {`,
+	`git tag "${tofu_version}";`,
 	floorLoop,
 	`go get $floors;`,
 	`go get ./cmd/tofu;`,
@@ -241,12 +245,14 @@ func TestToolchainImage_BuildsOpenTofuFromSource(t *testing.T) {
 func TestOpenTofuBuildProblems_NamesEachBrokenRecipe(t *testing.T) {
 	good := strings.Join(openTofuBuildSteps, " ")
 	for name, tc := range map[string]struct{ recipe, want string }{
-		"good":            {good, ""},
-		"release binary":  {good + " curl https://github.com/opentofu/opentofu/releases/download/v1/tofu.tar.gz", "release binary"},
-		"no commit check": {strings.Replace(good, openTofuBuildSteps[2], "", 1), "git rev-parse HEAD"},
-		"not again":       {strings.Replace(good, openTofuBuildSteps[5], "", 1), "go get ./cmd/tofu"},
-		"again too late":  {strings.Replace(good, openTofuBuildSteps[5], "", 1) + " " + openTofuBuildSteps[5], "go build"},
-		"no sum database": {good + " GOSUMDB=off", "GOSUMDB"},
+		"good":             {good, ""},
+		"release binary":   {good + " curl https://github.com/opentofu/opentofu/releases/download/v1/tofu.tar.gz", "release binary"},
+		"no commit check":  {strings.Replace(good, openTofuBuildSteps[2], "", 1), "git rev-parse HEAD"},
+		"no version check": {strings.Replace(good, openTofuBuildSteps[3], "", 1), "version/VERSION"},
+		"no release tag":   {strings.Replace(good, openTofuBuildSteps[4], "", 1), "git tag"},
+		"not again":        {strings.Replace(good, openTofuBuildSteps[7], "", 1), "go get ./cmd/tofu"},
+		"again too late":   {strings.Replace(good, openTofuBuildSteps[7], "", 1) + " " + openTofuBuildSteps[7], "go build"},
+		"no sum database":  {good + " GOSUMDB=off", "GOSUMDB"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := strings.Join(openTofuBuildProblems(tc.recipe), "\n")
