@@ -357,11 +357,12 @@ A spec names its target with `host_count` or with `hosts`, never both. Raising
 `host_count` when a host joins is the whole operator action. The destinations
 of a finding are ordered by host name.
 
-Admission divides a destination's measured room by the spec's `profile`. A
-spec without one uses the fleet's profile, which starts as
-`DefaultFleetJobProfile` (1 core and 2 GiB) and is recalibrated from measured
-nodes ([Admission](user.md#admission)). A spec's own profile is not
-recalibrated.
+Admission divides a destination's measured room by the spec's `profile`. For
+a spec without one, the default depends on the path. The placement sweep has
+its own `FleetAdmission` and always uses `DefaultFleetJobProfile` (1 core and
+2 GiB). The remote backend pool, which places spawns, has another instance: it
+starts from the same default and is recalibrated from measured nodes
+([Admission](user.md#admission)). A spec's own profile is not recalibrated.
 
 ### Credential custody
 
