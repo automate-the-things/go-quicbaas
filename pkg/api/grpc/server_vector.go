@@ -1687,7 +1687,10 @@ type clusterMemberLister interface {
 	ClusterMembers(ctx context.Context) (map[uint64]string, error)
 }
 
-// GetClusterStats returns cluster-wide vector database statistics.
+// GetClusterStats returns cluster-wide vector database statistics. The node
+// count is the number of the platform shard's replicas. The call fails when
+// they cannot be read: a count that could not be read is not reported as one.
+// A service that cannot list members (no qrdb client) reports one node.
 func (s *Server) GetClusterStats(ctx context.Context, req *pb.GetClusterStatsRequest) (*pb.GetClusterStatsResponse, error) {
 	if req == nil {
 		req = &pb.GetClusterStatsRequest{}
