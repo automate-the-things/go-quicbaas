@@ -87,16 +87,17 @@ Without `node_id` the node is standalone and the file has no `raft` block. With 
 | `node_id` | none | `raft.node_id` | This node's number, a key of `members` |
 | `deployment_id` | none | `raft.deployment_id` | One number for every node of the cluster; set with `node_id` |
 | `members` | `{}` | `raft.join_addresses`, and this node's entry as `raft.raft_address` | Raft address (`host:port`) of every member by node number |
-| `join` | `false` | `raft.join` | The node joins a running cluster instead of forming it with the other members |
+| `join` | `false` | `raft.join` | The node joins a running cluster instead of forming it with the other members; `members` then holds more than this node |
 | `member_identities` | `{}` | `raft.member_identities` | Identity of every member by node number, `spki:<sha256-hex>` of its Raft certificate's public key (`qrdbd node-identity --cert` prints it) |
-| `raft_tls_certificate_path` | none | `raft.tls_cert_file` | Path on the node of its Raft certificate |
-| `raft_tls_private_key_path` | none | `raft.tls_key_file` | Path on the node of that certificate's private key |
-| `raft_tls_ca_path` | none | `raft.tls_ca_file` | Path on the node of the CA of the members' Raft certificates |
+| `raft_tls_certificate_path` | none | `raft.tls_cert_file` | Path on the node of its Raft certificate; required when `members` holds more than one entry |
+| `raft_tls_private_key_path` | none | `raft.tls_key_file` | Path on the node of that certificate's private key; set with the certificate |
+| `raft_tls_ca_path` | none | `raft.tls_ca_file` | Path on the node of the CA of the members' Raft certificates; set with the certificate |
 
 Every node of a cluster gets the same `members` and `member_identities`: the module decides nothing about who founds the cluster.
-A plan refuses a `node_id` that is not a key of `members`, members without an identity each when there is more than one, and a Raft certificate, key and CA that are not set together.
+A plan refuses a `node_id` that is not a key of `members`, a member whose port is not from 1 to 65535, `join` without another member, and a Raft certificate, key and CA that are not set together.
+With more than one member it also refuses members without an identity each and a node without the Raft certificate, key and CA: the certificate the daemon would make itself has a key that the other members do not pin.
 The Raft private key is a path only. The module takes no key contents, so the key is never an input, an output or a part of the state; the host places it.
-The output `raft_ports` names the Raft listener (UDP) the other members must reach.
+The output `raft_ports` names the Raft listener (UDP) the other members must reach. It is empty unless `members` holds more than one entry, because a node without other members has no Raft listener.
 
 Three nodes:
 
