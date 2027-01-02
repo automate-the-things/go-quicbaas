@@ -505,7 +505,7 @@ func TestAppWrites_LegacyCopyChangesOwnerMeanwhile(t *testing.T) {
 					read = appKey("t1", sharedClientID) // an update reads the record only
 				}
 				hooked := &readHookKV{guardedStoreKV: guardedStore(t, kv), key: read, hook: func() {
-					putApp(t, kv, "t2", legacyAppKey(sharedClientID), &Application{ClientID: sharedClientID, TenantID: "t2"})
+					putSecretApp(t, kv, "t2", legacyAppKey(sharedClientID), sharedClientID)
 				}}
 				if err := write(NewBackendStorage(hooked)); err != nil {
 					t.Fatalf("write: %v", err)

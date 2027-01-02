@@ -34,12 +34,13 @@ func createSecretApp(t *testing.T, storage AppStorage, tenantID, clientID string
 	return plaintext
 }
 
-// putSecretApp stores a full application of tenantID under key, as an older
-// build did, and returns its secret.
+// putSecretApp stores a full application of tenantID under key and its index
+// entry, as an older build did, and returns its secret.
 func putSecretApp(t *testing.T, kv interfaces.KVStore, tenantID, key, clientID string) string {
 	t.Helper()
 	plaintext, digest := newSecret(t)
 	putApp(t, kv, tenantID, key, &Application{ClientID: clientID, TenantID: tenantID, ClientSecret: digest})
+	putRaw(t, kv, tenantID, appTenantKey(tenantID, clientID), []byte(clientID))
 	return plaintext
 }
 
@@ -78,9 +79,6 @@ func TestDeleteApp_RepeatStaysInItsTenant(t *testing.T) {
 	record := appKey("t2", sharedClientID)
 	for step, broken := range map[string]func(guardedStoreKV) interfaces.KVStore{
 		"record": func(kv guardedStoreKV) interfaces.KVStore { return &writeFaultKV{guardedStoreKV: kv, key: record} },
-		"index entry": func(kv guardedStoreKV) interfaces.KVStore {
-			return &deleteFaultKV{guardedStoreKV: kv, key: appTenantKey("t2", sharedClientID)}
-		},
 		"legacy value": func(kv guardedStoreKV) interfaces.KVStore {
 			return &deleteFaultKV{guardedStoreKV: kv, key: legacyAppKey(sharedClientID)}
 		},
@@ -299,7 +297,7 @@ func TestDeleteTenant_RotationMeanwhile(t *testing.T) {
 }
 
 // TestGetApp_FullCopyOfAnOlderBuild proves a full copy answers only while its
-// tenant has no record, and a deletion marker and an owner entry never do.
+// tenant has its index entry and no record, and a deletion marker and an owner entry never do.
 func TestGetApp_FullCopyOfAnOlderBuild(t *testing.T) {
 	const clientID = "portal-client"
 	ctx := context.Background()
@@ -313,6 +311,14 @@ func TestGetApp_FullCopyOfAnOlderBuild(t *testing.T) {
 	recorded := putSecretApp(t, kv, "t1", appKey("t1", clientID), clientID)
 	if !validByID(storage, clientID, recorded) || !validInTenant(t, storage, "t1", clientID, recorded) {
 		t.Error("the record does not authenticate beside a full copy")
+	}
+	requireNoAuth(t, storage, clientID, copied)
+
+	if err := kv.Delete(ctx, appKey("t1", clientID)); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if err := kv.Delete(ctx, appTenantKey("t1", clientID)); err != nil {
+		t.Fatalf("Delete: %v", err)
 	}
 	requireNoAuth(t, storage, clientID, copied)
 
@@ -417,7 +423,8 @@ func TestDeleteApp_TwoAtOnce(t *testing.T) {
 			storage := NewBackendStorage(kv)
 			createSecretApp(t, storage, "t1", clientID)
 			hooked := NewBackendStorage(&keyHookKV{guardedStoreKV: guardedStore(t, kv), key: key, before: func() {
-				if err := storage.DeleteApp(ctx, clientID); err != nil {
+				// At the last step the client ID alone names nobody any more.
+				if err := storage.DeleteAppByTenant(ctx, "t1", clientID); err != nil {
 					t.Errorf("the overtaking delete: %v", err)
 				}
 			}})

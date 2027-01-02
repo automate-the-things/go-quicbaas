@@ -15,6 +15,7 @@ package iam
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -91,8 +92,8 @@ func TestBackendStorage_GetAppServesTheScopedRecordOverTheLegacyCopy(t *testing.
 		t.Fatalf("ReplaceAppIf = (%v, %v), want true", ok, err)
 	}
 	legacy, err := storage.get(ctx, legacyAppKey(plainClientID))
-	if err != nil || string(legacy) != string(mustMarshalApp(t, plainApp("replaced"))) {
-		t.Fatalf("the legacy copy did not follow the replace: %s, %v", legacy, err)
+	if err != nil || !strings.Contains(string(legacy), `"owner_entry":true`) || strings.Contains(string(legacy), "written") {
+		t.Fatalf("the legacy key holds more than the owner entry: %s, %v", legacy, err)
 	}
 
 	if err := storage.put(ctx, legacyAppKey(plainClientID), mustMarshalApp(t, plainApp("stale"))); err != nil {

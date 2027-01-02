@@ -237,6 +237,7 @@ func TestBackendStorage_GetAppByTenant_RecordMustMatchTheRequest(t *testing.T) {
 			if err := kv.Put(context.Background(), tt.key, data); err != nil {
 				t.Fatalf("Put: %v", err)
 			}
+			putRaw(t, kv, tt.record.TenantID, appTenantKey(tt.record.TenantID, tt.record.ClientID), []byte(tt.record.ClientID))
 			storage := NewBackendStorage(kv)
 			app, err := storage.GetAppByTenant(context.Background(), "t2", clientID)
 			if tt.found != (err == nil) || (!tt.found && !dberrors.IsNotFound(err)) {
