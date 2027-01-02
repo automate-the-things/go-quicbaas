@@ -14,16 +14,27 @@
 package orchestration
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
 
-// KilledNodeAdmission is a two-node cluster over one ledger in which node A
-// admitted a turn and was killed mid-turn: the state
-// TestClearOrphanedTurnAdmission_KilledNodeIsClearedThroughTheCommand builds,
-// for tests that reach the command from outside this package.
+// KilledNodeAdmission is a surviving node over the store of a node whose
+// process admitted a turn and was ended by SIGKILL while it held the
+// admission, for tests that reach the orphaned-admission command from outside
+// this package.
 type KilledNodeAdmission struct {
 	// NodeB is the surviving node's agent service.
 	NodeB AgentService
@@ -43,34 +54,143 @@ const (
 	KilledNodeName    = "node-a"
 )
 
-// NewKilledNodeAdmission admits a real turn on node A and stops its renewal
-// without a release. Node B's clock reads a time at which the admission has
-// expired and node A's last presence beat has not.
-func NewKilledNodeAdmission(t *testing.T) *KilledNodeAdmission {
-	t.Helper()
-	ledger := NewConsumptionLedger(NewMemoryTaskKV())
-	nodeA := orphanNode(t, ledger, KilledNodeName)
-	nodeB := orphanNode(t, ledger, "node-b")
-	audit := &recordingAuditor{}
-	nodeB.SetStoreAuditor(audit)
-	ctx := ContextWithTenant(context.Background(), KilledNodeTenant)
+const (
+	// killedNodeDirEnv names the store directory TestKilledNodeHelperProcess
+	// opens in a child process of the test binary.
+	killedNodeDirEnv = "QUICBAAS_TEST_KILLED_NODE_DIR"
+	// killedNodeReady starts the line the child prints once it holds the
+	// admission; the admission's holder follows.
+	killedNodeReady = "admitted "
+	// killedNodePresenceTTL keeps node A present after its admission has
+	// expired, so a test sees the clear refused between the two.
+	killedNodePresenceTTL = time.Hour
+	// killedNodeStartTimeout bounds the wait for the child's line.
+	killedNodeStartTimeout = 2 * time.Minute
+)
 
-	pooledSession(nodeA, KilledNodeSession, KilledNodeTenant, "proj-1", KilledNodeAccount)
-	hold, err := nodeA.admitTurn(ctx, KilledNodeSession, KilledNodeTurn)
+// openNodeLedger opens the on-disk store in dir and returns the ledger a node
+// keeps in it, and the engine, which the caller closes. The store decides a
+// guarded create, without which the ledger admits no turn.
+func openNodeLedger(t *testing.T, dir string) (ConsumptionLedger, qrdbsdk.Storage) {
+	t.Helper()
+	engine, err := qrdbsdk.NewFileStorage(dir)
+	if err != nil {
+		t.Fatalf("open the node store: %v", err)
+	}
+	return NewConsumptionLedger(kvstore.NewEntityStore(engine)), engine
+}
+
+// TestKilledNodeHelperProcess is not a test of its own: run as a child
+// process with killedNodeDirEnv set, it is node A. It beats its presence,
+// admits a turn whose renewal runs, says so on standard output and waits to
+// be killed. It ends by itself only when its standard input closes, which is
+// the end of the parent.
+func TestKilledNodeHelperProcess(t *testing.T) {
+	dir := os.Getenv(killedNodeDirEnv)
+	if dir == "" {
+		t.Skip("helper process only")
+	}
+	ledger, _ := openNodeLedger(t, dir)
+	node := orphanNode(t, ledger, KilledNodeName)
+	node.leaseTTL = killedNodePresenceTTL
+	ctx := ContextWithTenant(context.Background(), KilledNodeTenant)
+	if err := node.beatNodePresence(ctx, time.Now().UTC()); err != nil {
+		t.Fatalf("node A presence: %v", err)
+	}
+	pooledSession(node, KilledNodeSession, KilledNodeTenant, "proj-1", KilledNodeAccount)
+	hold, err := node.admitTurn(ctx, KilledNodeSession, KilledNodeTurn)
 	if err != nil || hold == nil {
 		t.Fatalf("node A admit: hold %v err %v", hold, err)
 	}
-	hold.stopRenewal()
+	fmt.Println(killedNodeReady + heldAdmission(t, ledger, KilledNodeSession).Holder)
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	t.Fatal("node A was not killed")
+}
 
-	expired := time.Now().UTC().Add(time.Hour)
-	if err := nodeA.beatNodePresence(ctx, expired); err != nil {
-		t.Fatalf("node A presence: %v", err)
+// killNodeHoldingAdmission runs node A as a process over dir, kills it with
+// SIGKILL once it holds the admission, and returns the holder it named. It
+// returns only after the process is gone and the signal is what ended it.
+func killNodeHoldingAdmission(t *testing.T, dir string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), killedNodeStartTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestKilledNodeHelperProcess$")
+	cmd.Env = append(os.Environ(), killedNodeDirEnv+"="+dir)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatalf("node A stdin: %v", err)
+	}
+	defer stdin.Close()
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("node A stdout: %v", err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start node A: %v", err)
+	}
+
+	var holder string
+	var said []string
+	for lines := bufio.NewScanner(stdout); holder == "" && lines.Scan(); {
+		said = append(said, lines.Text())
+		if named, ok := strings.CutPrefix(lines.Text(), killedNodeReady); ok {
+			holder = named
+		}
+	}
+	if holder == "" {
+		_ = cmd.Process.Kill()
+		err := cmd.Wait()
+		t.Fatalf("node A ended without an admission: %v\nstdout: %s\nstderr: %s", err, strings.Join(said, "\n"), stderr.String())
+	}
+	if err := cmd.Process.Signal(syscall.SIGKILL); err != nil {
+		t.Fatalf("kill node A: %v", err)
+	}
+	err = cmd.Wait()
+	if ctx.Err() != nil {
+		t.Fatalf("node A was ended by the test's deadline: %v", ctx.Err())
+	}
+	status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus)
+	if !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
+		t.Fatalf("node A ended with %v (%v), want it ended by SIGKILL", cmd.ProcessState, err)
+	}
+	return holder
+}
+
+// NewKilledNodeAdmission kills node A's process while it holds the admission
+// of a real turn, and then opens its store as node B. Everything node A left
+// there it wrote itself. Node B's clock reads a time at which the admission
+// has expired and node A's last presence beat has not.
+func NewKilledNodeAdmission(t *testing.T) *KilledNodeAdmission {
+	t.Helper()
+	dir := t.TempDir()
+	holder := killNodeHoldingAdmission(t, dir)
+
+	ledger, engine := openNodeLedger(t, dir)
+	t.Cleanup(func() {
+		if err := engine.Close(); err != nil {
+			t.Errorf("close the node store: %v", err)
+		}
+	})
+	nodeB := orphanNode(t, ledger, "node-b")
+	audit := &recordingAuditor{}
+	nodeB.SetStoreAuditor(audit)
+
+	held := heldAdmission(t, ledger, KilledNodeSession)
+	if held.Holder != holder {
+		t.Fatalf("stored holder = %q, want %q, the process that was killed", held.Holder, holder)
+	}
+	presence, found, err := ledger.(*kvConsumptionLedger).ReadNodePresence(context.Background(), KilledNodeName)
+	if err != nil || !found {
+		t.Fatalf("read node A presence: found %v err %v", found, err)
+	}
+	expired := held.ExpiresAt.Add(time.Second)
+	if !presence.ExpiresAt.After(expired) {
+		t.Fatalf("node A is present until %v, want later than its admission's expiry %v", presence.ExpiresAt, held.ExpiresAt)
 	}
 	nodeB.orphanClock = func() time.Time { return expired }
-	return &KilledNodeAdmission{
-		NodeB: nodeB, nodeB: nodeB, audit: audit,
-		presentUntil: expired.Add(nodeA.nodePresenceTTL()),
-	}
+	return &KilledNodeAdmission{NodeB: nodeB, nodeB: nodeB, audit: audit, presentUntil: presence.ExpiresAt}
 }
 
 // ExpirePresence moves node B's clock past node A's last presence beat, so
