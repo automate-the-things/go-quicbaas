@@ -60,7 +60,9 @@
   internal-error body.
 - The SDK's REST object transport sends requests over https only (plain http
   only to a loopback host). The gRPC and MCP transports send put and delete
-  once and retry only reads.
+  once and retry only reads. Over MCP this rule and the redirect rule also hold
+  for a call that gives the full tool name (`quicbaas_object_put`), whatever
+  service it names, and its numbers keep their exact digits.
 - MCP `object_delete` refuses a `permanent` argument that is present and not
   `true`.
 - `QUICBAAS_OBJECT_STORAGE_ENABLED` turns object storage on by environment as

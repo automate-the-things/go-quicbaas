@@ -24,6 +24,7 @@ import (
 	"github.com/mark3labs/mcp-go/server/servertest"
 
 	osclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
+	osadmin "github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorageadmin"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
@@ -108,6 +109,42 @@ func TestRequest_ObjectReadsRetry(t *testing.T) {
 	}
 }
 
+// A call by full tool name keeps the object retry rule whatever service it
+// names: a put is sent once, a get is repeated. The admin and the object
+// transfer tools keep the configured retry policy in both forms.
+func TestRequest_FullObjectToolNameRetryRule(t *testing.T) {
+	for _, tc := range []struct {
+		tool, service, method string
+		want                  int32
+	}{
+		{"quicbaas_object_put", "quicbaas.Tools", "quicbaas_object_put", 1},
+		{"quicbaas_object_delete", "", "quicbaas_object_delete", 1},
+		{"quicbaas_object_get", "quicbaas.Tools", "quicbaas_object_get", 4},
+		{"quicbaas_object_admin_run_gc", "quicbaas.Tools", "quicbaas_object_admin_run_gc", 4},
+		{"quicbaas_object_admin_run_gc", "quicbaas.ObjectStorageAdmin", "RunGarbageCollection", 4},
+		{"quicbaas_object_transfer_fetch", "quicbaas.Tools", "quicbaas_object_transfer_fetch", 4},
+	} {
+		t.Run(tc.service+"/"+tc.method, func(t *testing.T) {
+			cfg, calls := newUnavailableObjectToolServer(t, tc.tool)
+			tr, err := New(cfg)
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			t.Cleanup(func() { _ = tr.Close() })
+			var req interface{} = map[string]interface{}{"key": "ns:a"}
+			if tc.method == "RunGarbageCollection" {
+				req = &osadmin.RunGarbageCollectionRequest{Backends: []string{"b1"}}
+			}
+			if _, err := tr.Request(context.Background(), tc.service, tc.method, req); err == nil {
+				t.Fatal("expected the unavailable error")
+			}
+			if got := calls.Load(); got != tc.want {
+				t.Errorf("%s called %d times, want %d", tc.tool, got, tc.want)
+			}
+		})
+	}
+}
+
 // A delete without Permanent is refused before the tool is called: the server
 // reads an absent permanent argument as leave to remove every copy.
 func TestRequest_ObjectNotPermanentDeleteKeepsObject(t *testing.T) {
@@ -162,8 +199,8 @@ func TestObjectStorageVerbs_AreClassified(t *testing.T) {
 		if !read && !sentOnce[method] {
 			t.Errorf("%s is in neither mcpObjectStorageReads nor the sent-once list", method)
 		}
-		if mutation := isMCPObjectStorageMutation("quicbaas.ObjectStorage", method); mutation != sentOnce[method] {
-			t.Errorf("isMCPObjectStorageMutation(%s) = %v, want %v", method, mutation, sentOnce[method])
+		if mutation := !mayRepeatMCPTool(ToolName("quicbaas.ObjectStorage", method)); mutation != sentOnce[method] {
+			t.Errorf("%s is sent once = %v, want %v", method, mutation, sentOnce[method])
 		}
 	}
 }

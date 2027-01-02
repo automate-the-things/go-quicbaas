@@ -264,8 +264,9 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	// Only an object read is retried (mcpObjectStorageReads); every other
 	// object verb is sent once: a retry after a lost reply could repeat a
 	// mutation the server already committed, overwriting or deleting a
-	// replacement written under the same key since.
-	if isMCPObjectStorageMutation(service, method) {
+	// replacement written under the same key since. The tool decides, so a
+	// call by full tool name is held to it whatever service it names.
+	if !mayRepeatMCPTool(t.mapToToolName(service, method)) {
 		return t.doRequest(ctx, service, method, req)
 	}
 	return t.requestWithRetry(ctx, service, method, req)
@@ -745,7 +746,8 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// Call the tool via JSON-RPC. Entity KV and object results carry uint64
 	// IDs, so their numbers keep their exact tokens.
 	call := t.callTool
-	if isMCPKVService(service) || isObjectStorage || (isOrchestrator && method == "GetJobStatus") {
+	isObjectTool := isMCPObjectTool(toolName)
+	if isMCPKVService(service) || isObjectTool || (isOrchestrator && method == "GetJobStatus") {
 		call = t.callToolExact
 	}
 	// An object tool call carries the object body and tenant in its
@@ -753,7 +755,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// hop it came from (pinHopRoundTripper), whether or not it carries a
 	// credential header.
 	callCtx := ctx
-	if isObjectStorage {
+	if isObjectTool {
 		callCtx = withObjectHopGuard(ctx)
 	}
 	result, err := call(callCtx, toolName, arguments)
