@@ -523,15 +523,7 @@ func (h *IAMHandler) RegisterSelfBegin(w http.ResponseWriter, r *http.Request) {
 
 	// Derive tenant ID (slug + collision suffix).
 	identityStore, _ := h.getIdentityStore(ctx)
-	tenantExists := func(ctx context.Context, id string) (bool, error) {
-		if identityStore == nil {
-			return false, nil
-		}
-		_, err := identityStore.GetTenant(ctx, id)
-		return err == nil, nil
-	}
-
-	tenantID, err := deriveTenantID(ctx, req.TenantName, tenantExists)
+	tenantID, err := deriveTenantID(ctx, req.TenantName, registrationTenantExists(identityStore))
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
@@ -569,14 +561,8 @@ func (h *IAMHandler) RegisterSelfBegin(w http.ResponseWriter, r *http.Request) {
 	// the registrant's account itself, so from here on an account with this
 	// email exists either way; this is the last point at which a
 	// pre-existing one can be told apart from the one this registration makes.
-	existing, lookupErr := identityStore.GetUserByEmail(ctx, tenantID, req.Email)
-	if lookupErr == nil && existing != nil {
-		h.server.handleServiceError(w, r, iam.ErrEmailAlreadyExists)
-		return
-	}
-	// coded-sentinel-ok: any not-found here means the new tenant has no users yet, so the email is free
-	if lookupErr != nil && !dberrors.IsNotFound(lookupErr) && !errors.Is(lookupErr, iam.ErrTenantNotFound) {
-		h.server.handleServiceError(w, r, lookupErr)
+	if err := registrationEmailFree(ctx, identityStore, tenantID, req.Email); err != nil {
+		h.server.handleServiceError(w, r, err)
 		return
 	}
 	tenantMgr, err := h.getTenantManager(ctx)
@@ -630,7 +616,9 @@ func (h *IAMHandler) RegisterSelfBegin(w http.ResponseWriter, r *http.Request) {
 		h.server.handleServiceError(w, r, err)
 		return
 	}
-	options, err := mgr.BeginInviteRegistration(ctx, tenantID, req.Email)
+	// The tenant that was created, which is not the derived one when the
+	// engine had retired that ID.
+	options, err := mgr.BeginInviteRegistration(ctx, sess.tenantID, req.Email)
 	if err != nil {
 		h.discardRegistration(ctx, sess)
 		h.server.handleServiceError(w, r, err)
@@ -1315,25 +1303,17 @@ const selfRegistrationSessionTTL = 5 * time.Minute
 
 // provisionRegistration creates the registrant's tenant and their PENDING
 // account, the one the ceremony then enrols, and records the account id on
-// the session. The account is pending whatever the gates say: the ceremony
+// the session. The session's tenant ID is the one that was created, which
+// createRegistrationTenant may have changed. The account is pending whatever
+// the gates say: the ceremony
 // enrols only a pending account, and finish activates it when no gate holds
 // it. The handle is DERIVED, not the email address — a username may not
-// contain "@" (iam.validateUsername). A failure leaves nothing behind.
+// contain "@" (iam.validateUsername). A failure after the tenant is created
+// discards the tenant and the account. A failed creation may keep its
+// unfinished record for a retry, so the sweeper discards it at the session's
+// expiry.
 func (h *IAMHandler) provisionRegistration(ctx context.Context, tenants iam.TenantManager, store *iam.IdentityStore, sess *registrationSession, defaultRole string) error {
-	// The accepted isolation mode reaches the engine as its isolation type,
-	// and is recorded in the attributes too. The tenant carries
-	// the broker's record of the unfinished registration, so a restart that
-	// loses the session still finds the tenant to discard at its expiry.
-	sess.registrationID = newRegistrationClaimHolder()
-	if _, err := tenants.CreateTenant(ctx, iam.CreateTenantOptions{
-		ID:            sess.tenantID,
-		Name:          sess.tenantName,
-		IsolationType: selfRegistrationIsolationType(sess.isolationMode),
-		Settings: &iam.TenantSettings{
-			DisplayName: sess.tenantName,
-		},
-		SelfRegistration: &iam.TenantSelfRegistration{Expires: sess.expiresAt, ID: sess.registrationID},
-	}); err != nil {
+	if err := h.createRegistrationTenant(ctx, tenants, store, sess); err != nil {
 		return err
 	}
 
@@ -1385,6 +1365,126 @@ func (h *IAMHandler) provisionRegistration(ctx context.Context, tenants iam.Tena
 	return nil
 }
 
+// selfRegistrationNamedCreates bounds the tenant creates of one registration
+// whose IDs are made from the tenant's name. One with a random ID follows.
+const selfRegistrationNamedCreates = 10
+
+// createRegistrationTenant creates the session's tenant. The engine never
+// makes a tenant under the ID of a deleted one again, and only its create
+// tells, so a retired ID moves the session to the next free ID made from the
+// tenant's name. An account that the next ID already holds for the email is
+// refused before the create, as RegisterSelfBegin does for the first ID.
+func (h *IAMHandler) createRegistrationTenant(ctx context.Context, tenants iam.TenantManager, store *iam.IdentityStore, sess *registrationSession) error {
+	tried := map[string]bool{}
+	exists := registrationTenantExists(store)
+	taken := func(ctx context.Context, id string) (bool, error) {
+		if tried[id] || isReservedTenantID(id) {
+			return true, nil
+		}
+		return exists(ctx, id)
+	}
+	for creates := 1; ; creates++ {
+		err := h.tryRegistrationTenant(ctx, tenants, sess)
+		var retired *qrdbsdk.TenantDeletedError
+		if !errors.As(err, &retired) || creates > selfRegistrationNamedCreates {
+			return err
+		}
+		tried[sess.tenantID] = true
+		next := uuid.New().String()
+		if creates < selfRegistrationNamedCreates {
+			if next, err = deriveTenantID(ctx, sess.tenantName, taken); err != nil {
+				return err
+			}
+		}
+		if err := registrationEmailFree(ctx, store, next, sess.email); err != nil {
+			return err
+		}
+		sess.tenantID = next
+	}
+}
+
+// tryRegistrationTenant sends one create of the session's tenant, under a
+// registration ID of its own. A failed creation may keep its unfinished record
+// for a retry, so the sweeper discards it at the session's expiry.
+func (h *IAMHandler) tryRegistrationTenant(ctx context.Context, tenants iam.TenantManager, sess *registrationSession) error {
+	// The accepted isolation mode reaches the engine as its isolation type,
+	// and is recorded in the attributes too. The tenant carries
+	// the broker's record of the unfinished registration, so a restart that
+	// loses the session still finds the tenant to discard at its expiry.
+	sess.registrationID = newRegistrationClaimHolder()
+	_, err := tenants.CreateTenant(ctx, iam.CreateTenantOptions{
+		ID:            sess.tenantID,
+		Name:          sess.tenantName,
+		IsolationType: selfRegistrationIsolationType(sess.isolationMode),
+		Settings: &iam.TenantSettings{
+			DisplayName: sess.tenantName,
+		},
+		SelfRegistration: &iam.TenantSelfRegistration{Expires: sess.expiresAt, ID: sess.registrationID},
+	})
+	if err != nil && h.server.registrationSweeper != nil {
+		// The client may have gone, and the record is there all the same.
+		detached := context.WithoutCancel(ctx)
+		sweeper, wait := h.server.registrationSweeper, time.Until(sess.expiresAt)
+		remains, readErr := registrationRecordRemains(detached, tenants, sess.tenantID, sess.registrationID)
+		switch {
+		case readErr != nil:
+			sweeper.recheck(detached, sess.tenantID, sess.registrationID, wait)
+		case remains:
+			sweeper.arm(detached, sess.tenantID, wait)
+		}
+	}
+	return err
+}
+
+// registrationRecordRemains reports whether the stored record of tenantID is
+// the one that registration registrationID left. The error of a failed create
+// does not tell: a create that lost an answer keeps its record whatever the
+// engine answered later. A record of another registration or an operator keeps
+// its own time. An error means that the record could not be read.
+func registrationRecordRemains(ctx context.Context, tenants iam.TenantManager, tenantID, registrationID string) (bool, error) {
+	record, err := iam.TenantRecord(ctx, tenants, tenantID)
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return isRegistrationRecord(record, registrationID), nil
+}
+
+// isRegistrationRecord reports whether record carries the unfinished
+// registration registrationID.
+func isRegistrationRecord(record *iam.Tenant, registrationID string) bool {
+	return record != nil && record.SelfRegistration != nil && record.SelfRegistration.ID == registrationID
+}
+
+// registrationTenantExists returns the probe deriveTenantID asks whether an ID
+// is taken, by a finished tenant or an unfinished one.
+func registrationTenantExists(store *iam.IdentityStore) func(ctx context.Context, id string) (bool, error) {
+	return func(ctx context.Context, id string) (bool, error) {
+		if store == nil {
+			return false, nil
+		}
+		_, err := store.GetTenant(ctx, id)
+		var unfinished *iam.TenantUnfinishedError
+		return err == nil || errors.As(err, &unfinished), nil
+	}
+}
+
+// registrationEmailFree returns an error when tenantID already holds an
+// account for email, or when that cannot be read.
+func registrationEmailFree(ctx context.Context, store *iam.IdentityStore, tenantID, email string) error {
+	existing, err := store.GetUserByEmail(ctx, tenantID, email)
+	if err == nil && existing != nil {
+		return iam.ErrEmailAlreadyExists
+	}
+	// coded-sentinel-ok: any not-found here means the new tenant has no users yet, so the email is free
+	if err != nil && !dberrors.IsNotFound(err) && !errors.Is(err, iam.ErrTenantNotFound) {
+		return err
+	}
+	return nil
+}
+
 // discardRegistration removes what provisionRegistration created — the
 // account, then the tenant — so a registration that does not complete leaves
 // no orphan behind to block a retry. It runs on a context detached from the
@@ -1420,7 +1520,7 @@ func (h *IAMHandler) discardRegistrationTenant(ctx context.Context, tenants iam.
 		return removeRegistration(ctx, nil, store, sess, iam.SelfRegistrationFence{})
 	}
 	ctx = context.WithoutCancel(ctx)
-	tenant, err := tenants.GetTenant(ctx, sess.tenantID)
+	tenant, err := iam.TenantRecord(ctx, tenants, sess.tenantID)
 	if err != nil {
 		if dberrors.IsNotFound(err) {
 			return nil

@@ -275,6 +275,8 @@ func TestReconcileTenantBuiltInRoles_VisitsEveryTenantIncludingTheControlPlane(t
 		{ID: "acme"},
 		// Duplicates of the control plane must not produce a second visit.
 		{ID: qrdbsdk.SystemTenantID},
+		// An unfinished creation seeds its own roles when it is resumed.
+		{ID: "unfinished", Provisioning: &iam.TenantProvisioning{Attempt: "one"}},
 		// Malformed entries must not produce an empty-tenant call.
 		{ID: ""},
 		nil,

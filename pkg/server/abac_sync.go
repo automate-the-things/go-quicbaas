@@ -16,6 +16,8 @@ package server
 import (
 	"context"
 	"errors"
+	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -37,6 +39,10 @@ type qrdbABACSync struct {
 	server        *Server
 	tenantManager iam.TenantManager
 	storage       iam.PolicyStorage
+	// enforced are the converted policies that the last successful load
+	// enforced for each tenant, and no stand-in. The server's abacPolicyMu
+	// guards it.
+	enforced map[string][]*qrdbsdk.ABACPolicy
 }
 
 // newQRDBABACSync builds the ABACSync the composed PolicyEngine drives.
@@ -53,7 +59,11 @@ var _ iam.ABACSync = (*qrdbABACSync)(nil)
 // all-or-nothing on the qrdb side: an invalid policy set is rejected and
 // leaves the previously active set fully in force. A tenant whose barrier is
 // sealed does not fail the reload: its unreadable policies are replaced by
-// sealedTenantDenyPolicy until it is unsealed.
+// sealedTenantDenyPolicy until it is unsealed. Neither does a tenant whose
+// DELETE has started: its stored policies hold until it is gone, and when they
+// cannot be loaded, those that the last load enforced for it, or a stand-in
+// (deletingTenantPolicies.standIn). One deleting tenant's policies never
+// change what holds in another.
 func (a *qrdbABACSync) Sync(ctx context.Context) error {
 	node := a.server.getQRDBNode()
 	if node == nil {
@@ -67,7 +77,7 @@ func (a *qrdbABACSync) Sync(ctx context.Context) error {
 		return nil
 	}
 
-	policies, sealed, err := a.allPolicies(ctx)
+	live, sealed, deleting, err := a.allPolicies(ctx)
 	if err != nil {
 		return err
 	}
@@ -76,28 +86,184 @@ func (a *qrdbABACSync) Sync(ctx context.Context) error {
 	if a.server.logger != nil {
 		logger = a.server.logger
 	}
-	converted, err := policiesToABAC(policies, logger)
-	if err != nil {
-		return err
+	load := &abacLoad{reload: reloader.Reload, logger: logger, own: make(map[string][]*qrdbsdk.ABACPolicy, len(live)+len(deleting))}
+	for _, t := range live {
+		converted, err := policiesToABAC(t.policies, logger)
+		if err != nil {
+			return err
+		}
+		load.own[t.tenantID] = converted
+		load.others = append(load.others, converted...)
 	}
 	for _, tenantID := range sealed {
 		if logger != nil {
 			logger.Warnf("abac sync: tenant %q is sealed, its stored policies are not loaded: every request in it except its barrier's is denied until it is unsealed", tenantID)
 		}
-		converted = append(converted, sealedTenantDenyPolicy(tenantID))
+		load.others = append(load.others, sealedTenantDenyPolicy(tenantID))
+	}
+	for i := range deleting {
+		d := &deleting[i]
+		d.emptied = a.tenantEmptied(ctx, d.tenantID, logger)
+		if d.err == nil {
+			d.converted, d.err = policiesToABAC(d.policies, logger)
+		}
 	}
 
 	// The live set and its attribution are published together: a PEP
 	// decision and its attribution (AuthorizeAttributed) hold the read lock,
-	// so neither sees one set's decision with another set's attribution.
-	attribution := newABACAllowAttribution(converted)
+	// so neither sees one set's decision with another set's attribution, nor
+	// a set that is loaded only to try a deleting tenant's policies.
 	a.server.abacPolicyMu.Lock()
 	defer a.server.abacPolicyMu.Unlock()
-	if err := reloader.Reload(converted); err != nil {
+	for i := range deleting {
+		load.deleting = append(load.deleting, deleting[i].choices(a.enforced))
+	}
+	set, err := load.run()
+	if err != nil {
 		return err
 	}
-	a.server.abacAllowAttribution.Store(attribution)
+	a.server.abacAllowAttribution.Store(newABACAllowAttribution(set))
+	a.enforced = load.own
 	return nil
+}
+
+// tenantEmptied reports whether the DELETE of tenantID has emptied the
+// tenant's own store. What cannot be read counts as not emptied, which denies
+// more.
+func (a *qrdbABACSync) tenantEmptied(ctx context.Context, tenantID string, logger iamStorageLogger) bool {
+	reader, ok := a.tenantManager.(iam.TenantEmptiedReader)
+	if !ok {
+		return false
+	}
+	emptied, err := reader.TenantEmptied(tenantctx.WithSystem(ctx), tenantID)
+	if err != nil {
+		if logger != nil {
+			logger.Warnf("abac sync: cannot read how far the deletion of tenant %q is, its store counts as not emptied: %v", tenantID, err)
+		}
+		return false
+	}
+	return emptied
+}
+
+// abacChoice is one set of policies that can hold in a deleting tenant.
+type abacChoice struct {
+	policies []*qrdbsdk.ABACPolicy
+	// standIn is set when they are not the tenant's own.
+	standIn bool
+}
+
+// abacTenantChoices are the choices for one deleting tenant, the best first.
+type abacTenantChoices struct {
+	tenantID string
+	choices  []abacChoice
+}
+
+// choices returns what can hold in the deleting tenant: its stored policies,
+// those that the last load enforced, and the stand-in.
+func (d *deletingTenantPolicies) choices(enforced map[string][]*qrdbsdk.ABACPolicy) abacTenantChoices {
+	c := abacTenantChoices{tenantID: d.tenantID}
+	if d.err == nil {
+		c.choices = append(c.choices, abacChoice{policies: d.converted})
+	}
+	// An entry without a policy is a tenant that is known to have had none.
+	if last, ok := enforced[d.tenantID]; ok {
+		c.choices = append(c.choices, abacChoice{policies: last})
+	}
+	c.choices = append(c.choices, abacChoice{policies: []*qrdbsdk.ABACPolicy{d.standIn()}, standIn: true})
+	return c
+}
+
+// standIn returns the policy for a deleting tenant of which no policies can be
+// loaded and none are remembered. Nothing of an emptied tenant is left to
+// protect, and its DELETE must be repeatable. Any other may hold denies.
+func (d *deletingTenantPolicies) standIn() *qrdbsdk.ABACPolicy {
+	switch {
+	case d.emptied:
+		return deletingTenantDenyPolicy(d.tenantID)
+	case abacTenantSealed(d.err):
+		return sealedTenantDenyPolicy(d.tenantID)
+	}
+	return unloadedTenantDenyPolicy(d.tenantID)
+}
+
+// abacLoad is one load of the policy set. The caller holds abacPolicyMu. A
+// refused reload leaves the set in force that was there before it.
+type abacLoad struct {
+	reload func([]*qrdbsdk.ABACPolicy) error
+	logger iamStorageLogger
+	// others are the policies of every tenant that is not being deleted.
+	others   []*qrdbsdk.ABACPolicy
+	deleting []abacTenantChoices
+	// own are the tenants' own policies that the load enforced.
+	own map[string][]*qrdbsdk.ABACPolicy
+}
+
+// run loads the set and returns what is in force. First every deleting tenant
+// gets its best choice. When the engine refuses that set, each of them is
+// denied everything, and gets the best choice that the engine takes, one
+// tenant after the other. When the engine refuses the set with the denies too,
+// the fault is not in a deleting tenant: run fails, and nothing has changed.
+func (l *abacLoad) run() ([]*qrdbsdk.ABACPolicy, error) {
+	chosen := make([]abacChoice, len(l.deleting))
+	for i, d := range l.deleting {
+		chosen[i] = d.choices[0]
+	}
+	set := l.set(chosen)
+	if err := l.reload(set); err != nil {
+		if len(l.deleting) == 0 {
+			return nil, err
+		}
+		if l.logger != nil {
+			l.logger.Warnf("abac sync: the policy set was refused, the policies of the tenants being deleted are tried one tenant at a time: %v", err)
+		}
+		for i, d := range l.deleting {
+			chosen[i] = abacChoice{policies: []*qrdbsdk.ABACPolicy{unloadedTenantDenyPolicy(d.tenantID)}, standIn: true}
+		}
+		set = l.set(chosen)
+		if err := l.reload(set); err != nil {
+			return nil, err
+		}
+		for i := range l.deleting {
+			set = l.decide(chosen, i, set)
+		}
+	}
+	for i, d := range l.deleting {
+		if !chosen[i].standIn {
+			l.own[d.tenantID] = chosen[i].policies
+		} else if l.logger != nil {
+			l.logger.Warnf("abac sync: tenant %q is being deleted and its stored policies are not loaded: the policy %q stands in for them", d.tenantID, chosen[i].policies[0].Metadata.Name)
+		}
+	}
+	return set, nil
+}
+
+// decide gives the deleting tenant i the first of its choices that loads, and
+// returns the set that is then in force. When none loads, inForce stays, which
+// denies everything in the tenant.
+func (l *abacLoad) decide(chosen []abacChoice, i int, inForce []*qrdbsdk.ABACPolicy) []*qrdbsdk.ABACPolicy {
+	denied := chosen[i]
+	for _, choice := range l.deleting[i].choices {
+		chosen[i] = choice
+		set := l.set(chosen)
+		err := l.reload(set)
+		if err == nil {
+			return set
+		}
+		if l.logger != nil {
+			l.logger.Warnf("abac sync: policies of tenant %q, which is being deleted, were refused: %v", l.deleting[i].tenantID, err)
+		}
+	}
+	chosen[i] = denied
+	return inForce
+}
+
+// set is the whole policy set with the chosen policies of the deleting tenants.
+func (l *abacLoad) set(chosen []abacChoice) []*qrdbsdk.ABACPolicy {
+	set := slices.Clone(l.others)
+	for _, c := range chosen {
+		set = append(set, c.policies...)
+	}
+	return set
 }
 
 // policiesToABAC converts the stored policies for qrdb's ABAC engine. A
@@ -169,19 +335,31 @@ func flaggedRecordDenyPolicy(p *iam.Policy) *qrdbsdk.ABACPolicy {
 //
 // A tenant whose barrier is sealed cannot be listed; it is returned in sealed
 // instead of failing the scan, so one sealed tenant does not stop every other
-// tenant's reload. The system tenant is never skipped: its policies apply to
+// tenant's reload. A tenant whose creation has not finished is skipped: nobody
+// can use it. A tenant whose DELETE has started is returned in deleting, with
+// its policies or why they could not be read, since its removal may have taken
+// its store already. The system tenant is never skipped: its policies apply to
 // every tenant, so a failure to read them still fails the scan.
-func (a *qrdbABACSync) allPolicies(ctx context.Context) (all []*iam.Policy, sealed []string, err error) {
+func (a *qrdbABACSync) allPolicies(ctx context.Context) (live []tenantPolicies, sealed []string, deleting []deletingTenantPolicies, err error) {
 	tenantIDs := map[string]struct{}{qrdbsdk.SystemTenantID: {}}
 
 	sysCtx := tenantctx.WithSystem(ctx)
 	if a.tenantManager != nil {
 		tenants, err := a.tenantManager.ListTenants(sysCtx, iam.ListOptions{})
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		for _, t := range tenants {
 			tenantIDs[t.ID] = struct{}{}
+			if t.Provisioning == nil || t.ID == qrdbsdk.SystemTenantID {
+				continue
+			}
+			delete(tenantIDs, t.ID)
+			if t.Provisioning.State == iam.TenantProvisioningDeleting {
+				d := deletingTenantPolicies{tenantPolicies: tenantPolicies{tenantID: t.ID}}
+				d.policies, d.err = a.storage.ListPolicies(tenantctx.WithTenant(ctx, t.ID), t.ID, iam.ListOptions{})
+				deleting = append(deleting, d)
+			}
 		}
 	}
 
@@ -192,12 +370,29 @@ func (a *qrdbABACSync) allPolicies(ctx context.Context) (all []*iam.Policy, seal
 				sealed = append(sealed, tenantID)
 				continue
 			}
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		all = append(all, policies...)
+		live = append(live, tenantPolicies{tenantID: tenantID, policies: policies})
 	}
 	sort.Strings(sealed)
-	return all, sealed, nil
+	return live, sealed, deleting, nil
+}
+
+// tenantPolicies are the stored policies of a tenant.
+type tenantPolicies struct {
+	tenantID string
+	policies []*iam.Policy
+}
+
+// deletingTenantPolicies are the stored policies of a tenant whose DELETE has
+// started, and converted, or err, which says why they could not be read or
+// converted.
+type deletingTenantPolicies struct {
+	tenantPolicies
+	converted []*qrdbsdk.ABACPolicy
+	err       error
+	// emptied is set once the DELETE has emptied the tenant's own store.
+	emptied bool
 }
 
 // abacTenantSealed reports whether err says a tenant's own store cannot be
@@ -245,6 +440,82 @@ func sealedTenantDenyPolicy(tenantID string) *qrdbsdk.ABACPolicy {
 			}},
 		},
 	}
+}
+
+const (
+	// deletingTenantDenyPolicyName names the policy that stands in for the
+	// policies of a tenant being deleted when they cannot be loaded.
+	deletingTenantDenyPolicyName = "tenant-deleting"
+	// deletingTenantDenyRule names its rule for every resource but the
+	// tenant barrier and the one the tenant DELETE route asks.
+	deletingTenantDenyRule = "tenant-deleting-policies-not-loaded"
+	// deletingTenantActionsDenyRule names its rule for the other actions on
+	// the resource that the tenant DELETE route asks.
+	deletingTenantActionsDenyRule = "tenant-deleting-only-delete"
+	// tenantDeleteResource and tenantDeleteAction are the permission that
+	// the tenant DELETE route asks.
+	tenantDeleteResource = "tenants"
+	tenantDeleteAction   = "delete"
+)
+
+const (
+	// unloadedTenantDenyPolicyName names the policy that stands in for a
+	// deleting tenant's policies when nothing is known about them.
+	unloadedTenantDenyPolicyName = "tenant-policies-unknown"
+	// unloadedTenantDenyRule names its one rule.
+	unloadedTenantDenyRule = "tenant-policies-unknown-all-denied"
+)
+
+// unloadedTenantDenyPolicy denies every request in the tenant, without any
+// exemption: its unknown policies may deny whatever an exemption would open.
+func unloadedTenantDenyPolicy(tenantID string) *qrdbsdk.ABACPolicy {
+	p := sealedTenantDenyPolicy(tenantID)
+	p.Metadata.Name = unloadedTenantDenyPolicyName
+	p.Spec.Rules[0].Name = unloadedTenantDenyRule
+	p.Spec.Rules[0].Unless = nil
+	return p
+}
+
+// deletingTenantDenyPolicy returns the policy that stands in for the stored
+// policies of a tenant whose DELETE has emptied its store, when they cannot be
+// loaded. It denies every request in that tenant except those on its barrier
+// and the tenant DELETE's permission, which stay decided by the platform-wide
+// policies and RBAC, so that the DELETE can be repeated until the tenant is
+// gone.
+func deletingTenantDenyPolicy(tenantID string) *qrdbsdk.ABACPolicy {
+	p := sealedTenantDenyPolicy(tenantID)
+	p.Metadata.Name = deletingTenantDenyPolicyName
+	rule := &p.Spec.Rules[0]
+	rule.Name = deletingTenantDenyRule
+	// One true condition is enough to exempt a request.
+	rule.Unless = append(rule.Unless, qrdbsdk.ABACCondition{Expression: "resource == '" + tenantDeleteResource + "'"})
+	p.Spec.Rules = append(p.Spec.Rules, qrdbsdk.ABACRule{
+		Name:      deletingTenantActionsDenyRule,
+		Effect:    qrdbsdk.ABACEffectDeny,
+		Actions:   actionsExcept(tenantDeleteAction),
+		Resources: []string{tenantDeleteResource},
+	})
+	return p
+}
+
+// actionsExcept returns rule actions that match every action but the given
+// one. A condition cannot read the action, and a rule's actions match only
+// whole or by prefix ("read*"), so the list holds each shorter beginning of the
+// action, each beginning that departs from it, and each longer action.
+func actionsExcept(action string) []string {
+	var actions []string
+	for i := 0; i <= len(action); i++ {
+		if i < len(action) {
+			actions = append(actions, action[:i])
+		}
+		for b := 0; b <= math.MaxUint8; b++ {
+			if i < len(action) && action[i] == byte(b) {
+				continue
+			}
+			actions = append(actions, action[:i]+string([]byte{byte(b)})+"*")
+		}
+	}
+	return actions
 }
 
 // resyncABACOnTenantUnseal reloads the live policy set each time a tenant's

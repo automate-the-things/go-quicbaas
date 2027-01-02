@@ -209,3 +209,25 @@ func TestIAMList_REST_RejectsBadToken(t *testing.T) {
 		})
 	}
 }
+
+// TestIAMTenantList_REST_KeepsTheProvisioningState covers an unfinished tenant
+// in the server's reply: its state reaches the client, and a finished tenant
+// has none.
+func TestIAMTenantList_REST_KeepsTheProvisioningState(t *testing.T) {
+	rec := newIAMRecorder(t)
+	rec.respBody = `{"tenants":[{"id":"t1","provisioning":{"state":"rolling-back"}},{"id":"t2"}]}`
+
+	resp, err := iam.NewTenantClient(newTestTransport(t, rec.server)).List(context.Background(), &iam.ListTenantsRequest{})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(resp.Tenants) != 2 {
+		t.Fatalf("listed %d tenants, want 2", len(resp.Tenants))
+	}
+	if got := resp.Tenants[0].Provisioning; got == nil || got.State != iam.TenantProvisioningRollingBack {
+		t.Errorf("provisioning of t1 = %+v, want state %q", got, iam.TenantProvisioningRollingBack)
+	}
+	if got := resp.Tenants[1].Provisioning; got != nil {
+		t.Errorf("provisioning of t2 = %+v, want nil", got)
+	}
+}

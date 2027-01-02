@@ -136,15 +136,24 @@ func (m *MemoryStorage) CreateTenant(ctx context.Context, tenant *Tenant) error 
 	// caller cannot change the stored registration claim outside the lock.
 	m.tenants[tenant.ID] = copySelfRegTenant(tenant)
 
-	// Initialize BaaS-layer IAM quotas (0 means unlimited).
-	// Engine-level quotas (users, roles, storage) are owned by qrdb TenantServicer.
-	quota := &TenantQuota{
+	// A creation that does not own its engine tenant yet may still find that
+	// the ID is someone else's. Its quota is made when the record says that it
+	// owns it (swapSelfRegistration), so taking the record back is enough.
+	if !ownsNoContents(tenant) {
+		m.tenantQuotas[tenant.ID] = initialQuota(tenant)
+	}
+
+	return nil
+}
+
+// initialQuota is the BaaS-layer IAM quota of a new tenant (0 means
+// unlimited). Engine-level quotas (users, roles, storage) are owned by qrdb
+// TenantServicer.
+func initialQuota(tenant *Tenant) *TenantQuota {
+	return &TenantQuota{
 		MaxPolicies: int64(tenant.Quotas.MaxPolicies),
 		MaxApps:     int64(tenant.Quotas.MaxApps),
 	}
-	m.tenantQuotas[tenant.ID] = quota
-
-	return nil
 }
 
 func (m *MemoryStorage) GetTenant(ctx context.Context, id string) (*Tenant, error) {
@@ -173,7 +182,10 @@ func (m *MemoryStorage) UpdateTenant(ctx context.Context, tenant *Tenant) error 
 	// Claim/Finish/DiscardSelfRegistration writers change it, so a caller's
 	// stale read copy can never undo a committed finish or discard.
 	t := *tenant
-	t.SelfRegistration = copySelfRegTenant(cur).SelfRegistration
+	// Provisioning is CreateTenant's in the same way.
+	stored := copySelfRegTenant(cur)
+	t.SelfRegistration = stored.SelfRegistration
+	t.Provisioning = stored.Provisioning
 	t.Updated = time.Now()
 	m.tenants[tenant.ID] = &t
 
@@ -192,7 +204,9 @@ func (m *MemoryStorage) ModifyTenant(ctx context.Context, id string, change func
 	}
 	next := copySelfRegTenant(cur)
 	change(next)
-	next.SelfRegistration = copySelfRegTenant(cur).SelfRegistration
+	stored := copySelfRegTenant(cur)
+	next.SelfRegistration = stored.SelfRegistration
+	next.Provisioning = stored.Provisioning // CreateTenant's, in the same way
 	m.tenants[id] = next
 
 	return copySelfRegTenant(next), nil
@@ -206,6 +220,39 @@ func (m *MemoryStorage) DeleteTenant(ctx context.Context, id string) error {
 		return NewTenantNotFoundError(id)
 	}
 
+	m.cascadeTenantLocked(id)
+	delete(m.tenants, id)
+
+	return nil
+}
+
+// cascadeTenant removes what this storage holds of tenant id, all but the
+// tenant record, while check accepts that record. Both run under the storage
+// lock. A tenant has no store of its own here, so everything goes with the
+// catalog's part.
+func (m *MemoryStorage) cascadeTenant(ctx context.Context, id string, part cascadePart, check func(*Tenant) error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if check != nil {
+		cur, exists := m.tenants[id]
+		if !exists {
+			return NewTenantNotFoundError(id)
+		}
+		if err := check(copySelfRegTenant(cur)); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if part == cascadeCatalog {
+		m.cascadeTenantLocked(id)
+	}
+	return nil
+}
+
+// cascadeTenantLocked is cascadeTenant for a caller that holds m.mu.
+func (m *MemoryStorage) cascadeTenantLocked(id string) {
 	prefix := id + ":"
 
 	// Cascade delete users
@@ -239,11 +286,8 @@ func (m *MemoryStorage) DeleteTenant(ctx context.Context, id string) error {
 		}
 	}
 
-	delete(m.tenants, id)
 	delete(m.tenantSettings, id)
 	delete(m.tenantQuotas, id)
-
-	return nil
 }
 
 func (m *MemoryStorage) ListTenants(ctx context.Context, opts ListOptions) ([]*Tenant, error) {

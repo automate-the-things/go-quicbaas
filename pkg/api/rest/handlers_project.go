@@ -24,6 +24,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -856,6 +857,7 @@ func handleProjectError(w http.ResponseWriter, r *http.Request, err error) {
 	var bound *service.ProjectBoundError
 	var deleting *service.ProjectDeleteInProgressError
 	var binding *sdlc.BindInProgressError
+	var unfinished *iam.TenantUnfinishedError
 	var writerRefused *writerclass.RefusedError
 	var invalid *service.ProjectInvalidError
 	var accessDenied *service.ProjectAccessDeniedError
@@ -877,6 +879,9 @@ func handleProjectError(w http.ResponseWriter, r *http.Request, err error) {
 		RespondError(w, r, http.StatusConflict, err)
 	case errors.As(err, &binding):
 		// Another bind or unbind of the project is in flight: retry once it settles.
+		RespondError(w, r, http.StatusConflict, err)
+	case errors.As(err, &unfinished):
+		// The tenant's creation has not finished: retry once it has.
 		RespondError(w, r, http.StatusConflict, err)
 	case errors.As(err, &writerRefused):
 		// Another writer class manages the project, so a retry is refused too.

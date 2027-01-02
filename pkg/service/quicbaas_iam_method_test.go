@@ -213,6 +213,26 @@ func TestIAMServiceWrapper_CreateTenant_ProviderError(t *testing.T) {
 	assert.Nil(t, resp)
 }
 
+// The list shows the state of an unfinished tenant, and nothing else of its
+// creation. Reading that tenant is refused.
+func TestIAMServiceWrapper_UnfinishedTenant(t *testing.T) {
+	ctx := context.Background()
+	storage := iam.NewMemoryStorage()
+	require.NoError(t, storage.CreateTenant(ctx, &iam.Tenant{ID: "t-1", Name: "T", Provisioning: &iam.TenantProvisioning{
+		Attempt: "secret-attempt", Request: "secret-request", State: iam.TenantProvisioningUnfinished,
+	}}))
+	wrapper := &iamServiceWrapper{provider: &mockIAMServiceProvider{tenantMgr: iam.NewDefaultTenantManager(storage)}}
+
+	resp, err := wrapper.ListTenants(ctx, &ListTenantsRequest{})
+	require.NoError(t, err)
+	require.Len(t, resp.Tenants, 1)
+	assert.Equal(t, &iam.TenantProvisioning{State: iam.TenantProvisioningUnfinished}, resp.Tenants[0].Provisioning)
+
+	_, err = wrapper.GetTenant(ctx, &GetTenantRequest{ID: "t-1"})
+	var unfinished *iam.TenantUnfinishedError
+	require.ErrorAs(t, err, &unfinished)
+}
+
 func TestIAMServiceWrapper_GetTenant_Success(t *testing.T) {
 	mockTM := &mockTenantManager{}
 	provider := &mockIAMServiceProvider{tenantMgr: mockTM}

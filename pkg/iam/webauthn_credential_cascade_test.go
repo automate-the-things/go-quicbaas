@@ -1038,7 +1038,7 @@ func TestDeleteTenant_RevokesWebAuthnCredentials(t *testing.T) {
 
 // TestDeleteTenant_FailsClosedOnCredentialRevocationFailure keeps tenant
 // teardown from reporting success over a credential it could not remove. The
-// tenant survives, so the operator can retry rather than hunt for records
+// tenant's record survives, marked deleting, so the operator can retry rather than hunt for records
 // whose owning tenant no longer exists.
 func TestDeleteTenant_FailsClosedOnCredentialRevocationFailure(t *testing.T) {
 	t.Parallel()
@@ -1058,8 +1058,9 @@ func TestDeleteTenant_FailsClosedOnCredentialRevocationFailure(t *testing.T) {
 	if err := mgr.DeleteTenant(ctx, tenantID); err == nil {
 		t.Fatal("a failed credential revocation must abort the tenant delete")
 	}
-	if _, err := mgr.GetTenant(ctx, tenantID); err != nil {
-		t.Errorf("the tenant must survive a failed teardown, got %v", err)
+	record, err := mgr.TenantRecord(ctx, tenantID)
+	if err != nil || record.Provisioning == nil || record.Provisioning.State != TenantProvisioningDeleting {
+		t.Errorf("the tenant must survive a failed teardown as deleting, got %+v (%v)", record, err)
 	}
 }
 

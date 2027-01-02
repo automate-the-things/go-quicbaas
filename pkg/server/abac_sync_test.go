@@ -182,16 +182,26 @@ func TestQRDBABACSync_allPolicies(t *testing.T) {
 			wantListed: []string{"acme", "globex", qrdbsdk.SystemTenantID},
 			wantNames:  []string{"acme", "globex", "sys"},
 		},
+		{
+			name: "an unfinished tenant is skipped",
+			tenants: &abacTestTenants{tenants: []*iam.Tenant{
+				{ID: "acme"}, {ID: "globex", Provisioning: &iam.TenantProvisioning{State: iam.TenantProvisioningUnfinished}},
+			}},
+			wantListed: []string{"acme", qrdbsdk.SystemTenantID},
+			wantNames:  []string{"acme", "sys"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			storage := &abacTestPolicies{byTenant: byTenant}
-			got, _, err := newQRDBABACSync(&Server{}, tt.tenants, storage).allPolicies(context.Background())
+			got, _, _, err := newQRDBABACSync(&Server{}, tt.tenants, storage).allPolicies(context.Background())
 			require.NoError(t, err)
 
 			names := make([]string, 0, len(got))
-			for _, p := range got {
-				names = append(names, p.Metadata.Name)
+			for _, tenant := range got {
+				for _, p := range tenant.policies {
+					names = append(names, p.Metadata.Name)
+				}
 			}
 			sort.Strings(names)
 			sort.Strings(storage.listed)
@@ -229,12 +239,14 @@ func TestQRDBABACSync_allPolicies_TenantRoutedStorage(t *testing.T) {
 		"unbound context":    context.Background(),
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, _, err := newQRDBABACSync(&Server{}, tm, bs).allPolicies(ctx)
+			got, _, _, err := newQRDBABACSync(&Server{}, tm, bs).allPolicies(ctx)
 			require.NoError(t, err)
 
 			names := make([]string, 0, len(got))
-			for _, p := range got {
-				names = append(names, p.Metadata.Name)
+			for _, tenant := range got {
+				for _, p := range tenant.policies {
+					names = append(names, p.Metadata.Name)
+				}
 			}
 			sort.Strings(names)
 			assert.Equal(t, []string{"acme-allow", "sys-deny"}, names)
@@ -253,7 +265,7 @@ func TestQRDBABACSync_allPolicies_Errors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, _, err := newQRDBABACSync(&Server{}, tt.tenants, tt.storage).allPolicies(context.Background())
+			got, _, _, err := newQRDBABACSync(&Server{}, tt.tenants, tt.storage).allPolicies(context.Background())
 			assert.ErrorIs(t, err, abacTestStorageError{})
 			assert.Nil(t, got)
 		})
@@ -336,7 +348,7 @@ func TestQRDBABACSync_allPolicies_SealedSystemTenantIsAnError(t *testing.T) {
 	}
 	tenants := &abacTestTenants{tenants: []*iam.Tenant{{ID: "acme"}, {ID: "globex"}}}
 
-	got, sealed, err := newQRDBABACSync(nil, tenants, storage).allPolicies(context.Background())
+	got, sealed, _, err := newQRDBABACSync(nil, tenants, storage).allPolicies(context.Background())
 
 	require.ErrorIs(t, err, qrdbsdk.ErrTenantStoreSealed)
 	assert.Nil(t, got)
@@ -357,16 +369,375 @@ func TestQRDBABACSync_allPolicies_ReportsSealedTenantsSorted(t *testing.T) {
 	}
 	tenants := &abacTestTenants{tenants: []*iam.Tenant{{ID: "zeta"}, {ID: "globex"}, {ID: "acme"}}}
 
-	got, sealed, err := newQRDBABACSync(nil, tenants, storage).allPolicies(context.Background())
+	got, sealed, _, err := newQRDBABACSync(nil, tenants, storage).allPolicies(context.Background())
 
 	require.NoError(t, err)
 	names := make([]string, 0, len(got))
-	for _, p := range got {
-		names = append(names, p.Metadata.Name)
+	for _, tenant := range got {
+		for _, p := range tenant.policies {
+			names = append(names, p.Metadata.Name)
+		}
 	}
 	sort.Strings(names)
 	assert.Equal(t, []string{"globex-kv", "platform"}, names)
 	assert.Equal(t, []string{"acme", "zeta"}, sealed)
+}
+
+// newDeletingTenantABACSync is newSealedTenantABACSync with acme marked state
+// and its stored policies readable.
+func newDeletingTenantABACSync(t *testing.T, state string) (*qrdbABACSync, *abacTestPolicies, func(tenant, resource, action string) error) {
+	t.Helper()
+	sync, storage, authorize := newSealedTenantABACSync(t, nil)
+	sync.tenantManager = &abacTestTenants{tenants: []*iam.Tenant{
+		{ID: "acme", Provisioning: &iam.TenantProvisioning{State: state}}, {ID: "globex"},
+	}}
+	return sync, storage, authorize
+}
+
+func TestQRDBABACSync_Sync_DeletingTenantKeepsItsStoredDenies(t *testing.T) {
+	sync, storage, authorize := newDeletingTenantABACSync(t, iam.TenantProvisioningDeleting)
+	storage.byTenant["acme"] = []*iam.Policy{abacTestPolicy("deny-orders", "acme", "alice", "kv/orders", iam.EffectDeny)}
+
+	require.NoError(t, sync.Sync(context.Background()))
+
+	require.ErrorContains(t, authorize("acme", "kv/orders", "read"), "deny-orders",
+		"a stored deny must hold until the tenant is gone")
+	assert.NoError(t, authorize("acme", "kv/other", "read"), "only the stored denies must apply")
+	assert.NoError(t, authorize("globex", "kv/orders", "read"))
+}
+
+// Whatever keeps the policies of an emptied tenant from being loaded, the
+// stand-in denies every request in it but the ones that finish the deletion,
+// and the other tenants' policies load.
+func TestQRDBABACSync_Sync_DeletingTenantStandIn(t *testing.T) {
+	invalid := abacTestPolicy("bad", "acme", "mallory", "kv/**", iam.EffectDeny)
+	invalid.Kind = "NotAPolicy"
+	nested := abacTestPolicy("nested", "acme", "mallory", "kv/**", iam.EffectDeny)
+	nested.Spec.Rules[0].When = []iam.Condition{{Not: &iam.Condition{Expression: "action == 'read'"}}}
+
+	tests := []struct {
+		name   string
+		err    error
+		stored []*iam.Policy
+	}{
+		{name: "store sealed", err: qrdbsdk.ErrTenantStoreSealed},
+		{name: "engine tenant gone", err: qrdbsdk.ErrTenantMissing},
+		{name: "storage failure", err: abacTestStorageError{}},
+		{name: "a policy does not convert", stored: []*iam.Policy{nested}},
+		{name: "the engine rejects a policy", stored: []*iam.Policy{invalid}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sync, storage, authorize := newDeletingTenantABACSync(t, iam.TenantProvisioningDeleting)
+			tenants := abacDeletingTenants("acme")
+			tenants.emptied["acme"] = true
+			sync.tenantManager = tenants
+			storage.errByTenant["acme"] = tt.err
+			storage.byTenant["acme"] = tt.stored
+			storage.byTenant["globex"] = []*iam.Policy{abacTestPolicy("globex-deny", "globex", "alice", "kv/orders", iam.EffectDeny)}
+
+			require.NoError(t, sync.Sync(context.Background()), "a deleting tenant must not fail the reload")
+
+			for _, open := range [][2]string{{"tenants", "delete"}, {"tenant_barrier", "status"}, {"tenant_barrier", "unseal"}} {
+				assert.NoError(t, authorize("acme", open[0], open[1]), "the stand-in must not deny %s %s", open[0], open[1])
+			}
+			for _, denied := range [][2]string{
+				{"tenants", "read"}, {"tenants", "create"}, {"tenants", "update"}, {"users", "delete"},
+				{"tenants", ""}, {"tenants", "d"}, {"tenants", "delet"}, {"tenants", "deletes"}, {"tenants", "Delete"},
+				{"tenants", "delete*"}, {"tenants", "delete:all"}, {"tenants", "*"}, {"tenants", "d\u00e9lete"},
+				{"kv/orders", "read"}, {"kv/orders", "delete"}, {"tenants/acme", "delete"},
+			} {
+				require.ErrorContains(t, authorize("acme", denied[0], denied[1]), deletingTenantDenyPolicyName,
+					"the stand-in must deny %s %s", denied[0], denied[1])
+			}
+			require.ErrorContains(t, authorize("globex", "kv/orders", "read"), "globex-deny")
+			assert.NoError(t, authorize("globex", "kv/other", "read"))
+		})
+	}
+}
+
+// The stand-in of a deleting tenant grants nothing: what it leaves open needs
+// a grant from elsewhere.
+func TestQRDBABACSync_Sync_DeletingTenantStandInGrantsNothing(t *testing.T) {
+	sync, storage, authorize := newDeletingTenantABACSync(t, iam.TenantProvisioningDeleting)
+	tenants := abacDeletingTenants("acme")
+	tenants.emptied["acme"] = true
+	sync.tenantManager = tenants
+	storage.errByTenant["acme"] = abacTestStorageError{}
+	storage.byTenant[qrdbsdk.SystemTenantID] = nil
+	require.NoError(t, sync.Sync(context.Background()))
+	require.Error(t, authorize("acme", "tenants", "delete"))
+	require.Error(t, authorize("acme", "tenant_barrier", "status"))
+}
+
+// abacEmptiedTenants is abacTestTenants that also answers TenantEmptied.
+type abacEmptiedTenants struct {
+	abacTestTenants
+	emptied    map[string]bool
+	emptiedErr error
+}
+
+func (m *abacEmptiedTenants) TenantEmptied(_ context.Context, id string) (bool, error) {
+	if m.emptiedErr != nil {
+		return false, m.emptiedErr
+	}
+	return m.emptied[id], nil
+}
+
+// abacDeletingTenants lists globex as live and each of ids as being deleted.
+func abacDeletingTenants(ids ...string) *abacEmptiedTenants {
+	m := &abacEmptiedTenants{emptied: map[string]bool{}}
+	m.tenants = []*iam.Tenant{{ID: "globex"}}
+	for _, id := range ids {
+		m.tenants = append(m.tenants, &iam.Tenant{ID: id, Provisioning: &iam.TenantProvisioning{State: iam.TenantProvisioningDeleting}})
+	}
+	return m
+}
+
+// abacRefusedPolicy converts, and the engine refuses it.
+func abacRefusedPolicy(tenant string) *iam.Policy {
+	p := abacTestPolicy("refused", tenant, "mallory", "kv/**", iam.EffectDeny)
+	p.Kind = "NotAPolicy"
+	return p
+}
+
+// What the engine refuses in one deleting tenant does not touch the denies of
+// another one, whatever their order, and the faulty one keeps the denies that
+// were enforced for it. Without any, everything in it is denied.
+func TestQRDBABACSync_Sync_DeletingTenantsDoNotShareAFault(t *testing.T) {
+	for _, order := range [][]string{{"acme", "initech"}, {"initech", "acme"}} {
+		for _, remembered := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%v remembered=%t", order, remembered), func(t *testing.T) {
+				sync, storage, authorize := newSealedTenantABACSync(t, nil)
+				sync.tenantManager = abacDeletingTenants(order...)
+				storage.byTenant["initech"] = []*iam.Policy{
+					abacTestPolicy("keep-sealed", "initech", "alice", "tenant_barrier", iam.EffectDeny),
+					abacTestPolicy("keep-tenant", "initech", "alice", "tenants", iam.EffectDeny),
+				}
+				if remembered {
+					storage.byTenant["acme"] = []*iam.Policy{abacTestPolicy("acme-barrier", "acme", "alice", "tenant_barrier", iam.EffectDeny)}
+					require.NoError(t, sync.Sync(context.Background()))
+				}
+				storage.byTenant["acme"] = []*iam.Policy{abacRefusedPolicy("acme")}
+
+				// The second sync has only the remembered policies to go by.
+				for range 2 {
+					require.NoError(t, sync.Sync(context.Background()))
+
+					require.ErrorContains(t, authorize("initech", "tenant_barrier", "unseal"), "keep-sealed")
+					require.ErrorContains(t, authorize("initech", "tenants", "delete"), "keep-tenant")
+					assert.NoError(t, authorize("initech", "kv/orders", "read"), "only its stored denies must apply")
+					assert.NoError(t, authorize("globex", "kv/orders", "read"))
+					if remembered {
+						require.ErrorContains(t, authorize("acme", "tenant_barrier", "unseal"), "acme-barrier")
+						assert.NoError(t, authorize("acme", "kv/orders", "read"))
+						continue
+					}
+					for _, denied := range [][2]string{{"tenant_barrier", "unseal"}, {"tenants", "delete"}, {"kv/orders", "read"}} {
+						require.Error(t, authorize("acme", denied[0], denied[1]), "%s %s", denied[0], denied[1])
+					}
+				}
+			})
+		}
+	}
+}
+
+// A deleting tenant whose policies can no longer be loaded keeps the ones that
+// were enforced for it while it was live, whatever the reason.
+func TestQRDBABACSync_Sync_DeletingTenantKeepsRememberedDenies(t *testing.T) {
+	nested := abacTestPolicy("nested", "acme", "mallory", "kv/**", iam.EffectDeny)
+	nested.Spec.Rules[0].When = []iam.Condition{{Not: &iam.Condition{Expression: "action == 'read'"}}}
+	tests := []struct {
+		name   string
+		err    error
+		stored []*iam.Policy
+	}{
+		{name: "store sealed", err: qrdbsdk.ErrTenantStoreSealed},
+		{name: "storage failure", err: abacTestStorageError{}},
+		{name: "a policy does not convert", stored: []*iam.Policy{nested}},
+		{name: "the engine rejects a policy", stored: []*iam.Policy{abacRefusedPolicy("acme")}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sync, storage, authorize := newSealedTenantABACSync(t, nil)
+			storage.byTenant["acme"] = []*iam.Policy{abacTestPolicy("acme-barrier", "acme", "alice", "tenant_barrier", iam.EffectDeny)}
+			require.NoError(t, sync.Sync(context.Background()))
+
+			sync.tenantManager = abacDeletingTenants("acme")
+			storage.errByTenant["acme"] = tt.err
+			storage.byTenant["acme"] = tt.stored
+			require.NoError(t, sync.Sync(context.Background()))
+
+			require.ErrorContains(t, authorize("acme", "tenant_barrier", "unseal"), "acme-barrier")
+			assert.NoError(t, authorize("acme", "tenants", "delete"), "the DELETE that nothing denied must be repeatable")
+		})
+	}
+}
+
+// Nothing remembered outlives its tenant: a later tenant of the same ID starts
+// without the denies of the one before.
+func TestQRDBABACSync_Sync_ForgetsATenantThatIsGone(t *testing.T) {
+	sync, storage, authorize := newSealedTenantABACSync(t, nil)
+	storage.byTenant["acme"] = []*iam.Policy{abacTestPolicy("old-deny", "acme", "alice", "kv/orders", iam.EffectDeny)}
+	require.NoError(t, sync.Sync(context.Background()))
+	sync.tenantManager = abacDeletingTenants()
+	require.NoError(t, sync.Sync(context.Background()))
+
+	sync.tenantManager = abacDeletingTenants("acme")
+	storage.errByTenant["acme"] = abacTestStorageError{}
+	require.NoError(t, sync.Sync(context.Background()))
+
+	err := authorize("acme", "kv/orders", "read")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "old-deny")
+	require.Error(t, authorize("acme", "tenants", "delete"))
+}
+
+// A fault in a tenant that is not being deleted leaves the set in force as it
+// was, the policies of the deleting tenants included.
+func TestQRDBABACSync_Sync_LiveFaultLeavesTheOldSet(t *testing.T) {
+	sync, storage, authorize := newSealedTenantABACSync(t, nil)
+	sync.tenantManager = abacDeletingTenants("acme")
+	storage.byTenant["acme"] = []*iam.Policy{abacTestPolicy("acme-deny", "acme", "alice", "kv/orders", iam.EffectDeny)}
+	storage.byTenant["globex"] = []*iam.Policy{abacTestPolicy("globex-deny", "globex", "alice", "kv/orders", iam.EffectDeny)}
+	require.NoError(t, sync.Sync(context.Background()))
+	attribution := sync.server.abacAllowAttribution.Load()
+
+	storage.byTenant["globex"] = []*iam.Policy{abacRefusedPolicy("globex")}
+	storage.byTenant["acme"] = nil
+	require.Error(t, sync.Sync(context.Background()))
+
+	requireOld := func() {
+		t.Helper()
+		require.ErrorContains(t, authorize("globex", "kv/orders", "read"), "globex-deny")
+		require.ErrorContains(t, authorize("acme", "kv/orders", "read"), "acme-deny")
+		assert.NoError(t, authorize("acme", "kv/other", "read"))
+		assert.Same(t, attribution, sync.server.abacAllowAttribution.Load())
+	}
+	requireOld()
+
+	// The refused set was not remembered either.
+	storage.byTenant["globex"] = nil
+	storage.errByTenant["acme"] = abacTestStorageError{}
+	require.NoError(t, sync.Sync(context.Background()))
+	require.ErrorContains(t, authorize("acme", "kv/orders", "read"), "acme-deny")
+}
+
+// Before the DELETE has emptied the tenant, its unknown policies may hold a
+// deny on anything: only the barrier of a sealed one stays open.
+func TestQRDBABACSync_Sync_DeletingTenantNotEmptied(t *testing.T) {
+	tests := []struct {
+		name        string
+		err         error
+		stored      []*iam.Policy
+		emptiedErr  error
+		noReader    bool
+		wantPolicy  string
+		barrierOpen bool
+	}{
+		{name: "store sealed", err: qrdbsdk.ErrTenantStoreSealed, wantPolicy: sealedTenantDenyPolicyName, barrierOpen: true},
+		{name: "engine tenant gone", err: qrdbsdk.ErrTenantMissing, wantPolicy: unloadedTenantDenyPolicyName},
+		{name: "storage failure", err: abacTestStorageError{}, wantPolicy: unloadedTenantDenyPolicyName},
+		{name: "the engine rejects a policy", stored: []*iam.Policy{abacRefusedPolicy("acme")}, wantPolicy: unloadedTenantDenyPolicyName},
+		{name: "the mark cannot be read", err: abacTestStorageError{}, emptiedErr: abacTestStorageError{}, wantPolicy: unloadedTenantDenyPolicyName},
+		{name: "no reader of the mark", err: abacTestStorageError{}, noReader: true, wantPolicy: unloadedTenantDenyPolicyName},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sync, storage, authorize := newDeletingTenantABACSync(t, iam.TenantProvisioningDeleting)
+			if !tt.noReader {
+				tenants := abacDeletingTenants("acme")
+				tenants.emptiedErr = tt.emptiedErr
+				sync.tenantManager = tenants
+			}
+			storage.errByTenant["acme"] = tt.err
+			storage.byTenant["acme"] = tt.stored
+
+			require.NoError(t, sync.Sync(context.Background()))
+
+			for _, denied := range [][2]string{{"tenants", "delete"}, {"tenants", "read"}, {"kv/orders", "read"}} {
+				require.ErrorContains(t, authorize("acme", denied[0], denied[1]), tt.wantPolicy, "%s %s", denied[0], denied[1])
+			}
+			if tt.barrierOpen {
+				assert.NoError(t, authorize("acme", "tenant_barrier", "unseal"))
+			} else {
+				require.ErrorContains(t, authorize("acme", "tenant_barrier", "unseal"), tt.wantPolicy)
+			}
+			assert.NoError(t, authorize("globex", "kv/orders", "read"))
+		})
+	}
+}
+
+// Until a deleting tenant is decided, each set that the engine takes denies
+// everything in it. The set that is returned is the last one taken.
+func TestABACLoad_UndecidedTenantsStayDenied(t *testing.T) {
+	policy := func(name, tenant string) *qrdbsdk.ABACPolicy {
+		return &qrdbsdk.ABACPolicy{Metadata: qrdbsdk.ABACPolicyMetadata{Name: name, Tenant: tenant}}
+	}
+	own := func(name, tenant string) abacChoice {
+		return abacChoice{policies: []*qrdbsdk.ABACPolicy{policy(name, tenant)}}
+	}
+	standIn := func(name, tenant string) abacChoice {
+		c := own(name, tenant)
+		c.standIn = true
+		return c
+	}
+	var taken [][]string
+	load := &abacLoad{
+		reload: func(set []*qrdbsdk.ABACPolicy) error {
+			names := make([]string, 0, len(set))
+			for _, p := range set {
+				if p.Metadata.Name == "refused" {
+					return errors.New("refused")
+				}
+				names = append(names, p.Metadata.Tenant+"/"+p.Metadata.Name)
+			}
+			taken = append(taken, names)
+			return nil
+		},
+		others: []*qrdbsdk.ABACPolicy{policy("live", "globex")},
+		deleting: []abacTenantChoices{
+			{tenantID: "a", choices: []abacChoice{own("refused", "a"), own("last", "a"), standIn("stand-in", "a")}},
+			{tenantID: "b", choices: []abacChoice{own("refused", "b"), standIn("refused", "b")}},
+			{tenantID: "c", choices: []abacChoice{own("stored", "c"), standIn("stand-in", "c")}},
+		},
+		own: map[string][]*qrdbsdk.ABACPolicy{},
+	}
+
+	set, err := load.run()
+
+	require.NoError(t, err)
+	deny := "/" + unloadedTenantDenyPolicyName
+	assert.Equal(t, [][]string{
+		{"globex/live", "a" + deny, "b" + deny, "c" + deny},
+		{"globex/live", "a/last", "b" + deny, "c" + deny},
+		{"globex/live", "a/last", "b" + deny, "c/stored"},
+	}, taken)
+	got := make([]string, 0, len(set))
+	for _, p := range set {
+		got = append(got, p.Metadata.Tenant+"/"+p.Metadata.Name)
+	}
+	assert.Equal(t, taken[len(taken)-1], got)
+	assert.Contains(t, load.own, "a")
+	assert.Contains(t, load.own, "c")
+	assert.NotContains(t, load.own, "b", "a stand-in is never remembered")
+}
+
+func TestQRDBABACSync_allPolicies_SkipsOnlyCreations(t *testing.T) {
+	storage := &abacTestPolicies{}
+	tenants := &abacTestTenants{tenants: []*iam.Tenant{
+		{ID: "started", Provisioning: &iam.TenantProvisioning{State: iam.TenantProvisioningUnfinished}},
+		{ID: "undone", Provisioning: &iam.TenantProvisioning{State: iam.TenantProvisioningRollingBack}},
+		{ID: "leaving", Provisioning: &iam.TenantProvisioning{State: iam.TenantProvisioningDeleting}},
+	}}
+	_, _, deleting, err := newQRDBABACSync(nil, tenants, storage).allPolicies(context.Background())
+	require.NoError(t, err)
+	require.Len(t, deleting, 1)
+	assert.Equal(t, "leaving", deleting[0].tenantID)
+	sort.Strings(storage.listed)
+	want := []string{"leaving", qrdbsdk.SystemTenantID}
+	sort.Strings(want)
+	assert.Equal(t, want, storage.listed)
 }
 
 func TestServer_ABACResyncsWhenATenantIsUnsealed(t *testing.T) {

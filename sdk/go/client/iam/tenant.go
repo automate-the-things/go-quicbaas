@@ -687,6 +687,13 @@ func parseTenantResponse(resp interface{}) (*Tenant, error) {
 		tenant.UpdatedAt = v
 	}
 
+	// The state of an unfinished tenant; a finished one has none.
+	if provisioning, ok := respMap["provisioning"].(map[string]interface{}); ok {
+		if state, ok := provisioning["state"].(string); ok && state != "" {
+			tenant.Provisioning = &TenantProvisioning{State: state}
+		}
+	}
+
 	// Parse quotas
 	if quotas, ok := respMap["quotas"].(map[string]interface{}); ok {
 		tenant.Quotas = &TenantQuotas{}

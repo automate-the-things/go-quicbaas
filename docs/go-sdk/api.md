@@ -551,6 +551,12 @@ type TenantClient interface {
 }
 ```
 
+`Tenant.Provisioning` is nil for a finished tenant. While the creation or the
+deletion of a tenant has not finished, `List` returns the tenant with
+`Provisioning.State` set to `TenantProvisioningUnfinished` (`unfinished`),
+`TenantProvisioningRollingBack` (`rolling-back`) or `TenantProvisioningDeleting`
+(`deleting`), on every transport.
+
 ```go
 type UserClient interface {
     Create(ctx context.Context, tenantID string, req *CreateUserRequest) (*User, error)

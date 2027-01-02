@@ -101,6 +101,36 @@ func TestConvertProtoToTenant(t *testing.T) {
 	}
 }
 
+// unfinishedTenant is a stored tenant in the given provisioning state with
+// every private field of the record set.
+func unfinishedTenant(state string) *iam.Tenant {
+	return &iam.Tenant{
+		ID: "tenant-3",
+		Provisioning: &iam.TenantProvisioning{
+			Attempt:     "secret-attempt",
+			Request:     "secret-request",
+			State:       state,
+			Engine:      "secret-engine",
+			EngineOwned: true,
+			LeaseUntil:  time.Date(2025, 1, 3, 0, 0, 0, 0, time.UTC),
+		},
+	}
+}
+
+// showsStateOnly checks that the message carries the state and nothing else of
+// the provisioning record.
+func showsStateOnly(state string) func(t *testing.T, result *iampb.Tenant) {
+	return func(t *testing.T, result *iampb.Tenant) {
+		require.NotNil(t, result)
+		assert.Equal(t, state, result.GetProvisioning().GetState())
+		assert.True(t, proto.Equal(&iampb.TenantProvisioning{State: state}, result.GetProvisioning()))
+
+		raw, err := proto.Marshal(result)
+		require.NoError(t, err)
+		assert.NotContains(t, string(raw), "secret-")
+	}
+}
+
 func TestConvertTenantToProto(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -155,6 +185,34 @@ func TestConvertTenantToProto(t *testing.T) {
 				require.NotNil(t, result)
 				// Empty network list should result in no entry
 				assert.Empty(t, result.Settings.NamedNetworks["empty"])
+			},
+		},
+		{
+			name:     "unfinished_tenant_shows_its_state_only",
+			input:    unfinishedTenant(iam.TenantProvisioningUnfinished),
+			validate: showsStateOnly("unfinished"),
+		},
+		{
+			name:     "rolling_back_tenant_shows_its_state_only",
+			input:    unfinishedTenant(iam.TenantProvisioningRollingBack),
+			validate: showsStateOnly("rolling-back"),
+		},
+		{
+			name:     "deleting_tenant_shows_its_state_only",
+			input:    unfinishedTenant(iam.TenantProvisioningDeleting),
+			validate: showsStateOnly("deleting"),
+		},
+		{
+			name:     "empty_stored_state_is_unfinished",
+			input:    unfinishedTenant(""),
+			validate: showsStateOnly("unfinished"),
+		},
+		{
+			name:  "finished_tenant_has_no_provisioning",
+			input: &iam.Tenant{ID: "tenant-4"},
+			validate: func(t *testing.T, result *iampb.Tenant) {
+				require.NotNil(t, result)
+				assert.Nil(t, result.Provisioning)
 			},
 		},
 	}

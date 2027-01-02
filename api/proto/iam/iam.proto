@@ -342,6 +342,16 @@ message Tenant {
   TenantSettings settings = 3;
   google.protobuf.Timestamp created_at = 4;
   google.protobuf.Timestamp updated_at = 5;
+  // provisioning is set only while the creation or the deletion of the tenant
+  // has not finished. The server sets it; it is ignored in a request.
+  TenantProvisioning provisioning = 6;
+}
+
+// TenantProvisioning shows that the creation or the deletion of a tenant has
+// not finished.
+message TenantProvisioning {
+  // state is "unfinished", "rolling-back" or "deleting".
+  string state = 1;
 }
 
 // TenantSettings scalars are optional so an UpdateTenant request can tell

@@ -353,56 +353,6 @@ func (s *BackendStorage) list(ctx context.Context, prefix string) ([][]byte, err
 	return values, nil
 }
 
-// deleteByPrefix deletes all keys matching the given prefix.
-func (s *BackendStorage) deleteByPrefix(ctx context.Context, prefix string) error {
-	keys, err := s.kv.List(ctx, prefix)
-	if err != nil {
-		return err
-	}
-	for _, key := range keys {
-		if err := s.kv.Delete(ctx, key); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// deleteAppsWithIndexes deletes apps and their global indexes.
-// Tenant-scoped app entries store only the clientID as value, not the full Application.
-func (s *BackendStorage) deleteAppsWithIndexes(ctx context.Context, appPrefix string) error {
-	// The tenant is encoded in the index prefix: __iam:tenant:<tenantID>:app:
-	tenantID := strings.TrimSuffix(strings.TrimPrefix(appPrefix, KeyPrefixTenant), KeyPrefixApp)
-	// The tenant's own store holds both the index entries and the records.
-	ctx = appTenantContext(ctx, tenantID)
-
-	// Collect all client IDs from tenant-scoped app index entries
-	var clientIDs []string
-	err := s.kv.Scan(ctx, appPrefix, func(key string, value []byte) error {
-		// The value is the clientID stored as bytes
-		if len(value) > 0 {
-			clientIDs = append(clientIDs, string(value))
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-
-	// Delete app records and indexes for each app (tenant-scoped + legacy).
-	for _, clientID := range clientIDs {
-		_ = s.delete(ctx, appKey(tenantID, clientID))
-		if tid := TenantFromClientID(clientID); tid != "" && tid != tenantID {
-			_ = s.delete(appTenantContext(ctx, tid), appKey(tid, clientID))
-		}
-		_ = s.delete(ctx, legacyAppKey(clientID))
-		// Delete app index: __iam:idx:app:<clientID>
-		_ = s.delete(ctx, KeyPrefixAppIndex+clientID)
-	}
-
-	// Delete all tenant-scoped app index entries
-	return s.deleteByPrefix(ctx, appPrefix)
-}
-
 // -----------------------------------------------------------------------------
 // TenantStorage implementation
 // -----------------------------------------------------------------------------
@@ -489,9 +439,10 @@ func (s *BackendStorage) ModifyTenant(ctx context.Context, id string, change fun
 			return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
 		}
 		// A copy, so a change made in place does not reach it.
-		selfRegistration := copySelfRegTenant(&next).SelfRegistration
+		kept := copySelfRegTenant(&next)
 		change(&next)
-		next.SelfRegistration = selfRegistration
+		next.SelfRegistration = kept.SelfRegistration
+		next.Provisioning = kept.Provisioning // CreateTenant's, in the same way
 		data, err := json.Marshal(&next)
 		if err != nil {
 			return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
@@ -522,65 +473,180 @@ func (s *BackendStorage) DeleteTenant(ctx context.Context, id string) error {
 		return err
 	}
 
-	// Cascade delete all tenant data
-	tenantPrefix := KeyPrefixTenant + id
-
-	// 1. Delete roles, and the name index that points at them — an index entry
-	// left behind would make a recreated tenant's role name look taken.
-	rolePrefix := tenantPrefix + KeyPrefixRole
-	if err := s.deleteByPrefix(ctx, rolePrefix); err != nil {
-		return &dberrors.QBError{
-			Code: dberrors.ErrInternal,
-			Op:   "iam.tenant.delete.roles",
-			Err:  err,
-		}
-	}
-	if err := s.deleteByPrefix(ctx, tenantPrefix+KeyPrefixRoleNameIndex); err != nil {
-		return &dberrors.QBError{
-			Code: dberrors.ErrInternal,
-			Op:   "iam.tenant.delete.role_name_index",
-			Err:  err,
+	for _, part := range []cascadePart{cascadeTenantStore, cascadeTenantPolicies, cascadeCatalog} {
+		if err := s.cascadeTenant(ctx, id, part, nil); err != nil {
+			return err
 		}
 	}
 
-	// 2. Delete policies
-	policyPrefix := tenantPrefix + KeyPrefixPolicy
-	if err := s.deleteByPrefix(ctx, policyPrefix); err != nil {
-		return &dberrors.QBError{
-			Code: dberrors.ErrInternal,
-			Op:   "iam.tenant.delete.policies",
-			Err:  err,
-		}
-	}
-
-	// 3. Delete apps and their global indexes
-	appPrefix := tenantPrefix + KeyPrefixApp
-	if err := s.deleteAppsWithIndexes(ctx, appPrefix); err != nil {
-		return &dberrors.QBError{
-			Code: dberrors.ErrInternal,
-			Op:   "iam.tenant.delete.apps",
-			Err:  err,
-		}
-	}
-
-	// 4. Delete sessions
-	sessionPrefix := tenantPrefix + KeyPrefixSession
-	if err := s.deleteByPrefix(ctx, sessionPrefix); err != nil {
-		return &dberrors.QBError{
-			Code: dberrors.ErrInternal,
-			Op:   "iam.tenant.delete.sessions",
-			Err:  err,
-		}
-	}
-
-	// 5. Delete tenant settings (ignore not found)
-	_ = s.delete(ctx, tenantSettingsKey(id))
-
-	// 6. Delete tenant quota (ignore not found)
-	_ = s.delete(ctx, tenantQuotaKey(id))
-
-	// 7. Finally delete the tenant record
+	// Finally delete the tenant record
 	return s.delete(cctx, key)
+}
+
+// cascadeTenant removes part of the data this storage holds of tenant id, all
+// but the tenant record: roles, policies, apps, sessions, settings and quotas.
+// The store routes by the tenant bound to the context, so a part is addressed
+// under the tenant itself, or under the system namespace and the caller's.
+func (s *BackendStorage) cascadeTenant(ctx context.Context, id string, part cascadePart, check func(*Tenant) error) error {
+	p := tenantPurge{s: s, id: id, check: check}
+	switch part {
+	case cascadeTenantStore:
+		return p.contents(appTenantContext(ctx, id))
+	case cascadeTenantPolicies:
+		return p.policies(appTenantContext(ctx, id))
+	}
+	scopes := []context.Context{tenantCatalogContext(ctx)}
+	// The tenant's own store may be gone, also when its own administrator is
+	// the caller.
+	if caller, _ := tenantctx.Lookup(ctx); caller != id && tenantctx.RoutingTenant(ctx) != id && !tenantctx.IsSystem(caller) {
+		scopes = append(scopes, ctx)
+	}
+	for _, scope := range scopes {
+		if err := p.contents(scope); err != nil {
+			return err
+		}
+		if err := p.policies(scope); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// tenantPurge removes what one store holds of the tenant id, while check
+// accepts the tenant's record.
+type tenantPurge struct {
+	s     *BackendStorage
+	id    string
+	check func(*Tenant) error
+}
+
+// contents removes everything but the access policies.
+func (p tenantPurge) contents(ctx context.Context) error {
+	prefix := KeyPrefixTenant + p.id
+	if err := p.apps(ctx, prefix+KeyPrefixApp); err != nil {
+		return purgeError("apps", err)
+	}
+	for _, family := range []struct{ name, prefix string }{
+		{"sessions", prefix + KeyPrefixSession},
+		{"roles", prefix + KeyPrefixRole},
+		// An index entry left behind would make a recreated tenant's role
+		// name look taken.
+		{"role_name_index", prefix + KeyPrefixRoleNameIndex},
+		{"settings", tenantSettingsKey(p.id)},
+		{"quota", tenantQuotaKey(p.id)},
+	} {
+		if err := p.keys(ctx, family.prefix); err != nil {
+			return purgeError(family.name, err)
+		}
+	}
+	return nil
+}
+
+// policies removes the tenant's access policies.
+func (p tenantPurge) policies(ctx context.Context) error {
+	if err := p.keys(ctx, KeyPrefixTenant+p.id+KeyPrefixPolicy); err != nil {
+		return purgeError("policies", err)
+	}
+	return nil
+}
+
+func purgeError(what string, err error) error {
+	return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.tenant.delete." + what, Err: err}
+}
+
+// allowed returns why nothing may be removed any more: the record was taken
+// over or is gone, or ctx has ended.
+func (p tenantPurge) allowed(ctx context.Context) error {
+	if p.check != nil {
+		t, err := p.s.GetTenant(ctx, p.id)
+		if err != nil {
+			return err
+		}
+		if err := p.check(t); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+// keys removes every key with prefix, or the one key prefix when it does not
+// end in a colon. Each delete is conditional on the value that was listed: a
+// record whose value has changed since is kept, and the keys are listed and
+// checked again. Equal bytes are not told apart, so the condition alone does
+// not keep a later tenant's record that holds the same value. What protects a
+// later tenant is the lease, which allowed checks before each step. Only a
+// store without a conditional delete, on which no removal can be overtaken,
+// deletes without the condition.
+func (p tenantPurge) keys(ctx context.Context, prefix string) error {
+	for range selfRegistrationClaimAttempts {
+		listed := map[string][]byte{}
+		if err := p.s.kv.Scan(ctx, prefix, func(key string, value []byte) error {
+			// An application's client ID can be the start of another's.
+			if key == prefix || strings.HasSuffix(prefix, ":") {
+				listed[key] = append([]byte{}, value...)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		// The check follows the listing: what it accepts is this tenant's.
+		if err := p.allowed(ctx); err != nil {
+			return err
+		}
+		changed := false
+		for key, value := range listed {
+			deleted, err := p.remove(ctx, key, value)
+			if err != nil {
+				return err
+			}
+			changed = changed || !deleted
+		}
+		if !changed {
+			return nil
+		}
+	}
+	return &dberrors.QBError{Code: dberrors.ErrConflict, Op: "iam.tenant.delete", Err: fmt.Errorf("tenant %s changed during its removal", p.id)}
+}
+
+// remove deletes key while it holds value, and reports whether it did.
+func (p tenantPurge) remove(ctx context.Context, key string, value []byte) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if p.s.deleter == nil {
+		return true, p.s.delete(ctx, key)
+	}
+	return p.s.deleter.CompareAndDelete(ctx, key, value)
+}
+
+// apps removes the applications with their records and global indexes. The
+// tenant's index entries under prefix hold only the client ID, so they go
+// last: a removal that stopped finds the rest again.
+func (p tenantPurge) apps(ctx context.Context, prefix string) error {
+	var clientIDs []string
+	if err := p.s.kv.Scan(ctx, prefix, func(_ string, value []byte) error {
+		if len(value) > 0 {
+			clientIDs = append(clientIDs, string(value))
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, clientID := range clientIDs {
+		// The tenant-scoped record, the legacy global one and the app index.
+		for _, key := range []string{appKey(p.id, clientID), legacyAppKey(clientID), KeyPrefixAppIndex + clientID} {
+			if err := p.keys(ctx, key); err != nil {
+				return err
+			}
+		}
+		if tid := TenantFromClientID(clientID); tid != "" && tid != p.id {
+			if err := p.allowed(ctx); err != nil {
+				return err
+			}
+			_ = p.s.delete(appTenantContext(ctx, tid), appKey(tid, clientID))
+		}
+	}
+	return p.keys(ctx, prefix)
 }
 
 // ListTenants retrieves tenants with pagination.

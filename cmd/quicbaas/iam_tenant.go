@@ -670,8 +670,8 @@ func runIAMTenantListCommand(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	fmt.Printf("%-30s %-40s %-10s %-12s %s\n", "ID", "NAME", "MAX USERS", "MFA REQUIRED", "CREATED")
-	fmt.Println(strings.Repeat("-", 120))
+	fmt.Printf("%-30s %-40s %-10s %-12s %-12s %s\n", "ID", "NAME", "MAX USERS", "MFA REQUIRED", "STATE", "CREATED")
+	fmt.Println(strings.Repeat("-", 125))
 	for _, tenant := range tenants {
 		maxUsers := 0
 		mfaRequired := false
@@ -686,11 +686,16 @@ func runIAMTenantListCommand(cmd *cobra.Command, args []string) error {
 		if tenant.Quotas != nil && tenant.Quotas.MaxUsers > 0 {
 			maxUsers = tenant.Quotas.MaxUsers
 		}
-		fmt.Printf("%-30s %-40s %-10s %-12v %s\n",
+		state := "ready"
+		if tenant.Provisioning != nil {
+			state = tenant.Provisioning.State
+		}
+		fmt.Printf("%-30s %-40s %-10s %-12v %-12s %s\n",
 			tenant.ID,
 			tenantShownName(&tenant),
 			shownUserLimit(maxUsers),
 			mfaRequired,
+			state,
 			tenant.CreatedAt.Format("2006-01-02 15:04"))
 	}
 	fmt.Printf("\nTotal: %d tenants\n", len(tenants))

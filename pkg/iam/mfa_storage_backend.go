@@ -48,6 +48,9 @@ func sweepTenantIDs(ctx context.Context, tenants tenantLister) ([]string, error)
 	}
 	ids := make([]string, 0, len(all))
 	for _, t := range all {
+		if t.Provisioning != nil {
+			continue // its creation has not finished
+		}
 		ids = append(ids, t.ID)
 	}
 	return ids, nil

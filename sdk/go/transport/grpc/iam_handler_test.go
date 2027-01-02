@@ -18,6 +18,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
 
 func TestIsIAMService(t *testing.T) {
@@ -636,6 +639,24 @@ func TestConvertProtoUserToSDK_Nil(t *testing.T) {
 func TestConvertProtoTenantToSDK_Nil(t *testing.T) {
 	result := convertProtoTenantToSDK(nil)
 	assert.Nil(t, result)
+}
+
+// TestConvertProtoTenantToSDK_Provisioning asserts that the state of an
+// unfinished tenant is kept, and that a finished tenant has none.
+func TestConvertProtoTenantToSDK_Provisioning(t *testing.T) {
+	for _, state := range []string{
+		iam.TenantProvisioningUnfinished,
+		iam.TenantProvisioningRollingBack,
+		iam.TenantProvisioningDeleting,
+	} {
+		t.Run(state, func(t *testing.T) {
+			got := convertProtoTenantToSDK(&iampb.Tenant{Id: "t1", Provisioning: &iampb.TenantProvisioning{State: state}})
+			assert.Equal(t, &iam.TenantProvisioning{State: state}, got.Provisioning)
+		})
+	}
+	t.Run("finished", func(t *testing.T) {
+		assert.Nil(t, convertProtoTenantToSDK(&iampb.Tenant{Id: "t1"}).Provisioning)
+	})
 }
 
 func TestConvertProtoRoleToSDK_Nil(t *testing.T) {

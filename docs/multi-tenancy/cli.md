@@ -60,6 +60,13 @@ quicbaas iam tenant get acme-corp
 quicbaas iam tenant delete acme-corp --yes
 ```
 
+The table of `list` has a `STATE` column: `ready` for a finished tenant, and
+`unfinished`, `rolling-back` or `deleting` while its creation or its deletion
+has not finished. `--output json` and `--output yaml` carry the same state as
+`provisioning.state`; a finished tenant has no `provisioning` in JSON and a
+`null` one in YAML. What to do in each state is under
+[Tenants](../iam/api.md#tenants).
+
 `--tenant` (root, default `system`) selects the tenant a command *operates as*.
 The positional `<id>` names the tenant being *acted on*. They are not the same
 argument, and an administrative call typically sets neither to the other.

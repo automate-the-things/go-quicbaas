@@ -15,8 +15,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -438,6 +440,51 @@ func TestIAMTenantListCommand_FactoryError(t *testing.T) {
 
 	err := runIAMTenantListCommand(cmd, []string{})
 	assert.Error(t, err)
+}
+
+// listTenantsAs runs the tenant list over a finished tenant and one in each
+// unfinished state, and returns what it printed.
+func listTenantsAs(t *testing.T, format string) string {
+	t.Helper()
+	mock := withIAMOutputState(t, format)
+	mock.tenantClient.ListFunc = func(context.Context, *iam.ListTenantsRequest) (*iam.ListTenantsResponse, error) {
+		return &iam.ListTenantsResponse{Tenants: []iam.Tenant{
+			{ID: "t-finished", Name: "one"},
+			{ID: "t-unfinished", Name: "two", Provisioning: &iam.TenantProvisioning{State: iam.TenantProvisioningUnfinished}},
+			{ID: "t-rolling", Name: "three", Provisioning: &iam.TenantProvisioning{State: iam.TenantProvisioningRollingBack}},
+			{ID: "t-deleting", Name: "four", Provisioning: &iam.TenantProvisioning{State: iam.TenantProvisioningDeleting}},
+		}}, nil
+	}
+	out, err := runWithFlags(t, newIAMTenantListCommand(), nil)
+	require.NoError(t, err)
+	return out
+}
+
+func TestIAMTenantList_TableShowsTheState(t *testing.T) {
+	lines := strings.Split(listTenantsAs(t, "table"), "\n")
+	require.GreaterOrEqual(t, len(lines), 6)
+
+	header := lines[0]
+	assert.Equal(t, []string{"ID", "NAME", "MAX", "USERS", "MFA", "REQUIRED", "STATE", "CREATED"}, strings.Fields(header))
+	column := strings.Index(header, "STATE")
+	require.Positive(t, column)
+
+	for i, want := range []string{"ready", "unfinished", "rolling-back", "deleting"} {
+		row := lines[2+i]
+		require.Greater(t, len(row), column, row)
+		assert.Equal(t, want, strings.Fields(row[column:])[0], row)
+	}
+}
+
+func TestIAMTenantList_JSONCarriesTheState(t *testing.T) {
+	var got []map[string]interface{}
+	require.NoError(t, json.Unmarshal([]byte(listTenantsAs(t, "json")), &got))
+	require.Len(t, got, 4)
+
+	assert.NotContains(t, got[0], "provisioning")
+	for i, want := range []string{"unfinished", "rolling-back", "deleting"} {
+		assert.Equal(t, map[string]interface{}{"state": want}, got[i+1]["provisioning"])
+	}
 }
 
 // =============================================================================

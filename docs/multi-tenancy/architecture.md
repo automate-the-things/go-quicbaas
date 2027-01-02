@@ -34,16 +34,30 @@ The `multi-tenancy` row of the [SPEC](../SPEC.md) plans its removal.
 
 1. Validates the name, the settings and the tenant ID, generating an ID when
    none is given, and refuses an ID that exists.
-2. Creates the tenant in go-qrdb with its isolation type, then applies the
+2. Stores the IAM tenant record, marked unfinished. `MaxPolicies` defaults to
+   1000 and `MaxApps` to 100.
+3. Creates the tenant in go-qrdb with its isolation type, then applies the
    engine quotas and entitlements the request carries.
-3. Stores the IAM tenant record. `MaxPolicies` defaults to 1000 and `MaxApps`
-   to 100.
 4. Seeds the built-in roles and the tenant's prompt set.
-5. Notifies its observers.
+5. Clears the mark. The tenant can be used from here on.
+6. Notifies its observers, which create the default provider accounts.
 
-A failure at any step rolls back the steps before it. go-qrdb retires the ID of
-a deleted tenant for good, so an ID whose creation was rolled back after step 2
-cannot be used again. The SPEC row `tenant-create-retry` plans the fix.
+A create without an ID gets a generated one, which no retry can name. It makes
+the go-qrdb tenant before the record, and the record carries no mark.
+
+A create with a caller-supplied ID keeps the ID when its outcome is unknown:
+after a leader election, and after a deadline or a cancellation that go-qrdb
+itself reports for its create. The ID is also kept when the server cannot store
+how far the create is. The same request sent again finishes the tenant. When the
+outcome of the go-qrdb create is unknown, that request and a deletion are
+refused with `409` for up to one minute first, because go-qrdb may still make
+the tenant. Every other failure rolls the create back, and so does a caller that
+cancels its request or whose deadline passes. go-qrdb retires the ID of a deleted tenant for good, so
+an ID whose engine tenant was made and rolled back is retired; an ID whose
+engine tenant was never made stays free. Until the creation or a deletion has
+finished, every tenant list shows the tenant with its state. "Retrying a
+create" and "Engine tenants" under
+[Tenants](../iam/api.md#tenants) have the rules.
 
 ### Provision
 
@@ -54,8 +68,28 @@ behind a barrier that is sealed until the tenant admin initializes it. See
 
 ### Delete
 
-Deletion removes the tenant's users, its prompts and its IAM record, and last
-the go-qrdb tenant.
+Deletion marks the IAM record `deleting` first. It then removes, in this order:
+
+1. The tenant's users.
+2. Its prompts.
+3. The built-in roles, when the creation had not finished or the deletion is
+   repeated.
+4. What the tenant's own store holds, such as roles, apps and sessions, except
+   its access policies.
+5. Its data key, then its database.
+6. The go-qrdb tenant, and the access policies with it.
+7. What is held about the tenant outside its own store.
+8. The IAM record.
+
+A deletion that stops part-way leaves the tenant listed, and sending it again
+finishes the removal. Once step 4 is done, a repeated deletion starts at step 5,
+because the tenant's own store may not open any more. A second deletion is
+refused with `409` while the first one still works, and for up to five minutes
+after the node that ran the first one was lost.
+
+The access policies apply until step 6. "Access while a delete is unfinished"
+under [Tenants](../iam/api.md#tenants) says what holds when they cannot be
+loaded.
 
 ## Tenant isolation modes
 

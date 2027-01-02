@@ -151,10 +151,11 @@ func TestDeleteTenant_UserDeprovisionFailureAborts(t *testing.T) {
 		t.Fatalf("expected op iam.DeleteTenant, got %q", qb.Op)
 	}
 
-	// Fail-closed: the tenant must still exist because the cascade aborted
-	// before storage.DeleteTenant.
-	if _, err := mgr.GetTenant(ctx, tenantID); err != nil {
-		t.Fatalf("tenant should still exist after aborted delete, got %v", err)
+	// Fail-closed: the tenant must still exist, marked deleting, because the
+	// removal stopped before its record.
+	record, err := mgr.TenantRecord(ctx, tenantID)
+	if err != nil || record.Provisioning == nil || record.Provisioning.State != TenantProvisioningDeleting {
+		t.Fatalf("record after an aborted delete = %+v (%v), want it deleting", record, err)
 	}
 }
 
