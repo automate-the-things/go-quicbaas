@@ -204,6 +204,10 @@ type ForgeCredentialRequest struct {
 	ProjectID string
 	SessionID string
 
+	// Name is the credential the session's workspace spec declares, as the
+	// package that declared it calls it.
+	Name string
+
 	// JobID is the job that spawned the session, "" for none, and AgentID the
 	// catalog agent the session runs as. A reviewer works under a forge
 	// identity of its own, and these say which session is one.
@@ -214,6 +218,11 @@ type ForgeCredentialRequest struct {
 // ForgeCredentialSource answers the forge credential a session's checkout
 // authenticates with.
 type ForgeCredentialSource interface {
+	// Serves reports whether the source answers the credential called name. A
+	// workspace may declare a credential of another kind, and a token written
+	// in its place would reach a container that was never given one.
+	Serves(name string) bool
+
 	// ForgeCredential returns the token that is current now, for the forge
 	// identity the session was spawned with, or an error when it cannot tell
 	// which one that is. The caller wipes the bytes.
@@ -237,15 +246,16 @@ var errForgeCredentialUndelivered = errors.New(
 // only its owner can read from the moment it exists.
 const writeOwnerOnlyScript = `umask 077 && rm -f -- "$1" && cat > "$1" && chmod 0400 "$1"`
 
-// forgeCredentialPath returns the path in the container of the forge credential
-// the session's workspace was spawned with, "" for none. The file was on the
+// forgeCredentialFile returns the credential file the session's workspace was
+// spawned with, one without a path for none. The file was on the
 // container's own tmpfs and is gone with the container. A spec that does not
 // say which one file to write, and where on the credential tier, is answered
 // with a refusal that says what it holds.
-func (r *SessionRecord) forgeCredentialPath() (path, refusal string, err error) {
+func (r *SessionRecord) forgeCredentialFile() (file WorkspaceCredentialFile, refusal string, err error) {
+	none := WorkspaceCredentialFile{}
 	content, ok := r.WorkspaceSpecFiles[WorkspaceSpecFile]
 	if !ok {
-		return "", "", nil
+		return none, "", nil
 	}
 	var spec struct {
 		CredentialFiles []WorkspaceCredentialFile `json:"credential_files"`
@@ -256,65 +266,72 @@ func (r *SessionRecord) forgeCredentialPath() (path, refusal string, err error) 
 		Superseded json.RawMessage `json:"forge_token_file"`
 	}
 	if decodeErr := json.Unmarshal(content, &spec); decodeErr != nil {
-		return "", "", decodeErr
+		return none, "", decodeErr
 	}
 	if spec.Superseded != nil {
-		return "", "its workspace spec names its credential in forge_token_file, which this version does not read; " +
+		return none, "its workspace spec names its credential in forge_token_file, which this version does not read; " +
 			"start a new session", nil
 	}
 	switch len(spec.CredentialFiles) {
 	case 0:
-		return "", "", nil
+		return none, "", nil
 	case 1:
 	default:
-		return "", "its workspace spec names " + strconv.Itoa(len(spec.CredentialFiles)) +
+		return none, "its workspace spec names " + strconv.Itoa(len(spec.CredentialFiles)) +
 			" credential files, and only one can be delivered again", nil
 	}
 	declared := spec.CredentialFiles[0]
 	placed, placeErr := placeCredentialFiles(spec.CredentialFiles)
 	if placeErr != nil {
-		return "", "its workspace spec is refused: " + placeErr.Error(), nil
+		return none, "its workspace spec is refused: " + placeErr.Error(), nil
 	}
 	if declared.Path != placed[0].Path {
-		return "", "its workspace spec puts the credential file " + strconv.Quote(declared.Name) + " at " +
+		return none, "its workspace spec puts the credential file " + strconv.Quote(declared.Name) + " at " +
 			strconv.Quote(declared.Path) + ", which is not its path on the credential tier", nil
 	}
-	return declared.Path, "", nil
+	return declared, "", nil
 }
 
 // requireForgeCredentialSource refuses the resume of a session whose workspace
-// needs a forge credential that cannot be delivered: its spec does not say
-// where, or nobody here can answer the credential. It returns the path the
-// credential is delivered to, "" when the workspace needs none.
-func (s *agentServiceImpl) requireForgeCredentialSource(record *SessionRecord) (string, error) {
-	path, refusal, err := record.forgeCredentialPath()
+// needs a credential that cannot be delivered: its spec does not say where, or
+// nobody here answers the credential of that name. It returns the file the
+// credential is delivered to, one without a path when the workspace needs none.
+func (s *agentServiceImpl) requireForgeCredentialSource(record *SessionRecord) (WorkspaceCredentialFile, error) {
+	file, refusal, err := record.forgeCredentialFile()
 	if err != nil {
-		return "", &SessionResumeError{SessionID: record.SessionID, Cause: err}
+		return WorkspaceCredentialFile{}, &SessionResumeError{SessionID: record.SessionID, Cause: err}
 	}
-	if path != "" && s.forgeCredentials == nil {
-		refusal = "no source is configured for the forge credential of its workspace"
+	if file.Path != "" {
+		switch {
+		case s.forgeCredentials == nil:
+			refusal = "no source is configured for the forge credential of its workspace"
+		case !s.forgeCredentials.Serves(file.Name):
+			refusal = "the configured source does not answer the credential file " + strconv.Quote(file.Name) +
+				" of its workspace"
+		}
 	}
 	if refusal != "" {
-		return "", &SessionResumeUnsupportedError{
+		return WorkspaceCredentialFile{}, &SessionResumeUnsupportedError{
 			Backend:   record.Backend,
 			SessionID: record.SessionID,
 			Reason:    "the node the session ran on (" + record.HostAffinity + ") restarted, and " + refusal,
 		}
 	}
-	return path, nil
+	return file, nil
 }
 
 // currentForgeCredential resolves the forge credential of a session's
 // workspace, nil when the workspace has none. The caller wipes it.
 func (s *agentServiceImpl) currentForgeCredential(ctx context.Context, record *SessionRecord) ([]byte, error) {
-	path, err := s.requireForgeCredentialSource(record)
-	if err != nil || path == "" {
+	file, err := s.requireForgeCredentialSource(record)
+	if err != nil || file.Path == "" {
 		return nil, err
 	}
 	token, err := s.forgeCredentials.ForgeCredential(relaunchContext(ctx, record), ForgeCredentialRequest{
 		TenantID:  record.TenantID,
 		ProjectID: record.ProjectID,
 		SessionID: record.SessionID,
+		Name:      file.Name,
 		JobID:     record.JobID,
 		AgentID:   record.ResolvedAgentID,
 	})
@@ -337,8 +354,8 @@ func deliverForgeCredential(ctx context.Context, backend AgentBackend, record *S
 		return nil
 	}
 	sessionID := record.SessionID
-	path, refusal, err := record.forgeCredentialPath()
-	if err == nil && path == "" {
+	file, refusal, err := record.forgeCredentialFile()
+	if err == nil && file.Path == "" {
 		err = errors.New("its workspace spec names no file for it: " + refusal)
 	}
 	if err != nil {
@@ -350,7 +367,7 @@ func deliverForgeCredential(ctx context.Context, backend AgentBackend, record *S
 	}
 	result, err := executor.ExecInSession(ctx, sessionID, &ExecSpec{
 		WorkDir: WorkspaceCheckoutRoot,
-		Cmd:     []string{"sh", "-c", writeOwnerOnlyScript, "sh", path},
+		Cmd:     []string{"sh", "-c", writeOwnerOnlyScript, "sh", file.Path},
 		Stdin:   token,
 	})
 	if err != nil {

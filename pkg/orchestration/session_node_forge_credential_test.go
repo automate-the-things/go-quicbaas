@@ -71,12 +71,16 @@ func (n *credentialNode) heldResume(_ context.Context, sessionID string) (string
 	return "lease-2", n.liveSessions[sessionID], nil
 }
 
-// forgeSource answers token, or err, and records who asked.
+// forgeSource answers token, or err, and records who asked. It answers the
+// credential called only, or any when that is empty.
 type forgeSource struct {
 	token string
 	err   error
+	only  string
 	asked []ForgeCredentialRequest
 }
+
+func (s *forgeSource) Serves(name string) bool { return s.only == "" || s.only == name }
 
 func (s *forgeSource) ForgeCredential(_ context.Context, req ForgeCredentialRequest) ([]byte, error) {
 	s.asked = append(s.asked, req)
@@ -153,7 +157,7 @@ func TestPromptSession_AReplacementWorkspaceGetsTheForgeCredentialFirst(t *testi
 	if want := []string{"resume", "credential", "prompt", "prompt"}; !slices.Equal(node.steps, want) {
 		t.Fatalf("the node was asked for %v, want %v", node.steps, want)
 	}
-	if want := (ForgeCredentialRequest{TenantID: restartTenant, ProjectID: "p1", SessionID: sessionID}); len(source.asked) != 1 ||
+	if want := (ForgeCredentialRequest{TenantID: restartTenant, ProjectID: "p1", SessionID: sessionID, Name: "checkout"}); len(source.asked) != 1 ||
 		source.asked[0] != want {
 		t.Errorf("the source was asked for %+v, want %+v once", source.asked, want)
 	}
@@ -306,6 +310,37 @@ func TestPromptSession_TheForgeCredentialGoesWhereTheSpecNamesIt(t *testing.T) {
 // TestPromptSession_ASpecThatDoesNotPlaceItsForgeCredentialIsRefused: the
 // session is refused before its node starts or writes anything and before the
 // source is asked, with a reason that says what the spec holds.
+// TestPromptSession_ACredentialTheSourceDoesNotServeIsRefused: a workspace
+// whose one credential file is of another kind never gets the forge token. The
+// session is refused before its node starts anything and before the source is
+// asked, and it stays resumable.
+func TestPromptSession_ACredentialTheSourceDoesNotServeIsRefused(t *testing.T) {
+	t.Parallel()
+	source := &forgeSource{token: currentForgeToken, only: "checkout"}
+	h, node, sessionID := restartedWorkspace(t,
+		`{"credential_files":[{"name":"registry","path":"`+WorkspaceCredentialPath("registry")+`"}]}`, source)
+	logger := newRecordingLogger()
+	h.service.logger = logger
+
+	err := promptSession(h, sessionID)
+	var refused *SessionResumeUnsupportedError
+	if !errors.As(err, &refused) {
+		t.Errorf("prompt = %v, want a SessionResumeUnsupportedError", err)
+	} else {
+		if !strings.Contains(refused.Reason, `"registry"`) {
+			t.Errorf("reason = %q, want it to name the credential file", refused.Reason)
+		}
+		checkNoToken(t, "the error", err.Error())
+	}
+	if len(node.steps) != 0 || len(node.execs) != 0 || len(source.asked) != 0 {
+		t.Errorf("the node was asked for %v and the source %d times, want nothing", node.steps, len(source.asked))
+	}
+	if status := storedSession(t, h, sessionID).Status; status != SessionStateResumable {
+		t.Errorf("session is %v, want resumable", status)
+	}
+	checkTokenUnrecorded(t, h, sessionID, logger)
+}
+
 func TestPromptSession_ASpecThatDoesNotPlaceItsForgeCredentialIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, spec, reason string }{
