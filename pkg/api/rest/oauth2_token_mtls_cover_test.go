@@ -125,7 +125,7 @@ func TestTokenMTLS_Success(t *testing.T) {
 	server.service = mockSvc
 
 	handler := NewIAMHandler(IAMHandlerDependencies{Server: server})
-	handler.selfSignedAuth = iam.NewSelfSignedClientAuth(backend)
+	handler.SetMTLSAuthenticators(nil, iam.NewSelfSignedClientAuth(backend))
 
 	form := url.Values{
 		"grant_type": {"client_credentials"},
@@ -142,8 +142,8 @@ func TestTokenMTLS_Success(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "access_token")
 }
 
-// authenticateMTLSClient returns the no-cert sentinel when no authenticator and
-// no app-storage getter are wired.
+// authenticateMTLSClient returns the no-cert sentinel when no authenticator is
+// wired.
 func TestAuthenticateMTLSClient_NoAuthenticators(t *testing.T) {
 	handler, _, cleanup := setupIAMHandler(t)
 	defer cleanup()
@@ -243,7 +243,7 @@ func setupMTLSFullHandler(t *testing.T, tenant, clientID string, cert *x509.Cert
 	require.NoError(t, err)
 	server.service = mockSvc
 	h := NewIAMHandler(IAMHandlerDependencies{Server: server})
-	h.selfSignedAuth = iam.NewSelfSignedClientAuth(backend)
+	h.SetMTLSAuthenticators(nil, iam.NewSelfSignedClientAuth(backend))
 	return h
 }
 

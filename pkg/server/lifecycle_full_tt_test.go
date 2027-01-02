@@ -388,7 +388,7 @@ func TestServer_StartGRPCServer_TT_NoUnixSocketConfigured_Succeeds(t *testing.T)
 	srv.config.Server.GRPC.Enabled = false
 
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 	require.NoError(t, srv.startService())
 
 	err := srv.startGRPCServer()
