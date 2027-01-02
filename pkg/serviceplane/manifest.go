@@ -64,8 +64,10 @@ type Manifest struct {
 	// Rollout is how a release replaces the running instances. Absent is
 	// ab-switch.
 	Rollout *RolloutSpec `json:"rollout,omitempty"`
-	// RestartPolicy is what becomes of a failed instance of the service:
-	// Always, OnFailure or Never; empty is Always. A job sets its own,
+	// RestartPolicy is what becomes of a service's container that exits or
+	// fails its startup or liveness probe (Plane.InstanceFailed): Always
+	// restarts it, OnFailure restarts it unless it exited with code zero,
+	// and Never halts the instance; empty is Always. A job sets its own,
 	// JobManifest.RestartPolicy, and refuses this one. Absent leaves the
 	// signed payload as it was before the policy existed.
 	RestartPolicy RestartPolicy `json:"restartPolicy,omitempty"`

@@ -117,8 +117,9 @@ func (s *Server) runServicePlaneRecovery(ctx context.Context, resolve service.Se
 	}
 }
 
-// recoverServicePlane runs one recovery. A failure is logged; the next tick
-// retries it. It also renews the registry name of every running service,
+// recoverServicePlane runs one recovery, which restarts the exited containers
+// of this node's services as their policies say. A failure is logged; the
+// next tick retries it. It also renews the registry name of every running service,
 // re-registering one whose lease expired, starts the probes of this node's
 // running instances that have none, and then lets the leader take over the
 // rollouts in flight.
@@ -135,7 +136,11 @@ func (s *Server) recoverServicePlane(ctx context.Context, resolve service.Servic
 		s.logger.WithError(err).Warn("service plane: abandoned claims not all recovered")
 	}
 	for _, svc := range recovered {
-		s.logger.Infof("service plane: recovered %s/%s halted: %s", svc.Tenant, svc.Name, svc.Reason)
+		if svc.State == serviceplane.StateRunning {
+			s.logger.Infof("service plane: restarted %s/%s, restart %d", svc.Tenant, svc.Name, svc.Restarts)
+			continue
+		}
+		s.logger.Infof("service plane: recovered %s/%s %s: %s", svc.Tenant, svc.Name, svc.State, svc.Reason)
 	}
 	renewed, err := plane.RenewNames(ctx)
 	if err != nil {

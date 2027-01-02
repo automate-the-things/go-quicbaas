@@ -62,8 +62,8 @@ has no envelope, and its field names differ from §3 and §4.
   or command takes a descriptor.
 
 There is no `quicbaas apply`, isolation class, unit class `process`, exposure or
-static set. A manifest can name probes and a `restartPolicy`, but the node
-refuses both.
+static set. The node runs a manifest's probes and applies its `restartPolicy`
+([unit-health](../unit-health/README.md#on-main)).
 
 ## 1. Envelope
 

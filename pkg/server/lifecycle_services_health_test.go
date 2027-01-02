@@ -20,8 +20,8 @@ func execProbe(command ...string) *serviceplane.Probe {
 	return &serviceplane.Probe{Exec: &serviceplane.ExecProbe{Command: command}}
 }
 
-// TestContainerLauncher_AdmitsTheProbesItRuns: the launcher admits readiness
-// and startup probes it can run. A probe over the network is one only on the
+// TestContainerLauncher_AdmitsTheProbesItRuns: the launcher admits the probes
+// it can run, and every restart policy. A probe over the network is one only on the
 // first port, whose address the node records, and only under a network policy
 // that lets the node reach the instance.
 func TestContainerLauncher_AdmitsTheProbesItRuns(t *testing.T) {
@@ -47,8 +47,11 @@ func TestContainerLauncher_AdmitsTheProbesItRuns(t *testing.T) {
 		{"tcpSocket on the second port", serviceNetworkEgress, func(m *serviceplane.Manifest) { m.Containers[1].StartupProbe = tcpSocket("admin") }, "containers[1].startupProbe"},
 		{"httpGet without egress", serviceNetworkNone, func(m *serviceplane.Manifest) { m.Containers[1].ReadinessProbe = httpGet("http") }, "containers[1].readinessProbe"},
 		{"tcpSocket without egress", serviceNetworkNone, func(m *serviceplane.Manifest) { m.Containers[0].StartupProbe = tcpSocket("http") }, "containers[0].startupProbe"},
-		{"liveness exec", serviceNetworkEgress, func(m *serviceplane.Manifest) { m.Containers[1].LivenessProbe = execProbe("/bin/live") }, "containers[1].livenessProbe"},
-		{"restart policy", serviceNetworkEgress, func(m *serviceplane.Manifest) { m.RestartPolicy = serviceplane.RestartAlways }, "restartPolicy"},
+		{"liveness exec", serviceNetworkEgress, func(m *serviceplane.Manifest) { m.Containers[1].LivenessProbe = execProbe("/bin/live") }, ""},
+		{"liveness on the second port", serviceNetworkEgress, func(m *serviceplane.Manifest) { m.Containers[1].LivenessProbe = tcpSocket("admin") }, "containers[1].livenessProbe"},
+		{"restart policy Always", serviceNetworkEgress, func(m *serviceplane.Manifest) { m.RestartPolicy = serviceplane.RestartAlways }, ""},
+		{"restart policy OnFailure", serviceNetworkEgress, func(m *serviceplane.Manifest) { m.RestartPolicy = serviceplane.RestartOnFailure }, ""},
+		{"restart policy Never", serviceNetworkEgress, func(m *serviceplane.Manifest) { m.RestartPolicy = serviceplane.RestartNever }, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := unitService(unitContainer("web", serviceplane.RoleMain), unitContainer("proxy", serviceplane.RoleSidecar))
@@ -65,12 +68,8 @@ func TestContainerLauncher_AdmitsTheProbesItRuns(t *testing.T) {
 			}
 			field := ""
 			var pe *serviceplane.ProbeError
-			var me *serviceplane.ManifestError
-			switch {
-			case errors.As(err, &pe):
+			if errors.As(err, &pe) {
 				field = pe.Field
-			case errors.As(err, &me):
-				field = me.Field
 			}
 			if field != tc.field {
 				t.Fatalf("AdmitManifest = %v, want a refusal on %s", err, tc.field)
@@ -94,6 +93,16 @@ type probedEngine struct {
 	codes  map[string]int
 	silent map[string]bool
 	execs  map[string]int
+	// stopErr and removeErr fail every Stop and every Remove.
+	stopErr, removeErr error
+}
+
+func (e *probedEngine) Stop(ctx context.Context, id string) error {
+	return errors.Join(e.sandboxEngine.Stop(ctx, id), e.stopErr)
+}
+
+func (e *probedEngine) Remove(ctx context.Context, id string) error {
+	return errors.Join(e.sandboxEngine.Remove(ctx, id), e.removeErr)
 }
 
 func newProbedEngine(svc *serviceplane.Service) *probedEngine {
@@ -143,6 +152,32 @@ type healthPlane struct {
 	stored  *serviceplane.Service
 	getErr  error
 	listErr error
+	// failures are the failed instances reported; onFailed answers the nth,
+	// counted from one.
+	failures []failureReport
+	onFailed func(ctx context.Context, nth int, container string) error
+}
+
+// failureReport is one InstanceFailed a healthPlane took.
+type failureReport struct {
+	service, slot, container, reason string
+}
+
+func (p *healthPlane) InstanceFailed(ctx context.Context, tenant, name, container, reason string) error {
+	p.mu.Lock()
+	p.failures = append(p.failures, failureReport{tenant + "/" + name, serviceplane.SlotOf(ctx), container, reason})
+	nth := len(p.failures)
+	p.mu.Unlock()
+	if p.onFailed == nil {
+		return nil
+	}
+	return p.onFailed(ctx, nth, container)
+}
+
+func (p *healthPlane) failed() []failureReport {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]failureReport(nil), p.failures...)
 }
 
 func (p *healthPlane) SetReady(ctx context.Context, tenant, name string, ready bool, reason string) error {
@@ -373,7 +408,8 @@ func TestContainerLauncher_MonitorsResumeAtStart(t *testing.T) {
 }
 
 // TestServiceHealth_Grace: a resumed instance that never answers is reported
-// not ready only after its grace; one whose probe failed is reported at once.
+// not ready only after its grace; one whose startup probe failed is reported
+// failed at once.
 func TestServiceHealth_Grace(t *testing.T) {
 	t.Run("silent", func(t *testing.T) {
 		const grace = 300 * time.Millisecond
@@ -401,9 +437,9 @@ func TestServiceHealth_Grace(t *testing.T) {
 		plane := &healthPlane{}
 		l := probingLauncher(t, engine, plane)
 		l.health.start(svc, engine, time.Hour)
-		eventually(t, "a report", func() bool { return len(plane.taken()) > 0 })
-		if r := plane.taken()[0]; r.ready || !strings.Contains(r.reason, `"web"`) {
-			t.Fatalf("first report %+v, want web not ready", r)
+		eventually(t, "a failure", func() bool { return len(plane.failed()) > 0 })
+		if f := plane.failed()[0]; f.container != "web" || !strings.Contains(f.reason, "startup") {
+			t.Fatalf("first failure %+v, want web's startup probe", f)
 		}
 	})
 	t.Run("length", func(t *testing.T) {
