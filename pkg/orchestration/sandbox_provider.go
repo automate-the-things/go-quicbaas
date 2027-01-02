@@ -51,6 +51,10 @@ type SandboxProvider interface {
 	// ExitCode reports the container's exit code once it has exited, and
 	// exited false while it has not.
 	ExitCode(ctx context.Context, containerID string) (code int, exited bool, err error)
+	// Exec runs a command in the running container, inside its confidential
+	// VM, and answers its exit code. A command that ran and failed is no
+	// error.
+	Exec(ctx context.Context, containerID string, spec *ExecSpec) (*ExecResult, error)
 }
 
 // SandboxProviderRegistry holds the sandbox providers of a node, one for each
