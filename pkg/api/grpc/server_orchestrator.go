@@ -2248,6 +2248,17 @@ func convertOrchestratorError(err error) error {
 		return status.Error(codes.FailedPrecondition, notRotatableErr.Error())
 	}
 
+	// The session is known; its node restarted and it has no process now, or
+	// it was closed.
+	if stderrors.Is(err, orchestration.ErrSessionProcessGone) ||
+		stderrors.Is(err, orchestration.ErrSessionClosed) ||
+		stderrors.Is(err, orchestration.ErrSessionResumeUnsupported) {
+		return status.Error(codes.FailedPrecondition, err.Error())
+	}
+	if stderrors.Is(err, orchestration.ErrNodeRestartReportRefused) {
+		return status.Error(codes.PermissionDenied, err.Error())
+	}
+
 	// No pooled-account rotation on this deployment at all — nothing the
 	// caller can change about the request would help.
 	var rotationUnsupportedErr *orchestration.SessionRotationUnsupportedError

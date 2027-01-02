@@ -84,7 +84,7 @@ func TestRefreshTokenGrant_RefusesScopeWiderThanTheGrant(t *testing.T) {
 // TestRefreshTokenGrant_NarrowsToARequestedSubset covers the permitted half of
 // §4.3.1: a strict subset of the original grant is issued exactly on the new
 // access token, while the rotated refresh credential keeps the original grant
-// (draft-ietf-oauth-v2-1-16 §4.3.3: a new refresh token's scope MUST be
+// (draft-ietf-oauth-v2-1-18 §4.3.3: a new refresh token's scope MUST be
 // identical to that of the refresh token the client presented).
 func TestRefreshTokenGrant_NarrowsToARequestedSubset(t *testing.T) {
 	t.Parallel()
@@ -175,7 +175,7 @@ func TestRefreshGrantScopes(t *testing.T) {
 }
 
 // A refresh request may narrow the originally granted scope but never widen it
-// (draft-ietf-oauth-v2-1-16 §4.3.1, go-quicbaas#1436).
+// (draft-ietf-oauth-v2-1-18 §4.3.1, go-quicbaas#1436).
 func TestRefreshTokenGrant_ScopeMayNotWiden(t *testing.T) {
 	t.Parallel()
 
@@ -254,7 +254,7 @@ func TestRefreshTokenGrant_ScopeMayNotWiden(t *testing.T) {
 		}
 	})
 
-	// -16 §4.3.3: the rotated refresh token's scope is identical to the
+	// -18 §4.3.3: the rotated refresh token's scope is identical to the
 	// presented one's; only the access token carries the narrowed scope.
 	t.Run("a narrowed refresh keeps the refresh token's full scope", func(t *testing.T) {
 		narrowed, err := refresh(t, []string{"openid"})
