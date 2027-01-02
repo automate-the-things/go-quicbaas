@@ -16,16 +16,21 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net"
 	"os"
@@ -39,6 +44,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
@@ -76,6 +82,7 @@ type rotationPeerSpec struct {
 	CertFile   string
 	KeyFile    string
 	Dedicated  bool // dedicatedRotationTenant signs with its own key
+	Sealed     bool // the node runs as a secured cluster's nodes do: see bootSealedRotationNode
 }
 
 // rotationPeerRequest is one line a test sends to a node process.
@@ -95,6 +102,21 @@ type rotationPeerReply struct {
 	KID   string
 	Token string
 	Err   string
+
+	// Of the "versions" request: the platform key's version record as this
+	// node reads it, what this node's backend loads for each version the
+	// record names, and a digest of each stored value this node reads.
+	Record   string
+	Versions []rotationPeerVersion
+	Stored   map[string]string
+}
+
+// rotationPeerVersion is what one node's oidc-replicated backend answers for
+// one version of the platform signing key.
+type rotationPeerVersion struct {
+	Number uint32
+	KID    string
+	Err    string
 }
 
 // rotationPeerNode is one node's signing key state inside its own process,
@@ -105,20 +127,27 @@ type rotationPeerNode struct {
 	provider *iam.OIDCProvider
 }
 
-func bootRotationPeerNode(t *testing.T, spec *rotationPeerSpec) *rotationPeerNode {
+// joinRaft sets cfg's raft membership to the one spec describes.
+func (spec *rotationPeerSpec) joinRaft(cfg *config.Config) {
+	cfg.Storage.DataDir = spec.DataDir
+	cfg.Raft.NodeID = spec.NodeID
+	cfg.Raft.DeploymentID = 4809
+	cfg.Raft.RaftAddress = spec.Address
+	cfg.Raft.JoinAddresses = spec.Peers
+	cfg.Raft.MemberIdentities = spec.Identities
+	cfg.Raft.TLSCAFile = spec.CAFile
+	cfg.Raft.TLSCertFile = spec.CertFile
+	cfg.Raft.TLSKeyFile = spec.KeyFile
+}
+
+// bootOpenRotationNode starts a node without a seal, over memory storage and
+// an in-memory default key backend.
+func bootOpenRotationNode(t *testing.T, spec *rotationPeerSpec) *Server {
 	t.Helper()
 	s := newTestServer(t)
 	s.config = clusterTestConfig()
 	s.config.Storage.Backend = config.StorageBackendMemory
-	s.config.Storage.DataDir = spec.DataDir
-	s.config.Raft.NodeID = spec.NodeID
-	s.config.Raft.DeploymentID = 4809
-	s.config.Raft.RaftAddress = spec.Address
-	s.config.Raft.JoinAddresses = spec.Peers
-	s.config.Raft.MemberIdentities = spec.Identities
-	s.config.Raft.TLSCAFile = spec.CAFile
-	s.config.Raft.TLSCertFile = spec.CertFile
-	s.config.Raft.TLSKeyFile = spec.KeyFile
+	spec.joinRaft(s.config)
 	require.NoError(t, s.initClusteredQRDBNode())
 	node := s.getQRDBNode()
 	t.Cleanup(func() { _ = node.Close() })
@@ -127,6 +156,59 @@ func bootRotationPeerNode(t *testing.T, spec *rotationPeerSpec) *rotationPeerNod
 	keyVersions, err := s.keyVersionStore()
 	require.NoError(t, err)
 	initOIDCSigningDefaultWith(t, keyVersions)
+	return s
+}
+
+// bootSealedRotationNode starts a node with seal.strategy auto, the software
+// KMS backend, the secrets engine and a data directory on disk, in the order
+// the server starts them. The node starts sealed and its own barrier is then
+// initialized, as an operator does on each node, so the nodes share the
+// passphrase and nothing else of their seals, key stores or directories.
+func bootSealedRotationNode(t *testing.T, spec *rotationPeerSpec) *Server {
+	t.Helper()
+	cfg := config.Default()
+	cfg.Server.Mode = config.ServerModeCluster
+	cfg.Server.Embedded = false
+	cfg.Server.Host = "127.0.0.1"
+	// The nodes share one host: no client listener is part of this test.
+	cfg.Server.Unix.Socket = ""
+	cfg.Server.REST.Enabled = false
+	cfg.Server.GRPC.Enabled = false
+	cfg.Server.MCP.Enabled = false
+	cfg.Logging.Level = "warn"
+	cfg.Storage.Backend = config.StorageBackendPebble
+	cfg.Security.TLSEnabled = true
+	cfg.Seal.Enabled = true
+	cfg.Seal.Strategy = "auto"
+	cfg.KMS.Enabled = true
+	cfg.KMS.Backend = config.BackendType("software")
+	cfg.Secrets.Enabled = true
+	spec.joinRaft(cfg)
+	s, err := NewServer(cfg)
+	require.NoError(t, err)
+	require.NoError(t, s.initClusteredQRDBNode())
+	node := s.getQRDBNode()
+	t.Cleanup(func() { _ = node.Close() })
+	require.True(t, node.IsSealed(), "the node starts sealed")
+	require.NoError(t, s.initializeCA())
+
+	ctx := context.Background()
+	require.NoError(t, node.Services().Barrier.BarrierInitialize(ctx, []byte("rotation-cluster-passphrase")))
+	require.NoError(t, node.Unseal(ctx, qrdbsdk.Credentials{}))
+	require.False(t, node.IsSealed())
+	s.qrdbClient = newNodeBackedShardedClient(node)
+	require.NoError(t, s.startKMS())
+	require.NoError(t, s.startSecrets())
+	return s
+}
+
+func bootRotationPeerNode(t *testing.T, spec *rotationPeerSpec) *rotationPeerNode {
+	t.Helper()
+	boot := bootOpenRotationNode
+	if spec.Sealed {
+		boot = bootSealedRotationNode
+	}
+	s := boot(t, spec)
 
 	storeType, err := s.oidcSigningStoreType()
 	require.NoError(t, err)
@@ -152,7 +234,7 @@ func bootRotationPeerNode(t *testing.T, spec *rotationPeerSpec) *rotationPeerNod
 	})
 	require.NoError(t, err)
 	return &rotationPeerNode{
-		kv:       xkmssdk.NewQRDBStorageBackend(node.Client().KV()),
+		kv:       xkmssdk.NewQRDBStorageBackend(s.getQRDBNode().Client().KV()),
 		tenants:  tenants,
 		provider: provider,
 	}
@@ -216,9 +298,71 @@ func (n *rotationPeerNode) do(ctx context.Context, req *rotationPeerRequest, rep
 			reply.KIDs = append(reply.KIDs, names...)
 		}
 		return nil
+	case "versions":
+		return n.versions(ctx, reply)
 	default:
 		return fmt.Errorf("unknown request %q", req.Op)
 	}
+}
+
+// versions reads the platform key's version record from the key-version store
+// and loads each version it names from the oidc-replicated backend, the way
+// the signing key manager does when it refreshes. A version that does not load
+// is reported with its error.
+func (n *rotationPeerNode) versions(ctx context.Context, reply *rotationPeerReply) error {
+	svc, err := xkmssdk.Get()
+	if err != nil {
+		return err
+	}
+	rec, found, err := svc.KeyVersionStore().Load(ctx, "", oidcSigningBackendName, iam.OIDCSigningKeyCN)
+	if err != nil {
+		return fmt.Errorf("version record: %w", err)
+	}
+	record, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	reply.Record = fmt.Sprintf("found=%t %s", found, record)
+	for number := uint32(1); number <= max(rec.Current, 1); number++ {
+		version := rotationPeerVersion{Number: number}
+		signer, loadErr := dbxkms.Signer(ctx, &xkmssdk.KeyAttributes{
+			CN:            xkmssdk.KeyVersionName(iam.OIDCSigningKeyCN, number),
+			StoreType:     xkmssdk.StoreSoftware,
+			Backend:       oidcSigningBackendName,
+			KeyType:       xkmssdk.KeyTypeSigning,
+			KeyAlgorithm:  x509.ECDSA,
+			Hash:          crypto.SHA256,
+			ECCAttributes: &xkmssdk.ECCAttributes{Curve: elliptic.P256()},
+		})
+		if loadErr != nil {
+			version.Err = loadErr.Error()
+		} else {
+			der, derErr := x509.MarshalPKIXPublicKey(signer.Public())
+			if derErr != nil {
+				return derErr
+			}
+			sum := sha256.Sum256(der)
+			version.KID = base64.RawURLEncoding.EncodeToString(sum[:])
+		}
+		reply.Versions = append(reply.Versions, version)
+	}
+	reply.Stored = make(map[string]string)
+	for _, prefix := range []string{oidcSigningVersionsPrefix, oidcSigningKeysPrefix} {
+		names, err := n.kv.List(ctx, prefix)
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			value, err := n.kv.Get(ctx, name)
+			if err != nil {
+				reply.Stored[name] = "error: " + err.Error()
+				continue
+			}
+			sum := sha256.Sum256(value)
+			reply.Stored[name] = hex.EncodeToString(sum[:8])
+		}
+	}
+	return nil
 }
 
 // runRotationPeer is the life of one node process: it boots the node, answers
@@ -595,6 +739,97 @@ func TestOIDCRotation_EveryPeerTakesATenantsRotatedKey(t *testing.T) {
 	nodes := cluster.start(t, 0, 1, 2)
 	tok := rotateOn(t, nodes[0], &rotationPeerRequest{Tenant: dedicatedRotationTenant})
 	requirePeersTake(t, tok, nodes[1:]...)
+}
+
+// requireSameVersions requires that every node reads the same version record
+// and loads every version of the key from its own backend, and that the key of
+// the last version is current. Within rotationPeerBound every node must also
+// read the same bytes for every stored value: a key's metadata is written
+// after the key, so a follower may hold the one before the other.
+func requireSameVersions(t *testing.T, current string, nodes ...*rotationPeer) {
+	t.Helper()
+	deadline := time.Now().Add(rotationPeerBound)
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		answers := make([]*rotationPeerReply, len(nodes))
+		sameStored := true
+		for i, node := range nodes {
+			got, err := node.call(&rotationPeerRequest{Op: "versions"}, 10*time.Second)
+			require.NoError(t, err)
+			require.NotEmpty(t, got.Versions)
+			for _, version := range got.Versions {
+				require.Empty(t, version.Err, "%s does not load version %d", node.name, version.Number)
+			}
+			require.Equal(t, current, got.Versions[len(got.Versions)-1].KID, "%s: the current version", node.name)
+			answers[i] = got
+			require.Equal(t, answers[0].Record, got.Record, "%s: the version record", node.name)
+			require.Equal(t, answers[0].Versions, got.Versions, "%s: the versions its backend loads", node.name)
+			sameStored = sameStored && maps.Equal(answers[0].Stored, got.Stored)
+		}
+		if sameStored || time.Now().After(deadline) {
+			for i, node := range nodes {
+				t.Logf("%s: record %s\n\tversions %+v\n\tstored %v",
+					node.name, answers[i].Record, answers[i].Versions, answers[i].Stored)
+				require.Equal(t, answers[0].Stored, answers[i].Stored, "%s: the stored values it reads", node.name)
+			}
+			return
+		}
+		<-ticker.C
+	}
+}
+
+// TestOIDCRotation_EverySealedPeerTakesTheRotatedKey is the rotation in a
+// cluster whose nodes each have a seal, a software key backend and a data
+// directory of their own. Besides the published set it asks each node's
+// key-version store and backend for every version, so a node that cannot open
+// what another one wrote is named with its error.
+func TestOIDCRotation_EverySealedPeerTakesTheRotatedKey(t *testing.T) {
+	if raw := os.Getenv(rotationPeerEnv); raw != "" {
+		runRotationPeer(t, raw)
+		return
+	}
+	cluster := newRotationCluster(t, t.Name())
+	for _, spec := range cluster.specs {
+		spec.Sealed = true
+	}
+	nodes := cluster.start(t, 0, 1, 2)
+	before, err := nodes[0].call(&rotationPeerRequest{Op: "mint"}, 10*time.Second)
+	require.NoError(t, err)
+	requirePeersTake(t, before, nodes[1:]...)
+	requireSameVersions(t, before.KID, nodes...)
+
+	// Each node rotates once, so each takes a key it did not write.
+	for i, node := range nodes {
+		peers := slices.Delete(slices.Clone(nodes), i, i+1)
+		tok := rotateOn(t, node, &rotationPeerRequest{})
+		requirePeersTake(t, tok, peers...)
+		requireSameVersions(t, tok.KID, nodes...)
+	}
+}
+
+// TestOIDCRotation_SealedPeerStartedAfterTheRotation unseals one node only
+// after the key was rotated, and requires it to load both versions from its
+// own backend and to take the next rotation too.
+func TestOIDCRotation_SealedPeerStartedAfterTheRotation(t *testing.T) {
+	if raw := os.Getenv(rotationPeerEnv); raw != "" {
+		runRotationPeer(t, raw)
+		return
+	}
+	cluster := newRotationCluster(t, t.Name())
+	for _, spec := range cluster.specs {
+		spec.Sealed = true
+	}
+	nodes := cluster.start(t, 0, 1)
+	tok := rotateOn(t, nodes[0], &rotationPeerRequest{})
+	requirePeersTake(t, tok, nodes[1])
+
+	nodes = append(nodes, cluster.start(t, 2)...)
+	requirePeersTake(t, tok, nodes[2])
+	requireSameVersions(t, tok.KID, nodes...)
+	tok = rotateOn(t, nodes[0], &rotationPeerRequest{})
+	requirePeersTake(t, tok, nodes[1:]...)
+	requireSameVersions(t, tok.KID, nodes...)
 }
 
 // TestOIDCRotation_PeerStartedAfterTheRotation rotates while one node of the
