@@ -191,20 +191,20 @@ func TestConvertToRole(t *testing.T) {
 
 func TestConvertToPolicy(t *testing.T) {
 	t.Run("nil", func(t *testing.T) {
-		if _, ok := convertToPolicy(nil); ok {
-			t.Error("expected ok=false")
+		if _, err := convertToPolicy(nil); err == nil {
+			t.Error("expected an error")
 		}
 	})
 	t.Run("pointer pass-through", func(t *testing.T) {
 		p := &Policy{Name: "p1"}
-		got, ok := convertToPolicy(p)
-		if !ok || got != p {
+		got, err := convertToPolicy(p)
+		if err != nil || got != p {
 			t.Error("expected pass-through")
 		}
 	})
 	t.Run("wrong type", func(t *testing.T) {
-		if _, ok := convertToPolicy(42); ok {
-			t.Error("expected ok=false")
+		if _, err := convertToPolicy(42); err == nil {
+			t.Error("expected an error")
 		}
 	})
 	t.Run("server metadata+spec format", func(t *testing.T) {
@@ -233,9 +233,9 @@ func TestConvertToPolicy(t *testing.T) {
 				},
 			},
 		}
-		got, ok := convertToPolicy(resp)
-		if !ok {
-			t.Fatal("expected ok=true")
+		got, err := convertToPolicy(resp)
+		if err != nil {
+			t.Fatal(err)
 		}
 		if got.Name != "p1" || got.TenantID != "t1" || got.Priority != 10 {
 			t.Errorf("metadata wrong: %+v", got)
@@ -269,9 +269,9 @@ func TestConvertToPolicy(t *testing.T) {
 			"created_at":  now,
 			"updated_at":  now,
 		}
-		got, ok := convertToPolicy(resp)
-		if !ok {
-			t.Fatal("expected ok=true")
+		got, err := convertToPolicy(resp)
+		if err != nil {
+			t.Fatal(err)
 		}
 		if got.Name != "p2" || got.Version != 3 || !got.Enabled {
 			t.Errorf("flat wrong: %+v", got)
@@ -284,12 +284,12 @@ func TestConvertToPolicy(t *testing.T) {
 		}
 	})
 	t.Run("numeric effect and deny strings", func(t *testing.T) {
-		got, ok := convertToPolicy(map[string]interface{}{
+		got, err := convertToPolicy(map[string]interface{}{
 			"name":   "p3",
 			"effect": float64(int(EffectDeny)),
 		})
-		if !ok || got.Effect != EffectDeny {
-			t.Errorf("numeric effect wrong: %+v", got)
+		if err != nil || got.Effect != EffectDeny {
+			t.Errorf("numeric effect wrong: %+v, %v", got, err)
 		}
 	})
 }

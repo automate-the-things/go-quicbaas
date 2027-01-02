@@ -64,6 +64,35 @@ func TestMapServerPolicyListToSDK_HealthyPolicyHasNoLoadError(t *testing.T) {
 	}
 }
 
+// TestMapServerPolicyListToSDK_CarriesSpecYAML: the server's base64
+// spec_yaml reaches Policy.SpecYAML, and a reply without one leaves it empty.
+func TestMapServerPolicyListToSDK_CarriesSpecYAML(t *testing.T) {
+	policies := decodeSDKPolicyList(t, `{"policies":[
+		{"apiVersion":"v1","kind":"Policy","metadata":{"name":"p1"},"spec":{},"spec_yaml":"cnVsZXM6IFtdCg=="},
+		{"apiVersion":"v1","kind":"Policy","metadata":{"name":"p2"},"spec":{}}
+	]}`)
+	if len(policies) != 2 {
+		t.Fatalf("got %d policies, want 2", len(policies))
+	}
+	if got := string(policies[0].SpecYAML); got != "rules: []\n" {
+		t.Errorf("SpecYAML = %q", got)
+	}
+	if len(policies[1].SpecYAML) != 0 {
+		t.Errorf("SpecYAML = %q, want empty", policies[1].SpecYAML)
+	}
+}
+
+// A spec_yaml that is not a string reaches the policy client, which refuses
+// it; dropped here, the policy would read as one without a document.
+func TestMapServerPolicyToSDK_KeepsMalformedSpecYAML(t *testing.T) {
+	got, ok := mapServerPolicyToSDK(map[string]interface{}{
+		"apiVersion": "v1", "metadata": map[string]interface{}{"name": "p1"}, "spec_yaml": float64(5),
+	}).(map[string]interface{})
+	if !ok || got["name"] != "p1" || got["spec_yaml"] != float64(5) {
+		t.Errorf("mapped policy = %v, want p1 with spec_yaml 5", got)
+	}
+}
+
 func TestMapServerPolicyToSDK_LoadErrorRequiresServerShape(t *testing.T) {
 	// A response that is not a server-format policy passes through as is.
 	sdkShape := map[string]interface{}{"name": "p1", "load_error": "unexpected"}

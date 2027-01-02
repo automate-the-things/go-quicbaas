@@ -91,9 +91,15 @@ func (h *IAMHandler) ListPolicies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	reads, err := newPolicyReads(policies)
+	if err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+
 	// Build response
 	resp := map[string]interface{}{
-		"policies": iam.NewPolicyViews(policies),
+		"policies": reads,
 		"limit":    limit,
 		"offset":   offset,
 	}
@@ -416,7 +422,13 @@ func (h *IAMHandler) CreatePolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	RespondJSON(w, r, http.StatusCreated, created)
+	read, err := newPolicyRead(created)
+	if err != nil {
+		h.server.handleServiceError(w, r, iam.MarkReplayUnsafe(err))
+		return
+	}
+
+	RespondJSON(w, r, http.StatusCreated, read)
 }
 
 // GetPolicy handles GET /api/v1/tenants/{tenant_id}/policies/{policy_name} - Get a specific policy.
@@ -467,7 +479,13 @@ func (h *IAMHandler) GetPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	RespondJSON(w, r, http.StatusOK, iam.NewPolicyView(policy))
+	read, err := newPolicyRead(policy)
+	if err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+
+	RespondJSON(w, r, http.StatusOK, read)
 }
 
 // UpdatePolicy handles PUT /api/v1/tenants/{tenant_id}/policies/{policy_name} - Update a policy.
@@ -573,7 +591,13 @@ func (h *IAMHandler) UpdatePolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	RespondJSON(w, r, http.StatusOK, updated)
+	read, err := newPolicyRead(updated)
+	if err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+
+	RespondJSON(w, r, http.StatusOK, read)
 }
 
 // policyEngine returns the service's policy engine, or answers the request

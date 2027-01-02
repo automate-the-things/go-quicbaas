@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"strings"
 	"testing"
 	"time"
@@ -669,6 +670,53 @@ func TestPolicyClient_List(t *testing.T) {
 			t.Errorf("expected empty policies list")
 		}
 	})
+}
+
+// TestPolicyClient_SpecYAMLFromMap: Get and List decode the base64 spec_yaml
+// of a map reply, and refuse a reply whose spec_yaml does not decode instead
+// of returning a policy without its document or a list without the policy.
+func TestPolicyClient_SpecYAMLFromMap(t *testing.T) {
+	read := func(specYAML interface{}) (*Policy, error, *ListPoliciesResponse, error) {
+		entry := map[string]interface{}{"name": "p1", "tenant_id": "t1", "spec_yaml": specYAML}
+		client := NewPolicyClient(&mockPolicyTransport{
+			requestFunc: func(_ context.Context, _, method string, _ interface{}) (interface{}, error) {
+				if method == "List" {
+					return map[string]interface{}{"policies": []interface{}{entry}}, nil
+				}
+				return entry, nil
+			},
+		})
+		got, getErr := client.Get(context.Background(), "t1", "p1")
+		list, listErr := client.List(context.Background(), "t1", nil)
+		return got, getErr, list, listErr
+	}
+
+	got, getErr, list, listErr := read("cnVsZXM6IFtdCg==")
+	if getErr != nil || listErr != nil {
+		t.Fatalf("get: %v, list: %v", getErr, listErr)
+	}
+	if string(got.SpecYAML) != "rules: []\n" {
+		t.Errorf("get SpecYAML = %q", got.SpecYAML)
+	}
+	if len(list.Policies) != 1 || string(list.Policies[0].SpecYAML) != "rules: []\n" {
+		t.Errorf("list = %+v", list.Policies)
+	}
+
+	// A refusal is an internal error that names the policy and says why.
+	for _, tc := range []struct {
+		specYAML interface{}
+		want     string
+	}{
+		{"not base64!", `spec_yaml of policy "p1": illegal base64`},
+		{float64(5), `spec_yaml of policy "p1" is a float64`},
+	} {
+		_, getErr, _, listErr = read(tc.specYAML)
+		for op, err := range map[string]error{"get": getErr, "list": listErr} {
+			if !stderrors.Is(err, errors.NewInternal("", "")) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%s with spec_yaml %v: error = %v, want an internal error with %q", op, tc.specYAML, err, tc.want)
+			}
+		}
+	}
 }
 
 func TestPolicyClient_Validate(t *testing.T) {
