@@ -17,7 +17,6 @@ import (
 	"bufio"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -102,7 +101,9 @@ func TestKilledNodeHelperProcess(t *testing.T) {
 	if err != nil || hold == nil {
 		t.Fatalf("node A admit: hold %v err %v", hold, err)
 	}
-	fmt.Println(killedNodeReady + heldAdmission(t, ledger, KilledNodeSession).Holder)
+	if _, err := os.Stdout.WriteString(killedNodeReady + heldAdmission(t, ledger, KilledNodeSession).Holder + "\n"); err != nil {
+		t.Fatalf("node A write its line: %v", err)
+	}
 	_, _ = io.Copy(io.Discard, os.Stdin)
 	t.Fatal("node A was not killed")
 }
