@@ -284,13 +284,15 @@ func (h *iamHandler) transformRequest(service, method string, reqBody interface{
 		// only, so there every structured field is refused.
 		if toolName == "quicbaas_iam_policy_create" {
 			// The rules are decoded first: the decoder matches a key in any
-			// letter case, so the refusal must read what it decoded.
-			rules, err := decodePolicyRules("mcp.iam."+method, flatArgs)
-			if err != nil {
-				return nil, err
-			}
+			// letter case, so the refusal must read what it decoded. Rules
+			// that do not decode stay in flatArgs as they are, and a field
+			// the engine cannot store is still named before that error.
+			rules, decodeErr := decodePolicyRules("mcp.iam."+method, flatArgs)
 			if err := policyfields.RefuseUnstorable("mcp.iam."+method, "MCP", flatArgs); err != nil {
 				return nil, err
+			}
+			if decodeErr != nil {
+				return nil, decodeErr
 			}
 			if err := policyRulesToServer("mcp.iam."+method, rules, flatArgs); err != nil {
 				return nil, err
