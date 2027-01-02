@@ -88,8 +88,7 @@ SDK package `sdk/go/client/crypto`.
 | Generate random | `POST /api/v1/crypto/random` | `GenerateRandom` | `quicbaas_crypto_random` | `GenerateRandom` | `keys:create` |
 | Hash | `POST /api/v1/crypto/hash` | `Hash` | `quicbaas_crypto_hash` | `Hash` | `keys:create` |
 
-The gRPC server serves `EncryptBatch`, `DecryptBatch`,
-`GenerateWrappedDataKey` and the `KMSService` verbs `Encrypt`, `Decrypt`,
+The gRPC server serves the `KMSService` verbs `Encrypt`, `Decrypt`,
 `SetKeySafety`, `ClearKeySafety`, `SafetyCheck`, `SafetyReport` and
 `BackendTest`, but the Go SDK's gRPC and Unix transports do not call them: they
 answer with an unimplemented error.
