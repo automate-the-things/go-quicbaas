@@ -552,41 +552,17 @@ func TestGetNodeManager_Cached(t *testing.T) {
 // --------------------------------------------------------------------------
 
 func TestRunNodeAdd_TableOutput(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	savedManager := currentNodeManager
-	savedOutput := nodeOutputFormat
-	defer func() {
-		currentNodeManager = savedManager
-		nodeOutputFormat = savedOutput
-	}()
-
-	currentNodeManager = nil
-
-	cmd := newNodeAddCommand()
-	// Set output format AFTER command creation
-	nodeOutputFormat = "table"
-	err := cmd.RunE(cmd, []string{"test-node-add-1", "localhost:9001"})
-	assert.NoError(t, err)
+	useNodeTestServer(t)
+	out, err := runNodeCommand(t, "add", "4", "10.0.0.4:63001")
+	require.NoError(t, err)
+	assert.Equal(t, "Node 4 added to shards 1, 2\n", out)
 }
 
 func TestRunNodeAdd_JSONOutput(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	savedManager := currentNodeManager
-	savedOutput := nodeOutputFormat
-	defer func() {
-		currentNodeManager = savedManager
-		nodeOutputFormat = savedOutput
-	}()
-
-	currentNodeManager = nil
-
-	cmd := newNodeAddCommand()
-	// Set output format AFTER command creation
-	nodeOutputFormat = "json"
-	err := cmd.RunE(cmd, []string{"json-node-add", "localhost:9002"})
-	assert.NoError(t, err)
+	useNodeTestServer(t)
+	out, err := runNodeCommand(t, "add", "4", "10.0.0.4:63001", "--output", "json")
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"node_id":"4","address":"10.0.0.4:63001","shards":[1,2]}`, out)
 }
 
 func TestRunNodeReplace_TableOutput(t *testing.T) {
@@ -626,46 +602,19 @@ func TestRunNodeReplace_JSONOutput(t *testing.T) {
 }
 
 func TestRunNodeList_EmptyJSON(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	savedManager := currentNodeManager
-	savedOutput := nodeOutputFormat
-	defer func() {
-		currentNodeManager = savedManager
-		nodeOutputFormat = savedOutput
-	}()
-
-	currentNodeManager = nil
-
-	cmd := newNodeListCommand()
-	nodeOutputFormat = "json"
-	err := cmd.RunE(cmd, nil)
-	assert.NoError(t, err)
+	useNodeTestServer(t).members = nil
+	out, err := runNodeCommand(t, "list", "--output", "json")
+	require.NoError(t, err)
+	assert.JSONEq(t, "[]", out)
 }
 
 func TestRunNodeList_WithNodesTable(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	savedManager := currentNodeManager
-	savedOutput := nodeOutputFormat
-	defer func() {
-		currentNodeManager = savedManager
-		nodeOutputFormat = savedOutput
-	}()
-
-	currentNodeManager = nil
-	nodeOutputFormat = "table"
-
-	// Add a node first
-	addCmd := newNodeAddCommand()
-	err := addCmd.RunE(addCmd, []string{"list-node-tbl", "localhost:9005"})
+	useNodeTestServer(t)
+	out, err := runNodeCommand(t, "list")
 	require.NoError(t, err)
-
-	// Now list them
-	listCmd := newNodeListCommand()
-	nodeOutputFormat = "table"
-	err = listCmd.RunE(listCmd, nil)
-	assert.NoError(t, err)
+	for _, want := range []string{"NODE ID", "10.0.0.1:63001", "10.0.0.2:63001", "10.0.0.3:63001", "HEALTHY"} {
+		assert.Contains(t, out, want)
+	}
 }
 
 // --------------------------------------------------------------------------
@@ -673,28 +622,10 @@ func TestRunNodeList_WithNodesTable(t *testing.T) {
 // --------------------------------------------------------------------------
 
 func TestRunNodeRemove_TableOutput(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	savedManager := currentNodeManager
-	savedOutput := nodeOutputFormat
-	defer func() {
-		currentNodeManager = savedManager
-		nodeOutputFormat = savedOutput
-	}()
-
-	// Create a manager with a node to remove
-	mgr, err := NewNodeReplacementManager(DefaultNodeReplacementConfig(), asInterfaceLogger(log))
+	useNodeTestServer(t)
+	out, err := runNodeCommand(t, "remove", "3")
 	require.NoError(t, err)
-
-	err = mgr.AddNode(context.Background(), "remove-me", "localhost:9006")
-	require.NoError(t, err)
-
-	currentNodeManager = mgr
-
-	cmd := newNodeRemoveCommand()
-	nodeOutputFormat = "table"
-	err = cmd.RunE(cmd, []string{"remove-me"})
-	assert.NoError(t, err)
+	assert.Equal(t, "Node 3 removed from shards 1, 2\n", out)
 }
 
 // --------------------------------------------------------------------------
@@ -744,28 +675,6 @@ func TestInitializeCacheWarmerDependencies_NilLog(t *testing.T) {
 	_, _, _, err := initializeCacheWarmerDependencies(context.Background())
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "logger not initialized")
-}
-
-// --------------------------------------------------------------------------
-// displayNodeState JSON path
-// --------------------------------------------------------------------------
-
-func TestDisplayNodeState_JSON(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	savedOutput := nodeOutputFormat
-	defer func() { nodeOutputFormat = savedOutput }()
-
-	nodeOutputFormat = "json"
-
-	state := &NodeState{
-		NodeID:  "display-test",
-		Address: "localhost:9999",
-		Status:  NodeStatusHealthy,
-	}
-
-	err := displayNodeState(state)
-	assert.NoError(t, err)
 }
 
 // --------------------------------------------------------------------------

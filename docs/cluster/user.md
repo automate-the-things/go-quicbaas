@@ -118,7 +118,19 @@ curl -X POST https://kms.example.com:8443/api/v1/cluster/nodes/ \
   -d '{"shard_id":1,"node_id":4,"address":"node4.example.com:63000","identity":"spki:<sha256-hex>"}'
 ```
 
+`quicbaas node add 4 node4.example.com:63000` adds the node to every shard, but
+sends no identity: use it only for a node whose identity, or whose host's
+identity, the cluster has already committed.
+
 ## Remove a node
+
+Remove the node from every shard it is a member of:
+
+```bash
+quicbaas node remove 4
+```
+
+Over REST, send one call for each shard:
 
 ```bash
 curl -X DELETE "https://kms.example.com:8443/api/v1/cluster/nodes/4?shard_id=1" \
@@ -139,7 +151,7 @@ curl -X PUT https://kms.example.com:8443/api/v1/cluster/nodes/2/replace \
 
 ## Not available yet
 
-`quicbaas node add`, `remove`, `replace` and `list` do not reach a server.
+`quicbaas node replace` does not reach a server.
 Rebalance calls are accepted and do no work. Data migration and node upgrade
 calls answer not implemented, and `quicbaas upgrade` exits non-zero. To upgrade a
 node, replace its binary or image and restart it.

@@ -19,16 +19,25 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
+	"strconv"
+	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
 )
 
 var (
-	// Node management flags.
+	// nodeOutputFormat is the --output flag of the node commands.
+	nodeOutputFormat string
+
+	// Flags and settings of node replace, which works on the CLI's own node
+	// table and not on the server's members.
 	nodeHealthCheckInterval time.Duration
 	nodeHealthCheckTimeout  time.Duration
 	nodeEvacuationTimeout   time.Duration
@@ -36,10 +45,21 @@ var (
 	nodeAutoReplace         bool
 	nodeGracePeriod         time.Duration
 	nodeMaxTransfers        int
-	nodeOutputFormat        string
 )
 
-// Global node replacement manager.
+// Flags of node add and node remove that the server does not act on yet. They
+// have no variables, so they cannot change the settings of node replace.
+const (
+	flagHealthCheckInterval = "health-check-interval"
+	flagHealthCheckTimeout  = "health-check-timeout"
+	flagEvacuationTimeout   = "evacuation-timeout"
+	flagVerifyData          = "verify-data"
+
+	// flagNotUsed is what the help and the warning say of these flags.
+	flagNotUsed = "not used by the server yet"
+)
+
+// currentNodeManager is the node table of node replace.
 var currentNodeManager *NodeReplacementManager
 
 // newNodeCommands creates the node management command group.
@@ -47,10 +67,11 @@ func newNodeCommands() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "node",
 		Short: "Node management operations",
-		Long: `Commands for managing cluster nodes.
+		Long: `Commands for the members of the cluster.
 
-These commands allow you to add, remove, and replace nodes in the cluster,
-with automatic data evacuation and health checking.`,
+The server holds the membership. The add, remove and list commands ask it for
+the members, add a member and remove one. The replace command works on the
+CLI's own node table.`,
 	}
 
 	// Add subcommands
@@ -62,32 +83,37 @@ with automatic data evacuation and health checking.`,
 	return cmd
 }
 
+// warnFlagsNotUsed writes one line to standard error for each of the named
+// flags that the caller set. Standard output stays the result alone.
+func warnFlagsNotUsed(cmd *cobra.Command, names ...string) {
+	for _, name := range names {
+		if cmd.Flags().Changed(name) {
+			cmd.PrintErrf("Warning: --%s is %s\n", name, flagNotUsed)
+		}
+	}
+}
+
 // newNodeAddCommand creates the node add command.
 func newNodeAddCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "add <node-id> <address>",
 		Short: "Add node to cluster",
-		Long: `Add a new node to the cluster.
+		Long: `Add a node to every shard of the cluster.
 
-This command registers a new node with the cluster and performs initial
-health checks to verify the node is ready to accept traffic.
-
-The node address should be in the format: host:port
+The node ID is the node's number, and the address is its Raft address in the
+form host:port. The server adds the node to one shard at a time. If it refuses
+a shard, the command stops and names the shards it has added the node to; run
+it again to go on with the others.
 
 Examples:
-  # Add a new node
-  quicbaas node add node-4 10.0.0.4:50051
-
-  # Add node with custom health check settings
-  quicbaas node add node-4 10.0.0.4:50051 \
-    --health-check-interval 30s \
-    --health-check-timeout 10s`,
+  # Add node 4
+  quicbaas node add 4 10.0.0.4:63001`,
 		Args: cobra.ExactArgs(2),
 		RunE: runNodeAdd,
 	}
 
-	cmd.Flags().DurationVar(&nodeHealthCheckInterval, "health-check-interval", 30*time.Second, "Health check interval")
-	cmd.Flags().DurationVar(&nodeHealthCheckTimeout, "health-check-timeout", 5*time.Second, "Health check timeout")
+	cmd.Flags().Duration(flagHealthCheckInterval, 30*time.Second, "Health check interval ("+flagNotUsed+")")
+	cmd.Flags().Duration(flagHealthCheckTimeout, 5*time.Second, "Health check timeout ("+flagNotUsed+")")
 	cmd.Flags().StringVar(&nodeOutputFormat, "output", "table", "Output format (json, table)")
 
 	return cmd
@@ -95,33 +121,30 @@ Examples:
 
 // runNodeAdd executes the node add command.
 func runNodeAdd(cmd *cobra.Command, args []string) error {
-	nodeID := args[0]
-	address := args[1]
+	warnFlagsNotUsed(cmd, flagHealthCheckInterval, flagHealthCheckTimeout)
 
-	ctx := context.Background()
-
-	// Get or create node manager
-	nodeMgr, err := getNodeManager()
+	nodeID, err := parseNodeID(args[0])
 	if err != nil {
 		return err
 	}
+	address := args[1]
 
-	fmt.Printf("Adding node '%s' at address '%s'...\n", nodeID, address)
-
-	// Add the node
-	if err := nodeMgr.AddNode(ctx, nodeID, address); err != nil {
-		return api.NewOperationFailedError("add node", err)
-	}
-
-	fmt.Printf("Node '%s' added successfully\n", nodeID)
-
-	// Display node state
-	node, exists := nodeMgr.GetNodeState(nodeID)
-	if exists {
-		return displayNodeState(node)
-	}
-
-	return nil
+	return changeNodeMembership(nodeMembershipChange{
+		op:     "add",
+		done:   "added to",
+		nodeID: nodeID,
+		result: nodeChangeResult{NodeID: strconv.FormatUint(nodeID, 10), Address: address},
+		shards: func(status *cluster.ClusterStatus) ([]uint64, error) {
+			shards := shardsOfNode(status, nodeID, false)
+			if len(shards) == 0 {
+				return nil, NewNodeAlreadyExistsError("node add", args[0])
+			}
+			return shards, nil
+		},
+		call: func(ctx context.Context, client cluster.Client, shardID uint64) error {
+			return client.AddNode(ctx, &cluster.AddNodeRequest{ShardID: shardID, NodeID: nodeID, Address: address})
+		},
+	})
 }
 
 // newNodeRemoveCommand creates the node remove command.
@@ -129,32 +152,22 @@ func newNodeRemoveCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "remove <node-id>",
 		Short: "Remove node from cluster",
-		Long: `Remove a node from the cluster safely.
+		Long: `Remove a node from every shard of the cluster it is a member of.
 
-This command performs a graceful node removal:
-  1. Marks the node for removal
-  2. Evacuates all data from the node to other nodes
-  3. Verifies data evacuation (if enabled)
-  4. Removes the node from the cluster
-
-The evacuation process ensures no data is lost and may take time depending
-on the amount of data stored on the node.
+The node ID is the node's number, as "quicbaas node list" shows it. The server
+removes the node from one shard at a time. If it refuses a shard, the command
+stops and names the shards it has removed the node from; run it again to go on
+with the others.
 
 Examples:
-  # Remove a node
-  quicbaas node remove node-3
-
-  # Remove node without data verification
-  quicbaas node remove node-3 --verify-data=false
-
-  # Remove node with custom evacuation timeout
-  quicbaas node remove node-3 --evacuation-timeout 60m`,
+  # Remove node 3
+  quicbaas node remove 3`,
 		Args: cobra.ExactArgs(1),
 		RunE: runNodeRemove,
 	}
 
-	cmd.Flags().DurationVar(&nodeEvacuationTimeout, "evacuation-timeout", 30*time.Minute, "Evacuation timeout")
-	cmd.Flags().BoolVar(&nodeVerifyData, "verify-data", true, "Verify data after evacuation")
+	cmd.Flags().Duration(flagEvacuationTimeout, 30*time.Minute, "Evacuation timeout ("+flagNotUsed+")")
+	cmd.Flags().Bool(flagVerifyData, true, "Verify data after evacuation ("+flagNotUsed+")")
 	cmd.Flags().StringVar(&nodeOutputFormat, "output", "table", "Output format (json, table)")
 
 	return cmd
@@ -162,27 +175,29 @@ Examples:
 
 // runNodeRemove executes the node remove command.
 func runNodeRemove(cmd *cobra.Command, args []string) error {
-	nodeID := args[0]
+	warnFlagsNotUsed(cmd, flagEvacuationTimeout, flagVerifyData)
 
-	ctx := context.Background()
-
-	// Get or create node manager
-	nodeMgr, err := getNodeManager()
+	nodeID, err := parseNodeID(args[0])
 	if err != nil {
 		return err
 	}
 
-	fmt.Printf("Removing node '%s'...\n", nodeID)
-	fmt.Println("This will evacuate all data from the node before removal.")
-	fmt.Println()
-
-	// Remove the node
-	report, err := nodeMgr.RemoveNode(ctx, nodeID)
-	if err != nil {
-		return api.NewOperationFailedError("remove node", err)
-	}
-
-	return displayNodeReplacementReport(report)
+	return changeNodeMembership(nodeMembershipChange{
+		op:     "remove",
+		done:   "removed from",
+		nodeID: nodeID,
+		result: nodeChangeResult{NodeID: strconv.FormatUint(nodeID, 10)},
+		shards: func(status *cluster.ClusterStatus) ([]uint64, error) {
+			shards := shardsOfNode(status, nodeID, true)
+			if len(shards) == 0 {
+				return nil, api.NewNotFoundError("node", args[0])
+			}
+			return shards, nil
+		},
+		call: func(ctx context.Context, client cluster.Client, shardID uint64) error {
+			return client.RemoveNode(ctx, &cluster.RemoveNodeRequest{ShardID: shardID, NodeID: strconv.FormatUint(nodeID, 10)})
+		},
+	})
 }
 
 // newNodeReplaceCommand creates the node replace command.
@@ -256,14 +271,8 @@ func newNodeListCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List all cluster nodes",
-		Long: `List all nodes in the cluster with their current status.
-
-This command displays information about each node including:
-  - Node ID and address
-  - Current status (healthy, degraded, failed, etc.)
-  - Last health check time
-  - Failure count
-  - Data statistics (keys, bytes)
+		Long: `List the members of the cluster as the server reports them: the node ID, the
+address and the status of each.
 
 Examples:
   # List all nodes
@@ -280,59 +289,182 @@ Examples:
 	return cmd
 }
 
+// nodeListEntry is one member in the output of node list.
+type nodeListEntry struct {
+	NodeID  string `json:"node_id"`
+	Address string `json:"address"`
+	Status  string `json:"status"`
+}
+
 // runNodeList executes the node list command.
-func runNodeList(cmd *cobra.Command, args []string) error {
-	// Get or create node manager
-	nodeMgr, err := getNodeManager()
+func runNodeList(_ *cobra.Command, _ []string) error {
+	if err := checkNodeOutputFormat("node list"); err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
+	defer cancel()
+
+	client, err := sdkClientFactory()
+	if err != nil {
+		return api.NewOperationFailedError("create client", err)
+	}
+	defer func() { _ = closeSDKClient() }()
+
+	resp, err := client.Cluster().Nodes(ctx)
+	if err != nil {
+		return api.NewOperationFailedError("list nodes", err)
+	}
+
+	nodes := make([]nodeListEntry, 0, len(resp.Nodes))
+	for _, node := range resp.Nodes {
+		nodes = append(nodes, nodeListEntry{NodeID: node.ID, Address: node.Address, Status: node.State.String()})
+	}
+
+	if nodeOutputFormat == "json" {
+		return printNodeJSON(nodes)
+	}
+
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
+	fmt.Fprintln(w, "NODE ID\tADDRESS\tSTATUS")
+	fmt.Fprintln(w, "-------\t-------\t------")
+	for _, node := range nodes {
+		fmt.Fprintf(w, "%s\t%s\t%s\n", node.NodeID, node.Address, node.Status)
+	}
+	return w.Flush()
+}
+
+// nodeChangeResult is what the server confirmed of a node add or remove.
+type nodeChangeResult struct {
+	NodeID  string   `json:"node_id"`
+	Address string   `json:"address,omitempty"`
+	Shards  []uint64 `json:"shards"`
+}
+
+// nodeMembershipChange is one node add or remove.
+type nodeMembershipChange struct {
+	op     string // "add" or "remove"
+	done   string // the words between the node and the shards, once confirmed
+	nodeID uint64
+	result nodeChangeResult
+
+	// shards picks the shards to change from the server's status.
+	shards func(status *cluster.ClusterStatus) ([]uint64, error)
+	// call asks the server to change one shard.
+	call func(ctx context.Context, client cluster.Client, shardID uint64) error
+}
+
+// changeNodeMembership reads the shards from the server and changes them one
+// after the other, because the server changes the members of one shard per
+// call. It stops at the first refusal, and its error names the shards the
+// server had confirmed by then.
+func changeNodeMembership(change nodeMembershipChange) error {
+	if err := checkNodeOutputFormat("node " + change.op); err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
+	defer cancel()
+
+	client, err := sdkClientFactory()
+	if err != nil {
+		return api.NewOperationFailedError("create client", err)
+	}
+	defer func() { _ = closeSDKClient() }()
+
+	clusterClient := client.Cluster()
+	status, err := clusterClient.Status(ctx)
+	if err != nil {
+		return api.NewOperationFailedError("get cluster status", err)
+	}
+	if status == nil || len(status.Shards) == 0 {
+		return errors.New(errors.ErrNotFound, "node "+change.op, "the server reports no shard")
+	}
+	shards, err := change.shards(status)
 	if err != nil {
 		return err
 	}
 
-	nodes := nodeMgr.GetAllNodes()
-
-	switch nodeOutputFormat {
-	case "json":
-		data, err := json.MarshalIndent(nodes, "", "  ")
-		if err != nil {
-			return api.NewMarshalError(err)
-		}
-		fmt.Println(string(data))
-
-	case "table":
-		w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
-		defer w.Flush()
-
-		fmt.Fprintln(w, "NODE ID\tADDRESS\tSTATUS\tHEALTH CHECKS\tFAILURES\tLAST SEEN")
-		fmt.Fprintln(w, "-------\t-------\t------\t-------------\t--------\t---------")
-
-		for _, node := range nodes {
-			lastSeen := "-"
-			if !node.LastSeenAt.IsZero() {
-				lastSeen = time.Since(node.LastSeenAt).Round(time.Second).String() + " ago"
+	result := change.result
+	for _, shardID := range shards {
+		if err := change.call(ctx, clusterClient, shardID); err != nil {
+			operation := fmt.Sprintf("%s node %d, shard %d", change.op, change.nodeID, shardID)
+			if len(result.Shards) > 0 {
+				operation += fmt.Sprintf(" (already %s %s)", change.done, shardNames(result.Shards))
 			}
-
-			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d\t%s\n",
-				node.NodeID,
-				node.Address,
-				node.Status.String(),
-				node.HealthCheckCount,
-				node.FailureCount,
-				lastSeen,
-			)
+			return api.NewOperationFailedError(operation, err)
 		}
-
-		fmt.Fprintln(w)
-
-	default:
-		return NewUnsupportedOutputFormatError("node list", nodeOutputFormat)
+		result.Shards = append(result.Shards, shardID)
 	}
 
+	if nodeOutputFormat == "json" {
+		return printNodeJSON(result)
+	}
+	fmt.Printf("Node %d %s %s\n", change.nodeID, change.done, shardNames(result.Shards))
 	return nil
 }
 
 // Helper functions
 
-// getNodeManager gets or creates the node replacement manager.
+// parseNodeID reads a node's number. No node has the number 0.
+func parseNodeID(arg string) (uint64, error) {
+	nodeID, err := strconv.ParseUint(arg, 10, 64)
+	if err != nil {
+		return 0, api.NewInvalidFormatError("node ID", err)
+	}
+	if nodeID == 0 {
+		return 0, api.NewInvalidInputError("node ID must be greater than 0")
+	}
+	return nodeID, nil
+}
+
+// checkNodeOutputFormat refuses an unknown --output before the server is asked
+// for anything.
+func checkNodeOutputFormat(op string) error {
+	switch nodeOutputFormat {
+	case "json", "table":
+		return nil
+	default:
+		return NewUnsupportedOutputFormatError(op, nodeOutputFormat)
+	}
+}
+
+// shardsOfNode returns, in ascending order, the shards of status that have the
+// node as a replica (member true) or that lack it (member false).
+func shardsOfNode(status *cluster.ClusterStatus, nodeID uint64, member bool) []uint64 {
+	var shards []uint64
+	for _, shard := range status.Shards {
+		if slices.Contains(shard.Replicas, nodeID) == member {
+			shards = append(shards, shard.ShardID)
+		}
+	}
+	slices.Sort(shards)
+	return shards
+}
+
+// shardNames names shards for a person: "shard 1", "shards 1, 2".
+func shardNames(shards []uint64) string {
+	names := make([]string, len(shards))
+	for i, shardID := range shards {
+		names[i] = strconv.FormatUint(shardID, 10)
+	}
+	if len(names) == 1 {
+		return "shard " + names[0]
+	}
+	return "shards " + strings.Join(names, ", ")
+}
+
+// printNodeJSON writes v to standard output as indented JSON.
+func printNodeJSON(v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return api.NewMarshalError(err)
+	}
+	fmt.Println(string(data))
+	return nil
+}
+
+// getNodeManager gets or creates the node table of node replace.
 func getNodeManager() (*NodeReplacementManager, error) {
 	if currentNodeManager != nil {
 		return currentNodeManager, nil
@@ -386,39 +518,6 @@ func getNodeManager() (*NodeReplacementManager, error) {
 
 	currentNodeManager = nodeMgr
 	return nodeMgr, nil
-}
-
-// displayNodeState displays a node's state.
-func displayNodeState(node *NodeState) error {
-	switch nodeOutputFormat {
-	case "json":
-		data, err := json.MarshalIndent(node, "", "  ")
-		if err != nil {
-			return api.NewMarshalError(err)
-		}
-		fmt.Println(string(data))
-
-	case "table":
-		w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
-		defer w.Flush()
-
-		fmt.Fprintln(w, "\n=== Node State ===")
-		fmt.Fprintf(w, "Node ID:\t%s\n", node.NodeID)
-		fmt.Fprintf(w, "Address:\t%s\n", node.Address)
-		fmt.Fprintf(w, "Status:\t%s\n", node.Status.String())
-		fmt.Fprintf(w, "Joined At:\t%s\n", node.JoinedAt.Format(time.RFC3339))
-		fmt.Fprintf(w, "Last Seen:\t%s\n", node.LastSeenAt.Format(time.RFC3339))
-		fmt.Fprintf(w, "Health Checks:\t%d\n", node.HealthCheckCount)
-		fmt.Fprintf(w, "Failures:\t%d\n", node.FailureCount)
-		fmt.Fprintf(w, "Keys:\t%d\n", node.KeyCount)
-		fmt.Fprintf(w, "Bytes:\t%s\n", formatBytes(uint64(node.ByteCount)))
-		fmt.Fprintln(w)
-
-	default:
-		return NewUnsupportedOutputFormatError("displayNodeState", nodeOutputFormat)
-	}
-
-	return nil
 }
 
 // displayNodeReplacementReport displays node replacement report.

@@ -49,3 +49,29 @@ func TestClusterHandler_AddNodeSendsShardNodeAndIdentity(t *testing.T) {
 		t.Fatalf("server received %+v", rec.got)
 	}
 }
+
+// removeNodeRecorder records the RemoveNode request the server received.
+type removeNodeRecorder struct {
+	pb.UnimplementedQuicBaaSServer
+	got *pb.RemoveNodeRequest
+}
+
+func (r *removeNodeRecorder) RemoveNode(_ context.Context, req *pb.RemoveNodeRequest) (*pb.RemoveNodeResponse, error) {
+	r.got = req
+	return &pb.RemoveNodeResponse{Success: true}, nil
+}
+
+// TestClusterHandler_RemoveNodeSendsShardAndNode proves the shard of the SDK
+// request reaches the server, which refuses shard 0.
+func TestClusterHandler_RemoveNodeSendsShardAndNode(t *testing.T) {
+	rec := &removeNodeRecorder{}
+	srv := newHandlerServer(t, func(s *grpc.Server) { pb.RegisterQuicBaaSServer(s, rec) })
+	h := newClusterHandler(srv.dial(t))
+	req := &cluster.RemoveNodeRequest{ShardID: 2, NodeID: "4"}
+	if _, err := h.handleRequest(context.Background(), "quicbaas.Cluster", "RemoveNode", req); err != nil {
+		t.Fatalf("RemoveNode: %v", err)
+	}
+	if rec.got == nil || rec.got.ShardId != 2 || rec.got.NodeId != 4 {
+		t.Fatalf("server received %+v", rec.got)
+	}
+}

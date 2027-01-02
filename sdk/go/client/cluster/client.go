@@ -125,8 +125,12 @@ type AddNodeRequest struct {
 	Identity string `json:"identity,omitempty"`
 }
 
-// RemoveNodeRequest is a request to remove a node.
+// RemoveNodeRequest is a request to remove a replica from a Raft shard.
 type RemoveNodeRequest struct {
+	// ShardID is the shard the replica leaves. The server refuses shard 0.
+	ShardID uint64
+
+	// NodeID is the replica's numeric ID.
 	NodeID string
 }
 

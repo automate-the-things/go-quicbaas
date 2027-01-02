@@ -168,6 +168,19 @@ func TestClusterClient_RemoveNode(t *testing.T) {
 	}
 }
 
+// TestClusterClient_RemoveNodeNamesTheShard checks the shard of the SDK
+// request is the shard_id of the REST call.
+func TestClusterClient_RemoveNodeNamesTheShard(t *testing.T) {
+	d := &singleNodeDaemon{memberResp: `{"success":true,"shard_id":2,"node_id":4}`}
+	req := &cluster.RemoveNodeRequest{ShardID: 2, NodeID: "4"}
+	if err := newSingleNodeClusterClient(t, d).RemoveNode(context.Background(), req); err != nil {
+		t.Fatalf("RemoveNode: %v", err)
+	}
+	if got := d.requests; len(got) != 1 || got[0] != "DELETE /api/v1/cluster/nodes/4?shard_id=2" {
+		t.Fatalf("requests = %v", got)
+	}
+}
+
 // TestClusterHandler_MembershipRejectsNilRequest checks the handler refuses
 // a nil cluster client request without calling the daemon.
 func TestClusterHandler_MembershipRejectsNilRequest(t *testing.T) {

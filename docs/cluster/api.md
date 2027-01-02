@@ -33,9 +33,7 @@ REST route over HTTP/3 on the REST port, served when TLS is configured; see
 The SDK `Cluster()` client has `Status`, `Nodes`, `AddNode`, `RemoveNode`,
 `RebalanceCluster` and `GetRebalanceProgress`, and its REST transport sends
 each to the route above. Over REST, `Status` returns member IDs without
-addresses. The SDK `RemoveNode` request names no shard, so the client sends
-shard 0, which the server refuses; call the REST, gRPC or MCP form with a shard
-ID instead.
+addresses. `AddNode` and `RemoveNode` requests name one shard in `ShardID`.
 
 `GET /api/v1/cluster/leader` (`admin:status`) takes no shard ID: it returns one
 node that leads a shard, or 503 when no node does.

@@ -48,6 +48,7 @@
 //
 //	// Remove a node
 //	err := client.RemoveNode(ctx, &cluster.RemoveNodeRequest{
-//	    NodeID: "node-id-to-remove",
+//	    ShardID: 1,
+//	    NodeID:  "4",
 //	})
 package cluster

@@ -111,6 +111,21 @@ func TestClusterRemoveNode_SDKRequestReachesTheService(t *testing.T) {
 	}
 }
 
+func TestClusterRemoveNode_SDKRequestNamesTheShard(t *testing.T) {
+	var got *service.RemoveNodeRequest
+	client := newClusterClient(t, &mockQuicBaaS{removeNodeFunc: func(_ context.Context, req *service.RemoveNodeRequest) (*service.RemoveNodeResponse, error) {
+		got = req
+		return &service.RemoveNodeResponse{Success: true}, nil
+	}})
+
+	if err := client.RemoveNode(context.Background(), &cluster.RemoveNodeRequest{ShardID: 2, NodeID: "5"}); err != nil {
+		t.Fatalf("RemoveNode: %v", err)
+	}
+	if got == nil || got.ShardID != 2 || got.NodeID != 5 {
+		t.Fatalf("service received %+v", got)
+	}
+}
+
 func TestClusterRemoveNode_UnsuccessfulRemoveIsAnError(t *testing.T) {
 	client := newClusterClient(t, &mockQuicBaaS{removeNodeFunc: func(context.Context, *service.RemoveNodeRequest) (*service.RemoveNodeResponse, error) {
 		return &service.RemoveNodeResponse{Success: false, Message: "not a member"}, nil

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1092,7 +1093,7 @@ func (s *Server) HandleClusterStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(shards) > 0 {
 		leaderIDStr = fmt.Sprintf("%d", shards[0].LeaderID)
-		members = shards[0].Members
+		members = membersOfShards(shards)
 	}
 
 	// Build response
@@ -1108,6 +1109,17 @@ func (s *Server) HandleClusterStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	RespondJSON(w, r, http.StatusOK, resp)
+}
+
+// membersOfShards returns every node that is a member of one of the shards,
+// once and in ascending order.
+func membersOfShards(shards []ShardInfo) []uint64 {
+	var members []uint64
+	for _, shard := range shards {
+		members = append(members, shard.Members...)
+	}
+	slices.Sort(members)
+	return slices.Compact(members)
 }
 
 // HandleClusterShards returns detailed shard information (leaders, members, state).

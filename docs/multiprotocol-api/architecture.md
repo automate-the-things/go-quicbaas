@@ -178,7 +178,7 @@ quicbaas vector batch-upsert docs --file vectors.json
 
 # Cluster management
 quicbaas cluster status
-quicbaas node add node-4 203.0.113.10:9443
+quicbaas node add 4 203.0.113.10:63000
 ```
 
 ## Encoding
