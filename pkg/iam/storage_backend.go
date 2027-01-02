@@ -1022,7 +1022,8 @@ func (s *BackendStorage) ListRoles(ctx context.Context, tenantID string, opts Li
 // AppStorage implementation
 // -----------------------------------------------------------------------------
 
-// appRollbackTimeout bounds taking back the record of a create that failed.
+// appRollbackTimeout bounds taking back the record of a create that failed, and
+// the end of a delete whose caller may have left.
 const appRollbackTimeout = 5 * time.Second
 
 // CreateApp stores a new OAuth2 application: the tenant's record, decided by
@@ -1572,10 +1573,10 @@ func appChangedError(op string) error {
 
 // DeleteApp removes an application, whichever tenant GetApp finds it in. What
 // an unfinished delete left still names its tenant, so a repeat finishes that
-// tenant's delete. Once the client ID names nobody the delete is done: an index
-// entry that could not be removed then is logged and not returned, because a
-// repeat could find the application another tenant registered since. A caller
-// that holds a tenant uses DeleteAppByTenant.
+// tenant's delete. Once the client ID may name nobody the delete is done: an
+// entry that may be left then is logged and not returned, because a repeat
+// could find the application another tenant registered since. A caller that
+// holds a tenant uses DeleteAppByTenant.
 func (s *BackendStorage) DeleteApp(ctx context.Context, clientID string) error {
 	const op = "iam.app.delete"
 	found, err := s.locateApp(ctx, op, clientID)
@@ -1583,25 +1584,26 @@ func (s *BackendStorage) DeleteApp(ctx context.Context, clientID string) error {
 		return err
 	}
 	err = s.deleteAppRecord(ctx, op, found.tenantID, clientID)
-	var left *appIndexLeftError
+	var left *appDeleteLeftError
 	if errors.As(err, &left) {
 		if s.logger != nil {
-			s.logger.Warnf("iam: application deleted, its index entry is left: client_id=%q tenant=%q: %v", clientID, found.tenantID, left.cause)
+			s.logger.Warnf("iam: application deleted, an entry of it is left: client_id=%q tenant=%q: %v", clientID, found.tenantID, left.cause)
 		}
 		return nil
 	}
 	return err
 }
 
-// appIndexLeftError reports a delete that is complete but for the index entry
-// of the application.
-type appIndexLeftError struct{ cause error }
+// appDeleteLeftError reports a delete that is complete but for an entry of the
+// application: the marker under the legacy key, which the store may have
+// removed although it answered an error, or the index entry.
+type appDeleteLeftError struct{ cause error }
 
-func (e *appIndexLeftError) Error() string {
-	return "the application is deleted, but its index entry is left: " + e.cause.Error()
+func (e *appDeleteLeftError) Error() string {
+	return "the application is deleted, but an entry of it is left: " + e.cause.Error()
 }
 
-func (e *appIndexLeftError) Unwrap() error { return e.cause }
+func (e *appDeleteLeftError) Unwrap() error { return e.cause }
 
 // DeleteAppByTenant removes the application clientID of tenantID. The named
 // tenant is authoritative, as in GetAppByTenant: a tenant encoded in the
@@ -1671,8 +1673,10 @@ func (s *BackendStorage) deleteAppRecord(ctx context.Context, op, tenantID, clie
 // place of the legacy value while that is this tenant's; then the record's
 // marker goes, then the legacy one, and the index entry last, so the deletion of
 // the tenant finds whatever is left. Each step can be repeated. An equal
-// application created meanwhile keeps its index entry and its owner entry. ctx
-// is already scoped to tenantID.
+// application created meanwhile keeps its index entry and its owner entry. An
+// error of the last two steps is an *appDeleteLeftError: the client ID may be
+// free by then, so only a caller that holds the tenant may repeat the delete.
+// ctx is already scoped to tenantID.
 func (s *BackendStorage) finishAppDelete(ctx context.Context, op, tenantID, clientID string, marker []byte) error {
 	tombstone, err := s.markLegacyAppDeleted(ctx, op, tenantID, clientID)
 	if err != nil {
@@ -1695,10 +1699,14 @@ func (s *BackendStorage) finishAppDelete(ctx context.Context, op, tenantID, clie
 		return nil
 	}
 	if err := s.dropDeletionMark(ctx, legacyAppKey(clientID), tombstone); err != nil {
-		return err
+		// The index entry stays, so the deletion of the tenant finds the marker.
+		return &appDeleteLeftError{cause: err}
 	}
+	// The caller may have left while the marker went.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), appRollbackTimeout)
+	defer cancel()
 	if err := s.dropAppTenantIndex(ctx, op, tenantID, clientID); err != nil {
-		return &appIndexLeftError{cause: err}
+		return &appDeleteLeftError{cause: err}
 	}
 	return nil
 }
@@ -1736,13 +1744,18 @@ func (s *BackendStorage) markLegacyAppDeleted(ctx context.Context, op, tenantID,
 }
 
 // dropDeletionMark removes a deletion marker while key holds it. A marker that
-// is gone or changed is no error, and neither is a failed removal when a read
-// shows that it took effect: an error says the delete can be repeated, and a
-// repeat needs the marker to find this tenant. ctx is already scoped to the
-// tenant.
+// is gone or changed is no error. A failed removal may have taken effect, so it
+// is repeated, and then read, also when the caller has left; the first error is
+// returned when neither shows that the marker is gone. ctx is already scoped to
+// the tenant.
 func (s *BackendStorage) dropDeletionMark(ctx context.Context, key string, marker []byte) error {
 	_, err := s.deleter.CompareAndDelete(ctx, key, marker)
 	if err == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), appRollbackTimeout)
+	defer cancel()
+	if _, againErr := s.deleter.CompareAndDelete(ctx, key, marker); againErr == nil {
 		return nil
 	}
 	raw, readErr := s.get(ctx, key)
