@@ -376,57 +376,88 @@ func TestCredentialRoundTrip(t *testing.T) {
 }
 
 // TestCredentialVersionedRoundTrip exercises the versioned-rotation
-// lifecycle across every enabled transport with two credentials, so no
-// read that must land inside a grace window depends on how fast the CLI
-// commands run.
+// lifecycle across every enabled transport with two credentials per
+// transport, so no read that must land inside a grace window depends on how
+// fast the CLI commands run.
 //
-// The open-window credential is rotated with a window far longer than
-// the test can take:
+// The open-window credential is rotated with openGrace, which the commands
+// that need the window cannot outlast: each is killed, and fails the test,
+// at its own deadline.
 //
-//	submit (v1) -> rotate (v2, grace=openGrace) -> retrieve current (v2)
-//	-> retrieve --version 1 (v1 value) -> gc (keeps v1, window open)
-//	-> retrieve --version 1 (v1 value)
+//	submit (v1) -> rotate (v2, grace=openGrace) -> retrieve --version 1
+//	(v1 value) -> gc (reaps 0, window open) -> retrieve --version 1
+//	(v1 value) -> retrieve current (v2)
 //
 // The expired-window credential is rotated with a short window:
 //
 //	submit (v1) -> rotate (v2, grace=expiredGrace) -> retrieve current (v2)
-//	-> wait > grace -> gc (reaps v1) -> retrieve --version 1 (fails)
+//	-> wait > grace -> gc (reaps 1) -> retrieve --version 1 (fails) -> delete
 //
-// Both credentials are deleted at the end. The wait uses a
-// channel-driven timer (waitPastGrace), not time.Sleep.
+// The open-window credentials are torn down last. On a barrier-backed node
+// delete leaves a version that is still in its window, and only gc after the
+// window removes it, so the teardown waits once for the windows of all
+// transports to end, then on each: gc (reaps 1) -> retrieve --version 1
+// (fails) -> delete.
+//
+// The waits use a channel-driven timer (waitPastGrace), not time.Sleep.
 func TestCredentialVersionedRoundTrip(t *testing.T) {
-	RunForAllTransports(t, "VersionedRoundTrip", func(t *testing.T, runner *TestRunner) {
+	const (
+		// The window opens inside the rotate call and three more calls need
+		// it: four calls, each with a 10-second timeout and callKillGrace
+		// on top. 30 seconds more cover one renewal of the system admin's
+		// session.
+		openGrace    = 4*(10*time.Second+callKillGrace) + 30*time.Second
+		expiredGrace = 2 * time.Second
+		graceMargin  = 500 * time.Millisecond
+	)
+
+	// The credentials rotated with openGrace, and when the last of their
+	// windows has closed. The transports run one after another.
+	openNames := make(map[Transport]string)
+	var openUntil time.Time
+
+	RunForAllTransports(t, "VersionedOpenWindow", func(t *testing.T, runner *TestRunner) {
 		runner.RequireCredentialAvailable()
 
-		const (
-			openGrace    = 10 * time.Minute
-			expiredGrace = 2 * time.Second
-		)
-		openName := UniqueKey("verroundtrip-open-cred")
-		expiredName := UniqueKey("verroundtrip-expired-cred")
+		name := UniqueKey("verroundtrip-open-cred")
+		runner.RunAndAssert(CredentialSubmitCommand(name, "v1-value"))
+		runner.RunAndAssert(CredentialRotateCommand(name, "v2-value", openGrace))
+		openNames[runner.transport] = name
+		openUntil = time.Now().Add(openGrace)
 
-		// Open window: v1 stays readable for the whole test.
-		runner.RunAndAssert(CredentialSubmitCommand(openName, "v1-value"))
-		runner.RunAndAssert(CredentialRotateCommand(openName, "v2-value", openGrace))
-		runner.RunAndAssert(CredentialRetrieveExpectingValueCommand(openName, "v2-value"))
-		runner.RunAndAssert(CredentialRetrieveVersionExpectingValueCommand(openName, 1, "v1-value"))
+		runner.RunAndAssert(CredentialRetrieveVersionExpectingValueCommand(name, 1, "v1-value"))
 
 		// gc keeps a version whose window is still open.
-		runner.RunAndAssert(CredentialGCCommand(openName))
-		runner.RunAndAssert(CredentialRetrieveVersionExpectingValueCommand(openName, 1, "v1-value"))
+		runner.RunAndAssert(CredentialGCReapsCommand(name, 0))
+		runner.RunAndAssert(CredentialRetrieveVersionExpectingValueCommand(name, 1, "v1-value"))
 
-		// Expired window: once the window has passed, gc reaps v1 and
-		// reading it fails.
-		runner.RunAndAssert(CredentialSubmitCommand(expiredName, "v1-value"))
-		runner.RunAndAssert(CredentialRotateCommand(expiredName, "v2-value", expiredGrace))
-		runner.RunAndAssert(CredentialRetrieveExpectingValueCommand(expiredName, "v2-value"))
-		waitPastGrace(t, expiredGrace+500*time.Millisecond)
-		runner.RunAndAssert(CredentialGCCommand(expiredName))
-		runner.RunAndAssert(CredentialRetrieveVersionExpectFailCommand(expiredName, 1))
+		runner.RunAndAssert(CredentialRetrieveExpectingValueCommand(name, "v2-value"))
+	})
 
-		// Cleanup.
-		runner.Run(CredentialDeleteCommand(openName))
-		runner.Run(CredentialDeleteCommand(expiredName))
+	RunForAllTransports(t, "VersionedExpiredWindow", func(t *testing.T, runner *TestRunner) {
+		name := UniqueKey("verroundtrip-expired-cred")
+		runner.RunAndAssert(CredentialSubmitCommand(name, "v1-value"))
+		runner.RunAndAssert(CredentialRotateCommand(name, "v2-value", expiredGrace))
+		runner.RunAndAssert(CredentialRetrieveExpectingValueCommand(name, "v2-value"))
+
+		waitPastGrace(t, expiredGrace+graceMargin)
+		runner.RunAndAssert(CredentialGCReapsCommand(name, 1))
+		runner.RunAndAssert(CredentialRetrieveVersionExpectFailCommand(name, 1))
+		runner.RunAndAssert(CredentialDeleteCommand(name))
+	})
+
+	if len(openNames) == 0 {
+		return // no rotation succeeded; the legs above have failed
+	}
+	waitPastGrace(t, time.Until(openUntil)+graceMargin)
+	RunForAllTransports(t, "VersionedOpenWindowTeardown", func(t *testing.T, runner *TestRunner) {
+		name, rotated := openNames[runner.transport]
+		if !rotated {
+			return // this transport's open-window leg has failed
+		}
+		runner.RunAndAssert(CredentialGCReapsCommand(name, 1))
+		runner.RunAndAssert(CredentialRetrieveVersionExpectFailCommand(name, 1))
+		runner.RunAndAssert(CredentialDeleteCommand(name))
 	})
 }
 

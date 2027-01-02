@@ -56,6 +56,9 @@ on a node that has no key service as on a member (plan [1686](../plans/1686.md))
   `document-signing`: extended key usage `id-kp-documentSigning` (RFC 9336) and
   no other, common name `policy-signing`, the tenant as the only organizational
   unit.
+- The document is signed as a JWS (RFC 7515), and as a COSE_Sign1 (RFC 9052)
+  for a microcontroller, in the one form go-xkms makes for every policy document
+  of the stack (go-xkms `policy-document-signature`).
 - A served document carries the certificate chain of each key that signed it.
 - The verifier checks the chain to the tenant's anchor it holds, the usage, the
   name, that the organizational unit is the document's tenant, and then the
@@ -155,6 +158,7 @@ Rules:
 | `ingress`, `egress` | list of rule | empty | An absent or empty direction allows nothing in that direction |
 | rule `peers` | list of peer | required, not empty | A rule allows traffic with any listed peer |
 | rule `ports` | list of port range | every port | Absent only: `null` or an empty list is refused. The default applies to a valid flow only: a flow port outside 1 to 65535 or a protocol other than `TCP` or `UDP` is refused |
+| rule `withoutTLS` | boolean | `false` | Planned ([3813](../plans/3813.md), slice 1). Egress only. The rule's destinations are allowed without TLS. It decides where the network under the node asks for TLS: go-trusted-platform does for a machine that runs as a confidential one, and refuses there every other outside connection that is neither TLS nor QUIC. Elsewhere the rule allows with or without TLS, marked or not |
 | peer `selector` | selector (§3) | | Exactly one of `selector`, `identity`, `cidr`, `host` per peer |
 | peer `identity` | SPIFFE ID of this tenant | | |
 | peer `cidr` | IPv4 or IPv6 prefix | | Names a peer outside the tenant by address |

@@ -114,6 +114,15 @@ func WithGrantorUsers(users GrantorUserLookup) AppManagerOption {
 	}
 }
 
+// WithAppAuditLogger sets the audit logger a change of a client's certificates
+// (its JWK Set, the address of that set or its pinned thumbprint) is recorded
+// on, whichever transport carried the change.
+func WithAppAuditLogger(logger AuditLogger) AppManagerOption {
+	return func(m *AppManager) {
+		m.auditLogger = logger
+	}
+}
+
 // WithGrantorPermissions sets the qrdb RBAC resolver the grantor gate reads
 // the calling identity's effective permissions from. Without it, an
 // application update that submits permission scopes is refused.

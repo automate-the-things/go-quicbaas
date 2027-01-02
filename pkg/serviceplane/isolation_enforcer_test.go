@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 )
 
 // exitLauncher is the package's fake launcher that reports exits, so a plane
@@ -252,9 +253,9 @@ func TestAdmission_LauncherThatDoesNotEnforceTheClass(t *testing.T) {
 				f := isolationFixture(t, wrap)
 				m := validManifest()
 				m.IsolationClass = class
-				_, err := f.plane.Deploy(apiCtx(), "acme", f.sign(t, m))
+				_, err := f.plane.Deploy(callertest.APIContext(), "acme", f.sign(t, m))
 				refused(t, f, err, 0)
-				if _, err := f.plane.Get(apiCtx(), "acme", m.Name); !errors.Is(err, ErrNotFound) {
+				if _, err := f.plane.Get(callertest.APIContext(), "acme", m.Name); !errors.Is(err, ErrNotFound) {
 					t.Errorf("Get after a refused deploy = %v, want ErrNotFound", err)
 				}
 			})
@@ -266,8 +267,8 @@ func TestAdmission_LauncherThatDoesNotEnforceTheClass(t *testing.T) {
 				rel := fillRelease("2.0.0")
 				rel.Manifest.IsolationClass = class
 				refused(t, f, f.plane.AdmitRelease("acme", rel), calls)
-				refused(t, f, f.plane.FillSlot(apiCtx(), 1, "a", rel), calls)
-				svc, err := f.plane.Get(apiCtx(), "acme", "web")
+				refused(t, f, f.plane.FillSlot(callertest.APIContext(), 1, "a", rel), calls)
+				svc, err := f.plane.Get(callertest.APIContext(), "acme", "web")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -277,9 +278,9 @@ func TestAdmission_LauncherThatDoesNotEnforceTheClass(t *testing.T) {
 			})
 			t.Run(name+"/job "+string(class), func(t *testing.T) {
 				f := isolationFixture(t, wrap)
-				_, err := f.plane.DeployJob(apiCtx(), "acme", f.signJob(t, class))
+				_, err := f.plane.DeployJob(callertest.APIContext(), "acme", f.signJob(t, class))
 				refused(t, f, err, 0)
-				if _, err := f.plane.GetJob(apiCtx(), "acme", "nightly"); !errors.Is(err, ErrNotFound) {
+				if _, err := f.plane.GetJob(callertest.APIContext(), "acme", "nightly"); !errors.Is(err, ErrNotFound) {
 					t.Errorf("GetJob after a refused deploy = %v, want ErrNotFound", err)
 				}
 			})
@@ -298,7 +299,7 @@ func runsClass(t *testing.T, f *isolationRig, class IsolationClass) {
 	t.Helper()
 	m := validManifest()
 	m.IsolationClass = class
-	if _, err := f.plane.Deploy(apiCtx(), "acme", f.sign(t, m)); err != nil {
+	if _, err := f.plane.Deploy(callertest.APIContext(), "acme", f.sign(t, m)); err != nil {
 		t.Fatalf("Deploy: %v", err)
 	}
 	rel := fillRelease("2.0.0")
@@ -306,13 +307,13 @@ func runsClass(t *testing.T, f *isolationRig, class IsolationClass) {
 	if err := f.plane.AdmitRelease("acme", rel); err != nil {
 		t.Fatalf("AdmitRelease: %v", err)
 	}
-	if err := f.plane.FillSlot(apiCtx(), 1, "a", rel); err != nil {
+	if err := f.plane.FillSlot(callertest.APIContext(), 1, "a", rel); err != nil {
 		t.Fatalf("FillSlot: %v", err)
 	}
 	if got, want := f.launcher.running(), []string{"web@", "web@a"}; !slices.Equal(got, want) {
 		t.Errorf("running %v, want %v", got, want)
 	}
-	if _, err := f.plane.DeployJob(apiCtx(), "acme", f.signJob(t, class)); err != nil {
+	if _, err := f.plane.DeployJob(callertest.APIContext(), "acme", f.signJob(t, class)); err != nil {
 		t.Fatalf("DeployJob: %v", err)
 	}
 	if got := f.scheduler.filed; len(got) != 1 {
@@ -352,7 +353,7 @@ func TestLaunch_StoredUnitOfAClassNoLongerEnforced(t *testing.T) {
 		})
 		m := validManifest()
 		m.IsolationClass = IsolationConfidentialVM
-		if _, err := f.plane.Deploy(apiCtx(), "acme", f.sign(t, m)); err != nil {
+		if _, err := f.plane.Deploy(callertest.APIContext(), "acme", f.sign(t, m)); err != nil {
 			t.Fatal(err)
 		}
 		return f, l
@@ -361,7 +362,7 @@ func TestLaunch_StoredUnitOfAClassNoLongerEnforced(t *testing.T) {
 	// its first launch reached the launcher.
 	halted := func(t *testing.T, f *isolationRig, launches int) {
 		t.Helper()
-		svc, err := f.plane.Get(apiCtx(), "acme", "web")
+		svc, err := f.plane.Get(callertest.APIContext(), "acme", "web")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -382,17 +383,17 @@ func TestLaunch_StoredUnitOfAClassNoLongerEnforced(t *testing.T) {
 	t.Run("restart", func(t *testing.T) {
 		f, l := stored(t)
 		l.classes = nil
-		_, err := f.plane.Restart(apiCtx(), "acme", "web")
+		_, err := f.plane.Restart(callertest.APIContext(), "acme", "web")
 		wantErr(t, err, ErrSandboxProvider)
 		halted(t, f, 1)
 	})
 	t.Run("start", func(t *testing.T) {
 		f, l := stored(t)
-		if _, err := f.plane.Stop(apiCtx(), "acme", "web"); err != nil {
+		if _, err := f.plane.Stop(callertest.APIContext(), "acme", "web"); err != nil {
 			t.Fatal(err)
 		}
 		l.classes = nil
-		_, err := f.plane.Start(apiCtx(), "acme", "web")
+		_, err := f.plane.Start(callertest.APIContext(), "acme", "web")
 		wantErr(t, err, ErrSandboxProvider)
 		halted(t, f, 1)
 	})
@@ -400,12 +401,12 @@ func TestLaunch_StoredUnitOfAClassNoLongerEnforced(t *testing.T) {
 		f, l := stored(t)
 		rel := fillRelease("2.0.0")
 		rel.Manifest.Role = "user"
-		if err := f.plane.FillSlot(apiCtx(), 1, "a", rel); err != nil {
+		if err := f.plane.FillSlot(callertest.APIContext(), 1, "a", rel); err != nil {
 			t.Fatal(err)
 		}
 		l.classes = nil
 		f.grants[GrantRBAC].failRole = "user"
-		err := f.plane.SwitchSlot(apiCtx(), 1, "acme", "web", "a")
+		err := f.plane.SwitchSlot(callertest.APIContext(), 1, "acme", "web", "a")
 		wantErr(t, err, ErrGrant)
 		wantErr(t, err, ErrSandboxProvider)
 		halted(t, f, 2)
