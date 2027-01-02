@@ -516,8 +516,6 @@ func serverMembers(t *testing.T, runner *TestRunner) map[string]nodeMember {
 // reading them changes none.
 func TestNodeList(t *testing.T) {
 	RunForTransports(t, "NodeList", nodeTransportsToSkip, func(t *testing.T, runner *TestRunner) {
-		runner.RequireClusterOpsAvailable()
-
 		before := serverMembers(t, runner)
 
 		cmd := NodeListCommand()
@@ -534,8 +532,6 @@ func TestNodeList(t *testing.T) {
 // node ID, an address and a status.
 func TestNodeListJSON(t *testing.T) {
 	RunForTransports(t, "NodeListJSON", nodeTransportsToSkip, func(t *testing.T, runner *TestRunner) {
-		runner.RequireClusterOpsAvailable()
-
 		for id, member := range serverMembers(t, runner) {
 			number, err := strconv.ParseUint(id, 10, 64)
 			require.NoError(t, err, "[%s] node ID %q", runner.transport, id)
@@ -554,8 +550,6 @@ func TestNodeListJSON(t *testing.T) {
 // node's address. A server that is in no shard needs its identity.
 func TestNodeAdd(t *testing.T) {
 	RunForTransports(t, "NodeAdd", nodeTransportsToSkip, func(t *testing.T, runner *TestRunner) {
-		runner.RequireClusterOpsAvailable()
-
 		before := serverMembers(t, runner)
 		require.NotContains(t, before, strangerNodeID)
 
@@ -572,8 +566,6 @@ func TestNodeAdd(t *testing.T) {
 // its number or its identity, and the other suites use the same servers.
 func TestNodeRemove(t *testing.T) {
 	RunForTransports(t, "NodeRemove", nodeTransportsToSkip, func(t *testing.T, runner *TestRunner) {
-		runner.RequireClusterOpsAvailable()
-
 		before := serverMembers(t, runner)
 		require.NotContains(t, before, strangerNodeID)
 
@@ -941,8 +933,6 @@ func TestClusterOperationsLifecycle(t *testing.T) {
 // remove, and that neither command prints a result when it fails.
 func TestNodeManagementLifecycle(t *testing.T) {
 	RunForTransports(t, "NodeManagementLifecycle", nodeTransportsToSkip, func(t *testing.T, runner *TestRunner) {
-		runner.RequireClusterOpsAvailable()
-
 		before := serverMembers(t, runner)
 
 		for _, cmd := range []CommandDef{
