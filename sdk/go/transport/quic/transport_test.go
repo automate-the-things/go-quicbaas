@@ -554,3 +554,28 @@ func TestFactory_Create(t *testing.T) {
 	require.NotNil(t, tr)
 	assert.NoError(t, tr.Close())
 }
+
+// The transport itself refuses a delete without Permanent, not only the
+// client over it: nothing is sent.
+func TestTransport_NotPermanentObjectDeleteSendsNothing(t *testing.T) {
+	var requests atomic.Int32
+	addr, shutdown := startTestHTTP3Server(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"key":"docs:a","success":true,"permanent":true}`))
+	}))
+	defer shutdown()
+	tr, err := New(testTransportConfig(t, addr))
+	require.NoError(t, err)
+	defer tr.Close()
+
+	_, err = tr.Request(context.Background(), "quicbaas.ObjectStorage", "DeleteObject",
+		&objectstorage.DeleteObjectRequest{Key: "docs:a", TenantID: "acme"})
+	assert.True(t, sdkerrors.IsInvalidInput(err), "want an invalid-input refusal, got %v", err)
+	assert.Zero(t, requests.Load(), "the refused delete reached the server")
+
+	_, err = tr.Request(context.Background(), "quicbaas.ObjectStorage", "DeleteObject",
+		&objectstorage.DeleteObjectRequest{Key: "docs:a", TenantID: "acme", Permanent: true})
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), requests.Load())
+}

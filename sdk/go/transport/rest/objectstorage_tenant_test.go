@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 
@@ -164,5 +165,33 @@ func TestObjectStorageREST_NotPermanentDeleteKeepsObject(t *testing.T) {
 	}
 	if !store.has("tenant-a", path) {
 		t.Error("the refused delete removed the object")
+	}
+}
+
+// The transport itself refuses a delete without Permanent, not only the
+// client over it: nothing is sent.
+func TestObjectStorageREST_NotPermanentDeleteSendsNothing(t *testing.T) {
+	const path = objectStorageObjectsPath + "docs:a"
+	store := &tenantObjectStore{objects: map[string]bool{"tenant-a|" + path: true}}
+	server := httptest.NewServer(http.HandlerFunc(store.handler))
+	t.Cleanup(server.Close)
+	tr := newTestTransport(t, server)
+	t.Cleanup(func() { _ = tr.Close() })
+
+	_, err := tr.Request(context.Background(), "quicbaas.ObjectStorage", "DeleteObject",
+		&objectstorage.DeleteObjectRequest{Key: "docs:a", TenantID: "tenant-a"})
+	if !sdkerrors.IsInvalidInput(err) {
+		t.Errorf("got %v, want an invalid-input refusal", err)
+	}
+	if len(store.tenants) != 0 || !store.has("tenant-a", path) {
+		t.Errorf("the refused delete reached the server as %v; object kept: %t", store.tenants, store.has("tenant-a", path))
+	}
+
+	if _, err := tr.Request(context.Background(), "quicbaas.ObjectStorage", "DeleteObject",
+		&objectstorage.DeleteObjectRequest{Key: "docs:a", TenantID: "tenant-a", Permanent: true}); err != nil {
+		t.Fatalf("permanent delete: %v", err)
+	}
+	if store.has("tenant-a", path) {
+		t.Error("the permanent delete kept the object")
 	}
 }
