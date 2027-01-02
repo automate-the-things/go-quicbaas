@@ -19,6 +19,7 @@ package scheduler_test
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -119,7 +120,7 @@ func TestRetriggerStrandedFiring_IsBoundToTheObservedFiring(t *testing.T) {
 	firing := time.Now().Add(24 * time.Hour)
 
 	job := &scheduler.Job{
-		Name: "stranded", Type: scheduler.JobTypeRecurring, Schedule: "*/5 * * * *", Handler: "stranded-handler",
+		Name: "stranded", Type: scheduler.JobTypeRecurring, Schedule: distantSchedule(), Handler: "stranded-handler",
 		Status: scheduler.JobStatusPending, OwnerType: scheduler.OwnerTypeSystem, NextRun: firing, UpdatedAt: firing,
 	}
 	if err := storage.CreateJob(ctx, job); err != nil {
@@ -183,6 +184,7 @@ func TestRetriggerStrandedFiring_IsBoundToTheObservedFiring(t *testing.T) {
 	}
 	live.release()
 	waitNotRunning(t, storage, job.ID)
+	requireNoFiringDue(t, storage, job.ID)
 	if got := runs.Load(); got != 0 {
 		t.Fatalf("the handler ran %d time(s) beside the live execution", got)
 	}
@@ -227,7 +229,7 @@ func TestManualTrigger_NeverRunsBesideALiveExecution(t *testing.T) {
 	ctx := context.Background()
 	far := time.Now().Add(24 * time.Hour)
 	job := &scheduler.Job{
-		Name: "busy", Type: scheduler.JobTypeRecurring, Schedule: "*/5 * * * *", Handler: "busy-handler",
+		Name: "busy", Type: scheduler.JobTypeRecurring, Schedule: distantSchedule(), Handler: "busy-handler",
 		Status: scheduler.JobStatusPending, OwnerType: scheduler.OwnerTypeSystem, NextRun: far, UpdatedAt: far,
 	}
 	if err := storage.CreateJob(ctx, job); err != nil {
@@ -314,6 +316,7 @@ func TestManualTrigger_NeverRunsBesideALiveExecution(t *testing.T) {
 
 	busy.release()
 	waitNotRunning(t, storage, job.ID)
+	requireNoFiringDue(t, storage, job.ID)
 	if got := busy.calls.Load(); got != 1 {
 		t.Fatalf("the handler ran %d time(s), want 1", got)
 	}
@@ -375,5 +378,28 @@ func waitNotRunning(t *testing.T, storage *quicbaasstorage.Storage, id uint64) {
 			t.Fatal("the released execution never concluded")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// distantSchedule is a cron schedule whose next firing is always months away.
+// A concluded run of a recurring job moves the job on to its schedule's next
+// firing, so with a frequent schedule the engine's own sweep could run the
+// handler again before a test's last assertion on the number of runs.
+func distantSchedule() string {
+	now := time.Now()
+	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, 6, 0).Month()
+	return fmt.Sprintf("0 0 1 %d *", month)
+}
+
+// requireNoFiringDue fails the test unless the job's next firing is too far
+// away for the engine's sweep to run it while the test is still asserting.
+func requireNoFiringDue(t *testing.T, storage *quicbaasstorage.Storage, id uint64) {
+	t.Helper()
+	current, err := storage.GetJob(context.Background(), id, "")
+	if err != nil {
+		t.Fatalf("GetJob: %v", err)
+	}
+	if wait := time.Until(current.NextRun); wait < time.Hour {
+		t.Fatalf("the job fires again in %s: its handler can run before the test's last assertion", wait)
 	}
 }
