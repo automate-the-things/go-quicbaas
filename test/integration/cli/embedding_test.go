@@ -1393,13 +1393,15 @@ func TestEmbeddingCacheClear(t *testing.T) {
 		if !runner.RequireEmbeddingAvailable() {
 			return
 		}
-		cmd := asSecurityOfficer(t, EmbeddingCacheClearProviderCommand("voyage"))
+		providerName := discoverDefaultProvider(t, runner)
+
+		cmd := asSecurityOfficer(t, EmbeddingCacheClearProviderCommand(providerName))
 		stdout, _, err := securityOfficerRunner(runner).Run(cmd)
 		if runner.IsSkipped(cmd) {
 			return
 		}
-		// May succeed or fail depending on provider availability
-		t.Logf("Cache clear provider result: stdout=%s, err=%v", stdout, err)
+		require.NoError(t, err)
+		assert.NotEmpty(t, stdout)
 	})
 }
 
