@@ -222,9 +222,10 @@ printf '%s' "$PP" | kubectl -n quicbaas exec -i quicbaas-<n> -- \
 After the unseal the node closes the sealed listeners and boots in full, and it
 listens again only when that boot is complete. The liveness probe allows
 5 minutes for it. The boot needs a Raft leader, so a quorum of unsealed
-replicas, and a node that finds no leader within 90 seconds exits; its container
-is then restarted and sealed again. When the whole cluster is sealed, unseal a
-second replica within 90 seconds of the first.
+replicas, and a node that finds no leader within 15 seconds exits; its container
+is then restarted and sealed again. When the whole cluster is sealed, unseal the
+replicas directly after each other, without waiting for the first to answer: a
+second replica must be unsealed within 15 seconds of the first.
 
 ## Failover
 
