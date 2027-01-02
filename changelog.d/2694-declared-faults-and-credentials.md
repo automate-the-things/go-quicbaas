@@ -10,4 +10,5 @@
   `pkg/sdlc`, `sdlc.ErrForgeUnanswered` takes the place of
   `orchestration.ErrForgeUnreachable`, and `NewWorkspaceSpecFiles` takes the
   declared files. The `forge_unreachable` class on tasks and jobs does not
-  change.
+  change. A session spawned with a forge token before the upgrade cannot be
+  resumed after its node restarted; start a new one.

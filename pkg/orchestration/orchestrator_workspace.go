@@ -237,47 +237,76 @@ var errForgeCredentialUndelivered = errors.New(
 // only its owner can read from the moment it exists.
 const writeOwnerOnlyScript = `umask 077 && rm -f -- "$1" && cat > "$1" && chmod 0400 "$1"`
 
-// namesForgeCredential reports whether the session's workspace was spawned
-// with a forge credential. It was on the container's own tmpfs and is gone
-// with the container.
-func (r *SessionRecord) namesForgeCredential() (bool, error) {
+// forgeCredentialPath returns the path in the container of the forge credential
+// the session's workspace was spawned with, "" for none. The file was on the
+// container's own tmpfs and is gone with the container. A spec that does not
+// say which one file to write, and where on the credential tier, is answered
+// with a refusal that says what it holds.
+func (r *SessionRecord) forgeCredentialPath() (path, refusal string, err error) {
 	content, ok := r.WorkspaceSpecFiles[WorkspaceSpecFile]
 	if !ok {
-		return false, nil
+		return "", "", nil
 	}
 	var spec struct {
-		ForgeTokenFile string `json:"forge_token_file"`
+		CredentialFiles []WorkspaceCredentialFile `json:"credential_files"`
+		// Superseded is the one file an earlier version named. The worker no
+		// longer reads it, so a credential written there would serve nobody.
+		Superseded string `json:"forge_token_file"`
 	}
-	if err := json.Unmarshal(content, &spec); err != nil {
-		return false, err
+	if err = json.Unmarshal(content, &spec); err != nil {
+		return "", "", err
 	}
-	return spec.ForgeTokenFile != "", nil
+	if spec.Superseded != "" {
+		return "", "its workspace spec names its credential in forge_token_file, which this version does not read; " +
+			"start a new session", nil
+	}
+	switch len(spec.CredentialFiles) {
+	case 0:
+		return "", "", nil
+	case 1:
+	default:
+		return "", "its workspace spec names " + strconv.Itoa(len(spec.CredentialFiles)) +
+			" credential files, and only one can be delivered again", nil
+	}
+	declared := spec.CredentialFiles[0]
+	placed, placeErr := placeCredentialFiles(spec.CredentialFiles)
+	if placeErr != nil {
+		return "", "its workspace spec is refused: " + placeErr.Error(), nil
+	}
+	if declared.Path != placed[0].Path {
+		return "", "its workspace spec puts the credential file " + strconv.Quote(declared.Name) + " at " +
+			strconv.Quote(declared.Path) + ", which is not its path on the credential tier", nil
+	}
+	return declared.Path, "", nil
 }
 
 // requireForgeCredentialSource refuses the resume of a session whose workspace
-// needs a forge credential nobody here can answer. It reports whether the
-// workspace needs one.
-func (s *agentServiceImpl) requireForgeCredentialSource(record *SessionRecord) (bool, error) {
-	needed, err := record.namesForgeCredential()
+// needs a forge credential that cannot be delivered: its spec does not say
+// where, or nobody here can answer the credential. It returns the path the
+// credential is delivered to, "" when the workspace needs none.
+func (s *agentServiceImpl) requireForgeCredentialSource(record *SessionRecord) (string, error) {
+	path, refusal, err := record.forgeCredentialPath()
 	if err != nil {
-		return false, &SessionResumeError{SessionID: record.SessionID, Cause: err}
+		return "", &SessionResumeError{SessionID: record.SessionID, Cause: err}
 	}
-	if needed && s.forgeCredentials == nil {
-		return true, &SessionResumeUnsupportedError{
+	if path != "" && s.forgeCredentials == nil {
+		refusal = "no source is configured for the forge credential of its workspace"
+	}
+	if refusal != "" {
+		return "", &SessionResumeUnsupportedError{
 			Backend:   record.Backend,
 			SessionID: record.SessionID,
-			Reason: "the node the session ran on (" + record.HostAffinity +
-				") restarted, and no source is configured for the forge credential of its workspace",
+			Reason:    "the node the session ran on (" + record.HostAffinity + ") restarted, and " + refusal,
 		}
 	}
-	return needed, nil
+	return path, nil
 }
 
 // currentForgeCredential resolves the forge credential of a session's
 // workspace, nil when the workspace has none. The caller wipes it.
 func (s *agentServiceImpl) currentForgeCredential(ctx context.Context, record *SessionRecord) ([]byte, error) {
-	needed, err := s.requireForgeCredentialSource(record)
-	if err != nil || !needed {
+	path, err := s.requireForgeCredentialSource(record)
+	if err != nil || path == "" {
 		return nil, err
 	}
 	token, err := s.forgeCredentials.ForgeCredential(relaunchContext(ctx, record), ForgeCredentialRequest{
@@ -297,13 +326,21 @@ func (s *agentServiceImpl) currentForgeCredential(ctx context.Context, record *S
 	return token, nil
 }
 
-// deliverForgeCredential writes token to the credential tier of the container
-// backend runs the session in. The token travels on the command's standard
+// deliverForgeCredential writes token to the file the session's workspace spec
+// declares, in the container backend runs the session in. The token travels on the command's standard
 // input, which is neither recorded nor visible to a process listing, and what
 // the command printed is not reported.
-func deliverForgeCredential(ctx context.Context, backend AgentBackend, sessionID string, token []byte) error {
+func deliverForgeCredential(ctx context.Context, backend AgentBackend, record *SessionRecord, token []byte) error {
 	if len(token) == 0 {
 		return nil
+	}
+	sessionID := record.SessionID
+	path, refusal, err := record.forgeCredentialPath()
+	if err == nil && path == "" {
+		err = errors.New("its workspace spec names no file for it: " + refusal)
+	}
+	if err != nil {
+		return undeliveredForgeCredential(sessionID, err)
 	}
 	executor, ok := backend.(SessionContainerExecutor)
 	if !ok {
@@ -311,7 +348,7 @@ func deliverForgeCredential(ctx context.Context, backend AgentBackend, sessionID
 	}
 	result, err := executor.ExecInSession(ctx, sessionID, &ExecSpec{
 		WorkDir: WorkspaceCheckoutRoot,
-		Cmd:     []string{"sh", "-c", writeOwnerOnlyScript, "sh", WorkspaceForgeCredentialFile},
+		Cmd:     []string{"sh", "-c", writeOwnerOnlyScript, "sh", path},
 		Stdin:   token,
 	})
 	if err != nil {
