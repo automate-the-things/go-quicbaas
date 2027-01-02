@@ -17,24 +17,21 @@
 package appcredtest
 
 import (
+	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
-	"math/big"
+	"encoding/pem"
 	"testing"
-	"time"
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/rbactest"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 )
 
 const (
@@ -116,24 +113,30 @@ func thumbprint(der []byte) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// keySet makes a JWK Set with one self-signed certificate.
+// keySet returns a JWK Set with one self-signed certificate.
 func keySet(t *testing.T) string {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "client.example"},
-		NotBefore:    time.Now().Add(-time.Minute),
-		NotAfter:     time.Now().Add(time.Hour),
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-	require.NoError(t, err)
-	cert, err := x509.ParseCertificate(der)
-	require.NoError(t, err)
+	cert := rootCertificate(t)
 	set, err := json.Marshal(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{
 		{Key: cert.PublicKey, Certificates: []*x509.Certificate{cert}},
 	}})
 	require.NoError(t, err)
 	return string(set)
+}
+
+// rootCertificate returns the self-signed root of a go-xkms test CA. go-xkms
+// owns the key; only the public certificate leaves the CA.
+func rootCertificate(t *testing.T) *x509.Certificate {
+	t.Helper()
+	bundle, err := xkmsca.New(t, "client.example").CABundle()
+	require.NoError(t, err)
+	for block, rest := pem.Decode(bundle); block != nil; block, rest = pem.Decode(rest) {
+		cert, err := x509.ParseCertificate(block.Bytes)
+		require.NoError(t, err)
+		if bytes.Equal(cert.RawIssuer, cert.RawSubject) {
+			return cert
+		}
+	}
+	require.FailNow(t, "the CA bundle holds no self-signed certificate")
+	return nil
 }
