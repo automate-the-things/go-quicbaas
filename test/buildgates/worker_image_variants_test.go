@@ -830,6 +830,30 @@ func TestWorkerImageVariantsRerunKeepsNewerCurrent(t *testing.T) {
 	}
 }
 
+// TestWorkerImageVariantsPublishWithoutBaseCurrent runs the workflow while the
+// base has no `current` yet: with the digest of the artifact or of the input the
+// variant is pushed under its base- tag, and its `current` does not move.
+func TestWorkerImageVariantsPublishWithoutBaseCurrent(t *testing.T) {
+	for _, c := range []struct{ name, event, input, artifact string }{
+		{name: "after a worker-image run", event: "workflow_run", artifact: variantArtifact},
+		{name: "dispatch with a digest", event: "workflow_dispatch", input: variantBaseDigest},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newVariantWorkflowRun(t, c.event, c.input, c.artifact, "")
+			if _, out, err := w.base(t); err != nil {
+				t.Fatalf("base job: %v\n%s", err, out)
+			}
+			w.publish(t, "go-xkms", "absent")
+			if got, want := w.calls(t, "docker push "), []string{"docker push " + variantRepo + ":" + variantTag}; !slices.Equal(got, want) {
+				t.Errorf("pushes %q, want %q", got, want)
+			}
+			if moves := w.calls(t, "docker buildx imagetools create "); len(moves) != 0 {
+				t.Errorf("current moved %q, want no move", moves)
+			}
+		})
+	}
+}
+
 // TestWorkerImageVariantsShareOneBase proves every matrix entry of a run is
 // built from the digest the base job resolved, also when the base's `current`
 // moves between two entries.
@@ -859,7 +883,9 @@ func TestWorkerImageVariantsShareOneBase(t *testing.T) {
 }
 
 // TestWorkerImageVariantsBaseDigest runs the base job's digest step: where the
-// digest comes from, and every input that must fail the job and give no output.
+// digest comes from, that the base's `current` is read only when neither the
+// artifact nor the input gives a digest, and every input that must fail the job
+// and give no output.
 func TestWorkerImageVariantsBaseDigest(t *testing.T) {
 	line := func(repo, digest string) string {
 		return "WORKER-IMAGE-DIGEST " + repo + ":1.0-n20270102@" + digest + " published=false"
@@ -882,10 +908,12 @@ func TestWorkerImageVariantsBaseDigest(t *testing.T) {
 		{name: "artifact that is no digest line", event: "workflow_run", artifact: "unexpected", current: variantBaseDigest},
 		{name: "run without an artifact", event: "workflow_run", current: variantBaseDigest},
 		{name: "dispatch with a malformed digest", event: "workflow_dispatch", input: "latest", current: variantBaseDigest},
-		{name: "run, lookup of current fails", event: "workflow_run", artifact: good},
-		{name: "dispatch with a digest, lookup of current fails", event: "workflow_dispatch", input: variantBaseDigest},
-		{name: "dispatch without a digest, lookup of current fails", event: "workflow_dispatch"},
-		{name: "current names no digest", event: "workflow_run", artifact: good, current: "null"},
+		{name: "run, current does not exist", event: "workflow_run", artifact: good, wantDigest: variantBaseDigest},
+		{name: "dispatch with a digest, current does not exist", event: "workflow_dispatch", input: variantBaseDigest, wantDigest: variantBaseDigest},
+		{name: "run, current names no digest", event: "workflow_run", artifact: good, current: "null", wantDigest: variantBaseDigest},
+		{name: "dispatch without a digest, current does not exist", event: "workflow_dispatch"},
+		{name: "dispatch without a digest, current names no digest", event: "workflow_dispatch", current: "null"},
+		{name: "dispatch without a digest, current gives an empty answer", event: "workflow_dispatch", current: "empty"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newVariantWorkflowRun(t, c.event, c.input, c.artifact, c.current)
@@ -909,8 +937,12 @@ func TestWorkerImageVariantsBaseDigest(t *testing.T) {
 					inspects++
 				}
 			}
-			if inspects != 1 {
-				t.Errorf("current was read %d times, want once", inspects)
+			wantInspects := 0
+			if c.event == "workflow_dispatch" && c.input == "" {
+				wantInspects = 1
+			}
+			if inspects != wantInspects {
+				t.Errorf("current was read %d times, want %d", inspects, wantInspects)
 			}
 			if c.event == "workflow_run" {
 				if len(downloads) != 1 || !strings.HasPrefix(downloads[0], "gh run download 4242 --repo Owner/repo --name worker-image-digest --dir ") {
