@@ -71,6 +71,14 @@ type ServiceModuleRole = qrdbsdk.Role
 // (its verified uid): StoredRoleIDs returns the role identifiers the account
 // holds now in tenantID. Such a caller is decided by those roles alone, never
 // by the scopes or roles its token carries.
+//
+// For an account the store knows, StoredRoleIDs returns every role the
+// account holds, those granted through a binding included, under the
+// identifiers the store's role lookup by name answers with; an account
+// without roles has an empty list. For an account the store does not know it
+// returns an empty list and a nil error: the caller is denied. When the store
+// does not answer it returns an error, never an empty list: the call is
+// refused as unavailable, not as denied.
 type ServiceModuleAccountRoles = apimodule.SecurityOfficerAccountRoles
 
 // ServiceModuleSecurityOfficerRoles returns the role store the module
