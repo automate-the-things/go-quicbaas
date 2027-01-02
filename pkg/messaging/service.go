@@ -338,6 +338,10 @@ func (ps *PushService) Stop(ctx context.Context) error {
 		return true
 	})
 
+	// The hub drops its channels when it stops, so what is known about them
+	// goes too: a channel of an earlier run is not one of the next.
+	ps.channels.Clear()
+
 	ps.running.Store(false)
 
 	if waitErr != nil {
@@ -403,6 +407,7 @@ func (ps *PushService) CreateChannel(ctx context.Context, name string, opts ...C
 	}
 
 	ps.channels.Store(key, channel)
+	created := *channel
 
 	ps.logger.WithFields(map[string]interface{}{
 		"channel":    name,
@@ -410,7 +415,7 @@ func (ps *PushService) CreateChannel(ctx context.Context, name string, opts ...C
 		"codec":      codec,
 	}).Debug("channel created")
 
-	return channel, nil
+	return &created, nil
 }
 
 // DeleteChannel deletes a notification channel.
@@ -458,7 +463,8 @@ func (ps *PushService) DeleteChannel(ctx context.Context, name string) error {
 	return nil
 }
 
-// GetChannel returns channel information by name.
+// GetChannel returns channel information by name. The hub decides whether the
+// channel exists; the caller gets a copy it may change.
 //
 // AN UNAVAILABLE HUB IS AN ERROR, NOT A MISS (#352). ps.running says the
 // service was started, not that the hub's loop is still there — a cancelled
@@ -486,19 +492,19 @@ func (ps *PushService) GetChannel(ctx context.Context, name string) (*Channel, e
 		return nil, err
 	}
 
-	// Check cache first.
-	if cached, ok := ps.channels.Load(key); ok {
-		channel, _ := cached.(*Channel)
-		// Update dynamic counts from hub.
-		if found {
-			channel.Subscribers = int64(hubChannel.SubscriberCount())
-			channel.MessagesPublished = hubChannel.MessagesPublished()
-		}
-		return channel, nil
-	}
-
 	if !found {
 		return nil, NewChannelNotFoundError("push.GetChannel", name)
+	}
+
+	// The cache holds the metadata the hub does not. The counts are the hub's
+	// and go into a copy, because other calls read the cached value.
+	if cached, ok := ps.channels.Load(key); ok {
+		if metadata, ok := cached.(*Channel); ok {
+			channel := *metadata
+			channel.Subscribers = int64(hubChannel.SubscriberCount())
+			channel.MessagesPublished = hubChannel.MessagesPublished()
+			return &channel, nil
+		}
 	}
 
 	// Build channel from hub data
@@ -516,7 +522,8 @@ func (ps *PushService) GetChannel(ctx context.Context, name string) (*Channel, e
 	// Cache it
 	ps.channels.Store(key, channel)
 
-	return channel, nil
+	result := *channel
+	return &result, nil
 }
 
 // ListChannels returns the notification channels of the caller's tenant.

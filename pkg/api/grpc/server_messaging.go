@@ -377,7 +377,7 @@ func (s *MessagingServer) GetDedupStats(ctx context.Context, req *pb.MessagingGe
 	// Retrieve actual dedup stats from the store
 	stats, statsErr := pushSvc.GetDedupStats(ctx, req.Channel)
 	if statsErr != nil {
-		return nil, status.Errorf(codes.Internal, "failed to retrieve dedup stats: %v", statsErr)
+		return nil, convertMessagingError(statsErr)
 	}
 
 	return &pb.MessagingGetDedupStatsResponse{
