@@ -36,12 +36,15 @@ import (
 // TestAccountAdmissionSessionsHelperProcess writes its token files to.
 const admissionSessionsDirEnv = "QUICBAAS_TEST_ADMISSION_SESSIONS_DIR"
 
-// The tenant and the two users the helper process makes, each user's home
-// directory named after them.
+// The tenant and the users the helper process makes, each user's home
+// directory named after them. The demoted user lost the permission after the
+// login, the promoted one gained it after the login.
 const (
 	admissionTenant   = "admissions-a"
 	admissionOperator = "operator"
 	admissionReader   = "reader"
+	admissionDemoted  = "demoted"
+	admissionPromoted = "promoted"
 )
 
 // admissionTokenPath is where the CLI stores the session of the user whose home
@@ -52,10 +55,9 @@ func admissionTokenPath(dir, user string) string {
 
 // TestAccountAdmissionSessionsHelperProcess is not a test of its own: run as a
 // child process with admissionSessionsDirEnv set, it boots the embedded CLI
-// node over embeddedDataDirEnv, makes one tenant with a user who holds
-// agent_accounts:delete and one who does not, and writes a session token of
-// each into the directory. The CLI has no login over the embedded transport,
-// so the node's own OIDC provider issues them.
+// node over embeddedDataDirEnv, makes one tenant with its users, and writes a
+// session token of each into the directory. The CLI has no login over the
+// embedded transport, so the node's own OIDC provider issues them.
 func TestAccountAdmissionSessionsHelperProcess(t *testing.T) {
 	dir := os.Getenv(admissionSessionsDirEnv)
 	if dir == "" {
@@ -68,42 +70,52 @@ func TestAccountAdmissionSessionsHelperProcess(t *testing.T) {
 	require.NoError(t, err)
 	issuer, ok := svc.(interface {
 		GetOIDCProvider(ctx context.Context) (*iam.OIDCProvider, error)
+		GetIdentityStore(ctx context.Context) (*iam.IdentityStore, error)
 		IAM() service.IAMService
 	})
 	require.True(t, ok, "the service exposes its IAM and its OIDC provider")
 	users := issuer.IAM()
 	provider, err := issuer.GetOIDCProvider(ctx)
 	require.NoError(t, err)
+	identities, err := issuer.GetIdentityStore(ctx)
+	require.NoError(t, err)
 
 	_, err = users.CreateTenant(ctx, &service.CreateTenantRequest{ID: admissionTenant, Name: admissionTenant})
 	require.NoError(t, err)
-	for user, permission := range map[string]string{
-		admissionOperator: "agent_accounts:delete",
-		admissionReader:   "agent_accounts:read",
-	} {
-		role, err := users.CreateRole(ctx, &service.IAMCreateRoleRequest{
-			TenantID: admissionTenant, ID: user + "-role", Name: user + "-role", Permissions: []string{permission},
+	const clearer, viewer = "clearer", "viewer"
+	for name, permission := range map[string]string{clearer: "agent_accounts:delete", viewer: "agent_accounts:read"} {
+		_, err := users.CreateRole(ctx, &service.IAMCreateRoleRequest{
+			TenantID: admissionTenant, ID: name, Name: name, Permissions: []string{permission},
 		})
 		require.NoError(t, err)
+	}
+	ids := make(map[string]uint64)
+	for user, role := range map[string]string{
+		admissionOperator: clearer, admissionReader: viewer,
+		admissionDemoted: clearer, admissionPromoted: viewer,
+	} {
 		created, err := users.CreateUser(ctx, &service.IAMCreateUserRequest{
 			TenantID: admissionTenant, Email: user + "@example.com", Username: user, Name: user,
-			Lifecycle: iam.LifecycleActive, Roles: []string{role.Role.ID},
+			Lifecycle: iam.LifecycleActive, Roles: []string{role},
 		})
 		require.NoError(t, err)
+		ids[user] = created.User.ID
 		token, expires, err := provider.IssueSessionToken(ctx, iam.SessionIdentity{
-			Subject: user, UserID: created.User.ID, TenantID: admissionTenant,
-			Roles: []string{role.Role.ID}, AuthMethod: "webauthn",
+			Subject: user, UserID: created.User.ID, TenantID: admissionTenant, AuthMethod: "webauthn",
 		})
 		require.NoError(t, err)
 		require.NoError(t, cli.SaveToken(admissionTokenPath(dir, user),
 			&cli.TokenData{AccessToken: token, ExpiresAt: expires, TokenType: "Bearer"}))
 	}
+	require.NoError(t, identities.RevokeRole(ctx, admissionTenant, ids[admissionDemoted], clearer))
+	require.NoError(t, identities.AssignRole(ctx, admissionTenant, ids[admissionPromoted], clearer))
 }
 
 // The two admission commands over the embedded transport run as the user whose
 // session token the CLI has stored: a user with agent_accounts:delete lists, a
 // user without it, another tenant's user, no token and a changed token are
-// refused. Every invocation is its own process over one --data-dir.
+// refused. The token's scopes and the user's current roles must both allow.
+// Every invocation is its own process over one --data-dir.
 func TestAccountAdmission_EmbeddedCLICaller(t *testing.T) {
 	if testing.Short() {
 		t.Skip("boots an embedded node in several child processes")
@@ -158,10 +170,12 @@ func TestAccountAdmission_EmbeddedCLICaller(t *testing.T) {
 		assert.Contains(t, out, "not found", "the store answers, not the caller check")
 	})
 	for name, tc := range map[string]struct{ user, tenant, want string }{
-		"a user without the permission": {admissionReader, admissionTenant, "agent_accounts:delete"},
-		"a user of another tenant":      {admissionOperator, "system", "tenant"},
-		"no token":                      {"missing", admissionTenant, "needs an authenticated operator"},
-		"a changed token":               {"changed", admissionTenant, "signature"},
+		"a user without the permission":   {admissionReader, admissionTenant, `required scope "agent_accounts:delete" not granted`},
+		"a user demoted after the login":  {admissionDemoted, admissionTenant, "subject lacks agent_accounts:delete"},
+		"a user promoted after the login": {admissionPromoted, admissionTenant, `required scope "agent_accounts:delete" not granted`},
+		"a user of another tenant":        {admissionOperator, "system", "tenant"},
+		"no token":                        {"missing", admissionTenant, "needs an authenticated operator"},
+		"a changed token":                 {"changed", admissionTenant, "signature"},
 	} {
 		for _, verb := range [][]string{{"list"}, {"clear", "acct-1", "sess-1"}} {
 			t.Run(fmt.Sprintf("%s is refused the %s", name, verb[0]), func(t *testing.T) {
