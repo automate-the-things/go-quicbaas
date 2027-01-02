@@ -1559,7 +1559,7 @@ func TestRunQueryCommand(t *testing.T) {
 					assert.Equal(t, "user", req.EntityType)
 					assert.Equal(t, "email", req.Index)
 					assert.Equal(t, "john@example.com", req.Value)
-					assert.Equal(t, 100, req.Limit)
+					assert.Zero(t, req.Limit)
 					return &query.QueryResponse{
 						Results: []query.QueryResult{
 							{
@@ -1704,7 +1704,7 @@ func TestRunQueryCommand(t *testing.T) {
 			}
 
 			// Set flags
-			queryLimit = 100 // default
+			queryLimit = 0 // default
 			if tt.flags != nil {
 				for key, value := range tt.flags {
 					switch key {
@@ -1723,7 +1723,7 @@ func TestRunQueryCommand(t *testing.T) {
 			defer func() {
 				queryIndex = ""
 				queryValue = ""
-				queryLimit = 100
+				queryLimit = 0
 				outputFormat = "table"
 			}()
 
@@ -2086,9 +2086,9 @@ func TestAuthCommandEdgeCases(t *testing.T) {
 		// Should succeed in deleting the token file
 		assert.NoError(t, err)
 
-		// Token file should be deleted
-		_, err = os.Stat(tokenFile)
-		assert.True(t, os.IsNotExist(err))
+		// The store directory may stay; the token must be gone
+		_, err = cli.LoadToken(tokenFile)
+		assert.True(t, os.IsNotExist(err), "Token should be deleted, got %v", err)
 	})
 
 	t.Run("status command with expired token", func(t *testing.T) {

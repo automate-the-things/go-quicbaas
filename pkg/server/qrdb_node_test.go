@@ -1154,10 +1154,15 @@ func TestSoftwarePINProvider_Storage_MkdirError(t *testing.T) {
 }
 
 // clusterTestConfig returns an otherwise-zero config carrying the Raft
-// address keys a cluster-mode node needs, at their defaults-layer values.
+// address a cluster-mode node needs and the Raft switches that have no unset
+// value, at their defaults-layer values.
 func clusterTestConfig() *config.Config {
+	def := config.DefaultRaftConfig()
 	cfg := &config.Config{}
 	cfg.Raft.RaftAddress = config.DefaultRaftAddress
+	cfg.Raft.MutualTLS = def.MutualTLS
+	cfg.Raft.NotifyCommit = def.NotifyCommit
+	cfg.Raft.EnableMetrics = def.EnableMetrics
 	return cfg
 }
 

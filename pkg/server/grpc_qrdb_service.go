@@ -53,8 +53,8 @@ import (
 // per-(tenant, database) registry on each call, and fail closed while the
 // node is absent or sealed. go-qrdb keeps the service registry option
 // appended last, so the data proxy is the registry it uses and it also
-// serves time-series, through the same scoped holder as the time-series
-// registry buildQRDBRegisterOptions supplies.
+// serves time-series and vector, through the same scoped holder as the
+// time-series registry buildQRDBRegisterOptions supplies.
 //
 // It also registers go-qrdb's qrdb.v1.AuditService (audit query), so the
 // local-only Unix socket, which this server serves when network protocols
@@ -76,7 +76,7 @@ func (s *Server) registerQRDBService(grpcServer *ggrpc.Server) {
 	// No replicated audit logger is composed here, so GetReplicated and
 	// VerifyReplicatedChain answer Unimplemented (fail closed).
 	qrdbgrpc.RegisterAuditService(grpcServer, newQRDBAuditSinkProxy(s), nil)
-	s.logger.Info("Registered qrdb.v1.QRDBService (data/time-series/credential/barrier/ceremony/user/user-auth-factor/backup/cluster/rebalance surface) and qrdb.v1.AuditService (audit query) on gRPC server")
+	s.logger.Info("Registered qrdb.v1.QRDBService (data/time-series/vector/credential/barrier/ceremony/user/user-auth-factor/backup/cluster/rebalance surface) and qrdb.v1.AuditService (audit query) on gRPC server")
 }
 
 // buildQRDBRegisterOptions assembles the qrdbsdksrv.GRPCRegisterOption slice from

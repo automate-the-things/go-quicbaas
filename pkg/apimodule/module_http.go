@@ -26,13 +26,8 @@ import (
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 )
 
-// identityGatedPermission is go-qrdb's identity-gated sentinel:
-// authentication is required but authorization is deferred to the handler.
-const identityGatedPermission = qrdbsdk.PermissionIdentityGated
-
-// RegisterHTTP registers the full quicbaas REST surface (pkg/api/rest
-// Routes(), the same table the legacy router serves) onto the unified
-// server's permission-recording registrar:
+// RegisterHTTP registers the quicbaas REST module surface (pkg/api/rest
+// ModuleRoutes()) onto the unified server's permission-recording registrar:
 //
 //   - public routes register via HandlePublic;
 //   - identity-gated routes (no mapped PEP permission) register under the
@@ -62,9 +57,10 @@ func (m *Module) RegisterHTTP(r *qrdbserver.ModuleHTTPRegistrar) {
 	type routeKey struct{ method, pattern string }
 	variants := map[routeKey][]restapi.RouteSpec{}
 	var order []routeKey
-	// ModuleRoutes (not Routes) -- /api/v1/barrier/* and /api/v1/init/* are
-	// excluded from the module surface (see routes.go moduleExcludedPathPrefixes):
-	// on a composed node the qrdb node / xkms module already own that surface.
+	// ModuleRoutes (not Routes): the module surface leaves out /api/v1/init/*,
+	// which the co-hosted xkms module registers (routes.go
+	// moduleExcludedPathPrefixes), and the wire routes go-qrdb serves itself
+	// (routes.go qrdbNativeWireRoutes). /api/v1/barrier/* is part of it.
 	for _, spec := range restapi.ModuleRoutes() {
 		key := routeKey{spec.Method, spec.Pattern}
 		if _, seen := variants[key]; !seen {
@@ -81,7 +77,7 @@ func (m *Module) RegisterHTTP(r *qrdbserver.ModuleHTTPRegistrar) {
 		case restapi.RouteAuthPublic:
 			r.HandlePublic(method, pattern, resolved(h))
 		case restapi.RouteAuthSession:
-			r.Handle(method, pattern, identityGatedPermission, resolved(h))
+			r.Handle(method, pattern, qrdbsdk.PermissionIdentityGated, resolved(h))
 		default:
 			perm := qrdbsdk.Permission(lead.Resource + ":" + lead.Action)
 			r.Handle(method, pattern, perm, resolved(m.securityOfficerHTTP(perm, h)))

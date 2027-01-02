@@ -458,11 +458,36 @@ func (s *IAMServer) UpdateTenant(ctx context.Context, req *iampb.UpdateTenantReq
 		return nil, convertIAMError(err)
 	}
 
-	// UpdateTenant replaces the name and settings whole: start from the
-	// stored tenant so a field the request leaves unset is not lost (#1518).
-	current, err := s.iamService.GetTenant(ctx, req.Id)
+	updated, err := s.updateTenantFields(ctx, req)
 	if err != nil {
 		return nil, convertIAMError(err)
+	}
+
+	return convertTenantToProto(updated)
+}
+
+// tenantPatcher is the capability of an IAMService that changes the fields of
+// a tenant that opts sets and keeps the others, in one atomic step.
+type tenantPatcher interface {
+	patchTenant(ctx context.Context, id string, opts iam.UpdateTenantOptions) (*iam.Tenant, error)
+}
+
+// updateTenantFields changes the fields of a tenant that req sets and keeps
+// the others (#1518).
+func (s *IAMServer) updateTenantFields(ctx context.Context, req *iampb.UpdateTenantRequest) (*iam.Tenant, error) {
+	if patcher, ok := s.iamService.(tenantPatcher); ok {
+		opts := iam.UpdateTenantOptions{SettingsUpdate: tenantSettingsUpdateFromProto(req.Settings)}
+		if req.Name != "" {
+			opts.Name = &req.Name
+		}
+		return patcher.patchTenant(ctx, req.Id, opts)
+	}
+
+	// IAMService.UpdateTenant replaces the name and settings whole: start from
+	// the stored tenant so a field the request leaves unset is not lost.
+	current, err := s.iamService.GetTenant(ctx, req.Id)
+	if err != nil {
+		return nil, err
 	}
 	tenant := *current
 	if req.Name != "" {
@@ -471,13 +496,7 @@ func (s *IAMServer) UpdateTenant(ctx context.Context, req *iampb.UpdateTenantReq
 	if req.Settings != nil {
 		tenant.Settings = applyTenantSettingsUpdate(tenant.Settings, req.Settings)
 	}
-
-	updated, err := s.iamService.UpdateTenant(ctx, &tenant)
-	if err != nil {
-		return nil, convertIAMError(err)
-	}
-
-	return convertTenantToProto(updated)
+	return s.iamService.UpdateTenant(ctx, &tenant)
 }
 
 // applyTenantSettingsUpdate applies the set fields of an update's settings
@@ -505,6 +524,31 @@ func applyTenantSettingsUpdate(stored iam.TenantSettings, update *iampb.TenantSe
 	}
 	if update.DisplayName != nil {
 		settings.DisplayName = update.GetDisplayName()
+	}
+	return settings
+}
+
+// tenantSettingsUpdateFromProto converts the settings of an update. The
+// scalars are optional: a present one is applied, including false and 0, and
+// an absent one keeps the stored setting. So does an empty network map, which
+// the wire cannot tell from an absent one.
+func tenantSettingsUpdateFromProto(update *iampb.TenantSettings) *iam.TenantSettingsUpdate {
+	if update == nil {
+		return nil
+	}
+	settings := &iam.TenantSettingsUpdate{
+		MFARequired: update.MfaRequired,
+		DisplayName: update.DisplayName,
+	}
+	if update.MaxUsers != nil {
+		maxUsers := int(update.GetMaxUsers())
+		settings.MaxUsers = &maxUsers
+	}
+	if len(update.NamedNetworks) > 0 {
+		settings.NamedNetworks = make(map[string][]string, len(update.NamedNetworks))
+		for name, cidr := range update.NamedNetworks {
+			settings.NamedNetworks[name] = []string{cidr}
+		}
 	}
 	return settings
 }
@@ -585,6 +629,9 @@ func (s *IAMServer) CreateUser(ctx context.Context, req *iampb.CreateUserRequest
 	}
 	if req.Email == "" {
 		return nil, status.Error(codes.InvalidArgument, "email is required")
+	}
+	if err := iam.RequireNamedRole(req.Roles); err != nil {
+		return nil, convertIAMError(err)
 	}
 
 	user := &iam.User{
@@ -1129,6 +1176,8 @@ func (s *IAMServer) RegisterApp(ctx context.Context, req *iampb.RegisterAppReque
 		GrantTypes:              req.GrantTypes,
 		ResponseTypes:           req.ResponseTypes,
 		TokenEndpointAuthMethod: req.TokenEndpointAuthMethod,
+		JWKSURI:                 req.JwksUri,
+		JWKS:                    req.Jwks,
 	}
 
 	created, err := s.iamService.RegisterApp(ctx, app)
@@ -1752,56 +1801,9 @@ func (s *IAMServer) UpdateAdminAssignment(ctx context.Context, req *iampb.Update
 		return nil, status.Error(codes.InvalidArgument, "id is required")
 	}
 
-	// Convert permissions from proto to domain
-	var permissions []iam.AdminPermission
-	if len(req.Permissions) > 0 {
-		permissions = make([]iam.AdminPermission, 0, len(req.Permissions))
-		for _, p := range req.Permissions {
-			permissions = append(permissions, iam.AdminPermission(p))
-		}
-	}
-
-	var deniedPermissions []iam.AdminPermission
-	if len(req.DeniedPermissions) > 0 {
-		deniedPermissions = make([]iam.AdminPermission, 0, len(req.DeniedPermissions))
-		for _, p := range req.DeniedPermissions {
-			deniedPermissions = append(deniedPermissions, iam.AdminPermission(p))
-		}
-	}
-
-	// Convert resource scopes
-	var resourceScopes []iam.ResourceScope
-	if len(req.ResourceScopes) > 0 {
-		resourceScopes = make([]iam.ResourceScope, 0, len(req.ResourceScopes))
-		for _, rs := range req.ResourceScopes {
-			resourceScopes = append(resourceScopes, iam.ResourceScope{
-				ResourceType:    rs.ResourceType,
-				ResourcePattern: rs.ResourcePattern,
-			})
-		}
-	}
-
-	var expiresAt *time.Time
-	if req.ExpiresAt != nil {
-		t := req.ExpiresAt.AsTime()
-		expiresAt = &t
-	}
-
-	var adminRole *iam.AdminRole
-	if req.AdminRole != iampb.AdminRole_ADMIN_ROLE_UNSPECIFIED {
-		role := convertProtoAdminRole(req.AdminRole)
-		adminRole = &role
-	}
-
-	opts := iam.UpdateAdminAssignmentOptions{
-		AdminRole:         adminRole,
-		TenantIDs:         req.TenantIds,
-		Permissions:       permissions,
-		DeniedPermissions: deniedPermissions,
-		ResourceScopes:    resourceScopes,
-		ExpiresAt:         expiresAt,
-		Active:            &req.Active,
-		Metadata:          req.Metadata,
+	opts, err := adminAssignmentUpdateFromProto(req)
+	if err != nil {
+		return nil, err
 	}
 
 	if err := s.authorizeAdminAssignmentByID(ctx, "grpc.IAM.UpdateAdminAssignment", req.Id); err != nil {
@@ -1819,6 +1821,117 @@ func (s *IAMServer) UpdateAdminAssignment(ctx context.Context, req *iampb.Update
 	}
 
 	return convertAdminAssignmentToProto(assignment), nil
+}
+
+// adminAssignmentUpdateFields holds, for each field an update mask can name,
+// how the field is copied from the request. A named list is copied as a non-nil
+// slice, so an empty one clears what is stored. An empty tenant_ids is refused,
+// because no tenants is the scope of the system tenant, and so is an empty
+// metadata, because entries are merged and it would change nothing.
+var adminAssignmentUpdateFields = map[string]func(*iampb.UpdateAdminAssignmentRequest, *iam.UpdateAdminAssignmentOptions) error{
+	"admin_role": func(req *iampb.UpdateAdminAssignmentRequest, opts *iam.UpdateAdminAssignmentOptions) error {
+		if req.AdminRole == iampb.AdminRole_ADMIN_ROLE_UNSPECIFIED {
+			return status.Error(codes.InvalidArgument, "update_mask names admin_role, which is not set")
+		}
+		role := convertProtoAdminRole(req.AdminRole)
+		opts.AdminRole = &role
+		return nil
+	},
+	"tenant_ids": func(req *iampb.UpdateAdminAssignmentRequest, opts *iam.UpdateAdminAssignmentOptions) error {
+		if len(req.TenantIds) == 0 {
+			return status.Error(codes.InvalidArgument, "update_mask names tenant_ids, which is empty: an update cannot clear the tenants of an assignment")
+		}
+		opts.TenantIDs = append([]string{}, req.TenantIds...)
+		return nil
+	},
+	"permissions": func(req *iampb.UpdateAdminAssignmentRequest, opts *iam.UpdateAdminAssignmentOptions) error {
+		opts.Permissions = adminPermissionsFromProto(req.Permissions)
+		return nil
+	},
+	"denied_permissions": func(req *iampb.UpdateAdminAssignmentRequest, opts *iam.UpdateAdminAssignmentOptions) error {
+		opts.DeniedPermissions = adminPermissionsFromProto(req.DeniedPermissions)
+		return nil
+	},
+	"resource_scopes": func(req *iampb.UpdateAdminAssignmentRequest, opts *iam.UpdateAdminAssignmentOptions) error {
+		opts.ResourceScopes = make([]iam.ResourceScope, 0, len(req.ResourceScopes))
+		for _, rs := range req.ResourceScopes {
+			opts.ResourceScopes = append(opts.ResourceScopes, iam.ResourceScope{
+				ResourceType:    rs.GetResourceType(),
+				ResourcePattern: rs.GetResourcePattern(),
+			})
+		}
+		return nil
+	},
+	"expires_at": func(req *iampb.UpdateAdminAssignmentRequest, opts *iam.UpdateAdminAssignmentOptions) error {
+		if req.ExpiresAt == nil {
+			return status.Error(codes.InvalidArgument, "update_mask names expires_at, which is not set")
+		}
+		t := req.ExpiresAt.AsTime()
+		opts.ExpiresAt = &t
+		return nil
+	},
+	"active": func(req *iampb.UpdateAdminAssignmentRequest, opts *iam.UpdateAdminAssignmentOptions) error {
+		active := req.Active
+		opts.Active = &active
+		return nil
+	},
+	"metadata": func(req *iampb.UpdateAdminAssignmentRequest, opts *iam.UpdateAdminAssignmentOptions) error {
+		if len(req.Metadata) == 0 {
+			return status.Error(codes.InvalidArgument, "update_mask names metadata, which is empty: entries are merged into the stored ones")
+		}
+		opts.Metadata = req.Metadata
+		return nil
+	},
+}
+
+// adminPermissionsFromProto converts permission names to a non-nil slice.
+func adminPermissionsFromProto(names []string) []iam.AdminPermission {
+	permissions := make([]iam.AdminPermission, 0, len(names))
+	for _, name := range names {
+		permissions = append(permissions, iam.AdminPermission(name))
+	}
+	return permissions
+}
+
+// adminAssignmentUpdateFromProto returns the changes req asks for: the fields
+// its update mask names, or, from a client that sends no mask, every field that
+// is set and always active. Such a client cannot send active=false in any other
+// way than by leaving it out.
+func adminAssignmentUpdateFromProto(req *iampb.UpdateAdminAssignmentRequest) (iam.UpdateAdminAssignmentOptions, error) {
+	var opts iam.UpdateAdminAssignmentOptions
+	paths := req.GetUpdateMask().GetPaths()
+	if req.UpdateMask == nil {
+		paths = adminAssignmentFieldsSet(req)
+	}
+	for _, path := range paths {
+		apply, ok := adminAssignmentUpdateFields[path]
+		if !ok {
+			return iam.UpdateAdminAssignmentOptions{}, status.Errorf(codes.InvalidArgument, "update_mask names an unknown field %q", path)
+		}
+		if err := apply(req, &opts); err != nil {
+			return iam.UpdateAdminAssignmentOptions{}, err
+		}
+	}
+	return opts, nil
+}
+
+// adminAssignmentFieldsSet names the fields an update without a mask changes.
+func adminAssignmentFieldsSet(req *iampb.UpdateAdminAssignmentRequest) []string {
+	paths := []string{"active"}
+	for path, set := range map[string]bool{
+		"admin_role":         req.AdminRole != iampb.AdminRole_ADMIN_ROLE_UNSPECIFIED,
+		"tenant_ids":         len(req.TenantIds) > 0,
+		"permissions":        len(req.Permissions) > 0,
+		"denied_permissions": len(req.DeniedPermissions) > 0,
+		"resource_scopes":    len(req.ResourceScopes) > 0,
+		"expires_at":         req.ExpiresAt != nil,
+		"metadata":           len(req.Metadata) > 0,
+	} {
+		if set {
+			paths = append(paths, path)
+		}
+	}
+	return paths
 }
 
 // DeleteAdminAssignment deletes an admin assignment.

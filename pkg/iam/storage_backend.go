@@ -458,43 +458,53 @@ func (s *BackendStorage) GetTenant(ctx context.Context, id string) (*Tenant, err
 
 // UpdateTenant updates an existing tenant.
 func (s *BackendStorage) UpdateTenant(ctx context.Context, tenant *Tenant) error {
+	_, err := s.ModifyTenant(ctx, tenant.ID, func(stored *Tenant) { *stored = *tenant })
+	return err
+}
+
+// ModifyTenant applies change to the stored tenant and swaps the result
+// against the bytes it read; when another writer was first, it reads again and
+// applies change to the new record.
+func (s *BackendStorage) ModifyTenant(ctx context.Context, id string, change func(*Tenant)) (*Tenant, error) {
 	const op = "iam.tenant.update"
-	key := tenantKey(tenant.ID)
+	key := tenantKey(id)
 	ctx = tenantCatalogContext(ctx)
 
 	// The record's SelfRegistration is owned by the fenced
-	// Claim/Finish/DiscardSelfRegistration writers: an update writes the
-	// caller's record with the stored SelfRegistration, swapped against the
-	// bytes it read, so a stale read copy never undoes a committed finish or
-	// discard. Without CompareAndSwap the update is refused, never put.
+	// Claim/Finish/DiscardSelfRegistration writers: an update keeps the
+	// stored SelfRegistration, so a stale read copy never undoes a committed
+	// finish or discard. Without CompareAndSwap the update is refused, never
+	// put.
 	cas, ok := s.kv.(compareAndSwapKV)
 	if !ok {
-		return &SelfRegistrationClaimError{TenantID: tenant.ID, Reason: SelfRegistrationClaimUnsupported}
+		return nil, &SelfRegistrationClaimError{TenantID: id, Reason: SelfRegistrationClaimUnsupported}
 	}
 	for range selfRegistrationClaimAttempts {
 		raw, err := s.get(ctx, key)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		var cur Tenant
-		if err := json.Unmarshal(raw, &cur); err != nil {
-			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+		var next Tenant
+		if err := json.Unmarshal(raw, &next); err != nil {
+			return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
 		}
-		next := *tenant
-		next.SelfRegistration = cur.SelfRegistration
+		// A copy, so a change made in place does not reach it.
+		selfRegistration := copySelfRegTenant(&next).SelfRegistration
+		change(&next)
+		next.SelfRegistration = selfRegistration
 		data, err := json.Marshal(&next)
 		if err != nil {
-			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+			return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
 		}
 		swapped, err := cas.CompareAndSwap(ctx, key, raw, data)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if swapped {
-			return nil
+			return &next, nil
 		}
 	}
-	return &dberrors.QBError{Code: dberrors.ErrConflict, Op: op, Err: fmt.Errorf("tenant %s changed during update", tenant.ID)}
+	return nil, &dberrors.QBError{Code: dberrors.ErrConflict, Op: op, Err: fmt.Errorf("tenant %s changed during update", id)}
 }
 
 // DeleteTenant removes a tenant and all associated BaaS-owned data (cascade
@@ -1039,8 +1049,10 @@ func (s *BackendStorage) GetApp(ctx context.Context, clientID string) (*Applicat
 			data, err = s.get(ctx, appKey(tid, clientID))
 		}
 	}
+	legacy := false
 	if err != nil && dberrors.IsNotFound(err) {
 		data, err = s.get(ctx, legacyAppKey(clientID))
+		legacy = err == nil
 	}
 	if err != nil {
 		return nil, err
@@ -1050,8 +1062,26 @@ func (s *BackendStorage) GetApp(ctx context.Context, clientID string) (*Applicat
 	if err := json.Unmarshal(data, &app); err != nil {
 		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.app.get", Err: &appRecordCorruptError{ClientID: clientID, Cause: err}}
 	}
+	if !legacy || app.TenantID == "" {
+		return &app, nil
+	}
 
-	return &app, nil
+	// The scoped record is the only authority: the legacy copy only names
+	// the tenant, and may lag behind the scoped record or outlive it. Only a
+	// record of an older build, with no scoped copy at all, is the legacy
+	// copy itself; any other fault of the scoped read fails closed.
+	scoped, err := s.get(appTenantContext(ctx, app.TenantID), appKey(app.TenantID, clientID))
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return &app, nil
+		}
+		return nil, err
+	}
+	var current Application
+	if err := json.Unmarshal(scoped, &current); err != nil {
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.app.get", Err: &appRecordCorruptError{ClientID: clientID, Cause: err}}
+	}
+	return &current, nil
 }
 
 // GetAppByTenant retrieves an application by tenant and client ID. The named
@@ -1154,9 +1184,11 @@ func (s *BackendStorage) DeleteAppIf(ctx context.Context, tenantID, clientID str
 }
 
 // changeAppIf replaces (next set) or removes (next nil) the application while
-// owned accepts it. The legacy copy is changed FIRST: GetApp falls back to it,
-// so a removal that stopped between the two keys must not leave the legacy
-// copy as the only record.
+// owned accepts it. The scoped record is the authority (GetApp resolves a
+// legacy copy to it), so a replacement swaps the scoped key first and then
+// brings the legacy copy up to date; a legacy copy that stays behind is never
+// served. A removal takes the legacy copy away first, so it cannot bring the
+// removed client back, and puts it back when the scoped removal loses.
 func (s *BackendStorage) changeAppIf(ctx context.Context, op, tenantID, clientID string, owned func(*Application) bool, next []byte) (bool, error) {
 	ctx = appTenantContext(ctx, tenantID)
 	key := appKey(tenantID, clientID)
@@ -1175,31 +1207,37 @@ func (s *BackendStorage) changeAppIf(ctx context.Context, op, tenantID, clientID
 		if current.TenantID != tenantID || !owned(&current) {
 			return false, nil
 		}
-		// A legacy copy that is absent or holds another writer's bytes is
-		// left as it is.
+
 		if next != nil {
-			_, err = s.swapper.CompareAndSwap(ctx, legacyAppKey(clientID), raw, next)
-		} else {
-			_, err = s.deleter.CompareAndDelete(ctx, legacyAppKey(clientID), raw)
+			won, err := s.swapper.CompareAndSwap(ctx, key, raw, next)
+			if err != nil {
+				return false, err
+			}
+			if !won {
+				continue
+			}
+			s.refreshLegacyApp(ctx, tenantID, clientID, next)
+			return true, nil
 		}
+
+		removedLegacy, lost, err := s.removeLegacyApp(ctx, tenantID, clientID)
 		if err != nil {
 			return false, err
 		}
-		var won bool
-		if next != nil {
-			won, err = s.swapper.CompareAndSwap(ctx, key, raw, next)
-		} else {
-			won, err = s.deleter.CompareAndDelete(ctx, key, raw)
-		}
-		if err != nil {
-			return false, err
-		}
-		if !won {
+		if lost {
 			continue
 		}
-		if next == nil {
-			s.dropAppTenantIndex(ctx, tenantID, clientID)
+		won, err := s.deleter.CompareAndDelete(ctx, key, raw)
+		if err != nil || !won {
+			if removedLegacy {
+				s.restoreLegacyApp(ctx, tenantID, clientID)
+			}
+			if err != nil {
+				return false, err
+			}
+			continue
 		}
+		s.dropAppTenantIndex(ctx, tenantID, clientID)
 		return true, nil
 	}
 	return false, &dberrors.QBError{
@@ -1207,6 +1245,63 @@ func (s *BackendStorage) changeAppIf(ctx context.Context, op, tenantID, clientID
 		Op:   op,
 		Err:  &IAMMessageError{Message: "the application kept changing under a conditional write"},
 	}
+}
+
+// legacyAppOf reads the legacy copy of clientID and reports whether it is the
+// copy of (tenantID, clientID). An absent copy, or one of another client or
+// tenant, is not.
+func (s *BackendStorage) legacyAppOf(ctx context.Context, tenantID, clientID string) ([]byte, bool, error) {
+	raw, err := s.get(ctx, legacyAppKey(clientID))
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	var legacy Application
+	if err := json.Unmarshal(raw, &legacy); err != nil {
+		return nil, false, nil
+	}
+	return raw, legacy.TenantID == tenantID && legacy.ClientID == clientID, nil
+}
+
+// refreshLegacyApp brings the legacy copy of a replaced application up to
+// date, by compare-and-swap of the bytes it holds, when it exists and is the
+// copy of (tenantID, clientID). It is best effort: GetApp never serves a
+// legacy copy over its scoped record.
+func (s *BackendStorage) refreshLegacyApp(ctx context.Context, tenantID, clientID string, next []byte) {
+	raw, ours, err := s.legacyAppOf(ctx, tenantID, clientID)
+	if err != nil || !ours {
+		return
+	}
+	_, _ = s.swapper.CompareAndSwap(ctx, legacyAppKey(clientID), raw, next)
+}
+
+// removeLegacyApp removes the legacy copy of (tenantID, clientID) by the bytes
+// it holds itself. It reports whether a copy was removed, and lost when the
+// copy changed under the removal, so the caller tries again.
+func (s *BackendStorage) removeLegacyApp(ctx context.Context, tenantID, clientID string) (removed, lost bool, err error) {
+	raw, ours, err := s.legacyAppOf(ctx, tenantID, clientID)
+	if err != nil || !ours {
+		return false, false, err
+	}
+	won, err := s.deleter.CompareAndDelete(ctx, legacyAppKey(clientID), raw)
+	if err != nil {
+		return false, false, err
+	}
+	return won, !won, nil
+}
+
+// restoreLegacyApp puts back, from the current scoped record, the legacy copy
+// a removal took away before its scoped removal lost, so a lookup without a
+// tenant still finds the client. The guarded create never overwrites a copy
+// another writer put there meanwhile.
+func (s *BackendStorage) restoreLegacyApp(ctx context.Context, tenantID, clientID string) {
+	current, err := s.get(ctx, appKey(tenantID, clientID))
+	if err != nil {
+		return
+	}
+	_, _ = s.creator.PutIfAbsent(ctx, legacyAppKey(clientID), current)
 }
 
 // dropAppTenantIndex removes the tenant index entry of a deleted application,
@@ -1372,8 +1467,15 @@ func (s *BackendStorage) ValidateClientSecret(ctx context.Context, clientID, cli
 	}
 	if !ok {
 		s.warnClientAuthFailed(clientID, app.TenantID, clientAuthReasonSecretMismatch)
+		return false, nil
 	}
-	return ok, nil
+	// The derivation above ran whatever the method, so a certificate client
+	// answers in the same time as a secret one.
+	if !methodAcceptsSecret(app.TokenEndpointAuthMethod) {
+		s.warnClientAuthFailed(clientID, app.TenantID, clientAuthReasonCertificateMethod)
+		return false, nil
+	}
+	return true, nil
 }
 
 // Reasons a client authentication was refused. They name the check that
@@ -1387,6 +1489,9 @@ const (
 	clientAuthReasonSecretUnusable = "stored client_secret unusable"
 	clientAuthReasonTenantMismatch = "tenant mismatch"
 	clientAuthReasonRecordCorrupt  = "client record does not decode"
+	// clientAuthReasonCertificateMethod: the secret matched, but the client is
+	// registered to authenticate with a certificate.
+	clientAuthReasonCertificateMethod = "client registered for certificate authentication"
 )
 
 // warnClientAuthFailed records which check refused a client authentication.

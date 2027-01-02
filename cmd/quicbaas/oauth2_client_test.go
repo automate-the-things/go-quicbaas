@@ -103,7 +103,8 @@ func TestOAuth2ClientRegister_SecretBasic(t *testing.T) {
 	oauth2ClientAuthMethod = "client_secret_basic"
 	oauth2ClientGrantTypes = []string{"client_credentials"}
 	oauth2ClientCertPEM = ""
-	oauth2ClientThumbprint = ""
+	oauth2ClientJWKS = ""
+	oauth2ClientJWKSURI = ""
 	oauth2ClientScopes = nil
 
 	cmd := newOAuth2ClientRegisterCommand()
@@ -129,10 +130,10 @@ func TestOAuth2ClientRegister_SelfSignedMTLS(t *testing.T) {
 	mock.appClient.RegisterFunc = func(ctx context.Context, tenantID string, req *sdkiam.RegisterAppRequest) (*sdkiam.Application, error) {
 		capturedReq = req
 		return &sdkiam.Application{
-			ClientID:           "app_mtls_001",
-			TenantID:           tenantID,
-			Name:               req.Name,
-			MTLSCertThumbprint: req.MTLSCertThumbprint,
+			ClientID: "app_mtls_001",
+			TenantID: tenantID,
+			Name:     req.Name,
+			JWKS:     req.JWKS,
 		}, nil
 	}
 	withMockIAM(t, mock)
@@ -146,7 +147,8 @@ func TestOAuth2ClientRegister_SelfSignedMTLS(t *testing.T) {
 	oauth2ClientAuthMethod = "self_signed_tls_client_auth"
 	oauth2ClientGrantTypes = []string{"client_credentials"}
 	oauth2ClientCertPEM = certPath
-	oauth2ClientThumbprint = ""
+	oauth2ClientJWKS = ""
+	oauth2ClientJWKSURI = ""
 	oauth2ClientScopes = nil
 
 	if err := cmd.RunE(cmd, nil); err != nil {
@@ -156,8 +158,8 @@ func TestOAuth2ClientRegister_SelfSignedMTLS(t *testing.T) {
 	if capturedReq == nil {
 		t.Fatal("Register was not called")
 	}
-	if capturedReq.MTLSCertThumbprint == "" {
-		t.Error("expected MTLSCertThumbprint to be set from PEM file")
+	if capturedReq.JWKS == "" {
+		t.Error("expected JWKS to be built from the PEM file")
 	}
 	if capturedReq.TokenEndpointAuthMethod != sdkiam.TokenEndpointAuthSelfSignedTLSClientAuth {
 		t.Errorf("expected self_signed_tls_client_auth, got %v", capturedReq.TokenEndpointAuthMethod)
@@ -175,7 +177,8 @@ func TestOAuth2ClientRegister_MissingCertForMTLS(t *testing.T) {
 	oauth2ClientAuthMethod = "self_signed_tls_client_auth"
 	oauth2ClientGrantTypes = []string{"client_credentials"}
 	oauth2ClientCertPEM = ""
-	oauth2ClientThumbprint = ""
+	oauth2ClientJWKS = ""
+	oauth2ClientJWKSURI = ""
 	oauth2ClientScopes = nil
 
 	err := cmd.RunE(cmd, nil)
@@ -295,7 +298,7 @@ func TestOAuth2ClientDelete_Error(t *testing.T) {
 	}
 }
 
-// TestOAuth2ClientPinCert_WithPEM verifies pin-cert updates the thumbprint.
+// TestOAuth2ClientPinCert_WithPEM verifies pin-cert replaces the certificates.
 func TestOAuth2ClientPinCert_WithPEM(t *testing.T) {
 	certPath, _ := writePEMCert(t)
 
@@ -310,14 +313,15 @@ func TestOAuth2ClientPinCert_WithPEM(t *testing.T) {
 	}
 	mock.appClient.UpdateFunc = func(ctx context.Context, tenantID, clientID string, req *sdkiam.UpdateAppRequest) (*sdkiam.Application, error) {
 		capturedUpdate = req
-		return &sdkiam.Application{ClientID: clientID, MTLSCertThumbprint: req.MTLSCertThumbprint}, nil
+		return &sdkiam.Application{ClientID: clientID, JWKS: req.JWKS}, nil
 	}
 	withMockIAM(t, mock)
 	withTenant(t, "acme")
 
 	cmd := newOAuth2ClientPinCertCommand()
 	oauth2ClientCertPEM = certPath
-	oauth2ClientThumbprint = ""
+	oauth2ClientJWKS = ""
+	oauth2ClientJWKSURI = ""
 
 	err := cmd.RunE(cmd, []string{"app_abc123"})
 	if err != nil {
@@ -326,8 +330,8 @@ func TestOAuth2ClientPinCert_WithPEM(t *testing.T) {
 	if capturedUpdate == nil {
 		t.Fatal("Update was not called")
 	}
-	if capturedUpdate.MTLSCertThumbprint == "" {
-		t.Error("expected thumbprint to be set in update request")
+	if capturedUpdate.JWKS == "" {
+		t.Error("expected the JWK Set to be set in update request")
 	}
 }
 
@@ -344,29 +348,32 @@ func TestOAuth2ClientPinCert_WrongAuthMethod(t *testing.T) {
 	withMockIAM(t, mock)
 	withTenant(t, "acme")
 
-	oauth2ClientCertPEM = ""
-	oauth2ClientThumbprint = "some-thumb"
-
 	cmd := newOAuth2ClientPinCertCommand()
+	oauth2ClientCertPEM, _ = writePEMCert(t)
+	t.Cleanup(func() { oauth2ClientCertPEM = "" })
 	err := cmd.RunE(cmd, []string{"app_abc123"})
 	if err == nil {
 		t.Fatal("expected error for non-mTLS client, got nil")
 	}
+	if !strings.Contains(err.Error(), "client_secret_basic") {
+		t.Errorf("expected the client's method in the error, got: %v", err)
+	}
 }
 
-// TestOAuth2ClientPinCert_MissingCertAndThumbprint verifies that at least one is required.
-func TestOAuth2ClientPinCert_MissingCertAndThumbprint(t *testing.T) {
+// TestOAuth2ClientPinCert_MissingCertificate verifies that at least one is required.
+func TestOAuth2ClientPinCert_MissingCertificate(t *testing.T) {
 	mock := newTestMockIAMClient()
 	withMockIAM(t, mock)
 	withTenant(t, "acme")
 
 	oauth2ClientCertPEM = ""
-	oauth2ClientThumbprint = ""
+	oauth2ClientJWKS = ""
+	oauth2ClientJWKSURI = ""
 
 	cmd := newOAuth2ClientPinCertCommand()
 	err := cmd.RunE(cmd, []string{"app_abc123"})
 	if err == nil {
-		t.Fatal("expected error when both cert and thumbprint are missing, got nil")
+		t.Fatal("expected error when no certificate is given, got nil")
 	}
 }
 

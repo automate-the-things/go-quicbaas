@@ -17,6 +17,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -1978,6 +1981,37 @@ func TestCoverage_Close_WithLogger(t *testing.T) {
 // KeyCache evictLRU Coverage Tests
 // =============================================================================
 
+// TestKeyCache_EveryErrorIsUsed: each error key_cache.go declares is one the
+// package can return or match.
+func TestKeyCache_EveryErrorIsUsed(t *testing.T) {
+	uses := make(map[string]int)
+	for _, file := range packageSyntax(t) {
+		ast.Inspect(file, func(n ast.Node) bool {
+			if ident, ok := n.(*ast.Ident); ok {
+				uses[ident.Name]++
+			}
+			return true
+		})
+	}
+
+	file, err := parser.ParseFile(token.NewFileSet(), "key_cache.go", nil, parser.SkipObjectResolution)
+	require.NoError(t, err)
+	declared := 0
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			for _, name := range spec.(*ast.ValueSpec).Names {
+				declared++
+				assert.Greater(t, uses[name.Name], 1, "%s is never used", name.Name)
+			}
+		}
+	}
+	assert.Positive(t, declared)
+}
+
 func TestCoverage_KeyCache_EvictLRU_EmptyCache(t *testing.T) {
 	cache := NewKeyCache(&KeyCacheOptions{
 		DefaultTTL: 1 * time.Minute,
@@ -1985,10 +2019,13 @@ func TestCoverage_KeyCache_EvictLRU_EmptyCache(t *testing.T) {
 	})
 	defer cache.Close()
 
-	// Should not panic on empty cache
 	cache.mu.Lock()
 	cache.evictLRU()
 	cache.mu.Unlock()
+
+	stats := cache.Stats()
+	assert.Equal(t, 0, stats.Entries)
+	assert.Equal(t, uint64(0), stats.Evictions)
 }
 
 func TestCoverage_KeyCache_EvictLRU_SingleEntry(t *testing.T) {
@@ -2049,35 +2086,6 @@ func TestCoverage_KeyCache_EvictLRU_MultipleEntries(t *testing.T) {
 	assert.True(t, found)
 	_, found = cache.Get("key3")
 	assert.True(t, found)
-}
-
-// =============================================================================
-// Router RouteWithFailover Edge Cases
-// =============================================================================
-
-func TestCoverage_RouteWithFailover_NegativeMaxAttempts(t *testing.T) {
-	ctx := context.Background()
-	registry := NewBackendRegistry(nil)
-	backend1 := NewMockBackend()
-	backend2 := NewMockBackend()
-
-	err := registry.Register("backend1", backend1, 100)
-	require.NoError(t, err)
-	err = registry.Register("backend2", backend2, 50)
-	require.NoError(t, err)
-
-	router := NewBackendRouter(registry, &RoutingConfig{
-		FailoverEnabled:     true,
-		MaxFailoverAttempts: -1, // Negative should use backend count
-	})
-
-	callCount := 0
-	err = router.RouteWithFailover(ctx, "", AlgAES256GCM, func(b Backend) error {
-		callCount++
-		return errors.New("always fail")
-	})
-	require.Error(t, err)
-	assert.Equal(t, 2, callCount) // Should try both backends
 }
 
 // =============================================================================
@@ -2277,7 +2285,7 @@ func TestCoverage_Close_BackendCloseError_WithLogger(t *testing.T) {
 }
 
 // =============================================================================
-// Router getFailoverCandidates with Algorithm Filter - No Match
+// Router Route with Algorithm Filter - No Match
 // =============================================================================
 
 func TestCoverage_Route_NoBackendSupportsAlgorithm(t *testing.T) {

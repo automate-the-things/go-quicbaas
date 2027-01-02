@@ -663,7 +663,16 @@ type (
 
 	// KeyVersionInfo represents information about a specific key version.
 	KeyVersionInfo = pkgservice.KeyVersionInfo
+
+	// KMSServiceOption configures the KMS service.
+	KMSServiceOption = pkgservice.KMSServiceOption
+
+	// KeyUseLogger records each use of a KMS key in the audit log.
+	KeyUseLogger = pkgservice.KeyUseLogger
 )
+
+// WithKeyUseLogger sets the logger that records each use of a key.
+var WithKeyUseLogger = pkgservice.WithKeyUseLogger
 
 // KeyAlgorithm constants.
 const (
@@ -1383,17 +1392,6 @@ type ProvenanceSource = pkgservice.ProvenanceSource
 // pinned to a digest.
 type Release = pkgservice.Release
 
-// MeasurementLogStore keeps a node's measurement log in the Verifier's
-// go-qrdb store; NewMeasurementLogStore returns it for one node.
-type MeasurementLogStore = pkgservice.MeasurementLogStore
-
-// NewMeasurementLogStore returns the measurement log store of a node.
-var NewMeasurementLogStore = pkgservice.NewMeasurementLogStore
-
-// ErrMeasurementLogStoreConfig is returned by NewMeasurementLogStore without
-// a store or a node name.
-var ErrMeasurementLogStoreConfig = pkgservice.ErrMeasurementLogStoreConfig
-
 // GoldenPCR is one golden PCR value in one bank.
 type GoldenPCR = pkgservice.GoldenPCR
 
@@ -1430,11 +1428,6 @@ var ErrAttestationResultsConfig = pkgservice.ErrAttestationResultsConfig
 // AttestationSubject returns the subject an attestation key's results are
 // recorded under.
 var AttestationSubject = pkgservice.AttestationSubject
-
-// NewMeasuredLaunchRuntime builds the measured-launch runtime over an
-// attestation store, with the Verifier's appraisal, image verification,
-// provenance verification and signed cluster manifest wired in.
-var NewMeasuredLaunchRuntime = pkgservice.NewMeasuredLaunchRuntime
 
 // ErrMeasuredLaunchConfig and ErrMeasuredLaunchWithAttestor are the
 // measured-launch configuration errors.

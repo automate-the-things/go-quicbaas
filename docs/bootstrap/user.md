@@ -51,6 +51,11 @@ from the server. Log in with `quicbaas auth login --method mtls`.
 To keep the private key off the server, set `auth.bootstrap_admin_csr_path` to
 the administrator's CSR before `quicbaasd init`. Only `admin.crt` is written.
 
+Init also enrols the extra login factors in `auth.admin_factors`, or those given
+with `--admin-factor`. To bind the certificate of the administrator's PIV key
+instead, set `auth.bootstrap_admin_piv_cert_path` before `quicbaasd init`; then
+nothing is written and no extra factor is enrolled.
+
 ## First run with Shamir shares
 
 Read [the Shamir flow](cli.md#shamir-flow) first: this version has no verb that

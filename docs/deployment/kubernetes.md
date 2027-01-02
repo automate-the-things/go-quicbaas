@@ -1,6 +1,6 @@
 # Kubernetes Deployment Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-29
 
 The manifests are in [`deployments/kubernetes`](../../deployments/kubernetes).
 
@@ -90,7 +90,13 @@ kubectl -n quicbaas create secret tls quicbaas-server-tls \
 
 Issue each Raft certificate for its replica's stable name,
 `quicbaas-<ordinal>.quicbaas-raft.quicbaas.svc.cluster.local`. Issue the server
-certificate for the names clients use, such as `quicbaas.quicbaas.svc`.
+certificate from the CA in `ca.crt` of `quicbaas-raft-tls`, for the names
+clients use, such as `quicbaas.quicbaas.svc`, and for the IP address
+`127.0.0.1` (`subjectAltName = DNS:quicbaas.quicbaas.svc, IP:127.0.0.1`). The
+[startup and liveness probes](#probes) verify it against that CA and that
+address: with any other certificate they fail and the pod is restarted every
+5 minutes. On a cluster whose certificate does not fit, replace it in
+`quicbaas-server-tls` before you apply these manifests.
 The `cluster-domain` key of ConfigMap `quicbaas-identity` sets the cluster DNS
 domain (default `cluster.local`): on a cluster with another domain, set it, and
 use that domain in place of `cluster.local` in every Raft name and SAN in this
@@ -176,13 +182,24 @@ node 2 with the three members.
 
 ## Probes
 
-All three probes use HTTPS on the `rest` port. REST always serves TLS.
+All three probes use HTTPS on port 8080. REST always serves TLS.
 
-| Probe | Path | Notes |
-|-------|------|-------|
-| startup | `/api/v1/health/live` | Allows up to 5 minutes for unseal and start |
-| liveness | `/api/v1/health/live` | Restarts a wedged process |
-| readiness | `/api/v1/health/ready` | Admits the pod to the `quicbaas` client Service |
+| Probe | Asked from | Path | What it does | Acts after |
+|-------|------------|------|--------------|------------|
+| startup | inside the pod | `/api/v1/health/live` | Restarts a container that never answers | 5 minutes: 60 tries, 5 seconds apart |
+| liveness | inside the pod | `/api/v1/health/live` | Restarts a wedged process | 5 minutes: 30 tries, 10 seconds apart |
+| readiness | the kubelet | `/api/v1/health/ready` | Admits the pod to the `quicbaas` client Service | 15 seconds: 3 tries, 5 seconds apart |
+
+The startup and liveness probes run the image's `wget` against `127.0.0.1`,
+where a node listens whether it is sealed or not. The command gives up after
+4 seconds without data and the kubelet ends it after 5. It verifies the server
+certificate against `/etc/quicbaas/raft-tls/ca.crt`; see
+[Secrets and trust domain](#secrets-and-trust-domain) for what that certificate
+must name. A container that is restarted gets up to
+`terminationGracePeriodSeconds`, 60 seconds, to stop first.
+
+Each `wget` leaves its TLS helper process behind. The pod sets
+`shareProcessNamespace: true`, so the pod's own init process reaps it.
 
 `pkg/api/rest/health_paths_test.go` fails if a probe path is not a served route.
 
@@ -190,22 +207,30 @@ All three probes use HTTPS on the `rest` port. REST always serves TLS.
 
 While a node is sealed it serves REST and gRPC on `server.sealed_bind_host`,
 `127.0.0.1` by default, and on its Unix socket. The ConfigMap does not set that
-key, so neither the kubelet's probes nor the `quicbaas` Service reach a sealed
-pod. A sealed node also refuses the health routes: `GET /api/v1/health/live`
-answers 503. The startup probe therefore restarts a sealed container after
-5 minutes, wherever the sealed listeners bind. Unseal from inside the pod before
-that:
+key, so nothing on the pod network can reach the calls that unseal a node, and
+the readiness probe keeps client traffic away from the pod.
+
+A sealed node refuses the health routes: `GET /api/v1/health/live` answers 503.
+The startup probe runs inside the pod and asks that route, so it restarts a
+sealed container after 5 minutes, wherever the sealed listeners bind. Unseal
+from inside the pod before that:
 
 ```bash
 printf '%s' "$PP" | kubectl -n quicbaas exec -i quicbaas-<n> -- \
   quicbaas --address /var/run/quicbaas/quicbaas.sock barrier unseal --passphrase-stdin
 ```
 
-`$PP` holds the seal passphrase of an initialised barrier. Setting
-`server.sealed_bind_host` in `configmap.yaml` makes the sealed listeners
-reachable from outside the pod, but the probes still fail until the node is
-unsealed. To read the state of a sealed node, use `/api/v1/barrier/status`,
-which it does answer.
+`$PP` holds the seal passphrase of an initialised barrier. A running node does not
+initialise its own barrier; `quicbaasd init` does, before the first start. To
+read the state of a sealed node use `/api/v1/barrier/status`, which it does
+answer.
+
+After the unseal the node closes the sealed listeners and boots in full, and it
+listens again only when that boot is complete. The liveness probe allows
+5 minutes for it. The boot needs a Raft leader, so a quorum of unsealed
+replicas, and a node that finds no leader within 90 seconds exits; its container
+is then restarted and sealed again. When the whole cluster is sealed, unseal a
+second replica within 90 seconds of the first.
 
 ## Failover
 

@@ -102,20 +102,26 @@ func (e *EmbeddedDataDirRefusedError) Error() string {
 func (e *EmbeddedDataDirRefusedError) Unwrap() error { return e.Cause }
 
 // claimEmbeddedDataDir makes dir the embedded CLI's store, or refuses it. The
-// directory is created if missing and narrowed to 0700 either way, since it
-// holds the node's CA, admin credential and KMS keys. A non-empty directory
-// without the marker holds some other store (a server's, say) and is refused;
-// one whose marker names another trust domain is refused; and one another
+// directory is created if missing. One that is new, empty or already the CLI's
+// store is narrowed to 0700, since it holds the node's CA, admin credential
+// and KMS keys. A non-empty directory without the marker holds some other
+// store (a server's, say) and is refused, and one whose marker names another
+// trust domain is refused; both keep the mode they had. One another
 // invocation is using (its marker locked) is refused.
 func claimEmbeddedDataDir(dir string) error {
 	refuse := func(reason string, cause error) error {
 		return &EmbeddedDataDirRefusedError{Dir: dir, Reason: reason, Cause: cause}
 	}
+	// restrict runs only once the directory is known to be the CLI's to use:
+	// a refused directory keeps the mode it had.
+	restrict := func() error {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return refuse("restrict permissions", err)
+		}
+		return nil
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return refuse("create", err)
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return refuse("restrict permissions", err)
 	}
 	marker := filepath.Join(dir, embeddedDataDirMarker)
 	content, err := os.ReadFile(marker)
@@ -124,6 +130,9 @@ func claimEmbeddedDataDir(dir string) error {
 		if string(content) != embeddedCLITrustDomain {
 			return refuse("its store was issued under trust domain "+strconv.Quote(string(content)), nil)
 		}
+		if err := restrict(); err != nil {
+			return err
+		}
 	case os.IsNotExist(err):
 		entries, readErr := os.ReadDir(dir)
 		if readErr != nil {
@@ -131,6 +140,9 @@ func claimEmbeddedDataDir(dir string) error {
 		}
 		if len(entries) > 0 {
 			return refuse("it holds data that is not an embedded CLI store", nil)
+		}
+		if err := restrict(); err != nil {
+			return err
 		}
 		if err := os.WriteFile(marker, []byte(embeddedCLITrustDomain), 0o600); err != nil {
 			return refuse("mark", err)

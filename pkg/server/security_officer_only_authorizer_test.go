@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/permission"
+	"github.com/jeremyhahn/go-quicbaas/pkg/securityofficer"
 )
 
 // firstBootRoleStore holds the system tenant's roles as a standard-posture
@@ -280,7 +281,7 @@ func TestSecurityOfficerOnlyAuthorizer_ScopedBearerIsDecidedByStoredRoles(t *tes
 		securityOfficerOnlyRoleMissing)
 	requireSecurityOfficerDenial(t, authz.Authorize(ctx, scopedSystemCaller("9", orphan, scope), "shared_state", "manage"),
 		securityOfficerOnlyRoleMissing)
-	// A token that names no account is decided on its role identifiers only.
+	// A token that names no account is refused.
 	requireSecurityOfficerDenial(t, authz.Authorize(ctx, scopedSystemCaller("app", 0, scope), "shared_state", "manage"),
 		securityOfficerOnlyRoleMissing)
 	// The role name in place of an identifier admits no one.
@@ -311,9 +312,14 @@ func TestSecurityOfficerOnlyAuthorizer_PresentedRoleOfAnAccountIsNotEnough(t *te
 	require.NoError(t, inner.Authorize(ctx, former, "shared_state", "manage"), "the inner decision admits the presented role")
 	requireSecurityOfficerDenial(t, authz.Authorize(ctx, former, "shared_state", "manage"), securityOfficerOnlyRoleMissing)
 
-	// A role store that cannot read accounts cannot vouch for the token.
+	// A role store that cannot read accounts cannot decide the token: the
+	// request fails closed as undecided, neither admitted nor denied.
 	noAccounts := &securityOfficerOnlyAuthorizer{inner: inner, roles: func() qrdbsdk.RoleNameResolver { return base }}
-	requireSecurityOfficerDenial(t, noAccounts.Authorize(ctx, so, "shared_state", "manage"), securityOfficerOnlyRoleMissing)
+	var undecided *SecurityOfficerRoleUnresolvedError
+	require.ErrorAs(t, noAccounts.Authorize(ctx, so, "shared_state", "manage"), &undecided)
+	require.ErrorIs(t, undecided, securityofficer.ErrNoAccountLookup)
+	var refused *qrdbsdk.PermissionDeniedError
+	assert.False(t, errors.As(noAccounts.Authorize(ctx, so, "shared_state", "manage"), &refused), "an undecided request is not a denial")
 
 	// The presented role does not cover for an account store that is down.
 	store.err = errors.New("identity store down")
@@ -414,5 +420,17 @@ func TestSecurityOfficerRoleStore_CountsSystemTenantBindings(t *testing.T) {
 	scope := string(permission.SharedStateManage)
 	assert.NoError(t, authz.Authorize(sysCtx, scopedSystemCaller("officer", bound.ID, scope), "shared_state", "manage"))
 	requireSecurityOfficerDenial(t, authz.Authorize(sysCtx, scopedSystemCaller("owner", owner.ID, scope), "shared_state", "manage"),
+		securityOfficerOnlyRoleMissing)
+
+	// The account the check admitted loses its binding in the store: the
+	// same bearer, whose scope dates from issuance, is refused at once.
+	unbound, err := storage.GetUser(ctx, qrdbsdk.SystemTenantID, bound.ID)
+	require.NoError(t, err)
+	unbound.RoleBindings = nil
+	require.NoError(t, storage.UpdateUser(ctx, unbound))
+	held, err = accounts.StoredRoleIDs(ctx, qrdbsdk.SystemTenantID, bound.ID)
+	require.NoError(t, err)
+	require.NotContains(t, held, soID, "the binding is removed from the store")
+	requireSecurityOfficerDenial(t, authz.Authorize(sysCtx, scopedSystemCaller("officer", bound.ID, scope), "shared_state", "manage"),
 		securityOfficerOnlyRoleMissing)
 }

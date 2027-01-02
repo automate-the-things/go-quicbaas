@@ -100,7 +100,6 @@ const (
 	BackendType_BACKEND_TYPE_S3          BackendType = 2 // Amazon S3 or compatible
 	BackendType_BACKEND_TYPE_GCS         BackendType = 3 // Google Cloud Storage
 	BackendType_BACKEND_TYPE_AZURE       BackendType = 4 // Azure Blob Storage
-	BackendType_BACKEND_TYPE_MINIO       BackendType = 5 // MinIO object storage
 	BackendType_BACKEND_TYPE_PEBBLE      BackendType = 6 // Embedded PebbleDB
 	BackendType_BACKEND_TYPE_RAFT        BackendType = 7 // Raft-replicated storage
 )
@@ -113,7 +112,6 @@ var (
 		2: "BACKEND_TYPE_S3",
 		3: "BACKEND_TYPE_GCS",
 		4: "BACKEND_TYPE_AZURE",
-		5: "BACKEND_TYPE_MINIO",
 		6: "BACKEND_TYPE_PEBBLE",
 		7: "BACKEND_TYPE_RAFT",
 	}
@@ -123,7 +121,6 @@ var (
 		"BACKEND_TYPE_S3":          2,
 		"BACKEND_TYPE_GCS":         3,
 		"BACKEND_TYPE_AZURE":       4,
-		"BACKEND_TYPE_MINIO":       5,
 		"BACKEND_TYPE_PEBBLE":      6,
 		"BACKEND_TYPE_RAFT":        7,
 	}
@@ -7266,16 +7263,15 @@ const file_api_proto_objectstorage_proto_rawDesc = "" +
 	"\x1cOBJECT_STATUS_PENDING_DELETE\x10\x04\x12\x19\n" +
 	"\x15OBJECT_STATUS_DELETED\x10\x05\x12\x1b\n" +
 	"\x17OBJECT_STATUS_CORRUPTED\x10\x06\"\x04\b\a\x10\n" +
-	"*\xd4\x01\n" +
+	"*\xd6\x01\n" +
 	"\vBackendType\x12\x1c\n" +
 	"\x18BACKEND_TYPE_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12BACKEND_TYPE_LOCAL\x10\x01\x12\x13\n" +
 	"\x0fBACKEND_TYPE_S3\x10\x02\x12\x14\n" +
 	"\x10BACKEND_TYPE_GCS\x10\x03\x12\x16\n" +
-	"\x12BACKEND_TYPE_AZURE\x10\x04\x12\x16\n" +
-	"\x12BACKEND_TYPE_MINIO\x10\x05\x12\x17\n" +
+	"\x12BACKEND_TYPE_AZURE\x10\x04\x12\x17\n" +
 	"\x13BACKEND_TYPE_PEBBLE\x10\x06\x12\x15\n" +
-	"\x11BACKEND_TYPE_RAFT\x10\a\"\x04\b\b\x10\x0f*\x8f\x01\n" +
+	"\x11BACKEND_TYPE_RAFT\x10\a\"\x04\b\x05\x10\x05\"\x04\b\b\x10\x0f*\x12BACKEND_TYPE_MINIO*\x8f\x01\n" +
 	"\vStorageTier\x12\x1c\n" +
 	"\x18STORAGE_TIER_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10STORAGE_TIER_HOT\x10\x01\x12\x15\n" +

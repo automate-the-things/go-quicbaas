@@ -51,10 +51,8 @@ func newNodeRoleClient(node *qrdbnode.Node) nodeRoleClient {
 	}}
 }
 
-// teardownClusterFixture is a clustered pebble node with the raft timing and
-// the no-sync writes the integration cluster runs (3 s election timeout),
-// carrying the production
-// tenant lifecycle: the IAM tenant manager drives the qrdb engine tenant
+// teardownClusterFixture is a clustered pebble node with the no-sync writes
+// the integration cluster runs, carrying the production tenant lifecycle: the IAM tenant manager drives the qrdb engine tenant
 // create and delete, so a DeleteTenant reclaims the tenant's keyspace.
 type teardownClusterFixture struct {
 	srv   *Server
@@ -70,9 +68,6 @@ func newTeardownClusterFixture(t *testing.T) *teardownClusterFixture {
 	srv.config.Storage.DataDir = t.TempDir()
 	srv.config.Raft.NodeID = 1
 	srv.config.Raft.RaftAddress = config.DefaultRaftAddress
-	srv.config.Raft.ElectionRTT = 15
-	srv.config.Raft.HeartbeatRTT = 2
-	srv.config.Raft.RTTMillisecond = 200
 	// The integration cluster runs every node with no-sync writes; the
 	// fixture matches it so the teardown runs under the same storage settings.
 	t.Setenv("QRDB_NOSYNC_WRITES", "1")

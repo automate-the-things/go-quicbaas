@@ -835,6 +835,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	if opts.Settings != nil {
 		settings = *opts.Settings
 	}
+	settings.syncMFARequired()
 
 	// Initialize default BaaS-layer IAM quotas if not provided.
 	// Engine-level quotas (users, roles, storage) are set on qrdb's TenantServicer.
@@ -1194,6 +1195,34 @@ func (m *DefaultTenantManager) GetTenant(ctx context.Context, id string) (*Tenan
 	return tenant, nil
 }
 
+// tenantModifier is the capability of a TenantStorage that applies change to
+// the stored tenant and stores the result in one atomic step, so two calls at
+// the same time keep each other's changes. change may run more than once, each
+// time on a fresh copy, and must not call the storage. It cannot change
+// SelfRegistration.
+type tenantModifier interface {
+	ModifyTenant(ctx context.Context, id string, change func(*Tenant)) (*Tenant, error)
+}
+
+// modifyTenant applies change to the stored tenant and returns the result. A
+// storage without the tenantModifier capability gets a read and an update,
+// which another writer can come between.
+func (m *DefaultTenantManager) modifyTenant(ctx context.Context, id string, change func(*Tenant)) (*Tenant, error) {
+	if storage, ok := m.storage.(tenantModifier); ok {
+		return storage.ModifyTenant(ctx, id, change)
+	}
+	current, err := m.storage.GetTenant(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	next := *current
+	change(&next)
+	if err := m.storage.UpdateTenant(ctx, &next); err != nil {
+		return nil, err
+	}
+	return &next, nil
+}
+
 // UpdateTenant updates an existing tenant with the specified options.
 func (m *DefaultTenantManager) UpdateTenant(ctx context.Context, id string, opts UpdateTenantOptions) (*Tenant, error) {
 	if err := validateTenantIDPattern(id); err != nil {
@@ -1203,32 +1232,32 @@ func (m *DefaultTenantManager) UpdateTenant(ctx context.Context, id string, opts
 		return nil, err
 	}
 
-	// Get existing tenant
-	tenant, err := m.GetTenant(ctx, id)
-	if err != nil {
+	if err := opts.SettingsUpdate.validate("iam.UpdateTenant"); err != nil {
 		return nil, err
 	}
 
-	// Apply updates
-	if opts.Name != nil {
-		if *opts.Name == "" {
-			return nil, dberrors.InvalidInput("iam.UpdateTenant", "tenant name cannot be empty")
+	// A missing tenant is reported before a bad name.
+	if _, err := m.GetTenant(ctx, id); err != nil {
+		return nil, err
+	}
+	if opts.Name != nil && *opts.Name == "" {
+		return nil, dberrors.InvalidInput("iam.UpdateTenant", "tenant name cannot be empty")
+	}
+
+	// The changes are applied to the record the storage swaps, so an update
+	// that runs at the same time keeps its own changes.
+	tenant, err := m.modifyTenant(ctx, id, func(stored *Tenant) {
+		setIfPresent(&stored.Name, opts.Name)
+		setIfPresent(&stored.Settings, opts.Settings)
+		opts.SettingsUpdate.applyTo(&stored.Settings)
+		stored.Settings.syncMFARequired()
+		setIfPresent(&stored.Quotas, opts.Quotas)
+		stored.Updated = time.Now()
+	})
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return nil, NewTenantNotFoundError(id)
 		}
-		tenant.Name = *opts.Name
-	}
-
-	if opts.Settings != nil {
-		tenant.Settings = *opts.Settings
-	}
-
-	if opts.Quotas != nil {
-		tenant.Quotas = *opts.Quotas
-	}
-
-	tenant.Updated = time.Now()
-
-	// Store updated tenant
-	if err := m.storage.UpdateTenant(ctx, tenant); err != nil {
 		return nil, dberrors.Wrapf(err, dberrors.ErrStorage, "iam.UpdateTenant", "failed to update tenant")
 	}
 
