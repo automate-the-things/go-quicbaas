@@ -40,7 +40,8 @@ no body.
 
 ## 2. The switch
 
-A policy document of kind `inspection`
+The switch is the tenant's consent: go-quicbaas ends a tenant's outbound TLS
+for inspection only while that tenant's administrator consents (the project owner's decision (company ruling 2386)). The consent is a policy document of kind `inspection`
 ([policy model](../service-policy/engineering.md) §2), signed by the
 tenant's key like every other.
 
@@ -55,12 +56,35 @@ tenant's key like every other.
 
 - Inspection is off by default. A tenant's administrator turns it on for
   the tenant, for a plugin or for a destination.
-- The operator's configuration may require inspection for the deployment.
-  A tenant's document only tightens: it turns inspection on, never off
-  where the operator requires it, and its bypass list does not exceed the
-  operator's.
-- A rule by method or path on a host (§5) turns inspection on for that host.
-- Every change of the switch is audited with who made it. It is a new
+- Nobody else can. The operator's configuration has no setting that requires
+  inspection, turns it on or keeps it on; a document of this kind exists in
+  the tenant it is for and nowhere else, and its bypass list is the
+  tenant's.
+- A rule by method or path on a host (§5) in the tenant's own document or
+  grant is the tenant's consent for that host and turns inspection on for it.
+  In a document of the operator, or in a manifest the tenant has not granted,
+  it turns nothing on.
+- The tenant's administrators withdraw the consent at any time, for all or
+  for a part, and it takes effect at once. A control-plane member tells every
+  node agent on the node link. Open inspected connections of that tenant are
+  closed, the inspection bundle is removed from its instances, and each
+  inspecting point destroys its signing key, its signing certificate and the
+  certificates it minted for that tenant (§3). From then on a connection is
+  carried untouched. A host with a rule by method or path is refused until
+  the rule goes, since the rule cannot be held without inspection. A node
+  that reaches no member inspects nothing, because it cannot write the
+  record (§6).
+- A deployment may ask for the consent at sign-up. A sign-up plan can name
+  inspection; the sign-up shows it before the plan is taken, and the tenant
+  that takes the plan consents, in the name of its first administrator. That
+  consent is a document like any other and is withdrawn like any other. A plan
+  changed later gives no consent for a tenant that is there. What a provider
+  does when a tenant withdraws is the provider's own act on the tenant's
+  lifecycle.
+- The consent is shown as a claim in the manifest of the tenant's services
+  (`unit-manifest-claims`): inspection off, or on with the tenant's consent.
+- Every change of the switch is in the tenant's own audit log with the
+  administrator who made it and what it covers. It is a new
   generation for the tenant's instances, because their bundle changes (§3).
 - A destination that pins a key of its own or asks the workload for a
   client certificate cannot be inspected. It goes on the bypass list or is
@@ -177,8 +201,11 @@ path prefixes allowed.
 - No record holds a body or a query.
 - A record is an entry in the tenant's audit log (`audit-logging`). It is
   kept for the audit log's retention and counts in the tenant's usage.
-  Where the operator's policy required inspection, the operator reads it
-  too.
+  Those who may read that log in the tenant read it, and nobody on the
+  system side does.
+- The operator sees counts: for each tenant the number of inspected
+  connections, of requests and of refusals. A count names no host, method,
+  path or workload.
 - An inspected connection whose record cannot be written is refused.
   Nothing passes unrecorded.
 - A budget is requests a minute and bytes a day for a destination and a
@@ -232,7 +259,7 @@ control-plane member that sends it.
 
 | Tool | For whom | What it does |
 |---|---|---|
-| The refused list | A tenant's administrator, an operator | A live feed of refused requests for each plugin and tenant: the host and port, and with inspection on the method and path; how often, first and last seen |
+| The refused list | A tenant's administrator | A live feed of refused requests for each plugin and tenant: the host and port, and with inspection on the method and path; how often, first and last seen |
 | Allow | A tenant's administrator | For one entry: proposes the narrowest rule that would have allowed it, shows it, and on confirmation writes it as a signed change to the tenant's grant |
 | Learning, publisher | A plugin's developer | In the test host, `quicbaas plugin run --learn` records every destination the plugin reaches and writes the manifest's `egress` list for review |
 | Learning, tenant | A tenant's administrator | For a stated time, one hour by default and 24 at most, what the tenant's own rules would refuse is permitted and recorded. At the end rules are proposed; nothing applies until the administrator approves. Starting and ending it is audited |
@@ -279,10 +306,10 @@ control-plane member that sends it.
   ([capability grant](../plugin-capabilities/engineering.md) §7). It wins
   over every allow. It is not a `workload-network` document: those still
   only add up, and none of them lifts a denied host.
-- For a workload that is not a plugin package, the ceiling, the deny list
-  and the requirement of inspection are the operator's configuration
+- For a workload that is not a plugin package, the ceiling and the deny list
+  are the operator's configuration
   ([policy model](../service-policy/engineering.md) §5), which a tenant's
-  documents only tighten.
+  documents only tighten. Neither turns inspection on.
 - An agent session's allow list starts with the host of its model
   provider, written into the session's unit template by the orchestrator
   from the provider account; the tenant's `workload-network` documents add
