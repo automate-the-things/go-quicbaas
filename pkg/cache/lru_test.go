@@ -16,6 +16,7 @@ package cache
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -185,6 +186,69 @@ func TestLRUCache_RemoveIfExpired(t *testing.T) {
 	oldest, _, ok := cache.GetOldest()
 	require.True(t, ok)
 	assert.Equal(t, "live", oldest)
+}
+
+func TestLRUCache_RemoveIfExpiredKeepsNewValue(t *testing.T) {
+	cache := NewLRUCache(3)
+	now := time.Now()
+	cache.Add("key", &Entry{Value: []byte("old"), ExpiresAt: now.Add(-time.Second)})
+
+	// A reader finds the entry expired, and a new value replaces it before the
+	// reader removes it.
+	read, ok := cache.Get("key")
+	require.True(t, ok)
+	require.True(t, read.IsExpired())
+	cache.Add("key", &Entry{Value: []byte("new"), ExpiresAt: now.Add(time.Hour)})
+
+	assert.False(t, cache.removeIfExpired("key"))
+	got, ok := cache.Peek("key")
+	require.True(t, ok, "the new value was removed")
+	assert.Equal(t, "new", string(got.Value))
+}
+
+func TestLRUCache_ConcurrentRemoveIfExpired(t *testing.T) {
+	const (
+		rounds   = 20000
+		removers = 4
+	)
+	cache := NewLRUCache(3)
+
+	// The cache never exceeds its capacity here, so every call is a removal.
+	var liveRemoved atomic.Int64
+	cache.SetEvictCallback(func(_ string, entry *Entry) {
+		if !entry.IsExpired() {
+			liveRemoved.Add(1)
+		}
+	})
+
+	var (
+		wg   sync.WaitGroup
+		stop atomic.Bool
+	)
+	for range removers {
+		wg.Go(func() {
+			for !stop.Load() {
+				cache.removeIfExpired("key")
+			}
+		})
+	}
+
+	now := time.Now()
+	expired := &Entry{Value: []byte("old"), ExpiresAt: now.Add(-time.Second)}
+	live := &Entry{Value: []byte("new"), ExpiresAt: now.Add(time.Hour)}
+	lost := 0
+	for range rounds {
+		cache.Add("key", expired)
+		cache.Add("key", live)
+		if got, ok := cache.Peek("key"); !ok || got != live {
+			lost++
+		}
+	}
+	stop.Store(true)
+	wg.Wait()
+
+	assert.Zero(t, liveRemoved.Load(), "a live value was removed")
+	assert.Zero(t, lost, "a live value was gone after it was stored")
 }
 
 func TestLRUCache_LRUEviction(t *testing.T) {
