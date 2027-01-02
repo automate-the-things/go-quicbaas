@@ -758,6 +758,15 @@ type RegisterAppRequest struct {
 	// TokenEndpointAuthMethod is the RFC 7591 §2 client authentication
 	// method; empty registers client_secret_basic.
 	TokenEndpointAuthMethod string `json:"token_endpoint_auth_method,omitempty"`
+
+	// JWKSURI is the https address at which a self_signed_tls_client_auth
+	// client publishes the JWK Set of its certificates (RFC 7591 §2). Never
+	// sent together with JWKS.
+	JWKSURI string `json:"jwks_uri,omitempty"`
+
+	// JWKS is the JWK Set itself, as JSON; each key carries its certificate
+	// in x5c.
+	JWKS string `json:"jwks,omitempty"`
 }
 
 // Validate validates the RegisterAppRequest.
