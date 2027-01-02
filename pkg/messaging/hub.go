@@ -43,6 +43,10 @@ type Client struct {
 	subscriptions map[string]bool
 	// connected indicates if the client is currently connected.
 	connected atomic.Bool
+	// tenant is the tenant of the first tenant's channel the client asked for,
+	// and is kept when the client leaves it; empty for a client that belongs to
+	// no tenant. Only the hub's goroutine reads and writes it.
+	tenant string
 }
 
 // NewClient creates a new client with the specified ID and buffer size.
@@ -1166,6 +1170,11 @@ func (h *NotificationHub) handleSubscribe(req *SubscribeRequest) {
 		h.registerClient(req.Client)
 	}
 
+	// Before any refusal below: a client refused its channel stays registered.
+	if req.Client.tenant == "" {
+		req.Client.tenant = parseHubKey(req.Channel).tenant
+	}
+
 	// Auto-create channel if it doesn't exist
 	if _, exists := h.channelInfo[req.Channel]; !exists {
 		key := parseHubKey(req.Channel)
@@ -1380,8 +1389,13 @@ func (h *NotificationHub) handleBroadcast(msg *Message) {
 			info.messagesPublished++
 		}
 	} else {
-		// Send to all clients
-		targets = h.clients
+		// The message names no tenant, so it is for the clients of none.
+		targets = make(map[*Client]bool)
+		for client := range h.clients {
+			if client.tenant == "" {
+				targets[client] = true
+			}
+		}
 	}
 
 	for client := range targets {
