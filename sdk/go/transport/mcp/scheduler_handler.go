@@ -239,6 +239,7 @@ func jobHistoryArgs(method string, req interface{}) (map[string]interface{}, err
 	if limit := scheduler.HistoryLimit(r.Options); limit > 0 {
 		args["limit"] = limit
 	}
+	putString(args, "cursor", scheduler.HistoryCursor(r.Options))
 	return args, nil
 }
 
