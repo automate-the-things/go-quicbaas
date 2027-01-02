@@ -20,6 +20,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -173,12 +174,19 @@ func (g *TenantGuard) ValidateTenantAccess(ctx context.Context, targetTenantID s
 // binds from the authenticated identity, and the rule is tenantctx.Target's,
 // the one the orchestrator transports already apply: the system tenant gets no
 // cross-tenant lift. A context that carries the authenticated identity without
-// that key is a caller too, of the identity's tenant. A context with neither is
-// an in-process caller that stamped only the orchestration key, such as a job's
+// that key is a caller too, of the identity's tenant, and so is one that carries
+// only an authenticated subject, of the subject's tenant: a subject without a
+// tenant is refused as such an identity is. The central key and the identity
+// take precedence over the subject. A context with none of the three is an
+// in-process caller that stamped only the orchestration key, such as a job's
 // background loop; the tenant guard governs it.
 func authorizeCallerTarget(ctx context.Context, op, tenantID string) error {
 	if _, bound := tenantctx.Lookup(ctx); !bound && qrdbsdk.IdentityFromContext(ctx) == nil {
-		return nil
+		subject, ok := auth.SubjectFromContext(ctx)
+		if !ok || !subject.Authenticated {
+			return nil
+		}
+		ctx = tenantctx.WithTenant(ctx, subject.TenantID)
 	}
 	_, err := tenantctx.Target(ctx, op, tenantID)
 	return err

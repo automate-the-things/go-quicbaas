@@ -20,7 +20,9 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -140,6 +142,12 @@ func identityContext(tenant string) context.Context {
 	return qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{Subject: "caller", TenantID: tenant})
 }
 
+// subjectContext carries the authenticated subject the transports bind, and
+// neither the central tenant nor the identity.
+func subjectContext(tenant string) context.Context {
+	return auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "caller", TenantID: tenant, Authenticated: true})
+}
+
 func TestAuthorizeCallerTarget(t *testing.T) {
 	t.Parallel()
 
@@ -153,6 +161,13 @@ func TestAuthorizeCallerTarget(t *testing.T) {
 		{name: "identity of other tenant", ctx: identityContext("tenant-1"), requested: "tenant-2", wantForbidden: true},
 		{name: "identity of system gets no lift", ctx: identityContext(tenantctx.SystemTenantID), requested: "tenant-2", wantForbidden: true},
 		{name: "identity of no tenant", ctx: identityContext(""), requested: "tenant-1", wantForbidden: true},
+		{name: "subject of own tenant", ctx: subjectContext("tenant-1"), requested: "tenant-1"},
+		{name: "subject of other tenant", ctx: subjectContext("tenant-1"), requested: "tenant-2", wantForbidden: true},
+		{name: "subject of system gets no lift", ctx: subjectContext(tenantctx.SystemTenantID), requested: "tenant-2", wantForbidden: true},
+		{name: "subject of no tenant", ctx: subjectContext(""), requested: "tenant-1", wantForbidden: true},
+		{name: "unauthenticated subject is no caller", ctx: auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "caller", TenantID: "tenant-1"}), requested: "tenant-2"},
+		{name: "central tenant precedes the subject", ctx: tenantctx.WithTenant(subjectContext("tenant-2"), "tenant-1"), requested: "tenant-2", wantForbidden: true},
+		{name: "identity precedes the subject", ctx: qrdbsdk.WithIdentity(subjectContext("tenant-2"), &qrdbsdk.Identity{Subject: "caller", TenantID: "tenant-1"}), requested: "tenant-2", wantForbidden: true},
 		{name: "no caller bound", ctx: context.Background(), requested: "tenant-1"},
 		{name: "own tenant", ctx: tenantctx.WithTenant(context.Background(), "tenant-1"), requested: "tenant-1"},
 		{name: "empty means own", ctx: tenantctx.WithTenant(context.Background(), "tenant-1"), requested: ""},
