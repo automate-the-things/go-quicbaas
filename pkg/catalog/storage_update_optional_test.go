@@ -73,3 +73,56 @@ func TestManagerUpdate_StorageWithoutConditionalUpdate(t *testing.T) {
 		t.Fatalf("after Update() = %q version %d; want /data/b version %d", got.PrimaryStore.ObjectRef, got.Version, before.Version+1)
 	}
 }
+
+// TestManagerRemove: the manager returns the entry it removed and nil for a
+// missing key, over the KV storage and over a Storage without RemoveEntry.
+func TestManagerRemove(t *testing.T) {
+	for _, name := range []string{"kv", "without-remove"} {
+		t.Run(name, func(t *testing.T) {
+			st, err := NewKVStorage(NewMemoryKV())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "without-remove" {
+				st = storageWithoutUpdate{Storage: st}
+			}
+			if _, ok := st.(entryRemover); ok != (name == "kv") {
+				t.Fatalf("storage offers RemoveEntry = %v", ok)
+			}
+			mgr, err := NewCatalogManager(&ManagerConfig{Storage: st})
+			if err != nil {
+				t.Fatalf("NewCatalogManager() error = %v", err)
+			}
+			remover := mgr.(EntryRemover)
+
+			ctx := context.Background()
+			key := "tenant/tenant1/docs:a"
+			sum := sha256.Sum256([]byte(key))
+			entry := NewCatalogEntry(key, 1, sum[:])
+			entry.PrimaryStore = StoreLocation{Store: "local", ObjectRef: "/data/a", Status: LocationStatusActive}
+			entry.TenantID = "tenant1"
+			if err := mgr.Put(ctx, entry); err != nil {
+				t.Fatal(err)
+			}
+			removed, err := remover.Remove(ctx, key)
+			if err != nil || removed == nil || removed.PrimaryStore.ObjectRef != "/data/a" {
+				t.Fatalf("Remove() = %+v, %v, want the stored entry", removed, err)
+			}
+			if _, err := mgr.Get(ctx, key); !IsNotFound(err) {
+				t.Fatalf("Get() after Remove() error = %v, want not found", err)
+			}
+			if removed, err = remover.Remove(ctx, key); err != nil || removed != nil {
+				t.Fatalf("Remove(missing) = %+v, %v, want nil, nil", removed, err)
+			}
+			if _, err := remover.Remove(ctx, ""); err == nil {
+				t.Fatal("Remove() accepted an empty key")
+			}
+			if err := mgr.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := remover.Remove(ctx, key); err == nil {
+				t.Fatal("Remove() on a closed manager succeeded")
+			}
+		})
+	}
+}

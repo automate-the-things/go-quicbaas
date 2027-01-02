@@ -15,6 +15,7 @@ package catalog
 import (
 	"bytes"
 	"context"
+	"reflect"
 	"strconv"
 	"testing"
 
@@ -244,6 +245,73 @@ func TestCatalogConcurrentReplace_DeleteEntryRebuildsOnConflict(t *testing.T) {
 			assertNoMidIndexes(t, st.Indexes())
 			res, err := st.Indexes().ListByTenant(ctx, "tenant-a", nil)
 			assertIndexKeys(t, "ListByTenant(old)", res, err)
+		})
+	}
+}
+
+// The removal returns the entry its committed transaction deleted: the other
+// writer's, not the one the first, refused run read.
+func TestCatalogConcurrentReplace_RemoveEntryReturnsTheEntryOfTheCommit(t *testing.T) {
+	ctx := context.Background()
+	for _, b := range updateIndexBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			st, rk := raceSetup(t, b, oldUpdateIndexEntry())
+			var atCommit *CatalogEntry
+			write := rk.before
+			rk.before = func() {
+				write()
+				var err error
+				if atCommit, err = st.GetEntry(ctx, updateIndexKey); err != nil {
+					t.Errorf("GetEntry() error = %v", err)
+				}
+			}
+			removed, err := st.(entryRemover).RemoveEntry(ctx, updateIndexKey)
+			if err != nil {
+				t.Fatalf("RemoveEntry() error = %v", err)
+			}
+			if rk.conflicts != 1 {
+				t.Fatalf("conflicts = %d, want 1", rk.conflicts)
+			}
+			if removed == nil || removed.TenantID != "tenant-c" || !reflect.DeepEqual(removed, atCommit) {
+				t.Fatalf("RemoveEntry() = %+v, want the entry stored at the commit %+v", removed, atCommit)
+			}
+			if _, err := st.GetEntry(ctx, updateIndexKey); !IsNotFound(err) {
+				t.Fatalf("GetEntry() after removal error = %v, want not found", err)
+			}
+			assertNoMidIndexes(t, st.Indexes())
+		})
+	}
+}
+
+// The removal returns nil for a key that is missing, and for one another
+// writer deletes between the read and the commit.
+func TestCatalogConcurrentReplace_RemoveEntryReturnsNilWhenNothingWasRemoved(t *testing.T) {
+	ctx := context.Background()
+	for _, b := range updateIndexBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			inner := b.newKV(t)
+			rk := &racingKV{KV: inner}
+			st := newStorageOver(t, rk)
+			removed, err := st.(entryRemover).RemoveEntry(ctx, updateIndexKey)
+			if err != nil || removed != nil {
+				t.Fatalf("RemoveEntry(missing) = %+v, %v, want nil, nil", removed, err)
+			}
+			if err := st.PutEntry(ctx, oldUpdateIndexEntry()); err != nil {
+				t.Fatalf("PutEntry() error = %v", err)
+			}
+			other := &kvStorage{kv: inner, indexManager: &indexManager{kv: inner, gate: newStoreGate()}, gate: newStoreGate()}
+			rk.before = func() {
+				if err := other.DeleteEntry(ctx, updateIndexKey); err != nil {
+					t.Errorf("other writer DeleteEntry() error = %v", err)
+				}
+			}
+			removed, err = st.(entryRemover).RemoveEntry(ctx, updateIndexKey)
+			if err != nil || removed != nil {
+				t.Fatalf("RemoveEntry(deleted by another) = %+v, %v, want nil, nil", removed, err)
+			}
+			if rk.conflicts != 1 {
+				t.Fatalf("conflicts = %d, want 1", rk.conflicts)
+			}
 		})
 	}
 }

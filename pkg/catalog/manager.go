@@ -268,6 +268,49 @@ func (m *manager) Delete(ctx context.Context, key string) error {
 	return m.storage.DeleteEntry(ctx, key)
 }
 
+// EntryRemover is the removal a CatalogManager may offer beyond the
+// interface; the manager NewCatalogManager returns does. A caller that also
+// removes what the entry points at must use the entry it returns: one read
+// before the removal may lack a location another writer added since.
+type EntryRemover interface {
+	// Remove removes a catalog entry and all its indexes and returns the
+	// entry it removed, or nil when there was none.
+	Remove(ctx context.Context, key string) (*CatalogEntry, error)
+}
+
+var _ EntryRemover = (*manager)(nil)
+
+// Remove implements EntryRemover. On a storage that offers the removal (the
+// KV storage does) the entry is the one the committed transaction deleted,
+// whichever manager sharing the store wrote it last. On any other storage it
+// is the entry read just before the removal, which holds against the writes
+// of this manager only.
+func (m *manager) Remove(ctx context.Context, key string) (*CatalogEntry, error) {
+	if err := m.checkClosed(); err != nil {
+		return nil, err
+	}
+	if key == "" {
+		return nil, NewKeyEmptyError()
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if r, ok := m.storage.(entryRemover); ok {
+		return r.RemoveEntry(ctx, key)
+	}
+	entry, err := m.storage.GetEntry(ctx, key)
+	if IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := m.storage.DeleteEntry(ctx, key); err != nil {
+		return nil, err
+	}
+	return entry, nil
+}
+
 // Update performs an atomic update on a catalog entry. On a storage that
 // offers a conditional update (the KV storage does), the write is
 // conditional on the stored entry the updater saw, checked by the KV store
