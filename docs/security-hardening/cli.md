@@ -35,7 +35,8 @@ from a config file.
 ```bash
 quicbaas barrier status                       # sealed or not — ../barrier/
 quicbaas iam session list                     # your own active sessions — ../iam/
-quicbaas iam audit query --outcome failure    # denials — ../audit-logging/
+quicbaas iam audit query --outcome denied     # denials — ../audit-logging/
+quicbaas iam audit query --category security  # security events — ../audit-logging/
 quicbaas iam tenant barrier status            # per-tenant isolation — ../multi-tenancy/
 quicbaas kms key set-safety <key-name> --max-operations <n> --max-bytes <n>  # AEAD usage limits of a key
 quicbaas kms safety check                     # keys and DEKs near their AEAD limits — ../kms/

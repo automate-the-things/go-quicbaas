@@ -149,6 +149,40 @@ docker compose -f docker-compose.integration.yml logs -f test-node1
 docker compose -f docker-compose.integration.yml down -v
 ```
 
+### Monitor the Standalone Stack
+
+`docker-compose.standalone.yml` runs one node with Prometheus and Grafana. The
+node serves its metrics to an authenticated caller only, so Prometheus needs an
+OAuth client. Run these commands from the repository root once per new stack.
+Set `QUICBAAS_DEV_IMAGE` to an image built from `test/integration/Dockerfile.dev`.
+
+Start the node, wait until it is healthy, and log in as its first administrator:
+
+```bash
+export COMPOSE_FILE=test/integration/docker-compose.standalone.yml
+docker compose up -d --wait quicbaas-standalone
+docker compose exec -T quicbaas-standalone quicbaas auth login --method mtls --transport rest --address localhost:8080 --data-dir /data --client-cert /data/admin/admin.crt --tls-cert /data/admin/admin.crt --tls-key /data/admin/admin.key
+```
+
+Create the client. The node shows the secret once; the commands keep it and the
+CA chain in a volume that only Prometheus mounts, never in the repository:
+
+```bash
+client=$(docker compose exec -T quicbaas-standalone quicbaas oauth2 client create --tenant system --name prometheus --grant-type client_credentials --transport rest --address localhost:8080 --data-dir /data --output json)
+jq -j .client_secret <<<"$client" | docker compose run --rm --no-deps -T -u root --entrypoint sh prometheus -c 'umask 077; cat > /etc/prometheus/quicbaas/client-secret; chown nobody /etc/prometheus/quicbaas/client-secret'
+docker compose exec -T quicbaas-standalone cat /data/certs/ca-chain.crt | docker compose run --rm --no-deps -T -u root --entrypoint sh prometheus -c 'cat > /etc/prometheus/quicbaas/ca-chain.crt'
+```
+
+Set the client id, which is not a secret, and start the rest of the stack. Do not commit the id:
+
+```bash
+sed -i "s/<client-id>/$(jq -r .client_id <<<"$client")/" deployments/prometheus/prometheus-standalone.yml
+docker compose up -d --force-recreate prometheus grafana
+```
+
+`up{job="quicbaas"}` is then 1 in Prometheus; `docker compose port prometheus 9090`
+prints its address.
+
 ### Cluster Architecture
 
 - **test-node1**, **test-node2**, **test-node3**: the cluster

@@ -27,6 +27,8 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
 var errAuditStore = errors.New("audit store unavailable")
@@ -319,6 +321,89 @@ func TestIAMAuditQuery_UnsupportedFilterFieldRefused(t *testing.T) {
 	}
 	if logger.filter != nil {
 		t.Fatal("an unsupported filter reached the service")
+	}
+}
+
+// TestIAMAuditQuery_FiltersByCategory logs one event of each service category
+// into a real node audit chain and queries each category over the embedded
+// transport: only the event of that category comes back.
+func TestIAMAuditQuery_FiltersByCategory(t *testing.T) {
+	logger := iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(16))
+	categories := []iam.AuditCategory{
+		iam.AuditCategoryAuthentication, iam.AuditCategoryAuthorization,
+		iam.AuditCategoryAdministration, iam.AuditCategorySecurity,
+	}
+	for _, c := range categories {
+		if err := logger.Log(context.Background(), &iam.AuditEvent{
+			TenantID: auditTenant, Category: c, Action: "action-" + string(c),
+			Outcome: iam.AuditOutcomeSuccess,
+		}); err != nil {
+			t.Fatalf("Log(%s): %v", c, err)
+		}
+	}
+	client := newAuditClient(t, &mockQuicBaaSWithAudit{logger: logger})
+	for _, c := range categories {
+		t.Run(string(c), func(t *testing.T) {
+			resp, err := client.Query(auditCtx(), &iamsdk.AuditFilter{Categories: []string{string(c)}})
+			if err != nil {
+				t.Fatalf("Query: %v", err)
+			}
+			if len(resp.Events) != 1 || resp.Events[0].Action != "action-"+string(c) || resp.TotalCount != 1 {
+				t.Fatalf("Query(category %s) returned %d of %d events %+v, want only action-%s",
+					c, len(resp.Events), resp.TotalCount, resp.Events, c)
+			}
+		})
+	}
+}
+
+// TestIAMAuditQuery_UnknownCategoryRefused: a name that is none of the
+// service's categories, such as the SDK's management, is refused and never
+// reaches the service as a filter without that category.
+func TestIAMAuditQuery_UnknownCategoryRefused(t *testing.T) {
+	for _, name := range []string{"management", "data_access", "Authentication", ""} {
+		t.Run(name, func(t *testing.T) {
+			logger, svc := newAuditFixture(t)
+			_, err := newAuditClient(t, svc).Query(auditCtx(), &iamsdk.AuditFilter{Categories: []string{name}})
+			if err == nil {
+				t.Fatalf("Query with category %q succeeded", name)
+			}
+			_, err = handleIAMAuditQuery(inProcessTenant(auditCtx()), svc,
+				&struct{ Filter *iamsdk.AuditFilter }{Filter: &iamsdk.AuditFilter{Categories: []string{name}}})
+			var invalid *InvalidAuditRequestError
+			if !errors.As(err, &invalid) {
+				t.Fatalf("err = %v, want InvalidAuditRequestError", err)
+			}
+			if logger.filter != nil {
+				t.Fatal("an unknown category reached the service")
+			}
+		})
+	}
+}
+
+// TestIAMAuditQuery_FiltersByKeyUse logs a key_use event and another one into
+// a real node audit chain: the query by key_use returns only the first.
+func TestIAMAuditQuery_FiltersByKeyUse(t *testing.T) {
+	logger := iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(16))
+	for _, eventType := range []iam.AuditEventType{iam.AuditEventKeyUse, iam.AuditEventAppEvent} {
+		if err := logger.Log(context.Background(), &iam.AuditEvent{
+			TenantID: auditTenant, EventType: eventType, Category: iam.AuditCategorySecurity,
+			Action: "action-" + string(eventType), Outcome: iam.AuditOutcomeSuccess,
+		}); err != nil {
+			t.Fatalf("Log(%s): %v", eventType, err)
+		}
+	}
+	client := newAuditClient(t, &mockQuicBaaSWithAudit{logger: logger})
+	keyUse := iamsdk.ParseAuditEventType(string(iam.AuditEventKeyUse))
+	resp, err := client.Query(auditCtx(), &iamsdk.AuditFilter{EventTypes: []iamsdk.AuditEventType{keyUse}})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(resp.Events) != 1 || resp.Events[0].Action != "action-key_use" || resp.TotalCount != 1 {
+		t.Fatalf("Query(key_use) returned %d of %d events %+v, want only action-key_use",
+			len(resp.Events), resp.TotalCount, resp.Events)
+	}
+	if got := resp.Events[0].EventType.String(); got != "key_use" {
+		t.Fatalf("event type = %s, want key_use", got)
 	}
 }
 

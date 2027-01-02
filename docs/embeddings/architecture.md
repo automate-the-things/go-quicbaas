@@ -38,13 +38,21 @@ another host and the daemon must not link a vendor's runtime. See
 ```
 REST, gRPC, MCP or embedded call
   -> embedding service: checks the request and the provider's status
-  -> no provider named: the manager's cache, then the default provider
-  -> a provider named, or the default changed: that provider, without the cache
-  -> one HTTP request to the backend
+  -> one text, no provider named: the manager's cache, then the default provider
+  -> a batch, a provider named, the default changed, or `cache_bypass` set: that
+     provider or the default, without the cache
+  -> an HTTP request to the backend; a large batch may need more than one
 ```
 
-The cache is in memory. Its loss costs time, not data. Vectors are stored by
-[the vector feature](../vector/architecture.md), not here.
+The cache is in memory. Its loss costs time, not data. Each entry belongs to one
+tenant: the key is the tenant's ID, with its length in front, followed by the
+text, so no text of one tenant, the system tenant's included, gives another
+tenant's key, and one tenant's entry never answers another tenant. The provider
+is sent the caller's text, never the key. A provider that was not registered
+through `RegisterProvider` cannot be sent the text in place of the key, so it is
+called without the cache. The cache cannot be cleared:
+`ClearCache` is refused as not supported and removes no entry. Vectors are stored
+by [the vector feature](../vector/architecture.md), not here.
 
 ## Two embedding services
 
