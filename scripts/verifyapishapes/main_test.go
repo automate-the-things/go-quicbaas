@@ -200,6 +200,145 @@ func TestRunRejectsAnUnknownFlag(t *testing.T) {
 	}
 }
 
+func TestRunComparesTheFields(t *testing.T) {
+	// One pair, every kind of type it can carry. Each case replaces one piece
+	// of the matching pair and states the finding it must give.
+	const (
+		goResponse = `import "time"
+
+type Base struct {
+	Kind string ` + "`json:\"kind\"`" + `
+}
+
+type BarrierMode string
+
+type BarrierItem struct {
+	ID string ` + "`json:\"id\"`" + `
+}
+
+type BarrierStatusResponse struct {
+	Base
+	State   string            ` + "`json:\"state\"`" + `
+	Mode    BarrierMode       ` + "`json:\"mode\"`" + `
+	Seal    []byte            ` + "`json:\"seal,omitempty\"`" + `
+	At      *time.Time        ` + "`json:\"at,omitempty\"`" + `
+	Ready   bool              ` + "`json:\"ready\"`" + `
+	Count   uint32            ` + "`json:\"count\"`" + `
+	Shares  [][]byte          ` + "`json:\"shares\"`" + `
+	Labels  map[string]string ` + "`json:\"labels\"`" + `
+	Items   []BarrierItem     ` + "`json:\"items\"`" + `
+	Skipped string            ` + "`json:\"-\"`" + `
+	private string
+}
+`
+		tsResponse = `
+/* export interface BarrierCommented { } */
+export type BarrierMode = 'auto' | 'manual'; // one of two: {
+export interface BarrierItem { id: string }
+export interface BarrierStatusResponse {
+  /** The kind; not a field: string. */
+  kind: string;
+  state: string;
+  mode: BarrierMode;
+  seal?: string;
+  at?: string;
+  ready: boolean;
+  count: number;
+  shares: string[];
+  labels: Record<string, string>;
+  items: BarrierItem[];
+}
+`
+	)
+	goRequest := "type CeremonyRunRequest struct {\n\tPin string `json:\"pin\"`\n\tHost string `json:\"host,omitempty\"`\n}\n"
+	tsRequest := "export interface CeremonyRunRequest { pin: string; host?: string }\n"
+	cases := []struct {
+		name   string
+		inGo   bool
+		old    string
+		new    string
+		status int
+		want   string
+	}{
+		{name: "the sides match", status: gate.ExitClean, want: "field by field"},
+		{name: "a field removed from TypeScript", old: "  state: string;\n",
+			status: gate.ExitFindings, want: "BarrierStatusResponse.state: only in Go"},
+		{name: "an embedded field removed from TypeScript", old: "  kind: string;\n",
+			status: gate.ExitFindings, want: "BarrierStatusResponse.kind: only in Go"},
+		{name: "a field added to TypeScript", old: "  ready: boolean;\n", new: "  ready: boolean;\n  extra?: string;\n",
+			status: gate.ExitFindings, want: "BarrierStatusResponse.extra: only in TypeScript"},
+		{name: "a field Go does not send", old: "  ready: boolean;\n", new: "  ready: boolean;\n  Skipped: string;\n",
+			status: gate.ExitFindings, want: "BarrierStatusResponse.Skipped: only in TypeScript"},
+		{name: "another type", old: "count: number", new: "count: string",
+			status: gate.ExitFindings, want: "BarrierStatusResponse.count: Go has number, TypeScript has string"},
+		{name: "a list that became one", old: "shares: string[]", new: "shares: string",
+			status: gate.ExitFindings, want: "BarrierStatusResponse.shares: Go has string[], TypeScript has string"},
+		{name: "another value type of a map", old: "Record<string, string>", new: "Record<string, number>",
+			status: gate.ExitFindings, want: "BarrierStatusResponse.labels: Go has Record<string, string>, TypeScript has Record<string, number>"},
+		{name: "another struct", old: "items: BarrierItem[]", new: "items: BarrierStatusResponse[]",
+			status: gate.ExitFindings, want: "BarrierStatusResponse.items: Go has BarrierItem[], TypeScript has BarrierStatusResponse[]"},
+		{name: "an inline object", old: "items: BarrierItem[]", new: "items: { id: { a: string } }[]",
+			status: gate.ExitFindings, want: "BarrierStatusResponse.items: Go has BarrierItem[], TypeScript has an inline object[]"},
+		{name: "a response field Go may leave out", old: "seal?: string", new: "seal: string",
+			status: gate.ExitFindings, want: "BarrierStatusResponse.seal: Go may leave it out, TypeScript requires it"},
+		{name: "a response field Go always sends", old: "state: string", new: "state?: string",
+			status: gate.ExitFindings, want: "BarrierStatusResponse.state: Go always sends it, TypeScript has it optional"},
+		{name: "a named string that became a number", old: "'auto' | 'manual'", new: "number",
+			status: gate.ExitFindings, want: "BarrierMode: Go has string, TypeScript has number"},
+		{name: "a request field is free to be optional", old: "pin: string", new: "pin?: string",
+			status: gate.ExitClean, want: "field by field"},
+		{name: "an interface that became unknown", old: "export interface BarrierItem { id: string }", new: "export type BarrierItem = unknown;",
+			status: gate.ExitFindings, want: "BarrierItem.id: only in Go"},
+		{name: "a field Go adds", inGo: true, old: "\tprivate string\n", new: "\tAdded int\n",
+			status: gate.ExitFindings, want: "BarrierStatusResponse.Added: only in Go"},
+		{name: "a pointer Go sends as null", inGo: true, old: "at,omitempty", new: "at",
+			status: gate.ExitFindings, want: "BarrierStatusResponse.at: Go has string | null, TypeScript has string"},
+
+		{name: "a Go type of another package", inGo: true, old: "Count   uint32", new: "Count   big.Int",
+			status: gate.ExitToolError, want: "Go field BarrierStatusResponse.count"},
+		{name: "a map without string keys", inGo: true, old: "map[string]string", new: "map[int]string",
+			status: gate.ExitToolError, want: "a map with number keys"},
+		{name: "Go that does not parse", inGo: true, old: "type Base struct {", new: "type Base struct",
+			status: gate.ExitToolError, want: "barrier_types.go"},
+		{name: "a TypeScript type the file does not declare", old: "count: number", new: "count: Elsewhere",
+			status: gate.ExitToolError, want: "\"Elsewhere\" is not declared"},
+		{name: "a union of two types", old: "count: number", new: "count: number | string",
+			status: gate.ExitToolError, want: "a union of number and string"},
+		{name: "an intersection", old: "count: number", new: "count: number & string",
+			status: gate.ExitToolError, want: "the type goes on with"},
+		{name: "a method", old: "count: number", new: "count(): number",
+			status: gate.ExitToolError, want: "belongs"},
+		{name: "an index signature", old: "count: number", new: "[key: string]: number",
+			status: gate.ExitToolError, want: "a member that is no field"},
+		{name: "a comment that does not end", old: "/** The kind; not a field: string. */", new: "/** The kind",
+			status: gate.ExitToolError, want: "a comment that does not end"},
+		{name: "a brace that is never closed", old: "{ id: string }", new: "{ id: string",
+			status: gate.ExitToolError, want: "never closed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			goSide, tsSide := goResponse, tsResponse+tsRequest
+			changed := &tsSide
+			if tc.inGo {
+				changed = &goSide
+			}
+			if !strings.Contains(*changed, tc.old) {
+				t.Fatalf("the fixture has no %q", tc.old)
+			}
+			*changed = strings.Replace(*changed, tc.old, tc.new, 1)
+
+			var stdout, stderr strings.Builder
+			status := run([]string{"-qrdb-dir", writeQRDB(t, goSide, goRequest), "-ts-types", writeTS(t, tsSide)}, &stdout, &stderr)
+			if status != tc.status {
+				t.Fatalf("run exited %d, want %d\nstdout: %s\nstderr: %s", status, tc.status, stdout.String(), stderr.String())
+			}
+			if report := stdout.String() + stderr.String(); !strings.Contains(report, tc.want) {
+				t.Fatalf("the report lacks %q: %s", tc.want, report)
+			}
+		})
+	}
+}
+
 func TestNormalizeCollapsesConventionAndNotMeaning(t *testing.T) {
 	cases := []struct {
 		in   string
@@ -246,6 +385,30 @@ func TestEveryExemptionCarriesAReason(t *testing.T) {
 	for name, reason := range knownUnmirrored {
 		if strings.TrimSpace(reason) == "" {
 			t.Fatalf("%s is exempted with no reason", name)
+		}
+	}
+}
+
+func TestEveryMeantDifferenceIsExact(t *testing.T) {
+	// An entry names one field, states the difference it excuses and why; any
+	// other difference on that field is still a finding.
+	const pair = "type BarrierUnsealRequest struct {\n\tSecret []byte `json:\"secret\"`\n}\n"
+	for of, meant := range meantDifferences {
+		if of.goType == "" || of.field == "" || meant.difference == "" || strings.TrimSpace(meant.reason) == "" {
+			t.Errorf("%+v is not complete: %+v", of, meant)
+		}
+	}
+	for ts, want := range map[string]int{
+		"secret: Uint8Array": gate.ExitClean,
+		"secret: number":     gate.ExitFindings,
+		"":                   gate.ExitFindings,
+		"secret: Uint8Array; passphrase: Uint8Array": gate.ExitFindings,
+	} {
+		var stdout, stderr strings.Builder
+		got := run([]string{"-qrdb-dir", writeQRDB(t, pair, ""),
+			"-ts-types", writeTS(t, "export interface BarrierUnsealRequest { "+ts+" }\n")}, &stdout, &stderr)
+		if got != want {
+			t.Errorf("with %q run exited %d, want %d\nstdout: %s\nstderr: %s", ts, got, want, stdout.String(), stderr.String())
 		}
 	}
 }
