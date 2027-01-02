@@ -1047,10 +1047,20 @@ func (s *BackendStorage) CreateApp(ctx context.Context, app *Application) error 
 	if err != nil {
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
 	}
-	// A legacy key that cannot be read stops the create before its first write.
+	// A legacy key that cannot be read stops the create before its first write,
+	// and so does an index entry that cannot be read beside a full copy: once
+	// this create has written the entry, nothing tells a stale copy any more.
 	legacy, err := s.readLegacyApp(ctx, op, app.ClientID)
 	if err != nil {
 		return err
+	}
+	staleCopy := false
+	if legacy.state == legacyAppFullCopy && legacy.of(app.TenantID, app.ClientID) {
+		vouched, err := s.fullCopyVouched(ctx, legacy)
+		if err != nil {
+			return err
+		}
+		staleCopy = !vouched
 	}
 
 	marker, err := s.storeNewApp(ctx, op, app, data)
@@ -1063,7 +1073,7 @@ func (s *BackendStorage) CreateApp(ctx context.Context, app *Application) error 
 		marker = legacy.raw
 	}
 	if err := s.completeAppCreate(ctx, op, app); err != nil {
-		return errors.Join(err, s.takeAppBack(ctx, op, app, data, marker))
+		return errors.Join(err, s.takeAppBack(ctx, op, app, data, marker, staleCopy))
 	}
 	return nil
 }
@@ -1121,15 +1131,29 @@ func (s *BackendStorage) completeAppCreate(ctx context.Context, op string, app *
 // takeAppBack removes the record of a create that failed, while it holds the
 // bytes the create stored, and then its owner entry and its index entry. A
 // deletion marker the create replaced is put back with its index entry, and a
-// full copy of an older build stays with its own. It runs also when the caller
-// has left. ctx is already scoped to the tenant of app.
-func (s *BackendStorage) takeAppBack(ctx context.Context, op string, app *Application, data, marker []byte) error {
+// full copy of an older build stays with its own. staleCopy says that the full
+// copy had no index entry before the create wrote one. Such a copy must not
+// answer again, so a deletion marker takes the place of the record and the copy
+// goes with it: a fault in the middle leaves an unfinished delete. It runs also
+// when the caller has left. ctx is already scoped to the tenant of app.
+func (s *BackendStorage) takeAppBack(ctx context.Context, op string, app *Application, data, marker []byte, staleCopy bool) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), appRollbackTimeout)
 	defer cancel()
 	key := appKey(app.TenantID, app.ClientID)
 	if marker != nil {
 		_, err := s.swapper.CompareAndSwap(ctx, key, data, marker)
 		return err
+	}
+	if staleCopy {
+		tombstone, err := appStub{TenantID: app.TenantID, ClientID: app.ClientID, Deleted: true}.encode(op)
+		if err != nil {
+			return err
+		}
+		won, err := s.swapper.CompareAndSwap(ctx, key, data, tombstone)
+		if err != nil || !won {
+			return err
+		}
+		return s.finishAppDelete(ctx, op, app.TenantID, app.ClientID, tombstone)
 	}
 	won, err := s.deleter.CompareAndDelete(ctx, key, data)
 	if err != nil || !won {
