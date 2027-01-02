@@ -234,6 +234,30 @@ func TestKMSServer_ExportKey(t *testing.T) {
 	}
 }
 
+// TestKMSServer_ExportKey_RefusalAsTheClientReadsIt sends the refusal of an
+// export through the server's status mapping and the client's error mapping.
+// The service's ErrNotImplemented and ErrUnimplemented share the gRPC status
+// Unimplemented, which the client reads back as ErrUnimplemented.
+func TestKMSServer_ExportKey_RefusalAsTheClientReadsIt(t *testing.T) {
+	const reason = "cannot return the wrapped material of a stored key"
+	srv, mockSvc, _ := createTestKMSServerWithSafetyService(t)
+	mockSvc.exportKeyFn = func(context.Context, *service.ExportKeyRequest) (*service.ExportKeyResponse, error) {
+		return nil, errors.New(errors.ErrNotImplemented, "kms.ExportKey", reason)
+	}
+
+	resp, err := srv.ExportKey(context.Background(), &pb.ExportKeyRequest{
+		KeyId:         "exportable-key",
+		WrappingKeyId: "wrapping-key",
+	})
+	require.Nil(t, resp)
+	require.Equal(t, codes.Unimplemented, status.Code(err))
+
+	var qbErr *errors.QBError
+	require.ErrorAs(t, convertError(err), &qbErr)
+	require.Equal(t, errors.ErrUnimplemented, qbErr.Code)
+	require.ErrorContains(t, qbErr, reason)
+}
+
 // =============================================================================
 // UnwrapKey Tests
 // =============================================================================
