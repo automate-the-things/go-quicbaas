@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -35,12 +36,14 @@ func TestTrustedCA_RoutesToXKMSCAMount(t *testing.T) {
 		method, path, query string
 		body                map[string]interface{}
 	}
-	var got seen
+	// The server goroutine stores each request, the test reads it.
+	var last atomic.Pointer[seen]
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = seen{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery}
+		got := seen{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery}
 		if r.Body != nil {
 			_ = json.NewDecoder(r.Body).Decode(&got.body)
 		}
+		last.Store(&got)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"certificate_pem":"LEAF","serial_number":"0a","revoked":true,"crl_pem":"Q1JM","success":true}`))
 	}))
@@ -79,7 +82,7 @@ func TestTrustedCA_RoutesToXKMSCAMount(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.method, func(t *testing.T) {
-			got = seen{}
+			last.Store(&seen{})
 			resp, err := tr.Request(context.Background(), securityServiceTrustedCA, tc.method, tc.req)
 			if err != nil {
 				t.Fatalf("Request: %v", err)
@@ -87,6 +90,7 @@ func TestTrustedCA_RoutesToXKMSCAMount(t *testing.T) {
 			if resp == nil {
 				t.Fatal("nil response")
 			}
+			got := last.Load()
 			if got.method != tc.wantVerb || got.path != tc.wantPath || got.query != tc.wantQuery {
 				t.Fatalf("hit %s %s?%s, want %s %s?%s", got.method, got.path, got.query, tc.wantVerb, tc.wantPath, tc.wantQuery)
 			}
