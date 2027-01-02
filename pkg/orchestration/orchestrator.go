@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // agentServiceImpl implements the AgentService interface.
@@ -3937,6 +3938,9 @@ func (s *agentServiceImpl) CreateTask(ctx context.Context, req *CreateTaskReques
 	if req.TenantID == "" {
 		return nil, &AgentServiceError{Sentinel: ErrTenantIDRequired}
 	}
+	if err := authorizeCallerTarget(ctx, "orchestration.CreateTask", req.TenantID); err != nil {
+		return nil, err
+	}
 	if req.Subject == "" {
 		return nil, &AgentServiceError{Sentinel: ErrTaskSubjectRequired}
 	}
@@ -4885,11 +4889,20 @@ func (s *agentServiceImpl) CompleteTask(ctx context.Context, tenantID, taskID st
 // publishEvent publishes an orchestration event to both the messaging service
 // and the channel server when configured. Errors are logged but do not
 // propagate to the caller since event publishing is best-effort.
+//
+// An event raised under an authenticated tenant is published for that tenant
+// only. One raised by a background loop, whose context binds no caller, is
+// published in the tenant it speaks about.
 func (s *agentServiceImpl) publishEvent(ctx context.Context, tenantID, eventType string, metadata map[string]string) {
 	if metadata == nil {
 		metadata = make(map[string]string)
 	}
 	metadata["type"] = eventType
+
+	if err := authorizeCallerTarget(ctx, "orchestration.publishEvent", tenantID); err != nil {
+		s.logger.Warnf("event %s not published: %s", eventType, err.Error())
+		return
+	}
 
 	// Publish to messaging service
 	if s.messaging != nil {
@@ -4906,11 +4919,16 @@ func (s *agentServiceImpl) publishEvent(ctx context.Context, tenantID, eventType
 		if marshalErr != nil {
 			s.logger.Warnf("failed to marshal event: %s", marshalErr.Error())
 		} else {
+			// The event is published in the tenant it speaks about: a
+			// channel belongs to one tenant, and only that tenant's
+			// subscribers receive it.
 			channel := "orchestrator:events"
+			publishCtx := ctx
 			if tenantID != "" {
 				channel = "orchestrator:events:" + tenantID
+				publishCtx = tenantctx.WithTenant(ctx, tenantID)
 			}
-			if pubErr := s.messaging.Publish(ctx, channel, payload); pubErr != nil {
+			if pubErr := s.messaging.Publish(publishCtx, channel, payload); pubErr != nil {
 				s.logger.Warnf("failed to publish event: %s", pubErr.Error())
 			}
 		}

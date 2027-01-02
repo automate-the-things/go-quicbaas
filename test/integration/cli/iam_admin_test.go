@@ -166,9 +166,8 @@ func TestIAMAdminAssignmentLifecycle(t *testing.T) {
 		assert.Contains(t, stdout, assignmentID, "get output should contain assignment ID")
 		assert.Contains(t, stdout, userID, "get output should contain user ID")
 
-		// Update role
-		updatedRole := "policy_admin"
-		updateCmd := IAMAdminAssignmentUpdateCommand(assignmentID, updatedRole)
+		// Deny a permission
+		updateCmd := IAMAdminAssignmentUpdateCommand(assignmentID, "user:delete")
 		stdout, _, err = runner.Run(updateCmd)
 		require.NoError(t, err, "update assignment should succeed")
 		assert.Contains(t, stdout, assignmentID, "update output should contain assignment ID")
@@ -341,7 +340,7 @@ func TestIAMAdminAssignmentGetJSON(t *testing.T) {
 	})
 }
 
-// TestIAMAdminAssignmentUpdate tests updating an assignment's role and verifying
+// TestIAMAdminAssignmentUpdate tests updating an assignment's limits and verifying
 // the change is reflected in subsequent get operations.
 func TestIAMAdminAssignmentUpdate(t *testing.T) {
 	RunForTransports(t, "IAMAdminAssignmentUpdate", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
@@ -351,15 +350,25 @@ func TestIAMAdminAssignmentUpdate(t *testing.T) {
 
 		userID := uniqueNumericUserID()
 		initialRole := "tenant_admin"
-		updatedRole := "policy_admin"
+		deniedPermission := "user:delete"
 		grantedBy := "admin"
 
 		result := createAssignmentJSON(t, runner, userID, initialRole, grantedBy)
 		assignmentID := extractAssignmentID(t, result)
 		defer deleteAssignment(t, runner, assignmentID)
 
-		// Update role
-		updateCmd := IAMAdminAssignmentUpdateCommand(assignmentID, updatedRole)
+		// The role of an assignment cannot change
+		roleCmd := IAMAdminAssignmentUpdateCommand(assignmentID, deniedPermission)
+		roleCmd.Name += " role"
+		roleCmd.Args = append(roleCmd.Args, "--role", "policy_admin")
+		roleCmd.ExpectSuccess = false
+		roleCmd.ExpectOutput = nil
+		roleOut, roleErrOut, err := runner.Run(roleCmd)
+		require.Error(t, err, "update with a role should be refused: %s", roleOut)
+		assert.Contains(t, err.Error()+roleOut+roleErrOut, "--role cannot be updated")
+
+		// Deny a permission
+		updateCmd := IAMAdminAssignmentUpdateCommand(assignmentID, deniedPermission)
 		stdout, _, err := runner.Run(updateCmd)
 		require.NoError(t, err, "update assignment should succeed")
 		assert.Contains(t, stdout, assignmentID, "update output should contain assignment ID")
@@ -379,6 +388,9 @@ func TestIAMAdminAssignmentUpdate(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(stdout), &getResult),
 			"get output should be valid JSON: %s", stdout)
 		assert.Equal(t, assignmentID, getResult["id"], "id should be unchanged after update")
+		constraints, _ := getResult["constraints"].(map[string]interface{})
+		assert.Equal(t, []interface{}{deniedPermission}, constraints["denied_operations"],
+			"the denied permission should be stored: %s", stdout)
 	})
 }
 
@@ -653,7 +665,7 @@ func TestIAMAdminAssignmentCrossTenant(t *testing.T) {
 		assert.NotContains(t, stdout+stderr, userID, "another tenant's get must not disclose the assignment")
 
 		// (b) nor update it.
-		stdout, stderr, err = other.Run(IAMAdminAssignmentUpdateCommand(id, "policy_admin"))
+		stdout, stderr, err = other.Run(IAMAdminAssignmentUpdateCommand(id, "user:delete"))
 		requireNotFound(t, err, stdout+stderr)
 
 		// (c) nor delete it; the owner still reads it afterwards.
@@ -669,7 +681,7 @@ func TestIAMAdminAssignmentCrossTenant(t *testing.T) {
 		requireCrossTenantRefused(t, err, stdout+stderr)
 
 		// (e) the owner cannot rescope its assignment into another tenant.
-		rescope := IAMAdminAssignmentUpdateCommand(id, "tenant_admin")
+		rescope := IAMAdminAssignmentUpdateCommand(id, "user:delete")
 		rescope.Name += " to " + tenantB
 		rescope.Args = append(rescope.Args, "--tenant-ids", tenantB)
 		stdout, stderr, err = runner.Run(rescope)
