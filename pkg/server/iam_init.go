@@ -1188,6 +1188,17 @@ func (s *Server) firstBootBootstrap(ctx context.Context, c *iamComponents) (retE
 		return &FirstBootBootstrapError{Op: "deliver admin bundle", Cause: &AdminBundleNotDeliveredError{}}
 	}
 
+	// Record the delivery before anything reports it: a later boot without the
+	// CA grants only for a first-boot certificate this record names.
+	if banner.CertPath != "" {
+		if err := verifyFirstBootClaim(ctx, claim); err != nil {
+			return err
+		}
+		if err := recordFirstBootDelivery(ctx, c.firstBootClaims, user.ID, banner.Thumbprint); err != nil {
+			return &FirstBootBootstrapError{Op: "record admin credential delivery", Cause: err}
+		}
+	}
+
 	// Print the enrollment banner to stderr. Use os.Stderr directly — NOT the
 	// structured logger — so operators see it regardless of log level.
 	writeFirstBootBannerFn(os.Stderr, banner)
@@ -1663,6 +1674,20 @@ func (e *adminCertRecoveryPendingError) Error() string {
 		" from an incomplete credential reissue; restart with the certificate authority to finish it"
 }
 
+// adminCredentialNotDeliveredError reports that a first boot without a
+// certificate authority re-entered while the certificate bound to the admin
+// has no record of having been delivered: an earlier boot stopped after it
+// bound the certificate and before the operator had its key.
+type adminCredentialNotDeliveredError struct {
+	userID uint64
+}
+
+// Error implements error.
+func (e *adminCredentialNotDeliveredError) Error() string {
+	return "first boot: the certificate bound to admin " + strconv.FormatUint(e.userID, 10) +
+		" has no delivery record; restart with the certificate authority to reissue it"
+}
+
 // refuseCALessReEntryWhileRecoveryPending stops a re-entered first boot that
 // has no certificate authority while an earlier boot's certificate recovery
 // is pending (go-quicbaas#2992). Without a CA nothing is issued, so
@@ -1680,6 +1705,12 @@ func (e *adminCertRecoveryPendingError) Error() string {
 // fail-closed check, and a check that is missing or fails refuses. On a store
 // with no strict enumeration, an admin with an empty binding and any active
 // factor is therefore refused.
+//
+// A bound certificate must also have reached the operator. Either the operator
+// supplied it (an active mtls factor of another binding source carries its
+// key), or the delivery record names it. With neither, an earlier boot stopped
+// between the binding and the delivery, and the grant would go to an admin
+// whose key nobody holds.
 func refuseCALessReEntryWhileRecoveryPending(
 	ctx context.Context,
 	c *iamComponents,
@@ -1719,7 +1750,36 @@ func refuseCALessReEntryWhileRecoveryPending(
 		}
 		return &FirstBootBootstrapError{Op: op, Cause: &adminCertRecoveryPendingError{userID: userID, factorID: f.ID}}
 	}
+	if boundThumbprint == "" || operatorSuppliedCert(factors, userID, boundThumbprint) {
+		return nil
+	}
+	delivered, err := firstBootCredentialDelivered(ctx, c.firstBootClaims, userID, boundThumbprint)
+	if err != nil {
+		return &FirstBootBootstrapError{Op: op, Cause: err}
+	}
+	if !delivered {
+		return &FirstBootBootstrapError{Op: op, Cause: &adminCredentialNotDeliveredError{userID: userID}}
+	}
 	return nil
+}
+
+// operatorSuppliedCert reports whether factors hold an active mtls factor of
+// userID for the certificate key with thumbprint that first boot did not
+// issue. A factor that names no binding source proves nothing.
+func operatorSuppliedCert(factors []*qrdbsdk.AuthFactor, userID uint64, thumbprint string) bool {
+	for _, f := range factors {
+		if f == nil || !f.IsActive() || f.Type != qrdbsdk.AuthFactorMTLS || f.UserID != userID || len(f.SPKICredential) == 0 {
+			continue
+		}
+		source := f.Metadata["binding_source"]
+		if source == "" || source == adminCertBindingSourceFirstBoot {
+			continue
+		}
+		if base64.RawURLEncoding.EncodeToString(f.SPKICredential) == thumbprint {
+			return true
+		}
+	}
+	return false
 }
 
 // adminEnrollmentBanner carries the operator-facing result of first-boot admin

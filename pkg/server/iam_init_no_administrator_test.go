@@ -1334,6 +1334,152 @@ func TestFirstBoot_CALessRetryWithEmptyBindingAcceptsOperatorFactor(t *testing.T
 	assert.Len(t, activeAdminAssignments(t, c), 1)
 }
 
+// caLessServerWithoutGrant boots a server without a CA and drops the grant, so
+// its admin has no certificate, no factor and no delivery record.
+func caLessServerWithoutGrant(t *testing.T) (*Server, *iamComponents) {
+	t.Helper()
+	srv := withTempServer(t)
+	srv.config.Auth.AllowPasswordAuth = false
+	srv.config.Auth.InsecureDevMode = false
+	srv.xkmsCA = nil
+	c, _ := buildTestIAMComponentsWithFactors(t)
+	ctx := context.Background()
+	var banner adminEnrollmentBanner
+	t.Cleanup(captureFirstBootBanner(t, &banner))
+	require.NoError(t, srv.firstBootBootstrap(ctx, c))
+	granted := activeAdminAssignments(t, c)
+	require.Len(t, granted, 1)
+	require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithSystem(ctx), granted[0].ID))
+	return srv, c
+}
+
+// bindNewAdminCert binds the bootstrap admin to a new certificate without
+// enrolling a factor for it.
+func bindNewAdminCert(t *testing.T, srv *Server, c *iamComponents) *x509.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	cert := selfSigned(t, key, big.NewInt(2994))
+	thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
+	_, err = c.identityStore.UpdateUser(context.Background(), qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID, iam.UpdateUserOptions{SPKICertThumbprint: &thumbprint})
+	require.NoError(t, err)
+	return cert
+}
+
+// TestFirstBoot_CALessRetryAfterFailedDeliveryRefusesGrant pins that a bound
+// and enrolled first-boot certificate whose key never reached the operator
+// does not make an administrator on a retry without the CA.
+func TestFirstBoot_CALessRetryAfterFailedDeliveryRefusesGrant(t *testing.T) {
+	srv := withTempServer(t)
+	srv.config.Auth.AllowPasswordAuth = false
+	srv.config.Auth.InsecureDevMode = false
+	srv.xkmsCA = newFakeTrustedCA(t)
+	srv.config.IAM.SPIFFETrustDomain = testTrustDomain
+	c, factors := buildTestIAMComponentsWithFactors(t)
+	ctx := context.Background()
+	var banner adminEnrollmentBanner
+	defer captureFirstBootBanner(t, &banner)()
+
+	bound := func() string {
+		user, err := c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID)
+		require.NoError(t, err)
+		return user.SPKIThumbprint()
+	}
+
+	// A directory where the key goes makes the real write fail, after the
+	// certificate was bound and its factor enrolled.
+	keyPath := filepath.Join(srv.config.Storage.DataDir, adminBundleDirName, adminKeyFileName)
+	require.NoError(t, os.MkdirAll(keyPath, 0o700))
+	require.ErrorAs(t, srv.firstBootBootstrap(ctx, c), new(*FirstBootBootstrapError))
+	require.Empty(t, activeAdminAssignments(t, c))
+	undelivered := bound()
+	require.NotEmpty(t, undelivered)
+	enrolled, err := factors.ListStrict(ctx, srv.bootstrapAdminUserID)
+	require.NoError(t, err)
+	require.Len(t, enrolled, 1)
+	require.True(t, enrolled[0].IsActive())
+	record, err := readFirstBootDelivery(ctx, c.firstBootClaims)
+	require.NoError(t, err)
+	require.Nil(t, record)
+
+	ca := srv.xkmsCA
+	srv.xkmsCA = nil
+	err = srv.firstBootBootstrap(ctx, c)
+	require.ErrorAs(t, err, new(*FirstBootBootstrapError))
+	require.ErrorAs(t, err, new(*adminCredentialNotDeliveredError))
+	require.Empty(t, activeAdminAssignments(t, c), "nobody holds the key of the bound certificate")
+
+	require.NoError(t, os.Remove(keyPath))
+	srv.xkmsCA = ca
+	require.NoError(t, srv.firstBootBootstrap(ctx, c), "a boot with the CA reissues and delivers")
+	require.FileExists(t, keyPath)
+	require.NotEqual(t, undelivered, bound())
+	delivered, err := firstBootCredentialDelivered(ctx, c.firstBootClaims, srv.bootstrapAdminUserID, bound())
+	require.NoError(t, err)
+	require.True(t, delivered)
+	granted := activeAdminAssignments(t, c)
+	require.Len(t, granted, 1)
+
+	require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithSystem(ctx), granted[0].ID))
+	srv.xkmsCA = nil
+	require.NoError(t, srv.firstBootBootstrap(ctx, c), "the delivered credential needs no CA")
+	assert.Len(t, activeAdminAssignments(t, c), 1)
+}
+
+// TestFirstBoot_CALessRetryWithBoundCertWithoutFactorRefuses covers a boot
+// that stopped between binding the certificate and enrolling its factor.
+func TestFirstBoot_CALessRetryWithBoundCertWithoutFactorRefuses(t *testing.T) {
+	srv, c := caLessServerWithoutGrant(t)
+	bindNewAdminCert(t, srv, c)
+
+	err := srv.firstBootBootstrap(context.Background(), c)
+	require.ErrorAs(t, err, new(*FirstBootBootstrapError))
+	require.ErrorAs(t, err, new(*adminCredentialNotDeliveredError))
+	assert.Empty(t, activeAdminAssignments(t, c))
+}
+
+// TestFirstBoot_CALessRetryWithOperatorCertCompletes pins that a bound
+// certificate the operator supplied needs no delivery record.
+func TestFirstBoot_CALessRetryWithOperatorCertCompletes(t *testing.T) {
+	srv, c := caLessServerWithoutGrant(t)
+	ctx := context.Background()
+	cert := bindNewAdminCert(t, srv, c)
+	require.NoError(t, enrollAdminCertLoginFactor(ctx, c, qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID, cert, adminCertBindingSourceBootstrap))
+
+	require.NoError(t, srv.firstBootBootstrap(ctx, c))
+	assert.Len(t, activeAdminAssignments(t, c), 1)
+}
+
+// TestFirstBoot_CALessRetryWithUnreadableDeliveryRecordRefuses pins that a
+// delivery record that cannot be read is not taken for a delivery.
+func TestFirstBoot_CALessRetryWithUnreadableDeliveryRecordRefuses(t *testing.T) {
+	srv, c, _, _ := bootOnceAndDropTheGrant(t)
+	srv.xkmsCA = nil
+	c.firstBootClaims = &faultyDeliveryStore{firstBootClaimStore: c.firstBootClaims, getErr: errDeliveryStore}
+
+	err := srv.firstBootBootstrap(context.Background(), c)
+	require.ErrorAs(t, err, new(*FirstBootBootstrapError))
+	require.ErrorIs(t, err, errDeliveryStore)
+	assert.Empty(t, activeAdminAssignments(t, c))
+}
+
+// TestFirstBoot_StopsWhenTheDeliveryCannotBeRecorded pins that a boot with the
+// CA neither reports nor grants what it could not record.
+func TestFirstBoot_StopsWhenTheDeliveryCannotBeRecorded(t *testing.T) {
+	srv := firstBootNode(t, newFakeTrustedCA(t))
+	c, _ := buildTestIAMComponentsWithFactors(t)
+	c.firstBootClaims = &faultyDeliveryStore{firstBootClaimStore: c.firstBootClaims, writeErr: errDeliveryStore}
+	banners := recordFirstBootBanners(t)
+
+	err := srv.firstBootBootstrap(context.Background(), c)
+	var bootErr *FirstBootBootstrapError
+	require.ErrorAs(t, err, &bootErr)
+	require.Equal(t, "record admin credential delivery", bootErr.Op)
+	require.ErrorIs(t, err, errDeliveryStore)
+	assert.Empty(t, activeAdminAssignments(t, c))
+	assert.Empty(t, banners.all())
+}
+
 // TestFirstBootBootstrap_ReEntryResolvesTheAdminByUsernameNotEmail pins that a
 // re-entered first boot resolves the bootstrap administrator by the username
 // go-qrdb's first boot verified, not by the configured email: the email is
