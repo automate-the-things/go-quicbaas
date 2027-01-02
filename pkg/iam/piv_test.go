@@ -23,7 +23,9 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1365,4 +1367,376 @@ func TestPIVActivator_ActivateUserReportsInvitedUser(t *testing.T) {
 		rt.assertNotActivated(t)
 		rt.assertInviteUsed(t, false)
 	})
+}
+
+// pivTestCertName is the common name pivTestLeaf gives every certificate.
+const pivTestCertName = "PIV Test Client"
+
+// errPIVTestUsernameLookup is the store failure usernameLookupFailingStorage
+// returns.
+var errPIVTestUsernameLookup = errors.New("username lookup failed")
+
+// usernameLookupFailingStorage fails every username lookup, so a test can
+// prove that a store failure refuses the activation.
+type usernameLookupFailingStorage struct {
+	*mockUserStorage
+}
+
+func (s *usernameLookupFailingStorage) GetUserByUsername(ctx context.Context, tenantID, username string) (*User, error) {
+	return nil, errPIVTestUsernameLookup
+}
+
+// TestPIVActivator_CertNameOfAnotherUserIsRefused proves that a certificate
+// whose common name is another user's username in the tenant is refused as a
+// conflict, before anything is written: the user stays pending and the invite
+// stays unspent.
+func TestPIVActivator_CertNameOfAnotherUserIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	users := newMockUserStorage()
+	rt := newPIVRollbackTest(t, users, nil)
+	other := &User{ID: 2, TenantID: "t1", Username: pivTestCertName, Email: "other@example.com", Lifecycle: LifecycleActive, Created: time.Now(), Updated: time.Now()}
+	if err := users.CreateUser(ctx, other); err != nil {
+		t.Fatalf("create other user: %v", err)
+	}
+	_, certPEM := rt.leaf(t)
+
+	_, err := rt.act.ActivateUser(ctx, "t1", rt.token, certPEM)
+	var qbErr *dberrors.QBError
+	if !errors.As(err, &qbErr) || qbErr.Code != dberrors.ErrAlreadyExists {
+		t.Fatalf("err = %T: %v, want a QBError with ErrAlreadyExists", err, err)
+	}
+	var nameErr *PIVCertNameTakenError
+	if !errors.As(err, &nameErr) {
+		t.Fatalf("err = %v, want a PIVCertNameTakenError", err)
+	}
+	if ids := rt.factors.activeFactorIDs(); len(ids) != 0 {
+		t.Fatalf("active factors = %v, want none", ids)
+	}
+	rt.assertNotActivated(t)
+	rt.assertInviteUsed(t, false)
+}
+
+// TestPIVActivator_CertNameOfInvitedUserActivates proves that the invited
+// user's own username is an allowed common name.
+func TestPIVActivator_CertNameOfInvitedUserActivates(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	users := newMockUserStorage()
+	rt := newPIVRollbackTest(t, users, nil)
+	invited, err := users.GetUser(ctx, "t1", 1)
+	if err != nil {
+		t.Fatalf("GetUser: %v", err)
+	}
+	named := *invited
+	named.Username = pivTestCertName
+	if err := users.UpdateUser(ctx, &named); err != nil {
+		t.Fatalf("UpdateUser: %v", err)
+	}
+	_, certPEM := rt.leaf(t)
+
+	id, err := rt.act.ActivateUser(ctx, "t1", rt.token, certPEM)
+	if err != nil || id != 1 {
+		t.Fatalf("ActivateUser = %d, %v; want user 1 activated", id, err)
+	}
+	rt.assertInviteUsed(t, true)
+}
+
+// TestPIVActivator_CertNameInAnotherTenantActivates proves that a user of
+// another tenant holding the certificate's common name does not block it.
+func TestPIVActivator_CertNameInAnotherTenantActivates(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	users := newMockUserStorage()
+	rt := newPIVRollbackTest(t, users, nil)
+	foreign := &User{ID: 2, TenantID: "t2", Username: pivTestCertName, Email: "foreign@example.com", Lifecycle: LifecycleActive, Created: time.Now(), Updated: time.Now()}
+	if err := users.CreateUser(ctx, foreign); err != nil {
+		t.Fatalf("create foreign user: %v", err)
+	}
+	_, certPEM := rt.leaf(t)
+
+	id, err := rt.act.ActivateUser(ctx, "t1", rt.token, certPEM)
+	if err != nil || id != 1 {
+		t.Fatalf("ActivateUser = %d, %v; want user 1 activated", id, err)
+	}
+	rt.assertInviteUsed(t, true)
+}
+
+// TestPIVActivator_CertNameLookupFailureRefuses proves that a store failure
+// while resolving the common name refuses the activation and leaves the
+// invite unspent.
+func TestPIVActivator_CertNameLookupFailureRefuses(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	users := &usernameLookupFailingStorage{mockUserStorage: newMockUserStorage()}
+	rt := newPIVRollbackTest(t, users, nil)
+	_, certPEM := rt.leaf(t)
+
+	if _, err := rt.act.ActivateUser(ctx, "t1", rt.token, certPEM); !errors.Is(err, errPIVTestUsernameLookup) {
+		t.Fatalf("err = %v, want the store failure", err)
+	}
+	if ids := rt.factors.activeFactorIDs(); len(ids) != 0 {
+		t.Fatalf("active factors = %v, want none", ids)
+	}
+	rt.assertNotActivated(t)
+	rt.assertInviteUsed(t, false)
+}
+
+// pivTestTrustDomain is the SPIFFE trust domain the tenant tests pin.
+const pivTestTrustDomain = "example.com"
+
+// pivTestTenantLeaf issues a client certificate with the test common name,
+// the given subject OU (none when empty) and the given URI SANs.
+func pivTestTenantLeaf(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKey, ou string, uris ...string) []byte {
+	t.Helper()
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate leaf key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(3),
+		Subject:      pkix.Name{CommonName: pivTestCertName},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	if ou != "" {
+		tmpl.Subject.OrganizationalUnit = []string{ou}
+	}
+	for _, raw := range uris {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatalf("parse URI SAN %q: %v", raw, err)
+		}
+		tmpl.URIs = append(tmpl.URIs, u)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, &leafKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatalf("create leaf cert: %v", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+// pivTestTenantSAN is the SPIFFE SAN that names tenant in trustDomain.
+func pivTestTenantSAN(trustDomain, tenant string) string {
+	return "spiffe://" + trustDomain + "/tenant/" + tenant + "/user/piv"
+}
+
+// newPIVTenantTest is newPIVRollbackTest with the activator pinned to
+// pivTestTrustDomain, as the daemon pins it.
+func newPIVTenantTest(t *testing.T, users UserStorage) *pivRollbackTest {
+	t.Helper()
+	rt := newPIVRollbackTest(t, users, nil)
+	rt.act.trustDomain = pivTestTrustDomain
+	return rt
+}
+
+// assertRefusedUnspent fails unless err is a QBError with code whose chain
+// holds target, nothing was enrolled, the user is still pending and the
+// invite is still unspent.
+func (rt *pivRollbackTest) assertRefusedUnspent(t *testing.T, err error, code dberrors.ErrorCode, target any) {
+	t.Helper()
+	var qbErr *dberrors.QBError
+	if !errors.As(err, &qbErr) || qbErr.Code != code {
+		t.Fatalf("err = %T: %v, want a QBError with code %v", err, err, code)
+	}
+	if !errors.As(err, target) {
+		t.Fatalf("err = %v, want a %T in its chain", err, target)
+	}
+	if ids := rt.factors.activeFactorIDs(); len(ids) != 0 {
+		t.Fatalf("active factors = %v, want none", ids)
+	}
+	rt.assertNotActivated(t)
+	rt.assertInviteUsed(t, false)
+}
+
+// TestPIVActivator_CertTenantRefusedByRuleIsRefused proves that a certificate
+// qrdb's certificate-to-tenant rule refuses cannot activate: the refusal is a
+// PIVCertTenantRefusedError that wraps the rule's cause, its message names no
+// tenant, and the invite stays unspent.
+func TestPIVActivator_CertTenantRefusedByRuleIsRefused(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		ou   string
+		uris []string
+	}{
+		{name: "SAN of another trust domain", uris: []string{pivTestTenantSAN("other.example", "t1")}},
+		{name: "SANs naming two tenants", uris: []string{pivTestTenantSAN(pivTestTrustDomain, "t1"), pivTestTenantSAN(pivTestTrustDomain, "t2")}},
+		{name: "OU disagreeing with the SAN", ou: "t2", uris: []string{pivTestTenantSAN(pivTestTrustDomain, "t1")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			rt := newPIVTenantTest(t, newMockUserStorage())
+			certPEM := pivTestTenantLeaf(t, rt.ca, rt.caKey, tc.ou, tc.uris...)
+
+			_, err := rt.act.ActivateUser(ctx, "t1", rt.token, certPEM)
+			var refused *PIVCertTenantRefusedError
+			rt.assertRefusedUnspent(t, err, dberrors.ErrInvalidInput, &refused)
+			if refused.Cause == nil {
+				t.Fatalf("PIVCertTenantRefusedError carries no cause")
+			}
+			if tc.ou == "" && !errors.Is(err, qrdbsdk.ErrInvalidClientCertificate) {
+				t.Fatalf("err = %v, want it to wrap qrdb's ErrInvalidClientCertificate", err)
+			}
+			if msg := refused.Error(); strings.Contains(msg, "t1") || strings.Contains(msg, "t2") {
+				t.Fatalf("message %q names a tenant", msg)
+			}
+		})
+	}
+}
+
+// TestPIVActivator_CertNamingAnotherTenantIsRefused proves that a certificate
+// whose SPIFFE SAN or subject OU names a tenant other than the invite's cannot
+// activate, and that the invite stays unspent.
+func TestPIVActivator_CertNamingAnotherTenantIsRefused(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		ou   string
+		uris []string
+	}{
+		{name: "SPIFFE SAN", uris: []string{pivTestTenantSAN(pivTestTrustDomain, "t2")}},
+		{name: "OU", ou: "t2"},
+		{name: "OU naming the system tenant", ou: qrdbsdk.SystemTenantID},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			rt := newPIVTenantTest(t, newMockUserStorage())
+			certPEM := pivTestTenantLeaf(t, rt.ca, rt.caKey, tc.ou, tc.uris...)
+
+			_, err := rt.act.ActivateUser(ctx, "t1", rt.token, certPEM)
+			var mismatch *PIVCertTenantMismatchError
+			rt.assertRefusedUnspent(t, err, dberrors.ErrInvalidInput, &mismatch)
+			if msg := err.Error(); strings.Contains(msg, "t2") {
+				t.Fatalf("message %q names the other tenant", msg)
+			}
+
+			// The refusal left the invite usable: the right certificate
+			// activates with the same token.
+			good := pivTestTenantLeaf(t, rt.ca, rt.caKey, "t1")
+			if id, err := rt.act.ActivateUser(ctx, "t1", rt.token, good); err != nil || id != 1 {
+				t.Fatalf("retry ActivateUser = %d, %v; want user 1 activated", id, err)
+			}
+		})
+	}
+}
+
+// TestPIVActivator_CertNamingInviteTenantActivates proves that a certificate
+// whose SPIFFE SAN or subject OU names the invite's tenant activates, and that
+// its name is checked in that tenant only.
+func TestPIVActivator_CertNamingInviteTenantActivates(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		ou   string
+		uris []string
+	}{
+		{name: "SPIFFE SAN", uris: []string{pivTestTenantSAN(pivTestTrustDomain, "t1")}},
+		{name: "OU", ou: "t1"},
+		{name: "SAN and agreeing OU", ou: "t1", uris: []string{pivTestTenantSAN(pivTestTrustDomain, "t1")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			users := newMockUserStorage()
+			rt := newPIVTenantTest(t, users)
+			system := &User{ID: 7, TenantID: qrdbsdk.SystemTenantID, Username: pivTestCertName, Email: "system@example.com", Lifecycle: LifecycleActive, Created: time.Now(), Updated: time.Now()}
+			if err := users.CreateUser(ctx, system); err != nil {
+				t.Fatalf("create system user: %v", err)
+			}
+			certPEM := pivTestTenantLeaf(t, rt.ca, rt.caKey, tc.ou, tc.uris...)
+
+			id, err := rt.act.ActivateUser(ctx, "t1", rt.token, certPEM)
+			if err != nil || id != 1 {
+				t.Fatalf("ActivateUser = %d, %v; want user 1 activated", id, err)
+			}
+			rt.assertInviteUsed(t, true)
+		})
+	}
+}
+
+// TestPIVActivator_TenantlessCertNameOfSystemUserIsRefused proves that a
+// certificate naming no tenant, which logs in to the system tenant, is also
+// checked there: a common name a system tenant user holds is refused, even
+// when that user's ID is the invited user's ID, since IDs of two tenants are
+// not comparable. The invite stays unspent.
+func TestPIVActivator_TenantlessCertNameOfSystemUserIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, id := range []uint64{1, 2} {
+		t.Run("system user "+strconv.FormatUint(id, 10), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			users := newMockUserStorage()
+			rt := newPIVTenantTest(t, users)
+			system := &User{ID: id, TenantID: qrdbsdk.SystemTenantID, Username: pivTestCertName, Email: "system@example.com", Lifecycle: LifecycleActive, Created: time.Now(), Updated: time.Now()}
+			if err := users.CreateUser(ctx, system); err != nil {
+				t.Fatalf("create system user: %v", err)
+			}
+			certPEM := pivTestTenantLeaf(t, rt.ca, rt.caKey, "")
+
+			_, err := rt.act.ActivateUser(ctx, "t1", rt.token, certPEM)
+			var nameErr *PIVCertNameTakenError
+			rt.assertRefusedUnspent(t, err, dberrors.ErrAlreadyExists, &nameErr)
+		})
+	}
+}
+
+// TestPIVActivator_TenantlessCertNameIsCheckedInBothTenants proves that a
+// certificate naming no tenant activates when neither the invite's tenant nor
+// the system tenant holds its name for another user, and is refused when the
+// invite's tenant does.
+func TestPIVActivator_TenantlessCertNameIsCheckedInBothTenants(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	free := newPIVTenantTest(t, newMockUserStorage())
+	if id, err := free.act.ActivateUser(ctx, "t1", free.token, pivTestTenantLeaf(t, free.ca, free.caKey, "")); err != nil || id != 1 {
+		t.Fatalf("ActivateUser = %d, %v; want user 1 activated", id, err)
+	}
+
+	users := newMockUserStorage()
+	taken := newPIVTenantTest(t, users)
+	other := &User{ID: 2, TenantID: "t1", Username: pivTestCertName, Email: "other@example.com", Lifecycle: LifecycleActive, Created: time.Now(), Updated: time.Now()}
+	if err := users.CreateUser(ctx, other); err != nil {
+		t.Fatalf("create other user: %v", err)
+	}
+	_, err := taken.act.ActivateUser(ctx, "t1", taken.token, pivTestTenantLeaf(t, taken.ca, taken.caKey, ""))
+	var nameErr *PIVCertNameTakenError
+	taken.assertRefusedUnspent(t, err, dberrors.ErrAlreadyExists, &nameErr)
+}
+
+// systemLookupFailingStorage fails username lookups in the system tenant
+// only.
+type systemLookupFailingStorage struct {
+	*mockUserStorage
+}
+
+func (s *systemLookupFailingStorage) GetUserByUsername(ctx context.Context, tenantID, username string) (*User, error) {
+	if tenantID == qrdbsdk.SystemTenantID {
+		return nil, errPIVTestUsernameLookup
+	}
+	return s.mockUserStorage.GetUserByUsername(ctx, tenantID, username)
+}
+
+// TestPIVActivator_TenantlessCertSystemLookupFailureRefuses proves that a
+// failed name check in the tenant the certificate logs in to refuses the
+// activation and leaves the invite unspent.
+func TestPIVActivator_TenantlessCertSystemLookupFailureRefuses(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rt := newPIVTenantTest(t, &systemLookupFailingStorage{newMockUserStorage()})
+
+	_, err := rt.act.ActivateUser(ctx, "t1", rt.token, pivTestTenantLeaf(t, rt.ca, rt.caKey, ""))
+	if !errors.Is(err, errPIVTestUsernameLookup) {
+		t.Fatalf("err = %v, want the username lookup failure", err)
+	}
+	rt.assertNotActivated(t)
+	rt.assertInviteUsed(t, false)
 }

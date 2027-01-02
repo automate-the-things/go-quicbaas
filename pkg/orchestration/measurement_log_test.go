@@ -186,14 +186,8 @@ func TestTPMAttestingRuntime_MeasurementLog(t *testing.T) {
 func TestVerifyMeasurementLog(t *testing.T) {
 	log := NewMeasurementLog()
 	for _, label := range []string{"a", "b", "c"} {
-		measurement, err := LaunchMeasurement(measuredTestSpec(label))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := log.record(MeasurementLogEntry{
-			ImageDigest: testDigest, TrustLabel: label, PCR: MeasurementPCRDefault,
-			Bank: DefaultMeasurementBank, Measurement: measurement,
-		}, func() ([]byte, error) { return make([]byte, sha256.Size), nil }, func() error { return nil }); err != nil {
+		spec := measuredTestSpec(label)
+		if _, err := log.record(launchEntry(t, spec, measuredTestPolicy(spec, "")), func() ([]byte, error) { return make([]byte, sha256.Size), nil }, func() error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -454,6 +448,93 @@ func TestReplayMeasurementLog_RefusesAlteredLaunchFields(t *testing.T) {
 			t.Fatalf("expected *MeasurementLogError, got %v", err)
 		}
 	})
+}
+
+// TestCheckLaunchEntry_RefusesAmbiguousFields: the measured record joins its
+// fields with a zero byte, so a digest in a second spelling, or a field that
+// holds a separator, would let one measurement stand for two launches. Every
+// entry here carries the measurement its own fields produce and a right
+// chain, so only the check of the field's form can refuse it.
+func TestCheckLaunchEntry_RefusesAmbiguousFields(t *testing.T) {
+	spec := measuredTestSpec("app")
+	valid := launchEntry(t, spec, measuredTestPolicy(spec, ""))
+	replay := func(e MeasurementLogEntry) error {
+		e.Measurement = launchMeasurementRecord(e.ImageDigest, e.ConfigDigest, e.PolicyDigest, e.TrustLabel)
+		_, err := ReplayMeasurementLog(chainMeasurementLog([]MeasurementLogEntry{valid, e}), MeasurementPCRDefault, DefaultMeasurementBank)
+		return err
+	}
+	refused := func(t *testing.T, e MeasurementLogEntry, field string) {
+		t.Helper()
+		var logErr *MeasurementLogError
+		if err := replay(e); !errors.As(err, &logErr) {
+			t.Fatalf("expected *MeasurementLogError, got %v", err)
+		}
+		if logErr.Sequence != 1 || !strings.Contains(logErr.Reason, field) {
+			t.Fatalf("refusal %q of entry %d must name %s of entry 1", logErr.Reason, logErr.Sequence, field)
+		}
+	}
+
+	hex64 := strings.Repeat("ab", sha256.Size)
+	digests := map[string]string{
+		"NoAlgorithm":          hex64,
+		"EmptyAlgorithm":       ":" + hex64,
+		"UnknownAlgorithm":     "sha1:" + strings.Repeat("ab", 20),
+		"UppercaseAlgorithm":   "SHA256:" + hex64,
+		"UppercaseHex":         "sha256:" + strings.ToUpper(hex64),
+		"OneUppercaseDigit":    "sha256:" + hex64[:63] + "B",
+		"NotHex":               "sha256:" + hex64[:63] + "g",
+		"NoHex":                "sha256:",
+		"TooShort":             "sha256:" + hex64[:63],
+		"TooLong":              "sha256:" + hex64 + "a",
+		"SHA384LengthOfSHA256": "sha384:" + hex64,
+		"SHA512LengthOfSHA384": "sha512:" + strings.Repeat("ab", 48),
+		"SHA256LengthOfSHA512": "sha256:" + strings.Repeat("ab", 64),
+		"LeadingSpace":         " sha256:" + hex64,
+		"TrailingNewline":      "sha256:" + hex64 + "\n",
+		"EmbeddedZeroByte":     "sha256:" + hex64[:63] + "\x00",
+		"SecondField":          "sha256:" + hex64 + "\x00sha256:" + hex64,
+	}
+	for name, digest := range digests {
+		t.Run("ImageDigest"+name, func(t *testing.T) {
+			e := valid
+			e.ImageDigest = digest
+			refused(t, e, "image_digest")
+		})
+		t.Run("ConfigDigest"+name, func(t *testing.T) {
+			e := valid
+			e.ConfigDigest = digest
+			refused(t, e, "config_digest")
+		})
+	}
+
+	for name, label := range map[string]string{
+		"ZeroByte": "app\x00", "Newline": "app\nother", "Tab": "\tapp", "Escape": "app\x1b[0m", "Delete": "app\x7f", "C1": "app\u0085",
+	} {
+		t.Run("TrustLabel"+name, func(t *testing.T) {
+			e := valid
+			e.TrustLabel = label
+			refused(t, e, "trust_label")
+		})
+	}
+
+	t.Run("StandsBeforeThePolicyDigest", func(t *testing.T) {
+		e := valid
+		e.PolicyDigest = "sha256:" + hex64
+		e.ImageDigest = "sha256:" + strings.ToUpper(hex64)
+		refused(t, e, "image_digest")
+	})
+
+	for name, digest := range map[string]string{
+		"SHA256": "sha256:" + hex64, "SHA384": "sha384:" + strings.Repeat("0f", 48), "SHA512": "sha512:" + strings.Repeat("9a", 64),
+	} {
+		t.Run("Accepts"+name, func(t *testing.T) {
+			e := valid
+			e.ImageDigest, e.ConfigDigest, e.TrustLabel = digest, digest, "équipe / app"
+			if err := replay(e); err != nil {
+				t.Fatalf("a canonical digest and a printable label must replay: %v", err)
+			}
+		})
+	}
 }
 
 // TestReplayMeasurementLog_RefusesANonZeroAnchor: a producer that drops a

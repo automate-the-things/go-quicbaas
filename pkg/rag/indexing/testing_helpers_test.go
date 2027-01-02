@@ -19,117 +19,49 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"testing"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/embedding"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/rag/watcher"
 )
 
-// --- In-memory KVStore for testing ---
+// --- KVStores for testing ---
 
-// memoryKVStore is a simple in-memory KVStore for unit tests.
-type memoryKVStore struct {
-	mu   sync.RWMutex
-	data map[string][]byte
-}
-
-func newMemoryKVStore() *memoryKVStore {
-	return &memoryKVStore{data: make(map[string][]byte)}
-}
-
-func (s *memoryKVStore) Put(_ context.Context, key string, value []byte) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	cp := make([]byte, len(value))
-	copy(cp, value)
-	s.data[key] = cp
-	return nil
-}
-
-func (s *memoryKVStore) Get(_ context.Context, key string) ([]byte, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	v, ok := s.data[key]
-	if !ok {
-		return nil, nil
+// newTestMetadataStore opens the file records of kv.
+func newTestMetadataStore(t *testing.T, kv qrdbsdk.KVStore) MetadataStore {
+	t.Helper()
+	store, err := NewMetadataStore(kv)
+	if err != nil {
+		t.Fatalf("NewMetadataStore: %v", err)
 	}
-	cp := make([]byte, len(v))
-	copy(cp, v)
-	return cp, nil
+	return store
 }
 
-func (s *memoryKVStore) Delete(_ context.Context, key string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.data, key)
-	return nil
-}
-
-func (s *memoryKVStore) Scan(_ context.Context, prefix string, fn func(key string, value []byte) error) error {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for k, v := range s.data {
-		if len(k) >= len(prefix) && k[:len(prefix)] == prefix {
-			if err := fn(k, v); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func (s *memoryKVStore) List(_ context.Context, prefix string) ([]string, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	var keys []string
-	for k := range s.data {
-		if len(k) >= len(prefix) && k[:len(prefix)] == prefix {
-			keys = append(keys, k)
-		}
-	}
-	return keys, nil
-}
-
-func (s *memoryKVStore) Exists(_ context.Context, key string) (bool, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	_, ok := s.data[key]
-	return ok, nil
-}
-
-// --- Failing KVStore for error path testing ---
-
-// failingKVStore returns errors on all operations.
+// failingKVStore registers indexes and fails every read and write.
 type failingKVStore struct {
+	*qrdbsdk.MemoryKVStore
 	err error
 }
 
 func newFailingKVStore(err error) *failingKVStore {
-	return &failingKVStore{err: err}
+	return &failingKVStore{MemoryKVStore: qrdbsdk.NewMemoryKVStore(), err: err}
 }
 
-func (s *failingKVStore) Put(_ context.Context, _ string, _ []byte) error {
-	return s.err
-}
+func (s *failingKVStore) Put(context.Context, string, []byte) error { return s.err }
 
-func (s *failingKVStore) Get(_ context.Context, _ string) ([]byte, error) {
-	return nil, s.err
-}
-
-func (s *failingKVStore) Delete(_ context.Context, _ string) error {
-	return s.err
-}
-
-func (s *failingKVStore) Scan(_ context.Context, _ string, _ func(key string, value []byte) error) error {
-	return s.err
-}
-
-func (s *failingKVStore) List(_ context.Context, _ string) ([]string, error) {
-	return nil, s.err
-}
-
-func (s *failingKVStore) Exists(_ context.Context, _ string) (bool, error) {
+func (s *failingKVStore) PutIfAbsent(context.Context, string, []byte) (bool, error) {
 	return false, s.err
+}
+
+func (s *failingKVStore) Get(context.Context, string) ([]byte, error) { return nil, s.err }
+
+func (s *failingKVStore) Delete(context.Context, string) error { return s.err }
+
+func (s *failingKVStore) QueryIndex(context.Context, string, []byte) ([][]byte, error) {
+	return nil, s.err
 }
 
 // --- Test embedding provider ---
@@ -197,8 +129,7 @@ func (p *failingEmbeddingProvider) Close() error    { return nil }
 // Compile-time interface checks.
 var _ embedding.Provider = (*testEmbeddingProvider)(nil)
 var _ embedding.Provider = (*failingEmbeddingProvider)(nil)
-var _ interfaces.KVStore = (*memoryKVStore)(nil)
-var _ interfaces.KVStore = (*failingKVStore)(nil)
+var _ qrdbsdk.AtomicKVStore = (*failingKVStore)(nil)
 
 // --- Test logger ---
 

@@ -88,8 +88,8 @@ The tenant is the one the request is authenticated for
 or move a job to a platform handler, `kms.grace_period` or `service-job`, and to
 trigger or update a job that uses one. The list of platform handlers is
 `pkg/scheduler/platform_handlers.go`; the engine runs them only for a
-system-owned job. `secrets.rotation` is not on that list: its handler itself
-refuses every job but the reserved system job.
+system-owned job. A tenant caller cannot pause, resume, cancel or delete a job
+of a reserved handler either, except to cancel its own `kms.grace_period` job.
 
 ## Handlers
 
@@ -112,6 +112,15 @@ A job whose handler is not registered, or is a platform handler on a tenant's jo
 is not retried: it becomes `failed` before a run starts, a recurring job too.
 
 Each run ends at the job's timeout (server default 30 seconds).
+
+A single-node engine finds abandoned runs itself. Its store is open in one
+process at a time, so a run recorded as `running` that the engine did not start
+was left by a process that ended without concluding it. The engine ends each
+such run as a failed run when it starts, and again on each tick until one pass
+has settled them all. It never ends a run it started itself this way, however
+long the run takes. A clustered engine does not do this: a job does not record
+which node holds its run, and its engine holds no lease that ends when the node
+dies.
 
 ## Runs interrupted by shutdown
 
@@ -376,7 +385,7 @@ An operator declares a placement spec that maps workload roles (`ci`,
 compares the spec against where work actually runs, reports drift, and records
 every move it decides as an actuation. A `ci` or `review` move needs no
 consent; an `agent` move raises a consent request and stays report-only until
-per-host custody exists. The server does not run the comparison on its own yet:
+per-host custody exists. The scheduler leader runs the comparison:
 see [placement, drift and actuation](../agent-fleet/placement.md),
 the [placement API](../agent-fleet/api.md#placement-specs) and
 [`quicbaas fleet placement`](../agent-fleet/cli.md#fleet-placement).

@@ -147,6 +147,34 @@ var sdlcBindingSchema = map[string]interface{}{
 				"test_paths": map[string]interface{}{"type": "array", "description": "The paths of the repository that hold its tests", "items": map[string]interface{}{"type": "string"}},
 			},
 		},
+		"autonomy": map[string]interface{}{
+			"type":        "string",
+			"enum":        []string{"review", "merge", "production"},
+			"description": "How far the pipeline takes a delivery without a person: review stops at the reviewed pull request, merge merges it, production merges it and then waits for a ruler to authorize the merged commit. Leave it out to merge as an untiered binding does. A bind replaces the whole record, so a bind without autonomy clears the tier.",
+		},
+		"telemetry": map[string]interface{}{
+			"type":        "object",
+			"description": "Where the project's agent sessions export their OpenTelemetry metrics and events. Leave it out to export nothing. A bind replaces the whole record, so a bind without telemetry stops the export.",
+			"properties": map[string]interface{}{
+				"endpoint": map[string]interface{}{"type": "string", "description": "The OTLP collector's base URL: https, without credentials, a query or a fragment"},
+				"protocol": map[string]interface{}{"type": "string", "enum": []string{"grpc", "http/protobuf", "http/json"}, "description": "The OTLP protocol; leave it out for http/protobuf"},
+			},
+		},
+		"managed_settings": map[string]interface{}{
+			"type":        "object",
+			"description": "What the project's agent sessions are never allowed to do. A bind replaces the whole record, so a bind without managed_settings clears the rules.",
+			"properties": map[string]interface{}{
+				"deny": map[string]interface{}{"type": "array", "description": "Claude Code permission rules, Tool or Tool(specifier); rules that together are too long to start a session with are refused", "items": map[string]interface{}{"type": "string"}},
+			},
+		},
+		"security_scan": map[string]interface{}{
+			"type":        "object",
+			"description": "The project's weekly security scan issue. Leave it out to file none. A bind replaces the whole record, so a bind without security_scan stops the scan.",
+			"properties": map[string]interface{}{
+				"weekly": map[string]interface{}{"type": "boolean", "description": "File the week's scan issue once per ISO week (UTC)"},
+				"labels": map[string]interface{}{"type": "array", "description": "Labels put on the scan issue; each must exist in the repository", "items": map[string]interface{}{"type": "string"}},
+			},
+		},
 	},
 }
 

@@ -9,9 +9,11 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/embedding"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // TestEmbeddingHandlerGenerateAndList drives the non-GetProviderInfo dispatch
@@ -79,6 +81,38 @@ func TestEmbeddingHandlerGenerateServerError(t *testing.T) {
 		&embedding.GenerateEmbeddingRequest{Text: "hi"})
 	if err == nil {
 		t.Fatal("expected error from server 500")
+	}
+}
+
+// TestEmbeddingHandlerRefusesMethodsWithoutARoute checks that the methods the
+// REST API has no route for are refused before a request is sent.
+func TestEmbeddingHandlerRefusesMethodsWithoutARoute(t *testing.T) {
+	var sent atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		sent.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+
+	tr := newTestTransport(t, server)
+	sent.Store(0) // count only the requests of the methods below
+
+	for _, service := range []string{"Embedding", "quicbaas.Embedding"} {
+		for _, method := range []string{"Search", "Upsert", "Delete", "Get"} {
+			t.Run(service+"/"+method, func(t *testing.T) {
+				resp, err := tr.Request(context.Background(), service, method, map[string]string{"id": "a"})
+				if !errors.IsUnimplemented(err) {
+					t.Errorf("error = %v, want an unimplemented error", err)
+				}
+				if resp != nil {
+					t.Errorf("response = %v, want none", resp)
+				}
+				if n := sent.Swap(0); n != 0 {
+					t.Errorf("requests sent = %d, want 0", n)
+				}
+			})
+		}
 	}
 }
 
