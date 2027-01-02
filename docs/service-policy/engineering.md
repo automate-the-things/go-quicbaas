@@ -289,7 +289,7 @@ written twice are refused.
 | Field | Value | Left out |
 |---|---|---|
 | `publishers` | `classes` (`ours`, `verified`, `outside`), `certificates` and `roots` (one PEM certificate per entry). A package passes by its class or its certificate; one that is not ours must also chain to a listed root | `ours` only |
-| `transparency` | `required` or `optional`: the transparency-log entry | `required` |
+| `transparency` | `required`, its only value: the release must be in the transparency log, and no document waives it | `required` |
 | `provenance` | `level`, 0 to 3; 0 admits a package without provenance | level 1 |
 | `sbom` | `required` or `optional` | `optional` |
 | `isolation` | The lowest class per publisher class: `container`, `vm` or `confidential-vm` | `container` |

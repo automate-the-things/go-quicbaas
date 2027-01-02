@@ -147,7 +147,8 @@ type Provider struct {
 }
 
 // Spec is a plugin admission document's spec. A field left out takes the
-// value of the built-in default, so {} is the built-in default.
+// value of the built-in default, so {} is the built-in default. Transparency
+// has one value, Required: no document waives the log proof.
 type Spec struct {
 	Publishers   *Publishers         `json:"publishers,omitempty"`
 	Transparency Requirement         `json:"transparency,omitempty"`
@@ -257,7 +258,7 @@ func (e Evaluator) decide(r rules, f Facts) (policy.Decision, error) {
 	if !r.admitsPublisher(class, f) {
 		return refuse("publisher: the package's publisher (class %s) is not allowed", class)
 	}
-	if r.logProof && !f.LogProof {
+	if !f.LogProof {
 		return refuse("transparency: the package has no proved log entry")
 	}
 	if f.ProvenanceLevel < r.provenance {
@@ -306,7 +307,6 @@ type rules struct {
 	classes      []Class
 	certificates [][]byte
 	roots        [][]byte
-	logProof     bool
 	provenance   int
 	sbom         bool
 	floors       map[Class]Isolation
@@ -318,7 +318,6 @@ type rules struct {
 func defaultRules() rules {
 	return rules{
 		classes:    []Class{ClassOurs},
-		logProof:   true,
 		provenance: 1,
 		floors:     defaultFloors(),
 		scopes:     []string{ScopeSystem, ScopeTenant},
@@ -405,10 +404,12 @@ func (s Spec) applyPublishers(r *rules) error {
 }
 
 func (s Spec) applyEvidence(r *rules) error {
-	var err error
-	if r.logProof, err = required("transparency", s.Transparency, r.logProof); err != nil {
-		return err
+	// The log proof is mandatory: the field states the rule and no value
+	// waives it.
+	if s.Transparency != "" && s.Transparency != Required {
+		return fmt.Errorf("transparency: %q is not %s, its only value", s.Transparency, Required)
 	}
+	var err error
 	if r.sbom, err = required("sbom", s.SBOM, r.sbom); err != nil {
 		return err
 	}

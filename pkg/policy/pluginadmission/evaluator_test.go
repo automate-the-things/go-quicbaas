@@ -151,7 +151,7 @@ func TestValidate_EachField(t *testing.T) {
 			`{"certificates":[` + quote(leaf) + `,` + quote(leaf) + `],"roots":[` + quote(root) + `]}`,
 			`{"classes":["verified"],"roots":[` + quote(root) + `,` + quote(root) + `]}`,
 		}},
-		{"transparency", []string{`"required"`, `"optional"`}, []string{`""`, `"no"`, `true`}},
+		{"transparency", []string{`"required"`}, []string{`"optional"`, `""`, `"no"`, `true`}},
 		{"provenance", []string{`{"level":0}`, `{"level":3}`}, []string{`{}`, `{"level":-1}`, `{"level":4}`, `{"level":"1"}`}},
 		{"sbom", []string{`"required"`, `"optional"`}, []string{`""`, `"maybe"`, `1`}},
 		{"isolation", []string{
@@ -414,7 +414,7 @@ func TestEvaluate_EachRequirement(t *testing.T) {
 		change     func(*Facts)
 		denied     string
 	}{
-		{"log proof lifted", `{"transparency":"optional"}`, func(f *Facts) { f.LogProof = false }, ""},
+		{"log proof missing", `{"transparency":"required"}`, func(f *Facts) { f.LogProof = false }, "transparency"},
 		{"provenance raised", `{"provenance":{"level":2}}`, func(*Facts) {}, "provenance"},
 		{"provenance reached", `{"provenance":{"level":2}}`, func(f *Facts) { f.ProvenanceLevel = 3 }, ""},
 		{"provenance lifted", `{"provenance":{"level":0}}`, func(f *Facts) { f.ProvenanceLevel = 0 }, ""},

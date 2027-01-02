@@ -175,7 +175,7 @@ launch. Admission is the operator's act. Each refusal is typed.
 | Field | Decides |
 |---|---|
 | publishers | Allowed publishers, by certificate or by class, and the roots their chains end in |
-| transparency | Whether the release must be in the transparency log (go-xkms `transparency-log`) |
+| transparency | Nothing to choose: the release must be in the transparency log (go-xkms `transparency-log`), and no document waives it |
 | provenance, SBOM | The provenance level and whether an SBOM is required |
 | isolation | The floor per publisher class (§6), raised only |
 | ceiling | The capabilities no grant may exceed |
