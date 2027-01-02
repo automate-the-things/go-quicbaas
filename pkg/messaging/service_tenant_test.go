@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -421,6 +422,79 @@ func TestHubSubscribe_ChannelOfAnotherTenantRefused(t *testing.T) {
 	require.NoError(t, hub.RegisterAndSubscribe(client, "plain-channel"), "a channel of no tenant is open to it")
 	require.NoError(t, hub.Broadcast(&Message{ID: "kept", Type: MessageTypeNotification, Channel: "orders", hubKey: own}))
 	assert.Equal(t, "kept", receiveMessage(t, client).ID)
+}
+
+// TestRestart_ForgetsChannels pins that the channels the hub dropped when the
+// service stopped are not found after it starts again.
+func TestRestart_ForgetsChannels(t *testing.T) {
+	ps := startTenantTestService(t)
+	ctx := tenantTestContext(testTenantA)
+	_, err := ps.CreateChannel(ctx, "orders", WithMaxHistory(7))
+	require.NoError(t, err)
+	require.NoError(t, ps.Stop(context.Background()))
+	require.NoError(t, ps.Start(context.Background()))
+
+	_, err = ps.GetChannel(ctx, "orders")
+	assert.True(t, IsChannelNotFound(err), "GetChannel: got %v", err)
+	_, err = ps.GetDedupStats(ctx, "orders")
+	assert.True(t, IsChannelNotFound(err), "GetDedupStats: got %v", err)
+	_, err = ps.Publish(ctx, "orders", "x")
+	assert.True(t, IsChannelNotFound(err), "Publish: got %v", err)
+}
+
+// TestGetChannel_HubDecidesExistence pins that metadata the service still holds
+// does not stand in for a channel the hub no longer has.
+func TestGetChannel_HubDecidesExistence(t *testing.T) {
+	ps := startTenantTestService(t)
+	ctx := tenantTestContext(testTenantA)
+	_, err := ps.CreateChannel(ctx, "orders")
+	require.NoError(t, err)
+	require.NoError(t, ps.GetHub().DeleteChannel(tenantKey{tenant: testTenantA, name: "orders"}.hubKey()))
+
+	_, err = ps.GetChannel(ctx, "orders")
+	assert.True(t, IsChannelNotFound(err), "got %v", err)
+}
+
+// TestChannel_ReturnedValueIsACopy pins that a caller that changes the channel
+// it was given changes nothing the service keeps.
+func TestChannel_ReturnedValueIsACopy(t *testing.T) {
+	ps := startTenantTestService(t)
+	ctx := tenantTestContext(testTenantA)
+	created, err := ps.CreateChannel(ctx, "created")
+	require.NoError(t, err)
+	created.Codec = "changed"
+	mustSubscribe(ctx, t, ps, "subscribed")
+
+	for _, name := range []string{"created", "subscribed"} {
+		for range 3 {
+			channel, err := ps.GetChannel(ctx, name)
+			require.NoError(t, err)
+			assert.NotEqual(t, "changed", channel.Codec, name)
+			channel.Codec = "changed"
+		}
+	}
+}
+
+// TestGetDedupStats_ConcurrentCalls is for the race detector: the counts of a
+// channel are not written into a value that another call reads.
+func TestGetDedupStats_ConcurrentCalls(t *testing.T) {
+	ps := startTenantTestService(t)
+	ctx := tenantTestContext(testTenantA)
+	_, err := ps.CreateChannel(ctx, "orders")
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				_, err := ps.GetDedupStats(ctx, "orders")
+				assert.NoError(t, err)
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 // TestHubChannel_OwnerIsNotExported pins that a holder of a hub channel has no
