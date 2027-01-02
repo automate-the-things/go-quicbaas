@@ -154,6 +154,25 @@ func TestNodeModuleClusterConfigIsAccepted(t *testing.T) {
 // of the node come back in either order. Every root of the node-package tests
 // that publishes module.node.ports through a docker_container ignores that
 // order and is replaced through a terraform_data that holds the module's ports.
+// TestNodeModuleClusterRules: the node module keeps the rules that only a plan
+// applies, so that losing one fails here, where no tofu is needed. A node of
+// more than one member has a Raft listener, whose certificate the other
+// members pin; a node of one has none, and nothing to join.
+func TestNodeModuleClusterRules(t *testing.T) {
+	dir := filepath.Join(repoRoot, "deployments", "opentofu", "modules", "node")
+	blockRe := regexp.MustCompile(`(?m)^(?:variable|output)\s+"(\w+)"\s*\{`)
+	for _, rule := range []struct{ file, block, want string }{
+		{"variables.tf", "raft_tls_certificate_path", `condition = length(var.members) <= 1 || var.raft_tls_certificate_path != null error_message =`},
+	} {
+		t.Run(rule.block, func(t *testing.T) {
+			blocks := tfBlocks(tfWithoutComments(readFile(t, filepath.Join(dir, rule.file))), blockRe)
+			if got := strings.Join(strings.Fields(blocks[rule.block]), " "); !strings.Contains(got, rule.want) {
+				t.Errorf("%s: %q does not hold %q", rule.file, rule.block, rule.want)
+			}
+		})
+	}
+}
+
 func TestNodeModuleDockerRootsIgnorePortOrder(t *testing.T) {
 	dir := filepath.Join(repoRoot, "test", "integration", "node-package", "testdata")
 	containerRe := regexp.MustCompile(`(?m)^resource\s+"docker_container"\s+"(\w+)"\s*\{`)

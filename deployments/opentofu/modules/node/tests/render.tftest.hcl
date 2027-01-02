@@ -206,9 +206,31 @@ run "refuses_a_node_number_missing_from_the_members" {
       "2" = "spki:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
       "3" = "spki:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
     }
+    raft_tls_certificate_path = "/etc/quicbaas/raft/node.crt"
+    raft_tls_private_key_path = "/etc/quicbaas/raft/node.key"
+    raft_tls_ca_path          = "/etc/quicbaas/raft/ca.crt"
   }
 
   expect_failures = [var.node_id]
+}
+
+run "refuses_a_cluster_without_raft_files" {
+  command = plan
+
+  variables {
+    node_id       = 1
+    deployment_id = 42
+    members = {
+      "1" = "node-1:63001"
+      "2" = "node-2:63001"
+    }
+    member_identities = {
+      "1" = "spki:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      "2" = "spki:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+    }
+  }
+
+  expect_failures = [var.raft_tls_certificate_path]
 }
 
 run "refuses_a_raft_certificate_without_its_key" {
@@ -235,7 +257,10 @@ run "refuses_members_without_their_identities" {
       "1" = "node-1:63001"
       "2" = "node-2:63001"
     }
-    member_identities = { "1" = "spki:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1" }
+    member_identities         = { "1" = "spki:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1" }
+    raft_tls_certificate_path = "/etc/quicbaas/raft/node.crt"
+    raft_tls_private_key_path = "/etc/quicbaas/raft/node.key"
+    raft_tls_ca_path          = "/etc/quicbaas/raft/ca.crt"
   }
 
   expect_failures = [var.member_identities]
