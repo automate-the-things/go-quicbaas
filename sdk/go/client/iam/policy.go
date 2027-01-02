@@ -168,6 +168,29 @@ type Rule struct {
 
 	// Priority determines rule evaluation order within the policy.
 	Priority int `json:"priority,omitempty"`
+
+	// When lists the conditions that must all hold for the rule to apply.
+	When []RuleCondition `json:"when,omitempty"`
+
+	// Unless lists the conditions that keep the rule from applying.
+	Unless []RuleCondition `json:"unless,omitempty"`
+}
+
+// RuleCondition is one when or unless condition of a rule, in the shape the
+// policy document gives it. The server enforces flat expressions only: it
+// refuses a condition that nests And, Or or Not, and one that sets nothing.
+type RuleCondition struct {
+	// Expression is a CEL expression, e.g. "subject.dept == 'eng'".
+	Expression string `json:"expression,omitempty" yaml:"expression,omitempty"`
+
+	// And lists conditions that must all hold.
+	And []RuleCondition `json:"and,omitempty" yaml:"and,omitempty"`
+
+	// Or lists conditions of which one must hold.
+	Or []RuleCondition `json:"or,omitempty" yaml:"or,omitempty"`
+
+	// Not is a condition that must not hold.
+	Not *RuleCondition `json:"not,omitempty" yaml:"not,omitempty"`
 }
 
 // Effect represents the outcome of a policy or rule evaluation.
@@ -1031,9 +1054,38 @@ func convertServerRulesToSDK(rulesRaw []interface{}) []Rule {
 				}
 			}
 		}
+		if v, ok := ruleMap["priority"].(float64); ok {
+			rule.Priority = int(v)
+		}
+		rule.When = convertServerConditionsToSDK(ruleMap["when"])
+		rule.Unless = convertServerConditionsToSDK(ruleMap["unless"])
 		rules = append(rules, rule)
 	}
 	return rules
+}
+
+// convertServerConditionsToSDK converts a server rule's when or unless list.
+// An entry that is not an object becomes an empty condition, so the rule
+// still reads as conditional.
+func convertServerConditionsToSDK(raw interface{}) []RuleCondition {
+	items, _ := raw.([]interface{})
+	if len(items) == 0 {
+		return nil
+	}
+	conditions := make([]RuleCondition, 0, len(items))
+	for _, item := range items {
+		m, _ := item.(map[string]interface{})
+		c := RuleCondition{
+			And: convertServerConditionsToSDK(m["and"]),
+			Or:  convertServerConditionsToSDK(m["or"]),
+		}
+		c.Expression, _ = m["expression"].(string)
+		if not, ok := m["not"].(map[string]interface{}); ok {
+			c.Not = &convertServerConditionsToSDK([]interface{}{not})[0]
+		}
+		conditions = append(conditions, c)
+	}
+	return conditions
 }
 
 // Internal request/response types for transport
@@ -1554,8 +1606,7 @@ func validateCreatePolicyRequest(tenantID string, req *CreatePolicyRequest) erro
 	if req.Name == "" {
 		return errors.NewInvalidInput("iam.Policy.Create", "policy name is required")
 	}
-	// gRPC and MCP carry the rules inside SpecYAML and refuse structured
-	// rules on create, so a create needs rules in either place.
+	// A create carries its rules in Rules or inside SpecYAML.
 	if len(req.Rules) == 0 && len(req.SpecYAML) == 0 {
 		return errors.NewInvalidInput("iam.Policy.Create", "at least one rule or spec_yaml is required")
 	}

@@ -19,12 +19,123 @@ package iam_test
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
+
+// TestCLIPolicyRulesAndConditionsReadBackWhole writes policies with
+// structured rules and conditions over gRPC, reads one back whole with the
+// CLI on every transport the CLI has, and walks a policy list of more than
+// one page to its end by the total.
+//
+// The policies are the system tenant's: a policy create takes tenants:create,
+// which only the system tenant holds, and gRPC gives it no lift into another
+// tenant. Each rule names a resource prefix of this test alone.
+//
+// Two of the six transports are skipped, because the CLI has no selector for
+// them: MCP (covered by TestPolicyCreate_AcceptsStructuredRules in
+// pkg/api/mcp and TestIAMHandler_PolicyCreate_SendsRulesInTheServersShape in
+// the SDK) and embedded (covered by TestHandleIAMPolicy_StructuredRuleConditions
+// in the SDK). getAllProtocolConfigs returns REST, gRPC, QUIC and Unix.
+func TestCLIPolicyRulesAndConditionsReadBackWhole(t *testing.T) {
+	cluster := setupTestCluster(t)
+	defer cluster.Close()
+	client := iampb.NewIAMServiceClient(cluster.grpcConn)
+	admin := cluster.asSystemAdmin()
+
+	const (
+		tenantID    = iam.SystemTenantID
+		policyCount = 5
+		pageSize    = 2
+	)
+	prefix := fmt.Sprintf("rules-whole-%d", time.Now().UnixNano())
+	names := make([]string, 0, policyCount)
+	for i := range policyCount {
+		name := fmt.Sprintf("%s-%d", prefix, i)
+		_, err := client.CreatePolicy(bearerContext(t, admin), &iampb.CreatePolicyRequest{
+			TenantId: tenantID,
+			Name:     name,
+			Rules: []*iampb.PolicyRule{
+				{
+					Name: "eng-read", Effect: "allow", Priority: 7,
+					Actions: []string{"read", "list"}, Resources: []string{prefix + "/docs/**"},
+					When: []*iampb.PolicyCondition{
+						{Expression: "subject.attributes.department == 'engineering'"},
+						{Expression: "subject.attributes.level > 2"},
+					},
+					Unless: []*iampb.PolicyCondition{{Expression: "subject.attributes.suspended == true"}},
+				},
+				{
+					Name: "no-delete", Effect: "deny", Priority: 9,
+					Actions: []string{"delete"}, Resources: []string{prefix + "/**"},
+				},
+			},
+		})
+		require.NoError(t, err, "create %s over gRPC", name)
+		names = append(names, name)
+		t.Cleanup(func() {
+			assert.NoError(t, admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, name)))
+		})
+	}
+
+	want := []iamsdk.Rule{
+		{
+			Name: "eng-read", Effect: iamsdk.EffectAllow, Priority: 7,
+			Actions:   []iamsdk.ActionMatcher{{Pattern: "read"}, {Pattern: "list"}},
+			Resources: []iamsdk.ResourceMatcher{{Pattern: prefix + "/docs/**"}},
+			When: []iamsdk.RuleCondition{
+				{Expression: "subject.attributes.department == 'engineering'"},
+				{Expression: "subject.attributes.level > 2"},
+			},
+			Unless: []iamsdk.RuleCondition{{Expression: "subject.attributes.suspended == true"}},
+		},
+		{
+			Name: "no-delete", Effect: iamsdk.EffectDeny, Priority: 9,
+			Actions:   []iamsdk.ActionMatcher{{Pattern: "delete"}},
+			Resources: []iamsdk.ResourceMatcher{{Pattern: prefix + "/**"}},
+		},
+	}
+	for _, proto := range getAllProtocolConfigs() {
+		t.Run(proto.name, func(t *testing.T) {
+			cli := newIAMCLITestContext(t, proto.name, proto.address, tenantID)
+			out, err := cli.run("iam", "policy", "get", names[0], "--tenant", tenantID)
+			require.NoError(t, err, "policy get via %s", proto.name)
+			var got iamsdk.Policy
+			require.NoError(t, cli.unmarshalJSON(out, &got), "policy get via %s should print JSON", proto.name)
+			assert.Equal(t, names[0], got.Name)
+			assert.Equal(t, want, got.Rules, "the rules read back via %s", proto.name)
+		})
+	}
+
+	t.Run("list by total", func(t *testing.T) {
+		seen := make(map[string]int)
+		total := int32(policyCount)
+		for offset := int32(0); offset < total; {
+			page, err := client.ListPolicies(bearerContext(t, admin), &iampb.ListPoliciesRequest{
+				TenantId: tenantID, Limit: pageSize, Offset: offset,
+			})
+			require.NoError(t, err, "list from %d", offset)
+			total = page.GetTotal()
+			require.GreaterOrEqual(t, total, int32(policyCount), "the total counts every page, not one")
+			require.NotEmpty(t, page.GetPolicies(), "the page at %d of %d is empty", offset, total)
+			require.LessOrEqual(t, len(page.GetPolicies()), pageSize)
+			for _, policy := range page.GetPolicies() {
+				seen[policy.GetName()]++
+			}
+			offset += int32(len(page.GetPolicies()))
+		}
+		assert.Len(t, seen, int(total), "the walk lists each policy once")
+		for _, name := range names {
+			assert.Equal(t, 1, seen[name], "%s in the walk", name)
+		}
+	})
+}
 
 // TestPolicyCRUD tests complete policy lifecycle.
 func TestPolicyCRUD(t *testing.T) {

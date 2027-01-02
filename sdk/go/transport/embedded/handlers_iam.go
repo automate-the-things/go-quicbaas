@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -1021,9 +1022,9 @@ func trimIAMListPage[T any](pg iamListPage, items []T) ([]T, iamsdk.PaginationIn
 
 // sdkPolicyFromInternal converts the internal iam.Policy (apiVersion + spec
 // shape) to the SDK Policy DTO. SpecYAML is the complete stored policy, as
-// gRPC returns it: rule conditions (when, unless), variables and subjects
-// are only there, because the SDK Rule has no field for them. Rules is a
-// summary of the rules for callers that render them. A record that failed
+// gRPC returns it: variables and subjects are only there, because the SDK
+// Rule has no field for them. Rules is a summary of the rules, with their
+// when and unless conditions, for callers that render them. A record that failed
 // to load is marshalled too, so its stored form stays readable.
 func sdkPolicyFromInternal(p *iam.Policy) (iamsdk.Policy, error) {
 	specYAML, err := yaml.Marshal(p)
@@ -1199,10 +1200,11 @@ func checkNoUntranslatableFields(req *iamsdk.CreatePolicyRequest) error {
 
 // untranslatableRuleField names the first rule field the engine's policy
 // cannot store, or returns "" when every rule translates. iamRulesFromSDK
-// keeps only a rule's name, effect, action patterns and resource patterns,
-// so any other field would be dropped silently: a dropped Negate would turn
-// "every action except X" into "X". REST, gRPC and MCP refuse the same
-// fields.
+// keeps only a rule's name, effect, priority, action patterns, resource
+// patterns and when and unless conditions, so any other field would be
+// dropped silently: a dropped Negate would turn "every action except X" into
+// "X". A nested condition and one that sets nothing are refused too. REST, gRPC and MCP
+// refuse the same fields.
 func untranslatableRuleField(rules []iamsdk.Rule) string {
 	for i, r := range rules {
 		prefix := "rules[" + strconv.Itoa(i) + "]."
@@ -1232,13 +1234,41 @@ func untranslatableRuleField(rules []iamsdk.Rule) string {
 				return at + "attributes"
 			}
 		}
+		if field := untranslatableCondition(prefix+"when", r.When); field != "" {
+			return field
+		}
+		if field := untranslatableCondition(prefix+"unless", r.Unless); field != "" {
+			return field
+		}
+	}
+	return ""
+}
+
+// untranslatableCondition names the first condition of list the engine cannot
+// store, or returns "": one that nests And, Or or Not, which the engine
+// refuses too, or one that sets nothing. It never follows a nested condition:
+// a caller passes Go values, so one may point back to itself.
+func untranslatableCondition(list string, conditions []iamsdk.RuleCondition) string {
+	for i, c := range conditions {
+		at := list + "[" + strconv.Itoa(i) + "]"
+		switch {
+		case len(c.And) > 0:
+			return at + ".and"
+		case len(c.Or) > 0:
+			return at + ".or"
+		case c.Not != nil:
+			return at + ".not"
+		case strings.TrimSpace(c.Expression) == "":
+			return at
+		}
 	}
 	return ""
 }
 
 // sdkRulesFromInternal maps the engine's stored rules to the SDK model, as
-// the REST, gRPC and MCP transports read them back: name, effect, priority
-// and the action and resource patterns. It returns nil for no rules.
+// the REST, gRPC and MCP transports read them back: name, effect, priority,
+// the action and resource patterns and the when and unless conditions. It
+// returns nil for no rules.
 func sdkRulesFromInternal(rules []iam.Rule) []iamsdk.Rule {
 	if len(rules) == 0 {
 		return nil
@@ -1255,7 +1285,42 @@ func sdkRulesFromInternal(rules []iam.Rule) []iamsdk.Rule {
 		for _, res := range r.Resources {
 			rule.Resources = append(rule.Resources, iamsdk.ResourceMatcher{Pattern: res})
 		}
+		rule.When = sdkConditionsFromInternal(r.When)
+		rule.Unless = sdkConditionsFromInternal(r.Unless)
 		out = append(out, rule)
+	}
+	return out
+}
+
+// sdkConditionsFromInternal maps a stored rule's conditions to the SDK model.
+func sdkConditionsFromInternal(conditions []iam.Condition) []iamsdk.RuleCondition {
+	if len(conditions) == 0 {
+		return nil
+	}
+	out := make([]iamsdk.RuleCondition, 0, len(conditions))
+	for _, c := range conditions {
+		sdk := iamsdk.RuleCondition{
+			Expression: c.Expression,
+			And:        sdkConditionsFromInternal(c.And),
+			Or:         sdkConditionsFromInternal(c.Or),
+		}
+		if c.Not != nil {
+			sdk.Not = &sdkConditionsFromInternal([]iam.Condition{*c.Not})[0]
+		}
+		out = append(out, sdk)
+	}
+	return out
+}
+
+// iamConditionsFromSDK copies the expressions of an SDK rule's conditions into
+// the engine's. untranslatableRuleField has already refused a nested condition.
+func iamConditionsFromSDK(conditions []iamsdk.RuleCondition) []iam.Condition {
+	if len(conditions) == 0 {
+		return nil
+	}
+	out := make([]iam.Condition, 0, len(conditions))
+	for _, c := range conditions {
+		out = append(out, iam.Condition{Expression: c.Expression})
 	}
 	return out
 }
@@ -1290,6 +1355,8 @@ func iamRulesFromSDK(sdkRules []iamsdk.Rule) []iam.Rule {
 			Priority:  r.Priority,
 			Actions:   actions,
 			Resources: resources,
+			When:      iamConditionsFromSDK(r.When),
+			Unless:    iamConditionsFromSDK(r.Unless),
 		})
 	}
 	return rules

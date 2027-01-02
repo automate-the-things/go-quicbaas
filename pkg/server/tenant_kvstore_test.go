@@ -18,6 +18,9 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
+	"sort"
 	"testing"
 
 	qrdbkvstore "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -25,6 +28,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -718,5 +722,243 @@ func TestTenantRoutingKVStore_OrchestrationTenantOverridesClearedIAMTenant(t *te
 	if _, err := shared.Get(context.Background(), key); err == nil {
 		t.Fatal("a cleared IAM tenant reached the shared store despite an orchestration tenant; " +
 			"the fall-through changed and iam.tokenValueIndexContext must be revisited")
+	}
+}
+
+// shufflingKVStore hands its pairs back in an order that is not sorted and
+// changes with each call, as the engine store does when it ranges over a Go
+// map. Scan passes every value through one buffer it overwrites after the
+// callback returns, as a store that reuses its read buffer does. scanErr, when
+// set, is returned by Scan before any callback runs.
+type shufflingKVStore struct {
+	interfaces.KVStore
+	calls   int
+	scanErr error
+}
+
+func newShufflingKVStore() *shufflingKVStore {
+	return &shufflingKVStore{KVStore: kvstore.NewMemory()}
+}
+
+// shuffledKeys returns the keys under prefix in descending order rotated by
+// the call count: for three keys or more no call yields the sorted order, and
+// consecutive calls yield different orders.
+func (s *shufflingKVStore) shuffledKeys(ctx context.Context, prefix string) ([]string, error) {
+	keys, err := s.KVStore.List(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(keys)))
+	s.calls++
+	if n := len(keys); n > 0 {
+		r := s.calls % n
+		keys = append(keys[r:], keys[:r]...)
+	}
+	return keys, nil
+}
+
+func (s *shufflingKVStore) List(ctx context.Context, prefix string) ([]string, error) {
+	return s.shuffledKeys(ctx, prefix)
+}
+
+func (s *shufflingKVStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
+	if s.scanErr != nil {
+		return s.scanErr
+	}
+	keys, err := s.shuffledKeys(ctx, prefix)
+	if err != nil {
+		return err
+	}
+	buf := make([]byte, 0, 64)
+	for _, k := range keys {
+		v, err := s.KVStore.Get(ctx, k)
+		if err != nil {
+			return err
+		}
+		buf = append(buf[:0], v...)
+		if err := fn(k, buf); err != nil {
+			return err
+		}
+		for i := range buf {
+			buf[i] = 'X'
+		}
+	}
+	return nil
+}
+
+func newShufflingRoutingStore(t *testing.T, keys ...string) (*tenantRoutingKVStore, *shufflingKVStore, context.Context) {
+	t.Helper()
+	inner := newShufflingKVStore()
+	kv := newTenantRoutingKVStore(newFakeStoreResolver(inner))
+	ctx := tenantctx.WithTenant(context.Background(), qrdbtenant.SystemTenantID)
+	for _, k := range keys {
+		if err := inner.Put(ctx, k, []byte("value-of-"+k)); err != nil {
+			t.Fatalf("Put(%q): %v", k, err)
+		}
+	}
+	return kv, inner, ctx
+}
+
+var orderTestKeys = []string{"__iam:a", "__iam:b", "__iam:c", "__iam:d", "__iam:e"}
+
+// Scan through the routing store calls back in key order, whatever order the
+// resolved store hands the pairs back in, on every call.
+func TestTenantRoutingKVStore_ScanInKeyOrder(t *testing.T) {
+	kv, _, ctx := newShufflingRoutingStore(t, orderTestKeys...)
+	for call := 0; call < 4; call++ {
+		var got []string
+		if err := kv.Scan(ctx, "__iam:", func(k string, _ []byte) error {
+			got = append(got, k)
+			return nil
+		}); err != nil {
+			t.Fatalf("Scan call %d: %v", call, err)
+		}
+		if !slices.Equal(got, orderTestKeys) {
+			t.Fatalf("Scan call %d visited %v, want %v", call, got, orderTestKeys)
+		}
+	}
+}
+
+// A value the callback keeps stays intact when the store overwrites its
+// buffer after the callback.
+func TestTenantRoutingKVStore_ScanValueSurvivesBufferReuse(t *testing.T) {
+	kv, _, ctx := newShufflingRoutingStore(t, orderTestKeys...)
+	kept := make(map[string][]byte)
+	if err := kv.Scan(ctx, "__iam:", func(k string, v []byte) error {
+		kept[k] = v
+		return nil
+	}); err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	for _, k := range orderTestKeys {
+		if want := "value-of-" + k; string(kept[k]) != want {
+			t.Fatalf("value of %q = %q after the scan, want %q", k, kept[k], want)
+		}
+	}
+}
+
+// An error of the callback ends the walk at that key and comes back unchanged.
+func TestTenantRoutingKVStore_ScanCallbackErrorStops(t *testing.T) {
+	kv, _, ctx := newShufflingRoutingStore(t, orderTestKeys...)
+	stop := errors.New("stop here")
+	var got []string
+	err := kv.Scan(ctx, "__iam:", func(k string, _ []byte) error {
+		got = append(got, k)
+		if k == "__iam:c" {
+			return stop
+		}
+		return nil
+	})
+	if !errors.Is(err, stop) {
+		t.Fatalf("Scan err = %v, want the callback's error", err)
+	}
+	if want := orderTestKeys[:3]; !slices.Equal(got, want) {
+		t.Fatalf("Scan visited %v, want %v", got, want)
+	}
+}
+
+// A context the callback cancels ends the walk before the next key, and the
+// scan reports the cancellation instead of success.
+func TestTenantRoutingKVStore_ScanStopsWhenContextCancelled(t *testing.T) {
+	kv, _, ctx := newShufflingRoutingStore(t, orderTestKeys[:2]...)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var got []string
+	err := kv.Scan(ctx, "__iam:", func(k string, _ []byte) error {
+		got = append(got, k)
+		cancel()
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("Scan err = %v, want context.Canceled", err)
+	}
+	if want := orderTestKeys[:1]; !slices.Equal(got, want) {
+		t.Errorf("Scan visited %v, want %v", got, want)
+	}
+}
+
+// An error of the store comes back and the callback is never called.
+func TestTenantRoutingKVStore_ScanStoreErrorBeforeCallback(t *testing.T) {
+	kv, inner, ctx := newShufflingRoutingStore(t, orderTestKeys...)
+	inner.scanErr = errors.New("store failed")
+	called := false
+	err := kv.Scan(ctx, "__iam:", func(string, []byte) error {
+		called = true
+		return nil
+	})
+	if !errors.Is(err, inner.scanErr) {
+		t.Fatalf("Scan err = %v, want the store's error", err)
+	}
+	if called {
+		t.Fatal("Scan called back although the store failed")
+	}
+}
+
+// List through the routing store returns the keys sorted.
+func TestTenantRoutingKVStore_ListSorted(t *testing.T) {
+	kv, _, ctx := newShufflingRoutingStore(t, orderTestKeys...)
+	for call := 0; call < 4; call++ {
+		got, err := kv.List(ctx, "__iam:")
+		if err != nil {
+			t.Fatalf("List call %d: %v", call, err)
+		}
+		if !slices.Equal(got, orderTestKeys) {
+			t.Fatalf("List call %d = %v, want %v", call, got, orderTestKeys)
+		}
+	}
+}
+
+// A walk by offset over the policy list of the routing store gives each
+// policy exactly once, although the resolved store hands the pairs back in
+// another order on each call.
+func TestTenantRoutingKVStore_PolicyWalkByOffsetGivesEachOnce(t *testing.T) {
+	kv, _, ctx := newShufflingRoutingStore(t)
+	storage := iam.NewBackendStorage(kv)
+	const tenantID = "t-walk"
+	var want []string
+	for i := 1; i <= 7; i++ {
+		name := fmt.Sprintf("walk-%d", i)
+		want = append(want, name)
+		policy := &iam.Policy{
+			APIVersion: "iam.quicbaas.io/v1",
+			Kind:       "Policy",
+			Metadata:   iam.PolicyMetadata{Name: name, Tenant: tenantID},
+			Spec: iam.PolicySpec{
+				Subjects: iam.SubjectSelector{Authenticated: true},
+				Rules: []iam.Rule{{
+					Name:      "read",
+					Effect:    iam.EffectAllow,
+					Actions:   []string{"read"},
+					Resources: []string{"docs/*"},
+				}},
+			},
+		}
+		if err := storage.CreatePolicy(ctx, tenantID, policy); err != nil {
+			t.Fatalf("CreatePolicy(%s): %v", name, err)
+		}
+	}
+
+	seen := make(map[string]int)
+	var got []string
+	for offset := 0; ; offset += 2 {
+		page, err := storage.ListPolicies(ctx, tenantID, iam.ListOptions{Offset: offset, Limit: 2})
+		if err != nil {
+			t.Fatalf("ListPolicies(offset %d): %v", offset, err)
+		}
+		if len(page) == 0 {
+			break
+		}
+		for _, p := range page {
+			seen[p.Metadata.Name]++
+			got = append(got, p.Metadata.Name)
+		}
+	}
+	for _, name := range want {
+		if seen[name] != 1 {
+			t.Fatalf("walk by offset gave %v; %s seen %d times, want once each of %v", got, name, seen[name], want)
+		}
+	}
+	if len(got) != len(want) {
+		t.Fatalf("walk by offset gave %d entries %v, want %d", len(got), got, len(want))
 	}
 }

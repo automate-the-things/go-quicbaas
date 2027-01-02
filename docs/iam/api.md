@@ -750,6 +750,46 @@ Over gRPC, the same operations are `IAMService` `CreatePolicy`, `GetPolicy`,
 `UpdatePolicy`, `DeletePolicy`, `ListPolicies`, `ValidatePolicy` and
 `TestPolicy` (`api/proto/iam/iam.proto`).
 
+A create takes the policy's rules in one of two ways: as a YAML document in
+`spec_yaml` (every transport), or as structured rules. Structured rules are
+`spec.rules` of a full policy document over REST and MCP, `rules` of
+`CreatePolicyRequest` over gRPC, and `rules` beside `name` in the body of the
+MCP tool:
+
+```json
+{
+  "name": "engineering-docs",
+  "rules": [
+    {
+      "name": "eng-read",
+      "effect": "allow",
+      "priority": 7,
+      "actions": ["read"],
+      "resources": ["docs/**"],
+      "when": [{"expression": "subject.attributes.department == 'engineering'"}],
+      "unless": [{"expression": "subject.attributes.suspended == true"}]
+    }
+  ]
+}
+```
+
+`when` lists the conditions that must all hold, `unless` the conditions that
+keep the rule from applying. A rule without its condition permits more than its
+author wrote, so on gRPC, MCP and embedded a structured rule whose condition
+cannot be stored is refused, and nothing is stored: a nested `and`, `or` or
+`not`, and a condition with no expression. Over MCP a key the server does not
+know is refused too, by name, in a structured rule and at every level of a full
+document; the Go SDK refuses an unknown key of a structured rule before it sends
+the request. A `priority` beside `name` over MCP must be a whole number; absent
+it is 0. Reads return the rules and their conditions whole on
+every transport; over gRPC they are in the policy's `spec_yaml`. `rules` over
+gRPC and beside `name` over MCP carry no subject selector: a policy that names
+its `subjects` is sent as a document.
+
+A stored policy is always in force. `enabled` in the gRPC create and in the MCP
+body, a full document included, has presence: absent and `true` store the policy, and an explicit `false`
+is refused, because the policy would be in force all the same.
+
 Over REST, creating a policy whose name already exists in the tenant answers
 `409` with the `conflict` error body.
 
@@ -761,11 +801,13 @@ Write responses are what the store holds after the write, not the request:
 - **Update** (REST `PUT /policies/{policy_name}`, gRPC `UpdatePolicy`, MCP
   `quicbaas_iam_policy_update`): the response is the stored policy, read
   back after the write. The request's policy name selects the target. Over
-  gRPC, the stored spec is replaced only when `spec_yaml` is given.
+  gRPC, the stored spec is replaced only when `spec_yaml` is given, and
+  the stored rules alone when `rules` is given instead.
 
 The requested policy name and a document's `metadata.name` must agree
 (`iam.CheckPolicyName`; a document that declares no name takes the requested
-one). On every transport (REST, gRPC, MCP; Create also on embedded):
+one). On every transport (REST, gRPC, MCP; Create and Validate also on
+embedded):
 
 - **Create** in SDK format (`{name, spec_yaml, ...}`) stores the policy under
   the body's `name`. A `spec_yaml` document naming a different policy is
@@ -778,7 +820,8 @@ one). On every transport (REST, gRPC, MCP; Create also on embedded):
   `errors`. Over MCP, with no top-level `name`, the SDK body's `name` is
   checked, so Validate predicts what Create would do with the same body.
 
-The embedded transport serves no policy Update or Validate verb.
+An Update over the embedded transport stores the document under the requested
+name instead, whatever name the document declares.
 
 A policy document (`pkg/iam/types.go` `Policy`):
 

@@ -16,6 +16,7 @@ package grpc
 import (
 	"context"
 	stderrors "errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -1364,6 +1365,11 @@ func (s *IAMServer) CreatePolicy(ctx context.Context, req *iampb.CreatePolicyReq
 	if len(req.SpecYaml) == 0 && len(req.Rules) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "spec_yaml or rules is required")
 	}
+	// The engine stores no enabled flag: every stored policy is in force. A
+	// policy asked to be off is refused rather than put in force.
+	if req.Enabled != nil && !req.GetEnabled() {
+		return nil, status.Error(codes.InvalidArgument, "enabled must be absent or true: stored policies are always enabled")
+	}
 
 	var policy *iam.Policy
 	if len(req.Rules) > 0 {
@@ -1512,9 +1518,10 @@ func (s *IAMServer) UpdatePolicy(ctx context.Context, req *iampb.UpdatePolicyReq
 	return convertPolicyToProto(updated)
 }
 
-// policyRulesFromProto maps structured request rules to engine rules. A
-// rule's effect must be exactly "allow" or "deny"; anything else is
-// InvalidArgument naming the rule, so nothing is stored.
+// policyRulesFromProto maps structured request rules to engine rules, whole. A
+// rule's effect must be exactly "allow" or "deny", and each condition must say
+// something; anything else is InvalidArgument naming the rule, so nothing is
+// stored.
 func policyRulesFromProto(in []*iampb.PolicyRule) ([]iam.Rule, error) {
 	rules := make([]iam.Rule, 0, len(in))
 	for i, r := range in {
@@ -1523,15 +1530,47 @@ func policyRulesFromProto(in []*iampb.PolicyRule) ([]iam.Rule, error) {
 			return nil, status.Errorf(codes.InvalidArgument,
 				"rules[%d].effect must be %q or %q, got %q", i, iam.EffectAllow, iam.EffectDeny, r.GetEffect())
 		}
+		when, err := policyConditionsFromProto(fmt.Sprintf("rules[%d].when", i), r.GetWhen())
+		if err != nil {
+			return nil, err
+		}
+		unless, err := policyConditionsFromProto(fmt.Sprintf("rules[%d].unless", i), r.GetUnless())
+		if err != nil {
+			return nil, err
+		}
 		rules = append(rules, iam.Rule{
 			Name:      r.GetName(),
 			Effect:    effect,
 			Priority:  int(r.GetPriority()),
 			Actions:   append([]string(nil), r.GetActions()...),
 			Resources: append([]string(nil), r.GetResources()...),
+			When:      when,
+			Unless:    unless,
 		})
 	}
 	return rules, nil
+}
+
+// policyConditionsFromProto maps a rule's conditions to the engine's. A
+// condition that sets nothing is InvalidArgument naming its path in field: a
+// rule stored without it would permit more than its author wrote. One that
+// nests is refused here too, since the engine stores flat expressions only.
+func policyConditionsFromProto(field string, in []*iampb.PolicyCondition) ([]iam.Condition, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	conditions := make([]iam.Condition, 0, len(in))
+	for i, c := range in {
+		if len(c.GetAnd()) > 0 || len(c.GetOr()) > 0 || c.GetNot() != nil {
+			return nil, status.Errorf(codes.InvalidArgument,
+				"%s[%d] nests and, or or not: nested conditions are not supported", field, i)
+		}
+		if strings.TrimSpace(c.GetExpression()) == "" {
+			return nil, status.Errorf(codes.InvalidArgument, "%s[%d].expression is required", field, i)
+		}
+		conditions = append(conditions, iam.Condition{Expression: c.GetExpression()})
+	}
+	return conditions, nil
 }
 
 // parsePolicyDocument parses a spec_yaml document. A document that names its

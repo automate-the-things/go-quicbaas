@@ -52,7 +52,8 @@ func TestIaCContractReadBackEmbedded(t *testing.T) {
 }
 
 // conditionalPolicySpec is a policy whose rule holds when and unless
-// conditions, which the table's fields have no form for.
+// conditions, written in the document form (SpecYAML): the table covers the
+// structured fields, and this test covers the document form.
 const conditionalPolicySpec = `rules:
   - name: allow-team-read
     effect: allow

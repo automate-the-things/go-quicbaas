@@ -14,6 +14,7 @@
 package mcp
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"math"
@@ -278,9 +279,26 @@ func (h *iamHandler) transformRequest(service, method string, reqBody interface{
 	// Apply tool-specific argument transformations
 	toolName, ok := mapIAMToolName(service, method)
 	if ok {
-		// The MCP policy tools build the stored policy from spec_yaml and
-		// drop structured rules, conditions and targets, so refuse them.
-		if toolName == "quicbaas_iam_policy_create" || toolName == "quicbaas_iam_policy_update" {
+		// The create tool takes structured rules; what the engine cannot
+		// store is refused. The update tool builds the policy from spec_yaml
+		// only, so there every structured field is refused.
+		if toolName == "quicbaas_iam_policy_create" {
+			// The rules are decoded first: the decoder matches a key in any
+			// letter case, so the refusal must read what it decoded. Rules
+			// that do not decode stay in flatArgs as they are, and a field
+			// the engine cannot store is still named before that error.
+			rules, decodeErr := decodePolicyRules("mcp.iam."+method, flatArgs)
+			if err := policyfields.RefuseUnstorable("mcp.iam."+method, "MCP", flatArgs); err != nil {
+				return nil, err
+			}
+			if decodeErr != nil {
+				return nil, decodeErr
+			}
+			if err := policyRulesToServer("mcp.iam."+method, rules, flatArgs); err != nil {
+				return nil, err
+			}
+		}
+		if toolName == "quicbaas_iam_policy_update" {
 			if err := policyfields.Refuse("mcp.iam."+method, "MCP", flatArgs); err != nil {
 				return nil, err
 			}
@@ -733,6 +751,84 @@ func flattenIAMArguments(args map[string]interface{}) map[string]interface{} {
 	}
 
 	return result
+}
+
+// policyRuleArg is one structured rule as quicbaas_iam_policy_create reads
+// it: the shape of the policy document's spec.rules.
+type policyRuleArg struct {
+	Name      string                 `json:"name"`
+	Effect    string                 `json:"effect"`
+	Priority  int                    `json:"priority,omitempty"`
+	Actions   []string               `json:"actions"`
+	Resources []string               `json:"resources"`
+	When      []iamsdk.RuleCondition `json:"when,omitempty"`
+	Unless    []iamsdk.RuleCondition `json:"unless,omitempty"`
+}
+
+// decodePolicyRules decodes the rules in args strictly and puts the decoded
+// value in their place, or removes the key when the list is empty. Call it
+// before policyfields.RefuseUnstorable, which then reads the same fields that
+// are sent. A rule key the SDK does not define is refused here, since the
+// server would never see it.
+func decodePolicyRules(op string, args map[string]interface{}) ([]iamsdk.Rule, error) {
+	raw, ok := args["rules"]
+	if !ok {
+		return nil, nil
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return nil, errors.Wrap(err, errors.CodeInvalidInput, op, "policy rules are not JSON-encodable")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var rules []iamsdk.Rule
+	if err := decoder.Decode(&rules); err != nil {
+		return nil, errors.Wrap(err, errors.CodeInvalidInput, op, "policy rules are not valid rules")
+	}
+	if len(rules) == 0 {
+		delete(args, "rules")
+		return nil, nil
+	}
+	args["rules"] = rules
+	return rules, nil
+}
+
+// policyRulesToServer puts the decoded rules in args in the server's shape.
+// Call it after policyfields.RefuseUnstorable: what the engine cannot store
+// is refused there. A nested or empty condition is sent as it is, for the
+// server to refuse.
+func policyRulesToServer(op string, sdkRules []iamsdk.Rule, args map[string]interface{}) error {
+	if len(sdkRules) == 0 {
+		return nil
+	}
+	rules := make([]policyRuleArg, 0, len(sdkRules))
+	for i, r := range sdkRules {
+		rule := policyRuleArg{
+			Name:      r.Name,
+			Priority:  r.Priority,
+			Actions:   make([]string, 0, len(r.Actions)),
+			Resources: make([]string, 0, len(r.Resources)),
+			When:      r.When,
+			Unless:    r.Unless,
+		}
+		switch r.Effect {
+		case iamsdk.EffectAllow:
+			rule.Effect = "allow"
+		case iamsdk.EffectDeny:
+			rule.Effect = "deny"
+		default:
+			return errors.NewInvalidInput(op, "rules["+strconv.Itoa(i)+"].effect must be allow or deny")
+		}
+		for _, a := range r.Actions {
+			rule.Actions = append(rule.Actions, a.Pattern)
+		}
+		for _, res := range r.Resources {
+			rule.Resources = append(rule.Resources, res.Pattern)
+		}
+		rules = append(rules, rule)
+	}
+	args["rules"] = rules
+	return nil
 }
 
 // refuseAuditDeleteScope refuses an audit Delete that asks for a dry run or
