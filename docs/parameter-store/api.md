@@ -88,7 +88,7 @@ parameter had expired, and `200` when it was replaced, with
 | Query | Default | Meaning |
 |---|---|---|
 | `prefix` | none | Start of the path, compared as text: `/app` also matches `/application` |
-| `recursive` | `true` | `false` returns only the direct children of the prefix |
+| `recursive` | `true` | `false` returns only the paths with no further `/` after the prefix. The prefix is still compared as text: `/app/prod` also reaches `/app/production`. End it with `/`, as in `/app/prod/`, for the direct children of one path |
 | `with_values` | `false` | `false` returns only the paths |
 | `with_decryption` | `false` | Accepted; it does not change the answer |
 | `limit` | `100` | 1 to 1000; any other value is read as 100 |
@@ -98,7 +98,8 @@ The answer has `parameters`, `next_cursor`, `has_more`, `total_count` and
 `timestamp`. `total_count` counts this page, not every match.
 
 Pages follow the order of the paths. Inside a page with values the parameters
-are in no fixed order, and expired ones are left out.
+are in no fixed order, and expired ones and ones whose value cannot be read are
+left out.
 
 ### Batch and search
 
@@ -121,7 +122,8 @@ are in no fixed order, and expired ones are left out.
   included, and `false` for one that was not.
 - `error` names the path as the caller sent it. A failure of the server, not of
   the request, gives the same stable sentence a single set answers.
-- `search` returns the parameters that carry every tag named.
+- `search` returns the parameters that carry every tag named. A tag named with an
+  empty value also matches the parameters that do not have that tag.
 
 A partly stored `batch/set`:
 
