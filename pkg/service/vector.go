@@ -1989,6 +1989,13 @@ func (v *vectorService) HybridSearch(ctx context.Context, req *HybridSearchReque
 	filtered := make([]*VectorSearchResult, 0)
 	for _, result := range similarResp.Results {
 		if matchesMetadataFilter(result.Metadata, req.MetadataFilter) {
+			if !req.IncludeMetadata {
+				// The metadata was read for the filter only. The result may
+				// be shared, so the one without it is a copy.
+				bare := *result
+				bare.Metadata = nil
+				result = &bare
+			}
 			filtered = append(filtered, result)
 			if len(filtered) >= req.K {
 				break
