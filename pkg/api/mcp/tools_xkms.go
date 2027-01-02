@@ -2133,12 +2133,22 @@ func (r *ToolRegistry) handleTrustedCASignCSR(ctx context.Context, args map[stri
 	if csrPEM == "" {
 		return nil, api.NewRequiredFieldError("csr_pem")
 	}
+	// An attestation argument of the wrong type is refused, never read as
+	// absent: the CSR would be signed without the proof the caller sent.
+	attestationFormat, err := strictStringArg(args, "attestation_format")
+	if err != nil {
+		return nil, err
+	}
+	attestationChain, err := strictStringListArg(args, "attestation_chain")
+	if err != nil {
+		return nil, err
+	}
 	req := &transport.SignCSRRequest{
 		CSRPEM:            []byte(csrPEM),
 		Profile:           getString(args, "profile"),
 		ValidityDays:      getInt(args, "validity_days"),
 		TenantID:          getString(args, "tenant_id"),
-		AttestationFormat: getString(args, "attestation_format"),
+		AttestationFormat: attestationFormat,
 	}
 	for _, field := range []struct {
 		key string
@@ -2148,13 +2158,16 @@ func (r *ToolRegistry) handleTrustedCASignCSR(ctx context.Context, args map[stri
 		{"attestation_sig", &req.AttestationSig},
 		{"attestation_nonce", &req.AttestationNonce},
 	} {
+		if _, err := strictStringArg(args, field.key); err != nil {
+			return nil, err
+		}
 		decoded, err := decodeBase64Arg(args, field.key)
 		if err != nil {
 			return nil, api.NewInvalidBase64Error(field.key, err)
 		}
 		*field.dst = decoded
 	}
-	for _, entry := range getStringSlice(args, "attestation_chain") {
+	for _, entry := range attestationChain {
 		der, err := base64.StdEncoding.DecodeString(entry)
 		if err != nil {
 			return nil, api.NewInvalidBase64Error("attestation_chain", err)

@@ -19,6 +19,7 @@ import (
 	"context"
 	"testing"
 
+	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -142,4 +143,36 @@ func TestTrustedCAHandlersServeTheWiredCA(t *testing.T) {
 	_, err = registry.handleTrustedCASignCSR(ctx, map[string]interface{}{"csr_pem": "PEM", "attestation_data": "!!"})
 	require.Error(t, err)
 	assert.Nil(t, ca.got)
+}
+
+// TestTrustedCASignCSRRefusesMistypedAttestation: an attestation argument of
+// the wrong JSON type is refused with an error naming it. It is never read as
+// absent, which would sign the CSR without the proof the caller sent.
+func TestTrustedCASignCSRRefusesMistypedAttestation(t *testing.T) {
+	registry := NewToolRegistry(newMinimalMockService(), newTestLogger(t))
+	ca := &recordingCAService{}
+	registry.SetCAService(ca)
+
+	for _, tt := range []struct {
+		name, arg string
+		value     interface{}
+	}{
+		{"format is a number", "attestation_format", float64(2)},
+		{"data is an array", "attestation_data", []interface{}{"AwQ="}},
+		{"sig is an object", "attestation_sig", map[string]interface{}{"sig": "BQY="}},
+		{"nonce is a boolean", "attestation_nonce", true},
+		{"chain is a string", "attestation_chain", "AQI="},
+		{"chain holds a non-string", "attestation_chain", []interface{}{"AQI=", float64(1)}},
+		{"chain holds null", "attestation_chain", []interface{}{"AQI=", nil}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ca.got = nil
+			_, err := registry.handleTrustedCASignCSR(context.Background(),
+				map[string]interface{}{"csr_pem": "PEM", tt.arg: tt.value})
+			var typeErr *api.InvalidTypeError
+			require.ErrorAs(t, err, &typeErr)
+			assert.Equal(t, tt.arg, typeErr.Field)
+			assert.Nil(t, ca.got, "the CA is not called")
+		})
+	}
 }

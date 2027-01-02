@@ -5,6 +5,7 @@
 - The certificate service's `IssueDeviceIdentity` refuses EK and AK issuance on REST, MCP, Unix, QUIC and embedded, the system tenant included, and audits each refusal: EK and AK issuance is unavailable until the evidence flow exists. IDevID issuance is unchanged (#1661).
 - Revoking a certificate while naming another tenant is refused (#1661).
 - An IDevID request that carries `qualifying_data` is refused with an invalid-argument error naming the field, on every transport, instead of being issued with the value dropped (#1661).
+- The MCP `xkms.ca.signCSR` tool refuses an `attestation_*` argument of the wrong JSON type with an error naming it, instead of reading it as absent (#1661).
 - The Go SDK reports an error when an `IsRevoked` reply has no `revoked` field, instead of "not revoked" (#1661).
 
 ### Added
