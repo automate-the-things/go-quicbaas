@@ -129,7 +129,7 @@ func (h *HTTPTransport) CreateVerificationSession(ctx context.Context, number st
 	}
 	body := map[string]string{"number": number}
 	if err := h.do(ctx, http.MethodPost, "/v1/verification/session", nil, body, &resp); err != nil {
-		return "", wrapError(op, ErrKindTransport, err, "create session")
+		return "", wrapError(op, kindForTransport(err), err, "create session")
 	}
 	return resp.ID, nil
 }
@@ -142,7 +142,7 @@ func (h *HTTPTransport) RequestVerificationCode(ctx context.Context, sessionID, 
 		body["captcha"] = captcha
 	}
 	if err := h.do(ctx, http.MethodPost, "/v1/verification/session/"+sessionID+"/code", nil, body, nil); err != nil {
-		return wrapError(op, ErrKindTransport, err, "request code")
+		return wrapError(op, kindForTransport(err), err, "request code")
 	}
 	return nil
 }
@@ -152,7 +152,7 @@ func (h *HTTPTransport) SubmitVerificationCode(ctx context.Context, sessionID, c
 	const op = "signalbridge.HTTPTransport.SubmitVerificationCode"
 	body := map[string]string{"code": code}
 	if err := h.do(ctx, http.MethodPut, "/v1/verification/session/"+sessionID+"/code", nil, body, nil); err != nil {
-		return wrapError(op, ErrKindTransport, err, "submit code")
+		return wrapError(op, kindForTransport(err), err, "submit code")
 	}
 	return nil
 }
@@ -181,7 +181,7 @@ func (h *HTTPTransport) CompleteRegistration(ctx context.Context, req Registrati
 		DeviceID uint32 `json:"deviceId"`
 	}
 	if err := h.do(ctx, http.MethodPost, "/v1/registration", headers, payload, &resp); err != nil {
-		return RegistrationResponse{}, wrapError(op, ErrKindTransport, err, "register")
+		return RegistrationResponse{}, wrapError(op, kindForTransport(err), err, "register")
 	}
 	if resp.DeviceID == 0 {
 		resp.DeviceID = 1
@@ -203,7 +203,7 @@ func (h *HTTPTransport) UploadPreKeys(ctx context.Context, account SignalAccount
 		"kyberPreKeys": encodeKyberPreKeys(bundle.KyberPreKeys),
 	}
 	if err := h.do(ctx, http.MethodPut, "/v2/keys", h.authHeaders(account), body, nil); err != nil {
-		return wrapError(op, ErrKindTransport, err, "upload pre-keys")
+		return wrapError(op, kindForTransport(err), err, "upload pre-keys")
 	}
 	return nil
 }
@@ -215,7 +215,7 @@ func (h *HTTPTransport) PreKeyCount(ctx context.Context, account SignalAccount) 
 		Count int `json:"count"`
 	}
 	if err := h.do(ctx, http.MethodGet, "/v2/keys", h.authHeaders(account), nil, &resp); err != nil {
-		return 0, wrapError(op, ErrKindTransport, err, "fetch prekey count")
+		return 0, wrapError(op, kindForTransport(err), err, "fetch prekey count")
 	}
 	return resp.Count, nil
 }
@@ -229,7 +229,7 @@ func (h *HTTPTransport) FetchPreKeyBundle(ctx context.Context, account SignalAcc
 	path := fmt.Sprintf("/v2/keys/%s/%d", recipientACI, deviceID)
 	var resp signalapi.PreKeyResponseEntity
 	if err := h.do(ctx, http.MethodGet, path, h.authHeaders(account), nil, &resp); err != nil {
-		return PreKeyBundleFetch{}, wrapError(op, ErrKindTransport, err, "fetch bundle")
+		return PreKeyBundleFetch{}, wrapError(op, kindForTransport(err), err, "fetch bundle")
 	}
 
 	bundle := PreKeyBundleFetch{
@@ -302,7 +302,7 @@ func (h *HTTPTransport) SendEnvelope(ctx context.Context, account SignalAccount,
 		NeedsSync bool `json:"needsSync"`
 	}
 	if err := h.do(ctx, http.MethodPut, "/v1/messages/"+env.DestinationACI, h.authHeaders(account), payload, &resp); err != nil {
-		return SendResult{}, wrapError(op, ErrKindTransport, err, "send envelope")
+		return SendResult{}, wrapError(op, kindForTransport(err), err, "send envelope")
 	}
 	return SendResult{NeedsSync: resp.NeedsSync}, nil
 }
@@ -457,7 +457,7 @@ func (h *HTTPTransport) AckInbound(ctx context.Context, account SignalAccount, s
 		return newError(op, ErrKindInvalidInput, "server GUID is empty or malformed")
 	}
 	if err := h.do(ctx, http.MethodDelete, "/v1/messages/uuid/"+url.PathEscape(serverGUID), h.authHeaders(account), nil, nil); err != nil {
-		return wrapError(op, ErrKindTransport, err, "ack inbound")
+		return wrapError(op, kindForTransport(err), err, "ack inbound")
 	}
 	return nil
 }

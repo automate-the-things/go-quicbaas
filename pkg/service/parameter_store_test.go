@@ -1412,14 +1412,18 @@ func TestParameterStoreService_ConcurrentOperations(t *testing.T) {
 // over one key-value store and checks that each tenant reads, lists and
 // deletes only its own.
 func TestParameterStoreService_TenantIsolation(t *testing.T) {
-	const sharedPath = "/app/config"
+	const (
+		sharedPath  = "/app/config"
+		outsidePath = "/other/only-a"
+	)
 
 	tenantA := tenantctx.WithTenant(context.Background(), "tenant-a")
 	tenantB := tenantctx.WithTenant(context.Background(), "tenant-b")
 	tenantC := tenantctx.WithTenant(context.Background(), "tenant-c")
 
 	// Every subtest starts from the same parameters: both tenants hold a value
-	// at the shared path, and each holds one path of its own.
+	// at the shared path, and each holds one path of its own. Tenant A also
+	// holds one path outside /app, which a list of /app leaves out.
 	setup := func(t *testing.T) ParameterStoreService {
 		t.Helper()
 		manager, _ := openParams(t)
@@ -1432,6 +1436,7 @@ func TestParameterStoreService_TenantIsolation(t *testing.T) {
 		}{
 			{tenantA, sharedPath, "value-a"},
 			{tenantA, "/app/only-a", "own-a"},
+			{tenantA, outsidePath, "outside-a"},
 			{tenantB, sharedPath, "value-b"},
 			{tenantB, "/app/only-b", "own-b"},
 		} {
@@ -1472,42 +1477,44 @@ func TestParameterStoreService_TenantIsolation(t *testing.T) {
 		svc := setup(t)
 
 		for _, tc := range []struct {
-			name string
-			ctx  context.Context
-			want map[string]string
+			name   string
+			ctx    context.Context
+			prefix string
+			want   map[string]string
 		}{
-			{"tenant-a", tenantA, map[string]string{sharedPath: "value-a", "/app/only-a": "own-a"}},
-			{"tenant-b", tenantB, map[string]string{sharedPath: "value-b", "/app/only-b": "own-b"}},
-			{"tenant-c", tenantC, map[string]string{}},
+			{"tenant-a", tenantA, "", map[string]string{sharedPath: "value-a", "/app/only-a": "own-a", outsidePath: "outside-a"}},
+			{"tenant-a", tenantA, "/app", map[string]string{sharedPath: "value-a", "/app/only-a": "own-a"}},
+			{"tenant-b", tenantB, "", map[string]string{sharedPath: "value-b", "/app/only-b": "own-b"}},
+			{"tenant-b", tenantB, "/app", map[string]string{sharedPath: "value-b", "/app/only-b": "own-b"}},
+			{"tenant-c", tenantC, "", map[string]string{}},
+			{"tenant-c", tenantC, "/app", map[string]string{}},
 		} {
-			for _, prefix := range []string{"", "/app"} {
-				paths, err := svc.ListParameters(tc.ctx, &interfaces.ListParametersRequest{
-					Prefix:    prefix,
-					Recursive: true,
-				})
-				require.NoError(t, err)
-				gotPaths := make([]string, 0, len(paths.Parameters))
-				for _, p := range paths.Parameters {
-					gotPaths = append(gotPaths, p.Path)
-				}
-				wantPaths := make([]string, 0, len(tc.want))
-				for path := range tc.want {
-					wantPaths = append(wantPaths, path)
-				}
-				assert.ElementsMatch(t, wantPaths, gotPaths, "%s, prefix %q", tc.name, prefix)
-
-				values, err := svc.ListParameters(tc.ctx, &interfaces.ListParametersRequest{
-					Prefix:     prefix,
-					Recursive:  true,
-					WithValues: true,
-				})
-				require.NoError(t, err)
-				gotValues := make(map[string]string, len(values.Parameters))
-				for _, p := range values.Parameters {
-					gotValues[p.Path] = string(p.Value)
-				}
-				assert.Equal(t, tc.want, gotValues, "%s, prefix %q", tc.name, prefix)
+			paths, err := svc.ListParameters(tc.ctx, &interfaces.ListParametersRequest{
+				Prefix:    tc.prefix,
+				Recursive: true,
+			})
+			require.NoError(t, err)
+			gotPaths := make([]string, 0, len(paths.Parameters))
+			for _, p := range paths.Parameters {
+				gotPaths = append(gotPaths, p.Path)
 			}
+			wantPaths := make([]string, 0, len(tc.want))
+			for path := range tc.want {
+				wantPaths = append(wantPaths, path)
+			}
+			assert.ElementsMatch(t, wantPaths, gotPaths, "%s, prefix %q", tc.name, tc.prefix)
+
+			values, err := svc.ListParameters(tc.ctx, &interfaces.ListParametersRequest{
+				Prefix:     tc.prefix,
+				Recursive:  true,
+				WithValues: true,
+			})
+			require.NoError(t, err)
+			gotValues := make(map[string]string, len(values.Parameters))
+			for _, p := range values.Parameters {
+				gotValues[p.Path] = string(p.Value)
+			}
+			assert.Equal(t, tc.want, gotValues, "%s, prefix %q", tc.name, tc.prefix)
 		}
 	})
 
