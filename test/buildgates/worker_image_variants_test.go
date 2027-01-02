@@ -856,7 +856,8 @@ func TestWorkerImageVariantsPublishWithoutBaseCurrent(t *testing.T) {
 
 // TestWorkerImageVariantsShareOneBase proves every matrix entry of a run is
 // built from the digest the base job resolved, also when the base's `current`
-// moves between two entries.
+// moves between two entries: the build step of each entry, run with the outputs
+// of its own resolve step, gives docker build that digest as the BASE argument.
 func TestWorkerImageVariantsShareOneBase(t *testing.T) {
 	for _, c := range []struct{ name, event, input, artifact string }{
 		{name: "after a worker-image run", event: "workflow_run", artifact: variantArtifact},
@@ -875,6 +876,27 @@ func TestWorkerImageVariantsShareOneBase(t *testing.T) {
 				}
 				if got["tag"] != variantTag {
 					t.Errorf("variant %s has the tag %q, want %q", name, got["tag"], variantTag)
+				}
+				before := len(w.calls(t, "docker build "))
+				if _, _, out, err := w.step(t, "variant", variantSteps[1]); err != nil {
+					t.Fatalf("build of variant %s: %v\n%s", name, err, out)
+				}
+				builds := w.calls(t, "docker build ")[before:]
+				if len(builds) != 1 {
+					t.Fatalf("variant %s ran the builds %q, want one", name, builds)
+				}
+				args := strings.Fields(builds[0])
+				var buildArgs []string
+				for i, arg := range args {
+					if arg == "--build-arg" && i+1 < len(args) {
+						buildArgs = append(buildArgs, args[i+1])
+					}
+				}
+				if want := []string{"BASE=" + variantBaseRepo + "@" + variantBaseDigest}; !slices.Equal(buildArgs, want) {
+					t.Errorf("variant %s is built with the build arguments %q, want %q: %s", name, buildArgs, want, builds[0])
+				}
+				if want := "deployments/agents/software-factory-worker/variants/" + name + ".Dockerfile"; !slices.Contains(args, want) {
+					t.Errorf("variant %s is not built from %s: %s", name, want, builds[0])
 				}
 				w.setCurrent(t, variantOtherDigest)
 			}
