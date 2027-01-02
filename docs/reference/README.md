@@ -47,7 +47,7 @@ Each copy is the published text as fetched, with two exceptions: line 757 of `mq
 | [rfc6797.txt](rfc6797.txt) | HTTP Strict Transport Security (HSTS) | RFC 6797, November 2012 | `pkg/api/rest` (`middleware.go`) |
 | [rfc7617.txt](rfc7617.txt) | The 'Basic' HTTP Authentication Scheme | RFC 7617, September 2015 | `pkg/signalbridge` (`http_transport.go`) |
 | [rfc3986.txt](rfc3986.txt) | Uniform Resource Identifier (URI): Generic Syntax | RFC 3986, January 2005. Updated by RFC 7320, which RFC 8820 replaces (URI design and ownership). Verified technical erratum 2525 (section 3.1 refers to RFC 4395 for new schemes). [RFC Editor](https://www.rfc-editor.org/info/rfc3986) | `pkg/api/rest` (`iam_dynamic_registration.go`, scheme syntax) |
-| [draft-ietf-webtrans-http3-16.txt](draft-ietf-webtrans-http3-16.txt) | WebTransport over HTTP/3 | Internet-Draft, **pinned at -16** (2026-07-06), adopted by the owner at -16 | none yet: the server endpoint and the `sdk/typescript` QUIC client land under #1534 |
+| [draft-ietf-webtrans-http3-17.txt](draft-ietf-webtrans-http3-17.txt) | WebTransport over HTTP/3 | Internet-Draft, **pinned at -17** (2026-11-02). Peers of -16 and -17 do not find each other: `SETTINGS_WT_ENABLED` has a new codepoint, 0x20b8933b | none yet: the server endpoint and the `sdk/typescript` QUIC client land under #1534 |
 
 ## Logging, naming and messaging
 

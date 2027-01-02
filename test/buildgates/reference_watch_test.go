@@ -21,7 +21,7 @@ import (
 )
 
 // draftCopyName splits a pinned draft copy's file name, such as
-// draft-ietf-webtrans-http3-16.txt, into its draft name and revision.
+// draft-ietf-webtrans-http3-17.txt, into its draft name and revision.
 var draftCopyName = regexp.MustCompile(`^(draft-.+)-([0-9]{2})\.txt$`)
 
 // TestReferenceDraftsHaveAStandardsWatchLine enforces the rule of
