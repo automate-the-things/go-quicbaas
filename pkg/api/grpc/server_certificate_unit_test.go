@@ -216,6 +216,7 @@ func TestProtoCertUsageToString(t *testing.T) {
 		{name: "server", usage: pb.CertificateUsage_CERTIFICATE_USAGE_SERVER, expected: "server"},
 		{name: "both", usage: pb.CertificateUsage_CERTIFICATE_USAGE_BOTH, expected: "both"},
 		{name: "unspecified", usage: pb.CertificateUsage_CERTIFICATE_USAGE_UNSPECIFIED, expected: ""},
+		{name: "unknown number", usage: pb.CertificateUsage(99), expected: "99"},
 	}
 
 	for _, tt := range tests {

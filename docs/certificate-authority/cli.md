@@ -72,7 +72,7 @@ quicbaas ca issue --common-name client-1 --usage client --key-algorithm ecdsa
 | `--dns <name>` (repeatable) | (none) | DNS SAN entries |
 | `--ip <addr>` (repeatable) | (none) | IP SAN entries |
 | `--validity-days <int>` | `0` (server default) | Certificate validity in days |
-| `--usage <profile>` | (none): `server` | `client` or `server`. `both` and any other value give a `server` certificate. |
+| `--usage <profile>` | (none): `server` | `client`, `server` or `both`. `both` is refused until the go-xkms release in use carries the `tls-peer` profile, and any other value is refused. |
 | `--key-algorithm <name>` | (none): `ecdsa-p256` | `ecdsa` (P-256), `rsa` (2048 bits), `ecdsa-p384`, `rsa-3072`, `rsa-4096` or `ed25519` |
 | `--key-size <int>` | `0` | Sent to the server, which does not use it. Choose the size with `--key-algorithm`. |
 

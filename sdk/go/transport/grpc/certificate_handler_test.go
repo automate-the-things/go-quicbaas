@@ -20,6 +20,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/certificate"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 func TestIsCertificateService(t *testing.T) {
@@ -110,16 +111,18 @@ func TestCertificateHandlerHandleGetTLSConfig_InvalidRequestType(t *testing.T) {
 
 func TestCertUsageToProto(t *testing.T) {
 	cases := map[string]pb.CertificateUsage{
-		"client":  pb.CertificateUsage_CERTIFICATE_USAGE_CLIENT,
-		"server":  pb.CertificateUsage_CERTIFICATE_USAGE_SERVER,
-		"both":    pb.CertificateUsage_CERTIFICATE_USAGE_BOTH,
-		"":        pb.CertificateUsage_CERTIFICATE_USAGE_UNSPECIFIED,
-		"unknown": pb.CertificateUsage_CERTIFICATE_USAGE_UNSPECIFIED,
+		"client": pb.CertificateUsage_CERTIFICATE_USAGE_CLIENT,
+		"server": pb.CertificateUsage_CERTIFICATE_USAGE_SERVER,
+		"both":   pb.CertificateUsage_CERTIFICATE_USAGE_BOTH,
+		"":       pb.CertificateUsage_CERTIFICATE_USAGE_UNSPECIFIED,
 	}
 	for in, want := range cases {
-		if got := certUsageToProto(in); got != want {
-			t.Errorf("certUsageToProto(%q) = %v, want %v", in, got, want)
+		if got, err := certUsageToProto("op", in); err != nil || got != want {
+			t.Errorf("certUsageToProto(%q) = %v, %v, want %v", in, got, err, want)
 		}
+	}
+	if _, err := certUsageToProto("op", "unknown"); !errors.IsInvalidInput(err) {
+		t.Errorf("certUsageToProto(unknown) error = %v, want an invalid-input error", err)
 	}
 }
 

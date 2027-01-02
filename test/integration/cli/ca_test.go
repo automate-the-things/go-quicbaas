@@ -336,7 +336,7 @@ func TestCAIssue(t *testing.T) {
 		})
 
 		t.Run("usage-profiles", func(t *testing.T) {
-			for _, usage := range []string{"client", "server", "both"} {
+			for _, usage := range []string{"client", "server"} {
 				usage := usage
 				t.Run(usage, func(t *testing.T) {
 					cn := UniqueKey("ca-issue-usage-"+usage) + ".example.com"
@@ -349,6 +349,15 @@ func TestCAIssue(t *testing.T) {
 					}
 				})
 			}
+
+			// The pinned go-xkms release has no profile for both usages.
+			t.Run("both", func(t *testing.T) {
+				cn := UniqueKey("ca-issue-usage-both") + ".example.com"
+				stdout, stderr, err := runner.Run(CAIssueWithUsageCommand(cn, "both"))
+				require.Error(t, err, "ca issue --usage=both should be refused")
+				assert.Contains(t, stdout+stderr, "has no profile for both usages")
+				assert.Empty(t, ExtractIssuedSerial(stdout), "a refused usage issued a certificate")
+			})
 		})
 
 		t.Run("key-algorithms", func(t *testing.T) {

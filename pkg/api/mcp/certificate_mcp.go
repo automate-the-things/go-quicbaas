@@ -78,6 +78,11 @@ func (r *ToolRegistry) handleCertificateIssue(ctx context.Context, svc service.C
 		return nil, api.NewRequiredFieldError("common_name")
 	}
 
+	usage, err := getStrictString(args, "usage")
+	if err != nil {
+		return nil, err
+	}
+
 	req := &service.IssueCertificateRequest{
 		CommonName:         commonName,
 		Organization:       getString(args, "organization"),
@@ -85,7 +90,7 @@ func (r *ToolRegistry) handleCertificateIssue(ctx context.Context, svc service.C
 		Country:            getString(args, "country"),
 		Province:           getString(args, "province"),
 		Locality:           getString(args, "locality"),
-		Usage:              getString(args, "usage"),
+		Usage:              usage,
 		KeyAlgorithm:       getString(args, "key_algorithm"),
 	}
 
@@ -164,9 +169,14 @@ func (r *ToolRegistry) handleCertificateSignCSR(ctx context.Context, svc service
 		return nil, api.NewRequiredFieldError("csr_pem")
 	}
 
+	usage, err := getStrictString(args, "usage")
+	if err != nil {
+		return nil, err
+	}
+
 	req := &service.SignCSRRequest{
 		CSRPEM: csrPEM,
-		Usage:  getString(args, "usage"),
+		Usage:  usage,
 	}
 
 	// Parse validity days
