@@ -276,6 +276,38 @@ func (p *qrdbUserAuthFactorServicerProxy) List(ctx context.Context, userID uint6
 	return svc.List(ctx, userID)
 }
 
+// ListStrict implements iam.StrictUserAuthFactorLister by delegating to the
+// node auth-factor service when that service offers a strict enumeration.
+// go-qrdb's service does not yet (its List skips unreadable factors), so the
+// call fails closed with iam.ErrStrictFactorListingUnavailable rather than
+// falling back to List.
+func (p *qrdbUserAuthFactorServicerProxy) ListStrict(ctx context.Context, userID uint64) ([]*qrdbsdk.AuthFactor, error) {
+	svc, err := p.servicer()
+	if err != nil {
+		return nil, err
+	}
+	strict, ok := svc.(iam.StrictUserAuthFactorLister)
+	if !ok {
+		return nil, iam.ErrStrictFactorListingUnavailable
+	}
+	return strict.ListStrict(ctx, userID)
+}
+
+// HasActiveFactor implements qrdbsdk.ActiveFactorChecker by delegating to the
+// node auth-factor service's fail-closed check. A service without one fails
+// with iam.ErrActiveFactorCheckUnavailable rather than answering from List.
+func (p *qrdbUserAuthFactorServicerProxy) HasActiveFactor(ctx context.Context, userID uint64) (bool, error) {
+	svc, err := p.servicer()
+	if err != nil {
+		return false, err
+	}
+	checker, ok := svc.(qrdbsdk.ActiveFactorChecker)
+	if !ok {
+		return false, iam.ErrActiveFactorCheckUnavailable
+	}
+	return checker.HasActiveFactor(ctx, userID)
+}
+
 // Get delegates to the node auth-factor service.
 func (p *qrdbUserAuthFactorServicerProxy) Get(ctx context.Context, factorID string) (*qrdbsdk.AuthFactor, error) {
 	svc, err := p.servicer()

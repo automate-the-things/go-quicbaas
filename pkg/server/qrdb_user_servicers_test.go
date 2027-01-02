@@ -20,6 +20,8 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
 // recordingUserServicer records which delegate methods were invoked so the
@@ -211,6 +213,12 @@ func TestQRDBUserAuthFactorServicerProxy_UnavailableFailsClosed(t *testing.T) {
 	if _, err := p.List(ctx, 1); !errors.As(err, &unavailable) {
 		t.Fatalf("List: expected unavailability error, got %v", err)
 	}
+	if _, err := p.ListStrict(ctx, 1); !errors.As(err, &unavailable) {
+		t.Fatalf("ListStrict: expected unavailability error, got %v", err)
+	}
+	if active, err := p.HasActiveFactor(ctx, 1); !errors.As(err, &unavailable) || active {
+		t.Fatalf("HasActiveFactor: expected (false, unavailability error), got (%v, %v)", active, err)
+	}
 	if _, err := p.Get(ctx, "f1"); !errors.As(err, &unavailable) {
 		t.Fatalf("Get: expected unavailability error, got %v", err)
 	}
@@ -229,6 +237,159 @@ func TestQRDBUserAuthFactorServicerProxy_UnavailableFailsClosed(t *testing.T) {
 	if err := p.MarkUsed(ctx, "f1", time.Now()); !errors.As(err, &unavailable) {
 		t.Fatalf("MarkUsed: expected unavailability error, got %v", err)
 	}
+}
+
+// TestQRDBUserAuthFactorServicerProxy_ListStrict pins go-quicbaas#2992: the
+// proxy forwards a strict enumeration when the node service offers one and
+// otherwise refuses, never falling back to the lenient List.
+func TestQRDBUserAuthFactorServicerProxy_ListStrict(t *testing.T) {
+	ctx := context.Background()
+
+	lenient := &recordingUserAuthFactorServicer{factor: &qrdbsdk.AuthFactor{ID: "f1", UserID: 42}}
+	p := &qrdbUserAuthFactorServicerProxy{resolve: func() qrdbsdk.UserAuthFactorServicer { return lenient }}
+	if got, err := p.ListStrict(ctx, 42); !errors.Is(err, iam.ErrStrictFactorListingUnavailable) || got != nil {
+		t.Fatalf("ListStrict over a lenient service = (%v, %v), want ErrStrictFactorListingUnavailable", got, err)
+	}
+
+	// The delegate's List answers a partial list with a nil error, as a
+	// lenient List does over an unreadable factor; only its ListStrict
+	// reports the failure. A proxy that called List would return the partial
+	// list instead of the sentinel.
+	strict := &divergentStrictFactorServicer{
+		recordingUserAuthFactorServicer: &recordingUserAuthFactorServicer{factor: &qrdbsdk.AuthFactor{ID: "f1", UserID: 42}},
+	}
+	p = &qrdbUserAuthFactorServicerProxy{resolve: func() qrdbsdk.UserAuthFactorServicer { return strict }}
+	got, err := p.ListStrict(ctx, 42)
+	if !errors.Is(err, errDivergentStrictList) || got != nil {
+		t.Fatalf("ListStrict over a strict service = (%+v, %v), want the delegate's strict error", got, err)
+	}
+	if strict.strictCalls != 1 {
+		t.Fatalf("delegate ListStrict calls = %d, want 1", strict.strictCalls)
+	}
+
+	// A strict enumeration that succeeds arrives whole: every factor in
+	// order, for the caller's user and tenant.
+	bound := &qrdbsdk.AuthFactor{ID: "bound", UserID: 42, SPKICredential: []byte("spki-bound")}
+	superseded := &qrdbsdk.AuthFactor{ID: "superseded", UserID: 42, SPKICredential: []byte("spki-superseded")}
+	complete := &completeStrictFactorServicer{
+		recordingUserAuthFactorServicer: &recordingUserAuthFactorServicer{factor: bound},
+		factors:                         []*qrdbsdk.AuthFactor{bound, superseded},
+	}
+	p = &qrdbUserAuthFactorServicerProxy{resolve: func() qrdbsdk.UserAuthFactorServicer { return complete }}
+	got, err = p.ListStrict(qrdbsdk.ContextWithTenant(ctx, "tenant-a"), 42)
+	if err != nil {
+		t.Fatalf("ListStrict over a complete service: %v", err)
+	}
+	if len(got) != 2 || got[0] != bound || got[1] != superseded {
+		t.Fatalf("ListStrict = %+v, want the bound and the superseded factor in order", got)
+	}
+	complete.requireOneCall(t, 42, "tenant-a")
+}
+
+// factorCallRecorder records the user and tenant a delegate was called for.
+type factorCallRecorder struct {
+	userIDs []uint64
+	tenants []string
+}
+
+func (r *factorCallRecorder) record(ctx context.Context, userID uint64) {
+	tenant, _ := qrdbsdk.TenantFromContext(ctx)
+	r.userIDs = append(r.userIDs, userID)
+	r.tenants = append(r.tenants, tenant)
+}
+
+func (r *factorCallRecorder) requireOneCall(t *testing.T, userID uint64, tenant string) {
+	t.Helper()
+	if len(r.userIDs) != 1 || r.userIDs[0] != userID || r.tenants[0] != tenant {
+		t.Fatalf("delegate calls = users %v tenants %q, want one call for user %d of %q", r.userIDs, r.tenants, userID, tenant)
+	}
+}
+
+// completeStrictFactorServicer answers ListStrict with every factor while its
+// List answers only the embedded recorder's one.
+type completeStrictFactorServicer struct {
+	*recordingUserAuthFactorServicer
+	factorCallRecorder
+	factors []*qrdbsdk.AuthFactor
+}
+
+func (s *completeStrictFactorServicer) ListStrict(ctx context.Context, userID uint64) ([]*qrdbsdk.AuthFactor, error) {
+	s.record(ctx, userID)
+	return s.factors, nil
+}
+
+// activeCheckFactorServicer answers the active-factor check with a fixed
+// result.
+type activeCheckFactorServicer struct {
+	*recordingUserAuthFactorServicer
+	factorCallRecorder
+	active bool
+	err    error
+}
+
+func (s *activeCheckFactorServicer) HasActiveFactor(ctx context.Context, userID uint64) (bool, error) {
+	s.record(ctx, userID)
+	return s.active, s.err
+}
+
+// TestQRDBUserAuthFactorServicerProxy_HasActiveFactor pins that the proxy
+// forwards the delegate's own check and never answers from List.
+func TestQRDBUserAuthFactorServicerProxy_HasActiveFactor(t *testing.T) {
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), "tenant-a")
+	errCheck := errors.New("injected active-factor check failure")
+	for name, tc := range map[string]struct {
+		active bool
+		err    error
+	}{
+		"active":      {active: true},
+		"none active": {},
+		"check fails": {err: errCheck},
+	} {
+		t.Run(name, func(t *testing.T) {
+			delegate := &activeCheckFactorServicer{
+				recordingUserAuthFactorServicer: &recordingUserAuthFactorServicer{factor: &qrdbsdk.AuthFactor{ID: "f1", UserID: 42}},
+				active:                          tc.active,
+				err:                             tc.err,
+			}
+			p := &qrdbUserAuthFactorServicerProxy{resolve: func() qrdbsdk.UserAuthFactorServicer { return delegate }}
+			active, err := p.HasActiveFactor(ctx, 42)
+			if active != tc.active || !errors.Is(err, tc.err) {
+				t.Fatalf("HasActiveFactor = (%v, %v), want (%v, %v)", active, err, tc.active, tc.err)
+			}
+			delegate.requireOneCall(t, 42, "tenant-a")
+			if len(delegate.calls) != 0 {
+				t.Fatalf("other delegate calls = %v, want none", delegate.calls)
+			}
+		})
+	}
+
+	t.Run("no check", func(t *testing.T) {
+		lenient := &recordingUserAuthFactorServicer{factor: &qrdbsdk.AuthFactor{ID: "f1", UserID: 42}}
+		p := &qrdbUserAuthFactorServicerProxy{resolve: func() qrdbsdk.UserAuthFactorServicer { return lenient }}
+		if active, err := p.HasActiveFactor(ctx, 42); active || !errors.Is(err, iam.ErrActiveFactorCheckUnavailable) {
+			t.Fatalf("HasActiveFactor over a service without the check = (%v, %v), want ErrActiveFactorCheckUnavailable", active, err)
+		}
+		if len(lenient.calls) != 0 {
+			t.Fatalf("delegate calls = %v, want none", lenient.calls)
+		}
+	})
+}
+
+// errDivergentStrictList is the sentinel divergentStrictFactorServicer's
+// ListStrict returns.
+var errDivergentStrictList = errors.New("strict enumeration found an unreadable factor")
+
+// divergentStrictFactorServicer is a delegate whose lenient List and strict
+// ListStrict disagree: List answers a partial list with a nil error, and
+// ListStrict fails with errDivergentStrictList.
+type divergentStrictFactorServicer struct {
+	*recordingUserAuthFactorServicer
+	strictCalls int
+}
+
+func (d *divergentStrictFactorServicer) ListStrict(context.Context, uint64) ([]*qrdbsdk.AuthFactor, error) {
+	d.strictCalls++
+	return nil, errDivergentStrictList
 }
 
 // TestQRDBUserAuthFactorServicerProxy_ResolvesPerCall proves the auth-factor

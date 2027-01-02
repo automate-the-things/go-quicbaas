@@ -18,9 +18,13 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -932,6 +936,548 @@ func TestFirstBootBootstrap_ReEntryStopsWhenTheBoundFactorCannotBeRead(t *testin
 	active, err = c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
 	require.NoError(t, err)
 	assert.Len(t, active, 1)
+}
+
+// strictListFailingServicer is a factor store whose strict enumeration hits
+// an unreadable factor, while its List (like the pinned qrdb List) skips the
+// factor and answers with a nil error.
+type strictListFailingServicer struct {
+	*testutil.MemoryUserAuthFactors
+}
+
+var errStrictListUnreadable = errors.New("injected unreadable old factor")
+
+func (strictListFailingServicer) ListStrict(context.Context, uint64) ([]*qrdbsdk.AuthFactor, error) {
+	return nil, errStrictListUnreadable
+}
+
+// lenientOnlyFactorServicer has no strict enumeration, as go-qrdb's
+// UserAuthFactor service does not today.
+type lenientOnlyFactorServicer struct {
+	qrdbsdk.UserAuthFactorServicer
+}
+
+// TestFirstBootBootstrap_ReEntryStopsWhenFactorEnumerationIsIncomplete is the
+// go-quicbaas#2992 regression: a re-entered first boot whose superseded-factor
+// sweep cannot enumerate every factor of the admin stops before the
+// super-admin grant, and the next boot, with a complete enumeration, finishes.
+func TestFirstBootBootstrap_ReEntryStopsWhenFactorEnumerationIsIncomplete(t *testing.T) {
+	cases := []struct {
+		name  string
+		wrap  func(*testutil.MemoryUserAuthFactors) qrdbsdk.UserAuthFactorServicer
+		cause error
+	}{
+		{
+			name: "an unreadable old factor",
+			wrap: func(f *testutil.MemoryUserAuthFactors) qrdbsdk.UserAuthFactorServicer {
+				return strictListFailingServicer{f}
+			},
+			cause: errStrictListUnreadable,
+		},
+		{
+			name: "no strict enumeration",
+			wrap: func(f *testutil.MemoryUserAuthFactors) qrdbsdk.UserAuthFactorServicer {
+				return lenientOnlyFactorServicer{f}
+			},
+			cause: iam.ErrStrictFactorListingUnavailable,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, c, factors, _ := bootOnceAndDropTheGrant(t)
+			ctx := context.Background()
+
+			normal := c.certLoginFactors
+			incomplete, err := iam.NewCertLoginFactorEnroller(tc.wrap(factors))
+			require.NoError(t, err)
+			c.certLoginFactors = incomplete
+
+			err = srv.firstBootBootstrap(ctx, c)
+			var bootErr *FirstBootBootstrapError
+			require.ErrorAs(t, err, &bootErr)
+			assert.Equal(t, "enumerate admin login factors", bootErr.Op)
+			require.ErrorAs(t, err, new(*iam.CertLoginFactorEnumerationError))
+			require.ErrorIs(t, err, tc.cause)
+			active, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+			require.NoError(t, err)
+			assert.Empty(t, active, "an incomplete factor enumeration must stop the boot before the grant")
+
+			c.certLoginFactors = normal
+			require.NoError(t, srv.firstBootBootstrap(ctx, c), "the next boot retries the sweep")
+			active, err = c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+			require.NoError(t, err)
+			assert.Len(t, active, 1)
+		})
+	}
+}
+
+// TestFirstBootBootstrap_CreatingBootSkipsTheSupersededSweep pins that the
+// boot which creates the admin does not need a strict enumeration: the user
+// it just created has no factor an earlier boot enrolled.
+func TestFirstBootBootstrap_CreatingBootSkipsTheSupersededSweep(t *testing.T) {
+	srv := withTempServer(t)
+	srv.config.Auth.AllowPasswordAuth = false
+	srv.config.Auth.InsecureDevMode = false
+	srv.xkmsCA = newFakeTrustedCA(t)
+	srv.config.IAM.SPIFFETrustDomain = testTrustDomain
+	c, factors := buildTestIAMComponentsWithFactors(t)
+	lenient, err := iam.NewCertLoginFactorEnroller(lenientOnlyFactorServicer{factors})
+	require.NoError(t, err)
+	c.certLoginFactors = lenient
+	ctx := context.Background()
+
+	var banner adminEnrollmentBanner
+	restore := captureFirstBootBanner(t, &banner)
+	defer restore()
+
+	require.NoError(t, srv.firstBootBootstrap(ctx, c))
+	require.NotEmpty(t, banner.CertPath)
+	pemBytes, err := os.ReadFile(banner.CertPath)
+	require.NoError(t, err)
+	cert, err := parseCertLoginPEM(pemBytes)
+	require.NoError(t, err)
+	requireActiveCertFactor(t, factors, cert)
+	active, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	require.NoError(t, err)
+	assert.Len(t, active, 1)
+}
+
+// TestFirstBoot_EnumerationErrorKeepsPriorCredential pins that a re-entered
+// first boot enumerates the admin's factors strictly BEFORE it changes any
+// credential: when the enumeration fails, the certificate bound by the
+// earlier boot stays bound and its factor stays active, so the bundle the
+// operator already holds still logs in.
+func TestFirstBoot_EnumerationErrorKeepsPriorCredential(t *testing.T) {
+	srv, c, factors, firstCert := bootOnceAndDropTheGrant(t)
+	ctx := context.Background()
+	firstThumb := qrdbsdk.ComputeSPKIThumbprint(firstCert)
+
+	incomplete, err := iam.NewCertLoginFactorEnroller(strictListFailingServicer{factors})
+	require.NoError(t, err)
+	c.certLoginFactors = incomplete
+
+	err = srv.firstBootBootstrap(ctx, c)
+	require.ErrorAs(t, err, new(*FirstBootBootstrapError))
+	require.ErrorAs(t, err, new(*iam.CertLoginFactorEnumerationError))
+	require.ErrorIs(t, err, errStrictListUnreadable)
+
+	admin, err := c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID)
+	require.NoError(t, err)
+	assert.Equal(t, firstThumb, admin.SPKIThumbprint(), "a failed enumeration must leave the prior binding untouched")
+	requireActiveCertFactor(t, factors, firstCert)
+	all, err := factors.List(ctx, srv.bootstrapAdminUserID)
+	require.NoError(t, err)
+	activeFactors := 0
+	for _, f := range all {
+		if f.IsActive() {
+			activeFactors++
+		}
+	}
+	assert.Equal(t, 1, activeFactors, "a failed enumeration must enroll no new factor")
+	active, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	require.NoError(t, err)
+	assert.Empty(t, active)
+}
+
+// strictListOnceServicer is a factor store whose strict enumeration answers
+// completely once and fails on every later call: the enumeration a re-entry
+// takes before it changes the credential succeeds, and any second one after
+// the change would fail.
+type strictListOnceServicer struct {
+	*testutil.MemoryUserAuthFactors
+	calls *int
+}
+
+func (s strictListOnceServicer) ListStrict(ctx context.Context, userID uint64) ([]*qrdbsdk.AuthFactor, error) {
+	*s.calls++
+	if *s.calls > 1 {
+		return nil, errStrictListUnreadable
+	}
+	return s.MemoryUserAuthFactors.ListStrict(ctx, userID)
+}
+
+// TestFirstBoot_SweepUsesTheEnumerationTakenBeforeTheCredentialChange pins
+// that a re-entered first boot sweeps superseded factors from the
+// enumeration it took before it changed any credential. An enumeration
+// failing after the rebind would leave the delivered bundle dead and the
+// successor undelivered; with the snapshot the boot completes, the
+// superseded and the bound factors are revoked, and the store is
+// enumerated only once.
+func TestFirstBoot_SweepUsesTheEnumerationTakenBeforeTheCredentialChange(t *testing.T) {
+	srv, c, factors, firstCert := bootOnceAndDropTheGrant(t)
+	ctx := context.Background()
+	old := enrollSupersededFirstBootFactor(t, c, srv.bootstrapAdminUserID)
+
+	calls := 0
+	once, err := iam.NewCertLoginFactorEnroller(strictListOnceServicer{MemoryUserAuthFactors: factors, calls: &calls})
+	require.NoError(t, err)
+	c.certLoginFactors = once
+
+	var banner adminEnrollmentBanner
+	restore := captureFirstBootBanner(t, &banner)
+	defer restore()
+
+	require.NoError(t, srv.firstBootBootstrap(ctx, c))
+	assert.Equal(t, 1, calls, "the sweep must reuse the enumeration taken before the credential change")
+	for _, cert := range []*x509.Certificate{firstCert, old} {
+		_, err = factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSSPKICredentialKey(cert))
+		require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError))
+	}
+	require.NotEmpty(t, banner.CertPath)
+	secondPEM, err := os.ReadFile(banner.CertPath)
+	require.NoError(t, err)
+	second, err := parseCertLoginPEM(secondPEM)
+	require.NoError(t, err)
+	requireActiveCertFactor(t, factors, second)
+	active, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	require.NoError(t, err)
+	assert.Len(t, active, 1)
+}
+
+// enrollSupersededFirstBootFactor enrolls, for the admin, a first-boot mtls
+// factor of a certificate that is not bound: the factor an earlier boot
+// enrolled and a sweep has not yet revoked.
+func enrollSupersededFirstBootFactor(t *testing.T, c *iamComponents, userID uint64) *x509.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	old := selfSigned(t, key, big.NewInt(2992))
+	require.NoError(t, enrollAdminCertLoginFactor(context.Background(), c, qrdbsdk.SystemTenantID, userID, old, adminCertBindingSourceFirstBoot))
+	return old
+}
+
+// TestFirstBoot_CALessRetryAfterFailedSweepRefusesGrant pins that a boot
+// without a certificate authority, re-entering after a boot whose
+// superseded-factor sweep did not complete, never grants super-admin while
+// a superseded first-boot factor may still log in. A later boot with the CA
+// completes the recovery.
+func TestFirstBoot_CALessRetryAfterFailedSweepRefusesGrant(t *testing.T) {
+	srv, c, factors, _ := bootOnceAndDropTheGrant(t)
+	ctx := context.Background()
+	old := enrollSupersededFirstBootFactor(t, c, srv.bootstrapAdminUserID)
+
+	normal := c.certLoginFactors
+	incomplete, err := iam.NewCertLoginFactorEnroller(strictListFailingServicer{factors})
+	require.NoError(t, err)
+	c.certLoginFactors = incomplete
+	require.Error(t, srv.firstBootBootstrap(ctx, c), "the sweep cannot enumerate")
+
+	ca := srv.xkmsCA
+	srv.xkmsCA = nil
+	for _, tc := range []struct {
+		name     string
+		enroller *iam.CertLoginFactorEnroller
+	}{
+		{name: "enumeration still failing", enroller: incomplete},
+		{name: "enumeration complete", enroller: normal},
+	} {
+		c.certLoginFactors = tc.enroller
+		err = srv.firstBootBootstrap(ctx, c)
+		var bootErr *FirstBootBootstrapError
+		require.ErrorAs(t, err, &bootErr, tc.name)
+		active, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+		require.NoError(t, err)
+		assert.Empty(t, active, "%s: a CA-less retry must not grant while a superseded factor may log in", tc.name)
+		requireActiveCertFactor(t, factors, old)
+	}
+
+	srv.xkmsCA = ca
+	c.certLoginFactors = normal
+	require.NoError(t, srv.firstBootBootstrap(ctx, c), "a boot with the CA completes the recovery")
+	_, err = factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSSPKICredentialKey(old))
+	require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError))
+	active, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	require.NoError(t, err)
+	require.Len(t, active, 1)
+
+	// With the recovery complete, only the bound factor is active, so a
+	// CA-less re-entry is no longer refused.
+	require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithSystem(ctx), active[0].ID))
+	srv.xkmsCA = nil
+	require.NoError(t, srv.firstBootBootstrap(ctx, c), "a CA-less retry after a completed recovery")
+	active, err = c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	require.NoError(t, err)
+	assert.Len(t, active, 1)
+}
+
+// TestFirstBoot_CALessRetryWithoutIssuedCertificateCompletes pins that a
+// deployment without a certificate authority, which never issued a
+// certificate, still completes a re-entered first boot, with no strict
+// enumeration needed.
+func TestFirstBoot_CALessRetryWithoutIssuedCertificateCompletes(t *testing.T) {
+	srv := withTempServer(t)
+	srv.config.Auth.AllowPasswordAuth = false
+	srv.config.Auth.InsecureDevMode = false
+	srv.xkmsCA = nil
+	c, factors := buildTestIAMComponentsWithFactors(t)
+	checked, err := iam.NewCertLoginFactorEnroller(checkedLenientFactorServicer{factors, factors})
+	require.NoError(t, err)
+	c.certLoginFactors = checked
+	ctx := context.Background()
+
+	var banner adminEnrollmentBanner
+	restore := captureFirstBootBanner(t, &banner)
+	defer restore()
+
+	for boot := 1; boot <= 2; boot++ {
+		require.NoError(t, srv.firstBootBootstrap(ctx, c), "boot %d", boot)
+		assignments, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{})
+		require.NoError(t, err)
+		require.Len(t, assignments, 1, "boot %d", boot)
+		if boot == 1 {
+			require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithSystem(ctx), assignments[0].ID))
+		}
+	}
+}
+
+// checkedLenientFactorServicer offers what go-qrdb's UserAuthFactor service
+// does: the lenient List and the fail-closed active-factor check, and no
+// strict enumeration.
+type checkedLenientFactorServicer struct {
+	qrdbsdk.UserAuthFactorServicer
+	qrdbsdk.ActiveFactorChecker
+}
+
+// activeCheckFailingServicer fails only the active-factor check.
+type activeCheckFailingServicer struct {
+	*testutil.MemoryUserAuthFactors
+}
+
+var errActiveCheckUnreadable = errors.New("injected unreadable active-factor check")
+
+func (activeCheckFailingServicer) HasActiveFactor(context.Context, uint64) (bool, error) {
+	return false, errActiveCheckUnreadable
+}
+
+// clearAdminCertBinding empties the SPKI binding of the bootstrap admin.
+func clearAdminCertBinding(t *testing.T, srv *Server, c *iamComponents) {
+	t.Helper()
+	ctx := context.Background()
+	empty := ""
+	_, err := c.identityStore.UpdateUser(ctx, qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID, iam.UpdateUserOptions{SPKICertThumbprint: &empty})
+	require.NoError(t, err)
+	user, err := c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID)
+	require.NoError(t, err)
+	require.Empty(t, user.SPKIThumbprint())
+}
+
+// TestFirstBoot_CALessRetryWithEmptyBindingRefusesActiveFirstBootFactor pins
+// that an admin with no certificate binding is not taken for one that never
+// had a certificate: an active first-boot factor, or a store that cannot say
+// whether there is one, refuses the grant without a CA.
+func TestFirstBoot_CALessRetryWithEmptyBindingRefusesActiveFirstBootFactor(t *testing.T) {
+	srv, c, factors, firstCert := bootOnceAndDropTheGrant(t)
+	ctx := context.Background()
+	clearAdminCertBinding(t, srv, c)
+	requireActiveCertFactor(t, factors, firstCert)
+
+	ca, normal := srv.xkmsCA, c.certLoginFactors
+	srv.xkmsCA = nil
+	for _, tc := range []struct {
+		name  string
+		store qrdbsdk.UserAuthFactorServicer
+		want  error
+	}{
+		{name: "complete store", store: factors},
+		{name: "strict enumeration fails", store: strictListFailingServicer{factors}, want: errStrictListUnreadable},
+		{name: "active-factor check fails", store: activeCheckFailingServicer{factors}, want: errActiveCheckUnreadable},
+		{name: "no active-factor check", store: lenientOnlyFactorServicer{factors}, want: iam.ErrActiveFactorCheckUnavailable},
+	} {
+		enroller, err := iam.NewCertLoginFactorEnroller(tc.store)
+		require.NoError(t, err)
+		c.certLoginFactors = enroller
+		err = srv.firstBootBootstrap(ctx, c)
+		require.ErrorAs(t, err, new(*FirstBootBootstrapError), tc.name)
+		if tc.want == nil {
+			require.ErrorAs(t, err, new(*adminCertRecoveryPendingError), tc.name)
+		} else {
+			require.ErrorIs(t, err, tc.want, tc.name)
+		}
+		assert.Empty(t, activeAdminAssignments(t, c), "%s: nothing may be granted", tc.name)
+		requireActiveCertFactor(t, factors, firstCert)
+	}
+
+	srv.xkmsCA = ca
+	c.certLoginFactors = normal
+	require.NoError(t, srv.firstBootBootstrap(ctx, c), "a boot with the CA completes the recovery")
+	require.Len(t, activeAdminAssignments(t, c), 1)
+	_, err := factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSSPKICredentialKey(firstCert))
+	require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError))
+}
+
+// TestFirstBoot_CALessRetryWithEmptyBindingAcceptsOperatorFactor pins that a
+// certificate the operator supplied is not a first-boot credential: with no
+// binding and no first-boot factor, the re-entry completes without a CA.
+func TestFirstBoot_CALessRetryWithEmptyBindingAcceptsOperatorFactor(t *testing.T) {
+	srv := withTempServer(t)
+	srv.config.Auth.AllowPasswordAuth = false
+	srv.config.Auth.InsecureDevMode = false
+	srv.xkmsCA = nil
+	c, factors := buildTestIAMComponentsWithFactors(t)
+	ctx := context.Background()
+	var banner adminEnrollmentBanner
+	defer captureFirstBootBanner(t, &banner)()
+
+	require.NoError(t, srv.firstBootBootstrap(ctx, c))
+	granted := activeAdminAssignments(t, c)
+	require.Len(t, granted, 1)
+	require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithSystem(ctx), granted[0].ID))
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	cert := selfSigned(t, key, big.NewInt(2993))
+	require.NoError(t, enrollAdminCertLoginFactor(ctx, c, qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID, cert, adminCertBindingSourceBootstrap))
+	clearAdminCertBinding(t, srv, c)
+	requireActiveCertFactor(t, factors, cert)
+
+	require.NoError(t, srv.firstBootBootstrap(ctx, c))
+	assert.Len(t, activeAdminAssignments(t, c), 1)
+}
+
+// caLessServerWithoutGrant boots a server without a CA and drops the grant, so
+// its admin has no certificate, no factor and no delivery record.
+func caLessServerWithoutGrant(t *testing.T) (*Server, *iamComponents) {
+	t.Helper()
+	srv := withTempServer(t)
+	srv.config.Auth.AllowPasswordAuth = false
+	srv.config.Auth.InsecureDevMode = false
+	srv.xkmsCA = nil
+	c, _ := buildTestIAMComponentsWithFactors(t)
+	ctx := context.Background()
+	var banner adminEnrollmentBanner
+	t.Cleanup(captureFirstBootBanner(t, &banner))
+	require.NoError(t, srv.firstBootBootstrap(ctx, c))
+	granted := activeAdminAssignments(t, c)
+	require.Len(t, granted, 1)
+	require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithSystem(ctx), granted[0].ID))
+	return srv, c
+}
+
+// bindNewAdminCert binds the bootstrap admin to a new certificate without
+// enrolling a factor for it.
+func bindNewAdminCert(t *testing.T, srv *Server, c *iamComponents) *x509.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	cert := selfSigned(t, key, big.NewInt(2994))
+	thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
+	_, err = c.identityStore.UpdateUser(context.Background(), qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID, iam.UpdateUserOptions{SPKICertThumbprint: &thumbprint})
+	require.NoError(t, err)
+	return cert
+}
+
+// TestFirstBoot_CALessRetryAfterFailedDeliveryRefusesGrant pins that a bound
+// and enrolled first-boot certificate whose key never reached the operator
+// does not make an administrator on a retry without the CA.
+func TestFirstBoot_CALessRetryAfterFailedDeliveryRefusesGrant(t *testing.T) {
+	srv := withTempServer(t)
+	srv.config.Auth.AllowPasswordAuth = false
+	srv.config.Auth.InsecureDevMode = false
+	srv.xkmsCA = newFakeTrustedCA(t)
+	srv.config.IAM.SPIFFETrustDomain = testTrustDomain
+	c, factors := buildTestIAMComponentsWithFactors(t)
+	ctx := context.Background()
+	var banner adminEnrollmentBanner
+	defer captureFirstBootBanner(t, &banner)()
+
+	bound := func() string {
+		user, err := c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID)
+		require.NoError(t, err)
+		return user.SPKIThumbprint()
+	}
+
+	// A directory where the key goes makes the real write fail, after the
+	// certificate was bound and its factor enrolled.
+	keyPath := filepath.Join(srv.config.Storage.DataDir, adminBundleDirName, adminKeyFileName)
+	require.NoError(t, os.MkdirAll(keyPath, 0o700))
+	require.ErrorAs(t, srv.firstBootBootstrap(ctx, c), new(*FirstBootBootstrapError))
+	require.Empty(t, activeAdminAssignments(t, c))
+	undelivered := bound()
+	require.NotEmpty(t, undelivered)
+	enrolled, err := factors.ListStrict(ctx, srv.bootstrapAdminUserID)
+	require.NoError(t, err)
+	require.Len(t, enrolled, 1)
+	require.True(t, enrolled[0].IsActive())
+	record, err := readFirstBootDelivery(ctx, c.firstBootClaims)
+	require.NoError(t, err)
+	require.Nil(t, record)
+
+	ca := srv.xkmsCA
+	srv.xkmsCA = nil
+	err = srv.firstBootBootstrap(ctx, c)
+	require.ErrorAs(t, err, new(*FirstBootBootstrapError))
+	require.ErrorAs(t, err, new(*adminCredentialNotDeliveredError))
+	require.Empty(t, activeAdminAssignments(t, c), "nobody holds the key of the bound certificate")
+
+	require.NoError(t, os.Remove(keyPath))
+	srv.xkmsCA = ca
+	require.NoError(t, srv.firstBootBootstrap(ctx, c), "a boot with the CA reissues and delivers")
+	require.FileExists(t, keyPath)
+	require.NotEqual(t, undelivered, bound())
+	delivered, err := firstBootCredentialDelivered(ctx, c.firstBootClaims, srv.bootstrapAdminUserID, bound())
+	require.NoError(t, err)
+	require.True(t, delivered)
+	granted := activeAdminAssignments(t, c)
+	require.Len(t, granted, 1)
+
+	require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithSystem(ctx), granted[0].ID))
+	srv.xkmsCA = nil
+	require.NoError(t, srv.firstBootBootstrap(ctx, c), "the delivered credential needs no CA")
+	assert.Len(t, activeAdminAssignments(t, c), 1)
+}
+
+// TestFirstBoot_CALessRetryWithBoundCertWithoutFactorRefuses covers a boot
+// that stopped between binding the certificate and enrolling its factor.
+func TestFirstBoot_CALessRetryWithBoundCertWithoutFactorRefuses(t *testing.T) {
+	srv, c := caLessServerWithoutGrant(t)
+	bindNewAdminCert(t, srv, c)
+
+	err := srv.firstBootBootstrap(context.Background(), c)
+	require.ErrorAs(t, err, new(*FirstBootBootstrapError))
+	require.ErrorAs(t, err, new(*adminCredentialNotDeliveredError))
+	assert.Empty(t, activeAdminAssignments(t, c))
+}
+
+// TestFirstBoot_CALessRetryWithOperatorCertCompletes pins that a bound
+// certificate the operator supplied needs no delivery record.
+func TestFirstBoot_CALessRetryWithOperatorCertCompletes(t *testing.T) {
+	srv, c := caLessServerWithoutGrant(t)
+	ctx := context.Background()
+	cert := bindNewAdminCert(t, srv, c)
+	require.NoError(t, enrollAdminCertLoginFactor(ctx, c, qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID, cert, adminCertBindingSourceBootstrap))
+
+	require.NoError(t, srv.firstBootBootstrap(ctx, c))
+	assert.Len(t, activeAdminAssignments(t, c), 1)
+}
+
+// TestFirstBoot_CALessRetryWithUnreadableDeliveryRecordRefuses pins that a
+// delivery record that cannot be read is not taken for a delivery.
+func TestFirstBoot_CALessRetryWithUnreadableDeliveryRecordRefuses(t *testing.T) {
+	srv, c, _, _ := bootOnceAndDropTheGrant(t)
+	srv.xkmsCA = nil
+	c.firstBootClaims = &faultyDeliveryStore{firstBootClaimStore: c.firstBootClaims, getErr: errDeliveryStore}
+
+	err := srv.firstBootBootstrap(context.Background(), c)
+	require.ErrorAs(t, err, new(*FirstBootBootstrapError))
+	require.ErrorIs(t, err, errDeliveryStore)
+	assert.Empty(t, activeAdminAssignments(t, c))
+}
+
+// TestFirstBoot_StopsWhenTheDeliveryCannotBeRecorded pins that a boot with the
+// CA neither reports nor grants what it could not record.
+func TestFirstBoot_StopsWhenTheDeliveryCannotBeRecorded(t *testing.T) {
+	srv := firstBootNode(t, newFakeTrustedCA(t))
+	c, _ := buildTestIAMComponentsWithFactors(t)
+	c.firstBootClaims = &faultyDeliveryStore{firstBootClaimStore: c.firstBootClaims, writeErr: errDeliveryStore}
+	banners := recordFirstBootBanners(t)
+
+	err := srv.firstBootBootstrap(context.Background(), c)
+	var bootErr *FirstBootBootstrapError
+	require.ErrorAs(t, err, &bootErr)
+	require.Equal(t, "record admin credential delivery", bootErr.Op)
+	require.ErrorIs(t, err, errDeliveryStore)
+	assert.Empty(t, activeAdminAssignments(t, c))
+	assert.Empty(t, banners.all())
 }
 
 // TestFirstBootBootstrap_ReEntryResolvesTheAdminByUsernameNotEmail pins that a

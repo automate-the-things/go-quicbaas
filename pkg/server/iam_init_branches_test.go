@@ -235,7 +235,7 @@ func TestEnrollFirstBootAdminCert_PermitsMTLS(t *testing.T) {
 
 	s := &Server{logger: buildTestLogger(t)}
 	err = s.enrollFirstBootAdminCert(ctx, c, "default", adminID,
-		&qrdbsdk.FirstBootResult{AdminCertPEM: pemFromDER(der)})
+		&qrdbsdk.FirstBootResult{AdminCertPEM: pemFromDER(der)}, nil)
 	require.NoError(t, err)
 
 	user, err := c.identityStore.GetUser(ctx, "default", adminID)
@@ -259,7 +259,7 @@ func TestEnrollFirstBootAdminCert_MalformedPEMLeavesMethods(t *testing.T) {
 
 	s := &Server{logger: buildTestLogger(t)}
 	err = s.enrollFirstBootAdminCert(ctx, c, "default", adminID,
-		&qrdbsdk.FirstBootResult{AdminCertPEM: []byte("not a certificate")})
+		&qrdbsdk.FirstBootResult{AdminCertPEM: []byte("not a certificate")}, nil)
 	var fbErr *FirstBootBootstrapError
 	require.ErrorAs(t, err, &fbErr)
 
