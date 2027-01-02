@@ -36,6 +36,9 @@
 // documents, and the configuration keys, permission names, error codes, audit
 // record names and metric names (slice 7 of #3527). A surface is not listed
 // without a guard: the gate would have nothing to run for it.
+//
+// Of the REST payloads only those of the barrier, ceremony and bootstrap routes
+// have a guard; every other REST payload has none yet.
 package publicsurface
 
 import "slices"
@@ -106,7 +109,7 @@ type Contract struct {
 var surfaces = []Surface{
 	{
 		Name:        "rest-routes",
-		Description: "the REST route table, its route permissions and its payload shapes",
+		Description: "the REST route table, its route permissions and the payloads of the barrier, ceremony and bootstrap routes",
 		Version:     "v1",
 		Guards: []Guard{
 			{
@@ -121,7 +124,7 @@ var surfaces = []Surface{
 				Tags:    "rest,rag",
 				Tests:   []string{"TestRouteSurfaceParity", "TestRoutes_FrozenPermissionsGolden"},
 			},
-			{Name: "payload shapes (scripts/verifyapishapes)", Make: "verify-api-shapes"},
+			{Name: "barrier, ceremony and bootstrap payloads against the TypeScript SDK (scripts/verifyapishapes)", Make: "verify-api-shapes"},
 		},
 	},
 	{

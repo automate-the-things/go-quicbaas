@@ -6291,7 +6291,7 @@ verify-cli-flags: ## Diff the init flag set of xkmsctl against quicbaas (STRICT=
 	@$(GOCMD) run ./scripts/verifycliflags $(if $(filter 1,$(STRICT)),-strict,)
 
 .PHONY: verify-api-shapes
-verify-api-shapes: ## Diff QuicBaaS Barrier*/Ceremony*/Bootstrap* TS types against go-qrdb canonical Go types
+verify-api-shapes: ## Diff QuicBaaS Barrier*/Ceremony*/Bootstrap* TS types and their fields against go-qrdb canonical Go types
 	@echo "$(BLUE)verify-api-shapes: comparing TypeScript types against go-qrdb canonical Go types...$(NC)"
 	@$(GOCMD) run ./scripts/verifyapishapes
 
