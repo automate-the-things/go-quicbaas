@@ -1870,20 +1870,10 @@ func (s *Server) startBackupManager() error {
 
 	s.logger.Info("Initializing backup manager...")
 
-	// Determine the storage backend for backups
-	storageBackend := s.config.Backup.StorageBackend
-	if storageBackend == "" {
-		storageBackend = "local"
-	}
-
-	// Build storage config from backup config
-	storageConfig := make(map[string]string)
-	if s.config.Backup.WorkDir != "" {
-		storageConfig["path"] = s.config.Backup.WorkDir
-		storageConfig["prefix"] = "backups"
-	} else {
-		storageConfig["path"] = filepath.Join(s.config.Storage.DataDir, "backups")
-		storageConfig["prefix"] = "backups"
+	// Determine where backups go, with every setting the store reads
+	storageBackend, storageConfig, err := backupDestination(s.config)
+	if err != nil {
+		return err
 	}
 
 	// Determine compression type
@@ -1923,7 +1913,8 @@ func (s *Server) startBackupManager() error {
 	case "none", "":
 		encryption = backup.EncryptionNone
 	default:
-		encryption = backup.EncryptionNone
+		return api.NewUnsupportedValueError("server.startBackupManager", "backup.default_encryption",
+			s.config.Backup.DefaultEncryption+" (supported: none, aes-256-gcm)")
 	}
 
 	// Determine timeout
@@ -2512,7 +2503,13 @@ func (s *Server) startService() error {
 	// Checked before the facade serves a project delete: without the profile
 	// that uses a project, the project would look free.
 	if err := s.checkRecordedProfiles(context.Background()); err != nil {
-		return err
+		// Build started the facade's scheduler engine, and a facade that is
+		// never published is out of Shutdown's reach: close it here. Its
+		// Close also closes the SSH client and the cache manager. Shutdown
+		// closes a cache manager left without a facade, and closing one
+		// twice panics, so the server drops its reference.
+		s.cacheManager = nil
+		return errors.Join(err, svc.Close())
 	}
 
 	// Publish the facade under s.mu so unified-server request goroutines
@@ -3187,6 +3184,7 @@ func (s *Server) startWatchBridge() error {
 		mappings = append(mappings, watchbridge.KeyChannelMapping{
 			KeyPrefix:     m.KeyPrefix,
 			ChannelPrefix: m.ChannelPrefix,
+			TenantID:      m.TenantID,
 			Filter: watchbridge.WatchEventFilter{
 				NoPut:    m.FilterPut,
 				NoDelete: m.FilterDelete,
