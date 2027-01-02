@@ -241,7 +241,7 @@ func TestCertificateService_IssueCertificate(t *testing.T) {
 			ValidityDays: 30,
 			Usage:        "both",
 		})
-		assert.Same(t, ErrCertBothUsageUnsupported, err)
+		assert.Same(t, errCertBothUsageRefused, err)
 		assert.Nil(t, resp)
 	})
 
@@ -838,7 +838,7 @@ func TestCertificateService_SignCSR_BothUsage(t *testing.T) {
 	}
 
 	resp, err := svc.SignCSR(ctx, req)
-	assert.Same(t, ErrCertBothUsageUnsupported, err)
+	assert.Same(t, errCertBothUsageRefused, err)
 	assert.Nil(t, resp)
 }
 
