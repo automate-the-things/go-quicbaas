@@ -749,16 +749,10 @@ func (s *Server) HandleListVectors(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Calculate next page token
-	nextPageToken := ""
-	if len(searchResp.Results) >= limit {
-		nextPageToken = fmt.Sprintf("%d", offset+limit)
-	}
-
 	resp := &ListVectorsResponse{
 		Vectors: vectors,
 		Pagination: PaginationInfo{
-			NextPageToken: nextPageToken,
+			NextPageToken: searchResp.NextCursor,
 			TotalCount:    ints.Int64("total count", searchResp.TotalCount),
 		},
 	}

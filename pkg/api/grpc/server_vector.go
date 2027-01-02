@@ -1124,9 +1124,8 @@ func (s *Server) SearchByMetadata(req *pb.SearchByMetadataRequest, stream pb.Vec
 	if limit <= 0 {
 		limit = 100
 	}
-	const maxLimit = 10000
-	if limit > maxLimit {
-		return status.Errorf(codes.InvalidArgument, "limit %d exceeds maximum allowed %d", limit, maxLimit)
+	if limit > service.MaxSearchByMetadataLimit {
+		return status.Errorf(codes.InvalidArgument, "limit %d exceeds maximum allowed %d", limit, service.MaxSearchByMetadataLimit)
 	}
 
 	// Validate offset
@@ -1222,6 +1221,16 @@ func (s *Server) ListVectors(req *pb.ListVectorsRequest, stream pb.VectorDB_List
 		return status.Errorf(codes.InvalidArgument, "page size cannot exceed %d", maxPageSize)
 	}
 
+	// The token of a page is the offset of the next one.
+	offset := 0
+	if req.PageToken != "" {
+		parsed, err := strconv.Atoi(req.PageToken)
+		if err != nil || parsed < 0 {
+			return status.Error(codes.InvalidArgument, "page token is not valid")
+		}
+		offset = parsed
+	}
+
 	// Check if service supports vectors
 	if s.service == nil {
 		return status.Error(codes.Unimplemented, "vector service not available")
@@ -1254,7 +1263,7 @@ func (s *Server) ListVectors(req *pb.ListVectorsRequest, stream pb.VectorDB_List
 		Filters:         make(map[string]interface{}),
 		FilterOperator:  "AND",
 		Limit:           pageSize,
-		Offset:          0,
+		Offset:          offset,
 		IncludeVectors:  req.IncludeVectors,
 		IncludeMetadata: req.IncludeMetadata,
 		ShardID:         s.vectorShardID,
