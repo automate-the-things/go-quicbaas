@@ -49,7 +49,7 @@ func surface(name string, guards ...string) publicsurface.Surface {
 }
 
 func contract(name string, guards ...string) publicsurface.Contract {
-	c := publicsurface.Contract{Name: name, Version: "v1"}
+	c := publicsurface.Contract{Name: name, Version: "v1", Level: publicsurface.LevelStable}
 	for _, g := range guards {
 		c.Guards = append(c.Guards, publicsurface.Guard{Name: g, Make: g})
 	}
@@ -229,6 +229,27 @@ func TestRun_ContractGuardFails(t *testing.T) {
 // testModule writes a throwaway module whose ./fixture package has a passing,
 // a skipping, a failing and a tag-gated test, and whose ./broken package does
 // not compile.
+// TestRun_ContractLevel checks that the gate prints each contract's level and
+// fails on a contract that has none, with a guard or without.
+func TestRun_ContractLevel(t *testing.T) {
+	r := func() *fakeRunner {
+		return &fakeRunner{results: map[string]Result{"g": {Outcome: Passed}}}
+	}
+	surfaces := []publicsurface.Surface{surface("s", "g")}
+	for _, guards := range [][]string{nil, {"g"}} {
+		c := contract("c", guards...)
+		code, out := runGate(t, Table{Surfaces: surfaces, Contracts: []publicsurface.Contract{c}}, r())
+		if code != gate.ExitClean || !strings.Contains(out, "contract c: v1 stable") {
+			t.Errorf("guards %v: exit %d, want %d and the level; output:\n%s", guards, code, gate.ExitClean, out)
+		}
+		c.Level = ""
+		code, out = runGate(t, Table{Surfaces: surfaces, Contracts: []publicsurface.Contract{c}}, r())
+		if code != gate.ExitFindings || !strings.Contains(out, "contract c: no level") {
+			t.Errorf("guards %v: exit %d, want %d naming the contract; output:\n%s", guards, code, gate.ExitFindings, out)
+		}
+	}
+}
+
 func testModule(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
