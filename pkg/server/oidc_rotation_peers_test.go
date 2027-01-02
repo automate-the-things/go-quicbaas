@@ -53,6 +53,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/netport"
 	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
@@ -89,6 +90,7 @@ type rotationPeerSpec struct {
 	KeyFile    string
 	Dedicated  bool // dedicatedRotationTenant signs with its own key
 	Sealed     bool // the node runs as a secured cluster's nodes do: see bootSealedRotationNode
+	Server     bool // the node runs the whole server over the integration cluster's file: see bootServerRotationNode
 	Gated      bool // the node has joined the cluster and waits for a "boot" request before it opens a key store
 }
 
@@ -218,17 +220,119 @@ func bootSealedRotationNode(t *testing.T, spec *rotationPeerSpec, joined func())
 	return s
 }
 
+// rotationShardLeader asks node which replica leads the store's raft shard.
+func rotationShardLeader(node *qrdbnode.Node) func(context.Context) (uint64, error) {
+	return func(ctx context.Context) (uint64, error) {
+		state, err := node.Client().Admin().GetShardState(ctx, rotationPeerShard)
+		if err != nil {
+			return 0, err
+		}
+		return state.LeaderID, nil
+	}
+}
+
+// bootServerRotationNode starts the whole server over the configuration file
+// of the integration cluster: sealed window, a cluster CA deferred to the
+// unseal, IAM, shards and every engine. Only what names a host, a certificate
+// or a directory of that cluster is replaced, and no client listener opens.
+func bootServerRotationNode(t *testing.T, spec *rotationPeerSpec, joined func()) *rotationPeerNode {
+	t.Helper()
+	cfg, err := config.LoadFromFile(filepath.Join("..", "..", "test", "integration", "quicbaas.yaml"))
+	require.NoError(t, err)
+	spec.joinRaft(cfg)
+	cfg.Logging.Level, cfg.Logging.Format = "info", "console"
+	cfg.Server.Host = "127.0.0.1"
+	// The sealed window needs one listener. A socket path has a short limit,
+	// so it does not live under the data directory.
+	sockets, err := os.MkdirTemp("/tmp", "rot")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.RemoveAll(sockets)) })
+	cfg.Server.Unix.Enabled, cfg.Server.Unix.Socket = true, filepath.Join(sockets, "s")
+	cfg.Server.REST.Enabled = false
+	cfg.Server.GRPC.Enabled = false
+	cfg.Server.MCP.Enabled = false
+	cfg.Storage.WALDir = filepath.Join(spec.DataDir, "wal")
+	cfg.TimeSeries.StoragePath = filepath.Join(spec.DataDir, "timeseries")
+	cfg.Vector.StoragePath = filepath.Join(spec.DataDir, "vector")
+	cfg.Backup.Enabled = false
+	cfg.RAG.Enabled = false
+	cfg.Security.TLSEnabled = true
+	cfg.Seal.Enabled = true
+	cfg.Seal.Strategy = "auto"
+	cfg.Auth.BootstrapAdminPIVCertPath = ""
+	s, err := NewServer(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		// The nodes stop together, so the last one has no quorum to close with.
+		if err := s.Shutdown(ctx); err != nil {
+			t.Logf("shutdown: %v", err)
+		}
+	})
+
+	// The operator initializes the barrier once the server waits in its
+	// sealed window, and the server then completes its boot by itself.
+	booted := make(chan struct{})
+	operator := make(chan error, 1)
+	go func() {
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-booted:
+				operator <- errors.New("the server never opened its sealed window")
+				return
+			case <-ticker.C:
+				if ref := s.barrierServicer.Load(); ref != nil {
+					operator <- ref.servicer.BarrierInitialize(context.Background(), []byte("rotation-cluster-passphrase"))
+					return
+				}
+			}
+		}
+	}()
+
+	// The signing keys open with the IAM components: that is the gate.
+	unsealed := &rotationPeerNode{}
+	openIAM := initIAMComponentsFn
+	t.Cleanup(func() { initIAMComponentsFn = openIAM })
+	initIAMComponentsFn = func(s *Server) (service.IAMComponents, error) {
+		joined()
+		unsealed.kv = xkmssdk.NewQRDBStorageBackend(s.getQRDBNode().Client().KV())
+		stored, err := unsealed.kv.List(systemCtx(), oidcSigningKeysPrefix)
+		if err != nil {
+			return nil, err
+		}
+		unsealed.created = len(stored) == 0
+		return openIAM(s)
+	}
+	err = s.initialize()
+	close(booted)
+	require.NoError(t, err)
+	require.NoError(t, <-operator)
+	require.NotNil(t, unsealed.kv, "the server opened its IAM components")
+
+	getter, err := s.platformOIDCProviderGetter(context.Background())
+	require.NoError(t, err)
+	unsealed.provider, err = getter.GetOIDCProvider(systemCtx())
+	require.NoError(t, err)
+	unsealed.leader = rotationShardLeader(s.getQRDBNode())
+	return unsealed
+}
+
 // bootRotationPeerNode builds the node. It calls joined once the node is a
 // member of the cluster and has not opened a key store yet.
 func bootRotationPeerNode(t *testing.T, spec *rotationPeerSpec, joined func()) *rotationPeerNode {
 	t.Helper()
+	if spec.Server {
+		return bootServerRotationNode(t, spec, joined)
+	}
 	boot := bootOpenRotationNode
 	if spec.Sealed {
 		boot = bootSealedRotationNode
 	}
 	s := boot(t, spec, joined)
-	client := s.getQRDBNode().Client()
-	kv := xkmssdk.NewQRDBStorageBackend(client.KV())
+	kv := xkmssdk.NewQRDBStorageBackend(s.getQRDBNode().Client().KV())
 	// The version record appears with the first rotation, the key with version 1.
 	stored, err := kv.List(systemCtx(), oidcSigningKeysPrefix)
 	require.NoError(t, err)
@@ -257,14 +361,8 @@ func bootRotationPeerNode(t *testing.T, spec *rotationPeerSpec, joined func()) *
 	})
 	require.NoError(t, err)
 	return &rotationPeerNode{
-		created: len(stored) == 0,
-		leader: func(ctx context.Context) (uint64, error) {
-			state, err := client.Admin().GetShardState(ctx, rotationPeerShard)
-			if err != nil {
-				return 0, err
-			}
-			return state.LeaderID, nil
-		},
+		created:  len(stored) == 0,
+		leader:   rotationShardLeader(s.getQRDBNode()),
 		kv:       kv,
 		tenants:  tenants,
 		provider: provider,
@@ -288,6 +386,62 @@ func (n *rotationPeerNode) serve(req *rotationPeerRequest) *rotationPeerReply {
 	return reply
 }
 
+// signer loads one version of the platform key from this node's backend, and
+// the key ID of its public key.
+func (n *rotationPeerNode) signer(ctx context.Context, number uint32) (crypto.Signer, string, error) {
+	signer, err := dbxkms.Signer(ctx, &xkmssdk.KeyAttributes{
+		CN:            xkmssdk.KeyVersionName(iam.OIDCSigningKeyCN, number),
+		StoreType:     xkmssdk.StoreSoftware,
+		Backend:       oidcSigningBackendName,
+		KeyType:       xkmssdk.KeyTypeSigning,
+		KeyAlgorithm:  x509.ECDSA,
+		Hash:          crypto.SHA256,
+		ECCAttributes: &xkmssdk.ECCAttributes{Curve: elliptic.P256()},
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	der, err := x509.MarshalPKIXPublicKey(signer.Public())
+	if err != nil {
+		return nil, "", err
+	}
+	sum := sha256.Sum256(der)
+	return signer, base64.RawURLEncoding.EncodeToString(sum[:]), nil
+}
+
+// record reads the platform key's version record from the key-version store.
+func (n *rotationPeerNode) record(ctx context.Context) (*xkmssdk.KeyVersionRecord, bool, error) {
+	svc, err := xkmssdk.Get()
+	if err != nil {
+		return nil, false, err
+	}
+	rec, found, err := svc.KeyVersionStore().Load(ctx, "", oidcSigningBackendName, iam.OIDCSigningKeyCN)
+	if err != nil {
+		return nil, false, fmt.Errorf("version record: %w", err)
+	}
+	return rec, found, nil
+}
+
+// currentSigner returns the key the node signs for tenant with. A node that
+// runs the whole server keeps its managers to itself, so its platform key is
+// loaded as the version record names it.
+func (n *rotationPeerNode) currentSigner(ctx context.Context, tenant string) (string, crypto.Signer, string, error) {
+	if n.tenants == nil {
+		rec, _, err := n.record(ctx)
+		if err != nil {
+			return "", nil, "", err
+		}
+		signer, kid, err := n.signer(ctx, max(rec.Current, 1))
+		return kid, signer, iam.SigningAlgorithmES256, err
+	}
+	manager, err := n.tenants.ManagerFor(ctx, tenant)
+	if err != nil {
+		return "", nil, "", err
+	}
+	kid, signer, alg := manager.Current()
+	return kid, signer, alg, nil
+}
+
 func (n *rotationPeerNode) do(ctx context.Context, req *rotationPeerRequest, reply *rotationPeerReply) error {
 	switch req.Op {
 	case "ready":
@@ -304,11 +458,10 @@ func (n *rotationPeerNode) do(ctx context.Context, req *rotationPeerRequest, rep
 		_, err := dbxkms.RotateKey(ctx, oidcSigningBackendName+":::"+iam.OIDCSigningKeyCN)
 		return err
 	case "mint":
-		manager, err := n.tenants.ManagerFor(ctx, req.Tenant)
+		kid, signer, alg, err := n.currentSigner(ctx, req.Tenant)
 		if err != nil {
 			return err
 		}
-		kid, signer, alg := manager.Current()
 		reply.KID = kid
 		reply.Token, err = dbxkms.JWTSignWithSignerKID(signer, dbxkms.JWTClaims{
 			"sub": "rotation-peer",
@@ -344,13 +497,9 @@ func (n *rotationPeerNode) do(ctx context.Context, req *rotationPeerRequest, rep
 // the signing key manager does when it refreshes. A version that does not load
 // is reported with its error.
 func (n *rotationPeerNode) versions(ctx context.Context, reply *rotationPeerReply) error {
-	svc, err := xkmssdk.Get()
+	rec, found, err := n.record(ctx)
 	if err != nil {
 		return err
-	}
-	rec, found, err := svc.KeyVersionStore().Load(ctx, "", oidcSigningBackendName, iam.OIDCSigningKeyCN)
-	if err != nil {
-		return fmt.Errorf("version record: %w", err)
 	}
 	record, err := json.Marshal(rec)
 	if err != nil {
@@ -359,25 +508,11 @@ func (n *rotationPeerNode) versions(ctx context.Context, reply *rotationPeerRepl
 	reply.Record = fmt.Sprintf("found=%t %s", found, record)
 	for number := uint32(1); number <= max(rec.Current, 1); number++ {
 		version := rotationPeerVersion{Number: number}
-		signer, loadErr := dbxkms.Signer(ctx, &xkmssdk.KeyAttributes{
-			CN:            xkmssdk.KeyVersionName(iam.OIDCSigningKeyCN, number),
-			StoreType:     xkmssdk.StoreSoftware,
-			Backend:       oidcSigningBackendName,
-			KeyType:       xkmssdk.KeyTypeSigning,
-			KeyAlgorithm:  x509.ECDSA,
-			Hash:          crypto.SHA256,
-			ECCAttributes: &xkmssdk.ECCAttributes{Curve: elliptic.P256()},
-		})
+		_, kid, loadErr := n.signer(ctx, number)
 		if loadErr != nil {
 			version.Err = loadErr.Error()
-		} else {
-			der, derErr := x509.MarshalPKIXPublicKey(signer.Public())
-			if derErr != nil {
-				return derErr
-			}
-			sum := sha256.Sum256(der)
-			version.KID = base64.RawURLEncoding.EncodeToString(sum[:])
 		}
+		version.KID = kid
 		reply.Versions = append(reply.Versions, version)
 	}
 	reply.Stored = make(map[string]string)
@@ -932,16 +1067,28 @@ func TestOIDCRotation_EverySealedPeerTakesTheRotatedKey(t *testing.T) {
 // version 1 and on another one. Which node was first decides neither whether
 // the others take the rotated key nor what they read.
 func TestOIDCRotation_EveryBootOrder(t *testing.T) {
+	rotateInEveryBootOrder(t, func(spec *rotationPeerSpec) { spec.Sealed = true })
+}
+
+// TestOIDCRotation_EveryBootOrderOfWholeServers is the same table over whole
+// servers, each started from the configuration file of the integration cluster.
+func TestOIDCRotation_EveryBootOrderOfWholeServers(t *testing.T) {
+	rotateInEveryBootOrder(t, func(spec *rotationPeerSpec) { spec.Server = true })
+}
+
+func rotateInEveryBootOrder(t *testing.T, setup func(*rotationPeerSpec)) {
+	t.Helper()
 	if raw := os.Getenv(rotationPeerEnv); raw != "" {
 		runRotationPeer(t, raw)
 		return
 	}
+	entry := t.Name()
 	for first := range rotationPeerNodes {
 		for _, leads := range []bool{true, false} {
 			t.Run(fmt.Sprintf("node %d first, leads %t", first+1, leads), func(t *testing.T) {
-				cluster := newRotationCluster(t, "TestOIDCRotation_EveryBootOrder")
+				cluster := newRotationCluster(t, entry)
 				for _, spec := range cluster.specs {
-					spec.Sealed = true
+					setup(spec)
 				}
 				nodes := cluster.startFirst(t, first)
 				before, err := nodes[first].call(&rotationPeerRequest{Op: "mint"}, 10*time.Second)
