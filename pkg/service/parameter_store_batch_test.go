@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -243,6 +244,68 @@ func TestSetParameters_LostAnswerIsReportedUnconfirmed(t *testing.T) {
 	value, _, err := pm.Get(ctx, "/app/b", false)
 	require.NoError(t, err)
 	assert.Equal(t, []byte("2"), value, "the store applied the write")
+}
+
+// loggedErrors keeps the error field of each log entry.
+type loggedErrors struct {
+	*paramStoreLoggerMock
+	errs []error
+}
+
+func (l *loggedErrors) WithField(string, interface{}) interfaces.Logger { return l }
+
+func (l *loggedErrors) WithFields(fields map[string]interface{}) interfaces.Logger {
+	if err, ok := fields["error"].(error); ok {
+		l.errs = append(l.errs, err)
+	}
+	return l
+}
+
+// The error of a batch whose first parameter was not stored keeps the code and
+// the sentinel of its cause and carries the text of that parameter's result;
+// the cause itself goes to the log only.
+func TestSetParameters_ReturnedErrorCarriesTheResultText(t *testing.T) {
+	scoped := paramTenantScopedPath("acme-corp", "/app/a")
+	for name, tc := range map[string]struct {
+		status interfaces.StoreBatchStatus
+		code   dberrors.ErrorCode
+		want   string
+	}{
+		"server failure": {interfaces.StoreBatchFailed, dberrors.ErrInternal, dberrors.ServerFailureMessage},
+		"unconfirmed":    {interfaces.StoreBatchUnconfirmed, dberrors.ErrInternal, batchSetUnconfirmed},
+		"request refused": {interfaces.StoreBatchFailed, dberrors.ErrConflict,
+			"write /app/a: raft unavailable"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cause := &dberrors.QBError{
+				Code:    tc.code,
+				Op:      "kvParameterManager.StoreBatch",
+				Err:     fmt.Errorf("write %s: %w", scoped, errParamStorage),
+				Context: map[string]interface{}{"key": scoped},
+				Retry:   true,
+			}
+			pm := newParamManagerMock()
+			pm.On("StoreBatch", mock.Anything, mock.Anything, true, (*interfaces.StoreOptions)(nil)).
+				Return([]interfaces.StoreBatchOutcome{{Status: tc.status, Err: cause}, {}}, cause).Once()
+			log := &loggedErrors{paramStoreLoggerMock: newParamStoreLoggerMock()}
+			svc, err := NewParameterStoreService(pm, log)
+			require.NoError(t, err)
+
+			resp, err := svc.SetParameters(tenantctx.WithTenant(context.Background(), "acme-corp"), batchOf("/app/a", "/app/b"))
+			require.ErrorIs(t, err, errParamStorage)
+			require.NotNil(t, resp)
+			assert.Equal(t, tc.want, resp.Results[0].Error)
+			assert.EqualError(t, err, tc.want)
+
+			var coded *dberrors.QBError
+			require.ErrorAs(t, err, &coded)
+			assert.Equal(t, tc.code, coded.Code)
+			assert.True(t, coded.Retry)
+			assert.NotContains(t, coded.Error(), "acme-corp")
+			assert.Empty(t, coded.Context)
+			assert.Equal(t, []error{cause}, log.errs, "the full cause is logged once")
+		})
+	}
 }
 
 // The reason of a failure that describes the request names the caller's path,
