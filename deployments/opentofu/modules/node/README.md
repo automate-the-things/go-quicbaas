@@ -131,4 +131,4 @@ module "node" {
 }
 ```
 
-Each member starts sealed unless it has a TPM, and is unsealed over the API. A complete root for the docker provider is `test/integration/node-package/testdata/cluster/main.tf`.
+Each member starts sealed unless it has a TPM, and is unsealed over the API. Unseal the members of a new or fully sealed cluster together: an unsealed member boots in full, that boot needs a Raft leader and so a majority of unsealed members, and a member that finds no leader within 15 seconds exits. A complete root for the docker provider is `test/integration/node-package/testdata/cluster/main.tf`.
