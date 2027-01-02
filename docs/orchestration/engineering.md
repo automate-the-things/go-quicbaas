@@ -1717,7 +1717,7 @@ forge credential is refused after a restart of its node and stays `resumable`.
 | The node's backend cannot resume, or the node runs a version without the call | `ErrSessionResumeUnsupported`, with a message that names the restart. The session stays `resumable`, so an upgraded node resumes it |
 | The node is not reached, is draining or does not answer in time | `ErrSessionResumeFailed`. The session stays `resumable` |
 | The workspace names a forge credential and no source is configured | `ErrSessionResumeUnsupported`. The node starts nothing and the session stays `resumable` |
-| The workspace's spec does not name exactly one credential file on the credential tier, or still has `forge_token_file` | `ErrSessionResumeUnsupported`, with a message that says what the spec holds. The node starts nothing and the session stays `resumable` |
+| The workspace's spec names more than one credential file, or one that is not at its path on the credential tier, or still has `forge_token_file` | `ErrSessionResumeUnsupported`, with a message that says what the spec holds. The node starts nothing and the session stays `resumable` |
 | The forge credential cannot be resolved, or the container does not take it | `ErrSessionResumeFailed`. No turn runs and the session stays `resumable`; the next prompt delivers it, and a close ends the process |
 | Another resume of the session is at work on the node | The second waits for it and gets the same answer |
 | The node resumed the session, but its answer was lost | The next prompt gets the first answer again, with the container and the credential grant, and goes to the running process |
