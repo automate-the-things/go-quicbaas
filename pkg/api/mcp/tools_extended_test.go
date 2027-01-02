@@ -22,6 +22,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -116,7 +117,7 @@ type replaceNodeRefusedMock struct {
 }
 
 func (m *replaceNodeRefusedMock) ReplaceNode(_ context.Context, _ *service.ReplaceNodeRequest) (*service.ReplaceNodeResponse, error) {
-	return nil, &qberrors.QBError{Code: qberrors.ErrNotImplemented, Op: "service.ReplaceNode"}
+	return nil, api.NewUnimplementedOperationError("service.ReplaceNode", "ReplaceNode")
 }
 
 // A refused node replacement is a tool error with the unimplemented code, and
@@ -135,6 +136,9 @@ func TestExecuteReplaceNode_NotImplemented(t *testing.T) {
 	require.Error(t, err)
 	require.Nil(t, result)
 	require.Equal(t, mcptransport.MCPUnimplemented, toolErrorCode(err))
+	var refusal *qberrors.QBError
+	require.ErrorAs(t, err, &refusal)
+	require.Equal(t, qberrors.ErrUnimplemented, refusal.Code)
 
 	var description string
 	for _, tool := range reg.tools {

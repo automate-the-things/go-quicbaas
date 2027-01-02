@@ -15,7 +15,6 @@ package grpc
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -27,7 +26,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
-	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
@@ -243,11 +242,8 @@ func TestReplaceNode(t *testing.T) {
 
 		mockSvc.On("ReplaceNode", mock.Anything, mock.MatchedBy(func(req *service.ReplaceNodeRequest) bool {
 			return req.OldNodeID == 2 && req.NewNodeID == 4 && req.NewAddress == "localhost:5004"
-		})).Return(nil, &dberrors.QBError{
-			Code: dberrors.ErrNotImplemented,
-			Op:   "service.ReplaceNode",
-			Err:  errors.New("add the new member, then remove the old one"),
-		}).Once()
+		})).Return(nil, api.NewUnimplementedOperationError("service.ReplaceNode",
+			"ReplaceNode (add the new member, then remove the old one)")).Once()
 
 		req := &pb.ReplaceNodeRequest{
 			FailedNodeId:       2,
