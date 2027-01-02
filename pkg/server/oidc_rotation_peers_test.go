@@ -41,6 +41,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -75,6 +76,10 @@ const (
 
 	// rotationPeerBoot bounds a node's start, including the leader election.
 	rotationPeerBoot = 90 * time.Second
+
+	// rotationPeerStop bounds a node's stop. Under -race on a loaded host the
+	// raft host alone took 16 s to close.
+	rotationPeerStop = 90 * time.Second
 
 	rotationPeerNodes = 3
 )
@@ -574,8 +579,11 @@ func (c *rotationCluster) launch(t *testing.T, spec *rotationPeerSpec) *rotation
 	go peer.receive(repliesR)
 	t.Cleanup(func() {
 		_ = stdin.Close()
-		kill := time.AfterFunc(30*time.Second, func() { _ = cmd.Process.Kill() })
+		// A process that does not end prints its goroutines, then is killed.
+		quit := time.AfterFunc(rotationPeerStop, func() { _ = cmd.Process.Signal(syscall.SIGQUIT) })
+		kill := time.AfterFunc(rotationPeerStop+10*time.Second, func() { _ = cmd.Process.Kill() })
 		waitErr := cmd.Wait()
+		overdue := !quit.Stop()
 		kill.Stop()
 		<-peer.ended
 		_ = repliesR.Close()
@@ -583,11 +591,26 @@ func (c *rotationCluster) launch(t *testing.T, spec *rotationPeerSpec) *rotation
 		if waitErr != nil {
 			t.Errorf("%s: process: %v", peer.name, waitErr)
 		}
+		if overdue {
+			t.Errorf("%s did not stop within %s:\n%s", peer.name, rotationPeerStop, peer.goroutines())
+		}
 		if t.Failed() {
 			t.Logf("%s warnings:\n%s", peer.name, peer.warnings())
 		}
 	})
 	return peer
+}
+
+// goroutines returns the stacks the process printed when it was told to quit.
+func (p *rotationPeer) goroutines() string {
+	raw, err := os.ReadFile(p.log)
+	if err != nil {
+		return err.Error()
+	}
+	if at := bytes.LastIndex(raw, []byte("SIGQUIT: quit")); at >= 0 {
+		return string(raw[at:])
+	}
+	return "it printed no stacks"
 }
 
 // warnings returns the last warning and error lines the process printed, and
