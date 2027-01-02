@@ -1,0 +1,350 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package iam
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"maps"
+	"testing"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+)
+
+// TestDeleteApp_BareIDStaysWithTheUnfinishedDelete proves a client ID that
+// names no tenant belongs to the tenant whose delete did not finish: another
+// tenant cannot take it until the delete is repeated, so the repeat cannot
+// reach the application of that tenant.
+func TestDeleteApp_BareIDStaysWithTheUnfinishedDelete(t *testing.T) {
+	const clientID = "portal-client"
+	ctx := context.Background()
+	for step, broken := range map[string]func(guardedStoreKV) interfaces.KVStore{
+		"legacy marker written": func(kv guardedStoreKV) interfaces.KVStore {
+			return &writeFaultKV{guardedStoreKV: kv, key: legacyAppKey(clientID)}
+		},
+		"record marker removed": func(kv guardedStoreKV) interfaces.KVStore {
+			return &deleteFaultKV{guardedStoreKV: kv, key: appKey("t1", clientID)}
+		},
+		"legacy marker removed": func(kv guardedStoreKV) interfaces.KVStore {
+			return &deleteFaultKV{guardedStoreKV: kv, key: legacyAppKey(clientID)}
+		},
+	} {
+		t.Run(step, func(t *testing.T) {
+			kv := newMockKVStore()
+			storage := NewBackendStorage(kv)
+			old := createSecretApp(t, storage, "t1", clientID)
+			if err := NewBackendStorage(broken(guardedStore(t, kv))).DeleteApp(ctx, clientID); err == nil {
+				t.Fatal("the broken delete returned no error")
+			}
+			requireNoAuth(t, storage, clientID, old)
+			if !hasKey(t, kv, "t1", appTenantKey("t1", clientID)) {
+				t.Error("the index entry went before the delete finished")
+			}
+
+			_, digest := newSecret(t)
+			requireCode(t, storage.CreateApp(ctx, &Application{ClientID: clientID, TenantID: "t2", ClientSecret: digest}), dberrors.ErrConflict)
+			for _, key := range []string{appKey("t2", clientID), appTenantKey("t2", clientID)} {
+				if hasKey(t, kv, "t2", key) {
+					t.Errorf("%s is left of the refused create", key)
+				}
+			}
+
+			if err := storage.DeleteApp(ctx, clientID); err != nil {
+				t.Fatalf("the repeated delete: %v", err)
+			}
+			if left := len(kv.(*mockKVStore).data); left != 0 {
+				t.Errorf("%d keys are left, want none", left)
+			}
+			secret := createSecretApp(t, storage, "t2", clientID)
+			if !validByID(storage, clientID, secret) || !validInTenant(t, storage, "t2", clientID, secret) {
+				t.Error("the application of t2 does not authenticate")
+			}
+			requireNoAuth(t, storage, clientID, old)
+		})
+	}
+}
+
+// TestDeleteApp_LeftIndexEntryIsLogged proves a delete by client ID alone is
+// done when only the index entry stays: it succeeds and tells the operator,
+// because a repeat could reach another tenant's application. The delete in the
+// tenant reports the fault and its repeat removes the entry.
+func TestDeleteApp_LeftIndexEntryIsLogged(t *testing.T) {
+	const clientID = "portal-client"
+	ctx := context.Background()
+	kv := newMockKVStore()
+	storage := NewBackendStorage(kv)
+	old := createSecretApp(t, storage, "t1", clientID)
+	log := &captureLogger{}
+	broken := NewBackendStorage(
+		&deleteFaultKV{guardedStoreKV: guardedStore(t, kv), key: appTenantKey("t1", clientID)}, WithStorageLogger(log))
+	if err := broken.DeleteApp(ctx, clientID); err != nil {
+		t.Fatalf("DeleteApp: %v", err)
+	}
+	if log.find("t1", clientID) == "" {
+		t.Error("the left index entry is not in the log")
+	}
+
+	secret := createSecretApp(t, storage, "t2", clientID)
+	if err := broken.DeleteAppByTenant(ctx, "t1", clientID); !errors.Is(err, errDeleteFault) {
+		t.Errorf("DeleteAppByTenant = %v, want the store's fault", err)
+	}
+	if err := storage.DeleteAppByTenant(ctx, "t1", clientID); err != nil {
+		t.Errorf("the repeated delete: %v", err)
+	}
+	if hasKey(t, kv, "t1", appTenantKey("t1", clientID)) {
+		t.Error("the index entry is still there")
+	}
+	requireNoAuth(t, storage, clientID, old)
+	if !validByID(storage, clientID, secret) || !validInTenant(t, storage, "t2", clientID, secret) {
+		t.Error("the application of t2 no longer authenticates")
+	}
+}
+
+// TestDeleteAppIf_FinishesAnUnfinishedDelete proves the conditional delete
+// finishes a delete of which only the marker under the legacy key is left, in
+// its own tenant only.
+func TestDeleteAppIf_FinishesAnUnfinishedDelete(t *testing.T) {
+	const clientID = "portal-client"
+	ctx := context.Background()
+	kv := newMockKVStore()
+	storage := NewBackendStorage(kv)
+	createSecretApp(t, storage, "t1", clientID)
+	broken := NewBackendStorage(&deleteFaultKV{guardedStoreKV: guardedStore(t, kv), key: legacyAppKey(clientID)})
+	if err := broken.DeleteAppByTenant(ctx, "t1", clientID); !errors.Is(err, errDeleteFault) {
+		t.Fatalf("DeleteAppByTenant = %v, want the store's fault", err)
+	}
+	owned := func(*Application) bool { return true }
+	if won, err := storage.DeleteAppIf(ctx, "t2", clientID, owned); won || err != nil {
+		t.Errorf("DeleteAppIf in t2 = %v, %v, want nothing deleted", won, err)
+	}
+	if !hasKey(t, kv, "t1", legacyAppKey(clientID)) {
+		t.Error("the marker of t1 went with a delete in t2")
+	}
+	if won, err := storage.DeleteAppIf(ctx, "t1", clientID, owned); !won || err != nil {
+		t.Errorf("DeleteAppIf in t1 = %v, %v, want the delete finished", won, err)
+	}
+	if left := len(kv.(*mockKVStore).data); left != 0 {
+		t.Errorf("%d keys are left, want none", left)
+	}
+}
+
+// TestDeleteTenant_FinishesAnUnfinishedAppDelete proves the deletion of a
+// tenant still finds an application whose own delete failed at the value under
+// the legacy key.
+func TestDeleteTenant_FinishesAnUnfinishedAppDelete(t *testing.T) {
+	const clientID = "portal-client"
+	ctx := context.Background()
+	for step, broken := range map[string]func(guardedStoreKV) interfaces.KVStore{
+		"marker written": func(kv guardedStoreKV) interfaces.KVStore {
+			return &writeFaultKV{guardedStoreKV: kv, key: legacyAppKey(clientID)}
+		},
+		"marker removed": func(kv guardedStoreKV) interfaces.KVStore {
+			return &deleteFaultKV{guardedStoreKV: kv, key: legacyAppKey(clientID)}
+		},
+	} {
+		for _, copied := range []bool{false, true} {
+			t.Run(step+map[bool]string{true: "/full copy"}[copied], func(t *testing.T) {
+				kv := newMockKVStore()
+				storage := NewBackendStorage(kv)
+				createTenants(t, storage, "t1")
+				createSecretApp(t, storage, "t1", clientID)
+				if copied {
+					putSecretApp(t, kv, "t1", legacyAppKey(clientID), clientID)
+				}
+				if err := NewBackendStorage(broken(guardedStore(t, kv))).DeleteAppByTenant(ctx, "t1", clientID); err == nil {
+					t.Fatal("the broken delete returned no error")
+				}
+				if err := storage.DeleteTenant(ctx, "t1"); err != nil {
+					t.Fatalf("DeleteTenant: %v", err)
+				}
+				if left := len(kv.(*mockKVStore).data); left != 0 {
+					t.Errorf("%d keys are left, want none", left)
+				}
+			})
+		}
+	}
+}
+
+// TestDeleteTenant_OlderNodeWritesTheCopyBack proves a full copy that a node
+// of an older build writes back at any point of the deletion of its tenant
+// does not authenticate, and does not keep the client ID from another tenant.
+func TestDeleteTenant_OlderNodeWritesTheCopyBack(t *testing.T) {
+	const clientID = "portal-client"
+	ctx := context.Background()
+	for name, key := range map[string]string{
+		"legacy value": legacyAppKey(clientID),
+		"record":       appKey("t1", clientID),
+		"index entry":  appTenantKey("t1", clientID),
+	} {
+		t.Run("after the "+name, func(t *testing.T) {
+			kv := newMockKVStore()
+			storage := NewBackendStorage(kv)
+			createTenants(t, storage, "t1")
+			createSecretApp(t, storage, "t1", clientID)
+			rotated, digest := newSecret(t)
+			hooked := &keyHookKV{guardedStoreKV: guardedStore(t, kv), key: key, after: func() {
+				putApp(t, kv, "t1", legacyAppKey(clientID), &Application{ClientID: clientID, TenantID: "t1", ClientSecret: digest})
+			}}
+			if err := NewBackendStorage(hooked).DeleteTenant(ctx, "t1"); err != nil {
+				t.Fatalf("DeleteTenant: %v", err)
+			}
+			if !hasKey(t, kv, "t1", legacyAppKey(clientID)) {
+				t.Fatal("the copy of the older node is not there, so this proves nothing")
+			}
+			requireNoAuth(t, storage, clientID, rotated)
+			if app, err := storage.GetApp(ctx, clientID); !dberrors.IsNotFound(err) {
+				t.Errorf("GetApp = %+v, %v, want not found", app, err)
+			}
+
+			secret := createSecretApp(t, storage, "t2", clientID)
+			if !validByID(storage, clientID, secret) || !validInTenant(t, storage, "t2", clientID, secret) {
+				t.Error("the application of t2 does not authenticate")
+			}
+			requireNoAuth(t, storage, clientID, rotated)
+		})
+	}
+}
+
+// TestGetApp_FullCopyDeletedMeanwhile proves a check by client ID alone does
+// not accept a secret from a copy it read before a delete completed.
+func TestGetApp_FullCopyDeletedMeanwhile(t *testing.T) {
+	const clientID = "portal-client"
+	ctx := context.Background()
+	for name, key := range map[string]string{
+		"copy":        legacyAppKey(clientID),
+		"record":      appKey("t1", clientID),
+		"index entry": appTenantKey("t1", clientID),
+	} {
+		t.Run("after the read of the "+name, func(t *testing.T) {
+			for _, check := range []struct {
+				name string
+				run  func(*testing.T, *BackendStorage, string)
+			}{
+				{"lookup", func(t *testing.T, s *BackendStorage, _ string) {
+					if app, err := s.GetApp(ctx, clientID); !dberrors.IsNotFound(err) {
+						t.Errorf("GetApp = %+v, %v, want not found", app, err)
+					}
+				}},
+				{"secret", func(t *testing.T, s *BackendStorage, secret string) {
+					if validByID(s, clientID, secret) {
+						t.Error("the secret of the deleted application authenticates")
+					}
+				}},
+			} {
+				t.Run(check.name, func(t *testing.T) {
+					kv := newMockKVStore()
+					storage := NewBackendStorage(kv)
+					secret := putSecretApp(t, kv, "t1", legacyAppKey(clientID), clientID)
+					hooked := &anyReadHookKV{guardedStoreKV: guardedStore(t, kv), key: key, hook: func() {
+						if err := storage.DeleteAppByTenant(ctx, "t1", clientID); err != nil {
+							t.Errorf("DeleteAppByTenant: %v", err)
+						}
+					}}
+					check.run(t, NewBackendStorage(hooked), secret)
+					if hooked.hook != nil {
+						t.Error("the delete did not run, so this proves nothing")
+					}
+				})
+			}
+		})
+	}
+}
+
+// anyReadHookKV runs hook once, right after the first Get or Exists of key
+// returned.
+type anyReadHookKV struct {
+	guardedStoreKV
+	key  string
+	hook func()
+}
+
+func (k *anyReadHookKV) ran(key string) {
+	if key != k.key || k.hook == nil {
+		return
+	}
+	hook := k.hook
+	k.hook = nil
+	hook()
+}
+
+func (k *anyReadHookKV) Get(ctx context.Context, key string) ([]byte, error) {
+	data, err := k.guardedStoreKV.Get(ctx, key)
+	k.ran(key)
+	return data, err
+}
+
+func (k *anyReadHookKV) Exists(ctx context.Context, key string) (bool, error) {
+	there, err := k.guardedStoreKV.Exists(ctx, key)
+	k.ran(key)
+	return there, err
+}
+
+// TestCreateApp_OwnerReadFaultIsAnError proves a create that could not read
+// whose the client ID is fails and leaves nothing, and a repeat makes an
+// application that the client ID alone finds.
+func TestCreateApp_OwnerReadFaultIsAnError(t *testing.T) {
+	const clientID = "portal-client"
+	ctx := context.Background()
+	kv := newMockKVStore()
+	storage := NewBackendStorage(kv)
+	entry := []byte(`{"tenant_id":"t1","client_id":"portal-client","owner_entry":true}`)
+	putRaw(t, kv, "t1", legacyAppKey(clientID), entry)
+
+	broken := NewBackendStorage(&scopedFaultKV{guardedStoreKV: guardedStore(t, kv), key: appKey("t1", clientID)})
+	_, digest := newSecret(t)
+	err := broken.CreateApp(ctx, &Application{ClientID: clientID, TenantID: "t2", ClientSecret: digest})
+	requireCode(t, err, dberrors.ErrInternal)
+	for _, key := range []string{appKey("t2", clientID), appTenantKey("t2", clientID)} {
+		if hasKey(t, kv, "t2", key) {
+			t.Errorf("%s is left of the failed create", key)
+		}
+	}
+
+	secret := createSecretApp(t, storage, "t2", clientID)
+	if !validByID(storage, clientID, secret) || !validInTenant(t, storage, "t2", clientID, secret) {
+		t.Error("the application of the repeated create does not authenticate")
+	}
+}
+
+// TestAppEdits_RefuseAStorageWithoutConditionalWrites proves an edit is
+// refused, and the record stays, on a storage that cannot make the write
+// depend on what was read: a plain write could bring back a rotated secret.
+func TestAppEdits_RefuseAStorageWithoutConditionalWrites(t *testing.T) {
+	const clientID = "portal-client"
+	edits := appEdits(clientID)
+	edits["rotate"] = func(m *AppManager) error {
+		_, err := m.RotateSecretInTenant(context.Background(), "t1", clientID)
+		return err
+	}
+	for name, edit := range edits {
+		t.Run(name, func(t *testing.T) {
+			kv := newMockKVStore()
+			storage := NewBackendStorage(kv)
+			secret := createSecretApp(t, storage, "t1", clientID)
+			before := maps.Clone(kv.(*mockKVStore).data)
+			var refusal *guardedDeleteUnsupportedError
+			if err := edit(NewAppManager(struct{ AppStorage }{storage}, nil)); !errors.As(err, &refusal) {
+				t.Errorf("the edit = %v, want a refusal", err)
+			}
+			if !maps.EqualFunc(before, kv.(*mockKVStore).data, bytes.Equal) {
+				t.Error("the refused edit changed the store")
+			}
+			if !validInTenant(t, storage, "t1", clientID, secret) {
+				t.Error("the secret no longer authenticates")
+			}
+		})
+	}
+}
