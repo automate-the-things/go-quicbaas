@@ -568,11 +568,14 @@ func (s *Server) publishTLSConfig(cfg *tls.Config) {
 }
 
 // unifiedServerTLSConfig builds the TLS configuration the embedded node's
-// unified transports serve with. The material is late-bound: initializeCA
-// composes s.tlsConfig AFTER node construction, so every handshake defers to
-// serverTLSConfigRef via GetConfigForClient — failing closed with the typed
-// UnifiedTLSNotReadyError until the CA-backed configuration exists, and
-// picking up later certificate rotations without listener restarts.
+// unified transports serve with. The node is constructed before initializeCA
+// publishes the CA-backed configuration, so each handshake reads the published
+// one and fails with UnifiedTLSNotReadyError until it exists. In cluster mode
+// the handshake also trusts the platform CAs of the other members.
+//
+// It does not renew or reload the server certificate: initializeCA publishes
+// the configuration during the start only, so a new certificate is served
+// after a restart.
 func (s *Server) unifiedServerTLSConfig() *tls.Config {
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13,
