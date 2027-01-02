@@ -20,6 +20,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -31,6 +32,7 @@ import (
 
 	iam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/adminlimits"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/graceperiod"
@@ -1197,6 +1199,19 @@ func (h *iamRESTHandler) handleMFARequest(ctx context.Context, method string, re
 	}
 }
 
+// doAssignmentRequest is doRequest for a reply that carries admin assignments:
+// their stored limits come back as the constraints the SDK reads.
+func (h *iamRESTHandler) doAssignmentRequest(ctx context.Context, method, path string, body interface{}) (interface{}, error) {
+	reply, err := h.doRequest(ctx, method, path, body)
+	if err != nil {
+		return nil, err
+	}
+	if err := adminlimits.Restore("iamRESTHandler.handleAdminRequest", reply); err != nil {
+		return nil, err
+	}
+	return reply, nil
+}
+
 // handleAdminRequest handles Admin (delegated administration) service requests.
 func (h *iamRESTHandler) handleAdminRequest(ctx context.Context, method string, req interface{}) (interface{}, error) {
 	reqMap, _ := toMap(req)
@@ -1204,7 +1219,11 @@ func (h *iamRESTHandler) handleAdminRequest(ctx context.Context, method string, 
 	switch method {
 	case "CreateAssignment":
 		// POST /api/v1/admin/assignments
-		return h.doRequest(ctx, http.MethodPost, "/api/v1/admin/assignments", mapAdminCreateAssignmentRequest(reqMap))
+		fields := maps.Clone(reqMap)
+		if err := adminlimits.Apply("iamRESTHandler.handleAdminRequest", fields); err != nil {
+			return nil, err
+		}
+		return h.doAssignmentRequest(ctx, http.MethodPost, "/api/v1/admin/assignments", mapAdminCreateAssignmentRequest(fields))
 
 	case "GetAssignment":
 		// GET /api/v1/admin/assignments/{assignment_id}
@@ -1212,7 +1231,7 @@ func (h *iamRESTHandler) handleAdminRequest(ctx context.Context, method string, 
 		if assignmentID == "" {
 			return nil, errors.NewInvalidInput("iamRESTHandler.handleAdminRequest", "assignment_id is required")
 		}
-		return h.doRequest(ctx, http.MethodGet, "/api/v1/admin/assignments/"+assignmentID, nil)
+		return h.doAssignmentRequest(ctx, http.MethodGet, "/api/v1/admin/assignments/"+assignmentID, nil)
 
 	case "UpdateAssignment":
 		// PUT /api/v1/admin/assignments/{assignment_id}
@@ -1238,7 +1257,15 @@ func (h *iamRESTHandler) handleAdminRequest(ctx context.Context, method string, 
 			}
 			delete(body, "status")
 		}
-		return h.doRequest(ctx, http.MethodPut, "/api/v1/admin/assignments/"+assignmentID, body)
+		// An expiry the caller did not set must not reach the server, which
+		// would store the zero time as one long past.
+		if isZeroTimeValue(body["expires_at"]) {
+			delete(body, "expires_at")
+		}
+		if err := adminlimits.Apply("iamRESTHandler.handleAdminRequest", body); err != nil {
+			return nil, err
+		}
+		return h.doAssignmentRequest(ctx, http.MethodPut, "/api/v1/admin/assignments/"+assignmentID, body)
 
 	case "DeleteAssignment":
 		// DELETE /api/v1/admin/assignments/{assignment_id}
@@ -1299,7 +1326,7 @@ func (h *iamRESTHandler) handleAdminRequest(ctx context.Context, method string, 
 		if len(listQueryParts) > 0 {
 			listPath += "?" + strings.Join(listQueryParts, "&")
 		}
-		return h.doRequest(ctx, http.MethodGet, listPath, nil)
+		return h.doAssignmentRequest(ctx, http.MethodGet, listPath, nil)
 
 	case "CheckPermission":
 		// POST /api/v1/admin/check-permission
@@ -1891,9 +1918,14 @@ func mapAdminCreateAssignmentRequest(req map[string]interface{}) map[string]inte
 
 	// Copy expires_at, but skip zero time values that would cause
 	// assignments to be created with an immediate expiration.
-	if expiresAt, ok := req["expires_at"]; ok && expiresAt != nil {
-		if str, isStr := expiresAt.(string); !isStr || (str != "0001-01-01T00:00:00Z" && str != "0001-01-01T00:00:00.000Z") {
-			body["expires_at"] = expiresAt
+	if expiresAt, ok := req["expires_at"]; ok && expiresAt != nil && !isZeroTimeValue(expiresAt) {
+		body["expires_at"] = expiresAt
+	}
+
+	// Copy the limits, which are already under the server's names.
+	for _, field := range []string{"denied_permissions", "resource_scopes"} {
+		if limits, ok := req[field]; ok && limits != nil {
+			body[field] = limits
 		}
 	}
 
@@ -1903,6 +1935,12 @@ func mapAdminCreateAssignmentRequest(req map[string]interface{}) map[string]inte
 	}
 
 	return body
+}
+
+// isZeroTimeValue reports whether v is the JSON form of the zero time.Time,
+// which is how the SDK encodes a time the caller did not set.
+func isZeroTimeValue(v interface{}) bool {
+	return v == "0001-01-01T00:00:00Z" || v == "0001-01-01T00:00:00.000Z"
 }
 
 // mapAppRegisterRequest maps SDK RegisterAppRequest fields to the format

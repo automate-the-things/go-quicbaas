@@ -26,6 +26,7 @@ import (
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // newWatchToolRegistry returns a tool registry backed by svc.
@@ -55,7 +56,7 @@ func newWatchPushService(t *testing.T) *messaging.PushService {
 func TestMsgWatchChannelTool_ReturnsEveryField(t *testing.T) {
 	registry := newWatchToolRegistry(t, newWatchPushService(t))
 
-	result, err := registry.ExecuteTool(context.Background(), "quicbaas_msg_watch_channel", map[string]interface{}{
+	result, err := registry.ExecuteTool(tenantctx.WithTenant(context.Background(), "tenant-a"), "quicbaas_msg_watch_channel", map[string]interface{}{
 		"key_prefix":         "orders/",
 		"session_id":         "sess-1",
 		"buffer_size":        "8",
@@ -131,7 +132,7 @@ func (r *subscriptionRecorder) Subscribe(ctx context.Context, channel string, op
 // filter_key_prefix becomes the filter of the subscription the messaging
 // service creates.
 func TestMsgSubscribeTool_KeyPrefixReachesService(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
 	svc := newWatchPushService(t)
 	_, err := svc.CreateChannel(ctx, "orders")
 	require.NoError(t, err)

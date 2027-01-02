@@ -28,7 +28,7 @@ import (
 )
 
 // clientCredentialsQuery carries the client credentials in the URL query, which
-// draft-ietf-oauth-v2-1-16 §3.2 forbids for token-endpoint parameters.
+// draft-ietf-oauth-v2-1-18 §3.2 forbids for token-endpoint parameters.
 func clientCredentialsQuery() string {
 	query := url.Values{}
 	query.Set("client_id", introspectClientID)
