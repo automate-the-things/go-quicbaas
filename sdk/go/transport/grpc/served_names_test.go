@@ -48,7 +48,6 @@ const sdkModulePath = "github.com/jeremyhahn/go-quicbaas/sdk/go"
 var unservedCalls = []string{
 	"quicbaas.ACME",
 	"quicbaas.Capabilities",
-	"quicbaas.ObjectStorage",
 	"quicbaas.Ollama",
 }
 
