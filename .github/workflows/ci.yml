@@ -11,7 +11,9 @@
 # not taken): on a self-hosted runner each container image of a run is built
 # once per run and host. The hand-over of an image between jobs is for hosted
 # runners, so every self-hosted job built the images itself, side by side on
-# one host. Each self-hosted build of the toolchain image, the integration
+# one host. (go-quicbaas #4661: the test-runner image is handed over on both
+# runner kinds, and each self-hosted host loads it once through the same
+# script.) Each self-hosted build of the toolchain image, the integration
 # node image and the test-runner image now goes through
 # scripts/ci-image-once.sh: the first job of the run on a host builds, the
 # run's other jobs there wait and use that image, and one tag is never built
@@ -529,7 +531,9 @@
 #     Debian, not Alpine. scripts/apk-index-sum.sh is not carried. On a
 #     self-hosted runner the integration node image and the test-runner image
 #     carry the run tag of scripts/ci-image-once.sh (`make -s it-image` plus
-#     -r<run id>-<attempt>) and are built once per run and host.
+#     -r<run id>-<attempt>). The node image is built once per run and host;
+#     the test-runner image is built once per run, in integration-test-image,
+#     and loaded once per host (#4661), or built there without an artifact.
 #   - The docs-only decision stays scripts/docs-only.sh (DS-3161), whose
 #     documentation set is narrower than the template's DOCS_ONLY_PATTERN: a
 #     *.md file below the top level can be a go:embed input. This file's
@@ -5438,17 +5442,19 @@ jobs:
       # shards. go-quicbaas (#3507): in this job of its own, in parallel with
       # the node image's build; IT_NODE_IMAGE=skip builds no node image here.
       # go-quicbaas (ci budget 12-11): only when the Integration shards run
-      # in this run; the condition after the hosted term is the integration
-      # job's own event, label, draft, path and merge-queue terms. Only the
+      # in this run; the condition is the integration job's own event, label,
+      # draft, path and merge-queue terms. Only the
       # shards load the test-runner image and the handed-over integration
       # image, so a run whose shards skip (a pull request without ci:full)
       # builds neither here and saves the 10 to 15 minutes of pre-build and
       # upload. The pre-build is no gate (a compile error does not fail the
       # image); every merge_group run on hosted runners still builds and hands
-      # over both, and the self-hosted shards build it once per run and host.
+      # over both. go-quicbaas (#4661): on both runner kinds, so no shard
+      # spends its own limit on this build; a self-hosted host loads the image
+      # once for the run's shards there.
       - name: Build the test-runner image once (#3002)
         id: test-runner
-        if: ${{ runner.environment == 'github-hosted' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
+        if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
         run: |
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
           make integration-images MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_TEST_IMAGE="$IT_TEST_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" IT_NODE_IMAGE=skip
@@ -5463,7 +5469,7 @@ jobs:
       # go-quicbaas (#3507): the hand-off, guarded on this job's own build.
       - name: Hand the test-runner image to the run's jobs (#3002)
         id: save
-        if: ${{ steps.test-runner.outcome == 'success' && runner.environment == 'github-hosted' }}
+        if: ${{ steps.test-runner.outcome == 'success' }}
         # The fixture images go with it (#3463), so a shard pulls nothing.
         run: |
           set -o pipefail
@@ -5473,7 +5479,7 @@ jobs:
           docker save "$IT_TEST_IMAGE" "${fixtures[@]}" | gzip -1 > "$RUNNER_TEMP/handoff-it/it-test.tar.gz"
           echo "artifact=integration-test-image-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
-      - if: ${{ steps.save.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+      - if: ${{ steps.save.outputs.artifact != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: integration-test-image-${{ github.run_attempt }}
@@ -5488,7 +5494,12 @@ jobs:
         run: |
           rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-it"
           # On a self-hosted host the fixture tags serve the run's shards there.
-          [ "$RUNNER_ENVIRONMENT" = github-hosted ] || exit 0
+          # The image's own tag goes (#4661): the shards load it from the
+          # artifact under the run tag, and the reaper knows no such name.
+          if [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then
+            docker image rm "$IT_TEST_IMAGE" || true
+            exit 0
+          fi
           read -ra fixtures <<< "$(make -s it-fixture-tags)"
           docker image rm "$IT_TEST_IMAGE" "${fixtures[@]}" || true
 
@@ -5770,8 +5781,8 @@ jobs:
     timeout-minutes: ${{ matrix.minutes }}
     # go-quicbaas (#3507): the test-runner image's job too. Its result is no
     # term of the condition below: when it hands nothing over, a shard builds
-    # the test-runner image itself, as a pool shard does once per host, and the CI Gate
-    # fails on the job.
+    # the test-runner image itself, on a self-hosted runner once per run and
+    # host (#4661), and the CI Gate fails on the job.
     needs: [preflight, integration-shards, integration-image, integration-test-image]   # v1.34; v1.85.0: the run's one integration image; #3518: the shards
     # v1.76 (item 412): a ci:full PR also needs a changed file matching
     # INTEGRATION_PATTERN (preflight's integration_paths, never false off a PR).
@@ -5945,8 +5956,8 @@ jobs:
       # go-quicbaas (#3002): the test-runner image the integration-test-image
       # job built, loaded and tagged with this shard's own name. go-quicbaas
       # (#3507): guarded on that job's own hand-off. With both images
-      # taken, make integration-test IT_PREBUILT=1 builds neither; a pool
-      # shard takes no artifact and builds both once per run and host (below).
+      # taken, make integration-test IT_PREBUILT=1 builds neither. A
+      # self-hosted shard takes the same artifact in steps of its own (below).
       - name: Download the run's test-runner image (#3002)
         id: dl_it_test
         if: ${{ needs.integration-test-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
@@ -5991,23 +6002,98 @@ jobs:
           rm -rf "$RUNNER_TEMP/handoff-it-test"
           echo "IT_PREBUILT=1" >> "$GITHUB_ENV"
 
-      # A self-hosted shard takes no artifact. The first shard of the run on
-      # this host builds the integration node image and the test-runner image,
-      # each through scripts/ci-image-once.sh under the run tag; the run's
-      # other shards there wait for each build and use the image. Then make
-      # integration-test IT_PREBUILT=1 builds neither, and no teardown removes
-      # an image of the run: the reaper does, once no job of the run uses it.
-      - name: Build or take the run's integration images (self-hosted)
+      # A self-hosted shard: both images carry the run tag of
+      # scripts/ci-image-once.sh, one name for all the run's shards on this
+      # host, computed here once. The first shard builds the integration node
+      # image; the others there wait for it and use it.
+      - name: Name the run's integration images (self-hosted)
+        id: it_names
         if: ${{ runner.environment == 'self-hosted' }}
         run: |
           it=$(scripts/ci-image-once.sh tag "$(make -s it-image IT_IMAGE=)")
           tt=$(scripts/ci-image-once.sh tag "${it%"-r$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"}-test")
+          { echo "it=$it"; echo "tt=$tt"; } >> "$GITHUB_OUTPUT"
+
+      - name: Build or take the run's integration node image (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          it: ${{ steps.it_names.outputs.it }}
+        run: |
           scripts/ci-image-once.sh build "$it" -- \
             make docker-build-integration-image MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$it"
+
+      # go-quicbaas (#4661): the test-runner image is the one the
+      # integration-test-image job built. Where this host has it already,
+      # nothing is downloaded; otherwise the shard downloads the artifact, and
+      # one shard on the host loads it while the others wait for that load.
+      # How long the download took is the time of the download step.
+      - name: Look for the run's test-runner image on this host (self-hosted)
+        id: it_test_host
+        if: ${{ needs.integration-test-image.outputs.artifact != '' && runner.environment == 'self-hosted' }}
+        env:
+          tt: ${{ steps.it_names.outputs.tt }}
+        run: |
+          have=false
+          if scripts/ci-image-once.sh built "$tt"; then have=true; fi
+          echo "have=$have" >> "$GITHUB_OUTPUT"
+      - name: Download the run's test-runner image (self-hosted)
+        id: dl_it_test_own
+        if: ${{ needs.integration-test-image.outputs.artifact != '' && runner.environment == 'self-hosted' && steps.it_test_host.outputs.have != 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        timeout-minutes: 10       # as the hosted step: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # a failed try is retried once
+        with:
+          name: ${{ needs.integration-test-image.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-it-test
+      - name: Download the run's test-runner image (self-hosted), retried once
+        id: dl_it_test_own_retry
+        if: ${{ needs.integration-test-image.outputs.artifact != '' && runner.environment == 'self-hosted' && steps.it_test_host.outputs.have != 'true' && steps.dl_it_test_own.outcome != 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        timeout-minutes: 10
+        continue-on-error: true   # after a failed retry the shard builds the image (below)
+        with:
+          name: ${{ needs.integration-test-image.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-it-test
+      - name: Load the run's test-runner image once on this host (self-hosted)
+        id: it_test_load
+        if: ${{ needs.integration-test-image.outputs.artifact != '' && runner.environment == 'self-hosted' && (steps.dl_it_test_own.outcome == 'success' || steps.dl_it_test_own_retry.outcome == 'success') }}
+        env:
+          tt: ${{ steps.it_names.outputs.tt }}
+          SRC_TEST_IMAGE: ${{ github.event.repository.name }}-ci-it-test:${{ github.run_id }}-${{ github.run_attempt }}-image
+          IMAGE_ONCE_WAIT: 1800   # a load, not a build: the wait ends well within the job's limit
+        run: |
+          trap 'rm -rf "${RUNNER_TEMP:?}/handoff-it-test"' EXIT
+          # shellcheck disable=SC2016 # the inner shell expands the names
+          scripts/ci-image-once.sh build "$tt" -- bash -euo pipefail -c '
+            gunzip -c "$RUNNER_TEMP/handoff-it-test/it-test.tar.gz" | docker load
+            docker tag "$SRC_TEST_IMAGE" "$tt"
+            docker image rm "$SRC_TEST_IMAGE" >/dev/null'
+
+      # Without an artifact (the run handed none over, or both downloads
+      # failed) the first shard of the run on this host builds the image and
+      # the others there wait for that build.
+      - name: Build the test-runner image on this host, no artifact (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' && steps.it_test_host.outputs.have != 'true' && steps.dl_it_test_own.outcome != 'success' && steps.dl_it_test_own_retry.outcome != 'success' }}
+        env:
+          it: ${{ steps.it_names.outputs.it }}
+          tt: ${{ steps.it_names.outputs.tt }}
+        run: |
+          rm -rf "${RUNNER_TEMP:?}/handoff-it-test"
+          echo "::warning title=test-runner image::no artifact of $tt to load; the run's shards on this host build it once here"
           scripts/ci-image-once.sh build "$tt" -- \
             make integration-images MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$it" IT_TEST_IMAGE="$tt" GO_BUILD_TAGS="$GO_BUILD_TAGS" IT_NODE_IMAGE=skip
-          # The fixture tags are the host's: a shard that took the run's
-          # test-runner image pulls those the host lacks.
+
+      # Then make integration-test IT_PREBUILT=1 builds neither image, and no
+      # teardown removes an image of the run: the reaper does, once no job of
+      # the run uses it.
+      - name: Hand the run's integration images to the suite (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          it: ${{ steps.it_names.outputs.it }}
+          tt: ${{ steps.it_names.outputs.tt }}
+        run: |
+          # The fixture tags are the host's: the artifact carries them, and a
+          # shard on a host that lacks one pulls them.
           for t in $(make -s it-fixture-tags); do
             docker image inspect "$t" >/dev/null 2>&1 || { make it-fixtures IT_PROJECT="$IT_PROJECT"; break; }
           done

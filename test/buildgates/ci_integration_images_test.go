@@ -191,10 +191,12 @@ func TestIntegrationTestPrebuiltBuildsNothing(t *testing.T) {
 // the integration-image job builds the integration node image once, the
 // integration-test-image job builds the test-runner image once in parallel
 // (make integration-images IT_NODE_IMAGE=skip, so the node binary is not
-// compiled a second time), each uploads its image, and every Integration
-// shard needs both jobs, loads their images and runs make integration-test
-// IT_PREBUILT=1 with no image builder of its own. The CI Gate needs and
-// checks both jobs.
+// compiled a second time), and every Integration shard needs both jobs. A
+// hosted shard loads both images and runs make integration-test
+// IT_PREBUILT=1 with no image builder of its own. The test-runner image is
+// built and handed over on both runner kinds (#4661); how a self-hosted shard
+// takes it is TestCISelfHostedShardLoadsTestRunnerImage. The CI Gate needs
+// and checks both jobs.
 func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 	const (
 		uploadPin   = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
@@ -206,11 +208,12 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		shardMake    = `make integration-test IT_PREBUILT="${IT_PREBUILT:-0}"`
 	)
 	type step struct {
-		Name string         `yaml:"name"`
-		If   string         `yaml:"if"`
-		Uses string         `yaml:"uses"`
-		Run  string         `yaml:"run"`
-		With map[string]any `yaml:"with"`
+		Name string            `yaml:"name"`
+		If   string            `yaml:"if"`
+		Uses string            `yaml:"uses"`
+		Run  string            `yaml:"run"`
+		Env  map[string]string `yaml:"env"`
+		With map[string]any    `yaml:"with"`
 	}
 	type job struct {
 		Needs any               `yaml:"needs"`
@@ -279,7 +282,9 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 			if !strings.Contains(s.Run, "IT_NODE_IMAGE=skip") {
 				t.Errorf("integration-test-image step %q runs make integration-images without IT_NODE_IMAGE=skip; it would build the node image a second time", s.Name)
 			}
-			if strings.Contains(s.If, hosted) {
+			if strings.Contains(s.If, "runner.environment") {
+				t.Errorf("integration-test-image step %q builds the test-runner image under if %q; it must build on both runner kinds (#4661)", s.Name, s.If)
+			} else {
 				builds = true
 			}
 		}
@@ -291,7 +296,7 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		}
 	}
 	if !builds {
-		t.Errorf("integration-test-image does not run make integration-images on a hosted runner (if: %s)", hosted)
+		t.Error("integration-test-image does not run make integration-images on both runner kinds (#4661)")
 	}
 	if !saves {
 		t.Error(`integration-test-image does not docker save "$IT_TEST_IMAGE" to it-test.tar.gz`)
@@ -299,14 +304,14 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 	if !uploads {
 		t.Errorf("integration-test-image does not upload artifact %q with %s", artifact, uploadPin)
 	}
-	// make integration-images runs in two forms, each exactly once. On a
-	// hosted runner integration-test-image runs it bare and hands the image
-	// over. On a self-hosted runner the job integration runs it as the
+	// make integration-images runs in two forms, each exactly once.
+	// integration-test-image runs it bare, on both runner kinds, and hands
+	// the image over (#4661). A self-hosted integration job that has no
+	// artifact to load, and whose host lacks the run's image, runs it as the
 	// command of scripts/ci-image-once.sh, which builds it once per run and
 	// host, with the run's tag as IT_TEST_IMAGE on the make command line.
-	const selfHosted = "${{ runner.environment == 'self-hosted' }}"
 	onceCall := regexp.MustCompile(`^scripts/ci-image-once\.sh build "\$(\w+)" -- make integration-images `)
-	type imagesCall struct{ job, step, ifc, tagVar, line, run string }
+	type imagesCall struct{ job, step, ifc, tagVar, line, run, tagFrom string }
 	var bare, once []imagesCall
 	for name, j := range wf.Jobs {
 		for _, s := range j.Steps {
@@ -317,7 +322,7 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 				}
 				c := imagesCall{job: name, step: s.Name, ifc: s.If, line: l, run: s.Run}
 				if m := onceCall.FindStringSubmatch(l); m != nil {
-					c.tagVar = m[1]
+					c.tagVar, c.tagFrom = m[1], s.Env[m[1]]
 					once = append(once, c)
 					n--
 				}
@@ -334,17 +339,19 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		}
 		return out
 	}
-	if len(bare) != 1 || bare[0].job != "integration-test-image" || !strings.Contains(bare[0].ifc, hosted) {
-		t.Errorf("ci.yml runs make integration-images outside scripts/ci-image-once.sh in %v; want exactly once, in integration-test-image, in a step for hosted runners (if: %s)", where(bare), hosted)
+	if len(bare) != 1 || bare[0].job != "integration-test-image" || strings.Contains(bare[0].ifc, "runner.environment") {
+		t.Errorf("ci.yml runs make integration-images outside scripts/ci-image-once.sh in %v; want exactly once, in integration-test-image, in a step for both runner kinds (no runner.environment term)", where(bare))
 	}
-	if len(once) != 1 || once[0].job != "integration" || once[0].ifc != selfHosted {
-		t.Errorf("ci.yml runs make integration-images through scripts/ci-image-once.sh in %v; want exactly once, in integration, in a step whose if is exactly %s", where(once), selfHosted)
+	if len(once) != 1 || once[0].job != "integration" || once[0].ifc != selfHostedFallbackIf {
+		t.Errorf("ci.yml runs make integration-images through scripts/ci-image-once.sh in %v; want exactly once, in integration, in a step whose if is exactly %s", where(once), selfHostedFallbackIf)
 	} else {
 		c := once[0]
 		named := regexp.MustCompile(`\sIT_TEST_IMAGE="\$` + c.tagVar + `"(\s|$)`)
-		tagged := regexp.MustCompile(`(?m)^\s*` + c.tagVar + `=\$\(scripts/ci-image-once\.sh tag `)
-		if !named.MatchString(c.line) || !tagged.MatchString(c.run) {
-			t.Errorf("integration step %q builds the test-runner image through scripts/ci-image-once.sh as $%s; the make command line must name IT_TEST_IMAGE=\"$%s\", set from scripts/ci-image-once.sh tag (the run's tag)", c.step, c.tagVar, c.tagVar)
+		if !named.MatchString(c.line) || c.tagFrom != "${{ steps.it_names.outputs."+c.tagVar+" }}" {
+			t.Errorf("integration step %q builds the test-runner image through scripts/ci-image-once.sh as $%s (%q); the make command line must name IT_TEST_IMAGE=\"$%s\", the run's tag the step it_names printed", c.step, c.tagVar, c.tagFrom, c.tagVar)
+		}
+		if !regexp.MustCompile(`(?m)^\s*echo "::warning[^"]*::[^"]*\$` + c.tagVar + `\b`).MatchString(c.run) {
+			t.Errorf("integration step %q falls back to a build with no ::warning that names $%s", c.step, c.tagVar)
 		}
 	}
 
@@ -376,7 +383,7 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		if strings.Contains(s.Run, shardMake) && strings.Contains(s.Run, `IT_TEST_IMAGE="$IT_TEST_IMAGE"`) {
 			run = i
 		}
-		if strings.Contains(s.Run, "make integration-images") && s.If != selfHosted {
+		if strings.Contains(s.Run, "make integration-images") && s.If != selfHostedFallbackIf {
 			t.Errorf("integration step %q runs make integration-images on a hosted runner (if: %q); a hosted shard loads the test-runner image, it does not build it", s.Name, s.If)
 		}
 	}
@@ -412,6 +419,199 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		if !checked {
 			t.Errorf("ci-gate does not run %s", check)
 		}
+	}
+}
+
+// selfHostedFallbackIf is the one condition under which a self-hosted
+// integration job builds the test-runner image (#4661): the host lacks the
+// run's image and no download succeeded, either because the run handed no
+// artifact over (the download steps are skipped) or because both tries failed.
+const selfHostedFallbackIf = "${{ runner.environment == 'self-hosted' && steps.it_test_host.outputs.have != 'true' && steps.dl_it_test_own.outcome != 'success' && steps.dl_it_test_own_retry.outcome != 'success' }}"
+
+// TestCISelfHostedShardLoadsTestRunnerImage proves how a self-hosted
+// integration job takes the run's test-runner image (#4661): it names both
+// images once, asks scripts/ci-image-once.sh whether this host has the
+// test-runner image, downloads the artifact only when it has not (the hosted
+// steps' pinned action and limit, one retry), and loads it as the command of
+// ci-image-once.sh build, so that one job on a host loads and the others wait,
+// for 1800 s at most. The load step is run against stubs: nothing reaches
+// docker outside the script, and the download is gone afterwards whether the
+// image was loaded, found or not loadable.
+func TestCISelfHostedShardLoadsTestRunnerImage(t *testing.T) {
+	const (
+		selfHosted = "runner.environment == 'self-hosted'"
+		artifact   = "needs.integration-test-image.outputs.artifact != ''"
+		missing    = artifact + " && " + selfHosted + " && steps.it_test_host.outputs.have != 'true'"
+		ttOutput   = "${{ steps.it_names.outputs.tt }}"
+	)
+	type step struct {
+		ID              string            `yaml:"id"`
+		Name            string            `yaml:"name"`
+		If              string            `yaml:"if"`
+		Uses            string            `yaml:"uses"`
+		Run             string            `yaml:"run"`
+		Env             map[string]string `yaml:"env"`
+		With            map[string]any    `yaml:"with"`
+		TimeoutMinutes  int               `yaml:"timeout-minutes"`
+		ContinueOnError bool              `yaml:"continue-on-error"`
+	}
+	var wf struct {
+		Env  map[string]string `yaml:"env"`
+		Jobs map[string]struct {
+			Env   map[string]string `yaml:"env"`
+			Steps []step            `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(readCI(t), &wf); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	shard := wf.Jobs["integration"]
+	index := func(id string) int {
+		t.Helper()
+		for i, s := range shard.Steps {
+			if s.ID == id {
+				return i
+			}
+		}
+		t.Fatalf("integration has no step with id %s", id)
+		return -1
+	}
+	exactIf := func(s step, want string) {
+		t.Helper()
+		if s.If != "${{ "+want+" }}" {
+			t.Errorf("integration step %q has if %q; want exactly ${{ %s }}", s.Name, s.If, want)
+		}
+	}
+
+	// The names are computed in one step and read from it everywhere else.
+	names := index("it_names")
+	exactIf(shard.Steps[names], selfHosted)
+	for i, s := range shard.Steps {
+		if i != names && strings.Contains(s.Run, "ci-image-once.sh tag ") {
+			t.Errorf("integration step %q computes an image name again; the step it_names computes both once", s.Name)
+		}
+		if v, ok := s.Env["tt"]; ok && v != ttOutput {
+			t.Errorf("integration step %q sets tt to %q; want %s", s.Name, v, ttOutput)
+		}
+	}
+
+	// The host is asked first, and only a missing image is downloaded.
+	look := index("it_test_host")
+	exactIf(shard.Steps[look], artifact+" && "+selfHosted)
+	if s := shard.Steps[look]; !strings.Contains(s.Run, `if scripts/ci-image-once.sh built "$tt"; then`) || s.Env["tt"] != ttOutput {
+		t.Errorf("integration step %q does not ask scripts/ci-image-once.sh built \"$tt\"", s.Name)
+	}
+	hosted := shard.Steps[index("dl_it_test")]
+	first, retry := index("dl_it_test_own"), index("dl_it_test_own_retry")
+	exactIf(shard.Steps[first], missing)
+	exactIf(shard.Steps[retry], missing+" && steps.dl_it_test_own.outcome != 'success'")
+	for _, i := range []int{first, retry} {
+		s := shard.Steps[i]
+		if s.Uses != hosted.Uses || s.With["name"] != hosted.With["name"] || s.With["path"] != hosted.With["path"] {
+			t.Errorf("integration step %q downloads %v with %s; want the hosted step's %v with %s", s.Name, s.With, s.Uses, hosted.With, hosted.Uses)
+		}
+		if s.TimeoutMinutes != 10 || !s.ContinueOnError {
+			t.Errorf("integration step %q has timeout-minutes %d, continue-on-error %v; want 10 and true, as the hosted steps", s.Name, s.TimeoutMinutes, s.ContinueOnError)
+		}
+	}
+
+	load := index("it_test_load")
+	ls := shard.Steps[load]
+	exactIf(ls, artifact+" && "+selfHosted+" && (steps.dl_it_test_own.outcome == 'success' || steps.dl_it_test_own_retry.outcome == 'success')")
+	if ls.Env["tt"] != ttOutput {
+		t.Errorf("integration step %q loads as %q; want %s", ls.Name, ls.Env["tt"], ttOutput)
+	}
+	if want := wf.Jobs["integration-test-image"].Env["IT_TEST_IMAGE"]; want == "" || ls.Env["SRC_TEST_IMAGE"] != want {
+		t.Errorf("integration step %q loads SRC_TEST_IMAGE %q; integration-test-image hands over %q", ls.Name, ls.Env["SRC_TEST_IMAGE"], want)
+	}
+
+	// The shorter wait belongs to the load alone.
+	if ls.Env["IMAGE_ONCE_WAIT"] != "1800" {
+		t.Errorf("integration step %q sets IMAGE_ONCE_WAIT to %q; want 1800", ls.Name, ls.Env["IMAGE_ONCE_WAIT"])
+	}
+	if _, ok := wf.Env["IMAGE_ONCE_WAIT"]; ok {
+		t.Error("ci.yml sets IMAGE_ONCE_WAIT for every job; only the load of the test-runner image has the shorter wait")
+	}
+	for name, j := range wf.Jobs {
+		if _, ok := j.Env["IMAGE_ONCE_WAIT"]; ok {
+			t.Errorf("job %s sets IMAGE_ONCE_WAIT; only the load of the test-runner image has the shorter wait", name)
+		}
+		for _, s := range j.Steps {
+			if _, ok := s.Env["IMAGE_ONCE_WAIT"]; (ok || strings.Contains(s.Run, "IMAGE_ONCE_WAIT")) && s.ID != "it_test_load" {
+				t.Errorf("job %s step %q sets IMAGE_ONCE_WAIT; only the load of the test-runner image has the shorter wait", name, s.Name)
+			}
+		}
+	}
+
+	fallback, suite := -1, -1
+	for i, s := range shard.Steps {
+		if strings.Contains(s.Run, "make integration-images") {
+			fallback = i
+		}
+		if strings.Contains(s.Run, "make integration-test IT_PREBUILT=") {
+			suite = i
+		}
+		if strings.Contains(s.Run, "docker load") && i != load && !strings.Contains(s.If, "runner.environment == 'github-hosted'") {
+			t.Errorf("integration step %q loads an image on a self-hosted runner outside scripts/ci-image-once.sh", s.Name)
+		}
+	}
+	if fallback < 0 {
+		t.Fatal("integration has no fall-back build of the test-runner image for a self-hosted runner without an artifact")
+	}
+	if names >= look || look >= first || first >= retry || retry >= load || load >= fallback || fallback >= suite {
+		t.Errorf("integration steps out of order: names %d, look %d, download %d, retry %d, load %d, fall-back %d, suite %d", names, look, first, retry, load, fallback, suite)
+	}
+	if !strings.Contains(shard.Steps[fallback].Run, `rm -rf "${RUNNER_TEMP:?}/handoff-it-test"`) {
+		t.Errorf("integration step %q leaves the files of a failed download", shard.Steps[fallback].Name)
+	}
+
+	for _, c := range []struct {
+		name, once string
+		loadRC     string
+		wantDocker string
+		wantOK     bool
+	}{
+		{"this job loads", `shift 3; exec "$@"`, "0", "load\ntag src:1 run:tt\nimage rm src:1\n", true},
+		{"another job loaded", `exit 0`, "0", "", true},
+		{"the load fails", `shift 3; exec "$@"`, "1", "load\n", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write := func(mode os.FileMode, body string, path ...string) {
+				t.Helper()
+				p := filepath.Join(append([]string{dir}, path...)...)
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(body), mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(0o755, "#!/bin/bash\necho \"$*\" | head -n 1 >> \"$CALLS.once\"\n"+c.once+"\n", "scripts", "ci-image-once.sh")
+			write(0o755, "#!/bin/bash\necho \"$*\" >> \"$CALLS\"\n[ \"$1\" != load ] || { cat > /dev/null; exit \"$LOAD_RC\"; }\n", "bin", "docker")
+			write(0o755, "#!/bin/bash\n[ \"$1\" = -c ] && exec cat \"$2\"\n", "bin", "gunzip")
+			write(0o600, "image", "tmp", "handoff-it-test", "it-test.tar.gz")
+			calls := filepath.Join(dir, "calls")
+			cmd := exec.Command("bash", "-e", "-c", ls.Run)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"),
+				"CALLS="+calls, "LOAD_RC="+c.loadRC, "RUNNER_TEMP="+filepath.Join(dir, "tmp"), "tt=run:tt", "SRC_TEST_IMAGE=src:1")
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != c.wantOK {
+				t.Errorf("the load step ended with %v; want success %v\n%s", err, c.wantOK, out)
+			}
+			got, _ := os.ReadFile(calls)
+			if string(got) != c.wantDocker {
+				t.Errorf("docker calls %q; want %q", got, c.wantDocker)
+			}
+			once, _ := os.ReadFile(calls + ".once")
+			if !strings.HasPrefix(string(once), "build run:tt -- ") || strings.Count(string(once), "\n") != 1 {
+				t.Errorf("scripts/ci-image-once.sh calls %q; want one build run:tt -- <load command>", once)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "tmp", "handoff-it-test")); !os.IsNotExist(err) {
+				t.Errorf("the downloaded file is still there (%v)", err)
+			}
+		})
 	}
 }
 
@@ -603,7 +803,7 @@ func TestIntegrationImagesShareShardTagSet(t *testing.T) {
 // TestIntegrationImagesHandoffGuards pins two review fixes (#3002): the
 // test-runner pre-build fails on an empty package list instead of passing
 // with nothing built, and the test-runner image is saved and uploaded only
-// on the hosted runner, the one place make integration-images builds it.
+// when this job built it, on both runner kinds (#4661).
 // Since the two images build in parallel jobs (#3507), each hand-off is
 // guarded on its own job's build, and the shards take the test-runner image
 // only on the integration-test-image job's artifact output.
@@ -642,8 +842,11 @@ func TestIntegrationImagesHandoffGuards(t *testing.T) {
 		} else {
 			uploads++
 		}
-		if !strings.Contains(s.If, hosted) {
-			t.Errorf("integration-test-image step %q (%s) has if %q; it must carry %s, as the test-runner build does", s.Name, s.Uses, s.If, hosted)
+		if strings.Contains(s.If, "runner.environment") {
+			t.Errorf("integration-test-image step %q (%s) has if %q; it must hand the image over on both runner kinds, as the test-runner build does (#4661)", s.Name, s.Uses, s.If)
+		}
+		if isUpload && s.If != "${{ steps.save.outputs.artifact != '' }}" {
+			t.Errorf("integration-test-image step %q has if %q; it must upload exactly what the save step wrote", s.Uses, s.If)
 		}
 		if isSave && !strings.Contains(s.If, "steps.test-runner.outcome == 'success'") {
 			t.Errorf("integration-test-image step %q has if %q; it must save the test-runner image only when this job built it", s.Name, s.If)
@@ -673,11 +876,19 @@ func TestIntegrationImagesHandoffGuards(t *testing.T) {
 	}
 
 	// Each shard step that takes the test-runner image is guarded on the
-	// integration-test-image job's artifact output.
+	// integration-test-image job's artifact output. The one step that builds
+	// it in place of taking it runs without an artifact too (#4661); its
+	// condition is pinned in full.
 	const testGuard = "needs.integration-test-image.outputs.artifact != ''"
 	takes := 0
 	for _, s := range wf.Jobs["integration"].Steps {
 		if !strings.Contains(s.Name, "test-runner image") {
+			continue
+		}
+		if strings.Contains(s.Run, "make integration-images") {
+			if s.If != selfHostedFallbackIf {
+				t.Errorf("integration step %q has if %q; want exactly %s", s.Name, s.If, selfHostedFallbackIf)
+			}
 			continue
 		}
 		takes++
