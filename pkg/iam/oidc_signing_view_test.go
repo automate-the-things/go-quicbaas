@@ -6,7 +6,6 @@ import (
 	"sync"
 	"testing"
 
-	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -28,11 +27,11 @@ func (s *laggingStorage) Get(ctx context.Context, key string) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.peer && s.empty {
-		return nil, xkmsstorage.ErrNotFound
+		return nil, xkmssdk.ErrStorageNotFound
 	}
 	if old, written := s.old[key]; s.peer && written {
 		if old == nil {
-			return nil, xkmsstorage.ErrNotFound
+			return nil, xkmssdk.ErrStorageNotFound
 		}
 		return old, nil
 	}
