@@ -74,6 +74,9 @@ func TestSelfRegistrationDiscardRefusesUnreadableApplication(t *testing.T) {
 	if err := s.put(appCtx, KeyPrefixTenant+selfRegClaimTenant+KeyPrefixApp+"ghost", []byte("ghost")); err != nil {
 		t.Fatalf("seed index entry: %v", err)
 	}
+	if err := s.put(appCtx, appKey(selfRegClaimTenant, "ghost"), []byte("{not json")); err != nil {
+		t.Fatalf("seed unreadable record: %v", err)
+	}
 	listed, err := s.ListApps(ctx, selfRegClaimTenant, ListOptions{})
 	if err != nil || len(listed) != 0 {
 		t.Fatalf("ListApps = %d, %v; the fixture needs an entry it skips", len(listed), err)
@@ -85,6 +88,78 @@ func TestSelfRegistrationDiscardRefusesUnreadableApplication(t *testing.T) {
 	fence := claimAt(t, mgr, SelfRegistrationDiscarding, "discard-a", time.Now())
 	requireHoldsData(t, mgr.DiscardSelfRegistration(ctx, selfRegClaimTenant, fence), "applications")
 	requireTenantKept(t, mgr)
+}
+
+// TestSelfRegistrationDiscardAfterALeftIndexEntry proves an index entry that a
+// delete left behind, with no application, does not hold the tenant.
+func TestSelfRegistrationDiscardAfterALeftIndexEntry(t *testing.T) {
+	const clientID = "portal-client"
+	ctx := context.Background()
+	kv := newMockKVStore()
+	s := NewBackendStorage(kv)
+	seedSelfRegTenant(t, s, true)
+	mgr := NewDefaultTenantManager(s)
+	createSecretApp(t, s, selfRegClaimTenant, clientID)
+	entry := appTenantKey(selfRegClaimTenant, clientID)
+	broken := NewBackendStorage(&deleteFaultKV{guardedStoreKV: guardedStore(t, kv), key: entry})
+	if err := broken.DeleteApp(ctx, clientID); err != nil {
+		t.Fatalf("DeleteApp: %v", err)
+	}
+	if !hasKey(t, kv, selfRegClaimTenant, entry) {
+		t.Fatal("the index entry is gone, so this proves nothing")
+	}
+	if n, err := s.CountTenantAppIndex(ctx, selfRegClaimTenant); err != nil || n != 0 {
+		t.Errorf("CountTenantAppIndex = %d, %v, want 0", n, err)
+	}
+
+	fence := claimAt(t, mgr, SelfRegistrationDiscarding, "discard-a", time.Now())
+	if err := mgr.DiscardSelfRegistration(ctx, selfRegClaimTenant, fence); err != nil {
+		t.Fatalf("DiscardSelfRegistration: %v", err)
+	}
+	for _, key := range []string{tenantKey(selfRegClaimTenant), entry} {
+		if hasKey(t, kv, selfRegClaimTenant, key) {
+			t.Errorf("%s is still there", key)
+		}
+	}
+}
+
+// TestCountTenantAppIndex proves an index entry counts unless reads that
+// succeeded show that there is no application behind it.
+func TestCountTenantAppIndex(t *testing.T) {
+	const clientID = "portal-client"
+	record, legacy := appKey("t1", clientID), legacyAppKey(clientID)
+	corrupt := []byte("{not json")
+	marker := []byte(`{"tenant_id":"t1","client_id":"portal-client","deleted":true}`)
+	app := []byte(`{"tenant_id":"t1","client_id":"portal-client"}`)
+	for name, tt := range map[string]struct {
+		stored   map[string][]byte
+		faultKey string
+		want     int
+	}{
+		"nothing behind it":                {want: 0},
+		"a deletion marker as the record":  {stored: map[string][]byte{record: marker, legacy: marker}, want: 0},
+		"a deletion marker under the ID":   {stored: map[string][]byte{legacy: marker}, want: 0},
+		"an owner entry alone":             {stored: map[string][]byte{legacy: []byte(`{"tenant_id":"t1","client_id":"portal-client","owner_entry":true}`)}, want: 0},
+		"a full copy of another tenant":    {stored: map[string][]byte{legacy: []byte(`{"tenant_id":"t2","client_id":"portal-client"}`)}, want: 0},
+		"a live record":                    {stored: map[string][]byte{record: app}, want: 1},
+		"a full copy of the tenant":        {stored: map[string][]byte{legacy: app}, want: 1},
+		"a record that does not decode":    {stored: map[string][]byte{record: corrupt}, want: 1},
+		"a copy that does not decode":      {stored: map[string][]byte{legacy: corrupt}, want: 1},
+		"a record that cannot be read":     {stored: map[string][]byte{legacy: marker}, faultKey: record, want: 1},
+		"a legacy key that cannot be read": {faultKey: legacy, want: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			kv := newMockKVStore()
+			putRaw(t, kv, "t1", appTenantKey("t1", clientID), []byte(clientID))
+			for key, value := range tt.stored {
+				putRaw(t, kv, "t1", key, value)
+			}
+			storage := NewBackendStorage(&scopedFaultKV{guardedStoreKV: guardedStore(t, kv), key: tt.faultKey})
+			if n, err := storage.CountTenantAppIndex(context.Background(), "t1"); err != nil || n != tt.want {
+				t.Errorf("CountTenantAppIndex = %d, %v, want %d", n, err, tt.want)
+			}
+		})
+	}
 }
 
 // lateUserStorage lists no user until its first listing has been answered,
