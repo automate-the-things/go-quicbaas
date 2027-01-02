@@ -207,7 +207,12 @@ type losingReplaceStorage struct {
 	*iam.BackendStorage
 }
 
-func (s *losingReplaceStorage) ReplaceAppIf(context.Context, string, string, func(*iam.Application) bool, *iam.Application) (bool, error) {
+func (s *losingReplaceStorage) ReplaceAppIf(ctx context.Context, tenantID, clientID string, owned func(*iam.Application) bool, _ *iam.Application) (bool, error) {
+	current, err := s.GetAppByTenant(ctx, tenantID, clientID)
+	if err != nil {
+		return false, err
+	}
+	owned(current)
 	return false, nil
 }
 
