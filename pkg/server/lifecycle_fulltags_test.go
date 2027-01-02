@@ -546,7 +546,7 @@ func TestP9_StartService_VectorShardAlreadyIncluded(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.startService()
 	require.NoError(t, err)
@@ -575,7 +575,7 @@ func TestP9_StartService_VectorShardNotIncluded(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.startService()
 	require.NoError(t, err)
@@ -657,7 +657,7 @@ func TestP9_StartService_SchedulerEnabled(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.startService()
 	require.NoError(t, err)
@@ -683,7 +683,7 @@ func TestP9_StartService_WithEmbeddingManager(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	// Start embedding before startService
 	err = srv.startEmbedding()
@@ -779,6 +779,7 @@ func TestP10_Initialize_StartGRPCError(t *testing.T) {
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.initialize()
 	assert.Error(t, err) // startGRPCServer's Unix-socket listenFunc fails => initialize must propagate it
@@ -1318,6 +1319,7 @@ func TestP15_StartService_CacheManagerPath(t *testing.T) {
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
+	t.Cleanup(func() { closeStartedService(t, srv) })
 
 	err = srv.initialize()
 	if err != nil {

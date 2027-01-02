@@ -176,7 +176,7 @@ func TestTenantBarrier_Passphrase(t *testing.T) {
 			// body; we assert both the non-2xx status and the sentinel string.
 			status, _, body, err := initTenantBarrier(ctx, tenantID, bearer, tenantBarrierInitReq{
 				Strategy:   "passphrase",
-				Passphrase: passphrase,
+				Passphrase: []byte(passphrase),
 			})
 			require.NoErrorf(t, err, "init passphrase (no pool): network error")
 			assert.NotEqualf(t, http.StatusNoContent, status,
@@ -201,7 +201,7 @@ func TestTenantBarrier_Passphrase(t *testing.T) {
 	t.Run("init_passphrase_returns_204", func(t *testing.T) {
 		status, initResp, body, err := initTenantBarrier(ctx, tenantID, bearer, tenantBarrierInitReq{
 			Strategy:   "passphrase",
-			Passphrase: passphrase,
+			Passphrase: []byte(passphrase),
 		})
 		require.NoErrorf(t, err, "init passphrase: network error")
 		assert.Equalf(t, http.StatusNoContent, status,
@@ -209,17 +209,57 @@ func TestTenantBarrier_Passphrase(t *testing.T) {
 		assert.Nilf(t, initResp, "init(passphrase) must not return a share body")
 	})
 
-	t.Run("status_after_init_initialized_sealed_passphrase", func(t *testing.T) {
-		// After init the barrier is sealed (awaiting unseal with the passphrase).
+	t.Run("status_after_init_initialized_unsealed_passphrase", func(t *testing.T) {
+		// Init leaves the barrier initialized and UNSEALED: go-qrdb's barrier
+		// init transitions to unsealed, and the tenant's defaults are written
+		// right after it.
 		st := assertBarrierStatus(t, ctx, tenantID, bearer,
-			true, /* sealed — init leaves the barrier sealed */
-			true, /* initialized */
+			false, /* unsealed — init leaves the barrier unsealed */
+			true,  /* initialized */
 			"passphrase",
 		)
 		assert.Equalf(t, tenantID, st.TenantID, "status tenant_id mismatch")
 		assert.Falsef(t, st.HardwareBacked, "passphrase strategy must not be hardware backed")
 		assert.Zerof(t, st.ShamirThreshold, "passphrase strategy must have zero shamir_threshold")
 		assert.Zerof(t, st.ShamirTotal, "passphrase strategy must have zero shamir_total")
+	})
+
+	t.Run("seal_after_init_returns_204", func(t *testing.T) {
+		status, body, err := sealTenantBarrier(ctx, tenantID, bearer)
+		require.NoErrorf(t, err, "seal after init: network error")
+		assert.Equalf(t, http.StatusNoContent, status, "seal after init must return 204; body=%s", body)
+	})
+
+	t.Run("status_after_first_seal_sealed_passphrase", func(t *testing.T) {
+		assertBarrierStatus(t, ctx, tenantID, bearer,
+			true, /* sealed */
+			true, /* initialized */
+			"passphrase",
+		)
+	})
+
+	t.Run("unseal_with_wrong_passphrase_is_refused", func(t *testing.T) {
+		status, body, err := unsealTenantBarrier(ctx, tenantID, bearer, []byte(passphrase+"-wrong"))
+		require.NoErrorf(t, err, "unseal wrong passphrase: network error")
+		assert.GreaterOrEqualf(t, status, http.StatusBadRequest,
+			"unseal with a wrong passphrase must be refused; status=%d body=%s", status, body)
+		assertBarrierStatus(t, ctx, tenantID, bearer,
+			true, /* still sealed */
+			true, /* initialized */
+			"passphrase",
+		)
+	})
+
+	t.Run("unseal_with_no_key_is_refused", func(t *testing.T) {
+		status, body, err := unsealTenantBarrier(ctx, tenantID, bearer, nil)
+		require.NoErrorf(t, err, "unseal no key: network error")
+		assert.GreaterOrEqualf(t, status, http.StatusBadRequest,
+			"unseal with no key must be refused; status=%d body=%s", status, body)
+		assertBarrierStatus(t, ctx, tenantID, bearer,
+			true, /* still sealed */
+			true, /* initialized */
+			"passphrase",
+		)
 	})
 
 	t.Run("unseal_with_passphrase_returns_204", func(t *testing.T) {
@@ -615,7 +655,7 @@ func TestTenantBarrier_VolumePoolAbsent(t *testing.T) {
 		t.Run("init_"+strategy+"_returns_error_with_pool_sentinel", func(t *testing.T) {
 			req := tenantBarrierInitReq{Strategy: strategy}
 			if strategy == "passphrase" {
-				req.Passphrase = "sentinel-test-passphrase"
+				req.Passphrase = []byte("sentinel-test-passphrase")
 			}
 			if strategy == "shamir" {
 				req.Threshold = 2

@@ -133,14 +133,14 @@ func classifyFailure(in Input, view logView) (Finding, error) {
 type failureRule func(Input, logView) (Finding, bool)
 
 // failureRules are tried IN ORDER, and the first match decides. The order is
-// load-bearing in two places, both learned from the 2026-09-12 corpus:
+// load-bearing:
 //
 //  1. THE HOST-DEFECT RULES COME FIRST, ahead of ruleRunnerDied. A host that
 //     cannot pull the image or create the container never writes an end-of-job
-//     marker either — jobs 77520, 77604 and 77625 all stop mid-preamble — so
-//     the runner-died rule matches them too, and its verdict is the wrong one:
-//     it would re-run them, on the one host that cannot run them, until the
-//     budget was gone and nobody had been told.
+//     marker either — its log stops mid-preamble — so the runner-died rule
+//     matches it too, and its verdict is the wrong one: it would re-run the
+//     job, on the one host that cannot run it, until the budget was gone and
+//     nobody had been told.
 //
 //  2. ruleStatusRacedShutdown COMES AFTER the host-defect rules and before
 //     ruleRunnerDied, which it is disjoint from anyway — one needs a marker
@@ -162,9 +162,9 @@ var failureRules = []failureRule{
 }
 
 // registryNeedles are the lines a host that cannot fetch the job image writes.
-// Either alone is decisive; both were observed on the same fleet on
-// 2026-09-12, the second because the host had no insecure-registries entry for
-// the forge's own registry and Docker therefore spoke TLS to a plaintext port.
+// Either alone is decisive. The second is what Docker writes when the host has
+// no insecure-registries entry for the forge's own registry and therefore
+// speaks TLS to a plaintext port.
 var registryNeedles = []string{
 	"failed to pull image",
 	"http response to https client",
@@ -185,8 +185,8 @@ func ruleRegistryUnreachable(_ Input, view logView) (Finding, bool) {
 }
 
 // containerCreateNeedles are what the OCI runtime writes when it refuses to
-// create the job's container. On 2026-09-12 the cause was a host advertising
-// lxcfs bind-mounts it did not have installed.
+// create the job's container, for example on a host that advertises lxcfs
+// bind-mounts it does not have installed.
 var containerCreateNeedles = []string{
 	"oci runtime create failed",
 	"runc create failed",
@@ -247,18 +247,17 @@ func ruleModuleResolution(in Input, view logView) (Finding, bool) {
 // A WINDOW, BECAUSE THIS RULE IS THE ONE THAT CAN VOID A GENUINE FAILURE. The
 // marker is matched whole-line already, but a test that prints exactly "Job
 // succeeded" in the middle of a suite it then fails would otherwise void the
-// whole run. The runner writes its marker within a few lines of the end —
-// three, in the captured instance — so anything further back is somebody
-// else's output.
+// whole run. The runner writes its marker within a few lines of the end, so
+// anything further back is somebody else's output.
 const statusMarkerTailLines = 12
 
 // ruleStatusRacedShutdown answers a log whose own last word is success
 // against a conclusion of failure.
 //
-// Captured on 2026-09-12 (task 67328): the log ends "Job succeeded", then a
-// docker ping failing with "context canceled", then "context canceled" — the
-// runner was going away as it wrote the status, and the forge recorded the
-// failure of the WRITE as the failure of the job.
+// Such a log ends "Job succeeded", then a docker ping failing with "context
+// canceled", then "context canceled": the runner was going away as it wrote
+// the status, and the forge recorded the failure of the WRITE as the failure
+// of the job.
 func ruleStatusRacedShutdown(_ Input, view logView) (Finding, bool) {
 	if view.empty() {
 		return Finding{}, false
@@ -319,10 +318,6 @@ func ruleHostEviction(in Input, _ logView) (Finding, bool) {
 //   - The runner is not KNOWN to have still been reporting. A runner still
 //     sending progress did not die, so the missing marker has some other
 //     cause and this rule has no business naming it.
-//
-// Captured twice on 2026-09-12: job 77459 truncates after "ok
-// .../pkg/api/websocket" with zero FAIL lines in 43,787 lines, and job 77461
-// truncates in the middle of gosec's package walk. Both were reported red.
 func ruleRunnerDied(in Input, view logView) (Finding, bool) {
 	if view.empty() {
 		return Finding{}, false
