@@ -29,7 +29,7 @@ import (
 
 // batchSetCounters reads the counters a batch set moves.
 type batchSetCounters struct {
-	set, bytes, storageErrors float64
+	set, bytes, encrypted, storageErrors float64
 }
 
 func readBatchSetCounters(t *testing.T, svc ParameterStoreService) batchSetCounters {
@@ -39,7 +39,18 @@ func readBatchSetCounters(t *testing.T, svc ParameterStoreService) batchSetCount
 	return batchSetCounters{
 		set:           testutil.ToFloat64(m.parametersSet),
 		bytes:         testutil.ToFloat64(m.bytesWritten),
+		encrypted:     testutil.ToFloat64(m.encryptedOps),
 		storageErrors: testutil.ToFloat64(m.operationErrors.WithLabelValues("batch_set", "storage")),
+	}
+}
+
+// since is how far the counters moved from before.
+func (c batchSetCounters) since(before batchSetCounters) batchSetCounters {
+	return batchSetCounters{
+		set:           c.set - before.set,
+		bytes:         c.bytes - before.bytes,
+		encrypted:     c.encrypted - before.encrypted,
+		storageErrors: c.storageErrors - before.storageErrors,
 	}
 }
 
@@ -142,6 +153,72 @@ func TestSetParameters_SamePathTwice(t *testing.T) {
 	value, _, err := pm.Get(ctx, "/app/x", false)
 	require.NoError(t, err)
 	assert.Equal(t, []byte("1"), value, "the second /app/x was not tried")
+}
+
+// A batch that replaces a parameter and then fails reports the replaced one
+// stored but not created.
+func TestSetParameters_ReplacedParameterIsNotCreated(t *testing.T) {
+	svc, pm := newKVBatchService(t, "/app/bad")
+	ctx := tenantctx.WithSystem(context.Background())
+	_, err := svc.SetParameters(ctx, batchOf("/app/old"))
+	require.NoError(t, err)
+
+	req := batchOf("/app/new", "/app/old", "/app/bad")
+	resp, err := svc.SetParameters(ctx, req)
+	require.NoError(t, err)
+	require.Len(t, resp.Results, 3)
+	assert.Equal(t, &interfaces.SetParameterResult{Path: "/app/new", Created: true, Success: true}, resp.Results[0])
+	assert.Equal(t, &interfaces.SetParameterResult{Path: "/app/old", Created: false, Success: true}, resp.Results[1])
+	assert.False(t, resp.Results[2].Created)
+	assert.False(t, resp.Results[2].Success)
+
+	value, _, err := pm.Get(ctx, "/app/old", false)
+	require.NoError(t, err)
+	assert.Equal(t, req.Parameters[1].Value, value)
+}
+
+// A path that occurs twice is created at its first position and replaced at
+// its second.
+func TestSetParameters_SamePathTwiceIsCreatedOnce(t *testing.T) {
+	svc, _ := newKVBatchService(t, "/app/bad")
+	resp, err := svc.SetParameters(tenantctx.WithSystem(context.Background()), batchOf("/app/x", "/app/x"))
+	require.NoError(t, err)
+	assert.Equal(t, []*interfaces.SetParameterResult{
+		{Path: "/app/x", Created: true, Success: true},
+		{Path: "/app/x", Created: false, Success: true},
+	}, resp.Results)
+}
+
+// The encryption counter counts the stored parameters that have a key: not
+// the ones without, and not one the batch never reached.
+func TestSetParameters_CountsEncryptionPerStoredParameter(t *testing.T) {
+	for name, tc := range map[string]struct {
+		paths []string
+		want  batchSetCounters
+	}{
+		"encrypted parameter not reached": {
+			[]string{"/app/plain", "/app/bad", "/app/secret"},
+			batchSetCounters{set: 1, bytes: 1, storageErrors: 1},
+		},
+		"encrypted parameter among plain ones": {
+			[]string{"/app/plain", "/app/secret", "/app/other"},
+			batchSetCounters{set: 3, bytes: 3, encrypted: 1},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, _ := newKVBatchService(t, "/app/bad")
+			req := batchOf(tc.paths...)
+			for _, p := range req.Parameters {
+				if p.Path == "/app/secret" {
+					p.KMSKeyID = "key-1"
+				}
+			}
+			before := readBatchSetCounters(t, svc)
+			_, err := svc.SetParameters(tenantctx.WithSystem(context.Background()), req)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, readBatchSetCounters(t, svc).since(before))
+		})
+	}
 }
 
 // The reason of a failure that describes the request names the caller's path,

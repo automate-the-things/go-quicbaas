@@ -110,17 +110,48 @@ func (m *kvParameterManager) Store(ctx context.Context, path string, value []byt
 
 // StoreWithOptions saves a parameter with custom encryption options.
 func (m *kvParameterManager) StoreWithOptions(ctx context.Context, path string, value []byte, metadata *interfaces.ParameterMetadata, overwrite bool, opts *interfaces.StoreOptions) error {
+	records, record, err := m.prepareStore(path, value, metadata)
+	if err != nil {
+		return err
+	}
+	if overwrite {
+		err = records.Put(ctx, record)
+	} else {
+		var created bool
+		created, err = records.Create(ctx, record)
+		if err == nil && !created {
+			return errors.NewParameterExistsError(path)
+		}
+	}
+	if err != nil {
+		return parameterOpError("StoreWithOptions", "store parameter", err)
+	}
+
+	m.logStored(path)
+	return nil
+}
+
+// logStored records that the parameter at path was stored.
+func (m *kvParameterManager) logStored(path string) {
+	if m.logger != nil {
+		m.logger.WithField("path", path).Debug("Parameter stored")
+	}
+}
+
+// prepareStore opens the parameter records and builds the record a store of
+// path writes. It writes nothing.
+func (m *kvParameterManager) prepareStore(path string, value []byte, metadata *interfaces.ParameterMetadata) (*kvstore.NamedDAO[*parameterRecord], *parameterRecord, error) {
 	if m.closed.Load() {
-		return api.NewServiceClosedError("kvParameterManager.StoreWithOptions", "parameter manager")
+		return nil, nil, api.NewServiceClosedError("kvParameterManager.StoreWithOptions", "parameter manager")
 	}
 
 	if path == "" {
-		return errors.NewParameterNotFoundError("")
+		return nil, nil, errors.NewParameterNotFoundError("")
 	}
 
 	records, err := m.records("StoreWithOptions")
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 
 	// Prepare metadata
@@ -148,25 +179,7 @@ func (m *kvParameterManager) StoreWithOptions(ctx context.Context, path string, 
 		metadata.ExpiresAt = &expiresAt
 	}
 
-	record := &parameterRecord{Path: path, Value: value, Metadata: metadata}
-	if overwrite {
-		err = records.Put(ctx, record)
-	} else {
-		var created bool
-		created, err = records.Create(ctx, record)
-		if err == nil && !created {
-			return errors.NewParameterExistsError(path)
-		}
-	}
-	if err != nil {
-		return parameterOpError("StoreWithOptions", "store parameter", err)
-	}
-
-	if m.logger != nil {
-		m.logger.WithField("path", path).Debug("Parameter stored")
-	}
-
-	return nil
+	return records, &parameterRecord{Path: path, Value: value, Metadata: metadata}, nil
 }
 
 // Get retrieves a parameter from the specified path.
@@ -315,13 +328,37 @@ func (m *kvParameterManager) GetBatch(ctx context.Context, paths []string, withD
 func (m *kvParameterManager) StoreBatch(ctx context.Context, params []*interfaces.ParameterEntry, overwrite bool, opts *interfaces.StoreOptions) ([]interfaces.StoreBatchOutcome, error) {
 	outcomes := make([]interfaces.StoreBatchOutcome, len(params))
 	for i, p := range params {
-		if err := m.StoreWithOptions(ctx, p.Path, p.Value, p.Metadata, overwrite, opts); err != nil {
-			outcomes[i] = interfaces.StoreBatchOutcome{Status: interfaces.StoreBatchFailed, Err: err}
+		outcomes[i] = m.storeBatchEntry(ctx, p, overwrite)
+		if err := outcomes[i].Err; err != nil {
 			return outcomes, err
 		}
-		outcomes[i].Status = interfaces.StoreBatchStored
 	}
 	return outcomes, nil
+}
+
+// storeBatchEntry stores one parameter of a batch. The store's conditional
+// create decides whether the parameter is created; only when the store holds
+// one already does a second write replace it.
+func (m *kvParameterManager) storeBatchEntry(ctx context.Context, p *interfaces.ParameterEntry, overwrite bool) interfaces.StoreBatchOutcome {
+	failed := func(err error) interfaces.StoreBatchOutcome {
+		return interfaces.StoreBatchOutcome{Status: interfaces.StoreBatchFailed, Err: err}
+	}
+	records, record, err := m.prepareStore(p.Path, p.Value, p.Metadata)
+	if err != nil {
+		return failed(err)
+	}
+	created, err := records.Create(ctx, record)
+	if err == nil && !created {
+		if !overwrite {
+			return failed(errors.NewParameterExistsError(p.Path))
+		}
+		err = records.Put(ctx, record)
+	}
+	if err != nil {
+		return failed(parameterOpError("StoreBatch", "store parameter", err))
+	}
+	m.logStored(p.Path)
+	return interfaces.StoreBatchOutcome{Status: interfaces.StoreBatchStored, Created: created}
 }
 
 // DeleteBatch removes multiple parameters.

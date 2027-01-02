@@ -471,7 +471,10 @@ func TestKVParameterManager_Batches(t *testing.T) {
 	}
 	outcomes, err := pm.StoreBatch(ctx, entries, false, nil)
 	require.NoError(t, err)
-	assert.Equal(t, []interfaces.StoreBatchOutcome{{Status: interfaces.StoreBatchStored}, {Status: interfaces.StoreBatchStored}}, outcomes)
+	assert.Equal(t, []interfaces.StoreBatchOutcome{
+		{Status: interfaces.StoreBatchStored, Created: true},
+		{Status: interfaces.StoreBatchStored, Created: true},
+	}, outcomes)
 
 	results, errs, err := pm.GetBatch(ctx, []string{"/a", "/b", "/missing"}, false)
 	require.NoError(t, err)
@@ -531,7 +534,10 @@ func TestKVParameterManager_StoreBatchSamePathTwice(t *testing.T) {
 
 	outcomes, err := pm.StoreBatch(ctx, entries, true, nil)
 	require.NoError(t, err)
-	assert.Equal(t, []interfaces.StoreBatchOutcome{{Status: interfaces.StoreBatchStored}, {Status: interfaces.StoreBatchStored}}, outcomes)
+	assert.Equal(t, []interfaces.StoreBatchOutcome{
+		{Status: interfaces.StoreBatchStored, Created: true},
+		{Status: interfaces.StoreBatchStored, Created: false},
+	}, outcomes)
 	value, _, err := pm.Get(ctx, "/a", false)
 	require.NoError(t, err)
 	assert.Equal(t, []byte("second"), value)
