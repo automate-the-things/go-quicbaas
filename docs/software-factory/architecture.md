@@ -12,7 +12,7 @@ in [engineering.md](engineering.md).
 
 | Piece | Package | Documented in |
 |---|---|---|
-| **The engine**: sessions, the job envelope and its runners, workflows, tasks and autonomy, fleet, inference backends, container trust and sandboxing | `pkg/orchestration` | [orchestration](../orchestration/architecture.md), [job admission](../accounts/architecture.md#job-admission), [autonomy and dispatch](../orchestration/autonomy-and-dispatch.md), [sandbox](../orchestration/sandbox.md), [agent fleet](../agent-fleet/architecture.md) |
+| **The engine**: sessions, the job envelope and its runners, workflows, tasks and autonomy, fleet, inference backends, container trust and sandboxing | `pkg/orchestration` | [orchestration](../orchestration/architecture.md), [job admission](../accounts/architecture.md#job-admission), [autonomous projects](../orchestration/engineering.md#autonomous-projects), [sandboxed agent execution](../orchestration/architecture.md#sandboxed-agent-execution), [agent fleet](../agent-fleet/architecture.md) |
 | **Projects**: the tenant-scoped record that binds a workspace, a repository, per-role agents and quotas | `pkg/orchestration/project.go`, `pkg/service/project_service.go` | [projects](../projects/architecture.md) |
 | **Pooled provider accounts**: a tenant's provider logins, which a spawn uses instead of the host's identity | `pkg/orchestration/account_*.go` | [accounts](../accounts/architecture.md) |
 | **Agents and pools**: named definitions of who works, and ordered lists to fail over along | `pkg/orchestration/agent_catalog*.go` | [Agents](engineering.md#agents) |
@@ -33,7 +33,7 @@ The Software Factory does **not**:
   clones the project and its context repositories.
 - **model a delivery pipeline as a Workflow.** A Workflow is a lead agent
   splitting work into a graph of tasks. Issue delivery is a separate
-  `JobRunner`.
+  `JobRunner` ([job runners](../orchestration/engineering.md#job-runners)).
 - **accept a forge this build has no adapter for.** `NewForgeBackend` refuses
   an unknown one.
 

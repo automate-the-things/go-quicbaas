@@ -64,7 +64,7 @@ quicbaas project update "$PROJECT_ID" --autonomous
 
 What autonomy turns on, and how `--max-concurrency` and `--context-repo`
 bound it, is in
-[autonomy and dispatch](../orchestration/autonomy-and-dispatch.md#the-dispatcher).
+[autonomy and dispatch](../orchestration/engineering.md#the-dispatcher).
 
 ## Grant fleet nodes a role
 
