@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 )
 
 func launcherCalls(f *fixture) []string {
@@ -14,7 +16,7 @@ func launcherCalls(f *fixture) []string {
 }
 
 func TestPlane_RefusesBrokerClassOutsideTheBrokerTenants(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 
 	for name, brokers := range map[string][]string{
 		"no broker tenants": nil,
@@ -76,7 +78,7 @@ func TestPlane_RefusesBrokerClassOutsideTheBrokerTenants(t *testing.T) {
 }
 
 func TestPlane_BrokerTenantDeploysABrokerClassService(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	f := newFixture(t, func(c *Config) { c.BrokerTenants = []string{"acme"} })
 	m := validManifest()
 	m.Class = ClassBroker
