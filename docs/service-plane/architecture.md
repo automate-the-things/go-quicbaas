@@ -223,6 +223,25 @@ sandbox), and more than one replica (`service-scale`).
 **Placement** reuses `pkg/scheduler/placement`, with the service as the
 placement group. It does not use the fleet `PlacementSpec` of row
 `declarative-placement`, which places workload classes on hosts.
+
+- **Who asks.** A plane with a service placer (`ServicePlaneRuntime.Placer`)
+  asks the engine for the node of the service's instance,
+  `<name>-0.<namespace>`, under the service's tenant. It asks on deploy, before
+  the first grant and the first launch. Job runs have a placer of their own.
+- **No node.** A placement that no node satisfies refuses the deploy with
+  `ErrPlacement`. The placement is released and the record removed. If the
+  release fails, the record stays, halted, for an undeploy.
+- **The record** keeps the node and the name of the placed workload.
+- **A failed launch** leaves the service halted and still placed, for a resume
+  or an undeploy.
+- **Rollout slots** run on the node of the record. They are not placed apart.
+- **Another node.** The node's own launcher runs only an instance placed on its
+  node. It answers any other with `ServiceNodeUnreachableError`.
+- **Undeploy** deletes the records the service owns, then releases the
+  placement, then removes the service's record.
+- **No placer.** A plane without a service placer leaves the node to its
+  launcher. The node's own launcher then takes the node that serves the deploy.
+
 `FleetDeployService`, the SSH install of the node agent, is node bootstrap; its
 verbs are not service verbs.
 
