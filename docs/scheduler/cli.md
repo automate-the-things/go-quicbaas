@@ -127,8 +127,7 @@ whether it was deleted.
 quicbaas scheduler job trigger <job-id>
 ```
 
-Runs a pending job now. A paused job is accepted but does not run: it stays
-paused until you resume it. Prints the job ID and the status it had.
+Runs a pending job now. A paused job is refused: resume it first. Prints the job ID and the status it had.
 
 ### scheduler job pause | resume | cancel
 
@@ -151,16 +150,18 @@ New Status:  canceled
 ### scheduler job history
 
 ```bash
-quicbaas scheduler job history <job-id> [--limit 50]
+quicbaas scheduler job history <job-id> [--limit 50] [--cursor <cursor>]
 ```
 
 **Flags:**
 ```
---limit  Maximum number of executions [default: 50]
+--limit   Maximum number of executions [default: 50]
+--cursor  Next cursor of the previous page
 ```
 
-History has no cursor: when the number of executions reaches `--limit`, the
-output says that more may exist; raise `--limit` to see them.
+When the number of executions reaches `--limit`, more may exist: the output ends
+with a `Next cursor:` line. Pass its value as `--cursor` to read the next page.
+`json` and `yaml` carry it as `next_cursor`.
 
 **Output:**
 ```
