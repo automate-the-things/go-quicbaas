@@ -174,7 +174,33 @@ run "no_cluster_input_renders_no_raft_block" {
   }
 }
 
-run "joining_member_of_one" {
+run "joining_member" {
+  command = plan
+
+  variables {
+    node_id       = 2
+    deployment_id = 42
+    join          = true
+    members = {
+      "1" = "node-1:63001"
+      "2" = "node-2:63001"
+    }
+    member_identities = {
+      "1" = "spki:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      "2" = "spki:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+    }
+    raft_tls_certificate_path = "/etc/quicbaas/raft/node.crt"
+    raft_tls_private_key_path = "/etc/quicbaas/raft/node.key"
+    raft_tls_ca_path          = "/etc/quicbaas/raft/ca.crt"
+  }
+
+  assert {
+    condition     = strcontains(output.config_yaml, "  join: true\n")
+    error_message = "A node that joins a running cluster does not render raft.join."
+  }
+}
+
+run "refuses_a_joining_node_without_other_members" {
   command = plan
 
   variables {
@@ -184,10 +210,7 @@ run "joining_member_of_one" {
     members       = { "4" = "node-4:63001" }
   }
 
-  assert {
-    condition     = strcontains(output.config_yaml, "  join: true\n") && !strcontains(output.config_yaml, "member_identities") && !strcontains(output.config_yaml, "tls_cert_file")
-    error_message = "A joining node without identities or Raft files does not render as given."
-  }
+  expect_failures = [var.join]
 }
 
 run "refuses_a_node_number_missing_from_the_members" {
