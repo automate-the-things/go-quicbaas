@@ -18,7 +18,6 @@ import (
 	cryptorand "crypto/rand"
 	"crypto/rsa"
 	"errors"
-	"sync"
 	"testing"
 	"time"
 
@@ -37,34 +36,11 @@ const (
 	credentialsSessionID = "sess-user-42"
 )
 
-// revokeCall is one RevokeSubjectCredentials call a recordingCredentialRevoker saw.
-type revokeCall struct {
-	tenantID string
-	uid      uint64
-}
-
-// recordingCredentialRevoker is a CredentialRevoker that records each call and
-// answers count and err. It lives in this file, which has no build
-// constraint, because session tests built under the integration tag use it
-// too.
-type recordingCredentialRevoker struct {
-	mu    sync.Mutex
-	calls []revokeCall
-	count int
-	err   error
-}
-
-func (r *recordingCredentialRevoker) RevokeSubjectCredentials(_ context.Context, tenantID string, uid uint64) (int, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.calls = append(r.calls, revokeCall{tenantID: tenantID, uid: uid})
-	return r.count, r.err
-}
-
 // credentialsFixture builds a SessionServer whose caller is credentialsSubject
-// in credentialsTenant, with one session record seeded for that caller. A nil
-// revoker leaves the server without one.
-func credentialsFixture(t *testing.T, revoker CredentialRevoker) (*SessionServer, *iam.MemorySessionStorage) {
+// in credentialsTenant, with one session record seeded for that caller. ender
+// builds the server's session ender over the record storage; a nil ender
+// leaves the server without one.
+func credentialsFixture(t *testing.T, ender func(*iam.MemorySessionStorage) SessionEnder) (*SessionServer, *iam.MemorySessionStorage) {
 	t.Helper()
 	storage := iam.NewMemorySessionStorage()
 	now := time.Now()
@@ -78,8 +54,8 @@ func credentialsFixture(t *testing.T, revoker CredentialRevoker) (*SessionServer
 	}))
 	callers := fakeCallerAccounts{credentialsTenant + "/" + credentialsSubject: credentialsUserID}
 	server := NewSessionServer(NewSessionServiceAdapter(storage), callers, newTestSessionLogger())
-	if revoker != nil {
-		server = server.WithCredentialRevoker(revoker)
+	if ender != nil {
+		server = server.WithSessionEnder(ender(storage))
 	}
 	return server, storage
 }
@@ -88,21 +64,24 @@ func credentialsFixture(t *testing.T, revoker CredentialRevoker) (*SessionServer
 // the caller's own login credentials in the caller's tenant, then deletes the
 // caller's session records.
 func TestSessionServer_RevokeAllRevokesCallerCredentials(t *testing.T) {
-	revoker := &recordingCredentialRevoker{}
-	server, storage := credentialsFixture(t, revoker)
+	recorder := &recordingSessionEnder{}
+	server, storage := credentialsFixture(t, func(storage *iam.MemorySessionStorage) SessionEnder {
+		recorder.next = storageEnder(t, storage)
+		return recorder
+	})
 
 	resp, err := server.RevokeAllSessions(sessionCallerContext(credentialsTenant, credentialsSubject), &iampb.RevokeAllSessionsRequest{})
 	require.NoError(t, err)
 	require.Equal(t, int32(1), resp.GetRevokedCount())
 
-	require.Equal(t, []revokeCall{{tenantID: credentialsTenant, uid: credentialsUserID}}, revoker.calls)
+	require.Equal(t, []endCall{{verb: "EndUserSessions", tenantID: credentialsTenant, uid: credentialsUserID}}, recorder.calls)
 	_, err = storage.GetSession(context.Background(), credentialsSessionID)
 	require.Error(t, err, "the caller's session record must be deleted")
 }
 
-// TestSessionServer_RevokeAllWithoutRevokerRefuses proves logout-all
+// TestSessionServer_RevokeAllWithoutEnderRefuses proves logout-all
 // refuses, and deletes nothing, when it cannot end the caller's credentials.
-func TestSessionServer_RevokeAllWithoutRevokerRefuses(t *testing.T) {
+func TestSessionServer_RevokeAllWithoutEnderRefuses(t *testing.T) {
 	server, storage := credentialsFixture(t, nil)
 
 	_, err := server.RevokeAllSessions(sessionCallerContext(credentialsTenant, credentialsSubject), &iampb.RevokeAllSessionsRequest{})
@@ -110,11 +89,12 @@ func TestSessionServer_RevokeAllWithoutRevokerRefuses(t *testing.T) {
 	requireSessionKept(t, storage, credentialsSessionID)
 }
 
-// TestSessionServer_RevokeAllRevokerFailureKeepsSessionRecords proves a failed
+// TestSessionServer_RevokeAllEnderFailureKeepsSessionRecords proves a failed
 // credential revocation is reported and leaves the session records in place.
-func TestSessionServer_RevokeAllRevokerFailureKeepsSessionRecords(t *testing.T) {
-	revoker := &recordingCredentialRevoker{err: errors.New("token store down")}
-	server, storage := credentialsFixture(t, revoker)
+func TestSessionServer_RevokeAllEnderFailureKeepsSessionRecords(t *testing.T) {
+	server, storage := credentialsFixture(t, func(*iam.MemorySessionStorage) SessionEnder {
+		return &recordingSessionEnder{err: errors.New("token store down")}
+	})
 
 	_, err := server.RevokeAllSessions(sessionCallerContext(credentialsTenant, credentialsSubject), &iampb.RevokeAllSessionsRequest{})
 	require.Equal(t, codes.Internal, status.Code(err), "err = %v", err)
@@ -123,7 +103,7 @@ func TestSessionServer_RevokeAllRevokerFailureKeepsSessionRecords(t *testing.T) 
 }
 
 // TestSessionServer_RevokeAllEndsRealCredentials proves that, with the OIDC
-// provider as the revoker, the caller's access token no longer validates and
+// real session ender, the caller's access token no longer validates and
 // its refresh credential no longer redeems after logout-all.
 func TestSessionServer_RevokeAllEndsRealCredentials(t *testing.T) {
 	ctx := context.Background()
@@ -177,7 +157,9 @@ func TestSessionServer_RevokeAllEndsRealCredentials(t *testing.T) {
 	_, err = provider.ValidateAccessToken(ctx, access)
 	require.NoError(t, err, "the access token must validate before logout")
 
-	server, _ := credentialsFixture(t, provider)
+	server, _ := credentialsFixture(t, func(storage *iam.MemorySessionStorage) SessionEnder {
+		return iam.NewSessionEnder(provider, iam.SessionStorageRecords(storage))
+	})
 	_, err = server.RevokeAllSessions(sessionCallerContext(credentialsTenant, credentialsSubject), &iampb.RevokeAllSessionsRequest{})
 	require.NoError(t, err)
 

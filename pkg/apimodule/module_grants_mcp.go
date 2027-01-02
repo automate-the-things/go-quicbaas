@@ -24,8 +24,8 @@ import (
 // the full MCP tool table whenever the mcp tag is compiled in. It reads the
 // map the module declares to the unified server (MCPToolPermissions), so the
 // grants cannot drift from what is enforced, and leaves out the
-// identity-gated sentinel public tools carry: it is no permission a role can
-// hold.
+// identity-gated sentinel public and caller-owned tools carry: it is no
+// permission a role can hold.
 func init() {
 	mcpToolContributor = func(set map[string]struct{}) {
 		for _, perm := range (&Module{}).MCPToolPermissions() {

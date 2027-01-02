@@ -15490,16 +15490,14 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\vLinkAccount\x12#.quicbaas.iam.v1.LinkAccountRequest\x1a$.quicbaas.iam.v1.LinkAccountResponse\"\x13\xc2\xf3\x18\x0ffederation:link\x12r\n" +
 	"\rUnlinkAccount\x12%.quicbaas.iam.v1.UnlinkAccountRequest\x1a&.quicbaas.iam.v1.UnlinkAccountResponse\"\x12\xc2\xf3\x18\x0etenants:delete\x12k\n" +
 	"\fGetUserLinks\x12$.quicbaas.iam.v1.GetUserLinksRequest\x1a%.quicbaas.iam.v1.GetUserLinksResponse\"\x0e\xc2\xf3\x18\n" +
-	"users:read2\xce\x04\n" +
-	"\x0eSessionService\x12k\n" +
-	"\fListSessions\x12$.quicbaas.iam.v1.ListSessionsRequest\x1a%.quicbaas.iam.v1.ListSessionsResponse\"\x0e\xc2\xf3\x18\n" +
-	"users:read\x12Z\n" +
+	"users:read2\xdc\x04\n" +
+	"\x0eSessionService\x12o\n" +
+	"\fListSessions\x12$.quicbaas.iam.v1.ListSessionsRequest\x1a%.quicbaas.iam.v1.ListSessionsResponse\"\x12\xc2\xf3\x18\x0eidentity:gated\x12^\n" +
 	"\n" +
-	"GetSession\x12\".quicbaas.iam.v1.GetSessionRequest\x1a\x18.quicbaas.iam.v1.Session\"\x0e\xc2\xf3\x18\n" +
-	"users:read\x12p\n" +
-	"\rRevokeSession\x12%.quicbaas.iam.v1.RevokeSessionRequest\x1a&.quicbaas.iam.v1.RevokeSessionResponse\"\x10\xc2\xf3\x18\fusers:update\x12|\n" +
-	"\x11RevokeAllSessions\x12).quicbaas.iam.v1.RevokeAllSessionsRequest\x1a*.quicbaas.iam.v1.RevokeAllSessionsResponse\"\x10\xc2\xf3\x18\fusers:update\x12\x82\x01\n" +
-	"\x13RevokeOtherSessions\x12+.quicbaas.iam.v1.RevokeOtherSessionsRequest\x1a,.quicbaas.iam.v1.RevokeOtherSessionsResponse\"\x10\xc2\xf3\x18\fusers:update2\xf0\x02\n" +
+	"GetSession\x12\".quicbaas.iam.v1.GetSessionRequest\x1a\x18.quicbaas.iam.v1.Session\"\x12\xc2\xf3\x18\x0eidentity:gated\x12r\n" +
+	"\rRevokeSession\x12%.quicbaas.iam.v1.RevokeSessionRequest\x1a&.quicbaas.iam.v1.RevokeSessionResponse\"\x12\xc2\xf3\x18\x0eidentity:gated\x12~\n" +
+	"\x11RevokeAllSessions\x12).quicbaas.iam.v1.RevokeAllSessionsRequest\x1a*.quicbaas.iam.v1.RevokeAllSessionsResponse\"\x12\xc2\xf3\x18\x0eidentity:gated\x12\x84\x01\n" +
+	"\x13RevokeOtherSessions\x12+.quicbaas.iam.v1.RevokeOtherSessionsRequest\x1a,.quicbaas.iam.v1.RevokeOtherSessionsResponse\"\x12\xc2\xf3\x18\x0eidentity:gated2\xf0\x02\n" +
 	"\fAuditService\x12x\n" +
 	"\x10QueryAuditEvents\x12(.quicbaas.iam.v1.QueryAuditEventsRequest\x1a).quicbaas.iam.v1.QueryAuditEventsResponse\"\x0f\xc2\xf3\x18\vaudit:query\x12c\n" +
 	"\rGetAuditEvent\x12%.quicbaas.iam.v1.GetAuditEventRequest\x1a\x1b.quicbaas.iam.v1.AuditEvent\"\x0e\xc2\xf3\x18\n" +

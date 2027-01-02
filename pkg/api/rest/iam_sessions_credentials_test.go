@@ -132,7 +132,9 @@ func TestRESTRevokeAll_EndsBearerAndRefresh(t *testing.T) {
 	provider := newLogoutOIDCProvider(t, iam.NewMemoryStorage())
 	access, refresh := issueLogoutCredentials(t, provider)
 
-	mgr := &mockSessionManager{}
+	mgr := &mockSessionManager{sessions: []*iam.SessionExt{
+		{ID: "rec", UserID: logoutUserID, TenantID: logoutTenant},
+	}}
 	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: provider}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
@@ -141,7 +143,8 @@ func TestRESTRevokeAll_EndsBearerAndRefresh(t *testing.T) {
 	handler.RevokeAllSessions(w, logoutAllRequest("/api/v1/iam/sessions"))
 
 	require.Equal(t, http.StatusNoContent, w.Code)
-	assert.Equal(t, logoutUserID, mgr.revokedUserID)
+	assert.Equal(t, logoutUserID, mgr.listedUserID)
+	assert.Equal(t, []string{"rec"}, mgr.revokedIDs, "the caller's session records must be deleted")
 
 	ctx := context.Background()
 	_, err := provider.ValidateAccessToken(ctx, access)
@@ -171,7 +174,9 @@ func TestRESTRevokeAll_MakesNoSubjectSweep(t *testing.T) {
 		require.NoError(t, storage.StoreToken(ctx, tok))
 	}
 
-	mgr := &mockSessionManager{}
+	mgr := &mockSessionManager{sessions: []*iam.SessionExt{
+		{ID: "rec", UserID: logoutUserID, TenantID: logoutTenant},
+	}}
 	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: provider}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
@@ -215,7 +220,9 @@ func TestRESTRevokeAll_CredentialFailureKeepsSessionRecords(t *testing.T) {
 	require.NoError(t, storage.StoreToken(ctx, &iam.Token{JTI: "owned-access", Subject: logoutSubject, UserID: logoutUserID,
 		TenantID: logoutTenant, Issued: now, Expires: now.Add(time.Hour), TokenType: iam.TokenTypeAccess}))
 
-	mgr := &mockSessionManager{}
+	mgr := &mockSessionManager{sessions: []*iam.SessionExt{
+		{ID: "rec", UserID: logoutUserID, TenantID: logoutTenant},
+	}}
 	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: provider}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
@@ -225,13 +232,16 @@ func TestRESTRevokeAll_CredentialFailureKeepsSessionRecords(t *testing.T) {
 
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 	assert.Zero(t, mgr.revokedUserID, "session records must stay when a bearer was not revoked")
+	assert.Empty(t, mgr.revokedIDs, "session records must stay when a bearer was not revoked")
 	assert.NotContains(t, w.Body.String(), failingRevokeText)
 }
 
 // Without an OIDC provider logout-all cannot end the credentials, so it
 // refuses and leaves the session records alone.
 func TestRESTRevokeAll_WithoutProviderIsUnavailable(t *testing.T) {
-	mgr := &mockSessionManager{}
+	mgr := &mockSessionManager{sessions: []*iam.SessionExt{
+		{ID: "rec", UserID: logoutUserID, TenantID: logoutTenant},
+	}}
 	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
@@ -241,6 +251,7 @@ func TestRESTRevokeAll_WithoutProviderIsUnavailable(t *testing.T) {
 
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 	assert.Zero(t, mgr.revokedUserID, "session records must stay when credentials were not revoked")
+	assert.Empty(t, mgr.revokedIDs, "session records must stay when credentials were not revoked")
 }
 
 // A credential that could not be revoked fails the logout, keeps the session
@@ -250,7 +261,9 @@ func TestRESTRevokeAll_RevocationFailureKeepsSessionRecords(t *testing.T) {
 	provider := newLogoutOIDCProviderWithTokens(t, storage, &failingRevokeStorage{MemoryStorage: storage})
 	issueLogoutCredentials(t, provider)
 
-	mgr := &mockSessionManager{}
+	mgr := &mockSessionManager{sessions: []*iam.SessionExt{
+		{ID: "rec", UserID: logoutUserID, TenantID: logoutTenant},
+	}}
 	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: provider}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
@@ -260,13 +273,17 @@ func TestRESTRevokeAll_RevocationFailureKeepsSessionRecords(t *testing.T) {
 
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 	assert.Zero(t, mgr.revokedUserID, "session records must stay when a credential was not revoked")
+	assert.Empty(t, mgr.revokedIDs, "session records must stay when a credential was not revoked")
 	assert.NotContains(t, w.Body.String(), failingRevokeText)
 }
 
-// Keeping an except session keeps its credentials, as on gRPC.
+// Keeping an except session keeps its credentials and ends every other
+// token of the caller, including one that carries no session id, as on gRPC.
 func TestRESTRevokeAll_ExceptLeavesCredentials(t *testing.T) {
 	provider := newLogoutOIDCProvider(t, iam.NewMemoryStorage())
-	access, _ := issueLogoutCredentials(t, provider)
+	keepAccess, keepRefresh := issueSessionCredentials(t, provider, logoutSubject, logoutUserID, "keep")
+	otherAccess, otherRefresh := issueSessionCredentials(t, provider, logoutSubject, logoutUserID, "other")
+	bareAccess, bareRefresh := issueLogoutCredentials(t, provider)
 
 	mgr := &mockSessionManager{sessions: []*iam.SessionExt{
 		{ID: "keep", UserID: logoutUserID, TenantID: logoutTenant},
@@ -278,7 +295,19 @@ func TestRESTRevokeAll_ExceptLeavesCredentials(t *testing.T) {
 	w := httptest.NewRecorder()
 	handler.RevokeAllSessions(w, logoutAllRequest("/api/v1/iam/sessions?except=keep"))
 
-	require.Equal(t, http.StatusNoContent, w.Code)
-	_, err := provider.ValidateAccessToken(context.Background(), access)
-	assert.NoError(t, err, "the except branch must leave the caller's credentials")
+	require.Equal(t, http.StatusNoContent, w.Code, w.Body.String())
+	ctx := context.Background()
+	_, err := provider.ValidateAccessToken(ctx, keepAccess)
+	assert.NoError(t, err, "the except branch must leave the kept session's access token")
+	_, err = provider.RefreshSession(ctx, iam.SessionRefreshRequest{RefreshToken: keepRefresh})
+	assert.NoError(t, err, "the except branch must leave the kept session's refresh token")
+	_, err = provider.ValidateAccessToken(ctx, otherAccess)
+	assert.Error(t, err, "another session's access token still validates")
+	_, err = provider.RefreshSession(ctx, iam.SessionRefreshRequest{RefreshToken: otherRefresh})
+	assert.Error(t, err, "another session's refresh token still renews")
+	_, err = provider.ValidateAccessToken(ctx, bareAccess)
+	assert.Error(t, err, "a token that carries no kept session id still validates")
+	_, err = provider.RefreshSession(ctx, iam.SessionRefreshRequest{RefreshToken: bareRefresh})
+	assert.Error(t, err, "a refresh token that carries no kept session id still renews")
+	assert.Empty(t, mgr.revokedIDs, "the kept session record must stay")
 }

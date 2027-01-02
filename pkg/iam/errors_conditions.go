@@ -126,6 +126,21 @@ func IsMFACodeInvalid(err error) bool {
 	return errors.As(err, &target)
 }
 
+// SessionExpiredError reports that a session is past its expiry. It is the
+// inner error of ErrSessionExpired.
+type SessionExpiredError struct{}
+
+// Error implements the error interface.
+func (e *SessionExpiredError) Error() string { return "session expired" }
+
+// IsSessionExpired reports whether err is (or wraps) ErrSessionExpired -- the
+// session is past its expiry -- as opposed to any other forbidden error, for
+// example a refusal by the store, which says nothing about the session.
+func IsSessionExpired(err error) bool {
+	var target *SessionExpiredError
+	return errors.As(err, &target)
+}
+
 // InviteUnusableReason names why an invitation cannot be redeemed.
 type InviteUnusableReason string
 

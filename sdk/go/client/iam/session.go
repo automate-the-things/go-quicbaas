@@ -28,24 +28,30 @@ const (
 // SessionClient provides session management operations.
 //
 // The client supports:
-//   - Listing active sessions for a user
-//   - Revoking individual or all sessions
+//   - Reading and listing the signed-in user's own active sessions
+//   - Revoking one, all or all other of the user's own sessions
 //   - Session activity tracking
+//
+// A signed-in user reaches only their own sessions. The server refuses a
+// session, a user or a tenant that is not the caller's.
 type SessionClient interface {
-	// Get retrieves a session by ID.
+	// Get retrieves one of the caller's own sessions by ID. An unknown
+	// session is not found, and an expired one is refused as expired.
 	Get(ctx context.Context, sessionID string) (*Session, error)
 
-	// List lists sessions for a user.
+	// List lists the caller's own active sessions. req names the caller's own
+	// tenant and user.
 	List(ctx context.Context, req *ListSessionsRequest) (*ListSessionsResponse, error)
 
-	// Revoke revokes a specific session.
+	// Revoke revokes one of the caller's own sessions.
 	Revoke(ctx context.Context, sessionID string) error
 
-	// RevokeAll revokes all sessions for a user.
+	// RevokeAll revokes all of the caller's own sessions, the current one
+	// included. tenantID and userID are the caller's own.
 	RevokeAll(ctx context.Context, tenantID, userID string) error
 
-	// RevokeOthers revokes all sessions except the current one.
-	// tenantID is the caller's own tenant; the server refuses any other.
+	// RevokeOthers revokes all of the caller's own sessions except
+	// keepSessionID. tenantID is the caller's own tenant; the server refuses any other.
 	RevokeOthers(ctx context.Context, tenantID, keepSessionID string) error
 
 	// Touch updates the last active timestamp for a session.
@@ -54,10 +60,10 @@ type SessionClient interface {
 
 // ListSessionsRequest is a request to list sessions.
 type ListSessionsRequest struct {
-	// TenantID is the tenant to list sessions for.
+	// TenantID is the caller's own tenant.
 	TenantID string `json:"tenant_id"`
 
-	// UserID is the user to list sessions for.
+	// UserID is the caller's own user ID.
 	UserID string `json:"user_id"`
 
 	// IncludeExpired includes expired sessions.
@@ -140,7 +146,7 @@ func NewSessionClient(t transport.Transport) SessionClient {
 	}
 }
 
-// Get retrieves a session by ID.
+// Get retrieves one of the caller's own sessions by ID.
 func (c *sessionClient) Get(ctx context.Context, sessionID string) (*Session, error) {
 	if sessionID == "" {
 		return nil, errors.NewInvalidInput("iam.session.Get", "session ID is required")
@@ -160,7 +166,7 @@ func (c *sessionClient) Get(ctx context.Context, sessionID string) (*Session, er
 	return parseSessionResponse(resp)
 }
 
-// List lists sessions for a user.
+// List lists the caller's own active sessions.
 func (c *sessionClient) List(ctx context.Context, req *ListSessionsRequest) (*ListSessionsResponse, error) {
 	if err := validateListSessionsRequest(req); err != nil {
 		return nil, err
@@ -192,7 +198,7 @@ func (c *sessionClient) List(ctx context.Context, req *ListSessionsRequest) (*Li
 	return parseListSessionsResponse(resp)
 }
 
-// Revoke revokes a specific session.
+// Revoke revokes one of the caller's own sessions.
 func (c *sessionClient) Revoke(ctx context.Context, sessionID string) error {
 	if sessionID == "" {
 		return errors.NewInvalidInput("iam.session.Revoke", "session ID is required")
@@ -219,7 +225,7 @@ func (c *sessionClient) Revoke(ctx context.Context, sessionID string) error {
 	return nil
 }
 
-// RevokeAll revokes all sessions for a user.
+// RevokeAll revokes all of the caller's own sessions.
 func (c *sessionClient) RevokeAll(ctx context.Context, tenantID, userID string) error {
 	if tenantID == "" {
 		return errors.NewInvalidInput("iam.session.RevokeAll", "tenant ID is required")
@@ -250,7 +256,7 @@ func (c *sessionClient) RevokeAll(ctx context.Context, tenantID, userID string) 
 	return nil
 }
 
-// RevokeOthers revokes all sessions except the current one.
+// RevokeOthers revokes all of the caller's own sessions except keepSessionID.
 func (c *sessionClient) RevokeOthers(ctx context.Context, tenantID, keepSessionID string) error {
 	if tenantID == "" {
 		return errors.NewInvalidInput("iam.session.RevokeOthers", "tenant ID is required")

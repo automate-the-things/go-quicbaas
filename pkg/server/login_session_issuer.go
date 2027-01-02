@@ -52,12 +52,12 @@ const factorIDMetadataKey = "factor_id"
 // the OIDC provider.
 //
 // The provider is LATE-BOUND: the qrdb node is constructed before IAM init, so
-// the issuer is injected first (provider nil) and the provider is attached via
+// the issuer is injected first (unbound) and the provider is attached via
 // SetProvider once IAM components are ready. Login is a runtime operation that
 // happens long after both, so the provider is always set by the time Issue is
 // called. An atomic pointer keeps SetProvider/load lock-free.
 type oidcSessionIssuer struct {
-	provider atomic.Pointer[iam.OIDCProvider]
+	authority atomic.Pointer[sessionAuthority]
 
 	// factors reads the stored auth-factor record so a login can REPLAY the
 	// attestation its factor recorded at enrollment. Late-bound for the same
@@ -65,6 +65,13 @@ type oidcSessionIssuer struct {
 	// exists. Nil until wired, and a nil reader simply means no attestation is
 	// replayed — see attestationFor.
 	factors atomic.Pointer[authFactorReader]
+}
+
+// sessionAuthority is the OIDC provider with the session records of the same
+// IAM components. They are one value, so no call sees one without the other.
+type sessionAuthority struct {
+	provider *iam.OIDCProvider
+	records  iam.SessionRecords
 }
 
 // authFactorReader is the narrow slice of qrdb's user-auth-factor client this
@@ -80,9 +87,19 @@ func newOIDCSessionIssuer() *oidcSessionIssuer {
 	return &oidcSessionIssuer{}
 }
 
-// SetProvider attaches (or replaces) the OIDC provider backing this issuer.
-func (i *oidcSessionIssuer) SetProvider(p *iam.OIDCProvider) {
-	i.provider.Store(p)
+// SetProvider attaches (or replaces) the OIDC provider backing this issuer and
+// the session records Revoke ends sessions in. With nil records the issuer
+// issues and resolves, and refuses every Revoke as unavailable.
+func (i *oidcSessionIssuer) SetProvider(p *iam.OIDCProvider, records iam.SessionRecords) {
+	i.authority.Store(&sessionAuthority{provider: p, records: records})
+}
+
+// boundProvider returns the attached OIDC provider, or nil before SetProvider.
+func (i *oidcSessionIssuer) boundProvider() *iam.OIDCProvider {
+	if authority := i.authority.Load(); authority != nil {
+		return authority.provider
+	}
+	return nil
 }
 
 // SetAuthFactorClient attaches the client this issuer replays enrolled
@@ -149,7 +166,7 @@ func (i *oidcSessionIssuer) Issue(ctx context.Context, identity *qrdbsdk.Identit
 	if identity == nil {
 		return "", time.Time{}, &NilLoginIdentityError{}
 	}
-	provider := i.provider.Load()
+	provider := i.boundProvider()
 	if provider == nil {
 		return "", time.Time{}, &LoginCeremonyUnavailableError{}
 	}
@@ -188,7 +205,7 @@ func (i *oidcSessionIssuer) Issue(ctx context.Context, identity *qrdbsdk.Identit
 
 // Resolve validates a previously issued bearer and reconstructs the identity.
 func (i *oidcSessionIssuer) Resolve(ctx context.Context, bearer string) (*qrdbsdk.Identity, error) {
-	provider := i.provider.Load()
+	provider := i.boundProvider()
 	if provider == nil {
 		return nil, &LoginCeremonyUnavailableError{}
 	}
@@ -210,13 +227,29 @@ func (i *oidcSessionIssuer) Resolve(ctx context.Context, bearer string) (*qrdbsd
 	return auth.MarkTokenSubject(identity, claims.UserID), nil
 }
 
-// Revoke invalidates a previously issued bearer (logout).
+// Revoke signs out the login behind a previously issued bearer: the bearer and
+// the refresh token of its session. Without session records it refuses with
+// iam.SessionEndUnavailableError and revokes nothing.
+//
+// The bearer is an argument of go-qrdb's sign-out, which does not say whether
+// the request was authenticated with it, nor whether a sender binding was
+// checked. Holding an unbound bearer is all its use ever asks for, so its own
+// verified tenant and account are the caller. A bearer with a cnf claim is
+// refused, because no proof of its key reaches this call.
 func (i *oidcSessionIssuer) Revoke(ctx context.Context, bearer string) error {
-	provider := i.provider.Load()
-	if provider == nil {
+	authority := i.authority.Load()
+	if authority == nil || authority.provider == nil {
 		return &LoginCeremonyUnavailableError{}
 	}
-	return provider.RevokeSessionToken(ctx, bearer)
+	claims, err := authority.provider.ValidateAccessToken(ctx, bearer)
+	if err != nil {
+		return err
+	}
+	if claims.Confirmation != nil {
+		return &qrdbtransport.InvalidBearerError{Reason: "a sender-constrained bearer needs its proof"}
+	}
+	caller := iam.SessionCaller{TenantID: claims.TenantID, UserID: claims.UserID, Credential: bearer}
+	return iam.NewSessionEnder(authority.provider, authority.records).EndBearerSession(ctx, caller, bearer)
 }
 
 // buildLoginSessionIssuer creates the late-bound OIDC session issuer and stores
@@ -240,7 +273,7 @@ func (s *Server) bindLoginCeremonyProvider(components service.IAMComponents) {
 
 	// Bind the OIDC provider to the late-bound session issuer.
 	if issuer, ok := s.loginSessionIssuer.(*oidcSessionIssuer); ok && issuer != nil && c.oidcProvider != nil {
-		issuer.SetProvider(c.oidcProvider)
+		issuer.SetProvider(c.oidcProvider, iam.SessionManagerRecords(c.sessionManager))
 	}
 
 	// Bind the OIDC provider to the login facade as the session-refresh issuer.

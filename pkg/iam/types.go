@@ -610,6 +610,14 @@ type Token struct {
 	// generation is refused even when a racing mint escaped the sweep. Nil for
 	// a record written before generations existed, which reads as zero.
 	RevocationGeneration *uint64 `json:"rgen,omitempty" yaml:"rgen,omitempty"`
+
+	// RenewalChain links the tokens renewed from a refresh token that carries
+	// no session id: it is the JTI of the first refresh token of the chain.
+	// Every renewal of such a login shows a new session id, so this is what
+	// tells which tokens belong together when the session is ended. It is kept
+	// in the record only and never shown in a token. Empty for a token whose
+	// login has a session id.
+	RenewalChain string `json:"rchain,omitempty" yaml:"rchain,omitempty"`
 }
 
 // AccountRevocationGenerations keeps a durable per-account revocation

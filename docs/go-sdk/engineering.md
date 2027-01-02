@@ -122,10 +122,17 @@ use, so every authorization and audit rule **those managers** enforce applies
 identically in-process: an impersonation the admin manager would refuse over
 gRPC is refused here too.
 
+Over REST, `IAM.Session` `List` first calls `GET /api/v1/iam/sessions`, which
+needs no permission and serves only the caller's own sessions. When the server
+refuses that call with 403, because the request names another user or the caller
+belongs to the system tenant, `List` calls
+`GET /api/v1/tenants/{tenant_id}/users/{user_id}/sessions`, which needs
+`users:read`, and returns its answer. Every other error is returned at once.
+
 Transport-level gating is a different question. A network transport's
 middleware authenticates the caller and puts a `Subject` on the context; the
 embedded transport has no middleware, because its caller is the host process
-itself. Two consequences:
+itself. Three consequences:
 
 - **`IAM.Session` is self-scoped whenever a `Subject` is present.** The
   handlers apply the REST ownership rule exactly (see
@@ -134,7 +141,23 @@ itself. Two consequences:
   `*embedded.PermissionDeniedError`. So putting the SDK behind an
   authenticated surface (propagate the subject with
   `auth.SubjectIntoContext`) does not turn the embedded transport into a way
-  to read or revoke a third party's sessions.
+  to read or revoke a third party's sessions. `Get`, `List` and `Touch`
+  compare the session with the subject's account and `TenantID`.
+- **Every session verb resolves the caller's account.**
+  `IAM.Session` `Revoke`, `RevokeAll` and `RevokeOthers`, and `Auth`
+  `RevokeSession` and `RevokeAllSessions`, end a session together with its
+  access and refresh tokens. Every verb asks the service which account the subject
+  is, so a host that binds a subject itself must set `UserID`, or `IDKind` to
+  say how `ID` names the account; a subject that names no account gets a
+  `*embedded.PermissionDeniedError`, and so does a service token, which names
+  no account whatever user its subject names. A tenant given to `RevokeOthers`
+  must be the caller's own, or without a `Subject` the one in the kept
+  session's record; any other is refused and nothing ends. The verbs that end
+  a session need a configured OIDC provider:
+  without one they fail and end nothing. Without a `Subject`, `Revoke`,
+  `RevokeOthers` and `Auth.RevokeSession` act for the owner in the session's
+  record, `RevokeAll` requires both the user and the tenant, and
+  `Auth.RevokeAllSessions` is denied.
 - **`IAM.Admin` evaluates the route-equivalent permission when a `Subject` is
   present.** Delegated administration is permission-gated over REST by the
   route table (`pkg/api/rest/routes_permissions_generated.go`), e.g.

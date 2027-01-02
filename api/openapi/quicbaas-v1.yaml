@@ -3110,8 +3110,7 @@ paths:
       responses:
         default:
           description: Response of DELETE /api/v1/iam/sessions
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: users:update
+      x-quicbaas-auth: session
     get:
       operationId: get_api_v1_iam_sessions
       tags:
@@ -3121,8 +3120,7 @@ paths:
       responses:
         default:
           description: Response of GET /api/v1/iam/sessions
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: users:read
+      x-quicbaas-auth: session
   /api/v1/iam/sessions/{id}:
     delete:
       operationId: delete_api_v1_iam_sessions_id
@@ -3139,8 +3137,7 @@ paths:
       responses:
         default:
           description: Response of DELETE /api/v1/iam/sessions/{id}
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: users:update
+      x-quicbaas-auth: session
     get:
       operationId: get_api_v1_iam_sessions_id
       tags:
@@ -3156,8 +3153,7 @@ paths:
       responses:
         default:
           description: Response of GET /api/v1/iam/sessions/{id}
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: users:read
+      x-quicbaas-auth: session
   /api/v1/iam/sessions/revoke-others:
     post:
       operationId: post_api_v1_iam_sessions_revoke_others
@@ -3168,8 +3164,7 @@ paths:
       responses:
         default:
           description: Response of POST /api/v1/iam/sessions/revoke-others
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: users:update
+      x-quicbaas-auth: session
   /api/v1/iam/users/{user_id}/approve:
     post:
       operationId: post_api_v1_iam_users_user_id_approve

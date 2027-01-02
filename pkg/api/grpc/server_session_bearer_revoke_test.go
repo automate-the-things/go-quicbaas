@@ -28,83 +28,64 @@ import (
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 )
 
-// fakeBearerRevoker records the call it receives and answers with count.
-type fakeBearerRevoker struct {
-	calls  int
-	tenant string
-	uid    uint64
-	keep   string
-	count  int
-	err    error
-}
-
-func (f *fakeBearerRevoker) RevokeOwnerBearers(_ context.Context, tenantID string, uid uint64, keepSessionID string) (int, error) {
-	f.calls++
-	f.tenant, f.uid, f.keep = tenantID, uid, keepSessionID
-	return f.count, f.err
-}
-
-func TestRevokeOtherSessions_NotFoundRevokesOtherBearers(t *testing.T) {
+// RevokeOtherSessions with a kept id that has no record hands the caller's
+// account, not its subject, and the kept id to the ender, and reports its
+// count.
+func TestRevokeOtherSessions_NotFoundEndsOtherSessions(t *testing.T) {
 	srv, svc := newTestSessionServer(t)
 	svc.CreateTestSession("tenant-1", 10001)
-	revoker := &fakeBearerRevoker{count: 3}
-	srv = srv.WithBearerRevoker(revoker)
+	ender := &recordingSessionEnder{count: 3}
+	srv = srv.WithSessionEnder(ender)
 
 	resp, err := srv.RevokeOtherSessions(sessionOwnerContext("tenant-1", 10001), &iampb.RevokeOtherSessionsRequest{
 		TenantId:      "tenant-1",
 		KeepSessionId: "sid-of-the-current-bearer",
 	})
 	require.NoError(t, err)
-	assert.Equal(t, 1, revoker.calls)
-	assert.Equal(t, "tenant-1", revoker.tenant)
-	assert.Equal(t, uint64(10001), revoker.uid, "the bearer pass is scoped to the caller's account, not its subject")
-	assert.Equal(t, "sid-of-the-current-bearer", revoker.keep)
-	assert.Equal(t, int32(1+3), resp.RevokedCount)
+	assert.Equal(t, []endCall{{verb: "EndOtherSessions", tenantID: "tenant-1", uid: 10001, sessionID: "sid-of-the-current-bearer"}}, ender.calls,
+		"the pass is scoped to the caller's account, not its subject")
+	assert.Equal(t, int32(3), resp.RevokedCount)
 }
 
-func TestRevokeOtherSessions_FoundRevokesOtherBearers(t *testing.T) {
+func TestRevokeOtherSessions_FoundEndsOtherSessions(t *testing.T) {
 	srv, svc := newTestSessionServer(t)
 	keep := svc.CreateTestSession("tenant-1", 10001)
-	revoker := &fakeBearerRevoker{count: 2}
-	srv = srv.WithBearerRevoker(revoker)
+	ender := &recordingSessionEnder{count: 2}
+	srv = srv.WithSessionEnder(ender)
 
 	resp, err := srv.RevokeOtherSessions(sessionOwnerContext("tenant-1", 10001), &iampb.RevokeOtherSessionsRequest{
 		TenantId:      "tenant-1",
 		KeepSessionId: keep.ID,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, 1, revoker.calls)
-	assert.Equal(t, keep.ID, revoker.keep)
+	assert.Equal(t, []endCall{{verb: "EndOtherSessions", tenantID: "tenant-1", uid: 10001, sessionID: keep.ID}}, ender.calls)
 	assert.Equal(t, int32(2), resp.RevokedCount)
 }
 
-// Logout-all ends the tokens the caller's account owns and makes no
-// subject-wide bearer pass: a subject string can name another account or
-// principal (review finding 2). It reports the owner pass plus the session
-// records it deleted.
+// Logout-all ends the sessions of the caller's account in one call and makes
+// no subject-wide pass: a subject string can name another account or
+// principal (review finding 2). It reports the ender's count.
 func TestRevokeAllSessions_MakesNoSubjectBearerPass(t *testing.T) {
 	srv, svc := newTestSessionServer(t)
 	svc.CreateTestSession("tenant-1", 10001)
-	credentials := &recordingCredentialRevoker{count: 5}
-	bearers := &fakeBearerRevoker{count: 7}
-	srv = srv.WithCredentialRevoker(credentials).WithBearerRevoker(bearers)
+	ender := &recordingSessionEnder{count: 6}
+	srv = srv.WithSessionEnder(ender)
 
 	resp, err := srv.RevokeAllSessions(sessionOwnerContext("tenant-1", 10001), &iampb.RevokeAllSessionsRequest{
 		TenantId: "tenant-1",
 	})
 	require.NoError(t, err)
-	assert.Equal(t, []revokeCall{{tenantID: "tenant-1", uid: 10001}}, credentials.calls)
-	assert.Zero(t, bearers.calls, "logout-all must not sweep bearers outside the owner pass")
-	assert.Equal(t, int32(5+1), resp.RevokedCount)
+	assert.Equal(t, []endCall{{verb: "EndUserSessions", tenantID: "tenant-1", uid: 10001}}, ender.calls,
+		"logout-all must not sweep sessions outside the owner pass")
+	assert.Equal(t, int32(6), resp.RevokedCount)
 }
 
-// A failed owner credential pass is reported, and the caller's session
-// records stay in place.
+// A failed owner pass is reported, and the caller's session records stay in
+// place.
 func TestRevokeAllSessions_CredentialFailureKeepsSessionRecords(t *testing.T) {
 	srv, svc := newTestSessionServer(t)
 	kept := svc.CreateTestSession("tenant-1", 10001)
-	srv = srv.WithCredentialRevoker(&recordingCredentialRevoker{err: errors.New("token store down")}).
-		WithBearerRevoker(&fakeBearerRevoker{})
+	srv = srv.WithSessionEnder(&recordingSessionEnder{err: errors.New("token store down")})
 
 	_, err := srv.RevokeAllSessions(sessionOwnerContext("tenant-1", 10001), &iampb.RevokeAllSessionsRequest{
 		TenantId: "tenant-1",
@@ -114,20 +95,22 @@ func TestRevokeAllSessions_CredentialFailureKeepsSessionRecords(t *testing.T) {
 	require.NoError(t, err, "a failed credential revocation must leave the session records")
 }
 
-// Without a credential revoker, logout-all refuses even when a bearer
-// revoker is configured: a bearer pass alone leaves refresh credentials.
-func TestRevokeAllSessions_BearerRevokerAloneRefuses(t *testing.T) {
+// Without a session ender, logout-all refuses and deletes nothing.
+func TestRevokeAllSessions_NoEnderRefuses(t *testing.T) {
 	svc := NewMemorySessionService()
-	svc.CreateTestSession("tenant-1", 10001)
-	srv := NewSessionServer(svc, userIDCallerAccounts{}, newTestSessionLogger()).WithBearerRevoker(&fakeBearerRevoker{})
+	kept := svc.CreateTestSession("tenant-1", 10001)
+	srv := NewSessionServer(svc, userIDCallerAccounts{}, newTestSessionLogger())
 
 	_, err := srv.RevokeAllSessions(sessionOwnerContext("tenant-1", 10001), &iampb.RevokeAllSessionsRequest{TenantId: "tenant-1"})
 	assert.Equal(t, codes.FailedPrecondition, status.Code(err), "err = %v", err)
+	_, err = svc.GetSession(context.Background(), kept.ID)
+	require.NoError(t, err)
 }
 
-func TestRevokeOtherSessions_NoBearerRevokerRefuses(t *testing.T) {
-	srv, svc := newTestSessionServer(t)
-	svc.CreateTestSession("tenant-1", 10001)
+func TestRevokeOtherSessions_NoEnderRefuses(t *testing.T) {
+	svc := NewMemorySessionService()
+	kept := svc.CreateTestSession("tenant-1", 10001)
+	srv := NewSessionServer(svc, userIDCallerAccounts{}, newTestSessionLogger())
 
 	resp, err := srv.RevokeOtherSessions(sessionOwnerContext("tenant-1", 10001), &iampb.RevokeOtherSessionsRequest{
 		TenantId:      "tenant-1",
@@ -136,4 +119,6 @@ func TestRevokeOtherSessions_NoBearerRevokerRefuses(t *testing.T) {
 	require.Error(t, err)
 	assert.Nil(t, resp)
 	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	_, err = svc.GetSession(context.Background(), kept.ID)
+	require.NoError(t, err)
 }

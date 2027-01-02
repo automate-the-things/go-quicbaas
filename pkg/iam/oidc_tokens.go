@@ -250,6 +250,7 @@ func (s *TokenService) GenerateAccessToken(ctx context.Context, claims *Claims) 
 		Issued:               claims.IssuedAt.Time,
 		TokenType:            TokenTypeAccess,
 		ClientID:             claims.ClientID,
+		RenewalChain:         claims.RenewalChain,
 	}
 
 	// Store under the TOKEN's tenant, not whatever tenant happens to be on the
@@ -419,6 +420,35 @@ func (s *TokenService) GenerateRefreshToken(ctx context.Context, opts SessionRef
 	value, _, err := s.issueRefreshCredential(ctx, opts, time.Time{})
 	if err != nil {
 		return "", err
+	}
+	return value, nil
+}
+
+// refreshForStoredAccess mints and stores the refresh token of a grant whose
+// access token accessJTI is stored already, and returns its value.
+//
+// The session may be ended between the two writes, with a refresh token that no
+// listing showed yet. SessionEnder revokes the access token and then lists the
+// account's tokens once more, and here the refresh token is stored before the
+// access token is asked about. So either that listing sees the refresh token,
+// or this check sees the revocation. Then, and when the store cannot answer,
+// both tokens are revoked and the grant fails: with a
+// SessionRefreshRejectedError, or with a TokenRevocationCheckError.
+func (s *TokenService) refreshForStoredAccess(ctx context.Context, accessJTI string, opts SessionRefreshOptions) (string, error) {
+	value, record, err := s.prepareRefreshCredential(opts, time.Time{})
+	if err != nil {
+		return "", err
+	}
+	if err := s.storeRefreshCredential(ctx, record); err != nil {
+		return "", err
+	}
+	revoked, err := s.storage.IsTokenRevoked(withTokenTenant(ctx, opts.TenantID), accessJTI)
+	if err != nil {
+		return "", s.discardUnissued(ctx, opts.TenantID, "refreshForStoredAccess", []string{record.JTI, accessJTI}, &TokenRevocationCheckError{Cause: err})
+	}
+	if revoked {
+		return "", s.discardUnissued(ctx, opts.TenantID, "refreshForStoredAccess", []string{record.JTI, accessJTI},
+			&SessionRefreshRejectedError{Reason: "the session was ended while its tokens were issued"})
 	}
 	return value, nil
 }
@@ -815,7 +845,7 @@ func (s *TokenService) IssueHardwareTokens(ctx context.Context, opts HardwareTok
 	// its user for the whole refresh lifetime. That is the past-tense account of
 	// what TestHardwareSessionDoesNotOutliveADeletedUser guards; the guessing
 	// path is gone and refusal is what a uid-less renewal gets now (#278).
-	refreshToken, err := s.GenerateRefreshToken(ctx, SessionRefreshOptions{
+	refreshToken, err := s.refreshForStoredAccess(ctx, accessClaims.JTI, SessionRefreshOptions{
 		Subject:  strconv.FormatUint(opts.User.ID, 10),
 		TenantID: opts.User.TenantID,
 		ClientID: opts.ClientID,

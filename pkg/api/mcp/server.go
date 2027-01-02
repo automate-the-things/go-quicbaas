@@ -16,7 +16,7 @@
 // Package mcp carries the QuicBaaS Model Context Protocol tool surface: the
 // tool registry (registerTools, ExecuteTool) that implements every
 // quicbaas_* / qrdb_* MCP tool over the service.QuicBaaS facade, and the
-// authorization metadata (IsPublicTool, getToolQRDBPermission) that the
+// authorization metadata (IsPublicTool, IsCallerOwnedTool, getToolQRDBPermission) that the
 // unified-API-server module (pkg/apimodule, module_support.go) reads to
 // register the real MCP tool surface on go-qrdb's mcp-go server.
 //

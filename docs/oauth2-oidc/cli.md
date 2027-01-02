@@ -197,7 +197,10 @@ The `iam identity` commands act in the tenant that `--tenant` names (default
 | `iam identity link --user-id <id> --provider-id <id> --auth-code <code>` | Link an external identity to a user |
 | `iam identity list --user-id <id>` | List a user's external identities |
 | `iam identity unlink --user-id <id> --provider-id <id>` | Remove a link |
-| `iam session list` | List sessions; `--user`, `--limit` |
-| `iam session get <id>` | Show one session |
-| `iam session revoke <id>` | Revoke one session |
-| `iam session revoke-all` | Revoke all sessions; `--keep-current`, `--user` |
+| `iam session list` | List your own sessions; `--user`, `--limit` |
+| `iam session get <id>` | Show one of your own sessions |
+| `iam session revoke <id>` | Revoke one of your own sessions |
+| `iam session revoke-all` | Revoke all your own sessions; `--keep-current`, `--user` |
+
+The session commands act for the signed-in user only: `--user` can name no one
+else. They need `--tenant`, the signed-in user's tenant.

@@ -33,7 +33,7 @@ import (
 // before the ownership check in RevokeSession.
 func TestRevokeSession_GetError(t *testing.T) {
 	mgr := &mockSessionManager{getErr: stderrors.New("lookup failed")}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
@@ -46,6 +46,8 @@ func TestRevokeSession_GetError(t *testing.T) {
 
 	handler.RevokeSession(w, req)
 	assert.NotEqual(t, http.StatusNoContent, w.Code)
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.NotContains(t, w.Body.String(), "lookup failed")
 }
 
 // TestRevokeSession_RevokeError covers the branch where mgr.Revoke fails after a
@@ -55,7 +57,7 @@ func TestRevokeSession_RevokeError(t *testing.T) {
 		sessions:  []*iam.SessionExt{{ID: "sess-1", UserID: 30001, TenantID: "t1"}},
 		revokeErr: stderrors.New("revoke failed"),
 	}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
@@ -68,12 +70,17 @@ func TestRevokeSession_RevokeError(t *testing.T) {
 
 	handler.RevokeSession(w, req)
 	assert.NotEqual(t, http.StatusNoContent, w.Code)
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.NotContains(t, w.Body.String(), "revoke failed")
 }
 
 // TestRevokeAllSessions_RevokeAllForUserError covers the no-except branch where
-// RevokeAllForUser returns an error.
+// deleting a session record of the caller returns an error.
 func TestRevokeAllSessions_RevokeAllForUserError(t *testing.T) {
-	mgr := &mockSessionManager{revokeErr: stderrors.New("bulk revoke failed")}
+	mgr := &mockSessionManager{
+		sessions:  []*iam.SessionExt{{ID: "sess-1", UserID: 30001, TenantID: "t1"}},
+		revokeErr: stderrors.New("bulk revoke failed"),
+	}
 	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
@@ -84,16 +91,21 @@ func TestRevokeAllSessions_RevokeAllForUserError(t *testing.T) {
 
 	handler.RevokeAllSessions(w, req)
 	assert.NotEqual(t, http.StatusNoContent, w.Code)
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.NotContains(t, w.Body.String(), "bulk revoke failed")
 }
 
 // TestRevokeAllSessions_RevokeAllExceptError covers the except branch where
-// RevokeAllExcept returns an error after the ownership check passes.
+// deleting another session record fails after the ownership check passes.
 func TestRevokeAllSessions_RevokeAllExceptError(t *testing.T) {
 	mgr := &mockSessionManager{
-		sessions:  []*iam.SessionExt{{ID: "keep", UserID: 30001, TenantID: "t1"}},
+		sessions: []*iam.SessionExt{
+			{ID: "keep", UserID: 30001, TenantID: "t1"},
+			{ID: "other", UserID: 30001, TenantID: "t1"},
+		},
 		revokeErr: stderrors.New("revoke except failed"),
 	}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
@@ -103,13 +115,15 @@ func TestRevokeAllSessions_RevokeAllExceptError(t *testing.T) {
 
 	handler.RevokeAllSessions(w, req)
 	assert.NotEqual(t, http.StatusNoContent, w.Code)
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.NotContains(t, w.Body.String(), "revoke except failed")
 }
 
 // TestRevokeOtherSessions_GetError covers the branch where the current-session
 // lookup fails in RevokeOtherSessions.
 func TestRevokeOtherSessions_GetError(t *testing.T) {
 	mgr := &mockSessionManager{getErr: stderrors.New("lookup failed")}
-	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr}
+	svc := &mockServiceWithSessions{QuicBaaS: testutil.NewMockQuicBaaS(), mgr: mgr, oidc: newLogoutOIDCProvider(t, iam.NewMemoryStorage())}
 	handler, cleanup := setupHandlerWithService(t, svc)
 	defer cleanup()
 
@@ -120,4 +134,6 @@ func TestRevokeOtherSessions_GetError(t *testing.T) {
 
 	handler.RevokeOtherSessions(w, req)
 	assert.NotEqual(t, http.StatusOK, w.Code)
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.NotContains(t, w.Body.String(), "lookup failed")
 }

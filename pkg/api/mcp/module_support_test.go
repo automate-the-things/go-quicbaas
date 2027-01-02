@@ -96,11 +96,18 @@ func TestModuleTools_SurfaceGuard(t *testing.T) {
 		if spec.Public != IsPublicTool(spec.Name) {
 			t.Errorf("tool %q public flag disagrees with IsPublicTool", spec.Name)
 		}
+		if spec.CallerOwned != IsCallerOwnedTool(spec.Name) {
+			t.Errorf("tool %q caller-owned flag disagrees with IsCallerOwnedTool", spec.Name)
+		}
 		resource, action, mapped := getToolQRDBPermission(spec.Name)
 		switch {
 		case spec.Public:
 			if spec.Resource != "" || spec.Action != "" {
 				t.Errorf("public tool %q must carry no permission", spec.Name)
+			}
+		case spec.CallerOwned:
+			if spec.Resource != "" || spec.Action != "" {
+				t.Errorf("caller-owned tool %q must carry no permission", spec.Name)
 			}
 		case mapped:
 			if spec.Resource != resource || spec.Action != action {
@@ -115,26 +122,31 @@ func TestModuleTools_SurfaceGuard(t *testing.T) {
 	}
 }
 
-// TestModuleTools_ClassCounts pins the mapped / public / unmapped partition
+// TestModuleTools_ClassCounts pins the mapped / public / caller-owned / unmapped partition
 // sizes so a tool silently falling out of the qrdb permission tables (and
 // therefore off the unified server, fail-closed) is an explicit diff.
 func TestModuleTools_ClassCounts(t *testing.T) {
-	var public, mapped, unmapped int
+	var public, callerOwned, mapped, unmapped int
 	for _, spec := range ModuleTools() {
 		switch {
 		case spec.Public:
 			public++
+		case spec.CallerOwned:
+			callerOwned++
 		case spec.Resource != "":
 			mapped++
 		default:
 			unmapped++
 		}
 	}
-	total := public + mapped + unmapped
+	total := public + callerOwned + mapped + unmapped
 	if total == 0 {
 		t.Fatal("no tools enumerated")
 	}
-	t.Logf("tools: total=%d mapped=%d public=%d unmapped=%d", total, mapped, public, unmapped)
+	t.Logf("tools: total=%d mapped=%d public=%d callerOwned=%d unmapped=%d", total, mapped, public, callerOwned, unmapped)
+	if callerOwned != len(callerOwnedTools) {
+		t.Errorf("enumerated %d caller-owned tools, want %d", callerOwned, len(callerOwnedTools))
+	}
 	if public == 0 {
 		t.Error("expected at least one public tool (health)")
 	}

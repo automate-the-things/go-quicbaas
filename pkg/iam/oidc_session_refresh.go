@@ -89,6 +89,14 @@ type SessionRefreshOptions struct {
 	// Session is the frozen authentication context replayed onto every renewed
 	// access token.
 	Session TokenSessionContext
+	// RevocationGeneration, when set, is the account revocation generation the
+	// stored record is stamped with (see Token.RevocationGeneration). A renewal
+	// passes the generation it checked the presented credential with; nil
+	// stamps the current one.
+	RevocationGeneration *uint64
+	// RenewalChain is stored in the record (see Token.RenewalChain). A renewal
+	// passes the presented record's chain; a login leaves it empty.
+	RenewalChain string
 }
 
 // SessionRefreshRequest is a renewal attempt.
@@ -397,6 +405,7 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 		AttestAAGUID:         session.AttestAAGUID,
 		Confirmation:         cnf,
 		RevocationGeneration: generation,
+		RenewalChain:         renewalChain(stored),
 	}
 	accessToken, err := p.tokenService.GenerateAccessToken(ctx, claims)
 	if err != nil {
@@ -409,11 +418,13 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 		ClientID: stored.ClientID,
 		Scopes:   stored.Scopes,
 		Session:  session,
+
+		RevocationGeneration: generation,
+		RenewalChain:         renewalChain(stored),
 	}, stored.Expires)
 	if err != nil {
 		return nil, p.discardUnissuedRefresh(ctx, stored.TenantID, claims.JTI, "", err)
 	}
-	successor.RevocationGeneration = generation
 	if err := p.tokenService.storeRefreshCredential(ctx, successor); err != nil {
 		// A store that fails part-way may still have persisted the record,
 		// so the successor is revoked too.
@@ -480,14 +491,20 @@ func sessionRefreshAudience(session TokenSessionContext, issuer string) []string
 // skipped), and returns cause joined with any revocation failure, so neither
 // is dropped.
 func (p *OIDCProvider) discardUnissuedRefresh(ctx context.Context, tenantID, accessJTI, refreshJTI string, cause error) error {
+	return p.tokenService.discardUnissued(ctx, tenantID, "RefreshSession", []string{accessJTI, refreshJTI}, cause)
+}
+
+// discardUnissued revokes the tokens that op stored but never returned (an
+// empty JTI is skipped), and returns cause joined with any revocation failure.
+func (s *TokenService) discardUnissued(ctx context.Context, tenantID, op string, jtis []string, cause error) error {
 	errs := []error{cause}
 	scoped := withTokenTenant(ctx, tenantID)
-	for _, jti := range []string{accessJTI, refreshJTI} {
+	for _, jti := range jtis {
 		if jti == "" {
 			continue
 		}
-		if err := p.tokenService.storage.RevokeToken(scoped, jti); err != nil && !dberrors.IsNotFound(err) {
-			errs = append(errs, fmt.Errorf("iam.OIDCProvider.RefreshSession: revoke unissued token %s: %w", jti, err))
+		if err := s.storage.RevokeToken(scoped, jti); err != nil && !dberrors.IsNotFound(err) {
+			errs = append(errs, fmt.Errorf("iam: %s: revoke unissued token %s: %w", op, jti, err))
 		}
 	}
 	return errors.Join(errs...)
@@ -542,6 +559,9 @@ func (s *TokenService) prepareRefreshCredential(opts SessionRefreshOptions, abso
 		TokenType: TokenTypeRefresh,
 		ValueHash: HashTokenValue(value),
 		Session:   &session,
+
+		RevocationGeneration: opts.RevocationGeneration,
+		RenewalChain:         opts.RenewalChain,
 	}, nil
 }
 

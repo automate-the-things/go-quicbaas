@@ -499,6 +499,10 @@ type Claims struct {
 	// the stored token record is stamped with (see Token.RevocationGeneration).
 	// It is never a JWT claim; nil lets the token service read the current one.
 	RevocationGeneration *uint64 `json:"-"`
+
+	// RenewalChain is stored in the token record (see Token.RenewalChain). It
+	// is never a JWT claim.
+	RenewalChain string `json:"-"`
 }
 
 // IDTokenClaims represents OpenID Connect ID token claims.

@@ -17,14 +17,19 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	stderrors "errors"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
 // =============================================================================
@@ -53,11 +58,19 @@ func newSessionAuthService(t *testing.T) (*authService, *iam.OIDCProvider) {
 // that mints a bearer must seed one.
 func newSessionAuthServiceWithUsers(t *testing.T) (*authService, *iam.OIDCProvider, *iam.MemoryStorage) {
 	t.Helper()
+	storage := iam.NewMemoryStorage()
+	svc, provider := newSessionAuthServiceWithStores(t, storage, storage, iam.NewMemorySessionExtStorage())
+	return svc, provider, storage
+}
+
+// newSessionAuthServiceWithStores is newSessionAuthService over the given
+// stores, so a test can let one of them fail.
+func newSessionAuthServiceWithStores(t *testing.T, storage *iam.MemoryStorage, tokens iam.TokenStorage, records iam.SessionExtStorage) (*authService, *iam.OIDCProvider) {
+	t.Helper()
 
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 
-	storage := iam.NewMemoryStorage()
 	identityStore := iam.NewIdentityStore(iam.IdentityStoreOptions{
 		UserStorage: storage,
 		RoleStorage: storage,
@@ -77,15 +90,20 @@ func newSessionAuthServiceWithUsers(t *testing.T) (*authService, *iam.OIDCProvid
 	}, iam.OIDCDependencies{
 		IdentityStore: identityStore,
 		AppStorage:    storage,
-		TokenStorage:  storage,
+		TokenStorage:  tokens,
 	})
 	require.NoError(t, err)
 
+	sessions, err := iam.NewSessionManager(iam.WithSessionStorage(records))
+	require.NoError(t, err)
+
 	svc := &quicBaaS{
-		logger:      createTestLogger(t),
-		iamProvider: &iamServiceAdapter{components: &mockIAMComponents{oidcProvider: provider}},
+		logger: createTestLogger(t),
+		iamProvider: &iamServiceAdapter{components: &mockIAMComponents{
+			oidcProvider: provider, sessionManager: sessions, identityStore: identityStore,
+		}},
 	}
-	return &authService{svc: svc}, provider, storage
+	return &authService{svc: svc}, provider
 }
 
 // issueSession mints an access token plus its refresh credential for a seeded
@@ -254,12 +272,58 @@ func TestAuthService_ValidateTokenRejectsGarbage(t *testing.T) {
 // Logout
 // =============================================================================
 
+// sessionCallerContext is a context a user of the tenant was authenticated in.
+func sessionCallerContext(userID uint64) context.Context {
+	return auth.SubjectIntoContext(context.Background(), interfaces.Subject{
+		ID: sessionEmail, TenantID: sessionTenant, UserID: userID, Authenticated: true,
+	})
+}
+
+// A sign-out needs an authenticated caller that is the account of the token.
+func TestAuthService_LogoutRefusesACallerThatIsNotTheAccount(t *testing.T) {
+	svc, provider, users := newSessionAuthServiceWithUsers(t)
+	seedSessionUser(t, users)
+	require.NoError(t, users.CreateUser(context.Background(), &iam.User{
+		ID: 3, TenantID: sessionTenant, Username: "user-2", Name: "user-2",
+		Email: "user-2@example.test", Lifecycle: iam.LifecycleActive,
+	}))
+	accessToken, refreshToken := issueSession(t, provider)
+
+	for name, tc := range map[string]struct {
+		ctx  context.Context
+		code errors.ErrorCode
+	}{
+		"no caller": {context.Background(), errors.ErrUnauthorized},
+		"not authenticated": {auth.SubjectIntoContext(context.Background(), interfaces.Subject{
+			ID: sessionEmail, TenantID: sessionTenant, UserID: 2,
+		}), errors.ErrUnauthorized},
+		"no such account": {sessionCallerContext(99), errors.ErrForbidden},
+		"another account": {sessionCallerContext(3), errors.ErrForbidden},
+		"a service token": {qrdbsdk.WithIdentity(sessionCallerContext(0), auth.MarkTokenSubject(&qrdbsdk.Identity{
+			Subject: sessionEmail, TenantID: sessionTenant,
+		}, 0)), errors.ErrForbidden},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := svc.Logout(tc.ctx, &LogoutRequest{AccessToken: accessToken})
+			require.NotNil(t, resp)
+			assert.False(t, resp.Success)
+			qbErr, ok := err.(*errors.QBError)
+			require.True(t, ok, "expected *errors.QBError, got %T: %v", err, err)
+			assert.Equal(t, tc.code, qbErr.Code)
+		})
+	}
+	_, err := svc.ValidateToken(context.Background(), &ValidateTokenRequest{AccessToken: accessToken})
+	require.NoError(t, err, "a refused sign-out revokes nothing")
+	_, err = svc.RefreshToken(context.Background(), &RefreshTokenRequest{RefreshToken: refreshToken})
+	require.NoError(t, err, "a refused sign-out revokes nothing")
+}
+
 func TestAuthService_LogoutRevokesSession(t *testing.T) {
 	svc, provider, users := newSessionAuthServiceWithUsers(t)
 	seedSessionUser(t, users)
 	accessToken, _ := issueSession(t, provider)
 
-	resp, err := svc.Logout(context.Background(), &LogoutRequest{AccessToken: accessToken})
+	resp, err := svc.Logout(sessionCallerContext(2), &LogoutRequest{AccessToken: accessToken})
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	assert.True(t, resp.Success)
@@ -269,10 +333,76 @@ func TestAuthService_LogoutRevokesSession(t *testing.T) {
 	require.Error(t, err, "a revoked bearer must not validate")
 }
 
+func TestAuthService_LogoutEndsTheRefreshToken(t *testing.T) {
+	svc, provider, users := newSessionAuthServiceWithUsers(t)
+	seedSessionUser(t, users)
+	accessToken, refreshToken := issueSession(t, provider)
+	otherAccess, otherRefresh := issueSession(t, provider)
+	ctx := context.Background()
+
+	_, err := svc.Logout(sessionCallerContext(2), &LogoutRequest{AccessToken: accessToken})
+	require.NoError(t, err)
+
+	_, err = svc.RefreshToken(ctx, &RefreshTokenRequest{RefreshToken: refreshToken})
+	assert.Error(t, err, "the refresh token of the signed-out session must not renew")
+	_, err = svc.ValidateToken(ctx, &ValidateTokenRequest{AccessToken: otherAccess})
+	assert.NoError(t, err, "another login of the account goes on")
+	_, err = svc.RefreshToken(ctx, &RefreshTokenRequest{RefreshToken: otherRefresh})
+	assert.NoError(t, err, "another login of the account still renews")
+}
+
+func TestAuthService_LogoutWithoutRecordsIsUnavailable(t *testing.T) {
+	svc, provider, users := newSessionAuthServiceWithUsers(t)
+	seedSessionUser(t, users)
+	accessToken, _ := issueSession(t, provider)
+	store, err := svc.svc.GetIdentityStore(context.Background())
+	require.NoError(t, err)
+	svc.svc.iamProvider = &iamServiceAdapter{components: &mockIAMComponents{oidcProvider: provider, identityStore: store}}
+
+	_, err = svc.Logout(sessionCallerContext(2), &LogoutRequest{AccessToken: accessToken})
+	qbErr, ok := err.(*errors.QBError)
+	require.True(t, ok, "expected *errors.QBError, got %T", err)
+	assert.Equal(t, errors.ErrUnavailable, qbErr.Code)
+	_, err = svc.ValidateToken(context.Background(), &ValidateTokenRequest{AccessToken: accessToken})
+	assert.NoError(t, err, "a refused sign-out revokes nothing")
+}
+
+// TestAuthService_LogoutErrorCodes proves that only a bearer that does not
+// validate reads as unauthorized, and that no other answer shows its cause.
+func TestAuthService_LogoutErrorCodes(t *testing.T) {
+	svc, _ := newSessionAuthService(t)
+	cause := stderrors.New("secret-cause")
+	for name, tc := range map[string]struct {
+		err  error
+		code errors.ErrorCode
+	}{
+		"ambiguous":   {stderrors.Join(&iam.SessionEndAmbiguousError{SessionID: "secret-cause"}, cause), errors.ErrConflict},
+		"unavailable": {&iam.SessionEndUnavailableError{}, errors.ErrUnavailable},
+		"signing key": {&iam.SigningKeyRefreshTimeoutError{CN: "secret-cause"}, errors.ErrUnavailable},
+		"unknown kid": {&iam.UnknownKIDRefreshTimeoutError{CN: "secret-cause"}, errors.ErrUnavailable},
+		"no tenant":   {&iam.SessionEndInputError{Field: "secret-cause"}, errors.ErrInvalidInput},
+		"refused":     {&iam.SessionEndRefusedError{SessionID: "secret-cause"}, errors.ErrForbidden},
+		"not found":   {&iam.SessionEndNotFoundError{SessionID: "secret-cause"}, errors.ErrNotFound},
+		"store":       {&iam.SessionEndError{Op: "revoke", Cause: cause}, errors.ErrStorage},
+		"check":       {&iam.TokenRevocationCheckError{Cause: cause}, errors.ErrStorage},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := svc.logoutRefused(tc.err)
+			require.NotNil(t, resp)
+			assert.False(t, resp.Success)
+			qbErr, ok := err.(*errors.QBError)
+			require.True(t, ok, "expected *errors.QBError, got %T", err)
+			assert.Equal(t, tc.code, qbErr.Code)
+			assert.NotContains(t, err.Error(), "secret-cause")
+			assert.ErrorIs(t, err, tc.err)
+		})
+	}
+}
+
 func TestAuthService_LogoutRejectsUnknownToken(t *testing.T) {
 	svc, _ := newSessionAuthService(t)
 
-	resp, err := svc.Logout(context.Background(), &LogoutRequest{AccessToken: "never-issued"})
+	resp, err := svc.Logout(sessionCallerContext(2), &LogoutRequest{AccessToken: "never-issued"})
 	require.Error(t, err)
 	require.NotNil(t, resp, "a response is returned even on failure so callers can report it")
 	assert.False(t, resp.Success)

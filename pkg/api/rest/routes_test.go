@@ -389,6 +389,17 @@ func TestRoutes_SessionRoutes(t *testing.T) {
 		// fallback, the seam that validates a quicbaas-minted bearer at all.
 		"POST /api/v1/iam/validate": {},
 		"POST /api/v1/iam/logout":   {},
+		// The caller's own sessions (iam_sessions.go). Each handler takes
+		// account and tenant from the authenticated subject and refuses any
+		// other account's session, so reading and ending them asks no RBAC
+		// permission, as signing out: a user with only the built-in role
+		// "user" reaches them. The routes for another user's sessions
+		// (/api/v1/tenants/{tenant_id}/users/{user_id}/sessions) keep theirs.
+		"GET /api/v1/iam/sessions":                {},
+		"GET /api/v1/iam/sessions/{id}":           {},
+		"DELETE /api/v1/iam/sessions":             {},
+		"DELETE /api/v1/iam/sessions/{id}":        {},
+		"POST /api/v1/iam/sessions/revoke-others": {},
 		// The go-qrdb wire mount takes its scope from the body tenant_id, so
 		// no one registration-site permission describes it; the handler
 		// authorizes the selected scope itself (authorizeBarrierScope,
