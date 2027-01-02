@@ -137,6 +137,73 @@ func TestTransport_PolicyCreate_UnknownRuleKeySendsNothing(t *testing.T) {
 	assert.EqualValues(t, 1, calls.Load(), "a known rule must reach the server")
 }
 
+// TestTransport_PolicyCreate_RuleKeyInAnyLetterCase: the decoder matches a
+// rule's keys in any letter case, so a field the engine cannot store is
+// refused by its path however its key is written, and no tool call is made.
+func TestTransport_PolicyCreate_RuleKeyInAnyLetterCase(t *testing.T) {
+	var calls atomic.Int32
+	var sent atomic.Value
+	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
+		wantTool: "quicbaas_iam_policy_create",
+		assertArgs: func(_ *testing.T, args map[string]interface{}) {
+			calls.Add(1)
+			sent.Store(args)
+		},
+		result: map[string]interface{}{"policy": map[string]interface{}{"name": "p"}},
+	})
+	defer cleanup()
+	create := func(extra map[string]interface{}) error {
+		rule := map[string]interface{}{
+			"name": "r1", "effect": 1, "priority": 3,
+			"actions":   []interface{}{map[string]interface{}{"pattern": "read"}},
+			"resources": []interface{}{map[string]interface{}{"pattern": "doc/*"}},
+			"when":      []interface{}{map[string]interface{}{"expression": "a == 1"}},
+			"unless":    []interface{}{map[string]interface{}{"expression": "b == 2"}},
+		}
+		for key, value := range extra {
+			rule[key] = value
+		}
+		_, err := tr.Request(context.Background(), "quicbaas.IAM.Policy", "Create", map[string]interface{}{
+			"tenant_id": "t1",
+			"request":   map[string]interface{}{"name": "p", "rules": []interface{}{rule}},
+		})
+		return err
+	}
+
+	for _, tc := range []struct {
+		name, path string
+		extra      map[string]interface{}
+	}{
+		{"action Negate", "rules[0].actions[0].negate", map[string]interface{}{
+			"actions": []interface{}{map[string]interface{}{"pattern": "read", "Negate": true}}}},
+		{"resource NEGATE", "rules[0].resources[0].negate", map[string]interface{}{
+			"resources": []interface{}{map[string]interface{}{"pattern": "doc/*", "NEGATE": true}}}},
+		{"resource Type", "rules[0].resources[0].type", map[string]interface{}{
+			"resources": []interface{}{map[string]interface{}{"pattern": "doc/*", "Type": "doc"}}}},
+		{"rule Description", "rules[0].description", map[string]interface{}{"Description": "d"}},
+		{"rule Subjects", "rules[0].subjects", map[string]interface{}{
+			"Subjects": []interface{}{map[string]interface{}{"type": 0, "id": "u1"}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := calls.Load()
+			err := create(tc.extra)
+			assert.True(t, errors.IsInvalidInput(err), "err = %v", err)
+			assert.ErrorContains(t, err, tc.path+" cannot be sent over MCP")
+			assert.Equal(t, before, calls.Load(), "a refused create reached the server")
+		})
+	}
+
+	before := calls.Load()
+	require.NoError(t, create(nil))
+	require.Equal(t, before+1, calls.Load(), "a rule the engine can store must reach the server")
+	policy, ok := sent.Load().(map[string]interface{})["policy"].(map[string]interface{})
+	require.True(t, ok)
+	got, err := json.Marshal(policy["rules"])
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"name":"r1","effect":"allow","priority":3,"actions":["read"],"resources":["doc/*"],
+		"when":[{"expression":"a == 1"}],"unless":[{"expression":"b == 2"}]}]`, string(got))
+}
+
 // TestTransformMCPServerRulesToSDK_KeepsConditions: a policy read over MCP
 // keeps each rule's when and unless.
 func TestTransformMCPServerRulesToSDK_KeepsConditions(t *testing.T) {
