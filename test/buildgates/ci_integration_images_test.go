@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -126,6 +127,117 @@ func TestIntegrationDockerfilePrebuildsTestBinaries(t *testing.T) {
 	}
 	if n := strings.Count(src, "--mount=type=cache,id=quicbaas-it-gobuild,target=/root/.cache/go-build"); n < 2 {
 		t.Errorf("test/integration/Dockerfile has %d Go build-cache mounts; want one on each of the quicbaasd and quicbaas builds", n)
+	}
+}
+
+// TestIntegrationPrebuildStartsFromStageOneCache proves the pre-build starts
+// from the Go cache stage 1 filled (#4661): it mounts the same cache, copies it
+// after the gocache context without overwriting, compiles with stage 1's
+// CGO_ENABLED, and keeps only the entries the test command used.
+func TestIntegrationPrebuildStartsFromStageOneCache(t *testing.T) {
+	prebuild := integrationPrebuildRun(t)
+	at := 0
+	for _, want := range []string{
+		"--mount=type=cache,id=quicbaas-it-gobuild,target=/tmp/gobuild-stage1 ",
+		"export CGO_ENABLED=0;",
+		"cp -a /tmp/gocache-seed/. /go-build-cache/ || exit 1;",
+		"cp -an /tmp/gobuild-stage1/. /go-build-cache/ || exit 1;",
+		`find /go-build-cache -type f -exec touch -d "@$(($(date +%s) - 172800))" {} + || exit 1;`,
+		"GOCACHE=/go-build-cache go test ",
+		`find /go-build-cache -type f \( -name '*-a' -o -name '*-d' \) -mmin +1440 -delete || exit 1;`,
+	} {
+		i := strings.Index(prebuild[at:], want)
+		if i < 0 {
+			t.Fatalf("the pre-build of test/integration/Dockerfile does not run %q, or not in its place", want)
+		}
+		at += i + len(want)
+	}
+}
+
+// integrationPrebuildRun returns the one RUN of test/integration/Dockerfile
+// that pre-builds the test binaries.
+func integrationPrebuildRun(t *testing.T) string {
+	t.Helper()
+	var found []string
+	for _, run := range dockerfileRuns(readRepoFile(t, "test", "integration", "Dockerfile")) {
+		if strings.Contains(run, "go test ") {
+			found = append(found, strings.Join(strings.Fields(run), " "))
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("test/integration/Dockerfile has %d RUN instructions with a go test; want the one pre-build", len(found))
+	}
+	return found[0]
+}
+
+// TestIntegrationPrebuildListIsTheShardList proves the pre-build compiles the
+// packages the shards run (#4661): the package roots and the dropped package
+// names of the Dockerfile's list are those of the compose command's Phase 1. A
+// package in the shards' list alone would be compiled by its shard, and one in
+// the Dockerfile's alone would fill the image for nothing.
+func TestIntegrationPrebuildListIsTheShardList(t *testing.T) {
+	const module = "github.com/jeremyhahn/go-quicbaas/"
+	var doc struct {
+		Services map[string]struct {
+			Command any `yaml:"command"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, "test", "integration", "docker-compose.integration.yml")), &doc); err != nil {
+		t.Fatalf("parse docker-compose.integration.yml: %v", err)
+	}
+	command, ok := doc.Services["integration-test"].Command.(string)
+	if !ok {
+		t.Fatal("the integration-test service has no command string")
+	}
+	value := func(name string) string {
+		t.Helper()
+		m := regexp.MustCompile(`\b`+name+`='([^']*)'`).FindAllStringSubmatch(command, -1)
+		if len(m) != 1 {
+			t.Fatalf("the integration-test command sets %s %d times; want once", name, len(m))
+		}
+		return m[0][1]
+	}
+	// names returns the package names of a /(a|b)$ pattern.
+	names := func(where, pattern string) []string {
+		t.Helper()
+		m := regexp.MustCompile(`^/\(([a-z0-9_|-]+)\)\$$`).FindStringSubmatch(pattern)
+		if m == nil {
+			t.Fatalf("%s drops packages by %q; this test reads only /(name|name)$", where, pattern)
+		}
+		return strings.Split(m[1], "|")
+	}
+	sorted := func(list []string) string {
+		list = slices.Clone(list)
+		slices.Sort(list)
+		return strings.Join(slices.Compact(list), " ")
+	}
+
+	if want := `$$ALL_PKG_ROOT $$CMD_E2E_PKGS | grep -vE \"$$OLLAMA_PKGS_RE\" | grep -vE \"$$SEAL_LANE_PKGS_RE\")`; strings.Count(command, want) != 1 {
+		t.Fatalf("the integration-test command does not list its Phase 1 packages as %s; this test compares the Dockerfile with that list", want)
+	}
+	shardRoots := strings.Fields(value("ALL_PKG_ROOT") + " " + value("CMD_E2E_PKGS"))
+	var shardDrops []string
+	for _, name := range []string{"OLLAMA_PKGS_RE", "SEAL_LANE_PKGS_RE"} {
+		shardDrops = append(shardDrops, names(name, strings.ReplaceAll(value(name), "$$", "$"))...)
+	}
+
+	m := regexp.MustCompile(`pkgs=\$\(go list -tags "\$tags" ([^|]+) \| grep -vE '([^']*)'\);`).FindStringSubmatch(integrationPrebuildRun(t))
+	if m == nil {
+		t.Fatal("the pre-build of test/integration/Dockerfile does not list its packages with one go list and one grep -vE")
+	}
+	var imageRoots []string
+	for _, root := range strings.Fields(m[1]) {
+		rel, ok := strings.CutPrefix(root, "./")
+		if !ok {
+			t.Fatalf("the pre-build lists %q; want a path from the repository root", root)
+		}
+		imageRoots = append(imageRoots, module+rel)
+	}
+	if got, want := sorted(imageRoots), sorted(shardRoots); got != want {
+		t.Errorf("the pre-build lists the packages of %q; the shards run those of %q", got, want)
+	}
+	if got, want := sorted(names("the pre-build", m[2])), sorted(shardDrops); got != want {
+		t.Errorf("the pre-build drops the packages %q; the shards drop %q", got, want)
 	}
 }
 

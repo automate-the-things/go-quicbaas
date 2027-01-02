@@ -153,12 +153,21 @@ RUN chmod +x /usr/local/bin/health_check.sh /usr/local/bin/quicbaasd /usr/local/
 # the filter dropped everything) fails the build: nothing would be pre-built.
 # The cache starts from the gocache context (#3481), so on an unchanged
 # dependency set only the changed packages compile; CI saves this directory
-# from main's image as the next runs' gocache context.
+# from main's image as the next runs' gocache context. Then it takes what stage
+# 1 has just compiled (#4661): the same toolchain, module paths and CGO_ENABLED
+# give the same cache entries. So that the image holds only what a test uses,
+# every copied file is dated two days back, and the entries still that old
+# after the test command are deleted: go sets the time of an entry it uses when
+# that time is more than an hour old.
 ARG PREBUILD_PARALLEL=4
 RUN --mount=type=bind,from=gocache,target=/tmp/gocache-seed \
+    --mount=type=cache,id=quicbaas-it-gobuild,target=/tmp/gobuild-stage1 \
     set -u; \
+    export CGO_ENABLED=0; \
     mkdir -p /go-build-cache; \
     cp -a /tmp/gocache-seed/. /go-build-cache/ || exit 1; \
+    cp -an /tmp/gobuild-stage1/. /go-build-cache/ || exit 1; \
+    find /go-build-cache -type f -exec touch -d "@$(($(date +%s) - 172800))" {} + || exit 1; \
     tags=$(echo "integration ${BUILD_TAGS}" | tr ' ' '\n' | grep -vx -e rag -e gpu | tr '\n' ' '); \
     pkgs=$(go list -tags "$tags" ./test/integration/... ./cmd/quicbaasd | grep -vE '/(agent|orchestration|orchestration_gpu|rag|embedding|tenantbarrier)$'); \
     if [ -z "$pkgs" ]; then echo "integration test pre-build: go list found no package (tags: $tags)" >&2; exit 1; fi; \
@@ -167,6 +176,7 @@ RUN --mount=type=bind,from=gocache,target=/tmp/gocache-seed \
     else \
       tail -n 40 /tmp/prebuild.log; echo "integration test pre-build failed; each package's run reports its own error"; \
     fi; \
+    find /go-build-cache -type f \( -name '*-a' -o -name '*-d' \) -mmin +1440 -delete || exit 1; \
     rm -f /tmp/prebuild.log; mkdir -p /go-build-cache
 
 # GOSUMDB=off and GOINSECURE are deliberately absent; go.sum is the integrity record.
