@@ -59,11 +59,13 @@ it has the same routes.
 
 ### Certificate authority
 
+`none` means that the call has no MCP tool; use the REST route.
+
 | Call | Route | MCP tool | Permission |
 |---|---|---|---|
 | CA chain | `GET /api/v1/xkms/ca/bundle` | `xkms_ca_getBundle` | `ca:read` |
 | CA certificate | `GET /api/v1/xkms/ca/cert` | `xkms_ca_getCert` | `ca:read` |
-| Trust for node links | `GET /api/v1/xkms/ca/node-link-trust` | MISSING | `ca:read` |
+| Trust for node links | `GET /api/v1/xkms/ca/node-link-trust` | none | `ca:read` |
 | Issue a certificate | `POST /api/v1/xkms/ca/issue` | `xkms_ca_issueCert` | `certs:generate` |
 | Sign a CSR | `POST /api/v1/xkms/ca/sign` | `xkms_ca_signCSR` | `certs:generate` |
 | Revoke | `POST /api/v1/xkms/ca/revoke` | `xkms_ca_revokeCert` | `certs:revoke` |
