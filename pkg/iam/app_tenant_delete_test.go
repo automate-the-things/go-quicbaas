@@ -367,6 +367,7 @@ func TestAppWrites_LeaveAnotherTenantsLegacyCopy(t *testing.T) {
 				}
 				if owner != "" {
 					putApp(t, kv, "t1", legacyAppKey(sharedClientID), &Application{ClientID: sharedClientID, TenantID: owner})
+					putRaw(t, kv, "t1", appTenantKey(owner, sharedClientID), []byte(sharedClientID))
 				}
 				before := bytes.Clone(kv.(*mockKVStore).data[legacyAppKey(sharedClientID)])
 				if err := write(NewBackendStorage(kv)); err != nil {

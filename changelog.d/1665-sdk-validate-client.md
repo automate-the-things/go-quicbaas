@@ -40,14 +40,19 @@
   the same client ID, each keeps its own record and its place in the tenant's
   application list. A delete that cannot be completed answers an error, where
   it could answer success before; repeat it once the store is healthy. A
-  repeated delete never removes the application of another tenant.
+  repeated delete never removes the application of another tenant: until the
+  delete is finished, the client ID stays taken, and another tenant's
+  registration of it answers a conflict.
 - **The secret of an application is stored once (go-quicbaas#1665).** The
   record of the tenant is the only place that holds an application. The entry
   under the client ID alone, which held a copy with the secret before, now only
   names the tenant. A rotation that fails leaves the old secret valid and no
   other, and a deleted application does not authenticate again. A copy that an
-  older release wrote is not used for an application that has its record, and
-  is removed with the application.
+  older release wrote is not used for an application that has its record or
+  that its tenant no longer lists, and is removed with the application.
+- **A registration that could not read whose a client ID is fails
+  (go-quicbaas#1665).** It answered success before, with an application that
+  the client ID alone did not find. It now leaves nothing; repeat it.
 - **An edit of an application keeps a rotation that finished meanwhile
   (go-quicbaas#1665).** An update of the metadata could bring the old secret
   back before. An update, a rotation and a grant of scopes now apply to the
@@ -57,8 +62,11 @@
   An application of another tenant with the same client ID stays and still
   authenticates. A delete that the store could not complete answers its error;
   repeat it once the store is healthy. A conflict with other writes answers as
-  a conflict, not as an internal error. A store that cannot delete a tenant is
-  refused before a user, a key or a database of the tenant is removed.
+  a conflict, not as an internal error. When the store of that tenant cannot
+  delete its applications safely or cannot be reached, the deletion is refused
+  before a user, a key or a database of the tenant is removed. Upgrade every
+  node before you delete a tenant: a node of an older release can write an
+  application back while its tenant is being deleted.
 - **A tenant's application list shows its own applications
   (go-quicbaas#1665).** This holds also when another tenant has an application
   with the same client ID.
