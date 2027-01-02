@@ -44,18 +44,21 @@ chat command reaches the bot.
 
 State is one file, `state.json` (mode 0600), in the state directory: the account
 with its identity key pair and password, the conversations, and the last
-delivered event sequence of each session they had attached. After a restart the bot subscribes again to
-each attached session, from the event after the highest sequence delivered to a
-conversation of that session. `detach` keeps the sequences. A later `attach`
-goes on after the last event the conversation got from that session, and starts
-at the first event of a session that is new to it.
+delivered event sequence of each session they had attached, with the events
+before it whose delivery failed. Each attached conversation has its own
+subscription. After a restart the bot subscribes again for each of them, from
+the first event that conversation has not received. `detach` keeps the
+sequences. A later `attach` goes on after the last event the conversation got
+from that session, and starts at the first event of a session that is new to
+it. Events whose delivery failed are sent again at the next `attach` or restart;
+events that arrived are not.
 
 Signal ratchet sessions and the private halves of the pre-keys are in memory
 only, so the keys that `register` uploads are not available to `serve`.
 
 The bot does not reconnect. When the WebSocket closes it keeps running without
-receiving messages, and a session event stream that fails is not opened again;
-restart the process.
+receiving messages; restart the process. A session event stream that fails is
+opened again by the next `attach` to that session, or by a restart.
 
 ## Signal service library
 

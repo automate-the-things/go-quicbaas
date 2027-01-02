@@ -395,10 +395,9 @@ func TestBot_ForwardLoopStopsOnStreamError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
-	bot.wg.Add(1)
 	go func() {
 		defer close(done)
-		bot.forwardLoop(ctx, "sess-X", ch)
+		bot.forwardLoop(ctx, "c", ConversationDM, "sess-X", ch)
 	}()
 
 	select {

@@ -13,7 +13,11 @@
 
 package signalbridge
 
-import "time"
+import (
+	"maps"
+	"slices"
+	"time"
+)
 
 // ConversationKind discriminates DMs from group chats.
 type ConversationKind uint8
@@ -210,6 +214,12 @@ func DefaultVerbosityPrefs() VerbosityPrefs {
 	}
 }
 
+// SequenceRange is the session events from First to Last, both included.
+type SequenceRange struct {
+	First uint64 `json:"first"`
+	Last  uint64 `json:"last"`
+}
+
 // ConversationState is the per-conversation record persisted by the
 // SessionManager.
 type ConversationState struct {
@@ -220,7 +230,8 @@ type ConversationState struct {
 	OperatorTenant    string           `json:"operator_tenant,omitempty"`
 	Verbosity         VerbosityPrefs   `json:"verbosity"`
 	// LastDeliveredSeq is the highest session-event sequence number that
-	// has been successfully forwarded to this conversation, counted in the
+	// has been forwarded to this conversation, apart from the events in
+	// UndeliveredEvents, counted in the
 	// session LastDeliveredSessionID. Used for exactly-once delivery on
 	// restart and when the session is attached again.
 	LastDeliveredSeq uint64 `json:"last_delivered_seq"`
@@ -233,6 +244,10 @@ type ConversationState struct {
 	// LastDeliveredSessionID to the highest sequence delivered from it, so
 	// attaching it again repeats nothing.
 	EarlierDeliveredSeqs map[string]uint64 `json:"earlier_delivered_seqs,omitempty"`
+	// UndeliveredEvents maps a session to its events at or below the
+	// delivered sequence whose delivery failed, in ascending order. They are
+	// sent again the next time the bot subscribes to the session.
+	UndeliveredEvents map[string][]SequenceRange `json:"undelivered_events,omitempty"`
 	// RollingMsgTimestamp is the Signal timestamp of the in-progress
 	// assistant message being coalesced via Edit. Zero means no rolling
 	// message active.
@@ -242,4 +257,16 @@ type ConversationState struct {
 	// reply-threading of the → result.
 	InvocationTimestamps map[string]int64 `json:"invocation_timestamps,omitempty"`
 	UpdatedAt            time.Time        `json:"updated_at"`
+}
+
+// clone returns a copy of c that shares no map or slice with it.
+func (c *ConversationState) clone() *ConversationState {
+	cp := *c
+	cp.InvocationTimestamps = maps.Clone(c.InvocationTimestamps)
+	cp.EarlierDeliveredSeqs = maps.Clone(c.EarlierDeliveredSeqs)
+	cp.UndeliveredEvents = maps.Clone(c.UndeliveredEvents)
+	for sessionID, ranges := range cp.UndeliveredEvents {
+		cp.UndeliveredEvents[sessionID] = slices.Clone(ranges)
+	}
+	return &cp
 }

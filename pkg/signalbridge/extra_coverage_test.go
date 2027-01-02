@@ -16,6 +16,7 @@ package signalbridge
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 // TestMemoryStateStore_Account round-trips the account through the
@@ -145,34 +146,35 @@ func TestBot_HandleInbound_Unauthorized(t *testing.T) {
 	}
 }
 
-// TestBot_MaybeStopSubscription_StillAttached leaves a subscription in
-// place when another conversation is still attached to the session.
-func TestBot_MaybeStopSubscription_StillAttached(t *testing.T) {
+// TestBot_DetachStopsOnlyItsConversation detaches one of two conversations of
+// a session, with a save that fails: its forwarder ends and the other goes on.
+func TestBot_DetachStopsOnlyItsConversation(t *testing.T) {
 	bot, _, _, mgr := newDispatchBot(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer bot.wg.Wait()
+	defer cancel()
 	op := OperatorIdentity{TenantID: "t", SubjectID: "bot"}
-	if err := mgr.Attach("conv-a", "sess-X", ConversationDM, op); err != nil {
-		t.Fatalf("attach a: %v", err)
-	}
-	if err := mgr.Attach("conv-b", "sess-X", ConversationDM, op); err != nil {
-		t.Fatalf("attach b: %v", err)
-	}
-	// Register a fake subscription cancel so we can observe it survives.
-	stopped := false
-	bot.subsMu.Lock()
-	bot.subscriptions["sess-X"] = func() { stopped = true }
-	bot.subsMu.Unlock()
-
-	// conv-a still leaves conv-b attached => subscription must stay.
-	_ = mgr.Detach("conv-a")
-	bot.maybeStopSubscription("sess-X")
-	if stopped {
-		t.Fatalf("subscription should NOT be stopped while conv-b is attached")
+	subs := make(map[string]*eventSubscription)
+	for _, conv := range []string{"conv-a", "conv-b"} {
+		if err := mgr.Attach(conv, "sess-X", ConversationDM, op); err != nil {
+			t.Fatalf("attach %s: %v", conv, err)
+		}
+		bot.startEventSubscription(ctx, conv, ConversationDM, "sess-X")
+		subs[conv] = bot.subscriptions[conv]
 	}
 
-	// Detaching the last conversation must stop the subscription.
-	_ = mgr.Detach("conv-b")
-	bot.maybeStopSubscription("sess-X")
-	if !stopped {
-		t.Fatalf("subscription should be stopped once no conversation is attached")
+	store := newFlakyStore()
+	store.failSave = true
+	mgr.store = store
+	if err := bot.detachOrDispatch(ctx, InboundMessage{ConversationID: "conv-a", Kind: ConversationDM}, op, Intent{}); err != nil {
+		t.Fatalf("detach: %v", err)
+	}
+	select {
+	case <-subs["conv-a"].done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the forwarder of the detached conversation did not end")
+	}
+	if !subs["conv-b"].forwards("sess-X") {
+		t.Fatal("the forwarder of the other conversation ended")
 	}
 }
