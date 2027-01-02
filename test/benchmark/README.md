@@ -240,4 +240,4 @@ When adding new benchmarks:
 
 ## License
 
-AGPL-3.0-or-later. See [LICENSE](../../LICENSE).
+`AGPL-3.0-only` (version 3 only), or a commercial license. See [LICENSE](../../LICENSE).
