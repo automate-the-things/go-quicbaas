@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 jobs:
-  # Resolves the one base digest every variant of this run is built from, and whether `current` of the base names it.
+  # Resolves the one base digest every variant of this run is built from.
   base:
     name: Resolve the base image
     # After every successful worker-image run on main, as the variant job below.
@@ -29,7 +29,6 @@ jobs:
       actions: read
     outputs:
       digest: ${{ steps.digest.outputs.digest }}
-      promoted: ${{ steps.digest.outputs.promoted }}
     env:
       IMAGE: quicbaas-software-factory-worker
     steps:
@@ -66,10 +65,8 @@ jobs:
           [[ "$current" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::${base}:current names no digest (got '${current}')"; exit 1; }
           digest="${digest:-$current}"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no base digest (got '${digest}')"; exit 1; }
-          promoted=false
-          if [ "$digest" = "$current" ]; then promoted=true; fi
-          printf 'digest=%s\npromoted=%s\n' "$digest" "$promoted" >> "$GITHUB_OUTPUT"
-          echo "base ${base}@${digest} promoted=${promoted}"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "base ${base}@${digest}"
 
       - name: Log out of ghcr.io
         if: ${{ always() }}
@@ -236,16 +233,33 @@ jobs:
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::${REPO}:${TAG} does not resolve"; exit 1; }
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
-      # Only for a promoted base; any other variant stays reachable by its base- tag alone.
+      # Only while `current` of the base names the digest this variant is built from. It is read here, right before the
+      # move, so a rerun after a newer base was promoted moves nothing back; such a variant stays reachable by its base- tag alone.
       - name: Move current to this variant
-        if: ${{ needs.base.outputs.promoted == 'true' }}
         env:
+          BASE: ${{ steps.resolve.outputs.base }}
           REPO: ${{ steps.resolve.outputs.repo }}
           TAG: ${{ steps.resolve.outputs.tag }}
           DIGEST: ${{ steps.push.outputs.digest || steps.existing.outputs.digest }}
         run: |
           set -euo pipefail
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest to move current to"; exit 1; }
+          base="${BASE%@*}"
+          err="$(mktemp)"
+          if manifest="$(docker buildx imagetools inspect "${base}:current" --format '{{json .Manifest}}' 2>"$err")"; then
+            promoted="$(printf '%s' "$manifest" | jq -r .digest)"
+            [[ "$promoted" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::${base}:current names no digest (got '${promoted}')"; exit 1; }
+            if [ "$promoted" != "$BASE_DIGEST" ]; then
+              echo "${REPO}:current does not move: ${base}:current names ${promoted}, not ${BASE_DIGEST}"
+              exit 0
+            fi
+          elif grep -qiE 'not found|manifest unknown|name unknown' "$err" && ! grep -qi 'denied' "$err"; then
+            echo "${REPO}:current does not move: ${base}:current does not exist"
+            exit 0
+          else
+            # `denied` too: the base package exists.
+            cat "$err" >&2; echo "::error::could not read ${base}:current"; exit 1
+          fi
           docker buildx imagetools create --prefer-index=false --tag "${REPO}:current" "${REPO}@${DIGEST}"
           after="$(docker buildx imagetools inspect "${REPO}:current" --format '{{json .Manifest}}' | jq -r .digest)"
           [ "$after" = "$DIGEST" ] || { echo "::error::${REPO}:current names '${after}', not ${DIGEST}"; exit 1; }
