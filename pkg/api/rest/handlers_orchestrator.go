@@ -411,6 +411,17 @@ func (s *Server) HandleOrchestratorListSessions(w http.ResponseWriter, r *http.R
 // Task Management Handlers
 // =============================================================================
 
+// orchestratorTaskTenant resolves the tenant a task is created in and binds it
+// for the orchestrator. A request may name only its caller's own tenant, and
+// one with no authenticated tenant is refused, as on the other transports.
+func orchestratorTaskTenant(ctx context.Context, requested string) (context.Context, string, error) {
+	tenantCtx, tenantID, err := tenantctx.ContextForTarget(ctx, "rest.Orchestrator.CreateTask", requested)
+	if err != nil {
+		return ctx, "", err
+	}
+	return orchestration.ContextWithTenant(tenantCtx, tenantID), tenantID, nil
+}
+
 // HandleOrchestratorCreateTask handles POST /api/v1/orchestrator/tasks - Create a new task.
 func (s *Server) HandleOrchestratorCreateTask(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -442,7 +453,11 @@ func (s *Server) HandleOrchestratorCreateTask(w http.ResponseWriter, r *http.Req
 		req.TenantID = r.URL.Query().Get("tenant_id")
 	}
 
-	ctx = orchestration.ContextWithTenant(ctx, req.TenantID)
+	ctx, req.TenantID, err = orchestratorTaskTenant(ctx, req.TenantID)
+	if err != nil {
+		handleOrchestratorError(w, r, err)
+		return
+	}
 
 	task, err := agentSvc.CreateTask(ctx, &req)
 	if err != nil {
@@ -1399,7 +1414,12 @@ func handleHookEventTaskCreated(s *Server, w http.ResponseWriter, r *http.Reques
 		createReq.Metadata["source"] = "webhook"
 	}
 
-	ctx = orchestration.ContextWithTenant(ctx, req.TenantID)
+	ctx, tenantID, err := orchestratorTaskTenant(ctx, req.TenantID)
+	if err != nil {
+		handleOrchestratorError(w, r, err)
+		return
+	}
+	createReq.TenantID = tenantID
 
 	task, err := agentSvc.CreateTask(ctx, createReq)
 	if err != nil {
@@ -1945,7 +1965,12 @@ func isOrchConflictError(err error) bool {
 		stderrors.As(err, &agentAlreadyExists) ||
 		stderrors.As(err, &workflowAlreadyExists) ||
 		stderrors.Is(err, orchestration.ErrSessionNotRotatable) ||
-		stderrors.As(err, &notRotatable)
+		stderrors.As(err, &notRotatable) ||
+		// The session is known; its node restarted and it has no process now,
+		// or it was closed.
+		stderrors.Is(err, orchestration.ErrSessionProcessGone) ||
+		stderrors.Is(err, orchestration.ErrSessionClosed) ||
+		stderrors.Is(err, orchestration.ErrSessionResumeUnsupported)
 }
 
 // =============================================================================

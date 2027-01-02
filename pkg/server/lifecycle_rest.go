@@ -101,7 +101,7 @@ func (s *Server) startRESTServer() error {
 
 	// Wire mTLS authenticators from operator config (rest && iam builds only;
 	// other build combinations compile a no-op stub).
-	if err := s.wireIAMMTLSAuthenticators(); err != nil {
+	if err := s.wireIAMMTLSAuthenticators(restServer); err != nil {
 		return err
 	}
 
@@ -377,6 +377,13 @@ func (s *Server) ModuleRESTServer() *restapi.Server {
 	if err != nil {
 		// Not cached: the next module request tries again.
 		s.logger.Errorf("module REST binding: server construction failed: %v", err)
+		return nil
+	}
+	// The module's token route authenticates certificate clients as the REST
+	// listener's does. A wiring failure is a failed construction: not cached.
+	// s.mu is not held here; the wiring reads state under its own locks.
+	if err := s.wireIAMMTLSAuthenticators(srv); err != nil {
+		s.logger.Errorf("module REST binding: mTLS authenticator wiring failed: %v", err)
 		return nil
 	}
 	s.mu.Lock()
