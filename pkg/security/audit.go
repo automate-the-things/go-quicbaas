@@ -1316,6 +1316,10 @@ type AuditLogger struct {
 	file   *os.File
 	mu     sync.Mutex
 
+	// syncFile is the Sync of file. openLogFile sets both, so a rotation
+	// replaces it too; tests wrap it to count the syncs. It is guarded by mu.
+	syncFile func() error
+
 	// signKey is the logger's own sealed copy of the HMAC key. The
 	// plaintext exists only inside a WithBytes callback, in mlocked memory;
 	// Close destroys the enclave. It is guarded by mu.
@@ -2143,6 +2147,7 @@ func (al *AuditLogger) openLogFile() error {
 	}
 
 	al.file = file
+	al.syncFile = file.Sync
 
 	// Rebind the write path to the handle that was just opened. al.writer and
 	// al.file are two views of the same destination, and rotation closes and
@@ -2475,7 +2480,7 @@ func (al *AuditLogger) Flush() error {
 	if al.file == nil {
 		return nil
 	}
-	if err := al.file.Sync(); err != nil {
+	if err := al.syncFile(); err != nil {
 		return err
 	}
 	notifyAutoFlush(al, false)

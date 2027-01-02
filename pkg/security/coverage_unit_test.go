@@ -863,6 +863,7 @@ func TestAL_FlushWithRealFile(t *testing.T) {
 		config:   &AuditConfig{Enabled: true},
 		logger:   log,
 		file:     f,
+		syncFile: f.Sync,
 		shutdown: make(chan struct{}),
 	}
 	assert.NoError(t, al.Flush())
@@ -1480,8 +1481,22 @@ func TestAL_AutoFlushStopsOnClose(t *testing.T) {
 		return n
 	}
 
+	// Count the syncs of the file from here on. Flush holds the lock of the
+	// logger from the sync to the hook, so no flush is half done here.
+	al.mu.Lock()
+	syncs, before := 0, count(false)
+	syncFile := al.syncFile
+	al.syncFile = func() error {
+		syncErr := syncFile()
+		if syncErr == nil {
+			syncs++
+		}
+		return syncErr
+	}
+	al.mu.Unlock()
+
 	// The ticker flushes, more than once, while the logger is open.
-	poll.Until(t, asyncTimeout, func() bool { return count(false) >= 2 },
+	poll.Until(t, asyncTimeout, func() bool { return count(false) >= before+2 },
 		"two periodic flushes while the audit logger is open")
 	assert.Zero(t, count(true), "the periodic flush stopped before Close")
 
@@ -1489,6 +1504,12 @@ func TestAL_AutoFlushStopsOnClose(t *testing.T) {
 	assert.NoError(t, al.Close())
 	poll.Until(t, asyncTimeout, func() bool { return count(true) == 1 },
 		"the end of the periodic flush after Close")
+
+	al.mu.Lock()
+	assert.Equal(t, count(false)-before, syncs, "a periodic flush did not sync the audit file")
+	al.mu.Unlock()
+	// Only the Sync of the file itself knows that Close has closed the file.
+	assert.ErrorIs(t, syncFile(), os.ErrClosed, "Flush calls something else than the Sync of the audit file")
 
 	data, err := os.ReadFile(logFile)
 	require.NoError(t, err)
