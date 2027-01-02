@@ -63,24 +63,82 @@ ciphertext already under the current version is printed unchanged.
 
 ### Retire an old version
 
-The keyring does not know where your ciphertexts are stored, so rewrap each
-one yourself, store the replacement and read it back before you retire:
+The keyring does not know where your ciphertexts are stored, so you rewrap
+each one yourself. The work needs two roles: the tenant Admin rotates and
+retires, and the tenant Operator rewraps and reads the ciphertexts. Neither
+role can do the other's step.
+
+**1. The Admin rotates**, and notes the version the command returns as
+`current_version`; the Operator needs it. The older numbers under `versions`
+are the ones to retire in step 3.
 
 ```bash
-# 1. Make a new version current.
-quicbaas dek tenant rotate
+quicbaas dek tenant rotate --output json
+```
 
-# 2. Rewrap every stored ciphertext into a new file, not over the old one.
-quicbaas dek tenant rewrap --ciphertext-file ./card.ct --aad order-17 > ./card.new.ct
+**2. The Operator rewraps, checks and replaces each stored ciphertext.** Save
+this script, set the three values at the top, and run it with `bash` once for
+each ciphertext, while nothing else writes to the file. It needs `jq`.
 
-# 3. Read the replacement back with the same --aad and check the data.
-quicbaas dek tenant decrypt --ciphertext-file ./card.new.ct --aad order-17
+```bash
+#!/usr/bin/env bash
+# Stop at the first command that fails.
+set -euo pipefail
 
-# 4. Replace the stored ciphertext, and read it back from where it is stored.
-mv ./card.new.ct ./card.ct
-quicbaas dek tenant decrypt --ciphertext-file ./card.ct --aad order-17
+ct=./card.ct   # the stored ciphertext
+aad=order-17   # the --aad it was sealed with
+version=2      # current_version, as the Admin's rotate returned it
 
-# 5. Only when every replacement is stored and read back, destroy the old key.
+fail() {
+  echo "$1" >&2
+  exit 1
+}
+
+# Open a ciphertext. The JSON result has the fields plaintext, encoding (set
+# for binary data only) and version. It stays in memory, never on the disk.
+open_ct() {
+  quicbaas dek tenant decrypt --ciphertext-file "$1" --aad "$aad" --output json
+}
+
+# Stop unless the file opens to the old data under the new version.
+check() {
+  local result data sealed
+  result=$(open_ct "$1")
+  data=$(printf '%s' "$result" | jq -ce '[.plaintext, .encoding]')
+  sealed=$(printf '%s' "$result" | jq -er '.version')
+  [ "$data" = "$old" ] || fail "$1 does not open to the same data"
+  [ "$sealed" = "$version" ] || fail "$1 is under version $sealed, not $version"
+}
+
+# Read what the stored ciphertext holds now.
+old=$(open_ct "$ct" | jq -ce '[.plaintext, .encoding]')
+
+# Rewrap into a temporary file beside the original, with the same file mode.
+new=$(mktemp "$ct.new.XXXXXX")
+trap 'rm -f -- "${new:?}"' EXIT
+cp -p -- "$ct" "$new"
+quicbaas dek tenant rewrap --ciphertext-file "$ct" --aad "$aad" > "$new"
+
+# Check the new file, and only then replace the original with it.
+[ -s "$new" ] || fail "rewrap wrote no ciphertext"
+check "$new"
+mv -f -- "$new" "$ct"
+
+# Read the replacement back from where it is stored.
+check "$ct"
+echo "$ct is replaced and opens under version $version"
+```
+
+The last line is printed only when every check passed. If the script stops
+before it replaces the file, the stored ciphertext is as it was: correct the
+cause and run the script again. A file that is already replaced can go through
+it again without harm. If it reports a higher version than the one you set,
+someone rotated again: ask the Admin for the current version.
+
+**3. The Admin retires the old version.** Run `retire` only after every stored
+replacement passed step 2, because it destroys the old key:
+
+```bash
 quicbaas dek tenant retire --version 1
 ```
 
