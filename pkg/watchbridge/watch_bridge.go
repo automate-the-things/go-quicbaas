@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/watch"
 )
 
@@ -297,6 +298,9 @@ type KeyChannelMapping struct {
 	// ChannelPrefix is the channel prefix to publish to (e.g., "watch:/users/").
 	// If empty, defaults to "watch:" + KeyPrefix.
 	ChannelPrefix string
+	// TenantID is the tenant that owns the channel. If empty, the system tenant
+	// owns it.
+	TenantID string
 	// Filter specifies which event types to bridge for this mapping.
 	Filter WatchEventFilter
 	// EntityType is an optional pointer to a struct type for delta computation.
@@ -471,6 +475,15 @@ func NewWatchBridge(
 	return bridge, nil
 }
 
+// mappingTenant returns the tenant that owns the channel of a mapping. A mapping
+// that names none is the platform's own.
+func mappingTenant(m KeyChannelMapping) string {
+	if m.TenantID == "" {
+		return tenantctx.SystemTenantID
+	}
+	return m.TenantID
+}
+
 // normalizeMappings validates and normalizes key channel mappings.
 func normalizeMappings(mappings []KeyChannelMapping, defaultPrefix string) ([]KeyChannelMapping, error) {
 	const op = "WatchBridge.normalizeMappings"
@@ -490,6 +503,7 @@ func normalizeMappings(mappings []KeyChannelMapping, defaultPrefix string) ([]Ke
 		result[i] = KeyChannelMapping{
 			KeyPrefix:        m.KeyPrefix,
 			ChannelPrefix:    channelPrefix,
+			TenantID:         mappingTenant(m),
 			Filter:           m.Filter,
 			EntityType:       m.EntityType,
 			IncludeOldValues: m.IncludeOldValues,
@@ -534,14 +548,13 @@ func (wb *WatchBridge) Start(ctx context.Context) error {
 				channelName = wb.options.defaultChannelPrefix
 			}
 
-			_, err := wb.messagingService.GetChannel(ctx, channelName)
-			if err != nil {
-				if messaging.IsChannelNotFound(err) {
-					_, createErr := wb.messagingService.CreateChannel(ctx, channelName, messaging.WithPersistence(false))
-					if createErr != nil && !messaging.IsChannelExists(createErr) {
-						wb.logger.WithError(createErr).WithField("channel", channelName).Warn("failed to auto-create channel")
-					}
-				}
+			ownerCtx := tenantctx.WithTenant(ctx, m.TenantID)
+			_, err := wb.messagingService.GetChannel(ownerCtx, channelName)
+			if messaging.IsChannelNotFound(err) {
+				_, err = wb.messagingService.CreateChannel(ownerCtx, channelName, messaging.WithPersistence(false))
+			}
+			if err != nil && !messaging.IsChannelExists(err) {
+				wb.logger.WithError(err).WithField("channel", channelName).Warn("failed to auto-create channel")
 			}
 		}
 	}
@@ -685,6 +698,7 @@ func (wb *WatchBridge) AddMapping(mapping KeyChannelMapping) error {
 	wb.mappings = append(wb.mappings, KeyChannelMapping{
 		KeyPrefix:        mapping.KeyPrefix,
 		ChannelPrefix:    channelPrefix,
+		TenantID:         mappingTenant(mapping),
 		Filter:           mapping.Filter,
 		EntityType:       mapping.EntityType,
 		IncludeOldValues: mapping.IncludeOldValues,
@@ -777,7 +791,7 @@ func (wb *WatchBridge) publishWatchEvent(event watch.Event, mapping KeyChannelMa
 	}
 
 	// Publish to the messaging service
-	_, err = wb.messagingService.Publish(wb.ctx, channelName, msg)
+	_, err = wb.messagingService.Publish(tenantctx.WithTenant(wb.ctx, mapping.TenantID), channelName, msg)
 	if err != nil {
 		wb.logger.WithError(err).WithFields(map[string]interface{}{
 			"channel": channelName,
