@@ -619,8 +619,8 @@ func TestNew_WithComponent(t *testing.T) {
 }
 
 // TestLogger_EmitsFilteredJSONRecords reads the log file back: a record below
-// the configured level is left out, and a record at or above it is one JSON
-// line with its level, message and component.
+// the configured level is left out, and a record at the level or above it is
+// one JSON line with its level, message and component.
 func TestLogger_EmitsFilteredJSONRecords(t *testing.T) {
 	logFile := filepath.Join(t.TempDir(), "records.log")
 
@@ -636,28 +636,39 @@ func TestLogger_EmitsFilteredJSONRecords(t *testing.T) {
 	}
 
 	logger.Info("filtered message")
-	logger.Error("written message")
+	logger.Warn("warn message")
+	logger.Error("error message")
 
 	data, err := os.ReadFile(logFile)
 	if err != nil {
 		t.Fatalf("read log file: %v", err)
 	}
-	line, rest, terminated := bytes.Cut(data, []byte("\n"))
-	if !terminated || len(rest) != 0 {
-		t.Fatalf("log file holds %q, want exactly one line", data)
+	wantRecords := []struct {
+		level   slog.Level
+		message string
+	}{
+		{slog.LevelWarn, "warn message"},
+		{slog.LevelError, "error message"},
+	}
+	// Every record ends its line, so the last element is empty.
+	lines := bytes.Split(data, []byte("\n"))
+	if len(lines) != len(wantRecords)+1 || len(lines[len(wantRecords)]) != 0 {
+		t.Fatalf("log file holds %q, want exactly %d lines", data, len(wantRecords))
 	}
 
-	var record map[string]any
-	if err := json.Unmarshal(line, &record); err != nil {
-		t.Fatalf("log line %q is not JSON: %v", line, err)
-	}
-	for key, want := range map[string]string{
-		slog.LevelKey:   slog.LevelError.String(),
-		slog.MessageKey: "written message",
-		"component":     "test-component",
-	} {
-		if got := record[key]; got != want {
-			t.Errorf("record[%q] = %v, want %q", key, got, want)
+	for i, wantRecord := range wantRecords {
+		var record map[string]any
+		if err := json.Unmarshal(lines[i], &record); err != nil {
+			t.Fatalf("log line %q is not JSON: %v", lines[i], err)
+		}
+		for key, want := range map[string]string{
+			slog.LevelKey:   wantRecord.level.String(),
+			slog.MessageKey: wantRecord.message,
+			"component":     "test-component",
+		} {
+			if got := record[key]; got != want {
+				t.Errorf("line %d: record[%q] = %v, want %q", i+1, key, got, want)
+			}
 		}
 	}
 }
