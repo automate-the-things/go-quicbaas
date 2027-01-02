@@ -16,8 +16,9 @@ import (
 // QRDBCredentialClient is go-qrdb's CredentialClient served over this
 // quicbaas MCP transport. It calls go-qrdb's native qrdb_credential_* tools
 // on the unified server through the transport's own MCP session, so it
-// reuses the transport's MCP token or login credentials (the platform
-// bearer) and opens no second session. go-qrdb's MCP sub-client sends no
+// reuses the transport's MCP token (the platform bearer) and opens no second
+// session. A transport with a password and no token is refused before
+// anything is sent. go-qrdb's MCP sub-client sends no
 // platform bearer, so an operational node refused its initialize with 401.
 // Tool names, argument names and response decoding follow go-qrdb's own
 // MCP transport (sdk/go/transport/mcp/transport_credentials.go).

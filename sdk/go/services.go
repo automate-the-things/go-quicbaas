@@ -48,10 +48,11 @@ type ClusterManagementService interface {
 	Registry() RegistryClient
 	// QRDBCluster returns go-qrdb's cluster membership and rebalance
 	// clients. The caller's credentials ride each call: the bearer over
-	// gRPC, Unix, REST and QUIC, and the MCP token or login over MCP (see
-	// client.QRDBCluster for the transport rules). Rebalance
-	// is nil when the transport has no rebalance service (on the embedded
-	// transport unless QRDBEmbeddedServicers.Rebalance is set).
+	// gRPC, Unix, REST and QUIC, and the MCP token over MCP, where a client
+	// with a password and no token is refused before anything is sent (see
+	// client.QRDBCluster for the transport rules). Rebalance is nil when the
+	// transport has no rebalance service (on the embedded transport unless
+	// QRDBEmbeddedServicers.Rebalance is set).
 	QRDBCluster() (*qrdbcluster.Clients, error)
 	Services() ServicesClient
 }
@@ -764,8 +765,9 @@ func (c *client) Share() (QRDBShareClient, error) {
 //     Security().Barrier() does; go-qrdb's REST sub-client would dial TCP
 //     without it.
 //   - MCP: the verbs call go-qrdb's native qrdb_ts_* tools through the SDK's
-//     own MCP session, which carries WithMCPAuthToken or the configured login
-//     credentials. No second MCP session is opened.
+//     own MCP session, which carries the MCP token only: a client with a
+//     password and no token is refused before anything is sent. No second MCP
+//     session is opened.
 //   - gRPC and Unix: the verbs use the lazily built go-qrdb sub-client, whose
 //     transports install no bearer interceptor; when WithAuthToken is set the
 //     client is wrapped so every RPC carries `authorization: Bearer <token>`
