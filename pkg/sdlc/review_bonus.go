@@ -16,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"time"
 )
 
 // MaxReviewRoundBonus bounds Delivery.ReviewRoundBonus. A person grants a
@@ -23,6 +24,10 @@ import (
 // the ceiling past which "allow another round" is refused rather than turning
 // into an unbounded budget nothing ever exhausts.
 const MaxReviewRoundBonus = 5
+
+// roundReturnTimeout bounds each step of giving a reserved round back. Those
+// steps run on a context the caller can no longer cancel.
+const roundReturnTimeout = 10 * time.Second
 
 // ReviewRoundBudgetExhaustedError reports a task whose review-round bonus is
 // already at its maximum, so another round is refused.
@@ -58,6 +63,26 @@ func ExtendReviewRounds(ctx context.Context, deliveries DeliveryStore, tenantID,
 		}
 		if !errors.Is(err, ErrVersionConflict) || attempt >= deliveryWriteAttempts {
 			return 0, err
+		}
+	}
+}
+
+// releaseReviewRound takes back one round ExtendReviewRounds reserved for a
+// task that was not readmitted to spend it. The write is guarded and re-applied
+// on a conflict in the same way, and the bonus never falls below zero.
+func releaseReviewRound(ctx context.Context, deliveries DeliveryStore, tenantID, taskID string) error {
+	for attempt := 1; ; attempt++ {
+		delivery, err := deliveries.GetDelivery(ctx, tenantID, taskID)
+		if err != nil {
+			return err
+		}
+		if delivery.ReviewRoundBonus <= 0 {
+			return nil
+		}
+		delivery.ReviewRoundBonus--
+		err = deliveries.UpdateDelivery(ctx, tenantID, delivery)
+		if err == nil || !errors.Is(err, ErrVersionConflict) || attempt >= deliveryWriteAttempts {
+			return err
 		}
 	}
 }

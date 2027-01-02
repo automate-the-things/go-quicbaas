@@ -521,6 +521,333 @@ func TestAttentionService_AllowAnotherRoundRefusesATaskNoLongerParked(t *testing
 	}
 }
 
+// racingTasks answers with copies of its tasks, as the store does, and refuses
+// to readmit a task that is not parked.
+type racingTasks struct {
+	*fakeAttentionTasks
+
+	// beforeReadmit, when set, runs between the service's last status read and
+	// the store's own check.
+	beforeReadmit func()
+	// readmitErr, when set, is the answer of ReadmitTask; the task moves to
+	// lands first when that is not empty.
+	readmitErr error
+	lands      orchestration.TaskStatus
+	// unreadable, when set, is the answer of GetTask after a readmission.
+	unreadable error
+	readmits   int
+}
+
+func (r *racingTasks) GetTask(ctx context.Context, tenantID, taskID string) (*orchestration.Task, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	task, err := r.fakeAttentionTasks.GetTask(ctx, tenantID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.readmits > 0 && r.unreadable != nil {
+		return nil, r.unreadable
+	}
+	read := *task
+	return &read, nil
+}
+
+func (r *racingTasks) ReadmitTask(_ context.Context, _, taskID string) error {
+	if r.beforeReadmit != nil {
+		r.beforeReadmit()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.readmits++
+	task := r.tasks[taskID]
+	if r.readmitErr != nil {
+		if r.lands != "" {
+			task.Status = r.lands
+		}
+		return r.readmitErr
+	}
+	if task.Status != orchestration.TaskStatusBlocked {
+		return &orchestration.TaskInvalidStateError{TaskID: taskID, CurrentState: task.Status, TargetState: orchestration.TaskStatusPending}
+	}
+	task.Status = orchestration.TaskStatusPending
+	return nil
+}
+
+func (r *racingTasks) move(taskID string, status orchestration.TaskStatus) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.tasks[taskID].Status = status
+}
+
+// heldPosts is a forge whose issue comments wait for release once they have
+// reported their arrival.
+type heldPosts struct {
+	ForgeBackend
+	arrived chan struct{}
+	release chan struct{}
+}
+
+func (h *heldPosts) ForgeFor(context.Context, string, ForgeConfig) (ForgeBackend, error) {
+	return h, nil
+}
+
+func (h *heldPosts) CommentOnIssue(ctx context.Context, repo RepoRef, number int, body string) (*ForgeComment, error) {
+	h.arrived <- struct{}{}
+	<-h.release
+	return h.ForgeBackend.CommentOnIssue(ctx, repo, number, body)
+}
+
+// roundRig is a parked task with a granted bonus over racingTasks.
+func roundRig(t *testing.T, bonus int) (*attentionFixture, *racingTasks, string) {
+	t.Helper()
+	task := blockedFixtureTask(fixtureReviewRoundsExhausted, orchestration.TaskBlockKindEscalated)
+	f := newAttentionFixture(t, task)
+	putTestDelivery(t, f.deliveries, task.ID, bonus)
+	tasks := &racingTasks{fakeAttentionTasks: f.tasks}
+	f.service.tasks = tasks
+	return f, tasks, task.ID
+}
+
+// twoHeldRounds makes every ruling wait, and starts two calls for another round.
+func twoHeldRounds(f *attentionFixture, taskID string) (*heldPosts, <-chan error) {
+	held := &heldPosts{ForgeBackend: f.forge, arrived: make(chan struct{}, 2), release: make(chan struct{})}
+	f.service.forges = held
+	done := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, err := f.service.Resolve(context.Background(), testTenant, taskID, AttentionResolution{Action: AttentionAllowAnotherRound})
+			done <- err
+		}()
+	}
+	return held, done
+}
+
+// Two calls that want a task's last round: one posts its ruling, the other is
+// refused before it posts anything.
+func TestAttentionService_Resolve_TheLastRoundIsAnnouncedOnce(t *testing.T) {
+	f, _, taskID := roundRig(t, MaxReviewRoundBonus-1)
+	held, done := twoHeldRounds(f, taskID)
+
+	// One call is at the post. The other answers, or reaches the post too.
+	<-held.arrived
+	var errs []error
+	select {
+	case err := <-done:
+		errs = append(errs, err)
+	case <-held.arrived:
+		t.Error("both calls reached the post for one round")
+	}
+	close(held.release)
+	for len(errs) < 2 {
+		errs = append(errs, <-done)
+	}
+
+	var exhausted *ReviewRoundBudgetExhaustedError
+	if !errors.As(errs[0], &exhausted) {
+		t.Errorf("the refused call = %v, want a ReviewRoundBudgetExhaustedError", errs[0])
+	}
+	if errs[1] != nil {
+		t.Errorf("the call that has the round = %v, want nil", errs[1])
+	}
+	if comments := f.forge.commentsOn(77); len(comments) != 1 {
+		t.Errorf("rulings on the issue = %d, want 1", len(comments))
+	}
+	if bonus := f.roundBonus(t, taskID); bonus != MaxReviewRoundBonus {
+		t.Errorf("ReviewRoundBonus = %d, want %d", bonus, MaxReviewRoundBonus)
+	}
+}
+
+// With rounds to spare both calls reserve one. One of them readmits the task;
+// the other gives its round back.
+func TestAttentionService_Resolve_OneReadmissionLeavesOneMoreRound(t *testing.T) {
+	f, _, taskID := roundRig(t, 1)
+	held, done := twoHeldRounds(f, taskID)
+	<-held.arrived
+	<-held.arrived
+	close(held.release)
+
+	var refused, readmitted int
+	for range 2 {
+		switch err := <-done; {
+		case err == nil:
+			readmitted++
+		case errors.Is(err, orchestration.ErrTaskInvalidState):
+			refused++
+		default:
+			t.Errorf("Resolve = %v, want nil or ErrTaskInvalidState", err)
+		}
+	}
+	if readmitted != 1 || refused != 1 {
+		t.Errorf("readmitted %d and refused %d, want 1 and 1", readmitted, refused)
+	}
+	if bonus := f.roundBonus(t, taskID); bonus != 2 {
+		t.Errorf("ReviewRoundBonus = %d, want 2", bonus)
+	}
+}
+
+// A round is given back whenever the call that reserved it did not readmit the
+// task, and is kept when it did or may have.
+func TestAttentionService_Resolve_AReservedRoundFollowsTheReadmission(t *testing.T) {
+	failed := errors.New("the service is unreachable")
+	cases := []struct {
+		name  string
+		setup func(f *attentionFixture, tasks *racingTasks, taskID string)
+		want  error
+		bonus int
+	}{
+		{"the post fails", func(f *attentionFixture, _ *racingTasks, _ string) {
+			f.forge.commentErr = failed
+		}, failed, 2},
+		{"the hand-back fails", func(f *attentionFixture, _ *racingTasks, _ string) {
+			f.forge.addLabelErr = failed
+		}, failed, 2},
+		{"closed before the readmission", func(_ *attentionFixture, tasks *racingTasks, taskID string) {
+			tasks.beforeReadmit = func() { tasks.move(taskID, orchestration.TaskStatusCompleted) }
+		}, orchestration.ErrTaskInvalidState, 2},
+		{"unknown outcome, still parked", func(_ *attentionFixture, tasks *racingTasks, _ string) {
+			tasks.readmitErr = failed
+		}, failed, 2},
+		{"unknown outcome, finished", func(_ *attentionFixture, tasks *racingTasks, _ string) {
+			tasks.readmitErr, tasks.lands = failed, orchestration.TaskStatusCompleted
+		}, failed, 2},
+		{"unknown outcome, queued", func(_ *attentionFixture, tasks *racingTasks, _ string) {
+			tasks.readmitErr, tasks.lands = failed, orchestration.TaskStatusPending
+		}, failed, 3},
+		{"unknown outcome, unreadable", func(_ *attentionFixture, tasks *racingTasks, _ string) {
+			tasks.readmitErr, tasks.unreadable = failed, errors.New("the task cannot be read")
+		}, failed, 3},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f, tasks, taskID := roundRig(t, 2)
+			c.setup(f, tasks, taskID)
+
+			_, err := f.service.Resolve(context.Background(), testTenant, taskID, AttentionResolution{Action: AttentionAllowAnotherRound})
+			if !errors.Is(err, c.want) {
+				t.Errorf("Resolve = %v, want %v", err, c.want)
+			}
+			if bonus := f.roundBonus(t, taskID); bonus != c.bonus {
+				t.Errorf("ReviewRoundBonus = %d, want %d", bonus, c.bonus)
+			}
+		})
+	}
+}
+
+// A call that failed part way leaves the task's last round for the retry.
+func TestAttentionService_Resolve_ARoundGivenBackIsThereForTheRetry(t *testing.T) {
+	failed := errors.New("the forge is unreachable")
+	for name, at := range map[string]func(f *attentionFixture, err error){
+		"post":      func(f *attentionFixture, err error) { f.forge.commentErr = err },
+		"hand-back": func(f *attentionFixture, err error) { f.forge.addLabelErr = err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _, taskID := roundRig(t, MaxReviewRoundBonus-1)
+			resolve := func() error {
+				_, err := f.service.Resolve(context.Background(), testTenant, taskID, AttentionResolution{Action: AttentionAllowAnotherRound})
+				return err
+			}
+			at(f, failed)
+			if err := resolve(); !errors.Is(err, failed) {
+				t.Fatalf("Resolve = %v, want the forge's failure", err)
+			}
+			if bonus := f.roundBonus(t, taskID); bonus != MaxReviewRoundBonus-1 {
+				t.Errorf("ReviewRoundBonus after the failure = %d, want %d", bonus, MaxReviewRoundBonus-1)
+			}
+			at(f, nil)
+			if err := resolve(); err != nil {
+				t.Fatalf("the retry = %v, want nil", err)
+			}
+			if bonus := f.roundBonus(t, taskID); bonus != MaxReviewRoundBonus {
+				t.Errorf("ReviewRoundBonus after the retry = %d, want %d", bonus, MaxReviewRoundBonus)
+			}
+		})
+	}
+}
+
+// liveDeliveries refuses every call made on a context that has ended, as a
+// store over a network does.
+type liveDeliveries struct{ *Store }
+
+func (l *liveDeliveries) GetDelivery(ctx context.Context, tenantID, taskID string) (*Delivery, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return l.Store.GetDelivery(ctx, tenantID, taskID)
+}
+
+func (l *liveDeliveries) UpdateDelivery(ctx context.Context, tenantID string, delivery *Delivery) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return l.Store.UpdateDelivery(ctx, tenantID, delivery)
+}
+
+// A caller that hangs up while its ruling is being posted does not keep the
+// round, and a call whose readmission was cut off is settled by reading the
+// task again.
+func TestAttentionService_Resolve_ACancelledCallerGivesTheRoundBack(t *testing.T) {
+	for _, at := range []string{"post", "readmission"} {
+		t.Run(at, func(t *testing.T) {
+			f, tasks, taskID := roundRig(t, 2)
+			f.service.deliveries = &liveDeliveries{Store: f.deliveries}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if at == "post" {
+				held := &heldPosts{ForgeBackend: f.forge, arrived: make(chan struct{}), release: make(chan struct{})}
+				f.service.forges = held
+				go func() {
+					<-held.arrived
+					cancel()
+					close(held.release)
+				}()
+			} else {
+				tasks.beforeReadmit = cancel
+				tasks.readmitErr = context.Canceled
+			}
+
+			_, err := f.service.Resolve(ctx, testTenant, taskID, AttentionResolution{Action: AttentionAllowAnotherRound})
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("Resolve = %v, want context.Canceled", err)
+			}
+			if bonus := f.roundBonus(t, taskID); bonus != 2 {
+				t.Errorf("ReviewRoundBonus = %d, want 2", bonus)
+			}
+		})
+	}
+}
+
+// oneUpdate is a store that takes one delivery update and refuses the rest.
+type oneUpdate struct {
+	*Store
+	err   error
+	taken bool
+}
+
+func (o *oneUpdate) UpdateDelivery(ctx context.Context, tenantID string, delivery *Delivery) error {
+	if o.taken {
+		return o.err
+	}
+	o.taken = true
+	return o.Store.UpdateDelivery(ctx, tenantID, delivery)
+}
+
+// A round that could not be given back is reported beside the failure that
+// made it necessary.
+func TestAttentionService_Resolve_ARoundThatCannotBeGivenBackIsReported(t *testing.T) {
+	f, _, taskID := roundRig(t, 2)
+	posting, returning := errors.New("the forge is unreachable"), errors.New("the store is unreachable")
+	f.forge.commentErr = posting
+	f.service.deliveries = &oneUpdate{Store: f.deliveries, err: returning}
+
+	_, err := f.service.Resolve(context.Background(), testTenant, taskID, AttentionResolution{Action: AttentionAllowAnotherRound})
+	if !errors.Is(err, posting) || !errors.Is(err, returning) {
+		t.Errorf("Resolve = %v, want both failures", err)
+	}
+}
+
 func TestAttentionService_Resolve_AllowAnotherRoundPostsTheOperatorsScopeInOneComment(t *testing.T) {
 	task := blockedFixtureTask(fixtureReviewRoundsExhausted, orchestration.TaskBlockKindEscalated)
 	f := newAttentionFixture(t, task)

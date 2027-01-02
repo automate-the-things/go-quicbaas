@@ -670,7 +670,9 @@ without readmitting it, through `AgentService.CloseBlockedTask` — the task
 store's only `blocked → completed` edge (`CompleteTask` still refuses a
 blocked task). `allow_another_round` also raises the task's
 review-round budget by one (`review_round_bonus` on the task's delivery,
-bounded by `sdlc.MaxReviewRoundBonus`) before readmitting; its optional
+bounded by `sdlc.MaxReviewRoundBonus`). The round is reserved before the
+ruling is posted, so a round that is not there is refused with nothing posted,
+and it is given back when the call does not readmit the task; its optional
 `answer` scopes the granted round and is posted in the same ruling comment,
 ahead of the grant. A task already at the maximum, or one stopped before its
 first delivery, is refused with `400` and nothing is posted. Returns the
