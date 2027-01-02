@@ -115,24 +115,15 @@ func ValidateInContainer(ctx context.Context, job *orchestration.JobContext, cri
 	return failed, nil
 }
 
-// verificationEvidence is what a failing command said, for the round of
-// feedback the worker gets.
-//
-// BOTH STREAMS ARE EVIDENCE. A build tool that reports its failure on stdout
-// — go test does, make does — would otherwise send the worker back with an
-// exit code and nothing to act on.
 // VerificationEvidenceBytes bounds how much of a failed verification
 // command's output is handed back to the worker: its LAST bytes, because that
 // is where a build error, a `--- FAIL` and a `make: *** Error` land.
 //
-// THE OUTPUT USED TO BE HANDED OVER WHOLE, and `make test` on a large project
-// prints megabytes. On the burn-in fleet (go-quicbaas #51 and #965,
-// 2026-09-21) the round-1 prompt that carried it was refused by the CLI's
-// context guard (`blocking_limit`) after three minutes, and once the session
-// was rolled, by the API itself (`prompt_too_long`) in under a minute — a
-// fresh session with nothing in it but the contract and this feedback. Every
-// attempt that reached verification and failed it died there, whatever the
-// failure was.
+// THE OUTPUT IS NEVER HANDED OVER WHOLE: `make test` on a large project prints
+// megabytes, and a prompt that carries them is refused by the CLI's context
+// guard (`blocking_limit`) or by the API itself (`prompt_too_long`), even in a
+// fresh session. Every attempt that failed verification would end there,
+// whatever the failure was.
 //
 // 16 KiB is roughly a hundred lint findings or a few failing tests with
 // their assertions, and it is a bound on the PROMPT, not on the evidence: the
@@ -140,6 +131,9 @@ func ValidateInContainer(ctx context.Context, job *orchestration.JobContext, cri
 // orchestration.MaxValidationTextBytes.
 const VerificationEvidenceBytes = 16 * 1024
 
+// verificationEvidence is what a failing command said, for the round of
+// feedback the worker gets: its exit code and its stdout, where go test and
+// make report a failure. An exit code alone gives the worker nothing to act on.
 func verificationEvidence(result *orchestration.ExecResult) string {
 	evidence := "exit code: " + strconv.Itoa(result.ExitCode)
 	stdout, truncated := boundedTail(result.Stdout, VerificationEvidenceBytes)
@@ -152,8 +146,8 @@ func verificationEvidence(result *orchestration.ExecResult) string {
 	// THE LINES THAT NAME THE FAILURE COME FIRST, gathered from the whole
 	// output, because the tail alone loses them: `go test -v` on this
 	// repository prints tens of thousands of PASS lines after the failing
-	// package, and three rounds on go-quicbaas#62 showed the worker a bare
-	// trailing `FAIL` with no package name behind it.
+	// package, which leaves the worker a bare trailing `FAIL` with no
+	// package name behind it.
 	if salient := salientFailureLines(result.Stdout, VerificationSalientLines); salient != "" {
 		evidence += "\n\nlines naming the failure, from the whole output:\n\n" + salient
 	}
@@ -245,9 +239,9 @@ var summaryFailureMarkers = []string{"--- FAIL", "FAIL\t", "panic:", "error:", "
 //
 // A PASSING COMMAND KEEPS THE SHORT FORM: its first line. A FAILING ONE
 // CARRIES THE LINES THAT FAILED. The first line is the wrong line to keep for
-// a failure: on go-luks2 it was GNU make 4.4's harmless `env: can't execute
-// 'GOPATH'` (go-luks2#205), and both escalations of go-luks2#12 named it as
-// the cause while the real errors sat at the end of the output. The summary
+// a failure: it can be harmless noise, such as GNU make 4.4's `env: can't
+// execute 'GOPATH'`, while the real errors sit at the end of the output, and a
+// reader would take the noise for the cause. The summary
 // is the failure-naming lines found ahead of the tail, then each stream's
 // last lines — stderr (the result's Message) first, then the evidence
 // (Details), which carries the exit code and stdout.

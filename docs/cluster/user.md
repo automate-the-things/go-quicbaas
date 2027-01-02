@@ -59,6 +59,54 @@ when `--discovery` is given.
 
 For one development node, run `quicbaasd cluster`.
 
+## Settings
+
+### Discovery type
+
+A cluster node takes its discovery type from the `--discovery` flag, then from
+`discovery.type` in the configuration, then the default, `multicast`.
+
+### Raft TLS paths
+
+`raft.tls_ca_file`, `raft.tls_cert_file` and `raft.tls_key_file` belong
+together. With all three set, a cluster node uses them for the Raft transport.
+With none set, it provisions its own material. With only one or two set, the
+node does not start, and the error names the keys that are missing.
+
+### Raft log settings
+
+| Key | Unit | Default |
+|-----|------|---------|
+| `raft.snapshot_entries` | log entries between two automatic snapshots | 10000 |
+| `raft.compaction_overhead` | log entries kept after a snapshot, from which a follower that is behind catches up | 5000 |
+| `raft.max_in_mem_log_size` | bytes of log one shard may hold in memory | 67108864 (64 MiB) |
+
+### Keys without effect
+
+The node has no setting for the keys below. A cluster node with one of them set
+to something other than its default does not start, and the error names every
+such key; remove them from the configuration.
+
+- Timing: `raft.election_rtt`, `raft.heartbeat_rtt`, `raft.rtt_millisecond`,
+  `raft.request_timeout`, `raft.bootstrap_timeout`, `raft.leader_wait_timeout`,
+  `raft.join_timeout`
+- Queues and bandwidth: `raft.max_send_queue_size`,
+  `raft.max_receive_queue_size`, `raft.max_snapshot_send_bps`,
+  `raft.max_snapshot_recv_bps`
+- Writes: `raft.write_mode`, `raft.batch_max_size`,
+  `raft.batch_flush_interval`, `raft.notify_commit`
+- Others: `raft.mutual_tls` (a multi-node Raft transport always uses mutual
+  TLS), `raft.enable_metrics`, `raft.min_nodes`
+- Discovery: `discovery.namespace`, `discovery.label_selector`,
+  `discovery.update_interval`, `discovery.kube_config`,
+  `discovery.consul_token`, `discovery.dns_interval`
+- Multicast discovery: `discovery.multicast.group` (default `239.255.77.77`),
+  `discovery.multicast.port` (63777), `discovery.multicast.interface`,
+  `discovery.multicast.broadcast_interval` (2s), `discovery.multicast.peer_ttl`
+  (10s)
+
+`raft.enable_bootstrap` has no effect either, but is accepted with any value.
+
 ## Add a node
 
 Tell the running cluster about the node, once for each shard, then start the new

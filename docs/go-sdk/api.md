@@ -16,7 +16,7 @@ A client is built over one transport, chosen at `NewClient`. Every accessor belo
 |---|---|---|---|---|---|---|---|
 | Every client accessor below (the accessor exists; a verb the transport does not serve returns `CodeUnimplemented`) | yes | yes | yes | yes | yes | yes | the verb's permission, checked by the server; see the feature's `api.md` |
 | `Agents()`, `Prompts()`, `SDLC()`, `PolicyDocuments()` | yes | yes | yes (through REST) | yes | yes | yes | as above |
-| `ClusterMgmt().QRDBCluster()`, `QRDBRebalance()` with a bearer (`WithAuthToken`, `WithMCPAuthToken` or `WithMCPCredentials`) | MISSING | yes | MISSING | MISSING | yes | yes, with `WithEmbeddedQRDB` | as above |
+| `ClusterMgmt().QRDBCluster()`, `QRDBRebalance()` with a bearer (`WithAuthToken` or `WithMCPAuthToken`) | MISSING | yes | MISSING | MISSING | yes | yes, with `WithEmbeddedQRDB` | as above |
 | `Security().TenantDEK()` on a client from `NewClientWithTransport` | MISSING | MISSING | MISSING | MISSING | MISSING | MISSING | as above |
 
 `QRDBCluster()` and `QRDBRebalance()` with a bearer token on REST, QUIC or MCP return an invalid-input error that names gRPC and Unix. `QRDBRebalance()` returns `QRDBRebalanceUnsupportedError` when the embedded go-qrdb services have no rebalance service.
@@ -81,11 +81,11 @@ Each option is a `func(...) Option`.
 | `WithUnix(socketPath string)` | Unix socket transport (gRPC over the socket). An empty path is refused. |
 | `WithHostSocket()` | The unit's host socket, from the unit's environment; see [WithHostSocket](#withhostsocket). |
 | `WithMCP()` | MCP transport. |
-| `WithMCPCredentials(username, password string)` | Credentials for the MCP transport. |
+| `WithMCPCredentials(username, password string)` | Not supported: MCP serves no password login, so a request that needs authentication is refused before anything is sent. Use `WithMCPAuthToken`. |
 | `WithMCPAuthToken(token string)` | A token for the MCP transport. |
 | `WithEmbedded(svc interface{})` | In-process access to a `service.QuicBaaS`. It does not wire the go-qrdb sub-client; add `WithEmbeddedQRDB` for `Security().Barrier()`, `Security().Ceremony()`, `Security().Credentials()` and the other go-qrdb accessors. |
 | `WithEmbeddedQRDB(servicers QRDBEmbeddedServicers)` | Runs the go-qrdb sub-client in-process against the given go-qrdb services. |
-| `WithAuthToken(token string)` | A bearer token sent with every request on REST, gRPC, QUIC and Unix. The embedded transport ignores it; MCP uses `WithMCPAuthToken` or `WithMCPCredentials`. |
+| `WithAuthToken(token string)` | A bearer token sent with every request on REST, gRPC, QUIC and Unix. MCP sends it too, unless `WithMCPAuthToken` is set, which takes precedence there. The embedded transport ignores it. |
 | `WithInsecurePlaintextCredentials()` | Lets REST and MCP send a credential header over plaintext `http`. Off by default: such a request is refused before it is sent. For local development only; no environment variable or configuration key turns it on. |
 | `WithTenant(tenantID string)` | Scopes the client's requests to one tenant. A verb whose route is mounted per tenant reads the tenant from it. |
 | `WithSecretRegistry(reg *qrdbsecret.ResolverRegistry)` | Makes `Security().SecretResolver()` return the registry, which resolves `credential://`, `kms://` and `remote-kms://` references. A nil registry is accepted. |
