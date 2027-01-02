@@ -22,7 +22,8 @@
 //
 // CONTRACTS. A failing or skipped guard of an extension contract fails the build
 // as a surface's does. A contract with no guard is reported until FreezeRelease
-// is set and fails the build from the freeze.
+// is set and fails the build from the freeze. The gate prints each contract's
+// version and level; a contract with no level fails the build.
 //
 // EXIT: 0 every guard passed · 1 one failed, was skipped or is missing · 2 the
 // gate could not run.
@@ -129,6 +130,12 @@ func run(ctx context.Context, t Table, r Runner, out io.Writer) int {
 
 	for _, c := range t.Contracts {
 		subject := "contract " + c.Name
+		if c.Level == "" {
+			findings = append(findings, subject+": no level")
+			fmt.Fprintf(out, "FAIL %s: no level\n", subject)
+		} else {
+			fmt.Fprintf(out, "%s: %s %s\n", subject, c.Version, c.Level)
+		}
 		if len(c.Guards) == 0 {
 			if t.FreezeRelease != "" {
 				findings = append(findings, subject+": no guard after the freeze")

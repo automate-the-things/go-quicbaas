@@ -264,6 +264,16 @@ func TestContracts_ListAndVersions(t *testing.T) {
 
 // TestFreezeRelease_EmptyBeforeTheFreeze pins that no release has frozen the
 // surfaces yet; setting it is the freeze's own change.
+// TestContracts_EveryOneIsStable checks the level SPEC row
+// public-surface-stability gives: at version 1 every contract is stable.
+func TestContracts_EveryOneIsStable(t *testing.T) {
+	for _, c := range Contracts() {
+		if c.Version != "v1" || c.Level != LevelStable {
+			t.Errorf("contract %q is %q at %q, want %q at v1", c.Name, c.Level, c.Version, LevelStable)
+		}
+	}
+}
+
 func TestFreezeRelease_EmptyBeforeTheFreeze(t *testing.T) {
 	if FreezeRelease != "" {
 		t.Fatalf("FreezeRelease = %q before the version 1 release-candidate freeze", FreezeRelease)

@@ -18,8 +18,8 @@
 // that adds a surface or a contract adds its entry here.
 //
 // Every surface carries its version and at least one guard: a check that fails
-// the build on an incompatible change. Every contract carries its version and
-// the guards the plugin rows add. The gate runs each guard and fails the build
+// the build on an incompatible change. Every contract carries its version, its
+// level and the guards the plugin rows add. The gate runs each guard and fails the build
 // when one fails, is skipped or does not run; a contract with no guard is
 // reported until FreezeRelease is set and fails the build from then on.
 //
@@ -80,6 +80,13 @@ type Surface struct {
 	Guards []Guard
 }
 
+// Level is how far a plugin may rely on an extension contract.
+type Level string
+
+// LevelStable is a contract that gets no removal or incompatible change within
+// its major version from the freeze on. At version 1 every contract is stable.
+const LevelStable Level = "stable"
+
 // Contract is one extension contract: what a plugin is written against.
 type Contract struct {
 	// Name identifies the contract.
@@ -88,6 +95,9 @@ type Contract struct {
 	Description string
 	// Version is the major version the contract is promised at.
 	Version string
+	// Level is how far a plugin may rely on the contract; the gate fails on a
+	// contract without one.
+	Level Level
 	// Guards check the contract; the plugin rows add them.
 	Guards []Guard
 }
@@ -134,24 +144,24 @@ var surfaces = []Surface{
 
 // contracts is the table Contracts returns a copy of.
 var contracts = []Contract{
-	{Name: "plugin-namespace-rules", Description: "the plugin namespace rules", Version: "v1"},
-	{Name: "unit-runtime", Description: "the unit runtime contract", Version: "v1"},
-	{Name: "change-feed-semantics", Description: "the change-feed semantics", Version: "v1"},
-	{Name: "manifest-permission-vocabulary", Description: "the permission vocabulary a manifest requests", Version: "v1"},
-	{Name: "plugin-host-api", Description: "the host API a plugin calls (sdk/go)", Version: "v1"},
-	{Name: "plugin-manifest-schema", Description: "the plugin manifest schema", Version: "v1"},
-	{Name: "extension-host-protocol", Description: "the extension host protocol", Version: "v1"},
-	{Name: "call-context", Description: "the call context of the extension host protocol", Version: "v1"},
-	{Name: "kind-registration", Description: "kind registration", Version: "v1"},
-	{Name: "package-format", Description: "the package format", Version: "v1"},
-	{Name: "signature-chain", Description: "the package signature chain", Version: "v1"},
-	{Name: "grant-record", Description: "the record of the permissions a plugin is granted", Version: "v1"},
-	{Name: "admission-policy-kind", Description: "the admission policy kind", Version: "v1"},
-	{Name: "grant-policy-kind", Description: "the grant policy kind", Version: "v1"},
-	{Name: "provider-contracts", Description: "the provider contracts", Version: "v1"},
-	{Name: "mcp-tool-records", Description: "the MCP tool records", Version: "v1"},
-	{Name: "command-table-records", Description: "the command-table records", Version: "v1"},
-	{Name: "catalog-records", Description: "the catalog records", Version: "v1"},
+	{Name: "plugin-namespace-rules", Description: "the plugin namespace rules", Version: "v1", Level: LevelStable},
+	{Name: "unit-runtime", Description: "the unit runtime contract", Version: "v1", Level: LevelStable},
+	{Name: "change-feed-semantics", Description: "the change-feed semantics", Version: "v1", Level: LevelStable},
+	{Name: "manifest-permission-vocabulary", Description: "the permission vocabulary a manifest requests", Version: "v1", Level: LevelStable},
+	{Name: "plugin-host-api", Description: "the host API a plugin calls (sdk/go)", Version: "v1", Level: LevelStable},
+	{Name: "plugin-manifest-schema", Description: "the plugin manifest schema", Version: "v1", Level: LevelStable},
+	{Name: "extension-host-protocol", Description: "the extension host protocol", Version: "v1", Level: LevelStable},
+	{Name: "call-context", Description: "the call context of the extension host protocol", Version: "v1", Level: LevelStable},
+	{Name: "kind-registration", Description: "kind registration", Version: "v1", Level: LevelStable},
+	{Name: "package-format", Description: "the package format", Version: "v1", Level: LevelStable},
+	{Name: "signature-chain", Description: "the package signature chain", Version: "v1", Level: LevelStable},
+	{Name: "grant-record", Description: "the record of the permissions a plugin is granted", Version: "v1", Level: LevelStable},
+	{Name: "admission-policy-kind", Description: "the admission policy kind", Version: "v1", Level: LevelStable},
+	{Name: "grant-policy-kind", Description: "the grant policy kind", Version: "v1", Level: LevelStable},
+	{Name: "provider-contracts", Description: "the provider contracts", Version: "v1", Level: LevelStable},
+	{Name: "mcp-tool-records", Description: "the MCP tool records", Version: "v1", Level: LevelStable},
+	{Name: "command-table-records", Description: "the command-table records", Version: "v1", Level: LevelStable},
+	{Name: "catalog-records", Description: "the catalog records", Version: "v1", Level: LevelStable},
 }
 
 // Surfaces returns the public surfaces. The slice and its entries are the
