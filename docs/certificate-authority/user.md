@@ -31,8 +31,8 @@ transports.
 | Issue a certificate | `certs:generate` |
 | Revoke a certificate | `certs:generate` over REST and QUIC; `certs:revoke` over gRPC, Unix and MCP |
 | Use the `acme` verbs | `acme:write` |
-| Read the cross-signed roots | `trust:read` over REST and QUIC; `certs:read` over gRPC, Unix and MCP |
-| Publish DANE records, import CAs | `trust:write`; `certs:generate` over MCP |
+| Read the cross-signed roots | `certs:read` |
+| Publish DANE records, import CAs | `trust:write` |
 
 Every flag is in [cli.md](cli.md).
 
