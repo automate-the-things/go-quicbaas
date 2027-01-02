@@ -188,6 +188,7 @@ func TestRun_BreakingChangeFails(t *testing.T) {
 			repo, qrdb := fixtureRepo(t, "main")
 			gitRun(t, repo, "checkout", "-q", "-b", "change")
 			put(t, filepath.Join(repo, "api/proto/key.proto"), c.proto)
+			gitRun(t, repo, "commit", "-q", "--allow-empty", "-am", "change")
 			code, out := runTool(t, repo, "-buf", buf, "-qrdb-dir", qrdb)
 			if code != c.want {
 				t.Fatalf("exit %d, want %d; output:\n%s", code, c.want, out)
@@ -202,6 +203,51 @@ func TestRun_BreakingChangeFails(t *testing.T) {
 // TestResolveBase_MergeCommitFirstParent checks the baseline of a checkout
 // with no main, as a pull request's merge ref is: the merge commit's first
 // parent, the base branch's tip.
+// TestRun_MainComparesWithItsFirstParent checks a run on main itself (a push,
+// or a dispatch on main), where the merge base of HEAD and main is HEAD: a
+// field the last commit removed is found, from a full clone and from one two
+// commits deep. A clone one commit deep has nothing to compare with and exits 2
+// naming the commit it lacks.
+func TestRun_MainComparesWithItsFirstParent(t *testing.T) {
+	buf := fakeBufPath(t)
+	origin, qrdb := fixtureRepo(t, "main")
+	first, err := git(origin, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(origin, "api/proto/key.proto"), brokenProto)
+	gitRun(t, origin, "commit", "-q", "-am", "remove a field")
+
+	for _, c := range []struct {
+		name  string
+		clone []string
+		want  int
+		says  string
+	}{
+		{"full clone", nil, gate.ExitFindings, "Previously present field"},
+		{"two commits deep", []string{"--depth=2"}, gate.ExitFindings, "Previously present field"},
+		{"one commit deep", []string{"--depth=1"}, gate.ExitToolError, first},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			clone := filepath.Join(t.TempDir(), "clone")
+			gitRun(t, origin, append(append([]string{"clone", "-q"}, c.clone...), "file://"+origin, clone)...)
+			code, out := runTool(t, clone, "-buf", buf, "-qrdb-dir", qrdb)
+			if code != c.want || !strings.Contains(out, c.says) {
+				t.Fatalf("exit %d, want %d and output with %q; output:\n%s", code, c.want, c.says, out)
+			}
+		})
+	}
+}
+
+// TestResolveBase_FirstCommitOfMain checks that a main of one commit, which has
+// no parent anywhere, is an error and never its own baseline.
+func TestResolveBase_FirstCommitOfMain(t *testing.T) {
+	repo, _ := fixtureRepo(t, "main")
+	if base, err := resolveBase(repo); err == nil {
+		t.Fatalf("baseline %s for a repository of one commit, want an error", base)
+	}
+}
+
 func TestResolveBase_MergeCommitFirstParent(t *testing.T) {
 	repo, _ := fixtureRepo(t, "trunk")
 	gitRun(t, repo, "checkout", "-q", "-b", "side")
@@ -277,6 +323,7 @@ func TestRun_RealBuf(t *testing.T) {
 			repo, qrdb := fixtureRepo(t, "main")
 			gitRun(t, repo, "checkout", "-q", "-b", "change")
 			put(t, filepath.Join(repo, "api/proto/key.proto"), c.proto)
+			gitRun(t, repo, "commit", "-q", "--allow-empty", "-am", "change")
 			code, out := runTool(t, repo, "-buf", buf, "-qrdb-dir", qrdb)
 			if code != c.want {
 				t.Fatalf("exit %d, want %d; output:\n%s", code, c.want, out)
