@@ -332,6 +332,8 @@ run_member() {
 		m_offset=$(wc -c <"$log" | tr -d ' ')
 	fi
 	m_start=$(date +%s)
+	# A failure to start the tests must never read as the last package's pass.
+	member_rc=1
 	tee -a "$log" <"$work/output" &
 	m_tee=$!
 	{
@@ -361,17 +363,19 @@ run_member() {
 		fi
 	} >"$work/output" 2>&1
 	m_seconds=$(($(date +%s) - m_start))
-	{
-		sleep "$OUTPUT_WAIT_SECONDS"
-		kill "$m_tee"
-	} >/dev/null 2>&1 &
-	m_guard=$!
+	# Each sleep lets the shell collect a finished tee, so kill -0 then fails.
+	m_closing=$(date +%s)
+	while kill -0 "$m_tee" 2>/dev/null; do
+		if [ $(($(date +%s) - m_closing)) -ge "$OUTPUT_WAIT_SECONDS" ]; then
+			kill "$m_tee" 2>/dev/null || true
+			break
+		fi
+		sleep 0.1
+	done
 	if ! wait "$m_tee"; then
 		echo "*** Test I/O incomplete ${OUTPUT_WAIT_SECONDS}s after exiting." | tee -a "$log"
 		[ "$member_rc" != 0 ] || member_rc=1
 	fi
-	kill "$m_guard" 2>/dev/null || true
-	wait "$m_guard" 2>/dev/null || true
 	[ $m_kept = 1 ] || return
 	# The closing line go test prints, on a line of its own.
 	{
@@ -431,7 +435,7 @@ for pkg in "$@"; do
 			;;
 		esac
 	fi
-	rc=0
+	rc=
 	if [ -n "$pkg_error" ]; then
 		# Never run the whole cli package in place of a shard's tests.
 		echo "run_packages: $pkg_error; $pkg not run" | tee -a "$log"
@@ -453,12 +457,16 @@ for pkg in "$@"; do
 			fi
 			run_member "$state" "$import" "$dir" "$member_kill" 3<&-
 			case $member_rc in
-			0) ;;
+			0) rc=${rc:-0} ;;
 			124 | 137) rc=$member_rc ;;
-			*) [ "$rc" != 0 ] || rc=$member_rc ;;
+			*) [ "${rc:-0}" != 0 ] || rc=$member_rc ;;
 			esac
 			member_kill=
 		done 3<"$work/members.$index"
+		if [ -z "$rc" ]; then
+			echo "run_packages: $pkg has no list of its packages; not run" | tee -a "$log"
+			rc=1
+		fi
 	fi
 	seconds=$(($(date +%s) - start))
 
