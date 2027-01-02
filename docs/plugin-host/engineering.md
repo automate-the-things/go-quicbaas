@@ -179,7 +179,9 @@ A sandboxed instance has one route to anything: the plugin channel.
 Identity:
 
 - The instance's key is generated inside its sandbox or guest and never
-  leaves it. The host writes no key into the sandbox. The node agent obtains
+  leaves it. The host writes no key into the sandbox. (Any other native unit
+  gets its key from the node agent, as files: go-xkms
+  `docs/attested-workload-identity/engineering.md` §5.) The node agent obtains
   the instance's certificate for that key (`unit-identity`, go-xkms
   `attested-workload-identity`); it lives one hour.
 - The instance asks for it on the channel, under the TLS server name
@@ -630,6 +632,6 @@ Row `plugin-metering`, plan [3576](../plans/3576.md).
   with a typed error.
 - The tenant comes from the call context or the tenant handle (§5). A report
   carries an identifier, and a retry is counted once.
-- Counts are kept per tenant, dimension and hour, and every record says the
-  plugin reported it. What the platform measures itself is not reported by
+- go-qrdb keeps the counts per tenant, dimension and hour (go-qrdb
+  `tenant-usage-record`), and every record says the plugin reported it. What the platform measures itself is not reported by
   a plugin.
