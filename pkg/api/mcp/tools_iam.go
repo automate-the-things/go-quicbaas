@@ -2683,6 +2683,11 @@ func (r *ToolRegistry) executeIAMPolicySimulate(ctx context.Context, iamSvc serv
 				}
 			}
 		}
+		attributes, err := simulateSubjectAttributes(subjectRaw["attributes"])
+		if err != nil {
+			return nil, err
+		}
+		subject.Attributes = attributes
 	} else if subjectStr, ok := args["subject"].(string); ok {
 		subject.ID = subjectStr
 	}
@@ -2706,6 +2711,25 @@ func (r *ToolRegistry) executeIAMPolicySimulate(ctx context.Context, iamSvc serv
 		return nil, err
 	}
 	return marshalResult(resp)
+}
+
+// simulateSubjectAttributes returns the attributes of a simulated subject. The
+// decision reads only string attributes and passes over others, so any other
+// value is refused: leaving it out would answer for a different subject.
+func simulateSubjectAttributes(raw interface{}) (map[string]interface{}, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	attributes, ok := raw.(map[string]interface{})
+	if !ok {
+		return nil, api.NewInvalidTypeError("subject attributes", "an object")
+	}
+	for name, value := range attributes {
+		if _, ok := value.(string); !ok {
+			return nil, api.NewInvalidTypeError("subject attribute "+name, "a string")
+		}
+	}
+	return attributes, nil
 }
 
 // =============================================================================
