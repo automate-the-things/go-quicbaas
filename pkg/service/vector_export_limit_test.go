@@ -61,3 +61,29 @@ func TestExportVectors_BatchSizeAboveSearchLimitExportsAll(t *testing.T) {
 	assert.Equal(t, []int{1000, 1000, 500}, sizes)
 	assert.Equal(t, []bool{false, false, true}, finals, "only the last chunk is final")
 }
+
+// The vector service refuses a limit above its maximum. An export asks for
+// pages of its own size, so any batch size still exports every vector.
+func TestExportVectors_ServicePagesKeepTheBatchMaximum(t *testing.T) {
+	for _, batchSize := range []int{5000, 20000} {
+		store := newExportStore()
+		store.put("ns", numberedVectors(2500)...)
+		svc := newExportService(t, newPagedExportStore(store))
+
+		chunks, err := collectExport(systemExportContext(), svc, batchSize)
+		require.NoError(t, err)
+
+		ids := map[string]struct{}{}
+		var sizes []int
+		for _, c := range chunks {
+			var batch VectorExportBatch
+			require.NoError(t, json.Unmarshal(c.Data, &batch))
+			for _, v := range batch.Vectors {
+				ids[v.ID] = struct{}{}
+			}
+			sizes = append(sizes, len(batch.Vectors))
+		}
+		assert.Len(t, ids, 2500, "batch size %d", batchSize)
+		assert.Equal(t, []int{1000, 1000, 500}, sizes, "batch size %d", batchSize)
+	}
+}

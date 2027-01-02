@@ -733,10 +733,13 @@ type SearchByMetadataRequest struct {
 	// FilterOperator specifies how to combine filters (AND/OR)
 	FilterOperator string
 
-	// Limit restricts the number of results
+	// Limit is the most results of the page: 100 when it is not positive. A
+	// limit above MaxSearchByMetadataLimit is refused.
 	Limit int
 
-	// Offset is the pagination offset
+	// Offset is the number of matching vectors, in the order of their IDs, that
+	// come before the page. To continue a search, send the NextCursor of its
+	// response here. A negative offset is refused.
 	Offset int
 
 	// IncludeVectors includes embedding values in results
@@ -754,16 +757,19 @@ type SearchByMetadataRequest struct {
 
 // SearchByMetadataResponse contains metadata search results.
 type SearchByMetadataResponse struct {
-	// Results contains the matching vectors
+	// Results contains the matching vectors of the page, in the order of their
+	// IDs
 	Results []*VectorData
 
-	// TotalCount is the total number of matching vectors
+	// TotalCount is the number of all matching vectors, not only of the page
 	TotalCount uint64
 
 	// Timestamp is the search timestamp
 	Timestamp int64
 
-	// NextCursor is the pagination cursor
+	// NextCursor is the offset of the next page as a decimal number, to send
+	// back as the Offset of the next request. It is empty when this page reaches
+	// the end.
 	NextCursor string
 }
 
