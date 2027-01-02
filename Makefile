@@ -705,8 +705,9 @@ proto-lint: ## Lint proto files
 .PHONY: proto-breaking
 # The gRPC protos guard of the public-surface table (#3527): fails without a
 # baseline or the go-qrdb protos, never skips. PROTO_BREAKING_BASE names the
-# baseline; empty takes the merge base of HEAD and main, or a merge HEAD's first
-# parent (scripts/verifyprotobreaking).
+# baseline; empty takes the merge base of HEAD and main, or HEAD's first parent
+# on main itself and for a merge HEAD with no main (scripts/verifyprotobreaking).
+# Given to verify-public-surface or lint-core, it reaches this target too.
 #
 # It runs the buf on PATH. Without one it installs buf at BUF_VERSION into
 # BUF_DIR, keeps it for the next run and replaces one of another version; a

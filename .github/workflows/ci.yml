@@ -2829,10 +2829,31 @@ jobs:
       # compares api/proto with the merge base of HEAD and main. The step above
       # fetches main for a pull request only; a merge_group or dispatched run is
       # one commit deep, and a queue commit is squashed, so it has no second
-      # parent to stand in for main. The lint container has no network.
+      # parent to stand in for main. On main itself that merge base is HEAD, so
+      # a push names its previous tip as the baseline, and a dispatched run (or
+      # a push with no previous tip) the first parent of its commit, in
+      # PROTO_BREAKING_BASE. The lint container has no network.
       - name: Fetch main for the public-surface guards
-        if: ${{ github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' }}
-        run: git fetch --no-tags --unshallow origin "$GITHUB_SHA" "+refs/heads/main:refs/remotes/origin/main"
+        if: ${{ github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || github.event_name == 'push' }}
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          case "$EVENT" in
+            push) git fetch --no-tags --depth=2 origin "$GITHUB_SHA" ;;
+            *) git fetch --no-tags --unshallow origin "$GITHUB_SHA" "+refs/heads/main:refs/remotes/origin/main" ;;
+          esac
+          if [ "$EVENT" = merge_group ]; then exit 0; fi
+          base="$GITHUB_SHA^1"
+          if [ "$EVENT" = push ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then
+            base=$BEFORE
+            git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$base"
+          fi
+          if ! sha=$(git rev-parse --verify --quiet "$base^{commit}"); then
+            echo "::error::the baseline of the public-surface guards, $base, is not in the checkout"
+            exit 1
+          fi
+          echo "PROTO_BREAKING_BASE=$sha" >> "$GITHUB_ENV"
 
       # A hosted runner is a fresh VM per job, so nothing removed here is
       # shared: the .NET, Android and GHC toolchains
@@ -2987,7 +3008,7 @@ jobs:
 
       - name: make lint-core
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && steps.affected.outputs.scope != 'scoped' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint-core GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint-core GO_BUILD_TAGS='$GO_BUILD_TAGS' PROTO_BREAKING_BASE='$PROTO_BREAKING_BASE'"
 
       # v1.86.0: lint by package selection, not golangci-lint
       # --new-from-rev. A diff filter hides a finding on an unchanged line
@@ -3003,7 +3024,7 @@ jobs:
         env:
           PKGS: ${{ steps.affected.outputs.pkgs }}
           TAGS: ${{ steps.affected.outputs.tags }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint-core GO_BUILD_TAGS='$TAGS' GO_LINT_PKGS='$PKGS'"
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint-core GO_BUILD_TAGS='$TAGS' GO_LINT_PKGS='$PKGS' PROTO_BREAKING_BASE='$PROTO_BREAKING_BASE'"
 
       # v1.86.0: the component contract, on every event: a Go package that
       # embeds a file of a CI_COMPONENTS component would let a component-only

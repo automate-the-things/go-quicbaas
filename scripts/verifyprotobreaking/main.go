@@ -31,7 +31,9 @@
 // THE BASELINE is -base when given; else the merge base of HEAD and main (or
 // origin/main), the commit the change forked from; else, when HEAD is a merge
 // commit (a pull request's merge ref, checked out two commits deep), its first
-// parent. With none of them the tool exits 2: there is nothing to compare with.
+// parent. On main itself the merge base is HEAD, which would compare the tree
+// with itself, so the baseline is HEAD's first parent. With none of them the
+// tool exits 2: there is nothing to compare with.
 //
 // BEFORE THE FREEZE a deliberate break lists its file under breaking.ignore in
 // buf.yaml in its own commit (publicsurface.FreezeRelease).
@@ -71,7 +73,7 @@ func main() {
 func run(args []string, root string, stdout, stderr io.Writer) int {
 	fl := flag.NewFlagSet("verifyprotobreaking", flag.ContinueOnError)
 	fl.SetOutput(stderr)
-	base := fl.String("base", "", "the baseline commit (default: the merge base of HEAD and main)")
+	base := fl.String("base", "", "the baseline commit (default: the merge base of HEAD and main, or HEAD's first parent on main)")
 	buf := fl.String("buf", "buf", "the buf binary")
 	qrdbDir := fl.String("qrdb-dir", "", "the go-qrdb module directory (PROTO_QRDB_DIR)")
 	if err := fl.Parse(args); err != nil {
@@ -152,7 +154,8 @@ func check(root, base, buf, qrdbDir string, stdout io.Writer) (int, error) {
 	return gate.ExitToolError, fmt.Errorf("buf breaking against %s: %w", base, runErr)
 }
 
-// resolveBase picks the baseline commit when -base is not given.
+// resolveBase picks the baseline commit when -base is not given. It never
+// answers HEAD.
 func resolveBase(root string) (string, error) {
 	for _, ref := range []string{"main", "origin/main"} {
 		if _, err := git(root, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); err != nil {
@@ -162,7 +165,14 @@ func resolveBase(root string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("merge base of HEAD and %s: %w", ref, err)
 		}
-		return mb, nil
+		head, err := git(root, "rev-parse", "--verify", "HEAD^{commit}")
+		if err != nil {
+			return "", fmt.Errorf("resolve HEAD: %w", err)
+		}
+		if mb != head {
+			return mb, nil
+		}
+		return firstParent(root, head)
 	}
 	if _, err := git(root, "rev-parse", "--verify", "--quiet", "HEAD^2"); err == nil {
 		parent, err := git(root, "rev-parse", "--verify", "HEAD^1")
@@ -174,6 +184,33 @@ func resolveBase(root string) (string, error) {
 	return "", &gate.MissingInputError{
 		Input: "-base (PROTO_BREAKING_BASE)",
 		Why:   "no main or origin/main to take the merge base with, and HEAD is not a merge commit: there is no baseline to compare api/proto with",
+	}
+}
+
+// firstParent is the first parent of head, the commit HEAD names. A clone too
+// shallow to hold it is an error that names it: the commit object records its
+// parents where the clone's history ends.
+func firstParent(root, head string) (string, error) {
+	parent, err := git(root, "rev-parse", "--verify", "--quiet", head+"^1")
+	if err == nil {
+		return parent, nil
+	}
+	object, err := git(root, "cat-file", "commit", head)
+	if err != nil {
+		return "", fmt.Errorf("read the commit HEAD: %w", err)
+	}
+	header, _, _ := strings.Cut(object, "\n\n")
+	for _, line := range strings.Split(header, "\n") {
+		if id, ok := strings.CutPrefix(line, "parent "); ok {
+			return "", &gate.MissingInputError{
+				Input: "commit " + id,
+				Why:   "HEAD is on main, so the baseline is its first parent, which this clone is too shallow to hold: fetch it or name a baseline with -base (PROTO_BREAKING_BASE)",
+			}
+		}
+	}
+	return "", &gate.MissingInputError{
+		Input: "a parent of " + head,
+		Why:   "HEAD is on main and is its first commit: there is no baseline to compare api/proto with",
 	}
 }
 

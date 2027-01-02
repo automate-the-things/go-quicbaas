@@ -4,4 +4,4 @@
 
 ### Changed
 
-- `make proto-breaking` compares `api/proto` with the merge base of main and no longer skips the check when buf is not on PATH: it installs the pinned buf into `.tmp/tools` and fails when it cannot (#3527).
+- `make proto-breaking` compares `api/proto` with the merge base of main, or on main itself with the commit before, and no longer skips the check when buf is not on PATH: it installs the pinned buf into `.tmp/tools` and fails when it cannot (#3527).
