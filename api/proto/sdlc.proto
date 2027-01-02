@@ -257,6 +257,33 @@ message HookConfig {
     repeated string test_paths = 4;
 }
 
+// SessionTelemetryPolicy says where a project's agent sessions export their
+// OpenTelemetry metrics and events.
+message SessionTelemetryPolicy {
+    // endpoint is the OTLP collector's base URL, https and without
+    // credentials, query or fragment; empty exports nothing.
+    string endpoint = 1;
+    // protocol is "grpc", "http/protobuf" or "http/json"; empty takes
+    // "http/protobuf".
+    string protocol = 2;
+}
+
+// ManagedSettingsPolicy is what a project's agent sessions are never allowed
+// to do.
+message ManagedSettingsPolicy {
+    // deny are Claude Code permission rules, "Tool" or "Tool(specifier)".
+    repeated string deny = 1;
+}
+
+// SecurityScanPolicy says whether a project's repository gets a weekly
+// security scan issue.
+message SecurityScanPolicy {
+    // weekly files the week's scan issue once per ISO week (UTC).
+    bool            weekly = 1;
+    // labels are put on the scan issue; each must exist in the repository.
+    repeated string labels = 2;
+}
+
 // ProjectBinding attaches a forge repository and its delivery policy to a
 // project.
 message ProjectBinding {
@@ -331,6 +358,14 @@ message ProjectBinding {
     // record, so a transport that did not carry it would drop the tier on a
     // rebind.
     string autonomy                   = 25;
+
+    // telemetry, managed_settings and security_scan are the project's session
+    // telemetry, its deny rules and its weekly security scan; each is unset
+    // when the binding states none. A bind replaces the whole record, so a
+    // transport that did not carry them would clear them on a rebind.
+    SessionTelemetryPolicy telemetry        = 26;
+    ManagedSettingsPolicy  managed_settings = 27;
+    SecurityScanPolicy     security_scan    = 28;
 }
 
 // PullRequest is the pull request an attempt opened.
