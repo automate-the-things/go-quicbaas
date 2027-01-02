@@ -167,7 +167,7 @@ func TestPolicyDocument_RefusedWhenNotWhole(t *testing.T) {
 		value  interface{}
 		want   string
 	}{
-		{name: "misspelled_when", rule: map[string]interface{}{"whn": expressionArgs("x == 1")}, want: "whn"},
+		{name: "unknown_rule_key", rule: map[string]interface{}{"when_all": expressionArgs("x == 1")}, want: "when_all"},
 		{name: "unknown_condition_key", rule: map[string]interface{}{"when": []interface{}{
 			map[string]interface{}{"expression": "x == 1", "nott": true}}}, want: "nott"},
 		{name: "empty_when", rule: map[string]interface{}{"when": expressionArgs("x == 1", " ")}, want: "policy.spec.rules[0].when[1].expression"},
