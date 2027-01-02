@@ -55,7 +55,7 @@ func TestSDLCHandler_ConvertersAndDispatch(t *testing.T) {
 	}
 	d := sdlcDeliveryFromProto(&pb.Delivery{
 		TaskId: "t", Attempt: 2, Branch: "b", Base: "develop", Target: "main", RequiresPullRequest: true, DeleteAfterMerge: true,
-		HeadSha: "h", Version: 3, CreatedAtUnix: 1_700_000_000,
+		HeadSha: "h", Version: 3, CreatedAtUnix: 1_700_000_000, ReviewRoundBonus: 4,
 		PullRequest: &pb.PullRequest{Number: 4, State: "open", Url: "u"},
 		Reviews:     []*pb.ReviewRecord{{Reviewer: "codex", Verdict: "approve", HeadSha: "h", Round: 1, SubmittedAtUnix: 1_700_000_000}},
 		Checks:      []*pb.CheckRecord{{Name: "ci", Status: "success", FinishedAtUnix: 1_700_000_000}},
@@ -67,6 +67,9 @@ func TestSDLCHandler_ConvertersAndDispatch(t *testing.T) {
 	if d.PullRequest.Number != 4 || d.Reviews[0].SubmittedAt.Unix() != 1_700_000_000 || d.Checks[0].Name != "ci" || d.Attempt != 2 || d.Version != 3 ||
 		d.Base != "develop" || d.Target != "main" || !d.RequiresPullRequest || !d.DeleteAfterMerge {
 		t.Fatalf("delivery: %+v", d)
+	}
+	if d.ReviewRoundBonus != 4 {
+		t.Errorf("review round bonus = %d, want 4", d.ReviewRoundBonus)
 	}
 	// The displaced run has to survive the wire: it is the only thing that tells
 	// a caller not to re-run a run it can still see on the forge.

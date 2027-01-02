@@ -85,7 +85,7 @@ func TestSDLCConverters_RoundTrip(t *testing.T) {
 	}
 	d := sdlcDeliveryFromDomain(&pkgsdlc.Delivery{
 		TaskID: "t", Attempt: 1, Branch: "b", Base: "develop", Target: "main", RequiresPullRequest: true, DeleteAfterMerge: true,
-		HeadSHA: "h", Version: 2,
+		HeadSHA: "h", Version: 2, ReviewRoundBonus: 4,
 		PullRequest: pkgsdlc.DeliveryPullRequest{Number: 4, State: pkgsdlc.PullRequestMerged},
 		Reviews:     []pkgsdlc.ReviewRecord{{Reviewer: "codex", Verdict: pkgsdlc.VerdictApprove, HeadSHA: "h", SubmittedAt: now}},
 		Checks:      []pkgsdlc.CheckRecord{{Name: "ci", Status: pkgsdlc.CheckFailure}},
@@ -97,6 +97,9 @@ func TestSDLCConverters_RoundTrip(t *testing.T) {
 	if d.PullRequest.State != "merged" || d.Reviews[0].Verdict != "approve" || d.Checks[0].Status != "failure" || d.Version != 2 ||
 		d.Base != "develop" || d.Target != "main" || !d.RequiresPullRequest || !d.DeleteAfterMerge {
 		t.Fatalf("delivery: %+v", d)
+	}
+	if d.ReviewRoundBonus != 4 {
+		t.Errorf("review round bonus = %d, want 4", d.ReviewRoundBonus)
 	}
 	// The in-process transport carries the displacement too: an embedded caller
 	// re-running a run it can see on the forge is the same mistake as a remote

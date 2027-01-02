@@ -150,7 +150,7 @@ func TestSDLCConverters_RoundTrip(t *testing.T) {
 	}
 
 	delivery := &sdlc.Delivery{
-		TaskID: "t1", ProjectID: "p1", Attempt: 2, Branch: "b", Base: "main", HeadSHA: "h", WorkDir: "/w", Version: 3,
+		TaskID: "t1", ProjectID: "p1", Attempt: 2, Branch: "b", Base: "main", HeadSHA: "h", WorkDir: "/w", Version: 3, ReviewRoundBonus: 4,
 		PullRequest: sdlc.DeliveryPullRequest{Number: 7, URL: "u", State: sdlc.PullRequestOpen, Title: "T", Base: "main"},
 		Reviews:     []sdlc.ReviewRecord{{Reviewer: "codex", ModelFamily: "openai", Verdict: sdlc.VerdictApprove, HeadSHA: "h", ExternalID: "9", Round: 1, Findings: "ok", SubmittedAt: now}},
 		Checks:      []sdlc.CheckRecord{{Name: "ci", HeadSHA: "h", Status: sdlc.CheckSuccess, ForgeRunID: "1", FinishedAt: now}},
@@ -164,6 +164,9 @@ func TestSDLCConverters_RoundTrip(t *testing.T) {
 	d := deliveryToProto(delivery)
 	if d.PullRequest.Number != 7 || d.Reviews[0].SubmittedAtUnix != now.Unix() || d.Checks[0].Status != "success" || d.Version != 3 || d.Attempt != 2 {
 		t.Fatalf("delivery proto: %+v", d)
+	}
+	if d.ReviewRoundBonus != 4 {
+		t.Errorf("review round bonus = %d, want 4", d.ReviewRoundBonus)
 	}
 	// THE SUPERSEDED RUN CROSSES THE WIRE. REST serialises the domain record
 	// directly, so a gRPC mapper that dropped it would leave two transports

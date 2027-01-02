@@ -1484,8 +1484,11 @@ type Delivery struct {
 	RequiresPullRequest bool                  `protobuf:"varint,15,opt,name=requires_pull_request,json=requiresPullRequest,proto3" json:"requires_pull_request,omitempty"`
 	DeleteAfterMerge    bool                  `protobuf:"varint,16,opt,name=delete_after_merge,json=deleteAfterMerge,proto3" json:"delete_after_merge,omitempty"`
 	SupersededRuns      []*SupersessionRecord `protobuf:"bytes,17,rep,name=superseded_runs,json=supersededRuns,proto3" json:"superseded_runs,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// review_round_bonus is how many review rounds this task has beyond the
+	// project's, granted one at a time from the attention inbox.
+	ReviewRoundBonus int32 `protobuf:"varint,18,opt,name=review_round_bonus,json=reviewRoundBonus,proto3" json:"review_round_bonus,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *Delivery) Reset() {
@@ -1635,6 +1638,13 @@ func (x *Delivery) GetSupersededRuns() []*SupersessionRecord {
 		return x.SupersededRuns
 	}
 	return nil
+}
+
+func (x *Delivery) GetReviewRoundBonus() int32 {
+	if x != nil {
+		return x.ReviewRoundBonus
+	}
+	return 0
 }
 
 type BindProjectRequest struct {
@@ -5502,7 +5512,7 @@ const file_api_proto_sdlc_proto_rawDesc = "" +
 	"\x06status\x18\x05 \x01(\tR\x06status\x12 \n" +
 	"\vdisposition\x18\x06 \x01(\tR\vdisposition\x12\x16\n" +
 	"\x06detail\x18\a \x01(\tR\x06detail\x12(\n" +
-	"\x10observed_at_unix\x18\b \x01(\x03R\x0eobservedAtUnix\"\xa4\x05\n" +
+	"\x10observed_at_unix\x18\b \x01(\x03R\x0eobservedAtUnix\"\xd2\x05\n" +
 	"\bDelivery\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x1d\n" +
 	"\n" +
@@ -5522,7 +5532,8 @@ const file_api_proto_sdlc_proto_rawDesc = "" +
 	"\x06target\x18\x0e \x01(\tR\x06target\x122\n" +
 	"\x15requires_pull_request\x18\x0f \x01(\bR\x13requiresPullRequest\x12,\n" +
 	"\x12delete_after_merge\x18\x10 \x01(\bR\x10deleteAfterMerge\x12M\n" +
-	"\x0fsuperseded_runs\x18\x11 \x03(\v2$.quicbaas.sdlc.v1.SupersessionRecordR\x0esupersededRuns\"\x85\x01\n" +
+	"\x0fsuperseded_runs\x18\x11 \x03(\v2$.quicbaas.sdlc.v1.SupersessionRecordR\x0esupersededRuns\x12,\n" +
+	"\x12review_round_bonus\x18\x12 \x01(\x05R\x10reviewRoundBonus\"\x85\x01\n" +
 	"\x12BindProjectRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12:\n" +
 	"\abinding\x18\x02 \x01(\v2 .quicbaas.sdlc.v1.ProjectBindingR\abinding\x12\x16\n" +

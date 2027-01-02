@@ -563,6 +563,7 @@ func sdlcDeliveryFromDomain(d *pkgsdlc.Delivery) *sdlc.Delivery {
 		TaskID: d.TaskID, ProjectID: d.ProjectID, Attempt: d.Attempt, Branch: d.Branch, Base: d.Base, HeadSHA: d.HeadSHA,
 		Target: d.Target, RequiresPullRequest: d.RequiresPullRequest, DeleteAfterMerge: d.DeleteAfterMerge,
 		WorkDir: d.WorkDir, Version: d.Version, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
+		ReviewRoundBonus: d.ReviewRoundBonus,
 		PullRequest: sdlc.PullRequest{
 			Number: d.PullRequest.Number, URL: d.PullRequest.URL, State: string(d.PullRequest.State),
 			Title: d.PullRequest.Title, Base: d.PullRequest.Base,
