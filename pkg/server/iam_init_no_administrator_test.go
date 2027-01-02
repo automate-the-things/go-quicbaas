@@ -1210,9 +1210,9 @@ func TestFirstBoot_CALessRetryWithoutIssuedCertificateCompletes(t *testing.T) {
 	srv.config.Auth.InsecureDevMode = false
 	srv.xkmsCA = nil
 	c, factors := buildTestIAMComponentsWithFactors(t)
-	lenient, err := iam.NewCertLoginFactorEnroller(lenientOnlyFactorServicer{factors})
+	checked, err := iam.NewCertLoginFactorEnroller(checkedLenientFactorServicer{factors, factors})
 	require.NoError(t, err)
-	c.certLoginFactors = lenient
+	c.certLoginFactors = checked
 	ctx := context.Background()
 
 	var banner adminEnrollmentBanner
@@ -1228,6 +1228,110 @@ func TestFirstBoot_CALessRetryWithoutIssuedCertificateCompletes(t *testing.T) {
 			require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithSystem(ctx), assignments[0].ID))
 		}
 	}
+}
+
+// checkedLenientFactorServicer offers what go-qrdb's UserAuthFactor service
+// does: the lenient List and the fail-closed active-factor check, and no
+// strict enumeration.
+type checkedLenientFactorServicer struct {
+	qrdbsdk.UserAuthFactorServicer
+	qrdbsdk.ActiveFactorChecker
+}
+
+// activeCheckFailingServicer fails only the active-factor check.
+type activeCheckFailingServicer struct {
+	*testutil.MemoryUserAuthFactors
+}
+
+var errActiveCheckUnreadable = errors.New("injected unreadable active-factor check")
+
+func (activeCheckFailingServicer) HasActiveFactor(context.Context, uint64) (bool, error) {
+	return false, errActiveCheckUnreadable
+}
+
+// clearAdminCertBinding empties the SPKI binding of the bootstrap admin.
+func clearAdminCertBinding(t *testing.T, srv *Server, c *iamComponents) {
+	t.Helper()
+	ctx := context.Background()
+	empty := ""
+	_, err := c.identityStore.UpdateUser(ctx, qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID, iam.UpdateUserOptions{SPKICertThumbprint: &empty})
+	require.NoError(t, err)
+	user, err := c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID)
+	require.NoError(t, err)
+	require.Empty(t, user.SPKIThumbprint())
+}
+
+// TestFirstBoot_CALessRetryWithEmptyBindingRefusesActiveFirstBootFactor pins
+// that an admin with no certificate binding is not taken for one that never
+// had a certificate: an active first-boot factor, or a store that cannot say
+// whether there is one, refuses the grant without a CA.
+func TestFirstBoot_CALessRetryWithEmptyBindingRefusesActiveFirstBootFactor(t *testing.T) {
+	srv, c, factors, firstCert := bootOnceAndDropTheGrant(t)
+	ctx := context.Background()
+	clearAdminCertBinding(t, srv, c)
+	requireActiveCertFactor(t, factors, firstCert)
+
+	ca, normal := srv.xkmsCA, c.certLoginFactors
+	srv.xkmsCA = nil
+	for _, tc := range []struct {
+		name  string
+		store qrdbsdk.UserAuthFactorServicer
+		want  error
+	}{
+		{name: "complete store", store: factors},
+		{name: "strict enumeration fails", store: strictListFailingServicer{factors}, want: errStrictListUnreadable},
+		{name: "active-factor check fails", store: activeCheckFailingServicer{factors}, want: errActiveCheckUnreadable},
+		{name: "no active-factor check", store: lenientOnlyFactorServicer{factors}, want: iam.ErrActiveFactorCheckUnavailable},
+	} {
+		enroller, err := iam.NewCertLoginFactorEnroller(tc.store)
+		require.NoError(t, err)
+		c.certLoginFactors = enroller
+		err = srv.firstBootBootstrap(ctx, c)
+		require.ErrorAs(t, err, new(*FirstBootBootstrapError), tc.name)
+		if tc.want == nil {
+			require.ErrorAs(t, err, new(*adminCertRecoveryPendingError), tc.name)
+		} else {
+			require.ErrorIs(t, err, tc.want, tc.name)
+		}
+		assert.Empty(t, activeAdminAssignments(t, c), "%s: nothing may be granted", tc.name)
+		requireActiveCertFactor(t, factors, firstCert)
+	}
+
+	srv.xkmsCA = ca
+	c.certLoginFactors = normal
+	require.NoError(t, srv.firstBootBootstrap(ctx, c), "a boot with the CA completes the recovery")
+	require.Len(t, activeAdminAssignments(t, c), 1)
+	_, err := factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSSPKICredentialKey(firstCert))
+	require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError))
+}
+
+// TestFirstBoot_CALessRetryWithEmptyBindingAcceptsOperatorFactor pins that a
+// certificate the operator supplied is not a first-boot credential: with no
+// binding and no first-boot factor, the re-entry completes without a CA.
+func TestFirstBoot_CALessRetryWithEmptyBindingAcceptsOperatorFactor(t *testing.T) {
+	srv := withTempServer(t)
+	srv.config.Auth.AllowPasswordAuth = false
+	srv.config.Auth.InsecureDevMode = false
+	srv.xkmsCA = nil
+	c, factors := buildTestIAMComponentsWithFactors(t)
+	ctx := context.Background()
+	var banner adminEnrollmentBanner
+	defer captureFirstBootBanner(t, &banner)()
+
+	require.NoError(t, srv.firstBootBootstrap(ctx, c))
+	granted := activeAdminAssignments(t, c)
+	require.Len(t, granted, 1)
+	require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithSystem(ctx), granted[0].ID))
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	cert := selfSigned(t, key, big.NewInt(2993))
+	require.NoError(t, enrollAdminCertLoginFactor(ctx, c, qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID, cert, adminCertBindingSourceBootstrap))
+	clearAdminCertBinding(t, srv, c)
+	requireActiveCertFactor(t, factors, cert)
+
+	require.NoError(t, srv.firstBootBootstrap(ctx, c))
+	assert.Len(t, activeAdminAssignments(t, c), 1)
 }
 
 // TestFirstBootBootstrap_ReEntryResolvesTheAdminByUsernameNotEmail pins that a
