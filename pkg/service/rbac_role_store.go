@@ -265,8 +265,39 @@ func (r *rbacService) DeleteRole(ctx context.Context, req *AuthDeleteRoleRequest
 	}, nil
 }
 
-// ListRoles returns the tenant-scoped roles from the IdentityStore, applying
-// the requested pagination window.
+// roleListPageSize is the page an unlimited list reads at a time. It is the
+// store's default page, so the store does not cut it shorter.
+const roleListPageSize = 100
+
+// listEveryRole reads the tenant's roles from offset on, page by page. The
+// store answers an unset limit with its first page alone. The read ends at a
+// page that is short or brings no new role; a role seen twice, because the
+// roles changed between two reads, is returned once.
+func listEveryRole(ctx context.Context, is *iam.IdentityStore, tenantID string, offset int) ([]*iam.Role, error) {
+	var roles []*iam.Role
+	seen := make(map[string]struct{})
+	for {
+		page, err := is.ListRoles(ctx, tenantID, iam.ListOptions{Limit: roleListPageSize, Offset: offset})
+		if err != nil {
+			return nil, err
+		}
+		known := len(roles)
+		for _, role := range page {
+			if _, ok := seen[role.ID]; ok {
+				continue
+			}
+			seen[role.ID] = struct{}{}
+			roles = append(roles, role)
+		}
+		if len(page) < roleListPageSize || len(roles) == known {
+			return roles, nil
+		}
+		offset += len(page)
+	}
+}
+
+// ListRoles returns the tenant-scoped roles from the IdentityStore. A request
+// with a limit gets that window; one without gets every role from its offset.
 func (r *rbacService) ListRoles(ctx context.Context, req *AuthListRolesRequest) (*AuthListRolesResponse, error) {
 	const op = "service.ListRoles"
 
@@ -275,12 +306,15 @@ func (r *rbacService) ListRoles(ctx context.Context, req *AuthListRolesRequest) 
 		return nil, err
 	}
 
-	opts := iam.ListOptions{
-		Limit:  int(req.Limit),
-		Offset: int(req.Offset),
+	var roles []*iam.Role
+	if req.Limit == 0 {
+		roles, err = listEveryRole(ctx, is, tenantID, int(req.Offset))
+	} else {
+		roles, err = is.ListRoles(ctx, tenantID, iam.ListOptions{
+			Limit:  int(req.Limit),
+			Offset: int(req.Offset),
+		})
 	}
-
-	roles, err := is.ListRoles(ctx, tenantID, opts)
 	if err != nil {
 		return nil, &errors.QBError{
 			Code: errors.ErrInternal,

@@ -170,6 +170,88 @@ func TestRBACHandler_RefusesUnusableReply(t *testing.T) {
 	}
 }
 
+// TestRBACHandler_KeepsExactIntegers sends a nanosecond time no float64 holds
+// through the transport.
+func TestRBACHandler_KeepsExactIntegers(t *testing.T) {
+	const nanos int64 = 1760000000000000001
+	tests := []struct {
+		method string
+		tool   string
+		req    interface{}
+		result map[string]interface{}
+		want   interface{}
+	}{
+		{
+			method: "CreateRole", tool: "qrdb_role_create",
+			req:    &rbac.CreateRoleRequest{RoleName: "ops"},
+			result: map[string]interface{}{"RoleID": "r1", "Timestamp": nanos},
+			want:   &rbac.CreateRoleResponse{RoleID: "r1", Timestamp: nanos},
+		},
+		{
+			method: "ListRoles", tool: "qrdb_role_list",
+			req: &rbac.ListRolesRequest{},
+			result: map[string]interface{}{"TotalCount": 1, "Roles": []interface{}{
+				map[string]interface{}{"RoleID": "r1", "RoleName": "ops", "Permissions": []string{"kv:read"}, "CreatedAt": nanos},
+			}},
+			want: &rbac.ListRolesResponse{TotalCount: 1, Roles: []*rbac.RoleInfo{
+				{RoleID: "r1", RoleName: "ops", Permissions: []string{"kv:read"}, CreatedAt: nanos},
+			}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.method, func(t *testing.T) {
+			tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{wantTool: tt.tool, result: tt.result})
+			defer cleanup()
+			got, err := tr.Request(context.Background(), "quicbaas.RBAC", tt.method, tt.req)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// TestRBACHandler_RefusesWrongTypes sends replies that have every field, one
+// of them with a value of the wrong type.
+func TestRBACHandler_RefusesWrongTypes(t *testing.T) {
+	type object = map[string]interface{}
+	list := func(count interface{}, role object) object {
+		return object{"TotalCount": count, "Roles": []interface{}{role}}
+	}
+	create := func(id, timestamp interface{}) object { return object{"RoleID": id, "Timestamp": timestamp} }
+	role := func(id, permissions, createdAt interface{}) object {
+		return object{"RoleID": id, "RoleName": "ops", "Permissions": permissions, "CreatedAt": createdAt}
+	}
+	tests := []struct {
+		name   string
+		method string
+		tool   string
+		req    interface{}
+		result object
+	}{
+		{"create id is a number", "CreateRole", "qrdb_role_create", &rbac.CreateRoleRequest{RoleName: "ops"}, create(7, 42)},
+		{"create id is a boolean", "CreateRole", "qrdb_role_create", &rbac.CreateRoleRequest{RoleName: "ops"}, create(true, 42)},
+		{"create time is text", "CreateRole", "qrdb_role_create", &rbac.CreateRoleRequest{RoleName: "ops"}, create("r1", "42")},
+		{"create time is a fraction", "CreateRole", "qrdb_role_create", &rbac.CreateRoleRequest{RoleName: "ops"}, create("r1", 42.5)},
+		{"create time is above int64", "CreateRole", "qrdb_role_create", &rbac.CreateRoleRequest{RoleName: "ops"}, create("r1", uint64(1)<<63)},
+		{"list count is a fraction", "ListRoles", "qrdb_role_list", &rbac.ListRolesRequest{}, list(1.5, role("r1", nil, 42))},
+		{"list count is negative", "ListRoles", "qrdb_role_list", &rbac.ListRolesRequest{}, list(-1, role("r1", nil, 42))},
+		{"list id is a number", "ListRoles", "qrdb_role_list", &rbac.ListRolesRequest{}, list(1, role(7, nil, 42))},
+		{"list time is text", "ListRoles", "qrdb_role_list", &rbac.ListRolesRequest{}, list(1, role("r1", nil, "42"))},
+		{"list time is above int64", "ListRoles", "qrdb_role_list", &rbac.ListRolesRequest{}, list(1, role("r1", nil, uint64(1)<<63))},
+		{"list permissions is text", "ListRoles", "qrdb_role_list", &rbac.ListRolesRequest{}, list(1, role("r1", "kv:read", 42))},
+		{"list permission is a number", "ListRoles", "qrdb_role_list", &rbac.ListRolesRequest{}, list(1, role("r1", []interface{}{"kv:read", 7}, 42))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{wantTool: tt.tool, result: tt.result})
+			defer cleanup()
+			got, err := tr.Request(context.Background(), "quicbaas.RBAC", tt.method, tt.req)
+			require.Error(t, err)
+			assert.Nil(t, got)
+			assert.Equal(t, errors.CodeInternal, errors.Code(err))
+		})
+	}
+}
+
 func TestIsMCPRBACService(t *testing.T) {
 	assert.True(t, isMCPRBACService("quicbaas.RBAC"))
 	assert.True(t, isMCPRBACService("RBAC"))
