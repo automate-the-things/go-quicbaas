@@ -548,6 +548,8 @@ func (h *iamHandler) handleRegisterApp(ctx context.Context, client iampb.IAMServ
 	grantTypes, _ := getStringSlice(requestData, "grant_types")
 	responseTypes, _ := getStringSlice(requestData, "response_types")
 	authMethod, _ := getString(requestData, "token_endpoint_auth_method")
+	jwksURI, _ := getString(requestData, "jwks_uri")
+	jwks, _ := getString(requestData, "jwks")
 
 	pbReq := &iampb.RegisterAppRequest{
 		TenantId:                tenantID,
@@ -557,6 +559,8 @@ func (h *iamHandler) handleRegisterApp(ctx context.Context, client iampb.IAMServ
 		GrantTypes:              grantTypes,
 		ResponseTypes:           responseTypes,
 		TokenEndpointAuthMethod: authMethod,
+		JwksUri:                 jwksURI,
+		Jwks:                    jwks,
 	}
 
 	resp, err := client.RegisterApp(ctx, pbReq)
@@ -925,6 +929,8 @@ func convertProtoAppToSDK(a *iampb.Application) *iam.Application {
 		RedirectURIs:   a.RedirectUris,
 		ResourcePrefix: a.ResourcePrefix,
 		ResponseTypes:  a.ResponseTypes,
+		JWKSURI:        a.JwksUri,
+		JWKS:           a.Jwks,
 	}
 	resp.TokenEndpointAuthMethod = iam.ParseTokenEndpointAuthMethod(a.TokenEndpointAuthMethod)
 

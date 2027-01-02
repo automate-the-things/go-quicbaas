@@ -867,6 +867,14 @@ func (r *ToolRegistry) registerAppTools() {
 					"type":        "string",
 					"description": "RFC 7591 client authentication method; omitted registers client_secret_basic",
 				},
+				"jwks_uri": map[string]interface{}{
+					"type":        "string",
+					"description": "https address of the JWK Set with the certificates of a self_signed_tls_client_auth client; never together with jwks",
+				},
+				"jwks": map[string]interface{}{
+					"type":        "string",
+					"description": "JWK Set (JSON) with the certificates of a self_signed_tls_client_auth client, each key with its certificate in x5c",
+				},
 			},
 			"required": []string{"tenant_id", "name", "redirect_uris", "grant_types", "response_types"},
 		},
@@ -925,7 +933,15 @@ func (r *ToolRegistry) registerAppTools() {
 				"token_endpoint_auth_method": map[string]interface{}{"type": "string"},
 				"mtls_cert_thumbprint": map[string]interface{}{
 					"type":        "string",
-					"description": "base64url SHA-256 thumbprint that re-binds the pinned RFC 8705 certificate",
+					"description": "base64url SHA-256 thumbprint that re-binds the pinned RFC 8705 certificate; refused when a jwks or jwks_uri is registered",
+				},
+				"jwks_uri": map[string]interface{}{
+					"type":        "string",
+					"description": "https address that replaces the registered client certificates",
+				},
+				"jwks": map[string]interface{}{
+					"type":        "string",
+					"description": "JWK Set (JSON) that replaces the registered client certificates",
 				},
 				// The application does not store the properties below; an update
 				// that sets any of them is refused as invalid input.
@@ -942,8 +958,6 @@ func (r *ToolRegistry) registerAppTools() {
 				"logo_uri":          map[string]interface{}{"type": "string"},
 				"policy_uri":        map[string]interface{}{"type": "string"},
 				"tos_uri":           map[string]interface{}{"type": "string"},
-				"jwks_uri":          map[string]interface{}{"type": "string"},
-				"jwks":              map[string]interface{}{"type": "string"},
 				"access_token_ttl":  map[string]interface{}{"type": "integer", "description": "Nanoseconds"},
 				"refresh_token_ttl": map[string]interface{}{"type": "integer", "description": "Nanoseconds"},
 				"id_token_ttl":      map[string]interface{}{"type": "integer", "description": "Nanoseconds"},
@@ -2790,6 +2804,8 @@ func (r *ToolRegistry) executeIAMAppRegister(ctx context.Context, args map[strin
 		Name:                    getString(args, "name"),
 		ResourcePrefix:          getString(args, "resource_prefix"),
 		TokenEndpointAuthMethod: getString(args, "token_endpoint_auth_method"),
+		JWKSURI:                 getString(args, "jwks_uri"),
+		JWKS:                    getString(args, "jwks"),
 	}
 
 	if urisRaw, ok := args["redirect_uris"].([]interface{}); ok {
