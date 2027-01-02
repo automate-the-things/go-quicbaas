@@ -19,10 +19,11 @@ import (
 	"context"
 	"testing"
 
-	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 )
 
 // recordingCAService is a go-xkms CAService that records the request each
