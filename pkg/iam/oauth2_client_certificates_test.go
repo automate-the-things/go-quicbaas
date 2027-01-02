@@ -100,7 +100,7 @@ func selfSignedOptions(jwks, jwksURI string) RegisterAppOptions {
 func registerSelfSigned(t *testing.T, jwks, jwksURI string) (*AppManager, AppStorage, *Application) {
 	t.Helper()
 	storage := NewMemoryStorage()
-	mgr := NewAppManager(storage, nil)
+	mgr := NewAppManager(storage, nil, withAppAdminGrants())
 	app, err := mgr.RegisterApp(context.Background(), "tenant-1", selfSignedOptions(jwks, jwksURI))
 	if err != nil {
 		t.Fatalf("RegisterApp: %v", err)
@@ -298,9 +298,9 @@ func TestSelfSignedAuth_ExpiredCertificateRefused(t *testing.T) {
 // certificate, and that registering a set ends the pin in the same write.
 func TestSelfSignedAuth_StoredThumbprintKeepsWorking(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := grantorContext("app-admin")
 	storage := NewMemoryStorage()
-	mgr := NewAppManager(storage, nil)
+	mgr := NewAppManager(storage, nil, withAppAdminGrants())
 	pinned, next := validClientCert(t, "pinned"), validClientCert(t, "next")
 	if err := storage.CreateApp(ctx, &Application{ClientID: "legacy", TenantID: "tenant-1", Name: "legacy",
 		TokenEndpointAuthMethod: AuthMethodSelfSignedTLSClientAuth, MTLSCertThumbprint: CertThumbprintS256(pinned)}); err != nil {
@@ -333,7 +333,7 @@ func TestSelfSignedAuth_StoredThumbprintKeepsWorking(t *testing.T) {
 // replaces the address.
 func TestUpdateApp_JWKSReplaced(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := grantorContext("app-admin")
 	oldCert, newCert := validClientCert(t, "old"), validClientCert(t, "new")
 	mgr, storage, app := registerSelfSigned(t, jwksOf(t, oldCert), "")
 	auth := NewSelfSignedClientAuth(storage)
@@ -367,7 +367,7 @@ func TestUpdateApp_JWKSReplaced(t *testing.T) {
 // registration and that a refused one leaves the stored set as it was.
 func TestUpdateApp_JWKSRefused(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := grantorContext("app-admin")
 	cert := validClientCert(t, "client")
 	jwks := jwksOf(t, cert)
 	mgr, storage, app := registerSelfSigned(t, jwks, "")
@@ -408,7 +408,7 @@ func TestUpdateApp_JWKSRefused(t *testing.T) {
 // jwks_uri and sends a pin in the same call is refused; the address stays.
 func TestUpdateApp_PinRefusedAsTheURIGoes(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := grantorContext("app-admin")
 	mgr, storage, app := registerSelfSigned(t, "", testJWKSURI)
 	empty, pin := "", CertThumbprintS256(validClientCert(t, "client"))
 	_, err := mgr.UpdateAppInTenant(ctx, "tenant-1", app.ClientID, UpdateAppOptions{JWKSURI: &empty, MTLSCertThumbprint: &pin})
@@ -430,7 +430,7 @@ func TestUpdateApp_AnotherMethodDropsTheSet(t *testing.T) {
 	t.Parallel()
 	mgr, _, app := registerSelfSigned(t, jwksOf(t, validClientCert(t, "client")), "")
 	basic := AuthMethodClientSecretBasic
-	updated, err := mgr.UpdateAppInTenant(context.Background(), "tenant-1", app.ClientID, UpdateAppOptions{TokenEndpointAuthMethod: &basic})
+	updated, err := mgr.UpdateAppInTenant(grantorContext("app-admin"), "tenant-1", app.ClientID, UpdateAppOptions{TokenEndpointAuthMethod: &basic})
 	if err != nil {
 		t.Fatalf("UpdateAppInTenant: %v", err)
 	}
@@ -493,7 +493,7 @@ func TestUpdateApp_JWKSChangeIsAudited(t *testing.T) {
 	t.Parallel()
 	ctx := grantorContext("app-admin")
 	log := &recordingAuditLogger{}
-	mgr := NewAppManager(NewMemoryStorage(), nil, WithAppAuditLogger(log))
+	mgr := NewAppManager(NewMemoryStorage(), nil, WithAppAuditLogger(log), withAppAdminGrants())
 	oldCert, newCert := validClientCert(t, "old"), validClientCert(t, "new")
 
 	requireEvent := func(action, clientID, field string, thumbprints []string) {
@@ -575,7 +575,7 @@ func TestUpdateApp_AuditSinkFailureRefusesRotation(t *testing.T) {
 	ctx := grantorContext("app-admin")
 	log := &recordingAuditLogger{}
 	storage := NewMemoryStorage()
-	mgr := NewAppManager(storage, nil, WithAppAuditLogger(log))
+	mgr := NewAppManager(storage, nil, WithAppAuditLogger(log), withAppAdminGrants())
 	oldCert, newCert := validClientCert(t, "old"), validClientCert(t, "new")
 	app, err := mgr.RegisterApp(ctx, "tenant-1", selfSignedOptions(jwksOf(t, oldCert), ""))
 	if err != nil {

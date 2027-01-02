@@ -402,7 +402,7 @@ func TestUpdateAppInTenant_UnstoredFieldsRefused(t *testing.T) {
 		t.Run(field, func(t *testing.T) {
 			name := "renamed"
 			opts.Name = &name
-			_, err := mgr.UpdateAppInTenant(context.Background(), "tenant-1", app.ClientID, opts)
+			_, err := mgr.UpdateAppInTenant(grantorContext("app-admin"), "tenant-1", app.ClientID, opts)
 			var notStored *AppFieldNotStoredError
 			if !errors.As(err, &notStored) || !slices.Equal(notStored.Fields, []string{field}) {
 				t.Fatalf("err = %v, want AppFieldNotStoredError{%s}", err, field)
