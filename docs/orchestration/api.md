@@ -276,7 +276,7 @@ they contain a colon.
 | Close a session | `DELETE …/sessions/{sessionID}` | `CloseSession` | `…close` | `CloseSession` | `close` |
 | Move a session to another account | `POST …/sessions/{sessionID}/rotate-account` | `RotateSessionAccount` | `…rotate_account` | `RotateSessionAccount` | `spawn` |
 | Follow a session's events | `GET …/sessions/{sessionID}/events` (server-sent events) | `SubscribeSessionEvents` (stream) | `MISSING` | `SubscribeSessionEvents` | `status` |
-| Page a session's events | `MISSING` | `MISSING` | `…session_history` | `GetSessionHistory` | `status` |
+| Page a session's events | `GET …/sessions/{sessionID}/events` with `Accept: application/json` and the query `follow=false`, `from`, `limit` | `SubscribeSessionEvents` with `follow=false`; the client applies the limit | `…session_history` | `GetSessionHistory` | `status` |
 | Read a session's conversation | `GET …/sessions/{sessionID}/history` | `GetSessionConversation` | `…session_conversation` | `GetSessionConversation` | `status` |
 | Start a job | `POST …/jobs` | `StartJob` | `…start_job` | `StartJob` | `job_start` |
 | List jobs | `GET …/jobs` | `ListJobs` | `…list_jobs` | `ListJobs` | `status` (REST), `job_list` |
