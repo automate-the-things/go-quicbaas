@@ -150,10 +150,10 @@ func (c *LRUCache) Remove(key string) bool {
 	return true
 }
 
-// RemoveIfExpired removes the entry of key if it has expired and reports
+// removeIfExpired removes the entry of key if it has expired and reports
 // whether it did. The check and the removal happen under one lock, so a value
 // stored in the meantime is never removed. The order of use does not change.
-func (c *LRUCache) RemoveIfExpired(key string) bool {
+func (c *LRUCache) removeIfExpired(key string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 

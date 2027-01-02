@@ -203,7 +203,7 @@ func (cm *CacheManager) Get(ctx context.Context, key string) ([]byte, error) {
 			return entry.Value, nil
 		}
 		// Remove the entry unless a new value replaced it in the meantime
-		if cm.l1Cache.RemoveIfExpired(key) {
+		if cm.l1Cache.removeIfExpired(key) {
 			cm.incrementMetric("l1_expired")
 		}
 	}
@@ -568,7 +568,7 @@ func (cm *CacheManager) performCleanup() {
 	keys := cm.l1Cache.Keys()
 
 	for _, key := range keys {
-		if cm.l1Cache.RemoveIfExpired(key) {
+		if cm.l1Cache.removeIfExpired(key) {
 			expiredCount++
 		}
 	}
