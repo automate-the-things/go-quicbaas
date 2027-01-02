@@ -41,6 +41,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -71,6 +72,9 @@ const (
 	rotationPeerBoot = 90 * time.Second
 
 	rotationPeerNodes = 3
+
+	// rotationPeerShard is the raft shard that holds the key-value store.
+	rotationPeerShard = 1
 )
 
 // rotationPeerSpec is what one node process needs to join the cluster.
@@ -85,6 +89,7 @@ type rotationPeerSpec struct {
 	KeyFile    string
 	Dedicated  bool // dedicatedRotationTenant signs with its own key
 	Sealed     bool // the node runs as a secured cluster's nodes do: see bootSealedRotationNode
+	Gated      bool // the node has joined the cluster and waits for a "boot" request before it opens a key store
 }
 
 // rotationPeerRequest is one line a test sends to a node process.
@@ -105,6 +110,11 @@ type rotationPeerReply struct {
 	Token string
 	Err   string
 
+	// Of the "ready" request: whether this node made version 1 of the
+	// platform key, and the raft replica that leads the shard of the store.
+	Created bool
+	Leader  uint64
+
 	// Of the "versions" request: the platform key's version record as this
 	// node reads it, what this node's backend loads for each version the
 	// record names, and a digest of each stored value this node reads.
@@ -124,6 +134,8 @@ type rotationPeerVersion struct {
 // rotationPeerNode is one node's signing key state inside its own process,
 // built by the functions the server calls at start.
 type rotationPeerNode struct {
+	created  bool // no version of the platform key was stored when this node built its manager
+	leader   func(context.Context) (uint64, error)
 	kv       xkmssdk.StorageBackend
 	tenants  *iam.TenantSigningKeyResolver
 	provider *iam.OIDCProvider
@@ -144,7 +156,7 @@ func (spec *rotationPeerSpec) joinRaft(cfg *config.Config) {
 
 // bootOpenRotationNode starts a node without a seal, over memory storage and
 // an in-memory default key backend.
-func bootOpenRotationNode(t *testing.T, spec *rotationPeerSpec) *Server {
+func bootOpenRotationNode(t *testing.T, spec *rotationPeerSpec, joined func()) *Server {
 	t.Helper()
 	s := newTestServer(t)
 	s.config = clusterTestConfig()
@@ -153,6 +165,7 @@ func bootOpenRotationNode(t *testing.T, spec *rotationPeerSpec) *Server {
 	require.NoError(t, s.initClusteredQRDBNode())
 	node := s.getQRDBNode()
 	t.Cleanup(func() { _ = node.Close() })
+	joined()
 	s.qrdbClient = newNodeBackedShardedClient(node)
 
 	keyVersions, err := s.keyVersionStore()
@@ -166,7 +179,7 @@ func bootOpenRotationNode(t *testing.T, spec *rotationPeerSpec) *Server {
 // the server starts them. The node starts sealed and its own barrier is then
 // initialized, as an operator does on each node, so the nodes share the
 // passphrase and nothing else of their seals, key stores or directories.
-func bootSealedRotationNode(t *testing.T, spec *rotationPeerSpec) *Server {
+func bootSealedRotationNode(t *testing.T, spec *rotationPeerSpec, joined func()) *Server {
 	t.Helper()
 	cfg := config.Default()
 	cfg.Server.Mode = config.ServerModeCluster
@@ -198,19 +211,27 @@ func bootSealedRotationNode(t *testing.T, spec *rotationPeerSpec) *Server {
 	require.NoError(t, node.Services().Barrier.BarrierInitialize(ctx, []byte("rotation-cluster-passphrase")))
 	require.NoError(t, node.Unseal(ctx, qrdbsdk.Credentials{}))
 	require.False(t, node.IsSealed())
+	joined()
 	s.qrdbClient = newNodeBackedShardedClient(node)
 	require.NoError(t, s.startKMS())
 	require.NoError(t, s.startSecrets())
 	return s
 }
 
-func bootRotationPeerNode(t *testing.T, spec *rotationPeerSpec) *rotationPeerNode {
+// bootRotationPeerNode builds the node. It calls joined once the node is a
+// member of the cluster and has not opened a key store yet.
+func bootRotationPeerNode(t *testing.T, spec *rotationPeerSpec, joined func()) *rotationPeerNode {
 	t.Helper()
 	boot := bootOpenRotationNode
 	if spec.Sealed {
 		boot = bootSealedRotationNode
 	}
-	s := boot(t, spec)
+	s := boot(t, spec, joined)
+	client := s.getQRDBNode().Client()
+	kv := xkmssdk.NewQRDBStorageBackend(client.KV())
+	// The version record appears with the first rotation, the key with version 1.
+	stored, err := kv.List(systemCtx(), oidcSigningKeysPrefix)
+	require.NoError(t, err)
 
 	storeType, err := s.oidcSigningStoreType()
 	require.NoError(t, err)
@@ -236,7 +257,15 @@ func bootRotationPeerNode(t *testing.T, spec *rotationPeerSpec) *rotationPeerNod
 	})
 	require.NoError(t, err)
 	return &rotationPeerNode{
-		kv:       xkmssdk.NewQRDBStorageBackend(s.getQRDBNode().Client().KV()),
+		created: len(stored) == 0,
+		leader: func(ctx context.Context) (uint64, error) {
+			state, err := client.Admin().GetShardState(ctx, rotationPeerShard)
+			if err != nil {
+				return 0, err
+			}
+			return state.LeaderID, nil
+		},
+		kv:       kv,
 		tenants:  tenants,
 		provider: provider,
 	}
@@ -262,7 +291,10 @@ func (n *rotationPeerNode) serve(req *rotationPeerRequest) *rotationPeerReply {
 func (n *rotationPeerNode) do(ctx context.Context, req *rotationPeerRequest, reply *rotationPeerReply) error {
 	switch req.Op {
 	case "ready":
-		return nil
+		var err error
+		reply.Created = n.created
+		reply.Leader, err = n.leader(ctx)
+		return err
 	case "kids":
 		for _, key := range n.provider.GetJWKS().Keys {
 			reply.KIDs = append(reply.KIDs, key.KeyID)
@@ -373,14 +405,22 @@ func runRotationPeer(t *testing.T, raw string) {
 	var spec rotationPeerSpec
 	require.NoError(t, json.Unmarshal([]byte(raw), &spec))
 	out := os.NewFile(3, "replies")
-	node := bootRotationPeerNode(t, &spec)
-
 	var (
 		mu sync.Mutex
 		wg sync.WaitGroup
 	)
 	replies := json.NewEncoder(out)
 	requests := json.NewDecoder(os.Stdin)
+	node := bootRotationPeerNode(t, &spec, func() {
+		if !spec.Gated {
+			return
+		}
+		req := new(rotationPeerRequest)
+		require.NoError(t, requests.Decode(req))
+		require.Equal(t, "boot", req.Op)
+		require.NoError(t, replies.Encode(&rotationPeerReply{ID: req.ID}))
+	})
+
 	for {
 		req := new(rotationPeerRequest)
 		if err := requests.Decode(req); err != nil {
@@ -402,6 +442,8 @@ func runRotationPeer(t *testing.T, raw string) {
 // rotationPeer is the test's handle on one node process.
 type rotationPeer struct {
 	name  string
+	id    uint64 // its raft replica
+	proc  *os.Process
 	stdin io.WriteCloser
 	log   string // the path of the process's output
 
@@ -539,6 +581,79 @@ func (c *rotationCluster) start(t *testing.T, indexes ...int) []*rotationPeer {
 	return peers
 }
 
+// startFirst starts every node and lets the node at index first build its
+// signing key manager before another one opens its key store. It requires that
+// this node, and no other, made version 1 of the key.
+func (c *rotationCluster) startFirst(t *testing.T, first int) []*rotationPeer {
+	t.Helper()
+	nodes := make([]*rotationPeer, len(c.specs))
+	for i, spec := range c.specs {
+		spec.Gated = true
+		nodes[i] = c.launch(t, spec)
+	}
+	boot := func(peers ...*rotationPeer) {
+		for _, peer := range peers {
+			_, err := peer.call(&rotationPeerRequest{Op: "boot"}, rotationPeerBoot)
+			require.NoError(t, err)
+		}
+		for _, peer := range peers {
+			ready, err := peer.call(&rotationPeerRequest{Op: "ready"}, rotationPeerBoot)
+			require.NoError(t, err)
+			require.Equal(t, peer == nodes[first], ready.Created, "%s: made version 1 of the key", peer.name)
+		}
+	}
+	boot(nodes[first])
+	boot(slices.Delete(slices.Clone(nodes), first, first+1)...)
+	return nodes
+}
+
+// requireLeader makes one of wanted lead the store's raft shard: it suspends
+// the process of any other leader until the rest of the nodes elect a new one.
+func requireLeader(t *testing.T, nodes []*rotationPeer, wanted ...*rotationPeer) {
+	t.Helper()
+	deadline := time.Now().Add(rotationPeerBoot)
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	// leader is the one every node of peers names, or nil.
+	leader := func(peers ...*rotationPeer) *rotationPeer {
+		var id uint64
+		for i, peer := range peers {
+			ready, err := peer.call(&rotationPeerRequest{Op: "ready"}, 10*time.Second)
+			require.NoError(t, err)
+			if i > 0 && ready.Leader != id {
+				return nil
+			}
+			id = ready.Leader
+		}
+		for _, node := range nodes {
+			if node.id == id {
+				return node
+			}
+		}
+		return nil
+	}
+	for {
+		require.True(t, time.Now().Before(deadline), "no wanted node leads the shard")
+		current := leader(nodes...)
+		if current == nil {
+			<-ticker.C
+			continue
+		}
+		if slices.Contains(wanted, current) {
+			return
+		}
+		require.NoError(t, current.proc.Signal(syscall.SIGSTOP))
+		others := slices.DeleteFunc(slices.Clone(nodes), func(n *rotationPeer) bool { return n == current })
+		for time.Now().Before(deadline) {
+			if next := leader(others...); next != nil && next != current {
+				break
+			}
+			<-ticker.C
+		}
+		require.NoError(t, current.proc.Signal(syscall.SIGCONT))
+	}
+}
+
 func (c *rotationCluster) launch(t *testing.T, spec *rotationPeerSpec) *rotationPeer {
 	t.Helper()
 	raw, err := json.Marshal(spec)
@@ -560,6 +675,8 @@ func (c *rotationCluster) launch(t *testing.T, spec *rotationPeerSpec) *rotation
 
 	peer := &rotationPeer{
 		name:    fmt.Sprintf("node %d", spec.NodeID),
+		id:      spec.NodeID,
+		proc:    cmd.Process,
 		stdin:   stdin,
 		log:     logPath,
 		waiting: make(map[int]chan *rotationPeerReply),
@@ -807,6 +924,44 @@ func TestOIDCRotation_EverySealedPeerTakesTheRotatedKey(t *testing.T) {
 		tok := rotateOn(t, node, &rotationPeerRequest{})
 		requirePeersTake(t, tok, peers...)
 		requireSameVersions(t, tok.KID, nodes...)
+	}
+}
+
+// TestOIDCRotation_EveryBootOrder lets each node in turn make version 1 of the
+// key and always rotates on node 1, with the raft leader on the node that made
+// version 1 and on another one. Which node was first decides neither whether
+// the others take the rotated key nor what they read.
+func TestOIDCRotation_EveryBootOrder(t *testing.T) {
+	if raw := os.Getenv(rotationPeerEnv); raw != "" {
+		runRotationPeer(t, raw)
+		return
+	}
+	for first := range rotationPeerNodes {
+		for _, leads := range []bool{true, false} {
+			t.Run(fmt.Sprintf("node %d first, leads %t", first+1, leads), func(t *testing.T) {
+				cluster := newRotationCluster(t, "TestOIDCRotation_EveryBootOrder")
+				for _, spec := range cluster.specs {
+					spec.Sealed = true
+				}
+				nodes := cluster.startFirst(t, first)
+				before, err := nodes[first].call(&rotationPeerRequest{Op: "mint"}, 10*time.Second)
+				require.NoError(t, err)
+				requirePeersTake(t, before, nodes...)
+
+				leaders := []*rotationPeer{nodes[first]}
+				if !leads {
+					leaders = slices.Delete(slices.Clone(nodes), first, first+1)
+				}
+				requireLeader(t, nodes, leaders...)
+
+				// The second rotation finds peers that took the first one.
+				for range 2 {
+					tok := rotateOn(t, nodes[0], &rotationPeerRequest{})
+					requirePeersTake(t, tok, nodes[1:]...)
+					requireSameVersions(t, tok.KID, nodes...)
+				}
+			})
+		}
 	}
 }
 
