@@ -174,6 +174,26 @@ run "no_cluster_input_renders_no_raft_block" {
   }
 }
 
+run "member_of_one" {
+  command = plan
+
+  variables {
+    node_id       = 1
+    deployment_id = 42
+    members       = { "1" = "node-1:63001" }
+  }
+
+  assert {
+    condition     = length(output.raft_ports) == 0
+    error_message = "A cluster of one member has no Raft listener, but raft_ports names a port."
+  }
+
+  assert {
+    condition     = strcontains(output.config_yaml, "  join: false\n") && !strcontains(output.config_yaml, "member_identities") && !strcontains(output.config_yaml, "tls_cert_file")
+    error_message = "A member without identities or Raft files does not render as given."
+  }
+}
+
 run "joining_member" {
   command = plan
 

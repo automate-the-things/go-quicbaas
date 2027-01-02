@@ -83,8 +83,8 @@ output "ports" {
 }
 
 output "raft_ports" {
-  description = "Port the Raft transport of a cluster member listens on (QUIC, UDP), the port of its entry in members; empty for a standalone node. Every other member must reach it."
-  value = local.cluster ? [
+  description = "Port the Raft transport of a cluster member listens on (QUIC, UDP), the port of its entry in members; empty unless members holds more than one entry, because a node without other members has no Raft listener. Every other member must reach it."
+  value = length(var.members) > 1 ? [
     { name = "raft", port = tonumber(regex(":([0-9]+)$", local.raft_address)[0]), protocol = "udp" },
   ] : []
 }
