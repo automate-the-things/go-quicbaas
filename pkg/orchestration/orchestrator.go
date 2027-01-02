@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // agentServiceImpl implements the AgentService interface.
@@ -81,6 +82,7 @@ type agentServiceImpl struct {
 	projectStore     ProjectStore                       // optional: durable project records for managed workspaces
 	mountPolicy      *MountPolicy                       // optional: bind-mount policy; nil denies every host mount
 	workspaces       WorkspaceProvisioner               // optional: provisions named workspaces for in-process spawns; nil refuses them
+	forgeCredentials ForgeCredentialSource              // optional: the forge credential of a replacement workspace; nil refuses to resume one that needs it
 
 	// accountStore is the pooled provider account metadata store. Optional:
 	// without it rotation still selects a replacement, but the limit hold on
@@ -505,6 +507,11 @@ type sessionRecord struct {
 	// ownership would have nothing left to retry with and a durable record
 	// falsely saying closed. Nil while no conclusion is in flight.
 	conclusion atomic.Pointer[sessionConclusion]
+
+	// teardown is what the durable record of a persistent session on a fleet
+	// node said when its teardown began. The write that closes the record is
+	// refused once the record says something else. Nil for any other session.
+	teardown atomic.Pointer[nodeTeardown]
 
 	// logMu serializes the session's log transition — read metadata, close it,
 	// append the ending — among conclusion callers.
@@ -1811,6 +1818,9 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 	// newDurableSessionRecord.
 	durable := newDurableSessionRecord(
 		req, storageTenant, workDir, model, effectiveMode, effectiveTrust, sessionHost, backendLocal)
+	if fromRemote {
+		durable.recordWorkspace(req.Workspace)
+	}
 
 	if effectiveMode == SandboxModeRequired && !backendHandlesContainers && s.containerRuntime != nil && s.containerRuntime.IsAvailable() {
 		containerID, spawnErr := s.spawnSandboxedSession(
@@ -1946,6 +1956,7 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 		}
 		workDir = session.WorkDir
 		durable.WorkDir = session.WorkDir
+		durable.Workspace.Pin = workspacePlacement(req.Workspace, req.Backend, sessionHost, workDir)
 	}
 
 	// Track the session in memory for fast lookup.
@@ -2481,6 +2492,12 @@ func (s *agentServiceImpl) planPromptTurn(ctx context.Context, req *PromptSessio
 		}
 	}
 
+	if req.SessionID != "" {
+		if err := s.attachPromptedSession(ctx, req.SessionID); err != nil {
+			return nil, err
+		}
+	}
+
 	// The session's own record, read ONCE: both the backend and the model fall
 	// back to what the session was spawned with, and loading it twice invited
 	// the two to disagree — which is exactly what happened, because only the
@@ -2499,6 +2516,15 @@ func (s *agentServiceImpl) planPromptTurn(ctx context.Context, req *PromptSessio
 	backendName := req.Backend
 	if backendName == "" && spawned != nil {
 		backendName = spawned.Backend
+	}
+	// A persistent session is one process on the backend it was spawned on. A
+	// turn sent to another backend would not find it, and a resume there would
+	// replay the conversation into a different agent.
+	if spawned != nil && spawned.Persistent && backendName != spawned.Backend {
+		return nil, &InputValidationError{
+			Field:   "backend",
+			Message: "session " + req.SessionID + " runs on backend " + spawned.Backend + ", not " + backendName,
+		}
 	}
 	if backendName == "" {
 		return nil, &AgentServiceError{
@@ -2643,6 +2669,24 @@ func (p *promptTurnPlan) appendPromptSubmitted(s *agentServiceImpl) {
 	})
 }
 
+// sessionLogEnd is the sequence of the last event in the log of the session a
+// turn is sent to on a fleet node. The node pushes the turn's events to the
+// log of its own tenant, whoever the caller is, and an event numbered at or
+// below its end is taken for one the log already holds. Zero for a local
+// backend, which appends through this service.
+func (s *agentServiceImpl) sessionLogEnd(ctx context.Context, plan *promptTurnPlan) uint64 {
+	remote, ok := plan.backend.(*RemoteACPBackend)
+	if !ok || s.sessionLog == nil || plan.request.SessionID == "" {
+		return 0
+	}
+	end, err := s.sessionLog.LatestSequence(ctx, remote.registration.TenantID, plan.request.SessionID)
+	if err != nil {
+		s.logger.Warnf("orchestration: session %s: the end of its log could not be read: %v", plan.request.SessionID, err)
+		return 0
+	}
+	return end
+}
+
 // runPromptTurn dispatches the planned turn to the backend and records the
 // agent's output on the session log. It is shared by the synchronous and
 // asynchronous entry points so both produce an identical transcript.
@@ -2759,6 +2803,7 @@ func (s *agentServiceImpl) runPromptTurn(ctx context.Context, plan *promptTurnPl
 	// The record says ACTIVE only while the turn runs: the idle sweep spares
 	// an active session and nothing else (session_reconcile.go joblessIdle).
 	s.markSessionTurn(ctx, plan.request.SessionID, true)
+	plan.request.LogEnd = s.sessionLogEnd(ctx, plan)
 	resp, err := plan.backend.Prompt(ctx, plan.request)
 	// A backend retired while the turn waited (its node re-enrolled or its
 	// trust changed) admits no RPC; the turn is sent on the backend the
@@ -2796,9 +2841,10 @@ func (s *agentServiceImpl) runPromptTurn(ctx context.Context, plan *promptTurnPl
 
 	// Append assistant output as a single aggregate AssistantChunk — but only
 	// when the backend streamed no chunks of its own during the turn. A
-	// streaming backend already put the answer on the log piece by piece;
-	// appending the aggregate too would show it twice.
-	if s.sessionLog != nil && sessionID != "" && streamedChunks.Load() == 0 {
+	// streaming backend already put the answer on the log piece by piece, and
+	// so did a fleet node that forwarded it; appending the aggregate too would
+	// show it twice.
+	if s.sessionLog != nil && sessionID != "" && streamedChunks.Load() == 0 && !resp.TextForwarded {
 		for _, block := range resp.Content {
 			if block.Type != "text" || block.Text == "" {
 				continue
@@ -2938,6 +2984,12 @@ func (s *agentServiceImpl) PromptSessionAsync(ctx context.Context, req *PromptSe
 			Sentinel: ErrSessionLogRequired,
 			Message:  "an asynchronous turn publishes its output to the session event log",
 		}
+	}
+
+	// The caller hears of a node restart here or not at all: an accepted turn
+	// reports to the session's log.
+	if err := s.admitNodeTurn(plan.ctx, plan); err != nil {
+		return nil, err
 	}
 
 	// The turn's identity comes from the plan, not from a second mint here:
@@ -3264,9 +3316,13 @@ func (s *agentServiceImpl) CloseSession(ctx context.Context, req *CloseSessionRe
 		// (session_conclusion.go), so the store is what says whether this
 		// session ever existed and how it ended. A closed record means the
 		// operator's request is already satisfied.
+		// A store that did not answer said nothing about the session.
 		record, storeErr := s.store.GetSession(ctx, storageTenant, req.SessionID)
-		if storeErr != nil {
+		if errors.Is(storeErr, ErrAgentStoreNotFound) {
 			return nil, err
+		}
+		if storeErr != nil {
+			return nil, storeErr
 		}
 		if record.Status == SessionStateClosed {
 			// Satisfied only once the log agrees: a closed record over a log
@@ -3282,6 +3338,21 @@ func (s *agentServiceImpl) CloseSession(ctx context.Context, req *CloseSessionRe
 				SessionID: req.SessionID,
 				Timestamp: time.Now().UnixNano(),
 			}, nil
+		}
+
+		// A session on a fleet node may have been spawned or resumed by
+		// another cluster member. Its process is ended like any other, so the
+		// close goes on below, against the node. A node that cannot be
+		// addressed may still run it, so the caller is told and can close
+		// again, unless the node has left the fleet.
+		attached, attachErr := s.attachNodeSession(ctx, record)
+		if attached {
+			return s.CloseSession(ctx, req)
+		}
+		if attachErr != nil {
+			if _, gone := s.remoteSessionGone(ctx, record); !gone {
+				return nil, attachErr
+			}
 		}
 
 		// A STALE RECORD IS CLOSEABLE, AND THIS IS THE VERB THAT CLOSES IT.
@@ -3867,6 +3938,9 @@ func (s *agentServiceImpl) CreateTask(ctx context.Context, req *CreateTaskReques
 
 	if req.TenantID == "" {
 		return nil, &AgentServiceError{Sentinel: ErrTenantIDRequired}
+	}
+	if err := authorizeCallerTarget(ctx, "orchestration.CreateTask", req.TenantID); err != nil {
+		return nil, err
 	}
 	if req.Subject == "" {
 		return nil, &AgentServiceError{Sentinel: ErrTaskSubjectRequired}
@@ -4816,11 +4890,20 @@ func (s *agentServiceImpl) CompleteTask(ctx context.Context, tenantID, taskID st
 // publishEvent publishes an orchestration event to both the messaging service
 // and the channel server when configured. Errors are logged but do not
 // propagate to the caller since event publishing is best-effort.
+//
+// An event raised under an authenticated tenant is published for that tenant
+// only. One raised by a background loop, whose context binds no caller, is
+// published in the tenant it speaks about.
 func (s *agentServiceImpl) publishEvent(ctx context.Context, tenantID, eventType string, metadata map[string]string) {
 	if metadata == nil {
 		metadata = make(map[string]string)
 	}
 	metadata["type"] = eventType
+
+	if err := authorizeCallerTarget(ctx, "orchestration.publishEvent", tenantID); err != nil {
+		s.logger.Warnf("event %s not published: %s", eventType, err.Error())
+		return
+	}
 
 	// Publish to messaging service
 	if s.messaging != nil {
@@ -4837,11 +4920,16 @@ func (s *agentServiceImpl) publishEvent(ctx context.Context, tenantID, eventType
 		if marshalErr != nil {
 			s.logger.Warnf("failed to marshal event: %s", marshalErr.Error())
 		} else {
+			// The event is published in the tenant it speaks about: a
+			// channel belongs to one tenant, and only that tenant's
+			// subscribers receive it.
 			channel := "orchestrator:events"
+			publishCtx := ctx
 			if tenantID != "" {
 				channel = "orchestrator:events:" + tenantID
+				publishCtx = tenantctx.WithTenant(ctx, tenantID)
 			}
-			if pubErr := s.messaging.Publish(ctx, channel, payload); pubErr != nil {
+			if pubErr := s.messaging.Publish(publishCtx, channel, payload); pubErr != nil {
 				s.logger.Warnf("failed to publish event: %s", pubErr.Error())
 			}
 		}
