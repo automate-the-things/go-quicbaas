@@ -18,12 +18,14 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/storage"
 	"github.com/jeremyhahn/go-quicbaas/pkg/storage/file"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -221,6 +223,41 @@ func TestDedup_KeyedByTenant(t *testing.T) {
 	assert.Zero(t, statsB.TotalDuplicates)
 }
 
+// TestGetDedupStats_OtherTenantNotFound pins that the statistics of a channel
+// the caller does not have answer as GetChannel does, with deduplication on and
+// off.
+func TestGetDedupStats_OtherTenantNotFound(t *testing.T) {
+	services := map[string]func() *PushService{
+		"deduplication off": func() *PushService { return NewPushService(newServiceTestLogger(t), nil) },
+		"deduplication on": func() *PushService {
+			return NewPushService(newServiceTestLogger(t), newMockStorage(), WithDedup(true))
+		},
+	}
+	for name, newService := range services {
+		t.Run(name, func(t *testing.T) {
+			ps := newService()
+			require.NoError(t, ps.Start(context.Background()))
+			t.Cleanup(func() { assert.NoError(t, ps.Stop(context.Background())) })
+			ctxA, ctxB := tenantTestContext(testTenantA), tenantTestContext(testTenantB)
+			_, err := ps.CreateChannel(ctxA, "orders")
+			require.NoError(t, err)
+
+			stats, err := ps.GetDedupStats(ctxA, "orders")
+			require.NoError(t, err)
+			assert.Equal(t, "orders", stats.Channel)
+
+			for _, channel := range []string{"orders", "nobody-has-this"} {
+				_, want := ps.GetChannel(ctxB, channel)
+				require.True(t, IsChannelNotFound(want), "got %v", want)
+				stats, err = ps.GetDedupStats(ctxB, channel)
+				require.True(t, IsChannelNotFound(err), "got %v", err)
+				assert.Equal(t, want.Error(), err.Error())
+				assert.Nil(t, stats)
+			}
+		})
+	}
+}
+
 // startFileDedupService returns a running service that deduplicates in stor.
 func startFileDedupService(t *testing.T, stor storage.Storage) *PushService {
 	t.Helper()
@@ -320,6 +357,144 @@ func TestMessageClone_KeepsItsTenant(t *testing.T) {
 	require.NoError(t, ps.GetHub().Broadcast(msg.Clone()))
 	assert.Equal(t, msg.ID, receiveMessage(t, clients[0]).ID)
 	assert.Empty(t, clients[1].Send)
+}
+
+// TestBroadcast_WithoutChannelSkipsTenantClients pins that a message that names
+// no channel reaches the clients that belong to no tenant and none that belongs
+// to one, also when the tenant's client has lost its channel or was refused it.
+func TestBroadcast_WithoutChannelSkipsTenantClients(t *testing.T) {
+	ps := startTenantTestService(t)
+	hub := ps.GetHub()
+	ctx := tenantTestContext(testTenantA)
+
+	subscribed := mustSubscriptionClient(ctx, t, ps, mustSubscribe(ctx, t, ps, "orders").ID)
+
+	unsubscribed := NewClient("unsubscribed", DefaultBufferSize)
+	gone := tenantKey{tenant: testTenantA, name: "gone"}.hubKey()
+	require.NoError(t, hub.RegisterAndSubscribe(unsubscribed, gone))
+	require.NoError(t, hub.UnsubscribeFromChannel(unsubscribed, gone))
+
+	refused := NewClient("refused", DefaultBufferSize)
+	full := tenantKey{tenant: testTenantA, name: "full"}.hubKey()
+	_, err := hub.CreateChannel(full, WithMaxSubscribers(1))
+	require.NoError(t, err)
+	require.NoError(t, hub.RegisterAndSubscribe(NewClient("first", DefaultBufferSize), full))
+	require.ErrorIs(t, hub.RegisterAndSubscribe(refused, full), ErrMaxSubscribersReached)
+
+	plain := NewClient("plain", DefaultBufferSize)
+	require.NoError(t, hub.RegisterAndSubscribe(plain, "plain-channel"))
+
+	// The hub handles broadcasts in order, so when the second has arrived at
+	// the plain client the first was offered to every client.
+	for _, payload := range []string{"first", "second"} {
+		require.NoError(t, hub.Broadcast(&Message{Type: MessageTypeNotification, Payload: []byte(payload)}))
+	}
+	assert.Equal(t, "first", string(receiveMessage(t, plain).Payload))
+	assert.Equal(t, "second", string(receiveMessage(t, plain).Payload))
+	assert.Empty(t, subscribed.Send, "a tenant's subscriber")
+	assert.Empty(t, unsubscribed.Send, "a tenant's client with no channel left")
+	assert.Empty(t, refused.Send, "a tenant's client that was refused its channel")
+}
+
+// TestHubSubscribe_ChannelOfAnotherTenantRefused pins that a client of one
+// tenant gets no channel of another, and keeps what it had.
+func TestHubSubscribe_ChannelOfAnotherTenantRefused(t *testing.T) {
+	hub := startTenantTestService(t).GetHub()
+	own := tenantKey{tenant: testTenantA, name: "orders"}.hubKey()
+	foreign := tenantKey{tenant: testTenantB, name: "orders"}.hubKey()
+	client := NewClient("client", DefaultBufferSize)
+	require.NoError(t, hub.RegisterAndSubscribe(client, own))
+
+	err := hub.RegisterAndSubscribe(client, foreign)
+	require.Error(t, err)
+	var refusal *errors.QBError
+	require.True(t, stderrors.As(err, &refusal), "got %v", err)
+	assert.Equal(t, errors.ErrForbidden, refusal.Code)
+	assert.Equal(t, "push.handleSubscribe", refusal.Op)
+	var cross *tenantctx.CrossTenantError
+	require.True(t, stderrors.As(err, &cross), "got %v", err)
+	assert.Equal(t, testTenantA, cross.CallerTenant)
+	assert.Equal(t, testTenantB, cross.TargetTenant)
+	_, found, err := hub.getChannelE(foreign)
+	require.NoError(t, err)
+	assert.False(t, found, "a refused subscription creates no channel")
+
+	require.NoError(t, hub.RegisterAndSubscribe(client, "plain-channel"), "a channel of no tenant is open to it")
+	require.NoError(t, hub.Broadcast(&Message{ID: "kept", Type: MessageTypeNotification, Channel: "orders", hubKey: own}))
+	assert.Equal(t, "kept", receiveMessage(t, client).ID)
+}
+
+// TestRestart_ForgetsChannels pins that the channels the hub dropped when the
+// service stopped are not found after it starts again.
+func TestRestart_ForgetsChannels(t *testing.T) {
+	ps := startTenantTestService(t)
+	ctx := tenantTestContext(testTenantA)
+	_, err := ps.CreateChannel(ctx, "orders", WithMaxHistory(7))
+	require.NoError(t, err)
+	require.NoError(t, ps.Stop(context.Background()))
+	require.NoError(t, ps.Start(context.Background()))
+
+	_, err = ps.GetChannel(ctx, "orders")
+	assert.True(t, IsChannelNotFound(err), "GetChannel: got %v", err)
+	_, err = ps.GetDedupStats(ctx, "orders")
+	assert.True(t, IsChannelNotFound(err), "GetDedupStats: got %v", err)
+	_, err = ps.Publish(ctx, "orders", "x")
+	assert.True(t, IsChannelNotFound(err), "Publish: got %v", err)
+}
+
+// TestGetChannel_HubDecidesExistence pins that metadata the service still holds
+// does not stand in for a channel the hub no longer has.
+func TestGetChannel_HubDecidesExistence(t *testing.T) {
+	ps := startTenantTestService(t)
+	ctx := tenantTestContext(testTenantA)
+	_, err := ps.CreateChannel(ctx, "orders")
+	require.NoError(t, err)
+	require.NoError(t, ps.GetHub().DeleteChannel(tenantKey{tenant: testTenantA, name: "orders"}.hubKey()))
+
+	_, err = ps.GetChannel(ctx, "orders")
+	assert.True(t, IsChannelNotFound(err), "got %v", err)
+}
+
+// TestChannel_ReturnedValueIsACopy pins that a caller that changes the channel
+// it was given changes nothing the service keeps.
+func TestChannel_ReturnedValueIsACopy(t *testing.T) {
+	ps := startTenantTestService(t)
+	ctx := tenantTestContext(testTenantA)
+	created, err := ps.CreateChannel(ctx, "created")
+	require.NoError(t, err)
+	created.Codec = "changed"
+	mustSubscribe(ctx, t, ps, "subscribed")
+
+	for _, name := range []string{"created", "subscribed"} {
+		for range 3 {
+			channel, err := ps.GetChannel(ctx, name)
+			require.NoError(t, err)
+			assert.NotEqual(t, "changed", channel.Codec, name)
+			channel.Codec = "changed"
+		}
+	}
+}
+
+// TestGetDedupStats_ConcurrentCalls is for the race detector: the counts of a
+// channel are not written into a value that another call reads.
+func TestGetDedupStats_ConcurrentCalls(t *testing.T) {
+	ps := startTenantTestService(t)
+	ctx := tenantTestContext(testTenantA)
+	_, err := ps.CreateChannel(ctx, "orders")
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				_, err := ps.GetDedupStats(ctx, "orders")
+				assert.NoError(t, err)
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 // TestHubChannel_OwnerIsNotExported pins that a holder of a hub channel has no

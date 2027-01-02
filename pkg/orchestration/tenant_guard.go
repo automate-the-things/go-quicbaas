@@ -18,6 +18,9 @@ import (
 	"errors"
 	"strings"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -170,14 +173,30 @@ func (g *TenantGuard) ValidateTenantAccess(ctx context.Context, targetTenantID s
 // The caller is the tenant go-qrdb's central key holds, which every transport
 // binds from the authenticated identity, and the rule is tenantctx.Target's,
 // the one the orchestrator transports already apply: the system tenant gets no
-// cross-tenant lift. A context with no caller bound is an in-process caller
-// that stamped only the orchestration key, such as a job's background loop;
-// the tenant guard governs it, as before.
+// cross-tenant lift. A context that carries the authenticated identity without
+// that key is a caller too, of the identity's tenant, and so is one that carries
+// only an authenticated subject, of the subject's tenant: a subject without a
+// tenant is refused as such an identity is. The central key and the identity
+// take precedence over the subject. A context with none of the three is an
+// in-process caller that stamped only the orchestration key, such as a job's
+// background loop; the tenant guard governs it.
+//
+// A caller's routing tenant (TenantFromContext) is held to the same rule: the
+// store files a record under the routing tenant when one is set, whatever
+// tenant the request names.
 func authorizeCallerTarget(ctx context.Context, op, tenantID string) error {
-	if _, bound := tenantctx.Lookup(ctx); !bound {
-		return nil
+	if _, bound := tenantctx.Lookup(ctx); !bound && qrdbsdk.IdentityFromContext(ctx) == nil {
+		subject, ok := auth.SubjectFromContext(ctx)
+		if !ok || !subject.Authenticated {
+			return nil
+		}
+		ctx = tenantctx.WithTenant(ctx, subject.TenantID)
 	}
-	_, err := tenantctx.Target(ctx, op, tenantID)
+	if _, err := tenantctx.Target(ctx, op, tenantID); err != nil {
+		return err
+	}
+	// An empty routing tenant names none, which Target accepts.
+	_, err := tenantctx.Target(ctx, op, TenantFromContext(ctx))
 	return err
 }
 

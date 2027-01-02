@@ -20,6 +20,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -76,6 +78,35 @@ func TestCreateTask_OtherTenantRefused(t *testing.T) {
 	assert.Empty(t, tasks)
 
 	_, err = svc.CreateTask(tenantctx.WithTenant(routed, "tenant-1"), req)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"tenant-1"}, pub.tenants)
+}
+
+// A caller known only by its authenticated identity is held to the tenant of
+// that identity: it is not taken for a background job.
+func TestCreateTask_IdentityOfOtherTenantRefused(t *testing.T) {
+	t.Parallel()
+
+	store := NewInMemoryTaskStore()
+	svc, impl := newTaskServiceWithStore(t, store)
+	pub := &tenantRecordingPublisher{}
+	impl.SetMessaging(pub)
+	routed := ContextWithTenant(context.Background(), "tenant-1")
+	caller := func(tenant string) context.Context {
+		return qrdbsdk.WithIdentity(routed, &qrdbsdk.Identity{Subject: "caller", TenantID: tenant})
+	}
+	req := &CreateTaskRequest{TenantID: "tenant-1", Subject: "work"}
+
+	_, err := svc.CreateTask(caller("tenant-2"), req)
+	var cross *tenantctx.CrossTenantError
+	require.ErrorAs(t, err, &cross)
+	impl.publishEvent(caller("tenant-2"), "tenant-1", "task.created", nil)
+	assert.Empty(t, pub.tenants)
+	tasks, err := store.ListTasks(routed, "tenant-1", nil)
+	require.NoError(t, err)
+	assert.Empty(t, tasks)
+
+	_, err = svc.CreateTask(caller("tenant-1"), req)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"tenant-1"}, pub.tenants)
 }

@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // DefaultBufferSize is the default channel buffer size for the hub.
@@ -43,6 +44,10 @@ type Client struct {
 	subscriptions map[string]bool
 	// connected indicates if the client is currently connected.
 	connected atomic.Bool
+	// tenant is the tenant of the first tenant's channel the client asked for,
+	// and is kept when the client leaves it; empty for a client that belongs to
+	// no tenant. Only the hub's goroutine reads and writes it.
+	tenant string
 }
 
 // NewClient creates a new client with the specified ID and buffer size.
@@ -747,7 +752,8 @@ func (h *NotificationHub) DeleteChannel(name string) error {
 	return err
 }
 
-// Broadcast sends a message to all subscribers or to a specific channel.
+// Broadcast sends a message to the subscribers of its channel or, when it names
+// none, to the clients that belong to no tenant.
 // This is a non-blocking operation with backpressure handling.
 func (h *NotificationHub) Broadcast(msg *Message) error {
 	if msg == nil {
@@ -1166,6 +1172,26 @@ func (h *NotificationHub) handleSubscribe(req *SubscribeRequest) {
 		h.registerClient(req.Client)
 	}
 
+	// Before any refusal below: a client refused its channel stays registered.
+	if req.Client.tenant == "" {
+		req.Client.tenant = parseHubKey(req.Channel).tenant
+	}
+
+	// A client of one tenant gets no channel of another. A channel of no tenant
+	// is open to every client.
+	if tenant := parseHubKey(req.Channel).tenant; tenant != "" && tenant != req.Client.tenant {
+		req.Response <- &errors.QBError{
+			Code: errors.ErrForbidden,
+			Op:   "push.handleSubscribe",
+			Err: &tenantctx.CrossTenantError{
+				Operation:    "push.handleSubscribe",
+				CallerTenant: req.Client.tenant,
+				TargetTenant: tenant,
+			},
+		}
+		return
+	}
+
 	// Auto-create channel if it doesn't exist
 	if _, exists := h.channelInfo[req.Channel]; !exists {
 		key := parseHubKey(req.Channel)
@@ -1380,8 +1406,13 @@ func (h *NotificationHub) handleBroadcast(msg *Message) {
 			info.messagesPublished++
 		}
 	} else {
-		// Send to all clients
-		targets = h.clients
+		// The message names no tenant, so it is for the clients of none.
+		targets = make(map[*Client]bool)
+		for client := range h.clients {
+			if client.tenant == "" {
+				targets[client] = true
+			}
+		}
 	}
 
 	for client := range targets {

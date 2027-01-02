@@ -16,6 +16,7 @@ package grpc
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
+	"github.com/jeremyhahn/go-quicbaas/pkg/storage/file"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -69,6 +71,59 @@ func requireOwnerUntouched(t *testing.T, svc *messaging.PushService) {
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, channel.Subscribers)
 	assert.Zero(t, channel.MessagesPublished)
+}
+
+// lookupHookContext runs hook once, at the value lookup after the first skip
+// ones.
+type lookupHookContext struct {
+	context.Context
+	skip    int64
+	lookups atomic.Int64
+	hook    func()
+}
+
+// Value implements context.Context.
+func (c *lookupHookContext) Value(key any) any {
+	if c.lookups.Add(1) == c.skip+1 && c.hook != nil {
+		c.hook()
+	}
+	return c.Context.Value(key)
+}
+
+// TestMessagingServer_GetDedupStats_ChannelDeletedBetweenLookups pins that a
+// channel deleted after the handler's own lookup and before the one for the
+// statistics is not found. The service reads the caller's tenant from the
+// context at the start of each lookup, which is where the test deletes it.
+func TestMessagingServer_GetDedupStats_ChannelDeletedBetweenLookups(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	config := file.DefaultConfig()
+	config.DataDir = t.TempDir()
+	stor, err := file.New(config, log)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, stor.Close()) })
+	svc := messaging.NewPushService(log, stor, messaging.WithDedup(true))
+	require.NotNil(t, svc.GetDedupStore())
+	require.NoError(t, svc.Start(context.Background()))
+	t.Cleanup(func() { assert.NoError(t, svc.Stop(context.Background())) })
+	owner := messagingTenant("tenant-a")
+	_, err = svc.CreateChannel(owner, ownedChannel)
+	require.NoError(t, err)
+
+	// The lookups of one GetChannel call are those the handler makes first.
+	first := &lookupHookContext{Context: owner}
+	_, err = svc.GetChannel(first, ownedChannel)
+	require.NoError(t, err)
+	require.Positive(t, first.lookups.Load())
+
+	deleted := false
+	ctx := &lookupHookContext{Context: owner, skip: first.lookups.Load(), hook: func() {
+		deleted = true
+		assert.NoError(t, svc.DeleteChannel(owner, ownedChannel))
+	}}
+	_, err = NewMessagingServer(svc, log).GetDedupStats(ctx, &pb.MessagingGetDedupStatsRequest{Channel: ownedChannel})
+	require.True(t, deleted, "the handler made no second lookup")
+	assert.Equal(t, codes.NotFound, status.Code(err), "got %v", err)
 }
 
 // tenantNotificationStream is a server stream that carries ctx and drops what
