@@ -46,7 +46,6 @@ var backendTypesByName = map[string]osadmin.BackendType{
 	"s3":     osadmin.BackendTypeS3,
 	"gcs":    osadmin.BackendTypeGCS,
 	"azure":  osadmin.BackendTypeAzure,
-	"minio":  osadmin.BackendTypeMinio,
 	"pebble": osadmin.BackendTypePebble,
 	"raft":   osadmin.BackendTypeRaft,
 }

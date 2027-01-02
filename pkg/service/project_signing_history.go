@@ -29,8 +29,7 @@ import (
 //
 // A project's signing key rotates; the pull requests its old key signed do
 // not. The factory never rewrites a pushed branch, so a verifier that trusted
-// only the current key refused every one of them for ever (go-luks2 PR #210
-// and #194, after the 2026-09-24 move to KMS-generated keys). The operator
+// only the current key would refuse every one of them for ever. The operator
 // retires the old key instead: its PUBLIC half is recorded, with the moment
 // it stopped being the project's, and the publisher trusts it for commits made
 // before that moment and for nothing else (orchestration.RetiredSigningKey).

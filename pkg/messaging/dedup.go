@@ -33,7 +33,10 @@ import (
 
 // Default configuration values for the deduplication store.
 const (
-	DefaultDedupPrefix = "_push/dedup/"
+	// DefaultDedupPrefix holds the entries keyed by tenant. Entries written
+	// before channels had an owner are under "_push/dedup/". They name no
+	// tenant, so none is read or moved here.
+	DefaultDedupPrefix = "_push/dedup-v2/"
 )
 
 // DedupEntry stores deduplication metadata for a message.
@@ -169,7 +172,7 @@ func (ds *DedupStore) CheckAndStore(ctx context.Context, channel string, msg *Me
 			}
 
 			ds.logger.DebugAttrs("duplicate message detected",
-				slog.String("channel", channel),
+				slog.String("channel", parseHubKey(channel).name),
 				slog.String("dedup_key", dedupKey),
 				slog.Int64("count", entry.Count),
 			)
@@ -183,7 +186,7 @@ func (ds *DedupStore) CheckAndStore(ctx context.Context, channel string, msg *Me
 
 		// Entry expired, treat as new
 		ds.logger.DebugAttrs("dedup entry expired, treating as new",
-			slog.String("channel", channel),
+			slog.String("channel", parseHubKey(channel).name),
 			slog.String("dedup_key", dedupKey),
 		)
 	}
@@ -335,7 +338,7 @@ func (ds *DedupStore) GetStats(ctx context.Context, channel string) (*DedupStats
 		return nil, ErrEmptyChannelName
 	}
 
-	prefix := ds.prefix + channel + "/"
+	prefix := ds.channelPrefix(channel)
 	opts := &storage.IteratorOptions{
 		LowerBound: []byte(prefix),
 		UpperBound: []byte(prefix + "\xff"),
@@ -472,7 +475,22 @@ func (ds *DedupStore) GetPrefix() string {
 
 // buildStorageKey constructs the full storage key for a dedup entry.
 func (ds *DedupStore) buildStorageKey(channel, key string) string {
-	return ds.prefix + channel + "/" + key
+	return ds.channelPrefix(channel) + keySegment(key)
+}
+
+// channelPrefix returns the storage prefix of the entries of a channel, which
+// is named by its hub key.
+func (ds *DedupStore) channelPrefix(channel string) string {
+	key := parseHubKey(channel)
+	return ds.prefix + keySegment(key.tenant) + "/" + keySegment(key.name) + "/"
+}
+
+// keySegment returns the storage-key segment of a name a caller chose. The
+// digest holds no separator and no dot segment, so a backend that turns keys
+// into paths cannot resolve two names to one file.
+func keySegment(name string) string {
+	sum := sha256.Sum256([]byte(name))
+	return hex.EncodeToString(sum[:])
 }
 
 // isNotFoundError checks if an error indicates a key was not found.

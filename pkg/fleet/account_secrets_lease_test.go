@@ -26,18 +26,17 @@ import (
 // =============================================================================
 // WHAT A DELIVERY GRANT CONTROLS, AND WHAT IT DOES NOT.
 //
-// Owner decision, 2026-09-14. A grant governs ONE delivery. While a released
-// copy is fresh it is served from memory and no release is attempted, so
-// revoking the grant cannot reach it. Once the window closes the entry is
-// EVICTED — grant and all — and the next release asks with no grant, which the
-// control plane answers by deciding afresh.
+// A grant governs ONE delivery. While a released copy is fresh it is served
+// from memory and no release is attempted, so revoking the grant cannot reach
+// it. Once the window closes the entry is EVICTED — grant and all — and the
+// next release asks with no grant, which the control plane answers by deciding
+// afresh.
 //
-// The alternative, which this replaced, was for a stale entry to keep carrying
-// its dead grant so the refresh could be recognised and refused. It made
-// revocation of a single delivery permanent for the host, and because the
-// ordinary end of a session revokes that session's grant, one teardown stopped
-// the daemon until its process restarted. Measured on the burn-in node: every
-// spawn failed for hours with "lease ... was revoked at ...".
+// A stale entry must not keep carrying its dead grant so that the refresh can
+// be recognised and refused. That makes revocation of a single delivery
+// permanent for the host, and because the ordinary end of a session revokes
+// that session's grant, one teardown would stop the daemon until its process
+// restarts.
 //
 // Cutting a host off is therefore done by disabling or fencing the ACCOUNT,
 // which GrantDelivery re-checks on every first release — and which these tests
