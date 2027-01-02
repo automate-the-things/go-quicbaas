@@ -18,8 +18,9 @@ cryptographic agility contract (planned in [go-xkms](https://github.com/jeremyha
 ## On main
 
 - `pkg/policy` stores and verifies signed policy documents, the kinds
-  `workload-network`, `mount` and `admission` of §4 among them. It has no kind
-  `plugin-admission`, `plugin-grant` or `inspection`.
+  `workload-network`, `mount` and `admission` of §4 and `plugin-admission` of
+  §7 among them. No install or launch reads a `plugin-admission` document yet.
+  It has no kind `plugin-grant` or `inspection`.
 - `pkg/pluginingress/approval` opens a port on the host's listener only when a
   signed `workload-network` document of the system tenant lists it. The server
   does not use it yet.
@@ -174,7 +175,7 @@ launch. Admission is the operator's act. Each refusal is typed.
 | Field | Decides |
 |---|---|
 | publishers | Allowed publishers, by certificate or by class, and the roots their chains end in |
-| transparency | Whether the release must be in the transparency log (go-xkms `transparency-log`) |
+| transparency | Nothing to choose: the release must be in the transparency log (go-xkms `transparency-log`), and no document waives it |
 | provenance, SBOM | The provenance level and whether an SBOM is required |
 | isolation | The floor per publisher class (§6), raised only |
 | ceiling | The capabilities no grant may exceed |

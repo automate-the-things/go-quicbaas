@@ -21,6 +21,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/pluginadmission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/trust"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/xkmssign"
@@ -67,14 +68,45 @@ func TestNewRegistersEveryKind(t *testing.T) {
 	for _, k := range []policy.Kind{
 		policy.KindIntake, policy.KindSandbox, policy.KindMount, policy.KindNetwork, policy.KindTrust,
 		policy.KindCommunication, policy.KindRole, policy.KindLifecycle, policy.KindSpend,
-		policy.KindAdmission, policy.KindWorkloadNetwork, policy.KindProcessUnit,
+		policy.KindAdmission, policy.KindWorkloadNetwork, policy.KindProcessUnit, policy.KindPluginAdmission,
 	} {
 		if !e.Has(k) {
 			t.Errorf("engine has no evaluator for %q", k)
 		}
 	}
-	if n := len(Evaluators()); n != 12 {
-		t.Errorf("len(Evaluators()) = %d, want 12", n)
+	if n := len(Evaluators()); n != 13 {
+		t.Errorf("len(Evaluators()) = %d, want 13", n)
+	}
+}
+
+// TestEngine_HoldsPluginAdmission: the engine loads a signed plugin admission
+// document and decides by it, refuses one that does not validate, and, since
+// this build has no release key, admits no package under an empty one.
+func TestEngine_HoldsPluginAdmission(t *testing.T) {
+	ctx := context.Background()
+	e, err := New(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !e.Has(policy.KindPluginAdmission) {
+		t.Fatal("the engine has no evaluator for plugin-admission")
+	}
+	l, err := e.Load(ctx, "acme", sign(t, policy.KindPluginAdmission, `{}`))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	d, err := e.Evaluate(ctx, l, pluginadmission.Facts{
+		Plugin: "hello", Key: []byte("a key of no release"), LogProof: true, ProvenanceLevel: 3, SBOM: true,
+		Isolation: pluginadmission.IsolationConfidentialVM, Scope: pluginadmission.ScopeTenant, Tenancy: pluginadmission.TenancyTenant,
+	})
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if d.Allow || d.Kind != policy.KindPluginAdmission || !strings.Contains(d.Reason, "publisher") {
+		t.Errorf("decision = %+v, want a refusal of the publisher", d)
+	}
+	if _, err := e.Load(ctx, "acme", sign(t, policy.KindPluginAdmission, `{"isolation":{"ours":"process"}}`)); !errors.Is(err, policy.ErrInvalidSpec) {
+		t.Errorf("Load of a wrong isolation class: err = %v, want ErrInvalidSpec", err)
 	}
 }
 

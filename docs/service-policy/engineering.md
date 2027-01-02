@@ -89,7 +89,7 @@ back. Only the kinds marked "enforced" change what the platform does today.
 | `spend` | Spend caps | a tenant | Enforced at project admission: the tenant's document named `default`, beside the tenant's own spend limits. Either one spent defers the project, and a document that cannot be read or verified refuses the admission |
 | `workload-network` | Which units may exchange traffic (§4) | units, by selector | Stored |
 | `admission` | Whether an image may launch | a launch | Planned: the name is reserved. A new document of this kind is refused (`ErrReadOnlyKind`); a stored one is an `intake` document |
-| `plugin-admission` | Whether a package may be installed and its units launched ([capability grant](../plugin-capabilities/engineering.md) §7) | a package | Planned: unknown kind |
+| `plugin-admission` | Whether a package may be installed and its units launched ([capability grant](../plugin-capabilities/engineering.md) §7, and §9) | a package | Stored. To be enforced at install and at every launch |
 | `process-unit` | What a unit of class `process` may have: its capabilities, the seccomp profile itself in the form of the OCI runtime specification, uid and gid, resource ceiling, the paths it sees, each read-only unless it is writable, its network (`none`, the default, or `node`), and whether it may hand the agent processes to hold. Only the system tenant may store one | a unit of class `process` | Stored. To be enforced by the node agent, before the process starts |
 | `inspection` | Whether a workload's outbound TLS is inspected: the switch, its scope, the bypass list, the detection engines and the budgets ([traffic inspection](../traffic-inspection/engineering.md) §2). Off when no document exists | workloads, by plugin id or selector | Planned: unknown kind. To be enforced by whoever carries the workload's outbound connection: the host's egress path, or the network under the node |
 | `plugin-grant` | The capabilities an installer granted a plugin, as the [capability grant](../plugin-capabilities/engineering.md) records them | a plugin instance | Planned: unknown kind |
@@ -277,3 +277,61 @@ wrapped with its kind and name:
 
 Every path fails closed: a document that cannot be verified or validated
 decides nothing, and the decision it would have made is a deny.
+
+## 9. The `plugin-admission` kind
+
+A document says which plugin packages the platform admits. Its fields are
+those of the [capability grant](../plugin-capabilities/engineering.md) §7. A
+field left out takes the value of the built-in default, so `{}` is the
+built-in default. An unknown field, a `null`, an empty value and a name
+written twice are refused.
+
+| Field | Value | Left out |
+|---|---|---|
+| `publishers` | `classes` (`ours`, `verified`, `outside`), `certificates` and `roots` (one PEM certificate per entry). A package passes by its class or its certificate; one that is not ours must also chain to a listed root | `ours` only |
+| `transparency` | `required`, its only value: the release must be in the transparency log, and no document waives it | `required` |
+| `provenance` | `level`, 0 to 3; 0 admits a package without provenance | level 1 |
+| `sbom` | `required` or `optional` | `optional` |
+| `isolation` | The lowest class per publisher class: `container`, `vm` or `confidential-vm` | `container` |
+| `scope` | A list of `system` and `tenant` | both |
+| `tenancy` | `tenant`, or `shared` to allow both | `tenant` |
+| `ceiling` | `permissions` (`resource:action`), `devices` (paths below `/dev`), `mounts` (`path`, `mode` `ro` or `rw`) | no ceiling stated |
+| `egress` | `allow` (`host`, `port`), `privateRanges` (CIDR), `deny` (hosts). A host is a DNS name, or `*.` and one | none stated |
+| `inspection` | `mode` (`required` or `optional`), `bypass` (hosts) | none stated |
+| `conformance` | `results` (`release-pipeline`, `operator`), `suites` (versions, `v1.2.0`). A publisher's own result never counts | none stated |
+| `providers` | `class`, and `custody` `provider-envelope` for `secret-store`. `key-store`, `seal-strategy`, `verifier-format` and `storage` are refused | none stated |
+| `attestation` | `required` or `optional` | none stated |
+| `launchSet` | Plugin IDs in the form of the [plugin manifest](../plugin-manifest/engineering.md) §4, such as `quicbaas.okta` | none stated |
+
+A document raises an isolation floor and never lowers one:
+
+- `container` is the lowest class for every publisher, ours included.
+- A plugin of scope `system` from any other publisher, verified or not, needs
+  `confidential-vm` on shared nodes, whatever the document says. Nodes count
+  as shared unless they are stated to be dedicated.
+- The class a package states must be the one its units run in. A unit of class
+  `process` is refused, and so is a package that states no unit. `container`
+  is a container unit of isolation class `node` or stronger. A unit template
+  names no plain VM, so `vm` and `confidential-vm` both need units of
+  isolation class `confidential-vm`.
+
+The evaluator (`pkg/policy/pluginadmission`) decides the first seven rows. The
+others are validated and kept in the signed document; it does not decide them.
+It decides on the facts of a verified package and verifies no signature. A
+package without a verified signature is refused, whatever the document says.
+
+With no document written the built-in default decides: only a package of ours
+is admitted, with a transparency-log entry and provenance, at the isolation
+floor. A package is ours when its signature verified under a key of the
+build's anchor file, `pkg/policy/pluginadmission/anchor.pem`. No
+configuration and no document adds a key to it. It holds two keys while the
+release key changes. It holds none yet, so a build admits nothing by default.
+
+```json
+{
+  "publishers": {"classes": ["ours"]},
+  "provenance": {"level": 2},
+  "sbom": "required",
+  "isolation": {"ours": "vm"}
+}
+```

@@ -102,6 +102,44 @@ func TestDerive_RefusesMalformedID(t *testing.T) {
 	}
 }
 
+// TestValidateID: an id has at least two labels, each a lower-case DNS label.
+// Whose plugin it is does not count.
+func TestValidateID(t *testing.T) {
+	label63 := strings.Repeat("a", 63)
+	for _, tc := range []struct {
+		id    string
+		valid bool
+	}{
+		{"quicbaas.okta", true},
+		{"com.example.billing", true},
+		{"com.my-corp.cost-report", true},
+		{"com." + label63, true},
+		{"", false},
+		{"hello", false},
+		{"Hello World", false},
+		{"com.Example.billing", false},
+		{"com..billing", false},
+		{".billing", false},
+		{"com.", false},
+		{"com.-x.billing", false},
+		{"com.x-.billing", false},
+		{"com.example_x.billing", false},
+		{"com." + label63 + "a", false},
+	} {
+		err := pluginns.ValidateID(tc.id)
+		if tc.valid {
+			if err != nil {
+				t.Errorf("ValidateID(%q) = %v, want nil", tc.id, err)
+			}
+			continue
+		}
+		var bad *pluginns.InvalidIDError
+		if !errors.As(err, &bad) || bad.ID != tc.id {
+			t.Errorf("ValidateID(%q) = %v, want *InvalidIDError naming the id", tc.id, err)
+		}
+	}
+}
+
 func TestCheckCore_RefusesEachReservedSurface(t *testing.T) {
 	cases := []struct {
 		surface pluginns.Surface

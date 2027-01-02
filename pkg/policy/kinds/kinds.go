@@ -10,6 +10,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/lifecycle"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/pluginadmission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/role"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/spend"
@@ -20,7 +21,7 @@ import (
 
 // Evaluators returns one evaluator for each kind: the nine Go-coded kinds,
 // the admission kind intake documents were stored under before intake had
-// its own, workload-network and process-unit.
+// its own, workload-network, process-unit and plugin-admission.
 func Evaluators() []policy.Evaluator {
 	return []policy.Evaluator{
 		admission.Evaluator{},
@@ -35,6 +36,7 @@ func Evaluators() []policy.Evaluator {
 		spend.Evaluator{},
 		workloadnetwork.Evaluator{},
 		processunit.Evaluator{},
+		pluginadmission.Evaluator{},
 	}
 }
 

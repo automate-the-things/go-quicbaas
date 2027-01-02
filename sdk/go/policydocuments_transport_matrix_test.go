@@ -16,6 +16,9 @@ package quicbaas
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/tls"
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
@@ -37,10 +40,13 @@ import (
 	grpclib "google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/kinds"
 	pkgservice "github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/policydocuments"
@@ -367,6 +373,353 @@ func TestPolicyDocumentTransportMatrix_ProcessUnit(t *testing.T) {
 			}
 			if _, err := other.Get(tenant, &policydocuments.GetRequest{Kind: kind, Name: name}); err == nil {
 				t.Error("a tenant read a process-unit document")
+			}
+		})
+	}
+}
+
+// matrixKey stands in for go-xkms, which signs and verifies in a daemon.
+type matrixKey []byte
+
+func (k matrixKey) Sign(_ context.Context, _ string, payload []byte) (string, []byte, error) {
+	m := hmac.New(sha256.New, k)
+	m.Write(payload)
+	return "matrix", m.Sum(nil), nil
+}
+
+func (k matrixKey) Verify(ctx context.Context, tenant, _ string, payload, sig []byte) error {
+	if _, want, err := k.Sign(ctx, tenant, payload); err != nil || !hmac.Equal(want, sig) {
+		return stderrors.New("matrix: the signature does not verify")
+	}
+	return nil
+}
+
+// EnsureKey implements documents.KeyProvisioner: the key is there from the
+// start.
+func (k matrixKey) EnsureKey(context.Context, string) error { return nil }
+
+// matrixStores gives each tenant its own key-value store in memory.
+type matrixStores struct {
+	mu     sync.Mutex
+	stores map[string]qrdbsdk.KVStore
+}
+
+func (r *matrixStores) Resolve(_ context.Context, tenant string) (qrdbsdk.KVStore, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	kv, ok := r.stores[tenant]
+	if !ok {
+		kv = qrdbsdk.NewMemoryKVStore()
+		r.stores[tenant] = kv
+	}
+	return kv, nil
+}
+
+// matrixDocuments serves the documents service of the server, over the policy
+// store and the engine every daemon holds. Only the key and the key-value
+// stores below them are the test's.
+type matrixDocuments struct {
+	documents.Servicer
+	stores *matrixStores
+}
+
+func newMatrixDocuments(t *testing.T) *matrixDocuments {
+	t.Helper()
+	key := matrixKey("matrix-policy-key-0123456789abcd")
+	engine, err := kinds.New(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stores := &matrixStores{stores: map[string]qrdbsdk.KVStore{}}
+	store, err := policy.NewStore(stores, engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := documents.New(store, key, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &matrixDocuments{Servicer: service, stores: stores}
+}
+
+const matrixTenant = "acme"
+
+// changeStored puts to in place of from in the stored bytes of a document.
+func (d *matrixDocuments) changeStored(t *testing.T, kind policy.Kind, name, from, to string) {
+	t.Helper()
+	ctx := context.Background()
+	kv, err := d.stores.Resolve(ctx, matrixTenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := "policy/" + string(kind) + "/" + name
+	stored, err := kv.Get(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := bytes.Replace(stored, []byte(from), []byte(to), 1)
+	if bytes.Equal(changed, stored) {
+		t.Fatalf("the stored document does not hold %s: %s", from, stored)
+	}
+	if err := kv.Put(ctx, key, changed); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// httpHandler serves the policy document routes REST and QUIC share.
+func (d *matrixDocuments) httpHandler() http.Handler {
+	answer := func(w http.ResponseWriter, doc policy.Document, keyID string, err error) {
+		w.Header().Set("Content-Type", "application/json")
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(policyDocumentAnswer(doc, keyID))
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /api/v1/policy-documents/{kind}/{name}", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Version uint64          `json:"version"`
+			Spec    json.RawMessage `json:"spec"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			answer(w, policy.Document{}, "", err)
+			return
+		}
+		sd, err := d.Put(r.Context(), matrixTenant, policy.Document{
+			Kind: policy.Kind(r.PathValue("kind")), Name: r.PathValue("name"), Version: body.Version, Spec: body.Spec,
+		})
+		answer(w, sd.Document, sd.KeyID, err)
+	})
+	mux.HandleFunc("GET /api/v1/policy-documents/{kind}/{name}", func(w http.ResponseWriter, r *http.Request) {
+		doc, err := d.Get(r.Context(), matrixTenant, policy.Kind(r.PathValue("kind")), r.PathValue("name"))
+		answer(w, doc, "", err)
+	})
+	return mux
+}
+
+// mcpServer serves the two policy document tools.
+func (d *matrixDocuments) mcpServer() *mcpserver.MCPServer {
+	answer := func(doc policy.Document, keyID string, err error) (*mcpgo.CallToolResult, error) {
+		if err != nil {
+			refusal := mcpgo.NewToolResultError(err.Error())
+			refusal.StructuredContent = map[string]any{"code": mcp.MCPInvalidInput}
+			return refusal, nil
+		}
+		raw, err := json.Marshal(policyDocumentAnswer(doc, keyID))
+		if err != nil {
+			return nil, err
+		}
+		return mcpgo.NewToolResultText(string(raw)), nil
+	}
+	srv := mcpserver.NewMCPServer("policy-documents", "1.0.0")
+	srv.AddTool(mcpgo.NewTool("quicbaas_policy_documents_put"), func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+		version, err := strconv.ParseUint(req.GetString("version", ""), 10, 64)
+		if err != nil {
+			return answer(policy.Document{}, "", err)
+		}
+		sd, err := d.Put(ctx, matrixTenant, policy.Document{
+			Kind: policy.Kind(req.GetString("kind", "")), Name: req.GetString("name", ""), Version: version,
+			Spec: json.RawMessage(req.GetString("spec", "")),
+		})
+		return answer(sd.Document, sd.KeyID, err)
+	})
+	srv.AddTool(mcpgo.NewTool("quicbaas_policy_documents_get"), func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+		doc, err := d.Get(ctx, matrixTenant, policy.Kind(req.GetString("kind", "")), req.GetString("name", ""))
+		return answer(doc, "", err)
+	})
+	return srv
+}
+
+// serveGRPC serves the daemon's own policy document server on lis; gRPC and
+// the Unix socket share it.
+func (d *matrixDocuments) serveGRPC(t *testing.T, lis net.Listener, serverTLS *tls.Config) {
+	t.Helper()
+	srv := grpclib.NewServer(grpclib.Creds(credentials.NewTLS(serverTLS)),
+		grpclib.UnaryInterceptor(func(ctx context.Context, req any, _ *grpclib.UnaryServerInfo, h grpclib.UnaryHandler) (any, error) {
+			return h(tenantctx.WithTenant(ctx, matrixTenant), req)
+		}))
+	pb.RegisterPolicyDocumentServiceServer(srv, grpcapi.NewPolicyDocumentServer(d, nil))
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(lis) }()
+	t.Cleanup(func() {
+		srv.Stop()
+		if err := <-served; err != nil {
+			t.Errorf("serve: %v", err)
+		}
+	})
+}
+
+// serveHTTP3 serves the REST routes over HTTP/3 and answers the address.
+func (d *matrixDocuments) serveHTTP3(t *testing.T, serverTLS *tls.Config) string {
+	t.Helper()
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http3.Server{TLSConfig: http3.ConfigureTLSConfig(serverTLS), Handler: d.httpHandler()}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = srv.Serve(conn)
+	}()
+	t.Cleanup(func() {
+		_ = srv.Close()
+		_ = conn.Close()
+		<-done
+	})
+	return conn.LocalAddr().String()
+}
+
+// matrixTransports answers one connected transport of each sort, and the
+// documents service behind each.
+func matrixTransports(t *testing.T) (map[string]transport.Transport, map[string]*matrixDocuments) {
+	t.Helper()
+	keys := newAdminFactorTLS(t)
+	serverTLS, clientTLS := keys.server(nil), keys.client()
+	config := func(address string, tlsConfig *tls.Config) *transport.Config {
+		return &transport.Config{Address: address, Timeout: 5 * time.Second, TLSConfig: tlsConfig}
+	}
+	out, services := map[string]transport.Transport{}, map[string]*matrixDocuments{}
+	serve := func(name string) *matrixDocuments {
+		t.Helper()
+		services[name] = newMatrixDocuments(t)
+		return services[name]
+	}
+	add := func(name string, tr transport.Transport, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		t.Cleanup(func() { _ = tr.Close() })
+		out[name] = tr
+	}
+	listen := func(network, address string) net.Listener {
+		t.Helper()
+		lis, err := net.Listen(network, address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return lis
+	}
+
+	restServer := httptest.NewServer(serve("rest").httpHandler())
+	t.Cleanup(restServer.Close)
+	restTransport, err := rest.New(config(restServer.URL, nil))
+	add("rest", restTransport, err)
+
+	quicTransport, err := quic.New(config(serve("quic").serveHTTP3(t, serverTLS), clientTLS))
+	add("quic", quicTransport, err)
+
+	tcp := listen("tcp", "127.0.0.1:0")
+	serve("grpc").serveGRPC(t, tcp, serverTLS)
+	grpcTransport, err := grpc.New(config(tcp.Addr().String(), clientTLS))
+	add("grpc", grpcTransport, err)
+
+	// A socket path must stay within 107 bytes, so its name is short.
+	socket := filepath.Join(t.TempDir(), "s.sock")
+	serve("unix").serveGRPC(t, listen("unix", socket), serverTLS)
+	unixTransport, err := unix.New(config(socket, clientTLS))
+	add("unix", unixTransport, err)
+
+	mcpServer := servertest.NewTestStreamableHTTPServer(serve("mcp").mcpServer())
+	t.Cleanup(mcpServer.Close)
+	mcpTransport, err := mcp.New(config(mcpServer.URL, nil))
+	add("mcp", mcpTransport, err)
+
+	embeddedTransport, err := embedded.New(policyDocumentFacade{docs: serve("embedded")})
+	add("embedded", embeddedTransport, err)
+	return out, services
+}
+
+// TestPolicyDocumentTransportMatrix_Kinds puts and gets a document of a kind
+// over every transport: the engine behind each holds the kind, the spec comes
+// back as it was put, and a spec the kind refuses is an invalid input.
+func TestPolicyDocumentTransportMatrix_Kinds(t *testing.T) {
+	cases := []struct {
+		kind, spec, refused string
+	}{
+		{
+			"plugin-admission",
+			`{"publishers":{"classes":["ours"]},"provenance":{"level":2},"sbom":"required","isolation":{"ours":"vm"}}`,
+			`{"isolation":{"ours":"process"}}`,
+		},
+	}
+	transports, _ := matrixTransports(t)
+	if len(transports) != 6 {
+		t.Fatalf("%d transports, want 6", len(transports))
+	}
+	for _, tc := range cases {
+		for name, tr := range transports {
+			t.Run(tc.kind+"/"+name, func(t *testing.T) {
+				ctx := tenantctx.WithTenant(context.Background(), matrixTenant)
+				client := policydocuments.NewClient(tr)
+				put, err := client.Put(ctx, &policydocuments.PutRequest{
+					Kind: tc.kind, Name: "default", Version: 1, Spec: json.RawMessage(tc.spec),
+				})
+				if err != nil {
+					t.Fatalf("put: %v", err)
+				}
+				got, err := client.Get(ctx, &policydocuments.GetRequest{Kind: tc.kind, Name: "default"})
+				if err != nil {
+					t.Fatalf("get: %v", err)
+				}
+				for verb, doc := range map[string]*policydocuments.Document{"put": put, "get": got} {
+					if doc.Tenant != matrixTenant || doc.Kind != tc.kind || doc.Name != "default" || doc.Version != 1 {
+						t.Errorf("%s = %+v", verb, doc)
+					}
+					var have, want any
+					if json.Unmarshal(doc.Spec, &have) != nil || json.Unmarshal([]byte(tc.spec), &want) != nil || !reflect.DeepEqual(have, want) {
+						t.Errorf("%s: spec = %s, want %s", verb, doc.Spec, tc.spec)
+					}
+				}
+				_, err = client.Put(ctx, &policydocuments.PutRequest{
+					Kind: tc.kind, Name: "default", Version: 2, Spec: json.RawMessage(tc.refused),
+				})
+				if !errors.IsInvalidInput(err) {
+					t.Errorf("put of %s: err = %v, want InvalidInput", tc.refused, err)
+				}
+			})
+		}
+	}
+}
+
+// TestPolicyDocumentTransportMatrix_StoredBytesChanged: a document whose bytes
+// were changed in the store is refused on every transport. The changed
+// document is well formed and its spec is valid, so only its signature can
+// refuse it.
+func TestPolicyDocumentTransportMatrix_StoredBytesChanged(t *testing.T) {
+	const kind, name = policy.KindPluginAdmission, "default"
+	transports, services := matrixTransports(t)
+	if len(transports) != 6 {
+		t.Fatalf("%d transports, want 6", len(transports))
+	}
+	for transportName, tr := range transports {
+		t.Run(transportName, func(t *testing.T) {
+			ctx := tenantctx.WithTenant(context.Background(), matrixTenant)
+			client := policydocuments.NewClient(tr)
+			if _, err := client.Put(ctx, &policydocuments.PutRequest{
+				Kind: string(kind), Name: name, Version: 1, Spec: json.RawMessage(`{"provenance":{"level":2}}`),
+			}); err != nil {
+				t.Fatalf("put: %v", err)
+			}
+			get := &policydocuments.GetRequest{Kind: string(kind), Name: name}
+			if _, err := client.Get(ctx, get); err != nil {
+				t.Fatalf("get before the change: %v", err)
+			}
+
+			services[transportName].changeStored(t, kind, name, `"level":2`, `"level":0`)
+
+			got, err := client.Get(ctx, get)
+			if err == nil {
+				t.Fatalf("get answered the changed document: %s", got.Spec)
+			}
+			if errors.IsNotFound(err) {
+				t.Errorf("get = %v, want a refusal, not an absent document", err)
+			}
+			if _, err := services[transportName].Get(ctx, matrixTenant, kind, name); !stderrors.Is(err, policy.ErrBadSignature) {
+				t.Errorf("the service refused with %v, want ErrBadSignature", err)
 			}
 		})
 	}
