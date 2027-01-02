@@ -24,9 +24,18 @@ var (
 	// blank or carries leading or trailing spaces.
 	ErrListenerTenantInvalid = errors.New("reverseproxy: listener tenant is invalid")
 
-	// ErrMeterRequired is returned when a listener names a tenant and no
-	// traffic meter is wired: its traffic could not be charged to the tenant.
-	ErrMeterRequired = errors.New("reverseproxy: listener names a tenant but no traffic meter is configured")
+	// ErrMeterRequired is returned when a listener or a route names a tenant
+	// and no traffic meter is wired: its traffic could not be charged to the
+	// tenant.
+	ErrMeterRequired = errors.New("reverseproxy: a tenant is named but no traffic meter is configured")
+
+	// ErrMeterRefusedConn refuses a handshake for a host of a tenant when the
+	// meter returned an error, which is wrapped beside it.
+	ErrMeterRefusedConn = errors.New("reverseproxy: traffic meter refused the connection")
+
+	// ErrMeterNoConn refuses a handshake for a host of a tenant when the meter
+	// returned neither a connection nor an error.
+	ErrMeterNoConn = errors.New("reverseproxy: traffic meter returned no connection")
 
 	// ErrMeterNoListener is returned by Start when the meter returns neither a
 	// listener nor an error. It counts as a refusal.
@@ -100,8 +109,66 @@ var (
 	// listeners are permitted only when every route is public.
 	ErrTLSRequiredForAuth = errors.New("reverseproxy: server tls required for non-public routes")
 
+	// ErrTLSVersionTooLow is returned by New when the highest version of the
+	// server TLS configuration is below TLS 1.3, the lowest one a listener
+	// serves. A configuration chosen for one client is refused in the handshake.
+	ErrTLSVersionTooLow = errors.New("reverseproxy: server tls must allow tls 1.3")
+
+	// ErrServerTLSChoosesCertificate is returned by New when a certificate
+	// source is set and the server TLS configuration carries certificates,
+	// GetCertificate or GetConfigForClient: one choice would hide the other.
+	ErrServerTLSChoosesCertificate = errors.New("reverseproxy: server tls must not choose a certificate beside the certificate source")
+
+	// ErrCertificateSourceRequired is returned by SetCertificates for a nil source.
+	ErrCertificateSourceRequired = errors.New("reverseproxy: certificate source is required")
+
+	// ErrCertificateSourceNotConfigured is returned by SetCertificates when the
+	// engine was built without a certificate source.
+	ErrCertificateSourceNotConfigured = errors.New("reverseproxy: engine was built without a certificate source")
+
 	// ErrEngineStarted is returned by Start when the engine is already running.
 	ErrEngineStarted = errors.New("reverseproxy: engine already started")
+)
+
+// Sentinel errors of the tenant and the client ranges of a route or a pool.
+var (
+	// ErrTenantInvalid is returned for a tenant of a route or a pool that is
+	// blank or carries leading or trailing spaces.
+	ErrTenantInvalid = errors.New("reverseproxy: tenant is invalid")
+
+	// ErrTenantMismatch is returned when a route and its pool do not name the
+	// same tenant.
+	ErrTenantMismatch = errors.New("reverseproxy: route and pool name different tenants")
+
+	// ErrTenantHostRequired is returned when a route with a tenant lists no
+	// host, an empty one or the wildcard.
+	ErrTenantHostRequired = errors.New("reverseproxy: a route with a tenant must list exact hosts")
+
+	// ErrHostOfTwoTenants is returned when two routes share a host and do not
+	// name the same tenant.
+	ErrHostOfTwoTenants = errors.New("reverseproxy: routes of one host name different tenants")
+
+	// ErrInvalidClientRange is returned for a client range that is not an
+	// address prefix, or is an IPv4-mapped IPv6 one.
+	ErrInvalidClientRange = errors.New("reverseproxy: invalid client range")
+
+	// ErrClientRangesEmpty is returned when a route without a tenant has a list
+	// of client ranges with nothing in it. It could be read as open or as shut.
+	ErrClientRangesEmpty = errors.New("reverseproxy: list of client ranges is empty")
+
+	// ErrDialRequired is returned by New or Reload when a pool names a tenant
+	// and no dial function is set: the engine cannot tell two tenants' networks
+	// apart.
+	ErrDialRequired = errors.New("reverseproxy: pool names a tenant but no dial function is configured")
+
+	// ErrDialNoConnection fails a request whose dial function returned neither
+	// a connection nor an error.
+	ErrDialNoConnection = errors.New("reverseproxy: dial function returned no connection")
+
+	// ErrTenantCertificatesRequired is returned by New or Reload when a route
+	// names a tenant and no certificate source is set: a connection would not
+	// be bound to a host, and so not to a tenant.
+	ErrTenantCertificatesRequired = errors.New("reverseproxy: route names a tenant but no certificate source is configured")
 )
 
 // ConfigError wraps a sentinel validation error with the kind ("listener",
@@ -149,6 +216,38 @@ func (e *TrustResolveError) Error() string {
 
 // Unwrap returns the wrapped error.
 func (e *TrustResolveError) Unwrap() error { return e.Err }
+
+// Sentinel errors of a handshake whose certificate is refused, wrapped in a
+// CertificateError.
+var (
+	// ErrServerNameRequired refuses a handshake that names no server.
+	ErrServerNameRequired = errors.New("reverseproxy: handshake names no server")
+
+	// ErrServerNameNotServed refuses a server name no route serves.
+	ErrServerNameNotServed = errors.New("reverseproxy: no route serves the server name")
+
+	// ErrNoCertificate refuses a handshake for which the certificate source
+	// returned neither a certificate nor an error.
+	ErrNoCertificate = errors.New("reverseproxy: certificate source returned no certificate")
+
+	// ErrCertificateNoSigner refuses a certificate whose private key cannot sign.
+	ErrCertificateNoSigner = errors.New("reverseproxy: certificate has no signer")
+)
+
+// CertificateError wraps the refusal of a handshake with the server name it was
+// for. The name is empty when the client sent none.
+type CertificateError struct {
+	ServerName string
+	Err        error
+}
+
+// Error implements the error interface.
+func (e *CertificateError) Error() string {
+	return fmt.Sprintf("reverseproxy: certificate for %q: %v", e.ServerName, e.Err)
+}
+
+// Unwrap returns the wrapped error.
+func (e *CertificateError) Unwrap() error { return e.Err }
 
 // Sentinel errors of a route that asks for a check the injected AuthChain does
 // not report.

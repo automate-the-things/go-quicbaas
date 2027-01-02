@@ -86,17 +86,31 @@ type AuditSink interface {
 	Record(ctx context.Context, ev AuditEvent)
 }
 
-// Meter counts the traffic of the listeners that name a tenant.
+// Meter counts the traffic of a tenant: of each listener that names it, and of
+// each connection to one of its hosts on a listener that names none. No
+// connection is given to both methods.
 type Meter interface {
 	// Listener returns ln with every connection it accepts counted for tenant
 	// at the listener named listenerID. An error keeps the engine from
 	// starting: a tenant's traffic is never served uncounted.
 	Listener(ln net.Listener, tenant, listenerID string) (net.Listener, error)
+	// Conn returns conn with its traffic counted for tenant, accepted at the
+	// listener named listenerID. The engine asks once the handshake has named
+	// a host of the tenant. What the client sent until then is read from conn
+	// again, so it is counted; what the engine sent until then, at most a
+	// request for another client hello, is not. The engine closes what Conn
+	// returns once, and that closes conn. An error refuses the handshake.
+	Conn(conn net.Conn, tenant, listenerID string) (net.Conn, error)
 }
+
+// DialFunc opens a connection to address in the network of tenant, which is
+// empty for a pool without one. ctx carries the deadline of the dial.
+type DialFunc func(ctx context.Context, tenant, network, address string) (net.Conn, error)
 
 // Deps carries the injected collaborators for an Engine. Auth is required
 // whenever any route is non-public; Trust is required whenever any pool sets
-// a TLS trust class; ServerTLS is required whenever any route is non-public.
+// a TLS trust class; ServerTLS or Certificates is required whenever any route is
+// non-public.
 // A nil Audit is replaced with a no-op sink and a nil Logger with
 // slog.Default().
 type Deps struct {
@@ -105,9 +119,16 @@ type Deps struct {
 	Audit     AuditSink
 	ServerTLS *tls.Config
 	Logger    *slog.Logger
-	// Meter counts the traffic of every listener that names a tenant
-	// (ListenerConfig.Tenant). Required when any listener names one.
+	// Certificates supplies the certificate of each handshake by its server
+	// name. ServerTLS then carries none of its own, and may be nil when it has
+	// nothing else to say; its client authentication settings stay in force.
+	Certificates CertificateSource
+	// Meter counts the traffic of every listener and every route that names a
+	// tenant. Required when any does.
 	Meter Meter
+	// Dial opens every connection to a backend. Without it the engine dials
+	// from its own network. Required when any pool names a tenant.
+	Dial DialFunc
 }
 
 // withDefaults fills the optional collaborators that have safe defaults.
@@ -118,7 +139,24 @@ func (d Deps) withDefaults() Deps {
 	if d.Logger == nil {
 		d.Logger = slog.Default()
 	}
+	if d.Certificates != nil && d.ServerTLS == nil {
+		d.ServerTLS = &tls.Config{MinVersion: tls.VersionTLS13}
+	}
 	return d
+}
+
+// checkServerTLS refuses a server TLS configuration no listener could serve,
+// and one that chooses a certificate beside the certificate source.
+func checkServerTLS(deps Deps) error {
+	c := deps.ServerTLS
+	if c == nil {
+		return nil
+	}
+	if deps.Certificates != nil &&
+		(len(c.Certificates) > 0 || c.GetCertificate != nil || c.GetConfigForClient != nil) {
+		return ErrServerTLSChoosesCertificate
+	}
+	return checkTLSVersion(c)
 }
 
 // checkFailClosed enforces the fail-closed composition rules of New and
@@ -147,7 +185,21 @@ func checkFailClosed(cfg *Config, deps Deps) error {
 			return &ConfigError{Kind: "listener", ID: cfg.Listeners[i].ID, Err: ErrMeterRequired}
 		}
 	}
+	for i := range cfg.Routes {
+		if cfg.Routes[i].Tenant == "" {
+			continue
+		}
+		if deps.Meter == nil {
+			return &ConfigError{Kind: "route", ID: cfg.Routes[i].ID, Err: ErrMeterRequired}
+		}
+		if deps.Certificates == nil {
+			return &ConfigError{Kind: "route", ID: cfg.Routes[i].ID, Err: ErrTenantCertificatesRequired}
+		}
+	}
 	for i := range cfg.Pools {
+		if cfg.Pools[i].Tenant != "" && deps.Dial == nil {
+			return &ConfigError{Kind: "pool", ID: cfg.Pools[i].ID, Err: ErrDialRequired}
+		}
 		if cfg.Pools[i].TLS.TrustClass != "" && deps.Trust == nil {
 			return ErrTrustResolverRequired
 		}

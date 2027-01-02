@@ -70,6 +70,10 @@ type (
 	Balancer = reverseproxy.Balancer
 	// CapabilityReporter is an AuthChain that says which checks it can make.
 	CapabilityReporter = reverseproxy.CapabilityReporter
+	// CertificateError names the server name a refused handshake was for.
+	CertificateError = reverseproxy.CertificateError
+	// CertificateSource supplies the certificate of a host.
+	CertificateSource = reverseproxy.CertificateSource
 	// ChainCapabilities lists the checks an AuthChain can make.
 	ChainCapabilities = reverseproxy.ChainCapabilities
 	// ClientIdentity is the caller an AuthChain established.
@@ -84,6 +88,8 @@ type (
 	ControlPlaneConfig = reverseproxy.ControlPlaneConfig
 	// Deps is what the host supplies to an Engine.
 	Deps = reverseproxy.Deps
+	// DialFunc opens a connection to a backend in the network of a tenant.
+	DialFunc = reverseproxy.DialFunc
 	// Engine is the reverse proxy.
 	Engine = reverseproxy.Engine
 	// ListenerConfig is one address the engine listens on.
@@ -92,7 +98,7 @@ type (
 	ListenerError = reverseproxy.ListenerError
 	// ListenerStatus is one listener's configuration and bound address.
 	ListenerStatus = reverseproxy.ListenerStatus
-	// Meter counts the traffic of listeners that name a tenant.
+	// Meter counts the traffic of each tenant.
 	Meter = reverseproxy.Meter
 	// MetricsSnapshot is the engine's counters at one moment.
 	MetricsSnapshot = reverseproxy.MetricsSnapshot
@@ -110,42 +116,61 @@ type (
 
 // The engine's refusals, matched with errors.Is.
 var (
-	ErrNoListeners                  = reverseproxy.ErrNoListeners
-	ErrListenerIDRequired           = reverseproxy.ErrListenerIDRequired
-	ErrListenerAddressRequired      = reverseproxy.ErrListenerAddressRequired
-	ErrDuplicateListenerID          = reverseproxy.ErrDuplicateListenerID
-	ErrListenerTenantInvalid        = reverseproxy.ErrListenerTenantInvalid
-	ErrMeterRequired                = reverseproxy.ErrMeterRequired
-	ErrMeterNoListener              = reverseproxy.ErrMeterNoListener
-	ErrUnknownProtocol              = reverseproxy.ErrUnknownProtocol
-	ErrRouteIDRequired              = reverseproxy.ErrRouteIDRequired
-	ErrDuplicateRouteID             = reverseproxy.ErrDuplicateRouteID
-	ErrInvalidPathPrefix            = reverseproxy.ErrInvalidPathPrefix
-	ErrTCPPassthroughUnsupported    = reverseproxy.ErrTCPPassthroughUnsupported
-	ErrRouteAuthModeRequired        = reverseproxy.ErrRouteAuthModeRequired
-	ErrInvalidAuthMode              = reverseproxy.ErrInvalidAuthMode
-	ErrRoutePoolRequired            = reverseproxy.ErrRoutePoolRequired
-	ErrUnknownPoolID                = reverseproxy.ErrUnknownPoolID
-	ErrPoolIDRequired               = reverseproxy.ErrPoolIDRequired
-	ErrDuplicatePoolID              = reverseproxy.ErrDuplicatePoolID
-	ErrNoBackends                   = reverseproxy.ErrNoBackends
-	ErrInvalidBackendURL            = reverseproxy.ErrInvalidBackendURL
-	ErrInvalidBackendScheme         = reverseproxy.ErrInvalidBackendScheme
-	ErrInvalidBackendWeight         = reverseproxy.ErrInvalidBackendWeight
-	ErrUnknownBalancer              = reverseproxy.ErrUnknownBalancer
-	ErrAuthChainRequired            = reverseproxy.ErrAuthChainRequired
-	ErrTrustResolverRequired        = reverseproxy.ErrTrustResolverRequired
-	ErrTrustNotResolved             = reverseproxy.ErrTrustNotResolved
-	ErrTLSRequiredForAuth           = reverseproxy.ErrTLSRequiredForAuth
-	ErrEngineStarted                = reverseproxy.ErrEngineStarted
-	ErrMTLSAuthNotConfigured        = reverseproxy.ErrMTLSAuthNotConfigured
-	ErrTokenAuthNotConfigured       = reverseproxy.ErrTokenAuthNotConfigured
-	ErrAttestationGateNotConfigured = reverseproxy.ErrAttestationGateNotConfigured
-	ErrOPANotConfigured             = reverseproxy.ErrOPANotConfigured
-	ErrZoneEnforcementNotConfigured = reverseproxy.ErrZoneEnforcementNotConfigured
-	ErrTokenModeRequired            = reverseproxy.ErrTokenModeRequired
-	ErrPublicRouteChecks            = reverseproxy.ErrPublicRouteChecks
-	ErrIDevIDRequiresMTLS           = reverseproxy.ErrIDevIDRequiresMTLS
+	ErrNoListeners                    = reverseproxy.ErrNoListeners
+	ErrListenerIDRequired             = reverseproxy.ErrListenerIDRequired
+	ErrListenerAddressRequired        = reverseproxy.ErrListenerAddressRequired
+	ErrDuplicateListenerID            = reverseproxy.ErrDuplicateListenerID
+	ErrListenerTenantInvalid          = reverseproxy.ErrListenerTenantInvalid
+	ErrMeterRequired                  = reverseproxy.ErrMeterRequired
+	ErrMeterNoListener                = reverseproxy.ErrMeterNoListener
+	ErrUnknownProtocol                = reverseproxy.ErrUnknownProtocol
+	ErrRouteIDRequired                = reverseproxy.ErrRouteIDRequired
+	ErrDuplicateRouteID               = reverseproxy.ErrDuplicateRouteID
+	ErrInvalidPathPrefix              = reverseproxy.ErrInvalidPathPrefix
+	ErrTCPPassthroughUnsupported      = reverseproxy.ErrTCPPassthroughUnsupported
+	ErrRouteAuthModeRequired          = reverseproxy.ErrRouteAuthModeRequired
+	ErrInvalidAuthMode                = reverseproxy.ErrInvalidAuthMode
+	ErrRoutePoolRequired              = reverseproxy.ErrRoutePoolRequired
+	ErrUnknownPoolID                  = reverseproxy.ErrUnknownPoolID
+	ErrPoolIDRequired                 = reverseproxy.ErrPoolIDRequired
+	ErrDuplicatePoolID                = reverseproxy.ErrDuplicatePoolID
+	ErrNoBackends                     = reverseproxy.ErrNoBackends
+	ErrInvalidBackendURL              = reverseproxy.ErrInvalidBackendURL
+	ErrInvalidBackendScheme           = reverseproxy.ErrInvalidBackendScheme
+	ErrInvalidBackendWeight           = reverseproxy.ErrInvalidBackendWeight
+	ErrUnknownBalancer                = reverseproxy.ErrUnknownBalancer
+	ErrAuthChainRequired              = reverseproxy.ErrAuthChainRequired
+	ErrTrustResolverRequired          = reverseproxy.ErrTrustResolverRequired
+	ErrTrustNotResolved               = reverseproxy.ErrTrustNotResolved
+	ErrTLSRequiredForAuth             = reverseproxy.ErrTLSRequiredForAuth
+	ErrTLSVersionTooLow               = reverseproxy.ErrTLSVersionTooLow
+	ErrServerTLSChoosesCertificate    = reverseproxy.ErrServerTLSChoosesCertificate
+	ErrCertificateSourceRequired      = reverseproxy.ErrCertificateSourceRequired
+	ErrCertificateSourceNotConfigured = reverseproxy.ErrCertificateSourceNotConfigured
+	ErrServerNameRequired             = reverseproxy.ErrServerNameRequired
+	ErrServerNameNotServed            = reverseproxy.ErrServerNameNotServed
+	ErrNoCertificate                  = reverseproxy.ErrNoCertificate
+	ErrCertificateNoSigner            = reverseproxy.ErrCertificateNoSigner
+	ErrEngineStarted                  = reverseproxy.ErrEngineStarted
+	ErrMTLSAuthNotConfigured          = reverseproxy.ErrMTLSAuthNotConfigured
+	ErrTokenAuthNotConfigured         = reverseproxy.ErrTokenAuthNotConfigured
+	ErrAttestationGateNotConfigured   = reverseproxy.ErrAttestationGateNotConfigured
+	ErrOPANotConfigured               = reverseproxy.ErrOPANotConfigured
+	ErrZoneEnforcementNotConfigured   = reverseproxy.ErrZoneEnforcementNotConfigured
+	ErrTokenModeRequired              = reverseproxy.ErrTokenModeRequired
+	ErrPublicRouteChecks              = reverseproxy.ErrPublicRouteChecks
+	ErrIDevIDRequiresMTLS             = reverseproxy.ErrIDevIDRequiresMTLS
+	ErrTenantInvalid                  = reverseproxy.ErrTenantInvalid
+	ErrTenantMismatch                 = reverseproxy.ErrTenantMismatch
+	ErrTenantHostRequired             = reverseproxy.ErrTenantHostRequired
+	ErrHostOfTwoTenants               = reverseproxy.ErrHostOfTwoTenants
+	ErrInvalidClientRange             = reverseproxy.ErrInvalidClientRange
+	ErrClientRangesEmpty              = reverseproxy.ErrClientRangesEmpty
+	ErrDialRequired                   = reverseproxy.ErrDialRequired
+	ErrDialNoConnection               = reverseproxy.ErrDialNoConnection
+	ErrTenantCertificatesRequired     = reverseproxy.ErrTenantCertificatesRequired
+	ErrMeterRefusedConn               = reverseproxy.ErrMeterRefusedConn
+	ErrMeterNoConn                    = reverseproxy.ErrMeterNoConn
 )
 
 // New validates the configuration and returns an Engine that is ready to start.

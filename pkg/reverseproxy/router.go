@@ -3,6 +3,7 @@ package reverseproxy
 import (
 	"net"
 	"net/http/httputil"
+	"net/netip"
 	"sort"
 	"strings"
 )
@@ -16,6 +17,8 @@ type CompiledRoute struct {
 	pool    *compiledPool
 	rp      *httputil.ReverseProxy
 	metrics *routeMetrics
+	// clientRanges is cfg.ClientRanges, parsed.
+	clientRanges []netip.Prefix
 }
 
 // Config returns a copy of the route configuration with auth defaults merged.
@@ -25,6 +28,8 @@ func (cr *CompiledRoute) Config() RouteConfig { return cr.cfg }
 // length so the longest prefix wins.
 type hostRoutes struct {
 	routes []*CompiledRoute
+	// tenant is the one every route of the host names, or empty.
+	tenant string
 }
 
 func (hr *hostRoutes) match(path string) *CompiledRoute {
@@ -46,7 +51,8 @@ type routeTable struct {
 
 // match resolves the route for a request host and path. The host may carry a
 // port, which is stripped, and matching is case-insensitive. Exact-host
-// routes are consulted before wildcard routes. It returns nil when no route
+// routes are consulted before wildcard routes, and a host of a tenant has no
+// others: a wildcard route belongs to no tenant. It returns nil when no route
 // matches, and for every path with a dot segment: a backend may resolve it to
 // a path of another route.
 func (t *routeTable) match(host, path string) *CompiledRoute {
@@ -57,6 +63,9 @@ func (t *routeTable) match(host, path string) *CompiledRoute {
 	if hr, ok := t.hosts[h]; ok {
 		if cr := hr.match(path); cr != nil {
 			return cr
+		}
+		if hr.tenant != "" {
+			return nil
 		}
 	}
 	if t.wildcard != nil {
@@ -76,7 +85,7 @@ func buildRouteTable(routes []*CompiledRoute) *routeTable {
 			hosts = []string{WildcardHost}
 		}
 		for _, h := range hosts {
-			h = strings.TrimSuffix(strings.ToLower(h), ".")
+			h = routeHost(h)
 			if h == WildcardHost {
 				if t.wildcard == nil {
 					t.wildcard = &hostRoutes{}
@@ -86,7 +95,7 @@ func buildRouteTable(routes []*CompiledRoute) *routeTable {
 			}
 			hr := t.hosts[h]
 			if hr == nil {
-				hr = &hostRoutes{}
+				hr = &hostRoutes{tenant: cr.cfg.Tenant}
 				t.hosts[h] = hr
 			}
 			hr.routes = append(hr.routes, cr)
@@ -107,6 +116,12 @@ func sortByPrefixLen(routes []*CompiledRoute) {
 	})
 }
 
+// routeHost returns the form in which the table keeps a host of a route: lower
+// case and without a final dot.
+func routeHost(host string) string {
+	return strings.TrimSuffix(strings.ToLower(host), ".")
+}
+
 // normalizeHost strips an optional port and the final dot of a fully qualified
 // name, and lowercases the host. Already
 // lowercase hosts without a port incur no allocation.
@@ -116,7 +131,7 @@ func normalizeHost(host string) string {
 			host = h
 		}
 	}
-	return strings.TrimSuffix(strings.ToLower(host), ".")
+	return routeHost(host)
 }
 
 // matchPrefix reports whether path falls under prefix on a path-segment
