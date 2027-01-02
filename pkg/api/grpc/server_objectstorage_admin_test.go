@@ -155,6 +155,10 @@ func newTestObjectStorageAdminServer(svc service.ObjectStorageAdminService) *obj
 	return &objectStorageAdminServer{service: svc}
 }
 
+// retiredMinIOBackendType is the number MinIO had in the BackendType enum. An
+// older client still sends it.
+const retiredMinIOBackendType = pb.BackendType(5)
+
 // =============================================================================
 // NewObjectStorageAdminServer Tests
 // =============================================================================
@@ -335,6 +339,34 @@ func TestCreateBackend_gRPC_ServiceError(t *testing.T) {
 	resp, err := server.CreateBackend(context.Background(), req)
 	assert.Nil(t, resp)
 	assert.Error(t, err)
+}
+
+// TestCreateBackend_gRPC_RetiredMinIOType checks that the number MinIO had is
+// refused, not taken for another backend type, and that the enum keeps the
+// number and the name reserved so neither is given to a new type.
+func TestCreateBackend_gRPC_RetiredMinIOType(t *testing.T) {
+	server := newTestObjectStorageAdminServer(&mockObjectStorageAdminService{
+		createBackendFunc: func(_ context.Context, req *service.CreateBackendRequest) (*service.CreateBackendResponse, error) {
+			if err := req.Validate(); err != nil {
+				return nil, err
+			}
+			return &service.CreateBackendResponse{Name: req.Name}, nil
+		},
+	})
+
+	resp, err := server.CreateBackend(context.Background(), &pb.CreateBackendRequest{
+		Name: "test-backend",
+		Type: retiredMinIOBackendType,
+		Tier: pb.StorageTier_STORAGE_TIER_HOT,
+	})
+	assert.Nil(t, resp)
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	assert.Contains(t, err.Error(), "backend type")
+
+	enum := pb.BackendType_BACKEND_TYPE_UNSPECIFIED.Descriptor()
+	assert.True(t, enum.ReservedRanges().Has(retiredMinIOBackendType.Number()), "number 5 is not reserved")
+	assert.True(t, enum.ReservedNames().Has("BACKEND_TYPE_MINIO"), "the name is not reserved")
 }
 
 // =============================================================================
@@ -684,7 +716,7 @@ func TestProtoBackendTypeToService(t *testing.T) {
 		{pb.BackendType_BACKEND_TYPE_S3, service.BackendTypeS3},
 		{pb.BackendType_BACKEND_TYPE_GCS, service.BackendTypeGCS},
 		{pb.BackendType_BACKEND_TYPE_AZURE, service.BackendTypeAzure},
-		{pb.BackendType_BACKEND_TYPE_MINIO, service.BackendTypeS3},
+		{retiredMinIOBackendType, service.BackendTypeUnspecified},
 		{pb.BackendType_BACKEND_TYPE_PEBBLE, service.BackendTypeLocal},
 		{pb.BackendType_BACKEND_TYPE_RAFT, service.BackendTypeLocal},
 		{pb.BackendType_BACKEND_TYPE_UNSPECIFIED, service.BackendTypeUnspecified},
