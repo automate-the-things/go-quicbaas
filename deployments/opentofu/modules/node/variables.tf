@@ -252,7 +252,7 @@ variable "member_identities" {
 }
 
 variable "raft_tls_certificate_path" {
-  description = "Path on the node of its Raft certificate (raft.tls_cert_file). Set with raft_tls_private_key_path and raft_tls_ca_path."
+  description = "Path on the node of its Raft certificate (raft.tls_cert_file). Set with raft_tls_private_key_path and raft_tls_ca_path; required when members holds more than one entry."
   type        = string
   default     = null
 
@@ -264,6 +264,13 @@ variable "raft_tls_certificate_path" {
   validation {
     condition     = var.raft_tls_certificate_path == null || var.node_id != null
     error_message = "raft_tls_certificate_path is set together with node_id."
+  }
+
+  # Without the files the daemon makes its own certificate, whose key is not
+  # the identity the other members pin, so they never admit the node.
+  validation {
+    condition     = length(var.members) <= 1 || var.raft_tls_certificate_path != null
+    error_message = "The members of a cluster of more than one need the Raft certificate, its key and the CA: set raft_tls_certificate_path, raft_tls_private_key_path and raft_tls_ca_path."
   }
 }
 
