@@ -283,10 +283,16 @@ func (h *iamHandler) transformRequest(service, method string, reqBody interface{
 		// store is refused. The update tool builds the policy from spec_yaml
 		// only, so there every structured field is refused.
 		if toolName == "quicbaas_iam_policy_create" {
+			// The rules are decoded first: the decoder matches a key in any
+			// letter case, so the refusal must read what it decoded.
+			rules, err := decodePolicyRules("mcp.iam."+method, flatArgs)
+			if err != nil {
+				return nil, err
+			}
 			if err := policyfields.RefuseUnstorable("mcp.iam."+method, "MCP", flatArgs); err != nil {
 				return nil, err
 			}
-			if err := policyRulesToServer("mcp.iam."+method, flatArgs); err != nil {
+			if err := policyRulesToServer("mcp.iam."+method, rules, flatArgs); err != nil {
 				return nil, err
 			}
 		}
@@ -757,29 +763,40 @@ type policyRuleArg struct {
 	Unless    []iamsdk.RuleCondition `json:"unless,omitempty"`
 }
 
-// policyRulesToServer replaces the SDK rules in args by the server's shape,
-// or removes the key when the list is empty. Call it after
-// policyfields.RefuseUnstorable: what the engine cannot store is refused
-// there. A rule key the SDK does not define is refused here, since the server
-// would never see it. A nested or empty condition is sent as it is, for the
-// server to refuse.
-func policyRulesToServer(op string, args map[string]interface{}) error {
+// decodePolicyRules decodes the rules in args strictly and puts the decoded
+// value in their place, or removes the key when the list is empty. Call it
+// before policyfields.RefuseUnstorable, which then reads the same fields that
+// are sent. A rule key the SDK does not define is refused here, since the
+// server would never see it.
+func decodePolicyRules(op string, args map[string]interface{}) ([]iamsdk.Rule, error) {
 	raw, ok := args["rules"]
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	data, err := json.Marshal(raw)
 	if err != nil {
-		return errors.Wrap(err, errors.CodeInvalidInput, op, "policy rules are not JSON-encodable")
+		return nil, errors.Wrap(err, errors.CodeInvalidInput, op, "policy rules are not JSON-encodable")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	var sdkRules []iamsdk.Rule
-	if err := decoder.Decode(&sdkRules); err != nil {
-		return errors.Wrap(err, errors.CodeInvalidInput, op, "policy rules are not valid rules")
+	var rules []iamsdk.Rule
+	if err := decoder.Decode(&rules); err != nil {
+		return nil, errors.Wrap(err, errors.CodeInvalidInput, op, "policy rules are not valid rules")
 	}
-	if len(sdkRules) == 0 {
+	if len(rules) == 0 {
 		delete(args, "rules")
+		return nil, nil
+	}
+	args["rules"] = rules
+	return rules, nil
+}
+
+// policyRulesToServer puts the decoded rules in args in the server's shape.
+// Call it after policyfields.RefuseUnstorable: what the engine cannot store
+// is refused there. A nested or empty condition is sent as it is, for the
+// server to refuse.
+func policyRulesToServer(op string, sdkRules []iamsdk.Rule, args map[string]interface{}) error {
+	if len(sdkRules) == 0 {
 		return nil
 	}
 	rules := make([]policyRuleArg, 0, len(sdkRules))
