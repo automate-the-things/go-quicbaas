@@ -1538,7 +1538,7 @@ class RestOrchestratorClient implements OrchestratorClient {
   }
 
   // subscribeSession opens a Server-Sent Events stream for a session.
-  // Maps to GET /api/v1/orchestrator/sessions/:sessionID/events?from=N&follow=1
+  // Maps to GET /api/v1/orchestrator/sessions/:sessionID/events?from=N&follow=0|1
   //
   // The SSE stream emits frames in the standard format:
   //   id: <sequence>
@@ -1546,9 +1546,13 @@ class RestOrchestratorClient implements OrchestratorClient {
   //   data: <json>
   //
   // Native EventSource is intentionally avoided here because it does not support
-  // custom request headers (needed for bearer tokens), AbortSignal, or reliable
-  // reconnect with Last-Event-ID across all target browsers. Manual fetch-based
-  // SSE parsing gives us all of those.
+  // custom request headers (needed for bearer tokens) or AbortSignal. Manual
+  // fetch-based SSE parsing gives us both.
+  //
+  // The iterable covers one connection. It does not reconnect and sends no
+  // Last-Event-ID: it ends when the server closes the stream and throws when the
+  // connection fails. To resume, call it again with from_sequence set to one
+  // more than the last sequence received.
   async *subscribeSession(
     req: SubscribeSessionEventsRequest,
   ): AsyncIterable<SessionEventEnvelope> {
@@ -5814,10 +5818,6 @@ export class RestDEKClient implements DEKClient {
   }
 }
 
-/**
- * RestAttestationClient manages the attestation verifier's endorsements and
- * reference values over REST (/api/v1/attestation/*).
- */
 /** pemTextToBase64 encodes PEM text as the base64 of its UTF-8 bytes (a Go []byte on the wire). */
 export function pemTextToBase64(pem: string): string {
   return bytesToBase64(new TextEncoder().encode(pem));
@@ -5838,6 +5838,10 @@ function endorsementFromWire(wire: Endorsement): Endorsement {
   return out;
 }
 
+/**
+ * RestAttestationClient manages the attestation verifier's endorsements and
+ * reference values over REST (/api/v1/attestation/*).
+ */
 export class RestAttestationClient implements AttestationClient {
   private readonly http: FetchHelper;
 

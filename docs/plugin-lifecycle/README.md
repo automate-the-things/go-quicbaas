@@ -13,7 +13,7 @@ This feature is done when all of the following hold.
 
 Install, upgrade, hold and uninstall by the operator, and enable, configure, disable, export and remove by a tenant's administrator, are served on every transport; a wider capability request holds an upgrade until granted
 
-An upgrade is a rollout: it moves every tenant whose grant covers the new version, with health checked and return to the previous generation on failure. A tenant that must approve keeps the earlier version until it approves or until a date the operator sets; after that date the plugin is disabled for it and its data kept
+An upgrade is a rollout: it moves every tenant whose grant covers the new version, with health checked and return to the previous generation on failure. A tenant that must approve keeps the earlier version until it approves or until a date the operator sets; after that date the plugin is disabled for it and its data kept. A sealed tenant is no failure of the upgrade: it waits with the version it was admitted with, is named in the result and moves when it opens, and no other tenant is stopped or returned because of it
 
 A disabled or held plugin's surface answers a typed disabled error, the objects of its kinds stay readable and not writable, and its data stays
 

@@ -918,6 +918,11 @@ message PromptSessionRequest {
     string system_prompt = 6;
     bool use_rag = 7;
     string tenant_id = 8;
+    // log_end is the sequence of the last event in the session's log when the
+    // control plane sent this prompt to a fleet node. The node numbers the
+    // events of the session after it. It is ignored in a prompt sent to the
+    // control plane; 0 means it is not known.
+    uint64 log_end = 9;
 }
 
 // PromptSessionResponse carries one of two shapes, told apart by `status`.

@@ -238,7 +238,7 @@ func TestObjectStorageAdminHandler_AllVerbs(t *testing.T) {
 	t.Run("CreateBackend", func(t *testing.T) {
 		resp, err := client.CreateBackend(ctx, &osadmin.CreateBackendRequest{
 			Name:    "primary",
-			Type:    osadmin.BackendTypeMinio,
+			Type:    osadmin.BackendTypeS3,
 			Tier:    osadmin.StorageTierWarm,
 			Config:  map[string]string{"bucket": "objects", "region": "eu-west-1"},
 			Enabled: true,
@@ -248,7 +248,7 @@ func TestObjectStorageAdminHandler_AllVerbs(t *testing.T) {
 		}
 		assertProtoEqual(t, "CreateBackend", fake.createReq, &pb.CreateBackendRequest{
 			Name:    "primary",
-			Type:    pb.BackendType_BACKEND_TYPE_MINIO,
+			Type:    pb.BackendType_BACKEND_TYPE_S3,
 			Tier:    pb.StorageTier_STORAGE_TIER_WARM,
 			Config:  map[string]string{"bucket": "objects", "region": "eu-west-1"},
 			Enabled: true,
@@ -533,8 +533,15 @@ func TestObjectStorageAdminEnumConversion(t *testing.T) {
 			sdkType := osadmin.BackendType(v)
 			got := osAdminBackendTypeFromProto(osAdminBackendTypeToProto(sdkType))
 			if got != sdkType {
-				t.Errorf("backend type %v round-tripped to %v", sdkType, got)
+				t.Errorf("backend type %d round-tripped to %d", sdkType, got)
 			}
+		}
+	})
+
+	t.Run("minio from an older server reads as unspecified", func(t *testing.T) {
+		// 5 was MinIO's number; the enum reserves it.
+		if got := osAdminBackendTypeFromProto(pb.BackendType(5)); got != osadmin.BackendTypeUnspecified {
+			t.Errorf("backend type minio = %d, want unspecified", got)
 		}
 	})
 

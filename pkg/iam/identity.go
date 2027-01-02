@@ -370,6 +370,41 @@ func ValidateCreateUserOptions(tenantID string, opts CreateUserOptions) error {
 	return err
 }
 
+// NoNamedRoleError is returned when a caller's user create names no role: the
+// list is absent, empty or holds only blank names.
+type NoNamedRoleError struct{}
+
+// Error implements the error interface.
+func (e *NoNamedRoleError) Error() string {
+	return "at least one role is required: an account with no role is permitted nothing"
+}
+
+// NewNoNamedRoleError creates a QBError wrapping NoNamedRoleError.
+func NewNoNamedRoleError() error {
+	return &dberrors.QBError{
+		Code: dberrors.ErrInvalidInput,
+		Op:   "iam.user.create",
+		Err:  &NoNamedRoleError{},
+	}
+}
+
+// RequireNamedRole refuses a user create whose roles name none. An account
+// with no role signs in and is then denied every request, and nothing says
+// why, so every transport runs this check on a caller's create before anything
+// is written (#75). A blank name is no role.
+//
+// CreateUser does not run it: the server's own creates (the first
+// administrator, federation, provisioning) decide an account's roles
+// themselves.
+func RequireNamedRole(roles []string) error {
+	for _, role := range roles {
+		if strings.TrimSpace(role) != "" {
+			return nil
+		}
+	}
+	return NewNoNamedRoleError()
+}
+
 // createUserDisplayName is the Name the request gives, or else its Username.
 // The fallback is already safe (validateUsername's charset excludes "@"); an
 // explicit Name is not, so validateCreateUserOptions checks the result.

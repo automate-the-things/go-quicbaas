@@ -19,6 +19,10 @@ import (
 // QRDBUserServiceUnavailableError.
 const qrdbTimeSeriesSurface = "timeseries"
 
+// qrdbVectorSurface names the vector surface in
+// QRDBUserServiceUnavailableError.
+const qrdbVectorSurface = "vector"
+
 // qrdbScopedRegistry is one go-qrdb server's per-(tenant, database) service
 // registry, remembered with the server it was built from.
 type qrdbScopedRegistry struct {
@@ -33,21 +37,20 @@ type qrdbScopedRegistry struct {
 // (a restart or an Unseal). It is go-qrdb's own nodeServiceRegistry pattern
 // (sdk/go node/embedded_registry.go), which is unexported there.
 //
-// The registry is the only time-series source: a shared-shard tenant is
-// served through a namespaced, quota-checked servicer, exactly as go-qrdb's
-// own transports do. The node's raw Services().TimeSeries, which serves the
-// shared shard unscoped, is never used.
+// The registry is the only time-series and vector source: a shared-shard
+// tenant is served through a namespaced, quota-checked servicer, exactly as
+// go-qrdb's own transports do. The node's raw Services().TimeSeries and
+// Services().Vector, which serve the shared shard unscoped, are never used.
 type qrdbScopedRegistryHolder struct {
 	s   *Server
 	cur atomic.Pointer[qrdbScopedRegistry]
 }
 
 // current returns the cached registry of the node's current go-qrdb server.
-// It fails closed with QRDBUserServiceUnavailableError{Surface: "timeseries"}
-// while the node is absent, sealed (no server yet) or has no database
-// registry.
-func (h *qrdbScopedRegistryHolder) current() (qrdbservice.Registry, error) {
-	unavailable := &QRDBUserServiceUnavailableError{Surface: qrdbTimeSeriesSurface}
+// It fails closed with QRDBUserServiceUnavailableError naming surface while
+// the node is absent, sealed (no server yet) or has no database registry.
+func (h *qrdbScopedRegistryHolder) current(surface string) (qrdbservice.Registry, error) {
+	unavailable := &QRDBUserServiceUnavailableError{Surface: surface}
 	if h == nil || h.s == nil {
 		return nil, unavailable
 	}
@@ -73,7 +76,7 @@ func (h *qrdbScopedRegistryHolder) current() (qrdbservice.Registry, error) {
 // timeSeriesService resolves the time-series servicer of one (tenant,
 // database) scope through the registry.
 func (h *qrdbScopedRegistryHolder) timeSeriesService(tenantID, db string) (timeseries.TimeSeriesServicer, error) {
-	reg, err := h.current()
+	reg, err := h.current(qrdbTimeSeriesSurface)
 	if err != nil {
 		return nil, err
 	}
@@ -83,6 +86,30 @@ func (h *qrdbScopedRegistryHolder) timeSeriesService(tenantID, db string) (times
 	}
 	if svc == nil {
 		return nil, &QRDBUserServiceUnavailableError{Surface: qrdbTimeSeriesSurface}
+	}
+	return svc, nil
+}
+
+// vectorService resolves the vector servicer of one (tenant, database) scope
+// through the registry. A populated node does not establish that the server
+// is unsealed (a seal-disabled node can sit beside a sealed data-plane
+// barrier, and an embedded call passes no transport gate), so it first
+// consults the server's canonical seal state, as the DEK proxy does, and fails
+// closed while that reports sealed.
+func (h *qrdbScopedRegistryHolder) vectorService(tenantID, db string) (qrdbservice.VectorServicer, error) {
+	if h == nil || h.s == nil || h.s.SealedWindowProbe().IsSealed() {
+		return nil, &QRDBUserServiceUnavailableError{Surface: qrdbVectorSurface}
+	}
+	reg, err := h.current(qrdbVectorSurface)
+	if err != nil {
+		return nil, err
+	}
+	svc, err := reg.VectorService(tenantID, db)
+	if err != nil {
+		return nil, err
+	}
+	if svc == nil {
+		return nil, &QRDBUserServiceUnavailableError{Surface: qrdbVectorSurface}
 	}
 	return svc, nil
 }
@@ -130,17 +157,17 @@ func newQRDBTimeSeriesServicerProxy(s *Server) *qrdbTimeSeriesServicerProxy {
 }
 
 func (p *qrdbTimeSeriesServicerProxy) servicer(ctx context.Context) (context.Context, timeseries.TimeSeriesServicer, error) {
-	ctx = qrdbTimeSeriesCallContext(ctx)
+	ctx = qrdbScopedCallContext(ctx)
 	svc, err := p.registry.timeSeriesService(tenant.FromContext(ctx), tenant.DatabaseFromContext(ctx))
 	return ctx, svc, err
 }
 
-// qrdbTimeSeriesCallContext binds the tenant an in-process SDK caller named
+// qrdbScopedCallContext binds the tenant an in-process SDK caller named
 // with transport.ContextWithTenant under go-qrdb's central key, as the SDK's
 // embedded transport does for its own services. A tenant already bound
 // under the central key is kept. With neither, ctx is returned unchanged
 // and the scope resolves as before.
-func qrdbTimeSeriesCallContext(ctx context.Context) context.Context {
+func qrdbScopedCallContext(ctx context.Context) context.Context {
 	if _, ok := tenantctx.Lookup(ctx); ok {
 		return ctx
 	}

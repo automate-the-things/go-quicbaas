@@ -9,11 +9,12 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 )
 
 func deploy(t *testing.T, rt *Runtime, p *serviceplane.Plane, name string) *serviceplane.Service {
 	t.Helper()
-	svc, err := p.Deploy(apiCtx(), "acme", rt.Sign(t, "acme", name))
+	svc, err := p.Deploy(callertest.APIContext(), "acme", rt.Sign(t, "acme", name))
 	if err != nil {
 		t.Fatalf("deploy %s: %v", name, err)
 	}
@@ -21,7 +22,7 @@ func deploy(t *testing.T, rt *Runtime, p *serviceplane.Plane, name string) *serv
 }
 
 func TestRuntime_ThePlaneServesEveryVerbOfASignedManifest(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	rt := NewRuntime(t)
 	at := time.Unix(1_800_000_000, 0).UTC()
 	rt.Now = func() time.Time { return at }
@@ -60,6 +61,36 @@ func TestRuntime_ThePlaneServesEveryVerbOfASignedManifest(t *testing.T) {
 	}
 }
 
+// TestLauncher_Report: a report reaches the plane for an active instance
+// only.
+func TestLauncher_Report(t *testing.T) {
+	ctx := callertest.APIContext()
+	rt := NewRuntime(t)
+	p := rt.Plane(t)
+	svc := deploy(t, rt, p, "web")
+	unready := func(want string) {
+		t.Helper()
+		got, err := p.Get(ctx, "acme", "web")
+		if err != nil || got.Unready != want {
+			t.Fatalf("unready %q, %v; want %q", got.Unready, err, want)
+		}
+	}
+	if err := rt.Launcher.Report(ctx, p, svc, false, "down"); err != nil {
+		t.Fatal(err)
+	}
+	unready("down")
+	if err := rt.Launcher.Report(ctx, p, svc, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	unready("")
+	if _, err := p.Stop(ctx, "acme", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Launcher.Report(ctx, p, svc, true, ""); !errors.Is(err, serviceplane.ErrInstanceGone) {
+		t.Fatalf("report of a halted instance: %v, want ErrInstanceGone", err)
+	}
+}
+
 // TestRuntime_SignIsolationClassSignsWhatSignRefuses: for a class Sign
 // accepts, the result is Sign's own; for an unknown one the signature holds
 // and the manifest is what the verifier refuses.
@@ -91,14 +122,14 @@ func TestRuntime_APlaneWithoutARollerRefusesARedeploy(t *testing.T) {
 	rt := NewRuntime(t)
 	p := rt.PlaneOn(t, rt.Launcher)
 	deploy(t, rt, p, "web")
-	_, err := p.Redeploy(apiCtx(), "acme", rt.SignRelease(t, "acme", "web"))
+	_, err := p.Redeploy(callertest.APIContext(), "acme", rt.SignRelease(t, "acme", "web"))
 	if !errors.Is(err, serviceplane.ErrConfig) {
 		t.Fatalf("redeploy without a roller: %v, want ErrConfig", err)
 	}
 }
 
 func TestRuntime_TheRollingPlaneMovesTheSlotAndDrainsTheOldOne(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	rt := NewRuntime(t)
 	resolve := rt.Resolver(t)
 	p, err := resolve(ctx)
@@ -131,7 +162,7 @@ func TestRuntime_TheRollingPlaneMovesTheSlotAndDrainsTheOldOne(t *testing.T) {
 }
 
 func TestRuntime_TheRollerRefusesAnotherTenantsOrAForeignRelease(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	rt := NewRuntime(t)
 	p := rt.RollingPlane(t)
 	deploy(t, rt, p, "web")
@@ -152,7 +183,7 @@ func TestRuntime_TheRollerRefusesAnotherTenantsOrAForeignRelease(t *testing.T) {
 }
 
 func TestLauncher_FailFailsLaunchAndRefreshUntilFailNil(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	rt := NewRuntime(t)
 	p := rt.Plane(t)
 	boom := errors.New("runtime unavailable")
@@ -203,7 +234,7 @@ func TestEndpoint_AnEmptySlotIsTheDeployedInstance(t *testing.T) {
 }
 
 func TestGrants_OnePerKindAnsweringKindTenantName(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	gs := Grants()
 	if len(gs) != len(serviceplane.GrantKinds) {
 		t.Fatalf("%d grants, want %d", len(gs), len(serviceplane.GrantKinds))
@@ -227,7 +258,7 @@ func TestGrants_OnePerKindAnsweringKindTenantName(t *testing.T) {
 }
 
 func TestRuntime_LoseWritesAfterLosesTheNextSwapsUntilRestored(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	rt := NewRuntime(t)
 	p := rt.Plane(t)
 	deploy(t, rt, p, "web")
@@ -255,7 +286,7 @@ func TestRuntime_LoseWritesAfterLosesTheNextSwapsUntilRestored(t *testing.T) {
 }
 
 func TestGuard_CreateSwapAndDeleteCompareTheHeldValue(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	g := &guard{kv: kvstore.NewMemory()}
 
 	if ok, err := g.Delete(ctx, "k", []byte("v1")); err != nil || ok {

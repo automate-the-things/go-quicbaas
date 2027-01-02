@@ -88,6 +88,13 @@ func (k *introspectMemKV) CompareAndSwap(_ context.Context, key string, expected
 	return true, nil
 }
 
+// PutIfAbsent is the guarded create the server's stores have: it writes key
+// only while it is absent. With it the fixture has every guarded write a
+// conditional application change needs, as the server's store does.
+func (k *introspectMemKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return k.CompareAndSwap(ctx, key, nil, value)
+}
+
 func (k *introspectMemKV) Get(_ context.Context, key string) ([]byte, error) {
 	k.mu.RLock()
 	defer k.mu.RUnlock()

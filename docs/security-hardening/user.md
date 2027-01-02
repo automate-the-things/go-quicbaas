@@ -1,241 +1,118 @@
 # Security Hardening — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Task-oriented usage, in the order tasks are done. Feature folder: `docs/security-hardening/`.
 
-Enterprise-grade security for protecting data at rest and in transit, managing encryption keys, and securing cluster communications.
+Hardening is the posture a deployment is configured into. There is no
+hardening command: you set configuration before the server starts, then check
+the result with commands from other features.
 
-## Overview
+## Prerequisites
 
-QuicBaaS implements defense-in-depth with hierarchical key management, pluggable KMS backends, Shamir's Secret Sharing for master key protection, and mutual TLS for cluster communication.
+- A `quicbaasd` binary and a configuration file you control.
+- A TLS certificate, key and CA for the node, or the ones the server
+  generates under its data directory on first start.
+- For a cluster: a certificate, key and CA for Raft traffic between nodes, or
+  the ones the nodes provision themselves.
+- For `security.fips_mode`: a host whose kernel runs in FIPS mode. On any
+  other host the start is refused.
 
-## Components
+## First run: a hardened node
 
-| Component | Purpose | Status |
-|-----------|---------|--------|
-| Authentication | JWT-based authentication | Production |
-| RBAC | Role-Based Access Control | Production |
-| KMS | Key management with pluggable backends | Production |
-| Cluster DEK | Cluster-wide data encryption keys | Production |
-| Audit Logging | Comprehensive audit trail with SIEM/Syslog integration | Production |
-| FIPS 140-3 | Federal compliance mode | Production |
-| Seal/Unseal | Shamir's Secret Sharing for master key | Development |
-| Secrets | Versioned secret storage | Development |
-| Crypto | Encryption as a Service | Development |
-| Raft mTLS | Mutual TLS for cluster communication | Ready |
-| REST Security | HTTP security headers middleware | Production |
-| TLS Setup | TLS configuration guide | Production |
-| Hardening Guide | Production hardening recommendations | Production |
-| [Crypto Backends](../composition/engineering.md) | `crypto:` backend selection per subsystem (KMS / CA / PIN / barrier AEAD) — operator reference | Production |
-| Crypto Backend Selection | BackendResolver design, hardware-prefer policy, per-subsystem checklist | Production |
+```yaml
+server:
+  host: 127.0.0.1            # loopback; set a private interface, never 0.0.0.0 by habit
+  sealed_bind_host: 127.0.0.1
+  trusted_proxies: []        # list your load balancer here, and nothing else
+  rest:
+    enabled: true
+    port: 8443
+    rate_limit: 1000         # per source address; -1 turns it off
 
-## Key Hierarchy
+security:
+  fips_mode: true
+  require_authz: true        # the default; leave it on
+  insecure_dev_mode: false   # the default; never true outside a development machine
+  require_mtls: true         # refuse clients without a certificate from a trusted CA
+  authz_mode: hybrid         # offline, online or hybrid (the default)
 
+raft:                        # a cluster's own mutual TLS material
+  tls_cert_file: /etc/quicbaas/raft.crt
+  tls_key_file: /etc/quicbaas/raft.key
+  tls_ca_file: /etc/quicbaas/ca.crt
 ```
-Master Key (per node)
-    +-- Derived from Shamir shares during unseal
-    +-- Held in memory, never persisted
-        |
-        +---> Wraps Cluster DEK
-        |
-        +---> Cluster DEK (cluster-wide)
-                +-- Distributed via Raft
-                +-- Wraps data keys
-                    |
-                    +---> Data Keys (per entity)
-                            +-- Envelope encryption
-```
-
-## Hardware Security Integration
-
-QuicBaaS supports hardware security modules for enhanced key protection:
-
-| Backend | Description | Use Case |
-|---------|-------------|----------|
-| Software | Software-based key storage | Development, testing |
-| TPM 2.0 | Trusted Platform Module integration | PCR-bound hardware sealing |
-| PKCS#11 | HSM integration via PKCS#11 | Enterprise HSMs |
-| AWS KMS | AWS Key Management Service | Cloud deployments |
-| Azure Key Vault | Azure Key Vault integration | Azure deployments |
-| HashiCorp Vault | Vault Transit backend | Multi-cloud |
-
-## Quick Start
-
-### Initialize Security
 
 ```bash
-# The init ceremony brings the barrier up 3-of-5 (one --so per officer)
-quicbaas init initialize --threshold 3 --so alice:alice.csr --so bob:bob.csr \
-    --so carol:carol.csr --so dave:dave.csr --so erin:erin.csr
-
-# Verify status
+quicbaasd start --config /etc/quicbaas/config.yaml
 quicbaas barrier status
 ```
 
-### Manage Keys
+TLS cannot be turned off by configuration: every network listener is
+TLS-only.
+
+## Common tasks
+
+### Initialize and unseal the barrier
+
+The init ceremony brings the barrier up 3-of-5, with one `--so` per officer:
 
 ```bash
-# Generate encryption key
-quicbaas kms key generate mykey --algorithm AES-256-GCM
-
-# Encrypt data
-quicbaas kms encrypt mykey --data "sensitive"
-
-# Rotate key
-quicbaas kms key rotate mykey
+quicbaas init initialize --threshold 3 --so alice:alice.csr --so bob:bob.csr \
+    --so carol:carol.csr --so dave:dave.csr --so erin:erin.csr
+quicbaas barrier status
 ```
 
-### Store Secrets
+While the barrier is sealed only the pre-unseal surface answers, on
+`server.sealed_bind_host`. See [`../barrier/`](../barrier/) and
+[`../bootstrap/user.md`](../bootstrap/user.md).
+
+### Review live sessions and denials
 
 ```bash
-# Store secret
-quicbaas secrets put database/prod --data password=secret123
-
-# Retrieve secret
-quicbaas secrets get database/prod
+quicbaas iam session list
+quicbaas iam session revoke <id>
+quicbaas iam audit query --outcome failure
 ```
 
-### Enable mTLS
+### Check the response headers
 
-There are no TLS flags on `quicbaasd`; set Raft mTLS in the configuration file:
-
-```yaml
-raft:
-  mutual_tls: true
-  tls_cert_file: /path/to/raft.crt
-  tls_key_file: /path/to/raft.key
-  tls_ca_file: /path/to/ca.crt
-```
+The browser security headers are sent by the sealed-window listener only. On a
+sealed node:
 
 ```bash
-quicbaasd node --config /etc/quicbaas/config.yaml
+curl -ksI https://127.0.0.1:8443/health
 ```
 
-### Configure Audit Logging
+The response carries `Strict-Transport-Security`, `X-Frame-Options: DENY`,
+`X-Content-Type-Options: nosniff` and the other headers listed in
+[`api.md`](api.md#security-headers). An unsealed node does not send them; add
+them on the load balancer.
 
-Authorization decisions are audited through the configuration file. The
-configuration has no syslog setting.
+### Put the node behind a load balancer
 
-```yaml
-security:
-  authorization:
-    audit:
-      enabled: true
-      log_denied: true
-      log_allowed: false
-```
+List the balancer's address in `server.trusted_proxies`. Then the rate limit
+and the OAuth2 audit records use the client address the balancer forwards.
+Without it every request appears to come from the balancer, and all clients
+share one rate-limit budget.
 
-## Configuration
+## Troubleshooting
 
-```yaml
-security:
-  # Authentication (tokens are signed with the ES256 key auto-generated
-  # in the xkms keystore at first boot; no JWT secret is configurable)
-  auth:
-    enabled: true
-    token_ttl: 1h
+| Symptom | Cause | Fix |
+|---|---|---|
+| Start refused: `authorization is disabled (require_authz=false) while network transport(s) [...] are enabled` | `security.require_authz: false` with REST, gRPC or MCP on | Set `require_authz: true`. Only a development machine sets `insecure_dev_mode: true` instead. |
+| Start refused naming `server.rest.bind_address`, `server.grpc.bind_address` or `server.mcp.bind_address` | Two enabled listeners resolve to different hosts | Give the enabled listeners the same host |
+| Start refused: `REST rate limit must be -1 (disabled), 0 (default) or positive` | `server.rest.rate_limit` below `-1` | Use `-1`, `0` or a positive number |
+| `429 Too Many Requests`, code `rate_limited` | The source passed its per-second budget | Wait for `Retry-After` (1 second), or raise `server.rest.rate_limit` |
+| Start refused: `FIPS mode is not available on this system` | `security.fips_mode` or `--fips` on a host whose kernel is not in FIPS mode | Turn on the kernel's FIPS mode, or leave the setting off |
+| Start refused: `TLS CA file is required when client auth is enabled` | `security.tls_client_auth: true` without `security.tls_ca_file` | Set `security.tls_ca_file` |
+| `429` on `/oauth2/token` while other routes answer | The OAuth2 limiter, 10 requests per second per peer, which no setting changes | Slow the client down |
+| All clients throttled together | Behind a load balancer not listed in `server.trusted_proxies` | List it |
+| No `Strict-Transport-Security` header | The node is unsealed: only the sealed-window listener sends it | Add the header on the load balancer |
 
-  # Authorization (RBAC)
-  authorization:
-    provider: "rbac"
-    rbac:
-      enabled: true
-      allow_anonymous: true
+## See also
 
-  # Audit Logging
-  audit:
-    enabled: true
-    file: "/var/log/quicbaas/audit.log"
-    sign_logs: true
-    sign_key: "kms://config/audit/sign-key"  # reference; >= 14 bytes (112 bits), FIPS 140-3 minimum
-    compress: true
-    compression_level: 6  # gzip level (1-9)
-    max_size: 100         # MB before rotation
-    max_backups: 10
-
-    # Syslog Integration
-    syslog_enabled: true
-    syslog_network: "udp"      # udp, tcp, or unix
-    syslog_address: "syslog.example.com:514"
-    syslog_facility: 16        # LOCAL0 = 16
-    syslog_tag: "quicbaas"
-
-    # SIEM Integration
-    siem:
-      enabled: true
-      endpoint: "https://siem.example.com/api/events"
-      format: "cef"            # cef, leef, or json
-      batch_size: 100
-      flush_interval: "10s"
-      headers:
-        Authorization: "Bearer ${SIEM_TOKEN}"
-
-  # FIPS Mode
-  fips_mode: true
-
-  # KMS backend
-  kms:
-    backend: software
-    software:
-      key_store_path: /var/lib/quicbaas/keys
-
-  # Seal configuration
-  seal:
-    shares: 5
-    threshold: 3
-
-  # Raft mTLS
-  raft:
-    mtls:
-      enabled: true
-      cert_file: /path/to/raft.crt
-      key_file: /path/to/raft.key
-      ca_file: /path/to/ca.crt
-```
-
-## API Security
-
-### gRPC Interceptors
-
-QuicBaaS includes security interceptors for gRPC:
-
-- **FIPS Validation**: Validates TLS version and cipher suites meet FIPS 140-3 requirements
-- **Logging**: Comprehensive request/response logging
-- **Metrics**: Prometheus metrics collection
-- **Recovery**: Panic recovery with proper error handling
-- **Request ID**: Request tracing and correlation
-
-### REST Security Headers
-
-The REST API includes security headers middleware:
-
-| Header | Value | Purpose |
-|--------|-------|---------|
-| Strict-Transport-Security | max-age=31536000; includeSubDomains | Force HTTPS |
-| X-Frame-Options | DENY | Prevent clickjacking |
-| X-Content-Type-Options | nosniff | Prevent MIME sniffing |
-| X-XSS-Protection | 1; mode=block | XSS filter |
-| Referrer-Policy | strict-origin-when-cross-origin | Control referrer |
-| Content-Security-Policy | default-src 'self' | Restrict content sources |
-| Permissions-Policy | geolocation=(), microphone=(), camera=() | Disable browser features |
-
-## See Also
-
-- Authentication - JWT authentication
-- RBAC - Role-Based Access Control
-- Audit Logging - Audit trail configuration
-- FIPS 140-3 - Federal compliance mode
-- Cluster DEK - Cluster encryption keys
-- Seal/Unseal - Master key protection
-- Crypto - Encryption as a Service
-- Raft mTLS - Cluster communication security
-- REST Security - HTTP security headers
-- TLS Setup - TLS configuration guide
-- Hardening Guide - Production security hardening
-- [Crypto Backends](../composition/engineering.md) - Per-subsystem backend selection (auto / hardware-prefer)
-- Crypto Backend Selection - BackendResolver design of record
-
-## Extended Documentation
-
-- [KMS Guide](../kms/user.md) - Key management service (architecture, API, CLI)
-- [Secrets Guide](../secrets/user.md) - Secret storage (architecture, API, CLI)
+- [`cli.md`](cli.md) — the flags and keys that select posture
+- [`api.md`](api.md) — the protections on each transport
+- [`architecture.md`](architecture.md) — how the protections are built
+- [`../kms/user.md`](../kms/user.md) — key management
+- [`../secrets/user.md`](../secrets/user.md) — secret storage

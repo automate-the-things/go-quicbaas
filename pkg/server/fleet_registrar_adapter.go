@@ -22,6 +22,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -176,7 +177,7 @@ func fleetNodeFromRegistrarRequest(req *iam.FleetRegistrarRequest) *orchestratio
 		Name:              req.Name,
 		Host:              req.Host,
 		AdvertisedAddress: req.AdvertisedAddress,
-		Reachability:      orchestration.FleetNodeReachability(req.Reachability),
+		Reachability:      fleetregistry.FleetNodeReachability(req.Reachability),
 		Backend:           primary,
 		NodeType:          req.NodeType,
 		Kind:              orchestration.FleetNodeKind(req.Kind),

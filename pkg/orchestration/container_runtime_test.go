@@ -1096,8 +1096,8 @@ func TestIsNotFoundOutput(t *testing.T) {
 	})
 	// THE COMMAND'S OWN WORDS ARE NOT THE RUNTIME'S. A compiler, a module
 	// resolver and make all say "not found" about the code; read as the
-	// container being gone, a failed `make build` failed the job that had
-	// just fixed a review finding (go-quicbaas PR #970, 2026-09-21).
+	// container being gone, a failed `make build` would fail a job whose
+	// container is still there.
 	t.Run("CommandDiagnosticsAreNotTheRuntime", func(t *testing.T) {
 		for _, stderr := range []string{
 			"pkg/server/server.go:1091:9: undefined: kmsCache (symbol not found)",
@@ -1131,7 +1131,7 @@ func TestIsNotFoundOutput(t *testing.T) {
 
 func TestCommandError(t *testing.T) {
 	t.Run("Error", func(t *testing.T) {
-		// INVERTED (review 1330): Error() renders the invocation and the SIZE
+		// Error() renders the invocation and the SIZE
 		// of the withheld output, never the output.
 		err := &CommandError{Command: "docker", Op: "run", Output: "something went wrong"}
 		got := err.Error()

@@ -50,39 +50,27 @@ const sdkSealedEnvelope = `{"error":"barrier sealed","code":"SEALED"}`
 // t.Deadline(). (This file is in the external server_test package and so
 // cannot reuse the in-package awaitCond helper directly.)
 //
-// BE PRECISE ABOUT WHAT THAT BOUND IS, because the comment this replaces was
-// wrong about it: it claimed the deadline anchor meant "a busy machine cannot
-// fail a boot that is merely slow". It does not. t.Deadline() is the test
-// BINARY's deadline -- `go test -timeout`, 10m for `make test` -- so the
-// budget this wait gets is that timeout MINUS everything every preceding test
-// in pkg/server already spent. A busy machine slows those too, which shrinks
-// this test's budget by the very mechanism the old comment offered as
-// protection. Anchoring to t.Deadline() did not remove the fixed-wall-clock
-// flake; it made the budget depend on unrelated tests.
+// BE PRECISE ABOUT WHAT THAT BOUND IS: it does not protect a boot that is
+// merely slow. t.Deadline() is the test BINARY's deadline -- `go test
+// -timeout`, 10m for `make test` -- so the budget this wait gets is that
+// timeout MINUS everything every preceding test in pkg/server already spent. A
+// busy machine slows those too, which shrinks this test's budget.
 //
 // It is still the right anchor -- a wait that outlives the harness's own
 // timeout reports nothing useful, because the harness panics the process
 // first -- but it buys a graceful report, NOT immunity from slowness. Do not
-// reintroduce a guarantee here that the code does not have.
-//
-// (Worth recording so the next reader does not re-derive it: in the go#497
-// occurrence of 2026-09-04, job 45519, the budget was NOT the binding
-// constraint. The test began 71.6s into a 600s timeout with 88% of it still
-// unspent, and the boot then emitted nothing at all for 525s. It had failed,
-// not slowed -- which is what the startErr case below exists to say out loud.)
+// claim a guarantee here that the code does not have.
 //
 // It also watches startErr, the channel carrying srv.Start's return value, and
 // that is not belt-and-braces: every predicate here is a property the boot
 // establishes, so a boot that has ALREADY FAILED makes fn unsatisfiable
 // forever. Without this case the wait polls a dead server until the deadline
 // and then reports "timed out waiting for X" -- naming a slow boot when what
-// actually happened was an immediate, fully-explained failure sitting unread
-// in a channel. That is go#497: a bind conflict on the post-unseal listener
-// was reported 1601 SECONDS later as a timeout, because the only read of
-// startErr was placed after the wait it would have explained.
+// actually happened is an immediate, fully-explained failure, such as a bind
+// conflict on the post-unseal listener, sitting unread in a channel (go#497).
 //
 // The deadline bound is the test BINARY's, not this test's, so an
-// unsatisfiable predicate burns every second the rest of the package had
+// unsatisfiable predicate burns every second the rest of the package has
 // left. Failing on startErr is what keeps that cost off the runner.
 func sdkWaitFor(t *testing.T, startErr <-chan error, what string, fn func() bool) {
 	t.Helper()

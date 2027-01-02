@@ -97,6 +97,12 @@ names are the JSON names of the types in `pkg/service/kms_types.go`.
 
 Response: `secret_id`, `version`, `timestamp`.
 
+`expires_at` in `metadata` is an RFC 3339 time; another value is refused. Once
+it has passed, no get, list, prefix read or watch returns the secret, its
+rotation policy is not performed, and a rotate that keeps the time is refused;
+the record stays until it is deleted. A new value stored over a secret that has
+a rotation policy keeps the policy.
+
 ### Ensure
 
 `POST /api/v1/secrets/{path}/ensure` returns the secret at `{path}` if it
@@ -119,23 +125,27 @@ encoding differs from the request is refused, and its value is not returned.
   Response: `secret_id`, `version`, `data`, `metadata`, `created_at`,
   `timestamp`, `algorithm`, `key_identifier`.
 - `GET /api/v1/secrets/` takes `limit` (default 100, 1 to 1000; another
-  value is ignored). Response: `secrets`, `next_cursor`, `has_more`,
-  `total_count`, `timestamp`. `prefix` and `cursor` have no effect,
-  `next_cursor` is empty, and `has_more` says that the limit cut the list. To
-  select by prefix, use the next route.
+  value is ignored), `prefix` and `cursor`. Response: `secrets`,
+  `next_cursor`, `has_more`, `total_count`, `timestamp`. `next_cursor` is
+  opaque, and empty on the last page; pass it as `cursor` with the same
+  `prefix`. A secret that is there for the whole walk is returned once. A
+  malformed `cursor` is refused. gRPC, Unix and MCP take the prefix as the key
+  `prefix` of `filter`; no other key is applied.
 - `GET /api/v1/secrets-prefix/{prefix}` takes `include_data` (default true;
-  `false` leaves the data out) and `limit` (as above). `cursor` has no
-  effect. A disabled secret, and one that cannot be read, is left out.
+  `false` leaves the data out), and `limit` and `cursor` (as above). A
+  disabled secret, and one that cannot be read, is left out.
 - `GET /api/v1/secrets-versions/{path}` returns every version that is still
   kept; `limit` and `cursor` have no effect. Response: `versions`, `next_cursor`, `has_more`, `timestamp`.
 
 ### Watch
 
 `GET /api/v1/secrets-watch/{prefix}` answers a Server-Sent Events stream. It
-takes `start_version`. Each event is a `SecretChange`: `path`, `change_type`
+starts from the current state: `start_version` must be 0 or absent, and another
+number is refused. Each event is a `SecretChange`: `path`, `change_type`
 (`created`, `updated` or `deleted`), `data`, `metadata`, `version`,
-`timestamp`. The server compares the prefix once a second, so changes closer
-together than that can arrive as one event.
+`timestamp`. A secret that expires is reported as `deleted`. The server
+compares the prefix once a second, so changes closer together than that can
+arrive as one event.
 
 ### Change a secret
 
@@ -192,10 +202,10 @@ REST errors use the flat body described in
 
 | Status | When |
 |---|---|
-| `400` | Missing path, empty or invalid data, invalid algorithm, invalid `version`, invalid Ensure spec |
+| `400` | Missing path, empty or invalid data, invalid algorithm, invalid `version`, invalid Ensure spec, `expires_at` that is not an RFC 3339 time, a malformed `cursor`, a non-zero `start_version` |
 | `403` | Permission denied, or a tenant other than the caller's in `X-Tenant-ID` or `tenant_id`; reading a disabled secret, whichever version |
-| `404` | Secret, version, role or lease not found; an unknown `PUT` sub-resource |
-| `409` | A rotate or a status change that kept losing to concurrent writes |
+| `404` | Secret, version, role or lease not found; an expired secret; an unknown `PUT` sub-resource |
+| `409` | A store, a rotate or a status change that kept losing to concurrent writes |
 | `412` | Secrets require a configured seal: `seal.enabled` is not `true`, or `seal.strategy` is empty or `none` |
 | `500` | The secrets service is not available, or an internal error |
 | `503` | The dynamic-secrets capability is not configured, or the store cannot be read |

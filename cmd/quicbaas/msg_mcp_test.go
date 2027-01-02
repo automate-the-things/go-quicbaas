@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"net/http"
 	"testing"
 	"time"
 
@@ -30,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	pkgmessaging "github.com/jeremyhahn/go-quicbaas/pkg/messaging"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -63,7 +65,11 @@ func withMCPMessaging(t *testing.T) {
 		apimodule.WithMCPServer(func() *mcpapi.Server { return backend }))
 	require.NoError(t, err)
 	nodeMCP := qrdbmcp.NewServer(nil, nil, "", qrdbmcp.WithServiceModules([]qrdbapimodule.ServiceModule{module}))
-	httpSrv := servertest.NewTestStreamableHTTPServer(nodeMCP.MCPServer())
+	// The server's authentication names the caller's tenant in production.
+	httpSrv := servertest.NewTestStreamableHTTPServer(nodeMCP.MCPServer(),
+		mcpserver.WithHTTPContextFunc(func(ctx context.Context, _ *http.Request) context.Context {
+			return tenantctx.WithTenant(ctx, "tenant-a")
+		}))
 
 	tr, err := mcptransport.New(&sdktransport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
 	require.NoError(t, err)

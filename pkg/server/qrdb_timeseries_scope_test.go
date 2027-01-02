@@ -280,11 +280,11 @@ func TestQRDBTimeSeriesCallContext_KeepsCentralBinding(t *testing.T) {
 	ctx := context.Background()
 
 	both := tenantctx.WithTenant(sdktransport.ContextWithTenant(ctx, "globex"), "acme")
-	require.Equal(t, "acme", tenant.FromContext(qrdbTimeSeriesCallContext(both)))
+	require.Equal(t, "acme", tenant.FromContext(qrdbScopedCallContext(both)))
 
 	sdkOnly := sdktransport.ContextWithTenant(ctx, "globex")
-	require.Equal(t, "globex", tenant.FromContext(qrdbTimeSeriesCallContext(sdkOnly)))
+	require.Equal(t, "globex", tenant.FromContext(qrdbScopedCallContext(sdkOnly)))
 
-	_, ok := tenantctx.Lookup(qrdbTimeSeriesCallContext(ctx))
+	_, ok := tenantctx.Lookup(qrdbScopedCallContext(ctx))
 	require.False(t, ok, "a bare context must gain no binding")
 }

@@ -101,11 +101,11 @@ is `pending`, `running`, `completed`, `failed`, `paused` or `canceled`.
 | Update | `name`, `description`, `schedule`, `execute_at`, `handler`, `payload`, `priority`, `timeout_seconds`, `max_retries`, `labels`; an empty or zero field keeps its value | `{"job", "timestamp"}` |
 | Delete | query `force=true` deletes a running job too | `{"job_id", "deleted", "timestamp"}` |
 | List | query `owner_type`, `owner_id`, `target_tenant_id`, `status`, `handler`, `limit` (1 to 1000), `cursor` | `{"jobs", "next_cursor", "has_more", "total_count", "timestamp"}`; `total_count` counts this page |
-| Trigger | a pending or paused job only; a paused job is accepted but does not run | `{"job_id", "status", "timestamp"}`; `status` is the status before the run |
+| Trigger | a pending job only; resume a paused job first | `{"job_id", "status", "timestamp"}`; `status` is the status before the run |
 | Pause | a pending job only | `{"job_id", "old_status", "new_status", "timestamp"}` |
 | Resume | a paused job only | as pause |
 | Cancel | `{"reason"}`, stored in `last_error`; not a running job | as pause |
-| History | query `limit` (default 100, at most 1000) | `{"executions", "next_cursor", "has_more", "timestamp"}` |
+| History | query `limit` (default 100, at most 1000), `cursor` | `{"executions", "next_cursor", "has_more", "timestamp"}` |
 | Status | none | `{"running", "stats", "timestamp"}` |
 
 An execution has `id`, `job_id`, `status`, `started_at`, `ended_at`, `duration`,
@@ -113,7 +113,9 @@ An execution has `id`, `job_id`, `status`, `started_at`, `ended_at`, `duration`,
 (`JobResult.Message`). `result` is the handler's output bytes
 (`JobResult.Output`): base64 in JSON, `bytes` in the gRPC `JobExecution`, and
 absent when the run produced none. The message is never copied into `result`.
-History ignores a cursor, and its `has_more` is true whenever the page is full.
+To read the next page of a history, pass its `next_cursor` as `cursor`; a cursor
+the job's history does not hold is refused. `has_more` is true whenever the page
+is full, so the page after it can be empty.
 `stats` has
 `job_count`, `running_jobs`, `success_count`, `failure_count`, `last_tick_time`
 and `started_at`, and describes the engine of the node that answers.
@@ -143,7 +145,9 @@ The SDK's `scheduler.NewWorker` does both calls in a loop.
 | Malformed body, job ID or missing required field | 400 | InvalidArgument |
 | No such job | 404 | NotFound |
 | No tenant, another tenant, or a reserved handler | 403 | PermissionDenied |
-| Schedule, time or delay the job type does not allow; an operation the job's status does not allow; engine stopped | 500 | Internal |
+| Schedule, time or delay the job type does not allow | 400 | InvalidArgument |
+| An operation the job's status does not allow, for example resuming a job that is not paused | 409 | InvalidArgument |
+| Engine stopped | 503 | Unavailable |
 | Store lost its leader (retry) | 503 | Unavailable |
 | Scheduler not enabled | 500 | Unavailable |
 

@@ -1,6 +1,6 @@
 # Projects — API
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > The Project capability on every transport, with the permission each
 > operation requires. Field semantics are in [engineering.md](engineering.md);
 > design is in [architecture.md](architecture.md). Conflicts with this
@@ -13,27 +13,28 @@ One permission per operation, identical on every transport. REST takes it from
 `(qrdb.v1.permission)` option in `api/proto/project.proto`, and MCP serves the
 tools derived from those methods under the same option.
 
-| Operation | Permission | REST | gRPC (`ProjectService`) | MCP tool |
-| --- | --- | --- | --- | --- |
-| Create | `project:create` | `POST /api/v1/projects/` | `CreateProject` | `quicbaas_project_v1_ProjectService_CreateProject` |
-| Get | `project:read` | `GET /api/v1/projects/{id}` | `GetProject` | `quicbaas_project_v1_ProjectService_GetProject` |
-| Get by name | `project:read` | `GET /api/v1/projects/by-name/{name}` | `GetProjectByName` | `quicbaas_project_v1_ProjectService_GetProjectByName` |
-| List | `project:list` | `GET /api/v1/projects/` | `ListProjects` | `quicbaas_project_v1_ProjectService_ListProjects` |
-| Update (incl. park, resume) | `project:update` | `PUT /api/v1/projects/{id}` | `UpdateProject` | `quicbaas_project_v1_ProjectService_UpdateProject` |
-| Delete | `project:delete` | `DELETE /api/v1/projects/{id}` | `DeleteProject` | `quicbaas_project_v1_ProjectService_DeleteProject` |
-| Grant role | `project:grant` | `PUT /api/v1/projects/{id}/permissions/{node_id}` | `GrantFleetNodeRole` | `quicbaas_project_v1_ProjectService_GrantFleetNodeRole` |
-| Revoke role | `project:revoke` | `DELETE /api/v1/projects/{id}/permissions/{node_id}` | `RevokeFleetNodeRole` | `quicbaas_project_v1_ProjectService_RevokeFleetNodeRole` |
+| Operation | Permission | REST and QUIC | gRPC and Unix (`ProjectService`) | MCP tool | Embedded SDK (`quicbaas.Project`) |
+| --- | --- | --- | --- | --- | --- |
+| Create | `project:create` | `POST /api/v1/projects/` | `CreateProject` | `quicbaas_project_v1_ProjectService_CreateProject` | `Create` |
+| Get | `project:read` | `GET /api/v1/projects/{id}` | `GetProject` | `quicbaas_project_v1_ProjectService_GetProject` | `Get` |
+| Get by name | `project:read` | `GET /api/v1/projects/by-name/{name}` | `GetProjectByName` | `quicbaas_project_v1_ProjectService_GetProjectByName` | `GetByName` |
+| List | `project:list` | `GET /api/v1/projects/` | `ListProjects` | `quicbaas_project_v1_ProjectService_ListProjects` | `List` |
+| Update (incl. park, resume) | `project:update` | `PUT /api/v1/projects/{id}` | `UpdateProject` | `quicbaas_project_v1_ProjectService_UpdateProject` | `Update` |
+| Delete | `project:delete` | `DELETE /api/v1/projects/{id}` | `DeleteProject` | `quicbaas_project_v1_ProjectService_DeleteProject` | `Delete` |
+| Grant role | `project:grant` | `PUT /api/v1/projects/{id}/permissions/{node_id}` | `GrantFleetNodeRole` | `quicbaas_project_v1_ProjectService_GrantFleetNodeRole` | `GrantFleetNodeRole` |
+| Revoke role | `project:revoke` | `DELETE /api/v1/projects/{id}/permissions/{node_id}` | `RevokeFleetNodeRole` | `quicbaas_project_v1_ProjectService_RevokeFleetNodeRole` | `RevokeFleetNodeRole` |
 
 Transports: REST is `pkg/api/rest/handlers_project.go` (routes in
 `routes.go`); QUIC serves the same REST surface over HTTP/3; gRPC is
 `pkg/api/grpc/server_project.go`; Unix is the gRPC wire over a domain socket;
 MCP is the tools the node derives from `ProjectService`; the
 embedded transport registers all eight SDK methods in-process. The SDK client
-is `sdk/go/client/project` (`quicbaas.Project`).
+is `sdk/go/client/project` (`quicbaas.Project`). Its `Create` has no
+`agent_roles`; set them with `Update` or `GrantFleetNodeRole`.
 
 ## REST
 
-Base URL in examples: `https://quicbaas.example.com`. Every route except
+Base URL in examples: `https://quicbaas.example.com:8443`. Every route except
 `POST` requires the `tenant_id` query parameter; `POST` carries it in the body.
 
 ### The wire shape is flat
@@ -48,11 +49,12 @@ and the CLI do not show `writer` yet (see below the table).
 | --- | --- |
 | Identity | `id` (read), `tenant_id`, `name`, `description`, `metadata`, `created_at`, `updated_at` (read) |
 | Workspace | `workspace_agent_id` (a fleet node id), `workspace_path`, `host_affinity` |
+| Managed workspace | `workspace_managed` (create and read), `git_credential_secret_ref`, `git_credential_username` (create only), `provisioning_state`, `provisioning_error`, `provisioning_updated_at` (read) |
 | Work | `default_lead_agent` (`{"agent_id": …}` or `{"pool_id": …}`), `default_workflow`, `autonomous`, `context_repos` (`[{name, repo_url, ref}]`) |
 | Parking | `parked`, `parked_at` (read), `parked_by` (read) |
 | Git | `git_repo_url`, `git_default_branch`, `git_current_sha`, `git_author_name`, `git_author_email` |
 | Signing | `git_signing_enabled`, `git_signing_algorithm`, `git_signing_key_{name,scope,owner}`, `git_ssh_key_{name,scope,owner}`, `git_signing_retired` (read) |
-| Limits | `agent_roles` (`{node_id: role}`), `spend` (`{"windows": [...]}`), `gpu_minutes`, `max_concurrency` |
+| Limits | `agent_roles` (`{node_id: role}`), `spend` (`{"windows": [{name, size, max_tokens, max_equivalent_micros}]}`; `size` is nanoseconds), `gpu_minutes`, `max_concurrency` |
 | Storage | `workspace_tier`, `workspace_tmpfs_mb`, `container_memory_mb` |
 | Sessions | `session_rotation` |
 | Writer class | `writer` (read): `{"class": …, "owner": {"kind": …, "name": …}}`, without `owner` when there is none |
@@ -73,7 +75,7 @@ Content-Type: application/json
 {
   "tenant_id": "acme",
   "name": "backend-service",
-  "git_repo_url": "https://git.quicbaas.example.com/acme/backend.git",
+  "git_repo_url": "https://git.example.com/acme/backend.git",
   "git_default_branch": "main",
   "git_author_name": "agent-backend",
   "git_author_email": "agent-backend@quicbaas.example.com",
@@ -114,12 +116,13 @@ Content-Type: application/json
 `GET /api/v1/projects/?tenant_id=acme` → `200` with `{projects, total, limit,
 offset, next_offset, facets, timestamp}`. Query parameters: the shared paging
 parameters (`limit` default 25, capped at 100; `offset`; `sort`; `q`) and
-`autonomous=true|false` to filter. `name` is not a filter.
+`autonomous=true|false` to filter. `sort` takes `id`, `name`, `autonomous`,
+`created_at` or `updated_at`; `name` is not a filter.
 
 ### Update
 
-`PUT /api/v1/projects/{id}?tenant_id=acme` with any subset of the create keys,
-plus:
+`PUT /api/v1/projects/{id}?tenant_id=acme` with any subset of the create keys
+except `workspace_managed` and the `git_credential_*` keys, plus:
 
 | Key | Meaning |
 | --- | --- |
@@ -190,13 +193,13 @@ MCP transport calls these tools for every Project verb.
 | `ProjectNotFoundError` | `404` | `NotFound` |
 | `ProjectAlreadyExistsError` (name taken) | `409` | `AlreadyExists` |
 | `ProjectBoundError` (delete of a bound project) | `409` | `FailedPrecondition` |
-| `service.ProjectDeleteInProgressError` (another delete of the project is in flight) | `409` | `FailedPrecondition` |
+| `service.ProjectDeleteInProgressError` (another delete of the project is in flight, or an update of a project being deleted) | `409` | `FailedPrecondition` |
 | `writerclass.RefusedError` (another writer class manages the project: update, delete, grant, revoke) | `409` | `AlreadyExists` |
 | `ProjectDeleteUnsettledError` (the project is deleted, but its tombstone could not be written) | `500` | `Internal` |
 | `ProjectInvalidError` | `400` | `InvalidArgument` |
-| `ProjectAccessDeniedError` | `403` | `Internal` (gap) |
-| `ProjectUnresolvedError` | `403` | `Internal` (gap) |
-| `ProjectRoleInvalidError` | `400` | `Internal` (gap) |
+| `ProjectAccessDeniedError` | `403` | `PermissionDenied` |
+| `ProjectUnresolvedError` | `403` | `NotFound` |
+| `ProjectRoleInvalidError` | `400` | `InvalidArgument` |
 | Reference field names nothing / lookup unavailable | per [reference checks](../software-factory/api.md#reference-fields-are-checked-on-save) | same |
 | Anything else | `500` | `Internal` |
 
