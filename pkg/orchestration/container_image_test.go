@@ -21,6 +21,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // recordedImageCommand is one invocation a fake engine saw.
@@ -90,7 +92,7 @@ func TestBuildImage_ReturnsTheIDTheEngineTagsBy(t *testing.T) {
 	engine := &fakeImageEngine{answer: builtImageEngine(configDigest, engineID)}
 	rt := newImageTestRuntime(t, RuntimeDocker, engine)
 
-	if err := rt.TagImage(t.Context(), configDigest, "localhost:32786/it/w:1"); !errors.Is(err, ErrImageTag) {
+	if err := rt.TagImage(t.Context(), configDigest, "localhost:32786/it/w:1"); !errors.Is(err, container.ErrImageTag) {
 		t.Fatalf("the fake must refuse the builder's ID, got %v", err)
 	}
 	id, err := rt.BuildImage(t.Context(), &ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"w:local"}})
@@ -154,7 +156,7 @@ func TestBuildImage_InspectFailureIsABuildError(t *testing.T) {
 		return builtImageEngine("sha256:1", "sha256:1")(args)
 	}}
 	_, err := newImageTestRuntime(t, RuntimeDocker, engine).BuildImage(t.Context(), &ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"t"}})
-	if !errors.Is(err, ErrImageBuild) || !errors.Is(err, ErrImageNotFound) {
+	if !errors.Is(err, container.ErrImageBuild) || !errors.Is(err, container.ErrImageNotFound) {
 		t.Fatalf("err = %v, want ErrImageBuild wrapping ErrImageNotFound", err)
 	}
 }
@@ -167,7 +169,7 @@ func TestBuildImage_InspectFailureStillRemovesTheTemporaryTag(t *testing.T) {
 		return builtImageEngine("sha256:1", "sha256:1")(args)
 	}}
 	_, err := newImageTestRuntime(t, RuntimeDocker, engine).BuildImage(t.Context(), &ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"t"}})
-	if !errors.Is(err, ErrImageBuild) {
+	if !errors.Is(err, container.ErrImageBuild) {
 		t.Fatalf("err = %v, want ErrImageBuild", err)
 	}
 	ref := buildRefOf(t, engine.calls)
@@ -231,17 +233,17 @@ func TestBuildImage_RefusesAndReportsFailures(t *testing.T) {
 			answer: func([]string) (imageCommandResult, error) {
 				return imageCommandResult{ExitCode: 1, Stderr: "boom"}, nil
 			},
-			want: ErrImageBuild,
+			want: container.ErrImageBuild,
 		},
 		"engine cannot run": {
 			spec:   &ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"t"}},
 			answer: func([]string) (imageCommandResult, error) { return imageCommandResult{}, errors.New("exec failed") },
-			want:   ErrImageBuild,
+			want:   container.ErrImageBuild,
 		},
 		"engine writes no id": {
 			spec:   &ImageBuildSpec{Dockerfile: []byte("FROM a"), Tags: []string{"t"}},
 			answer: func([]string) (imageCommandResult, error) { return imageCommandResult{}, nil },
-			want:   ErrImageBuild,
+			want:   container.ErrImageBuild,
 		},
 	}
 	for name, tc := range cases {
@@ -308,22 +310,22 @@ func TestInspectImage_Errors(t *testing.T) {
 		"empty reference": {image: "", want: ErrInvalidInput},
 		"docker missing image": {image: "w:1", answer: func([]string) (imageCommandResult, error) {
 			return imageCommandResult{ExitCode: 1, Stderr: "Error: No such image: w:1"}, nil
-		}, want: ErrImageNotFound},
+		}, want: container.ErrImageNotFound},
 		"podman missing image": {image: "w:1", answer: func([]string) (imageCommandResult, error) {
 			return imageCommandResult{ExitCode: 125, Stderr: "Error: w:1: image not known"}, nil
-		}, want: ErrImageNotFound},
+		}, want: container.ErrImageNotFound},
 		"other failure": {image: "w:1", answer: func([]string) (imageCommandResult, error) {
 			return imageCommandResult{ExitCode: 1, Stderr: "permission denied"}, nil
-		}, want: ErrImageInspect},
+		}, want: container.ErrImageInspect},
 		"garbage document": {image: "w:1", answer: func([]string) (imageCommandResult, error) {
 			return imageCommandResult{Stdout: "not json"}, nil
-		}, want: ErrImageInspect},
+		}, want: container.ErrImageInspect},
 		"empty document": {image: "w:1", answer: func([]string) (imageCommandResult, error) {
 			return imageCommandResult{Stdout: "[]"}, nil
-		}, want: ErrImageNotFound},
+		}, want: container.ErrImageNotFound},
 		"engine cannot run": {image: "w:1", answer: func([]string) (imageCommandResult, error) {
 			return imageCommandResult{}, errors.New("exec")
-		}, want: ErrImageInspect},
+		}, want: container.ErrImageInspect},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -355,7 +357,7 @@ func TestTagImage(t *testing.T) {
 	failing := newImageTestRuntime(t, RuntimeDocker, &fakeImageEngine{answer: func([]string) (imageCommandResult, error) {
 		return imageCommandResult{ExitCode: 1}, nil
 	}})
-	if err := failing.TagImage(t.Context(), "s", "t"); !errors.Is(err, ErrImageTag) {
+	if err := failing.TagImage(t.Context(), "s", "t"); !errors.Is(err, container.ErrImageTag) {
 		t.Fatalf("err = %v, want ErrImageTag", err)
 	}
 }
@@ -370,8 +372,8 @@ func TestTagImage_ErrorCarriesTheEnginesClassifiedReason(t *testing.T) {
 		return imageCommandResult{ExitCode: 1, Stderr: stderr + "\nBearer abcdefghijklmnopqrstuvwxyz\n"}, nil
 	}})
 	err := rt.TagImage(t.Context(), source, "localhost:32786/it/w:1")
-	var tagErr *ImageTagError
-	if !errors.As(err, &tagErr) || !errors.Is(err, ErrImageTag) {
+	var tagErr *container.ImageTagError
+	if !errors.As(err, &tagErr) || !errors.Is(err, container.ErrImageTag) {
 		t.Fatalf("err = %v, want an ImageTagError", err)
 	}
 	if !strings.HasSuffix(err.Error(), ": no such image") || tagErr.Reason != "no such image" {
@@ -402,7 +404,7 @@ func TestTagImage_ErrorRendersNoCredentialFromTheEnginesStderr(t *testing.T) {
 		return imageCommandResult{ExitCode: 1, Stderr: stderr}, nil
 	}})
 	err := rt.TagImage(t.Context(), "x", "localhost:32786/it/w:1")
-	if !errors.Is(err, ErrImageTag) {
+	if !errors.Is(err, container.ErrImageTag) {
 		t.Fatalf("err = %v, want ErrImageTag", err)
 	}
 	for _, secret := range secrets {
@@ -508,12 +510,12 @@ func TestPushImage_Errors(t *testing.T) {
 		want    error
 	}{
 		"empty image":        {command: RuntimeDocker, image: "", want: ErrInvalidInput},
-		"unknown engine":     {command: "nerdctl", image: "r/o/w:1", want: ErrImagePush},
+		"unknown engine":     {command: "nerdctl", image: "r/o/w:1", want: container.ErrImagePush},
 		"half a credential":  {command: RuntimeDocker, image: "r.x/o/w:1", auth: &RegistryAuth{Username: "u"}, want: ErrInvalidInput},
-		"login refused":      {command: RuntimeDocker, image: "r.x/o/w:1", auth: &RegistryAuth{Username: "u", Secret: []byte("p")}, answer: loginFails, want: ErrRegistryLogin},
-		"push exits nonzero": {command: RuntimeDocker, image: "r.x/o/w:1", answer: func([]string) (imageCommandResult, error) { return imageCommandResult{ExitCode: 1}, nil }, want: ErrImagePush},
-		"no digest printed":  {command: RuntimeDocker, image: "r.x/o/w:1", answer: func([]string) (imageCommandResult, error) { return imageCommandResult{Stdout: "pushed"}, nil }, want: ErrImagePush},
-		"push cannot run":    {command: RuntimeDocker, image: "r.x/o/w:1", answer: func([]string) (imageCommandResult, error) { return imageCommandResult{}, errors.New("exec") }, want: ErrImagePush},
+		"login refused":      {command: RuntimeDocker, image: "r.x/o/w:1", auth: &RegistryAuth{Username: "u", Secret: []byte("p")}, answer: loginFails, want: container.ErrRegistryLogin},
+		"push exits nonzero": {command: RuntimeDocker, image: "r.x/o/w:1", answer: func([]string) (imageCommandResult, error) { return imageCommandResult{ExitCode: 1}, nil }, want: container.ErrImagePush},
+		"no digest printed":  {command: RuntimeDocker, image: "r.x/o/w:1", answer: func([]string) (imageCommandResult, error) { return imageCommandResult{Stdout: "pushed"}, nil }, want: container.ErrImagePush},
+		"push cannot run":    {command: RuntimeDocker, image: "r.x/o/w:1", answer: func([]string) (imageCommandResult, error) { return imageCommandResult{}, errors.New("exec") }, want: container.ErrImagePush},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -645,7 +647,7 @@ func TestRunImage_Errors(t *testing.T) {
 		"no command":  {spec: &ImageRunSpec{Image: "i"}, want: ErrInvalidInput},
 		"bad mount":   {spec: &ImageRunSpec{Image: "i", Command: []string{"true"}, Mounts: []ContainerMount{{}}}, want: ErrInvalidInput},
 		"bad policy":  {spec: &ImageRunSpec{Image: "i", Command: []string{"true"}, Security: &SandboxSecurity{PidsLimit: -1}}, want: ErrInvalidInput},
-		"cannot exec": {spec: &ImageRunSpec{Image: "i", Command: []string{"true"}}, answer: func([]string) (imageCommandResult, error) { return imageCommandResult{}, errors.New("exec") }, want: ErrContainerStart},
+		"cannot exec": {spec: &ImageRunSpec{Image: "i", Command: []string{"true"}}, answer: func([]string) (imageCommandResult, error) { return imageCommandResult{}, errors.New("exec") }, want: container.ErrContainerStart},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -684,7 +686,7 @@ func TestRunImage_CancelledRunForceRemovesItsContainer(t *testing.T) {
 		}}
 
 	_, err := rt.RunImage(ctx, &ImageRunSpec{Image: "sha256:1", Command: []string{"sleep", "infinity"}})
-	if !errors.Is(err, ErrContainerStart) || !errors.Is(err, context.Canceled) {
+	if !errors.Is(err, container.ErrContainerStart) || !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want ErrContainerStart wrapping context.Canceled", err)
 	}
 	if len(calls) != 2 {

@@ -19,6 +19,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -29,17 +30,17 @@ type legacySweepRuntime struct {
 	failing map[string]error
 }
 
-func (l *legacySweepRuntime) SweepOwned(ctx context.Context, owner string) (orchestration.ContainerSweep, error) {
+func (l *legacySweepRuntime) SweepOwned(ctx context.Context, owner string) (container.ContainerSweep, error) {
 	if err, ok := l.failing[owner]; ok {
 		l.sweepingContainerRuntime.mu.Lock()
 		l.sweepingContainerRuntime.asked = append(l.sweepingContainerRuntime.asked, owner)
 		l.sweepingContainerRuntime.mu.Unlock()
-		return orchestration.ContainerSweep{}, err
+		return container.ContainerSweep{}, err
 	}
 	return l.sweepingContainerRuntime.SweepOwned(ctx, owner)
 }
 
-var _ orchestration.ContainerOwnerSweeper = (*legacySweepRuntime)(nil)
+var _ container.ContainerOwnerSweeper = (*legacySweepRuntime)(nil)
 
 // newLegacyTestRuntime builds a Runtime over rt with workDir as its own owner.
 func newLegacyTestRuntime(t *testing.T, rt orchestration.ContainerRuntime, workDir string) *Runtime {
@@ -141,7 +142,7 @@ func TestRuntime_SweepLegacyContainersLogsAFailureAndGoesOn(t *testing.T) {
 	rt := &legacySweepRuntime{
 		sweepingContainerRuntime: newSweepingRuntime(map[string][]string{"/legacy/node": {"l1"}}),
 		failing: map[string]error{
-			"orchestrator:/gone": &orchestration.ContainerSweepError{Owner: "orchestrator:/gone", Cause: errors.New("cannot connect")},
+			"orchestrator:/gone": &container.ContainerSweepError{Owner: "orchestrator:/gone", Cause: errors.New("cannot connect")},
 		},
 	}
 	runtime := newLegacyTestRuntime(t, rt, workDir)
@@ -218,7 +219,7 @@ func TestDaemon_StartGoesOnWhenALegacySweepFails(t *testing.T) {
 	rt := &legacySweepRuntime{
 		sweepingContainerRuntime: newSweepingRuntime(map[string][]string{}),
 		failing: map[string]error{
-			"orchestrator:/gone": &orchestration.ContainerSweepError{Owner: "orchestrator:/gone", Cause: errors.New("cannot connect")},
+			"orchestrator:/gone": &container.ContainerSweepError{Owner: "orchestrator:/gone", Cause: errors.New("cannot connect")},
 		},
 	}
 	runtime := newLegacyTestRuntime(t, rt, cfg.WorkDir)

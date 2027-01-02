@@ -46,6 +46,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -417,7 +418,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 		go func() {
 			ticker := time.NewTicker(orchestration.DefaultContainerReapInterval)
 			defer ticker.Stop()
-			reaper.Run(bgCtx, ticker.C, func(sweep orchestration.ContainerSweep, err error) {
+			reaper.Run(bgCtx, ticker.C, func(sweep container.ContainerSweep, err error) {
 				if err != nil && bgCtx.Err() == nil {
 					log.Warnf("Embedded agent: container reap: %v", err)
 				}

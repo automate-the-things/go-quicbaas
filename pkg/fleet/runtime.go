@@ -27,6 +27,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
@@ -1005,7 +1006,7 @@ func (r *Runtime) ensureImage(ctx context.Context, image string) error {
 		if err == nil {
 			return nil
 		}
-		if !errors.Is(err, orchestration.ErrImageNotFound) {
+		if !errors.Is(err, container.ErrImageNotFound) {
 			return err
 		}
 	}
@@ -1029,13 +1030,13 @@ func (r *Runtime) ensureImage(ctx context.Context, image string) error {
 // A daemon with no container runtime, or one whose runtime cannot enumerate
 // its own containers, has nothing to sweep and says so with an empty report
 // rather than an error — it never created a container to leak.
-func (r *Runtime) SweepOrphanContainers(ctx context.Context) (orchestration.ContainerSweep, error) {
+func (r *Runtime) SweepOrphanContainers(ctx context.Context) (container.ContainerSweep, error) {
 	if r.containerRuntime == nil || r.workDir == "" {
-		return orchestration.ContainerSweep{}, nil
+		return container.ContainerSweep{}, nil
 	}
-	sweeper, ok := orchestration.RuntimeAs[orchestration.ContainerOwnerSweeper](r.containerRuntime)
+	sweeper, ok := orchestration.RuntimeAs[container.ContainerOwnerSweeper](r.containerRuntime)
 	if !ok {
-		return orchestration.ContainerSweep{}, nil
+		return container.ContainerSweep{}, nil
 	}
 	sweep, err := sweeper.SweepOwned(ctx, r.workDir)
 	if err != nil {
@@ -1064,16 +1065,16 @@ const legacyContainerSweepTimeout = 30 * time.Second
 // already swept it), is skipped. It is best effort: these containers are
 // not this daemon's, so a sweep that fails is logged and the next owner is
 // tried; startup never fails on it.
-func (r *Runtime) SweepLegacyContainers(ctx context.Context, owners []string) []orchestration.ContainerSweep {
+func (r *Runtime) SweepLegacyContainers(ctx context.Context, owners []string) []container.ContainerSweep {
 	if r.containerRuntime == nil || len(owners) == 0 {
 		return nil
 	}
-	sweeper, ok := orchestration.RuntimeAs[orchestration.ContainerOwnerSweeper](r.containerRuntime)
+	sweeper, ok := orchestration.RuntimeAs[container.ContainerOwnerSweeper](r.containerRuntime)
 	if !ok {
 		return nil
 	}
 	own := strings.TrimSpace(r.workDir)
-	var sweeps []orchestration.ContainerSweep
+	var sweeps []container.ContainerSweep
 	for _, owner := range owners {
 		if strings.TrimSpace(owner) == "" || strings.TrimSpace(owner) == own {
 			continue
@@ -1102,7 +1103,7 @@ func (r *Runtime) ContainerReaper(grace time.Duration) (*orchestration.Container
 	if r.containerRuntime == nil || r.workDir == "" {
 		return nil, nil
 	}
-	lister, ok := orchestration.RuntimeAs[orchestration.OwnedContainerLister](r.containerRuntime)
+	lister, ok := orchestration.RuntimeAs[container.OwnedContainerLister](r.containerRuntime)
 	if !ok {
 		return nil, nil
 	}
@@ -1122,7 +1123,7 @@ func (r *Runtime) ContainerReaper(grace time.Duration) (*orchestration.Container
 // Remove also releases the volumes filed under the name it last listed for
 // the ID.
 type ownedListerVia struct {
-	orchestration.OwnedContainerLister
+	container.OwnedContainerLister
 	rt     orchestration.ContainerRuntime
 	logger interfaces.Logger
 
@@ -1137,13 +1138,13 @@ type ownedListerVia struct {
 // reconciles volumes, the listing goes through it, so the volumes of a
 // container gone before any pass listed it (an interactive container removed
 // by --rm) are released too.
-func (o *ownedListerVia) ListOwned(ctx context.Context, owner string) ([]orchestration.OwnedContainer, error) {
+func (o *ownedListerVia) ListOwned(ctx context.Context, owner string) ([]container.OwnedContainer, error) {
 	if p, ok := orchestration.RuntimeAs[orchestration.PendingVolumeReleaser](o.rt); ok {
 		if err := p.RetryPendingReleases(ctx); err != nil && o.logger != nil {
 			o.logger.Warnf("fleet reaper: retry volume releases: %v", err)
 		}
 	}
-	var cs []orchestration.OwnedContainer
+	var cs []container.OwnedContainer
 	var err error
 	if rc, ok := orchestration.RuntimeAs[orchestration.ContainerVolumeReconciler](o.rt); ok {
 		cs, err = rc.ReconcileVolumes(ctx, owner, o.OwnedContainerLister)
@@ -1167,7 +1168,7 @@ func (o *ownedListerVia) ListOwned(ctx context.Context, owner string) ([]orchest
 // the volumes filed under its listed name when that differs from its ID.
 func (o *ownedListerVia) Remove(ctx context.Context, containerID string) error {
 	err := o.rt.Remove(ctx, containerID)
-	var notFound *orchestration.ContainerNotFoundError
+	var notFound *container.ContainerNotFoundError
 	if err != nil && !errors.As(err, &notFound) {
 		return err
 	}

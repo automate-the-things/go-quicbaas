@@ -30,6 +30,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -759,11 +760,11 @@ func TestRuntimeContainerAttestor_ErrorKinds(t *testing.T) {
 		cause error
 		want  errors.ErrorCode
 	}{
-		{"NotFound", &orchestration.ContainerNotFoundError{ContainerID: "c1"}, orchestration.ErrContainerNotFound, errors.ErrNotFound},
+		{"NotFound", &container.ContainerNotFoundError{ContainerID: "c1"}, container.ErrContainerNotFound, errors.ErrNotFound},
 		{"NotSupportedByBackend", &orchestration.UnsupportedOperationError{Backend: "b", Operation: "attest"}, orchestration.ErrUnsupportedOperation, errors.ErrUnimplemented},
 		{"NotSupported", fmt.Errorf("attest: %w", stderrors.ErrUnsupported), stderrors.ErrUnsupported, errors.ErrUnimplemented},
 		{"AttestationUnavailable", &orchestration.AttestationUnavailableError{Reason: "no TPM"}, orchestration.ErrAttestationUnavailable, errors.ErrUnavailable},
-		{"RuntimeUnavailable", &orchestration.ContainerRuntimeNotAvailableError{Message: "none"}, orchestration.ErrContainerRuntimeNotAvailable, errors.ErrUnavailable},
+		{"RuntimeUnavailable", &container.ContainerRuntimeNotAvailableError{Message: "none"}, container.ErrContainerRuntimeNotAvailable, errors.ErrUnavailable},
 		{"PCRBankUnavailable", &orchestration.PCRBankUnavailableError{Requested: "sha512"}, orchestration.ErrPCRBankUnavailable, errors.ErrUnavailable},
 		{"InvalidArgument", &orchestration.InputValidationError{Field: "image", Message: "bad"}, orchestration.ErrInvalidInput, errors.ErrInvalidInput},
 		{"ImageNotPinned", &orchestration.ImageNotPinnedError{Image: "alpine"}, orchestration.ErrImageNotPinned, errors.ErrInvalidInput},

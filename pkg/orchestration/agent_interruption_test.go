@@ -26,6 +26,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -45,7 +46,7 @@ import (
 // worker's stream the shutdown closed: pkg/fleet's mapPromptError, Unavailable.
 func agentShutdownStreamClose() error {
 	return status.Error(codes.Unavailable, "agent: draining for shutdown: "+
-		(&ContainerStreamClosedError{ContainerID: "c0ffee", Image: "claude-code", Operation: "prompt"}).Error())
+		(&container.ContainerStreamClosedError{ContainerID: "c0ffee", Image: "claude-code", Operation: "prompt"}).Error())
 }
 
 // containerTransportLoss is what a HEALTHY agent answers a turn whose worker's
@@ -54,15 +55,15 @@ func agentShutdownStreamClose() error {
 // Unavailable, drain or no drain.
 func containerTransportLoss() error {
 	return status.Error(codes.Unavailable, "agent: the worker's container stream closed without a worker exit: "+
-		(&ContainerStreamClosedError{ContainerID: "c0ffee", Image: "claude-code", Operation: "prompt"}).Error())
+		(&container.ContainerStreamClosedError{ContainerID: "c0ffee", Image: "claude-code", Operation: "prompt"}).Error())
 }
 
 // crashedWorkerStream is a container stream that closed because the worker
 // process inside it exited non-zero: the runtime reported the status.
-func crashedWorkerStream() *ContainerStreamClosedError {
-	return &ContainerStreamClosedError{
+func crashedWorkerStream() *container.ContainerStreamClosedError {
+	return &container.ContainerStreamClosedError{
 		ContainerID: "c0ffee", Image: "claude-code", Operation: "prompt",
-		Exit: ContainerExit{Known: true, Code: 1},
+		Exit: container.ContainerExit{Known: true, Code: 1},
 	}
 }
 
@@ -202,14 +203,14 @@ func TestContainerTransportLoss_OutsideShutdownIsRefunded(t *testing.T) {
 func TestLocalContainerStream_CrashIsChargedTransportLossIsNot(t *testing.T) {
 	t.Parallel()
 
-	lost := &ContainerStreamClosedError{ContainerID: "c0ffee", Image: "claude-code", Operation: "prompt"}
+	lost := &container.ContainerStreamClosedError{ContainerID: "c0ffee", Image: "claude-code", Operation: "prompt"}
 	task, class := concludeFailedJob(t, lost)
 	if class != FaultAgentInterrupted || task.ChargedAttempts() != 0 {
 		t.Errorf("transport loss: class %q charged %d, want %q and 0", class, task.ChargedAttempts(), FaultAgentInterrupted)
 	}
 
-	runtimeFailed := &ContainerStreamClosedError{ContainerID: "c0ffee", Image: "claude-code", Operation: "prompt",
-		Exit: ContainerExit{Known: true, Code: 125}}
+	runtimeFailed := &container.ContainerStreamClosedError{ContainerID: "c0ffee", Image: "claude-code", Operation: "prompt",
+		Exit: container.ContainerExit{Known: true, Code: 125}}
 	task, class = concludeFailedJob(t, runtimeFailed)
 	if class != FaultAgentInterrupted || task.ChargedAttempts() != 0 {
 		t.Errorf("runtime failure: class %q charged %d, want %q and 0", class, task.ChargedAttempts(), FaultAgentInterrupted)

@@ -32,6 +32,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // =============================================================================
@@ -3214,7 +3215,7 @@ func TestNewExecContainerRuntimeWithCommand_InvalidBinary(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for non-existent binary")
 	}
-	var notAvailErr *ContainerRuntimeNotAvailableError
+	var notAvailErr *container.ContainerRuntimeNotAvailableError
 	if !errors.As(err, &notAvailErr) {
 		t.Errorf("expected ContainerRuntimeNotAvailableError, got %T: %v", err, err)
 	}

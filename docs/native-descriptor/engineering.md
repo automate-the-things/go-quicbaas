@@ -387,7 +387,7 @@ Served by row `service-jobs`.
 
 ## 6. Volume `spec`
 
-The fields of `orchestration.VolumeClaim`, with one addition.
+The fields of `container.VolumeClaim`, with one addition.
 
 | Field | Type | Default | Validation | Served by |
 |---|---|---|---|---|

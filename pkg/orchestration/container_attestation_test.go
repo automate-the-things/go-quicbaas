@@ -33,6 +33,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmsevidence "github.com/jeremyhahn/go-xkms/sdk/go/evidence"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -457,14 +458,14 @@ func (r *recordingRuntime) RunInteractive(_ context.Context, spec *ContainerSpec
 		ContainerID: id,
 		// The interactive container runs with --rm: once it exits it is
 		// gone.
-		Wait: func(context.Context) ContainerExit {
+		Wait: func(context.Context) container.ContainerExit {
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			if r.exited == nil {
 				r.exited = make(map[string]bool)
 			}
 			r.exited[id] = true
-			return ContainerExit{Known: true}
+			return container.ContainerExit{Known: true}
 		},
 	}, nil
 }
@@ -475,7 +476,7 @@ func (r *recordingRuntime) Stop(context.Context, string) error { return nil }
 // inside a container; a call would be a test asserting behaviour it never
 // arranged, so it refuses rather than answering.
 func (r *recordingRuntime) Exec(context.Context, string, *ExecSpec) (*ExecResult, error) {
-	return nil, &ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
+	return nil, &container.ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
 }
 func (r *recordingRuntime) Remove(context.Context, string) error { return nil }
 func (r *recordingRuntime) Logs(context.Context, string) (io.ReadCloser, error) {

@@ -31,6 +31,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -496,7 +497,7 @@ type acpSession struct {
 	// a worker that crashed is told apart from a stream the infrastructure
 	// cut (go-quicbaas#1064). Nil for a host process, or a runtime that
 	// cannot say. Immutable after Spawn.
-	containerExit func(ctx context.Context) ContainerExit
+	containerExit func(ctx context.Context) container.ContainerExit
 
 	// envFileCleanup removes the private 0600 --env-file the container runtime
 	// reads this session's environment from (InteractiveProcess.Cleanup). It is
@@ -842,7 +843,7 @@ func (b *ACPBackend) processExitedError(cmd *exec.Cmd, stderr *stderrTail) *Stre
 func (b *ACPBackend) agentGoneError(sess *acpSession) error {
 	exit := retireGoneAgent(sess)
 	if sess.containerID != "" {
-		return &ContainerStreamClosedError{
+		return &container.ContainerStreamClosedError{
 			ContainerID: sess.containerID,
 			Image:       sess.containerImage,
 			Operation:   "prompt",
@@ -856,12 +857,12 @@ func (b *ACPBackend) agentGoneError(sess *acpSession) error {
 // ends the process, reaps it, and marks the session closed with its exit
 // reported. It returns a container's exit, read before the teardown, and the
 // zero value for a host subprocess. The caller holds sess.mu.
-func retireGoneAgent(sess *acpSession) ContainerExit {
+func retireGoneAgent(sess *acpSession) container.ContainerExit {
 	// A CONTAINER'S EXIT IS READ BEFORE IT IS TORN DOWN. procCancel kills the
 	// runtime's foreground process, after which the only status left to read
 	// is the kill's. Bounded, because a runtime that keeps its process after
 	// the stream has ended must not hold this session's lock indefinitely.
-	var exit ContainerExit
+	var exit container.ContainerExit
 	if sess.containerID != "" {
 		exit = readContainerExit(sess.containerExit)
 	}
@@ -887,9 +888,9 @@ const containerExitWaitBound = 5 * time.Second
 
 // readContainerExit asks wait for a container's exit within
 // containerExitWaitBound. A nil wait is an unknown exit.
-func readContainerExit(wait func(ctx context.Context) ContainerExit) ContainerExit {
+func readContainerExit(wait func(ctx context.Context) container.ContainerExit) container.ContainerExit {
 	if wait == nil {
-		return ContainerExit{}
+		return container.ContainerExit{}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), containerExitWaitBound)
 	defer cancel()
@@ -1345,7 +1346,7 @@ func (b *ACPBackend) spawnContainerJSONRPC(ctx context.Context, req *SpawnReques
 	teardown := func() {
 		_ = transport.Close()
 		if err := b.releaseContainer(ctx, proc.ContainerID, procCancel, proc.Wait); err != nil && b.logger != nil {
-			b.logger.Warnf("container %s: teardown after a failed spawn: %v", truncateID(proc.ContainerID), err)
+			b.logger.Warnf("container %s: teardown after a failed spawn: %v", container.TruncateID(proc.ContainerID), err)
 		}
 		if proc.Cleanup != nil {
 			proc.Cleanup()
@@ -2572,7 +2573,7 @@ func (b *ACPBackend) sessionState(ctx context.Context, sess *acpSession) (Sessio
 		if err != nil {
 			// A container the runtime no longer knows is gone: `--rm` removed
 			// it when it exited. That is an answer, not a failure to get one.
-			var missing *ContainerNotFoundError
+			var missing *container.ContainerNotFoundError
 			if errors.As(err, &missing) {
 				return SessionStateClosed, nil
 			}

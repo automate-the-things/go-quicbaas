@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -302,11 +303,11 @@ func TestValidateInContainer_RefusesANilJob(t *testing.T) {
 // about a container that is gone.
 func TestValidateInContainer_AContainerThatCouldNotRunTheCommandIsAnError(t *testing.T) {
 	rig := newVerifyRig(t, "/workspace/api", "make build")
-	rig.execErr = &orchestration.ContainerNotFoundError{ContainerID: "container-1"}
+	rig.execErr = &container.ContainerNotFoundError{ContainerID: "container-1"}
 
 	result, err := ValidateInContainer(context.Background(), rig.job,
 		orchestration.ReviewCriterion{Name: "make build", Config: "make build"})
-	var missing *orchestration.ContainerNotFoundError
+	var missing *container.ContainerNotFoundError
 	if !errors.As(err, &missing) {
 		t.Fatalf("err = %v, want the runtime's own error", err)
 	}

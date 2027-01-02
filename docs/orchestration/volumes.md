@@ -10,7 +10,7 @@ adds no NBD server.
 ## Declaring volumes
 
 A container declares its volumes in `ContainerSpec.Volumes`, one
-`VolumeClaim` each (`pkg/orchestration/volumes.go`):
+`VolumeClaim` each (`pkg/container/volume_claim.go`):
 
 | Field | Meaning |
 |-------|---------|

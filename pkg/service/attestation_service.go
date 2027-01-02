@@ -22,6 +22,7 @@ import (
 
 	xkmsattestation "github.com/jeremyhahn/go-xkms/pkg/attestation"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -482,13 +483,13 @@ func attestErrorCode(err error) errors.ErrorCode {
 	switch {
 	case stderrors.As(err, &coded):
 		return coded.Code
-	case stderrors.Is(err, orchestration.ErrContainerNotFound):
+	case stderrors.Is(err, container.ErrContainerNotFound):
 		return errors.ErrNotFound
 	case stderrors.Is(err, orchestration.ErrUnsupportedOperation),
 		stderrors.Is(err, stderrors.ErrUnsupported):
 		return errors.ErrUnimplemented
 	case stderrors.Is(err, orchestration.ErrAttestationUnavailable),
-		stderrors.Is(err, orchestration.ErrContainerRuntimeNotAvailable),
+		stderrors.Is(err, container.ErrContainerRuntimeNotAvailable),
 		stderrors.Is(err, orchestration.ErrPCRBankUnavailable):
 		return errors.ErrUnavailable
 	case stderrors.Is(err, orchestration.ErrInvalidInput),

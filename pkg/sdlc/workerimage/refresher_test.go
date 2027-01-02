@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 )
@@ -134,7 +135,7 @@ func TestRefresh_SmokesTheBuiltImageIDNotTheTag(t *testing.T) {
 	h.engine.inspectFn = func(ref string) (*orchestration.ImageInfo, error) {
 		info, ok := h.engine.images[ref]
 		if !ok {
-			return nil, &orchestration.ImageNotFoundError{Image: ref}
+			return nil, &container.ImageNotFoundError{Image: ref}
 		}
 		if ref == candidateTag && smoking {
 			return &orchestration.ImageInfo{ID: "sha256:someone-else", Labels: info.Labels}, nil
@@ -525,7 +526,7 @@ func TestRefresh_ATagMovedDuringTheGateFailsIt(t *testing.T) {
 	h.engine.inspectFn = func(ref string) (*orchestration.ImageInfo, error) {
 		info, ok := h.engine.images[ref]
 		if !ok {
-			return nil, &orchestration.ImageNotFoundError{Image: ref}
+			return nil, &container.ImageNotFoundError{Image: ref}
 		}
 		if ref == candidateTag {
 			inspections++

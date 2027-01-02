@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -36,7 +37,7 @@ type fakeServiceContainers struct {
 
 func (f *fakeServiceContainers) notFound(id string) error {
 	if f.missing {
-		return &orchestration.ContainerNotFoundError{ContainerID: id}
+		return &container.ContainerNotFoundError{ContainerID: id}
 	}
 	return nil
 }
@@ -613,7 +614,7 @@ func TestContainerLauncher_WaitExitCode(t *testing.T) {
 		t.Fatalf("Wait of an instance exited zero = %+v, %v, want exited 0", st, err)
 	}
 	fake.missing = true
-	if _, err := l.Wait(ctx, svc); !errors.Is(err, serviceplane.ErrInstanceGone) || !errors.Is(err, orchestration.ErrContainerNotFound) {
+	if _, err := l.Wait(ctx, svc); !errors.Is(err, serviceplane.ErrInstanceGone) || !errors.Is(err, container.ErrContainerNotFound) {
 		t.Fatalf("Wait of a gone container = %v, want ErrInstanceGone wrapping ErrContainerNotFound", err)
 	}
 	fake.missing, fake.exited, fake.inspectErr = false, false, errors.New("engine down")

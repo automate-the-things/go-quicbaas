@@ -6,6 +6,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/container"
 )
 
 // ctxBoundContainerRuntime is a ContainerRuntime fake whose interactive
@@ -62,7 +64,7 @@ func (r *ctxBoundContainerRuntime) Stop(context.Context, string) error { return 
 // inside a container; a call would be a test asserting behaviour it never
 // arranged, so it refuses rather than answering.
 func (r *ctxBoundContainerRuntime) Exec(context.Context, string, *ExecSpec) (*ExecResult, error) {
-	return nil, &ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
+	return nil, &container.ContainerExecError{ContainerID: "fake", Cause: errNoExecInThisTest}
 }
 func (r *ctxBoundContainerRuntime) Remove(context.Context, string) error { return nil }
 func (r *ctxBoundContainerRuntime) Logs(context.Context, string) (io.ReadCloser, error) {
