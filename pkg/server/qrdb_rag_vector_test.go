@@ -789,10 +789,9 @@ func TestQRDBRAG_BusyDocumentTimesOut(t *testing.T) {
 func TestQRDBRAG_LostLeaseCancelsTheMutation(t *testing.T) {
 	vec := &fakeRAGVectors{vecs: map[uint64]fakeRAGVector{}}
 	kv := &fakeRAGKV{m: map[string][]byte{}}
-	leases := qrdbRAGTestLeases(kv)
-	leases.ttl = 30 * time.Millisecond
-	svc := newQRDBRAGServiceOver(&fakeRAGEmbedder{}, vec, kv, qrdbservice.NewScopedRAGStore(qrdbservice.NewRAGBinding()), vec, leases)
+	svc, leases := qrdbRAGLeaseNode(vec, kv)
 	qrdbRAGTestIngest(t, svc, "Old apples paragraph.")
+	leases.ttl = qrdbRAGShortLease
 
 	var fired atomic.Bool
 	var cause atomic.Value
@@ -818,11 +817,16 @@ func TestQRDBRAG_LostLeaseCancelsTheMutation(t *testing.T) {
 	assert.Contains(t, string(b), "other-node", "the release leaves the new holder's lease alone")
 }
 
-// qrdbRAGShortLeaseNode is qrdbRAGTestNode with a 30ms lease TTL.
-func qrdbRAGShortLeaseNode(vec *fakeRAGVectors, kv *fakeRAGKV) qrdbservice.RAGServicer {
+// qrdbRAGShortLease is the lease TTL of the mutations a test needs to lose
+// their lease.
+const qrdbRAGShortLease = 30 * time.Millisecond
+
+// qrdbRAGLeaseNode is qrdbRAGTestNode with its leases returned, so a test can
+// give one of its mutations the short lease TTL: a mutation that must succeed
+// runs on the normal TTL, as a 30ms lease is lost on a busy host.
+func qrdbRAGLeaseNode(vec *fakeRAGVectors, kv *fakeRAGKV) (qrdbservice.RAGServicer, *qrdbRAGDocLeases) {
 	leases := qrdbRAGTestLeases(kv)
-	leases.ttl = 30 * time.Millisecond
-	return newQRDBRAGServiceOver(&fakeRAGEmbedder{}, vec, kv, qrdbservice.NewScopedRAGStore(qrdbservice.NewRAGBinding()), vec, leases)
+	return newQRDBRAGServiceOver(&fakeRAGEmbedder{}, vec, kv, qrdbservice.NewScopedRAGStore(qrdbservice.NewRAGBinding()), vec, leases), leases
 }
 
 // qrdbRAGTestHoldOnMeta pauses the first read of doc-1's write journal until
@@ -850,8 +854,9 @@ func qrdbRAGTestHoldOnMeta(kv *fakeRAGKV, cause *atomic.Value) {
 func TestQRDBRAG_RenewalErrorCancelsTheMutation(t *testing.T) {
 	vec := &fakeRAGVectors{vecs: map[uint64]fakeRAGVector{}}
 	kv := &fakeRAGKV{m: map[string][]byte{}}
-	svc := qrdbRAGShortLeaseNode(vec, kv)
+	svc, leases := qrdbRAGLeaseNode(vec, kv)
 	qrdbRAGTestIngest(t, svc, "Old apples paragraph.")
+	leases.ttl = qrdbRAGShortLease
 
 	leaseKey := qrdbRAGLeaseKey("docs", "doc-1")
 	kv.mu.Lock()
@@ -878,8 +883,9 @@ func TestQRDBRAG_RenewalErrorCancelsTheMutation(t *testing.T) {
 func TestQRDBRAG_HungRenewalCancelsTheMutation(t *testing.T) {
 	vec := &fakeRAGVectors{vecs: map[uint64]fakeRAGVector{}}
 	kv := &fakeRAGKV{m: map[string][]byte{}}
-	svc := qrdbRAGShortLeaseNode(vec, kv)
+	svc, leases := qrdbRAGLeaseNode(vec, kv)
 	qrdbRAGTestIngest(t, svc, "Old apples paragraph.")
+	leases.ttl = qrdbRAGShortLease
 
 	block := make(chan struct{})
 	t.Cleanup(func() { close(block) })
@@ -910,8 +916,9 @@ func TestQRDBRAG_HungRenewalCancelsTheMutation(t *testing.T) {
 func TestQRDBRAG_HungReleaseDoesNotHoldTheDocument(t *testing.T) {
 	vec := &fakeRAGVectors{vecs: map[uint64]fakeRAGVector{}}
 	kv := &fakeRAGKV{m: map[string][]byte{}}
-	svc := qrdbRAGShortLeaseNode(vec, kv)
+	svc, leases := qrdbRAGLeaseNode(vec, kv)
 	qrdbRAGTestIngest(t, svc, "Old apples paragraph.")
+	leases.ttl = qrdbRAGShortLease
 
 	block := make(chan struct{})
 	t.Cleanup(func() { close(block) })
@@ -929,6 +936,12 @@ func TestQRDBRAG_HungReleaseDoesNotHoldTheDocument(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the delete did not return within 2s of a release that never finishes")
 	}
+	// The ingest must succeed, so it runs on the normal TTL, and its own
+	// release is not held: the delete's release has already given up.
+	leases.ttl = 0
+	kv.mu.Lock()
+	kv.cadBlock = nil
+	kv.mu.Unlock()
 
 	ingc := make(chan error, 1)
 	go func() {
@@ -954,9 +967,10 @@ func TestQRDBRAG_HungReleaseDoesNotHoldTheDocument(t *testing.T) {
 func TestQRDBRAG_ExpiredLeaseTakeoverDoesNotInterleave(t *testing.T) {
 	vec := &fakeRAGVectors{vecs: map[uint64]fakeRAGVector{}}
 	kv := &fakeRAGKV{m: map[string][]byte{}}
-	nodeA := qrdbRAGShortLeaseNode(vec, kv)
-	nodeB := qrdbRAGShortLeaseNode(vec, kv)
+	nodeA, leasesA := qrdbRAGLeaseNode(vec, kv)
+	nodeB, _ := qrdbRAGLeaseNode(vec, kv)
 	qrdbRAGTestIngest(t, nodeA, "Old apples paragraph.")
+	leasesA.ttl = qrdbRAGShortLease // node A's delete loses its lease
 
 	var failRenewals atomic.Bool
 	failRenewals.Store(true)
@@ -997,7 +1011,14 @@ func TestQRDBRAG_ExpiredLeaseTakeoverDoesNotInterleave(t *testing.T) {
 	case <-time.After(6 * time.Second):
 		t.Fatal("node A's delete never reached the meta read")
 	}
-	time.Sleep(50 * time.Millisecond) // past node A's lease TTL
+	// Node A's lease is still in the store, and expired: node B's ingest
+	// takes over a lease that really expired.
+	leaseKey := qrdbRAGLeaseKey("docs", "doc-1")
+	require.Eventually(t, func() bool {
+		b, _ := kv.get(leaseKey)
+		var rec qrdbRAGLeaseRecord
+		return b != nil && json.Unmarshal(b, &rec) == nil && time.Now().UnixNano() > rec.Expires
+	}, 5*time.Second, time.Millisecond, "node A's lease did not expire")
 	failRenewals.Store(false)
 
 	qrdbRAGTestIngest(t, nodeB, "New pears paragraph.")
