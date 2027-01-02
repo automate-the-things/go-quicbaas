@@ -11,10 +11,12 @@ certificate on which listener. The CA is go-xkms's:
 - [CA configuration](https://github.com/automate-the-things/go-xkms/blob/main/docs/ca/configuration.md)
 
 The usage of an issue request selects a go-xkms profile and adds none:
-`client` selects the `client` profile. Every other value, `server`, `both`, an
-empty and an unknown one included, selects the `server` profile. The exception is
-the Go SDK's `SignCSR` over gRPC and the Unix socket: it sends any value other
-than `client` and `server` as no profile, and the CA applies its default.
+`client` and `server` select the profile of that name, and an empty usage is
+`server`. `both` is refused as invalid input until the go-xkms release in use has
+the `tls-peer` profile, which it then selects. Any other value is refused as
+invalid input. The Go SDK's `SignCSR` over gRPC and the Unix socket follows the
+same rule, also when it signs through go-xkms's `KeystoreService`: it sends an
+empty usage as the `server` profile there.
 
 Who creates a private key is in
 [Architecture — Key Custody](architecture.md#key-custody--who-creates-a-private-key-and-where).
