@@ -21,8 +21,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
+
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // TestTrustedCA_RoutesToXKMSCAMount pins the #1330 REST re-export of the

@@ -19,10 +19,11 @@ import (
 	"encoding/json"
 	"testing"
 
-	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // TestMapToToolName_TrustedCA pins the #1330 MCP re-export of the go-xkms
