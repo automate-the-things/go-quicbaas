@@ -97,7 +97,7 @@ func Reserved(resource, action string) bool {
 // role identifiers moved, the identifier derived from the name may belong to
 // another role, since the role store accepts caller-supplied identifiers
 // (#3453). A token that names no account (auth.IsUnboundTokenSubject) is
-// denied whatever roles it presents. An identity that names an account is
+// denied whatever roles it presents, before roles is asked. An identity that names an account is
 // decided by the roles the account holds now, which roles must read through
 // StoredRoles. A nil roles, a store without StoredRoles for such an
 // identity, or a store that cannot answer, fails closed with
@@ -113,6 +113,13 @@ func Require(ctx context.Context, identity *qrdbsdk.Identity, resource, action s
 	if identity.TenantID == "" || !qrdbsdk.IsSystemTenant(identity.TenantID) {
 		return deny(identity.Subject, ReasonNotSystem)
 	}
+	if auth.IsUnboundTokenSubject(identity) {
+		// A token that carried no verified uid names no account: whatever
+		// role identifiers it presents, no account stands behind them. No
+		// role store is needed to know that, so it is refused before one is
+		// asked.
+		return deny(identity.Subject, ReasonRoleMissing)
+	}
 	if roles == nil {
 		return &RoleUnresolvedError{}
 	}
@@ -125,11 +132,6 @@ func Require(ctx context.Context, identity *qrdbsdk.Identity, resource, action s
 			return deny(identity.Subject, ReasonRoleMissing)
 		}
 		return &RoleUnresolvedError{Cause: err}
-	}
-	if auth.IsUnboundTokenSubject(identity) {
-		// A token that carried no verified uid names no account: whatever
-		// role identifiers it presents, no account stands behind them.
-		return deny(identity.Subject, ReasonRoleMissing)
 	}
 	userID := auth.SubjectFromIdentity(identity).UserID
 	if userID == 0 {
