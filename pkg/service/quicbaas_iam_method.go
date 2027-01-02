@@ -19,6 +19,8 @@ import (
 	"strings"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -678,7 +680,7 @@ func (w *iamServiceWrapper) UpdateApp(ctx context.Context, req *UpdateAppRequest
 	// The MCP tool, the caller of this method, is authorized with this
 	// permission; the manager asks for it again, together with the scopes the
 	// request submits.
-	app, err := am.UpdateAppForRoute(ctx, tenantID, req.ClientID, "tenants:update", req.Options())
+	app, err := am.UpdateAppForRoute(ctx, tenantID, req.ClientID, qrdbsdk.PermissionTenantsCreate, req.Options())
 	if err != nil {
 		return nil, err
 	}

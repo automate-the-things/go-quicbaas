@@ -106,7 +106,7 @@ func (d denyOne) Authorize(_ context.Context, _ *qrdbsdk.Identity, resource, act
 // too: a policy that denies it refuses the update, one on another permission
 // does not.
 func TestIAMServiceWrapper_UpdateApp_ToolPermissionIsAskedAgain(t *testing.T) {
-	for denied, refused := range map[denyOne]bool{"tenants:update": true, "tenants:delete": false} {
+	for denied, refused := range map[denyOne]bool{"tenants:create": true, "tenants:update": false, "tenants:delete": false} {
 		t.Run(string(denied), func(t *testing.T) {
 			am := iam.NewAppManager(iam.NewMemoryStorage(), nil,
 				iam.WithGrantorPermissions(rbactest.New(map[string][]string{"kv-reader": {"kv:read"}})),
