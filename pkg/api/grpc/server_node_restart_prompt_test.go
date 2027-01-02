@@ -31,6 +31,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -135,8 +136,8 @@ func checkRestartedPrompts(t *testing.T, neverHeld bool) {
 				control.SetForgeCredentialSource(currentToken("token-of-today"))
 			}
 			attachRestartedNode(ctx, t, control, tc.backend, nil, map[string]string{
-				orchestration.FleetNodePrincipalMetadataKey:    "cn-node-a",
-				orchestration.FleetNodePrincipalKeyMetadataKey: "key-node-a"})
+				fleetregistry.FleetNodePrincipalMetadataKey:    "cn-node-a",
+				fleetregistry.FleetNodePrincipalKeyMetadataKey: "key-node-a"})
 			if neverHeld {
 				require.NoError(t, store.PutSession(ctx, record))
 			}
@@ -240,12 +241,12 @@ func TestPushEvents_TheAgentServiceTakesTheReportOfTheSessionsNode(t *testing.T)
 		Persistent: true, Status: orchestration.SessionStateActive}))
 	log := orchestration.NewMemorySessionEventLog()
 	control := restartControl(t, store, log)
-	control.SetFleetRegistry(oneNodeRegistry{node: &orchestration.FleetNode{
+	control.SetFleetRegistry(oneNodeRegistry{node: &fleetregistry.FleetNode{
 		ID: restartedNode, TenantID: restartedTenant, Name: restartedNode, Backend: "mock",
-		Kind: orchestration.FleetNodeKindDaemon, Status: orchestration.FleetNodeStatusRunning,
+		Kind: fleetregistry.FleetNodeKindDaemon, Status: fleetregistry.FleetNodeStatusRunning,
 		Metadata: map[string]string{
-			orchestration.FleetNodePrincipalMetadataKey:    cert.Subject.CommonName,
-			orchestration.FleetNodePrincipalKeyMetadataKey: qrdbsdk.ComputeSPKIThumbprint(cert)}}})
+			fleetregistry.FleetNodePrincipalMetadataKey:    cert.Subject.CommonName,
+			fleetregistry.FleetNodePrincipalKeyMetadataKey: qrdbsdk.ComputeSPKIThumbprint(cert)}}})
 	stream := &fakePushEventsStream{
 		ctx:  tenantctx.WithTenant(mtlsPeerContext(cert), restartedTenant),
 		reqs: []*pb.PushEventRequest{nodeRestartRequest(t)}}

@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 )
 
 // =============================================================================
@@ -320,8 +321,8 @@ func (s *agentServiceImpl) authorizeNodeRestartReport(
 		if !sessionPinnedToAgent(record, node) {
 			continue
 		}
-		if FleetNodePrincipal(node) != report.NodePrincipal ||
-			node.Metadata[FleetNodePrincipalKeyMetadataKey] != report.NodeKey {
+		if fleetregistry.FleetNodePrincipal(node) != report.NodePrincipal ||
+			node.Metadata[fleetregistry.FleetNodePrincipalKeyMetadataKey] != report.NodeKey {
 			return refuse("the session is bound to another node")
 		}
 		bound = true
