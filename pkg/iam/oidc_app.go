@@ -337,7 +337,8 @@ func (m *AppManager) resolveApp(ctx context.Context, tenantID, clientID string) 
 // record's own tenant with ReplaceAppIf, which lands only while the store still
 // holds the record this try read. A try that loses its write to another writer
 // reads again and changes that record, so a change committed meanwhile (a
-// certificate rotation) is kept; losing every try is an
+// certificate rotation) is kept and a record deleted meanwhile is not found;
+// losing every try is an
 // *AppUpdateConflictError. change therefore runs once a try, makes all its
 // checks on the record it is given, and reports whether the copy is to be
 // written; a copy it leaves unchanged is returned unwritten. The whole record
@@ -372,9 +373,7 @@ func (m *AppManager) editApp(ctx context.Context, tenantID, clientID string, cha
 			return app, nil
 		}
 
-		found := false
 		unchanged := func(current *Application) bool {
-			found = true
 			raw, err := json.Marshal(current)
 			return err == nil && bytes.Equal(raw, read)
 		}
@@ -386,10 +385,6 @@ func (m *AppManager) editApp(ctx context.Context, tenantID, clientID string, cha
 			return nil, err
 		}
 		won, err := guarded.ReplaceAppIf(ctx, app.TenantID, app.ClientID, unchanged, app)
-		if err == nil && !won && !found {
-			// The store holds no record to replace, so no try can win.
-			err = &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.app.update"}
-		}
 		if err != nil {
 			m.resolveClientCertificates(ctx, event, AuditOutcomeFailure, "the application was not written")
 			return nil, &IAMContextError{Message: "failed to update application", Cause: err}
