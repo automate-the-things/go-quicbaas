@@ -187,6 +187,8 @@ type SetParameterResult struct {
 
 	// Error says why the parameter was not stored: the reason it failed, or
 	// that it was not tried because an earlier parameter of the batch failed.
+	// It also says when a write was not confirmed: the parameter may have been
+	// stored, so read it before setting it again.
 	Error string `json:"error,omitempty"`
 }
 
