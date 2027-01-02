@@ -20,12 +20,12 @@ func TestClusterTargetsDiagnoseAFailedWait(t *testing.T) {
 		wait      = "bash test/integration/wait_stack.sh "
 	)
 	for _, target := range []string{
-		"integration-test-cluster:",
-		"integration-test-cluster-failover:",
-		"integration-test-cluster-scheduler:",
+		"integration-test-cluster",
+		"integration-test-cluster-failover",
+		"integration-test-cluster-scheduler",
 	} {
-		t.Run(strings.TrimSuffix(target, ":"), func(t *testing.T) {
-			recipe := clusterTargetRecipe(t, target)
+		t.Run(target, func(t *testing.T) {
+			recipe := makefileRecipe(t, target)
 			firstWait := strings.Index(recipe, wait)
 			if firstWait < 0 {
 				t.Fatal("the recipe has no wait step")
