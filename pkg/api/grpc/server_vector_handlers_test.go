@@ -1749,6 +1749,22 @@ func TestGetClusterStats_ReportsClusterMembers(t *testing.T) {
 	mockSvc.AssertExpectations(t)
 }
 
+// TestGetClusterStats_NoMemberListIsOneNode proves a service that has no
+// member list to give, as a node without a qrdb client, reports one node.
+func TestGetClusterStats_NoMemberListIsOneNode(t *testing.T) {
+	srv, mockSvc := newMockTestServer(t)
+	srv.service = &memberListingService{QuicBaaS: mockSvc}
+
+	mockSvc.On("ListNamespaces", mock.Anything, mock.Anything).
+		Return(&service.ListNamespacesResponse{Namespaces: []*service.NamespaceInfo{}}, nil)
+
+	resp, err := srv.GetClusterStats(tenantctx.WithSystem(context.Background()), &pb.GetClusterStatsRequest{})
+
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), resp.TotalNodes)
+	mockSvc.AssertExpectations(t)
+}
+
 // TestGetClusterStats_ClusterMembersError fails the call rather than
 // reporting a cluster of one when the members cannot be read.
 func TestGetClusterStats_ClusterMembersError(t *testing.T) {

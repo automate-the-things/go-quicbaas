@@ -24,6 +24,10 @@
   answers `Unimplemented`, and the MCP tool `quicbaas_replace_node` and the
   embedded Go SDK return an error. Add the new member and then remove the old
   one with the membership calls, on every shard the old node holds (#1649).
+- gRPC `GetClusterStats` takes the node count from the members of the platform
+  shard. The call fails when the members cannot be read, instead of reporting
+  one node. A service that cannot list members, as a node without a go-qrdb
+  client, reports one node (#1649).
 - JavaScript and TypeScript SDK: `addNode`, `removeNode`, `addMember`,
   `removeMember` and the JavaScript `createShard` throw unless the reply's
   status is `ok`; the TypeScript error is a `QuicBaaSError`, not an
