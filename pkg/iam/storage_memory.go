@@ -1211,9 +1211,9 @@ func (m *MemoryStorage) ValidateClientSecret(ctx context.Context, clientID, clie
 
 	m.mu.RLock()
 	app, exists := m.apps[clientID]
-	stored := ""
+	stored, method := "", ""
 	if exists {
-		stored = app.ClientSecret
+		stored, method = app.ClientSecret, app.TokenEndpointAuthMethod
 	}
 	m.mu.RUnlock()
 
@@ -1244,6 +1244,10 @@ func (m *MemoryStorage) ValidateClientSecret(ctx context.Context, clientID, clie
 			warnRotationRequired(m.logger, clientID)
 		}
 		return false, err
+	}
+	// Refused after the derivation, so the method does not change the latency.
+	if ok && !methodAcceptsSecret(method) {
+		return false, nil
 	}
 	return ok, nil
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 )
 
 // owningLauncher places a new service on its node, as the node's launcher
@@ -38,7 +40,7 @@ func TestServiceLauncher_OwningAgentPersists(t *testing.T) {
 	ol := &owningLauncher{launcher: &launcher{}, node: "node-a"}
 	f := newFixture(t, func(c *Config) { c.Launcher = ol })
 	f.deploy(t, "web")
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	got, err := f.plane.Get(ctx, "acme", "web")
 	if err != nil || got.Node != "node-a" {
 		t.Fatalf("stored owner = %v, %v; want node-a", got, err)
