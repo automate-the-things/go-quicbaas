@@ -23,11 +23,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -659,6 +661,32 @@ func TestRepairObject_gRPC_ObjectNotFound(t *testing.T) {
 	resp, err := server.RepairObject(context.Background(), req)
 	assert.Nil(t, resp)
 	assert.Error(t, err)
+}
+
+// A repair is an object call of the admin service: it reads the tenant named
+// in the metadata too, and a refused one does not reach the service.
+func TestObjectStorageAdminGRPC_RepairReadsTheNamedTenant(t *testing.T) {
+	var tenants []string
+	server := NewObjectStorageAdminServer(&mockObjectStorageAdminService{
+		repairObjectFunc: func(ctx context.Context, req *service.RepairObjectRequest) (*service.RepairObjectResponse, error) {
+			tenant, err := tenantctx.FromContext(ctx, "test.RepairObject")
+			if err != nil {
+				return nil, err
+			}
+			tenants = append(tenants, tenant)
+			return &service.RepairObjectResponse{Key: req.Key, Success: true}, nil
+		},
+	})
+	call := func(named string) error {
+		ctx := metadata.NewIncomingContext(tenantctx.WithTenant(context.Background(), "acme"),
+			metadata.Pairs(namedTenantMetadataKey, named))
+		_, err := server.RepairObject(ctx, &pb.RepairObjectRequest{Key: "docs:a"})
+		return err
+	}
+	assert.Equal(t, codes.PermissionDenied, status.Code(call("globex")))
+	assert.Empty(t, tenants)
+	require.NoError(t, call("acme"))
+	assert.Equal(t, []string{"acme"}, tenants)
 }
 
 // =============================================================================
