@@ -171,8 +171,9 @@ quicbaas --tenant acme account admission clear acct_abc123 sess_def456
 ```
 
 With `--transport embedded` the caller is the user of the stored session token,
-which the embedded node verifies first. Without a token, or with one that does
-not verify, both commands are refused.
+which the embedded node verifies first. The token's scopes and the user's
+current roles must both allow `agent_accounts:delete`. Without a token, or with
+one that does not verify, both commands are refused.
 
 The table shows the account, session, node, turn, and when the turn was admitted
 and its record expired. `--output json` also carries the holder and whether the
