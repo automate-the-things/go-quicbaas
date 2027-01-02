@@ -570,11 +570,13 @@ func (p tenantPurge) allowed(ctx context.Context) error {
 }
 
 // keys removes every key with prefix, or the one key prefix when it does not
-// end in a colon. Each delete is conditional on the value
-// that was listed, so a removal that was overtaken between the check and the
-// delete leaves a later tenant's record alone. A key that changed meanwhile is
-// checked and listed again. Only a store without a conditional delete, on
-// which no removal can be overtaken, deletes without the condition.
+// end in a colon. Each delete is conditional on the value that was listed: a
+// record whose value has changed since is kept, and the keys are listed and
+// checked again. Equal bytes are not told apart, so the condition alone does
+// not keep a later tenant's record that holds the same value. What protects a
+// later tenant is the lease, which allowed checks before each step. Only a
+// store without a conditional delete, on which no removal can be overtaken,
+// deletes without the condition.
 func (p tenantPurge) keys(ctx context.Context, prefix string) error {
 	for range selfRegistrationClaimAttempts {
 		listed := map[string][]byte{}
