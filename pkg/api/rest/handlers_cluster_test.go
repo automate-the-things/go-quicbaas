@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/shards"
@@ -328,7 +329,8 @@ func TestHandleReplaceNodeEmptyNodeIDTarget(t *testing.T) {
 func TestHandleReplaceNode(t *testing.T) {
 	t.Parallel()
 
-	refused := &errors.QBError{Code: errors.ErrNotImplemented, Op: "service.ReplaceNode"}
+	// The error the service builds for every valid request.
+	refused := api.NewUnimplementedOperationError("service.ReplaceNode", "ReplaceNode")
 
 	replace := func(t *testing.T, nodeID, body string) (*httptest.ResponseRecorder, *testutil.MockQuicBaaS, func()) {
 		t.Helper()
@@ -361,7 +363,7 @@ func TestHandleReplaceNode(t *testing.T) {
 			Success *bool  `json:"success"`
 		}
 		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
-		assert.Equal(t, errors.ErrNotImplemented.String(), resp.Code)
+		assert.Equal(t, errors.ErrUnimplemented.String(), resp.Code)
 		assert.Nil(t, resp.Success, "a refusal carries no success field")
 		mockService.AssertExpectations(t)
 	})
@@ -397,6 +399,29 @@ func TestHandleReplaceNode(t *testing.T) {
 		assert.Equal(t, errors.ErrUnimplemented.String(), resp.Code)
 		assert.Nil(t, resp.Success, "a refusal carries no success field")
 		mockService.AssertExpectations(t)
+	})
+
+	t.Run("a refusal and a reply without an error answer alike", func(t *testing.T) {
+		answer := func(reply *service.ReplaceNodeResponse, err error) (int, string) {
+			w, mockService, run := replace(t, "3", `{"replacement_node_id": 7, "replacement_address": "192.0.2.7:5000"}`)
+			mockService.On("ReplaceNode", mock.Anything, mock.Anything).Return(reply, err).Once()
+			run()
+			mockService.AssertExpectations(t)
+
+			var resp struct {
+				Code string `json:"code"`
+			}
+			require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+			return w.Code, resp.Code
+		}
+
+		refusedStatus, refusedCode := answer(nil, refused)
+		replyStatus, replyCode := answer(&service.ReplaceNodeResponse{JobID: "job-1", Status: "started"}, nil)
+
+		assert.Equal(t, http.StatusNotImplemented, refusedStatus)
+		assert.Equal(t, errors.ErrUnimplemented.String(), refusedCode)
+		assert.Equal(t, refusedStatus, replyStatus)
+		assert.Equal(t, refusedCode, replyCode)
 	})
 
 	t.Run("service error", func(t *testing.T) {
@@ -442,11 +467,12 @@ func TestHandleReplaceNode_FullCoverage(t *testing.T) {
 		err            error
 		callsService   bool
 		expectedStatus int
+		expectedCode   string
 	}{
 		{
 			name: "not implemented", nodeID: "1", body: validBody, callsService: true,
-			err:            &errors.QBError{Code: errors.ErrNotImplemented, Op: "service.ReplaceNode"},
-			expectedStatus: http.StatusNotImplemented,
+			err:            api.NewUnimplementedOperationError("service.ReplaceNode", "ReplaceNode"),
+			expectedStatus: http.StatusNotImplemented, expectedCode: errors.ErrUnimplemented.String(),
 		},
 		{name: "invalid node ID", nodeID: "invalid", body: validBody, expectedStatus: http.StatusBadRequest},
 		{
@@ -484,6 +510,13 @@ func TestHandleReplaceNode_FullCoverage(t *testing.T) {
 			server.GetRouter().ServeHTTP(w, req)
 
 			assert.Equal(t, tt.expectedStatus, w.Code)
+			if tt.expectedCode != "" {
+				var resp struct {
+					Code string `json:"code"`
+				}
+				require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+				assert.Equal(t, tt.expectedCode, resp.Code)
+			}
 			mockService.AssertExpectations(t)
 			if !tt.callsService {
 				mockService.AssertNotCalled(t, "ReplaceNode", mock.Anything, mock.Anything)
