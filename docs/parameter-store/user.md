@@ -86,8 +86,8 @@ curl -s -X POST "$BASE/batch/set" \
 ```
 
 A batch set is not atomic: the parameters are stored one after the other and
-the first failure stops the batch. If the first parameter fails, nothing is
-stored and the answer is an error. If a later one fails, the answer is
+the first failure stops the batch. If the first parameter fails, the answer is
+an error and the parameters after it were not tried. If a later one fails, the answer is
 `200 OK` and the parameters before it stay stored, so read `success` of each
 result:
 
@@ -104,7 +104,20 @@ result:
 }
 ```
 
-Send the parameters that were not stored again once the failure is resolved.
+`created` is `true` if the write created the parameter and `false` if it
+replaced one.
+
+What to do next depends on the `error` of the result:
+
+| `error` | What became of the parameter | What to do |
+|---|---|---|
+| `not confirmed: the parameter may have been stored; read it before you try again` | The store gave no answer to the write, so it may or may not be stored | Read the parameter. Send it again only if it does not have the new value |
+| `not tried: an earlier parameter of the batch failed` | Not stored | Send it again once the failure is resolved |
+| Any other text | Not stored | Resolve the failure, then send it again |
+
+If the answer itself is a server error, or the connection ended before the
+answer arrived, read the parameters of the batch before you send them again: a
+server error over REST does not say whether the first write was confirmed.
 
 ### Delete
 
@@ -120,6 +133,6 @@ curl -X DELETE "$BASE/app/prod/db/host" -H "Authorization: Bearer $TOKEN"
 | `404` for a parameter that is in the list | It has expired |
 | A list shows only paths | Add `with_values=true` |
 | `403` | The token lacks the permission in [api.md](api.md) |
-| Part of a batch set is missing | A write failed part way and the ones after it were not made. Read `success` of each result, and send the ones that were not stored again |
+| Part of a batch set is missing | A write failed part way and the ones after it were not made. Read `success` and `error` of each result. Read a parameter that is `not confirmed` before you send it again; send the others that were not stored again |
 | A value set through MCP reads back as base64 | MCP stores the text as sent; do not encode it |
 | A gRPC list shows only the first level | `recursive` is false when it is absent; set it |
