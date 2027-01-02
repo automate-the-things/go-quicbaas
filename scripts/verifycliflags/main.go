@@ -20,6 +20,10 @@
 // additional QuicBaaS-specific flags not present on xkmsctl, but must NOT be
 // missing any xkmsctl flag; an xkmsctl flag quicbaas omits is drift.
 //
+// quicbaas init is a group of verbs, and some xkmsctl init flags are on the verb
+// that uses them. verbFlags names those verbs; for each one the flags its own
+// `init <verb> --help` DECLARES are read, and a flag it lost is drift.
+//
 // BOTH BINARIES ARE REQUIRED. The shell gate this replaces built each one with
 // its errors discarded and exited 0 when either failed to build, so a compile
 // error in xkmsctl read as a pass (go-quicbaas#942). A gate that cannot build its
@@ -43,6 +47,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -57,32 +62,51 @@ const (
 	subcommand       = "init"
 )
 
-// longFlag matches a long flag name as it appears in help output.
-var longFlag = regexp.MustCompile(`--[a-z][a-z0-9-]*`)
+var (
+	// longFlag matches a long flag name as it appears in help output.
+	longFlag = regexp.MustCompile(`--[a-z][a-z0-9-]*`)
+	// declaredFlag matches the line of a flag section that declares a flag, at
+	// the indentation pflag gives it; a wrapped description is indented deeper.
+	declaredFlag = regexp.MustCompile(`^(?:  -[A-Za-z0-9], |      )(--[a-z][a-z0-9-]*)`)
+)
 
-// allowedDifferences are xkmsctl flags that legitimately differ in name or are
-// intentionally absent from quicbaas — xkmsctl-specific operator workflows that
-// QuicBaaS inherits through different verbs.
+// verbFlag is an xkmsctl init flag that quicbaas has on verbs of its init
+// group: each verb listed must declare it.
+type verbFlag struct {
+	reason string
+	verbs  []string
+}
+
+// verbFlags are the xkmsctl init flags quicbaas carries on the verb that uses
+// them. quicbaas init is a verb group against a running daemon
+// (cmd/quicbaas/init.go): the group itself carries only --output, so
+// `init --help` lists none of these and each verb's own help is read.
+var verbFlags = map[string]verbFlag{
+	"--server": {
+		reason: "the address of the daemon, on the verbs that take one in place of --address",
+		verbs: []string{"initialize", "status", "claim-cert", "claim-share", "enroll-external-officer",
+			"officer register", "officer list", "officer status"},
+	},
+	"--spki-pin":  {reason: "checked when an officer claims a certificate", verbs: []string{"claim-cert"}},
+	"--so-pin":    {reason: "the ceremony and CSR signing need the SO PIN", verbs: []string{"initialize", "sign-csr"}},
+	"--user-pin":  {reason: "the ceremony sets the user PIN", verbs: []string{"initialize"}},
+	"--threshold": {reason: "the M of the ceremony's M-of-N", verbs: []string{"initialize"}},
+	"--hostname":  {reason: "the ceremony issues the serving certificate", verbs: []string{"initialize"}},
+	"--sans":      {reason: "the ceremony issues the serving certificate", verbs: []string{"initialize"}},
+}
+
+// allowedDifferences are xkmsctl flags quicbaas does not have on init or on any
+// verb of it, each with the reason. A flag quicbaas has on a verb belongs in
+// verbFlags, which checks that the verb keeps it.
 //
 // The keys are flag NAMES, not secrets; gosec's G101 heuristic reads
-// "--token" and "--user-pin" as credential material.
+// "--token" and "--pkcs11-pin" as credential material.
 //
 //nolint:gosec // G101: flag names, not credentials
 var allowedDifferences = map[string]string{
-	"--token":    "xkmsctl uses --token for legacy auth; quicbaas uses mTLS",
-	"--user-pin": "xkmsctl PIN flow; QuicBaaS routes through the credential service",
-	"--verbose":  "quicbaas uses --log-level",
-
-	// quicbaas init is a verb group against a running daemon (cmd/quicbaas/init.go):
-	// the group carries only --output, and each flag below is on the verb that
-	// uses it, which `init --help` does not list.
-	"--server":    "on each quicbaas init verb (init status, init initialize, ...), not on the group",
-	"--spki-pin":  "on quicbaas init claim-cert",
-	"--so-pin":    "on quicbaas init initialize, with --so-pin-file",
-	"--threshold": "on quicbaas init initialize",
-	"--hostname":  "on quicbaas init initialize",
-	"--sans":      "on quicbaas init initialize",
-	"--shares":    "quicbaas init initialize takes one --so per officer; the share count is the number of officers",
+	"--token":   "xkmsctl uses --token for legacy auth; quicbaas uses mTLS",
+	"--verbose": "quicbaas uses --log-level",
+	"--shares":  "quicbaas init initialize takes one --so per officer; the share count is the number of officers",
 
 	// What xkmsctl init sets up locally is the running daemon's configuration
 	// in quicbaas, which init drives and does not configure.
@@ -118,6 +142,8 @@ func (e *BuildError) Unwrap() error { return e.Err }
 // of a gate that has stopped reading its input.
 type EmptyFlagSetError struct {
 	Package string
+	// Verb is the init verb whose help was read; empty for init itself.
+	Verb string
 	// Output is what the binary printed, and Err why it stopped, if it did. A
 	// CLI may legitimately answer --help non-zero, so neither is a failure on
 	// its own -- but when the extraction is empty they are the only account of
@@ -127,7 +153,11 @@ type EmptyFlagSetError struct {
 }
 
 func (e *EmptyFlagSetError) Error() string {
-	msg := "extracted no long flags from " + e.Package + " " + subcommand + " --help"
+	command := e.Package + " " + subcommand
+	if e.Verb != "" {
+		command += " " + e.Verb
+	}
+	msg := "extracted no long flags from " + command + " --help"
 	if e.Err != nil {
 		msg += " (" + e.Err.Error() + ")"
 	}
@@ -170,15 +200,22 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return gate.ExitToolError
 	}
 
-	return decide(reference, subject, *strict, stdout)
+	verbs, err := verbFlagSets(filepath.Join(work, "quicbaas"), checkedVerbs())
+	if err != nil {
+		fmt.Fprintln(stderr, "verify-cli-flags FAIL:", err)
+		return gate.ExitToolError
+	}
+
+	return decide(reference, subject, verbs, *strict, stdout)
 }
 
 // decide is the gate's verdict: every reference flag the subject omits, minus the
-// documented differences.
-func decide(reference, subject []string, strict bool, stdout io.Writer) int {
-	missing := drift(reference, subject)
+// documented differences, and every flag of verbFlags that a verb which must
+// carry it does not declare. verbs holds the flags each init verb declares.
+func decide(reference, subject []string, verbs map[string][]string, strict bool, stdout io.Writer) int {
+	missing := append(drift(reference, subject), verbDrift(reference, verbs)...)
 	if len(missing) == 0 {
-		fmt.Fprintln(stdout, "verify-cli-flags OK: every xkmsctl init flag is present on quicbaas init")
+		fmt.Fprintln(stdout, "verify-cli-flags OK: every xkmsctl init flag is present on quicbaas init or on the verb that uses it")
 		return gate.ExitClean
 	}
 
@@ -189,7 +226,8 @@ func decide(reference, subject []string, strict bool, stdout io.Writer) int {
 		}
 		fmt.Fprintln(stdout)
 		fmt.Fprintln(stdout, "Add the missing flags to cmd/quicbaas/init.go or, if intentionally")
-		fmt.Fprintln(stdout, "absent, append to allowedDifferences in scripts/verifycliflags/main.go.")
+		fmt.Fprintln(stdout, "absent, append to allowedDifferences in scripts/verifycliflags/main.go. A flag")
+		fmt.Fprintln(stdout, "reported on a verb was on that verb and is gone.")
 		return gate.ExitFindings
 	}
 
@@ -220,10 +258,77 @@ func drift(reference, subject []string) []string {
 		if _, allowed := allowedDifferences[name]; allowed {
 			continue
 		}
+		if _, onVerb := verbFlags[name]; onVerb {
+			continue // verbDrift checks it
+		}
 		missing = append(missing, name)
 	}
 	sort.Strings(missing)
 	return missing
+}
+
+// verbDrift returns, sorted, each reference flag of verbFlags that a verb which
+// must carry it does not declare, with the verb. An entry the reference no
+// longer has is not checked.
+func verbDrift(reference []string, verbs map[string][]string) []string {
+	var missing []string
+	for _, name := range reference {
+		for _, verb := range verbFlags[name].verbs {
+			if !slices.Contains(verbs[verb], name) {
+				missing = append(missing, name+" on quicbaas "+subcommand+" "+verb)
+			}
+		}
+	}
+	sort.Strings(missing)
+	return missing
+}
+
+// checkedVerbs are the init verbs verbFlags names, sorted.
+func checkedVerbs() []string {
+	var verbs []string
+	for _, f := range verbFlags {
+		verbs = append(verbs, f.verbs...)
+	}
+	slices.Sort(verbs)
+	return slices.Compact(verbs)
+}
+
+// verbFlagSets returns the flags the help of each init verb of binary declares.
+// A verb whose help declares none was not read, and is an error.
+func verbFlagSets(binary string, verbs []string) (map[string][]string, error) {
+	out := make(map[string][]string, len(verbs))
+	for _, verb := range verbs {
+		args := append(append([]string{subcommand}, strings.Fields(verb)...), "--help")
+		text, err := exec.Command(binary, args...).CombinedOutput()
+		flags := declaredFlags(string(text))
+		if len(flags) == 0 {
+			return nil, &EmptyFlagSetError{Package: filepath.Base(binary), Verb: verb, Output: string(text), Err: err}
+		}
+		out[verb] = flags
+	}
+	return out, nil
+}
+
+// declaredFlags returns the sorted long flags that the flag sections of a help
+// text declare. A flag that prose, an example or a description mentions is not
+// one the command takes.
+func declaredFlags(help string) []string {
+	var out []string
+	inSection := false
+	for _, line := range strings.Split(help, "\n") {
+		switch {
+		case line == "Flags:" || line == "Global Flags:":
+			inSection = true
+		case strings.TrimSpace(line) == "":
+			inSection = false
+		case inSection:
+			if m := declaredFlag.FindStringSubmatch(line); m != nil {
+				out = append(out, m[1])
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // flagSetOf builds the package and returns the long flags its subcommand's help

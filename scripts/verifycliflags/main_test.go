@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -31,7 +32,7 @@ func TestDecidePassesWhenTheSubjectCarriesEveryReferenceFlag(t *testing.T) {
 	subject := []string{"--config", "--key-dir", "--log-level", "--transport"}
 
 	var stdout strings.Builder
-	if status := decide(reference, subject, true, &stdout); status != gate.ExitClean {
+	if status := decide(reference, subject, nil, true, &stdout); status != gate.ExitClean {
 		t.Fatalf("decide exited %d, want %d\nstdout: %s", status, gate.ExitClean, stdout.String())
 	}
 	if !strings.Contains(stdout.String(), "every xkmsctl init flag is present on quicbaas init") {
@@ -46,7 +47,7 @@ func TestDecideFailsUnderStrictOnDrift(t *testing.T) {
 	subject := []string{"--config"}
 
 	var stdout strings.Builder
-	status := decide(reference, subject, true, &stdout)
+	status := decide(reference, subject, nil, true, &stdout)
 	if status != gate.ExitFindings {
 		t.Fatalf("decide exited %d, want %d\nstdout: %s", status, gate.ExitFindings, stdout.String())
 	}
@@ -73,7 +74,7 @@ func TestDecideIsAdvisoryWithoutStrict(t *testing.T) {
 	subject := []string{"--config"}
 
 	var stdout strings.Builder
-	status := decide(reference, subject, false, &stdout)
+	status := decide(reference, subject, nil, false, &stdout)
 	if status != gate.ExitClean {
 		t.Fatalf("decide exited %d, want %d (advisory mode must not block)", status, gate.ExitClean)
 	}
@@ -209,6 +210,100 @@ func TestEveryDocumentedDifferenceCarriesAReason(t *testing.T) {
 		if strings.TrimSpace(reason) == "" {
 			t.Fatalf("%s is allowed to differ with no reason", name)
 		}
+	}
+}
+
+// everyVerbFlag is what the init verbs carry when nothing is missing.
+func everyVerbFlag() map[string][]string {
+	out := map[string][]string{}
+	for name, f := range verbFlags {
+		for _, verb := range f.verbs {
+			out[verb] = append(out[verb], name)
+		}
+	}
+	return out
+}
+
+func TestVerbFlagsNameAReasonAndVerbs(t *testing.T) {
+	for name, f := range verbFlags {
+		if strings.TrimSpace(f.reason) == "" || len(f.verbs) == 0 {
+			t.Errorf("%s has no reason or no verb: %+v", name, f)
+		}
+		if _, both := allowedDifferences[name]; both {
+			t.Errorf("%s is both absent from quicbaas and on a verb of it", name)
+		}
+	}
+}
+
+func TestDecideFailsWhenAVerbLosesItsFlag(t *testing.T) {
+	// Each flag removed from each verb that must carry it is drift, and the
+	// message names the flag and the verb.
+	for name, f := range verbFlags {
+		for _, verb := range f.verbs {
+			t.Run(name+" on "+verb, func(t *testing.T) {
+				verbs := everyVerbFlag()
+				var stdout strings.Builder
+				if status := decide([]string{name}, nil, verbs, true, &stdout); status != gate.ExitClean {
+					t.Fatalf("decide exited %d with every flag in place\nstdout: %s", status, stdout.String())
+				}
+				verbs[verb] = slices.DeleteFunc(verbs[verb], func(s string) bool { return s == name })
+				stdout.Reset()
+				if status := decide([]string{name}, nil, verbs, true, &stdout); status != gate.ExitFindings {
+					t.Fatalf("decide exited %d, want %d\nstdout: %s", status, gate.ExitFindings, stdout.String())
+				}
+				if want := name + " on quicbaas init " + verb; !strings.Contains(stdout.String(), want) {
+					t.Fatalf("the report lacks %q: %s", want, stdout.String())
+				}
+			})
+		}
+	}
+}
+
+func TestDecideIgnoresEntriesXkmsctlNoLongerHas(t *testing.T) {
+	var stdout strings.Builder
+	if status := decide([]string{"--config"}, []string{"--config"}, nil, true, &stdout); status != gate.ExitClean {
+		t.Fatalf("decide exited %d, want %d\nstdout: %s", status, gate.ExitClean, stdout.String())
+	}
+}
+
+func TestDeclaredFlagsCountsOnlyTheFlagSections(t *testing.T) {
+	help := "Claim a certificate; --prose is not declared.\n\nExample:\n" +
+		"  quicbaas init claim-cert \\\n      --example https://h \\\n      --spki-pin x\n\n" +
+		"Usage:\n  quicbaas init claim-cert [flags]\n\n" +
+		"Flags:\n  -h, --help            help for claim-cert\n" +
+		"      --output string   the file (see --mentioned)\n" +
+		"                        --wrapped goes here\n\n" +
+		"Global Flags:\n      --config string   config file\n\n" +
+		"      --after string    past the sections\n"
+	want := []string{"--config", "--help", "--output"}
+	if got := declaredFlags(help); !reflect.DeepEqual(got, want) {
+		t.Fatalf("declaredFlags = %q, want %q", got, want)
+	}
+}
+
+func TestVerbFlagSetsReadsEachVerbOfTheBinary(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "cli")
+	script := "#!/bin/sh\ncase \"$*\" in\n" +
+		"'init officer list --help') printf 'Flags:\\n      --server string   address\\n' ;;\n" +
+		"*) echo 'no such verb' ;;\nesac\n"
+	if err := os.WriteFile(binary, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(binary, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got, err := verbFlagSets(binary, []string{"officer list"})
+	if err != nil {
+		t.Fatalf("verbFlagSets: %v", err)
+	}
+	if !reflect.DeepEqual(got, map[string][]string{"officer list": {"--server"}}) {
+		t.Fatalf("verbFlagSets = %q", got)
+	}
+	// A verb whose help declares nothing was not read.
+	_, err = verbFlagSets(binary, []string{"gone"})
+	var empty *EmptyFlagSetError
+	if !errors.As(err, &empty) || !strings.Contains(err.Error(), "init gone") {
+		t.Fatalf("verbFlagSets on a verb without flags = %v, want *EmptyFlagSetError naming it", err)
 	}
 }
 
