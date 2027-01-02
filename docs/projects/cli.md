@@ -1,6 +1,6 @@
 # Projects — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every `quicbaas project` verb and flag, verified against
 > `cmd/quicbaas/project.go`. Conflicts with this document are defects.
 
@@ -29,7 +29,9 @@ tenant named by the global `--tenant` flag (default `system`).
 
 ## Shared mutation flags (`create` and `update`)
 
-Registered by `addProjectMutationFlags` (`cmd/quicbaas/project.go:249`).
+Registered by `addProjectMutationFlags` (`cmd/quicbaas/project.go`). No flag
+sets a managed workspace or its clone credential; those are set on create over
+an API ([api.md](api.md#the-wire-shape-is-flat)).
 
 | Flag | Type | Meaning |
 | --- | --- | --- |
@@ -73,7 +75,7 @@ a field.
 
 ```bash
 quicbaas project create --tenant acme --name backend-service \
-  --git-repo https://git.quicbaas.example.com/acme/backend.git --git-branch main \
+  --git-repo https://git.example.com/acme/backend.git --git-branch main \
   --git-author-name agent-backend --git-author-email agent-backend@quicbaas.example.com \
   --git-signing --git-signing-key backend-signing \
   --git-signing-key-scope tenant --git-signing-key-owner acme \
@@ -171,8 +173,8 @@ quicbaas project resume "$PROJECT_ID"
 | `grant-role` | `--role` | `denied`, `lead`, `observer` or `worker` (required); anything else is `InvalidProjectRoleError` |
 | `revoke-role` | `--node` | fleet node id (required) |
 
-Revoke writes `denied`. The first entry on a project with an empty matrix
-closes it to every node not listed; see
+Revoke writes `denied`. A node with no entry is denied too, so a project with
+no grants admits no node; see
 [architecture.md](architecture.md#permission-matrix).
 
 ```bash
