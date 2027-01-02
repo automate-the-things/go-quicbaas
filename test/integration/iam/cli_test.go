@@ -790,9 +790,10 @@ func TestCLIAuditQueryWithFilters(t *testing.T) {
 		filter string
 		value  string
 	}{
-		{"event-type", "--event-type", "login"},
+		{"event-type", "--event-type", "authentication"},
 		{"category", "--category", "authentication"},
 		{"outcome", "--outcome", "success"},
+		{"outcome-denied", "--outcome", "denied"},
 	}
 
 	for _, tc := range testCases {
@@ -1060,9 +1061,10 @@ func TestCLIAuditErrors(t *testing.T) {
 	})
 
 	t.Run("query-invalid-filter", func(t *testing.T) {
-		output, err := cli.run("iam", "audit", "query", "--tenant", "test-tenant", "--event-type", "invalid-type-xyz")
-		// May succeed with empty results or fail with invalid filter
-		t.Logf("Query with invalid filter result: err=%v, output=%s", err, output)
+		stderr, err := cli.runExpectError("iam", "audit", "query", "--tenant", "test-tenant", "--event-type", "invalid-type-xyz")
+		require.Error(t, err, "query should fail for an unknown event type")
+		assert.Contains(t, stderr, "--event-type must be one of:", "the refusal should name the flag")
+		assert.Contains(t, stderr, "authentication", "the refusal should list the valid names")
 	})
 }
 
@@ -1281,6 +1283,7 @@ func TestCLIIAMAuditWorkflow(t *testing.T) {
 		output, err := cli.run("iam", "audit", "query",
 			"--tenant", tenantID,
 			"--limit", "5",
+			"--event-type", "authentication",
 			"--category", "authentication")
 		require.NoError(t, err, "audit query with filters should succeed")
 		t.Logf("Filtered audit events: %s", output)
