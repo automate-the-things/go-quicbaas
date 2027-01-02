@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
@@ -20,7 +21,7 @@ var webController = writerclass.Record{
 // storedWriter decodes the writer stored with the acme/web slot record.
 func storedWriter(t *testing.T, c *Controller) (writerclass.Record, []byte) {
 	t.Helper()
-	_, raw, err := c.load(apiCtx(), "acme", "web")
+	_, raw, err := c.load(callertest.APIContext(), "acme", "web")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +52,7 @@ func wantSlotsRefused(t *testing.T, err error, op writerclass.Op, held writercla
 func TestController_SlotsRecordOwner(t *testing.T) {
 	w, rig := newWorld(t), &slotRig{}
 	c := w.controller("node-1", rig, true)
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	if _, err := c.Roll(ctx, "acme", w.release(t, "acme", "1", serviceplane.ReleaseService)); err != nil {
 		t.Fatalf("roll = %v", err)
 	}
@@ -93,7 +94,7 @@ func TestController_RefusesOtherClass(t *testing.T) {
 		t.Run(label, func(t *testing.T) {
 			w, rig := newWorld(t), &slotRig{}
 			c := w.controller("node-1", rig, true)
-			ctx := apiCtx()
+			ctx := callertest.APIContext()
 			seeded, err := json.Marshal(&Slots{Tenant: "acme", Service: "web", Writer: held})
 			if err != nil {
 				t.Fatal(err)
@@ -112,7 +113,7 @@ func TestController_RefusesOtherClass(t *testing.T) {
 }
 
 func TestUndeploy_DeletesOwnedSlots(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	r := newPlaneRig(t, appraisal{})
 	if _, err := r.plane.Redeploy(ctx, "acme", r.w.release(t, "acme", "2.0.0", serviceplane.ReleaseService)); err != nil {
 		t.Fatalf("Redeploy = %v", err)
@@ -132,7 +133,7 @@ func TestUndeploy_DeletesOwnedSlots(t *testing.T) {
 }
 
 func TestUndeploy_ARefusedSlotDeleteKeepsTheServiceHalted(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	r := newPlaneRig(t, appraisal{})
 	if _, err := r.plane.Redeploy(ctx, "acme", r.w.release(t, "acme", "2.0.0", serviceplane.ReleaseService)); err != nil {
 		t.Fatalf("Redeploy = %v", err)
@@ -169,7 +170,7 @@ func TestUndeploy_ARefusedSlotDeleteKeepsTheServiceHalted(t *testing.T) {
 func TestRedeploy_RefusesAnotherClassBeforeTheRollout(t *testing.T) {
 	r := newPlaneRig(t, appraisal{})
 	descriptor := writerclass.WithWriter(context.Background(), writerclass.Record{Class: writerclass.ClassDescriptor})
-	before, err := r.plane.Get(apiCtx(), "acme", "web")
+	before, err := r.plane.Get(callertest.APIContext(), "acme", "web")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +185,7 @@ func TestRedeploy_RefusesAnotherClassBeforeTheRollout(t *testing.T) {
 	if _, raw := storedWriter(t, r.c); raw != nil {
 		t.Fatalf("a refused redeploy stored the rollout %s", raw)
 	}
-	after, err := r.plane.Get(apiCtx(), "acme", "web")
+	after, err := r.plane.Get(callertest.APIContext(), "acme", "web")
 	if err != nil || after.Revision != before.Revision || len(after.Slots) != 0 {
 		t.Fatalf("service = %+v, %v, want it untouched", after, err)
 	}

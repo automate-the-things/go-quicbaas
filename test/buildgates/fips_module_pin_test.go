@@ -33,6 +33,8 @@ import (
 const (
 	fipsCheckScript = "scripts/check-fips-module.sh"
 	fipsPinCommand  = "sh " + fipsCheckScript + " --pin"
+	// releaseBuildScript builds the release binaries and checks each of them.
+	releaseBuildScript = "scripts/release-build.sh"
 	// fipsClaim is the only claim allowed about a FIPS artifact.
 	fipsClaim = "Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode."
 )
@@ -214,7 +216,6 @@ type fipsWorkflow struct {
 			Matrix   struct {
 				Shard   []string            `yaml:"shard"`
 				Module  []string            `yaml:"module"`
-				Include []map[string]string `yaml:"include"`
 				Exclude []map[string]string `yaml:"exclude"`
 			} `yaml:"matrix"`
 		} `yaml:"strategy"`
@@ -243,18 +244,111 @@ func containsRun(lines, want []string) bool {
 	return false
 }
 
+// fipsReleaseWorkflow is the part of release.yml that decides whether a binary
+// was checked before it is uploaded.
+type fipsReleaseWorkflow struct {
+	Jobs map[string]struct {
+		ContinueOnError any `yaml:"continue-on-error"`
+		Strategy        struct {
+			Matrix struct {
+				Include []map[string]string `yaml:"include"`
+			} `yaml:"matrix"`
+		} `yaml:"strategy"`
+		Steps []fipsReleaseStep `yaml:"steps"`
+	} `yaml:"jobs"`
+}
+
+type fipsReleaseStep struct {
+	releaseStep     `yaml:",inline"`
+	Env             map[string]string `yaml:"env"`
+	ContinueOnError any               `yaml:"continue-on-error"`
+}
+
+// logicalLines returns trimmedLines with each continued line joined to the
+// next one.
+func logicalLines(script string) []string {
+	var lines []string
+	continued := false
+	for _, l := range trimmedLines(script) {
+		text, more := strings.CutSuffix(l, `\`)
+		text = strings.TrimSpace(text)
+		if continued {
+			lines[len(lines)-1] += " " + text
+		} else {
+			lines = append(lines, text)
+		}
+		continued = more
+	}
+	return lines
+}
+
+// releaseBuildCall is the command that prepares the build container, with the
+// arguments of the build script. No operator can follow the script.
+var releaseBuildCall = regexp.MustCompile(`^CID=\$\(docker create [^|;&]* sh ` + regexp.QuoteMeta(releaseBuildScript) + ` ([^()|;&]*)\)$`)
+
+// fipsBuildCallProblems reports what is wrong with the calls of the build
+// script in one step, and whether the step has any.
+func fipsBuildCallProblems(st fipsReleaseStep, fips bool) (called bool, problems []string) {
+	const start = `docker start -a "$CID"`
+	want := "standard"
+	if fips {
+		want = `"$VARIANT"`
+	}
+	lines := logicalLines(st.Run)
+	for i, l := range lines {
+		if !strings.Contains(l, releaseBuildScript) {
+			continue
+		}
+		called = true
+		m := releaseBuildCall.FindStringSubmatch(l)
+		if m == nil {
+			problems = append(problems, "does not call sh "+releaseBuildScript+" as the whole command of docker create, so its failure can be lost: "+l)
+			continue
+		}
+		if args := strings.Fields(m[1]); len(args) != 4 || args[3] != want {
+			problems = append(problems, fmt.Sprintf("calls %s with %q, want the variant %s", releaseBuildScript, args, want))
+		}
+		if !slices.Contains(lines[i+1:], start) {
+			problems = append(problems, "does not run the build container with the plain command "+start)
+		}
+	}
+	if !called {
+		return false, nil
+	}
+	if fips && st.Env["VARIANT"] != "${{ matrix.variant }}" {
+		problems = append(problems, fmt.Sprintf("sets VARIANT to %q, want ${{ matrix.variant }}", st.Env["VARIANT"]))
+	}
+	if slices.Contains(lines, "set +e") {
+		problems = append(problems, "turns off set -e")
+	}
+	if continuesOnError(st.ContinueOnError) {
+		problems = append(problems, "continues on error")
+	}
+	return true, problems
+}
+
+// continuesOnError reports a continue-on-error that is set to anything but
+// false; an expression counts as set.
+func continuesOnError(v any) bool { return v != nil && v != false }
+
 // fipsReleaseProblems reports each job of release.yml that uploads binaries
-// without checking them first, in the mode they were built in.
-func fipsReleaseProblems(raw string) []string {
-	var wf fipsWorkflow
+// without building them, in the mode of their name, with
+// scripts/release-build.sh, and what keeps that script from checking a binary
+// before it writes the checksum.
+func fipsReleaseProblems(raw, script string) []string {
+	var wf fipsReleaseWorkflow
 	if err := yaml.Unmarshal([]byte(raw), &wf); err != nil {
 		return []string{fmt.Sprintf("release.yml: %v", err)}
 	}
-	var problems []string
+	problems := fipsBuildScriptProblems(script)
 	uploads := 0
 	for name, job := range wf.Jobs {
+		var plain releaseJob
+		for _, st := range job.Steps {
+			plain.Steps = append(plain.Steps, st.releaseStep)
+		}
 		binaries, fips := false, false
-		for _, f := range uploadedFiles(job.releaseJob) {
+		for _, f := range uploadedFiles(plain) {
 			if strings.HasPrefix(f, "quicbaasd-") || strings.HasPrefix(f, "quicbaas-") {
 				binaries = true
 				fips = fips || strings.Contains(f, "-fips")
@@ -264,51 +358,33 @@ func fipsReleaseProblems(raw string) []string {
 			continue
 		}
 		uploads++
-		want := []string{"sh " + fipsCheckScript + " standard dist/quicbaasd dist/quicbaas"}
-		if fips {
-			want = []string{
-				`if [ "$WITH_FIPS" = "true" ]; then`,
-				"sh " + fipsCheckScript + " fips /src/dist/quicbaasd /src/dist/quicbaas",
-				"else",
-				"sh " + fipsCheckScript + " standard /src/dist/quicbaasd /src/dist/quicbaas",
-				"fi",
-			}
-		}
-		checked := false
+		built := false
 		for _, st := range job.Steps {
 			if strings.HasPrefix(st.Uses, "softprops/action-gh-release@") {
 				break
 			}
-			lines := trimmedLines(st.Run)
-			lastBuild := -1
-			for i, l := range lines {
-				if strings.Contains(l, "go build ") {
-					lastBuild = i
+			called, callProblems := fipsBuildCallProblems(st, fips)
+			built = built || (called && st.If == "")
+			for _, p := range callProblems {
+				problems = append(problems, fmt.Sprintf("%s: step %q %s", name, st.Name, p))
+			}
+		}
+		if !built {
+			problems = append(problems, name+" uploads binaries without an unconditional step before it that calls sh "+releaseBuildScript)
+		}
+		if continuesOnError(job.ContinueOnError) {
+			problems = append(problems, name+" continues on error")
+		}
+		if !fips {
+			continue
+		}
+		for _, arch := range []string{"amd64", "arm64"} {
+			for _, variant := range []string{"standard", "fips"} {
+				if !slices.ContainsFunc(job.Strategy.Matrix.Include, func(leg map[string]string) bool {
+					return leg["arch"] == arch && leg["variant"] == variant
+				}) {
+					problems = append(problems, fmt.Sprintf("%s has no %s leg for %s", name, variant, arch))
 				}
-			}
-			if lastBuild < 0 || st.If != "" {
-				continue
-			}
-			checked = containsRun(lines[lastBuild:], want)
-			if !fips {
-				continue
-			}
-			if !containsRun(lines, []string{`if [ "$WITH_FIPS" = "true" ]; then`, `FIPS_PIN="$(` + fipsPinCommand + `)"`, `export GOFIPS140="${FIPS_PIN}"`}) {
-				problems = append(problems, name+" does not take GOFIPS140 from "+fipsPinCommand)
-			}
-			if !slices.Contains(lines, "unset GOFIPS140") {
-				problems = append(problems, name+" does not unset GOFIPS140 for a standard build")
-			}
-			if !slices.Contains(lines, `-e WITH_FIPS="${{ matrix.fips }}" \`) {
-				problems = append(problems, name+" does not pass matrix.fips as WITH_FIPS")
-			}
-		}
-		if !checked {
-			problems = append(problems, name+" uploads binaries without running "+strings.Join(want, "; ")+" after the build")
-		}
-		for _, leg := range job.Strategy.Matrix.Include {
-			if (leg["variant"] == "fips") != (leg["fips"] == "true") {
-				problems = append(problems, fmt.Sprintf("%s: leg %v names one variant and builds the other", name, leg))
 			}
 		}
 	}
@@ -318,7 +394,76 @@ func fipsReleaseProblems(raw string) []string {
 	return problems
 }
 
-// fipsMutation is a change to a workflow that its check must report.
+var (
+	// releasePinRead reads the pin; only die may follow a failure.
+	releasePinRead = regexp.MustCompile(`^fips=\$\(` + regexp.QuoteMeta(fipsPinCommand) + `\)(?: \|\| die "[^"]*")?$`)
+	releasePinSet  = regexp.MustCompile(`(?:^|[\s;])fips=`)
+	// releaseCheckSkip is a line that can lead around the lines after it.
+	releaseCheckSkip = regexp.MustCompile(`^(?:if|case|while|until|for|\{|\()(?:\s|$)|^(?:continue|break)\b|\|\||&&`)
+)
+
+// fipsBuildScriptProblems reports what keeps scripts/release-build.sh from
+// building with the pinned module, or from checking every binary between its
+// build and its checksum.
+func fipsBuildScriptProblems(script string) []string {
+	const check = "sh " + fipsCheckScript + ` "$variant" "$out/$name"`
+	var problems []string
+	add := func(format string, args ...any) {
+		problems = append(problems, releaseBuildScript+" "+fmt.Sprintf(format, args...))
+	}
+	lines := logicalLines(script)
+	if len(lines) == 0 || lines[0] != "set -eu" || slices.Contains(lines, "set +e") {
+		add("does not run under set -eu from its first command")
+	}
+
+	// The module: off, or the pin for the fips variant, and nothing else.
+	pinAt, sets := -1, 0
+	for i, l := range lines {
+		if releasePinSet.MatchString(l) {
+			sets++
+		}
+		if i >= 2 && i+1 < len(lines) && releasePinRead.MatchString(l) &&
+			lines[i-2] == "fips=off" && lines[i-1] == `if [ "$variant" = fips ]; then` && lines[i+1] == "fi" {
+			pinAt = i
+		}
+	}
+	if pinAt < 0 || sets != 2 {
+		add("does not take the module of the fips variant, and of it alone, from %s", fipsPinCommand)
+	}
+
+	loopAt, buildAt, checkAt, sumAt, exportAt := -1, -1, -1, -1, -1
+	for i, l := range lines {
+		switch {
+		case strings.HasPrefix(l, "for cmd in "):
+			loopAt = i
+		case strings.HasPrefix(l, "export ") && slices.Contains(strings.Fields(l), `GOFIPS140="$fips"`):
+			exportAt = i
+		case strings.Contains(l, "go build "):
+			buildAt = i
+			if !strings.HasSuffix(l, ` -o "$out/$name" "./cmd/$cmd"`) {
+				add("builds another file than the one it checks: %s", l)
+			}
+		case l == check:
+			checkAt = i
+		case sumAt < 0 && (strings.Contains(l, "sha256sum") || strings.Contains(l, "shasum")):
+			sumAt = i
+		}
+	}
+	if exportAt < pinAt || exportAt < 0 || exportAt > loopAt || strings.Count(strings.Join(lines, "\n"), "GOFIPS140") != 1 {
+		add(`does not export GOFIPS140="$fips", once, between the pin and the build`)
+	}
+	switch {
+	case checkAt < 0:
+		add("does not run the plain command %s", check)
+	case loopAt < 0 || buildAt < loopAt || checkAt < buildAt || sumAt < checkAt:
+		add("does not check each binary between its build and its checksum")
+	case slices.ContainsFunc(lines[buildAt+1:checkAt], releaseCheckSkip.MatchString):
+		add("can skip the check of a binary")
+	}
+	return problems
+}
+
+// fipsMutation is a change to a file that its check must report.
 type fipsMutation struct{ name, from, to string }
 
 func runFIPSMutations(t *testing.T, body string, check func(string) []string, cases []fipsMutation) {
@@ -331,24 +476,78 @@ func runFIPSMutations(t *testing.T, body string, check func(string) []string, ca
 			if !strings.Contains(body, tc.from) {
 				t.Fatalf("the file no longer contains %q; update this test", tc.from)
 			}
-			if p := check(strings.Replace(body, tc.from, tc.to, 1)); len(p) == 0 {
+			p := check(strings.Replace(body, tc.from, tc.to, 1))
+			if len(p) == 0 {
 				t.Error("the change is not reported")
 			}
+			t.Logf("reported: %q", p)
 		})
 	}
 }
 
 func TestFIPSReleaseChecksEveryBinaryBeforeUpload(t *testing.T) {
-	const script = "sh " + fipsCheckScript
-	runFIPSMutations(t, string(readRelease(t)), fipsReleaseProblems, []fipsMutation{
-		{"darwin check removed", script + " standard dist/quicbaasd dist/quicbaas\n", "\n"},
-		{"darwin check cannot fail", script + " standard dist/quicbaasd dist/quicbaas\n", script + " standard dist/quicbaasd dist/quicbaas || true\n"},
-		{"fips check removed", script + " fips /src/dist/quicbaasd /src/dist/quicbaas\n", "true\n"},
-		{"fips leg checked as standard", script + " fips /src", script + " standard /src"},
-		{"fips CLI not checked", " fips /src/dist/quicbaasd /src/dist/quicbaas\n", " fips /src/dist/quicbaasd\n"},
-		{"literal module", `FIPS_PIN="$(` + fipsPinCommand + `)"`, "FIPS_PIN=v1.0.0"},
-		{"inherited module", "unset GOFIPS140\n", "\n"},
-		{"fips leg built as standard", "variant: fips\n            fips: true", "variant: fips\n            fips: false"},
+	workflow := string(readRelease(t))
+	script := readFile(t, filepath.Join(repoRoot, filepath.FromSlash(releaseBuildScript)))
+	const (
+		linuxCall  = " \\\n            sh " + releaseBuildScript + ` dist linux "$ARCH" "$VARIANT")` + "\n"
+		darwinCall = " \\\n            sh " + releaseBuildScript + ` dist darwin "$ARCH" standard)` + "\n"
+		run        = `          docker cp . "$CID":/src` + "\n" + `          docker start -a "$CID"`
+		darwinStep = "      - name: Build binaries\n        env:\n          VERSION: " + releaseVersion + "\n          ARCH: ${{ matrix.arch }}\n        run: |"
+		uses       = "      - name: Early upload\n        uses: softprops/action-gh-release@0\n\n"
+		fipsArm    = "arch: arm64\n            variant: fips"
+	)
+	t.Run("workflow", func(t *testing.T) {
+		check := func(body string) []string { return fipsReleaseProblems(body, script) }
+		runFIPSMutations(t, workflow, check, []fipsMutation{
+			{"linux call removed", linuxCall, ")\n"},
+			{"darwin call removed", darwinCall, ")\n"},
+			{"linux build cannot fail", linuxCall + run, linuxCall + run + " || true"},
+			{"darwin build cannot fail", darwinCall + run, darwinCall + run + " || true"},
+			{"linux call cannot fail", `"$VARIANT")`, `"$VARIANT" || true)`},
+			{"darwin container not run", darwinCall + run, darwinCall},
+			{"fips leg built as standard", "VARIANT: ${{ matrix.variant }}", "VARIANT: standard"},
+			{"fips job passes standard", `dist linux "$ARCH" "$VARIANT"`, `dist linux "$ARCH" standard`},
+			{"fips job passes no variant", `dist linux "$ARCH" "$VARIANT"`, `dist linux "$ARCH"`},
+			{"darwin passes another variant", `dist darwin "$ARCH" standard`, `dist darwin "$ARCH" "$VARIANT"`},
+			{"fips leg missing", fipsArm, "arch: arm64\n            variant: standard"},
+			{"standard leg missing", "arch: amd64\n            variant: standard", "arch: amd64\n            variant: fips"},
+			{"conditional build", darwinStep, strings.Replace(darwinStep, "        env:", "        if: github.server_url == 'https://github.com'\n        env:", 1)},
+			{"build step continues on error", darwinStep, strings.Replace(darwinStep, "        env:", "        continue-on-error: true\n        env:", 1)},
+			{"job continues on error", "  build-darwin-binaries:\n", "  build-darwin-binaries:\n    continue-on-error: true\n"},
+			{"upload before the build", darwinStep, uses + darwinStep},
+			{"third job uploads binaries", "            go-quicbaas-sdk-" + releaseVersion + ".tgz\n", "            quicbaas-sdk\n"},
+		})
+	})
+	t.Run("script", func(t *testing.T) {
+		const (
+			check = "  sh " + fipsCheckScript + ` "$variant" "$out/$name"` + "\n"
+			sums  = `  chmod 0755 "$out/$name"
+  if command -v sha256sum > /dev/null 2>&1; then
+    (cd "$out" && sha256sum "$name" > "$name.sha256")
+  else
+    (cd "$out" && shasum -a 256 "$name" > "$name.sha256")
+  fi
+`
+			pin = "fips=$(" + fipsPinCommand + ")"
+		)
+		problems := func(body string) []string { return fipsReleaseProblems(workflow, body) }
+		runFIPSMutations(t, script, problems, []fipsMutation{
+			{"check removed", check, "  true\n"},
+			{"check cannot fail", check, strings.TrimSuffix(check, "\n") + " || true\n"},
+			{"fips checked as standard", check, strings.Replace(check, `"$variant"`, "standard", 1)},
+			{"CLI not checked", check, `  [ "$cmd" = quicbaas ] || ` + strings.TrimSpace(check) + "\n"},
+			{"standard not checked", check, "  if [ \"$variant\" = fips ]; then\n" + check + "  fi\n"},
+			{"another file checked", check, strings.Replace(check, "$name", "quicbaasd", 1)},
+			{"check behind the checksum", check + sums, sums + check},
+			{"literal module", pin, "fips=v1.0.0"},
+			{"pin read cannot fail", pin + ` || die "cannot read the FIPS module pin"`, pin + " || true"},
+			{"module overwritten", "\nversion=${VERSION:-}\n", "\nfips=off\nversion=${VERSION:-}\n"},
+			{"inherited module", ` GOFIPS140="$fips"`, ""},
+			{"export of another value", `GOFIPS140="$fips"`, "GOFIPS140=off"},
+			{"module unset for the build", "  go build -trimpath", "  env -u GOFIPS140 go build -trimpath"},
+			{"no set -eu", "\nset -eu\n", "\nset -u\n"},
+			{"set -e turned off", "\nset -eu\n", "\nset -eu\nset +e\n"},
+		})
 	})
 }
 
