@@ -131,8 +131,11 @@ EOF
 # where NODE is the service the call runs in, or the port of the URL for a call
 # from the host. The state is
 # "new" (never initialised), "sealed" (initialised), "open" (unsealed), "booted"
-# (the status route asks for a credential), "stuck" (refuses to unseal), "error"
-# (the status route answers 503) or "exit-N" (curl fails with exit code N).
+# (the status route asks for a credential, and the version route answers),
+# "refused" and "forbidden" (the status route answers 401 or 403, and the
+# version route 503, as a sealed node's does), "stuck" (refuses to unseal),
+# "error" (the status route answers 503) or "exit-N" (curl fails with exit code
+# N).
 # initialize opens a new barrier, unseal a sealed one, and each appends its name,
 # NODE and the body it read to $STUB_BARRIER/posts. In a service the CA file
 # exists from STUB_CA_AT on; before that curl exits 77, as for a missing file.
@@ -152,7 +155,7 @@ echo "${limit:?curl ran without --max-time}" >>"$STUB_LIMITS"
 	exit 28
 }
 case $url in
-*/api/v1/barrier/*)
+*/api/v1/barrier/* | */api/v1/version)
 	ca=
 	prev=
 	for arg; do
@@ -183,7 +186,8 @@ case $url in
 	new) printf '{"sealed":true,"initialized_at":"0001-01-01T00:00:00Z"}\n200' ;;
 	sealed | stuck) printf '{"sealed":true,"initialized_at":"2026-01-02T03:04:05Z"}\n200' ;;
 	open) printf '{"sealed":false,"initialized_at":"2026-01-02T03:04:05Z"}\n200' ;;
-	booted) printf '{"error":"unauthorized"}\n401' ;;
+	booted | refused) printf '{"error":"unauthorized"}\n401' ;;
+	forbidden) printf '{"error":"forbidden"}\n403' ;;
 	error) printf '{"error":"stub-status-body"}\n503' ;;
 	exit-*)
 		printf '\n000'
@@ -201,6 +205,7 @@ case $url in
 	*) printf 403 ;;
 	esac
 	;;
+*/api/v1/version) if [ "$state" = booted ]; then printf 200; else printf 503; fi ;;
 "${STUB_DOWN:-none}"*) printf 503 ;;
 */api/v1/iam/login/piv) printf '{"access_token":"stub-token"}\n200' ;;
 *) if [ "$(cat "$STUB_CLOCK")" -lt "${STUB_UP_AT:-0}" ]; then printf 503; else printf 200; fi ;;
@@ -522,7 +527,7 @@ expect_reasons() {
 }
 
 # A status call that fails names its reason: curl's exit code (7 refused, 60
-# certificate rejected), or an HTTP status that is not 200, 401 or 403.
+# certificate rejected), or an HTTP status that is not 200.
 barrier_states exit-7 exit-60 error
 # shellcheck disable=SC2086
 expect_reasons "unseal-services reasons" \
@@ -534,6 +539,20 @@ WAIT_STACK_CA=/stub/ca.crt expect_reasons "unseal reasons" \
 	"https://localhost:31080=no-status(curl 7) https://localhost:32080=no-status(curl 60) https://localhost:33080=status 503" \
 	unseal "cluster nodes" 3 $host_urls
 expect_verified "unseal reasons" /stub/ca.crt
+
+# A node that refuses the status and serves no version gave no positive answer:
+# it is not unsealed.
+barrier_states booted refused forbidden
+# shellcheck disable=SC2086
+expect_reasons "unseal-services refusals" \
+	"test-node1=unsealed(booted) test-node2=status 401, version 503 test-node3=status 403, version 503" \
+	unseal-services "$ca_path" 3 $nodes
+expect_inside "unseal-services refusals"
+# shellcheck disable=SC2086
+WAIT_STACK_CA=/stub/ca.crt expect_reasons "unseal refusals" \
+	"https://localhost:31080=unsealed(booted) https://localhost:32080=status 401, version 503 https://localhost:33080=status 403, version 503" \
+	unseal "cluster nodes" 3 $host_urls
+expect_verified "unseal refusals" /stub/ca.crt
 
 # The CA appears in the containers only at the second try.
 barrier_states open open open

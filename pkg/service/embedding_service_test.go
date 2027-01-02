@@ -118,6 +118,9 @@ func (l *mockEmbeddingLogger) WithError(err error) interfaces.Logger            
 // Test Helper Functions
 // =============================================================================
 
+// testManagerCacheSize is the number of entries the cache of createTestManager holds.
+const testManagerCacheSize = 100
+
 // createTestManager creates a real embedding.Manager with a mock provider for testing.
 // Returns the adapter (implementing interfaces.EmbeddingManager) and the mock provider.
 func createTestManager(t *testing.T, providerName string) (interfaces.EmbeddingManager, *mockEmbeddingProvider) {
@@ -130,7 +133,7 @@ func createTestManager(t *testing.T, providerName string) (interfaces.EmbeddingM
 		MaxBatchSize:  128,
 		Timeout:       30,
 		CacheEnabled:  true,
-		CacheSize:     100,
+		CacheSize:     testManagerCacheSize,
 		CacheTTL:      3600,
 		CacheCompress: false,
 	}
@@ -849,7 +852,7 @@ func TestEmbeddingService_GetCacheStats_NoCache(t *testing.T) {
 // ClearCache Tests
 // =============================================================================
 
-func TestEmbeddingService_ClearCache_Success(t *testing.T) {
+func TestEmbeddingService_ClearCache_Refused(t *testing.T) {
 	mgr, _ := createTestManager(t, "openai")
 	logger := newMockEmbeddingLogger()
 	svc := NewEmbeddingService(mgr, logger)
@@ -867,10 +870,8 @@ func TestEmbeddingService_ClearCache_Success(t *testing.T) {
 
 	resp, err := svc.ClearCache(systemTenantCtx(), req)
 
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
-	assert.GreaterOrEqual(t, resp.EntriesCleared, 0)
-	assert.False(t, resp.Timestamp.IsZero())
+	requireCacheClearRefused(t, resp, err)
+	assert.Equal(t, 2, mgr.GetStats().CacheSize, "a refused clear leaves the cache as it was")
 }
 
 func TestEmbeddingService_ClearCache_NilRequest(t *testing.T) {
@@ -880,8 +881,7 @@ func TestEmbeddingService_ClearCache_NilRequest(t *testing.T) {
 
 	resp, err := svc.ClearCache(systemTenantCtx(), nil)
 
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
+	requireCacheClearRefused(t, resp, err)
 }
 
 func TestEmbeddingService_ClearCache_ByProvider(t *testing.T) {
@@ -895,9 +895,7 @@ func TestEmbeddingService_ClearCache_ByProvider(t *testing.T) {
 
 	resp, err := svc.ClearCache(systemTenantCtx(), req)
 
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
-	assert.Equal(t, EmbeddingProviderOpenAI, resp.Provider)
+	requireCacheClearRefused(t, resp, err)
 }
 
 // =============================================================================
@@ -1299,7 +1297,7 @@ func TestEmbeddingSvc_GenerateEmbedding_Success(t *testing.T) {
 		CacheHits:   0,
 		CacheMisses: 1,
 	})
-	mockManager.On("Embed", ctx, "test text").Return(expectedEmbedding, nil)
+	mockManager.On("EmbedWithCacheStatus", ctx, "test text").Return(expectedEmbedding, false, nil)
 	mockManager.On("Dimensions").Return(3, nil)
 
 	req := &GenerateEmbeddingRequest{
@@ -1346,7 +1344,7 @@ func TestEmbeddingSvc_GenerateEmbedding_ProviderError(t *testing.T) {
 		CacheHits:   0,
 		CacheMisses: 0,
 	})
-	mockManager.On("Embed", ctx, "test text").Return(nil, embedding.ErrProviderNotFound)
+	mockManager.On("EmbedWithCacheStatus", ctx, "test text").Return(nil, false, embedding.ErrProviderNotFound)
 
 	req := &GenerateEmbeddingRequest{
 		Text: "test text",
@@ -1708,7 +1706,7 @@ func TestEmbeddingSvc_GetCacheStats_ZeroHitsMisses(t *testing.T) {
 	assert.Equal(t, 0.0, resp.HitRate)
 }
 
-func TestEmbeddingSvc_ClearCache_Success(t *testing.T) {
+func TestEmbeddingSvc_ClearCache_Refused(t *testing.T) {
 	mockManager := newCoverageEmbeddingManager()
 	logger := newCoverageEmbeddingLogger()
 	svc := NewEmbeddingService(mockManager, logger)
@@ -1726,9 +1724,7 @@ func TestEmbeddingSvc_ClearCache_Success(t *testing.T) {
 
 	resp, err := svc.ClearCache(ctx, req)
 
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.Equal(t, 50, resp.EntriesCleared)
+	requireCacheClearRefused(t, resp, err)
 }
 
 func TestEmbeddingSvc_ClearCache_NilRequest(t *testing.T) {
@@ -1745,8 +1741,7 @@ func TestEmbeddingSvc_ClearCache_NilRequest(t *testing.T) {
 
 	resp, err := svc.ClearCache(ctx, nil)
 
-	require.NoError(t, err)
-	require.NotNil(t, resp)
+	requireCacheClearRefused(t, resp, err)
 }
 
 func TestEmbeddingSvc_ClearCache_SpecificProvider(t *testing.T) {
@@ -1768,9 +1763,7 @@ func TestEmbeddingSvc_ClearCache_SpecificProvider(t *testing.T) {
 
 	resp, err := svc.ClearCache(ctx, req)
 
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.Equal(t, EmbeddingProvider("openai"), resp.Provider)
+	requireCacheClearRefused(t, resp, err)
 }
 
 func TestHandleEmbeddingError_CoverageProviderNotFound(t *testing.T) {
@@ -1897,19 +1890,7 @@ func TestEmbeddingSvc_GenerateEmbedding_CacheHit(t *testing.T) {
 	ctx := systemTenantCtx()
 	expectedEmbedding := []float32{0.1, 0.2, 0.3}
 
-	// First call setup - simulate cache miss
-	firstStatsCall := mockManager.On("GetStats").Return(interfaces.EmbeddingStats{
-		CacheHits:   0,
-		CacheMisses: 0,
-	}).Once()
-
-	// After embed call - simulate cache hit (stats increased)
-	mockManager.On("GetStats").Return(interfaces.EmbeddingStats{
-		CacheHits:   1,
-		CacheMisses: 0,
-	}).NotBefore(firstStatsCall)
-
-	mockManager.On("Embed", ctx, "test text").Return(expectedEmbedding, nil)
+	mockManager.On("EmbedWithCacheStatus", ctx, "test text").Return(expectedEmbedding, true, nil)
 	mockManager.On("Dimensions").Return(3, nil)
 
 	req := &GenerateEmbeddingRequest{
@@ -1972,7 +1953,7 @@ func TestEmbeddingSvc_GenerateEmbedding_DefaultProvider(t *testing.T) {
 		CacheHits:   0,
 		CacheMisses: 1,
 	})
-	mockManager.On("Embed", ctx, "test text").Return(expectedEmbedding, nil)
+	mockManager.On("EmbedWithCacheStatus", ctx, "test text").Return(expectedEmbedding, false, nil)
 	mockManager.On("Dimensions").Return(3, nil)
 
 	// Provider is empty, so default should be used
