@@ -85,6 +85,44 @@ func TestRequire_UnboundTokenIsDeniedWhateverRolesItPresents(t *testing.T) {
 	}
 }
 
+// uncalledStore fails the test when a role or an account is read from it.
+type uncalledStore struct{ t *testing.T }
+
+func (s uncalledStore) GetRoleByName(context.Context, string, string) (*role.Role, error) {
+	s.t.Error("the role store was asked for a role")
+	return nil, errStoreDown
+}
+
+func (s uncalledStore) StoredRoleIDs(context.Context, string, uint64) ([]string, error) {
+	s.t.Error("the role store was asked for an account's roles")
+	return nil, errStoreDown
+}
+
+// errStoreDown is the error of a role store that cannot answer.
+var errStoreDown = errors.New("role store down")
+
+// A token that names no account is refused without the role store: the answer
+// is a denial while the store is down or not wired, and not "unresolved".
+func TestRequire_UnboundTokenIsDeniedWithoutTheRoleStore(t *testing.T) {
+	ctx := context.Background()
+	for name, roles := range map[string]qrdbsdk.RoleNameResolver{
+		"store down":     uncalledStore{t: t},
+		"no store wired": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			unbound := auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "app", TenantID: qrdbsdk.SystemTenantID,
+				Roles: []string{storedOfficerID}}, 0)
+			requireDenied(t, Require(ctx, unbound, "shared_state", "manage", roles))
+		})
+	}
+
+	// The tenant is still decided first.
+	foreign := auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "app", TenantID: "tenant-a"}, 0)
+	var denied *qrdbsdk.PermissionDeniedError
+	require.ErrorAs(t, Require(ctx, foreign, "shared_state", "manage", uncalledStore{t: t}), &denied)
+	assert.Equal(t, ReasonNotSystem, denied.Reason)
+}
+
 // A store that cannot read an account's roles leaves an account bearer
 // undecided: nothing was looked up, so it is neither a denial nor an
 // admission, whatever roles the bearer presents.

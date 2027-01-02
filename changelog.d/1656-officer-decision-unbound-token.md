@@ -1,0 +1,3 @@
+### Fixed
+
+- The Security Officer check refuses a token that names no account before it asks the role store, so such a caller is denied (gRPC `PermissionDenied`, REST 403) also while the role store is down or not wired, where it got unavailable (gRPC `Unavailable`, REST 503). The comment of `sdk/go`'s `ServiceModuleAccountRoles` states what the account lookup returns for a known account, for an unknown one and when the store does not answer. In the integration suite the Security Officer's embedding cache clears present no client certificate and expect the refusal as not supported, and a system-role user whose activation failed is deleted at once (#1656).
