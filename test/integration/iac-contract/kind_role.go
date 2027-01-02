@@ -11,7 +11,6 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/cli"
 )
 
@@ -81,10 +80,7 @@ var roleKind = Kind{
 			return c.Identity().IAM().Role().Get(ctx, tenant, id)
 		},
 		GetByName: func(ctx context.Context, c quicbaas.Client, tenant, name string) (any, error) {
-			// The embedded server answers a lookup in the caller's tenant
-			// only, and a host that names no tenant acts for the system
-			// tenant: the host names the tenant it acts for.
-			return c.Identity().IAM().Role().GetByName(transport.ContextWithTenant(ctx, tenant), tenant, name)
+			return c.Identity().IAM().Role().GetByName(ctx, tenant, name)
 		},
 		Update: func(ctx context.Context, c quicbaas.Client, tenant, id string, req any) (any, error) {
 			return c.Identity().IAM().Role().Update(ctx, tenant, id, req.(*iam.UpdateRoleRequest))

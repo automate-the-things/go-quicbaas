@@ -48,6 +48,10 @@ type driftingRoleStorage struct {
 
 	// nameLookups records the tenant IDs a role was looked up by name in.
 	nameLookups []string
+
+	// nameLookupCallers records the tenant each of those lookups' context was
+	// bound to.
+	nameLookupCallers []string
 }
 
 func (s *driftingRoleStorage) GetRole(ctx context.Context, tenantID, roleID string) (*iam.Role, error) {
@@ -61,6 +65,11 @@ func (s *driftingRoleStorage) GetRole(ctx context.Context, tenantID, roleID stri
 
 func (s *driftingRoleStorage) GetRoleByName(ctx context.Context, tenantID, name string) (*iam.Role, error) {
 	s.nameLookups = append(s.nameLookups, tenantID)
+	caller, err := tenantctx.FromContext(ctx, "test.GetRoleByName")
+	if err != nil {
+		return nil, err
+	}
+	s.nameLookupCallers = append(s.nameLookupCallers, caller)
 	role, err := s.RoleStorage.GetRoleByName(ctx, tenantID, name)
 	if err != nil {
 		return nil, err
@@ -352,11 +361,11 @@ func TestHandleIAMRoleReadsCarryRetiredPermissions(t *testing.T) {
 	})
 }
 
-// embeddedGetRoleByNameEnvelope mirrors the SDK client's internal get-by-name wrapper.
-// TestIAMRoleGetByName_TenantBinding: the lookup by name acts in the tenant the
-// call is bound to. A request naming another tenant is refused before the
-// store is read, for the in-process host (bound to the system tenant when it
-// names none) as for a tenant caller.
+// TestIAMRoleGetByName_TenantBinding: a tenant caller looks a role up by name
+// in its own tenant only, and naming another tenant is refused before the store
+// is read. A system-tenant caller that names a tenant acts in that tenant, and
+// so does the in-process host, whose calls are bound to the system tenant when
+// their context names none.
 func TestIAMRoleGetByName_TenantBinding(t *testing.T) {
 	const method = "quicbaas.IAM.Role"
 	setup := func(t *testing.T) (*driftingRoleStorage, *Transport, map[string]string) {
@@ -390,6 +399,8 @@ func TestIAMRoleGetByName_TenantBinding(t *testing.T) {
 		{"a tenant caller names its own tenant", tenantctx.WithTenant(context.Background(), "t-a"), "t-a", "t-a"},
 		{"a tenant caller names no tenant", tenantctx.WithTenant(context.Background(), "t-a"), "", "t-a"},
 		{"an unbound host call acts for the system tenant", context.Background(), tenantctx.SystemTenantID, tenantctx.SystemTenantID},
+		{"an unbound host call names a tenant", context.Background(), "t-b", "t-b"},
+		{"a system tenant caller names a tenant", tenantctx.WithTenant(context.Background(), tenantctx.SystemTenantID), "t-b", "t-b"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			roles, tr, ids := setup(t)
@@ -407,6 +418,9 @@ func TestIAMRoleGetByName_TenantBinding(t *testing.T) {
 			if len(roles.nameLookups) != 1 || roles.nameLookups[0] != tc.want {
 				t.Errorf("expected one lookup in %s, got %v", tc.want, roles.nameLookups)
 			}
+			if len(roles.nameLookupCallers) != 1 || roles.nameLookupCallers[0] != tc.want {
+				t.Errorf("expected the lookup bound to %s, got %v", tc.want, roles.nameLookupCallers)
+			}
 		})
 	}
 
@@ -416,7 +430,6 @@ func TestIAMRoleGetByName_TenantBinding(t *testing.T) {
 		caller string
 	}{
 		{"a tenant caller names another tenant", tenantctx.WithTenant(context.Background(), "t-a"), "t-a"},
-		{"an unbound host call names a tenant", context.Background(), tenantctx.SystemTenantID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			roles, tr, _ := setup(t)
@@ -435,6 +448,7 @@ func TestIAMRoleGetByName_TenantBinding(t *testing.T) {
 	}
 }
 
+// embeddedGetRoleByNameEnvelope mirrors the SDK client's internal get-by-name wrapper.
 type embeddedGetRoleByNameEnvelope struct {
 	TenantID string
 	Name     string
