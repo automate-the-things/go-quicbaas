@@ -53,10 +53,17 @@ the node's Raft address, `host:port`, not the address of its API.
 
 | Flag | Verbs | Type | Default |
 |---|---|---|---|
-| `--evacuation-timeout` | `replace` | duration | `30m` |
-| `--verify-data` | `replace` | bool | `true` |
+| `--health-check-interval` | `add` | duration | `30s` |
+| `--health-check-timeout` | `add` | duration | `5s` |
+| `--evacuation-timeout` | `remove`, `replace` | duration | `30m` |
+| `--verify-data` | `remove`, `replace` | bool | `true` |
 | `--auto-replace` | `replace` | bool | `false` |
 | `--output` | all | string | `table` (`table` or `json`) |
+
+The server does not use the two health check flags of `add`, or
+`--evacuation-timeout` and `--verify-data` of `remove`, yet. A command that is
+given one of them writes a line that names the flag to standard error, and does
+its work as if the flag were not set. Standard output does not change.
 
 ```bash
 quicbaas node list --output json
