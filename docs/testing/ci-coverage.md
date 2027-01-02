@@ -63,7 +63,7 @@ diff needs.
 - **Proof.** A `merge_group` run skips a job that already passed in full on the
   same tree in the pull request's run. A job that ran on a selection is never
   such a proof, and `template-tests`, `lint-secure-analyzer`, `lint-vet`,
-  `gitleaks` and `containerruntime-integration` always run. A push to main skips every suite but
+  `gitleaks`, `containerruntime-integration` and `arm-node-roles` always run. A push to main skips every suite but
   `preflight` and `template-tests` when the `merge_group` run of the same commit passed.
 
 Nightly runs two suites through their own make targets. The state backend tests
