@@ -49,6 +49,15 @@ Each copy is the published text as fetched, with two exceptions: line 757 of `mq
 | [rfc3986.txt](rfc3986.txt) | Uniform Resource Identifier (URI): Generic Syntax | RFC 3986, January 2005. Updated by RFC 7320, which RFC 8820 replaces (URI design and ownership). Verified technical erratum 2525 (section 3.1 refers to RFC 4395 for new schemes). [RFC Editor](https://www.rfc-editor.org/info/rfc3986) | `pkg/api/rest` (`iam_dynamic_registration.go`, scheme syntax) |
 | [draft-ietf-webtrans-http3-16.txt](draft-ietf-webtrans-http3-16.txt) | WebTransport over HTTP/3 | Internet-Draft, **pinned at -16** (2026-07-06), adopted by the owner at -16 | none yet: the server endpoint and the `sdk/typescript` QUIC client land under #1534 |
 
+## Software supply chain
+
+| File | Standard | Revision | Implementing package |
+|---|---|---|---|
+| [slsa-v1.2-verifying-artifacts.txt](slsa-v1.2-verifying-artifacts.txt) | SLSA, Build: Verifying artifacts | v1.2, approved; the source text of branch `releases/v1.2` at commit `ae7fc762`. [slsa.dev](https://slsa.dev/spec/v1.2/verifying-artifacts) | `pkg/service` (`provenance_verifier.go`); the whole of step 1 and step 2 with row `pq-image-admission` |
+| [slsa-v1.2-build-provenance.txt](slsa-v1.2-build-provenance.txt) | SLSA, Build: Provenance (predicate type `https://slsa.dev/provenance/v1`) | v1.2, approved; the same commit. [slsa.dev](https://slsa.dev/spec/v1.2/build-provenance) | `pkg/provenance`, `pkg/sdlc` (`provenance.go`) |
+
+Both texts are by the SLSA working group, from <https://github.com/slsa-framework/slsa>, under the Community Specification License 1.0 ([slsa-v1.2-license.txt](slsa-v1.2-license.txt)); older parts of them are under the Apache License 2.0. One editors' comment about a missing diagram is left out of the first.
+
 ## Logging, naming and messaging
 
 | File | Standard | Revision | Implementing package |
