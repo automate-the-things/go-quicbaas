@@ -86,6 +86,10 @@ name=${pkg##*/}
 if [ "$name" = a ] && [ -n "${STUB_GO_LEAVE_a:-}" ]; then
 	sleep "$STUB_GO_LEAVE_a" &
 fi
+# STUB_GO_WIPE_a is a directory whose run_packages.sh files a's tests delete.
+if [ "$name" = a ] && [ -n "${STUB_GO_WIPE_a:-}" ]; then
+	rm -rf "${STUB_GO_WIPE_a:?}"
+fi
 case $name in
 *[!A-Za-z0-9_]*) code=0 ;;
 *) eval "code=\${STUB_GO_EXIT_$name:-0}" ;;
@@ -544,6 +548,15 @@ took=$(($(date +%s) - t0))
 [ "$status" = 1 ] || fail "output left open: exit $status, want 1"
 [ "$took" -lt 7 ] || fail "output left open: took ${took}s, want under 7s"
 grep -q '^\*\*\* Test I/O incomplete 1s after exiting\.$' "$tmp/out" || fail "output left open: not said"
+
+# (xxxiii) A package whose records are gone when its turn comes fails: a
+# package that ran nothing never passes.
+mkdir "$tmp/wiped"
+status=0
+TMPDIR=$tmp/wiped STUB_GO_WIPE_a=$tmp/wiped run_suite example/a example/b || status=$?
+[ "$status" = 1 ] || fail "records gone: exit $status, want 1"
+[ "$(ran)" = "example/a " ] || fail "records gone: ran '$(ran)'"
+grep -q '^package example/b: [0-9]*s fail$' "$tmp/out" || fail "records gone: b not reported as fail: '$(cat "$tmp/out")'"
 
 # Too few arguments are refused, in both modes.
 if sh "$script" --filter "$tmp/log" integration 2>/dev/null; then
