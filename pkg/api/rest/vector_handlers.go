@@ -512,7 +512,7 @@ func (s *Server) HandleGetVector(w http.ResponseWriter, r *http.Request) {
 		ID:        id,
 		Namespace: namespace,
 		Vector:    serviceResp.Vector,
-		Metadata:  convertInterfaceMapToString(serviceResp.Metadata),
+		Metadata:  vectorResultMetadata(serviceResp.Metadata),
 		Version:   ints.Int64("version", serviceResp.Version),
 		Status:    "active",
 	}
@@ -740,25 +740,19 @@ func (s *Server) HandleListVectors(w http.ResponseWriter, r *http.Request) {
 	vectors := make([]VectorListItem, len(searchResp.Results))
 	for i, vec := range searchResp.Results {
 		vectors[i] = VectorListItem{
-			ID:        fmt.Sprintf("%d", vec.ID),
+			ID:        vectorResultID(vec.ID, vec.OriginalID, vec.Metadata),
 			Vector:    vec.Vector,
-			Metadata:  convertInterfaceMapToString(vec.Metadata),
+			Metadata:  vectorResultMetadata(vec.Metadata),
 			Version:   ints.Int64("version", vec.Version),
 			CreatedAt: timestampToTime(vec.CreatedAt),
 			UpdatedAt: timestampToTime(vec.UpdatedAt),
 		}
 	}
 
-	// Calculate next page token
-	nextPageToken := ""
-	if len(searchResp.Results) >= limit {
-		nextPageToken = fmt.Sprintf("%d", offset+limit)
-	}
-
 	resp := &ListVectorsResponse{
 		Vectors: vectors,
 		Pagination: PaginationInfo{
-			NextPageToken: nextPageToken,
+			NextPageToken: searchResp.NextCursor,
 			TotalCount:    ints.Int64("total count", searchResp.TotalCount),
 		},
 	}
@@ -911,14 +905,12 @@ func (s *Server) HandleSearchSimilar(w http.ResponseWriter, r *http.Request) {
 	// Convert results
 	results := make([]SimilarityResult, len(serviceResp.Results))
 	for i, res := range serviceResp.Results {
-		// Use original string ID from metadata if available
-		stringMetadata := convertInterfaceMapToString(res.Metadata)
 		results[i] = SimilarityResult{
-			ID:       formatVectorID(res.ID, stringMetadata),
+			ID:       vectorResultID(res.ID, res.OriginalID, res.Metadata),
 			Score:    res.Score,
 			Rank:     res.Rank,
 			Vector:   res.Vector,
-			Metadata: stringMetadata,
+			Metadata: vectorResultMetadata(res.Metadata),
 		}
 	}
 
@@ -1008,11 +1000,11 @@ func (s *Server) HandleSearchByID(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		results = append(results, SimilarityResult{
-			ID:       fmt.Sprintf("%d", res.ID),
+			ID:       vectorResultID(res.ID, res.OriginalID, res.Metadata),
 			Score:    res.Score,
 			Rank:     res.Rank,
 			Vector:   res.Vector,
-			Metadata: convertInterfaceMapToString(res.Metadata),
+			Metadata: vectorResultMetadata(res.Metadata),
 		})
 	}
 
@@ -1090,14 +1082,12 @@ func (s *Server) HandleHybridSearch(w http.ResponseWriter, r *http.Request) {
 	// Convert results
 	results := make([]SimilarityResult, len(serviceResp.Results))
 	for i, res := range serviceResp.Results {
-		// Use original string ID from metadata if available
-		stringMetadata := convertInterfaceMapToString(res.Metadata)
 		results[i] = SimilarityResult{
-			ID:       formatVectorID(res.ID, stringMetadata),
+			ID:       vectorResultID(res.ID, res.OriginalID, res.Metadata),
 			Score:    res.Score,
 			Rank:     res.Rank,
 			Vector:   res.Vector,
-			Metadata: stringMetadata,
+			Metadata: vectorResultMetadata(res.Metadata),
 		}
 	}
 
@@ -1176,9 +1166,9 @@ func (s *Server) HandleSearchByMetadata(w http.ResponseWriter, r *http.Request) 
 	results := make([]MetadataSearchResult, len(serviceResp.Results))
 	for i, vec := range serviceResp.Results {
 		results[i] = MetadataSearchResult{
-			ID:        fmt.Sprintf("%d", vec.ID),
+			ID:        vectorResultID(vec.ID, vec.OriginalID, vec.Metadata),
 			Vector:    vec.Vector,
-			Metadata:  convertInterfaceMapToString(vec.Metadata),
+			Metadata:  vectorResultMetadata(vec.Metadata),
 			Version:   ints.Int64("version", vec.Version),
 			CreatedAt: timestampToTime(vec.CreatedAt),
 			UpdatedAt: timestampToTime(vec.UpdatedAt),
@@ -1735,7 +1725,7 @@ func timestampToTime(ts int64) time.Time {
 }
 
 // MetadataKeyOriginalID is the key used to store the original string ID in metadata.
-const MetadataKeyOriginalID = "__original_id"
+const MetadataKeyOriginalID = service.MetadataKeyOriginalID
 
 // parseVectorID converts a string ID to uint64.
 // If the ID is numeric, it is parsed directly.
@@ -1763,6 +1753,23 @@ func formatVectorID(id uint64, metadata map[string]string) string {
 	}
 	// Fall back to numeric representation
 	return strconv.FormatUint(id, 10)
+}
+
+// vectorResultID forms the ID a client sees: the text ID the vector was stored
+// under, or else its number.
+func vectorResultID(id uint64, originalID string, metadata map[string]interface{}) string {
+	if originalID != "" {
+		return originalID
+	}
+	return formatVectorID(id, convertInterfaceMapToString(metadata))
+}
+
+// vectorResultMetadata converts the metadata of a vector for a client, without
+// the internal key of its text ID.
+func vectorResultMetadata(metadata map[string]interface{}) map[string]string {
+	result := convertInterfaceMapToString(metadata)
+	delete(result, MetadataKeyOriginalID)
+	return result
 }
 
 // storeOriginalID stores the original string ID in metadata if it's not numeric.

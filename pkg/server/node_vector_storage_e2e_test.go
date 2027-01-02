@@ -139,7 +139,7 @@ func TestNodeVectorStorage_E2E(t *testing.T) {
 	assert.GreaterOrEqual(t, len(scannedDefault), 3)
 
 	// ScanByMultipleFilters narrows by metadata.
-	filtered, err := vs.ScanByMultipleFilters(ctx, ns,
+	filtered, _, err := vs.ScanByMultipleFilters(ctx, ns,
 		[]interfaces.VectorMetadataFilter{{Field: "lang", Value: "en"}},
 		&interfaces.VectorScanOptions{Limit: 10})
 	require.NoError(t, err)
@@ -148,7 +148,7 @@ func TestNodeVectorStorage_E2E(t *testing.T) {
 	}
 
 	// ScanByMultipleFilters with nil options exercises the nil branch.
-	_, err = vs.ScanByMultipleFilters(ctx, ns,
+	_, _, err = vs.ScanByMultipleFilters(ctx, ns,
 		[]interfaces.VectorMetadataFilter{{Field: "lang", Value: "fr"}}, nil)
 	require.NoError(t, err)
 
@@ -630,7 +630,7 @@ func TestNodeVectorStorage_ScanByMultipleFilters_ClientClosed(t *testing.T) {
 	vs := newNodeVectorStorage(client)
 	require.NoError(t, client.Close())
 
-	got, err := vs.ScanByMultipleFilters(context.Background(), "ns", nil, nil)
+	got, _, err := vs.ScanByMultipleFilters(context.Background(), "ns", nil, nil)
 	assert.Error(t, err)
 	assert.Nil(t, got)
 }

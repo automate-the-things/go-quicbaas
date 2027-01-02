@@ -46,10 +46,10 @@ var (
 // end ignored. It fails after 10 calls, so no export loops without end.
 func pageLikeNode(s *fullScanStore) {
 	calls := 0
-	s.scanByMultiFiltersFn = func(_ context.Context, _ string, _ []interfaces.VectorMetadataFilter, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+	s.scanByMultiFiltersFn = func(_ context.Context, _ string, _ []interfaces.VectorMetadataFilter, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, uint64, error) {
 		calls++
 		if calls > 10 {
-			return nil, errExportTooManyPages
+			return nil, 0, errExportTooManyPages
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -57,10 +57,11 @@ func pageLikeNode(s *fullScanStore) {
 		for id, emb := range s.vecs {
 			values = append(values, &interfaces.VectorValue{ID: id, Embedding: emb})
 		}
+		total := uint64(len(values))
 		if opts.Offset < len(values) {
 			values = values[opts.Offset:]
 		}
-		return values[:min(opts.Limit, len(values))], nil
+		return values[:min(opts.Limit, len(values))], total, nil
 	}
 }
 
@@ -159,7 +160,7 @@ type pagedExportStore struct {
 
 func newPagedExportStore(store *exportStore) *pagedExportStore {
 	p := &pagedExportStore{vecMockStorage: newVecMockStorage(), store: store}
-	p.scanByMultiFiltersFn = func(_ context.Context, namespace string, _ []interfaces.VectorMetadataFilter, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+	p.scanByMultiFiltersFn = func(_ context.Context, namespace string, _ []interfaces.VectorMetadataFilter, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, uint64, error) {
 		store.namespaces = append(store.namespaces, namespace)
 		ids := make([]uint64, 0, len(store.vecs[namespace]))
 		for id := range store.vecs[namespace] {
@@ -170,7 +171,7 @@ func newPagedExportStore(store *exportStore) *pagedExportStore {
 		for i := opts.Offset; i < len(ids) && len(values) < opts.Limit; i++ {
 			values = append(values, store.vecs[namespace][ids[i]])
 		}
-		return values, nil
+		return values, uint64(len(ids)), nil
 	}
 	return p
 }

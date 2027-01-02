@@ -138,6 +138,16 @@ func (w *VectorDBWrapper) SearchByID(req *pb.SearchByIDRequest, stream pb.Vector
 	return w.server.SearchByID(req, stream)
 }
 
+// HybridSearch delegates to the main server.
+func (w *VectorDBWrapper) HybridSearch(req *pb.HybridSearchRequest, stream pb.VectorDB_HybridSearchServer) error {
+	return w.server.HybridSearch(req, stream)
+}
+
+// SearchByMetadata delegates to the main server.
+func (w *VectorDBWrapper) SearchByMetadata(req *pb.SearchByMetadataRequest, stream pb.VectorDB_SearchByMetadataServer) error {
+	return w.server.SearchByMetadata(req, stream)
+}
+
 // ListVectors delegates to the main server.
 func (w *VectorDBWrapper) ListVectors(req *pb.ListVectorsRequest, stream pb.VectorDB_ListVectorsServer) error {
 	return w.server.ListVectors(req, stream)

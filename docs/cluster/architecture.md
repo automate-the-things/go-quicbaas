@@ -69,6 +69,12 @@ configuration, but the embedded node takes its members from
 `discovery.static_peers`, which nothing reads. Set `raft.join_addresses` on
 every node.
 
+The accepted values are `static`, `multicast`, `dns`, `token`, `kubernetes` and
+`consul`; the last two are copied as `static`. Without the key
+the value is `multicast`. A value set to the empty string is `multicast` for
+`quicbaasd node` and copied as `static` for `quicbaasd cluster`. Any other value
+stops the start of a cluster node with an error that names the accepted values.
+
 ## Raft Addresses
 
 A node has two Raft addresses: the address it **advertises** to peers and the

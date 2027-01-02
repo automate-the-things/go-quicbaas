@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1498,11 +1499,12 @@ func (v *vectorService) GetVector(ctx context.Context, req *GetVectorRequest) (*
 	}
 
 	resp := &GetVectorResponse{
-		ID:        vecValue.ID,
-		Version:   vecValue.Version,
-		CreatedAt: vecValue.CreatedAt,
-		UpdatedAt: vecValue.UpdatedAt,
-		Found:     true,
+		ID:         vecValue.ID,
+		OriginalID: vecValue.Metadata[MetadataKeyOriginalID],
+		Version:    vecValue.Version,
+		CreatedAt:  vecValue.CreatedAt,
+		UpdatedAt:  vecValue.UpdatedAt,
+		Found:      true,
 	}
 
 	if req.IncludeVector {
@@ -1818,20 +1820,21 @@ func (v *vectorService) SearchSimilar(ctx context.Context, req *SearchSimilarReq
 			Rank:     i + 1,
 		}
 
-		// Fetch full vector and metadata if requested
-		if req.IncludeVectors || req.IncludeMetadata {
-			vec, err := v.storage.GetVector(ctx, scopedNamespace, res.ID)
-			if err == nil {
-				if req.IncludeVectors {
-					result.Vector = vec.Embedding
-				}
-				if req.IncludeMetadata {
-					result.Metadata = convertFromStringMap(vec.Metadata)
+		// The index holds no metadata, so the text ID takes a read of the
+		// stored vector even when neither its values nor its metadata are
+		// requested.
+		vec, err := v.storage.GetVector(ctx, scopedNamespace, res.ID)
+		if err == nil {
+			result.OriginalID = vec.Metadata[MetadataKeyOriginalID]
+			if req.IncludeVectors {
+				result.Vector = vec.Embedding
+			}
+			if req.IncludeMetadata {
+				result.Metadata = convertFromStringMap(vec.Metadata)
 
-					// Apply metadata filter
-					if req.MetadataFilter != nil && !matchesMetadataFilter(result.Metadata, req.MetadataFilter) {
-						continue
-					}
+				// Apply metadata filter
+				if req.MetadataFilter != nil && !matchesMetadataFilter(result.Metadata, req.MetadataFilter) {
+					continue
 				}
 			}
 		}
@@ -1846,9 +1849,9 @@ func (v *vectorService) SearchSimilar(ctx context.Context, req *SearchSimilarReq
 	}, nil
 }
 
-// maxSearchByMetadataLimit is the most results one SearchByMetadata call
-// returns; a larger limit is reduced to it.
-const maxSearchByMetadataLimit = 1000
+// MaxSearchByMetadataLimit is the largest limit of one SearchByMetadata call; a
+// larger one is refused.
+const MaxSearchByMetadataLimit = 10000
 
 // scopeMetadataRead validates req and returns its namespace within the calling
 // tenant's scope. A metadata search and an export both start with it, so they
@@ -1867,6 +1870,32 @@ func (v *vectorService) scopeMetadataRead(ctx context.Context, operation string,
 	return vectorTenantScopedNamespace(tenantID, req.Namespace), nil
 }
 
+// metadataPageError returns the error of a metadata search whose page cannot be
+// given as asked, and nil for any other.
+func metadataPageError(req *SearchByMetadataRequest) error {
+	if req.Limit > MaxSearchByMetadataLimit {
+		return api.NewMaximumValueError("vector.SearchByMetadata", "limit", strconv.Itoa(MaxSearchByMetadataLimit))
+	}
+	if req.Offset < 0 {
+		return &qbErrors.QBError{
+			Code: qbErrors.ErrInvalidInput,
+			Op:   "vector.SearchByMetadata",
+			Err:  &api.InvalidInputError{Message: "offset cannot be negative"},
+		}
+	}
+	return nil
+}
+
+// nextMetadataCursor returns the offset of the page after the one that holds
+// read vectors from offset on, or "" when that page reaches the end.
+func nextMetadataCursor(offset, read int, total uint64) string {
+	next := offset + read
+	if uint64(next) >= total {
+		return ""
+	}
+	return strconv.Itoa(next)
+}
+
 // SearchByMetadata performs metadata-based vector search.
 func (v *vectorService) SearchByMetadata(ctx context.Context, req *SearchByMetadataRequest) (*SearchByMetadataResponse, error) {
 	start := time.Now()
@@ -1878,6 +1907,12 @@ func (v *vectorService) SearchByMetadata(ctx context.Context, req *SearchByMetad
 
 	scopedNamespace, err := v.scopeMetadataRead(ctx, "search_by_metadata", req)
 	if err != nil {
+		return nil, err
+	}
+	if err := metadataPageError(req); err != nil {
+		if v.metrics != nil {
+			v.metrics.operationErrors.With("search_by_metadata", "invalid_input").Inc()
+		}
 		return nil, err
 	}
 
@@ -1907,16 +1942,15 @@ func (v *vectorService) SearchByMetadata(ctx context.Context, req *SearchByMetad
 	if limit <= 0 {
 		limit = 100
 	}
-	if limit > maxSearchByMetadataLimit {
-		limit = maxSearchByMetadataLimit
-	}
 
 	opts := &interfaces.VectorScanOptions{
-		Limit:  limit,
-		Offset: req.Offset,
+		Limit:           limit,
+		Offset:          req.Offset,
+		IncludeVectors:  req.IncludeVectors,
+		IncludeMetadata: true,
 	}
 
-	vecs, err := v.storage.ScanByMultipleFilters(ctx, scopedNamespace, filters, opts)
+	vecs, total, err := v.storage.ScanByMultipleFilters(ctx, scopedNamespace, filters, opts)
 	if err != nil {
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("search_by_metadata", "scan_failed").Inc()
@@ -1932,10 +1966,11 @@ func (v *vectorService) SearchByMetadata(ctx context.Context, req *SearchByMetad
 	results := make([]*VectorData, len(vecs))
 	for i, vec := range vecs {
 		results[i] = &VectorData{
-			ID:        vec.ID,
-			Version:   vec.Version,
-			CreatedAt: vec.CreatedAt,
-			UpdatedAt: vec.UpdatedAt,
+			ID:         vec.ID,
+			OriginalID: vec.Metadata[MetadataKeyOriginalID],
+			Version:    vec.Version,
+			CreatedAt:  vec.CreatedAt,
+			UpdatedAt:  vec.UpdatedAt,
 		}
 
 		if req.IncludeVectors {
@@ -1949,9 +1984,9 @@ func (v *vectorService) SearchByMetadata(ctx context.Context, req *SearchByMetad
 
 	return &SearchByMetadataResponse{
 		Results:    results,
-		TotalCount: uint64(len(results)),
+		TotalCount: total,
 		Timestamp:  time.Now().UnixNano(),
-		NextCursor: "",
+		NextCursor: nextMetadataCursor(req.Offset, len(results), total),
 	}, nil
 }
 
@@ -1986,6 +2021,13 @@ func (v *vectorService) HybridSearch(ctx context.Context, req *HybridSearchReque
 	filtered := make([]*VectorSearchResult, 0)
 	for _, result := range similarResp.Results {
 		if matchesMetadataFilter(result.Metadata, req.MetadataFilter) {
+			if !req.IncludeMetadata {
+				// The metadata was read for the filter only. The result may
+				// be shared, so the one without it is a copy.
+				bare := *result
+				bare.Metadata = nil
+				result = &bare
+			}
 			filtered = append(filtered, result)
 			if len(filtered) >= req.K {
 				break
@@ -3541,12 +3583,13 @@ func (v *vectorService) ListVectors(ctx context.Context, req *ListVectorsRequest
 		}
 
 		result[i] = &VectorData{
-			ID:        vec.ID,
-			Vector:    embeddingData,
-			Metadata:  metadata,
-			Version:   vec.Version,
-			CreatedAt: vec.CreatedAt,
-			UpdatedAt: vec.UpdatedAt,
+			ID:         vec.ID,
+			OriginalID: vec.Metadata[MetadataKeyOriginalID],
+			Vector:     embeddingData,
+			Metadata:   metadata,
+			Version:    vec.Version,
+			CreatedAt:  vec.CreatedAt,
+			UpdatedAt:  vec.UpdatedAt,
 		}
 	}
 

@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
 // =============================================================================
@@ -1183,30 +1184,48 @@ func TestHybridSearch_Success(t *testing.T) {
 }
 
 func TestHybridSearch_WithReranking(t *testing.T) {
-	srv, mockSvc := newMockTestServer(t)
+	search := func(t *testing.T, algorithm string) (*testutil.MockQuicBaaS, *MockHybridSearchStream, error) {
+		t.Helper()
+		srv, mockSvc := newMockTestServer(t)
+		mockSvc.On("HybridSearch", mock.Anything, mock.Anything).
+			Return(&service.HybridSearchResponse{
+				Results: []*service.VectorSearchResult{
+					{ID: 1, Score: 0.95, Rank: 1},
+				},
+				TotalCandidates: 50,
+				TotalFiltered:   25,
+			}, nil).Maybe()
+		stream := NewMockHybridSearchStream(tenantctx.WithSystem(context.Background()))
+		err := srv.HybridSearch(&pb.HybridSearchRequest{
+			Namespace:          "test-ns",
+			QueryVector:        []float32{1.0},
+			K:                  10,
+			RerankingAlgorithm: algorithm,
+		}, stream)
+		return mockSvc, stream, err
+	}
 
-	mockSvc.On("HybridSearch", mock.Anything, mock.Anything).
-		Return(&service.HybridSearchResponse{
-			Results: []*service.VectorSearchResult{
-				{ID: 1, Score: 0.95, Rank: 1},
-			},
-			TotalCandidates: 50,
-			TotalFiltered:   25,
-		}, nil)
+	for _, algorithm := range []string{"bm25", "cross_encoder", "colbert", "rrf", "NONE"} {
+		t.Run("refused "+algorithm, func(t *testing.T) {
+			mockSvc, stream, err := search(t, algorithm)
 
-	stream := NewMockHybridSearchStream(tenantctx.WithSystem(context.Background()))
-	err := srv.HybridSearch(&pb.HybridSearchRequest{
-		Namespace:          "test-ns",
-		QueryVector:        []float32{1.0},
-		K:                  10,
-		RerankingAlgorithm: "bm25",
-	}, stream)
+			requireVectorInvalidArgument(t, err, "reranking_algorithm")
+			assert.Empty(t, stream.GetMessages())
+			mockSvc.AssertNotCalled(t, "HybridSearch", mock.Anything, mock.Anything)
+		})
+	}
+	for _, algorithm := range []string{"", "none"} {
+		t.Run("accepted "+algorithm, func(t *testing.T) {
+			mockSvc, stream, err := search(t, algorithm)
 
-	require.NoError(t, err)
-	msgs := stream.GetMessages()
-	require.Len(t, msgs, 1)
-	assert.True(t, msgs[0].RerankingApplied)
-	mockSvc.AssertExpectations(t)
+			require.NoError(t, err)
+			msgs := stream.GetMessages()
+			require.Len(t, msgs, 1)
+			assert.Len(t, msgs[0].Results, 1)
+			assert.False(t, msgs[0].RerankingApplied)
+			mockSvc.AssertCalled(t, "HybridSearch", mock.Anything, mock.Anything)
+		})
+	}
 }
 
 func TestHybridSearch_ServiceError(t *testing.T) {

@@ -38,6 +38,9 @@ const (
 	VectorExportCompressionGzip = "gzip"
 	// DefaultVectorExportBatchSize is the batch size used when none is given.
 	DefaultVectorExportBatchSize = 1000
+	// maxVectorExportBatchSize is the most vectors one batch holds; a larger
+	// batch size is reduced to it.
+	maxVectorExportBatchSize = 1000
 	// maxVectorImportBatchBytes bounds a gzip batch once decompressed. A
 	// server accepts 10 MiB on the wire, so only a decompression bomb passes it.
 	maxVectorImportBatchBytes = 256 << 20
@@ -165,9 +168,9 @@ func ExportVectors(ctx context.Context, vs VectorService, req *ExportVectorsRequ
 	if batchSize <= 0 {
 		batchSize = DefaultVectorExportBatchSize
 	}
-	// A page never holds more than this, so a larger batch size would make a
-	// full page look like the last one.
-	batchSize = min(batchSize, maxSearchByMetadataLimit)
+	// A batch never holds more than this, which is within the limit of a
+	// metadata search, so the search refuses no page of an export.
+	batchSize = min(batchSize, maxVectorExportBatchSize)
 
 	nextBatch, err := newExportBatchReader(ctx, vs, req, batchSize)
 	if err != nil {
