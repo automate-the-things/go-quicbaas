@@ -354,18 +354,48 @@ func TestRoleClient_GetByName(t *testing.T) {
 		}
 	})
 
-	t.Run("not found", func(t *testing.T) {
+	t.Run("not found from the server", func(t *testing.T) {
+		notFound := errors.NewNotFound("iam.role", "role not found")
 		mt := &mockTransport{
 			requestFunc: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
-				return nil, nil
+				return nil, notFound
 			},
 		}
 
 		_, err := NewRoleClient(mt).GetByName(context.Background(), "tenant-123", "nonexistent")
+		if err != error(notFound) {
+			t.Errorf("expected the transport's error unchanged, got %v", err)
+		}
 		if !errors.IsNotFound(err) {
 			t.Errorf("expected not found error, got %v", err)
 		}
 	})
+
+	// A reply without a role is not a missing role: a caller that creates
+	// what it does not find would create a second one.
+	for name, resp := range map[string]interface{}{
+		"empty reply":              nil,
+		"nil role":                 (*Role)(nil),
+		"role without ID":          &Role{TenantID: "tenant-123", Name: "ops"},
+		"object without ID":        map[string]interface{}{"name": "ops"},
+		"nested object without ID": map[string]interface{}{"role": map[string]interface{}{"name": "ops"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mt := &mockTransport{
+				requestFunc: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+					return resp, nil
+				},
+			}
+
+			role, err := NewRoleClient(mt).GetByName(context.Background(), "tenant-123", "ops")
+			if errors.Code(err) != errors.CodeInternal {
+				t.Errorf("expected internal error, got %v", err)
+			}
+			if role != nil {
+				t.Errorf("expected no role, got %+v", role)
+			}
+		})
+	}
 }
 
 func TestRoleClient_Update(t *testing.T) {

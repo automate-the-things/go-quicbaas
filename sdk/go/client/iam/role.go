@@ -254,7 +254,9 @@ type RoleClient interface {
 	Get(ctx context.Context, tenantID, roleID string) (*Role, error)
 
 	// GetByName retrieves a role by its name within one tenant. A name held
-	// only by another tenant's role is not found, as a name no role holds.
+	// only by another tenant's role is not found, as a name no role holds. A
+	// reply that carries no role is an internal error, never not found, so a
+	// caller that creates what it does not find creates no second role.
 	GetByName(ctx context.Context, tenantID, name string) (*Role, error)
 
 	// Update updates a role.
@@ -514,12 +516,15 @@ func (c *roleClient) GetByName(ctx context.Context, tenantID, name string) (*Rol
 	}
 
 	if resp == nil {
-		return nil, errors.NewNotFound("iam.role.GetByName", "role not found")
+		return nil, errors.NewInternal("iam.role.GetByName", "nil response from server")
 	}
 
 	role, ok := convertToRole(resp)
 	if !ok {
 		return nil, errors.NewInternal("iam.role.GetByName", "invalid response type")
+	}
+	if role == nil || role.ID == "" {
+		return nil, errors.NewInternal("iam.role.GetByName", "response carries no role ID")
 	}
 
 	return role, nil
