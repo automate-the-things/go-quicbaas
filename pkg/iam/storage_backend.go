@@ -1869,6 +1869,9 @@ const (
 
 	// The key derivation failed, so the secret was not checked.
 	clientAuthReasonDerivationFailed = "key derivation failed"
+	// clientAuthReasonCertificateMethod: the secret matched, but the client is
+	// registered to authenticate with a certificate.
+	clientAuthReasonCertificateMethod = "client registered for certificate authentication"
 )
 
 // logClientAuthRefusal implements clientAuthRefusalLogger. A pre-KDF digest

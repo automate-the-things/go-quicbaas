@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// TestRedirectURIMatches covers draft-ietf-oauth-v2-1-16 §2.3.1 (#1438):
+// TestRedirectURIMatches covers draft-ietf-oauth-v2-1-18 §2.3.1 (#1438):
 // redirect URIs match exactly, except that a registered http loopback IP
 // literal matches any port.
 func TestRedirectURIMatches(t *testing.T) {
@@ -109,7 +109,7 @@ func TestOIDCAuthorizeLoopbackRedirectPort(t *testing.T) {
 	})
 }
 
-// TestOIDCAuthorizeDefaultRedirectURI covers draft-ietf-oauth-v2-1-16 §4.1.1
+// TestOIDCAuthorizeDefaultRedirectURI covers draft-ietf-oauth-v2-1-18 §4.1.1
 // (#1439): redirect_uri may be omitted only when the client registered
 // exactly one.
 func TestOIDCAuthorizeDefaultRedirectURI(t *testing.T) {
@@ -185,7 +185,7 @@ func TestResolveRedirectURI(t *testing.T) {
 	}
 }
 
-// TestOIDCTokenRedirectURIOptional covers draft-ietf-oauth-v2-1-16 §4.1.3
+// TestOIDCTokenRedirectURIOptional covers draft-ietf-oauth-v2-1-18 §4.1.3
 // (#1434): the token endpoint compares redirect_uri only when the client
 // sends it, against the value the authorize step resolved.
 func TestOIDCTokenRedirectURIOptional(t *testing.T) {
