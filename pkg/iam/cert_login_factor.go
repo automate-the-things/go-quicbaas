@@ -419,37 +419,78 @@ func (e *CertLoginFactorEnroller) RevokeSupersededCertFactors(ctx context.Contex
 	if bindingSource == "" {
 		return &CertLoginFactorConfigError{Field: "BindingSource"}
 	}
-	factors, err := e.ListStrict(ctx, userID)
+	sweep, err := e.PrepareSupersededSweep(ctx, userID, bindingSource)
 	if err != nil {
 		return err
 	}
-	return e.RevokeSupersededCertFactorsIn(ctx, userID, current, bindingSource, factors)
+	return sweep.Revoke(ctx, current)
 }
 
-// RevokeSupersededCertFactorsIn is RevokeSupersededCertFactors over factors,
-// a complete enumeration of userID's factors the caller already took with
-// ListStrict. A caller that enumerated before it changed a credential sweeps
-// with that result, so the sweep cannot fail on a second enumeration after
-// the change. A factor of the enumeration that has been revoked since
-// (qrdb answers *qrdbsdk.FactorRevokedError) is already what the sweep wants
-// and is skipped; any other revocation failure is returned.
-func (e *CertLoginFactorEnroller) RevokeSupersededCertFactorsIn(ctx context.Context, userID uint64, current *x509.Certificate, bindingSource string, factors []*qrdbsdk.AuthFactor) error {
+// SupersededCertSweep is a complete enumeration of one user's factors, taken
+// by the store that will be swept. Only PrepareSupersededSweep makes a usable
+// one; the zero value refuses to sweep.
+//
+// A caller that changes a credential before it sweeps prepares the sweep
+// first, so the sweep cannot fail on a second enumeration after the change.
+type SupersededCertSweep struct {
+	enroller      *CertLoginFactorEnroller
+	userID        uint64
+	bindingSource string
+	tenant        string
+	tenantBound   bool
+	factors       []*qrdbsdk.AuthFactor
+}
+
+// PrepareSupersededSweep enumerates every factor of userID with ListStrict
+// and returns the sweep of those bindingSource created. An enumeration that
+// fails, or a servicer without a strict one, returns ListStrict's
+// *CertLoginFactorEnumerationError. It revokes nothing.
+func (e *CertLoginFactorEnroller) PrepareSupersededSweep(ctx context.Context, userID uint64, bindingSource string) (*SupersededCertSweep, error) {
 	if e == nil || e.factors == nil {
-		return &CertLoginFactorConfigError{Field: "UserAuthFactorServicer"}
+		return nil, &CertLoginFactorConfigError{Field: "UserAuthFactorServicer"}
 	}
 	if userID == 0 {
-		return &CertLoginFactorConfigError{Field: "UserID"}
+		return nil, &CertLoginFactorConfigError{Field: "UserID"}
+	}
+	if bindingSource == "" {
+		return nil, &CertLoginFactorConfigError{Field: "BindingSource"}
+	}
+	factors, err := e.ListStrict(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	tenant, bound := qrdbsdk.TenantFromContext(ctx)
+	return &SupersededCertSweep{
+		enroller:      e,
+		userID:        userID,
+		bindingSource: bindingSource,
+		tenant:        tenant,
+		tenantBound:   bound,
+		factors:       factors,
+	}, nil
+}
+
+// Revoke revokes every active mtls login factor of the prepared enumeration
+// that the sweep's binding source created for a certificate other than
+// current. A factor of the enumeration that has been revoked since (qrdb
+// answers *qrdbsdk.FactorRevokedError) is already what the sweep wants and is
+// skipped; any other revocation failure is returned. A sweep that
+// PrepareSupersededSweep did not make, and a ctx of another tenant than the
+// prepared one, are refused before anything is revoked.
+func (s *SupersededCertSweep) Revoke(ctx context.Context, current *x509.Certificate) error {
+	if s == nil || s.enroller == nil || s.enroller.factors == nil || s.userID == 0 || s.bindingSource == "" {
+		return &CertLoginFactorConfigError{Field: "SupersededCertSweep"}
+	}
+	if tenant, bound := qrdbsdk.TenantFromContext(ctx); tenant != s.tenant || bound != s.tenantBound {
+		return &CertLoginFactorConfigError{Field: "Tenant"}
 	}
 	certKey := MTLSCredentialKey(current)
 	if len(certKey) == 0 {
 		return &CertLoginFactorConfigError{Field: "Certificate"}
 	}
-	if bindingSource == "" {
-		return &CertLoginFactorConfigError{Field: "BindingSource"}
-	}
 	spkiKey := MTLSSPKICredentialKey(current)
-	for _, f := range factors {
-		if f == nil || !f.IsActive() || f.Type != qrdbsdk.AuthFactorMTLS || f.UserID != userID || f.Metadata["binding_source"] != bindingSource {
+	for _, f := range s.factors {
+		if f == nil || !f.IsActive() || f.Type != qrdbsdk.AuthFactorMTLS || f.UserID != s.userID || f.Metadata["binding_source"] != s.bindingSource {
 			continue
 		}
 		if bytes.Equal(f.Credential, certKey) || (len(f.SPKICredential) > 0 && bytes.Equal(f.SPKICredential, spkiKey)) {
@@ -457,7 +498,7 @@ func (e *CertLoginFactorEnroller) RevokeSupersededCertFactorsIn(ctx context.Cont
 		}
 		// Non-forced: the current factor is active, so a refusal as the
 		// user's last factor means something is wrong and must fail.
-		if err := e.factors.Remove(ctx, f.ID, false); err != nil {
+		if err := s.enroller.factors.Remove(ctx, f.ID, false); err != nil {
 			if errors.As(err, new(*qrdbsdk.FactorRevokedError)) {
 				continue
 			}

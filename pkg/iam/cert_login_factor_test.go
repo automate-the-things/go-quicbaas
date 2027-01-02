@@ -722,6 +722,139 @@ func TestCertLoginFactorEnroller_RevokeSupersededCertFactors_RefusesWithoutAStri
 	mustResolve(t, factors, iam.MTLSCredentialKey(oldCert), "old cert when the listing cannot be trusted")
 }
 
+// TestCertLoginFactorEnroller_PrepareSupersededSweep pins that a sweep comes
+// only from a complete enumeration and refuses to run for anything else.
+func TestCertLoginFactorEnroller_PrepareSupersededSweep(t *testing.T) {
+	const source = "first_boot_admin_cert"
+	ctx := context.Background()
+
+	t.Run("a zero and a nil sweep refuse", func(t *testing.T) {
+		enroller, factors := newTestEnroller(t)
+		oldCert := newTestCert(t, "admin", nil)
+		newCert := newTestCert(t, "admin", nil)
+		enrollWithSource(t, enroller, testAdminQRDBUserID, oldCert, source)
+		enrollWithSource(t, enroller, testAdminQRDBUserID, newCert, source)
+
+		var none *iam.SupersededCertSweep
+		for name, sweep := range map[string]*iam.SupersededCertSweep{"nil": none, "zero": {}} {
+			requireSweepConfigError(t, sweep.Revoke(ctx, newCert), "SupersededCertSweep", name)
+		}
+		mustResolve(t, factors, iam.MTLSCredentialKey(oldCert), "old cert after a refused sweep")
+	})
+
+	t.Run("invalid input cannot prepare", func(t *testing.T) {
+		enroller, _ := newTestEnroller(t)
+		var none *iam.CertLoginFactorEnroller
+		_, err := none.PrepareSupersededSweep(ctx, testAdminQRDBUserID, source)
+		requireSweepConfigError(t, err, "UserAuthFactorServicer", "nil enroller")
+		_, err = enroller.PrepareSupersededSweep(ctx, 0, source)
+		requireSweepConfigError(t, err, "UserID", "zero user")
+		_, err = enroller.PrepareSupersededSweep(ctx, testAdminQRDBUserID, "")
+		requireSweepConfigError(t, err, "BindingSource", "empty source")
+	})
+
+	t.Run("an incomplete enumeration cannot prepare", func(t *testing.T) {
+		memory := testutil.NewMemoryUserAuthFactors()
+		for name, tc := range map[string]struct {
+			store qrdbsdk.UserAuthFactorServicer
+			want  error
+		}{
+			"only List":      {listOnlyFactors{memory}, iam.ErrStrictFactorListingUnavailable},
+			"strict failure": {&unreadableOldFactorStore{MemoryUserAuthFactors: memory}, errUnreadableFactor},
+		} {
+			enroller, err := iam.NewCertLoginFactorEnroller(tc.store)
+			if err != nil {
+				t.Fatalf("%s: NewCertLoginFactorEnroller: %v", name, err)
+			}
+			sweep, err := enroller.PrepareSupersededSweep(ctx, testAdminQRDBUserID, source)
+			if sweep != nil || !errors.As(err, new(*iam.CertLoginFactorEnumerationError)) || !errors.Is(err, tc.want) {
+				t.Fatalf("%s: PrepareSupersededSweep = (%v, %v), want no sweep and *CertLoginFactorEnumerationError wrapping %v", name, sweep, err, tc.want)
+			}
+		}
+	})
+
+	t.Run("an unusable current certificate refuses", func(t *testing.T) {
+		enroller, factors := newTestEnroller(t)
+		oldCert := newTestCert(t, "admin", nil)
+		enrollWithSource(t, enroller, testAdminQRDBUserID, oldCert, source)
+		sweep := mustPrepareSweep(t, ctx, enroller, source)
+		requireSweepConfigError(t, sweep.Revoke(ctx, nil), "Certificate", "nil certificate")
+		mustResolve(t, factors, iam.MTLSCredentialKey(oldCert), "old cert after a refused sweep")
+	})
+
+	t.Run("a factor revoked since is skipped", func(t *testing.T) {
+		enroller, factors := newTestEnroller(t)
+		gone := newTestCert(t, "admin", nil)
+		oldCert := newTestCert(t, "admin", nil)
+		newCert := newTestCert(t, "admin", nil)
+		goneID := enrollWithSource(t, enroller, testAdminQRDBUserID, gone, source)
+		enrollWithSource(t, enroller, testAdminQRDBUserID, oldCert, source)
+		enrollWithSource(t, enroller, testAdminQRDBUserID, newCert, source)
+
+		sweep := mustPrepareSweep(t, ctx, enroller, source)
+		if err := factors.Remove(ctx, goneID, false); err != nil {
+			t.Fatalf("Remove: %v", err)
+		}
+		if err := sweep.Revoke(ctx, newCert); err != nil {
+			t.Fatalf("Revoke: %v", err)
+		}
+		mustBeRevoked(t, factors, iam.MTLSCredentialKey(gone), "factor revoked before the sweep")
+		mustBeRevoked(t, factors, iam.MTLSCredentialKey(oldCert), "superseded factor")
+		mustResolve(t, factors, iam.MTLSCredentialKey(newCert), "current factor")
+	})
+
+	t.Run("another user and another source stay active", func(t *testing.T) {
+		enroller, factors := newTestEnroller(t)
+		oldCert := newTestCert(t, "admin", nil)
+		newCert := newTestCert(t, "admin", nil)
+		otherUser := newTestCert(t, "other", nil)
+		otherSource := newTestCert(t, "admin", nil)
+		enrollWithSource(t, enroller, testAdminQRDBUserID, oldCert, source)
+		enrollWithSource(t, enroller, testAdminQRDBUserID, newCert, source)
+		enrollWithSource(t, enroller, testAdminQRDBUserID+1, otherUser, source)
+		enrollWithSource(t, enroller, testAdminQRDBUserID, otherSource, "bootstrap_admin_cert")
+
+		if err := mustPrepareSweep(t, ctx, enroller, source).Revoke(ctx, newCert); err != nil {
+			t.Fatalf("Revoke: %v", err)
+		}
+		mustBeRevoked(t, factors, iam.MTLSCredentialKey(oldCert), "superseded factor")
+		mustResolve(t, factors, iam.MTLSCredentialKey(otherUser), "another user's factor")
+		mustResolve(t, factors, iam.MTLSCredentialKey(otherSource), "another binding source's factor")
+	})
+
+	t.Run("another tenant is refused", func(t *testing.T) {
+		enroller, factors := newTestEnroller(t)
+		oldCert := newTestCert(t, "admin", nil)
+		newCert := newTestCert(t, "admin", nil)
+		enrollWithSource(t, enroller, testAdminQRDBUserID, oldCert, source)
+		enrollWithSource(t, enroller, testAdminQRDBUserID, newCert, source)
+
+		sweep := mustPrepareSweep(t, qrdbsdk.ContextWithTenant(ctx, "tenant-a"), enroller, source)
+		requireSweepConfigError(t, sweep.Revoke(qrdbsdk.ContextWithTenant(ctx, "tenant-b"), newCert), "Tenant", "another tenant")
+		requireSweepConfigError(t, sweep.Revoke(ctx, newCert), "Tenant", "no tenant")
+		mustResolve(t, factors, iam.MTLSCredentialKey(oldCert), "old cert after a refused sweep")
+	})
+}
+
+// requireSweepConfigError requires a *CertLoginFactorConfigError for field.
+func requireSweepConfigError(t *testing.T, err error, field, what string) {
+	t.Helper()
+	var cfgErr *iam.CertLoginFactorConfigError
+	if !errors.As(err, &cfgErr) || cfgErr.Field != field {
+		t.Fatalf("%s: error = %v, want *CertLoginFactorConfigError for %s", what, err, field)
+	}
+}
+
+// mustPrepareSweep prepares the sweep of the test admin's factors.
+func mustPrepareSweep(t *testing.T, ctx context.Context, enroller *iam.CertLoginFactorEnroller, source string) *iam.SupersededCertSweep {
+	t.Helper()
+	sweep, err := enroller.PrepareSupersededSweep(ctx, testAdminQRDBUserID, source)
+	if err != nil {
+		t.Fatalf("PrepareSupersededSweep: %v", err)
+	}
+	return sweep
+}
+
 // lookupFailingFactors is a factor store whose credential-key lookups always
 // fail, as a store that cannot read the indexed factor does.
 type lookupFailingFactors struct {
