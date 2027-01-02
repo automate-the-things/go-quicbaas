@@ -21,7 +21,8 @@ import (
 )
 
 // Client is the service plane client: the seven lifecycle verbs over the
-// caller tenant's signed services, and reads. The verbs write as class api:
+// caller tenant's signed services, and the four job verbs over its signed
+// jobs, which are named apart from its services. The verbs write as class api:
 // a verb on a service another writer class manages fails with
 // *errors.WriterClassRefusedError (errors.IsWriterClassRefused).
 type Client interface {
@@ -47,6 +48,21 @@ type Client interface {
 
 	// Restart restarts a running or halted service.
 	Restart(ctx context.Context, name string) (*Record, error)
+
+	// DeployJob verifies a signed job, grants its unit its identity,
+	// certificate, RBAC and secrets, and files the scheduler job that starts
+	// its runs.
+	DeployJob(ctx context.Context, job *SignedJob) (*JobRecord, error)
+
+	// UndeployJob deletes a job's scheduler job, revokes its grants and
+	// removes it.
+	UndeployJob(ctx context.Context, name string) error
+
+	// GetJob answers one of the caller tenant's jobs.
+	GetJob(ctx context.Context, name string) (*JobRecord, error)
+
+	// ListJobs answers the caller tenant's jobs in name order.
+	ListJobs(ctx context.Context) ([]*JobRecord, error)
 }
 
 type client struct{ t transport.Transport }
@@ -63,7 +79,7 @@ func (c *client) Redeploy(ctx context.Context, release *SignedRelease) (*Record,
 	if release == nil || len(release.Payload) == 0 || len(release.Signature) == 0 || release.KeyID == "" {
 		return nil, errors.NewInvalidInput(op, "a signed release (payload, key_id, signature) is required")
 	}
-	return record(op)(c.t.Request(ctx, ServiceName, "Redeploy", &RedeployRequest{Release: release}))
+	return reply[*Record](op)(c.t.Request(ctx, ServiceName, "Redeploy", &RedeployRequest{Release: release}))
 }
 
 func (c *client) Undeploy(ctx context.Context, name string) error {
@@ -95,7 +111,7 @@ func (c *client) manifest(ctx context.Context, method string, manifest *SignedMa
 	if manifest == nil || len(manifest.Payload) == 0 || len(manifest.Signature) == 0 || manifest.KeyID == "" {
 		return nil, errors.NewInvalidInput(op, "a signed manifest (payload, key_id, signature) is required")
 	}
-	return record(op)(c.t.Request(ctx, ServiceName, method, &DeployRequest{Manifest: manifest}))
+	return reply[*Record](op)(c.t.Request(ctx, ServiceName, method, &DeployRequest{Manifest: manifest}))
 }
 
 func (c *client) named(ctx context.Context, method, name string) (*Record, error) {
@@ -103,19 +119,49 @@ func (c *client) named(ctx context.Context, method, name string) (*Record, error
 	if name == "" {
 		return nil, errors.NewInvalidInput(op, "name is required")
 	}
-	return record(op)(c.t.Request(ctx, ServiceName, method, &NameRequest{Name: name}))
+	return reply[*Record](op)(c.t.Request(ctx, ServiceName, method, &NameRequest{Name: name}))
 }
 
-func record(op string) func(interface{}, error) (*Record, error) {
-	return func(resp interface{}, err error) (*Record, error) {
+func (c *client) DeployJob(ctx context.Context, job *SignedJob) (*JobRecord, error) {
+	const op = "services.DeployJob"
+	if job == nil || len(job.Payload) == 0 || len(job.Signature) == 0 || job.KeyID == "" {
+		return nil, errors.NewInvalidInput(op, "a signed job (payload, key_id, signature) is required")
+	}
+	return reply[*JobRecord](op)(c.t.Request(ctx, ServiceName, "DeployJob", &DeployJobRequest{Job: job}))
+}
+
+func (c *client) UndeployJob(ctx context.Context, name string) error {
+	if name == "" {
+		return errors.NewInvalidInput("services.UndeployJob", "name is required")
+	}
+	_, err := c.t.Request(ctx, ServiceName, "UndeployJob", &NameRequest{Name: name})
+	return errors.AsWriterClassRefused(err)
+}
+
+func (c *client) GetJob(ctx context.Context, name string) (*JobRecord, error) {
+	const op = "services.GetJob"
+	if name == "" {
+		return nil, errors.NewInvalidInput(op, "name is required")
+	}
+	return reply[*JobRecord](op)(c.t.Request(ctx, ServiceName, "GetJob", &NameRequest{Name: name}))
+}
+
+func (c *client) ListJobs(ctx context.Context) ([]*JobRecord, error) {
+	return reply[[]*JobRecord]("services.ListJobs")(c.t.Request(ctx, ServiceName, "ListJobs", nil))
+}
+
+// reply types a transport's answer to op.
+func reply[T any](op string) func(interface{}, error) (T, error) {
+	return func(resp interface{}, err error) (T, error) {
+		var none T
 		if err != nil {
 			// A write the service's writer class refuses is a conflict on
 			// every transport; the client answers it typed.
-			return nil, errors.AsWriterClassRefused(err)
+			return none, errors.AsWriterClassRefused(err)
 		}
-		out, ok := resp.(*Record)
+		out, ok := resp.(T)
 		if !ok {
-			return nil, errors.NewInternal(op, "invalid response type")
+			return none, errors.NewInternal(op, "invalid response type")
 		}
 		return out, nil
 	}

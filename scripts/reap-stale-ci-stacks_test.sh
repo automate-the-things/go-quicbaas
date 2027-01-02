@@ -26,7 +26,12 @@ mkdir -p "$bin"
 #   ps-fails:   when present, `docker ps` filtered on one project exits 1
 #   hang:       container ids whose `docker inspect` never answers, one per line
 #   images:     "<ref> <id> <created-at> <tag-time|fail>" per line; `fail`
-#               makes the tag-time inspect of that image exit 1
+#               makes the tag-time inspect of that image exit 1; `docker
+#               images --filter reference=<repo>` lists the refs of <repo>;
+#               several reference filters list the refs of any of them, and
+#               a filter may be a pattern (*/*/<repo>)
+#   run-labels: "<container-id> <ref>" per line: the container carries the
+#               label ci.run-image=<ref>, and ps filters on it
 cat > "$bin/docker" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >> "$STUB_DIR/log"
@@ -35,17 +40,23 @@ touch "$C" "$V"
 label_value() { case "$1" in label=com.docker.compose.project=*) echo "${1#label=com.docker.compose.project=}" ;; esac; }
 case "$1" in
   ps)
-    shift; quiet=0; want=; fmt=; namepfx=; wantvol=
+    shift; quiet=0; want=; fmt=; namepfx=; wantvol=; runimg=
     while [ $# -gt 0 ]; do
       case "$1" in
         -a) ;; -q) quiet=1 ;; -aq) quiet=1 ;;
         --filter) shift; v=$(label_value "$1"); [ -n "$v" ] && want=$v
           [ "$1" = label=com.docker.compose.project ] && want='*'
-          case "$1" in name=^*) namepfx=${1#name=^} ;; volume=*) wantvol=${1#volume=} ;; esac ;;
+          case "$1" in name=^*) namepfx=${1#name=^} ;; volume=*) wantvol=${1#volume=} ;;
+            label=ci.run-image=*) runimg=${1#label=ci.run-image=} ;; esac ;;
         --format) shift; fmt=$1 ;;
       esac
       shift
     done
+    if [ -n "$runimg" ]; then
+      [ ! -f "$STUB_DIR/run-labels" ] && exit 0
+      while read -r cid ref; do [ "$ref" != "$runimg" ] || echo "$cid"; done < "$STUB_DIR/run-labels"
+      exit 0
+    fi
     # ps-fails: a lookup of one project's containers fails with empty stdout.
     if [ -f "$STUB_DIR/ps-fails" ] && [ -n "$want" ] && [ "$want" != '*' ]; then
       echo "Cannot connect to the Docker daemon" >&2; exit 1
@@ -104,7 +115,21 @@ case "$1" in
     esac
     ;;
   network) [ "$2" = ls ] && exit 0; exit 0 ;;
-  images) [ ! -f "$STUB_DIR/images" ] || awk '{print $1}' "$STUB_DIR/images"; exit 0 ;;
+  images)
+    [ -f "$STUB_DIR/images" ] || exit 0
+    repos=()
+    while [ $# -gt 0 ]; do case "$1" in reference=*) repos+=("${1#reference=}") ;; esac; shift; done
+    while read -r ref _; do
+      [ -n "$ref" ] || continue
+      hit=${repos[*]:+no}
+      for repo in ${repos[@]+"${repos[@]}"}; do
+        # shellcheck disable=SC2053 # a filter may be a pattern
+        [[ ${ref%:*} != $repo ]] || hit=''
+      done
+      [ -z "$hit" ] || continue
+      echo "$ref"
+    done < "$STUB_DIR/images"
+    exit 0 ;;
   image)
     [ "$2" = inspect ] || exit 0
     [ "$3" = -f ] || exit 0
@@ -253,6 +278,57 @@ out=$(PATH="$bin:$PATH" STUB_DIR="$STUB_DIR" REAP_DRY_RUN=1 bash "$script" go-qu
 case $out in *"keep  image go-quicbaas-ci-it:aaa (its tag time could not be read"*) ;; *) fail "case 10: an image whose tag time failed was not kept: $out" ;; esac
 case $out in *"image rm go-quicbaas-ci-it:aaa"*) fail "case 10: an image whose tag time failed was reaped: $out" ;; esac
 case $out in *"dry   docker image rm go-quicbaas-ci-it:bbb"*) ;; *) fail "case 10: an old image was not reaped: $out" ;; esac
+
+# 11. The runs' own tags (<image>-r<run>-<attempt>, scripts/ci-image-once.sh
+#     tag), all on one image id that a container uses: the integration and
+#     test-runner tags whose label a container of their run carries stay; the
+#     tags of runs without such a container go (the integration image, the
+#     test-runner image and the toolchain image, under REAP_TOOLCHAIN_REPO,
+#     and <prefix>it); the shared tags without a run stay. Under a registry
+#     name (<registry>/<owner>/<image>, as a job with IMAGE_REGISTRY names
+#     them) the run tags go and the shared tags stay. Without the labelled
+#     container the run's tags go too.
+STUB_DIR="$work/w11"; mkdir -p "$STUB_DIR"
+tr=quicbaas-devcontainer
+printf '%s\n' \
+  "$tr:integration-abc-r11-1 sha256:ccc $old 0001-01-01T00:00:00Z" \
+  "$tr:integration-abc-test-r11-1 sha256:ccc $old 0001-01-01T00:00:00Z" \
+  "$tr:integration-abc-test-r12-1 sha256:ccc $old 0001-01-01T00:00:00Z" \
+  "$tr:toolchain-abc-r11-1 sha256:ccc $old 0001-01-01T00:00:00Z" \
+  "$tr:toolchain-abc sha256:ccc $old 0001-01-01T00:00:00Z" \
+  "$tr:integration-abc sha256:ccc $old 0001-01-01T00:00:00Z" \
+  "go-quicbaas-ci-it:abc-r12-1 sha256:ccc $old 0001-01-01T00:00:00Z" \
+  "reg.invalid/o/$tr:toolchain-abc-r11-1 sha256:ccc $old 0001-01-01T00:00:00Z" \
+  "reg.invalid/o/$tr:toolchain-abc sha256:ccc $old 0001-01-01T00:00:00Z" \
+  "reg.invalid/o/go-quicbaas-ci-it:abc-r12-1 sha256:ccc $old 0001-01-01T00:00:00Z" \
+  "reg.invalid/o/go-quicbaas-ci-it:abc sha256:ccc $old 0001-01-01T00:00:00Z" \
+  "reg.invalid/o/go-quicbaas-ci-it-test:abc-r12-1 sha256:ccc $old 0001-01-01T00:00:00Z" \
+  "reg.invalid/o/go-quicbaas-ci-it-test:abc sha256:ccc $old 0001-01-01T00:00:00Z" \
+  > "$STUB_DIR/images"
+echo "u11 - running $old go-quicbaas-ci-lease-11" > "$STUB_DIR/containers"
+printf '%s\n' "m11 $tr:integration-abc-r11-1" "m12 $tr:integration-abc-test-r11-1" > "$STUB_DIR/run-labels"
+reap11() {
+  out=$(PATH="$bin:$PATH" STUB_DIR="$STUB_DIR" REAP_DRY_RUN=1 REAP_TOOLCHAIN_REPO=$tr bash "$script" go-quicbaas-ci- 2>&1) || fail "case 11: reaper exited non-zero: $out"
+}
+reap11
+for keep in "$tr:integration-abc-r11-1" "$tr:integration-abc-test-r11-1"; do
+  case $out in *"image rm $keep"*) fail "case 11: the tag $keep of a run in progress would go: $out" ;; esac
+  case $out in *"keep  image $keep (in use: 1 container(s) of its run)"*) ;; *) fail "case 11: $keep is not kept for its run's container: $out" ;; esac
+done
+for gone in "$tr:integration-abc-test-r12-1" "$tr:toolchain-abc-r11-1" "go-quicbaas-ci-it:abc-r12-1"; do
+  case $out in *"dry   docker image rm $gone"*) ;; *) fail "case 11: the tag $gone of a run without a container stays: $out" ;; esac
+done
+for gone in "reg.invalid/o/$tr:toolchain-abc-r11-1" "reg.invalid/o/go-quicbaas-ci-it:abc-r12-1" "reg.invalid/o/go-quicbaas-ci-it-test:abc-r12-1"; do
+  case $out in *"dry   docker image rm $gone"*) ;; *) fail "case 11: the run tag $gone under a registry name stays: $out" ;; esac
+done
+for shared in "$tr:toolchain-abc" "$tr:integration-abc" "reg.invalid/o/$tr:toolchain-abc" "reg.invalid/o/go-quicbaas-ci-it:abc" "reg.invalid/o/go-quicbaas-ci-it-test:abc"; do
+  case $out in *"image rm $shared"$'\n'* | *"image rm $shared") fail "case 11: the shared tag $shared would go: $out" ;; esac
+done
+rm -f "$STUB_DIR/run-labels"
+reap11
+for gone in "$tr:integration-abc-r11-1" "$tr:integration-abc-test-r11-1"; do
+  case $out in *"dry   docker image rm $gone"*) ;; *) fail "case 11: without its run's container the tag $gone stays: $out" ;; esac
+done
 
 # 6. The CI Integration job tears down through the integration compose file.
 ci="$root/.github/workflows/ci.yml"

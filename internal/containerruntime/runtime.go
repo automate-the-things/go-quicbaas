@@ -818,7 +818,6 @@ func (r *Runtime) generateOCIConfig(config *ContainerConfig, rootfsPath string) 
 	return oci
 }
 
-// removeString removes a string from a slice.
 // capabilitySet is the container's capability set: the defaults less the
 // dropped ones, then the added ones, as `docker run --cap-drop --cap-add`
 // resolves them. A drop of ALL removes every default, so that only the
@@ -832,7 +831,7 @@ func capabilitySet(defaults, add, drop []string) []string {
 			caps = nil
 			continue
 		}
-		caps = removeString(caps, capName)
+		caps = slices.DeleteFunc(caps, func(c string) bool { return c == capName })
 	}
 	for _, name := range add {
 		capName := capabilityName(name)
@@ -850,16 +849,6 @@ func capabilityName(name string) string {
 		name = "CAP_" + name
 	}
 	return name
-}
-
-func removeString(slice []string, s string) []string {
-	result := make([]string, 0, len(slice))
-	for _, item := range slice {
-		if item != s {
-			result = append(result, item)
-		}
-	}
-	return result
 }
 
 // StartContainer starts a container's init process. Its stdout and stderr
