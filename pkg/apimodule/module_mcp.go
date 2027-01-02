@@ -70,12 +70,18 @@ var _ qrdbsdk.ModuleMCPToolPermissioner = (*Module)(nil)
 // discovery/health). Tools with no mapping in the canonical MCP
 // authorization tables (authz_qrdb.go) are OMITTED: qrdb's tool registry
 // default-denies an undeclared tool, preserving the bespoke gate's
-// fail-closed posture for unmapped tools.
+// fail-closed posture for unmapped tools. A tool whose permission go-xkms's
+// module declares (ToolSpec.PermissionDeclaredByXKMS) is left out too.
 func (m *Module) MCPToolPermissions() map[string]qrdbsdk.Permission {
 	specs := mcpapi.ModuleTools()
 	perms := make(map[string]qrdbsdk.Permission, len(specs))
 	for _, spec := range specs {
 		switch {
+		case spec.PermissionDeclaredByXKMS:
+			// The permission comes from go-xkms's declaration, and a second
+			// one for the same name panics qrdb's tool registry. On a server
+			// without go-xkms's module nothing declares the tool, so the
+			// registry refuses it by default.
 		case spec.Public:
 			perms[spec.Tool] = qrdbsdk.PermissionIdentityGated
 		case spec.Resource != "" && spec.Action != "":

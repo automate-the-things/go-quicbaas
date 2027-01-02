@@ -129,6 +129,7 @@ cli_files() {
 		echo agent_catalog_test.go crypto_test.go data_crosstransport_test.go \
 			data_test.go dynamic_secrets_test.go rag_test.go \
 			secrets_seal_test.go transaction_test.go \
+			trust_test.go trusted_ca_test.go \
 			xkms_login_exchange_test.go
 		;;
 	esac

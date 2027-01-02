@@ -131,6 +131,14 @@ func TestShardPackagesRefusesBadTimes(t *testing.T) {
 // not by the sharder, so a package the deal drops fails the test (#3553).
 func TestRaceShardsCoverEveryPackageOnce(t *testing.T) {
 	const shards = 4
+	// The whole list comes first: it fetches the modules the packages import,
+	// which the shard commands (GOPROXY=off) then need in the module cache.
+	tags := makePrint(t, nil, "TEST_TAGS")
+	patterns := strings.Fields(makePrint(t, nil, "COVER_PKGS"))
+	whole := goListPackages(t, tags, patterns...)
+	if len(whole) == 0 {
+		t.Fatalf("go list -tags %q %v found no package outside /proto", tags, patterns)
+	}
 	seen := map[string]int{}
 	for i := range shards {
 		// GO_TEST_PKGS= : the make running this test may narrow its own run.
@@ -141,12 +149,6 @@ func TestRaceShardsCoverEveryPackageOnce(t *testing.T) {
 		for _, p := range got {
 			seen[p]++
 		}
-	}
-	tags := makePrint(t, nil, "TEST_TAGS")
-	patterns := strings.Fields(makePrint(t, nil, "COVER_PKGS"))
-	whole := goListPackages(t, tags, patterns...)
-	if len(whole) == 0 {
-		t.Fatalf("go list -tags %q %v found no package outside /proto", tags, patterns)
 	}
 	for _, p := range whole {
 		if seen[p] != 1 {

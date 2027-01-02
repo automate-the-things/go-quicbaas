@@ -240,8 +240,10 @@ func TestAgentSession_EnrolledCertificateHoldsExactlyItsFloor(t *testing.T) {
 		qrdbGetTool:                       true,
 		qrdbPutTool:                       true,
 		qrdbListTool:                      true,
-		"quicbaas_kv_get":                 true,
-		"quicbaas_kv_put":                 true,
+		// quicbaas's own KV tools need the same kv:get and kv:put the floor
+		// grants; quicbaas_kv_delete needs kv:delete and stays refused.
+		"quicbaas_kv_get": true,
+		"quicbaas_kv_put": true,
 	}
 	if _, covered := registry.Lookup("quicbaas_kv_list"); !covered {
 		t.Fatal("quicbaas_kv_list is not in the tool registry")

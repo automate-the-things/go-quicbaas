@@ -128,6 +128,9 @@ type QRDBClientProvider interface {
 // quicBaaS is the concrete implementation of QuicBaaS.
 // It orchestrates all backend components and applies cross-cutting concerns.
 type quicBaaS struct {
+	// trustedCA is the go-xkms CA the server wires after loading it.
+	trustedCA trustedCAHolder
+
 	// Configuration
 	config *ServiceConfig
 
@@ -679,7 +682,13 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	// Initialize Certificate service if CA service is provided
 	if b.caService != nil {
 		if caService, ok := b.caService.(xkmstransport.Client); ok {
-			svc.certificateService = NewCertificateService(caService)
+			certOpts := []CertificateServiceOption{WithCertificateAudit(svc)}
+			// A tenant holding certs:generate may not mint a service-kind
+			// SPIFFE identity through the certificate service.
+			if src, ok := caService.(SPIFFETrustDomainSource); ok {
+				certOpts = append(certOpts, WithServiceKindRefusal(src.SPIFFETrustDomain))
+			}
+			svc.certificateService = NewCertificateService(caService, certOpts...)
 		}
 		// Wire the Trust composition service when the CA adapter exposes
 		// the cross-sign / AIA capability. The adapter (pkg/server) is the

@@ -26,9 +26,14 @@ package service
 import (
 	"context"
 	stderrors "errors"
+	"strconv"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -90,7 +95,8 @@ type DeviceIdentityIssuance struct {
 	// Required for the "ak" flavor.
 	AKPub []byte
 
-	// QualifyingData optionally binds the certificate to a TPM quote.
+	// QualifyingData is empty today: the service refuses a request that
+	// carries it (ErrCertExtQualifyingDataUnsupported).
 	QualifyingData []byte
 
 	// ValidityDays overrides the profile default validity period.
@@ -104,10 +110,13 @@ type DeviceIdentityIssuance struct {
 // issuance.
 type IssuedDeviceIdentity struct {
 	CertificatePEM []byte
-	ChainPEM       []byte
-	SerialNumber   string
-	NotBefore      time.Time
-	NotAfter       time.Time
+	// IAKCertificatePEM is the IAK certificate issued with an IDevID; it
+	// is empty for the other identity types.
+	IAKCertificatePEM []byte
+	ChainPEM          []byte
+	SerialNumber      string
+	NotBefore         time.Time
+	NotAfter          time.Time
 }
 
 // =============================================================================
@@ -161,11 +170,14 @@ type IssueDeviceIdentityRequest struct {
 
 // IssueDeviceIdentityResponse carries the issued device identity certificate.
 type IssueDeviceIdentityResponse struct {
-	CertificatePEM []byte    `json:"certificate_pem"`
-	ChainPEM       []byte    `json:"chain_pem"`
-	SerialNumber   string    `json:"serial_number"`
-	NotBefore      time.Time `json:"not_before"`
-	NotAfter       time.Time `json:"not_after"`
+	CertificatePEM []byte `json:"certificate_pem"`
+	// IAKCertificatePEM is the IAK certificate issued with an IDevID; it
+	// is empty for the other identity types.
+	IAKCertificatePEM []byte    `json:"iak_certificate_pem,omitempty"`
+	ChainPEM          []byte    `json:"chain_pem"`
+	SerialNumber      string    `json:"serial_number"`
+	NotBefore         time.Time `json:"not_before"`
+	NotAfter          time.Time `json:"not_after"`
 }
 
 // =============================================================================
@@ -204,9 +216,40 @@ var deviceIdentityValidators = map[string]func(*IssueDeviceIdentityRequest) erro
 	},
 }
 
+// deviceIdentityIssuable names the flavors the service issues today. EK and
+// AK are refused until the request carries evidence that the key is held by
+// a TPM: see DeviceIdentityEvidenceRequiredError.
+var deviceIdentityIssuable = map[string]bool{
+	DeviceIdentityTypeIDevID: true,
+}
+
+// deviceIdentityRefusedAuditAction is the audit action of a refused device
+// identity request.
+const deviceIdentityRefusedAuditAction = "certificate.device_identity.refused"
+
 // =============================================================================
 // Typed errors
 // =============================================================================
+
+// DeviceIdentityEvidenceRequiredError refuses a direct EK or AK certificate
+// request. The request carries only a public key: no manufacturer EK chain
+// and no credential-activation or certify proof, so nothing shows the key
+// lives in a TPM. Device enrollment carries a TCG-CSR-IDEVID instead and
+// stays available.
+type DeviceIdentityEvidenceRequiredError struct {
+	// Op is the short operation label ("issue ek certificate", ...).
+	Op string
+}
+
+// Error implements error.
+func (e *DeviceIdentityEvidenceRequiredError) Error() string {
+	return "xkms ca: " + e.Op + ": unavailable: the request carries no evidence that the key is held by a TPM; use device enrollment"
+}
+
+// ErrorCode classifies the refusal as unimplemented: no caller can satisfy it.
+func (e *DeviceIdentityEvidenceRequiredError) ErrorCode() errors.ErrorCode {
+	return errors.ErrUnimplemented
+}
 
 var (
 	// ErrCertExtNotSupported is returned when the configured CA service does
@@ -275,6 +318,15 @@ var (
 		Err:  errCertExtMissingTCGCSR,
 	}
 
+	// ErrCertExtQualifyingDataUnsupported is returned when a device identity
+	// request carries qualifying data. No certificate the CA issues is bound
+	// to it, so it is refused instead of dropped.
+	ErrCertExtQualifyingDataUnsupported = &errors.QBError{
+		Code: errors.ErrInvalidInput,
+		Op:   "CertificateService.IssueDeviceIdentity",
+		Err:  errCertExtQualifyingDataUnsupported,
+	}
+
 	// ErrCertExtDeviceIdentityTenantUnsupported is returned when a caller
 	// outside the system tenant asks for a device identity certificate.
 	// go-xkms records no issuing tenant on EK, AK or IDevID certificates, so
@@ -298,6 +350,9 @@ var (
 	errCertExtMissingEKPub  = stderrors.New("EK public key is required for EK certificates")
 	errCertExtMissingAKPub  = stderrors.New("AK public key is required for AK certificates")
 	errCertExtMissingTCGCSR = stderrors.New("TCG-CSR-IDEVID is required for IDevID certificates")
+
+	errCertExtQualifyingDataUnsupported = stderrors.New(
+		"qualifying_data is not supported: no certificate is bound to it")
 
 	errCertExtDeviceIdentityTenantUnsupported = stderrors.New(
 		"device identity certificates are issued to the system tenant only")
@@ -377,8 +432,10 @@ func (s *certificateService) Chain(ctx context.Context, req *CertificateChainReq
 	return &CertificateChainResponse{ChainPEM: chain}, nil
 }
 
-// IssueDeviceIdentity issues a TCG device identity certificate (EK, AK or
-// IDevID) for the requested device.
+// IssueDeviceIdentity issues an IDevID certificate for the requested device.
+// An EK or AK request is validated and refused with
+// DeviceIdentityEvidenceRequiredError, and the refusal is audited: a bare
+// public key is no evidence that the key is held by a TPM.
 func (s *certificateService) IssueDeviceIdentity(ctx context.Context, req *IssueDeviceIdentityRequest) (*IssueDeviceIdentityResponse, error) {
 	if req == nil {
 		return nil, ErrCertNilRequest
@@ -393,11 +450,8 @@ func (s *certificateService) IssueDeviceIdentity(ctx context.Context, req *Issue
 	if err := validate(req); err != nil {
 		return nil, err
 	}
+	refuse := !deviceIdentityIssuable[req.Type]
 
-	tenantID, err := prepareTenantContext(ctx)
-	if err != nil {
-		return nil, err
-	}
 	// A device identity is issued in the caller's own tenant only. A request
 	// naming another tenant is refused, the system tenant included: go-qrdb
 	// v0.28 lets no caller mint another tenant's certificates.
@@ -408,8 +462,28 @@ func (s *certificateService) IssueDeviceIdentity(ctx context.Context, req *Issue
 	// Until go-xkms records the issuing tenant on device identity
 	// certificates (go-xkms #1764), a tenant could not revoke one issued to
 	// it, so only the system tenant may issue them.
+	// An EK or AK request refused here is audited as the evidence refusal
+	// below is: the tenant refusal is a refusal of the same request.
 	if !tenantctx.IsSystem(target) {
+		if refuse {
+			s.auditDeviceIdentityRefusal(ctx, req, target, ErrCertExtDeviceIdentityTenantUnsupported)
+		}
 		return nil, ErrCertExtDeviceIdentityTenantUnsupported
+	}
+	// An EK or AK request carries a bare public key: nothing shows the key
+	// lives in a TPM, so it is refused on every transport until the evidence
+	// flow exists. The refusal is audited.
+	if refuse {
+		refusal := &errors.QBError{
+			Code: errors.ErrUnimplemented,
+			Op:   "CertificateService.IssueDeviceIdentity",
+			Err:  &DeviceIdentityEvidenceRequiredError{Op: "issue " + req.Type + " certificate"},
+		}
+		s.auditDeviceIdentityRefusal(ctx, req, target, refusal)
+		return nil, refusal
+	}
+	if len(req.QualifyingData) > 0 {
+		return nil, ErrCertExtQualifyingDataUnsupported
 	}
 
 	ca, err := s.extensionsCA()
@@ -425,7 +499,10 @@ func (s *certificateService) IssueDeviceIdentity(ctx context.Context, req *Issue
 		AKPub:          req.AKPub,
 		QualifyingData: req.QualifyingData,
 		ValidityDays:   req.ValidityDays,
-		TenantID:       tenantID,
+		// The CA stamps this tenant into the certificate and refuses none,
+		// so the literal system tenant is named, not the services' ""
+		// platform scope prepareTenantContext maps it to.
+		TenantID: target,
 	})
 	if err != nil {
 		return nil, &errors.QBError{
@@ -443,10 +520,86 @@ func (s *certificateService) IssueDeviceIdentity(ctx context.Context, req *Issue
 	}
 
 	return &IssueDeviceIdentityResponse{
-		CertificatePEM: issued.CertificatePEM,
-		ChainPEM:       issued.ChainPEM,
-		SerialNumber:   issued.SerialNumber,
-		NotBefore:      issued.NotBefore,
-		NotAfter:       issued.NotAfter,
+		CertificatePEM:    issued.CertificatePEM,
+		IAKCertificatePEM: issued.IAKCertificatePEM,
+		ChainPEM:          issued.ChainPEM,
+		SerialNumber:      issued.SerialNumber,
+		NotBefore:         issued.NotBefore,
+		NotAfter:          issued.NotAfter,
 	}, nil
+}
+
+// auditDeviceIdentityRefusal records a refused device identity request
+// against the principal that made it, through AuditDeviceIdentityRefusal.
+func (s *certificateService) auditDeviceIdentityRefusal(ctx context.Context, req *IssueDeviceIdentityRequest, tenantID string, cause error) {
+	AuditDeviceIdentityRefusal(ctx, s.audit, DeviceIdentityRefusal{
+		Type:            req.Type,
+		Subject:         req.DeviceID,
+		TenantID:        tenantID,
+		RequestedTenant: req.TenantID,
+		Cause:           cause,
+	})
+}
+
+// DeviceIdentityRefusal describes a refused EK, AK or IDevID request for
+// AuditDeviceIdentityRefusal.
+type DeviceIdentityRefusal struct {
+	// Type is the requested identity flavor (ek, ak, idevid).
+	Type string
+	// Subject names the device: its device ID or certificate common name.
+	Subject string
+	// TenantID is the tenant the event is recorded in. Empty records the
+	// caller's tenant, when the context carries one.
+	TenantID string
+	// RequestedTenant is the tenant binding the request named; empty asks
+	// for the caller's own tenant.
+	RequestedTenant string
+	// Cause is the refusal the caller sees.
+	Cause error
+}
+
+// AuditDeviceIdentityRefusal records a refused device identity request
+// against the principal that made it, with the binding the request named.
+// Every route that refuses an EK or AK certificate (the certificate service
+// and the trusted CA adapter alike) records it here. It is best effort: the
+// refusal stands whether or not source yields an audit log.
+func AuditDeviceIdentityRefusal(ctx context.Context, source AuditLoggerSource, refusal DeviceIdentityRefusal) {
+	if source == nil || refusal.Cause == nil {
+		return
+	}
+	logger, err := source.GetAuditLogger(ctx)
+	if err != nil || logger == nil {
+		return
+	}
+	tenantID := refusal.TenantID
+	if tenantID == "" {
+		if caller, err := tenantctx.FromContext(ctx, "audit.device_identity.refused"); err == nil {
+			tenantID = caller
+		}
+	}
+	event := &iam.AuditEvent{
+		ID:        uuid.New().String(),
+		Timestamp: time.Now().UTC(),
+		TenantID:  tenantID,
+		EventType: iam.AuditEventAppEvent,
+		Category:  iam.AuditCategorySecurity,
+		Action:    deviceIdentityRefusedAuditAction,
+		Outcome:   iam.AuditOutcomeDenied,
+		Resource:  &iam.AuditResource{Type: "device_identity", ID: refusal.Subject, Name: refusal.Type},
+		Details: map[string]interface{}{
+			"type":             refusal.Type,
+			"requested_tenant": refusal.RequestedTenant,
+			"error":            refusal.Cause.Error(),
+		},
+	}
+	if subject, ok := auth.SubjectFromContext(ctx); ok {
+		event.Actor = &iam.AuditActor{Username: subject.Username, Roles: subject.Roles}
+		if subject.UserID != 0 {
+			event.Actor.UserID = strconv.FormatUint(subject.UserID, 10)
+		}
+		if event.Actor.Username == "" {
+			event.Actor.Username = subject.ID
+		}
+	}
+	logger.LogAsync(event)
 }

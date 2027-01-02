@@ -15,7 +15,9 @@
 // extension wire types to and from the generated CertificateService proto
 // types for CrossSign, Chain and IssueDeviceIdentity. These three verbs back
 // Security().CertificateExt() and are also what the Unix transport serves,
-// since it delegates its entire Request path to this gRPC transport.
+// since it delegates its entire Request path to this gRPC transport. A node
+// serves CertificateService on its Unix socket alone, so an IDevID is issued
+// through TrustedCAService, which it serves on TCP and Unix both.
 
 package grpc
 
@@ -87,6 +89,14 @@ func (h *certificateHandler) handleIssueDeviceIdentity(ctx context.Context, clie
 		return nil, errors.NewInvalidInput("certificateHandler.handleIssueDeviceIdentity",
 			"device ID is required")
 	}
+	// Over TCP an IDevID goes to TrustedCAService. Over a Unix socket it
+	// stays on CertificateService, which older nodes serve there and the
+	// TrustedCAService route does not reach. There is no fallback from one
+	// to the other: after an ambiguous error the certificate may already
+	// have been minted.
+	if sdkReq.Type == certificate.DeviceIdentityIDevID && !h.unix {
+		return issueIDevID(ctx, pb.NewTrustedCAServiceClient(h.conn), sdkReq)
+	}
 
 	pbResp, err := client.IssueDeviceIdentity(ctx, &pb.IssueDeviceIdentityRequest{
 		Type:           string(sdkReq.Type),
@@ -103,9 +113,39 @@ func (h *certificateHandler) handleIssueDeviceIdentity(ctx context.Context, clie
 	}
 
 	resp := &certificate.DeviceIdentityResponse{
-		CertificatePEM: pbResp.CertificatePem,
-		ChainPEM:       pbResp.ChainPem,
-		SerialNumber:   pbResp.SerialNumber,
+		CertificatePEM:    pbResp.CertificatePem,
+		ChainPEM:          pbResp.ChainPem,
+		IAKCertificatePEM: pbResp.IakCertificatePem,
+		SerialNumber:      pbResp.SerialNumber,
+	}
+	if pbResp.NotBefore != nil {
+		resp.NotBefore = pbResp.NotBefore.AsTime()
+	}
+	if pbResp.NotAfter != nil {
+		resp.NotAfter = pbResp.NotAfter.AsTime()
+	}
+	return resp, nil
+}
+
+// issueIDevID issues an IDevID, and the IAK its TCG-CSR names, through the
+// TrustedCAService.
+func issueIDevID(ctx context.Context, client pb.TrustedCAServiceClient, sdkReq *certificate.DeviceIdentityRequest) (interface{}, error) {
+	pbResp, err := client.IssueDeviceIdentity(ctx, &pb.TrustedCAIssueDeviceIdentityRequest{
+		Type:           string(sdkReq.Type),
+		DeviceId:       sdkReq.DeviceID,
+		CsrPem:         sdkReq.CSRPEM,
+		QualifyingData: sdkReq.QualifyingData,
+		ValidityDays:   int32(sdkReq.ValidityDays),
+		TenantId:       sdkReq.TenantID,
+	})
+	if err != nil {
+		return nil, convertGRPCError(err, "certificateHandler.handleIssueDeviceIdentity")
+	}
+	resp := &certificate.DeviceIdentityResponse{
+		CertificatePEM:    pbResp.CertificatePem,
+		ChainPEM:          pbResp.ChainPem,
+		IAKCertificatePEM: pbResp.IakCertificatePem,
+		SerialNumber:      pbResp.SerialNumber,
 	}
 	if pbResp.NotBefore != nil {
 		resp.NotBefore = pbResp.NotBefore.AsTime()

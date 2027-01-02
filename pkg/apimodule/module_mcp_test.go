@@ -100,6 +100,9 @@ func TestMCPToolPermissions(t *testing.T) {
 	for _, spec := range mcpapi.ModuleTools() {
 		perm, declared := perms[spec.Tool]
 		switch {
+		case spec.PermissionDeclaredByXKMS:
+			assert.Equal(t, "xkms_ca_tcg_enroll", spec.Tool, "only the TCG enrollment tool takes its permission from go-xkms")
+			assert.False(t, declared, "tool %q is declared by go-xkms's module, not by this one", spec.Tool)
 		case spec.Public:
 			public++
 			require.True(t, declared, "public tool %q must be declared", spec.Tool)

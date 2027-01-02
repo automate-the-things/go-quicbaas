@@ -1596,6 +1596,20 @@ func kmsPolicyResult(keyID string, policy *service.KeyPolicy, updatedAt time.Tim
 	}
 }
 
+// strictStringArg reads an optional string. An absent or null value is empty;
+// any other type is refused.
+func strictStringArg(args map[string]interface{}, key string) (string, error) {
+	raw, ok := args[key]
+	if !ok || raw == nil {
+		return "", nil
+	}
+	v, ok := raw.(string)
+	if !ok {
+		return "", api.NewInvalidTypeError(key, "a string")
+	}
+	return v, nil
+}
+
 // strictStringListArg reads an optional list of strings. An absent or null
 // value is nil; any other shape, or a list holding a non-string, is refused.
 func strictStringListArg(args map[string]interface{}, key string) ([]string, error) {

@@ -35,7 +35,7 @@ import (
 
 const testTrustDomain = "example.test"
 
-// countingCA is a real CA that counts the issuing calls, so a test can prove
+// countingCA is a real CA that counts the issuing and CRL-signing calls, so a test can prove
 // a refused request never reached the CA.
 type countingCA struct {
 	xkmssdk.TrustedCA
@@ -55,6 +55,11 @@ func (c *countingCA) IssueCertificate(ctx context.Context, req *xkmssdk.TrustedC
 func (c *countingCA) IssueCertificateWithProfile(ctx context.Context, req *xkmssdk.TrustedCACertificateRequest, profile string) (*xkmssdk.TrustedCAIssuedCertificate, error) {
 	c.calls.Add(1)
 	return c.TrustedCA.IssueCertificateWithProfile(ctx, req, profile)
+}
+
+func (c *countingCA) GenerateCRL(ctx context.Context) ([]byte, error) {
+	c.calls.Add(1)
+	return c.TrustedCA.GenerateCRL(ctx)
 }
 
 func newTenantTestServicer(t *testing.T) (*xkmsCAServicer, *countingCA) {
@@ -146,6 +151,41 @@ func TestXKMSCAServicer_ForeignTenantRefused(t *testing.T) {
 				t.Fatalf("CA called %d times, want 0", got)
 			}
 		})
+	}
+}
+
+// TestXKMSCAServicer_GenerateCRLForeignTenantRefused pins that GenerateCRL
+// refuses another tenant's name before the CA is called, and that the caller's
+// own tenant, an empty tenant and a nil request still get the CRL.
+func TestXKMSCAServicer_GenerateCRLForeignTenantRefused(t *testing.T) {
+	a, ca := newTenantTestServicer(t)
+	ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
+
+	resp, err := a.GenerateCRL(ctx, &xkmstransport.GenerateCRLRequest{TenantID: "tenant-b"})
+	var cross *tenantctx.CrossTenantError
+	if !stderrors.As(err, &cross) {
+		t.Fatalf("expected *tenantctx.CrossTenantError, got %T: %v", err, err)
+	}
+	if resp != nil {
+		t.Fatalf("a refused request returned %+v", resp)
+	}
+	if got := ca.calls.Load(); got != 0 {
+		t.Fatalf("CA called %d times, want 0", got)
+	}
+
+	for name, req := range map[string]*xkmstransport.GenerateCRLRequest{
+		"own": {TenantID: "tenant-a"}, "empty": {}, "nil": nil,
+	} {
+		resp, err := a.GenerateCRL(ctx, req)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(resp.CRLPEM) == 0 {
+			t.Fatalf("%s: empty CRL", name)
+		}
+	}
+	if got := ca.calls.Load(); got != 3 {
+		t.Fatalf("CA called %d times, want 3", got)
 	}
 }
 

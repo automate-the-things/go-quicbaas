@@ -342,7 +342,10 @@ base64 `value`. They have no `entityType`, `id` or `expectedVersion`.
 - `quicbaas_trust_*` — trust store: AIA import, cross-signed roots, DANE
 - `quicbaas_attestation_*` — attestation, endorsements and reference values
 - `xkms_ca_*` — the embedded CA: bundle, certificate, sign CSR, issue,
-  revoke, CRL and revocation check
+  revoke, CRL and revocation check, and, for the system tenant only, the TCG
+  CSR and device enrollment tools. `profile` is optional on issue. The EK and
+  AK tools refuse every request
+  ([why](../certificate-authority/api.md#tpm-identities))
 
 The other xkms key, PIV, PIN and FIDO2 tools are go-xkms's own MCP surface,
 served by go-xkms's module and documented there:

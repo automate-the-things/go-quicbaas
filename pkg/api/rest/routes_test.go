@@ -179,6 +179,7 @@ import (
 // under users:read, roles:assign and roles:unassign.
 // PLUS 2 for signed policy documents put and get
 // (PUT and GET /api/v1/policy-documents/{kind}/{name}).
+// PLUS 4 for the go-xkms TCG CA routes (/api/v1/xkms/ca/tcg/{ak,ek,enroll,sign-csr}) under certs:generate.
 // PLUS 1 for the placement actuation list
 // (GET /api/v1/fleet/placement-actuations, go-quicbaas#1681).
 // PLUS 1 for the control-plane member CAs a remote fleet deploy writes
@@ -194,7 +195,7 @@ import (
 // and POST /v1/barrier/shamir/initialize), removed by #1830.
 // PLUS 4 for the fleet node declarations (POST and GET
 // /api/v1/fleet/declared-nodes, GET and DELETE .../{id}, go-quicbaas#3550).
-const baseRouteTableSize = 710
+const baseRouteTableSize = 714
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder

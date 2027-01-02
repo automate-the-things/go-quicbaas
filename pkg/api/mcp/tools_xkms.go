@@ -128,6 +128,11 @@ func (r *ToolRegistry) initXKMSHandlers() map[string]XKMSToolHandler {
 		"xkms.ca.revokeCert":  r.handleTrustedCARevokeCert,
 		"xkms.ca.generateCRL": r.handleTrustedCAGenerateCRL,
 		"xkms.ca.isRevoked":   r.handleTrustedCAIsRevoked,
+		// go-xkms TCGCAService, tools_xkms_tcg.go.
+		"xkms.ca.tcg.issueEKCert": r.handleTCGCAIssueEKCert,
+		"xkms.ca.tcg.issueAKCert": r.handleTCGCAIssueAKCert,
+		"xkms.ca.tcg.signCSR":     r.handleTCGCASignCSR,
+		"xkms.ca.tcg.enroll":      r.handleTCGCAEnroll,
 
 		// PIN operations
 		"xkms.pin.setSO":         r.handleXKMSPINSetSO,
@@ -168,6 +173,7 @@ func (r *ToolRegistry) registerXKMSTools() {
 	r.registerXKMSCoreTools()
 	r.registerXKMSPIVTools()
 	r.registerTrustedCATools()
+	r.registerTCGCATools()
 	r.registerXKMSPINTools()
 }
 
@@ -640,6 +646,7 @@ func (r *ToolRegistry) registerTrustedCATools() {
 			"properties": map[string]interface{}{
 				"store_type": map[string]interface{}{"type": "string", "description": "Filter by store type (software, tpm2, pkcs11); the embedded CA serves one bundle and refuses any filter as invalid input"},
 				"algorithm":  map[string]interface{}{"type": "string", "description": "Filter by algorithm (RSA, ECDSA, Ed25519); the embedded CA serves one bundle and refuses any filter as invalid input"},
+				"tenant_id":  map[string]interface{}{"type": "string", "description": "Tenant scope; defaults to the authenticated tenant"},
 			},
 		},
 	})
@@ -650,7 +657,8 @@ func (r *ToolRegistry) registerTrustedCATools() {
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"identity": map[string]interface{}{"type": "string", "description": "CA identity: the subject common name of a certificate in the CA chain; empty for the signing CA. An unknown identity is not found"},
+				"identity":  map[string]interface{}{"type": "string", "description": "CA identity: the subject common name of a certificate in the CA chain; empty for the signing CA. An unknown identity is not found"},
+				"tenant_id": map[string]interface{}{"type": "string", "description": "Tenant scope; defaults to the authenticated tenant"},
 			},
 		},
 	})
@@ -661,10 +669,15 @@ func (r *ToolRegistry) registerTrustedCATools() {
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"csr_pem":       map[string]interface{}{"type": "string", "description": "PEM-encoded PKCS#10 CSR"},
-				"profile":       map[string]interface{}{"type": "string", "description": "Certificate profile (server, client, idevid)"},
-				"validity_days": map[string]interface{}{"type": "integer", "description": "Override default validity in days"},
-				"tenant_id":     map[string]interface{}{"type": "string", "description": "Tenant scope; defaults to the authenticated tenant"},
+				"csr_pem":            map[string]interface{}{"type": "string", "description": "PEM-encoded PKCS#10 CSR"},
+				"profile":            map[string]interface{}{"type": "string", "description": "Certificate profile (server, client, idevid)"},
+				"validity_days":      map[string]interface{}{"type": "integer", "description": "Override default validity in days"},
+				"tenant_id":          map[string]interface{}{"type": "string", "description": "Tenant scope; defaults to the authenticated tenant"},
+				"attestation_format": map[string]interface{}{"type": "string", "description": "Attestation format of the CSR's key attestation"},
+				"attestation_chain":  map[string]interface{}{"type": "array", "description": "Base64 DER attestation certificate chain", "items": map[string]interface{}{"type": "string"}},
+				"attestation_data":   map[string]interface{}{"type": "string", "description": "Base64 attestation data"},
+				"attestation_sig":    map[string]interface{}{"type": "string", "description": "Base64 attestation signature"},
+				"attestation_nonce":  map[string]interface{}{"type": "string", "description": "Base64 attestation nonce"},
 			},
 			"required": []string{"csr_pem"},
 		},
@@ -676,7 +689,7 @@ func (r *ToolRegistry) registerTrustedCATools() {
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"profile":       map[string]interface{}{"type": "string", "description": "Certificate profile (server, client, idevid)"},
+				"profile":       map[string]interface{}{"type": "string", "description": "Certificate profile (server, client, idevid); empty applies the CA's default. A tenant on a node with a SPIFFE trust domain must name client"},
 				"common_name":   map[string]interface{}{"type": "string", "description": "Certificate common name"},
 				"organization":  map[string]interface{}{"type": "string", "description": "Organization name"},
 				"sans":          map[string]interface{}{"type": "array", "description": "Subject alternative names", "items": map[string]interface{}{"type": "string"}},
@@ -684,7 +697,7 @@ func (r *ToolRegistry) registerTrustedCATools() {
 				"algorithm":     map[string]interface{}{"type": "string", "description": "Key algorithm: ecdsa-p256, ecdsa-p384, rsa-2048, rsa-3072, rsa-4096 or ed25519 (aliases such as rsa2048 are accepted; empty means ecdsa-p256)"},
 				"tenant_id":     map[string]interface{}{"type": "string", "description": "Tenant scope; defaults to the authenticated tenant"},
 			},
-			"required": []string{"profile", "common_name"},
+			"required": []string{"common_name"},
 		},
 	})
 
@@ -696,6 +709,7 @@ func (r *ToolRegistry) registerTrustedCATools() {
 			"properties": map[string]interface{}{
 				"serial_number": map[string]interface{}{"type": "string", "description": "Certificate serial number"},
 				"reason":        map[string]interface{}{"type": "integer", "description": "RFC 5280 revocation reason code"},
+				"tenant_id":     map[string]interface{}{"type": "string", "description": "Tenant scope; defaults to the authenticated tenant"},
 			},
 			"required": []string{"serial_number"},
 		},
@@ -705,8 +719,10 @@ func (r *ToolRegistry) registerTrustedCATools() {
 		Name:        "xkms.ca.generateCRL",
 		Description: "Generate a certificate revocation list",
 		InputSchema: map[string]interface{}{
-			"type":       "object",
-			"properties": map[string]interface{}{},
+			"type": "object",
+			"properties": map[string]interface{}{
+				"tenant_id": map[string]interface{}{"type": "string", "description": "Tenant scope; defaults to the authenticated tenant"},
+			},
 		},
 	})
 
@@ -717,6 +733,7 @@ func (r *ToolRegistry) registerTrustedCATools() {
 			"type": "object",
 			"properties": map[string]interface{}{
 				"serial_number": map[string]interface{}{"type": "string", "description": "Certificate serial number to check"},
+				"tenant_id":     map[string]interface{}{"type": "string", "description": "Tenant scope; defaults to the authenticated tenant"},
 			},
 			"required": []string{"serial_number"},
 		},
@@ -2092,6 +2109,7 @@ func (r *ToolRegistry) handleTrustedCAGetBundle(ctx context.Context, args map[st
 	resp, err := ca.GetCABundle(ctx, &transport.GetCABundleRequest{
 		StoreType: getString(args, "store_type"),
 		Algorithm: getString(args, "algorithm"),
+		TenantID:  getString(args, "tenant_id"),
 	})
 	return caResult("ca.getBundle", resp, err)
 }
@@ -2104,6 +2122,7 @@ func (r *ToolRegistry) handleTrustedCAGetCert(ctx context.Context, args map[stri
 	}
 	resp, err := ca.GetCACertificate(ctx, &transport.GetCACertificateRequest{
 		Identity: getString(args, "identity"),
+		TenantID: getString(args, "tenant_id"),
 	})
 	return caResult("ca.getCert", resp, err)
 }
@@ -2114,25 +2133,57 @@ func (r *ToolRegistry) handleTrustedCASignCSR(ctx context.Context, args map[stri
 	if csrPEM == "" {
 		return nil, api.NewRequiredFieldError("csr_pem")
 	}
+	// An attestation argument of the wrong type is refused, never read as
+	// absent: the CSR would be signed without the proof the caller sent.
+	attestationFormat, err := strictStringArg(args, "attestation_format")
+	if err != nil {
+		return nil, err
+	}
+	attestationChain, err := strictStringListArg(args, "attestation_chain")
+	if err != nil {
+		return nil, err
+	}
+	req := &transport.SignCSRRequest{
+		CSRPEM:            []byte(csrPEM),
+		Profile:           getString(args, "profile"),
+		ValidityDays:      getInt(args, "validity_days"),
+		TenantID:          getString(args, "tenant_id"),
+		AttestationFormat: attestationFormat,
+	}
+	for _, field := range []struct {
+		key string
+		dst *[]byte
+	}{
+		{"attestation_data", &req.AttestationData},
+		{"attestation_sig", &req.AttestationSig},
+		{"attestation_nonce", &req.AttestationNonce},
+	} {
+		if _, err := strictStringArg(args, field.key); err != nil {
+			return nil, err
+		}
+		decoded, err := decodeBase64Arg(args, field.key)
+		if err != nil {
+			return nil, api.NewInvalidBase64Error(field.key, err)
+		}
+		*field.dst = decoded
+	}
+	for _, entry := range attestationChain {
+		der, err := base64.StdEncoding.DecodeString(entry)
+		if err != nil {
+			return nil, api.NewInvalidBase64Error("attestation_chain", err)
+		}
+		req.AttestationChain = append(req.AttestationChain, der)
+	}
 	ca, err := r.caService()
 	if err != nil {
 		return nil, err
 	}
-	resp, err := ca.SignCSR(ctx, &transport.SignCSRRequest{
-		CSRPEM:       []byte(csrPEM),
-		Profile:      getString(args, "profile"),
-		ValidityDays: getInt(args, "validity_days"),
-		TenantID:     getString(args, "tenant_id"),
-	})
+	resp, err := ca.SignCSR(ctx, req)
 	return caResult("ca.signCSR", resp, err)
 }
 
 // handleTrustedCAIssueCert issues a new certificate.
 func (r *ToolRegistry) handleTrustedCAIssueCert(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	profile := getString(args, "profile")
-	if profile == "" {
-		return nil, api.NewRequiredFieldError("profile")
-	}
 	commonName := getString(args, "common_name")
 	if commonName == "" {
 		return nil, api.NewRequiredFieldError("common_name")
@@ -2142,7 +2193,7 @@ func (r *ToolRegistry) handleTrustedCAIssueCert(ctx context.Context, args map[st
 		return nil, err
 	}
 	resp, err := ca.IssueCertificate(ctx, &transport.IssueCertificateRequest{
-		Profile:      profile,
+		Profile:      getString(args, "profile"),
 		CommonName:   commonName,
 		Organization: getString(args, "organization"),
 		SANs:         getStringSlice(args, "sans"),
@@ -2166,17 +2217,18 @@ func (r *ToolRegistry) handleTrustedCARevokeCert(ctx context.Context, args map[s
 	resp, err := ca.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{
 		SerialNumber: serialNumber,
 		Reason:       getInt(args, "reason"),
+		TenantID:     getString(args, "tenant_id"),
 	})
 	return caResult("ca.revokeCert", resp, err)
 }
 
 // handleTrustedCAGenerateCRL generates a certificate revocation list.
-func (r *ToolRegistry) handleTrustedCAGenerateCRL(ctx context.Context, _ map[string]interface{}) (interface{}, error) {
+func (r *ToolRegistry) handleTrustedCAGenerateCRL(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	ca, err := r.caService()
 	if err != nil {
 		return nil, err
 	}
-	resp, err := ca.GenerateCRL(ctx, &transport.GenerateCRLRequest{})
+	resp, err := ca.GenerateCRL(ctx, &transport.GenerateCRLRequest{TenantID: getString(args, "tenant_id")})
 	return caResult("ca.generateCRL", resp, err)
 }
 
@@ -2190,7 +2242,10 @@ func (r *ToolRegistry) handleTrustedCAIsRevoked(ctx context.Context, args map[st
 	if err != nil {
 		return nil, err
 	}
-	resp, err := ca.IsRevoked(ctx, &transport.IsRevokedRequest{SerialNumber: serialNumber})
+	resp, err := ca.IsRevoked(ctx, &transport.IsRevokedRequest{
+		SerialNumber: serialNumber,
+		TenantID:     getString(args, "tenant_id"),
+	})
 	return caResult("ca.isRevoked", resp, err)
 }
 

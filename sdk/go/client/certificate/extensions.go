@@ -86,7 +86,8 @@ type DeviceIdentityRequest struct {
 	// AKPub is the AK public key PEM (required for AK certificates).
 	AKPub []byte `json:"ak_pub,omitempty"`
 
-	// QualifyingData optionally binds the certificate to a TPM quote.
+	// QualifyingData is refused by the server when it is not empty: no
+	// certificate is bound to it.
 	QualifyingData []byte `json:"qualifying_data,omitempty"`
 
 	// ValidityDays overrides the profile default validity period.
@@ -98,9 +99,12 @@ type DeviceIdentityRequest struct {
 
 // DeviceIdentityResponse is the issued device identity certificate.
 type DeviceIdentityResponse struct {
-	CertificatePEM []byte    `json:"certificate_pem"`
-	ChainPEM       []byte    `json:"chain_pem"`
-	SerialNumber   string    `json:"serial_number"`
-	NotBefore      time.Time `json:"not_before"`
-	NotAfter       time.Time `json:"not_after"`
+	CertificatePEM []byte `json:"certificate_pem"`
+	ChainPEM       []byte `json:"chain_pem"`
+	// IAKCertificatePEM is the IAK certificate an IDevID issuance returns;
+	// empty for EK, AK and LDevID.
+	IAKCertificatePEM []byte    `json:"iak_certificate_pem,omitempty"`
+	SerialNumber      string    `json:"serial_number"`
+	NotBefore         time.Time `json:"not_before"`
+	NotAfter          time.Time `json:"not_after"`
 }

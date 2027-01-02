@@ -218,14 +218,93 @@ var (
 
 type certificateService struct {
 	caService xkmstransport.Client
+	audit     AuditLoggerSource
+
+	// spiffeTrustDomain, when set, yields the SPIFFE trust domain the CA
+	// stamps on a tenant-bound leaf. IssueCertificate and SignCSR then
+	// refuse, through ServiceKindRefusal, a profile that would stamp a
+	// service-kind identity. Nil refuses nothing.
+	spiffeTrustDomain func() string
+}
+
+// WithServiceKindRefusal makes IssueCertificate and SignCSR refuse, before
+// the CA is called, a tenant-bound issuance whose profile would stamp a
+// service-kind SPIFFE ID under the trust domain trustDomain yields. The
+// trusted CA routes refuse the same request (ServiceKindRefusal).
+func WithServiceKindRefusal(trustDomain func() string) CertificateServiceOption {
+	return func(s *certificateService) { s.spiffeTrustDomain = trustDomain }
+}
+
+// SPIFFETrustDomainSource is implemented by a CA client that stamps a
+// tenant-scoped SPIFFE ID under an operator-configured trust domain.
+type SPIFFETrustDomainSource interface {
+	SPIFFETrustDomain() string
+}
+
+// checkServiceKind applies ServiceKindRefusal to a tenant-bound issuance
+// when the service was built WithServiceKindRefusal.
+func (s *certificateService) checkServiceKind(op, profile, tenantID string) error {
+	if s.spiffeTrustDomain == nil || tenantID == "" {
+		return nil
+	}
+	return ServiceKindRefusal(op, s.spiffeTrustDomain(), profile)
+}
+
+// ServiceKindRefusedError is returned when a tenant-bound issuance asks for
+// a profile that would stamp a service-kind SPIFFE ID on a route that may
+// not mint one. The CA is not called.
+type ServiceKindRefusedError struct {
+	// Op is the short operation label ("sign csr", "issue certificate").
+	Op string
+	// Profile is the requested certificate profile.
+	Profile string
+}
+
+// Error implements error.
+func (e *ServiceKindRefusedError) Error() string {
+	return fmt.Sprintf("xkms ca %s: profile %q would issue a service-kind SPIFFE identity, which this transport may not mint; use the client profile", e.Op, e.Profile)
+}
+
+// ErrorCode classifies the refusal as forbidden.
+func (e *ServiceKindRefusedError) ErrorCode() errors.ErrorCode {
+	return errors.ErrForbidden
+}
+
+// ServiceKindRefusal returns a ServiceKindRefusedError when an issuance with
+// profile would stamp a service-kind SPIFFE ID under spiffeTrustDomain, and
+// nil otherwise. An empty trust domain stamps no SPIFFE ID, so nothing is
+// refused. It is the one rule every route that may not mint a workload
+// identity applies.
+func ServiceKindRefusal(op, spiffeTrustDomain, profile string) error {
+	if spiffeTrustDomain == "" {
+		return nil
+	}
+	if SPIFFEKindForProfile(profile) == qrdbsdk.SpiffeKindService {
+		return &ServiceKindRefusedError{Op: op, Profile: profile}
+	}
+	return nil
+}
+
+// CertificateServiceOption configures NewCertificateService.
+type CertificateServiceOption func(*certificateService)
+
+// WithCertificateAudit records the device identity decisions the service
+// makes, naming the calling principal, in the audit log source yields.
+// Without it they are not audited.
+func WithCertificateAudit(source AuditLoggerSource) CertificateServiceOption {
+	return func(s *certificateService) { s.audit = source }
 }
 
 // NewCertificateService creates a new CertificateService backed by an xkms CAService.
-func NewCertificateService(caService xkmstransport.Client) CertificateService {
+func NewCertificateService(caService xkmstransport.Client, opts ...CertificateServiceOption) CertificateService {
 	if caService == nil {
 		return nil
 	}
-	return &certificateService{caService: caService}
+	s := &certificateService{caService: caService}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 func (s *certificateService) IssueCertificate(ctx context.Context, req *IssueCertificateRequest) (*IssueCertificateResponse, error) {
@@ -243,6 +322,9 @@ func (s *certificateService) IssueCertificate(ctx context.Context, req *IssueCer
 
 	sans := buildSANs(req.DNSNames, req.IPAddresses)
 	profile := usageToProfile(req.Usage)
+	if err := s.checkServiceKind("issue certificate", profile, tenantID); err != nil {
+		return nil, err
+	}
 
 	xkmsReq := &xkmstransport.IssueCertificateRequest{
 		CommonName:   req.CommonName,
@@ -289,6 +371,9 @@ func (s *certificateService) SignCSR(ctx context.Context, req *SignCSRRequest) (
 	}
 
 	profile := usageToProfile(req.Usage)
+	if err := s.checkServiceKind("sign csr", profile, tenantID); err != nil {
+		return nil, err
+	}
 
 	xkmsReq := &xkmstransport.SignCSRRequest{
 		CSRPEM:       []byte(req.CSRPEM),
@@ -621,6 +706,21 @@ func SPIFFEKindForProfile(profile string) string {
 		return qrdbsdk.SpiffeKindUser
 	}
 	return qrdbsdk.SpiffeKindService
+}
+
+// CSRCommonName returns the subject common name of a PEM-encoded certificate
+// signing request, or "" when the PEM does not hold a parsable CSR (the CA
+// then reports the malformed request itself).
+func CSRCommonName(csrPEM []byte) string {
+	block, _ := pem.Decode(csrPEM)
+	if block == nil {
+		return ""
+	}
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		return ""
+	}
+	return csr.Subject.CommonName
 }
 
 // =============================================================================
