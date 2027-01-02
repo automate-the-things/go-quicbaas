@@ -1202,6 +1202,8 @@ func (s *IAMServer) RegisterApp(ctx context.Context, req *iampb.RegisterAppReque
 		GrantTypes:              req.GrantTypes,
 		ResponseTypes:           req.ResponseTypes,
 		TokenEndpointAuthMethod: req.TokenEndpointAuthMethod,
+		JWKSURI:                 req.JwksUri,
+		JWKS:                    req.Jwks,
 	}
 
 	created, err := s.iamService.RegisterApp(ctx, app)

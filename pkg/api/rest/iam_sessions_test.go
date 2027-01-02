@@ -2930,7 +2930,7 @@ func TestIAM91_Authorize_MissingResponseType(t *testing.T) {
 	w := httptest.NewRecorder()
 	handler.Authorize(w, req)
 
-	// draft-ietf-oauth-v2-1-16 §4.1.2.1: redirected to the client.
+	// draft-ietf-oauth-v2-1-18 §4.1.2.1: redirected to the client.
 	assertAuthorizeErrorRedirect(t, w, ErrInvalidRequest, "st-1")
 	loc, err := url.Parse(w.Header().Get("Location"))
 	require.NoError(t, err)
