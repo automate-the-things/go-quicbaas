@@ -87,7 +87,7 @@ review and a merge. Do these steps in this order on a live node.
    ```
 
    - The Agent named by `worker.agent_id` carries the backend, model and image.
-     See [Agents](../software-factory/agents.md).
+     See [Agents](../software-factory/engineering.md#agents).
    - `base_url` is the forge's **API root**, not the site origin: `/api/v1` for
      Gitea, `/api/v4` for GitLab, `/api/v3` on a GitHub Enterprise Server. Only
      `github` may leave it empty, which means `https://api.github.com`. A site

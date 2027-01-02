@@ -158,7 +158,7 @@ runs the readiness and startup probes of each instance, and refuses an
 whose network policy is `egress-none`. It refuses a liveness probe and a restart
 policy. It attaches a service's volumes through the provider in
 `ServicePlaneRuntime.Volumes`: see
-[Service volumes](../orchestration/volumes.md#service-volumes).
+[Service volumes](../orchestration/architecture.md#service-volumes).
 
 **The core** is `pkg/serviceplane`: the `Manifest` and its validation, `Sign`
 and the `Keyring` verifier (Ed25519, ECDSA P-256 and P-384, over a
