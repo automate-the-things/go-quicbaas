@@ -993,7 +993,9 @@ check, and is refused while any of them still fails.
 A turn on a pooled account also holds `orch/turnadmit/{tenant}/{account}/{session}`
 from before its spend check until its consumption is in the ledger or on the
 pending list, and renews the record while it runs; a turn on the same session
-through another node waits for it, then checks the updated total. The record
+through another node waits for it, then checks the updated total. A turn whose
+record was cleared, or could not be renewed until shortly before it expires, is
+stopped; its consumption is recorded as for any failed turn. The record
 carries its turn ID and admission time from the start. When neither the ledger
 write nor the pending marker lands, the record is kept, marked unrecorded, with
 the turn's consumption entry. Before every admission, any node reconciles the

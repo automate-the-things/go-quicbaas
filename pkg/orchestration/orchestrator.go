@@ -2740,6 +2740,13 @@ func (s *agentServiceImpl) runPromptTurn(ctx context.Context, plan *promptTurnPl
 	}
 	plan.admittedAccountID = accountID
 
+	// THE WORK STOPS WITH THE ADMISSION. work is cancelled when this turn
+	// loses its admission record: from then on another node may run the
+	// session. What records the turn stays on ctx, so a stopped turn is
+	// still marked over and charged.
+	work, endWork := admission.workContext(ctx)
+	defer endWork()
+
 	// A session restored from the durable store has no agent process until
 	// something needs one. Reconstituting it here — rather than at boot —
 	// keeps a daemon restart from forking a subprocess for every session
@@ -2749,11 +2756,15 @@ func (s *agentServiceImpl) runPromptTurn(ctx context.Context, plan *promptTurnPl
 	// remembered the conversation.
 	// A turn that queued behind another may hold a backend retired since it
 	// was planned; it is resolved again before anything is sent.
-	if err := s.refreshRetiredTurnBackend(ctx, plan); err != nil {
-		return nil, err
+	if err := s.refreshRetiredTurnBackend(work, plan); err != nil {
+		return nil, turnStopError(work, err)
 	}
-	if err := s.ensureSessionLive(ctx, plan.backend, plan.request.SessionID); err != nil {
-		return nil, err
+	if err := s.ensureSessionLive(work, plan.backend, plan.request.SessionID); err != nil {
+		return nil, turnStopError(work, err)
+	}
+	// Nothing is sent for a turn that is already stopped.
+	if lost := turnAdmissionLoss(work); lost != nil {
+		return nil, lost
 	}
 
 	// Stream the backend's transcript events (assistant chunks, chain-of-
@@ -2803,16 +2814,16 @@ func (s *agentServiceImpl) runPromptTurn(ctx context.Context, plan *promptTurnPl
 	// an active session and nothing else (session_reconcile.go joblessIdle).
 	s.markSessionTurn(ctx, plan.request.SessionID, true)
 	plan.request.LogEnd = s.sessionLogEnd(ctx, plan)
-	resp, err := plan.backend.Prompt(ctx, plan.request)
+	resp, err := plan.backend.Prompt(work, plan.request)
 	// A backend retired while the turn waited (its node re-enrolled or its
 	// trust changed) admits no RPC; the turn is sent on the backend the
 	// session's host resolves to now.
-	for attempt := 0; attempt < retiredBackendResolveAttempts && errors.Is(err, errRemoteBackendRetired); attempt++ {
-		if refreshErr := s.refreshRetiredTurnBackend(ctx, plan); refreshErr != nil {
+	for attempt := 0; attempt < retiredBackendResolveAttempts && errors.Is(err, errRemoteBackendRetired) && turnAdmissionLoss(work) == nil; attempt++ {
+		if refreshErr := s.refreshRetiredTurnBackend(work, plan); refreshErr != nil {
 			err = refreshErr
 			break
 		}
-		resp, err = plan.backend.Prompt(ctx, plan.request)
+		resp, err = plan.backend.Prompt(work, plan.request)
 	}
 	elapsed := time.Since(started)
 	endOccupancy(started.Add(elapsed))
@@ -2827,6 +2838,12 @@ func (s *agentServiceImpl) runPromptTurn(ctx context.Context, plan *promptTurnPl
 		// before the error is returned so the breaker sees it whether the
 		// caller retries, rotates, or gives up.
 		s.recordFailedTurn(ctx, plan.completedTurn(plan.request.SessionID, failedTurnModel(err), elapsed), failedTurnUsage(err))
+		// A turn stopped for its lost admission says nothing about the
+		// account: it puts no hold on it and is not rotated.
+		if lost := turnAdmissionLoss(work); lost != nil {
+			s.logger.Warnf("orchestration: session %s: %v; the backend ended with: %v", plan.request.SessionID, lost, err)
+			return nil, lost
+		}
 		return nil, s.errorOnAccountAuthRejection(ctx, plan.request.SessionID,
 			s.holdOnAccountLimit(ctx, plan.request.SessionID, err))
 	}
