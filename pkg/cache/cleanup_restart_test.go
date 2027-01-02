@@ -188,10 +188,12 @@ func TestCleanup_SweepKeepsEvictionOrder(t *testing.T) {
 }
 
 func TestEviction_DoesNotWaitForManagerLock(t *testing.T) {
+	// Differs from the L1 time to live, so that the two cannot be confused.
+	const l2TTL = 2 * time.Hour
 	l2 := NewMockL2Cache()
 	cm, err := NewManager(Config{
 		L1Size: 1, L1TTL: time.Hour, CleanupInterval: time.Hour,
-		L2Cache: l2, L2TTL: time.Hour, WritePolicy: WriteBack,
+		L2Cache: l2, L2TTL: l2TTL, WritePolicy: WriteBack,
 	}, testLogger(t))
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, cm.Close()) })
@@ -216,6 +218,11 @@ func TestEviction_DoesNotWaitForManagerLock(t *testing.T) {
 
 	poll.Until(t, cleanupTestWait, func() bool { return l2.Len() == 1 },
 		"the evicted entry was never written back")
+	l2.mu.RLock()
+	defer l2.mu.RUnlock()
+	written := l2.data["first"]
+	require.NotNil(t, written, "another entry than the evicted one was written back")
+	assert.Equal(t, l2TTL, written.ttl, "the evicted entry has the wrong time to live in L2")
 }
 
 func TestCleanup_CloseEndsGoroutine(t *testing.T) {
