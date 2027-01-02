@@ -87,7 +87,7 @@ func populateTestData(t *testing.T, storage *MemoryStorage, tenantID string) {
 	// Create policies
 	for i := 0; i < 2; i++ {
 		policy := &Policy{
-			APIVersion: "iam/v1",
+			APIVersion: PolicyYAMLAPIVersion,
 			Kind:       "Policy",
 			Metadata: PolicyMetadata{
 				Name:        generateTestPolicyName(i),
@@ -1041,7 +1041,7 @@ func TestConvertToImportRequest(t *testing.T) {
 			},
 			Policies: []*Policy{
 				{
-					APIVersion: "iam/v1",
+					APIVersion: PolicyYAMLAPIVersion,
 					Kind:       "Policy",
 					Metadata: PolicyMetadata{
 						Name:        "policy-1",
@@ -1324,7 +1324,7 @@ func TestBatchManager_ExportAll_AllIncludes(t *testing.T) {
 	}
 
 	policy := &Policy{
-		APIVersion: "v1",
+		APIVersion: PolicyYAMLAPIVersion,
 		Kind:       "Policy",
 		Metadata:   PolicyMetadata{Name: "policy-1", Tenant: tenantID},
 		Spec:       PolicySpec{Rules: []Rule{{Name: "r1", Effect: EffectAllow, Actions: []string{"read"}, Resources: []string{"*"}}}},
@@ -1647,7 +1647,7 @@ func TestBatchProcessor_ProcessPolicies_WithRateLimit(t *testing.T) {
 		{
 			Name: "policy-1",
 			Policy: &Policy{
-				APIVersion: "v1",
+				APIVersion: PolicyYAMLAPIVersion,
 				Kind:       "Policy",
 				Metadata:   PolicyMetadata{Name: "policy-1", Tenant: tenantID},
 				Spec:       PolicySpec{Rules: []Rule{{Name: "r1", Effect: EffectAllow, Actions: []string{"read"}, Resources: []string{"*"}}}},

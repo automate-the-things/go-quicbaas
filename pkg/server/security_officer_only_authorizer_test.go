@@ -35,6 +35,14 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/securityofficer"
 )
 
+// allowAllAuthorizer stands in for an RBAC fallback that admits every
+// request, so a test sees whether the ABAC layer itself denies.
+type allowAllAuthorizer struct{}
+
+func (allowAllAuthorizer) Authorize(_ context.Context, _ *qrdbsdk.Identity, _, _ string) error {
+	return nil
+}
+
 // firstBootRoleStore holds the system tenant's roles as a standard-posture
 // first boot seeds them: qrdb's built-in roles and the Owner role, which
 // holds every registered permission. It resolves role identifiers to

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -2004,7 +2005,7 @@ func TestBatchProcessor_ImportPolicies_ContinueOnErrorBreak(t *testing.T) {
 		{
 			Name: "valid-policy",
 			Policy: &Policy{
-				APIVersion: "v1",
+				APIVersion: PolicyYAMLAPIVersion,
 				Kind:       "Policy",
 				Metadata:   PolicyMetadata{Name: "valid-policy", Tenant: tenantID},
 				Spec:       PolicySpec{Rules: []Rule{{Name: "r1", Effect: EffectAllow, Actions: []string{"read"}, Resources: []string{"*"}}}},
@@ -2023,6 +2024,51 @@ func TestBatchProcessor_ImportPolicies_ContinueOnErrorBreak(t *testing.T) {
 	// Should stop after first error
 	if saved.Progress.Failed != 1 {
 		t.Errorf("expected 1 failed (break on error), got %d", saved.Progress.Failed)
+	}
+}
+
+// An import that holds a policy under an earlier apiVersion is refused whole,
+// also with ContinueOnError: storing the rest could restore allow policies
+// without the deny policies beside them.
+func TestBatchProcessor_ImportPolicies_EarlierAPIVersionRefusesTheWholeImport(t *testing.T) {
+	const tenantID = "test-tenant"
+	item := func(name, apiVersion string, effect Effect) PolicyImportItem {
+		return PolicyImportItem{Policy: &Policy{
+			APIVersion: apiVersion,
+			Kind:       "Policy",
+			Metadata:   PolicyMetadata{Name: name, Tenant: tenantID},
+			Spec:       PolicySpec{Rules: []Rule{{Name: "r1", Effect: effect, Actions: []string{"read"}, Resources: []string{"*"}}}},
+		}}
+	}
+	ctx := context.Background()
+
+	for _, old := range []string{"iam.quicbaas.io/v1", "abac.quicbaas.io/v1", "iam/v1", "v1", ""} {
+		t.Run("refuses "+old, func(t *testing.T) {
+			storage := newMockBatchStorage()
+			tenantMgr := newMockTenantManager()
+			bp := NewIAMBatchProcessor(storage, tenantMgr)
+			items := []PolicyImportItem{
+				{Name: "inline", Rules: []Rule{{Name: "r1", Effect: EffectAllow, Actions: []string{"read"}, Resources: []string{"*"}}}},
+				item("allow-all", PolicyYAMLAPIVersion, EffectAllow),
+				item("deny-docs", old, EffectDeny),
+			}
+
+			op, err := bp.ImportPolicies(ctx, tenantID, items, BatchOptions{ContinueOnError: true})
+			if op != nil || !dberrors.Is(err, dberrors.ErrValidation) {
+				t.Fatalf("ImportPolicies() = %+v, %v; want no operation and a validation error", op, err)
+			}
+			for _, want := range []string{"item 2", "deny-docs"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %q, want it to name %q", err, want)
+				}
+			}
+			if old != "" && !strings.Contains(err.Error(), PolicyYAMLAPIVersion) {
+				t.Errorf("error = %q, want it to name %s", err, PolicyYAMLAPIVersion)
+			}
+			if _, err := tenantMgr.GetPolicy(ctx, tenantID, "allow-all"); err == nil {
+				t.Error("allow-all was stored by a refused import")
+			}
+		})
 	}
 }
 

@@ -26,7 +26,7 @@ import (
 // mcpServerPolicyWith is a server-format policy whose spec and extra
 // top-level fields are given as raw JSON.
 func mcpServerPolicyWith(name, spec, extra string) string {
-	return `{"apiVersion":"iam.quicbaas.io/v1","kind":"Policy",` +
+	return `{"apiVersion":"iam.quicbaas.automatethethings.com/v1","kind":"Policy",` +
 		`"metadata":{"name":"` + name + `","tenant":"t1"},"spec":` + spec + extra + `}`
 }
 

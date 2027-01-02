@@ -26,7 +26,7 @@ import (
 // mcpServerPolicyJSON is a server-format policy as the quicbaas_iam_policy
 // tools return it; loadError is appended verbatim when non-empty.
 func mcpServerPolicyJSON(name, loadError string) string {
-	policy := `{"apiVersion":"iam.quicbaas.io/v1","kind":"Policy",` +
+	policy := `{"apiVersion":"iam.quicbaas.automatethethings.com/v1","kind":"Policy",` +
 		`"metadata":{"name":"` + name + `","tenant":"t1"},"spec":{}`
 	if loadError != "" {
 		policy += `,"load_error":` + loadError

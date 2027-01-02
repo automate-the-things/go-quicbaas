@@ -19,7 +19,7 @@ func TestMapServerPolicyToSDK_Enabled(t *testing.T) {
 		{name: "explicit true", serverJSON: `{"metadata":{"name":"p1"},"spec":{"enabled":true}}`, want: true},
 		{name: "explicit false", serverJSON: `{"metadata":{"name":"p1"},"spec":{"enabled":false}}`, want: false},
 		{name: "absent enabled", serverJSON: `{"metadata":{"name":"p1"},"spec":{}}`, want: true},
-		{name: "absent spec", serverJSON: `{"apiVersion":"iam.quicbaas.io/v1","metadata":{"name":"p1"}}`, want: true},
+		{name: "absent spec", serverJSON: `{"apiVersion":"iam.quicbaas.automatethethings.com/v1","metadata":{"name":"p1"}}`, want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -62,7 +62,7 @@ func TestIAMHandlerPolicyEnabledThroughTransport(t *testing.T) {
 
 	t.Run("absent enabled defaults true", func(t *testing.T) {
 		rec := newIAMRecorder(t)
-		rec.respBody = `{"apiVersion":"iam.quicbaas.io/v1","metadata":{"name":"p1","tenant":"t1"},"spec":{}}`
+		rec.respBody = `{"apiVersion":"iam.quicbaas.automatethethings.com/v1","metadata":{"name":"p1","tenant":"t1"},"spec":{}}`
 		tr := newTestTransport(t, rec.server)
 		calls := []struct {
 			verb string
@@ -89,7 +89,7 @@ func TestIAMHandlerPolicyEnabledThroughTransport(t *testing.T) {
 
 	t.Run("explicit false on Get", func(t *testing.T) {
 		rec := newIAMRecorder(t)
-		rec.respBody = `{"apiVersion":"iam.quicbaas.io/v1","metadata":{"name":"p1","tenant":"t1"},"spec":{"enabled":false}}`
+		rec.respBody = `{"apiVersion":"iam.quicbaas.automatethethings.com/v1","metadata":{"name":"p1","tenant":"t1"},"spec":{"enabled":false}}`
 		tr := newTestTransport(t, rec.server)
 		result, err := tr.Request(ctx, iamPolicyServicePrefix, "Get", map[string]interface{}{"tenant_id": "t1", "policy_name": "p1"})
 		if err != nil {

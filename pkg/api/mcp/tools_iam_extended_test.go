@@ -147,11 +147,11 @@ func TestBuildPolicyFromSDKFormat_SpecOnlyYAML(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, policy)
 	assert.Equal(t, "read-docs", policy.Metadata.Name)
-	assert.Equal(t, "iam.quicbaas.io/v1", policy.APIVersion)
+	assert.Equal(t, "iam.quicbaas.automatethethings.com/v1", policy.APIVersion)
 }
 
 func TestBuildPolicyFromSDKFormat_FullPolicyYAML(t *testing.T) {
-	fullYAML := `apiVersion: iam.quicbaas.io/v1
+	fullYAML := `apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: original-name

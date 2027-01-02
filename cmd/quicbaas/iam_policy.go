@@ -72,7 +72,7 @@ func newIAMPolicyApplyCommand() *cobra.Command {
 The policy file must conform to the QuicBaaS policy schema.
 
 Example policy file (policy.yaml):
-  apiVersion: abac.quicbaas.io/v1
+  apiVersion: abac.quicbaas.automatethethings.com/v1
   kind: Policy
   metadata:
     name: order-access

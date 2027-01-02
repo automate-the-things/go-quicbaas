@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -88,8 +89,17 @@ func (bp *IAMBatchProcessor) ImportRoles(ctx context.Context, tenantID string, i
 	return op, nil
 }
 
-// ImportPolicies imports policies in batch.
+// ImportPolicies imports policies in batch. When an embedded policy carries an
+// apiVersion that is not a policy name, the whole import is refused and
+// nothing is stored: a partial restore could keep allow policies without the
+// deny policies beside them. A dry run or validation reports each such item.
 func (bp *IAMBatchProcessor) ImportPolicies(ctx context.Context, tenantID string, items []PolicyImportItem, opts BatchOptions) (*BatchOperation, error) {
+	if !opts.DryRun && !opts.ValidateOnly {
+		if err := checkPolicyImportAPIVersions(items); err != nil {
+			return nil, err
+		}
+	}
+
 	op := bp.createOperation(tenantID, BatchOperationTypePolicies, len(items), opts)
 
 	if err := bp.storage.SaveOperation(ctx, op); err != nil {
@@ -101,6 +111,21 @@ func (bp *IAMBatchProcessor) ImportPolicies(ctx context.Context, tenantID string
 	go bp.processPolicies(context.Background(), op, items, opts) // #nosec G118 -- the work must outlive the caller; a request-scoped context would cancel it.
 
 	return op, nil
+}
+
+// checkPolicyImportAPIVersions refuses items when an embedded policy carries
+// an apiVersion that is not a policy name, naming the first such item.
+func checkPolicyImportAPIVersions(items []PolicyImportItem) error {
+	for i, item := range items {
+		if item.Policy == nil {
+			continue
+		}
+		if err := checkPolicyAPIVersion(item.Policy.APIVersion); err != nil {
+			return NewIAMError(ErrPolicyInvalid, "iam.batch.importPolicies",
+				fmt.Sprintf("policy import refused, nothing was stored: item %d, policy %q", i, item.Policy.Metadata.Name), err)
+		}
+	}
+	return nil
 }
 
 // ImportFromJSON imports items from a JSON reader.
@@ -525,7 +550,7 @@ func (bp *IAMBatchProcessor) processPolicies(ctx context.Context, op *BatchOpera
 				policy = item.Policy
 			} else {
 				policy = &Policy{
-					APIVersion: "v1",
+					APIVersion: PolicyYAMLAPIVersion,
 					Kind:       "Policy",
 					Metadata: PolicyMetadata{
 						Name:        item.Name,

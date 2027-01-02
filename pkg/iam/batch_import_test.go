@@ -1089,7 +1089,7 @@ func TestImportPolicies(t *testing.T) {
 
 		// Create existing policy
 		existingPolicy := &Policy{
-			APIVersion: "iam/v1",
+			APIVersion: PolicyYAMLAPIVersion,
 			Kind:       "Policy",
 			Metadata: PolicyMetadata{
 				Name:        "policy1",
@@ -1176,7 +1176,7 @@ func TestImportPolicies(t *testing.T) {
 
 		// Create existing policy
 		existingPolicy := &Policy{
-			APIVersion: "iam/v1",
+			APIVersion: PolicyYAMLAPIVersion,
 			Kind:       "Policy",
 			Metadata: PolicyMetadata{
 				Name:   "policy1",
@@ -1613,7 +1613,7 @@ func TestImportPolicy(t *testing.T) {
 
 		// Create existing policy
 		existingPolicy := &Policy{
-			APIVersion: "iam/v1",
+			APIVersion: PolicyYAMLAPIVersion,
 			Kind:       "Policy",
 			Metadata: PolicyMetadata{
 				Name:   "test-policy",
@@ -1657,7 +1657,7 @@ func TestImportPolicy(t *testing.T) {
 
 		// Create existing policy
 		existingPolicy := &Policy{
-			APIVersion: "iam/v1",
+			APIVersion: PolicyYAMLAPIVersion,
 			Kind:       "Policy",
 			Metadata: PolicyMetadata{
 				Name:   "test-policy",
@@ -2169,7 +2169,7 @@ func TestBatchManager_ExportAll_WithAllOptions(t *testing.T) {
 	}
 
 	policy := &Policy{
-		APIVersion: "v1",
+		APIVersion: PolicyYAMLAPIVersion,
 		Kind:       "Policy",
 		Metadata:   PolicyMetadata{Name: "exp-policy-1", Tenant: tenantID},
 		Spec:       PolicySpec{Rules: []Rule{{Name: "r1", Effect: EffectAllow, Actions: []string{"read"}, Resources: []string{"*"}}}},
@@ -2214,7 +2214,7 @@ func TestPolicyEngine_CreatePolicy_DuplicateName(t *testing.T) {
 	}
 
 	policy := &Policy{
-		APIVersion: "v1",
+		APIVersion: PolicyYAMLAPIVersion,
 		Kind:       "Policy",
 		Metadata:   PolicyMetadata{Name: "dup-policy", Tenant: "dup-policy-tenant"},
 		Spec:       PolicySpec{Rules: []Rule{{Name: "r1", Effect: EffectAllow, Actions: []string{"read"}, Resources: []string{"*"}}}},

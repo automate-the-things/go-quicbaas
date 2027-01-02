@@ -303,7 +303,7 @@ func TestBackendStorage_PolicyCRUD(t *testing.T) {
 	storage := NewBackendStorage(kv)
 
 	policy := &Policy{
-		APIVersion: "quicbaas.io/v1",
+		APIVersion: "iam.quicbaas.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata: PolicyMetadata{
 			Name:        "test-policy",
@@ -494,7 +494,7 @@ func TestBackendStorage_DeleteTenantCascade(t *testing.T) {
 
 	// Create policy
 	policy := &Policy{
-		APIVersion: "v1",
+		APIVersion: PolicyYAMLAPIVersion,
 		Kind:       "Policy",
 		Metadata: PolicyMetadata{
 			Name:        "policy-1",
@@ -584,7 +584,7 @@ func TestBatchProcessor_ProcessPolicies_DryRunValidation(t *testing.T) {
 	items := []PolicyImportItem{
 		{
 			Policy: &Policy{
-				APIVersion: "v1",
+				APIVersion: PolicyYAMLAPIVersion,
 				Kind:       "Policy",
 				Metadata:   PolicyMetadata{Name: "dry-run-test", Tenant: tenantID},
 				Spec: PolicySpec{
@@ -621,7 +621,7 @@ func TestBatchProcessor_ProcessPolicies_ValidateOnlyMode(t *testing.T) {
 	items := []PolicyImportItem{
 		{
 			Policy: &Policy{
-				APIVersion: "v1",
+				APIVersion: PolicyYAMLAPIVersion,
 				Kind:       "Policy",
 				Metadata:   PolicyMetadata{Name: "validate-only-test", Tenant: tenantID},
 				Spec: PolicySpec{
@@ -2111,7 +2111,7 @@ func TestBackendStorage_ListPoliciesWithPagination(t *testing.T) {
 	// Create multiple policies
 	for i := 0; i < 5; i++ {
 		policy := &Policy{
-			APIVersion: "v1",
+			APIVersion: PolicyYAMLAPIVersion,
 			Kind:       "Policy",
 			Metadata:   PolicyMetadata{Name: "policy-" + string(rune('a'+i)), Tenant: tenantID},
 			Spec: PolicySpec{
@@ -2756,7 +2756,7 @@ func TestBackendStorage_PolicyOperations(t *testing.T) {
 	tenantID := "policy-ops-tenant"
 
 	policy := &Policy{
-		APIVersion: "v1",
+		APIVersion: PolicyYAMLAPIVersion,
 		Kind:       "Policy",
 		Metadata:   PolicyMetadata{Name: "test-policy-ops", Tenant: tenantID},
 		Spec: PolicySpec{
@@ -2785,7 +2785,7 @@ func TestBackendStorage_UpdatePolicy(t *testing.T) {
 	tenantID := "update-policy-tenant"
 
 	policy := &Policy{
-		APIVersion: "v1",
+		APIVersion: PolicyYAMLAPIVersion,
 		Kind:       "Policy",
 		Metadata:   PolicyMetadata{Name: "update-me", Tenant: tenantID},
 		Spec: PolicySpec{
@@ -2817,7 +2817,7 @@ func TestBackendStorage_DeletePolicy(t *testing.T) {
 	tenantID := "delete-policy-tenant"
 
 	policy := &Policy{
-		APIVersion: "v1",
+		APIVersion: PolicyYAMLAPIVersion,
 		Kind:       "Policy",
 		Metadata:   PolicyMetadata{Name: "delete-me", Tenant: tenantID},
 		Spec: PolicySpec{
@@ -2913,7 +2913,7 @@ func TestBackendStorage_CreatePolicy_AlreadyExists(t *testing.T) {
 	tenantID := "dup-policy-tenant"
 
 	policy := &Policy{
-		APIVersion: "v1",
+		APIVersion: PolicyYAMLAPIVersion,
 		Kind:       "Policy",
 		Metadata:   PolicyMetadata{Name: "dup-policy", Tenant: tenantID},
 		Spec: PolicySpec{
@@ -2940,7 +2940,7 @@ func TestBackendStorage_UpdatePolicy_NotFound(t *testing.T) {
 	storage := NewBackendStorage(kv)
 
 	policy := &Policy{
-		APIVersion: "v1",
+		APIVersion: PolicyYAMLAPIVersion,
 		Kind:       "Policy",
 		Metadata:   PolicyMetadata{Name: "non-existent-policy", Tenant: "tenant"},
 		Spec: PolicySpec{
@@ -2977,7 +2977,7 @@ func TestBackendStorage_ListPolicies_WithOffsetAndLimit(t *testing.T) {
 	// Create 10 policies
 	for i := 0; i < 10; i++ {
 		policy := &Policy{
-			APIVersion: "v1",
+			APIVersion: PolicyYAMLAPIVersion,
 			Kind:       "Policy",
 			Metadata:   PolicyMetadata{Name: fmt.Sprintf("policy-%02d", i), Tenant: tenantID},
 			Spec: PolicySpec{

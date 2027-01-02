@@ -13,7 +13,7 @@ import (
 
 // flaggedPolicyRecord is a stored record for policy p1 in tenant t1 with an
 // unknown rule key: the strict load flags it and never applies it.
-const flaggedPolicyRecord = `{"apiVersion":"iam.quicbaas.io/v1","kind":"Policy",` +
+const flaggedPolicyRecord = `{"apiVersion":"iam.quicbaas.automatethethings.com/v1","kind":"Policy",` +
 	`"metadata":{"name":"p1","tenant":"t1"},` +
 	`"spec":{"rules":[{"name":"allow-read","effect":"allow","actions":["read"],` +
 	`"resources":["/test/*"],"bogus":true}]}}`

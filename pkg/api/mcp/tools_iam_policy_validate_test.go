@@ -186,7 +186,7 @@ func TestExecuteIAMPolicyValidate_DocumentName(t *testing.T) {
 			"tenant_id": "t1",
 			"name":      "p1",
 			"policy": map[string]interface{}{
-				"apiVersion": "iam.quicbaas.io/v1",
+				"apiVersion": "iam.quicbaas.automatethethings.com/v1",
 				"kind":       "Policy",
 				"metadata":   map[string]interface{}{"name": tt.docName},
 				"spec": map[string]interface{}{

@@ -60,7 +60,7 @@ func TestBuildPolicyRequest_Basic(t *testing.T) {
 		},
 	}
 
-	rawYAML := []byte("apiVersion: abac.quicbaas.io/v1")
+	rawYAML := []byte("apiVersion: abac.quicbaas.automatethethings.com/v1")
 
 	req := buildPolicyRequest(policyData, "test-policy", rawYAML)
 
@@ -153,7 +153,7 @@ func TestBuildPolicyRequest_SpecYAMLOnly_NoRules(t *testing.T) {
 			},
 		},
 	}
-	rawYAML := []byte("apiVersion: abac.quicbaas.io/v1\nkind: Policy\nmetadata:\n  name: spec-only\n")
+	rawYAML := []byte("apiVersion: abac.quicbaas.automatethethings.com/v1\nkind: Policy\nmetadata:\n  name: spec-only\n")
 
 	req := buildPolicyRequest(policyData, "spec-only", rawYAML)
 
@@ -211,7 +211,7 @@ func TestIAMPolicyApplyCommand_MissingMetadata(t *testing.T) {
 	require.NoError(t, err)
 	defer os.Remove(tmpFile.Name())
 
-	_, err = tmpFile.WriteString("apiVersion: v1\nkind: Policy\n")
+	_, err = tmpFile.WriteString("apiVersion: iam.quicbaas.automatethethings.com/v1\nkind: Policy\n")
 	require.NoError(t, err)
 	tmpFile.Close()
 
@@ -232,7 +232,7 @@ func TestIAMPolicyApplyCommand_MissingName(t *testing.T) {
 	require.NoError(t, err)
 	defer os.Remove(tmpFile.Name())
 
-	_, err = tmpFile.WriteString("apiVersion: v1\nmetadata:\n  tenant: test\n")
+	_, err = tmpFile.WriteString("apiVersion: iam.quicbaas.automatethethings.com/v1\nmetadata:\n  tenant: test\n")
 	require.NoError(t, err)
 	tmpFile.Close()
 
@@ -253,7 +253,7 @@ func TestIAMPolicyApplyCommand_MissingTenant(t *testing.T) {
 	require.NoError(t, err)
 	defer os.Remove(tmpFile.Name())
 
-	_, err = tmpFile.WriteString("apiVersion: v1\nmetadata:\n  name: test-policy\n")
+	_, err = tmpFile.WriteString("apiVersion: iam.quicbaas.automatethethings.com/v1\nmetadata:\n  name: test-policy\n")
 	require.NoError(t, err)
 	tmpFile.Close()
 
@@ -281,7 +281,7 @@ func TestIAMPolicyApplyCommand_FactoryConnError(t *testing.T) {
 	require.NoError(t, err)
 	defer os.Remove(tmpFile.Name())
 
-	_, err = tmpFile.WriteString(`apiVersion: v1
+	_, err = tmpFile.WriteString(`apiVersion: iam.quicbaas.automatethethings.com/v1
 metadata:
   name: test-policy
   tenant: test-tenant

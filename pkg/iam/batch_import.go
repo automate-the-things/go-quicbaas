@@ -681,7 +681,7 @@ func (bm *BatchManager) importPolicy(ctx context.Context, tenantID string, polic
 
 	// Convert PolicyImport to Policy
 	policy := &Policy{
-		APIVersion: "iam/v1",
+		APIVersion: PolicyYAMLAPIVersion,
 		Kind:       "Policy",
 		Metadata: PolicyMetadata{
 			Name:        policyImport.Name,

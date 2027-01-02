@@ -1372,7 +1372,7 @@ func (s *IAMServer) CreatePolicy(ctx context.Context, req *iampb.CreatePolicyReq
 			return nil, err
 		}
 		policy = &iam.Policy{
-			APIVersion: "v1",
+			APIVersion: iam.PolicyYAMLAPIVersion,
 			Kind:       "Policy",
 			Metadata: iam.PolicyMetadata{
 				Name:        req.Name,
@@ -1482,13 +1482,15 @@ func (s *IAMServer) UpdatePolicy(ctx context.Context, req *iampb.UpdatePolicyReq
 		if err := iam.CheckPolicyName(parsed, req.PolicyName); err != nil {
 			return nil, convertIAMError(err)
 		}
+		// The document supplies the header, as on REST, so an apiVersion
+		// that is not a policy name is refused.
+		policy.APIVersion = parsed.APIVersion
+		policy.Kind = parsed.Kind
 		policy.Spec = parsed.Spec
 		if existing.LoadError != nil {
-			// A flagged record's stored header did not decode, so the
+			// A flagged record's stored metadata did not decode, so the
 			// corrected document supplies it. The name, tenant and
 			// creation time stay those of the stored record.
-			policy.APIVersion = parsed.APIVersion
-			policy.Kind = parsed.Kind
 			policy.Metadata.Description = parsed.Metadata.Description
 			policy.Metadata.Labels = parsed.Metadata.Labels
 			policy.Metadata.Priority = parsed.Metadata.Priority

@@ -571,7 +571,7 @@ func TestConvertProtoToPolicy(t *testing.T) {
 				assert.Equal(t, "Allow read access", result.Metadata.Description)
 				assert.Equal(t, "prod", result.Metadata.Labels["env"])
 				assert.Equal(t, 100, result.Metadata.Priority)
-				assert.Equal(t, "iam.quicbaas.io/v1", result.APIVersion)
+				assert.Equal(t, "iam.quicbaas.automatethethings.com/v1", result.APIVersion)
 				assert.Equal(t, "Policy", result.Kind)
 			},
 		},
@@ -615,7 +615,7 @@ func TestConvertPolicyToProto(t *testing.T) {
 		{
 			name: "full_policy",
 			input: &iam.Policy{
-				APIVersion: "iam.quicbaas.io/v1",
+				APIVersion: "iam.quicbaas.automatethethings.com/v1",
 				Kind:       "Policy",
 				Metadata: iam.PolicyMetadata{
 					Name:        "AllowRead",

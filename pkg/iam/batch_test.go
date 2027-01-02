@@ -790,7 +790,7 @@ func TestBatchExportResultConvertToImportRequest(t *testing.T) {
 			},
 			Policies: []*Policy{
 				{
-					APIVersion: "iam/v1",
+					APIVersion: PolicyYAMLAPIVersion,
 					Kind:       "Policy",
 					Metadata: PolicyMetadata{
 						Name:        "policy1",
@@ -1423,7 +1423,7 @@ func TestPolicyImportItem_Validate(t *testing.T) {
 			name: "valid with policy object",
 			item: &PolicyImportItem{
 				Policy: &Policy{
-					APIVersion: "v1",
+					APIVersion: PolicyYAMLAPIVersion,
 					Kind:       "Policy",
 				},
 			},

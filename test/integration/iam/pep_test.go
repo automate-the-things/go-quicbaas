@@ -47,7 +47,7 @@ func TestPEPSingleCheck(t *testing.T) {
 
 	// Create a simple policy
 	policy := map[string]interface{}{
-		"apiVersion": "abac.quicbaas.io/v1",
+		"apiVersion": "abac.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]interface{}{
 			"name":   "pep-test-policy",
@@ -111,7 +111,7 @@ func TestPEPCheck_TenantCallerGrantedBySystemPolicy_NamesWithheld(t *testing.T) 
 	policyName := fmt.Sprintf("attribution-visibility-%d", time.Now().UnixNano())
 	resourcePrefix := policyName + "/"
 	policy := map[string]interface{}{
-		"apiVersion": "abac.quicbaas.io/v1",
+		"apiVersion": "abac.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]interface{}{
 			"name":   policyName,
@@ -186,7 +186,7 @@ func TestPEPBatchCheck(t *testing.T) {
 
 	// Create policy
 	policy := map[string]interface{}{
-		"apiVersion": "abac.quicbaas.io/v1",
+		"apiVersion": "abac.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]interface{}{
 			"name":   "batch-test-policy",
@@ -280,7 +280,7 @@ func TestPEPCaching(t *testing.T) {
 
 	// Create policy
 	policy := map[string]interface{}{
-		"apiVersion": "abac.quicbaas.io/v1",
+		"apiVersion": "abac.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]interface{}{
 			"name":   "cache-test-policy",
@@ -350,7 +350,7 @@ func TestPEPPolicySync(t *testing.T) {
 
 	// Create initial policy (deny)
 	policy := map[string]interface{}{
-		"apiVersion": "abac.quicbaas.io/v1",
+		"apiVersion": "abac.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]interface{}{
 			"name":   "sync-test-policy",
@@ -391,7 +391,7 @@ func TestPEPPolicySync(t *testing.T) {
 
 	// Update policy to allow
 	updateReq := map[string]interface{}{
-		"apiVersion": "abac.quicbaas.io/v1",
+		"apiVersion": "abac.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]interface{}{
 			"name":   "sync-test-policy",
@@ -447,7 +447,7 @@ func TestPEPPerformance(t *testing.T) {
 
 	// Create policy
 	policy := map[string]interface{}{
-		"apiVersion": "abac.quicbaas.io/v1",
+		"apiVersion": "abac.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]interface{}{
 			"name":   "perf-test-policy",
@@ -522,7 +522,7 @@ func TestPEPConcurrency(t *testing.T) {
 
 	// Create policy
 	policy := map[string]interface{}{
-		"apiVersion": "abac.quicbaas.io/v1",
+		"apiVersion": "abac.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]interface{}{
 			"name":   "concurrency-test-policy",
@@ -631,7 +631,7 @@ func TestPEPMultiTenantPolicyIsolation(t *testing.T) {
 
 	// Create a policy in tenant1 that allows read on data/**
 	policy1 := map[string]interface{}{
-		"apiVersion": "abac.quicbaas.io/v1",
+		"apiVersion": "abac.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]interface{}{
 			"name":   "tenant1-allow-policy",
@@ -657,7 +657,7 @@ func TestPEPMultiTenantPolicyIsolation(t *testing.T) {
 
 	// Create a policy in tenant2 that DENIES read on data/**
 	policy2 := map[string]interface{}{
-		"apiVersion": "abac.quicbaas.io/v1",
+		"apiVersion": "abac.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]interface{}{
 			"name":   "tenant2-deny-policy",
@@ -760,7 +760,7 @@ func TestPEPFailover(t *testing.T) {
 
 	// Create policy
 	policy := map[string]interface{}{
-		"apiVersion": "abac.quicbaas.io/v1",
+		"apiVersion": "abac.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]interface{}{
 			"name":   "failover-test-policy",
@@ -825,7 +825,7 @@ func TestPEPPolicyPriorityEvaluation(t *testing.T) {
 
 	// Create a low-priority allow policy
 	lowPriorityPolicy := map[string]interface{}{
-		"apiVersion": "abac.quicbaas.io/v1",
+		"apiVersion": "abac.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]interface{}{
 			"name":     "low-priority-allow",
@@ -849,7 +849,7 @@ func TestPEPPolicyPriorityEvaluation(t *testing.T) {
 
 	// Create a high-priority deny policy for specific resource
 	highPriorityPolicy := map[string]interface{}{
-		"apiVersion": "abac.quicbaas.io/v1",
+		"apiVersion": "abac.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]interface{}{
 			"name":     "high-priority-deny",
@@ -929,7 +929,7 @@ func TestPEPWildcardResourceMatching(t *testing.T) {
 
 	// Create policy with various wildcard patterns
 	policy := map[string]interface{}{
-		"apiVersion": "abac.quicbaas.io/v1",
+		"apiVersion": "abac.quicbaas.automatethethings.com/v1",
 		"kind":       "Policy",
 		"metadata": map[string]interface{}{
 			"name":   "wildcard-test-policy",

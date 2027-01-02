@@ -1,3 +1,18 @@
+//go:build !integration
+
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
 package server
 
 import (
@@ -9,6 +24,7 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
@@ -17,7 +33,7 @@ import (
 // encoding of an iam.Policy put straight into the store, never through the
 // strict YAML parse.
 const storedPolicyJSON = `{
-  "apiVersion": "iam.quicbaas.io/v1",
+  "apiVersion": "iam.quicbaas.automatethethings.com/v1",
   "kind": "Policy",
   "metadata": {"name": "stored-eng", "tenant": "t-stored", "created": "2026-01-02T03:04:05Z"},
   "spec": {
@@ -60,7 +76,7 @@ func TestStoredPolicy_LoadsAndEvaluates(t *testing.T) {
 	// this literal does, so any difference is the load path's doing. go-qrdb
 	// resolves custom subject attributes only under subject.attributes.<key>.
 	literal := &iam.Policy{
-		APIVersion: "iam.quicbaas.io/v1",
+		APIVersion: "iam.quicbaas.automatethethings.com/v1",
 		Kind:       "Policy",
 		Metadata:   iam.PolicyMetadata{Name: "stored-eng", Tenant: "t-stored"},
 		Spec: iam.PolicySpec{
@@ -206,14 +222,6 @@ func TestStoredPolicy_UndecodableRecordGetsFlaggedEntry(t *testing.T) {
 	}
 }
 
-// allowAllAuthorizer stands in for an RBAC fallback that admits every
-// request, so a test sees whether the ABAC layer itself denies.
-type allowAllAuthorizer struct{}
-
-func (allowAllAuthorizer) Authorize(_ context.Context, _ *qrdbsdk.Identity, _, _ string) error {
-	return nil
-}
-
 // TestStoredPolicy_FlaggedRecordDeniesItsTenant pins that a stored record
 // that does not decode is never skipped: its rules are unknown and may have
 // been denies, so every request in its tenant is denied, even next to an
@@ -288,6 +296,52 @@ func TestStoredPolicy_FlaggedRecordDeniesItsTenant(t *testing.T) {
 	}
 	if err := authorize("t-a"); err != nil {
 		t.Fatalf("Authorize(t-a) after delete = %v; want allow", err)
+	}
+}
+
+// TestStoredPolicy_EarlierAPIVersionStillDenies pins the upgrade: a deny
+// policy stored under any earlier apiVersion loads, syncs into the node's ABAC
+// decorator and denies, over a platform-wide allow for the same request.
+func TestStoredPolicy_EarlierAPIVersionStillDenies(t *testing.T) {
+	const tenant = "acme"
+	for _, stored := range []string{
+		"iam.quicbaas.io/v1", "abac.quicbaas.io/v1", "quicbaas.io/v1", "iam/v1", "v1", "other/v1",
+	} {
+		t.Run(stored, func(t *testing.T) {
+			ctx := context.Background()
+			kv := qrdbsdk.NewMemoryKVStore()
+			storage := iam.NewBackendStorage(kv)
+			grant := abacTestPolicy("grant-alice", qrdbsdk.SystemTenantID, "alice", "**", iam.EffectAllow)
+			if err := storage.CreatePolicy(ctx, qrdbsdk.SystemTenantID, grant); err != nil {
+				t.Fatalf("CreatePolicy() error = %v", err)
+			}
+			deny := abacTestPolicy("deny-orders", tenant, "alice", "kv/orders", iam.EffectDeny)
+			deny.APIVersion = stored
+			record, err := json.Marshal(deny)
+			if err != nil {
+				t.Fatalf("Marshal() error = %v", err)
+			}
+			if err := kv.Put(ctx, iam.KeyPrefixTenant+tenant+iam.KeyPrefixPolicy+"deny-orders", record); err != nil {
+				t.Fatalf("Put() error = %v", err)
+			}
+
+			s, node := newABACTestServer(t, true)
+			tenants := &abacTestTenants{tenants: []*iam.Tenant{{ID: tenant}}}
+			if err := newQRDBABACSync(s, tenants, storage).Sync(ctx); err != nil {
+				t.Fatalf("Sync() error = %v", err)
+			}
+
+			authorize := func(resource string) error {
+				identity := &qrdbtransport.Identity{Subject: "alice", TenantID: tenant}
+				return node.Client().RBAC().Authorize(qrdbsdk.ContextWithTenant(ctx, tenant), identity, resource, "read")
+			}
+			if err := authorize("kv/invoices"); err != nil {
+				t.Fatalf("Authorize(kv/invoices) = %v; want the platform-wide allow", err)
+			}
+			if err := authorize("kv/orders"); err == nil || !strings.Contains(err.Error(), "deny-orders") {
+				t.Fatalf("Authorize(kv/orders) = %v; want a deny by deny-orders", err)
+			}
+		})
 	}
 }
 

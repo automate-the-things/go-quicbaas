@@ -1150,7 +1150,7 @@ func handleIAMPolicyCreate(ctx context.Context, svc service.QuicBaaS, req interf
 		}
 	} else {
 		policy = &iam.Policy{
-			APIVersion: "v1",
+			APIVersion: iam.PolicyYAMLAPIVersion,
 			Kind:       "Policy",
 			Metadata:   meta,
 			Spec:       iam.PolicySpec{Rules: iamRulesFromSDK(sdkReq.Rules)},

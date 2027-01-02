@@ -2111,7 +2111,7 @@ func TestCLIPolicyApply(t *testing.T) {
 
 	t.Run("apply-policy", func(t *testing.T) {
 		// Create a policy YAML file
-		policyYAML := fmt.Sprintf(`apiVersion: iam.quicbaas.io/v1
+		policyYAML := fmt.Sprintf(`apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: test-policy-%d
@@ -2150,7 +2150,7 @@ func TestCLIPolicyGet(t *testing.T) {
 
 	// Apply a policy first
 	policyName := fmt.Sprintf("get-policy-%d", time.Now().UnixNano())
-	policyYAML := fmt.Sprintf(`apiVersion: iam.quicbaas.io/v1
+	policyYAML := fmt.Sprintf(`apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: %s
@@ -2211,7 +2211,7 @@ func TestCLIPolicyDelete(t *testing.T) {
 
 	// Apply a policy to delete
 	policyName := fmt.Sprintf("delete-policy-%d", time.Now().UnixNano())
-	policyYAML := fmt.Sprintf(`apiVersion: iam.quicbaas.io/v1
+	policyYAML := fmt.Sprintf(`apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: %s
@@ -2254,7 +2254,7 @@ func TestCLIPolicyValidate(t *testing.T) {
 	cli := newIAMCLITenantSessionContextFor(t, tenantID, proto.name, proto.address)
 
 	t.Run("validate-valid-policy", func(t *testing.T) {
-		policyYAML := fmt.Sprintf(`apiVersion: iam.quicbaas.io/v1
+		policyYAML := fmt.Sprintf(`apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: valid-policy
@@ -2752,7 +2752,7 @@ func TestCLIE2ETenantUserWorkflow(t *testing.T) {
 	// Step 5: Apply a policy
 	policyName := fmt.Sprintf("e2e-policy-%d", time.Now().UnixNano())
 	t.Run("e2e-apply-policy", func(t *testing.T) {
-		policyYAML := fmt.Sprintf(`apiVersion: iam.quicbaas.io/v1
+		policyYAML := fmt.Sprintf(`apiVersion: iam.quicbaas.automatethethings.com/v1
 kind: Policy
 metadata:
   name: %s
