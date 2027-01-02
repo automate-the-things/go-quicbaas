@@ -6154,7 +6154,22 @@ func (s *agentServiceImpl) FleetNodeHeartbeat(ctx context.Context, tenantID, age
 // A request naming a task binds the task to the job before the job runs
 // (startTaskBoundJob, job_bind.go), because a job acts for its task only while
 // the task names it.
+//
+// The tenant the job is for is checked against the caller before either path is
+// chosen, so neither reads or claims anything of another tenant. A request with
+// no tenant at all is left to the refusals of the two paths.
 func (s *agentServiceImpl) StartJob(ctx context.Context, req *StartJobRequest) (*StartJobResponse, error) {
+	if req != nil {
+		tenantID := req.TenantID
+		if tenantID == "" {
+			tenantID = TenantFromContext(ctx)
+		}
+		if tenantID != "" {
+			if err := authorizeCallerTarget(ctx, "orchestration.StartJob", tenantID); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if req != nil && req.TaskID != "" {
 		return s.startTaskBoundJob(ctx, req)
 	}
