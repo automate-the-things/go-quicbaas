@@ -287,6 +287,37 @@ func TestGiteaRepoFiles_ListsADirectory(t *testing.T) {
 	}
 }
 
+func TestGiteaRepoFiles_CarryTheObjectID(t *testing.T) {
+	backend, fixture := newGiteaFixture(t)
+	const contents = "GET /api/v1/repos/jeremyhahn/go-quicbaas/contents/"
+	fixture.respondJSON(contents+"docs", http.StatusOK, []map[string]string{
+		{"name": "a.md", "path": "docs/a.md", "type": "file", "sha": "b10b"},
+		{"name": "adr", "path": "docs/adr", "type": "dir", "sha": "73ee"},
+	})
+	fixture.respondJSON(contents+"README.md", http.StatusOK,
+		map[string]string{"name": "README.md", "path": "README.md", "type": "file", "sha": "f11e"})
+
+	files, err := backend.RepoFiles(context.Background(), testRepo, "main", "docs")
+	if err != nil {
+		t.Fatalf("RepoFiles: %v", err)
+	}
+	want := []ForgeFile{
+		{Path: "docs/a.md", Name: "a.md", ID: "b10b"},
+		{Path: "docs/adr", Name: "adr", IsDir: true, ID: "73ee"},
+	}
+	if !reflect.DeepEqual(files, want) {
+		t.Errorf("files = %+v, want %+v", files, want)
+	}
+
+	single, err := backend.RepoFiles(context.Background(), testRepo, "main", "README.md")
+	if err != nil {
+		t.Fatalf("RepoFiles of a file: %v", err)
+	}
+	if len(single) != 1 || single[0].ID != "f11e" {
+		t.Errorf("files = %+v, want README.md with ID f11e", single)
+	}
+}
+
 // TestGiteaRepoFiles_AnAbsentDirectoryIsTheDesiredState is the case the whole
 // check exists for. A repository that has no .github/workflows at all has
 // reached the goal, and must not be the one the check errors on.

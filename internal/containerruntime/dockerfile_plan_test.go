@@ -440,7 +440,7 @@ func TestPlanDockerfile_WorkerImage(t *testing.T) {
 		}
 	}
 	require.Len(t, stageCopies, 3)
-	require.Len(t, heredocCopies, 3)
+	require.Len(t, heredocCopies, 10)
 
 	// gitleaks, built from source in the toolchain stage, is copied alone
 	// to /usr/local/bin, root-owned and executable.
@@ -460,13 +460,27 @@ func TestPlanDockerfile_WorkerImage(t *testing.T) {
 
 	var devcache *buildStep
 	for i := range heredocCopies {
-		if heredocCopies[i].Chmod == "0755" {
+		if heredocCopies[i].Dest == "/usr/local/bin/devcache-env" {
 			devcache = &heredocCopies[i]
 		}
 	}
 	require.NotNil(t, devcache)
-	assert.Equal(t, "/usr/local/bin/devcache-env", devcache.Dest)
+	assert.Equal(t, "0755", devcache.Chmod)
 	assert.Contains(t, devcache.Content, "$", "a quoted delimiter keeps the body unexpanded")
+
+	var hookFiles []string
+	for _, step := range heredocCopies {
+		name, isHook := strings.CutPrefix(step.Dest, softwarefactoryworker.HooksDir+"/")
+		if !isHook {
+			continue
+		}
+		hookFiles = append(hookFiles, name)
+		assert.Equal(t, "0555", step.Chmod, step.Dest)
+		assert.Equal(t, "root:root", step.Chown, step.Dest)
+		assert.Contains(t, step.Content, "$", "a quoted delimiter keeps the body unexpanded")
+	}
+	assert.ElementsMatch(t, []string{"common.sh", "protected-paths.sh", "credentials.sh", "format-lint.sh",
+		"tests-locked.sh", "pre-commit"}, hookFiles)
 
 	// ${GOPATH}/bin/ expands to an absolute path and keeps its trailing "/".
 	assert.Equal(t, "/home/agent/go/bin/", stageCopies[2].Dest)
