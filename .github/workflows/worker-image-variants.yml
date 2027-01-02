@@ -61,9 +61,10 @@ jobs:
             repo="${BASH_REMATCH[1]}"; digest="${BASH_REMATCH[3]}"
             [ "$repo" = "$base" ] || { echo "::error::the digest artifact of run ${RUN_ID} names ${repo}, not ${base}"; exit 1; }
           fi
-          current="$(docker buildx imagetools inspect "${base}:current" --format '{{json .Manifest}}' | jq -r .digest)"
-          [[ "$current" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::${base}:current names no digest (got '${current}')"; exit 1; }
-          digest="${digest:-$current}"
+          if [ -z "$digest" ]; then
+            # Only here: a first worker-image run may leave the base without a `current`.
+            digest="$(docker buildx imagetools inspect "${base}:current" --format '{{json .Manifest}}' | jq -r .digest)"
+          fi
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no base digest (got '${digest}')"; exit 1; }
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "base ${base}@${digest}"
