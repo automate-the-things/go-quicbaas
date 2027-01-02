@@ -595,8 +595,8 @@ func (s *parameterStoreService) SetParameters(ctx context.Context, req *interfac
 		Timestamp: time.Now(),
 	}
 	if err != nil && batch.stored == 0 {
-		// Nothing was stored: the batch failed as a whole.
-		return resp, err
+		// No parameter is known to be stored: the batch failed as a whole.
+		return resp, &batchSetError{reason: batch.reason, cause: err}
 	}
 	// Every parameter was stored, or some were before one failed: each
 	// result says what became of its path.
@@ -617,6 +617,41 @@ type batchSetSummary struct {
 	// stored and storedBytes count the stored parameters and their values;
 	// encrypted counts the stored ones whose own metadata says encrypted.
 	stored, storedBytes, encrypted int
+	// reason is the text of the first result that reports a failure or an
+	// unconfirmed write, empty if every parameter was stored.
+	reason string
+}
+
+// batchSetError is the error of a batch set that stored nothing for certain.
+// Its text is the one the results carry, which is safe to show to the caller.
+// The cause stays reachable for errors.Is and for the status of the answer.
+type batchSetError struct {
+	reason string
+	cause  error
+}
+
+func (e *batchSetError) Error() string { return e.reason }
+
+func (e *batchSetError) Unwrap() error { return e.cause }
+
+// As gives a caller that looks for the coded error the code of the cause with
+// the safe text, so that no layer above answers the text of the store.
+func (e *batchSetError) As(target any) bool {
+	out, ok := target.(**qberrors.QBError)
+	if !ok {
+		return false
+	}
+	var coded *qberrors.QBError
+	if !stderrors.As(e.cause, &coded) {
+		return false
+	}
+	*out = &qberrors.QBError{
+		Code:  coded.Code,
+		Op:    "service.parameterstore.SetParameters",
+		Err:   stderrors.New(e.reason),
+		Retry: coded.Retry,
+	}
+	return true
 }
 
 // batchSetResults builds the result of each parameter of a batch set from the
@@ -630,7 +665,6 @@ func (s *parameterStoreService) batchSetResults(
 	batchErr error,
 ) batchSetSummary {
 	batch := batchSetSummary{results: make([]*interfaces.SetParameterResult, len(params))}
-	failureReported := false
 	for i, p := range params {
 		status := interfaces.StoreBatchStored
 		var cause error
@@ -654,23 +688,27 @@ func (s *parameterStoreService) batchSetResults(
 				cause = batchErr
 			}
 			result.Error = s.batchSetFailureReason(cause, p.Path, entries[i].Path)
-			failureReported = true
+			if batch.reason == "" {
+				batch.reason = result.Error
+			}
 		case interfaces.StoreBatchUnconfirmed:
 			s.logBatchSetFailure(cause, p.Path, "write of a batch set parameter was not confirmed")
 			result.Error = batchSetUnconfirmed
-			failureReported = true
+			if batch.reason == "" {
+				batch.reason = result.Error
+			}
 		default:
 			result.Error = batchSetNotTried
 		}
 		batch.results[i] = result
 	}
-	if batchErr != nil && !failureReported {
+	if batchErr != nil && batch.reason == "" {
 		// The manager named no failed parameter: give its reason to every
 		// parameter that was not stored.
-		reason := s.batchSetFailureReason(batchErr, "", "")
+		batch.reason = s.batchSetFailureReason(batchErr, "", "")
 		for _, result := range batch.results {
 			if !result.Success {
-				result.Error = reason
+				result.Error = batch.reason
 			}
 		}
 	}
@@ -681,9 +719,10 @@ func (s *parameterStoreService) batchSetResults(
 // parameter the caller named path and the store scopedPath. An error that
 // describes the request keeps its message, with the caller's path in place of
 // the tenant-scoped one. Any other error describes the server: the result
-// carries the stable sentence a single set answers on the wire, and the cause
-// goes to the log.
+// carries the stable sentence a single set answers on the wire. The full cause
+// goes to the log in both cases.
 func (s *parameterStoreService) batchSetFailureReason(err error, path, scopedPath string) string {
+	s.logBatchSetFailure(err, path, "parameter of a batch set was not stored")
 	var qbErr *qberrors.QBError
 	if stderrors.As(err, &qbErr) && qberrors.DescribesRequest(qbErr.Code) {
 		msg := qbErr.Code.String()
@@ -695,7 +734,6 @@ func (s *parameterStoreService) batchSetFailureReason(err error, path, scopedPat
 		}
 		return msg
 	}
-	s.logBatchSetFailure(err, path, "parameter of a batch set was not stored")
 	return qberrors.ServerFailureMessage
 }
 
