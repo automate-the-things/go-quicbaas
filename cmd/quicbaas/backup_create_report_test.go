@@ -242,7 +242,7 @@ func TestBackupCommands_SendNoStorageSetting(t *testing.T) {
 
 	assert.Contains(t, run("list", "--limit", "5"), backupNotReported)
 	run("status")
-	assert.Equal(t, []*BackupListRequest{{Limit: 5}, {Limit: 10}}, listed)
+	assert.Equal(t, []*BackupListRequest{{Limit: 5}, {Limit: backupStatusPageSize}}, listed)
 
 	assert.NotContains(t, run("delete", "bk-1", "--yes"), "/var/lib/quicbaas")
 	assert.Equal(t, &BackupDeleteRequest{BackupID: "bk-1"}, deleted)

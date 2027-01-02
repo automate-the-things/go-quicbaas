@@ -116,6 +116,21 @@ containers labelled with those owners once at startup, through its own engine:
 only the same docker or podman, as the same user, reaches them. Each value is
 matched exactly, and a sweep that fails is logged rather than failing startup.
 
+**Units that start before the store.** Three settings in `node:` name the
+node's static set, the signed package of units in the node's own image that
+the node starts before it can reach the store:
+
+| Setting | Value |
+|---|---|
+| `static_units.path` | The absolute path of the package, a directory in the OCI image layout |
+| `static_units.id` | The plugin id of the set made for this node's role |
+| `static_units.trust` | The publisher's public key in PEM, or the two keys of a hybrid pair, one after the other. A private key is refused |
+
+Set all three or none; a missing or unusable one is refused
+(`StaticUnitsConfigError`, naming the setting). This build does not start
+static units yet: `fleet serve` refuses a configured set at start-up
+(`ErrStaticUnitsNotServed`), so leave the three settings out for now.
+
 **Backends are selected one by one.** `backends` (and `fleet serve
 --backends`) names each backend the node serves: `claude`, `codex`,
 `opencode`, `openvino`, `ollama-agent`, `vllm`, `ollama`. `acp` is the group
@@ -146,6 +161,34 @@ spec is an error, not a silently ignored setting.
 line. `--spec node.yaml --max-concurrent-jobs 2` deploys the spec with a
 capacity of 2; a flag left at its default never overrides the spec. The
 same rule applies to `fleet serve --config`.
+
+## Declaring a node
+
+A tenant's API client declares the fleet nodes that may exist (SPEC row
+`fleet-node-enrolment`). Declaring is the first step of that row. It is served
+over REST, QUIC, MCP and the embedded transport. The CLI
+(`quicbaas fleet declared-node`, [cli.md](cli.md#fleet-declared-node)) uses it
+over the first three. gRPC and the Unix socket do not serve it yet. A machine
+cannot join by its declaration yet: joining comes with go-xkms's ACME, and
+until then a node enrolls as described above.
+
+| Request | Permission | Answer |
+|---|---|---|
+| `POST /api/v1/fleet/declared-nodes` with `{"name": "<label>", "dns_names": [...]}` | `orchestrator:agent_register` | `201` with the declaration: `id`, `tenant_id`, `name`, `dns_names`, `created_at` |
+| `GET /api/v1/fleet/declared-nodes` | `orchestrator:status` | `declarations`, sorted by name; with `?name=<label>` the one of that name, or `404` |
+| `GET /api/v1/fleet/declared-nodes/{id}` | `orchestrator:status` | the declaration |
+| `DELETE /api/v1/fleet/declared-nodes/{id}` | `orchestrator:agent_remove` | `204`; the names are free again |
+
+Of go-qrdb's built-in roles, `admin` and `operator` may declare and delete a
+node; `user` and `auditor` may only read the declarations.
+
+`name` is a lower-case DNS label. It and up to 16 `dns_names` are reserved
+together in the tenant when the node is declared: a name another declaration
+holds is `409`, and nothing of the refused request is kept. No field can be
+changed; delete the declaration and declare the node again. The new one gets a
+new `id`, and an `id` is never reused. A tenant can declare 2048 nodes. A
+declaration holds no credential, and deleting it does not revoke a node's
+certificate.
 
 ## The address the control plane dials
 
@@ -319,6 +362,12 @@ its next heartbeat re-publishes it from its certificate, or, failing that,
 the daemon enrolls again. You do not re-run the deploy for that. See
 [architecture.md](architecture.md#liveness-heartbeat-and-recovery).
 
+A restart of the node daemon ends the agent processes it ran. A persistent
+session keeps its ID and its transcript, and the next prompt resumes it on the
+same node. A session that is not persistent is closed with the reason
+`node_restart`. See
+[Sessions on a fleet node](../orchestration/engineering.md#sessions-on-a-fleet-node).
+
 To keep a node registered but stop it receiving work, disable it:
 `POST /api/v1/fleet/{nodeID}/disable?tenant_id=<tenant>` (and `/enable`).
 Disabling also revokes the node's OAuth2 client and certificate pin. There is
@@ -332,7 +381,7 @@ no CLI verb for it; see [api.md](api.md#rest).
 | Deploy times out waiting online | The node's daemon did not enroll or its runtime port is not reachable from the CLI host. Read the daemon log (`journalctl --user -u quicbaas-agent`), and check `node_bind` is a fixed numeric port. |
 | Daemon log: `waiting to enroll` | The control plane is unreachable (refused, DNS, timeout, 502/503/504). The daemon retries forever with capped backoff; fix the route or the `server` address. |
 | Daemon exits 1 at start-up | A terminal enrollment failure: a rejected certificate (`invalid_client`), a `tenant_mismatch`, an untrusted server certificate, or bad config. The unit lands in `failed` after five starts in five minutes. |
-| Daemon log: `tls: no application protocol` | The node is dialing the REST port for events. Delete `credentials.json` in its work directory and restart it, so it enrolls again and receives the gRPC ingest address. |
+| Daemon log: `tls: no application protocol` | The node is dialing the REST port for events. Delete the `credentials/` directory in its work directory and restart it, so it enrolls again and receives the gRPC ingest address. |
 | `fleet list` is empty after deploy | The node enrolled but failed its first heartbeat. Check its clock against the server's; more than 5 minutes of skew breaks JWT validation. |
 | Enrollment returns 403 `tenant_mismatch` | The spec `tenant` and the certificate's tenant differ. Re-deploy so the identity is minted for the right tenant. |
 | Node does not come back after a reboot or logout | Lingering is off, so the `--user` unit stopped with the session. `sudo loginctl enable-linger <user>`, then `fleet start`. |

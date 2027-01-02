@@ -2886,15 +2886,20 @@ func (x *SpawnSessionResponse) GetFailovers() []*AgentAttempt {
 
 // PromptSession
 type PromptSessionRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Backend       string                 `protobuf:"bytes,1,opt,name=backend,proto3" json:"backend,omitempty"`
-	SessionId     string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	ProjectId     string                 `protobuf:"bytes,3,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
-	Prompt        string                 `protobuf:"bytes,4,opt,name=prompt,proto3" json:"prompt,omitempty"`
-	Model         string                 `protobuf:"bytes,5,opt,name=model,proto3" json:"model,omitempty"`
-	SystemPrompt  string                 `protobuf:"bytes,6,opt,name=system_prompt,json=systemPrompt,proto3" json:"system_prompt,omitempty"`
-	UseRag        bool                   `protobuf:"varint,7,opt,name=use_rag,json=useRag,proto3" json:"use_rag,omitempty"`
-	TenantId      string                 `protobuf:"bytes,8,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	Backend      string                 `protobuf:"bytes,1,opt,name=backend,proto3" json:"backend,omitempty"`
+	SessionId    string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	ProjectId    string                 `protobuf:"bytes,3,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	Prompt       string                 `protobuf:"bytes,4,opt,name=prompt,proto3" json:"prompt,omitempty"`
+	Model        string                 `protobuf:"bytes,5,opt,name=model,proto3" json:"model,omitempty"`
+	SystemPrompt string                 `protobuf:"bytes,6,opt,name=system_prompt,json=systemPrompt,proto3" json:"system_prompt,omitempty"`
+	UseRag       bool                   `protobuf:"varint,7,opt,name=use_rag,json=useRag,proto3" json:"use_rag,omitempty"`
+	TenantId     string                 `protobuf:"bytes,8,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	// log_end is the sequence of the last event in the session's log when the
+	// control plane sent this prompt to a fleet node. The node numbers the
+	// events of the session after it. It is ignored in a prompt sent to the
+	// control plane; 0 means it is not known.
+	LogEnd        uint64 `protobuf:"varint,9,opt,name=log_end,json=logEnd,proto3" json:"log_end,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2983,6 +2988,13 @@ func (x *PromptSessionRequest) GetTenantId() string {
 		return x.TenantId
 	}
 	return ""
+}
+
+func (x *PromptSessionRequest) GetLogEnd() uint64 {
+	if x != nil {
+		return x.LogEnd
+	}
+	return 0
 }
 
 // PromptSessionResponse carries one of two shapes, told apart by `status`.
@@ -15104,7 +15116,7 @@ const file_api_proto_orchestrator_proto_rawDesc = "" +
 	" \x01(\tR\rreservationId\x12-\n" +
 	"\x12account_generation\x18\v \x01(\x03R\x11accountGeneration\x12*\n" +
 	"\x11resolved_agent_id\x18\f \x01(\tR\x0fresolvedAgentId\x12>\n" +
-	"\tfailovers\x18\r \x03(\v2 .quicbaas.agents.v1.AgentAttemptR\tfailovers\"\xf7\x01\n" +
+	"\tfailovers\x18\r \x03(\v2 .quicbaas.agents.v1.AgentAttemptR\tfailovers\"\x90\x02\n" +
 	"\x14PromptSessionRequest\x12\x18\n" +
 	"\abackend\x18\x01 \x01(\tR\abackend\x12\x1d\n" +
 	"\n" +
@@ -15115,7 +15127,8 @@ const file_api_proto_orchestrator_proto_rawDesc = "" +
 	"\x05model\x18\x05 \x01(\tR\x05model\x12#\n" +
 	"\rsystem_prompt\x18\x06 \x01(\tR\fsystemPrompt\x12\x17\n" +
 	"\ause_rag\x18\a \x01(\bR\x06useRag\x12\x1b\n" +
-	"\ttenant_id\x18\b \x01(\tR\btenantId\"\xd5\x02\n" +
+	"\ttenant_id\x18\b \x01(\tR\btenantId\x12\x17\n" +
+	"\alog_end\x18\t \x01(\x04R\x06logEnd\"\xd5\x02\n" +
 	"\x15PromptSessionResponse\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12@\n" +

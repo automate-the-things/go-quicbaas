@@ -250,6 +250,11 @@ func (a *IAMServiceAdapter) UpdateTenant(ctx context.Context, tenant *iam.Tenant
 	return a.tenantManager.UpdateTenant(ctx, tenant.ID, opts)
 }
 
+// patchTenant implements tenantPatcher.
+func (a *IAMServiceAdapter) patchTenant(ctx context.Context, id string, opts iam.UpdateTenantOptions) (*iam.Tenant, error) {
+	return a.tenantManager.UpdateTenant(ctx, id, opts)
+}
+
 // DeleteTenant deletes a tenant.
 func (a *IAMServiceAdapter) DeleteTenant(ctx context.Context, id string) error {
 	return a.tenantManager.DeleteTenant(ctx, id)
@@ -641,6 +646,8 @@ func (a *IAMServiceAdapter) RegisterApp(ctx context.Context, app *iam.Applicatio
 		GrantTypes:              app.GrantTypes,
 		ResponseTypes:           app.ResponseTypes,
 		TokenEndpointAuthMethod: app.TokenEndpointAuthMethod,
+		JWKSURI:                 app.JWKSURI,
+		JWKS:                    app.JWKS,
 	}
 
 	return a.appManager.RegisterApp(ctx, app.TenantID, opts)
@@ -805,12 +812,14 @@ func (a *IAMServiceAdapter) TestPolicy(ctx context.Context, tenantID string, req
 // Delegated Administration Operations
 // =============================================================================
 
-// CreateAdminAssignment creates a new admin assignment.
+// CreateAdminAssignment creates a new admin assignment. The admin
+// assignment calls go through the AdminManager's caller-scoped methods, so the
+// caller's tenant is checked under the same lock as the write (#2745).
 func (a *IAMServiceAdapter) CreateAdminAssignment(ctx context.Context, opts iam.CreateAdminAssignmentOptions) (*iam.AdminAssignment, error) {
 	if a.adminManager == nil {
 		return nil, api.NewServiceNotConfiguredError("admin manager")
 	}
-	return a.adminManager.CreateAssignment(ctx, opts)
+	return a.adminManager.CreateAssignmentForCaller(ctx, opts)
 }
 
 // GetAdminAssignment retrieves an admin assignment by ID.
@@ -818,7 +827,7 @@ func (a *IAMServiceAdapter) GetAdminAssignment(ctx context.Context, id string) (
 	if a.adminManager == nil {
 		return nil, api.NewServiceNotConfiguredError("admin manager")
 	}
-	return a.adminManager.GetAssignment(ctx, id)
+	return a.adminManager.GetAssignmentForCaller(ctx, id)
 }
 
 // UpdateAdminAssignment updates an existing admin assignment.
@@ -826,7 +835,7 @@ func (a *IAMServiceAdapter) UpdateAdminAssignment(ctx context.Context, id string
 	if a.adminManager == nil {
 		return nil, api.NewServiceNotConfiguredError("admin manager")
 	}
-	return a.adminManager.UpdateAssignment(ctx, id, opts)
+	return a.adminManager.UpdateAssignmentForCaller(ctx, id, opts)
 }
 
 // DeleteAdminAssignment deletes an admin assignment.
@@ -834,7 +843,7 @@ func (a *IAMServiceAdapter) DeleteAdminAssignment(ctx context.Context, id string
 	if a.adminManager == nil {
 		return api.NewServiceNotConfiguredError("admin manager")
 	}
-	return a.adminManager.DeleteAssignment(ctx, id)
+	return a.adminManager.DeleteAssignmentForCaller(ctx, id)
 }
 
 // ListAdminAssignments lists admin assignments with filters.
@@ -866,6 +875,8 @@ func (a *IAMServiceAdapter) EndImpersonation(ctx context.Context, sessionID stri
 	if a.adminManager == nil {
 		return api.NewServiceNotConfiguredError("admin manager")
 	}
+	// EndImpersonation answers not-found for a session in another tenant,
+	// checked under the manager lock with the end itself (#2745).
 	return a.adminManager.EndImpersonation(ctx, sessionID)
 }
 

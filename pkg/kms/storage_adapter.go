@@ -80,24 +80,18 @@ func NewKVStoreStorageAdapterWithTenant(kvstore interfaces.KVStore, tenantID str
 // Single-tenant mode: "kms/keys/{key}".
 // Multi-tenant mode:  "kms/tenant/{tenantID}/keys/{key}".
 func (k *KVStoreStorageAdapter) buildKey(key string) string {
-	if k.tenantID == "" {
-		return KeyPrefix + key
-	}
-	return TenantKeyPrefix + k.tenantID + "/keys/" + key
+	return k.storagePrefix() + key
 }
 
 // buildListPrefix constructs the prefix for list operations.
 // Single-tenant mode: "kms/keys/{prefix}".
 // Multi-tenant mode:  "kms/tenant/{tenantID}/keys/{prefix}".
 func (k *KVStoreStorageAdapter) buildListPrefix(prefix string) string {
-	if k.tenantID == "" {
-		return KeyPrefix + prefix
-	}
-	return TenantKeyPrefix + k.tenantID + "/keys/" + prefix
+	return k.storagePrefix() + prefix
 }
 
 // storagePrefix returns the base storage prefix for this adapter.
-// Used internally for stripping prefixes from listed keys.
+// It builds the stored keys and is stripped from the listed ones.
 func (k *KVStoreStorageAdapter) storagePrefix() string {
 	if k.tenantID == "" {
 		return KeyPrefix

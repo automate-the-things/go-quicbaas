@@ -792,7 +792,7 @@ func accountErrorStatus(err error) int {
 	var spendConfig *orchestration.SpendAuthorityConfigError
 
 	switch {
-	case isPageInputError(err):
+	case orchestration.IsListParamError(err):
 		return http.StatusBadRequest
 	case errors.As(err, &notFound):
 		return http.StatusNotFound

@@ -235,7 +235,6 @@ func TestWaitForConditionHelper(t *testing.T) {
 		}
 
 		err := testutil.WaitForCondition(200*time.Millisecond, 50*time.Millisecond, condition)
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "condition not met")
+		assert.ErrorIs(t, err, testutil.ErrConditionTimeout)
 	})
 }
