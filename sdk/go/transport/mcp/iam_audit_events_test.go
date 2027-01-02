@@ -203,6 +203,7 @@ func TestAuditQueryFilters(t *testing.T) {
 		{"tenant_id", iam.AuditFilter{TenantID: auditTestTenant}, arguments{"tenant_id": auditTestTenant}},
 		{"actor_id", iam.AuditFilter{ActorID: "a&b=c"}, arguments{"actor_id": "a&b=c"}},
 		{"resource_id", iam.AuditFilter{ResourceID: "r1"}, arguments{"resource_id": "r1"}},
+		{"categories", iam.AuditFilter{Categories: []string{"security"}}, arguments{"category": "security"}},
 		{"outcome", iam.AuditFilter{Outcome: ptr(iam.AuditOutcomeSuccess)}, arguments{"outcome": "success"}},
 		{"outcome", iam.AuditFilter{Outcome: ptr(iam.AuditOutcomeDenied)}, arguments{"outcome": "denied"}},
 		{"start_time", iam.AuditFilter{StartTime: start}, arguments{"start_time": "2026-03-04T03:06:07.089Z"}},

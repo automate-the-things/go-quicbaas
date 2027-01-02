@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 )
 
 // fillGated fills slot b with a release whose container has a readiness
@@ -12,7 +14,7 @@ import (
 func fillGated(t *testing.T, f *fixture) {
 	t.Helper()
 	rel := &Release{Version: "v2", Kind: ReleaseService, Manifest: *gatedManifest()}
-	if err := f.plane.FillSlot(apiCtx(), 1, "b", rel); err != nil {
+	if err := f.plane.FillSlot(callertest.APIContext(), 1, "b", rel); err != nil {
 		t.Fatalf("fill slot b: %v", err)
 	}
 }
@@ -42,7 +44,7 @@ func TestSwitchSlot_RefusesASlotThatIsNotReady(t *testing.T) {
 	name := getWeb(t, f).Grants[GrantName]
 	fillGated(t, f)
 	f.ledger.reset()
-	wantErr(t, f.plane.SwitchSlot(apiCtx(), 1, "acme", "web", "b"), ErrTransition)
+	wantErr(t, f.plane.SwitchSlot(callertest.APIContext(), 1, "acme", "web", "b"), ErrTransition)
 	wantLedger(t, f, "")
 	if got := strings.Join(f.launcher.running(), ","); got != "web@,web@b" {
 		t.Fatalf("running %s: the refused switch halted an instance", got)
@@ -52,7 +54,7 @@ func TestSwitchSlot_RefusesASlotThatIsNotReady(t *testing.T) {
 		t.Fatalf("slot %q, state %s, name %q (was %q), slot b unready %q", got.Slot, got.State, got.Grants[GrantName], name, got.SlotUnready["b"])
 	}
 	// A wait whose context ends refuses too.
-	ctx, cancel := context.WithCancel(apiCtx())
+	ctx, cancel := context.WithCancel(callertest.APIContext())
 	cancel()
 	slotReadyTimeout = time.Minute
 	wantErr(t, f.plane.SwitchSlot(ctx, 1, "acme", "web", "b"), ErrTransition)
@@ -68,7 +70,7 @@ func TestSwitchSlot_WaitsForTheSlotToBeReady(t *testing.T) {
 	fillGated(t, f)
 	f.ledger.reset()
 	done := make(chan error, 1)
-	go func() { done <- f.plane.SwitchSlot(apiCtx(), 1, "acme", "web", "b") }()
+	go func() { done <- f.plane.SwitchSlot(callertest.APIContext(), 1, "acme", "web", "b") }()
 	setReady(t, f, "b", true, "")
 	if err := <-done; err != nil {
 		t.Fatal(err)
@@ -85,7 +87,7 @@ func TestSwitchSlot_WaitsForTheSlotToBeReady(t *testing.T) {
 	}
 	// The report of the deployed instance the first switch halted is
 	// refused.
-	wantErr(t, f.plane.SetReady(apiCtx(), "acme", "web", true, ""), ErrTransition)
+	wantErr(t, f.plane.SetReady(callertest.APIContext(), "acme", "web", true, ""), ErrTransition)
 }
 
 // TestPlane_AFilledSlotsReportOnlyRecords: a filled slot's instance with a
@@ -106,14 +108,14 @@ func TestPlane_AFilledSlotsReportOnlyRecords(t *testing.T) {
 		}
 	}
 	wantLedger(t, f, "")
-	if err := f.plane.DrainSlot(apiCtx(), 1, "acme", "web", "b"); err != nil {
+	if err := f.plane.DrainSlot(callertest.APIContext(), 1, "acme", "web", "b"); err != nil {
 		t.Fatal(err)
 	}
 	if got := getWeb(t, f).SlotUnready; got != nil {
 		t.Fatalf("a drained slot left %v", got)
 	}
 	// A slot that is not filled is refused.
-	wantErr(t, f.plane.SetReady(WithSlot(apiCtx(), "b"), "acme", "web", true, ""), ErrTransition)
+	wantErr(t, f.plane.SetReady(WithSlot(callertest.APIContext(), "b"), "acme", "web", true, ""), ErrTransition)
 }
 
 // TestPlane_RunningServicesListsFilledSlots: the node probes a filled slot's
