@@ -156,7 +156,7 @@ func TestServer_BuildQRDBRegisterOptions_EmptyWhenNoServices(t *testing.T) {
 	opts := srv.buildQRDBRegisterOptions()
 	// The barrier, user, user-auth-factor, backup, DEK and time-series lazy proxies
 	// are always registered; the conditional credential/ceremony options are absent.
-	assert.Len(t, opts, 6, "only the always-on barrier/user-surface/backup/dek/timeseries proxy options expected when ceremonyServices is nil")
+	assert.Len(t, opts, 6+len(srv.qrdbRAGRegisterOptions()), "only the always-on barrier/user-surface/backup/dek/timeseries proxy options expected when ceremonyServices is nil")
 }
 
 func TestServer_RegisterQRDBService_RegistersWithoutPanic(t *testing.T) {
@@ -185,14 +185,6 @@ func TestHealthChecker_GetOverallHealth_BothComponentsReportUnhealthy(t *testing
 	assert.Equal(t, HealthStatusUnhealthy, overall.Components["rest"].Status)
 	assert.NotZero(t, overall.Timestamp)
 }
-
-// =============================================================================
-// file_kv_store.go — error paths and directory-filtering branches
-// =============================================================================
-// TODO Phase F: PebbleKVStore was removed in Phase E (the dead embedded
-// transport path that used it has been deleted). Add Phase F integration tests
-// that assert the qrdb node's embedded engine handles on-disk persistence
-// correctly across restart cycles.
 
 // =============================================================================
 // lifecycle.go — issueTLSCertFromExternalCA pre-issued cert path

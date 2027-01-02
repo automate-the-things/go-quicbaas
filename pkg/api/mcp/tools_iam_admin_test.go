@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -79,6 +80,7 @@ func newAdminMockWithManager(t *testing.T) *adminMockQuicBaaS {
 	mgr, err := iam.NewAdminManager(iam.AdminManagerOptions{
 		AdminStorage:         iam.NewMemoryAdminStorage(),
 		ImpersonationStorage: iam.NewMemoryImpersonationStorage(),
+		AuditLogger:          iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000)),
 		TargetResolver:       mcpAllowAllTargetResolver{},
 	})
 	require.NoError(t, err)
@@ -89,6 +91,67 @@ func newAdminMockWithManager(t *testing.T) *adminMockQuicBaaS {
 // to test service unavailable scenarios.
 func newAdminMockWithoutManager() *adminMockQuicBaaS {
 	return &adminMockQuicBaaS{adminMgr: nil}
+}
+
+func requireMCPForbidden(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	assert.Equal(t, dberrors.ErrForbidden, dberrors.Code(err), "want ErrForbidden, got %v", err)
+}
+
+// A tenant-a caller cannot grant an assignment over tenant-b.
+func TestExecuteIAMAdminAssignmentCreate_CrossTenantRefused(t *testing.T) {
+	mock := newAdminMockWithManager(t)
+	reg := &ToolRegistry{service: mock, logger: newTestLogger(t)}
+
+	_, err := reg.executeIAMAdminAssignmentCreate(tenantctx.WithTenant(context.Background(), "tenant-a"), map[string]interface{}{
+		"user_id":    "50001",
+		"admin_role": string(iam.AdminRoleUserAdmin),
+		"tenant_ids": []interface{}{"tenant-b"},
+		"granted_by": "admin-user",
+	})
+	requireMCPForbidden(t, err)
+
+	stored, err := mock.adminMgr.ListAssignments(sysCtx(), iam.ListAdminAssignmentsOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, stored)
+}
+
+// A tenant-a caller cannot grant an unscoped (all-tenant) assignment.
+func TestExecuteIAMAdminAssignmentCreate_EmptyScopeRefused(t *testing.T) {
+	mock := newAdminMockWithManager(t)
+	reg := &ToolRegistry{service: mock, logger: newTestLogger(t)}
+
+	_, err := reg.executeIAMAdminAssignmentCreate(tenantctx.WithTenant(context.Background(), "tenant-a"), map[string]interface{}{
+		"user_id":    "50001",
+		"admin_role": string(iam.AdminRoleUserAdmin),
+		"granted_by": "admin-user",
+	})
+	requireMCPForbidden(t, err)
+}
+
+// A tenant-a caller cannot retarget a tenant-a assignment to tenant-b.
+func TestExecuteIAMAdminAssignmentUpdate_CrossTenantRefused(t *testing.T) {
+	mock := newAdminMockWithManager(t)
+	reg := &ToolRegistry{service: mock, logger: newTestLogger(t)}
+
+	seeded, err := mock.adminMgr.CreateAssignment(sysCtx(), iam.CreateAdminAssignmentOptions{
+		UserID:    50001,
+		AdminRole: iam.AdminRoleUserAdmin,
+		TenantIDs: []string{"tenant-a"},
+		GrantedBy: "seed",
+	})
+	require.NoError(t, err)
+
+	_, err = reg.executeIAMAdminAssignmentUpdate(tenantctx.WithTenant(context.Background(), "tenant-a"), map[string]interface{}{
+		"assignment_id": seeded.ID,
+		"tenant_ids":    []interface{}{"tenant-b"},
+	})
+	requireMCPForbidden(t, err)
+
+	after, err := mock.adminMgr.GetAssignment(sysCtx(), seeded.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"tenant-a"}, after.TenantIDs)
 }
 
 // =============================================================================
@@ -471,7 +534,7 @@ func TestExecuteIAMImpersonationStart_Success(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	result, err := reg.executeIAMImpersonationStart(mcpCtxWithActor(50100), map[string]interface{}{
+	result, err := reg.executeIAMImpersonationStart(tenantctx.WithSystem(mcpCtxWithActor(50100)), map[string]interface{}{
 		"target_user_id":   "10001",
 		"tenant_id":        "t1",
 		"reason":           "support investigation",
@@ -502,7 +565,7 @@ func TestExecuteIAMImpersonationStart_DefaultDuration(t *testing.T) {
 	require.NoError(t, err)
 
 	// Start without specifying duration (should default to 60 minutes)
-	result, err := reg.executeIAMImpersonationStart(mcpCtxWithActor(50100), map[string]interface{}{
+	result, err := reg.executeIAMImpersonationStart(tenantctx.WithSystem(mcpCtxWithActor(50100)), map[string]interface{}{
 		"target_user_id": "10001",
 		"tenant_id":      "t1",
 		"reason":         "testing",
@@ -535,7 +598,7 @@ func TestExecuteIAMImpersonationEnd_Success(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	startResult, err := reg.executeIAMImpersonationStart(mcpCtxWithActor(50100), map[string]interface{}{
+	startResult, err := reg.executeIAMImpersonationStart(tenantctx.WithSystem(mcpCtxWithActor(50100)), map[string]interface{}{
 		"target_user_id": "10001",
 		"tenant_id":      "t1",
 		"reason":         "testing",

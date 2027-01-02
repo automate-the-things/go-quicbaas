@@ -49,6 +49,37 @@ func (e *IAMContextError) Unwrap() error {
 	return e.Cause
 }
 
+// CertificateClientGrantError is returned when a client of a certificate
+// method (tls_client_auth, self_signed_tls_client_auth) is registered or
+// updated with a grant type other than client_credentials. Such a client has
+// no secret, and the token endpoint grants it client_credentials alone, so any
+// other grant would register a client that can never get a token.
+type CertificateClientGrantError struct {
+	Method    string
+	GrantType string
+}
+
+// Error implements the error interface.
+func (e *CertificateClientGrantError) Error() string {
+	return "a client of token endpoint auth method " + e.Method + " may use only the grant type " +
+		GrantTypeClientCredentials + ", not " + e.GrantType
+}
+
+// CertificateClientSecretMethodError is returned when a client's own update,
+// AppManager.UpdateAppByClient, would switch a client of a certificate method to a method that needs a client secret. Such a client
+// was never issued a secret it holds, so it would be locked out. Nothing was
+// written.
+type CertificateClientSecretMethodError struct {
+	From string
+	To   string
+}
+
+// Error implements the error interface.
+func (e *CertificateClientSecretMethodError) Error() string {
+	return "a client of token endpoint auth method " + e.From + " holds no client secret and may not switch itself to " +
+		e.To + "; an administrator can change the method and then rotate the secret"
+}
+
 // AppFieldNotStoredError is returned when an application update carries
 // fields that Application has no place for. The update is refused whole:
 // a field the service cannot apply is never silently dropped.
@@ -64,6 +95,102 @@ func (e *AppFieldNotStoredError) Error() string {
 // Unwrap returns ErrAppFieldNotStored so callers can match the coded sentinel.
 func (e *AppFieldNotStoredError) Unwrap() error {
 	return ErrAppFieldNotStored
+}
+
+// AppKeySetMethodError is returned when jwks or jwks_uri is sent for a client
+// whose token endpoint auth method is not self_signed_tls_client_auth. Such an
+// application does not store the field, so it is refused, never dropped.
+type AppKeySetMethodError struct {
+	Fields []string
+	Method string
+}
+
+// Error implements the error interface.
+func (e *AppKeySetMethodError) Error() string {
+	return strings.Join(e.Fields, ", ") + " is only for token_endpoint_auth_method " +
+		AuthMethodSelfSignedTLSClientAuth + ", not " + e.Method
+}
+
+// Unwrap returns the field refusal, which unwraps to ErrAppFieldNotStored.
+func (e *AppKeySetMethodError) Unwrap() error {
+	return &AppFieldNotStoredError{Fields: e.Fields}
+}
+
+// AppUpdateConflictError reports an application update that lost its
+// conditional write to another writer on every try. Nothing was written; the
+// caller may send the update again.
+type AppUpdateConflictError struct {
+	ClientID string
+	Tries    int
+}
+
+// Error implements the error interface.
+func (e *AppUpdateConflictError) Error() string {
+	return "application " + e.ClientID + " kept changing during the update (" +
+		strconv.Itoa(e.Tries) + " tries); nothing was written"
+}
+
+// Unwrap returns a conflict, so callers that map error codes answer 409.
+func (e *AppUpdateConflictError) Unwrap() error {
+	return &dberrors.QBError{Code: dberrors.ErrConflict, Op: "iam.app.update"}
+}
+
+// AppJWKSError says why a JWK Set holds no usable client certificates.
+type AppJWKSError struct {
+	Reason string
+	Cause  error
+}
+
+// Error implements the error interface.
+func (e *AppJWKSError) Error() string {
+	msg := "invalid jwks: " + e.Reason
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the coded sentinel and the cause.
+func (e *AppJWKSError) Unwrap() []error {
+	if e.Cause == nil {
+		return []error{ErrAppJWKSInvalid}
+	}
+	return []error{ErrAppJWKSInvalid, e.Cause}
+}
+
+// MTLSKeySetReadError says why a client's JWK Set could not be read from its
+// jwks_uri.
+type MTLSKeySetReadError struct {
+	Reason string
+	Cause  error
+}
+
+// Error implements the error interface.
+func (e *MTLSKeySetReadError) Error() string {
+	msg := "read jwks_uri: " + e.Reason
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the coded sentinel and the cause.
+func (e *MTLSKeySetReadError) Unwrap() []error {
+	if e.Cause == nil {
+		return []error{ErrMTLSKeySetUnavailable}
+	}
+	return []error{ErrMTLSKeySetUnavailable, e.Cause}
+}
+
+// MTLSKeySetTooLargeError says a client's JWK Set read from its jwks_uri is
+// longer than the limit. The set is refused, not cut.
+type MTLSKeySetTooLargeError struct {
+	Limit int64
+}
+
+// Error implements the error interface.
+func (e *MTLSKeySetTooLargeError) Error() string {
+	return "the answer is longer than " + strconv.FormatInt(e.Limit, 10) + " bytes"
 }
 
 // AppMetadataError marks an application register or update refused for its
@@ -84,9 +211,9 @@ func (e *AppMetadataError) Unwrap() error {
 	return e.Cause
 }
 
-// TenantFieldNotStoredError is returned when a tenant update sets a field
-// the tenant does not store yet: description, metadata or status (#1518).
-// The update is refused whole, so a caller is never told a dropped field
+// TenantFieldNotStoredError is returned when a tenant create or update sets a
+// field the tenant does not store yet: description, metadata or status (#1518).
+// The request is refused whole, so a caller is never told a dropped field
 // was stored.
 type TenantFieldNotStoredError struct {
 	Fields []string
@@ -102,7 +229,7 @@ func (e *TenantFieldNotStoredError) Unwrap() error {
 	return ErrTenantFieldNotStored
 }
 
-// CheckTenantFieldsStored refuses a tenant update that sets description,
+// CheckTenantFieldsStored refuses a tenant create or update that sets description,
 // metadata or status. It returns nil when none is set, and otherwise a
 // TenantFieldNotStoredError naming the set fields in that fixed order.
 func CheckTenantFieldsStored(hasDescription, hasMetadata, hasStatus bool) error {
@@ -641,6 +768,36 @@ var (
 		Err:  &IAMMessageError{Message: "impersonation target resolver not configured"},
 	}
 
+	// ErrAdminAuditLoggerRequired is returned when CreateAssignment or
+	// StartImpersonation is invoked on a manager with no AuditLogger: a
+	// grant is never stored without its audit record, so with no logger
+	// it is not stored at all (#3060, SPEC row audit-record-before-grant).
+	ErrAdminAuditLoggerRequired = &dberrors.QBError{
+		Code: dberrors.ErrInternal,
+		Op:   "iam.admin.audit",
+		Err:  &IAMMessageError{Message: "admin audit logger not configured"},
+	}
+
+	// ErrAdminGrantOutcomeUnconfirmed is returned when the store of an
+	// admin assignment (its update or delete too) or impersonation session failed and whether the
+	// grant was nevertheless persisted could not be confirmed. The trail
+	// keeps the grant's pending record, uncorrected: the outcome is
+	// indeterminate, and the record says no more than is known.
+	ErrAdminGrantOutcomeUnconfirmed = &dberrors.QBError{
+		Code: dberrors.ErrInternal,
+		Op:   "iam.admin.audit",
+		Err:  &IAMMessageError{Message: "grant store failed and its persisted state could not be confirmed"},
+	}
+
+	// ErrAdminGrantOutcomeUnrecorded is returned when a grant was stored or updated
+	// but the record of its confirmed outcome could not be written. The
+	// grant's pending record names it, so it is never unaudited.
+	ErrAdminGrantOutcomeUnrecorded = &dberrors.QBError{
+		Code: dberrors.ErrInternal,
+		Op:   "iam.admin.audit",
+		Err:  &IAMMessageError{Message: "grant stored but its outcome record could not be written"},
+	}
+
 	// ErrImpersonationSessionNotFound is returned when an impersonation session is not found.
 	ErrImpersonationSessionNotFound = &dberrors.QBError{
 		Code: dberrors.ErrNotFound,
@@ -741,11 +898,20 @@ var (
 		Err:  &IAMMessageError{Message: "deletion was cancelled"},
 	}
 
+	// ErrDeletionNotAuthorized is returned when the deletion worker finds a
+	// request without a stored authorization record, or with one that does
+	// not match the request. Nothing is erased.
+	ErrDeletionNotAuthorized = &dberrors.QBError{
+		Code: dberrors.ErrForbidden,
+		Op:   "iam.gdpr.deletion",
+		Err:  &IAMMessageError{Message: "deletion request has no stored authorization record"},
+	}
+
 	// ErrGracePeriodActive is returned when trying to process during grace period.
 	ErrGracePeriodActive = &dberrors.QBError{
 		Code: dberrors.ErrForbidden,
 		Op:   "iam.gdpr.deletion",
-		Err:  &IAMMessageError{Message: "grace period still active"},
+		Err:  &GracePeriodActiveError{},
 	}
 
 	// Invite / passwordless activation errors.
@@ -864,12 +1030,68 @@ var (
 		Err:  &IAMMessageError{Message: "certificate thumbprint must be a base64url SHA-256 digest"},
 	}
 
-	// ErrMTLSThumbprintRequired is returned when an update would leave a
-	// self_signed_tls_client_auth client without a pinned certificate.
+	// ErrMTLSThumbprintRequired is returned when a registration or an update
+	// would leave a self_signed_tls_client_auth client without a certificate:
+	// no jwks, no jwks_uri and no pinned thumbprint.
 	ErrMTLSThumbprintRequired = &dberrors.QBError{
 		Code: dberrors.ErrInvalidInput,
 		Op:   "iam.oauth2.mtls.self_signed",
-		Err:  &IAMMessageError{Message: "self_signed_tls_client_auth requires a pinned certificate thumbprint"},
+		Err:  &IAMMessageError{Message: "self_signed_tls_client_auth requires the client's certificates: send jwks or jwks_uri"},
+	}
+
+	// ErrMTLSPinWithKeySet is returned when an update pins a thumbprint on a
+	// client that has registered jwks or jwks_uri.
+	ErrMTLSPinWithKeySet = &dberrors.QBError{
+		Code: dberrors.ErrInvalidInput,
+		Op:   "iam.oauth2.mtls.self_signed",
+		Err:  &IAMMessageError{Message: "the client has registered jwks or jwks_uri: change its certificates there, not with mtls_cert_thumbprint"},
+	}
+
+	// ErrMTLSCertOutsideValidity is returned when the presented certificate is
+	// one of the client's but is not yet, or no longer, valid.
+	ErrMTLSCertOutsideValidity = &dberrors.QBError{
+		Code: dberrors.ErrUnauthorized,
+		Op:   "iam.oauth2.mtls.self_signed",
+		Err:  &IAMMessageError{Message: "certificate is outside its validity period"},
+	}
+
+	// ErrMTLSKeySetAddressRefused is returned when a client's jwks_uri leads to
+	// a reserved or internal address, which the server never connects to.
+	ErrMTLSKeySetAddressRefused = &dberrors.QBError{
+		Code: dberrors.ErrUnauthorized,
+		Op:   "iam.oauth2.mtls.jwks_uri",
+		Err:  &IAMMessageError{Message: "jwks_uri leads to a reserved address"},
+	}
+
+	// ErrMTLSKeySetUnavailable is the coded sentinel MTLSKeySetReadError
+	// unwraps to. It says nothing about the client's certificate.
+	ErrMTLSKeySetUnavailable = &dberrors.QBError{
+		Code: dberrors.ErrUnavailable,
+		Op:   "iam.oauth2.mtls.jwks_uri",
+		Err:  &IAMMessageError{Message: "the client's JWK Set could not be read from its jwks_uri"},
+	}
+
+	// ErrAppJWKSAndURI is returned when a client is given both jwks and
+	// jwks_uri, which RFC 7591 §2 forbids.
+	ErrAppJWKSAndURI = &dberrors.QBError{
+		Code: dberrors.ErrInvalidInput,
+		Op:   "iam.app.jwks",
+		Err:  &IAMMessageError{Message: "jwks and jwks_uri must not both be set"},
+	}
+
+	// ErrAppJWKSInvalid is the coded sentinel AppJWKSError unwraps to.
+	ErrAppJWKSInvalid = &dberrors.QBError{
+		Code: dberrors.ErrInvalidInput,
+		Op:   "iam.app.jwks",
+		Err:  &IAMMessageError{Message: "invalid jwks"},
+	}
+
+	// ErrAppJWKSURIInvalid is returned when a jwks_uri is not an address the
+	// server will read a JWK Set from.
+	ErrAppJWKSURIInvalid = &dberrors.QBError{
+		Code: dberrors.ErrInvalidInput,
+		Op:   "iam.app.jwks_uri",
+		Err:  &IAMMessageError{Message: "jwks_uri must be an https address with a host, and without user information or a fragment"},
 	}
 
 	// ErrAppFieldNotStored is the coded sentinel AppFieldNotStoredError unwraps to.
@@ -882,8 +1104,8 @@ var (
 	// ErrTenantFieldNotStored is the coded sentinel TenantFieldNotStoredError unwraps to.
 	ErrTenantFieldNotStored = &dberrors.QBError{
 		Code: dberrors.ErrInvalidInput,
-		Op:   "iam.tenant.update",
-		Err:  &IAMMessageError{Message: "tenant update carries a field the tenant does not store"},
+		Op:   "iam.tenant",
+		Err:  &IAMMessageError{Message: "tenant request carries a field the tenant does not store"},
 	}
 
 	// ErrInvalidTokenEndpointAuthMethod is returned when a token endpoint
@@ -1438,7 +1660,7 @@ func (e *OAuthError) Error() string {
 
 // AuthorizeDirectError is an authorization-endpoint error raised while the
 // client_id or redirect_uri is missing, unknown or unregistered. Per
-// draft-ietf-oauth-v2-1-16 §4.1.2.1 the server must not redirect the user
+// draft-ietf-oauth-v2-1-18 §4.1.2.1 the server must not redirect the user
 // agent to an unvalidated redirect URI, so the caller reports it directly.
 // Every other error from OIDCProvider.Authorize is raised after the client
 // and its redirect URI are validated and goes back to the client through
@@ -1454,6 +1676,27 @@ func newAuthorizeDirectError(code, description string) *AuthorizeDirectError {
 
 // Unwrap returns the underlying OAuth error.
 func (e *AuthorizeDirectError) Unwrap() error {
+	return e.OAuthError
+}
+
+// AuthorizeTenantMismatchError is returned by OIDCProvider.Authorize when the
+// authenticated end user is not in the client's tenant (#1922). The client
+// and redirect URI are already validated, so it carries access_denied and the
+// transport redirects it to the client (RFC 6749 §4.1.2.1). The description
+// names neither tenant.
+type AuthorizeTenantMismatchError struct {
+	*OAuthError
+}
+
+// newAuthorizeTenantMismatchError builds the access_denied refusal.
+func newAuthorizeTenantMismatchError() *AuthorizeTenantMismatchError {
+	return &AuthorizeTenantMismatchError{
+		OAuthError: NewOAuthError(ErrOAuthAccessDenied, "the end user is not in the client's tenant"),
+	}
+}
+
+// Unwrap returns the OAuth error, so errors.As reaches it.
+func (e *AuthorizeTenantMismatchError) Unwrap() error {
 	return e.OAuthError
 }
 
@@ -1551,7 +1794,10 @@ func (e *HRDNotFoundError) Error() string {
 }
 
 // HRDConflictError is returned when a domain/host is already registered to a
-// different tenant, or an unregister is attempted by a non-owner.
+// different tenant, or an unregister is attempted by a non-owner. On
+// registration, Owner is the holder the store confirmed with a guarded swap;
+// it is empty when the name stayed bound to another tenant but no read named
+// a holder the store confirmed.
 type HRDConflictError struct {
 	Owner string
 }
@@ -1559,6 +1805,20 @@ type HRDConflictError struct {
 // Error implements the error interface.
 func (e *HRDConflictError) Error() string {
 	return "home-realm directory: routing entry owned by another tenant"
+}
+
+// HRDRegistrationContendedError is returned when a domain/host registration
+// could not settle who owns the name: the guarded create found the name bound,
+// yet a later read found it unbound, because the binding kept changing
+// between the two. A name that stays bound to another tenant is an
+// *HRDConflictError instead.
+type HRDRegistrationContendedError struct {
+	Attempts int
+}
+
+// Error implements the error interface.
+func (e *HRDRegistrationContendedError) Error() string {
+	return "home-realm directory: registration contended: ownership unsettled after " + strconv.Itoa(e.Attempts) + " attempts"
 }
 
 // SyncInProgressError is returned when a sync is already in progress.

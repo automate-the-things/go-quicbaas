@@ -100,6 +100,8 @@ type (
 const (
 	AttestationEndorsementReferenceSigner = attestationclient.EndorsementReferenceSigner
 	AttestationEndorsementAKRoot          = attestationclient.EndorsementAKRoot
+	AttestationEndorsementImageSigner     = attestationclient.EndorsementImageSigner
+	AttestationEndorsementManifestSigner  = attestationclient.EndorsementManifestSigner
 	AttestationAppraisalPass              = attestationclient.AppraisalPass
 	AttestationAppraisalForged            = attestationclient.AppraisalForged
 	AttestationAppraisalAbsent            = attestationclient.AppraisalAbsent

@@ -362,6 +362,7 @@ func TestSchedulerGetJobHistoryEndToEnd(t *testing.T) {
 		assertArgs: func(t *testing.T, args map[string]interface{}) {
 			assertArg(t, args, "job_id", float64(42))
 			assertArg(t, args, "limit", float64(5))
+			assertArg(t, args, "cursor", "9")
 		},
 		result: map[string]interface{}{
 			"executions": []interface{}{map[string]interface{}{
@@ -369,30 +370,34 @@ func TestSchedulerGetJobHistoryEndToEnd(t *testing.T) {
 				"started_at": started.Format(time.RFC3339Nano),
 				"ended_at":   started.Add(time.Second).Format(time.RFC3339Nano),
 				"duration":   float64(time.Second), "output": "ok",
+				"result": base64.StdEncoding.EncodeToString([]byte{0x00, 0x01, 'o', 'k'}),
 			}},
-			"has_more": true,
+			"has_more": true, "next_cursor": "7",
 		},
 	})
 
-	history, err := client.GetJobHistory(context.Background(), 42, &scheduler.HistoryOptions{Limit: 5})
+	history, err := client.GetJobHistory(context.Background(), 42, &scheduler.HistoryOptions{Limit: 5, Cursor: "9"})
 	if err != nil {
 		t.Fatalf("GetJobHistory: %v", err)
 	}
-	if history.JobID != 42 || len(history.Executions) != 1 || !history.HasMore {
+	if history.JobID != 42 || len(history.Executions) != 1 || !history.HasMore || history.NextCursor != "7" {
 		t.Fatalf("GetJobHistory decoded %+v", history)
 	}
 	exec := history.Executions[0]
 	if exec.ExecutionID != 7 || exec.Status != scheduler.JobStatusCompleted || exec.Duration != time.Second ||
-		!exec.CompletedAt.Equal(started.Add(time.Second)) || string(exec.Result) != "ok" {
+		!exec.CompletedAt.Equal(started.Add(time.Second)) || exec.Message != "ok" || string(exec.Result) != "\x00\x01ok" {
 		t.Errorf("GetJobHistory execution decoded %+v", exec)
 	}
 }
 
 func TestSchedulerGetJobHistoryOmitsLimitWithoutOptions(t *testing.T) {
 	client := schedulerClientFor(t, mcpToolExpectation{
-		wantTool:   "quicbaas_scheduler_job_history",
-		assertArgs: func(t *testing.T, args map[string]interface{}) { assertNoArg(t, args, "limit") },
-		result:     map[string]interface{}{"executions": []interface{}{}},
+		wantTool: "quicbaas_scheduler_job_history",
+		assertArgs: func(t *testing.T, args map[string]interface{}) {
+			assertNoArg(t, args, "limit")
+			assertNoArg(t, args, "cursor")
+		},
+		result: map[string]interface{}{"executions": []interface{}{}},
 	})
 	if _, err := client.GetJobHistory(context.Background(), 42, nil); err != nil {
 		t.Fatalf("GetJobHistory: %v", err)

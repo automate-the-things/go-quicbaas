@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	iamcore "github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
@@ -535,6 +536,32 @@ func TestAuditEventType_String(t *testing.T) {
 	}
 }
 
+// TestAuditEventType_EveryRecordedTypeKeepsItsName: each event type the audit
+// service records parses to a type of its own and prints its own name.
+func TestAuditEventType_EveryRecordedTypeKeepsItsName(t *testing.T) {
+	for _, recorded := range []iamcore.AuditEventType{
+		iamcore.AuditEventAuthentication,
+		iamcore.AuditEventAuthorization,
+		iamcore.AuditEventUserManagement,
+		iamcore.AuditEventRoleManagement,
+		iamcore.AuditEventPolicyChange,
+		iamcore.AuditEventMFAEvent,
+		iamcore.AuditEventSessionEvent,
+		iamcore.AuditEventTenantEvent,
+		iamcore.AuditEventAppEvent,
+		iamcore.AuditEventKeyUse,
+	} {
+		t.Run(string(recorded), func(t *testing.T) {
+			if got := ParseAuditEventType(string(recorded)).String(); got != string(recorded) {
+				t.Errorf("ParseAuditEventType(%q) prints %q", recorded, got)
+			}
+			if !isAuditEventTypeName(string(recorded)) {
+				t.Errorf("%q is not read as the name of an event type", recorded)
+			}
+		})
+	}
+}
+
 func TestAuditOutcome_String(t *testing.T) {
 	tests := []struct {
 		outcome  AuditOutcome
@@ -544,6 +571,7 @@ func TestAuditOutcome_String(t *testing.T) {
 		{AuditOutcomeFailure, "failure"},
 		{AuditOutcomeDenied, "denied"},
 		{AuditOutcomeError, "error"},
+		{AuditOutcomePending, "pending"},
 		{AuditOutcome(99), "unknown"},
 	}
 

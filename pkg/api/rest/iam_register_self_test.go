@@ -582,7 +582,7 @@ func TestSelfRegConfig_ReadsFromServerConfig(t *testing.T) {
 }
 
 // --------------------------------------------------------------------------
-// Finish adopts only the account its own ceremony enrolled (#2927)
+// Registration completes only the account its own begin created
 // --------------------------------------------------------------------------
 
 // stubCredentialLister reports the given WebAuthn credential ids for any
@@ -717,6 +717,35 @@ func requireRefusedFinish(t *testing.T, w *httptest.ResponseRecorder) {
 	assert.NotContains(t, body, "refresh_token")
 }
 
+// selfRegBeginRaw posts a registration begin and returns the response
+// unchecked, for the cases begin refuses.
+func selfRegBeginRaw(t *testing.T, handler *IAMHandler, tenantName, email string) *httptest.ResponseRecorder {
+	t.Helper()
+	body, err := json.Marshal(SelfRegisterBeginRequest{
+		TenantName: tenantName, Email: email, DisplayName: "User",
+	})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register/begin", bytes.NewReader(body))
+	w := httptest.NewRecorder()
+	handler.RegisterSelfBegin(w, req)
+	return w
+}
+
+// requireRefusedBegin asserts a begin was refused with status and, when msg
+// is set, that error, and opened no session and minted no token.
+func requireRefusedBegin(t *testing.T, w *httptest.ResponseRecorder, status int, msg string) {
+	t.Helper()
+	require.Equal(t, status, w.Code, "begin body: %s", w.Body.String())
+	var body map[string]interface{}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	if msg != "" {
+		assert.Equal(t, msg, body["error"])
+	}
+	assert.NotContains(t, body, "session_id")
+	assert.NotContains(t, body, "access_token")
+	assert.NotContains(t, body, "refresh_token")
+}
+
 func storedRegistrant(t *testing.T, store *iam.IdentityStore) (*iam.User, []*iam.Role) {
 	t.Helper()
 	ctx := context.Background()
@@ -727,15 +756,15 @@ func storedRegistrant(t *testing.T, store *iam.IdentityStore) (*iam.User, []*iam
 	return u, roles
 }
 
-// (a) An account that already holds a role binding is not this ceremony's.
-func TestRegisterSelfFinish_RefusesAccountHoldingRoles(t *testing.T) {
+// (a) An account that already holds a role binding is not this ceremony's:
+// begin, which creates the registrant's account, refuses its email.
+func TestRegisterSelfBegin_RefusesAccountHoldingRoles(t *testing.T) {
 	handler, store := adoptionFixture(t, []string{"abc"}, nil, seedAccount(t, nil, true))
-	sessionID := selfRegBegin(t, handler, "Acme Inc", adoptionEmail)
 
-	w := selfRegFinish(t, handler, sessionID)
-	requireRefusedFinish(t, w)
+	w := selfRegBeginRaw(t, handler, "Acme Inc", adoptionEmail)
+	requireRefusedBegin(t, w, http.StatusConflict, "email already exists")
 
-	// The seeded bindings are all it holds: the finish granted nothing more.
+	// The seeded bindings are all it holds: the registration granted nothing more.
 	u, roles := storedRegistrant(t, store)
 	assert.Len(t, roles, 1, "no role granted")
 	assert.Equal(t, "Existing", u.Name, "account not adopted")
@@ -743,8 +772,9 @@ func TestRegisterSelfFinish_RefusesAccountHoldingRoles(t *testing.T) {
 }
 
 // (b) An account whose credentials are not exactly the one this ceremony
-// enrolled is not this ceremony's.
-func TestRegisterSelfFinish_RefusesAccountWithForeignCredential(t *testing.T) {
+// enrolled is not this ceremony's: begin refuses its email before any
+// ceremony runs, whatever credentials it holds.
+func TestRegisterSelfBegin_RefusesAccountWithForeignCredential(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		ids  []string
@@ -755,10 +785,9 @@ func TestRegisterSelfFinish_RefusesAccountWithForeignCredential(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			handler, store := adoptionFixture(t, tc.ids, nil, seedAccount(t, nil, false))
-			sessionID := selfRegBegin(t, handler, "Acme Inc", adoptionEmail)
 
-			w := selfRegFinish(t, handler, sessionID)
-			requireRefusedFinish(t, w)
+			w := selfRegBeginRaw(t, handler, "Acme Inc", adoptionEmail)
+			requireRefusedBegin(t, w, http.StatusConflict, "email already exists")
 
 			u, roles := storedRegistrant(t, store)
 			assert.Empty(t, roles, "no role granted")
@@ -768,41 +797,69 @@ func TestRegisterSelfFinish_RefusesAccountWithForeignCredential(t *testing.T) {
 }
 
 // (c) An account already marked self-registered belongs to an earlier
-// registration.
-func TestRegisterSelfFinish_RefusesAlreadySelfRegisteredAccount(t *testing.T) {
-	handler, store := adoptionFixture(t, []string{"abc"}, nil,
-		seedAccount(t, map[string]string{"self_registered": "true"}, false))
-	sessionID := selfRegBegin(t, handler, "Acme Inc", adoptionEmail)
+// registration and is not taken over: begin refuses its email, and a finish
+// replayed after a completed registration is refused.
+func TestRegisterSelfBegin_RefusesAlreadySelfRegisteredAccount(t *testing.T) {
+	t.Run("seeded account", func(t *testing.T) {
+		handler, store := adoptionFixture(t, []string{"abc"}, nil,
+			seedAccount(t, map[string]string{"self_registered": "true"}, false))
 
-	w := selfRegFinish(t, handler, sessionID)
-	requireRefusedFinish(t, w)
+		w := selfRegBeginRaw(t, handler, "Acme Inc", adoptionEmail)
+		requireRefusedBegin(t, w, http.StatusConflict, "email already exists")
 
-	u, roles := storedRegistrant(t, store)
-	assert.Empty(t, roles, "no role granted")
-	assert.Equal(t, "Existing", u.Name, "account not adopted")
+		u, roles := storedRegistrant(t, store)
+		assert.Empty(t, roles, "no role granted")
+		assert.Equal(t, "Existing", u.Name, "account not adopted")
+	})
+
+	// A registration that has finished cannot be finished again: the session
+	// is spent, so a replay takes over nothing and mints nothing.
+	t.Run("replayed finish", func(t *testing.T) {
+		handler, store := adoptionFixture(t, []string{"abc"}, nil, nil)
+		sessionID := selfRegBegin(t, handler, "Acme Inc", adoptionEmail)
+
+		w := selfRegFinish(t, handler, sessionID)
+		require.Equal(t, http.StatusOK, w.Code, "finish body: %s", w.Body.String())
+		before, rolesBefore := storedRegistrant(t, store)
+
+		w = selfRegFinish(t, handler, sessionID)
+		require.Equal(t, http.StatusBadRequest, w.Code, "replayed finish body: %s", w.Body.String())
+		var body map[string]interface{}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+		assert.Equal(t, ErrRegistrationSessionExpired, body["error"])
+		assert.NotContains(t, body, "access_token")
+		assert.NotContains(t, body, "refresh_token")
+
+		after, rolesAfter := storedRegistrant(t, store)
+		assert.Equal(t, before.ID, after.ID, "the account is unchanged")
+		assert.Len(t, rolesAfter, len(rolesBefore), "the replay granted nothing")
+	})
 }
 
-// (d) A finisher whose tenant create reports the tenant already exists did not
-// create the tenant and is refused before any account is touched.
-func TestRegisterSelfFinish_SecondFinisherRefused(t *testing.T) {
+// (d) A registrant whose tenant create reports the tenant already exists did
+// not create the tenant and is refused at begin, before any account is
+// touched.
+func TestRegisterSelfBegin_SecondFinisherRefused(t *testing.T) {
 	exists := &dberrors.QBError{
 		Code: dberrors.ErrAlreadyExists,
 		Op:   "iam.CreateTenant",
 		Err:  &iam.IAMMessageError{Message: "tenant already exists: " + adoptionTenant},
 	}
 	handler, store := adoptionFixture(t, []string{"abc"}, exists, nil)
-	sessionID := selfRegBegin(t, handler, "Acme Inc", adoptionEmail)
 
-	w := selfRegFinish(t, handler, sessionID)
-	requireRefusedFinish(t, w)
+	// Begin creates the tenant, so a second registrant for a tenant that
+	// already exists is refused there, before any account is touched.
+	w := selfRegBeginRaw(t, handler, "Acme Inc", adoptionEmail)
+	requireRefusedBegin(t, w, http.StatusConflict, "")
 
 	_, err := store.GetUserByEmail(context.Background(), adoptionTenant, adoptionEmail)
 	assert.Error(t, err, "no account adopted or created")
 }
 
-// (e) The ceremony's own fresh account is adopted and granted Admin.
+// (e) The account begin created for this ceremony is activated by finish and
+// holds Admin.
 func TestRegisterSelfFinish_AdoptsOwnCeremonyAccount(t *testing.T) {
-	handler, store := adoptionFixture(t, []string{"abc"}, nil, seedAccount(t, nil, false))
+	handler, store := adoptionFixture(t, []string{"abc"}, nil, nil)
 	sessionID := selfRegBegin(t, handler, "Acme Inc", adoptionEmail)
 
 	w := selfRegFinish(t, handler, sessionID)
@@ -815,4 +872,9 @@ func TestRegisterSelfFinish_AdoptsOwnCeremonyAccount(t *testing.T) {
 	assert.Equal(t, resp.UserID, u.ID)
 	assert.Equal(t, "true", u.Attributes["self_registered"])
 	require.NotEmpty(t, roles, "Admin granted")
+	names := make([]string, 0, len(roles))
+	for _, role := range roles {
+		names = append(names, role.Name)
+	}
+	assert.Contains(t, names, builtInRoleName("Admin"), "Admin granted")
 }

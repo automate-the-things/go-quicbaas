@@ -226,6 +226,10 @@ type SecretVersionMetadata struct {
 
 	// DeletedAt is when this version was destroyed (nil if not destroyed).
 	DeletedAt *time.Time
+
+	// Pruned marks the creation-time tombstone retention keeps: never a
+	// read or rollback target, so it is not listed publicly.
+	Pruned bool
 }
 
 // SecretsManager defines the interface for secret storage and retrieval.
@@ -344,9 +348,12 @@ type ParameterManager interface {
 	// Returns a map of path to value/metadata, and a map of failed paths to errors.
 	GetBatch(ctx context.Context, paths []string, withDecryption bool) (results map[string]*ParameterResult, errors map[string]error, err error)
 
-	// StoreBatch stores multiple parameters atomically.
-	// All succeed or all fail.
-	StoreBatch(ctx context.Context, params []*ParameterEntry, overwrite bool, opts *StoreOptions) error
+	// StoreBatch stores multiple parameters one after the other, in the order
+	// given. It is not atomic: it stops at the first failure, and the entries
+	// before it stay stored. The outcomes hold one entry per parameter, by
+	// position (a path may occur twice); the error is the first failure, nil
+	// when every parameter was stored.
+	StoreBatch(ctx context.Context, params []*ParameterEntry, overwrite bool, opts *StoreOptions) ([]StoreBatchOutcome, error)
 
 	// DeleteBatch removes multiple parameters.
 	// Returns a map of path to deletion success/error.
@@ -409,6 +416,30 @@ type ParameterResult struct {
 
 	// Metadata contains the parameter metadata.
 	Metadata *ParameterMetadata
+}
+
+// StoreBatchStatus is what became of one parameter of a StoreBatch call.
+type StoreBatchStatus int
+
+const (
+	// StoreBatchNotTried marks a parameter after the first failure: the batch
+	// stopped before it.
+	StoreBatchNotTried StoreBatchStatus = iota
+
+	// StoreBatchStored marks a parameter that was stored.
+	StoreBatchStored
+
+	// StoreBatchFailed marks the parameter whose store failed.
+	StoreBatchFailed
+)
+
+// StoreBatchOutcome is the outcome of one parameter of a StoreBatch call.
+type StoreBatchOutcome struct {
+	// Status says whether the parameter was stored, failed or not tried.
+	Status StoreBatchStatus
+
+	// Err is the failure, set only when Status is StoreBatchFailed.
+	Err error
 }
 
 // ParameterEntry represents a parameter to store in batch operations.

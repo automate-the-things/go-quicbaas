@@ -228,6 +228,19 @@ func (h *IAMHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// A create that names no role is refused before anything is written, as
+	// on every transport (#75). The shared field checks run first so a
+	// malformed request is still refused for what is malformed about it.
+	if err := iam.ValidateCreateUserOptions(tenantID, opts); err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+	if err := iam.RequireNamedRole(req.Roles); err != nil {
+		RespondIAMError(w, r, http.StatusBadRequest,
+			NewIAMAPIError(ErrBadRequest, err.Error()))
+		return
+	}
+
 	// The user, its invite and the rollback of a create that cannot complete
 	// all live in the service layer, shared with every other transport. The
 	// token is minted by go-qrdb and returned exactly once, here.

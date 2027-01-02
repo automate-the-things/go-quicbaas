@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -37,6 +38,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // refusingRegistrar answers every registration with a fixed error, standing in
@@ -106,10 +108,11 @@ func TestHandleAgentRegister_DisabledAgentIsRefused(t *testing.T) {
 	assert.Equal(t, "agent_disabled", resp["error"])
 }
 
-// TestHandleAgentRegister_OperationalRegistrarFailureStaysNonFatal pins the
-// other half: a registry that is merely broken must not cost the daemon its
-// credentials, because the heartbeat recovery path re-publishes it.
-func TestHandleAgentRegister_OperationalRegistrarFailureStaysNonFatal(t *testing.T) {
+// TestHandleAgentRegister_OperationalRegistrarFailureIsRetryable pins the
+// other half: a registry that is merely broken refuses the enrolment as
+// retryable (503), because a node whose key binding was not committed
+// would heartbeat as healthy while no work can be dispatched to it.
+func TestHandleAgentRegister_OperationalRegistrarFailureIsRetryable(t *testing.T) {
 	w := registerRequestWithRegistrar(t, &refusingRegistrar{
 		err: &orchestration.FleetRegistryError{
 			Sentinel: orchestration.ErrFleetRegistryRequired,
@@ -117,6 +120,116 @@ func TestHandleAgentRegister_OperationalRegistrarFailureStaysNonFatal(t *testing
 		},
 	}, "agent03")
 
+	// The registry record binds the node's certificate key; a refresh that
+	// did not commit must not answer 201, or the node caches an enrolment
+	// under a key no dispatch will accept. 503 is what the enroller retries.
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, "body=%s", w.Body.String())
+	require.Contains(t, w.Body.String(), "temporarily_unavailable")
+	require.NotEmpty(t, w.Header().Get("Retry-After"))
+	require.NotContains(t, w.Body.String(), "client_secret", "a refused enrolment must hand back no credentials")
+}
+
+// switchableRegistrar commits registrations until err is set, standing in for
+// a fleet registry that becomes unavailable between two enrolments.
+type switchableRegistrar struct {
+	mu  sync.Mutex
+	err error
+}
+
+// RegisterFleetNode implements iam.FleetRegistrar.
+func (r *switchableRegistrar) RegisterFleetNode(_ context.Context, _ *iam.FleetRegistrarRequest) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.err
+}
+
+func (r *switchableRegistrar) fail(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.err = err
+}
+
+// enrolWithCert drives one enrolment of cn presenting peer.
+func enrolWithCert(srv *Server, cn string, peer *x509.Certificate) *httptest.ResponseRecorder {
+	body := `{"tenant_id":"acme","bind_addr":"10.0.0.5:9091","hostname":"` + cn + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/fleet/enroll", strings.NewReader(body))
+	req.Host = "central.example:18080"
+	req.Header.Set("Content-Type", "application/json")
+	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{peer}}
+	w := httptest.NewRecorder()
+	srv.HandleFleetEnroll(w, req)
+	return w
+}
+
+// TestHandleAgentRegister_RefusedReEnrolmentKeepsTheWorkingCredentials pins
+// that a re-enrolment whose registry refresh does not commit leaves the node
+// with the credentials it enrolled with: the client secret still validates,
+// the mTLS application is still pinned to the enrolled certificate and the
+// certificate principal is still bound to the enrolled key.
+func TestHandleAgentRegister_RefusedReEnrolmentKeepsTheWorkingCredentials(t *testing.T) {
+	ctx := context.Background()
+	srv := newFleetEnrollTestServer(t, "https://ingest.example:19090")
+	registrar := &switchableRegistrar{}
+	srv.SetFleetRegistrar(registrar)
+	svc, ok := srv.service.(*agentRegisterTestService)
+	require.True(t, ok)
+
+	// Two real certificates with two keys: a template without DER or key bytes
+	// gives both the same thumbprints, and the pin assertions would hold even
+	// if the renewed certificate stayed pinned.
+	enrolled := agentOAuthSignedPeerCert(t, "acme", "agent05")
+	renewed := agentOAuthSignedPeerCert(t, "acme", "agent05")
+	require.NotEqual(t, iam.CertThumbprintS256(enrolled), iam.CertThumbprintS256(renewed))
+	require.NotEqual(t, qrdbsdk.ComputeSPKIThumbprint(enrolled), qrdbsdk.ComputeSPKIThumbprint(renewed))
+
+	w := enrolWithCert(srv, "agent05", enrolled)
+	require.Equal(t, http.StatusCreated, w.Code, "body=%s", w.Body.String())
+	var resp fleetEnrollResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.NotEmpty(t, resp.ClientSecret)
+	require.NotEmpty(t, resp.MTLSClientID)
+
+	tctx := tenantctx.WithTenant(ctx, "acme")
+	before, err := svc.identityStore.GetUserByUsername(tctx, "acme", "agent05")
+	require.NoError(t, err)
+	beforeJSON, err := json.Marshal(before)
+	require.NoError(t, err)
+
+	registrar.fail(&orchestration.FleetRegistryError{
+		Sentinel: orchestration.ErrFleetRegistryRequired,
+		Message:  "store is down",
+	})
+	w = enrolWithCert(srv, "agent05", renewed)
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, "body=%s", w.Body.String())
+
+	valid, err := svc.appManager.ValidateClientCredentials(ctx, resp.ClientID, resp.ClientSecret)
+	require.NoError(t, err)
+	assert.True(t, valid, "the secret the node enrolled with must still obtain a token")
+
+	mtlsApp, err := svc.appStorage.GetApp(ctx, resp.MTLSClientID)
+	require.NoError(t, err)
+	assert.Equal(t, iam.CertThumbprintS256(enrolled), mtlsApp.MTLSCertThumbprint,
+		"the mTLS application must stay pinned to the enrolled certificate")
+
+	// The principal is the complete record it was: the binding to the
+	// enrolled key with that certificate's expiry, its roles, methods and
+	// lifecycle.
+	after, err := svc.identityStore.GetUserByUsername(tctx, "acme", "agent05")
+	require.NoError(t, err)
+	// Storage stamps every write; the restored record is otherwise the same.
+	stamped := *after
+	stamped.Updated = before.Updated
+	afterJSON, err := json.Marshal(&stamped)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(beforeJSON), string(afterJSON), "the certificate principal must be restored whole")
+	require.Len(t, after.CertBindings, 1)
+	assert.Equal(t, qrdbsdk.ComputeSPKIThumbprint(enrolled), after.CertBindings[0].Thumbprint)
+	assert.True(t, enrolled.NotAfter.Equal(after.CertBindings[0].NotAfter),
+		"the binding keeps the enrolled certificate's expiry")
+
+	// And the node enrols again with the certificate it holds.
+	registrar.fail(nil)
+	w = enrolWithCert(srv, "agent05", enrolled)
 	require.Equal(t, http.StatusCreated, w.Code, "body=%s", w.Body.String())
 }
 
@@ -135,6 +248,12 @@ func TestAgentRegistrarRefusal(t *testing.T) {
 			err:        &orchestration.FleetNodePrincipalMismatchError{TenantID: "t", NodeID: "a"},
 			wantStatus: http.StatusConflict,
 			wantCode:   "agent_id_conflict",
+			wantRefuse: true,
+		},
+		"certificate name taken": {
+			err:        &orchestration.FleetNodeNameTakenError{TenantID: "t", NodeID: "a", Name: "n", Holder: orchestration.FleetNodeNameHolderControlPlane},
+			wantStatus: http.StatusConflict,
+			wantCode:   "agent_name_conflict",
 			wantRefuse: true,
 		},
 		"disabled agent": {

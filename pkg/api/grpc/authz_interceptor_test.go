@@ -111,14 +111,23 @@ func TestGRPCResourceAndAction_Mapped(t *testing.T) {
 		{"/quicbaas.project.v1.ProjectService/GetProjectByName", "project", "read"},
 		{"/quicbaas.ollama.v1.OllamaService/Embed", "ollama", "embed"},
 		{"/quicbaas.ollama.v1.OllamaService/GetModelInfo", "ollama", "model_info"},
+		// RAG takes rag:query, as on REST and MCP (#1611).
+		{"/quicbaas.rag.v1.RAGService/Query", "rag", "query"},
+		{"/quicbaas.rag.v1.RAGService/BuildContext", "rag", "query"},
 		// Embedding mirrors REST /api/v1/embedding and the MCP embedding tools.
 		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGenerate", "embedding", "embed"},
 		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingBatchGenerate", "embedding", "embed"},
-		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingClearCache", "admin", "capabilities"},
+		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingClearCache", "shared_state", "manage"},
 		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingListProviders", "embedding", "list_models"},
 		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGetProviderInfo", "embedding", "list_models"},
-		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingSetDefaultProvider", "admin", "capabilities"},
+		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingSetDefaultProvider", "shared_state", "manage"},
 		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGetCacheStats", "embedding", "list_models"},
+		// The process-wide cache: reads are admin:status, changes the
+		// cross-tenant shared_state:manage (#3156).
+		{"/quicbaas.v1.QuicBaaS/GetCacheStats", "admin", "status"},
+		{"/quicbaas.v1.QuicBaaS/GetCacheConfig", "admin", "status"},
+		{"/quicbaas.v1.QuicBaaS/ClearCache", "shared_state", "manage"},
+		{"/quicbaas.v1.QuicBaaS/UpdateCacheConfig", "shared_state", "manage"},
 		// Per-tenant barrier (quicbaas.tenant.v1.TenantBarrier).
 		{"/quicbaas.tenant.v1.TenantBarrier/Init", "tenant_barrier", "init"},
 		{"/quicbaas.tenant.v1.TenantBarrier/Unseal", "tenant_barrier", "unseal"},
@@ -136,10 +145,9 @@ func TestGRPCResourceAndAction_Mapped(t *testing.T) {
 
 func TestGRPCResourceAndAction_Unmapped(t *testing.T) {
 	// Surfaces with no qrdb permission family must be unmapped (default-deny).
-	// Agent runtime and RAG remain unregistered after Stage 0.5.
+	// Agent runtime remains unregistered after Stage 0.5.
 	for _, m := range []string{
 		"/quicbaas.fleet.v1.FleetRuntime/DoThing",
-		"/quicbaas.rag.v1.RAGService/Query",
 		"/quicbaas.unknown.v1.Mystery/DoThing",
 	} {
 		_, _, ok := grpcResourceAndAction(m)

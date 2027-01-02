@@ -24,6 +24,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // =============================================================================
@@ -181,7 +183,7 @@ func NewOpenVINOBackend(config OpenVINOBackendConfig) *OpenVINOBackend {
 		config.RequestTimeout = DefaultOpenVINORequestTimeout
 	}
 	if config.HTTPClient == nil {
-		config.HTTPClient = &http.Client{Timeout: config.RequestTimeout}
+		config.HTTPClient = sdktransport.NewTLS13Client(config.RequestTimeout)
 	}
 	return &OpenVINOBackend{
 		config:       config,

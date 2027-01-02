@@ -52,8 +52,8 @@ import (
 // per-(tenant, database) registry on each call, and fail closed while the
 // node is absent or sealed. go-qrdb keeps the service registry option
 // appended last, so the data proxy is the registry it uses and it also
-// serves time-series, through the same scoped holder as the time-series
-// registry buildQRDBRegisterOptions supplies.
+// serves time-series and vector, through the same scoped holder as the
+// time-series registry buildQRDBRegisterOptions supplies.
 //
 // It also registers go-qrdb's qrdb.v1.AuditService (audit query), so the
 // local-only Unix socket, which this server serves when network protocols
@@ -73,7 +73,7 @@ func (s *Server) registerQRDBService(grpcServer *ggrpc.Server) {
 	// absent the proxy answers as an unconfigured admin service did.
 	qrdbsdk.RegisterGRPCService(grpcServer, nil, newSealedAdminServicerProxy(s), opts...)
 	qrdbgrpc.RegisterAuditService(grpcServer, newQRDBAuditSinkProxy(s))
-	s.logger.Info("Registered qrdb.v1.QRDBService (data/time-series/credential/barrier/ceremony/user/user-auth-factor/backup/cluster/rebalance surface) and qrdb.v1.AuditService (audit query) on gRPC server")
+	s.logger.Info("Registered qrdb.v1.QRDBService (data/time-series/vector/credential/barrier/ceremony/user/user-auth-factor/backup/cluster/rebalance surface) and qrdb.v1.AuditService (audit query) on gRPC server")
 }
 
 // buildQRDBRegisterOptions assembles the qrdbsdk.GRPCRegisterOption slice from
@@ -132,6 +132,9 @@ func (s *Server) buildQRDBRegisterOptions() []qrdbsdk.GRPCRegisterOption {
 		// node has no server until Unseal on the seal-enabled boot path.
 		qrdbgrpc.WithRegisterServiceRegistry(newQRDBTimeSeriesRegistry(s)),
 	)
+	// go-qrdb's RAG service, when compiled, so a Unix-only node serves the
+	// same RAG surface as its TCP transports.
+	opts = append(opts, s.qrdbRAGRegisterOptions()...)
 
 	return opts
 }

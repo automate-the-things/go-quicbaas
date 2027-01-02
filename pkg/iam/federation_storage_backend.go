@@ -17,6 +17,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -96,24 +98,46 @@ func NewBackendProviderStorage(kv interfaces.KVStore) *BackendProviderStorage {
 var _ ProviderStorage = (*BackendProviderStorage)(nil)
 
 // CreateProvider routes by the provider's TenantID and writes the record plus
-// the per-tenant name index used by GetProviderByName.
+// the per-tenant name index used by GetProviderByName. Both are guarded
+// creates, so of concurrent registrations of one ID or one name one wins. A
+// registration that fails after its record was written removes that record; a
+// removal that fails is reported with the failure that caused it.
 func (s *BackendProviderStorage) CreateProvider(ctx context.Context, provider *ExternalProvider) error {
+	const op = "iam.federation.provider.create"
 	if err := provider.Validate(); err != nil {
 		return err
 	}
 	if err := validateNewProviderID(provider.ID); err != nil {
 		return err
 	}
-	ctx = withTenant(ctx, provider.TenantID)
-	if _, err := s.kv.Get(ctx, providerRecKey(provider.ID)); err == nil {
-		return ErrProviderAlreadyExists
+	reserver, ok := s.kv.(linkIndexReserver)
+	if !ok {
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &LinkStoreUnguardedError{}}
 	}
-	if _, err := s.kv.Get(ctx, providerNameIdxKey(provider.Name)); err == nil {
-		return &dberrors.QBError{
-			Code: dberrors.ErrAlreadyExists,
-			Op:   "iam.federation.provider.create",
-			Err:  &ProviderNameExistsError{Name: provider.Name},
-		}
+	deleter, ok := s.kv.(linkIndexConditionalDeleter)
+	if !ok {
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &LinkStoreUnguardedError{}}
+	}
+	ctx = withTenant(ctx, provider.TenantID)
+	recKey := providerRecKey(provider.ID)
+	// The guarded create below decides; this read only makes a taken ID
+	// answer before a taken name does.
+	if _, err := s.kv.Get(ctx, recKey); err == nil {
+		return ErrProviderAlreadyExists
+	} else if !dberrors.IsNotFound(err) {
+		return err
+	}
+	nameExists := &dberrors.QBError{
+		Code: dberrors.ErrAlreadyExists,
+		Op:   op,
+		Err:  &ProviderNameExistsError{Name: provider.Name},
+	}
+	taken, err := s.providerNameTaken(ctx, provider.Name)
+	if err != nil {
+		return err
+	}
+	if taken {
+		return nameExists
 	}
 	now := time.Now()
 	if provider.Created.IsZero() {
@@ -122,12 +146,121 @@ func (s *BackendProviderStorage) CreateProvider(ctx context.Context, provider *E
 	provider.Updated = now
 	data, err := json.Marshal(provider)
 	if err != nil {
-		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.create", Err: err}
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
 	}
-	if err := s.kv.Put(ctx, providerRecKey(provider.ID), data); err != nil {
-		return err
+	stored, err := reserver.PutIfAbsent(ctx, recKey, data)
+	if err != nil {
+		// The error does not prove that the record was not stored.
+		return s.removeNewProvider(ctx, deleter, provider.ID, data, err)
 	}
-	return s.kv.Put(ctx, providerNameIdxKey(provider.Name), []byte(provider.ID))
+	if !stored {
+		return ErrProviderAlreadyExists
+	}
+	// The index is reserved, never overwritten: a concurrent registration of
+	// the same name that reserved it first wins, and this call removes its
+	// own record and reports the name taken.
+	idxKey := providerNameIdxKey(provider.Name)
+	for attempt := 0; attempt < providerMarkerAttempts; attempt++ {
+		stored, err := reserver.PutIfAbsent(ctx, idxKey, []byte(provider.ID))
+		if err != nil {
+			return s.settleProviderName(ctx, deleter, provider, data, err)
+		}
+		if stored {
+			return nil
+		}
+		owner, err := s.kv.Get(ctx, idxKey)
+		if err != nil {
+			if dberrors.IsNotFound(err) {
+				continue
+			}
+			return s.settleProviderName(ctx, deleter, provider, data, err)
+		}
+		if string(owner) == provider.ID {
+			return nil
+		}
+		break
+	}
+	return s.removeNewProvider(ctx, deleter, provider.ID, data, nameExists)
+}
+
+// settleProviderName ends a CreateProvider that wrote its record as data and
+// then got cause while it reserved the name. The error does not prove that
+// the name was not stored, so the index is read again. While it names this
+// provider the registration is complete and nothing is removed. Otherwise,
+// also when the index cannot be read, the record is removed and cause
+// returned. An index stored without being seen, or stored later, then names a
+// missing record, which providerNameTaken clears.
+func (s *BackendProviderStorage) settleProviderName(ctx context.Context, deleter linkIndexConditionalDeleter,
+	provider *ExternalProvider, data []byte, cause error) error {
+	readCtx, cancel := rollbackContext(ctx)
+	defer cancel()
+	owner, err := s.kv.Get(readCtx, providerNameIdxKey(provider.Name))
+	if err == nil && string(owner) == provider.ID {
+		return nil
+	}
+	if err != nil && !dberrors.IsNotFound(err) {
+		cause = errors.Join(cause, err)
+	}
+	return s.removeNewProvider(ctx, deleter, provider.ID, data, cause)
+}
+
+// removeNewProvider removes the record a failed CreateProvider wrote as data
+// and returns cause, joined with the removal's error when that fails too. It
+// runs on without ctx's cancellation. A record another call has written since
+// stays: the call that wrote it also writes its name index. A deletion marker
+// does not, so a record that only gained or lost its marker is still removed.
+func (s *BackendProviderStorage) removeNewProvider(ctx context.Context, deleter linkIndexConditionalDeleter,
+	id string, data []byte, cause error) error {
+	ctx, cancel := rollbackContext(ctx)
+	defer cancel()
+	err := s.deleteNewProviderRecord(ctx, deleter, id, data)
+	if err == nil {
+		return cause
+	}
+	return errors.Join(cause, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.create",
+		Err: fmt.Errorf("provider %s was not registered and its record was not removed: %w", id, err)})
+}
+
+// deleteNewProviderRecord deletes the record of id while it is the one
+// written as data, give or take its deletion marker. A record that is gone or
+// is another call's is success.
+func (s *BackendProviderStorage) deleteNewProviderRecord(ctx context.Context, deleter linkIndexConditionalDeleter,
+	id string, data []byte) error {
+	key := providerRecKey(id)
+	expected := data
+	for attempt := 0; attempt < providerMarkerAttempts; attempt++ {
+		deleted, err := deleter.CompareAndDelete(ctx, key, expected)
+		if err != nil || deleted {
+			return err
+		}
+		raw, err := s.kv.Get(ctx, key)
+		if err != nil {
+			if dberrors.IsNotFound(err) {
+				return nil
+			}
+			return err
+		}
+		same, err := sameButDeletionMarker(raw, data)
+		if err != nil || !same {
+			return err
+		}
+		expected = raw
+	}
+	return &IAMMessageError{Message: "the provider kept changing while its record was removed"}
+}
+
+// sameButDeletionMarker reports whether two stored provider records differ at
+// most in DeletePending and Updated, the fields the deletion marker writes.
+func sameButDeletionMarker(a, b []byte) (bool, error) {
+	var left, right ExternalProvider
+	if err := json.Unmarshal(a, &left); err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(b, &right); err != nil {
+		return false, err
+	}
+	left.DeletePending, left.Updated = right.DeletePending, right.Updated
+	return reflect.DeepEqual(left, right), nil
 }
 
 // GetProvider routes by tenantID and reads the provider record.
@@ -157,11 +290,24 @@ func (s *BackendProviderStorage) GetProviderByName(ctx context.Context, tenantID
 		}
 		return nil, err
 	}
-	return s.GetProvider(ctx, tenantID, string(idData))
+	p, err := s.GetProvider(ctx, tenantID, string(idData))
+	if err != nil {
+		return nil, err
+	}
+	// An index left behind by a rename whose release failed still names the
+	// renamed provider: the old name does not resolve to it.
+	if p.Name != name {
+		return nil, ErrProviderNotFound
+	}
+	return p, nil
 }
 
 // UpdateProvider routes by tenantID, reconciles a changed name index, and writes.
+// A failure to release the old name of a renamed provider is returned as an
+// internal error, the rename having landed; the next registration of the old
+// name repairs the stale index.
 func (s *BackendProviderStorage) UpdateProvider(ctx context.Context, provider *ExternalProvider) error {
+	const op = "iam.federation.provider.update"
 	if err := provider.Validate(); err != nil {
 		return err
 	}
@@ -171,30 +317,110 @@ func (s *BackendProviderStorage) UpdateProvider(ctx context.Context, provider *E
 		return err
 	}
 	if existing.Name != provider.Name {
-		if _, err := s.kv.Get(ctx, providerNameIdxKey(provider.Name)); err == nil {
+		taken, err := s.providerNameTaken(ctx, provider.Name)
+		if err != nil {
+			return err
+		}
+		if taken {
 			return &dberrors.QBError{
 				Code: dberrors.ErrAlreadyExists,
-				Op:   "iam.federation.provider.update",
+				Op:   op,
 				Err:  &ProviderNameExistsError{Name: provider.Name},
 			}
 		}
-		_ = s.kv.Delete(ctx, providerNameIdxKey(existing.Name))
 	}
 	provider.Updated = time.Now()
 	data, err := json.Marshal(provider)
 	if err != nil {
-		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.update", Err: err}
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
 	}
 	if err := s.kv.Put(ctx, providerRecKey(provider.ID), data); err != nil {
 		return err
 	}
-	return s.kv.Put(ctx, providerNameIdxKey(provider.Name), []byte(provider.ID))
+	if err := s.kv.Put(ctx, providerNameIdxKey(provider.Name), []byte(provider.ID)); err != nil {
+		return err
+	}
+	if existing.Name != provider.Name {
+		// The old name is released after the record is written, so the
+		// release sees the provider under its new name. A failed release is
+		// returned, but the rename has landed and is not undone: the index
+		// left behind is stale, and the next registration of the old name
+		// repairs it.
+		if err := s.releaseProviderName(ctx, existing.Name, provider.ID); err != nil {
+			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op,
+				Err: fmt.Errorf("provider %s is renamed but its old name index was not released: %w", provider.ID, err)}
+		}
+	}
+	return nil
 }
+
+// SetProviderDeletePending sets or clears the stored provider's deletion
+// marker. It writes back only the record, without validating it and
+// without touching the name index.
+func (s *BackendProviderStorage) SetProviderDeletePending(ctx context.Context, tenantID, providerID string, pending bool) error {
+	return s.SetProviderDeletePendingIf(ctx, tenantID, providerID, time.Time{}, pending)
+}
+
+// SetProviderDeletePendingIf sets or clears the deletion marker only while
+// the stored provider is the incarnation created at created (any provider
+// under the ID when created is zero); a provider re-registered under the ID
+// since is left alone and the call returns a conflict.
+func (s *BackendProviderStorage) SetProviderDeletePendingIf(ctx context.Context, tenantID, providerID string, created time.Time, pending bool) error {
+	ctx = withTenant(ctx, tenantID)
+	// The marker is written with the store's compare-and-swap against the
+	// record it read, so it never writes back a provider changed or deleted
+	// since: a lost swap reads the record again, and a deleted provider
+	// stays deleted. A store without a compare-and-swap refuses the marker.
+	swapper, ok := s.kv.(deletionSwapper)
+	if !ok {
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.update",
+			Err: &IAMMessageError{Message: "the provider deletion marker needs a store that can decide a conditional write"}}
+	}
+	key := providerRecKey(providerID)
+	for attempt := 0; attempt < providerMarkerAttempts; attempt++ {
+		raw, err := s.kv.Get(ctx, key)
+		if err != nil {
+			if dberrors.IsNotFound(err) {
+				return ErrProviderNotFound
+			}
+			return err
+		}
+		var stored ExternalProvider
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.update", Err: err}
+		}
+		if !created.IsZero() && !stored.Created.Equal(created) {
+			return providerReplacedError(providerID)
+		}
+		stored.DeletePending = pending
+		stored.Updated = time.Now()
+		data, err := json.Marshal(&stored)
+		if err != nil {
+			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.update", Err: err}
+		}
+		swapped, err := swapper.CompareAndSwap(ctx, key, raw, data)
+		if err != nil {
+			return err
+		}
+		if swapped {
+			return nil
+		}
+	}
+	return &dberrors.QBError{Code: dberrors.ErrConflict, Op: "iam.federation.provider.update",
+		Err: &IAMMessageError{Message: "the provider kept changing while its deletion marker was written"}}
+}
+
+// providerMarkerAttempts bounds the reads SetProviderDeletePending makes
+// when its compare-and-swap keeps losing to concurrent provider writes.
+const providerMarkerAttempts = 5
 
 // updateProviderAt writes provider only while the stored record is still
 // the version read: it compares the raw record it read and swaps it with
 // CompareAndSwap, so an update authorized against one version never lands
-// on another. A store without CompareAndSwap is refused.
+// on another. A store without CompareAndSwap is refused. A failure to release
+// the old name of a renamed provider is returned as an internal error, the
+// rename having landed; the next registration of the old name repairs the
+// stale index.
 func (s *BackendProviderStorage) updateProviderAt(ctx context.Context, provider *ExternalProvider, read providerVersion) error {
 	const op = "iam.federation.provider.update"
 	if err := provider.Validate(); err != nil {
@@ -220,7 +446,11 @@ func (s *BackendProviderStorage) updateProviderAt(ctx context.Context, provider 
 		return providerChangedConflict(op, provider.ID)
 	}
 	if existing.Name != provider.Name {
-		if _, err := s.kv.Get(ctx, providerNameIdxKey(provider.Name)); err == nil {
+		taken, err := s.providerNameTaken(ctx, provider.Name)
+		if err != nil {
+			return err
+		}
+		if taken {
 			return &dberrors.QBError{
 				Code: dberrors.ErrAlreadyExists,
 				Op:   op,
@@ -240,59 +470,154 @@ func (s *BackendProviderStorage) updateProviderAt(ctx context.Context, provider 
 	if !swapped {
 		return providerChangedConflict(op, provider.ID)
 	}
-	if existing.Name != provider.Name {
-		_ = s.kv.Delete(ctx, providerNameIdxKey(existing.Name))
+	if err := s.kv.Put(ctx, providerNameIdxKey(provider.Name), []byte(provider.ID)); err != nil {
+		return err
 	}
-	return s.kv.Put(ctx, providerNameIdxKey(provider.Name), []byte(provider.ID))
+	if existing.Name != provider.Name {
+		// Released after the record swap, so the release sees the provider
+		// under its new name. A failed release is returned, but the rename
+		// has landed and is not undone: the stale index left behind is
+		// repaired by the next registration of the old name.
+		if err := s.releaseProviderName(ctx, existing.Name, provider.ID); err != nil {
+			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op,
+				Err: fmt.Errorf("provider %s is renamed but its old name index was not released: %w", provider.ID, err)}
+		}
+	}
+	return nil
 }
 
 // DeleteProvider routes by tenantID and removes the record plus name index.
 func (s *BackendProviderStorage) DeleteProvider(ctx context.Context, tenantID, providerID string) error {
-	ctx = withTenant(ctx, tenantID)
-	provider, err := s.GetProvider(ctx, tenantID, providerID)
-	if err != nil {
-		return err
-	}
-	_ = s.kv.Delete(ctx, providerNameIdxKey(provider.Name))
-	return s.kv.Delete(ctx, providerRecKey(providerID))
+	return s.DeleteProviderIf(ctx, tenantID, providerID, time.Time{})
 }
 
-// deleteProviderOf deletes the provider record only while it is still the
-// generation created, so a delete never removes a replacement registered
-// under the same ID after its caller was authorized.
-func (s *BackendProviderStorage) deleteProviderOf(ctx context.Context, tenantID, providerID string, created time.Time) error {
-	const op = "iam.federation.provider.delete"
+// DeleteProviderIf deletes the provider only while the stored provider is
+// the incarnation created at created: the record is removed with the
+// store's compare-and-delete against the value read, so a provider
+// re-registered under the ID since is left alone and the call returns a
+// conflict. The name index goes only while it still names this provider; a
+// failure to release it is returned as an internal error, the record being
+// already deleted. A store without a compare-and-delete refuses the delete.
+func (s *BackendProviderStorage) DeleteProviderIf(ctx context.Context, tenantID, providerID string, created time.Time) error {
 	ctx = withTenant(ctx, tenantID)
-	raw, err := s.kv.Get(ctx, providerRecKey(providerID))
-	if err != nil {
-		if dberrors.IsNotFound(err) {
-			return ErrProviderNotFound
+	deleter, ok := s.kv.(linkIndexConditionalDeleter)
+	if !ok {
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.delete",
+			Err: &IAMMessageError{Message: "a conditional provider delete needs a store that can decide a conditional delete"}}
+	}
+	key := providerRecKey(providerID)
+	for attempt := 0; attempt < providerMarkerAttempts; attempt++ {
+		raw, err := s.kv.Get(ctx, key)
+		if err != nil {
+			if dberrors.IsNotFound(err) {
+				return ErrProviderNotFound
+			}
+			return err
 		}
-		return err
-	}
-	var existing ExternalProvider
-	if err := json.Unmarshal(raw, &existing); err != nil {
-		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
-	}
-	if !existing.Created.Equal(created) {
-		return providerChangedConflict(op, providerID)
-	}
-	if deleter, ok := s.kv.(linkIndexConditionalDeleter); ok {
-		deleted, err := deleter.CompareAndDelete(ctx, providerRecKey(providerID), raw)
+		var stored ExternalProvider
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.delete", Err: err}
+		}
+		if !created.IsZero() && !stored.Created.Equal(created) {
+			return providerReplacedError(providerID)
+		}
+		deleted, err := deleter.CompareAndDelete(ctx, key, raw)
 		if err != nil {
 			return err
 		}
 		if !deleted {
-			return providerChangedConflict(op, providerID)
+			continue
 		}
-	} else if err := s.kv.Delete(ctx, providerRecKey(providerID)); err != nil {
+		// The name index is released only while it names this provider: a
+		// provider registered since under the name keeps its index (a false
+		// result is success). A failed release is returned: a stale index
+		// would block registering the name again.
+		if err := s.releaseProviderName(ctx, stored.Name, providerID); err != nil {
+			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.delete",
+				Err: fmt.Errorf("provider %s is deleted but its name index was not released: %w", providerID, err)}
+		}
+		return nil
+	}
+	return &dberrors.QBError{Code: dberrors.ErrConflict, Op: "iam.federation.provider.delete",
+		Err: &IAMMessageError{Message: "the provider kept changing while it was deleted"}}
+}
+
+// releaseProviderName removes the name index of name while it names the
+// provider id. A false compare (the index is absent or names another
+// provider) is success. When the delete happened and record id was written
+// again under name in the meantime, the index is put back, so a provider
+// re-registered between the caller's check and this delete keeps its name.
+func (s *BackendProviderStorage) releaseProviderName(ctx context.Context, name, id string) error {
+	const op = "iam.federation.provider.release"
+	deleter, ok := s.kv.(linkIndexConditionalDeleter)
+	if !ok {
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &LinkStoreUnguardedError{}}
+	}
+	reserver, ok := s.kv.(linkIndexReserver)
+	if !ok {
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &LinkStoreUnguardedError{}}
+	}
+	key := providerNameIdxKey(name)
+	deleted, err := deleter.CompareAndDelete(ctx, key, []byte(id))
+	if err != nil {
 		return err
 	}
-	// The name index goes only while it still names this provider.
-	if idx, err := s.kv.Get(ctx, providerNameIdxKey(existing.Name)); err == nil && string(idx) == providerID {
-		_ = s.kv.Delete(ctx, providerNameIdxKey(existing.Name))
+	if !deleted {
+		return nil
 	}
-	return nil
+	raw, err := s.kv.Get(ctx, providerRecKey(id))
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	var p ExternalProvider
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+	}
+	if p.Name != name {
+		return nil
+	}
+	_, err = reserver.PutIfAbsent(ctx, key, []byte(id))
+	return err
+}
+
+// providerNameTaken reports whether name is held by a live provider. Every
+// writer writes the record before the index, so an index that names a
+// provider whose record is missing, or is stored under another name, is
+// stale: it is released and the index read again. Any other read failure is
+// returned, so the caller refuses the registration.
+func (s *BackendProviderStorage) providerNameTaken(ctx context.Context, name string) (bool, error) {
+	const op = "iam.federation.provider.name"
+	key := providerNameIdxKey(name)
+	for attempt := 0; attempt < providerMarkerAttempts; attempt++ {
+		idData, err := s.kv.Get(ctx, key)
+		if err != nil {
+			if dberrors.IsNotFound(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		id := string(idData)
+		raw, err := s.kv.Get(ctx, providerRecKey(id))
+		switch {
+		case err == nil:
+			var p ExternalProvider
+			if err := json.Unmarshal(raw, &p); err != nil {
+				return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+			}
+			if p.Name == name {
+				return true, nil
+			}
+		case !dberrors.IsNotFound(err):
+			return false, err
+		}
+		if err := s.releaseProviderName(ctx, name, id); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // ListProviders routes by tenantID and returns every provider in the tenant's
@@ -381,7 +706,12 @@ func NewBackendFederationStorage(kv interfaces.KVStore) *BackendFederationStorag
 var _ FederationStorage = (*BackendFederationStorage)(nil)
 
 // CreateLink tenant-encodes the link id, routes by the link's TenantID, and
-// writes the record plus the per-tenant external and user indexes.
+// writes the record plus the per-tenant external and user indexes. The record
+// is written first and the external index is then reserved with the store's
+// guarded create, so an index entry always follows its record and of two
+// concurrent links of one subject only one succeeds: the other removes the
+// record it wrote and is refused. A store without a guarded create is
+// refused before anything is written.
 func (s *BackendFederationStorage) CreateLink(ctx context.Context, link *FederatedIdentity) error {
 	if err := link.Validate(); err != nil {
 		return err
@@ -616,6 +946,34 @@ func (s *BackendFederationStorage) externalLinkTaken(ctx context.Context, provid
 	return false, err
 }
 
+// DeleteOrphanLinkIndexes removes the external index entries of providerID
+// in tenantID whose link record is gone. CreateLink writes a link record
+// before it reserves the link's index, so an index entry always follows its
+// record and an entry without one is what a failed or interrupted removal
+// left behind: it names no link and no account, yet it keeps the subject
+// taken. The entry is removed only while it still holds the value the scan
+// read, so a link that reclaimed the key since the scan keeps its index. An
+// entry whose record exists is left alone, and any read failure other than
+// not-found stops the removal.
+func (s *BackendFederationStorage) DeleteOrphanLinkIndexes(ctx context.Context, tenantID, providerID string) error {
+	ctx = withTenant(ctx, tenantID)
+	entries, err := s.providerLinkIndex(ctx, providerID)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if _, err := s.getRouted(ctx, entry.fullID); err == nil {
+			continue
+		} else if !dberrors.IsNotFound(err) {
+			return err
+		}
+		if _, err := s.deleteExternalIndexIfOwned(ctx, entry.key, entry.raw); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // reclaimOrphanExternalIndex removes an external index entry whose link
 // record does not exist and reports whether it did. A link write stores its
 // record before it reserves the index, so such an entry cannot belong to a
@@ -841,16 +1199,22 @@ func (s *BackendFederationStorage) DeleteUserLinks(ctx context.Context, userID u
 
 // BackendStateStorage implements StateStorage over the per-tenant routing
 // KVStore. State tokens are tenant-encoded (minted at BeginLogin where the
-// tenant is known) so GetState / DeleteState route to the owning tenant.
+// tenant is known) so TakeState routes to the owning tenant.
 type BackendStateStorage struct {
 	kv      interfaces.KVStore
 	tenants tenantLister
+	// deleter is kv's guarded delete, or nil when kv has none; TakeState
+	// needs it and refuses without it.
+	deleter linkIndexConditionalDeleter
 }
 
 // NewBackendStateStorage constructs a persistent, per-tenant state store. The
 // tenants lister is optional and used only by CleanupExpired.
 func NewBackendStateStorage(kv interfaces.KVStore, tenants tenantLister) *BackendStateStorage {
-	return &BackendStateStorage{kv: kv, tenants: tenants}
+	// The guarded delete is a capability of the store, asserted once here and
+	// never emulated with a read followed by a plain delete.
+	deleter, _ := kv.(linkIndexConditionalDeleter)
+	return &BackendStateStorage{kv: kv, tenants: tenants, deleter: deleter}
 }
 
 var _ StateStorage = (*BackendStateStorage)(nil)
@@ -870,33 +1234,37 @@ func (s *BackendStateStorage) SaveState(ctx context.Context, state *LoginState) 
 	return s.kv.Put(ctx, fedStateKey(state.Nonce), data)
 }
 
-// GetState decodes the tenant from the token, routes, and returns the state if
-// not expired.
-func (s *BackendStateStorage) GetState(ctx context.Context, token string) (*LoginState, error) {
+// TakeState decodes the tenant, reads the state and removes it with a guarded
+// delete of the bytes it read. Only the caller whose delete removes the state
+// gets it; every other caller gets ErrStateNotFound. A store without a guarded
+// delete refuses the take.
+func (s *BackendStateStorage) TakeState(ctx context.Context, token string) (*LoginState, error) {
+	const op = "iam.federation.state.take"
+	if s.deleter == nil {
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &guardedDeleteUnsupportedError{op: op}}
+	}
 	tenantID, fullToken := decodeTenantID(token)
 	ctx = withTenant(ctx, tenantID)
-	data, err := s.kv.Get(ctx, fedStateKey(fullToken))
+	key := fedStateKey(fullToken)
+	data, err := s.kv.Get(ctx, key)
 	if err != nil {
 		if dberrors.IsNotFound(err) {
 			return nil, ErrStateNotFound
 		}
 		return nil, err
 	}
+	deleted, err := s.deleter.CompareAndDelete(ctx, key, data)
+	if err != nil {
+		return nil, &dberrors.QBError{Code: dberrors.ErrStorage, Op: op, Err: err}
+	}
+	if !deleted {
+		return nil, ErrStateNotFound
+	}
 	var state LoginState
 	if err := json.Unmarshal(data, &state); err != nil {
-		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.state.get", Err: err}
-	}
-	if state.IsExpired() {
-		return nil, ErrStateExpired
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
 	}
 	return &state, nil
-}
-
-// DeleteState decodes the tenant and removes the state.
-func (s *BackendStateStorage) DeleteState(ctx context.Context, token string) error {
-	tenantID, fullToken := decodeTenantID(token)
-	ctx = withTenant(ctx, tenantID)
-	return s.kv.Delete(ctx, fedStateKey(fullToken))
 }
 
 // CleanupExpired sweeps expired states per tenant. Without a tenantLister it

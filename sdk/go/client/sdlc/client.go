@@ -375,8 +375,65 @@ type ProjectBinding struct {
 	// refuses a bind without it, because the cap has no default.
 	OpenPRCap int `json:"open_pr_cap" yaml:"open_pr_cap"`
 
+	// Hooks are the settings of the project's worker hooks. The server
+	// enforces them before review. Carried for the reason Reviewers is: a
+	// bind replaces the whole record, so a bind without hooks clears them.
+	Hooks HookConfig `json:"hooks,omitempty" yaml:"hooks,omitempty"`
+
+	// Autonomy is how far the pipeline takes a delivery without a person:
+	// "review" stops at the reviewed pull request, "merge" merges it, and
+	// "production" merges it and then waits for a ruler to authorize the
+	// merged commit. Empty merges, as before the tiers. The server refuses any
+	// other value. Carried for the reason Reviewers is: a bind replaces the
+	// whole record.
+	Autonomy string `json:"autonomy,omitempty" yaml:"autonomy,omitempty"`
+
+	// Telemetry is where the project's agent sessions export their metrics and
+	// events. Carried for the reason Reviewers is: a bind replaces the whole
+	// record, so a bind without it stops the export.
+	Telemetry SessionTelemetryPolicy `json:"telemetry,omitzero" yaml:"telemetry,omitempty"`
+
+	// ManagedSettings are the deny rules the project's agent sessions run
+	// under. Carried for the reason Reviewers is: a bind replaces the whole
+	// record, so a bind without them clears them.
+	ManagedSettings ManagedSettingsPolicy `json:"managed_settings,omitzero" yaml:"managed_settings,omitempty"`
+
+	// SecurityScan is the project's weekly security scan issue. Carried for
+	// the reason Reviewers is: a bind replaces the whole record.
+	SecurityScan SecurityScanPolicy `json:"security_scan,omitzero" yaml:"security_scan,omitempty"`
+
 	CreatedAt time.Time `json:"created_at,omitempty" yaml:"created_at,omitempty"`
 	UpdatedAt time.Time `json:"updated_at,omitempty" yaml:"updated_at,omitempty"`
+}
+
+// SessionTelemetryPolicy says where a project's agent sessions export their
+// OpenTelemetry metrics and events. The zero value exports nothing.
+type SessionTelemetryPolicy struct {
+	// Endpoint is the OTLP collector's base URL. The server takes https only,
+	// without credentials, a query or a fragment.
+	Endpoint string `json:"endpoint,omitempty" yaml:"endpoint,omitempty"`
+
+	// Protocol is "grpc", "http/protobuf" or "http/json"; empty takes
+	// "http/protobuf".
+	Protocol string `json:"protocol,omitempty" yaml:"protocol,omitempty"`
+}
+
+// ManagedSettingsPolicy is what a project's agent sessions are never allowed
+// to do. The zero value adds no rule.
+type ManagedSettingsPolicy struct {
+	// Deny are Claude Code permission rules, "Tool" or "Tool(specifier)". The
+	// server refuses rules that together are too long to start a session with.
+	Deny []string `json:"deny,omitempty" yaml:"deny,omitempty"`
+}
+
+// SecurityScanPolicy says whether a project's repository gets a weekly
+// security scan issue. The zero value files none.
+type SecurityScanPolicy struct {
+	// Weekly files the week's scan issue once per ISO week (UTC).
+	Weekly bool `json:"weekly,omitempty" yaml:"weekly,omitempty"`
+
+	// Labels are put on the scan issue; each must exist in the repository.
+	Labels []string `json:"labels,omitempty" yaml:"labels,omitempty"`
 }
 
 // ClusteringPolicy is a project's issue clustering: related ready issues are
@@ -388,6 +445,26 @@ type ClusteringPolicy struct {
 	// MaxSize bounds how many issues one task covers, the anchor included;
 	// zero takes the module's default.
 	MaxSize int `json:"max_size,omitempty" yaml:"max_size,omitempty"`
+}
+
+// HookConfig is what a project's worker hooks need to know about it. Every
+// field is optional; the conformance report of an ai-native binding names each
+// one that is unset. The server enforces them before review: work that is not
+// formatted, fails lint, or changes a test a bug fix must keep is sent back.
+type HookConfig struct {
+	// Format is the project's format commands, in order. The server refuses a
+	// blank entry.
+	Format []string `json:"format,omitempty" yaml:"format,omitempty"`
+
+	// Lint is the project's lint commands, in order. The server refuses a
+	// blank entry.
+	Lint []string `json:"lint,omitempty" yaml:"lint,omitempty"`
+
+	// BugLabels are the forge labels that mark an issue as a bug.
+	BugLabels []string `json:"bug_labels,omitempty" yaml:"bug_labels,omitempty"`
+
+	// TestPaths are the paths of the repository that hold its tests.
+	TestPaths []string `json:"test_paths,omitempty" yaml:"test_paths,omitempty"`
 }
 
 // OnboardingConfig declares what provisioning writes to the forge and what

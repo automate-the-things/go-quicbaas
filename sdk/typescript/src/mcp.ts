@@ -16,10 +16,13 @@
 // The projects, sdlc, accounts and orchestrator families are wired: they call
 // the server's project_*, sdlc_*, quicbaas_agent_account_*, quicbaas_fleet_*
 // and quicbaas_orchestrator_* tools through one shared McpSession
-// (mcp_rpc.ts). A request argument a tool does not read, or a verb the server
-// has no tool for, is refused with TransportNotSupportedError rather than
-// silently dropped. The remaining families reject every verb with
-// TransportNotSupportedError (see mcpUnsupported).
+// (mcp_rpc.ts). The prompts, barrier and ceremony families call the prompt_*,
+// qrdb_barrier_* and qrdb_ceremony_* tools through the same session. A request
+// argument a tool does not read, or a verb the server has no tool for, is
+// refused with TransportNotSupportedError rather than silently dropped. The
+// connection and auth verbs refuse with McpNotImplementedError; the remaining
+// families reject every verb with TransportNotSupportedError (see
+// mcpUnsupported).
 //
 // MCP endpoint convention: config.mcp.endpoint (e.g. "http://localhost:8081/mcp")
 
@@ -69,8 +72,6 @@ import type {
   BarrierRekeyRequest,
   BarrierRekeyResponse,
   BarrierRootTokenResponse,
-  BarrierShamirInitRequest,
-  BarrierShamirInitResponse,
   BarrierStatusResponse,
   BarrierUnsealRequest,
   BarrierSealRequest,
@@ -235,8 +236,10 @@ import { requireTLSForSOPIN } from './so_pin.js';
 // so the caller learns which transport to use instead.
 const mcpUnsupported = "this SDK does not wire this family to the server's MCP tools yet; use the rest transport";
 
-// McpNotImplementedError is thrown by all methods until the MCP protocol
-// client is wired into this file.
+// McpNotImplementedError is the refusal of the connection verbs connect and
+// disconnect and of every auth verb, which this transport does not implement.
+// The other families call the server's tools or reject with
+// TransportNotSupportedError.
 export class McpNotImplementedError extends QuicBaaSError {
   constructor(method: string) {
     super(
@@ -922,17 +925,6 @@ export class McpBarrierClient implements BarrierClient {
     await this.session.callTool<Record<string, unknown>>('qrdb_barrier_seal', req?.so_pin ? { so_pin: req.so_pin } : {});
   }
 
-  // The MCP tool never returns share material (officers claim shares through
-  // the qrdb share-claim flow), so shares is empty unless the server sends it.
-  async initializeShamir(req: BarrierShamirInitRequest): Promise<BarrierShamirInitResponse> {
-    const reply = await this.session.callTool<Partial<BarrierShamirInitResponse>>('qrdb_barrier_shamir_initialize', {
-      secret: secretArg(req.secret),
-      threshold: req.threshold,
-      total_shares: req.total_shares,
-    });
-    return { threshold: reply.threshold ?? 0, total_shares: reply.total_shares ?? 0, share_count: reply.share_count ?? 0 };
-  }
-
   async unsealWithShare(req: BarrierUnsealShareRequest): Promise<BarrierUnsealShareResponse> {
     return this.session.callTool<BarrierUnsealShareResponse>('qrdb_barrier_shamir_unseal_share', { share: req.share });
   }
@@ -941,7 +933,8 @@ export class McpBarrierClient implements BarrierClient {
     await this.session.callTool<Record<string, unknown>>('qrdb_barrier_shamir_unseal_shares', { shares: req.shares });
   }
 
-  // Like initializeShamir, the rekey tool reports the new quorum but no shares.
+  // The rekey tool reports the new quorum but never returns share material:
+  // officers claim shares through the qrdb share-claim flow.
   async rekey(req: BarrierRekeyRequest): Promise<BarrierRekeyResponse> {
     requireTLSForSOPIN('mcp', this.session.endpoint, req.so_pin);
     const reply = await this.session.callTool<Partial<BarrierRekeyResponse>>('qrdb_barrier_rekey', {
@@ -987,7 +980,7 @@ export class McpBarrierClient implements BarrierClient {
   // the scope, so it is the scope of the tool that was called.
   async enableEncryption(req: BarrierEnableEncryptionRequest): Promise<BarrierEnableEncryptionResponse> {
     const args: Record<string, unknown> = {
-      target_strategy: req.strategy,
+      strategy: req.strategy,
       mechanism: req.mechanism ?? '',
       availability: req.availability ?? '',
       passphrase: req.passphrase === undefined ? '' : secretArg(req.passphrase),

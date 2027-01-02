@@ -68,7 +68,7 @@ func (c *restSecretsClient) StoreSecret(ctx context.Context, req *service.StoreS
 	resp, err := c.sdk.Security().Secrets().Store(ctx, &secretsSDK.StoreSecretRequest{
 		Path:     secretPath(req.SecretID, req.Name),
 		Raw:      req.Data,
-		Metadata: req.Metadata,
+		Metadata: secretMetadataWithExpiry(req),
 	})
 	if err != nil {
 		return nil, err
@@ -104,9 +104,17 @@ func (c *restSecretsClient) DeleteSecret(ctx context.Context, req *service.Delet
 	return &service.DeleteSecretResponse{SecretID: req.SecretID, Deleted: true}, nil
 }
 
-// ListSecrets lists secret paths under req.Prefix. The REST route does not
-// paginate through the SDK, so Limit and Cursor are not forwarded.
+// listFilterPrefix is the list filter key that carries the path prefix
+// (pkg/service.ListSecretsFilterPrefix).
+const listFilterPrefix = "prefix"
+
+// ListSecrets lists every secret path under req.Prefix. The SDK walks the pages
+// itself, so Limit is not forwarded, no cursor is ever returned, and a cursor
+// from another transport is refused rather than ignored.
 func (c *restSecretsClient) ListSecrets(ctx context.Context, req *service.ListSecretsRequest) (*service.ListSecretsResponse, error) {
+	if req.Cursor != "" {
+		return nil, &UnsupportedTransportError{Transport: "rest-list-cursor"}
+	}
 	resp, err := c.sdk.Security().Secrets().List(ctx, req.Prefix)
 	if err != nil {
 		return nil, err
@@ -188,6 +196,25 @@ func (c *restSecretsClient) WatchSecretsByPrefix(ctx context.Context, req *servi
 	return nil, &UnsupportedTransportError{Transport: "rest-watch"}
 }
 
+// secretMetadataWithExpiry returns the metadata that carries req's expiry to a
+// REST route, which has no expiry field of its own: the service keeps the
+// expiry in the metadata entry expires_at. An entry already there wins, as it
+// does in the service. The caller's map is never changed.
+func secretMetadataWithExpiry(req *service.StoreSecretRequest) map[string]string {
+	if req.ExpiresAt == nil {
+		return req.Metadata
+	}
+	if _, ok := req.Metadata["expires_at"]; ok {
+		return req.Metadata
+	}
+	metadata := make(map[string]string, len(req.Metadata)+1)
+	for k, v := range req.Metadata {
+		metadata[k] = v
+	}
+	metadata["expires_at"] = req.ExpiresAt.Format(time.RFC3339)
+	return metadata
+}
+
 // secretPath returns the secret's identifier, falling back to its name.
 func secretPath(id, name string) string {
 	if id != "" {
@@ -229,6 +256,12 @@ func (c *mcpSecretsClient) StoreSecret(ctx context.Context, req *service.StoreSe
 	if len(req.Metadata) > 0 {
 		args["metadata"] = req.Metadata
 	}
+	if req.ExpiresAt != nil {
+		args["expires_at"] = req.ExpiresAt.Format(time.RFC3339)
+	}
+	if tenantID := namedTenantID(); tenantID != "" {
+		args["tenant_id"] = tenantID
+	}
 
 	result, err := c.callTool(ctx, "quicbaas_secrets_store", args)
 	if err != nil {
@@ -243,6 +276,9 @@ func (c *mcpSecretsClient) GetSecret(ctx context.Context, req *service.GetSecret
 	}
 	if req.Version > 0 {
 		args["version"] = req.Version
+	}
+	if tenantID := namedTenantID(); tenantID != "" {
+		args["tenant_id"] = tenantID
 	}
 
 	result, err := c.callTool(ctx, "quicbaas_secrets_get", args)
@@ -274,6 +310,9 @@ func (c *mcpSecretsClient) ListSecrets(ctx context.Context, req *service.ListSec
 	}
 	if req.Cursor != "" {
 		args["cursor"] = req.Cursor
+	}
+	if req.Prefix != "" {
+		args["filter"] = map[string]interface{}{listFilterPrefix: req.Prefix}
 	}
 
 	result, err := c.callTool(ctx, "quicbaas_secrets_list", args)

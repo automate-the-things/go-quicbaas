@@ -142,6 +142,14 @@ func HistoryLimit(opts *HistoryOptions) int {
 	return opts.Limit
 }
 
+// HistoryCursor returns the cursor the options resume a history from.
+func HistoryCursor(opts *HistoryOptions) string {
+	if opts == nil {
+		return ""
+	}
+	return opts.Cursor
+}
+
 // JobInfoFromService converts a service job.
 func JobInfoFromService(job *service.SchedulerJob) *JobInfo {
 	if job == nil {
@@ -258,11 +266,6 @@ func JobHistoryResponseFromService(jobID uint64, resp *service.GetSchedulerJobHi
 		if exec == nil {
 			continue
 		}
-		// Older servers carry only the message; fall back to it.
-		result := exec.Result
-		if len(result) == 0 {
-			result = []byte(exec.Output)
-		}
 		out.Executions = append(out.Executions, JobExecution{
 			ExecutionID: exec.ID,
 			JobID:       exec.JobID,
@@ -272,11 +275,12 @@ func JobHistoryResponseFromService(jobID uint64, resp *service.GetSchedulerJobHi
 			Duration:    exec.Duration,
 			Error:       exec.Error,
 			Message:     exec.Output,
-			Result:      result,
+			Result:      exec.Result,
 		})
 	}
 	out.TotalCount = len(out.Executions)
 	out.HasMore = resp.HasMore
+	out.NextCursor = resp.NextCursor
 	return out
 }
 

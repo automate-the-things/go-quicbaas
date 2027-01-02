@@ -396,7 +396,7 @@ func TestDedupStore_StoreEntry(t *testing.T) {
 		}
 
 		// Verify entry was stored
-		storedData, ok := ms.data[DefaultDedupPrefix+"test-channel/key-123"]
+		storedData, ok := ms.data[string(ds.buildStorageKey("test-channel", "key-123"))]
 		if !ok {
 			t.Error("entry was not stored")
 		}

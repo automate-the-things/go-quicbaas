@@ -15,6 +15,7 @@ package orchestration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -399,7 +400,8 @@ type AgentService interface {
 	// Requires permission: agent:job
 	ListJobsPage(ctx context.Context, tenantID string, filter *JobFilter, page *Page) (*PageResult[*JobStatus], error)
 
-	// CancelJob cancels a running orchestration job.
+	// CancelJob cancels a running orchestration job. Cancelling a job that has
+	// already ended leaves its record unchanged.
 	// Requires permission: agent:job
 	// Parameters:
 	//   - ctx: Request context with timeout and metadata
@@ -558,6 +560,13 @@ var (
 
 	// ErrTaskIDRequired indicates a task ID is required.
 	ErrTaskIDRequired = errors.New("agent: task ID is required")
+
+	// ErrTaskProjectMismatch indicates a task-bound job request named a
+	// project other than the bound task's: the job runs in the task's
+	// project, and the intake policy consulted is that project's. It is the
+	// caller's to correct, so it unwraps to ErrInvalidInput: REST answers 400
+	// and gRPC InvalidArgument, never a server fault.
+	ErrTaskProjectMismatch = &taskProjectMismatchError{}
 
 	// ErrJobIDRequired indicates a job ID is required.
 	ErrJobIDRequired = errors.New("agent: job ID is required")
@@ -804,6 +813,23 @@ type SpawnSessionRequest struct {
 	// prompt_append.go.
 	PromptAppend string `json:"prompt_append,omitempty"`
 
+	// --- Session-only options (see withSessionOptions in agent_spawn.go) ------
+	//
+	// They apply to this session alone: they override the Agent's own setting
+	// for it, are rendered onto the backend's command line, which the session
+	// record keeps and its resume replays, and never change the Agent. A
+	// backend that cannot apply one refuses the spawn rather than drop it.
+
+	// ReasoningEffort is how hard the model thinks per turn in this session:
+	// minimal, low, medium, high or xhigh. Empty keeps the Agent's effort, or
+	// the runtime's default.
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+
+	// ContextTokens is the context window, in tokens, this session runs
+	// with. Zero keeps the runtime's own. It may not exceed the
+	// ContextTokens the Agent declares its model accepts.
+	ContextTokens int `json:"context_tokens,omitempty"`
+
 	MCPServers      []MCPServerConfig `json:"mcp_servers,omitempty"`
 	Env             map[string]string `json:"env,omitempty"`              // env vars for agent
 	WorkDir         string            `json:"work_dir,omitempty"`         // explicit work directory
@@ -813,6 +839,14 @@ type SpawnSessionRequest struct {
 	ContainerConfig *ContainerSpec    `json:"container_config,omitempty"` // full container spec override
 	Persistent      bool              `json:"persistent,omitempty"`       // persistent session with context across prompts
 	ExtraArgs       []string          `json:"extra_args,omitempty"`       // Additional CLI args for the agent command
+
+	// ManagedSettings is a Claude Code settings document the session runs
+	// under, set by the engine from the project's policy and never by an API
+	// caller (it has no JSON name). ApplyWorkerSpawnEnvironment hands it to
+	// the CLI as --settings once the backend is known, and only to a backend
+	// that reads Claude Code settings: the flag kills any other CLI at exec.
+	// See ManagedSettingsArgs.
+	ManagedSettings json.RawMessage `json:"-"`
 
 	// Keep marks a session bound to no job as one the operator means to keep,
 	// and is persisted on its record (SessionRecord.Keep). Reconciliation
@@ -900,8 +934,9 @@ type SpawnSessionRequest struct {
 
 	// prepareCandidate is applied to each Agent a reference resolves to,
 	// after the Agent's own settings: the job envelope's per-backend worker
-	// environment, which cannot be decided before the backend is known.
-	prepareCandidate func(*SpawnSessionRequest)
+	// environment, which cannot be decided before the backend is known. An
+	// error refuses the spawn.
+	prepareCandidate func(*SpawnSessionRequest) error
 
 	// resolvedAgentID is the tenant Agent this request spawns as, set by
 	// forAgent once a reference has resolved. Unexported: the Agent a session
@@ -1978,3 +2013,14 @@ func jobPersistencePrefix(tenantID string) string {
 	}
 	return "job:" + tenantID + ":"
 }
+
+// taskProjectMismatchError is ErrTaskProjectMismatch's type: a distinct
+// sentinel that is also ErrInvalidInput, so every transport answers it as a
+// request the caller can correct.
+type taskProjectMismatchError struct{}
+
+func (*taskProjectMismatchError) Error() string {
+	return "agent: job project differs from the bound task's project"
+}
+
+func (*taskProjectMismatchError) Unwrap() error { return ErrInvalidInput }

@@ -85,6 +85,13 @@ func (h *secretsRESTHandler) handleRequest(ctx context.Context, method string, r
 	}
 }
 
+// doJSON sends one secrets request naming the tenant bound on ctx
+// (namedTenantHeaders). The server runs it in the caller's own tenant and
+// refuses any other before the secret is read or written.
+func (h *secretsRESTHandler) doJSON(ctx context.Context, httpMethod, endpoint string, reqBody, result interface{}) error {
+	return h.transport.doJSONRequestWithHeaders(ctx, httpMethod, endpoint, reqBody, result, namedTenantHeaders(ctx))
+}
+
 // secretsStoreWireRequest mirrors the server's store/rotate request body.
 type secretsStoreWireRequest struct {
 	Data     json.RawMessage   `json:"data"`
@@ -120,7 +127,7 @@ func (h *secretsRESTHandler) handleStore(ctx context.Context, req interface{}) (
 	body := &secretsStoreWireRequest{Data: data, Metadata: r.Metadata}
 	endpoint := "/api/v1/secrets/" + secretsEscapePath(r.Path)
 	var resp service.StoreSecretResponse
-	if err := h.transport.doJSONRequest(ctx, http.MethodPost, endpoint, body, &resp); err != nil {
+	if err := h.doJSON(ctx, http.MethodPost, endpoint, body, &resp); err != nil {
 		return nil, err
 	}
 	return &secretsclient.StoreSecretResponse{Version: int(resp.Version)}, nil
@@ -142,7 +149,7 @@ func (h *secretsRESTHandler) handleEnsure(ctx context.Context, req interface{}) 
 	}
 	endpoint := "/api/v1/secrets/" + secretsEscapePath(r.Path) + "/ensure"
 	var resp service.EnsureSecretResponse
-	if err := h.transport.doJSONRequest(ctx, http.MethodPost, endpoint, body, &resp); err != nil {
+	if err := h.doJSON(ctx, http.MethodPost, endpoint, body, &resp); err != nil {
 		return nil, err
 	}
 	return &secretsclient.EnsureSecretResponse{
@@ -163,7 +170,7 @@ func (h *secretsRESTHandler) handleGet(ctx context.Context, req interface{}) (in
 		endpoint += "?version=" + strconv.FormatUint(version, 10)
 	}
 	var resp service.GetSecretResponse
-	if err := h.transport.doJSONRequest(ctx, http.MethodGet, endpoint, nil, &resp); err != nil {
+	if err := h.doJSON(ctx, http.MethodGet, endpoint, nil, &resp); err != nil {
 		return nil, err
 	}
 	secret := &secretsclient.Secret{
@@ -198,7 +205,7 @@ func (h *secretsRESTHandler) handleGetData(ctx context.Context, req interface{})
 	if version > 0 {
 		endpoint += "?version=" + strconv.FormatUint(version, 10)
 	}
-	raw, err := h.transport.doRawRequest(ctx, http.MethodGet, endpoint, nil, nil)
+	raw, err := h.transport.doRawRequest(ctx, http.MethodGet, endpoint, nil, namedTenantHeaders(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -221,31 +228,41 @@ func wipeBytes(b []byte) {
 	runtime.KeepAlive(b)
 }
 
+// handleList returns every secret path under the prefix. The route pages, and
+// the SDK response has no cursor, so the pages are walked here.
 func (h *secretsRESTHandler) handleList(ctx context.Context, req interface{}) (interface{}, error) {
-	endpoint := "/api/v1/secrets"
 	q := url.Values{}
 	if prefix, ok := extractStringField(req, "Prefix"); ok && prefix != "" {
 		q.Set("prefix", prefix)
 	}
-	if encoded := q.Encode(); encoded != "" {
-		endpoint += "?" + encoded
-	}
-	var resp service.ListSecretsResponse
-	if err := h.transport.doJSONRequest(ctx, http.MethodGet, endpoint, nil, &resp); err != nil {
-		return nil, err
-	}
-	paths := make([]string, 0, len(resp.Secrets))
-	for _, s := range resp.Secrets {
-		if s == nil {
-			continue
+	paths := []string{}
+	for {
+		endpoint := "/api/v1/secrets"
+		if encoded := q.Encode(); encoded != "" {
+			endpoint += "?" + encoded
 		}
-		if s.Name != "" {
-			paths = append(paths, s.Name)
-		} else {
-			paths = append(paths, s.SecretID)
+		var resp service.ListSecretsResponse
+		if err := h.doJSON(ctx, http.MethodGet, endpoint, nil, &resp); err != nil {
+			return nil, err
 		}
+		for _, s := range resp.Secrets {
+			if s == nil {
+				continue
+			}
+			if s.Name != "" {
+				paths = append(paths, s.Name)
+			} else {
+				paths = append(paths, s.SecretID)
+			}
+		}
+		if resp.NextCursor == "" {
+			return &secretsclient.ListSecretsResponse{Paths: paths}, nil
+		}
+		if resp.NextCursor == q.Get("cursor") {
+			return nil, errors.NewInternal("rest.secrets.List", "the server returned the same page cursor twice")
+		}
+		q.Set("cursor", resp.NextCursor)
 	}
-	return &secretsclient.ListSecretsResponse{Paths: paths}, nil
 }
 
 func (h *secretsRESTHandler) handleDelete(ctx context.Context, req interface{}) (interface{}, error) {
@@ -255,7 +272,7 @@ func (h *secretsRESTHandler) handleDelete(ctx context.Context, req interface{}) 
 	}
 	endpoint := "/api/v1/secrets/" + secretsEscapePath(path)
 	var resp service.DeleteSecretResponse
-	if err := h.transport.doJSONRequest(ctx, http.MethodDelete, endpoint, nil, &resp); err != nil {
+	if err := h.doJSON(ctx, http.MethodDelete, endpoint, nil, &resp); err != nil {
 		return nil, err
 	}
 	// The SDK Delete only needs a non-error result; returning nil signals
@@ -270,7 +287,7 @@ func (h *secretsRESTHandler) handleListVersions(ctx context.Context, req interfa
 	}
 	endpoint := "/api/v1/secrets/" + secretsEscapePath(secretID) + "?versions=true"
 	var resp service.ListSecretVersionsResponse
-	if err := h.transport.doJSONRequest(ctx, http.MethodGet, endpoint, nil, &resp); err != nil {
+	if err := h.doJSON(ctx, http.MethodGet, endpoint, nil, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -295,7 +312,7 @@ func (h *secretsRESTHandler) handleRotate(ctx context.Context, req interface{}) 
 	body := &secretsStoreWireRequest{Data: data, Metadata: r.Metadata}
 	endpoint := "/api/v1/secrets/" + secretsEscapePath(r.SecretID) + "?action=rotate"
 	var resp service.RotateSecretResponse
-	if err := h.transport.doJSONRequest(ctx, http.MethodPost, endpoint, body, &resp); err != nil {
+	if err := h.doJSON(ctx, http.MethodPost, endpoint, body, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -315,7 +332,7 @@ func (h *secretsRESTHandler) handleRollback(ctx context.Context, req interface{}
 	body := &secretsRollbackWireRequest{Version: uint64(r.TargetVersion)}
 	endpoint := "/api/v1/secrets/" + secretsEscapePath(r.SecretID) + "?action=rollback"
 	var resp service.RollbackSecretResponse
-	if err := h.transport.doJSONRequest(ctx, http.MethodPost, endpoint, body, &resp); err != nil {
+	if err := h.doJSON(ctx, http.MethodPost, endpoint, body, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -335,7 +352,7 @@ func (h *secretsRESTHandler) handleUpdateStatus(ctx context.Context, req interfa
 	}
 	endpoint := "/api/v1/secrets/" + secretsEscapePath(r.SecretID) + suffix
 	var resp service.UpdateSecretStatusResponse
-	if err := h.transport.doJSONRequest(ctx, http.MethodPost, endpoint, nil, &resp); err != nil {
+	if err := h.doJSON(ctx, http.MethodPost, endpoint, nil, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil

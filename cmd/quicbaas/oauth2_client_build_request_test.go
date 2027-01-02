@@ -25,20 +25,23 @@ func resetOAuth2RegisterFlags(t *testing.T) {
 	origGrant := oauth2ClientGrantTypes
 	origScopes := oauth2ClientScopes
 	origCert := oauth2ClientCertPEM
-	origThumb := oauth2ClientThumbprint
+	origJWKS := oauth2ClientJWKS
+	origJWKSURI := oauth2ClientJWKSURI
 	t.Cleanup(func() {
 		oauth2ClientName = origName
 		oauth2ClientAuthMethod = origMethod
 		oauth2ClientGrantTypes = origGrant
 		oauth2ClientScopes = origScopes
 		oauth2ClientCertPEM = origCert
-		oauth2ClientThumbprint = origThumb
+		oauth2ClientJWKS = origJWKS
+		oauth2ClientJWKSURI = origJWKSURI
 	})
 	oauth2ClientName = "svc"
 	oauth2ClientGrantTypes = []string{"client_credentials"}
 	oauth2ClientScopes = nil
 	oauth2ClientCertPEM = ""
-	oauth2ClientThumbprint = ""
+	oauth2ClientJWKS = ""
+	oauth2ClientJWKSURI = ""
 }
 
 func TestBuildRegisterRequest_ClientSecretPost(t *testing.T) {
@@ -52,16 +55,17 @@ func TestBuildRegisterRequest_ClientSecretPost(t *testing.T) {
 	assert.Equal(t, "svc", req.Name)
 }
 
-func TestBuildRegisterRequest_TLSClientAuthWithThumbprint(t *testing.T) {
+func TestBuildRegisterRequest_TLSClientAuthThumbprintIsTheCertificates(t *testing.T) {
 	resetOAuth2RegisterFlags(t)
+	certPath, cert := writePEMCert(t)
 	oauth2ClientAuthMethod = "tls_client_auth"
-	oauth2ClientThumbprint = "abc123"
+	oauth2ClientCertPEM = certPath
 
 	method, req, err := buildRegisterRequest(&cobra.Command{})
 	require.NoError(t, err)
 	assert.Equal(t, "tls_client_auth", method)
 	assert.Equal(t, sdkiam.TokenEndpointAuthTLSClientAuth, req.TokenEndpointAuthMethod)
-	assert.Equal(t, "abc123", req.MTLSCertThumbprint)
+	assert.Equal(t, certThumbprint(cert), req.MTLSCertThumbprint)
 }
 
 func TestBuildRegisterRequest_TLSClientAuthWithPEM(t *testing.T) {
@@ -77,7 +81,7 @@ func TestBuildRegisterRequest_TLSClientAuthWithPEM(t *testing.T) {
 	assert.Contains(t, req.MTLSSubjectDN, "test-client")
 }
 
-func TestBuildRegisterRequest_TLSClientAuthMissingCertAndThumbprint(t *testing.T) {
+func TestBuildRegisterRequest_TLSClientAuthMissingCert(t *testing.T) {
 	resetOAuth2RegisterFlags(t)
 	oauth2ClientAuthMethod = "tls_client_auth"
 
@@ -86,14 +90,14 @@ func TestBuildRegisterRequest_TLSClientAuthMissingCertAndThumbprint(t *testing.T
 	assert.Contains(t, err.Error(), "tls_client_auth")
 }
 
-func TestBuildRegisterRequest_SelfSignedWithThumbprint(t *testing.T) {
+func TestBuildRegisterRequest_SelfSignedWithAddress(t *testing.T) {
 	resetOAuth2RegisterFlags(t)
 	oauth2ClientAuthMethod = "self_signed_tls_client_auth"
-	oauth2ClientThumbprint = "deadbeef"
+	oauth2ClientJWKSURI = "https://client.example.com/jwks.json"
 
 	_, req, err := buildRegisterRequest(&cobra.Command{})
 	require.NoError(t, err)
-	assert.Equal(t, "deadbeef", req.MTLSCertThumbprint)
+	assert.Equal(t, "https://client.example.com/jwks.json", req.JWKSURI)
 	// self_signed does not populate the subject DN.
 	assert.Empty(t, req.MTLSSubjectDN)
 }

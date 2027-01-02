@@ -187,19 +187,11 @@ func (s *embeddingService) GenerateEmbedding(ctx context.Context, req *GenerateE
 		}).Debug("Generating embedding")
 	}
 
-	// Capture cache stats before the call to determine cache hit
-	statsBefore := s.manager.GetStats()
-	cacheHitsBefore := statsBefore.CacheHits
-
 	// Generate the embedding, honouring an explicitly requested provider.
-	embeddingVec, routedDimensions, err := s.embedOne(ctx, req.Provider, req.Text)
+	embeddingVec, routedDimensions, cacheStatus, err := s.embedOne(ctx, req.Provider, req.Text, req.CacheBypass)
 	if err != nil {
 		return nil, s.handleEmbeddingError(err, "generate", providerName)
 	}
-
-	// Check if this was a cache hit by comparing stats
-	statsAfter := s.manager.GetStats()
-	cacheHit := statsAfter.CacheHits > cacheHitsBefore
 
 	// Get dimensions for metadata. A routed request reports the dimensions of
 	// the provider that actually served it, not the default provider's.
@@ -208,13 +200,17 @@ func (s *embeddingService) GenerateEmbedding(ctx context.Context, req *GenerateE
 		dimensions, _ = s.manager.Dimensions()
 	}
 
-	// Increment metrics
+	// Increment metrics. Only a call that asked the cache counts as a hit or a
+	// miss, so the two counters agree with the cache's own statistics.
+	cacheHit := cacheStatus == embeddingCacheHit
 	if s.metrics != nil {
 		s.metrics.embeddingsGeneratedTotal.Inc()
-		if cacheHit {
+		switch cacheStatus {
+		case embeddingCacheHit:
 			s.metrics.cacheHitsTotal.Inc()
-		} else {
+		case embeddingCacheMiss:
 			s.metrics.cacheMissesTotal.Inc()
+		case embeddingCacheNotAsked:
 		}
 	}
 
@@ -293,7 +289,7 @@ func (s *embeddingService) BatchGenerateEmbeddings(ctx context.Context, req *Bat
 	}
 
 	// Generate the embeddings, honouring an explicitly requested provider.
-	embeddings, routedDimensions, err := s.embedMany(ctx, req.Provider, texts)
+	embeddings, routedDimensions, err := s.embedMany(ctx, req.Provider, texts, req.CacheBypass)
 	if err != nil {
 		return nil, s.handleEmbeddingError(err, "batch_generate", providerName)
 	}
@@ -395,23 +391,20 @@ func (s *embeddingService) ListProviders(ctx context.Context, req *ListProviders
 	providers := make([]*ProviderInfo, 0, len(stats.ProviderNames))
 	for _, name := range stats.ProviderNames {
 		provider, err := s.manager.GetProvider(name)
-		if err != nil {
-			if !req.IncludeUnavailable {
-				continue
-			}
+		if !req.IncludeUnavailable && (err != nil || s.providerDisabled(name)) {
+			continue
 		}
 
 		info := &ProviderInfo{
-			Name:   name,
-			Type:   EmbeddingProvider(name),
-			Status: EmbeddingStatusAvailable,
+			Name: name,
+			Type: EmbeddingProvider(name),
 		}
+		info.Status, info.LastError = s.providerState(name)
 
 		if provider != nil {
 			info.Model = "unknown"
 			info.Dimensions = provider.Dimensions()
 			info.MaxTokens = provider.MaxTokens()
-			info.Status = EmbeddingStatusAvailable
 		} else {
 			info.Status = EmbeddingStatusUnavailable
 		}
@@ -424,6 +417,20 @@ func (s *embeddingService) ListProviders(ctx context.Context, req *ListProviders
 		DefaultProvider: s.reportedDefaultProvider(stats.DefaultProvider),
 		Timestamp:       time.Now(),
 	}, nil
+}
+
+// providerDisabledReason is the reason a provider reply gives for a provider
+// that SetProviderStatus has disabled.
+const providerDisabledReason = "disabled"
+
+// providerState returns the status a registered provider is reported with, and
+// the reason when it cannot serve. A disabled provider is refused by every
+// request, so it is unavailable.
+func (s *embeddingService) providerState(name string) (EmbeddingStatus, string) {
+	if s.providerDisabled(name) {
+		return EmbeddingStatusUnavailable, providerDisabledReason
+	}
+	return EmbeddingStatusAvailable, ""
 }
 
 // GetProviderInfo returns detailed information about a specific provider.
@@ -473,8 +480,8 @@ func (s *embeddingService) GetProviderInfo(ctx context.Context, req *GetProvider
 		Model:      "unknown",
 		Dimensions: provider.Dimensions(),
 		MaxTokens:  provider.MaxTokens(),
-		Status:     EmbeddingStatusAvailable,
 	}
+	info.Status, info.LastError = s.providerState(info.Name)
 
 	return &GetProviderInfoResponse{
 		Info:      info,
@@ -605,9 +612,9 @@ func (s *embeddingService) GetCacheStats(ctx context.Context, req *GetEmbeddingC
 	}, nil
 }
 
-// ClearCache invalidates all or specific embedding cache entries.
-// This can be scoped to a specific provider or clear the entire cache.
-func (s *embeddingService) ClearCache(ctx context.Context, req *ClearEmbeddingCacheRequest) (*ClearEmbeddingCacheResponse, error) {
+// ClearCache refuses: the embedding engine has no way to clear its cache, whole
+// or for one provider, so no entry is removed and none is reported as removed.
+func (s *embeddingService) ClearCache(_ context.Context, req *ClearEmbeddingCacheRequest) (*ClearEmbeddingCacheResponse, error) {
 	start := time.Now()
 	defer func() {
 		if s.metrics != nil {
@@ -625,28 +632,11 @@ func (s *embeddingService) ClearCache(ctx context.Context, req *ClearEmbeddingCa
 		s.logger.WithFields(map[string]interface{}{
 			"provider": req.Provider,
 			"all":      req.All,
-		}).Debug("Clearing embedding cache")
+		}).Debug("Refusing to clear the embedding cache: not supported")
 	}
 
-	// Get current cache size for reporting
-	stats := s.manager.GetStats()
-	entriesCleared := stats.CacheSize
-
-	// Manager doesn't currently expose cache clearing per provider
-	// This would require enhancement to the manager API
-
-	// Log success
-	if s.logger != nil {
-		s.logger.WithFields(map[string]interface{}{
-			"entries_cleared": entriesCleared,
-		}).Info("Cache cleared successfully")
-	}
-
-	return &ClearEmbeddingCacheResponse{
-		EntriesCleared: entriesCleared,
-		Provider:       req.Provider,
-		Timestamp:      time.Now(),
-	}, nil
+	return nil, NewError(quicbaasErrors.ErrUnimplemented, "embeddings.clear_cache",
+		"clearing the embedding cache is not supported, no entry was removed")
 }
 
 // =============================================================================
@@ -742,7 +732,6 @@ func (s *embeddingService) validateSetDefaultProviderRequest(req *SetDefaultProv
 // Helper Methods
 // =============================================================================
 
-// handleEmbeddingError converts embedding package errors to QBErrors.
 // ProviderDisabledError indicates a request named a provider that an operator
 // has disabled through SetProviderStatus.
 //
@@ -820,6 +809,46 @@ func (s *embeddingService) effectiveDefaultProvider() EmbeddingProvider {
 	return ""
 }
 
+// directProvider returns the provider that serves a request without the
+// manager: the one the request names, the service-level default, or, when the
+// request bypasses the cache, the manager's default. It returns false when the
+// manager itself is to serve the request.
+//
+// The checks of a request hold here as they do on the manager's path: a call
+// without a valid tenant and a call to a disabled provider are refused.
+func (s *embeddingService) directProvider(
+	ctx context.Context,
+	requested EmbeddingProvider,
+	cacheBypass bool,
+) (interfaces.EmbeddingProvider, bool, error) {
+	name := string(s.resolveProvider(requested))
+	if name == "" {
+		if disabledName, disabled := s.managerDefaultDisabled(); disabled {
+			return nil, false, &ProviderDisabledError{Provider: disabledName}
+		}
+		if !cacheBypass {
+			return nil, false, nil
+		}
+		name = s.manager.GetStats().DefaultProvider
+	}
+
+	if _, err := prepareEmbeddingTenantContext(ctx); err != nil {
+		return nil, false, err
+	}
+	if s.providerDisabled(name) {
+		return nil, false, &ProviderDisabledError{Provider: name}
+	}
+
+	target, err := s.manager.GetProvider(name)
+	if err != nil {
+		return nil, false, err
+	}
+	if target == nil {
+		return nil, false, embedding.ErrProviderNotFound
+	}
+	return target, true, nil
+}
+
 // embedOne generates a single embedding, routing to an explicitly requested
 // provider when the request names one.
 //
@@ -836,39 +865,84 @@ func (s *embeddingService) effectiveDefaultProvider() EmbeddingProvider {
 //
 // Routing directly to a provider bypasses the manager's cache, because the
 // cache belongs to the manager and is keyed for its default provider. A routed
-// request is therefore always a cache miss, which the reported metadata
-// reflects honestly.
+// request therefore does not ask the cache, and neither does a request with
+// cacheBypass, which takes the same direct route to the default provider. The
+// returned status tells whether the call asked the cache and, if it did,
+// whether the cache answered it.
 func (s *embeddingService) embedOne(
 	ctx context.Context,
 	provider EmbeddingProvider,
 	text string,
-) ([]float32, int, error) {
-	provider = s.resolveProvider(provider)
-	if provider == "" {
-		if name, disabled := s.managerDefaultDisabled(); disabled {
-			return nil, 0, &ProviderDisabledError{Provider: name}
-		}
-		vec, err := s.manager.Embed(ctx, text)
-		return vec, 0, err
-	}
-
-	if s.providerDisabled(string(provider)) {
-		return nil, 0, &ProviderDisabledError{Provider: string(provider)}
-	}
-
-	target, err := s.manager.GetProvider(string(provider))
+	cacheBypass bool,
+) ([]float32, int, embeddingCacheStatus, error) {
+	target, direct, err := s.directProvider(ctx, provider, cacheBypass)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, embeddingCacheNotAsked, err
 	}
-	if target == nil {
-		return nil, 0, embedding.ErrProviderNotFound
+	if !direct {
+		vec, status, err := s.embedThroughManager(ctx, text)
+		return vec, 0, status, err
 	}
 
 	vec, err := target.Embed(ctx, text)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, embeddingCacheNotAsked, err
 	}
-	return vec, target.Dimensions(), nil
+	return vec, target.Dimensions(), embeddingCacheNotAsked, nil
+}
+
+// embeddingCacheStatus tells whether a call asked the manager's cache and, if
+// it did, whether the cache answered it.
+type embeddingCacheStatus int
+
+const (
+	// embeddingCacheNotAsked: the call did not ask the cache, or its answer is unknown.
+	embeddingCacheNotAsked embeddingCacheStatus = iota
+	// embeddingCacheMiss: the call asked the cache and the provider answered it.
+	embeddingCacheMiss
+	// embeddingCacheHit: the call asked the cache and the cache answered it.
+	embeddingCacheHit
+)
+
+// embeddingCacheStatusReporter is a manager that reports, per call, whether
+// the cache answered it. A manager without this capability is served through
+// Embed, and the cache status of its calls is unknown.
+type embeddingCacheStatusReporter interface {
+	EmbedWithCacheStatus(ctx context.Context, text string) (vec []float32, cacheHit bool, err error)
+}
+
+// embeddingCacheSwitch is a manager that says whether its cache is switched
+// on. A call that the cache did not answer counts as a miss only when the
+// manager says so; otherwise its cache status is unknown.
+type embeddingCacheSwitch interface {
+	embeddingCacheEnabled() bool
+}
+
+// embedThroughManager has the manager's default path serve one text, and
+// reports whether the call asked the cache: only a manager that reports the
+// status of a call, and whose cache is switched on, does.
+func (s *embeddingService) embedThroughManager(ctx context.Context, text string) ([]float32, embeddingCacheStatus, error) {
+	reporter, ok := s.manager.(embeddingCacheStatusReporter)
+	if !ok {
+		vec, err := s.manager.Embed(ctx, text)
+		return vec, embeddingCacheNotAsked, err
+	}
+	vec, hit, err := reporter.EmbedWithCacheStatus(ctx, text)
+	if err != nil {
+		return nil, embeddingCacheNotAsked, err
+	}
+	// A hit came from the cache, so the cache was asked. Without a hit, the call
+	// asked the cache only if the manager says its cache is switched on. The
+	// stats are not read here: that would go to the engine on every call.
+	cacheSwitch, says := s.manager.(embeddingCacheSwitch)
+	switch {
+	case hit:
+		return vec, embeddingCacheHit, nil
+	case says && cacheSwitch.embeddingCacheEnabled():
+		return vec, embeddingCacheMiss, nil
+	default:
+		return vec, embeddingCacheNotAsked, nil
+	}
 }
 
 // embedMany is the batch counterpart of embedOne and follows the same routing
@@ -877,26 +951,15 @@ func (s *embeddingService) embedMany(
 	ctx context.Context,
 	provider EmbeddingProvider,
 	texts []string,
+	cacheBypass bool,
 ) ([][]float32, int, error) {
-	provider = s.resolveProvider(provider)
-	if provider == "" {
-		if name, disabled := s.managerDefaultDisabled(); disabled {
-			return nil, 0, &ProviderDisabledError{Provider: name}
-		}
-		vecs, err := s.manager.EmbedBatch(ctx, texts)
-		return vecs, 0, err
-	}
-
-	if s.providerDisabled(string(provider)) {
-		return nil, 0, &ProviderDisabledError{Provider: string(provider)}
-	}
-
-	target, err := s.manager.GetProvider(string(provider))
+	target, direct, err := s.directProvider(ctx, provider, cacheBypass)
 	if err != nil {
 		return nil, 0, err
 	}
-	if target == nil {
-		return nil, 0, embedding.ErrProviderNotFound
+	if !direct {
+		vecs, err := s.manager.EmbedBatch(ctx, texts)
+		return vecs, 0, err
 	}
 
 	vecs, err := target.EmbedBatch(ctx, texts)
@@ -906,6 +969,8 @@ func (s *embeddingService) embedMany(
 	return vecs, target.Dimensions(), nil
 }
 
+// handleEmbeddingError converts embedding package errors to QBErrors. An error
+// that already has a code keeps it, so that every transport reports it as such.
 func (s *embeddingService) handleEmbeddingError(err error, operation, provider string) error {
 	if s.metrics != nil {
 		s.metrics.operationErrors.With(operation, "embedding_error").Inc()
@@ -920,9 +985,11 @@ func (s *embeddingService) handleEmbeddingError(err error, operation, provider s
 		}).Error("Embedding operation failed")
 	}
 
-	// Map embedding errors to QBErrors using errors.Is()
 	var code quicbaasErrors.ErrorCode
+	var coded *quicbaasErrors.QBError
 	switch {
+	case errors.As(err, &coded) && coded.Code != quicbaasErrors.ErrUnknown:
+		code = coded.Code
 	case errors.Is(err, embedding.ErrProviderNotFound):
 		code = quicbaasErrors.ErrNotFound
 	case errors.Is(err, embedding.ErrInvalidInput):

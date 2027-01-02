@@ -164,6 +164,14 @@ message AppraiseQuoteRequest {
   map<uint32, bytes> pcrs = 5;
   bytes event_log = 6;
   string reference_values = 7;
+  // PcrBank names the bank PCRs were quoted in ("sha256", ...). It is
+  // read with launch_log.
+  string pcr_bank = 8;
+  // LaunchLog is the node measurement log of a measured launch. When it is
+  // set the quoted registers it logs launches on are launch registers: the
+  // log must replay to each of them, and the reference values judge the
+  // launches it records. Optional.
+  repeated MeasurementLogEntry launch_log = 9;
 }
 
 // AppraisalCheck is one check of an appraisal.

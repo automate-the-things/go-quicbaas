@@ -14,7 +14,7 @@ it cannot be one.
 - Bind-mount allowlist — [Bind-Mount Allowlist Reference](../agent-fleet/engineering.md#bind-mount-allowlist)
 - Image integrity (a separate axis) — [Container Trust](architecture.md#container-trust)
 - Where the checkout physically lives, and what bounds it —
-  [Workspace Storage Tiers](../software-factory/storage-tiers.md)
+  [Workspace Storage Tiers](../software-factory/architecture.md#workspace-storage-tiers)
 
 ## The rule
 
@@ -433,8 +433,9 @@ The spec directory is still swept like the session it belongs to:
   survives a restart — the agent's container sweep ends them — so each one is
   an orphan no `Close` will ever release.
 
-What an agent persists about a session (`<work-dir>/sessions/*.json`) is the
-workspace path and nothing more; the token is re-delivered by the control plane
+What an agent persists about a session (its record in the go-qrdb file store
+under `<work-dir>/sessions`, written through a `GenericDAO`) is the workspace
+path and nothing more; the token is re-delivered by the control plane
 on every spawn. The checkout stays for the job's next session.
 
 ### Workspace teardown

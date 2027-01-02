@@ -16,6 +16,7 @@
 package cache
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -24,13 +25,24 @@ import (
 )
 
 // TestMain releases the tenant the multiprotocol suite's tenant principal is
-// provisioned in. The tenant outlives every test, so no t.Cleanup can delete
-// it. It carries the build constraint of multiprotocol_test.go, the only file
-// of this package that enrols a principal.
+// provisioned in, and the system-tenant principals: the Security Officer its
+// cache writes run as and the Admin-only user the refusal tests run as. They
+// outlive every test, so no t.Cleanup can delete them. It carries the build
+// constraint of the files of this package that enrol a principal.
 func TestMain(m *testing.M) {
 	code := m.Run()
 	if err := helpers.ReleaseDataPlaneTenants(); err != nil {
 		fmt.Fprintf(os.Stderr, "release data-plane tenants: %v\n", err)
 	}
-	os.Exit(code)
+	// A system-tenant user left behind is a privileged account on the shared
+	// cluster: a failed release of either fails the suite.
+	soErr := helpers.ReleaseSecurityOfficer()
+	if soErr != nil {
+		fmt.Fprintf(os.Stderr, "release security officer: %v\n", soErr)
+	}
+	adminErr := helpers.ReleaseSystemAdminOnly()
+	if adminErr != nil {
+		fmt.Fprintf(os.Stderr, "release system admin-only principal: %v\n", adminErr)
+	}
+	os.Exit(helpers.ExitCodeAfterSecurityOfficerRelease(code, errors.Join(soErr, adminErr)))
 }

@@ -137,6 +137,44 @@ var sdlcBindingSchema = map[string]interface{}{
 			"minimum":     1,
 			"description": "Required. The largest number of open, non-draft pull requests the repository may hold; a pull request opened or marked ready at the cap stays draft. There is no default: a missing, zero or negative cap is refused.",
 		},
+		"hooks": map[string]interface{}{
+			"type":        "object",
+			"description": "The settings of the project's worker hooks. Enforced before review: work that is not formatted, fails lint, or changes a locked test on a bug issue is sent back. Format and lint commands must be in the operator's allowlist (orchestration.verification_commands). A bind replaces the whole record, so a bind without hooks clears them.",
+			"properties": map[string]interface{}{
+				"format":     map[string]interface{}{"type": "array", "description": "The project's format commands, in order; a blank entry is refused", "items": map[string]interface{}{"type": "string"}},
+				"lint":       map[string]interface{}{"type": "array", "description": "The project's lint commands, in order; a blank entry is refused", "items": map[string]interface{}{"type": "string"}},
+				"bug_labels": map[string]interface{}{"type": "array", "description": "The forge labels that mark an issue as a bug", "items": map[string]interface{}{"type": "string"}},
+				"test_paths": map[string]interface{}{"type": "array", "description": "The paths of the repository that hold its tests", "items": map[string]interface{}{"type": "string"}},
+			},
+		},
+		"autonomy": map[string]interface{}{
+			"type":        "string",
+			"enum":        []string{"review", "merge", "production"},
+			"description": "How far the pipeline takes a delivery without a person: review stops at the reviewed pull request, merge merges it, production merges it and then waits for a ruler to authorize the merged commit. Leave it out to merge as an untiered binding does. A bind replaces the whole record, so a bind without autonomy clears the tier.",
+		},
+		"telemetry": map[string]interface{}{
+			"type":        "object",
+			"description": "Where the project's agent sessions export their OpenTelemetry metrics and events. Leave it out to export nothing. A bind replaces the whole record, so a bind without telemetry stops the export.",
+			"properties": map[string]interface{}{
+				"endpoint": map[string]interface{}{"type": "string", "description": "The OTLP collector's base URL: https, without credentials, a query or a fragment"},
+				"protocol": map[string]interface{}{"type": "string", "enum": []string{"grpc", "http/protobuf", "http/json"}, "description": "The OTLP protocol; leave it out for http/protobuf"},
+			},
+		},
+		"managed_settings": map[string]interface{}{
+			"type":        "object",
+			"description": "What the project's agent sessions are never allowed to do. A bind replaces the whole record, so a bind without managed_settings clears the rules.",
+			"properties": map[string]interface{}{
+				"deny": map[string]interface{}{"type": "array", "description": "Claude Code permission rules, Tool or Tool(specifier); rules that together are too long to start a session with are refused", "items": map[string]interface{}{"type": "string"}},
+			},
+		},
+		"security_scan": map[string]interface{}{
+			"type":        "object",
+			"description": "The project's weekly security scan issue. Leave it out to file none. A bind replaces the whole record, so a bind without security_scan stops the scan.",
+			"properties": map[string]interface{}{
+				"weekly": map[string]interface{}{"type": "boolean", "description": "File the week's scan issue once per ISO week (UTC)"},
+				"labels": map[string]interface{}{"type": "array", "description": "Labels put on the scan issue; each must exist in the repository", "items": map[string]interface{}{"type": "string"}},
+			},
+		},
 	},
 }
 

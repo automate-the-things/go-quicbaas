@@ -109,6 +109,10 @@ type clientOptions struct {
 	// it; MCP continues to use mcpAuthToken / mcp credentials).
 	authToken string
 
+	// insecurePlaintextCredentials lets the REST and MCP transports send
+	// credential headers over plaintext http (WithInsecurePlaintextCredentials).
+	insecurePlaintextCredentials bool
+
 	// tenantID scopes the client's requests to one tenant.
 	//
 	// SOME VERBS CANNOT INFER IT. A request that carries the tenant in its path
@@ -373,9 +377,11 @@ func WithMCP() Option {
 	}
 }
 
-// WithMCPCredentials sets the credentials for MCP transport authentication.
-// The transport will automatically authenticate using the quicbaas_login tool
-// before making requests that require authentication.
+// WithMCPCredentials sets a username and password for the MCP transport. MCP
+// serves no password login, so a request that needs authentication is refused,
+// before anything is sent, with an error errors.IsPasswordLoginUnsupported
+// recognizes. Log in over the gRPC or REST transport and use WithMCPAuthToken
+// instead.
 func WithMCPCredentials(username, password string) Option {
 	return func(o *clientOptions) error {
 		o.mcpUsername = username
@@ -401,6 +407,25 @@ func WithMCPAuthToken(token string) Option {
 func WithAuthToken(token string) Option {
 	return func(o *clientOptions) error {
 		o.authToken = token
+		return nil
+	}
+}
+
+// WithInsecurePlaintextCredentials lets the REST and MCP transports send a
+// credential header (Authorization, Proxy-Authorization, Cookie or the
+// basic-auth headers) over plaintext http. It also covers the calls whose
+// secret is in the request body, the URL or the MCP tool arguments rather
+// than in a header (token refresh and introspection, login and passkey
+// completion, MFA, identity link, federation provider, invite, secret and
+// parameter values, provider credentials, imported private keys, and secret
+// generator and storage backend configuration). It is off by default: such a
+// request is refused before it is sent. It is for local development only,
+// and no environment variable or configuration default turns it on. It
+// never relaxes the barrier-secret rule, the tenant barrier verbs'
+// plaintext refusal, the SO PIN and PIN hop guards or the redirect policy.
+func WithInsecurePlaintextCredentials() Option {
+	return func(o *clientOptions) error {
+		o.insecurePlaintextCredentials = true
 		return nil
 	}
 }

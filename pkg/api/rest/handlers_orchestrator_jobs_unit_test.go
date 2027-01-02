@@ -23,8 +23,10 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/stretchr/testify/assert"
 
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -119,6 +121,21 @@ func TestHandleOrchestratorStartJob_BadJSON(t *testing.T) {
 	w := doOrchReq(t, s, http.MethodPost, "/api/v1/orchestrator/jobs", `{bad`)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d", w.Code)
+	}
+}
+
+// A workflow_file names a path on the daemon's own disk: REST refuses it
+// before the service reads it, so no daemon-local file diagnostic reaches the
+// caller.
+func TestHandleOrchestratorStartJob_RefusesAWorkflowFile(t *testing.T) {
+	s, _, cleanup := setupOrchestratorMockServer(t)
+	defer cleanup()
+	w := doOrchReq(t, s, http.MethodPost, "/api/v1/orchestrator/jobs", `{"description":"build the thing","workflow_file":"/etc/passwd"}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", w.Code)
+	}
+	if strings.Contains(w.Body.String(), "/etc/passwd") {
+		t.Fatalf("the refusal echoes the daemon path: %s", w.Body.String())
 	}
 }
 
@@ -363,12 +380,31 @@ func TestHandleOrchestratorDecomposeTask_Validation(t *testing.T) {
 // =============================================================================
 
 func TestHandleOrchestratorHookEvent_TaskCreated(t *testing.T) {
-	s, _, cleanup := setupOrchestratorMockServer(t)
-	defer cleanup()
-	w := doOrchReq(t, s, http.MethodPost, "/api/v1/orchestrator/hooks",
-		`{"event_type":"task.created","tenant_id":"acme","task":{"subject":"do it"}}`)
-	if w.Code != http.StatusAccepted {
-		t.Fatalf("expected 202, got %d", w.Code)
+	const body = `{"event_type":"task.created","tenant_id":"acme","task":{"subject":"do it"}}`
+	callers := map[string]struct {
+		ctx     context.Context
+		status  int
+		created []string
+	}{
+		"its own tenant": {tenantctx.WithTenant(context.Background(), "acme"), http.StatusAccepted, []string{"acme"}},
+		"another tenant": {tenantctx.WithTenant(context.Background(), "other"), http.StatusForbidden, nil},
+		"no tenant":      {context.Background(), http.StatusForbidden, nil},
+	}
+	for name, caller := range callers {
+		t.Run(name, func(t *testing.T) {
+			s, agentSvc, cleanup := setupOrchestratorMockServer(t)
+			defer cleanup()
+			var created []string
+			agentSvc.createTaskFunc = func(_ context.Context, req *orchestration.CreateTaskRequest) (*orchestration.Task, error) {
+				created = append(created, req.TenantID)
+				return &orchestration.Task{ID: "t1", TenantID: req.TenantID}, nil
+			}
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/orchestrator/hooks", strings.NewReader(body))
+			w := httptest.NewRecorder()
+			s.HandleOrchestratorHookEvent(w, r.WithContext(caller.ctx))
+			assert.Equal(t, caller.status, w.Code, "body: %s", w.Body.String())
+			assert.Equal(t, caller.created, created)
+		})
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	iam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/auditcategory"
 )
 
 // handleListSessions handles ListSessions requests.
@@ -168,24 +169,26 @@ func (h *iamHandler) handleQueryAuditEvents(ctx context.Context, client iampb.Au
 		reqMap = nested
 	}
 
-	tenantID, _ := getString(reqMap, "tenant_id")
-	eventTypes, _ := getStringSlice(reqMap, "event_types")
-	categories, _ := getStringSlice(reqMap, "categories")
-	outcomes, _ := getStringSlice(reqMap, "outcomes")
-	actorID, _ := getString(reqMap, "actor_id")
-	resourceID, _ := getString(reqMap, "resource_id")
-	limit, _ := getInt(reqMap, "limit")
-	offset, _ := getInt(reqMap, "offset")
+	query, err := iam.NewAuditQuery("gRPC", reqMap)
+	if err != nil {
+		return nil, err
+	}
 
 	pbReq := &iampb.QueryAuditEventsRequest{
-		TenantId:   tenantID,
-		EventTypes: eventTypes,
-		Categories: categories,
-		Outcomes:   outcomes,
-		ActorId:    actorID,
-		ResourceId: resourceID,
-		Limit:      int32(limit),
-		Offset:     int32(offset),
+		TenantId:   query.TenantID,
+		EventTypes: query.EventTypes,
+		Categories: query.Categories,
+		Outcomes:   query.Outcomes,
+		ActorId:    query.ActorID,
+		ResourceId: query.ResourceID,
+		Limit:      int32(query.Limit),
+		Offset:     int32(query.Offset),
+	}
+	if query.StartTime != nil {
+		pbReq.StartTime = timestamppb.New(*query.StartTime)
+	}
+	if query.EndTime != nil {
+		pbReq.EndTime = timestamppb.New(*query.EndTime)
 	}
 
 	resp, err := client.QueryAuditEvents(ctx, pbReq)
@@ -291,6 +294,7 @@ func convertSDKAuditEventToProto(e *iam.AuditEvent) (*iampb.AuditEvent, error) {
 		Id:        e.ID,
 		TenantId:  e.TenantID,
 		EventType: e.EventType.String(),
+		Category:  auditcategory.ForEventType(e.EventType.String()),
 		Action:    e.Action,
 		Outcome:   e.Outcome.String(),
 	}
@@ -360,18 +364,24 @@ func convertProtoAuditEventToSDK(e *iampb.AuditEvent) *iam.AuditEvent {
 	}
 
 	resp := &iam.AuditEvent{
-		ID:       e.Id,
-		TenantID: e.TenantId,
-		Action:   e.Action,
-		Actor: &iam.AuditActor{
+		ID:        e.Id,
+		TenantID:  e.TenantId,
+		EventType: iam.ParseAuditEventType(e.EventType),
+		Action:    e.Action,
+		Outcome:   iam.ParseAuditOutcome(e.Outcome),
+	}
+
+	if e.ActorId != "" || e.ActorType != "" || e.IpAddress != "" || e.UserAgent != "" {
+		resp.Actor = &iam.AuditActor{
 			ID:        e.ActorId,
 			Type:      e.ActorType,
 			IPAddress: e.IpAddress,
 			UserAgent: e.UserAgent,
-		},
-		Target: &iam.AuditTarget{
-			ID: e.ResourceId,
-		},
+		}
+	}
+
+	if e.ResourceId != "" {
+		resp.Resource = &iam.AuditResource{ID: e.ResourceId}
 	}
 
 	if e.Details != nil {

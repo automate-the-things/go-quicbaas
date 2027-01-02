@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -62,7 +63,8 @@ func newVecSvcWithNamespace(t *testing.T, namespace string, dimension uint32) (V
 				UpdatedAt:      time.Now().UnixNano(),
 			}, nil
 		}
-		return nil, errors.New("namespace not found")
+		// Real storage reports a missing namespace with this typed error.
+		return nil, &qrdbtransport.NamespaceNotFoundError{Namespace: ns}
 	}
 
 	svc, err := NewVectorService(storage, logger)

@@ -1,6 +1,6 @@
 # Projects — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Exported surface, invariants, errors, configuration and tests of the Project
 > record. Design rationale is in [architecture.md](architecture.md). Conflicts
 > with this document are defects.
@@ -30,11 +30,13 @@
 `Project` fields: `ID`, `TenantID`, `Name`, `Description`, `Workspace`,
 `Storage` (`ProjectStorage`: `WorkspaceTier`, `WorkspaceTmpfsMB`,
 `ContainerMemoryMB`), `HostAffinity`, `DefaultLeadAgent` (`AgentRef`: an agent
-or a pool), `DefaultWorkflow`, `Autonomous`, `Parked`, `ParkedAt`, `ParkedBy`,
+or a pool), `Agents` (stored only; no transport or service request sets or
+returns it), `DefaultWorkflow`, `Autonomous`, `Parked`, `ParkedAt`, `ParkedBy`,
 `Git`, `ContextRepos`, `Provisioning`, `Permissions`, `Quotas`, `Spend`
-(`SpendLimits`), `SessionRotation`, `Metadata`, `CreatedAt`, `UpdatedAt`. `Spend` is enforced
-per project with the per-tenant cap deferred to the account ledger (go-quicbaas#1058);
-see [../accounts/architecture.md](../accounts/architecture.md#projects-and-tenants-deferred-at-admission).
+(`SpendLimits`), `SessionRotation`, `Metadata`, `CreatedAt`, `UpdatedAt`,
+`Writer` (the writer class stored with the record). How `Spend` is
+enforced is in
+[accounts](../accounts/architecture.md#projects-and-tenants-deferred-at-admission).
 
 ### `pkg/service`
 
@@ -44,13 +46,13 @@ see [../accounts/architecture.md](../accounts/architecture.md#projects-and-tenan
 
 Dependencies are injected after construction: `SetWorkspaceProvisioner`,
 `SetWorkflowResolver`, `SetSecrets`, `SetSSHKeys`, `SetFleetNodes`,
-`SetAgentRefChecker`. A managed create on a service with no provisioner is
+`SetAgentRefChecker`, `SetInUseChecker`. A managed create on a service with no provisioner is
 refused (`ProjectProvisioningUnavailableError`, `project_provisioner.go`),
 never silently downgraded to an unmanaged project.
 
-`CreateProjectRequest` carries every create field, including two that no
-transport sets: `WorkspaceManaged` and `GitCredentialSecretRef` (plus
-`GitCredentialUsername`). `UpdateProjectRequest` uses pointers for
+`CreateProjectRequest` carries every create field, including `WorkspaceManaged`,
+`GitCredentialSecretRef` and `GitCredentialUsername`, which an update does not
+have. `UpdateProjectRequest` uses pointers for
 `GPUMinutes`, `MaxConcurrency`, `Spend`, `Autonomous`, `Parked`,
 `GitSigningEnabled`, `WorkspaceTmpfsMB` and `ContainerMemoryMB`; a
 `GitSigningRetire *GitSigningRetirement` for rotation; and the
@@ -70,8 +72,7 @@ wires them in `pkg/server/lifecycle_project_workspaces.go`
 `sdk/go/transport/{rest,grpc,mcp}/project_handler.go`; the QUIC transport
 delegates to the REST transport (`sdk/go/transport/quic/transport.go`) and Unix
 is gRPC over a domain socket. The CLI is `cmd/quicbaas/project.go`
-([cli.md](cli.md)); the desktop and web form is
-`cmd/quicbaas/frontend/src/lib/projectForm.ts` and `projectPark.ts`.
+([cli.md](cli.md)).
 
 ## Invariants
 
@@ -89,8 +90,8 @@ is gRPC over a domain socket. The CLI is `cmd/quicbaas/project.go`
    ECDSA-P256. A retired key is read from the KMS, may not be the current key,
    may not be retired in the future, and retiring it twice keeps the first
    retirement.
-7. **`agent_roles` empty ⇒ every node is `lead`; non-empty ⇒ unlisted nodes
-   are `denied`.** An unreadable project is `ProjectUnresolvedError`, never a
+7. **A node `agent_roles` does not list is `denied`**, so an empty map admits
+   no node. An unreadable project is `ProjectUnresolvedError`, never a
    pass.
 8. **Parking gates intake only** (`admitIntake`). `Parked` and `Autonomous` are
    independent.
@@ -114,7 +115,7 @@ is gRPC over a domain socket. The CLI is `cmd/quicbaas/project.go`
 | `git_signing_enabled` | requires a signing key | `ProjectInvalidError` |
 | `context_repos` | each entry has a name, URL and ref | `ContextRepoInvalidError` |
 | `spend` | well-formed windows | `ProjectInvalidError` |
-| `workspace_tier`, sizes | known tier; sizes ≥ 0; tmpfs only on `ephemeral` | input validation error |
+| `workspace_tier`, sizes | known tier; sizes ≥ 0; tmpfs only on `ephemeral` | `ProjectInvalidError` (field named after the setting) |
 | `session_rotation` | empty, `resume` or `fresh` | `ProjectInvalidError` (field `session_rotation`) |
 | `git_signing_retire_*` | a KMS key, not the current one; `retired_at` not in the future | `ProjectInvalidError` |
 
@@ -130,10 +131,11 @@ Reference checks are shared with other services; their two failure modes
 | `service.ProjectAlreadyExistsError` | `orchestration.ErrProjectAlreadyExists` | service | name taken in the tenant |
 | `service.ProjectBoundError` | — | service | delete of a project with an SDLC binding; unbind first |
 | `service.ProjectBindingCheckError` | wraps the store error | service | delete refused: the binding store could not be read, or the delete fence could not be written |
-| `service.ProjectDeleteUnsettledError` | — | service | the project was deleted but its delete tombstone could not be written; a late bind still withdraws on its project re-read |
+| `service.ProjectDeleteUnsettledError` | — | service | the project was deleted but its delete tombstone could not be written; the fence stays held, so a late bind still withdraws |
 | `sdlc.ProjectDeletingError` | `sdlc.ErrVersionConflict` | SDLC bind | a fresh bind found a delete's fence after writing its binding; the binding was withdrawn, retry |
-| `sdlc.DeleteInProgressError` | `sdlc.ErrVersionConflict` | project delete | another delete of the project holds its fence; retry once it settles |
-| `sdlc.BindInProgressError` | `sdlc.ErrVersionConflict` | SDLC bind, unbind | another bind or unbind holds the project's bind lease; retry once it settles |
+| `service.ProjectDeleteInProgressError` (`orchestration.ProjectDeleteInProgressError`) | `sdlc.ErrVersionConflict` when the SDLC fence raises it | project delete, update | another delete of the project holds its fence, or the updated project is being deleted; retry once it settles |
+| `writerclass.RefusedError` | `writerclass.ErrRefused` | store; the service returns it as an `ErrConflict` | the project is managed by another writer class; the write changed no field a caller set (a refused delete stamps a new update time), and the class that manages it must make the change |
+| `sdlc.BindInProgressError` | `sdlc.ErrVersionConflict` | SDLC bind, unbind, onboard | another bind, unbind or onboard holds the project's bind lease; retry once it settles |
 | `sdlc.BindWithdrawError` | wraps its cause | SDLC bind | a bind that had to withdraw its binding could not finish the withdrawal |
 | `service.ProjectInvalidError` | `orchestration.ErrProjectInvalid` | service | a field failed validation |
 | `service.ProjectAccessDeniedError` | `orchestration.ErrProjectAccessDenied` | service, authz | role below the required one |
@@ -151,6 +153,11 @@ Reference checks are shared with other services; their two failure modes
 
 The CLI adds `InvalidProjectRoleError`, `InvalidContextRepoFlagError` and
 `ProjectSelectorRequiredError` (`cmd/quicbaas/project.go`).
+
+A sentinel in the table belongs to the `pkg/orchestration` error of the same
+name. The `service` errors are matched by type with `errors.As`; only
+`ProjectInvalidError`, `ProjectUnresolvedError` and `ProjectBindingCheckError`
+unwrap to a cause.
 
 Transport mapping is in [api.md](api.md#errors).
 
@@ -178,8 +185,9 @@ documented so it is not mistaken for intended behaviour:
 
 ## Tests
 
-Unit tests run in memory: `make test-orchestration`, `make test-service`,
-`make test-sdlc`, `make test-api` cover the packages below.
+Unit tests run in memory. `make test-unit GO_TEST_PKGS="<packages>"` runs the
+packages named, for example `./pkg/orchestration/...`, `./pkg/service/...` or
+`./pkg/api/...`; `make test-sdlc` runs `./pkg/sdlc/...`.
 
 | Area | Tests |
 | --- | --- |
@@ -191,7 +199,7 @@ Unit tests run in memory: `make test-orchestration`, `make test-service`,
 | Service validation | `pkg/service/project_service_test.go`, `…_workflow_test.go`, `…_references_test.go`, `…_storage_test.go`, `…_session_rotation_test.go`, `…_autonomy_test.go`, `…_quota_test.go`, `…_tenant_store_test.go` |
 | Managed workspace | `pkg/service/project_provisioner_test.go` |
 | Delete fence, bind lease, write settlement | `pkg/sdlc/store_delete_fence_test.go`, `store_delete_test.go`, `store_bind_lease_test.go`, `store_settle_test.go`, `store_withdraw_test.go`, `pkg/orchestration/project_store_settle_delete_test.go`, `pkg/service/project_delete_fence_test.go`, `project_delete_bound_test.go`, `sdlc_bind_lease_test.go`, `sdlc_bind_settle_test.go`; transport mapping in `pkg/api/rest/handlers_project_errors_cover_test.go`, `handlers_sdlc_adopt_test.go`, `pkg/api/grpc/server_project_unit_test.go`, `pkg/api/mcp/tool_error_test.go` |
-| MCP | `pkg/api/mcp/project_fleet_admin_tools_test.go`, `project_storage_tools_test.go`, `project_session_rotation_tools_test.go`, `project_account_page_test.go` |
+| MCP | `pkg/api/mcp/project_fleet_admin_tools_test.go`, `project_storage_tools_test.go`, `project_session_rotation_tools_test.go`, `project_writer_class_tools_test.go`, `project_account_page_test.go` |
+| Writer class | `pkg/service/project_writer_class_test.go`, `pkg/api/rest/handlers_project_writer_class_test.go` |
 | SDK transports | `sdk/go/transport/{rest,grpc,mcp}/project_handler_test.go` and the `project_storage_test.go` / `project_session_rotation_test.go` siblings |
 | Cross-transport parity | `pkg/apimodule/module_project_parity_test.go` (create, get, get by name, update, list, delete), `module_sdlc_parity_test.go` (the SDLC binding, reviewer and conformance verbs) |
-| Frontend | `cmd/quicbaas/frontend/test/projectForm.test.ts` (hydrates from a verbatim `GET /api/v1/projects/{id}` body), `test/e2e/projects.spec.ts` |

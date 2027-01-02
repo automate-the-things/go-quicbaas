@@ -283,6 +283,12 @@ func (m *MockBackendManager) GetBackendConfig(name string) (*catalog.BackendConf
 	return nil, nil
 }
 
+func (m *MockBackendManager) ReplaceBackend(string, *catalog.BackendConfig) error { return nil }
+
+func (m *MockBackendManager) SetBackendAttributes(string, bool, catalog.StorageTier) error {
+	return nil
+}
+
 func (m *MockBackendManager) UnregisterBackend(name string) error {
 	if m.unregisterFunc != nil {
 		return m.unregisterFunc(name)
@@ -429,15 +435,16 @@ func TestStartKMS_Enabled(t *testing.T) {
 // Secrets Lifecycle Tests
 // =============================================================================
 
-// Per operator decision (2026-04-22), Secrets is always-on when compiled into
-// the binary; cfg.Secrets.Enabled is no longer consulted by startSecrets.
-// startSecrets initializes secretsManager regardless of the flag.
+// Secrets is always-on when compiled into the binary: startSecrets does not
+// consult cfg.Secrets.Enabled and initializes secretsManager regardless of the
+// flag.
 func TestStartSecrets_AlwaysOn(t *testing.T) {
 	t.Run("initializes secrets manager regardless of Enabled flag", func(t *testing.T) {
 		srv, cleanup := createTestServerWithConfig(t, func(cfg *config.Config) {
 			cfg.Secrets.Enabled = false
 		})
 		defer cleanup()
+		withSecretsTestNode(t, srv)
 
 		err := srv.startSecrets()
 		require.NoError(t, err)
@@ -449,6 +456,7 @@ func TestStartSecrets_AlwaysOn(t *testing.T) {
 			cfg.Secrets.Enabled = true
 		})
 		defer cleanup()
+		withSecretsTestNode(t, srv)
 
 		err := srv.startSecrets()
 		require.NoError(t, err)
@@ -490,7 +498,7 @@ func TestStartMessaging_Enabled(t *testing.T) {
 
 		// Set raft node required by service builder
 		require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-		t.Cleanup(func() { _ = srv.stopQRDBNode() })
+		t.Cleanup(func() { closeStartedService(t, srv) })
 
 		// Initialize the service (required for messaging to be attached)
 		err = srv.startService()
@@ -516,7 +524,7 @@ func TestStartMessaging_Enabled(t *testing.T) {
 		require.NoError(t, err)
 
 		require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-		t.Cleanup(func() { _ = srv.stopQRDBNode() })
+		t.Cleanup(func() { closeStartedService(t, srv) })
 
 		err = srv.startService()
 		require.NoError(t, err)
@@ -539,7 +547,7 @@ func TestStartMessaging_Enabled(t *testing.T) {
 		require.NoError(t, err)
 
 		require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
-		t.Cleanup(func() { _ = srv.stopQRDBNode() })
+		t.Cleanup(func() { closeStartedService(t, srv) })
 
 		err = srv.startService()
 		require.NoError(t, err)

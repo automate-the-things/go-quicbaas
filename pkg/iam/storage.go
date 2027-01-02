@@ -15,7 +15,10 @@ package iam
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
+	"maps"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
@@ -211,16 +214,42 @@ type AppStorage interface {
 	ValidateClientSecret(ctx context.Context, clientID, clientSecret string) (bool, error)
 }
 
+// guardedDeleteUnsupportedError reports a store without a guarded write an
+// operation needs: a delete, create or replace that acts only while the key
+// holds what the caller expects. A one-time record is never taken from such a
+// store: a read followed by a plain delete cannot decide which caller took it.
+type guardedDeleteUnsupportedError struct {
+	op string
+}
+
+// Error implements the error interface.
+func (e *guardedDeleteUnsupportedError) Error() string {
+	return e.op + ": the store has no guarded writes"
+}
+
+// ConditionalTokenRevoker is the optional TokenStorage capability session
+// refresh rotation needs. RevokeTokenIfLive marks the token revoked only if
+// it is not already, and reports whether this call did it: of two concurrent
+// calls for one token exactly one returns true. A TokenStorage that has only
+// the method's earlier name, ConsumeRefreshToken, with the same signature and
+// contract is used through it; RevokeTokenIfLive wins when both exist. A
+// TokenStorage with neither still serves every other flow;
+// OIDCProvider.RefreshSession refuses with
+// SessionRefreshRotationUnsupportedError rather than rotate unguarded.
+// MemoryStorage and BackendStorage implement both.
+type ConditionalTokenRevoker interface {
+	RevokeTokenIfLive(ctx context.Context, jti string) (revoked bool, err error)
+}
+
 // TokenStorage defines the interface for OAuth2 token persistence.
 type TokenStorage interface {
 	// StoreAuthCode stores an authorization code.
 	StoreAuthCode(ctx context.Context, code *AuthCodeData) error
 
-	// GetAuthCode retrieves an authorization code.
-	GetAuthCode(ctx context.Context, code string) (*AuthCodeData, error)
-
-	// DeleteAuthCode removes an authorization code (one-time use).
-	DeleteAuthCode(ctx context.Context, code string) error
+	// TakeAuthCode removes an authorization code and returns it, in one
+	// guarded operation: of concurrent takes of one code exactly one gets
+	// it, and every other gets a not-found error.
+	TakeAuthCode(ctx context.Context, code string) (*AuthCodeData, error)
 
 	// StoreToken stores an access or refresh token.
 	StoreToken(ctx context.Context, token *Token) error
@@ -242,6 +271,11 @@ type TokenStorage interface {
 
 	// ListTokensByUser retrieves tokens for a user.
 	ListTokensByUser(ctx context.Context, userID string) ([]*Token, error)
+
+	// ListTokensByOwner lists the tokens issued to the account with qrdb
+	// user id uid in tenantID, whatever subject each login method put on
+	// them. uid must be non-zero.
+	ListTokensByOwner(ctx context.Context, tenantID string, uid uint64) ([]*Token, error)
 
 	// RevokeUserTokens revokes all tokens for a user.
 	RevokeUserTokens(ctx context.Context, userID string) error
@@ -335,6 +369,11 @@ type CreateTenantOptions struct {
 	// QRDBTenantProvisioner.UpdateEntitlements immediately after engine-side
 	// CreateTenant succeeds.
 	EngineEntitlements *qrdbsdk.Entitlements
+
+	// SelfRegistration, when set, records on the tenant that self-service
+	// registration created it and has not finished. Only the self-registration
+	// broker sets it; see Tenant.SelfRegistration.
+	SelfRegistration *TenantSelfRegistration
 }
 
 // UpdateTenantOptions contains options for updating a tenant.
@@ -342,11 +381,183 @@ type UpdateTenantOptions struct {
 	// Name is the tenant name
 	Name *string
 
-	// Settings contains tenant settings
+	// Settings replaces the tenant settings whole. An update that changes
+	// single settings uses SettingsUpdate, which keeps the others.
 	Settings *TenantSettings
+
+	// SettingsUpdate changes the settings it names and keeps the others. It
+	// is applied after Settings.
+	SettingsUpdate *TenantSettingsUpdate
 
 	// Quotas contains tenant quotas
 	Quotas *TenantQuotas
+}
+
+// TenantSettingsUpdate names the tenant settings an update changes. A nil
+// field was not set and keeps the stored setting; any other value is applied,
+// including 0, false, "" and an empty object. The JSON names are those of
+// TenantSettings, so an API decodes its settings object into it. In JSON an
+// omitted setting is kept and a null one is cleared.
+type TenantSettingsUpdate struct {
+	MaxUsers           *int                  `json:"max_users,omitempty"`
+	DisplayName        *string               `json:"display_name,omitempty"`
+	MFARequired        *bool                 `json:"mfa_required,omitempty"`
+	MFAPolicy          *MFAPolicy            `json:"mfa_policy,omitempty"`
+	NamedNetworks      map[string][]string   `json:"named_networks,omitempty"`
+	SessionTimeout     *time.Duration        `json:"session_timeout,omitempty"`
+	SessionIdleTimeout *time.Duration        `json:"session_idle_timeout,omitempty"`
+	TokenTTL           *time.Duration        `json:"token_ttl,omitempty"`
+	RefreshTokenTTL    *time.Duration        `json:"refresh_token_ttl,omitempty"`
+	SandboxPolicy      *string               `json:"sandbox_policy,omitempty"`
+	WebAuthn           *TenantWebAuthnConfig `json:"webauthn,omitempty"`
+	OIDC               *TenantOIDCConfig     `json:"oidc,omitempty"`
+	AuthzMode          *string               `json:"authz_mode,omitempty"`
+
+	// cleared records the objects a JSON update sent as null, which a nil
+	// field cannot tell from an omitted one.
+	cleared clearedTenantSettings
+}
+
+// clearedTenantSettings are the settings with an object or map value that an
+// update removes.
+type clearedTenantSettings struct {
+	MFAPolicy     jsonNull `json:"mfa_policy"`
+	NamedNetworks jsonNull `json:"named_networks"`
+	WebAuthn      jsonNull `json:"webauthn"`
+	OIDC          jsonNull `json:"oidc"`
+}
+
+// nulledTenantScalars are the settings with a scalar value that a JSON update
+// sent as null.
+type nulledTenantScalars struct {
+	MaxUsers           jsonNull `json:"max_users"`
+	DisplayName        jsonNull `json:"display_name"`
+	MFARequired        jsonNull `json:"mfa_required"`
+	SessionTimeout     jsonNull `json:"session_timeout"`
+	SessionIdleTimeout jsonNull `json:"session_idle_timeout"`
+	TokenTTL           jsonNull `json:"token_ttl"`
+	RefreshTokenTTL    jsonNull `json:"refresh_token_ttl"`
+	SandboxPolicy      jsonNull `json:"sandbox_policy"`
+	AuthzMode          jsonNull `json:"authz_mode"`
+}
+
+// jsonNull is true when the JSON value it is decoded from is null.
+type jsonNull bool
+
+// UnmarshalJSON implements json.Unmarshaler. It is called for null too.
+func (n *jsonNull) UnmarshalJSON(data []byte) error {
+	*n = string(data) == "null"
+	return nil
+}
+
+// UnmarshalJSON implements json.Unmarshaler. A setting sent as null is
+// cleared: a scalar is set to its zero value, an object is removed.
+func (u *TenantSettingsUpdate) UnmarshalJSON(data []byte) error {
+	type fields TenantSettingsUpdate // without this method
+	next := fields(*u)
+	if err := json.Unmarshal(data, &next); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, &next.cleared); err != nil {
+		return err
+	}
+	var nulled nulledTenantScalars
+	if err := json.Unmarshal(data, &nulled); err != nil {
+		return err
+	}
+	zeroIfNull(&next.MaxUsers, nulled.MaxUsers)
+	zeroIfNull(&next.DisplayName, nulled.DisplayName)
+	zeroIfNull(&next.MFARequired, nulled.MFARequired)
+	zeroIfNull(&next.SessionTimeout, nulled.SessionTimeout)
+	zeroIfNull(&next.SessionIdleTimeout, nulled.SessionIdleTimeout)
+	zeroIfNull(&next.TokenTTL, nulled.TokenTTL)
+	zeroIfNull(&next.RefreshTokenTTL, nulled.RefreshTokenTTL)
+	zeroIfNull(&next.SandboxPolicy, nulled.SandboxPolicy)
+	zeroIfNull(&next.AuthzMode, nulled.AuthzMode)
+	*u = TenantSettingsUpdate(next)
+	return nil
+}
+
+// zeroIfNull points field at the zero value when its JSON value was null.
+func zeroIfNull[T any](field **T, null jsonNull) {
+	if null {
+		*field = new(T)
+	}
+}
+
+// removeCleared removes the objects the update sent as null from stored. The
+// MFA requirement belongs to the policy, so it is removed with it.
+func (u *TenantSettingsUpdate) removeCleared(stored *TenantSettings) {
+	if u.cleared.MFAPolicy {
+		stored.MFAPolicy = nil
+		stored.MFARequired = false
+	}
+	if u.cleared.NamedNetworks {
+		stored.NamedNetworks = nil
+	}
+	if u.cleared.WebAuthn {
+		stored.WebAuthn = nil
+	}
+	if u.cleared.OIDC {
+		stored.OIDC = nil
+	}
+}
+
+// applyTo sets the named settings on stored. It replaces the maps and objects
+// of stored and never writes into them.
+func (u *TenantSettingsUpdate) applyTo(stored *TenantSettings) {
+	if u == nil {
+		return
+	}
+	u.removeCleared(stored)
+	setIfPresent(&stored.MaxUsers, u.MaxUsers)
+	setIfPresent(&stored.DisplayName, u.DisplayName)
+	setIfPresent(&stored.SessionTimeout, u.SessionTimeout)
+	setIfPresent(&stored.SessionIdleTimeout, u.SessionIdleTimeout)
+	setIfPresent(&stored.TokenTTL, u.TokenTTL)
+	setIfPresent(&stored.RefreshTokenTTL, u.RefreshTokenTTL)
+	setIfPresent(&stored.SandboxPolicy, u.SandboxPolicy)
+	setIfPresent(&stored.AuthzMode, u.AuthzMode)
+	setIfPresent(&stored.MFARequired, u.MFARequired)
+	switch {
+	case u.MFAPolicy != nil:
+		// The policy carries its own Required, which wins over mfa_required.
+		policy := *u.MFAPolicy
+		stored.MFAPolicy = &policy
+	case u.MFARequired != nil:
+		policy := MFAPolicy{}
+		if stored.MFAPolicy != nil {
+			policy = *stored.MFAPolicy
+		}
+		policy.Required = *u.MFARequired
+		stored.MFAPolicy = &policy
+	}
+	if u.NamedNetworks != nil {
+		stored.NamedNetworks = maps.Clone(u.NamedNetworks)
+	}
+	if u.WebAuthn != nil {
+		webauthn := *u.WebAuthn
+		stored.WebAuthn = &webauthn
+	}
+	if u.OIDC != nil {
+		oidc := *u.OIDC
+		stored.OIDC = &oidc
+	}
+}
+
+// validate refuses a settings update that the stored settings would refuse.
+func (u *TenantSettingsUpdate) validate(op string) error {
+	if u == nil {
+		return nil
+	}
+	return validateTenantSettings(op, &TenantSettings{WebAuthn: u.WebAuthn})
+}
+
+// setIfPresent writes *value to dst unless value is nil.
+func setIfPresent[T any](dst *T, value *T) {
+	if value != nil {
+		*dst = *value
+	}
 }
 
 // IdentityStoreOptions contains options for creating an identity store.
@@ -431,6 +642,21 @@ type UpdateUserOptions struct {
 	// Roles is the list of role IDs assigned to the user
 	Roles *[]string
 
+	// RoleBindings, when non-nil, replaces the user's go-qrdb tenant-scoped
+	// role bindings; an empty slice clears them. A binding with a blank
+	// TenantID is bound in the user's own tenant; a binding into any other
+	// tenant is refused with ErrRoleBindingCrossTenant. Every binding's role
+	// must exist in the user's tenant.
+	//
+	// Setting it grants roles, so it must only be set from a path that has
+	// authorized roles:assign (and roles:unassign, since it also removes
+	// bindings) in the user's tenant, never from a plain user update that
+	// users:update alone authorizes. No transport sets it today: the
+	// role-binding verbs go through AddUserRoleBinding and
+	// RemoveUserRoleBinding, which the transports authorize with those
+	// grants.
+	RoleBindings *[]qrdbsdk.RoleBinding
+
 	// Lifecycle, when non-empty, transitions the account to that state. The
 	// move is checked against qrdb's transition table, so an illegal one is
 	// refused by the store rather than written.
@@ -501,6 +727,16 @@ type PartialUserUpdater interface {
 // back the role the revoke removed.
 type UserRolesSwapper interface {
 	SwapUserRoles(ctx context.Context, tenantID string, userID uint64, prev, next []string) (swapped bool, err error)
+}
+
+// UserRoleBindingsSwapper is implemented by user stores that can write a
+// user's role bindings conditionally: SwapUserRoleBindings replaces the stored
+// bindings with next only when they still equal prev (same bindings, same
+// order), and reports whether it did. A false result with a nil error means
+// another writer changed them since prev was read; the caller re-reads and
+// decides again.
+type UserRoleBindingsSwapper interface {
+	SwapUserRoleBindings(ctx context.Context, tenantID string, userID uint64, prev, next []qrdbsdk.RoleBinding) (swapped bool, err error)
 }
 
 // CreateRoleOptions contains options for creating a role.

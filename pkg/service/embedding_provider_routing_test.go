@@ -113,7 +113,7 @@ func TestGenerateEmbeddingRoutesToRequestedProvider(t *testing.T) {
 	npu := &routedProvider{name: "npu", dimensions: 384, vector: make([]float32, 384)}
 	svc, _, managerCalls := newRoutingService(t, map[string]*routedProvider{"npu": npu})
 
-	resp, err := svc.GenerateEmbedding(context.Background(), &GenerateEmbeddingRequest{
+	resp, err := svc.GenerateEmbedding(systemTenantCtx(), &GenerateEmbeddingRequest{
 		Text:     "route me to the npu",
 		Provider: "npu",
 	})
@@ -140,7 +140,7 @@ func TestGenerateEmbeddingFallsThroughToManagerDefault(t *testing.T) {
 	npu := &routedProvider{name: "npu", dimensions: 384, vector: make([]float32, 384)}
 	svc, _, managerCalls := newRoutingService(t, map[string]*routedProvider{"npu": npu})
 
-	if _, err := svc.GenerateEmbedding(context.Background(), &GenerateEmbeddingRequest{
+	if _, err := svc.GenerateEmbedding(systemTenantCtx(), &GenerateEmbeddingRequest{
 		Text: "no provider named",
 	}); err != nil {
 		t.Fatalf("GenerateEmbedding: unexpected error: %v", err)
@@ -158,7 +158,7 @@ func TestBatchGenerateEmbeddingsRoutesToRequestedProvider(t *testing.T) {
 	npu := &routedProvider{name: "npu", dimensions: 384, vector: make([]float32, 384)}
 	svc, _, managerCalls := newRoutingService(t, map[string]*routedProvider{"npu": npu})
 
-	resp, err := svc.BatchGenerateEmbeddings(context.Background(), &BatchGenerateEmbeddingsRequest{
+	resp, err := svc.BatchGenerateEmbeddings(systemTenantCtx(), &BatchGenerateEmbeddingsRequest{
 		Provider: "npu",
 		Items: []*BatchEmbeddingItem{
 			{ID: "a", Text: "first"},
@@ -192,7 +192,7 @@ func TestBatchGenerateEmbeddingsFallsThroughToManagerDefault(t *testing.T) {
 	npu := &routedProvider{name: "npu", dimensions: 384, vector: make([]float32, 384)}
 	svc, _, managerCalls := newRoutingService(t, map[string]*routedProvider{"npu": npu})
 
-	if _, err := svc.BatchGenerateEmbeddings(context.Background(), &BatchGenerateEmbeddingsRequest{
+	if _, err := svc.BatchGenerateEmbeddings(systemTenantCtx(), &BatchGenerateEmbeddingsRequest{
 		Items: []*BatchEmbeddingItem{{ID: "a", Text: "first"}},
 	}); err != nil {
 		t.Fatalf("BatchGenerateEmbeddings: unexpected error: %v", err)
@@ -213,7 +213,7 @@ func TestBatchGenerateEmbeddingsFallsThroughToManagerDefault(t *testing.T) {
 func TestGenerateEmbeddingUnknownProviderIsAnError(t *testing.T) {
 	svc, _, managerCalls := newRoutingService(t, nil)
 
-	_, err := svc.GenerateEmbedding(context.Background(), &GenerateEmbeddingRequest{
+	_, err := svc.GenerateEmbedding(systemTenantCtx(), &GenerateEmbeddingRequest{
 		Text:     "anything",
 		Provider: "does-not-exist",
 	})
@@ -229,7 +229,7 @@ func TestGenerateEmbeddingSurfacesProviderError(t *testing.T) {
 	failing := &routedProvider{name: "npu", dimensions: 384, err: embedding.ErrProviderUnavailable}
 	svc, _, _ := newRoutingService(t, map[string]*routedProvider{"npu": failing})
 
-	_, err := svc.GenerateEmbedding(context.Background(), &GenerateEmbeddingRequest{
+	_, err := svc.GenerateEmbedding(systemTenantCtx(), &GenerateEmbeddingRequest{
 		Text:     "anything",
 		Provider: "npu",
 	})
@@ -242,7 +242,7 @@ func TestBatchGenerateEmbeddingsSurfacesProviderError(t *testing.T) {
 	failing := &routedProvider{name: "npu", dimensions: 384, err: embedding.ErrProviderUnavailable}
 	svc, _, _ := newRoutingService(t, map[string]*routedProvider{"npu": failing})
 
-	_, err := svc.BatchGenerateEmbeddings(context.Background(), &BatchGenerateEmbeddingsRequest{
+	_, err := svc.BatchGenerateEmbeddings(systemTenantCtx(), &BatchGenerateEmbeddingsRequest{
 		Provider: "npu",
 		Items:    []*BatchEmbeddingItem{{ID: "a", Text: "first"}},
 	})
@@ -263,7 +263,7 @@ func TestRoutingHandlesNilProviderFromManager(t *testing.T) {
 		t.Fatal("unexpected service type")
 	}
 
-	_, err := svc.GenerateEmbedding(context.Background(), &GenerateEmbeddingRequest{
+	_, err := svc.GenerateEmbedding(systemTenantCtx(), &GenerateEmbeddingRequest{
 		Text:     "anything",
 		Provider: "npu",
 	})
@@ -279,7 +279,7 @@ func TestRoutingHandlesNilProviderFromManager(t *testing.T) {
 func TestSetDefaultProviderChangesWhichProviderServes(t *testing.T) {
 	npu := &routedProvider{name: "npu", dimensions: 384, vector: make([]float32, 384)}
 	svc, _, managerCalls := newRoutingService(t, map[string]*routedProvider{"npu": npu})
-	ctx := context.Background()
+	ctx := systemTenantCtx()
 
 	// Before: an unnamed request uses the manager's default.
 	if _, err := svc.GenerateEmbedding(ctx, &GenerateEmbeddingRequest{Text: "before"}); err != nil {
@@ -309,7 +309,7 @@ func TestSetDefaultProviderChangesWhichProviderServes(t *testing.T) {
 func TestSetDefaultProviderAppliesToBatchToo(t *testing.T) {
 	npu := &routedProvider{name: "npu", dimensions: 384, vector: make([]float32, 384)}
 	svc, _, managerCalls := newRoutingService(t, map[string]*routedProvider{"npu": npu})
-	ctx := context.Background()
+	ctx := systemTenantCtx()
 
 	if _, err := svc.SetDefaultProvider(ctx, &SetDefaultProviderRequest{Provider: "npu"}); err != nil {
 		t.Fatalf("SetDefaultProvider: %v", err)
@@ -341,7 +341,7 @@ func TestSetDefaultProviderReportsThePreviousDefault(t *testing.T) {
 	}
 
 	svc := NewEmbeddingService(mgr, nil)
-	ctx := context.Background()
+	ctx := systemTenantCtx()
 
 	// With no override yet in force, the manager's configured default was
 	// serving; "default" is the established sentinel for that.
@@ -369,7 +369,7 @@ func TestSetDefaultProviderReportsThePreviousDefault(t *testing.T) {
 func TestSetDefaultProviderRejectsUnknownProvider(t *testing.T) {
 	svc, _, _ := newRoutingService(t, nil)
 
-	_, err := svc.SetDefaultProvider(context.Background(), &SetDefaultProviderRequest{
+	_, err := svc.SetDefaultProvider(systemTenantCtx(), &SetDefaultProviderRequest{
 		Provider: "does-not-exist",
 	})
 	if err == nil {
@@ -386,7 +386,7 @@ func TestListProvidersReportsTheOverriddenDefault(t *testing.T) {
 	}
 
 	svc := NewEmbeddingService(mgr, nil)
-	ctx := context.Background()
+	ctx := systemTenantCtx()
 
 	before, err := svc.ListProviders(ctx, &ListProvidersRequest{})
 	if err != nil {
@@ -409,6 +409,86 @@ func TestListProvidersReportsTheOverriddenDefault(t *testing.T) {
 	}
 }
 
+// newEnabledAndDisabledService returns a service with the enabled provider
+// "ollama" and the provider "npu", which SetProviderStatus has disabled.
+func newEnabledAndDisabledService(t *testing.T) *embeddingService {
+	t.Helper()
+
+	svc, mgr, _ := newRoutingService(t, map[string]*routedProvider{
+		"ollama": {name: "ollama", dimensions: 768},
+		"npu":    {name: "npu", dimensions: 384},
+	})
+	mgr.getStatsFunc = func() interfaces.EmbeddingStats {
+		return interfaces.EmbeddingStats{DefaultProvider: "ollama", ProviderNames: []string{"ollama", "npu"}}
+	}
+	if _, err := svc.SetProviderStatus(context.Background(), &SetProviderStatusRequest{Name: "npu", Enabled: false}); err != nil {
+		t.Fatalf("SetProviderStatus: %v", err)
+	}
+	return svc
+}
+
+// requireProviderState checks the status and the reason of one reported provider.
+func requireProviderState(t *testing.T, info *ProviderInfo, status EmbeddingStatus, reason string) {
+	t.Helper()
+
+	if info.Status != status {
+		t.Errorf("%s: Status = %q, want %q", info.Name, info.Status, status)
+	}
+	if info.LastError != reason {
+		t.Errorf("%s: LastError = %q, want %q", info.Name, info.LastError, reason)
+	}
+}
+
+func TestListProvidersReportsADisabledProviderAsUnavailable(t *testing.T) {
+	svc := newEnabledAndDisabledService(t)
+	ctx := context.Background()
+
+	all, err := svc.ListProviders(ctx, &ListProvidersRequest{IncludeUnavailable: true})
+	if err != nil {
+		t.Fatalf("ListProviders: %v", err)
+	}
+	if len(all.Providers) != 2 {
+		t.Fatalf("providers = %d, want 2", len(all.Providers))
+	}
+	requireProviderState(t, all.Providers[0], EmbeddingStatusAvailable, "")
+	requireProviderState(t, all.Providers[1], EmbeddingStatusUnavailable, "disabled")
+	if all.Providers[1].Dimensions != 384 {
+		t.Errorf("Dimensions = %d, want 384: a disabled provider keeps its description", all.Providers[1].Dimensions)
+	}
+
+	// A list without the unavailable providers holds the enabled one only.
+	available, err := svc.ListProviders(ctx, &ListProvidersRequest{})
+	if err != nil {
+		t.Fatalf("ListProviders: %v", err)
+	}
+	if len(available.Providers) != 1 || available.Providers[0].Name != "ollama" {
+		t.Fatalf("available providers = %+v, want ollama only", available.Providers)
+	}
+	requireProviderState(t, available.Providers[0], EmbeddingStatusAvailable, "")
+}
+
+func TestGetProviderInfoReportsADisabledProviderAsUnavailable(t *testing.T) {
+	svc := newEnabledAndDisabledService(t)
+	ctx := context.Background()
+
+	info := func(name EmbeddingProvider) *ProviderInfo {
+		t.Helper()
+		resp, err := svc.GetProviderInfo(ctx, &GetProviderInfoRequest{Provider: name})
+		if err != nil {
+			t.Fatalf("GetProviderInfo(%s): %v", name, err)
+		}
+		return resp.Info
+	}
+
+	requireProviderState(t, info("ollama"), EmbeddingStatusAvailable, "")
+	requireProviderState(t, info("npu"), EmbeddingStatusUnavailable, "disabled")
+
+	if _, err := svc.SetProviderStatus(ctx, &SetProviderStatusRequest{Name: "npu", Enabled: true}); err != nil {
+		t.Fatalf("SetProviderStatus: %v", err)
+	}
+	requireProviderState(t, info("npu"), EmbeddingStatusAvailable, "")
+}
+
 // TestRoutingIsConcurrencySafe runs the routed path against the race detector,
 // since the default override is read on every embed call.
 func TestRoutingIsConcurrencySafe(t *testing.T) {
@@ -425,7 +505,7 @@ func TestRoutingIsConcurrencySafe(t *testing.T) {
 	_ = npu
 
 	svc := NewEmbeddingService(mgr, nil)
-	ctx := context.Background()
+	ctx := systemTenantCtx()
 
 	const workers = 16
 	errs := make(chan error, workers*2)
@@ -493,7 +573,7 @@ func (p *statelessProvider) Close() error    { return nil }
 func TestDisabledProviderIsRefusedForRoutedRequest(t *testing.T) {
 	npu := &routedProvider{name: "npu", dimensions: 384, vector: make([]float32, 384)}
 	svc, _, managerCalls := newRoutingService(t, map[string]*routedProvider{"npu": npu})
-	ctx := context.Background()
+	ctx := systemTenantCtx()
 
 	if _, err := svc.SetProviderStatus(ctx, &SetProviderStatusRequest{
 		Name:    "npu",
@@ -533,7 +613,7 @@ func TestDisabledProviderIsRefusedForRoutedRequest(t *testing.T) {
 func TestDisabledProviderIsRefusedForBatch(t *testing.T) {
 	npu := &routedProvider{name: "npu", dimensions: 384, vector: make([]float32, 384)}
 	svc, _, _ := newRoutingService(t, map[string]*routedProvider{"npu": npu})
-	ctx := context.Background()
+	ctx := systemTenantCtx()
 
 	if _, err := svc.SetProviderStatus(ctx, &SetProviderStatusRequest{Name: "npu", Enabled: false}); err != nil {
 		t.Fatalf("SetProviderStatus: %v", err)
@@ -554,7 +634,7 @@ func TestDisabledProviderIsRefusedForBatch(t *testing.T) {
 func TestReEnablingAProviderRestoresRouting(t *testing.T) {
 	npu := &routedProvider{name: "npu", dimensions: 384, vector: make([]float32, 384)}
 	svc, _, _ := newRoutingService(t, map[string]*routedProvider{"npu": npu})
-	ctx := context.Background()
+	ctx := systemTenantCtx()
 
 	if _, err := svc.SetProviderStatus(ctx, &SetProviderStatusRequest{Name: "npu", Enabled: false}); err != nil {
 		t.Fatalf("SetProviderStatus(false): %v", err)
@@ -577,7 +657,7 @@ func TestReEnablingAProviderRestoresRouting(t *testing.T) {
 func TestDisablingOneProviderLeavesTheDefaultPathAlone(t *testing.T) {
 	npu := &routedProvider{name: "npu", dimensions: 384, vector: make([]float32, 384)}
 	svc, _, managerCalls := newRoutingService(t, map[string]*routedProvider{"npu": npu})
-	ctx := context.Background()
+	ctx := systemTenantCtx()
 
 	if _, err := svc.SetProviderStatus(ctx, &SetProviderStatusRequest{Name: "npu", Enabled: false}); err != nil {
 		t.Fatalf("SetProviderStatus: %v", err)
@@ -594,7 +674,7 @@ func TestDisablingOneProviderLeavesTheDefaultPathAlone(t *testing.T) {
 func TestSetDefaultProviderRefusesADisabledProvider(t *testing.T) {
 	npu := &routedProvider{name: "npu", dimensions: 384, vector: make([]float32, 384)}
 	svc, _, _ := newRoutingService(t, map[string]*routedProvider{"npu": npu})
-	ctx := context.Background()
+	ctx := systemTenantCtx()
 
 	if _, err := svc.SetProviderStatus(ctx, &SetProviderStatusRequest{Name: "npu", Enabled: false}); err != nil {
 		t.Fatalf("SetProviderStatus: %v", err)
@@ -642,7 +722,7 @@ func TestDisablingTheManagerDefaultStopsUnnamedTraffic(t *testing.T) {
 	mgr.registeredProviders["ollama"] = &routedProvider{name: "ollama", dimensions: 3}
 
 	svc := NewEmbeddingService(mgr, nil)
-	ctx := context.Background()
+	ctx := systemTenantCtx()
 
 	// Before: unnamed traffic flows.
 	if _, err := svc.GenerateEmbedding(ctx, &GenerateEmbeddingRequest{Text: "before"}); err != nil {
@@ -693,7 +773,7 @@ func TestDisablingTheManagerDefaultStopsUnnamedBatches(t *testing.T) {
 	mgr.registeredProviders["ollama"] = &routedProvider{name: "ollama", dimensions: 3}
 
 	svc := NewEmbeddingService(mgr, nil)
-	ctx := context.Background()
+	ctx := systemTenantCtx()
 
 	if _, err := svc.SetProviderStatus(ctx, &SetProviderStatusRequest{Name: "ollama", Enabled: false}); err != nil {
 		t.Fatalf("SetProviderStatus: %v", err)
@@ -718,7 +798,7 @@ func TestReEnablingTheManagerDefaultRestoresUnnamedTraffic(t *testing.T) {
 	mgr.registeredProviders["ollama"] = &routedProvider{name: "ollama", dimensions: 3}
 
 	svc := NewEmbeddingService(mgr, nil)
-	ctx := context.Background()
+	ctx := systemTenantCtx()
 
 	if _, err := svc.SetProviderStatus(ctx, &SetProviderStatusRequest{Name: "ollama", Enabled: false}); err != nil {
 		t.Fatalf("disable: %v", err)
@@ -747,7 +827,7 @@ func TestUnnamedTrafficIsUnaffectedByOtherDisabledProviders(t *testing.T) {
 	mgr.registeredProviders["npu"] = &routedProvider{name: "npu", dimensions: 384}
 
 	svc := NewEmbeddingService(mgr, nil)
-	ctx := context.Background()
+	ctx := systemTenantCtx()
 
 	if _, err := svc.SetProviderStatus(ctx, &SetProviderStatusRequest{Name: "npu", Enabled: false}); err != nil {
 		t.Fatalf("SetProviderStatus: %v", err)
@@ -775,10 +855,10 @@ func TestEmptyDisabledSetSkipsTheManagerLookup(t *testing.T) {
 		t.Fatal("unexpected service type")
 	}
 
-	// GenerateEmbedding already reads stats twice for cache accounting; the
-	// disabled check must add nothing on top of that.
+	// Reading the stats goes to the engine; with nothing disabled the check
+	// must not do it.
 	before := statsCalls
-	if _, _, err := svc.embedOne(context.Background(), "", "text"); err != nil {
+	if _, _, _, err := svc.embedOne(systemTenantCtx(), "", "text", false); err != nil {
 		t.Fatalf("embedOne: %v", err)
 	}
 	if statsCalls != before {

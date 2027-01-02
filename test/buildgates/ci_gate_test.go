@@ -369,7 +369,8 @@ func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 	// The ci-template's check(): only success passes, a skip passes only for
 	// its class's reason (a proven tree, a docs-only PR for `code`, no
 	// lint-gates path for `scoped`, below the full tier for `full`, off the
-	// nightly for `nightly`), and every other result fails. A draft fails.
+	// nightly for `nightly`, a pull request that needs no integration shard
+	// for `selected`), and every other result fails. A draft fails.
 	for _, line := range []string{
 		"            case \"$2\" in\n              success) echo \"OK   $1\";;\n              skipped)\n",
 		"                elif [ \"$3\" = code ] && [ \"${DOCS_ONLY}\" = true ]; then\n",
@@ -377,6 +378,11 @@ func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 		// v1.76: a ci:full pull request whose diff misses INTEGRATION_PATTERN.
 		"                elif [ \"$3\" = full ] && [ \"${PULL}\" = true ] && [ \"${INTEGRATION_SEL}\" != true ]; then\n",
 		"                elif [ \"$3\" = full ] && [ \"${FULL_TIER}\" != true ]; then\n",
+		// #3518: Integration skips only on a pull request whose diff misses
+		// INTEGRATION_PATTERN or needs no integration shard.
+		"                elif [ \"$3\" = selected ] && [ \"${PULL}\" = true ] && [ \"${INTEGRATION_SEL}\" != true ]; then\n",
+		"                elif [ \"$3\" = selected ] && [ \"${PULL}\" = true ] && [ \"${SHARDS_NONE}\" = true ]; then\n",
+		"          SHARDS_NONE: ${{ needs.integration-shards.outputs.count == '0' }}\n",
 		"                  echo \"FAIL $1 (skipped)\"; BAD=1\n",
 		"          if [ \"${DRAFT}\" = true ]; then\n",
 		"          if [ \"${SCHEDULE_GUARD}\" = refused ]; then\n",
@@ -414,6 +420,10 @@ func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 	}
 }
 
+// integrationSelectedIf is the term of a `selected` job's `if:` (#3518): a
+// pull request runs it only when integration-shards selected a shard.
+const integrationSelectedIf = "(github.event_name != 'pull_request' || needs.integration-shards.outputs.count != '0')"
+
 // TestCIGateTiersMatchTheJobs pins the ci-template's job classes to the gate.
 //
 // ci-gate passes a skipped job only for its class's reason. A job whose
@@ -424,6 +434,10 @@ func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 //   - code: skips on a docs-only pull request, and only on the guard's `run`.
 //   - scoped: lint-gates, skipped when no changed file matches its pattern.
 //   - full: the ci-template's full-tier `if:` (fullTierIf).
+//   - selected: Integration (#3518): every event the full tier runs, and a
+//     pull request only when integration-shards selected a shard
+//     (integrationSelectedIf), never on a docs-only pull request or one whose
+//     diff misses INTEGRATION_PATTERN.
 //   - nightly: schedule and workflow_dispatch only.
 //   - diff: pull_request and merge_group only (ci-template v1.80 gitleaks).
 func TestCIGateTiersMatchTheJobs(t *testing.T) {
@@ -441,12 +455,23 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 	const verdictRun = "needs.preflight.outputs.verdict == 'run'"
 	tiers := gateChecks(gate)
 	for _, j := range order {
-		if j == gateJobName || nonGatingJobs[j] {
-			continue
-		}
 		cond := ""
 		if m := regexp.MustCompile(`(?m)^    if: (.*)$`).FindStringSubmatch(bodies[j]); m != nil {
 			cond = m[1]
+		}
+		// #4067: exactly the queue jobs carry the queue term, as one more
+		// top-level `&&`. Without it, each class check below is unchanged.
+		if queueTermJobs[j] {
+			if strings.Count(cond, " && "+queueTerm+" }}") != 1 {
+				t.Errorf("job %q runs in the merge queue but its `if:` (%s) does not end in && %s", j, cond, queueTerm)
+			}
+			cond = strings.Replace(cond, " && "+queueTerm, "", 1)
+		}
+		if strings.Contains(cond, queueTerm) {
+			t.Errorf("job %q's `if:` (%s) has the queue term out of place; only a queue job carries it, once", j, cond)
+		}
+		if j == gateJobName || nonGatingJobs[j] {
+			continue
 		}
 		switch tiers[j] {
 		case "pr":
@@ -469,6 +494,15 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 			if !strings.Contains(cond, fullTierIf) {
 				t.Errorf("job %q is tagged full in %s but its `if:` lacks %s", j, gateJobName, fullTierIf)
 			}
+		case "selected":
+			for _, term := range []string{integrationSelectedIf, "needs.integration-shards.result == 'success'", "needs.preflight.outputs.docs_only != 'true'", "needs.preflight.outputs.integration_paths != 'false'", verdictRun} {
+				if !strings.Contains(cond, term) {
+					t.Errorf("job %q is tagged selected but its `if:` (%s) lacks %s", j, cond, term)
+				}
+			}
+			if strings.Contains(cond, "ci:full") {
+				t.Errorf("job %q is tagged selected but its `if:` (%s) tests the ci:full label; integration-shards reads it", j, cond)
+			}
 		case "nightly":
 			if !strings.Contains(cond, "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')") {
 				t.Errorf("job %q is tagged nightly but its `if:` (%s) is not schedule and dispatch only", j, cond)
@@ -478,21 +512,25 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 				t.Errorf("job %q is tagged diff but its `if:` (%s) is not pull_request and merge_group only, on the guard's run", j, cond)
 			}
 		case "once":
-			// ci-template v1.85.0: the toolchain job builds the image once,
-			// GitHub-hosted, only when preflight found none for the content
-			// hash and the toolchain jobs run hosted; a skip passes.
+			// ci-template v1.85.0: the toolchain job hands the run's one
+			// toolchain image to the jobs, GitHub-hosted, when the toolchain
+			// jobs run hosted: on a hit it takes main's image with one pull,
+			// on a miss it builds it once, so its `if:` does not depend on
+			// the hit; a skip passes.
 			for _, term := range []string{
 				"github.server_url == 'https://github.com'",
 				verdictRun,
-				"needs.preflight.outputs.toolchain_hit == 'false'",
 				"!contains(needs.preflight.outputs.runner_docker, 'self-hosted')",
 			} {
 				if !strings.Contains(cond, term) {
 					t.Errorf("job %q is tagged once but its `if:` (%s) lacks %s", j, cond, term)
 				}
 			}
+			if strings.Contains(cond, "toolchain_hit") {
+				t.Errorf("job %q is tagged once but its `if:` (%s) depends on toolchain_hit; it runs on a hit and a miss", j, cond)
+			}
 		default:
-			t.Errorf("job %q's check line in %s has class %q; want pr, code, scoped, full, nightly, diff or once",
+			t.Errorf("job %q's check line in %s has class %q; want pr, code, scoped, full, selected, nightly, diff or once",
 				j, gateJobName, tiers[j])
 		}
 	}
@@ -894,14 +932,41 @@ func TestNoWorkflowRunsOnASchedule(t *testing.T) {
 // the loops above cannot pass over an empty set.
 func workflowFiles(t *testing.T) []string {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(workflowsDir, "*.yml"))
-	if err != nil {
-		t.Fatalf("glob %s: %v", workflowsDir, err)
-	}
+	paths := workflowFilesIn(t, workflowsDir)
 	if len(paths) < 2 {
 		t.Fatalf("found %d workflows in %s; discovery has broken", len(paths), workflowsDir)
 	}
 	return paths
+}
+
+// workflowFilesIn returns the workflow files in dir, sorted. GitHub runs both
+// *.yml and *.yaml.
+func workflowFilesIn(t *testing.T, dir string) []string {
+	t.Helper()
+	var paths []string
+	for _, pattern := range []string{"*.yml", "*.yaml"} {
+		matches, err := filepath.Glob(filepath.Join(dir, pattern))
+		if err != nil {
+			t.Fatalf("glob %s in %s: %v", pattern, dir, err)
+		}
+		paths = append(paths, matches...)
+	}
+	sort.Strings(paths)
+	return paths
+}
+
+func TestWorkflowDiscoveryFindsBothExtensions(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a.yml", "b.yaml", "notes.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("on: push\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := workflowFilesIn(t, dir)
+	want := []string{filepath.Join(dir, "a.yml"), filepath.Join(dir, "b.yaml")}
+	if !slices.Equal(got, want) {
+		t.Errorf("workflowFilesIn() = %v; want %v", got, want)
+	}
 }
 
 // missing returns the elements of want that are absent from got.

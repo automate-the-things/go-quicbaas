@@ -315,11 +315,18 @@ func sdlcBindingToDomain(b *sdlc.ProjectBinding) *pkgsdlc.ProjectBinding {
 		Rulers:             append([]string(nil), b.Rulers...),
 		Profile:            pkgsdlc.SDLCProfile(b.Profile),
 		OpenPRCap:          b.OpenPRCap,
-		Clustering:         pkgsdlc.ClusteringPolicy{Disabled: b.Clustering.Disabled, MaxSize: b.Clustering.MaxSize},
-		Triage:             agentRefToDomain(b.Triage),
-		Strategy:           b.Strategy,
-		Worker:             agentRefToDomain(b.Worker),
-		Verification:       append([]string(nil), b.Verification...),
+		Hooks:              sdlcHooksToDomain(b.Hooks),
+		Autonomy:           pkgsdlc.AutonomyTier(b.Autonomy),
+		Telemetry:          pkgsdlc.SessionTelemetryPolicy{Endpoint: b.Telemetry.Endpoint, Protocol: b.Telemetry.Protocol},
+		ManagedSettings:    pkgsdlc.ManagedSettingsPolicy{Deny: append([]string(nil), b.ManagedSettings.Deny...)},
+		SecurityScan: pkgsdlc.SecurityScanPolicy{
+			Weekly: b.SecurityScan.Weekly, Labels: append([]string(nil), b.SecurityScan.Labels...),
+		},
+		Clustering:   pkgsdlc.ClusteringPolicy{Disabled: b.Clustering.Disabled, MaxSize: b.Clustering.MaxSize},
+		Triage:       agentRefToDomain(b.Triage),
+		Strategy:     b.Strategy,
+		Worker:       agentRefToDomain(b.Worker),
+		Verification: append([]string(nil), b.Verification...),
 		Review: pkgsdlc.ReviewPolicy{
 			RequiredApprovals: b.Review.RequiredApprovals, RequireIndependentReviewer: b.Review.RequireIndependentReviewer,
 			RequireGreenChecks: b.Review.RequireGreenChecks, ChecksSettleWindow: b.Review.ChecksSettleWindow, Reviewers: b.Review.Reviewers,
@@ -360,11 +367,18 @@ func sdlcBindingFromDomain(b *pkgsdlc.ProjectBinding) *sdlc.ProjectBinding {
 		Rulers:             append([]string(nil), b.Rulers...),
 		Profile:            string(b.Profile),
 		OpenPRCap:          b.OpenPRCap,
-		Clustering:         sdlc.ClusteringPolicy{Disabled: b.Clustering.Disabled, MaxSize: b.Clustering.MaxSize},
-		Triage:             agentRefFromDomain(b.Triage),
-		Strategy:           b.Strategy,
-		Worker:             agentRefFromDomain(b.Worker),
-		Verification:       append([]string(nil), b.Verification...),
+		Hooks:              sdlcHooksFromDomain(b.Hooks),
+		Autonomy:           string(b.Autonomy),
+		Telemetry:          sdlc.SessionTelemetryPolicy{Endpoint: b.Telemetry.Endpoint, Protocol: b.Telemetry.Protocol},
+		ManagedSettings:    sdlc.ManagedSettingsPolicy{Deny: append([]string(nil), b.ManagedSettings.Deny...)},
+		SecurityScan: sdlc.SecurityScanPolicy{
+			Weekly: b.SecurityScan.Weekly, Labels: append([]string(nil), b.SecurityScan.Labels...),
+		},
+		Clustering:   sdlc.ClusteringPolicy{Disabled: b.Clustering.Disabled, MaxSize: b.Clustering.MaxSize},
+		Triage:       agentRefFromDomain(b.Triage),
+		Strategy:     b.Strategy,
+		Worker:       agentRefFromDomain(b.Worker),
+		Verification: append([]string(nil), b.Verification...),
 		Review: sdlc.ReviewPolicy{
 			RequiredApprovals: b.Review.RequiredApprovals, RequireIndependentReviewer: b.Review.RequireIndependentReviewer,
 			RequireGreenChecks: b.Review.RequireGreenChecks, ChecksSettleWindow: b.Review.ChecksSettleWindow, Reviewers: b.Review.Reviewers,
@@ -382,6 +396,27 @@ func sdlcBindingFromDomain(b *pkgsdlc.ProjectBinding) *sdlc.ProjectBinding {
 			LabelColors:            b.Onboarding.LabelColors,
 		},
 		CreatedAt: b.CreatedAt, UpdatedAt: b.UpdatedAt,
+	}
+}
+
+// sdlcHooksToDomain copies the hook settings, so the two records share no
+// slice; an empty list stays nil.
+func sdlcHooksToDomain(h sdlc.HookConfig) pkgsdlc.HookConfig {
+	return pkgsdlc.HookConfig{
+		Format:    append([]string(nil), h.Format...),
+		Lint:      append([]string(nil), h.Lint...),
+		BugLabels: append([]string(nil), h.BugLabels...),
+		TestPaths: append([]string(nil), h.TestPaths...),
+	}
+}
+
+// sdlcHooksFromDomain is sdlcHooksToDomain the other way.
+func sdlcHooksFromDomain(h pkgsdlc.HookConfig) sdlc.HookConfig {
+	return sdlc.HookConfig{
+		Format:    append([]string(nil), h.Format...),
+		Lint:      append([]string(nil), h.Lint...),
+		BugLabels: append([]string(nil), h.BugLabels...),
+		TestPaths: append([]string(nil), h.TestPaths...),
 	}
 }
 
