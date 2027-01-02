@@ -235,7 +235,9 @@ go-quicbaas signs, stores, verifies and serves every policy document.
 node with no platform, go-trusted-platform's SDN on a node with it, never
 both. A document with a rule the network under the node cannot enforce is
 refused at apply with a typed error naming the rule; none is stored
-unenforced. go-trusted-platform keeps no policy store of its own.
+unenforced. go-trusted-platform keeps no store of policy documents of its own.
+The Rego modules of its evidence policy, the deployment operator's, are in its
+datastore (go-trusted-platform `policy-engines`).
 
 ## 7. Verbs
 
