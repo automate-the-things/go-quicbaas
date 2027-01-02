@@ -47,6 +47,18 @@ var (
 	nodeMaxTransfers        int
 )
 
+// Flags of node add and node remove that the server does not act on yet. They
+// have no variables, so they cannot change the settings of node replace.
+const (
+	flagHealthCheckInterval = "health-check-interval"
+	flagHealthCheckTimeout  = "health-check-timeout"
+	flagEvacuationTimeout   = "evacuation-timeout"
+	flagVerifyData          = "verify-data"
+
+	// flagNotUsed is what the help and the warning say of these flags.
+	flagNotUsed = "not used by the server yet"
+)
+
 // currentNodeManager is the node table of node replace.
 var currentNodeManager *NodeReplacementManager
 
@@ -71,6 +83,16 @@ CLI's own node table.`,
 	return cmd
 }
 
+// warnFlagsNotUsed writes one line to standard error for each of the named
+// flags that the caller set. Standard output stays the result alone.
+func warnFlagsNotUsed(cmd *cobra.Command, names ...string) {
+	for _, name := range names {
+		if cmd.Flags().Changed(name) {
+			cmd.PrintErrf("Warning: --%s is %s\n", name, flagNotUsed)
+		}
+	}
+}
+
 // newNodeAddCommand creates the node add command.
 func newNodeAddCommand() *cobra.Command {
 	cmd := &cobra.Command{
@@ -90,13 +112,17 @@ Examples:
 		RunE: runNodeAdd,
 	}
 
+	cmd.Flags().Duration(flagHealthCheckInterval, 30*time.Second, "Health check interval ("+flagNotUsed+")")
+	cmd.Flags().Duration(flagHealthCheckTimeout, 5*time.Second, "Health check timeout ("+flagNotUsed+")")
 	cmd.Flags().StringVar(&nodeOutputFormat, "output", "table", "Output format (json, table)")
 
 	return cmd
 }
 
 // runNodeAdd executes the node add command.
-func runNodeAdd(_ *cobra.Command, args []string) error {
+func runNodeAdd(cmd *cobra.Command, args []string) error {
+	warnFlagsNotUsed(cmd, flagHealthCheckInterval, flagHealthCheckTimeout)
+
 	nodeID, err := parseNodeID(args[0])
 	if err != nil {
 		return err
@@ -140,13 +166,17 @@ Examples:
 		RunE: runNodeRemove,
 	}
 
+	cmd.Flags().Duration(flagEvacuationTimeout, 30*time.Minute, "Evacuation timeout ("+flagNotUsed+")")
+	cmd.Flags().Bool(flagVerifyData, true, "Verify data after evacuation ("+flagNotUsed+")")
 	cmd.Flags().StringVar(&nodeOutputFormat, "output", "table", "Output format (json, table)")
 
 	return cmd
 }
 
 // runNodeRemove executes the node remove command.
-func runNodeRemove(_ *cobra.Command, args []string) error {
+func runNodeRemove(cmd *cobra.Command, args []string) error {
+	warnFlagsNotUsed(cmd, flagEvacuationTimeout, flagVerifyData)
+
 	nodeID, err := parseNodeID(args[0])
 	if err != nil {
 		return err

@@ -21,9 +21,11 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -123,13 +125,21 @@ func useNodeTestServer(t *testing.T) *nodeTestServer {
 // output.
 func runNodeCommand(t *testing.T, args ...string) (string, error) {
 	t.Helper()
+	out, _, err := runNodeCommandOutputs(t, args...)
+	return out, err
+}
+
+// runNodeCommandOutputs is runNodeCommand with what the command wrote to
+// standard error.
+func runNodeCommandOutputs(t *testing.T, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
 	cmd := newNodeCommands()
 	cmd.SetArgs(args)
 	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetErr(&bytes.Buffer{})
-	var err error
-	out := captureStdoutOutput(func() { err = cmd.Execute() })
-	return out, err
+	var errOut bytes.Buffer
+	cmd.SetErr(&errOut)
+	stdout = captureStdoutOutput(func() { err = cmd.Execute() })
+	return stdout, errOut.String(), err
 }
 
 func TestNodeAdd_CallsTheServer(t *testing.T) {
@@ -201,13 +211,77 @@ func TestNodeList_ShowsTheServersMembers(t *testing.T) {
 }
 
 func TestNodeCommand_ReplaceFlagsOnlyOnReplace(t *testing.T) {
+	// Every flag of every command, with its type and default.
+	want := map[string]map[string]string{
+		"add": {
+			"health-check-interval": "duration 30s",
+			"health-check-timeout":  "duration 5s",
+			"output":                "string table",
+		},
+		"remove": {
+			"evacuation-timeout": "duration 30m0s",
+			"verify-data":        "bool true",
+			"output":             "string table",
+		},
+		"replace": {
+			"evacuation-timeout": "duration 30m0s",
+			"verify-data":        "bool true",
+			"auto-replace":       "bool false",
+			"output":             "string table",
+		},
+		"list": {
+			"output": "string table",
+		},
+	}
+
+	got := map[string]map[string]string{}
 	for _, c := range newNodeCommands().Commands() {
-		if c.Name() == "replace" {
-			continue
-		}
-		for _, flag := range []string{"auto-replace", "health-check-interval", "health-check-timeout", "evacuation-timeout", "verify-data"} {
-			assert.Nil(t, c.Flags().Lookup(flag), "node %s has the flag --%s", c.Name(), flag)
-		}
+		flags := map[string]string{}
+		c.Flags().VisitAll(func(f *pflag.Flag) { flags[f.Name] = f.Value.Type() + " " + f.DefValue })
+		got[c.Name()] = flags
+	}
+	assert.Equal(t, want, got)
+}
+
+// TestNodeCommand_NamesAFlagTheServerDoesNotUse checks a caller who sets a
+// flag that the server does not act on is told so on standard error, and that
+// standard output holds the result alone.
+func TestNodeCommand_NamesAFlagTheServerDoesNotUse(t *testing.T) {
+	add := []string{"add", "4", "10.0.0.4:63001", "--output", "json"}
+	remove := []string{"remove", "3", "--output", "json"}
+	tests := []struct {
+		name  string
+		args  []string
+		flags []string
+		unset []string
+	}{
+		{"add, none set", add, nil, []string{"--health-check-interval", "--health-check-timeout"}},
+		{"add, interval", add, []string{"--health-check-interval=10s"}, []string{"--health-check-timeout"}},
+		{"add, timeout", add, []string{"--health-check-timeout=1s"}, []string{"--health-check-interval"}},
+		{"remove, none set", remove, nil, []string{"--evacuation-timeout", "--verify-data"}},
+		{"remove, limit", remove, []string{"--evacuation-timeout=45m"}, []string{"--verify-data"}},
+		{"remove, check set to its default", remove, []string{"--verify-data=true"}, []string{"--evacuation-timeout"}},
+		{"remove, both", remove, []string{"--evacuation-timeout=45m", "--verify-data=false"}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			useNodeTestServer(t)
+			stdout, stderr, err := runNodeCommandOutputs(t, append(slices.Clone(tt.args), tt.flags...)...)
+			require.NoError(t, err)
+
+			var result nodeChangeResult
+			require.NoError(t, json.Unmarshal([]byte(stdout), &result), "stdout: %s", stdout)
+			assert.Equal(t, tt.args[1], result.NodeID)
+
+			assert.Equal(t, len(tt.flags), strings.Count(stderr, "\n"), "one line per flag set: %s", stderr)
+			for _, flag := range tt.flags {
+				name, _, _ := strings.Cut(flag, "=")
+				assert.Contains(t, stderr, name+" is not used by the server yet")
+			}
+			for _, name := range tt.unset {
+				assert.NotContains(t, stderr, name)
+			}
+		})
 	}
 }
 
@@ -298,7 +372,9 @@ func TestNodeAddCommandHelp(t *testing.T) {
 	assert.Contains(t, output, "add")
 	assert.Contains(t, output, "Add")
 	assert.Contains(t, output, "--output")
-	assert.NotContains(t, output, "--health-check")
+	assert.Contains(t, output, "--health-check-interval")
+	assert.Contains(t, output, "--health-check-timeout")
+	assert.Contains(t, output, "not used by the server yet")
 }
 
 func TestNodeAddCommandInvalidArgs(t *testing.T) {
@@ -369,8 +445,9 @@ func TestNodeRemoveCommandHelp(t *testing.T) {
 	assert.Contains(t, output, "remove")
 	assert.Contains(t, output, "Remove")
 	assert.Contains(t, output, "--output")
-	assert.NotContains(t, output, "--evacuation-timeout")
-	assert.NotContains(t, output, "--verify-data")
+	assert.Contains(t, output, "--evacuation-timeout")
+	assert.Contains(t, output, "--verify-data")
+	assert.Contains(t, output, "not used by the server yet")
 }
 
 func TestNodeReplaceCommand(t *testing.T) {
