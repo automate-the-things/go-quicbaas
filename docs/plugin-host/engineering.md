@@ -280,9 +280,12 @@ Rules:
   tenant from it and from nothing else.
 - A context is refused when it is expired, bound to another plugin or
   instance, or presented by an identity other than the one it names. One
-  exception: on an export of logs, metrics or traces, which allows nothing, a
-  context still names its tenant until one minute after it has expired, while
-  that tenant's enablement stands.
+  exception, and of the expiry alone: on an export of logs, metrics or traces,
+  which allows nothing, a context still names its tenant until one minute
+  after it has expired, while that tenant's enablement stands. The host's
+  signature, the plugin, the instance and the identity that presents the
+  context are checked there as on every other call, before the tenant is read,
+  and a context that fails one of them names no tenant.
 - Every audit record of a proxied call and of a call made with a context
   names both principals.
 - No algorithm is fixed: the signature scheme and the binding digest are
