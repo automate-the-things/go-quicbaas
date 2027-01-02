@@ -15,11 +15,13 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -104,17 +106,19 @@ func (e *EmbeddedDataDirRefusedError) Error() string {
 func (e *EmbeddedDataDirRefusedError) Unwrap() error { return e.Cause }
 
 // claimEmbeddedDataDir makes dir the embedded CLI's store, or refuses it. The
-// directory is created if missing. One that other users can change is refused
-// before anything in it is read or written: what it holds, or comes to hold
-// while it is claimed, may be theirs. A non-empty directory without the marker
-// holds some other store (a server's, say) and is refused; one whose marker
-// names another trust domain is refused; and one another invocation is using
-// (its marker locked) is refused. A directory that is claimed is narrowed to
-// 0700, since it holds the node's CA, admin credential and KMS keys; one that
-// is refused keeps the permissions it had.
+// directory holds the node's CA, admin credential and KMS keys, so it is
+// created with mode 0700 if missing. One that belongs to another user, or whose
+// mode is not exactly 0700, be it open to group or others or, as a umask can
+// leave a new one, closed to its owner, is refused before anything in it is
+// read or written: the mode is the owner's to change, never the CLI's, and the
+// refusal names the command. A non-empty directory without the marker holds
+// some other store (a server's, say) and is refused; one whose marker names
+// another trust domain is refused; and one another invocation is using (its
+// marker locked) is refused.
 //
 // Every step acts on the directory opened here and on the marker's one
-// descriptor, so the marker that is checked is the one that is locked.
+// descriptor, so the directory whose mode is checked is the one that is used,
+// and the marker that is checked is the one that is locked.
 func claimEmbeddedDataDir(dir string) error {
 	refuse := func(reason string, cause error) error {
 		return &EmbeddedDataDirRefusedError{Dir: dir, Reason: reason, Cause: cause}
@@ -134,6 +138,20 @@ func claimEmbeddedDataDir(dir string) error {
 	if reason := embeddedDirUnsafe(info); reason != "" {
 		return refuse(reason, nil)
 	}
+	if mode := info.Mode().Perm(); mode != 0o700 {
+		why := "its owner cannot use it"
+		if mode&0o077 != 0 {
+			why = "group or others can reach it"
+		}
+		// The command can be pasted whatever the path holds: single quotes
+		// for the shell, and no leading dash chmod would read as an option.
+		path := dir
+		if strings.HasPrefix(path, "-") {
+			path = "./" + path
+		}
+		quoted := "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+		return refuse(fmt.Sprintf("its mode is %04o, so %s; run: chmod 700 %s", mode, why, quoted), nil)
+	}
 	f, reason, err := openEmbeddedMarker(root)
 	if reason != "" {
 		return refuse(reason, err)
@@ -141,10 +159,6 @@ func claimEmbeddedDataDir(dir string) error {
 	if reason, err := claimEmbeddedMarker(root, f); reason != "" {
 		_ = f.Close()
 		return refuse(reason, err)
-	}
-	if err := root.Chmod(".", 0o700); err != nil {
-		_ = f.Close()
-		return refuse("restrict permissions", err)
 	}
 	// The node opens its store by name, so the name must still lead here.
 	if named, err := os.Stat(dir); err != nil || !os.SameFile(named, info) {

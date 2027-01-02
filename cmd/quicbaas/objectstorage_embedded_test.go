@@ -189,7 +189,7 @@ func TestObjectCLI_EmbeddedUsesConfiguredDataDir(t *testing.T) {
 	})
 	t.Run("flag wins", func(t *testing.T) {
 		flag := rootCmd.PersistentFlags().Lookup("data-dir")
-		orig, dir := flag.Value.String(), t.TempDir()
+		orig, dir := flag.Value.String(), ownerOnlyDir(t)
 		t.Cleanup(func() { require.NoError(t, flag.Value.Set(orig)) })
 		loadConfig(t, "{}\n", "")
 		require.NoError(t, rootCmd.PersistentFlags().Set("data-dir", dir))
@@ -262,7 +262,7 @@ func TestObjectCLI_EmbeddedVerbReleasesNode(t *testing.T) {
 // both read their own data back.
 func TestObjectCLI_EmbeddedSharesNamedStore(t *testing.T) {
 	stateDir := useEmbeddedObjectCLI(t)
-	store := t.TempDir()
+	store := ownerOnlyDir(t)
 	t.Setenv(embeddedDataDirEnv, store)
 	origFactory := policyDocumentsClientFactory
 	policyDocumentsClientFactory = createSDKPolicyDocumentsClient

@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/embedding"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 var (
@@ -477,10 +478,13 @@ func runEmbeddingCacheStatsCommand(cmd *cobra.Command, args []string) error {
 func newEmbeddingCacheClearCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "clear",
-		Short: "Clear the embedding cache",
-		Long: `Invalidate all or specific embedding cache entries.
+		Short: "Clear the embedding cache (not supported yet)",
+		Long: `Clear the embedding cache, whole or for one provider.
 
-This can be scoped to a specific provider or clear the entire cache.
+The embedding engine has no way to clear its cache yet, so the server refuses
+the call as not supported and removes no entry. An entry leaves the cache when
+it expires or when the cache is full. To have one text embedded again, use
+--cache-bypass with the generate or batch command.
 
 Examples:
   # Clear entire cache
@@ -512,6 +516,10 @@ func runEmbeddingCacheClearCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	resp, err := client.ClearCache(ctx, req)
+	if sdkerrors.IsUnimplemented(err) {
+		// Not every transport carries the server's text, so say it here.
+		return formatError(fmt.Errorf("clearing the embedding cache is not supported, no entry was removed: %w", err))
+	}
 	if err != nil {
 		return formatError(err)
 	}

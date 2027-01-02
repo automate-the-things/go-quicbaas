@@ -16,6 +16,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -42,7 +43,7 @@ func TestEmbeddedDataDir_RefusesOneOthersCanChange(t *testing.T) {
 				_, _, err := embeddedDataDirFrom(dir)
 				var refused *EmbeddedDataDirRefusedError
 				require.ErrorAs(t, err, &refused)
-				assert.Contains(t, refused.Reason, "other users can write to it")
+				assert.Contains(t, refused.Reason, fmt.Sprintf("its mode is %04o, so group or others can reach it", mode))
 				info, err := os.Stat(dir)
 				require.NoError(t, err)
 				assert.Equal(t, mode, info.Mode().Perm(), "the refused directory is unchanged")

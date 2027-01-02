@@ -16,6 +16,7 @@
 package cli
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -40,7 +41,9 @@ func TestPolicyDocuments_ClusterSoftwareKMSRefusesPut(t *testing.T) {
 // store, KMS keys included, between the two invocations.
 func TestPolicyDocuments_EmbeddedPutGetAcrossInvocations(t *testing.T) {
 	runner := newBarrierEmbeddedRunner(t)
-	env := []string{"QUICBAAS_EMBEDDED_DATA_DIR=" + t.TempDir()}
+	// A directory the CLI makes itself, mode 0700: t.TempDir() can be open to
+	// group and others, which the CLI refuses.
+	env := []string{"QUICBAAS_EMBEDDED_DATA_DIR=" + filepath.Join(t.TempDir(), "store")}
 	name := UniqueKey("policy-doc")
 
 	put := PolicyPutCommand("intake", name, 1, `{"intake":"open"}`)
