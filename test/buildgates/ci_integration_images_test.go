@@ -204,10 +204,13 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		artifact    = "integration-test-image-${{ github.run_attempt }}"
 		// A shard downloads the name the producer wrote to its outputs (#4677).
 		downloadName = "${{ needs.integration-test-image.outputs.artifact }}"
-		hosted       = "runner.environment == 'github-hosted'"
-		shardMake    = `make integration-test IT_PREBUILT="${IT_PREBUILT:-0}"`
+		// It reads the image's name there too (#4903).
+		sourceImage = testRunnerSourceImage
+		hosted      = "runner.environment == 'github-hosted'"
+		shardMake   = `make integration-test IT_PREBUILT="${IT_PREBUILT:-0}"`
 	)
 	type step struct {
+		ID   string            `yaml:"id"`
 		Name string            `yaml:"name"`
 		If   string            `yaml:"if"`
 		Uses string            `yaml:"uses"`
@@ -216,9 +219,10 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		With map[string]any    `yaml:"with"`
 	}
 	type job struct {
-		Needs any               `yaml:"needs"`
-		Env   map[string]string `yaml:"env"`
-		Steps []step            `yaml:"steps"`
+		Needs   any               `yaml:"needs"`
+		Outputs map[string]string `yaml:"outputs"`
+		Env     map[string]string `yaml:"env"`
+		Steps   []step            `yaml:"steps"`
 	}
 	var wf struct {
 		Jobs map[string]job `yaml:"jobs"`
@@ -290,6 +294,13 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		}
 		if strings.Contains(s.Run, `docker save "$IT_TEST_IMAGE"`) && strings.Contains(s.Run, "it-test.tar.gz") {
 			saves = true
+			// The job hands on the name it saved the image under (#4903).
+			if want := "${{ steps." + s.ID + ".outputs.image }}"; s.ID == "" || producer.Outputs["image"] != want {
+				t.Errorf("integration-test-image output image = %q; want the output of the step %q (id %q) that saves the image", producer.Outputs["image"], s.Name, s.ID)
+			}
+			if !strings.Contains(s.Run, `echo "image=$IT_TEST_IMAGE"`) || !strings.Contains(s.Run, `>> "$GITHUB_OUTPUT"`) {
+				t.Errorf("integration-test-image step %q does not write image=$IT_TEST_IMAGE, the name it saves, to $GITHUB_OUTPUT", s.Name)
+			}
 		}
 		if strings.HasPrefix(s.Uses, uploadPin) && s.With["name"] == artifact {
 			uploads = true
@@ -379,6 +390,9 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 			strings.Contains(s.Run, `docker tag "$SRC_TEST_IMAGE" "$IT_TEST_IMAGE"`) &&
 			strings.Contains(s.Run, `echo "IT_PREBUILT=1" >> "$GITHUB_ENV"`) && strings.Contains(s.If, hosted) {
 			load = i
+			if s.Env["SRC_TEST_IMAGE"] != sourceImage {
+				t.Errorf("integration step %q loads SRC_TEST_IMAGE %q; want the producing job's output %s", s.Name, s.Env["SRC_TEST_IMAGE"], sourceImage)
+			}
 		}
 		if strings.Contains(s.Run, shardMake) && strings.Contains(s.Run, `IT_TEST_IMAGE="$IT_TEST_IMAGE"`) {
 			run = i
@@ -421,6 +435,12 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		}
 	}
 }
+
+// testRunnerSourceImage is the name a shard finds the test-runner image under
+// in the artifact: the one the producing job saved it under. A name built from
+// the shard's own github.run_attempt is not in the archive after a re-run of
+// the failed jobs alone (#4903).
+const testRunnerSourceImage = "${{ needs.integration-test-image.outputs.image }}"
 
 // selfHostedFallbackIf is the one condition under which a self-hosted
 // integration job builds the test-runner image (#4661): the host lacks the
@@ -521,8 +541,8 @@ func TestCISelfHostedShardLoadsTestRunnerImage(t *testing.T) {
 	if ls.Env["tt"] != ttOutput {
 		t.Errorf("integration step %q loads as %q; want %s", ls.Name, ls.Env["tt"], ttOutput)
 	}
-	if want := wf.Jobs["integration-test-image"].Env["IT_TEST_IMAGE"]; want == "" || ls.Env["SRC_TEST_IMAGE"] != want {
-		t.Errorf("integration step %q loads SRC_TEST_IMAGE %q; integration-test-image hands over %q", ls.Name, ls.Env["SRC_TEST_IMAGE"], want)
+	if ls.Env["SRC_TEST_IMAGE"] != testRunnerSourceImage {
+		t.Errorf("integration step %q loads SRC_TEST_IMAGE %q; want the producing job's output %s", ls.Name, ls.Env["SRC_TEST_IMAGE"], testRunnerSourceImage)
 	}
 
 	// The shorter wait belongs to the load alone.
