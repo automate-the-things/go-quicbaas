@@ -18,10 +18,13 @@ package iam_test
 
 import (
 	"context"
+	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,14 +35,110 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
-// uniquenessUser is the part of a user record these tests read. The create
-// response also carries the one-time invite token.
+// uniquenessUser is the part of a created user these tests read. The create
+// response also carries the one-time invite token, so no assertion prints a
+// uniquenessUser: only its fields other than the token.
 type uniquenessUser struct {
 	ID          string `json:"id"`
 	Username    string `json:"username"`
 	Email       string `json:"email"`
 	Lifecycle   string `json:"lifecycle"`
 	InviteToken string `json:"invite_token,omitempty"`
+}
+
+// listedUser is the part of a listed or read user these tests read. It has
+// no token field, so an assertion that prints listed records prints none.
+type listedUser struct {
+	ID        string `json:"id"`
+	Username  string `json:"username"`
+	Email     string `json:"email"`
+	Lifecycle string `json:"lifecycle"`
+}
+
+// uniquenessStatusError is a refused request. It carries the status and the
+// error code and message of the answer, never the rest of the body, which
+// for a created user holds its invite token.
+type uniquenessStatusError struct {
+	Status  int
+	Summary string
+}
+
+func (e *uniquenessStatusError) Error() string {
+	return fmt.Sprintf("HTTP %d: %s", e.Status, e.Summary)
+}
+
+// redactedError is a failed request whose message had the invite token
+// replaced: the activation route carries the token in its path, and a
+// transport error names the URL.
+type redactedError struct {
+	Message string
+}
+
+func (e *redactedError) Error() string { return e.Message }
+
+// apiErrorSummary returns the error code and message of an answer body and
+// nothing else of it.
+func apiErrorSummary(body []byte) string {
+	var answer map[string]json.RawMessage
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return fmt.Sprintf("answer is not a JSON object (%d bytes)", len(body))
+	}
+	code, message := jsonString(answer["code"]), jsonString(answer["message"])
+	if raw, ok := answer["error"]; ok {
+		var nested map[string]json.RawMessage
+		if json.Unmarshal(raw, &nested) == nil {
+			if code == "" {
+				code = jsonString(nested["code"])
+			}
+			if message == "" {
+				message = jsonString(nested["message"])
+			}
+		} else if message == "" {
+			message = jsonString(raw)
+		}
+	}
+	return fmt.Sprintf("code=%q message=%q", code, message)
+}
+
+// jsonString returns raw as a string when it is a JSON string, else "".
+func jsonString(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	return s
+}
+
+// redactToken returns err with token, raw and path-escaped, replaced in its
+// message, and an AuthBadStatusError reduced to its status and the error
+// code and message of its body.
+func redactToken(err error, token string) error {
+	if err == nil {
+		return nil
+	}
+	var badStatus *helpers.AuthBadStatusError
+	if stderrors.As(err, &badStatus) {
+		return &uniquenessStatusError{Status: badStatus.Status, Summary: apiErrorSummary([]byte(badStatus.Body))}
+	}
+	msg := err.Error()
+	if token != "" {
+		msg = strings.ReplaceAll(msg, url.PathEscape(token), "[invite token]")
+		msg = strings.ReplaceAll(msg, token, "[invite token]")
+	}
+	return &redactedError{Message: msg}
+}
+
+// activateInvitePIV is helpers.ActivateInvitePIV with its error passed
+// through redactToken.
+func activateInvitePIV(ctx context.Context, baseURL, tenantID, token string, certPEM []byte) error {
+	return redactToken(helpers.ActivateInvitePIV(ctx, baseURL, tenantID, token, certPEM), token)
+}
+
+// loginWithCert is helpers.LoginWithCert with a refused login reduced to its
+// status and the error code and message of its body.
+func loginWithCert(ctx context.Context, baseURL string, certPEM, keyPEM []byte) error {
+	_, err := helpers.LoginWithCert(ctx, baseURL, certPEM, keyPEM)
+	return redactToken(err, "")
 }
 
 // uniqueLoginNames returns a username and an email built from the full
@@ -50,39 +149,73 @@ func uniqueLoginNames(suffix string) (username, email string) {
 	return fmt.Sprintf("uniq-%d-%s", n, suffix), fmt.Sprintf("uniq-%d-%s@integration.test", n, suffix)
 }
 
-// postStatus sends a POST and returns its status and body, repeating it with
-// a bounded backoff only while the answer is a transient server failure, as
-// postJSON does. A transport error is repeated too and, if it persists, is
-// reported as status 0.
-func postStatus(tc *testCluster, path string, body interface{}) (int, string) {
+// sendRequest sends a request and returns its status and raw body,
+// repeating it with a bounded backoff only while the answer is a transient
+// server failure, as postJSON does. A transport error is repeated too and, if
+// it persists, is returned. The raw body never reaches an assertion.
+func sendRequest(tc *testCluster, method, path string, body interface{}) (int, []byte, error) {
 	backoff := retryBackoff{delay: retryDelay}
-	status, respBody := 0, ""
+	var (
+		status  int
+		data    []byte
+		lastErr error
+	)
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
 			backoff.wait()
 		}
-		resp, err := tc.doHTTPRequest(http.MethodPost, path, body)
+		resp, err := tc.doHTTPRequest(method, path, body)
 		if err != nil {
-			status, respBody = 0, err.Error()
+			lastErr = err
 			continue
 		}
-		data, _ := io.ReadAll(resp.Body)
+		data, _ = io.ReadAll(resp.Body)
 		resp.Body.Close()
-		status, respBody = resp.StatusCode, string(data)
-		if !isRetryableError(status, respBody) {
+		status, lastErr = resp.StatusCode, nil
+		if !isRetryableError(status, string(data)) {
 			break
 		}
 	}
-	return status, respBody
+	if lastErr != nil {
+		return 0, nil, lastErr
+	}
+	return status, data, nil
+}
+
+// postStatus sends a POST and returns its status and the error code and
+// message of the answer, never the rest of its body: a created user's body
+// carries its invite token. A transport error is reported as status 0.
+func postStatus(tc *testCluster, path string, body interface{}) (int, string) {
+	status, data, err := sendRequest(tc, http.MethodPost, path, body)
+	if err != nil {
+		return 0, err.Error()
+	}
+	return status, apiErrorSummary(data)
+}
+
+// requestJSON sends a request and decodes a 200 or 201 answer into target. A
+// refused request is a uniquenessStatusError, which prints no body.
+func requestJSON(tc *testCluster, method, path string, body, target interface{}) error {
+	status, data, err := sendRequest(tc, method, path, body)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK && status != http.StatusCreated {
+		return &uniquenessStatusError{Status: status, Summary: apiErrorSummary(data)}
+	}
+	if err := json.Unmarshal(data, target); err != nil {
+		return &redactedError{Message: fmt.Sprintf("decode the HTTP %d answer: %T", status, err)}
+	}
+	return nil
 }
 
 // listTenantUsers reads every user of tenantID through view, page by page to
 // the last one. The REST listing pages by offset; a cursor, if the response
 // carries one, is followed instead.
-func listTenantUsers(t *testing.T, view *testCluster, tenantID string) []uniquenessUser {
+func listTenantUsers(t *testing.T, view *testCluster, tenantID string) []listedUser {
 	t.Helper()
 	const limit = 1000
-	var all []uniquenessUser
+	var all []listedUser
 	offset, cursor, usingCursor := 0, "", false
 	for page := 0; page < 1000; page++ {
 		path := fmt.Sprintf("/api/v1/tenants/%s/users?limit=%d", tenantID, limit)
@@ -92,10 +225,10 @@ func listTenantUsers(t *testing.T, view *testCluster, tenantID string) []uniquen
 			path += fmt.Sprintf("&offset=%d", offset)
 		}
 		var resp struct {
-			Users  []uniquenessUser `json:"users"`
-			Cursor string           `json:"cursor"`
+			Users  []listedUser `json:"users"`
+			Cursor string       `json:"cursor"`
 		}
-		require.NoError(t, view.getJSON(path, &resp), "list users of %s", tenantID)
+		require.NoError(t, requestJSON(view, http.MethodGet, path, nil, &resp), "list users of %s", tenantID)
 		all = append(all, resp.Users...)
 		if resp.Cursor != "" {
 			usingCursor, cursor = true, resp.Cursor
@@ -112,8 +245,8 @@ func listTenantUsers(t *testing.T, view *testCluster, tenantID string) []uniquen
 
 // recordsWith returns the records whose username (byEmail false) or email
 // (byEmail true) is value.
-func recordsWith(users []uniquenessUser, value string, byEmail bool) []uniquenessUser {
-	var out []uniquenessUser
+func recordsWith(users []listedUser, value string, byEmail bool) []listedUser {
+	var out []listedUser
 	for _, u := range users {
 		field := u.Username
 		if byEmail {
@@ -142,12 +275,12 @@ func TestDuplicateUserIsAConflict(t *testing.T) {
 
 	username, email := uniqueLoginNames("dup")
 	var first uniquenessUser
-	require.NoError(t, member.postJSON(usersPath, map[string]interface{}{
+	require.NoError(t, requestJSON(member, http.MethodPost, usersPath, map[string]interface{}{
 		"email":    email,
 		"username": username,
 		"roles":    fixtureRoles(tenantID),
 		"name":     "Duplicate Test First",
-	}, &first))
+	}, &first), "create the first user")
 	require.NotEmpty(t, first.ID, "first user id")
 
 	newUsername, newEmail := uniqueLoginNames("dup-new")
@@ -164,13 +297,13 @@ func TestDuplicateUserIsAConflict(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			status, body := postStatus(member, usersPath, map[string]interface{}{
+			status, summary := postStatus(member, usersPath, map[string]interface{}{
 				"email":    tc.email,
 				"username": tc.username,
 				"roles":    fixtureRoles(tenantID),
 				"name":     "Duplicate Test Second",
 			})
-			require.Equal(t, http.StatusConflict, status, "duplicate create: %s", body)
+			require.Equal(t, http.StatusConflict, status, "duplicate create: %s", summary)
 
 			users := listTenantUsers(t, admin, tenantID)
 			byName := recordsWith(users, username, false)
@@ -213,7 +346,7 @@ func TestPIVCertificateNamingAnotherUser(t *testing.T) {
 	createPIVUser := func(username, email string) uniquenessUser {
 		t.Helper()
 		var user uniquenessUser
-		require.NoError(t, member.postJSON(usersPath, map[string]interface{}{
+		require.NoError(t, requestJSON(member, http.MethodPost, usersPath, map[string]interface{}{
 			"email":        email,
 			"username":     username,
 			"name":         "PIV Name Test " + username,
@@ -244,33 +377,33 @@ func TestPIVCertificateNamingAnotherUser(t *testing.T) {
 
 	// A's own name is an allowed common name.
 	certA := issue(usernameA, emailA)
-	require.NoError(t, helpers.ActivateInvitePIV(ctx, base.httpEndpoint, tenantID, userA.InviteToken, certA.CertificatePEM),
+	require.NoError(t, activateInvitePIV(ctx, base.httpEndpoint, tenantID, userA.InviteToken, certA.CertificatePEM),
 		"activate A with a certificate naming A")
-	_, err = helpers.LoginWithCert(ctx, base.httpEndpoint, certA.CertificatePEM, certA.PrivateKeyPEM)
-	require.NoError(t, err, "A logs in with A's certificate")
+	require.NoError(t, loginWithCert(ctx, base.httpEndpoint, certA.CertificatePEM, certA.PrivateKeyPEM),
+		"A logs in with A's certificate")
 
 	// B's invite with a certificate that names A is a conflict.
 	forged := issue(usernameA, emailB)
-	err = helpers.ActivateInvitePIV(ctx, base.httpEndpoint, tenantID, userB.InviteToken, forged.CertificatePEM)
-	var activateErr *helpers.AuthBadStatusError
+	err = activateInvitePIV(ctx, base.httpEndpoint, tenantID, userB.InviteToken, forged.CertificatePEM)
+	var activateErr *uniquenessStatusError
 	require.ErrorAs(t, err, &activateErr, "activate B with a certificate naming A")
-	require.Equal(t, http.StatusConflict, activateErr.Status, "activation body: %s", activateErr.Body)
+	require.Equal(t, http.StatusConflict, activateErr.Status, "activation answer: %s", activateErr.Summary)
 
-	var readB uniquenessUser
-	require.NoError(t, admin.getJSON(usersPath+"/"+userB.ID, &readB), "read B")
+	var readB listedUser
+	require.NoError(t, requestJSON(admin, http.MethodGet, usersPath+"/"+userB.ID, nil, &readB), "read B")
 	require.Equal(t, string(iam.LifecyclePending), readB.Lifecycle, "B after the refused activation")
 
-	_, err = helpers.LoginWithCert(ctx, base.httpEndpoint, forged.CertificatePEM, forged.PrivateKeyPEM)
-	var loginErr *helpers.AuthBadStatusError
+	err = loginWithCert(ctx, base.httpEndpoint, forged.CertificatePEM, forged.PrivateKeyPEM)
+	var loginErr *uniquenessStatusError
 	require.ErrorAs(t, err, &loginErr, "login with the certificate naming A, enrolled for no one")
-	require.GreaterOrEqual(t, loginErr.Status, 400, "login body: %s", loginErr.Body)
-	require.Less(t, loginErr.Status, 500, "login body: %s", loginErr.Body)
+	require.GreaterOrEqual(t, loginErr.Status, 400, "login answer: %s", loginErr.Summary)
+	require.Less(t, loginErr.Status, 500, "login answer: %s", loginErr.Summary)
 
-	_, err = helpers.LoginWithCert(ctx, base.httpEndpoint, certA.CertificatePEM, certA.PrivateKeyPEM)
-	require.NoError(t, err, "A still logs in with A's certificate")
+	require.NoError(t, loginWithCert(ctx, base.httpEndpoint, certA.CertificatePEM, certA.PrivateKeyPEM),
+		"A still logs in with A's certificate")
 
 	// The refusal did not spend B's invite.
 	certB := issue(usernameB, emailB)
-	require.NoError(t, helpers.ActivateInvitePIV(ctx, base.httpEndpoint, tenantID, userB.InviteToken, certB.CertificatePEM),
+	require.NoError(t, activateInvitePIV(ctx, base.httpEndpoint, tenantID, userB.InviteToken, certB.CertificatePEM),
 		"activate B with a certificate naming B")
 }

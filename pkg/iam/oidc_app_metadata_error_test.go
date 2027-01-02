@@ -32,6 +32,10 @@ func (s *failingWriteAppStorage) UpdateApp(context.Context, *Application) error 
 	return &IAMMessageError{Message: "store unavailable"}
 }
 
+func (s *failingWriteAppStorage) ReplaceAppIf(context.Context, string, string, func(*Application) bool, *Application) (bool, error) {
+	return false, &IAMMessageError{Message: "store unavailable"}
+}
+
 // metadataTestOptions is a valid client_credentials registration.
 func metadataTestOptions(method string) RegisterAppOptions {
 	return RegisterAppOptions{

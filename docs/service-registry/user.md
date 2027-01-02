@@ -1,6 +1,6 @@
 # Service Registry — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-10-01
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > What it is for and how to use it. Feature folder: `docs/service-registry/`.
 
 Use the registry to let instances of a service find each other at runtime.
@@ -18,7 +18,7 @@ Use the registry to let instances of a service find each other at runtime.
 ```go
 reg := client.Registry()
 lease, _ := reg.Register(ctx, &quicbaas.RegistryRegisterRequest{
-    Instance:   quicbaas.RegistryServiceInstance{Service: "api", ID: "node-a", Address: "10.0.4.7:8443"},
+    Instance:   quicbaas.RegistryServiceInstance{Service: "api", ID: "node-a", Address: "api.example.com:8443"},
     TTLSeconds: 15,
 })
 snap, _ := reg.Resolve(ctx, "api")
