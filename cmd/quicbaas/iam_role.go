@@ -312,6 +312,12 @@ func runIAMRoleUpdateCommand(cmd *cobra.Command, args []string) error {
 		return errors.Newf(errors.ErrInvalidInput, "iam.role.update", "at least one of --name, --description or --permissions must be specified")
 	}
 
+	// An empty list is not sent (the field is omitted when empty), so the
+	// server would keep the permissions and the command would report success.
+	if cmd.Flags().Changed("permissions") && len(iamRolePermissions) == 0 {
+		return errors.Newf(errors.ErrInvalidInput, "iam.role.update", "--permissions must name at least one permission: a role's permissions cannot be emptied with this flag")
+	}
+
 	// Create IAM client
 	iamClient, err := createIAMClient()
 	if err != nil {

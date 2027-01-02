@@ -189,6 +189,31 @@ func TestRunIAMRoleUpdate_WithoutPermissionsSendsNone(t *testing.T) {
 	assert.Empty(t, got.Name)
 }
 
+// An explicit empty --permissions is refused before a client is made: the
+// field is omitted when empty, so the server would keep the permissions.
+func TestRunIAMRoleUpdate_EmptyPermissionsRefused(t *testing.T) {
+	for name, args := range map[string][]string{
+		"alone":     {"--permissions="},
+		"with name": {"--name", "senior-auditor", "--permissions", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			withRoleReconcileState(t)
+			withRoleFlagState(t)
+			refuseIAMClient(t)
+			cmd := newIAMRoleUpdateCommand()
+			require.NoError(t, cmd.ParseFlags(args))
+			globalTenantID = "acme"
+
+			err := runIAMRoleUpdateCommand(cmd, []string{"auditor"})
+			require.Error(t, err)
+			var qe *errors.QBError
+			require.ErrorAs(t, err, &qe)
+			assert.Equal(t, errors.ErrInvalidInput, qe.Code)
+			assert.Contains(t, err.Error(), "permissions cannot be emptied with this flag")
+		})
+	}
+}
+
 func TestRunIAMRoleUpdate_NoFlagNamesAllThree(t *testing.T) {
 	withRoleReconcileState(t)
 	withRoleFlagState(t)
