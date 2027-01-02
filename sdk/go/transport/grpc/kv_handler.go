@@ -24,6 +24,7 @@ import (
 	batchclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/batch"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/txnconv"
 )
 
 // KV service prefixes for routing.
@@ -84,6 +85,10 @@ func (h *kvHandler) handleRequest(ctx context.Context, svc, method string, req i
 				"unsupported batch method: "+method)
 		}
 		return fn(h, ctx, client, req)
+	}
+
+	if svc == transactionServicePrefix && method == "Execute" {
+		return h.executeTransaction(ctx, client, req)
 	}
 
 	// Route based on method name.
@@ -484,6 +489,25 @@ func (h *kvHandler) handleBatchExecute(ctx context.Context, client pb.QuicBaaSCl
 	}
 
 	return &batchclient.BatchResponse{Results: results}, nil
+}
+
+// executeTransaction serves the Transaction client's Execute verb over the
+// Transaction RPC.
+func (h *kvHandler) executeTransaction(ctx context.Context, client pb.QuicBaaSClient, req interface{}) (interface{}, error) {
+	const op = "grpc.transaction.Execute"
+	txn, err := txnconv.Request(op, req)
+	if err != nil {
+		return nil, err
+	}
+	result, err := h.handleTransaction(ctx, client, txn)
+	if err != nil {
+		return nil, err
+	}
+	resp, ok := result.(*service.TransactionResponse)
+	if !ok {
+		return nil, errors.New(errors.CodeInternal, op, "invalid response type")
+	}
+	return txnconv.Response(op, txn, resp)
 }
 
 // handleTransaction handles Transaction requests.

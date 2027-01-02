@@ -48,7 +48,7 @@ func TestMapToEndpointAllServices(t *testing.T) {
 		{"Batch/default", "Batch", "Flush", "/api/v1/batch/flush", http.MethodPost},
 
 		// Transaction service
-		{"Transaction/Execute", "Transaction", "Execute", "/api/v1/transaction/execute", http.MethodPost},
+		{"Transaction/Execute", "Transaction", "Execute", "/api/v1/transaction", http.MethodPost},
 		{"Transaction/Begin", "Transaction", "Begin", "/api/v1/transaction/begin", http.MethodPost},
 		{"Transaction/Commit", "Transaction", "Commit", "/api/v1/transaction/commit", http.MethodPost},
 		{"Transaction/Rollback", "Transaction", "Rollback", "/api/v1/transaction/rollback", http.MethodPost},
