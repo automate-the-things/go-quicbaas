@@ -28,6 +28,7 @@ import (
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -435,6 +436,62 @@ func TestCertificateIssue(t *testing.T) {
 
 		mockCertSvc.AssertExpectations(t)
 	})
+}
+
+// TestCertificateTools_UsageType: a usage that is not a string is refused as
+// invalid input before the service is called; an absent one reaches the service
+// as the empty usage.
+func TestCertificateTools_UsageType(t *testing.T) {
+	for _, tool := range []struct {
+		name     string
+		method   string
+		required string
+		request  interface{}
+		response interface{}
+	}{
+		{
+			name: "quicbaas_certificate_issue", method: "IssueCertificate", required: "common_name",
+			request:  mock.MatchedBy(func(req *service.IssueCertificateRequest) bool { return req.Usage == "" }),
+			response: &service.IssueCertificateResponse{SerialNumber: "1"},
+		},
+		{
+			name: "quicbaas_certificate_sign_csr", method: "SignCSR", required: "csr_pem",
+			request:  mock.MatchedBy(func(req *service.SignCSRRequest) bool { return req.Usage == "" }),
+			response: &service.SignCSRResponse{SerialNumber: "1"},
+		},
+	} {
+		for kind, usage := range map[string]interface{}{
+			"number":  float64(1),
+			"boolean": true,
+			"list":    []interface{}{"client"},
+		} {
+			t.Run(tool.name+"/"+kind, func(t *testing.T) {
+				svc := new(MockCertificateService)
+				svc.On(tool.method, mock.Anything, mock.Anything).Return(tool.response, nil).Maybe()
+				registry := NewToolRegistry(newTestQuicBaaSWithCertificateService(svc), createTestLogger(t))
+
+				result, err := registry.ExecuteTool(context.Background(), tool.name,
+					map[string]interface{}{tool.required: "x", "usage": usage})
+				svc.AssertNotCalled(t, tool.method, mock.Anything, mock.Anything)
+				assert.Nil(t, result)
+				var argErr *strictStringArgError
+				require.ErrorAs(t, err, &argErr)
+				assert.Equal(t, "usage", argErr.Arg)
+				assert.Equal(t, qberrors.ErrInvalidInput, argErr.ErrorCode())
+			})
+		}
+
+		t.Run(tool.name+"/absent", func(t *testing.T) {
+			svc := new(MockCertificateService)
+			svc.On(tool.method, mock.Anything, tool.request).Return(tool.response, nil).Once()
+			registry := NewToolRegistry(newTestQuicBaaSWithCertificateService(svc), createTestLogger(t))
+
+			_, err := registry.ExecuteTool(context.Background(), tool.name,
+				map[string]interface{}{tool.required: "x"})
+			require.NoError(t, err)
+			svc.AssertExpectations(t)
+		})
+	}
 }
 
 // TestCertificateSignCSR tests the quicbaas_certificate_sign_csr tool.
