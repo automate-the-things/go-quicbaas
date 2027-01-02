@@ -558,6 +558,10 @@ type AttentionResolution struct {
 // the forge would leave the issue silently stuck at "blocked" while the
 // factory had already acted on it, which is exactly the state the inbox
 // exists to make visible instead of hiding.
+//
+// AttentionAllowAnotherRound writes one thing before the ruling: the review
+// round it announces, which is given back when this call does not readmit the
+// task (see allowAnotherRound).
 func (s *AttentionService) Resolve(ctx context.Context, tenantID, taskID string, resolution AttentionResolution) (*AttentionItem, error) {
 	switch {
 	case tenantID == "":
@@ -580,10 +584,12 @@ func (s *AttentionService) Resolve(ctx context.Context, tenantID, taskID string,
 		return nil, &orchestration.TaskInvalidStateError{TaskID: taskID, CurrentState: task.Status, TargetState: orchestration.TaskStatusBlocked}
 	}
 
-	// A round that cannot be granted is refused before the ruling announces
-	// it on the issue.
-	if resolution.Action == AttentionAllowAnotherRound {
-		if _, err := extendableDelivery(ctx, s.deliveries, tenantID, taskID); err != nil {
+	// The round is RESERVED before the ruling announces it on the issue. Of
+	// two calls that want a task's last round the guarded write lets one have
+	// it, and the other is refused with nothing posted.
+	reserved := resolution.Action == AttentionAllowAnotherRound
+	if reserved {
+		if _, err := ExtendReviewRounds(ctx, s.deliveries, tenantID, taskID); err != nil {
 			return nil, err
 		}
 	}
@@ -592,6 +598,9 @@ func (s *AttentionService) Resolve(ctx context.Context, tenantID, taskID string,
 	item := s.taskItem(ctx, tenantID, task, names)
 
 	if err := s.postRuling(ctx, tenantID, task, item, resolution); err != nil {
+		if reserved {
+			err = s.returnRound(ctx, tenantID, taskID, err)
+		}
 		return nil, err
 	}
 
@@ -648,24 +657,62 @@ func (s *AttentionService) readmit(ctx context.Context, tenantID string, task *o
 	return s.tasks.ReadmitTask(ctx, tenantID, task.ID)
 }
 
-// allowAnotherRound raises the task's review-round budget by one, then
-// readmits it.
+// allowAnotherRound readmits a task whose extra review round Resolve has
+// reserved, and gives the round back when this call did not readmit it.
 //
 // THE TASK IS READ AGAIN FIRST. Posting the ruling took forge round trips, and
-// a task another caller settled meanwhile must not be granted a round nobody
-// is waiting to spend.
-func (s *AttentionService) allowAnotherRound(ctx context.Context, tenantID string, task *orchestration.Task, item *AttentionItem, resolution AttentionResolution) error {
+// the issue of a task another caller settled meanwhile must not be handed back
+// to the factory.
+func (s *AttentionService) allowAnotherRound(ctx context.Context, tenantID string, task *orchestration.Task, _ *AttentionItem, _ AttentionResolution) error {
 	current, err := s.tasks.GetTask(ctx, tenantID, task.ID)
+	if err == nil && current.Status != orchestration.TaskStatusBlocked {
+		err = &orchestration.TaskInvalidStateError{TaskID: task.ID, CurrentState: current.Status, TargetState: orchestration.TaskStatusBlocked}
+	}
+	if err == nil {
+		err = s.handBack(ctx, tenantID, task)
+	}
 	if err != nil {
+		return s.returnRound(ctx, tenantID, task.ID, err)
+	}
+	err = s.tasks.ReadmitTask(ctx, tenantID, task.ID)
+	if err == nil || s.mayBeReadmitted(ctx, tenantID, task.ID, err) {
 		return err
 	}
-	if current.Status != orchestration.TaskStatusBlocked {
-		return &orchestration.TaskInvalidStateError{TaskID: task.ID, CurrentState: current.Status, TargetState: orchestration.TaskStatusBlocked}
+	return s.returnRound(ctx, tenantID, task.ID, err)
+}
+
+// mayBeReadmitted reports whether a readmission that answered cause may have
+// put the task back in the queue all the same.
+//
+// A refused transition moved nothing. Any other error leaves the outcome
+// unknown, so the task is read again: a parked or finished task was not
+// readmitted, and a live one may be about to spend its round. A task that
+// cannot be read is taken as readmitted, because taking a round from a running
+// task parks it again, and a round left over costs one review.
+func (s *AttentionService) mayBeReadmitted(ctx context.Context, tenantID, taskID string, cause error) bool {
+	if errors.Is(cause, orchestration.ErrTaskInvalidState) {
+		return false
 	}
-	if _, err := ExtendReviewRounds(ctx, s.deliveries, tenantID, task.ID); err != nil {
-		return err
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), roundReturnTimeout)
+	defer cancel()
+	current, err := s.tasks.GetTask(ctx, tenantID, taskID)
+	if err != nil {
+		return true
 	}
-	return s.readmit(ctx, tenantID, task, item, resolution)
+	return current.Status != orchestration.TaskStatusBlocked && notableStatuses[current.Status]
+}
+
+// returnRound gives back the review round reserved for a task that was not
+// readmitted, and returns cause, joined with the failure to give it back if
+// there was one. The caller's cancellation does not reach the write: a caller
+// that hung up is one of the reasons a round has to go back.
+func (s *AttentionService) returnRound(ctx context.Context, tenantID, taskID string, cause error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), roundReturnTimeout)
+	defer cancel()
+	if err := releaseReviewRound(ctx, s.deliveries, tenantID, taskID); err != nil {
+		return errors.Join(cause, err)
+	}
+	return cause
 }
 
 // keepParked is the note's settlement: the note is already on the forge, and

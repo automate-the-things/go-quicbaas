@@ -15,3 +15,8 @@
   (go-quicbaas#2694).** A task already at the maximum, or one that has no
   delivery yet, answered `allow_another_round` with an error after the ruling
   was on the issue.
+- **One readmission costs a task one extra review round (go-quicbaas#2694).**
+  `allow_another_round` reserves the round before it posts the ruling and gives
+  it back when the call does not readmit the task. Two calls for a task's last
+  round no longer both announce it, and a failed hand-back or a task that was
+  closed meanwhile no longer uses a round up.

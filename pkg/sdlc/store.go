@@ -421,9 +421,10 @@ func (s *Store) PutDelivery(ctx context.Context, tenantID string, delivery *Deli
 		if held != nil && held.TaskID == delivery.TaskID {
 			delivery.CreatedAt = held.CreatedAt
 			delivery.Version = held.Version + 1
-			// Read here and not by the caller, so a round granted between
-			// the caller's read and this write is not lost.
-			delivery.ReviewRoundBonus = max(delivery.ReviewRoundBonus, held.ReviewRoundBonus)
+			// The stored bonus stands, whatever the caller read: a round
+			// granted since is not lost, and one given back since does not
+			// return.
+			delivery.ReviewRoundBonus = held.ReviewRoundBonus
 		}
 		return delivery
 	})

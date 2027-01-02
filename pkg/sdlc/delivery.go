@@ -302,10 +302,11 @@ type Delivery struct {
 	// THIS task only: the rounds a person granted from the attention inbox
 	// after a review that did not converge (ExtendReviewRounds).
 	//
-	// BOUNDED (see MaxReviewRoundBonus) and ADDITIVE: it is never decreased,
-	// so a task granted a round by two escalations keeps both. It belongs to
-	// the task rather than the attempt, so PutDelivery carries it into the
-	// next attempt's record.
+	// BOUNDED (see MaxReviewRoundBonus) and ADDITIVE: a task granted a round
+	// by two escalations keeps both. It is lowered only to give back a round
+	// reserved for a readmission that did not happen (releaseReviewRound). It
+	// belongs to the task rather than the attempt, so PutDelivery keeps the
+	// stored value in the next attempt's record.
 	ReviewRoundBonus int `json:"review_round_bonus,omitempty"`
 
 	// Production is the authorization the production tier waits for, and the
