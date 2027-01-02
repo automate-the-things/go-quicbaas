@@ -176,6 +176,7 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 	BindSDLCSurfacingEnv(l.v)
 	BindSDLCLabelReconcileEnv(l.v)
 	BindSDLCWorkerImageEnv(l.v)
+	BindSDLCFirstResponderEnv(l.v)
 	BindIAMSelfServiceRegistrationEnv(l.v)
 	BindIAMScalarEnv(l.v)
 	BindRaftAddressEnv(l.v)
