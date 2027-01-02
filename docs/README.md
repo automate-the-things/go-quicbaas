@@ -100,7 +100,7 @@ These directories are not feature folders:
 | [unit-config/](unit-config/) | Configuration and secrets for unit containers, resolved at launch |
 | [unit-health/](unit-health/) | Probes and restart policy for unit containers |
 | [unit-identity/](unit-identity/) | A unit instance's x509-SVID and the secrets it references |
-| [unit-isolation/](unit-isolation/) | The isolation class of a unit: a tenant-dedicated node or a confidential VM |
+| [unit-isolation/](unit-isolation/) | The isolation class of a unit, a node or a confidential VM of its own, and whose node it runs on |
 | [image-encryption/](image-encryption/) | Encrypted images, pulled inside the node agent's boundary |
 | [kubernetes-cri/](kubernetes-cri/) | The Kubernetes CRI served by the node agent |
 | [kubernetes-build-tag/](kubernetes-build-tag/) | The `kubernetes` build tag that gates every Kubernetes-specific part |

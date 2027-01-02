@@ -39,9 +39,17 @@ const layerListLine = `layers="$(jq -r '.[0].Layers[]' "$work/image/manifest.jso
 // the scanned root "$work/layers".
 const layerExtractLine = `tar -xf "$work/image/$layer" -C "$work/layers/$i" --no-same-owner --no-same-permissions`
 
+// layerReadableLine gives the step's user access to every folder and file of
+// the unpacked copy of one layer. tar keeps the modes of the layer, less the
+// umask: a folder of mode 0644 cannot be searched, so trivy cannot read its
+// files, and a folder of mode 0555 cannot be written, so the step cannot
+// remove it. The image itself keeps its modes.
+const layerReadableLine = `chmod -R u+rwX "$work/layers/$i"`
+
 // layerExtractLoop is the top-level loop, as trimmed lines in order, that
 // extracts every layer listed in manifest.json (layerListLine) into the
-// scanned root "$work/layers", with no other command in the loop body.
+// scanned root "$work/layers" and makes it readable (layerReadableLine), with
+// no other command in the loop body.
 // Neither the loop nor layerListLine may be continued from, or negated by,
 // the previous line.
 var layerExtractLoop = []string{
@@ -49,6 +57,7 @@ var layerExtractLoop = []string{
 	`i=$((i + 1))`,
 	`mkdir -p "$work/layers/$i"`,
 	layerExtractLine,
+	layerReadableLine,
 	`done <<< "$layers"`,
 }
 
@@ -209,7 +218,7 @@ func secretScanProblems(raw []byte) []string {
 		}
 	}
 	if !extracted {
-		add("step layer-scan does not extract every layer listed in manifest.json into \"$work/layers\" with %q", layerExtractLine)
+		add("step layer-scan does not extract every layer listed in manifest.json into \"$work/layers\" with %q, directly followed by %q", layerExtractLine, layerReadableLine)
 	}
 
 	trivyIdx := -1
@@ -731,6 +740,24 @@ func TestSecretScanProblems_Mutations(t *testing.T) {
 			name: "layer extraction commented out",
 			old:  indent + "  " + layerExtractLine + "\n",
 			new:  indent + "  # " + layerExtractLine + "\n",
+			want: "does not extract every layer listed in manifest.json",
+		},
+		{
+			name: "unpacked layer not made readable",
+			old:  indent + "  " + layerReadableLine + "\n",
+			new:  "",
+			want: "does not extract every layer listed in manifest.json",
+		},
+		{
+			name: "unpacked layer made readable, failure masked",
+			old:  layerReadableLine,
+			new:  layerReadableLine + " || true",
+			want: "does not extract every layer listed in manifest.json",
+		},
+		{
+			name: "layer made readable before it is unpacked",
+			old:  indent + "  " + layerExtractLine + "\n" + indent + "  " + layerReadableLine + "\n",
+			new:  indent + "  " + layerReadableLine + "\n" + indent + "  " + layerExtractLine + "\n",
 			want: "does not extract every layer listed in manifest.json",
 		},
 		{

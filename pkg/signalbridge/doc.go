@@ -37,15 +37,17 @@
 //     operator identity, verbosity preferences).
 //   - AuthBridge: maps a Signal identity to a QuicBaaS operator identity
 //     under one of three policy modes.
-//   - StateStore: JSON-file persistence for per-conversation state and
-//     exactly-once delivery watermarks.
+//   - StateStore: JSON-file persistence for per-conversation state,
+//     the delivery watermark included.
 //
 // # Robustness properties
 //
-//   - Exactly-once delivery to Signal is achieved by tagging outbound
-//     messages with `(session_id, event_sequence)` and persisting the
-//     last successfully sent sequence per conversation. On restart the
-//     bot resumes from that watermark rather than replaying events.
+//   - Each conversation keeps the sequence number of the last session event
+//     forwarded to it (ConversationState.LastDeliveredSeq). It is saved
+//     after the event is sent, and an event at or below it is not forwarded
+//     again. On restart the bot subscribes from there rather than replaying
+//     the session. The messages themselves carry no such number, so an event
+//     sent just before a crash, with its number not yet saved, is sent twice.
 //   - Pre-key inventory is maintained by a background loop that rotates
 //     when the server reports low inventory, with configurable thresholds.
 //   - Rate limiting respects 429 responses with exponential backoff.

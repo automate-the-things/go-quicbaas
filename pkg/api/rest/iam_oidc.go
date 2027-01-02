@@ -154,7 +154,7 @@ func (h *IAMHandler) Authorize(w http.ResponseWriter, r *http.Request) {
 }
 
 // respondAuthorizeError reports a failed authorization request
-// (draft-ietf-oauth-v2-1-16 §4.1.2.1). While the client_id or redirect_uri is
+// (draft-ietf-oauth-v2-1-18 §4.1.2.1). While the client_id or redirect_uri is
 // missing, unknown or unregistered (iam.AuthorizeDirectError) the error is
 // returned to the user agent directly and never redirected. Once both are
 // validated, the error goes back to the client as a 302 to its redirect URI
@@ -188,7 +188,7 @@ func respondAuthorizeError(w http.ResponseWriter, r *http.Request, issuer string
 
 // redirectToClient sends the authorization response to the client with a 302
 // to its validated redirect URI. The parameters are added to any query the
-// registered URI already carries (draft-ietf-oauth-v2-1-16 §4.1.2), and iss
+// registered URI already carries (draft-ietf-oauth-v2-1-18 §4.1.2), and iss
 // identifies this authorization server (§4.1.2, RFC 9207).
 func redirectToClient(w http.ResponseWriter, r *http.Request, issuer, redirectURI string, params url.Values) {
 	redirectURL, err := url.Parse(redirectURI)
@@ -228,7 +228,7 @@ func (h *IAMHandler) Token(w http.ResponseWriter, r *http.Request) {
 	// Authorization: Basic base64(client_id:client_secret) on the
 	// token endpoint. Body fields are an alternative fallback per the
 	// same section. Every token-request parameter is read from the form
-	// body only (r.PostForm): draft-ietf-oauth-v2-1-16 §3.2 forbids them in
+	// body only (r.PostForm): draft-ietf-oauth-v2-1-18 §3.2 forbids them in
 	// the URL query, so a client_secret there is ignored. Basic-auth values take precedence when both are
 	// supplied because the spec forbids clients from mixing the two.
 	clientID, clientSecret, hasBasic := r.BasicAuth()
