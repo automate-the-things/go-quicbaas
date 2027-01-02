@@ -180,6 +180,10 @@ func (g *TenantGuard) ValidateTenantAccess(ctx context.Context, targetTenantID s
 // take precedence over the subject. A context with none of the three is an
 // in-process caller that stamped only the orchestration key, such as a job's
 // background loop; the tenant guard governs it.
+//
+// A caller's routing tenant (TenantFromContext) is held to the same rule: the
+// store files a record under the routing tenant when one is set, whatever
+// tenant the request names.
 func authorizeCallerTarget(ctx context.Context, op, tenantID string) error {
 	if _, bound := tenantctx.Lookup(ctx); !bound && qrdbsdk.IdentityFromContext(ctx) == nil {
 		subject, ok := auth.SubjectFromContext(ctx)
@@ -188,7 +192,11 @@ func authorizeCallerTarget(ctx context.Context, op, tenantID string) error {
 		}
 		ctx = tenantctx.WithTenant(ctx, subject.TenantID)
 	}
-	_, err := tenantctx.Target(ctx, op, tenantID)
+	if _, err := tenantctx.Target(ctx, op, tenantID); err != nil {
+		return err
+	}
+	// An empty routing tenant names none, which Target accepts.
+	_, err := tenantctx.Target(ctx, op, TenantFromContext(ctx))
 	return err
 }
 
