@@ -439,6 +439,10 @@ type GetVectorResponse struct {
 	// ID is the vector identifier
 	ID uint64
 
+	// OriginalID is the text ID the vector was stored under. It is empty for a
+	// numeric ID, and set whether or not the metadata was requested.
+	OriginalID string
+
 	// Vector contains the embedding values (if requested)
 	Vector []float32
 
@@ -614,10 +618,19 @@ type UpdateVectorMetadataResponse struct {
 	Success bool
 }
 
+// MetadataKeyOriginalID is the metadata key under which the APIs store the text
+// ID of a vector, whose own ID is a number. It is internal: an API answers with
+// OriginalID and leaves the key out of the metadata it returns.
+const MetadataKeyOriginalID = "__original_id"
+
 // VectorData represents a complete vector with metadata.
 type VectorData struct {
 	// ID is the vector identifier
 	ID uint64
+
+	// OriginalID is the text ID the vector was stored under. It is empty for a
+	// numeric ID, and set whether or not the metadata was requested.
+	OriginalID string
 
 	// Vector contains the embedding values
 	Vector []float32
@@ -688,6 +701,10 @@ type SearchSimilarResponse struct {
 type VectorSearchResult struct {
 	// ID is the vector identifier
 	ID uint64
+
+	// OriginalID is the text ID the vector was stored under. It is empty for a
+	// numeric ID, and set whether or not the metadata was requested.
+	OriginalID string
 
 	// Score is the similarity score (higher = more similar)
 	Score float32

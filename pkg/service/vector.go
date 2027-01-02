@@ -1498,11 +1498,12 @@ func (v *vectorService) GetVector(ctx context.Context, req *GetVectorRequest) (*
 	}
 
 	resp := &GetVectorResponse{
-		ID:        vecValue.ID,
-		Version:   vecValue.Version,
-		CreatedAt: vecValue.CreatedAt,
-		UpdatedAt: vecValue.UpdatedAt,
-		Found:     true,
+		ID:         vecValue.ID,
+		OriginalID: vecValue.Metadata[MetadataKeyOriginalID],
+		Version:    vecValue.Version,
+		CreatedAt:  vecValue.CreatedAt,
+		UpdatedAt:  vecValue.UpdatedAt,
+		Found:      true,
 	}
 
 	if req.IncludeVector {
@@ -1818,20 +1819,21 @@ func (v *vectorService) SearchSimilar(ctx context.Context, req *SearchSimilarReq
 			Rank:     i + 1,
 		}
 
-		// Fetch full vector and metadata if requested
-		if req.IncludeVectors || req.IncludeMetadata {
-			vec, err := v.storage.GetVector(ctx, scopedNamespace, res.ID)
-			if err == nil {
-				if req.IncludeVectors {
-					result.Vector = vec.Embedding
-				}
-				if req.IncludeMetadata {
-					result.Metadata = convertFromStringMap(vec.Metadata)
+		// The index holds no metadata, so the text ID takes a read of the
+		// stored vector even when neither its values nor its metadata are
+		// requested.
+		vec, err := v.storage.GetVector(ctx, scopedNamespace, res.ID)
+		if err == nil {
+			result.OriginalID = vec.Metadata[MetadataKeyOriginalID]
+			if req.IncludeVectors {
+				result.Vector = vec.Embedding
+			}
+			if req.IncludeMetadata {
+				result.Metadata = convertFromStringMap(vec.Metadata)
 
-					// Apply metadata filter
-					if req.MetadataFilter != nil && !matchesMetadataFilter(result.Metadata, req.MetadataFilter) {
-						continue
-					}
+				// Apply metadata filter
+				if req.MetadataFilter != nil && !matchesMetadataFilter(result.Metadata, req.MetadataFilter) {
+					continue
 				}
 			}
 		}
@@ -1932,10 +1934,11 @@ func (v *vectorService) SearchByMetadata(ctx context.Context, req *SearchByMetad
 	results := make([]*VectorData, len(vecs))
 	for i, vec := range vecs {
 		results[i] = &VectorData{
-			ID:        vec.ID,
-			Version:   vec.Version,
-			CreatedAt: vec.CreatedAt,
-			UpdatedAt: vec.UpdatedAt,
+			ID:         vec.ID,
+			OriginalID: vec.Metadata[MetadataKeyOriginalID],
+			Version:    vec.Version,
+			CreatedAt:  vec.CreatedAt,
+			UpdatedAt:  vec.UpdatedAt,
 		}
 
 		if req.IncludeVectors {
@@ -3541,12 +3544,13 @@ func (v *vectorService) ListVectors(ctx context.Context, req *ListVectorsRequest
 		}
 
 		result[i] = &VectorData{
-			ID:        vec.ID,
-			Vector:    embeddingData,
-			Metadata:  metadata,
-			Version:   vec.Version,
-			CreatedAt: vec.CreatedAt,
-			UpdatedAt: vec.UpdatedAt,
+			ID:         vec.ID,
+			OriginalID: vec.Metadata[MetadataKeyOriginalID],
+			Vector:     embeddingData,
+			Metadata:   metadata,
+			Version:    vec.Version,
+			CreatedAt:  vec.CreatedAt,
+			UpdatedAt:  vec.UpdatedAt,
 		}
 	}
 
