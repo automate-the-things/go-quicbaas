@@ -80,12 +80,14 @@ A descriptor is not a Kubernetes object and no Kubernetes API serves it. Where
 a field has the name of a Pod specification field it has that field's meaning;
 §10 lists them.
 
-**Versions.** Until the version 1 release-candidate freeze of the stack the
-schema may change with no compatibility code. From the freeze, a served
+**Versions.** Until the production release of the stack's version 1 the
+schema may change, in a release candidate too, with no compatibility code.
+From that release, a served
 version changes only by adding optional fields with defaults that keep the
 old meaning; removing or renaming a field, changing a default or tightening
 validation needs a new version. A version stays served for the deprecation
-period its release notes state. A compatibility test in CI applies the
+period its release notes state, which adds to the minimum of SPEC row
+`public-surface-stability` and never shortens it. A compatibility test in CI applies the
 stored documents of every served version (SPEC row
 `public-surface-stability`).
 
@@ -478,6 +480,7 @@ These are stored records, written by the service plane, never by a descriptor.
 | `policies` | The digest of every policy document in force for the service |
 | `referenceValues` | The names of the reference values its launch measurements are appraised against |
 | `provenance` | The provenance digest of every image |
+| `descriptor` | The signed envelope of the document the release was made from, unchanged. When the platform's controller makes the release, the signature over the whole object is the controller's own and names it; the tenant's approval is this envelope |
 
 One `Release` object serves service redeploys and node upgrades. The cluster
 manifest lists the releases a cluster may run.

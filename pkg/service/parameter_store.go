@@ -15,6 +15,8 @@ package service
 
 import (
 	"context"
+	stderrors "errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,6 +25,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/metrics"
@@ -542,7 +545,6 @@ func (s *parameterStoreService) SetParameters(ctx context.Context, req *interfac
 
 	// Convert requests to entries with tenant-scoped paths
 	entries := make([]*interfaces.ParameterEntry, len(req.Parameters))
-	var totalBytes int
 	var hasEncryption bool
 	var opts *interfaces.StoreOptions
 
@@ -561,7 +563,6 @@ func (s *parameterStoreService) SetParameters(ctx context.Context, req *interfac
 			Value:    p.Value,
 			Metadata: metadata,
 		}
-		totalBytes += len(p.Value)
 
 		if p.KMSKeyID != "" {
 			hasEncryption = true
@@ -577,45 +578,112 @@ func (s *parameterStoreService) SetParameters(ctx context.Context, req *interfac
 	// Store batch
 	// Note: This assumes all parameters use the same encryption settings
 	// A more sophisticated implementation could handle per-parameter encryption
-	err = s.paramManager.StoreBatch(ctx, entries, true, opts)
+	outcomes, err := s.paramManager.StoreBatch(ctx, entries, true, opts)
 
 	// Build results (return original paths to caller)
-	results := make([]*interfaces.SetParameterResult, len(req.Parameters))
-	for i, p := range req.Parameters {
-		results[i] = &interfaces.SetParameterResult{
-			Path:    p.Path,
-			Created: true,
-			Success: err == nil,
-		}
-		if err != nil {
-			results[i].Error = err.Error()
-		}
-	}
+	results, stored, storedBytes := s.batchSetResults(req.Parameters, entries, outcomes, err)
 
-	if err != nil {
-		if s.metrics != nil {
+	if s.metrics != nil {
+		if err != nil {
 			s.metrics.operationErrors.WithLabelValues("batch_set", "storage").Inc()
 		}
-		// Return partial results with error info
-		return &interfaces.SetParametersResponse{
-			Results:   results,
-			Timestamp: time.Now(),
-		}, err
-	}
-
-	// Record metrics
-	if s.metrics != nil {
-		s.metrics.parametersSet.Add(float64(len(req.Parameters)))
-		s.metrics.bytesWritten.Add(float64(totalBytes))
+		s.metrics.parametersSet.Add(float64(stored))
+		s.metrics.bytesWritten.Add(float64(storedBytes))
 		if hasEncryption {
-			s.metrics.encryptedOps.Add(float64(len(req.Parameters)))
+			s.metrics.encryptedOps.Add(float64(stored))
 		}
 	}
 
-	return &interfaces.SetParametersResponse{
+	resp := &interfaces.SetParametersResponse{
 		Results:   results,
 		Timestamp: time.Now(),
-	}, nil
+	}
+	if err != nil && stored == 0 {
+		// Nothing was stored: the batch failed as a whole.
+		return resp, err
+	}
+	// Every parameter was stored, or some were before one failed: each
+	// result says what became of its path.
+	return resp, nil
+}
+
+// batchSetNotTried is the error of a batch-set result the batch stopped before.
+const batchSetNotTried = "not tried: an earlier parameter of the batch failed"
+
+// batchSetResults builds the result of each parameter of a batch set from the
+// outcomes StoreBatch reported, by position, and counts the parameters and
+// bytes that were stored. A manager that reports fewer outcomes than entries
+// leaves the rest stored when it returned no error and not tried otherwise.
+func (s *parameterStoreService) batchSetResults(
+	params []*interfaces.SetParameterRequest,
+	entries []*interfaces.ParameterEntry,
+	outcomes []interfaces.StoreBatchOutcome,
+	batchErr error,
+) (results []*interfaces.SetParameterResult, stored, storedBytes int) {
+	results = make([]*interfaces.SetParameterResult, len(params))
+	failureReported := false
+	for i, p := range params {
+		status := interfaces.StoreBatchStored
+		var cause error
+		if i < len(outcomes) {
+			status, cause = outcomes[i].Status, outcomes[i].Err
+		} else if batchErr != nil {
+			status = interfaces.StoreBatchNotTried
+		}
+		result := &interfaces.SetParameterResult{Path: p.Path}
+		switch status {
+		case interfaces.StoreBatchStored:
+			result.Created = true
+			result.Success = true
+			stored++
+			storedBytes += len(p.Value)
+		case interfaces.StoreBatchFailed:
+			if cause == nil {
+				cause = batchErr
+			}
+			result.Error = s.batchSetFailureReason(cause, p.Path, entries[i].Path)
+			failureReported = true
+		default:
+			result.Error = batchSetNotTried
+		}
+		results[i] = result
+	}
+	if batchErr != nil && !failureReported {
+		// The manager named no failed parameter: give its reason to every
+		// parameter that was not stored.
+		reason := s.batchSetFailureReason(batchErr, "", "")
+		for _, result := range results {
+			if !result.Success {
+				result.Error = reason
+			}
+		}
+	}
+	return results, stored, storedBytes
+}
+
+// batchSetFailureReason is the error text of the batch-set result of the
+// parameter the caller named path and the store scopedPath. An error that
+// describes the request keeps its message, with the caller's path in place of
+// the tenant-scoped one. Any other error describes the server: the result
+// carries the stable sentence a single set answers on the wire, and the cause
+// goes to the log.
+func (s *parameterStoreService) batchSetFailureReason(err error, path, scopedPath string) string {
+	var qbErr *qberrors.QBError
+	if stderrors.As(err, &qbErr) && qberrors.DescribesRequest(qbErr.Code) {
+		msg := qbErr.Code.String()
+		if qbErr.Err != nil {
+			msg = qbErr.Err.Error()
+		}
+		if scopedPath != "" && scopedPath != path {
+			msg = strings.ReplaceAll(msg, scopedPath, path)
+		}
+		return msg
+	}
+	s.logger.WithFields(map[string]interface{}{
+		"path":  path,
+		"error": err,
+	}).Warn("parameter of a batch set was not stored")
+	return qberrors.ServerFailureMessage
 }
 
 // DeleteParameters removes multiple parameters (batch delete).
