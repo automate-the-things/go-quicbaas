@@ -614,12 +614,15 @@ func TestCIMergeGroupRunsHosted_Mutations(t *testing.T) {
 }
 
 // gateUnitKeys are the keys that CI Gate, and each of its steps, may not have:
-// it runs on a unit that also serves pull requests (ci-template v1.97.0).
-var gateUnitKeys = []string{"uses", "container", "services", "permissions", "environment"}
+// it runs on a unit that also serves pull requests (ci-template v1.97.0). The
+// job's own permissions key is not one of them: gateUnitProblems requires it.
+var gateUnitKeys = []string{"uses", "container", "services", "environment"}
 
 // gateUnitProblems lists what ci.yml's ci-gate job has beyond the reading of
-// its needs results: a gateUnitKeys key in the job or a step, or a secret or
-// token anywhere in its text.
+// its needs results: a gateUnitKeys key in the job or a step, a permissions
+// key in a step, or a text that names a secret or token. GitHub gives every
+// job a token, named or not, so the job must declare permissions: {}, which
+// leaves that token no rights.
 func gateUnitProblems(body []byte) []string {
 	job := ciJobNode(body, "ci-gate")
 	steps := mapValue(job, "steps")
@@ -627,11 +630,16 @@ func gateUnitProblems(body []byte) []string {
 		return []string{"ci.yml has no ci-gate job with steps"}
 	}
 	var problems []string
+	if p := mapValue(job, "permissions"); p == nil || p.Kind != yaml.MappingNode || len(p.Content) != 0 {
+		problems = append(problems, "ci-gate does not declare permissions: {}")
+	}
 	for _, key := range gateUnitKeys {
 		if mapValue(job, key) != nil {
 			problems = append(problems, "ci-gate has the key "+key)
 		}
-		for i, step := range steps.Content {
+	}
+	for i, step := range steps.Content {
+		for _, key := range append([]string{"permissions"}, gateUnitKeys...) {
 			if mapValue(step, key) != nil {
 				problems = append(problems, fmt.Sprintf("ci-gate step %d has the key %s", i+1, key))
 			}
@@ -644,6 +652,8 @@ func gateUnitProblems(body []byte) []string {
 	if end := nextJobLine.FindStringIndex(text); end != nil {
 		text = text[:end[0]]
 	}
+	// This proves that the job's text names no secret or token, not that the
+	// job gets no token.
 	for _, word := range []string{"secrets.", "github.token", "GITHUB_TOKEN"} {
 		if strings.Contains(text, word) {
 			problems = append(problems, "ci-gate names "+word)
@@ -656,8 +666,8 @@ func gateUnitProblems(body []byte) []string {
 // job key or less.
 var nextJobLine = regexp.MustCompile(`(?m)^ {0,2}[^ \n]`)
 
-// TestCIGateReadsNeedsOnly: CI Gate has no action, container, service,
-// permission, environment, secret or token.
+// TestCIGateReadsNeedsOnly: CI Gate has no action, container, service or
+// environment, its token has no rights, and its text names no secret or token.
 func TestCIGateReadsNeedsOnly(t *testing.T) {
 	for _, p := range gateUnitProblems(readCI(t)) {
 		t.Error(p)
@@ -675,7 +685,7 @@ func TestCIGateReadsNeedsOnly_Mutations(t *testing.T) {
 		{"a uses step", step, "      - uses: actions/checkout@v4\n", "ci-gate step 2 has the key uses"},
 		{"a container", job, "    container: alpine\n", "ci-gate has the key container"},
 		{"a service", job, "    services: {db: {image: alpine}}\n", "ci-gate has the key services"},
-		{"a permission", job, "    permissions: {contents: read}\n", "ci-gate has the key permissions"},
+		{"a permission on a step", step, "      - run: \"true\"\n        permissions: {contents: read}\n", "ci-gate step 2 has the key permissions"},
 		{"an environment", job, "    environment: release\n", "ci-gate has the key environment"},
 		{"a secret", job, "    env: {T: \"${{ secrets.AGENT_TOKEN }}\"}\n", "ci-gate names secrets."},
 		{"the run's token", job, "    env: {T: \"${{ github.token }}\"}\n", "ci-gate names github.token"},
@@ -689,6 +699,25 @@ func TestCIGateReadsNeedsOnly_Mutations(t *testing.T) {
 		p := gateUnitProblems([]byte(body[:start+i] + c.add + body[start+i:]))
 		if !slices.Equal(p, []string{c.want}) {
 			t.Errorf("%s: want the problem %q, got %v", c.name, c.want, p)
+		}
+	}
+	// A second permissions key in the job is no valid YAML, so these cases
+	// change the line that is there.
+	const rights = "\n    permissions: {}"
+	for _, c := range []struct{ name, line string }{
+		{"no permissions key", "\n   "},
+		{"a permission", "\n    permissions: {contents: read}"},
+		{"read-all permissions", "\n    permissions: read-all"},
+		{"permissions with no value", "\n    permissions:"},
+	} {
+		start := strings.Index(body, "\n  ci-gate:\n")
+		i := strings.Index(body[max(start, 0):], rights)
+		if start < 0 || i < 0 {
+			t.Fatalf("%s: ci-gate has no line %q", c.name, rights)
+		}
+		p := gateUnitProblems([]byte(body[:start+i] + c.line + body[start+i+len(rights):]))
+		if want := []string{"ci-gate does not declare permissions: {}"}; !slices.Equal(p, want) {
+			t.Errorf("%s: want the problems %q, got %v", c.name, want, p)
 		}
 	}
 	if p := gateUnitProblems([]byte("jobs: {}\n")); len(p) != 1 {
