@@ -25,39 +25,14 @@ import (
 const integrationTarget = "integration-test"
 
 var (
-	noCacheRe    = regexp.MustCompile(`--no-cache\b`)
-	dockerRmiRe  = regexp.MustCompile(`(\bdocker|\$\(DOCKER\))\s+rmi\b`)
-	recipeLineRe = regexp.MustCompile(`^\t`)
+	noCacheRe   = regexp.MustCompile(`--no-cache\b`)
+	dockerRmiRe = regexp.MustCompile(`(\bdocker|\$\(DOCKER\))\s+rmi\b`)
 )
 
-// makeRecipeLines returns the recipe lines of target in makefile, or nil when the
-// target is not defined. The recipe runs from the line after `target:` to the
-// first line that is neither blank nor tab-indented.
-func makeRecipeLines(makefile, target string) []string {
-	lines := strings.Split(makefile, "\n")
-	for i, line := range lines {
-		if !strings.HasPrefix(line, target+":") {
-			continue
-		}
-		recipe := []string{}
-		for _, next := range lines[i+1:] {
-			if strings.TrimSpace(next) == "" {
-				continue
-			}
-			if !recipeLineRe.MatchString(next) {
-				break
-			}
-			recipe = append(recipe, next)
-		}
-		return recipe
-	}
-	return nil
-}
-
 // cacheDefeats returns every recipe line that throws the layer cache away.
-func cacheDefeats(recipe []string) []string {
+func cacheDefeats(recipe string) []string {
 	var defeats []string
-	for _, line := range recipe {
+	for _, line := range strings.Split(recipe, "\n") {
 		if noCacheRe.MatchString(line) || dockerRmiRe.MatchString(line) {
 			defeats = append(defeats, strings.TrimSpace(line))
 		}
@@ -66,11 +41,7 @@ func cacheDefeats(recipe []string) []string {
 }
 
 func TestIntegrationBuildKeepsItsLayerCache(t *testing.T) {
-	recipe := makeRecipeLines(readFile(t, makefilePath), integrationTarget)
-	if len(recipe) == 0 {
-		t.Fatalf("Makefile defines no %s recipe", integrationTarget)
-	}
-	for _, line := range cacheDefeats(recipe) {
+	for _, line := range cacheDefeats(makefileRecipe(t, integrationTarget)) {
 		t.Errorf("%s throws the layer cache away: %s", integrationTarget, line)
 	}
 }
@@ -121,9 +92,9 @@ func TestCacheDefeatsFindsEveryCacheDiscard(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			recipe := makeRecipeLines(tt.makefile, integrationTarget)
-			if got := recipe != nil; got != tt.defined {
-				t.Fatalf("recipe defined = %v, want %v", got, tt.defined)
+			recipe, err := makeRecipe(tt.makefile, integrationTarget)
+			if got := err == nil; got != tt.defined {
+				t.Fatalf("recipe defined = %v (%v), want %v", got, err, tt.defined)
 			}
 			if got := cacheDefeats(recipe); len(got) != tt.want {
 				t.Errorf("cacheDefeats = %q, want %d lines", got, tt.want)

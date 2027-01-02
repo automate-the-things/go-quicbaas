@@ -909,9 +909,18 @@ func (r *JobRun) Spawn(ctx context.Context, req *SpawnSessionRequest) (*SpawnSes
 	// reference resolves to, as that Agent is tried.
 	configDir := r.Policy().AgentConfigDir
 	if req.AgentRef().IsZero() {
-		ApplyWorkerSpawnEnvironment(req, configDir)
+		if err := ApplyWorkerSpawnEnvironment(req, configDir); err != nil {
+			// SpawnSession wipes the workspace's spec however it ends, and
+			// this refusal never reaches it.
+			if req.Workspace != nil {
+				req.Workspace.Spec.Wipe()
+			}
+			return nil, err
+		}
 	} else {
-		req.prepareCandidate = func(candidate *SpawnSessionRequest) { ApplyWorkerSpawnEnvironment(candidate, configDir) }
+		req.prepareCandidate = func(candidate *SpawnSessionRequest) error {
+			return ApplyWorkerSpawnEnvironment(candidate, configDir)
+		}
 	}
 	// A LATER SESSION GOES WHERE THE CHECKOUT IS. The job's first named
 	// workspace was provisioned on one host and cloned into there; a round,
