@@ -207,12 +207,12 @@ var (
 	ErrCertInvalidPEM        = &errors.QBError{Code: errors.ErrInvalidInput, Op: "CertificateService", Err: errCertInvalidPEM}
 	ErrCertParseFailed       = &errors.QBError{Code: errors.ErrInvalidInput, Op: "CertificateService", Err: errCertParseFailed}
 
-	// ErrCertUnknownUsage refuses a usage other than client, server and both.
-	ErrCertUnknownUsage = &errors.QBError{Code: errors.ErrInvalidInput, Op: "CertificateService", Err: errCertUnknownUsage}
+	// errCertUnknownUsageRefused refuses a usage other than client, server and both.
+	errCertUnknownUsageRefused = &errors.QBError{Code: errors.ErrInvalidInput, Op: "CertificateService", Err: errCertUnknownUsage}
 
-	// ErrCertBothUsageUnsupported refuses the usage both while the pinned
+	// errCertBothUsageRefused refuses the usage both while the pinned
 	// go-xkms release carries no tls-peer profile.
-	ErrCertBothUsageUnsupported = &errors.QBError{Code: errors.ErrInvalidInput, Op: "CertificateService", Err: errCertBothUsageUnsupported}
+	errCertBothUsageRefused = &errors.QBError{Code: errors.ErrInvalidInput, Op: "CertificateService", Err: errCertBothUsageUnsupported}
 )
 
 var (
@@ -630,11 +630,11 @@ func usageToProfile(usage string, profiles xkmssdk.ProfileRegistry) (string, err
 		return "server", nil
 	case "both":
 		if _, err := profiles.Get(profileTLSPeer); err != nil {
-			return "", ErrCertBothUsageUnsupported
+			return "", errCertBothUsageRefused
 		}
 		return profileTLSPeer, nil
 	default:
-		return "", ErrCertUnknownUsage
+		return "", errCertUnknownUsageRefused
 	}
 }
 

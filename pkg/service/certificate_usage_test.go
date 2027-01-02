@@ -37,10 +37,10 @@ var certUsageCases = []struct {
 	{name: "client", usage: "client", profile: "client"},
 	{name: "server", usage: "server", profile: "server"},
 	{name: "empty", usage: "", profile: "server"},
-	{name: "both", usage: "both", refusal: ErrCertBothUsageUnsupported},
-	{name: "unknown", usage: "codesigning", refusal: ErrCertUnknownUsage},
-	{name: "wrong case", usage: "Client", refusal: ErrCertUnknownUsage},
-	{name: "profile name", usage: "tls-peer", refusal: ErrCertUnknownUsage},
+	{name: "both", usage: "both", refusal: errCertBothUsageRefused},
+	{name: "unknown", usage: "codesigning", refusal: errCertUnknownUsageRefused},
+	{name: "wrong case", usage: "Client", refusal: errCertUnknownUsageRefused},
+	{name: "profile name", usage: "tls-peer", refusal: errCertUnknownUsageRefused},
 }
 
 // checkCertUsageOutcome compares by identity: errors.Is matches a QBError by
@@ -100,7 +100,7 @@ func TestUsageToProfile_BothWithTLSPeer(t *testing.T) {
 }
 
 func TestCertUsageRefusals_AreInvalidInput(t *testing.T) {
-	assert.Equal(t, errors.ErrInvalidInput, ErrCertUnknownUsage.Code)
-	assert.Equal(t, errors.ErrInvalidInput, ErrCertBothUsageUnsupported.Code)
-	assert.Contains(t, ErrCertBothUsageUnsupported.Error(), "the server's go-xkms release has no profile for both usages")
+	assert.Equal(t, errors.ErrInvalidInput, errCertUnknownUsageRefused.Code)
+	assert.Equal(t, errors.ErrInvalidInput, errCertBothUsageRefused.Code)
+	assert.Contains(t, errCertBothUsageRefused.Error(), "the server's go-xkms release has no profile for both usages")
 }
