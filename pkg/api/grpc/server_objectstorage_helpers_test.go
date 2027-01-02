@@ -110,9 +110,9 @@ func TestStringToBackendType(t *testing.T) {
 			expected: pb.BackendType_BACKEND_TYPE_AZURE,
 		},
 		{
-			name:     "minio",
+			name:     "retired minio is unspecified",
 			input:    "minio",
-			expected: pb.BackendType_BACKEND_TYPE_MINIO,
+			expected: pb.BackendType_BACKEND_TYPE_UNSPECIFIED,
 		},
 		{
 			name:     "pebble",
