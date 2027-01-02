@@ -635,22 +635,98 @@ func TestVecSearchByMetadata_StorageError(t *testing.T) {
 	assert.Nil(t, resp)
 }
 
-func TestVecSearchByMetadata_LimitCapping(t *testing.T) {
-	svc, storage := newVecSvcWithNamespace(t, "meta-ns", 3)
+// A limit up to the maximum reaches the storage as it was asked for.
+func TestVecSearchByMetadata_LimitUpToTheMaximum(t *testing.T) {
+	for _, limit := range []int{5000, 10000} {
+		svc, storage := newVecSvcWithNamespace(t, "meta-ns", 3)
 
-	var capturedOpts *interfaces.VectorScanOptions
-	storage.scanByMultiFiltersFn = func(ctx context.Context, namespace string, filters []interfaces.VectorMetadataFilter, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, uint64, error) {
-		capturedOpts = opts
-		return nil, 0, nil
+		var capturedOpts *interfaces.VectorScanOptions
+		storage.scanByMultiFiltersFn = func(ctx context.Context, namespace string, filters []interfaces.VectorMetadataFilter, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, uint64, error) {
+			capturedOpts = opts
+			return nil, 0, nil
+		}
+
+		_, err := svc.SearchByMetadata(tenantctx.WithSystem(context.Background()), &SearchByMetadataRequest{
+			Namespace: "meta-ns",
+			Filters:   map[string]interface{}{"key": "val"},
+			Limit:     limit,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, capturedOpts)
+		assert.Equal(t, limit, capturedOpts.Limit)
 	}
+}
 
-	_, err := svc.SearchByMetadata(tenantctx.WithSystem(context.Background()), &SearchByMetadataRequest{
-		Namespace: "meta-ns",
-		Filters:   map[string]interface{}{"key": "val"},
-		Limit:     5000,
-	})
-	require.NoError(t, err)
-	assert.Equal(t, 1000, capturedOpts.Limit)
+// A page that cannot be given as asked is refused with the name of the field,
+// and the storage is not read.
+func TestVecSearchByMetadata_RefusesPageOutOfRange(t *testing.T) {
+	tests := []struct {
+		name          string
+		limit, offset int
+		field         string
+	}{
+		{name: "limit above the maximum", limit: 10001, field: "limit"},
+		{name: "negative offset", limit: 10, offset: -1, field: "offset"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, storage := newVecSvcWithNamespace(t, "meta-ns", 3)
+			scans := 0
+			storage.scanByMultiFiltersFn = func(context.Context, string, []interfaces.VectorMetadataFilter, *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, uint64, error) {
+				scans++
+				return nil, 0, nil
+			}
+
+			resp, err := svc.SearchByMetadata(tenantctx.WithSystem(context.Background()), &SearchByMetadataRequest{
+				Namespace: "meta-ns",
+				Filters:   map[string]interface{}{"key": "val"},
+				Limit:     tc.limit,
+				Offset:    tc.offset,
+			})
+			requireInvalidInput(t, err)
+			require.ErrorContains(t, err, tc.field)
+			assert.Nil(t, resp)
+			assert.Zero(t, scans)
+		})
+	}
+}
+
+// Every page has the number of all matches. Its cursor is the offset of the
+// next page, and the page that reaches the end has none, full or not.
+func TestVecSearchByMetadata_CountAndCursor(t *testing.T) {
+	tests := []struct {
+		name       string
+		offset     int
+		wantIDs    []uint64
+		wantCursor string
+	}{
+		{name: "first page", offset: 0, wantIDs: []uint64{1, 2}, wantCursor: "2"},
+		{name: "page in the middle", offset: 1, wantIDs: []uint64{2, 3}, wantCursor: "3"},
+		{name: "full last page", offset: 3, wantIDs: []uint64{4, 5}},
+		{name: "short last page", offset: 4, wantIDs: []uint64{5}},
+		{name: "past the end", offset: 9, wantIDs: []uint64{}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newExportStore()
+			store.put("ns", numberedVectors(5)...)
+			svc := newExportService(t, newPagedExportStore(store))
+
+			resp, err := svc.SearchByMetadata(systemExportContext(), &SearchByMetadataRequest{
+				Namespace: "ns",
+				Limit:     2,
+				Offset:    tc.offset,
+			})
+			require.NoError(t, err)
+			ids := make([]uint64, 0, len(resp.Results))
+			for _, vec := range resp.Results {
+				ids = append(ids, vec.ID)
+			}
+			assert.Equal(t, tc.wantIDs, ids)
+			assert.Equal(t, uint64(5), resp.TotalCount)
+			assert.Equal(t, tc.wantCursor, resp.NextCursor)
+		})
+	}
 }
 
 func TestVecSearchByMetadata_DefaultLimit(t *testing.T) {
