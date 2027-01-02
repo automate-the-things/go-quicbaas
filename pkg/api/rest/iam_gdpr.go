@@ -458,6 +458,12 @@ func (h *IAMHandler) GetExportStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The route's users:read reads one's own export; another account's also
+	// takes the tenant grant, before anything is looked up.
+	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "read") {
+		return
+	}
+
 	// Get export status
 	exportReq, err := manager.GetExportStatus(ctx, exportID)
 	if err != nil {
@@ -523,6 +529,12 @@ func (h *IAMHandler) DownloadExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The route's users:read reads one's own export; another account's also
+	// takes the tenant grant, before anything is looked up.
+	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "read") {
+		return
+	}
+
 	// Get export status
 	exportReq, err := manager.GetExportStatus(ctx, exportID)
 	if err != nil {
@@ -537,17 +549,19 @@ func (h *IAMHandler) DownloadExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// An export past its stored deadline is gone, whatever its status says:
+	// nothing rewrites a completed record when the deadline passes.
+	if exportReq.Status == iam.DataExportStatusExpired ||
+		(exportReq.ExpiresAt != nil && !time.Now().Before(*exportReq.ExpiresAt)) {
+		RespondIAMError(w, r, http.StatusGone,
+			NewIAMAPIError(ErrNotFound, "export has expired"))
+		return
+	}
+
 	// Check if export is completed
 	if exportReq.Status != iam.DataExportStatusCompleted {
 		RespondIAMError(w, r, http.StatusConflict,
 			NewIAMAPIError(ErrConflict, "export is not ready for download"))
-		return
-	}
-
-	// Check if export has expired
-	if exportReq.Status == iam.DataExportStatusExpired {
-		RespondIAMError(w, r, http.StatusGone,
-			NewIAMAPIError(ErrNotFound, "export has expired"))
 		return
 	}
 

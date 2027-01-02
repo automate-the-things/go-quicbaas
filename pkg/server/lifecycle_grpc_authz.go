@@ -16,9 +16,8 @@ package server
 import (
 	"context"
 	"errors"
-	"maps"
-	"slices"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/abac"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	ggrpc "google.golang.org/grpc"
 
@@ -225,24 +224,29 @@ func (e *GRPCUserAttributesUnavailableError) Unwrap() error { return e.Cause }
 var errGRPCIdentityStoreUnavailable = errors.New("identity store unavailable")
 
 // withStoredUserAttributes returns identity as the user its token uid names
-// stands now: the record's stored roles and attributes, and no scope grants.
+// stands now: the roles the record holds directly or through a role binding in
+// the user's own tenant, its attributes, and no scope grants.
 // go-qrdb's middleware loads the user record for REST; this gate bypasses
 // that middleware, so the record is loaded here, and ABAC policies selected
 // by user attributes apply alike. A user token's scp was resolved from the
 // roles the user held at issuance, and go-qrdb treats ScopePermissions as
 // additive grants, so a user identity carries none: the validator already
 // enforces scp as the ceiling, and go-qrdb decides on the current roles, so a
-// role revoked after issuance no longer authorizes. An identity with no uid
-// (a service or app token) is returned as is, keeping its scope grants. A
+// role revoked, or a binding removed, after issuance no longer authorizes. A token with no uid
+// (a service or app token) keeps its scope grants; the node's authorizer
+// (tokenAttributesAuthorizer) ignores any role it carries. Every token's
+// identity carries auth.WithTokenAttributes' constant entry, so a policy that
+// denies on a missing attribute refuses a user without attributes and a
+// service. An identity no token authenticated is returned as is. A
 // lookup that fails refuses the call. The caller's identity is never mutated;
-// Subject and TenantID are kept.
+// Subject, TenantID and Metadata are kept.
 func (s *Server) withStoredUserAttributes(ctx context.Context, identity *qrdbsdk.Identity) (*qrdbsdk.Identity, error) {
-	if identity == nil {
-		return nil, nil
+	if !auth.IsTokenSubject(identity) {
+		return identity, nil
 	}
 	uid := auth.SubjectFromIdentity(identity).UserID
 	if uid == 0 {
-		return identity, nil
+		return auth.WithTokenAttributes(identity, nil), nil
 	}
 	accessor, ok := s.quicBaaSService.(identityStoreAccessor)
 	if !ok {
@@ -262,28 +266,30 @@ func (s *Server) withStoredUserAttributes(ctx context.Context, identity *qrdbsdk
 	if user == nil {
 		return nil, &GRPCUserAttributesUnavailableError{Cause: errGRPCIdentityStoreUnavailable}
 	}
-	cp := *identity
-	cp.Roles = slices.Clone(user.Roles)
-	cp.ScopePermissions = nil
-	cp.Attributes = maps.Clone(user.Attributes)
-	return &cp, nil
+	stored := auth.WithTokenAttributes(identity, user.Attributes)
+	stored.Roles = iam.EffectiveRoleIDs(user)
+	stored.ScopePermissions = nil
+	return stored, nil
 }
 
-// authorizeTokenAndStoredUser asks authz with the identity as presented and,
-// for a user identity, again with the stored user's current roles and
-// attributes; both must allow. A role revoked after the token was minted thus
-// no longer authorizes, and the stored record never widens what the token
-// itself carries.
+// authorizeTokenAndStoredUser asks authz with the roles and scopes the identity
+// presents and, for a user token, again with the stored user's current roles;
+// both must allow. A role revoked after the token was minted thus no longer
+// authorizes, and the stored record never widens what the token itself
+// carries. The user record is loaded first, so both decisions see the stored
+// attributes; a record that cannot be read is an outage, not a denial. A
+// service token is asked once, without any user attribute, and an identity no
+// token authenticated is asked once as it is.
 func (s *Server) authorizeTokenAndStoredUser(ctx context.Context, authz qrdbsdk.Authorizer, identity *qrdbsdk.Identity, resource, action string) error {
-	if err := authz.Authorize(ctx, identity, resource, action); err != nil {
-		return err
-	}
-	if identity == nil || auth.SubjectFromIdentity(identity).UserID == 0 {
-		return nil
-	}
 	stored, err := s.withStoredUserAttributes(ctx, identity)
 	if err != nil {
 		return err
+	}
+	if auth.IsTokenSubject(identity) && !auth.IsUnboundTokenSubject(identity) {
+		presented := auth.WithTokenAttributes(identity, stored.Attributes)
+		if err := authz.Authorize(ctx, presented, resource, action); err != nil {
+			return err
+		}
 	}
 	return authz.Authorize(ctx, stored, resource, action)
 }
@@ -299,10 +305,29 @@ func (a *storedUserAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.
 	return a.server.authorizeTokenAndStoredUser(ctx, a.node, identity, resource, action)
 }
 
-// mcpRoleAssignmentAuthorizer resolves the MCP roles:assign authorizer: the
-// node authorizer with the stored-user re-check, or nil while the node
+// storedUserDenyAuthorizer returns an authorizer that denies exactly the
+// callers policy denies, and allows every other one. The caller reaches policy
+// as it reaches the node's own policies: with the stored-user re-check and the
+// token attributes. A policy go-qrdb does not accept is an error.
+func (s *Server) storedUserDenyAuthorizer(policy *qrdbsdk.ABACPolicy) (qrdbsdk.Authorizer, error) {
+	decorated, err := abac.Decorate(allowUndenied{}, abac.WithPolicies([]*qrdbsdk.ABACPolicy{policy}))
+	if err != nil {
+		return nil, &GRPCAuthzError{Op: "compile deny rule", Cause: err}
+	}
+	return &storedUserAuthorizer{server: s, node: &tokenAttributesAuthorizer{inner: decorated}}, nil
+}
+
+// allowUndenied allows every call. storedUserDenyAuthorizer puts one deny rule
+// in front of it, so that only the rule can refuse.
+type allowUndenied struct{}
+
+func (allowUndenied) Authorize(context.Context, *qrdbsdk.Identity, string, string) error { return nil }
+
+// storedUserNodeAuthorizer resolves the authorizer the MCP handlers and the
+// unified server's request-field check decide their further permissions with:
+// the node authorizer with the stored-user re-check, or nil while the node
 // authorizer is not yet captured.
-func (s *Server) mcpRoleAssignmentAuthorizer() qrdbsdk.Authorizer {
+func (s *Server) storedUserNodeAuthorizer() qrdbsdk.Authorizer {
 	authz := s.capturedNodeAuthorizer()
 	if authz == nil {
 		return nil

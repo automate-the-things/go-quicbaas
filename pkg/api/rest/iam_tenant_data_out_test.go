@@ -24,6 +24,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -261,6 +262,129 @@ func TestRequestDataExport_UnboundServiceTokenIsNotAUser(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
 	assert.Empty(t, gdprExports(t, exports), "a service token leaves no export request")
 	assert.Empty(t, audit.actorsOf("data_export.requested"), "no user is recorded as the service's requester")
+}
+
+// exportReads are the two routes that read a stored export.
+func exportReads(h *IAMHandler) map[string]http.HandlerFunc {
+	return map[string]http.HandlerFunc{"status": h.GetExportStatus, "download": h.DownloadExport}
+}
+
+// completedExport stores a completed export of gdprUser and returns its ID.
+func completedExport(t *testing.T, exports *iam.MemoryDataExportStorage) string {
+	t.Helper()
+	ctx := context.Background()
+	rec, err := exports.CreateExportRequest(ctx, iam.CreateDataExportOptions{
+		TenantID: gdprTenant, UserID: 71, RequestedBy: 71, Format: iam.DataExportFormatJSON,
+	})
+	require.NoError(t, err)
+	rec.Status = iam.DataExportStatusCompleted
+	require.NoError(t, exports.UpdateExportRequest(ctx, rec))
+	return rec.ID
+}
+
+// withExportID names exportID in req's URL.
+func withExportID(req *http.Request, exportID string) *http.Request {
+	chi.RouteContext(req.Context()).URLParams.Add("export_id", exportID)
+	return req
+}
+
+// assertNoExport fails t when w carries any part of gdprUser's export.
+func assertNoExport(t *testing.T, w *httptest.ResponseRecorder, exportID string) {
+	t.Helper()
+	assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+	assert.NotContains(t, w.Body.String(), "gdpr@example.com")
+	assert.NotContains(t, w.Body.String(), exportID)
+	assert.Empty(t, w.Header().Get("Content-Disposition"))
+}
+
+// The route's users:read is all the verified owner needs: no further
+// decision is asked, so a denying authorizer does not matter (#341).
+func TestExportReads_OwnerReadsOwnExport(t *testing.T) {
+	handler, exports, cleanup := setupGDPRDownloadHandler(t)
+	defer cleanup()
+	authz := &scopeAuthorizerStub{err: &ForbiddenError{Reason: "tenants:read denied"}}
+	handler.server.SetBarrierScopeAuthorizer(authz)
+	exportID := completedExport(t, exports)
+
+	for name, read := range exportReads(handler) {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/x", nil)
+			ctx := qrdbsdk.WithIdentity(req.Context(), &qrdbsdk.Identity{Subject: "owner", TenantID: gdprTenant})
+			ctx = auth.SubjectIntoContext(ctx, interfaces.Subject{
+				ID: "owner", Authenticated: true, UserID: 71, IDKind: interfaces.SubjectIDUserID,
+			})
+			w := httptest.NewRecorder()
+			read(w, withChiParams(req.WithContext(ctx), map[string]string{
+				"tenant_id": gdprTenant, "user_id": gdprUser, "export_id": exportID,
+			}))
+			assert.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+			assert.Empty(t, authz.made(), "the owner is asked for no tenant grant")
+		})
+	}
+}
+
+// A caller holding only users:read is refused another account's export and
+// receives no byte of it.
+func TestExportReads_UsersReadOnlyCallerIsRefused(t *testing.T) {
+	handler, exports, cleanup := setupGDPRDownloadHandler(t)
+	defer cleanup()
+	exportID := completedExport(t, exports)
+
+	for name, read := range exportReads(handler) {
+		t.Run(name, func(t *testing.T) {
+			authz := &scopeAuthorizerStub{err: &ForbiddenError{Reason: "tenants:read denied"}}
+			handler.server.SetBarrierScopeAuthorizer(authz)
+			w := httptest.NewRecorder()
+			read(w, withExportID(tenantAdminDataOutRequest(gdprTenant, gdprUser, nil), exportID))
+			assertNoExport(t, w, exportID)
+			assertDecided(t, authz, gdprTenant, "tenants", "read")
+		})
+	}
+}
+
+func TestExportReads_TenantAdminReadsAnotherAccount(t *testing.T) {
+	handler, exports, cleanup := setupGDPRDownloadHandler(t)
+	defer cleanup()
+	exportID := completedExport(t, exports)
+
+	for name, read := range exportReads(handler) {
+		t.Run(name, func(t *testing.T) {
+			authz := &scopeAuthorizerStub{}
+			handler.server.SetBarrierScopeAuthorizer(authz)
+			w := httptest.NewRecorder()
+			read(w, withExportID(tenantAdminDataOutRequest(gdprTenant, gdprUser, nil), exportID))
+			assert.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+			assertDecided(t, authz, gdprTenant, "tenants", "read")
+		})
+	}
+}
+
+// A service token names no account, even when its subject equals the export
+// owner's username: it takes no owner exemption.
+func TestExportReads_UnboundServiceTokenIsNotTheOwner(t *testing.T) {
+	handler, exports, cleanup := setupGDPRDownloadHandler(t)
+	defer cleanup()
+	handler.server.service = &usernameCallerService{
+		gdprDownloadService: handler.server.service.(*gdprDownloadService),
+		accounts:            map[string]uint64{"svc-export": 71},
+	}
+	exportID := completedExport(t, exports)
+
+	for name, read := range exportReads(handler) {
+		t.Run(name, func(t *testing.T) {
+			authz := &scopeAuthorizerStub{err: &ForbiddenError{Reason: "tenants:read denied"}}
+			handler.server.SetBarrierScopeAuthorizer(authz)
+			req := httptest.NewRequest(http.MethodGet, "/x", nil)
+			identity := auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "svc-export", TenantID: gdprTenant}, 0)
+			ctx := auth.ContextWithIdentitySubject(qrdbsdk.WithIdentity(req.Context(), identity))
+			w := httptest.NewRecorder()
+			read(w, withChiParams(req.WithContext(ctx), map[string]string{
+				"tenant_id": gdprTenant, "user_id": gdprUser, "export_id": exportID,
+			}))
+			assertNoExport(t, w, exportID)
+			assertDecided(t, authz, gdprTenant, "tenants", "read")
+		})
+	}
 }
 
 func TestRequestDataExport_SystemCallerInAnotherTenantIsRefused(t *testing.T) {

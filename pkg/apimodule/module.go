@@ -334,8 +334,10 @@ type RequestFieldAuthorizer func() qrdbsdk.Authorizer
 // WithRequestFieldAuthorizer wires the authorizer the unified server decides
 // request-field permissions with (federation_linking:manage on a provider
 // create or update that sets allow_linking, roles:assign on a CreateUser
-// naming roles). Without it, a request whose fields demand a permission is
-// refused. It also decides the caller grants the federation handlers
+// naming roles, tenants:delete on every UnlinkAccount, tenants:read on every
+// GetExportStatus). It must refuse a grant the caller's stored user no longer
+// holds, even when the token still carries it. Without it, a request whose
+// fields demand a permission is refused. It also decides the caller grants the federation handlers
 // require (roles:assign for settings that bind accounts).
 func WithRequestFieldAuthorizer(resolve RequestFieldAuthorizer) Option {
 	return func(m *Module) { m.resolveFieldAuthz = resolve }

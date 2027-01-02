@@ -21,6 +21,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -338,6 +339,8 @@ type platformBearerTestClaims struct {
 	x5tS256  string
 	expires  time.Time
 	issued   time.Time
+	// login holds further claims by name, such as auth_method.
+	login map[string]any
 }
 
 func newPlatformBearerTestIssuer(t *testing.T, kid string) *platformBearerTestIssuer {
@@ -378,6 +381,7 @@ func (i *platformBearerTestIssuer) sign(t *testing.T, claims platformBearerTestC
 	if claims.x5tS256 != "" {
 		values["cnf"] = map[string]any{"x5t#S256": claims.x5tS256}
 	}
+	maps.Copy(values, claims.login)
 	token := jwt.NewWithClaims(jwt.SigningMethodES256, values)
 	token.Header["kid"] = i.kid
 	token.Header["typ"] = "at+jwt"

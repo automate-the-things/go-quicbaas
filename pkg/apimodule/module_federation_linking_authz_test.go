@@ -49,6 +49,11 @@ func (s *linkingFederationServer) UpdateProvider(context.Context, *iampb.UpdateP
 	return &iampb.ExternalProvider{Id: "p1"}, nil
 }
 
+func (s *linkingFederationServer) UnlinkAccount(context.Context, *iampb.UnlinkAccountRequest) (*iampb.UnlinkAccountResponse, error) {
+	s.calls.Add(1)
+	return &iampb.UnlinkAccountResponse{Success: true}, nil
+}
+
 // fieldAuthorizer grants only the permissions in allow and records each one
 // it is asked for.
 type fieldAuthorizer struct {
@@ -128,6 +133,34 @@ func TestUnifiedFederation_AllowLinkingRequiresFederationLinkingManage(t *testin
 			authz.mu.Lock()
 			defer authz.mu.Unlock()
 			assert.Equal(t, tt.wantAsked, authz.asked)
+		})
+	}
+}
+
+// TestUnifiedFederation_UnlinkAlwaysAsksTenantsDelete pins the second check of
+// UnlinkAccount on the unified server: past the method's users:update, every
+// call is asked tenants:delete, and a refused one never reaches the handler.
+func TestUnifiedFederation_UnlinkAlwaysAsksTenantsDelete(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		allow     map[string]bool
+		wantCode  codes.Code
+		wantCalls int32
+	}{
+		{"without tenants:delete", map[string]bool{"users:update": true}, codes.PermissionDenied, 0},
+		{"with tenants:delete", map[string]bool{"tenants:delete": true}, codes.OK, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			authz := &fieldAuthorizer{allow: tt.allow}
+			client, srv := linkingModule(t, authz, true)
+			_, err := client.UnlinkAccount(context.Background(), &iampb.UnlinkAccountRequest{
+				TenantId: "tenant-a", UserId: "42", ProviderId: "p1",
+			})
+			assert.Equal(t, tt.wantCode, status.Code(err), "err: %v", err)
+			assert.Equal(t, tt.wantCalls, srv.calls.Load())
+			authz.mu.Lock()
+			defer authz.mu.Unlock()
+			assert.Equal(t, []string{"tenants:delete"}, authz.asked)
 		})
 	}
 }

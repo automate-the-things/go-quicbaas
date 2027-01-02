@@ -42,7 +42,7 @@ var iamRESTParityGrants = map[string]methodPermission{
 	// DELETE .../apps/{client_id}
 	"/quicbaas.iam.v1.IAMService/DeleteApp": {"tenants", "delete"},
 	// POST .../apps/{client_id}/rotate-secret
-	"/quicbaas.iam.v1.IAMService/RotateAppSecret": {"tenants", "create"},
+	"/quicbaas.iam.v1.IAMService/RotateAppSecret": {"tenants", "update"},
 	// POST .../policies/
 	"/quicbaas.iam.v1.IAMService/CreatePolicy": {"tenants", "create"},
 	// GET .../policies/{policy_name}
@@ -83,8 +83,9 @@ var iamRESTParityGrants = map[string]methodPermission{
 	// no further check (TestIAMGRPCErasureVerbsStayUnmapped).
 	// POST .../users/{user_id}/gdpr/deletion
 	"/quicbaas.iam.v1.IAMService/RequestDeletion": {"users", "delete"},
-	// GET .../users/{user_id}/gdpr/export/{export_id}
-	"/quicbaas.iam.v1.IAMService/GetExportStatus": {"tenants", "read"},
+	// GET .../users/{user_id}/gdpr/export/{export_id}; every request is also
+	// asked tenants:read (TestGetExportStatusGRPC_NeedsBothGrants).
+	"/quicbaas.iam.v1.IAMService/GetExportStatus": {"users", "read"},
 	// DELETE .../users/{user_id}/gdpr/deletion/{deletion_id}
 	"/quicbaas.iam.v1.IAMService/CancelDeletion": {"users", "delete"},
 	// GET .../users/{user_id}/gdpr/deletion/{deletion_id}
@@ -99,8 +100,17 @@ func TestIAMRESTParityGRPCResourceAndAction(t *testing.T) {
 	requireGRPCGrants(t, iamRESTParityGrants)
 }
 
+// TestIAMRESTParityGRPCAuthorization drives the verbs one grant admits.
+// GetExportStatus takes two on every request, so
+// TestGetExportStatusGRPC_NeedsBothGrants drives it instead.
 func TestIAMRESTParityGRPCAuthorization(t *testing.T) {
-	requireGRPCGrantEnforced(t, iamRESTParityGrants)
+	oneGrant := make(map[string]methodPermission, len(iamRESTParityGrants))
+	for method, grant := range iamRESTParityGrants {
+		if method != "/quicbaas.iam.v1.IAMService/GetExportStatus" {
+			oneGrant[method] = grant
+		}
+	}
+	requireGRPCGrantEnforced(t, oneGrant)
 }
 
 // TestIAMGRPCErasureVerbsStayUnmapped pins GenerateExport, ProcessDeletion
@@ -117,6 +127,38 @@ func TestIAMGRPCErasureVerbsStayUnmapped(t *testing.T) {
 		_, mapped := grpcMethodPermissions[method]
 		assert.False(t, mapped, "%s must carry no grant", method)
 		assert.False(t, publicGRPCMethods[method], "%s must not be public", method)
+	}
+}
+
+// TestGetExportStatusGRPC_NeedsBothGrants pins that reading an export's status
+// takes users:read, its REST route's grant, and tenants:read on every request:
+// either one alone is refused before the handler runs.
+func TestGetExportStatusGRPC_NeedsBothGrants(t *testing.T) {
+	const method = "/quicbaas.iam.v1.IAMService/GetExportStatus"
+	for name, tc := range map[string]struct {
+		granted map[string]bool
+		asked   []string
+		admit   bool
+	}{
+		"tenants:read alone": {map[string]bool{"tenants:read": true}, []string{"users:read"}, false},
+		"users:read alone":   {map[string]bool{"users:read": true}, []string{"users:read", "tenants:read"}, false},
+		"both":               {map[string]bool{"users:read": true, "tenants:read": true}, []string{"users:read", "tenants:read"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			authz := &grantSetAuthorizer{token: "tok", subject: "u1", tenantID: "t1", granted: tc.granted}
+			called := false
+			handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
+			_, err := UnaryAuthorizationInterceptor(authz, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("tok"),
+				&iampb.GetExportStatusRequest{ExportId: "e1"}, &grpc.UnaryServerInfo{FullMethod: method}, handler)
+			assert.Equal(t, tc.asked, authz.asked)
+			assert.Equal(t, tc.admit, called)
+			if tc.admit {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		})
 	}
 }
 

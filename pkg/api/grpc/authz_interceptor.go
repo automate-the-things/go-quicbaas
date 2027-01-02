@@ -353,6 +353,18 @@ var grpcArgumentPermissions = map[string]func(req interface{}) ([]string, error)
 		}
 		return methodPermissionStrings(providerRequestPermissions(r.GetAutoProvision(), r.GetAllowLinking(), r.GetDefaultRoles())), nil
 	},
+	// Removing a federated sign-in from an account named by the caller also
+	// takes tenants:delete, whatever the request, as the MCP handler asks:
+	// gRPC has no exemption for the account's owner.
+	iampb.FederationService_UnlinkAccount_FullMethodName: func(interface{}) ([]string, error) {
+		return []string{"tenants:delete"}, nil
+	},
+	// Reading an export's status also takes tenants:read, whatever the
+	// request, as the REST handler asks for another user's export: gRPC has
+	// no exemption for the account's owner.
+	iampb.IAMService_GetExportStatus_FullMethodName: func(interface{}) ([]string, error) {
+		return []string{"tenants:read"}, nil
+	},
 }
 
 // methodPermissionStrings renders each permission as "resource:action".

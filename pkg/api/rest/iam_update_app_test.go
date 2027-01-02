@@ -22,10 +22,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/rbactest"
@@ -101,6 +105,114 @@ func TestUpdateApp_StoredFieldReachesApp(t *testing.T) {
 			tt.check(t, app)
 		})
 	}
+}
+
+// denyOne denies the one permission it names, as a policy does, and allows
+// every other.
+type denyOne string
+
+func (d denyOne) Authorize(_ context.Context, _ *qrdbsdk.Identity, resource, action string) error {
+	if resource+":"+action == string(d) {
+		return &qrdbsdk.ABACPolicyDeniedError{}
+	}
+	return nil
+}
+
+// TestUpdateApp_RoutePermissionIsAskedAgain proves the decision on the
+// submitted scopes asks for the permission of the registered route too: a
+// policy that denies it refuses the update, one on another permission does not.
+func TestUpdateApp_RoutePermissionIsAskedAgain(t *testing.T) {
+	perm, ok := frozenRoutePermissions["PUT /api/v1/tenants/{tenant_id}/apps/{client_id}"]
+	require.True(t, ok)
+	for denied, want := range map[denyOne]int{
+		denyOne(perm.resource + ":" + perm.action): http.StatusForbidden,
+		"tenants:delete": http.StatusOK,
+	} {
+		t.Run(string(denied), func(t *testing.T) {
+			handler, cleanup := setupAppHandler(t)
+			defer cleanup()
+			clientID := registerUpdateTarget(t, handler)
+			mgr := handler.server.service.(*appMockService).manager
+			iam.WithGrantorAuthorizer(func() qrdbsdk.Authorizer { return denied })(mgr)
+
+			req := appRequest(t, http.MethodPut, map[string]interface{}{"scopes": []string{"kv:read"}},
+				map[string]string{"tenant_id": appsTenant, "client_id": clientID})
+			ctx := rbactest.CallerContext(req.Context(), "alice", appsTenant, appsKVReaderRole)
+			w := httptest.NewRecorder()
+			handler.UpdateApp(w, req.WithContext(withRoutePermission(ctx, perm.resource, perm.action)))
+			require.Equal(t, want, w.Code, "body: %s", w.Body.String())
+
+			app, err := mgr.GetAppInTenant(context.Background(), appsTenant, clientID)
+			require.NoError(t, err)
+			assert.Equal(t, want == http.StatusOK, len(app.Scopes) == 1, "scopes %v", app.Scopes)
+		})
+	}
+}
+
+// TestUpdateApp_WithoutRoutePermissionIsRefused proves an update that carries
+// no route permission is refused and leaves the app unchanged, for a caller
+// whose update is accepted with one.
+func TestUpdateApp_WithoutRoutePermissionIsRefused(t *testing.T) {
+	handler, cleanup := setupAppHandler(t)
+	defer cleanup()
+	clientID := registerUpdateTarget(t, handler)
+	mgr := handler.server.service.(*appMockService).manager
+	before, err := mgr.GetAppInTenant(context.Background(), appsTenant, clientID)
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodPut, "/x", strings.NewReader(`{"name":"Renamed","scopes":["kv:read"]}`))
+	req = withChiParams(req, map[string]string{"tenant_id": appsTenant, "client_id": clientID})
+	req = req.WithContext(rbactest.CallerContext(req.Context(), "alice", appsTenant, appsKVReaderRole))
+	w := httptest.NewRecorder()
+	handler.UpdateApp(w, req)
+	require.Equal(t, http.StatusInternalServerError, w.Code, "body: %s", w.Body.String())
+	assert.Contains(t, w.Body.String(), "route permission not available")
+
+	after, err := mgr.GetAppInTenant(context.Background(), appsTenant, clientID)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
+// permissionRecorder allows every decision and records what it was asked for.
+type permissionRecorder struct{ asked []string }
+
+func (p *permissionRecorder) Authorize(_ context.Context, _ *qrdbsdk.Identity, resource, action string) error {
+	p.asked = append(p.asked, resource+":"+action)
+	return nil
+}
+
+// TestUpdateApp_RealRouteCarriesItsPermission mounts the update route of the
+// production table as the unified server does and proves the app manager asks
+// for the permission that route is registered with, tenants:create.
+func TestUpdateApp_RealRouteCarriesItsPermission(t *testing.T) {
+	handler, cleanup := setupAppHandler(t)
+	defer cleanup()
+	clientID := registerUpdateTarget(t, handler)
+	mgr := handler.server.service.(*appMockService).manager
+	recorder := &permissionRecorder{}
+	iam.WithGrantorAuthorizer(func() qrdbsdk.Authorizer { return recorder })(mgr)
+
+	router := chi.NewRouter()
+	mounted := 0
+	for _, spec := range Routes() {
+		if spec.Method == http.MethodPut && spec.Pattern == "/api/v1/tenants/{tenant_id}/apps/{client_id}" {
+			router.Method(spec.Method, spec.Pattern, handler.server.BindRoute(spec))
+			mounted++
+		}
+	}
+	require.Equal(t, 1, mounted, "the update route in the production table")
+
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/"+appsTenant+"/apps/"+clientID,
+		strings.NewReader(`{"scopes":["kv:read"]}`))
+	req = req.WithContext(rbactest.CallerContext(req.Context(), "alice", appsTenant, appsKVReaderRole))
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	assert.Contains(t, recorder.asked, "tenants:create")
+
+	app, err := mgr.GetAppInTenant(context.Background(), appsTenant, clientID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"kv:read"}, app.Scopes)
 }
 
 // TestUpdateApp_UnstoredFieldIsRefused proves a field the app cannot store is
@@ -282,5 +394,42 @@ func TestUpdateApp_UngrantableScopeRefusalNamesTheScope(t *testing.T) {
 		"scopes": []string{"kv:read", "kv:write"},
 	}, appsKVReaderRole)
 	require.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
-	assert.Contains(t, w.Body.String(), "application update grants a scope the caller does not hold: kv:write")
+	assert.Contains(t, w.Body.String(), "the application would hold a scope the caller does not hold: kv:write")
+}
+
+// TestRotateAppSecret_NeedsTheAppScopes proves a caller cannot obtain the
+// secret of an application holding a permission it lacks: the rotation answers
+// 403 without a secret and the old secret stays valid.
+func TestRotateAppSecret_NeedsTheAppScopes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		appScope string
+		want     int
+	}{
+		"scope the caller lacks": {"kv:write", http.StatusForbidden},
+		"scope the caller holds": {"kv:read", http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler, cleanup := setupAppHandler(t)
+			t.Cleanup(cleanup)
+			clientID := registerUpdateTarget(t, handler)
+			mgr := handler.server.service.(*appMockService).manager
+			_, err := mgr.GrantScopes(context.Background(), appsTenant, clientID, []string{tc.appScope})
+			require.NoError(t, err)
+
+			req := appRequest(t, http.MethodPost, nil, map[string]string{"tenant_id": appsTenant, "client_id": clientID})
+			req = req.WithContext(rbactest.CallerContext(req.Context(), "alice", appsTenant, appsKVReaderRole))
+			w := httptest.NewRecorder()
+			handler.RotateSecret(w, req)
+			require.Equal(t, tc.want, w.Code, "body: %s", w.Body.String())
+
+			var body map[string]interface{}
+			require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
+			if tc.want != http.StatusOK {
+				assert.NotContains(t, body, "client_secret")
+				return
+			}
+			_, err = mgr.ValidateClient(context.Background(), clientID, body["client_secret"].(string))
+			assert.NoError(t, err, "the returned secret must be valid")
+		})
+	}
 }

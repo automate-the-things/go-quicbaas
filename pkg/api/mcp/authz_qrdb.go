@@ -879,14 +879,17 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_iam_app_register": toolPerm(qrdbsdk.PermissionTenantsCreate),
 	"quicbaas_iam_app_get":      {"tenants", "read"},
 	"quicbaas_iam_app_list":     {"tenants", "list"},
-	"quicbaas_iam_app_update":   toolPerm(qrdbsdk.PermissionTenantsCreate),
-	// Update and secret rotation both change how a client logs in: an update
-	// can replace the certificates it presents, a rotation its secret. Their
-	// REST routes (PUT .../apps/{client_id}, POST .../rotate-secret) and gRPC
-	// twins (UpdateApp, RotateAppSecret) take tenants:create, the stricter
-	// grant (#2865), and so do these tools: in the built-in roles it takes
-	// effect only for the system tenant's Admin.
-	"quicbaas_iam_app_rotate_secret": toolPerm(qrdbsdk.PermissionTenantsCreate),
+	// Update and secret rotation both change how a client logs in, and each
+	// tool takes the permission of its REST route and gRPC twin (#2865).
+	// An update (PUT .../apps/{client_id}, UpdateApp) can replace the
+	// certificates a client logs in with, so it takes tenants:create, the
+	// stricter grant: in the built-in roles it takes effect only for the
+	// system tenant's Admin. A rotation (POST .../rotate-secret,
+	// RotateAppSecret) takes tenants:update, and the app manager then also
+	// requires that the caller may grant every permission scope the client
+	// holds.
+	"quicbaas_iam_app_update":        toolPerm(qrdbsdk.PermissionTenantsCreate),
+	"quicbaas_iam_app_rotate_secret": {"tenants", "update"},
 	"quicbaas_iam_app_delete":        {"tenants", "delete"},
 
 	// Federation provider and account-link, gdpr and policy tools. By owner
@@ -896,7 +899,9 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// generation tools stay dead (authz_qrdb_unmapped.go). The gdpr
 	// export-status, deletion-cancel and deletion-status tools take a record
 	// ID and no tenant, and the GDPR manager finds only records of the
-	// caller's tenant. The provider create and
+	// caller's tenant. The export-status handler also asks tenants:read on
+	// every call, which the REST handler asks for another user's export: MCP
+	// has no exemption for the account's owner. The provider create and
 	// update tools stay dead as well: they accept provider settings the REST
 	// route never sets (#2863).
 	"quicbaas_iam_federation_getprovider":    {"tenants", "read"},
@@ -910,7 +915,7 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_iam_gdpr_consent_get":          {"users", "read"},
 	"quicbaas_iam_gdpr_consent_list":         {"users", "read"},
 	"quicbaas_iam_gdpr_deletion_request":     {"users", "delete"},
-	"quicbaas_iam_gdpr_export_status":        {"tenants", "read"},
+	"quicbaas_iam_gdpr_export_status":        {"users", "read"},
 	"quicbaas_iam_gdpr_deletion_cancel":      {"users", "delete"},
 	"quicbaas_iam_gdpr_deletion_status":      {"users", "read"},
 	"quicbaas_iam_policy_create":             toolPerm(qrdbsdk.PermissionTenantsCreate),

@@ -172,13 +172,13 @@ func TestGDPRExportLifecycle(t *testing.T) {
 
 	// Status -> 200
 	w = httptest.NewRecorder()
-	handler.GetExportStatus(w, gdprRequest(t, http.MethodGet, nil, statusParams))
+	handler.GetExportStatus(w, asAccountOwner(gdprRequest(t, http.MethodGet, nil, statusParams)))
 	require.Equal(t, http.StatusOK, w.Code)
 
 	// Wrong export ID -> 404 from manager error path / not found mapping.
 	w = httptest.NewRecorder()
-	handler.GetExportStatus(w, gdprRequest(t, http.MethodGet, nil,
-		map[string]string{"tenant_id": gdprTenant, "user_id": gdprUser, "export_id": "does-not-exist"}))
+	handler.GetExportStatus(w, asAccountOwner(gdprRequest(t, http.MethodGet, nil,
+		map[string]string{"tenant_id": gdprTenant, "user_id": gdprUser, "export_id": "does-not-exist"})))
 	assert.NotEqual(t, http.StatusOK, w.Code)
 }
 

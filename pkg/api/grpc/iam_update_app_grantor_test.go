@@ -22,6 +22,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -36,7 +38,8 @@ func newGrantorTestServer(t *testing.T) (*IAMServer, *iam.AppManager, string) {
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 	require.NoError(t, err)
 	appManager := iam.NewAppManager(iam.NewMemoryStorage(), nil,
-		iam.WithGrantorPermissions(rbactest.New(map[string][]string{"kv-reader": {"kv:read"}})))
+		iam.WithGrantorPermissions(rbactest.New(map[string][]string{"kv-reader": {"kv:read"}})),
+		iam.WithGrantorAuthorizer(rbactest.AllowAuthorizer))
 	srv := NewIAMServer(NewIAMServiceAdapter(nil, nil, nil, appManager, nil, nil), log)
 	app, err := srv.RegisterApp(callerContext("t1"), &iampb.RegisterAppRequest{
 		TenantId: "t1", Name: "MyApp", RedirectUris: []string{"https://app.example/callback"},
@@ -59,6 +62,42 @@ func TestIAMServer_UpdateApp_GrantableScopesLand(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Renamed", app.Name)
 	assert.Equal(t, []string{"kv:read", "openid"}, app.Scopes)
+}
+
+// denyOne denies the one permission it names, as a policy does, and allows
+// every other.
+type denyOne string
+
+func (d denyOne) Authorize(_ context.Context, _ *qrdbsdk.Identity, resource, action string) error {
+	if resource+":"+action == string(d) {
+		return &qrdbsdk.ABACPolicyDeniedError{}
+	}
+	return nil
+}
+
+// TestIAMServer_UpdateApp_MethodPermissionIsAskedAgain proves the decision on
+// the submitted scopes asks for the method's permission too: a policy that
+// denies it refuses the update, one on another permission does not.
+func TestIAMServer_UpdateApp_MethodPermissionIsAskedAgain(t *testing.T) {
+	t.Parallel()
+	for denied, want := range map[denyOne]codes.Code{
+		"tenants:create": codes.PermissionDenied,
+		"tenants:delete": codes.OK,
+	} {
+		t.Run(string(denied), func(t *testing.T) {
+			t.Parallel()
+			srv, appManager, clientID := newGrantorTestServer(t)
+			iam.WithGrantorAuthorizer(func() qrdbsdk.Authorizer { return denied })(appManager)
+
+			ctx := rbactest.CallerContext(callerContext("t1"), "alice", "t1", "kv-reader")
+			_, err := srv.UpdateApp(ctx, &iampb.UpdateAppRequest{TenantId: "t1", ClientId: clientID, Scopes: []string{"kv:read"}})
+			assert.Equal(t, want, status.Code(err), "got %v", err)
+
+			app, err := appManager.GetAppInTenant(context.Background(), "t1", clientID)
+			require.NoError(t, err)
+			assert.Equal(t, want == codes.OK, len(app.Scopes) == 1, "scopes %v", app.Scopes)
+		})
+	}
 }
 
 func TestIAMServer_UpdateApp_UngrantableScopeIsPermissionDenied(t *testing.T) {

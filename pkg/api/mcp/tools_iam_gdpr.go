@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -567,9 +568,21 @@ func (r *ToolRegistry) executeIAMGDPRExportRequest(ctx context.Context, args map
 	return marshalResult(exportReq)
 }
 
+// executeIAMGDPRExportStatus reads one export of the caller's tenant. The tool
+// takes users:read; the handler also asks tenants:read on every call, before
+// anything is looked up, because the export may be another user's and MCP has
+// no exemption for the account's owner.
 func (r *ToolRegistry) executeIAMGDPRExportStatus(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	gdprMgr, err := r.getGDPRManager(ctx)
 	if err != nil {
+		return nil, err
+	}
+
+	tenantID, err := tenantctx.FromContext(ctx, "mcp.iam.export.status")
+	if err != nil {
+		return nil, err
+	}
+	if err := r.authorizeUserWrite(ctx, tenantID, "tenants", "read"); err != nil {
 		return nil, err
 	}
 

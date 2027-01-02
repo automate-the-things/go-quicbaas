@@ -20,9 +20,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/rbactest"
 )
 
 // =============================================================================
@@ -85,6 +88,46 @@ func registerHappyApp(t *testing.T, w *iamServiceWrapper, tenantID, name string)
 	require.NotEmpty(t, resp.ClientSecret)
 	require.NotNil(t, resp.App)
 	return resp.App.ClientID
+}
+
+// denyOne denies the one permission it names, as a policy does, and allows
+// every other.
+type denyOne string
+
+func (d denyOne) Authorize(_ context.Context, _ *qrdbsdk.Identity, resource, action string) error {
+	if resource+":"+action == string(d) {
+		return &qrdbsdk.ABACPolicyDeniedError{}
+	}
+	return nil
+}
+
+// TestIAMServiceWrapper_UpdateApp_ToolPermissionIsAskedAgain proves the
+// decision on the submitted scopes asks for the permission of the MCP tool
+// too: a policy that denies it refuses the update, one on another permission
+// does not.
+func TestIAMServiceWrapper_UpdateApp_ToolPermissionIsAskedAgain(t *testing.T) {
+	for denied, refused := range map[denyOne]bool{"tenants:create": true, "tenants:update": false, "tenants:delete": false} {
+		t.Run(string(denied), func(t *testing.T) {
+			am := iam.NewAppManager(iam.NewMemoryStorage(), nil,
+				iam.WithGrantorPermissions(rbactest.New(map[string][]string{"kv-reader": {"kv:read"}})),
+				iam.WithGrantorAuthorizer(func() qrdbsdk.Authorizer { return denied }))
+			w := &iamServiceWrapper{provider: &mockIAMServiceProvider{appMgr: am}}
+			clientID := registerHappyApp(t, w, "tenant-apps", "billing-service")
+
+			ctx := rbactest.CallerContext(tenantctx.WithTenant(context.Background(), "tenant-apps"), "alice", "tenant-apps", "kv-reader")
+			scopes := []string{"kv:read"}
+			_, err := w.UpdateApp(ctx, &UpdateAppRequest{ClientID: clientID, Scopes: &scopes})
+			app, getErr := am.GetAppInTenant(context.Background(), "tenant-apps", clientID)
+			require.NoError(t, getErr)
+			if refused {
+				require.ErrorIs(t, err, iam.ErrRoutePermissionDenied)
+				assert.Empty(t, app.Scopes)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, scopes, app.Scopes)
+		})
+	}
 }
 
 func TestIAMServiceWrapper_AppLifecycle_HappyPath(t *testing.T) {

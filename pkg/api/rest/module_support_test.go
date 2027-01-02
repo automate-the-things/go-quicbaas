@@ -99,6 +99,7 @@ type fakeModuleTokenAuthorizer struct {
 	subject   string
 	userID    uint64
 	tenant    string
+	login     map[string]string
 	// err, when set, is returned by Validate instead of checking the token.
 	err error
 }
@@ -113,6 +114,8 @@ func (f *fakeModuleTokenAuthorizer) authenticate(token string) (*platformtoken.A
 		UserID:   f.userID,
 		TenantID: f.tenant,
 		Scopes:   f.granted,
+
+		AuthAttributes: f.login,
 	}, nil
 }
 
@@ -322,6 +325,51 @@ func TestServer_AuthenticateHTTP_UserToken(t *testing.T) {
 	}
 	if len(identity.ScopePermissions) != 0 {
 		t.Errorf("ScopePermissions = %v, want empty for a scopeless user token", identity.ScopePermissions)
+	}
+}
+
+// A policy on a missing user attribute reads no attribute map as a present one,
+// so the identity of every bearer carries a map that is never empty.
+func TestServer_AuthenticateHTTP_AttributesNeverEmpty(t *testing.T) {
+	srv := newModuleSupportServer(t)
+	for name, userID := range map[string]uint64{"service token": 0, "user token": 42} {
+		t.Run(name, func(t *testing.T) {
+			srv.moduleAuthorizer = &fakeModuleTokenAuthorizer{
+				wantToken: "token", subject: "caller", userID: userID, tenant: "tenant-a",
+			}
+			req := httptest.NewRequest("POST", "/api/v1/tenants/tenant-a/apps/app/rotate-secret", nil)
+			req.Header.Set("Authorization", "Bearer token")
+			identity, err := srv.AuthenticateHTTP(req)
+			if err != nil {
+				t.Fatalf("AuthenticateHTTP() error = %v", err)
+			}
+			if len(identity.Attributes) == 0 || !auth.IsTokenSubject(identity) {
+				t.Fatalf("identity = %+v, want a marked token with attributes", identity)
+			}
+		})
+	}
+}
+
+// Policies select on the verified login claims, so the identity carries them
+// beside the account mark.
+func TestServer_AuthenticateHTTP_CarriesLoginClaims(t *testing.T) {
+	srv := newModuleSupportServer(t)
+	srv.moduleAuthorizer = &fakeModuleTokenAuthorizer{
+		wantToken: "user-token", subject: "alice", userID: 42, tenant: "tenant-a",
+		login: map[string]string{"auth_method": "piv", "attest_level": "hardware"},
+	}
+	req := httptest.NewRequest("GET", "/api/v1/kms/keys", nil)
+	req.Header.Set("Authorization", "Bearer user-token")
+
+	identity, err := srv.AuthenticateHTTP(req)
+	if err != nil {
+		t.Fatalf("AuthenticateHTTP() error = %v", err)
+	}
+	if identity.Metadata["auth_method"] != "piv" || identity.Metadata["attest_level"] != "hardware" {
+		t.Errorf("Metadata = %v, want the token's login claims", identity.Metadata)
+	}
+	if uid := auth.SubjectFromIdentity(identity).UserID; uid != 42 {
+		t.Errorf("UserID = %d, want 42", uid)
 	}
 }
 

@@ -50,19 +50,20 @@ func WithRBACAuthorizer(rbac GRPCRBACAuthorizer) AuthzInterceptorOption {
 // its verified scp as ScopePermissions, as the REST and platform-bearer paths
 // build it, and nothing the caller supplies outside the token. Like REST's, the
 // identity carries the token's verified uid mark, so the server's authorizer
-// can load the user record's attributes for go-qrdb's ABAC policies. A nil
+// can load the user record's attributes for go-qrdb's ABAC policies, and the
+// token's login claims, which those policies select on by claim name. A nil
 // AuthorizedContext projects to an empty, unmarked identity, which go-qrdb
 // denies.
 func authorizedContextToQRDBIdentity(authzCtx *platformtoken.AuthorizedContext) *qrdbsdk.Identity {
 	if authzCtx == nil {
 		return &qrdbsdk.Identity{}
 	}
-	return auth.MarkTokenSubject(&qrdbsdk.Identity{
+	return auth.MarkTokenIdentity(&qrdbsdk.Identity{
 		Subject:          authzCtx.Subject,
 		TenantID:         authzCtx.TenantID,
 		Roles:            authzCtx.Roles,
 		ScopePermissions: authzCtx.Scopes,
-	}, authzCtx.UserID)
+	}, authzCtx.UserID, authzCtx.AuthAttributes)
 }
 
 // rbacGRPCStatus maps a go-qrdb authorizer error to a coarse gRPC status,

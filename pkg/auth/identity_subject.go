@@ -15,6 +15,7 @@ package auth
 
 import (
 	"context"
+	"maps"
 	"strconv"
 	"strings"
 
@@ -36,7 +37,7 @@ import (
 // Neither is the account's immutable key, and a username may be all digits,
 // so Subject is never read as a user ID. A token also carries the user's qrdb
 // ID in its signed uid claim; each quicbaas bearer authenticator marks the
-// identity it builds with MarkTokenSubject, recording that uid, and
+// identity it builds with MarkTokenIdentity, recording that uid, and
 // SubjectFromIdentity surfaces it as Subject.UserID. An unmarked identity is
 // qrdb's own, whose Subject is a username.
 
@@ -45,7 +46,22 @@ import (
 // verified uid claim in decimal, empty when the token carried none (qrdb's
 // Metadata holds strings only). It is namespaced so a metadata entry qrdb
 // sets cannot collide with it.
-const identityUserIDKey = "quicbaas.user_id"
+const identityUserIDKey = identityKeyPrefix + "user_id"
+
+// identityKeyPrefix is the namespace of the entries go-quicbaas itself writes
+// into an identity's maps. No token claim is copied under it.
+const identityKeyPrefix = "quicbaas."
+
+// identityAuthSourceKey and identityAuthSource mark, in Identity.Attributes,
+// an identity a platform token authenticated. go-qrdb turns an empty attribute
+// map into a namespace in which every attribute counts as present, so without
+// a constant entry a policy that denies on a missing user attribute would not
+// refuse a caller who has none. The key is namespaced, so it does not replace
+// an attribute an administrator stored.
+const (
+	identityAuthSourceKey = identityKeyPrefix + "auth_source"
+	identityAuthSource    = "platform_token"
+)
 
 // MarkTokenSubject records on identity that its Subject is the sub of a token
 // quicbaas issued, and that userID (the token's verified uid claim, zero when it
@@ -63,6 +79,44 @@ func MarkTokenSubject(identity *qrdbsdk.Identity, userID uint64) *qrdbsdk.Identi
 		identity.Metadata[identityUserIDKey] = strconv.FormatUint(userID, 10)
 	}
 	return identity
+}
+
+// MarkTokenIdentity records on identity the verified login claims of the token
+// that authenticated it (auth_method, attest_level and the like, keyed by claim
+// name) in Metadata, where policies select on them, and marks its subject as
+// MarkTokenSubject does. The mark is set last, and a claim under the
+// "quicbaas." namespace is not copied, so no claim can stand in for an entry
+// go-quicbaas sets. claims is not changed. It returns identity; a nil identity
+// is returned unchanged.
+func MarkTokenIdentity(identity *qrdbsdk.Identity, userID uint64, claims map[string]string) *qrdbsdk.Identity {
+	if identity == nil {
+		return nil
+	}
+	if identity.Metadata == nil {
+		identity.Metadata = make(map[string]string, len(claims)+1)
+	}
+	for name, value := range claims {
+		if !strings.HasPrefix(name, identityKeyPrefix) {
+			identity.Metadata[name] = value
+		}
+	}
+	return MarkTokenSubject(identity, userID)
+}
+
+// WithTokenAttributes returns a copy of identity whose Attributes are a copy of
+// attributes and the constant platform-token entry, so the map is never empty.
+// The entry is set last. Neither identity nor attributes is changed; a nil
+// identity stays nil.
+func WithTokenAttributes(identity *qrdbsdk.Identity, attributes map[string]string) *qrdbsdk.Identity {
+	if identity == nil {
+		return nil
+	}
+	marked := make(map[string]string, len(attributes)+1)
+	maps.Copy(marked, attributes)
+	marked[identityAuthSourceKey] = identityAuthSource
+	cp := *identity
+	cp.Attributes = marked
+	return &cp
 }
 
 // IsTokenSubject reports whether identity was authenticated by a quicbaas

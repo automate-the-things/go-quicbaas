@@ -19,6 +19,7 @@ import (
 	"context"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -127,12 +128,43 @@ func TestExecuteIAMGDPRExportStatus_Success(t *testing.T) {
 	exportID, ok := exportMap["id"].(string)
 	require.True(t, ok)
 
+	reg.SetRoleAssignmentAuthorizer(resolveTo(&grantAuthorizer{grants: map[string]bool{"tenants:read": true}}))
+
 	// Check status
 	result, err := reg.executeIAMGDPRExportStatus(gdprCallerContext(50100), map[string]interface{}{
 		"export_id": exportID,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, result)
+}
+
+// TestExecuteIAMGDPRExportStatus_NeedsTenantsRead pins that the tool refuses a
+// caller without tenants:read, and one no authorizer can decide on, before the
+// export is looked up: an unknown export answers the same refusal.
+func TestExecuteIAMGDPRExportStatus_NeedsTenantsRead(t *testing.T) {
+	svc := newGDPRMockWithManager(t)
+	ctx := gdprCallerContext(50100)
+	export, err := svc.gdprMgr.RequestExport(ctx, "t1", 50100, 50100, iam.DataExportFormatJSON, nil, nil)
+	require.NoError(t, err)
+
+	usersOnly := &grantAuthorizer{grants: map[string]bool{"users:read": true}}
+	for name, authz := range map[string]func() qrdbsdk.Authorizer{
+		"users:read only": resolveTo(usersOnly),
+		"no authorizer":   nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			reg := &ToolRegistry{service: svc, logger: newTestLogger(t)}
+			reg.SetRoleAssignmentAuthorizer(authz)
+			for _, id := range []string{export.ID, "nonexistent"} {
+				result, err := reg.executeIAMGDPRExportStatus(ctx, map[string]interface{}{"export_id": id})
+				var denied *RoleAssignmentDeniedError
+				require.ErrorAs(t, err, &denied)
+				assert.Equal(t, "tenants:read", denied.Permission)
+				assert.Nil(t, result)
+			}
+		})
+	}
+	assert.Equal(t, []string{"tenants:read", "tenants:read"}, usersOnly.asked)
 }
 
 func TestExecuteIAMGDPRExportGenerate_Success(t *testing.T) {

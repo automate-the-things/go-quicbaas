@@ -65,8 +65,8 @@ var iamRESTTwinRoutes = map[string]string{
 	"/quicbaas.iam.v1.IAMService/WithdrawConsent":           "PUT /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose}/withdraw",
 	"/quicbaas.iam.v1.IAMService/GetConsent":                "GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose}",
 	"/quicbaas.iam.v1.IAMService/ListUserConsents":          "GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consents",
-	"/quicbaas.iam.v1.IAMService/RequestDeletion":           "POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion",
 	"/quicbaas.iam.v1.IAMService/GetExportStatus":           "GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id}",
+	"/quicbaas.iam.v1.IAMService/RequestDeletion":           "POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion",
 	"/quicbaas.iam.v1.IAMService/CancelDeletion":            "DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id}",
 	"/quicbaas.iam.v1.IAMService/GetDeletionStatus":         "GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id}",
 	"/quicbaas.iam.v1.FederationService/CreateProvider":     "POST /api/v1/tenants/{tenant_id}/providers/",
@@ -76,6 +76,7 @@ var iamRESTTwinRoutes = map[string]string{
 	"/quicbaas.iam.v1.FederationService/DeleteProvider":     "DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id}",
 	"/quicbaas.iam.v1.FederationService/LinkAccount":        "POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/",
 	"/quicbaas.iam.v1.FederationService/GetUserLinks":       "GET /api/v1/tenants/{tenant_id}/users/{user_id}/links/",
+	"/quicbaas.iam.v1.FederationService/UnlinkAccount":      "DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}",
 	"/quicbaas.iam.v1.SessionService/ListSessions":          "GET /api/v1/iam/sessions",
 	"/quicbaas.iam.v1.SessionService/GetSession":            "GET /api/v1/iam/sessions/{id}",
 	"/quicbaas.iam.v1.SessionService/RevokeSession":         "DELETE /api/v1/iam/sessions/{id}",
@@ -93,9 +94,8 @@ var iamRESTTwinRoutes = map[string]string{
 // iamGrantWithoutRESTTwin names the mapped iam.proto methods whose grant is
 // not their REST twin's, and why.
 var iamGrantWithoutRESTTwin = map[string]string{
-	"/quicbaas.iam.v1.IAMService/GetUserByUsername":    "no REST route; mirrors the qrdb GetUserByUsername grant",
-	"/quicbaas.iam.v1.IAMService/ReconcileRoles":       "REST is tenants:create; see the grpcMethodPermissions comment",
-	"/quicbaas.iam.v1.FederationService/UnlinkAccount": "REST is users:update and its handler escalates; see the grpcMethodPermissions comment",
+	"/quicbaas.iam.v1.IAMService/GetUserByUsername": "no REST route; mirrors the qrdb GetUserByUsername grant",
+	"/quicbaas.iam.v1.IAMService/ReconcileRoles":    "REST is tenants:create; see the grpcMethodPermissions comment",
 }
 
 // restRouteGoldenGrants reads the frozen REST route permission golden and

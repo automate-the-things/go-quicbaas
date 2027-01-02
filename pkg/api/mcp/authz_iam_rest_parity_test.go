@@ -22,6 +22,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
@@ -76,16 +80,18 @@ func TestIAMRESTParityMCPPermissions(t *testing.T) {
 		// starts export generation in the background with no further check,
 		// so it stays dead with export_generate (TestIAMRESTParityMCPStillDead).
 		"quicbaas_iam_gdpr_deletion_request": {"users", "delete"},
-		"quicbaas_iam_gdpr_export_status":    {"tenants", "read"},
-		"quicbaas_iam_gdpr_deletion_cancel":  {"users", "delete"},
-		"quicbaas_iam_gdpr_deletion_status":  {"users", "read"},
-		"quicbaas_iam_policy_create":         {"tenants", "create"},
-		"quicbaas_iam_policy_get":            {"tenants", "read"},
-		"quicbaas_iam_policy_list":           {"tenants", "read"},
-		"quicbaas_iam_policy_update":         {"tenants", "create"},
-		"quicbaas_iam_policy_delete":         {"tenants", "delete"},
-		"quicbaas_iam_policy_test":           {"tenants", "create"},
-		"quicbaas_iam_policy_validate":       {"tenants", "create"},
+		// GET .../gdpr/export/{export_id}; the tool's handler also asks
+		// tenants:read (TestExecuteIAMGDPRExportStatus_NeedsTenantsRead).
+		"quicbaas_iam_gdpr_export_status":   {"users", "read"},
+		"quicbaas_iam_gdpr_deletion_cancel": {"users", "delete"},
+		"quicbaas_iam_gdpr_deletion_status": {"users", "read"},
+		"quicbaas_iam_policy_create":        {"tenants", "create"},
+		"quicbaas_iam_policy_get":           {"tenants", "read"},
+		"quicbaas_iam_policy_list":          {"tenants", "read"},
+		"quicbaas_iam_policy_update":        {"tenants", "create"},
+		"quicbaas_iam_policy_delete":        {"tenants", "delete"},
+		"quicbaas_iam_policy_test":          {"tenants", "create"},
+		"quicbaas_iam_policy_validate":      {"tenants", "create"},
 	}
 
 	for tool, expected := range want {
@@ -156,15 +162,16 @@ func TestLinkAccountMCP_PermissionTable(t *testing.T) {
 
 // TestIAMTransportParityMCPUserDeleteAndRotateSecret pins the user delete and
 // app secret rotation tools to the grant their REST route and gRPC twin take
-// (#2865): users:delete for user delete, and tenants:create for secret
-// rotation, which tenants:update no longer opens. The resolved permission and
-// the served spec carry it.
+// (#2865): users:delete for user delete, and tenants:update for secret
+// rotation, which changes an application and creates nothing. The resolved
+// permission and the served spec carry it, and go-qrdb's authorizer admits a
+// tenant identity holding it and refuses one holding any other tenants grant.
 func TestIAMTransportParityMCPUserDeleteAndRotateSecret(t *testing.T) {
 	want := map[string]qrdbToolResource{
 		// DELETE .../users/{user_id}; gRPC IAMService/DeleteUser.
 		"quicbaas_iam_user_delete": {"users", "delete"},
 		// POST .../apps/{client_id}/rotate-secret; gRPC RotateAppSecret.
-		"quicbaas_iam_app_rotate_secret": {"tenants", "create"},
+		"quicbaas_iam_app_rotate_secret": {"tenants", "update"},
 	}
 	served := map[string]bool{}
 	for _, spec := range ModuleTools() {
@@ -190,6 +197,21 @@ func TestIAMTransportParityMCPUserDeleteAndRotateSecret(t *testing.T) {
 		}
 		if !served[tool] {
 			t.Errorf("tool %q not enumerated by ModuleTools", tool)
+		}
+	}
+
+	resource, action, _ := getToolQRDBPermission("quicbaas_iam_app_rotate_secret")
+	for held, admitted := range map[permission.Permission]bool{
+		"tenants:update": true,
+		"tenants:create": false,
+		"tenants:read":   false,
+		"tenants:delete": false,
+	} {
+		authorizer := rbac.New(&secretsVaultRoleServicer{granted: held})
+		identity := &qrdbauth.Identity{Subject: "app-admin", TenantID: "tenant-a", Roles: []string{"admin"}}
+		err := authorizer.Authorize(tenant.WithTenantID(context.Background(), "tenant-a"), identity, resource, action)
+		if (err == nil) != admitted {
+			t.Errorf("rotation by a tenant identity holding %s: err = %v, want admitted = %v", held, err, admitted)
 		}
 	}
 }

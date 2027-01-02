@@ -498,8 +498,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/UpdateApp": {"tenants", "create"},
 	// Mirrors REST DELETE .../apps/{client_id} (tenants:delete).
 	"/quicbaas.iam.v1.IAMService/DeleteApp": {"tenants", "delete"},
-	// Mirrors REST POST .../apps/{client_id}/rotate-secret (tenants:create).
-	"/quicbaas.iam.v1.IAMService/RotateAppSecret": {"tenants", "create"},
+	// Mirrors REST POST .../apps/{client_id}/rotate-secret (tenants:update).
+	"/quicbaas.iam.v1.IAMService/RotateAppSecret": {"tenants", "update"},
 
 	// Mirrors REST POST .../policies/ (tenants:create).
 	"/quicbaas.iam.v1.IAMService/CreatePolicy": {"tenants", "create"},
@@ -542,8 +542,12 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// Mirrors REST POST .../users/{user_id}/gdpr/deletion (users:delete).
 	"/quicbaas.iam.v1.IAMService/RequestDeletion": {"users", "delete"},
 
-	// Mirrors REST GET .../users/{user_id}/gdpr/export/{export_id} (tenants:read).
-	"/quicbaas.iam.v1.IAMService/GetExportStatus": {"tenants", "read"},
+	// Mirrors REST GET .../users/{user_id}/gdpr/export/{export_id}
+	// (users:read). The REST handler admits the verified account owner and
+	// asks tenants:read for another user's export; gRPC has no verified-self
+	// exemption, so every request is also asked tenants:read
+	// (grpcArgumentPermissions).
+	"/quicbaas.iam.v1.IAMService/GetExportStatus": {"users", "read"},
 
 	// Mirrors REST DELETE .../users/{user_id}/gdpr/deletion/{deletion_id} (users:delete).
 	"/quicbaas.iam.v1.IAMService/CancelDeletion": {"users", "delete"},
@@ -595,8 +599,9 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// asks main's tenant-admin delete grant (tenants:delete) for another
 	// user's link, so a user-profile editor (users:update) is still refused.
 	// gRPC has no verified-self exemption (as for UpdateUser's credential
-	// fields), so the method asks tenants:delete outright.
-	"/quicbaas.iam.v1.FederationService/UnlinkAccount": {"tenants", "delete"},
+	// fields), so every request also takes tenants:delete
+	// (grpcArgumentPermissions).
+	"/quicbaas.iam.v1.FederationService/UnlinkAccount": {"users", "update"},
 
 	// ---- quicbaas.iam.v1.SessionService ----
 	//

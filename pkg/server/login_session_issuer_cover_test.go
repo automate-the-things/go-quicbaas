@@ -7,6 +7,7 @@ package server
 
 import (
 	"context"
+	"maps"
 	"strconv"
 	"testing"
 	"time"
@@ -203,6 +204,54 @@ func TestOIDCSessionIssuer_IssueResolveRoundTrip(t *testing.T) {
 	subject := auth.SubjectFromIdentity(resolved)
 	if subject.IDKind != interfaces.SubjectIDEmail || subject.UserID != seeded.ID {
 		t.Fatalf("resolved subject %+v, want email kind with UserID %d", subject, seeded.ID)
+	}
+}
+
+// Resolve keeps the session's login claims under their claim names, beside
+// factor_type, so a policy on them selects a session as it selects a bearer.
+func TestOIDCSessionIssuer_ResolveCarriesLoginClaims(t *testing.T) {
+	provider, users := newTestOIDCProviderWithUsers(t)
+	seedSessionUser(t, users, "acme", "user-42", []string{"reader"})
+	issuer := newOIDCSessionIssuer()
+	issuer.SetProvider(provider)
+	ctx := context.Background()
+	seeded, err := users.GetUserByUsername(ctx, "acme", "user-42")
+	if err != nil {
+		t.Fatalf("GetUserByUsername: %v", err)
+	}
+	token, _, err := provider.IssueSessionToken(ctx, iam.SessionIdentity{
+		Subject: "user-42@example.test", UserID: seeded.ID, TenantID: "acme",
+		AuthMethod: "fido2", AttestLevel: "hardware", AttestAAGUID: "aaguid-1",
+	})
+	if err != nil {
+		t.Fatalf("IssueSessionToken: %v", err)
+	}
+
+	resolved, err := issuer.Resolve(ctx, token)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	for name, want := range map[string]string{
+		authMethodMetadataKey: "fido2",
+		"auth_method":         "fido2",
+		"attest_level":        "hardware",
+		"attest_aaguid":       "aaguid-1",
+	} {
+		if got := resolved.Metadata[name]; got != want {
+			t.Errorf("Metadata[%q] = %q, want %q", name, got, want)
+		}
+	}
+	if uid := auth.SubjectFromIdentity(resolved).UserID; uid != seeded.ID {
+		t.Errorf("UserID = %d, want %d", uid, seeded.ID)
+	}
+}
+
+// A session that names several methods carries them joined with a space, as a
+// platform token does, and a claim without a value is left out.
+func TestSessionLoginClaims(t *testing.T) {
+	got := sessionLoginClaims(&iam.Claims{AMR: []string{"hwk", "pin"}, AttestLevel: "none"})
+	if want := map[string]string{"amr": "hwk pin", "attest_level": "none"}; !maps.Equal(got, want) {
+		t.Errorf("login claims = %v, want %v", got, want)
 	}
 }
 

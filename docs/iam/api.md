@@ -723,6 +723,52 @@ Response:
 POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret
 ```
 
+Takes `tenants:update`, as gRPC `RotateAppSecret` and MCP
+`quicbaas_iam_app_rotate_secret` do (#2865). The new secret authenticates as
+the application, so the caller must also hold every permission in the
+application's granted scopes: otherwise the call is refused 403
+(`PermissionDenied`) and the current secret stays valid.
+
+- Policies count. A caller whom a policy denies one of these permissions cannot
+  rotate, even when a role grants it. A wildcard scope needs every permission it
+  stands for.
+- A scope with a wildcard (`orders:*`, `*:*`) also covers permissions that are
+  not registered, such as `orders:refund`. go-qrdb is asked for each of them
+  that a deny rule of the tenant or of the platform names, so a rule that
+  denies another caller refuses nothing. Under a wildcard some rules cannot be
+  put to go-qrdb as a list of permissions: a rule with a condition on the
+  resource, the action, the request or a policy variable that matches every
+  action or resource the wildcard leaves open, and a rule whose resource is a path glob or variable while the
+  scope names no resource. go-qrdb then decides whether the rule selects the
+  caller, by its subjects and its other conditions: it refuses the scope for
+  the callers it selects, and for nobody else. Until the policies are first
+  loaded, a scope with a wildcard is refused. Store concrete scopes instead:
+  none of this applies to them.
+- One set of policies decides the permission of the call and the scopes
+  together. When the policies change meanwhile, both are decided again, and the
+  call is refused if they keep changing.
+- A policy can select on a user attribute the caller does not have
+  (`subject.user_attrs.<name> notexists`). It then applies to a user without
+  attributes and to a service token, for the permission of the call and for
+  those of the scopes. A service token has no user attributes or roles, also
+  when a user's name equals its client ID.
+- A policy can select on the login claims of the token: `auth_method`,
+  `attest_method`, `attest_level`, `attest_aaguid` and `amr`, as
+  `subject.attrs.<claim>`.
+- Blanks around a stored scope do not count, and an empty scope is ignored, as
+  when a token is issued. A scope in the token counts exactly as it is written:
+  `kv:get` with a blank grants nothing.
+- A user is judged by the roles held now, directly or through a role binding in
+  the user's own tenant, and by the scopes of the token.
+- A service token (`client_credentials`) may rotate within its own scopes: the
+  service's application must still hold each scope, and the token must carry it.
+- The same check applies to an update that submits scopes, with the permission
+  that the update takes.
+- An embedded, in-process call needs a caller identity and the application's
+  tenant. Without them it is refused before the application is read. It asks
+  for no permission. This holds for a rotation and for an update, whether or
+  not the update submits scopes.
+
 ---
 
 ## Policy API
@@ -1051,12 +1097,10 @@ no TOTP factor. The routes are per user under
 | `GET …/mfa/backup-codes` | `GetBackupCodeStatus` | → `BackupCodeStatus` (`total`, `remaining`, `used`, `generated_at`) | `users:read` |
 | `POST …/mfa/backup-codes` | `GenerateBackupCodes` | → the new codes, shown once | `users:update`, plus `tenants:delete` for another user's account; a system caller naming another tenant is refused (#2945) |
 
-A route under `…/users/` takes a `users:*` grant, with two exceptions:
-the routes that administer a credential or bulk personal
-data take a grant administrators hold, so a `users:*` profile editor or reader
-cannot reach them. They are account-link creation (`POST …/links/`,
-`federation:link`) and reading an export (`GET …/gdpr/export/{export_id}` and its `/download`,
-`tenants:read`). `TestTenantUserRoutesNeverTakeATenantPermission` holds every
+A route under `…/users/` takes a `users:*` grant, with one exception:
+account-link creation (`POST …/links/`) administers a credential and takes
+its own grant, `federation:link`, so a `users:*` profile editor cannot
+reach it. `TestTenantUserRoutesNeverTakeATenantPermission` holds every
 other route there to the `users:*` rule (#341). Backup-code generation
 (`POST …/mfa/backup-codes`, `users:update`), GDPR export requests
 (`POST …/gdpr/export`, `users:read`) and admin session creation
@@ -1065,7 +1109,7 @@ naming another tenant is refused 403 (#2945). The route grant covers only a
 user acting on their own account; the handlers keep the tenant-admin grant
 for the rest (#3864).
 
-Five handlers also check a tenant grant beyond the route's. Enrolling
+Thirteen handlers also check a tenant grant beyond the route's. Enrolling
 (`POST …/mfa/enroll`) or verifying (`POST …/mfa/verify`) a second factor for
 another user's account also needs `tenants:create` in the URL tenant, because
 enrollment hands out that account's TOTP secret; a user acting on their own
@@ -1076,6 +1120,20 @@ requesting a GDPR export for another user's account also needs
 `tenants:delete` in the URL tenant, because the codes replace that account's
 recovery codes and the export starts collecting its data; the export's
 requester is always the authenticated caller, whatever `requested_by` says.
+Reading an export (`GET …/gdpr/export/{export_id}` and its `/download`,
+`users:read`) of another user's account also needs `tenants:read` in the URL
+tenant; a user reading their own needs only `users:read`. gRPC
+`GetExportStatus` and MCP `quicbaas_iam_gdpr_export_status` take `users:read`
+and always ask `tenants:read` too, because they have no exemption for the
+account's owner. A download past the export's `expires_at` answers 410 Gone.
+Unlinking another
+user's federated account (`DELETE …/links/{provider_id}`, `users:update`) also
+needs `tenants:delete`; gRPC `UnlinkAccount` and MCP
+`quicbaas_iam_federation_unlinkaccount` take `users:update` and always ask
+`tenants:delete` too, because they have no exemption for the account's owner.
+For another user's account, cancelling an enrollment also needs
+`tenants:delete`, and starting or verifying an MFA challenge, or changing the
+email, username or sign-in methods, also needs `tenants:create`.
 Admin session creation (`POST …/sessions/`, `CreateSession`) needs
 `tenants:delete` in the URL tenant for every caller, because the body sets
 `mfa_verified`, device trust and expiry. That is the tenant-admin grant the

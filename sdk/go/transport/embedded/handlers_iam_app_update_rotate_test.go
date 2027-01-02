@@ -22,6 +22,7 @@ import (
 	pkgerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/rbactest"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
 
@@ -32,9 +33,15 @@ type embeddedUpdateAppRequest struct {
 	App      *iamsdk.UpdateAppRequest
 }
 
-// newAppUpdateRotateFixture returns a tenant-a bound context, the service
-// exposing a real AppManager, and one app registered in tenant-a with its
-// plaintext secret.
+// embeddedCallerContext binds tenantID and an identity in it that holds no
+// role and no permission.
+func embeddedCallerContext(tenantID string) context.Context {
+	return rbactest.CallerContext(tenantctx.WithTenant(context.Background(), tenantID), "alice", tenantID)
+}
+
+// newAppUpdateRotateFixture returns a tenant-a bound context whose caller
+// holds no permission, the service exposing a real AppManager, and one app
+// registered in tenant-a with its plaintext secret.
 func newAppUpdateRotateFixture(t *testing.T) (context.Context, *mockQuicBaaSForApps, *iam.Application) {
 	t.Helper()
 	apps := iam.NewAppManager(iam.NewMemoryStorage(), nil)
@@ -45,7 +52,7 @@ func newAppUpdateRotateFixture(t *testing.T) (context.Context, *mockQuicBaaSForA
 	if err != nil {
 		t.Fatalf("RegisterApp: %v", err)
 	}
-	return tenantctx.WithTenant(context.Background(), "tenant-a"), &mockQuicBaaSForApps{apps: apps}, app
+	return embeddedCallerContext("tenant-a"), &mockQuicBaaSForApps{apps: apps}, app
 }
 
 func TestIAMAppUpdateAndRotateSecret_Registered(t *testing.T) {
@@ -141,6 +148,74 @@ func TestHandleIAMAppRotateSecret_ReplacesTheSecret(t *testing.T) {
 	}
 }
 
+// TestHandleIAMAppRotateSecret_ScopedApp pins that the embedded verb is no
+// authorization boundary: a caller that holds no permission rotates an app
+// that holds one, while no identity and another tenant's app are refused.
+func TestHandleIAMAppRotateSecret_ScopedApp(t *testing.T) {
+	t.Parallel()
+	ctx, svc, app := newAppUpdateRotateFixture(t)
+	if _, err := svc.apps.GrantScopes(context.Background(), "tenant-a", app.ClientID, []string{"kv:read"}); err != nil {
+		t.Fatalf("GrantScopes: %v", err)
+	}
+	req := &embeddedAppRequest{ClientID: app.ClientID}
+
+	anonymous := tenantctx.WithTenant(context.Background(), "tenant-a")
+	if _, err := handleIAMAppRotateSecret(anonymous, svc, req); !errors.Is(err, iam.ErrGrantorUnresolved) {
+		t.Errorf("rotate with no identity: want ErrGrantorUnresolved, got %v", err)
+	}
+	if _, err := handleIAMAppRotateSecret(embeddedCallerContext("tenant-b"), svc, req); !pkgerrors.IsNotFound(err) {
+		t.Errorf("rotate of another tenant's app: want not found, got %v", err)
+	}
+	if _, err := svc.apps.ValidateClient(context.Background(), app.ClientID, app.ClientSecret); err != nil {
+		t.Fatalf("a refused rotation changed the secret: %v", err)
+	}
+
+	resp, err := handleIAMAppRotateSecret(ctx, svc, req)
+	if err != nil {
+		t.Fatalf("rotate by an identity without permissions: %v", err)
+	}
+	secret := resp.(*iamsdk.RotateSecretResponse).ClientSecret
+	if _, err := svc.apps.ValidateClient(context.Background(), app.ClientID, secret); err != nil {
+		t.Errorf("the new secret does not validate: %v", err)
+	}
+}
+
+// TestHandleIAMAppUpdate_Scopes pins the same boundary for the update: a
+// caller that holds no permission sets scopes, while no identity, with or
+// without scopes in the request, and another tenant's app are refused.
+func TestHandleIAMAppUpdate_Scopes(t *testing.T) {
+	t.Parallel()
+	ctx, svc, app := newAppUpdateRotateFixture(t)
+	scopes := []string{"kv:read"}
+	req := &embeddedUpdateAppRequest{ClientID: app.ClientID, App: &iamsdk.UpdateAppRequest{Name: "Renamed", Scopes: scopes}}
+	rename := &embeddedUpdateAppRequest{ClientID: app.ClientID, App: &iamsdk.UpdateAppRequest{Name: "Renamed"}}
+
+	anonymous := tenantctx.WithTenant(context.Background(), "tenant-a")
+	for _, r := range []*embeddedUpdateAppRequest{req, rename} {
+		if _, err := handleIAMAppUpdate(anonymous, svc, r); !errors.Is(err, iam.ErrGrantorUnresolved) {
+			t.Errorf("update with no identity: want ErrGrantorUnresolved, got %v", err)
+		}
+	}
+	if _, err := handleIAMAppUpdate(embeddedCallerContext("tenant-b"), svc, req); !pkgerrors.IsNotFound(err) {
+		t.Errorf("update of another tenant's app: want not found, got %v", err)
+	}
+	stored, err := svc.apps.GetApp(context.Background(), app.ClientID)
+	if err != nil {
+		t.Fatalf("GetApp: %v", err)
+	}
+	if stored.Name != "Original" || len(stored.Scopes) != 0 {
+		t.Fatalf("a refused update landed: name %q, scopes %v", stored.Name, stored.Scopes)
+	}
+
+	resp, err := handleIAMAppUpdate(ctx, svc, req)
+	if err != nil {
+		t.Fatalf("update by an identity without permissions: %v", err)
+	}
+	if got := resp.(*iamsdk.Application); got.Name != "Renamed" || !slices.Equal(got.Scopes, scopes) {
+		t.Errorf("updated = %q with scopes %v, want Renamed with %v", got.Name, got.Scopes, scopes)
+	}
+}
+
 func TestHandleIAMAppUpdateAndRotate_RejectBadRequests(t *testing.T) {
 	t.Parallel()
 	ctx, svc, app := newAppUpdateRotateFixture(t)
@@ -202,7 +277,7 @@ func TestHandleIAMAppUpdateAndRotate_UnknownClientIsNotFound(t *testing.T) {
 func TestHandleIAMAppUpdateAndRotate_StayInCallerTenant(t *testing.T) {
 	t.Parallel()
 	_, svc, victim := newAppUpdateRotateFixture(t)
-	tenantB := tenantctx.WithTenant(context.Background(), "tenant-b")
+	tenantB := embeddedCallerContext("tenant-b")
 
 	named := &embeddedUpdateAppRequest{TenantID: "tenant-a", ClientID: victim.ClientID, App: &iamsdk.UpdateAppRequest{Name: "Hijacked"}}
 	if _, err := handleIAMAppUpdate(tenantB, svc, named); !isCrossTenant(err) {

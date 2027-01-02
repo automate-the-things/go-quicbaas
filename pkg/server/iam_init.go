@@ -417,10 +417,20 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	auditLogger := iam.NewNodeAuditLogger(s.ensureQRDBAuditSink())
 
 	// Create app manager
-	// The grantor gate on application updates reads the caller's qrdb
-	// effective permissions through the same late-bound resolver token
-	// issuance uses.
-	appManager := iam.NewAppManager(backendStorage, tenantManager, iam.WithGrantorPermissions(&serverPermissionResolver{server: s}), iam.WithGrantorUsers(identityStore), iam.WithAppAuditLogger(auditLogger))
+	// The grantor gate on application updates and secret rotations reads the
+	// caller's qrdb effective permissions through the same late-bound resolver
+	// token issuance uses, and asks the node's authorizer, so that policies
+	// that deny a permission count. The live deny rules cover what the
+	// authorizer cannot be asked: a permission nobody registered that a
+	// wildcard scope stands for. A deny rule that no list of permissions
+	// answers is put to go-qrdb on its own.
+	appManager := iam.NewAppManager(backendStorage, tenantManager,
+		iam.WithGrantorPermissions(&serverPermissionResolver{server: s}),
+		iam.WithGrantorUsers(identityStore),
+		iam.WithGrantorAuthorizer(s.storedUserNodeAuthorizer),
+		iam.WithGrantorDenyRules(s.liveDenyRules),
+		iam.WithGrantorDenyRuleAuthorizer(s.storedUserDenyAuthorizer),
+		iam.WithAppAuditLogger(auditLogger))
 
 	// Create session storage (WebAuthn sessions) and extended session manager.
 	// Both route through the per-tenant KVStore so a barrier-isolated tenant's

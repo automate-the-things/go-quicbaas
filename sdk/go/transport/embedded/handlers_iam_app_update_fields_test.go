@@ -29,7 +29,6 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
-	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/rbactest"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
 
@@ -45,8 +44,7 @@ type appUpdateFieldsFixture struct {
 func newAppUpdateFieldsFixture(t *testing.T) *appUpdateFieldsFixture {
 	t.Helper()
 	storage := iam.NewMemoryStorage()
-	apps := iam.NewAppManager(storage, nil,
-		iam.WithGrantorPermissions(rbactest.New(map[string][]string{"kv-reader": {"kv:read"}})))
+	apps := iam.NewAppManager(storage, nil)
 	app, err := apps.RegisterApp(context.Background(), "tenant-a", iam.RegisterAppOptions{
 		Name:         "Original",
 		RedirectURIs: []string{"https://original.example/callback"},
@@ -54,10 +52,8 @@ func newAppUpdateFieldsFixture(t *testing.T) *appUpdateFieldsFixture {
 	if err != nil {
 		t.Fatalf("RegisterApp: %v", err)
 	}
-	// The caller holds kv:read, so the grantor gate lets it grant kv:read.
-	ctx := rbactest.CallerContext(tenantctx.WithTenant(context.Background(), "tenant-a"), "alice", "tenant-a", "kv-reader")
 	return &appUpdateFieldsFixture{
-		ctx:     ctx,
+		ctx:     embeddedCallerContext("tenant-a"),
 		svc:     &mockQuicBaaSForApps{apps: apps},
 		storage: storage,
 		app:     app,
@@ -148,27 +144,47 @@ func TestHandleIAMAppUpdate_StoredFieldRoundTrips(t *testing.T) {
 	}
 }
 
-func TestHandleIAMAppUpdate_UngrantableScopeIsForbidden(t *testing.T) {
+// TestHandleIAMAppUpdate_NeedsIdentityNotGrant proves the in-process transport
+// asks for a caller identity and for no grant: a caller of the app's tenant
+// that holds no permission sets scopes, and a call without an identity is
+// refused and changes nothing. The network transports refuse an ungranted
+// scope; TestUpdateAppGrantorGate_UncoveredScopeRefused in pkg/iam pins that.
+func TestHandleIAMAppUpdate_NeedsIdentityNotGrant(t *testing.T) {
 	t.Parallel()
-	f := newAppUpdateFieldsFixture(t)
-
-	req := &embeddedUpdateAppRequest{ClientID: f.app.ClientID, App: &iamsdk.UpdateAppRequest{
-		Name:   "Renamed",
-		Scopes: []string{"kv:read", "kv:write"},
-	}}
-	_, err := handleIAMAppUpdate(f.ctx, f.svc, req)
-	var notGrantable *iam.ScopeNotGrantableError
-	if !errors.As(err, &notGrantable) || notGrantable.Scope != "kv:write" {
-		t.Fatalf("update err = %v, want *iam.ScopeNotGrantableError for kv:write", err)
-	}
-	if !errors.Is(err, iam.ErrScopeNotGrantable) {
-		t.Fatalf("update err = %v, want the coded forbidden sentinel", err)
+	scopes := []string{"kv:read", "kv:write"}
+	update := func(ctx context.Context, f *appUpdateFieldsFixture) error {
+		_, err := handleIAMAppUpdate(ctx, f.svc, &embeddedUpdateAppRequest{
+			ClientID: f.app.ClientID,
+			App:      &iamsdk.UpdateAppRequest{Name: "Renamed", Scopes: scopes},
+		})
+		return err
 	}
 
-	got := f.get(t)
-	if got.Name != "Original" || len(got.Scopes) != 0 {
-		t.Fatalf("refused update changed the app: %+v", got)
-	}
+	t.Run("identity of the tenant", func(t *testing.T) {
+		t.Parallel()
+		f := newAppUpdateFieldsFixture(t)
+		if err := update(f.ctx, f); err != nil {
+			t.Fatalf("update: %v", err)
+		}
+		if got := f.get(t); got.Name != "Renamed" || !slices.Equal(got.Scopes, scopes) {
+			t.Fatalf("update did not land: %+v", got)
+		}
+	})
+	t.Run("no identity", func(t *testing.T) {
+		t.Parallel()
+		f := newAppUpdateFieldsFixture(t)
+		err := update(tenantctx.WithTenant(context.Background(), "tenant-a"), f)
+		var unresolved *iam.GrantorUnresolvedError
+		if !errors.As(err, &unresolved) || unresolved.ClientID != f.app.ClientID {
+			t.Fatalf("update err = %v, want *iam.GrantorUnresolvedError for %s", err, f.app.ClientID)
+		}
+		if !errors.Is(err, iam.ErrGrantorUnresolved) {
+			t.Fatalf("update err = %v, want the coded forbidden sentinel", err)
+		}
+		if got := f.get(t); got.Name != "Original" || len(got.Scopes) != 0 {
+			t.Fatalf("refused update changed the app: %+v", got)
+		}
+	})
 }
 
 func TestHandleIAMAppUpdate_GrantableScopesLand(t *testing.T) {
