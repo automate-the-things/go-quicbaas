@@ -632,7 +632,11 @@ func (s *objectStorageAdminService) GetStorageStats(ctx context.Context, req *Ge
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	// Both breakdowns are arrays in the reply even when they are not asked
+	// for: a nil slice would go out as null.
 	resp := &GetStorageStatsResponse{
+		BackendStats: []*BackendInfo{},
+		TenantStats:  []*TenantStorageStats{},
 		CalculatedAt: time.Now().UnixNano(),
 	}
 
