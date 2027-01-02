@@ -88,10 +88,11 @@ type rotationPeerSpec struct {
 	CAFile     string
 	CertFile   string
 	KeyFile    string
-	Dedicated  bool // dedicatedRotationTenant signs with its own key
-	Sealed     bool // the node runs as a secured cluster's nodes do: see bootSealedRotationNode
-	Server     bool // the node runs the whole server over the integration cluster's file: see bootServerRotationNode
-	Gated      bool // the node has joined the cluster and waits for a "boot" request before it opens a key store
+	Dedicated  bool  // dedicatedRotationTenant signs with its own key
+	Sealed     bool  // the node runs as a secured cluster's nodes do: see bootSealedRotationNode
+	Server     bool  // the node runs the whole server over the integration cluster's file: see bootServerRotationNode
+	Listeners  []int // the ports of a whole server: REST, gRPC and MCP
+	Gated      bool  // the node has joined the cluster and waits for a "boot" request before it opens a key store
 }
 
 // rotationPeerRequest is one line a test sends to a node process.
@@ -248,9 +249,9 @@ func bootServerRotationNode(t *testing.T, spec *rotationPeerSpec, joined func())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, os.RemoveAll(sockets)) })
 	cfg.Server.Unix.Enabled, cfg.Server.Unix.Socket = true, filepath.Join(sockets, "s")
-	cfg.Server.REST.Enabled = false
-	cfg.Server.GRPC.Enabled = false
-	cfg.Server.MCP.Enabled = false
+	cfg.Server.REST.Port = spec.Listeners[0]
+	cfg.Server.GRPC.Port = spec.Listeners[1]
+	cfg.Server.MCP.Port = spec.Listeners[2]
 	cfg.Storage.WALDir = filepath.Join(spec.DataDir, "wal")
 	cfg.TimeSeries.StoragePath = filepath.Join(spec.DataDir, "timeseries")
 	cfg.Vector.StoragePath = filepath.Join(spec.DataDir, "vector")
@@ -646,22 +647,25 @@ func newRotationCluster(t *testing.T, entry string) *rotationCluster {
 	dir := t.TempDir()
 	ca := newTestAnchorCA(t, "rotation-raft-ca")
 	caFile := ca.writePEM(t)
-	ports := netport.MustReserve(t, rotationPeerNodes)
+	const perNode = 4 // raft, then spec.Listeners
+	reserved := netport.MustReserve(t, rotationPeerNodes*perNode)
 
 	c := &rotationCluster{entry: entry}
 	var peers, identities []string
-	for i, port := range ports {
+	for i := range rotationPeerNodes {
+		ports := reserved[i*perNode : (i+1)*perNode]
 		id := uint64(i) + 1
 		certPEM, keyPEM := ca.issueRaftMember(t, id)
 		base := filepath.Join(dir, fmt.Sprintf("node%d", id))
 		require.NoError(t, os.Mkdir(base, 0o700))
 		spec := &rotationPeerSpec{
-			NodeID:   id,
-			Address:  netport.LoopbackAddr(port),
-			DataDir:  filepath.Join(base, "data"),
-			CAFile:   caFile,
-			CertFile: filepath.Join(base, "raft.pem"),
-			KeyFile:  filepath.Join(base, "raft.key"),
+			NodeID:    id,
+			Address:   netport.LoopbackAddr(ports[0]),
+			Listeners: ports[1:],
+			DataDir:   filepath.Join(base, "data"),
+			CAFile:    caFile,
+			CertFile:  filepath.Join(base, "raft.pem"),
+			KeyFile:   filepath.Join(base, "raft.key"),
 		}
 		require.NoError(t, os.WriteFile(spec.CertFile, certPEM, 0o600))
 		require.NoError(t, os.WriteFile(spec.KeyFile, keyPEM, 0o600))
