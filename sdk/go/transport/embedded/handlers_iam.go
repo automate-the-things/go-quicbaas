@@ -886,13 +886,18 @@ func handleIAMRoleGet(ctx context.Context, svc service.QuicBaaS, req interface{}
 }
 
 // handleIAMRoleGetByName reads a role by its name within one tenant. A name
-// held only by another tenant's role is not found, as a name no role holds.
+// held only by another tenant's role is not found, as a name no role holds. A
+// request naming a tenant other than the one the call is bound to is refused.
 func handleIAMRoleGetByName(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
 	store, err := identityStoreFor(ctx, svc)
 	if err != nil {
 		return nil, err
 	}
-	tenantID, _ := iamRequestField(req, "TenantID")
+	requested, _ := iamRequestField(req, "TenantID")
+	tenantID, err := tenantctx.Target(ctx, "quicbaas.IAM.Role/GetByName", requested)
+	if err != nil {
+		return nil, err
+	}
 	name, _ := iamRequestField(req, "Name")
 	r, err := store.GetRoleByName(ctx, tenantID, name)
 	if err != nil {
