@@ -251,12 +251,14 @@ func (r *SessionRecord) forgeCredentialPath() (path, refusal string, err error) 
 		CredentialFiles []WorkspaceCredentialFile `json:"credential_files"`
 		// Superseded is the one file an earlier version named. The worker no
 		// longer reads it, so a credential written there would serve nobody.
-		Superseded string `json:"forge_token_file"`
+		// It is kept undecoded: a spec that has the key is of that version,
+		// whatever the value.
+		Superseded json.RawMessage `json:"forge_token_file"`
 	}
 	if decodeErr := json.Unmarshal(content, &spec); decodeErr != nil {
 		return "", "", decodeErr
 	}
-	if spec.Superseded != "" {
+	if spec.Superseded != nil {
 		return "", "its workspace spec names its credential in forge_token_file, which this version does not read; " +
 			"start a new session", nil
 	}
