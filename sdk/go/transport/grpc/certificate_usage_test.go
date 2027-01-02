@@ -76,7 +76,7 @@ func TestCertificateHandler_SignCSRCanonical_Usage(t *testing.T) {
 	}{
 		{usage: "client", profile: "client"},
 		{usage: "server", profile: "server"},
-		{usage: "", profile: ""},
+		{usage: "", profile: "server"},
 		{usage: "both", refused: true},
 		{usage: "codesigning", refused: true},
 	} {
@@ -103,6 +103,26 @@ func TestCertificateHandler_SignCSRCanonical_Usage(t *testing.T) {
 				t.Errorf("profile = %q, want %q", fake.got.GetProfile(), tt.profile)
 			}
 		})
+	}
+}
+
+// TestCertificateHandler_SignCSR_EmptyUsageIsServer: a server that serves only
+// the canonical KeystoreService receives the profile server for an empty
+// usage, as the legacy service applies it.
+func TestCertificateHandler_SignCSR_EmptyUsageIsServer(t *testing.T) {
+	fake := &fakeKeystoreServer{}
+	srv := newHandlerServer(t, func(s *grpc.Server) {
+		xkmssdk.ProtoRegisterKeystoreServiceServer(s, fake)
+	})
+	if _, err := newCertificateHandler(srv.dial(t)).handleRequest(context.Background(), "quicbaas.Certificate", "SignCSR",
+		&certificate.SignCSRRequest{CSRPEM: "csr"}); err != nil {
+		t.Fatalf("SignCSR: %v", err)
+	}
+	if fake.got == nil {
+		t.Fatal("canonical SignCSR was not called")
+	}
+	if got := fake.got.GetProfile(); got != "server" {
+		t.Errorf("profile = %q, want server", got)
 	}
 }
 

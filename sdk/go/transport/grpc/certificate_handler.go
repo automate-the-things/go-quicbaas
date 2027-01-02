@@ -221,11 +221,13 @@ var builtinCertProfiles = sync.OnceValue(xkmssdk.NewDefaultProfileRegistry)
 // certUsageToProfile maps the SDK usage string to the CA profile name, as
 // the server's legacy SignCSR does: both is the tls-peer profile and is an
 // invalid-input error when profiles does not carry it, and so is an unknown
-// usage. An empty usage leaves the profile to the CA's default.
+// usage. An empty usage is server, the documented default.
 func certUsageToProfile(op, usage string, profiles xkmssdk.ProfileRegistry) (string, error) {
 	switch usage {
-	case "", "client", "server":
+	case "client", "server":
 		return usage, nil
+	case "":
+		return "server", nil
 	case "both":
 		if _, err := profiles.Get(profileTLSPeer); err != nil {
 			return "", errors.NewInvalidInput(op,
