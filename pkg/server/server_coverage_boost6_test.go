@@ -78,7 +78,7 @@ func TestBoost6_WireIAMMTLSAuthenticators_NoRESTServerIsNoOp(t *testing.T) {
 
 	// Must return nil without panicking. The function short-circuits at
 	// the first restServer guard.
-	err := srv.wireIAMMTLSAuthenticators()
+	err := srv.wireIAMMTLSAuthenticators(nil)
 	require.NoError(t, err)
 }
 
