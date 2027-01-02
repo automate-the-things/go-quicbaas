@@ -2448,16 +2448,17 @@ func (al *AuditLogger) autoFlush() {
 		select {
 		case <-ticker.C:
 			_ = al.Flush() // Ignore flush error during periodic flush
-			notifyAutoFlush(al, false)
 		case <-al.shutdown:
 			return
 		}
 	}
 }
 
-// autoFlushHook, when set, runs after each periodic flush of a logger, and once
-// more with stopped true when that logger's flush goroutine ends. It is nil in
-// production; tests set it to observe the goroutine.
+// autoFlushHook, when set, runs each time Flush has written the audit file of a
+// logger to disk without an error, and once more with stopped true when that
+// logger's flush goroutine ends. Flush calls it with the lock of the logger
+// held, so it must not call the logger. It is nil in production; tests set it
+// to observe the flushes and the goroutine.
 var autoFlushHook atomic.Pointer[func(al *AuditLogger, stopped bool)]
 
 func notifyAutoFlush(al *AuditLogger, stopped bool) {
@@ -2471,9 +2472,13 @@ func (al *AuditLogger) Flush() error {
 	al.mu.Lock()
 	defer al.mu.Unlock()
 
-	if al.file != nil {
-		return al.file.Sync()
+	if al.file == nil {
+		return nil
 	}
+	if err := al.file.Sync(); err != nil {
+		return err
+	}
+	notifyAutoFlush(al, false)
 	return nil
 }
 
