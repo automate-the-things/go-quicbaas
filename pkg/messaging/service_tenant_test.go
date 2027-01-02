@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/storage"
 	"github.com/jeremyhahn/go-quicbaas/pkg/storage/file"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -392,6 +393,34 @@ func TestBroadcast_WithoutChannelSkipsTenantClients(t *testing.T) {
 	assert.Empty(t, subscribed.Send, "a tenant's subscriber")
 	assert.Empty(t, unsubscribed.Send, "a tenant's client with no channel left")
 	assert.Empty(t, refused.Send, "a tenant's client that was refused its channel")
+}
+
+// TestHubSubscribe_ChannelOfAnotherTenantRefused pins that a client of one
+// tenant gets no channel of another, and keeps what it had.
+func TestHubSubscribe_ChannelOfAnotherTenantRefused(t *testing.T) {
+	hub := startTenantTestService(t).GetHub()
+	own := tenantKey{tenant: testTenantA, name: "orders"}.hubKey()
+	foreign := tenantKey{tenant: testTenantB, name: "orders"}.hubKey()
+	client := NewClient("client", DefaultBufferSize)
+	require.NoError(t, hub.RegisterAndSubscribe(client, own))
+
+	err := hub.RegisterAndSubscribe(client, foreign)
+	require.Error(t, err)
+	var refusal *errors.QBError
+	require.True(t, stderrors.As(err, &refusal), "got %v", err)
+	assert.Equal(t, errors.ErrForbidden, refusal.Code)
+	assert.Equal(t, "push.handleSubscribe", refusal.Op)
+	var cross *tenantctx.CrossTenantError
+	require.True(t, stderrors.As(err, &cross), "got %v", err)
+	assert.Equal(t, testTenantA, cross.CallerTenant)
+	assert.Equal(t, testTenantB, cross.TargetTenant)
+	_, found, err := hub.getChannelE(foreign)
+	require.NoError(t, err)
+	assert.False(t, found, "a refused subscription creates no channel")
+
+	require.NoError(t, hub.RegisterAndSubscribe(client, "plain-channel"), "a channel of no tenant is open to it")
+	require.NoError(t, hub.Broadcast(&Message{ID: "kept", Type: MessageTypeNotification, Channel: "orders", hubKey: own}))
+	assert.Equal(t, "kept", receiveMessage(t, client).ID)
 }
 
 // TestHubChannel_OwnerIsNotExported pins that a holder of a hub channel has no
