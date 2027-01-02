@@ -1010,16 +1010,23 @@ func (h *objectStorageHandler) transformBatchPut(req interface{}) (map[string]in
 		return nil, newObjectStorageInvalidInput("BatchPutObjects", "*objectstorage.BatchPutObjectsRequest")
 	}
 	objects := make([]interface{}, 0, len(r.Objects))
-	var tenantID, targetBackend string
+	// The tool takes one tenant and one target backend for the whole batch, so
+	// a batch whose objects differ in either cannot be sent: one of them would
+	// be stored in another's place. An object that names none differs from one
+	// that does.
+	var first *os.PutObjectRequest
 	for _, obj := range r.Objects {
 		if obj == nil {
 			continue
 		}
-		if tenantID == "" {
-			tenantID = obj.TenantID
+		if first == nil {
+			first = obj
 		}
-		if targetBackend == "" {
-			targetBackend = obj.TargetBackend
+		if obj.TenantID != first.TenantID {
+			return nil, newMixedBatchError("tenant", first.Key, first.TenantID, obj.Key, obj.TenantID)
+		}
+		if obj.TargetBackend != first.TargetBackend {
+			return nil, newMixedBatchError("target backend", first.Key, first.TargetBackend, obj.Key, obj.TargetBackend)
 		}
 		item := map[string]interface{}{
 			"key":   obj.Key,
@@ -1032,9 +1039,19 @@ func (h *objectStorageHandler) transformBatchPut(req interface{}) (map[string]in
 		objects = append(objects, item)
 	}
 	args := map[string]interface{}{"objects": objects}
-	putStringArg(args, "tenant_id", tenantID)
-	putStringArg(args, "target_backend", targetBackend)
+	if first != nil {
+		putStringArg(args, "tenant_id", first.TenantID)
+		putStringArg(args, "target_backend", first.TargetBackend)
+	}
 	return args, nil
+}
+
+// newMixedBatchError refuses a batch put whose objects name different values
+// of what, which the tool takes once for the whole batch.
+func newMixedBatchError(what, firstKey, firstValue, key, value string) error {
+	return errors.NewInvalidInput("mcp.objectstorage.BatchPutObjects",
+		"the batch names more than one "+what+": "+strconv.Quote(firstValue)+" for "+strconv.Quote(firstKey)+
+			" and "+strconv.Quote(value)+" for "+strconv.Quote(key)+"; send one batch for each")
 }
 
 func (h *objectStorageHandler) decodeBatchPut(resp interface{}) (interface{}, error) {

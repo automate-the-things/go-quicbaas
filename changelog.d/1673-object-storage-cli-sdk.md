@@ -24,6 +24,8 @@
   SDK's gRPC object calls refuse it before they send.
 - The SDK's MCP object calls act in the tenant bound to the context, and a
   request that names another one is refused.
+- The SDK's MCP batch put refuses a batch whose objects name different tenants
+  or target backends before it sends anything.
 - With `--transport embedded` the caller of the object verbs is the node's local
   operator, acting for the system tenant; another `--tenant` is refused.
 - Six `quicbaas object` verbs run through the Go SDK on every transport
