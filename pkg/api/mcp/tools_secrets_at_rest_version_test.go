@@ -3,6 +3,7 @@
 package mcp
 
 import (
+	"encoding/base64"
 	"testing"
 	"time"
 
@@ -54,8 +55,12 @@ func TestSecretsGetTool_VersionRefusedWithoutSeal(t *testing.T) {
 	args := func(version int) map[string]interface{} {
 		return map[string]interface{}{"secret_id": "app/db", "version": float64(version)}
 	}
-	_, err = sealed.ExecuteTool(ctx, tool, args(1))
+	result, err := sealed.ExecuteTool(ctx, tool, args(1))
 	require.NoError(t, err)
+	answer, ok := result.(map[string]interface{})
+	require.True(t, ok, "the tool answers with %T", result)
+	require.InDelta(t, 1, answer["version"], 0, "the tool ignored the version argument")
+	require.Equal(t, base64.StdEncoding.EncodeToString([]byte("first")), answer["data"])
 
 	unsealed := secretVersionRegistry(t, backend, false)
 	for _, version := range []int{1, 2, 3} { // two stored versions and a missing one
