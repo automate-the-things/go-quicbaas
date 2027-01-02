@@ -19,6 +19,7 @@ import (
 	"context"
 	"os"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -1388,27 +1389,55 @@ func TestSecretManager_GetStringError(t *testing.T) {
 	assert.Error(t, err)
 }
 
-// TestSecretCache_StartCleanup tests cache cleanup.
+// TestSecretCache_StartCleanup tests that the background cleanup removes
+// expired secrets on its tick and ends when the cache is closed.
 func TestSecretCache_StartCleanup(t *testing.T) {
-	cache := NewSecretCache(50 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		cache := NewSecretCache(50 * time.Millisecond)
+		t.Cleanup(cache.Close)
+		cache.Set("key1", &Secret{Key: "key1", Value: "value1"})
+		cache.Set("key2", &Secret{Key: "key2", Value: "value2"})
 
-	// Add some secrets
-	start := time.Now()
-	cache.Set("key1", &Secret{
-		Key:   "key1",
-		Value: "value1",
+		ended := make(chan struct{})
+		go func() {
+			defer close(ended)
+			cache.startCleanup()
+		}()
+		synctest.Wait() // the ticker of the cleanup runs from here on
+
+		// Get hides an expired secret, which stays stored until the tick.
+		time.Sleep(59 * time.Second)
+		synctest.Wait()
+		assert.Nil(t, cache.Get("key1"))
+		assert.Nil(t, cache.Get("key2"))
+		assert.Equal(t, 2, storedEntries(cache), "expired entries stay stored until cleanup")
+
+		time.Sleep(time.Second)
+		synctest.Wait()
+		assert.Zero(t, storedEntries(cache), "the background cleanup left expired entries stored")
+
+		select {
+		case <-ended:
+			t.Fatal("the background cleanup ended before Close")
+		default:
+		}
+		cache.Close()
+		synctest.Wait()
+		select {
+		case <-ended:
+		default:
+			t.Fatal("the background cleanup still runs after Close")
+		}
 	})
-	cache.Set("key2", &Secret{
-		Key:   "key2",
-		Value: "value2",
-	})
+}
 
-	// Start cleanup in background
-	go cache.startCleanup()
+// TestSecretCache_CloseWithoutConstructor tests that Close, also a second one,
+// does not panic on a cache that NewSecretCache did not build.
+func TestSecretCache_CloseWithoutConstructor(t *testing.T) {
+	cache := &SecretCache{entries: make(map[string]*cachedSecret), ttl: time.Minute}
+	cache.Set("key", &Secret{Key: "key", Value: "value"})
 
-	// The background cleanup runs once a minute, so what this test can see is
-	// that the secrets expire while it runs.
-	waitForExpiry(t, cache, start, "key1", "key2")
-	assert.Nil(t, cache.Get("key1"))
-	assert.Nil(t, cache.Get("key2"))
+	assert.NotPanics(t, cache.Close)
+	assert.NotPanics(t, cache.Close)
+	assert.Zero(t, storedEntries(cache))
 }
