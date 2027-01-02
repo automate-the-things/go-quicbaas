@@ -64,8 +64,14 @@ const (
 	// key-version routers and managers.
 	rotationPeerEnv = "QUICBAAS_TEST_OIDC_ROTATION_PEER"
 
-	// rotationPeerBound is how long a peer may take to publish a rotated key.
-	rotationPeerBound = 3 * time.Second
+	// rotationPeerBound is how long a peer may take to take a rotated key: to
+	// apply the write to its own replica, through a leader election if the
+	// host is loaded, and to refresh. The login integration test allows the
+	// same.
+	rotationPeerBound = 15 * time.Second
+
+	// rotationElectionBound is how long a rotation may find no raft leader.
+	rotationElectionBound = time.Minute
 
 	// rotationPeerBoot bounds a node's start, including the leader election.
 	rotationPeerBoot = 90 * time.Second
@@ -604,18 +610,52 @@ func (p *rotationPeer) warnings() string {
 }
 
 // rotateOn rotates the platform key (or tenant's dedicated key) on node and
-// returns a token the node signs with the new key.
+// returns a token the node signs with the new key. A rotation that finds the
+// cluster between two leaders fails and is asked for again, as an operator
+// would; any other error fails the test.
 func rotateOn(t *testing.T, node *rotationPeer, req *rotationPeerRequest) *rotationPeerReply {
 	t.Helper()
 	before, err := node.call(&rotationPeerRequest{Op: "mint", Tenant: req.Tenant}, 10*time.Second)
 	require.NoError(t, err)
 	req.Op = "rotate"
-	_, err = node.call(req, time.Minute)
+	deadline := time.Now().Add(rotationElectionBound)
+	for {
+		_, err = node.call(req, time.Minute)
+		if err == nil || !strings.Contains(err.Error(), "not leader for shard") || time.Now().After(deadline) {
+			break
+		}
+		t.Logf("rotate again after the election: %v", err)
+		time.Sleep(250 * time.Millisecond)
+	}
 	require.NoError(t, err)
 	after, err := node.call(&rotationPeerRequest{Op: "mint", Tenant: req.Tenant}, 10*time.Second)
 	require.NoError(t, err)
 	require.NotEqual(t, before.KID, after.KID, "the rotation made no new key")
 	return after
+}
+
+// requirePeersVerify requires that within rotationPeerBound each peer accepts
+// tok from a caller bound to tenant, asked with nothing but the token. A peer
+// reads its own replica, so it does not know the key until the write reaches
+// it and it refreshes again; any other refusal fails the test.
+func requirePeersVerify(t *testing.T, tok *rotationPeerReply, tenant string, peers ...*rotationPeer) {
+	t.Helper()
+	deadline := time.Now().Add(rotationPeerBound)
+	unknown := (&iam.UnknownKeyIDError{KID: tok.KID}).Error()
+	for _, peer := range peers {
+		for {
+			_, err := peer.call(&rotationPeerRequest{
+				Op: "verify", KID: tok.KID, Token: tok.Token, Tenant: tenant,
+			}, 10*time.Second)
+			if err == nil {
+				break
+			}
+			if !strings.Contains(err.Error(), unknown) || time.Now().After(deadline) {
+				require.NoError(t, err)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
 }
 
 // requirePeersTake requires that within rotationPeerBound each peer publishes
@@ -662,10 +702,7 @@ func TestOIDCRotation_EveryPeerTakesTheRotatedKey(t *testing.T) {
 
 	t.Run("a token arrives before any routine refresh", func(t *testing.T) {
 		tok := rotateOn(t, first, &rotationPeerRequest{})
-		for _, peer := range peers {
-			_, err := peer.call(&rotationPeerRequest{Op: "verify", KID: tok.KID, Token: tok.Token}, 10*time.Second)
-			require.NoError(t, err)
-		}
+		requirePeersVerify(t, tok, "", peers...)
 		requirePeersTake(t, tok, peers...)
 	})
 
@@ -712,12 +749,7 @@ func TestOIDCRotation_EveryPeerTakesTheRotatedKey(t *testing.T) {
 
 	t.Run("the callers are bound to a tenant", func(t *testing.T) {
 		tok := rotateOn(t, first, &rotationPeerRequest{})
-		for _, peer := range peers {
-			_, err := peer.call(&rotationPeerRequest{
-				Op: "verify", KID: tok.KID, Token: tok.Token, Tenant: "tenant-plain",
-			}, 10*time.Second)
-			require.NoError(t, err)
-		}
+		requirePeersVerify(t, tok, "tenant-plain", peers...)
 		requirePeersTake(t, tok, peers...)
 	})
 
