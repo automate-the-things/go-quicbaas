@@ -215,6 +215,11 @@ func TestCheckSchedulerEngines_FindsALiveEngine(t *testing.T) {
 	stop := sync.OnceValue(func() error { return engine.Stop(context.Background()) })
 	t.Cleanup(func() { assert.NoError(t, stop()) })
 
+	// Start only launches the run loop; its frame shows once the goroutine
+	// has been scheduled.
+	require.Eventually(t, func() bool { return len(goroutinesWithFrame(schedulerRunFrame)) == 1 },
+		schedulerEngineWait, 5*time.Millisecond, "the run loop of the engine did not start")
+
 	var out strings.Builder
 	assert.NotZero(t, checkSchedulerEngines(&out, 0))
 	assert.Contains(t, out.String(), "FAIL: 1 scheduler engines still run after the tests")
