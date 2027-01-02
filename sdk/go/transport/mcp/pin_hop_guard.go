@@ -61,17 +61,37 @@ func objectHopGuarded(ctx context.Context) bool {
 
 // checkObjectHop refuses a hop of a marked object tool call whose origin is
 // not that of endpoint, the configured one, with an error wrapping
-// transport.ErrInsecureRedirect. A supplied RoundTripper may leave
-// Response.Request unset, so the previous hop is not consulted. The shared CredentialRedirectPolicy stops
+// transport.ErrInsecureRedirect. The shared CredentialRedirectPolicy stops
 // such a redirect only when the call carries a credential header; a client
 // that authenticates with mutual TLS only sends none, so without this its
 // object body would go to the other host.
+//
+// It refuses with the same error a redirect that changes the HTTP method:
+// net/http follows a 301, 302 or 303 answer to a POST with a GET that has no
+// body, so the call would not reach the tool. One call may send a POST and
+// then, to resume its reply stream, a GET of its own, so the method is held
+// per request: a redirected hop (net/http sets Response on it) is compared
+// with the hop it came from, which pinHopRoundTripper records.
 func checkObjectHop(req *http.Request, endpoint *url.URL) error {
-	if !objectHopGuarded(req.Context()) || origin.Same(req.URL, endpoint) {
+	if !objectHopGuarded(req.Context()) {
 		return nil
 	}
-	return fmt.Errorf("%w: an object request to %s, which is not the configured origin, stays on its origin",
-		transport.ErrInsecureRedirect, bodysecret.Origin(req.URL))
+	if !origin.Same(req.URL, endpoint) {
+		return fmt.Errorf("%w: an object request to %s, which is not the configured origin, stays on its origin",
+			transport.ErrInsecureRedirect, bodysecret.Origin(req.URL))
+	}
+	if req.Response == nil {
+		return nil
+	}
+	first := "request of unknown method"
+	if prev := req.Response.Request; prev != nil {
+		if prev.Method == req.Method {
+			return nil
+		}
+		first = prev.Method
+	}
+	return fmt.Errorf("%w: a redirect turns an object %s into a %s; an object request keeps its method",
+		transport.ErrInsecureRedirect, first, req.Method)
 }
 
 // PINRequiresTLSError is returned when a barrier or ceremony call that
@@ -162,7 +182,13 @@ func (rt *pinHopRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 		return nil, hopErr
 	}
 	if !pinHopGuarded(req.Context()) {
-		return rt.base.RoundTrip(req)
+		resp, err := rt.base.RoundTrip(req)
+		if resp != nil && objectHopGuarded(req.Context()) {
+			// A supplied RoundTripper may leave it unset; checkObjectHop
+			// reads it on the next hop.
+			resp.Request = req
+		}
+		return resp, err
 	}
 	if req.URL.Scheme != "https" {
 		if req.Body != nil {

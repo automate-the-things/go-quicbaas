@@ -169,6 +169,127 @@ func TestObjectStorageSameOriginRedirectIsFollowed(t *testing.T) {
 	}
 }
 
+// methodRedirect answers every request with a redirect (code) to /landed on
+// its own origin, and records the hops that reach /landed.
+type methodRedirect struct {
+	code         int
+	hits, landed atomic.Int32
+	method, body atomic.Value
+}
+
+func (m *methodRedirect) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/landed" {
+		m.hits.Add(1)
+		http.Redirect(w, r, "/landed", m.code)
+		return
+	}
+	m.landed.Add(1)
+	b, _ := io.ReadAll(r.Body)
+	m.method.Store(r.Method)
+	m.body.Store(string(b))
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(`{}`))
+}
+
+// objectWrites are an object put and a delete, by HTTP method.
+var objectWrites = map[string]func(objectstorage.Client) error{
+	http.MethodPut: func(c objectstorage.Client) error {
+		_, err := c.PutObject(context.Background(), &objectstorage.PutObjectRequest{
+			Key: "docs:report", Value: []byte("the whole object body"), TenantID: "acme",
+		})
+		return err
+	},
+	http.MethodDelete: func(c objectstorage.Client) error {
+		_, err := c.DeleteObject(context.Background(), &objectstorage.DeleteObjectRequest{
+			Key: "docs:report", TenantID: "acme", Permanent: true,
+		})
+		return err
+	},
+}
+
+// net/http follows a 301, 302 or 303 answer to a put or a delete with a GET.
+// Its answer would pass for the write's, so the hop is refused, on the
+// origin too, before it is sent, and the write is not retried.
+func TestObjectStorageRedirectThatChangesMethodIsRefused(t *testing.T) {
+	for _, code := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther} {
+		h := &methodRedirect{code: code}
+		srv := httptest.NewTLSServer(h)
+		t.Cleanup(srv.Close)
+		for trName, tr := range objectOriginTransports(t, srv) {
+			for method, write := range objectWrites {
+				t.Run(http.StatusText(code)+"/"+method+"/"+trName, func(t *testing.T) {
+					h.hits.Store(0)
+					h.landed.Store(0)
+					err := write(objectstorage.NewClient(tr))
+					if n := h.landed.Load(); n != 0 {
+						t.Errorf("redirect target received %d requests, want 0", n)
+					}
+					if err == nil {
+						t.Fatal("the write answered with a redirect to a GET succeeded, want a refusal")
+					}
+					if !sdkerrors.IsForbidden(err) || !strings.Contains(err.Error(), "turns an object "+method+" into a GET") {
+						t.Fatalf("err = %v, want the refusal naming %s and GET", err, method)
+					}
+					if n := h.hits.Load(); n != 1 {
+						t.Errorf("origin received %d writes, want 1", n)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A 307 or 308 on the origin keeps the method and the body of a write.
+func TestObjectStorageRedirectThatKeepsMethodIsFollowed(t *testing.T) {
+	bodies := map[string]string{http.MethodPut: "the whole object body", http.MethodDelete: ""}
+	for _, code := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		h := &methodRedirect{code: code}
+		srv := httptest.NewTLSServer(h)
+		t.Cleanup(srv.Close)
+		for trName, tr := range objectOriginTransports(t, srv) {
+			for method, write := range objectWrites {
+				t.Run(http.StatusText(code)+"/"+method+"/"+trName, func(t *testing.T) {
+					h.landed.Store(0)
+					if err := write(objectstorage.NewClient(tr)); err != nil {
+						t.Fatalf("redirected write: %v", err)
+					}
+					if n := h.landed.Load(); n != 1 {
+						t.Fatalf("redirect target received %d requests, want 1", n)
+					}
+					if got := h.method.Load(); got != method {
+						t.Errorf("redirected method = %v, want %s", got, method)
+					}
+					if got := h.body.Load(); got != bodies[method] {
+						t.Errorf("redirected body = %q, want %q", got, bodies[method])
+					}
+				})
+			}
+		}
+	}
+}
+
+// An object read stays a GET over a 302 and follows it.
+func TestObjectStorageReadFollowsFound(t *testing.T) {
+	h := &methodRedirect{code: http.StatusFound}
+	srv := httptest.NewTLSServer(h)
+	t.Cleanup(srv.Close)
+	for trName, tr := range objectOriginTransports(t, srv) {
+		t.Run(trName, func(t *testing.T) {
+			h.landed.Store(0)
+			_, err := objectstorage.NewClient(tr).GetObject(context.Background(), &objectstorage.GetObjectRequest{Key: "docs:report", TenantID: "acme"})
+			if err != nil {
+				t.Fatalf("redirected get: %v", err)
+			}
+			if n := h.landed.Load(); n != 1 {
+				t.Fatalf("redirect target received %d requests, want 1", n)
+			}
+			if got := h.method.Load(); got != http.MethodGet {
+				t.Errorf("redirected method = %v, want GET", got)
+			}
+		})
+	}
+}
+
 // noResponseRequest is a RoundTripper that leaves Response.Request unset, as
 // a caller's own may, so a redirected hop does not name the one before it.
 type noResponseRequest struct{ base http.RoundTripper }

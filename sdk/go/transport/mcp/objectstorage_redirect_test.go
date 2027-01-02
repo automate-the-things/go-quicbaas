@@ -165,3 +165,74 @@ func TestObjectHop_SameOriginRedirectFollowed(t *testing.T) {
 		t.Fatalf("put value = %#v, want %q", gotValue, want)
 	}
 }
+
+// A 302 answer to an object put would be followed with a GET, which calls no
+// tool. The hop is refused on the origin too, before it is sent, and the put
+// is not retried.
+func TestObjectHop_RedirectThatChangesMethodRefused(t *testing.T) {
+	for _, bare := range []bool{false, true} {
+		srv, _ := newMultiToolServer(t, objectPutTools, nil)
+		var puts, landed atomic.Int32
+		inner := redirectObjectPut(mcpserver.NewStreamableHTTPServer(srv), http.StatusFound, &puts,
+			func(*http.Request) string { return "/landed" })
+		tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/landed" {
+				landed.Add(1)
+				return
+			}
+			inner.ServeHTTP(w, r)
+		}))
+		t.Cleanup(tlsSrv.Close)
+		tr := newObjectRedirectTransport(t, tlsSrv, bare)
+
+		_, err := tr.Request(context.Background(), "quicbaas.ObjectStorage", "PutObject",
+			&osclient.PutObjectRequest{Key: "ns:a", TenantID: "acme", Value: []byte("object data")})
+		if n := landed.Load(); n != 0 {
+			t.Errorf("bare %v: redirect target received %d requests, want 0", bare, n)
+		}
+		if !sdkerrors.IsForbidden(err) || !strings.Contains(err.Error(), "turns an object POST into a GET") {
+			t.Errorf("bare %v: err = %v, want the Forbidden refusal naming POST and GET", bare, err)
+		}
+		if n := puts.Load(); n != 1 {
+			t.Errorf("bare %v: origin received %d puts, want 1", bare, n)
+		}
+	}
+}
+
+// One object call may send a POST and then a GET that resumes its reply
+// stream. That GET is a request of its own, not a redirected hop: it is
+// sent, and a redirect of it on the origin is followed.
+func TestObjectHop_ResumeGetAfterPostIsSent(t *testing.T) {
+	var gets atomic.Int32
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			gets.Add(1)
+			if r.URL.Path != "/landed" {
+				http.Redirect(w, r, "/landed", http.StatusFound)
+			}
+		}
+	}))
+	t.Cleanup(tlsSrv.Close)
+	endpoint, err := url.Parse(tlsSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := tlsSrv.Client()
+	client.Transport = &pinHopRoundTripper{base: noResponseRequest{client.Transport}, host: endpoint.Host, endpoint: endpoint}
+
+	ctx := withObjectHopGuard(context.Background())
+	for _, method := range []string{http.MethodPost, http.MethodGet} {
+		req, err := http.NewRequestWithContext(ctx, method, tlsSrv.URL+"/mcp", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+		_ = resp.Body.Close()
+	}
+	if n := gets.Load(); n != 2 {
+		t.Fatalf("server received %d GET hops, want 2 (the resume and its redirect)", n)
+	}
+}
