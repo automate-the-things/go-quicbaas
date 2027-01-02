@@ -91,6 +91,10 @@ type GRPCSpawnServerDeps struct {
 	// unit tests, not for production. Any type that implements AuditSink is
 	// accepted; *security.AuditLogger satisfies the contract natively.
 	Audit AuditSink
+
+	// Units is the supervisor the unit verbs act on, the one the daemon owns
+	// (DaemonDeps.Units). Optional: without it the node has no units.
+	Units UnitSupervisor
 }
 
 // GRPCSpawnServer implements the gRPC FleetRuntime service backed by a
@@ -115,6 +119,7 @@ type GRPCSpawnServer struct {
 	onCallAccepted func(fullMethod string)
 
 	audit AuditSink
+	units UnitSupervisor
 
 	mu       sync.Mutex
 	listener net.Listener
@@ -132,6 +137,11 @@ type GRPCSpawnServer struct {
 	// caller can wait for the drain to begin rather than poll for it.
 	drainStarted chan struct{}
 	drainOnce    sync.Once
+
+	// unitVerbs ends, by endUnitVerbs, when Stop's bound on the drain runs
+	// out: a unit verb outlives its caller, and must not outlive the server.
+	unitVerbs    context.Context
+	endUnitVerbs context.CancelFunc
 }
 
 // Compile-time interface check.
@@ -155,8 +165,10 @@ func NewGRPCSpawnServer(deps GRPCSpawnServerDeps) (*GRPCSpawnServer, error) {
 		bindAddr:     deps.BindAddr,
 		logger:       deps.Logger,
 		audit:        deps.Audit,
+		units:        deps.Units,
 		drainStarted: make(chan struct{}),
 	}
+	srv.unitVerbs, srv.endUnitVerbs = context.WithCancel(context.Background())
 	if deps.InProcessListener != nil {
 		srv.listenerOverride = deps.InProcessListener
 		srv.inProcess = true
@@ -306,6 +318,7 @@ func (s *GRPCSpawnServer) Stop(ctx context.Context) error {
 	select {
 	case <-done:
 	case <-ctx.Done():
+		s.endUnitVerbs()
 		srv.Stop()
 		<-done
 	}
@@ -1352,6 +1365,12 @@ type AuditSink interface {
 // derived from the gRPC code: PermissionDenied/Unauthenticated/FailedPrecondition
 // become "denied"; everything else becomes "failure".
 func (s *GRPCSpawnServer) auditRPC(ctx context.Context, rpc, tenantID, nodeID, sessionID string, rpcErr error) {
+	s.auditSubject(ctx, rpc, tenantID, nodeID, "session_id", sessionID, rpcErr)
+}
+
+// auditSubject is auditRPC for a call about something other than a session:
+// key names the detail that holds subject, which is left out when empty.
+func (s *GRPCSpawnServer) auditSubject(ctx context.Context, rpc, tenantID, nodeID, key, subject string, rpcErr error) {
 	if s.audit == nil {
 		return
 	}
@@ -1366,8 +1385,8 @@ func (s *GRPCSpawnServer) auditRPC(ctx context.Context, rpc, tenantID, nodeID, s
 			"agent_id":  nodeID,
 		},
 	}
-	if sessionID != "" {
-		event.Details["session_id"] = sessionID
+	if subject != "" {
+		event.Details[key] = subject
 	}
 	if rpcErr == nil {
 		event.Result = security.ResultSuccess

@@ -465,6 +465,7 @@ COMPOSE_PROJECT_AGENT := $(COMPOSE_PROJECT)-agent
 COMPOSE_PROJECT_FLEET := $(COMPOSE_PROJECT)-fleet
 COMPOSE_PROJECT_CONTAINERRUNTIME := $(COMPOSE_PROJECT)-containerruntime
 COMPOSE_PROJECT_KUBERNETES_CRI := $(COMPOSE_PROJECT)-kubernetes-cri
+COMPOSE_PROJECT_UNIT := $(COMPOSE_PROJECT)-unit
 export RUN_ID RUN_ID_SLUG
 export QUICBAAS_IMAGE ?= $(DOCKER_IMAGE):$(DOCKER_LATEST_TAG)
 export QUICBAAS_DEV_IMAGE ?= $(DOCKER_IMAGE):$(DOCKER_DEV_TAG)
@@ -2195,7 +2196,7 @@ INTEGRATION_FEATURES := account agent agents api attestation auth backup barrier
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
 	seal-hardware secrets secrets-resolver server services session-attach signalbridge \
 	standalone state-backend storage storage-file tenantbarrier timeseries transactions transport vector \
-	workerimage kubernetes-build-tag kubernetes-cri plugin-namespace plugin-ingress node-package
+	unit workerimage kubernetes-build-tag kubernetes-cri plugin-namespace plugin-ingress node-package
 FEATURE_PATHS_account           := test/integration/cli/account_test.go
 FEATURE_PATHS_agent             := test/integration/agent/
 FEATURE_PATHS_agents            := test/integration/agents/
@@ -2259,6 +2260,7 @@ FEATURE_PATHS_tenantbarrier     := test/integration/tenantbarrier/
 FEATURE_PATHS_timeseries        := test/integration/timeseries/
 FEATURE_PATHS_transactions      := test/integration/transactions/
 FEATURE_PATHS_transport         := test/integration/transport/
+FEATURE_PATHS_unit              := test/integration/unit/ pkg/fleet/unit/ sdk/go/unit/
 FEATURE_PATHS_vector            := test/integration/vector/
 FEATURE_PATHS_workerimage       := test/integration/workerimage/
 FEATURE_PATHS_kubernetes-build-tag := test/integration/kubernetes_build_tag/ pkg/kubernetes/
@@ -6762,6 +6764,28 @@ integration-test-kubernetes-cri: ## Run Kubernetes CRI endpoint integration test
 		echo "$(GREEN)Kubernetes CRI integration tests passed$(NC)"; \
 	else \
 		echo "$(RED)Kubernetes CRI integration tests failed (exit $$RESULT)$(NC)"; \
+	fi; \
+	exit $$RESULT
+
+# Runs the unit supervisor on a real cgroup tree in a privileged container, and
+# the process launcher's own tests with seccomp support. Torn down as
+# integration-test-containerruntime is.
+.PHONY: integration-test-unit
+integration-test-unit: ## Run unit supervision integration tests in Docker (privileged)
+	@echo "$(BLUE)Running unit supervision integration tests...$(NC)"
+	@$(MAKE) --no-print-directory stage-gomodauth
+	@COMPOSE_FILE="test/integration/unit/docker-compose.yml"; \
+	COMPOSE_PROJECT_NAME="$(COMPOSE_PROJECT_UNIT)"; \
+	apt_proxy=$$(mktemp) || exit 1; \
+	trap 'rm -f "$$apt_proxy"; $(GOMODAUTH_CLEAR); $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true' EXIT; \
+	printf '%s' "$$DEVCACHE_APT_PROXY" > "$$apt_proxy"; \
+	UNIT_APT_PROXY_FILE="$$apt_proxy" GOMODAUTH_ENV="$(GOMODAUTH_ENV)" $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE \
+		up --build --abort-on-container-exit --exit-code-from test; \
+	RESULT=$$?; \
+	if [ $$RESULT -eq 0 ]; then \
+		echo "$(GREEN)Unit supervision integration tests passed$(NC)"; \
+	else \
+		echo "$(RED)Unit supervision integration tests failed (exit $$RESULT)$(NC)"; \
 	fi; \
 	exit $$RESULT
 

@@ -41,6 +41,10 @@ const (
 	FleetRuntime_SigningRelay_FullMethodName    = "/quicbaas.fleet.runtime.v1.FleetRuntime/SigningRelay"
 	FleetRuntime_RemoveWorkspace_FullMethodName = "/quicbaas.fleet.runtime.v1.FleetRuntime/RemoveWorkspace"
 	FleetRuntime_ResumeSession_FullMethodName   = "/quicbaas.fleet.runtime.v1.FleetRuntime/ResumeSession"
+	FleetRuntime_StartUnit_FullMethodName       = "/quicbaas.fleet.runtime.v1.FleetRuntime/StartUnit"
+	FleetRuntime_StopUnit_FullMethodName        = "/quicbaas.fleet.runtime.v1.FleetRuntime/StopUnit"
+	FleetRuntime_RestartUnit_FullMethodName     = "/quicbaas.fleet.runtime.v1.FleetRuntime/RestartUnit"
+	FleetRuntime_ListUnits_FullMethodName       = "/quicbaas.fleet.runtime.v1.FleetRuntime/ListUnits"
 )
 
 // FleetRuntimeClient is the client API for FleetRuntime service.
@@ -115,6 +119,17 @@ type FleetRuntimeClient interface {
 	// with ALREADY_EXISTS and one of another tenant with NOT_FOUND.
 	// A daemon that predates this call answers UNIMPLEMENTED.
 	ResumeSession(ctx context.Context, in *ResumeSessionRequest, opts ...grpc.CallOption) (*ResumeSessionResponse, error)
+	// StartUnit starts one unit this daemon supervises and answers once it is
+	// ready. It starts no other unit: one whose dependency is not running is
+	// refused.
+	StartUnit(ctx context.Context, in *UnitRequest, opts ...grpc.CallOption) (*UnitResponse, error)
+	// StopUnit stops one unit and answers once nothing of it runs.
+	StopUnit(ctx context.Context, in *UnitRequest, opts ...grpc.CallOption) (*UnitResponse, error)
+	// RestartUnit stops one unit and starts it again. No other unit is
+	// touched.
+	RestartUnit(ctx context.Context, in *UnitRequest, opts ...grpc.CallOption) (*UnitResponse, error)
+	// ListUnits returns the report of every unit this daemon supervises.
+	ListUnits(ctx context.Context, in *ListUnitsRequest, opts ...grpc.CallOption) (*ListUnitsResponse, error)
 }
 
 type fleetRuntimeClient struct {
@@ -269,6 +284,46 @@ func (c *fleetRuntimeClient) ResumeSession(ctx context.Context, in *ResumeSessio
 	return out, nil
 }
 
+func (c *fleetRuntimeClient) StartUnit(ctx context.Context, in *UnitRequest, opts ...grpc.CallOption) (*UnitResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UnitResponse)
+	err := c.cc.Invoke(ctx, FleetRuntime_StartUnit_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *fleetRuntimeClient) StopUnit(ctx context.Context, in *UnitRequest, opts ...grpc.CallOption) (*UnitResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UnitResponse)
+	err := c.cc.Invoke(ctx, FleetRuntime_StopUnit_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *fleetRuntimeClient) RestartUnit(ctx context.Context, in *UnitRequest, opts ...grpc.CallOption) (*UnitResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UnitResponse)
+	err := c.cc.Invoke(ctx, FleetRuntime_RestartUnit_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *fleetRuntimeClient) ListUnits(ctx context.Context, in *ListUnitsRequest, opts ...grpc.CallOption) (*ListUnitsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListUnitsResponse)
+	err := c.cc.Invoke(ctx, FleetRuntime_ListUnits_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // FleetRuntimeServer is the server API for FleetRuntime service.
 // All implementations should embed UnimplementedFleetRuntimeServer
 // for forward compatibility.
@@ -341,6 +396,17 @@ type FleetRuntimeServer interface {
 	// with ALREADY_EXISTS and one of another tenant with NOT_FOUND.
 	// A daemon that predates this call answers UNIMPLEMENTED.
 	ResumeSession(context.Context, *ResumeSessionRequest) (*ResumeSessionResponse, error)
+	// StartUnit starts one unit this daemon supervises and answers once it is
+	// ready. It starts no other unit: one whose dependency is not running is
+	// refused.
+	StartUnit(context.Context, *UnitRequest) (*UnitResponse, error)
+	// StopUnit stops one unit and answers once nothing of it runs.
+	StopUnit(context.Context, *UnitRequest) (*UnitResponse, error)
+	// RestartUnit stops one unit and starts it again. No other unit is
+	// touched.
+	RestartUnit(context.Context, *UnitRequest) (*UnitResponse, error)
+	// ListUnits returns the report of every unit this daemon supervises.
+	ListUnits(context.Context, *ListUnitsRequest) (*ListUnitsResponse, error)
 }
 
 // UnimplementedFleetRuntimeServer should be embedded to have
@@ -385,6 +451,18 @@ func (UnimplementedFleetRuntimeServer) RemoveWorkspace(context.Context, *RemoveW
 }
 func (UnimplementedFleetRuntimeServer) ResumeSession(context.Context, *ResumeSessionRequest) (*ResumeSessionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ResumeSession not implemented")
+}
+func (UnimplementedFleetRuntimeServer) StartUnit(context.Context, *UnitRequest) (*UnitResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method StartUnit not implemented")
+}
+func (UnimplementedFleetRuntimeServer) StopUnit(context.Context, *UnitRequest) (*UnitResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method StopUnit not implemented")
+}
+func (UnimplementedFleetRuntimeServer) RestartUnit(context.Context, *UnitRequest) (*UnitResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RestartUnit not implemented")
+}
+func (UnimplementedFleetRuntimeServer) ListUnits(context.Context, *ListUnitsRequest) (*ListUnitsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListUnits not implemented")
 }
 func (UnimplementedFleetRuntimeServer) testEmbeddedByValue() {}
 
@@ -586,6 +664,78 @@ func _FleetRuntime_ResumeSession_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _FleetRuntime_StartUnit_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UnitRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FleetRuntimeServer).StartUnit(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: FleetRuntime_StartUnit_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FleetRuntimeServer).StartUnit(ctx, req.(*UnitRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _FleetRuntime_StopUnit_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UnitRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FleetRuntimeServer).StopUnit(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: FleetRuntime_StopUnit_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FleetRuntimeServer).StopUnit(ctx, req.(*UnitRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _FleetRuntime_RestartUnit_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UnitRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FleetRuntimeServer).RestartUnit(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: FleetRuntime_RestartUnit_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FleetRuntimeServer).RestartUnit(ctx, req.(*UnitRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _FleetRuntime_ListUnits_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListUnitsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(FleetRuntimeServer).ListUnits(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: FleetRuntime_ListUnits_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(FleetRuntimeServer).ListUnits(ctx, req.(*ListUnitsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // FleetRuntime_ServiceDesc is the grpc.ServiceDesc for FleetRuntime service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -624,6 +774,22 @@ var FleetRuntime_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ResumeSession",
 			Handler:    _FleetRuntime_ResumeSession_Handler,
+		},
+		{
+			MethodName: "StartUnit",
+			Handler:    _FleetRuntime_StartUnit_Handler,
+		},
+		{
+			MethodName: "StopUnit",
+			Handler:    _FleetRuntime_StopUnit_Handler,
+		},
+		{
+			MethodName: "RestartUnit",
+			Handler:    _FleetRuntime_RestartUnit_Handler,
+		},
+		{
+			MethodName: "ListUnits",
+			Handler:    _FleetRuntime_ListUnits_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

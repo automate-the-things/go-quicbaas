@@ -34,6 +34,10 @@ import (
 // process to leave after SIGTERM before it is killed, as `docker stop` does.
 const jobStopTimeoutSeconds = 10
 
+// jobCPUPeriodMicros is the CFS period a job's CPU limit is spread over, in
+// microseconds: the kernel's default, and the one `docker run --cpus` uses.
+const jobCPUPeriodMicros = 100_000
+
 // jobNamePrefix names the containers JobRuntime creates for specs that carry
 // no name of their own.
 const jobNamePrefix = "quicbaas-job-"
@@ -73,24 +77,28 @@ func NewJobRuntime(runtime *Runtime) *JobRuntime {
 // starts a detached container. It returns the container ID. A pinned spec is
 // launched by digest, and the stored image must resolve to that digest.
 func (j *JobRuntime) Run(ctx context.Context, spec *orchestration.ContainerSpec) (string, error) {
-	return j.launch(ctx, spec, false, func(id string) error {
+	return j.launch(ctx, spec, nil, func(id string) error {
 		return j.runtime.StartContainer(ctx, id)
 	})
 }
 
+// keepAfterExit is for a container whose supervisor removes it once it has
+// recorded the exit: runtime auto-removal could remove it before the
+// supervisor reads the exit code.
+func keepAfterExit(config *ContainerConfig) { config.AutoRemove = false }
+
 // launch creates the container spec describes, pulling its image when the
-// store lacks it, and runs start on it. A container whose start fails is
-// removed.
-func (j *JobRuntime) launch(ctx context.Context, spec *orchestration.ContainerSpec, supervised bool, start func(id string) error) (string, error) {
+// store lacks it, and runs start on it. adjust, when set, changes the
+// configuration made from spec before the container is created. A container
+// whose start fails is removed; its ID is returned with the error only when
+// that removal failed, so the caller knows the container may still exist.
+func (j *JobRuntime) launch(ctx context.Context, spec *orchestration.ContainerSpec, adjust func(*ContainerConfig), start func(id string) error) (string, error) {
 	config, err := jobContainerConfig(spec)
 	if err != nil {
 		return "", err
 	}
-	if supervised {
-		// The supervisor removes the container once it has recorded the
-		// exit; runtime auto-removal could remove it before the supervisor
-		// reads the exit code.
-		config.AutoRemove = false
+	if adjust != nil {
+		adjust(config)
 	}
 	if err := j.ensureImage(ctx, config.Image); err != nil {
 		return "", err
@@ -101,10 +109,12 @@ func (j *JobRuntime) launch(ctx context.Context, spec *orchestration.ContainerSp
 		return "", &orchestration.ContainerStartError{Image: spec.Image, Cause: err}
 	}
 	if err := start(state.ID); err != nil {
+		left := ""
 		if rmErr := j.runtime.RemoveContainer(context.WithoutCancel(ctx), state.ID, true); rmErr != nil {
 			err = errors.Join(err, rmErr)
+			left = state.ID
 		}
-		return "", &orchestration.ContainerStartError{Image: spec.Image, Cause: err}
+		return left, &orchestration.ContainerStartError{Image: spec.Image, Cause: err}
 	}
 	return state.ID, nil
 }
@@ -118,7 +128,7 @@ func (j *JobRuntime) launch(ctx context.Context, spec *orchestration.ContainerSp
 // it exits. The environment never leaves the process, so Cleanup is nil.
 func (j *JobRuntime) RunInteractive(ctx context.Context, spec *orchestration.ContainerSpec) (*orchestration.InteractiveProcess, error) {
 	var attached *AttachedIO
-	id, err := j.launch(ctx, spec, true, func(id string) error {
+	id, err := j.launch(ctx, spec, keepAfterExit, func(id string) error {
 		var startErr error
 		attached, startErr = j.runtime.StartAttached(ctx, id)
 		return startErr
@@ -374,6 +384,9 @@ func jobContainerConfig(spec *orchestration.ContainerSpec) (*ContainerConfig, er
 	if spec.GPUEnabled {
 		return nil, &orchestration.InputValidationError{Field: "gpu_enabled", Message: ErrJobSpecUnsupported.Error()}
 	}
+	if len(spec.Devices) > 0 {
+		return nil, fmt.Errorf("%w: devices", ErrJobSpecUnsupported)
+	}
 
 	name := spec.Name
 	if name == "" {
@@ -400,12 +413,17 @@ func jobContainerConfig(spec *orchestration.ContainerSpec) (*ContainerConfig, er
 		// small capability set and lets a non-root worker use setuid sudo
 		// within it.
 		AllowNewPrivileges: true,
+		ReadOnly:           spec.ReadOnlyRootfs,
 		AutoRemove:         spec.AutoRemove,
 		CapAdd:             slices.Clone(spec.CapAdd),
 		CapDrop:            slices.Clone(spec.CapDrop),
 	}
-	if spec.MemoryBytes > 0 || spec.PidsLimit > 0 {
+	if spec.MemoryBytes > 0 || spec.PidsLimit > 0 || spec.MilliCPU > 0 {
 		config.Resources = &ResourceLimits{MemoryLimit: spec.MemoryBytes, PidsLimit: spec.PidsLimit}
+	}
+	if spec.MilliCPU > 0 {
+		config.Resources.CPUPeriod = jobCPUPeriodMicros
+		config.Resources.CPUQuota = spec.MilliCPU * (jobCPUPeriodMicros / 1000)
 	}
 	for _, u := range spec.Ulimits {
 		config.Ulimits = append(config.Ulimits, Ulimit{Name: u.Name, Soft: u.Soft, Hard: u.Hard})

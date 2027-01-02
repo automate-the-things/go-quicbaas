@@ -489,6 +489,7 @@ func extractLogFileFlag(args []string) string {
 }
 
 func main() {
+	runUnitChild()
 	if runContainerInit() {
 		return
 	}

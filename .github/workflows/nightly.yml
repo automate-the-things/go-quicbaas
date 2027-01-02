@@ -549,12 +549,19 @@ jobs:
           set -o pipefail
           make integration-test-containerruntime 2>&1 | tee containerruntime-test.log
 
+      - name: Run the unit supervision integration suite
+        run: |
+          set -o pipefail
+          make integration-test-unit 2>&1 | tee unit-supervision-test.log
+
       - name: Upload the container runtime test log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: containerruntime-test-results
-          path: containerruntime-test.log
+          path: |
+            containerruntime-test.log
+            unit-supervision-test.log
           retention-days: 7
 
   # CUSTOMIZE (go-quicbaas #3438): the make target of the OpenTofu state

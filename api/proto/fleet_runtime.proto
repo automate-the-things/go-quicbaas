@@ -100,6 +100,21 @@ service FleetRuntime {
     // with ALREADY_EXISTS and one of another tenant with NOT_FOUND.
     // A daemon that predates this call answers UNIMPLEMENTED.
     rpc ResumeSession(ResumeSessionRequest) returns (ResumeSessionResponse);
+
+    // StartUnit starts one unit this daemon supervises and answers once it is
+    // ready. It starts no other unit: one whose dependency is not running is
+    // refused.
+    rpc StartUnit(UnitRequest) returns (UnitResponse);
+
+    // StopUnit stops one unit and answers once nothing of it runs.
+    rpc StopUnit(UnitRequest) returns (UnitResponse);
+
+    // RestartUnit stops one unit and starts it again. No other unit is
+    // touched.
+    rpc RestartUnit(UnitRequest) returns (UnitResponse);
+
+    // ListUnits returns the report of every unit this daemon supervises.
+    rpc ListUnits(ListUnitsRequest) returns (ListUnitsResponse);
 }
 
 // SigningRelayControlFrame is what the control plane sends on a SigningRelay
@@ -186,6 +201,57 @@ message HeartbeatBeat {
     bool has_container_runtime = 5;
     uint64 sequence = 6;
     google.protobuf.Timestamp emitted_at = 7;
+    // units are the units the daemon supervises, those left down first; a
+    // report that would be too large leaves the last ones out.
+    repeated UnitReport units = 8;
+    // units_total is how many units the daemon supervises.
+    uint32 units_total = 9;
+}
+
+// UnitReport is the state of one unit a daemon supervises.
+message UnitReport {
+    string unit = 1;
+    string class = 2;
+    // state is stopped, starting, running, backoff, exhausted or failed.
+    string state = 3;
+    // restarts is how many times the daemon has launched the unit again by
+    // itself.
+    int32 restarts = 4;
+    // last_exit is how the unit's last launch ended, unset when none has.
+    UnitExit last_exit = 5;
+    // exit_hook_error is why the unit's last exit hook failed, empty when it
+    // did not.
+    string exit_hook_error = 6;
+}
+
+// UnitExit is how one launch of a unit ended.
+message UnitExit {
+    // pid is the process that ended, zero when the launch started none.
+    int32 pid = 1;
+    // cause is why the launch ended, empty when the unit was asked to stop.
+    string cause = 2;
+    google.protobuf.Timestamp at = 3;
+}
+
+// UnitRequest names the unit a unit verb acts on.
+message UnitRequest {
+    string tenant_id = 1;
+    string unit = 2;
+}
+
+// UnitResponse is the unit's report after the verb.
+message UnitResponse {
+    UnitReport unit = 1;
+}
+
+// ListUnitsRequest asks for the units a daemon supervises.
+message ListUnitsRequest {
+    string tenant_id = 1;
+}
+
+// ListUnitsResponse holds every unit's report, sorted by unit name.
+message ListUnitsResponse {
+    repeated UnitReport units = 1;
 }
 
 // HeartbeatAck is the control-plane-to-daemon message on the heartbeat

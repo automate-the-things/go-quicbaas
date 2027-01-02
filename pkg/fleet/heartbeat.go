@@ -14,17 +14,20 @@
 package fleet
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/unitreport"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/httpbody"
@@ -284,6 +287,42 @@ func (s *HTTPHeartbeatSender) buildEndpoint(nodeID string) (string, error) {
 	return base.String(), nil
 }
 
+// maxUnitsBytes is the most a heartbeat's units array takes. The control
+// plane refuses a body over 64 KiB, and one unit's texts must not cost the
+// node its heartbeat.
+const maxUnitsBytes = 24 << 10
+
+// boundedUnits encodes reports as a JSON array of at most maxUnitsBytes: the
+// units that are down first, then the rest, each by name, up to the first
+// that no longer fits.
+func boundedUnits(reports []unitreport.Report) []byte {
+	down := func(r unitreport.Report) int {
+		if r.State == "exhausted" || r.State == "failed" {
+			return 0
+		}
+		return 1
+	}
+	reports = slices.Clone(reports)
+	slices.SortFunc(reports, func(a, b unitreport.Report) int {
+		return cmp.Or(cmp.Compare(down(a), down(b)), cmp.Compare(a.Unit, b.Unit))
+	})
+	units := []byte{'['}
+	for _, report := range reports {
+		encoded, err := json.Marshal(report)
+		if err != nil {
+			continue // left out, as a sample that cannot be encoded is
+		}
+		if len(units) > 1 {
+			encoded = append([]byte{','}, encoded...)
+		}
+		if len(units)+len(encoded)+len("]") > maxUnitsBytes {
+			break
+		}
+		units = append(units, encoded...)
+	}
+	return append(units, ']')
+}
+
 // heartbeatRequestBody renders one heartbeat's JSON payload.
 //
 // SEPARATE FROM THE POST so the wire shape can be asserted without a listener.
@@ -311,6 +350,9 @@ func heartbeatRequestBody(status HeartbeatStatus) string {
 		if hostMetrics, err := json.Marshal(status.HostMetrics); err == nil {
 			images += `,"host_metrics":` + string(hostMetrics)
 		}
+	}
+	if status.Units != nil {
+		images += fmt.Sprintf(`,"units":%s,"units_total":%d`, boundedUnits(status.Units), len(status.Units))
 	}
 	return fmt.Sprintf(
 		`{"active_sessions":%d,"sandbox_policy":%q,"backends":%s,"has_container_runtime":%t,`+

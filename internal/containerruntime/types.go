@@ -155,6 +155,11 @@ type ContainerConfig struct {
 	// TPMAccess enables mounting /dev/tpm0 into the container
 	TPMAccess bool `json:"tpm_access" yaml:"tpm_access"`
 
+	// Devices are the host devices the container gets, each with a node and
+	// exactly the access it names. The container is denied any other device
+	// but the engine's own defaults (/dev/null and the like).
+	Devices []Device `json:"devices,omitempty" yaml:"devices,omitempty"`
+
 	// NetworkMode specifies the network mode (bridge, host, none, slirp4netns)
 	NetworkMode string `json:"network_mode,omitempty" yaml:"network_mode,omitempty"`
 
@@ -182,6 +187,11 @@ type ContainerConfig struct {
 
 	// AutoRemove removes the container when it exits
 	AutoRemove bool `json:"auto_remove" yaml:"auto_remove"`
+
+	// CgroupParent is the cgroup v2 directory the container's own cgroup is
+	// made in, relative to the hierarchy's root. Empty leaves the place to
+	// the engine.
+	CgroupParent string `json:"cgroup_parent,omitempty" yaml:"cgroup_parent,omitempty"`
 
 	// StopTimeout is the timeout in seconds for stopping the container
 	StopTimeout *int `json:"stop_timeout,omitempty" yaml:"stop_timeout,omitempty"`
@@ -242,6 +252,22 @@ func (c *ContainerConfig) Validate() error {
 	}
 
 	return nil
+}
+
+// Device is a host device passed into a container.
+type Device struct {
+	// Path is the device node's path in the container
+	Path string `json:"path" yaml:"path"`
+
+	// Type is "c" for a character device and "b" for a block device
+	Type string `json:"type" yaml:"type"`
+
+	// Major and Minor are the device's numbers
+	Major int64 `json:"major" yaml:"major"`
+	Minor int64 `json:"minor" yaml:"minor"`
+
+	// Access is what the container may do with it, of r, w and m (mknod)
+	Access string `json:"access" yaml:"access"`
 }
 
 // Mount represents a container mount point.

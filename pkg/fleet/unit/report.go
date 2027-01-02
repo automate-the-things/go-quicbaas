@@ -3,8 +3,16 @@ package unit
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/unitreport"
 )
+
+// maxReportText is the most bytes of one error text that Reports returns.
+const maxReportText = 256
 
 // Exit is how one launch of a unit ended.
 type Exit struct {
@@ -51,6 +59,50 @@ func (s *Supervisor) Report(name string) (Report, error) {
 		report.LastExit = &exit
 	}
 	return report, nil
+}
+
+// Reports returns the report of every unit of the node, sorted by name, all
+// read at one moment.
+func (s *Supervisor) Reports() []unitreport.Report {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	reports := make([]unitreport.Report, 0, len(s.units))
+	for name, u := range s.units {
+		report := unitreport.Report{
+			Unit:          name,
+			Class:         u.def.Class,
+			State:         u.state.String(),
+			Restarts:      u.relaunches,
+			ExitHookError: reportText(u.hookErr),
+		}
+		if u.lastExit != nil {
+			report.LastExit = &unitreport.Exit{
+				PID:   u.lastExit.PID,
+				Cause: reportText(u.lastExit.Cause),
+				At:    u.lastExit.At,
+			}
+		}
+		reports = append(reports, report)
+	}
+	slices.SortFunc(reports, func(a, b unitreport.Report) int { return strings.Compare(a.Unit, b.Unit) })
+	return reports
+}
+
+// reportText is err's message as valid UTF-8, cut at maxReportText bytes on a
+// rune boundary; empty for a nil error.
+func reportText(err error) string {
+	if err == nil {
+		return ""
+	}
+	text := strings.ToValidUTF8(err.Error(), string(utf8.RuneError))
+	if len(text) <= maxReportText {
+		return text
+	}
+	end := maxReportText
+	for !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end]
 }
 
 // noteExit records how a launch of u ended. ctx is the run's: a launch that

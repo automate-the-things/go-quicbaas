@@ -606,8 +606,13 @@ type HeartbeatBeat struct {
 	HasContainerRuntime bool                   `protobuf:"varint,5,opt,name=has_container_runtime,json=hasContainerRuntime,proto3" json:"has_container_runtime,omitempty"`
 	Sequence            uint64                 `protobuf:"varint,6,opt,name=sequence,proto3" json:"sequence,omitempty"`
 	EmittedAt           *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=emitted_at,json=emittedAt,proto3" json:"emitted_at,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// units are the units the daemon supervises, those left down first; a
+	// report that would be too large leaves the last ones out.
+	Units []*UnitReport `protobuf:"bytes,8,rep,name=units,proto3" json:"units,omitempty"`
+	// units_total is how many units the daemon supervises.
+	UnitsTotal    uint32 `protobuf:"varint,9,opt,name=units_total,json=unitsTotal,proto3" json:"units_total,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *HeartbeatBeat) Reset() {
@@ -689,6 +694,362 @@ func (x *HeartbeatBeat) GetEmittedAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *HeartbeatBeat) GetUnits() []*UnitReport {
+	if x != nil {
+		return x.Units
+	}
+	return nil
+}
+
+func (x *HeartbeatBeat) GetUnitsTotal() uint32 {
+	if x != nil {
+		return x.UnitsTotal
+	}
+	return 0
+}
+
+// UnitReport is the state of one unit a daemon supervises.
+type UnitReport struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Unit  string                 `protobuf:"bytes,1,opt,name=unit,proto3" json:"unit,omitempty"`
+	Class string                 `protobuf:"bytes,2,opt,name=class,proto3" json:"class,omitempty"`
+	// state is stopped, starting, running, backoff, exhausted or failed.
+	State string `protobuf:"bytes,3,opt,name=state,proto3" json:"state,omitempty"`
+	// restarts is how many times the daemon has launched the unit again by
+	// itself.
+	Restarts int32 `protobuf:"varint,4,opt,name=restarts,proto3" json:"restarts,omitempty"`
+	// last_exit is how the unit's last launch ended, unset when none has.
+	LastExit *UnitExit `protobuf:"bytes,5,opt,name=last_exit,json=lastExit,proto3" json:"last_exit,omitempty"`
+	// exit_hook_error is why the unit's last exit hook failed, empty when it
+	// did not.
+	ExitHookError string `protobuf:"bytes,6,opt,name=exit_hook_error,json=exitHookError,proto3" json:"exit_hook_error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UnitReport) Reset() {
+	*x = UnitReport{}
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UnitReport) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UnitReport) ProtoMessage() {}
+
+func (x *UnitReport) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UnitReport.ProtoReflect.Descriptor instead.
+func (*UnitReport) Descriptor() ([]byte, []int) {
+	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *UnitReport) GetUnit() string {
+	if x != nil {
+		return x.Unit
+	}
+	return ""
+}
+
+func (x *UnitReport) GetClass() string {
+	if x != nil {
+		return x.Class
+	}
+	return ""
+}
+
+func (x *UnitReport) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *UnitReport) GetRestarts() int32 {
+	if x != nil {
+		return x.Restarts
+	}
+	return 0
+}
+
+func (x *UnitReport) GetLastExit() *UnitExit {
+	if x != nil {
+		return x.LastExit
+	}
+	return nil
+}
+
+func (x *UnitReport) GetExitHookError() string {
+	if x != nil {
+		return x.ExitHookError
+	}
+	return ""
+}
+
+// UnitExit is how one launch of a unit ended.
+type UnitExit struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// pid is the process that ended, zero when the launch started none.
+	Pid int32 `protobuf:"varint,1,opt,name=pid,proto3" json:"pid,omitempty"`
+	// cause is why the launch ended, empty when the unit was asked to stop.
+	Cause         string                 `protobuf:"bytes,2,opt,name=cause,proto3" json:"cause,omitempty"`
+	At            *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=at,proto3" json:"at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UnitExit) Reset() {
+	*x = UnitExit{}
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UnitExit) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UnitExit) ProtoMessage() {}
+
+func (x *UnitExit) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UnitExit.ProtoReflect.Descriptor instead.
+func (*UnitExit) Descriptor() ([]byte, []int) {
+	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *UnitExit) GetPid() int32 {
+	if x != nil {
+		return x.Pid
+	}
+	return 0
+}
+
+func (x *UnitExit) GetCause() string {
+	if x != nil {
+		return x.Cause
+	}
+	return ""
+}
+
+func (x *UnitExit) GetAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.At
+	}
+	return nil
+}
+
+// UnitRequest names the unit a unit verb acts on.
+type UnitRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	Unit          string                 `protobuf:"bytes,2,opt,name=unit,proto3" json:"unit,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UnitRequest) Reset() {
+	*x = UnitRequest{}
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UnitRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UnitRequest) ProtoMessage() {}
+
+func (x *UnitRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UnitRequest.ProtoReflect.Descriptor instead.
+func (*UnitRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *UnitRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *UnitRequest) GetUnit() string {
+	if x != nil {
+		return x.Unit
+	}
+	return ""
+}
+
+// UnitResponse is the unit's report after the verb.
+type UnitResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Unit          *UnitReport            `protobuf:"bytes,1,opt,name=unit,proto3" json:"unit,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UnitResponse) Reset() {
+	*x = UnitResponse{}
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UnitResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UnitResponse) ProtoMessage() {}
+
+func (x *UnitResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UnitResponse.ProtoReflect.Descriptor instead.
+func (*UnitResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *UnitResponse) GetUnit() *UnitReport {
+	if x != nil {
+		return x.Unit
+	}
+	return nil
+}
+
+// ListUnitsRequest asks for the units a daemon supervises.
+type ListUnitsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListUnitsRequest) Reset() {
+	*x = ListUnitsRequest{}
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListUnitsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListUnitsRequest) ProtoMessage() {}
+
+func (x *ListUnitsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListUnitsRequest.ProtoReflect.Descriptor instead.
+func (*ListUnitsRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *ListUnitsRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+// ListUnitsResponse holds every unit's report, sorted by unit name.
+type ListUnitsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Units         []*UnitReport          `protobuf:"bytes,1,rep,name=units,proto3" json:"units,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListUnitsResponse) Reset() {
+	*x = ListUnitsResponse{}
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListUnitsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListUnitsResponse) ProtoMessage() {}
+
+func (x *ListUnitsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListUnitsResponse.ProtoReflect.Descriptor instead.
+func (*ListUnitsResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *ListUnitsResponse) GetUnits() []*UnitReport {
+	if x != nil {
+		return x.Units
+	}
+	return nil
+}
+
 // HeartbeatAck is the control-plane-to-daemon message on the heartbeat
 // stream. The optional tenant override field lets the orchestrator push
 // policy changes without a separate RPC round trip.
@@ -703,7 +1064,7 @@ type HeartbeatAck struct {
 
 func (x *HeartbeatAck) Reset() {
 	*x = HeartbeatAck{}
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[9]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -715,7 +1076,7 @@ func (x *HeartbeatAck) String() string {
 func (*HeartbeatAck) ProtoMessage() {}
 
 func (x *HeartbeatAck) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[9]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -728,7 +1089,7 @@ func (x *HeartbeatAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatAck.ProtoReflect.Descriptor instead.
 func (*HeartbeatAck) Descriptor() ([]byte, []int) {
-	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{9}
+	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *HeartbeatAck) GetSequence() uint64 {
@@ -780,7 +1141,7 @@ type InferRequest struct {
 
 func (x *InferRequest) Reset() {
 	*x = InferRequest{}
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[10]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -792,7 +1153,7 @@ func (x *InferRequest) String() string {
 func (*InferRequest) ProtoMessage() {}
 
 func (x *InferRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[10]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -805,7 +1166,7 @@ func (x *InferRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InferRequest.ProtoReflect.Descriptor instead.
 func (*InferRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{10}
+	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *InferRequest) GetBackend() string {
@@ -863,7 +1224,7 @@ type ListModelsRequest struct {
 
 func (x *ListModelsRequest) Reset() {
 	*x = ListModelsRequest{}
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[11]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -875,7 +1236,7 @@ func (x *ListModelsRequest) String() string {
 func (*ListModelsRequest) ProtoMessage() {}
 
 func (x *ListModelsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[11]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -888,7 +1249,7 @@ func (x *ListModelsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListModelsRequest.ProtoReflect.Descriptor instead.
 func (*ListModelsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{11}
+	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *ListModelsRequest) GetBackend() string {
@@ -918,7 +1279,7 @@ type ListModelsResponse struct {
 
 func (x *ListModelsResponse) Reset() {
 	*x = ListModelsResponse{}
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[12]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -930,7 +1291,7 @@ func (x *ListModelsResponse) String() string {
 func (*ListModelsResponse) ProtoMessage() {}
 
 func (x *ListModelsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[12]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -943,7 +1304,7 @@ func (x *ListModelsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListModelsResponse.ProtoReflect.Descriptor instead.
 func (*ListModelsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{12}
+	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ListModelsResponse) GetBackend() string {
@@ -984,7 +1345,7 @@ type InferResponse struct {
 
 func (x *InferResponse) Reset() {
 	*x = InferResponse{}
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[13]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -996,7 +1357,7 @@ func (x *InferResponse) String() string {
 func (*InferResponse) ProtoMessage() {}
 
 func (x *InferResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[13]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1009,7 +1370,7 @@ func (x *InferResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InferResponse.ProtoReflect.Descriptor instead.
 func (*InferResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{13}
+	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *InferResponse) GetDelta() []*ContentBlock {
@@ -1057,7 +1418,7 @@ type ExecSessionRequest struct {
 
 func (x *ExecSessionRequest) Reset() {
 	*x = ExecSessionRequest{}
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[14]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1069,7 +1430,7 @@ func (x *ExecSessionRequest) String() string {
 func (*ExecSessionRequest) ProtoMessage() {}
 
 func (x *ExecSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[14]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1082,7 +1443,7 @@ func (x *ExecSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecSessionRequest.ProtoReflect.Descriptor instead.
 func (*ExecSessionRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{14}
+	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ExecSessionRequest) GetTenantId() string {
@@ -1145,7 +1506,7 @@ type ExecSessionResponse struct {
 
 func (x *ExecSessionResponse) Reset() {
 	*x = ExecSessionResponse{}
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[15]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1157,7 +1518,7 @@ func (x *ExecSessionResponse) String() string {
 func (*ExecSessionResponse) ProtoMessage() {}
 
 func (x *ExecSessionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[15]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1170,7 +1531,7 @@ func (x *ExecSessionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecSessionResponse.ProtoReflect.Descriptor instead.
 func (*ExecSessionResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{15}
+	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ExecSessionResponse) GetExitCode() int32 {
@@ -1214,7 +1575,7 @@ type RemoveWorkspaceRequest struct {
 
 func (x *RemoveWorkspaceRequest) Reset() {
 	*x = RemoveWorkspaceRequest{}
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[16]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1226,7 +1587,7 @@ func (x *RemoveWorkspaceRequest) String() string {
 func (*RemoveWorkspaceRequest) ProtoMessage() {}
 
 func (x *RemoveWorkspaceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[16]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1239,7 +1600,7 @@ func (x *RemoveWorkspaceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveWorkspaceRequest.ProtoReflect.Descriptor instead.
 func (*RemoveWorkspaceRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{16}
+	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *RemoveWorkspaceRequest) GetTenantId() string {
@@ -1274,7 +1635,7 @@ type RemoveWorkspaceResponse struct {
 
 func (x *RemoveWorkspaceResponse) Reset() {
 	*x = RemoveWorkspaceResponse{}
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[17]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1286,7 +1647,7 @@ func (x *RemoveWorkspaceResponse) String() string {
 func (*RemoveWorkspaceResponse) ProtoMessage() {}
 
 func (x *RemoveWorkspaceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[17]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1299,7 +1660,7 @@ func (x *RemoveWorkspaceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveWorkspaceResponse.ProtoReflect.Descriptor instead.
 func (*RemoveWorkspaceResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{17}
+	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *RemoveWorkspaceResponse) GetRemoved() bool {
@@ -1330,7 +1691,7 @@ type ResumeSessionRequest struct {
 
 func (x *ResumeSessionRequest) Reset() {
 	*x = ResumeSessionRequest{}
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[18]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1342,7 +1703,7 @@ func (x *ResumeSessionRequest) String() string {
 func (*ResumeSessionRequest) ProtoMessage() {}
 
 func (x *ResumeSessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[18]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1355,7 +1716,7 @@ func (x *ResumeSessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResumeSessionRequest.ProtoReflect.Descriptor instead.
 func (*ResumeSessionRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{18}
+	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *ResumeSessionRequest) GetSessionId() string {
@@ -1400,7 +1761,7 @@ type SessionTranscript struct {
 
 func (x *SessionTranscript) Reset() {
 	*x = SessionTranscript{}
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[19]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1412,7 +1773,7 @@ func (x *SessionTranscript) String() string {
 func (*SessionTranscript) ProtoMessage() {}
 
 func (x *SessionTranscript) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[19]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1425,7 +1786,7 @@ func (x *SessionTranscript) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionTranscript.ProtoReflect.Descriptor instead.
 func (*SessionTranscript) Descriptor() ([]byte, []int) {
-	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{19}
+	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *SessionTranscript) GetSystemPrompt() string {
@@ -1461,7 +1822,7 @@ type SessionTranscriptTurn struct {
 
 func (x *SessionTranscriptTurn) Reset() {
 	*x = SessionTranscriptTurn{}
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[20]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1473,7 +1834,7 @@ func (x *SessionTranscriptTurn) String() string {
 func (*SessionTranscriptTurn) ProtoMessage() {}
 
 func (x *SessionTranscriptTurn) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[20]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1486,7 +1847,7 @@ func (x *SessionTranscriptTurn) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionTranscriptTurn.ProtoReflect.Descriptor instead.
 func (*SessionTranscriptTurn) Descriptor() ([]byte, []int) {
-	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{20}
+	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *SessionTranscriptTurn) GetRole() string {
@@ -1521,7 +1882,7 @@ type ResumeSessionResponse struct {
 
 func (x *ResumeSessionResponse) Reset() {
 	*x = ResumeSessionResponse{}
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[21]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1533,7 +1894,7 @@ func (x *ResumeSessionResponse) String() string {
 func (*ResumeSessionResponse) ProtoMessage() {}
 
 func (x *ResumeSessionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[21]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1546,7 +1907,7 @@ func (x *ResumeSessionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResumeSessionResponse.ProtoReflect.Descriptor instead.
 func (*ResumeSessionResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{21}
+	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *ResumeSessionResponse) GetSession() *SpawnSessionResponse {
@@ -1601,7 +1962,7 @@ type SessionFaultEvidence struct {
 
 func (x *SessionFaultEvidence) Reset() {
 	*x = SessionFaultEvidence{}
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[22]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1613,7 +1974,7 @@ func (x *SessionFaultEvidence) String() string {
 func (*SessionFaultEvidence) ProtoMessage() {}
 
 func (x *SessionFaultEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_fleet_runtime_proto_msgTypes[22]
+	mi := &file_api_proto_fleet_runtime_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1626,7 +1987,7 @@ func (x *SessionFaultEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionFaultEvidence.ProtoReflect.Descriptor instead.
 func (*SessionFaultEvidence) Descriptor() ([]byte, []int) {
-	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{22}
+	return file_api_proto_fleet_runtime_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *SessionFaultEvidence) GetFault() string {
@@ -1683,7 +2044,7 @@ const file_api_proto_fleet_runtime_proto_rawDesc = "" +
 	"\ttenant_id\x18\x03 \x01(\tR\btenantId\x12\x16\n" +
 	"\x06scopes\x18\x04 \x03(\tR\x06scopes\x12\x1b\n" +
 	"\tclient_id\x18\x05 \x01(\tR\bclientId\x12#\n" +
-	"\rclient_secret\x18\x06 \x01(\tR\fclientSecret\"\x9f\x02\n" +
+	"\rclient_secret\x18\x06 \x01(\tR\fclientSecret\"\xfd\x02\n" +
 	"\rHeartbeatBeat\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12'\n" +
 	"\x0factive_sessions\x18\x02 \x01(\x05R\x0eactiveSessions\x12\x1a\n" +
@@ -1692,7 +2053,31 @@ const file_api_proto_fleet_runtime_proto_rawDesc = "" +
 	"\x15has_container_runtime\x18\x05 \x01(\bR\x13hasContainerRuntime\x12\x1a\n" +
 	"\bsequence\x18\x06 \x01(\x04R\bsequence\x129\n" +
 	"\n" +
-	"emitted_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\temittedAt\"\xac\x01\n" +
+	"emitted_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\temittedAt\x12;\n" +
+	"\x05units\x18\b \x03(\v2%.quicbaas.fleet.runtime.v1.UnitReportR\x05units\x12\x1f\n" +
+	"\vunits_total\x18\t \x01(\rR\n" +
+	"unitsTotal\"\xd2\x01\n" +
+	"\n" +
+	"UnitReport\x12\x12\n" +
+	"\x04unit\x18\x01 \x01(\tR\x04unit\x12\x14\n" +
+	"\x05class\x18\x02 \x01(\tR\x05class\x12\x14\n" +
+	"\x05state\x18\x03 \x01(\tR\x05state\x12\x1a\n" +
+	"\brestarts\x18\x04 \x01(\x05R\brestarts\x12@\n" +
+	"\tlast_exit\x18\x05 \x01(\v2#.quicbaas.fleet.runtime.v1.UnitExitR\blastExit\x12&\n" +
+	"\x0fexit_hook_error\x18\x06 \x01(\tR\rexitHookError\"^\n" +
+	"\bUnitExit\x12\x10\n" +
+	"\x03pid\x18\x01 \x01(\x05R\x03pid\x12\x14\n" +
+	"\x05cause\x18\x02 \x01(\tR\x05cause\x12*\n" +
+	"\x02at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x02at\">\n" +
+	"\vUnitRequest\x12\x1b\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x12\n" +
+	"\x04unit\x18\x02 \x01(\tR\x04unit\"I\n" +
+	"\fUnitResponse\x129\n" +
+	"\x04unit\x18\x01 \x01(\v2%.quicbaas.fleet.runtime.v1.UnitReportR\x04unit\"/\n" +
+	"\x10ListUnitsRequest\x12\x1b\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\"P\n" +
+	"\x11ListUnitsResponse\x12;\n" +
+	"\x05units\x18\x01 \x03(\v2%.quicbaas.fleet.runtime.v1.UnitReportR\x05units\"\xac\x01\n" +
 	"\fHeartbeatAck\x12\x1a\n" +
 	"\bsequence\x18\x01 \x01(\x04R\bsequence\x12;\n" +
 	"\vreceived_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
@@ -1768,8 +2153,7 @@ const file_api_proto_fleet_runtime_proto_rawDesc = "" +
 	"\x14SessionFaultEvidence\x12\x14\n" +
 	"\x05fault\x18\x01 \x01(\tR\x05fault\x12\x1d\n" +
 	"\n" +
-	"session_id\x18\x02 \x01(\tR\tsessionId2\x99\n" +
-	"\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionId2\x9c\r\n" +
 	"\fFleetRuntime\x12]\n" +
 	"\x06Enroll\x12(.quicbaas.fleet.runtime.v1.EnrollRequest\x1a).quicbaas.fleet.runtime.v1.EnrollResponse\x12f\n" +
 	"\x05Spawn\x12-.quicbaas.orchestrator.v1.SpawnSessionRequest\x1a..quicbaas.orchestrator.v1.SpawnSessionResponse\x12k\n" +
@@ -1783,7 +2167,11 @@ const file_api_proto_fleet_runtime_proto_rawDesc = "" +
 	"\vExecSession\x12-.quicbaas.fleet.runtime.v1.ExecSessionRequest\x1a..quicbaas.fleet.runtime.v1.ExecSessionResponse\x12y\n" +
 	"\fSigningRelay\x123.quicbaas.fleet.runtime.v1.SigningRelayControlFrame\x1a0.quicbaas.fleet.runtime.v1.SigningRelayNodeFrame(\x010\x01\x12x\n" +
 	"\x0fRemoveWorkspace\x121.quicbaas.fleet.runtime.v1.RemoveWorkspaceRequest\x1a2.quicbaas.fleet.runtime.v1.RemoveWorkspaceResponse\x12r\n" +
-	"\rResumeSession\x12/.quicbaas.fleet.runtime.v1.ResumeSessionRequest\x1a0.quicbaas.fleet.runtime.v1.ResumeSessionResponseB3Z1github.com/jeremyhahn/go-quicbaas/api/proto;protob\x06proto3"
+	"\rResumeSession\x12/.quicbaas.fleet.runtime.v1.ResumeSessionRequest\x1a0.quicbaas.fleet.runtime.v1.ResumeSessionResponse\x12\\\n" +
+	"\tStartUnit\x12&.quicbaas.fleet.runtime.v1.UnitRequest\x1a'.quicbaas.fleet.runtime.v1.UnitResponse\x12[\n" +
+	"\bStopUnit\x12&.quicbaas.fleet.runtime.v1.UnitRequest\x1a'.quicbaas.fleet.runtime.v1.UnitResponse\x12^\n" +
+	"\vRestartUnit\x12&.quicbaas.fleet.runtime.v1.UnitRequest\x1a'.quicbaas.fleet.runtime.v1.UnitResponse\x12f\n" +
+	"\tListUnits\x12+.quicbaas.fleet.runtime.v1.ListUnitsRequest\x1a,.quicbaas.fleet.runtime.v1.ListUnitsResponseB3Z1github.com/jeremyhahn/go-quicbaas/api/proto;protob\x06proto3"
 
 var (
 	file_api_proto_fleet_runtime_proto_rawDescOnce sync.Once
@@ -1797,7 +2185,7 @@ func file_api_proto_fleet_runtime_proto_rawDescGZIP() []byte {
 	return file_api_proto_fleet_runtime_proto_rawDescData
 }
 
-var file_api_proto_fleet_runtime_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
+var file_api_proto_fleet_runtime_proto_msgTypes = make([]protoimpl.MessageInfo, 31)
 var file_api_proto_fleet_runtime_proto_goTypes = []any{
 	(*SigningRelayControlFrame)(nil), // 0: quicbaas.fleet.runtime.v1.SigningRelayControlFrame
 	(*SigningRelayOpen)(nil),         // 1: quicbaas.fleet.runtime.v1.SigningRelayOpen
@@ -1808,76 +2196,95 @@ var file_api_proto_fleet_runtime_proto_goTypes = []any{
 	(*EnrollRequest)(nil),            // 6: quicbaas.fleet.runtime.v1.EnrollRequest
 	(*EnrollResponse)(nil),           // 7: quicbaas.fleet.runtime.v1.EnrollResponse
 	(*HeartbeatBeat)(nil),            // 8: quicbaas.fleet.runtime.v1.HeartbeatBeat
-	(*HeartbeatAck)(nil),             // 9: quicbaas.fleet.runtime.v1.HeartbeatAck
-	(*InferRequest)(nil),             // 10: quicbaas.fleet.runtime.v1.InferRequest
-	(*ListModelsRequest)(nil),        // 11: quicbaas.fleet.runtime.v1.ListModelsRequest
-	(*ListModelsResponse)(nil),       // 12: quicbaas.fleet.runtime.v1.ListModelsResponse
-	(*InferResponse)(nil),            // 13: quicbaas.fleet.runtime.v1.InferResponse
-	(*ExecSessionRequest)(nil),       // 14: quicbaas.fleet.runtime.v1.ExecSessionRequest
-	(*ExecSessionResponse)(nil),      // 15: quicbaas.fleet.runtime.v1.ExecSessionResponse
-	(*RemoveWorkspaceRequest)(nil),   // 16: quicbaas.fleet.runtime.v1.RemoveWorkspaceRequest
-	(*RemoveWorkspaceResponse)(nil),  // 17: quicbaas.fleet.runtime.v1.RemoveWorkspaceResponse
-	(*ResumeSessionRequest)(nil),     // 18: quicbaas.fleet.runtime.v1.ResumeSessionRequest
-	(*SessionTranscript)(nil),        // 19: quicbaas.fleet.runtime.v1.SessionTranscript
-	(*SessionTranscriptTurn)(nil),    // 20: quicbaas.fleet.runtime.v1.SessionTranscriptTurn
-	(*ResumeSessionResponse)(nil),    // 21: quicbaas.fleet.runtime.v1.ResumeSessionResponse
-	(*SessionFaultEvidence)(nil),     // 22: quicbaas.fleet.runtime.v1.SessionFaultEvidence
-	nil,                              // 23: quicbaas.fleet.runtime.v1.InferRequest.MetadataEntry
-	nil,                              // 24: quicbaas.fleet.runtime.v1.ExecSessionRequest.EnvEntry
-	(*timestamppb.Timestamp)(nil),    // 25: google.protobuf.Timestamp
-	(*ContentBlock)(nil),             // 26: quicbaas.orchestrator.v1.ContentBlock
-	(*SpawnSessionRequest)(nil),      // 27: quicbaas.orchestrator.v1.SpawnSessionRequest
-	(*SpawnSessionResponse)(nil),     // 28: quicbaas.orchestrator.v1.SpawnSessionResponse
-	(*PromptSessionRequest)(nil),     // 29: quicbaas.orchestrator.v1.PromptSessionRequest
-	(*SessionStatusRequest)(nil),     // 30: quicbaas.orchestrator.v1.SessionStatusRequest
-	(*CloseSessionRequest)(nil),      // 31: quicbaas.orchestrator.v1.CloseSessionRequest
-	(*PromptSessionResponse)(nil),    // 32: quicbaas.orchestrator.v1.PromptSessionResponse
-	(*SessionStatusResponse)(nil),    // 33: quicbaas.orchestrator.v1.SessionStatusResponse
-	(*CloseSessionResponse)(nil),     // 34: quicbaas.orchestrator.v1.CloseSessionResponse
+	(*UnitReport)(nil),               // 9: quicbaas.fleet.runtime.v1.UnitReport
+	(*UnitExit)(nil),                 // 10: quicbaas.fleet.runtime.v1.UnitExit
+	(*UnitRequest)(nil),              // 11: quicbaas.fleet.runtime.v1.UnitRequest
+	(*UnitResponse)(nil),             // 12: quicbaas.fleet.runtime.v1.UnitResponse
+	(*ListUnitsRequest)(nil),         // 13: quicbaas.fleet.runtime.v1.ListUnitsRequest
+	(*ListUnitsResponse)(nil),        // 14: quicbaas.fleet.runtime.v1.ListUnitsResponse
+	(*HeartbeatAck)(nil),             // 15: quicbaas.fleet.runtime.v1.HeartbeatAck
+	(*InferRequest)(nil),             // 16: quicbaas.fleet.runtime.v1.InferRequest
+	(*ListModelsRequest)(nil),        // 17: quicbaas.fleet.runtime.v1.ListModelsRequest
+	(*ListModelsResponse)(nil),       // 18: quicbaas.fleet.runtime.v1.ListModelsResponse
+	(*InferResponse)(nil),            // 19: quicbaas.fleet.runtime.v1.InferResponse
+	(*ExecSessionRequest)(nil),       // 20: quicbaas.fleet.runtime.v1.ExecSessionRequest
+	(*ExecSessionResponse)(nil),      // 21: quicbaas.fleet.runtime.v1.ExecSessionResponse
+	(*RemoveWorkspaceRequest)(nil),   // 22: quicbaas.fleet.runtime.v1.RemoveWorkspaceRequest
+	(*RemoveWorkspaceResponse)(nil),  // 23: quicbaas.fleet.runtime.v1.RemoveWorkspaceResponse
+	(*ResumeSessionRequest)(nil),     // 24: quicbaas.fleet.runtime.v1.ResumeSessionRequest
+	(*SessionTranscript)(nil),        // 25: quicbaas.fleet.runtime.v1.SessionTranscript
+	(*SessionTranscriptTurn)(nil),    // 26: quicbaas.fleet.runtime.v1.SessionTranscriptTurn
+	(*ResumeSessionResponse)(nil),    // 27: quicbaas.fleet.runtime.v1.ResumeSessionResponse
+	(*SessionFaultEvidence)(nil),     // 28: quicbaas.fleet.runtime.v1.SessionFaultEvidence
+	nil,                              // 29: quicbaas.fleet.runtime.v1.InferRequest.MetadataEntry
+	nil,                              // 30: quicbaas.fleet.runtime.v1.ExecSessionRequest.EnvEntry
+	(*timestamppb.Timestamp)(nil),    // 31: google.protobuf.Timestamp
+	(*ContentBlock)(nil),             // 32: quicbaas.orchestrator.v1.ContentBlock
+	(*SpawnSessionRequest)(nil),      // 33: quicbaas.orchestrator.v1.SpawnSessionRequest
+	(*SpawnSessionResponse)(nil),     // 34: quicbaas.orchestrator.v1.SpawnSessionResponse
+	(*PromptSessionRequest)(nil),     // 35: quicbaas.orchestrator.v1.PromptSessionRequest
+	(*SessionStatusRequest)(nil),     // 36: quicbaas.orchestrator.v1.SessionStatusRequest
+	(*CloseSessionRequest)(nil),      // 37: quicbaas.orchestrator.v1.CloseSessionRequest
+	(*PromptSessionResponse)(nil),    // 38: quicbaas.orchestrator.v1.PromptSessionResponse
+	(*SessionStatusResponse)(nil),    // 39: quicbaas.orchestrator.v1.SessionStatusResponse
+	(*CloseSessionResponse)(nil),     // 40: quicbaas.orchestrator.v1.CloseSessionResponse
 }
 var file_api_proto_fleet_runtime_proto_depIdxs = []int32{
 	1,  // 0: quicbaas.fleet.runtime.v1.SigningRelayControlFrame.open:type_name -> quicbaas.fleet.runtime.v1.SigningRelayOpen
 	2,  // 1: quicbaas.fleet.runtime.v1.SigningRelayControlFrame.result:type_name -> quicbaas.fleet.runtime.v1.SigningRelayResult
 	4,  // 2: quicbaas.fleet.runtime.v1.SigningRelayNodeFrame.attached:type_name -> quicbaas.fleet.runtime.v1.SigningRelayAttached
 	5,  // 3: quicbaas.fleet.runtime.v1.SigningRelayNodeFrame.sign:type_name -> quicbaas.fleet.runtime.v1.SigningRelaySign
-	25, // 4: quicbaas.fleet.runtime.v1.HeartbeatBeat.emitted_at:type_name -> google.protobuf.Timestamp
-	25, // 5: quicbaas.fleet.runtime.v1.HeartbeatAck.received_at:type_name -> google.protobuf.Timestamp
-	23, // 6: quicbaas.fleet.runtime.v1.InferRequest.metadata:type_name -> quicbaas.fleet.runtime.v1.InferRequest.MetadataEntry
-	26, // 7: quicbaas.fleet.runtime.v1.InferResponse.delta:type_name -> quicbaas.orchestrator.v1.ContentBlock
-	24, // 8: quicbaas.fleet.runtime.v1.ExecSessionRequest.env:type_name -> quicbaas.fleet.runtime.v1.ExecSessionRequest.EnvEntry
-	27, // 9: quicbaas.fleet.runtime.v1.ResumeSessionRequest.spawn:type_name -> quicbaas.orchestrator.v1.SpawnSessionRequest
-	19, // 10: quicbaas.fleet.runtime.v1.ResumeSessionRequest.transcript:type_name -> quicbaas.fleet.runtime.v1.SessionTranscript
-	20, // 11: quicbaas.fleet.runtime.v1.SessionTranscript.turns:type_name -> quicbaas.fleet.runtime.v1.SessionTranscriptTurn
-	28, // 12: quicbaas.fleet.runtime.v1.ResumeSessionResponse.session:type_name -> quicbaas.orchestrator.v1.SpawnSessionResponse
-	6,  // 13: quicbaas.fleet.runtime.v1.FleetRuntime.Enroll:input_type -> quicbaas.fleet.runtime.v1.EnrollRequest
-	27, // 14: quicbaas.fleet.runtime.v1.FleetRuntime.Spawn:input_type -> quicbaas.orchestrator.v1.SpawnSessionRequest
-	29, // 15: quicbaas.fleet.runtime.v1.FleetRuntime.Prompt:input_type -> quicbaas.orchestrator.v1.PromptSessionRequest
-	30, // 16: quicbaas.fleet.runtime.v1.FleetRuntime.Status:input_type -> quicbaas.orchestrator.v1.SessionStatusRequest
-	31, // 17: quicbaas.fleet.runtime.v1.FleetRuntime.Close:input_type -> quicbaas.orchestrator.v1.CloseSessionRequest
-	8,  // 18: quicbaas.fleet.runtime.v1.FleetRuntime.Heartbeat:input_type -> quicbaas.fleet.runtime.v1.HeartbeatBeat
-	10, // 19: quicbaas.fleet.runtime.v1.FleetRuntime.Infer:input_type -> quicbaas.fleet.runtime.v1.InferRequest
-	11, // 20: quicbaas.fleet.runtime.v1.FleetRuntime.ListModels:input_type -> quicbaas.fleet.runtime.v1.ListModelsRequest
-	14, // 21: quicbaas.fleet.runtime.v1.FleetRuntime.ExecSession:input_type -> quicbaas.fleet.runtime.v1.ExecSessionRequest
-	0,  // 22: quicbaas.fleet.runtime.v1.FleetRuntime.SigningRelay:input_type -> quicbaas.fleet.runtime.v1.SigningRelayControlFrame
-	16, // 23: quicbaas.fleet.runtime.v1.FleetRuntime.RemoveWorkspace:input_type -> quicbaas.fleet.runtime.v1.RemoveWorkspaceRequest
-	18, // 24: quicbaas.fleet.runtime.v1.FleetRuntime.ResumeSession:input_type -> quicbaas.fleet.runtime.v1.ResumeSessionRequest
-	7,  // 25: quicbaas.fleet.runtime.v1.FleetRuntime.Enroll:output_type -> quicbaas.fleet.runtime.v1.EnrollResponse
-	28, // 26: quicbaas.fleet.runtime.v1.FleetRuntime.Spawn:output_type -> quicbaas.orchestrator.v1.SpawnSessionResponse
-	32, // 27: quicbaas.fleet.runtime.v1.FleetRuntime.Prompt:output_type -> quicbaas.orchestrator.v1.PromptSessionResponse
-	33, // 28: quicbaas.fleet.runtime.v1.FleetRuntime.Status:output_type -> quicbaas.orchestrator.v1.SessionStatusResponse
-	34, // 29: quicbaas.fleet.runtime.v1.FleetRuntime.Close:output_type -> quicbaas.orchestrator.v1.CloseSessionResponse
-	9,  // 30: quicbaas.fleet.runtime.v1.FleetRuntime.Heartbeat:output_type -> quicbaas.fleet.runtime.v1.HeartbeatAck
-	13, // 31: quicbaas.fleet.runtime.v1.FleetRuntime.Infer:output_type -> quicbaas.fleet.runtime.v1.InferResponse
-	12, // 32: quicbaas.fleet.runtime.v1.FleetRuntime.ListModels:output_type -> quicbaas.fleet.runtime.v1.ListModelsResponse
-	15, // 33: quicbaas.fleet.runtime.v1.FleetRuntime.ExecSession:output_type -> quicbaas.fleet.runtime.v1.ExecSessionResponse
-	3,  // 34: quicbaas.fleet.runtime.v1.FleetRuntime.SigningRelay:output_type -> quicbaas.fleet.runtime.v1.SigningRelayNodeFrame
-	17, // 35: quicbaas.fleet.runtime.v1.FleetRuntime.RemoveWorkspace:output_type -> quicbaas.fleet.runtime.v1.RemoveWorkspaceResponse
-	21, // 36: quicbaas.fleet.runtime.v1.FleetRuntime.ResumeSession:output_type -> quicbaas.fleet.runtime.v1.ResumeSessionResponse
-	25, // [25:37] is the sub-list for method output_type
-	13, // [13:25] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	31, // 4: quicbaas.fleet.runtime.v1.HeartbeatBeat.emitted_at:type_name -> google.protobuf.Timestamp
+	9,  // 5: quicbaas.fleet.runtime.v1.HeartbeatBeat.units:type_name -> quicbaas.fleet.runtime.v1.UnitReport
+	10, // 6: quicbaas.fleet.runtime.v1.UnitReport.last_exit:type_name -> quicbaas.fleet.runtime.v1.UnitExit
+	31, // 7: quicbaas.fleet.runtime.v1.UnitExit.at:type_name -> google.protobuf.Timestamp
+	9,  // 8: quicbaas.fleet.runtime.v1.UnitResponse.unit:type_name -> quicbaas.fleet.runtime.v1.UnitReport
+	9,  // 9: quicbaas.fleet.runtime.v1.ListUnitsResponse.units:type_name -> quicbaas.fleet.runtime.v1.UnitReport
+	31, // 10: quicbaas.fleet.runtime.v1.HeartbeatAck.received_at:type_name -> google.protobuf.Timestamp
+	29, // 11: quicbaas.fleet.runtime.v1.InferRequest.metadata:type_name -> quicbaas.fleet.runtime.v1.InferRequest.MetadataEntry
+	32, // 12: quicbaas.fleet.runtime.v1.InferResponse.delta:type_name -> quicbaas.orchestrator.v1.ContentBlock
+	30, // 13: quicbaas.fleet.runtime.v1.ExecSessionRequest.env:type_name -> quicbaas.fleet.runtime.v1.ExecSessionRequest.EnvEntry
+	33, // 14: quicbaas.fleet.runtime.v1.ResumeSessionRequest.spawn:type_name -> quicbaas.orchestrator.v1.SpawnSessionRequest
+	25, // 15: quicbaas.fleet.runtime.v1.ResumeSessionRequest.transcript:type_name -> quicbaas.fleet.runtime.v1.SessionTranscript
+	26, // 16: quicbaas.fleet.runtime.v1.SessionTranscript.turns:type_name -> quicbaas.fleet.runtime.v1.SessionTranscriptTurn
+	34, // 17: quicbaas.fleet.runtime.v1.ResumeSessionResponse.session:type_name -> quicbaas.orchestrator.v1.SpawnSessionResponse
+	6,  // 18: quicbaas.fleet.runtime.v1.FleetRuntime.Enroll:input_type -> quicbaas.fleet.runtime.v1.EnrollRequest
+	33, // 19: quicbaas.fleet.runtime.v1.FleetRuntime.Spawn:input_type -> quicbaas.orchestrator.v1.SpawnSessionRequest
+	35, // 20: quicbaas.fleet.runtime.v1.FleetRuntime.Prompt:input_type -> quicbaas.orchestrator.v1.PromptSessionRequest
+	36, // 21: quicbaas.fleet.runtime.v1.FleetRuntime.Status:input_type -> quicbaas.orchestrator.v1.SessionStatusRequest
+	37, // 22: quicbaas.fleet.runtime.v1.FleetRuntime.Close:input_type -> quicbaas.orchestrator.v1.CloseSessionRequest
+	8,  // 23: quicbaas.fleet.runtime.v1.FleetRuntime.Heartbeat:input_type -> quicbaas.fleet.runtime.v1.HeartbeatBeat
+	16, // 24: quicbaas.fleet.runtime.v1.FleetRuntime.Infer:input_type -> quicbaas.fleet.runtime.v1.InferRequest
+	17, // 25: quicbaas.fleet.runtime.v1.FleetRuntime.ListModels:input_type -> quicbaas.fleet.runtime.v1.ListModelsRequest
+	20, // 26: quicbaas.fleet.runtime.v1.FleetRuntime.ExecSession:input_type -> quicbaas.fleet.runtime.v1.ExecSessionRequest
+	0,  // 27: quicbaas.fleet.runtime.v1.FleetRuntime.SigningRelay:input_type -> quicbaas.fleet.runtime.v1.SigningRelayControlFrame
+	22, // 28: quicbaas.fleet.runtime.v1.FleetRuntime.RemoveWorkspace:input_type -> quicbaas.fleet.runtime.v1.RemoveWorkspaceRequest
+	24, // 29: quicbaas.fleet.runtime.v1.FleetRuntime.ResumeSession:input_type -> quicbaas.fleet.runtime.v1.ResumeSessionRequest
+	11, // 30: quicbaas.fleet.runtime.v1.FleetRuntime.StartUnit:input_type -> quicbaas.fleet.runtime.v1.UnitRequest
+	11, // 31: quicbaas.fleet.runtime.v1.FleetRuntime.StopUnit:input_type -> quicbaas.fleet.runtime.v1.UnitRequest
+	11, // 32: quicbaas.fleet.runtime.v1.FleetRuntime.RestartUnit:input_type -> quicbaas.fleet.runtime.v1.UnitRequest
+	13, // 33: quicbaas.fleet.runtime.v1.FleetRuntime.ListUnits:input_type -> quicbaas.fleet.runtime.v1.ListUnitsRequest
+	7,  // 34: quicbaas.fleet.runtime.v1.FleetRuntime.Enroll:output_type -> quicbaas.fleet.runtime.v1.EnrollResponse
+	34, // 35: quicbaas.fleet.runtime.v1.FleetRuntime.Spawn:output_type -> quicbaas.orchestrator.v1.SpawnSessionResponse
+	38, // 36: quicbaas.fleet.runtime.v1.FleetRuntime.Prompt:output_type -> quicbaas.orchestrator.v1.PromptSessionResponse
+	39, // 37: quicbaas.fleet.runtime.v1.FleetRuntime.Status:output_type -> quicbaas.orchestrator.v1.SessionStatusResponse
+	40, // 38: quicbaas.fleet.runtime.v1.FleetRuntime.Close:output_type -> quicbaas.orchestrator.v1.CloseSessionResponse
+	15, // 39: quicbaas.fleet.runtime.v1.FleetRuntime.Heartbeat:output_type -> quicbaas.fleet.runtime.v1.HeartbeatAck
+	19, // 40: quicbaas.fleet.runtime.v1.FleetRuntime.Infer:output_type -> quicbaas.fleet.runtime.v1.InferResponse
+	18, // 41: quicbaas.fleet.runtime.v1.FleetRuntime.ListModels:output_type -> quicbaas.fleet.runtime.v1.ListModelsResponse
+	21, // 42: quicbaas.fleet.runtime.v1.FleetRuntime.ExecSession:output_type -> quicbaas.fleet.runtime.v1.ExecSessionResponse
+	3,  // 43: quicbaas.fleet.runtime.v1.FleetRuntime.SigningRelay:output_type -> quicbaas.fleet.runtime.v1.SigningRelayNodeFrame
+	23, // 44: quicbaas.fleet.runtime.v1.FleetRuntime.RemoveWorkspace:output_type -> quicbaas.fleet.runtime.v1.RemoveWorkspaceResponse
+	27, // 45: quicbaas.fleet.runtime.v1.FleetRuntime.ResumeSession:output_type -> quicbaas.fleet.runtime.v1.ResumeSessionResponse
+	12, // 46: quicbaas.fleet.runtime.v1.FleetRuntime.StartUnit:output_type -> quicbaas.fleet.runtime.v1.UnitResponse
+	12, // 47: quicbaas.fleet.runtime.v1.FleetRuntime.StopUnit:output_type -> quicbaas.fleet.runtime.v1.UnitResponse
+	12, // 48: quicbaas.fleet.runtime.v1.FleetRuntime.RestartUnit:output_type -> quicbaas.fleet.runtime.v1.UnitResponse
+	14, // 49: quicbaas.fleet.runtime.v1.FleetRuntime.ListUnits:output_type -> quicbaas.fleet.runtime.v1.ListUnitsResponse
+	34, // [34:50] is the sub-list for method output_type
+	18, // [18:34] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_fleet_runtime_proto_init() }
@@ -1900,7 +2307,7 @@ func file_api_proto_fleet_runtime_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_fleet_runtime_proto_rawDesc), len(file_api_proto_fleet_runtime_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   25,
+			NumMessages:   31,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
