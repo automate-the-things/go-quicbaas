@@ -20,7 +20,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -569,6 +571,52 @@ func EmbeddingCacheClearTableCommand() CommandDef {
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: embeddingTransportsToSkip,
+	}
+}
+
+// securityOfficerRunner returns a runner like runner for commands sent as the
+// Security Officer (asSecurityOfficer): it leaves out the system admin's
+// client certificate and key and keeps the CA. On gRPC and Unix the node
+// decides a call by the certificate it presents, so with the system admin's
+// the officer's bearer would not be what is decided. runner is unchanged.
+func securityOfficerRunner(runner *TestRunner) *TestRunner {
+	officer := *runner
+	officer.baseArgs = make([]string, 0, len(runner.baseArgs))
+	for i := 0; i < len(runner.baseArgs); i++ {
+		if arg := runner.baseArgs[i]; arg == "--tls-cert" || arg == "--tls-key" {
+			i++ // The flag's value.
+			continue
+		}
+		officer.baseArgs = append(officer.baseArgs, runner.baseArgs[i])
+	}
+	return &officer
+}
+
+// The Security Officer's commands present no client certificate on any
+// transport, trust the same CA, and leave the system admin's runner as it is.
+func TestSecurityOfficerRunner_PresentsNoClientCertificate(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "quicbaas")
+	require.NoError(t, os.WriteFile(binary, nil, 0o600))
+	t.Setenv("QUICBAAS_BINARY", binary)
+
+	for _, transport := range []Transport{TransportGRPC, TransportUnix, TransportREST, TransportQUIC, TransportMCP} {
+		t.Run(string(transport), func(t *testing.T) {
+			runner := NewTestRunner(t, transport, "node.example.test:1")
+			before := append([]string{}, runner.baseArgs...)
+			require.Equal(t, presentsAdminClientCert(transport), slices.Contains(before, "--tls-cert"))
+
+			officer := securityOfficerRunner(runner)
+			cert, key := runnerAdminCertPaths()
+			for _, arg := range []string{"--tls-cert", "--tls-key", cert, key} {
+				assert.NotContains(t, officer.baseArgs, arg)
+			}
+			ca := slices.Index(officer.baseArgs, "--tls-ca")
+			require.GreaterOrEqual(t, ca, 0, "the CA is kept")
+			require.Greater(t, len(officer.baseArgs), ca+1)
+			assert.Equal(t, runnerCAPath(), officer.baseArgs[ca+1])
+			assert.Equal(t, before[:6], officer.baseArgs[:6], "address, transport and CA are the runner's")
+			assert.Equal(t, before, runner.baseArgs, "the system admin's runner keeps its certificate")
+		})
 	}
 }
 
@@ -1333,7 +1381,7 @@ func TestEmbeddingCacheClear(t *testing.T) {
 			return
 		}
 		cmd := asSecurityOfficer(t, EmbeddingCacheClearCommand())
-		stdout, _, err := runner.Run(cmd)
+		stdout, _, err := securityOfficerRunner(runner).Run(cmd)
 		if runner.IsSkipped(cmd) {
 			return
 		}
@@ -1346,7 +1394,7 @@ func TestEmbeddingCacheClear(t *testing.T) {
 			return
 		}
 		cmd := asSecurityOfficer(t, EmbeddingCacheClearProviderCommand("voyage"))
-		stdout, _, err := runner.Run(cmd)
+		stdout, _, err := securityOfficerRunner(runner).Run(cmd)
 		if runner.IsSkipped(cmd) {
 			return
 		}
@@ -1362,7 +1410,7 @@ func TestEmbeddingCacheClearOutputFormats(t *testing.T) {
 			return
 		}
 		cmd := asSecurityOfficer(t, EmbeddingCacheClearJSONCommand())
-		stdout, _, err := runner.Run(cmd)
+		stdout, _, err := securityOfficerRunner(runner).Run(cmd)
 		if runner.IsSkipped(cmd) {
 			return
 		}
@@ -1378,7 +1426,7 @@ func TestEmbeddingCacheClearOutputFormats(t *testing.T) {
 			return
 		}
 		cmd := asSecurityOfficer(t, EmbeddingCacheClearYAMLCommand())
-		stdout, _, err := runner.Run(cmd)
+		stdout, _, err := securityOfficerRunner(runner).Run(cmd)
 		if runner.IsSkipped(cmd) {
 			return
 		}
@@ -1391,7 +1439,7 @@ func TestEmbeddingCacheClearOutputFormats(t *testing.T) {
 			return
 		}
 		cmd := asSecurityOfficer(t, EmbeddingCacheClearTableCommand())
-		stdout, _, err := runner.Run(cmd)
+		stdout, _, err := securityOfficerRunner(runner).Run(cmd)
 		if runner.IsSkipped(cmd) {
 			return
 		}
@@ -1489,7 +1537,7 @@ func TestEmbeddingLifecycle(t *testing.T) {
 
 		// 7. Clear cache
 		clearCmd := asSecurityOfficer(t, EmbeddingCacheClearCommand())
-		stdout, _, err = runner.Run(clearCmd)
+		stdout, _, err = securityOfficerRunner(runner).Run(clearCmd)
 		require.NoError(t, err)
 		t.Logf("Cache cleared: %s", stdout)
 	})
@@ -1557,15 +1605,17 @@ func EmbeddingProviderSuite(providerName string) []CommandDef {
 	}
 }
 
-// EmbeddingCacheSuite returns commands for testing cache operations. The
-// cache clear is sent as the Security Officer (asSecurityOfficer).
-func EmbeddingCacheSuite(t *testing.T) []CommandDef {
+// RunEmbeddingCacheSuite runs the cache operations on runner. The cache clear
+// is sent as the Security Officer (asSecurityOfficer, securityOfficerRunner).
+func RunEmbeddingCacheSuite(t *testing.T, runner *TestRunner) {
 	t.Helper()
-	return []CommandDef{
+	runner.RunSuite([]CommandDef{
 		EmbeddingCacheStatsCommand(),
 		EmbeddingCacheStatsJSONCommand(),
+	})
+	securityOfficerRunner(runner).RunSuite([]CommandDef{
 		asSecurityOfficer(t, EmbeddingCacheClearCommand()),
-	}
+	})
 }
 
 // EmbeddingOutputFormatSuite returns commands for testing all output formats.
