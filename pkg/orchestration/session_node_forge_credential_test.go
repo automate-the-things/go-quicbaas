@@ -25,7 +25,8 @@ import (
 
 const (
 	currentForgeToken = "forge-token-of-today"
-	forgeSpec         = `{"branch":"b1","forge_token_file":"` + WorkspaceForgeCredentialFile + `"}`
+	forgeFile         = WorkspaceCredentialDir + "/checkout"
+	forgeSpec         = `{"branch":"b1","credential_files":[{"name":"checkout","path":"` + forgeFile + `","https":true}]}`
 )
 
 var errForgeAway = errors.New("the forge is away")
@@ -70,12 +71,16 @@ func (n *credentialNode) heldResume(_ context.Context, sessionID string) (string
 	return "lease-2", n.liveSessions[sessionID], nil
 }
 
-// forgeSource answers token, or err, and records who asked.
+// forgeSource answers token, or err, and records who asked. It answers the
+// credential called only, or any when that is empty.
 type forgeSource struct {
 	token string
 	err   error
+	only  string
 	asked []ForgeCredentialRequest
 }
+
+func (s *forgeSource) Serves(name string) bool { return s.only == "" || s.only == name }
 
 func (s *forgeSource) ForgeCredential(_ context.Context, req ForgeCredentialRequest) ([]byte, error) {
 	s.asked = append(s.asked, req)
@@ -152,13 +157,13 @@ func TestPromptSession_AReplacementWorkspaceGetsTheForgeCredentialFirst(t *testi
 	if want := []string{"resume", "credential", "prompt", "prompt"}; !slices.Equal(node.steps, want) {
 		t.Fatalf("the node was asked for %v, want %v", node.steps, want)
 	}
-	if want := (ForgeCredentialRequest{TenantID: restartTenant, ProjectID: "p1", SessionID: sessionID}); len(source.asked) != 1 ||
+	if want := (ForgeCredentialRequest{TenantID: restartTenant, ProjectID: "p1", SessionID: sessionID, Name: "checkout"}); len(source.asked) != 1 ||
 		source.asked[0] != want {
 		t.Errorf("the source was asked for %+v, want %+v once", source.asked, want)
 	}
 	spec := node.execs[0]
-	if string(spec.Stdin) != currentForgeToken || !slices.Contains(spec.Cmd, WorkspaceForgeCredentialFile) {
-		t.Errorf("the command %q does not write the token to %s", spec.Cmd, WorkspaceForgeCredentialFile)
+	if string(spec.Stdin) != currentForgeToken || !slices.Contains(spec.Cmd, forgeFile) {
+		t.Errorf("the command %q does not write the token to %s", spec.Cmd, forgeFile)
 	}
 	checkNoToken(t, "the command line", strings.Join(spec.Cmd, " "))
 	if len(spec.Env) != 0 {
@@ -276,4 +281,116 @@ func TestPromptSession_WithoutAForgeCredentialSource(t *testing.T) {
 			t.Errorf("the node was asked for %v, want %v", node.steps, want)
 		}
 	})
+}
+
+// TestPromptSession_TheForgeCredentialGoesWhereTheSpecNamesIt: the path is the
+// one of the declared file, whatever the package that declared it calls it.
+func TestPromptSession_TheForgeCredentialGoesWhereTheSpecNamesIt(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"checkout", "another-name"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := WorkspaceCredentialPath(name)
+			h, node, sessionID := restartedWorkspace(t,
+				`{"credential_files":[{"name":"`+name+`","path":"`+path+`"}]}`, &forgeSource{token: currentForgeToken})
+			if err := promptSession(h, sessionID); err != nil {
+				t.Fatalf("prompt: %v", err)
+			}
+			if len(node.execs) != 1 {
+				t.Fatalf("%d commands ran in the container, want the one that writes the token", len(node.execs))
+			}
+			spec := node.execs[0]
+			if string(spec.Stdin) != currentForgeToken || spec.Cmd[len(spec.Cmd)-1] != path {
+				t.Errorf("the command %q does not write the token to %s", spec.Cmd, path)
+			}
+		})
+	}
+}
+
+// TestPromptSession_ASpecThatDoesNotPlaceItsForgeCredentialIsRefused: the
+// session is refused before its node starts or writes anything and before the
+// source is asked, with a reason that says what the spec holds.
+// TestPromptSession_ACredentialTheSourceDoesNotServeIsRefused: a workspace
+// whose one credential file is of another kind never gets the forge token. The
+// session is refused before its node starts anything and before the source is
+// asked, and it stays resumable.
+func TestPromptSession_ACredentialTheSourceDoesNotServeIsRefused(t *testing.T) {
+	t.Parallel()
+	source := &forgeSource{token: currentForgeToken, only: "checkout"}
+	h, node, sessionID := restartedWorkspace(t,
+		`{"credential_files":[{"name":"registry","path":"`+WorkspaceCredentialPath("registry")+`"}]}`, source)
+	logger := newRecordingLogger()
+	h.service.logger = logger
+
+	err := promptSession(h, sessionID)
+	var refused *SessionResumeUnsupportedError
+	if !errors.As(err, &refused) {
+		t.Errorf("prompt = %v, want a SessionResumeUnsupportedError", err)
+	} else {
+		if !strings.Contains(refused.Reason, `"registry"`) {
+			t.Errorf("reason = %q, want it to name the credential file", refused.Reason)
+		}
+		checkNoToken(t, "the error", err.Error())
+	}
+	if len(node.steps) != 0 || len(node.execs) != 0 || len(source.asked) != 0 {
+		t.Errorf("the node was asked for %v and the source %d times, want nothing", node.steps, len(source.asked))
+	}
+	if status := storedSession(t, h, sessionID).Status; status != SessionStateResumable {
+		t.Errorf("session is %v, want resumable", status)
+	}
+	checkTokenUnrecorded(t, h, sessionID, logger)
+}
+
+func TestPromptSession_ASpecThatDoesNotPlaceItsForgeCredentialIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, spec, reason string }{
+		{"two files", `{"credential_files":[{"name":"a","path":"` + WorkspaceCredentialPath("a") +
+			`"},{"name":"b","path":"` + WorkspaceCredentialPath("b") + `"}]}`, "names 2 credential files"},
+		{"the field of an earlier version", `{"forge_token_file":"` + forgeFile + `"}`, "forge_token_file"},
+		{"the field of an earlier version beside a file", `{"forge_token_file":"` + forgeFile +
+			`","credential_files":[{"name":"checkout","path":"` + forgeFile + `"}]}`, "forge_token_file"},
+		{"the empty field of an earlier version", `{"forge_token_file":""}`, "forge_token_file"},
+		{"the null field of an earlier version", `{"forge_token_file":null}`, "forge_token_file"},
+		{"the field of an earlier version with another type", `{"forge_token_file":{}}`, "forge_token_file"},
+		{"the empty field of an earlier version beside a file",
+			`{"forge_token_file":"","credential_files":[{"name":"checkout","path":"` + forgeFile + `"}]}`, "forge_token_file"},
+		{"a path outside the credential tier",
+			`{"credential_files":[{"name":"checkout","path":"/workspace/checkout"}]}`, `"/workspace/checkout"`},
+		{"a name that leaves the credential tier", `{"credential_files":[{"name":"../checkout","path":"` +
+			WorkspaceCredentialPath("../checkout") + `"}]}`, "not a plain file name"},
+		{"a file without a path", `{"credential_files":[{"name":"checkout"}]}`, `at ""`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := &forgeSource{token: currentForgeToken}
+			h, node, sessionID := restartedWorkspace(t, tc.spec, source)
+			err := promptSession(h, sessionID)
+			var refused *SessionResumeUnsupportedError
+			if !errors.As(err, &refused) {
+				t.Errorf("prompt = %v, want a SessionResumeUnsupportedError", err)
+			} else if !strings.Contains(refused.Reason, tc.reason) {
+				t.Errorf("reason = %q, want it to say %q", refused.Reason, tc.reason)
+			}
+			if len(node.steps) != 0 || len(source.asked) != 0 {
+				t.Errorf("the node was asked for %v and the source %d times, want nothing", node.steps, len(source.asked))
+			}
+			if status := storedSession(t, h, sessionID).Status; status != SessionStateResumable {
+				t.Errorf("session is %v, want resumable", status)
+			}
+		})
+	}
+}
+
+// TestPromptSession_AnUnreadableSpecFailsTheResume: a spec that cannot be
+// decoded is a failed resume, not one the node does not support.
+func TestPromptSession_AnUnreadableSpecFailsTheResume(t *testing.T) {
+	t.Parallel()
+	h, node, sessionID := restartedWorkspace(t, `{"credential_files":"checkout"}`, &forgeSource{token: currentForgeToken})
+	var failed *SessionResumeError
+	if err := promptSession(h, sessionID); !errors.As(err, &failed) {
+		t.Errorf("prompt = %v, want a SessionResumeError", err)
+	}
+	if len(node.steps) != 0 {
+		t.Errorf("the node was asked for %v, want nothing", node.steps)
+	}
 }

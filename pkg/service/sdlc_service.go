@@ -249,7 +249,7 @@ func NewSDLCService(cfg SDLCServiceConfig) (*SDLCService, error) {
 	// valid, honest "not configured on this node" rather than a refusal to
 	// start.
 	attention, err := sdlc.NewAttentionService(sdlc.AttentionServiceConfig{
-		Tasks: cfg.Tasks, Bindings: svc, Forges: svc, Projects: svc, Fleet: cfg.Tasks,
+		Tasks: cfg.Tasks, Deliveries: cfg.Store, Bindings: svc, Forges: svc, Projects: svc, Fleet: cfg.Tasks,
 		Accounts: cfg.Accounts, Barrier: cfg.Barrier, Rulers: cfg.Rulers,
 	})
 	if err != nil {

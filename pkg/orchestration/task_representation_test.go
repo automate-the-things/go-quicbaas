@@ -87,12 +87,12 @@ func representationCases() []representationCase {
 					ID: "t", Status: TaskStatusInProgress, Attempts: 3, EnvironmentFaults: 2,
 					ConsecutiveEnvironmentFaults: MaxConsecutiveEnvironmentFaults - 1,
 				}, attemptConclusion{
-					status: &JobStatus{JobID: "job-3", State: JobStateFailed, FailureClass: FaultForgeUnreachable},
-					fault:  EnvironmentFault{Class: FaultForgeUnreachable, Reason: "forge down"},
+					status: &JobStatus{JobID: "job-3", State: JobStateFailed, FailureClass: faultTestDependency},
+					fault:  EnvironmentFault{Class: faultTestDependency, Reason: "forge down"},
 				})
 			},
 			status: TaskStatusBlocked, conclusion: TaskConcludedFaultBounded,
-			class: FaultForgeUnreachable, origin: TaskFaultOriginEnvironment, charged: 1, budget: DefaultAttemptBudget,
+			class: faultTestDependency, origin: TaskFaultOriginEnvironment, charged: 1, budget: DefaultAttemptBudget,
 		},
 		{
 			name: "parked for an operator's repair",
@@ -267,7 +267,7 @@ func TestTaskFaultClass_BlockedReadsOnlyItsBlock(t *testing.T) {
 
 	task := &Task{
 		Status: TaskStatusBlocked, BlockKind: TaskBlockKindBlocked, BlockedReason: "operator hold",
-		Result: &TaskResult{Metadata: map[string]string{taskResultFailureClassKey: FaultForgeUnreachable}},
+		Result: &TaskResult{Metadata: map[string]string{taskResultFailureClassKey: faultTestDependency}},
 	}
 	if got := task.FaultClass(); got != "" {
 		t.Errorf("fault class = %q, want none: the hold carries no class", got)
@@ -288,9 +288,9 @@ func TestTaskFaultAccounting_NilAndOpenTasks(t *testing.T) {
 	}
 	pending := &Task{
 		Status: TaskStatusPending,
-		Result: &TaskResult{Metadata: map[string]string{taskResultFailureClassKey: FaultForgeUnreachable}},
+		Result: &TaskResult{Metadata: map[string]string{taskResultFailureClassKey: faultTestDependency}},
 	}
-	if got := pending.FaultClass(); got != FaultForgeUnreachable {
+	if got := pending.FaultClass(); got != faultTestDependency {
 		t.Errorf("a requeued task's fault class = %q, want the last attempt's", got)
 	}
 	if got := pending.FaultOrigin(); got != "" {

@@ -650,6 +650,23 @@ func (s *runnerRun) loadDelivery(ctx context.Context) error {
 	return nil
 }
 
+// reviewRoundBonus is how many review rounds a person has granted this task
+// beyond its binding's. A task with no delivery has been granted none; a
+// delivery that cannot be read is an error, never zero, which would park a
+// task whose granted round was still unspent.
+func (s *runnerRun) reviewRoundBonus(ctx context.Context) (int, error) {
+	if s.delivery == nil {
+		err := s.loadDelivery(ctx)
+		if errors.Is(err, ErrNotFound) {
+			return 0, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+	return s.delivery.ReviewRoundBonus, nil
+}
+
 // release runs the run's teardown in reverse order. It is idempotent.
 func (s *runnerRun) release() {
 	for i := len(s.teardown) - 1; i >= 0; i-- {
@@ -3005,14 +3022,18 @@ func (s *runnerRun) nextRoundWithEvidence(ctx context.Context, reason string, ev
 			return "", err
 		}
 	}
+	bonus, err := s.reviewRoundBonus(ctx)
+	if err != nil {
+		return "", err
+	}
 	round := s.job.NextIteration()
 	// The project's bound PLUS whatever an operator granted this one task
 	// from the attention inbox after an earlier escalation
-	// (Task.ReviewRoundBonus, raised by BumpTaskReviewRoundBudget). The bonus
+	// (Delivery.ReviewRoundBonus, raised by ExtendReviewRounds). The bonus
 	// is additive and per-task, never per-project: granting one task another
 	// round must not quietly raise the ceiling for every other task the
 	// binding drives.
-	max := s.attempt.binding.ReviewRounds() + s.attempt.task.ReviewRoundBonus
+	max := s.attempt.binding.ReviewRounds() + bonus
 	if round > max {
 		// THE PARK CARRIES A TYPED CONDITION, and the sentence a person
 		// reads is derived from it. Review that did not converge is a call

@@ -64,6 +64,7 @@ says otherwise.
 | `JobRun.Park` | `job_run.go` | |
 | `operatorFaultClasses`, `OperatorFaultClass`, `ParkAwaitsAnAnswer` | `task_attempt.go` | |
 | `resolverFaultClasses` | `task_attempt.go` | |
+| `RegisterFaultClass`, `DeclaredFault` | `fault_class.go` | A package above the engine declares a class of its own: name, meaning, reason, the error it matches, and whether it is ever charged |
 | `DefaultAttemptBudget`, `MaxConsecutiveEnvironmentFaults` | `task_attempt.go` | Both 3 |
 | `Task.ChargedAttempts`, `Task.BudgetExhausted`, `Task.AttemptHistory` | `task_attempt.go` | |
 | `NewJobReaper` | `job_reaper.go` | |

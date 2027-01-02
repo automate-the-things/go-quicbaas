@@ -440,6 +440,9 @@ message Delivery {
     bool        requires_pull_request = 15;
     bool        delete_after_merge    = 16;
     repeated SupersessionRecord superseded_runs = 17;
+    // review_round_bonus is how many review rounds this task has beyond the
+    // project's, granted one at a time from the attention inbox.
+    int32       review_round_bonus = 18;
 }
 
 message BindProjectRequest {

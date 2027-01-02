@@ -585,6 +585,10 @@ type Delivery struct {
 	// exists and must not be re-run.
 	SupersededRuns []SupersessionRecord `json:"superseded_runs,omitempty"`
 
+	// ReviewRoundBonus is how many review rounds this task has beyond the
+	// project's, granted one at a time from the attention inbox.
+	ReviewRoundBonus int `json:"review_round_bonus,omitempty"`
+
 	Version   int64     `json:"version"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`

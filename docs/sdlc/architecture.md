@@ -1438,7 +1438,8 @@ retried: a status the forge itself returned (404, 409, 422, the forge's own
 500) is final.
 
 **What is charged.** Every one of these errors keeps the unanswered call in
-its chain, and that call unwraps to `orchestration.ErrForgeUnreachable`. A job
+its chain, and that call unwraps to `sdlc.ErrForgeUnanswered`, the error the SDLC declares its
+`forge_unreachable` fault class with (`orchestration.RegisterFaultClass`). A job
 that ends on one is classified `forge_unreachable`: an environment fault,
 refunded and requeued, bounded by the three-in-a-row rule like every other
 requeueing class. A forge that ANSWERED — refused a merge, reported a moved

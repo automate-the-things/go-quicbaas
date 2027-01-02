@@ -186,7 +186,7 @@ func TestCloner_TheCloneAuthenticatesThroughTheMountedTokenAndCarriesNoSecret(t 
 	if err := c.Checkout(); err != nil {
 		t.Fatalf("Checkout: %v", err)
 	}
-	tokenFile := orchestration.WorkspaceForgeCredentialFile
+	tokenFile := WorkspaceForgeCredentialFile
 	var authenticated int
 	for _, cmd := range container.commandsRun() {
 		if !strings.Contains(cmd, "credential.helper=") {
@@ -233,14 +233,14 @@ func TestCloner_AContextRepositoryElsewhereIsOfferedNoToken(t *testing.T) {
 		t.Fatalf("the test project URL %q has no credential scope", spec.Project.RepoURL)
 	}
 	if !strings.Contains(project, "credential."+scope+".helper=") ||
-		!strings.Contains(project, orchestration.WorkspaceForgeCredentialFile) {
+		!strings.Contains(project, WorkspaceForgeCredentialFile) {
 		t.Errorf("the project clone carries no helper scoped to its repository: %q", project)
 	}
 	if strings.Contains(project, "\ncredential.helper=!") {
 		t.Errorf("the project clone carries a global helper: %q", project)
 	}
 	context := strings.Join(clones[1].Config, "\n")
-	if strings.Contains(context, orchestration.WorkspaceForgeCredentialFile) {
+	if strings.Contains(context, WorkspaceForgeCredentialFile) {
 		t.Errorf("the context repository on another host was offered the token: %q", context)
 	}
 	if !strings.Contains(context, "credential.helper=") {

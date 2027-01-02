@@ -37,7 +37,6 @@ type mockTaskStore struct {
 	blockCalls    []mockTaskStoreCall
 	readmitCalls  []mockTaskStoreCall
 	deleteCalls   []mockTaskStoreCall
-	bumpCalls     []mockTaskStoreCall
 	mu            sync.Mutex
 
 	createErr   error
@@ -50,8 +49,6 @@ type mockTaskStore struct {
 	blockErr    error
 	readmitErr  error
 	deleteErr   error
-	bumpBonus   int
-	bumpErr     error
 }
 
 type mockTaskStoreCall struct {
@@ -148,13 +145,6 @@ func (m *mockTaskStore) ReadmitTask(_ context.Context, tenantID, taskID string) 
 
 func (*mockTaskStore) CloseBlockedTask(_ context.Context, _, _ string, _ *TaskResult) error {
 	return nil
-}
-
-func (m *mockTaskStore) BumpReviewRoundBudget(_ context.Context, tenantID, taskID string) (int, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.bumpCalls = append(m.bumpCalls, mockTaskStoreCall{TenantID: tenantID, TaskID: taskID})
-	return m.bumpBonus, m.bumpErr
 }
 
 func (m *mockTaskStore) FailTask(_ context.Context, _, _, _ string) error {

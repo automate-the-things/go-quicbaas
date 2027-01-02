@@ -102,7 +102,7 @@ const (
 	AttentionAnswer AttentionAction = "answer"
 
 	// AttentionAllowAnotherRound raises the task's review-round budget by
-	// one (bounded, orchestration.MaxReviewRoundBonus) and readmits it — for
+	// one (bounded, MaxReviewRoundBonus) and readmits it — for
 	// a task escalated because review did not converge in the rounds the
 	// project allows.
 	AttentionAllowAnotherRound AttentionAction = "allow_another_round"

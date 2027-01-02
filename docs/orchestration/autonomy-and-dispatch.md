@@ -358,7 +358,7 @@ host that runs it may be a fleet node on another machine
 spec, err := NewWorkspaceSpec(project, WorkspaceBranchPlan{
     Name: "issue/601-dispatcher-autonomy", Base: "main", Create: true,
 })
-files, err := NewWorkspaceSpecFiles(spec, forgeToken) // decided on the daemon
+files, err := NewWorkspaceSpecFiles(spec, credentialFiles) // decided on the daemon
 spawnReq.Workspace = &SessionWorkspace{TenantID: t, ProjectID: p, Key: "task-a1"}
 ApplyWorkspaceSpec(spawnReq, files, signingAgentSocket)
 // The executing host: WorkspaceManager.ProvisionSession(spawnReq.Workspace)
@@ -411,7 +411,9 @@ stays the one description of the checkout both sides act on.
   ],
   "branch": { "name": "issue/601-dispatcher-autonomy", "base": "main", "create": true },
   "checkout_root": "/workspace",
-  "forge_token_file": "/run/quicbaas/credentials/forge-token"
+  "credential_files": [
+    { "name": "forge-token", "path": "/run/quicbaas/credentials/forge-token", "https": true }
+  ]
 }
 ```
 
@@ -431,7 +433,7 @@ stays the one description of the checkout both sides act on.
    worker reads can be committed by accident.
 
 Authentication is the same credential-helper shape the publish steps use: the
-helper names `forge_token_file` and reads it at the moment git asks, so the
+helper names the `credential_files` entry the SDLC declares and reads it at the moment git asks, so the
 value reaches no argument vector and no environment. Commits are signed through
 `$SSH_AUTH_SOCK`; the signing key itself never enters the container, so a
 compromised worker can ask for signatures while its container lives and holds

@@ -23,7 +23,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -4819,37 +4818,6 @@ func (s *agentServiceImpl) CloseBlockedTask(ctx context.Context, tenantID, taskI
 	})
 
 	return nil
-}
-
-// BumpTaskReviewRoundBudget raises a blocked task's review-round bonus by
-// one, bounded by MaxReviewRoundBonus.
-func (s *agentServiceImpl) BumpTaskReviewRoundBudget(ctx context.Context, tenantID, taskID string) (int, error) {
-	if err := s.validateTenant(ctx); err != nil {
-		return 0, err
-	}
-	if s.taskStore == nil {
-		return 0, &AgentServiceError{Sentinel: ErrTaskStoreRequired}
-	}
-	if tenantID == "" {
-		return 0, &AgentServiceError{Sentinel: ErrTenantIDRequired}
-	}
-	if taskID == "" {
-		return 0, &AgentServiceError{Sentinel: ErrTaskIDRequired}
-	}
-
-	bonus, err := s.taskStore.BumpReviewRoundBudget(ctx, tenantID, taskID)
-	if err != nil {
-		return 0, err
-	}
-
-	s.logger.Debugf("raised review round budget: id=%s tenant=%s bonus=%d", taskID, tenantID, bonus)
-
-	s.publishEvent(ctx, tenantID, "task_review_round_extended", map[string]string{
-		"task_id": taskID,
-		"bonus":   strconv.Itoa(bonus),
-	})
-
-	return bonus, nil
 }
 
 // CompleteTask marks a task as completed with a result.

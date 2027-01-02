@@ -122,10 +122,6 @@ func (*healthMockAgentService) CloseBlockedTask(_ context.Context, _, _ string, 
 	return nil
 }
 
-func (m *healthMockAgentService) BumpTaskReviewRoundBudget(_ context.Context, _, _ string) (int, error) {
-	return 0, nil
-}
-
 func (m *healthMockAgentService) DeleteTask(_ context.Context, _, _ string) error {
 	return nil
 }

@@ -33,6 +33,7 @@ import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -62,7 +63,7 @@ func (n *containerNode) Resume(_ context.Context, req *orchestration.ResumeReque
 }
 
 func (n *containerNode) Exec(_ context.Context, containerID string, spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
-	if containerID != "ctr-2" || !slices.Contains(spec.Cmd, orchestration.WorkspaceForgeCredentialFile) {
+	if containerID != "ctr-2" || !slices.Contains(spec.Cmd, sdlc.WorkspaceForgeCredentialFile) {
 		return &orchestration.ExecResult{ExitCode: 1}, nil
 	}
 	n.held.Store(string(spec.Stdin))
@@ -78,6 +79,8 @@ func (n *containerNode) Prompt(ctx context.Context, req *orchestration.PromptReq
 
 // currentToken is a source whose forge credential is itself.
 type currentToken string
+
+func (s currentToken) Serves(name string) bool { return name == "forge-token" }
 
 func (s currentToken) ForgeCredential(context.Context, orchestration.ForgeCredentialRequest) ([]byte, error) {
 	return []byte(s), nil
@@ -121,7 +124,7 @@ func checkRestartedPrompts(t *testing.T, neverHeld bool) {
 			container, contained := tc.backend.(*containerNode)
 			if contained {
 				record.WorkspaceSpecFiles = map[string][]byte{orchestration.WorkspaceSpecFile: []byte(
-					`{"forge_token_file":"` + orchestration.WorkspaceForgeCredentialFile + `"}`)}
+					`{"credential_files":[{"name":"forge-token","path":"` + sdlc.WorkspaceForgeCredentialFile + `","https":true}]}`)}
 			}
 			request := &pb.PromptSessionRequest{TenantId: restartedTenant, SessionId: restartedSession, Prompt: "still there?"}
 			if neverHeld {

@@ -292,7 +292,7 @@ func (a forgeAccess) Open(
 	if err := a.startSigning(ctx, workspace, spec, plan); err != nil {
 		return nil, err
 	}
-	creds := orchestration.WorkspaceCredentials{ForgeToken: len(token) > 0}
+	creds := orchestration.WorkspaceCredentials{Files: forgeCredentialFiles(token)}
 	if workspace.Signing != nil {
 		creds.SSHAgentSocket = workspace.Signing.SocketPath
 	}
@@ -319,7 +319,7 @@ func (a forgeAccess) Open(
 	// session, beside the workspace it provisions there: this daemon holds the
 	// token and the binding, that host holds the directory its container
 	// mounts.
-	files, err := orchestration.NewWorkspaceSpecFiles(spec, len(token) > 0)
+	files, err := orchestration.NewWorkspaceSpecFiles(spec, creds.Files)
 	if err != nil {
 		workspace.Release(context.WithoutCancel(ctx))
 		return nil, err

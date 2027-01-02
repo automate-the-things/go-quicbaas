@@ -15,6 +15,24 @@ import (
 // the exit status, never the credential.
 const auditForgeCredential = "forge_credential" //nolint:gosec // G101: an audit event name, not a credential
 
+// forgeFileName is the name of the forge token's file on the credential tier.
+const forgeFileName = "forge-token"
+
+// WorkspaceForgeCredentialFile is the forge token's path in the container, on
+// the engine's credential tier. The runner writes it through an exec once the
+// container exists, the token on the exec's stdin, and git's credential helper
+// reads it at the moment git asks.
+const WorkspaceForgeCredentialFile = orchestration.WorkspaceCredentialDir + "/" + forgeFileName
+
+// forgeCredentialFiles declares to the engine the credential file a spawn
+// holding token will have, and none when there is no token.
+func forgeCredentialFiles(token []byte) []orchestration.WorkspaceCredentialFile {
+	if len(token) == 0 {
+		return nil
+	}
+	return []orchestration.WorkspaceCredentialFile{{Name: forgeFileName, HTTPS: true}}
+}
+
 // deliverForgeCredentialScript writes standard input to the file named by $1
 // and leaves it readable by its owner only.
 //
@@ -116,7 +134,7 @@ func (c *forgeCredential) Deliver(exec sessionExecFunc, taskID, sessionID string
 	copy(stdin, c.token)
 	result, err := exec(&orchestration.ExecSpec{
 		WorkDir: orchestration.WorkspaceCheckoutRoot,
-		Cmd:     []string{"sh", "-c", deliverForgeCredentialScript, "sh", orchestration.WorkspaceForgeCredentialFile},
+		Cmd:     []string{"sh", "-c", deliverForgeCredentialScript, "sh", WorkspaceForgeCredentialFile},
 		Stdin:   stdin,
 	})
 	clear(stdin)
@@ -146,7 +164,7 @@ func (c *forgeCredential) Revoke(exec sessionExecFunc, sessionID string) error {
 	}
 	result, err := exec(&orchestration.ExecSpec{
 		WorkDir: orchestration.WorkspaceCheckoutRoot,
-		Cmd:     []string{removeCommand, "-f", "--", orchestration.WorkspaceForgeCredentialFile},
+		Cmd:     []string{removeCommand, "-f", "--", WorkspaceForgeCredentialFile},
 	})
 	if err != nil {
 		if (&gitSteps{sessionID: sessionID}).containerGone(err) != nil {
@@ -221,7 +239,7 @@ type ForgeCredentialDeliveryError struct {
 // Error implements error.
 func (e *ForgeCredentialDeliveryError) Error() string {
 	msg := ErrRunner.Error() + ": task " + e.TaskID + ": session " + e.SessionID +
-		": the forge credential was not delivered to " + orchestration.WorkspaceForgeCredentialFile
+		": the forge credential was not delivered to " + WorkspaceForgeCredentialFile
 	if e.Cause != nil {
 		return msg + ": " + e.Cause.Error()
 	}
@@ -257,7 +275,7 @@ type ForgeCredentialRevokeError struct {
 // Error implements error.
 func (e *ForgeCredentialRevokeError) Error() string {
 	msg := ErrRunner.Error() + ": session " + e.SessionID +
-		": the forge credential was not removed from " + orchestration.WorkspaceForgeCredentialFile
+		": the forge credential was not removed from " + WorkspaceForgeCredentialFile
 	if e.Cause != nil {
 		return msg + ": " + e.Cause.Error()
 	}

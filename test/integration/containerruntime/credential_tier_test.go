@@ -115,7 +115,7 @@ func TestJobRuntime_CredentialTierKeepsTheTokenOffDiskAndOutOfTheRecords(t *test
 	assert.Contains(t, res.Stdout, orchestration.WorkspaceSigningAgentEnv+"="+orchestration.WorkspaceSigningAgentSocket)
 
 	// Deliver the token as the runner does: on the exec's stdin only.
-	file := orchestration.WorkspaceForgeCredentialFile
+	file := orchestration.WorkspaceCredentialPath("forge-token")
 	res, err = jr.Exec(ctx, id, &orchestration.ExecSpec{
 		Cmd: []string{
 			"/bin/sh", "-c",

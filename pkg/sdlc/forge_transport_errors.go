@@ -16,8 +16,6 @@ package sdlc
 import (
 	"errors"
 	"strconv"
-
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // =============================================================================
@@ -42,8 +40,8 @@ var (
 // ForgeUnansweredError reports one forge call that got no usable answer.
 //
 // IT IS THE FORGE'S HOST, NOT THE WORK, and it says so to the engine: it
-// unwraps to orchestration.ErrForgeUnreachable, which is how a job that ends
-// on it is attributed to the environment and refunded rather than charged.
+// unwraps to ErrForgeUnanswered, the error FaultForgeUnreachable is declared
+// with, which is how a job that ends on it is attributed to the environment and refunded rather than charged.
 // Every error built on top of one — a retry bound spent, a write that could
 // not be confirmed — keeps it in its chain for the same reason.
 type ForgeUnansweredError struct {
@@ -67,9 +65,9 @@ func (e *ForgeUnansweredError) Error() string {
 // Unwrap returns the sentinels and the cause for errors.Is/As support.
 func (e *ForgeUnansweredError) Unwrap() []error {
 	if e.Cause == nil {
-		return []error{ErrForgeUnanswered, ErrBackend, orchestration.ErrForgeUnreachable}
+		return []error{ErrForgeUnanswered, ErrBackend}
 	}
-	return []error{ErrForgeUnanswered, ErrBackend, orchestration.ErrForgeUnreachable, e.Cause}
+	return []error{ErrForgeUnanswered, ErrBackend, e.Cause}
 }
 
 // ForgeRetriesExhaustedError reports a repeatable call that went unanswered

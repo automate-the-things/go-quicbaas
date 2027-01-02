@@ -31,8 +31,8 @@ import (
 )
 
 // Registrations is what an engine profile adds to the engine's registries.
-// Role charters are not here: their registry is written only from package
-// init functions.
+// Role charters and fault classes are not here: their registries are written
+// only from package init functions.
 type Registrations struct {
 	TaskSources         map[orchestration.TaskSourceKind]orchestration.TaskSource
 	Validators          map[string]orchestration.ValidatorFunc

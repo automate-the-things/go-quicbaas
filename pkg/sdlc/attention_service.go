@@ -34,14 +34,13 @@ import (
 const attentionRulingActor = "Owner ruling (via QuicBaaS)"
 
 // AttentionTaskService is the attention inbox's whole view of the task
-// engine: it pages blocked tasks and drives the three verbs a resolution may
+// engine: it pages blocked tasks and drives the two verbs a resolution may
 // call. orchestration.AgentService satisfies it.
 type AttentionTaskService interface {
 	GetTask(ctx context.Context, tenantID, taskID string) (*orchestration.Task, error)
 	ListTasksPage(ctx context.Context, tenantID string, filter *orchestration.TaskFilter, page *orchestration.Page) (*orchestration.PageResult[*orchestration.Task], error)
 	ReadmitTask(ctx context.Context, tenantID, taskID string) error
 	CloseBlockedTask(ctx context.Context, tenantID, taskID string, result *orchestration.TaskResult) error
-	BumpTaskReviewRoundBudget(ctx context.Context, tenantID, taskID string) (int, error)
 }
 
 var _ AttentionTaskService = (orchestration.AgentService)(nil)
@@ -84,8 +83,11 @@ type AttentionBarrierReader interface {
 
 // AttentionServiceConfig wires the attention inbox.
 type AttentionServiceConfig struct {
-	// Tasks pages blocked tasks and drives readmit/complete/bump. Required.
+	// Tasks pages blocked tasks and drives readmit/complete. Required.
 	Tasks AttentionTaskService
+
+	// Deliveries holds the review rounds granted to a task. Required.
+	Deliveries DeliveryStore
 
 	// Bindings resolves the forge a project's tasks are commented on.
 	// Required.
@@ -122,23 +124,26 @@ type AttentionServiceConfig struct {
 // AttentionService lists everything only an operator can clear and drives
 // the resolutions the inbox offers.
 type AttentionService struct {
-	tasks    AttentionTaskService
-	bindings BindingReader
-	forges   ForgeResolver
-	projects ProjectReader
-	fleet    AttentionFleetReader
-	accounts AttentionAccountReader
-	barrier  AttentionBarrierReader
-	now      func() time.Time
-	rulers   RulerPolicy
+	tasks      AttentionTaskService
+	deliveries DeliveryStore
+	bindings   BindingReader
+	forges     ForgeResolver
+	projects   ProjectReader
+	fleet      AttentionFleetReader
+	accounts   AttentionAccountReader
+	barrier    AttentionBarrierReader
+	now        func() time.Time
+	rulers     RulerPolicy
 }
 
-// NewAttentionService wires the service; Tasks, Bindings, Forges and
-// Projects are required, the alert sources are not.
+// NewAttentionService wires the service; Tasks, Deliveries, Bindings, Forges
+// and Projects are required, the alert sources are not.
 func NewAttentionService(cfg AttentionServiceConfig) (*AttentionService, error) {
 	switch {
 	case cfg.Tasks == nil:
 		return nil, &InvalidInputError{Field: "tasks", Message: "the inbox lists blocked tasks and drives their resolution through the engine's own verbs"}
+	case cfg.Deliveries == nil:
+		return nil, &InvalidInputError{Field: "deliveries", Message: "the review rounds granted to a task live on its delivery"}
 	case cfg.Bindings == nil:
 		return nil, &InvalidInputError{Field: "bindings", Message: "the forge a ruling is posted to lives on the project's binding"}
 	case cfg.Forges == nil:
@@ -154,7 +159,7 @@ func NewAttentionService(cfg AttentionServiceConfig) (*AttentionService, error) 
 		now = time.Now
 	}
 	return &AttentionService{
-		tasks: cfg.Tasks, bindings: cfg.Bindings, forges: cfg.Forges, projects: cfg.Projects,
+		tasks: cfg.Tasks, deliveries: cfg.Deliveries, bindings: cfg.Bindings, forges: cfg.Forges, projects: cfg.Projects,
 		fleet: cfg.Fleet, accounts: cfg.Accounts, barrier: cfg.Barrier, now: now,
 		rulers: cfg.Rulers,
 	}, nil
@@ -553,6 +558,10 @@ type AttentionResolution struct {
 // the forge would leave the issue silently stuck at "blocked" while the
 // factory had already acted on it, which is exactly the state the inbox
 // exists to make visible instead of hiding.
+//
+// AttentionAllowAnotherRound writes one thing before the ruling: the review
+// round it announces, which is given back when this call does not readmit the
+// task (see allowAnotherRound).
 func (s *AttentionService) Resolve(ctx context.Context, tenantID, taskID string, resolution AttentionResolution) (*AttentionItem, error) {
 	switch {
 	case tenantID == "":
@@ -575,10 +584,23 @@ func (s *AttentionService) Resolve(ctx context.Context, tenantID, taskID string,
 		return nil, &orchestration.TaskInvalidStateError{TaskID: taskID, CurrentState: task.Status, TargetState: orchestration.TaskStatusBlocked}
 	}
 
+	// The round is RESERVED before the ruling announces it on the issue. Of
+	// two calls that want a task's last round the guarded write lets one have
+	// it, and the other is refused with nothing posted.
+	reserved := resolution.Action == AttentionAllowAnotherRound
+	if reserved {
+		if _, err := ExtendReviewRounds(ctx, s.deliveries, tenantID, taskID); err != nil {
+			return nil, err
+		}
+	}
+
 	names := map[string]string{}
 	item := s.taskItem(ctx, tenantID, task, names)
 
 	if err := s.postRuling(ctx, tenantID, task, item, resolution); err != nil {
+		if reserved {
+			err = s.returnRound(ctx, tenantID, taskID, err)
+		}
 		return nil, err
 	}
 
@@ -635,13 +657,62 @@ func (s *AttentionService) readmit(ctx context.Context, tenantID string, task *o
 	return s.tasks.ReadmitTask(ctx, tenantID, task.ID)
 }
 
-// allowAnotherRound raises the task's review-round budget by one, then
-// readmits it.
-func (s *AttentionService) allowAnotherRound(ctx context.Context, tenantID string, task *orchestration.Task, item *AttentionItem, resolution AttentionResolution) error {
-	if _, err := s.tasks.BumpTaskReviewRoundBudget(ctx, tenantID, task.ID); err != nil {
+// allowAnotherRound readmits a task whose extra review round Resolve has
+// reserved, and gives the round back when this call did not readmit it.
+//
+// THE TASK IS READ AGAIN FIRST. Posting the ruling took forge round trips, and
+// the issue of a task another caller settled meanwhile must not be handed back
+// to the factory.
+func (s *AttentionService) allowAnotherRound(ctx context.Context, tenantID string, task *orchestration.Task, _ *AttentionItem, _ AttentionResolution) error {
+	current, err := s.tasks.GetTask(ctx, tenantID, task.ID)
+	if err == nil && current.Status != orchestration.TaskStatusBlocked {
+		err = &orchestration.TaskInvalidStateError{TaskID: task.ID, CurrentState: current.Status, TargetState: orchestration.TaskStatusBlocked}
+	}
+	if err == nil {
+		err = s.handBack(ctx, tenantID, task)
+	}
+	if err != nil {
+		return s.returnRound(ctx, tenantID, task.ID, err)
+	}
+	err = s.tasks.ReadmitTask(ctx, tenantID, task.ID)
+	if err == nil || s.mayBeReadmitted(ctx, tenantID, task.ID, err) {
 		return err
 	}
-	return s.readmit(ctx, tenantID, task, item, resolution)
+	return s.returnRound(ctx, tenantID, task.ID, err)
+}
+
+// mayBeReadmitted reports whether a readmission that answered cause may have
+// put the task back in the queue all the same.
+//
+// A refused transition moved nothing. Any other error leaves the outcome
+// unknown, so the task is read again: a parked or finished task was not
+// readmitted, and a live one may be about to spend its round. A task that
+// cannot be read is taken as readmitted, because taking a round from a running
+// task parks it again, and a round left over costs one review.
+func (s *AttentionService) mayBeReadmitted(ctx context.Context, tenantID, taskID string, cause error) bool {
+	if errors.Is(cause, orchestration.ErrTaskInvalidState) {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), roundReturnTimeout)
+	defer cancel()
+	current, err := s.tasks.GetTask(ctx, tenantID, taskID)
+	if err != nil {
+		return true
+	}
+	return current.Status != orchestration.TaskStatusBlocked && notableStatuses[current.Status]
+}
+
+// returnRound gives back the review round reserved for a task that was not
+// readmitted, and returns cause, joined with the failure to give it back if
+// there was one. The caller's cancellation does not reach the write: a caller
+// that hung up is one of the reasons a round has to go back.
+func (s *AttentionService) returnRound(ctx context.Context, tenantID, taskID string, cause error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), roundReturnTimeout)
+	defer cancel()
+	if err := releaseReviewRound(ctx, s.deliveries, tenantID, taskID); err != nil {
+		return errors.Join(cause, err)
+	}
+	return cause
 }
 
 // keepParked is the note's settlement: the note is already on the forge, and

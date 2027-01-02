@@ -15,6 +15,8 @@ package orchestration
 
 import (
 	"errors"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -50,10 +52,10 @@ const (
 	// cleartext transport.
 	CheckoutCredentialNone CheckoutCredential = iota
 
-	// CheckoutCredentialForgeToken is the forge API token, read out of the
-	// mounted token file by git's credential helper at the moment git asks
-	// for it. It authenticates an https remote.
-	CheckoutCredentialForgeToken
+	// CheckoutCredentialHTTPS is a credential file on the credential tier,
+	// read by git's credential helper at the moment git asks for it. It
+	// authenticates an https remote.
+	CheckoutCredentialHTTPS
 
 	// CheckoutCredentialSSHAgent is a signature from the ssh agent whose
 	// socket the spawn mounts. It authenticates an ssh remote, and it is the
@@ -62,27 +64,26 @@ const (
 	CheckoutCredentialSSHAgent
 )
 
-// checkoutCredentialNames render a credential for an operator reading an
-// error. A map rather than a switch: one entry per constant, looked up.
-var checkoutCredentialNames = map[CheckoutCredential]string{
-	CheckoutCredentialNone:       "none",
-	CheckoutCredentialForgeToken: "forge token",
-	CheckoutCredentialSSHAgent:   "ssh agent",
-}
-
-// String implements fmt.Stringer.
+// String implements fmt.Stringer: the credential's name, for an operator
+// reading an error.
 func (c CheckoutCredential) String() string {
-	if name, ok := checkoutCredentialNames[c]; ok {
-		return name
+	switch c {
+	case CheckoutCredentialNone:
+		return "none"
+	case CheckoutCredentialHTTPS:
+		return "https credential file"
+	case CheckoutCredentialSSHAgent:
+		return "ssh agent"
+	default:
+		return "unknown"
 	}
-	return "unknown"
 }
 
 // CheckoutCredentialFor reports which credential a clone of repoURL
 // authenticates with.
 //
-// An http:// remote answers CheckoutCredentialNone rather than "the token":
-// the credential helper is configured for https only, because putting a forge
+// An http:// remote answers CheckoutCredentialNone rather than "the file":
+// the credential helper is configured for https only, because putting a
 // token on a cleartext transport would leak it to anything on the path. A
 // private http remote is therefore a configuration the operator has to fix at
 // the forge, not one this smuggles a credential into.
@@ -91,18 +92,81 @@ func CheckoutCredentialFor(repoURL string) CheckoutCredential {
 		return CheckoutCredentialSSHAgent
 	}
 	if strings.HasPrefix(strings.TrimSpace(repoURL), "https://") {
-		return CheckoutCredentialForgeToken
+		return CheckoutCredentialHTTPS
 	}
 	return CheckoutCredentialNone
 }
 
+// WorkspaceCredentialFile declares one credential a spawn holds as a file on
+// the container's credential tier (WorkspaceCredentialDir). It never carries
+// the credential itself: the package that declares the file delivers its bytes
+// once the container exists.
+type WorkspaceCredentialFile struct {
+	// Name is the file's name on the tier.
+	Name string `json:"name"`
+
+	// Path is the file's path in the container. NewWorkspaceSpecFiles sets
+	// it from Name, so a credential is never declared outside the tier.
+	Path string `json:"path"`
+
+	// HTTPS says the file authenticates a clone from an https remote.
+	HTTPS bool `json:"https,omitempty"`
+}
+
+// WorkspaceCredentialPath is the path in the container of the credential file
+// called name.
+func WorkspaceCredentialPath(name string) string {
+	return WorkspaceCredentialDir + "/" + name
+}
+
+// placeCredentialFiles returns files with their paths on the credential tier.
+// A name that is not a plain file name, or that repeats, is refused.
+func placeCredentialFiles(files []WorkspaceCredentialFile) ([]WorkspaceCredentialFile, error) {
+	if len(files) == 0 {
+		return nil, nil
+	}
+	placed := make([]WorkspaceCredentialFile, 0, len(files))
+	seen := make(map[string]bool, len(files))
+	for _, file := range files {
+		if file.Name == "" || file.Name == "." || file.Name == ".." || strings.ContainsAny(file.Name, "/\\\x00") {
+			return nil, &WorkspaceCredentialFileError{Name: file.Name, Reason: "it is not a plain file name"}
+		}
+		if seen[file.Name] {
+			return nil, &WorkspaceCredentialFileError{Name: file.Name, Reason: "it is declared twice"}
+		}
+		seen[file.Name] = true
+		file.Path = WorkspaceCredentialPath(file.Name)
+		placed = append(placed, file)
+	}
+	return placed, nil
+}
+
+// ErrWorkspaceCredentialFile indicates a credential file that cannot be put on
+// the credential tier.
+var ErrWorkspaceCredentialFile = errors.New("workspace credential file: refused")
+
+// WorkspaceCredentialFileError reports the declared file and why it was
+// refused.
+type WorkspaceCredentialFileError struct {
+	Name   string
+	Reason string
+}
+
+// Error implements the error interface.
+func (e *WorkspaceCredentialFileError) Error() string {
+	return ErrWorkspaceCredentialFile.Error() + ": " + strconv.Quote(e.Name) + ": " + e.Reason
+}
+
+// Unwrap returns the sentinel error for errors.Is support.
+func (e *WorkspaceCredentialFileError) Unwrap() error { return ErrWorkspaceCredentialFile }
+
 // WorkspaceCredentials is what one spawn holds to authenticate its checkout:
-// the facts, not the values. The token's bytes and the agent's key stay where
+// the facts, not the values. A file's bytes and the agent's key stay where
 // they are — this says only whether each exists.
 type WorkspaceCredentials struct {
-	// ForgeToken is true when a forge API token was resolved for this spawn
-	// and will be written beside the spec.
-	ForgeToken bool
+	// Files are the credential files the spawn will hold on its credential
+	// tier.
+	Files []WorkspaceCredentialFile
 
 	// SSHAgentSocket is the agent socket the spawn will mount, empty when it
 	// holds none.
@@ -112,8 +176,8 @@ type WorkspaceCredentials struct {
 // holds reports whether these credentials satisfy one requirement.
 func (w WorkspaceCredentials) holds(need CheckoutCredential) bool {
 	switch need {
-	case CheckoutCredentialForgeToken:
-		return w.ForgeToken
+	case CheckoutCredentialHTTPS:
+		return slices.ContainsFunc(w.Files, func(f WorkspaceCredentialFile) bool { return f.HTTPS })
 	case CheckoutCredentialSSHAgent:
 		return strings.TrimSpace(w.SSHAgentSocket) != ""
 	default:

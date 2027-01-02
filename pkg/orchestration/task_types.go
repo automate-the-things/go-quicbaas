@@ -336,26 +336,7 @@ type Task struct {
 	// would confuse an abandoned attempt with an operator's hold — the two
 	// differ only in what produced them. go-quicbaas#796.
 	ConclusionReason TaskConclusionReason `json:"conclusion_reason"`
-
-	// ReviewRoundBonus extends the review-round budget pkg/sdlc's runner
-	// checks (binding.MaxReviewRounds) by this many rounds for THIS task
-	// only. It is how a person's "allow another round" — granted from the
-	// attention inbox after a review that did not converge — reaches the
-	// runner without changing the project's binding for every other task.
-	//
-	// BOUNDED (see MaxReviewRoundBonus) and ADDITIVE: it is never decreased,
-	// so a task granted two extra rounds across two separate escalations
-	// keeps both. It is NOT cleared by ReadmitTask — the round it bought is
-	// spent by the runner reaching it, not by the readmit that unparked the
-	// task for it.
-	ReviewRoundBonus int `json:"review_round_bonus,omitempty"`
 }
-
-// MaxReviewRoundBonus bounds ReviewRoundBonus. A person may grant a task
-// extra review rounds one at a time from the attention inbox; this is the
-// ceiling past which "allow another round" is refused rather than turning
-// into an unbounded budget nothing ever exhausts.
-const MaxReviewRoundBonus = 5
 
 // TaskRouting are the placement hints a dispatch reads when it decides where
 // an attempt at a task runs: the backend that may run it, the host it is
@@ -491,13 +472,6 @@ type TaskStore interface {
 	// operator ruling that no further work is needed. Any status other than
 	// blocked is a TaskInvalidStateError; CompleteTask refuses a blocked task.
 	CloseBlockedTask(ctx context.Context, tenantID, taskID string, result *TaskResult) error
-
-	// BumpReviewRoundBudget raises a blocked task's ReviewRoundBonus by one,
-	// bounded by MaxReviewRoundBonus, and returns the resulting value. The
-	// task must be blocked; any other status is a TaskInvalidStateError. It
-	// does not readmit — see AgentService.BumpTaskReviewRoundBudget for the
-	// verb the attention inbox's "allow another round" actually calls.
-	BumpReviewRoundBudget(ctx context.Context, tenantID, taskID string) (int, error)
 
 	// SubmitTaskArtifacts appends output artifacts to a task. Artifacts
 	// larger than the configured InlineLimit are stored in the KV store and
@@ -785,23 +759,6 @@ func (e *InvalidTaskSourceKindError) Error() string {
 func (e *InvalidTaskSourceKindError) Unwrap() error {
 	return ErrTaskStoreInvalidInput
 }
-
-// ReviewRoundBudgetExhaustedError reports a task whose ReviewRoundBonus is
-// already at MaxReviewRoundBonus: granting another round is refused rather
-// than turning the bonus into a budget nothing ever exhausts.
-type ReviewRoundBudgetExhaustedError struct {
-	TaskID string
-	Max    int
-}
-
-// Error implements the error interface.
-func (e *ReviewRoundBudgetExhaustedError) Error() string {
-	return "task store: review round bonus already at its maximum (" +
-		strconv.Itoa(e.Max) + "): task=" + e.TaskID
-}
-
-// Unwrap returns the sentinel error for errors.Is support.
-func (e *ReviewRoundBudgetExhaustedError) Unwrap() error { return ErrTaskStoreInvalidInput }
 
 // InvalidTaskBlockKindError reports a TaskBlockKind outside the closed enum.
 type InvalidTaskBlockKindError struct {

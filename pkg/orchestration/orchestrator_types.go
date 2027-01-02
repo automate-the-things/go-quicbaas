@@ -341,22 +341,6 @@ type AgentService interface {
 	//   - error: ErrTaskNotFound, ErrTaskInvalidState
 	CloseBlockedTask(ctx context.Context, tenantID, taskID string, result *TaskResult) error
 
-	// BumpTaskReviewRoundBudget raises a blocked task's review-round budget
-	// by one extra round (Task.ReviewRoundBonus), bounded by
-	// MaxReviewRoundBonus, and returns the resulting bonus. It is the verb
-	// behind the attention inbox's "allow another round" action, called
-	// before ReadmitTask so the runner sees the raised budget the moment the
-	// task is dispatched again.
-	// Requires permission: orchestrator:task_readmit
-	// Parameters:
-	//   - ctx: Request context with timeout and tenant metadata
-	//   - tenantID: The tenant namespace
-	//   - taskID: The task identifier
-	// Returns:
-	//   - int: The task's ReviewRoundBonus after the increment
-	//   - error: ErrTaskNotFound, ErrTaskInvalidState, ReviewRoundBudgetExhaustedError
-	BumpTaskReviewRoundBudget(ctx context.Context, tenantID, taskID string) (int, error)
-
 	// StartJob starts an autonomous orchestration control loop.
 	// Requires permission: agent:job
 	// Parameters:

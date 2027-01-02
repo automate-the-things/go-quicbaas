@@ -523,7 +523,7 @@ func (s *agentServiceImpl) resumeSession(
 	// The record still says that a resume is pending, so a session that did
 	// not get its credential is resumed again by the next prompt, and a close
 	// ends the process the node started.
-	if err = deliverForgeCredential(ctx, backend, sessionID, forgeCredential); err != nil {
+	if err = deliverForgeCredential(ctx, backend, record, forgeCredential); err != nil {
 		mem.resumable.Store(true)
 		return err
 	}

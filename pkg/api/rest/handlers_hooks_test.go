@@ -184,10 +184,6 @@ func (*mockTaskStore) CloseBlockedTask(_ context.Context, _, _ string, _ *orches
 	return nil
 }
 
-func (m *mockTaskStore) BumpReviewRoundBudget(_ context.Context, _, _ string) (int, error) {
-	return 0, nil
-}
-
 func (m *mockTaskStore) DeleteTenantTasks(ctx context.Context, tenantID string) error {
 	if m.deleteTenantFunc != nil {
 		return m.deleteTenantFunc(ctx, tenantID)

@@ -258,7 +258,7 @@ curl -s -X POST \
 |---|---|
 | `approve_recommendation` | posts the worker's own recommendation as the ruling, verbatim, and readmits the task |
 | `answer` | posts the operator's own free text (`"answer": "…"`) as the ruling and readmits the task |
-| `allow_another_round` | grants one more review round beyond the project's `max_review_rounds` for this task only, then readmits it; optional `"answer": "…"` scopes the round and is posted in the same ruling comment |
+| `allow_another_round` | grants one more review round beyond the project's `max_review_rounds` for this task only, then readmits it; optional `"answer": "…"` scopes the round and is posted in the same ruling comment. A task takes at most five extra rounds; one stopped before its branch was cut has none to extend, so use `readmit` |
 | `close_as_done` | takes the park labels off the forge issue, closes it and completes the task **without** readmitting it — no further work is needed. An optional `answer` is posted as the evidence |
 | `readmit` | posts a minimal comment and readmits the task, for a condition already satisfied outside the forge |
 | `note` | posts the operator's free text (`"answer": "…"`) and leaves the task where it is — a partial ruling, context, or a decision recorded on a parked project. It is the one action that also reaches a **live** task (pending, claimed or in progress): a scope change for queued or running work lands on the issue, and the worker re-reads the issue's discussion at its next dispatch |
