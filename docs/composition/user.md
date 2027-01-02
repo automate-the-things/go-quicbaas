@@ -119,3 +119,11 @@ roles and backups.
 
 Set the `crypto:` block in the server config. See
 [engineering.md](engineering.md#crypto-backend-selection-crypto).
+
+## Choosing the composition of a server
+
+No command changes the composition of a running server. It is built once, at
+start, from the `crypto:`, `kms:` and `seal:` configuration blocks and from the
+`quicbaasd` flags `--fips` and `--data-dir`. To change a backend, change the
+configuration and restart. [Composition — CLI](cli.md) says what each of them
+decides.

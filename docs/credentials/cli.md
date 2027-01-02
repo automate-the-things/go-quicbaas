@@ -81,7 +81,7 @@ quicbaas credential rotate my-key --value newSecret --grace 24h
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--value <string>` | none, required | New value |
-| `--grace <duration>` | `0` | How long the previous version stays readable, as a Go duration (`30s`, `5m`, `24h`). `0` wipes it at once. |
+| `--grace <duration>` | `0` | How long the previous version stays readable, as a Go duration (`30s`, `5m`, `24h`). `0` wipes it at once. Fractions of a second are dropped, so a value below `1s` counts as `0`. |
 | `--output <format>` | `table` | `table` or `json` |
 
 Table output:

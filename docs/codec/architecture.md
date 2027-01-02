@@ -23,7 +23,12 @@ Each transport has a fixed encoding. No setting changes it:
 | Embedded | None: Go values are passed in the process |
 
 Nothing is encoded between an embedded client and the service, so code must not
-rely on what a round trip through JSON or Protocol Buffers does to a value.
+rely on what a round trip through JSON or Protocol Buffers does to a value: its
+field order, zero values or number precision. See
+[the transport model](../multiprotocol-api/architecture.md).
+
+A REST handler encodes a JSON body with `RespondJSON` or `encoding/json`. A gRPC
+handler returns its generated message. Neither picks a codec.
 
 ## Storage encoding
 
@@ -41,13 +46,14 @@ go-quicbaas writes records to the node in two ways:
 
 - No codec service, SDK client or CLI command. The `--output` flag of a command
   group (`json`, `yaml`, `table`) chooses how the CLI prints a result, not how
-  data is stored.
+  data is stored: `quicbaas data get users user1 --output json`, for example.
 - No `codec:` configuration block. A `codec:` block left in a configuration file
   is ignored; delete it.
 - No codec negotiation. No served method reads a codec preference, in a REST
   header or parameter or in gRPC metadata.
 
-These tests guard it:
+These tests guard the configuration, the SDK, REST and the imports of
+`pkg/codec`. No guard test covers the other transports:
 
 | Test | Package | Fails when |
 |---|---|---|
@@ -66,5 +72,6 @@ is part of the `codec` row of the [SPEC](../SPEC.md).
 
 - A messaging channel has a `codec` label for its payloads (`json`, `msgpack`,
   `protobuf`). That is a [messaging](../messaging/) setting.
-- `pkg/storage/file` encodes its files with `github.com/jeremyhahn/go-codec`.
-  Only tests import that package.
+- `pkg/storage/file` takes only its codec type from
+  `github.com/jeremyhahn/go-codec`, to choose the file extension. It writes each
+  value as the bytes it was given. Only tests import that package.

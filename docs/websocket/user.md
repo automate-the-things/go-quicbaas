@@ -19,6 +19,9 @@ quicbaas msg watch orders/        # key changes under a prefix
 
 `watch` is not served over REST or QUIC and returns an error there.
 
+`quicbaas` has no WebSocket command. The messaging verbs are in
+[`../messaging/cli.md`](../messaging/cli.md).
+
 See the [messaging guide](../messaging/user.md).
 
 ## FIPS 140-only mode

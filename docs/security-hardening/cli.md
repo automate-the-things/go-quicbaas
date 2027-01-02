@@ -1,6 +1,6 @@
 # Security Hardening — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Last verified: 2026-12-31
 > Feature folder: `docs/security-hardening/`.
 
 **No dedicated command group.** Hardening is not a verb; it is the posture a
@@ -34,13 +34,18 @@ from a config file.
 
 ```bash
 quicbaas barrier status                       # sealed or not — ../barrier/
-quicbaas iam session list                     # live sessions — ../iam/
+quicbaas iam session list                     # your own active sessions — ../iam/
 quicbaas iam audit query --outcome denied     # denials — ../audit-logging/
 quicbaas iam audit query --category security  # security events — ../audit-logging/
 quicbaas iam tenant barrier status            # per-tenant isolation — ../multi-tenancy/
-quicbaas kms key set-safety <key-name>        # AEAD usage limits of a key
-quicbaas kms safety                           # AEAD usage monitoring for keys and DEKs
+quicbaas kms key set-safety <key-name> --max-operations <n> --max-bytes <n>  # AEAD usage limits of a key
+quicbaas kms safety check                     # keys and DEKs near their AEAD limits — ../kms/
 ```
+
+`quicbaas kms key set-safety` changes the key: it replaces the key's whole
+safety policy. Give both limits, because one that is left out goes back to the
+service's default. To look at usage without a change, use
+`quicbaas kms safety check`; it takes no key name.
 
 ## Where the settings live
 
