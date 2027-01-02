@@ -303,20 +303,18 @@ func TestEmbeddingService_Cache(t *testing.T) {
 		assert.Equal(t, 0.0, resp.HitRate)
 	})
 
-	t.Run("ClearCache success", func(t *testing.T) {
+	t.Run("ClearCache refused", func(t *testing.T) {
 		mgr := newSvcEmbManager()
 		mgr.stats.CacheSize = 5
 		svc := newSvcEmbeddingService(mgr)
 		resp, err := svc.ClearCache(ctx, &ClearEmbeddingCacheRequest{All: true})
-		require.NoError(t, err)
-		assert.Equal(t, 5, resp.EntriesCleared)
+		requireCacheClearRefused(t, resp, err)
 	})
 
-	t.Run("ClearCache nil request defaulted", func(t *testing.T) {
+	t.Run("ClearCache nil request refused", func(t *testing.T) {
 		svc := newSvcEmbeddingService(newSvcEmbManager())
 		resp, err := svc.ClearCache(ctx, nil)
-		require.NoError(t, err)
-		require.NotNil(t, resp)
+		requireCacheClearRefused(t, resp, err)
 	})
 }
 

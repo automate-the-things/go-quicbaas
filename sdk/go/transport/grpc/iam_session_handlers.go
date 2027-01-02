@@ -23,6 +23,7 @@ import (
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	iam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/auditcategory"
 )
 
 // handleListSessions handles ListSessions requests.
@@ -293,6 +294,7 @@ func convertSDKAuditEventToProto(e *iam.AuditEvent) (*iampb.AuditEvent, error) {
 		Id:        e.ID,
 		TenantId:  e.TenantID,
 		EventType: e.EventType.String(),
+		Category:  auditcategory.ForEventType(e.EventType.String()),
 		Action:    e.Action,
 		Outcome:   e.Outcome.String(),
 	}

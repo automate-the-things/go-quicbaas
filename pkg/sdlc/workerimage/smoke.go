@@ -118,7 +118,9 @@ func (s *SessionSmoker) Smoke(ctx context.Context, req SmokeRequest) (reply stri
 		HostAffinity:       req.Host,
 		HostAffinityStrict: req.Host != "",
 	}
-	orchestration.ApplyWorkerSpawnEnvironment(spawn, "")
+	if err := orchestration.ApplyWorkerSpawnEnvironment(spawn, ""); err != nil {
+		return "", &SmokeError{Backend: req.Backend, Model: req.Model, Stage: "spawn", Cause: err}
+	}
 	if req.Host != "" {
 		ctx = orchestration.WithHostAffinityStrict(ctx)
 	}
