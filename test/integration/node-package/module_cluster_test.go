@@ -44,8 +44,9 @@ var clusterMembers = []string{"1", "2", "3"}
 
 // TestNodePackage_ModuleClusterOfThree: three containers of the released image,
 // started from three calls of the node module that get the same member list,
-// form one cluster. Each member starts sealed and is unsealed over the API; a
-// value written on one member is read on the two others, on every transport.
+// form one cluster. Each member starts sealed, and the members are unsealed
+// together over the API; a value written on one member is read on the two
+// others, on every transport.
 func TestNodePackage_ModuleClusterOfThree(t *testing.T) {
 	requireGate(t)
 	requireTofu(t)
@@ -81,13 +82,11 @@ func TestNodePackage_ModuleClusterOfThree(t *testing.T) {
 		n.watchContainer()
 	}
 
-	// The operator unseals each member over the API, one after the other: the
-	// first initialises the barrier, a member that finds it initialised is
-	// unsealed with the same passphrase.
-	anonymous := client{home: "/tmp"}
-	for _, n := range members {
-		n.unsealMember(t, anonymous)
-	}
+	// The operator unseals the members together over the API, and waits for no
+	// member before it turns to the next: a member boots in full as soon as its
+	// barrier is open, and that boot ends the process when it finds no Raft
+	// leader, which takes a majority of unsealed members.
+	unsealTogether(t, members, client{home: "/tmp"})
 
 	// First boot issues the administrator's certificate on the member that
 	// claims it; the administrator presents that certificate to every member.
@@ -154,45 +153,110 @@ func (d *tofuDir) destroyCluster(t *testing.T, prefix string) {
 	}
 }
 
-// unsealMember brings the member's system barrier from sealed to unsealed
-// over gRPC: it initialises a barrier that was never initialised and unseals
-// one that was. It waits for that state up to the first start deadline.
-func (n *node) unsealMember(t *testing.T, operator client) {
+// Where unsealTogether places the two PIN files in a member's container.
+const (
+	memberSOPINFile   = "/tmp/so-pin"
+	memberUserPINFile = "/tmp/user-pin"
+)
+
+// barrierStep is what a sealed member needs next from its operator.
+type barrierStep string
+
+const (
+	stepNone   barrierStep = "none"
+	stepInit   barrierStep = "init"
+	stepUnseal barrierStep = "unseal"
+)
+
+// nextBarrierStep is the step that opens a barrier with status st: none for an
+// open one, init for one that was never initialised, unseal for the others.
+func nextBarrierStep(st barrierStatus) barrierStep {
+	switch {
+	case !st.Sealed:
+		return stepNone
+	case !st.initialized():
+		return stepInit
+	default:
+		return stepUnseal
+	}
+}
+
+// unsealTogether opens the system barrier of every member over gRPC, as the
+// operator of a fully sealed cluster must: an unsealed member that finds no
+// Raft leader within seconds exits, and a leader needs a majority of unsealed
+// members. It works in rounds that ask each member once and wait for none, up
+// to the first start deadline. A member is asked nothing more once its barrier
+// is open, because a booted member refuses an anonymous caller.
+func unsealTogether(t *testing.T, members []*node, operator client) {
 	t.Helper()
-	const soPINFile, userPINFile = "/tmp/so-pin", "/tmp/user-pin"
-	n.copyIn(t, testSOPin, soPINFile)
-	n.copyIn(t, testUserPin, userPINFile)
-	n.eventually(t, "member "+n.container+" unsealed over the API", func() (string, error) {
-		if err := n.stat(n.caPath()); err != nil {
-			return "", err
+	// Every copy is made before the first init, so that none delays a member
+	// while another one already looks for a leader.
+	for _, n := range members {
+		n.copyIn(t, testSOPin, memberSOPINFile)
+		n.copyIn(t, testUserPin, memberUserPINFile)
+	}
+	deadline := time.Now().Add(firstStartTimeout)
+	pending := members
+	for {
+		for _, n := range members {
+			select {
+			case <-n.done:
+				t.Fatalf("unseal the members together: %s: quicbaasd exited: %v", n.container, n.waitErr)
+			default:
+			}
 		}
-		out, err := n.cli(t, operator, "grpc", "barrier", "status", "--output", "json")
-		if err != nil {
-			return out, err
+		var sealed []*node
+		var failures []string
+		for _, n := range pending {
+			if out, err := n.openBarrierOnce(t, operator); err != nil {
+				sealed = append(sealed, n)
+				failures = append(failures, fmt.Sprintf("%s: %v\noutput:\n%s", n.container, err, out))
+			}
 		}
-		start := strings.Index(out, "{")
-		if start < 0 {
-			return out, errors.New("no JSON object in the barrier status")
+		if len(sealed) == 0 {
+			return
 		}
-		var st barrierStatus
-		if err := json.Unmarshal([]byte(out[start:]), &st); err != nil {
-			return out, err
+		if time.Now().After(deadline) {
+			t.Fatalf("unseal the members together: %d of %d not unsealed within %s:\n%s",
+				len(sealed), len(members), firstStartTimeout, strings.Join(failures, "\n"))
 		}
-		switch {
-		case !st.Sealed:
-			return out, nil
-		case !st.initialized():
-			out, err = n.cli(t, operator, "grpc", "barrier", "init",
-				"--barrier-strategy", "passphrase", "--passphrase", testPassphrase,
-				"--so-pin-file", soPINFile, "--user-pin-file", userPINFile)
-		default:
-			out, err = n.cli(t, operator, "grpc", "barrier", "unseal", "--passphrase", testPassphrase)
-		}
-		if err != nil {
-			return out, err
-		}
-		return out, errors.New("the barrier was sealed; asked again whether it is unsealed")
-	})
+		pending = sealed
+		time.Sleep(retryInterval)
+	}
+}
+
+// openBarrierOnce reads the member's barrier status and takes the one step
+// that opens it. It retries nothing; no error means the barrier is open.
+func (n *node) openBarrierOnce(t *testing.T, operator client) (string, error) {
+	t.Helper()
+	if err := n.stat(n.caPath()); err != nil {
+		return "", err
+	}
+	out, err := n.cli(t, operator, "grpc", "barrier", "status", "--output", "json")
+	if err != nil {
+		return out, fmt.Errorf("barrier status: %w", err)
+	}
+	start := strings.Index(out, "{")
+	if start < 0 {
+		return out, errors.New("no JSON object in the barrier status")
+	}
+	var st barrierStatus
+	if err := json.Unmarshal([]byte(out[start:]), &st); err != nil {
+		return out, fmt.Errorf("decode the barrier status: %w", err)
+	}
+	step := nextBarrierStep(st)
+	switch step {
+	case stepInit:
+		out, err = n.cli(t, operator, "grpc", "barrier", "init",
+			"--barrier-strategy", "passphrase", "--passphrase", testPassphrase,
+			"--so-pin-file", memberSOPINFile, "--user-pin-file", memberUserPINFile)
+	case stepUnseal:
+		out, err = n.cli(t, operator, "grpc", "barrier", "unseal", "--passphrase", testPassphrase)
+	}
+	if err != nil {
+		return out, fmt.Errorf("barrier %s: %w", step, err)
+	}
+	return out, nil
 }
 
 // firstBootMember waits for the administrator's certificate that first boot
