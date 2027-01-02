@@ -4435,6 +4435,88 @@ func TestDeleteObject_ServiceClosed(t *testing.T) {
 	assert.Nil(t, resp)
 }
 
+// afterReadCatalog is a real catalog that runs hook once, straight after the
+// first Get, as another node's write between a read and a removal does.
+type afterReadCatalog struct {
+	catalog.CatalogManager
+	catalog.EntryRemover
+	hook func()
+}
+
+func (c *afterReadCatalog) Get(ctx context.Context, key string) (*catalog.CatalogEntry, error) {
+	entry, err := c.CatalogManager.Get(ctx, key)
+	if hook := c.hook; hook != nil {
+		c.hook = nil
+		hook()
+	}
+	return entry, err
+}
+
+// newAfterReadService returns env's object service over an afterReadCatalog.
+func newAfterReadService(t *testing.T, env *keepDataEnv) (ObjectStorageService, *afterReadCatalog) {
+	t.Helper()
+	remover, ok := env.catalog.CatalogManager.(catalog.EntryRemover)
+	require.True(t, ok, "the real catalog manager offers no Remove")
+	mgr := &afterReadCatalog{CatalogManager: env.catalog.CatalogManager, EntryRemover: remover}
+	svc, err := NewObjectStorageService(mgr, env.backends, newObjstoreMockConfigResolver(), nil, newObjstoreMockLogger())
+	require.NoError(t, err)
+	return svc, mgr
+}
+
+// A copy another node attaches after the delete read the catalog entry, and
+// before it removed it, is deleted with the others.
+func TestDeleteObject_RemovesACopyAttachedAfterTheRead(t *testing.T) {
+	env := newKeepDataEnv(t)
+	env.put(t)
+	svc, mgr := newAfterReadService(t, env)
+	ctx := callerOf(keepDataTenant)
+	mgr.hook = func() {
+		require.NoError(t, env.cold.PutWithContext(ctx, "late-copy", strings.NewReader(keepDataValue)))
+		require.NoError(t, mgr.AddLocation(ctx, osTenantScopedKey(keepDataTenant, keepDataKey), &catalog.StoreLocation{
+			Store: "cold", ObjectRef: "late-copy", Status: catalog.LocationStatusActive,
+		}))
+		require.Len(t, storedBlobs(env.cold), 1)
+	}
+
+	resp, err := svc.DeleteObject(ctx, &DeleteObjectRequest{Key: keepDataKey, TenantID: keepDataTenant})
+	require.NoError(t, err)
+	assert.True(t, resp.Permanent)
+	assert.Equal(t, int64(len(keepDataValue)), resp.Size)
+	assert.Empty(t, storedBlobs(env.local), "the first store still holds the object")
+	assert.Empty(t, storedBlobs(env.cold), "the store of the late copy still holds the object")
+}
+
+// A delete whose object another node removed after the read removed nothing:
+// it answers not found.
+func TestDeleteObject_RemovedAfterTheReadIsNotFound(t *testing.T) {
+	env := newKeepDataEnv(t)
+	env.put(t)
+	svc, mgr := newAfterReadService(t, env)
+	ctx := callerOf(keepDataTenant)
+	mgr.hook = func() {
+		require.NoError(t, mgr.Delete(ctx, osTenantScopedKey(keepDataTenant, keepDataKey)))
+	}
+
+	resp, err := svc.DeleteObject(ctx, &DeleteObjectRequest{Key: keepDataKey, TenantID: keepDataTenant})
+	require.True(t, dberrors.IsNotFound(err), "err = %v, want not found", err)
+	assert.Nil(t, resp)
+}
+
+// A manager that does not return the removed entry still deletes the object
+// at the locations the service read.
+func TestDeleteObject_ManagerWithoutRemove(t *testing.T) {
+	env := newKeepDataEnv(t)
+	_, ok := any(env.catalog).(catalog.EntryRemover)
+	require.False(t, ok, "the test catalog offers Remove")
+	env.putAndReplicate(t)
+
+	resp, err := env.svc.DeleteObject(callerOf(keepDataTenant), &DeleteObjectRequest{Key: keepDataKey, TenantID: keepDataTenant})
+	require.NoError(t, err)
+	assert.True(t, resp.Permanent)
+	assert.Empty(t, storedBlobs(env.local))
+	assert.Empty(t, storedBlobs(env.cold))
+}
+
 func TestHeadObject_ServiceClosed(t *testing.T) {
 	svc, _, _, _ := createObjstoreTestService(t)
 	ctx := tenantctx.WithSystem(context.Background())

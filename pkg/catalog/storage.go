@@ -244,21 +244,42 @@ func (s *kvStorage) writeEntryIndexes(batch *KVBatch, existing, entry *CatalogEn
 }
 
 func (s *kvStorage) DeleteEntry(ctx context.Context, key string) error {
+	_, err := s.RemoveEntry(ctx, key)
+	return err
+}
+
+// entryRemover is the removal a Storage may offer beyond the interface; the
+// KV storage does. The manager's Remove uses it when the storage has it.
+type entryRemover interface {
+	// RemoveEntry removes the entry stored under key with its indexes and
+	// returns it, or nil when there is none.
+	RemoveEntry(ctx context.Context, key string) (*CatalogEntry, error)
+}
+
+var _ entryRemover = (*kvStorage)(nil)
+
+// RemoveEntry removes the entry stored under key and all its indexes, and
+// returns the entry the committed transaction deleted: when another writer
+// changes the entry first, the removal runs again on the changed one and
+// returns that. It returns nil when nothing was stored.
+func (s *kvStorage) RemoveEntry(ctx context.Context, key string) (*CatalogEntry, error) {
 	if err := s.gate.enter(); err != nil {
-		return err
+		return nil, err
 	}
 	defer s.gate.leave()
 	if err := ctx.Err(); err != nil {
-		return NewStorageError("delete", err)
+		return nil, NewStorageError("delete", err)
 	}
 
 	objKey, err := ParseKey(key)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	return s.commitConditional(ctx, "delete", func() (*KVBatch, error) {
+	var removed *CatalogEntry
+	err = s.commitConditional(ctx, "delete", func() (*KVBatch, error) {
 		existing, raw, err := s.storedEntry(ctx, objKey, "delete")
+		removed = existing
 		if err != nil || existing == nil {
 			return nil, err
 		}
@@ -270,6 +291,10 @@ func (s *kvStorage) DeleteEntry(ctx context.Context, key string) error {
 		}
 		return batch, nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return removed, nil
 }
 
 // entryUpdater is the conditional update a Storage may offer beyond the

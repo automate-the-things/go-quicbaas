@@ -63,6 +63,9 @@
   once and retry only reads. Over MCP this rule and the redirect rule also hold
   for a call that gives the full tool name (`quicbaas_object_put`), whatever
   service it names, and its numbers keep their exact digits.
+- An object delete removes every copy its catalog entry names at the moment the
+  entry is removed, also one another node added while the delete ran. A delete
+  that finds the entry already gone answers not found.
 - MCP `object_delete` refuses a `permanent` argument that is present and not
   `true`.
 - `QUICBAAS_OBJECT_STORAGE_ENABLED` turns object storage on by environment as

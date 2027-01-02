@@ -995,8 +995,6 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 		return nil, api.NewCrossTenantAccessError("objectstorage.DeleteObject")
 	}
 
-	size := entry.Size
-
 	// A caller's commit check (objectscope.WithCommitCheck) runs just
 	// before the catalog entry is removed: a failed check removes nothing.
 	if err := objectscope.CommitCheck(ctx); err != nil {
@@ -1005,12 +1003,21 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 
 	// Delete the catalog entry first: a deadline or failure after it leaves
 	// at most an unreferenced blob, never an entry pointing at a deleted one.
-	if err := s.catalogMgr.Delete(ctx, osTenantScopedKey(req.TenantID, req.Key)); err != nil {
+	entry, err = s.removeCatalogEntry(ctx, osTenantScopedKey(req.TenantID, req.Key), entry)
+	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("delete_object", "catalog_error").Inc()
 		}
 		return nil, api.NewStorageOperationError("objectstorage.DeleteObject", "delete catalog entry", err)
 	}
+	if entry == nil {
+		// Another caller removed it after the read above.
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("delete_object", "not_found").Inc()
+		}
+		return nil, api.NewNotFoundWithCauseError("objectstorage.DeleteObject", "object", catalog.NewEntryNotFoundError(req.Key))
+	}
+	size := entry.Size
 
 	// Delete from all backends
 	permanent := true
@@ -1054,6 +1061,20 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 		Timestamp: time.Now().UnixNano(),
 		Permanent: permanent,
 	}, nil
+}
+
+// removeCatalogEntry removes the catalog entry under key and returns the
+// entry it removed, nil when there was none. Another node may add a copy
+// between the caller's read and the removal; the removed entry names it. A
+// manager that does not return the removed entry leaves read, the caller's.
+func (s *objectStorageService) removeCatalogEntry(ctx context.Context, key string, read *catalog.CatalogEntry) (*catalog.CatalogEntry, error) {
+	if remover, ok := s.catalogMgr.(catalog.EntryRemover); ok {
+		return remover.Remove(ctx, key)
+	}
+	if err := s.catalogMgr.Delete(ctx, key); err != nil {
+		return nil, err
+	}
+	return read, nil
 }
 
 // HeadObject retrieves object metadata without the data.
