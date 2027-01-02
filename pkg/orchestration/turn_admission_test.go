@@ -591,7 +591,7 @@ func TestRecordLedgerEntry_AConcurrentRetryThatStoresTheEntryLeavesNoKeptAdmissi
 		if err != nil {
 			t.Fatalf("AcquireTurnAdmission(%s): %v", sessionID, err)
 		}
-		return newTurnAdmissionHold(ctx, kv, nil, "tenant-a", "acct-1", sessionID, raw)
+		return newTurnAdmissionHold(ctx, kv, nil, "tenant-a", "acct-1", sessionID, raw, defaultTurnAdmissionTiming(), time.Now())
 	}
 	stale := func() int {
 		n, err := kv.StaleTurnAdmissions(ctx, "tenant-a", "acct-1", time.Now().UTC())
